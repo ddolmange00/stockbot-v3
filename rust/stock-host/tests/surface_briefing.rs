@@ -86,6 +86,7 @@ fn materializer(repo: &LegacyRepo) -> Materializer {
             started_at_us: now_a(),
             poll: Duration::from_secs(1),
             assets: repo.root().join("dist"),
+            runtime: Default::default(),
         },
     )
 }

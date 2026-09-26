@@ -33,6 +33,7 @@ pub mod hub;
 pub mod market_context;
 pub mod materializer;
 pub mod models;
+pub mod runtime;
 pub mod server;
 
 use std::net::{Ipv4Addr, SocketAddr};
@@ -47,6 +48,7 @@ use tokio::sync::oneshot;
 
 use self::hub::Hub;
 use self::materializer::{Materializer, ProcessFacts, now_us};
+use self::runtime::RuntimeConfig;
 use self::server::AppState;
 
 /// Default bind address (§14).
@@ -54,7 +56,7 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:9120";
 /// Default importer poll interval.
 pub const DEFAULT_POLL_MS: u64 = 1000;
 
-const USAGE: &str = "usage: stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000]";
+const USAGE: &str = "usage: stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000] [--runtime-state <dir>]... [--shadow-config <path>]...";
 
 /// Why `serve` refused to start or stopped.
 #[derive(Debug, thiserror::Error)]
@@ -81,6 +83,9 @@ pub struct ServeConfig {
     pub assets: PathBuf,
     /// Importer poll interval.
     pub poll: Duration,
+    /// Rust deployments the runner adapter reads (`--runtime-state`,
+    /// `--shadow-config`, each repeatable — plan/UI.md §16).
+    pub runtime: RuntimeConfig,
 }
 
 /// `127.0.0.1:<port>` only — `0.0.0.0`, `::1`, other loopback addresses and
@@ -102,10 +107,24 @@ impl ServeConfig {
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<ServeConfig, ServeError> {
         let mut args = args.into_iter();
         let (mut bind, mut repo_root, mut assets, mut poll) = (None, None, None, None);
+        let mut runtime = RuntimeConfig::default();
         while let Some(flag) = args.next() {
             let value = args
                 .next()
                 .ok_or_else(|| ServeError::Usage(format!("{flag} requires a value; {USAGE}")))?;
+            let list = match flag.as_str() {
+                "--runtime-state" => Some(&mut runtime.state_dirs),
+                "--shadow-config" => Some(&mut runtime.shadow_configs),
+                _ => None,
+            };
+            if let Some(list) = list {
+                let path = PathBuf::from(&value);
+                if list.contains(&path) {
+                    return Err(ServeError::Usage(format!("duplicate {flag} {value}")));
+                }
+                list.push(path);
+                continue;
+            }
             let slot = match flag.as_str() {
                 "--bind" => &mut bind,
                 "--repo-root" => &mut repo_root,
@@ -143,6 +162,7 @@ impl ServeConfig {
             ),
             repo_root,
             poll: Duration::from_millis(poll_ms),
+            runtime,
         })
     }
 }
@@ -182,6 +202,7 @@ pub async fn start(config: ServeConfig) -> Result<Running, ServeError> {
         started_at_us: now_us(),
         poll: config.poll,
         assets: config.assets.clone(),
+        runtime: config.runtime.clone(),
     };
     let mut materializer = Materializer::new(&config.repo_root, Arc::clone(&hub), facts);
     let materializer = tokio::task::spawn_blocking(move || {
@@ -268,6 +289,12 @@ pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
             .build()?;
         runtime.block_on(async move {
             let repo_root = config.repo_root.display().to_string();
+            let runtime_state: Vec<String> = config
+                .runtime
+                .state_dirs
+                .iter()
+                .map(|dir| dir.display().to_string())
+                .collect();
             let running = start(config).await?;
             println!(
                 "{}",
@@ -278,6 +305,7 @@ pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
                     "pid": std::process::id(),
                     "repo_root": repo_root,
                     "source_kind": envelope::SOURCE_KIND,
+                    "runtime_state": runtime_state,
                 })
             );
             tokio::signal::ctrl_c().await?;

@@ -1,0 +1,107 @@
+{
+  "data": {
+    "candidate": {
+      "blank_reason": null,
+      "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
+      "created_at": "2023-11-14T16:13:20.000000Z",
+      "decision": null,
+      "discovery_axis": "STRUCTURAL",
+      "ended_at": null,
+      "entry_state": "WATCH",
+      "family": null,
+      "horizon": "DAYS",
+      "instrument_id": "KR:005930",
+      "last_step_at": null,
+      "last_why_not": null,
+      "market": "KR",
+      "name": "삼성전자",
+      "observing_at": "2023-11-14T17:13:20.000000Z",
+      "order": null,
+      "ready_at": "2023-11-14T18:13:20.000000Z",
+      "revision": 2,
+      "scenario": {
+        "entry": "71000",
+        "entry_opportunities": [
+          "BREAKOUT_RETEST"
+        ],
+        "expiry_at": "2023-11-17T22:13:20.000000Z",
+        "invalidation": [
+          {
+            "kind": "PRICE_STOP",
+            "spec": "close < 68500"
+          }
+        ],
+        "market_sentence": "돌파 뒤 눌림 확인",
+        "policy_version": "S04.pm.v1",
+        "revision": 1,
+        "scenario_id": "scn-kr-1",
+        "stop": "68500",
+        "target": "76000",
+        "wait_label": "M15 종가 돌파"
+      },
+      "state": "SCENARIO_READY",
+      "strategy_id": "W01",
+      "strategy_version": "1.0.0",
+      "structural_scope": "base-1",
+      "symbol": "005930",
+      "terminal_reason": null
+    },
+    "market": "KR",
+    "no_trades": [
+      {
+        "blank_reason": null,
+        "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
+        "counterfactual": "POLICY_COUNTERFACTUAL",
+        "data_quality": "HEALTHY",
+        "decided_at": "2023-11-14T19:13:20.000000Z",
+        "evidence_refs": [
+          "read_set:1699989200000000000"
+        ],
+        "instrument_id": "KR:005930",
+        "missing_condition": "can_trigger",
+        "name": "삼성전자",
+        "outcome": null,
+        "reasons": [
+          "ENTRY_NOT_TRIGGERED"
+        ],
+        "symbol": "005930"
+      }
+    ],
+    "positions": [
+      {
+        "account_id": "KR-ACCT-1",
+        "position_id": "KR-ACCT-1:lot-kr-1"
+      }
+    ],
+    "row_defects": [],
+    "tape_links": [
+      {
+        "engine_delivery_seq": 1,
+        "kind": "CANDIDATE_TRANSITION",
+        "link_id": "CANDIDATE_TRANSITION:KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
+        "parent_link_id": null,
+        "run_id": "run-kr-1"
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    }
+  ]
+}

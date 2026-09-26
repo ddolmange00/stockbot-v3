@@ -1,0 +1,1306 @@
+//! The read-only runner adapter (`plan/UI.md` §16): what one poll reads from
+//! a Rust Shadow runner's state directory, and nothing else.
+//!
+//! * **Never a writer.** A database is opened `SQLITE_OPEN_READ_ONLY` with
+//!   `query_only`, a short busy timeout, and every poll's queries share one
+//!   deferred read transaction that ends before the poll returns: no write
+//!   lock, no checkpoint, no migration, no lease row, no file created. WAL
+//!   readers do not block the runtime's writer.
+//! * **A generation is checked, never assumed.** `PRAGMA user_version` must
+//!   be exactly the generation this build reads
+//!   ([`stock_domain::sqlite::RUNTIME_SCHEMA_VERSION`] and
+//!   [`stock_domain::sqlite::EXECUTION_SCHEMA_VERSION`]); an older or newer
+//!   file is `UNREADABLE` and its facts are absent (NOT_READY upstream), not
+//!   empty.
+//! * **Documents through their owners.** `candidate_record.record_json` is
+//!   read as [`CandidateRecordWire`] and `position_state.state_json` as
+//!   [`PositionState`] — the owning kernel's own parse and checks — and a row
+//!   that fails is a [`Defect`], not a dropped fact.
+//! * **Market attribution is the deployment's.** The runtime keeps no market
+//!   column on a candidate; the runner itself maps an instrument to its
+//!   market through `shadow_config.v1` `instruments[]`, so the adapter reads
+//!   that list ([`InstrumentMap`]) and never guesses.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde_json::Value;
+use stock_position::PositionState;
+use stock_strategy::lifecycle::CandidateRecordWire;
+
+use crate::legacy_import::SourceStatus;
+use crate::supervisor::health::{ChildHealth, SupervisorHealth};
+
+/// `runtime.sqlite`.
+pub const RUNTIME_DB: &str = "runtime.sqlite";
+/// `execution.sqlite`.
+pub const EXECUTION_DB: &str = "execution.sqlite";
+/// `human.sqlite` (generation only — its rows are the surface's own ledger).
+pub const HUMAN_DB: &str = "human.sqlite";
+/// How long a read waits on a lock before it is reported, not retried.
+pub const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Rows of one kind a poll reads at most (a bound, not a tuned figure): past
+/// it the newest are kept and the count says so.
+pub const ROW_CAP: usize = 2_000;
+/// The no-trade window a poll reads (the P-05 date picker's 23 days, with room).
+pub const NO_TRADE_WINDOW_NS: i64 = 32 * 24 * 3_600 * 1_000_000_000;
+/// How far back a closed candidate still shows on the timeline.
+pub const TIMELINE_WINDOW_NS: i64 = 3 * 24 * 3_600 * 1_000_000_000;
+
+/// `raw` at `scale` as a decimal string (`"15000.25"`), no rounding.
+pub fn decimal(raw: i64, scale: i64) -> String {
+    if scale <= 0 {
+        return raw.to_string();
+    }
+    let scale = usize::try_from(scale).unwrap_or(0).min(18);
+    let negative = raw < 0;
+    let digits = raw.unsigned_abs().to_string();
+    let padded = if digits.len() <= scale {
+        format!("{}{digits}", "0".repeat(scale + 1 - digits.len()))
+    } else {
+        digits
+    };
+    let (whole, fraction) = padded.split_at(padded.len() - scale);
+    format!("{}{whole}.{fraction}", if negative { "-" } else { "" })
+}
+
+/// Every `<name>_at_ns` column of a carried row becomes `<name>_at`, RFC 3339
+/// UTC (`null` when absent): a published time is never a raw integer.
+pub fn at_columns(row: &mut Row) {
+    let keys: Vec<String> = row
+        .keys()
+        .filter(|key| key.ends_with("_at_ns"))
+        .cloned()
+        .collect();
+    for key in keys {
+        let value = row.remove(&key);
+        let at = value
+            .as_ref()
+            .and_then(Value::as_i64)
+            .and_then(|ns| crate::legacy_import::py::rfc3339_micros(ns.div_euclid(1_000)))
+            .map_or(Value::Null, Value::String);
+        row.insert(key.trim_end_matches("_ns").to_string(), at);
+    }
+}
+
+/// A `Fixed` (price, money, qty) as a decimal string.
+pub fn fixed(value: stock_domain::numeric::Fixed) -> String {
+    decimal(value.raw(), i64::from(value.scale()))
+}
+
+/// One database file as a poll found it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DbFile {
+    /// `runtime.sqlite`, …
+    pub db: &'static str,
+    /// The file.
+    pub path: PathBuf,
+    /// `OK` (open, the expected generation), `MISSING`, `UNREADABLE`.
+    pub status: SourceStatus,
+    /// `PRAGMA user_version`, when it could be read.
+    pub generation: Option<i64>,
+    /// The generation this build reads.
+    pub expected: i64,
+    /// Why it is not `OK`.
+    pub reason: Option<String>,
+}
+
+impl DbFile {
+    fn failed(
+        db: &'static str,
+        path: PathBuf,
+        expected: i64,
+        status: SourceStatus,
+        reason: String,
+    ) -> DbFile {
+        DbFile {
+            db,
+            path,
+            status,
+            generation: None,
+            expected,
+            reason: Some(reason),
+        }
+    }
+}
+
+/// Opens `path` read-only (never creating it) and checks its generation.
+/// `Some(conn)` only for an `OK` file.
+pub fn open_checked(dir: &Path, db: &'static str, expected: i64) -> (DbFile, Option<Connection>) {
+    let path = dir.join(db);
+    if !path.is_file() {
+        return (
+            DbFile::failed(
+                db,
+                path,
+                expected,
+                SourceStatus::Missing,
+                format!(
+                    "{db} 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)"
+                ),
+            ),
+            None,
+        );
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let opened = Connection::open_with_flags(&path, flags).and_then(|conn| {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.pragma_update(None, "query_only", true)?;
+        let generation: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        Ok((conn, generation))
+    });
+    match opened {
+        Err(error) => (
+            DbFile::failed(
+                db,
+                path,
+                expected,
+                SourceStatus::Unreadable,
+                format!("{db} 를 읽기 전용으로 열 수 없음 — {error}"),
+            ),
+            None,
+        ),
+        Ok((conn, generation)) if generation == expected => (
+            DbFile {
+                db,
+                path,
+                status: SourceStatus::Ok,
+                generation: Some(generation),
+                expected,
+                reason: None,
+            },
+            Some(conn),
+        ),
+        Ok((_, generation)) => (
+            DbFile {
+                db,
+                path,
+                status: SourceStatus::Unreadable,
+                generation: Some(generation),
+                expected,
+                reason: Some(format!(
+                    "{db} 세대 {generation} — 이 표면은 세대 {expected} 만 읽음"
+                )),
+            },
+            None,
+        ),
+    }
+}
+
+/// A row that did not pass its owner's parse.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Defect {
+    /// Table.
+    pub table: &'static str,
+    /// Its key.
+    pub key: String,
+    /// Why.
+    pub reason: String,
+}
+
+// ── deployment inputs ───────────────────────────────────────────────────────
+
+/// `instrument_id → (market, venue symbol)` from the deployment's
+/// `shadow_config.v1` files.
+#[derive(Clone, Debug, Default)]
+pub struct InstrumentMap {
+    map: BTreeMap<String, (String, String)>,
+    /// Each file read: `(path, status, reason)`.
+    pub files: Vec<(PathBuf, SourceStatus, Option<String>)>,
+}
+
+impl InstrumentMap {
+    /// Reads every file whole, then closes it (the runtime and execd read the
+    /// same file; nothing holds it open). An instrument named with two
+    /// different markets is dropped from the map and reported on its file.
+    pub fn load(paths: &[PathBuf]) -> InstrumentMap {
+        let mut out = InstrumentMap::default();
+        let mut conflicts: Vec<String> = Vec::new();
+        for path in paths {
+            let text = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    out.files.push((
+                        path.clone(),
+                        SourceStatus::Missing,
+                        Some("배포 설정 파일 없음".to_string()),
+                    ));
+                    continue;
+                }
+                Err(error) => {
+                    out.files.push((
+                        path.clone(),
+                        SourceStatus::Unreadable,
+                        Some(format!("읽을 수 없음 — {error}")),
+                    ));
+                    continue;
+                }
+            };
+            let document: Value = match serde_json::from_slice(&text) {
+                Ok(value) => value,
+                Err(error) => {
+                    out.files.push((
+                        path.clone(),
+                        SourceStatus::Unreadable,
+                        Some(format!("JSON 아님 — {error}")),
+                    ));
+                    continue;
+                }
+            };
+            let Some(instruments) = document.get("instruments").and_then(Value::as_array) else {
+                out.files.push((
+                    path.clone(),
+                    SourceStatus::Unreadable,
+                    Some("instruments 목록 없음".to_string()),
+                ));
+                continue;
+            };
+            let mut skipped = 0usize;
+            for item in instruments {
+                let id = item.get("instrument_id").and_then(Value::as_str);
+                let venue = item.get("venue_symbol");
+                let market = venue.and_then(|v| v.get("market")).and_then(Value::as_str);
+                let symbol = venue.and_then(|v| v.get("symbol")).and_then(Value::as_str);
+                let (Some(id), Some(market @ ("KR" | "US")), Some(symbol)) = (id, market, symbol)
+                else {
+                    skipped += 1;
+                    continue;
+                };
+                match out.map.get(id) {
+                    Some((known, _)) if known != market => conflicts.push(id.to_string()),
+                    _ => {
+                        out.map
+                            .insert(id.to_string(), (market.to_string(), symbol.to_string()));
+                    }
+                }
+            }
+            let reason = (skipped > 0).then(|| format!("형식이 맞지 않는 종목 {skipped}건 제외"));
+            out.files.push((path.clone(), SourceStatus::Ok, reason));
+        }
+        for id in &conflicts {
+            out.map.remove(id);
+        }
+        if !conflicts.is_empty()
+            && let Some(last) = out.files.last_mut()
+        {
+            let note = format!(
+                "종목의 시장이 설정마다 다름 — 귀속하지 않음: {}",
+                conflicts.join(", ")
+            );
+            last.2 = Some(match last.2.take() {
+                Some(reason) => format!("{reason}; {note}"),
+                None => note,
+            });
+        }
+        out
+    }
+
+    /// The market of `instrument_id`, when the deployment names it.
+    pub fn market(&self, instrument_id: &str) -> Option<&str> {
+        self.map
+            .get(instrument_id)
+            .map(|(market, _)| market.as_str())
+    }
+
+    /// The venue symbol of `instrument_id`.
+    pub fn symbol(&self, instrument_id: &str) -> Option<&str> {
+        self.map
+            .get(instrument_id)
+            .map(|(_, symbol)| symbol.as_str())
+    }
+
+    /// Whether any deployment configuration was given.
+    pub fn configured(&self) -> bool {
+        !self.files.is_empty()
+    }
+}
+
+/// One published health document.
+#[derive(Clone, Debug)]
+pub enum Doc<T> {
+    /// Absent.
+    Missing,
+    /// Present but not the published shape.
+    Unreadable(String),
+    /// Parsed; also the raw document (the child's own statement is carried
+    /// verbatim, `supervisor/health.rs`).
+    Loaded(Box<T>, Value),
+}
+
+fn read_doc<T: serde::de::DeserializeOwned>(path: &Path) -> Doc<T> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Doc::Missing,
+        Err(error) => return Doc::Unreadable(format!("읽을 수 없음 — {error}")),
+    };
+    let raw: Value = match serde_json::from_slice(&bytes) {
+        Ok(raw) => raw,
+        Err(error) => return Doc::Unreadable(format!("JSON 아님 — {error}")),
+    };
+    match serde_json::from_value::<T>(raw.clone()) {
+        Ok(parsed) => Doc::Loaded(Box::new(parsed), raw),
+        Err(error) => Doc::Unreadable(format!("감독기 문서 형식이 아님 — {error}")),
+    }
+}
+
+/// `<state-dir>/health/*.json` as the supervisor published them.
+#[derive(Clone, Debug)]
+pub struct HealthDocs {
+    /// `health/stockctl.json`.
+    pub stockctl: Doc<SupervisorHealth>,
+    /// Every other `health/*.json`, by file stem, in name order.
+    pub children: Vec<(String, Doc<ChildHealth>)>,
+}
+
+impl HealthDocs {
+    /// Reads the directory; each file is read whole and closed.
+    pub fn read(state_dir: &Path) -> HealthDocs {
+        let dir = crate::supervisor::health::directory(state_dir);
+        let stockctl = read_doc::<SupervisorHealth>(&dir.join("stockctl.json"));
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .filter_map(|entry| entry.file_name().into_string().ok())
+                    .filter(|name| {
+                        name.ends_with(".json") && name != "stockctl.json" && !name.starts_with('.')
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        let children = names
+            .into_iter()
+            .map(|name| {
+                let stem = name.trim_end_matches(".json").to_string();
+                (stem, read_doc::<ChildHealth>(&dir.join(&name)))
+            })
+            .collect();
+        HealthDocs { stockctl, children }
+    }
+
+    /// The child document of `stem` (`stock-runtime`, …).
+    pub fn child(&self, stem: &str) -> Option<&Doc<ChildHealth>> {
+        self.children
+            .iter()
+            .find(|(name, _)| name == stem)
+            .map(|(_, doc)| doc)
+    }
+}
+
+// ── rows ────────────────────────────────────────────────────────────────────
+
+/// `execution_accounts`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub account_id: String,
+    pub market: String,
+    pub currency: String,
+    pub scale: i64,
+    pub opening: i64,
+    pub cash: i64,
+    pub reserved: i64,
+    pub deployed: i64,
+    pub open_fee_basis: i64,
+    pub accrued_fee: i64,
+    pub realized_pnl: i64,
+    pub revision: i64,
+}
+
+/// `kill_switch` + `human_account_control` of one account.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Control {
+    pub kill: Option<(bool, String, String, i64)>,
+    pub human: Option<(i64, bool, bool, i64)>,
+}
+
+/// One candidate row, parsed by its owner.
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    pub instrument_id: String,
+    pub record: CandidateRecordWire,
+}
+
+/// `position_state`, parsed by its owner.
+#[derive(Clone, Debug)]
+pub struct Position {
+    pub position_id: String,
+    pub account_id: String,
+    pub instrument_id: String,
+    pub lot_id: String,
+    pub applied_cursor: i64,
+    pub row_version: i64,
+    pub updated_at_ns: i64,
+    pub state: PositionState,
+    pub state_raw: Value,
+    pub sidecar: Value,
+}
+
+/// `no_trade_record` (lenient: the table's CHECKs already hold the keys).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoTrade {
+    pub candidate_id: String,
+    pub instrument_id: String,
+    pub decided_at_ns: i64,
+    pub counterfactual: String,
+    pub data_quality: String,
+    pub reasons: Vec<String>,
+    pub record: Value,
+    pub outcome: Option<(i64, Value)>,
+}
+
+/// `open_positions`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lot {
+    pub position_id: String,
+    pub account_id: String,
+    pub market: String,
+    pub instrument_id: String,
+    pub qty: String,
+    pub avg_price: String,
+    pub strategy: String,
+    pub package_version: String,
+    pub scenario_id: String,
+    pub scenario_revision: i64,
+    pub opened_at_ns: i64,
+    pub updated_at_ns: i64,
+    pub state_revision: i64,
+}
+
+/// A runtime-side row carried as JSON (reservations, pending buys, open orders).
+pub type Row = serde_json::Map<String, Value>;
+
+/// `decision_run` + its tape's recency.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub run_id: String,
+    pub account_id: String,
+    pub replay_mode: String,
+    pub opened_at_ns: i64,
+    pub sealed_at_ns: Option<i64>,
+    pub link_count: i64,
+    pub last_seq: Option<i64>,
+    pub last_kind: Option<String>,
+}
+
+/// `writer_lease`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lease {
+    pub db: &'static str,
+    pub writer: String,
+    pub pid: i64,
+    pub acquired_at_ns: i64,
+    pub heartbeat_ns: i64,
+}
+
+/// `alerts`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Alert {
+    pub alert_id: String,
+    pub severity: String,
+    pub state: String,
+    pub incident_id: Option<String>,
+    pub first_seen_ns: i64,
+    pub last_seen_ns: i64,
+    pub count: i64,
+    pub evidence: Value,
+}
+
+/// The registry's active deployment set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Packages {
+    pub active_revision: Option<i64>,
+    /// `(strategy_id, package_id, version, runtime_state)`.
+    pub members: Vec<(String, String, Option<String>, String)>,
+}
+
+/// What one poll read from `runtime.sqlite`.
+#[derive(Clone, Debug, Default)]
+pub struct RuntimeFacts {
+    pub accounts: Vec<Account>,
+    pub controls: BTreeMap<String, Control>,
+    /// Every open candidate.
+    pub open: Vec<Candidate>,
+    /// Closed candidates ended within [`TIMELINE_WINDOW_NS`] (the newest [`ROW_CAP`]).
+    pub recently_closed: Vec<Candidate>,
+    /// `(instrument_id, terminal_reason, count)` over every closed candidate.
+    pub closed_counts: Vec<(String, String, i64)>,
+    /// `instrument_id → (family, decision_at_ns)`.
+    pub families: BTreeMap<String, (String, i64)>,
+    /// No-trade records decided within [`NO_TRADE_WINDOW_NS`] (the newest [`ROW_CAP`]).
+    pub no_trades: Vec<NoTrade>,
+    /// Every `position_state` row whose phase is not CLOSED.
+    pub positions: Vec<Position>,
+    /// Closed positions per account.
+    pub closed_positions: BTreeMap<String, i64>,
+    pub lots: Vec<Lot>,
+    pub reservations: Vec<(String, Row)>,
+    pub pending_buys: Vec<(String, Row)>,
+    pub open_orders: Vec<(String, Row)>,
+    pub runs: Vec<Run>,
+    pub issued_seq: Option<i64>,
+    pub journal_at_ns: Option<i64>,
+    pub alerts: Vec<Alert>,
+    pub packages: Packages,
+    pub lease: Option<Lease>,
+    pub defects: Vec<Defect>,
+}
+
+/// `execution.sqlite fills`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fill {
+    pub fill_id: String,
+    pub order_id: String,
+    pub account_id: String,
+    pub instrument_id: String,
+    pub side: String,
+    pub qty: String,
+    pub price: String,
+    pub fee: String,
+    pub attribution: String,
+    pub occurred_at_ns: i64,
+}
+
+/// What one poll read from `execution.sqlite`.
+#[derive(Clone, Debug, Default)]
+pub struct ExecFacts {
+    /// The newest [`ROW_CAP`] fills.
+    pub fills: Vec<Fill>,
+    /// The newest [`ROW_CAP`] orders, as JSON rows, with their account.
+    pub orders: Vec<(String, Row)>,
+    pub lease: Option<Lease>,
+}
+
+// ── queries ─────────────────────────────────────────────────────────────────
+
+type Sql<T> = rusqlite::Result<T>;
+
+fn lease(conn: &Connection, db: &'static str) -> Sql<Option<Lease>> {
+    conn.query_row(
+        "SELECT writer, pid, acquired_at_ns, heartbeat_ns FROM writer_lease LIMIT 1",
+        [],
+        |r| {
+            Ok(Lease {
+                db,
+                writer: r.get(0)?,
+                pid: r.get(1)?,
+                acquired_at_ns: r.get(2)?,
+                heartbeat_ns: r.get(3)?,
+            })
+        },
+    )
+    .optional()
+}
+
+fn candidate_rows(
+    conn: &Connection,
+    sql: &str,
+    args: &[&dyn rusqlite::ToSql],
+    defects: &mut Vec<Defect>,
+) -> Sql<Vec<Candidate>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(args, |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (candidate_id, instrument_id, json) = row?;
+        match serde_json::from_str::<CandidateRecordWire>(&json) {
+            Ok(record) => out.push(Candidate {
+                instrument_id,
+                record,
+            }),
+            Err(error) => defects.push(Defect {
+                table: "candidate_record",
+                key: candidate_id,
+                reason: format!("CandidateRecordWire 로 읽을 수 없음 — {error}"),
+            }),
+        }
+    }
+    Ok(out)
+}
+
+/// One open candidate by id (request-time).
+pub fn candidate_by_id(
+    conn: &Connection,
+    candidate_id: &str,
+) -> Sql<Option<Result<Candidate, String>>> {
+    conn.query_row(
+        "SELECT instrument_id, record_json FROM candidate_record WHERE candidate_id = ?1",
+        [candidate_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )
+    .optional()
+    .map(|found| {
+        found.map(|(instrument_id, json)| {
+            serde_json::from_str::<CandidateRecordWire>(&json)
+                .map(|record| Candidate {
+                    instrument_id,
+                    record,
+                })
+                .map_err(|error| format!("CandidateRecordWire 로 읽을 수 없음 — {error}"))
+        })
+    })
+}
+
+/// Candidates of one lane, newest first (request-time). `state` and the
+/// optional `entry_state`/`terminal_reason` are the table's own vocabulary.
+pub fn lane_rows(
+    conn: &Connection,
+    state: &str,
+    detail: Option<&str>,
+    defects: &mut Vec<Defect>,
+) -> Sql<Vec<Candidate>> {
+    let order = if state == "CLOSED" {
+        "ended_at_ns DESC"
+    } else {
+        "created_at_ns DESC"
+    };
+    let (filter, arg) = match (state, detail) {
+        ("CLOSED", Some(reason)) => ("state = 'CLOSED' AND terminal_reason = ?1", Some(reason)),
+        ("SCENARIO_READY", Some(entry)) => {
+            ("state = 'SCENARIO_READY' AND entry_state = ?1", Some(entry))
+        }
+        _ => ("state = ?1", Some(state)),
+    };
+    let sql = format!(
+        "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE {filter} ORDER BY {order}, candidate_id"
+    );
+    let arg = arg.unwrap_or(state).to_string();
+    candidate_rows(conn, &sql, &[&arg], defects)
+}
+
+fn position_rows(
+    conn: &Connection,
+    sql: &str,
+    args: &[&dyn rusqlite::ToSql],
+    defects: &mut Vec<Defect>,
+) -> Sql<Vec<Position>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(args, |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, i64>(5)?,
+            r.get::<_, i64>(6)?,
+            r.get::<_, String>(7)?,
+            r.get::<_, String>(8)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (
+            position_id,
+            account_id,
+            instrument_id,
+            lot_id,
+            applied_cursor,
+            row_version,
+            updated_at_ns,
+            state_json,
+            sidecar_json,
+        ) = row?;
+        let parsed = serde_json::from_str::<PositionState>(&state_json)
+            .map_err(|error| format!("PositionState 로 읽을 수 없음 — {error}"))
+            .and_then(|state| {
+                let raw: Value =
+                    serde_json::from_str(&state_json).map_err(|error| error.to_string())?;
+                let sidecar: Value = serde_json::from_str(&sidecar_json)
+                    .map_err(|error| format!("sidecar_json — {error}"))?;
+                Ok((state, raw, sidecar))
+            });
+        match parsed {
+            Ok((state, state_raw, sidecar)) => out.push(Position {
+                position_id,
+                account_id,
+                instrument_id,
+                lot_id,
+                applied_cursor,
+                row_version,
+                updated_at_ns,
+                state,
+                state_raw,
+                sidecar,
+            }),
+            Err(reason) => defects.push(Defect {
+                table: "position_state",
+                key: position_id,
+                reason,
+            }),
+        }
+    }
+    Ok(out)
+}
+
+const POSITION_COLUMNS: &str = "position_id, account_id, instrument_id, lot_id, applied_cursor, row_version, updated_at_ns, state_json, sidecar_json";
+
+/// One position by id (request-time).
+pub fn position_by_id(
+    conn: &Connection,
+    position_id: &str,
+) -> Sql<Option<Result<Position, String>>> {
+    let mut defects = Vec::new();
+    let rows = position_rows(
+        conn,
+        &format!("SELECT {POSITION_COLUMNS} FROM position_state WHERE position_id = ?1"),
+        &[&position_id],
+        &mut defects,
+    )?;
+    Ok(
+        match (rows.into_iter().next(), defects.into_iter().next()) {
+            (Some(position), _) => Some(Ok(position)),
+            (None, Some(defect)) => Some(Err(defect.reason)),
+            (None, None) => None,
+        },
+    )
+}
+
+/// Positions of one account and instrument (request-time, for P-02).
+pub fn position_ids_for(conn: &Connection, instrument_id: &str) -> Sql<Vec<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT position_id, account_id FROM position_state WHERE instrument_id = ?1 ORDER BY updated_at_ns DESC, position_id")?;
+    let rows = stmt.query_map([instrument_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+fn no_trade_from(
+    row: (
+        String,
+        i64,
+        String,
+        String,
+        String,
+        Option<i64>,
+        Option<String>,
+    ),
+) -> Result<NoTrade, Defect> {
+    let (candidate_id, decided_at_ns, counterfactual, data_quality, json, labeled, label) = row;
+    let record: Value = serde_json::from_str(&json).map_err(|error| Defect {
+        table: "no_trade_record",
+        key: format!("{candidate_id}@{decided_at_ns}"),
+        reason: format!("record_json — {error}"),
+    })?;
+    let reasons = record
+        .get("reasons")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let instrument_id = record
+        .get("instrument_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let outcome = match (labeled, label) {
+        (Some(at), Some(text)) => Some((at, serde_json::from_str(&text).unwrap_or(Value::Null))),
+        _ => None,
+    };
+    Ok(NoTrade {
+        candidate_id,
+        instrument_id,
+        decided_at_ns,
+        counterfactual,
+        data_quality,
+        reasons,
+        record,
+        outcome,
+    })
+}
+
+const NO_TRADE_SELECT: &str = "SELECT r.candidate_id, r.decided_at_ns, r.counterfactual, r.data_quality, r.record_json, o.labeled_at_ns, o.label_json \
+     FROM no_trade_record r LEFT JOIN no_trade_outcome o ON o.candidate_id = r.candidate_id AND o.decided_at_ns = r.decided_at_ns";
+
+fn no_trade_rows(
+    conn: &Connection,
+    filter: &str,
+    args: &[&dyn rusqlite::ToSql],
+    limit: usize,
+    defects: &mut Vec<Defect>,
+) -> Sql<Vec<NoTrade>> {
+    let sql = format!(
+        "{NO_TRADE_SELECT} {filter} ORDER BY r.decided_at_ns DESC, r.candidate_id LIMIT {limit}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(args, |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        match no_trade_from(row?) {
+            Ok(record) => out.push(record),
+            Err(defect) => defects.push(defect),
+        }
+    }
+    Ok(out)
+}
+
+/// No-trade records decided in `[from_ns, to_ns)` (request-time, P-05).
+pub fn no_trades_between(
+    conn: &Connection,
+    from_ns: i64,
+    to_ns: i64,
+    defects: &mut Vec<Defect>,
+) -> Sql<Vec<NoTrade>> {
+    no_trade_rows(
+        conn,
+        "WHERE r.decided_at_ns >= ?1 AND r.decided_at_ns < ?2",
+        &[&from_ns, &to_ns],
+        ROW_CAP * 5,
+        defects,
+    )
+}
+
+/// No-trade records of one candidate, newest first (request-time, P-02).
+pub fn no_trades_of(
+    conn: &Connection,
+    candidate_id: &str,
+    defects: &mut Vec<Defect>,
+) -> Sql<Vec<NoTrade>> {
+    no_trade_rows(
+        conn,
+        "WHERE r.candidate_id = ?1",
+        &[&candidate_id],
+        100,
+        defects,
+    )
+}
+
+/// Tape links naming `needle` in their id, newest first (request-time, P-02).
+pub fn tape_links_naming(conn: &Connection, needle: &str) -> Sql<Vec<Row>> {
+    let mut stmt = conn.prepare(
+        "SELECT run_id, link_id, parent_link_id, kind, engine_delivery_seq FROM decision_tape_link \
+         WHERE instr(link_id, ?1) > 0 ORDER BY engine_delivery_seq DESC, priority_class DESC, source_seq DESC, stable_id DESC LIMIT 100",
+    )?;
+    let rows = stmt.query_map([needle], |r| {
+        let mut row = Row::new();
+        row.insert("run_id".into(), Value::String(r.get(0)?));
+        row.insert("link_id".into(), Value::String(r.get(1)?));
+        row.insert(
+            "parent_link_id".into(),
+            r.get::<_, Option<String>>(2)?
+                .map_or(Value::Null, Value::String),
+        );
+        row.insert("kind".into(), Value::String(r.get(3)?));
+        row.insert(
+            "engine_delivery_seq".into(),
+            Value::from(r.get::<_, i64>(4)?),
+        );
+        Ok(row)
+    })?;
+    rows.collect()
+}
+
+/// `execution_lot_events` of one account and instrument, causal order (request-time, P-03).
+pub fn lot_events(conn: &Connection, account_id: &str, instrument_id: &str) -> Sql<Vec<Row>> {
+    let mut stmt = conn.prepare(
+        "SELECT causal_seq, fill_id, price_raw, price_scale, allocator_json FROM execution_lot_events \
+         WHERE account_id = ?1 AND instrument_id = ?2 ORDER BY causal_seq LIMIT 500",
+    )?;
+    let rows = stmt.query_map(params![account_id, instrument_id], |r| {
+        let mut row = Row::new();
+        row.insert("causal_seq".into(), Value::from(r.get::<_, i64>(0)?));
+        row.insert("fill_id".into(), Value::String(r.get(1)?));
+        row.insert("price".into(), Value::String(decimal(r.get(2)?, r.get(3)?)));
+        let allocator: String = r.get(4)?;
+        row.insert(
+            "allocator".into(),
+            serde_json::from_str(&allocator).unwrap_or(Value::Null),
+        );
+        Ok(row)
+    })?;
+    rows.collect()
+}
+
+fn json_rows(
+    conn: &Connection,
+    sql: &str,
+    args: &[&dyn rusqlite::ToSql],
+    money: &[(&str, &str, &str)],
+) -> Sql<Vec<(String, Row)>> {
+    let mut stmt = conn.prepare(sql)?;
+    let names: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let rows = stmt.query_map(args, |r| {
+        let mut row = Row::new();
+        for (index, name) in names.iter().enumerate() {
+            let value = match r.get_ref(index)? {
+                rusqlite::types::ValueRef::Null => Value::Null,
+                rusqlite::types::ValueRef::Integer(n) => Value::from(n),
+                rusqlite::types::ValueRef::Real(x) => Value::from(x),
+                rusqlite::types::ValueRef::Text(text) => {
+                    Value::String(String::from_utf8_lossy(text).into_owned())
+                }
+                rusqlite::types::ValueRef::Blob(_) => Value::Null,
+            };
+            row.insert(name.clone(), value);
+        }
+        // `<raw column>`, `<scale column>` → a decimal under `<name>`.
+        for (name, raw, scale) in money {
+            let raw_value = row.remove(*raw);
+            let scale_value = row.get(*scale).and_then(Value::as_i64);
+            let decimal_value = match (raw_value.as_ref().and_then(Value::as_i64), scale_value) {
+                (Some(raw), Some(scale)) => Value::String(decimal(raw, scale)),
+                _ => Value::Null,
+            };
+            row.insert((*name).to_string(), decimal_value);
+        }
+        for (_, _, scale) in money {
+            row.remove(*scale);
+        }
+        at_columns(&mut row);
+        let account = row
+            .get("account_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        Ok((account, row))
+    })?;
+    rows.collect()
+}
+
+/// Everything the published models need from `runtime.sqlite`, in one read
+/// transaction. `now_ns` bounds the no-trade and timeline windows.
+pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
+    let tx = conn.unchecked_transaction()?;
+    let mut facts = RuntimeFacts::default();
+    {
+        let mut stmt = tx.prepare(
+            "SELECT account_id, market, currency, scale, opening_raw, cash_raw, reserved_raw, deployed_raw, \
+             open_fee_basis_raw, accrued_fee_raw, realized_pnl_raw, revision FROM execution_accounts ORDER BY market, account_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Account {
+                account_id: r.get(0)?,
+                market: r.get(1)?,
+                currency: r.get(2)?,
+                scale: r.get(3)?,
+                opening: r.get(4)?,
+                cash: r.get(5)?,
+                reserved: r.get(6)?,
+                deployed: r.get(7)?,
+                open_fee_basis: r.get(8)?,
+                accrued_fee: r.get(9)?,
+                realized_pnl: r.get(10)?,
+                revision: r.get(11)?,
+            })
+        })?;
+        facts.accounts = rows.collect::<Sql<_>>()?;
+    }
+    {
+        let mut stmt = tx.prepare(
+            "SELECT account_id, engaged, reason, actor, engaged_at_unix_s FROM kill_switch",
+        )?;
+        for row in stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })? {
+            let (account, engaged, reason, actor, at) = row?;
+            facts.controls.entry(account).or_default().kill =
+                Some((engaged == 1, reason, actor, at));
+        }
+        let mut stmt = tx.prepare("SELECT account_id, revision, paused, reconcile_requested, updated_at_ns FROM human_account_control")?;
+        for row in stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })? {
+            let (account, revision, paused, reconcile, at) = row?;
+            facts.controls.entry(account).or_default().human =
+                Some((revision, paused == 1, reconcile == 1, at));
+        }
+    }
+    let mut defects = Vec::new();
+    facts.open = candidate_rows(
+        &tx,
+        "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE state <> 'CLOSED' ORDER BY created_at_ns DESC, candidate_id",
+        &[],
+        &mut defects,
+    )?;
+    let since = now_ns.saturating_sub(TIMELINE_WINDOW_NS);
+    facts.recently_closed = candidate_rows(
+        &tx,
+        &format!(
+            "SELECT candidate_id, instrument_id, record_json FROM candidate_record WHERE state = 'CLOSED' AND ended_at_ns >= ?1 ORDER BY ended_at_ns DESC, candidate_id LIMIT {ROW_CAP}"
+        ),
+        &[&since],
+        &mut defects,
+    )?;
+    {
+        let mut stmt = tx.prepare("SELECT instrument_id, terminal_reason, count(*) FROM candidate_record WHERE state = 'CLOSED' GROUP BY instrument_id, terminal_reason")?;
+        facts.closed_counts = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Sql<_>>()?;
+        let mut stmt =
+            tx.prepare("SELECT instrument_id, family, decision_at_ns FROM instrument_family")?;
+        for row in stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })? {
+            let (instrument, family, at) = row?;
+            facts.families.insert(instrument, (family, at));
+        }
+    }
+    let window = now_ns.saturating_sub(NO_TRADE_WINDOW_NS);
+    facts.no_trades = no_trade_rows(
+        &tx,
+        "WHERE r.decided_at_ns >= ?1",
+        &[&window],
+        ROW_CAP * 5,
+        &mut defects,
+    )?;
+    facts.positions = position_rows(
+        &tx,
+        &format!(
+            "SELECT {POSITION_COLUMNS} FROM position_state WHERE json_extract(state_json, '$.phase') IS NOT 'CLOSED' ORDER BY updated_at_ns DESC, position_id"
+        ),
+        &[],
+        &mut defects,
+    )?;
+    {
+        let mut stmt = tx.prepare("SELECT account_id, count(*) FROM position_state WHERE json_extract(state_json, '$.phase') IS 'CLOSED' GROUP BY account_id")?;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (account, count) = row?;
+            facts.closed_positions.insert(account, count);
+        }
+        let mut stmt = tx.prepare(
+            "SELECT position_id, account_id, market, instrument_id, qty_raw, qty_scale, avg_price_raw, price_scale, \
+             management_owner_strategy, package_version, originating_scenario_id, originating_scenario_revision, \
+             opened_at_ns, updated_at_ns, state_revision FROM open_positions ORDER BY opened_at_ns DESC, position_id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Lot {
+                position_id: r.get(0)?,
+                account_id: r.get(1)?,
+                market: r.get(2)?,
+                instrument_id: r.get(3)?,
+                qty: decimal(r.get(4)?, r.get(5)?),
+                avg_price: decimal(r.get(6)?, r.get(7)?),
+                strategy: r.get(8)?,
+                package_version: r.get(9)?,
+                scenario_id: r.get(10)?,
+                scenario_revision: r.get(11)?,
+                opened_at_ns: r.get(12)?,
+                updated_at_ns: r.get(13)?,
+                state_revision: r.get(14)?,
+            })
+        })?;
+        facts.lots = rows.collect::<Sql<_>>()?;
+    }
+    facts.reservations = json_rows(
+        &tx,
+        "SELECT reservation_id, account_id, strategy_id, scenario_id, scenario_revision, amount_raw, amount_scale, currency, \
+         reservation_class, state, created_at_ns, expires_at_ns FROM capital_reservations \
+         WHERE state IN ('REQUESTED','PREPARED','SUBMITTING','BROKER_ACK','PARTIAL','UNKNOWN','RECOVERY_LOCK') \
+         ORDER BY created_at_ns DESC, reservation_id",
+        &[],
+        &[("amount", "amount_raw", "amount_scale")],
+    )?;
+    facts.pending_buys = json_rows(
+        &tx,
+        "SELECT pending_id, account_id, instrument_id, intent_id, reservation_id, qty_raw, qty_scale, rung_id, created_at_ns \
+         FROM pending_buys ORDER BY created_at_ns DESC, pending_id",
+        &[],
+        &[("qty", "qty_raw", "qty_scale")],
+    )?;
+    facts.open_orders = json_rows(
+        &tx,
+        "SELECT intent_id, account_id, instrument_id, side, order_kind, qty_raw, qty_scale, limit_price_raw, price_scale, state, \
+         scenario_id, scenario_revision, rung_id, created_at_ns, updated_at_ns FROM open_orders \
+         WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') ORDER BY created_at_ns DESC, intent_id",
+        &[],
+        &[
+            ("qty", "qty_raw", "qty_scale"),
+            ("limit_price", "limit_price_raw", "price_scale"),
+        ],
+    )?;
+    {
+        let mut stmt = tx.prepare(
+            "SELECT r.run_id, r.account_id, r.replay_mode, r.opened_at_ns, s.sealed_at_ns, \
+             (SELECT count(*) FROM decision_tape_link l WHERE l.run_id = r.run_id), \
+             (SELECT max(engine_delivery_seq) FROM decision_tape_link l WHERE l.run_id = r.run_id), \
+             (SELECT kind FROM decision_tape_link l WHERE l.run_id = r.run_id \
+                ORDER BY engine_delivery_seq DESC, priority_class DESC, source_seq DESC, stable_id DESC LIMIT 1) \
+             FROM decision_run r LEFT JOIN decision_tape_seal s ON s.run_id = r.run_id ORDER BY r.opened_at_ns DESC, r.run_id LIMIT 50",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Run {
+                run_id: r.get(0)?,
+                account_id: r.get(1)?,
+                replay_mode: r.get(2)?,
+                opened_at_ns: r.get(3)?,
+                sealed_at_ns: r.get(4)?,
+                link_count: r.get(5)?,
+                last_seq: r.get(6)?,
+                last_kind: r.get(7)?,
+            })
+        })?;
+        facts.runs = rows.collect::<Sql<_>>()?;
+        facts.issued_seq = tx
+            .query_row("SELECT issued FROM engine_sequence WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        facts.journal_at_ns =
+            tx.query_row("SELECT max(recorded_at_ns) FROM runner_journal", [], |r| {
+                r.get(0)
+            })?;
+    }
+    {
+        let mut stmt = tx.prepare(
+            "SELECT alert_id, severity, state, incident_id, first_seen_ns, last_seen_ns, count, evidence_json FROM alerts \
+             ORDER BY last_seen_ns DESC, alert_id LIMIT 200",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let evidence: String = r.get(7)?;
+            Ok(Alert {
+                alert_id: r.get(0)?,
+                severity: r.get(1)?,
+                state: r.get(2)?,
+                incident_id: r.get(3)?,
+                first_seen_ns: r.get(4)?,
+                last_seen_ns: r.get(5)?,
+                count: r.get(6)?,
+                evidence: serde_json::from_str(&evidence).unwrap_or(Value::String(evidence)),
+            })
+        })?;
+        facts.alerts = rows.collect::<Sql<_>>()?;
+    }
+    {
+        facts.packages.active_revision = tx
+            .query_row(
+                "SELECT revision FROM active_pointer WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(revision) = facts.packages.active_revision {
+            let mut stmt = tx.prepare(
+                "SELECT m.strategy_id, m.package_id, p.version, m.runtime_state FROM deployment_member m \
+                 LEFT JOIN package_record p ON p.package_id = m.package_id WHERE m.revision = ?1 ORDER BY m.strategy_id",
+            )?;
+            facts.packages.members = stmt
+                .query_map([revision], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<Sql<_>>()?;
+        }
+    }
+    facts.lease = lease(&tx, RUNTIME_DB)?;
+    facts.defects = defects;
+    tx.finish()?;
+    Ok(facts)
+}
+
+const FILL_COLUMNS: &str = "fill_id, order_id, account_id, instrument_id, side, qty_raw, qty_scale, price_raw, price_scale, fee_raw, fee_scale, attribution, occurred_at_ns";
+
+fn fill_of(r: &rusqlite::Row<'_>) -> Sql<Fill> {
+    Ok(Fill {
+        fill_id: r.get(0)?,
+        order_id: r.get(1)?,
+        account_id: r.get(2)?,
+        instrument_id: r.get(3)?,
+        side: r.get(4)?,
+        qty: decimal(r.get(5)?, r.get(6)?),
+        price: decimal(r.get(7)?, r.get(8)?),
+        fee: decimal(r.get(9)?, r.get(10)?),
+        attribution: r.get(11)?,
+        occurred_at_ns: r.get(12)?,
+    })
+}
+
+/// Fills of one account and instrument, newest first (request-time, P-03).
+pub fn fills_of(conn: &Connection, account_id: &str, instrument_id: &str) -> Sql<Vec<Fill>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {FILL_COLUMNS} FROM fills WHERE account_id = ?1 AND instrument_id = ?2 ORDER BY occurred_at_ns DESC, fill_id LIMIT 500"
+    ))?;
+    let rows = stmt.query_map(params![account_id, instrument_id], fill_of)?;
+    rows.collect()
+}
+
+/// Everything the published models need from `execution.sqlite`.
+pub fn exec_facts(conn: &Connection) -> Sql<ExecFacts> {
+    let tx = conn.unchecked_transaction()?;
+    let mut facts = ExecFacts::default();
+    {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT {FILL_COLUMNS} FROM fills ORDER BY occurred_at_ns DESC, fill_id LIMIT {ROW_CAP}"
+        ))?;
+        facts.fills = stmt.query_map([], fill_of)?.collect::<Sql<_>>()?;
+    }
+    facts.orders = json_rows(
+        &tx,
+        &format!(
+            "SELECT order_id, intent_id, account_id, instrument_id, side, order_kind, qty_raw, qty_scale, filled_qty_raw, \
+             limit_price_raw, price_scale, state, execution_mode, submitted_at_ns, updated_at_ns FROM orders \
+             ORDER BY updated_at_ns DESC, order_id LIMIT {ROW_CAP}"
+        ),
+        &[],
+        &[],
+    )?
+    .into_iter()
+    .map(|(account, mut row)| {
+        let scale = row.remove("qty_scale").and_then(|v| v.as_i64()).unwrap_or(0);
+        let price_scale = row.remove("price_scale").and_then(|v| v.as_i64()).unwrap_or(0);
+        for (name, raw, s) in [("qty", "qty_raw", scale), ("filled_qty", "filled_qty_raw", scale), ("limit_price", "limit_price_raw", price_scale)] {
+            let value = row.remove(raw).and_then(|v| v.as_i64()).map_or(Value::Null, |raw| Value::String(decimal(raw, s)));
+            row.insert(name.to_string(), value);
+        }
+        (account, row)
+    })
+    .collect();
+    facts.lease = lease(&tx, EXECUTION_DB)?;
+    tx.finish()?;
+    Ok(facts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimals_keep_every_digit() {
+        assert_eq!(decimal(20_000_000, 0), "20000000");
+        assert_eq!(decimal(1_500_025, 2), "15000.25");
+        assert_eq!(decimal(5, 3), "0.005");
+        assert_eq!(decimal(-5, 3), "-0.005");
+        assert_eq!(decimal(-1_500_025, 2), "-15000.25");
+        assert_eq!(decimal(0, 2), "0.00");
+        assert_eq!(decimal(i64::MIN, 0), i64::MIN.to_string());
+    }
+}

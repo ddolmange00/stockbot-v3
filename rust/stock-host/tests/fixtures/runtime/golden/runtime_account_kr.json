@@ -1,0 +1,187 @@
+{
+  "data": {
+    "account": {
+      "account_id": "KR-ACCT-1",
+      "accrued_fee": "50",
+      "cash": "9969950",
+      "currency": "KRW",
+      "deployed": "30000",
+      "open_fee_basis": "50",
+      "opening": "10000000",
+      "realized_pnl": "0",
+      "reserved": "0",
+      "revision": 5,
+      "scale": 0
+    },
+    "account_blank_reason": null,
+    "book_blank_reason": null,
+    "control": {
+      "blank_reason": "제어 기록 없음",
+      "kill": {
+        "actor": null,
+        "engaged": false,
+        "engaged_at": null,
+        "reason": null
+      },
+      "paused": false,
+      "reconcile_requested": false,
+      "revision": null,
+      "updated_at": null
+    },
+    "execution_blank_reason": null,
+    "fills": [
+      {
+        "attribution": "ORDER_ID",
+        "blank_reason": null,
+        "fee": "50",
+        "fill_id": "12ec309884e904dd61b8d120fcf7ac97d842797c1295655a4ddb75d87b4fc6b1",
+        "instrument_id": "KR:005930",
+        "name": "삼성전자",
+        "occurred_at": "2023-11-14T22:13:20.000000Z",
+        "order_id": "i-kr-1",
+        "price": "1000",
+        "qty": "30",
+        "side": "BUY",
+        "symbol": "005930"
+      }
+    ],
+    "gaps": [
+      {
+        "field": "broker_account",
+        "reason": "Toss 실계좌 조회 모델 없음 — 이 절은 Shadow 가상 장부(브로커 계좌 아님 · 주문 없음)"
+      },
+      {
+        "field": "combined",
+        "reason": "국장·미장 합산은 환율 생산자가 없어 싣지 않음"
+      },
+      {
+        "field": "growth_curve",
+        "reason": "입금 보정 NAV 곡선 생산자 없음"
+      },
+      {
+        "field": "plan_compliance",
+        "reason": "보유 계획 준수 조회 모델 없음"
+      },
+      {
+        "field": "unrealized_pnl",
+        "reason": "평가 손익 생산자 없음"
+      }
+    ],
+    "lots": [
+      {
+        "avg_price": "1000",
+        "blank_reason": null,
+        "instrument_id": "KR:005930",
+        "name": "삼성전자",
+        "opened_at": "2023-11-14T22:13:20.000000Z",
+        "package_version": "1.0.0",
+        "position_id": "KR-ACCT-1:lot-kr-1",
+        "qty": "30",
+        "scenario_id": "scn-W01",
+        "scenario_revision": 3,
+        "state_revision": 1,
+        "strategy": "W01",
+        "symbol": "005930",
+        "updated_at": "2023-11-14T22:13:20.000000Z"
+      }
+    ],
+    "market": "KR",
+    "open_orders": [],
+    "orders": [
+      {
+        "account_id": "KR-ACCT-1",
+        "blank_reason": null,
+        "execution_mode": "SHADOW",
+        "filled_qty": "30",
+        "instrument_id": "KR:005930",
+        "intent_id": "i-kr-1",
+        "limit_price": null,
+        "name": "삼성전자",
+        "order_id": "i-kr-1",
+        "order_kind": "MARKET",
+        "qty": "30",
+        "side": "BUY",
+        "state": "FILLED",
+        "submitted_at": "2023-11-14T22:13:20.000000Z",
+        "symbol": "005930",
+        "updated_at": "2023-11-14T22:13:20.000000Z"
+      }
+    ],
+    "pending_buys": [],
+    "reservations": [],
+    "row_defects": [],
+    "runtime_source": {
+      "as_of": "2023-11-14T22:13:20.000000Z",
+      "as_of_basis": "RUNNER_JOURNAL",
+      "as_of_blank_reason": null,
+      "blank_reason": null,
+      "deployments": [
+        {
+          "execution": {
+            "blank_reason": null,
+            "expected_generation": 5,
+            "generation": 5,
+            "status": "OK"
+          },
+          "markets": [
+            "KR",
+            "US"
+          ],
+          "runtime": {
+            "blank_reason": null,
+            "expected_generation": 9,
+            "generation": 9,
+            "status": "OK"
+          },
+          "state_dir": "<state>"
+        }
+      ],
+      "kind": "RUNTIME",
+      "status": "READY"
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_stockctl",
+      "path": "<state>/health/stockctl.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-execd.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-runtime.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-surface.json",
+      "status": "OK"
+    }
+  ]
+}

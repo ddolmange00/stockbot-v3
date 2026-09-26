@@ -41,6 +41,7 @@ use super::envelope::{Effort, Published, SourceFile, stable_key};
 use super::hub::Hub;
 use super::market_context::{self, LakeFeatures};
 use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
+use super::runtime::{self, RuntimeConfig, RuntimeRead};
 use crate::legacy_import::reports::{Catalog, ReportEntry};
 use crate::legacy_import::rules::OsProcessQuery;
 use crate::legacy_import::universe::UniverseItem;
@@ -109,6 +110,7 @@ impl Drop for RunningGuard<'_> {
 #[derive(Debug)]
 struct Slot {
     schema: &'static str,
+    kind: &'static str,
     published: RwLock<Arc<Published>>,
 }
 
@@ -139,10 +141,20 @@ pub enum Model {
     SessionReports,
     /// `ui.market_context.v1` — market-scope features from the lake (DAT-22).
     MarketContext,
+    /// `ui.runtime_auto.v1`, KR (plan/UI.md §16).
+    RuntimeAutoKr,
+    /// `ui.runtime_auto.v1`, US.
+    RuntimeAutoUs,
+    /// `ui.runtime_account.v1`, KR.
+    RuntimeAccountKr,
+    /// `ui.runtime_account.v1`, US.
+    RuntimeAccountUs,
+    /// `ui.runtime_health.v1`.
+    RuntimeSystem,
 }
 
 impl Model {
-    const ALL: [Model; 12] = [
+    const ALL: [Model; 17] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -155,6 +167,11 @@ impl Model {
         Model::CandidatesFull,
         Model::SessionReports,
         Model::MarketContext,
+        Model::RuntimeAutoKr,
+        Model::RuntimeAutoUs,
+        Model::RuntimeAccountKr,
+        Model::RuntimeAccountUs,
+        Model::RuntimeSystem,
     ];
 
     /// `(invalidation topic, schema)`. The two candidate views are separate
@@ -174,6 +191,42 @@ impl Model {
             Model::CandidatesFull => ("candidates_full", briefing::CANDIDATE_ROW),
             Model::SessionReports => ("session_reports", briefing::SESSION_REPORT_INDEX),
             Model::MarketContext => ("market_context", market_context::MARKET_CONTEXT),
+            Model::RuntimeAutoKr => ("runtime_auto_kr", runtime::RUNTIME_AUTO),
+            Model::RuntimeAutoUs => ("runtime_auto_us", runtime::RUNTIME_AUTO),
+            Model::RuntimeAccountKr => ("runtime_account_kr", runtime::RUNTIME_ACCOUNT),
+            Model::RuntimeAccountUs => ("runtime_account_us", runtime::RUNTIME_ACCOUNT),
+            Model::RuntimeSystem => ("runtime_system", runtime::RUNTIME_HEALTH),
+        }
+    }
+
+    /// `source.kind`: the runner adapter's models are `RUNTIME`, the rest the
+    /// legacy importer's.
+    const fn kind(self) -> &'static str {
+        match self {
+            Model::RuntimeAutoKr
+            | Model::RuntimeAutoUs
+            | Model::RuntimeAccountKr
+            | Model::RuntimeAccountUs
+            | Model::RuntimeSystem => runtime::SOURCE_KIND,
+            _ => super::envelope::SOURCE_KIND,
+        }
+    }
+
+    /// The runner auto model of `market` (`KR`/`US`).
+    pub fn runtime_auto(market: &str) -> Option<Model> {
+        match market {
+            "KR" => Some(Model::RuntimeAutoKr),
+            "US" => Some(Model::RuntimeAutoUs),
+            _ => None,
+        }
+    }
+
+    /// The runner account model of `market`.
+    pub fn runtime_account(market: &str) -> Option<Model> {
+        match market {
+            "KR" => Some(Model::RuntimeAccountKr),
+            "US" => Some(Model::RuntimeAccountUs),
+            _ => None,
         }
     }
 }
@@ -261,6 +314,10 @@ pub struct Store {
     bodies: ReportCache,
     status: ImporterStatus,
     poll: Duration,
+    /// The symbol dictionary index (request-time runner reads join names).
+    names: RwLock<Arc<NameIndex>>,
+    /// What the runner adapter reads (plan/UI.md §16).
+    runtime: RuntimeConfig,
 }
 
 fn read<T>(slot: &RwLock<Arc<T>>) -> Arc<T> {
@@ -272,7 +329,7 @@ fn write<T>(slot: &RwLock<Arc<T>>, value: T) {
 }
 
 impl Store {
-    fn new(poll: Duration) -> Store {
+    fn new(poll: Duration, runtime: RuntimeConfig) -> Store {
         Store {
             models: Model::ALL
                 .into_iter()
@@ -281,7 +338,9 @@ impl Store {
                     // Replaced by the first tick, which runs before the socket accepts.
                     Slot {
                         schema,
-                        published: RwLock::new(Arc::new(Published::build(
+                        kind: model.kind(),
+                        published: RwLock::new(Arc::new(Published::build_kind(
+                            model.kind(),
                             schema,
                             &Value::Null,
                             &[],
@@ -308,7 +367,19 @@ impl Store {
             bodies: ReportCache::default(),
             status: ImporterStatus::default(),
             poll,
+            names: RwLock::new(Arc::new(NameIndex::default())),
+            runtime,
         }
+    }
+
+    /// The symbol dictionary index the last tick built.
+    pub fn names(&self) -> Arc<NameIndex> {
+        read(&self.names)
+    }
+
+    /// What the runner adapter reads.
+    pub fn runtime_config(&self) -> &RuntimeConfig {
+        &self.runtime
     }
 
     fn slot(&self, model: Model) -> &Slot {
@@ -413,6 +484,8 @@ pub struct ProcessFacts {
     pub poll: Duration,
     /// Static asset directory.
     pub assets: PathBuf,
+    /// The Rust deployments the runner adapter reads (plan/UI.md §16).
+    pub runtime: RuntimeConfig,
 }
 
 /// What one tick published.
@@ -429,7 +502,7 @@ pub struct Materializer {
     store: Arc<Store>,
     hub: Arc<Hub>,
     facts: ProcessFacts,
-    names: NameIndex,
+    names: Arc<NameIndex>,
     onsets: OnsetMemory,
     first: bool,
 }
@@ -442,10 +515,10 @@ impl Materializer {
         Materializer {
             importer: Importer::new(root),
             lake: LakeFeatures::new(root),
-            store: Arc::new(Store::new(facts.poll)),
+            store: Arc::new(Store::new(facts.poll, facts.runtime.clone())),
             hub,
             facts,
-            names: NameIndex::default(),
+            names: Arc::new(NameIndex::default()),
             onsets: OnsetMemory::new(),
             first: true,
         }
@@ -464,7 +537,8 @@ impl Materializer {
         if read(&slot.published).stable_key == key {
             return None;
         }
-        let published = Published::build(
+        let published = Published::build_kind(
+            slot.kind,
             slot.schema,
             &output.data,
             &output.files,
@@ -486,7 +560,12 @@ impl Materializer {
             || changed.contains(SourceId::UsUniverseMaster);
         if masters_changed {
             let s = &self.importer.sources;
-            self.names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
+            self.names = Arc::new(NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome));
+            *self
+                .store
+                .names
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = Arc::clone(&self.names);
         }
         let index_changed = self.first || changed.contains(SourceId::MarketBriefs);
         if index_changed {
@@ -526,6 +605,24 @@ impl Materializer {
             Model::MarketContext,
             market_context::market_context(&self.lake, now_us),
         ));
+        // The runner adapter (plan/UI.md §16): read-only, every tick; with a
+        // deployment named, `runner` is the Rust runner's.
+        let runtime_read = RuntimeRead::poll(&self.facts.runtime, now_us);
+        if let Some((_, safety)) = built.iter_mut().find(|(model, _)| *model == Model::Safety) {
+            runtime::apply_runner(safety, &runtime_read);
+        }
+        for market in runtime::MARKETS {
+            if let (Some(auto), Some(account)) =
+                (Model::runtime_auto(market), Model::runtime_account(market))
+            {
+                built.push((auto, runtime::auto(&runtime_read, market, &self.names)));
+                built.push((
+                    account,
+                    runtime::account(&runtime_read, market, &self.names),
+                ));
+            }
+        }
+        built.push((Model::RuntimeSystem, runtime::system(&runtime_read)));
         for (model, output) in &built {
             if let Some(id) = self.publish(*model, output, now_us) {
                 report.invalidated.push((model.identity().0, id));

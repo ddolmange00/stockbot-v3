@@ -1,0 +1,1091 @@
+//! `plan/UI.md` §16 — the runner-source read models (`source.kind =
+//! "RUNTIME"`) over a state directory the production writers filled.
+//!
+//! The fixture is the two in-process services of `support/world.rs` (the
+//! runtime owns `runtime.sqlite`, execd owns `execution.sqlite`): a KR and a
+//! US Shadow account opened through `initialize_execution_account`, a KR BUY
+//! through the whole execution path (reserve → execd → fill → lot), and one
+//! `commit_tick` carrying generation-9 rows for both markets — candidates in
+//! every lane the kernel's own `CandidateRegistry` produced, the Family, the
+//! no-trade memory, a decision run and its links, position states and a
+//! journal entry. The supervisor documents are the real `supervisor::health`
+//! types serialised with the runtime's own `snapshot()`. The adapter only
+//! reads what those writers left.
+//!
+//! Goldens live in `tests/fixtures/runtime/golden/` (the desk's vitest and its
+//! FIXTURE mode read them — nothing on the UI side is hand-written); set
+//! `STOCK_HOST_UPDATE_GOLDEN=1` to rewrite them, then review the diff by eye.
+
+#[path = "support/world.rs"]
+mod world;
+
+#[path = "support/legacy_repo.rs"]
+mod legacy_repo;
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use stock_domain::candidate::{CandidateId, CandidateTerminalReason};
+use stock_domain::discovery::DiscoveryAxis;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::family::Family;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::numeric::{Money, Price};
+use stock_domain::quality::Quality;
+use stock_domain::scenario::{
+    Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+};
+use stock_domain::time::Pit4;
+use stock_execution::LotId;
+use stock_host::composition::scan::FamilyFact;
+use stock_host::execution::{
+    CandidateCommit, CrashPoint, PositionCommit, RunLink, RunOpening, TickCommit,
+};
+use stock_host::legacy_import::Importer;
+use stock_host::supervisor::health::{self, ChildHealth, ChildMeta, Phase, SupervisorHealth};
+use stock_host::supervisor::legacy::LegacyScan;
+use stock_host::surface_http::briefing::NameIndex;
+use stock_host::surface_http::models::ModelOutput;
+use stock_host::surface_http::runtime::{self, RuntimeConfig, RuntimeRead};
+use stock_host::surface_http::{ServeConfig, parse_bind, start};
+use stock_position::{
+    PlannedLadder, PositionOpen, PositionState, Reservation, ReservationClass, Sleeve,
+};
+use stock_runtime::event::EventId;
+use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
+use stock_runtime::replay::ReplayMode;
+use stock_runtime::tape::{StepItem, StepKind, TapeLink};
+use stock_runtime::trial::PackagePin;
+use stock_strategy::ir::RawIdentity;
+use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DiscoverySignal};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use world::*;
+
+// ── the fixture ─────────────────────────────────────────────────────────────
+
+const HOUR: i64 = 3_600_000_000_000;
+const DAY: i64 = 24 * HOUR;
+/// The poll's clock: just after the world's own instants (`world::BASE_NS`).
+const NOW_US: i64 = BASE_NS / 1_000 + 1_000_000;
+
+fn pit(at_ns: i64) -> Pit4 {
+    Pit4::new(at_ns, at_ns, at_ns, at_ns).unwrap()
+}
+
+fn identity() -> RawIdentity {
+    RawIdentity {
+        strategy_id: "W01".into(),
+        version: "1.0.0".into(),
+    }
+}
+
+fn discover(registry: &mut CandidateRegistry, instrument: &str, at_ns: i64) -> CandidateId {
+    let signal = DiscoverySignal::new(
+        InstrumentId::new(instrument).unwrap(),
+        "base-1",
+        Horizon::Days,
+        pit(at_ns),
+    )
+    .unwrap();
+    registry
+        .discover(&signal, &identity(), DiscoveryAxis::Structural)
+        .unwrap()
+        .candidate_id
+}
+
+fn scenario(
+    id: &CandidateId,
+    tag: &str,
+    entry: i64,
+    stop: i64,
+    target: i64,
+    expiry_ns: i64,
+) -> ScenarioEnvelope {
+    ScenarioEnvelope::new(
+        format!("scn-{tag}"),
+        1,
+        id.clone(),
+        Horizon::Days,
+        "돌파 뒤 눌림 확인".into(),
+        vec!["BREAKOUT_RETEST".into()],
+        ScenarioCoordinates::new(
+            Price::new(entry, 0).unwrap(),
+            Some(Price::new(stop, 0).unwrap()),
+            Some(Price::new(target, 0).unwrap()),
+            "M15 종가 돌파".into(),
+            expiry_ns,
+        )
+        .unwrap(),
+        vec![Invalidation {
+            kind: InvalidationKind::PriceStop,
+            spec: format!("close < {stop}"),
+        }],
+        "S04.pm.v1".into(),
+        vec![],
+    )
+    .unwrap()
+}
+
+fn record_of(registry: &CandidateRegistry, id: &CandidateId) -> CandidateRecordWire {
+    registry
+        .records()
+        .into_iter()
+        .find(|record| &record.id == id)
+        .unwrap()
+}
+
+fn no_trade(
+    id: &CandidateId,
+    instrument: &str,
+    at_ns: i64,
+    reason: NoTradeReason,
+    quality: Quality,
+    missing: &str,
+) -> NoTradeRecord {
+    NoTradeRecord::new(NoTradeRecordDraft {
+        candidate_id: id.clone(),
+        instrument_id: InstrumentId::new(instrument).unwrap(),
+        decided_at: pit(at_ns),
+        counterfactual: Counterfactual::Policy,
+        reasons: vec![reason],
+        evidence_refs: vec![format!("read_set:{at_ns}")],
+        data_quality: quality,
+        strategy_package: PackagePin::new("W01", "b".repeat(64), "1.0.0").unwrap(),
+        missing_condition: Some(missing.into()),
+        capital_denial: None,
+        competing_opportunity: None,
+        order_ref: None,
+    })
+    .unwrap()
+}
+
+fn position_state(instrument: &str, qty_raw: i64, avg: i64, stop: i64) -> PositionState {
+    PositionState::open(PositionOpen {
+        pin: pin("W01"),
+        instrument_id: InstrumentId::new(instrument).unwrap(),
+        qty: qty(qty_raw),
+        avg_price: price(avg),
+        initial_stop: Some(price(stop)),
+        initial_risk_1r: money((avg - stop) * qty_raw),
+        ladder: PlannedLadder::empty(),
+        sleeve: Sleeve::Swing,
+        reservation: Reservation::new(ReservationClass::HardReserved, qty(qty_raw), price(avg))
+            .unwrap(),
+        opened_at_seq: ordering(1),
+        clock_ns: 1_000,
+    })
+    .unwrap()
+}
+
+fn link(run_id: &str, kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
+    let facts = if parent.is_none() {
+        vec![EventId::new(format!("fact-{item}")).unwrap()]
+    } else {
+        Vec::new()
+    };
+    RunLink {
+        run_id: run_id.into(),
+        link: TapeLink::new(
+            parent.map(str::to_string),
+            facts,
+            StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
+        ),
+    }
+}
+
+/// The shadow config instruments the runner maps markets from (the test
+/// leaves `KR:999999` out on purpose: an unattributed candidate).
+fn shadow_config(dir: &Path) -> PathBuf {
+    let instrument = |id: &str, market: &str, symbol: &str| json!({"instrument_id": id, "venue_symbol": {"market": market, "symbol": symbol, "valid_from_ns": 0, "valid_to_ns": null}});
+    let document = json!({
+        "schema": "shadow_config.v1",
+        "instruments": [
+            instrument("KR:005930", "KR", "005930"),
+            instrument("KR:000660", "KR", "000660"),
+            instrument("KR:035720", "KR", "035720"),
+            instrument("US:AAPL", "US", "AAPL"),
+            instrument("US:MSFT", "US", "MSFT"),
+            instrument("US:AMZN", "US", "AMZN"),
+        ],
+    });
+    let path = dir.join("shadow_config.json");
+    std::fs::write(&path, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+    path
+}
+
+/// The supervisor documents `stockctl` publishes, from the real types and the
+/// runtime's own snapshot; `observed_ns` is when the supervisor wrote them.
+fn publish_health(world: &mut World, observed_ns: i64, runtime_running: bool) {
+    let dir = world.dir.0.clone();
+    let supervisor = SupervisorHealth {
+        pid: 4100,
+        start_time_ns: BASE_NS - HOUR,
+        started_at_ns: BASE_NS - HOUR,
+        observed_at_ns: observed_ns,
+        phase: Phase::Serving,
+        state_dir: dir.clone(),
+        health_stale_after_ms: 15_000,
+        legacy_daemon_detected: false,
+        legacy_autostart_detected: false,
+        legacy_scan_incomplete: false,
+        legacy: LegacyScan::default(),
+        services: vec![
+            "STOCK_RUNTIME".into(),
+            "STOCK_EXECD".into(),
+            "STOCK_SURFACE".into(),
+        ],
+        fault: None,
+    };
+    health::publish(
+        &dir,
+        "stockctl.json",
+        &serde_json::to_vec(&supervisor).unwrap(),
+    )
+    .unwrap();
+    let child = |service: &str, pid: u32, snapshot: Option<Value>, running: bool| ChildHealth {
+        service: service.into(),
+        supervisor: ChildMeta {
+            supervisor_pid: 4100,
+            pid: Some(pid),
+            start_time_ns: Some(BASE_NS - HOUR),
+            started_at_ns: Some(BASE_NS - HOUR),
+            last_snapshot_ns: Some(observed_ns - 2_000_000_000),
+            observed_at_ns: observed_ns,
+            running,
+            restarts: 0,
+            health_stale: false,
+            drain_observed: false,
+            unrecognised_output: 0,
+            exit_code: if running { None } else { Some(3) },
+            fault: None,
+        },
+        snapshot,
+    };
+    let runtime_snapshot = serde_json::to_value(world.runtime().snapshot()).unwrap();
+    let execd_snapshot = serde_json::to_value(world.execd().snapshot()).unwrap();
+    for (file, doc) in [
+        (
+            "stock-runtime.json",
+            child(
+                "STOCK_RUNTIME",
+                4101,
+                Some(runtime_snapshot),
+                runtime_running,
+            ),
+        ),
+        (
+            "stock-execd.json",
+            child("STOCK_EXECD", 4102, Some(execd_snapshot), true),
+        ),
+        (
+            "stock-surface.json",
+            child("STOCK_SURFACE", 4103, None, true),
+        ),
+    ] {
+        health::publish(&dir, file, &serde_json::to_vec(&doc).unwrap()).unwrap();
+    }
+}
+
+/// The state both markets' goldens read.
+struct Fixture {
+    world: World,
+    config: RuntimeConfig,
+    names: NameIndex,
+    _repo: legacy_repo::LegacyRepo,
+    kr_ready: CandidateId,
+    kr_position: String,
+}
+
+fn fixture() -> Fixture {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let now = world.tick();
+    world
+        .runtime()
+        .initialize_execution_account(&us(), Money::new(1_500_000, 2).unwrap(), now)
+        .unwrap();
+    // A KR BUY through the whole execution path: the lot, the fill, the account.
+    let mut adapter = ScriptAdapter::filling("fill-kr-1");
+    world.buy("W01", "i-kr-1", "lot-kr-1", 30, &mut adapter, 1);
+
+    let t0 = BASE_NS - 6 * HOUR;
+    let expiry = BASE_NS + 3 * DAY;
+    let mut registry = CandidateRegistry::new();
+    // KR: SCENARIO_READY (WATCH), OBSERVING, DISCOVERED-then-CLOSED, and one
+    // the deployment does not name.
+    let kr_ready = discover(&mut registry, "KR:005930", t0);
+    registry
+        .advance(
+            &kr_ready,
+            stock_domain::candidate::CandidateState::Observing,
+            t0 + HOUR,
+        )
+        .unwrap();
+    registry
+        .attach_scenario(
+            &kr_ready,
+            scenario(&kr_ready, "kr-1", 71_000, 68_500, 76_000, expiry),
+            t0 + 2 * HOUR,
+        )
+        .unwrap();
+    let kr_observing = discover(&mut registry, "KR:000660", t0 + 10);
+    registry
+        .advance(
+            &kr_observing,
+            stock_domain::candidate::CandidateState::Observing,
+            t0 + HOUR + 10,
+        )
+        .unwrap();
+    let kr_closed = discover(&mut registry, "KR:035720", t0 + 20);
+    registry
+        .close(
+            &kr_closed,
+            CandidateTerminalReason::HorizonExpired,
+            t0 + 3 * HOUR,
+        )
+        .unwrap();
+    let unattributed = discover(&mut registry, "KR:999999", t0 + 30);
+    // US: the same depth.
+    let us_ready = discover(&mut registry, "US:AAPL", t0 + 40);
+    registry
+        .advance(
+            &us_ready,
+            stock_domain::candidate::CandidateState::Observing,
+            t0 + HOUR + 40,
+        )
+        .unwrap();
+    registry
+        .attach_scenario(
+            &us_ready,
+            scenario(&us_ready, "us-1", 23_150, 22_400, 24_800, expiry + HOUR),
+            t0 + 2 * HOUR + 40,
+        )
+        .unwrap();
+    let us_discovered = discover(&mut registry, "US:MSFT", t0 + 50);
+    let us_closed = discover(&mut registry, "US:AMZN", t0 + 60);
+    registry
+        .close(
+            &us_closed,
+            CandidateTerminalReason::StructureLost,
+            t0 + 4 * HOUR,
+        )
+        .unwrap();
+
+    let candidates: Vec<CandidateCommit> = [
+        &kr_ready,
+        &kr_observing,
+        &kr_closed,
+        &unattributed,
+        &us_ready,
+        &us_discovered,
+        &us_closed,
+    ]
+    .into_iter()
+    .map(|id| CandidateCommit {
+        record: record_of(&registry, id),
+        expected_row_version: None,
+    })
+    .collect();
+    let family = |instrument: &str, family: Family, at: i64| FamilyFact {
+        instrument: InstrumentId::new(instrument).unwrap(),
+        family,
+        at: pit(at),
+    };
+    let decided = t0 + 3 * HOUR;
+    let mut seq = world.runtime().runner_state().unwrap().issued_seq;
+    let entry_item = format!("{}@{decided}", kr_ready.as_str());
+    let root_id = format!("CANDIDATE_TRANSITION:{entry_item}");
+    seq += 1;
+    let root = link(
+        "run-kr-1",
+        StepKind::CandidateTransition,
+        &entry_item,
+        seq,
+        None,
+    );
+    seq += 1;
+    let child = link(
+        "run-kr-1",
+        StepKind::ScenarioRevision,
+        &format!("scn-kr-1@1@{decided}"),
+        seq,
+        Some(&root_id),
+    );
+    let kr_position = format!("{ACCOUNT_KR}:lot-kr-1");
+    let tick = TickCommit {
+        tick_seq: 0,
+        issued_seq: seq,
+        journal: vec![json!({"tick": 1, "source": "fixture"})],
+        candidates,
+        families: vec![
+            family("KR:005930", Family::F02BreakoutContinuation, t0 + HOUR),
+            family("US:AAPL", Family::F04PullbackContinuation, t0 + HOUR + 40),
+        ],
+        no_trades: vec![
+            no_trade(
+                &kr_ready,
+                "KR:005930",
+                decided,
+                NoTradeReason::EntryNotTriggered,
+                Quality::Healthy,
+                "can_trigger",
+            ),
+            no_trade(
+                &us_ready,
+                "US:AAPL",
+                decided + 40,
+                NoTradeReason::DataNotReady,
+                Quality::Stale,
+                "OHLCV.D1",
+            ),
+        ],
+        allocations: Vec::new(),
+        runs: vec![RunOpening {
+            run_id: "run-kr-1".into(),
+            account_id: ACCOUNT_KR.into(),
+            replay_mode: ReplayMode::Shadow,
+            release_identity: "a".repeat(64),
+        }],
+        links: vec![root, child],
+        positions: vec![
+            PositionCommit {
+                position_id: kr_position.clone(),
+                account_id: ACCOUNT_KR.into(),
+                lot_id: LotId::new("lot-kr-1").unwrap(),
+                state: position_state("KR:005930", 30, 1_000, 950),
+                sidecar: json!({"stage": 0, "sessions_seen": 1}),
+                applied_cursor: 0,
+                expected_row_version: None,
+            },
+            PositionCommit {
+                position_id: format!("{ACCOUNT_US}:lot-us-1"),
+                account_id: ACCOUNT_US.into(),
+                lot_id: LotId::new("lot-us-1").unwrap(),
+                state: position_state("US:MSFT", 12, 41_500, 40_200),
+                sidecar: json!({"stage": 1, "sessions_seen": 2}),
+                applied_cursor: 0,
+                expected_row_version: None,
+            },
+        ],
+        plans: Vec::new(),
+        cancels: Vec::new(),
+    };
+    let now = world.tick();
+    let mut tick = tick;
+    tick.tick_seq = u64::try_from(now.monotonic_ns).unwrap();
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+    publish_health(&mut world, BASE_NS, true);
+
+    let repo = legacy_repo::LegacyRepo::full("runtime-names");
+    let mut importer = Importer::new(repo.root());
+    importer.poll_at(legacy_repo::now_a());
+    let names = NameIndex::build(
+        &importer.sources.kr_master.outcome,
+        &importer.sources.us_master.outcome,
+    );
+    let config = RuntimeConfig {
+        state_dirs: vec![world.dir.0.clone()],
+        shadow_configs: vec![shadow_config(&world.dir.0)],
+    };
+    Fixture {
+        world,
+        config,
+        names,
+        _repo: repo,
+        kr_ready,
+        kr_position,
+    }
+}
+
+// ── goldens ─────────────────────────────────────────────────────────────────
+
+/// Every temp path becomes `<state>` and every writer pid `<pid>`: what a
+/// golden pins is the shape and the facts, not this machine.
+fn normalized(value: &Value, state: &Path) -> Value {
+    let text = state.display().to_string();
+    let escaped = text.replace('\\', "\\\\");
+    let raw = serde_json::to_string(value).unwrap();
+    let raw = raw.replace(&escaped, "<state>").replace(&text, "<state>");
+    let mut out: Value = serde_json::from_str(&raw).unwrap();
+    scrub_pids(&mut out);
+    out
+}
+
+fn scrub_pids(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.contains_key("writer") && map.contains_key("heartbeat_at") {
+                map.insert("pid".into(), Value::String("<pid>".into()));
+            }
+            for item in map.values_mut() {
+                scrub_pids(item);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(scrub_pids),
+        _ => {}
+    }
+}
+
+fn golden_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime/golden")
+}
+
+fn golden(name: &str, actual: &Value) {
+    let path = golden_dir().join(format!("{name}.json"));
+    if std::env::var_os("STOCK_HOST_UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string_pretty(actual).unwrap() + "\n").unwrap();
+        return;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing golden {} — run with STOCK_HOST_UPDATE_GOLDEN=1 and review it",
+            path.display()
+        )
+    });
+    let expected: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(actual, &expected, "golden {name} differs");
+}
+
+fn files_json(output: &ModelOutput) -> Value {
+    Value::Array(
+        output
+            .files
+            .iter()
+            .map(|f| json!({"name": f.name, "path": f.path, "status": f.status.code(), "blank_reason": f.blank_reason}))
+            .collect(),
+    )
+}
+
+fn model_golden(name: &str, output: &ModelOutput, state: &Path) {
+    golden(
+        name,
+        &normalized(
+            &json!({"data": output.data, "files": files_json(output)}),
+            state,
+        ),
+    );
+}
+
+fn answer_golden(name: &str, answer: runtime::Answer, state: &Path) -> Value {
+    let (data, files) = answer.unwrap();
+    let files: Vec<Value> = files
+        .iter()
+        .map(|f| json!({"name": f.name, "path": f.path, "status": f.status.code(), "blank_reason": f.blank_reason}))
+        .collect();
+    let out = normalized(&json!({"data": data, "files": files}), state);
+    golden(name, &out);
+    out
+}
+
+#[test]
+fn golden_runner_models_for_both_markets() {
+    let fx = fixture();
+    let state = fx.world.dir.0.clone();
+    let read = RuntimeRead::poll(&fx.config, NOW_US);
+    let kr = runtime::auto(&read, "KR", &fx.names);
+    let us = runtime::auto(&read, "US", &fx.names);
+    model_golden("runtime_auto_kr", &kr, &state);
+    model_golden("runtime_auto_us", &us, &state);
+    model_golden(
+        "runtime_account_kr",
+        &runtime::account(&read, "KR", &fx.names),
+        &state,
+    );
+    model_golden(
+        "runtime_account_us",
+        &runtime::account(&read, "US", &fx.names),
+        &state,
+    );
+    model_golden("runtime_health", &runtime::system(&read), &state);
+    golden(
+        "safety_runner_rust",
+        &normalized(&runtime::runner_block(&read), &state),
+    );
+
+    // What the goldens must say, in words: both markets READY at one depth,
+    // capital strictly per market, lanes in kernel order, the unattributed
+    // candidate on both tabs, the runner alive.
+    for (data, market, account) in [(&kr.data, "KR", ACCOUNT_KR), (&us.data, "US", ACCOUNT_US)] {
+        assert_eq!(
+            data["runtime_source"]["status"], "READY",
+            "{market}: {}",
+            data["runtime_source"]
+        );
+        assert_eq!(data["runtime_source"]["kind"], "RUNTIME");
+        assert_eq!(
+            data["runtime_source"]["deployments"][0]["runtime"]["generation"],
+            9
+        );
+        assert_eq!(
+            data["runtime_source"]["deployments"][0]["execution"]["generation"],
+            5
+        );
+        assert!(data["runtime_source"]["as_of"].is_string());
+        assert_eq!(data["account"]["account_id"], account);
+        assert_eq!(data["waiting"].as_array().unwrap().len(), 1, "{market}");
+        assert_eq!(data["positions"].as_array().unwrap().len(), 1, "{market}");
+        assert_eq!(data["lanes"]["closed_total"], 1, "{market}");
+        assert_eq!(data["unattributed"]["instruments"], json!(["KR:999999"]));
+        let states: Vec<String> = data["lanes"]["open"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|lane| {
+                format!(
+                    "{}:{}",
+                    lane["state"].as_str().unwrap(),
+                    lane["entry_state"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        assert_eq!(
+            states,
+            [
+                "DISCOVERED:",
+                "OBSERVING:",
+                "SCENARIO_READY:WATCH",
+                "SCENARIO_READY:ARMED",
+                "SCENARIO_READY:TRIGGERED",
+                "SCENARIO_READY:ORDER_PENDING",
+                "SCENARIO_READY:ACTIVE"
+            ]
+        );
+        assert_eq!(data["no_trade"]["counts"].as_array().unwrap().len(), 9);
+    }
+    assert_eq!(kr.data["account"]["currency"], "KRW");
+    assert_eq!(us.data["account"]["currency"], "USD");
+    assert_eq!(us.data["account"]["opening"], "15000.00");
+    assert_eq!(kr.data["waiting"][0]["scenario"]["entry"], "71000");
+    assert_eq!(
+        kr.data["today"]["fills"]["buy"], 1,
+        "the KR BUY filled today"
+    );
+    assert_eq!(us.data["today"]["fills"]["buy"], 0);
+    let runner = runtime::runner_block(&read);
+    assert_eq!(runner["alive"], true, "{runner}");
+    assert_eq!(runner["source"], "RUST_RUNTIME");
+    assert_eq!(runner["pid"], 4101);
+    assert_eq!(runner["heartbeat_age_sec"], 2.0);
+
+    // The request-time routes, one golden each.
+    answer_golden(
+        "runtime_lane_kr_closed",
+        runtime::lane(
+            &fx.config,
+            &fx.names,
+            Some("KR"),
+            Some("CLOSED"),
+            None,
+            None,
+        ),
+        &state,
+    );
+    let candidate = answer_golden(
+        "runtime_candidate_kr",
+        runtime::candidate(&fx.config, &fx.names, Some(fx.kr_ready.as_str())),
+        &state,
+    );
+    assert_eq!(
+        candidate["data"]["tape_links"].as_array().unwrap().len(),
+        1,
+        "the entry link names the candidate"
+    );
+    assert_eq!(candidate["data"]["no_trades"].as_array().unwrap().len(), 1);
+    let position = answer_golden(
+        "runtime_position_kr",
+        runtime::position(&fx.config, &fx.names, Some(&fx.kr_position)),
+        &state,
+    );
+    assert_eq!(position["data"]["position"]["qty"], "30");
+    answer_golden(
+        "runtime_no_trade_us",
+        runtime::no_trade(
+            &fx.config,
+            &fx.names,
+            Some("US"),
+            None,
+            None,
+            None,
+            None,
+            NOW_US,
+        ),
+        &state,
+    );
+}
+
+// ── hostile inputs ──────────────────────────────────────────────────────────
+
+fn temp(tag: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("surface-runtime-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+/// A file of another generation (older or newer) is NOT_READY with the
+/// generation it has — its sections are `null`, never empty — and a folder
+/// with no database is MISSING, and the adapter creates nothing in it.
+#[test]
+fn another_generation_or_no_database_is_not_ready_never_empty() {
+    for generation in [8_i64, 10] {
+        let dir = temp(&format!("gen{generation}"));
+        let conn = rusqlite::Connection::open(dir.join("runtime.sqlite")).unwrap();
+        conn.pragma_update(None, "user_version", generation)
+            .unwrap();
+        drop(conn);
+        let config = RuntimeConfig {
+            state_dirs: vec![dir.clone()],
+            shadow_configs: vec![],
+        };
+        let read = RuntimeRead::poll(&config, NOW_US);
+        let auto = runtime::auto(&read, "KR", &NameIndex::default());
+        let source = &auto.data["runtime_source"];
+        assert_eq!(source["status"], "NOT_READY");
+        assert_eq!(source["deployments"][0]["runtime"]["status"], "UNREADABLE");
+        assert_eq!(
+            source["deployments"][0]["runtime"]["generation"],
+            generation
+        );
+        assert!(
+            source["blank_reason"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("세대 {generation}")),
+            "{source}"
+        );
+        for key in [
+            "lanes",
+            "waiting",
+            "observing",
+            "no_trade",
+            "positions",
+            "account",
+        ] {
+            assert_eq!(auto.data[key], Value::Null, "{key} is unknown, not empty");
+        }
+        let account = runtime::account(&read, "KR", &NameIndex::default());
+        assert_eq!(account.data["lots"], Value::Null);
+        assert_eq!(account.data["fills"], Value::Null);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    let dir = temp("empty");
+    let config = RuntimeConfig {
+        state_dirs: vec![dir.clone()],
+        shadow_configs: vec![],
+    };
+    let read = RuntimeRead::poll(&config, NOW_US);
+    let system = runtime::system(&read);
+    assert_eq!(system.data["runtime_source"]["status"], "NOT_READY");
+    assert_eq!(
+        system.data["runtime_source"]["deployments"][0]["runtime"]["status"],
+        "MISSING"
+    );
+    assert_eq!(system.data["supervisors"][0]["status"], "MISSING");
+    let runner = runtime::runner_block(&read);
+    assert_eq!(runner["alive"], Value::Null, "unknown is not dead");
+    assert!(
+        runner["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("stockctl.json")
+    );
+    let created: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert!(created.is_empty(), "the adapter created {created:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // No deployment named at all: NOT_CONFIGURED, and the legacy runner stays.
+    let read = RuntimeRead::poll(&RuntimeConfig::default(), NOW_US);
+    let auto = runtime::auto(&read, "US", &NameIndex::default());
+    assert_eq!(auto.data["runtime_source"]["status"], "NOT_CONFIGURED");
+    assert_eq!(auto.data["lanes"], Value::Null);
+    let mut safety = ModelOutput {
+        data: json!({"runner": {"alive": false, "pid": 1}}),
+        files: Vec::new(),
+        volatile: &[],
+    };
+    runtime::apply_runner(&mut safety, &read);
+    assert_eq!(
+        safety.data["runner"],
+        json!({"alive": false, "pid": 1, "source": "LEGACY_PID"})
+    );
+}
+
+/// The reader never holds the writer back: with a read transaction of the
+/// adapter's own connection open, the runtime still commits, and the
+/// connection refuses to write.
+#[test]
+fn the_reader_never_blocks_the_runtime_writer() {
+    let mut fx = fixture();
+    let (file, conn) = runtime::read::open_checked(&fx.world.dir.0, runtime::read::RUNTIME_DB, 9);
+    assert_eq!(file.status.code(), "OK");
+    let conn = conn.unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let before: i64 = tx
+        .query_row("SELECT count(*) FROM runner_journal", [], |r| r.get(0))
+        .unwrap();
+    let now = fx.world.tick();
+    let issued = fx.world.runtime().runner_state().unwrap().issued_seq;
+    let tick = TickCommit {
+        tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
+        issued_seq: issued,
+        journal: vec![json!({"tick": 2})],
+        ..TickCommit::default()
+    };
+    fx.world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .expect("the writer commits while the reader's transaction is open");
+    let during: i64 = tx
+        .query_row("SELECT count(*) FROM runner_journal", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(during, before, "the reader keeps its snapshot");
+    drop(tx);
+    let after: i64 = conn
+        .query_row("SELECT count(*) FROM runner_journal", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(after, before + 1);
+    assert!(
+        conn.execute("DELETE FROM engine_sequence", []).is_err(),
+        "query_only"
+    );
+    let lease_pid: i64 = conn
+        .query_row("SELECT pid FROM writer_lease", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        lease_pid,
+        i64::from(std::process::id()),
+        "the lease is still the runtime's"
+    );
+}
+
+/// The runner reads alive only from a fresh supervisor document whose runtime
+/// child runs: a frozen document is unknown, an exited child is dead.
+#[test]
+fn runner_liveness_follows_the_supervisor_documents() {
+    let mut fx = fixture();
+    // The supervisor stopped writing 16 s before the poll (budget 15 s).
+    publish_health(&mut fx.world, NOW_US * 1_000 - 16_000_000_000, true);
+    let runner = runtime::runner_block(&RuntimeRead::poll(&fx.config, NOW_US));
+    assert_eq!(runner["alive"], Value::Null, "{runner}");
+    assert!(
+        runner["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("갱신되지 않음")
+    );
+    let system = runtime::system(&RuntimeRead::poll(&fx.config, NOW_US));
+    assert_eq!(system.data["supervisors"][0]["status"], "STALE");
+    assert!(
+        system.data["services"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["status"] == "STALE")
+    );
+
+    publish_health(&mut fx.world, NOW_US * 1_000, false);
+    let runner = runtime::runner_block(&RuntimeRead::poll(&fx.config, NOW_US));
+    assert_eq!(runner["alive"], false);
+    assert!(
+        runner["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("종료(코드 3)"),
+        "{runner}"
+    );
+}
+
+/// Request-time parameters outside the contract are refused, unknown ids are
+/// 404-shaped, and a lane is read in the kernel's vocabulary only.
+#[test]
+fn request_time_reads_refuse_what_the_contract_does_not_name() {
+    let fx = fixture();
+    let names = &fx.names;
+    let invalid = |answer: runtime::Answer, code: &str| match answer {
+        Err(runtime::Refused::Invalid(found, _)) => assert_eq!(found, code),
+        other => panic!("expected {code}, got {other:?}"),
+    };
+    invalid(
+        runtime::lane(&fx.config, names, Some("JP"), Some("CLOSED"), None, None),
+        "INVALID_MARKET",
+    );
+    invalid(
+        runtime::lane(&fx.config, names, Some("KR"), Some("WATCHING"), None, None),
+        "INVALID_LANE",
+    );
+    invalid(
+        runtime::lane(
+            &fx.config,
+            names,
+            Some("KR"),
+            Some("CLOSED:SOMETIME"),
+            None,
+            None,
+        ),
+        "INVALID_LANE",
+    );
+    invalid(
+        runtime::lane(
+            &fx.config,
+            names,
+            Some("KR"),
+            Some("CLOSED"),
+            None,
+            Some("201"),
+        ),
+        "INVALID_LIMIT",
+    );
+    invalid(
+        runtime::no_trade(
+            &fx.config,
+            names,
+            Some("KR"),
+            Some("BAD_LUCK"),
+            None,
+            None,
+            None,
+            NOW_US,
+        ),
+        "INVALID_REASON",
+    );
+    invalid(
+        runtime::no_trade(
+            &fx.config,
+            names,
+            Some("KR"),
+            None,
+            Some("2026-02-30"),
+            None,
+            None,
+            NOW_US,
+        ),
+        "INVALID_DATE",
+    );
+    assert!(matches!(
+        runtime::candidate(&fx.config, names, Some("nope")),
+        Err(runtime::Refused::NotFound(_))
+    ));
+    assert!(matches!(
+        runtime::position(&fx.config, names, Some("nope")),
+        Err(runtime::Refused::NotFound(_))
+    ));
+    let (data, _) = runtime::lane(
+        &fx.config,
+        names,
+        Some("US"),
+        Some("SCENARIO_READY:WATCH"),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(data["total_count"], 1);
+    assert_eq!(data["rows"][0]["instrument_id"], "US:AAPL");
+}
+
+// ── HTTP ────────────────────────────────────────────────────────────────────
+
+async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut raw))
+        .await
+        .expect("response within 10 s")
+        .unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8(raw[..split].to_vec()).unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    let mut body = raw[split + 4..].to_vec();
+    if head
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        let mut out = Vec::new();
+        let mut data = &body[..];
+        loop {
+            let end = data.windows(2).position(|w| w == b"\r\n").unwrap();
+            let size = usize::from_str_radix(std::str::from_utf8(&data[..end]).unwrap().trim(), 16)
+                .unwrap();
+            data = &data[end + 2..];
+            if size == 0 {
+                break;
+            }
+            out.extend_from_slice(&data[..size]);
+            data = &data[size + 2..];
+        }
+        body = out;
+    }
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_serves_runner_models_as_runtime_source() {
+    let fx = fixture();
+    let repo = legacy_repo::LegacyRepo::full("runtime-http");
+    let running = start(ServeConfig {
+        bind: parse_bind("127.0.0.1:0").unwrap(),
+        repo_root: repo.root().to_path_buf(),
+        assets: repo.root().join("dist"),
+        poll: Duration::from_millis(100),
+        runtime: fx.config.clone(),
+    })
+    .await
+    .unwrap();
+    let addr = running.addr;
+    for market in ["KR", "US"] {
+        let (status, body) = get(addr, &format!("/api/v1/runtime/auto?market={market}")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["schema"], "ui.runtime_auto.v1");
+        assert_eq!(body["source"]["kind"], "RUNTIME");
+        assert_eq!(body["data"]["market"], market);
+        let (status, body) = get(addr, &format!("/api/v1/runtime/account?market={market}")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["schema"], "ui.runtime_account.v1");
+    }
+    let (status, body) = get(addr, "/api/v1/runtime/system").await;
+    assert_eq!(
+        (status, body["schema"].as_str()),
+        (200, Some("ui.runtime_health.v1"))
+    );
+    let (status, body) = get(addr, "/api/v1/safety").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        body["source"]["kind"], "LEGACY_IMPORT",
+        "the shell model keeps its source"
+    );
+    assert_eq!(body["data"]["runner"]["source"], "RUST_RUNTIME");
+    let (status, _) = get(addr, "/api/v1/runtime/auto?market=JP").await;
+    assert_eq!(status, 422);
+    let (status, body) = get(
+        addr,
+        &format!(
+            "/api/v1/runtime/candidate?id={}",
+            fx.kr_ready.as_str().replace(':', "%3A").replace('@', "%40")
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["schema"], "ui.runtime_candidate.v1");
+    let (status, _) = get(addr, "/api/v1/runtime/position?id=missing").await;
+    assert_eq!(status, 404);
+    let (status, body) = get(addr, "/api/v1/runtime/lane?market=KR&lane=CLOSED").await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["total_count"], 1);
+    // The server's clock is the wall clock: the fixture's refusals (world time)
+    // are outside the 23-day window, and that is said, not shown as zero rows.
+    let (status, body) = get(addr, "/api/v1/runtime/no-trade?market=KR").await;
+    assert_eq!(status, 200);
+    assert_eq!(body["schema"], "ui.runtime_no_trade.v1");
+    assert_eq!(body["data"]["date"], Value::Null);
+    assert_eq!(body["data"]["blank_reason"], "최근 23일 미진입 기록 없음");
+    running.stop().await.unwrap();
+}

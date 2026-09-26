@@ -1,0 +1,2129 @@
+//! Runner-source read models (`plan/UI.md` §16, `source.kind = "RUNTIME"`):
+//! the Rust Shadow runner's state, read through [`read`] — never written.
+//!
+//! | model | route | built |
+//! |---|---|---|
+//! | `ui.runtime_auto.v1` | `/api/v1/runtime/auto?market=` | every importer tick, per market |
+//! | `ui.runtime_account.v1` | `/api/v1/runtime/account?market=` | every tick, per market |
+//! | `ui.runtime_health.v1` | `/api/v1/runtime/system` | every tick |
+//! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
+//!
+//! Nothing here computes a price, a P&L, a score or a verdict: a value the
+//! runner does not persist is a `gaps[]` entry, and a section whose source
+//! could not be read is `null` with its reason (never an empty list or a 0).
+//! Capital is per market: a market model carries that market's account rows
+//! only.
+
+pub mod read;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use serde_json::{Map, Value, json};
+use stock_data::calendar::{local_datetime, market_tz};
+use stock_domain::market::MarketId;
+
+use self::read::{
+    Candidate, DbFile, Doc, ExecFacts, HealthDocs, InstrumentMap, NoTrade, Position, RuntimeFacts,
+    decimal, fixed,
+};
+use super::briefing::NameIndex;
+use super::envelope::SourceFile;
+use super::models::ModelOutput;
+use crate::legacy_import::SourceStatus;
+use crate::legacy_import::py::{kst_text, rfc3339_micros};
+use stock_domain::sqlite::{EXECUTION_SCHEMA_VERSION, RUNTIME_SCHEMA_VERSION};
+
+/// `source.kind` of every model in this module.
+pub const SOURCE_KIND: &str = "RUNTIME";
+/// `ui.runtime_auto.v1`.
+pub const RUNTIME_AUTO: &str = "ui.runtime_auto.v1";
+/// `ui.runtime_account.v1`.
+pub const RUNTIME_ACCOUNT: &str = "ui.runtime_account.v1";
+/// `ui.runtime_health.v1`.
+pub const RUNTIME_HEALTH: &str = "ui.runtime_health.v1";
+/// `ui.runtime_lane.v1`.
+pub const RUNTIME_LANE: &str = "ui.runtime_lane.v1";
+/// `ui.runtime_candidate.v1`.
+pub const RUNTIME_CANDIDATE: &str = "ui.runtime_candidate.v1";
+/// `ui.runtime_position.v1`.
+pub const RUNTIME_POSITION: &str = "ui.runtime_position.v1";
+/// `ui.runtime_no_trade.v1`.
+pub const RUNTIME_NO_TRADE: &str = "ui.runtime_no_trade.v1";
+
+/// The two markets, in page order.
+pub const MARKETS: [&str; 2] = ["KR", "US"];
+/// Rows of a published list (`waiting`, `observing`): past it the list is cut
+/// and says so.
+pub const LIST_CAP: usize = 200;
+/// Timeline rows.
+pub const TIMELINE_CAP: usize = 100;
+/// `no_trade.recent` rows.
+pub const RECENT_NO_TRADE: usize = 50;
+/// `no_trade.dates`: the P-05 date picker's 23 days.
+pub const NO_TRADE_DATES: usize = 23;
+/// `fills` rows of the account model.
+pub const ACCOUNT_FILLS: usize = 100;
+/// `orders` rows of the account model.
+pub const ACCOUNT_ORDERS: usize = 50;
+/// Largest page of a request-time list.
+pub const PAGE_MAX: usize = 200;
+
+/// Candidate states, in `CandidateState` order (`stock-domain/src/candidate.rs`).
+pub const CANDIDATE_STATES: [&str; 4] = ["DISCOVERED", "OBSERVING", "SCENARIO_READY", "CLOSED"];
+/// Entry states, in `EntryState` order (`stock-domain/src/entry.rs`).
+pub const ENTRY_STATES: [&str; 5] = ["WATCH", "ARMED", "TRIGGERED", "ORDER_PENDING", "ACTIVE"];
+/// Terminal reasons, in `CandidateTerminalReason` order.
+pub const TERMINAL_REASONS: [&str; 6] = [
+    "HORIZON_EXPIRED",
+    "STRUCTURE_LOST",
+    "EVIDENCE_STALE",
+    "THESIS_INVALIDATED",
+    "GRADE_DEMOTED",
+    "SUPERSEDED",
+];
+/// No-trade reasons, in IMP-70 §15 order (`no_trade_reason` CHECK).
+pub const NO_TRADE_REASONS: [&str; 9] = [
+    "DATA_NOT_READY",
+    "FAMILY_MISMATCH",
+    "ENTRY_NOT_TRIGGERED",
+    "SAFETY_DENY",
+    "CAPITAL_DENY",
+    "LIQUIDITY_DENY",
+    "EXPIRED",
+    "COMPETING_OPPORTUNITY",
+    "THESIS_INVALIDATED",
+];
+
+const NANOS_PER_MICRO: i64 = 1_000;
+
+/// ns since the epoch → RFC 3339 UTC.
+fn at_ns(ns: i64) -> Option<String> {
+    rfc3339_micros(ns.div_euclid(NANOS_PER_MICRO))
+}
+
+fn at_value(ns: Option<i64>) -> Value {
+    ns.and_then(at_ns).map_or(Value::Null, Value::String)
+}
+
+fn market_id(market: &str) -> Option<MarketId> {
+    match market {
+        "KR" => Some(MarketId::Kr),
+        "US" => Some(MarketId::Us),
+        _ => None,
+    }
+}
+
+/// The market-local date of `ns` (`YYYY-MM-DD`).
+pub fn local_date(market: &str, ns: i64) -> Option<String> {
+    let market = market_id(market)?;
+    Some(
+        local_datetime(ns, market_tz(market))
+            .format("%Y-%m-%d")
+            .to_string(),
+    )
+}
+
+/// What `stock-surface serve` was told to read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuntimeConfig {
+    /// `--runtime-state` directories.
+    pub state_dirs: Vec<PathBuf>,
+    /// `--shadow-config` files.
+    pub shadow_configs: Vec<PathBuf>,
+}
+
+impl RuntimeConfig {
+    /// Whether a Rust deployment was named at all.
+    pub fn configured(&self) -> bool {
+        !self.state_dirs.is_empty()
+    }
+}
+
+/// One state directory as a poll found it.
+#[derive(Debug)]
+pub struct Deployment {
+    /// The directory.
+    pub state_dir: PathBuf,
+    /// `runtime.sqlite`.
+    pub runtime: DbFile,
+    /// `execution.sqlite`.
+    pub execution: DbFile,
+    /// `runtime.sqlite` facts (when it opened at its generation and was read).
+    pub facts: Option<RuntimeFacts>,
+    /// `execution.sqlite` facts.
+    pub exec: Option<ExecFacts>,
+    /// Published health documents.
+    pub health: HealthDocs,
+}
+
+impl Deployment {
+    /// The markets of its accounts (empty while unknown).
+    pub fn markets(&self) -> Vec<String> {
+        self.facts
+            .as_ref()
+            .map(|facts| {
+                facts
+                    .accounts
+                    .iter()
+                    .map(|account| account.market.clone())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Reads one directory's databases (a failed read is the file's status).
+fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
+    let (mut runtime, runtime_conn) =
+        read::open_checked(state_dir, read::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
+    let facts = runtime_conn.and_then(|conn| match read::runtime_facts(&conn, now_ns) {
+        Ok(facts) => Some(facts),
+        Err(error) => {
+            runtime.status = SourceStatus::Unreadable;
+            runtime.reason = Some(format!("{} 읽기 실패 — {error}", read::RUNTIME_DB));
+            None
+        }
+    });
+    let (mut execution, execution_conn) =
+        read::open_checked(state_dir, read::EXECUTION_DB, EXECUTION_SCHEMA_VERSION);
+    let exec = execution_conn.and_then(|conn| match read::exec_facts(&conn) {
+        Ok(facts) => Some(facts),
+        Err(error) => {
+            execution.status = SourceStatus::Unreadable;
+            execution.reason = Some(format!("{} 읽기 실패 — {error}", read::EXECUTION_DB));
+            None
+        }
+    });
+    Deployment {
+        state_dir: state_dir.to_path_buf(),
+        runtime,
+        execution,
+        facts,
+        exec,
+        health: HealthDocs::read(state_dir),
+    }
+}
+
+/// One poll of every configured deployment.
+#[derive(Debug)]
+pub struct RuntimeRead {
+    /// What was configured.
+    pub config: RuntimeConfig,
+    /// `instrument → market` from the shadow configs.
+    pub instruments: InstrumentMap,
+    /// Each state directory.
+    pub deployments: Vec<Deployment>,
+    /// When the poll ran, µs.
+    pub now_us: i64,
+}
+
+impl RuntimeRead {
+    /// Reads everything the published models need.
+    pub fn poll(config: &RuntimeConfig, now_us: i64) -> RuntimeRead {
+        let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+        RuntimeRead {
+            config: config.clone(),
+            instruments: InstrumentMap::load(&config.shadow_configs),
+            deployments: config
+                .state_dirs
+                .iter()
+                .map(|dir| read_deployment(dir, now_ns))
+                .collect(),
+            now_us,
+        }
+    }
+
+    fn now_ns(&self) -> i64 {
+        self.now_us.saturating_mul(NANOS_PER_MICRO)
+    }
+
+    /// `source.files[]`: every database, shadow config and health document.
+    pub fn files(&self) -> Vec<SourceFile> {
+        let mut files = Vec::new();
+        for (path, status, reason) in &self.instruments.files {
+            files.push(SourceFile {
+                name: "shadow_config",
+                path: path.display().to_string(),
+                mtime: None,
+                status: *status,
+                blank_reason: reason.clone(),
+            });
+        }
+        for deployment in &self.deployments {
+            for (name, db) in [
+                ("runtime_db", &deployment.runtime),
+                ("execution_db", &deployment.execution),
+            ] {
+                files.push(SourceFile {
+                    name,
+                    path: db.path.display().to_string(),
+                    mtime: None,
+                    status: db.status,
+                    blank_reason: db.reason.clone(),
+                });
+            }
+            let health = crate::supervisor::health::directory(&deployment.state_dir);
+            let (status, reason) = doc_status(&deployment.health.stockctl);
+            files.push(SourceFile {
+                name: "health_stockctl",
+                path: health.join("stockctl.json").display().to_string(),
+                mtime: None,
+                status,
+                blank_reason: reason,
+            });
+            for (stem, doc) in &deployment.health.children {
+                let (status, reason) = doc_status(doc);
+                files.push(SourceFile {
+                    name: "health_service",
+                    path: health.join(format!("{stem}.json")).display().to_string(),
+                    mtime: None,
+                    status,
+                    blank_reason: reason,
+                });
+            }
+        }
+        files
+    }
+
+    /// The account of `market` and the deployment holding it, or why not.
+    fn account_of(&self, market: &str) -> Result<(usize, &read::Account), String> {
+        let found: Vec<(usize, &read::Account)> = self
+            .deployments
+            .iter()
+            .enumerate()
+            .filter_map(|(index, deployment)| deployment.facts.as_ref().map(|facts| (index, facts)))
+            .flat_map(|(index, facts)| {
+                facts
+                    .accounts
+                    .iter()
+                    .filter(|a| a.market == market)
+                    .map(move |a| (index, a))
+            })
+            .collect();
+        match found.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(format!(
+                "{} Shadow 계좌가 열린 러너 배포 없음",
+                market_word(market)
+            )),
+            _ => Err(format!(
+                "{} 시장 계좌가 두 배포에 있음 — {}",
+                market_word(market),
+                found
+                    .iter()
+                    .map(|(_, a)| a.account_id.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
+
+    /// `runtime_source` for a market model (`None` = the system model).
+    pub fn source_block(&self, market: Option<&str>) -> (Value, &'static str) {
+        let mut reasons: Vec<String> = Vec::new();
+        let status = if !self.config.configured() {
+            reasons.push(
+                "러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".to_string(),
+            );
+            "NOT_CONFIGURED"
+        } else {
+            for deployment in &self.deployments {
+                for db in [&deployment.runtime, &deployment.execution] {
+                    if db.status != SourceStatus::Ok
+                        && let Some(reason) = &db.reason
+                    {
+                        reasons.push(format!("{} — {reason}", deployment.state_dir.display()));
+                    }
+                }
+            }
+            if let Some(market) = market {
+                if let Err(reason) = self.account_of(market) {
+                    reasons.push(reason);
+                }
+                if !self.instruments.configured() {
+                    reasons.push(
+                        "배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음".to_string(),
+                    );
+                }
+            }
+            if reasons.is_empty() {
+                "READY"
+            } else {
+                "NOT_READY"
+            }
+        };
+        let as_of = self
+            .deployments
+            .iter()
+            .filter_map(|d| d.facts.as_ref().and_then(|f| f.journal_at_ns))
+            .max();
+        let as_of_reason =
+            (self.config.configured() && as_of.is_none()).then(|| "러너 틱 기록 없음".to_string());
+        let deployments: Vec<Value> = self
+            .deployments
+            .iter()
+            .map(|d| {
+                json!({
+                    "state_dir": d.state_dir.display().to_string(),
+                    "markets": d.markets(),
+                    "runtime": db_json(&d.runtime),
+                    "execution": db_json(&d.execution),
+                })
+            })
+            .collect();
+        (
+            json!({
+                "kind": SOURCE_KIND,
+                "status": status,
+                "blank_reason": join(&reasons),
+                "as_of": at_value(as_of),
+                "as_of_basis": "RUNNER_JOURNAL",
+                "as_of_blank_reason": as_of_reason,
+                "deployments": deployments,
+            }),
+            status,
+        )
+    }
+
+    fn market_of(&self, instrument_id: &str) -> Option<&str> {
+        self.instruments.market(instrument_id)
+    }
+}
+
+fn market_word(market: &str) -> &'static str {
+    match market {
+        "KR" => "국장",
+        "US" => "미장",
+        _ => "시장",
+    }
+}
+
+fn join(reasons: &[String]) -> Option<String> {
+    (!reasons.is_empty()).then(|| reasons.join("; "))
+}
+
+fn doc_status<T>(doc: &Doc<T>) -> (SourceStatus, Option<String>) {
+    match doc {
+        Doc::Missing => (
+            SourceStatus::Missing,
+            Some("감독기가 이 문서를 게시하지 않음".to_string()),
+        ),
+        Doc::Unreadable(reason) => (SourceStatus::Unreadable, Some(reason.clone())),
+        Doc::Loaded(..) => (SourceStatus::Ok, None),
+    }
+}
+
+fn db_json(db: &DbFile) -> Value {
+    json!({
+        "status": db.status.code(),
+        "generation": db.generation,
+        "expected_generation": db.expected,
+        "blank_reason": db.reason,
+    })
+}
+
+/// The name of `symbol` in `market` from the symbol dictionary.
+fn named(names: &NameIndex, market: Option<&str>, symbol: Option<&str>) -> (Value, Option<String>) {
+    match symbol {
+        None => (
+            Value::Null,
+            Some("배포 설정에 이 종목의 시장 기호 없음".to_string()),
+        ),
+        Some(symbol) => match names.resolve(market, symbol) {
+            Ok((name, _)) => (Value::String(name), None),
+            Err(reason) => (Value::Null, Some(reason)),
+        },
+    }
+}
+
+/// The published list and its `_total_count`/`_truncated` siblings.
+fn capped(map: &mut Map<String, Value>, key: &str, mut rows: Vec<Value>, cap: usize) {
+    if rows.len() > cap {
+        map.insert(format!("{key}_total_count"), Value::from(rows.len()));
+        map.insert(format!("{key}_truncated"), Value::Bool(true));
+        rows.truncate(cap);
+    }
+    map.insert(key.to_string(), Value::Array(rows));
+}
+
+fn gap(field: &str, reason: &str) -> Value {
+    json!({"field": field, "reason": reason})
+}
+
+fn defects_json(defects: &[&read::Defect]) -> Value {
+    Value::Array(
+        defects
+            .iter()
+            .map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason}))
+            .collect(),
+    )
+}
+
+// ── row projections ─────────────────────────────────────────────────────────
+
+/// One candidate as Z4/P-02/P-04 carry it.
+pub fn candidate_row(
+    candidate: &Candidate,
+    read: &InstrumentMap,
+    families: Option<&BTreeMap<String, (String, i64)>>,
+    names: &NameIndex,
+) -> Value {
+    let record = &candidate.record;
+    let id = &record.id;
+    let market = read.market(&candidate.instrument_id);
+    let symbol = read.symbol(&candidate.instrument_id);
+    let (name, name_reason) = named(names, market, symbol);
+    let scenario = record.scenario.as_ref().map(|s| {
+        let c = s.coordinates();
+        json!({
+            "scenario_id": s.scenario_id(),
+            "revision": s.revision(),
+            "entry": fixed(c.entry()),
+            "stop": c.stop().map(fixed),
+            "target": c.target().map(fixed),
+            "wait_label": c.wait_label(),
+            "expiry_at": at_ns(c.expiry_at_ns()),
+            "market_sentence": s.market_sentence(),
+            "entry_opportunities": s.entry_opportunities(),
+            "invalidation": s.invalidation().iter().map(|i| json!({"kind": i.kind.code(), "spec": i.spec})).collect::<Vec<_>>(),
+            "policy_version": s.policy_version(),
+        })
+    });
+    let family = families
+        .and_then(|f| f.get(&candidate.instrument_id))
+        .map(|(family, at)| json!({"family": family, "at": at_ns(*at)}));
+    json!({
+        "candidate_id": id.as_str(),
+        "instrument_id": candidate.instrument_id,
+        "market": market,
+        "symbol": symbol,
+        "name": name,
+        "strategy_id": id.strategy_id(),
+        "strategy_version": id.strategy_version(),
+        "structural_scope": id.structural_scope(),
+        "horizon": id.horizon().code(),
+        "discovery_axis": record.discovery_axis.code(),
+        "state": record.state.code(),
+        "entry_state": record.entry.map(|e| e.code()),
+        "revision": record.revision,
+        "created_at": at_ns(record.created.decision_at_ns()),
+        "observing_at": at_value(record.observing_at_ns),
+        "ready_at": at_value(record.ready_at_ns),
+        "last_step_at": at_value(record.last_step_at_ns),
+        "decision": record.decision.as_ref().map(|d| json!({"at": at_ns(d.at_ns), "read": d.read})),
+        "last_why_not": record.last_why_not,
+        "order": record.order.as_ref().map(|o| json!({"intent_id": o.intent_id, "at": at_ns(o.at_ns)})),
+        "family": family,
+        "scenario": scenario,
+        "terminal_reason": record.terminal.map(|t| t.reason.code()),
+        "ended_at": at_value(record.terminal.map(|t| t.at_ns)),
+        "blank_reason": name_reason,
+    })
+}
+
+/// One position as Z5/P-03 carry it.
+pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex) -> Value {
+    let state = &position.state;
+    let pin = state.pin();
+    let market = read.market(&position.instrument_id);
+    let symbol = read.symbol(&position.instrument_id);
+    let (name, name_reason) = named(names, market, symbol);
+    json!({
+        "position_id": position.position_id,
+        "account_id": position.account_id,
+        "lot_id": position.lot_id,
+        "instrument_id": position.instrument_id,
+        "symbol": symbol,
+        "name": name,
+        "strategy": pin.management_owner_strategy(),
+        "package_version": pin.package_version(),
+        "scenario_id": pin.scenario_id(),
+        "scenario_revision": pin.originating_scenario_revision(),
+        "entry_decision_id": pin.entry_decision_id(),
+        "qty": fixed(state.qty()),
+        "avg_price": fixed(state.avg_price()),
+        "cost_basis": fixed(state.cost_basis()),
+        "stop": state.stop().map(fixed),
+        "initial_stop": state.initial_stop().map(fixed),
+        "initial_risk_1r": fixed(state.initial_risk_1r()),
+        "per_share_risk": state.per_share_risk().map(fixed),
+        "mark": state.mark().map(fixed),
+        "phase": state.phase().code(),
+        "sleeve": state.sleeve().code(),
+        "kill": state.kill().code(),
+        "protection_due_at": at_value(state.protection_due_ns()),
+        "exit_orders": state.exit_orders().len(),
+        "applied_cursor": position.applied_cursor,
+        "row_version": position.row_version,
+        "updated_at": at_ns(position.updated_at_ns),
+        "sidecar": position.sidecar,
+        "blank_reason": name_reason,
+    })
+}
+
+/// One no-trade record as Z6/P-05 carry it.
+pub fn no_trade_row(record: &NoTrade, read: &InstrumentMap, names: &NameIndex) -> Value {
+    let market = read.market(&record.instrument_id);
+    let symbol = read.symbol(&record.instrument_id);
+    let (name, name_reason) = named(names, market, symbol);
+    let outcome = record.outcome.as_ref().map(|(labeled, label)| {
+        json!({
+            "r_multiple_bp": label.get("r_multiple_bp"),
+            "observed_at": at_value(label.get("observed_at_ns").and_then(Value::as_i64)),
+            "labeled_at": at_ns(*labeled),
+        })
+    });
+    json!({
+        "candidate_id": record.candidate_id,
+        "instrument_id": record.instrument_id,
+        "symbol": symbol,
+        "name": name,
+        "decided_at": at_ns(record.decided_at_ns),
+        "counterfactual": record.counterfactual,
+        "reasons": record.reasons,
+        "data_quality": record.data_quality,
+        "missing_condition": record.record.get("missing_condition"),
+        "evidence_refs": record.record.get("evidence_refs"),
+        "outcome": outcome,
+        "blank_reason": name_reason,
+    })
+}
+
+fn fill_row(fill: &read::Fill, read: &InstrumentMap, names: &NameIndex) -> Value {
+    let market = read.market(&fill.instrument_id);
+    let symbol = read.symbol(&fill.instrument_id);
+    let (name, name_reason) = named(names, market, symbol);
+    json!({
+        "fill_id": fill.fill_id,
+        "order_id": fill.order_id,
+        "instrument_id": fill.instrument_id,
+        "symbol": symbol,
+        "name": name,
+        "side": fill.side,
+        "qty": fill.qty,
+        "price": fill.price,
+        "fee": fill.fee,
+        "attribution": fill.attribution,
+        "occurred_at": at_ns(fill.occurred_at_ns),
+        "blank_reason": name_reason,
+    })
+}
+
+fn account_json(account: &read::Account) -> Value {
+    let money = |raw: i64| decimal(raw, account.scale);
+    json!({
+        "account_id": account.account_id,
+        "currency": account.currency,
+        "scale": account.scale,
+        "opening": money(account.opening),
+        "cash": money(account.cash),
+        "reserved": money(account.reserved),
+        "deployed": money(account.deployed),
+        "open_fee_basis": money(account.open_fee_basis),
+        "accrued_fee": money(account.accrued_fee),
+        "realized_pnl": money(account.realized_pnl),
+        "revision": account.revision,
+    })
+}
+
+fn control_json(control: Option<&read::Control>) -> Value {
+    let control = control.cloned().unwrap_or_default();
+    let blank = (control.kill.is_none() && control.human.is_none()).then_some("제어 기록 없음");
+    let kill = match &control.kill {
+        Some((engaged, reason, actor, at_s)) => json!({
+            "engaged": engaged,
+            "reason": reason,
+            "actor": actor,
+            "engaged_at": at_ns(at_s.saturating_mul(1_000_000_000)),
+        }),
+        None => json!({"engaged": false, "reason": null, "actor": null, "engaged_at": null}),
+    };
+    let (revision, paused, reconcile, updated) = match control.human {
+        Some((revision, paused, reconcile, updated)) => (
+            Value::from(revision),
+            paused,
+            reconcile,
+            at_value(Some(updated)),
+        ),
+        None => (Value::Null, false, false, Value::Null),
+    };
+    json!({
+        "kill": kill,
+        "paused": paused,
+        "reconcile_requested": reconcile,
+        "revision": revision,
+        "updated_at": updated,
+        "blank_reason": blank,
+    })
+}
+
+/// The gaps every market model states (§16 — no producer in the runner).
+fn auto_gaps() -> Vec<Value> {
+    vec![
+        gap(
+            "current_price",
+            "러너가 종목 현재가를 상태 DB 에 싣지 않음 — 시세 조회 모델 없음",
+        ),
+        gap(
+            "entry_band",
+            "러너 시나리오의 진입은 가격 하나(coordinates.entry) — 진입 밴드 없음",
+        ),
+        gap(
+            "entry_distance_pct",
+            "현재가가 없어 진입까지 거리를 말할 수 없음 — 생산자 없음",
+        ),
+        gap("unrealized_pnl", "평가 손익 생산자 없음"),
+        gap("r_multiple", "보유의 R 배수 생산자 없음"),
+        gap("risk_budget_used", "리스크 예산 사용률 생산자 없음"),
+        gap(
+            "today_realized_pnl",
+            "오늘 실현 손익 생산자 없음 — 계좌의 누적 실현 손익만 있음",
+        ),
+        gap(
+            "sleeve_performance",
+            "슬리브 성과(청산 수·승률·평균 R·PF·MDD) 생산자 없음",
+        ),
+        gap(
+            "watchdog",
+            "Rust 러너에는 legacy 워치독 판정이 없음 — 감독기 문서로 판정",
+        ),
+    ]
+}
+
+// ── ui.runtime_auto.v1 ──────────────────────────────────────────────────────
+
+struct MarketScope<'a> {
+    market: &'a str,
+    /// `(deployment index, account)`.
+    account: Option<(usize, &'a read::Account)>,
+    account_reason: Option<String>,
+}
+
+impl<'a> MarketScope<'a> {
+    fn new(read: &'a RuntimeRead, market: &'a str) -> MarketScope<'a> {
+        match read.account_of(market) {
+            Ok(found) => MarketScope {
+                market,
+                account: Some(found),
+                account_reason: None,
+            },
+            Err(reason) => MarketScope {
+                market,
+                account: None,
+                account_reason: Some(reason),
+            },
+        }
+    }
+
+    fn account_id(&self) -> Option<&str> {
+        self.account.map(|(_, a)| a.account_id.as_str())
+    }
+
+    /// The facts of the deployment holding the account.
+    fn home<'r>(&self, read: &'r RuntimeRead) -> Option<&'r Deployment> {
+        self.account.map(|(index, _)| &read.deployments[index])
+    }
+}
+
+/// Why candidate facts of a market cannot be stated, when they cannot.
+fn candidate_blank(read: &RuntimeRead) -> Option<String> {
+    if !read.config.configured() {
+        return Some("러너 상태 폴더가 지정되지 않음".to_string());
+    }
+    if !read.instruments.configured() {
+        return Some("배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음".to_string());
+    }
+    let unread: Vec<String> = read
+        .deployments
+        .iter()
+        .filter(|d| d.facts.is_none())
+        .map(|d| {
+            format!(
+                "{} 의 {} 를 읽지 못함",
+                d.state_dir.display(),
+                read::RUNTIME_DB
+            )
+        })
+        .collect();
+    join(&unread)
+}
+
+/// Candidates of every readable deployment attributed to `market`.
+fn market_candidates<'r>(
+    read: &'r RuntimeRead,
+    market: &str,
+    open: bool,
+) -> Vec<(&'r Candidate, &'r RuntimeFacts)> {
+    read.deployments
+        .iter()
+        .filter_map(|d| d.facts.as_ref())
+        .flat_map(|facts| {
+            let list = if open {
+                &facts.open
+            } else {
+                &facts.recently_closed
+            };
+            list.iter().map(move |c| (c, facts))
+        })
+        .filter(|(c, _)| read.market_of(&c.instrument_id) == Some(market))
+        .collect()
+}
+
+fn lanes_json(read: &RuntimeRead, market: &str) -> Value {
+    let mut open: BTreeMap<(usize, usize), i64> = BTreeMap::new();
+    for (candidate, _) in market_candidates(read, market, true) {
+        let state = candidate.record.state.code();
+        let s = CANDIDATE_STATES
+            .iter()
+            .position(|k| *k == state)
+            .unwrap_or(0);
+        let e = candidate
+            .record
+            .entry
+            .map(|e| {
+                ENTRY_STATES
+                    .iter()
+                    .position(|k| *k == e.code())
+                    .map_or(usize::MAX, |i| i + 1)
+            })
+            .unwrap_or(0);
+        *open.entry((s, e)).or_default() += 1;
+    }
+    let mut rows = Vec::new();
+    let mut open_total = 0;
+    for (s, state) in CANDIDATE_STATES.iter().enumerate().take(3) {
+        let entries: Vec<Option<&str>> = if *state == "SCENARIO_READY" {
+            ENTRY_STATES.iter().map(|e| Some(*e)).collect()
+        } else {
+            vec![None]
+        };
+        for entry in entries {
+            let e = entry
+                .and_then(|e| ENTRY_STATES.iter().position(|k| *k == e))
+                .map_or(0, |i| i + 1);
+            let count = open.get(&(s, e)).copied().unwrap_or(0);
+            open_total += count;
+            rows.push(json!({"state": state, "entry_state": entry, "count": count}));
+        }
+    }
+    let mut closed: BTreeMap<&str, i64> = BTreeMap::new();
+    for facts in read.deployments.iter().filter_map(|d| d.facts.as_ref()) {
+        for (instrument, reason, count) in &facts.closed_counts {
+            if read.market_of(instrument) == Some(market) {
+                *closed.entry(reason.as_str()).or_default() += count;
+            }
+        }
+    }
+    let closed_total: i64 = closed.values().sum();
+    let closed_rows: Vec<Value> = TERMINAL_REASONS
+        .iter()
+        .map(|reason| json!({"terminal_reason": reason, "count": closed.get(reason).copied().unwrap_or(0)}))
+        .collect();
+    json!({"open": rows, "closed": closed_rows, "open_total": open_total, "closed_total": closed_total})
+}
+
+fn waiting_order(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+    let expiry = |c: &Candidate| {
+        c.record
+            .scenario
+            .as_ref()
+            .map_or(i64::MAX, |s| s.coordinates().expiry_at_ns())
+    };
+    expiry(a)
+        .cmp(&expiry(b))
+        .then_with(|| a.record.id.as_str().cmp(b.record.id.as_str()))
+}
+
+fn unattributed_json(read: &RuntimeRead) -> Value {
+    let mut instruments = BTreeSet::new();
+    for facts in read.deployments.iter().filter_map(|d| d.facts.as_ref()) {
+        for candidate in &facts.open {
+            if read.market_of(&candidate.instrument_id).is_none() {
+                instruments.insert(candidate.instrument_id.clone());
+            }
+        }
+    }
+    let count: usize = read
+        .deployments
+        .iter()
+        .filter_map(|d| d.facts.as_ref())
+        .map(|f| {
+            f.open
+                .iter()
+                .filter(|c| read.market_of(&c.instrument_id).is_none())
+                .count()
+        })
+        .sum();
+    json!({"count": count, "instruments": instruments.into_iter().collect::<Vec<_>>()})
+}
+
+fn no_trade_json(read: &RuntimeRead, market: &str, names: &NameIndex) -> Value {
+    let records: Vec<&NoTrade> = read
+        .deployments
+        .iter()
+        .filter_map(|d| d.facts.as_ref())
+        .flat_map(|f| f.no_trades.iter())
+        .filter(|r| read.market_of(&r.instrument_id) == Some(market))
+        .collect();
+    let mut by_date: BTreeMap<String, Vec<&NoTrade>> = BTreeMap::new();
+    for record in &records {
+        if let Some(date) = local_date(market, record.decided_at_ns) {
+            by_date.entry(date).or_default().push(record);
+        }
+    }
+    let dates: Vec<Value> = by_date
+        .iter()
+        .rev()
+        .take(NO_TRADE_DATES)
+        .map(|(date, list)| json!({"date": date, "total": list.len()}))
+        .collect();
+    let latest = by_date.iter().next_back();
+    let counts: Vec<Value> = NO_TRADE_REASONS
+        .iter()
+        .map(|reason| {
+            let count = latest.map_or(0, |(_, list)| {
+                list.iter()
+                    .filter(|r| r.reasons.iter().any(|x| x == reason))
+                    .count()
+            });
+            json!({"reason": reason, "count": count})
+        })
+        .collect();
+    let mut sorted = records.clone();
+    sorted.sort_by(|a, b| {
+        b.decided_at_ns
+            .cmp(&a.decided_at_ns)
+            .then_with(|| a.candidate_id.cmp(&b.candidate_id))
+    });
+    let recent: Vec<Value> = sorted
+        .iter()
+        .take(RECENT_NO_TRADE)
+        .map(|r| no_trade_row(r, &read.instruments, names))
+        .collect();
+    json!({
+        "dates": dates,
+        "date": latest.map(|(date, _)| date.clone()),
+        "counts": counts,
+        "total": latest.map_or(0, |(_, list)| list.len()),
+        "recent": recent,
+        "blank_reason": latest.is_none().then_some("최근 23일 미진입 기록 없음"),
+    })
+}
+
+fn timeline_json(read: &RuntimeRead, scope: &MarketScope<'_>, names: &NameIndex) -> Vec<Value> {
+    let market = scope.market;
+    let mut events: Vec<(i64, u8, String, Value)> = Vec::new();
+    let mut push_candidate = |candidate: &Candidate| {
+        let record = &candidate.record;
+        let base = |at: i64, state: &str, terminal: Option<&str>| {
+            let market_of = read.instruments.market(&candidate.instrument_id);
+            let symbol = read.instruments.symbol(&candidate.instrument_id);
+            let (name, reason) = named(names, market_of, symbol);
+            json!({
+                "at": at_ns(at),
+                "kind": "CANDIDATE",
+                "state": state,
+                "terminal_reason": terminal,
+                "candidate_id": record.id.as_str(),
+                "instrument_id": candidate.instrument_id,
+                "symbol": symbol,
+                "name": name,
+                "blank_reason": reason,
+            })
+        };
+        let id = record.id.as_str().to_string();
+        let created = record.created.decision_at_ns();
+        events.push((created, 0, id.clone(), base(created, "DISCOVERED", None)));
+        if let Some(at) = record.observing_at_ns {
+            events.push((at, 1, id.clone(), base(at, "OBSERVING", None)));
+        }
+        if let Some(at) = record.ready_at_ns {
+            events.push((at, 2, id.clone(), base(at, "SCENARIO_READY", None)));
+        }
+        if let Some(terminal) = record.terminal {
+            events.push((
+                terminal.at_ns,
+                3,
+                id,
+                base(terminal.at_ns, "CLOSED", Some(terminal.reason.code())),
+            ));
+        }
+    };
+    for (candidate, _) in market_candidates(read, market, true) {
+        push_candidate(candidate);
+    }
+    for (candidate, _) in market_candidates(read, market, false) {
+        push_candidate(candidate);
+    }
+    for facts in read.deployments.iter().filter_map(|d| d.facts.as_ref()) {
+        for record in facts
+            .no_trades
+            .iter()
+            .filter(|r| read.market_of(&r.instrument_id) == Some(market))
+        {
+            let mut row = no_trade_row(record, &read.instruments, names);
+            if let Value::Object(map) = &mut row {
+                map.insert("at".into(), at_value(Some(record.decided_at_ns)));
+                map.insert("kind".into(), Value::String("NO_TRADE".into()));
+            }
+            events.push((record.decided_at_ns, 4, record.candidate_id.clone(), row));
+        }
+    }
+    if let (Some(account), Some(home)) = (scope.account_id(), scope.home(read))
+        && let Some(exec) = &home.exec
+    {
+        for fill in exec.fills.iter().filter(|f| f.account_id == account) {
+            let mut row = fill_row(fill, &read.instruments, names);
+            if let Value::Object(map) = &mut row {
+                map.insert("at".into(), at_value(Some(fill.occurred_at_ns)));
+                map.insert("kind".into(), Value::String("FILL".into()));
+            }
+            events.push((fill.occurred_at_ns, 5, fill.fill_id.clone(), row));
+        }
+    }
+    events.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    events
+        .into_iter()
+        .take(TIMELINE_CAP)
+        .map(|(_, _, _, row)| row)
+        .collect()
+}
+
+fn tape_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
+    let (Some(account), Some(home)) = (scope.account_id(), scope.home(read)) else {
+        return Value::Null;
+    };
+    let Some(facts) = &home.facts else {
+        return Value::Null;
+    };
+    let runs: Vec<Value> = facts
+        .runs
+        .iter()
+        .filter(|run| run.account_id == account)
+        .map(|run| {
+            json!({
+                "run_id": run.run_id,
+                "replay_mode": run.replay_mode,
+                "opened_at": at_ns(run.opened_at_ns),
+                "sealed_at": at_value(run.sealed_at_ns),
+                "link_count": run.link_count,
+                "last_seq": run.last_seq,
+                "last_kind": run.last_kind,
+            })
+        })
+        .collect();
+    json!({"issued_seq": facts.issued_seq, "runs": runs})
+}
+
+/// `ui.runtime_auto.v1` for `market`.
+pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput {
+    let (source, _) = read.source_block(Some(market));
+    let scope = MarketScope::new(read, market);
+    let mut data = Map::new();
+    data.insert("market".into(), Value::String(market.to_string()));
+    data.insert("runtime_source".into(), source);
+    data.insert(
+        "account".into(),
+        scope.account.map_or(Value::Null, |(_, a)| account_json(a)),
+    );
+    data.insert(
+        "account_blank_reason".into(),
+        scope
+            .account_reason
+            .clone()
+            .map_or(Value::Null, Value::String),
+    );
+    let control = scope.account.map(|(index, account)| {
+        control_json(
+            read.deployments[index]
+                .facts
+                .as_ref()
+                .and_then(|f| f.controls.get(&account.account_id)),
+        )
+    });
+    data.insert("control".into(), control.unwrap_or(Value::Null));
+
+    let blank = candidate_blank(read);
+    let mut defects: Vec<&read::Defect> = Vec::new();
+    for facts in read.deployments.iter().filter_map(|d| d.facts.as_ref()) {
+        defects.extend(facts.defects.iter());
+    }
+    match &blank {
+        Some(reason) => {
+            for key in ["lanes", "waiting", "observing", "no_trade"] {
+                data.insert(key.into(), Value::Null);
+            }
+            data.insert(
+                "candidates_blank_reason".into(),
+                Value::String(reason.clone()),
+            );
+        }
+        None => {
+            data.insert("lanes".into(), lanes_json(read, market));
+            let open = market_candidates(read, market, true);
+            let mut waiting: Vec<&Candidate> = open
+                .iter()
+                .map(|(c, _)| *c)
+                .filter(|c| {
+                    c.record.state.code() == "SCENARIO_READY"
+                        && c.record.entry.map(|e| e.code()) != Some("ACTIVE")
+                })
+                .collect();
+            waiting.sort_by(|a, b| waiting_order(a, b));
+            let families = |c: &Candidate| {
+                open.iter()
+                    .find(|(x, _)| std::ptr::eq(*x, c))
+                    .map(|(_, facts)| &facts.families)
+            };
+            let rows: Vec<Value> = waiting
+                .iter()
+                .map(|c| candidate_row(c, &read.instruments, families(c), names))
+                .collect();
+            capped(&mut data, "waiting", rows, LIST_CAP);
+            let observing: Vec<Value> = open
+                .iter()
+                .filter(|(c, _)| matches!(c.record.state.code(), "DISCOVERED" | "OBSERVING"))
+                .map(|(c, facts)| candidate_row(c, &read.instruments, Some(&facts.families), names))
+                .collect();
+            capped(&mut data, "observing", observing, LIST_CAP);
+            data.insert("no_trade".into(), no_trade_json(read, market, names));
+            data.insert("candidates_blank_reason".into(), Value::Null);
+        }
+    }
+    data.insert("unattributed".into(), unattributed_json(read));
+
+    // Positions, today and the tape are the market account's.
+    match (
+        scope.account,
+        scope.home(read).and_then(|d| d.facts.as_ref()),
+    ) {
+        (Some((_, account)), Some(facts)) => {
+            let rows: Vec<Value> = facts
+                .positions
+                .iter()
+                .filter(|p| p.account_id == account.account_id)
+                .map(|p| position_row(p, &read.instruments, names))
+                .collect();
+            capped(&mut data, "positions", rows, LIST_CAP);
+            data.insert(
+                "closed_positions".into(),
+                Value::from(
+                    facts
+                        .closed_positions
+                        .get(&account.account_id)
+                        .copied()
+                        .unwrap_or(0),
+                ),
+            );
+            data.insert("positions_blank_reason".into(), Value::Null);
+        }
+        _ => {
+            data.insert("positions".into(), Value::Null);
+            data.insert("closed_positions".into(), Value::Null);
+            data.insert(
+                "positions_blank_reason".into(),
+                scope
+                    .account_reason
+                    .clone()
+                    .map_or(Value::Null, Value::String),
+            );
+        }
+    }
+    data.insert("today".into(), today_json(read, &scope));
+    data.insert(
+        "timeline".into(),
+        Value::Array(timeline_json(read, &scope, names)),
+    );
+    data.insert("tape".into(), tape_json(read, &scope));
+    data.insert("gaps".into(), Value::Array(auto_gaps()));
+    data.insert("row_defects".into(), defects_json(&defects));
+    ModelOutput {
+        data: Value::Object(data),
+        files: read.files(),
+        volatile: &[],
+    }
+}
+
+fn today_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
+    let market = scope.market;
+    let Some(date) = local_date(market, read.now_ns()) else {
+        return Value::Null;
+    };
+    let fills = match (
+        scope.account_id(),
+        scope.home(read).and_then(|d| d.exec.as_ref()),
+    ) {
+        (Some(account), Some(exec)) => {
+            let today: Vec<&read::Fill> = exec
+                .fills
+                .iter()
+                .filter(|f| {
+                    f.account_id == account
+                        && local_date(market, f.occurred_at_ns).as_deref() == Some(date.as_str())
+                })
+                .collect();
+            json!({
+                "buy": today.iter().filter(|f| f.side == "BUY").count(),
+                "sell": today.iter().filter(|f| f.side == "SELL").count(),
+            })
+        }
+        _ => Value::Null,
+    };
+    let fills_reason = fills.is_null().then(|| {
+        scope
+            .account_reason
+            .clone()
+            .unwrap_or_else(|| format!("{} 를 읽지 못함", read::EXECUTION_DB))
+    });
+    let no_trade_total = candidate_blank(read).is_none().then(|| {
+        read.deployments
+            .iter()
+            .filter_map(|d| d.facts.as_ref())
+            .flat_map(|f| f.no_trades.iter())
+            .filter(|r| {
+                read.market_of(&r.instrument_id) == Some(market)
+                    && local_date(market, r.decided_at_ns).as_deref() == Some(date.as_str())
+            })
+            .count()
+    });
+    json!({"date": date, "fills": fills, "fills_blank_reason": fills_reason, "no_trade_total": no_trade_total})
+}
+
+// ── ui.runtime_account.v1 ───────────────────────────────────────────────────
+
+/// `ui.runtime_account.v1` for `market`.
+pub fn account(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput {
+    let (source, _) = read.source_block(Some(market));
+    let scope = MarketScope::new(read, market);
+    let mut data = Map::new();
+    data.insert("market".into(), Value::String(market.to_string()));
+    data.insert("runtime_source".into(), source);
+    data.insert(
+        "account".into(),
+        scope.account.map_or(Value::Null, |(_, a)| account_json(a)),
+    );
+    data.insert(
+        "account_blank_reason".into(),
+        scope
+            .account_reason
+            .clone()
+            .map_or(Value::Null, Value::String),
+    );
+    let home = scope.home(read);
+    let facts = home.and_then(|d| d.facts.as_ref());
+    let exec = home.and_then(|d| d.exec.as_ref());
+    let account_id = scope.account_id().unwrap_or_default().to_string();
+    data.insert(
+        "control".into(),
+        scope.account.map_or(Value::Null, |_| {
+            control_json(facts.and_then(|f| f.controls.get(&account_id)))
+        }),
+    );
+    let with_names = |mut row: read::Row| {
+        let instrument = row
+            .get("instrument_id")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if let Some(instrument) = instrument {
+            let symbol = read.instruments.symbol(&instrument).map(str::to_string);
+            let (name, reason) = named(
+                names,
+                read.instruments.market(&instrument),
+                symbol.as_deref(),
+            );
+            row.insert("symbol".into(), symbol.map_or(Value::Null, Value::String));
+            row.insert("name".into(), name);
+            row.insert(
+                "blank_reason".into(),
+                reason.map_or(Value::Null, Value::String),
+            );
+        }
+        Value::Object(row)
+    };
+    let mine = |rows: &[(String, read::Row)]| -> Vec<Value> {
+        rows.iter()
+            .filter(|(account, _)| *account == account_id)
+            .map(|(_, row)| with_names(row.clone()))
+            .collect()
+    };
+    match facts {
+        Some(facts) if scope.account.is_some() => {
+            let lots: Vec<Value> = facts
+                .lots
+                .iter()
+                .filter(|lot| lot.account_id == account_id)
+                .map(|lot| {
+                    let symbol = read.instruments.symbol(&lot.instrument_id);
+                    let (name, reason) = named(names, Some(lot.market.as_str()), symbol);
+                    json!({
+                        "position_id": lot.position_id,
+                        "instrument_id": lot.instrument_id,
+                        "symbol": symbol,
+                        "name": name,
+                        "qty": lot.qty,
+                        "avg_price": lot.avg_price,
+                        "strategy": lot.strategy,
+                        "package_version": lot.package_version,
+                        "scenario_id": lot.scenario_id,
+                        "scenario_revision": lot.scenario_revision,
+                        "opened_at": at_ns(lot.opened_at_ns),
+                        "updated_at": at_ns(lot.updated_at_ns),
+                        "state_revision": lot.state_revision,
+                        "blank_reason": reason,
+                    })
+                })
+                .collect();
+            data.insert("lots".into(), Value::Array(lots));
+            data.insert(
+                "reservations".into(),
+                Value::Array(mine(&facts.reservations)),
+            );
+            data.insert(
+                "pending_buys".into(),
+                Value::Array(mine(&facts.pending_buys)),
+            );
+            data.insert("open_orders".into(), Value::Array(mine(&facts.open_orders)));
+            data.insert("book_blank_reason".into(), Value::Null);
+        }
+        _ => {
+            for key in ["lots", "reservations", "pending_buys", "open_orders"] {
+                data.insert(key.into(), Value::Null);
+            }
+            data.insert(
+                "book_blank_reason".into(),
+                Value::String(
+                    scope
+                        .account_reason
+                        .clone()
+                        .unwrap_or_else(|| format!("{} 를 읽지 못함", read::RUNTIME_DB)),
+                ),
+            );
+        }
+    }
+    match exec {
+        Some(exec) if scope.account.is_some() => {
+            let orders: Vec<Value> = mine(&exec.orders)
+                .into_iter()
+                .take(ACCOUNT_ORDERS)
+                .collect();
+            let fills: Vec<Value> = exec
+                .fills
+                .iter()
+                .filter(|f| f.account_id == account_id)
+                .take(ACCOUNT_FILLS)
+                .map(|f| fill_row(f, &read.instruments, names))
+                .collect();
+            data.insert("orders".into(), Value::Array(orders));
+            data.insert("fills".into(), Value::Array(fills));
+            data.insert("execution_blank_reason".into(), Value::Null);
+        }
+        _ => {
+            data.insert("orders".into(), Value::Null);
+            data.insert("fills".into(), Value::Null);
+            data.insert(
+                "execution_blank_reason".into(),
+                Value::String(
+                    scope
+                        .account_reason
+                        .clone()
+                        .unwrap_or_else(|| format!("{} 를 읽지 못함", read::EXECUTION_DB)),
+                ),
+            );
+        }
+    }
+    let mut defects: Vec<&read::Defect> = Vec::new();
+    if let Some(facts) = facts {
+        defects.extend(facts.defects.iter().filter(|d| d.table == "position_state"));
+    }
+    data.insert(
+        "gaps".into(),
+        json!([
+            gap("broker_account", "Toss 실계좌 조회 모델 없음 — 이 절은 Shadow 가상 장부(브로커 계좌 아님 · 주문 없음)"),
+            gap("combined", "국장·미장 합산은 환율 생산자가 없어 싣지 않음"),
+            gap("growth_curve", "입금 보정 NAV 곡선 생산자 없음"),
+            gap("plan_compliance", "보유 계획 준수 조회 모델 없음"),
+            gap("unrealized_pnl", "평가 손익 생산자 없음"),
+        ]),
+    );
+    data.insert("row_defects".into(), defects_json(&defects));
+    ModelOutput {
+        data: Value::Object(data),
+        files: read.files(),
+        volatile: &[],
+    }
+}
+
+// ── ui.runtime_health.v1 · ui.safety.v1.runner ──────────────────────────────
+
+/// How fresh a supervisor document is at `now`.
+fn supervisor_fresh(
+    doc: &crate::supervisor::health::SupervisorHealth,
+    now_ns: i64,
+) -> Result<(), String> {
+    let budget_ns = i64::try_from(doc.health_stale_after_ms)
+        .unwrap_or(i64::MAX)
+        .saturating_mul(1_000_000);
+    if now_ns.saturating_sub(doc.observed_at_ns) > budget_ns {
+        return Err(format!(
+            "감독기 문서가 {} 이후 갱신되지 않음(기준 {}ms) — 감독기가 멈췄을 수 있음",
+            kst_text(doc.observed_at_ns.div_euclid(NANOS_PER_MICRO))
+                .unwrap_or_else(|| "시각 미상".into()),
+            doc.health_stale_after_ms
+        ));
+    }
+    Ok(())
+}
+
+/// The supervisor judgement of one deployment: `(alive, pid, lifecycle,
+/// last_check_ns, heartbeat_age_sec, broker_write_capable, reason)`.
+struct RunnerFacts {
+    alive: Option<bool>,
+    pid: Option<u32>,
+    lifecycle: Option<String>,
+    last_check_ns: Option<i64>,
+    heartbeat_age_sec: Option<f64>,
+    broker_write_capable: Option<bool>,
+    reason: Option<String>,
+}
+
+fn runner_facts(deployment: &Deployment, now_ns: i64) -> RunnerFacts {
+    let mut out = RunnerFacts {
+        alive: None,
+        pid: None,
+        lifecycle: None,
+        last_check_ns: None,
+        heartbeat_age_sec: None,
+        broker_write_capable: None,
+        reason: None,
+    };
+    let supervisor = match &deployment.health.stockctl {
+        Doc::Missing => {
+            out.reason = Some(
+                "감독기 문서(health/stockctl.json) 없음 — stockctl 이 이 폴더를 감독하지 않음"
+                    .into(),
+            );
+            return out;
+        }
+        Doc::Unreadable(reason) => {
+            out.reason = Some(format!("감독기 문서를 읽을 수 없음 — {reason}"));
+            return out;
+        }
+        Doc::Loaded(doc, _) => doc,
+    };
+    if let Err(reason) = supervisor_fresh(supervisor, now_ns) {
+        out.reason = Some(reason);
+        return out;
+    }
+    let child = match deployment.health.child("stock-runtime") {
+        None | Some(Doc::Missing) => {
+            out.reason = Some("stock-runtime 건강 문서 없음".into());
+            if matches!(supervisor.phase.code(), "FAILED" | "STOPPED") {
+                out.alive = Some(false);
+                out.reason = Some(format!("감독기 단계 {}", supervisor.phase.code()));
+            }
+            return out;
+        }
+        Some(Doc::Unreadable(reason)) => {
+            out.reason = Some(format!("stock-runtime 건강 문서를 읽을 수 없음 — {reason}"));
+            return out;
+        }
+        Some(Doc::Loaded(doc, _)) => doc,
+    };
+    let meta = &child.supervisor;
+    out.pid = meta.pid;
+    out.last_check_ns = Some(meta.observed_at_ns);
+    out.heartbeat_age_sec = meta
+        .last_snapshot_ns
+        .map(|at| (meta.observed_at_ns.saturating_sub(at)) as f64 / 1e9)
+        .map(|age| (age * 10.0).round() / 10.0);
+    let snapshot = child.snapshot.as_ref();
+    out.lifecycle = snapshot
+        .and_then(|s| s.get("lifecycle_state"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    out.broker_write_capable = snapshot
+        .and_then(|s| s.get("broker_write_capable"))
+        .and_then(Value::as_bool);
+    let phase = supervisor.phase.code();
+    let mut reasons = Vec::new();
+    if matches!(phase, "FAILED" | "STOPPED") {
+        reasons.push(format!("감독기 단계 {phase}"));
+    }
+    if !meta.running {
+        reasons.push(match meta.exit_code {
+            Some(code) => format!("stock-runtime 종료(코드 {code})"),
+            None => "stock-runtime 가동 중 아님".to_string(),
+        });
+    }
+    if meta.health_stale {
+        reasons.push("stock-runtime 스냅샷이 감독기 기준보다 오래됨".to_string());
+    }
+    if snapshot.is_none() {
+        reasons.push("stock-runtime 이 아직 스냅샷을 내지 않음".to_string());
+    }
+    if out.lifecycle.as_deref() == Some("STOPPED") {
+        reasons.push("stock-runtime 수명 상태 STOPPED".to_string());
+    }
+    if let Some(fault) = &meta.fault {
+        reasons.push(format!("감독기 판정 결함 — {fault}"));
+    }
+    out.alive = Some(reasons.is_empty());
+    out.reason = join(&reasons);
+    out
+}
+
+/// `ui.safety.v1.runner` from the Rust deployments (§16).
+pub fn runner_block(read: &RuntimeRead) -> Value {
+    let now_ns = read.now_ns();
+    let per: Vec<(String, RunnerFacts)> = read
+        .deployments
+        .iter()
+        .map(|d| (d.state_dir.display().to_string(), runner_facts(d, now_ns)))
+        .collect();
+    let alive = if per.iter().any(|(_, f)| f.alive == Some(false)) {
+        Some(false)
+    } else if per.iter().all(|(_, f)| f.alive == Some(true)) && !per.is_empty() {
+        Some(true)
+    } else {
+        None
+    };
+    let reasons: Vec<String> = per
+        .iter()
+        .filter_map(|(dir, f)| {
+            f.reason.as_ref().map(|r| {
+                if per.len() > 1 {
+                    format!("{dir}: {r}")
+                } else {
+                    r.clone()
+                }
+            })
+        })
+        .collect();
+    let first = per.first().map(|(_, f)| f);
+    let broker = if per
+        .iter()
+        .any(|(_, f)| f.broker_write_capable == Some(true))
+    {
+        Some(true)
+    } else if per
+        .iter()
+        .all(|(_, f)| f.broker_write_capable == Some(false))
+        && !per.is_empty()
+    {
+        Some(false)
+    } else {
+        None
+    };
+    json!({
+        "source": "RUST_RUNTIME",
+        "alive": alive,
+        "pid": first.and_then(|f| f.pid),
+        "lifecycle_state": first.and_then(|f| f.lifecycle.clone()),
+        "last_check_at": at_value(first.and_then(|f| f.last_check_ns)),
+        "heartbeat_age_sec": first.and_then(|f| f.heartbeat_age_sec),
+        "watchdog_verdict": null,
+        "broker_write_capable": broker,
+        "deployments": per.iter().map(|(dir, f)| json!({
+            "state_dir": dir,
+            "alive": f.alive,
+            "lifecycle_state": f.lifecycle,
+            "blank_reason": f.reason,
+        })).collect::<Vec<_>>(),
+        "blank_reason": join(&reasons),
+    })
+}
+
+/// `ui.safety.v1.runner` (§16): with a Rust deployment named, the Rust
+/// runner's block replaces the legacy PID judgement and its supervisor
+/// documents join `source.files`; without one the legacy block stays and
+/// says so (`source: "LEGACY_PID"`).
+pub fn apply_runner(safety: &mut ModelOutput, read: &RuntimeRead) {
+    let Value::Object(data) = &mut safety.data else {
+        return;
+    };
+    if read.config.configured() {
+        data.insert("runner".into(), runner_block(read));
+        safety.files.extend(read.files().into_iter().filter(|file| {
+            file.name == "health_stockctl"
+                || (file.name == "health_service" && file.path.ends_with("stock-runtime.json"))
+        }));
+    } else if let Some(Value::Object(runner)) = data.get_mut("runner") {
+        runner.insert("source".into(), Value::String("LEGACY_PID".into()));
+    }
+}
+
+fn clock_json(snapshot: Option<&Value>) -> Value {
+    let Some(clock) = snapshot.and_then(|s| s.get("clock")) else {
+        return Value::Null;
+    };
+    json!({
+        "status": clock.get("status"),
+        "healthy": clock.get("healthy"),
+        "offset_ns": clock.get("offset_ns"),
+        "skew_budget_ns": clock.get("skew_budget_ns"),
+        "sync_fault": clock.get("sync_fault"),
+    })
+}
+
+/// `ui.runtime_health.v1`.
+pub fn system(read: &RuntimeRead) -> ModelOutput {
+    let now_ns = read.now_ns();
+    let (source, _) = read.source_block(None);
+    let mut supervisors = Vec::new();
+    let mut services = Vec::new();
+    let mut leases = Vec::new();
+    let mut generations = Vec::new();
+    let mut alerts = Vec::new();
+    let mut members = Vec::new();
+    let mut active_revision = Value::Null;
+    let mut packages_reason: Option<String> = None;
+    let mut collector_seen = false;
+    for deployment in &read.deployments {
+        let dir = deployment.state_dir.display().to_string();
+        let supervisor_stale = match &deployment.health.stockctl {
+            Doc::Loaded(doc, _) => supervisor_fresh(doc, now_ns).err(),
+            _ => None,
+        };
+        supervisors.push(match &deployment.health.stockctl {
+            Doc::Loaded(doc, _) => json!({
+                "state_dir": dir,
+                "status": if supervisor_stale.is_some() { "STALE" } else { "OK" },
+                "phase": doc.phase.code(),
+                "pid": doc.pid,
+                "started_at": at_ns(doc.started_at_ns),
+                "observed_at": at_ns(doc.observed_at_ns),
+                "health_stale_after_ms": doc.health_stale_after_ms,
+                "legacy_daemon_detected": doc.legacy_daemon_detected,
+                "legacy_autostart_detected": doc.legacy_autostart_detected,
+                "legacy_scan_incomplete": doc.legacy_scan_incomplete,
+                "services": doc.services,
+                "fault": doc.fault,
+                "blank_reason": supervisor_stale,
+            }),
+            other => {
+                let (status, reason) = doc_status(other);
+                json!({"state_dir": dir, "status": status.code(), "phase": null, "pid": null, "started_at": null,
+                       "observed_at": null, "health_stale_after_ms": null, "legacy_daemon_detected": null,
+                       "legacy_autostart_detected": null, "legacy_scan_incomplete": null, "services": null,
+                       "fault": null, "blank_reason": reason})
+            }
+        });
+        for (stem, doc) in &deployment.health.children {
+            if stem.contains("stream") || stem.contains("collector") {
+                collector_seen = true;
+            }
+            services.push(match doc {
+                Doc::Loaded(child, _) => {
+                    let meta = &child.supervisor;
+                    let snapshot = child.snapshot.as_ref();
+                    let get = |key: &str| snapshot.and_then(|s| s.get(key)).cloned().unwrap_or(Value::Null);
+                    let mut reasons = Vec::new();
+                    if let Some(stale) = &supervisor_stale {
+                        reasons.push(stale.clone());
+                    }
+                    if snapshot.is_none() {
+                        reasons.push("자식이 아직 스냅샷을 내지 않음".to_string());
+                    }
+                    json!({
+                        "state_dir": dir,
+                        "service": child.service,
+                        "file": stem,
+                        "status": if supervisor_stale.is_some() { "STALE" } else { "OK" },
+                        "supervisor": {
+                            "pid": meta.pid,
+                            "running": meta.running,
+                            "restarts": meta.restarts,
+                            "started_at": at_value(meta.started_at_ns),
+                            "last_snapshot_at": at_value(meta.last_snapshot_ns),
+                            "observed_at": at_ns(meta.observed_at_ns),
+                            "health_stale": meta.health_stale,
+                            "exit_code": meta.exit_code,
+                            "fault": meta.fault,
+                        },
+                        "lifecycle_state": get("lifecycle_state"),
+                        "fenced": get("fenced"),
+                        "fault": get("fault"),
+                        "execution_connected": get("execution_connected"),
+                        "broker_truth_healthy": get("broker_truth_healthy"),
+                        "broker_write_capable": get("broker_write_capable"),
+                        "new_risk_blocked": get("new_risk_blocked"),
+                        "dirty_restart": get("dirty_restart"),
+                        "host_safety_verified": get("host_safety_verified"),
+                        "release_identity": get("release_identity"),
+                        "missing": get("missing"),
+                        "unacked_frames": get("unacked_frames"),
+                        "clock": clock_json(snapshot),
+                        "blank_reason": join(&reasons),
+                    })
+                }
+                other => {
+                    let (status, reason) = doc_status(other);
+                    json!({"state_dir": dir, "service": null, "file": stem, "status": status.code(), "supervisor": null,
+                           "lifecycle_state": null, "fenced": null, "fault": null, "execution_connected": null,
+                           "broker_truth_healthy": null, "broker_write_capable": null, "new_risk_blocked": null,
+                           "dirty_restart": null, "host_safety_verified": null, "release_identity": null,
+                           "missing": null, "unacked_frames": null, "clock": null, "blank_reason": reason})
+                }
+            });
+        }
+        let leases_of = [
+            deployment.facts.as_ref().and_then(|f| f.lease.clone()),
+            deployment.exec.as_ref().and_then(|f| f.lease.clone()),
+        ];
+        for lease in leases_of.into_iter().flatten() {
+            leases.push(json!({
+                "state_dir": dir,
+                "db": lease.db,
+                "writer": lease.writer,
+                "pid": lease.pid,
+                "acquired_at": at_ns(lease.acquired_at_ns),
+                "heartbeat_at": at_ns(lease.heartbeat_ns),
+            }));
+        }
+        let human = read::open_checked(
+            &deployment.state_dir,
+            read::HUMAN_DB,
+            stock_domain::sqlite::HUMAN_SCHEMA_VERSION,
+        )
+        .0;
+        for db in [&deployment.runtime, &deployment.execution, &human] {
+            generations.push(json!({
+                "state_dir": dir,
+                "db": db.db,
+                "generation": db.generation,
+                "expected_generation": db.expected,
+                "status": db.status.code(),
+                "blank_reason": db.reason,
+            }));
+        }
+        match &deployment.facts {
+            Some(facts) => {
+                for alert in &facts.alerts {
+                    alerts.push(json!({
+                        "state_dir": dir,
+                        "alert_id": alert.alert_id,
+                        "severity": alert.severity,
+                        "state": alert.state,
+                        "incident_id": alert.incident_id,
+                        "first_seen": at_ns(alert.first_seen_ns),
+                        "last_seen": at_ns(alert.last_seen_ns),
+                        "count": alert.count,
+                        "evidence": alert.evidence,
+                    }));
+                }
+                if let Some(revision) = facts.packages.active_revision {
+                    active_revision = Value::from(revision);
+                }
+                if facts.packages.active_revision.is_none() {
+                    packages_reason =
+                        Some("활성 배포 세트 없음 — stockctl packages activate 전".to_string());
+                }
+                for (strategy, package, version, state) in &facts.packages.members {
+                    members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": state}));
+                }
+            }
+            None => {
+                packages_reason = Some(format!("{} 를 읽지 못함", read::RUNTIME_DB));
+            }
+        }
+    }
+    alerts.sort_by(|a, b| b["last_seen"].as_str().cmp(&a["last_seen"].as_str()));
+    let mut gaps = vec![gap(
+        "runtime_heartbeat",
+        "runtime_heartbeat 표에 쓰는 곳이 없음 — 생존 신호는 writer_lease 와 감독기 문서",
+    )];
+    if !collector_seen {
+        gaps.push(gap(
+            "collector",
+            "수집기(stock-stream)는 감독기가 상태를 게시하지 않음",
+        ));
+    }
+    gaps.push(gap(
+        "execution_mode",
+        "러너 실행 모드 게시 없음 — 모드 배지는 legacy export 값",
+    ));
+    let data = json!({
+        "runtime_source": source,
+        "supervisors": supervisors,
+        "services": services,
+        "leases": leases,
+        "generations": generations,
+        "alerts": alerts,
+        "packages": {
+            "active_revision": active_revision,
+            "members": members,
+            "blank_reason": if read.config.configured() { packages_reason } else { Some("러너 상태 폴더가 지정되지 않음".to_string()) },
+        },
+        "gaps": gaps,
+    });
+    ModelOutput {
+        data,
+        files: read.files(),
+        volatile: &[],
+    }
+}
+
+// ── request-time models ─────────────────────────────────────────────────────
+
+/// Why a request-time read refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A parameter outside the contract (`422`).
+    Invalid(&'static str, String),
+    /// Nothing by that id (`404`).
+    NotFound(String),
+    /// The database could not be read right now (`503` + `Retry-After`).
+    Unavailable(String),
+}
+
+/// A request-time answer: `data`, `files`.
+pub type Answer = Result<(Value, Vec<SourceFile>), Refused>;
+
+fn check_market(market: Option<&str>) -> Result<&'static str, Refused> {
+    match market {
+        Some("KR") => Ok("KR"),
+        Some("US") => Ok("US"),
+        _ => Err(Refused::Invalid(
+            "INVALID_MARKET",
+            "market 은 KR 또는 US".into(),
+        )),
+    }
+}
+
+/// `(offset, limit)` with the contract's bounds.
+pub fn page(offset: Option<&str>, limit: Option<&str>) -> Result<(usize, usize), Refused> {
+    let offset = match offset {
+        None => 0,
+        Some(text) => text
+            .parse::<usize>()
+            .map_err(|_| Refused::Invalid("INVALID_OFFSET", "offset 은 0 이상 정수".into()))?,
+    };
+    let limit = match limit {
+        None => 50,
+        Some(text) => text
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=PAGE_MAX).contains(n))
+            .ok_or_else(|| Refused::Invalid("INVALID_LIMIT", format!("limit 은 1–{PAGE_MAX}")))?,
+    };
+    Ok((offset, limit))
+}
+
+/// The deployments a request-time read opens: `(state_dir, runtime, execution)`.
+struct Opened {
+    deployments: Vec<(
+        PathBuf,
+        Option<rusqlite::Connection>,
+        Option<rusqlite::Connection>,
+    )>,
+    files: Vec<SourceFile>,
+    instruments: InstrumentMap,
+}
+
+fn open_all(config: &RuntimeConfig) -> Opened {
+    let instruments = InstrumentMap::load(&config.shadow_configs);
+    let mut files = Vec::new();
+    for (path, status, reason) in &instruments.files {
+        files.push(SourceFile {
+            name: "shadow_config",
+            path: path.display().to_string(),
+            mtime: None,
+            status: *status,
+            blank_reason: reason.clone(),
+        });
+    }
+    let mut deployments = Vec::new();
+    for dir in &config.state_dirs {
+        let (runtime, runtime_conn) =
+            read::open_checked(dir, read::RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
+        let (execution, execution_conn) =
+            read::open_checked(dir, read::EXECUTION_DB, EXECUTION_SCHEMA_VERSION);
+        for (name, db) in [("runtime_db", &runtime), ("execution_db", &execution)] {
+            files.push(SourceFile {
+                name,
+                path: db.path.display().to_string(),
+                mtime: None,
+                status: db.status,
+                blank_reason: db.reason.clone(),
+            });
+        }
+        deployments.push((dir.clone(), runtime_conn, execution_conn));
+    }
+    Opened {
+        deployments,
+        files,
+        instruments,
+    }
+}
+
+fn sql_refused(error: rusqlite::Error) -> Refused {
+    Refused::Unavailable(format!("러너 DB 읽기 실패 — {error}"))
+}
+
+fn not_ready(files: &[SourceFile]) -> Option<String> {
+    let reasons: Vec<String> = files
+        .iter()
+        .filter(|f| f.status != SourceStatus::Ok && f.name == "runtime_db")
+        .filter_map(|f| f.blank_reason.clone())
+        .collect();
+    join(&reasons)
+}
+
+/// `ui.runtime_lane.v1` (P-04).
+pub fn lane(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    lane: Option<&str>,
+    offset: Option<&str>,
+    limit: Option<&str>,
+) -> Answer {
+    let market = check_market(market)?;
+    let (offset, limit) = page(offset, limit)?;
+    let lane = lane.ok_or_else(|| Refused::Invalid("INVALID_LANE", "lane 필요".into()))?;
+    let (state, detail) = match lane.split_once(':') {
+        Some((state, detail)) => (state, Some(detail)),
+        None => (lane, None),
+    };
+    let valid = match (state, detail) {
+        ("DISCOVERED" | "OBSERVING" | "CLOSED" | "SCENARIO_READY", None) => true,
+        ("SCENARIO_READY", Some(entry)) => ENTRY_STATES.contains(&entry),
+        ("CLOSED", Some(reason)) => TERMINAL_REASONS.contains(&reason),
+        _ => false,
+    };
+    if !valid {
+        return Err(Refused::Invalid(
+            "INVALID_LANE",
+            format!("lane {lane} 은 계약 어휘가 아님"),
+        ));
+    }
+    let opened = open_all(config);
+    let mut rows = Vec::new();
+    let mut defects = Vec::new();
+    for (_, runtime, _) in &opened.deployments {
+        if let Some(conn) = runtime {
+            for candidate in
+                read::lane_rows(conn, state, detail, &mut defects).map_err(sql_refused)?
+            {
+                if opened.instruments.market(&candidate.instrument_id) == Some(market) {
+                    rows.push(candidate);
+                }
+            }
+        }
+    }
+    let total = rows.len();
+    let page: Vec<Value> = rows
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|c| candidate_row(c, &opened.instruments, None, names))
+        .collect();
+    let blank = if !opened.instruments.configured() {
+        Some("배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음".to_string())
+    } else {
+        not_ready(&opened.files)
+    };
+    Ok((
+        json!({
+            "market": market, "lane": lane, "offset": offset, "limit": limit, "total_count": total,
+            "rows": page, "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
+            "blank_reason": blank,
+        }),
+        opened.files,
+    ))
+}
+
+/// `ui.runtime_candidate.v1` (P-02).
+pub fn candidate(config: &RuntimeConfig, names: &NameIndex, id: Option<&str>) -> Answer {
+    let id = id
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| Refused::Invalid("INVALID_ID", "id 필요".into()))?;
+    let opened = open_all(config);
+    for (_, runtime, _) in &opened.deployments {
+        let Some(conn) = runtime else { continue };
+        let Some(found) = read::candidate_by_id(conn, id).map_err(sql_refused)? else {
+            continue;
+        };
+        let candidate = found
+            .map_err(|reason| Refused::NotFound(format!("후보 {id} 를 읽을 수 없음 — {reason}")))?;
+        let mut defects = Vec::new();
+        let no_trades: Vec<Value> = read::no_trades_of(conn, id, &mut defects)
+            .map_err(sql_refused)?
+            .iter()
+            .map(|r| no_trade_row(r, &opened.instruments, names))
+            .collect();
+        let links = read::tape_links_naming(conn, id).map_err(sql_refused)?;
+        let positions: Vec<Value> = read::position_ids_for(conn, &candidate.instrument_id)
+            .map_err(sql_refused)?
+            .into_iter()
+            .map(|(position_id, account_id)| json!({"position_id": position_id, "account_id": account_id}))
+            .collect();
+        let market = opened.instruments.market(&candidate.instrument_id);
+        return Ok((
+            json!({
+                "market": market,
+                "candidate": candidate_row(&candidate, &opened.instruments, None, names),
+                "no_trades": no_trades,
+                "tape_links": links,
+                "positions": positions,
+                "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
+            }),
+            opened.files,
+        ));
+    }
+    Err(Refused::NotFound(format!("후보 {id} 없음")))
+}
+
+/// `ui.runtime_position.v1` (P-03).
+pub fn position(config: &RuntimeConfig, names: &NameIndex, id: Option<&str>) -> Answer {
+    let id = id
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| Refused::Invalid("INVALID_ID", "id 필요".into()))?;
+    let opened = open_all(config);
+    for (_, runtime, execution) in &opened.deployments {
+        let Some(conn) = runtime else { continue };
+        let Some(found) = read::position_by_id(conn, id).map_err(sql_refused)? else {
+            continue;
+        };
+        let position = found.map_err(|reason| {
+            Refused::NotFound(format!("포지션 {id} 를 읽을 수 없음 — {reason}"))
+        })?;
+        let lot_events = read::lot_events(conn, &position.account_id, &position.instrument_id)
+            .map_err(sql_refused)?;
+        let (fills, fills_reason) = match execution {
+            Some(exec) => (
+                Value::Array(
+                    read::fills_of(exec, &position.account_id, &position.instrument_id)
+                        .map_err(sql_refused)?
+                        .iter()
+                        .map(|f| fill_row(f, &opened.instruments, names))
+                        .collect(),
+                ),
+                Value::Null,
+            ),
+            None => (
+                Value::Null,
+                Value::String(format!("{} 를 읽지 못함", read::EXECUTION_DB)),
+            ),
+        };
+        let mut row = position_row(&position, &opened.instruments, names);
+        if let Value::Object(map) = &mut row {
+            for (key, wire) in [
+                ("ladder", "ladder"),
+                ("exit_order_list", "exit_orders"),
+                ("fill_ledger", "fills"),
+            ] {
+                map.insert(
+                    key.into(),
+                    position.state_raw.get(wire).cloned().unwrap_or(Value::Null),
+                );
+            }
+        }
+        return Ok((
+            json!({
+                "market": opened.instruments.market(&position.instrument_id),
+                "position": row,
+                "lot_events": lot_events,
+                "fills": fills,
+                "fills_blank_reason": fills_reason,
+            }),
+            opened.files,
+        ));
+    }
+    Err(Refused::NotFound(format!("포지션 {id} 없음")))
+}
+
+/// `ui.runtime_no_trade.v1` (P-05).
+#[allow(clippy::too_many_arguments)]
+pub fn no_trade(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    reason: Option<&str>,
+    date: Option<&str>,
+    offset: Option<&str>,
+    limit: Option<&str>,
+    now_us: i64,
+) -> Answer {
+    let market = check_market(market)?;
+    let (offset, limit) = page(offset, limit)?;
+    if let Some(reason) = reason
+        && !NO_TRADE_REASONS.contains(&reason)
+    {
+        return Err(Refused::Invalid(
+            "INVALID_REASON",
+            format!("reason {reason} 은 계약 어휘가 아님"),
+        ));
+    }
+    let date = match date {
+        None => None,
+        Some(text) => Some(
+            chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
+                .map_err(|_| Refused::Invalid("INVALID_DATE", "date 는 YYYY-MM-DD".into()))?
+                .format("%Y-%m-%d")
+                .to_string(),
+        ),
+    };
+    let opened = open_all(config);
+    let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+    let mut records = Vec::new();
+    let mut defects = Vec::new();
+    for (_, runtime, _) in &opened.deployments {
+        if let Some(conn) = runtime {
+            let window = now_ns.saturating_sub(read::NO_TRADE_WINDOW_NS);
+            for record in read::no_trades_between(conn, window, i64::MAX, &mut defects)
+                .map_err(sql_refused)?
+            {
+                if opened.instruments.market(&record.instrument_id) == Some(market) {
+                    records.push(record);
+                }
+            }
+        }
+    }
+    let chosen = date.clone().or_else(|| {
+        records
+            .iter()
+            .filter_map(|r| local_date(market, r.decided_at_ns))
+            .max()
+    });
+    let mut rows: Vec<&NoTrade> = records
+        .iter()
+        .filter(|r| chosen.is_some() && local_date(market, r.decided_at_ns) == chosen)
+        .filter(|r| reason.is_none_or(|reason| r.reasons.iter().any(|x| x == reason)))
+        .collect();
+    rows.sort_by(|a, b| {
+        b.decided_at_ns
+            .cmp(&a.decided_at_ns)
+            .then_with(|| a.candidate_id.cmp(&b.candidate_id))
+    });
+    let total = rows.len();
+    let page: Vec<Value> = rows
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|r| no_trade_row(r, &opened.instruments, names))
+        .collect();
+    let blank = if !opened.instruments.configured() {
+        Some("배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음".to_string())
+    } else if chosen.is_none() {
+        Some("최근 23일 미진입 기록 없음".to_string())
+    } else {
+        not_ready(&opened.files)
+    };
+    Ok((
+        json!({
+            "market": market, "reason": reason, "date": chosen, "offset": offset, "limit": limit,
+            "total_count": total, "rows": page,
+            "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
+            "blank_reason": blank,
+        }),
+        opened.files,
+    ))
+}

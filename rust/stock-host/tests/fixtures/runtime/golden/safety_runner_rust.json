@@ -1,0 +1,19 @@
+{
+  "alive": true,
+  "blank_reason": null,
+  "broker_write_capable": false,
+  "deployments": [
+    {
+      "alive": true,
+      "blank_reason": null,
+      "lifecycle_state": "RECOVERING",
+      "state_dir": "<state>"
+    }
+  ],
+  "heartbeat_age_sec": 2.0,
+  "last_check_at": "2023-11-14T22:13:20.000000Z",
+  "lifecycle_state": "RECOVERING",
+  "pid": 4101,
+  "source": "RUST_RUNTIME",
+  "watchdog_verdict": null
+}

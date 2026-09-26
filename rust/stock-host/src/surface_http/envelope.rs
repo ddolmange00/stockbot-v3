@@ -412,9 +412,31 @@ impl Published {
         stable_key: String,
         effort: Effort,
     ) -> Published {
+        Published::build_kind(
+            SOURCE_KIND,
+            schema,
+            data,
+            files,
+            generated_at_us,
+            stable_key,
+            effort,
+        )
+    }
+
+    /// [`Published::build`] under another `source.kind` (`RUNTIME`,
+    /// plan/UI.md §16).
+    pub fn build_kind(
+        kind: &'static str,
+        schema: &'static str,
+        data: &Value,
+        files: &[SourceFile],
+        generated_at_us: i64,
+        stable_key: String,
+        effort: Effort,
+    ) -> Published {
         let generated_at = rfc3339_micros(generated_at_us).unwrap_or_default();
         let source = canonical_json(&serde_json::json!({
-            "kind": SOURCE_KIND,
+            "kind": kind,
             "files": files.iter().map(SourceFile::to_value).collect::<Vec<_>>(),
         }));
         let envelope = |snapshot_id: &str, data_json: &str| {

@@ -1,0 +1,506 @@
+{
+  "data": {
+    "account": {
+      "account_id": "US-ACCT-1",
+      "accrued_fee": "0.00",
+      "cash": "15000.00",
+      "currency": "USD",
+      "deployed": "0.00",
+      "open_fee_basis": "0.00",
+      "opening": "15000.00",
+      "realized_pnl": "0.00",
+      "reserved": "0.00",
+      "revision": 0,
+      "scale": 2
+    },
+    "account_blank_reason": null,
+    "candidates_blank_reason": null,
+    "closed_positions": 0,
+    "control": {
+      "blank_reason": "제어 기록 없음",
+      "kill": {
+        "actor": null,
+        "engaged": false,
+        "engaged_at": null,
+        "reason": null
+      },
+      "paused": false,
+      "reconcile_requested": false,
+      "revision": null,
+      "updated_at": null
+    },
+    "gaps": [
+      {
+        "field": "current_price",
+        "reason": "러너가 종목 현재가를 상태 DB 에 싣지 않음 — 시세 조회 모델 없음"
+      },
+      {
+        "field": "entry_band",
+        "reason": "러너 시나리오의 진입은 가격 하나(coordinates.entry) — 진입 밴드 없음"
+      },
+      {
+        "field": "entry_distance_pct",
+        "reason": "현재가가 없어 진입까지 거리를 말할 수 없음 — 생산자 없음"
+      },
+      {
+        "field": "unrealized_pnl",
+        "reason": "평가 손익 생산자 없음"
+      },
+      {
+        "field": "r_multiple",
+        "reason": "보유의 R 배수 생산자 없음"
+      },
+      {
+        "field": "risk_budget_used",
+        "reason": "리스크 예산 사용률 생산자 없음"
+      },
+      {
+        "field": "today_realized_pnl",
+        "reason": "오늘 실현 손익 생산자 없음 — 계좌의 누적 실현 손익만 있음"
+      },
+      {
+        "field": "sleeve_performance",
+        "reason": "슬리브 성과(청산 수·승률·평균 R·PF·MDD) 생산자 없음"
+      },
+      {
+        "field": "watchdog",
+        "reason": "Rust 러너에는 legacy 워치독 판정이 없음 — 감독기 문서로 판정"
+      }
+    ],
+    "lanes": {
+      "closed": [
+        {
+          "count": 0,
+          "terminal_reason": "HORIZON_EXPIRED"
+        },
+        {
+          "count": 1,
+          "terminal_reason": "STRUCTURE_LOST"
+        },
+        {
+          "count": 0,
+          "terminal_reason": "EVIDENCE_STALE"
+        },
+        {
+          "count": 0,
+          "terminal_reason": "THESIS_INVALIDATED"
+        },
+        {
+          "count": 0,
+          "terminal_reason": "GRADE_DEMOTED"
+        },
+        {
+          "count": 0,
+          "terminal_reason": "SUPERSEDED"
+        }
+      ],
+      "closed_total": 1,
+      "open": [
+        {
+          "count": 1,
+          "entry_state": null,
+          "state": "DISCOVERED"
+        },
+        {
+          "count": 0,
+          "entry_state": null,
+          "state": "OBSERVING"
+        },
+        {
+          "count": 1,
+          "entry_state": "WATCH",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "ARMED",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "TRIGGERED",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "ORDER_PENDING",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "ACTIVE",
+          "state": "SCENARIO_READY"
+        }
+      ],
+      "open_total": 2
+    },
+    "market": "US",
+    "no_trade": {
+      "blank_reason": null,
+      "counts": [
+        {
+          "count": 1,
+          "reason": "DATA_NOT_READY"
+        },
+        {
+          "count": 0,
+          "reason": "FAMILY_MISMATCH"
+        },
+        {
+          "count": 0,
+          "reason": "ENTRY_NOT_TRIGGERED"
+        },
+        {
+          "count": 0,
+          "reason": "SAFETY_DENY"
+        },
+        {
+          "count": 0,
+          "reason": "CAPITAL_DENY"
+        },
+        {
+          "count": 0,
+          "reason": "LIQUIDITY_DENY"
+        },
+        {
+          "count": 0,
+          "reason": "EXPIRED"
+        },
+        {
+          "count": 0,
+          "reason": "COMPETING_OPPORTUNITY"
+        },
+        {
+          "count": 0,
+          "reason": "THESIS_INVALIDATED"
+        }
+      ],
+      "date": "2023-11-14",
+      "dates": [
+        {
+          "date": "2023-11-14",
+          "total": 1
+        }
+      ],
+      "recent": [
+        {
+          "blank_reason": null,
+          "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
+          "counterfactual": "POLICY_COUNTERFACTUAL",
+          "data_quality": "STALE",
+          "decided_at": "2023-11-14T19:13:20.000000Z",
+          "evidence_refs": [
+            "read_set:1699989200000000040"
+          ],
+          "instrument_id": "US:AAPL",
+          "missing_condition": "OHLCV.D1",
+          "name": "애플",
+          "outcome": null,
+          "reasons": [
+            "DATA_NOT_READY"
+          ],
+          "symbol": "AAPL"
+        }
+      ],
+      "total": 1
+    },
+    "observing": [
+      {
+        "blank_reason": null,
+        "candidate_id": "US:MSFT:W01@1.0.0:base-1:DAYS:1",
+        "created_at": "2023-11-14T16:13:20.000000Z",
+        "decision": null,
+        "discovery_axis": "STRUCTURAL",
+        "ended_at": null,
+        "entry_state": null,
+        "family": null,
+        "horizon": "DAYS",
+        "instrument_id": "US:MSFT",
+        "last_step_at": null,
+        "last_why_not": null,
+        "market": "US",
+        "name": "마이크로소프트",
+        "observing_at": null,
+        "order": null,
+        "ready_at": null,
+        "revision": 0,
+        "scenario": null,
+        "state": "DISCOVERED",
+        "strategy_id": "W01",
+        "strategy_version": "1.0.0",
+        "structural_scope": "base-1",
+        "symbol": "MSFT",
+        "terminal_reason": null
+      }
+    ],
+    "positions": [
+      {
+        "account_id": "US-ACCT-1",
+        "applied_cursor": 0,
+        "avg_price": "41500",
+        "blank_reason": null,
+        "cost_basis": "498000",
+        "entry_decision_id": "dec-W01",
+        "exit_orders": 0,
+        "initial_risk_1r": "15600",
+        "initial_stop": "40200",
+        "instrument_id": "US:MSFT",
+        "kill": "CLEAR",
+        "lot_id": "lot-us-1",
+        "mark": null,
+        "name": "마이크로소프트",
+        "package_version": "1.0.0",
+        "per_share_risk": "1300",
+        "phase": "OPEN",
+        "position_id": "US-ACCT-1:lot-us-1",
+        "protection_due_at": null,
+        "qty": "12",
+        "row_version": 1,
+        "scenario_id": "scn-W01",
+        "scenario_revision": 3,
+        "sidecar": {
+          "sessions_seen": 2,
+          "stage": 1
+        },
+        "sleeve": "SWING",
+        "stop": "40200",
+        "strategy": "W01",
+        "symbol": "MSFT",
+        "updated_at": "2023-11-14T22:13:20.000000Z"
+      }
+    ],
+    "positions_blank_reason": null,
+    "row_defects": [],
+    "runtime_source": {
+      "as_of": "2023-11-14T22:13:20.000000Z",
+      "as_of_basis": "RUNNER_JOURNAL",
+      "as_of_blank_reason": null,
+      "blank_reason": null,
+      "deployments": [
+        {
+          "execution": {
+            "blank_reason": null,
+            "expected_generation": 5,
+            "generation": 5,
+            "status": "OK"
+          },
+          "markets": [
+            "KR",
+            "US"
+          ],
+          "runtime": {
+            "blank_reason": null,
+            "expected_generation": 9,
+            "generation": 9,
+            "status": "OK"
+          },
+          "state_dir": "<state>"
+        }
+      ],
+      "kind": "RUNTIME",
+      "status": "READY"
+    },
+    "tape": {
+      "issued_seq": 2,
+      "runs": []
+    },
+    "timeline": [
+      {
+        "at": "2023-11-14T20:13:20.000000Z",
+        "blank_reason": null,
+        "candidate_id": "US:AMZN:W01@1.0.0:base-1:DAYS:1",
+        "instrument_id": "US:AMZN",
+        "kind": "CANDIDATE",
+        "name": "Amazon.com, Inc.",
+        "state": "CLOSED",
+        "symbol": "AMZN",
+        "terminal_reason": "STRUCTURE_LOST"
+      },
+      {
+        "at": "2023-11-14T19:13:20.000000Z",
+        "blank_reason": null,
+        "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
+        "counterfactual": "POLICY_COUNTERFACTUAL",
+        "data_quality": "STALE",
+        "decided_at": "2023-11-14T19:13:20.000000Z",
+        "evidence_refs": [
+          "read_set:1699989200000000040"
+        ],
+        "instrument_id": "US:AAPL",
+        "kind": "NO_TRADE",
+        "missing_condition": "OHLCV.D1",
+        "name": "애플",
+        "outcome": null,
+        "reasons": [
+          "DATA_NOT_READY"
+        ],
+        "symbol": "AAPL"
+      },
+      {
+        "at": "2023-11-14T18:13:20.000000Z",
+        "blank_reason": null,
+        "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
+        "instrument_id": "US:AAPL",
+        "kind": "CANDIDATE",
+        "name": "애플",
+        "state": "SCENARIO_READY",
+        "symbol": "AAPL",
+        "terminal_reason": null
+      },
+      {
+        "at": "2023-11-14T17:13:20.000000Z",
+        "blank_reason": null,
+        "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
+        "instrument_id": "US:AAPL",
+        "kind": "CANDIDATE",
+        "name": "애플",
+        "state": "OBSERVING",
+        "symbol": "AAPL",
+        "terminal_reason": null
+      },
+      {
+        "at": "2023-11-14T16:13:20.000000Z",
+        "blank_reason": null,
+        "candidate_id": "US:AMZN:W01@1.0.0:base-1:DAYS:1",
+        "instrument_id": "US:AMZN",
+        "kind": "CANDIDATE",
+        "name": "Amazon.com, Inc.",
+        "state": "DISCOVERED",
+        "symbol": "AMZN",
+        "terminal_reason": null
+      },
+      {
+        "at": "2023-11-14T16:13:20.000000Z",
+        "blank_reason": null,
+        "candidate_id": "US:MSFT:W01@1.0.0:base-1:DAYS:1",
+        "instrument_id": "US:MSFT",
+        "kind": "CANDIDATE",
+        "name": "마이크로소프트",
+        "state": "DISCOVERED",
+        "symbol": "MSFT",
+        "terminal_reason": null
+      },
+      {
+        "at": "2023-11-14T16:13:20.000000Z",
+        "blank_reason": null,
+        "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
+        "instrument_id": "US:AAPL",
+        "kind": "CANDIDATE",
+        "name": "애플",
+        "state": "DISCOVERED",
+        "symbol": "AAPL",
+        "terminal_reason": null
+      }
+    ],
+    "today": {
+      "date": "2023-11-14",
+      "fills": {
+        "buy": 0,
+        "sell": 0
+      },
+      "fills_blank_reason": null,
+      "no_trade_total": 1
+    },
+    "unattributed": {
+      "count": 1,
+      "instruments": [
+        "KR:999999"
+      ]
+    },
+    "waiting": [
+      {
+        "blank_reason": null,
+        "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
+        "created_at": "2023-11-14T16:13:20.000000Z",
+        "decision": null,
+        "discovery_axis": "STRUCTURAL",
+        "ended_at": null,
+        "entry_state": "WATCH",
+        "family": {
+          "at": "2023-11-14T17:13:20.000000Z",
+          "family": "F04_PULLBACK_CONTINUATION"
+        },
+        "horizon": "DAYS",
+        "instrument_id": "US:AAPL",
+        "last_step_at": null,
+        "last_why_not": null,
+        "market": "US",
+        "name": "애플",
+        "observing_at": "2023-11-14T17:13:20.000000Z",
+        "order": null,
+        "ready_at": "2023-11-14T18:13:20.000000Z",
+        "revision": 2,
+        "scenario": {
+          "entry": "23150",
+          "entry_opportunities": [
+            "BREAKOUT_RETEST"
+          ],
+          "expiry_at": "2023-11-17T23:13:20.000000Z",
+          "invalidation": [
+            {
+              "kind": "PRICE_STOP",
+              "spec": "close < 22400"
+            }
+          ],
+          "market_sentence": "돌파 뒤 눌림 확인",
+          "policy_version": "S04.pm.v1",
+          "revision": 1,
+          "scenario_id": "scn-us-1",
+          "stop": "22400",
+          "target": "24800",
+          "wait_label": "M15 종가 돌파"
+        },
+        "state": "SCENARIO_READY",
+        "strategy_id": "W01",
+        "strategy_version": "1.0.0",
+        "structural_scope": "base-1",
+        "symbol": "AAPL",
+        "terminal_reason": null
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_stockctl",
+      "path": "<state>/health/stockctl.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-execd.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-runtime.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-surface.json",
+      "status": "OK"
+    }
+  ]
+}

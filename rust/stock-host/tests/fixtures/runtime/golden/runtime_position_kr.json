@@ -1,0 +1,158 @@
+{
+  "data": {
+    "fills": [
+      {
+        "attribution": "ORDER_ID",
+        "blank_reason": null,
+        "fee": "50",
+        "fill_id": "12ec309884e904dd61b8d120fcf7ac97d842797c1295655a4ddb75d87b4fc6b1",
+        "instrument_id": "KR:005930",
+        "name": "삼성전자",
+        "occurred_at": "2023-11-14T22:13:20.000000Z",
+        "order_id": "i-kr-1",
+        "price": "1000",
+        "qty": "30",
+        "side": "BUY",
+        "symbol": "005930"
+      }
+    ],
+    "fills_blank_reason": null,
+    "lot_events": [
+      {
+        "allocator": {
+          "applied": [
+            {
+              "fill_id": "fill-kr-1",
+              "rows": [
+                {
+                  "allocated_fee": {
+                    "raw": 50,
+                    "scale": 0
+                  },
+                  "allocated_qty": {
+                    "raw": 30,
+                    "scale": 0
+                  },
+                  "allocation_rule_version": "pro_rata.v1",
+                  "intent_id": "i-kr-1"
+                }
+              ]
+            }
+          ],
+          "entries": [
+            {
+              "intent_id": "i-kr-1",
+              "lot_id": "lot-kr-1",
+              "ordering": {
+                "engine_delivery_seq": 1,
+                "priority_class": 0,
+                "source_seq": 1,
+                "stable_id": "evt-0001"
+              },
+              "pin": {
+                "entry_decision_id": "dec-W01",
+                "management_owner_strategy": "W01",
+                "package_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "package_version": "1.0.0",
+                "position_policy_version": "pm.v1",
+                "scenario_id": "scn-W01",
+                "scenario_revision": 3,
+                "strategy_package_id": "pkg-W01"
+              },
+              "provenance": {
+                "actor": "AUTO",
+                "book": "SHADOW"
+              },
+              "remaining_raw": 0,
+              "strategy_id": "W01",
+              "target_raw": 30
+            }
+          ],
+          "expected_order": "sim:4b27348fcdcf9ca1145d7f61e9cb3135862fabb57bd9716a2c81eb6401d1b27f",
+          "fills": [
+            {
+              "fee": {
+                "raw": 50,
+                "scale": 0
+              },
+              "fill_id": "fill-kr-1",
+              "price": {
+                "raw": 1000,
+                "scale": 0
+              },
+              "qty": {
+                "raw": 30,
+                "scale": 0
+              },
+              "side": "BUY"
+            }
+          ],
+          "side": "BUY"
+        },
+        "causal_seq": 1,
+        "fill_id": "fill-kr-1",
+        "price": "1000"
+      }
+    ],
+    "market": "KR",
+    "position": {
+      "account_id": "KR-ACCT-1",
+      "applied_cursor": 0,
+      "avg_price": "1000",
+      "blank_reason": null,
+      "cost_basis": "30000",
+      "entry_decision_id": "dec-W01",
+      "exit_order_list": {},
+      "exit_orders": 0,
+      "fill_ledger": [],
+      "initial_risk_1r": "1500",
+      "initial_stop": "950",
+      "instrument_id": "KR:005930",
+      "kill": "CLEAR",
+      "ladder": {
+        "rungs": []
+      },
+      "lot_id": "lot-kr-1",
+      "mark": null,
+      "name": "삼성전자",
+      "package_version": "1.0.0",
+      "per_share_risk": "50",
+      "phase": "OPEN",
+      "position_id": "KR-ACCT-1:lot-kr-1",
+      "protection_due_at": null,
+      "qty": "30",
+      "row_version": 1,
+      "scenario_id": "scn-W01",
+      "scenario_revision": 3,
+      "sidecar": {
+        "sessions_seen": 1,
+        "stage": 0
+      },
+      "sleeve": "SWING",
+      "stop": "950",
+      "strategy": "W01",
+      "symbol": "005930",
+      "updated_at": "2023-11-14T22:13:20.000000Z"
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    }
+  ]
+}

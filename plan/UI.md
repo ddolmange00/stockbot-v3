@@ -8,7 +8,7 @@
 
 큰 페이지 7개를 고정하고, 각 페이지의 서브탭·위젯·데이터 출처·클릭 동작·팝업 내용을 정합니다. 현재 V108 화면과 API를 직접 측정한 결과 위에서 설계했고, miaai-lab Opus 5.5 100선에서 트레이딩 데스크에 맞는 연출·위젯을 골라 어디에 어떻게 쓸지 붙였습니다.
 
-[작성 **2026-09-23**] · [기준 **V108 /v108 실측 · API 92 라우트**] · [상태 **대표님 승인 2026-09-23 · 단계 0 완료(61dc833a·567e6daa) · 단계 1 진행**]
+[작성 **2026-09-23**] · [기준 **V108 /v108 실측 · API 92 라우트**] · [상태 **대표님 승인 2026-09-23 · 단계 0 완료(61dc833a·567e6daa) · 단계 1 진행 · 단계 2 계약 §16(2026-09-26)**]
 
 ## 0 결론과 결정 (2026-09-23 대표님 승인)
 
@@ -1131,3 +1131,97 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 스냅샷 스트리밍 파싱은 **기각**(D11 정정, 2026-09-24 Windows 실측): 파일을 연 채 파싱하면(맥 0.61초) 그 동안 생산자의 `os.replace`(MoveFileExW)가 거부된다 — 스크래치 파일을 Rust 기본 공유 모드(읽기·쓰기·삭제 공유)로 연 상태에서 `os.replace` = WinError 5 액세스 거부. 생산자 재시도 여유(0.32초 미만)를 넘으면 export 한 주기가 빠진다. 그래서 export 는 **빠르게 통째로 읽고 바로 닫은 뒤 메모리에서 파싱**한다(파일을 잡는 시간 = 읽기 시간만). 150MB 일시 버퍼는 파싱 뒤 즉시 놓고, Windows 에서 읽기 시간·상주 메모리를 한 번 잰다(단계 0 Windows 실측 항목).
 - 사유 문구의 상대 시간 → 게시 층에서 절대 KST 시각 문장(규칙 층은 Python 과 같은 문장을 유지해 대조 테스트를 살린다). "N분 전"은 화면이 `as_of` 로 계산.
 - 경보 발생 id(D12) = 코드와 발생 시점의 해시. 발생 시점은 생산자 사실(kill `activated_at` · 진입 정지 `at` · 낡은 export 생성 시각 + 5분 · 손상 파일 mtime)을 쓰고, 생산자 사실이 없는 4종(구획 손상·폴백·export 없음·계층 이상)은 임포터가 처음 본 시각 — 재기동 때 한 번 다시 점멸하는 한계를 받아들인다.
+
+## 16 단계 2 계약 — 러너 원천 조회 모델 v1 (정본: 이 절 · 2026-09-26)
+
+> 원천 전환: Rust Shadow 러너(`stock-runtime`·`stock-execd`, `stockctl` 감독)가 쓴 상태를 `stock-surface serve` 가 **읽기 전용 러너 어댑터**로 읽는다(`source.kind = "RUNTIME"`). §14·§15 의 legacy 임포터(`LEGACY_IMPORT`)는 그대로 두고, 러너 사실 화면(자동매매 국장·미장 · 계좌의 Shadow 장부 · 시스템)만 이 원천을 쓴다. §14 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한)을 그대로 상속한다.
+
+기동 인자(`stock-surface serve` 에 더한다, 둘 다 여러 번 줄 수 있다 — 시장마다 배포가 따로여도 된다):
+
+- `--runtime-state <dir>` — 러너 상태 폴더. 읽는 것: `runtime.sqlite`(세대 9 — `stock-domain/src/sqlite.rs` `RUNTIME_SCHEMA_VERSION`), `execution.sqlite`(세대 5 — `EXECUTION_SCHEMA_VERSION`), `health/stockctl.json` 과 그 폴더의 다른 `health/*.json`(감독기 게시 문서 `supervisor/health.rs` — `stock-runtime`·`stock-execd`·`stock-surface`, 감독기가 새 자식(수집기)을 게시하면 그것도).
+- `--shadow-config <path>` — 배포 설정 `shadow_config.v1`. 읽는 것은 `instruments[].instrument_id` → `venue_symbol.market`·`venue_symbol.symbol` 하나뿐(종목 → 시장 귀속과 화면 종목 코드). 러너 DB 에는 후보의 시장 열이 없고(`candidate_record`), 러너 자신도 이 목록으로 후보를 계좌에 붙인다(`composition/runner.rs` `account_of_candidate`). 설정이 없거나 목록에 없는 종목은 `market` 을 추정하지 않고 "시장 미상"(`unattributed`)으로만 센다.
+- 둘 다 없으면 러너 원천 모델은 `runtime_source.status = "NOT_CONFIGURED"` + 사유로 답하고(404 아님), §14 `runner` 는 legacy PID 판정 그대로.
+
+읽기 규칙(러너를 막지 않는다):
+
+- SQLite 는 `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = 1` + `busy_timeout` 250ms 로 열고, 한 번 읽을 때의 질의는 지연(deferred) 읽기 트랜잭션 하나로 묶어 곧바로 끝낸다 — 쓰기 잠금·체크포인트·마이그레이션·`writer_lease` 기록 0, 파일을 만들지 않는다. WAL 이라 읽기는 러너의 쓰기를 막지 않는다.
+- 세대(`PRAGMA user_version`)가 기대값과 다르면(낮음·높음 모두) 그 파일은 `UNREADABLE` + "세대 N — 이 표면은 9 만 읽음", 모델은 `NOT_READY` — 빈 목록·0 으로 바꾸지 않는다. 파일이 없으면 `MISSING` → `NOT_READY`. 읽을 수 있는 표의 0 행은 사실(0)이다.
+- 문서 열은 소유 타입으로 읽는다(`record_json` = `CandidateRecordWire` · `state_json` = `PositionState` — 소유 커널의 검사를 통과한 것만). 못 읽는 행은 빼고 `row_defects[{table, key, reason}]` 로 보인다(행 하나가 모델 전체를 깨지 않게).
+- 러너 사실만: 이 절에 없는 값(현재가 · 진입까지 거리 · 평가 손익 · R 배수 · 리스크 예산 사용률 · 슬리브 성과)은 서버가 계산하지 않는다 — 모델의 `gaps[{field, reason}]` 에 싣고 화면은 계약 공백 줄로 그린다.
+- 자본은 시장별로만(STRATEGY §1): 한 시장 모델은 그 시장 계좌(`execution_accounts.market`)의 행만 싣는다. 합산·환산은 없다(환율 생산자 없음).
+- 금액·가격·수량 = 원 정수와 scale 을 10진 문자열로(`"20000000"`, `"15000.25"`) — 반올림 없음. 통화는 계좌 행 `currency`.
+- 시장 현지 날짜(국장 Asia/Seoul · 미장 America/New_York)는 서버가 판정한다(`stock_data::calendar::market_tz`).
+
+| 주소 | 조회 모델 | 쓰는 곳 | topic |
+|---|---|---|---|
+| `GET /api/v1/runtime/auto?market=KR\|US` | `ui.runtime_auto.v1` | 자동매매 국장·미장 Z1(시장 몫)·Z2–Z8 · P-10(시장 몫) | `runtime_auto_kr` · `runtime_auto_us` |
+| `GET /api/v1/runtime/account?market=KR\|US` | `ui.runtime_account.v1` | 계좌 AC2·AC4 자리의 Shadow 장부 절 | `runtime_account_kr` · `runtime_account_us` |
+| `GET /api/v1/runtime/system` | `ui.runtime_health.v1` | 시스템 상태·요청·알림 · P-10 | `runtime_system` |
+| `GET /api/v1/runtime/lane?market=&lane=&offset=0&limit=50` | `ui.runtime_lane.v1` | P-04 레인(종결 레인 페이지) | — (요청 때 읽음) |
+| `GET /api/v1/runtime/candidate?id=` | `ui.runtime_candidate.v1` | P-02 시나리오 | — |
+| `GET /api/v1/runtime/position?id=` | `ui.runtime_position.v1` | P-03 포지션 | — |
+| `GET /api/v1/runtime/no-trade?market=&reason=&date=&offset=0&limit=50` | `ui.runtime_no_trade.v1` | P-05 미진입 사유 | — |
+
+요청 때 읽는 네 경로는 async 스레드 밖에서 새 읽기 전용 연결로 읽고 닫는다. `market` 은 `KR`·`US` 만, `limit` 1–200, `lane`·`reason` 은 아래 어휘만, `date` 는 달력 날짜(어긋나면 422). 없는 후보·포지션은 404.
+
+공통 머리 `runtime_source`(모든 러너 원천 모델 — "원천 종류 · as-of · 읽은 세대"):
+
+- `runtime_source{kind:"RUNTIME", status(READY|NOT_READY|NOT_CONFIGURED), blank_reason, as_of, as_of_basis:"RUNNER_JOURNAL", deployments[{state_dir, markets[], runtime{status, generation, expected_generation, blank_reason}, execution{status, generation, expected_generation, blank_reason}}]}`.
+- `as_of` = 읽은 폴더들의 `runner_journal.recorded_at_ns` 최댓값(러너가 마지막으로 틱을 기록한 시각). 기록이 없으면 `null` + "러너 틱 기록 없음".
+- 한 시장의 계좌가 두 폴더에 있으면 그 시장은 `NOT_READY` + "시장 계좌가 두 배포에 있음"(한 장부를 둘로 보이지 않게).
+- `source.files[]` = 실제로 읽은 파일(절대 경로 — 상태 폴더는 저장소 밖일 수 있다), 상태 `OK|MISSING|UNREADABLE|STALE`.
+
+모델별 필드(원천 표.열):
+
+- `ui.runtime_auto.v1` — `market` · `runtime_source` · `account` · `control` · `lanes` · `waiting[]` · `observing[]` · `positions[]` · `closed_positions` · `no_trade` · `today` · `timeline[]` · `tape` · `unattributed` · `gaps[]` · `row_defects[]`.
+  - `account{account_id, currency, scale, opening, cash, reserved, deployed, open_fee_basis, accrued_fee, realized_pnl, revision}` = `execution_accounts` 그 시장 행(Z2). 없으면 `null` + `account_blank_reason` "이 시장 Shadow 계좌가 열리지 않음".
+  - `control{kill{engaged, reason, actor, engaged_at}, paused, reconcile_requested, revision, updated_at, blank_reason}` = `kill_switch` · `human_account_control`(그 계좌 — 러너 `kill_view` 와 같은 판정: 행이 없으면 해제·정지 아님, `blank_reason` "제어 기록 없음").
+  - `lanes{open[{state, entry_state, count}], closed[{terminal_reason, count}], open_total, closed_total}` = `candidate_record` 그 시장 종목의 `state`·`entry_state`·`terminal_reason` 별 건수. 역 순서는 커널 어휘 순서 그대로: `DISCOVERED` · `OBSERVING` · `SCENARIO_READY`×(`WATCH`·`ARMED`·`TRIGGERED`·`ORDER_PENDING`·`ACTIVE`) · 종결 `CLOSED`×(`HORIZON_EXPIRED`·`STRUCTURE_LOST`·`EVIDENCE_STALE`·`THESIS_INVALIDATED`·`GRADE_DEMOTED`·`SUPERSEDED`). 0 인 역도 싣는다. 종결 레인은 건수만(목록은 P-04 페이지).
+  - `waiting[]`(Z4) = `SCENARIO_READY` 이고 `entry_state ≠ ACTIVE`, 만료 이른 순(같으면 `candidate_id`) · `observing[]` = `DISCOVERED`·`OBSERVING`, 발견 늦은 순. 각 200 상한(`<키>_total_count`·`<키>_truncated`). 행 = `candidate_id · instrument_id · symbol · name · strategy_id · strategy_version · structural_scope · horizon · discovery_axis · state · entry_state · revision · created_at · observing_at · ready_at · last_step_at · decision{at, read} · last_why_not · order{intent_id, at} · family{family, at} · scenario{scenario_id, revision, entry, stop, target, wait_label, expiry_at, market_sentence, entry_opportunities[], invalidation[{kind, spec}], policy_version} · blank_reason`(`record_json` · `instrument_family`). `name` 은 §14 종목 사전, 없으면 `null` + 행 `blank_reason`. 진입은 **가격 하나**(`coordinates.entry`) — 진입 밴드는 러너에 없다(`gaps`).
+  - `positions[]`(Z5) = `position_state` 그 계좌 행 중 `phase ≠ CLOSED`, 갱신 늦은 순 · `closed_positions` = 닫힌 수. 행 = `position_id · lot_id · instrument_id · symbol · name · strategy(pin.management_owner_strategy) · package_version · scenario_id · scenario_revision · entry_decision_id · qty · avg_price · cost_basis · stop · initial_stop · initial_risk_1r · per_share_risk · mark · phase · sleeve · kill · protection_due_at · exit_orders · applied_cursor · row_version · updated_at · sidecar`(`state_json` = `PositionState` 게터 · `sidecar_json` 원문 = 러너 관리 메모). `mark` = 포지션이 마지막으로 반영한 기준가(시세 조회 아님).
+  - `no_trade{dates[{date, total}], date, counts[{reason, count}], total, recent[]}`(Z6) = `no_trade_record`·`no_trade_reason` 그 시장 종목, 현지 날짜별(최근 23일). `counts` = 가장 최근 날짜의 9 사유(IMP-70 §15 순서, 0 포함 — 한 기록이 사유 여럿이면 각각 센다) · `recent` 최근 50 행 = `candidate_id · instrument_id · symbol · name · decided_at · counterfactual · reasons[] · data_quality · missing_condition · evidence_refs[] · outcome{r_multiple_bp, observed_at, labeled_at}|null`.
+  - `today{date, fills{buy, sell}, no_trade_total}`(Z2) = 현지 날짜의 `execution.sqlite fills`(그 계좌, `occurred_at_ns`) 매수·매도 건수와 그날 미진입 기록 수.
+  - `timeline[]`(Z7, 최근 100, 늦은 순) = 시각이 있는 러너 사실만: 후보 상태 진입(`created`·`observing_at_ns`·`ready_at_ns`·`terminal.at_ns` → `kind:"CANDIDATE"` + `state`·`terminal_reason`) · 미진입(`kind:"NO_TRADE"` + `reasons`) · 체결(`kind:"FILL"` + `side`·`qty`·`price`·`order_id`). 행 = `at · kind · candidate_id · instrument_id · symbol · name · …`. legacy 어휘(BAND·RESCUE·RETEST_HOLD)는 러너에 없다.
+  - `tape{issued_seq, runs[{run_id, replay_mode, opened_at, sealed_at, link_count, last_seq, last_kind}]}` = `engine_sequence` · `decision_run`(그 계좌) · `decision_tape_link` · `decision_tape_seal` — 결정 기록의 최근성.
+  - `unattributed{count, instruments[]}` = 시장을 모르는 열린 후보 — 두 시장 탭에 같은 줄로.
+  - `gaps[]` = `current_price` · `entry_band` · `entry_distance_pct` · `unrealized_pnl` · `r_multiple` · `risk_budget_used` · `sleeve_performance`(Z8) · `watchdog`(Rust 러너에는 legacy 워치독이 없음 — 감독기 판정을 쓴다) · `today_realized_pnl`, 사유 원문.
+- `ui.runtime_account.v1` — `market · runtime_source · account · control · lots[] · reservations[] · pending_buys[] · open_orders[] · orders[] · fills[] · gaps[] · row_defects[]`.
+  - `lots[]` = `open_positions` 그 계좌(`position_id · instrument_id · symbol · name · qty · avg_price · strategy · package_version · scenario_id · scenario_revision · opened_at · updated_at · state_revision`).
+  - `reservations[]` = `capital_reservations` 진행 상태(`REQUESTED`·`PREPARED`·`SUBMITTING`·`BROKER_ACK`·`PARTIAL`·`UNKNOWN`·`RECOVERY_LOCK`) · `pending_buys[]` · `open_orders[]`(러너가 믿는 주문, 종결 제외) — 현금 판독의 근거.
+  - `orders[]` = `execution.sqlite orders` 그 계좌 최근 50(`order_id · intent_id · instrument_id · side · order_kind · qty · filled_qty · limit_price · state · execution_mode · submitted_at · updated_at`) · `fills[]` = `fills` 최근 100(`fill_id · order_id · instrument_id · side · qty · price · fee · attribution · occurred_at`).
+  - 계좌 페이지(§5.5)의 Toss 실계좌 칸(AC1 평가·예수금 · AC3 성장 곡선 · AC5 계획 준수)은 Rust 표면에 조회 모델이 없다 → `gaps` "Toss 실계좌 조회 모델 없음". Shadow 장부는 "Shadow 가상 장부 — 브로커 계좌 아님 · 주문 없음" 머리 아래 따로 그리고 실계좌 숫자와 섞지 않는다.
+- `ui.runtime_health.v1` — `runtime_source · supervisors[] · services[] · leases[] · generations[] · alerts[] · packages · gaps[]`.
+  - `supervisors[]` = 폴더마다 `health/stockctl.json`: `state_dir · status(OK|MISSING|UNREADABLE|STALE) · phase · pid · started_at · observed_at · health_stale_after_ms · legacy_daemon_detected · legacy_autostart_detected · legacy_scan_incomplete · services[] · fault · blank_reason`. `observed_at` 나이가 `health_stale_after_ms` 를 넘으면 `STALE`(감독기가 멈추면 문서가 "가동 중"인 채 굳는다 — 그대로 믿지 않는다).
+  - `services[]` = 폴더마다 그 밖의 `health/*.json`: `state_dir · service · status · supervisor{pid, running, restarts, started_at, last_snapshot_at, observed_at, health_stale, exit_code, fault}` · 자식 자기 보고(스냅샷 원문에서) `lifecycle_state · fenced · fault · execution_connected · broker_truth_healthy · broker_write_capable · new_risk_blocked · dirty_restart · host_safety_verified · release_identity · missing[] · unacked_frames · clock{status, healthy, offset_ns, skew_budget_ns, sync_fault}` · `blank_reason`. 감독기 문서가 낡았으면 자식 문서도 `STALE`. 수집기 문서가 없으면 `gaps` "수집기(stock-stream)는 감독기가 상태를 게시하지 않음".
+  - `leases[]` = 각 DB `writer_lease`(`state_dir · db · writer · pid · acquired_at · heartbeat_at` — 살아 있는 쓰기 프로세스는 5초마다 heartbeat) · `generations[]` = `state_dir · db · generation · expected_generation · status`.
+  - `alerts[]` = `runtime.sqlite alerts` 최근 `last_seen` 순 200(`alert_id · severity · state · first_seen · last_seen · count · incident_id · evidence`(원문)) — 요청·알림 탭.
+  - `packages{active_revision, members[{strategy_id, package_id, version, runtime_state}], blank_reason}` = `active_pointer` · `deployment_member` · `package_record` — §5.6 전략 패키지 칸.
+- `ui.runtime_lane.v1`(P-04) — `market · lane · offset · limit · total_count · rows[]`(Z4 행 + `terminal_reason · ended_at`). `lane` = `DISCOVERED` · `OBSERVING` · `SCENARIO_READY` · `SCENARIO_READY:<entry_state>` · `CLOSED` · `CLOSED:<terminal_reason>`. 종결 레인은 끝난 늦은 순, 그 밖은 발견 늦은 순.
+- `ui.runtime_candidate.v1`(P-02) — `market · candidate`(Z4 행 + `terminal_reason · ended_at`) · `no_trades[]`(이 후보, 최근 100) · `tape_links[]`(`link_id` 에 후보 id 가 들어간 링크: `run_id · link_id · parent_link_id · kind · engine_delivery_seq`, 최근 100 — 러너는 진입 결정 링크에만 후보 id 를 쓴다) · `positions[]`(이 후보 계좌·종목의 포지션 id).
+- `ui.runtime_position.v1`(P-03) — `market · position`(Z5 행 + `ladder`·`exit_order_list`·`fill_ledger` 원문) · `lot_events[]`(`execution_lot_events` 같은 계좌·종목, 인과 순) · `fills[]`(같은 계좌·종목).
+- `ui.runtime_no_trade.v1`(P-05) — `market · reason(null = 전부) · date(현지 날짜, 기본 = 가장 최근) · offset · limit · total_count · rows[]`(Z6 `recent` 행).
+
+`ui.safety.v1` 변경(§14 `runner`) — `--runtime-state` 가 있으면 `runner` 는 Rust 러너 기준이다(legacy PID 판정은 배포가 없을 때만, 그때 `source:"LEGACY_PID"`):
+
+- `runner{source:"RUST_RUNTIME", alive, pid, lifecycle_state, last_check_at, heartbeat_age_sec, watchdog_verdict:null, broker_write_capable, deployments[{state_dir, alive, lifecycle_state, blank_reason}], blank_reason}`. `alive` = 모든 폴더에서 감독기 문서가 신선하고 · 감독기 단계가 `FAILED`·`STOPPED` 가 아니고 · `stock-runtime` 자식이 `running` · `health_stale` 아님 · 스냅샷 있음 · `lifecycle_state ≠ STOPPED`. 문서가 없거나 못 읽거나 낡았으면 `alive: null` + 사유(모름 ≠ 죽음). `last_check_at` = 감독기 `observed_at`, `heartbeat_age_sec` = 그 시점 `last_snapshot_ns` 의 나이. 폴더가 여럿이면 `pid`·`lifecycle_state` 는 첫 폴더 값, 폴더별 값은 `deployments`.
+
+화면 배치(§5.2 · §5.5 · §5.6 그대로, 원천만 러너):
+
+- Z1 = `ui.safety.v1`(모드·러너·셸 경보) + 그 시장 `control`(KILL·진입 정지) + `runtime_source`(NOT_READY 사유). Z2 = `account`·`today`·`positions` 수·`waiting` 수(없는 손익 칸은 계약 공백). Z3 = `lanes`(역 = 커널 어휘, 이름은 사전). Z4 = `waiting`. Z5 = `positions`(가격 사다리 = 손절(최초→현재)·평단·기준가). Z6 = `no_trade`. Z7 = `timeline`. Z8 = `gaps.sleeve_performance` + `tape` 한 줄. P-10 = `ui.runtime_health.v1` 서비스·시계·임대 + 그 시장 `control`.
+- 국장·미장 탭은 같은 배치·같은 깊이(시장 값만 다름). 미장 배포가 없으면 `account: null` + 사유 · `runtime_source` 사유로 같은 배치를 유지한다.
+- 계좌 페이지 = [국장 · 미장] 토글(합산은 환율 생산자 없음 = 계약 공백) · Toss 실계좌 칸 계약 공백 · 그 아래 Shadow 가상 장부 절(판독줄 · 보유 · 예약·대기 매수 · 주문 · 체결).
+- 시스템 상태 탭 = 감독기·서비스 램프 행렬 + 시계·임대·세대 · 패키지 칸 · 요청·알림 탭 = `alerts` + legacy 조치 요청(`ui.safety.v1.owner_requests`). 데이터·로그 탭은 이 단계 밖(단계 6).
+
+구현 반영(2026-09-26):
+
+- 러너 쪽 행을 원문 그대로 넘기는 목록(`reservations` · `pending_buys` · `open_orders` · `orders`)은 `*_at_ns` 열을 `*_at`(RFC3339 UTC)으로, `*_raw` + scale 열을 10진 문자열 하나로 바꿔 싣는다(시각·금액을 원 정수로 게시하지 않는다).
+- 모델마다 형제 사유 키: `account_blank_reason` · `candidates_blank_reason`(레인·대기·관찰·미진입이 null 인 이유) · `positions_blank_reason` · `book_blank_reason` · `execution_blank_reason` · `today.fills_blank_reason` · `runtime_source.as_of_blank_reason`.
+- 원천은 매 틱(기본 1초) 새로 연다 — 연결을 붙들지 않는다(러너 재기동·파일 교체를 그대로 따라간다). 요청 때 읽는 네 경로가 DB 를 지금 읽지 못하면 503 + `Retry-After: 1`(결과를 담지 않는다).
+- 화면: Z4·Z5 행의 종목 이름이 단추(P-02·P-03), Z3 역·종결 레인이 단추(P-04), Z6 막대가 단추(P-05), Z1 띠가 P-10. P-10(`SafetyDrawer`)은 열려 있는 동안 `runtime_system` 을 받아 감독기·서비스·시계·임대를 더 보인다. "본전 보호" 같은 이름표는 러너가 게시하지 않으므로 화면도 붙이지 않는다(사다리 눈금 위치로만).
+
+백엔드 공백(러너 쪽 생산자 필요 — lead 로):
+
+- `runtime_heartbeat` 표에 쓰는 곳이 없다(생존 신호는 `writer_lease.heartbeat_ns` 와 감독기 문서로 대신한다).
+- 후보에 시장 열이 없다(배포 설정 목록으로 귀속 — 설정이 바뀐 뒤의 과거 행은 지금 목록으로 읽힌다).
+- 종목 현재가·평가 손익·R 배수·리스크 예산 사용률·슬리브 성과·오늘 실현 손익의 생산자.
+- 수집기(`stock-stream`) 감독 문서, 러너 실행 모드(`execution_mode`) 게시 — `ui.safety.v1.mode`·`order_capability` 는 지금 legacy export 값이다(러너 스냅샷의 `broker_write_capable` 은 `runner` 에 따로 싣는다).

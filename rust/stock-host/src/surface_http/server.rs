@@ -17,6 +17,13 @@
 //! | `GET /api/v1/briefing/reports` | `ui.session_report_index.v1` |
 //! | `GET /api/v1/briefing/report?date=&kind=[&sequence=]` | `ui.session_report.v1` (default = the last sequence); built on request or ahead by the importer, the last eight kept ([`super::materializer::ReportCache`]) |
 //! | `GET /api/v1/briefing/report/facts?date=&kind=[&sequence=]&section=&label=[&offset=0][&limit=50]` | `ui.session_report_facts.v1`, `limit` 1–200 |
+//! | `GET /api/v1/runtime/auto?market=KR\|US` | `ui.runtime_auto.v1` (plan/UI.md §16, `source.kind = RUNTIME`) |
+//! | `GET /api/v1/runtime/account?market=KR\|US` | `ui.runtime_account.v1` |
+//! | `GET /api/v1/runtime/system` | `ui.runtime_health.v1` |
+//! | `GET /api/v1/runtime/lane?market=&lane=[&offset=0][&limit=50]` | `ui.runtime_lane.v1`, read on request |
+//! | `GET /api/v1/runtime/candidate?id=` | `ui.runtime_candidate.v1`, read on request |
+//! | `GET /api/v1/runtime/position?id=` | `ui.runtime_position.v1`, read on request |
+//! | `GET /api/v1/runtime/no-trade?market=[&reason=][&date=][&offset=0][&limit=50]` | `ui.runtime_no_trade.v1`, read on request |
 //! | `GET /ws/v1` | `hello` then `invalidate` messages |
 //! | any method on any other `/api/*` or `/ws/*` path | `404` JSON |
 //! | another method on a route above | `405` |
@@ -63,6 +70,7 @@ use super::envelope::{Effort, Encoded, Published, SourceFile};
 use super::hub::Hub;
 use super::materializer::{Model, Store, now_us};
 use super::models;
+use super::runtime::{self, Refused};
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::{kst_text, normalized_date, rfc3339_micros};
 use crate::legacy_import::reports::{self, FACT_PAGE_MAX, KINDS, LIST_CAP, PageError, ReadError};
@@ -97,6 +105,13 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/briefing/reports", get(report_index))
         .route("/api/v1/briefing/report", get(report))
         .route("/api/v1/briefing/report/facts", get(report_facts))
+        .route("/api/v1/runtime/auto", get(runtime_auto))
+        .route("/api/v1/runtime/account", get(runtime_account))
+        .route("/api/v1/runtime/system", get(runtime_system))
+        .route("/api/v1/runtime/lane", get(runtime_lane))
+        .route("/api/v1/runtime/candidate", get(runtime_candidate))
+        .route("/api/v1/runtime/position", get(runtime_position))
+        .route("/api/v1/runtime/no-trade", get(runtime_no_trade))
         .route("/ws/v1", get(websocket))
         .fallback(fallback)
         .layer(middleware::from_fn(loopback_host))
@@ -398,6 +413,185 @@ async fn candidates(
         }
     };
     respond(&state.store.model(model), &headers)
+}
+
+/// The market model a `?market=KR|US` request names (`422` otherwise).
+fn market_model(query: QueryPairs, pick: fn(&str) -> Option<Model>) -> Result<Model, Refusal> {
+    let pairs = query_pairs(query)?;
+    last(&pairs, "market")
+        .and_then(pick)
+        .ok_or_else(|| Refusal::unprocessable("INVALID_MARKET", "market must be KR or US"))
+}
+
+async fn runtime_auto(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    match market_model(query, Model::runtime_auto) {
+        Ok(model) => respond(&state.store.model(model), &headers),
+        Err(refusal) => refusal.response(),
+    }
+}
+
+async fn runtime_account(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    match market_model(query, Model::runtime_account) {
+        Ok(model) => respond(&state.store.model(model), &headers),
+        Err(refusal) => refusal.response(),
+    }
+}
+
+async fn runtime_system(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::RuntimeSystem), &headers)
+}
+
+/// One request-time runner read: the configured deployments, the name
+/// index, the query pairs and the request's clock (µs).
+type RuntimeReader = fn(
+    &runtime::RuntimeConfig,
+    &super::briefing::NameIndex,
+    &[(String, String)],
+    i64,
+) -> runtime::Answer;
+
+/// A runner read made on request (§16): off the async threads, one read-only
+/// connection per database, opened and closed by the read.
+async fn runtime_read(
+    state: AppState,
+    query: QueryPairs,
+    headers: HeaderMap,
+    schema: &'static str,
+    read: RuntimeReader,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let store = Arc::clone(&state.store);
+    let task = tokio::task::spawn_blocking(move || {
+        let now = now_us();
+        read(store.runtime_config(), &store.names(), &pairs, now).map(|(data, files)| {
+            Published::build_kind(
+                runtime::SOURCE_KIND,
+                schema,
+                &data,
+                &files,
+                now,
+                String::new(),
+                Effort::Dynamic,
+            )
+        })
+    })
+    .await;
+    match task {
+        Ok(Ok(published)) => respond(&published, &headers),
+        Ok(Err(Refused::Invalid(code, message))) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
+        }
+        Ok(Err(Refused::NotFound(message))) => {
+            json_error(StatusCode::NOT_FOUND, "RUNTIME_NOT_FOUND", &message)
+        }
+        Ok(Err(Refused::Unavailable(message))) => {
+            let mut response = json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "RUNTIME_READ_RETRY",
+                &message,
+            );
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            response
+        }
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "RUNTIME_TASK_FAILED",
+            "runner read task failed",
+        ),
+    }
+}
+
+async fn runtime_lane(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::RUNTIME_LANE,
+        |config, names, pairs, _| {
+            runtime::lane(
+                config,
+                names,
+                last(pairs, "market"),
+                last(pairs, "lane"),
+                last(pairs, "offset"),
+                last(pairs, "limit"),
+            )
+        },
+    )
+    .await
+}
+
+async fn runtime_candidate(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::RUNTIME_CANDIDATE,
+        |config, names, pairs, _| runtime::candidate(config, names, last(pairs, "id")),
+    )
+    .await
+}
+
+async fn runtime_position(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::RUNTIME_POSITION,
+        |config, names, pairs, _| runtime::position(config, names, last(pairs, "id")),
+    )
+    .await
+}
+
+async fn runtime_no_trade(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::RUNTIME_NO_TRADE,
+        |config, names, pairs, now| {
+            runtime::no_trade(
+                config,
+                names,
+                last(pairs, "market"),
+                last(pairs, "reason"),
+                last(pairs, "date"),
+                last(pairs, "offset"),
+                last(pairs, "limit"),
+                now,
+            )
+        },
+    )
+    .await
 }
 
 /// A decimal integer ≥ `minimum` (digits only).

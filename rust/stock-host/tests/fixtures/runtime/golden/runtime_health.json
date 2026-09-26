@@ -1,0 +1,306 @@
+{
+  "data": {
+    "alerts": [],
+    "gaps": [
+      {
+        "field": "runtime_heartbeat",
+        "reason": "runtime_heartbeat 표에 쓰는 곳이 없음 — 생존 신호는 writer_lease 와 감독기 문서"
+      },
+      {
+        "field": "collector",
+        "reason": "수집기(stock-stream)는 감독기가 상태를 게시하지 않음"
+      },
+      {
+        "field": "execution_mode",
+        "reason": "러너 실행 모드 게시 없음 — 모드 배지는 legacy export 값"
+      }
+    ],
+    "generations": [
+      {
+        "blank_reason": null,
+        "db": "runtime.sqlite",
+        "expected_generation": 9,
+        "generation": 9,
+        "state_dir": "<state>",
+        "status": "OK"
+      },
+      {
+        "blank_reason": null,
+        "db": "execution.sqlite",
+        "expected_generation": 5,
+        "generation": 5,
+        "state_dir": "<state>",
+        "status": "OK"
+      },
+      {
+        "blank_reason": "human.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+        "db": "human.sqlite",
+        "expected_generation": 3,
+        "generation": null,
+        "state_dir": "<state>",
+        "status": "MISSING"
+      }
+    ],
+    "leases": [
+      {
+        "acquired_at": "2023-11-14T22:13:20.000000Z",
+        "db": "runtime.sqlite",
+        "heartbeat_at": "2023-11-14T22:13:20.000000Z",
+        "pid": "<pid>",
+        "state_dir": "<state>",
+        "writer": "STOCK_RUNTIME"
+      },
+      {
+        "acquired_at": "2023-11-14T22:13:20.000000Z",
+        "db": "execution.sqlite",
+        "heartbeat_at": "2023-11-14T22:13:20.000000Z",
+        "pid": "<pid>",
+        "state_dir": "<state>",
+        "writer": "STOCK_EXECD"
+      }
+    ],
+    "packages": {
+      "active_revision": null,
+      "blank_reason": "활성 배포 세트 없음 — stockctl packages activate 전",
+      "members": []
+    },
+    "runtime_source": {
+      "as_of": "2023-11-14T22:13:20.000000Z",
+      "as_of_basis": "RUNNER_JOURNAL",
+      "as_of_blank_reason": null,
+      "blank_reason": null,
+      "deployments": [
+        {
+          "execution": {
+            "blank_reason": null,
+            "expected_generation": 5,
+            "generation": 5,
+            "status": "OK"
+          },
+          "markets": [
+            "KR",
+            "US"
+          ],
+          "runtime": {
+            "blank_reason": null,
+            "expected_generation": 9,
+            "generation": 9,
+            "status": "OK"
+          },
+          "state_dir": "<state>"
+        }
+      ],
+      "kind": "RUNTIME",
+      "status": "READY"
+    },
+    "services": [
+      {
+        "blank_reason": null,
+        "broker_truth_healthy": false,
+        "broker_write_capable": false,
+        "clock": {
+          "healthy": false,
+          "offset_ns": 0,
+          "skew_budget_ns": 0,
+          "status": "UNKNOWN",
+          "sync_fault": null
+        },
+        "dirty_restart": false,
+        "execution_connected": true,
+        "fault": null,
+        "fenced": false,
+        "file": "stock-execd",
+        "host_safety_verified": false,
+        "lifecycle_state": "RECOVERING",
+        "missing": [
+          {
+            "condition": "CREDENTIAL_HEALTH",
+            "evidence": "host safety evidence absent or expired",
+            "reason": "REFUTED"
+          },
+          {
+            "condition": "BROKER_READ",
+            "evidence": null,
+            "reason": "NO_STATEMENT"
+          },
+          {
+            "condition": "RECONCILE",
+            "evidence": null,
+            "reason": "NO_STATEMENT"
+          },
+          {
+            "condition": "EXECUTION_MODE_LOADED",
+            "evidence": null,
+            "reason": "NO_STATEMENT"
+          }
+        ],
+        "new_risk_blocked": true,
+        "release_identity": null,
+        "service": "STOCK_EXECD",
+        "state_dir": "<state>",
+        "status": "OK",
+        "supervisor": {
+          "exit_code": null,
+          "fault": null,
+          "health_stale": false,
+          "last_snapshot_at": "2023-11-14T22:13:18.000000Z",
+          "observed_at": "2023-11-14T22:13:20.000000Z",
+          "pid": 4102,
+          "restarts": 0,
+          "running": true,
+          "started_at": "2023-11-14T21:13:20.000000Z"
+        },
+        "unacked_frames": 0
+      },
+      {
+        "blank_reason": null,
+        "broker_truth_healthy": false,
+        "broker_write_capable": false,
+        "clock": {
+          "healthy": true,
+          "offset_ns": 0,
+          "skew_budget_ns": 1000,
+          "status": "HEALTHY",
+          "sync_fault": null
+        },
+        "dirty_restart": false,
+        "execution_connected": true,
+        "fault": null,
+        "fenced": false,
+        "file": "stock-runtime",
+        "host_safety_verified": false,
+        "lifecycle_state": "RECOVERING",
+        "missing": [
+          {
+            "condition": "SCHEMA_MIGRATION_DONE",
+            "evidence": "host safety evidence absent or expired",
+            "reason": "REFUTED"
+          },
+          {
+            "condition": "CALENDAR_LOADED",
+            "evidence": null,
+            "reason": "NO_STATEMENT"
+          },
+          {
+            "condition": "COMMON_TRUTH_HEALTH",
+            "evidence": "broker truth unavailable",
+            "reason": "REFUTED"
+          }
+        ],
+        "new_risk_blocked": true,
+        "release_identity": null,
+        "service": "STOCK_RUNTIME",
+        "state_dir": "<state>",
+        "status": "OK",
+        "supervisor": {
+          "exit_code": null,
+          "fault": null,
+          "health_stale": false,
+          "last_snapshot_at": "2023-11-14T22:13:18.000000Z",
+          "observed_at": "2023-11-14T22:13:20.000000Z",
+          "pid": 4101,
+          "restarts": 0,
+          "running": true,
+          "started_at": "2023-11-14T21:13:20.000000Z"
+        },
+        "unacked_frames": 0
+      },
+      {
+        "blank_reason": "자식이 아직 스냅샷을 내지 않음",
+        "broker_truth_healthy": null,
+        "broker_write_capable": null,
+        "clock": null,
+        "dirty_restart": null,
+        "execution_connected": null,
+        "fault": null,
+        "fenced": null,
+        "file": "stock-surface",
+        "host_safety_verified": null,
+        "lifecycle_state": null,
+        "missing": null,
+        "new_risk_blocked": null,
+        "release_identity": null,
+        "service": "STOCK_SURFACE",
+        "state_dir": "<state>",
+        "status": "OK",
+        "supervisor": {
+          "exit_code": null,
+          "fault": null,
+          "health_stale": false,
+          "last_snapshot_at": "2023-11-14T22:13:18.000000Z",
+          "observed_at": "2023-11-14T22:13:20.000000Z",
+          "pid": 4103,
+          "restarts": 0,
+          "running": true,
+          "started_at": "2023-11-14T21:13:20.000000Z"
+        },
+        "unacked_frames": null
+      }
+    ],
+    "supervisors": [
+      {
+        "blank_reason": null,
+        "fault": null,
+        "health_stale_after_ms": 15000,
+        "legacy_autostart_detected": false,
+        "legacy_daemon_detected": false,
+        "legacy_scan_incomplete": false,
+        "observed_at": "2023-11-14T22:13:20.000000Z",
+        "phase": "SERVING",
+        "pid": 4100,
+        "services": [
+          "STOCK_RUNTIME",
+          "STOCK_EXECD",
+          "STOCK_SURFACE"
+        ],
+        "started_at": "2023-11-14T21:13:20.000000Z",
+        "state_dir": "<state>",
+        "status": "OK"
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_stockctl",
+      "path": "<state>/health/stockctl.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-execd.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-runtime.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "health_service",
+      "path": "<state>/health/stock-surface.json",
+      "status": "OK"
+    }
+  ]
+}
