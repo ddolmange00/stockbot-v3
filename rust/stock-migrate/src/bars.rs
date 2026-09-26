@@ -9,6 +9,19 @@
 //! | `ts_ns` | the instant the exchange session **opens** on that trading date | `bars_schema` does not declare a label; the project's only bar-labelling contract is `stock_data::resample::BarLabel::Start` ("bucket start … the Python original's behaviour"), and `IMP-50-DATA.md` §13 bans stamping a date-only datum at midnight. The boundary itself is never written here: it is `KR_CONTINUOUS_OPEN` / `US_REGULAR_OPEN` from the S8 B session table. |
 //! | `pit_available_at_ns` | the file's `as_of` | when the snapshot became knowable to this system; absent `as_of` is a `SKIPPED` file, never a guessed stamp |
 //!
+//! # Incomplete sessions
+//!
+//! `as_of` is one instant for the whole file, and a snapshot taken while (or
+//! before) a trading date's session ran holds that date's bar unfinished — the
+//! legacy US cache (`US_AS_OF`) is refreshed intraday. A bar whose `as_of`
+//! precedes its own session's completion ([`session_close_ns`]: KR 15:30, US
+//! 16:00 or the NYSE rule's 13:00 early close) is **not** a completed `D1` bar:
+//! it is never written, and the file's report line counts it
+//! (`incomplete_sessions`, with its dates) as `INCOMPLETE_SESSION`. The file's
+//! price scale is still recovered over every bar of the range, so dropping one
+//! does not re-scale the rest. A file whose every bar is incomplete is
+//! `SKIPPED`.
+//!
 //! # Prices
 //!
 //! The legacy JSON stores prices as `f64`. The canonical schema stores integer
@@ -48,6 +61,22 @@
 //! refused as `RetryContentMismatch` / `RetryProvenanceMismatch`. The generation
 //! number therefore does not move on a re-run, and a partition is never appended
 //! to blindly.
+//!
+//! # Superseding a generation (`--supersede`)
+//!
+//! A generation committed before the incomplete-session rule still holds those
+//! bars, and the retry rule refuses the corrected plan. With
+//! [`BarsOptions::supersede`] a partition whose committed generation differs
+//! from the plan is compared row by row: when the committed rows are **exactly**
+//! the planned rows plus the rows this run dropped as `INCOMPLETE_SESSION` —
+//! every other row equal in every column, the lineage equal but for the
+//! revisions of files whose only rows there were dropped — the plan is
+//! committed as the **next** generation (`expected_prev` = the current one), and
+//! the report names both (`superseded_generation`, `generation`). Any other
+//! difference is a `MISMATCH` and nothing is written. The superseded generation
+//! stays on disk for the lake's own retention; nothing here deletes a file. A
+//! partition that already equals the plan takes the ordinary retry path. A dry
+//! run performs the same comparison and reports what `--apply` would do.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -55,10 +84,13 @@ use std::sync::Arc;
 
 use arrow::array::{Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array};
 use arrow::datatypes::Schema;
-use chrono::{DateTime, NaiveDate, TimeZone};
+use chrono::{DateTime, Datelike, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
 use stock_data::bar::Bar;
-use stock_data::calendar::session::{KR_CONTINUOUS_OPEN, LocalMinute, US_REGULAR_OPEN, market_tz};
+use stock_data::calendar::session::{
+    KR_CONTINUOUS_OPEN, LocalMinute, US_REGULAR_OPEN, market_tz, session_complete_minute,
+};
+use stock_data::calendar::us_early_close_days;
 use stock_domain::arrow_schema::{Timeframe, bars_schema};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
@@ -66,7 +98,7 @@ use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_feed::IdScheme;
 use stock_lake::commit::{CommitRequest, commit_partition};
-use stock_lake::reader::{Verify, read_partition};
+use stock_lake::reader::{Verify, read_manifest_at, read_partition};
 use stock_lake::{layout, schema};
 use stock_symbol::master::SymbolMaster;
 use stock_symbol::resolver::{Resolution, ResolveQuery, Resolver};
@@ -80,9 +112,15 @@ use crate::error::MigrateError;
 /// `files[].instrument_id`: with `--symbol-master` the row's `instrument_id` is
 /// no longer the file's `symbol`, and a reader that assumed the two were the
 /// same has to be told rather than left to misread an opaque id as a ticker.
-pub const REPORT_SCHEMA: &str = "bars_migration_report.v3";
+/// v4 adds the incomplete-session counts (`files[].incomplete_sessions`,
+/// `files[].incomplete_dates`, `partitions[].incomplete_sessions`,
+/// `incomplete_sessions`) and `partitions[].superseded_generation`.
+pub const REPORT_SCHEMA: &str = "bars_migration_report.v4";
 /// File name [`write_report`] writes.
-pub const REPORT_FILE: &str = "bars_migration_report.v3.json";
+pub const REPORT_FILE: &str = "bars_migration_report.v4.json";
+/// The report's name for a bar dropped because its snapshot precedes its own
+/// session's completion (module doc, "Incomplete sessions").
+pub const INCOMPLETE_SESSION: &str = "INCOMPLETE_SESSION";
 /// Lake dataset written.
 pub const DATASET: &str = "bars";
 /// Directory of the legacy daily chart cache, relative to the observe root.
@@ -212,8 +250,14 @@ pub struct FileReport {
     pub market: Option<String>,
     /// `bar_set_id`, which becomes the `source_revisions` entry.
     pub bar_set_id: Option<String>,
-    /// Rows accepted from this file (after `--since`).
+    /// Rows accepted from this file (after `--since`, less the incomplete
+    /// sessions).
     pub bars: u64,
+    /// Bars of the range dropped as [`INCOMPLETE_SESSION`]: the file's `as_of`
+    /// precedes their session's completion.
+    pub incomplete_sessions: u64,
+    /// Their trading dates.
+    pub incomplete_dates: Vec<String>,
     /// Decimal scale recovered from the file's prices.
     pub price_scale: Option<u8>,
     /// `HEALTHY` / `DEGRADED`, from `gap_count`.
@@ -246,6 +290,8 @@ pub struct PartitionReport {
     pub dates: u64,
     /// Rows built for it.
     pub rows: u64,
+    /// Rows of this period dropped as [`INCOMPLETE_SESSION`].
+    pub incomplete_sessions: u64,
     /// Distinct instruments in it.
     pub instruments: u64,
     /// Lineage, sorted.
@@ -254,6 +300,8 @@ pub struct PartitionReport {
     pub status: PartitionStatus,
     /// Committed generation; `None` on a dry run.
     pub generation: Option<u64>,
+    /// The generation `--supersede` replaced (or, on a dry run, would replace).
+    pub superseded_generation: Option<u64>,
     /// Bytes of the committed generation.
     pub bytes: Option<u64>,
     /// Failure detail for [`PartitionStatus::Mismatch`].
@@ -296,6 +344,10 @@ pub struct BarsReport {
     pub mismatches: u64,
     /// Files skipped because the symbol master would not attribute them.
     pub unresolved_files: u64,
+    /// Bars dropped as [`INCOMPLETE_SESSION`] across every file.
+    pub incomplete_sessions: u64,
+    /// Whether `--supersede` was given.
+    pub supersede: bool,
 }
 
 impl BarsReport {
@@ -326,6 +378,9 @@ pub struct BarsOptions {
     pub symbol_master: Option<PathBuf>,
     /// Provider the ledger is asked under.
     pub symbol_provider: String,
+    /// `--supersede` (module doc): replace a committed generation that differs
+    /// from the plan by exactly the dropped incomplete sessions.
+    pub supersede: bool,
 }
 
 impl BarsOptions {
@@ -340,6 +395,7 @@ impl BarsOptions {
             limit: None,
             symbol_master: None,
             symbol_provider: SYMBOL_PROVIDER_ID.to_string(),
+            supersede: false,
         }
     }
 
@@ -395,6 +451,9 @@ struct PartitionBuild {
     dates: BTreeSet<NaiveDate>,
     rows: Vec<BarRow>,
     source_revisions: BTreeSet<String>,
+    /// Rows of this period the run dropped as [`INCOMPLETE_SESSION`], with the
+    /// revision of the file each came from.
+    incomplete: Vec<(BarRow, String)>,
 }
 
 /// Runs the conversion and returns the report.
@@ -441,7 +500,9 @@ pub fn run(options: &BarsOptions) -> Result<BarsReport, MigrateError> {
     for (rel_path, path) in &files {
         match convert_file(path, rel_path, options, &masters, &mut claimed) {
             Ok(converted) => {
-                for row in converted.rows {
+                let complete = converted.rows.into_iter().map(|row| (row, true));
+                let dropped = converted.incomplete.into_iter().map(|row| (row, false));
+                for (row, is_complete) in complete.chain(dropped) {
                     // The period, not the date, is the partition. `bars_period`
                     // is the only truncation authority — a `&date[..7]` here
                     // would be a second one.
@@ -457,12 +518,19 @@ pub fn run(options: &BarsOptions) -> Result<BarsReport, MigrateError> {
                             dates: BTreeSet::new(),
                             rows: Vec::new(),
                             source_revisions: BTreeSet::new(),
+                            incomplete: Vec::new(),
                         });
-                    entry
-                        .source_revisions
-                        .insert(converted.source_revision.clone());
-                    entry.dates.insert(row.date);
-                    entry.rows.push(row);
+                    if is_complete {
+                        entry
+                            .source_revisions
+                            .insert(converted.source_revision.clone());
+                        entry.dates.insert(row.date);
+                        entry.rows.push(row);
+                    } else {
+                        entry
+                            .incomplete
+                            .push((row, converted.source_revision.clone()));
+                    }
                 }
                 file_reports.push(converted.report);
             }
@@ -478,7 +546,9 @@ pub fn run(options: &BarsOptions) -> Result<BarsReport, MigrateError> {
             (&left.instrument_id, left.ts_ns).cmp(&(&right.instrument_id, right.ts_ns))
         });
         rows_total += build.rows.len() as u64;
-        let report = commit_one(&build, options)?;
+        let Some(report) = commit_one(&build, options)? else {
+            continue;
+        };
         if report.status == PartitionStatus::Mismatch {
             mismatches += 1;
         }
@@ -497,6 +567,10 @@ pub fn run(options: &BarsOptions) -> Result<BarsReport, MigrateError> {
                 .is_some_and(|reason| reason.starts_with(UNRESOLVED_PREFIX))
         })
         .count() as u64;
+    let incomplete_sessions = file_reports
+        .iter()
+        .map(|file| file.incomplete_sessions)
+        .sum();
     Ok(BarsReport {
         schema_version: REPORT_SCHEMA,
         observe_root: options.observe_root.display().to_string(),
@@ -517,6 +591,8 @@ pub fn run(options: &BarsOptions) -> Result<BarsReport, MigrateError> {
         rows_total,
         mismatches,
         unresolved_files,
+        incomplete_sessions,
+        supersede: options.supersede,
     })
 }
 
@@ -528,6 +604,8 @@ pub const UNRESOLVED_PREFIX: &str = "symbol master: ";
 /// A converted file: its rows, its lineage entry and its report line.
 struct Converted {
     rows: Vec<BarRow>,
+    /// Bars dropped as [`INCOMPLETE_SESSION`], under the same identity.
+    incomplete: Vec<BarRow>,
     source_revision: String,
     report: FileReport,
 }
@@ -543,6 +621,8 @@ fn skipped(path: &str, reason: impl Into<String>, doc: Option<&ChartSeriesDoc>) 
         market: doc.map(|doc| doc.market.clone()),
         bar_set_id: doc.map(|doc| doc.bar_set_id.clone()),
         bars: 0,
+        incomplete_sessions: 0,
+        incomplete_dates: Vec::new(),
         price_scale: None,
         quality: None,
         gap_count: doc.and_then(|doc| doc.gap_count),
@@ -687,6 +767,32 @@ fn convert_file(
         row.instrument_id.clone_from(&resolved);
     }
 
+    // A bar the snapshot saw before its session completed is not a daily bar
+    // (module doc, "Incomplete sessions").
+    let mut incomplete = Vec::new();
+    let mut complete = Vec::with_capacity(rows.len());
+    for row in rows {
+        let close = match session_close_ns(market, row.date) {
+            Ok(close) => close,
+            Err(reason) => return Err(skipped(rel_path, reason, Some(&doc))),
+        };
+        if row.pit_available_at_ns < close {
+            incomplete.push(row);
+        } else {
+            complete.push(row);
+        }
+    }
+    let rows = complete;
+    let incomplete_dates: Vec<String> = incomplete.iter().map(|row| row.date.to_string()).collect();
+    if rows.is_empty() {
+        let reason = format!(
+            "{INCOMPLETE_SESSION}: every bar in range ({}) precedes its session's completion at \
+             as_of {as_of}",
+            incomplete_dates.join(", ")
+        );
+        return Err(skipped(rel_path, reason, Some(&doc)));
+    }
+
     // The duplicate check is on the **identity**, not on the file name: two
     // legacy files (an old ticker and its rename) legitimately resolve to one
     // instrument, and committing both would write the same bar twice.
@@ -704,6 +810,8 @@ fn convert_file(
         market: Some(doc.market.clone()),
         bar_set_id: Some(doc.bar_set_id.clone()),
         bars: rows.len() as u64,
+        incomplete_sessions: incomplete.len() as u64,
+        incomplete_dates,
         price_scale: Some(price_scale),
         quality: Some(quality.code().to_string()),
         gap_count: doc.gap_count,
@@ -712,6 +820,7 @@ fn convert_file(
     };
     Ok(Converted {
         rows,
+        incomplete,
         source_revision: format!("{SOURCE_REVISION_PREFIX}{}", doc.bar_set_id),
         report,
     })
@@ -817,6 +926,24 @@ pub fn session_open_ns(market: MarketId, date: NaiveDate) -> Result<i64, String>
         MarketId::Kr => KR_CONTINUOUS_OPEN,
         MarketId::Us => US_REGULAR_OPEN,
     };
+    local_instant_ns(market, date, minute)
+}
+
+/// The instant `date`'s regular session completes — when its daily bar is
+/// final — in UTC nanoseconds: the session table's
+/// `session_complete_minute` (KR 15:30; US 16:00, 13:00 on an NYSE early-close
+/// day), the minute the runtime's `session_interval` ends a `D1` bar at.
+pub fn session_close_ns(market: MarketId, date: NaiveDate) -> Result<i64, String> {
+    let early = match market {
+        MarketId::Kr => false,
+        MarketId::Us => us_early_close_days(date.year())
+            .map_err(|err| format!("{date}: {err}"))?
+            .contains(&date),
+    };
+    local_instant_ns(market, date, session_complete_minute(market, early))
+}
+
+fn local_instant_ns(market: MarketId, date: NaiveDate, minute: LocalMinute) -> Result<i64, String> {
     let naive = date
         .and_hms_opt(u32::from(minute.hour()), u32::from(minute.minute()), 0)
         .ok_or_else(|| {
@@ -922,10 +1049,13 @@ fn to_count(value: f64) -> Result<i64, String> {
 
 // ── commit + verification ───────────────────────────────────────────────────
 
+/// Commits one partition — or, for a period whose every row this run dropped,
+/// reports it only when a committed generation still holds those rows
+/// (`None` otherwise: there is nothing to plan).
 fn commit_one(
     build: &PartitionBuild,
     options: &BarsOptions,
-) -> Result<PartitionReport, MigrateError> {
+) -> Result<Option<PartitionReport>, MigrateError> {
     let market = build.market;
     // Every date of the period yields the same partition, so the anchor date is
     // enough and `bars_partition` stays the only place the path is spelled.
@@ -937,6 +1067,7 @@ fn commit_one(
     // mixed inside one (GPT-PROPOSAL-0003 §1).
     source_revisions.push(stock_symbol::id_scheme_marker(options.id_scheme().code()));
     source_revisions.sort();
+    source_revisions.dedup();
     let instruments = build
         .rows
         .iter()
@@ -949,30 +1080,78 @@ fn commit_one(
         period: build.period.clone(),
         dates: build.dates.len() as u64,
         rows: build.rows.len() as u64,
+        incomplete_sessions: build.incomplete.len() as u64,
         instruments,
         source_revisions: source_revisions.clone(),
         status: PartitionStatus::Planned,
         generation: None,
+        superseded_generation: None,
         bytes: None,
         detail: None,
     };
 
+    let partition_dir = layout::partition_dir(&options.lake_root, DATASET, &partition)?;
+    let current = layout::read_current(&partition_dir)?;
+    if build.rows.is_empty() {
+        // Every row of the period was an incomplete session.
+        if current.is_none() {
+            return Ok(None);
+        }
+        report.status = PartitionStatus::Mismatch;
+        report.detail = Some(format!(
+            "every row of this period is an {INCOMPLETE_SESSION}; the committed generation \
+             still holds them and an empty generation is not committed"
+        ));
+        return Ok(Some(report));
+    }
     let batch = to_batch(&build.rows)?;
-    if !options.apply {
-        return Ok(report);
+    if current == Some(0) {
+        report.status = PartitionStatus::Mismatch;
+        report.detail = Some("CURRENT holds generation 0, which no commit writes".to_string());
+        return Ok(Some(report));
     }
 
-    let partition_dir = layout::partition_dir(&options.lake_root, DATASET, &partition)?;
-    let expected_prev = match layout::read_current(&partition_dir)? {
-        None => 0,
-        Some(0) => {
-            report.status = PartitionStatus::Mismatch;
-            report.detail = Some("CURRENT holds generation 0, which no commit writes".to_string());
-            return Ok(report);
+    // `--supersede`: judge the committed generation against the plan first.
+    let mut supersedes = None;
+    if options.supersede
+        && let Some(current) = current
+    {
+        match supersede_verdict(
+            &options.lake_root,
+            &partition,
+            current,
+            build,
+            &source_revisions,
+        ) {
+            Supersede::Equal => {}
+            Supersede::Replace => supersedes = Some(current),
+            Supersede::Refused(detail) => {
+                report.status = PartitionStatus::Mismatch;
+                report.detail = Some(detail);
+                return Ok(Some(report));
+            }
         }
+    }
+    report.superseded_generation = supersedes;
+    if !options.apply {
+        if let Some(old) = supersedes {
+            report.detail = Some(format!(
+                "--apply commits generation {} over {old}, dropping {} {INCOMPLETE_SESSION} row(s)",
+                old + 1,
+                build.incomplete.len()
+            ));
+        }
+        return Ok(Some(report));
+    }
+
+    let expected_prev = match (supersedes, current) {
+        // The next generation, on the one the verdict was taken against: a
+        // writer that moved `CURRENT` since is refused by the lake's CAS.
+        (Some(old), _) => old,
+        (None, None) => 0,
         // One behind the committed generation: the lake's retry path verifies
         // the committed bytes instead of appending a duplicate generation.
-        Some(current) => current - 1,
+        (None, Some(current)) => current - 1,
     };
     let request = CommitRequest {
         root: &options.lake_root,
@@ -991,8 +1170,17 @@ fn commit_one(
         Ok(manifest) => manifest,
         Err(err) => {
             report.status = PartitionStatus::Mismatch;
-            report.detail = Some(err.to_string());
-            return Ok(report);
+            let hint = if build.incomplete.is_empty() || options.supersede {
+                String::new()
+            } else {
+                format!(
+                    " (this run drops {} {INCOMPLETE_SESSION} row(s) the committed generation \
+                     holds; --supersede replaces it when that is the only difference)",
+                    build.incomplete.len()
+                )
+            };
+            report.detail = Some(format!("{err}{hint}"));
+            return Ok(Some(report));
         }
     };
     report.generation = Some(manifest.generation());
@@ -1005,7 +1193,146 @@ fn commit_one(
             report.detail = Some(detail);
         }
     }
-    Ok(report)
+    Ok(Some(report))
+}
+
+/// What `--supersede` makes of a committed generation.
+enum Supersede {
+    /// It already holds the plan: the ordinary retry path.
+    Equal,
+    /// It holds the plan plus exactly the dropped incomplete sessions.
+    Replace,
+    /// Anything else; nothing is written.
+    Refused(String),
+}
+
+/// Compares the committed generation `current` with the plan (module doc,
+/// "Superseding a generation").
+fn supersede_verdict(
+    lake_root: &Path,
+    partition: &str,
+    current: u64,
+    build: &PartitionBuild,
+    planned_revisions: &[String],
+) -> Supersede {
+    let refused = |why: String| {
+        Supersede::Refused(format!(
+            "--supersede refused: committed generation {current} {why}; nothing written"
+        ))
+    };
+    let outcome = match read_partition(lake_root, DATASET, partition, Verify::Sha256) {
+        Ok(outcome) => outcome,
+        Err(err) => return refused(format!("could not be read: {err}")),
+    };
+    if outcome.generation != current {
+        return refused(format!(
+            "is no longer current (generation {} is)",
+            outcome.generation
+        ));
+    }
+    if !outcome.quarantined.is_empty() {
+        return refused("has files that did not verify".to_string());
+    }
+    let manifest = match read_manifest_at(lake_root, DATASET, partition, current) {
+        Ok(manifest) => manifest,
+        Err(err) => return refused(format!("has no readable manifest: {err}")),
+    };
+    let mut committed: BTreeMap<RowKey, RowValue> = BTreeMap::new();
+    for batch in &outcome.batches {
+        if let Err(err) = read_rows(batch, &mut committed) {
+            return refused(format!("could not be decoded: {err}"));
+        }
+    }
+    let planned: BTreeMap<RowKey, RowValue> = build.rows.iter().map(row_entry).collect();
+    let dropped: BTreeMap<RowKey, RowValue> = build
+        .incomplete
+        .iter()
+        .map(|(row, _)| row_entry(row))
+        .collect();
+    let committed_revisions: BTreeSet<&str> = manifest
+        .source_revisions()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let planned_set: BTreeSet<&str> = planned_revisions.iter().map(String::as_str).collect();
+    if committed == planned && committed_revisions == planned_set {
+        return Supersede::Equal;
+    }
+
+    // Committed = planned + dropped, key for key and column for column.
+    let mut expected = planned.clone();
+    for (key, value) in &dropped {
+        if expected.insert(key.clone(), value.clone()).is_some() {
+            return refused(format!(
+                "would be judged against a row planned twice ({key:?})"
+            ));
+        }
+    }
+    for (key, want) in &expected {
+        match committed.get(key) {
+            None if dropped.contains_key(key) => {
+                return refused(format!(
+                    "does not hold the dropped {INCOMPLETE_SESSION} row {} @ {}",
+                    key.0, key.1
+                ));
+            }
+            None => return refused(format!("lacks the planned row {} @ {}", key.0, key.1)),
+            Some(got) if got != want => {
+                return refused(format!(
+                    "differs at {} @ {}: committed {got:?}, planned {want:?}",
+                    key.0, key.1
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(key) = committed.keys().find(|key| !expected.contains_key(*key)) {
+        return refused(format!(
+            "holds {} @ {}, which this run neither plans nor drops",
+            key.0, key.1
+        ));
+    }
+    if dropped.is_empty() {
+        // Rows equal, lineage not.
+        return refused(format!(
+            "holds the planned rows under other source revisions ({committed_revisions:?})"
+        ));
+    }
+    // Lineage: the committed revisions are the planned ones plus the
+    // revisions of files whose only rows here were dropped.
+    let dropped_only: BTreeSet<&str> = build
+        .incomplete
+        .iter()
+        .map(|(_, revision)| revision.as_str())
+        .filter(|revision| !planned_set.contains(revision))
+        .collect();
+    let lineage: BTreeSet<&str> = planned_set.union(&dropped_only).copied().collect();
+    if committed_revisions != lineage {
+        return refused(format!(
+            "names source revisions {committed_revisions:?}, not the plan's plus the dropped \
+             files' {lineage:?}"
+        ));
+    }
+    Supersede::Replace
+}
+
+/// The read-back key and value of one planned row.
+fn row_entry(row: &BarRow) -> (RowKey, RowValue) {
+    (
+        (row.instrument_id.clone(), row.ts_ns),
+        (
+            row.open,
+            row.high,
+            row.low,
+            row.close,
+            row.price_scale,
+            row.volume,
+            row.pit_available_at_ns,
+            row.quality.code().to_string(),
+            row.source_id.clone(),
+            REVISION,
+        ),
+    )
 }
 
 /// Key of one row for the read-back comparison.
@@ -1031,24 +1358,7 @@ fn verify(lake_root: &Path, partition: &str, rows: &[BarRow]) -> Result<(), Stri
     for batch in &outcome.batches {
         read_rows(batch, &mut found)?;
     }
-    let mut expected: BTreeMap<RowKey, RowValue> = BTreeMap::new();
-    for row in rows {
-        expected.insert(
-            (row.instrument_id.clone(), row.ts_ns),
-            (
-                row.open,
-                row.high,
-                row.low,
-                row.close,
-                row.price_scale,
-                row.volume,
-                row.pit_available_at_ns,
-                row.quality.code().to_string(),
-                row.source_id.clone(),
-                REVISION,
-            ),
-        );
-    }
+    let expected: BTreeMap<RowKey, RowValue> = rows.iter().map(row_entry).collect();
     if found.len() != expected.len() {
         return Err(format!(
             "row count mismatch: source {} rows, lake {} rows",

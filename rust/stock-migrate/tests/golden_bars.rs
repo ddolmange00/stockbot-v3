@@ -335,7 +335,8 @@ fn bars_split_at_the_month_boundary_and_nowhere_else() {
             "KR",
             "000700",
             "kis_daily",
-            KR_AS_OF,
+            // Taken after the last bar's session (2026-10-01 15:30 KST).
+            "2026-10-01T06:40:00+00:00",
             Some(0),
             &[
                 Bar {
@@ -571,7 +572,9 @@ fn the_report_lands_on_disk_under_its_contract_name() {
         Some(REPORT_FILE)
     );
     let text = std::fs::read_to_string(&written).expect("read");
-    assert!(text.contains("\"schema_version\": \"bars_migration_report.v3\""));
+    assert!(text.contains("\"schema_version\": \"bars_migration_report.v4\""));
+    // v4 counts the incomplete sessions it dropped.
+    assert!(text.contains("\"incomplete_sessions\": 0"), "{text}");
     // v3 states the id spelling and the resolved identity of every file.
     assert!(text.contains("\"id_scheme\": \"raw\""), "{text}");
     assert!(text.contains("\"instrument_id\": \"000100\""), "{text}");

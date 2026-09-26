@@ -4,7 +4,7 @@
 //! stock-migrate inventory --observe-root <dir> --out <dir> [--rules <file>]
 //! stock-migrate bars      --observe-root <dir> --lake-root <dir> --out <dir>
 //!                         [--market KR|US] [--since YYYY-MM-DD] [--limit N] [--apply]
-//!                         [--symbol-master <lake-root>] [--symbol-provider <id>]
+//!                         [--symbol-master <lake-root>] [--symbol-provider <id>] [--supersede]
 //! stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir>
 //!                         [--provider <id>] [--lake-root <dir> --apply --approval-file <file>]
 //! stock-migrate retention --observe-root <dir> --out <dir>
@@ -35,7 +35,7 @@ stock-migrate — data/observe JSON retirement tools (S8 E-4b)
   stock-migrate inventory --observe-root <dir> --out <dir> [--rules <file>]
   stock-migrate bars      --observe-root <dir> --lake-root <dir> --out <dir>
                           [--market KR|US] [--since YYYY-MM-DD] [--limit N] [--apply]
-                          [--symbol-master <lake-root>] [--symbol-provider <id>]
+                          [--symbol-master <lake-root>] [--symbol-provider <id>] [--supersede]
   stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir>
                           [--provider <id>] [--lake-root <dir> --apply --approval-file <file>]
   stock-migrate retention --observe-root <dir> --out <dir> [--archive-root <dir>]
@@ -52,6 +52,12 @@ interrupted run can be finished with --resume.
 `bars --symbol-master` resolves the legacy ticker through the committed symbol
 master and writes canonical opaque ids; an unresolved or ambiguous ticker is a
 SKIPPED file, never a guessed id. Without it the raw ticker stays the id.
+
+`bars` never writes a bar whose file `as_of` precedes that date's session
+completion (INCOMPLETE_SESSION, counted per file). `bars --supersede` commits a
+partition's plan as the next generation when the committed one differs from it
+by exactly those dropped rows, and refuses any other difference; a dry run
+reports what --apply would do. The superseded generation stays on disk.
 ";
 
 fn main() -> ExitCode {
@@ -212,12 +218,14 @@ fn run_bars(args: &Args) -> Result<ExitCode, MigrateError> {
         "dry-run",
         "symbol-master",
         "symbol-provider",
+        "supersede",
     ])?;
     let observe_root = args.path("observe-root")?;
     let lake_root = args.path("lake-root")?;
     let out = args.path("out")?;
     let mut options = bars::BarsOptions::new(&observe_root, &lake_root);
     options.apply = apply_requested(args)?;
+    options.supersede = args.switch("supersede")?;
     if let Some(code) = args.value("market")? {
         options.market = Some(MarketId::from_code(code)?);
     }
@@ -257,6 +265,12 @@ fn run_bars(args: &Args) -> Result<ExitCode, MigrateError> {
         partitions = report.partitions.len(),
         rows = report.rows_total,
         mismatches = report.mismatches,
+        incomplete_sessions = report.incomplete_sessions,
+        superseded = report
+            .partitions
+            .iter()
+            .filter(|partition| partition.superseded_generation.is_some())
+            .count(),
         report = %written.display(),
         "bars migration complete"
     );

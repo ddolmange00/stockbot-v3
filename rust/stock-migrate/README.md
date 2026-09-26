@@ -43,7 +43,7 @@ stock-migrate inventory --observe-root <dir> --out <dir> [--rules <file>]
 ```
 stock-migrate bars --observe-root <dir> --lake-root <dir> --out <dir>
                    [--market KR|US] [--since YYYY-MM-DD] [--limit N] [--apply]
-                   [--symbol-master <lake-root>] [--symbol-provider <id>]
+                   [--symbol-master <lake-root>] [--symbol-provider <id>] [--supersede]
 ```
 
 `chart_series/<MARKET>_<SYMBOL>_1d.json`(latest 만 — `by_id/` 는 하위 디렉터리라 접미사 규칙에
@@ -200,16 +200,19 @@ classes[]  (MappingClass::ALL 순서, 빈 클래스도 0으로 남는다)
   unmapped_groups[]  prefix · files · bytes · newest_mtime_ns · example   (UNMAPPED 전용)
 ```
 
-### `bars_migration_report.v3.json`
+### `bars_migration_report.v4.json`
 
 ```
-schema_version  "bars_migration_report.v3"
+schema_version  "bars_migration_report.v4"
 observe_root · lake_root · symbol_master · id_scheme · dry_run · market_filter · since · limit
 files[]       path · status(OK|SKIPPED) · reason · symbol · instrument_id · market · bar_set_id
-              · bars · price_scale · quality · gap_count · pit_available_at_ns · session
-partitions[]  partition · market · period · dates · rows · instruments · source_revisions[]
-              · status(PLANNED|VERIFIED|MISMATCH) · generation · bytes · detail
-files_ok · files_skipped · rows_total · mismatches · unresolved_files
+              · bars · incomplete_sessions · incomplete_dates[] · price_scale · quality
+              · gap_count · pit_available_at_ns · session
+partitions[]  partition · market · period · dates · rows · incomplete_sessions · instruments
+              · source_revisions[] · status(PLANNED|VERIFIED|MISMATCH) · generation
+              · superseded_generation · bytes · detail
+files_ok · files_skipped · rows_total · mismatches · unresolved_files · incomplete_sessions
+· supersede
 ```
 
 v2 = 파티션이 월이 되면서 `partitions[].date` 가 `period`(`YYYY-MM`) + `dates`(그 안의 거래일 수)로
@@ -217,6 +220,9 @@ v2 = 파티션이 월이 되면서 `partitions[].date` 가 `period`(`YYYY-MM`) +
 v3 = `id_scheme`·`symbol_master`·`files[].instrument_id`·`unresolved_files` 추가. `--symbol-master`
 를 주면 행의 `instrument_id` 가 더 이상 파일의 `symbol` 이 아니므로, 둘을 같다고 읽던 소비자에게는
 말해 줘야 한다.
+v4 = `INCOMPLETE_SESSION` 집계(`files[].incomplete_sessions`·`incomplete_dates`,
+`partitions[].incomplete_sessions`, 전체 `incomplete_sessions`)와 `--supersede` 결과
+(`partitions[].superseded_generation`, `supersede`) 추가.
 
 ### `symbols_bootstrap_report.v1.json`
 
@@ -339,6 +345,28 @@ US 112파일 = scale 4.
 generation 을 올리지 않고, 내용이 달라졌으면 조용히 덮어쓰는 대신 MISMATCH 로 보고한다.
 `source_revisions` = `["legacy-chart-series:<bar_set_id>", …]` 정렬. **주의**: `--limit`/`--since`
 로 부분 실행한 파티션에 나중에 전량 실행을 하면 내용이 달라져 MISMATCH 가 난다(설계된 거부다).
+
+### 미완결 세션 (`INCOMPLETE_SESSION`)
+
+`as_of` 는 파일 전체에 하나다. 그날 정규장이 끝나기 전(또는 열리기도 전)에 뜬 스냅숏이 담은 그날 봉은
+완결 D1 이 아니다 — legacy US 캐시(`US_AS_OF`)는 장중에 갱신됐다. `as_of` 가 그 봉 날짜의 세션 완료
+(`session_close_ns`: KR 15:30, US 16:00, NYSE 조기폐장일 13:00 — 런타임 `session_interval` 이 D1 을
+끝내는 분과 같은 세션표) 보다 이르면 그 봉은 **쓰지 않고** 파일 보고에 `incomplete_sessions` 와
+`incomplete_dates` 로 센다. 가격 scale 은 여전히 범위의 모든 봉으로 정하므로 한 봉을 빼도 나머지의
+scale 은 바뀌지 않는다. 모든 봉이 미완결이면 그 파일은 `SKIPPED`(`INCOMPLETE_SESSION: …`).
+lake 의 D1 리더(`stock-host` `lake_daily::daily_fact`)는 이런 행을 `available < occurred` 로 거부하므로,
+이 규칙 이전에 커밋된 generation 은 러너 백필을 통째로 막는다.
+
+### 세대 교체 (`--supersede`)
+
+이 규칙 이전에 커밋된 generation 은 그 행을 들고 있어 재시도 규칙이 교정된 계획을 거부한다.
+`--supersede` 를 주면 커밋된 generation 이 계획과 다를 때 행 단위로 비교해, **커밋된 행 = 계획 행 +
+이번 실행이 `INCOMPLETE_SESSION` 으로 뺀 행** 이 정확히 성립할 때만(나머지 행은 모든 컬럼이 같고,
+계보는 계획의 것 + 거기서 행이 전부 빠진 파일의 revision) 계획을 **다음** generation 으로 커밋한다
+(`expected_prev` = 현재 generation, 보고서 `superseded_generation` → `generation`). 그 밖의 차이는
+전부 `MISMATCH`, 아무것도 쓰지 않는다. 이전 generation 파일은 지우지 않는다(lake 보존·GC 규칙).
+계획과 이미 같은 파티션은 보통의 재시도 경로다. dry-run(기본)도 같은 비교를 하고 `--apply` 가 할
+일을 `detail` 에 적는다.
 
 ---
 
