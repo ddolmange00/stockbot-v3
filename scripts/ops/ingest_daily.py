@@ -151,6 +151,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--benchmarks", default=None, help="기준지수 목록(생략 = 커밋된 기본, KR KOSPI · US SPY)"
     )
     parser.add_argument(
+        "--benchmark-history-sessions",
+        type=int,
+        default=260,
+        help="기준지수 이력이 이만큼(거래일) 거슬러 올라가 있지 않으면 그만큼 한 번에 받는다(게이트 200 + 여유; 0 = 끔)",
+    )
+    parser.add_argument(
         "--no-benchmarks",
         action="store_true",
         help="기준지수 갱신을 건너뛴다(기본은 종목 일봉 뒤에 그 시장 기준지수를 창 크기만큼 받는다)",
@@ -340,14 +346,23 @@ def _benchmark_step(
     state_dir: Path,
     log: Callable[[str], None],
     run: Mapping[str, Any],
+    history_short: bool = False,
 ) -> dict[str, Any]:
-    """창 안에서 기준지수 봉이 빠진 가장 오래된 날부터 끝 날까지를 한 번에 받는다(이미 다 있으면 호출 0)."""
+    """창 안에서 기준지수 봉이 빠진 가장 오래된 날부터 끝 날까지를 한 번에 받는다(이미 다 있으면 호출 0).
+
+    ``history_short`` = 게이트가 읽는 이력의 첫날(``--benchmark-history-sessions`` 거래일 전)에 봉이 없다 —
+    그때는 창이 아니라 그 이력 전체를 한 번 받는다(첫 가동·이력 유실 뒤 자기 복구, 멱등).
+    """
     lacking = [index for index, day in enumerate(days) if not states[day][2]]
     step: dict[str, Any] = {"benchmark": benchmark.instrument_id}
-    if not lacking:
+    if history_short:
+        sessions = args.benchmark_history_sessions
+        log(f"[ingest_daily] 기준지수 {benchmark.instrument_id} 이력이 {sessions}거래일에 못 미친다 — 이력 적재")
+    elif not lacking:
         log(f"[ingest_daily] 기준지수 {benchmark.instrument_id} 창 안 모든 날 있다 — 건너뜀")
         return {**step, "exit": 0, "skipped": True}
-    sessions = len(days) - lacking[0]
+    else:
+        sessions = len(days) - lacking[0]
     job_argv = [
         "--market",
         args.market,
@@ -380,6 +395,26 @@ def _benchmark_step(
     log(captured.getvalue().rstrip() or f"[ingest_benchmarks] exit={code}")
     log(f"[ingest_daily] 기준지수 {benchmark.instrument_id} 최근 {sessions}거래일 exit={code}")
     return {**step, "exit": code, "sessions": sessions}
+
+
+def _benchmark_history_short(
+    args: argparse.Namespace,
+    benchmark: Benchmark,
+    last: date,
+    lake_root: Path,
+    sessions: Sessions,
+    log: Callable[[str], None],
+) -> bool:
+    """게이트가 읽는 이력의 첫 거래일(끝 날 포함 N 거래일 전)에 기준지수 봉이 없는가(0 = 검사 끔)."""
+    wanted = args.benchmark_history_sessions
+    if wanted <= 0:
+        return False
+    span = sessions(args.market, last - timedelta(days=wanted * 2 + 30), last)
+    if len(span) < wanted:
+        log(f"[ingest_daily] 달력이 기준지수 이력 {wanted}거래일을 덮지 못한다 — 이력 검사 생략")
+        return False
+    first = span[-wanted][0]
+    return not day_states(lake_root, args.market, [first], None, benchmark)[first][2]
 
 
 def main(
@@ -519,8 +554,13 @@ def main(
                     {"date": day.isoformat(), "exit": code, "refill": missing if present else []}
                 )
             if benchmark is not None:
+                history_short = _benchmark_history_short(
+                    args, benchmark, days[-1], lake_root, sessions, log
+                )
                 results.append(
-                    _benchmark_step(args, benchmark, days, states, lake_root, state_dir, log, run)
+                    _benchmark_step(
+                        args, benchmark, days, states, lake_root, state_dir, log, run, history_short
+                    )
                 )
     except RuntimeError as exc:
         log(f"[ingest_daily] {exc}")
