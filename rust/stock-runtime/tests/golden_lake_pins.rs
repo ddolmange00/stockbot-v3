@@ -895,7 +895,11 @@ fn a_read_the_runner_committed_is_pinned_before_its_trial_registers() {
         json!({"kind": "CARRY", "state": {"runs": {"run-1": {
             "generations": generations, "trials": []}}}})
     };
-    append_journal(&mut writer, 1, &carry(vec![reference("bars", PARTITION, 3)]));
+    append_journal(
+        &mut writer,
+        1,
+        &carry(vec![reference("bars", PARTITION, 3)]),
+    );
     append_journal(&mut writer, 2, &carry(vec![read.clone()]));
     let (snapshot, pinned, collected) = decide_with(scratch.path(), || {});
     assert_eq!(snapshot.len(), 1, "no trial has registered generation 2");
@@ -903,8 +907,15 @@ fn a_read_the_runner_committed_is_pinned_before_its_trial_registers() {
 
     // The run seals: its trial takes the read over, and the next carry no
     // longer names it. The pin never lapsed in between.
-    register(&mut writer, &spec_of("trial-pins-2", std::slice::from_ref(&read)));
-    append_journal(&mut writer, 3, &json!({"kind": "CARRY", "state": {"runs": {}}}));
+    register(
+        &mut writer,
+        &spec_of("trial-pins-2", std::slice::from_ref(&read)),
+    );
+    append_journal(
+        &mut writer,
+        3,
+        &json!({"kind": "CARRY", "state": {"runs": {}}}),
+    );
     let (snapshot, pinned, collected) = decide_with(scratch.path(), || {});
     assert_eq!(snapshot.len(), 2);
     assert_eq!((pinned, collected), (vec![1, 2], vec![3]));

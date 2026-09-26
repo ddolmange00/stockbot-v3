@@ -684,7 +684,8 @@ fn a_dangling_or_looping_archive_ancestor_is_refused_before_any_mutation() {
         std::os::unix::fs::symlink(fixture.root.join("nowhere"), parent.join("tmpstale.tmp"))
             .expect("dangling destination");
     };
-    let cases: [(&str, &dyn Fn(&ApplyFixture)); 4] = [
+    type Arrange<'a> = &'a dyn Fn(&ApplyFixture);
+    let cases: [(&str, Arrange<'_>); 4] = [
         ("dangling ancestor", &dangling),
         ("looping ancestor", &looping),
         ("dangling archive root", &dangling_root),

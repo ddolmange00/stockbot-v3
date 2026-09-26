@@ -165,7 +165,10 @@ fn restored_replay_starts_at_the_first_unacknowledged_frame() {
         );
     }
     session.ack(100).unwrap();
-    assert!(matches!(session.receive(frame(101)), SessionEvent::Frame(_)));
+    assert!(matches!(
+        session.receive(frame(101)),
+        SessionEvent::Frame(_)
+    ));
     assert_eq!(session.duplicate_count(), 0);
 }
 

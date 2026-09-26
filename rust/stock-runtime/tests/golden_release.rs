@@ -51,7 +51,11 @@ fn release(id: &str) -> ReleaseBundle {
     draft.built_at_ns = 0;
     // Existing goldens use rb-1/rb-2 as shorthand for different releases.
     // Make that semantic real now that the display label is not evidence identity.
-    draft.source.git_commit = format!("test-release-{id}");
+    // A commit id derived from the label: a well-formed Git object id (B-0030).
+    draft.source.git_commit = {
+        use sha2::Digest as _;
+        hex::encode(sha2::Sha256::digest(format!("test-release-{id}")))[..40].to_string()
+    };
     verified_release(draft)
 }
 
@@ -345,8 +349,8 @@ fn release_identity_covers_every_material_manifest_axis_but_not_the_display_labe
             variants.push(draft);
         }};
     }
-    changed!(|d: &mut ReleaseBundleDraft| d.source.git_tree.push('1'));
-    changed!(|d: &mut ReleaseBundleDraft| d.source.git_commit.push('1'));
+    changed!(|d: &mut ReleaseBundleDraft| d.source.git_tree = "f".repeat(40));
+    changed!(|d: &mut ReleaseBundleDraft| d.source.git_commit = "e".repeat(40));
     changed!(|d: &mut ReleaseBundleDraft| d.source.dirty = !d.source.dirty);
     changed!(|d: &mut ReleaseBundleDraft| d.rust.toolchain.push_str("-other"));
     changed!(|d: &mut ReleaseBundleDraft| d.rust.cargo_lock_sha256 = hex(101));
@@ -722,9 +726,7 @@ fn a_late_linked_change_still_stales_what_it_reaches() {
     assert_eq!(status_of(&registry, "P100.OLD.001"), CheckStatus::Stale);
     assert_eq!(status_of(&registry, "P100.NEW.001"), CheckStatus::Pass);
     assert!(
-        registry
-            .stale_on(&ChangeKind::ReleaseBundle, -1)
-            .is_err(),
+        registry.stale_on(&ChangeKind::ReleaseBundle, -1).is_err(),
         "a negative instant is still refused"
     );
 }
@@ -2605,9 +2607,8 @@ fn intake_map_mirrors_the_intake_files_without_orphans() {
     let intakes = graph.intakes();
     assert_eq!(intakes.len(), INTAKE_RANGE.count());
     for intake in intakes {
-        let text =
-            std::fs::read_to_string(root.join(format!("aibrain/intake/{}.md", intake.id())))
-                .unwrap_or_else(|error| panic!("{}: {error}", intake.id()));
+        let text = std::fs::read_to_string(root.join(format!("aibrain/intake/{}.md", intake.id())))
+            .unwrap_or_else(|error| panic!("{}: {error}", intake.id()));
         let field = |name: &str| {
             text.lines()
                 .find_map(|line| line.strip_prefix(&format!("{name}: ")))
@@ -2615,7 +2616,12 @@ fn intake_map_mirrors_the_intake_files_without_orphans() {
                 .trim()
                 .to_owned()
         };
-        assert_eq!(field("priority"), intake.severity().code(), "{}", intake.id());
+        assert_eq!(
+            field("priority"),
+            intake.severity().code(),
+            "{}",
+            intake.id()
+        );
         match (field("status").as_str(), intake.disposition()) {
             ("applied", IntakeDisposition::Check(_) | IntakeDisposition::Unresolved(_))
             | ("superseded", IntakeDisposition::Superseded { .. }) => {}
@@ -2651,14 +2657,18 @@ fn an_incomplete_intake_map_is_refused() {
             .position(|entry| entry["id"] == id)
             .unwrap()
     };
-    let mutations: [(&str, fn(&mut serde_json::Value, usize)); 4] = [
+    type Mutation = fn(&mut serde_json::Value, usize);
+    let mutations: [(&str, Mutation); 4] = [
         ("dropped IN-0048", |document, at| {
             document["intakes"].as_array_mut().unwrap().remove(at);
         }),
-        ("IN-0048 unmapped: its P1 row is an orphan", |document, at| {
-            document["intakes"][at] = serde_json::json!({
+        (
+            "IN-0048 unmapped: its P1 row is an orphan",
+            |document, at| {
+                document["intakes"][at] = serde_json::json!({
                 "id": "IN-0048", "severity": "P1", "unresolved": "not yet"});
-        }),
+            },
+        ),
         ("P1 intake sent to a P0 check", |document, at| {
             document["intakes"][at]["check_id"] = "P100.GROUP.95_LEGACY_RELEASE".into();
         }),

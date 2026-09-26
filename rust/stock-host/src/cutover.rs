@@ -1111,7 +1111,9 @@ fn observed_record(
                 )
                 .map_err(|_| "rollback BROKER_RECONCILE could not read the human handoffs")?;
             if unhandled != 0 {
-                return Err("rollback BROKER_RECONCILE leaves a human handoff that was never applied");
+                return Err(
+                    "rollback BROKER_RECONCILE leaves a human handoff that was never applied",
+                );
             }
             Ok(ObservedRecord {
                 digest: record_digest(&observation).map_err(unrenderable)?,
@@ -1176,7 +1178,10 @@ fn ready_now(state_directory: &Path, now_unix_ns: i64) -> std::result::Result<()
     if document.get("phase").and_then(serde_json::Value::as_str) != Some("SERVING") {
         return Err("rollback READY: the supervisor is not serving");
     }
-    if !document.get("fault").is_some_and(serde_json::Value::is_null) {
+    if !document
+        .get("fault")
+        .is_some_and(serde_json::Value::is_null)
+    {
         return Err("rollback READY: the supervisor reports a fault");
     }
     for flag in [
@@ -1389,14 +1394,9 @@ fn unproven_rollback(
         // Order is the plan's question and is answered first, so a duplicated or
         // reordered receipt keeps its own refusal. Whether the step *happened* is
         // this one's, and it is the half the receipt used to assert for free.
-        if let Some(reason) = unproven_step(
-            state_directory,
-            release,
-            &binding,
-            step,
-            entry,
-            &mut clock,
-        ) {
+        if let Some(reason) =
+            unproven_step(state_directory, release, &binding, step, entry, &mut clock)
+        {
             return Some(reason);
         }
     }

@@ -894,7 +894,9 @@ fn a_receipt_is_refused_when_its_durable_record_no_longer_proves_the_step() {
         (
             "supervisor-fault",
             &|directory: &Path| {
-                republish(directory, |health| health.fault = Some("child exited".into()));
+                republish(directory, |health| {
+                    health.fault = Some("child exited".into())
+                });
             },
             "the supervisor reports a fault",
         ),
@@ -906,7 +908,9 @@ fn a_receipt_is_refused_when_its_durable_record_no_longer_proves_the_step() {
         (
             "health-stale",
             &|directory: &Path| {
-                republish(directory, |health| health.observed_at_ns = NOW_NS - 11_000_000_000);
+                republish(directory, |health| {
+                    health.observed_at_ns = NOW_NS - 11_000_000_000
+                });
             },
             "the published health document is stale",
         ),

@@ -517,7 +517,10 @@ fn intake_map(
 ) -> Result<Vec<IntakeRequirement>, ReleaseError> {
     let expected: Vec<String> = INTAKE_RANGE.map(intake_id).collect();
     if drafts.len() != expected.len()
-        || drafts.iter().zip(&expected).any(|(draft, id)| &draft.id != id)
+        || drafts
+            .iter()
+            .zip(&expected)
+            .any(|(draft, id)| &draft.id != id)
     {
         return Err(invalid(
             "the intake map must name every IN-0011..IN-0099 exactly once, in order",
@@ -535,9 +538,11 @@ fn intake_map(
             (Some(check_id), None, None, None) => {
                 let row = row_of(&check_id)
                     .ok_or_else(|| invalid("an intake maps to a check the graph does not have"))?;
-                if row.severity != draft.severity || row.derivation.is_some_and(|d| {
-                    d != Derivation::Traceability
-                }) {
+                if row.severity != draft.severity
+                    || row
+                        .derivation
+                        .is_some_and(|d| d != Derivation::Traceability)
+                {
                     return Err(invalid(
                         "an intake maps to a check of another severity or to a derived verdict",
                     ));

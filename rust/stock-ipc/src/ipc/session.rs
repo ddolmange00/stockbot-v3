@@ -421,9 +421,7 @@ impl<C: ChannelKind> Session<C> {
         // (GPT-AUTO-CHECK B-0033). After the first frame the new physical
         // stream must be contiguous too. Never skip unseen seqs.
         let first_unacked = self.last_acked_seq.saturating_add(1);
-        if self.connection_received_seq == 0
-            && seq <= self.last_received_seq
-            && seq > first_unacked
+        if self.connection_received_seq == 0 && seq <= self.last_received_seq && seq > first_unacked
         {
             self.isolate();
             return SessionEvent::Reject(IpcError::SequenceGap {

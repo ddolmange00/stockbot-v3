@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use stock_runtime::release::verification::registry_template;
+use stock_runtime::release::verification::{EvidenceRule, registry_template};
 use stock_runtime::release::{ReleaseBundle, ReleaseBundleDraft};
 
 const BIN: &str = env!("CARGO_BIN_EXE_verify_platform_100");
@@ -161,9 +161,15 @@ impl Fixture {
             row["status"] = "PASS".into();
             row["owner"] = "test-only-producer".into();
             row["last_verified_at_ns"] = 20.into();
+            // The canonical report where a verifier exists for it (the repo
+            // check and the test-backed rows); the arbitrary payload elsewhere.
+            let canonical = matches!(
+                EvidenceRule::of(&id),
+                EvidenceRule::VerifyRepo | EvidenceRule::TestSuite
+            );
             self.attest(
                 &id,
-                if id == REPO {
+                if canonical {
                     repo.clone()
                 } else {
                     payload.clone()
@@ -274,7 +280,8 @@ impl Drop for Fixture {
 }
 
 /// GPT-AUTO-CHECK A-0002 P0-1. The fixture attaches one arbitrary payload to
-/// every non-REPO check. That payload is not a soak, fault, restore, Shadow or
+/// every check that has no canonical report verifier (the repo check and the
+/// test-backed rows get the verify_repo report). That payload is not a soak, fault, restore, Shadow or
 /// live-dry report — nothing this build can check — so none of those rows may
 /// pass on it, and the platform is a published FAIL. The published verdict is
 /// still bound to its inputs and re-verifiable.
@@ -345,11 +352,11 @@ fn executable_verdict_on_fixture_payload_is_fail_bound_and_reverifiable() {
 fn pass_goes_through_the_checks_canonical_verifier() {
     const GROUP: &str = "P100.GROUP.10_CONTRACT";
     const P1: &str = "P100.P1.IN-0048";
+    const KERNEL: &str = "P100.GROUP.20_KERNEL";
     let mut fixture = Fixture::new();
     fixture.pass();
-    let report = fixture.put(&fixture.report());
-    fixture.attest(GROUP, report.clone());
-    fixture.attest(P1, report);
+    let payload = fixture.put(&json!({"fixture_observation": "not a verify_repo report"}));
+    fixture.attest(KERNEL, payload);
     let _ = fixture.run("out", &[]);
     assert_eq!(fixture.acceptance_row("out", GROUP)["status"], "PASS");
     assert_eq!(fixture.acceptance_row("out", P1)["status"], "PASS");
@@ -359,19 +366,16 @@ fn pass_goes_through_the_checks_canonical_verifier() {
         "the clean, supply-chain-verified bundle is its own evidence"
     );
     assert_eq!(
-        fixture.acceptance_row("out", "P100.GROUP.20_KERNEL")["status"],
-        "NOT_RUN",
-        "the fixture payload is not a verify_repo report"
+        fixture.acceptance_row("out", KERNEL)["status"],
+        "FAIL",
+        "a payload that is not a verify_repo report cannot discharge a test-backed row"
     );
     assert_eq!(
         fixture.acceptance_row("out", "P100.PLATFORM_100.REQUIRED_P1_POLICY_SATISFIED")["status"],
         "NOT_RUN"
     );
     let human = fs::read_to_string(fixture.root.join("out/platform_acceptance.txt")).unwrap();
-    assert!(
-        human.contains("IN-0028 (P1): unresolved intake"),
-        "{human}"
-    );
+    assert!(human.contains("IN-0028 (P1): unresolved intake"), "{human}");
 
     let mut failing = Fixture::new();
     failing.pass();

@@ -328,7 +328,12 @@ fn a_python_version_outside_3_12_is_refused() {
             .unwrap();
         arguments[at + 1] = version.to_string();
         let output = fixture.run(&arguments);
-        assert_eq!(output.status.code(), Some(2), "{version}: {}", stderr(&output));
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{version}: {}",
+            stderr(&output)
+        );
         assert!(stderr(&output).contains("3.12.x"), "{version}");
         assert!(!out.exists(), "{version}: a refused run must write nothing");
     }
