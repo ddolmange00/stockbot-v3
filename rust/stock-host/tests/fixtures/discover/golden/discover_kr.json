@@ -1,0 +1,916 @@
+{
+  "data": {
+    "core": {
+      "blank_reason": "core 스크린 산출 없음 — 스크린 작업이 아직 이 시장 파일을 쓰지 않음",
+      "file": "data/observe/core_screen",
+      "generated_at": null,
+      "rows": null,
+      "status": "MISSING",
+      "trading_date": null
+    },
+    "counts": {
+      "KR": {
+        "runner": 3,
+        "scan": 7
+      },
+      "US": {
+        "runner": 1,
+        "scan": 6
+      }
+    },
+    "facets": {
+      "axis_hit": [
+        {
+          "code": "LEADERSHIP",
+          "count": 6
+        },
+        {
+          "code": "SCREENER_HIT",
+          "count": 6
+        },
+        {
+          "code": null,
+          "count": 1
+        }
+      ],
+      "candidate_type": [
+        {
+          "code": "SWING_TREND",
+          "count": 7
+        }
+      ],
+      "entry_strategy": [
+        {
+          "code": "SWING_PULLBACK",
+          "count": 7
+        }
+      ],
+      "grade": [
+        {
+          "code": "B",
+          "count": 6
+        },
+        {
+          "code": null,
+          "count": 1
+        }
+      ],
+      "origin": [
+        {
+          "code": "universe",
+          "count": 7
+        }
+      ],
+      "sector_flag": [
+        {
+          "code": null,
+          "count": 5
+        },
+        {
+          "code": "LAGGING",
+          "count": 1
+        },
+        {
+          "code": "LEADING",
+          "count": 1
+        }
+      ]
+    },
+    "funnel": {
+      "blank_reason": null,
+      "conversion": {
+        "by_playbook": [],
+        "converted": 3,
+        "intake_rate": 0.4286,
+        "scenario_attempts": 7,
+        "skipped_reason_count": 2,
+        "skipped_top": [
+          {
+            "count": 3,
+            "reason": "NO_TEMPLATE"
+          },
+          {
+            "count": 1,
+            "reason": "EXPIRED"
+          }
+        ],
+        "skipped_total": 4,
+        "trading_date": "2026-09-23"
+      },
+      "conversion_blank_reason": null,
+      "rejects_top": [
+        {
+          "count": 1658,
+          "reason_code": "NOT_PASSED",
+          "stage": "UNIVERSE_FILTER"
+        },
+        {
+          "count": 233,
+          "reason_code": "NOT_PASSED",
+          "stage": "SCOUT_SCORE"
+        },
+        {
+          "count": 3,
+          "reason_code": "ILLIQUID",
+          "stage": "UNIVERSE_FILTER"
+        }
+      ],
+      "rejects_total_count": 4,
+      "stages": [
+        {
+          "count": 2470,
+          "stage": "UNIVERSE"
+        },
+        {
+          "count": 812,
+          "stage": "FILTERED"
+        },
+        {
+          "count": 240,
+          "stage": "SCOUT"
+        },
+        {
+          "count": 7,
+          "stage": "CANDIDATE"
+        }
+      ]
+    },
+    "gaps": [
+      {
+        "field": "current_price_distance",
+        "reason": "현재가 기준 레벨까지 거리 생산자 없음 — 스캔 시점 가까운 레벨까지 ATR 거리만(국장)"
+      },
+      {
+        "field": "tags",
+        "reason": "후보 행에 탐지 태그 목록 없음 — 등급 근거 축·후보 유형으로만 거른다"
+      },
+      {
+        "field": "compare_price_60d",
+        "reason": "60일 정규화 가격 원천이 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤"
+      },
+      {
+        "field": "compare_valuation",
+        "reason": "밸류에이션 생산자가 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤"
+      },
+      {
+        "field": "compare_recent_events",
+        "reason": "종목별 최근 이벤트가 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤"
+      },
+      {
+        "field": "core_second_layer",
+        "reason": "core 스크린 2층(DART 정본 재무 심화) 병합 미구현 — 1층 순서 그대로"
+      },
+      {
+        "field": "sector",
+        "reason": "국장 후보 행에 섹터 이름 없음 — 생산자는 섹터 선도·부진 표시만 싣는다"
+      }
+    ],
+    "market": "KR",
+    "rows": [
+      {
+        "blank_reason": null,
+        "board": "KOSPI",
+        "candidate_id": "cand-005930",
+        "candidate_origin": "universe",
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": 70500.0,
+        "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_stale": false,
+        "display_rank": 1,
+        "do_not_chase_above": 73500.0,
+        "entry_strategy": "SWING_PULLBACK",
+        "grade": {
+          "axes_hit": [
+            "LEADERSHIP",
+            "SCREENER_HIT"
+          ],
+          "axes_missing": [
+            "SUPPORT_CONFLUENCE"
+          ],
+          "basis": "UNMEASURED_PRIOR",
+          "grade": "B"
+        },
+        "invalidation": [
+          "trigger_level_break_intraday",
+          "rvol_collapse"
+        ],
+        "key_levels": {
+          "prior_close": null,
+          "resistance": 10584.0,
+          "support": 8820.0
+        },
+        "level_distance_atr": 0.8,
+        "market": "KR",
+        "match": {
+          "outcomes": [
+            {
+              "entry": null,
+              "playbook": "SWING_BREAKOUT",
+              "rejection_reason": "stale_breakout",
+              "status": "REJECTED",
+              "stop": null,
+              "strategy_id": "S04_swing_breakout",
+              "target": null,
+              "valid_until": "2026-09-23T07:00:00.000000Z"
+            },
+            {
+              "entry": 70100.0,
+              "playbook": "SWING_PULLBACK_BUY",
+              "rejection_reason": null,
+              "status": "SUPPORTED",
+              "stop": 67800.0,
+              "strategy_id": "S03s_pullback_swing",
+              "target": null,
+              "valid_until": "2026-09-22T22:00:00.000000Z"
+            }
+          ],
+          "status": "VALID"
+        },
+        "missing_capabilities": [
+          "minute_bars"
+        ],
+        "name": "삼성전자",
+        "playbook": null,
+        "rank": 1,
+        "reference_price": {
+          "as_of": "2026-09-23T01:38:00.000000Z",
+          "basis": "SCAN_PRICE",
+          "value": 70000.0
+        },
+        "risk_flags": [],
+        "runner": [
+          {
+            "candidate_id": "KR:005930:S04@1.0.0:base-1:DAYS:1",
+            "discovery_axis": "STRUCTURAL",
+            "entry_state": "WATCH",
+            "expiry_at": "2023-11-17T22:13:20.000000Z",
+            "last_why_not": null,
+            "state": "SCENARIO_READY",
+            "strategy_id": "S04",
+            "wait_label": "M15 종가 돌파"
+          }
+        ],
+        "scan_run_id": "kr-run-1",
+        "scan_strategies": [
+          "PULLBACK_TREND"
+        ],
+        "scan_strategy": "PULLBACK_TREND",
+        "scores": {
+          "context": 88.2,
+          "intraday": 52.92,
+          "swing": 79.38
+        },
+        "sector": null,
+        "sector_rs_flag": "LEADING",
+        "style": "SWING",
+        "symbol": "005930",
+        "thesis": {
+          "days_tracked": 4,
+          "state": "READY"
+        },
+        "watchlisted": true
+      },
+      {
+        "blank_reason": null,
+        "board": "KOSPI",
+        "candidate_id": "cand-000660",
+        "candidate_origin": "universe",
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": 70500.0,
+        "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_stale": false,
+        "display_rank": 2,
+        "do_not_chase_above": null,
+        "entry_strategy": "SWING_PULLBACK",
+        "grade": {
+          "axes_hit": [
+            "LEADERSHIP",
+            "SCREENER_HIT"
+          ],
+          "axes_missing": [
+            "SUPPORT_CONFLUENCE"
+          ],
+          "basis": "UNMEASURED_PRIOR",
+          "grade": "B"
+        },
+        "invalidation": [],
+        "key_levels": {
+          "prior_close": null,
+          "resistance": 9612.0,
+          "support": 8009.999999999999
+        },
+        "level_distance_atr": null,
+        "market": "KR",
+        "match": {
+          "outcomes": [],
+          "status": "UNSUPPORTED"
+        },
+        "missing_capabilities": [],
+        "name": "SK하이닉스",
+        "playbook": null,
+        "rank": 4,
+        "reference_price": {
+          "as_of": "2026-09-23T01:38:00.000000Z",
+          "basis": "SCAN_PRICE",
+          "value": 70000.0
+        },
+        "risk_flags": [],
+        "runner": [
+          {
+            "candidate_id": "KR:000660:S04@1.0.0:base-1:DAYS:1",
+            "discovery_axis": "STRUCTURAL",
+            "entry_state": null,
+            "expiry_at": null,
+            "last_why_not": null,
+            "state": "OBSERVING",
+            "strategy_id": "S04",
+            "wait_label": null
+          }
+        ],
+        "scan_run_id": "kr-run-1",
+        "scan_strategies": [
+          "PULLBACK_TREND"
+        ],
+        "scan_strategy": "PULLBACK_TREND",
+        "scores": {
+          "context": 80.1,
+          "intraday": 48.06,
+          "swing": 72.09
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": "SWING",
+        "symbol": "000660",
+        "thesis": null,
+        "watchlisted": false
+      },
+      {
+        "blank_reason": null,
+        "board": "KOSPI",
+        "candidate_id": "cand-000100",
+        "candidate_origin": "universe",
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": 70500.0,
+        "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_stale": false,
+        "display_rank": 3,
+        "do_not_chase_above": null,
+        "entry_strategy": "SWING_PULLBACK",
+        "grade": {
+          "axes_hit": [
+            "LEADERSHIP",
+            "SCREENER_HIT"
+          ],
+          "axes_missing": [
+            "SUPPORT_CONFLUENCE"
+          ],
+          "basis": "UNMEASURED_PRIOR",
+          "grade": "B"
+        },
+        "invalidation": [],
+        "key_levels": {
+          "prior_close": null,
+          "resistance": 8580.0,
+          "support": 7150.0
+        },
+        "level_distance_atr": null,
+        "market": "KR",
+        "match": {
+          "outcomes": [],
+          "status": "VALID"
+        },
+        "missing_capabilities": [],
+        "name": "유한양행",
+        "playbook": null,
+        "rank": 7,
+        "reference_price": {
+          "as_of": "2026-09-23T01:38:00.000000Z",
+          "basis": "SCAN_PRICE",
+          "value": 70000.0
+        },
+        "risk_flags": [],
+        "runner": [],
+        "scan_run_id": "kr-run-1",
+        "scan_strategies": [
+          "PULLBACK_TREND"
+        ],
+        "scan_strategy": "PULLBACK_TREND",
+        "scores": {
+          "context": 71.5,
+          "intraday": 42.9,
+          "swing": 64.35
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": "SWING",
+        "symbol": "000100",
+        "thesis": null,
+        "watchlisted": false
+      },
+      {
+        "blank_reason": "종목명 사전에 123456 없음 · 현재가 마크 없음",
+        "board": "KOSPI",
+        "candidate_id": "cand-123456",
+        "candidate_origin": "universe",
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": null,
+        "current_price_asof": null,
+        "current_price_stale": null,
+        "display_rank": 4,
+        "do_not_chase_above": null,
+        "entry_strategy": "SWING_PULLBACK",
+        "grade": {
+          "axes_hit": [
+            "LEADERSHIP",
+            "SCREENER_HIT"
+          ],
+          "axes_missing": [
+            "SUPPORT_CONFLUENCE"
+          ],
+          "basis": "UNMEASURED_PRIOR",
+          "grade": "B"
+        },
+        "invalidation": [],
+        "key_levels": {
+          "prior_close": null,
+          "resistance": 8388.0,
+          "support": 6990.000000000001
+        },
+        "level_distance_atr": null,
+        "market": "KR",
+        "match": {
+          "outcomes": [],
+          "status": "VALID"
+        },
+        "missing_capabilities": [],
+        "name": null,
+        "playbook": null,
+        "rank": 8,
+        "reference_price": {
+          "as_of": "2026-09-23T01:38:00.000000Z",
+          "basis": "SCAN_PRICE",
+          "value": 70000.0
+        },
+        "risk_flags": [],
+        "runner": [],
+        "scan_run_id": "kr-run-1",
+        "scan_strategies": [
+          "PULLBACK_TREND"
+        ],
+        "scan_strategy": "PULLBACK_TREND",
+        "scores": {
+          "context": 69.9,
+          "intraday": 41.94,
+          "swing": 62.91
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": "SWING",
+        "symbol": "123456",
+        "thesis": null,
+        "watchlisted": false
+      },
+      {
+        "blank_reason": "등급 없음 — 등급 블록 없음(구 파일)",
+        "board": "KOSDAQ",
+        "candidate_id": "cand-035720",
+        "candidate_origin": "universe",
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": 70500.0,
+        "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_stale": false,
+        "display_rank": 5,
+        "do_not_chase_above": null,
+        "entry_strategy": "SWING_PULLBACK",
+        "grade": null,
+        "invalidation": [],
+        "key_levels": {
+          "prior_close": null,
+          "resistance": 7920.0,
+          "support": 6600.0
+        },
+        "level_distance_atr": null,
+        "market": "KR",
+        "match": {
+          "outcomes": [],
+          "status": "VALID"
+        },
+        "missing_capabilities": [],
+        "name": "카카오",
+        "playbook": null,
+        "rank": 9,
+        "reference_price": {
+          "as_of": "2026-09-23T01:38:00.000000Z",
+          "basis": "SCAN_PRICE",
+          "value": 70000.0
+        },
+        "risk_flags": [],
+        "runner": [],
+        "scan_run_id": "kr-run-1",
+        "scan_strategies": [
+          "PULLBACK_TREND"
+        ],
+        "scan_strategy": "PULLBACK_TREND",
+        "scores": {
+          "context": 66.0,
+          "intraday": 39.6,
+          "swing": 59.4
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": "SWING",
+        "symbol": "035720",
+        "thesis": null,
+        "watchlisted": false
+      },
+      {
+        "blank_reason": null,
+        "board": "KOSDAQ",
+        "candidate_id": "cand-293490",
+        "candidate_origin": "universe",
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": 70500.0,
+        "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_stale": false,
+        "display_rank": 6,
+        "do_not_chase_above": null,
+        "entry_strategy": "SWING_PULLBACK",
+        "grade": {
+          "axes_hit": [
+            "LEADERSHIP",
+            "SCREENER_HIT"
+          ],
+          "axes_missing": [
+            "SUPPORT_CONFLUENCE"
+          ],
+          "basis": "UNMEASURED_PRIOR",
+          "grade": "B"
+        },
+        "invalidation": [],
+        "key_levels": {
+          "prior_close": null,
+          "resistance": 7356.0,
+          "support": 6130.0
+        },
+        "level_distance_atr": null,
+        "market": "KR",
+        "match": {
+          "outcomes": [],
+          "status": "VALID"
+        },
+        "missing_capabilities": [],
+        "name": "카카오게임즈",
+        "playbook": null,
+        "rank": 12,
+        "reference_price": {
+          "as_of": "2026-09-23T01:38:00.000000Z",
+          "basis": "SCAN_PRICE",
+          "value": 70000.0
+        },
+        "risk_flags": [],
+        "runner": [],
+        "scan_run_id": "kr-run-1",
+        "scan_strategies": [
+          "PULLBACK_TREND"
+        ],
+        "scan_strategy": "PULLBACK_TREND",
+        "scores": {
+          "context": 61.3,
+          "intraday": 36.78,
+          "swing": 55.17
+        },
+        "sector": null,
+        "sector_rs_flag": "LAGGING",
+        "style": "SWING",
+        "symbol": "293490",
+        "thesis": null,
+        "watchlisted": false
+      },
+      {
+        "blank_reason": null,
+        "board": "KOSPI",
+        "candidate_id": "cand-005935",
+        "candidate_origin": "universe",
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": 70500.0,
+        "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_stale": false,
+        "display_rank": 7,
+        "do_not_chase_above": null,
+        "entry_strategy": "SWING_PULLBACK",
+        "grade": {
+          "axes_hit": [
+            "LEADERSHIP",
+            "SCREENER_HIT"
+          ],
+          "axes_missing": [
+            "SUPPORT_CONFLUENCE"
+          ],
+          "basis": "UNMEASURED_PRIOR",
+          "grade": "B"
+        },
+        "invalidation": [],
+        "key_levels": {
+          "prior_close": null,
+          "resistance": 6960.0,
+          "support": 5800.0
+        },
+        "level_distance_atr": null,
+        "market": "KR",
+        "match": {
+          "outcomes": [],
+          "status": "VALID"
+        },
+        "missing_capabilities": [],
+        "name": "삼성전자우",
+        "playbook": null,
+        "rank": 15,
+        "reference_price": {
+          "as_of": "2026-09-23T01:38:00.000000Z",
+          "basis": "SCAN_PRICE",
+          "value": 70000.0
+        },
+        "risk_flags": [],
+        "runner": [],
+        "scan_run_id": "kr-run-1",
+        "scan_strategies": [
+          "PULLBACK_TREND"
+        ],
+        "scan_strategy": "PULLBACK_TREND",
+        "scores": {
+          "context": 58.0,
+          "intraday": 34.8,
+          "swing": 52.2
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": "SWING",
+        "symbol": "005935",
+        "thesis": null,
+        "watchlisted": false
+      }
+    ],
+    "rows_blank_reason": null,
+    "runner": {
+      "blank_reason": null,
+      "lanes": [
+        {
+          "count": 1,
+          "entry_state": null,
+          "state": "DISCOVERED"
+        },
+        {
+          "count": 1,
+          "entry_state": null,
+          "state": "OBSERVING"
+        },
+        {
+          "count": 1,
+          "entry_state": "WATCH",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "ARMED",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "TRIGGERED",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "ORDER_PENDING",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "ACTIVE",
+          "state": "SCENARIO_READY"
+        }
+      ],
+      "not_in_scan": 1,
+      "rows": [
+        {
+          "blank_reason": "종목명 사전에 111111 없음",
+          "candidate_id": "KR:111111:S04@1.0.0:base-1:DAYS:1",
+          "created_at": "2023-11-14T16:13:20.000000Z",
+          "decision": null,
+          "discovery_axis": "STRUCTURAL",
+          "ended_at": null,
+          "entry_state": null,
+          "family": null,
+          "horizon": "DAYS",
+          "instrument_id": "KR:111111",
+          "last_step_at": null,
+          "last_why_not": null,
+          "market": "KR",
+          "name": null,
+          "observing_at": null,
+          "order": null,
+          "ready_at": null,
+          "revision": 0,
+          "scenario": null,
+          "state": "DISCOVERED",
+          "strategy_id": "S04",
+          "strategy_version": "1.0.0",
+          "structural_scope": "base-1",
+          "symbol": "111111",
+          "terminal_reason": null
+        },
+        {
+          "blank_reason": null,
+          "candidate_id": "KR:000660:S04@1.0.0:base-1:DAYS:1",
+          "created_at": "2023-11-14T16:13:20.000000Z",
+          "decision": null,
+          "discovery_axis": "STRUCTURAL",
+          "ended_at": null,
+          "entry_state": null,
+          "family": null,
+          "horizon": "DAYS",
+          "instrument_id": "KR:000660",
+          "last_step_at": null,
+          "last_why_not": null,
+          "market": "KR",
+          "name": "SK하이닉스",
+          "observing_at": "2023-11-14T17:13:20.000000Z",
+          "order": null,
+          "ready_at": null,
+          "revision": 1,
+          "scenario": null,
+          "state": "OBSERVING",
+          "strategy_id": "S04",
+          "strategy_version": "1.0.0",
+          "structural_scope": "base-1",
+          "symbol": "000660",
+          "terminal_reason": null
+        },
+        {
+          "blank_reason": null,
+          "candidate_id": "KR:005930:S04@1.0.0:base-1:DAYS:1",
+          "created_at": "2023-11-14T16:13:20.000000Z",
+          "decision": null,
+          "discovery_axis": "STRUCTURAL",
+          "ended_at": null,
+          "entry_state": "WATCH",
+          "family": null,
+          "horizon": "DAYS",
+          "instrument_id": "KR:005930",
+          "last_step_at": null,
+          "last_why_not": null,
+          "market": "KR",
+          "name": "삼성전자",
+          "observing_at": "2023-11-14T17:13:20.000000Z",
+          "order": null,
+          "ready_at": "2023-11-14T18:13:20.000000Z",
+          "revision": 2,
+          "scenario": {
+            "entry": "71000",
+            "entry_opportunities": [
+              "BREAKOUT_RETEST"
+            ],
+            "expiry_at": "2023-11-17T22:13:20.000000Z",
+            "invalidation": [
+              {
+                "kind": "PRICE_STOP",
+                "spec": "close < 68500"
+              }
+            ],
+            "market_sentence": "돌파 뒤 눌림 확인",
+            "policy_version": "S04.pm.v1",
+            "revision": 1,
+            "scenario_id": "scn-kr-1",
+            "stop": "68500",
+            "target": "76000",
+            "wait_label": "M15 종가 돌파"
+          },
+          "state": "SCENARIO_READY",
+          "strategy_id": "S04",
+          "strategy_version": "1.0.0",
+          "structural_scope": "base-1",
+          "symbol": "005930",
+          "terminal_reason": null
+        }
+      ],
+      "runtime_source": {
+        "as_of": "2023-11-14T22:13:20.000000Z",
+        "as_of_basis": "RUNNER_JOURNAL",
+        "as_of_blank_reason": null,
+        "blank_reason": null,
+        "deployments": [
+          {
+            "execution": {
+              "blank_reason": null,
+              "expected_generation": 5,
+              "generation": 5,
+              "status": "OK"
+            },
+            "markets": [
+              "KR",
+              "US"
+            ],
+            "runtime": {
+              "blank_reason": null,
+              "expected_generation": 9,
+              "generation": 9,
+              "status": "OK"
+            },
+            "state_dir": "<state>"
+          }
+        ],
+        "kind": "RUNTIME",
+        "status": "READY"
+      }
+    },
+    "runner_join_blank_reason": null,
+    "scan": {
+      "before_session": false,
+      "blank_reason": "국장 export 에 관측일(observed_trading_date) 없음",
+      "count": 7,
+      "created_at": "2026-09-23T01:40:00.000000Z",
+      "expired": false,
+      "expires_at": "2026-09-23T07:00:00.000000Z",
+      "freshness": "fresh",
+      "grade_note": "등급은 랭킹·사이징·진입에 들어가지 않습니다 — UNMEASURED_PRIOR · 가중 0.",
+      "health": "LIVE",
+      "latest_file": "KR_INTRADAY_2026-09-23.json",
+      "observed_trading_date": null,
+      "run": {
+        "blank_reason": null,
+        "completed_at": "2026-09-23T01:39:50.000000Z",
+        "generator_revision": "git:synthetic",
+        "pit_cutoff": "2026-09-23T01:39:00.000000Z",
+        "scan_profile": "kr_intraday_v1",
+        "scan_run_id": "kr-run-1",
+        "started_at": "2026-09-23T01:38:00.000000Z"
+      },
+      "scan_mode": "INTRADAY",
+      "trading_date": "2026-09-23"
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "core 스크린 산출 없음 — 스크린 작업이 아직 이 시장 파일을 쓰지 않음",
+      "name": "core_screen_kr",
+      "path": "data/observe/core_screen",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "감독기가 이 문서를 게시하지 않음",
+      "name": "health_stockctl",
+      "path": "<state>/health/stockctl.json",
+      "status": "MISSING"
+    }
+  ]
+}

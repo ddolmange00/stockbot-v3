@@ -233,7 +233,7 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     assert_eq!(health["schema"], "ui.health.v1");
     assert_eq!(health["data"]["bind"], addr.to_string());
     assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 19);
-    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 17);
+    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 21);
     assert_eq!(health["data"]["assets"]["status"], "MISSING");
     assert_eq!(health["data"]["importer"]["alive"], true);
     assert_eq!(health["data"]["importer"]["blank_reason"], Value::Null);
@@ -771,7 +771,11 @@ async fn websocket_says_hello_then_invalidates_on_change() {
             "runtime_auto_us",
             "runtime_account_kr",
             "runtime_account_us",
-            "runtime_system"
+            "runtime_system",
+            "discover_kr",
+            "discover_us",
+            "watchlist",
+            "screener"
         ])
     );
     let seq = hello["seq"].as_u64().unwrap();

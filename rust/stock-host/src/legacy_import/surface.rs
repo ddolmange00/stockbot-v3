@@ -33,7 +33,10 @@
 //! * `kr_earnings.rows` (the calendar columns) with the non-statutory count,
 //!   `benchmark_race.series[].{basis,name,key}`,
 //!   `watchlist.rows[].current_price_stale` — the three inputs of
-//!   `surface_reader._fallbacks_in_use`.
+//!   `surface_reader._fallbacks_in_use` (the watchlist rows are also kept,
+//!   reduced to [`WATCHLIST_ROW_KEYS`], for `ui.watchlist.v1`).
+//! * `watchlist_news` — its rows whole (≈120 KB) and its head, for
+//!   `ui.watchlist.v1`.
 //! * `tokenized_markets.rows` — only KR-underlying and backed-spot rows, with
 //!   the total count; `external_position_consensus.rows` without
 //!   `top_positions`/`recent_trades`, and the symbol lists as counts;
@@ -260,7 +263,8 @@ pub const OWNERSHIP_EVENT_KEYS: &[&str] = &[
     "ownership_nature",
 ];
 
-/// The candidate-row columns kept (`ui.candidate_row.v1`).
+/// The candidate-row columns kept (`ui.candidate_row.v1`, and the stage-4
+/// rows of `ui.discover.v1` — plan/UI.md §17).
 pub const CANDIDATE_ROW_KEYS: &[&str] = &[
     "display_rank",
     "rank",
@@ -276,6 +280,44 @@ pub const CANDIDATE_ROW_KEYS: &[&str] = &[
     "current_price_asof",
     "current_price_stale",
     "candidate_grade",
+    // §17: why the scan holds the name and what it waits for.
+    "selection_rank",
+    "candidate_origin",
+    "intraday_potential_score",
+    "swing_context_score",
+    "scan_strategies",
+    "candidate_types",
+    "key_levels",
+    "approach_facts",
+    "thesis_state",
+    "thesis_days_tracked",
+    "invalidation",
+    "do_not_chase_above",
+    "candidate_id",
+    "scan_run_id",
+    "missing_capabilities",
+    "scenario_match_set",
+    "scan_price",
+    "scan_price_as_of",
+];
+
+/// The watchlist-row columns kept (`ui.watchlist.v1`, plan/UI.md §17).
+pub const WATCHLIST_ROW_KEYS: &[&str] = &[
+    "symbol",
+    "registered_at",
+    "registration_source",
+    "registration_reason",
+    "last_seen",
+    "active",
+    "scan_strategy",
+    "classification",
+    "action_state",
+    "registration_provenance",
+    "price_basis",
+    "current_price",
+    "current_price_asof",
+    "current_price_stale",
+    "change_pct",
 ];
 
 /// The tokenized-product columns kept (`ui.briefing.v1.external`).
@@ -448,6 +490,18 @@ fn spec(name: &str) -> Spec {
         ),
         "benchmark_race" => (false, &[], Some(("series", RowKind::Series))),
         "watchlist" => (false, &[], Some(("rows", RowKind::Watchlist))),
+        "watchlist_news" => (
+            false,
+            &[
+                ("schema", Whole),
+                ("generated_at_utc", Whole),
+                ("source", Whole),
+                ("symbol_count", Whole),
+                ("failed_symbols", Count),
+                ("rows", Whole),
+            ],
+            None,
+        ),
         "tokenized_markets" => (
             false,
             &[
@@ -505,6 +559,8 @@ fn spec(name: &str) -> Spec {
                 ("expires_at", Whole),
                 ("freshness", Whole),
                 ("scan_run_evidence", Whole),
+                ("screener_receipts", Whole),
+                ("grade_note", Whole),
                 ("items", Pick(CANDIDATE_ROW_KEYS)),
             ],
             None,
@@ -1270,13 +1326,22 @@ impl<'de> Visitor<'de> for RowsVisitor {
                 Ok((RowsDigest::UnconvertedSeries(names), None))
             }
             RowKind::Watchlist => {
+                // The stale count feeds `_fallbacks_in_use`; the picked rows
+                // feed `ui.watchlist.v1` (a non-object row is dropped).
                 let mut stale = 0;
-                while let Some(row) = seq.next_element_seed(PickSeed(&["current_price_stale"]))? {
-                    if row.is_some_and(|row| truthy_opt(row.get("current_price_stale"))) {
+                let mut kept = Vec::new();
+                while let Some(row) = seq.next_element_seed(PickSeed(WATCHLIST_ROW_KEYS))? {
+                    let Some(row) = row else { continue };
+                    if truthy_opt(row.get("current_price_stale")) {
                         stale += 1;
                     }
+                    kept.push(Value::Object(
+                        row.into_iter()
+                            .map(|(key, value)| (key.to_string(), value))
+                            .collect(),
+                    ));
                 }
-                Ok((RowsDigest::StalePrices(stale), None))
+                Ok((RowsDigest::StalePrices(stale), Some(Value::Array(kept))))
             }
         }
     }
@@ -1459,7 +1524,7 @@ mod tests {
         assert_eq!(candidates.counts["items"], 2);
         assert_eq!(
             candidates.fields["items"],
-            json!([{"symbol": "A", "display_rank": 2}, {"symbol": "B", "display_rank": 1}])
+            json!([{"symbol": "A", "display_rank": 2, "key_levels": {"x": 1}}, {"symbol": "B", "display_rank": 1}])
         );
         assert_eq!(
             digest.field("external_context_features", "rows"),

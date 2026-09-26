@@ -111,6 +111,9 @@ pub struct UsCandidates {
     pub data_quality_status: Option<Value>,
     /// Dict candidates, reduced to [`US_CANDIDATE_KEYS`], in file order.
     pub rows: Vec<Map<String, Value>>,
+    /// `scan_run_evidence` as written (`ui.discover.v1` shows its run id,
+    /// times and rejects only when `funnel` is `Ok(Some(_))`).
+    pub scan_run_evidence: Option<Value>,
 }
 
 /// The four counts of a scan-run evidence block that passed its checks.
@@ -126,8 +129,27 @@ pub struct Funnel {
     pub candidate_count: u64,
 }
 
-/// The US candidate columns kept.
-pub const US_CANDIDATE_KEYS: &[&str] = &["rank", "symbol", "context_score", "candidate_grade"];
+/// The US candidate columns kept (`ui.candidate_row.v1` reads the first
+/// four; `ui.discover.v1` — plan/UI.md §17 — the rest).
+pub const US_CANDIDATE_KEYS: &[&str] = &[
+    "rank",
+    "symbol",
+    "context_score",
+    "candidate_grade",
+    "intraday_potential_score",
+    "swing_context_score",
+    "candidate_types",
+    "allowed_playbooks",
+    "activation_required",
+    "risk_flags",
+    "key_levels",
+    "sector",
+    "capture_price",
+    "market_cap_usd",
+    "playbook_score",
+    "score_breakdown",
+    "candidate_evidence",
+];
 
 fn text(object: &Map<String, Value>, key: &str) -> Option<String> {
     object.get(key).and_then(Value::as_str).map(str::to_string)
@@ -404,6 +426,7 @@ pub fn parse_us_candidates(bytes: &[u8]) -> Result<UsCandidates, String> {
             .get("data_quality")
             .and_then(Value::as_object)
             .and_then(|quality| quality.get("status").cloned()),
+        scan_run_evidence: doc.get("scan_run_evidence").cloned(),
         rows,
     })
 }
@@ -480,7 +503,7 @@ mod tests {
         assert_eq!(parsed.rows.len(), 2);
         assert_eq!(
             Value::Object(parsed.rows[0].clone()),
-            json!({"rank": 1, "symbol": "WBD", "context_score": 93.1})
+            json!({"rank": 1, "symbol": "WBD", "context_score": 93.1, "sector": "x"})
         );
         assert_eq!(parsed.data_quality_status, Some(json!("WARN")));
         assert_eq!(

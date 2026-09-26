@@ -1225,3 +1225,57 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 후보에 시장 열이 없다(배포 설정 목록으로 귀속 — 설정이 바뀐 뒤의 과거 행은 지금 목록으로 읽힌다).
 - 종목 현재가·평가 손익·R 배수·리스크 예산 사용률·슬리브 성과·오늘 실현 손익의 생산자.
 - 수집기(`stock-stream`) 감독 문서, 러너 실행 모드(`execution_mode`) 게시 — `ui.safety.v1.mode`·`order_capability` 는 지금 legacy export 값이다(러너 스냅샷의 `broker_write_capable` 은 `runner` 에 따로 싣는다).
+
+## 17 단계 4 계약 — 시장 후보 조회 모델 v1 (정본: 이 절 · 2026-09-26)
+
+> 원천: 후보·관심·검색식은 아직 Python 스캔이 만든다(`LEGACY_IMPORT` — 표면 export `candidates`·`intake_funnel`·`watchlist`·`watchlist_news`·`watchlist_disclosures` 구획, 미장 후보 파일 `data/us/observe/candidates/US_*.json`). Rust 러너의 발굴(S04, `candidate_record`)은 같은 종목에 대한 **러너 자신의 사실**로 옆에 붙는다(`RUNTIME` — §16 어댑터). 두 원천이 섞인 모델의 `source.kind = "LEGACY_IMPORT+RUNTIME"`, 블록마다 원천이 정해져 있다. Rust 러너 발굴이 스캔 목록(깔때기·등급·점수 3축·레벨)을 다 덮으면 스캔 블록을 러너 원천으로 바꾸고 legacy 몫은 H 에서 퇴역한다. §14·§15·§16 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한 · 종목명은 서버 사전 조인)을 그대로 상속한다. `/api/v1/candidates`(§15, 브리핑 H)는 바뀌지 않는다.
+
+| 주소 | 조회 모델 | 쓰는 곳 | topic |
+|---|---|---|---|
+| `GET /api/v1/discover?market=KR\|US` | `ui.discover.v1` | 후보 서브탭 D1–D4 · [국장 · 미장] 토글 수 · P-09 | `discover_kr` · `discover_us` |
+| `GET /api/v1/watchlist` | `ui.watchlist.v1` | 관심종목 서브탭(목록 ↔ 상세) | `watchlist` |
+| `GET /api/v1/screener` | `ui.screener.v1` | 검색식·태그 서브탭 | `screener` |
+
+`market` 은 `KR`·`US` 만(그 밖 422). 선별·정렬 규칙은 아래에 적힌 것만 서버가 하고, 화면은 순서를 바꾸지 않는다(면 필터는 거르기만 한다).
+
+전용 읽기(임포터가 폴링하지 않는 파일 — 이름의 날짜가 가장 늦은 파일, 길이·mtime 이 바뀔 때만 통째로 읽고 바로 닫아 파싱, 실패는 기억하지 않고 다음 틱 재시도): 국장 core 스크린 `data/observe/core_screen/KR_<날짜>.json` · 미장 core 스크린 `data/us/observe/core_screen/US_<날짜>.json`(`/api/us/screen` 과 같은 파일) · 태그 edge 리포트 `data/learning/verdict_reports/<시장>_edge_<날짜>.json` 의 `tag_edges`.
+
+모델별 필드(원천 구획.키):
+
+- `ui.discover.v1` — `market · counts · scan · funnel · rows[] · rows_blank_reason · runner_join_blank_reason · facets · runner · core · gaps[]`.
+  - `counts{KR|US:{scan, runner}}` = 토글 수. `scan` = 그 시장 스캔 행 수(`ui.candidate_row.v1` full 과 같은 원천, 원천이 없으면 `null`) · `runner` = 러너의 그 시장 열린 후보 수(러너 원천을 못 읽으면 `null`).
+  - `scan` = §15 `ui.candidate_row.v1` 의 그 시장 `scan` 블록 그대로 + `run{scan_run_id, scan_profile, generator_revision, pit_cutoff, started_at, completed_at, blank_reason}`(`scan_run_evidence`, 미장은 파일 수준 검사를 통과했을 때만) + `grade_note`(생산자 문장 — "등급은 랭킹·사이징·진입에 들어가지 않습니다 …", 미장 `null`).
+  - `funnel`(D1) = `stages[{stage: UNIVERSE|FILTERED|SCOUT|CANDIDATE, count}]`(§15 funnel 의 네 수) · `rejects_top[{stage, reason_code, count}]`(`scan_run_evidence.rejects` 건수 내림차순 상위 3) · `rejects_total_count` · `conversion{trading_date, scenario_attempts, converted, skipped_total, intake_rate, skipped_top[{reason, count}](상위 3), skipped_reason_count, by_playbook[{playbook, converted, skipped}]}`(국장 `intake_funnel` — 미장 `null` + `conversion_blank_reason`) · `blank_reason`. 단계별 탈락 **종목 목록**은 생산자가 건수만 남긴다 — 계약 공백(아래 gaps 가 아니라 단계 클릭 자리의 사유 한 줄).
+  - `rows[]`(D2) — 국장 `display_rank` 오름차순(없는 행은 뒤), 미장 파일 순서. 행 = `display_rank · rank · symbol · name · market · sector(미장 생산자 값, 국장 null) · board · grade{grade, axes_hit[], axes_missing[], basis}|null · scores{context, swing, intraday}`(점수 3축 = `context_score`·`swing_context_score`·`intraday_potential_score`) `· scan_strategy · scan_strategies[] · entry_strategy · playbook(미장 score_breakdown.playbook) · candidate_types[] · candidate_origin · style · sector_rs_flag · key_levels{support, resistance, prior_close}|null · do_not_chase_above · current_price · current_price_asof · current_price_stale · reference_price{value, basis: SCAN_PRICE|CAPTURE_PRICE, as_of} · level_distance_atr`(국장 `approach_facts.nearest_level_dist_atr` — 스캔 시점 가까운 레벨까지 ATR 거리, 현재가 기준 거리가 아니다) `· thesis{state, days_tracked}|null · invalidation[] · match{status, outcomes[{playbook, strategy_id, status, rejection_reason, entry, stop, target, valid_until}]}|null`(국장 `scenario_match_set` — 스캔 전략 → 유력 진입 전략 2단 라벨의 원천, 아키텍처 D3 정합 매트릭스 결과 그대로) `· missing_capabilities[] · risk_flags[] · candidate_id · scan_run_id · watchlisted(♥ — 관심종목 활성 행에 있으면 true, 관심 구획이 없으면 null) · runner[]|null · blank_reason`.
+  - `runner[]`(행마다) = 같은 시장·같은 종목 기호의 러너 열린 후보(`candidate_record`): `candidate_id · state · entry_state · strategy_id · discovery_axis · last_why_not · wait_label · expiry_at`. `[]` = 러너가 이 종목을 후보로 들고 있지 않음, `null` = 러너 원천을 못 읽음(사유 = `runner_join_blank_reason`). "왜 후보인가"는 스캔 사실(`scan_strategies`·`candidate_types`·`grade.axes_hit`·`candidate_origin`), "무엇을 기다리나"는 `entry_strategy`·`match.outcomes`(국장)와 러너의 `wait_label`·`last_why_not` — 화면은 사전으로 옮기기만 한다.
+  - `facets`(D3, 스캔 행 수만 셈 — 건수 내림차순, 같으면 코드 순, 값 없음은 `code: null`) = `grade · entry_strategy(미장 = playbook) · candidate_type · axis_hit · sector_flag · origin`, 각 `[{code, count}]`.
+  - `runner` = `runtime_source`(§16 공통 머리) · `lanes`(§16 `lanes.open` 과 같은 열린 역 건수) · `rows[]`(러너의 그 시장 열린 후보 — §16 Z4 행 모양, 발견 늦은 순, 200 상한 + `rows_total_count`·`rows_truncated`) · `not_in_scan`(스캔 목록에 없는 러너 후보 수) · `blank_reason`. 러너 발굴에는 유니버스 → 스카우트 깔때기 기록 표가 없다(러너 깔때기 = 역 건수).
+  - `core`(D4) = `status(PRESENT|MISSING|UNREADABLE) · file · trading_date · generated_at · ranked_count · top_n · rows[{position, symbol, name, sector, composite_score, family_scores{}, flags[], blank_reasons[]}](파일 순서 상위 20) · blank_reason`. 2층(DART 심화) 병합은 이 서버에 없다 — 1층 순서 그대로(`gaps.core_second_layer`).
+  - `gaps[]` = `current_price_distance` · `tags`(후보 행에 탐지 태그 목록 없음) · `compare_price_60d` · `compare_valuation` · `compare_recent_events`(P-09 — 종목 요약 조회 모델과 합류 뒤) · `core_second_layer` · 국장 `sector` · 미장 `current_price`·`scenario_match`·`funnel_conversion`.
+- `ui.watchlist.v1` — `state`(watchlist 구획 상태) · `news{state, generated_at, source, failed_symbols, blank_reason}` · `disclosures{state}` · `counts{KR, US, unknown}` · `rows[]` · `runner_join_blank_reason` · `gaps[]`.
+  - 행(생산자 순서, 비활성 행 포함 — `active`) = `symbol · name · market · active · registered_at · last_seen(날짜) · registration_source · registration{kind, codes[], text}`(`registration_reason` 이 `종류:코드,코드` 꼴일 때만 나눔, 그 밖은 `text` 원문) `· classification · action_state · scan_strategy · price{current, change_pct, as_of, stale, basis} · news[≤3]{title, url(https 만), published_at, source} · news_count · disclosures[≤3]{event_id, title, filed_date, accepted_at, category_label, importance, risk_level, document_status, url} · disclosure_count · scan{rank, grade}|null`(오늘 스캔 목록에 있을 때 — 국장 `display_rank`, 미장 `rank`) `· runner[]|null · blank_reason`. 뉴스·공시는 최근 먼저.
+  - `market` = 등록 출처(`registration_provenance.market`), 없으면 종목 사전(국장 먼저) — 코드 모양으로 추정하지 않는다. 둘 다 없으면 `null` + 사유(`counts.unknown`).
+  - `gaps` = `mini_chart`(60일 미니 차트 — 종목 차트 조회 모델과 합류 뒤) · `classification_change`(분류 변경·삭제 = P-11 뒤).
+- `ui.screener.v1` — `markets{KR|US:{receipts, receipts_blank_reason, tag_edge, tag_edge_blank_reason, factor_screen, factor_screen_blank_reason}}`.
+  - `receipts`(국장 `candidates.screener_receipts`) = `status · scanned_count · death_tag_count · unknown_tags[] · scan_file · trading_date · created_at · rows[{screener, hit_count, died_count, top_death_gate, top_death_count, death_gates[{gate, count}]}] · blank_reason`. 미장 = `null` + "미장 스캔에는 검색식 영수증 생산자 없음".
+  - `tag_edge` = `tag_edges` 머리(`label · fdr_method · fdr_level · n_tags · n_tags_in_fdr_family · n_significant`) + `significant[≤10]{tag, family, n_days, treat_n, pooled_treat_rate, pooled_control_rate, edge, q_value}` + `file · report_date` — 유의 행만(검증 본문 = 복기·검증 R2). `significant` 는 생산자의 스크리닝 플래그다(증명된 edge 아님 — 화면 문구).
+  - `factor_screen` = core 스크린 머리(`market · trading_date · generated_at · universe_count · ranked_count · top_n · weights{} · design_weight_covered · missing_design_axes[] · realized_axis_exposure{} · exclusion_top[≤5]{reason, count} · exclusion_reason_count`) + `rows[≤50]`(D4 행 + `axis_percentiles{} · market_cap_usd`) + `file · blank_reason`.
+
+화면(§5.3 그대로):
+
+- 머리 = [국장 n · 미장 m] 토글(수 = `counts.*.scan`, 러너 수는 옆에 작게) + 스캔 파일·시각·신선도 칩. 토글은 주소 `?m=kr|us`.
+- D1 = 네 단계 수 + 탈락 사유 상위 3 + 스캔 실행 id·시각 + (국장) 시나리오 전환 한 줄. 단계 클릭 자리에는 "단계별 탈락 종목 목록 — 생산자는 건수만 남김"(계약 공백 줄).
+- D2 = 가상 스크롤 표(행 높이 고정 56px, 보이는 행 + 위아래 8행만 그림 — 218행에서 DOM 행 ≈ 30). 열: 순위 · 종목(이름·코드·섹터/선도) · 등급(+근거 축 툴팁) · 점수 3축 · 스캔 전략 → 유력 진입 전략 · 핵심 레벨(지지/저항) · 현재가·STALE · 봇 상태(러너 후보 상태·대기 이유, 없으면 "러너 후보 아님") · ♥ · 비교 체크. 행 = P-01, 체크 최대 3 → [비교] = P-09.
+- D3 = 면 필터 칩(개수 = 서버 `facets`) + [표 | 레이더]. 레이더 = 각도 = 섹터(국장은 섹터 이름이 없어 선도·부진·표시 없음 세 구역), 반지름 = 맥락 점수(서버 값 그대로의 위치일 뿐 새 점수 아님).
+- D4 = core 행 또는 사유 한 줄(접힘).
+- 러너 발굴 절 = 러너의 열린 후보(스캔 목록에 없는 것 포함) — 행 = P-02.
+- 관심종목 = 왼쪽 목록(가상 스크롤) ↔ 오른쪽 상세(뉴스·공시 3 · 봇 좌표 · [종목분석 열기]). 미니 차트는 계약 공백 줄.
+- 검색식·태그 = 검색식 영수증 표 · 태그 edge 한 줄 + 유의 태그 · 미장 팩터 스크린 절.
+- P-09(가운데 모달 720px) = 최대 3종목 나란히: 등급·근거 축 · 점수 3축 · 스캔/진입 전략 · 핵심 레벨 · 시나리오 정합(국장) · 러너 상태. 60일 정규화 가격 · 밸류에이션 · 최근 이벤트 = 서버 `gaps` 줄.
+
+백엔드 공백(lead 로):
+
+- 러너 발굴의 깔때기 기록(유니버스 → 스카우트 수·탈락 사유)과 후보 행의 등급·점수 3축·핵심 레벨 — 지금은 legacy 스캔만.
+- 국장 후보 섹터 이름(생산자는 `sector_rs_flag` 만) · 미장 후보 현재가 · 미장 시나리오 정합.
+- 단계별 탈락 종목 목록(생산자는 건수만).
+- P-09·관심 상세의 60일 가격·밸류에이션·최근 이벤트 = 종목 요약·차트 조회 모델(단계 3)과 합류.

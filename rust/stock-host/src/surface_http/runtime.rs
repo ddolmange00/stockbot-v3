@@ -729,7 +729,7 @@ impl<'a> MarketScope<'a> {
 }
 
 /// Why candidate facts of a market cannot be stated, when they cannot.
-fn candidate_blank(read: &RuntimeRead) -> Option<String> {
+pub(super) fn candidate_blank(read: &RuntimeRead) -> Option<String> {
     if !read.config.configured() {
         return Some("러너 상태 폴더가 지정되지 않음".to_string());
     }
@@ -752,7 +752,7 @@ fn candidate_blank(read: &RuntimeRead) -> Option<String> {
 }
 
 /// Candidates of every readable deployment attributed to `market`.
-fn market_candidates<'r>(
+pub(super) fn market_candidates<'r>(
     read: &'r RuntimeRead,
     market: &str,
     open: bool,
@@ -772,7 +772,7 @@ fn market_candidates<'r>(
         .collect()
 }
 
-fn lanes_json(read: &RuntimeRead, market: &str) -> Value {
+pub(super) fn lanes_json(read: &RuntimeRead, market: &str) -> Value {
     let mut open: BTreeMap<(usize, usize), i64> = BTreeMap::new();
     for (candidate, _) in market_candidates(read, market, true) {
         let state = candidate.record.state.code();

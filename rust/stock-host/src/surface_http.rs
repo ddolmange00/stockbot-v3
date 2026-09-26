@@ -28,6 +28,7 @@
 //!   and the last eight bodies are kept.
 
 pub mod briefing;
+pub mod discover;
 pub mod envelope;
 pub mod hub;
 pub mod market_context;

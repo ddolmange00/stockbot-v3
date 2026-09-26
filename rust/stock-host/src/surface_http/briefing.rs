@@ -208,8 +208,18 @@ impl<'a> View<'a> {
         }
     }
 
-    fn importer(&self) -> &'a Importer {
+    pub(super) fn importer(&self) -> &'a Importer {
         self.ctx.importer
+    }
+
+    /// The tick's context (the stage-4 models of `discover` read it too).
+    pub(super) fn context(&self) -> &'a Context<'a> {
+        self.ctx
+    }
+
+    /// The symbol dictionary index of the tick.
+    pub(super) fn names(&self) -> &'a NameIndex {
+        self.names
     }
 
     /// Why a section-sourced value is absent when the export itself is.
@@ -220,7 +230,7 @@ impl<'a> View<'a> {
         )
     }
 
-    fn section(&self, name: &str) -> Option<&'a Section> {
+    pub(super) fn section(&self, name: &str) -> Option<&'a Section> {
         self.digest.and_then(|digest| digest.section(name))
     }
 
@@ -232,7 +242,7 @@ impl<'a> View<'a> {
     }
 
     /// One section and its `state` block.
-    fn state(&self, name: &str) -> (Option<&'a Section>, Value) {
+    pub(super) fn state(&self, name: &str) -> (Option<&'a Section>, Value) {
         let blank = |reason: String| {
             json!({
                 "status": null, "health": null, "error_code": null, "as_of": null,
@@ -295,7 +305,7 @@ impl<'a> View<'a> {
 
     /// The name of one row's symbol: the dictionary, else the producer's own
     /// name, else `null` and the reason.
-    fn name(
+    pub(super) fn name(
         &self,
         market: Option<&str>,
         code: Option<&str>,
@@ -336,29 +346,29 @@ impl<'a> View<'a> {
 
 /// The reasons one block collects for its `null`s.
 #[derive(Default)]
-struct Reasons(Vec<String>);
+pub(super) struct Reasons(Vec<String>);
 
 impl Reasons {
-    fn push(&mut self, reason: impl Into<String>) {
+    pub(super) fn push(&mut self, reason: impl Into<String>) {
         let reason = reason.into();
         if !reason.is_empty() && !self.0.contains(&reason) {
             self.0.push(reason);
         }
     }
 
-    fn text(&mut self, value: Option<&Value>) {
+    pub(super) fn text(&mut self, value: Option<&Value>) {
         if let Some(reason) = text(value) {
             self.push(reason);
         }
     }
 
-    fn extend(&mut self, reasons: impl IntoIterator<Item = String>) {
+    pub(super) fn extend(&mut self, reasons: impl IntoIterator<Item = String>) {
         for reason in reasons {
             self.push(reason);
         }
     }
 
-    fn value(&self) -> Value {
+    pub(super) fn value(&self) -> Value {
         if self.0.is_empty() {
             Value::Null
         } else {
@@ -390,7 +400,7 @@ fn utc_time(text: &str) -> Result<String, String> {
 
 /// A producer time as RFC 3339 UTC, `null` when absent, `null` + reason when
 /// it has no offset or does not parse.
-fn time(value: Option<&Value>, what: &str, reasons: &mut Reasons) -> Value {
+pub(super) fn time(value: Option<&Value>, what: &str, reasons: &mut Reasons) -> Value {
     match value {
         None | Some(Value::Null) => Value::Null,
         Some(Value::String(text)) if text.trim().is_empty() => Value::Null,
@@ -675,7 +685,7 @@ fn short_hash(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))[..16].to_string()
 }
 
-fn rows_of<'a>(section: Option<&'a Section>, key: &str) -> Vec<&'a Map<String, Value>> {
+pub(super) fn rows_of<'a>(section: Option<&'a Section>, key: &str) -> Vec<&'a Map<String, Value>> {
     section
         .and_then(|section| section.get(key))
         .and_then(Value::as_array)

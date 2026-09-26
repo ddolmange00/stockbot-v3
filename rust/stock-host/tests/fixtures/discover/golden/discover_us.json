@@ -1,0 +1,653 @@
+{
+  "data": {
+    "core": {
+      "blank_reason": null,
+      "file": "data/us/observe/core_screen/US_2026-09-22.json",
+      "generated_at": "2026-09-23T01:00:00.000000Z",
+      "ranked_count": 3768,
+      "rows": [
+        {
+          "blank_reason": null,
+          "blank_reasons": [
+            "book_to_price_unavailable"
+          ],
+          "composite_score": 96.9,
+          "family_scores": {
+            "momentum": 93.8,
+            "quality": 99.9,
+            "value": 95.8
+          },
+          "flags": [
+            "thin_liquidity"
+          ],
+          "name": "애플",
+          "position": 1,
+          "sector": "Technology",
+          "symbol": "AAPL"
+        },
+        {
+          "blank_reason": null,
+          "blank_reasons": [],
+          "composite_score": 95.1,
+          "family_scores": {
+            "momentum": 91.0,
+            "quality": 97.0,
+            "value": 90.0
+          },
+          "flags": [],
+          "name": "Producer Only Co",
+          "position": 2,
+          "sector": "Health Care",
+          "symbol": "QQQQ1"
+        }
+      ],
+      "status": "PRESENT",
+      "top_n": 50,
+      "trading_date": "2026-09-22"
+    },
+    "counts": {
+      "KR": {
+        "runner": 3,
+        "scan": 7
+      },
+      "US": {
+        "runner": 1,
+        "scan": 6
+      }
+    },
+    "facets": {
+      "axis_hit": [
+        {
+          "code": null,
+          "count": 4
+        },
+        {
+          "code": "LEADERSHIP",
+          "count": 2
+        }
+      ],
+      "candidate_type": [
+        {
+          "code": "SWING_TREND",
+          "count": 6
+        }
+      ],
+      "entry_strategy": [
+        {
+          "code": null,
+          "count": 6
+        }
+      ],
+      "grade": [
+        {
+          "code": null,
+          "count": 4
+        },
+        {
+          "code": "B",
+          "count": 2
+        }
+      ],
+      "origin": [
+        {
+          "code": null,
+          "count": 6
+        }
+      ],
+      "sector_flag": [
+        {
+          "code": null,
+          "count": 6
+        }
+      ]
+    },
+    "funnel": {
+      "blank_reason": "시나리오 전환(적재·건너뜀)은 국장 전용 — 미장 퍼널은 스캔 근거만",
+      "conversion": null,
+      "conversion_blank_reason": "시나리오 전환(적재·건너뜀)은 국장 전용 — 미장 깔때기는 스캔 근거만",
+      "rejects_top": [],
+      "rejects_total_count": 0,
+      "stages": [
+        {
+          "count": 6177,
+          "stage": "UNIVERSE"
+        },
+        {
+          "count": 2505,
+          "stage": "FILTERED"
+        },
+        {
+          "count": 800,
+          "stage": "SCOUT"
+        },
+        {
+          "count": 6,
+          "stage": "CANDIDATE"
+        }
+      ]
+    },
+    "gaps": [
+      {
+        "field": "current_price_distance",
+        "reason": "현재가 기준 레벨까지 거리 생산자 없음 — 스캔 시점 가까운 레벨까지 ATR 거리만(국장)"
+      },
+      {
+        "field": "tags",
+        "reason": "후보 행에 탐지 태그 목록 없음 — 등급 근거 축·후보 유형으로만 거른다"
+      },
+      {
+        "field": "compare_price_60d",
+        "reason": "60일 정규화 가격 원천이 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤"
+      },
+      {
+        "field": "compare_valuation",
+        "reason": "밸류에이션 생산자가 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤"
+      },
+      {
+        "field": "compare_recent_events",
+        "reason": "종목별 최근 이벤트가 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤"
+      },
+      {
+        "field": "core_second_layer",
+        "reason": "core 스크린 2층(DART 정본 재무 심화) 병합 미구현 — 1층 순서 그대로"
+      },
+      {
+        "field": "current_price",
+        "reason": "미장 후보 파일에 현재가 없음 — 스캔 때 가격(capture_price)만"
+      },
+      {
+        "field": "scenario_match",
+        "reason": "미장 후보에는 시나리오 정합 결과 없음 — 스캔 전략 → 유력 진입 전략 2단 라벨은 플레이북 점수의 플레이북만"
+      },
+      {
+        "field": "funnel_conversion",
+        "reason": "시나리오 전환(적재·건너뜀)은 국장 전용 — 미장 깔때기는 스캔 근거만"
+      }
+    ],
+    "market": "US",
+    "rows": [
+      {
+        "blank_reason": "미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "board": null,
+        "candidate_id": null,
+        "candidate_origin": null,
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": null,
+        "current_price_asof": null,
+        "current_price_stale": null,
+        "display_rank": null,
+        "do_not_chase_above": null,
+        "entry_strategy": null,
+        "grade": {
+          "axes_hit": [
+            "LEADERSHIP"
+          ],
+          "axes_missing": [],
+          "basis": "UNMEASURED_PRIOR",
+          "grade": "B"
+        },
+        "invalidation": [],
+        "key_levels": null,
+        "level_distance_atr": null,
+        "market": "US",
+        "match": null,
+        "missing_capabilities": [],
+        "name": "애플",
+        "playbook": null,
+        "rank": 1,
+        "reference_price": {
+          "as_of": null,
+          "basis": "CAPTURE_PRICE",
+          "value": null
+        },
+        "risk_flags": [],
+        "runner": [
+          {
+            "candidate_id": "US:AAPL:S04@1.0.0:base-1:DAYS:1",
+            "discovery_axis": "STRUCTURAL",
+            "entry_state": null,
+            "expiry_at": null,
+            "last_why_not": null,
+            "state": "DISCOVERED",
+            "strategy_id": "S04",
+            "wait_label": null
+          }
+        ],
+        "scan_run_id": null,
+        "scan_strategies": [],
+        "scan_strategy": null,
+        "scores": {
+          "context": 91.0,
+          "intraday": 40.0,
+          "swing": 80.0
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": null,
+        "symbol": "AAPL",
+        "thesis": null,
+        "watchlisted": true
+      },
+      {
+        "blank_reason": "종목명 사전에 NVDA 없음 · 미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "board": null,
+        "candidate_id": null,
+        "candidate_origin": null,
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": null,
+        "current_price_asof": null,
+        "current_price_stale": null,
+        "display_rank": null,
+        "do_not_chase_above": null,
+        "entry_strategy": null,
+        "grade": {
+          "axes_hit": [
+            "LEADERSHIP"
+          ],
+          "axes_missing": [],
+          "basis": "UNMEASURED_PRIOR",
+          "grade": "B"
+        },
+        "invalidation": [],
+        "key_levels": null,
+        "level_distance_atr": null,
+        "market": "US",
+        "match": null,
+        "missing_capabilities": [],
+        "name": null,
+        "playbook": null,
+        "rank": 2,
+        "reference_price": {
+          "as_of": null,
+          "basis": "CAPTURE_PRICE",
+          "value": null
+        },
+        "risk_flags": [],
+        "runner": [],
+        "scan_run_id": null,
+        "scan_strategies": [],
+        "scan_strategy": null,
+        "scores": {
+          "context": 88.5,
+          "intraday": 40.0,
+          "swing": 80.0
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": null,
+        "symbol": "NVDA",
+        "thesis": null,
+        "watchlisted": false
+      },
+      {
+        "blank_reason": "미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "board": null,
+        "candidate_id": null,
+        "candidate_origin": null,
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": null,
+        "current_price_asof": null,
+        "current_price_stale": null,
+        "display_rank": null,
+        "do_not_chase_above": null,
+        "entry_strategy": null,
+        "grade": null,
+        "invalidation": [],
+        "key_levels": null,
+        "level_distance_atr": null,
+        "market": "US",
+        "match": null,
+        "missing_capabilities": [],
+        "name": "마이크로소프트",
+        "playbook": null,
+        "rank": 3,
+        "reference_price": {
+          "as_of": null,
+          "basis": "CAPTURE_PRICE",
+          "value": null
+        },
+        "risk_flags": [],
+        "runner": [],
+        "scan_run_id": null,
+        "scan_strategies": [],
+        "scan_strategy": null,
+        "scores": {
+          "context": 84.0,
+          "intraday": 40.0,
+          "swing": 80.0
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": null,
+        "symbol": "MSFT",
+        "thesis": null,
+        "watchlisted": false
+      },
+      {
+        "blank_reason": "미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "board": null,
+        "candidate_id": null,
+        "candidate_origin": null,
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": null,
+        "current_price_asof": null,
+        "current_price_stale": null,
+        "display_rank": null,
+        "do_not_chase_above": null,
+        "entry_strategy": null,
+        "grade": null,
+        "invalidation": [],
+        "key_levels": null,
+        "level_distance_atr": null,
+        "market": "US",
+        "match": null,
+        "missing_capabilities": [],
+        "name": "Amazon.com, Inc.",
+        "playbook": null,
+        "rank": 4,
+        "reference_price": {
+          "as_of": null,
+          "basis": "CAPTURE_PRICE",
+          "value": null
+        },
+        "risk_flags": [],
+        "runner": [],
+        "scan_run_id": null,
+        "scan_strategies": [],
+        "scan_strategy": null,
+        "scores": {
+          "context": 80.2,
+          "intraday": 40.0,
+          "swing": 80.0
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": null,
+        "symbol": "AMZN",
+        "thesis": null,
+        "watchlisted": false
+      },
+      {
+        "blank_reason": "미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "board": null,
+        "candidate_id": null,
+        "candidate_origin": null,
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": null,
+        "current_price_asof": null,
+        "current_price_stale": null,
+        "display_rank": null,
+        "do_not_chase_above": null,
+        "entry_strategy": null,
+        "grade": null,
+        "invalidation": [],
+        "key_levels": null,
+        "level_distance_atr": null,
+        "market": "US",
+        "match": null,
+        "missing_capabilities": [],
+        "name": "버크셔 해서웨이 B",
+        "playbook": null,
+        "rank": 5,
+        "reference_price": {
+          "as_of": null,
+          "basis": "CAPTURE_PRICE",
+          "value": null
+        },
+        "risk_flags": [],
+        "runner": [],
+        "scan_run_id": null,
+        "scan_strategies": [],
+        "scan_strategy": null,
+        "scores": {
+          "context": 77.7,
+          "intraday": 40.0,
+          "swing": 80.0
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": null,
+        "symbol": "BRK.B",
+        "thesis": null,
+        "watchlisted": false
+      },
+      {
+        "blank_reason": "종목명 사전에 WBD 없음 · 미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "board": null,
+        "candidate_id": null,
+        "candidate_origin": null,
+        "candidate_types": [
+          "SWING_TREND"
+        ],
+        "current_price": null,
+        "current_price_asof": null,
+        "current_price_stale": null,
+        "display_rank": null,
+        "do_not_chase_above": null,
+        "entry_strategy": null,
+        "grade": null,
+        "invalidation": [],
+        "key_levels": null,
+        "level_distance_atr": null,
+        "market": "US",
+        "match": null,
+        "missing_capabilities": [],
+        "name": null,
+        "playbook": null,
+        "rank": 6,
+        "reference_price": {
+          "as_of": null,
+          "basis": "CAPTURE_PRICE",
+          "value": null
+        },
+        "risk_flags": [],
+        "runner": [],
+        "scan_run_id": null,
+        "scan_strategies": [],
+        "scan_strategy": null,
+        "scores": {
+          "context": 70.1,
+          "intraday": 40.0,
+          "swing": 80.0
+        },
+        "sector": null,
+        "sector_rs_flag": null,
+        "style": null,
+        "symbol": "WBD",
+        "thesis": null,
+        "watchlisted": false
+      }
+    ],
+    "rows_blank_reason": null,
+    "runner": {
+      "blank_reason": null,
+      "lanes": [
+        {
+          "count": 1,
+          "entry_state": null,
+          "state": "DISCOVERED"
+        },
+        {
+          "count": 0,
+          "entry_state": null,
+          "state": "OBSERVING"
+        },
+        {
+          "count": 0,
+          "entry_state": "WATCH",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "ARMED",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "TRIGGERED",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "ORDER_PENDING",
+          "state": "SCENARIO_READY"
+        },
+        {
+          "count": 0,
+          "entry_state": "ACTIVE",
+          "state": "SCENARIO_READY"
+        }
+      ],
+      "not_in_scan": 0,
+      "rows": [
+        {
+          "blank_reason": null,
+          "candidate_id": "US:AAPL:S04@1.0.0:base-1:DAYS:1",
+          "created_at": "2023-11-14T16:13:20.000000Z",
+          "decision": null,
+          "discovery_axis": "STRUCTURAL",
+          "ended_at": null,
+          "entry_state": null,
+          "family": null,
+          "horizon": "DAYS",
+          "instrument_id": "US:AAPL",
+          "last_step_at": null,
+          "last_why_not": null,
+          "market": "US",
+          "name": "애플",
+          "observing_at": null,
+          "order": null,
+          "ready_at": null,
+          "revision": 0,
+          "scenario": null,
+          "state": "DISCOVERED",
+          "strategy_id": "S04",
+          "strategy_version": "1.0.0",
+          "structural_scope": "base-1",
+          "symbol": "AAPL",
+          "terminal_reason": null
+        }
+      ],
+      "runtime_source": {
+        "as_of": "2023-11-14T22:13:20.000000Z",
+        "as_of_basis": "RUNNER_JOURNAL",
+        "as_of_blank_reason": null,
+        "blank_reason": null,
+        "deployments": [
+          {
+            "execution": {
+              "blank_reason": null,
+              "expected_generation": 5,
+              "generation": 5,
+              "status": "OK"
+            },
+            "markets": [
+              "KR",
+              "US"
+            ],
+            "runtime": {
+              "blank_reason": null,
+              "expected_generation": 9,
+              "generation": 9,
+              "status": "OK"
+            },
+            "state_dir": "<state>"
+          }
+        ],
+        "kind": "RUNTIME",
+        "status": "READY"
+      }
+    },
+    "runner_join_blank_reason": null,
+    "scan": {
+      "before_session": null,
+      "blank_reason": "미장 후보는 export 구획이 아님(파일 직독 — health 없음) · 미장 후보에는 생산자 신선도 규칙 없음(freshness 판정 없음) · 브리핑 세션 기준일은 국장 세션이라 미장 before_session 판정 없음",
+      "count": 6,
+      "created_at": "2026-09-22T20:13:16.000000Z",
+      "expired": false,
+      "expires_at": "2026-09-24T00:00:00.000000Z",
+      "freshness": null,
+      "grade_note": null,
+      "health": null,
+      "latest_file": "US_CLOSE_2026-09-22.json",
+      "observed_trading_date": "2026-09-22",
+      "run": {
+        "blank_reason": null,
+        "completed_at": "2026-09-22T20:02:00.000000Z",
+        "generator_revision": "git:synthetic",
+        "pit_cutoff": "2026-09-22T20:01:25.000000Z",
+        "scan_profile": "us_scan_v1",
+        "scan_run_id": "us-run-1",
+        "started_at": "2026-09-22T20:01:25.000000Z"
+      },
+      "scan_mode": "CLOSE",
+      "trading_date": "2026-09-23"
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_candidates",
+      "path": "data/us/observe/candidates/US_CLOSE_2026-09-22.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "core_screen_us",
+      "path": "data/us/observe/core_screen/US_2026-09-22.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "감독기가 이 문서를 게시하지 않음",
+      "name": "health_stockctl",
+      "path": "<state>/health/stockctl.json",
+      "status": "MISSING"
+    }
+  ]
+}

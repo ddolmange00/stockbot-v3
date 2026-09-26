@@ -24,6 +24,9 @@
 //! | `GET /api/v1/runtime/candidate?id=` | `ui.runtime_candidate.v1`, read on request |
 //! | `GET /api/v1/runtime/position?id=` | `ui.runtime_position.v1`, read on request |
 //! | `GET /api/v1/runtime/no-trade?market=[&reason=][&date=][&offset=0][&limit=50]` | `ui.runtime_no_trade.v1`, read on request |
+//! | `GET /api/v1/discover?market=KR\|US` | `ui.discover.v1` (plan/UI.md §17 — scan export joined with the runner) |
+//! | `GET /api/v1/watchlist` | `ui.watchlist.v1` |
+//! | `GET /api/v1/screener` | `ui.screener.v1` |
 //! | `GET /ws/v1` | `hello` then `invalidate` messages |
 //! | any method on any other `/api/*` or `/ws/*` path | `404` JSON |
 //! | another method on a route above | `405` |
@@ -112,6 +115,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runtime/candidate", get(runtime_candidate))
         .route("/api/v1/runtime/position", get(runtime_position))
         .route("/api/v1/runtime/no-trade", get(runtime_no_trade))
+        .route("/api/v1/discover", get(discover_model))
+        .route("/api/v1/watchlist", get(watchlist_model))
+        .route("/api/v1/screener", get(screener_model))
         .route("/ws/v1", get(websocket))
         .fallback(fallback)
         .layer(middleware::from_fn(loopback_host))
@@ -447,6 +453,25 @@ async fn runtime_account(
 
 async fn runtime_system(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::RuntimeSystem), &headers)
+}
+
+async fn discover_model(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    match market_model(query, Model::discover) {
+        Ok(model) => respond(&state.store.model(model), &headers),
+        Err(refusal) => refusal.response(),
+    }
+}
+
+async fn watchlist_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::Watchlist), &headers)
+}
+
+async fn screener_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::Screener), &headers)
 }
 
 /// One request-time runner read: the configured deployments, the name

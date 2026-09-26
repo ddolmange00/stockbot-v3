@@ -37,6 +37,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 
 use super::briefing::{self, AiDate, NameIndex, View};
+use super::discover::{self, DiscoverFiles};
 use super::envelope::{Effort, Published, SourceFile, stable_key};
 use super::hub::Hub;
 use super::market_context::{self, LakeFeatures};
@@ -151,10 +152,18 @@ pub enum Model {
     RuntimeAccountUs,
     /// `ui.runtime_health.v1`.
     RuntimeSystem,
+    /// `ui.discover.v1`, KR (plan/UI.md §17).
+    DiscoverKr,
+    /// `ui.discover.v1`, US.
+    DiscoverUs,
+    /// `ui.watchlist.v1`.
+    Watchlist,
+    /// `ui.screener.v1`.
+    Screener,
 }
 
 impl Model {
-    const ALL: [Model; 17] = [
+    const ALL: [Model; 21] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -172,6 +181,10 @@ impl Model {
         Model::RuntimeAccountKr,
         Model::RuntimeAccountUs,
         Model::RuntimeSystem,
+        Model::DiscoverKr,
+        Model::DiscoverUs,
+        Model::Watchlist,
+        Model::Screener,
     ];
 
     /// `(invalidation topic, schema)`. The two candidate views are separate
@@ -196,6 +209,10 @@ impl Model {
             Model::RuntimeAccountKr => ("runtime_account_kr", runtime::RUNTIME_ACCOUNT),
             Model::RuntimeAccountUs => ("runtime_account_us", runtime::RUNTIME_ACCOUNT),
             Model::RuntimeSystem => ("runtime_system", runtime::RUNTIME_HEALTH),
+            Model::DiscoverKr => ("discover_kr", discover::DISCOVER),
+            Model::DiscoverUs => ("discover_us", discover::DISCOVER),
+            Model::Watchlist => ("watchlist", discover::WATCHLIST),
+            Model::Screener => ("screener", discover::SCREENER),
         }
     }
 
@@ -208,7 +225,18 @@ impl Model {
             | Model::RuntimeAccountKr
             | Model::RuntimeAccountUs
             | Model::RuntimeSystem => runtime::SOURCE_KIND,
+            // The scan export joined with the runner's own facts (§17).
+            Model::DiscoverKr | Model::DiscoverUs | Model::Watchlist => discover::JOINED_KIND,
             _ => super::envelope::SOURCE_KIND,
+        }
+    }
+
+    /// The discover model of `market` (`KR`/`US`).
+    pub fn discover(market: &str) -> Option<Model> {
+        match market {
+            "KR" => Some(Model::DiscoverKr),
+            "US" => Some(Model::DiscoverUs),
+            _ => None,
         }
     }
 
@@ -505,6 +533,10 @@ pub struct Materializer {
     names: Arc<NameIndex>,
     onsets: OnsetMemory,
     first: bool,
+    /// The repository root (the §17 files the importer does not poll).
+    root: PathBuf,
+    /// The latest core screens and tag-edge reports (§17).
+    discover_files: DiscoverFiles,
 }
 
 impl Materializer {
@@ -521,6 +553,8 @@ impl Materializer {
             names: Arc::new(NameIndex::default()),
             onsets: OnsetMemory::new(),
             first: true,
+            root: root.to_path_buf(),
+            discover_files: DiscoverFiles::default(),
         }
     }
 
@@ -580,10 +614,15 @@ impl Materializer {
             );
         }
         self.lake.refresh(now_us);
+        self.discover_files.refresh(&self.root);
+        // The runner adapter (plan/UI.md §16): read-only, every tick; with a
+        // deployment named, `runner` is the Rust runner's. The §17 models join
+        // the scan export with it.
+        let runtime_read = RuntimeRead::poll(&self.facts.runtime, now_us);
         let (mut built, onsets, ai) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
             let view = View::new(&ctx, &self.names);
-            let built: Vec<(Model, ModelOutput)> = vec![
+            let mut built: Vec<(Model, ModelOutput)> = vec![
                 (Model::Safety, models::safety(&ctx)),
                 (Model::IndexStrip, models::index_strip(&ctx)),
                 (Model::Briefing, briefing::briefing(&view)),
@@ -598,6 +637,29 @@ impl Materializer {
                 (Model::CandidatesFull, briefing::candidates(&view, None)),
                 (Model::SessionReports, briefing::report_index(&view)),
             ];
+            // §17: the scan head and funnel of `view=full` are reused.
+            let stage4: Vec<(Model, ModelOutput)> = match built
+                .iter()
+                .find(|(model, _)| *model == Model::CandidatesFull)
+            {
+                Some((_, full)) => vec![
+                    (
+                        Model::DiscoverKr,
+                        discover::discover(&view, full, &runtime_read, &self.discover_files, "KR"),
+                    ),
+                    (
+                        Model::DiscoverUs,
+                        discover::discover(&view, full, &runtime_read, &self.discover_files, "US"),
+                    ),
+                    (Model::Watchlist, discover::watchlist(&view, &runtime_read)),
+                    (
+                        Model::Screener,
+                        discover::screener(&view, &self.discover_files),
+                    ),
+                ],
+                None => Vec::new(),
+            };
+            built.extend(stage4);
             (built, ctx.memory.clone(), briefing::ai_date(&view))
         };
         self.onsets = onsets;
@@ -605,9 +667,6 @@ impl Materializer {
             Model::MarketContext,
             market_context::market_context(&self.lake, now_us),
         ));
-        // The runner adapter (plan/UI.md §16): read-only, every tick; with a
-        // deployment named, `runner` is the Rust runner's.
-        let runtime_read = RuntimeRead::poll(&self.facts.runtime, now_us);
         if let Some((_, safety)) = built.iter_mut().find(|(model, _)| *model == Model::Safety) {
             runtime::apply_runner(safety, &runtime_read);
         }
