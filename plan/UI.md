@@ -1134,7 +1134,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 ## 16 단계 2 계약 — 러너 원천 조회 모델 v1 (정본: 이 절 · 2026-09-26)
 
-> 원천 전환: Rust Shadow 러너(`stock-runtime`·`stock-execd`, `stockctl` 감독)가 쓴 상태를 `stock-surface serve` 가 **읽기 전용 러너 어댑터**로 읽는다(`source.kind = "RUNTIME"`). §14·§15 의 legacy 임포터(`LEGACY_IMPORT`)는 그대로 두고, 러너 사실 화면(자동매매 국장·미장 · 계좌의 Shadow 장부 · 시스템)만 이 원천을 쓴다. §14 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한)을 그대로 상속한다.
+> 원천 전환: Rust Shadow 러너(`stock-runtime`·`stock-execd`, `stockctl` 감독)가 쓴 상태를 `stock-surface serve` 가 **읽기 전용 러너 어댑터**로 읽는다(`source.kind = "RUNTIME"`). §14·§15 의 legacy 임포터(`LEGACY_IMPORT`)는 그대로 두고, 러너 사실 화면(자동매매 국장·미장 · 포트폴리오의 Shadow 장부(§18, 2026-09-26 계좌에서 이동) · 시스템)만 이 원천을 쓴다. §14 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한)을 그대로 상속한다.
 
 기동 인자(`stock-surface serve` 에 더한다, 둘 다 여러 번 줄 수 있다 — 시장마다 배포가 따로여도 된다):
 
@@ -1155,7 +1155,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | 주소 | 조회 모델 | 쓰는 곳 | topic |
 |---|---|---|---|
 | `GET /api/v1/runtime/auto?market=KR\|US` | `ui.runtime_auto.v1` | 자동매매 국장·미장 Z1(시장 몫)·Z2–Z8 · P-10(시장 몫) | `runtime_auto_kr` · `runtime_auto_us` |
-| `GET /api/v1/runtime/account?market=KR\|US` | `ui.runtime_account.v1` | 계좌 AC2·AC4 자리의 Shadow 장부 절 | `runtime_account_kr` · `runtime_account_us` |
+| `GET /api/v1/runtime/account?market=KR\|US` | `ui.runtime_account.v1` | 자동매매 · 포트폴리오 P1 판독줄 · Shadow 가상 장부 절(§18 — 2026-09-26 계좌 페이지에서 이동) | `runtime_account_kr` · `runtime_account_us` |
 | `GET /api/v1/runtime/system` | `ui.runtime_health.v1` | 시스템 상태·요청·알림 · P-10 | `runtime_system` |
 | `GET /api/v1/runtime/lane?market=&lane=&offset=0&limit=50` | `ui.runtime_lane.v1` | P-04 레인(종결 레인 페이지) | — (요청 때 읽음) |
 | `GET /api/v1/runtime/candidate?id=` | `ui.runtime_candidate.v1` | P-02 시나리오 | — |
@@ -1189,7 +1189,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   - `lots[]` = `open_positions` 그 계좌(`position_id · instrument_id · symbol · name · qty · avg_price · strategy · package_version · scenario_id · scenario_revision · opened_at · updated_at · state_revision`).
   - `reservations[]` = `capital_reservations` 진행 상태(`REQUESTED`·`PREPARED`·`SUBMITTING`·`BROKER_ACK`·`PARTIAL`·`UNKNOWN`·`RECOVERY_LOCK`) · `pending_buys[]` · `open_orders[]`(러너가 믿는 주문, 종결 제외) — 현금 판독의 근거.
   - `orders[]` = `execution.sqlite orders` 그 계좌 최근 50(`order_id · intent_id · instrument_id · side · order_kind · qty · filled_qty · limit_price · state · execution_mode · submitted_at · updated_at`) · `fills[]` = `fills` 최근 100(`fill_id · order_id · instrument_id · side · qty · price · fee · attribution · occurred_at`).
-  - 계좌 페이지(§5.5)의 Toss 실계좌 칸(AC1 평가·예수금 · AC3 성장 곡선 · AC5 계획 준수)은 Rust 표면에 조회 모델이 없다 → `gaps` "Toss 실계좌 조회 모델 없음". Shadow 장부는 "Shadow 가상 장부 — 브로커 계좌 아님 · 주문 없음" 머리 아래 따로 그리고 실계좌 숫자와 섞지 않는다.
+  - 계좌 페이지(§5.5)의 Toss 실계좌 칸(AC1 평가·예수금 · AC3 성장 곡선 · AC5 계획 준수)은 Rust 표면에 조회 모델이 없다 → `gaps` "Toss 실계좌 조회 모델 없음". Shadow 장부는 "Shadow 가상 장부 — 브로커 계좌 아님 · 주문 없음" 머리 아래 따로 그리고 실계좌 숫자와 섞지 않는다. **2026-09-26 대표님 결정: Shadow 장부 절은 자동매매 · 포트폴리오로 옮겼다(§18) — 계좌 페이지는 §5.5 Toss 실계좌만. 이 모델의 `gaps.broker_account` 사유 문구("이 절은 Shadow 가상 장부")는 옛 배치를 말한다 — 계좌 모델을 새로 짓는 단계 6 에서 바꾼다.**
 - `ui.runtime_health.v1` — `runtime_source · supervisors[] · services[] · leases[] · generations[] · alerts[] · packages · gaps[]`.
   - `supervisors[]` = 폴더마다 `health/stockctl.json`: `state_dir · status(OK|MISSING|UNREADABLE|STALE) · phase · pid · started_at · observed_at · health_stale_after_ms · legacy_daemon_detected · legacy_autostart_detected · legacy_scan_incomplete · services[] · fault · blank_reason`. `observed_at` 나이가 `health_stale_after_ms` 를 넘으면 `STALE`(감독기가 멈추면 문서가 "가동 중"인 채 굳는다 — 그대로 믿지 않는다).
   - `services[]` = 폴더마다 그 밖의 `health/*.json`: `state_dir · service · status · supervisor{pid, running, restarts, started_at, last_snapshot_at, observed_at, health_stale, exit_code, fault}` · 자식 자기 보고(스냅샷 원문에서) `lifecycle_state · fenced · fault · execution_connected · broker_truth_healthy · broker_write_capable · new_risk_blocked · dirty_restart · host_safety_verified · release_identity · missing[] · unacked_frames · clock{status, healthy, offset_ns, skew_budget_ns, sync_fault}` · `blank_reason`. 감독기 문서가 낡았으면 자식 문서도 `STALE`. 수집기 문서가 없으면 `gaps` "수집기(stock-stream)는 감독기가 상태를 게시하지 않음".
@@ -1209,7 +1209,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 - Z1 = `ui.safety.v1`(모드·러너·셸 경보) + 그 시장 `control`(KILL·진입 정지) + `runtime_source`(NOT_READY 사유). Z2 = `account`·`today`·`positions` 수·`waiting` 수(없는 손익 칸은 계약 공백). Z3 = `lanes`(역 = 커널 어휘, 이름은 사전). Z4 = `waiting`. Z5 = `positions`(가격 사다리 = 손절(최초→현재)·평단·기준가). Z6 = `no_trade`. Z7 = `timeline`. Z8 = `gaps.sleeve_performance` + `tape` 한 줄. P-10 = `ui.runtime_health.v1` 서비스·시계·임대 + 그 시장 `control`.
 - 국장·미장 탭은 같은 배치·같은 깊이(시장 값만 다름). 미장 배포가 없으면 `account: null` + 사유 · `runtime_source` 사유로 같은 배치를 유지한다.
-- 계좌 페이지 = [국장 · 미장] 토글(합산은 환율 생산자 없음 = 계약 공백) · Toss 실계좌 칸 계약 공백 · 그 아래 Shadow 가상 장부 절(판독줄 · 보유 · 예약·대기 매수 · 주문 · 체결).
+- 계좌 페이지 = [국장 · 미장] 토글(합산은 환율 생산자 없음 = 계약 공백) · Toss 실계좌 칸 계약 공백. Shadow 가상 장부 절(판독줄 · 보유 · 예약·대기 매수 · 주문 · 체결)은 2026-09-26 대표님 결정으로 자동매매 · 포트폴리오에 있다(§18) — 계좌 페이지에는 그 자리를 가리키는 한 줄만.
 - 시스템 상태 탭 = 감독기·서비스 램프 행렬 + 시계·임대·세대 · 패키지 칸 · 요청·알림 탭 = `alerts` + legacy 조치 요청(`ui.safety.v1.owner_requests`). 데이터·로그 탭은 이 단계 밖(단계 6).
 
 구현 반영(2026-09-26):
@@ -1279,3 +1279,73 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 국장 후보 섹터 이름(생산자는 `sector_rs_flag` 만) · 미장 후보 현재가 · 미장 시나리오 정합.
 - 단계별 탈락 종목 목록(생산자는 건수만).
 - P-09·관심 상세의 60일 가격·밸류에이션·최근 이벤트 = 종목 요약·차트 조회 모델(단계 3)과 합류.
+
+## 18 단계 5 계약 — 포트폴리오 · 복기·검증 조회 모델 v1 (정본: 이 절 · 2026-09-26)
+
+> 원천 = §16 러너 어댑터(`source.kind = "RUNTIME"`, 같은 `--runtime-state`·`--shadow-config`, 같은 읽기 규칙 — 읽기 전용 연결 · 세대 확인 · 소유 타입으로 읽기 · 못 읽는 행은 `row_defects`). 2026-09-26 대표님 결정: **Shadow 가상 장부(가상 KR/US 계좌 · 로트 · 예약 · 현금)의 정본 자리는 자동매매 · 포트폴리오**다. 계좌 페이지(§5.5)는 Toss 실계좌만 남고 그 자리엔 포트폴리오를 가리키는 한 줄뿐이다. `ui.runtime_account.v1`(§16)은 그대로 두고 소비처만 옮겼다.
+> 이 절의 두 모델은 **요청 때 읽는다**(시장 하나씩). 화면은 그 시장 `runtime_account_<m>` 주제의 `snapshot_id` 가 바뀔 때(체결·예약·현금이 바뀌면 바뀐다) 다시 읽는다 — 폴링 없음. 읽지 못하면 §16 과 같이 503 + `Retry-After: 1`, 시장이 `KR`·`US` 가 아니면 422.
+
+| 주소 | 조회 모델 | 쓰는 곳 |
+|---|---|---|
+| `GET /api/v1/runtime/portfolio?market=KR\|US` | `ui.runtime_portfolio.v1` | 자동매매 · 포트폴리오 P2–P6 (P1 은 두 시장 `ui.runtime_account.v1`, P5 패키지는 `ui.runtime_health.v1.packages`, 장부 원문 절은 `ui.runtime_account.v1`) |
+| `GET /api/v1/runtime/review?market=KR\|US` | `ui.runtime_review.v1` | 자동매매 · 복기·검증 R1–R4 |
+
+계산 규칙(서버 — `surface_http/runtime/review.rs`):
+
+- 값을 만들지 않는다. 한 로트의 실현 손익 = 집행 커널 `LotLedger` 를 `execution_lot_events`(runtime.sqlite)에서 러너와 **같은 함수**(`crate::execution::books`)로 다시 세운 값(수수료·세금 차감 — 커널의 `reduce_lot`). 봉인 세션의 장부 = 테이프 커널 `TerminalAccounting`(`decision_tape_seal.terminal_json`). 세 갈래 결과 = `ShadowTradeResult`(execution.sqlite `execution_shadow_results.result_json`).
+- 서버가 하는 산수는 장부 정리뿐: 한 계좌 금액의 합(자릿수가 다르면 큰 쪽으로 맞춤 — 반올림 없음), 원가 기준 장부 안 비중(bp, 내림), 원장 합계와 계좌 누적 실현의 대조(`reconciled`). 현재가·평가·R 배수·승률·판정은 만들지 않는다 — `gaps[{zone, field, reason}]`(`zone` = 그 줄을 그리는 §5.2 칸, `reason` = 왜 없는지만 — 이름은 화면이 붙인다).
+- 금액·가격·수량 = 10진 문자열, 시각 = RFC3339 UTC(§14). 계좌가 없거나 두 배포에 있으면 구획은 `null` + `account_blank_reason`/`blank_reason`(0·빈 목록 아님). 읽은 표의 0 행은 사실(빈 목록).
+
+`ui.runtime_portfolio.v1` — `market · account · account_blank_reason · allocation · holdings[] · sessions · attribution · gaps[] · row_defects[] · blank_reason`
+
+| 필드 | 원천 | 단위·규칙 | 칸 |
+|---|---|---|---|
+| `account` | `execution_accounts` 그 시장 행(§16 `account` 와 같은 모양) | 통화 = 행의 `currency` | P1 · 머리 |
+| `allocation{book_at_cost, components[{key, amount, share_bp}], by_sleeve[{sleeve, positions, cost_basis, share_bp}], sleeve_cost_total, sleeves_match_deployed}` | `components` = 계좌의 `CASH`·`RESERVED`·`DEPLOYED`·`OPEN_FEE_BASIS`, `book_at_cost` = 그 넷의 합(= 시작 자본 + 누적 실현). `by_sleeve` = 열린 `position_state`(phase ≠ CLOSED) 의 `sleeve`(`SWING`·`ACCUMULATE` 둘 다, 0 포함)별 `cost_basis` 합 · 건수, 비중은 슬리브 원가 합 안에서 | bp 정수(내림, 분모 ≤ 0 이면 `null`). `sleeves_match_deployed` = 슬리브 원가 합 = 계좌 투입 원가(아니면 화면이 경고색으로 "러너 관리 상태와 장부가 다름") | P3 |
+| `holdings[]` | 열린 `position_state` 행(§16 Z5 행과 같은 모양) + `share_bp`(원가 기준 장부 안의 비중) | 평가 비중 아님 | P4 → P-03 |
+| `sessions{rows[], total_count, truncated, sealed_in_rows}` | `decision_run`(그 계좌) + `decision_tape_seal` + 링크 수·마지막 종류, 늦은 순 250 | 행 = `run_id · session`(러너의 `run:<계좌>:<YYYY-MM-DD>` 에서, 아니면 null) `· replay_mode · release_identity · opened_at · sealed_at · causal_hash · accounting_hash · link_count · last_kind · books{opening{opening_cash, external_inflows, external_outflows}, terminal{cash, reserved, deployed, unsettled, fees_adjustment, realized_pnl_adjustment}, realized_pnl, book_at_cost} · blank_reason`. `realized_pnl` = −조정값(이익 +), `book_at_cost` = 현금+예약+투입+미결제+수수료 조정. 봉인 전 세션은 `books: null` + "봉인 전 — …" | P2(곡선 = 봉인 세션의 `book_at_cost`, 봉인 전은 점에서 뺌) · R4 |
+| `attribution{by_instrument[{instrument_id, symbol, name, closed_lots, open_lots, realized_pnl, fees}], instrument_count, truncated, ledger_realized_total, account_realized_pnl, reconciled, reconciled_blank_reason, accrued_fee, open_fee_basis}` | 다시 세운 원장의 로트를 종목별로(실현 큰 순, 200 상한) | `reconciled` = 원장 실현 합계 = 계좌 누적 실현(bool). 원장을 다시 세우지 못한 종목이 있으면 `null` + 사유(그 종목은 `row_defects` `execution_lot_events`) | P6(상위·하위 5 = 서버 순서의 앞·뒤) |
+
+포트폴리오 `gaps` (zone · field): P1 `valuation`(평가액·수익률·노출 %) · `combined`(합산 — 환율 생산자 없음) · P2 `equity_curve`(평가 NAV·MDD) · `benchmark_race` · P3 `sleeve_targets` · `sector_allocation` · `top_up_allocation` · P4 `unrealized_pnl` · `thesis_state` · P5 `sleeve_discipline` · `placement_rationale` · `build_plan_status` · `market_scope` · `transition_triggers` · `pre_event_positioning` · P6 `tax_split`. legacy 항목의 사유 = "legacy `<route>` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음".
+
+`ui.runtime_review.v1` — `market · account_id · currency · closed_trades[] · closed_trades_total_count · outcomes · shadow_results · shadow_results_blank_reason · sessions · trials · gaps[] · row_defects[] · blank_reason`
+
+| 필드 | 원천 | 규칙 | 칸 |
+|---|---|---|---|
+| `closed_trades[]` | 다시 세운 `LotLedger` 의 닫힌 로트(늦게 닫힌 순 200) | 행 = `position_id(<계좌>:<로트>) · lot_id · instrument_id · symbol · name · strategy · package_version · scenario_id · scenario_revision · entry_decision_id`(로트 핀) `· economic_book · intervention`(커널 값) `· sleeve · initial_stop · initial_risk_1r`(같은 id 의 `position_state` — 없으면 `null` + 행 `blank_reason`) `· opened_at · closed_at`(execd `fills.broker_fill_id` 의 `occurred_at`, 첫·마지막) `· fills[{fill_id, side, qty, price, fee, at}] · realized_pnl · accrued_fee · currency` | R2 → P-03 |
+| `outcomes{window_days, from_date, to_date, records, labeled, unlabeled, by_reason[{reason, labeled, unlabeled}], recent[]}` | `no_trade_record` + `no_trade_outcome`, 그 시장 종목, 최근 32일 | 9 사유 IMP-70 §15 순서, 0 포함. `recent` = 라벨 붙은 최근 50(§16 Z6 행). 배포 설정이 없으면 `null` | R2 |
+| `shadow_results{rows[], total_count, truncated}` | execution.sqlite `execution_shadow_results` ⨝ `execution_intents`(그 계좌), 늦은 순 50 주문 | 행 = `intent_id · decision_id · instrument_id · symbol · name · side`(`orders`) `· mode`(`execution_would_submits`) `· simulated_at · market_path_hash · payload_hash · arms[{arm, headline, fill_model_version, cost_model_version, filled_qty, avg_fill, fees, pnl, mfe, mae, precision_tier, evidence_refs[]}]`(IDEAL·REALISTIC·STRESSED 순, `headline` = REALISTIC). `pnl` = 체결 뒤 마지막 표시가 기준 · 수수료 차감(**실현 아님**). execution.sqlite 를 못 읽으면 `null` + `shadow_results_blank_reason` | R2 |
+| `sessions` | 포트폴리오와 같음 | 화면은 최근 5 | R4 |
+| `trials{rows[], total_count, truncated}` | `trial_registry` 중 `trial_id` 가 `shadow:run:<계좌>:` 로 시작하는 행(러너 `record_trials` 규칙) + `repro_capsules`, 늦은 순 100 | 행 = `trial_spec_hash · execution_spec_hash · trial_id · run_id · hypothesis_id · strategy_package_id · package_version · holdout_id · label_generator_version · label_price_basis · variants_tested · execution_model_version · cost_model_version · preregistered_change_axis · recorded_at · capsules[{replay_mode, release_bundle_id, input_snapshot, decision_tape_hash, terminal_accounting_hash, recorded_at}]` | R3 |
+
+복기 `gaps` (zone · field): R1 `eod_review` · `weekly_review` · R2 `r_multiple` · `sleeve_performance` · `no_trade_outcome_labels`(러너에 `no_trade_outcome` 을 쓰는 곳 없음 — 표만 있음) · `fill_calibration`(IMP-80 §8) · `shadow_divergence`(IMP-80 §12) · `candidate_grade_forward` · `direction_grade` · `tag_edge` · `event_window_cohort` · `setup_tables` · `llm_comparison` · `deterministic_baseline` · `adoption_hit_series` · `external_signal_scorecard` · `holding_narrative_coverage` · R3 `improvement` · `strategy_proposals` · R4 `live_session_audit`.
+
+화면 배치(§5.2 그대로):
+
+- 포트폴리오: 시장 토글 [국장 KRW · 미장 USD · 합산(비활성 — 서버 사유)] · P1 = 두 시장 판독줄(시작 자본 · 현금 · 예약 · 투입 · 누적 실현 · 수수료 · 보유 로트 수, 선택 시장 강조) · P2 = 봉인 세션 곡선 + 세션 표 · P3 = 원가 기준 장부 도넛 + 슬리브 막대 · P4 = 보유(종목 → P-03) · P6 = 기여 상위/하위 5 + 원장 대조 · P5 = 배포된 전략 패키지 + 공백 · 그 아래 "Shadow 가상 장부 — 브로커 계좌 아님 · 주문 없음" 절(KILL·진입 정지 한 줄 + 로트 · 예약·대기 매수·러너가 믿는 주문 · 체결 · execd 주문 — §16 `ui.runtime_account.v1` 원문).
+- 복기·검증: 시장 토글 · 요약 한 줄(청산 · 세션 · 세 갈래 · trial · 미진입 기록 건수) · R1 공백 · R2 청산 거래 → 미진입 사후 결과 → 세 갈래 표 → 공백 · R3 등록 trial + 공백 · [채택/보류] 는 P-11 뒤 · R4 최근 5 세션.
+- 공백 줄 이름은 `pages/auto/ledger.ts` `GAP_LABEL`(§7 새 자리 이름과 같은 말).
+
+§7 이동 항목 → 새 자리(단계 5 완료 조건 — `pages/auto/ledger.test.ts` 가 두 시장 골든으로 확인):
+
+| §7 항목 | 새 자리 | 지금 |
+|---|---|---|
+| 브리핑 · 벤치마크 레이스 | P2 | 공백 `benchmark_race` |
+| 브리핑 · 외부 신호 적중 점수판 | R2 | 공백 `external_signal_scorecard` |
+| 포트폴리오 · 지평 슬리브 배치(목표 vs 실보유) | P3 | 실보유 = `by_sleeve`, 목표 = 공백 `sleeve_targets` |
+| 세부 배치 근거 · 구축 계획 VALID · 슬리브 규율 · 시장 범위 · 전이 트리거 · 지표 선행 포지셔닝 | P5 | 공백 6 |
+| 보유 서술 커버리지 | R2 | 공백 |
+| 미장 비교군(LLM 증분가치) · DETERMINISTIC_BASELINE · 셋업/등급/상황/레짐×방향/LLM arm 표 · 태그 lift 상위 8 · 채택 적중률 시계열 | R2 | 공백 5 |
+| 기여 하위 5 | P6 | `attribution.by_instrument` |
+| 충전 배분 | P3 | 공백 `top_up_allocation` |
+| (09-26) 계좌 · Shadow 가상 장부 | P1 · P4 · 장부 절 | `ui.runtime_account.v1` · `holdings` |
+
+골든: `rust/stock-host/tests/fixtures/runtime/golden/runtime_{portfolio,review}_{kr,us}.json`(`tests/surface_review.rs` — world 의 runtime·execd 로 국장 왕복 1건 · 세션 봉인(`seal_run`) · trial·캡슐 등록(`record_trial`·`record_capsule`) · 보유 1건과 열린 세션, 미장은 같은 깊이의 빈 장부). 세 갈래 결과는 실제 Shadow execd 드라이버로 `tests/execd_driver.rs` `the_review_model_reads_the_three_arms_execd_persisted` 가 확인한다(골든 world 의 스크립트 어댑터는 세 갈래를 쓰지 않는다).
+
+백엔드 공백(러너 쪽 생산자 필요 — lead 로):
+
+- `no_trade_outcome` 쓰는 곳 없음(사후 R 라벨 0).
+- 평가(현재가) 생산자 없음 → 평가 NAV·수익률·노출·보유 손익·MDD·R 배수·승률·PF.
+- 슬리브 목표 비중 · 섹터 귀속 · 운용 규율(슬리브 규율 · 전이 트리거) — 러너 배포 설정·패키지에 항목 없음.
+- 닫힌 로트의 `position_state` 가 러너에서 CLOSED 로 남는지는 실데이터로 아직 확인 못 함(골든은 그 행이 없어 슬리브·1R 이 `null` + 사유).
+- legacy 연구 지표(R1·R2·R3)는 Python 장부 기준이라 가져오지 않았다 — Rust 러너 기준 생산자가 생기면 같은 칸에 싣는다.
