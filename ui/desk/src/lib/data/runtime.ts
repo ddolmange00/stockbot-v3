@@ -49,7 +49,7 @@ export const RUNTIME_SCHEMA = {
   candidate: 'ui.runtime_candidate.v1',
   position: 'ui.runtime_position.v1',
   noTrade: 'ui.runtime_no_trade.v1',
-  /** §17 자동매매 · 포트폴리오 · 복기·검증(요청 때 읽음). */
+  /** §18 자동매매 · 포트폴리오 · 복기·검증(요청 때 읽음). */
   portfolio: 'ui.runtime_portfolio.v1',
   review: 'ui.runtime_review.v1',
 } as const;
@@ -1191,9 +1191,9 @@ export function laneKey(state: CandidateState, detail: string | null): string {
   return detail ? `${state}:${detail}` : state;
 }
 
-// ─────────────── §17 ui.runtime_portfolio.v1 · ui.runtime_review.v1 (요청 때 읽음) ───────────────
+// ─────────────── §18 ui.runtime_portfolio.v1 · ui.runtime_review.v1 (요청 때 읽음) ───────────────
 
-/** §17 계약 공백 — 그 줄을 그리는 칸(`zone` = §5.2 P1–P6 · R1–R4)을 서버가 정한다. */
+/** §18 계약 공백 — 그 줄을 그리는 칸(`zone` = §5.2 P1–P6 · R1–R4)을 서버가 정한다. */
 export interface ZonedGap extends Gap {
   zone: string;
 }

@@ -1,4 +1,4 @@
-//! Portfolio and review read models (`plan/UI.md` §17, `source.kind =
+//! Portfolio and review read models (`plan/UI.md` §18, `source.kind =
 //! "RUNTIME"`): the Shadow book's capital, sessions and attribution for
 //! 자동매매 · 포트폴리오, and the closed trades, decision outcomes, three-arm
 //! Shadow results, sealed decision runs and trial registry for 자동매매 ·
@@ -54,7 +54,7 @@ pub const TRIAL_CAP: usize = 100;
 /// Labelled no-trade outcomes the review lists, newest first.
 pub const OUTCOME_RECENT: usize = 50;
 
-/// Where each zone's missing producer is stated (`plan/UI.md` §17): `zone`
+/// Where each zone's missing producer is stated (`plan/UI.md` §18): `zone`
 /// is the §5.2 cell the line is drawn in.
 fn gap(zone: &str, field: &str, reason: &str) -> Value {
     json!({"zone": zone, "field": field, "reason": reason})

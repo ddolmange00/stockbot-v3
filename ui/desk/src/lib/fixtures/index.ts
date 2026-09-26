@@ -236,7 +236,7 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.id === runtimePositionKr.data.position.position_id ? wrap('ui.runtime_position.v1', 'f1a0c3e5b7d91b03', runtimePositionKr as Golden) : null;
     case 'noTrade':
       return req.market === 'US' && req.reason === null && req.offset === 0 ? wrap('ui.runtime_no_trade.v1', 'f1a0c3e5b7d91b04', runtimeNoTradeUs as Golden) : null;
-    // §17 — 두 시장 모두 골든(`surface_review.rs`: 국장 = 청산 1 · 보유 1 · 봉인 세션 · trial, 미장 = 같은 깊이의 빈 장부).
+    // §18 — 두 시장 모두 골든(`surface_review.rs`: 국장 = 청산 1 · 보유 1 · 봉인 세션 · trial, 미장 = 같은 깊이의 빈 장부).
     case 'portfolio':
       return req.market === 'KR'
         ? wrap('ui.runtime_portfolio.v1', 'f1a0c3e5b7d91c01', runtimePortfolioKr as Golden)
@@ -248,7 +248,7 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
   }
 }
 
-/** §17 골든을 그대로(테스트가 가드에 통과시킨다). */
+/** §18 골든을 그대로(테스트가 가드에 통과시킨다). */
 export const GOLDEN_REVIEW = {
   portfolioKr: runtimePortfolioKr as Golden,
   portfolioUs: runtimePortfolioUs as Golden,

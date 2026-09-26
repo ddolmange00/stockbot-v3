@@ -1,5 +1,5 @@
 /**
- * §17 포트폴리오 · 복기·검증 — 가드와 단계 5 완료 조건("§7 이동 항목 전부 새 위치에서 확인").
+ * §18 포트폴리오 · 복기·검증 — 가드와 단계 5 완료 조건("§7 이동 항목 전부 새 위치에서 확인").
  * 입력은 Rust 생산자 골든(`surface_review.rs` — 실제 쓰기 경로로 채운 상태 폴더를 요청 때 읽은 값)이다.
  */
 import { describe, expect, it } from 'vitest';
@@ -22,7 +22,7 @@ function review(market: 'KR' | 'US'): RuntimeReviewData {
   return env.data;
 }
 
-describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊이)', () => {
+describe('생산자 골든은 §18 가드를 통과한다(두 시장 같은 깊이)', () => {
   it('국장 — 청산 1 · 보유 1 · 봉인 세션 1 · trial 1, 원장 실현 = 계좌 실현', () => {
     const p = portfolio('KR');
     const r = review('KR');

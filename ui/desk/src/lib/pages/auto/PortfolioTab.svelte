@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 자동매매 · 포트폴리오 — plan/UI.md §5.2 P1–P6, 원천 §17 `ui.runtime_portfolio.v1`(요청 때 읽음) + §16 `ui.runtime_account.v1`
+   * 자동매매 · 포트폴리오 — plan/UI.md §5.2 P1–P6, 원천 §18 `ui.runtime_portfolio.v1`(요청 때 읽음) + §16 `ui.runtime_account.v1`
    * (두 시장의 Shadow 계좌 · 장부 원문) + `ui.runtime_health.v1`(전략 패키지). 2026-09-26 대표님 결정으로 Shadow 가상 장부의 정본
    * 자리다(계좌 페이지는 Toss 실계좌만). 통화는 시장별로만 — 합산은 환율 생산자가 없어 서버가 선언한 계약 공백. 평가액·손익·곡선처럼
    * 러너가 게시하지 않는 값은 서버가 칸(zone)까지 정해 보낸 공백 줄로만 말한다. 계좌 주제의 스냅샷이 바뀌면 다시 읽는다(폴링 없음).

@@ -1,4 +1,4 @@
-//! `plan/UI.md` §17 — the portfolio and review read models over a state
+//! `plan/UI.md` §18 — the portfolio and review read models over a state
 //! directory the production writers filled.
 //!
 //! The fixture is `support/world.rs`'s two in-process services: a KR and a US
