@@ -27,8 +27,8 @@
 //!   index changes, any other is read when requested, off the async threads,
 //!   and the last eight bodies are kept.
 
-pub mod analysis;
 pub mod account_toss;
+pub mod analysis;
 pub mod briefing;
 pub mod discover;
 pub mod envelope;
