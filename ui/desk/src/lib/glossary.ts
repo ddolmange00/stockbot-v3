@@ -83,7 +83,14 @@ export type Domain =
   | 'coreBlank'
   | 'exclusion'
   | 'capabilityCode'
-  | 'tag';
+  | 'tag'
+  // §18 포트폴리오·복기(단계 5)
+  | 'arm'
+  | 'precisionTier'
+  | 'economicBook'
+  | 'intervention'
+  | 'bookComponent'
+  | 'inputSnapshot';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -657,6 +664,40 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     LIVE_DRY_RUN: '실전 모의',
     LIMITED_LIVE: '제한 실거래',
     PRODUCTION_LIVE: '실거래',
+  },
+  /** IMP-80 §9 세 갈래 모의 체결(execd `execution_shadow_results.arm`). */
+  arm: {
+    IDEAL: '이상(지연·충격 없음)',
+    REALISTIC: '현실(대표값)',
+    STRESSED: '가혹',
+  },
+  /** IMP-80 §5 체결 근거의 정밀도. */
+  precisionTier: {
+    QUOTE: '호가 근거',
+    TRADE_ONLY: '체결가만',
+    BAR_ONLY: '봉만',
+  },
+  economicBook: {
+    SHADOW: '섀도 장부',
+    MANUAL_TOSS: 'Toss 수동',
+    AUTO_LIVE: '자동 실거래',
+    MANUAL_LIVE: '수동 실거래',
+  },
+  intervention: {
+    AUTONOMOUS: '자동 그대로',
+    HUMAN_INTERVENED: '사람 개입',
+    NOT_APPLICABLE: '해당 없음',
+  },
+  /** §17 원가 기준 장부의 칸(`allocation.components[].key`). */
+  bookComponent: {
+    CASH: '현금',
+    RESERVED: '예약',
+    DEPLOYED: '투입 원가',
+    OPEN_FEE_BASIS: '보유분 수수료',
+  },
+  inputSnapshot: {
+    FIXED: '고정 입력',
+    LIVE_PROVIDER: '실시간 공급자',
   },
   axis: {
     SUPPORT_CONFLUENCE: '지지 합류',

@@ -1,16 +1,15 @@
 <script lang="ts">
   /**
-   * 자동매매 — plan/UI.md §5.2. 국장·미장 = 단계 2(§16 러너 원천, 같은 배치·같은 깊이), 포트폴리오 · 복기·검증 = 단계 5 자리표시.
+   * 자동매매 — plan/UI.md §5.2. 국장·미장 = 단계 2(§16 러너 원천, 같은 배치·같은 깊이), 포트폴리오 · 복기·검증 = 단계 5(§17 러너
+   * 원천 — Shadow 가상 장부의 정본 자리, 2026-09-26 대표님 결정으로 계좌 페이지에서 옮김).
    */
-  import { pageDef, tabPath } from '../../nav';
+  import { tabPath } from '../../nav';
   import PageFrame from '../PageFrame.svelte';
-  import Placeholder from '../Placeholder.svelte';
   import MarketDesk from './MarketDesk.svelte';
-  import { AUTO } from './spec';
+  import PortfolioTab from './PortfolioTab.svelte';
+  import ReviewTab from './ReviewTab.svelte';
 
   let { tab }: { tab: string } = $props();
-
-  const spec = $derived(AUTO[tab]);
 </script>
 
 <PageFrame page="auto" {tab} tabHref={(t) => tabPath('auto', t)}>
@@ -18,7 +17,9 @@
     {#key tab}
       <MarketDesk market={tab === 'kr' ? 'KR' : 'US'} />
     {/key}
+  {:else if tab === 'portfolio'}
+    <PortfolioTab />
   {:else}
-    <Placeholder {spec} pageQuestion={pageDef('auto').question} />
+    <ReviewTab />
   {/if}
 </PageFrame>

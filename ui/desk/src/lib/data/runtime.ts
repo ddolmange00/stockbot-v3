@@ -49,6 +49,9 @@ export const RUNTIME_SCHEMA = {
   candidate: 'ui.runtime_candidate.v1',
   position: 'ui.runtime_position.v1',
   noTrade: 'ui.runtime_no_trade.v1',
+  /** §17 자동매매 · 포트폴리오 · 복기·검증(요청 때 읽음). */
+  portfolio: 'ui.runtime_portfolio.v1',
+  review: 'ui.runtime_review.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -1128,7 +1131,9 @@ export type RuntimeRequest =
   | { kind: 'lane'; market: RuntimeMarket; lane: string; offset: number; limit: number }
   | { kind: 'candidate'; id: string }
   | { kind: 'position'; id: string }
-  | { kind: 'noTrade'; market: RuntimeMarket; reason: NoTradeReason | null; date: string | null; offset: number; limit: number };
+  | { kind: 'noTrade'; market: RuntimeMarket; reason: NoTradeReason | null; date: string | null; offset: number; limit: number }
+  | { kind: 'portfolio'; market: RuntimeMarket }
+  | { kind: 'review'; market: RuntimeMarket };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -1146,10 +1151,20 @@ export function runtimePath(req: RuntimeRequest): string {
       q.set('limit', String(req.limit));
       return `/api/v1/runtime/no-trade?${q}`;
     }
+    case 'portfolio':
+      return `/api/v1/runtime/portfolio?${new URLSearchParams({ market: req.market })}`;
+    case 'review':
+      return `/api/v1/runtime/review?${new URLSearchParams({ market: req.market })}`;
   }
 }
 
-export type RuntimeDetailEnvelope = RuntimeLaneEnvelope | RuntimeCandidateEnvelope | RuntimePositionEnvelope | RuntimeNoTradeEnvelope;
+export type RuntimeDetailEnvelope =
+  | RuntimeLaneEnvelope
+  | RuntimeCandidateEnvelope
+  | RuntimePositionEnvelope
+  | RuntimeNoTradeEnvelope
+  | RuntimePortfolioEnvelope
+  | RuntimeReviewEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -1161,6 +1176,10 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parseRuntimePosition(raw);
     case 'noTrade':
       return parseRuntimeNoTrade(raw);
+    case 'portfolio':
+      return parseRuntimePortfolio(raw);
+    case 'review':
+      return parseRuntimeReview(raw);
   }
 }
 
@@ -1170,4 +1189,477 @@ export const RUNTIME_PAGE = 50;
 /** P-04 레인 이름(`lanes` 의 역 한 곳) → 요청 `lane` 값. */
 export function laneKey(state: CandidateState, detail: string | null): string {
   return detail ? `${state}:${detail}` : state;
+}
+
+// ─────────────── §17 ui.runtime_portfolio.v1 · ui.runtime_review.v1 (요청 때 읽음) ───────────────
+
+/** §17 계약 공백 — 그 줄을 그리는 칸(`zone` = §5.2 P1–P6 · R1–R4)을 서버가 정한다. */
+export interface ZonedGap extends Gap {
+  zone: string;
+}
+
+function parseZonedGaps(value: unknown, path: string): ZonedGap[] {
+  return list(value, path, (g, p) => {
+    const o = obj(g, p);
+    return { zone: str(has(o, 'zone', p), `${p}.zone`), field: str(has(o, 'field', p), `${p}.field`), reason: str(has(o, 'reason', p), `${p}.reason`) };
+  });
+}
+
+function bool(value: unknown, path: string): boolean {
+  if (typeof value !== 'boolean') fail(path, '불리언', value);
+  return value;
+}
+
+/** 결정 기록 한 세션(`decision_run` + 봉인 `decision_tape_seal`). 봉인 장부는 원가·실현 기준(평가 없음). */
+export interface SessionRow {
+  run_id: string;
+  session: string | null;
+  replay_mode: string;
+  release_identity: string;
+  opened_at: string | null;
+  sealed_at: string | null;
+  causal_hash: string | null;
+  accounting_hash: string | null;
+  link_count: number;
+  last_kind: string | null;
+  books: {
+    opening: { opening_cash: string; external_inflows: string; external_outflows: string };
+    terminal: { cash: string; reserved: string; deployed: string; unsettled: string; fees_adjustment: string; realized_pnl_adjustment: string };
+    realized_pnl: string;
+    book_at_cost: string;
+  } | null;
+  blank_reason: string | null;
+}
+
+export interface Sessions {
+  rows: SessionRow[];
+  total_count: number;
+  truncated: boolean;
+  sealed_in_rows: number;
+}
+
+function parseSessionRow(value: unknown, path: string): SessionRow {
+  const o = obj(value, path);
+  return {
+    run_id: str(has(o, 'run_id', path), `${path}.run_id`),
+    session: dateOrNull(has(o, 'session', path), `${path}.session`),
+    replay_mode: str(has(o, 'replay_mode', path), `${path}.replay_mode`),
+    release_identity: str(has(o, 'release_identity', path), `${path}.release_identity`),
+    opened_at: timeOrNull(has(o, 'opened_at', path), `${path}.opened_at`),
+    sealed_at: timeOrNull(has(o, 'sealed_at', path), `${path}.sealed_at`),
+    causal_hash: strOrNull(has(o, 'causal_hash', path), `${path}.causal_hash`),
+    accounting_hash: strOrNull(has(o, 'accounting_hash', path), `${path}.accounting_hash`),
+    link_count: num(has(o, 'link_count', path), `${path}.link_count`),
+    last_kind: strOrNull(has(o, 'last_kind', path), `${path}.last_kind`),
+    books: nullableObj(has(o, 'books', path), `${path}.books`, (b, p) => {
+      const op = obj(has(b, 'opening', p), `${p}.opening`);
+      const t = obj(has(b, 'terminal', p), `${p}.terminal`);
+      const d = (x: Obj, k: string, q: string) => decimal(has(x, k, q), `${q}.${k}`);
+      return {
+        opening: { opening_cash: d(op, 'opening_cash', `${p}.opening`), external_inflows: d(op, 'external_inflows', `${p}.opening`), external_outflows: d(op, 'external_outflows', `${p}.opening`) },
+        terminal: {
+          cash: d(t, 'cash', `${p}.terminal`),
+          reserved: d(t, 'reserved', `${p}.terminal`),
+          deployed: d(t, 'deployed', `${p}.terminal`),
+          unsettled: d(t, 'unsettled', `${p}.terminal`),
+          fees_adjustment: d(t, 'fees_adjustment', `${p}.terminal`),
+          realized_pnl_adjustment: d(t, 'realized_pnl_adjustment', `${p}.terminal`),
+        },
+        realized_pnl: d(b, 'realized_pnl', p),
+        book_at_cost: d(b, 'book_at_cost', p),
+      };
+    }),
+    blank_reason: blankReasonRequired(o, path),
+  };
+}
+
+function parseSessions(value: unknown, path: string, defects: RowDefect[]): Sessions | null {
+  return nullableObj(value, path, (o, p) => ({
+    rows: lenientList(has(o, 'rows', p), `${p}.rows`, parseSessionRow, defects, looseId('run_id')),
+    total_count: num(has(o, 'total_count', p), `${p}.total_count`),
+    truncated: bool(has(o, 'truncated', p), `${p}.truncated`),
+    sealed_in_rows: num(has(o, 'sealed_in_rows', p), `${p}.sealed_in_rows`),
+  }));
+}
+
+export interface Allocation {
+  book_at_cost: string;
+  components: { key: string; amount: string; share_bp: number | null }[];
+  by_sleeve: { sleeve: string; positions: number; cost_basis: string; share_bp: number | null }[];
+  sleeve_cost_total: string;
+  sleeves_match_deployed: boolean;
+}
+
+export interface AttributionRow {
+  instrument_id: string;
+  symbol: string | null;
+  name: string | null;
+  closed_lots: number;
+  open_lots: number;
+  realized_pnl: string;
+  fees: string;
+  blank_reason: string | null;
+}
+
+export interface Attribution {
+  by_instrument: AttributionRow[];
+  instrument_count: number;
+  truncated: boolean;
+  ledger_realized_total: string;
+  account_realized_pnl: string;
+  reconciled: boolean | null;
+  reconciled_blank_reason: string | null;
+  accrued_fee: string;
+  open_fee_basis: string;
+}
+
+export type HoldingRow = PositionRow & { share_bp: number | null };
+
+export interface RuntimePortfolioData {
+  market: RuntimeMarket;
+  account: RuntimeAccount | null;
+  account_blank_reason: string | null;
+  allocation: Allocation | null;
+  holdings: HoldingRow[] | null;
+  sessions: Sessions | null;
+  attribution: Attribution | null;
+  gaps: ZonedGap[];
+  row_defects: ServerDefect[];
+  blank_reason: string | null;
+  defects: RowDefect[];
+}
+export type RuntimePortfolioEnvelope = Envelope<typeof RUNTIME_SCHEMA.portfolio, RuntimePortfolioData>;
+
+export function parseRuntimePortfolio(raw: unknown): RuntimePortfolioEnvelope {
+  return parseEnvelope(raw, RUNTIME_SCHEMA.portfolio, (value, path) => {
+    const o = obj(value, path);
+    const defects: RowDefect[] = [];
+    const holdings = has(o, 'holdings', path);
+    return {
+      market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
+      account: parseAccount(has(o, 'account', path), `${path}.account`),
+      account_blank_reason: strOrNull(has(o, 'account_blank_reason', path), `${path}.account_blank_reason`),
+      allocation: nullableObj(has(o, 'allocation', path), `${path}.allocation`, (a, p) => ({
+        book_at_cost: decimal(has(a, 'book_at_cost', p), `${p}.book_at_cost`),
+        components: list(has(a, 'components', p), `${p}.components`, (c, cp) => {
+          const co = obj(c, cp);
+          return { key: str(has(co, 'key', cp), `${cp}.key`), amount: decimal(has(co, 'amount', cp), `${cp}.amount`), share_bp: intOrNull(has(co, 'share_bp', cp), `${cp}.share_bp`) };
+        }),
+        by_sleeve: list(has(a, 'by_sleeve', p), `${p}.by_sleeve`, (s, sp) => {
+          const so = obj(s, sp);
+          return {
+            sleeve: str(has(so, 'sleeve', sp), `${sp}.sleeve`),
+            positions: num(has(so, 'positions', sp), `${sp}.positions`),
+            cost_basis: decimal(has(so, 'cost_basis', sp), `${sp}.cost_basis`),
+            share_bp: intOrNull(has(so, 'share_bp', sp), `${sp}.share_bp`),
+          };
+        }),
+        sleeve_cost_total: decimal(has(a, 'sleeve_cost_total', p), `${p}.sleeve_cost_total`),
+        sleeves_match_deployed: bool(has(a, 'sleeves_match_deployed', p), `${p}.sleeves_match_deployed`),
+      })),
+      holdings:
+        holdings === null
+          ? null
+          : lenientList(
+              holdings,
+              `${path}.holdings`,
+              (h, hp) => ({ ...parsePositionRow(h, hp), share_bp: intOrNull(has(obj(h, hp), 'share_bp', hp), `${hp}.share_bp`) }),
+              defects,
+              looseId('position_id'),
+            ),
+      sessions: parseSessions(has(o, 'sessions', path), `${path}.sessions`, defects),
+      attribution: nullableObj(has(o, 'attribution', path), `${path}.attribution`, (a, p) => ({
+        by_instrument: lenientList(
+          has(a, 'by_instrument', p),
+          `${p}.by_instrument`,
+          (r, rp) => {
+            const ro = obj(r, rp);
+            return {
+              instrument_id: str(has(ro, 'instrument_id', rp), `${rp}.instrument_id`),
+              symbol: strOrNull(has(ro, 'symbol', rp), `${rp}.symbol`),
+              name: strOrNull(has(ro, 'name', rp), `${rp}.name`),
+              closed_lots: num(has(ro, 'closed_lots', rp), `${rp}.closed_lots`),
+              open_lots: num(has(ro, 'open_lots', rp), `${rp}.open_lots`),
+              realized_pnl: decimal(has(ro, 'realized_pnl', rp), `${rp}.realized_pnl`),
+              fees: decimal(has(ro, 'fees', rp), `${rp}.fees`),
+              blank_reason: blankReasonRequired(ro, rp),
+            };
+          },
+          defects,
+          looseId('instrument_id'),
+        ),
+        instrument_count: num(has(a, 'instrument_count', p), `${p}.instrument_count`),
+        truncated: bool(has(a, 'truncated', p), `${p}.truncated`),
+        ledger_realized_total: decimal(has(a, 'ledger_realized_total', p), `${p}.ledger_realized_total`),
+        account_realized_pnl: decimal(has(a, 'account_realized_pnl', p), `${p}.account_realized_pnl`),
+        reconciled: boolOrNull(has(a, 'reconciled', p), `${p}.reconciled`),
+        reconciled_blank_reason: strOrNull(has(a, 'reconciled_blank_reason', p), `${p}.reconciled_blank_reason`),
+        accrued_fee: decimal(has(a, 'accrued_fee', p), `${p}.accrued_fee`),
+        open_fee_basis: decimal(has(a, 'open_fee_basis', p), `${p}.open_fee_basis`),
+      })),
+      gaps: parseZonedGaps(has(o, 'gaps', path), `${path}.gaps`),
+      row_defects: parseServerDefects(has(o, 'row_defects', path), `${path}.row_defects`),
+      blank_reason: blankReasonRequired(o, path),
+      defects,
+    };
+  });
+}
+
+/** 청산 거래 한 건 = 러너 장부(LotLedger)에서 닫힌 로트 하나 — 실현 손익은 집행 커널 값. */
+export interface ClosedTrade {
+  position_id: string;
+  lot_id: string;
+  instrument_id: string;
+  symbol: string | null;
+  name: string | null;
+  strategy: string;
+  package_version: string;
+  scenario_id: string;
+  scenario_revision: number;
+  entry_decision_id: string;
+  economic_book: string | null;
+  intervention: string;
+  sleeve: string | null;
+  initial_stop: string | null;
+  initial_risk_1r: string | null;
+  opened_at: string | null;
+  closed_at: string | null;
+  fills: { fill_id: string; side: string; qty: string; price: string | null; fee: string; at: string | null }[];
+  realized_pnl: string;
+  accrued_fee: string;
+  currency: string;
+  blank_reason: string | null;
+}
+
+function parseClosedTrade(value: unknown, path: string): ClosedTrade {
+  const o = obj(value, path);
+  return {
+    position_id: str(has(o, 'position_id', path), `${path}.position_id`),
+    lot_id: str(has(o, 'lot_id', path), `${path}.lot_id`),
+    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
+    name: strOrNull(has(o, 'name', path), `${path}.name`),
+    strategy: str(has(o, 'strategy', path), `${path}.strategy`),
+    package_version: str(has(o, 'package_version', path), `${path}.package_version`),
+    scenario_id: str(has(o, 'scenario_id', path), `${path}.scenario_id`),
+    scenario_revision: num(has(o, 'scenario_revision', path), `${path}.scenario_revision`),
+    entry_decision_id: str(has(o, 'entry_decision_id', path), `${path}.entry_decision_id`),
+    economic_book: strOrNull(has(o, 'economic_book', path), `${path}.economic_book`),
+    intervention: str(has(o, 'intervention', path), `${path}.intervention`),
+    sleeve: strOrNull(has(o, 'sleeve', path), `${path}.sleeve`),
+    initial_stop: decimalOrNull(has(o, 'initial_stop', path), `${path}.initial_stop`),
+    initial_risk_1r: decimalOrNull(has(o, 'initial_risk_1r', path), `${path}.initial_risk_1r`),
+    opened_at: timeOrNull(has(o, 'opened_at', path), `${path}.opened_at`),
+    closed_at: timeOrNull(has(o, 'closed_at', path), `${path}.closed_at`),
+    fills: list(has(o, 'fills', path), `${path}.fills`, (f, fp) => {
+      const fo = obj(f, fp);
+      return {
+        fill_id: str(has(fo, 'fill_id', fp), `${fp}.fill_id`),
+        side: str(has(fo, 'side', fp), `${fp}.side`),
+        qty: decimal(has(fo, 'qty', fp), `${fp}.qty`),
+        price: decimalOrNull(has(fo, 'price', fp), `${fp}.price`),
+        fee: decimal(has(fo, 'fee', fp), `${fp}.fee`),
+        at: timeOrNull(has(fo, 'at', fp), `${fp}.at`),
+      };
+    }),
+    realized_pnl: decimal(has(o, 'realized_pnl', path), `${path}.realized_pnl`),
+    accrued_fee: decimal(has(o, 'accrued_fee', path), `${path}.accrued_fee`),
+    currency: str(has(o, 'currency', path), `${path}.currency`),
+    blank_reason: blankReasonRequired(o, path),
+  };
+}
+
+/** IMP-80 §9·§13 세 갈래 모의 체결 결과 한 갈래. `pnl` = 체결 뒤 마지막 표시가 기준·수수료 차감(실현 아님). */
+export interface ArmResult {
+  arm: string;
+  headline: boolean;
+  fill_model_version: string;
+  cost_model_version: string;
+  filled_qty: string;
+  avg_fill: string | null;
+  fees: string;
+  pnl: string;
+  mfe: string;
+  mae: string;
+  precision_tier: string;
+  evidence_refs: string[];
+}
+
+export interface ShadowResultRow {
+  intent_id: string;
+  decision_id: string | null;
+  instrument_id: string;
+  symbol: string | null;
+  name: string | null;
+  side: string | null;
+  mode: string | null;
+  simulated_at: string | null;
+  market_path_hash: string;
+  payload_hash: string;
+  arms: ArmResult[];
+  blank_reason: string | null;
+}
+
+function parseShadowRow(value: unknown, path: string): ShadowResultRow {
+  const o = obj(value, path);
+  return {
+    intent_id: str(has(o, 'intent_id', path), `${path}.intent_id`),
+    decision_id: strOrNull(has(o, 'decision_id', path), `${path}.decision_id`),
+    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
+    name: strOrNull(has(o, 'name', path), `${path}.name`),
+    side: strOrNull(has(o, 'side', path), `${path}.side`),
+    mode: strOrNull(has(o, 'mode', path), `${path}.mode`),
+    simulated_at: timeOrNull(has(o, 'simulated_at', path), `${path}.simulated_at`),
+    market_path_hash: str(has(o, 'market_path_hash', path), `${path}.market_path_hash`),
+    payload_hash: str(has(o, 'payload_hash', path), `${path}.payload_hash`),
+    arms: list(has(o, 'arms', path), `${path}.arms`, (a, ap) => {
+      const ao = obj(a, ap);
+      return {
+        arm: str(has(ao, 'arm', ap), `${ap}.arm`),
+        headline: bool(has(ao, 'headline', ap), `${ap}.headline`),
+        fill_model_version: str(has(ao, 'fill_model_version', ap), `${ap}.fill_model_version`),
+        cost_model_version: str(has(ao, 'cost_model_version', ap), `${ap}.cost_model_version`),
+        filled_qty: decimal(has(ao, 'filled_qty', ap), `${ap}.filled_qty`),
+        avg_fill: decimalOrNull(has(ao, 'avg_fill', ap), `${ap}.avg_fill`),
+        fees: decimal(has(ao, 'fees', ap), `${ap}.fees`),
+        pnl: decimal(has(ao, 'pnl', ap), `${ap}.pnl`),
+        mfe: decimal(has(ao, 'mfe', ap), `${ap}.mfe`),
+        mae: decimal(has(ao, 'mae', ap), `${ap}.mae`),
+        precision_tier: str(has(ao, 'precision_tier', ap), `${ap}.precision_tier`),
+        evidence_refs: strList(has(ao, 'evidence_refs', ap), `${ap}.evidence_refs`),
+      };
+    }),
+    blank_reason: blankReasonRequired(o, path),
+  };
+}
+
+export interface TrialRow {
+  trial_spec_hash: string;
+  execution_spec_hash: string;
+  trial_id: string;
+  run_id: string | null;
+  hypothesis_id: string | null;
+  strategy_package_id: string | null;
+  package_version: string | null;
+  holdout_id: string | null;
+  label_generator_version: string;
+  label_price_basis: string;
+  variants_tested: number | null;
+  execution_model_version: string | null;
+  cost_model_version: string | null;
+  preregistered_change_axis: string | null;
+  recorded_at: string | null;
+  capsules: { replay_mode: string; release_bundle_id: string; input_snapshot: string; decision_tape_hash: string; terminal_accounting_hash: string; recorded_at: string | null }[];
+}
+
+function parseTrialRow(value: unknown, path: string): TrialRow {
+  const o = obj(value, path);
+  const s = (k: string) => strOrNull(has(o, k, path), `${path}.${k}`);
+  return {
+    trial_spec_hash: str(has(o, 'trial_spec_hash', path), `${path}.trial_spec_hash`),
+    execution_spec_hash: str(has(o, 'execution_spec_hash', path), `${path}.execution_spec_hash`),
+    trial_id: str(has(o, 'trial_id', path), `${path}.trial_id`),
+    run_id: s('run_id'),
+    hypothesis_id: s('hypothesis_id'),
+    strategy_package_id: s('strategy_package_id'),
+    package_version: s('package_version'),
+    holdout_id: s('holdout_id'),
+    label_generator_version: str(has(o, 'label_generator_version', path), `${path}.label_generator_version`),
+    label_price_basis: str(has(o, 'label_price_basis', path), `${path}.label_price_basis`),
+    variants_tested: numOrNull(has(o, 'variants_tested', path), `${path}.variants_tested`),
+    execution_model_version: s('execution_model_version'),
+    cost_model_version: s('cost_model_version'),
+    preregistered_change_axis: s('preregistered_change_axis'),
+    recorded_at: timeOrNull(has(o, 'recorded_at', path), `${path}.recorded_at`),
+    capsules: list(has(o, 'capsules', path), `${path}.capsules`, (c, cp) => {
+      const co = obj(c, cp);
+      const cs = (k: string) => str(has(co, k, cp), `${cp}.${k}`);
+      return {
+        replay_mode: cs('replay_mode'),
+        release_bundle_id: cs('release_bundle_id'),
+        input_snapshot: cs('input_snapshot'),
+        decision_tape_hash: cs('decision_tape_hash'),
+        terminal_accounting_hash: cs('terminal_accounting_hash'),
+        recorded_at: timeOrNull(has(co, 'recorded_at', cp), `${cp}.recorded_at`),
+      };
+    }),
+  };
+}
+
+export interface OutcomeBlock {
+  window_days: number;
+  from_date: string | null;
+  to_date: string | null;
+  records: number;
+  labeled: number;
+  unlabeled: number;
+  by_reason: { reason: NoTradeReason; labeled: number; unlabeled: number }[];
+  recent: NoTradeRow[];
+}
+
+export interface RuntimeReviewData {
+  market: RuntimeMarket;
+  account_id: string | null;
+  currency: string | null;
+  closed_trades: ClosedTrade[] | null;
+  closed_trades_total_count: number | null;
+  outcomes: OutcomeBlock | null;
+  shadow_results: { rows: ShadowResultRow[]; total_count: number; truncated: boolean } | null;
+  shadow_results_blank_reason: string | null;
+  sessions: Sessions | null;
+  trials: { rows: TrialRow[]; total_count: number; truncated: boolean } | null;
+  gaps: ZonedGap[];
+  row_defects: ServerDefect[];
+  blank_reason: string | null;
+  defects: RowDefect[];
+}
+export type RuntimeReviewEnvelope = Envelope<typeof RUNTIME_SCHEMA.review, RuntimeReviewData>;
+
+export function parseRuntimeReview(raw: unknown): RuntimeReviewEnvelope {
+  return parseEnvelope(raw, RUNTIME_SCHEMA.review, (value, path) => {
+    const o = obj(value, path);
+    const defects: RowDefect[] = [];
+    const closed = has(o, 'closed_trades', path);
+    return {
+      market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
+      account_id: strOrNull(has(o, 'account_id', path), `${path}.account_id`),
+      currency: strOrNull(has(o, 'currency', path), `${path}.currency`),
+      closed_trades: closed === null ? null : lenientList(closed, `${path}.closed_trades`, parseClosedTrade, defects, looseId('position_id')),
+      closed_trades_total_count: numOrNull(has(o, 'closed_trades_total_count', path), `${path}.closed_trades_total_count`),
+      outcomes: nullableObj(has(o, 'outcomes', path), `${path}.outcomes`, (x, p) => ({
+        window_days: num(has(x, 'window_days', p), `${p}.window_days`),
+        from_date: dateOrNull(has(x, 'from_date', p), `${p}.from_date`),
+        to_date: dateOrNull(has(x, 'to_date', p), `${p}.to_date`),
+        records: num(has(x, 'records', p), `${p}.records`),
+        labeled: num(has(x, 'labeled', p), `${p}.labeled`),
+        unlabeled: num(has(x, 'unlabeled', p), `${p}.unlabeled`),
+        by_reason: list(has(x, 'by_reason', p), `${p}.by_reason`, (r, rp) => {
+          const ro = obj(r, rp);
+          return {
+            reason: oneOf(has(ro, 'reason', rp), `${rp}.reason`, NO_TRADE_REASONS),
+            labeled: num(has(ro, 'labeled', rp), `${rp}.labeled`),
+            unlabeled: num(has(ro, 'unlabeled', rp), `${rp}.unlabeled`),
+          };
+        }),
+        recent: lenientList(has(x, 'recent', p), `${p}.recent`, parseNoTradeRow, defects, looseId('candidate_id')),
+      })),
+      shadow_results: nullableObj(has(o, 'shadow_results', path), `${path}.shadow_results`, (s, p) => ({
+        rows: lenientList(has(s, 'rows', p), `${p}.rows`, parseShadowRow, defects, looseId('intent_id')),
+        total_count: num(has(s, 'total_count', p), `${p}.total_count`),
+        truncated: bool(has(s, 'truncated', p), `${p}.truncated`),
+      })),
+      shadow_results_blank_reason: strOrNull(has(o, 'shadow_results_blank_reason', path), `${path}.shadow_results_blank_reason`),
+      sessions: parseSessions(has(o, 'sessions', path), `${path}.sessions`, defects),
+      trials: nullableObj(has(o, 'trials', path), `${path}.trials`, (t, p) => ({
+        rows: lenientList(has(t, 'rows', p), `${p}.rows`, parseTrialRow, defects, looseId('trial_id')),
+        total_count: num(has(t, 'total_count', p), `${p}.total_count`),
+        truncated: bool(has(t, 'truncated', p), `${p}.truncated`),
+      })),
+      gaps: parseZonedGaps(has(o, 'gaps', path), `${path}.gaps`),
+      row_defects: parseServerDefects(has(o, 'row_defects', path), `${path}.row_defects`),
+      blank_reason: blankReasonRequired(o, path),
+      defects,
+    };
+  });
 }
