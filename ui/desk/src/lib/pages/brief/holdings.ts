@@ -2,8 +2,9 @@
  * 브리핑 · 보유(G 칸, 2026-09-27 대표님 "봇 칸 대신 세션 요약 옆에 보유 종목 · 보유 포지션 손익 금액") — 러너 원천
  * `ui.runtime_auto.v1`(시장별 Shadow 장부 — plan/UI.md §16)을 옮기기만 한다.
  * - 보유 종목 = `positions[]`(열린 로트). 목록을 못 읽으면(`null`) 0 이 아니라 사유(`positions_blank_reason` · `runtime_source`).
- * - 평가 손익 = 서버 값만: 계좌 `unrealized_pnl`(평가 생산자가 실을 때) → 없으면 로트마다 `unrealized_pnl` 이 모두 있을 때만 그 합.
- *   하나라도 없으면 합계는 계약 공백(`gaps.unrealized_pnl` 사유) — 일부 합을 합계로 보이지 않는다. 보유 0 건은 "보유 없음"(0 원이 아님).
+ * - 평가 손익 = 서버 값만(러너 표시 평가, 세대 10 — §16): 계좌 `valuation.unrealized_net`(청산 수수료 뺀 합 — 열린 로트 전부 기준가가
+ *   있을 때만 서버가 싣는다) → 없으면 로트마다 `valuation.unrealized_net` 이 모두 있을 때만 그 합. 하나라도 없으면 합계는 공백 +
+ *   서버 사유(`valuation.blank_reason`) — 일부 합을 합계로 보이지 않는다. 보유 0 건은 "보유 없음"(0 원이 아님).
  * - 통합 전체 = 국장 원 + 미장 USD × 원/달러(지수 테이프 USDKRW) — **표시용 환산**(대표님 "통합: 국장/미장/전체"). 서버 합산 생산자가
  *   없으므로 화면이 곱하고 더한 표시 값이며 판단·저장에 쓰지 않는다. 한쪽 손익이나 환율이 없으면 전체도 공백.
  * 여기서 하는 계산은 10진 문자열의 덧셈(자릿수 맞춤 — 반올림 없음)과 위 표시용 환산뿐이다.
@@ -39,9 +40,6 @@ export interface MarketHoldings {
 
 const HOLD_NONE = '보유 없음';
 
-function gapReason(env: RuntimeAutoEnvelope, field: string, fallback: string): string {
-  return env.data.gaps.find((g) => g.field === field)?.reason ?? fallback;
-}
 
 function holding(p: PositionRow): Holding {
   return {
@@ -51,7 +49,7 @@ function holding(p: PositionRow): Holding {
     instrument_id: p.instrument_id,
     qty: p.qty,
     avg_price: p.avg_price,
-    pnl: p.unrealized_pnl,
+    pnl: p.valuation?.unrealized_net ?? null,
   };
 }
 
@@ -86,10 +84,13 @@ export function marketHoldings(market: HoldMarket, env: RuntimeAutoEnvelope | nu
   }
   const rows = d.positions.map(holding);
   let pnl: Known<string>;
-  if (d.account?.unrealized_pnl != null) pnl = { value: d.account.unrealized_pnl, reason: null };
+  if (d.valuation?.unrealized_net != null) pnl = { value: d.valuation.unrealized_net, reason: null };
   else if (rows.length === 0) pnl = { value: null, reason: HOLD_NONE };
   else if (rows.every((r) => r.pnl !== null)) pnl = { value: addDecimals(rows.map((r) => r.pnl as string)), reason: null };
-  else pnl = { value: null, reason: gapReason(env, 'unrealized_pnl', '평가 손익 생산자 없음') };
+  else {
+    const lotReason = d.positions.find((p) => p.valuation?.unrealized_net == null)?.valuation?.blank_reason ?? null;
+    pnl = { value: null, reason: d.valuation?.blank_reason ?? lotReason ?? '러너가 평가 손익을 게시하지 않음' };
+  }
   return { market, currency, rows: { value: rows, reason: null }, pnl, source };
 }
 

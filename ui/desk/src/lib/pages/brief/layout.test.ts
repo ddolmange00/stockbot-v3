@@ -29,31 +29,40 @@ const usdkrw = (): IndexItem => parseIndexStrip(fixtureTopic('a', 'indexStrip'))
 const calendar = () => parseCalendar(fixtureTopic('a', 'calendar')).data;
 
 describe('보유(G) — 러너 원천 그대로, 없는 손익을 0 으로 만들지 않는다', () => {
-  it('골든 = 국장 보유 1(삼성전자 30주) · 평가 손익 생산자 없음 → 값 없음 + 서버 사유(0 아님)', () => {
+  it('골든 = 국장 보유 1(삼성전자 30주) · 러너 계좌 평가(청산 수수료 뺀 손익)가 그대로', () => {
     const kr = marketHoldings('KR', auto('runtimeAutoKr'))!;
-    expect(kr.rows.value?.map((h) => [h.name, h.qty])).toEqual([['삼성전자', '30']]);
-    expect(kr.pnl.value).toBeNull();
-    expect(kr.pnl.reason).toBe('평가 손익 생산자 없음');
+    expect(kr.rows.value?.map((h) => [h.name, h.qty, h.pnl])).toEqual([['삼성전자', '30', '484']]);
+    expect(kr.pnl).toEqual({ value: '484', reason: null });
     expect(kr.currency).toBe('KRW');
+  });
+
+  it('러너가 평가를 싣지 않으면 값 없음 + 서버 사유(0 아님)', () => {
+    const kr = marketHoldings('KR', auto('runtimeAutoKr', (d) => {
+      d.valuation = { ...d.valuation, unrealized_net: null, blank_reason: '기준가 없는 로트 1' };
+      d.positions[0].valuation = { ...d.positions[0].valuation, unrealized_net: null };
+    }))!;
+    expect(kr.pnl).toEqual({ value: null, reason: '기준가 없는 로트 1' });
   });
 
   it('평가 생산자가 로트마다 손익을 실으면 그 합(10진 덧셈 — 반올림 없음), 계좌 합계가 있으면 그것이 먼저', () => {
     const us = marketHoldings('US', auto('runtimeAutoUs', (d) => {
+      d.valuation = null;
       d.positions = [d.positions[0], { ...d.positions[0], position_id: 'US-ACCT-1:lot-us-2', lot_id: 'lot-us-2' }];
-      d.positions[0].unrealized_pnl = '12.10';
-      d.positions[1].unrealized_pnl = '-0.3';
+      d.positions[0].valuation = { ...d.positions[0].valuation, unrealized_net: '12.10' };
+      d.positions[1].valuation = { ...d.positions[1].valuation, unrealized_net: '-0.3' };
     }))!;
     expect(us.pnl).toEqual({ value: '11.80', reason: null });
     const withTotal = marketHoldings('US', auto('runtimeAutoUs', (d) => {
-      d.account.unrealized_pnl = '5.00';
+      d.valuation = { ...d.valuation, unrealized_net: '5.00' };
     }))!;
     expect(withTotal.pnl).toEqual({ value: '5.00', reason: null });
   });
 
   it('로트 하나라도 손익이 없으면 합계를 만들지 않는다(일부 합 금지)', () => {
     const us = marketHoldings('US', auto('runtimeAutoUs', (d) => {
+      d.valuation = null;
       d.positions = [d.positions[0], { ...d.positions[0], position_id: 'US-ACCT-1:lot-us-2', lot_id: 'lot-us-2' }];
-      d.positions[0].unrealized_pnl = '12.10';
+      d.positions[0].valuation = { ...d.positions[0].valuation, unrealized_net: '12.10' };
     }))!;
     expect(us.pnl.value).toBeNull();
   });
@@ -72,10 +81,11 @@ describe('보유(G) — 러너 원천 그대로, 없는 손익을 0 으로 만�
   it('통합 전체 = 국장 원 + 미장 USD × 원/달러(표시용) · 한쪽이라도 모르면 공백 · 둘 다 보유 없음이면 "보유 없음"', () => {
     const fx = usdkrw();
     expect(fx.value).toBe(1350.5);
-    const kr = marketHoldings('KR', auto('runtimeAutoKr', (d) => (d.positions[0].unrealized_pnl = '1500')));
-    const us = marketHoldings('US', auto('runtimeAutoUs', (d) => (d.positions[0].unrealized_pnl = '-2.00')));
+    const kr = marketHoldings('KR', auto('runtimeAutoKr', (d) => (d.valuation = { ...d.valuation, unrealized_net: '1500' })));
+    const us = marketHoldings('US', auto('runtimeAutoUs', (d) => (d.valuation = { ...d.valuation, unrealized_net: '-2.00' })));
     expect(combinedPnl(kr, us, fx).krw).toEqual({ value: Math.round(1500 - 2 * 1350.5), reason: null });
-    expect(combinedPnl(kr, marketHoldings('US', auto('runtimeAutoUs')), fx).krw.value).toBeNull();
+    const usUnknown = marketHoldings('US', auto('runtimeAutoUs', (d) => (d.valuation = null)));
+    expect(combinedPnl(kr, usUnknown, fx).krw.value).toBeNull();
     expect(combinedPnl(kr, us, { ...fx, value: null }).krw.value).toBeNull();
     const noneKr = marketHoldings('KR', auto('runtimeAutoKr', (d) => (d.positions = [])));
     const noneUs = marketHoldings('US', auto('runtimeAutoUs', (d) => (d.positions = [])));
