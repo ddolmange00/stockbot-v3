@@ -5,7 +5,9 @@
    * [전체 목록]으로 닿는다(지난 발표의 결과·해석까지 — §15 화면 규칙(검수 반영)).
    * 필터 = 시장(머리줄) · 실적만. 중요도는 생산자가 주지 않아 계약 공백 칸(D6). 행을 누르면 P-06.
    * 미장 지표는 설문 예상(survey_consensus)과 모델 예측(model_nowcast)을 다른 칸으로.
+   * 오늘 보드 달력 팝오버의 [자세히 보기]로 오면(calendarFocus) 그 날짜의 달·날을 골라 둔다.
    */
+  import { untrack } from 'svelte';
   import { desk } from '../../data/client.svelte';
   import type { CalendarRow } from '../../data/briefing';
   import { currentError } from '../../data/protocol';
@@ -19,6 +21,8 @@
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import { calendarInterp, calendarTitle, kstHm, withUnit } from './calendar';
+  import { calendarFocus } from './calendarFocus.svelte';
+  import { monthDiff } from './month';
   import Region from './Region.svelte';
   import RowDefects from './RowDefects.svelte';
   import TopicBody from './TopicBody.svelte';
@@ -85,6 +89,19 @@
     return map;
   });
   const outside = $derived(outsideDays(scoped, days));
+
+  // 보드 달력에서 넘어온 날짜 — 서버 오늘(today_kst)을 안 뒤에 한 번 쓰고 비운다.
+  $effect(() => {
+    const focus = calendarFocus.day;
+    const t = today;
+    if (!focus || !t) return;
+    untrack(() => {
+      monthShift = monthDiff(t.slice(0, 7), focus.slice(0, 7));
+      picked = focus;
+      showAll = false;
+      calendarFocus.day = null;
+    });
+  });
   const day = $derived(picked !== null && days.includes(picked) ? picked : today);
   const list = $derived(showAll ? scoped : day ? scoped.filter((r) => r.date === day) : []);
   const columns = $derived(showAll ? ALL_COLUMNS : COLUMNS);
@@ -242,12 +259,27 @@
     font-weight: 400;
   }
 
-  .tone-warn {
-    color: var(--warn);
+  /* 상태 색은 앞 점에만 — 글자는 흐리게(§4.6 2026-09-27 "주의 문구가 사방에 너무 많아"). */
+  .tone-warn::before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border-radius: 50%;
+    vertical-align: 1px;
+    background: var(--warn);
   }
 
-  .tone-crit {
-    color: var(--crit);
+  .tone-crit::before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border-radius: 50%;
+    vertical-align: 1px;
+    background: var(--crit);
   }
 
   /* 월 달력 — 상자 대신 가는 선 격자(칸 사이 1px). 오늘 = 날짜 둘레 원, 선택 = 한 단계 밝은 면 + 날짜 밑줄(색에만 기대지 않음). */

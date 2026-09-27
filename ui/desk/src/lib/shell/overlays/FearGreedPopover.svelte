@@ -8,12 +8,15 @@
    *   산출 지표 수 · 일별 추이 · 7지표(풋/콜 = KRX 옵션 일별 · 정크본드 = KIS 회사채 금리차). 값이 없는 지표는 0 이나 50 으로
    *   채우지 않고 "—" — 값이 없는 사유는 서버가 주지 않으므로 화면이 지어내지 않는다.
    * 지표 이름과 무엇을 재는지만 싣고 해석 문장은 싣지 않는다.
+   * 2026-09-27 대표님: 이름 = 국장 공탐지수 · 미장 공탐지수, 원천(CNN · 서버 산출)은 이 팝오버에만 적는다. 값이 없는 구성 지표는
+   * 0 막대가 아니라 막대 없이 빈 원 표지 + 사유(market_context.ts componentCell).
    */
   import { desk } from '../../data/client.svelte';
-  import { fearGreedOf, fearGreedPart, type FearGreedPick } from '../../data/market_context';
+  import { componentCell, fearGreedOf, fearGreedPart, type FearGreedPick } from '../../data/market_context';
   import { kstDay, kstStamp, signed, tradeDay } from '../../format';
   import { now } from '../../now.svelte';
   import Sparkline from '../../widgets/Sparkline.svelte';
+  import Mark from '../../widgets/state/Mark.svelte';
   import StaleChip from '../../widgets/state/StaleChip.svelte';
   import Popover from '../Popover.svelte';
   import type { OverlayEntry } from '../overlay.svelte';
@@ -26,6 +29,8 @@
 
   interface Spec {
     title: string;
+    /** 원천 한 줄(이 팝오버에만 — 보드 칸 이름에는 싣지 않는다). */
+    source: string;
     series: string;
     /** 시계열 한 점의 단위(국장 = 거래일 종가, 미장 = CNN 점). */
     unit: string;
@@ -34,7 +39,8 @@
 
   const SPECS: Readonly<Record<'KR' | 'US', Spec>> = {
     US: {
-      title: 'CNN 공포·탐욕',
+      title: '미장 공탐지수',
+      source: '출처 CNN Fear & Greed(수집 job → lake)',
       series: 'us_mkt_fear_greed_cnn',
       unit: '개',
       components: [
@@ -48,7 +54,8 @@
       ],
     },
     KR: {
-      title: 'KOSPI 공포·탐욕',
+      title: '국장 공탐지수',
+      source: 'KOSPI 공포·탐욕 — 서버 산출(KIS·KRX·한국은행 ECOS 원천)',
       series: 'kr_mkt_fear_greed_kospi_daily',
       unit: '거래일',
       components: [
@@ -90,9 +97,7 @@
       <span class="at tnum">{when(pick)}</span>
       {#if index.stale}<StaleChip asOf={index.ts} asOfShown={false} />{/if}
     </div>
-    {#if market === 'KR' && index.sample_n !== null}
-      <p class="basis">산출 지표 {index.sample_n}개 평균</p>
-    {/if}
+    <p class="basis">{spec.source}{market === 'KR' && index.sample_n !== null ? ` · 산출 지표 ${index.sample_n}개 평균` : ''}</p>
     {#if series}
       <p class="stats tnum">
         {#if market === 'KR'}<span class="sl">일별 종가</span>{/if}
@@ -111,11 +116,17 @@
     <p class="sec">구성 7지표 <span class="scale">0 공포 · 100 탐욕</span></p>
     <ul class="comp">
       {#each spec.components as [key, name, what] (key)}
-        {@const c = data ? fearGreedPart(data, market, pick, key) : null}
-        <li class:dim={c?.stale ?? false}>
+        {@const c = componentCell(data ? fearGreedPart(data, market, pick, key) : null)}
+        <li class:dim={c.kind === 'value' && c.stale}>
           <span class="cn" use:tip={what}>{name}</span>
-          <span class="cbar" aria-hidden="true"><span style:width="{c && c.value !== null ? c.value : 0}%"></span></span>
-          <span class="cv tnum">{c && c.value !== null ? c.value.toFixed(1) : '—'}</span>
+          {#if c.kind === 'value'}
+            <span class="cbar" aria-hidden="true"><span style:width="{Math.min(100, Math.max(0, c.value))}%"></span></span>
+            <span class="cv tnum">{c.value.toFixed(1)}</span>
+          {:else}
+            <!-- 없는 값 = 막대 없음(0 막대로 그리지 않는다) · 빈 원 표지 + 사유. -->
+            <span class="cgap"><Mark tone="muted" text="값 없음" label={name} reason={c.reason} /></span>
+            <span class="cv tnum none">—</span>
+          {/if}
         </li>
       {/each}
     </ul>
@@ -235,6 +246,16 @@
     text-align: right;
     font-size: var(--fs-13);
     color: var(--ink);
+  }
+
+  .cv.none {
+    color: var(--ink3);
+  }
+
+  .cgap {
+    display: flex;
+    align-items: center;
+    min-width: 0;
   }
 
   .dim {

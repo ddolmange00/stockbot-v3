@@ -125,7 +125,13 @@ export type Domain =
   | 'horizonStatus'
   | 'researchSleeve'
   | 'sleeveStatus'
-  | 'researchCode';
+  | 'researchCode'
+  // 2026-09-27 대표님 "P-06 매크로 팝업에 원 코드·JSON 없이" — 캘린더 행(ui.calendar.v1)에 실제로 나온 코드
+  | 'policyVersion'
+  | 'earningsKey'
+  | 'earningsBasis'
+  | 'earningsHour'
+  | 'reactionAxis';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -279,6 +285,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PROFIT_GROWTH: '이익 증가',
     PROFIT_DECLINE: '이익 감소',
     LOSS_WIDENING: '적자 확대',
+    TURN_TO_LOSS: '적자 전환',
+    LOSS_NARROWING: '적자 축소',
     UNAVAILABLE: '산출 불가',
   },
   epsReason: {
@@ -1132,6 +1140,45 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RECENT_MATERIAL_DILUTION_OR_REFIX: '최근 중대 희석·리픽싱',
     VERIFIED_EXTENDED_SESSION_GAP_DOWN_GTE_4PCT: '확인된 시간외 4% 이상 하락',
     VERIFIED_EXTENDED_SESSION_GAP_DOWN_GTE_8PCT: '확인된 시간외 8% 이상 하락',
+  },
+  /** 캘린더 결정론 해석 규칙 판(생산자 `policy_version`). */
+  policyVersion: {
+    'macro-interpretation.v1': '매크로 해석 규칙 1판',
+  },
+  /** 캘린더 실적 행의 생산자 키(국장 `kr_earnings` · 미장 실적 일정). */
+  earningsKey: {
+    basis: '날짜 근거',
+    estimated: '추정 날짜',
+    n_samples: '추정 표본(과거 공시 수)',
+    deadline: '법정 제출 기한',
+    hour: '발표 시점',
+    quarter: '분기',
+    year: '회계연도',
+    eps_estimate: 'EPS 예상',
+    revenue_estimate: '매출 예상',
+    eps_prior_year_actual: '전년 같은 분기 EPS',
+    eps_prior_year_period: '전년 비교 분기',
+    eps_yoy_status: '전년 대비',
+    eps_yoy_delta: 'EPS 전년 대비 차',
+    eps_yoy_pct: 'EPS 전년 대비 %',
+    eps_yoy_reason: '전년 대비 산출 불가 사유',
+  },
+  earningsBasis: {
+    pattern: '과거 공시 패턴으로 추정',
+    statutory: '법정 제출 기한',
+  },
+  earningsHour: {
+    bmo: '장 시작 전',
+    amc: '장 마감 뒤',
+  },
+  /** 발표 뒤 반응 축(생산자 키). */
+  reactionAxis: {
+    BTC: '비트코인',
+    DXY: '달러지수',
+    NQ: '나스닥100 선물',
+    US2Y: '미 2년물 금리 방향',
+    ES: 'S&P 500 선물',
+    USDKRW: '원/달러',
   },
 };
 

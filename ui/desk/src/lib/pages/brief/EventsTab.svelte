@@ -221,12 +221,27 @@
     text-overflow: ellipsis;
   }
 
-  .meta.tone-warn {
-    color: var(--warn);
+  /* 상태 색은 앞 점에만 — 글자는 흐리게(§4.6 2026-09-27 "주의 문구가 사방에 너무 많아"). */
+  .meta.tone-warn::before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border-radius: 50%;
+    vertical-align: 1px;
+    background: var(--warn);
   }
 
-  .meta.tone-crit {
-    color: var(--crit);
+  .meta.tone-crit::before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 6px;
+    border-radius: 50%;
+    vertical-align: 1px;
+    background: var(--crit);
   }
 
   .own {

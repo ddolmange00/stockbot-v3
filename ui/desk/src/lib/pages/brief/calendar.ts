@@ -2,6 +2,7 @@
  * 캘린더 행 표시(순수 함수) — 받은 필드를 이름표·값 문구로 옮기기만 한다(단위 환산·판정 없음).
  */
 import type { CalendarRow } from '../../data/briefing';
+import { say, type Domain } from '../../glossary';
 import { jsonText } from './view';
 
 const hmKst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -25,18 +26,35 @@ export function withUnit(value: unknown, unit: unknown): string | null {
   return `${jsonText(value)}${u}`;
 }
 
+/** 결정론 해석 키 → 이름표와 코드 사전(2026-09-27 대표님 "원 코드 말고 한국어로" — 코드 원문은 툴팁). */
+export const CAL_INTERP: readonly (readonly [key: string, label: string, domain: Domain | null])[] = [
+  ['what_changed', '무엇이 바뀌었나', 'whatChanged'],
+  ['surprise', '예상과의 차', null],
+  ['revision', '이전값 수정', null],
+  ['confirmation', '시장 반응 판정', 'confirmation'],
+  ['reaction_quality', '반응 관측', 'reaction'],
+  ['policy_version', '해석 규칙', 'policyVersion'],
+];
+
+/** 해석 값 한 칸 — 코드면 사전 말(없으면 원문), 수는 그대로, 없으면 "—". */
+export function interpValue(value: unknown, domain: Domain | null): string {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'string' && domain) return say(domain, value, value);
+  return jsonText(value, 80);
+}
+
 /**
- * 해석 한 칸 — 결정론 해석의 코드·수치(무엇이 바뀌었나 · 서프라이즈 · 확인)만 원문으로 잇는다. 규칙 문장(`summary`·`counter_case`)은
+ * 해석 한 칸 — 결정론 해석(무엇이 바뀌었나 · 예상과의 차 · 반응 판정)을 사전 말로 잇는다. 규칙 문장(`summary`·`counter_case`)은
  * 서버가 싣지 않는다(§15). 해석이 없거나 세 값이 모두 없으면 null.
  */
 export function calendarInterp(row: CalendarRow): string | null {
   const i = row.interpretation;
   if (!i) return null;
-  const val = (k: string) => (Object.hasOwn(i, k) && i[k] !== null && i[k] !== undefined ? jsonText(i[k], 80) : null);
-  const changed = val('what_changed');
-  const surprise = val('surprise');
-  const confirmation = val('confirmation');
-  const parts = [changed, surprise !== null ? `서프라이즈 ${surprise}` : null, confirmation !== null ? `확인 ${confirmation}` : null].filter(
+  const has = (k: string) => Object.hasOwn(i, k) && i[k] !== null && i[k] !== undefined;
+  const changed = has('what_changed') ? interpValue(i.what_changed, 'whatChanged') : null;
+  const surprise = has('surprise') ? interpValue(i.surprise, null) : null;
+  const confirmation = has('confirmation') ? interpValue(i.confirmation, 'confirmation') : null;
+  const parts = [changed, surprise !== null ? `예상과의 차 ${surprise}` : null, confirmation].filter(
     (x): x is string => x !== null,
   );
   return parts.length ? parts.join(' · ') : null;
@@ -49,4 +67,66 @@ export function calendarValue(row: CalendarRow): string {
   if (actual !== null) return expected !== null ? `${expected} → ${actual}` : `발표 ${actual}`;
   if (expected !== null) return `예상 ${expected}`;
   return '—';
+}
+
+/** 발표 뒤 반응 표(P-06 — 2026-09-27 대표님 "JSON 말고 작은 표 + 대리 지표 설명은 각주"). */
+export interface ReactionTable {
+  /** 창(분) — 서버 `windows_min` 순. */
+  windows: number[];
+  rows: { axis: string; label: string; cells: (number | null)[]; gap: string | null }[];
+  /** 축마다 생산자 근거 문장(대리 지표 설명) — 표 아래 각주. */
+  notes: { axis: string; label: string; text: string }[];
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * `reaction{windows_min, timeline{축:{창:변화율%}}, basis{축:문장}, gaps{축:사유}}` → 표. 축 순서 = timeline 키 순서(서버 그대로),
+ * timeline 에 없고 gaps 에만 있는 축도 행으로(값 "—" + 사유). 모양이 다르면 null(호출 쪽이 구조 렌더러로 원문을 보인다).
+ */
+export function reactionTable(reaction: CalendarRow['reaction']): ReactionTable | null {
+  if (!reaction) return null;
+  const windows = Array.isArray(reaction.windows_min) ? reaction.windows_min.filter((w): w is number => typeof w === 'number') : [];
+  const timeline = isObj(reaction.timeline) ? reaction.timeline : null;
+  const gaps = isObj(reaction.gaps) ? reaction.gaps : {};
+  const basis = isObj(reaction.basis) ? reaction.basis : {};
+  if (!windows.length || (timeline === null && reaction.timeline !== null && reaction.timeline !== undefined)) return null;
+  const axes = [...Object.keys(timeline ?? {}), ...Object.keys(gaps).filter((a) => !timeline || !Object.hasOwn(timeline, a))];
+  const label = (axis: string) => say('reactionAxis', axis, axis);
+  const rows = axes.map((axis) => {
+    const series = timeline && isObj(timeline[axis]) ? (timeline[axis] as Record<string, unknown>) : {};
+    const cells = windows.map((w) => {
+      const v = series[String(w)];
+      return typeof v === 'number' && Number.isFinite(v) ? v : null;
+    });
+    const g = gaps[axis];
+    return { axis, label: label(axis), cells, gap: g === null || g === undefined ? null : jsonText(g, 160) };
+  });
+  const notes = Object.entries(basis)
+    .filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].length > 0)
+    .map(([axis, text]) => ({ axis, label: label(axis), text }));
+  return { windows, rows, notes };
+}
+
+/** 반응 칸 글자 — 부호 있는 변화율(%, 소수 둘째 자리). 값이 없으면 "—". */
+export function reactionCell(v: number | null): string {
+  if (v === null) return '—';
+  const sign = v > 0 ? '+' : v < 0 ? '−' : '';
+  return `${sign}${Math.abs(v).toFixed(2)}%`;
+}
+
+/** 실적 행 원문(`earnings{…}`) → 이름표·값 줄(사전 말, 값 없는 칸은 "—"). 키 순서는 서버 그대로. */
+export function earningsEntries(e: Readonly<Record<string, unknown>>): { key: string; label: string; value: string }[] {
+  const code = (domain: Domain, v: unknown) => (typeof v === 'string' ? say(domain, v, v) : jsonText(v));
+  return Object.entries(e).map(([key, v]) => {
+    let value: string;
+    if (v === null || v === undefined) value = '—';
+    else if (key === 'basis') value = code('earningsBasis', v);
+    else if (key === 'hour') value = code('earningsHour', v);
+    else if (key === 'eps_yoy_status') value = code('eps', v);
+    else if (key === 'eps_yoy_reason') value = code('epsReason', v);
+    else if (typeof v === 'boolean') value = v ? '예' : '아니오';
+    else value = jsonText(v, 120);
+    return { key, label: say('earningsKey', key, key), value };
+  });
 }

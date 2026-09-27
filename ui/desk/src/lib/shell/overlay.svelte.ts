@@ -6,7 +6,7 @@
  * - 주소 기록: 드로어는 `?d=` 에 키를 남겨 새로고침·공유 시 복원한다.
  */
 import type { CommandKind, ScopeKey } from '../data/commands';
-import { router } from '../router.svelte';
+import { router, type BriefMarket } from '../router.svelte';
 
 export type OverlayContent =
   | { type: 'palette' }
@@ -21,6 +21,8 @@ export type OverlayContent =
   | { type: 'sector'; market: string; sector: string }
   /** 공포·탐욕 상세 팝오버 — 시장판 게이지(국장 KOSPI · 미장 CNN)를 누른 마우스 옆(ui.market_context.v1 추이 · 구성 7지표). */
   | { type: 'fearGreed'; market: 'KR' | 'US' }
+  /** 오늘 보드 E 일정 달력의 날짜 팝오버 — 그 날 일정(ui.calendar.v1 행) · [자세히 보기] → 캘린더·매크로(2026-09-27 대표님). */
+  | { type: 'calendarDay'; date: string; market: BriefMarket }
   /** 국장 지수 상세 팝오버(lake) — 시장판 VKOSPI 칸(ui.market_context.v1 지금 값 · 전일 대비율 · 일별 추이). */
   | { type: 'lakeIndex'; name: 'vkospi' }
   /** §16 러너 원천 드로어 — P-02 후보·시나리오 · P-03 포지션 · P-04 레인 · P-05 미진입 사유(요청 때 읽음). */

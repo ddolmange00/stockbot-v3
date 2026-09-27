@@ -35,7 +35,7 @@
         >
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d={PAGE_ICON[id]} /></svg>
           <span>{pageDef(id).label}</span>
-          <span class="q">{pageDef(id).question}</span>
+          <span class="q">{pageDef(id).tabs.map((t) => t.label).join(' · ')}</span>
         </a>
       </li>
     {/each}

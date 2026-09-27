@@ -1,8 +1,9 @@
 <script lang="ts">
   import { say } from '../glossary';
   /**
-   * 상단 바 — plan/UI.md §4.2. T1 마크(→ 브리핑) · T2 검색 캡슐(/, Ctrl K = 제자리에서 명령 팔레트로 펼침, SearchPanel)
-   * · T3 지수 테이프 · T4 시계·세션·모드·요청·마스터 경보.
+   * 상단 바 — plan/UI.md §4.2. T1 마크(→ 브리핑) + 레일 접기·펼치기 아이콘 · T2 검색 캡슐(/, Ctrl K = 제자리에서 명령 팔레트로
+   * 펼침, SearchPanel) · T3 지수 테이프 · T4 시계·세션·모드·요청·마스터 경보.
+   * 2026-09-27 대표님: 검색 캡슐은 마크 바로 옆(왼쪽으로), 테이프는 남은 폭 전부(더 길게), 레일 접기 = 마크 오른쪽 아이콘 하나.
    * 세션 칩·모드 배지·요청 수·경보 램프는 ui.safety.v1 값만 쓴다(세션 = market_session).
    * T4 칸은 폭을 고정해, 데이터가 도착해도 옆 칸이 밀리지 않는다(§4.6 레이아웃 이동 0).
    */
@@ -14,6 +15,7 @@
   import IndexTape from './IndexTape.svelte';
   import { overlays } from './overlay.svelte';
   import { THEME_LABEL, prefs } from './prefs.svelte';
+  import { rail } from './railState.svelte';
   import SessionChip from './SessionChip.svelte';
   import SessionClock from './SessionClock.svelte';
   import { tip } from './tooltip.svelte';
@@ -78,6 +80,21 @@
       </svg>
       <span class="word">DDOL-X</span>
     </a>
+    <button
+      type="button"
+      class="rail-toggle"
+      onclick={() => rail.toggle()}
+      aria-controls="desk-rail"
+      aria-expanded={!rail.collapsed}
+      aria-label={rail.collapsed ? '레일 펼치기' : '레일 접기'}
+      use:tip={rail.collapsed ? '레일 펼치기' : '레일 접기'}
+    >
+      <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+        <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.4" />
+        <path d="M7.5 4v12" stroke="currentColor" stroke-width="1.4" />
+        <path d={rail.collapsed ? 'm11 8 2 2-2 2' : 'm13 8-2 2 2 2'} fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    </button>
     {#if desk.fixture}
       <span class="fixture" use:tip={'고정 예제 데이터(개발 빌드 ?fixtures=, Rust 골든) — 실데이터가 아닙니다'}>
         FIXTURE<span class="visually-hidden">{' — '}고정 예제 데이터, 실데이터 아님</span>
@@ -198,6 +215,24 @@
       background var(--dur-hover) var(--ease);
   }
 
+  .rail-toggle {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    color: var(--ink3);
+    border-radius: var(--r-chip);
+    transition:
+      color var(--dur-hover) var(--ease),
+      background var(--dur-hover) var(--ease);
+  }
+
+  .rail-toggle:hover {
+    color: var(--ink);
+    background: var(--s2);
+  }
+
   .theme:hover {
     color: var(--ink);
     background: var(--s2);
@@ -205,7 +240,8 @@
 
   .topbar {
     display: grid;
-    grid-template-columns: minmax(150px, 2fr) minmax(200px, 3fr) minmax(0, 4fr) auto;
+    /* 마크 칸은 내용 폭(마크 + 레일 단추) — 검색 캡슐이 그 바로 옆에 서고, 테이프가 남은 폭을 모두 쓴다(2026-09-27 대표님). */
+    grid-template-columns: auto minmax(160px, 220px) minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--gutter);
     height: var(--topbar-h);
@@ -476,7 +512,8 @@
     display: none;
   }
 
-  @media (max-width: 1280px) {
+  /* 단축키 표기는 아주 넓은 화면에서만 — 캡슐을 좁혀 테이프에 폭을 준다(2026-09-27). */
+  @media (max-width: 1600px) {
     .keys {
       display: none;
     }
@@ -535,7 +572,8 @@
     }
 
     .hide-sm,
-    .oc {
+    .oc,
+    .rail-toggle {
       display: none;
     }
 

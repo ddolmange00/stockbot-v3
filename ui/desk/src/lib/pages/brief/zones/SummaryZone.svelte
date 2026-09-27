@@ -5,6 +5,8 @@
    * 각각에서"). 기본 단계 = 서버 `default_phase`(그 세션의 가장 늦은 단계). 다음 단계가 시작됐는데 새 브리핑이 없으면 서버가
    * `stale` — 지연 칩 + 흐리게. 문단은 원문 전문(자르지 않음 — 2026-09-24 대표님) + 문단마다 인용한 사실(값·단위·기준·시각).
    * 해설이 없으면 서버 사유와 입력 공백만 — 화면이 문장을 짓지 않는다. "원문 보기" = 세션 리포트 탭.
+   * 배치(2026-09-27 대표님 — U9 레이아웃 몫): 이름 옆에 브리핑 기준 한 줄(BriefBasis), 보드 첫 줄을 넓게 쓰고 높이는 낮게 —
+   * 넓은 칸(880px 이상)에서는 논지 아래 나머지 문단을 두 단으로 흘린다.
    */
   import { desk } from '../../../data/client.svelte';
   import type { BriefPhase } from '../../../data/sessionBriefs';
@@ -19,6 +21,7 @@
   import StaleChip from '../../../widgets/state/StaleChip.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import { citation, marketCode, summaryView } from '../sessionBrief';
+  import BriefBasis from '../BriefBasis.svelte';
   import TopicBody from '../TopicBody.svelte';
   import type { ZoneLine } from '../view';
   import Zone from '../Zone.svelte';
@@ -49,6 +52,7 @@
 </script>
 
 <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: '/brief/reports', label: '원문 보기 →' }}>
+  {#snippet lead()}<BriefBasis />{/snippet}
   <TopicBody state={topic} topic="briefing">
     {#snippet skeleton()}
       <SkLines lines={4} />
@@ -168,6 +172,18 @@
   .note dd {
     font-size: var(--fs-14);
     color: var(--ink3);
+  }
+
+  /* 넓은 칸 = 논지는 전폭, 나머지 문단은 두 단(높이를 낮게 — 2026-09-27 대표님 "넓고 짧게"). */
+  @container (min-width: 880px) {
+    .brief {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 40px;
+    }
+
+    .para.lead {
+      grid-column: 1 / -1;
+    }
   }
 
   .brief.dim dd {

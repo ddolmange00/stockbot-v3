@@ -1,0 +1,218 @@
+<script lang="ts">
+  /**
+   * E 일정 달력 — 오늘 일정 자리(2026-09-27 대표님: 오늘 일정은 핵심 이벤트로 합치고, 이 자리에 세션 달의 작은 달력). 일정이 있는
+   * 날짜 아래 색 점(종류 = 서버 `kind` — 지표발표 · 실적발표 · 기타), 날짜를 누르면 그 날 목록 팝오버(CalendarDayPopover) →
+   * [자세히 보기] = 캘린더·매크로 탭. 달 = 서버 `today_kst` 의 달(브라우저 날짜로 대신하지 않음), ‹ › 로 옮긴다.
+   * 국장·미장 같은 깊이 — 국장 실적(`kr_earnings`)·지표(통계청 보도계획)와 미장 실적·지표가 같은 점으로 선다. 시장 선택으로만 거른다.
+   */
+  import { desk } from '../../../data/client.svelte';
+  import { currentError } from '../../../data/protocol';
+  import { now } from '../../../now.svelte';
+  import type { BriefMarket } from '../../../router.svelte';
+  import { overlays } from '../../../shell/overlay.svelte';
+  import Skeleton from '../../../widgets/state/Skeleton.svelte';
+  import { ZONES, zoneMeta, type ZoneId } from '../board';
+  import { DOT_LABEL, dayDotsLabel, monthDots, type DayDots } from '../month';
+  import { WEEKDAYS, generatedLine, monthGrid, shiftMonth, sourcesLine } from '../view';
+  import Zone from '../Zone.svelte';
+
+  let { market }: { market: BriefMarket } = $props();
+
+  const ID: ZoneId = 'E';
+  const topic = $derived(desk.calendar);
+  const today = $derived(topic.env?.data.today_kst ?? null);
+  let shift = $state(0);
+  const month = $derived(today ? shiftMonth(today.slice(0, 7), shift) : null);
+  const grid = $derived(month ? monthGrid(month) : Array.from({ length: 35 }, () => null));
+  const dots = $derived(month && topic.env ? monthDots(topic.env.data.rows, month, market) : new Map<string, DayDots>());
+  const LEGEND = ['MACRO', 'EARNINGS'] as const;
+  const title = $derived(month ? `${month.slice(0, 4)}년 ${Number(month.slice(5, 7))}월` : '달력');
+  const failed = $derived(topic.env === null && currentError(topic) !== null);
+
+  const meta = $derived.by(() => {
+    const env = topic.env;
+    if (!env) return zoneMeta(ZONES[ID]);
+    const n = [...dots.values()].reduce((a, d) => a + d.total, 0);
+    const extra = `${title} ${n}건`;
+    return env.data.source_states.length ? sourcesLine(env.data.source_states, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
+  });
+
+  function openDay(event: MouseEvent, date: string) {
+    overlays.open('popover', { type: 'calendarDay', date, market }, { anchor: event.currentTarget as HTMLElement });
+  }
+</script>
+
+<Zone id={ID} title={ZONES[ID].title} {meta} action={{ href: '/brief/calendar', label: '캘린더 →' }}>
+  <div class="mz">
+    <div class="mh">
+      <span class="mt">{title}</span>
+      <div class="nav" role="group" aria-label="달 옮기기">
+        <button type="button" aria-label="이전 달" disabled={!month} onclick={() => (shift -= 1)}>‹</button>
+        <button type="button" class="now" disabled={!month || shift === 0} onclick={() => (shift = 0)}>이번 달</button>
+        <button type="button" aria-label="다음 달" disabled={!month} onclick={() => (shift += 1)}>›</button>
+      </div>
+    </div>
+    <div class="grid" role="group" aria-label="{title} 일정">
+      {#each WEEKDAYS as w, i (w)}<span class="wd" class:sun={i === 0} class:sat={i === 6}>{w}</span>{/each}
+      {#each grid as d, i (i)}
+        {#if d}
+          {@const e = dots.get(d)}
+          <button
+            type="button"
+            class="cell"
+            class:today={d === today}
+            class:past={today !== null && d < today}
+            class:has={!!e}
+            aria-label={dayDotsLabel(d, e)}
+            onclick={(ev) => openDay(ev, d)}
+          >
+            <span class="num tnum">{Number(d.slice(8, 10))}</span>
+            <span class="dots" aria-hidden="true">
+              {#if e}{#each e.kinds as k (k)}<span class="dot k-{k.toLowerCase()}"></span>{/each}{/if}
+            </span>
+          </button>
+        {:else if failed || month}
+          <span class="cell blank" aria-hidden="true"></span>
+        {:else}
+          <span class="cell blank" aria-hidden="true"><Skeleton width="14px" height="10px" /></span>
+        {/if}
+      {/each}
+    </div>
+    <p class="legend">
+      {#each LEGEND as k (k)}
+        <span><span class="dot k-{k.toLowerCase()}" aria-hidden="true"></span>{DOT_LABEL[k]}</span>
+      {/each}
+    </p>
+  </div>
+</Zone>
+
+<style>
+  .mz {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .mh {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .mt {
+    font-size: var(--fs-14);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .nav {
+    display: flex;
+    gap: 2px;
+  }
+
+  .nav button {
+    min-width: 26px;
+    height: 24px;
+    padding: 0 6px;
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    border-radius: var(--r-chip);
+  }
+
+  .nav button:hover:not(:disabled) {
+    background: var(--s2);
+    color: var(--ink);
+  }
+
+  .nav button:disabled {
+    color: var(--ink3);
+    opacity: 0.5;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .wd {
+    text-align: center;
+    font-size: 11px;
+    color: var(--ink3);
+    padding-bottom: 2px;
+  }
+
+  .sun {
+    color: var(--up);
+    opacity: 0.8;
+  }
+
+  .sat {
+    color: var(--down);
+    opacity: 0.8;
+  }
+
+  .cell {
+    display: grid;
+    justify-items: center;
+    align-content: start;
+    gap: 3px;
+    height: 38px;
+    padding-top: 5px;
+    border-radius: var(--r-chip);
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  button.cell:hover {
+    background: var(--s2);
+    color: var(--ink);
+  }
+
+  .cell.past {
+    color: var(--ink3);
+  }
+
+  .cell.today {
+    box-shadow: inset 0 0 0 1px var(--line2);
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .dots {
+    display: flex;
+    gap: 3px;
+    height: 5px;
+  }
+
+  .dot {
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--ink3);
+  }
+
+  .k-macro {
+    background: var(--kind-macro);
+  }
+
+  .k-earnings {
+    background: var(--kind-earnings);
+  }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+</style>

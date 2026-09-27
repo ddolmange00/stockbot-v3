@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
    * 왼쪽 레일 — plan/UI.md §4.4. 페이지 7개 + 숫자키, 접으면 아이콘만(56px). 접어도 링크마다 접근 이름이 있다.
+   * 접기·펼치기 단추는 상단 바 마크 오른쪽 아이콘 하나(railState.svelte.ts — 2026-09-27 대표님), 레일은 상태를 읽기만 한다.
    * 아래쪽에 데이터 신선도(모양·색·글자로 구별 — 색만으로 구별하지 않음)와 표면 스냅샷 as-of. 누르면 주의 목록,
    * 사유는 마우스 올림과 키보드 포커스 모두에서 툴팁으로 보인다. 폰(≤760px)에서는 숨고 하단 탭 바가 대신한다.
    */
@@ -9,25 +10,19 @@
   import { PAGES, tabPath, defaultTab, type PageId } from '../nav';
   import { now } from '../now.svelte';
   import { router } from '../router.svelte';
-  import { readString, writeString } from '../storage';
   import Skeleton from '../widgets/state/Skeleton.svelte';
   import { freshness } from './freshness';
   import { PAGE_ICON } from './icons';
   import { overlays } from './overlay.svelte';
+  import { rail } from './railState.svelte';
   import { tip } from './tooltip.svelte';
 
   let { onprefetch }: { onprefetch: (page: PageId) => void } = $props();
 
-  const stored = readString('railCollapsed');
-  let collapsed = $state(stored === null ? window.matchMedia('(max-width: 1100px)').matches : stored === '1');
+  const collapsed = $derived(rail.collapsed);
 
   const current = $derived(router.route.kind === 'page' ? router.route.page : null);
   const fresh = $derived(freshness(desk.safety, desk.ws));
-
-  function toggle() {
-    collapsed = !collapsed;
-    writeString('railCollapsed', collapsed ? '1' : '0');
-  }
 
   function pageHref(id: PageId): string {
     return id === 'analysis' ? '/analysis' : tabPath(id, defaultTab(id));
@@ -40,7 +35,7 @@
   }
 </script>
 
-<nav class="rail" class:collapsed aria-label="페이지">
+<nav id="desk-rail" class="rail" class:collapsed aria-label="페이지">
   <ul class="pages">
     {#each PAGES as p (p.id)}
       <li>
@@ -83,10 +78,6 @@
           <span class="asof"><Skeleton width="120px" height="12px" /></span>
         {/if}
       </span>
-    </button>
-    <button type="button" class="collapse" onclick={toggle} aria-expanded={!collapsed} aria-label={collapsed ? '레일 펼치기' : '레일 접기'}>
-      <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d={collapsed ? 'M8 5l5 5-5 5' : 'M12 5 7 10l5 5'} /></svg>
-      <span class="lbl">접기</span>
     </button>
   </div>
 </nav>
@@ -260,21 +251,6 @@
     text-overflow: ellipsis;
   }
 
-  .collapse {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    height: 36px;
-    padding: 0 10px;
-    border-radius: var(--r-panel);
-    color: var(--ink3);
-    transition: background var(--dur-hover) var(--ease);
-  }
-
-  .collapse:hover {
-    background: var(--s1);
-    color: var(--ink);
-  }
 
   @media (max-width: 760px) {
     .rail {

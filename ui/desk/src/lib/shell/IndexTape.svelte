@@ -10,17 +10,18 @@
    *   튐 없음)으로 기본 흐름에 복귀하고, 마우스가 테이프 위에 있으면 정지로 복귀한다. 복귀가 끝나면 rAF 를 놓는다.
    * - 4px 이상 끈 누름은 클릭으로 치지 않는다. touch-action: pan-y(세로 스크롤은 브라우저, 가로 끌기는 테이프).
    * - 화면 밖·숨은 탭·팝오버 열림 = 일시정지. 모션 줄이기 = 흐름·가속 없이 손으로 가로 스크롤.
-   * - 값이 바뀐 항목만 600ms 배경 플래시. null 값은 "—" + blank_reason. STALE = §4.6 호박 칩(as-of 또는 거래일),
-   *   CLOSE·MISSING = 상태 원문 칩. 색·화살표와 등락 글자는 같은 필드(change_pct)를 기준으로 한다.
+   * - 값이 바뀐 항목만 600ms 배경 플래시. null 값은 "—" + blank_reason. 테이프에는 지수 값만 싣는다(2026-09-27 대표님 —
+   *   "지연"·경고 칩 없음): STALE = 호박 점 · MISSING = 빈 원 하나(Mark passive), CLOSE·LIVE = 표지 없음. 상태·as-of·거래일·사유
+   *   전문은 그 항목의 툴팁·접근 이름(올림·포커스)과 P-08. 색·화살표와 등락 글자는 같은 필드(change_pct)를 기준으로 한다.
    */
   import { untrack } from 'svelte';
   import { TAPE_KEYS, changeShown, type IndexItem } from '../data/contracts';
   import { desk, retryTopic } from '../data/client.svelte';
   import { describeError } from '../data/protocol';
-  import { direction, kstStamp, level, pct, tradeDay } from '../format';
+  import { ago, direction, kstStamp, level, pct } from '../format';
   import ErrorState from '../widgets/state/ErrorState.svelte';
   import Skeleton from '../widgets/state/Skeleton.svelte';
-  import StaleChip from '../widgets/state/StaleChip.svelte';
+  import Mark from '../widgets/state/Mark.svelte';
   import { overlays } from './overlay.svelte';
   import { prefs } from './prefs.svelte';
   import { clampRate, dragRate, springSettled, springStep, wheelImpulse, type SpringState } from './rewamp';
@@ -290,9 +291,12 @@
     return parts.join(' ');
   }
 
-  /** 툴팁 = 거래일 · 등락 기준 · 사유(있는 것만). */
+  /** 툴팁 = 상태(실시간 외) · 거래일 · 등락 기준 · 사유(있는 것만) — 테이프에 칩이 없으므로 상태는 여기서 말한다. */
   function hint(it: IndexItem): string | null {
     const parts: string[] = [];
+    if (it.status === 'STALE') parts.push(it.as_of ? `지연 · as-of ${kstStamp(it.as_of)} (${ago(it.as_of)})` : '지연');
+    else if (it.status === 'CLOSE') parts.push('마감값');
+    else if (it.status !== 'LIVE') parts.push(say('status', it.status));
     if (it.trade_date) parts.push(`${it.trade_date} 일봉 종가`);
     if (it.change_basis) parts.push(`등락 기준: ${it.change_basis}`);
     if (it.blank_reason) parts.push(it.blank_reason);
@@ -318,6 +322,7 @@
     </div>
   {:else}
     {#if strip.kind === 'error'}
+      <!-- 갱신 실패 = 테이프 앞 호박 점 하나(글자 칩 없음) — 누르면 다시 시도, 사유는 툴팁. -->
       <button
         type="button"
         class="feed-err"
@@ -325,8 +330,7 @@
         use:tip={`갱신 실패 — ${describeError(strip.error)}. 마지막 수신값을 흐리게 표시 중. 누르면 다시 시도`}
         aria-label="지수 테이프 갱신 실패 — 다시 시도"
       >
-        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 1.5 11 10.5H1Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" /><path d="M6 5v2.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /><circle cx="6" cy="8.9" r=".7" fill="currentColor" /></svg>
-        갱신 실패
+        <span class="err-dot" aria-hidden="true"></span>
       </button>
     {/if}
     <div
@@ -399,12 +403,10 @@
           {#if dir === 'up'}<span aria-hidden="true">▲</span>{:else if dir === 'down'}<span aria-hidden="true">▼</span>{/if}{pct(it.change_pct)}
         </span>
       {/if}
-      {#if it.status === 'LIVE'}
-        <span class="live-dot" aria-hidden="true"></span>
-      {:else if it.status === 'STALE'}
-        <StaleChip asOf={it.as_of} tradeDate={it.trade_date} />
-      {:else}
-        <span class="st st-{it.status.toLowerCase()}">{it.status === 'CLOSE' ? '마감' : say('status', it.status)}{#if it.trade_date}{' '}{tradeDay(it.trade_date)}{/if}</span>
+      {#if it.status === 'STALE'}
+        <Mark passive tone="warn" reason="지연" />
+      {:else if it.status === 'MISSING'}
+        <Mark passive tone="muted" reason="값 없음" />
       {/if}
     </button>
   </li>
@@ -420,16 +422,19 @@
 
   .feed-err {
     flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    margin-right: 4px;
-    padding: 4px 6px;
-    border-radius: var(--r-chip);
-    font-size: var(--fs-12);
-    color: var(--warn);
-    background: var(--warn-soft);
-    white-space: nowrap;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    margin-right: 2px;
+    border-radius: 50%;
+  }
+
+  .err-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--warn);
   }
 
   .tape-state {
@@ -589,22 +594,5 @@
     margin-right: 2px;
   }
 
-  .live-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--live);
-  }
 
-  .st {
-    font: 500 var(--fs-12) / 1 var(--f-mono);
-    border-radius: var(--r-chip);
-    padding: 2px 4px;
-  }
-
-  .st-close,
-  .st-missing {
-    color: var(--ink3);
-    background: var(--s2);
-  }
 </style>

@@ -13,6 +13,25 @@ class TooltipState {
 
 export const tooltip = new TooltipState();
 
+/**
+ * 누르면 곧바로 보이기(지연 없음) — 손가락에는 올림(hover)이 없어 상태 표지(Mark)의 사유를 누름으로 연다(2026-09-27 대표님
+ * "사유는 올리거나 누르면"). 같은 요소를 다시 누르면 닫는다. 바깥 누름·스크롤·blur 는 `tip` 이 닫는다.
+ */
+export function toggleTipNow(node: HTMLElement, text: string | null): void {
+  if (!text) return;
+  if (tooltip.owner === node && tooltip.text !== null) {
+    tooltip.owner = null;
+    tooltip.text = null;
+    tooltip.rect = null;
+    node.removeAttribute('aria-describedby');
+    return;
+  }
+  tooltip.owner = node;
+  tooltip.text = text;
+  tooltip.rect = node.getBoundingClientRect();
+  node.setAttribute('aria-describedby', TOOLTIP_ID);
+}
+
 /** 원래 포커스를 받는 요소(링크·단추·입력·summary·tabindex 지정). */
 const NATIVE_FOCUSABLE = 'a[href], button, input, select, textarea, summary, [tabindex]';
 

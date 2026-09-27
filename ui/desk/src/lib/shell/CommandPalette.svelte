@@ -106,7 +106,7 @@
           id: `page-${p.id}`,
           group: 'page',
           label: p.label,
-          sub: p.question,
+          sub: p.tabs.map((t) => t.label).join(' · '),
           badge: p.key,
           run: () => openPath(pagePath, p.label),
         });

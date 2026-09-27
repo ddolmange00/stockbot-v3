@@ -3,6 +3,8 @@
    * 보드 구획 — 머리(영문 표지 · 이름 · 연결 상태 · 이동 링크) + 몸통. 박스 없이 위 가는 선과 여백으로 나눈다.
    * 접힌 구획은 머리 한 줄만 보이고 [펼치기]로 연다. 머리 오른쪽 문구 = 값이 오기 전에는 받을 조회 모델 이름, 값이 오면
    * 구획 상태 한 줄(§15 state — 상태 색 · as-of · 사유). 문구는 말줄임 없이 접힌다.
+   * 상태 색은 앞의 작은 점에만 싣고 글자는 흐리게 둔다(2026-09-27 대표님 "주의 문구가 사방에 너무 많아" — 칸마다 호박 글자 없음).
+   * `lead` = 이름 바로 옆에 붙는 짧은 머리 정보(세션 요약의 세션 · 기준일 · as-of 등).
    */
   import type { Snippet } from 'svelte';
   import { router } from '../../router.svelte';
@@ -17,6 +19,7 @@
     folded = false,
     ontoggle,
     action,
+    lead,
     children,
   }: {
     id: ZoneId;
@@ -28,6 +31,8 @@
     ontoggle?: () => void;
     /** 머리 오른쪽 이동 링크(전체 보기 등). 앱 안 주소만. */
     action?: { href: string; label: string };
+    /** 이름 바로 옆 한 줄(작은 글씨) — 머리 정보. */
+    lead?: Snippet;
     children: Snippet;
   } = $props();
 
@@ -40,6 +45,7 @@
       <span class="eyebrow" aria-hidden="true">{ZONES[id].eyebrow}</span>
       <h2 id="zone-{id}-t">{title}</h2>
     </div>
+    {#if lead}<div class="lead">{@render lead()}</div>{/if}
     {#if line}
       <span class="meta tone-{line.tone}" use:tip={line.tip}><span class="dot" aria-hidden="true"></span>{line.text}</span>
     {:else}
@@ -124,12 +130,18 @@
     color: var(--ok);
   }
 
-  .tone-warn {
+  .tone-warn .dot {
     color: var(--warn);
   }
 
-  .tone-crit {
+  .tone-crit .dot {
     color: var(--crit);
+  }
+
+  .lead {
+    flex: 0 1 auto;
+    min-width: 0;
+    padding-bottom: 2px;
   }
 
   .tone-muted .dot {

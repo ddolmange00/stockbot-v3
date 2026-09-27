@@ -203,6 +203,8 @@ export interface RuntimeAccount {
   accrued_fee: string;
   realized_pnl: string;
   revision: number;
+  /** 열린 로트 평가 손익 합계(선택 필드 — 평가 생산자가 실을 때만, 없으면 null · 사유는 `gaps.unrealized_pnl`). */
+  unrealized_pnl: string | null;
 }
 
 function parseAccount(value: unknown, path: string): RuntimeAccount | null {
@@ -218,6 +220,7 @@ function parseAccount(value: unknown, path: string): RuntimeAccount | null {
     accrued_fee: decimal(has(o, 'accrued_fee', p), `${p}.accrued_fee`),
     realized_pnl: decimal(has(o, 'realized_pnl', p), `${p}.realized_pnl`),
     revision: num(has(o, 'revision', p), `${p}.revision`),
+    unrealized_pnl: decimalOrNull(opt(o, 'unrealized_pnl'), `${p}.unrealized_pnl`),
   }));
 }
 
@@ -370,6 +373,8 @@ export interface PositionRow {
   initial_risk_1r: string;
   per_share_risk: string | null;
   mark: string | null;
+  /** 평가 손익(선택 필드 — 평가 생산자가 실을 때만, 없으면 null · 사유는 `gaps.unrealized_pnl`). */
+  unrealized_pnl: string | null;
   phase: string;
   sleeve: string;
   kill: string;
@@ -408,6 +413,7 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     initial_risk_1r: decimal(has(o, 'initial_risk_1r', path), `${path}.initial_risk_1r`),
     per_share_risk: decimalOrNull(has(o, 'per_share_risk', path), `${path}.per_share_risk`),
     mark: decimalOrNull(has(o, 'mark', path), `${path}.mark`),
+    unrealized_pnl: decimalOrNull(opt(o, 'unrealized_pnl'), `${path}.unrealized_pnl`),
     phase: str(has(o, 'phase', path), `${path}.phase`),
     sleeve: str(has(o, 'sleeve', path), `${path}.sleeve`),
     kill: str(has(o, 'kill', path), `${path}.kill`),

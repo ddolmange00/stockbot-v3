@@ -21,9 +21,10 @@ export const ZONES: Record<ZoneId, ZoneDef> = {
   B: { title: '시가 갭 예보', eyebrow: 'Gap forecast', model: 'ui.briefing.v1 gap_forecast' },
   C: { title: '섹터 강도', eyebrow: 'Sectors', model: 'ui.sector_flow.v1 kr_rs · us_sectors' },
   D: { title: '수급', eyebrow: 'Flows', model: 'ui.sector_flow.v1 flows' },
-  E: { title: '오늘 일정', eyebrow: 'Today', model: 'ui.calendar.v1' },
-  F: { title: '핵심 이벤트', eyebrow: 'Events', model: 'ui.event_radar.v1 top5' },
-  G: { title: '봇', eyebrow: 'Bot', model: 'ui.automation.v1 · ui.safety.v1' },
+  // 2026-09-27 대표님: 오늘 일정은 핵심 이벤트로 합치고(F), 그 자리에 이 달 달력(E), 봇 칸 대신 보유(G — 봇 상태는 상단 바).
+  E: { title: '일정 달력', eyebrow: 'Calendar', model: 'ui.calendar.v1' },
+  F: { title: '핵심 이벤트', eyebrow: 'Events', model: 'ui.event_radar.v1 top5 · ui.calendar.v1 오늘' },
+  G: { title: '보유', eyebrow: 'Holdings', model: 'ui.runtime_auto.v1 positions' },
   H: { title: '후보', eyebrow: 'Candidates', model: 'ui.candidate_row.v1 top5' },
   I: { title: '세션 요약', eyebrow: 'Session brief', model: 'ui.briefing.v1 session_summary' },
   J: { title: '야간·외부', eyebrow: 'Night context', model: 'ui.briefing.v1 external' },
@@ -88,6 +89,15 @@ export function boardBasis(ms: MarketSession | null, blankReason: string | null 
     return { key: 'us_night', rule: SESSION_RULES.us_night, why: phases };
   }
   return fallback(`${phases} — 매핑 표에 없는 세션`);
+}
+
+/**
+ * 보드 격자 영역(TodayBoard 의 이름 붙은 영역, 위→아래 · 왼→오른) — 탭마다 다른 것은 국장 탭뿐: 수급(flows — 국장 원천만,
+ * 2026-09-27 대표님 "통합에서 수급 빼고 국장은 시장과 수급을 한 줄에")과 야간·외부(night — 국장 종목만).
+ */
+export function boardAreas(market: BriefMarket): string[] {
+  const kr = market === 'KR';
+  return ['summary', 'side', 'market', ...(kr ? ['flows'] : []), 'sectors', 'today', 'events', 'cands', 'gap', ...(kr ? ['night'] : [])];
 }
 
 /** C 칸 생산 모양(§15 — kr_rs.sectors 25 · us_sectors rows 11): 골격 행 수이자 값 목록 칸의 최소 높이(CLS 0). */

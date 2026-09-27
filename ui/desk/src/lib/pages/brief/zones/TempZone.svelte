@@ -13,7 +13,10 @@
    * 국장 시장 수준 값(ui.market_context.v1, DAT-22 — 2026-09-24 대표님 "국장정보만 들어갈거면 … 그냥 시장탭에 두면 되는거
    * 아니야?")도 이 줄에: VKOSPI = 게이지 앞 칸(미장 VIX 자리와 같은 결, 장중 실시간 또는 거래일 종가 + KIS 전일 대비율, 누르면 추이
    * 팝오버), KOSPI·KOSDAQ 칸 아래 = 시장 폭(상승·보합·하락 막대 + 상승·하락 종목 수, 나머지는 툴팁)과 장이 열리기 전(서버가 낡았다고
-   * 보기 전)만 장전 예상 등락률. 수급 표는 국장만(미장은 원천이 없어 칸을 두지 않는다 — 2026-09-24 대표님 "미장쪽은 수급칸 지워").
+   * 보기 전)만 장전 예상 등락률. 수급 표는 국장 탭에서만 이 줄 오른쪽 D 칸으로 선다(TodayBoard — 2026-09-27 대표님 "수급은 국장만,
+   * 시장과 수급을 한 줄에"). 통합·미장 탭에는 수급이 없다.
+   * 공탐 이름 = 국장 공탐지수 · 미장 공탐지수(2026-09-27 대표님 — 원천 CNN 은 상세 팝오버에만).
+   * 낡은 값은 글자 "지연" 대신 시각 옆 호박 점 하나(사유·as-of 는 칸 툴팁 — §4.6 2026-09-27).
    * 등락 = 한국 관례 색(기준 없는 야간선물·perp 등락은 싣지 않음), 상태·시각은 자연어 한 줄(STALE 이면 "지연 · as-of").
    * 값이 바뀐 칸만 600ms 플래시. 누르면 P-08 지수 팝오버.
    */
@@ -35,7 +38,7 @@
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import FearGreedGauge from '../../../widgets/FearGreedGauge.svelte';
-  import FlowZone from './FlowZone.svelte';
+  import Mark from '../../../widgets/state/Mark.svelte';
   import { ZONES, type ZoneId } from '../board';
   import TopicBody from '../TopicBody.svelte';
   import { generatedLine } from '../view';
@@ -52,10 +55,10 @@
   /** 시장 줄 끝 게이지의 생산자 key — 미장은 생산자가 없어 늘 계약 공백. */
   const GAUGE_KEY: Readonly<Record<'KR' | 'US', string>> = { KR: 'KR_FEAR_GREED', US: 'US_FEAR_GREED' };
   /** 시장 줄 끝 게이지 = lake 의 공포·탐욕(DAT-22) — 국장 KOSPI(서버 산출) · 미장 CNN. */
-  const GAUGE_LABEL: Readonly<Record<'KR' | 'US', string>> = { KR: 'KOSPI 공포·탐욕', US: 'CNN 공포·탐욕' };
+  const GAUGE_LABEL: Readonly<Record<'KR' | 'US', string>> = { KR: '국장 공탐지수', US: '미장 공탐지수' };
   const GAUGE_TIP: Readonly<Record<'KR' | 'US', string>> = {
-    KR: '서버 산출 7지표(모멘텀 · 주가 강도 · 시장 폭 · 풋/콜 · 변동성 · 정크본드 수요 · 안전자산 수요), 장중 실시간 — 0 공포 · 100 탐욕',
-    US: 'CNN Fear & Greed(수집 job → lake) — 0 공포 · 100 탐욕',
+    KR: 'KOSPI 공포·탐욕 — 7지표(모멘텀 · 주가 강도 · 시장 폭 · 풋/콜 · 변동성 · 정크본드 수요 · 안전자산 수요), 장중 실시간 — 0 공포 · 100 탐욕. 누르면 출처·추이·구성',
+    US: '미장 공포·탐욕 — 0 공포 · 100 탐욕. 누르면 출처·추이·구성 7지표',
   };
   const mc = $derived(desk.marketContext.env?.data ?? null);
   /** 국장 보드 칸(생산자 key) → 시장 폭·장전 예상 보드. */
@@ -126,15 +129,16 @@
    * `full` = 툴팁 문장(초까지의 시각 · 나이).
    */
   function when(it: IndexItem): { text: string; full: string; tone: 'ok' | 'warn' | 'muted' } {
+    // 낡은 값의 글자는 시각만 — "지연" 은 옆 호박 점(Mark)과 툴팁(full)이 말한다.
     if (it.status === 'LIVE') {
       if (it.as_of) return { text: short(it.as_of), full: `${kstStamp(it.as_of, now.ms)} · ${ago(it.as_of, now.ms)}`, tone: 'ok' };
       const t = it.trade_date ? `${tradeDay(it.trade_date)} 종가` : '실시간';
       return { text: t, full: t, tone: 'ok' };
     }
     if (it.status === 'STALE') {
-      if (it.as_of) return { text: `지연 ${short(it.as_of)}`, full: `지연 · as-of ${kstStamp(it.as_of, now.ms)} (${ago(it.as_of, now.ms)})`, tone: 'warn' };
-      const t = it.trade_date ? `지연 · ${tradeDay(it.trade_date)} 종가` : '지연 · 시각 없음';
-      return { text: t, full: t, tone: 'warn' };
+      if (it.as_of) return { text: short(it.as_of), full: `지연 · as-of ${kstStamp(it.as_of, now.ms)} (${ago(it.as_of, now.ms)})`, tone: 'warn' };
+      const t = it.trade_date ? `${tradeDay(it.trade_date)} 종가` : '시각 없음';
+      return { text: t, full: `지연 · ${t}`, tone: 'warn' };
     }
     if (it.status === 'CLOSE') {
       const t = it.trade_date ? `${tradeDay(it.trade_date)} 마감` : '마감값';
@@ -171,11 +175,12 @@
   }
 
   /** lake 값의 시각 한 줄 — 일별 = "〈거래일〉 종가", 서버가 낡았다고 보면 "지연", 장이 닫혀 마지막 장의 값이면 "마감". */
-  function lakeWhen(pick: { value: FeatureValue; basis: 'live' | 'daily' }): { text: string; tone: 'warn' | 'muted' } {
+  function lakeWhen(pick: { value: FeatureValue; basis: 'live' | 'daily' }): { text: string; full: string; tone: 'warn' | 'muted' } {
     const v = pick.value;
     const at = pick.basis === 'daily' ? `${tradeDay(kstDay(Date.parse(v.ts)))} 종가` : kstStamp(v.ts, now.ms);
-    if (v.stale) return { text: `지연 · ${at}`, tone: 'warn' };
-    return { text: v.market_closed ? `${at} 마감` : at, tone: 'muted' };
+    if (v.stale) return { text: at, full: `지연 · ${at}`, tone: 'warn' };
+    const t = v.market_closed ? `${at} 마감` : at;
+    return { text: t, full: t, tone: 'muted' };
   }
 </script>
 
@@ -215,7 +220,7 @@
                         {#if dir === 'up'}<span aria-hidden="true">▲ </span>{:else if dir === 'down'}<span aria-hidden="true">▼ </span>{/if}{pct(it.change_pct)}
                       {/if}
                     </span>
-                    <span class="when tone-{w.tone}">{w.text}</span>
+                    <span class="when">{#if w.tone === 'warn'}<Mark passive tone="warn" reason={w.full} />{/if}{w.text}</span>
                   </button>
                   {#if pre && pre.change.value !== null}
                     {@const pd = direction(pre.change.value)}
@@ -245,7 +250,7 @@
                       <span class="slbl">{s.label}</span>
                       <span class="sval tnum">{s.value !== null ? level(s.value) : '—'}</span>
                       <span class="schg tnum {changeShown(s) && s.change_pct !== null ? sd : 'none'}">{changeShown(s) && s.change_pct !== null ? pct(s.change_pct) : '—'}</span>
-                      {#if s.status !== 'LIVE'}<span class="swhen tone-{sw.tone}">{sw.text}</span>{/if}
+                      {#if s.status !== 'LIVE'}<span class="swhen">{#if sw.tone === 'warn'}<Mark passive tone="warn" reason={sw.full} />{/if}{sw.text}</span>{/if}
                     </button>
                   {/each}
                 </div>
@@ -259,7 +264,7 @@
                     type="button"
                     class="q"
                     class:dim={vk.value.stale}
-                    aria-label="VKOSPI {level(vk.value.value)} {vc === null ? '' : pct(vc)} {vw.text} — 누르면 추이"
+                    aria-label="VKOSPI {level(vk.value.value)} {vc === null ? '' : pct(vc)} {vw.full} — 누르면 추이"
                     aria-haspopup="dialog"
                     use:tip={'KOSPI200 옵션 가격에 담긴 앞으로 30일 예상 변동성(연율 %) — 흔히 한국형 공포지수. 공포·탐욕 지수 안의 변동성 지표가 이 값을 쓴다'}
                     onclick={(e) => openLake(e, 'vkospi')}
@@ -273,7 +278,7 @@
                         {#if vd === 'up'}<span aria-hidden="true">▲ </span>{:else if vd === 'down'}<span aria-hidden="true">▼ </span>{/if}{pct(vc)}
                       {/if}
                     </span>
-                    <span class="when tone-{vw.tone}">{vw.text}</span>
+                    <span class="when">{#if vw.tone === 'warn'}<Mark passive tone="warn" reason={vw.full} />{/if}{vw.text}</span>
                   </button>
                 </div>
               {/if}
@@ -290,10 +295,10 @@
                   >
                     <FearGreedGauge score={fg.value.value} reason={fg.value.value === null ? '산출 지표가 모자라 값 없음' : null} dim={fg.value.stale} />
                   </button>
-                  <span class="when tone-{fw.tone}">{fw.text}</span>
+                  <span class="when">{#if fw.tone === 'warn'}<Mark tone="warn" reason={fw.full} />{/if}{fw.text}</span>
                 {:else}
                   <FearGreedGauge score={null} reason="{GAUGE_LABEL[row.market]} 수집 기록 없음" />
-                  <span class="when tone-muted">{GAUGE_LABEL[row.market]} — 수집 기록 없음</span>
+                  <span class="when"><Mark tone="muted" text="값 없음" label={GAUGE_LABEL[row.market]} reason="수집 기록 없음" /></span>
                 {/if}
                 {#if row.market === 'KR' && row.gauge}
                   {@const g = row.gauge}
@@ -301,13 +306,11 @@
                   <button type="button" class="night" aria-label={describe(g)} use:tip={['생산자 야간 합성(야간선물·토큰화 perp·美 선물·VIX·GDR 등가 평균)', gw.full, hint(g)].filter(Boolean).join(' · ')} onclick={(e) => open(e, g)}>
                     <span class="nl">야간 심리</span>
                     <span class="nv tnum">{g.value !== null ? level(g.value) : '—'}</span>
-                    <span class="swhen tone-{gw.tone}">{gw.text}</span>
+                    <span class="swhen">{#if gw.tone === 'warn'}<Mark passive tone="warn" reason={gw.full} />{/if}{gw.text}</span>
                   </button>
                 {/if}
               </div>
             </div>
-            <!-- 그 시장의 수급(2026-09-24 대표님 "수급은 국장,미장 시장 안에 같이") — 국장만(KOSPI·KOSDAQ 표). 미장은 원천이 없어 칸을 두지 않는다. -->
-            {#if row.market === 'KR'}<div class="flows"><FlowZone market={row.market} embedded /></div>{/if}
           </div>
         {/each}
       </div>
@@ -344,12 +347,6 @@
     border-left: 1px solid var(--line2);
   }
 
-  .flows {
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid var(--line);
-    min-width: 0;
-  }
 
   .gname {
     font-size: var(--fs-12);
@@ -424,10 +421,6 @@
     line-height: 16px;
     color: var(--ink3);
     overflow-wrap: anywhere;
-  }
-
-  .tone-warn {
-    color: var(--warn);
   }
 
   /* 파생 한 줄 = 이름(한 줄) → 값 · 등락 → 상태(지연일 때). */

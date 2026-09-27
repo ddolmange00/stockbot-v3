@@ -298,10 +298,21 @@
     overflow-wrap: anywhere;
   }
 
+  /* 단위 알림 = 흐린 글자 + 앞 호박 점(§4.6 2026-09-27 — 호박 글자 없음). */
   .flag {
-    color: var(--warn);
-    font-weight: 500;
+    color: var(--ink2);
     border-bottom: 1px dotted currentColor;
+  }
+
+  .flag::before {
+    content: '';
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 5px;
+    border-radius: 50%;
+    vertical-align: 1px;
+    background: var(--warn);
   }
 
   .up {

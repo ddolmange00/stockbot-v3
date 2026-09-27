@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 서브탭 자리표시 — 이 서브탭의 질문, 명세(§5)의 영역 배치(12열 폭 그대로), 연결 단계(§13).
+   * 서브탭 자리표시 — 명세(§5)의 영역 배치(12열 폭 그대로), 연결 단계(§13).
    * 값·수치를 만들지 않는다: 영역 칸에는 명세 문구만 있고, 데이터 칸은 연결될 조회 모델 이름이다.
    */
   import ContractGap from '../widgets/state/ContractGap.svelte';
@@ -8,7 +8,7 @@
   import { STAGES } from './stages';
   import type { SubtabSpec, ZoneSpec } from './types';
 
-  let { spec, pageQuestion }: { spec: SubtabSpec; pageQuestion: string } = $props();
+  let { spec }: { spec: SubtabSpec } = $props();
 
   const stage = $derived(STAGES[spec.stage]);
 
@@ -21,11 +21,6 @@
 
 <div class="ph">
   <div class="intro">
-    {#if spec.question}
-      <p class="q"><span class="k">이 서브탭의 질문</span><span class="v">{spec.question}</span></p>
-    {:else}
-      <p class="q"><span class="k">페이지 질문</span><span class="v">{pageQuestion}</span></p>
-    {/if}
     {#if spec.summary}<p class="sum">{spec.summary}</p>{/if}
     <p class="stage">
       <span class="chip">단계 {spec.stage}에서 연결</span>
@@ -103,23 +98,6 @@
     max-width: 96ch;
   }
 
-  .q {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 12px;
-  }
-
-  .q .k {
-    font-size: var(--fs-13);
-    color: var(--ink3);
-  }
-
-  .q .v {
-    font-size: var(--fs-18);
-    color: var(--ink);
-    font-weight: 500;
-  }
 
   .sum {
     color: var(--ink2);

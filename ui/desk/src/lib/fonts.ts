@@ -10,13 +10,13 @@ import { PAGES } from './nav';
 const UI_TEXT =
   '종목·페이지 검색 요청 계약 공백 세션 모드 주문 정상 주의 확인 중 확인됨 경보 조치 요청 스냅샷 외 건 자세히 ' +
   '마지막 수신값 포함 최신 기준 초과 연결 끊김 as-of 없음 초 분 시간 일 전 방금 접기 펼치기 ' +
-  '이 서브탭의 질문 페이지 질문 단계 에서 연결 완료 조건 데이터 누르면 비어 있음 사유 미제공 다시 시도 ' +
+  '단계 에서 연결 완료 조건 데이터 누르면 비어 있음 사유 미제공 다시 시도 ' +
   '자동 재시도 안 함 후 갱신 실패 지수 항목 없음 본문으로 건너뛰기 더보기 변경 스트림 표면 러너 가동 정지 ' +
   '계좌 동기화 응답 대기 계속 진행 아무 키나 누르면 건너뜁니다 미지원 국장 미장 브라우저 시계 기준 ' +
   '정규 마감 주간 프리 애프터 미상 데이터 임포터 상태 등락 일봉 종가 거래일 야간선물';
 
 export function shellText(): string {
-  const nav = PAGES.flatMap((p) => [p.label, p.short, p.question, ...p.tabs.map((t) => t.label)]).join(' ');
+  const nav = PAGES.flatMap((p) => [p.label, p.short, ...p.tabs.map((t) => t.label)]).join(' ');
   return `${nav} ${UI_TEXT} ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789`;
 }
 

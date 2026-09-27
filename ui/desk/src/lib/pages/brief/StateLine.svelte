@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 구획 상태 한 줄(§15 state · §4.6) — 상태 색 점 + "LIVE · as-of …" + 기준일. STALE 이면 호박색, 사유는 문장과 툴팁(키보드 포커스로도).
+   * 구획 상태 한 줄(§15 state · §4.6) — 상태 색 점 + "LIVE · as-of …" + 기준일. STALE 이면 호박 점(글자는 흐리게), 사유는 문장과 툴팁(키보드 포커스로도).
    * 구획이 없어 상태가 null 이면 `missing` 문장(사유)을 흐리게.
    */
   import type { SectionState } from '../../data/briefing';
@@ -53,11 +53,12 @@
     color: var(--ok);
   }
 
-  .tone-warn {
+  /* 상태 색은 점에만 — 글자는 흐리게(§4.6 2026-09-27 "주의 문구가 사방에 너무 많아"). */
+  .tone-warn .dot {
     color: var(--warn);
   }
 
-  .tone-crit {
+  .tone-crit .dot {
     color: var(--crit);
   }
 

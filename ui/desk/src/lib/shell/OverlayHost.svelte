@@ -26,6 +26,12 @@
   }
   const eventModule = () => (eventModal ??= loadEventModal());
   const sectorModule = () => (sectorModal ??= loadSectorModal());
+  // 오늘 보드 E 달력 날짜 팝오버 — 브리핑 청크 몫이라 처음 열 때 받는다.
+  let calendarDay: ReturnType<typeof loadCalendarDay> | null = null;
+  function loadCalendarDay() {
+    return import('../pages/brief/CalendarDayPopover.svelte');
+  }
+  const calendarDayModule = () => (calendarDay ??= loadCalendarDay());
   // §16 러너 원천 드로어(P-02·03·04·05) — 자동매매 페이지에서 처음 열 때 받는다.
   let runtimeDrawer: ReturnType<typeof loadRuntimeDrawer> | null = null;
   function loadRuntimeDrawer() {
@@ -98,6 +104,13 @@
     <FearGreedPopover {entry} market={entry.content.market} />
   {:else if entry.content.type === 'lakeIndex'}
     <LakeIndexPopover {entry} name={entry.content.name} />
+  {:else if entry.content.type === 'calendarDay'}
+    {@const c = entry.content}
+    {#await calendarDayModule() then m}
+      <m.default {entry} date={c.date} market={c.market} />
+    {:catch e}
+      {@render loadFailed(entry.id, '일정 달력 팝오버', e)}
+    {/await}
   {:else if entry.content.type === 'more'}
     <MoreSheet {entry} />
   {:else if entry.content.type === 'event'}

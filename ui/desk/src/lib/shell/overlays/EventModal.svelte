@@ -5,6 +5,8 @@
    * 사건: 유형·시각(처음 본 시각 따로)·출처 · 분류 칩(해석 아님) · 4단 해석(원문 기반 칸만, 빈 칸은 생산자 사유 원문) ·
    *   영향 종목 칩(→ 모달을 닫고 P-01) · 반응 · 원문 발췌(접힘) · AI 메모(제목 기반 — 4단 밖) · [원문 열기 ↗](https 만).
    * 일정: 예상(설문)·모델 예측·발표·이전(수정) · 결정론 해석 · 발표 뒤 반응 · 출처(원 코드는 제목 툴팁).
+   *   2026-09-27 대표님 "원 코드·JSON 말고": 해석 코드(MATCHED_CONSENSUS · CONFIRMED_RISK_OFF · T30M_OBSERVED · 규칙 판)와 출처 코드는
+   *   사전 말(원 코드는 툴팁), 발표 뒤 반응은 축 × 창(+5분·+30분) 작은 표 + 대리 지표 설명 각주, 실적 원문은 이름표·값 줄.
    * 값이 없거나 최신 응답에서 사라졌으면 그렇다고 적는다(지어내지 않음).
    */
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
@@ -13,15 +15,16 @@
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { EVENT_TYPE_LABEL } from '../../pages/brief/EventLine.svelte';
-  import { calendarTitle, kstHm, withUnit } from '../../pages/brief/calendar';
+  import { CAL_INTERP, calendarTitle, earningsEntries, interpValue, kstHm, reactionCell, reactionTable, withUnit } from '../../pages/brief/calendar';
   import { STEP_LABELS, axisBasisLine, steps } from '../../pages/brief/event';
   import ValueView from '../../pages/brief/ValueView.svelte';
-  import { entriesText, jsonText } from '../../pages/brief/view';
+  import { jsonText } from '../../pages/brief/view';
   import SkKeyValues from '../../widgets/skeleton/SkKeyValues.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import Modal from '../Modal.svelte';
+  import { tip } from '../tooltip.svelte';
   import { overlays, type OverlayEntry } from '../overlay.svelte';
 
   let { entry, source, id }: { entry: OverlayEntry; source: 'events' | 'calendar'; id: string } = $props();
@@ -43,15 +46,9 @@
   /** 일정 값 + 행 단위(원문 그대로, 환산 없음) — 값이 없으면 "—". */
   const withRowUnit = (row: CalendarRow, value: unknown) => withUnit(value, row.unit) ?? '—';
 
-  /** 캘린더 결정론 해석 칸 — 응답에 있는 키만, 원문 이름 그대로. */
-  const CAL_INTERP: [string, string][] = [
-    ['what_changed', '무엇이 바뀌었나'],
-    ['surprise', '서프라이즈'],
-    ['revision', '수정'],
-    ['confirmation', '확인'],
-    ['reaction_quality', '반응 품질'],
-    ['policy_version', '정책 버전'],
-  ];
+  /** 출처·예측 원천 코드 → 사전 말(모르면 원문), 원 코드는 툴팁. */
+  const srcText = (v: unknown) => (typeof v === 'string' ? say('quality', v, v) : jsonText(v));
+  const rxTable = $derived(cal ? reactionTable(cal.reaction) : null);
 </script>
 
 <Modal {entry} {title}>
@@ -71,7 +68,7 @@
         <span class="tnum">{cal.date}{cal.at ? ` ${kstHm(cal.at)} KST` : ''}</span>
 
       {:else}
-        <span class="dim">{source === 'events' ? 'ui.event_radar.v1' : 'ui.calendar.v1'} · {id}</span>
+        <span class="dim">불러오는 중</span>
       {/if}
     </span>
   {/snippet}
@@ -164,11 +161,11 @@
       <dl class="kv">
         <div>
           <dt>예상(설문)</dt>
-          <dd class="tnum">{cal.expected ? withRowUnit(cal, cal.expected.survey_consensus) : '—'}{cal.expected?.consensus_source ? ` · ${jsonText(cal.expected.consensus_source)}` : ''}</dd>
+          <dd class="tnum">{cal.expected ? withRowUnit(cal, cal.expected.survey_consensus) : '—'}{#if cal.expected?.consensus_source}<span class="src" use:tip={`원 코드 ${jsonText(cal.expected.consensus_source)}`}> · {srcText(cal.expected.consensus_source)}</span>{/if}</dd>
         </div>
         <div>
           <dt>모델 예측</dt>
-          <dd class="tnum">{cal.expected ? withRowUnit(cal, cal.expected.model_nowcast) : '—'}{cal.expected?.model_nowcast_source ? ` · ${typeof cal.expected.model_nowcast_source === 'string' ? say('quality', cal.expected.model_nowcast_source, cal.expected.model_nowcast_source) : jsonText(cal.expected.model_nowcast_source)}` : ''}</dd>
+          <dd class="tnum">{cal.expected ? withRowUnit(cal, cal.expected.model_nowcast) : '—'}{#if cal.expected?.model_nowcast_source}<span class="src" use:tip={`원 코드 ${jsonText(cal.expected.model_nowcast_source)}`}> · {srcText(cal.expected.model_nowcast_source)}</span>{/if}</dd>
         </div>
         <div>
           <dt>발표</dt>
@@ -182,7 +179,7 @@
               : '—'}
           </dd>
         </div>
-        <div><dt>중요도</dt><dd class="dim">{cal.importance ?? '계약 공백 — 생산자 중요도 미제공'}</dd></div>
+        <div><dt>중요도</dt><dd class="dim">{cal.importance ?? '생산자 미제공'}</dd></div>
       </dl>
       {#if cal.blank_reason}<p class="dim">{cal.blank_reason}</p>{/if}
       {#if cal.interpretation}
@@ -190,29 +187,67 @@
         <section aria-labelledby="ev-{entry.id}-cal">
           <h3 id="ev-{entry.id}-cal">해석 — 결정론 규칙</h3>
           <dl class="kv">
-            {#each CAL_INTERP.filter(([k]) => Object.hasOwn(interp, k)) as [k, label] (k)}
-              <div><dt>{label}</dt><dd>{jsonText(interp[k])}</dd></div>
+            {#each CAL_INTERP.filter(([k]) => Object.hasOwn(interp, k)) as [k, label, domain] (k)}
+              <div><dt>{label}</dt><dd use:tip={typeof interp[k] === 'string' ? `원 코드 ${interp[k]}` : null}>{interpValue(interp[k], domain)}</dd></div>
             {/each}
           </dl>
         </section>
       {/if}
       <section aria-labelledby="ev-{entry.id}-rx">
         <h3 id="ev-{entry.id}-rx">발표 뒤 반응</h3>
-        {#if cal.reaction}
-          <p class="rx">
-            창 {Array.isArray(cal.reaction.windows_min) ? cal.reaction.windows_min.map((m) => `+${jsonText(m)}분`).join(' · ') : jsonText(cal.reaction.windows_min)}{cal
-              .reaction.captured_at
-              ? ` · 관측 ${kstStamp(cal.reaction.captured_at, now.ms)}`
-              : ''}
-          </p>
-          {#if cal.reaction.timeline !== null}<p class="rx">{jsonText(cal.reaction.timeline)}</p>{/if}
-          {#if cal.reaction.basis !== null}<p class="rx dim">{jsonText(cal.reaction.basis)}</p>{/if}
+        {#if cal.reaction && rxTable}
+          <!-- 축 × 창 표(발표 직전 대비 변화율 %) — 대리 지표 설명은 각주(생산자 근거 문장 원문). -->
+          <table class="rxt">
+            <caption class="visually-hidden">발표 뒤 반응 — 축별 변화율(%)</caption>
+            <thead>
+              <tr>
+                <th scope="col">축</th>
+                {#each rxTable.windows as w (w)}<th scope="col" class="end">+{w}분</th>{/each}
+              </tr>
+            </thead>
+            <tbody>
+              {#each rxTable.rows as r (r.axis)}
+                {@const ni = rxTable.notes.findIndex((n) => n.axis === r.axis)}
+                <tr>
+                  <th scope="row" use:tip={`원 코드 ${r.axis}`}>{r.label}{#if ni >= 0}<sup>{ni + 1}</sup>{/if}</th>
+                  {#each r.cells as c, j (j)}
+                    <td class="end tnum" class:up={c !== null && c > 0} class:down={c !== null && c < 0}>{reactionCell(c)}</td>
+                  {/each}
+                </tr>
+                {#if r.gap}<tr class="gap-row"><td colspan={rxTable.windows.length + 1}>{r.label} 값 없음 — {r.gap}</td></tr>{/if}
+              {/each}
+            </tbody>
+          </table>
+          {#if rxTable.notes.length}
+            <ol class="notes">
+              {#each rxTable.notes as n (n.axis)}<li>{n.label} — {n.text}</li>{/each}
+            </ol>
+          {/if}
+          {#if cal.reaction.captured_at}<p class="dim">관측 {kstStamp(cal.reaction.captured_at, now.ms)}</p>{/if}
+        {:else if cal.reaction}
+          <!-- 모양이 표로 옮길 수 없는 반응 원문 — 구조 렌더러(JSON 문자열로 찍지 않는다). -->
+          <div class="rest"><ValueView value={cal.reaction} /></div>
         {:else}
           <p class="dim">반응 관측 없음</p>
         {/if}
       </section>
-      {#if cal.earnings}<p class="rx">{entriesText(cal.earnings)}</p>{/if}
-      {#if cal.source?.attribution}<p class="dim">출처 — {typeof cal.source.attribution === 'string' ? say('quality', cal.source.attribution, cal.source.attribution) : jsonText(cal.source.attribution)}</p>{/if}
+      {#if cal.earnings}
+        <section aria-labelledby="ev-{entry.id}-earn">
+          <h3 id="ev-{entry.id}-earn">실적 일정</h3>
+          <dl class="kv">
+            {#each earningsEntries(cal.earnings) as e (e.key)}
+              <div><dt use:tip={`원 키 ${e.key}`}>{e.label}</dt><dd>{e.value}</dd></div>
+            {/each}
+          </dl>
+        </section>
+      {/if}
+      {#if cal.source && (cal.source.attribution || cal.source.quality || cal.source.status)}
+        <p class="dim">
+          출처 — {[cal.source.attribution, cal.source.quality].filter((x) => x !== null && x !== undefined).map(srcText).join(' · ')}{cal.source.status
+            ? ` · ${typeof cal.source.status === 'string' ? say('status', cal.source.status, cal.source.status) : jsonText(cal.source.status)}`
+            : ''}
+        </p>
+      {/if}
     {:else if topic.env !== null}
       <p class="dim">이 {source === 'events' ? '사건' : '일정'}이 최신 응답에 없습니다(id {id}).</p>
     {:else if error}
@@ -352,6 +387,67 @@
   .rest {
     margin-top: 6px;
     min-width: 0;
+  }
+
+  .src {
+    color: var(--ink3);
+  }
+
+  .rxt {
+    width: 100%;
+    max-width: 420px;
+    border-collapse: collapse;
+    font-size: var(--fs-13);
+  }
+
+  .rxt th,
+  .rxt td {
+    padding: 6px 8px;
+    text-align: left;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .rxt thead th {
+    font-size: var(--fs-12);
+    font-weight: 500;
+    color: var(--ink3);
+  }
+
+  .rxt tbody th {
+    font-weight: 400;
+    color: var(--ink2);
+  }
+
+  .rxt .end {
+    text-align: right;
+  }
+
+  .rxt .up {
+    color: var(--up);
+  }
+
+  .rxt .down {
+    color: var(--down);
+  }
+
+  .gap-row td {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  sup {
+    margin-left: 2px;
+    font-size: 10px;
+    color: var(--ink3);
+  }
+
+  .notes {
+    margin: 6px 0 0;
+    padding-left: 18px;
+    list-style: decimal;
+    font-size: var(--fs-12);
+    line-height: 1.5;
+    color: var(--ink3);
   }
 
   .raw {

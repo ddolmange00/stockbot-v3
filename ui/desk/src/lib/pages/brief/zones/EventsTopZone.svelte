@@ -1,66 +1,232 @@
 <script lang="ts">
   /**
-   * F 핵심 이벤트 5 — ui.event_radar.v1 `top5`(서버가 고른 순서 그대로 · 시장 선택으로 거름).
-   * 행 = 시각·유형·출처 · 제목 · 4단 해석 한 줄(원문 기반 문장만, 빈 칸은 생산자 사유 원문) · 영향 종목 칩.
-   * 행 → P-06 · 종목 칩 → P-01 · "전체 이벤트" = 칸 머리 링크. AI 메모(제목 기반)는 4단 밖이라 여기서는 싣지 않는다(P-06·이벤트 탭).
+   * F 핵심 이벤트 — 오늘 일정을 사건으로 합친 한 목록(2026-09-27 대표님 "오늘 일정은 핵심 이벤트에 합쳐"):
+   * 1) 다음 발표 한 줄(발표 시각이 지금 뒤인 첫 오늘 행 — 남은 시간 · 시각 · 시장 · 이름),
+   * 2) 오늘 일정(ui.calendar.v1 `date == today_kst` · 서버 순서 = 시각순) — 한 행 = 시각 · 시장 · 종류(지표발표 · 실적발표) · 이름 ·
+   *    예상→발표(원문 값),
+   * 3) 핵심 사건 5(ui.event_radar.v1 `top5` — 서버가 고른 순서 그대로) — 시각·유형·출처 · 제목 · 4단 해석 한 줄 · 영향 종목 칩.
+   * 모두 시장 선택으로만 거른다. 행 → P-06 · 종목 칩 → P-01 · "전체 이벤트" = 칸 머리 링크. 오늘 일정 중요도는 생산자가 주지 않아
+   * 칸마다 되풀이하지 않고 캘린더 탭에만 공백 표지로 둔다.
    */
   import { desk } from '../../../data/client.svelte';
+  import type { CalendarRow } from '../../../data/briefing';
+  import { currentError } from '../../../data/protocol';
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
+  import { overlays } from '../../../shell/overlay.svelte';
   import SkFeed from '../../../widgets/skeleton/SkFeed.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
+  import Mark from '../../../widgets/state/Mark.svelte';
+  import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
+  import { calendarTitle, calendarValue, kstHm } from '../calendar';
   import EventLine from '../EventLine.svelte';
+  import { DOT_LABEL, dotKind } from '../month';
   import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
-  import { generatedLine, sourcesLine, topRows, unknownMarketCount, unknownMarketNote } from '../view';
+  import { byMarket, generatedLine, nextRelease, remaining, sourcesLine, todayRows, topRows, unknownMarketCount, unknownMarketNote } from '../view';
   import Zone from '../Zone.svelte';
 
-  let { market, folded, ontoggle }: { market: BriefMarket; folded?: boolean; ontoggle?: () => void } = $props();
+  let { market }: { market: BriefMarket } = $props();
 
   const ID: ZoneId = 'F';
   const topic = $derived(desk.eventRadar);
+  const cal = $derived(desk.calendar);
   const rows = $derived(topic.env ? topRows(topic.env.data.items, topic.env.data.top5, market) : []);
   /** 서버 top5 중 시장 선택으로 빠진 시장 미상 사건(인물 원문 등) — 소리 없이 빼지 않는다(§15 화면 규칙(검수 반영)). */
   const unknown = $derived(topic.env ? unknownMarketNote(unknownMarketCount(topRows(topic.env.data.items, topic.env.data.top5, 'all'), market)) : null);
+  /** 오늘 = 서버 `today_kst` 만(브라우저 날짜로 대신하지 않는다). */
+  const today = $derived(cal.env?.data.today_kst ?? null);
+  const schedule = $derived(cal.env && today ? byMarket(todayRows(cal.env.data.rows, today), market) : []);
+  const next = $derived(nextRelease(schedule, now.ms));
   /**
-   * 칸 머리 = 원천 구획 상태(§15 state — 공시·뉴스·인물·지분·미장) + "핵심 n/5"(5건보다 적으면 그 사실) + 시장 미상 건수.
-   * 원천 절이 없으면 봉투 생성 시각.
+   * 칸 머리 = 사건 원천 구획 상태(§15 state — 공시·뉴스·인물·지분·미장) + "핵심 n/5"(5건보다 적으면 그 사실) + 오늘 일정 수 +
+   * 시장 미상 건수. 원천 절이 없으면 봉투 생성 시각.
    */
   const meta = $derived.by(() => {
     const env = topic.env;
     if (!env) return zoneMeta(ZONES[ID]);
-    const extra = [`핵심 ${rows.length}/5${rows.length < 5 ? ` — 5건 미만(서버 top5 ${env.data.top5.length}건)` : ''}`, unknown].filter(Boolean).join(' · ');
+    const extra = [
+      `핵심 ${rows.length}/5${rows.length < 5 ? ` — 5건 미만(서버 top5 ${env.data.top5.length}건)` : ''}`,
+      cal.env ? (today ? `오늘 일정 ${schedule.length}건` : '오늘 일정 — today_kst 없음') : null,
+      unknown,
+    ]
+      .filter(Boolean)
+      .join(' · ');
     return env.data.sources.length ? sourcesLine(env.data.sources, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
   });
+
+  function open(row: CalendarRow) {
+    overlays.open('modal', { type: 'event', source: 'calendar', id: row.id });
+  }
 </script>
 
-<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: '/brief/events', label: '전체 이벤트 →' }}>
-  <div class="list">
-    <TopicBody state={topic} topic="eventRadar">
-      {#snippet skeleton()}<SkFeed rows={5} />{/snippet}
-      {#snippet children(env)}
-        {#if rows.length === 0}
-          {#if env.data.blank_reason}
-            <Blank reason={env.data.blank_reason} compact />
+<Zone id={ID} title={ZONES[ID].title} {meta} action={{ href: '/brief/events', label: '전체 이벤트 →' }}>
+  <div class="stack">
+    <!-- 다음 발표 한 줄(카드 없이) — 남은 시간을 크게, 무엇인지는 그 옆에. -->
+    <div class="next">
+      {#if cal.env === null && currentError(cal) === null}
+        <Skeleton width="60%" height="16px" />
+      {:else if next}
+        {@const row = next.row}
+        <button type="button" class="nx" onclick={() => open(row)}>
+          <span class="k">다음 발표</span>
+          <span class="left tnum">{remaining(next.at, now.ms)} 후</span>
+          <span class="t"><span class="tnum">{kstHm(next.at)}</span> {row.market} · {calendarTitle(row)}</span>
+        </button>
+      {:else if cal.env === null}
+        <Mark tone="warn" text="일정 조회 실패" reason="캘린더를 받지 못함 — 오늘 일정은 캘린더 탭에서 다시 시도" />
+      {:else}
+        <p class="none">오늘 남은 발표 없음</p>
+      {/if}
+    </div>
+
+    {#if schedule.length}
+      <ul class="sched" aria-label="오늘 일정 — 시각순(KST)">
+        {#each schedule as r, i (i)}
+          {@const k = dotKind(r.kind)}
+          <li>
+            <button type="button" class="srow" onclick={() => open(r)}>
+              <span class="st tnum">{r.at ? kstHm(r.at) : '날짜만'}</span>
+              <span class="sm">{r.market}</span>
+              <span class="sk"><span class="dot k-{k.toLowerCase()}" aria-hidden="true"></span>{DOT_LABEL[k]}</span>
+              <span class="sx">{calendarTitle(r)}</span>
+              <span class="sv tnum">{calendarValue(r)}</span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
+    <div class="list">
+      <TopicBody state={topic} topic="eventRadar">
+        {#snippet skeleton()}<SkFeed rows={5} />{/snippet}
+        {#snippet children(env)}
+          {#if rows.length === 0}
+            {#if env.data.blank_reason}
+              <Blank reason={env.data.blank_reason} compact />
+            {:else}
+              <p class="none">핵심 사건 0건 — 서버 top5 {env.data.top5.length}건 중 시장이 맞는 사건 없음</p>
+            {/if}
           {:else}
-            <p class="none">핵심 사건 0건 — 서버 top5 {env.data.top5.length}건 중 시장이 맞는 사건 없음</p>
+            <ul>
+              {#each rows as e, i (i)}
+                <li><EventLine event={e} /></li>
+              {/each}
+            </ul>
           {/if}
-        {:else}
-          <ul>
-            {#each rows as e, i (i)}
-              <li><EventLine event={e} /></li>
-            {/each}
-          </ul>
-        {/if}
-        {#if unknown}<p class="none">{unknown}</p>{/if}
-        <RowDefects defects={env.data.row_defects} prefixes={['$.data.items']} />
-      {/snippet}
-    </TopicBody>
+          {#if unknown}<p class="none">{unknown}</p>{/if}
+          <RowDefects defects={env.data.row_defects} prefixes={['$.data.items']} />
+        {/snippet}
+      </TopicBody>
+    </div>
   </div>
 </Zone>
 
 <style>
+  .stack {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .next {
+    min-height: 36px;
+    display: flex;
+    align-items: center;
+  }
+
+  .nx {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 14px;
+    text-align: left;
+  }
+
+  .nx .k {
+    font: 500 11px / 1 var(--f-mono);
+    letter-spacing: 0.18em;
+    color: var(--ink3);
+  }
+
+  .nx .left {
+    font: 500 20px / 1.1 var(--f-mono);
+    color: var(--ink);
+  }
+
+  .nx .t {
+    font-size: var(--fs-14);
+    color: var(--ink2);
+  }
+
+  .nx:hover .t {
+    color: var(--ink);
+  }
+
+  .sched {
+    display: grid;
+    border-top: 1px solid var(--line);
+  }
+
+  .srow {
+    display: grid;
+    grid-template-columns: 48px 32px 84px minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 8px;
+    width: 100%;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    font-size: var(--fs-13);
+  }
+
+  .srow:hover .sx {
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .st,
+  .sm {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .sk {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-12);
+    color: var(--ink2);
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ink3);
+  }
+
+  .k-macro {
+    background: var(--kind-macro);
+  }
+
+  .k-earnings {
+    background: var(--kind-earnings);
+  }
+
+  .sx {
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .sv {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    text-align: right;
+  }
+
   /* 골격(피드 5행)과 같은 높이. */
   .list {
     min-height: calc(var(--feed-row-h) * 5);
@@ -70,12 +236,24 @@
     display: grid;
   }
 
-  li + li {
+  .list li + li {
     border-top: 1px solid var(--line);
   }
 
   .none {
     font-size: var(--fs-13);
     color: var(--ink3);
+  }
+
+  @container (max-width: 420px) {
+    .srow {
+      grid-template-columns: 44px 28px minmax(0, 1fr);
+    }
+
+    .sx,
+    .sv {
+      grid-column: 1 / -1;
+      text-align: left;
+    }
   }
 </style>

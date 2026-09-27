@@ -1,0 +1,104 @@
+<script lang="ts">
+  /**
+   * 브리핑 기준 한 줄 — 세션 요약 이름 바로 옆(2026-09-27 대표님 "세션 · 기준일 · 기준 · as-of 를 세션 요약 옆에 작게").
+   * 세션 = ui.safety.v1 market_session 원문(복제하지 않음) · 기준일 `header.session_date` · 기준 `header.basis`(사전 말) ·
+   * as-of `header.export_as_of`(ui.briefing.v1). 생산자가 기준일보다 이전이라 판정한 원천(`stale_sources`)·머리줄 결함·
+   * 생산자 불가는 호박 점 하나씩(Mark — 원천·날짜·사유는 올림·누름·포커스), 조회 실패는 [다시 시도].
+   * 글자 폭이 바뀌어도 아래 칸이 밀리지 않게 한 줄 높이를 고정하고 줄 안에서만 접힌다.
+   */
+  import { desk, retryTopic } from '../../data/client.svelte';
+  import { currentError, describeError } from '../../data/protocol';
+  import { ago, kstStamp } from '../../format';
+  import { say } from '../../glossary';
+  import { now } from '../../now.svelte';
+  import { sessionView } from '../../shell/session';
+  import { tip } from '../../shell/tooltip.svelte';
+  import Mark from '../../widgets/state/Mark.svelte';
+  import Skeleton from '../../widgets/state/Skeleton.svelte';
+
+  const safety = $derived(desk.safety);
+  const session = $derived.by(() => {
+    const d = safety.env?.data;
+    return d ? sessionView(d, now.ms) : null;
+  });
+
+  const briefing = $derived(desk.briefing);
+  const header = $derived(briefing.env?.data.header ?? null);
+  const error = $derived(currentError(briefing));
+  const failed = $derived(header === null && error !== null);
+  const headerDefects = $derived(briefing.env?.data.row_defects.filter((d) => d.list.startsWith('$.data.header')) ?? []);
+  const staleTip = $derived(
+    header?.stale_sources?.map((s) => `${s.section} ${s.source_date ?? '—'} (기준일 ${s.session_date ?? '—'})`).join(' · ') ?? '',
+  );
+</script>
+
+<p class="basis" aria-busy={header === null && !failed}>
+  <span class="it" use:tip={session?.text ?? null}>
+    {#if session === null}
+      {#if safety.kind === 'error'}<span class="dim">세션 — 안전 조회 실패</span>{:else}<Skeleton width="120px" height="12px" />{/if}
+    {:else if session.kr === null}
+      <span class="dim">세션 미상</span>
+    {:else}
+      국장 {session.kr} · 미장 {session.us}
+    {/if}
+  </span>
+  {#if header}
+    <span class="it tnum">기준일 {header.session_date ?? '—'}</span>
+    <span class="it" use:tip={header.basis ? `원 코드 ${header.basis}` : null}>{say('basis', header.basis, '기준 미상')}</span>
+    <span class="it tnum" use:tip={header.export_as_of ? `export 시각 ${kstStamp(header.export_as_of, now.ms)}` : null}>
+      {header.export_as_of ? `as-of ${kstStamp(header.export_as_of, now.ms)} (${ago(header.export_as_of, now.ms)})` : 'as-of —'}
+    </span>
+    {#if header.stale_sources && header.stale_sources.length > 0}
+      <span class="it"><Mark tone="warn" text="이전 원천 {header.stale_sources.length}" reason="기준일보다 이전 원천 {header.stale_sources.length} — {staleTip}" /></span>
+    {/if}
+    {#if header.status === 'UNAVAILABLE' || header.blank_reason}
+      <span class="it"><Mark tone="warn" reason="{say('status', header.status, '상태 미상')}{header.blank_reason ? ` — ${header.blank_reason}` : ''}" /></span>
+    {/if}
+    {#if headerDefects.length}
+      <span class="it"><Mark tone="crit" reason="머리줄 형식 결함 {headerDefects.length}건 — {headerDefects.map((d) => d.reason).join(' · ')}" /></span>
+    {/if}
+  {:else if error}
+    <button type="button" class="err" onclick={() => retryTopic('briefing')} use:tip={describeError(error)}>
+      브리핑 조회 실패{briefing.kind === 'loading' ? ' — 다시 받는 중' : ' — 다시 시도'}
+    </button>
+  {:else}
+    <Skeleton width="280px" height="12px" />
+  {/if}
+</p>
+
+<style>
+  .basis {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 0;
+    min-height: 20px;
+    font-size: var(--fs-12);
+    line-height: 18px;
+    color: var(--ink3);
+  }
+
+  .it {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+  }
+
+  .it + .it::before {
+    content: '·';
+    margin: 0 8px;
+    color: var(--line2);
+  }
+
+  .dim {
+    color: var(--ink3);
+  }
+
+  .err {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    padding: 1px 8px;
+  }
+</style>

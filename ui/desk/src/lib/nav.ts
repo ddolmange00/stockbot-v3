@@ -18,7 +18,6 @@ export interface PageDef {
   label: string;
   /** 폰 하단 탭 바에 쓰는 짧은 이름 */
   short: string;
-  question: string;
   tabs: readonly TabDef[];
 }
 
@@ -28,7 +27,6 @@ export const PAGES: readonly PageDef[] = [
     key: '1',
     label: '브리핑',
     short: '브리핑',
-    question: '오늘 시장은 어떤가, 무엇을 봐야 하나',
     tabs: [
       { id: 'today', label: '오늘 보드' },
       { id: 'calendar', label: '캘린더·매크로' },
@@ -41,7 +39,6 @@ export const PAGES: readonly PageDef[] = [
     key: '2',
     label: '자동매매',
     short: '자동매매',
-    question: '봇이 지금 무엇을 하고, 돈은 어디에 있나',
     tabs: [
       { id: 'kr', label: '국장' },
       { id: 'us', label: '미장' },
@@ -54,7 +51,6 @@ export const PAGES: readonly PageDef[] = [
     key: '3',
     label: '시장 후보',
     short: '후보',
-    question: '지금 살아 있는 기회는 무엇이고 왜인가',
     tabs: [
       { id: 'candidates', label: '후보' },
       { id: 'watch', label: '관심종목' },
@@ -66,7 +62,6 @@ export const PAGES: readonly PageDef[] = [
     key: '4',
     label: '종목분석',
     short: '분석',
-    question: '이 종목은 어떤가 — 봇의 판단과 근거',
     tabs: [
       { id: 'overview', label: '종합' },
       { id: 'chart', label: '차트' },
@@ -84,7 +79,6 @@ export const PAGES: readonly PageDef[] = [
     key: '5',
     label: '계좌',
     short: '계좌',
-    question: '브로커에 실제로 무엇이 있나 (가상 장부와 분리)',
     tabs: [
       { id: 'holdings', label: '보유·현금' },
       { id: 'fills', label: '체결' },
@@ -96,7 +90,6 @@ export const PAGES: readonly PageDef[] = [
     key: '6',
     label: '시스템',
     short: '시스템',
-    question: '플랫폼·데이터·런타임을 믿어도 되나',
     tabs: [
       { id: 'status', label: '상태' },
       { id: 'data', label: '데이터' },
@@ -109,7 +102,6 @@ export const PAGES: readonly PageDef[] = [
     key: '7',
     label: '지도·자료실',
     short: '지도',
-    question: '무엇이 무엇과 연결돼 있고, 봇은 무엇을 아는가',
     tabs: [
       { id: 'map', label: '시장 지도' },
       { id: 'graph', label: '관계망' },

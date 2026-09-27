@@ -188,6 +188,21 @@ export function fearGreedPart(data: MarketContextData, market: ContextMarket, pi
   return pick.basis === 'daily' && part.ts !== pick.value.ts ? null : part;
 }
 
+/**
+ * 공탐 구성 지표 한 칸의 표시(2026-09-27 대표님 "주가 강도 · 시장 폭이 없는데 0.0 막대로 보인다" — 정직성 결함):
+ * 값이 있고 품질이 HEALTHY 일 때만 막대·수(`value`), 지표 행이 없거나(그 산출에 없음) 값이 null·NaN 이거나 품질이 HEALTHY 가
+ * 아니면 막대 없이 공백 표지 + 사유(`gap`). 없는 값을 0 막대로 그리지 않는다. 서버가 0 을 HEALTHY 로 보냈다면 그것은 값 0 이다
+ * (화면이 0 을 결측으로 추측하지 않는다 — 결측 판정은 생산자 몫).
+ */
+export type ComponentCell = { kind: 'value'; value: number; stale: boolean } | { kind: 'gap'; reason: string };
+
+export function componentCell(part: FeatureValue | null): ComponentCell {
+  if (!part) return { kind: 'gap', reason: '이번 산출에 이 지표 값이 없음(생산자가 사유를 주지 않음)' };
+  if (part.quality !== 'HEALTHY') return { kind: 'gap', reason: `값 없음 — 생산자 품질 ${part.quality}` };
+  if (part.value === null || !Number.isFinite(part.value)) return { kind: 'gap', reason: '값 없음 — 생산자 값이 비어 있음' };
+  return { kind: 'value', value: part.value, stale: part.stale };
+}
+
 /** 국장 지수 칸의 값 — 장중 실시간(`kr_mkt_<지수>_last`)과 거래일 종가(`kr_mkt_<지수>`) 중 더 늦은 것(`fearGreedOf` 와 같은 마감
  * 순간 비교) + 같은 순간의 KIS 전일 대비율(`…_change_pct`, 부호 포함 %). 대비율이 그 순간 것이 아니면 null — 다른 날 대비율을 붙이지
  * 않는다. */

@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * 페이지 틀 — 제목(굵기 700 한 곳) · 페이지 질문 · 서브탭 줄. 루트에 성능 게이트 훅 data-page · data-subtab.
+   * 페이지 틀 — 제목(굵기 700 한 곳) · 서브탭 줄. 루트에 성능 게이트 훅 data-page · data-subtab.
+   * 페이지 질문 같은 표어는 싣지 않는다(2026-09-27 대표님 — 그 자리는 시장 정보에 쓴다).
    * 서브탭은 주소가 있는 화면 이동이므로 탭 위젯이 아니라 링크 목록(aria-current)이다.
    */
   import type { Snippet } from 'svelte';
@@ -30,7 +31,6 @@
   <header class="head">
     <div class="title">
       <h1 id="page-title" tabindex="-1">{def.label}</h1>
-      <p class="q">{def.question}</p>
     </div>
     {#if lead}{@render lead()}{/if}
     <nav class="tabs" aria-label="{def.label} 서브탭">
@@ -87,10 +87,6 @@
     border-radius: var(--r-chip);
   }
 
-  .q {
-    color: var(--ink2);
-    font-size: var(--fs-15);
-  }
 
   .tabs {
     display: flex;

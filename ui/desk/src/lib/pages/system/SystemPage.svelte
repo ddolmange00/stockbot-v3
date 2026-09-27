@@ -8,7 +8,7 @@
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { ServiceRow } from '../../data/runtime';
   import { ago, kstStamp } from '../../format';
-  import { pageDef, tabPath } from '../../nav';
+  import { tabPath } from '../../nav';
   import { now } from '../../now.svelte';
   import CommandBar from '../../shell/CommandBar.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -67,7 +67,7 @@
   {:else if tab === 'logs'}
     <LogsTab />
   {:else if !wired}
-    <Placeholder {spec} pageQuestion={pageDef('system').question} />
+    <Placeholder {spec} />
   {:else}
     <TopicBody state={topic} topic="runtimeSystem">
       {#snippet skeleton()}<SkLines lines={10} />{/snippet}
