@@ -1161,3 +1161,86 @@ async fn the_server_serves_instrument_models() {
     }
     running.stop().await.unwrap();
 }
+
+/// Stage 1 (plan/UI.md §19 "1단"): an instrument without a stored deep analysis is served
+/// from the analysis lake, and one with a deep analysis names the layer it was laid over.
+#[test]
+fn stage1_layer_serves_instruments_without_a_deep_analysis() {
+    use stock_analysis::staging::ReferenceRow;
+    use stock_lake::analysis_schema::{REFERENCE_NUMBER_COLUMNS, REFERENCE_TEXT_COLUMNS};
+
+    let fx = fixture("analysis-stage1");
+    let root = fx.repo.root();
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let day = stock_analysis::time::parse_date("2026-09-02").unwrap();
+    let reference = |symbol: &str| ReferenceRow {
+        instrument_id: symbol.into(),
+        market: "KR".into(),
+        as_of_date: day,
+        source_id: "kis_sector_master".into(),
+        source_revision: format!("fixture:{symbol}"),
+        texts: REFERENCE_TEXT_COLUMNS
+            .iter()
+            .map(|c| match *c {
+                "name" => Some(symbol.to_string()),
+                "sector" => Some("전기·전자".to_string()),
+                "board" => Some("KOSPI".to_string()),
+                _ => None,
+            })
+            .collect(),
+        numbers: vec![None; REFERENCE_NUMBER_COLUMNS.len()],
+        available_at_ns: None,
+        ingested_at_ns: 1,
+        quality: "HEALTHY".into(),
+        revision: 0,
+    };
+    stock_analysis::ingest::ingest_reference(&lake, "KR", &[reference("005930"), reference("000660")])
+        .unwrap();
+    let bars = stock_analysis::bars::load_d1(&root.join("data/lake/canonical"), "KR", 26).unwrap();
+    let inputs = stock_analysis::compute::Inputs {
+        market: "KR",
+        bars: &bars,
+        references: stock_analysis::compute::read_references(&lake, "KR", &["2026-09".to_string()])
+            .unwrap(),
+        periods: Vec::new(),
+        benchmark: std::collections::BTreeMap::new(),
+        benchmark_kosdaq: std::collections::BTreeMap::new(),
+        computed_at_ns: (i64::from(day) + 1) * 86_400_000_000_000,
+    };
+    let output = stock_analysis::compute::compute(&inputs).unwrap();
+    stock_analysis::compute::commit_outputs(&lake, "KR", output, &[]).unwrap();
+
+    let absent = analysis::instrument(Some("KR"), Some("000660")).unwrap();
+    let (data, files) = overview::read(root, &fx.names, &absent, Section::Overview).unwrap();
+    assert_eq!(data["analysis"]["revision"], stock_analysis::read::STAGE1_REVISION);
+    assert_eq!(data["blank_reason"], Value::Null);
+    assert_eq!(files[0].status.code(), "MISSING", "no deep analysis file");
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "analysis_universe" && f.status.code() == "OK")
+    );
+    assert_eq!(
+        data["body"]["metric_evaluations"]["schema"],
+        "metric_evaluations.v1"
+    );
+    assert_eq!(
+        data["body"]["snapshot"]["value"]["price"].as_f64(),
+        Some(615_000.0)
+    );
+    let (news, _) = overview::read(root, &fx.names, &absent, Section::News).unwrap();
+    assert!(
+        news["body"]["news"]["blank_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("요청하면 채움"))
+    );
+
+    // The stored deep analysis stays authoritative for its own sections; its newer price stands.
+    let (data, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
+    assert_eq!(data["analysis"]["stage1"]["price_from_stage1"], false);
+    assert!(
+        data["body"]["latest_disclosures"]
+            .as_array()
+            .is_some_and(|d| !d.is_empty())
+    );
+}

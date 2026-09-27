@@ -5,7 +5,8 @@
       "evidence_set_id": "evidence_688b3e9aa758b4623eef3ef9",
       "pit_cutoff": "2026-09-22T16:54:42.142231Z",
       "revision": "company_analysis:stock_analyze_once.v1",
-      "schema_version": "company_analysis.v1"
+      "schema_version": "company_analysis.v1",
+      "stage1": null
     },
     "blank_reason": null,
     "body": {
@@ -1016,8 +1017,8 @@
               "sample": 3,
               "status": "READY",
               "values": [
-                125.8545265811522,
-                114.20340763599356,
+                125.85452658115221,
+                114.20340763599357,
                 65.4735357900948
               ],
               "verdict": "UNFAVORABLE"
@@ -1464,8 +1465,8 @@
           "atr14": 6.20676102823994,
           "bar_count": 1000,
           "bar_revision": "bars_16641b63661272de7ec5686f",
-          "bb_lower": 207.8087288994331,
-          "bb_mid": 220.411905,
+          "bb_lower": 207.80872889943313,
+          "bb_mid": 220.41190500000002,
           "bb_upper": 233.0150811005669,
           "beta": 1.9090096208857463,
           "beta_benchmark": "S&P500(SPY)",
@@ -1480,7 +1481,7 @@
           "residual_vol_annual_pct": 32.93332593864276,
           "rsi14": 59.764575198343785,
           "sma120": 208.94292416666667,
-          "sma20": 220.411905,
+          "sma20": 220.41190500000002,
           "sma240": 196.632995,
           "sma5": 222.421,
           "sma60": 212.41695166666668,

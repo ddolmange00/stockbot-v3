@@ -53,6 +53,8 @@ stock-strategy = { path = "../stock-strategy" }
 stock-data = { path = "../stock-data" }
 stock-execution = { path = "../stock-execution" }
 stock-position = { path = "../stock-position" }
+# Stage-1 analysis of every instrument (plan/UI.md §19): the overview reads its lake rows.
+stock-analysis = { path = "../stock-analysis" }
 chrono = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

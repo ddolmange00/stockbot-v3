@@ -5,7 +5,8 @@
       "evidence_set_id": "evidence_688b3e9aa758b4623eef3ef9",
       "pit_cutoff": "2026-09-22T16:54:42.142231Z",
       "revision": "company_analysis:stock_analyze_once.v1",
-      "schema_version": "company_analysis.v1"
+      "schema_version": "company_analysis.v1",
+      "stage1": null
     },
     "blank_reason": null,
     "body": {
@@ -262,7 +263,7 @@
                       "key": "rd_to_revenue_pct",
                       "label": "R&D/매출",
                       "unit": "%",
-                      "value": 9.89601293516326
+                      "value": 9.896012935163261
                     },
                     {
                       "key": "sbc_to_revenue_pct",
@@ -748,7 +749,7 @@
                       "key": "rd_to_revenue_pct",
                       "label": "R&D/매출",
                       "unit": "%",
-                      "value": 9.053152376197175
+                      "value": 9.053152376197177
                     },
                     {
                       "key": "sbc_to_revenue_pct",

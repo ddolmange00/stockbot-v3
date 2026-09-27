@@ -632,6 +632,9 @@ fn meta_json(doc: &Doc<'_>) -> Value {
         "evidence_set_id": doc.get("evidence").and_then(|e| e.get("evidence_set_id")).cloned(),
         "pit_cutoff": time_value(doc.get("pit_cutoff")),
         "schema_version": doc.text("schema_version"),
+        // Which layer each group came from (plan/UI.md §19 "1단"): null = the stored deep
+        // analysis alone.
+        "stage1": doc.get("stage1").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -919,6 +922,64 @@ pub fn read_joined(
     Ok((data, files))
 }
 
+/// The stage-1 layer of one instrument (`plan/UI.md` §19 "1단"): its document and verdicts
+/// from the analysis lake, plus the source entry naming the partition read. `None` when stage 1
+/// never ran for the market or does not hold the instrument; a lake that cannot be read now is
+/// named as an `UNREADABLE` source and the stored deep analysis alone is served.
+pub struct Stage1 {
+    /// `company_analysis.v1`-shaped document (built in memory, never stored).
+    pub doc: Map<String, Value>,
+    /// `metric_evaluations.v1` block over the whole market.
+    pub evaluations: Option<Value>,
+}
+
+fn stage1_layer(root: &Path, inst: &Instrument) -> (Option<Stage1>, Option<SourceFile>) {
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    match stock_analysis::read::UniverseCache::global().snapshot(&lake, inst.market) {
+        Ok(Some(snapshot)) => {
+            let path = format!(
+                "data/{}/analysis_universe/market={}/date={}",
+                stock_analysis::ANALYSIS_LAKE,
+                inst.market,
+                snapshot.date
+            );
+            let doc = snapshot.document(&inst.symbol);
+            let file = SourceFile {
+                name: "analysis_universe",
+                path,
+                mtime: None,
+                status: if doc.is_some() { SourceStatus::Ok } else { SourceStatus::Missing },
+                blank_reason: doc.is_none().then(|| {
+                    format!(
+                        "1단 전 종목 분석({})에 이 종목 없음 — 참조 원천·lake D1 어디에도 없는 종목",
+                        snapshot.date
+                    )
+                }),
+            };
+            let layer = doc.map(|doc| Stage1 {
+                evaluations: snapshot.metric_evaluations(&inst.symbol),
+                doc,
+            });
+            (layer, Some(file))
+        }
+        Ok(None) => (None, None),
+        Err(error) => (
+            None,
+            Some(SourceFile {
+                name: "analysis_universe",
+                path: format!(
+                    "data/{}/analysis_universe/market={}",
+                    stock_analysis::ANALYSIS_LAKE,
+                    inst.market
+                ),
+                mtime: None,
+                status: SourceStatus::Unreadable,
+                blank_reason: Some(format!("1단 전 종목 분석을 지금 읽을 수 없음 — {error}")),
+            }),
+        ),
+    }
+}
+
 fn read_with(
     root: &Path,
     names: &NameIndex,
@@ -929,6 +990,21 @@ fn read_with(
     let (stored, file) = load(root, inst)?;
     let (name, name_reason) = dictionary_name(names, inst);
     let mut files = vec![file];
+    let (stage1, stage1_file) = stage1_layer(root, inst);
+    files.extend(stage1_file);
+    // The deep analysis over stage 1 (price/financial groups from the newer layer, deep sections
+    // from the deep document), stage 1 alone, or the deep document alone.
+    let layered: Option<Map<String, Value>> = match (&stored, &stage1) {
+        (Stored::Loaded(map), Some(layer)) => {
+            Some(stock_analysis::read::merge_deep(map, &layer.doc).0)
+        }
+        (Stored::Missing | Stored::Unreadable(_), Some(layer)) => Some(layer.doc.clone()),
+        _ => None,
+    };
+    let stored = match layered {
+        Some(doc) => Stored::Loaded(doc),
+        None => stored,
+    };
     let (analysis, identity, body_value, blank) = match &stored {
         Stored::Loaded(map) => {
             let doc = Doc::new(map);
@@ -936,12 +1012,23 @@ fn read_with(
                 Section::Overview | Section::Flow => {
                     // `revision` names the producer version; the analysis itself is `analysis_id`.
                     let analysis_id = map.get("analysis_id").and_then(Value::as_str);
-                    refdata::instrument_extras(
+                    let mut extras = refdata::instrument_extras(
                         root,
                         inst,
                         analysis_id,
                         section == Section::Overview,
-                    )
+                    );
+                    // Stage 1 judges every instrument against its whole market's sector: its
+                    // verdicts replace the stored per-analysis ones (a deep analysis' scores
+                    // compared it with the few hundred other deep analyses only).
+                    if section == Section::Overview
+                        && let Some(evaluations) =
+                            stage1.as_ref().and_then(|l| l.evaluations.clone())
+                    {
+                        extras.metric_evaluations = evaluations;
+                        extras.metric_reason = None;
+                    }
+                    extras
                 }
                 _ => InstrumentExtras::default(),
             };

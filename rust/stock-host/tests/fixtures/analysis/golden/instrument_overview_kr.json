@@ -5,7 +5,8 @@
       "evidence_set_id": "evidence_d629c61ecfdce373dbf2876d",
       "pit_cutoff": "2026-09-22T23:17:48.285539Z",
       "revision": "company_analysis:stock_analyze_once.v1",
-      "schema_version": "company_analysis.v1"
+      "schema_version": "company_analysis.v1",
+      "stage1": null
     },
     "blank_reason": null,
     "body": {
@@ -39,7 +40,7 @@
           ],
           "drawdown": {
             "drawdown_from_close_pct": 23.724137931034484,
-            "drawdown_from_high_pct": 26.168224299065415,
+            "drawdown_from_high_pct": 26.168224299065418,
             "lookback_bars": 731,
             "peak_close": 362500.0,
             "peak_close_date": "2026-06-18",
