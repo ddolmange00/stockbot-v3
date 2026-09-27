@@ -35,6 +35,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -47,6 +48,7 @@ from pathlib import Path
 
 import httpx
 
+from stockbot.markets.us.sources.sec_document_cache import SecDocumentCache, is_immutable_document
 from stockbot.shared.contracts.company_analysis import (
     FINANCIAL_METRIC_FIELDS,
     PERIOD_BASIS_ANNUAL,
@@ -335,8 +337,39 @@ def _remember(url: str, body: bytes) -> None:
         _archive_cache_bytes -= len(old_body)
 
 
+_DOCUMENT_CACHE: SecDocumentCache | None = None
+_DOCUMENT_CACHE_LOCK = threading.Lock()
+
+
+def configure_document_cache(path: str | Path | None) -> SecDocumentCache | None:
+    """Keep this process' immutable filing documents in the persistent cache at ``path``
+    (``None`` = memory only, the default). The one place a process opts in — the on-demand US
+    analysis and the disclosure semantics job point it at ``<observe>/sec_documents.sqlite3``.
+    A cache that cannot be opened is logged and the process runs without it."""
+    global _DOCUMENT_CACHE
+    with _DOCUMENT_CACHE_LOCK:
+        if _DOCUMENT_CACHE is not None and path is not None and _DOCUMENT_CACHE.path == Path(path):
+            return _DOCUMENT_CACHE
+        previous, _DOCUMENT_CACHE = _DOCUMENT_CACHE, None
+        if previous is not None:
+            previous.close()
+        if path is not None:
+            try:
+                _DOCUMENT_CACHE = SecDocumentCache(path)
+            except (OSError, sqlite3.Error) as exc:
+                logger.warning("sec document cache %s unavailable (%r); memory only", path, exc)
+        return _DOCUMENT_CACHE
+
+
+def document_cache() -> SecDocumentCache | None:
+    return _DOCUMENT_CACHE
+
+
 def fetch_sec_document(url: str) -> bytes:
-    """UA 필수·합산 10 req/s SEC GET. JSON·XML·모든 프로세스가 같은 슬롯을 공유한다."""
+    """UA 필수·합산 10 req/s SEC GET. JSON·XML·모든 프로세스가 같은 슬롯을 공유한다.
+
+    한 filing 폴더 안의 파일(불변)은 프로세스 메모 → 영구 캐시(:func:`configure_document_cache`)
+    → SEC 순으로 찾는다. 받은 바이트는 두 캐시에 모두 남는다(실패는 남지 않는다)."""
     if not url.startswith(_ARCHIVE_PREFIX):
         return _download(url)
     with _ARCHIVE_LOCK:
@@ -350,8 +383,13 @@ def fetch_sec_document(url: str) -> bytes:
             cached = _ARCHIVE_CACHE.get(url)
             if cached is not None:
                 return cached
+        disk = _DOCUMENT_CACHE if is_immutable_document(url) else None
         try:
-            body = _download(url)
+            body = disk.get(url) if disk is not None else None
+            if body is None:
+                body = _download(url)
+                if disk is not None:
+                    disk.put(url, body)
         finally:
             with _ARCHIVE_LOCK:
                 _ARCHIVE_INFLIGHT.pop(url, None)
@@ -1212,6 +1250,8 @@ __all__ = [
     "SecCompanyFacts",
     "SecEdgarClient",
     "SecFact",
+    "configure_document_cache",
+    "document_cache",
     "fetch_sec_document",
     "latest_book_value_inputs",
     "normalize_sec_capital_observations",

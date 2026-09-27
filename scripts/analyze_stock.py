@@ -85,7 +85,13 @@ from stockbot.markets.us.sources.sec_13f import Sec13FCacheClient  # noqa: E402
 from stockbot.markets.us.sources.sec_company_filing import (  # noqa: E402
     SecCompanyFilingClient,
 )
-from stockbot.markets.us.sources.sec_edgar_client import SecEdgarClient  # noqa: E402
+from stockbot.markets.us.sources.sec_document_cache import (  # noqa: E402
+    CACHE_FILENAME as SEC_DOCUMENT_CACHE_FILENAME,
+)
+from stockbot.markets.us.sources.sec_edgar_client import (  # noqa: E402
+    SecEdgarClient,
+    configure_document_cache,
+)
 from stockbot.markets.us.sources.sec_form4 import SecForm4Client  # noqa: E402
 from stockbot.markets.us.sources.sec_ftd import SecFtdCacheClient  # noqa: E402
 from stockbot.markets.us.sources.sec_nport import SecNportCacheClient  # noqa: E402
@@ -569,6 +575,9 @@ def analyze_us_once(
     current = (now or datetime.now(UTC)).astimezone(UTC)
     _require_accountless_quote_client(quote_client)
     observe_dir = resolve_observe_dir(settings)
+    # 한 번 제출된 SEC filing 문서(본문·첨부·인덱스·Form 4·13D/G)는 불변 — 영구 캐시에서 먼저 찾는다
+    # (재분석·다른 종목·공시 해석 작업이 같은 파일을 공유).
+    configure_document_cache(observe_dir / SEC_DOCUMENT_CACHE_FILENAME)
     request = CompanyAnalysisRequest(
         symbol=normalized_symbol,
         market="US",

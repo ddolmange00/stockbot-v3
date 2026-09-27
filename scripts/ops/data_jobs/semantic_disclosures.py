@@ -101,7 +101,14 @@ def main(argv: list[str] | None = None) -> int:
                     response.raise_for_status()
                     return response.content
 
-                from stockbot.markets.us.sources.sec_edgar_client import fetch_sec_document
+                from stockbot.markets.us.sources.sec_document_cache import CACHE_FILENAME
+                from stockbot.markets.us.sources.sec_edgar_client import (
+                    configure_document_cache,
+                    fetch_sec_document,
+                )
+
+                # 불변 SEC filing 문서는 종목분석과 같은 영구 캐시를 쓴다(같은 파일 재요청 0).
+                configure_document_cache(observe_dir / CACHE_FILENAME)
 
                 result = disclosures.run(
                     observe_dir=observe_dir, now=now(), llm=llm,

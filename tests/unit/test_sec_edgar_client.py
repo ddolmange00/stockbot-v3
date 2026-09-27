@@ -145,6 +145,59 @@ def test_sec_archive_document_is_fetched_once_per_process(monkeypatch) -> None:
     assert order.count(f"get {api}") == 2
 
 
+def test_filing_documents_persist_across_processes_and_nothing_else_does(monkeypatch, tmp_path) -> None:
+    """A file of one filing folder is read from the persistent cache by a later process; a failure,
+    a mutable Archives path and the data.sec.gov API are never stored."""
+    import sqlite3
+    import urllib.error
+
+    doc = "https://www.sec.gov/Archives/edgar/data/2488/000000248826000121/q22026991.htm"
+    index = "https://www.sec.gov/Archives/edgar/data/2488/000000248826000121/0000002488-26-000121-index.html"
+    listing = "https://www.sec.gov/Archives/edgar/data/2488/"
+    missing = "https://www.sec.gov/Archives/edgar/data/2488/000000248826000121/gone.htm"
+    api = "https://data.sec.gov/submissions/CIK0000002488.json"
+    body = b"<html>" + b"press release " * 500 + b"</html>"
+    bodies = {doc: (200, body), index: (200, b"<table/>"), listing: (200, b"<dir/>"),
+              missing: (404, b""), api: (200, b"{}")}
+    path = tmp_path / "observe" / "sec_documents.sqlite3"
+    monkeypatch.setattr(sec_module, "_DOCUMENT_CACHE", None)
+    try:
+        order = _fake_transport(monkeypatch, bodies)
+        sec_module.configure_document_cache(path)
+        for url in (doc, index, listing, api):
+            sec_module.fetch_sec_document(url)
+        with pytest.raises(urllib.error.HTTPError):
+            sec_module.fetch_sec_document(missing)
+
+        # "another process": empty memory, a fresh cache handle on the same file
+        order = _fake_transport(monkeypatch, bodies)
+        sec_module.configure_document_cache(None)
+        cache = sec_module.configure_document_cache(path)
+        assert sec_module.fetch_sec_document(doc) == body
+        assert sec_module.fetch_sec_document(index) == b"<table/>"
+        sec_module.fetch_sec_document(listing)
+        sec_module.fetch_sec_document(api)
+        with pytest.raises(urllib.error.HTTPError):
+            sec_module.fetch_sec_document(missing)
+        assert f"get {doc}" not in order and f"get {index}" not in order
+        assert order.count(f"get {listing}") == 1 and order.count(f"get {api}") == 1
+        assert order.count(f"get {missing}") == 1
+        assert (cache.stats.hits, cache.stats.stored) == (2, 0)
+        summary = cache.summary()
+        assert summary["rows"] == 2 and summary["raw_bytes"] == len(body) + len(b"<table/>")
+        assert summary["stored_bytes"] < summary["raw_bytes"]  # compressed
+
+        # a row that no longer matches its digest is dropped and fetched again
+        conn = sqlite3.connect(path, isolation_level=None)
+        conn.execute("UPDATE documents SET body = ? WHERE url = ?", (b"garbage", doc))
+        conn.close()
+        order = _fake_transport(monkeypatch, bodies)
+        assert sec_module.fetch_sec_document(doc) == body
+        assert order.count(f"get {doc}") == 1
+    finally:
+        sec_module.configure_document_cache(None)
+
+
 def _dur(start, end, val, filed):
     return {"start": start, "end": end, "val": val, "filed": filed, "form": "10-Q"}
 
