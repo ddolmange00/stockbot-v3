@@ -1602,7 +1602,18 @@ impl Runner {
     /// is spliced instead) and a tail the journal counted as another, a weekly
     /// roll-up or a derivation common truth or the bar store cannot run, and a
     /// journal that does not replay.
-    pub fn boot(host: &mut HostService, mut config: RunnerConfig, now: Time) -> Result<Runner> {
+    pub fn boot(host: &mut HostService, config: RunnerConfig, now: Time) -> Result<Runner> {
+        Self::boot_traced(host, config, now, &mut |_| {})
+    }
+
+    /// [`Runner::boot`], naming each boot stage to `trace` as it completes
+    /// (`crate::local` times them; the runner reads no clock of its own).
+    pub fn boot_traced(
+        host: &mut HostService,
+        mut config: RunnerConfig,
+        now: Time,
+        trace: &mut dyn FnMut(&'static str),
+    ) -> Result<Runner> {
         if config.mode != ExecutionMode::Shadow {
             return Err(HostError::Contract("the runner runs Shadow only"));
         }
@@ -1690,6 +1701,7 @@ impl Runner {
         };
         let committed_at = newest.as_ref().map(|(_, at)| at.unix_ns);
         let carry = newest.map(|(carry, _)| carry).unwrap_or_default();
+        trace("state_read");
 
         let boot =
             BootInputs::load(&config.boot.bytes, &config.boot.sha256).map_err(composition)?;
@@ -1723,6 +1735,7 @@ impl Runner {
                 &mut bars,
             )?;
         }
+        trace("lake_history");
 
         // Today's journal: from local midnight in every account's market.
         let mut window = i64::MAX;
@@ -1749,6 +1762,7 @@ impl Runner {
         if let Some(daily) = config.daily.as_mut() {
             daily.backfill(&mut bars, backfill_until_ns)?;
         }
+        trace("daily_backfill");
         let mut truth = RuntimeComposition::new(
             boot,
             Time {
@@ -1794,6 +1808,7 @@ impl Runner {
             derivation = Some(derived);
             tape_from_ns = Some(tape_from);
         }
+        trace("derivation");
 
         let mut sources = BTreeMap::new();
         let mut daily_generations = Vec::new();
@@ -1926,6 +1941,7 @@ impl Runner {
             }
         }
 
+        trace("sources");
         let scan = restore_scan(&active, &capabilities, &state)?;
         let manage = restore_manage(&active, &state)?;
         if let Some(checkpoint) = &carry.checkpoint {
@@ -1987,11 +2003,15 @@ impl Runner {
             marks: MarkBook::default(),
             declared_markets: BTreeMap::new(),
         };
+        trace("restore");
         runner.warm_daily(earlier, &daily_generations, window)?;
+        trace("warm_daily");
         runner.replay(host, window, first)?;
+        trace("journal_replay");
         runner.adopt_runs(&state, &carry, &openings, now)?;
         runner.release_unplanned(&openings, now)?;
         host.note_state_recovered(now)?;
+        trace("recovered");
         Ok(runner)
     }
 

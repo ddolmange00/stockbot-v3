@@ -622,20 +622,98 @@ impl WriterConnection {
 
     /// Body of [`renew_lease_at`](Self::renew_lease_at), inside the write lock.
     fn renew_locked(&self, now_ns: i64) -> Result<(), DomainError> {
-        let held = read_lease(&self.conn)?.ok_or(DomainError::LeaseLost)?;
-        if !held.is_ours(self.writer, self.token) {
-            return Err(DomainError::LeaseLost);
-        }
-        if !self.policy.is_live(held.heartbeat_ns, now_ns)? {
-            return Err(DomainError::LeaseLost);
-        }
-        self.conn.execute(
-            "UPDATE writer_lease SET heartbeat_ns = ?2 WHERE lease_id = ?1",
-            params![LEASE_ID, now_ns],
-        )?;
-        Ok(())
+        renew_locked(&self.conn, self.writer, self.token, self.policy, now_ns)
     }
 
+    /// A second connection to this database that renews *this* lease — same
+    /// role, process and token — and nothing else ([`LeaseKeeper`]).
+    ///
+    /// The heartbeat can then be driven off the thread that writes, so a long
+    /// write-side step (a boot, a heavy tick) no longer ages a lease the
+    /// process still holds. It confers no authority: a keeper cannot claim,
+    /// cannot revive a lapsed row and cannot renew a successor's.
+    pub fn keeper(&self) -> Result<LeaseKeeper, DomainError> {
+        let path = self
+            .conn
+            .path()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                DomainError::Sqlite("a lease keeper needs a file database".to_owned())
+            })?;
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(Duration::from_millis(self.policy.busy_timeout_ms()))?;
+        Ok(LeaseKeeper {
+            conn,
+            writer: self.writer,
+            token: self.token,
+            policy: self.policy,
+        })
+    }
+
+    /// Whether the lease row still names this role, this process and this
+    /// token — ownership only, no age (the age is the renewer's to judge).
+    pub fn holds_lease(&self) -> Result<bool, DomainError> {
+        lease_is_ours(&self.conn, self.writer, self.token)
+    }
+}
+
+/// Renews one [`WriterConnection`]'s lease from its own connection
+/// ([`WriterConnection::keeper`]).
+///
+/// The rules are [`WriterConnection::renew_lease_at`]'s, in the same
+/// `BEGIN IMMEDIATE`: the row must name this role, process and token, and must
+/// still be live at `now_ns`; a lapsed row is [`DomainError::LeaseLost`], never
+/// revived. It has no write API besides the heartbeat.
+#[derive(Debug)]
+pub struct LeaseKeeper {
+    conn: Connection,
+    writer: WriterId,
+    token: u64,
+    policy: LeasePolicy,
+}
+
+impl LeaseKeeper {
+    /// Timing policy of the lease this keeper renews.
+    pub const fn policy(&self) -> LeasePolicy {
+        self.policy
+    }
+
+    /// Refreshes the heartbeat to `now_ns` if the lease is still ours and live.
+    pub fn renew_at(&self, now_ns: i64) -> Result<(), DomainError> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let outcome = renew_locked(&self.conn, self.writer, self.token, self.policy, now_ns);
+        if outcome.is_err() {
+            self.conn.execute_batch("ROLLBACK")?;
+            return outcome;
+        }
+        self.conn.execute_batch("COMMIT")?;
+        Ok(())
+    }
+}
+
+/// The heartbeat under the write lock: ownership, then liveness, then the write.
+fn renew_locked(
+    conn: &Connection,
+    writer: WriterId,
+    token: u64,
+    policy: LeasePolicy,
+    now_ns: i64,
+) -> Result<(), DomainError> {
+    let held = read_lease(conn)?.ok_or(DomainError::LeaseLost)?;
+    if !held.is_ours(writer, token) {
+        return Err(DomainError::LeaseLost);
+    }
+    if !policy.is_live(held.heartbeat_ns, now_ns)? {
+        return Err(DomainError::LeaseLost);
+    }
+    conn.execute(
+        "UPDATE writer_lease SET heartbeat_ns = ?2 WHERE lease_id = ?1",
+        params![LEASE_ID, now_ns],
+    )?;
+    Ok(())
+}
+
+impl WriterConnection {
     /// How healthy our own lease is at `now_ns`.
     ///
     /// Returns [`DomainError::LeaseLost`] if the row no longer names us — there

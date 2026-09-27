@@ -1287,7 +1287,17 @@ refused commit, producer refusals, escalations, closed candidates, sealed runs
 and registered trials — only when there is one), `SHADOW_EXECD_TICK` (the
 `DriverReport`, when it did more than move the tape and restate routine
 truth), `SHADOW_VENUE_ROLLOVER`, `SHADOW_STEP_FAILED` and
-`SHADOW_BOOT_REFUSED` (once per episode). Not wired here: the venue's kill
+`SHADOW_BOOT_REFUSED` (once per episode), `SHADOW_BOOT_STAGE` (the runner's
+boot timeline: each stage's and the process's milliseconds), `SHADOW_SLOW_STEP`
+(a runner tick or display step that held the loop for a second or more),
+`EXECUTION_PIPE_CLOSED` (why an execution connection ended: write deadline,
+write/read failure, rejected frame, closed by the host) and
+`HOST_COMPOSITION_REFUSED` (the detail behind a `RUNTIME_COMPOSITION_REFUSED`
+start refusal). The writer lease is renewed by a keeper thread on its own
+connection (`service/lease_keeper.rs`, `HostService::keep_lease`), so a boot or
+tick longer than the lease TTL costs latency, not the lease; a renewal the row
+refuses, or none for three heartbeat intervals, still fences
+(`tests/lease_keeper.rs`). Not wired here: the venue's kill
 latch (no execd-side producer; the runtime's admission already refuses new
 risk under kill). Starting the processes with the flag is a cutover step.
 Goldens: `tests/shadow_config.rs` (a `TAIL` config follows the day the

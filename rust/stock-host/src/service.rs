@@ -1,6 +1,7 @@
 //! IMP-60 composition; time, stop and readiness are explicit inputs.
 //! Transport receipt is never evidence of broker reconciliation.
 pub(crate) mod durable;
+mod lease_keeper;
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
@@ -323,6 +324,10 @@ pub struct HostService {
     clock_sync_policy: Option<crate::clock_sync::ClockSyncPolicy>,
     clock_sync_fault: Option<&'static str>,
     last_heartbeat_mono: i64,
+    /// The lease's heartbeat on its own thread ([`HostService::keep_lease`]).
+    /// While it runs, [`HostService::guard`] judges the lease by the keeper's
+    /// last renewal and never renews on the loop's thread itself.
+    keeper: Option<lease_keeper::KeeperHandle>,
     peer_seen_mono: Option<i64>,
     connection_open: bool,
     fenced: bool,
@@ -408,6 +413,7 @@ impl HostService {
             clock_sync_policy: None,
             clock_sync_fault: None,
             last_heartbeat_mono: now.monotonic_ns,
+            keeper: None,
             peer_seen_mono: None,
             connection_open: false,
             fenced: false,
@@ -437,6 +443,37 @@ impl HostService {
             ));
         }
         self.selected = Some(selected);
+        Ok(())
+    }
+
+    /// Moves the lease heartbeat off the calling thread (`lease_keeper.rs`).
+    ///
+    /// From here on a keeper thread renews the lease at the policy's interval
+    /// on its own connection, so a long boot or tick on the service loop no
+    /// longer ages a lease the process holds. `clock` must sample the same
+    /// monotonic frame as every `Time` this service is given (the process
+    /// uses one origin for both). The fencing rules are unchanged: a renewal
+    /// the row refuses (another writer's, released or lapsed) is final and
+    /// the next guard fences with `LEASE_HEARTBEAT_FAILED`; no renewal for
+    /// three intervals fences with `LEASE_HEALTH_FAILED`; fencing and the
+    /// shutdown's lease release stop the keeper first. Once only; refused on
+    /// a fenced or stopped service.
+    pub fn keep_lease(&mut self, clock: impl Clock + Send + 'static) -> Result<()> {
+        if self.fenced {
+            return Err(HostError::Fenced);
+        }
+        if self.keeper.is_some() || self.fsm.state() == ServiceState::Stopped {
+            return Err(HostError::Contract(
+                "the lease keeper starts once, on a running service",
+            ));
+        }
+        let keeper = self.durable.lease_keeper()?;
+        self.keeper = Some(lease_keeper::KeeperHandle::spawn(
+            keeper,
+            clock,
+            self.anchor,
+            self.last_heartbeat_mono,
+        )?);
         Ok(())
     }
 
@@ -1533,20 +1570,23 @@ impl HostService {
         self.clock = self.clock_health(now);
         let lease_now = self.lease_time(now);
         let policy = self.durable.policy();
-        let monotonic_health = policy.health(self.last_heartbeat_mono, now.monotonic_ns)?;
-        let health = self.durable.lease_health(lease_now);
-        if monotonic_health.self_fence_recommended()
-            || !matches!(health, Ok(h) if !h.self_fence_recommended())
-        {
-            self.fence("LEASE_HEALTH_FAILED");
-            return Err(HostError::Fenced);
-        }
-        if monotonic_health.age_ns >= policy.heartbeat_ns() {
-            if self.durable.heartbeat(lease_now).is_err() {
+        if let Some(keeper) = &self.keeper {
+            // The keeper renews; the loop judges. Its renewal may be newer
+            // than the `now` this call was handed (it runs concurrently), so
+            // the age is floored at zero — never read as a clock regression.
+            if keeper.lost() {
                 self.fence("LEASE_HEARTBEAT_FAILED");
                 return Err(HostError::Fenced);
             }
-            self.last_heartbeat_mono = now.monotonic_ns;
+            let renewed = keeper.renewed_mono().min(now.monotonic_ns);
+            let health = policy.health(renewed, now.monotonic_ns)?;
+            if health.self_fence_recommended() || !matches!(self.durable.holds_lease(), Ok(true)) {
+                self.fence("LEASE_HEALTH_FAILED");
+                return Err(HostError::Fenced);
+            }
+            self.last_heartbeat_mono = renewed;
+        } else {
+            self.renew_on_loop(now, lease_now)?;
         }
         self.last_time = now;
         if !self.host_verified(now) && self.fsm.state().accepts_readiness_observation() {
@@ -1565,7 +1605,34 @@ impl HostService {
         Ok(())
     }
 
+    /// The loop's own heartbeat, for a service without a keeper (the
+    /// deterministic drivers the goldens use): judged on the loop's last
+    /// renewal and the row, renewed once an interval has passed.
+    fn renew_on_loop(&mut self, now: Time, lease_now: Time) -> Result<()> {
+        let policy = self.durable.policy();
+        let monotonic_health = policy.health(self.last_heartbeat_mono, now.monotonic_ns)?;
+        let health = self.durable.lease_health(lease_now);
+        if monotonic_health.self_fence_recommended()
+            || !matches!(health, Ok(h) if !h.self_fence_recommended())
+        {
+            self.fence("LEASE_HEALTH_FAILED");
+            return Err(HostError::Fenced);
+        }
+        if monotonic_health.age_ns >= policy.heartbeat_ns() {
+            if self.durable.heartbeat(lease_now).is_err() {
+                self.fence("LEASE_HEARTBEAT_FAILED");
+                return Err(HostError::Fenced);
+            }
+            self.last_heartbeat_mono = now.monotonic_ns;
+        }
+        Ok(())
+    }
+
     fn fence(&mut self, reason: &'static str) {
+        // A fenced writer stops renewing and lets its lease lapse.
+        if let Some(keeper) = &self.keeper {
+            keeper.stop();
+        }
         self.fenced = true;
         self.fault = Some(reason);
         self.durable.disconnected(self.last_time.monotonic_ns);
@@ -1631,6 +1698,10 @@ impl HostService {
                 self.storage_result(result)?;
             }
             ShutdownStep::ReleaseLease => {
+                // Nothing may renew what is being relinquished.
+                if let Some(mut keeper) = self.keeper.take() {
+                    keeper.stop_and_join();
+                }
                 let result = self.durable.release();
                 self.storage_result(result)?;
             }

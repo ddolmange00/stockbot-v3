@@ -204,6 +204,14 @@ impl DurableExecution {
     pub fn heartbeat(&self, now: Time) -> Result<()> {
         Ok(self.writer.renew_lease_at(now.unix_ns)?)
     }
+    /// A second connection that renews this writer's lease and nothing else.
+    pub fn lease_keeper(&self) -> Result<sqlite::LeaseKeeper> {
+        Ok(self.writer.keeper()?)
+    }
+    /// Whether the lease row still names this writer (ownership only).
+    pub fn holds_lease(&self) -> Result<bool> {
+        Ok(self.writer.holds_lease()?)
+    }
     pub fn release(&mut self) -> Result<()> {
         Ok(self.writer.release_lease()?)
     }
