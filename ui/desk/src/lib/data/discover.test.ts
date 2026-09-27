@@ -1,11 +1,11 @@
 /**
- * §17 시장 후보 가드 · 화면 계산(가상 스크롤 창 · 면 필터 · 레이더 · 비교 바구니).
+ * §17 시장 후보 가드 · 화면 계산(가상 스크롤 창 · 면 필터 드롭다운 · 변화율 칸 · 비교 바구니).
  * 입력은 Rust 생산자 골든(rust/stock-host/tests/fixtures/discover/golden — stage-1 export + 단계 4 생산자 열 + 실제 쓰기 경로로 채운
  * 러너 상태 폴더)이다. 생산자 출력이 계약에서 벗어나면 여기서 먼저 깨진다.
  */
 import { describe, expect, it } from 'vitest';
 import { fixtureTopic } from '../fixtures/index';
-import { COMPARE_MAX, filterRows, radar, rowKey, toggleCompare, toggleFacet, virtualWindow } from '../pages/discover/view';
+import { COMPARE_MAX, filterRows, gradeScoreText, pctText, rowKey, setFacet, toggleCompare, toggleFacet, virtualWindow } from '../pages/discover/view';
 import { ContractError } from './contracts';
 import { parseDiscover, parseScreener, parseWatchlist, type ScanRow } from './discover';
 import { DISCOVER_TOPICS, topicForWs } from './protocol';
@@ -132,16 +132,37 @@ describe('화면 계산 — 값을 만들지 않는다', () => {
     expect(filterRows(all, toggleFacet({}, 'grade', null), 'KR').every((r) => r.grade?.grade == null)).toBe(true);
   });
 
-  it('레이더: 반지름은 맥락 점수 그대로, 점수 없는 행은 점 없이 센다', () => {
+  it('드롭다운: 한 칸에 코드 하나(값 없음 포함), 전체로 되돌리면 그 칸은 거르지 않는다', () => {
     const all = rows();
-    const withGap = [...all, { ...all[0], symbol: 'NOPE', scores: { context: null, swing: null, intraday: null } }];
-    const r = radar(withGap, 'KR');
-    expect(r.unscored).toBe(1);
-    expect(r.points.length).toBe(all.length);
-    for (const p of r.points) {
-      const dist = Math.hypot(p.x - 0.5, p.y - 0.5);
-      expect(dist).toBeCloseTo(0.46 * (p.row.scores.context! / 100), 6);
+    const sel = setFacet({}, 'scan_strategy', all[0].scan_strategy);
+    const kept = filterRows(all, sel, 'KR');
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.every((r) => r.scan_strategy === all[0].scan_strategy)).toBe(true);
+    expect(filterRows(all, setFacet(sel, 'scan_strategy', undefined), 'KR')).toEqual(all);
+    const status = all[0].match?.status ?? null;
+    expect(filterRows(all, setFacet({}, 'match_status', status), 'KR').every((r) => (r.match?.status ?? null) === status)).toBe(true);
+  });
+
+  it('목록 칸: 등급+점수 한 칸 · 변화율은 서버 % 그대로(없으면 사유와 "—")', () => {
+    const kr = parseDiscover(raw('discoverKr')).data;
+    const us = parseDiscover(raw('discoverUs')).data;
+    const r = kr.rows![0];
+    expect(gradeScoreText(r)).toBe(`${r.grade?.grade ?? '—'} ${r.scores.context === null ? '—' : r.scores.context.toFixed(1)}`);
+    for (const row of kr.rows!) {
+      expect(row.change).not.toBeNull();
+      if (row.current_price !== null && row.reference_price.value !== null && row.reference_price.value > 0) {
+        expect(row.change!.pct).toBeCloseTo((row.current_price / row.reference_price.value - 1) * 100, 2);
+      }
     }
+    // 미장 후보에는 현재가가 없다 — 0% 가 아니라 null + 사유.
+    for (const row of us.rows!) {
+      expect(row.change!.pct).toBeNull();
+      expect(row.change!.blank_reason).toBeTruthy();
+    }
+    expect(pctText(null)).toBe('—');
+    expect(pctText(7.9231)).toBe('+7.92%');
+    expect(pctText(-0.5)).toBe('−0.50%');
+    expect(kr.facets?.scan_strategy.length).toBeGreaterThan(0);
   });
 
   it('비교 바구니: 최대 3, 같은 행은 빼기', () => {

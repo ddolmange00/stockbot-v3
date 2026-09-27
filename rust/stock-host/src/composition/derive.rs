@@ -254,7 +254,7 @@ pub const BREAKOUT_WARMUP: usize = if RECTANGLE_MIN_BARS < MOMENTUM_52W_MIN_BARS
 };
 
 /// Wilder ATR period of `FEATURE.atr_14` (`feature_registry.rs` `atr_14`).
-const ATR_PERIOD: usize = 14;
+pub const ATR_PERIOD: usize = 14;
 /// Window of `FEATURE.avg_volume_20` and of the RVOL baseline.
 const VOLUME_WINDOW: usize = 20;
 /// The `M15` re-measurement grid (module doc, "Session activity").
@@ -1302,6 +1302,45 @@ fn volume_baseline(
         return Ok(None);
     };
     Ok(Some((fixed_from_stat(mean)?, available)))
+}
+
+/// The breakout `STRUCTURE.BREAKOUT` publishes at a lane's latest completed
+/// `D1` bar (module doc, "Breakout"): the latest bar's own detections (the
+/// key levels' detector levels) and the live detection of the window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneBreakout {
+    /// Both v1 detectors on the latest bar, in `Detector::ALL` order.
+    pub today: Vec<Detection>,
+    /// The live detection, `None` when no day of the window fired.
+    pub live: Option<LiveBreakout>,
+}
+
+/// One live detection as `STRUCTURE.BREAKOUT` carries it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveBreakout {
+    /// `breakout_level`.
+    pub level: Price,
+    /// `base_low` (none for the 52-week detector).
+    pub base_low: Option<Price>,
+    /// `breakout_detector`.
+    pub detector: Detector,
+    /// `detected_at_ns`: the detection day's session completion.
+    pub detected_at_ns: i64,
+}
+
+/// What [`Derivation`] publishes as `STRUCTURE.BREAKOUT` for a lane — the same
+/// functions, for a reader that holds a lane and no derivation (the surface's
+/// read-only request-time scenario). The caller checks the warmup
+/// ([`BREAKOUT_WARMUP`]): below it the derivation publishes nothing.
+pub fn lane_breakout(lane: &[Bar], calendar: &dyn MarketCalendar) -> Result<LaneBreakout> {
+    let today = detections(lane)?;
+    let live = live_detection(lane, &today, calendar)?.map(|live| LiveBreakout {
+        level: live.level,
+        base_low: live.base_low,
+        detector: live.detector,
+        detected_at_ns: live.detected_at_ns,
+    });
+    Ok(LaneBreakout { today, live })
 }
 
 /// Both v1 detectors on the lane's latest bar, in `Detector::ALL` order.

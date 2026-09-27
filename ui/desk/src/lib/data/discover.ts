@@ -207,6 +207,8 @@ export interface ScanRow {
   current_price_asof: string | null;
   current_price_stale: boolean | null;
   reference_price: { value: number | null; basis: 'SCAN_PRICE' | 'CAPTURE_PRICE'; as_of: string | null };
+  /** 목록의 변화율(§17.1) — 서버가 (현재가 − 기준가) / 기준가 를 % 로. 없는(이전) 응답은 null. */
+  change: { pct: number | null; basis: string; blank_reason: string | null } | null;
   level_distance_atr: number | null;
   thesis: { state: string | null; days_tracked: number | null } | null;
   invalidation: string[];
@@ -265,6 +267,11 @@ function parseScanRow(value: unknown, path: string): ScanRow {
       basis: oneOf(has(ref, 'basis', `${path}.reference_price`), `${path}.reference_price.basis`, ['SCAN_PRICE', 'CAPTURE_PRICE'] as const),
       as_of: timeOrNull(has(ref, 'as_of', `${path}.reference_price`), `${path}.reference_price.as_of`),
     },
+    change: nullableObj(opt(o, 'change') ?? null, `${path}.change`, (c, cp) => ({
+      pct: numOrNull(has(c, 'pct', cp), `${cp}.pct`),
+      basis: str(has(c, 'basis', cp), `${cp}.basis`),
+      blank_reason: strOrNull(has(c, 'blank_reason', cp), `${cp}.blank_reason`),
+    })),
     level_distance_atr: numOrNull(has(o, 'level_distance_atr', path), `${path}.level_distance_atr`),
     thesis: nullableObj(has(o, 'thesis', path), `${path}.thesis`, (t, p) => ({
       state: strOrNull(has(t, 'state', p), `${p}.state`),
@@ -357,7 +364,7 @@ export interface DiscoverData {
   rows: ScanRow[] | null;
   rows_blank_reason: string | null;
   runner_join_blank_reason: string | null;
-  facets: Record<'grade' | 'entry_strategy' | 'candidate_type' | 'axis_hit' | 'sector_flag' | 'origin', Facet[]> | null;
+  facets: Record<DiscoverFacetKey, Facet[]> | null;
   runner: RunnerBlock;
   core: CoreBlock;
   gaps: Gap[];
@@ -368,6 +375,9 @@ export interface DiscoverData {
 export type DiscoverEnvelope = Envelope<typeof DISCOVER_SCHEMA.discover, DiscoverData>;
 
 const FACET_KEYS = ['grade', 'entry_strategy', 'candidate_type', 'axis_hit', 'sector_flag', 'origin'] as const;
+/** §17.1(2026-09-27) 서버가 더 세는 면 — 스캔 전략 · 시나리오 정합 상태. 없는(이전) 응답은 빈 목록. */
+const EXTRA_FACET_KEYS = ['scan_strategy', 'match_status'] as const;
+export type DiscoverFacetKey = (typeof FACET_KEYS)[number] | (typeof EXTRA_FACET_KEYS)[number];
 const FUNNEL_STAGES = ['UNIVERSE', 'FILTERED', 'SCOUT', 'CANDIDATE'] as const;
 
 function parseDiscoverData(value: unknown, path: string): DiscoverData {
@@ -454,8 +464,9 @@ function parseDiscoverData(value: unknown, path: string): DiscoverData {
     rows_blank_reason: strOrNull(has(o, 'rows_blank_reason', path), `${path}.rows_blank_reason`),
     runner_join_blank_reason: strOrNull(has(o, 'runner_join_blank_reason', path), `${path}.runner_join_blank_reason`),
     facets: nullableObj(has(o, 'facets', path), `${path}.facets`, (f, p) => {
-      const out = {} as Record<(typeof FACET_KEYS)[number], Facet[]>;
+      const out = {} as Record<DiscoverFacetKey, Facet[]>;
       for (const k of FACET_KEYS) out[k] = parseFacets(has(f, k, p), `${p}.${k}`);
+      for (const k of EXTRA_FACET_KEYS) out[k] = parseFacets(opt(f, k) ?? [], `${p}.${k}`);
       return out;
     }),
     runner: {

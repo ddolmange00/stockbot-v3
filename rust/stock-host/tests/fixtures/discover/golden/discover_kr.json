@@ -55,9 +55,25 @@
           "count": 1
         }
       ],
+      "match_status": [
+        {
+          "code": "VALID",
+          "count": 6
+        },
+        {
+          "code": "UNSUPPORTED",
+          "count": 1
+        }
+      ],
       "origin": [
         {
           "code": "universe",
+          "count": 7
+        }
+      ],
+      "scan_strategy": [
+        {
+          "code": "PULLBACK_TREND",
           "count": 7
         }
       ],
@@ -163,6 +179,11 @@
         "candidate_types": [
           "SWING_TREND"
         ],
+        "change": {
+          "basis": "CURRENT_VS_REFERENCE",
+          "blank_reason": null,
+          "pct": 0.71
+        },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
         "current_price_stale": false,
@@ -286,6 +307,11 @@
         "candidate_types": [
           "SWING_TREND"
         ],
+        "change": {
+          "basis": "CURRENT_VS_REFERENCE",
+          "blank_reason": null,
+          "pct": 0.71
+        },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
         "current_price_stale": false,
@@ -380,6 +406,11 @@
         "candidate_types": [
           "SWING_TREND"
         ],
+        "change": {
+          "basis": "CURRENT_VS_REFERENCE",
+          "blank_reason": null,
+          "pct": 0.71
+        },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
         "current_price_stale": false,
@@ -445,6 +476,11 @@
         "candidate_types": [
           "SWING_TREND"
         ],
+        "change": {
+          "basis": "CURRENT_VS_REFERENCE",
+          "blank_reason": "현재가 없음 — 변화율을 잴 수 없음",
+          "pct": null
+        },
         "current_price": null,
         "current_price_asof": null,
         "current_price_stale": null,
@@ -510,6 +546,11 @@
         "candidate_types": [
           "SWING_TREND"
         ],
+        "change": {
+          "basis": "CURRENT_VS_REFERENCE",
+          "blank_reason": null,
+          "pct": 0.71
+        },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
         "current_price_stale": false,
@@ -565,6 +606,11 @@
         "candidate_types": [
           "SWING_TREND"
         ],
+        "change": {
+          "basis": "CURRENT_VS_REFERENCE",
+          "blank_reason": null,
+          "pct": 0.71
+        },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
         "current_price_stale": false,
@@ -630,6 +676,11 @@
         "candidate_types": [
           "SWING_TREND"
         ],
+        "change": {
+          "basis": "CURRENT_VS_REFERENCE",
+          "blank_reason": null,
+          "pct": 0.71
+        },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
         "current_price_stale": false,

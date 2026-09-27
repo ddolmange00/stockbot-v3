@@ -567,7 +567,12 @@ pub fn rollback_to<'a>(
     actor: &str,
 ) -> Result<u64, RegistryError> {
     let rows = store.read(|conn| registry::members_of(conn, target_revision))?;
-    let restored = restore_members(store, target_revision, rows, &ctx)?;
+    let restored = restore_members(
+        &|package_id| store.read(|conn| registry::package_record(conn, package_id)),
+        target_revision,
+        rows,
+        &ctx,
+    )?;
 
     let mut draft = DeploymentSetDraft::new(ctx, open_positions);
     for member in restored {
@@ -603,7 +608,28 @@ pub fn load_active(
     store: &WriterConnection,
     ctx: &CompileContext<'_>,
 ) -> Result<Option<ActiveSet>, RegistryError> {
-    let Some(revision) = store.read(registry::active_revision)? else {
+    load_active_rows(
+        || store.read(registry::active_revision),
+        |revision| store.read(|conn| registry::members_of(conn, revision)),
+        &|package_id| store.read(|conn| registry::package_record(conn, package_id)),
+        ctx,
+    )
+}
+
+/// [`load_active`] over rows read elsewhere — the same verification (every
+/// member's bytes through [`load_spkg`], the row compared back against the
+/// proof), the same refusals, for a reader that holds no writer connection:
+/// the surface reads the active set through a read-only connection
+/// (`registry::active_revision`, `registry::members_of`,
+/// `registry::package_record` on it) to evaluate a package's scenario rule on
+/// request, never to run it (`plan/UI.md` §17.1).
+pub fn load_active_rows(
+    active_revision: impl FnOnce() -> Result<Option<u64>, DomainError>,
+    members_of: impl FnOnce(u64) -> Result<Vec<DeploymentMemberRow>, DomainError>,
+    package_record: &dyn Fn(&str) -> Result<Option<PackageRecordRow>, DomainError>,
+    ctx: &CompileContext<'_>,
+) -> Result<Option<ActiveSet>, RegistryError> {
+    let Some(revision) = active_revision()? else {
         return Ok(None);
     };
 
@@ -613,7 +639,7 @@ pub fn load_active(
     // Nothing repairs the pointer: a runtime that cannot say what it is running
     // must stop, and an automatic "fix" would erase the evidence of how it got
     // there (`GPT-PROPOSAL-8c-0001` §1 row 20).
-    let rows = match store.read(|conn| registry::members_of(conn, revision)) {
+    let rows = match members_of(revision) {
         Ok(rows) => rows,
         Err(DomainError::InvalidField { field, reason }) if field == "deployment_set.revision" => {
             return Err(RegistryError::Corrupt {
@@ -623,7 +649,7 @@ pub fn load_active(
         Err(err) => return Err(err.into()),
     };
 
-    let members = restore_members(store, revision, rows, ctx)?
+    let members = restore_members(package_record, revision, rows, ctx)?
         .into_iter()
         .map(|member| {
             (
@@ -669,15 +695,14 @@ struct RestoredMember {
 /// carrying row identity A beside artifact B would read back as a deployable
 /// member of A while executing B (`GPT-AUTO-CHECK-8c-0002`, S8 C residual).
 fn restore_members(
-    store: &WriterConnection,
+    package_record: &dyn Fn(&str) -> Result<Option<PackageRecordRow>, DomainError>,
     revision: u64,
     rows: Vec<DeploymentMemberRow>,
     ctx: &CompileContext<'_>,
 ) -> Result<Vec<RestoredMember>, RegistryError> {
     let mut restored = Vec::with_capacity(rows.len());
     for row in rows {
-        let Some(record) = store.read(|conn| registry::package_record(conn, &row.package_id))?
-        else {
+        let Some(record) = package_record(&row.package_id)? else {
             return Err(RegistryError::Corrupt {
                 reason: format!(
                     "revision {revision} deploys package {} for {}, which is not registered",

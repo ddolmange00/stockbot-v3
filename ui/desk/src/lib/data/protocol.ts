@@ -38,6 +38,7 @@ import type {
 import type { MarketContextEnvelope } from './market_context';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 import type { InstrumentEnvelope, InstrumentRequest } from './instrument';
+import type { DetailEnvelope, DetailRequest } from './candidateDetail';
 import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
 
 /**
@@ -281,6 +282,8 @@ export type RuntimeOutcome = { kind: 'ready'; env: RuntimeDetailEnvelope } | { k
 /** §19 종목분석 조회 모델(요청 때 읽음) 한 번. */
 export type InstrumentOutcome = { kind: 'ready'; env: InstrumentEnvelope } | { kind: 'error'; error: FetchError };
 export type FactsOutcome = { kind: 'ready'; env: ReportFactsEnvelope } | { kind: 'error'; error: FetchError };
+/** §17.1 시장 후보 정보 카드(후보 근거 · 요청형 시나리오) 한 번. */
+export type DetailOutcome = { kind: 'ready'; env: DetailEnvelope } | { kind: 'error'; error: FetchError };
 /** §21 관계망 한 번(요청 때 만든다). */
 export type RelationsOutcome = { kind: 'ready'; env: RelationshipGraphEnvelope } | { kind: 'error'; error: FetchError };
 /** §21.1 분야 구성 한 쪽(요청 때 만든다). */
@@ -300,6 +303,7 @@ export type ToWorker =
   | { t: 'facts'; id: number; req: FactsRequest }
   | { t: 'runtime'; id: number; req: RuntimeRequest }
   | { t: 'instrument'; id: number; req: InstrumentRequest }
+  | { t: 'detail'; id: number; req: DetailRequest }
   | { t: 'relations'; id: number; req: RelationsRequest }
   | { t: 'field'; id: number; req: FieldRequest };
 
@@ -340,6 +344,7 @@ export type FromWorker =
   | { t: 'facts'; id: number; outcome: FactsOutcome }
   | { t: 'runtime'; id: number; outcome: RuntimeOutcome }
   | { t: 'instrument'; id: number; outcome: InstrumentOutcome }
+  | { t: 'detail'; id: number; outcome: DetailOutcome }
   | { t: 'relations'; id: number; outcome: RelationsOutcome }
   | { t: 'field'; id: number; outcome: FieldOutcome }
   | { t: 'log'; level: 'warn' | 'error'; message: string };

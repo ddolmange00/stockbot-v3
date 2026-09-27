@@ -4604,7 +4604,7 @@ fn restore_manage(active: &ActiveSet, state: &RunnerState) -> Result<ManageRunti
 }
 
 /// The deepest `warmup_bars` the active packages declare per bar timeframe.
-fn lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
+pub(crate) fn lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
     let mut depths: BTreeMap<&'static str, (Timeframe, usize)> = BTreeMap::new();
     for member in active.members.values() {
         let contract = &member.verified.compiled.frozen.ir.data_contract;

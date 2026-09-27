@@ -618,6 +618,31 @@ fn watched(view: &View<'_>) -> Option<BTreeMap<String, bool>> {
     Some(out)
 }
 
+/// The row's change against its reference price (`plan/UI.md` §17.1, the
+/// list's 변화율): `(current − reference) / reference` in percent, rounded to
+/// two decimals — both are producer prices; a missing one is `null` with the
+/// reason, never 0.
+fn change(current: Value, reference: Value) -> Value {
+    let (current, reference) = (current.as_f64(), reference.as_f64());
+    let pct = match (current, reference) {
+        (Some(current), Some(reference)) if reference > 0.0 => {
+            let pct = (current / reference - 1.0) * 100.0;
+            pct.is_finite().then(|| (pct * 100.0).round() / 100.0)
+        }
+        _ => None,
+    };
+    let blank_reason = match (pct, current, reference) {
+        (Some(_), _, _) => Value::Null,
+        (None, None, _) => json!("현재가 없음 — 변화율을 잴 수 없음"),
+        (None, _, _) => json!("기준가(스캔 때 가격) 없음 — 변화율을 잴 수 없음"),
+    };
+    json!({
+        "pct": pct,
+        "basis": "CURRENT_VS_REFERENCE",
+        "blank_reason": blank_reason,
+    })
+}
+
 fn kr_row(
     view: &View<'_>,
     row: &Map<String, Value>,
@@ -716,6 +741,7 @@ fn kr_row(
             "basis": "SCAN_PRICE",
             "as_of": time(row.get("scan_price_as_of"), "scan_price_as_of", &mut reasons),
         },
+        "change": change(number(row.get("current_price")), number(row.get("scan_price"))),
         "level_distance_atr": number(row.get("approach_facts").and_then(|facts| facts.get("nearest_level_dist_atr"))),
         "thesis": thesis,
         "invalidation": str_list(row.get("invalidation")),
@@ -798,6 +824,7 @@ fn us_row(
             "basis": "CAPTURE_PRICE",
             "as_of": null,
         },
+        "change": change(Value::Null, number(row.get("capture_price"))),
         "level_distance_atr": null,
         "thesis": null,
         "invalidation": [],
@@ -1114,6 +1141,12 @@ pub fn discover(
             "axis_hit": facet(rows, "grade", Some("axes_hit")),
             "sector_flag": facet(rows, "sector_rs_flag", None),
             "origin": facet(rows, "candidate_origin", None),
+            // 2026-09-27 (§17.1): the list filters are dropdowns over every
+            // producer label a row carries — the scan strategy and the
+            // scenario match status (KR; a US row carries neither, so every
+            // US row counts as "값 없음").
+            "scan_strategy": facet(rows, "scan_strategy", None),
+            "match_status": facet(rows, "match", Some("status")),
         })
     });
     let mut data = Map::new();

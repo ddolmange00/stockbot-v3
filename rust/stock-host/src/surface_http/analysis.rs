@@ -150,10 +150,10 @@ pub fn last<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 }
 
 /// One request-time read: the store, the query pairs and the request's clock.
-type Reader = fn(&Store, &[(String, String)], i64) -> Answer;
+pub(super) type Reader = fn(&Store, &[(String, String)], i64) -> Answer;
 
 /// Reads off the async threads and answers with the §14 envelope.
-async fn read_model(
+pub(super) async fn read_model(
     state: AppState,
     query: QueryPairs,
     headers: HeaderMap,

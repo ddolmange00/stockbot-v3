@@ -29,6 +29,7 @@ import {
 import { parseMarketContext } from './market_context';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
 import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
+import { detailPath, parseDetail, type DetailEnvelope, type DetailRequest } from './candidateDetail';
 import { parseAccount, parseDataHealth, parseLogTail } from './stage6';
 import {
   parseAutomation,
@@ -83,6 +84,7 @@ import {
   type ReportRequest,
   type RuntimeOutcome,
   type InstrumentOutcome,
+  type DetailOutcome,
   type ToWorker,
   type TopicEnvelopes,
   type TopicId,
@@ -762,6 +764,34 @@ async function instrument(id: number, req: InstrumentRequest): Promise<void> {
   reply({ kind: 'ready', env: entry.env });
 }
 
+/** §17.1 시장 후보 정보 카드 — 주소 → 마지막 봉투와 ETag(최근 24건). 같은 종목을 다시 고르면 대부분 304. */
+const detailCache = new Map<string, { env: DetailEnvelope; etag: string | null }>();
+
+/** §17.1 후보 근거 · 요청형 시나리오 — 요청 때 한 번(재시도는 화면의 [다시 시도]). FIXTURE 모드에는 골든이 없다. */
+async function detail(id: number, req: DetailRequest): Promise<void> {
+  const path = detailPath(req);
+  const reply = (outcome: DetailOutcome) => scope.postMessage({ t: 'detail', id, outcome });
+  if (fixture !== null) {
+    reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — 후보 정보 카드는 실서버 전용`, path, retrying: false } });
+    return;
+  }
+  const cached = detailCache.get(path) ?? null;
+  const got = await fetchOnce(path, (raw: unknown) => parseDetail(req.kind, raw), cached?.etag ?? null);
+  if (got.kind === 'error') {
+    reply({ kind: 'error', error: got.error });
+    return;
+  }
+  const entry = got.kind === 'ready' ? { env: got.value, etag: got.etag } : cached;
+  if (!entry) {
+    reply({ kind: 'error', error: { kind: 'http', status: 304, message: '캐시 없이 304 응답', path, retrying: false } });
+    return;
+  }
+  detailCache.delete(path);
+  detailCache.set(path, entry);
+  while (detailCache.size > INSTRUMENT_CACHE_LIMIT) detailCache.delete(detailCache.keys().next().value as string);
+  reply({ kind: 'ready', env: entry.env });
+}
+
 /** §21 관계망 — 주제가 아니라 한 번 조회(서버 메모리에서 만든다, 재시도는 화면의 [다시 시도]). */
 async function relations(id: number, req: RelationsRequest): Promise<void> {
   const path = relationsPath(req);
@@ -896,6 +926,9 @@ scope.addEventListener('message', (event) => {
       break;
     case 'instrument':
       void instrument(m.id, m.req);
+      break;
+    case 'detail':
+      void detail(m.id, m.req);
       break;
     case 'relations':
       void relations(m.id, m.req);

@@ -1,6 +1,6 @@
 /**
- * 시장 후보(§17) 화면 부품의 순수 함수 — 가상 스크롤 창 계산 · 면 필터 거르기 · 레이더 좌표 · 표시 글자.
- * 값을 만들지 않는다: 거르기는 서버 행을 빼기만 하고(순서 그대로), 레이더 좌표는 서버 점수를 그대로 반지름으로 쓴다.
+ * 시장 후보(§17 · §17.1) 화면 부품의 순수 함수 — 가상 스크롤 창 계산 · 면 필터 거르기 · 표시 글자.
+ * 값을 만들지 않는다: 거르기는 서버 행을 빼기만 하고(순서 그대로), 변화율·레벨 강조는 서버가 준 값을 옮긴다.
  */
 import type { DiscoverMarket, Facet, RunnerJoin, ScanRow } from '../../data/discover';
 
@@ -43,7 +43,7 @@ export function scrollToRow(scrollTop: number, viewport: number, rowHeight: numb
 
 // ─────────────────────────────── 면 필터 ───────────────────────────────
 
-export const FACET_KEYS = ['grade', 'entry_strategy', 'candidate_type', 'axis_hit', 'sector_flag', 'origin'] as const;
+export const FACET_KEYS = ['scan_strategy', 'entry_strategy', 'grade', 'match_status', 'candidate_type', 'axis_hit', 'sector_flag', 'origin'] as const;
 export type FacetKey = (typeof FACET_KEYS)[number];
 
 /** 면 필터 선택 — 칸마다 고른 코드(null = 값 없음). 빈 칸은 거르지 않는다. */
@@ -64,6 +64,10 @@ export function facetValues(row: ScanRow, key: FacetKey, market: DiscoverMarket)
       return [row.sector_rs_flag];
     case 'origin':
       return [row.candidate_origin];
+    case 'scan_strategy':
+      return [row.scan_strategy];
+    case 'match_status':
+      return [row.match?.status ?? null];
   }
 }
 
@@ -72,6 +76,14 @@ export function filterRows(rows: readonly ScanRow[], selection: FacetSelection, 
   const active = FACET_KEYS.filter((k) => (selection[k]?.length ?? 0) > 0);
   if (active.length === 0) return [...rows];
   return rows.filter((row) => active.every((k) => facetValues(row, k, market).some((v) => selection[k]!.includes(v))));
+}
+
+/** 드롭다운 한 칸 고르기 — `undefined` = 전체(그 칸은 거르지 않음), 그 밖은 그 코드 하나(null = 값 없음). */
+export function setFacet(selection: FacetSelection, key: FacetKey, code: string | null | undefined): FacetSelection {
+  const next = { ...selection };
+  if (code === undefined) delete next[key];
+  else next[key] = [code];
+  return next;
 }
 
 /** 선택 토글(같은 코드를 다시 누르면 뺀다). */
@@ -86,58 +98,15 @@ export function selectionCount(selection: FacetSelection): number {
 }
 
 /** 면 칸의 코드가 서버 `facets` 에 있는지(시장이 바뀌어 사라진 선택을 걷어 낼 때). */
-export function pruneSelection(selection: FacetSelection, facets: Record<FacetKey, Facet[]> | null): FacetSelection {
+export function pruneSelection(selection: FacetSelection, facets: Partial<Record<FacetKey, Facet[]>> | null): FacetSelection {
   if (!facets) return {};
   const out: FacetSelection = {};
   for (const k of FACET_KEYS) {
-    const known = new Set(facets[k].map((f) => f.code));
+    const known = new Set((facets[k] ?? []).map((f) => f.code));
     const kept = (selection[k] ?? []).filter((c) => known.has(c));
     if (kept.length) out[k] = kept;
   }
   return out;
-}
-
-// ─────────────────────────────── 레이더 ───────────────────────────────
-
-export interface RadarPoint {
-  key: string;
-  row: ScanRow;
-  /** 0–1 좌표(중심 0.5, 0.5). */
-  x: number;
-  y: number;
-  /** 구역 이름(각도 기준 — 국장 = 섹터 선도·부진 표지, 미장 = 섹터). */
-  zone: string;
-}
-
-export interface RadarZone {
-  name: string;
-  /** 구역 가운데 각도(rad, 12시 = 0, 시계 방향). */
-  angle: number;
-  count: number;
-}
-
-/**
- * 레이더 — 각도 = 섹터 구역(국장은 섹터 이름이 없어 생산자 `sector_rs_flag` 세 구역), 반지름 = 맥락 점수(서버 값 0–100 을
- * 그대로 — 높을수록 중심 밖). 점수가 없는 행은 그리지 않고 수만 센다(0 으로 두지 않는다). 구역 안 각도는 표 순서대로 고르게 편다.
- */
-export function radar(rows: readonly ScanRow[], market: DiscoverMarket): { points: RadarPoint[]; zones: RadarZone[]; unscored: number } {
-  const zoneOf = (row: ScanRow) => (market === 'KR' ? (row.sector_rs_flag ?? '표시 없음') : (row.sector ?? '섹터 없음'));
-  const scored = rows.filter((r) => r.scores.context !== null);
-  const names = [...new Set(scored.map(zoneOf))];
-  const span = (2 * Math.PI) / Math.max(1, names.length);
-  const zones: RadarZone[] = names.map((name, i) => ({ name, angle: i * span + span / 2, count: scored.filter((r) => zoneOf(r) === name).length }));
-  const seen = new Map<string, number>();
-  const points = scored.map((row, idx) => {
-    const zone = zoneOf(row);
-    const zi = names.indexOf(zone);
-    const count = zones[zi].count;
-    const k = seen.get(zone) ?? 0;
-    seen.set(zone, k + 1);
-    const angle = zi * span + ((k + 0.5) / count) * span * 0.86 + span * 0.07;
-    const r = 0.46 * Math.min(1, Math.max(0, (row.scores.context ?? 0) / 100));
-    return { key: `${row.symbol ?? 'row'}-${idx}`, row, x: 0.5 + r * Math.sin(angle), y: 0.5 - r * Math.cos(angle), zone };
-  });
-  return { points, zones, unscored: rows.length - scored.length };
 }
 
 // ─────────────────────────────── 표시 ───────────────────────────────
@@ -145,10 +114,29 @@ export function radar(rows: readonly ScanRow[], market: DiscoverMarket): { point
 const nf0 = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const nf2 = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 });
+const nf2fix = new Intl.NumberFormat('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 /** 점수(0–100) 한 자리. null = "—"(호출자가 사유를 옆에 둔다). */
 export function scoreText(value: number | null): string {
   return value === null ? '—' : nf1.format(value);
+}
+
+/** 목록의 등급+점수 한 칸("A 85.6") — 등급 글자와 종합(맥락) 점수, 둘 다 서버 값. 없으면 그 쪽만 "—". */
+export function gradeScoreText(row: ScanRow): string {
+  return `${row.grade?.grade ?? '—'} ${scoreText(row.scores.context)}`;
+}
+
+/** 변화율(서버 % 값) — 부호를 붙인 소수 둘째 자리. null = "—"(호출자가 사유를 툴팁에). */
+export function pctText(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—';
+  const sign = value > 0 ? '+' : value < 0 ? '−' : '';
+  return `${sign}${nf2fix.format(Math.abs(value))}%`;
+}
+
+/** 부호 톤(한국 관례 — 상승 빨강 · 하락 파랑). 0·null 은 중립. */
+export function signTone(value: number | null | undefined): 'up' | 'down' | 'flat' {
+  if (value === null || value === undefined || value === 0) return 'flat';
+  return value > 0 ? 'up' : 'down';
 }
 
 /** 가격 — 국장은 원 단위 정수, 미장은 소수 둘째 자리까지. */

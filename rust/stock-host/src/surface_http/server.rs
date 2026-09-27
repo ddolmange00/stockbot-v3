@@ -25,6 +25,8 @@
 //! | `GET /api/v1/runtime/position?id=` | `ui.runtime_position.v1`, read on request |
 //! | `GET /api/v1/runtime/no-trade?market=[&reason=][&date=][&offset=0][&limit=50]` | `ui.runtime_no_trade.v1`, read on request |
 //! | `GET /api/v1/discover?market=KR\|US` | `ui.discover.v1` (plan/UI.md §17 — scan export joined with the runner) |
+//! | `GET /api/v1/discover/candidate?market=KR\|US&symbol=` | `ui.candidate_detail.v1` (plan/UI.md §17.1 — the scan file the published `ui.discover.v1` names, read on request; [`super::candidate_detail`]) |
+//! | `GET /api/v1/scenario?market=KR\|US&instrument=` | `ui.scenario_request.v1` (plan/UI.md §17.1 — the runner's S04 rule over the lake's completed daily bars, computed on request, read only; [`super::scenario`]) |
 //! | `GET /api/v1/watchlist` | `ui.watchlist.v1` |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request |
@@ -148,6 +150,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/atlas/library", get(atlas_library))
         .route("/ws/v1", get(websocket))
         .merge(super::analysis::routes())
+        .merge(super::scenario::routes())
+        .merge(super::candidate_detail::routes())
         .merge(super::command::routes())
         .fallback(fallback)
         .layer(middleware::from_fn(loopback_host))

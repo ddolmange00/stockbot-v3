@@ -682,7 +682,7 @@ fn held_bars<'b>(bars: &'b BarStore, instrument: &str, timeframe: Timeframe) -> 
 /// the first one not before it. `None` when the calendar cannot place `day` in
 /// a trading week: a day of that week is unknown to it
 /// (`resample::session_interval`).
-fn weeks_before<'b>(
+pub(crate) fn weeks_before<'b>(
     weeks: &'b [Bar],
     day: &Bar,
     calendar: &dyn MarketCalendar,

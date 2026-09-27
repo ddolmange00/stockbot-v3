@@ -496,6 +496,28 @@ pub fn swing_v1(
     inputs: &SwingInputs,
     calendar: &dyn MarketCalendar,
 ) -> Result<SwingScenario, FactoryRefusal> {
+    swing_v1_at(
+        ir,
+        scenario_id(candidate.id()),
+        candidate.created().decision_at_ns(),
+        inputs,
+        calendar,
+    )
+}
+
+/// [`swing_v1`] for a scenario no candidate record names: the scenario id and
+/// the creation instant the expiry counts from are given instead of read off
+/// a [`CandidateRecord`]. Same rules, same refusals, in the same order — the
+/// one producer, called by the read-only request-time evaluation of the
+/// surface (`GET /api/v1/scenario`, `plan/UI.md` §17.1), which holds no
+/// candidate and writes nothing.
+pub fn swing_v1_at(
+    ir: &NormalizedStrategyIr,
+    scenario_id: String,
+    created_at_ns: i64,
+    inputs: &SwingInputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<SwingScenario, FactoryRefusal> {
     let factory = ScenarioFactory::of(ir)?;
     swing_labels(&ir.scenario.coordinates)?;
     if calendar.market() != inputs.market {
@@ -550,10 +572,10 @@ pub fn swing_v1(
     }
     let (floor, floor_source) = stop_floor(entry, breakout.breakout_level, &zone.resolution)?;
     let (stop, atr_floor_widened) = stop_price(inputs.market, entry, floor, inputs.atr_14)?;
-    let expiry_at_ns = queue_expiry(calendar, candidate.created().decision_at_ns())?;
+    let expiry_at_ns = queue_expiry(calendar, created_at_ns)?;
     Ok(SwingScenario {
         facts: ScenarioFacts {
-            scenario_id: scenario_id(candidate.id()),
+            scenario_id,
             entry_price: entry,
             stop_price: Some(stop),
             target_price: None,

@@ -17,6 +17,7 @@ import type {
 import type { DictionaryEntry, HealthEnvelope, IndexStripEnvelope, SafetyEnvelope } from './contracts';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 import type { InstrumentRequest } from './instrument';
+import type { DetailRequest } from './candidateDetail';
 import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
 import {
   mergeTopic,
@@ -26,6 +27,7 @@ import {
   type FactsRequest,
   type FieldOutcome,
   type InstrumentOutcome,
+  type DetailOutcome,
   type FetchError,
   type FixtureVariant,
   type FromWorker,
@@ -113,6 +115,7 @@ const reportWaiters = new Map<number, (outcome: ReportOutcome) => void>();
 const factsWaiters = new Map<number, (outcome: FactsOutcome) => void>();
 const runtimeWaiters = new Map<number, (outcome: RuntimeOutcome) => void>();
 const instrumentWaiters = new Map<number, (outcome: InstrumentOutcome) => void>();
+const detailWaiters = new Map<number, (outcome: DetailOutcome) => void>();
 const relationsWaiters = new Map<number, (outcome: RelationsOutcome) => void>();
 const fieldWaiters = new Map<number, (outcome: FieldOutcome) => void>();
 
@@ -239,6 +242,14 @@ function handle(message: FromWorker): void {
       }
       break;
     }
+    case 'detail': {
+      const resolve = detailWaiters.get(message.id);
+      if (resolve) {
+        detailWaiters.delete(message.id);
+        resolve(message.outcome);
+      }
+      break;
+    }
     case 'report': {
       const resolve = reportWaiters.get(message.id);
       if (resolve) {
@@ -329,6 +340,8 @@ function workerFailed(reason: string): void {
   runtimeWaiters.clear();
   for (const resolve of instrumentWaiters.values()) resolve({ kind: 'error', error });
   instrumentWaiters.clear();
+  for (const resolve of detailWaiters.values()) resolve({ kind: 'error', error });
+  detailWaiters.clear();
   for (const resolve of relationsWaiters.values()) resolve({ kind: 'error', error });
   relationsWaiters.clear();
   for (const resolve of fieldWaiters.values()) resolve({ kind: 'error', error });
@@ -418,6 +431,16 @@ export function requestInstrument(req: InstrumentRequest): Promise<InstrumentOut
   return new Promise((resolve) => {
     instrumentWaiters.set(id, resolve);
     send({ t: 'instrument', id, req });
+  });
+}
+
+/** §17.1 시장 후보 정보 카드 — 후보 근거(`ui.candidate_detail.v1`) · 요청형 시나리오(`ui.scenario_request.v1`) 한 번. */
+export function requestDetail(req: DetailRequest): Promise<DetailOutcome> {
+  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
+  const id = nextId++;
+  return new Promise((resolve) => {
+    detailWaiters.set(id, resolve);
+    send({ t: 'detail', id, req });
   });
 }
 

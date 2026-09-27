@@ -1,0 +1,278 @@
+{
+ "schema": "ui.scenario_request.v1",
+ "snapshot_id": "450d56d708e6faa1",
+ "generated_at": "2026-09-27T11:56:01.894032Z",
+ "source": {
+  "files": [
+   {
+    "blank_reason": null,
+    "mtime": null,
+    "name": "runtime_db",
+    "path": "C:/stock/state",
+    "status": "OK"
+   },
+   {
+    "blank_reason": null,
+    "mtime": null,
+    "name": "shadow_config",
+    "path": "C:/stock/deploy/shadow_config.json",
+    "status": "OK"
+   }
+  ],
+  "kind": "COMPOSITE"
+ },
+ "data": {
+  "basis": {
+   "bars": "LAKE_COMPLETED_D1",
+   "d1_count": 264,
+   "evaluated_at": "2026-09-27T11:56:01.894032Z",
+   "last_close": "9650",
+   "last_price_basis": "D1_CLOSE",
+   "last_trade_date": "2026-09-23",
+   "runner_last_price_basis": "M15_CLOSE",
+   "w1_count": 69
+  },
+  "detection": {
+   "age_trading_days": 1,
+   "base_low": null,
+   "breakout_level": "9180",
+   "detected_at": "2026-09-22T06:30:00.000000Z",
+   "detected_date": "2026-09-22",
+   "detector": "MOMENTUM_52W",
+   "live_window_trading_days": 5
+  },
+  "detectors": [
+   {
+    "blank_reason": null,
+    "detector": "MOMENTUM_52W",
+    "evaluated": true,
+    "facts": {
+     "base_cv": 0.04019809078060447,
+     "bullish": false,
+     "close": "9650",
+     "high_52w": "9800",
+     "near_high": false,
+     "tight_base": true,
+     "volume_ok": true,
+     "vrat": 7.251414349032965
+    },
+    "fired": false,
+    "reasons": [
+     "below_52w_proximity",
+     "not_bullish_close"
+    ]
+   },
+   {
+    "blank_reason": null,
+    "detector": "RECTANGLE",
+    "evaluated": true,
+    "facts": {
+     "bottom_touches": 1,
+     "box_bottom": 7250.0,
+     "box_length_bars": 9,
+     "box_top": 7950.0,
+     "box_width": 0.09655172413793103,
+     "close": "9650",
+     "close_vs_top": 0.2138364779874214,
+     "state": "broke_out",
+     "top_touches": 2
+    },
+    "fired": false,
+    "reasons": [
+     "too_few_bottom_touches"
+    ]
+   }
+  ],
+  "entry_rules": {
+   "can_arm": "level_respect AND (rvol_band == 'CONFIRMED' OR rvol_band == 'SOFT_ZONE')",
+   "can_trigger": "resistance_break AND tick_rvol >= 2.0 AND session_turnover >= turnover_floor",
+   "eligible_families": [
+    "F02_BREAKOUT_CONTINUATION"
+   ],
+   "invalidate": "trigger_level_break_intraday",
+   "invalidation": [
+    {
+     "kind": "PRICE_STOP",
+     "spec": "trigger_level_break_intraday"
+    },
+    {
+     "kind": "PRICE_STOP",
+     "spec": "structure_break_intraday"
+    },
+    {
+     "kind": "THESIS",
+     "spec": "rvol_collapse"
+    }
+   ],
+   "primary_tf": "H1",
+   "trigger_tf": "M15"
+  },
+  "exits": {
+   "blank_reason": null,
+   "breakeven_fallback_mfe_r": 0.75,
+   "chandelier_atr": 3.0,
+   "grammar": "SWING",
+   "holding_limit_trading_days": 60,
+   "policy_ref": "SWING_PM_V1",
+   "time_stop_stall_bars": 5,
+   "tp1_fraction": 0.25,
+   "tp1_r": 1.0,
+   "tp2_fraction": 0.33,
+   "tp2_r": 3.0,
+   "trail_r": 2.0
+  },
+  "gaps": [
+   {
+    "field": "last_price",
+    "reason": "러너는 마지막 확정 15분봉 종가(진입 판정 TF)로 돌파 신선도·도달 가능성을 잰다 — 여기는 lake 에 분봉이 없어 마지막 완료 일봉 종가로 쟀다"
+   },
+   {
+    "field": "family",
+    "reason": "Family(F02 돌파 지속) 판정은 최신 확정 60분봉 종가가 돌파 레벨 위인지로 한다 — lake 에 60분봉이 없어 판정하지 않음(진입 가능 Family 는 entry_rules.eligible_families)"
+   },
+   {
+    "field": "session_activity",
+    "reason": "무장·발화 조건의 장중 RVOL·누적 거래대금은 러너의 장중 봉에서만 잰다 — 이 계산에는 없음(다음 확인 사항으로만 적음)"
+   }
+  ],
+  "gates": [
+   {
+    "gate": "STALE_BREAKOUT",
+    "limit_bp": 1000,
+    "measured_bp": 487,
+    "passed": true,
+    "rule": "(마지막 가격 − 트리거) / 마지막 가격 ≤ 10%"
+   },
+   {
+    "gate": "ENTRY_UNREACHABLE",
+    "limit_bp": null,
+    "measured_bp": 487,
+    "passed": true,
+    "rule": "트리거가 마지막 가격 아래일 때 그 거리 ≤ min(1.5 ATR × 5거래일, 가격의 30%)"
+   }
+  ],
+  "instrument": "068930",
+  "levels": {
+   "atr_14": "288.910269",
+   "blank_reason": null,
+   "key": {
+    "ma_resistance": null,
+    "ma_support": "9156",
+    "price": "9650",
+    "prior_close": "9570",
+    "prior_high": "9800",
+    "prior_low": "9130",
+    "resistance": "9180",
+    "support": null,
+    "trendline_resistance": null,
+    "trendline_support": "6695",
+    "weekly_resistance": null,
+    "weekly_support": "7320"
+   },
+   "zones_above": [
+    {
+     "center": "9800",
+     "hi": "9837",
+     "lo": "9763",
+     "side": "above",
+     "sources": [
+      "prior_high"
+     ],
+     "strength": 1.0
+    }
+   ],
+   "zones_at": [],
+   "zones_below": [
+    {
+     "center": "9161",
+     "hi": "9192",
+     "lo": "9118",
+     "side": "below",
+     "sources": [
+      "prior_low",
+      "ma_support",
+      "resistance"
+     ],
+     "strength": 5.5
+    },
+    {
+     "center": "7320",
+     "hi": "7357",
+     "lo": "7283",
+     "side": "below",
+     "sources": [
+      "weekly_support"
+     ],
+     "strength": 3.0
+    }
+   ]
+  },
+  "market": "KR",
+  "name": "디지털대성",
+  "name_blank_reason": null,
+  "package": {
+   "active_revision": 1,
+   "discovery_rule": "D1_BREAKOUT_DETECTORS_V1",
+   "others": 0,
+   "runtime_state": "ACTIVE",
+   "scenario_factory": "SWING_SCENARIO_FACTORY_V1@1.0.0",
+   "strategy_id": "S04_SWING_BREAKOUT",
+   "version": "1.0.0"
+  },
+  "read_only": {
+   "analysis_only": true,
+   "bot_candidate": false,
+   "note": "분석용 계산 — 봇 후보 등록·주문·예약·러너 상태 변경 없음",
+   "orders": false,
+   "reservations": false,
+   "runner_state_changed": false
+  },
+  "runner": {
+   "tracked": true,
+   "tracked_blank_reason": null
+  },
+  "scenario": {
+   "atr_14": "288.910269",
+   "atr_floor_widened": true,
+   "entry": "9180",
+   "entry_basis": "TRIGGER_LEVEL",
+   "entry_distance_bp": -487,
+   "expired": false,
+   "expiry_at": "2026-10-01T06:30:00.000000Z",
+   "expiry_basis": "DETECTION_SESSION_END_PLUS_5_TRADING_DAYS",
+   "floor": "9180",
+   "floor_source": "base_low_too_deep",
+   "kind": "BREAKOUT_TRIGGER",
+   "risk_per_share": "290",
+   "state": "AT_OR_ABOVE_TRIGGER",
+   "stop": "8890",
+   "stop_basis": "BASE_LOW",
+   "stop_width_bp": 315,
+   "support_zone_sources": [
+    "weekly_support"
+   ],
+   "take_profit": {
+    "basis": "ENTRY_PLUS_R",
+    "tp1": "9470",
+    "tp2": "10050"
+   },
+   "target": null,
+   "target_rule": "TRAIL",
+   "wait_label": "await_break_accept"
+  },
+  "sizing": {
+   "blank_reason": "수량은 러너 계좌 자본·호가·거래대금 기준으로 발주 직전에 정함 — 분석 계산은 수량을 내지 않음",
+   "chase_cap_bp": 300,
+   "formula": "수량 = 자본 × 0.5% × 배수 ÷ (지정가 − 손절가) · 지정가 = 트리거 × (1 + 추격 상한) · 손절 폭 8% 초과면 거부",
+   "kind": "RISK_BASED",
+   "max_stop_width_bp": 800,
+   "risk_budget_bp": 50,
+   "risk_budget_ref": "NAV_RISK_0P5PCT_V1"
+  },
+  "status": "SCENARIO",
+  "verdict": {
+   "code": "SCENARIO_BUILT",
+   "reason": "S04 시나리오 좌표 성립"
+  }
+ }
+}

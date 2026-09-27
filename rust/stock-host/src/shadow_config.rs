@@ -620,6 +620,17 @@ struct VenueConfig {
     s1_buckets: u16,
 }
 
+/// [`ShadowConfig::daily_history_reader`]: the backfill and the calendar it
+/// reads the days on.
+pub struct DailyHistoryReader {
+    /// The backfill, for the caller's instruments.
+    pub backfill: LakeDailyBackfill,
+    /// The boot calendar of the market.
+    pub calendar: Arc<dyn MarketCalendar + Send + Sync>,
+    /// The first trading date the deployment's history reads.
+    pub from: NaiveDate,
+}
+
 /// A loaded, validated `shadow_config.v1` (module doc).
 #[derive(Clone)]
 pub struct ShadowConfig {
@@ -1304,6 +1315,59 @@ impl ShadowConfig {
     }
 
     /// The calendar of `market` from the boot document.
+    /// A backfill of `market`'s committed daily history for `instruments`,
+    /// from the deployment's `daily_history.from` through `to`, on the boot
+    /// calendar — the reader [`ShadowConfig::runner_config`] gives the runner,
+    /// for instruments of the caller's choosing, and that calendar. `None`
+    /// when the deployment reads no daily history for `market`.
+    ///
+    /// For the surface's read-only request-time scenario (`plan/UI.md`
+    /// §17.1): the backfill fills a bar store the caller owns and writes
+    /// nothing else.
+    pub fn daily_history_reader(
+        &self,
+        market: MarketId,
+        instruments: BTreeSet<String>,
+        to: NaiveDate,
+    ) -> Result<Option<DailyHistoryReader>> {
+        let Some(history) = self
+            .daily_history
+            .iter()
+            .find(|history| history.market == market)
+        else {
+            return Ok(None);
+        };
+        let calendar = self.calendar(market)?;
+        let boot = BootInputs::load(&self.boot_bytes, &self.boot_sha256).map_err(composition)?;
+        let backfill = LakeDailyBackfill::new(
+            &boot,
+            DailyHistory {
+                root: self.lake_root.clone(),
+                market,
+                route: history.route.clone(),
+                provider: history.provider.clone(),
+                ingest: history.ingest,
+                instruments,
+                from: history.from,
+                to,
+            },
+        )
+        .map_err(composition)?;
+        Ok(Some(DailyHistoryReader {
+            backfill,
+            calendar,
+            from: history.from,
+        }))
+    }
+
+    /// `market`'s boot calendar, when an account trades it.
+    pub fn market_calendar(
+        &self,
+        market: MarketId,
+    ) -> Option<Arc<dyn MarketCalendar + Send + Sync>> {
+        self.calendars.get(market.code()).cloned()
+    }
+
     fn calendar(&self, market: MarketId) -> Result<Arc<dyn MarketCalendar + Send + Sync>> {
         self.calendars
             .get(market.code())

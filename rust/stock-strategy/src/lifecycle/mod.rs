@@ -80,7 +80,7 @@ pub use factory::{
     QUEUE_TTL_5_TRADING_DAYS, QUEUE_TTL_TRADING_DAYS, REACH_ATR_PER_SESSION,
     REACH_MAX_PERCENT_OF_PRICE, STALE_BREAKOUT_PERCENT, STOP_BUFFER_ATR, ScenarioFactory,
     SupportZone, SwingInputs, SwingProvenance, SwingScenario, TRIGGER_LEVEL, entry_unreachable,
-    scenario_id, swing_v1, trigger_level,
+    scenario_id, swing_v1, swing_v1_at, trigger_level,
 };
 pub use family::{FAMILY_CLASSIFIER_V0, classify_family_v0};
 pub use scenario::{FIRST_SCENARIO_REVISION, ScenarioFacts, ScenarioRefusal, on_candidate_ready};
