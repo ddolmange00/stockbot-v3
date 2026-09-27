@@ -103,7 +103,12 @@ fn inputs(financials: Financials, catalyst: Catalyst) -> HiddenGemInputs {
 #[test]
 fn quality_is_met_only_when_every_reading_agrees() {
     let d = on_d();
-    assert_eq!(evaluate(&inputs(strong(), quiet()), d).quality_condition.verdict, Verdict::Met);
+    assert_eq!(
+        evaluate(&inputs(strong(), quiet()), d)
+            .quality_condition
+            .verdict,
+        Verdict::Met
+    );
 
     // A loss or a negative operating cash flow decides "not met" alone.
     for broken in [
@@ -129,7 +134,9 @@ fn quality_is_met_only_when_every_reading_agrees() {
         },
     ] {
         assert_eq!(
-            evaluate(&inputs(broken, quiet()), d).quality_condition.verdict,
+            evaluate(&inputs(broken, quiet()), d)
+                .quality_condition
+                .verdict,
             Verdict::NotMet
         );
     }
@@ -143,7 +150,12 @@ fn quality_is_met_only_when_every_reading_agrees() {
     };
     let reading = evaluate(&inputs(open, quiet()), d).quality_condition;
     assert_eq!(reading.verdict, Verdict::Unknown);
-    assert!(reading.notes.iter().any(|n| n.starts_with("net_debt/equity<1")));
+    assert!(
+        reading
+            .notes
+            .iter()
+            .any(|n| n.starts_with("net_debt/equity<1"))
+    );
 
     // An item the statements do not report is unknown, never zero.
     let unreported = Financials {
@@ -151,7 +163,9 @@ fn quality_is_met_only_when_every_reading_agrees() {
         ..strong()
     };
     assert_eq!(
-        evaluate(&inputs(unreported, quiet()), d).quality_condition.verdict,
+        evaluate(&inputs(unreported, quiet()), d)
+            .quality_condition
+            .verdict,
         Verdict::Unknown
     );
 }
@@ -226,15 +240,24 @@ fn neglect_is_decided_not_met_by_a_report_and_never_met_without_a_census() {
         quality: Quality::Healthy,
     });
     // A report inside the six months (2026-03-28 ..= 2026-09-27) → not met.
-    assert_eq!(with(reports(&["2026-03-28"], None), bottom.clone()), Verdict::NotMet);
+    assert_eq!(
+        with(reports(&["2026-03-28"], None), bottom.clone()),
+        Verdict::NotMet
+    );
     // One before the window, or on the decision day itself, does not count.
     assert_eq!(
         with(reports(&["2026-03-27", "2026-09-28"], None), bottom.clone()),
         Verdict::Unknown
     );
     // Zero reports is "met" only from a census covering the window.
-    assert_eq!(with(reports(&[], Some("2026-01-01")), bottom.clone()), Verdict::Met);
-    assert_eq!(with(reports(&[], Some("2026-05-01")), bottom), Verdict::Unknown);
+    assert_eq!(
+        with(reports(&[], Some("2026-01-01")), bottom.clone()),
+        Verdict::Met
+    );
+    assert_eq!(
+        with(reports(&[], Some("2026-05-01")), bottom),
+        Verdict::Unknown
+    );
     // Holdings not produced: the conjunction stays unknown even with a census.
     assert_eq!(
         with(
@@ -278,7 +301,11 @@ fn a_buyback_counts_when_both_windows_agree_and_its_purpose_is_not_incentive() {
     let with = |b: Buyback| catalyst_with(|c| c.buybacks = feed("2026-01-01", vec![b]));
     // Inside 60 days (from 2026-07-30) and its acquisition period still runs.
     assert_eq!(
-        with(buyback("2026-08-10", Some("2026-11-09"), "주주가치 제고 및 주가안정")),
+        with(buyback(
+            "2026-08-10",
+            Some("2026-11-09"),
+            "주주가치 제고 및 주가안정"
+        )),
         Verdict::Met
     );
     // Incentive purpose: no catalyst whatever the timing.
@@ -288,7 +315,11 @@ fn a_buyback_counts_when_both_windows_agree_and_its_purpose_is_not_incentive() {
     );
     // Both aims named: undecided.
     assert_eq!(
-        with(buyback("2026-08-10", Some("2026-11-09"), "주가안정 및 임직원 보상")),
+        with(buyback(
+            "2026-08-10",
+            Some("2026-11-09"),
+            "주가안정 및 임직원 보상"
+        )),
         Verdict::Unknown
     );
     // Inside 60 days, acquisition already over: the windows disagree.
@@ -310,22 +341,32 @@ fn a_buyback_counts_when_both_windows_agree_and_its_purpose_is_not_incentive() {
 
 #[test]
 fn a_flow_streak_is_met_together_not_met_below_five_on_every_side_else_unknown() {
-    let with = |rows: Vec<FlowDay>| {
-        catalyst_with(|c| c.flows = feed("2026-06-01", rows))
-    };
+    let with = |rows: Vec<FlowDay>| catalyst_with(|c| c.flows = feed("2026-06-01", rows));
     // Both sides buying the last five sessions before D.
     assert_eq!(
-        with(flows("2026-06-01", 85, |i| if i >= 80 { (1, 1) } else { (-1, -1) })),
+        with(flows("2026-06-01", 85, |i| if i >= 80 {
+            (1, 1)
+        } else {
+            (-1, -1)
+        })),
         Verdict::Met
     );
     // Four sessions together: every reading short of five.
     assert_eq!(
-        with(flows("2026-06-01", 85, |i| if i >= 81 { (1, 1) } else { (-1, -1) })),
+        with(flows("2026-06-01", 85, |i| if i >= 81 {
+            (1, 1)
+        } else {
+            (-1, -1)
+        })),
         Verdict::NotMet
     );
     // Foreign alone for six sessions: "either side" holds, "together" does not.
     assert_eq!(
-        with(flows("2026-06-01", 85, |i| if i >= 79 { (1, -1) } else { (-1, -1) })),
+        with(flows("2026-06-01", 85, |i| if i >= 79 {
+            (1, -1)
+        } else {
+            (-1, -1)
+        })),
         Verdict::Unknown
     );
     // Sum positive for six sessions with neither side alone: the sum reading only.
@@ -414,7 +455,14 @@ fn the_grade_is_published_only_where_the_unknowns_cannot_change_it() {
     let mut met = inputs(
         strong(),
         Catalyst {
-            flows: feed("2026-06-01", flows("2026-06-01", 85, |i| if i >= 80 { (1, 1) } else { (-1, -1) })),
+            flows: feed(
+                "2026-06-01",
+                flows(
+                    "2026-06-01",
+                    85,
+                    |i| if i >= 80 { (1, 1) } else { (-1, -1) },
+                ),
+            ),
             ..quiet()
         },
     );
@@ -430,5 +478,9 @@ fn the_grade_is_published_only_where_the_unknowns_cannot_change_it() {
     let e = evaluate(&met, d);
     assert_eq!((e.met, e.unknown, e.grade), (3, 1, None));
     assert_eq!(e.at_least_three, Some(true));
-    assert_eq!(e.input_quality, Quality::Degraded, "the worst input quality");
+    assert_eq!(
+        e.input_quality,
+        Quality::Degraded,
+        "the worst input quality"
+    );
 }

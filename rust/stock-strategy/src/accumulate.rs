@@ -584,7 +584,10 @@ fn neglect(coverage: &Input<Coverage>, holdings: &Input<Holdings>, day: Decision
         other => (Verdict::Unknown, other.why().to_string()),
     };
     let held = match holdings {
-        Input::Present(h) => (Verdict::of(h.bottom_half), "not in the bottom half".to_string()),
+        Input::Present(h) => (
+            Verdict::of(h.bottom_half),
+            "not in the bottom half".to_string(),
+        ),
         other => (Verdict::Unknown, other.why().to_string()),
     };
     Reading::new(reports.0.and(held.0))
@@ -671,7 +674,9 @@ fn buyback(
 /// Incentive purposes are no catalyst; a purpose naming both is undecided.
 fn purpose(text: &str) -> Verdict {
     let incentive = INCENTIVE_PURPOSE_KEYWORDS.iter().any(|k| text.contains(k));
-    let shareholder = SHAREHOLDER_PURPOSE_KEYWORDS.iter().any(|k| text.contains(k));
+    let shareholder = SHAREHOLDER_PURPOSE_KEYWORDS
+        .iter()
+        .any(|k| text.contains(k));
     match (incentive, shareholder) {
         (true, false) => Verdict::NotMet,
         (false, true) => Verdict::Met,
@@ -702,7 +707,10 @@ fn insider(
             ),
         )
     } else if covers(feed, window, day) {
-        (Verdict::NotMet, "no insider report in the window".to_string())
+        (
+            Verdict::NotMet,
+            "no insider report in the window".to_string(),
+        )
     } else {
         (Verdict::Unknown, incomplete("insider feed", feed))
     }

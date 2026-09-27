@@ -590,14 +590,11 @@ impl HiddenGemGrade {
             self.broadcast.insert(code, key);
         }
         for (instrument, market, key, news) in step.consumers {
-            let held = self
-                .consumers
-                .entry(instrument)
-                .or_insert(GradeConsumer {
-                    market,
-                    key: None,
-                    published: BTreeMap::new(),
-                });
+            let held = self.consumers.entry(instrument).or_insert(GradeConsumer {
+                market,
+                key: None,
+                published: BTreeMap::new(),
+            });
             if key.is_some() {
                 held.key = key;
             }

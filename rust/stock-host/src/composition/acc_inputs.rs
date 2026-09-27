@@ -199,10 +199,13 @@ impl AccSnapshot {
 
     /// Parses one file's bytes.
     pub fn parse(bytes: &[u8]) -> Result<AccSnapshot, String> {
-        let wire: SnapshotWire =
-            serde_json::from_slice(bytes).map_err(|e| format!("not an {ACC_INPUTS_SCHEMA}: {e}"))?;
+        let wire: SnapshotWire = serde_json::from_slice(bytes)
+            .map_err(|e| format!("not an {ACC_INPUTS_SCHEMA}: {e}"))?;
         if wire.schema != ACC_INPUTS_SCHEMA {
-            return Err(format!("schema {:?} is not {ACC_INPUTS_SCHEMA}", wire.schema));
+            return Err(format!(
+                "schema {:?} is not {ACC_INPUTS_SCHEMA}",
+                wire.schema
+            ));
         }
         let market = match wire.market.as_str() {
             "KR" => MarketId::Kr,
@@ -371,9 +374,7 @@ impl AccInputBook {
 }
 
 fn read(path: &Path, market: MarketId, now_ns: i64) -> Result<AccSnapshot, String> {
-    let size = fs::metadata(path)
-        .map_err(|e| e.to_string())?
-        .len();
+    let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > MAX_FILE_BYTES {
         return Err(format!("{size} bytes, above {MAX_FILE_BYTES}"));
     }
@@ -455,7 +456,11 @@ struct InstrumentWire {
 /// `status` = `PRESENT` (the body, which states its `quality`), `MISSING` or
 /// `UNSUPPORTED` (a reason).
 #[derive(Clone, Deserialize)]
-#[serde(tag = "status", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
+#[serde(
+    tag = "status",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
 enum InputWire<T> {
     Present(T),
     Missing { reason: String },
@@ -628,8 +633,7 @@ fn fixed(wire: Option<FixedWire>) -> Result<Option<Fixed>, String> {
 }
 
 fn financials(w: FinancialsWire, quality: Quality) -> Result<Financials, String> {
-    if w.source_id.trim().is_empty() || w.basis.trim().is_empty() || w.currency.trim().is_empty()
-    {
+    if w.source_id.trim().is_empty() || w.basis.trim().is_empty() || w.currency.trim().is_empty() {
         return Err("financials name no source, basis or currency".into());
     }
     if w.available_date < w.period_end {
@@ -652,8 +656,7 @@ fn financials(w: FinancialsWire, quality: Quality) -> Result<Financials, String>
 }
 
 fn coverage(w: CoverageWire, quality: Quality) -> Result<Coverage, String> {
-    if w
-        .census
+    if w.census
         .is_some_and(|span| span.complete_from > span.complete_through)
     {
         return Err("census complete_from is after complete_through".into());
@@ -716,8 +719,12 @@ fn flows(w: FeedWire<FlowWire>, quality: Quality) -> Result<Feed<FlowDay>, Strin
     if records.windows(2).any(|pair| pair[0].date >= pair[1].date) {
         return Err("flow sessions are not strictly ascending".into());
     }
-    if records.first().is_some_and(|first| first.date < complete_from)
-        || records.last().is_some_and(|last| last.date > complete_through)
+    if records
+        .first()
+        .is_some_and(|first| first.date < complete_from)
+        || records
+            .last()
+            .is_some_and(|last| last.date > complete_through)
     {
         return Err("a flow session lies outside complete_from ..= complete_through".into());
     }
