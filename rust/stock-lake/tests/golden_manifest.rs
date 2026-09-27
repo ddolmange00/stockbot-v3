@@ -555,7 +555,12 @@ fn the_symbol_master_dataset_is_registered() {
             "fundamentals",
             "events",
             "corporate_actions",
-            "quotes"
+            "quotes",
+            // `rust/stock-analysis` (plan/UI.md §19 stage 1): raw-ticker analysis datasets.
+            "instrument_reference",
+            "fundamental_periods",
+            "analysis_universe",
+            "analysis_evaluations"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

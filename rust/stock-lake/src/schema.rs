@@ -20,6 +20,10 @@
 //! | `events` | `events.v1` | [`events_schema`] |
 //! | `corporate_actions` | `corporate_actions.v1` | [`corporate_actions_schema`] |
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
+//! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
+//! | `fundamental_periods` | `fundamental_periods.v1` | [`crate::analysis_schema`] |
+//! | `analysis_universe` | `analysis_universe.v1` | [`crate::analysis_schema`] |
+//! | `analysis_evaluations` | `analysis_evaluations.v1` | [`crate::analysis_schema`] |
 //!
 //! Adding a version here is the deliberate act that makes a migration readable;
 //! it is not something a writer can do by writing a new string into a manifest.
@@ -43,6 +47,12 @@ use stock_domain::canonical;
 use stock_domain::feature_rows;
 use stock_domain::lake::FEATURES_DATASET;
 
+use crate::analysis_schema::{
+    ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1, ANALYSIS_UNIVERSE_DATASET,
+    ANALYSIS_UNIVERSE_V1, FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1,
+    INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1, analysis_evaluations_schema_v1,
+    analysis_universe_schema_v1, fundamental_periods_schema_v1, instrument_reference_schema_v1,
+};
 use crate::error::LakeError;
 
 /// OHLCV bars, first contract.
@@ -74,7 +84,7 @@ pub const CORPORATE_ACTIONS_V1: &str = "corporate_actions.v1";
 pub const QUOTES_V1: &str = "quotes.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 9] = [
+pub const KNOWN: [(&str, &[&str]); 13] = [
     ("bars", &[BARS_V1, BARS_V2]),
     ("features", &[FEATURES_V1]),
     ("candidates", &[CANDIDATES_V1]),
@@ -87,6 +97,10 @@ pub const KNOWN: [(&str, &[&str]); 9] = [
         &[CORPORATE_ACTIONS_V1],
     ),
     ("quotes", &[QUOTES_V1]),
+    (INSTRUMENT_REFERENCE_DATASET, &[INSTRUMENT_REFERENCE_V1]),
+    (FUNDAMENTAL_PERIODS_DATASET, &[FUNDAMENTAL_PERIODS_V1]),
+    (ANALYSIS_UNIVERSE_DATASET, &[ANALYSIS_UNIVERSE_V1]),
+    (ANALYSIS_EVALUATIONS_DATASET, &[ANALYSIS_EVALUATIONS_V1]),
 ];
 
 /// `quotes.v1` — one row per instrument per second in which its book was
@@ -173,6 +187,16 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
             Ok(corporate_actions_schema())
         }
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
+        (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
+            Ok(instrument_reference_schema_v1())
+        }
+        (FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1) => {
+            Ok(fundamental_periods_schema_v1())
+        }
+        (ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1) => Ok(analysis_universe_schema_v1()),
+        (ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1) => {
+            Ok(analysis_evaluations_schema_v1())
+        }
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),

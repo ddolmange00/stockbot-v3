@@ -53,6 +53,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod analysis_schema;
 pub mod commit;
 pub mod compaction;
 pub mod error;

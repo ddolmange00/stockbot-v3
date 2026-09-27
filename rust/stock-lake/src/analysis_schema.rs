@@ -1,0 +1,348 @@
+//! The four analysis-universe datasets (`rust/stock-analysis`, `plan/UI.md` §19 "1단").
+//!
+//! They live under their own lake root (`data/lake/analysis`), beside `canonical` and
+//! `features`, because their identity column is the **raw venue ticker** of the bars they are
+//! computed from (`id-scheme:raw`, the same scheme `bars` carries today) and not the
+//! symbol-master id the canonical source datasets require
+//! (`stock_domain::canonical::is_canonical_instrument_id`). When a symbol master is minted,
+//! these datasets move with `bars`; until then a raw ticker must not be written into
+//! `fundamentals.v1`, and these datasets are where the analysis inputs and results live.
+//!
+//! As with [`crate::schema::quotes_schema_v1`], the field lists live in this crate: the writer
+//! and reader are `stock-analysis`, and nothing outside it builds these batches. Every value a
+//! source did not give is `NULL` — never `0`, never an empty string.
+//!
+//! | dataset | version | grain (commit key) | partition |
+//! |---|---|---|---|
+//! | `instrument_reference` | `instrument_reference.v1` | instrument · as-of date · source · revision | `market=<M>/period=<YYYY-MM>` (as-of month) |
+//! | `fundamental_periods` | `fundamental_periods.v1` | instrument · period · source revision · revision | `market=<M>` |
+//! | `analysis_universe` | `analysis_universe.v1` | instrument · as-of date | `market=<M>/date=<YYYY-MM-DD>` |
+//! | `analysis_evaluations` | `analysis_evaluations.v1` | instrument · as-of date · metric | `market=<M>/date=<YYYY-MM-DD>` |
+
+use arrow::datatypes::{DataType, Field, Schema};
+use std::sync::Arc;
+
+/// Identity/size/value facts, one row per instrument, source and as-of date.
+pub const INSTRUMENT_REFERENCE_DATASET: &str = "instrument_reference";
+/// First contract of [`INSTRUMENT_REFERENCE_DATASET`].
+pub const INSTRUMENT_REFERENCE_V1: &str = "instrument_reference.v1";
+/// Normalized financial periods, one row per instrument, period and source revision.
+pub const FUNDAMENTAL_PERIODS_DATASET: &str = "fundamental_periods";
+/// First contract of [`FUNDAMENTAL_PERIODS_DATASET`].
+pub const FUNDAMENTAL_PERIODS_V1: &str = "fundamental_periods.v1";
+/// Stage-1 analysis of every instrument of a market, one row per instrument and as-of date.
+pub const ANALYSIS_UNIVERSE_DATASET: &str = "analysis_universe";
+/// First contract of [`ANALYSIS_UNIVERSE_DATASET`].
+pub const ANALYSIS_UNIVERSE_V1: &str = "analysis_universe.v1";
+/// Metric verdicts (sector percentile · own history), one row per instrument, date and metric.
+pub const ANALYSIS_EVALUATIONS_DATASET: &str = "analysis_evaluations";
+/// First contract of [`ANALYSIS_EVALUATIONS_DATASET`].
+pub const ANALYSIS_EVALUATIONS_V1: &str = "analysis_evaluations.v1";
+
+/// Text columns of a reference row (all nullable).
+pub const REFERENCE_TEXT_COLUMNS: [&str; 9] = [
+    "name",
+    "name_local",
+    "sector",
+    "sector_code",
+    "industry",
+    "board",
+    "issuer_code",
+    "currency",
+    "fiscal_period_end",
+];
+
+/// Number columns of a reference row (all nullable `Float64`).
+pub const REFERENCE_NUMBER_COLUMNS: [&str; 10] = [
+    "listed_shares",
+    "market_cap",
+    "earnings_yield",
+    "sales_yield",
+    "operating_yield",
+    "book_to_price",
+    "roe_pct",
+    "book_equity",
+    "ttm_net_income",
+    "ttm_revenue",
+];
+
+/// Number columns of a financial period (the `FinancialPeriod` metric and balance fields of
+/// `stockbot/shared/contracts/company_analysis.py`, same names, all nullable `Float64`).
+pub const PERIOD_NUMBER_COLUMNS: [&str; 25] = [
+    "revenue",
+    "operating_profit",
+    "net_income",
+    "total_assets",
+    "total_liabilities",
+    "total_equity",
+    "capital_stock",
+    "operating_cash_flow",
+    "free_cash_flow",
+    "eps",
+    "roa_pct",
+    "debt_ratio_pct",
+    "current_ratio_pct",
+    "gross_margin_pct",
+    "revenue_yoy_pct",
+    "operating_profit_yoy_pct",
+    "net_income_yoy_pct",
+    "cash_and_equivalents",
+    "short_term_financial_assets",
+    "short_term_borrowings",
+    "bonds_payable",
+    "long_term_borrowings",
+    "interest_paid",
+    "interest_coverage",
+    "net_debt",
+];
+
+/// The nine Piotroski criteria, in the order of
+/// `stockbot/strategies/signals/fundamentals/piotroski.py`.
+pub const PIOTROSKI_CRITERIA: [&str; 9] = [
+    "ni_positive",
+    "cfo_positive",
+    "roa_increase",
+    "cfo_gt_ni",
+    "leverage_decrease",
+    "current_ratio_increase",
+    "no_new_issuance",
+    "gross_margin_increase",
+    "asset_turnover_increase",
+];
+
+fn utf8(name: &str, nullable: bool) -> Field {
+    Field::new(name, DataType::Utf8, nullable)
+}
+
+fn f64n(name: &str) -> Field {
+    Field::new(name, DataType::Float64, true)
+}
+
+fn list(name: &str, item: DataType) -> Field {
+    Field::new(
+        name,
+        DataType::List(Arc::new(Field::new("item", item, true))),
+        true,
+    )
+}
+
+/// `instrument_reference.v1`.
+///
+/// `as_of_date` is the date the source states its values for (KIS master `asof`, the KRX
+/// trading date asked, the NASDAQ file date, …); `available_at_ns` the instant the source
+/// published or was received when known; `ingested_at_ns` when this system took the row.
+/// A source that restates the same instrument and date with other values is a new
+/// `revision` of the same key — the earlier row stays.
+pub fn instrument_reference_schema_v1() -> Schema {
+    let mut fields = vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        utf8("source_id", false),
+        utf8("source_revision", false),
+    ];
+    fields.extend(REFERENCE_TEXT_COLUMNS.iter().map(|name| utf8(name, true)));
+    fields.extend(REFERENCE_NUMBER_COLUMNS.iter().map(|name| f64n(name)));
+    fields.extend([
+        Field::new("available_at_ns", DataType::Int64, true),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        utf8("quality", false),
+        Field::new("revision", DataType::UInt32, false),
+    ]);
+    Schema::new(fields)
+}
+
+/// `fundamental_periods.v1`.
+///
+/// `available_date` is the filing (receipt) date — a DART receipt date or the SEC first-filed
+/// date of every fact of the period — and is `NULL` (row `quality` `DEGRADED`) when the source
+/// did not state it: such a period cannot be admitted by a point-in-time reader.
+pub fn fundamental_periods_schema_v1() -> Schema {
+    let mut fields = vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("period", false),
+        utf8("period_type", false),
+        Field::new("fiscal_year", DataType::Int32, false),
+        Field::new("fiscal_quarter", DataType::Int32, true),
+        utf8("statement_scope", false),
+        utf8("currency", false),
+        Field::new("unit", DataType::Int64, false),
+        utf8("income_basis", true),
+        utf8("cash_flow_basis", true),
+        Field::new("coverage", DataType::Float64, false),
+        list("proxy_fields", DataType::Utf8),
+    ];
+    fields.extend(PERIOD_NUMBER_COLUMNS.iter().map(|name| f64n(name)));
+    fields.extend([
+        utf8("source_id", false),
+        utf8("source_revision", false),
+        Field::new("available_date", DataType::Date32, true),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        utf8("quality", false),
+        Field::new("revision", DataType::UInt32, false),
+    ]);
+    Schema::new(fields)
+}
+
+/// Section health columns of an analysis row: `<section>_health` + `<section>_blank_reason`.
+pub const ANALYSIS_SECTIONS: [&str; 5] = [
+    "identity",
+    "price",
+    "fundamentals",
+    "valuation",
+    "piotroski",
+];
+
+/// `analysis_universe.v1` — the stage-1 analysis of one instrument at one completed session.
+///
+/// Prices and levels are `Float64` **display statistics** derived from the lake's integer
+/// ticks (the same `stock_data` kernels the chart route draws with); they are never an order
+/// price. Every derived value names its inputs: `bar_revision` (digest of the bars used),
+/// `fundamentals_revision`, the reference `*_source` columns.
+pub fn analysis_universe_schema_v1() -> Schema {
+    let mut fields = vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        Field::new("pit_cutoff_ns", DataType::Int64, false),
+        Field::new("computed_at_ns", DataType::Int64, false),
+        utf8("rule_version", false),
+        // identity
+        utf8("name", true),
+        utf8("name_local", true),
+        utf8("sector", true),
+        utf8("sector_code", true),
+        utf8("industry", true),
+        utf8("board", true),
+        utf8("issuer_code", true),
+        utf8("identity_sources", true),
+        f64n("market_cap"),
+        utf8("market_cap_currency", true),
+        utf8("market_cap_source", true),
+        Field::new("market_cap_as_of", DataType::Date32, true),
+        f64n("listed_shares"),
+        utf8("shares_basis", true),
+        Field::new("sector_cap_rank", DataType::Int32, true),
+        Field::new("sector_cap_peers", DataType::Int32, true),
+        // price
+        f64n("close"),
+        Field::new("close_date", DataType::Date32, true),
+        Field::new("price_available_at_ns", DataType::Int64, true),
+        utf8("price_currency", true),
+        utf8("bar_revision", true),
+        utf8("bar_sources", true),
+        Field::new("bar_count", DataType::Int32, false),
+        Field::new("bars_first_date", DataType::Date32, true),
+        Field::new("series_break_date", DataType::Date32, true),
+        f64n("series_break_ratio"),
+        // technicals
+        f64n("atr14"),
+        f64n("rsi14"),
+        f64n("sma5"),
+        f64n("sma20"),
+        f64n("sma60"),
+        f64n("sma120"),
+        f64n("sma240"),
+        f64n("bb_lower"),
+        f64n("bb_mid"),
+        f64n("bb_upper"),
+        f64n("high_252"),
+        f64n("low_252"),
+        f64n("week52_position_pct"),
+        f64n("prior_high"),
+        f64n("prior_low"),
+        f64n("swing_support"),
+        f64n("swing_resistance"),
+        f64n("beta"),
+        Field::new("beta_window_days", DataType::Int32, true),
+        Field::new("beta_sample", DataType::Int32, true),
+        utf8("beta_benchmark", true),
+        f64n("realized_vol_annual_pct"),
+        f64n("residual_vol_annual_pct"),
+        // drawdown (window = the bars used)
+        f64n("peak_close"),
+        Field::new("peak_close_date", DataType::Date32, true),
+        f64n("peak_high"),
+        Field::new("peak_high_date", DataType::Date32, true),
+        f64n("drawdown_from_close_pct"),
+        f64n("drawdown_from_high_pct"),
+        // valuation
+        f64n("per"),
+        utf8("per_basis", true),
+        f64n("pbr"),
+        utf8("pbr_basis", true),
+        f64n("eps"),
+        f64n("bps"),
+        utf8("valuation_fundamentals_revision", true),
+        // fundamentals summary
+        utf8("fundamentals_revision", true),
+        utf8("fundamentals_sources", true),
+        Field::new("fundamentals_periods", DataType::Int32, false),
+        utf8("latest_annual_period", true),
+        utf8("latest_period", true),
+        Field::new("fundamentals_available_date", DataType::Date32, true),
+        // piotroski
+        Field::new("piotroski_f_score", DataType::Int32, true),
+        Field::new("piotroski_coverage", DataType::Int32, true),
+        utf8("piotroski_current_period", true),
+        utf8("piotroski_prior_period", true),
+        Field::new("piotroski_cfo_proxy_used", DataType::Boolean, true),
+    ];
+    fields.extend(
+        PIOTROSKI_CRITERIA
+            .iter()
+            .map(|name| Field::new(format!("piotroski_{name}"), DataType::Boolean, true)),
+    );
+    for section in ANALYSIS_SECTIONS {
+        fields.push(utf8(&format!("{section}_health"), false));
+        fields.push(utf8(&format!("{section}_blank_reason"), true));
+    }
+    Schema::new(fields)
+}
+
+/// `analysis_evaluations.v1` — one metric of one instrument under
+/// `stockbot/analysis/metric_evaluations.py`'s rules (`rule_version` names the version).
+///
+/// `sector_*` = the same-sector comparison, `self_*` = the instrument's own annual history.
+/// A block that could not be judged is `status` `NOT_READY` with its reason — never a 0.
+pub fn analysis_evaluations_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        utf8("rule_version", false),
+        utf8("evaluation_as_of", true),
+        Field::new("universe_count", DataType::Int32, false),
+        Field::new("metric_order", DataType::Int32, false),
+        utf8("metric", false),
+        utf8("unit", true),
+        utf8("direction", false),
+        f64n("value"),
+        utf8("period", true),
+        utf8("value_as_of", true),
+        utf8("status", false),
+        utf8("blank_reason", true),
+        utf8("sector_status", false),
+        utf8("sector_group", true),
+        Field::new("sector_sample", DataType::Int32, true),
+        Field::new("sector_min_sample", DataType::Int32, false),
+        f64n("sector_percentile"),
+        Field::new("sector_rank_high", DataType::Int32, true),
+        f64n("sector_median"),
+        utf8("sector_position", true),
+        utf8("sector_verdict", true),
+        utf8("sector_peer_as_of_min", true),
+        utf8("sector_peer_as_of_max", true),
+        utf8("sector_blank_reason", true),
+        utf8("self_status", false),
+        Field::new("self_sample", DataType::Int32, true),
+        Field::new("self_min_sample", DataType::Int32, false),
+        list("self_periods", DataType::Utf8),
+        list("self_values", DataType::Float64),
+        f64n("self_percentile"),
+        utf8("self_position", true),
+        utf8("self_verdict", true),
+        utf8("self_blank_reason", true),
+    ])
+}
