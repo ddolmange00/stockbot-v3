@@ -225,3 +225,6 @@ observation_max_age_ns = 60_000_000_000
 
 [supervisor]
 restart_limit = 10                    # the collector runs for weeks; each restart waits restart_backoff_ms (31 s)
+start_timeout_ms = 300_000             # boot order incl. the runner's full-board D1 backfill (measured > 30 s on 2,848 KR names, 2026-09-27)
+stop_timeout_ms = 120_000
+health_stale_after_ms = 15_000
