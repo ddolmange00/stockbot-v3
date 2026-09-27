@@ -135,7 +135,9 @@ export type Domain =
   // 러너 표시 평가(세대 10 — §16·§18·§19)
   | 'markSource'
   | 'cohort'
-  | 'evidenceLabel';
+  | 'evidenceLabel'
+  // 꿀종목(HIDDEN_GEM) 입력 — ui.screener.v1 hidden_gem(커널 판정 코드)
+  | 'gemVerdict';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -1220,6 +1222,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   evidenceLabel: {
     HOLD: '표본 부족(30건 미만)',
     REVIEW: '검토 가능(30건 이상)',
+  },
+  gemVerdict: {
+    MET: '충족',
+    NOT_MET: '미충족',
+    UNKNOWN: '판정 불가',
   },
 };
 

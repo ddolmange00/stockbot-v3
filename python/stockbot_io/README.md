@@ -181,6 +181,29 @@ BOK_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_conte
 | 여러 묶음 | `--set` 여러 개 = 한 프로세스 · 파티션당 한 커밋 — 한 묶음이 실패하면 그 실행 전체가 실패한다 | 묶음끼리 CAS 경쟁하지 않는다. KR 파티션에 쓰는 실행(kis 묶음들 · krx · ecos)끼리는 시각을 겹치지 않게 둔다(겹치면 한쪽 커밋이 generation 경합으로 실패하고, 그 실행 행은 다음 실행이 다시 받는다) |
 | 루트 | `--lake-root` 가 `…/lake/features` 가 아니면 종료코드 3 | canonical 루트 아래나 lake 밖에 `features` 가 생기는 것을 막는다 |
 
+## 상태 파일 생산자 — 지분 공시 · 꿀종목 입력 (2026-09-27)
+
+lake 가 아니라 **원자 교체되는 JSON 한 파일**을 쓰는 job 두 개(`jobs/_state_job.py` 공통: `--env-file` 에서 필요한
+이름만 · OS 잠금 한 실행 · `<state>/logs/<job>/<UTC 날짜>.log` · 종료코드 0/1/2/3). 레포 venv 밖(`C:\stock\venv-desk`,
+`PYTHONPATH=<repo>\python;<repo>`)에서 돈다. 판단 권한 없음.
+
+```bash
+# 지분 변동(데스크 이벤트 레이더 지분 행): KR = DART 지분공시 + elestock·majorstock, US = EDGAR Form 4·13D/13G
+python -m stockbot_io.jobs.ingest_ownership --market KR|US --state-dir data/state --env-file env/trade.env [--days 30]
+#   → data/state/ownership_events/<MARKET>.ownership_events.v1.json   (이름: DART_API_KEY · SEC_USER_AGENT)
+
+# 꿀종목(STRATEGY §3-2) 입력 스냅샷(러너가 HIDDEN_GEM.GRADE 를 판정): KR = DART 재무·자사주·내부자·실적 + KIS 수급·투자의견,
+# US = SEC companyfacts · Form 4 · 8-K 2.02 (그 밖 UNSUPPORTED + 필요한 원천)
+python -m stockbot_io.jobs.ingest_acc_inputs --market KR|US --state-dir data/state --env-file env/trade.env
+#   → data/state/acc_inputs/<MARKET>/<as_of>.<produced_ns>.acc_inputs.v1.json   (이름: DART_API_KEY + KIS_QUOTE_* · SEC_USER_AGENT)
+```
+
+권장 일정(각 시장 현지): 지분 KR 12:10·19:10 KST, US 08:00·22:30 ET · 꿀종목 입력 KR 19:30 KST(DART 접수 마감·수급 확정 뒤),
+US 06:30 ET(개장 전). 러너는 스냅샷의 `produced_at_ns` + 120초 뒤부터 그 파일로 판정한다. 공시 목록·재무제표·자사주 세부·
+수급 이력은 `<state>/{ownership_events,acc_inputs}/cache/` 에 캐시(닫힌 날·접수번호 단위) — 첫 실행만 무겁다(KR 재무제표
+수천 호출 · DART 하루 한도 2만). DART 전체 재무제표·자사주 결정·지분 세부의 필드 이름과 금액 열의 뜻은 개발가이드 표기에 따른
+가정이다 — 라이브 프로브로 확인(모듈 문서).
+
 ## 알려진 한계
 
 - `bars.v1` 에는 NO_TRADE 열이 없다. 체결 없음·결손은 generation 계보 표지(`coverage:`·`bar-status:`)로

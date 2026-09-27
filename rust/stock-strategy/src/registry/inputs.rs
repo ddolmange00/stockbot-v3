@@ -101,7 +101,7 @@ pub enum Binding {
 /// | `bar_quality` | `QUALITY.BARS` | `quality.rs:309` `check_quality` |
 /// | `daily_series_integrity` | `INTEGRITY.DAILY_SERIES` | `integrity.rs:417` `daily_series_integrity` |
 /// | `market_direction_gate` | `BENCHMARK.MA50_MA200` | the market benchmark's completed `D1` closes (`STRATEGY.md` §7-2), published by `stock-host` `composition/derive_acc.rs` |
-/// | `hidden_gem_grade` | `HIDDEN_GEM.GRADE` | none yet — `STRATEGY.md` §3-2 (`registry::capability` module doc) |
+/// | `hidden_gem_grade` | `HIDDEN_GEM.GRADE` | `STRATEGY.md` §3-2 graded by `accumulate.rs`, published by `stock-host` `composition/derive_acc.rs` |
 /// | `promoted_from_swing` | `PROMOTION.SWING_TO_ACCUMULATE` | none yet — `STRATEGY.md` §7-3 |
 /// | `next_tranche_due` | `ACCUMULATION.TRANCHE_DUE` | none yet — `STRATEGY.md` §7-2 |
 /// | `thesis_invalidation` | `THESIS.INVALIDATION` | none yet — `STRATEGY.md` §7-2 exit reason ① |

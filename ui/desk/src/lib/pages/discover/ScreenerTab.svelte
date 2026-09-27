@@ -4,8 +4,11 @@
    * 국장 = 검색식마다 잡은 수·놓친 수·가장 많이 걸린 관문(생산자 원문 코드 → 사전), 태그 edge 는 유의 태그 한 줄(검증 본문 = 복기·검증 R2).
    * 미장 = 팩터 스크린(가치·품질·모멘텀 가중과 빠진 축 명시). 같은 배치로 두 시장을 보이고, 생산자가 없는 절은 사유 한 줄.
    * `significant` 는 생산자의 스크리닝 플래그다 — 증명된 edge 로 쓰지 않는다(문구로 명시).
+   * 꿀종목(HIDDEN_GEM) 입력 = 생산자 스냅샷과 **백엔드 커널의** 4조건 판정·등급(화면은 판정하지 않는다) · 원천 없는 입력과
+   * 대표님 결정이 필요한 열린 항목을 서버 문장 그대로.
    */
-  import type { DiscoverMarket, ScreenerMarket } from '../../data/discover';
+  import { GEM_CONDITIONS, type DiscoverMarket, type GemCondition, type ScreenerMarket } from '../../data/discover';
+  import { say } from '../../glossary';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
@@ -40,6 +43,21 @@
 
   function marketWord(m: DiscoverMarket): string {
     return m === 'KR' ? '국장' : '미장';
+  }
+
+  const GEM_LABEL: Record<GemCondition, string> = { quality: '① 품질', neglect: '② 소외', catalyst: '③ 촉매', chart: '④ 차트' };
+  const INPUT_LABEL: Record<string, string> = {
+    financials: '재무',
+    coverage: '리포트 커버리지',
+    holdings: '외국인·기관 보유율',
+    buybacks: '자사주 취득',
+    insider: '내부자 거래',
+    flows: '외국인·기관 수급',
+    earnings: '실적 발표',
+  };
+
+  function pairs(p: [string, number][]): string {
+    return p.map(([k, n]) => `${say('gemVerdict', k, k)} ${countText(n)}`).join(' · ');
   }
 </script>
 
@@ -175,6 +193,79 @@
               <p class="note">복합 점수는 백분위 가중평균(0–100)이지 기대수익률이 아니다(생산자 문구). 표 순서 = 파일 순서.</p>
             {:else}
               <p class="blank">{marketWord(market)} 팩터 스크린 — {m.factor_screen_blank_reason ?? '사유 미제공'}</p>
+            {/if}
+          </Section>
+        </div>
+
+        <!-- 꿀종목(HIDDEN_GEM) 입력 — 백엔드 커널 판정 -->
+        <div class="wide">
+          <Section
+            id="{market}-gem"
+            eyebrow="꿀종목"
+            title="{marketWord(market)} 꿀종목 4조건"
+            meta={m.hidden_gem
+              ? { tone: 'muted', text: `기준 ${m.hidden_gem.snapshot.as_of_date ?? '—'} 마감 · 판정일 ${m.hidden_gem.decision_date ?? '—'} · 종목 ${countText(m.hidden_gem.counts.instruments)}` }
+              : null}
+          >
+            {#if m.hidden_gem}
+              {@const g = m.hidden_gem}
+              <p class="line">
+                등급 {#each g.counts.grades as [k, n], i (k)}{i > 0 ? ' · ' : ' '}{k} {countText(n)}{/each} · 등급 미정 {countText(g.counts.undecided)}
+                · 조건 하나 이상 충족 {countText(g.counts.met_any)}
+                {#if g.snapshot.produced_at}<span class="dim"> · 생산 {kstStamp(g.snapshot.produced_at, now.minute)}</span>{/if}
+              </p>
+              <ul class="gem-counts">
+                {#each GEM_CONDITIONS as c (c)}
+                  <li><span class="nm">{GEM_LABEL[c]}</span><span class="dim tnum">{pairs(g.counts.conditions[c])}</span></li>
+                {/each}
+              </ul>
+              {#if g.unsupported.length}
+                <p class="note">원천 없는 입력 — {#each g.unsupported as [k, why], i (k)}{i > 0 ? ' · ' : ''}{INPUT_LABEL[k] ?? k}: {why}{/each}</p>
+              {/if}
+              {#if g.sources.some((x) => x.status !== 'OK')}
+                <p class="note warn">
+                  {#each g.sources.filter((x) => x.status !== 'OK') as x, i (x.source_id)}{i > 0 ? ' · ' : ''}{x.source_id} {x.status ?? '—'}{x.detail ? ` (${x.detail})` : ''}{/each}
+                </p>
+              {/if}
+              {#if g.rows.length}
+                <div class="tbl-wrap">
+                  <table class="tbl">
+                    <thead>
+                      <tr><th>종목</th><th>등급</th>{#each GEM_CONDITIONS as c (c)}<th>{GEM_LABEL[c]}</th>{/each}</tr>
+                    </thead>
+                    <tbody>
+                      {#each g.rows as r (r.code)}
+                        <tr>
+                          <td>
+                            <button type="button" class="link" onclick={(e) => overlays.open('drawer', { type: 'symbol', market, code: r.code }, { returnFocus: e.currentTarget })}>{r.name ?? r.code}</button>
+                            <span class="dim mono"> {r.code}</span>
+                          </td>
+                          <td>{r.grade ?? '미정'}</td>
+                          {#each GEM_CONDITIONS as c (c)}
+                            {@const x = r.conditions[c]}
+                            <td>
+                              <span class:ok={x.verdict === 'MET'}>{say('gemVerdict', x.verdict, x.verdict)}</span>
+                              {#if x.notes.length}<span class="why-line">{x.notes.join(' · ')}</span>{/if}
+                            </td>
+                          {/each}
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+                {#if g.rows_total !== null && g.rows_total > g.rows.length}<p class="note">조건 충족 종목 {countText(g.rows_total)} 중 {g.rows.length}개(충족 수가 많은 순)</p>{/if}
+              {:else}
+                <p class="note">조건을 하나라도 충족한 종목 없음</p>
+              {/if}
+              <p class="line">대표님 결정이 필요한 항목(결정 전까지 모든 해석이 같은 답일 때만 판정)</p>
+              <ul class="rulings">
+                {#each g.open_rulings as o (o.part)}<li><span class="nm">{o.part}</span> {o.ruling}</li>{/each}
+              </ul>
+              {#if g.refused_files.length}
+                <p class="note warn">읽지 않은 스냅샷 파일 {#each g.refused_files as f, i (f.file)}{i > 0 ? ' · ' : ''}{f.file}: {f.reason}{/each}</p>
+              {/if}
+            {:else}
+              <p class="blank">{marketWord(market)} 꿀종목 입력 — {m.hidden_gem_blank_reason ?? '서버 반영 전 응답 — 꿀종목 절 없음'}</p>
             {/if}
           </Section>
         </div>
@@ -317,6 +408,38 @@
 
   .tbl .num {
     text-align: right;
+  }
+
+  .gem-counts,
+  .rulings {
+    display: grid;
+    gap: 2px;
+    padding: 0;
+    margin: 0 0 8px;
+    list-style: none;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .gem-counts li {
+    display: grid;
+    grid-template-columns: 7em minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .rulings .nm {
+    color: var(--ink);
+  }
+
+  .why-line {
+    display: block;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .ok {
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .link {

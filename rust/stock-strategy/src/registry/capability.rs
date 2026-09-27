@@ -30,18 +30,21 @@
 //! package that requires them — nothing reads as available because it is
 //! registered.
 //!
-//! The canonical ACCUMULATE package (`STRATEGY.md` §7-2) adds one produced id
-//! and four registered ahead of any producer:
+//! The canonical ACCUMULATE package (`STRATEGY.md` §7-2) adds two produced
+//! ids and three registered ahead of any producer:
 //!
 //! * `BENCHMARK.MA50_MA200` — the §7-2 market-direction gate, published by
 //!   `rust/stock-host/src/composition/derive_acc.rs` from the market
 //!   benchmark's completed `D1` bars;
-//! * `HIDDEN_GEM.GRADE` (§3-2), `PROMOTION.SWING_TO_ACCUMULATE` (§7-3),
-//!   `ACCUMULATION.TRANCHE_DUE` (§7-2 twelve-tranche plan) and
-//!   `THESIS.INVALIDATION` (§7-2 exit reason ①) — their meaning is the
-//!   canonical sentence each cites, but the data it needs is not collected
-//!   (financial statements, report coverage, holdings, flows, a tranche
-//!   cadence, event judgement), so **no host derivation publishes them**. A
+//! * `HIDDEN_GEM.GRADE` (§3-2) — graded by [`crate::accumulate`] from the
+//!   `acc_inputs.v1` snapshots the Python producers write, published by
+//!   `derive_acc.rs` only where the open conditions cannot change the grade
+//!   (while §3-2 ④ is undefined, only `C`);
+//! * `PROMOTION.SWING_TO_ACCUMULATE` (§7-3), `ACCUMULATION.TRANCHE_DUE` (§7-2
+//!   twelve-tranche plan) and `THESIS.INVALIDATION` (§7-2 exit reason ①) —
+//!   their meaning is the canonical sentence each cites, but the canon does
+//!   not fix the moment of a promotion, the tranche cadence or the
+//!   invalidation judgement, so **no host derivation publishes them**. A
 //!   package that requires one is blocked by [`CapabilityGate`] on every view:
 //!   honest `NOT_READY`, never a default value.
 
@@ -316,7 +319,8 @@ const BUILTIN_FEATURES: [(&str, u32); 13] = [
 /// | `STRUCTURE.BREAKOUT` | `structure/breakout.rs` daily detectors, published by `stock-host` `composition/derive.rs` (S-4b) |
 /// | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band`, published by `stock-host` `composition/derive.rs` (S-4b) |
 /// | `BENCHMARK.MA50_MA200` | the market benchmark's completed `D1` closes, published by `stock-host` `composition/derive_acc.rs` |
-/// | `HIDDEN_GEM.GRADE` · `PROMOTION.SWING_TO_ACCUMULATE` · `ACCUMULATION.TRANCHE_DUE` · `THESIS.INVALIDATION` | none yet (module doc) |
+/// | `HIDDEN_GEM.GRADE` | `accumulate.rs` over the `acc_inputs.v1` snapshots, published by `stock-host` `composition/derive_acc.rs` |
+/// | `PROMOTION.SWING_TO_ACCUMULATE` · `ACCUMULATION.TRANCHE_DUE` · `THESIS.INVALIDATION` | none yet (module doc) |
 /// | `FEATURE.*` | `feature_registry.rs:523` (13 specs) |
 /// | `CALENDAR.*` | `calendar/session.rs:410`, `calendar/trading_days.rs:71` |
 /// | `REGIME.*` | `regime.rs:809/885/1146/1230/1305` |
@@ -399,16 +403,19 @@ pub fn builtin() -> CapabilityRegistry {
     // is the regime vote over a series, not this predicate on the benchmark.
     add("BENCHMARK.MA50_MA200".to_owned(), None, Required, None);
 
-    // Registered ahead of any producer (module doc): the canonical sentence
-    // fixes the meaning, the data behind it is not collected, and nothing
-    // publishes a fact — a package requiring one is blocked, never defaulted.
-    // `STRATEGY.md` §3-2 grade: code `hidden_gem_grade` (`A` | `B` | `C`).
-    // Needs conditions ① quality (KIS financials, DART TTM), ② neglect (report
-    // inbox, foreign + institutional holdings), ③ catalyst (DART buybacks,
-    // insider and KIS flows, earnings surprise), ④ chart (daily bars).
+    // `STRATEGY.md` §3-2 grade: code `hidden_gem_grade` (`A` | `B` | `C`),
+    // present only where decided (the fact is `MISSING` otherwise), codes
+    // `cond_*` per condition. Graded by `crate::accumulate` from the
+    // `acc_inputs.v1` snapshots, published by `stock-host`
+    // `composition/derive_acc.rs` (module doc).
     add("HIDDEN_GEM.GRADE".to_owned(), None, Required, None);
-    // `STRATEGY.md` §7-3 promotion: flag `promoted_from_swing`. Needs the
-    // HIDDEN_GEM condition count (`stock-position` `PromotionGate`).
+    // Registered ahead of any producer (module doc): the canonical sentence
+    // fixes the meaning, a ruling it needs is missing, and nothing publishes a
+    // fact — a package requiring one is blocked, never defaulted.
+    // `STRATEGY.md` §7-3 promotion: flag `promoted_from_swing`. The condition
+    // count is graded (`conditions_at_least_three` on `HIDDEN_GEM.GRADE`);
+    // the moment a lot is promoted is not fixed (`stock-position`
+    // `PromotionGate`).
     add(
         "PROMOTION.SWING_TO_ACCUMULATE".to_owned(),
         None,

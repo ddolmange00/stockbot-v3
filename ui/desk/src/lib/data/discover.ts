@@ -704,6 +704,34 @@ export interface FactorScreen {
   blank_reason: string | null;
 }
 
+/** 한 조건의 판정(백엔드 커널 — 화면은 옮기기만) — `MET | NOT_MET | UNKNOWN` + 사유 문장. */
+export interface GemReading {
+  verdict: string;
+  notes: string[];
+}
+
+export const GEM_CONDITIONS = ['quality', 'neglect', 'catalyst', 'chart'] as const;
+export type GemCondition = (typeof GEM_CONDITIONS)[number];
+
+/** 꿀종목(HIDDEN_GEM, 전략 §3-2) 입력 스냅샷과 커널 판정(계약 §17 보강 — `markets.<M>.hidden_gem`). */
+export interface HiddenGem {
+  snapshot: { id: string; as_of_date: string | null; produced_at: string | null; instruments: number | null };
+  decision_date: string | null;
+  sources: { source_id: string; status: string | null; detail: string | null }[];
+  unsupported: [string, string][];
+  counts: {
+    instruments: number | null;
+    grades: [string, number][];
+    undecided: number | null;
+    met_any: number | null;
+    conditions: Record<GemCondition, [string, number][]>;
+  };
+  rows: { code: string; name: string | null; grade: string | null; met: number | null; unknown: number | null; conditions: Record<GemCondition, GemReading> }[];
+  rows_total: number | null;
+  open_rulings: { part: string; ruling: string }[];
+  refused_files: { file: string; reason: string }[];
+}
+
 export interface ScreenerMarket {
   receipts: Receipts | null;
   receipts_blank_reason: string | null;
@@ -711,6 +739,80 @@ export interface ScreenerMarket {
   tag_edge_blank_reason: string | null;
   factor_screen: FactorScreen | null;
   factor_screen_blank_reason: string | null;
+  /** 서버 반영 전 응답이면 null(사유도 null). */
+  hidden_gem: HiddenGem | null;
+  hidden_gem_blank_reason: string | null;
+}
+
+function countPairs(value: unknown, path: string): [string, number][] {
+  return Object.entries(obj(value, path)).map(([k, v]) => [k, intOrNull(v, `${path}.${k}`) ?? 0]);
+}
+
+function parseGemReading(value: unknown, path: string): GemReading {
+  const o = obj(value, path);
+  return { verdict: str(has(o, 'verdict', path), `${path}.verdict`), notes: strList(has(o, 'notes', path), `${path}.notes`) };
+}
+
+function parseHiddenGem(g: Obj, p: string, defects: RowDefect[]): HiddenGem {
+  const snap = obj(has(g, 'snapshot', p), `${p}.snapshot`);
+  const counts = obj(has(g, 'counts', p), `${p}.counts`);
+  const conds = obj(has(counts, 'conditions', `${p}.counts`), `${p}.counts.conditions`);
+  const conditionCounts = {} as Record<GemCondition, [string, number][]>;
+  for (const c of GEM_CONDITIONS) conditionCounts[c] = countPairs(has(conds, c, `${p}.counts.conditions`), `${p}.counts.conditions.${c}`);
+  return {
+    snapshot: {
+      id: str(has(snap, 'id', `${p}.snapshot`), `${p}.snapshot.id`),
+      as_of_date: dateOrNull(has(snap, 'as_of_date', `${p}.snapshot`), `${p}.snapshot.as_of_date`),
+      produced_at: timeOrNull(has(snap, 'produced_at', `${p}.snapshot`), `${p}.snapshot.produced_at`),
+      instruments: intOrNull(has(snap, 'instruments', `${p}.snapshot`), `${p}.snapshot.instruments`),
+    },
+    decision_date: dateOrNull(has(g, 'decision_date', p), `${p}.decision_date`),
+    sources: list(has(g, 'sources', p), `${p}.sources`, (x, xp) => {
+      const xo = obj(x, xp);
+      return {
+        source_id: str(has(xo, 'source_id', xp), `${xp}.source_id`),
+        status: strOrNull(has(xo, 'status', xp), `${xp}.status`),
+        detail: strOrNull(has(xo, 'detail', xp), `${xp}.detail`),
+      };
+    }),
+    unsupported: Object.entries(obj(has(g, 'unsupported', p), `${p}.unsupported`)).map(([k, v]) => [k, str(v, `${p}.unsupported.${k}`)]),
+    counts: {
+      instruments: intOrNull(has(counts, 'instruments', `${p}.counts`), `${p}.counts.instruments`),
+      grades: countPairs(has(counts, 'grades', `${p}.counts`), `${p}.counts.grades`),
+      undecided: intOrNull(has(counts, 'undecided', `${p}.counts`), `${p}.counts.undecided`),
+      met_any: intOrNull(has(counts, 'met_any', `${p}.counts`), `${p}.counts.met_any`),
+      conditions: conditionCounts,
+    },
+    rows: lenientList(
+      has(g, 'rows', p),
+      `${p}.rows`,
+      (x, xp) => {
+        const xo = obj(x, xp);
+        const co = obj(has(xo, 'conditions', xp), `${xp}.conditions`);
+        const conditions = {} as Record<GemCondition, GemReading>;
+        for (const c of GEM_CONDITIONS) conditions[c] = parseGemReading(has(co, c, `${xp}.conditions`), `${xp}.conditions.${c}`);
+        return {
+          code: str(has(xo, 'code', xp), `${xp}.code`),
+          name: strOrNull(has(xo, 'name', xp), `${xp}.name`),
+          grade: strOrNull(has(xo, 'grade', xp), `${xp}.grade`),
+          met: intOrNull(has(xo, 'met', xp), `${xp}.met`),
+          unknown: intOrNull(has(xo, 'unknown', xp), `${xp}.unknown`),
+          conditions,
+        };
+      },
+      defects,
+      looseId('code'),
+    ),
+    rows_total: intOrNull(has(g, 'rows_total', p), `${p}.rows_total`),
+    open_rulings: list(has(g, 'open_rulings', p), `${p}.open_rulings`, (x, xp) => {
+      const xo = obj(x, xp);
+      return { part: str(has(xo, 'part', xp), `${xp}.part`), ruling: str(has(xo, 'ruling', xp), `${xp}.ruling`) };
+    }),
+    refused_files: list(has(g, 'refused_files', p), `${p}.refused_files`, (x, xp) => {
+      const xo = obj(x, xp);
+      return { file: str(has(xo, 'file', xp), `${xp}.file`), reason: str(has(xo, 'reason', xp), `${xp}.reason`) };
+    }),
+  };
 }
 
 export interface ScreenerData {
@@ -803,6 +905,8 @@ function parseScreenerMarket(o: Obj, path: string, defects: RowDefect[]): Screen
       blank_reason: blankReasonRequired(f, p),
     })),
     factor_screen_blank_reason: strOrNull(has(o, 'factor_screen_blank_reason', path), `${path}.factor_screen_blank_reason`),
+    hidden_gem: nullableObj(opt(o, 'hidden_gem'), `${path}.hidden_gem`, (g, p) => parseHiddenGem(g, p, defects)),
+    hidden_gem_blank_reason: strOrNull(opt(o, 'hidden_gem_blank_reason'), `${path}.hidden_gem_blank_reason`),
   };
 }
 

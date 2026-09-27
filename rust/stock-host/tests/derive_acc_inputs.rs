@@ -486,7 +486,7 @@ fn the_trading_day_axis_in_both_markets() {
     let mut world = World::new();
     let monday = world.view(MarketId::Kr, "000001", kst(2026, 9, 28, 8, 0));
     let axis = of(&monday, "kr-days", "000001").expect("an axis fact");
-    assert_eq!(axis.flags[TRADING_DAY_FLAG], true);
+    assert!(axis.flags[TRADING_DAY_FLAG]);
     assert_eq!(axis.codes[SESSION_DATE], "2026-09-28");
     assert_eq!(axis.codes[PREVIOUS_SESSION_DATE], "2026-09-25");
     assert_eq!(axis.codes[NEXT_SESSION_DATE], "2026-09-29");
@@ -498,14 +498,14 @@ fn the_trading_day_axis_in_both_markets() {
     let holiday = world.view(MarketId::Kr, "000002", kst(2026, 10, 5, 10, 0));
     for instrument in ["000001", "000002"] {
         let fact = of(&holiday, "kr-days", instrument).expect(instrument);
-        assert_eq!(fact.flags[TRADING_DAY_FLAG], false);
+        assert!(!fact.flags[TRADING_DAY_FLAG]);
         assert_eq!(fact.codes[SESSION_DATE], "2026-10-02");
         assert_eq!(fact.codes[NEXT_SESSION_DATE], "2026-10-06");
     }
     // US on the NYSE rule: Thanksgiving 2026-11-26 is closed.
     let thanksgiving = world.view(MarketId::Us, "ZZA", et(2026, 11, 26, 10, 0));
     let fact = of(&thanksgiving, "us-days", "ZZA").expect("US axis");
-    assert_eq!(fact.flags[TRADING_DAY_FLAG], false);
+    assert!(!fact.flags[TRADING_DAY_FLAG]);
     assert_eq!(fact.codes[SESSION_DATE], "2026-11-25");
     assert_eq!(fact.codes[NEXT_SESSION_DATE], "2026-11-27");
     assert_eq!(fact.codes[CALENDAR_REVISION], "nyse-acc-inputs-fixture-v1");

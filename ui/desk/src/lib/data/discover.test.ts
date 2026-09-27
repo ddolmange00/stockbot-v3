@@ -60,6 +60,20 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(s.markets.US.factor_screen?.rows.length).toBe(2);
   });
 
+  it('꿀종목 4조건 = 서버 커널 판정 그대로 · 등급 없음은 null · 미장 스냅샷 없음은 사유', () => {
+    const s = parseScreener(raw('screener')).data;
+    const g = s.markets.KR.hidden_gem!;
+    expect(g.decision_date).toBe('2026-09-23');
+    expect(g.counts.undecided).toBe(1);
+    expect(g.rows[0]).toMatchObject({ code: '005930', grade: null, met: 1 });
+    expect(g.rows[0].conditions.catalyst.verdict).toBe('MET');
+    expect(g.rows[0].conditions.chart.notes[0]).toContain('박스 정의');
+    expect(g.open_rulings.length).toBe(8);
+    expect(g.unsupported.map(([k]) => k)).toEqual(['holdings']);
+    expect(s.markets.US.hidden_gem).toBeNull();
+    expect(s.markets.US.hidden_gem_blank_reason).toContain('ingest_acc_inputs --market US');
+  });
+
   it('WS 주제 이름 = 서버 topic', () => {
     expect(topicForWs('discover_kr')).toBe('discoverKr');
     expect(topicForWs('discover_us')).toBe('discoverUs');

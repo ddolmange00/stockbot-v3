@@ -157,7 +157,7 @@ impl AccSnapshot {
             .get(instrument)
             .cloned()
             .unwrap_or_else(|| {
-                let missing = || "not in the snapshot's universe".to_string();
+                let missing = || "스냅샷 유니버스에 없는 종목".to_string();
                 HiddenGemInputs {
                     financials: Input::Missing(missing()),
                     coverage: Input::Missing(missing()),
@@ -175,6 +175,11 @@ impl AccSnapshot {
     /// The provenance of `instrument`'s financials, when present.
     pub fn statements(&self, instrument: &str) -> Option<&Statements> {
         self.statements.get(instrument)
+    }
+
+    /// The instruments listed, in order.
+    pub fn instruments(&self) -> impl Iterator<Item = &str> {
+        self.instruments.keys().map(String::as_str)
     }
 
     /// Whether the snapshot lists `instrument`.
@@ -278,7 +283,7 @@ impl AccSnapshot {
 // ── the book ────────────────────────────────────────────────────────────────
 
 /// The snapshots a host holds, per market, and the files it refused.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct AccInputBook {
     dir: Option<PathBuf>,
     snapshots: BTreeMap<&'static str, Vec<Arc<AccSnapshot>>>,
@@ -602,7 +607,7 @@ fn pick<W: Clone + Stated, T>(
     convert: fn(W, Quality) -> Result<T, String>,
 ) -> Result<Input<T>, String> {
     let Some(wire) = entry.as_ref().or(default.as_ref()) else {
-        return Ok(Input::Missing("not produced".to_string()));
+        return Ok(Input::Missing("생산되지 않음".to_string()));
     };
     Ok(match wire.clone() {
         InputWire::Present(body) => {

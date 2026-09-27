@@ -176,8 +176,33 @@ fn runner_world() -> (World, RuntimeConfig) {
 }
 
 /// The stage-1 fixture repository with the stage-4 producer columns and files.
+/// The KR HIDDEN_GEM producer snapshot (`tests/fixtures/acc_inputs/KR`, the
+/// Python job's own output) re-dated to a Tuesday 2026-09-22 close, produced
+/// that evening — before the tick (`now_a`, 2026-09-23 12:02 KST).
+fn install_acc_snapshot(repo: &LegacyRepo) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acc_inputs/KR");
+    let source = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .find(|path| path.to_string_lossy().ends_with(".acc_inputs.v1.json"))
+        .unwrap();
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
+    let produced: i64 = 1_790_074_800_000_000_000; // 2026-09-22T11:00:00Z
+    doc["as_of_date"] = json!("2026-09-22");
+    doc["as_of_ns"] = json!(1_790_058_600_000_000_000_i64); // 15:30 KST
+    doc["produced_at_ns"] = json!(produced);
+    let folder = repo.root().join("data/state/acc_inputs/KR");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join(format!("2026-09-22.{produced}.acc_inputs.v1.json")),
+        serde_json::to_vec(&doc).unwrap(),
+    )
+    .unwrap();
+}
+
 fn legacy() -> LegacyRepo {
     let repo = LegacyRepo::full("discover");
+    install_acc_snapshot(&repo);
     repo.edit_snapshot(|doc| {
         let candidates = &mut doc["candidates"];
         candidates["grade_note"] =
@@ -530,6 +555,32 @@ fn golden_discover_models_join_the_scan_with_the_runner() {
         json!({"reason": "family_missing:value", "count": 2408})
     );
     assert!(screener["markets"]["KR"]["factor_screen"].is_null());
+
+    // HIDDEN_GEM (§3-2) as the kernel judges the producer's snapshot, for the
+    // day after its as-of: ① unknown (no TTM cash flow), ② not met (a broker
+    // opinion in six months), ③ met (a direct buyback inside both windows),
+    // ④ unknown (undefined) — no grade, the open rulings stated.
+    let gem = &screener["markets"]["KR"]["hidden_gem"];
+    assert_eq!(gem["decision_date"], "2026-09-23");
+    assert_eq!(gem["snapshot"]["as_of_date"], "2026-09-22");
+    assert_eq!(gem["counts"]["undecided"], 1);
+    assert_eq!(gem["counts"]["met_any"], 1);
+    let samsung = &gem["rows"][0];
+    assert_eq!(samsung["code"], "005930");
+    assert_eq!(samsung["grade"], Value::Null);
+    assert_eq!(samsung["conditions"]["catalyst"]["verdict"], "MET");
+    assert_eq!(samsung["conditions"]["neglect"]["verdict"], "NOT_MET");
+    assert_eq!(samsung["conditions"]["quality"]["verdict"], "UNKNOWN");
+    assert_eq!(samsung["conditions"]["chart"]["verdict"], "UNKNOWN");
+    assert_eq!(gem["open_rulings"].as_array().unwrap().len(), 8);
+    assert!(gem["unsupported"]["holdings"].as_str().is_some());
+    assert!(screener["markets"]["US"]["hidden_gem"].is_null());
+    assert!(
+        screener["markets"]["US"]["hidden_gem_blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("ingest_acc_inputs --market US")
+    );
 }
 
 /// Without a runner deployment the join is unknown (`null` + reason), not

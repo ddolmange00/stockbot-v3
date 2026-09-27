@@ -154,7 +154,7 @@ fn quality_is_met_only_when_every_reading_agrees() {
         reading
             .notes
             .iter()
-            .any(|n| n.starts_with("net_debt/equity<1"))
+            .any(|n| n.starts_with("순차입금/자본 < 1"))
     );
 
     // An item the statements do not report is unknown, never zero.

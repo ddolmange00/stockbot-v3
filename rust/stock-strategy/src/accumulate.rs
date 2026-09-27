@@ -87,6 +87,43 @@ pub const INCENTIVE_PURPOSE_KEYWORDS: [&str; 9] = [
     "주식기준",
     "RSU",
 ];
+/// The points of §3-2 the canon leaves open, each decided here only where
+/// every reading agrees (module doc) — `(part, what an owner ruling must fix)`.
+/// Shown as is wherever the grade is explained.
+pub const OPEN_RULINGS: [(&str, &str); 8] = [
+    (
+        "④ 차트",
+        "장기 베이스(≥ 8주 박스)의 박스 정의 · 정배열 진입/200일선 상향 전환의 판정 창 · 거래량 드라이업→확대의 기준이 없음 — 이것이 정해질 때까지 A·B 등급은 나오지 않는다",
+    ),
+    (
+        "① 순차입금",
+        "순차입금 = 차입금+사채(−현금·단기금융상품?) · 리스부채 포함 여부 — 모든 정의가 같은 답일 때만 판정",
+    ),
+    (
+        "① ROE",
+        "분모 = 기말 자본인가 평균 자본인가 — 두 분모가 같은 답일 때만 판정",
+    ),
+    (
+        "② 소외",
+        "리포트 0건의 원천(대표님 인박스는 전수가 아니다 · KIS 투자의견 원장은 의견 없는 리포트를 모른다) · 기관 보유율 원천이 없음 — 리포트가 있으면 미충족만 판정",
+    ),
+    (
+        "③ 자사주 관측 창",
+        "최근 60일 공시인가, 취득 완료 기한(3개월) 동안인가 — 둘이 같은 답일 때만 판정",
+    ),
+    (
+        "③ 외국인/기관 streak",
+        "둘 다 함께인가 · 어느 한쪽인가 · 합인가, 그리고 60일 창 밖에서 시작한 연속을 어떻게 세는가 — 모든 읽기가 같은 답일 때만 판정",
+    ),
+    (
+        "③ 내부자 순매수",
+        "DART 보유 증감은 거래 사유(장내매수·증여 등)를 주지 않는다 — 창 안에 보고가 있으면 판정 불가",
+    ),
+    (
+        "③ 실적 서프라이즈",
+        "기준(몇 % 이상)이 없고 발표 전에 저장한 추정치가 아직 없다 — 창 안 발표가 없을 때만 미충족",
+    ),
+];
 /// A buyback purpose naming one of these states an aim besides incentives.
 pub const SHAREHOLDER_PURPOSE_KEYWORDS: [&str; 5] = ["주가", "주주", "가치", "소각", "안정"];
 
@@ -437,7 +474,7 @@ fn quality_condition(input: &Input<Financials>) -> Reading {
         other => {
             return Reading::new(Verdict::Unknown).note(
                 Verdict::Unknown,
-                "financials",
+                "재무",
                 other.why().to_string(),
             );
         }
@@ -451,36 +488,40 @@ fn quality_condition(input: &Input<Financials>) -> Reading {
     let growth = eps.or(roe);
     let verdict = oi.and(ocf).and(leverage).and(growth);
     Reading::new(verdict)
-        .note(oi, "operating_income_ttm>0", describe(f.operating_income_ttm))
+        .note(
+            oi,
+            "영업이익(최근 4분기) > 0",
+            describe(f.operating_income_ttm),
+        )
         .note(
             ocf,
-            "operating_cash_flow_ttm>0",
+            "영업현금흐름(최근 4분기) > 0",
             describe(f.operating_cash_flow_ttm),
         )
         .note(
             leverage,
-            "net_debt/equity<1",
+            "순차입금/자본 < 1",
             if leverage == Verdict::Unknown {
-                "the net-debt readings disagree or an item is not reported (SPEC_CONFLICT: 순차입금 정의)"
+                "순차입금 정의마다 답이 다르거나 항목이 보고되지 않음"
             } else {
-                "not below one"
+                "1 미만이 아님"
             },
         )
         .note(
             growth,
-            "eps_yoy>=25%|roe>=17%",
+            "분기 EPS 전년비 ≥ +25% 또는 ROE ≥ 17%",
             if growth == Verdict::Unknown {
-                "an item is not reported, or the two ROE readings disagree (SPEC_CONFLICT: ROE 분모)"
+                "항목이 보고되지 않았거나 ROE 두 분모의 답이 다름"
             } else {
-                "neither holds"
+                "둘 다 아님"
             },
         )
 }
 
 fn describe(value: Option<i64>) -> String {
     match value {
-        Some(v) => format!("{v}"),
-        None => "not reported".to_string(),
+        Some(v) => format!("값 {v}"),
+        None => "보고되지 않음".to_string(),
     }
 }
 
@@ -568,7 +609,7 @@ fn neglect(coverage: &Input<Coverage>, holdings: &Input<Holdings>, day: Decision
             if seen > 0 {
                 (
                     Verdict::NotMet,
-                    format!("{seen} report(s) since {}", fmt_day(start)),
+                    format!("{} 이후 리포트 {seen}건", fmt_day(start)),
                 )
             } else if c.census.zip(start).is_some_and(|((from, through), start)| {
                 from <= start && through >= day.previous_session
@@ -577,22 +618,19 @@ fn neglect(coverage: &Input<Coverage>, holdings: &Input<Holdings>, day: Decision
             } else {
                 (
                     Verdict::Unknown,
-                    "no report seen, and no source is a census of broker coverage".to_string(),
+                    "본 리포트는 없지만 증권사 커버리지 전수 원천이 없음".to_string(),
                 )
             }
         }
         other => (Verdict::Unknown, other.why().to_string()),
     };
     let held = match holdings {
-        Input::Present(h) => (
-            Verdict::of(h.bottom_half),
-            "not in the bottom half".to_string(),
-        ),
+        Input::Present(h) => (Verdict::of(h.bottom_half), "하위 절반이 아님".to_string()),
         other => (Verdict::Unknown, other.why().to_string()),
     };
     Reading::new(reports.0.and(held.0))
-        .note(reports.0, "reports_6m==0", reports.1)
-        .note(held.0, "foreign+institution_holding_bottom_half", held.1)
+        .note(reports.0, "최근 6개월 리포트 0건", reports.1)
+        .note(held.0, "외국인·기관 보유율 하위 절반", held.1)
 }
 
 // ── ③ catalyst ──────────────────────────────────────────────────────────────
@@ -607,10 +645,10 @@ fn catalyst(inputs: &Catalyst, day: DecisionDay) -> Reading {
     let earnings = earnings(&inputs.earnings, day, window);
     let verdict = buyback.0.or(insider.0).or(flow.0).or(earnings.0);
     Reading::new(verdict)
-        .note(buyback.0, "buyback_direct", buyback.1)
-        .note(insider.0, "insider_net_buy", insider.1)
-        .note(flow.0, "flow_streak>=5", flow.1)
-        .note(earnings.0, "earnings_surprise", earnings.1)
+        .note(buyback.0, "자사주 직접취득", buyback.1)
+        .note(insider.0, "내부자 순매수", insider.1)
+        .note(flow.0, "외국인/기관 순매수 연속 ≥ 5일", flow.1)
+        .note(earnings.0, "실적 서프라이즈", earnings.1)
 }
 
 /// Whether `feed` holds every record from `start` through the last trading
@@ -623,7 +661,7 @@ fn covers<T>(feed: &Feed<T>, start: Option<NaiveDate>, day: DecisionDay) -> bool
 /// Why `feed` cannot show an absence.
 fn incomplete<T>(what: &str, feed: &Feed<T>) -> String {
     format!(
-        "the {what} is complete only over {} ..= {}",
+        "{what}이 {} ~ {} 만 빠짐없이 가짐",
         feed.complete_from, feed.complete_through
     )
 }
@@ -654,11 +692,15 @@ fn buyback(
         let this = purpose.and(timing);
         if this != Verdict::NotMet {
             why.push(format!(
-                "{} purpose={} window={} period={}",
+                "{} 공시 · 목적 {} · 60일 창 {} · 취득 기간 {}",
                 record.disclosed,
-                purpose.code(),
-                in_window,
-                in_period.code()
+                korean(purpose),
+                if in_window { "안" } else { "밖" },
+                match in_period {
+                    Verdict::Met => "진행 중",
+                    Verdict::NotMet => "종료",
+                    Verdict::Unknown => "모름",
+                }
             ));
         }
         verdict = verdict.or(this);
@@ -666,9 +708,18 @@ fn buyback(
     if verdict == Verdict::NotMet && !(covers(feed, window, day) && covers(feed, period_start, day))
     {
         verdict = Verdict::Unknown;
-        why.push(incomplete("disclosure feed", feed));
+        why.push(incomplete("공시 목록", feed));
     }
     (verdict, why.join("; "))
+}
+
+/// A purpose verdict in words.
+const fn korean(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Met => "주주 목적",
+        Verdict::NotMet => "임직원 인센티브",
+        Verdict::Unknown => "판정 불가(목적 없음 또는 섞임)",
+    }
 }
 
 /// Incentive purposes are no catalyst; a purpose naming both is undecided.
@@ -703,16 +754,13 @@ fn insider(
         (
             Verdict::Unknown,
             format!(
-                "{seen} insider report(s) in the window; a holding change is not a trade reason (SPEC_CONFLICT: 내부자 순매수)"
+                "창 안 내부자 보고 {seen}건 — 보유 증감은 거래 사유(장내매수 등)를 말하지 않음"
             ),
         )
     } else if covers(feed, window, day) {
-        (
-            Verdict::NotMet,
-            "no insider report in the window".to_string(),
-        )
+        (Verdict::NotMet, "창 안 내부자 보고 없음".to_string())
     } else {
-        (Verdict::Unknown, incomplete("insider feed", feed))
+        (Verdict::Unknown, incomplete("내부자 보고 목록", feed))
     }
 }
 
@@ -727,7 +775,7 @@ fn flow(
         other => return (Verdict::Unknown, other.why().to_string()),
     };
     let Some(start) = window else {
-        return (Verdict::Unknown, "no window".to_string());
+        return (Verdict::Unknown, "창을 정할 수 없음".to_string());
     };
     let days: Vec<&FlowDay> = feed.records.iter().filter(|d| d.date < decision).collect();
     let both = |d: &FlowDay| d.foreign > 0 && d.institution > 0;
@@ -752,17 +800,15 @@ fn flow(
     if longest_any < FLOW_STREAK_DAYS && !open && covers(feed, window, day) {
         return (
             Verdict::NotMet,
-            format!("longest one-sided run {longest_any} session(s)"),
+            format!("가장 긴 한쪽 연속 {longest_any}거래일"),
         );
     }
     (
         Verdict::Unknown,
         if covers(feed, window, day) {
-            format!(
-                "a one-sided or summed run of {longest_any} session(s): the readings of \"외국인/기관\" disagree (SPEC_CONFLICT)"
-            )
+            format!("한쪽 또는 합 연속 {longest_any}거래일 — \"외국인/기관\" 읽기마다 답이 다름")
         } else {
-            incomplete("flow series", feed)
+            incomplete("수급 이력", feed)
         },
     )
 }
@@ -819,12 +865,15 @@ fn earnings(
     {
         let this = match release.versus_estimate {
             None => {
-                why.push(format!("{}: no estimate stored before it", release.date));
+                why.push(format!(
+                    "{} 발표 — 발표 전에 저장한 추정치 없음",
+                    release.date
+                ));
                 Verdict::Unknown
             }
             Some(core::cmp::Ordering::Greater) => {
                 why.push(format!(
-                    "{}: beat, no surprise threshold stated (SPEC_CONFLICT)",
+                    "{} 발표 — 추정치 상회, 서프라이즈 기준이 정해지지 않음",
                     release.date
                 ));
                 Verdict::Unknown
@@ -835,7 +884,7 @@ fn earnings(
     }
     if verdict == Verdict::NotMet && !covers(feed, window, day) {
         verdict = Verdict::Unknown;
-        why.push(incomplete("release feed", feed));
+        why.push(incomplete("실적 발표 목록", feed));
     }
     (verdict, why.join("; "))
 }
@@ -848,8 +897,8 @@ fn earnings(
 fn chart() -> Reading {
     Reading::new(Verdict::Unknown).note(
         Verdict::Unknown,
-        "chart",
-        "SPEC_CONFLICT: box definition, alignment window and volume dry-up/expansion are not defined",
+        "차트",
+        "박스 정의 · 정배열 판정 창 · 거래량 드라이업→확대 기준이 정해지지 않음",
     )
 }
 

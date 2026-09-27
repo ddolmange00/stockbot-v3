@@ -71,6 +71,16 @@ pub const VERDICT_DIR: &str = "data/learning/verdict_reports";
 
 // ── files the importer does not poll ────────────────────────────────────────
 
+/// The wall clock in ns — only to refuse a snapshot file stamped later than
+/// the instant it was found (`AccInputBook::refresh`).
+fn wall_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|elapsed| i64::try_from(elapsed.as_nanos()).ok())
+        .unwrap_or(0)
+}
+
 /// One latest-file source as last read.
 #[derive(Debug, Clone)]
 pub struct Latest {
@@ -209,6 +219,9 @@ pub struct DiscoverFiles {
     pub kr_edge: Latest,
     /// US tag-edge report (`US_edge_<date>.json`).
     pub us_edge: Latest,
+    /// The HIDDEN_GEM input snapshots (`hidden_gem.rs`), opened at the first
+    /// refresh.
+    pub acc: Option<crate::composition::acc_inputs::AccInputBook>,
 }
 
 impl Default for DiscoverFiles {
@@ -218,6 +231,7 @@ impl Default for DiscoverFiles {
             us_core: Latest::new("core_screen_us", US_CORE_DIR),
             kr_edge: Latest::new("tag_edge_kr", VERDICT_DIR),
             us_edge: Latest::new("tag_edge_us", VERDICT_DIR),
+            acc: None,
         }
     }
 }
@@ -231,6 +245,12 @@ impl DiscoverFiles {
             .refresh(root, VERDICT_DIR, "KR_edge_", edge_summary);
         self.us_edge
             .refresh(root, VERDICT_DIR, "US_edge_", edge_summary);
+        let acc = self
+            .acc
+            .get_or_insert_with(|| super::hidden_gem::book(root));
+        // A folder that cannot be listed keeps what was read; the block says
+        // "no snapshot" until one is.
+        let _unlisted = acc.refresh(wall_ns());
     }
 
     fn core(&self, market: &str) -> &Latest {
@@ -1543,6 +1563,10 @@ pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
         };
         let (edge, edge_reason) = edge_block(files, market);
         let (factor, factor_reason) = factor_block(view, files, market);
+        let (hidden_gem, hidden_gem_reason) = match &files.acc {
+            Some(book) => super::hidden_gem::block(view, book, market),
+            None => (Value::Null, json!("꿀종목 입력 폴더를 아직 읽지 않음")),
+        };
         markets.insert(
             market.to_string(),
             json!({
@@ -1552,6 +1576,8 @@ pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
                 "tag_edge_blank_reason": edge_reason,
                 "factor_screen": factor,
                 "factor_screen_blank_reason": factor_reason,
+                "hidden_gem": hidden_gem,
+                "hidden_gem_blank_reason": hidden_gem_reason,
             }),
         );
     }
@@ -1562,6 +1588,11 @@ pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
     }
     for latest in [&files.kr_core, &files.us_core] {
         out_files.push(latest.file(CORE_MISSING));
+    }
+    if let Some(book) = &files.acc {
+        for market in runtime::MARKETS {
+            out_files.push(super::hidden_gem::file(book, market, view.context().now_us));
+        }
     }
     ModelOutput {
         data: json!({"markets": markets}),
