@@ -210,10 +210,17 @@ def test_halted_symbol_with_carried_close_is_no_trade(provider) -> None:
     assert report.no_trade_symbols == ["003560"]
 
 
-def test_carried_close_with_volume_is_still_corrupt(provider) -> None:
+def test_off_session_only_volume_with_carried_close_is_no_regular_bar(provider) -> None:
+    """정규장 체결 없이 시간외 거래량만 있는 날(2025-03-21 145210 실측)도 정규장 봉이 아니다."""
     carried = dict.fromkeys(("TDD_OPNPRC", "TDD_HGPRC", "TDD_LWPRC"), "0")
-    with pytest.raises(NormalizeError, match="003560"):
-        provider.normalize_report(batch([krx_row("003560", ACC_TRDVOL="10", **carried)]))
+    report = provider.normalize_report(batch([krx_row("145210", ACC_TRDVOL="1015", **carried)]))
+    assert report.rows == []
+    assert report.no_trade_symbols == ["145210"]
+
+
+def test_other_partial_zero_prices_stay_corrupt(provider) -> None:
+    with pytest.raises(NormalizeError, match="145210"):
+        provider.normalize_report(batch([krx_row("145210", TDD_HGPRC="0")]))
 
 
 def test_zero_price_with_volume_is_a_corrupt_row(provider) -> None:
