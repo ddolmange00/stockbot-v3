@@ -69,7 +69,7 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:9120";
 /// Default importer poll interval.
 pub const DEFAULT_POLL_MS: u64 = 1000;
 
-const USAGE: &str = "usage: stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000] [--runtime-state <dir>]... [--shadow-config <path>]... [--stockctl-config <stockctl.toml>]";
+const USAGE: &str = "usage: stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000] [--runtime-state <dir>]... [--shadow-config <path>]... [--stockctl-config <stockctl.toml>] [--allow-host <dns-name>]...";
 
 /// Why `serve` refused to start or stopped.
 #[derive(Debug, thiserror::Error)]
@@ -121,10 +121,15 @@ impl ServeConfig {
         let mut args = args.into_iter();
         let (mut bind, mut repo_root, mut assets, mut poll) = (None, None, None, None);
         let mut runtime = RuntimeConfig::default();
+        let mut allowed_hosts: Vec<String> = Vec::new();
         while let Some(flag) = args.next() {
             let value = args
                 .next()
                 .ok_or_else(|| ServeError::Usage(format!("{flag} requires a value; {USAGE}")))?;
+            if flag == "--allow-host" {
+                allowed_hosts.push(value);
+                continue;
+            }
             let list = match flag.as_str() {
                 "--runtime-state" => Some(&mut runtime.state_dirs),
                 "--shadow-config" => Some(&mut runtime.shadow_configs),
@@ -167,6 +172,9 @@ impl ServeConfig {
                 .filter(|ms| (100..=60_000).contains(ms))
                 .ok_or_else(|| ServeError::Usage(format!("--poll-ms {text}: 100..=60000")))?,
         };
+        if !allowed_hosts.is_empty() {
+            server::allow_hosts(allowed_hosts).map_err(ServeError::Usage)?;
+        }
         Ok(ServeConfig {
             bind: parse_bind(bind.as_deref().unwrap_or(DEFAULT_BIND))?,
             assets: assets.map_or_else(

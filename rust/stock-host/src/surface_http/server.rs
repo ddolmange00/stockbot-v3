@@ -1031,7 +1031,34 @@ async fn search(State(state): State<AppState>, query: QueryPairs, headers: Heade
     respond(&published, &headers)
 }
 
-/// The host part of a `Host`/authority value is `127.0.0.1`, `localhost` or `[::1]`.
+/// Host names an operator allowed besides loopback (`stock-surface serve
+/// --allow-host <name>`, e.g. the tailnet name `tailscale serve` forwards) —
+/// exact DNS names, set once at serve start, never a wildcard. Empty = loopback
+/// only.
+static ALLOWED_HOSTS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Sets the extra host names once (lower-cased); a second call is refused.
+pub fn allow_hosts(names: Vec<String>) -> Result<(), String> {
+    for name in &names {
+        let valid = !name.is_empty()
+            && name.len() <= 253
+            && name.contains('.')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        if !valid {
+            return Err(format!(
+                "--allow-host {name}: expected a DNS name without port"
+            ));
+        }
+    }
+    ALLOWED_HOSTS
+        .set(names.into_iter().map(|n| n.to_ascii_lowercase()).collect())
+        .map_err(|_| "allowed hosts are already set".to_string())
+}
+
+/// The host part of a `Host`/authority value is `127.0.0.1`, `localhost`,
+/// `[::1]` or a name the operator allowed ([`allow_hosts`]).
 fn loopback_authority(authority: &str) -> bool {
     let host = if let Some(rest) = authority.strip_prefix('[') {
         match rest.split_once(']') {
@@ -1045,6 +1072,9 @@ fn loopback_authority(authority: &str) -> bool {
     };
     let host = host.to_ascii_lowercase();
     matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1")
+        || ALLOWED_HOSTS
+            .get()
+            .is_some_and(|allowed| allowed.contains(&host))
 }
 
 /// Every request must address this machine by a loopback name: a page on
@@ -1462,6 +1492,22 @@ mod tests {
         assert_eq!(accepted("*"), [Coding::Br, Coding::Gzip]);
         assert_eq!(accepted("*;q=0.1, br;q=0"), [Coding::Gzip]);
         assert_eq!(accepted_codings(&HeaderMap::new()), []);
+    }
+
+    #[test]
+    fn an_allowed_tailnet_name_is_accepted_and_nothing_else() {
+        // The name is set once for this test binary; no other test uses it.
+        let _ = allow_hosts(vec!["desk-host.example.ts.net".into()]);
+        assert!(loopback_authority("desk-host.example.ts.net"));
+        assert!(loopback_authority("DESK-HOST.example.ts.net:8445"));
+        assert!(loopback_origin("https://desk-host.example.ts.net:8445"));
+        assert!(!loopback_authority("evil.desk-host.example.ts.net"));
+        assert!(!loopback_authority("example.ts.net"));
+        assert!(
+            allow_hosts(vec!["x.example.net".into()]).is_err(),
+            "set once"
+        );
+        assert!(allow_hosts(vec!["*.example.net".into()]).is_err());
     }
 
     #[test]
