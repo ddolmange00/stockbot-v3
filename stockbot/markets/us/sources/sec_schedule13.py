@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime
 from stockbot.markets.us.sources.sec_edgar_client import fetch_sec_document
 from stockbot.markets.us.sources.sec_submissions import SecSubmissionsClient
 from stockbot.shared.contracts.company_analysis import MajorHolderChange
+from stockbot.shared.utils.concurrent_fetch import prefetch_in_order
 
 _SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 _ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{document}"
@@ -194,11 +195,18 @@ class SecSchedule13Client:
         filings = parse_schedule13_filings(payload, pit_cutoff=pit_cutoff, limit=max_filings)
         states: dict[tuple[str, str | None, str | None], Schedule13Holding] = {}
         by_accession: dict[str, Schedule13Holding] = {}
-        for filing in reversed(filings):
-            accession = filing.accession_number.replace("-", "")
-            document = self._fetch(_ARCHIVE_URL.format(
-                cik=int(cik), accession=accession, document=filing.primary_document,
-            ))
+        ordered = tuple(reversed(filings))
+        # Independent documents: requested together (the SEC throttle still spaces them), read
+        # oldest-first as before — the amendment chaining below depends on that order.
+        documents = prefetch_in_order(self._fetch, [
+            _ARCHIVE_URL.format(
+                cik=int(cik), accession=filing.accession_number.replace("-", ""),
+                document=filing.primary_document,
+            )
+            for filing in ordered
+        ])
+        for filing, fetched in zip(ordered, documents, strict=True):
+            document = fetched()
             if isinstance(document, bytes):
                 document = document.decode("utf-8", "replace")
             if not isinstance(document, str):

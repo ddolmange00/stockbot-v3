@@ -36,13 +36,16 @@ import logging
 import math
 import os
 import tempfile
+import threading
 import time
-import urllib.request
-from collections import Counter
+import urllib.error
+from collections import Counter, OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
+
+import httpx
 
 from stockbot.shared.contracts.company_analysis import (
     FINANCIAL_METRIC_FIELDS,
@@ -213,8 +216,16 @@ class _SecRequestThrottle:
         self._interval = float(interval_sec)
         self._clock = clock or time.time
         self._sleep = sleeper or time.sleep
+        self._thread_lock = threading.Lock()
 
     def wait(self) -> None:
+        # Threads of this process queue here first: the file lock below serialises processes, but
+        # on Windows a thread waiting on it polls every 50 ms, which would leave the 10 req/s slot
+        # idle between two of this process's own requests.
+        with self._thread_lock:
+            self._wait_across_processes()
+
+    def _wait_across_processes(self) -> None:
         self._lock_path.parent.mkdir(parents=True, exist_ok=True)
         with self._lock_path.open("a+b") as handle:
             try_lock_exclusive(handle, nonblocking=False)
@@ -264,12 +275,89 @@ _SEC_REQUEST_THROTTLE = _SecRequestThrottle(
 )
 
 
+_HTTP_LOCK = threading.Lock()
+_HTTP: httpx.Client | None = None
+
+
+def _sec_http() -> httpx.Client:
+    """One keep-alive connection pool for every SEC request of this process (thread-safe).
+
+    A fresh connection per request paid a TCP connect + TLS handshake to the US each time
+    (measured 2026-09-28 from this desk: 77 connects = 22 s connect + 7.7 s handshake in one
+    analysis).
+    """
+    global _HTTP
+    with _HTTP_LOCK:
+        if _HTTP is None:
+            _HTTP = httpx.Client(
+                timeout=_TIMEOUT_SEC,
+                follow_redirects=True,
+                headers={"User-Agent": _USER_AGENT},
+                limits=httpx.Limits(max_connections=8, max_keepalive_connections=8),
+            )
+        return _HTTP
+
+
+# EDGAR Archives files are immutable once disseminated (a correction is a new accession), so one
+# URL is the same bytes for the life of the process: one analysis asks for a filing from two
+# loaders (the 10-K for business and for segments), and a --watch worker may analyse an issuer
+# again. Bounded by bytes; a failure is never remembered.
+_ARCHIVE_PREFIX = "https://www.sec.gov/Archives/edgar/data/"
+_ARCHIVE_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_ARCHIVE_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_ARCHIVE_INFLIGHT: dict[str, threading.Lock] = {}
+_ARCHIVE_LOCK = threading.Lock()
+_archive_cache_bytes = 0
+
+
+def _download(url: str) -> bytes:
+    _SEC_REQUEST_THROTTLE.wait()
+    try:
+        response = _sec_http().get(url)
+    except httpx.TransportError as exc:
+        # Callers met urllib's errors before (some record the exception type) — keep them.
+        raise urllib.error.URLError(f"{type(exc).__name__}: {exc}") from exc
+    if response.status_code >= 400:
+        raise urllib.error.HTTPError(
+            url, response.status_code, response.reason_phrase, response.headers, None,
+        )
+    return response.content
+
+
+def _remember(url: str, body: bytes) -> None:
+    global _archive_cache_bytes
+    if len(body) > _ARCHIVE_CACHE_MAX_BYTES // 4:
+        return
+    _ARCHIVE_CACHE[url] = body
+    _archive_cache_bytes += len(body)
+    while _archive_cache_bytes > _ARCHIVE_CACHE_MAX_BYTES and _ARCHIVE_CACHE:
+        _old_url, old_body = _ARCHIVE_CACHE.popitem(last=False)
+        _archive_cache_bytes -= len(old_body)
+
+
 def fetch_sec_document(url: str) -> bytes:
     """UA 필수·합산 10 req/s SEC GET. JSON·XML·모든 프로세스가 같은 슬롯을 공유한다."""
-    _SEC_REQUEST_THROTTLE.wait()
-    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT_SEC) as resp:  # fixed SEC hosts
-        return resp.read()
+    if not url.startswith(_ARCHIVE_PREFIX):
+        return _download(url)
+    with _ARCHIVE_LOCK:
+        cached = _ARCHIVE_CACHE.get(url)
+        if cached is not None:
+            _ARCHIVE_CACHE.move_to_end(url)
+            return cached
+        gate = _ARCHIVE_INFLIGHT.setdefault(url, threading.Lock())
+    with gate:  # a second thread asking for the same document waits for the first one's bytes
+        with _ARCHIVE_LOCK:
+            cached = _ARCHIVE_CACHE.get(url)
+            if cached is not None:
+                return cached
+        try:
+            body = _download(url)
+        finally:
+            with _ARCHIVE_LOCK:
+                _ARCHIVE_INFLIGHT.pop(url, None)
+        with _ARCHIVE_LOCK:
+            _remember(url, body)
+        return body
 
 
 def _throttled_fetch(url: str) -> object:
@@ -1019,6 +1107,8 @@ class SecEdgarClient:
         self._fetch: FetchFn = fetch_fn if fetch_fn is not None else _throttled_fetch
         self._now = now
         self._cik_map: dict[str, int] | None = None
+        # 한 분석의 loader 들이 동시에 부른다 — 첫 호출만 맵을 읽고(필요하면 받고) 나머지는 기다린다.
+        self._cik_lock = threading.Lock()
 
     def _today(self) -> str:
         stamp = self._now if self._now is not None else datetime.now()
@@ -1027,6 +1117,12 @@ class SecEdgarClient:
     def _load_cik_map(self) -> dict[str, int]:
         if self._cik_map is not None:
             return self._cik_map
+        with self._cik_lock:
+            if self._cik_map is not None:
+                return self._cik_map
+            return self._load_cik_map_locked()
+
+    def _load_cik_map_locked(self) -> dict[str, int]:
         today = self._today()
         cached = read_json_or_none(self._cik_map_path)
         if (

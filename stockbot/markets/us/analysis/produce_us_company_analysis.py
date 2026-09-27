@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import threading
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -123,6 +124,7 @@ from stockbot.shared.contracts.company_analysis import (
 )
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from stockbot.shared.contracts.us_research import US_RESEARCH_COMPONENT_KEYS, UsResearchComponent
+from stockbot.shared.utils.concurrent_fetch import prefetch_in_order
 
 logger = logging.getLogger(__name__)
 
@@ -284,6 +286,7 @@ def produce_us_company_analysis(
     intraday_target_bars: int = _INTRADAY_TARGET_BARS,
     benchmark_label: str | None = None,
     benchmark_closes: dict[str, float] | None = None,
+    concurrent_sections: bool = True,
 ) -> CompanyAnalysis:
     """Produce and atomically store one partial-failure-isolated US analysis revision.
 
@@ -432,7 +435,7 @@ def produce_us_company_analysis(
         ]
         return float(eligible[-1].close) if eligible else None
 
-    def load_market(inner: CompanyAnalysisRequest) -> SectionLoad[MarketSnapshot]:
+    def _load_market_once(inner: CompanyAnalysisRequest) -> SectionLoad[MarketSnapshot]:
         cached_error = market_cache.get("error")
         if isinstance(cached_error, Exception):
             raise cached_error
@@ -590,6 +593,14 @@ def produce_us_company_analysis(
             market_cache["error"] = exc
             raise
 
+    market_lock = threading.Lock()
+
+    def load_market(inner: CompanyAnalysisRequest) -> SectionLoad[MarketSnapshot]:
+        # 시세·파생·RegSHO·실적 반응 loader 가 동시에 부른다 — 첫 호출만 KIS 를 부르고 나머지는
+        # 그 결과(또는 같은 예외)를 기다려 받는다(순차 실행의 메모와 같은 의미).
+        with market_lock:
+            return _load_market_once(inner)
+
     def derived_metrics_loader(inner: CompanyAnalysisRequest):
         """이미 pin 된 일봉·현재가에서 파생한 지표(신규 조회 0콜). 통화 중립 축만 채운다."""
         market_load = load_market(inner)
@@ -635,6 +646,13 @@ def produce_us_company_analysis(
 
     # SEC companyfacts 캐시(재무 loader → 밸류 builder 공유). 재무를 SEC 로 채웠을 때만 채워진다.
     sec_cache: dict[str, Any] = {}
+    # 재무 loader 가 companyfacts 를 정했는지(채웠든 못 채웠든) — 구획이 동시에 돌 때 이 값을 읽는
+    # loader(공매도 잔고·지배구조·심층·밸류)는 여기서 기다린다. 순차 실행에서는 재무가 먼저라 즉시 통과.
+    facts_settled = threading.Event()
+
+    def _sec_facts() -> Any:
+        facts_settled.wait()
+        return sec_cache.get("facts")
 
     def sec_fundamentals_loader(inner: CompanyAnalysisRequest):
         """SEC EDGAR companyfacts → 분기 8기 + 연간 3기 재무(정본 · SU-3).
@@ -660,6 +678,7 @@ def produce_us_company_analysis(
         # BPS 산출부(_valuation_builder)가 같은 companyfacts 에서 최신 자기자본·주식수를 뽑도록 캐시
         # (추가 콜 0 · SEC 재무를 실제로 채운 경로에서만 저장).
         sec_cache["facts"] = facts
+        facts_settled.set()  # 값이 정해졌다 — 정규화(CPU)를 기다리지 않고 읽는 쪽을 풀어 준다
         periods = normalize_sec_financials(facts)
         if not periods:
             raise SectionUnavailable(
@@ -695,6 +714,12 @@ def produce_us_company_analysis(
         return finnhub_cache["financials"]
 
     def fundamentals_loader(inner: CompanyAnalysisRequest):
+        try:
+            return _fundamentals_load(inner)
+        finally:
+            facts_settled.set()
+
+    def _fundamentals_load(inner: CompanyAnalysisRequest):
         """재무 = SEC 정본 우선, SEC 가 이 종목을 못 덮으면(CIK 부재 등) Finnhub 스냅샷 폴백."""
         if sec_client is not None:
             try:
@@ -729,7 +754,7 @@ def produce_us_company_analysis(
         if base is None or market_snapshot is None or not financial_periods:
             return base
         is_sec = financial_periods[0].source_revision.startswith("sec:")
-        facts = sec_cache.get("facts")
+        facts = _sec_facts()
         if base.pbr is None and is_sec and facts is not None:
             inputs = latest_book_value_inputs(facts)
             if (
@@ -772,7 +797,7 @@ def produce_us_company_analysis(
             raise SectionUnavailable(
                 "FINRA consolidated short interest에 PIT 이전 종목 행이 없음."
             )
-        facts = sec_cache.get("facts")
+        facts = _sec_facts()
         inputs = latest_book_value_inputs(facts) if facts is not None else None
         if inputs is None:
             raise SectionUnavailable(
@@ -880,8 +905,23 @@ def produce_us_company_analysis(
         )
 
     governance_cache: dict[str, object] = {}
+    # 지배구조 loader 가 13D/G 보유자를 정했는지 — 13F·펀드 보유(심층)가 그 CUSIP 을 기다린다.
+    # 지배구조 loader 가 배선되지 않은 실행에서는 기다릴 것이 없다(순차 실행의 "값 없음"과 같다).
+    holders_settled = threading.Event()
+    if form4_client is None and schedule13_client is None:
+        holders_settled.set()
+
+    def _major_holders() -> Any:
+        holders_settled.wait()
+        return governance_cache.get("major_holders")
 
     def governance_loader(inner: CompanyAnalysisRequest):
+        try:
+            return _governance_load(inner)
+        finally:
+            holders_settled.set()
+
+    def _governance_load(inner: CompanyAnalysisRequest):
         """SEC Form 4 중 비파생 공개시장 P/S만. 13D/G·자사주·희석은 별도 사유로 빈 축."""
         if (form4_client is None and schedule13_client is None) or sec_client is None:
             raise SectionUnavailable(
@@ -904,7 +944,8 @@ def produce_us_company_analysis(
             if schedule13_client is not None else ()
         )
         governance_cache["major_holders"] = tuple(major_holders)
-        facts = sec_cache.get("facts")
+        holders_settled.set()
+        facts = _sec_facts()
         repurchase_periods, dilution_proxies = (
             normalize_sec_capital_observations(facts) if facts is not None else ((), ())
         )
@@ -975,7 +1016,7 @@ def produce_us_company_analysis(
     def institutional_ownership_loader(inner: CompanyAnalysisRequest):
         if sec13f_client is None:
             raise SectionUnavailable("SEC Form 13F bulk cache client가 이 실행에 미주입.")
-        holders = governance_cache.get("major_holders")
+        holders = _major_holders()
         cusips = {
             row.cusip for row in holders or ()
             if isinstance(row.cusip, str) and row.cusip.strip()
@@ -1157,7 +1198,7 @@ def produce_us_company_analysis(
             cik = sec_client.cik_for(inner.symbol)
             if cik is None:
                 raise SectionUnavailable(f"SEC 티커→CIK 맵에 {inner.symbol} 없음.")
-            current_facts = sec_cache.get("facts") or sec_client.fetch_companyfacts(cik)
+            current_facts = _sec_facts() or sec_client.fetch_companyfacts(cik)
             if current_facts is None:
                 raise SectionUnavailable("SEC companyfacts 응답이 없습니다.")
             facts = filter_companyfacts_pit(current_facts, inner.pit_cutoff)
@@ -1228,7 +1269,7 @@ def produce_us_company_analysis(
         def fund_holdings():
             if sec_nport_client is None:
                 raise SectionUnavailable("SEC N-PORT 로컬 세대가 이 실행에 미주입되었습니다.")
-            holders = governance_cache.get("major_holders")
+            holders = _major_holders()
             cusips = {
                 row.cusip for row in holders or ()
                 if isinstance(row.cusip, str) and row.cusip.strip()
@@ -1238,13 +1279,19 @@ def produce_us_company_analysis(
                 cusip=(next(iter(cusips)) if len(cusips) == 1 else None),
             )
 
-        for key, loader in (
+        component_loaders = (
             ("capital_quality", capital_quality), ("equity_supply", equity_supply),
             ("segment_facts", segment_facts), ("earnings_history", earnings_history),
             ("fails_to_deliver", ftd), ("sector_official", sector_data),
             ("fund_holdings", fund_holdings),
-        ):
-            collect(key, loader)
+        )
+        # 7개 component 는 서로 독립이다(공유 입력은 이미 끝난 재무·지배구조 loader 결과와 잠긴 시세
+        # 메모뿐) — 동시에 받고, 결과는 같은 순서로 모은다(실패 판정은 collect 가 그대로 한다).
+        outcomes = prefetch_in_order(
+            lambda item: item[1](), component_loaders, max_workers=len(component_loaders),
+        )
+        for (key, _loader), outcome in zip(component_loaders, outcomes, strict=True):
+            collect(key, outcome)
         usable = [component for component in components if component.health in {"LIVE", "STALE"}]
         if not usable:
             raise SectionUnavailable("7개 미국 심층 데이터 component가 모두 사용 불가합니다.")
@@ -1325,6 +1372,11 @@ def produce_us_company_analysis(
         benchmark_label=benchmark_label,
         benchmark_closes=benchmark_closes,
         valuation_builder=_valuation_builder,
+        # 구획 loader 는 서로 다른 원천(KIS·SEC·Finnhub·FINRA·로컬 세대)을 부르므로 동시에 돈다.
+        # 다른 loader 가 남긴 값을 읽는 곳은 그 값만 기다린다: companyfacts(재무 loader →
+        # sec_cache)는 facts_settled, 13D/G 보유자(지배구조 loader → governance_cache)는
+        # holders_settled, 시세 메모는 load_market 의 잠금. 각 loader 의 원천 조회는 곧바로 시작한다.
+        concurrent_sections=concurrent_sections,
     )
 
 

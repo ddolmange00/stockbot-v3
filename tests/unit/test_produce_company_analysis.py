@@ -548,3 +548,65 @@ def test_producer_rejects_source_payload_revision_mismatch_before_store_write(tm
         raise AssertionError("revision mismatch must fail closed")
 
     assert CompanyAnalysisStore(tmp_path).load("KR", "005930") is None
+
+
+def test_concurrent_sections_overlap_loaders_and_store_the_same_bytes(tmp_path) -> None:
+    """Loaders run at once (each waits for the others at a barrier — sequential calls would
+    time out), every outcome kind keeps its meaning, and the stored file is the same bytes."""
+    import threading
+
+    source = _analysis()
+    barrier = threading.Barrier(3, timeout=5)
+
+    def market(request: CompanyAnalysisRequest):
+        barrier.wait()
+        return SectionLoad(
+            evidence=SourceEvidence(
+                source="kis_daily_history", section="price_bars",
+                revision=source.market_snapshot.bar_revision, as_of=request.pit_cutoff,
+                health=EvidenceHealth.LIVE,
+            ),
+            payload=source.market_snapshot,
+        )
+
+    def empty(_request: CompanyAnalysisRequest):
+        barrier.wait()
+        raise SectionNoData("official API 조회 결과 데이터 없음")
+
+    def broken(_request: CompanyAnalysisRequest):
+        barrier.wait()
+        raise RuntimeError("provider detail")
+
+    def produce(root, concurrent: bool):
+        barrier.reset()
+        if not concurrent:  # the sequential path must not wait at the barrier
+            barrier_wait, barrier.wait = barrier.wait, (lambda: None)
+        try:
+            return produce_company_analysis(
+                CompanyAnalysisRequest(
+                    symbol="005930", market="KR", fallback_name="삼성전자",
+                    pit_cutoff="2026-07-30T00:00:00+00:00", generator_revision="git:test",
+                ),
+                store=CompanyAnalysisStore(root),
+                identity_loader=_IdentityLoader(),
+                market_loader=market,
+                fundamentals_loader=empty,
+                news_loader=broken,
+                concurrent_sections=concurrent,
+            )
+        finally:
+            if not concurrent:
+                barrier.wait = barrier_wait
+
+    sequential = produce(tmp_path / "sequential", False)
+    concurrent = produce(tmp_path / "concurrent", True)
+
+    assert concurrent.evidence.section("fundamentals").health is EvidenceHealth.EMPTY
+    assert concurrent.evidence.section("news").health is EvidenceHealth.BROKEN
+    assert concurrent.market_snapshot == source.market_snapshot
+    stored = [
+        next((tmp_path / name).rglob("*.json")).read_bytes()
+        for name in ("sequential", "concurrent")
+    ]
+    assert stored[0] == stored[1]
+    assert sequential == concurrent

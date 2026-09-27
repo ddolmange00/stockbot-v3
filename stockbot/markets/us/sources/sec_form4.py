@@ -17,6 +17,7 @@ from datetime import UTC, date, datetime
 from stockbot.markets.us.sources.sec_edgar_client import fetch_sec_document
 from stockbot.markets.us.sources.sec_submissions import SecSubmissionsClient
 from stockbot.shared.contracts.company_analysis import InsiderTrade
+from stockbot.shared.utils.concurrent_fetch import prefetch_in_order
 
 _SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 _ARCHIVE_URL = (
@@ -229,16 +230,21 @@ class SecForm4Client:
             payload, cutoff_date=cutoff_date, pit_cutoff=pit_cutoff, limit=max_filings
         )
         rows: list[InsiderTrade] = []
-        for filing in filings:
-            accession = filing.accession_number.replace("-", "")
-            url = _ARCHIVE_URL.format(
-                cik=int(cik), accession=accession,
+        urls = [
+            _ARCHIVE_URL.format(
+                cik=int(cik), accession=filing.accession_number.replace("-", ""),
                 # SEC submissions can expose an XSL render path such as
                 # xslF345X06/form4.xml. The basename in the accession directory is the
                 # raw ownership XML; the XSL path returns rendered XHTML.
                 primary_document=filing.primary_document.rsplit("/", 1)[-1],
             )
-            document = self._fetch(url)
+            for filing in filings
+        ]
+        # The documents are independent: request them together (the SEC throttle still spaces
+        # them) and read them in filing order, a failure raising where the loop reaches it.
+        documents = prefetch_in_order(self._fetch, urls)
+        for filing, fetched in zip(filings, documents, strict=True):
+            document = fetched()
             if isinstance(document, bytes):
                 document = document.decode("utf-8", "replace")
             if not isinstance(document, str):

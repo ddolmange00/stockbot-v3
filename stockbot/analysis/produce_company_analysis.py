@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Generic, TypeVar
@@ -227,6 +228,39 @@ def _load_payload_section(
     return payload, load.evidence
 
 
+def _prefetch_concurrently(
+    request: CompanyAnalysisRequest,
+    loaders: dict[str, Callable[[CompanyAnalysisRequest], object] | None],
+) -> dict[str, Callable[[CompanyAnalysisRequest], object] | None]:
+    """Run every configured loader at once and hand back loaders that replay each outcome.
+
+    The loaders are I/O-bound calls to independent providers, so one thread each is the point:
+    the request's wall time becomes the slowest provider instead of their sum. A producer whose
+    loader reads what another loader leaves behind makes that read wait for the value (its own
+    lock or event) — this function imposes no order. The returned loaders give back the exact
+    value or re-raise the exact exception of the one call, so the assembly below runs unchanged
+    and the stored analysis is the same bytes as the sequential path. Every loader finishes
+    before assembly (one failing never cancels the others; the sequential path ran each once).
+    """
+    active = {name: loader for name, loader in loaders.items() if loader is not None}
+    if len(active) <= 1:
+        return loaders
+    # One worker per loader: a loader waiting on another's value holds its worker, so a smaller
+    # pool could park every worker on a value whose loader has no worker left to run on.
+    with ThreadPoolExecutor(
+        max_workers=len(active), thread_name_prefix="analysis-section"
+    ) as executor:
+        futures = {name: executor.submit(loader, request) for name, loader in active.items()}
+
+    def replay(future: Future[object]) -> Callable[[CompanyAnalysisRequest], object]:
+        def load(_request: CompanyAnalysisRequest) -> object:
+            return future.result()
+
+        return load
+
+    return {name: (replay(futures[name]) if name in futures else None) for name in loaders}
+
+
 def produce_company_analysis(
     request: CompanyAnalysisRequest,
     *,
@@ -256,12 +290,56 @@ def produce_company_analysis(
         ]
         | None
     ) = None,
+    concurrent_sections: bool = False,
 ) -> CompanyAnalysis:
     """Fetch configured sections once, isolate operational failures, and atomically save.
 
     Loader contract/configuration errors fail before the store write. Runtime provider exceptions
     become a redacted BROKEN receipt and never manufacture a payload.
+
+    ``concurrent_sections`` runs the loaders at the same time (:func:`_prefetch_concurrently`).
+    Off by default: a caller turns it on once its loaders are safe to run together.
     """
+    if concurrent_sections:
+        fetched = _prefetch_concurrently(
+            request,
+            {
+                "identity": identity_loader,
+                "fundamentals": fundamentals_loader,
+                "price_bars": market_loader,
+                "business": business_loader,
+                "disclosures": disclosure_loader,
+                "news": news_loader,
+                "ownership": supply_loader,
+                "short": short_loader,
+                "consensus": consensus_loader,
+                "investor_flow": investor_flow_loader,
+                "short_flow": short_flow_loader,
+                "derived_metrics": derived_metrics_loader,
+                "governance": governance_loader,
+                "credit_balance": credit_balance_loader,
+                "institutional_ownership": institutional_ownership_loader,
+                "earnings_event": upcoming_earnings_loader,
+                "us_research": us_research_loader,
+            },
+        )
+        identity_loader = fetched["identity"]  # type: ignore[assignment]
+        fundamentals_loader = fetched["fundamentals"]  # type: ignore[assignment]
+        market_loader = fetched["price_bars"]  # type: ignore[assignment]
+        business_loader = fetched["business"]  # type: ignore[assignment]
+        disclosure_loader = fetched["disclosures"]  # type: ignore[assignment]
+        news_loader = fetched["news"]  # type: ignore[assignment]
+        supply_loader = fetched["ownership"]  # type: ignore[assignment]
+        short_loader = fetched["short"]  # type: ignore[assignment]
+        consensus_loader = fetched["consensus"]  # type: ignore[assignment]
+        investor_flow_loader = fetched["investor_flow"]  # type: ignore[assignment]
+        short_flow_loader = fetched["short_flow"]  # type: ignore[assignment]
+        derived_metrics_loader = fetched["derived_metrics"]  # type: ignore[assignment]
+        governance_loader = fetched["governance"]  # type: ignore[assignment]
+        credit_balance_loader = fetched["credit_balance"]  # type: ignore[assignment]
+        institutional_ownership_loader = fetched["institutional_ownership"]  # type: ignore[assignment]
+        upcoming_earnings_loader = fetched["earnings_event"]  # type: ignore[assignment]
+        us_research_loader = fetched["us_research"]  # type: ignore[assignment]
     try:
         raw_identity_load = identity_loader(request)
     except SectionNoData as exc:

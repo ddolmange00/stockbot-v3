@@ -5,6 +5,7 @@ import hashlib
 import re
 from collections.abc import Callable
 from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
 from stockbot.analysis.filing_intelligence import (
     build_filing_findings,
@@ -15,6 +16,8 @@ from stockbot.markets.us.sources.sec_8k_items import item_spec, normalize_8k_ite
 from stockbot.markets.us.sources.sec_edgar_client import fetch_sec_document
 from stockbot.markets.us.sources.sec_submissions import SecFiling, SecSubmissionsClient
 from stockbot.shared.contracts.company_analysis import AnalysisFact, DisclosureFact, FilingFinding
+from stockbot.shared.utils.concurrent_fetch import prefetch_in_order
+from stockbot.shared.utils.keyed_once import KeyedOnce
 
 FetchFn = Callable[[str], object]
 _DISCLOSURE_FORMS = frozenset({
@@ -379,12 +382,10 @@ class SecCompanyFilingClient:
     ) -> None:
         self._submissions = submissions_client
         self._fetch = fetch_fn or _default_fetch
-        self._document_cache: dict[str, object] = {}
+        self._document_cache: KeyedOnce[str, object] = KeyedOnce()
 
     def _get(self, url: str) -> object:
-        if url not in self._document_cache:
-            self._document_cache[url] = self._fetch(url)
-        return self._document_cache[url]
+        return self._document_cache.get(url, lambda: self._fetch(url))
 
     def fetch_disclosures(
         self,
@@ -401,16 +402,47 @@ class SecCompanyFilingClient:
         filings = self._submissions.fetch_filings(
             cik, pit_cutoff=pit_cutoff, forms=_DISCLOSURE_FORMS, limit=limit
         )
+        budget = max(0, int(max_document_fetches))
+        requested = filings[:budget]
+        wants_attachments = max_attachments_per_filing > 0
+        # The documents are independent: request each budgeted primary document and each event
+        # filing's index page together, then the exhibits those index pages name, and read every
+        # outcome in the loop below exactly as a sequential fetch would have met it (the SEC
+        # throttle, not this, sets the request rate).
+        first_urls = [filing.archive_url for filing in requested] + [
+            self._index_url(filing) for filing in requested
+            if wants_attachments and filing.form.startswith(("8-K", "6-K"))
+        ]
+        fetched = dict(zip(first_urls, prefetch_in_order(self._get, first_urls), strict=True))
+        exhibit_urls: list[str] = []
+        for filing in requested:
+            index_url = self._index_url(filing)
+            if index_url not in fetched:
+                continue
+            try:
+                index = self._as_text(fetched[index_url]())
+            except Exception:
+                continue
+            exhibit_urls.extend(
+                url for url in self._exhibit_urls(
+                    filing, index, limit=max_attachments_per_filing
+                ) if url is not None and url not in fetched
+            )
+        exhibit_urls = list(dict.fromkeys(exhibit_urls))
+        fetched.update(zip(exhibit_urls, prefetch_in_order(self._get, exhibit_urls), strict=True))
+
+        def get(url: str) -> object:
+            outcome = fetched.get(url)
+            return outcome() if outcome is not None else self._get(url)
+
         documents: dict[str, str] = {}
         statuses: dict[str, str] = {}
-        budget = max(0, int(max_document_fetches))
-        for filing in filings:
-            if budget <= 0:
+        for index_number, filing in enumerate(filings):
+            if index_number >= budget:
                 statuses[filing.accession_number] = "NOT_REQUESTED"
                 continue
-            budget -= 1
             try:
-                primary = self._get(filing.archive_url)
+                primary = get(filing.archive_url)
                 text = self._as_text(primary)
                 if text is None:
                     statuses[filing.accession_number] = "FETCH_FAILED"
@@ -421,7 +453,7 @@ class SecCompanyFilingClient:
                 parts = [text]
                 if filing.form.startswith(("8-K", "6-K")) and max_attachments_per_filing > 0:
                     parts.extend(self._fetch_attachments(
-                        filing, limit=max_attachments_per_filing,
+                        filing, limit=max_attachments_per_filing, get=get,
                     ))
                 combined = "\n".join(part for part in parts if part).strip()
                 if combined:
@@ -442,16 +474,31 @@ class SecCompanyFilingClient:
             return document.decode("utf-8", "replace")
         return document if isinstance(document, str) else None
 
-    def _fetch_attachments(self, filing: SecFiling, *, limit: int) -> list[str]:
-        """Best-effort same-directory HTML/text exhibits for event filings."""
+    @staticmethod
+    def _index_url(filing: SecFiling) -> str:
         base = filing.archive_url.rsplit("/", 1)[0]
-        index_url = f"{base}/{filing.accession_number}-index.html"
-        index = self._as_text(self._get(index_url))
+        return f"{base}/{filing.accession_number}-index.html"
+
+    @staticmethod
+    def _exhibit_urls(filing: SecFiling, index: str | None, *, limit: int) -> list[str | None]:
+        """The first ``limit`` exhibit candidates the index page names, as URLs to request.
+
+        A candidate the page links only from outside this filing's directory (the EDGAR site
+        navigation — ``/index.htm``, ``/edgar/searchedgar/companysearch.html`` come first on
+        every index page) is not a document of the filing, so ``<filing dir>/<name>`` does not
+        exist and would answer 404: it stays a candidate (it still takes its slot, as before)
+        but maps to ``None`` = not requested, skipped as that 404 was.
+        """
         if not index:
             return []
+        base = filing.archive_url.rsplit("/", 1)[0]
+        base_path = urlsplit(base).path
         names: list[str] = []
+        in_filing: set[str] = set()
         for href in re.findall(r'href=["\']([^"\']+)["\']', index, flags=re.I):
             name = href.rsplit("/", 1)[-1]
+            if "/" not in href or urlsplit(href).path == f"{base_path}/{name}":
+                in_filing.add(name)
             lower = name.lower()
             if (
                 name == filing.primary_document
@@ -461,13 +508,29 @@ class SecCompanyFilingClient:
             ):
                 continue
             names.append(name)
+        return [
+            f"{base}/{name}" if name in in_filing else None
+            for name in names[:max(0, limit)]
+        ]
+
+    def _fetch_attachments(
+        self, filing: SecFiling, *, limit: int, get: Callable[[str], object] | None = None,
+    ) -> list[str]:
+        """Best-effort same-directory HTML/text exhibits for event filings."""
+        fetch = get or self._get
+        index = self._as_text(fetch(self._index_url(filing)))
+        if not index:
+            return []
         excerpts: list[str] = []
-        for name in names[:max(0, limit)]:
+        for url in self._exhibit_urls(filing, index, limit=limit):
+            if url is None:
+                continue
             try:
-                attachment = self._as_text(self._get(f"{base}/{name}"))
+                attachment = self._as_text(fetch(url))
             except Exception:
                 continue
             if attachment and attachment.strip():
+                name = url.rsplit("/", 1)[-1]
                 excerpts.append(
                     f"<h6>[EXHIBIT {name}]</h6>\n{attachment[:200_000]}"
                 )

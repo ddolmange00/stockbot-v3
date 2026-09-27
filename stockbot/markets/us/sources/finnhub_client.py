@@ -30,11 +30,14 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
+
+from stockbot.shared.utils.rate_window import shared_window
 
 logger = logging.getLogger(__name__)
 
@@ -352,11 +355,29 @@ def parse_recommendation_trends(payload: Any, *, limit: int = 6) -> list[UsRecom
 FetchFn = Callable[[str, dict[str, str]], Any]
 
 
+# Finnhub 공개 한도: 무료 60콜/분 + 전 플랜 30콜/초(키 단위). 한 분석의 loader 들이 동시에 부르므로
+# 프로세스 안에서 한 한도를 나눠 쓴다(다른 프로세스와는 합산되지 않는다 — 한 프로세스 경계).
+_RATE_WINDOWS: tuple[tuple[int, float], ...] = ((30, 1.0), (60, 60.0))
+_HTTP_LOCK = threading.Lock()
+_HTTP: httpx.Client | None = None
+
+
+def _shared_http() -> httpx.Client:
+    """Keep-alive pool for the process (a new client per call rebuilt the TLS context and
+    reconnected each time — measured 2026-09-28: ~0.3 s context + a handshake per call)."""
+    global _HTTP
+    with _HTTP_LOCK:
+        if _HTTP is None:
+            _HTTP = httpx.Client(timeout=_TIMEOUT_SEC)
+        return _HTTP
+
+
 def _default_fetch(api_key: str) -> FetchFn:
+    limiter = shared_window("finnhub", _RATE_WINDOWS)
+
     def fetch(path: str, params: dict[str, str]) -> Any:
-        resp = httpx.get(
-            f"{_BASE_URL}{path}", params={**params, "token": api_key}, timeout=_TIMEOUT_SEC
-        )
+        limiter.acquire()
+        resp = _shared_http().get(f"{_BASE_URL}{path}", params={**params, "token": api_key})
         resp.raise_for_status()
         return resp.json()
 

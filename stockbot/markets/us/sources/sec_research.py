@@ -21,6 +21,7 @@ from stockbot.shared.contracts.us_research import (
     UsResearchMetric,
     UsResearchRecord,
 )
+from stockbot.shared.utils.concurrent_fetch import prefetch_in_order
 
 FetchBytes = Callable[[str], bytes]
 _COMPANYFACTS = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
@@ -178,9 +179,10 @@ def build_equity_supply_component(
         cik, pit_cutoff=pit_cutoff, forms=_SUPPLY_FORMS, limit=limit,
     )
     records: list[UsResearchRecord] = []
-    for filing in filings:
+    documents = prefetch_in_order(fetch_bytes, [filing.archive_url for filing in filings])
+    for filing, fetched in zip(filings, documents, strict=True):
         try:
-            document = _plain(fetch_bytes(filing.archive_url))
+            document = _plain(fetched())
         except Exception:
             document = ""
         lower = re.sub(r"\s+", " ", document).casefold()
@@ -359,9 +361,10 @@ def build_segment_component(
         limit=filing_limit,
     )
     records: list[UsResearchRecord] = []
-    for filing in filings:
+    documents = prefetch_in_order(fetch_bytes, [filing.archive_url for filing in filings])
+    for filing, fetched in zip(filings, documents, strict=True):
         try:
-            records.extend(extract_segment_records(fetch_bytes(filing.archive_url), filing))
+            records.extend(extract_segment_records(fetched(), filing))
         except Exception:
             continue
     records = records[:40]

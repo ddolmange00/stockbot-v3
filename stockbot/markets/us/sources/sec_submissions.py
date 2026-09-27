@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime
 
 from stockbot.markets.us.sources.sec_8k_items import normalize_8k_items
 from stockbot.markets.us.sources.sec_edgar_client import fetch_sec_document
+from stockbot.shared.utils.keyed_once import KeyedOnce
 
 _SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 _ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{document}"
@@ -106,15 +107,15 @@ class SecSubmissionsClient:
 
     def __init__(self, *, fetch_fn: FetchFn | None = None) -> None:
         self._fetch = fetch_fn or _default_fetch
-        self._payloads: dict[int, object] = {}
+        # Loaders of one analysis read this at the same time (business·disclosures·Form 4·13D/G·
+        # research): the first one fetches, the others wait for its payload.
+        self._payloads: KeyedOnce[int, object] = KeyedOnce()
 
     def fetch_payload(self, cik: int) -> object:
         normalized = int(cik)
-        if normalized not in self._payloads:
-            self._payloads[normalized] = self._fetch(
-                _SUBMISSIONS_URL.format(cik=normalized)
-            )
-        return self._payloads[normalized]
+        return self._payloads.get(
+            normalized, lambda: self._fetch(_SUBMISSIONS_URL.format(cik=normalized))
+        )
 
     def fetch_filings(
         self,

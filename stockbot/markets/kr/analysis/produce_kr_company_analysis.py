@@ -5,6 +5,7 @@ import hashlib
 import logging
 import math
 import re
+import threading
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta
@@ -397,6 +398,7 @@ def produce_kr_company_analysis(
     short_provider: Any | None = None,
     benchmark_label: str | None = None,
     benchmark_closes: dict[str, float] | None = None,
+    concurrent_sections: bool = True,
 ) -> CompanyAnalysis:
     """Produce and atomically store one partial-failure-isolated KR analysis revision."""
     if request.market != "KR":
@@ -448,17 +450,22 @@ def produce_kr_company_analysis(
                 raise ValueError("taxonomy sector names fetched_at exceeds analysis PIT")
     profile_cache: dict[str, DartCompanyProfile | None] = {}
     kis_market_cache: dict[str, object] = {}
+    # 구획 loader 가 동시에 돈다 — 아래 두 메모(회사 개황·KIS 시세)는 신원·뉴스·수급·파생 loader 가
+    # 같이 부르므로, 첫 호출만 원천을 부르고 나머지는 그 값(또는 같은 예외)을 기다린다.
+    profile_lock = threading.Lock()
+    kis_market_lock = threading.Lock()
 
     def company_profile() -> DartCompanyProfile | None:
-        if "value" not in profile_cache:
-            profile_cache["value"] = load_company_profile_cached(
-                dart_get_json,
-                dart_api_key,
-                corp_code,
-                cache_root / f"company_{corp_code}.json",
-                cache_date,
-            )
-        return profile_cache["value"]
+        with profile_lock:
+            if "value" not in profile_cache:
+                profile_cache["value"] = load_company_profile_cached(
+                    dart_get_json,
+                    dart_api_key,
+                    corp_code,
+                    cache_root / f"company_{corp_code}.json",
+                    cache_date,
+                )
+            return profile_cache["value"]
 
     def identity_loader(inner: CompanyAnalysisRequest):
         profile = company_profile()
@@ -930,6 +937,12 @@ def produce_kr_company_analysis(
         return series_by_interval, None
 
     def load_kis_market(
+        inner: CompanyAnalysisRequest,
+    ) -> tuple[SectionLoad[MarketSnapshot], float | None, str | None]:
+        with kis_market_lock:
+            return _load_kis_market_once(inner)
+
+    def _load_kis_market_once(
         inner: CompanyAnalysisRequest,
     ) -> tuple[SectionLoad[MarketSnapshot], float | None, str | None]:
         cached_error = kis_market_cache.get("error")
@@ -1604,6 +1617,9 @@ def produce_kr_company_analysis(
         # KIS 콜이 필요한 우선주 축만 pin 재분석 경로에서 사유와 함께 비워진다.
         derived_metrics_loader=derived_metrics_loader,
         market_loader=market_loader or kis_market_loader,
+        # 구획은 서로 다른 원천(KIS·DART·네이버·공매도 원장)을 부르므로 동시에 돈다. 공유 메모
+        # 두 개는 위 잠금이 지킨다(다른 loader 가 남긴 값을 읽는 loader 는 이 두 메모뿐이다).
+        concurrent_sections=concurrent_sections,
     )
 
 

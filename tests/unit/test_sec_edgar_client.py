@@ -83,29 +83,66 @@ def test_sec_throttle_waits_conservatively_when_shared_state_is_corrupt(tmp_path
     )
 
 
-def test_sec_transport_acquires_the_shared_slot_before_network(monkeypatch) -> None:
+class _FakeSecHttp:
+    """Stands in for the keep-alive client: records each GET, answers from ``bodies``."""
+
+    def __init__(self, order: list[str], bodies: dict[str, tuple[int, bytes]]) -> None:
+        self.order = order
+        self.bodies = bodies
+
+    def get(self, url: str):
+        import httpx
+
+        self.order.append(f"get {url}")
+        status, body = self.bodies[url]
+        return httpx.Response(status, content=body, request=httpx.Request("GET", url))
+
+
+def _fake_transport(monkeypatch, bodies: dict[str, tuple[int, bytes]]) -> list[str]:
     order: list[str] = []
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def read(self) -> bytes:
-            order.append("read")
-            return b"{}"
-
     monkeypatch.setattr(sec_module._SEC_REQUEST_THROTTLE, "wait", lambda: order.append("wait"))
-    monkeypatch.setattr(
-        sec_module.urllib.request,
-        "urlopen",
-        lambda *_args, **_kwargs: (order.append("open") or _Response()),
-    )
+    monkeypatch.setattr(sec_module, "_sec_http", lambda: _FakeSecHttp(order, bodies))
+    monkeypatch.setattr(sec_module, "_ARCHIVE_CACHE", sec_module.OrderedDict())
+    return order
+
+
+def test_sec_transport_acquires_the_shared_slot_before_network(monkeypatch) -> None:
+    order = _fake_transport(monkeypatch, {"https://data.sec.gov/test": (200, b"{}")})
 
     assert sec_module.fetch_sec_document("https://data.sec.gov/test") == b"{}"
-    assert order == ["wait", "open", "read"]
+    assert order == ["wait", "get https://data.sec.gov/test"]
+
+
+def test_sec_transport_keeps_urllib_failure_types(monkeypatch) -> None:
+    """Callers record the exception type of a failed document (e.g. a research component's
+    "provider failed (HTTPError)"); the keep-alive transport must raise the same types."""
+    import urllib.error
+
+    url = "https://www.sec.gov/Archives/edgar/data/1/000000000126000001/missing.htm"
+    order = _fake_transport(monkeypatch, {url: (404, b"")})
+
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        sec_module.fetch_sec_document(url)
+    assert caught.value.code == 404
+    # A failure is never remembered: asking again goes back to SEC.
+    with pytest.raises(urllib.error.HTTPError):
+        sec_module.fetch_sec_document(url)
+    assert order.count(f"get {url}") == 2
+
+
+def test_sec_archive_document_is_fetched_once_per_process(monkeypatch) -> None:
+    archive = "https://www.sec.gov/Archives/edgar/data/1/000000000126000001/doc.htm"
+    api = "https://data.sec.gov/submissions/CIK0000000001.json"
+    order = _fake_transport(monkeypatch, {archive: (200, b"<html/>"), api: (200, b"{}")})
+
+    assert sec_module.fetch_sec_document(archive) == b"<html/>"
+    assert sec_module.fetch_sec_document(archive) == b"<html/>"
+    sec_module.fetch_sec_document(api)
+    sec_module.fetch_sec_document(api)
+
+    # Archives are immutable (one request); the submissions API changes and is always asked.
+    assert order.count(f"get {archive}") == 1
+    assert order.count(f"get {api}") == 2
 
 
 def _dur(start, end, val, filed):
