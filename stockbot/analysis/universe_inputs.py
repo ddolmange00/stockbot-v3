@@ -574,10 +574,16 @@ def store_multi_slot(
     year = str(business_year)
     with conn:
         conn.execute("DELETE FROM dart_multi_rows WHERE bsns_year = ? AND reprt_code = ?", (year, report_code))
+        # 정규화가 읽는 것만 남긴다: 표준 계정으로 옮겨지는 행 · 연결이 있는 회사는 연결만(별도 행은
+        # multi_account_reports 가 쓰지 않는다) · 기간 이름 열(``*_nm`` — 정규화 미사용)은 비운다. 2026-09-27
+        # 실측: 전부 남기면 KR 11 슬롯 145MB.
+        with_cfs = {str(r.get("stock_code")) for r in rows if r.get("fs_div") == "CFS"}
+        unused = {"sj_nm", "thstrm_nm", "frmtrm_nm", "bfefrmtrm_nm"}
         kept = [
-            {**{c: (None if row.get(c) is None else str(row.get(c))) for c in _MULTI_COLUMNS}}
+            {c: (None if c in unused or row.get(c) is None else str(row.get(c))) for c in _MULTI_COLUMNS}
             for row in rows
             if str(row.get("account_nm") or "").strip() in MULTI_ACCOUNT_IDS
+            and (row.get("fs_div") == "CFS" or str(row.get("stock_code")) not in with_cfs)
         ]
         _insert(conn, "dart_multi_rows", _MULTI_COLUMNS, kept)
         conn.execute(

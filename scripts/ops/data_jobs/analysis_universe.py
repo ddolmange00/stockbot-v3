@@ -287,10 +287,18 @@ def kr_collect(
         counts["krx_calls"] = 2 if board else 0
         if board:
             bas_dd, rows = board
+            # 같은 날·같은 값을 다시 받으면 처음 받은 시각을 둔다(받은 시각이 바뀌면 lake 에 같은 사실의
+            # 새 revision 이 생긴다). 값이 달라졌을 때만 이번 시각이 새 관측이다.
             with conn:
-                conn.execute("DELETE FROM krx_daily WHERE bas_dd = ?", (bas_dd,))
                 conn.executemany(
-                    "INSERT OR REPLACE INTO krx_daily VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO krx_daily VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(bas_dd, isu_cd) DO UPDATE SET "
+                    "fetched_at_ns = CASE WHEN krx_daily.market_cap IS excluded.market_cap "
+                    "AND krx_daily.listed_shares IS excluded.listed_shares AND krx_daily.name IS excluded.name "
+                    "AND krx_daily.board IS excluded.board AND krx_daily.close IS excluded.close "
+                    "THEN krx_daily.fetched_at_ns ELSE excluded.fetched_at_ns END, "
+                    "name = excluded.name, board = excluded.board, market_cap = excluded.market_cap, "
+                    "listed_shares = excluded.listed_shares, close = excluded.close",
                     [(bas_dd, str(r.get("ISU_CD") or ""), r.get("ISU_NM"), r.get("MKT_NM"),
                       _number(r.get("MKTCAP")), _number(r.get("LIST_SHRS")), _number(r.get("TDD_CLSPRC")), ingested)
                      for r in rows if r.get("ISU_CD")],
