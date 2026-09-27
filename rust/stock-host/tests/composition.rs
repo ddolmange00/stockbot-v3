@@ -338,6 +338,59 @@ fn bounded_backpressure_returns_ownership_and_does_not_stop_another_capability()
     assert_eq!(quality(&rt, "OHLCV.S1", 6), Quality::Healthy);
 }
 
+/// A run of enqueues at one instant sweeps freshness once, not once per fact
+/// (the full KR board made the per-fact sweep 13 ms a fact, 2026-09-27). What
+/// it leaves must be what a sweep before every enqueue leaves: the same
+/// admissions, backpressure included, and the same drained views — the stale
+/// sector lane charged, the bar lane's health, every capability's quality.
+#[test]
+fn a_run_of_enqueues_at_one_instant_leaves_what_a_sweep_per_fact_leaves() {
+    let mut doc = document(Mode::LiveDryRun);
+    doc.runtime.queue_capacity = 2;
+    let warmed = || {
+        let mut rt = RuntimeComposition::new(boot(&doc), now(0)).unwrap();
+        for t in [1, 2] {
+            send(&mut rt, fact("kr-bars", "KIS_WS", t, 100), t);
+            send(&mut rt, fact("kr-sector", "SEC_EDGAR", t, 1), t);
+        }
+        rt
+    };
+    let at = 11 * NS;
+    let run: Vec<NormalizedFact> = (0..4)
+        .map(|k| fact("kr-bars", "KIS_WS", at - 4 + k, 100 + k))
+        .collect();
+    let admitted = |admission: Admission| matches!(admission, Admission::Queued);
+
+    let mut once = warmed();
+    let once_admitted: Vec<bool> = run
+        .iter()
+        .map(|f| admitted(once.enqueue(f.clone(), now(at)).unwrap()))
+        .collect();
+    let once_views = once.drain(now(at)).unwrap();
+
+    let mut every = warmed();
+    let every_admitted: Vec<bool> = run
+        .iter()
+        .map(|f| {
+            // `tick` is a full sweep and clears the enqueue mark.
+            every.tick(now(at)).unwrap();
+            admitted(every.enqueue(f.clone(), now(at)).unwrap())
+        })
+        .collect();
+    let every_views = every.drain(now(at)).unwrap();
+
+    assert_eq!(once_admitted, [true, true, false, false]);
+    assert_eq!(once_admitted, every_admitted);
+    assert_eq!(
+        serde_json::to_value(&once_views).unwrap(),
+        serde_json::to_value(&every_views).unwrap()
+    );
+    assert_eq!(quality(&once, "SECTOR_RS.MAP", at), Quality::Stale);
+    for id in ["OHLCV.S1", "SECTOR_RS.MAP"] {
+        assert_eq!(quality(&once, id, at), quality(&every, id, at), "{id}");
+    }
+}
+
 /// A DEGRADED datum is an observation "usable but below contract", not a
 /// malformed body: common truth serves it — the view carries the datum and
 /// reports DEGRADED — and the provider, which never faulted, reports HEALTHY

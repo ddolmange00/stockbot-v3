@@ -289,6 +289,10 @@ pub struct RuntimeComposition {
     derived_facts: Option<BTreeMap<String, DerivedRoute>>,
     /// Latest session close applied, per market code.
     closed_sessions: BTreeMap<&'static str, i64>,
+    /// The instant of the last freshness sweep ([`RuntimeComposition::tick`])
+    /// that only [`RuntimeComposition::enqueue`] calls have followed; `None`
+    /// once anything else touched common truth. See `enqueue`.
+    swept_for_enqueue: Option<Time>,
 }
 
 impl RuntimeComposition {
@@ -308,6 +312,7 @@ impl RuntimeComposition {
             weekly: None,
             derived_facts: None,
             closed_sessions: BTreeMap::new(),
+            swept_for_enqueue: None,
         })
     }
 
@@ -698,6 +703,15 @@ impl RuntimeComposition {
     /// Time moves in one place, before either data or strategy evaluation.
     /// Clock failure latches for this process; a good next tick cannot erase it.
     pub fn tick(&mut self, now: Time) -> Result<()> {
+        // Every caller but `enqueue` goes on to change lanes after this sweep.
+        self.swept_for_enqueue = None;
+        self.advance_clock(now)?;
+        self.sweep_freshness(now)
+    }
+
+    /// The clock half of [`RuntimeComposition::tick`]: the step's checks and
+    /// the latch, then the engine's present moves to `now`.
+    fn advance_clock(&mut self, now: Time) -> Result<()> {
         let wall = i128::from(now.unix_ns) - i128::from(self.last_time.unix_ns);
         let mono = i128::from(now.monotonic_ns) - i128::from(self.last_time.monotonic_ns);
         if wall < 0
@@ -711,6 +725,13 @@ impl RuntimeComposition {
             return Err(contract("clock health is latched"));
         }
         self.last_time = now;
+        Ok(())
+    }
+
+    /// The freshness half of [`RuntimeComposition::tick`]: every lane sample
+    /// its binding's freshness no longer covers at `now` charges its still
+    /// healthy provider a `STALE_CACHE` fault. One pass over every lane.
+    fn sweep_freshness(&mut self, now: Time) -> Result<()> {
         for ((route, _), lane) in &mut self.truth.lanes {
             let binding = self
                 .boot
@@ -740,8 +761,33 @@ impl RuntimeComposition {
     }
 
     /// All adapters, including replay and live-dry, enter this same bounded queue.
+    ///
+    /// The freshness sweep runs once per instant for a run of enqueues: a
+    /// tick admits up to `queue_capacity` facts at one `now`, and the sweep is
+    /// a pass over every lane of the board (tens of thousands with the full KR
+    /// board and its derived routes) — it was most of an enqueue's cost, 13 ms
+    /// a fact at the 2026-09-27 cutover. Repeating it changes nothing: between
+    /// two enqueues at the same instant no sample moves (samples change in
+    /// `drain` only), a new lane holds no sample, and a backpressure fault can
+    /// only worsen a provider, so the second pass finds nothing the first did
+    /// not already charge (a fault at the same instant is idempotent). The
+    /// clock checks still run on every call, and any other entry point clears
+    /// the mark through `tick`, so the next enqueue sweeps again.
     pub fn enqueue(&mut self, fact: NormalizedFact, now: Time) -> Result<Admission> {
-        self.tick(now)?;
+        let admission = self.enqueue_inner(fact, now)?;
+        self.swept_for_enqueue = Some(now);
+        Ok(admission)
+    }
+
+    fn enqueue_inner(&mut self, fact: NormalizedFact, now: Time) -> Result<Admission> {
+        match self.swept_for_enqueue {
+            Some(swept)
+                if swept.unix_ns == now.unix_ns && swept.monotonic_ns == now.monotonic_ns =>
+            {
+                self.advance_clock(now)?;
+            }
+            _ => self.tick(now)?,
+        }
         if self
             .bar_lanes
             .as_ref()
