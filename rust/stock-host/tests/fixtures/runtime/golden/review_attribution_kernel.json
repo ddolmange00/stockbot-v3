@@ -1,0 +1,4197 @@
+{
+  "combined": [
+    {
+      "fired": 0,
+      "funnel": {
+        "candidates": 0,
+        "conversion": {
+          "fill_bp": null,
+          "scenario_bp": null,
+          "trigger_bp": null
+        },
+        "drops": [],
+        "filled": 0,
+        "scenario_ready": 0,
+        "triggered": 0
+      },
+      "key": "ALL|ACC_HIDDEN_GEM|QUALITY",
+      "management": {
+        "after_stop": {
+          "complete": 0,
+          "pending": 0,
+          "rate_bp": null,
+          "reclaimed": 0
+        },
+        "after_take": {
+          "complete": 0,
+          "mean_further_bp": null,
+          "median_further_bp": null,
+          "pending": 0
+        },
+        "after_time": {
+          "complete": 0,
+          "down": 0,
+          "median_close_bp": null,
+          "pending": 0,
+          "up": 0
+        },
+        "capture": {
+          "median_bp": null,
+          "n": 0,
+          "p25_bp": null,
+          "p75_bp": null,
+          "room_1r": {
+            "median_bp": null,
+            "n": 0
+          }
+        },
+        "exits": [
+          {
+            "class": "HUMAN",
+            "exits": 1,
+            "family": "HUMAN",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          }
+        ],
+        "horizon_sessions": 10,
+        "mae": {
+          "median_bp": null,
+          "n": 0,
+          "p25_bp": null,
+          "p75_bp": null
+        },
+        "mfe": {
+          "median_bp": null,
+          "n": 0,
+          "p25_bp": null,
+          "p75_bp": null
+        },
+        "path_basis": "D1_SESSION_RANGE",
+        "unit": "R"
+      },
+      "market": null,
+      "no_trade": {
+        "avoided": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "basis": "GROSS_NO_FEES",
+        "by_reason": [
+          {
+            "count": 0,
+            "reason": "DATA_NOT_READY"
+          },
+          {
+            "count": 0,
+            "reason": "FAMILY_MISMATCH"
+          },
+          {
+            "count": 0,
+            "reason": "ENTRY_NOT_TRIGGERED"
+          },
+          {
+            "count": 0,
+            "reason": "SAFETY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "CAPITAL_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "LIQUIDITY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "EXPIRED"
+          },
+          {
+            "count": 0,
+            "reason": "COMPETING_OPPORTUNITY"
+          },
+          {
+            "count": 0,
+            "reason": "THESIS_INVALIDATED"
+          }
+        ],
+        "flat": 0,
+        "labeled": 0,
+        "missed": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "not_filled": 0,
+        "pending": 0,
+        "records": 0
+      },
+      "path": {
+        "basis": "CANDIDATE_RECORD",
+        "blank_reason": null,
+        "code": "QUALITY",
+        "kind": "DISCOVERY_AXIS"
+      },
+      "performance": {
+        "breakeven": 0,
+        "closed": 1,
+        "eligible": 0,
+        "evidence_label": "HOLD",
+        "excluded": {
+          "HUMAN": 1,
+          "UNKNOWN": 0
+        },
+        "holding": {
+          "max_sessions": 2,
+          "median_sessions": 2,
+          "n": 1
+        },
+        "losses": 0,
+        "money": [
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "USD",
+            "fees": "0.0000",
+            "gross_before_fees": "10.0000",
+            "gross_loss": "0",
+            "gross_profit": "10.0000",
+            "max_drawdown": "0.0000",
+            "net": "10.0000",
+            "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+            "profit_factor_bp": null,
+            "slippage": null,
+            "trades": 1
+          }
+        ],
+        "r": null,
+        "r_blank_reason": "R 이 있는 전략 청산 없음 — R 은 1R 이 기록된 스윙 로트만(적립은 R 없음)",
+        "win_rate_bp": 10000,
+        "wins": 1
+      },
+      "sample": {
+        "eligible": 0,
+        "required": 30
+      },
+      "strategy_id": "ACC_HIDDEN_GEM",
+      "verdicts": [
+        {
+          "code": "NEGATIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 음수 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "POSITIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 양수 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "LOW_EXIT_CAPTURE",
+          "metric": "MEDIAN_CAPTURE",
+          "n": 0,
+          "required": 20,
+          "rule": "review_verdict.v1",
+          "sample": "ROOM_1R",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "청산 효율 낮음 — 표본 부족 0/20",
+          "threshold_bp": 4000,
+          "value_bp": null
+        },
+        {
+          "code": "STOP_TOO_TIGHT",
+          "metric": "RECLAIM_RATE",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_STOP",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "손절이 촘촘함 — 표본 부족 0/15",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "EARLY_TAKE_PROFIT",
+          "metric": "MEDIAN_FURTHER_R",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TAKE",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "익절이 이름 — 표본 부족 0/15",
+          "threshold_bp": 10000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PREMATURE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절 뒤 상승 — 표본 부족 0/10",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PROTECTIVE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절이 하락을 피함 — 표본 부족 0/10",
+          "threshold_bp": -5000,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_COSTLY",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_PROTECTIVE",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "미진입이 손실을 더 피함 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        }
+      ]
+    },
+    {
+      "fired": 0,
+      "funnel": {
+        "candidates": 1,
+        "conversion": {
+          "fill_bp": 10000,
+          "scenario_bp": 10000,
+          "trigger_bp": 10000
+        },
+        "drops": [],
+        "filled": 1,
+        "scenario_ready": 1,
+        "triggered": 1
+      },
+      "key": "ALL|S04_SWING_BREAKOUT|MOMENTUM_52W",
+      "management": {
+        "after_stop": {
+          "complete": 0,
+          "pending": 0,
+          "rate_bp": null,
+          "reclaimed": 0
+        },
+        "after_take": {
+          "complete": 3,
+          "mean_further_bp": 24333,
+          "median_further_bp": 30000,
+          "pending": 0
+        },
+        "after_time": {
+          "complete": 1,
+          "down": 0,
+          "median_close_bp": 15833,
+          "pending": 1,
+          "up": 1
+        },
+        "capture": {
+          "median_bp": 4166,
+          "n": 3,
+          "p25_bp": 4100,
+          "p75_bp": 9090,
+          "room_1r": {
+            "median_bp": 6595,
+            "n": 2
+          }
+        },
+        "exits": [
+          {
+            "class": "TRAIL_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 20300,
+              "median_bp": 20300,
+              "n": 1
+            }
+          },
+          {
+            "class": "TAKE_PROFIT_1",
+            "exits": 1,
+            "family": "PROFIT",
+            "lots_closed": 0,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          },
+          {
+            "class": "TAKE_PROFIT_2",
+            "exits": 1,
+            "family": "PROFIT",
+            "lots_closed": 0,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          },
+          {
+            "class": "TIME_STOP",
+            "exits": 1,
+            "family": "TIME",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 600,
+              "median_bp": 600,
+              "n": 1
+            }
+          },
+          {
+            "class": "HOLDING_LIMIT",
+            "exits": 1,
+            "family": "TIME",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 9850,
+              "median_bp": 9850,
+              "n": 1
+            }
+          }
+        ],
+        "horizon_sessions": 10,
+        "mae": {
+          "median_bp": -1667,
+          "n": 3,
+          "p25_bp": -2000,
+          "p75_bp": -1000
+        },
+        "mfe": {
+          "median_bp": 11000,
+          "n": 3,
+          "p25_bp": 2000,
+          "p75_bp": 50000
+        },
+        "path_basis": "D1_SESSION_RANGE",
+        "unit": "R"
+      },
+      "market": null,
+      "no_trade": {
+        "avoided": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "basis": "GROSS_NO_FEES",
+        "by_reason": [
+          {
+            "count": 0,
+            "reason": "DATA_NOT_READY"
+          },
+          {
+            "count": 0,
+            "reason": "FAMILY_MISMATCH"
+          },
+          {
+            "count": 0,
+            "reason": "ENTRY_NOT_TRIGGERED"
+          },
+          {
+            "count": 0,
+            "reason": "SAFETY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "CAPITAL_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "LIQUIDITY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "EXPIRED"
+          },
+          {
+            "count": 0,
+            "reason": "COMPETING_OPPORTUNITY"
+          },
+          {
+            "count": 0,
+            "reason": "THESIS_INVALIDATED"
+          }
+        ],
+        "flat": 0,
+        "labeled": 0,
+        "missed": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "not_filled": 0,
+        "pending": 0,
+        "records": 0
+      },
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "MOMENTUM_52W",
+        "kind": "DETECTOR"
+      },
+      "performance": {
+        "breakeven": 0,
+        "closed": 3,
+        "eligible": 3,
+        "evidence_label": "HOLD",
+        "excluded": {
+          "HUMAN": 0,
+          "UNKNOWN": 0
+        },
+        "holding": {
+          "max_sessions": 9,
+          "median_sessions": 6,
+          "n": 3
+        },
+        "losses": 0,
+        "money": [
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "KRW",
+            "fees": "49",
+            "gross_before_fees": "3100",
+            "gross_loss": "0",
+            "gross_profit": "3051",
+            "max_drawdown": "0",
+            "net": "3051",
+            "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+            "profit_factor_bp": null,
+            "slippage": null,
+            "trades": 3
+          }
+        ],
+        "r": {
+          "avg_loss_bp": null,
+          "avg_win_bp": 10250,
+          "max_drawdown_bp": 0,
+          "mean_bp": 10250,
+          "median_bp": 9850,
+          "n": 3,
+          "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+          "profit_factor_bp": null
+        },
+        "r_blank_reason": null,
+        "win_rate_bp": 10000,
+        "wins": 3
+      },
+      "sample": {
+        "eligible": 3,
+        "required": 30
+      },
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "verdicts": [
+        {
+          "code": "NEGATIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 3,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 음수 — 표본 부족 3/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "POSITIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 3,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 양수 — 표본 부족 3/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "LOW_EXIT_CAPTURE",
+          "metric": "MEDIAN_CAPTURE",
+          "n": 2,
+          "required": 20,
+          "rule": "review_verdict.v1",
+          "sample": "ROOM_1R",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "청산 효율 낮음 — 표본 부족 2/20",
+          "threshold_bp": 4000,
+          "value_bp": null
+        },
+        {
+          "code": "STOP_TOO_TIGHT",
+          "metric": "RECLAIM_RATE",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_STOP",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "손절이 촘촘함 — 표본 부족 0/15",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "EARLY_TAKE_PROFIT",
+          "metric": "MEDIAN_FURTHER_R",
+          "n": 3,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TAKE",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "익절이 이름 — 표본 부족 3/15",
+          "threshold_bp": 10000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PREMATURE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 1,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절 뒤 상승 — 표본 부족 1/10",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PROTECTIVE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 1,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절이 하락을 피함 — 표본 부족 1/10",
+          "threshold_bp": -5000,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_COSTLY",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_PROTECTIVE",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "미진입이 손실을 더 피함 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        }
+      ]
+    },
+    {
+      "fired": 0,
+      "funnel": {
+        "candidates": 5,
+        "conversion": {
+          "fill_bp": 6666,
+          "scenario_bp": 8000,
+          "trigger_bp": 7500
+        },
+        "drops": [
+          {
+            "count": 1,
+            "reason": "STRUCTURE_LOST",
+            "stage": "SCENARIO"
+          },
+          {
+            "count": 1,
+            "reason": "OPEN",
+            "stage": "TRIGGER"
+          },
+          {
+            "count": 1,
+            "reason": "HORIZON_EXPIRED",
+            "stage": "FILL"
+          }
+        ],
+        "filled": 2,
+        "scenario_ready": 4,
+        "triggered": 3
+      },
+      "key": "ALL|S04_SWING_BREAKOUT|RECTANGLE",
+      "management": {
+        "after_stop": {
+          "complete": 1,
+          "pending": 0,
+          "rate_bp": 10000,
+          "reclaimed": 1
+        },
+        "after_take": {
+          "complete": 0,
+          "mean_further_bp": null,
+          "median_further_bp": null,
+          "pending": 1
+        },
+        "after_time": {
+          "complete": 0,
+          "down": 0,
+          "median_close_bp": null,
+          "pending": 0,
+          "up": 0
+        },
+        "capture": {
+          "median_bp": 1250,
+          "n": 3,
+          "p25_bp": -25000,
+          "p75_bp": 3333,
+          "room_1r": {
+            "median_bp": 3333,
+            "n": 1
+          }
+        },
+        "exits": [
+          {
+            "class": "INITIAL_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": -10300,
+              "median_bp": -10300,
+              "n": 1
+            }
+          },
+          {
+            "class": "RAISED_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 600,
+              "median_bp": 600,
+              "n": 1
+            }
+          },
+          {
+            "class": "BREAKEVEN_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 3760,
+              "median_bp": 3760,
+              "n": 1
+            }
+          },
+          {
+            "class": "TAKE_PROFIT_1",
+            "exits": 1,
+            "family": "PROFIT",
+            "lots_closed": 0,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          },
+          {
+            "class": "HUMAN",
+            "exits": 1,
+            "family": "HUMAN",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": -4200,
+              "median_bp": -4200,
+              "n": 1
+            }
+          }
+        ],
+        "horizon_sessions": 10,
+        "mae": {
+          "median_bp": -1000,
+          "n": 3,
+          "p25_bp": -12000,
+          "p75_bp": -1000
+        },
+        "mfe": {
+          "median_bp": 8000,
+          "n": 3,
+          "p25_bp": 4000,
+          "p75_bp": 12000
+        },
+        "path_basis": "D1_SESSION_RANGE",
+        "unit": "R"
+      },
+      "market": null,
+      "no_trade": {
+        "avoided": {
+          "median_bp": -10000,
+          "n": 1,
+          "r_sum_bp": -10000
+        },
+        "basis": "GROSS_NO_FEES",
+        "by_reason": [
+          {
+            "count": 0,
+            "reason": "DATA_NOT_READY"
+          },
+          {
+            "count": 0,
+            "reason": "FAMILY_MISMATCH"
+          },
+          {
+            "count": 3,
+            "reason": "ENTRY_NOT_TRIGGERED"
+          },
+          {
+            "count": 0,
+            "reason": "SAFETY_DENY"
+          },
+          {
+            "count": 1,
+            "reason": "CAPITAL_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "LIQUIDITY_DENY"
+          },
+          {
+            "count": 1,
+            "reason": "EXPIRED"
+          },
+          {
+            "count": 0,
+            "reason": "COMPETING_OPPORTUNITY"
+          },
+          {
+            "count": 0,
+            "reason": "THESIS_INVALIDATED"
+          }
+        ],
+        "flat": 0,
+        "labeled": 3,
+        "missed": {
+          "median_bp": 20000,
+          "n": 1,
+          "r_sum_bp": 20000
+        },
+        "not_filled": 1,
+        "pending": 1,
+        "records": 4
+      },
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "RECTANGLE",
+        "kind": "DETECTOR"
+      },
+      "performance": {
+        "breakeven": 0,
+        "closed": 4,
+        "eligible": 3,
+        "evidence_label": "HOLD",
+        "excluded": {
+          "HUMAN": 1,
+          "UNKNOWN": 0
+        },
+        "holding": {
+          "max_sessions": 4,
+          "median_sessions": 3,
+          "n": 3
+        },
+        "losses": 2,
+        "money": [
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "KRW",
+            "fees": "37",
+            "gross_before_fees": "-500",
+            "gross_loss": "725",
+            "gross_profit": "188",
+            "max_drawdown": "725",
+            "net": "-537",
+            "profit_factor_blank_reason": null,
+            "profit_factor_bp": 2593,
+            "slippage": null,
+            "trades": 3
+          },
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "USD",
+            "fees": "1.0000",
+            "gross_before_fees": "2.5000",
+            "gross_loss": "0",
+            "gross_profit": "1.5000",
+            "max_drawdown": "0.0000",
+            "net": "1.5000",
+            "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+            "profit_factor_bp": null,
+            "slippage": null,
+            "trades": 1
+          }
+        ],
+        "r": {
+          "avg_loss_bp": -10300,
+          "avg_win_bp": 2180,
+          "max_drawdown_bp": 10300,
+          "mean_bp": -1980,
+          "median_bp": 600,
+          "n": 3,
+          "profit_factor_blank_reason": null,
+          "profit_factor_bp": 4233
+        },
+        "r_blank_reason": null,
+        "win_rate_bp": 5000,
+        "wins": 2
+      },
+      "sample": {
+        "eligible": 3,
+        "required": 30
+      },
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "verdicts": [
+        {
+          "code": "NEGATIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 3,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 음수 — 표본 부족 3/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "POSITIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 3,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 양수 — 표본 부족 3/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "LOW_EXIT_CAPTURE",
+          "metric": "MEDIAN_CAPTURE",
+          "n": 1,
+          "required": 20,
+          "rule": "review_verdict.v1",
+          "sample": "ROOM_1R",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "청산 효율 낮음 — 표본 부족 1/20",
+          "threshold_bp": 4000,
+          "value_bp": null
+        },
+        {
+          "code": "STOP_TOO_TIGHT",
+          "metric": "RECLAIM_RATE",
+          "n": 1,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_STOP",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "손절이 촘촘함 — 표본 부족 1/15",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "EARLY_TAKE_PROFIT",
+          "metric": "MEDIAN_FURTHER_R",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TAKE",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "익절이 이름 — 표본 부족 0/15",
+          "threshold_bp": 10000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PREMATURE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절 뒤 상승 — 표본 부족 0/10",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PROTECTIVE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절이 하락을 피함 — 표본 부족 0/10",
+          "threshold_bp": -5000,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_COSTLY",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 2,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 2/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_PROTECTIVE",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 2,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "미진입이 손실을 더 피함 — 표본 부족 2/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "fired": 0,
+      "funnel": {
+        "candidates": 1,
+        "conversion": {
+          "fill_bp": 10000,
+          "scenario_bp": 10000,
+          "trigger_bp": 10000
+        },
+        "drops": [],
+        "filled": 1,
+        "scenario_ready": 1,
+        "triggered": 1
+      },
+      "key": "KR|S04_SWING_BREAKOUT|MOMENTUM_52W",
+      "management": {
+        "after_stop": {
+          "complete": 0,
+          "pending": 0,
+          "rate_bp": null,
+          "reclaimed": 0
+        },
+        "after_take": {
+          "complete": 3,
+          "mean_further_bp": 24333,
+          "median_further_bp": 30000,
+          "pending": 0
+        },
+        "after_time": {
+          "complete": 1,
+          "down": 0,
+          "median_close_bp": 15833,
+          "pending": 1,
+          "up": 1
+        },
+        "capture": {
+          "median_bp": 4166,
+          "n": 3,
+          "p25_bp": 4100,
+          "p75_bp": 9090,
+          "room_1r": {
+            "median_bp": 6595,
+            "n": 2
+          }
+        },
+        "exits": [
+          {
+            "class": "TRAIL_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 20300,
+              "median_bp": 20300,
+              "n": 1
+            }
+          },
+          {
+            "class": "TAKE_PROFIT_1",
+            "exits": 1,
+            "family": "PROFIT",
+            "lots_closed": 0,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          },
+          {
+            "class": "TAKE_PROFIT_2",
+            "exits": 1,
+            "family": "PROFIT",
+            "lots_closed": 0,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          },
+          {
+            "class": "TIME_STOP",
+            "exits": 1,
+            "family": "TIME",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 600,
+              "median_bp": 600,
+              "n": 1
+            }
+          },
+          {
+            "class": "HOLDING_LIMIT",
+            "exits": 1,
+            "family": "TIME",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 9850,
+              "median_bp": 9850,
+              "n": 1
+            }
+          }
+        ],
+        "horizon_sessions": 10,
+        "mae": {
+          "median_bp": -1667,
+          "n": 3,
+          "p25_bp": -2000,
+          "p75_bp": -1000
+        },
+        "mfe": {
+          "median_bp": 11000,
+          "n": 3,
+          "p25_bp": 2000,
+          "p75_bp": 50000
+        },
+        "path_basis": "D1_SESSION_RANGE",
+        "unit": "R"
+      },
+      "market": "KR",
+      "no_trade": {
+        "avoided": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "basis": "GROSS_NO_FEES",
+        "by_reason": [
+          {
+            "count": 0,
+            "reason": "DATA_NOT_READY"
+          },
+          {
+            "count": 0,
+            "reason": "FAMILY_MISMATCH"
+          },
+          {
+            "count": 0,
+            "reason": "ENTRY_NOT_TRIGGERED"
+          },
+          {
+            "count": 0,
+            "reason": "SAFETY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "CAPITAL_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "LIQUIDITY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "EXPIRED"
+          },
+          {
+            "count": 0,
+            "reason": "COMPETING_OPPORTUNITY"
+          },
+          {
+            "count": 0,
+            "reason": "THESIS_INVALIDATED"
+          }
+        ],
+        "flat": 0,
+        "labeled": 0,
+        "missed": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "not_filled": 0,
+        "pending": 0,
+        "records": 0
+      },
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "MOMENTUM_52W",
+        "kind": "DETECTOR"
+      },
+      "performance": {
+        "breakeven": 0,
+        "closed": 3,
+        "eligible": 3,
+        "evidence_label": "HOLD",
+        "excluded": {
+          "HUMAN": 0,
+          "UNKNOWN": 0
+        },
+        "holding": {
+          "max_sessions": 9,
+          "median_sessions": 6,
+          "n": 3
+        },
+        "losses": 0,
+        "money": [
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "KRW",
+            "fees": "49",
+            "gross_before_fees": "3100",
+            "gross_loss": "0",
+            "gross_profit": "3051",
+            "max_drawdown": "0",
+            "net": "3051",
+            "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+            "profit_factor_bp": null,
+            "slippage": null,
+            "trades": 3
+          }
+        ],
+        "r": {
+          "avg_loss_bp": null,
+          "avg_win_bp": 10250,
+          "max_drawdown_bp": 0,
+          "mean_bp": 10250,
+          "median_bp": 9850,
+          "n": 3,
+          "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+          "profit_factor_bp": null
+        },
+        "r_blank_reason": null,
+        "win_rate_bp": 10000,
+        "wins": 3
+      },
+      "sample": {
+        "eligible": 3,
+        "required": 30
+      },
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "verdicts": [
+        {
+          "code": "NEGATIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 3,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 음수 — 표본 부족 3/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "POSITIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 3,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 양수 — 표본 부족 3/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "LOW_EXIT_CAPTURE",
+          "metric": "MEDIAN_CAPTURE",
+          "n": 2,
+          "required": 20,
+          "rule": "review_verdict.v1",
+          "sample": "ROOM_1R",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "청산 효율 낮음 — 표본 부족 2/20",
+          "threshold_bp": 4000,
+          "value_bp": null
+        },
+        {
+          "code": "STOP_TOO_TIGHT",
+          "metric": "RECLAIM_RATE",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_STOP",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "손절이 촘촘함 — 표본 부족 0/15",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "EARLY_TAKE_PROFIT",
+          "metric": "MEDIAN_FURTHER_R",
+          "n": 3,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TAKE",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "익절이 이름 — 표본 부족 3/15",
+          "threshold_bp": 10000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PREMATURE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 1,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절 뒤 상승 — 표본 부족 1/10",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PROTECTIVE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 1,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절이 하락을 피함 — 표본 부족 1/10",
+          "threshold_bp": -5000,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_COSTLY",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_PROTECTIVE",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "미진입이 손실을 더 피함 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        }
+      ]
+    },
+    {
+      "fired": 0,
+      "funnel": {
+        "candidates": 5,
+        "conversion": {
+          "fill_bp": 6666,
+          "scenario_bp": 8000,
+          "trigger_bp": 7500
+        },
+        "drops": [
+          {
+            "count": 1,
+            "reason": "STRUCTURE_LOST",
+            "stage": "SCENARIO"
+          },
+          {
+            "count": 1,
+            "reason": "OPEN",
+            "stage": "TRIGGER"
+          },
+          {
+            "count": 1,
+            "reason": "HORIZON_EXPIRED",
+            "stage": "FILL"
+          }
+        ],
+        "filled": 2,
+        "scenario_ready": 4,
+        "triggered": 3
+      },
+      "key": "KR|S04_SWING_BREAKOUT|RECTANGLE",
+      "management": {
+        "after_stop": {
+          "complete": 1,
+          "pending": 0,
+          "rate_bp": 10000,
+          "reclaimed": 1
+        },
+        "after_take": {
+          "complete": 0,
+          "mean_further_bp": null,
+          "median_further_bp": null,
+          "pending": 1
+        },
+        "after_time": {
+          "complete": 0,
+          "down": 0,
+          "median_close_bp": null,
+          "pending": 0,
+          "up": 0
+        },
+        "capture": {
+          "median_bp": -10834,
+          "n": 2,
+          "p25_bp": -25000,
+          "p75_bp": 3333,
+          "room_1r": {
+            "median_bp": 3333,
+            "n": 1
+          }
+        },
+        "exits": [
+          {
+            "class": "INITIAL_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": -10300,
+              "median_bp": -10300,
+              "n": 1
+            }
+          },
+          {
+            "class": "BREAKEVEN_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 3760,
+              "median_bp": 3760,
+              "n": 1
+            }
+          },
+          {
+            "class": "TAKE_PROFIT_1",
+            "exits": 1,
+            "family": "PROFIT",
+            "lots_closed": 0,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          },
+          {
+            "class": "HUMAN",
+            "exits": 1,
+            "family": "HUMAN",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": -4200,
+              "median_bp": -4200,
+              "n": 1
+            }
+          }
+        ],
+        "horizon_sessions": 10,
+        "mae": {
+          "median_bp": -6500,
+          "n": 2,
+          "p25_bp": -12000,
+          "p75_bp": -1000
+        },
+        "mfe": {
+          "median_bp": 8000,
+          "n": 2,
+          "p25_bp": 4000,
+          "p75_bp": 12000
+        },
+        "path_basis": "D1_SESSION_RANGE",
+        "unit": "R"
+      },
+      "market": "KR",
+      "no_trade": {
+        "avoided": {
+          "median_bp": -10000,
+          "n": 1,
+          "r_sum_bp": -10000
+        },
+        "basis": "GROSS_NO_FEES",
+        "by_reason": [
+          {
+            "count": 0,
+            "reason": "DATA_NOT_READY"
+          },
+          {
+            "count": 0,
+            "reason": "FAMILY_MISMATCH"
+          },
+          {
+            "count": 3,
+            "reason": "ENTRY_NOT_TRIGGERED"
+          },
+          {
+            "count": 0,
+            "reason": "SAFETY_DENY"
+          },
+          {
+            "count": 1,
+            "reason": "CAPITAL_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "LIQUIDITY_DENY"
+          },
+          {
+            "count": 1,
+            "reason": "EXPIRED"
+          },
+          {
+            "count": 0,
+            "reason": "COMPETING_OPPORTUNITY"
+          },
+          {
+            "count": 0,
+            "reason": "THESIS_INVALIDATED"
+          }
+        ],
+        "flat": 0,
+        "labeled": 3,
+        "missed": {
+          "median_bp": 20000,
+          "n": 1,
+          "r_sum_bp": 20000
+        },
+        "not_filled": 1,
+        "pending": 1,
+        "records": 4
+      },
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "RECTANGLE",
+        "kind": "DETECTOR"
+      },
+      "performance": {
+        "breakeven": 0,
+        "closed": 3,
+        "eligible": 2,
+        "evidence_label": "HOLD",
+        "excluded": {
+          "HUMAN": 1,
+          "UNKNOWN": 0
+        },
+        "holding": {
+          "max_sessions": 4,
+          "median_sessions": 3,
+          "n": 2
+        },
+        "losses": 2,
+        "money": [
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "KRW",
+            "fees": "37",
+            "gross_before_fees": "-500",
+            "gross_loss": "725",
+            "gross_profit": "188",
+            "max_drawdown": "725",
+            "net": "-537",
+            "profit_factor_blank_reason": null,
+            "profit_factor_bp": 2593,
+            "slippage": null,
+            "trades": 3
+          }
+        ],
+        "r": {
+          "avg_loss_bp": -10300,
+          "avg_win_bp": 3760,
+          "max_drawdown_bp": 10300,
+          "mean_bp": -3270,
+          "median_bp": -3270,
+          "n": 2,
+          "profit_factor_blank_reason": null,
+          "profit_factor_bp": 3650
+        },
+        "r_blank_reason": null,
+        "win_rate_bp": 3333,
+        "wins": 1
+      },
+      "sample": {
+        "eligible": 2,
+        "required": 30
+      },
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "verdicts": [
+        {
+          "code": "NEGATIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 2,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 음수 — 표본 부족 2/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "POSITIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 2,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 양수 — 표본 부족 2/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "LOW_EXIT_CAPTURE",
+          "metric": "MEDIAN_CAPTURE",
+          "n": 1,
+          "required": 20,
+          "rule": "review_verdict.v1",
+          "sample": "ROOM_1R",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "청산 효율 낮음 — 표본 부족 1/20",
+          "threshold_bp": 4000,
+          "value_bp": null
+        },
+        {
+          "code": "STOP_TOO_TIGHT",
+          "metric": "RECLAIM_RATE",
+          "n": 1,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_STOP",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "손절이 촘촘함 — 표본 부족 1/15",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "EARLY_TAKE_PROFIT",
+          "metric": "MEDIAN_FURTHER_R",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TAKE",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "익절이 이름 — 표본 부족 0/15",
+          "threshold_bp": 10000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PREMATURE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절 뒤 상승 — 표본 부족 0/10",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PROTECTIVE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절이 하락을 피함 — 표본 부족 0/10",
+          "threshold_bp": -5000,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_COSTLY",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 2,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 2/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_PROTECTIVE",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 2,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "미진입이 손실을 더 피함 — 표본 부족 2/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        }
+      ]
+    },
+    {
+      "fired": 0,
+      "funnel": {
+        "candidates": 0,
+        "conversion": {
+          "fill_bp": null,
+          "scenario_bp": null,
+          "trigger_bp": null
+        },
+        "drops": [],
+        "filled": 0,
+        "scenario_ready": 0,
+        "triggered": 0
+      },
+      "key": "US|ACC_HIDDEN_GEM|QUALITY",
+      "management": {
+        "after_stop": {
+          "complete": 0,
+          "pending": 0,
+          "rate_bp": null,
+          "reclaimed": 0
+        },
+        "after_take": {
+          "complete": 0,
+          "mean_further_bp": null,
+          "median_further_bp": null,
+          "pending": 0
+        },
+        "after_time": {
+          "complete": 0,
+          "down": 0,
+          "median_close_bp": null,
+          "pending": 0,
+          "up": 0
+        },
+        "capture": {
+          "median_bp": null,
+          "n": 0,
+          "p25_bp": null,
+          "p75_bp": null,
+          "room_1r": {
+            "median_bp": null,
+            "n": 0
+          }
+        },
+        "exits": [
+          {
+            "class": "HUMAN",
+            "exits": 1,
+            "family": "HUMAN",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          }
+        ],
+        "horizon_sessions": 10,
+        "mae": {
+          "median_bp": null,
+          "n": 0,
+          "p25_bp": null,
+          "p75_bp": null
+        },
+        "mfe": {
+          "median_bp": null,
+          "n": 0,
+          "p25_bp": null,
+          "p75_bp": null
+        },
+        "path_basis": "D1_SESSION_RANGE",
+        "unit": "R"
+      },
+      "market": "US",
+      "no_trade": {
+        "avoided": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "basis": "GROSS_NO_FEES",
+        "by_reason": [
+          {
+            "count": 0,
+            "reason": "DATA_NOT_READY"
+          },
+          {
+            "count": 0,
+            "reason": "FAMILY_MISMATCH"
+          },
+          {
+            "count": 0,
+            "reason": "ENTRY_NOT_TRIGGERED"
+          },
+          {
+            "count": 0,
+            "reason": "SAFETY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "CAPITAL_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "LIQUIDITY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "EXPIRED"
+          },
+          {
+            "count": 0,
+            "reason": "COMPETING_OPPORTUNITY"
+          },
+          {
+            "count": 0,
+            "reason": "THESIS_INVALIDATED"
+          }
+        ],
+        "flat": 0,
+        "labeled": 0,
+        "missed": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "not_filled": 0,
+        "pending": 0,
+        "records": 0
+      },
+      "path": {
+        "basis": "CANDIDATE_RECORD",
+        "blank_reason": null,
+        "code": "QUALITY",
+        "kind": "DISCOVERY_AXIS"
+      },
+      "performance": {
+        "breakeven": 0,
+        "closed": 1,
+        "eligible": 0,
+        "evidence_label": "HOLD",
+        "excluded": {
+          "HUMAN": 1,
+          "UNKNOWN": 0
+        },
+        "holding": {
+          "max_sessions": 2,
+          "median_sessions": 2,
+          "n": 1
+        },
+        "losses": 0,
+        "money": [
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "USD",
+            "fees": "0.0000",
+            "gross_before_fees": "10.0000",
+            "gross_loss": "0",
+            "gross_profit": "10.0000",
+            "max_drawdown": "0.0000",
+            "net": "10.0000",
+            "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+            "profit_factor_bp": null,
+            "slippage": null,
+            "trades": 1
+          }
+        ],
+        "r": null,
+        "r_blank_reason": "R 이 있는 전략 청산 없음 — R 은 1R 이 기록된 스윙 로트만(적립은 R 없음)",
+        "win_rate_bp": 10000,
+        "wins": 1
+      },
+      "sample": {
+        "eligible": 0,
+        "required": 30
+      },
+      "strategy_id": "ACC_HIDDEN_GEM",
+      "verdicts": [
+        {
+          "code": "NEGATIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 음수 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "POSITIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 양수 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "LOW_EXIT_CAPTURE",
+          "metric": "MEDIAN_CAPTURE",
+          "n": 0,
+          "required": 20,
+          "rule": "review_verdict.v1",
+          "sample": "ROOM_1R",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "청산 효율 낮음 — 표본 부족 0/20",
+          "threshold_bp": 4000,
+          "value_bp": null
+        },
+        {
+          "code": "STOP_TOO_TIGHT",
+          "metric": "RECLAIM_RATE",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_STOP",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "손절이 촘촘함 — 표본 부족 0/15",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "EARLY_TAKE_PROFIT",
+          "metric": "MEDIAN_FURTHER_R",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TAKE",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "익절이 이름 — 표본 부족 0/15",
+          "threshold_bp": 10000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PREMATURE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절 뒤 상승 — 표본 부족 0/10",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PROTECTIVE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절이 하락을 피함 — 표본 부족 0/10",
+          "threshold_bp": -5000,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_COSTLY",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_PROTECTIVE",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "미진입이 손실을 더 피함 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        }
+      ]
+    },
+    {
+      "fired": 0,
+      "funnel": {
+        "candidates": 0,
+        "conversion": {
+          "fill_bp": null,
+          "scenario_bp": null,
+          "trigger_bp": null
+        },
+        "drops": [],
+        "filled": 0,
+        "scenario_ready": 0,
+        "triggered": 0
+      },
+      "key": "US|S04_SWING_BREAKOUT|RECTANGLE",
+      "management": {
+        "after_stop": {
+          "complete": 0,
+          "pending": 0,
+          "rate_bp": null,
+          "reclaimed": 0
+        },
+        "after_take": {
+          "complete": 0,
+          "mean_further_bp": null,
+          "median_further_bp": null,
+          "pending": 0
+        },
+        "after_time": {
+          "complete": 0,
+          "down": 0,
+          "median_close_bp": null,
+          "pending": 0,
+          "up": 0
+        },
+        "capture": {
+          "median_bp": 1250,
+          "n": 1,
+          "p25_bp": 1250,
+          "p75_bp": 1250,
+          "room_1r": {
+            "median_bp": null,
+            "n": 0
+          }
+        },
+        "exits": [
+          {
+            "class": "RAISED_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 600,
+              "median_bp": 600,
+              "n": 1
+            }
+          }
+        ],
+        "horizon_sessions": 10,
+        "mae": {
+          "median_bp": -1000,
+          "n": 1,
+          "p25_bp": -1000,
+          "p75_bp": -1000
+        },
+        "mfe": {
+          "median_bp": 8000,
+          "n": 1,
+          "p25_bp": 8000,
+          "p75_bp": 8000
+        },
+        "path_basis": "D1_SESSION_RANGE",
+        "unit": "R"
+      },
+      "market": "US",
+      "no_trade": {
+        "avoided": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "basis": "GROSS_NO_FEES",
+        "by_reason": [
+          {
+            "count": 0,
+            "reason": "DATA_NOT_READY"
+          },
+          {
+            "count": 0,
+            "reason": "FAMILY_MISMATCH"
+          },
+          {
+            "count": 0,
+            "reason": "ENTRY_NOT_TRIGGERED"
+          },
+          {
+            "count": 0,
+            "reason": "SAFETY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "CAPITAL_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "LIQUIDITY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "EXPIRED"
+          },
+          {
+            "count": 0,
+            "reason": "COMPETING_OPPORTUNITY"
+          },
+          {
+            "count": 0,
+            "reason": "THESIS_INVALIDATED"
+          }
+        ],
+        "flat": 0,
+        "labeled": 0,
+        "missed": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "not_filled": 0,
+        "pending": 0,
+        "records": 0
+      },
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "RECTANGLE",
+        "kind": "DETECTOR"
+      },
+      "performance": {
+        "breakeven": 0,
+        "closed": 1,
+        "eligible": 1,
+        "evidence_label": "HOLD",
+        "excluded": {
+          "HUMAN": 0,
+          "UNKNOWN": 0
+        },
+        "holding": {
+          "max_sessions": 2,
+          "median_sessions": 2,
+          "n": 1
+        },
+        "losses": 0,
+        "money": [
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "USD",
+            "fees": "1.0000",
+            "gross_before_fees": "2.5000",
+            "gross_loss": "0",
+            "gross_profit": "1.5000",
+            "max_drawdown": "0.0000",
+            "net": "1.5000",
+            "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+            "profit_factor_bp": null,
+            "slippage": null,
+            "trades": 1
+          }
+        ],
+        "r": {
+          "avg_loss_bp": null,
+          "avg_win_bp": 600,
+          "max_drawdown_bp": 0,
+          "mean_bp": 600,
+          "median_bp": 600,
+          "n": 1,
+          "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+          "profit_factor_bp": null
+        },
+        "r_blank_reason": null,
+        "win_rate_bp": 10000,
+        "wins": 1
+      },
+      "sample": {
+        "eligible": 1,
+        "required": 30
+      },
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "verdicts": [
+        {
+          "code": "NEGATIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 1,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 음수 — 표본 부족 1/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "POSITIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 1,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 양수 — 표본 부족 1/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "LOW_EXIT_CAPTURE",
+          "metric": "MEDIAN_CAPTURE",
+          "n": 0,
+          "required": 20,
+          "rule": "review_verdict.v1",
+          "sample": "ROOM_1R",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "청산 효율 낮음 — 표본 부족 0/20",
+          "threshold_bp": 4000,
+          "value_bp": null
+        },
+        {
+          "code": "STOP_TOO_TIGHT",
+          "metric": "RECLAIM_RATE",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_STOP",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "손절이 촘촘함 — 표본 부족 0/15",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "EARLY_TAKE_PROFIT",
+          "metric": "MEDIAN_FURTHER_R",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TAKE",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "익절이 이름 — 표본 부족 0/15",
+          "threshold_bp": 10000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PREMATURE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절 뒤 상승 — 표본 부족 0/10",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PROTECTIVE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절이 하락을 피함 — 표본 부족 0/10",
+          "threshold_bp": -5000,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_COSTLY",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_PROTECTIVE",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "미진입이 손실을 더 피함 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        }
+      ]
+    }
+  ],
+  "totals": [
+    {
+      "fired": 0,
+      "funnel": {
+        "candidates": 6,
+        "conversion": {
+          "fill_bp": 7500,
+          "scenario_bp": 8333,
+          "trigger_bp": 8000
+        },
+        "drops": [
+          {
+            "count": 1,
+            "reason": "STRUCTURE_LOST",
+            "stage": "SCENARIO"
+          },
+          {
+            "count": 1,
+            "reason": "OPEN",
+            "stage": "TRIGGER"
+          },
+          {
+            "count": 1,
+            "reason": "HORIZON_EXPIRED",
+            "stage": "FILL"
+          }
+        ],
+        "filled": 3,
+        "scenario_ready": 5,
+        "triggered": 4
+      },
+      "key": "ALL||",
+      "management": {
+        "after_stop": {
+          "complete": 1,
+          "pending": 0,
+          "rate_bp": 10000,
+          "reclaimed": 1
+        },
+        "after_take": {
+          "complete": 3,
+          "mean_further_bp": 24333,
+          "median_further_bp": 30000,
+          "pending": 1
+        },
+        "after_time": {
+          "complete": 1,
+          "down": 0,
+          "median_close_bp": 15833,
+          "pending": 1,
+          "up": 1
+        },
+        "capture": {
+          "median_bp": 3716,
+          "n": 6,
+          "p25_bp": 1250,
+          "p75_bp": 4166,
+          "room_1r": {
+            "median_bp": 4100,
+            "n": 3
+          }
+        },
+        "exits": [
+          {
+            "class": "INITIAL_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": -10300,
+              "median_bp": -10300,
+              "n": 1
+            }
+          },
+          {
+            "class": "RAISED_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 600,
+              "median_bp": 600,
+              "n": 1
+            }
+          },
+          {
+            "class": "BREAKEVEN_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 3760,
+              "median_bp": 3760,
+              "n": 1
+            }
+          },
+          {
+            "class": "TRAIL_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 20300,
+              "median_bp": 20300,
+              "n": 1
+            }
+          },
+          {
+            "class": "TAKE_PROFIT_1",
+            "exits": 2,
+            "family": "PROFIT",
+            "lots_closed": 0,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          },
+          {
+            "class": "TAKE_PROFIT_2",
+            "exits": 1,
+            "family": "PROFIT",
+            "lots_closed": 0,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          },
+          {
+            "class": "TIME_STOP",
+            "exits": 1,
+            "family": "TIME",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 600,
+              "median_bp": 600,
+              "n": 1
+            }
+          },
+          {
+            "class": "HOLDING_LIMIT",
+            "exits": 1,
+            "family": "TIME",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 9850,
+              "median_bp": 9850,
+              "n": 1
+            }
+          },
+          {
+            "class": "HUMAN",
+            "exits": 2,
+            "family": "HUMAN",
+            "lots_closed": 2,
+            "net_r": {
+              "mean_bp": -4200,
+              "median_bp": -4200,
+              "n": 1
+            }
+          }
+        ],
+        "horizon_sessions": 10,
+        "mae": {
+          "median_bp": -1334,
+          "n": 6,
+          "p25_bp": -2000,
+          "p75_bp": -1000
+        },
+        "mfe": {
+          "median_bp": 9500,
+          "n": 6,
+          "p25_bp": 4000,
+          "p75_bp": 12000
+        },
+        "path_basis": "D1_SESSION_RANGE",
+        "unit": "R"
+      },
+      "market": null,
+      "no_trade": {
+        "avoided": {
+          "median_bp": -10000,
+          "n": 1,
+          "r_sum_bp": -10000
+        },
+        "basis": "GROSS_NO_FEES",
+        "by_reason": [
+          {
+            "count": 0,
+            "reason": "DATA_NOT_READY"
+          },
+          {
+            "count": 0,
+            "reason": "FAMILY_MISMATCH"
+          },
+          {
+            "count": 3,
+            "reason": "ENTRY_NOT_TRIGGERED"
+          },
+          {
+            "count": 0,
+            "reason": "SAFETY_DENY"
+          },
+          {
+            "count": 1,
+            "reason": "CAPITAL_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "LIQUIDITY_DENY"
+          },
+          {
+            "count": 1,
+            "reason": "EXPIRED"
+          },
+          {
+            "count": 0,
+            "reason": "COMPETING_OPPORTUNITY"
+          },
+          {
+            "count": 0,
+            "reason": "THESIS_INVALIDATED"
+          }
+        ],
+        "flat": 0,
+        "labeled": 3,
+        "missed": {
+          "median_bp": 20000,
+          "n": 1,
+          "r_sum_bp": 20000
+        },
+        "not_filled": 1,
+        "pending": 1,
+        "records": 4
+      },
+      "path": {
+        "basis": "NONE",
+        "blank_reason": "경로 없음",
+        "code": "UNKNOWN",
+        "kind": "UNKNOWN"
+      },
+      "performance": {
+        "breakeven": 0,
+        "closed": 8,
+        "eligible": 6,
+        "evidence_label": "HOLD",
+        "excluded": {
+          "HUMAN": 2,
+          "UNKNOWN": 0
+        },
+        "holding": {
+          "max_sessions": 9,
+          "median_sessions": 3,
+          "n": 7
+        },
+        "losses": 2,
+        "money": [
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "KRW",
+            "fees": "86",
+            "gross_before_fees": "2600",
+            "gross_loss": "725",
+            "gross_profit": "3239",
+            "max_drawdown": "725",
+            "net": "2514",
+            "profit_factor_blank_reason": null,
+            "profit_factor_bp": 44675,
+            "slippage": null,
+            "trades": 6
+          },
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "USD",
+            "fees": "1.0000",
+            "gross_before_fees": "12.5000",
+            "gross_loss": "0",
+            "gross_profit": "11.5000",
+            "max_drawdown": "0.0000",
+            "net": "11.5000",
+            "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+            "profit_factor_bp": null,
+            "slippage": null,
+            "trades": 2
+          }
+        ],
+        "r": {
+          "avg_loss_bp": -10300,
+          "avg_win_bp": 7022,
+          "max_drawdown_bp": 10300,
+          "mean_bp": 4135,
+          "median_bp": 2180,
+          "n": 6,
+          "profit_factor_blank_reason": null,
+          "profit_factor_bp": 34087
+        },
+        "r_blank_reason": null,
+        "win_rate_bp": 7500,
+        "wins": 6
+      },
+      "sample": {
+        "eligible": 6,
+        "required": 30
+      },
+      "strategy_id": "",
+      "verdicts": [
+        {
+          "code": "NEGATIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 6,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 음수 — 표본 부족 6/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "POSITIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 6,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 양수 — 표본 부족 6/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "LOW_EXIT_CAPTURE",
+          "metric": "MEDIAN_CAPTURE",
+          "n": 3,
+          "required": 20,
+          "rule": "review_verdict.v1",
+          "sample": "ROOM_1R",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "청산 효율 낮음 — 표본 부족 3/20",
+          "threshold_bp": 4000,
+          "value_bp": null
+        },
+        {
+          "code": "STOP_TOO_TIGHT",
+          "metric": "RECLAIM_RATE",
+          "n": 1,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_STOP",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "손절이 촘촘함 — 표본 부족 1/15",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "EARLY_TAKE_PROFIT",
+          "metric": "MEDIAN_FURTHER_R",
+          "n": 3,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TAKE",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "익절이 이름 — 표본 부족 3/15",
+          "threshold_bp": 10000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PREMATURE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 1,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절 뒤 상승 — 표본 부족 1/10",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PROTECTIVE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 1,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절이 하락을 피함 — 표본 부족 1/10",
+          "threshold_bp": -5000,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_COSTLY",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 2,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 2/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_PROTECTIVE",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 2,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "미진입이 손실을 더 피함 — 표본 부족 2/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        }
+      ]
+    },
+    {
+      "fired": 0,
+      "funnel": {
+        "candidates": 6,
+        "conversion": {
+          "fill_bp": 7500,
+          "scenario_bp": 8333,
+          "trigger_bp": 8000
+        },
+        "drops": [
+          {
+            "count": 1,
+            "reason": "STRUCTURE_LOST",
+            "stage": "SCENARIO"
+          },
+          {
+            "count": 1,
+            "reason": "OPEN",
+            "stage": "TRIGGER"
+          },
+          {
+            "count": 1,
+            "reason": "HORIZON_EXPIRED",
+            "stage": "FILL"
+          }
+        ],
+        "filled": 3,
+        "scenario_ready": 5,
+        "triggered": 4
+      },
+      "key": "KR||",
+      "management": {
+        "after_stop": {
+          "complete": 1,
+          "pending": 0,
+          "rate_bp": 10000,
+          "reclaimed": 1
+        },
+        "after_take": {
+          "complete": 3,
+          "mean_further_bp": 24333,
+          "median_further_bp": 30000,
+          "pending": 1
+        },
+        "after_time": {
+          "complete": 1,
+          "down": 0,
+          "median_close_bp": 15833,
+          "pending": 1,
+          "up": 1
+        },
+        "capture": {
+          "median_bp": 4100,
+          "n": 5,
+          "p25_bp": 3333,
+          "p75_bp": 4166,
+          "room_1r": {
+            "median_bp": 4100,
+            "n": 3
+          }
+        },
+        "exits": [
+          {
+            "class": "INITIAL_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": -10300,
+              "median_bp": -10300,
+              "n": 1
+            }
+          },
+          {
+            "class": "BREAKEVEN_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 3760,
+              "median_bp": 3760,
+              "n": 1
+            }
+          },
+          {
+            "class": "TRAIL_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 20300,
+              "median_bp": 20300,
+              "n": 1
+            }
+          },
+          {
+            "class": "TAKE_PROFIT_1",
+            "exits": 2,
+            "family": "PROFIT",
+            "lots_closed": 0,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          },
+          {
+            "class": "TAKE_PROFIT_2",
+            "exits": 1,
+            "family": "PROFIT",
+            "lots_closed": 0,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          },
+          {
+            "class": "TIME_STOP",
+            "exits": 1,
+            "family": "TIME",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 600,
+              "median_bp": 600,
+              "n": 1
+            }
+          },
+          {
+            "class": "HOLDING_LIMIT",
+            "exits": 1,
+            "family": "TIME",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 9850,
+              "median_bp": 9850,
+              "n": 1
+            }
+          },
+          {
+            "class": "HUMAN",
+            "exits": 1,
+            "family": "HUMAN",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": -4200,
+              "median_bp": -4200,
+              "n": 1
+            }
+          }
+        ],
+        "horizon_sessions": 10,
+        "mae": {
+          "median_bp": -1667,
+          "n": 5,
+          "p25_bp": -2000,
+          "p75_bp": -1000
+        },
+        "mfe": {
+          "median_bp": 11000,
+          "n": 5,
+          "p25_bp": 4000,
+          "p75_bp": 12000
+        },
+        "path_basis": "D1_SESSION_RANGE",
+        "unit": "R"
+      },
+      "market": "KR",
+      "no_trade": {
+        "avoided": {
+          "median_bp": -10000,
+          "n": 1,
+          "r_sum_bp": -10000
+        },
+        "basis": "GROSS_NO_FEES",
+        "by_reason": [
+          {
+            "count": 0,
+            "reason": "DATA_NOT_READY"
+          },
+          {
+            "count": 0,
+            "reason": "FAMILY_MISMATCH"
+          },
+          {
+            "count": 3,
+            "reason": "ENTRY_NOT_TRIGGERED"
+          },
+          {
+            "count": 0,
+            "reason": "SAFETY_DENY"
+          },
+          {
+            "count": 1,
+            "reason": "CAPITAL_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "LIQUIDITY_DENY"
+          },
+          {
+            "count": 1,
+            "reason": "EXPIRED"
+          },
+          {
+            "count": 0,
+            "reason": "COMPETING_OPPORTUNITY"
+          },
+          {
+            "count": 0,
+            "reason": "THESIS_INVALIDATED"
+          }
+        ],
+        "flat": 0,
+        "labeled": 3,
+        "missed": {
+          "median_bp": 20000,
+          "n": 1,
+          "r_sum_bp": 20000
+        },
+        "not_filled": 1,
+        "pending": 1,
+        "records": 4
+      },
+      "path": {
+        "basis": "NONE",
+        "blank_reason": "경로 없음",
+        "code": "UNKNOWN",
+        "kind": "UNKNOWN"
+      },
+      "performance": {
+        "breakeven": 0,
+        "closed": 6,
+        "eligible": 5,
+        "evidence_label": "HOLD",
+        "excluded": {
+          "HUMAN": 1,
+          "UNKNOWN": 0
+        },
+        "holding": {
+          "max_sessions": 9,
+          "median_sessions": 4,
+          "n": 5
+        },
+        "losses": 2,
+        "money": [
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "KRW",
+            "fees": "86",
+            "gross_before_fees": "2600",
+            "gross_loss": "725",
+            "gross_profit": "3239",
+            "max_drawdown": "725",
+            "net": "2514",
+            "profit_factor_blank_reason": null,
+            "profit_factor_bp": 44675,
+            "slippage": null,
+            "trades": 6
+          }
+        ],
+        "r": {
+          "avg_loss_bp": -10300,
+          "avg_win_bp": 8627,
+          "max_drawdown_bp": 10300,
+          "mean_bp": 4842,
+          "median_bp": 3760,
+          "n": 5,
+          "profit_factor_blank_reason": null,
+          "profit_factor_bp": 33504
+        },
+        "r_blank_reason": null,
+        "win_rate_bp": 6666,
+        "wins": 4
+      },
+      "sample": {
+        "eligible": 5,
+        "required": 30
+      },
+      "strategy_id": "",
+      "verdicts": [
+        {
+          "code": "NEGATIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 5,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 음수 — 표본 부족 5/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "POSITIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 5,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 양수 — 표본 부족 5/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "LOW_EXIT_CAPTURE",
+          "metric": "MEDIAN_CAPTURE",
+          "n": 3,
+          "required": 20,
+          "rule": "review_verdict.v1",
+          "sample": "ROOM_1R",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "청산 효율 낮음 — 표본 부족 3/20",
+          "threshold_bp": 4000,
+          "value_bp": null
+        },
+        {
+          "code": "STOP_TOO_TIGHT",
+          "metric": "RECLAIM_RATE",
+          "n": 1,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_STOP",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "손절이 촘촘함 — 표본 부족 1/15",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "EARLY_TAKE_PROFIT",
+          "metric": "MEDIAN_FURTHER_R",
+          "n": 3,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TAKE",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "익절이 이름 — 표본 부족 3/15",
+          "threshold_bp": 10000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PREMATURE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 1,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절 뒤 상승 — 표본 부족 1/10",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PROTECTIVE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 1,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절이 하락을 피함 — 표본 부족 1/10",
+          "threshold_bp": -5000,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_COSTLY",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 2,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 2/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_PROTECTIVE",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 2,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "미진입이 손실을 더 피함 — 표본 부족 2/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        }
+      ]
+    },
+    {
+      "fired": 0,
+      "funnel": {
+        "candidates": 0,
+        "conversion": {
+          "fill_bp": null,
+          "scenario_bp": null,
+          "trigger_bp": null
+        },
+        "drops": [],
+        "filled": 0,
+        "scenario_ready": 0,
+        "triggered": 0
+      },
+      "key": "US||",
+      "management": {
+        "after_stop": {
+          "complete": 0,
+          "pending": 0,
+          "rate_bp": null,
+          "reclaimed": 0
+        },
+        "after_take": {
+          "complete": 0,
+          "mean_further_bp": null,
+          "median_further_bp": null,
+          "pending": 0
+        },
+        "after_time": {
+          "complete": 0,
+          "down": 0,
+          "median_close_bp": null,
+          "pending": 0,
+          "up": 0
+        },
+        "capture": {
+          "median_bp": 1250,
+          "n": 1,
+          "p25_bp": 1250,
+          "p75_bp": 1250,
+          "room_1r": {
+            "median_bp": null,
+            "n": 0
+          }
+        },
+        "exits": [
+          {
+            "class": "RAISED_STOP",
+            "exits": 1,
+            "family": "STOP",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": 600,
+              "median_bp": 600,
+              "n": 1
+            }
+          },
+          {
+            "class": "HUMAN",
+            "exits": 1,
+            "family": "HUMAN",
+            "lots_closed": 1,
+            "net_r": {
+              "mean_bp": null,
+              "median_bp": null,
+              "n": 0
+            }
+          }
+        ],
+        "horizon_sessions": 10,
+        "mae": {
+          "median_bp": -1000,
+          "n": 1,
+          "p25_bp": -1000,
+          "p75_bp": -1000
+        },
+        "mfe": {
+          "median_bp": 8000,
+          "n": 1,
+          "p25_bp": 8000,
+          "p75_bp": 8000
+        },
+        "path_basis": "D1_SESSION_RANGE",
+        "unit": "R"
+      },
+      "market": "US",
+      "no_trade": {
+        "avoided": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "basis": "GROSS_NO_FEES",
+        "by_reason": [
+          {
+            "count": 0,
+            "reason": "DATA_NOT_READY"
+          },
+          {
+            "count": 0,
+            "reason": "FAMILY_MISMATCH"
+          },
+          {
+            "count": 0,
+            "reason": "ENTRY_NOT_TRIGGERED"
+          },
+          {
+            "count": 0,
+            "reason": "SAFETY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "CAPITAL_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "LIQUIDITY_DENY"
+          },
+          {
+            "count": 0,
+            "reason": "EXPIRED"
+          },
+          {
+            "count": 0,
+            "reason": "COMPETING_OPPORTUNITY"
+          },
+          {
+            "count": 0,
+            "reason": "THESIS_INVALIDATED"
+          }
+        ],
+        "flat": 0,
+        "labeled": 0,
+        "missed": {
+          "median_bp": null,
+          "n": 0,
+          "r_sum_bp": 0
+        },
+        "not_filled": 0,
+        "pending": 0,
+        "records": 0
+      },
+      "path": {
+        "basis": "NONE",
+        "blank_reason": "경로 없음",
+        "code": "UNKNOWN",
+        "kind": "UNKNOWN"
+      },
+      "performance": {
+        "breakeven": 0,
+        "closed": 2,
+        "eligible": 1,
+        "evidence_label": "HOLD",
+        "excluded": {
+          "HUMAN": 1,
+          "UNKNOWN": 0
+        },
+        "holding": {
+          "max_sessions": 2,
+          "median_sessions": 2,
+          "n": 2
+        },
+        "losses": 0,
+        "money": [
+          {
+            "basis": "NET_OF_FEES_AND_TAX",
+            "currency": "USD",
+            "fees": "1.0000",
+            "gross_before_fees": "12.5000",
+            "gross_loss": "0",
+            "gross_profit": "11.5000",
+            "max_drawdown": "0.0000",
+            "net": "11.5000",
+            "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+            "profit_factor_bp": null,
+            "slippage": null,
+            "trades": 2
+          }
+        ],
+        "r": {
+          "avg_loss_bp": null,
+          "avg_win_bp": 600,
+          "max_drawdown_bp": 0,
+          "mean_bp": 600,
+          "median_bp": 600,
+          "n": 1,
+          "profit_factor_blank_reason": "손실 거래 없음 — PF 정의되지 않음",
+          "profit_factor_bp": null
+        },
+        "r_blank_reason": null,
+        "win_rate_bp": 10000,
+        "wins": 2
+      },
+      "sample": {
+        "eligible": 1,
+        "required": 30
+      },
+      "strategy_id": "",
+      "verdicts": [
+        {
+          "code": "NEGATIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 1,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 음수 — 표본 부족 1/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "POSITIVE_EXPECTANCY",
+          "metric": "MEAN_AND_MEDIAN_NET_R",
+          "n": 1,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "R_CLOSED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "기대값 양수 — 표본 부족 1/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "LOW_EXIT_CAPTURE",
+          "metric": "MEDIAN_CAPTURE",
+          "n": 0,
+          "required": 20,
+          "rule": "review_verdict.v1",
+          "sample": "ROOM_1R",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "청산 효율 낮음 — 표본 부족 0/20",
+          "threshold_bp": 4000,
+          "value_bp": null
+        },
+        {
+          "code": "STOP_TOO_TIGHT",
+          "metric": "RECLAIM_RATE",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_STOP",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "손절이 촘촘함 — 표본 부족 0/15",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "EARLY_TAKE_PROFIT",
+          "metric": "MEDIAN_FURTHER_R",
+          "n": 0,
+          "required": 15,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TAKE",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "익절이 이름 — 표본 부족 0/15",
+          "threshold_bp": 10000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PREMATURE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절 뒤 상승 — 표본 부족 0/10",
+          "threshold_bp": 5000,
+          "value_bp": null
+        },
+        {
+          "code": "TIME_STOP_PROTECTIVE",
+          "metric": "MEDIAN_CLOSE_R",
+          "n": 0,
+          "required": 10,
+          "rule": "review_verdict.v1",
+          "sample": "AFTER_TIME",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "시간 손절이 하락을 피함 — 표본 부족 0/10",
+          "threshold_bp": -5000,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_COSTLY",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "WARN",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        },
+        {
+          "code": "ENTRY_FILTER_PROTECTIVE",
+          "metric": "MISSED_MINUS_AVOIDED_R",
+          "n": 0,
+          "required": 30,
+          "rule": "review_verdict.v1",
+          "sample": "NO_TRADE_FILLED",
+          "severity": "INFO",
+          "status": "INSUFFICIENT_SAMPLE",
+          "text": "미진입이 손실을 더 피함 — 표본 부족 0/30",
+          "threshold_bp": 0,
+          "value_bp": null
+        }
+      ]
+    }
+  ],
+  "trades": [
+    {
+      "avg_entry": "2000",
+      "avg_exit": "2205",
+      "blank_reason": null,
+      "candidate_id": "cand-C",
+      "closed_at": "2026-09-11T01:00:00.000000Z",
+      "currency": "KRW",
+      "eligible": true,
+      "entry_date": "2026-09-01",
+      "exit_class": "TRAIL_STOP",
+      "exit_date": "2026-09-11",
+      "exit_family": "STOP",
+      "exits": [
+        {
+          "at": "2026-09-03T01:00:00.000000Z",
+          "cause": "TAKE_PROFIT_1",
+          "class": "TAKE_PROFIT_1",
+          "family": "PROFIT",
+          "post": {
+            "close_bp": 26000,
+            "complete": true,
+            "horizon": 10,
+            "max_high_bp": 40000,
+            "min_low_bp": -2000,
+            "path_bp": [
+              4000,
+              10000,
+              19000,
+              30000,
+              32000,
+              25000,
+              26000,
+              26000,
+              26000,
+              26000
+            ],
+            "reclaim_session": 1,
+            "reclaimed_entry": true,
+            "sessions": 10,
+            "unit": "R"
+          },
+          "post_blank_reason": null,
+          "price": "2100",
+          "qty": "4"
+        },
+        {
+          "at": "2026-09-07T01:00:00.000000Z",
+          "cause": "TAKE_PROFIT_2",
+          "class": "TAKE_PROFIT_2",
+          "family": "PROFIT",
+          "post": {
+            "close_bp": 16000,
+            "complete": true,
+            "horizon": 10,
+            "max_high_bp": 30000,
+            "min_low_bp": -1000,
+            "path_bp": [
+              9000,
+              20000,
+              22000,
+              15000,
+              16000,
+              16000,
+              16000,
+              16000,
+              16000,
+              16000
+            ],
+            "reclaim_session": 1,
+            "reclaimed_entry": true,
+            "sessions": 10,
+            "unit": "R"
+          },
+          "post_blank_reason": null,
+          "price": "2200",
+          "qty": "3"
+        },
+        {
+          "at": "2026-09-11T01:00:00.000000Z",
+          "cause": "PROTECTIVE_STOP",
+          "class": "TRAIL_STOP",
+          "family": "STOP",
+          "post": {
+            "close_bp": 1000,
+            "complete": true,
+            "horizon": 10,
+            "max_high_bp": 3000,
+            "min_low_bp": -5000,
+            "path_bp": [
+              1000,
+              1000,
+              1000,
+              1000,
+              1000,
+              1000,
+              1000,
+              1000,
+              1000,
+              1000
+            ],
+            "reclaim_session": 1,
+            "reclaimed_entry": true,
+            "sessions": 10,
+            "unit": "R"
+          },
+          "post_blank_reason": null,
+          "price": "2350",
+          "qty": "3"
+        }
+      ],
+      "fees": "20",
+      "gross_r_bp": 20500,
+      "holding_basis": "D1_BARS",
+      "holding_sessions": 9,
+      "initial_stop": "1900",
+      "instrument_id": "C",
+      "last_stop": "2300",
+      "market": "KR",
+      "name": null,
+      "name_blank_reason": "fixture",
+      "net_r_bp": 20300,
+      "opened_at": "2026-09-01T01:00:00.000000Z",
+      "package_version": "1.0.0",
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "MOMENTUM_52W",
+        "kind": "DETECTOR"
+      },
+      "path_metrics": {
+        "basis": "D1_SESSION_RANGE",
+        "blank_reason": null,
+        "capture_bp": 4100,
+        "mae_bp": -2000,
+        "mae_pct_bp": -100,
+        "mfe_bp": 50000,
+        "mfe_pct_bp": 2500,
+        "status": "COMPLETE",
+        "unit": "R"
+      },
+      "per_share_risk": "100",
+      "position_id": "ACCT:C",
+      "qty": "10",
+      "realized_pnl": "2030",
+      "sleeve": "SWING",
+      "slippage": null,
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "symbol": "C"
+    },
+    {
+      "avg_entry": "1500",
+      "avg_exit": "1505",
+      "blank_reason": null,
+      "candidate_id": "cand-D",
+      "closed_at": "2026-09-08T01:00:00.000000Z",
+      "currency": "KRW",
+      "eligible": true,
+      "entry_date": "2026-09-01",
+      "exit_class": "TIME_STOP",
+      "exit_date": "2026-09-08",
+      "exit_family": "TIME",
+      "exits": [
+        {
+          "at": "2026-09-08T01:00:00.000000Z",
+          "cause": "TIME_STOP",
+          "class": "TIME_STOP",
+          "family": "TIME",
+          "post": {
+            "close_bp": 15833,
+            "complete": true,
+            "horizon": 10,
+            "max_high_bp": 15833,
+            "min_low_bp": 4166,
+            "path_bp": [
+              7500,
+              7500,
+              7500,
+              7500,
+              7500,
+              7500,
+              7500,
+              7500,
+              7500,
+              15833
+            ],
+            "reclaim_session": 1,
+            "reclaimed_entry": true,
+            "sessions": 10,
+            "unit": "R"
+          },
+          "post_blank_reason": null,
+          "price": "1505",
+          "qty": "10"
+        }
+      ],
+      "fees": "14",
+      "gross_r_bp": 833,
+      "holding_basis": "D1_BARS",
+      "holding_sessions": 6,
+      "initial_stop": "1440",
+      "instrument_id": "D",
+      "last_stop": "1440",
+      "market": "KR",
+      "name": null,
+      "name_blank_reason": "fixture",
+      "net_r_bp": 600,
+      "opened_at": "2026-09-01T01:00:00.000000Z",
+      "package_version": "1.0.0",
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "MOMENTUM_52W",
+        "kind": "DETECTOR"
+      },
+      "path_metrics": {
+        "basis": "D1_SESSION_RANGE",
+        "blank_reason": null,
+        "capture_bp": 4166,
+        "mae_bp": -1667,
+        "mae_pct_bp": -67,
+        "mfe_bp": 2000,
+        "mfe_pct_bp": 80,
+        "status": "COMPLETE",
+        "unit": "R"
+      },
+      "per_share_risk": "60",
+      "position_id": "ACCT:D",
+      "qty": "10",
+      "realized_pnl": "36",
+      "sleeve": "SWING",
+      "slippage": null,
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "symbol": "D"
+    },
+    {
+      "avg_entry": "1000",
+      "avg_exit": "1020",
+      "blank_reason": null,
+      "candidate_id": "cand-B",
+      "closed_at": "2026-09-04T01:00:00.000000Z",
+      "currency": "KRW",
+      "eligible": true,
+      "entry_date": "2026-09-01",
+      "exit_class": "BREAKEVEN_STOP",
+      "exit_date": "2026-09-04",
+      "exit_family": "STOP",
+      "exits": [
+        {
+          "at": "2026-09-02T01:00:00.000000Z",
+          "cause": "TAKE_PROFIT_1",
+          "class": "TAKE_PROFIT_1",
+          "family": "PROFIT",
+          "post": {
+            "close_bp": -10000,
+            "complete": false,
+            "horizon": 10,
+            "max_high_bp": 1000,
+            "min_low_bp": -11000,
+            "path_bp": [
+              -6000,
+              -10000
+            ],
+            "reclaim_session": 1,
+            "reclaimed_entry": true,
+            "sessions": 2,
+            "unit": "R"
+          },
+          "post_blank_reason": null,
+          "price": "1050",
+          "qty": "4"
+        },
+        {
+          "at": "2026-09-04T01:00:00.000000Z",
+          "cause": "PROTECTIVE_STOP",
+          "class": "BREAKEVEN_STOP",
+          "family": "STOP",
+          "post": {
+            "close_bp": null,
+            "complete": false,
+            "horizon": 10,
+            "max_high_bp": null,
+            "min_low_bp": null,
+            "path_bp": [],
+            "reclaim_session": null,
+            "reclaimed_entry": false,
+            "sessions": 0,
+            "unit": "R"
+          },
+          "post_blank_reason": null,
+          "price": "1000",
+          "qty": "6"
+        }
+      ],
+      "fees": "12",
+      "gross_r_bp": 4000,
+      "holding_basis": "D1_BARS",
+      "holding_sessions": 4,
+      "initial_stop": "950",
+      "instrument_id": "B",
+      "last_stop": "1000",
+      "market": "KR",
+      "name": null,
+      "name_blank_reason": "fixture",
+      "net_r_bp": 3760,
+      "opened_at": "2026-09-01T01:00:00.000000Z",
+      "package_version": "1.0.0",
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "RECTANGLE",
+        "kind": "DETECTOR"
+      },
+      "path_metrics": {
+        "basis": "D1_SESSION_RANGE",
+        "blank_reason": null,
+        "capture_bp": 3333,
+        "mae_bp": -1000,
+        "mae_pct_bp": -50,
+        "mfe_bp": 12000,
+        "mfe_pct_bp": 600,
+        "status": "COMPLETE",
+        "unit": "R"
+      },
+      "per_share_risk": "50",
+      "position_id": "ACCT:B",
+      "qty": "10",
+      "realized_pnl": "188",
+      "sleeve": "SWING",
+      "slippage": null,
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "symbol": "B"
+    },
+    {
+      "avg_entry": "1000",
+      "avg_exit": "950",
+      "blank_reason": null,
+      "candidate_id": "cand-A",
+      "closed_at": "2026-09-03T01:00:00.000000Z",
+      "currency": "KRW",
+      "eligible": true,
+      "entry_date": "2026-09-01",
+      "exit_class": "INITIAL_STOP",
+      "exit_date": "2026-09-03",
+      "exit_family": "STOP",
+      "exits": [
+        {
+          "at": "2026-09-03T01:00:00.000000Z",
+          "cause": "PROTECTIVE_STOP",
+          "class": "INITIAL_STOP",
+          "family": "STOP",
+          "post": {
+            "close_bp": 10000,
+            "complete": true,
+            "horizon": 10,
+            "max_high_bp": 12000,
+            "min_low_bp": -1000,
+            "path_bp": [
+              5000,
+              10000,
+              10000,
+              10000,
+              10000,
+              10000,
+              10000,
+              10000,
+              10000,
+              10000
+            ],
+            "reclaim_session": 2,
+            "reclaimed_entry": true,
+            "sessions": 10,
+            "unit": "R"
+          },
+          "post_blank_reason": null,
+          "price": "950",
+          "qty": "10"
+        }
+      ],
+      "fees": "15",
+      "gross_r_bp": -10000,
+      "holding_basis": "D1_BARS",
+      "holding_sessions": 3,
+      "initial_stop": "950",
+      "instrument_id": "A",
+      "last_stop": "950",
+      "market": "KR",
+      "name": null,
+      "name_blank_reason": "fixture",
+      "net_r_bp": -10300,
+      "opened_at": "2026-09-01T01:00:00.000000Z",
+      "package_version": "1.0.0",
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "RECTANGLE",
+        "kind": "DETECTOR"
+      },
+      "path_metrics": {
+        "basis": "D1_SESSION_RANGE",
+        "blank_reason": null,
+        "capture_bp": -25000,
+        "mae_bp": -12000,
+        "mae_pct_bp": -600,
+        "mfe_bp": 4000,
+        "mfe_pct_bp": 200,
+        "status": "COMPLETE",
+        "unit": "R"
+      },
+      "per_share_risk": "50",
+      "position_id": "ACCT:A",
+      "qty": "10",
+      "realized_pnl": "-515",
+      "sleeve": "SWING",
+      "slippage": null,
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "symbol": "A"
+    },
+    {
+      "avg_entry": "100.0000",
+      "avg_exit": "100.5000",
+      "blank_reason": null,
+      "candidate_id": "cand-G",
+      "closed_at": "2026-09-02T14:00:00.000000Z",
+      "currency": "USD",
+      "eligible": true,
+      "entry_date": "2026-09-01",
+      "exit_class": "RAISED_STOP",
+      "exit_date": "2026-09-02",
+      "exit_family": "STOP",
+      "exits": [
+        {
+          "at": "2026-09-02T14:00:00.000000Z",
+          "cause": "PROTECTIVE_STOP",
+          "class": "RAISED_STOP",
+          "family": "STOP",
+          "post": {
+            "close_bp": null,
+            "complete": false,
+            "horizon": 10,
+            "max_high_bp": null,
+            "min_low_bp": null,
+            "path_bp": [],
+            "reclaim_session": null,
+            "reclaimed_entry": false,
+            "sessions": 0,
+            "unit": "R"
+          },
+          "post_blank_reason": null,
+          "price": "100.5000",
+          "qty": "5"
+        }
+      ],
+      "fees": "1.0000",
+      "gross_r_bp": 1000,
+      "holding_basis": "D1_BARS",
+      "holding_sessions": 2,
+      "initial_stop": "95.0000",
+      "instrument_id": "G",
+      "last_stop": "100.5000",
+      "market": "US",
+      "name": null,
+      "name_blank_reason": "fixture",
+      "net_r_bp": 600,
+      "opened_at": "2026-09-01T14:00:00.000000Z",
+      "package_version": "1.0.0",
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "RECTANGLE",
+        "kind": "DETECTOR"
+      },
+      "path_metrics": {
+        "basis": "D1_SESSION_RANGE",
+        "blank_reason": null,
+        "capture_bp": 1250,
+        "mae_bp": -1000,
+        "mae_pct_bp": -50,
+        "mfe_bp": 8000,
+        "mfe_pct_bp": 400,
+        "status": "COMPLETE",
+        "unit": "R"
+      },
+      "per_share_risk": "5.0000",
+      "position_id": "ACCT:G",
+      "qty": "5",
+      "realized_pnl": "1.5000",
+      "sleeve": "SWING",
+      "slippage": null,
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "symbol": "G"
+    },
+    {
+      "avg_entry": "50.0000",
+      "avg_exit": "55.0000",
+      "blank_reason": null,
+      "candidate_id": "cand-H",
+      "closed_at": "2026-09-02T14:00:00.000000Z",
+      "currency": "USD",
+      "eligible": false,
+      "entry_date": "2026-09-01",
+      "exit_class": "HUMAN",
+      "exit_date": "2026-09-02",
+      "exit_family": "HUMAN",
+      "exits": [
+        {
+          "at": "2026-09-02T14:00:00.000000Z",
+          "cause": "HUMAN_PROTECT",
+          "class": "HUMAN",
+          "family": "HUMAN",
+          "post": {
+            "close_bp": null,
+            "complete": false,
+            "horizon": 10,
+            "max_high_bp": null,
+            "min_low_bp": null,
+            "path_bp": [],
+            "reclaim_session": null,
+            "reclaimed_entry": false,
+            "sessions": 0,
+            "unit": "PCT"
+          },
+          "post_blank_reason": null,
+          "price": "55.0000",
+          "qty": "2"
+        }
+      ],
+      "fees": "0.0000",
+      "gross_r_bp": null,
+      "holding_basis": "D1_BARS",
+      "holding_sessions": 2,
+      "initial_stop": null,
+      "instrument_id": "H",
+      "last_stop": null,
+      "market": "US",
+      "name": null,
+      "name_blank_reason": "fixture",
+      "net_r_bp": null,
+      "opened_at": "2026-09-01T14:00:00.000000Z",
+      "package_version": "1.0.0",
+      "path": {
+        "basis": "CANDIDATE_RECORD",
+        "blank_reason": null,
+        "code": "QUALITY",
+        "kind": "DISCOVERY_AXIS"
+      },
+      "path_metrics": {
+        "basis": "D1_SESSION_RANGE",
+        "blank_reason": null,
+        "capture_bp": 8333,
+        "mae_bp": -200,
+        "mae_pct_bp": -200,
+        "mfe_bp": 1200,
+        "mfe_pct_bp": 1200,
+        "status": "COMPLETE",
+        "unit": "PCT"
+      },
+      "per_share_risk": null,
+      "position_id": "ACCT:H",
+      "qty": "2",
+      "realized_pnl": "10.0000",
+      "sleeve": "ACCUMULATE",
+      "slippage": null,
+      "strategy_id": "ACC_HIDDEN_GEM",
+      "symbol": "H"
+    },
+    {
+      "avg_entry": "1000",
+      "avg_exit": "1100",
+      "blank_reason": null,
+      "candidate_id": "cand-E",
+      "closed_at": "2026-09-02T01:00:00.000000Z",
+      "currency": "KRW",
+      "eligible": true,
+      "entry_date": "2026-09-01",
+      "exit_class": "HOLDING_LIMIT",
+      "exit_date": "2026-09-02",
+      "exit_family": "TIME",
+      "exits": [
+        {
+          "at": "2026-09-02T01:00:00.000000Z",
+          "cause": "HOLDING_LIMIT",
+          "class": "HOLDING_LIMIT",
+          "family": "TIME",
+          "post": {
+            "close_bp": null,
+            "complete": false,
+            "horizon": 10,
+            "max_high_bp": null,
+            "min_low_bp": null,
+            "path_bp": [],
+            "reclaim_session": null,
+            "reclaimed_entry": false,
+            "sessions": 0,
+            "unit": "R"
+          },
+          "post_blank_reason": null,
+          "price": "1100",
+          "qty": "10"
+        }
+      ],
+      "fees": "15",
+      "gross_r_bp": 10000,
+      "holding_basis": "D1_BARS",
+      "holding_sessions": 2,
+      "initial_stop": "900",
+      "instrument_id": "E",
+      "last_stop": "900",
+      "market": "KR",
+      "name": null,
+      "name_blank_reason": "fixture",
+      "net_r_bp": 9850,
+      "opened_at": "2026-09-01T01:00:00.000000Z",
+      "package_version": "1.0.0",
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "MOMENTUM_52W",
+        "kind": "DETECTOR"
+      },
+      "path_metrics": {
+        "basis": "D1_SESSION_RANGE",
+        "blank_reason": null,
+        "capture_bp": 9090,
+        "mae_bp": -1000,
+        "mae_pct_bp": -100,
+        "mfe_bp": 11000,
+        "mfe_pct_bp": 1100,
+        "status": "COMPLETE",
+        "unit": "R"
+      },
+      "per_share_risk": "100",
+      "position_id": "ACCT:E",
+      "qty": "10",
+      "realized_pnl": "985",
+      "sleeve": "SWING",
+      "slippage": null,
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "symbol": "E"
+    },
+    {
+      "avg_entry": "1000",
+      "avg_exit": "980",
+      "blank_reason": null,
+      "candidate_id": "cand-F",
+      "closed_at": "2026-09-02T01:00:00.000000Z",
+      "currency": "KRW",
+      "eligible": false,
+      "entry_date": "2026-09-01",
+      "exit_class": "HUMAN",
+      "exit_date": "2026-09-02",
+      "exit_family": "HUMAN",
+      "exits": [
+        {
+          "at": "2026-09-02T01:00:00.000000Z",
+          "cause": "HUMAN_PROTECT",
+          "class": "HUMAN",
+          "family": "HUMAN",
+          "post": null,
+          "post_blank_reason": "완료 일봉 없음",
+          "price": "980",
+          "qty": "10"
+        }
+      ],
+      "fees": "10",
+      "gross_r_bp": -4000,
+      "holding_basis": "NONE",
+      "holding_sessions": null,
+      "initial_stop": "950",
+      "instrument_id": "F",
+      "last_stop": "950",
+      "market": "KR",
+      "name": null,
+      "name_blank_reason": "fixture",
+      "net_r_bp": -4200,
+      "opened_at": "2026-09-01T01:00:00.000000Z",
+      "package_version": "1.0.0",
+      "path": {
+        "basis": "RECOMPUTED_D1",
+        "blank_reason": null,
+        "code": "RECTANGLE",
+        "kind": "DETECTOR"
+      },
+      "path_metrics": {
+        "basis": "D1_SESSION_RANGE",
+        "blank_reason": "이 종목의 완료 일봉을 읽지 못함",
+        "capture_bp": null,
+        "mae_bp": null,
+        "mae_pct_bp": null,
+        "mfe_bp": null,
+        "mfe_pct_bp": null,
+        "status": "MISSING",
+        "unit": "R"
+      },
+      "per_share_risk": "50",
+      "position_id": "ACCT:F",
+      "qty": "10",
+      "realized_pnl": "-210",
+      "sleeve": "SWING",
+      "slippage": null,
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "symbol": "F"
+    }
+  ]
+}

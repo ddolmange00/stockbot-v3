@@ -31,6 +31,7 @@
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request |
 //! | `GET /api/v1/runtime/review?market=KR\|US` | `ui.runtime_review.v1` (plan/UI.md §18), read on request |
+//! | `GET /api/v1/runtime/review/attribution?market=KR\|US\|ALL&period=TODAY\|WEEK\|MONTH\|ALL` | `ui.runtime_review_attribution.v1` (plan/UI.md §18.1), read on request |
 //! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/runtime/instrument?market=&symbol=` | plan/UI.md §19 종목분석, read on request ([`super::analysis`]) |
 //! | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` (plan/UI.md §21) |
 //! | `GET /api/v1/atlas/relations?market=&code=[&depth=1\|2]` | `ui.relationship_graph.v1`, built per request from the importer's atlas index; unknown instrument `404` |
@@ -144,6 +145,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/screener", get(screener_model))
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
         .route("/api/v1/runtime/review", get(runtime_review))
+        .route(
+            "/api/v1/runtime/review/attribution",
+            get(runtime_review_attribution),
+        )
         .route("/api/v1/account", get(account_model))
         .route("/api/v1/system/data", get(system_data))
         .route("/api/v1/system/logs", get(system_logs))
@@ -835,6 +840,29 @@ async fn runtime_review(
         runtime::review::RUNTIME_REVIEW,
         |config, names, pairs, now| {
             runtime::review::review(config, names, last(pairs, "market"), now)
+        },
+    )
+    .await
+}
+
+async fn runtime_review_attribution(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::attribution::RUNTIME_REVIEW_ATTRIBUTION,
+        |config, names, pairs, now| {
+            runtime::attribution::attribution(
+                config,
+                names,
+                last(pairs, "market"),
+                last(pairs, "period"),
+                now,
+            )
         },
     )
     .await

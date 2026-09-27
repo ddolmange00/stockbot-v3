@@ -1445,6 +1445,57 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 닫힌 로트의 `position_state` 가 러너에서 CLOSED 로 남는지는 실데이터로 아직 확인 못 함(골든은 그 행이 없어 슬리브·1R 이 `null` + 사유).
 - legacy 연구 지표(R1·R2·R3)는 Python 장부 기준이라 가져오지 않았다 — Rust 러너 기준 생산자가 생기면 같은 칸에 싣는다.
 
+### 18.1 복기 귀인 — 시장 × 전략 × 검출기 × 청산 사유 `ui.runtime_review_attribution.v1` (정본: 이 절 · 2026-09-28)
+
+> 대표님(2026-09-27): "국장·미장 자동매매 복기할 때 각각의 스캔 전략들마다 결과가 있을 거고 시나리오가 있을 거고 포지션 관리가 있을 거고 — 어떤 스캔 전략이 성과가 안 좋았는지, 포지션 관리가 너무 별로였는지 그런 피드백을 해야 해. 각각."
+> `GET /api/v1/runtime/review/attribution?market=KR|US|ALL&period=TODAY|WEEK|MONTH|ALL`(기간 생략 = ALL) · 요청 때 읽음 · §16 읽기 규칙(읽기 전용 연결·세대 확인·소유 타입) 그대로. 생산 = `rust/stock-host/src/surface_http/runtime/attribution.rs`(읽기) + `attribution/kernel.rs`(순수 계산, 규칙 `review_attribution.v1` · 판정 `review_verdict.v1`). 판정은 **표시·기록만** — 전략 규칙·임계·사이징을 자동으로 바꾸지 않는다(STRATEGY §11 evidence-only).
+
+원천(러너 원장 → 입력):
+
+| 입력 | 원천 |
+|---|---|
+| 로트·체결·실현 손익(수수료·세금 차감) | `execution_lot_events` 를 러너와 같은 `LotLedger` 재구성으로(§18 과 같은 함수) |
+| 체결가·체결 시각 | 로트 이벤트 가격 · execd `fills.occurred_at_ns`(없으면 intent id 의 결정 시각 — 행 `blank_reason` 에 적음) |
+| 청산 사유 | 러너 매도 intent id `pm:<lot>:<cause>:<decision_at_ns>`(`composition::manage` `Decision::id`) — 못 읽으면 `UNKNOWN` |
+| 슬리브·최초/마지막 손절·1R·주당 위험 | 그 로트의 `position_state`(`PositionState`) |
+| 로트 → 후보 | 핀 `entry_decision_id` = `entry:<candidate_id>@<ns>` |
+| 깔때기 | `candidate_record`: 후보 → 시나리오 붙음(`ready_at`) → 트리거(진입 상태 `TRIGGERED`·`ORDER_PENDING`·`ACTIVE`) → 체결(그 후보에 핀된 로트) · 탈락 = 종결 사유 또는 `OPEN`(진행 중) |
+| 미진입 사후 | `no_trade_record` + `no_trade_outcome`(`no_trade_forward_d1.v1`, 수수료 전) — R>0 = 놓친 기회, R<0 = 피한 손실, `NOT_FILLED` 는 따로 |
+| 완료 일봉·달력 | 배포 설정 일봉 이력(`ShadowConfig::daily_history_reader` → 러너의 `LakeDailyBackfill`), 시장별 5분 캐시 |
+| **S04 검출기(박스 `RECTANGLE` · 52주 신고가 `MOMENTUM_52W`)** | **러너가 후보에 남기지 않는다(백엔드 공백 `detector_record`)** — 발견 시각까지의 완료 일봉으로 러너의 `derive::lane_breakout` 을 다시 돌려, 그 검출 시각이 후보의 `occurred_at` 과 같을 때만 귀속(`basis: RECOMPUTED_D1`). 다르면·일봉이 모자라면 `UNKNOWN` + 사유. 검출기 규칙이 없는 패키지(ACC)는 발견 축(`QUALITY` 등)이 경로 |
+
+청산 분류(`ExitClass`): 손절 사유(`PROTECTIVE_STOP`)는 그때의 손절로 나눈다 — 같은 로트에 TP2 매도가 먼저 있으면 `TRAIL_STOP`(추적 손절), TP1 이 먼저면 `BREAKEVEN_STOP`(TP1 뒤 본전 손절), 그 밖에 마지막 손절 > 최초 손절이면 `RAISED_STOP`(본전 무장·구조로 올린 손절), 같으면 `INITIAL_STOP`, 손절값을 모르면 `STOP_UNCLASSIFIED`. 나머지 = `PROTECTION_FALLBACK`(보호 기한) · `GIVEBACK` · `REVERSE_SIGNAL` · `TAKE_PROFIT_1` · `TAKE_PROFIT_2` · `TIME_STOP` · `HOLDING_LIMIT` · `HUMAN`(수동 보호 매도·감축) · `UNKNOWN`. 로트의 청산 사유 = 마지막 매도의 분류. `HUMAN`·`UNKNOWN` 로 끝난 로트는 전략 표본(`eligible`)에서 뺀다(STRATEGY §11 `alpha_eligible`).
+
+계산(모든 비율 = 정확한 유리수에서 bp 내림, 짝수 중앙값 = 가운데 둘 평균 내림, 평균은 n·중앙값과 함께만):
+
+- 순 R = 실현 손익(수수료·세금 차감) ÷ 진입 때 고정한 1R(스윙만) · 경로 R 단위 = 주당 위험(`per_share_risk`, 없으면 평균 진입 − 최초 손절). 적립(ACCUMULATE)은 R 없음 → 경로는 진입가 대비 % (`unit: PCT`), R 판정 제외.
+- MFE/MAE = 진입 세션 ~ 청산 세션 완료 일봉의 최고가 − 평균 진입 / 최저가 − 평균 진입(`D1_SESSION_RANGE` — 진입·청산일 봉 전체라 상한 추정, 분봉 경로 생산자 없음 = `gaps.intraday_path`) · 청산 효율 = (평균 청산 − 평균 진입) ÷ MFE(MFE > 0 일 때만).
+- 청산 뒤 경로 = 매도마다 다음 완료 10 세션의 종가·최고·최저(청산가 대비 R) · 진입가 회복 여부·세션. 10 세션이 다 차기 전은 `complete: false` 로 집계에서 뺀다. 손절 후 반등 = `INITIAL_STOP`·`PROTECTION_FALLBACK` · 익절 후 추가 상승 = `TAKE_PROFIT_1/2`·`TRAIL_STOP`·`GIVEBACK` · 시간 손절 후 = `TIME_STOP`·`HOLDING_LIMIT`.
+- 성과 = 청산·전략 청산 수·승/패/본전·승률 · R(n·평균·중앙·평균 이익/손실·R 기준 PF·누적 R 최대 낙폭) · 통화별 금액(순손익·수수료·수수료 전·총이익/손실·PF·누적 최대 낙폭·슬리피지는 전 체결이 가졌을 때만) · 보유 세션(완료 일봉 수, 없으면 러너 `sessions_seen`). **비용 뺀 값을 순수익이라 부르지 않는다** — 금액 블록 `basis: NET_OF_FEES_AND_TAX`, 미진입 사후 `basis: GROSS_NO_FEES`.
+- 기간 = 시장 현지 날짜(거래 = 청산일, 후보 = 발견일, 미진입 = 결정일) · `TODAY` 오늘 · `WEEK` 최근 7일 · `MONTH` 최근 30일 · `ALL`. `ALL` 시장 = 국장·미장 각 행 + `combined`(전략×경로, R·건수만 합치고 금액은 통화별로 따로 — 환산 없음).
+
+판정표 `review_verdict.v1`(임계 = [prior], 측정 뒤 월간 창에서만 조정 · 표본 미달 = `INSUFFICIENT_SAMPLE` + "표본 부족 n/N" — 결론 없음):
+
+| 코드 | 표본(게이트) | 발화 조건 | 성격 |
+|---|---|---|---|
+| `NEGATIVE_EXPECTANCY` | R 있는 전략 청산 ≥ 30(STRATEGY §11 `REVIEW`) | 평균 순 R < 0 ∧ 중앙 순 R < 0 | 경고 |
+| `POSITIVE_EXPECTANCY` | 같음 | 평균 > 0 ∧ 중앙 > 0 | 정보 |
+| `LOW_EXIT_CAPTURE` | MFE ≥ 1R 이고 경로 완결인 로트 ≥ 20 | 청산 효율 중앙 < 40% | 경고 |
+| `STOP_TOO_TIGHT` | 최초 손절·보호 기한 청산의 10 세션 경로 완결 ≥ 15 | 진입가 회복 비율 ≥ 50% | 경고 |
+| `EARLY_TAKE_PROFIT` | 익절류 청산의 10 세션 경로 완결 ≥ 15 | 청산 뒤 최고가 − 청산가 중앙 ≥ +1R | 경고 |
+| `TIME_STOP_PREMATURE` | 시간·보유 한도 청산 경로 완결 ≥ 10 | 10 세션 뒤 종가 − 청산가 중앙 ≥ +0.5R | 경고 |
+| `TIME_STOP_PROTECTIVE` | 같음 | 중앙 ≤ −0.5R | 정보 |
+| `ENTRY_FILTER_COSTLY` | 체결됐을 미진입 라벨 ≥ 30 | 놓친 R 합 > 피한 R 합(수수료 전) | 경고 |
+| `ENTRY_FILTER_PROTECTIVE` | 같음 | 피한 R 합 > 놓친 R 합 | 정보 |
+
+판정 행 = `code · rule · severity · status(FIRED|NOT_FIRED|INSUFFICIENT_SAMPLE) · sample · n · required · metric · value_bp(표본 미달이면 null) · threshold_bp · text`(서버가 쓴 한국어 문장 — 화면은 옮기기만).
+
+모델 `ui.runtime_review_attribution.v1` = `market · period{code, dates[{market, from, to}], basis} · rules{attribution, verdict, post_exit_sessions, path_basis, r_basis, gates[]} · accounts[{market, account_id, currency, blank_reason}] · totals[] · groups[] · combined[]|null · trades[] · trades_total_count · trades_truncated · bars[{market, status(OK|PARTIAL|UNREADABLE|NOT_NEEDED), instruments, with_bars, missing[], blank_reason}] · gaps[{field, reason}] · row_defects[] · blank_reason`. 묶음(`groups`·`combined`·`totals`, 키 `시장|전략|경로`, 합계는 `시장||`·`ALL||`) = `key · market · strategy_id · path{kind, code, basis, blank_reason} · funnel{candidates, scenario_ready, triggered, filled, conversion{scenario_bp, trigger_bp, fill_bp}, drops[{stage(SCENARIO|TRIGGER|FILL), reason, count}]} · no_trade{records, by_reason[9], labeled, pending, not_filled, flat, missed{n, r_sum_bp, median_bp}, avoided{…}, basis} · performance{…} · management{exits[{class, family, exits, lots_closed, net_r}], mfe, mae, capture{n, median, p25, p75, room_1r}, after_stop, after_take, after_time, horizon_sessions, path_basis} · verdicts[] · fired · sample{eligible, required}`. 거래 행 = 로트 하나(최근 청산 300) — `path_metrics{status(COMPLETE|PARTIAL|MISSING), unit, mfe_bp, mae_bp, capture_bp, …}` · `exits[{class, cause, qty, price, at, post{sessions, complete, path_bp[], max_high_bp, min_low_bp, close_bp, reclaimed_entry, reclaim_session}}]`.
+
+검증: `tests/review_attribution_kernel.rs`(손으로 계산한 기대값 — 최초 손절 뒤 회복·TP1 뒤 본전 손절·TP1→TP2→추적·시간 손절·보유 한도·수동·미장 올린 손절(가격 자리수 4)·미장 적립(%), 표본 29/30 경계에서 판정이 막히고 열림) · `tests/surface_review_attribution.rs`(world 쓰기 경로로 만든 원장 — 러너 intent id 문법·핀·후보·미진입 라벨, 검출기 재계산) · 골든 `runtime_review_attribution_{kr,us,all}.json`(데스크 FIXTURE) · `review_attribution_kernel.json`.
+
+백엔드 공백(러너 쪽 생산자 필요): 후보의 검출기 기록(`detector_record`) · 보유 중 분봉 경로(`intraday_path`) · 수수료/세금 분리(`tax_split`) · 적립 자본 수익 지표(`accumulate_returns`).
+
 ## 19 단계 3 계약 — 종목분석 조회 모델 v1 (정본: 이 절 · 2026-09-26)
 
 > 원천 세 가지를 한 종목으로 묶는다 — 저장 분석 정본(`LEGACY_IMPORT`, Python 분석 워커가 쓴 `data/observe/company_analysis/<M>_<S>.json`) · lake 완료 일봉(`data/lake/canonical/bars/market=<M>/tf=D1`, 커밋 세대 읽기) · Rust Shadow 러너 사실(`RUNTIME`, §16 읽기 전용 어댑터). 국장·미장 같은 배치·같은 깊이. §14 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한)을 상속한다. 모두 **요청 때 읽는다**(async 스레드 밖, 쓰기·쓰기 잠금·프로세스 기동 0) — 종목 수만큼 미리 물질화하지 않는다.

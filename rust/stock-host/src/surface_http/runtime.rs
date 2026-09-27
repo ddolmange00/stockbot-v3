@@ -16,6 +16,7 @@
 //! Capital is per market: a market model carries that market's account rows
 //! only.
 
+pub mod attribution;
 pub mod display;
 pub mod read;
 pub mod review;

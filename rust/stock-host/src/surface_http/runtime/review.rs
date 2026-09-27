@@ -266,10 +266,10 @@ fn share_bp(part: Sum, whole: Sum) -> Value {
 // ── the account's home ──────────────────────────────────────────────────────
 
 /// The market's account and the deployment holding it.
-struct Home<'o> {
-    runtime: &'o Connection,
-    execution: Option<&'o Connection>,
-    account: read::Account,
+pub(super) struct Home<'o> {
+    pub(super) runtime: &'o Connection,
+    pub(super) execution: Option<&'o Connection>,
+    pub(super) account: read::Account,
 }
 
 fn accounts_of(conn: &Connection, market: &str) -> rusqlite::Result<Vec<read::Account>> {
@@ -298,7 +298,10 @@ fn accounts_of(conn: &Connection, market: &str) -> rusqlite::Result<Vec<read::Ac
 }
 
 /// The one deployment holding `market`'s account, or why there is none.
-fn home<'o>(opened: &'o Opened, market: &str) -> Result<Result<Home<'o>, String>, Refused> {
+pub(super) fn home<'o>(
+    opened: &'o Opened,
+    market: &str,
+) -> Result<Result<Home<'o>, String>, Refused> {
     let mut found: Vec<Home<'o>> = Vec::new();
     for (_, runtime, execution) in &opened.deployments {
         let Some(conn) = runtime else { continue };
@@ -327,7 +330,7 @@ fn home<'o>(opened: &'o Opened, market: &str) -> Result<Result<Home<'o>, String>
     }))
 }
 
-fn defects_json(defects: &[Defect]) -> Value {
+pub(super) fn defects_json(defects: &[Defect]) -> Value {
     Value::Array(
         defects
             .iter()
@@ -339,7 +342,7 @@ fn defects_json(defects: &[Defect]) -> Value {
 // ── position states ─────────────────────────────────────────────────────────
 
 /// Every `position_state` row of one account, through `PositionState`.
-fn positions_of(
+pub(super) fn positions_of(
     conn: &Connection,
     account_id: &str,
     defects: &mut Vec<Defect>,
@@ -408,35 +411,39 @@ fn positions_of(
 // ── the lot ledger ──────────────────────────────────────────────────────────
 
 /// One fill applied to a lot.
-struct LotFill {
-    fill_id: String,
-    side: &'static str,
-    qty: Fixed,
-    fee: Fixed,
+pub(super) struct LotFill {
+    pub(super) fill_id: String,
+    pub(super) side: &'static str,
+    pub(super) qty: Fixed,
+    pub(super) fee: Fixed,
+    /// The intent the share was carried by (the runner's order key).
+    pub(super) intent_id: String,
+    /// The allocator's signed slippage, when a reference price was given.
+    pub(super) slippage: Option<Fixed>,
 }
 
 /// One lot of the account's replayed `LotLedger`.
-struct LotView {
-    instrument_id: String,
-    lot_id: String,
-    closed: bool,
-    realized: Fixed,
-    accrued_fee: Fixed,
+pub(super) struct LotView {
+    pub(super) instrument_id: String,
+    pub(super) lot_id: String,
+    pub(super) closed: bool,
+    pub(super) realized: Fixed,
+    pub(super) accrued_fee: Fixed,
     book: Option<&'static str>,
     intervention: &'static str,
-    strategy: String,
-    package_version: String,
+    pub(super) strategy: String,
+    pub(super) package_version: String,
     scenario_id: String,
     scenario_revision: u32,
-    entry_decision_id: String,
-    fills: Vec<LotFill>,
+    pub(super) entry_decision_id: String,
+    pub(super) fills: Vec<LotFill>,
 }
 
 /// Every lot of `account_id`, replayed per instrument from
 /// `execution_lot_events` by the runtime's own ledger rebuild. An instrument
 /// whose events do not replay is a defect; its lots are absent, and the
 /// ledger is then not whole (`Err` in the second slot names them).
-fn ledger(
+pub(super) fn ledger(
     conn: &Connection,
     account_id: &str,
     defects: &mut Vec<Defect>,
@@ -492,6 +499,8 @@ fn ledger(
                             side: a.side().code(),
                             qty: a.allocated_qty(),
                             fee: a.allocated_fee(),
+                            intent_id: a.intent_id().as_str().to_string(),
+                            slippage: a.allocated_slippage(),
                         })
                         .collect(),
                 });
@@ -513,7 +522,10 @@ fn fill_prices(conn: &Connection, account_id: &str) -> rusqlite::Result<BTreeMap
 }
 
 /// broker `fill_id → occurred_at_ns` of the account's execd fills (a lot event names the broker fill).
-fn fill_times(conn: &Connection, account_id: &str) -> rusqlite::Result<BTreeMap<String, i64>> {
+pub(super) fn fill_times(
+    conn: &Connection,
+    account_id: &str,
+) -> rusqlite::Result<BTreeMap<String, i64>> {
     let mut stmt = conn.prepare(
         "SELECT broker_fill_id, occurred_at_ns FROM fills WHERE account_id = ?1 AND broker_fill_id IS NOT NULL",
     )?;
