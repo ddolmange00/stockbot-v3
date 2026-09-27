@@ -1,0 +1,89 @@
+/**
+ * 차트 확대·이동 계산(2026-09-28 폰 피드백) — 핀치/휠의 기준점 고정, 끝 넘침 자르기, 가로/세로 판정, 기간 단추의 봉 수.
+ */
+import { describe, expect, it } from 'vitest';
+import type { Bar } from '../../data/instrument';
+import { clampWindow, gestureAxis, panEnd, periodSpan, periodsFor, priceRange, zoomWindow } from './chart';
+
+const bar = (date: string, time?: string): Bar => ({ date, open: '1', high: '1', low: '1', close: '1', volume: 0, turnover: null, quality: 'HEALTHY', ...(time ? { time } : {}) });
+
+function days(from: string, n: number): Bar[] {
+  const out: Bar[] = [];
+  const d = new Date(`${from}T00:00:00Z`);
+  while (out.length < n) {
+    const wd = d.getUTCDay();
+    if (wd !== 0 && wd !== 6) out.push(bar(d.toISOString().slice(0, 10)));
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  return out;
+}
+
+describe('확대·이동', () => {
+  it('확대하면 기준점 아래의 봉이 제자리에 남는다(가운데 기준 두 배 확대)', () => {
+    const z = zoomWindow(500, { from: 100, to: 220 }, 0.5, 0.5);
+    const w = clampWindow(500, z.end, z.span);
+    expect(w).toEqual({ from: 130, to: 190 });
+  });
+
+  it('핀치 중심이 옮겨 가면 확대와 함께 이동한다 — 왼쪽 끝 봉을 오른쪽 끝으로', () => {
+    const z = zoomWindow(500, { from: 200, to: 320 }, 0, 1, 1);
+    expect(clampWindow(500, z.end, z.span)).toEqual({ from: 80, to: 200 });
+  });
+
+  it('축소는 전체 봉 수를, 확대는 최소 10봉을 넘지 않고, 끝을 넘은 창은 안으로 잘린다', () => {
+    const out = zoomWindow(200, { from: 150, to: 200 }, 1, 10);
+    expect(out.span).toBe(200);
+    expect(clampWindow(200, out.end, out.span)).toEqual({ from: 0, to: 200 });
+    const tight = zoomWindow(200, { from: 150, to: 200 }, 0.5, 0.01);
+    expect(tight.span).toBe(10);
+    expect(clampWindow(200, 1e9, 60)).toEqual({ from: 140, to: 200 });
+  });
+
+  it('가로 드래그: 오른쪽으로 끌면 과거 쪽 — 봉 폭 단위로 반올림', () => {
+    expect(panEnd(200, 30, 3)).toBe(190);
+    expect(panEnd(200, -31, 3)).toBe(210);
+    expect(panEnd(200, 30, 0)).toBe(200);
+  });
+
+  it('가격 축: 확대한 창의 봉 기준 — 먼 참고 선(지지·저항·52주)은 축을 늘리지 않고, 러너 레벨은 3배 안이면 넣는다', () => {
+    const bars = [100, 110].map((v) => ({ bar: bar('2026-09-01'), o: v, h: v + 5, l: v - 5, c: v, v: 0 }));
+    // 봉 범위 95–115(폭 20): 참고 선 125 는 1/4(120) 밖 → 제외, 119 는 안 → 포함. 레벨 160 은 3배(175) 안 → 포함.
+    const far = priceRange(bars, [], [125]);
+    expect(far.hi).toBeCloseTo(115 + 20 * 0.04);
+    const close = priceRange(bars, [], [119]);
+    expect(close.hi).toBeCloseTo(119 + 24 * 0.04);
+    expect(priceRange(bars, [160]).hi).toBeCloseTo(160 + 65 * 0.04);
+  });
+
+  it('방향 판정: 문턱 안 = 모름, 가로 우세 = 차트 이동, 세로 우세 = 페이지 스크롤', () => {
+    expect(gestureAxis(3, 4)).toBe('pending');
+    expect(gestureAxis(12, 5)).toBe('x');
+    expect(gestureAxis(-5, 20)).toBe('y');
+  });
+});
+
+describe('기간 단추', () => {
+  it('일봉 = 마지막 거래일에서 달력 개월 수만큼(주말 없이 센 봉 수)', () => {
+    const bars = days('2025-01-01', 600).filter((b) => b.date <= '2026-09-25');
+    expect(bars.at(-1)!.date).toBe('2026-09-25');
+    expect(periodsFor(bars)).toEqual(['3M', '6M', '1Y', 'ALL']);
+    const firstOf = (p: '3M' | '6M' | '1Y') => bars[bars.length - periodSpan(bars, p)].date;
+    expect(firstOf('3M')).toBe('2026-06-26');
+    expect(firstOf('6M')).toBe('2026-03-26');
+    expect(firstOf('1Y')).toBe('2025-09-26');
+    expect(periodSpan(bars, 'ALL')).toBe(bars.length);
+  });
+
+  it('봉이 기간보다 짧으면 전부', () => {
+    expect(periodSpan(days('2026-09-01', 20), '1Y')).toBe(20);
+    expect(periodSpan([], '3M')).toBe(0);
+  });
+
+  it('분봉 = 마지막 N개 거래일의 봉', () => {
+    const bars = ['2026-09-24', '2026-09-25', '2026-09-26'].flatMap((d) => ['09:00', '09:05', '09:10'].map((t) => bar(d, t)));
+    expect(periodsFor(bars)).toEqual(['1D', '3D', '5D', 'ALL']);
+    expect(periodSpan(bars, '1D')).toBe(3);
+    expect(periodSpan(bars, '3D')).toBe(9);
+    expect(periodSpan(bars, '5D')).toBe(9);
+  });
+});

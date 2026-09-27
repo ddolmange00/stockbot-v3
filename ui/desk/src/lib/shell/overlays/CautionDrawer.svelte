@@ -39,6 +39,11 @@
     {/if}
   {/snippet}
 
+  <!-- 폰에서는 주의 띠를 접고 마스터 경보(!)만 두므로, 띠의 [확인]을 여기서도 한다(PC 도 같은 동작). -->
+  {#if caution.lamp === 'blink'}
+    <p class="ackrow"><button type="button" class="ack" onclick={() => caution.acknowledge()}>모두 확인</button></p>
+  {/if}
+
   {#if connection.length}
     <section>
       <h3>연결</h3>
@@ -171,6 +176,22 @@
 {/snippet}
 
 <style>
+  .ackrow {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 12px;
+  }
+
+  .ack {
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1px solid var(--warn);
+    border-radius: var(--r-chip);
+    font-size: var(--fs-13);
+    color: var(--ink);
+    background: var(--bg);
+  }
+
   section + section {
     margin-top: 24px;
   }

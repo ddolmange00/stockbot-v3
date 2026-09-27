@@ -564,7 +564,7 @@
 
     .t3 {
       grid-area: t3;
-      height: 36px;
+      height: 40px;
       border-top: 1px solid var(--line);
       margin: 0 -12px;
       padding: 0 8px;
@@ -582,6 +582,21 @@
 
     .mode {
       width: 88px;
+      height: 40px;
+    }
+
+    /* 손가락 누름 영역 40px 이상(2026-09-28 폰 점검). */
+    .search,
+    .theme,
+    .lamp {
+      width: 40px;
+      height: 40px;
+    }
+
+    .mark {
+      min-width: 40px;
+      min-height: 40px;
+      justify-content: center;
     }
   }
 

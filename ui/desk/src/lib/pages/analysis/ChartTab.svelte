@@ -194,4 +194,17 @@
   .pins button:hover {
     text-decoration: underline;
   }
+
+  /* 손가락: 공시 줄 전체 높이를 누름 영역으로(40px 이상). */
+  @media (pointer: coarse) {
+    .pins li {
+      align-items: center;
+      padding: 0;
+    }
+
+    .pins button {
+      flex: 1 1 auto;
+      min-height: 40px;
+    }
+  }
 </style>

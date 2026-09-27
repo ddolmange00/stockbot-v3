@@ -65,6 +65,19 @@
     cursor: inherit;
   }
 
+  /* 손가락: 보이는 점은 그대로, 누르는 영역만 가상 요소로 40px 가까이 넓힌다(배치 불변). */
+  @media (pointer: coarse) {
+    .mk:not(.passive) {
+      position: relative;
+    }
+
+    .mk:not(.passive)::before {
+      content: '';
+      position: absolute;
+      inset: -13px;
+    }
+  }
+
   .mk.with-text {
     padding-right: 2px;
   }

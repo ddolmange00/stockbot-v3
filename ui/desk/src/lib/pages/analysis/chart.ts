@@ -30,12 +30,99 @@ export function decimals(bars: readonly Bar[]): number {
   return Math.min(most, 4);
 }
 
-/** 보이는 구간 [from, to) — 길이 `span`(최소 `min`)을 `end` 에서 끝나게, 전체 안으로 자른다. */
+/** 보이는 구간 [from, to) — 길이 `span`(최소 `min`)을 `end` 에서 끝나게, 전체 안으로 자른다. span·end 는 소수여도 된다(정수 봉으로 반올림). */
 export function clampWindow(total: number, end: number, span: number, min = 10): { from: number; to: number } {
   if (total <= 0) return { from: 0, to: 0 };
-  const width = Math.max(Math.min(span, total), Math.min(min, total));
+  const width = Math.round(Math.max(Math.min(span, total), Math.min(min, total)));
   const to = Math.min(Math.max(Math.round(end), width), total);
   return { from: to - width, to };
+}
+
+/**
+ * 확대·축소(휠 · 핀치) — 기준점 `anchorFrac`(보이는 폭 안의 0–1 위치)에 있던 봉이 `targetFrac` 위치에 오도록 폭을 `factor` 배로.
+ * 핀치는 두 손가락 중심이 움직이면 targetFrac 이 달라져 확대와 이동을 한 번에 한다. 결과는 `clampWindow` 에 그대로 넘길 end·span.
+ */
+export function zoomWindow(
+  total: number,
+  view: { from: number; to: number },
+  anchorFrac: number,
+  factor: number,
+  targetFrac = anchorFrac,
+  min = 10,
+): { end: number; span: number } {
+  const width = view.to - view.from;
+  if (total <= 0 || width <= 0 || !Number.isFinite(factor) || factor <= 0) return { end: view.to, span: width };
+  const span = Math.max(Math.min(min, total), Math.min(total, width * factor));
+  const anchor = view.from + clamp01(anchorFrac) * width;
+  const from = anchor - clamp01(targetFrac) * span;
+  return { end: from + span, span };
+}
+
+/** 가로 드래그 이동 — 손가락/커서가 `dx` 픽셀 오른쪽으로 가면 과거 쪽(end 감소)으로. */
+export function panEnd(startEnd: number, dx: number, step: number): number {
+  return step > 0 ? startEnd - Math.round(dx / step) : startEnd;
+}
+
+function clamp01(v: number): number {
+  return Math.min(1, Math.max(0, Number.isFinite(v) ? v : 0.5));
+}
+
+/** 터치 첫 움직임의 방향 판정 — 가로면 차트 이동, 세로면 페이지 스크롤에 양보, 문턱 안이면 아직 모름. */
+export function gestureAxis(dx: number, dy: number, threshold = 8): 'pending' | 'x' | 'y' {
+  if (Math.hypot(dx, dy) < threshold) return 'pending';
+  return Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+}
+
+export type Period = '3M' | '6M' | '1Y' | '1D' | '3D' | '5D' | 'ALL';
+
+/** 시간틀에 맞는 기간 단추 — 일봉 = 달력 개월, 분봉 = 거래일 수. */
+export function periodsFor(bars: readonly Bar[]): Period[] {
+  return bars.some((b) => b.time) ? ['1D', '3D', '5D', 'ALL'] : ['3M', '6M', '1Y', 'ALL'];
+}
+
+export const PERIOD_LABEL: Readonly<Record<Period, string>> = { '3M': '3개월', '6M': '6개월', '1Y': '1년', '1D': '1일', '3D': '3일', '5D': '5일', ALL: '전체' };
+
+/**
+ * 기간 단추의 봉 수 — 마지막 봉에서 거꾸로 센다(서버 봉의 날짜만 본다, 봉을 만들지 않는다).
+ * 일봉: 마지막 거래일에서 N개월 전 같은 날 이후의 봉. 분봉: 마지막 N개 거래일의 봉. 전체 = 모든 봉.
+ */
+export function periodSpan(bars: readonly Bar[], period: Period): number {
+  const n = bars.length;
+  if (n === 0 || period === 'ALL') return n;
+  if (period === '1D' || period === '3D' || period === '5D') {
+    const days = Number(period[0]);
+    let seen = 0;
+    let prev: string | null = null;
+    for (let i = n - 1; i >= 0; i--) {
+      if (bars[i].date !== prev) {
+        prev = bars[i].date;
+        seen += 1;
+        if (seen > days) return n - 1 - i;
+      }
+    }
+    return n;
+  }
+  const months = period === '3M' ? 3 : period === '6M' ? 6 : 12;
+  const cutoff = monthsBefore(bars[n - 1].date, months);
+  if (cutoff === null) return n;
+  let count = 0;
+  for (let i = n - 1; i >= 0 && bars[i].date > cutoff; i--) count += 1;
+  return count;
+}
+
+/** "YYYY-MM-DD" 에서 N개월 전(말일 넘침은 그 달 말일로). 형식이 다르면 null. */
+function monthsBefore(date: string, months: number): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return null;
+  let y = Number(m[1]);
+  let mo = Number(m[2]) - months;
+  while (mo <= 0) {
+    mo += 12;
+    y -= 1;
+  }
+  const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  const d = Math.min(Number(m[3]), last);
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
 /** 가격 축 눈금(보기 좋은 간격 1·2·5×10^k). */
@@ -49,16 +136,26 @@ export function ticks(lo: number, hi: number, count = 5): number[] {
   return out;
 }
 
-/** 보이는 봉과 레벨의 가격 범위(위아래 여유 4%). 레벨은 보이는 봉 범위의 3배 밖이면 넣지 않는다(축이 눌려 봉이 사라지지 않게). */
-export function priceRange(bars: readonly PlotBar[], levels: readonly number[]): { lo: number; hi: number } {
+/**
+ * 보이는 봉과 레벨의 가격 범위(위아래 여유 4%). 레벨은 보이는 봉 범위의 3배 밖이면 넣지 않는다(축이 눌려 봉이 사라지지 않게).
+ * `near`(지지·저항·52주 고저 같은 참고 선)는 보이는 봉 범위의 1/4 안일 때만 넣는다 — 확대한 창에서 먼 참고 선이 축을 늘려
+ * 봉을 눌러 버리지 않게(범위 밖 선은 그리지 않는다).
+ */
+export function priceRange(bars: readonly PlotBar[], levels: readonly number[], near: readonly number[] = []): { lo: number; hi: number } {
   if (bars.length === 0) return { lo: 0, hi: 1 };
   let lo = Math.min(...bars.map((b) => b.l));
   let hi = Math.max(...bars.map((b) => b.h));
   const span = hi - lo || Math.abs(hi) || 1;
-  for (const p of levels) {
-    if (p >= lo - span * 3 && p <= hi + span * 3) {
-      lo = Math.min(lo, p);
-      hi = Math.max(hi, p);
+  const [barLo, barHi] = [lo, hi];
+  for (const [list, reach] of [
+    [levels, 3],
+    [near, 0.25],
+  ] as const) {
+    for (const p of list) {
+      if (p >= barLo - span * reach && p <= barHi + span * reach) {
+        lo = Math.min(lo, p);
+        hi = Math.max(hi, p);
+      }
     }
   }
   const pad = (hi - lo || span) * 0.04;

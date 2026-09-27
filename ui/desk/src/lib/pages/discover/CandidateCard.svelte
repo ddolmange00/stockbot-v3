@@ -20,6 +20,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
+  import Info from '../../widgets/Info.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import Term from '../../widgets/Term.svelte';
   import CandleChart, { type Level } from '../analysis/CandleChart.svelte';
@@ -196,10 +197,10 @@
       <h4>점수 3축</h4>
       <ul class="scores tnum">
         {#each [['context', w.scores.context], ['swing', w.scores.swing], ['intraday', w.scores.intraday]] as [k, v] (k)}
+          {@const name = k === 'context' ? '종합' : k === 'swing' ? '스윙' : '장중'}
           <li>
-            <span class="sk">{k === 'context' ? '종합' : k === 'swing' ? '스윙' : '장중'}</span>
+            <span class="sk">{name}<Info text={say('scoreMeaning', k as string)} label="{name} 점수의 뜻" /></span>
             <b class="sv">{scoreText(v as number | null)}</b>
-            <span class="dim small">{say('scoreMeaning', k as string)}</span>
           </li>
         {/each}
       </ul>
@@ -219,15 +220,12 @@
 
       {#if w.grade}
         {@const g = w.grade}
-        <h4>등급 {g.grade ?? '—'} — 5축 중 {g.axes_hit.length}축 적중 <span class="dim small">(A ≥ 3 · B ≥ 2)</span></h4>
+        {@const gradeNote = `A ≥ 3축 · B ≥ 2축 적중. 등급 근거: ${say('basis', g.basis)}${g.measurement ? ` · 검증 계약 ${g.measurement.horizon_days ?? '—'}일 뒤 순위 상관, 월 ${g.measurement.min_observations ?? '—'}회 이상 관측 뒤 판정` : ''} · 등급은 랭킹·사이징·진입에 쓰지 않음(가중 0)`}
+        <h4>등급 {g.grade ?? '—'} — 5축 중 {g.axes_hit.length}축 적중 <Info text={gradeNote} label="등급 규칙" /></h4>
         <ul class="grade-axes">
-          {#each g.axes_hit as a (a)}<li><span class="ok">적중</span> <Term domain="axis" code={a} /> <span class="dim small">— {say('gradeAxisRule', a)}</span></li>{/each}
-          {#each g.axes_missing as a (a)}<li><span class="miss">못 잼</span> <Term domain="axis" code={a} /> <span class="dim small">— {say('gradeAxisRule', a)}</span></li>{/each}
+          {#each g.axes_hit as a (a)}<li><span class="ok">적중</span> <Term domain="axis" code={a} /><Info text={say('gradeAxisRule', a)} label="적중 규칙" /></li>{/each}
+          {#each g.axes_missing as a (a)}<li><span class="miss">못 잼</span> <Term domain="axis" code={a} /><Info text={say('gradeAxisRule', a)} label="적중 규칙" /></li>{/each}
         </ul>
-        <p class="dim small">
-          등급 근거: <Term domain="basis" code={g.basis} />{#if g.measurement}{' · '}검증 계약 {g.measurement.horizon_days ?? '—'}일 뒤 순위 상관, 월 {g.measurement.min_observations ?? '—'}회 이상 관측 뒤 판정{/if}
-          · 등급은 랭킹·사이징·진입에 쓰지 않음(가중 0)
-        </p>
       {/if}
     {:else if d && !d.found}
       <p class="blank">{d.blank_reason ?? '스캔 근거 없음'}</p>
@@ -325,7 +323,7 @@
     <h3 id="ch-{symbol}"><span class="eb">D</span>일봉</h3>
     {#if quick}
       {#if quick.mini.bars && quick.mini.bars.length}
-        <CandleChart bars={quick.mini.bars} levels={chartLevels} height={180} interactive={false} initialSpan={60} label="{symbol} 최근 일봉 {quick.mini.bars.length}개" />
+        <CandleChart bars={quick.mini.bars} levels={chartLevels} height={200} initialSpan={60} label="{symbol} 최근 일봉 {quick.mini.bars.length}개" />
         <p class="dim small tnum">일봉 {quick.mini.bars.length}개 · 마지막 거래일 {quick.mini.last_trade_date ?? '—'}</p>
       {:else}
         <p class="dim small">{quick.mini.bars_blank_reason ?? '일봉 없음'}</p>
@@ -537,11 +535,6 @@
   .sk {
     color: var(--ink3);
     font-size: var(--fs-13);
-  }
-
-  .scores li > .dim {
-    flex: 1 1 100%;
-    min-width: 0;
   }
 
   .sv {

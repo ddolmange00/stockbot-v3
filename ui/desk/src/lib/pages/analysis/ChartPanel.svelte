@@ -158,6 +158,14 @@
     min-width: 0;
   }
 
+  /* 차트 주변 단추·범례는 누르거나 끌어도 글자가 선택되지 않는다(폰에서 차트 제스처가 번져 선택·복사 메뉴가 뜨던 문제). */
+  .bar,
+  .legend {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
   .bar {
     display: flex;
     flex-wrap: wrap;
@@ -188,6 +196,14 @@
     color: var(--ink);
     border-color: var(--ink3);
     background: var(--s2);
+  }
+
+  @media (pointer: coarse) {
+    .tf,
+    .ov {
+      min-height: 40px;
+      padding: 0 12px;
+    }
   }
 
   .ov:disabled {

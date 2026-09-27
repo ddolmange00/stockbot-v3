@@ -196,41 +196,11 @@
     background: var(--s1);
   }
 
-  /* 폰: 두 줄 고정(램프·라벨·단추 / 문장) — 상태가 바뀌어도 띠 높이가 같아 아래 화면이 밀리지 않는다. */
+  /* 폰: 띠를 접는다(2026-09-28 대표님 — 고정 머리 안의 두 줄 띠가 페이지·섹션 제목을 덮음, 주의 문구 최소화).
+     상태는 상단 바 오른쪽 마스터 경보(!) 하나로 — 누르면 주의 목록 드로어(모두 확인 포함). 스크린리더 알림(aria-live)은 그대로. */
   @media (max-width: 760px) {
     .annun {
-      display: grid;
-      grid-template-columns: auto minmax(0, 1fr) auto;
-      grid-template-rows: 30px 22px;
-      grid-template-areas:
-        'lamp label acts'
-        'text text text';
-      align-items: center;
-      column-gap: var(--sp-8);
-      row-gap: 0;
-      height: calc(52px + 12px);
-      padding: 6px var(--gutter);
-    }
-
-    .lamp {
-      grid-area: lamp;
-    }
-
-    .label {
-      grid-area: label;
-      width: auto;
-    }
-
-    .text {
-      grid-area: text;
-    }
-
-    .acts {
-      grid-area: acts;
-    }
-
-    .ack {
-      height: 28px;
+      display: none;
     }
   }
 </style>
