@@ -206,6 +206,12 @@ pub struct PathsDecl {
     pub calendar: PathBuf,
     /// `stockbot_benchmarks.v1`.
     pub benchmarks: PathBuf,
+    /// Where the `acc_inputs.v1` snapshots are written
+    /// (`python/stockbot_io/jobs/ingest_acc_inputs.py --out-dir`): required
+    /// when a package declares `HIDDEN_GEM.GRADE`, which the host then grades
+    /// from them (`composition/acc_inputs.rs`). It may not exist yet.
+    #[serde(default)]
+    pub acc_inputs: Option<PathBuf>,
     /// The collector's `--env-file`; passed through, never read.
     pub collector_env_file: PathBuf,
     /// The strategy sources to register and activate.
@@ -1113,7 +1119,12 @@ fn shadow_config(
                 "weekly_from_daily": plan.weekly,
                 "facts": plan.derived,
                 "tape_from_ns": tape_from_ns,
-                "benchmarks": benchmarks
+                "benchmarks": benchmarks,
+                "acc_inputs": if plan.derived.contains(&derive_acc::HIDDEN_GEM_GRADE) {
+                    json!(operator.paths.acc_inputs)
+                } else {
+                    Value::Null
+                }
             },
             "trial": {
                 "universe_snapshot": universe_snapshot,
@@ -1473,6 +1484,7 @@ fn absolute(paths: &PathsDecl) -> Result<()> {
         ("benchmarks", &paths.benchmarks),
         ("collector_env_file", &paths.collector_env_file),
     ];
+    all.extend(paths.acc_inputs.iter().map(|p| ("acc_inputs", p)));
     all.extend(paths.packages.iter().map(|p| ("packages", p)));
     for (name, path) in all {
         if !path.is_absolute() {
@@ -1543,6 +1555,12 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         )));
     }
     let gate = plan.derived.contains(&derive_acc::BENCHMARK_GATE);
+    if plan.derived.contains(&derive_acc::HIDDEN_GEM_GRADE) && operator.paths.acc_inputs.is_none() {
+        return Err(refuse(format!(
+            "a package declares {} and paths.acc_inputs names no snapshot directory",
+            derive_acc::HIDDEN_GEM_GRADE
+        )));
+    }
     if operator.markets.is_empty() {
         return Err(refuse("markets names no market"));
     }

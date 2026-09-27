@@ -146,6 +146,14 @@
 //! benchmark is context, not universe — it is not an `instruments` entry, and
 //! the host derives nothing tradable from it.
 //!
+//! # ACCUMULATE inputs
+//!
+//! `runner.derivations.acc_inputs` — an absolute directory, named exactly when
+//! the derived facts include `HIDDEN_GEM.GRADE` (and a key a document may omit
+//! otherwise) — is where the `acc_inputs.v1` snapshots the grade is read from
+//! live (`composition/acc_inputs.rs`). It need not exist yet: no snapshot is
+//! no grade, and the package waits `DATA_NOT_READY`.
+//!
 //! # Validated at load
 //!
 //! Before any database or transport opens: the file's digest; the boot
@@ -454,6 +462,10 @@ struct DerivationsDecl {
     /// `BENCHMARK.MA50_MA200` names no benchmark (module doc, "Benchmarks").
     #[serde(default)]
     benchmarks: Vec<BenchmarkDecl>,
+    /// Named exactly when `HIDDEN_GEM.GRADE` is derived (module doc,
+    /// "ACCUMULATE inputs").
+    #[serde(default)]
+    acc_inputs: Option<PathBuf>,
 }
 
 /// The instrument whose completed `D1` bars a market's
@@ -1090,6 +1102,25 @@ impl ShadowConfig {
                 "shadow config: derivations.tape_from_ns is not an instant",
             ));
         }
+        let grades = facts.contains(&derive_acc::HIDDEN_GEM_GRADE);
+        match &runner.derivations.acc_inputs {
+            None if grades => {
+                return Err(refuse(
+                    "shadow config: derivations.acc_inputs is required when HIDDEN_GEM.GRADE is derived",
+                ));
+            }
+            Some(_) if !grades => {
+                return Err(refuse(
+                    "shadow config: derivations.acc_inputs is named and HIDDEN_GEM.GRADE is not derived",
+                ));
+            }
+            Some(dir) if !dir.is_absolute() => {
+                return Err(refuse(
+                    "shadow config: derivations.acc_inputs must be an absolute path",
+                ));
+            }
+            _ => {}
+        }
         let derivations = Derivations {
             weekly_from_daily: runner.derivations.weekly_from_daily,
             facts,
@@ -1100,6 +1131,7 @@ impl ShadowConfig {
                 .into_iter()
                 .map(|benchmark| (benchmark.market, benchmark.instrument_id))
                 .collect(),
+            acc_inputs: runner.derivations.acc_inputs,
         };
         let axes = runner.trial;
         if [

@@ -51,25 +51,68 @@
 //! "Refusals"): the same datum again is not published, a view that fails
 //! changes nothing.
 //!
+//! # `HIDDEN_GEM.GRADE` — the §3-2 grade ([`HiddenGemGrade`])
+//!
+//! Read from the `acc_inputs.v1` snapshots the Python producers write
+//! (`acc_inputs.rs`), graded by `stock_strategy::accumulate::evaluate` on the
+//! view's market-local date. A snapshot is read only once admissible at the
+//! view's instant (`AccInputBook::admissible`). Per consuming instrument, on
+//! the market's `HIDDEN_GEM.GRADE` route:
+//!
+//! * `occurred_at_ns` = the snapshot's `as_of_ns` (the as-of session's close),
+//!   `available_at_ns` = its `produced_at_ns`, ingested at the view;
+//! * codes `cond_quality`, `cond_neglect`, `cond_catalyst`, `cond_chart`
+//!   (`MET` | `NOT_MET` | `UNKNOWN`), `conditions_at_least_three`
+//!   (`TRUE` | `FALSE` | `UNKNOWN`), `input_snapshot` (the snapshot id) and
+//!   `decision_date`; values `conditions_met`, `conditions_unknown`;
+//! * `hidden_gem_grade` (`A` | `B` | `C`) **only when every open condition
+//!   cannot change it**, the fact then `HEALTHY` or `DEGRADED` (the worst input
+//!   quality). Otherwise the fact carries no grade and is `MISSING` — the
+//!   capability gate blocks on it, so yesterday's grade is never left standing
+//!   while today's inputs cannot decide one.
+//!
+//! A new admissible snapshot or a new decision date re-grades every instrument
+//! of the market seen so far; any other view grades its own instrument when it
+//! does not carry the current reading. Before any snapshot is admissible
+//! nothing is published. While `STRATEGY.md` §3-2 ④ is undefined no grade is
+//! `A` or `B` (`stock_strategy::accumulate` module doc).
+//!
+//! # `CALENDAR.TRADING_DAYS` — the trading-day axis ([`TradingDayAxis`])
+//!
+//! From the boot calendar, per consuming instrument, on the first view of each
+//! market-local date: codes `session_date` (the date when it is a trading day,
+//! else the latest trading day before it), `previous_session_date`,
+//! `next_session_date` and `calendar_revision`; flag `trading_day`. Clocked at
+//! the date's local midnight (occurred = available), ingested at the view. A
+//! date the calendar does not know publishes nothing.
+//!
 //! # Registered, never published here
 //!
-//! [`UNPRODUCED`]: `HIDDEN_GEM.GRADE` (§3-2), `PROMOTION.SWING_TO_ACCUMULATE`
-//! (§7-3), `ACCUMULATION.TRANCHE_DUE` (§7-2) and `THESIS.INVALIDATION` (§7-2
-//! ①) need data the platform does not collect — see
-//! `stock_strategy::registry::capability`. No derivation produces them, so a
-//! deployment cannot declare them derived (`Derivation::new` refuses), and a
-//! package that requires one stays `DATA_NOT_READY`.
+//! [`UNPRODUCED`]: `PROMOTION.SWING_TO_ACCUMULATE` (§7-3),
+//! `ACCUMULATION.TRANCHE_DUE` (§7-2) and `THESIS.INVALIDATION` (§7-2 ①) need
+//! a ruling the canon does not give (the moment a promotion happens, the
+//! tranche cadence and `TARGET_WEIGHT` sizing, the thesis-invalidation
+//! judgement) — see `stock_strategy::registry::capability`. No derivation
+//! produces them, so a deployment cannot declare them derived
+//! (`Derivation::new` refuses), and a package that requires one stays
+//! `DATA_NOT_READY`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
 
+use chrono::{Days, NaiveDate};
 use stock_data::bar::Bar;
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_provider::orchestrator::registry::ProviderId;
+use stock_strategy::accumulate::{self, DecisionDay, Evaluation};
 use stock_stream::facts::NormalizedFact;
 
+use super::acc_inputs::{AccInputBook, AccSnapshot};
 use super::bars::BarStore;
 use super::derive::{held_bars, stamp};
 use super::{CompositionError, Result, TruthView};
@@ -77,17 +120,55 @@ use super::{CompositionError, Result, TruthView};
 /// The §7-2 market-direction gate.
 pub const BENCHMARK_GATE: &str = "BENCHMARK.MA50_MA200";
 
+/// The §3-2 grade.
+pub const HIDDEN_GEM_GRADE: &str = "HIDDEN_GEM.GRADE";
+/// The trading-day axis.
+pub const TRADING_DAYS: &str = "CALENDAR.TRADING_DAYS";
+
 /// Every capability this module derives (a deployment declares it with the
 /// others, `RuntimeComposition::with_derived_facts`).
-pub const DERIVED_CAPABILITIES: [&str; 1] = [BENCHMARK_GATE];
+pub const DERIVED_CAPABILITIES: [&str; 3] = [BENCHMARK_GATE, HIDDEN_GEM_GRADE, TRADING_DAYS];
 
 /// The ACCUMULATE capabilities registered ahead of any producer (module doc).
-pub const UNPRODUCED: [&str; 4] = [
-    "HIDDEN_GEM.GRADE",
+pub const UNPRODUCED: [&str; 3] = [
     "PROMOTION.SWING_TO_ACCUMULATE",
     "ACCUMULATION.TRANCHE_DUE",
     "THESIS.INVALIDATION",
 ];
+
+/// `HIDDEN_GEM.GRADE` code: `A` | `B` | `C`, only when decided.
+pub const HIDDEN_GEM_GRADE_CODE: &str = "hidden_gem_grade";
+/// `HIDDEN_GEM.GRADE` code: condition ① verdict.
+pub const COND_QUALITY: &str = "cond_quality";
+/// `HIDDEN_GEM.GRADE` code: condition ② verdict.
+pub const COND_NEGLECT: &str = "cond_neglect";
+/// `HIDDEN_GEM.GRADE` code: condition ③ verdict.
+pub const COND_CATALYST: &str = "cond_catalyst";
+/// `HIDDEN_GEM.GRADE` code: condition ④ verdict.
+pub const COND_CHART: &str = "cond_chart";
+/// `HIDDEN_GEM.GRADE` code: §7-3 "조건 ≥ 3", `TRUE` | `FALSE` | `UNKNOWN`.
+pub const AT_LEAST_THREE: &str = "conditions_at_least_three";
+/// `HIDDEN_GEM.GRADE` code: the snapshot read.
+pub const INPUT_SNAPSHOT: &str = "input_snapshot";
+/// `HIDDEN_GEM.GRADE` code: the market-local date graded on.
+pub const DECISION_DATE: &str = "decision_date";
+/// `HIDDEN_GEM.GRADE` value: conditions met.
+pub const CONDITIONS_MET: &str = "conditions_met";
+/// `HIDDEN_GEM.GRADE` value: conditions unknown.
+pub const CONDITIONS_UNKNOWN: &str = "conditions_unknown";
+
+/// `CALENDAR.TRADING_DAYS` code: the session the date belongs to.
+pub const SESSION_DATE: &str = "session_date";
+/// `CALENDAR.TRADING_DAYS` code: the trading day before the date.
+pub const PREVIOUS_SESSION_DATE: &str = "previous_session_date";
+/// `CALENDAR.TRADING_DAYS` code: the trading day after the date.
+pub const NEXT_SESSION_DATE: &str = "next_session_date";
+/// `CALENDAR.TRADING_DAYS` code: the boot calendar's revision.
+pub const CALENDAR_REVISION: &str = "calendar_revision";
+/// `CALENDAR.TRADING_DAYS` flag: the date is a trading day.
+pub const TRADING_DAY_FLAG: &str = "trading_day";
+/// Calendar days a trading-day walk looks before giving up (unknown).
+const AXIS_SCAN_DAYS: u64 = 31;
 
 /// `BENCHMARK.MA50_MA200` code: `PASS` | `FAIL`.
 pub const MARKET_DIRECTION_GATE: &str = "market_direction_gate";
@@ -357,6 +438,422 @@ impl BenchmarkGate {
             }
         }
     }
+}
+
+// ── HIDDEN_GEM.GRADE ────────────────────────────────────────────────────────
+
+/// The §3-2 grade over the admissible snapshot (module doc).
+#[derive(Debug, Default)]
+pub struct HiddenGemGrade {
+    book: AccInputBook,
+    /// Whether a directory was named (a derivation of the grade needs one).
+    named: bool,
+    /// Market code → the reading last broadcast.
+    broadcast: BTreeMap<&'static str, GradeKey>,
+    /// Instrument → its market, its reading and the fact last published.
+    consumers: BTreeMap<String, GradeConsumer>,
+}
+
+/// `(snapshot id, decision date)`.
+type GradeKey = (String, NaiveDate);
+
+#[derive(Clone, Debug)]
+struct GradeConsumer {
+    market: MarketId,
+    key: Option<GradeKey>,
+    published: BTreeMap<&'static str, NormalizedFact>,
+}
+
+/// One consumer's change in a [`GradeStep`].
+type GradeChange = (String, MarketId, Option<GradeKey>, Option<NormalizedFact>);
+
+/// What one view changes, applied by [`HiddenGemGrade::commit`] once the whole
+/// view succeeded.
+#[derive(Debug, Default)]
+pub(super) struct GradeStep {
+    broadcast: Option<(&'static str, GradeKey)>,
+    consumers: Vec<GradeChange>,
+}
+
+impl HiddenGemGrade {
+    /// A grade over the snapshots below `dir` (`acc_inputs.rs`); `None` reads
+    /// none.
+    pub fn new(dir: Option<PathBuf>) -> HiddenGemGrade {
+        HiddenGemGrade {
+            named: dir.is_some(),
+            book: AccInputBook::new(dir),
+            ..HiddenGemGrade::default()
+        }
+    }
+
+    /// Whether a snapshot directory was named.
+    pub fn named(&self) -> bool {
+        self.named
+    }
+
+    /// The snapshots held.
+    pub fn book(&self) -> &AccInputBook {
+        &self.book
+    }
+
+    /// Reads the snapshot files not read yet, found at `now_ns`
+    /// (`AccInputBook::refresh`).
+    pub fn refresh(&mut self, now_ns: i64) -> std::result::Result<(), String> {
+        self.book.refresh(now_ns)
+    }
+
+    /// Adds a parsed snapshot (tests).
+    pub fn insert(&mut self, snapshot: AccSnapshot) {
+        self.book.insert(snapshot);
+    }
+
+    /// The facts one view derives (module doc) and the step recording them.
+    /// `consumer` = the view's instrument takes the grade (not a benchmark).
+    /// A date whose previous trading day the calendar does not know grades
+    /// nothing.
+    pub(super) fn on_view(
+        &self,
+        view: &TruthView,
+        route: Option<&(String, ProviderId)>,
+        calendar: Option<&dyn MarketCalendar>,
+        consumer: bool,
+    ) -> Result<(Vec<NormalizedFact>, GradeStep)> {
+        let mut step = GradeStep::default();
+        let (Some((route, provider)), Some(calendar)) = (route, calendar) else {
+            return Ok((Vec::new(), step));
+        };
+        let market = view.market;
+        let Some(snapshot) = self.book.admissible(market, view.decision_at_ns) else {
+            if consumer && !self.consumers.contains_key(&view.instrument) {
+                step.consumers
+                    .push((view.instrument.clone(), market, None, None));
+            }
+            return Ok((Vec::new(), step));
+        };
+        let date = local_date(market, view.decision_at_ns);
+        let Some(previous_session) = walk(calendar, date, false) else {
+            return Ok((Vec::new(), step));
+        };
+        let day = DecisionDay {
+            date,
+            previous_session,
+        };
+        let key: GradeKey = (snapshot.id.clone(), date);
+        let mut targets: BTreeSet<&str> = BTreeSet::new();
+        if self.broadcast.get(market.code()) != Some(&key) {
+            step.broadcast = Some((market.code(), key.clone()));
+            targets.extend(
+                self.consumers
+                    .iter()
+                    .filter(|(_, held)| held.market == market)
+                    .map(|(id, _)| id.as_str()),
+            );
+        }
+        if consumer
+            && self
+                .consumers
+                .get(&view.instrument)
+                .is_none_or(|held| held.key.as_ref() != Some(&key))
+        {
+            targets.insert(view.instrument.as_str());
+        }
+        let mut out = Vec::new();
+        for instrument in targets {
+            let evaluation = accumulate::evaluate(&snapshot.inputs(instrument), day);
+            let fact = grade_fact(
+                snapshot,
+                &evaluation,
+                instrument,
+                market,
+                (route, provider),
+                date,
+                view.decision_at_ns,
+            )?;
+            let published = self
+                .consumers
+                .get(instrument)
+                .map(|held| held.published.clone())
+                .unwrap_or_default();
+            let news = stamp(&published, HIDDEN_GEM_GRADE, fact)?;
+            if let Some(news) = &news {
+                out.push(news.clone());
+            }
+            step.consumers
+                .push((instrument.to_string(), market, Some(key.clone()), news));
+        }
+        Ok((out, step))
+    }
+
+    /// Records a step [`HiddenGemGrade::on_view`] returned.
+    pub(super) fn commit(&mut self, step: GradeStep) {
+        if let Some((code, key)) = step.broadcast {
+            self.broadcast.insert(code, key);
+        }
+        for (instrument, market, key, news) in step.consumers {
+            let held = self
+                .consumers
+                .entry(instrument)
+                .or_insert(GradeConsumer {
+                    market,
+                    key: None,
+                    published: BTreeMap::new(),
+                });
+            if key.is_some() {
+                held.key = key;
+            }
+            if let Some(fact) = news {
+                held.published.insert(HIDDEN_GEM_GRADE, fact);
+            }
+        }
+    }
+}
+
+/// One instrument's grade fact (module doc).
+fn grade_fact(
+    snapshot: &Arc<AccSnapshot>,
+    evaluation: &Evaluation,
+    instrument: &str,
+    market: MarketId,
+    (route, provider): (&String, &ProviderId),
+    date: NaiveDate,
+    now_ns: i64,
+) -> Result<NormalizedFact> {
+    let mut codes = BTreeMap::from([
+        (
+            COND_QUALITY.to_string(),
+            evaluation.quality_condition.verdict.code().to_string(),
+        ),
+        (
+            COND_NEGLECT.to_string(),
+            evaluation.neglect.verdict.code().to_string(),
+        ),
+        (
+            COND_CATALYST.to_string(),
+            evaluation.catalyst.verdict.code().to_string(),
+        ),
+        (
+            COND_CHART.to_string(),
+            evaluation.chart.verdict.code().to_string(),
+        ),
+        (
+            AT_LEAST_THREE.to_string(),
+            match evaluation.at_least_three {
+                Some(true) => "TRUE",
+                Some(false) => "FALSE",
+                None => "UNKNOWN",
+            }
+            .to_string(),
+        ),
+        (INPUT_SNAPSHOT.to_string(), snapshot.id.clone()),
+        (DECISION_DATE.to_string(), date.to_string()),
+    ]);
+    let quality = match evaluation.grade {
+        Some(grade) => {
+            codes.insert(HIDDEN_GEM_GRADE_CODE.to_string(), grade.code().to_string());
+            evaluation.input_quality
+        }
+        None => Quality::Missing,
+    };
+    Ok(NormalizedFact {
+        provider: provider.clone(),
+        route: route.clone(),
+        instrument: instrument.to_string(),
+        market,
+        occurred_at_ns: snapshot.as_of_ns,
+        available_at_ns: snapshot.produced_at_ns,
+        ingested_at_ns: now_ns,
+        revision: 0,
+        quality,
+        values: BTreeMap::from([
+            (CONDITIONS_MET.to_string(), count(evaluation.met)?),
+            (CONDITIONS_UNKNOWN.to_string(), count(evaluation.unknown)?),
+        ]),
+        codes,
+        flags: BTreeMap::new(),
+    })
+}
+
+/// A count of at most four conditions as a scale-0 value.
+fn count(n: u8) -> Result<Fixed> {
+    Fixed::new(i64::from(n), 0).map_err(|error| contract(error.to_string()))
+}
+
+// ── CALENDAR.TRADING_DAYS ───────────────────────────────────────────────────
+
+/// The trading-day axis of each market (module doc).
+#[derive(Debug, Default)]
+pub struct TradingDayAxis {
+    /// Market code → the date last read and its datum (`None` = unknown).
+    readings: BTreeMap<&'static str, (NaiveDate, Option<AxisDatum>)>,
+    consumers: BTreeMap<String, AxisConsumer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AxisDatum {
+    midnight_ns: i64,
+    codes: BTreeMap<String, String>,
+    trading_day: bool,
+}
+
+#[derive(Clone, Debug)]
+struct AxisConsumer {
+    market: MarketId,
+    published: BTreeMap<&'static str, NormalizedFact>,
+}
+
+/// One market's reading in an [`AxisStep`].
+type AxisReading = (&'static str, (NaiveDate, Option<AxisDatum>));
+
+/// What one view changes ([`TradingDayAxis::commit`]).
+#[derive(Debug, Default)]
+pub(super) struct AxisStep {
+    reading: Option<AxisReading>,
+    consumers: Vec<(String, MarketId, Option<NormalizedFact>)>,
+}
+
+impl TradingDayAxis {
+    /// The facts one view derives and the step recording them.
+    pub(super) fn on_view(
+        &self,
+        view: &TruthView,
+        route: Option<&(String, ProviderId)>,
+        calendar: Option<&dyn MarketCalendar>,
+        consumer: bool,
+    ) -> Result<(Vec<NormalizedFact>, AxisStep)> {
+        let mut step = AxisStep::default();
+        let (Some((route, provider)), Some(calendar)) = (route, calendar) else {
+            return Ok((Vec::new(), step));
+        };
+        let market = view.market;
+        let date = local_date(market, view.decision_at_ns);
+        let held = self.readings.get(market.code());
+        let fresh = held.is_none_or(|(day, _)| *day != date);
+        let datum = if fresh {
+            let datum = axis_datum(calendar, market, date)?;
+            step.reading = Some((market.code(), (date, datum.clone())));
+            datum
+        } else {
+            held.and_then(|(_, datum)| datum.clone())
+        };
+        let Some(datum) = datum else {
+            if consumer {
+                step.consumers.push((view.instrument.clone(), market, None));
+            }
+            return Ok((Vec::new(), step));
+        };
+        let mut targets: BTreeSet<&str> = BTreeSet::new();
+        if fresh {
+            targets.extend(
+                self.consumers
+                    .iter()
+                    .filter(|(_, held)| held.market == market)
+                    .map(|(id, _)| id.as_str()),
+            );
+        }
+        if consumer {
+            targets.insert(view.instrument.as_str());
+        }
+        let mut out = Vec::new();
+        for instrument in targets {
+            let fact = NormalizedFact {
+                provider: provider.clone(),
+                route: route.clone(),
+                instrument: instrument.to_string(),
+                market,
+                occurred_at_ns: datum.midnight_ns,
+                available_at_ns: datum.midnight_ns,
+                ingested_at_ns: view.decision_at_ns,
+                revision: 0,
+                quality: Quality::Healthy,
+                values: BTreeMap::new(),
+                codes: datum.codes.clone(),
+                flags: BTreeMap::from([(TRADING_DAY_FLAG.to_string(), datum.trading_day)]),
+            };
+            let published = self
+                .consumers
+                .get(instrument)
+                .map(|held| held.published.clone())
+                .unwrap_or_default();
+            let news = stamp(&published, TRADING_DAYS, fact)?;
+            if let Some(news) = &news {
+                out.push(news.clone());
+            }
+            step.consumers.push((instrument.to_string(), market, news));
+        }
+        Ok((out, step))
+    }
+
+    /// Records a step [`TradingDayAxis::on_view`] returned.
+    pub(super) fn commit(&mut self, step: AxisStep) {
+        if let Some((code, reading)) = step.reading {
+            self.readings.insert(code, reading);
+        }
+        for (instrument, market, news) in step.consumers {
+            let held = self.consumers.entry(instrument).or_insert(AxisConsumer {
+                market,
+                published: BTreeMap::new(),
+            });
+            if let Some(fact) = news {
+                held.published.insert(TRADING_DAYS, fact);
+            }
+        }
+    }
+}
+
+/// The axis on `date`, or `None` when the calendar does not know a day it
+/// needs.
+fn axis_datum(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    date: NaiveDate,
+) -> Result<Option<AxisDatum>> {
+    let Some(open) = calendar.is_open_day(date) else {
+        return Ok(None);
+    };
+    let (Some(previous), Some(next)) = (walk(calendar, date, false), walk(calendar, date, true))
+    else {
+        return Ok(None);
+    };
+    let session = if open { date } else { previous };
+    let midnight = date
+        .and_hms_opt(0, 0, 0)
+        .and_then(|naive| naive.and_local_timezone(market_tz(market)).earliest())
+        .and_then(|local| local.timestamp_nanos_opt())
+        .ok_or_else(|| contract(format!("{date} has no {market} midnight")))?;
+    Ok(Some(AxisDatum {
+        midnight_ns: midnight,
+        codes: BTreeMap::from([
+            (SESSION_DATE.to_string(), session.to_string()),
+            (PREVIOUS_SESSION_DATE.to_string(), previous.to_string()),
+            (NEXT_SESSION_DATE.to_string(), next.to_string()),
+            (
+                CALENDAR_REVISION.to_string(),
+                calendar.revision().as_str().to_string(),
+            ),
+        ]),
+        trading_day: open,
+    }))
+}
+
+/// The nearest open day strictly after (`forward`) or before `date`; `None`
+/// when a day on the way is unknown or none lies within [`AXIS_SCAN_DAYS`].
+fn walk(calendar: &dyn MarketCalendar, date: NaiveDate, forward: bool) -> Option<NaiveDate> {
+    let mut cursor = date;
+    for _ in 0..AXIS_SCAN_DAYS {
+        cursor = if forward {
+            cursor.checked_add_days(Days::new(1))?
+        } else {
+            cursor.checked_sub_days(Days::new(1))?
+        };
+        if calendar.is_open_day(cursor)? {
+            return Some(cursor);
+        }
+    }
+    None
+}
+
+fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
+    local_datetime(at_ns, market_tz(market)).date_naive()
 }
 
 fn contract(reason: impl Into<String>) -> CompositionError {

@@ -23,6 +23,8 @@
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
+//! | `HIDDEN_GEM.GRADE` | see `derive_acc.rs` (the §3-2 grade over the admissible `acc_inputs.v1` snapshot, `acc_inputs.rs`) | each new admissible snapshot or market-local date, for every instrument of its market |
+//! | `CALENDAR.TRADING_DAYS` | see `derive_acc.rs` (the boot calendar's trading-day axis) | each new market-local date, for every instrument of its market |
 //!
 //! Each fact is published only once its producer's own warmup is met (C11: the
 //! requirement's `warmup_bars` is 0 and the producer decides): a feature needs
@@ -127,6 +129,7 @@
 //! committed only after all of it succeeded.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use stock_data::bar::Bar;
@@ -154,8 +157,9 @@ use stock_strategy::lifecycle::QUEUE_TTL_TRADING_DAYS;
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 
+use super::acc_inputs::{AccInputBook, AccSnapshot};
 use super::bars::{BarProvenance, BarStore, HeldBar};
-use super::derive_acc::{self, BenchmarkGate};
+use super::derive_acc::{self, BenchmarkGate, HiddenGemGrade, TradingDayAxis};
 use super::{CompositionError, Result, RuntimeComposition, TruthView};
 
 // ── the published vocabulary ────────────────────────────────────────────────
@@ -302,6 +306,10 @@ pub struct Derivation {
     boundaries: BTreeMap<&'static str, i64>,
     /// The ACCUMULATE market-direction gate (`derive_acc.rs`).
     benchmark: BenchmarkGate,
+    /// The §3-2 grade (`derive_acc.rs`).
+    grade: HiddenGemGrade,
+    /// The trading-day axis (`derive_acc.rs`).
+    axis: TradingDayAxis,
 }
 
 impl core::fmt::Debug for Derivation {
@@ -533,7 +541,53 @@ impl Derivation {
             instruments: BTreeMap::new(),
             boundaries: BTreeMap::new(),
             benchmark: BenchmarkGate::default(),
+            grade: HiddenGemGrade::default(),
+            axis: TradingDayAxis::default(),
         })
+    }
+
+    /// Names the directory the `HIDDEN_GEM.GRADE` snapshots are read from
+    /// (`acc_inputs.rs`), nothing read yet ([`Derivation::refresh_acc_inputs`]).
+    /// A derivation that declares the grade needs one; one that does not takes
+    /// `None`. The directory itself may not exist yet: no snapshot is no
+    /// grade, never a refusal.
+    pub fn with_acc_inputs(mut self, dir: Option<PathBuf>) -> Result<Self> {
+        let declared = self
+            .routes
+            .keys()
+            .any(|(_, capability)| *capability == derive_acc::HIDDEN_GEM_GRADE);
+        match (&dir, declared) {
+            (None, true) => {
+                return Err(contract(format!(
+                    "{} is derived and no acc_inputs directory is named",
+                    derive_acc::HIDDEN_GEM_GRADE
+                )));
+            }
+            (Some(_), false) => {
+                return Err(contract(format!(
+                    "an acc_inputs directory is named and {} is not derived",
+                    derive_acc::HIDDEN_GEM_GRADE
+                )));
+            }
+            _ => {}
+        }
+        self.grade = HiddenGemGrade::new(dir);
+        Ok(self)
+    }
+
+    /// Reads the `acc_inputs.v1` files not read yet, found at `now_ns`.
+    pub fn refresh_acc_inputs(&mut self, now_ns: i64) -> std::result::Result<(), String> {
+        self.grade.refresh(now_ns)
+    }
+
+    /// The `acc_inputs.v1` snapshots held.
+    pub fn acc_inputs(&self) -> &AccInputBook {
+        self.grade.book()
+    }
+
+    /// Adds a parsed snapshot (tests and drills).
+    pub fn insert_acc_snapshot(&mut self, snapshot: AccSnapshot) {
+        self.grade.insert(snapshot);
     }
 
     /// Names the benchmark whose completed `D1` bars each market's
@@ -658,6 +712,25 @@ impl Derivation {
             self.route(view.market, derive_acc::BENCHMARK_GATE),
         )?;
         out.extend(gate);
+        let consumer = !self.benchmark.is_benchmark(&view.instrument);
+        let calendar = self
+            .calendars
+            .get(view.market.code())
+            .map(|calendar| calendar.as_ref() as &dyn MarketCalendar);
+        let (grade, grade_step) = self.grade.on_view(
+            view,
+            self.route(view.market, derive_acc::HIDDEN_GEM_GRADE),
+            calendar,
+            consumer,
+        )?;
+        out.extend(grade);
+        let (axis, axis_step) = self.axis.on_view(
+            view,
+            self.route(view.market, derive_acc::TRADING_DAYS),
+            calendar,
+            consumer,
+        )?;
+        out.extend(axis);
         let (remeasured, passed) = self.remeasure(view, &mut state, bars, &mut out)?;
         for (instrument, fact) in remeasured {
             if let Some(held) = self.instruments.get_mut(&instrument) {
@@ -669,6 +742,8 @@ impl Derivation {
         }
         self.boundaries.extend(passed);
         self.benchmark.commit(gate_step);
+        self.grade.commit(grade_step);
+        self.axis.commit(axis_step);
         Ok(out)
     }
 

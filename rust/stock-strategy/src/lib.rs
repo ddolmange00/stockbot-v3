@@ -52,6 +52,7 @@
 #![forbid(unsafe_code)]
 
 pub mod abi;
+pub mod accumulate;
 pub mod capability;
 pub mod error;
 pub mod eval;

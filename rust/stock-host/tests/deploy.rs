@@ -310,6 +310,8 @@ impl World {
             capability("STRUCTURE.BREAKOUT", "LAKE_D1", 35_100_000_000_000),
             capability("FEATURE.atr_14", "LAKE_D1", 35_100_000_000_000),
             capability("BENCHMARK.MA50_MA200", "LAKE_D1", 35_100_000_000_000),
+            capability("HIDDEN_GEM.GRADE", "LAKE_D1", 35_100_000_000_000),
+            capability("CALENDAR.TRADING_DAYS", "LAKE_D1", 35_100_000_000_000),
         ]
         .join("\n");
         let path_of = |path: &Path| format!("'{}'", path.display());
@@ -328,6 +330,7 @@ output_dir = {out}
 release_bundle = {bundle}
 calendar = {calendar}
 benchmarks = {benchmarks}
+acc_inputs = {acc_inputs}
 collector_env_file = {env}
 packages = [{s04}, {acc}]
 
@@ -393,6 +396,7 @@ restart_limit = 10
             bundle = path_of(&self.release_bundle),
             calendar = path_of(&self.calendar),
             benchmarks = path_of(&self.benchmarks),
+            acc_inputs = path_of(&self.root.0.join("acc_inputs")),
             env = path_of(&self.root.0.join("stream.env")),
             s04 = path_of(&package("S04_SWING_BREAKOUT")),
             acc = path_of(&package("ACC_HIDDEN_GEM")),
@@ -472,6 +476,8 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
         ("STRUCTURE.ZONES", "structure-zones"),
         ("SESSION.ACTIVITY", "session-activity"),
         ("BENCHMARK.MA50_MA200", "benchmark-ma50-ma200"),
+        ("HIDDEN_GEM.GRADE", "hidden-gem-grade"),
+        ("CALENDAR.TRADING_DAYS", "calendar-trading-days"),
     ];
     for (market, prefix) in [(MarketId::Kr, "kr"), (MarketId::Us, "us")] {
         let mut want: Vec<(String, String)> = expected
@@ -493,8 +499,16 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
         generated
             .unbound
             .iter()
-            .any(|line| line.contains("HIDDEN_GEM.GRADE") && line.contains("required")),
+            .any(|line| line.contains("PROMOTION.SWING_TO_ACCUMULATE") && line.contains("required")),
         "ACC's unproduced inputs are reported, not bound: {:?}",
+        generated.unbound
+    );
+    assert!(
+        !generated
+            .unbound
+            .iter()
+            .any(|line| line.contains("HIDDEN_GEM.GRADE") || line.contains("CALENDAR.TRADING_DAYS")),
+        "the grade and the trading-day axis are derived: {:?}",
         generated.unbound
     );
 
@@ -690,6 +704,8 @@ fn the_shipped_example_is_an_operator_file_for_what_s04_and_acc_bind() {
             "STRUCTURE.ZONES",
             "SESSION.ACTIVITY",
             "BENCHMARK.MA50_MA200",
+            "HIDDEN_GEM.GRADE",
+            "CALENDAR.TRADING_DAYS",
         ])
     );
     assert_eq!(

@@ -17,6 +17,7 @@ output_dir = 'C:/stock/deploy'
 release_bundle = 'C:/stock/deploy/release-bundle.json'             # written by release_bundle first
 calendar = 'C:/stock/etc/calendar_2025_2027.json'                  # exchange_calendars export, see [calendar]
 benchmarks = 'C:/Users/ddolm/orca/stockbot-v3/python/stockbot_io/universe/benchmarks.v1.json'
+acc_inputs = 'C:/Users/ddolm/orca/stockbot-v3/data/state/acc_inputs'   # acc_inputs.v1 snapshots (stockbot_io ingest_acc_inputs --out-dir); required with ACC's HIDDEN_GEM.GRADE, may not exist yet
 collector_env_file = 'C:/stock/env/stream.env'                     # KIS_QUOTE_* only; passed through, never read
 packages = [
   'C:/Users/ddolm/orca/stockbot-v3/strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml',
@@ -158,6 +159,27 @@ timestamp_semantics = "exchange_event_time"
 revision_policy = "append_revision"
 
 [capabilities."BENCHMARK.MA50_MA200"]
+provider = "LAKE_D1"
+freshness_ns = 35_100_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+# ACC (STRATEGY.md §3-2 / §7-2): the host grades HIDDEN_GEM from paths.acc_inputs and reads the
+# trading-day axis off the boot calendar (composition/derive_acc.rs). Carried on the daily provider
+# like the other host-derived daily facts; freshness = ACC's max_staleness_ms (585 session minutes).
+[capabilities."HIDDEN_GEM.GRADE"]
+provider = "LAKE_D1"
+freshness_ns = 35_100_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."CALENDAR.TRADING_DAYS"]
 provider = "LAKE_D1"
 freshness_ns = 35_100_000_000_000
 freshness_clock = "EVENT"

@@ -427,6 +427,11 @@ pub struct Derivations {
     /// from (`derive_acc.rs`) — one per market that derives it, none
     /// otherwise ([`Derivation::with_benchmarks`]).
     pub benchmarks: Vec<(MarketId, String)>,
+    /// The directory the `acc_inputs.v1` snapshots `HIDDEN_GEM.GRADE` is
+    /// graded from are read below (`acc_inputs.rs`) — named exactly when the
+    /// grade is derived ([`Derivation::with_acc_inputs`]). Read at boot and
+    /// again at every daily probe ([`DAILY_PROBE_NS`]).
+    pub acc_inputs: Option<PathBuf>,
 }
 
 /// What a Shadow trial states that the runtime cannot prove: the deployment's
@@ -1753,13 +1758,20 @@ impl Runner {
                 (Some(carried), Some(at)) if config.derivations.tape_from_ns <= at => carried,
                 _ => config.derivations.tape_from_ns,
             };
-            derivation = Some(
-                Derivation::new(&truth, &bars, tape_from)
-                    .and_then(|derivation| {
-                        derivation.with_benchmarks(&config.derivations.benchmarks)
-                    })
-                    .map_err(composition)?,
-            );
+            let mut derived = Derivation::new(&truth, &bars, tape_from)
+                .and_then(|derivation| derivation.with_benchmarks(&config.derivations.benchmarks))
+                .and_then(|derivation| {
+                    derivation.with_acc_inputs(config.derivations.acc_inputs.clone())
+                })
+                .map_err(composition)?;
+            // Every snapshot on disk now: the journal replay re-derives today's
+            // grades at their recorded instants, each against the snapshot
+            // admissible then (`acc_inputs.rs`). A directory that cannot be
+            // listed is not a boot refusal — no snapshot is no grade — and the
+            // first tick's probe lists it again and reports why
+            // (`ACC_INPUTS_NOT_READ`).
+            let _reported_by_the_first_probe = derived.refresh_acc_inputs(now.unix_ns);
+            derivation = Some(derived);
             tape_from_ns = Some(tape_from);
         }
 
@@ -2680,6 +2692,11 @@ impl Runner {
             return;
         }
         self.daily_probed_ns = Some(now.monotonic_ns);
+        if let Some(derivation) = self.derivation.as_mut()
+            && let Err(error) = derivation.refresh_acc_inputs(now.unix_ns)
+        {
+            report.refuse("acc_inputs", "ACC_INPUTS_NOT_READ", error);
+        }
         let Some(root) = self.lake_root.clone() else {
             return;
         };

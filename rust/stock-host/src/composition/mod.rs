@@ -1,5 +1,6 @@
 //! Single non-UI data/strategy/execution composition. Inject adapters at the
 //! boundary; health and decisions are always derived from common truth.
+pub mod acc_inputs;
 mod bars;
 mod boot;
 pub mod derive;
