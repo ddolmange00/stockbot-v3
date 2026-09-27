@@ -54,6 +54,7 @@ from stockbot.markets.kr.feed.kis_daily_records import (
     fetch_daily_history,
 )
 from stockbot.markets.kr.feed.kis_minute_records import MinuteBar
+from stockbot.markets.kr.feed.lake_minute_sessions import read_lake_minute_session
 from stockbot.markets.kr.sources.dart_business_report import (
     load_business_document_cached,
     load_latest_business_report_receipt_cached,
@@ -189,6 +190,7 @@ _INTRADAY_INTERVALS: tuple[tuple[str, int, int], ...] = (
 # 조회 대상 거래일 창 = 가장 깊은 시간축의 보관 세션 수.
 _INTRADAY_TARGET_SESSIONS = max(sessions for _label, _minutes, sessions in _INTRADAY_INTERVALS)
 _NXT_PAGES_PER_DATE = 4
+_NXT_OPEN = dt_time(8, 0)
 _NXT_MORNING_CLOSE, _NXT_AFTER_OPEN = dt_time(8, 50), dt_time(15, 40)
 
 # 우선주 종목명 규칙: 보통주명 + (숫자)우(B/C). 실측 예 — 삼성전자→삼성전자우 · 현대차→현대차2우B ·
@@ -241,6 +243,29 @@ def _covered_intraday_sessions(history: Iterable[Sequence[MinuteBar]]) -> set[st
     return covered
 
 
+# 종가 단일가 봉의 시작 라벨. 1분봉 15:30 · 5분/15분 리샘플도 15:30 버킷에 단독으로 남는다
+# (``resample_minute_bars``) — 그래서 어느 시간축이든 이 라벨의 봉이 있으면 그 세션은 끝까지 받은 것이다.
+_CLOSING_AUCTION_LABEL = dt_time(15, 30)
+
+
+def _complete_intraday_sessions(history: Iterable[Sequence[MinuteBar]]) -> set[str]:
+    """승계 이력 중 **장 마감까지** 받은 거래일(``YYYYMMDD``) — 종가 단일가(15:30) 봉이 있는 세션.
+
+    분봉은 봉 시작 라벨이고 완료 구간만 저장되므로(PIT 커토프 기준) 15:30 봉이 있다는 것은 그
+    세션이 끝난 뒤 받았다는 뜻이다. 그런 세션은 다시 받아도 같은 봉이라 갱신 대상이 아니다.
+    종가 단일가 체결이 없던 세션(거래 없는 종목)이나 마감 시각이 다른 날(수능일 16:30 마감)은
+    여기서 빠져 전처럼 갱신 창 안에서 다시 받는다 — 판정이 모자라면 한 번 더 받을 뿐이다.
+    """
+    complete: set[str] = set()
+    for bars in history:
+        complete.update(
+            bar.timestamp.strftime("%Y%m%d")
+            for bar in bars
+            if bar.timestamp.astimezone(_KST).time() == _CLOSING_AUCTION_LABEL
+        )
+    return complete
+
+
 def _matches_daily_price_basis(
     stored: Sequence[MinuteBar], daily_close: dict[str, float], *, tolerance: float = 0.05
 ) -> bool:
@@ -269,11 +294,14 @@ def _matches_daily_price_basis(
     return abs(last_close - reference) / reference <= tolerance
 
 
-def _plan_intraday_fetch(session_dates: Sequence[str], covered: set[str]) -> list[str]:
+def _plan_intraday_fetch(
+    session_dates: Sequence[str], covered: set[str], complete: set[str] | frozenset[str] = frozenset(),
+) -> list[str]:
     """이번 분석이 조회할 거래일(최신순) — 콜 예산 계약의 집행 지점.
 
-    * 최신 ``_INTRADAY_REFRESH_SESSIONS`` 세션은 저장 여부와 무관하게 **항상** 다시 받는다
-      (당일은 진행 중이고, 장중에 돌린 분석이 남긴 전일 세션은 마감까지의 봉이 빠져 있다).
+    * 최신 ``_INTRADAY_REFRESH_SESSIONS`` 세션은 저장본이 그 세션을 **장 마감까지** 담고 있지
+      않으면(``complete`` 밖) 다시 받는다 — 당일은 진행 중이고, 장중에 돌린 분석이 남긴 전일
+      세션은 마감까지의 봉이 빠져 있다. 마감까지 받은 세션은 다시 받아도 같은 봉이다.
     * 그 아래로는 저장본에 **없는** 세션만 최신순으로 최대 ``_INTRADAY_BACKFILL_SESSIONS`` 개.
 
     남는 한계(정직 표기): 세션이 한 번 저장되면 그 뒤로는 "받은 것"으로 본다. 장중 실행분이
@@ -281,7 +309,9 @@ def _plan_intraday_fetch(session_dates: Sequence[str], covered: set[str]) -> lis
     부분인 채로 남는다(봉이 사라지지는 않는다 — 깊이만 덜 찬다).
     """
     newest_first = sorted({str(value).strip() for value in session_dates}, reverse=True)
-    refresh = newest_first[:_INTRADAY_REFRESH_SESSIONS]
+    refresh = [
+        date for date in newest_first[:_INTRADAY_REFRESH_SESSIONS] if date not in complete
+    ]
     backfill = [
         date for date in newest_first[_INTRADAY_REFRESH_SESSIONS:] if date not in covered
     ]
@@ -400,6 +430,8 @@ def produce_kr_company_analysis(
     benchmark_label: str | None = None,
     benchmark_closes: dict[str, float] | None = None,
     concurrent_sections: bool = True,
+    # 과거 세션 1분봉을 KIS 대신 읽을 canonical lake 루트(``bars/market=KR/tf=M1``). None = 전부 KIS.
+    lake_root: str | Path | None = None,
 ) -> CompanyAnalysis:
     """Produce and atomically store one partial-failure-isolated KR analysis revision."""
     if request.market != "KR":
@@ -763,17 +795,25 @@ def produce_kr_company_analysis(
 
     def load_intraday_series(
         inner: CompanyAnalysisRequest, daily_bars: tuple
-    ) -> tuple[dict[str, ChartSeries], str | None]:
+    ) -> tuple[dict[str, ChartSeries], str | None, tuple[str, ...]]:
         """최근 거래일들의 1분 원천 → 1·5·15분 ChartSeries를 한 번에 저장한다.
+
+        반환 = (시간축별 시리즈, 실패 사유, lake 에서 읽은 세션들의 revision).
 
         거래일 목록은 **이미 받아 둔 일봉의 마지막 N개 날짜**에서 온다(추가 콜 0 · 휴장일을
         고를 수 없음 — 달력으로 역산하면 공휴일에 빈 응답을 받아 콜을 버린다). 저장소에 별도의
         거래일 달력을 두지 않는 이유가 이것이다 — 일봉 응답 자체가 실측 거래일 원장이다.
 
-        조회 대상은 그 창 전체가 아니라 ``_plan_intraday_fetch`` 가 고른 세션뿐이다(갱신 2 +
-        결측 백필 3). 이미 저장된 과거 세션은 다시 받지 않고 **병합**으로 승계하므로 심도는
-        분석을 반복할수록 쌓이고 콜 예산은 매번 같다. 승계 전에 옛 이력이 지금 일봉과 같은
-        가격 기준인지 확인한다(``_matches_daily_price_basis`` — 분할·병합 뒤 옛 기준 봉 차단).
+        조회 대상은 그 창 전체가 아니라 ``_plan_intraday_fetch`` 가 고른 세션뿐이다(마감까지
+        받지 못한 최신 2 + 결측 백필 3). 이미 저장된 과거 세션은 다시 받지 않고 **병합**으로
+        승계하므로 심도는 분석을 반복할수록 쌓이고 콜 예산은 매번 같다. 승계 전에 옛 이력이 지금
+        일봉과 같은 가격 기준인지 확인한다(``_matches_daily_price_basis`` — 분할·병합 뒤 옛 기준
+        봉 차단).
+
+        고른 세션 중 canonical lake 가 그 종목의 **완결 세션**으로 가진 날(분봉 백필이 같은 KIS
+        TR 로 끝까지 받은 날)은 lake 에서 읽는다(``read_lake_minute_session`` — KIS 세션당 4콜 대신
+        0콜). 나머지(당일 진행 세션, lake 에 없는 종목·날)만 KIS 로 받는다. lake 에서 읽은 세션은
+        반환 셋째 값으로 올라가 price_bars 영수증의 구성원이 된다(원천 표기).
 
         실패 격리: 분봉은 일봉의 **보강**이다. 여기서 무슨 일이 나든 일봉 시계열과 price_bars
         섹션은 살아남고, 실패 사유만 evidence.blank_reason 으로 표면에 노출한다(§O-② 조용한
@@ -781,7 +821,7 @@ def produce_kr_company_analysis(
         """
         dates = [bar.date for bar in daily_bars[-_INTRADAY_TARGET_SESSIONS:]]
         if not dates:
-            return {}, "분봉: 일봉 날짜가 없어 장중 조회 기준일을 정할 수 없음"
+            return {}, "분봉: 일봉 날짜가 없어 장중 조회 기준일을 정할 수 없음", ()
 
         daily_close = {bar.date: bar.close for bar in daily_bars}
         history_by_interval: dict[str, list[MinuteBar]] = {}
@@ -807,8 +847,22 @@ def produce_kr_company_analysis(
         # 기준 불일치로 버린 이력은 covered 에서도 빠진다 — 그래야 이번 조회가 그 구간을 다시
         # 채워 구멍 없는 최신 연속 구간이 된다(승계 판정 → 계획 순서가 뒤바뀌면 안 되는 이유).
         fetch_dates = _plan_intraday_fetch(
-            dates, _covered_intraday_sessions(history_by_interval.values())
+            dates,
+            _covered_intraday_sessions(history_by_interval.values()),
+            _complete_intraday_sessions(history_by_interval.values()),
         )
+        # lake 는 끝난 세션만 가진다(백필은 마감 뒤에 돈다) — 커토프 당일 세션은 묻지 않는다.
+        today = cutoff_kst.strftime("%Y%m%d")
+        lake_sessions = {
+            session.date: session
+            for session in (
+                read_lake_minute_session(lake_root, inner.symbol, date, cutoff=cutoff_kst)
+                for date in fetch_dates
+                if lake_root is not None and date < today
+            )
+            if session is not None
+        }
+        kis_dates = [date for date in fetch_dates if date not in lake_sessions]
 
         def fetch_minute_page(date: str, anchor: str) -> dict:
             return quote_client.query(
@@ -822,6 +876,10 @@ def produce_kr_company_analysis(
         def refresh_nxt_display_bars() -> None:
             """Persist today's official NXT minute bars without contaminating decision series."""
             query_date = cutoff_kst.strftime("%Y%m%d")
+            if cutoff_kst.time() < _NXT_OPEN or kr_is_open_day(query_date) is False:
+                # 커토프 당일에 NXT 봉이 아직 있을 수 없다(08:00 개장 전 · 휴장일) — 부르면 빈
+                # 응답 1콜이고 아래는 봉이 없으면 쓰지 않으므로 결과는 같다.
+                return
 
             def fetch_nxt_page(date: str, anchor: str) -> dict:
                 return quote_client.query(
@@ -885,10 +943,37 @@ def produce_kr_company_analysis(
                 )
 
         try:
-            minute_bars = fetch_daily_minute_history(
-                fetch_minute_page,
-                dates=fetch_dates,
-                max_pages_per_date=_INTRADAY_PAGES_PER_DATE,
+            try:
+                kis_bars = (
+                    fetch_daily_minute_history(
+                        fetch_minute_page,
+                        dates=kis_dates,
+                        max_pages_per_date=_INTRADAY_PAGES_PER_DATE,
+                    )
+                    if kis_dates else []
+                )
+            except Exception as exc:
+                # 페이저는 가장 최신 날짜의 실패만 전파한다. 그보다 최신 세션을 lake 가 줬다면 이
+                # 실패는 '과거 날짜 실패'다 — 전 조회 경로(한 페이저가 전 날짜를 받던 때)와 같이
+                # 받은 최신 쪽을 남기고 이어 간다.
+                if not lake_sessions or max(lake_sessions) < max(kis_dates):
+                    raise
+                logger.warning(
+                    "kis daily-minute history for %s failed below the lake sessions: %r",
+                    inner.symbol, exc,
+                )
+                kis_bars = []
+            minute_bars = sorted(
+                [bar for session in lake_sessions.values() for bar in session.bars] + kis_bars,
+                key=lambda bar: bar.timestamp,
+            )
+            # 받을 세션이 있었는데 **지난** 세션들에서 한 봉도 못 받았으면 저장본을 as_of 만 바꿔
+            # 다시 쓰지 않는다(받지 못한 것을 새로 받은 것처럼 보이게 하지 않는다 — 기존 latest 는
+            # 그대로). 받을 것이 커토프 당일 세션뿐이고 아직 봉이 없거나(개장 전), 저장본이 모든
+            # 세션을 마감까지 담고 있어 받을 것이 없으면 저장본이 곧 이번 시리즈다.
+            nothing_received = bool(fetch_dates) and not minute_bars and (
+                any(date < today for date in fetch_dates)
+                or not any(history_by_interval.values())
             )
             # 완료 구간 판정 기준은 달력 현재가 아니라 이 분석의 PIT 커토프다(같은 revision 안에서
             # 봉과 커토프가 어긋나지 않는다).
@@ -897,10 +982,8 @@ def produce_kr_company_analysis(
                 resampled = resample_minute_bars(
                     minute_bars, minutes=minutes, now=cutoff_kst
                 )
-                if not resampled:
-                    # 이번 조회가 한 구간도 못 만들었으면 저장본을 as_of 만 바꿔 다시 쓰지 않는다
-                    # (받지 못한 것을 새로 받은 것처럼 보이게 하지 않는다 — 기존 latest 는 그대로).
-                    return {}, f"분봉: 완료된 {minutes}분 구간 없음"
+                if nothing_received or not (resampled or history_by_interval.get(interval)):
+                    return {}, f"분봉: 완료된 {minutes}분 구간 없음", ()
                 merged = _merge_intraday_bars(
                     history_by_interval.get(interval, []),
                     resampled,
@@ -938,8 +1021,12 @@ def produce_kr_company_analysis(
                 "kis intraday(1m/5m/15m) series for %s failed: %r; daily series kept",
                 inner.symbol, exc,
             )
-            return {}, f"분봉(1m/5m/15m) 수집 실패({type(exc).__name__})"
-        return series_by_interval, None
+            return {}, f"분봉(1m/5m/15m) 수집 실패({type(exc).__name__})", ()
+        return (
+            series_by_interval,
+            None,
+            tuple(lake_sessions[date].revision for date in sorted(lake_sessions)),
+        )
 
     def load_kis_market(
         inner: CompanyAnalysisRequest,
@@ -1024,7 +1111,7 @@ def produce_kr_company_analysis(
                 bars=bars,
             )
             chart_store.save(series)
-            intraday, intraday_blank = load_intraday_series(inner, bars)
+            intraday, intraday_blank, lake_revisions = load_intraday_series(inner, bars)
             quote_revision = "quote_" + hashlib.sha256(
                 f"{inner.symbol}|{inner.pit_cutoff}|{price}".encode()
             ).hexdigest()[:24]
@@ -1036,13 +1123,18 @@ def produce_kr_company_analysis(
                     for interval, _minutes, _sessions in _INTRADAY_INTERVALS
                     if interval in intraday
                 ),
+                # 분봉 세션을 lake 에서 읽었으면 그 파티션 세대가 구성원이다(원천 표기).
+                *lake_revisions,
             )
             manifest_revision = "market_" + hashlib.sha256(
                 "|".join(members).encode()
             ).hexdigest()[:24]
             load = SectionLoad(
                 evidence=SourceEvidence(
-                    source="kis_quote_and_daily_history",
+                    source=(
+                        "kis_quote_and_daily_history+lake_bars_m1"
+                        if lake_revisions else "kis_quote_and_daily_history"
+                    ),
                     section="price_bars",
                     revision=manifest_revision,
                     member_revisions=members,

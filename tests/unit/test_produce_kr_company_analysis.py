@@ -17,6 +17,7 @@ from stockbot.markets.kr.analysis.produce_kr_company_analysis import (
     _INTRADAY_BACKFILL_SESSIONS,
     _INTRADAY_PAGES_PER_DATE,
     _INTRADAY_REFRESH_SESSIONS,
+    _complete_intraday_sessions,
     _matches_daily_price_basis,
     _merge_intraday_bars,
     _plan_intraday_fetch,
@@ -1555,9 +1556,10 @@ def test_intraday_backfill_only_fetches_sessions_the_store_lacks(tmp_path) -> No
     assert _minute_dates(first) == [
         "20260730", "20260729", "20260728", "20260727", "20260724",
     ]
-    # 2회차 = 갱신 2(항상) + **결측** 3세션. 이미 받은 07-28/27/24 는 다시 부르지 않는다.
+    # 2회차 = 마감까지 받지 못한 최신 세션(PIT 당일 07-30 — 07-29 는 15:30 종가 봉까지 저장됐다)
+    # + **결측** 3세션. 이미 받은 07-29/28/27/24 는 다시 부르지 않는다.
     assert _minute_dates(second) == [
-        "20260730", "20260729", "20260723", "20260722", "20260721",
+        "20260730", "20260723", "20260722", "20260721",
     ]
 
     store = ChartSeriesStore(tmp_path)
@@ -1593,8 +1595,9 @@ def test_intraday_depth_accretes_to_the_retention_contract_inside_the_call_budge
 
     # 매 분석 3세션씩 메워 20세션(15분봉 보관 상한)에서 멈춘다.
     assert depths == [5, 8, 11, 14, 17, 20, 20]
-    # 세션 5개 × 실측 4페이지(382행/120행) = 20콜. 창이 다 차면 갱신 2세션만 = 8콜.
-    assert krx_calls == [20, 20, 20, 20, 20, 20, 8]
+    # 세션 5개 × 실측 4페이지(382행/120행) = 20콜. 2회차부터 마감까지 받아 둔 전일은 다시 받지
+    # 않아 진행 중인 PIT 당일 1 + 백필 3 = 16콜, 창이 다 차면 당일 1세션만 = 4콜.
+    assert krx_calls == [20, 16, 16, 16, 16, 16, 4]
     # 시간축별 보관 상한(파일 크기 계약)이 실제로 트림한다.
     assert len({bar.date[:10] for bar in store.load("KR", "005930", "5m").bars}) == 10
     assert len({bar.date[:10] for bar in store.load("KR", "005930", "1m").bars}) == 5
@@ -1675,6 +1678,134 @@ def test_plan_keeps_refreshing_the_newest_sessions_and_backfills_only_gaps() -> 
     assert _plan_intraday_fetch(dates, covered=set(dates)) == ["20260738", "20260737"]
     # 백필은 상한을 넘지 않는다.
     assert len(fresh) == _INTRADAY_REFRESH_SESSIONS + _INTRADAY_BACKFILL_SESSIONS
+    # 최신 세션이라도 저장본이 장 마감(종가 봉)까지 담고 있으면 다시 받지 않는다.
+    assert _plan_intraday_fetch(dates, covered=set(dates), complete={"20260737"}) == ["20260738"]
+    assert _plan_intraday_fetch(
+        dates, covered=set(dates), complete={"20260738", "20260737"}
+    ) == []
+
+
+def test_complete_sessions_are_the_ones_holding_the_closing_auction_bar() -> None:
+    history = [
+        [_kst_minute(28, 15, 19, close=100, volume=1), _kst_minute(28, 15, 30, close=101, volume=1)],
+        [_kst_minute(29, 10, 0, close=100, volume=1)],  # 장중 실행이 남긴 반쪽 세션
+        [_kst_minute(27, 15, 30, close=99, volume=1)],   # 5·15분 축에만 남은 과거 세션
+    ]
+    assert _complete_intraday_sessions(history) == {"20260728", "20260727"}
+
+
+def _fake_day_rows(quote: _FakeQuoteClient, date: str) -> list[dict[str, str]]:
+    """The whole fake KIS day, paged the way both pagers page it (the day's rows only)."""
+    collected: list[dict[str, str]] = []
+    anchor = "153000"
+    while True:
+        rows = quote._minute_rows(date, anchor)
+        page = [row for row in rows if row["stck_bsop_date"] == date]
+        collected.extend(page)
+        labels = sorted(row["stck_cntg_hour"] for row in page)
+        if not page or len(page) < len(rows) or labels[0] <= "090000":
+            return collected
+        anchor = (datetime.strptime(labels[0], "%H%M%S") - timedelta(minutes=1)).strftime("%H%M%S")
+
+
+def _lake_rows_from(quote: _FakeQuoteClient, date: str, *, available_ns: int) -> list[dict]:
+    """The fake KIS day as the minute backfill writes it (``bars.v1`` 14 columns, KRW scale 0)."""
+    rows = []
+    for row in _fake_day_rows(quote, date):
+        label = row["stck_cntg_hour"]
+        moment = datetime.strptime(date + label, "%Y%m%d%H%M%S").replace(
+            tzinfo=ZoneInfo("Asia/Seoul")
+        )
+        rows.append({
+            "instrument_id": "005930", "market": "KR", "ts_ns": int(moment.timestamp()) * 10**9,
+            "open": int(row["stck_oprc"]), "high": int(row["stck_hgpr"]),
+            "low": int(row["stck_lwpr"]), "close": int(row["stck_prpr"]), "price_scale": 0,
+            "volume": int(row["cntg_vol"]), "turnover": None,
+            "pit_available_at_ns": available_ns, "quality": "DEGRADED",
+            "source_id": "kis_domestic_minute_history", "revision": 0,
+        })
+    return rows
+
+
+def test_intraday_sessions_the_lake_holds_are_read_from_it_with_the_same_bars(tmp_path) -> None:
+    """lake 가 완결 세션으로 가진 날은 KIS 분봉을 부르지 않고, 시리즈의 봉은 KIS 로 받은 것과 같다."""
+    import stockcore
+
+    lake = tmp_path / "lake"
+    available = int(datetime(2026, 7, 29, 12, 0, tzinfo=UTC).timestamp()) * 10**9
+    for day, iso in (("20260728", "2026-07-28"), ("20260727", "2026-07-27")):
+        # 분봉 백필이 쓰는 행 = 그날 KIS 페이지의 그날 행 전부(쪽 경계 채움 행 제외).
+        rows = _lake_rows_from(_FakeQuoteClient(), day, available_ns=available)
+        stockcore.lake_commit_bars(
+            str(lake), "KR", "M1", iso, rows, writer_id="test.minute_backfill",
+            source_revisions=["id-scheme:raw", f"test:{day}"], expected_prev=0,
+        )
+
+    kis_only = _FakeQuoteClient()
+    _produce(tmp_path / "kis", kis_only)
+    with_lake = _FakeQuoteClient()
+    analysis = _produce(tmp_path / "lake_run", with_lake, lake_root=lake)
+
+    assert _minute_dates(kis_only) == ["20260730", "20260729", "20260728", "20260727", "20260724"]
+    assert _minute_dates(with_lake) == ["20260730", "20260729", "20260724"]
+    for interval in ("1m", "5m", "15m"):
+        expected = ChartSeriesStore(tmp_path / "kis").load("KR", "005930", interval)
+        got = ChartSeriesStore(tmp_path / "lake_run").load("KR", "005930", interval)
+        assert got.bars == expected.bars
+        assert got.gap_count == expected.gap_count
+        assert got.source == expected.source == "kis_daily_minute_history"
+    evidence = analysis.evidence.section("price_bars")
+    assert evidence.source == "kis_quote_and_daily_history+lake_bars_m1"
+    lake_members = [m for m in evidence.member_revisions if m.startswith("lake:")]
+    assert lake_members == [
+        "lake:bars/market=KR/tf=M1/date=2026-07-27@gen1",
+        "lake:bars/market=KR/tf=M1/date=2026-07-28@gen1",
+    ]
+
+
+def test_lake_session_not_yet_available_at_the_cutoff_is_paged_from_kis(tmp_path) -> None:
+    import stockcore
+
+    from stockbot.markets.kr.feed.lake_minute_sessions import read_lake_minute_session
+
+    lake = tmp_path / "lake"
+    later = int(datetime(2026, 7, 31, 0, 0, tzinfo=UTC).timestamp()) * 10**9  # PIT 뒤에 쓰인 행
+    rows = _lake_rows_from(_FakeQuoteClient(), "20260728", available_ns=later)
+    stockcore.lake_commit_bars(
+        str(lake), "KR", "M1", "2026-07-28", rows, writer_id="test.minute_backfill",
+        source_revisions=["id-scheme:raw", "test"], expected_prev=0,
+    )
+    cutoff = datetime(2026, 7, 30, 1, 0, tzinfo=UTC)
+    assert read_lake_minute_session(lake, "005930", "20260728", cutoff=cutoff) is None
+    assert read_lake_minute_session(lake, "000660", "20260728", cutoff=cutoff.replace(day=31, hour=1)) is None
+    assert read_lake_minute_session(lake, "005930", "20260727", cutoff=cutoff) is None  # 파티션 없음
+    served = read_lake_minute_session(lake, "005930", "20260728", cutoff=cutoff.replace(day=31, hour=1))
+    assert served is not None and served.bars[-1].timestamp.strftime("%H:%M") == "15:30"
+
+    quote = _FakeQuoteClient()
+    _produce(tmp_path / "run", quote, lake_root=lake)
+    assert "20260728" in _minute_dates(quote)
+
+
+def test_nxt_display_query_is_skipped_before_nxt_opens(tmp_path) -> None:
+    """PIT 가 NXT 개장(08:00) 전이면 당일 NXT 봉이 있을 수 없다 — 부르지 않는다(쓰는 것도 없다)."""
+    quote = _FakeQuoteClient()
+    produce_kr_company_analysis(
+        CompanyAnalysisRequest(
+            symbol="005930", market="KR", fallback_name="삼성전자",
+            pit_cutoff="2026-07-29T22:30:00+00:00", generator_revision="git:test",
+        ),
+        company_store=CompanyAnalysisStore(tmp_path),
+        chart_store=ChartSeriesStore(tmp_path),
+        quote_client=quote,
+        dart_api_key="secret",
+        corp_code="00126380",
+        cache_dir=tmp_path / "cache",
+        now=datetime(2026, 7, 29, 22, 30, tzinfo=UTC),  # 07-30 07:30 KST
+        dart_get_json=_dart_get_json,
+    )
+    assert "NX" not in quote.minute_market_divs
+    assert read_json_or_none(display_extended_chart_path(tmp_path, "KR", "005930")) is None
 
 
 def _kst_minute(day: int, hour: int, minute: int, *, close: float, volume: float) -> MinuteBar:

@@ -470,6 +470,9 @@ def analyze_once(
         if short_provider is _AUTO_SHORT_PROVIDER
         else short_provider
     )
+    # 과거 세션 1분봉의 canonical lake(분봉 백필이 채운 ``bars/market=KR/tf=M1``) — 데이터 루트
+    # (``<data>/observe`` 의 부모, analysis_requests 의 data_root 와 같은 규약) 아래. 없으면 전부 KIS.
+    lake_root = observe_dir.parent / "lake" / "canonical"
     analysis = produce_kr_company_analysis(
         request,
         company_store=CompanyAnalysisStore(observe_dir),
@@ -499,6 +502,7 @@ def analyze_once(
         ),
         pinned_supply=(candidate_pin.supply_snapshot if candidate_pin is not None else None),
         short_provider=effective_short_provider,
+        lake_root=lake_root if lake_root.is_dir() else None,
     )
     snapshot = (
         export_surface_snapshot(
