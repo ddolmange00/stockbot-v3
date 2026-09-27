@@ -1441,7 +1441,25 @@ pub struct HealthFacts<'a> {
     pub assets: &'a Path,
     /// `(schema, snapshot_id, generated_at)` of the published read models.
     pub read_models: Vec<(&'static str, String, String)>,
+    /// The Rust authority marker (`data/state/rust-authority.v1`) is present with
+    /// its preamble: the cutover happened, and the legacy bot's own files
+    /// ([`RETIRED_WITH_RUST_AUTHORITY`]) are no longer expected.
+    pub rust_authority: bool,
 }
+
+/// Sources that only the legacy Python bot writes — its kill file, its
+/// dashboard's control queue, its runner pid and its shadow ledgers. After the
+/// cutover (the Rust authority marker) nothing writes them any more, so their
+/// absence is the retired bot's, not a missing input: the health model lists
+/// them apart (`retired_sources`) instead of among the sources. The safety model
+/// still reads them as before.
+pub const RETIRED_WITH_RUST_AUTHORITY: [&str; 5] = [
+    "kill_switch",
+    "control_requests",
+    "runner_pid",
+    "kr_trade_events",
+    "us_trade_events",
+];
 
 /// Every source's effective `source.files` entry, once, in [`SourceId::ALL`]
 /// order: the first entry one of `groups` (the models' `files`) holds for it,
@@ -1465,6 +1483,20 @@ pub fn health_files(groups: &[&[SourceFile]]) -> Vec<SourceFile> {
 /// are added by the request handler, because an importer that has stopped
 /// cannot report that it stopped. `files` come from [`health_files`].
 pub fn health(importer: &Importer, files: &[SourceFile], facts: &HealthFacts<'_>) -> ModelOutput {
+    let (retired, files): (Vec<&SourceFile>, Vec<&SourceFile>) = files.iter().partition(|file| {
+        facts.rust_authority && RETIRED_WITH_RUST_AUTHORITY.contains(&file.name)
+    });
+    let retired_sources: Vec<Value> = retired
+        .iter()
+        .map(|file| {
+            json!({
+                "name": file.name,
+                "path": file.path,
+                "status": file.status.code(),
+                "reason": "구 봇 · 은퇴 — Rust 권한 표지(data/state/rust-authority.v1)가 있어 구 파이썬 봇의 파일은 더 쓰이지 않음",
+            })
+        })
+        .collect();
     let sources: Vec<Value> = files
         .iter()
         .map(|file| {
@@ -1506,13 +1538,14 @@ pub fn health(importer: &Importer, files: &[SourceFile], facts: &HealthFacts<'_>
             "blank_reason": (!assets_present).then_some("ui/desk/dist 없음 — UI 빌드 전(정적 요청은 503)"),
         },
         "sources": sources,
+        "retired_sources": retired_sources,
         "read_models": facts.read_models.iter().map(|(schema, id, at)| json!({
             "schema": schema, "snapshot_id": id, "generated_at": at,
         })).collect::<Vec<_>>(),
     });
     ModelOutput {
         data,
-        files: files.to_vec(),
+        files: files.into_iter().cloned().collect(),
         volatile: &[],
     }
 }

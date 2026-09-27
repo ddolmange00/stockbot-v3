@@ -148,13 +148,50 @@ def _mark_scale_in(
     return current
 
 
+#: 시장별 계좌 — (시장, 통화, 예수금 키). 시장은 따로 굴러가는 계좌라 환산하지 않는다(STRATEGY §1).
+_SAMPLE_MARKETS: tuple[tuple[str, str, str], ...] = (("KR", "KRW", "krw"), ("US", "USD", "usd"))
+
+
+def sample_market_values(snapshot: Any) -> dict[str, dict[str, Any]]:
+    """시장마다 그 통화의 예수금 + 그 시장·그 통화 보유 평가액 = 그 시장 계좌 NAV(환산 없음).
+
+    데스크 계좌 성장곡선(``ui.account.v1`` ``curve.markets``)의 일별 원천이다. 규칙은 표면의
+    시장 블록(``account_toss.market_block``)과 같다: 그 시장의 다른 통화 보유는 합계에서 빼고
+    건수만 남기며, 예수금을 모르면 NAV 를 만들지 않는다(0 으로 강등 금지).
+    """
+    cash = getattr(snapshot, "cash", None)
+    out: dict[str, dict[str, Any]] = {}
+    for market, currency, cash_key in _SAMPLE_MARKETS:
+        rows = [p for p in snapshot.positions if p.market == market]
+        counted = [p for p in rows if p.currency == currency]
+        holdings = sum((p.market_value.amount for p in counted), Decimal("0"))
+        cash_value = getattr(cash, cash_key, None) if cash is not None else None
+        nav = None if cash_value is None else cash_value + holdings
+        out[market] = {
+            "currency": currency,
+            "cash": None if cash_value is None else str(cash_value),
+            "holdings": str(holdings),
+            "holding_count": len(counted),
+            "excluded_count": len(rows) - len(counted),
+            "nav": None if nav is None else str(nav),
+            "blank_reason": (
+                None if nav is not None
+                else f"{currency} 예수금 판독 실패 — 0 으로 강등하지 않고 NAV 를 만들지 않습니다."
+            ),
+        }
+    return out
+
+
 def write_daily_pnl_sample(
     snapshot: Any,
     *,
     learning_dir: str | Path,
     observed_at: str,
 ) -> Path:
-    """Overwrite today's sample so week/month rollups start from first live day."""
+    """Overwrite today's sample so week/month rollups start from first live day.
+
+    ``market_values`` = 시장별 계좌 NAV(그 통화, 환산 없음) — 데스크 시장별 성장곡선의 원천.
+    """
     day = _kst_date(observed_at)
     dest = toss_pnl_samples_dir(learning_dir) / f"{day}.json"
     totals = snapshot.totals
@@ -168,6 +205,7 @@ def write_daily_pnl_sample(
         "totals": None if totals is None else totals.to_dict(),
         "cash": None if cash is None else cash.to_dict(),
         "markets": sorted({position.market for position in snapshot.positions}),
+        "market_values": sample_market_values(snapshot),
     }
     write_json(dest, payload)
     return dest

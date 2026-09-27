@@ -12,6 +12,7 @@
 //! | `data/state/toss_orders/*.json` | poller (`upsert_toss_orders`) | fills · realized P&L (FIFO) |
 //! | `data/state/toss_entry_reviews/*.json` | consumer (`apply_position_events`) | the frozen entry review of each holding |
 //! | `data/learning/capital_samples/*.json` | consumer (`write_capital_snapshot`) | the KRW-converted NAV curve (display only) |
+//! | `data/learning/toss_pnl_samples/*.json` | consumer (`write_daily_pnl_sample`) | each market's own NAV curve (its currency) |
 //! | `data/learning/capital_flows[-<date>].jsonl` | consumer (`record_capital_flow`) | deposit / withdrawal events |
 //!
 //! # Rules
@@ -60,6 +61,9 @@ pub const ORDERS_REL: &str = "data/state/toss_orders";
 pub const REVIEWS_REL: &str = "data/state/toss_entry_reviews";
 /// Daily capital snapshots (`capital_samples_dir`).
 pub const CAPITAL_REL: &str = "data/learning/capital_samples";
+/// Daily Toss samples (`toss_pnl_samples_dir`) — each market's cash, and since
+/// `market_values` its own holdings value, per KST day.
+pub const PNL_SAMPLES_REL: &str = "data/learning/toss_pnl_samples";
 /// The directory of the capital-flow ledger partitions (`capital_flow_log_path`).
 pub const FLOWS_REL: &str = "data/learning";
 /// The producer's freshness SLA (`EXTERNAL_BROKER_STALE_AFTER_SECONDS`).
@@ -546,6 +550,7 @@ pub struct TossReader {
     orders: CachedDir<Value>,
     reviews: CachedDir<Value>,
     capital: CachedDir<Value>,
+    pnl: CachedDir<Value>,
     flows: CachedDir<Vec<Value>>,
 }
 
@@ -557,6 +562,7 @@ impl TossReader {
             orders: CachedDir::new(root, ORDERS_REL),
             reviews: CachedDir::new(root, REVIEWS_REL),
             capital: CachedDir::new(root, CAPITAL_REL),
+            pnl: CachedDir::new(root, PNL_SAMPLES_REL),
             flows: CachedDir::new(root, FLOWS_REL),
         }
     }
@@ -567,6 +573,7 @@ impl TossReader {
         self.orders.poll(is_json, parse_value);
         self.reviews.poll(is_json, parse_value);
         self.capital.poll(is_json, parse_value);
+        self.pnl.poll(is_json, parse_value);
         self.flows.poll(is_flow_partition, parse_flow_rows);
     }
 }
@@ -873,6 +880,212 @@ fn market_block(
         "totals_blank_reason": null,
         "realized": realized,
     })
+}
+
+// ── curves ──────────────────────────────────────────────────────────────────
+
+/// One point of a curve before its change is known: day, value (or `None` +
+/// reason) and where the value came from.
+struct CurveRow {
+    date: String,
+    value: Option<Dec>,
+    basis: &'static str,
+    blank_reason: Option<String>,
+}
+
+/// Whether `a < b`.
+fn dec_lt(a: Dec, b: Dec) -> bool {
+    b.checked_sub(a).is_some_and(Dec::is_positive)
+}
+
+/// The published points (oldest first): each valued point carries its change
+/// from the previous valued point (`null` on the first), a point without a
+/// value carries its reason and no change — a gap, never a zero.
+fn curve_points(rows: &[CurveRow], value_key: &str) -> Vec<Value> {
+    let mut previous: Option<Dec> = None;
+    rows.iter()
+        .map(|row| {
+            let change = match (row.value, previous) {
+                (Some(value), Some(before)) => value.checked_sub(before),
+                _ => None,
+            };
+            if row.value.is_some() {
+                previous = row.value;
+            }
+            let mut point = Map::new();
+            point.insert("date".into(), json!(row.date));
+            point.insert(value_key.into(), dec_value(row.value));
+            point.insert("basis".into(), json!(row.basis));
+            point.insert("change".into(), dec_value(change));
+            point.insert("blank_reason".into(), json!(row.blank_reason));
+            Value::Object(point)
+        })
+        .collect()
+}
+
+/// The display statistics over the valued points of a curve: first, last,
+/// highest and lowest (the earliest day on a tie), the change from the first
+/// to the last and that change over the first (`RATIO_SCALE`). `null` without
+/// a valued point.
+fn curve_stats(rows: &[CurveRow]) -> Value {
+    let valued: Vec<(&str, Dec)> = rows
+        .iter()
+        .filter_map(|row| row.value.map(|value| (row.date.as_str(), value)))
+        .collect();
+    let (Some(&first), Some(&last)) = (valued.first(), valued.last()) else {
+        return Value::Null;
+    };
+    let (mut high, mut low) = (first, first);
+    for &point in &valued {
+        if dec_lt(high.1, point.1) {
+            high = point;
+        }
+        if dec_lt(point.1, low.1) {
+            low = point;
+        }
+    }
+    let change = last.1.checked_sub(first.1);
+    let change_pct = match change {
+        Some(change) if first.1.is_positive() => change.checked_div(first.1, RATIO_SCALE),
+        _ => None,
+    };
+    let at = |(date, value): (&str, Dec)| json!({"date": date, "value": value.text()});
+    json!({
+        "count": valued.len(),
+        "start": at(first),
+        "last": at(last),
+        "high": at(high),
+        "low": at(low),
+        "change": dec_value(change),
+        "change_pct": dec_value(change_pct),
+        "change_pct_blank_reason": change_pct
+            .is_none()
+            .then_some("시작 값이 0 이하라 기간 수익률을 만들지 않음"),
+    })
+}
+
+/// A curve block: points, statistics and, when no day has a value, why.
+fn curve_block(rows: &[CurveRow], value_key: &str, empty: &str) -> Value {
+    let blank_reason = if rows.iter().any(|row| row.value.is_some()) {
+        None
+    } else {
+        Some(
+            rows.iter()
+                .rev()
+                .find_map(|row| row.blank_reason.clone())
+                .map_or_else(
+                    || empty.to_string(),
+                    |last| format!("값이 있는 날 없음 — {last}"),
+                ),
+        )
+    };
+    json!({
+        "points": curve_points(rows, value_key),
+        "stats": curve_stats(rows),
+        "blank_reason": blank_reason,
+    })
+}
+
+/// One market's own NAV per KST day, in its currency — nothing converted
+/// (STRATEGY §1: the markets are separate accounts). A day's value is, in order:
+///
+/// * `market_values.<M>.nav` of that day's `toss_pnl_sample.v1` (the consumer's
+///   cash + that market's holdings, `MARKET_SAMPLE`);
+/// * an older sample without `market_values`: that currency's cash alone when the
+///   sample's `markets` (the markets of its positions) does not name the market —
+///   no holding there, so the NAV is the cash (`CASH_ONLY`); otherwise no value
+///   (`NOT_RECORDED` — that day's holdings value was not written);
+/// * the live snapshot's own KST day: the market block's NAV (`LIVE_SNAPSHOT`),
+///   replacing that day's sample (the sample is the same poll, or an older one).
+fn market_curve(
+    market: &str,
+    currency: &str,
+    samples: &[&Value],
+    live: Option<(String, Option<Dec>, Option<String>)>,
+) -> Value {
+    let word = market_word(market);
+    let cash_key = if currency == "KRW" { "krw" } else { "usd" };
+    let mut rows: Vec<CurveRow> = samples
+        .iter()
+        .filter_map(|sample| {
+            let date = sample.get("kst_date")?.as_str()?.to_string();
+            let recorded = sample
+                .get("market_values")
+                .and_then(|block| block.get(market))
+                .filter(|block| block.is_object());
+            let row = if let Some(block) = recorded {
+                let value = Dec::of(block.get("nav"));
+                let reason = value.is_none().then(|| {
+                    block.get("blank_reason").and_then(Value::as_str).map_or_else(
+                        || format!("{word} 평가액 없음 — 사유 미제공"),
+                        str::to_string,
+                    )
+                });
+                CurveRow {
+                    date,
+                    value,
+                    basis: "MARKET_SAMPLE",
+                    blank_reason: reason,
+                }
+            } else {
+                match sample.get("markets").and_then(Value::as_array) {
+                    Some(markets) if !markets.iter().any(|m| m.as_str() == Some(market)) => {
+                        let value =
+                            Dec::of(sample.get("cash").and_then(|cash| cash.get(cash_key)));
+                        let reason = value
+                            .is_none()
+                            .then(|| format!("이 날 {currency} 예수금 기록 없음 — 0 으로 보지 않음"));
+                        CurveRow {
+                            date,
+                            value,
+                            basis: "CASH_ONLY",
+                            blank_reason: reason,
+                        }
+                    }
+                    Some(_) => CurveRow {
+                        date,
+                        value: None,
+                        basis: "NOT_RECORDED",
+                        blank_reason: Some(format!(
+                            "이 날 표본에 {word} 보유 평가액이 없음 — 시장별 평가액 기록 전 표본"
+                        )),
+                    },
+                    None => CurveRow {
+                        date,
+                        value: None,
+                        basis: "NOT_RECORDED",
+                        blank_reason: Some(
+                            "표본에 보유 시장 목록이 없어 시장별로 나누지 않음".to_string(),
+                        ),
+                    },
+                }
+            };
+            Some(row)
+        })
+        .collect();
+    if let Some((date, value, reason)) = live {
+        let row = CurveRow {
+            date: date.clone(),
+            value,
+            basis: "LIVE_SNAPSHOT",
+            blank_reason: if value.is_none() { reason } else { None },
+        };
+        match rows.iter().position(|r| r.date == date) {
+            Some(at) => rows[at] = row,
+            None if rows.last().is_none_or(|last| last.date < date) => rows.push(row),
+            None => {}
+        }
+    }
+    let mut block = curve_block(
+        &rows,
+        "value",
+        &format!("토스 일별 표본 0건 — {word} 곡선 없음"),
+    );
+    if let Value::Object(map) = &mut block {
+        map.insert("market".into(), json!(market));
+        map.insert("currency".into(), json!(currency));
+    }
+    block
 }
 
 /// A realized-P&L window: its name, its first day and whether a day is in it.
@@ -1306,15 +1519,99 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
             .and_then(Value::as_str)
             .cmp(&b.get("to_date").and_then(Value::as_str))
     });
+    // Each market's own curve (its currency) from the daily Toss samples.
+    let pnl_file = reader.pnl.source_file(
+        "toss_pnl_samples",
+        "토스 일별 표본 폴더 없음 — 시장별 곡선 없음",
+    );
+    files.push(pnl_file);
+    let mut pnl_samples: Vec<&Value> = reader
+        .pnl
+        .loaded()
+        .map(|(_, v)| v)
+        .filter(|v| v.get("kst_date").and_then(Value::as_str).is_some())
+        .collect();
+    pnl_samples.sort_by(|a, b| a["kst_date"].as_str().cmp(&b["kst_date"].as_str()));
+    let live_day = checked
+        .as_ref()
+        .ok()
+        .and_then(|snapshot| local_date("KR", snapshot.observed_us.saturating_mul(1000)));
+    let mut market_curves = Map::new();
+    for (market, currency) in MARKETS {
+        let live = live_day.clone().map(|day| {
+            let totals = &markets[market]["totals"];
+            (
+                day,
+                Dec::of(totals.get("nav")),
+                totals
+                    .get("nav_blank_reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            )
+        });
+        market_curves.insert(
+            market.to_string(),
+            market_curve(market, currency, &pnl_samples, live),
+        );
+    }
+    let per_market_empty = market_curves
+        .values()
+        .all(|curve| curve["stats"].is_null());
+
+    // The KRW-converted curve (display only): the capital samples as written.
+    let converted: Vec<CurveRow> = samples
+        .iter()
+        .filter_map(|s| {
+            let date = s.get("kst_date")?.as_str()?.to_string();
+            let value = Dec::of(s.get("nav_krw"));
+            let reason = value.is_none().then(|| {
+                s.get("blank_reason").and_then(Value::as_str).map_or_else(
+                    || "원화 환산 NAV 없음 — 사유 미제공".to_string(),
+                    str::to_string,
+                )
+            });
+            Some(CurveRow {
+                date,
+                value,
+                basis: "CAPITAL_SAMPLE",
+                blank_reason: reason,
+            })
+        })
+        .collect();
+    let by_day: HashMap<&str, &Value> = samples
+        .iter()
+        .filter_map(|s| Some((s.get("kst_date")?.as_str()?, *s)))
+        .collect();
+    let converted_points: Vec<Value> = curve_points(&converted, "nav_krw")
+        .into_iter()
+        .map(|mut point| {
+            let sample = point["date"]
+                .as_str()
+                .and_then(|day| by_day.get(day))
+                .copied();
+            if let (Value::Object(map), Some(sample)) = (&mut point, sample) {
+                // The producer's own text (the change and statistics are computed in `Dec`).
+                map.insert(
+                    "nav_krw".into(),
+                    sample.get("nav_krw").cloned().unwrap_or(Value::Null),
+                );
+                map.insert(
+                    "status".into(),
+                    sample.get("status").cloned().unwrap_or(Value::Null),
+                );
+                map.insert(
+                    "fx_status".into(),
+                    sample.pointer("/fx/status").cloned().unwrap_or(Value::Null),
+                );
+            }
+            point
+        })
+        .collect();
     let curve = json!({
         "basis": "KRW_CONVERTED_DISPLAY",
-        "points": samples.iter().map(|s| json!({
-            "date": s.get("kst_date"),
-            "nav_krw": s.get("nav_krw"),
-            "status": s.get("status"),
-            "fx_status": s.pointer("/fx/status"),
-            "blank_reason": s.get("blank_reason"),
-        })).collect::<Vec<_>>(),
+        "points": converted_points,
+        "stats": curve_stats(&converted),
+        "markets": market_curves,
         "flows": flows.iter().map(|f| json!({
             "flow_id": f.get("flow_id"),
             "kind": f.get("kind"),
@@ -1382,14 +1679,18 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
             "보유 조언 생산자 없음 · 손절·목표 직접 지정은 §22 운영 명령 어휘(제동·해제만)에 없음",
         ),
         gap(
-            "per_market_curve",
-            "시장별 일별 NAV 표본 없음 — 자본 표본은 원화 환산 합계만 저장",
-        ),
-        gap(
             "combined_realized",
             "국장·미장 실현 손익 합산 없음 — 환산 기준을 정한 생산자가 없음",
         ),
     ];
+
+    let mut gaps = gaps;
+    if per_market_empty {
+        gaps.push(gap(
+            "per_market_curve",
+            "시장별 일별 NAV 표본 없음 — 토스 일별 표본에 값이 있는 날이 없음",
+        ));
+    }
 
     let data = json!({
         "broker": broker,

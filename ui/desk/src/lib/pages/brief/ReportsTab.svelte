@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { REPORT_KEY_LABELS, say } from '../../glossary';
+  import { say } from '../../glossary';
   /**
    * 세션 리포트(§5.1 · §15) — 색인(ui.session_report_index.v1) → 날짜·종류(장전 · 장중 · 장마감)·차수 선택 → 본문
    * (ui.session_report.v1: 구획마다 사실 목록. 목록 값은 50행 + "전체 〈n〉 중 50", 나머지는 [더보기]로 facts 페이지 50행씩).
-   * 사실 값은 생산자 값을 바꾸지 않고 구조로 그린다(ValueView — 객체 = 키/값 행, 객체 목록 = 표, 스칼라 목록 = " · ").
+   * 사실 값은 목적형으로 그린다(ReportFactView — 시장 폭 = 보드별 막대·추세, 지수 = 이름·현재값·등락, 섹터 = RS 막대, 수급 = 표,
+   * 변동 = 시각·종목·전이·사유). 모르는 사실은 구조 렌더러(ValueView)로 원문을 보인다(2026-09-27 대표님 "api 값이 그대로 노출").
    * 옆 칸 = AI 보조 해설(ui.briefing.v1 session_summary) — 이 리포트 옆에 붙일지는 서버 판정(본문 `ai.available`).
    * 날짜 목록은 색인이 준다(브라우저 달력으로 만들지 않음). 읽는 중에 새 리포트가 와도 읽던 리포트를 유지한다(reports.ts).
    */
@@ -20,6 +21,7 @@
   import Blank from '../../widgets/state/Blank.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
+  import Mark from '../../widgets/state/Mark.svelte';
   import StaleChip from '../../widgets/state/StaleChip.svelte';
   import Region from './Region.svelte';
   import RowDefects from './RowDefects.svelte';
@@ -37,7 +39,7 @@
     type ReportPick,
     type ReportPin,
   } from './reports';
-  import ValueView from './ValueView.svelte';
+  import ReportFactView from './ReportFactView.svelte';
   import { entriesText } from './view';
 
   let { market }: { market: BriefMarket } = $props();
@@ -195,7 +197,7 @@
   {/if}
 
   {#if market !== 'KR'}
-    <p class="note">미장 세션 리포트는 아직 생산자가 없어 국장 리포트만 보입니다.</p>
+    <p class="note">미장 리포트 생산자 없음 — 국장 리포트</p>
   {/if}
 
   <div class="cols">
@@ -227,19 +229,20 @@
                 {#each r.sections as s, si (si)}
                   <div class="section">
                     <p class="sname">
-                      <b use:tip={`원 이름 ${s.name}`}>{say('reportKey', s.name, s.name)}</b>
-                      {#if s.health}<span class="health">{say('status', s.health, s.health)}</span>{/if}
-                      {#if s.missing_capabilities.length}<span class="miss">빠진 능력 {s.missing_capabilities.join(' · ')}</span>{/if}
+                      <b>{say('reportKey', s.name, s.name)}</b>
+                      {#if s.health && s.health !== 'VALID'}<span class="health">{say('status', s.health, s.health)}</span>{/if}
+                      {#if s.missing_capabilities.length}<Mark tone="muted" text="빠진 능력 {s.missing_capabilities.length}" label="빠진 능력" reason={s.missing_capabilities.join(' · ')} />{/if}
                     </p>
-                    <dl class="facts">
+                    {#if s.facts.length === 0 && !s.health}<p class="none">없음</p>{/if}
+                    <div class="facts">
                       {#each s.facts as f, fi (fi)}
                         {@const slot = slots.get(factKey(s.name, f.label)) ?? null}
-                        <div>
-                          <dt use:tip={`원 이름 ${f.label}`}>{say('reportKey', f.label, f.label)}</dt>
-                          <dd>
+                        <div class="fact">
+                          {#if s.facts.length > 1}<p class="fl">{say('reportKey', f.label, f.label)}</p>{/if}
+                          <div>
                             {#if Array.isArray(f.value)}
-                              <!-- 목록 = 받은 50행 + [더보기]로 받은 행을 이어 붙인 한 값(객체 목록이면 표 행이 이어진다). -->
-                              <div class="fv"><ValueView value={[...f.value, ...(slot?.values ?? [])]} labels={REPORT_KEY_LABELS} /></div>
+                              <!-- 목록 = 받은 50행 + [더보기]로 받은 행을 이어 붙인 한 값. -->
+                              <div class="fv" class:long={s.name.endsWith("_changes") && f.value.length + (slot?.values.length ?? 0) > 12}><ReportFactView section={s.name} label={f.label} value={[...f.value, ...(slot?.values ?? [])]} reportDate={r.session_date} /></div>
                               {#if hasMore(f, slot) || f.truncated || (f.total_count !== null && f.total_count > shownCount(f, slot))}
                                 <p class="count">
                                   전체 {slot?.total ?? f.total_count ?? '—'} 중 {shownCount(f, slot)}
@@ -253,12 +256,12 @@
                               {#if slot?.error}<ErrorState error={slot.error} compact onretry={() => loadMore(s.name, f, r)} />{/if}
                               {#if slot?.refusal}<Blank reason={slot.refusal} compact />{/if}
                             {:else}
-                              <div class="fv"><ValueView value={f.value} labels={REPORT_KEY_LABELS} /></div>
+                              <ReportFactView section={s.name} label={f.label} value={f.value} reportDate={r.session_date} />
                             {/if}
-                          </dd>
+                          </div>
                         </div>
                       {/each}
-                    </dl>
+                    </div>
                   </div>
                 {/each}
               </div>
@@ -497,13 +500,28 @@
     color: var(--ink);
   }
 
-  .health,
-  .miss {
+  .health {
     font-size: var(--fs-12);
     color: var(--ink3);
   }
 
-  .facts,
+  .facts {
+    display: grid;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  .fact {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .fl {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
   .kv {
     display: grid;
     grid-template-columns: max-content minmax(0, 1fr);
@@ -511,8 +529,6 @@
     margin: 0;
   }
 
-  /* 행 묶음(직계 div)만 격자에 풀어 놓는다 — 값 틀(.fv) 같은 안쪽 div 는 상자로 남아야 높이 상한이 걸린다. */
-  .facts > div,
   .kv > div {
     display: contents;
   }
@@ -536,11 +552,15 @@
     overflow-wrap: anywhere;
   }
 
-  /* 사실 값 한 칸 = 높이를 묶은 틀(긴 목록·[더보기]로 붙는 행은 안에서 스크롤 — 아래 구획이 밀리지 않는다). 넓은 표는 표 틀이 가로로 민다. */
+  /* 긴 목록(변동 기록)만 높이를 묶는다(안에서 세로 스크롤 — 아래 구획이 밀리지 않는다). 가로로는 밀지 않는다. */
   .fv {
-    max-height: 320px;
-    overflow: auto;
     min-width: 0;
+  }
+
+  .fv.long {
+    max-height: 360px;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 
   .count {
@@ -590,15 +610,5 @@
       justify-content: flex-start;
     }
 
-    /* 폰: 사실 이름은 값 위 한 줄 — 값(표·키/값)이 칸 전폭을 쓴다. */
-    .facts {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .facts dt {
-      padding-bottom: 0;
-      border-bottom: 0;
-      overflow-wrap: anywhere;
-    }
   }
 </style>

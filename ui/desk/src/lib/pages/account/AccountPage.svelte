@@ -26,7 +26,7 @@
 
     <TossAccount {tab} {view} />
 
-    <p class="moved">Shadow 가상 장부(러너 장부 — 브로커 계좌 아님 · 주문 없음)는 <a href={router.href(tabPath('auto', 'portfolio'))}>자동매매 · 포트폴리오</a>에 있습니다.</p>
+    <p class="moved"><a href={router.href(tabPath('auto', 'portfolio'))}>Shadow 가상 장부 → 자동매매 · 포트폴리오</a></p>
   </div>
 </PageFrame>
 

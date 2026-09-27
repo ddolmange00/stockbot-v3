@@ -413,6 +413,35 @@ fn toss_repo() -> Temp {
             "position_count": 4,
         }),
     );
+    // Daily Toss samples: one with each market's own NAV (`market_values`), two older ones
+    // without it — one whose positions touch both markets, one with US positions only.
+    repo.json(
+        "data/learning/toss_pnl_samples/2026-09-22.json",
+        &json!({
+            "schema_version": "toss_pnl_sample.v1", "kst_date": "2026-09-22",
+            "cash": {"krw": "1500000", "usd": null}, "markets": ["KR", "US"],
+            "market_values": {
+                "KR": {"currency": "KRW", "cash": "1500000", "holdings": "500000", "nav": "2000000", "blank_reason": null},
+                "US": {"currency": "USD", "cash": null, "holdings": "850", "nav": null,
+                       "blank_reason": "USD 예수금 판독 실패 — 0 으로 강등하지 않고 NAV 를 만들지 않습니다."},
+            },
+        }),
+    );
+    repo.json(
+        "data/learning/toss_pnl_samples/2026-09-23.json",
+        &json!({"schema_version": "toss_pnl_sample.v1", "kst_date": "2026-09-23",
+                "cash": {"krw": "1450000", "usd": "250"}, "markets": ["KR", "US"]}),
+    );
+    repo.json(
+        "data/learning/toss_pnl_samples/2026-09-24.json",
+        &json!({"schema_version": "toss_pnl_sample.v1", "kst_date": "2026-09-24",
+                "cash": {"krw": "1400000", "usd": "240"}, "markets": ["US"]}),
+    );
+    repo.json(
+        "data/learning/toss_pnl_samples/2026-09-25.json",
+        &json!({"schema_version": "toss_pnl_sample.v1", "kst_date": "2026-09-25",
+                "cash": {"krw": "1", "usd": "1"}, "markets": ["US"]}),
+    );
     let flow = |revision: i64, amount: &str| {
         serde_json::to_string(&json!({
             "at_utc": "2026-09-25T05:58:31+00:00", "schema_version": "capital_flow.v1",
@@ -479,6 +508,60 @@ fn golden_account_now_a() {
     );
     assert_eq!(d["combined"]["capital"]["status"], "FX_UNUSABLE");
     assert_eq!(d["combined"]["basis"], "DISPLAY_ONLY");
+}
+
+/// Each market's own curve, in its currency: a recorded market NAV, a day with no holding
+/// in the market (its cash alone), a day whose holdings value was never written (a gap,
+/// not a zero) and the live snapshot's own day; statistics over the valued days only.
+#[test]
+fn each_market_has_its_own_curve() {
+    let repo = toss_repo();
+    let output = account_at(&repo, NOW_A);
+    let kr = &output.data["curve"]["markets"]["KR"];
+    let us = &output.data["curve"]["markets"]["US"];
+    let values = |curve: &Value| -> Vec<(String, Value, Value)> {
+        curve["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (p["date"].as_str().unwrap().to_string(), p["value"].clone(), p["basis"].clone()))
+            .collect()
+    };
+    assert_eq!(
+        values(kr),
+        vec![
+            ("2026-09-22".into(), json!("2000000"), json!("MARKET_SAMPLE")),
+            ("2026-09-23".into(), Value::Null, json!("NOT_RECORDED")),
+            ("2026-09-24".into(), json!("1400000"), json!("CASH_ONLY")),
+            ("2026-09-25".into(), json!("2173500"), json!("LIVE_SNAPSHOT")),
+        ]
+    );
+    assert_eq!(kr["currency"], "KRW");
+    assert_eq!(kr["points"][2]["change"], "-600000", "from the previous valued day");
+    assert_eq!(kr["points"][1]["change"], Value::Null);
+    assert!(kr["points"][1]["blank_reason"].as_str().unwrap().contains("국장 보유 평가액이 없음"));
+    assert_eq!(kr["stats"]["start"], json!({"date": "2026-09-22", "value": "2000000"}));
+    assert_eq!(kr["stats"]["high"], json!({"date": "2026-09-25", "value": "2173500"}));
+    assert_eq!(kr["stats"]["low"], json!({"date": "2026-09-24", "value": "1400000"}));
+    assert_eq!(kr["stats"]["change"], "173500");
+    assert_eq!(kr["stats"]["change_pct"], "0.08675");
+    // US: the recorded day without cash is a gap with the producer's reason; only the live day has a value.
+    assert_eq!(us["currency"], "USD");
+    assert_eq!(us["points"][0]["value"], Value::Null);
+    assert!(us["points"][0]["blank_reason"].as_str().unwrap().contains("USD 예수금 판독 실패"));
+    assert_eq!(us["points"][2]["basis"], "NOT_RECORDED", "US positions that day, value not written");
+    assert_eq!(us["points"][3]["value"], "1112.95");
+    assert_eq!(us["stats"]["count"], 1);
+    assert_eq!(us["stats"]["change"], "0");
+    assert!(
+        output.data["gaps"].as_array().unwrap().iter().all(|g| g["field"] != "per_market_curve"),
+        "no gap while a market has a valued day"
+    );
+    // The converted curve carries its own changes and statistics.
+    let converted = &output.data["curve"];
+    assert_eq!(converted["points"][1]["nav_krw"], Value::Null);
+    assert_eq!(converted["points"][1]["fx_status"], "STALE");
+    assert_eq!(converted["stats"]["count"], 1);
 }
 
 /// The FIFO port against the legacy rule: the values

@@ -59,22 +59,164 @@
           "to_date": "2026-09-25"
         }
       ],
+      "markets": {
+        "KR": {
+          "blank_reason": null,
+          "currency": "KRW",
+          "market": "KR",
+          "points": [
+            {
+              "basis": "MARKET_SAMPLE",
+              "blank_reason": null,
+              "change": null,
+              "date": "2026-09-22",
+              "value": "2000000"
+            },
+            {
+              "basis": "NOT_RECORDED",
+              "blank_reason": "이 날 표본에 국장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본",
+              "change": null,
+              "date": "2026-09-23",
+              "value": null
+            },
+            {
+              "basis": "CASH_ONLY",
+              "blank_reason": null,
+              "change": "-600000",
+              "date": "2026-09-24",
+              "value": "1400000"
+            },
+            {
+              "basis": "LIVE_SNAPSHOT",
+              "blank_reason": null,
+              "change": "773500",
+              "date": "2026-09-25",
+              "value": "2173500"
+            }
+          ],
+          "stats": {
+            "change": "173500",
+            "change_pct": "0.08675",
+            "change_pct_blank_reason": null,
+            "count": 3,
+            "high": {
+              "date": "2026-09-25",
+              "value": "2173500"
+            },
+            "last": {
+              "date": "2026-09-25",
+              "value": "2173500"
+            },
+            "low": {
+              "date": "2026-09-24",
+              "value": "1400000"
+            },
+            "start": {
+              "date": "2026-09-22",
+              "value": "2000000"
+            }
+          }
+        },
+        "US": {
+          "blank_reason": null,
+          "currency": "USD",
+          "market": "US",
+          "points": [
+            {
+              "basis": "MARKET_SAMPLE",
+              "blank_reason": "USD 예수금 판독 실패 — 0 으로 강등하지 않고 NAV 를 만들지 않습니다.",
+              "change": null,
+              "date": "2026-09-22",
+              "value": null
+            },
+            {
+              "basis": "NOT_RECORDED",
+              "blank_reason": "이 날 표본에 미장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본",
+              "change": null,
+              "date": "2026-09-23",
+              "value": null
+            },
+            {
+              "basis": "NOT_RECORDED",
+              "blank_reason": "이 날 표본에 미장 보유 평가액이 없음 — 시장별 평가액 기록 전 표본",
+              "change": null,
+              "date": "2026-09-24",
+              "value": null
+            },
+            {
+              "basis": "LIVE_SNAPSHOT",
+              "blank_reason": null,
+              "change": null,
+              "date": "2026-09-25",
+              "value": "1112.95"
+            }
+          ],
+          "stats": {
+            "change": "0",
+            "change_pct": "0",
+            "change_pct_blank_reason": null,
+            "count": 1,
+            "high": {
+              "date": "2026-09-25",
+              "value": "1112.95"
+            },
+            "last": {
+              "date": "2026-09-25",
+              "value": "1112.95"
+            },
+            "low": {
+              "date": "2026-09-25",
+              "value": "1112.95"
+            },
+            "start": {
+              "date": "2026-09-25",
+              "value": "1112.95"
+            }
+          }
+        }
+      },
       "points": [
         {
+          "basis": "CAPITAL_SAMPLE",
           "blank_reason": null,
+          "change": null,
           "date": "2026-09-24",
           "fx_status": "OK",
           "nav_krw": "3700000.50",
           "status": "OK"
         },
         {
+          "basis": "CAPITAL_SAMPLE",
           "blank_reason": "USD/KRW 환율이 없거나 6시간을 넘겨 USD 예수금을 원화로 환산하지 않습니다.",
+          "change": null,
           "date": "2026-09-25",
           "fx_status": "STALE",
           "nav_krw": null,
           "status": "FX_UNUSABLE"
         }
-      ]
+      ],
+      "stats": {
+        "change": "0",
+        "change_pct": "0",
+        "change_pct_blank_reason": null,
+        "count": 1,
+        "high": {
+          "date": "2026-09-24",
+          "value": "3700000.5"
+        },
+        "last": {
+          "date": "2026-09-24",
+          "value": "3700000.5"
+        },
+        "low": {
+          "date": "2026-09-24",
+          "value": "3700000.5"
+        },
+        "start": {
+          "date": "2026-09-24",
+          "value": "3700000.5"
+        }
+      }
     },
     "fills": [
       {
@@ -282,10 +424,6 @@
       {
         "field": "advice",
         "reason": "보유 조언 생산자 없음 · 손절·목표 직접 지정은 §22 운영 명령 어휘(제동·해제만)에 없음"
-      },
-      {
-        "field": "per_market_curve",
-        "reason": "시장별 일별 NAV 표본 없음 — 자본 표본은 원화 환산 합계만 저장"
       },
       {
         "field": "combined_realized",
@@ -605,6 +743,12 @@
       "blank_reason": null,
       "name": "toss_capital_flows",
       "path": "data/learning",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "toss_pnl_samples",
+      "path": "data/learning/toss_pnl_samples",
       "status": "OK"
     },
     {

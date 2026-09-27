@@ -86,7 +86,7 @@
                   <li>
                     <span class="mono dim">{s.state_dir}</span>
                     <span>
-                      {#if s.phase}<Term domain="supervisorPhase" code={s.phase} />{:else}단계 모름{/if} · 문서 <span class="mono">{s.status}</span>
+                      {#if s.phase}<Term domain="supervisorPhase" code={s.phase} />{:else}단계 모름{/if} · 문서 <Term domain="status" code={s.status} />
                       {#if s.observed_at} · {kstStamp(s.observed_at, now.ms)} ({ago(s.observed_at, now.ms)}){/if}
                       {#if s.pid !== null} · PID <span class="mono">{s.pid}</span>{/if}
                       {#if s.legacy_daemon_detected} · legacy 데몬 감지{/if}{#if s.legacy_autostart_detected} · legacy 자동 시작 감지{/if}{#if s.legacy_scan_incomplete} · legacy 검사 불완전{/if}
@@ -141,7 +141,7 @@
                   <li><span class="mono">{l.db}</span> · <Term domain="service" code={l.writer} /> · PID <span class="mono">{l.pid}</span> · heartbeat {l.heartbeat_at ? `${kstStamp(l.heartbeat_at, now.ms)} (${ago(l.heartbeat_at, now.ms)})` : '—'}</li>
                 {/each}
                 {#each d.generations as g (g.state_dir + g.db)}
-                  <li><span class="mono">{g.db}</span> · 세대 {g.generation ?? '—'} / 기대 {g.expected_generation} · <span class="mono">{g.status}</span>{#if g.blank_reason}<span class="reason">{g.blank_reason}</span>{/if}</li>
+                  <li><span class="mono">{g.db}</span> · 세대 {g.generation ?? '—'} / 기대 {g.expected_generation} · <Term domain="status" code={g.status} />{#if g.blank_reason}<span class="reason">{g.blank_reason}</span>{/if}</li>
                 {/each}
               </ul>
             </Section>
@@ -150,7 +150,7 @@
               {#if d.packages.blank_reason}<p class="blank">{d.packages.blank_reason}</p>{/if}
               <ul class="rows">
                 {#each d.packages.members as m (m.state_dir + m.strategy_id)}
-                  <li>{m.strategy_id} <span class="dim">{m.version ?? '버전 모름'}</span> · <Term domain="deploymentState" code={m.runtime_state} /> · <span class="mono dim">{m.package_id}</span></li>
+                  <li use:tip={`패키지 ${m.package_id}`}>{say('strategy', m.strategy_id, m.strategy_id)} <span class="dim">{m.version ?? '버전 모름'}</span> · <Term domain="deploymentState" code={m.runtime_state} /></li>
                 {/each}
               </ul>
             </Section>
@@ -165,16 +165,16 @@
                 {#each d.alerts as a (a.state_dir + a.alert_id)}
                   <li>
                     <span><Term domain="alertSeverity" code={a.severity} /> · <Term domain="alertState" code={a.state} /> · {a.count}회 · 처음 {a.first_seen ? kstStamp(a.first_seen, now.minute) : '—'} · 마지막 {a.last_seen ? kstStamp(a.last_seen, now.minute) : '—'}</span>
-                    <details><summary class="mono">{a.alert_id}</summary><ValueView value={a.evidence} /></details>
+                    <details><summary use:tip={`경보 ${a.alert_id}`}>근거</summary><ValueView value={a.evidence} /></details>
                   </li>
                 {/each}
               </ul>
             </Section>
-            <Section id="sys-requests" eyebrow="OWNER" title="조치 요청 · 셸 경보" meta={{ tone: 'muted', text: '원천 ui.safety.v1(legacy export)' }}>
+            <Section id="sys-requests" eyebrow="OWNER" title="조치 요청 · 셸 경보" meta={{ tone: 'muted', text: '원천 · 표면 안전 모델' }}>
               {#if safety}
                 <ul class="rows">
                   {#each safety.owner_requests?.items ?? [] as r, i (r.id ?? i)}
-                    <li>{r.title ?? '제목 없음'} · <span class="mono">{r.severity ?? '—'}</span>{#if r.since} · {kstStamp(r.since, now.minute)}{/if}</li>
+                    <li>{r.title ?? '제목 없음'} · <Term domain="severity" code={r.severity} empty="—" />{#if r.since} · {kstStamp(r.since, now.minute)}{/if}</li>
                   {/each}
                   {#each safety.alerts as a (a.id ?? a.code)}
                     <li><Term domain="alert" code={a.code} /> · {a.detail ?? ''}</li>
@@ -221,9 +221,13 @@
     overflow-wrap: anywhere;
   }
 
+  /* 한 행 = 글줄(인라인 조각이 한 줄로 흐른다 — 격자로 두면 " · " 조각마다 줄이 갈라진다), 사유만 아래 줄. */
   .rows li {
-    display: grid;
-    gap: 2px;
+    display: block;
+  }
+
+  .rows li > .mono.dim:first-child {
+    display: block;
   }
 
   .reason {

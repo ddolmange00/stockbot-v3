@@ -11,7 +11,7 @@
    */
   import { tip } from '../../shell/tooltip.svelte';
   import ValueView from './ValueView.svelte';
-  import { cellLabel, containerLabel, formatScalar, isRecord, isScalar, shapeOf, type ScalarValue } from './value';
+  import { cellLabel, containerLabel, formatScalar, isRecord, isScalar, shapeOf, silentEntry, type ScalarValue } from './value';
 
   /** 이 깊이부터 컨테이너(객체 · 객체가 든 배열)는 접힌 채로 시작한다 — 사실 값 = 깊이 0, 깊이 1·2 = 들여쓰기 묶음. */
   const COLLAPSE_DEPTH = 3;
@@ -48,7 +48,7 @@
     if (isRecord(v)) return Object.keys(v).length > 0;
     return Array.isArray(v) && v.length > 0 && !v.every(isScalar);
   }
-  const emptyText = (v: unknown) => (Array.isArray(v) ? '[]' : '{}');
+  const emptyText = (_v: unknown) => '없음';
   const isEmpty = (v: unknown) => (Array.isArray(v) ? v.length === 0 : isRecord(v) && Object.keys(v).length === 0);
 </script>
 
@@ -80,10 +80,10 @@
     {#each shape.items as item, i (i)}{#if i > 0}<span class="sep" aria-hidden="true"> · </span>{/if}{@render scalar(item, null)}{/each}
   </span>
 {:else if shape.kind === 'empty-array' || shape.kind === 'empty-object'}
-  <span class="dim">{shape.kind === 'empty-array' ? '[] 빈 목록' : '{} 빈 객체'}</span>
+  <span class="dim">없음</span>
 {:else if shape.kind === 'object'}
   <dl class="obj" class:nested={depth > 0}>
-    {#each shape.entries as [k, v] (k)}
+    {#each shape.entries.filter(([k, v]) => !silentEntry(k, v)) as [k, v] (k)}
       <div class="row">
         <dt class="key" class:named={keyTip(k) !== null} use:tip={keyTip(k)}>{keyText(k)}</dt>
         <dd class="val">{@render child(v, k, k)}</dd>

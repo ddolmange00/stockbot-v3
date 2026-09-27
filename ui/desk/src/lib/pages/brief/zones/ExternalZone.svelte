@@ -1,7 +1,10 @@
 <script lang="ts">
   /**
-   * J 외부·야간 컨텍스트 — ui.briefing.v1 `external`(연구 전용 · 판단 가중 0). 네 구획마다 상태 한 줄과 규모(행 수)·면책 원문,
-   * 행은 하위 필드가 계약에 없어 원문 키·값으로 펼쳐 본다(형식 미정). 제품 AI 요약은 "AI 보조" 표기.
+   * J 외부·야간 컨텍스트 — ui.briefing.v1 `external`(연구 전용 · 판단 가중 0). 네 구획마다 상태 한 줄과 규모(행 수),
+   * 면책 원문은 제목 옆 작은 표지의 툴팁. 행은 구획마다 목적형 한 줄(2026-09-27 대표님 "원시값 덤프 제거"):
+   * 토큰화 주식·GDR = 이름 · 원화 환산 가격 · 등락 · 원주 종가 대비 · 거래소 간 차, 토큰화 시장 = 이름 · 가격 · 24시간 등락,
+   * 외부 포지션 합의 = 이름 · 순 포지션 · 롱/숏 지갑 · 최근 순매매, 외부 컨텍스트 신호 = 이름 · 점수 · 판정 변화 · 품질.
+   * 행의 원 키·값은 행 툴팁에만(숨기지 않음). 값은 생산자 값 그대로 — 만들지 않는다. 제품 AI 요약은 "AI 보조" 표기.
    */
   import { desk } from '../../../data/client.svelte';
   import type { External, Row, SectionState } from '../../../data/briefing';
@@ -11,7 +14,10 @@
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
-  import { scalarText, sourcesLine, stateLine, type ZoneLine } from '../view';
+  import { sourcesLine, stateLine, type ZoneLine } from '../view';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import Mark from '../../../widgets/state/Mark.svelte';
+  import { direction, kstStamp, level, pct } from '../../../format';
   import Zone from '../Zone.svelte';
 
   let { folded, ontoggle }: { folded?: boolean; ontoggle?: () => void } = $props();
@@ -33,13 +39,41 @@
   });
 
   interface Part {
-    key: string;
+    key: 'night' | 'tokenized' | 'consensus' | 'context';
     title: string;
     state: SectionState;
     size: string;
     note: string | null;
     /** null = 구획 없음(사유 = 구획 상태의 blank_reason). */
     rows: Row[] | null;
+  }
+
+  /** 행 값 읽기(형식 미정 행 — 숫자·글자만). */
+  const nv = (r: Row, k: string): number | null => (typeof r[k] === 'number' && Number.isFinite(r[k]) ? (r[k] as number) : null);
+  const sv = (r: Row, k: string): string | null => (typeof r[k] === 'string' && r[k] !== '' ? (r[k] as string) : null);
+  const dayOf = (d: string | null) => (d ? `${d.slice(5, 7)}.${d.slice(8, 10)}` : '');
+  /** 달러 명목 — 백만 이상은 "$9.92M"(표시 전용, 원값은 행 툴팁). */
+  function usd(v: number | null): string {
+    if (v === null) return '—';
+    const a = Math.abs(v);
+    const sign = v < 0 ? '−' : '';
+    if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(2)}M`;
+    if (a >= 1e3) return `${sign}$${(a / 1e3).toFixed(1)}K`;
+    return `${sign}$${a.toFixed(0)}`;
+  }
+  /** 행 툴팁 — 종목 코드 · 거래소 · 수신 시각(KST) · 면책 원문(있는 것만). */
+  function rawTip(r: Row): string | null {
+    const at = sv(r, 'fetched_at_utc') ?? sv(r, 'fetched_at');
+    const parts = [
+      sv(r, 'symbol'),
+      sv(r, 'linked_asset'),
+      sv(r, 'venue'),
+      at ? `수신 ${kstStamp(at, now.minute)}` : null,
+      sv(r, 'disclaimer'),
+      sv(r, 'blank_reason'),
+      sv(r, 'judgment_reason'),
+    ].filter((x): x is string => x !== null);
+    return parts.length ? parts.join(' · ') : null;
   }
 
   /** 목록 길이 — 구획이 없어 null 이면 "—". */
@@ -91,6 +125,44 @@
 <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle}>
   <div class="body">
     <p class="research">연구 전용 · 판단 가중 0</p>
+    {#snippet rowLine(key: Part['key'], r: Row)}
+      {@const name = sv(r, 'display_name') ?? sv(r, 'name') ?? sv(r, 'symbol') ?? '—'}
+      {#if key === 'night'}
+        {@const price = nv(r, 'perp_krw') ?? nv(r, 'gdr_krw')}
+        {@const chg = nv(r, 'change_pct')}
+        {@const close = nv(r, 'close_krw')}
+        {@const diff = nv(r, 'cross_venue_diff_pct')}
+        <span class="nm">{name}</span>
+        <b class="tnum">{price === null ? '—' : `${Math.round(price).toLocaleString('ko-KR')}원`}</b>
+        <span class="tnum dir-{direction(chg)}">{chg === null ? '—' : pct(chg)}</span>
+        {#if close !== null}<span class="dim tnum">원주 종가 {Math.round(close).toLocaleString('ko-KR')}원{#if sv(r, 'close_date')} ({dayOf(sv(r, 'close_date'))}){/if}</span>{/if}
+        {#if diff !== null}<span class="dim tnum">거래소 간 차 {pct(diff)}</span>{/if}
+        <span class="dim">{say('source', sv(r, 'source_type'), sv(r, 'source_type') ?? '')}</span>
+      {:else if key === 'tokenized'}
+        {@const last = nv(r, 'last_price')}
+        {@const chg = nv(r, 'change_24h_pct')}
+        <span class="nm">{name}</span>
+        <b class="tnum">{last === null ? '—' : `${level(last)} ${sv(r, 'quote_coin') ?? ''}`}</b>
+        <span class="tnum dir-{direction(chg)}">24시간 {chg === null ? '—' : pct(chg)}</span>
+        <span class="dim">{say('source', sv(r, 'product_kind'), sv(r, 'product_kind') ?? '')}</span>
+      {:else if key === 'consensus'}
+        {@const net = nv(r, 'net_notional_usd')}
+        {@const recent = nv(r, 'recent_net_trade_usd')}
+        <span class="nm">{name}</span>
+        <b class="tnum dir-{direction(net)}">순 {usd(net)}</b>
+        <span class="dim tnum">롱 지갑 {nv(r, 'long_wallets') ?? '—'} · 숏 지갑 {nv(r, 'short_wallets') ?? '—'}</span>
+        {#if recent !== null}<span class="tnum dir-{direction(recent)}">최근 순매매 {usd(recent)}</span>{/if}
+        {#if sv(r, 'position_blank_reason')}<Mark tone="muted" label="{name} 포지션" reason={sv(r, 'position_blank_reason') ?? ''} />{/if}
+      {:else}
+        {@const score = nv(r, 'aggregate_score')}
+        {@const delta = nv(r, 'judged_delta')}
+        <span class="nm">{name}</span>
+        <span class="dim">{sv(r, 'market') === 'US' ? '미장' : sv(r, 'market') === 'KR' ? '국장' : ''}</span>
+        <b class="tnum">점수 {score === null ? '—' : score.toFixed(1)}</b>
+        <span class="tnum dir-{direction(delta)}">판정 변화 {delta === null ? '—' : delta > 0 ? `+${delta}` : String(delta).replace('-', '−')}</span>
+        <span class="dim">{say('quality', sv(r, 'quality_status'), sv(r, 'quality_status') ?? '')}</span>
+      {/if}
+    {/snippet}
     <TopicBody state={topic} topic="briefing">
       {#snippet skeleton()}<div class="jbody"><SkKeyValues labels={['토큰화 주식 · GDR', '토큰화 시장', '외부 포지션 합의', '외부 컨텍스트 신호', 'AI 보조']} /></div>{/snippet}
       {#snippet children(env)}
@@ -104,10 +176,10 @@
                 <details>
                   <summary>
                     <span class="t">{p.title}</span>
+                    {#if p.note}<Mark tone="muted" label="{p.title} 원천·면책" reason={p.note} />{/if}
                     <span class="size tnum">{p.size}</span>
                     <span class="st tone-{line.tone}">{line.text}</span>
                   </summary>
-                  {#if p.note}<p class="note">{p.note}</p>{/if}
                   {#if p.rows === null}
                     <p class="note">구획 없음 — {p.state.blank_reason ?? '사유 미제공'}</p>
                   {:else if p.rows.length === 0}
@@ -115,7 +187,7 @@
                   {:else}
                     <ol class="rows">
                       {#each p.rows as r, i (i)}
-                        <li>{Object.entries(r).map(([k, v]) => `${k} ${scalarText(v)}`).join(' · ')}</li>
+                        <li use:tip={rawTip(r)}>{@render rowLine(p.key, r)}</li>
                       {/each}
                     </ol>
                   {/if}
@@ -146,10 +218,7 @@
   .research {
     justify-self: start;
     font-size: var(--fs-12);
-    color: var(--ink2);
-    border: 1px dashed var(--line2);
-    border-radius: var(--r-chip);
-    padding: 2px 8px;
+    color: var(--ink3);
   }
 
   /* 골격(이름·값 5줄)과 값(구획 4줄 + AI 줄)이 같은 최소 높이 — 두 모양 중 큰 쪽(구획 줄 = 26px + 경계 1px). */
@@ -224,13 +293,45 @@
 
   .rows {
     display: grid;
-    gap: 2px;
-    max-height: 180px;
-    overflow: auto;
+    gap: 0;
     padding: 0 0 8px;
-    font: 400 var(--fs-12) / 1.5 var(--f-mono);
+    margin: 0;
+    list-style: none;
+    font-size: var(--fs-13);
     color: var(--ink2);
+  }
+
+  .rows li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 12px;
+    padding: 4px 0;
+    border-top: 1px solid var(--line);
     overflow-wrap: anywhere;
+  }
+
+  .rows .nm {
+    min-width: 96px;
+    color: var(--ink);
+  }
+
+  .rows b {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .dim {
+    color: var(--ink3);
+    font-size: var(--fs-12);
+  }
+
+  .dir-up {
+    color: var(--up);
+  }
+
+  .dir-down {
+    color: var(--down);
   }
 
   .ai-line {

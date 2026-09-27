@@ -892,6 +892,7 @@ impl Materializer {
                     )
                 })
                 .collect(),
+            rust_authority: system_ext::rust_authority_marked(&self.root),
         };
         let health = models::health(&self.importer, &files, &facts);
         write(

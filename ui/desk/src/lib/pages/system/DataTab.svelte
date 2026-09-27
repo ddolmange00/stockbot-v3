@@ -36,6 +36,29 @@
     return v === null ? '—' : `${(v * 100).toFixed(1)}%`;
   }
 
+  /** 수집 표지 범위 — 전 종목 · 상장 목록(목록 해시는 툴팁). */
+  function scopeText(scope: string): { text: string; tip: string | null } {
+    if (scope === 'ALL') return { text: '전 종목', tip: null };
+    if (scope.startsWith('LISTED:')) return { text: '상장 목록', tip: `목록 ${scope.slice('LISTED:'.length)}` };
+    return { text: scope, tip: null };
+  }
+
+  /** 일봉 적재 결과 요약 — 생산자 날짜별 결과(`results`)의 수만 센다(값을 만들지 않음). 모양이 다르면 null. */
+  function ingestSummary(results: unknown): { days: number; skipped: number; loaded: number; failed: number; first: string | null; last: string | null } | null {
+    if (!Array.isArray(results)) return null;
+    const days = results.filter((r): r is Record<string, unknown> => typeof r === 'object' && r !== null && typeof (r as Record<string, unknown>).date === 'string');
+    if (days.length === 0) return null;
+    const dates = days.map((r) => r.date as string).sort();
+    return {
+      days: days.length,
+      skipped: days.filter((r) => r.skipped === true).length,
+      loaded: days.filter((r) => r.skipped !== true && r.exit === 0).length,
+      failed: days.filter((r) => typeof r.exit === 'number' && r.exit !== 0).length,
+      first: dates[0] ?? null,
+      last: dates.at(-1) ?? null,
+    };
+  }
+
   function stamp(iso: string | null): string {
     return iso ? `${kstStamp(iso, now.minute)} (${ago(iso, now.minute)})` : '—';
   }
@@ -63,7 +86,7 @@
                   <ul class="rows">
                     {#each l.coverage as c (c.date)}
                       <li>
-                        <span class="tnum">{c.date}</span> · {#each c.sources as s, i (s.source_id + s.scope)}{i ? ', ' : ''}<span class="mono">{s.source_id}</span>({s.scope === 'ALL' ? '전 종목' : s.scope}){/each}{#if !c.sources.length}수집 표지 없음{/if}
+                        <span class="tnum">{c.date}</span> · {#each c.sources as s, i (s.source_id + s.scope)}{@const sc = scopeText(s.scope)}{i ? ', ' : ''}<Term domain="dataSource" code={s.source_id} /> <span class="dim" use:tip={sc.tip}>({sc.text})</span>{/each}{#if !c.sources.length}수집 표지 없음{/if}
                         · 거래 없음 {c.no_trade} · <span class:warn={c.missing > 0}>결손 {c.missing}</span>
                       </li>
                     {/each}
@@ -94,8 +117,15 @@
                   {#if g.exit !== null} · <span class:warn={g.exit !== 0}>종료 코드 {g.exit}</span>{/if}
                   {#if g.unfinished}<span class="warn"> · 시작 뒤 끝남 줄 없음</span>{/if}
                 </p>
-                {#if g.last_line}<p class="mono line" use:tip={g.last_line_at ? `마지막 줄 ${kstStamp(g.last_line_at, now.ms)}` : null}>{g.last_line}</p>{/if}
-                {#if g.results !== null}<details><summary>날짜별 결과(생산자 원문)</summary><ValueView value={g.results} /></details>{/if}
+                {@const sum = ingestSummary(g.results)}
+                {#if sum}
+                  <p use:tip={g.last_line}>
+                    {sum.first?.slice(5).replace('-', '.')} ~ {sum.last?.slice(5).replace('-', '.')} · {sum.days}일 — 새로 적재 {sum.loaded} · 이미 있음 {sum.skipped}{#if sum.failed} · <span class="warn">실패 {sum.failed}</span>{/if}
+                  </p>
+                {:else if g.last_line}
+                  <p class="mono line" use:tip={g.last_line_at ? `마지막 줄 ${kstStamp(g.last_line_at, now.ms)}` : null}>{g.last_line}</p>
+                {/if}
+                {#if g.results !== null}<details><summary>날짜별 결과</summary><ValueView value={g.results} /></details>{/if}
               {/if}
               {#if g.blank_reason}<p class="blank">{g.blank_reason}</p>{/if}
               {#if g.files.length > 1}
@@ -188,7 +218,7 @@
           <ul class="rows">
             {#each bad as r (r.name)}
               <li>
-                <span><span class="mono">{r.name}</span> · <span class="warn"><Term domain="status" code={r.health} /></span>{#if r.error_code} · <span class="mono">{r.error_code}</span>{/if} · as-of {r.as_of ? stamp(r.as_of) : (r.as_of_blank_reason ?? '—')}</span>
+                <span><Term domain="exportSection" code={r.name} /> · <span class="warn"><Term domain="status" code={r.health} /></span>{#if r.error_code} · <Term domain="status" code={r.error_code} />{/if} · 기준 {r.as_of ? stamp(r.as_of) : (r.as_of_blank_reason ?? '—')}</span>
                 {#if r.blank_reason}<span class="blank">{r.blank_reason}</span>{/if}
               </li>
             {/each}
@@ -196,7 +226,7 @@
           {#if good.length}
             <details>
               <summary>정상 구획 {good.length}개 펼치기</summary>
-              <ul class="rows">{#each good as r (r.name)}<li><span class="mono">{r.name}</span> · as-of {r.as_of ? stamp(r.as_of) : '—'}</li>{/each}</ul>
+              <ul class="rows">{#each good as r (r.name)}<li><Term domain="exportSection" code={r.name} /> · 기준 {r.as_of ? stamp(r.as_of) : '—'}</li>{/each}</ul>
             </details>
           {/if}
         {/if}
@@ -305,9 +335,14 @@
     overflow-wrap: anywhere;
   }
 
+  /* 한 행 = 글줄(인라인 조각이 한 줄로 흐른다 — 격자로 두면 " · " 조각마다 줄이 갈라진다). 사유·경로는 아래 줄(.blank · .mono.dim). */
   .rows li {
-    display: grid;
-    gap: 2px;
+    display: block;
+  }
+
+  .rows li > .blank,
+  .rows li > .mono.dim {
+    display: block;
   }
 
   .dim,

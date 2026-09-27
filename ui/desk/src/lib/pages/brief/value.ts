@@ -54,18 +54,43 @@ export function shapeOf(value: unknown): Shape {
   return { kind: 'scalar', value: String(value) };
 }
 
-/** 펼침 단추 글자 — 객체 "{n개 키}", 배열 "[n개]". 스칼라면 null. */
+/** 펼침 단추 글자 — 객체 "자세히 · n항목", 배열 "목록 · n건"(2026-09-27 대표님 "{31개 키} 같은 원시 표기 금지"). 스칼라면 null. */
 export function containerLabel(value: unknown): string | null {
-  if (Array.isArray(value)) return `[${value.length}개]`;
-  if (isRecord(value)) return `{${Object.keys(value).length}개 키}`;
+  if (Array.isArray(value)) return `목록 · ${value.length}건`;
+  if (isRecord(value)) return `자세히 · ${Object.keys(value).length}항목`;
   return null;
 }
 
-/** 표 칸 안의 펼침 단추 — "[n]" · "{n}". */
+/** 표 칸 안의 펼침 단추 — "n건" · "n항목". */
 export function cellLabel(value: unknown): string | null {
-  if (Array.isArray(value)) return `[${value.length}]`;
-  if (isRecord(value)) return `{${Object.keys(value).length}}`;
+  if (Array.isArray(value)) return `${value.length}건`;
+  if (isRecord(value)) return `${Object.keys(value).length}항목`;
   return null;
+}
+
+/** 값이 없는 사유 칸(`blank_reason` · `*_reason` 이 null) — 알릴 것이 없는 행이라 객체 표에서 뺀다(값이 있으면 보인다). */
+export function silentEntry(key: string, value: unknown): boolean {
+  return value === null && (key === 'blank_reason' || key.endsWith('_reason') || key === 'blank_reasons');
+}
+
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
+const KST_TIME = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Seoul',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+/** RFC3339 시각 문자열 → KST 짧은 글자 "09.23 15:31"(원문은 툴팁). 시각이 아니면 null. */
+export function kstTimeText(value: string): string | null {
+  if (!ISO_TIME.test(value)) return null;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  const p = KST_TIME.formatToParts(new Date(ms));
+  const g = (t: Intl.DateTimeFormatPartTypes) => p.find((x) => x.type === t)?.value ?? '';
+  return `${g('month')}.${g('day')} ${g('hour')}:${g('minute')}`;
 }
 
 export interface ScalarText {
@@ -83,7 +108,8 @@ const numFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 });
 const LONG_TEXT = 32;
 
 /**
- * 스칼라 서식 — 숫자 = 자릿수 구분 · 소수 최대 4자리(반올림했으면 원값 툴팁) · 음수는 − 기호, 문자열 = 원문 그대로(줄바꿈 허용),
+ * 스칼라 서식 — 숫자 = 자릿수 구분 · 소수 최대 4자리(반올림했으면 원값 툴팁) · 음수는 − 기호, 문자열 = 원문 그대로(줄바꿈 허용,
+ * RFC3339 시각은 KST "09.23 15:31" — 원문은 툴팁),
  * null = "—"(원문 null 은 툴팁), bool = 예 / 아니오(원문 true·false 는 툴팁).
  */
 export function formatScalar(value: ScalarValue): ScalarText {
@@ -94,7 +120,9 @@ export function formatScalar(value: ScalarValue): ScalarText {
     const rounded = Number(numFmt.format(value).replace(/,/g, '')) !== value;
     return { kind: 'number', text, exact: rounded ? String(value) : null, long: false };
   }
-  if (value === '') return { kind: 'string', text: '""', exact: '빈 문자열', long: false };
+  if (value === '') return { kind: 'string', text: '—', exact: '빈 문자열', long: false };
+  const time = kstTimeText(value);
+  if (time !== null) return { kind: 'string', text: time, exact: `원문 ${value}`, long: false };
   const said = codeText(value);
   if (said !== null) return { kind: 'string', text: said, exact: `원 코드 ${value}`, long: false };
   return { kind: 'string', text: value, exact: null, long: value.length > LONG_TEXT && /\s/.test(value) };

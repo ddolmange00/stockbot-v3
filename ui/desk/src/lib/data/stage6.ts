@@ -353,6 +353,45 @@ export interface CurvePoint {
   nav_krw: string | null;
   status: string | null;
   fx_status: string | null;
+  /** 직전 값 있는 날 대비(서버 Dec 계산) — 첫 날·값 없는 날은 null. 옛 서버면 null. */
+  change: string | null;
+  blank_reason: string | null;
+}
+
+/** 곡선 요약의 한 점(날짜 · 값 원문). */
+export interface CurveStat {
+  date: string;
+  value: string;
+}
+
+/** 곡선 요약 — 값 있는 날만으로 서버가 계산(시작 · 현재 · 최고 · 최저 · 기간 변화 · 변화율). */
+export interface CurveStats {
+  count: number;
+  start: CurveStat;
+  last: CurveStat;
+  high: CurveStat;
+  low: CurveStat;
+  change: string | null;
+  /** 분수 비율(0.0868 = +8.68%). */
+  change_pct: string | null;
+  change_pct_blank_reason: string | null;
+}
+
+/** 시장별 곡선의 한 날 — 그 시장 통화의 계좌 NAV(환산 없음). 값 없는 날은 null + 사유(0 아님). */
+export interface MarketCurvePoint {
+  date: string;
+  value: string | null;
+  /** MARKET_SAMPLE · CASH_ONLY · NOT_RECORDED · LIVE_SNAPSHOT — 그 날 값의 출처. */
+  basis: string;
+  change: string | null;
+  blank_reason: string | null;
+}
+
+export interface MarketCurve {
+  market: AccountMarket;
+  currency: string;
+  points: MarketCurvePoint[];
+  stats: CurveStats | null;
   blank_reason: string | null;
 }
 
@@ -368,6 +407,10 @@ export interface Flow {
 export interface Curve {
   basis: string;
   points: CurvePoint[];
+  /** 원화 환산 곡선 요약(값 있는 날만) — 옛 서버면 null. */
+  stats: CurveStats | null;
+  /** 시장별 곡선(그 시장 통화) — 옛 서버(필드 없음)면 null. */
+  markets: Record<AccountMarket, MarketCurve> | null;
   flows: Flow[];
   flow_adjusted: null;
   flow_adjusted_blank_reason: string | null;
@@ -442,6 +485,51 @@ export interface AccountData {
 }
 
 export type AccountEnvelope = Envelope<typeof STAGE6_SCHEMA.account, AccountData>;
+
+function curveStats(value: unknown, path: string): CurveStats | null {
+  return nullableObj(value ?? null, path, (o, p) => {
+    const at = (k: string): CurveStat => {
+      const x = obj(has(o, k, p), `${p}.${k}`);
+      return { date: str(has(x, 'date', `${p}.${k}`), `${p}.${k}.date`), value: tossDecimal(has(x, 'value', `${p}.${k}`), `${p}.${k}.value`) };
+    };
+    return {
+      count: num(has(o, 'count', p), `${p}.count`),
+      start: at('start'),
+      last: at('last'),
+      high: at('high'),
+      low: at('low'),
+      change: tossDecimalOrNull(has(o, 'change', p), `${p}.change`),
+      change_pct: tossDecimalOrNull(has(o, 'change_pct', p), `${p}.change_pct`),
+      change_pct_blank_reason: strOrNull(opt(o, 'change_pct_blank_reason') ?? null, `${p}.change_pct_blank_reason`),
+    };
+  });
+}
+
+function marketCurves(value: unknown, path: string): Record<AccountMarket, MarketCurve> | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, path);
+  const one = (market: AccountMarket): MarketCurve => {
+    const mp = `${path}.${market}`;
+    const m = obj(has(o, market, path), mp);
+    return {
+      market,
+      currency: str(has(m, 'currency', mp), `${mp}.currency`),
+      points: list(has(m, 'points', mp), `${mp}.points`, (v, p) => {
+        const c = obj(v, p);
+        return {
+          date: str(has(c, 'date', p), `${p}.date`),
+          value: tossDecimalOrNull(has(c, 'value', p), `${p}.value`),
+          basis: str(has(c, 'basis', p), `${p}.basis`),
+          change: tossDecimalOrNull(has(c, 'change', p), `${p}.change`),
+          blank_reason: blankReasonRequired(c, p),
+        };
+      }),
+      stats: curveStats(has(m, 'stats', mp), `${mp}.stats`),
+      blank_reason: blankReasonRequired(m, mp),
+    };
+  };
+  return { KR: one('KR'), US: one('US') };
+}
 
 function parseAccountData(value: unknown, path: string): AccountData {
   const o = obj(value, path);
@@ -519,9 +607,12 @@ function parseAccountData(value: unknown, path: string): AccountData {
           nav_krw: tossDecimalOrNull(has(c, 'nav_krw', p), `${p}.nav_krw`),
           status: strOrNull(has(c, 'status', p), `${p}.status`),
           fx_status: strOrNull(has(c, 'fx_status', p), `${p}.fx_status`),
+          change: tossDecimalOrNull(opt(c, 'change'), `${p}.change`),
           blank_reason: blankReasonRequired(c, p),
         };
       }),
+      stats: curveStats(opt(curve, 'stats'), `${vp}.stats`),
+      markets: marketCurves(opt(curve, 'markets'), `${vp}.markets`),
       flows: list(has(curve, 'flows', vp), `${vp}.flows`, (v, p) => {
         const f = obj(v, p);
         const s = (k: string) => strOrNull(opt(f, k), `${p}.${k}`);

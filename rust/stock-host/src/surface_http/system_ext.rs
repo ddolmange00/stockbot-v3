@@ -117,6 +117,14 @@ fn word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// Whether the Rust authority marker under `root` (`data/state/rust-authority.v1`)
+/// exists and carries its preamble — the cutover's record. Unreadable or foreign
+/// is `false` (the legacy files stay listed as sources).
+pub fn rust_authority_marked(root: &Path) -> bool {
+    std::fs::read(root.join(AUTHORITY_ROOT_REL).join(RUST_MARKER))
+        .is_ok_and(|bytes| bytes.starts_with(MARKER_PREAMBLE.as_bytes()))
+}
+
 /// `dev_reader._redact`: `key[=:]value` pairs whose key is a secret name get
 /// the value (six characters or more) replaced by `***` — the display layer's
 /// second defence (logs are secret-safe by design).

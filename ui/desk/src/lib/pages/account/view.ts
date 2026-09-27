@@ -4,7 +4,8 @@
  * 백분율 글자(+4.86%)로 적기, 보기(국장·미장·합산)에 맞는 행 고르기. 원값은 툴팁으로 그대로 보인다.
  */
 import { decimalDirection, decimalText } from '../auto/view';
-import type { AccountData, AccountMarket, Fill, Holding, PeriodKey } from '../../data/stage6';
+import type { LinePoint } from '../../components/lineChart';
+import type { AccountData, AccountMarket, CurvePoint, Fill, Holding, MarketCurvePoint, PeriodKey } from '../../data/stage6';
 
 export type AccountView = AccountMarket | 'ALL';
 
@@ -115,3 +116,60 @@ export const PERIOD_WORD: Record<PeriodKey | 'all', string> = {
 };
 
 export const VIEW_WORD: Record<AccountView, string> = { KR: '국장', US: '미장', ALL: '합산(환산 명시)' };
+
+// ─────────────────────────────── 성장 곡선(표시 좌표만) ───────────────────────────────
+
+/** 곡선 한 날(시장별 · 원화 환산 공통 모양) — 값 · 직전 대비는 서버 10진 문자열. */
+export interface CurveDay {
+  date: string;
+  value: string | null;
+  change: string | null;
+  basis: string | null;
+  blank_reason: string | null;
+}
+
+/** 원화 환산 곡선의 점 → 공통 모양. */
+export function convertedDays(points: readonly CurvePoint[]): CurveDay[] {
+  return points.map((p) => ({ date: p.date, value: p.nav_krw, change: p.change, basis: 'CAPITAL_SAMPLE', blank_reason: p.blank_reason }));
+}
+
+/** 시장별 곡선의 점 → 공통 모양. */
+export function marketDays(points: readonly MarketCurvePoint[]): CurveDay[] {
+  return points.map((p) => ({ date: p.date, value: p.value, change: p.change, basis: p.basis, blank_reason: p.blank_reason }));
+}
+
+/**
+ * 차트 좌표 — 10진 문자열을 그리는 위치로만 숫자로 읽는다(글자는 원문 문자열을 amountText 로). 값 없는 날 = null(선이 끊김, 0 아님).
+ * `note` = 그 날 값의 출처(사전 말) 또는 값이 없는 사유.
+ */
+export function chartPoints(days: readonly CurveDay[], basisWord: (code: string) => string): LinePoint[] {
+  return days.map((d) => ({
+    x: d.date,
+    y: d.value !== null && Number.isFinite(Number(d.value)) ? Number(d.value) : null,
+    delta: d.change !== null && Number.isFinite(Number(d.change)) ? Number(d.change) : null,
+    note: d.value === null ? (d.blank_reason ?? '값 없음 — 사유 미제공') : d.basis ? basisWord(d.basis) : null,
+  }));
+}
+
+/** 값 없는 날 — 사유별 날 수(사유 원문 · 처음 나온 순서). 칸 아래 작은 표지 하나의 툴팁에 싣는다. */
+export function gapSummary(days: readonly CurveDay[]): { count: number; reasons: string[] } {
+  const reasons = new Map<string, number>();
+  let count = 0;
+  for (const d of days) {
+    if (d.value !== null) continue;
+    count += 1;
+    const r = d.blank_reason ?? '사유 미제공';
+    reasons.set(r, (reasons.get(r) ?? 0) + 1);
+  }
+  return { count, reasons: [...reasons].map(([r, n]) => `${n}일 — ${r}`) };
+}
+
+/** 값 있는 날의 출처별 날 수(사전 말 · 처음 나온 순서) — "출처" 표지 툴팁. */
+export function basisSummary(days: readonly CurveDay[], basisWord: (code: string) => string): string[] {
+  const counts = new Map<string, number>();
+  for (const d of days) {
+    if (d.value === null || !d.basis) continue;
+    counts.set(d.basis, (counts.get(d.basis) ?? 0) + 1);
+  }
+  return [...counts].map(([b, n]) => `${basisWord(b)} ${n}일`);
+}

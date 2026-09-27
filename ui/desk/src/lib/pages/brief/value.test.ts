@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import factsPage from '../../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_facts_page.json';
 import report from '../../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_intraday_latest.json';
-import { cellLabel, containerLabel, formatScalar, isRecord, shapeOf, tableColumns } from './value';
+import { cellLabel, containerLabel, formatScalar, isRecord, shapeOf, silentEntry, tableColumns } from './value';
 
 type Loose = Record<string, any>;
 const data = report.data as Loose;
@@ -98,14 +98,35 @@ describe('스칼라 서식(formatScalar)', () => {
 });
 
 describe('펼침 단추 글자', () => {
-  it('객체 "{n개 키}" · 배열 "[n개]" · 표 칸 "{n}" · "[n]" · 스칼라는 없음', () => {
+  it('객체 "자세히 · n항목" · 배열 "목록 · n건" · 표 칸 "n항목" · "n건" · 스칼라는 없음', () => {
     const ctx = fact('breadth', 'market_context');
     const events = fact('scenario_changes', 'scenario_transition_events');
     expect(isRecord(ctx)).toBe(true);
-    expect(containerLabel(ctx)).toBe('{2개 키}');
-    expect(containerLabel(events)).toBe('[50개]');
-    expect(cellLabel(ctx)).toBe('{2}');
-    expect(cellLabel(events)).toBe('[50]');
+    expect(containerLabel(ctx)).toBe('자세히 · 2항목');
+    expect(containerLabel(events)).toBe('목록 · 50건');
+    expect(cellLabel(ctx)).toBe('2항목');
+    expect(cellLabel(events)).toBe('50건');
     expect(containerLabel(data.kind)).toBeNull();
+  });
+});
+
+describe('원시 표기 대신 사람 말', () => {
+  it('RFC3339 시각은 KST 짧은 글자, 원문은 툴팁 — 날짜만인 값·일반 글은 그대로', () => {
+    expect(formatScalar('2026-09-23T06:31:31.522512+00:00')).toEqual({
+      kind: 'string',
+      text: '09.23 15:31',
+      exact: '원문 2026-09-23T06:31:31.522512+00:00',
+      long: false,
+    });
+    expect(formatScalar('2026-09-23T15:31:00Z').text).toBe('09.24 00:31');
+    expect(formatScalar('2026-09-23').text).toBe('2026-09-23');
+    expect(formatScalar('').text).toBe('—');
+  });
+
+  it('값 없는 사유 칸만 조용히 뺀다(사유가 있으면 보인다)', () => {
+    expect(silentEntry('blank_reason', null)).toBe(true);
+    expect(silentEntry('suspect_reason', null)).toBe(true);
+    expect(silentEntry('blank_reason', '원천 없음')).toBe(false);
+    expect(silentEntry('current', null)).toBe(false);
   });
 });

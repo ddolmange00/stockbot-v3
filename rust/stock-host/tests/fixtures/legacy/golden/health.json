@@ -20,6 +20,7 @@
       "snapshot_id": "0123456789abcdef"
     }
   ],
+  "retired_sources": [],
   "service": "stock-surface",
   "source_kind": "LEGACY_IMPORT",
   "sources": [

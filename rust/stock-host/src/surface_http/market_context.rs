@@ -1,8 +1,10 @@
 //! `ui.market_context.v1` — market-scope features from the lake (`plan/DAT.md` DAT-22):
 //! the latest value of every `MKT:KR` / `MKT:US` feature with its own clocks and an
 //! age verdict, plus a series for the daily gauges (VKOSPI, KOSPI, KOSDAQ, the KOSPI
-//! and CNN fear-greed indices) with two display statistics (change from the previous
-//! point, percentile rank within the window).
+//! and CNN fear-greed indices, the KRX close counts of KOSPI advancers and decliners
+//! and of its 52-week highs and lows) with two display statistics (change from the
+//! previous point, percentile rank within the window). A count (`QTY`) is served as
+//! its number (`value_raw` over `10^value_scale`), the way the latest entry states it.
 //!
 //! The rows are the ones the collector jobs commit to
 //! `data/lake/features/features/market=<M>/scope=MARKET/period=<YYYY-MM>`
@@ -74,12 +76,16 @@ const MONTHS: u32 = 13;
 /// Points kept per series (about a year of sessions).
 const SERIES_POINTS: usize = 260;
 /// Features that carry a series.
-const SERIES_FEATURES: [&str; 5] = [
+const SERIES_FEATURES: [&str; 9] = [
     "kr_mkt_vkospi",
     "kr_mkt_kospi",
     "kr_mkt_kosdaq",
     "kr_mkt_fear_greed_kospi_daily",
     "us_mkt_fear_greed_cnn",
+    "kr_breadth_kospi_adv_close",
+    "kr_breadth_kospi_dec_close",
+    "kr_breadth_kospi_high52w_close",
+    "kr_breadth_kospi_low52w_close",
 ];
 const NS_PER_MINUTE: i64 = 60_000_000_000;
 /// The collector's trading-day verdict for the KST date of its `ts_ns` (1 open, 0 closed).
@@ -250,6 +256,21 @@ struct Row {
     quality: String,
 }
 
+impl Row {
+    /// The row's number: `value`, or a scaled integer (`value_raw` over
+    /// `10^value_scale` — the counts are scale 0, so exact).
+    fn number(&self) -> Option<f64> {
+        self.value.or_else(|| {
+            let raw = self.value_raw?;
+            let scale = i32::from(self.value_scale.unwrap_or(0));
+            // Counts and prices well inside f64's exact integer range.
+            #[allow(clippy::cast_precision_loss)]
+            let raw = raw as f64;
+            Some(raw / 10f64.powi(scale))
+        })
+    }
+}
+
 /// A partition's rows at the generation they were read at.
 #[derive(Debug)]
 struct Cached {
@@ -303,7 +324,7 @@ impl MarketRead {
                 // and none when that one has no value (an older version does not show through).
                 points.sort_by_key(|row| (row.ts_ns, Reverse(row.version), row.available_at_ns));
                 points.dedup_by_key(|row| row.ts_ns);
-                points.retain(|row| row.value.is_some());
+                points.retain(|row| row.number().is_some());
                 let start = points.len().saturating_sub(SERIES_POINTS);
                 (
                     name,
@@ -521,7 +542,7 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
     let mut series = Map::new();
     for (feature_id, points) in &read.series {
         let window: Vec<&Row> = points.iter().collect();
-        let values: Vec<f64> = window.iter().filter_map(|row| row.value).collect();
+        let values: Vec<f64> = window.iter().filter_map(|row| row.number()).collect();
         series.insert((*feature_id).to_string(), series_block(&window, &values));
     }
     let (status, health, blank_reason) = if read.latest.is_empty() {
@@ -586,7 +607,7 @@ fn series_block(window: &[&Row], values: &[f64]) -> Value {
     json!({
         "points": window
             .iter()
-            .map(|row| json!([iso(row.ts_ns), row.value]))
+            .map(|row| json!([iso(row.ts_ns), row.number()]))
             .collect::<Vec<_>>(),
         "window_points": values.len(),
         "first_ts": window.first().map_or(Value::Null, |row| iso(row.ts_ns)),

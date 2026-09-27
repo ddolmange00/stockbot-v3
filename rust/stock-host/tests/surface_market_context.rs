@@ -254,6 +254,13 @@ fn kr_values_follow_the_sessions_the_collector_judged() {
     let close_count = &data["markets"]["KR"]["latest"]["kr_breadth_kospi_adv_close"];
     assert_eq!(close_count["stale_rule"], "kr_daily");
     assert_eq!(close_count["stale"], false);
+    // The close count is a series too (the desk's breadth trend), served as its number.
+    let series = &data["markets"]["KR"]["series"]["kr_breadth_kospi_adv_close"];
+    assert_eq!(
+        series["points"],
+        serde_json::json!([["2026-09-23T00:00:00.000000Z", 311.0]])
+    );
+    assert_eq!(series["window_points"], 1);
     // Fri 10:00 with no verdict: a session day as far as this reader knows — the
     // Wed close is 15 minutes old at most in the session, so stale.
     assert_eq!(verdict("2026-09-25T01:00:00Z").0, stale);

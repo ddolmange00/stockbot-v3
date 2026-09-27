@@ -335,8 +335,35 @@ fn read_models_match_their_goldens() {
             "0123456789abcdef".into(),
             "2026-09-23T03:02:00.000000Z".into(),
         )],
+        rust_authority: false,
     };
+    // After the cutover the legacy bot's own files are listed apart, never as missing sources.
+    let cut = models::health(
+        &importer,
+        &files,
+        &HealthFacts {
+            rust_authority: true,
+            ..facts.clone()
+        },
+    );
+    let retired: Vec<&str> = cut.data["retired_sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(retired, models::RETIRED_WITH_RUST_AUTHORITY.to_vec());
+    assert!(
+        cut.data["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| !retired.contains(&row["name"].as_str().unwrap()))
+    );
+    assert!(cut.files.iter().all(|file| !retired.contains(&file.name)));
+    assert_eq!(cut.files.len(), files.len() - retired.len());
     let mut health = models::health(&importer, &files, &facts).data;
+    assert_eq!(health["retired_sources"], json!([]));
     for row in health["sources"].as_array_mut().unwrap() {
         let row = row.as_object_mut().unwrap();
         for volatile in ["bytes", "parse_ms", "mtime"] {

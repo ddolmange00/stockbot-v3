@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import date
 from decimal import Decimal
 
@@ -16,10 +17,15 @@ from stockbot.portfolio.toss_account_ledger import (
     write_daily_pnl_sample,
 )
 from stockbot.shared.contracts.external_broker_snapshot import (
+    DailyProfitLoss,
     ExternalBrokerCash,
     ExternalBrokerSnapshot,
     ExternalBrokerTotals,
+    ExternalPosition,
     ExternalPositionEvent,
+    HoldingCost,
+    MarketValue,
+    ProfitLoss,
 )
 
 
@@ -277,3 +283,44 @@ def test_growth_without_fx_stays_blank_not_zero() -> None:
     view = build_order_history_view(rows, as_of=date(2026, 4, 3), usdkrw=None)
     assert view["growth"]["status"] == "INSUFFICIENT"
     assert view["periods"]["all"]["summary"]["realized_pnl_krw"] is None
+
+
+def _held(symbol: str, market: str, currency: str, amount: str) -> ExternalPosition:
+    value = Decimal(amount)
+    return ExternalPosition(
+        position_id=f"external_pos_{symbol}", symbol=symbol, name=symbol,
+        market=market, currency=currency, quantity=Decimal("1"),
+        current_price=value, actual_avg_entry=value,
+        market_value=MarketValue(purchase_amount=value, amount=value, amount_after_cost=value),
+        profit_loss=ProfitLoss(
+            amount=Decimal("0"), amount_after_cost=Decimal("0"),
+            rate=Decimal("0"), rate_after_cost=Decimal("0"),
+        ),
+        daily_profit_loss=DailyProfitLoss(amount=Decimal("0"), rate=Decimal("0")),
+        cost=HoldingCost(commission=Decimal("0"), tax=None),
+    )
+
+
+def test_daily_sample_records_each_market_nav_in_its_own_currency(tmp_path) -> None:
+    """시장별 성장곡선의 원천: 그 통화 예수금 + 그 시장·그 통화 보유 — 환산 없음, 모르는 예수금은 0 이 아니라 공백."""
+    snapshot = ExternalBrokerSnapshot(
+        schema_version="external_broker_snapshot.v1", snapshot_id="snap",
+        broker="TOSS", account_id="toss_acct_x",
+        observed_at="2026-09-27T01:00:00+00:00", status="LIVE",
+        positions=(
+            _held("005930", "KR", "KRW", "700000"),
+            _held("AAPL", "US", "USD", "862.20"),
+            _held("ADR", "US", "KRW", "5000"),
+        ),
+        cash=ExternalBrokerCash(krw=Decimal("1500000"), usd=None),
+    )
+    path = write_daily_pnl_sample(snapshot, learning_dir=tmp_path, observed_at=snapshot.observed_at)
+    body = json.loads(path.read_text(encoding="utf-8"))
+    kr, us = body["market_values"]["KR"], body["market_values"]["US"]
+    assert kr == {
+        "currency": "KRW", "cash": "1500000", "holdings": "700000", "holding_count": 1,
+        "excluded_count": 0, "nav": "2200000", "blank_reason": None,
+    }
+    assert us["holdings"] == "862.20" and us["excluded_count"] == 1
+    assert us["cash"] is None and us["nav"] is None
+    assert "0 으로 강등하지 않고" in us["blank_reason"]
