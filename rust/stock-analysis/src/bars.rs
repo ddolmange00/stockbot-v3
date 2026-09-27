@@ -1,0 +1,176 @@
+//! Committed D1 bars of one market, every instrument at once, from the canonical lake.
+//!
+//! Month partitions (`bars/market=<M>/tf=D1/period=YYYY-MM`) are read newest first through the
+//! sha256-verified committed-generation reader; a month with a quarantined file is not used
+//! (the instruments' series would be short without saying so) and is named in
+//! [`BarsLoad::skipped_months`]. Of several revisions of one day the highest is taken.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use arrow::array::{Int64Array, StringArray, UInt8Array, UInt32Array};
+use stock_lake::layout;
+use stock_lake::reader::{Verify, read_partition};
+
+use crate::error::Result;
+use crate::table::column;
+
+/// Dataset directory of the bars.
+pub const BARS_DATASET: &str = "bars";
+
+/// One completed session of one instrument (raw ticks at `scale`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawBar {
+    /// Session open instant (the bar label), UTC ns.
+    pub ts_ns: i64,
+    /// Open, raw ticks.
+    pub open: i64,
+    /// High, raw ticks.
+    pub high: i64,
+    /// Low, raw ticks.
+    pub low: i64,
+    /// Close, raw ticks.
+    pub close: i64,
+    /// Traded quantity.
+    pub volume: i64,
+    /// When the bar became knowable, UTC ns.
+    pub available_ns: i64,
+    /// Revision of the bar.
+    pub revision: u32,
+    /// Decimal places of the raw ticks.
+    pub scale: u8,
+    /// Index into [`BarsLoad::sources`].
+    pub source: u16,
+}
+
+impl RawBar {
+    /// `raw` at this bar's scale as a decimal number.
+    pub fn value(&self, raw: i64) -> f64 {
+        raw as f64 / 10f64.powi(i32::from(self.scale))
+    }
+}
+
+/// Every instrument's D1 series of one market.
+#[derive(Debug, Default)]
+pub struct BarsLoad {
+    /// Instrument → bars, oldest first, one per session (highest revision).
+    pub series: HashMap<String, Vec<RawBar>>,
+    /// Source ids seen, indexed by [`RawBar::source`].
+    pub sources: Vec<String>,
+    /// Month partitions read (`period=YYYY-MM`, newest first).
+    pub months: Vec<String>,
+    /// Months not used and why.
+    pub skipped_months: Vec<String>,
+    /// Rows decoded.
+    pub rows: usize,
+}
+
+/// `period=YYYY-MM` month partitions of the market's D1 directory, newest first.
+pub fn month_partitions(root: &Path, market: &str) -> Result<Vec<String>> {
+    let dir = root
+        .join(BARS_DATASET)
+        .join(format!("market={market}"))
+        .join("tf=D1");
+    let mut months: Vec<String> = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries
+            .filter_map(std::result::Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| {
+                name.strip_prefix("period=").is_some_and(|m| {
+                    m.len() == 7
+                        && m.as_bytes()[4] == b'-'
+                        && m.bytes().filter(u8::is_ascii_digit).count() == 6
+                })
+            })
+            .collect(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    months.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(months)
+}
+
+/// Reads the newest `max_months` months of the market's D1 bars.
+pub fn load_d1(root: &Path, market: &str, max_months: usize) -> Result<BarsLoad> {
+    let mut load = BarsLoad::default();
+    let mut source_index: HashMap<String, u16> = HashMap::new();
+    for month in month_partitions(root, market)?.into_iter().take(max_months) {
+        let partition = format!("market={market}/tf=D1/{month}");
+        let dir = layout::partition_dir(root, BARS_DATASET, &partition)?;
+        if layout::read_current(&dir)?.is_none() {
+            load.skipped_months
+                .push(format!("{month}: 커밋된 세대 없음"));
+            continue;
+        }
+        let outcome = read_partition(root, BARS_DATASET, &partition, Verify::Sha256)?;
+        if !outcome.quarantined.is_empty() {
+            load.skipped_months.push(format!(
+                "{month}: 세대 {} 에 검증 실패 파일 {}개 — 이 달은 쓰지 않음",
+                outcome.generation,
+                outcome.quarantined.len()
+            ));
+            continue;
+        }
+        load.months.push(month.clone());
+        for batch in &outcome.batches {
+            let ids = column::<StringArray>(batch, "instrument_id")?;
+            let ts = column::<Int64Array>(batch, "ts_ns")?;
+            let open = column::<Int64Array>(batch, "open")?;
+            let high = column::<Int64Array>(batch, "high")?;
+            let low = column::<Int64Array>(batch, "low")?;
+            let close = column::<Int64Array>(batch, "close")?;
+            let volume = column::<Int64Array>(batch, "volume")?;
+            let scale = column::<UInt8Array>(batch, "price_scale")?;
+            let available = column::<Int64Array>(batch, "pit_available_at_ns")?;
+            let source = column::<StringArray>(batch, "source_id")?;
+            let revision = column::<UInt32Array>(batch, "revision")?;
+            for i in 0..batch.num_rows() {
+                load.rows += 1;
+                let src = source.value(i);
+                let src_idx = match source_index.get(src) {
+                    Some(&idx) => idx,
+                    None => {
+                        let idx = u16::try_from(load.sources.len()).unwrap_or(u16::MAX);
+                        load.sources.push(src.to_string());
+                        source_index.insert(src.to_string(), idx);
+                        idx
+                    }
+                };
+                let bar = RawBar {
+                    ts_ns: ts.value(i),
+                    open: open.value(i),
+                    high: high.value(i),
+                    low: low.value(i),
+                    close: close.value(i),
+                    volume: volume.value(i),
+                    available_ns: available.value(i),
+                    revision: revision.value(i),
+                    scale: scale.value(i),
+                    source: src_idx,
+                };
+                let id = ids.value(i);
+                match load.series.get_mut(id) {
+                    Some(series) => series.push(bar),
+                    None => {
+                        load.series.insert(id.to_string(), vec![bar]);
+                    }
+                }
+            }
+        }
+    }
+    // One bar per session: sort by (session, revision) and keep the last of each session.
+    for series in load.series.values_mut() {
+        series.sort_unstable_by_key(|bar| (bar.ts_ns, bar.revision));
+        let mut kept: Vec<RawBar> = Vec::with_capacity(series.len());
+        for bar in series.drain(..) {
+            match kept.last_mut() {
+                Some(last) if last.ts_ns == bar.ts_ns => *last = bar,
+                _ => kept.push(bar),
+            }
+        }
+        kept.shrink_to_fit();
+        *series = kept;
+    }
+    Ok(load)
+}

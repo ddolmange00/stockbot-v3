@@ -1,0 +1,45 @@
+//! Stage-1 analysis of every listed instrument — `plan/UI.md` §19 "1단".
+//!
+//! The desk's per-instrument analysis documents (`data/observe/company_analysis/<M>_<S>.json`)
+//! are produced one symbol at a time with dozens of provider calls each (KR: OpenDART 30+ and
+//! KIS 40+; US: Finnhub 5–6 and SEC several), so fewer than a thousand instruments ever had
+//! one. Stage 1 covers **every** instrument of a market from sources whose call count does not
+//! grow with the number of instruments, and computes them all at once:
+//!
+//! 1. the collector (`scripts/ops/data_jobs/analysis_universe.py`) gathers what the old desk
+//!    already holds (KIS masters, DART full-statement cache, SEC compact facts, CIK map, NASDAQ
+//!    directory/screener) and fills the rest from bulk sources (KRX Open API daily board, OpenDART
+//!    multi-company main accounts, SEC companyfacts) into a SQLite staging file;
+//! 2. [`ingest`] commits the staged rows to the analysis lake (`instrument_reference.v1`,
+//!    `fundamental_periods.v1`, `stock_lake::analysis_schema`) — same generation/manifest rules as
+//!    every lake dataset, restatements appended as new revisions;
+//! 3. [`compute`] reads the D1 bars of the canonical lake plus those two datasets and writes
+//!    `analysis_universe.v1` (one row per instrument) and `analysis_evaluations.v1` (one row per
+//!    instrument and metric) for the latest completed session.
+//!
+//! The indicators are the `stock_data` kernels (the canonical implementations the Python
+//! producer mirrors), the verdicts follow `stockbot/analysis/metric_evaluations.py` rule for rule
+//! (`evaluate`, pinned by a golden generated from the Python module), and [`read`] serves one
+//! instrument's rows to `stock-surface` without re-computing anything.
+
+pub mod bars;
+pub mod compute;
+pub mod error;
+pub mod evaluate;
+pub mod ingest;
+pub mod piotroski;
+pub mod read;
+pub mod staging;
+pub mod table;
+pub mod time;
+
+pub use error::AnalysisError;
+
+/// Lake root of the analysis datasets, below the data root.
+pub const ANALYSIS_LAKE: &str = "lake/analysis";
+/// Lake root of the canonical datasets (bars), below the data root.
+pub const CANONICAL_LAKE: &str = "lake/canonical";
+/// Writer identity of every commit this crate makes.
+pub const WRITER_ID: &str = "stock_analysis";
+/// Version of the stage-1 computation rules (series break, valuation bases, sources order).
+pub const COMPUTE_RULE_VERSION: &str = "analysis-universe.2026-09-27.1";

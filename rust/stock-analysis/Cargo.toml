@@ -1,0 +1,39 @@
+[package]
+name = "stock-analysis"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Stage-1 analysis of every listed instrument (plan/UI.md §19 "1단"): the collector's staged
+# inputs are committed to the analysis lake and one pass over the D1 bars computes every
+# instrument of a market at once. No socket, no order capability, no database other than the
+# collector's staging file it reads.
+[lib]
+name = "stock_analysis"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stock-analysis"
+path = "src/bin/stock-analysis.rs"
+
+[dependencies]
+stock-domain = { path = "../stock-domain" }
+stock-data = { path = "../stock-data" }
+stock-lake = { path = "../stock-lake" }
+arrow = { workspace = true }
+serde = { workspace = true }
+# `float_roundtrip`: a deep analysis laid over stage 1 keeps its numbers bit for bit (the default
+# parser can land one ulp off, e.g. 0.41383660566882324 → 0.4138366056688232).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2 = { workspace = true }
+hex = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+rusqlite = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# Peak working set of the run, logged with its timings (read-only process query; the features
+# are the ones stock-host already enables on the workspace's pinned windows-sys).
+windows-sys = { workspace = true, features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }

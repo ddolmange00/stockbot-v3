@@ -1,0 +1,1994 @@
+//! One pass over a market: every instrument's stage-1 analysis at the latest completed session.
+//!
+//! Inputs (all read-only): the market's D1 bars (canonical lake), `instrument_reference.v1`
+//! and `fundamental_periods.v1` (analysis lake), and the market benchmark's closes (the lake's
+//! `KOSPI` / `SPY` series; the KOSDAQ index is not in the lake yet, so its closes come from the
+//! desk's existing `state/kosdaq_index_history.json`). Output: `analysis_universe.v1` and
+//! `analysis_evaluations.v1` rows, committed by [`commit_outputs`].
+//!
+//! # Rules this module owns ([`crate::COMPUTE_RULE_VERSION`])
+//!
+//! * **Series break.** The lake's D1 is exchange price (KRX board, KIS `MODP=0`) beside
+//!   migrated adjusted history, and there is no adjustment-factor layer yet (DAT-13). A
+//!   close-to-close ratio a session cannot produce marks a corporate action, and only the
+//!   bars **after** the last such break are used: KR outside the ±30 % daily limit (the same
+//!   test as `stockbot_io/derive/kr_highs_lows.py`); US below 0.56 or above 1.79 (a 2:1 split
+//!   or 1:2 reverse split on a ±10 % day — a genuine move that large also shortens the window,
+//!   which is harmless; a 3:2 split is **not** caught and is a known limit). The cut date and
+//!   ratio are columns, so a short window is never presented as a whole one.
+//! * **Valuation.** KR: PER = market cap ÷ latest annual net income (`ProfitLoss`, incl.
+//!   non-controlling), PBR = market cap ÷ latest balance-sheet total equity; market cap =
+//!   close × KRX listed shares when both are known. Without statements the KIS master's
+//!   annualized E/P and back-solved B/P are inverted and labelled as such. US: PER = close ÷
+//!   latest annual EPS (`compute_valuation`'s rule), PBR = close ÷ (SEC latest equity ÷ shares);
+//!   without periods the SEC compact TTM net income and equity against the screener market cap.
+//!   Every value carries its `*_basis`; a non-positive denominator gives no value.
+//! * **Indicators** are the `stock_data` kernels the chart route and the Python producer use.
+//!   Supply zones and the value area are Python-only producers and are not computed here.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+
+use arrow::array::RecordBatch;
+use sha2::{Digest, Sha256};
+use stock_data::bar::Bar;
+use stock_data::factor::{MARKET_RISK_MIN_OBS, MARKET_RISK_WINDOW_DAYS, compute_market_risk};
+use stock_data::indicators::{bollinger_bands, sma, wilder_atr, wilder_rsi};
+use stock_data::structure::nearest_swing_levels;
+use stock_domain::numeric::Price;
+use stock_lake::analysis_schema::{
+    ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1, ANALYSIS_UNIVERSE_DATASET,
+    ANALYSIS_UNIVERSE_V1, FUNDAMENTAL_PERIODS_DATASET, INSTRUMENT_REFERENCE_DATASET,
+    PIOTROSKI_CRITERIA, analysis_evaluations_schema_v1, analysis_universe_schema_v1,
+};
+use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::layout;
+
+use crate::bars::{BarsLoad, RawBar};
+use crate::error::{Result, invalid};
+use crate::evaluate::{self, Evaluation, METRICS, Observation, Peer, SectorIndex};
+use crate::ingest::{periods_partition, read_committed};
+use crate::piotroski::{self, PeriodInput};
+use crate::staging::{PeriodRow, ReferenceRow, period_rows, reference_rows};
+use crate::table::{Cell, Table};
+use crate::time::{
+    date_label, date32, day_start_ns, iso_utc, market_tz, month_label, session_date,
+};
+use crate::{COMPUTE_RULE_VERSION, WRITER_ID};
+
+/// KRX daily price limit.
+const KR_PRICE_LIMIT: f64 = 0.30;
+/// Float slack of the limit test (prices are integer won, the ratio is exact).
+const RATIO_SLACK: f64 = 1e-9;
+/// US close ratio below which a session is taken as a split.
+const US_BREAK_LOW: f64 = 0.56;
+/// US close ratio above which a session is taken as a reverse split.
+const US_BREAK_HIGH: f64 = 1.79;
+/// Moving-average windows (`company_analysis._MA_WINDOWS`).
+const MA_WINDOWS: [usize; 5] = [5, 20, 60, 120, 240];
+/// 52-week range window in sessions (`company_analysis._RANGE_WINDOW`).
+const RANGE_WINDOW: usize = 252;
+/// An instrument whose last bar is more than this many market sessions old is not in the
+/// universe unless the reference names it.
+const RECENT_SESSIONS: usize = 20;
+/// Annual / quarterly periods kept per instrument (the deep producer's depth).
+const MAX_ANNUAL: usize = 3;
+const MAX_QUARTERLY: usize = 8;
+
+/// Dataset of the financial periods (re-exported for readers).
+pub const PERIODS_DATASET: &str = FUNDAMENTAL_PERIODS_DATASET;
+
+/// The market benchmark instrument in the lake (`python/stockbot_io/universe/benchmarks.v1.json`).
+pub fn lake_benchmark(market: &str) -> &'static str {
+    if market == "US" { "SPY" } else { "KOSPI" }
+}
+
+/// Section health vocabulary (`EvidenceHealth`).
+pub mod health {
+    /// Observed for this session.
+    pub const LIVE: &str = "LIVE";
+    /// Observed, but older than this session.
+    pub const STALE: &str = "STALE";
+    /// The source answered with nothing usable.
+    pub const EMPTY: &str = "EMPTY";
+    /// No source covers it.
+    pub const UNSUPPORTED: &str = "UNSUPPORTED";
+}
+
+/// Everything one run reads.
+pub struct Inputs<'a> {
+    /// `KR` | `US`.
+    pub market: &'a str,
+    /// D1 bars of the market.
+    pub bars: &'a BarsLoad,
+    /// Committed reference rows (any as-of ≤ the run's date is eligible).
+    pub references: Vec<ReferenceRow>,
+    /// Committed financial periods.
+    pub periods: Vec<PeriodRow>,
+    /// Benchmark closes by session date for KOSPI (or SPY).
+    pub benchmark: BTreeMap<i32, f64>,
+    /// KOSDAQ index closes by session date (KR only; empty when absent).
+    pub benchmark_kosdaq: BTreeMap<i32, f64>,
+    /// Wall clock of the run (UTC ns) — stamped, never used as an input.
+    pub computed_at_ns: i64,
+}
+
+/// One instrument's resolved identity.
+#[derive(Clone, Debug, Default)]
+struct Identity {
+    name: Option<String>,
+    name_local: Option<String>,
+    sector: Option<String>,
+    sector_code: Option<String>,
+    industry: Option<String>,
+    board: Option<String>,
+    issuer_code: Option<String>,
+    sources: Vec<String>,
+    listed_shares: Option<(f64, String, i32)>,
+    market_cap_ref: Option<(f64, String, i32)>,
+    book: Option<(f64, Option<f64>, String, i32)>,
+    ttm_net_income: Option<(f64, i32)>,
+    value_master: Option<(Option<f64>, Option<f64>, i32)>,
+    newest_as_of: Option<i32>,
+    known_ns: i64,
+}
+
+/// Output of one instrument.
+struct Row {
+    cells: Vec<Cell>,
+    peer: Peer,
+    histories: Vec<Vec<(String, f64)>>,
+    sector: Option<String>,
+    market_cap: Option<f64>,
+}
+
+fn source_order(market: &str, column: &str) -> &'static [&'static str] {
+    match (market, column) {
+        ("KR", "name") => &["kis_sector_master", "kis_value_master", "krx_openapi_daily"],
+        ("KR", "sector" | "sector_code" | "board") => &["kis_sector_master"],
+        ("KR", "issuer_code") => &["opendart_corp_code"],
+        ("US", "name" | "name_local" | "board") => &["nasdaq_symbol_directory"],
+        ("US", "sector" | "industry") => &["nasdaq_screener"],
+        ("US", "issuer_code") => &["sec_company_tickers"],
+        _ => &[],
+    }
+}
+
+fn resolve_identity(market: &str, rows: &[&ReferenceRow]) -> Identity {
+    // Latest as-of per source (then highest revision).
+    let mut latest: HashMap<&str, &ReferenceRow> = HashMap::new();
+    for row in rows {
+        let replace = latest
+            .get(row.source_id.as_str())
+            .is_none_or(|held| (row.as_of_date, row.revision) > (held.as_of_date, held.revision));
+        if replace {
+            latest.insert(row.source_id.as_str(), row);
+        }
+    }
+    let mut id = Identity::default();
+    let mut used: Vec<String> = Vec::new();
+    let mut pick = |column: &str| -> Option<String> {
+        for source in source_order(market, column) {
+            if let Some(row) = latest.get(source)
+                && let Some(text) = row.text(column)
+            {
+                if !used.iter().any(|u| u == source) {
+                    used.push((*source).to_string());
+                }
+                return Some(text.to_string());
+            }
+        }
+        None
+    };
+    id.name = pick("name");
+    id.name_local = pick("name_local");
+    id.sector = pick("sector");
+    id.sector_code = pick("sector_code");
+    id.industry = pick("industry");
+    id.board = pick("board");
+    id.issuer_code = pick("issuer_code");
+    id.sources = used;
+    if market == "KR" {
+        if let Some(row) = latest.get("krx_openapi_daily") {
+            if let Some(shares) = row.number("listed_shares") {
+                id.listed_shares = Some((shares, "krx_openapi_daily".into(), row.as_of_date));
+            }
+            if let Some(cap) = row.number("market_cap") {
+                id.market_cap_ref = Some((cap, "krx_openapi_daily".into(), row.as_of_date));
+            }
+        }
+        if let Some(row) = latest.get("kis_value_master") {
+            if id.market_cap_ref.is_none()
+                && let Some(cap) = row.number("market_cap")
+            {
+                id.market_cap_ref = Some((cap, "kis_value_master".into(), row.as_of_date));
+            }
+            id.value_master = Some((
+                row.number("earnings_yield"),
+                row.number("book_to_price"),
+                row.as_of_date,
+            ));
+        }
+    } else {
+        if let Some(row) = latest.get("nasdaq_screener")
+            && let Some(cap) = row.number("market_cap")
+        {
+            id.market_cap_ref = Some((cap, "nasdaq_screener".into(), row.as_of_date));
+        }
+        for source in ["sec_companyfacts_book", "sec_facts_compact"] {
+            if id.book.is_none()
+                && let Some(row) = latest.get(source)
+                && let Some(equity) = row.number("book_equity")
+            {
+                id.book = Some((
+                    equity,
+                    row.number("listed_shares"),
+                    source.into(),
+                    row.as_of_date,
+                ));
+            }
+            if id.listed_shares.is_none()
+                && let Some(row) = latest.get(source)
+                && let Some(shares) = row.number("listed_shares")
+            {
+                id.listed_shares = Some((shares, source.into(), row.as_of_date));
+            }
+        }
+        if let Some(row) = latest.get("sec_facts_compact")
+            && let Some(ni) = row.number("ttm_net_income")
+        {
+            id.ttm_net_income = Some((ni, row.as_of_date));
+        }
+    }
+    id.newest_as_of = latest.values().map(|r| r.as_of_date).max();
+    id.known_ns = latest
+        .values()
+        .map(|r| r.available_at_ns.unwrap_or(r.ingested_at_ns))
+        .max()
+        .unwrap_or(0);
+    id
+}
+
+/// Bars of one instrument after the series-break cut, at one price scale.
+struct Series {
+    bars: Vec<RawBar>,
+    dates: Vec<i32>,
+    break_date: Option<i32>,
+    break_ratio: Option<f64>,
+    sources: Vec<u16>,
+}
+
+fn rescale(bars: &[RawBar]) -> Vec<RawBar> {
+    let scale = bars.iter().map(|b| b.scale).max().unwrap_or(0);
+    bars.iter()
+        .map(|b| {
+            if b.scale == scale {
+                *b
+            } else {
+                let f = 10i64.pow(u32::from(scale - b.scale));
+                RawBar {
+                    open: b.open * f,
+                    high: b.high * f,
+                    low: b.low * f,
+                    close: b.close * f,
+                    scale,
+                    ..*b
+                }
+            }
+        })
+        .collect()
+}
+
+fn is_break(market: &str, ratio: f64) -> bool {
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return true;
+    }
+    if market == "KR" {
+        !(1.0 - KR_PRICE_LIMIT - RATIO_SLACK..=1.0 + KR_PRICE_LIMIT + RATIO_SLACK).contains(&ratio)
+    } else {
+        !(US_BREAK_LOW..=US_BREAK_HIGH).contains(&ratio)
+    }
+}
+
+fn cut_series(market: &str, tz: chrono_tz::Tz, raw: &[RawBar]) -> Series {
+    let bars = rescale(raw);
+    let mut start = 0;
+    let mut break_ratio = None;
+    for i in (1..bars.len()).rev() {
+        let prev = bars[i - 1].close;
+        let ratio = if prev > 0 {
+            bars[i].close as f64 / prev as f64
+        } else {
+            f64::NAN
+        };
+        if is_break(market, ratio) {
+            start = i;
+            break_ratio = Some(ratio).filter(|r| r.is_finite());
+            break;
+        }
+    }
+    let kept: Vec<RawBar> = bars[start..].to_vec();
+    let dates: Vec<i32> = kept
+        .iter()
+        .map(|b| session_date(tz, b.ts_ns).map_or(i32::MIN, date32))
+        .collect();
+    let mut sources: Vec<u16> = kept.iter().map(|b| b.source).collect();
+    sources.sort_unstable();
+    sources.dedup();
+    Series {
+        break_date: (start > 0).then(|| dates.first().copied()).flatten(),
+        break_ratio,
+        bars: kept,
+        dates,
+        sources,
+    }
+}
+
+fn kernel_bars(series: &Series) -> Option<Vec<Bar>> {
+    series
+        .bars
+        .iter()
+        .map(|b| {
+            let p = |raw: i64| Price::new(raw, b.scale).ok();
+            Bar::new(
+                b.ts_ns,
+                p(b.open)?,
+                p(b.high)?,
+                p(b.low)?,
+                p(b.close)?,
+                b.volume,
+            )
+            .ok()
+        })
+        .collect()
+}
+
+fn bar_revision(market: &str, symbol: &str, series: &Series) -> String {
+    let mut hasher = Sha256::new();
+    for b in &series.bars {
+        for v in [
+            b.ts_ns,
+            b.open,
+            b.high,
+            b.low,
+            b.close,
+            b.volume,
+            i64::from(b.revision),
+            i64::from(b.scale),
+        ] {
+            hasher.update(v.to_le_bytes());
+        }
+    }
+    let first = series
+        .dates
+        .first()
+        .map_or_else(String::new, |d| date_label(*d));
+    let last = series
+        .dates
+        .last()
+        .map_or_else(String::new, |d| date_label(*d));
+    format!(
+        "lake_d1:{market}:{symbol}:{first}:{last}:{}",
+        &hex::encode(hasher.finalize())[..16]
+    )
+}
+
+/// The periods of one instrument an analysis at `as_of` may read, newest first per kind.
+pub fn select_periods_for<'a>(rows: &[&'a PeriodRow], as_of: i32) -> Vec<&'a PeriodRow> {
+    // Per period label: prefer the full statement over the main accounts, then the latest
+    // filing, then the highest revision.
+    let rank = |r: &PeriodRow| -> (u8, i32, u32) {
+        let source = match r.source_id.as_str() {
+            "opendart_full_financial" | "sec_edgar_companyfacts" => 2,
+            _ => 1,
+        };
+        (source, r.available_date.unwrap_or(i32::MIN), r.revision)
+    };
+    let mut by_period: BTreeMap<&str, &PeriodRow> = BTreeMap::new();
+    for row in rows {
+        if row.available_date.is_some_and(|d| d > as_of) {
+            continue; // filed after the session analysed: not yet public
+        }
+        let replace = by_period
+            .get(row.period.as_str())
+            .is_none_or(|held| rank(row) > rank(held));
+        if replace {
+            by_period.insert(row.period.as_str(), row);
+        }
+    }
+    let mut annual: Vec<&PeriodRow> = by_period
+        .values()
+        .filter(|r| r.period_type == "ANNUAL")
+        .copied()
+        .collect();
+    annual.sort_by_key(|r| std::cmp::Reverse(r.fiscal_year));
+    annual.truncate(MAX_ANNUAL);
+    let mut quarterly: Vec<&PeriodRow> = by_period
+        .values()
+        .filter(|r| r.period_type == "QUARTERLY")
+        .copied()
+        .collect();
+    quarterly.sort_by(|a, b| {
+        (b.fiscal_year, b.fiscal_quarter.unwrap_or(0))
+            .cmp(&(a.fiscal_year, a.fiscal_quarter.unwrap_or(0)))
+    });
+    quarterly.truncate(MAX_QUARTERLY);
+    annual.extend(quarterly);
+    annual
+}
+
+/// Period order key: (fiscal year, quarter; an annual period is the year's end).
+fn period_end_key(r: &PeriodRow) -> (i32, i32) {
+    (
+        r.fiscal_year,
+        if r.period_type == "ANNUAL" {
+            4
+        } else {
+            r.fiscal_quarter.unwrap_or(0)
+        },
+    )
+}
+
+fn operating_margin(r: &PeriodRow) -> Option<f64> {
+    match (r.number("revenue"), r.number("operating_profit")) {
+        (Some(rev), Some(op)) if rev > 0.0 => Some(op / rev * 100.0),
+        _ => None,
+    }
+}
+
+type HistoryRead = fn(&PeriodRow) -> Option<f64>;
+
+/// `(metric, Korean label, annual reader)` of the latest-annual metrics.
+fn annual_metric(key: &str) -> Option<(&'static str, HistoryRead)> {
+    Some(match key {
+        "roa_pct" => ("ROA", |r| r.number("roa_pct")),
+        "operating_margin_pct" => ("영업이익률", operating_margin),
+        "gross_margin_pct" => ("매출총이익률", |r| r.number("gross_margin_pct")),
+        "revenue_yoy_pct" => ("매출 증가율", |r| r.number("revenue_yoy_pct")),
+        "debt_ratio_pct" => ("부채비율", |r| r.number("debt_ratio_pct")),
+        "current_ratio_pct" => ("유동비율", |r| r.number("current_ratio_pct")),
+        "interest_coverage" => ("이자보상배율", |r| r.number("interest_coverage")),
+        _ => return None,
+    })
+}
+
+struct Valuation {
+    per: Option<f64>,
+    per_basis: Option<String>,
+    pbr: Option<f64>,
+    pbr_basis: Option<String>,
+    eps: Option<f64>,
+    bps: Option<f64>,
+    fundamentals_revision: Option<String>,
+    per_reason: Option<String>,
+    pbr_reason: Option<String>,
+}
+
+fn scope_label(scope: &str) -> &'static str {
+    match scope {
+        "CONSOLIDATED" => "연결",
+        "SEPARATE" => "별도",
+        _ => "범위 미상",
+    }
+}
+
+fn valuation(
+    market: &str,
+    close: Option<f64>,
+    market_cap: Option<f64>,
+    id: &Identity,
+    periods: &[&PeriodRow],
+) -> Valuation {
+    let mut v = Valuation {
+        per: None,
+        per_basis: None,
+        pbr: None,
+        pbr_basis: None,
+        eps: None,
+        bps: None,
+        fundamentals_revision: None,
+        per_reason: None,
+        pbr_reason: None,
+    };
+    let Some(close) = close else {
+        let why = "가격(lake D1) 없음 — 밸류에이션 산출 불가".to_string();
+        v.per_reason = Some(why.clone());
+        v.pbr_reason = Some(why);
+        return v;
+    };
+    let latest_annual = periods
+        .iter()
+        .filter(|r| r.period_type == "ANNUAL")
+        .max_by_key(|r| r.fiscal_year)
+        .copied();
+    let latest_bs = periods
+        .iter()
+        .filter(|r| r.number("total_equity").is_some())
+        .max_by_key(|r| period_end_key(r))
+        .copied();
+    if market == "KR" {
+        match (latest_annual, market_cap) {
+            (Some(p), Some(cap)) => match p.number("net_income") {
+                Some(ni) if ni > 0.0 => {
+                    v.per = Some(cap / (ni * p.unit as f64));
+                    v.per_basis = Some(format!(
+                        "시가총액 ÷ {} 당기순이익({}·비지배 포함)",
+                        p.period,
+                        scope_label(&p.statement_scope)
+                    ));
+                    v.fundamentals_revision = Some(p.source_revision.clone());
+                    v.eps = p.number("eps");
+                }
+                Some(_) => {
+                    v.per_reason = Some(format!("{} 당기순이익 0 이하 — PER 없음", p.period))
+                }
+                None => v.per_reason = Some(format!("{} 당기순이익 값 없음", p.period)),
+            },
+            (Some(_), None) => v.per_reason = Some("시가총액 없음 — PER 산출 불가".into()),
+            (None, _) => {}
+        }
+        match (latest_bs, market_cap) {
+            (Some(p), Some(cap)) => match p.number("total_equity") {
+                Some(eq) if eq > 0.0 => {
+                    v.pbr = Some(cap / (eq * p.unit as f64));
+                    v.pbr_basis = Some(format!(
+                        "시가총액 ÷ {} 자본총계({}·비지배 포함)",
+                        p.period,
+                        scope_label(&p.statement_scope)
+                    ));
+                    if let Some((shares, _, _)) = &id.listed_shares
+                        && *shares > 0.0
+                    {
+                        v.bps = Some(eq * p.unit as f64 / shares);
+                    }
+                }
+                _ => v.pbr_reason = Some(format!("{} 자본총계 0 이하 — PBR 없음", p.period)),
+            },
+            (Some(_), None) => v.pbr_reason = Some("시가총액 없음 — PBR 산출 불가".into()),
+            (None, _) => {}
+        }
+        // Without statements: the KIS master's annualized ratios, labelled as approximations.
+        if let Some((ey, bp, as_of)) = id.value_master {
+            if v.per.is_none() && latest_annual.is_none() {
+                match ey {
+                    Some(ey) if ey > 0.0 => {
+                        v.per = Some(1.0 / ey);
+                        v.per_basis = Some(format!(
+                            "KIS 마스터 연환산 순이익 ÷ 시총(E/P) 역수 — 근사({})",
+                            date_label(as_of)
+                        ));
+                    }
+                    Some(_) => {
+                        v.per_reason = Some("KIS 마스터 연환산 순이익 0 이하 — PER 없음".into())
+                    }
+                    None => {}
+                }
+            }
+            if v.pbr.is_none()
+                && latest_bs.is_none()
+                && let Some(bp) = bp.filter(|b| *b > 0.0)
+            {
+                v.pbr = Some(1.0 / bp);
+                v.pbr_basis = Some(format!(
+                    "KIS 마스터 순이익÷ROE 역산 자기자본 ÷ 시총(B/P) 역수 — 근사(±17%, {})",
+                    date_label(as_of)
+                ));
+            }
+        }
+    } else {
+        match latest_annual {
+            Some(p) => match p.number("eps") {
+                Some(eps) if eps > 0.0 => {
+                    v.per = Some(close / eps);
+                    v.eps = Some(eps);
+                    v.per_basis = Some(format!("주가 ÷ {} EPS", p.period));
+                    v.fundamentals_revision = Some(p.source_revision.clone());
+                }
+                Some(eps) => {
+                    v.eps = Some(eps);
+                    v.per_reason = Some(format!("{} EPS 0 이하 — PER 없음", p.period));
+                }
+                None => v.per_reason = Some(format!("{} EPS 값 없음", p.period)),
+            },
+            None => {
+                if let (Some((ni, as_of)), Some(cap)) = (id.ttm_net_income, market_cap) {
+                    if ni > 0.0 {
+                        v.per = Some(cap / ni);
+                        v.per_basis = Some(format!(
+                            "스크리너 시총 ÷ SEC compact TTM 순이익({})",
+                            date_label(as_of)
+                        ));
+                    } else {
+                        v.per_reason = Some("SEC TTM 순이익 0 이하 — PER 없음".into());
+                    }
+                }
+            }
+        }
+        match &id.book {
+            Some((equity, Some(shares), source, as_of)) if *equity > 0.0 && *shares > 0.0 => {
+                let bps = equity / shares;
+                v.bps = Some(bps);
+                v.pbr = Some(close / bps);
+                v.pbr_basis = Some(format!(
+                    "주가 ÷ (SEC 최신 자기자본 ÷ 주식수) — {source} {}",
+                    date_label(*as_of)
+                ));
+            }
+            Some((equity, None, source, as_of)) if *equity > 0.0 => {
+                if let Some(cap) = market_cap {
+                    v.pbr = Some(cap / equity);
+                    v.pbr_basis = Some(format!(
+                        "스크리너 시총 ÷ SEC 자기자본 — {source} {}",
+                        date_label(*as_of)
+                    ));
+                }
+            }
+            Some(_) => v.pbr_reason = Some("SEC 자기자본 0 이하 — PBR 없음".into()),
+            None => {}
+        }
+    }
+    if v.per.is_none() && v.per_reason.is_none() {
+        v.per_reason = Some("재무 없음 — PER 산출 불가".into());
+    }
+    if v.pbr.is_none() && v.pbr_reason.is_none() {
+        v.pbr_reason = Some("재무 없음 — PBR 산출 불가".into());
+    }
+    v
+}
+
+fn piotroski_inputs(annual: &[&PeriodRow]) -> Vec<PeriodInput> {
+    annual
+        .iter()
+        .map(|r| PeriodInput {
+            period: r.period.clone(),
+            fiscal_year: r.fiscal_year,
+            scope: r.statement_scope.clone(),
+            currency: r.currency.clone(),
+            unit: r.unit,
+            net_income: r.number("net_income"),
+            operating_profit: r.number("operating_profit"),
+            cfo: r.number("operating_cash_flow"),
+            roa_pct: r.number("roa_pct"),
+            debt_ratio: r.number("debt_ratio_pct"),
+            current_ratio: r.number("current_ratio_pct"),
+            capital_stock: r.number("capital_stock"),
+            gross_margin: r.number("gross_margin_pct"),
+            sales: r.number("revenue"),
+            total_assets: r.number("total_assets"),
+            source_revision: r.source_revision.clone(),
+        })
+        .collect()
+}
+
+fn set(table: &Table, cells: &mut [Cell], name: &str, cell: Cell) -> Result<()> {
+    table.set(cells, name, cell)
+}
+
+/// The market's session date the run analyses: the newest session with bars for at least half
+/// as many instruments as the busiest session of the last ten (a lone early bar of one
+/// instrument does not move the whole market's date).
+pub fn market_as_of(tz: chrono_tz::Tz, bars: &BarsLoad, exclude: &HashSet<&str>) -> Option<i32> {
+    let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
+    for (id, series) in &bars.series {
+        if exclude.contains(id.as_str()) {
+            continue;
+        }
+        for bar in series.iter().rev().take(RECENT_SESSIONS) {
+            if let Some(d) = session_date(tz, bar.ts_ns) {
+                *counts.entry(date32(d)).or_default() += 1;
+            }
+        }
+    }
+    let recent: Vec<(i32, usize)> = counts.into_iter().rev().take(10).collect();
+    let busiest = recent.iter().map(|(_, n)| *n).max()?;
+    recent
+        .into_iter()
+        .find(|(_, n)| *n * 2 >= busiest)
+        .map(|(d, _)| d)
+}
+
+/// The last market date whose inputs a run at `computed_at_ns` may read: the run's own market
+/// date, never earlier than the session analysed.
+pub fn known_day(tz: chrono_tz::Tz, as_of: i32, computed_at_ns: i64) -> i32 {
+    session_date(tz, computed_at_ns)
+        .map(date32)
+        .map_or(as_of, |d| d.max(as_of))
+}
+
+/// What one run produced.
+pub struct Output {
+    /// Session date analysed.
+    pub as_of_date: i32,
+    /// `analysis_universe.v1` rows.
+    pub universe: RecordBatch,
+    /// `analysis_evaluations.v1` rows.
+    pub evaluations: RecordBatch,
+    /// Counters for the log.
+    pub stats: BTreeMap<String, usize>,
+}
+
+/// Computes every instrument of `inputs.market`.
+#[allow(clippy::too_many_lines)]
+pub fn compute(inputs: &Inputs<'_>) -> Result<Output> {
+    let market = inputs.market;
+    let tz = market_tz(market)?;
+    let benchmark_id = lake_benchmark(market);
+    let exclude: HashSet<&str> = [benchmark_id].into_iter().collect();
+    let as_of = market_as_of(tz, inputs.bars, &exclude)
+        .ok_or_else(|| invalid(format!("{market}: lake D1 에 최근 세션이 없음")))?;
+    let as_of_start = day_start_ns(tz, as_of).unwrap_or(0);
+    // What is known at the run: the analysis describes the latest completed session with every
+    // input published up to the run's own market date (a weekend or holiday run reads the
+    // masters refreshed after the session). Nothing dated after the run's date is read.
+    let known_day = known_day(tz, as_of, inputs.computed_at_ns);
+
+    let mut by_instrument_ref: BTreeMap<&str, Vec<&ReferenceRow>> = BTreeMap::new();
+    for row in &inputs.references {
+        if row.as_of_date <= known_day {
+            by_instrument_ref
+                .entry(row.instrument_id.as_str())
+                .or_default()
+                .push(row);
+        }
+    }
+    let mut by_instrument_periods: HashMap<&str, Vec<&PeriodRow>> = HashMap::new();
+    for row in &inputs.periods {
+        by_instrument_periods
+            .entry(row.instrument_id.as_str())
+            .or_default()
+            .push(row);
+    }
+    // Universe: every instrument the reference names, plus every instrument with a bar in
+    // the last sessions (a listing the reference has not caught yet), benchmarks aside.
+    let identity_sources: &[&str] = if market == "KR" {
+        &["kis_sector_master", "krx_openapi_daily"]
+    } else {
+        &["nasdaq_symbol_directory"]
+    };
+    let mut universe: Vec<String> = by_instrument_ref
+        .iter()
+        .filter(|(_, rows)| {
+            rows.iter()
+                .any(|r| identity_sources.contains(&r.source_id.as_str()))
+        })
+        .map(|(id, _)| (*id).to_string())
+        .collect();
+    let named: HashSet<String> = universe.iter().cloned().collect();
+    let recent_floor = {
+        // The date `RECENT_SESSIONS` sessions before `as_of` (by the benchmark's calendar
+        // when present, else calendar days × 1.5).
+        let dates: Vec<i32> = inputs
+            .benchmark
+            .keys()
+            .copied()
+            .filter(|d| *d <= as_of)
+            .collect();
+        if dates.len() > RECENT_SESSIONS {
+            dates[dates.len() - 1 - RECENT_SESSIONS]
+        } else {
+            as_of - i32::try_from(RECENT_SESSIONS * 3 / 2).unwrap_or(30)
+        }
+    };
+    for (id, series) in &inputs.bars.series {
+        if exclude.contains(id.as_str()) || named.contains(id) {
+            continue;
+        }
+        let last = series
+            .last()
+            .and_then(|b| session_date(tz, b.ts_ns))
+            .map(date32);
+        if last.is_some_and(|d| d >= recent_floor && d <= as_of) {
+            universe.push(id.clone());
+        }
+    }
+    universe.sort();
+
+    let table = Table::new(analysis_universe_schema_v1());
+    let mut rows: Vec<Row> = Vec::with_capacity(universe.len());
+    let mut stats: BTreeMap<String, usize> = BTreeMap::new();
+    let mut count = |key: &str| *stats.entry(key.to_string()).or_default() += 1;
+
+    for symbol in &universe {
+        let refs = by_instrument_ref
+            .get(symbol.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let id = resolve_identity(market, refs);
+        let raw = inputs.bars.series.get(symbol);
+        // Bars up to the session analysed (a later bar would be future information).
+        let raw_until: Vec<RawBar> = raw
+            .map(|s| {
+                s.iter()
+                    .copied()
+                    .filter(|b| session_date(tz, b.ts_ns).is_some_and(|d| date32(d) <= as_of))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let series = cut_series(market, tz, &raw_until);
+        let bars = kernel_bars(&series).unwrap_or_default();
+        let last = series.bars.last().copied();
+        let close = last.map(|b| b.value(b.close));
+        let close_date = series.dates.last().copied();
+
+        let mut cells = table.row();
+        set(
+            &table,
+            &mut cells,
+            "instrument_id",
+            Cell::Str(symbol.clone()),
+        )?;
+        set(&table, &mut cells, "market", Cell::Str(market.to_string()))?;
+        set(&table, &mut cells, "as_of_date", Cell::Date(as_of))?;
+        set(
+            &table,
+            &mut cells,
+            "computed_at_ns",
+            Cell::I64(inputs.computed_at_ns),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "rule_version",
+            Cell::Str(COMPUTE_RULE_VERSION.to_string()),
+        )?;
+        set(&table, &mut cells, "name", Cell::opt_str(id.name.clone()))?;
+        set(
+            &table,
+            &mut cells,
+            "name_local",
+            Cell::opt_str(id.name_local.clone()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "sector",
+            Cell::opt_str(id.sector.clone()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "sector_code",
+            Cell::opt_str(id.sector_code.clone()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "industry",
+            Cell::opt_str(id.industry.clone()),
+        )?;
+        set(&table, &mut cells, "board", Cell::opt_str(id.board.clone()))?;
+        set(
+            &table,
+            &mut cells,
+            "issuer_code",
+            Cell::opt_str(id.issuer_code.clone()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "identity_sources",
+            Cell::opt_str((!id.sources.is_empty()).then(|| id.sources.join("+"))),
+        )?;
+
+        // ── market cap ──
+        let currency = if market == "KR" { "KRW" } else { "USD" };
+        let (market_cap, cap_source, cap_as_of) = match (&id.listed_shares, close, market) {
+            (Some((shares, source, _)), Some(c), "KR") if *shares > 0.0 => (
+                Some(c * shares),
+                Some(format!("종가×{source} 상장주식수")),
+                close_date,
+            ),
+            _ => match &id.market_cap_ref {
+                Some((cap, source, d)) if *cap > 0.0 => {
+                    (Some(*cap), Some(source.clone()), Some(*d))
+                }
+                _ => (None, None, None),
+            },
+        };
+        set(&table, &mut cells, "market_cap", Cell::opt_f64(market_cap))?;
+        set(
+            &table,
+            &mut cells,
+            "market_cap_currency",
+            Cell::opt_str(market_cap.map(|_| currency)),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "market_cap_source",
+            Cell::opt_str(cap_source),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "market_cap_as_of",
+            Cell::opt_date(cap_as_of),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "listed_shares",
+            Cell::opt_f64(id.listed_shares.as_ref().map(|s| s.0)),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "shares_basis",
+            Cell::opt_str(id.listed_shares.as_ref().map(|s| s.1.clone())),
+        )?;
+
+        // ── price and technicals ──
+        set(&table, &mut cells, "close", Cell::opt_f64(close))?;
+        set(&table, &mut cells, "close_date", Cell::opt_date(close_date))?;
+        set(
+            &table,
+            &mut cells,
+            "price_available_at_ns",
+            Cell::opt_i64(last.map(|b| b.available_ns)),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "price_currency",
+            Cell::opt_str(close.map(|_| currency)),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "bar_revision",
+            Cell::opt_str((!series.bars.is_empty()).then(|| bar_revision(market, symbol, &series))),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "bar_sources",
+            Cell::opt_str((!series.sources.is_empty()).then(|| {
+                series
+                    .sources
+                    .iter()
+                    .filter_map(|i| inputs.bars.sources.get(usize::from(*i)))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("+")
+            })),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "bar_count",
+            Cell::I32(i32::try_from(series.bars.len()).unwrap_or(i32::MAX)),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "bars_first_date",
+            Cell::opt_date(series.dates.first().copied()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "series_break_date",
+            Cell::opt_date(series.break_date),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "series_break_ratio",
+            Cell::opt_f64(series.break_ratio),
+        )?;
+
+        let closes: Vec<Price> = bars.iter().map(Bar::close).collect();
+        let mut realized_vol = None;
+        let mut vol_reason = None;
+        if !bars.is_empty() {
+            let scale = series.bars[0].scale;
+            let unscale = |v: f64| v / 10f64.powi(i32::from(scale));
+            let ok = |r: std::result::Result<Option<f64>, _>| r.ok().flatten();
+            let atr = wilder_atr(&bars, 14)
+                .ok()
+                .flatten()
+                .map(|a| unscale(a.stat()));
+            set(&table, &mut cells, "atr14", Cell::opt_f64(atr))?;
+            set(
+                &table,
+                &mut cells,
+                "rsi14",
+                Cell::opt_f64(ok(wilder_rsi(&closes, 14))),
+            )?;
+            for window in MA_WINDOWS {
+                let value = ok(sma(&closes, window)).map(unscale);
+                set(
+                    &table,
+                    &mut cells,
+                    &format!("sma{window}"),
+                    Cell::opt_f64(value),
+                )?;
+            }
+            if let Ok(Some((lower, mid, upper))) = bollinger_bands(&closes, 20, 2.0) {
+                set(
+                    &table,
+                    &mut cells,
+                    "bb_lower",
+                    Cell::opt_f64(Some(unscale(lower))),
+                )?;
+                set(
+                    &table,
+                    &mut cells,
+                    "bb_mid",
+                    Cell::opt_f64(Some(unscale(mid))),
+                )?;
+                set(
+                    &table,
+                    &mut cells,
+                    "bb_upper",
+                    Cell::opt_f64(Some(unscale(upper))),
+                )?;
+            }
+            if series.bars.len() >= RANGE_WINDOW {
+                let window = &series.bars[series.bars.len() - RANGE_WINDOW..];
+                let hi = window.iter().map(|b| b.high).max().unwrap_or(0);
+                let lo = window.iter().map(|b| b.low).min().unwrap_or(0);
+                let last_bar = window[window.len() - 1];
+                set(
+                    &table,
+                    &mut cells,
+                    "high_252",
+                    Cell::F64(last_bar.value(hi)),
+                )?;
+                set(&table, &mut cells, "low_252", Cell::F64(last_bar.value(lo)))?;
+                if hi > lo {
+                    let position = (last_bar.close - lo) as f64 / (hi - lo) as f64 * 100.0;
+                    set(
+                        &table,
+                        &mut cells,
+                        "week52_position_pct",
+                        Cell::F64(position),
+                    )?;
+                }
+            }
+            // Prior session: the newest bar before the pit cutoff's session date — the pit
+            // cutoff is the evening of the last session, so it is the bar before the last one
+            // (`build_company_analysis._prior_session_bar`).
+            if series.bars.len() >= 2 {
+                let prior = series.bars[series.bars.len() - 2];
+                set(
+                    &table,
+                    &mut cells,
+                    "prior_high",
+                    Cell::F64(prior.value(prior.high)),
+                )?;
+                set(
+                    &table,
+                    &mut cells,
+                    "prior_low",
+                    Cell::F64(prior.value(prior.low)),
+                )?;
+            }
+            if let Some(close_price) = closes.last()
+                && let Ok((support, resistance)) = nearest_swing_levels(&bars, *close_price)
+            {
+                let lb = series.bars[series.bars.len() - 1];
+                set(
+                    &table,
+                    &mut cells,
+                    "swing_support",
+                    Cell::opt_f64(support.map(|p| lb.value(p.raw()))),
+                )?;
+                set(
+                    &table,
+                    &mut cells,
+                    "swing_resistance",
+                    Cell::opt_f64(resistance.map(|p| lb.value(p.raw()))),
+                )?;
+            }
+            // Drawdown from the window's peak (ties → the most recent date).
+            let (mut pc_i, mut ph_i) = (0usize, 0usize);
+            for (i, b) in series.bars.iter().enumerate() {
+                let (pc, ph) = (series.bars[pc_i], series.bars[ph_i]);
+                if (b.close, series.dates[i]) >= (pc.close, series.dates[pc_i]) {
+                    pc_i = i;
+                }
+                if (b.high, series.dates[i]) >= (ph.high, series.dates[ph_i]) {
+                    ph_i = i;
+                }
+            }
+            let (pc, ph) = (series.bars[pc_i], series.bars[ph_i]);
+            if let Some(c) = close {
+                let peak_close = pc.value(pc.close);
+                let peak_high = ph.value(ph.high);
+                set(&table, &mut cells, "peak_close", Cell::F64(peak_close))?;
+                set(
+                    &table,
+                    &mut cells,
+                    "peak_close_date",
+                    Cell::Date(series.dates[pc_i]),
+                )?;
+                set(&table, &mut cells, "peak_high", Cell::F64(peak_high))?;
+                set(
+                    &table,
+                    &mut cells,
+                    "peak_high_date",
+                    Cell::Date(series.dates[ph_i]),
+                )?;
+                set(
+                    &table,
+                    &mut cells,
+                    "drawdown_from_close_pct",
+                    Cell::opt_f64(
+                        (peak_close > 0.0).then(|| (peak_close - c) / peak_close * 100.0),
+                    ),
+                )?;
+                set(
+                    &table,
+                    &mut cells,
+                    "drawdown_from_high_pct",
+                    Cell::opt_f64((peak_high > 0.0).then(|| (peak_high - c) / peak_high * 100.0)),
+                )?;
+            }
+            // Beta and volatility against the board's benchmark, joined on session dates.
+            let (bench, bench_label) = match (market, id.board.as_deref()) {
+                ("KR", Some("KOSDAQ")) => (&inputs.benchmark_kosdaq, "KOSDAQ"),
+                ("KR", Some("KOSPI")) => (&inputs.benchmark, "KOSPI"),
+                ("KR", _) => (&BTreeMap::new(), ""),
+                _ => (&inputs.benchmark, benchmark_id),
+            };
+            if bench.is_empty() {
+                vol_reason = Some(if bench_label.is_empty() {
+                    "보드(KOSPI/KOSDAQ) 미상 — 베타 벤치마크를 고르지 않음".to_string()
+                } else {
+                    format!("{bench_label} 지수 일봉 없음")
+                });
+            } else {
+                let mut stock: Vec<Price> = Vec::new();
+                let mut index: Vec<Price> = Vec::new();
+                for (b, d) in series.bars.iter().zip(&series.dates) {
+                    if let Some(level) = bench.get(d)
+                        && let (Ok(s), Some(m)) = (Price::new(b.close, b.scale), price_of(*level))
+                    {
+                        stock.push(s);
+                        index.push(m);
+                    }
+                }
+                if stock.len() < MARKET_RISK_MIN_OBS + 1 {
+                    vol_reason = Some(format!(
+                        "{bench_label} 과 날짜가 겹치는 봉 {}개 — 최소 {}개",
+                        stock.len(),
+                        MARKET_RISK_MIN_OBS + 1
+                    ));
+                } else if let Ok(Some(signal)) = compute_market_risk(
+                    &stock,
+                    &index,
+                    MARKET_RISK_WINDOW_DAYS,
+                    MARKET_RISK_MIN_OBS,
+                ) {
+                    set(&table, &mut cells, "beta", Cell::opt_f64(Some(signal.beta)))?;
+                    set(
+                        &table,
+                        &mut cells,
+                        "beta_window_days",
+                        Cell::I32(i32::try_from(signal.window_days).unwrap_or(0)),
+                    )?;
+                    set(
+                        &table,
+                        &mut cells,
+                        "beta_sample",
+                        Cell::I32(i32::try_from(signal.sample).unwrap_or(0)),
+                    )?;
+                    set(
+                        &table,
+                        &mut cells,
+                        "beta_benchmark",
+                        Cell::Str(bench_label.to_string()),
+                    )?;
+                    realized_vol = signal.realized_vol_annual.map(|v| v * 100.0);
+                    set(
+                        &table,
+                        &mut cells,
+                        "realized_vol_annual_pct",
+                        Cell::opt_f64(realized_vol),
+                    )?;
+                    set(
+                        &table,
+                        &mut cells,
+                        "residual_vol_annual_pct",
+                        Cell::opt_f64(signal.residual_vol_annual.map(|v| v * 100.0)),
+                    )?;
+                } else {
+                    vol_reason = Some("시장 리스크 회귀가 성립하지 않음".to_string());
+                }
+            }
+        }
+
+        // ── fundamentals ──
+        let period_rows = by_instrument_periods
+            .get(symbol.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        let periods = select_periods_for(period_rows, known_day);
+        let annual: Vec<&PeriodRow> = {
+            let mut a: Vec<&PeriodRow> = periods
+                .iter()
+                .filter(|r| r.period_type == "ANNUAL")
+                .copied()
+                .collect();
+            a.sort_by_key(|x| x.fiscal_year);
+            a
+        };
+        let mut fundamentals_sources: Vec<&str> =
+            periods.iter().map(|r| r.source_id.as_str()).collect();
+        fundamentals_sources.sort_unstable();
+        fundamentals_sources.dedup();
+        let fundamentals_revision = (!periods.is_empty()).then(|| {
+            let mut hasher = Sha256::new();
+            for r in &periods {
+                hasher.update(r.source_revision.as_bytes());
+                hasher.update([0x1f]);
+                hasher.update(r.revision.to_le_bytes());
+            }
+            format!("periods:{}", &hex::encode(hasher.finalize())[..16])
+        });
+        let latest_period = periods.iter().max_by_key(|r| period_end_key(r)).copied();
+        set(
+            &table,
+            &mut cells,
+            "fundamentals_revision",
+            Cell::opt_str(fundamentals_revision.clone()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "fundamentals_sources",
+            Cell::opt_str(
+                (!fundamentals_sources.is_empty()).then(|| fundamentals_sources.join("+")),
+            ),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "fundamentals_periods",
+            Cell::I32(i32::try_from(periods.len()).unwrap_or(0)),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "latest_annual_period",
+            Cell::opt_str(annual.last().map(|r| r.period.clone())),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "latest_period",
+            Cell::opt_str(latest_period.map(|r| r.period.clone())),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "fundamentals_available_date",
+            Cell::opt_date(periods.iter().filter_map(|r| r.available_date).max()),
+        )?;
+
+        let val = valuation(market, close, market_cap, &id, &periods);
+        set(&table, &mut cells, "per", Cell::opt_f64(val.per))?;
+        set(
+            &table,
+            &mut cells,
+            "per_basis",
+            Cell::opt_str(val.per_basis.clone()),
+        )?;
+        set(&table, &mut cells, "pbr", Cell::opt_f64(val.pbr))?;
+        set(
+            &table,
+            &mut cells,
+            "pbr_basis",
+            Cell::opt_str(val.pbr_basis.clone()),
+        )?;
+        set(&table, &mut cells, "eps", Cell::opt_f64(val.eps))?;
+        set(&table, &mut cells, "bps", Cell::opt_f64(val.bps))?;
+        set(
+            &table,
+            &mut cells,
+            "valuation_fundamentals_revision",
+            Cell::opt_str(val.fundamentals_revision.clone()),
+        )?;
+
+        let piotroski = piotroski::score(&piotroski_inputs(&annual));
+        if let Ok(score) = &piotroski {
+            set(
+                &table,
+                &mut cells,
+                "piotroski_f_score",
+                Cell::I32(score.f_score),
+            )?;
+            set(
+                &table,
+                &mut cells,
+                "piotroski_coverage",
+                Cell::I32(score.coverage),
+            )?;
+            set(
+                &table,
+                &mut cells,
+                "piotroski_current_period",
+                Cell::Str(score.current_period.clone()),
+            )?;
+            set(
+                &table,
+                &mut cells,
+                "piotroski_prior_period",
+                Cell::Str(score.prior_period.clone()),
+            )?;
+            set(
+                &table,
+                &mut cells,
+                "piotroski_cfo_proxy_used",
+                Cell::Bool(score.cfo_proxy_used),
+            )?;
+            for (name, criterion) in PIOTROSKI_CRITERIA.iter().zip(score.criteria) {
+                set(
+                    &table,
+                    &mut cells,
+                    &format!("piotroski_{name}"),
+                    Cell::opt_bool(criterion),
+                )?;
+            }
+        }
+
+        // ── section health ──
+        let identity_health = if id.name.is_some() && id.sector.is_some() {
+            if id.newest_as_of.is_some_and(|d| d + 7 < known_day) {
+                health::STALE
+            } else {
+                health::LIVE
+            }
+        } else if id.name.is_some() {
+            health::STALE
+        } else {
+            health::EMPTY
+        };
+        let identity_reason = match identity_health {
+            health::LIVE => None,
+            health::STALE if id.sector.is_none() => Some(match &id.sector_code {
+                Some(code) => format!(
+                    "KIS 업종 코드 {code} 의 이름을 업종 마스터가 해석하지 못함 — 섹터 비교 없음"
+                ),
+                None => "업종 분류 원천에 이 종목 없음(이름만 있음) — 섹터 비교 없음".to_string(),
+            }),
+            health::STALE => id.newest_as_of.map(|d| {
+                format!(
+                    "참조 원천 기준일 {} (분석일 {})",
+                    date_label(d),
+                    date_label(as_of)
+                )
+            }),
+            _ => {
+                Some("참조 원천(업종 마스터·명부)에 이 종목 없음 — 가격만 lake 에 있음".to_string())
+            }
+        };
+        set(
+            &table,
+            &mut cells,
+            "identity_health",
+            Cell::Str(identity_health.to_string()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "identity_blank_reason",
+            Cell::opt_str(identity_reason),
+        )?;
+        let (price_health, price_reason) = match close_date {
+            None => (health::EMPTY, Some("lake D1 에 이 종목의 봉 없음".to_string())),
+            Some(d) if d < as_of => (
+                health::STALE,
+                Some(format!("마지막 봉 {} — 시장 기준일 {} (거래정지·상장폐지 여부 확인)", date_label(d), date_label(as_of))),
+            ),
+            Some(_) => (
+                health::LIVE,
+                series.break_date.map(|d| {
+                    format!(
+                        "기업행위 추정 불연속({} 종가비 {:.3}) 이후 {}봉만 사용 — 수정 계수 계층(DAT-13) 전",
+                        date_label(d),
+                        series.break_ratio.unwrap_or(f64::NAN),
+                        series.bars.len()
+                    )
+                }),
+            ),
+        };
+        set(
+            &table,
+            &mut cells,
+            "price_health",
+            Cell::Str(price_health.to_string()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "price_blank_reason",
+            Cell::opt_str(price_reason),
+        )?;
+        let (fund_health, fund_reason) = if periods.is_empty() {
+            let why = if market == "KR" {
+                if id.issuer_code.is_none() {
+                    "OpenDART 고유번호 없음(우선주·리츠·스팩·외국기업 등) — 재무는 요청 시 심층 분석"
+                } else {
+                    "재무 수집 전(다중회사 주요계정·재무제표 캐시에 없음)"
+                }
+            } else if id.issuer_code.is_none() {
+                "SEC CIK 없음 — 재무 없음"
+            } else {
+                "SEC companyfacts 수집 전 또는 정규화 가능한 기간 없음"
+            };
+            (health::EMPTY, Some(why.to_string()))
+        } else {
+            let partial = fundamentals_sources.contains(&"opendart_multi_account");
+            (
+                health::LIVE,
+                partial.then(|| {
+                    "일부 기간은 OpenDART 다중회사 주요계정 — 현금흐름·EPS·매출총이익·차입금 계정 없음".to_string()
+                }),
+            )
+        };
+        set(
+            &table,
+            &mut cells,
+            "fundamentals_health",
+            Cell::Str(fund_health.to_string()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "fundamentals_blank_reason",
+            Cell::opt_str(fund_reason),
+        )?;
+        let val_health = if val.per.is_some() || val.pbr.is_some() {
+            health::LIVE
+        } else {
+            health::EMPTY
+        };
+        let val_reason = if val.per.is_some() && val.pbr.is_some() {
+            None
+        } else {
+            Some(
+                [val.per_reason.clone(), val.pbr_reason.clone()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            )
+        };
+        set(
+            &table,
+            &mut cells,
+            "valuation_health",
+            Cell::Str(val_health.to_string()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "valuation_blank_reason",
+            Cell::opt_str(val_reason),
+        )?;
+        let (p_health, p_reason) = match &piotroski {
+            Ok(_) => (health::LIVE, None),
+            Err(code) => (health::EMPTY, Some((*code).to_string())),
+        };
+        set(
+            &table,
+            &mut cells,
+            "piotroski_health",
+            Cell::Str(p_health.to_string()),
+        )?;
+        set(
+            &table,
+            &mut cells,
+            "piotroski_blank_reason",
+            Cell::opt_str(p_reason),
+        )?;
+
+        // ── pit cutoff: every input of this row known ──
+        let period_known = periods.iter().map(|r| r.ingested_at_ns).max().unwrap_or(0);
+        let pit = [
+            last.map_or(0, |b| b.available_ns),
+            id.known_ns,
+            period_known,
+            as_of_start,
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        set(&table, &mut cells, "pit_cutoff_ns", Cell::I64(pit))?;
+
+        // ── evaluation inputs (`metric_evaluations.summarize`) ──
+        let pit_iso = Some(iso_utc(pit));
+        let price_iso = last.map(|b| iso_utc(b.available_ns));
+        let mut observations = Vec::with_capacity(METRICS.len());
+        let mut histories: Vec<Vec<(String, f64)>> = vec![Vec::new(); METRICS.len()];
+        // Python `_annual_periods`: ANNUAL, fiscal-year order, first of a year.
+        let mut annual_unique: Vec<&PeriodRow> = Vec::new();
+        for r in &annual {
+            if !annual_unique.iter().any(|u| u.fiscal_year == r.fiscal_year) {
+                annual_unique.push(r);
+            }
+        }
+        for (k, spec) in METRICS.iter().enumerate() {
+            let obs = match spec.key {
+                "per" => match val.per {
+                    Some(v) => Observation::value(v, price_iso.clone(), None),
+                    None => Observation::missing(
+                        val.per_reason.clone().unwrap_or_default(),
+                        price_iso.clone(),
+                        None,
+                    ),
+                },
+                "pbr" => match val.pbr {
+                    Some(v) => Observation::value(v, price_iso.clone(), None),
+                    None => Observation::missing(
+                        val.pbr_reason.clone().unwrap_or_default(),
+                        price_iso.clone(),
+                        None,
+                    ),
+                },
+                "piotroski_f_score" => match &piotroski {
+                    Err(_) => Observation::missing("분석 정본에 피오트로스키 없음", None, None),
+                    Ok(score) if score.coverage != 9 => Observation::missing(
+                        format!(
+                            "9항목 중 {}항목만 관측 — 전 항목 관측 종목끼리만 비교",
+                            score.coverage
+                        ),
+                        pit_iso.clone(),
+                        Some(score.current_period.clone()),
+                    ),
+                    Ok(score) => Observation::value(
+                        f64::from(score.f_score),
+                        pit_iso.clone(),
+                        Some(score.current_period.clone()),
+                    ),
+                },
+                "drawdown_from_close_pct" => {
+                    let value = if bars.is_empty() {
+                        None
+                    } else {
+                        let c = close.unwrap_or(0.0);
+                        let pc = series
+                            .bars
+                            .iter()
+                            .zip(&series.dates)
+                            .max_by(|a, b| (a.0.close, *a.1).cmp(&(b.0.close, *b.1)));
+                        pc.map(|(b, _)| b.value(b.close))
+                            .filter(|p| *p > 0.0)
+                            .map(|p| (p - c) / p * 100.0)
+                    };
+                    match value {
+                        Some(v) => Observation::value(v, pit_iso.clone(), None),
+                        None => Observation::missing("분석 정본에 고점 대비 낙폭 없음", None, None),
+                    }
+                }
+                "market_cap" => match market_cap {
+                    Some(v) if v > 0.0 => Observation {
+                        value: Some(v),
+                        as_of: pit_iso.clone(),
+                        unit: Some(currency.to_string()),
+                        ..Observation::default()
+                    },
+                    _ => Observation::missing("기업 정보에 시가총액 없음", None, None),
+                },
+                "realized_vol_annual_pct" => match realized_vol {
+                    Some(v) => Observation::value(v, price_iso.clone(), None),
+                    None if bars.is_empty() => {
+                        Observation::missing("분석 정본에 기술지표 없음", None, None)
+                    }
+                    None => Observation::missing(
+                        vol_reason
+                            .clone()
+                            .unwrap_or_else(|| "기술지표에 값 없음".to_string()),
+                        price_iso.clone(),
+                        None,
+                    ),
+                },
+                key => {
+                    let Some((label, read)) = annual_metric(key) else {
+                        return Err(invalid(format!("metric {key} has no reader")));
+                    };
+                    for r in &annual_unique {
+                        if let Some(v) = read(r) {
+                            histories[k].push((r.period.clone(), v));
+                        }
+                    }
+                    match annual_unique.last() {
+                        None => Observation::missing("연간 재무 기간 없음", None, None),
+                        Some(latest) => match read(latest) {
+                            Some(v) => {
+                                Observation::value(v, pit_iso.clone(), Some(latest.period.clone()))
+                            }
+                            None => Observation::missing(
+                                format!("최근 연간({})에 {label} 값 없음", latest.period),
+                                pit_iso.clone(),
+                                Some(latest.period.clone()),
+                            ),
+                        },
+                    }
+                }
+            };
+            observations.push(obs);
+        }
+        count(&format!("price_{price_health}"));
+        count(&format!("fundamentals_{fund_health}"));
+        count(&format!("valuation_{val_health}"));
+        count(&format!("identity_{identity_health}"));
+        rows.push(Row {
+            peer: Peer {
+                symbol: symbol.clone(),
+                sector: id.sector.clone(),
+                pit_cutoff: pit_iso,
+                observations,
+            },
+            histories,
+            sector: id.sector.clone(),
+            market_cap,
+            cells,
+        });
+    }
+
+    // ── cross-section: sector market-cap rank ──
+    let mut by_sector: HashMap<&str, Vec<(f64, usize)>> = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        if let (Some(sector), Some(cap)) = (row.sector.as_deref(), row.market_cap) {
+            by_sector.entry(sector).or_default().push((cap, i));
+        }
+    }
+    let mut ranks: Vec<(usize, i32, i32)> = Vec::new();
+    for members in by_sector.values_mut() {
+        members.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let n = i32::try_from(members.len()).unwrap_or(i32::MAX);
+        for (rank, (_, i)) in members.iter().enumerate() {
+            ranks.push((*i, i32::try_from(rank + 1).unwrap_or(i32::MAX), n));
+        }
+    }
+    for (i, rank, n) in ranks {
+        table.set(&mut rows[i].cells, "sector_cap_rank", Cell::I32(rank))?;
+        table.set(&mut rows[i].cells, "sector_cap_peers", Cell::I32(n))?;
+    }
+
+    // ── verdicts ──
+    let peers: Vec<Peer> = rows.iter().map(|r| r.peer.clone()).collect();
+    let index = SectorIndex::new(&peers);
+    let eval_table = Table::new(analysis_evaluations_schema_v1());
+    let mut eval_rows: Vec<Vec<Cell>> = Vec::with_capacity(rows.len() * METRICS.len());
+    for row in &rows {
+        let evaluation = evaluate::evaluate(&row.peer, &row.histories, &peers, &index);
+        eval_rows.extend(evaluation_cells(
+            &eval_table,
+            market,
+            as_of,
+            &row.peer.symbol,
+            &evaluation,
+        )?);
+    }
+    let universe_rows: Vec<Vec<Cell>> = rows.into_iter().map(|r| r.cells).collect();
+    stats.insert("instruments".into(), universe_rows.len());
+    stats.insert("evaluations".into(), eval_rows.len());
+    Ok(Output {
+        as_of_date: as_of,
+        universe: table.batch(&universe_rows)?,
+        evaluations: eval_table.batch(&eval_rows)?,
+        stats,
+    })
+}
+
+fn price_of(level: f64) -> Option<Price> {
+    // Index levels are stored with at most 4 decimals; carried at scale 4.
+    let raw = (level * 10_000.0).round();
+    (raw.is_finite() && raw > 0.0)
+        .then(|| Price::new(raw as i64, 4).ok())
+        .flatten()
+}
+
+fn evaluation_cells(
+    table: &Table,
+    market: &str,
+    as_of: i32,
+    symbol: &str,
+    evaluation: &Evaluation,
+) -> Result<Vec<Vec<Cell>>> {
+    let mut out = Vec::with_capacity(evaluation.metrics.len());
+    for (order, m) in evaluation.metrics.iter().enumerate() {
+        let mut c = table.row();
+        let s = |v: &str| Cell::Str(v.to_string());
+        table.set(&mut c, "instrument_id", s(symbol))?;
+        table.set(&mut c, "market", s(market))?;
+        table.set(&mut c, "as_of_date", Cell::Date(as_of))?;
+        table.set(&mut c, "rule_version", s(evaluate::RULE_VERSION))?;
+        table.set(
+            &mut c,
+            "evaluation_as_of",
+            Cell::opt_str(evaluation.as_of.clone()),
+        )?;
+        table.set(
+            &mut c,
+            "universe_count",
+            Cell::I32(i32::try_from(evaluation.universe_count).unwrap_or(i32::MAX)),
+        )?;
+        table.set(
+            &mut c,
+            "metric_order",
+            Cell::I32(i32::try_from(order).unwrap_or(0)),
+        )?;
+        table.set(&mut c, "metric", s(m.metric))?;
+        table.set(&mut c, "unit", Cell::opt_str(m.unit.clone()))?;
+        table.set(&mut c, "direction", s(m.direction.code()))?;
+        table.set(&mut c, "value", Cell::opt_f64(m.value))?;
+        table.set(&mut c, "period", Cell::opt_str(m.period.clone()))?;
+        table.set(&mut c, "value_as_of", Cell::opt_str(m.as_of.clone()))?;
+        table.set(&mut c, "status", s(m.status))?;
+        table.set(
+            &mut c,
+            "blank_reason",
+            Cell::opt_str(m.blank_reason.clone()),
+        )?;
+        let sec = &m.sector;
+        table.set(&mut c, "sector_status", s(sec.status))?;
+        table.set(&mut c, "sector_group", Cell::opt_str(sec.group.clone()))?;
+        table.set(
+            &mut c,
+            "sector_sample",
+            Cell::opt_i32(sec.sample.and_then(|v| i32::try_from(v).ok())),
+        )?;
+        table.set(
+            &mut c,
+            "sector_min_sample",
+            Cell::I32(i32::try_from(evaluate::MIN_SECTOR_SAMPLE).unwrap_or(0)),
+        )?;
+        table.set(&mut c, "sector_percentile", Cell::opt_f64(sec.percentile))?;
+        table.set(
+            &mut c,
+            "sector_rank_high",
+            Cell::opt_i32(sec.rank_high.and_then(|v| i32::try_from(v).ok())),
+        )?;
+        table.set(&mut c, "sector_median", Cell::opt_f64(sec.median))?;
+        table.set(&mut c, "sector_position", Cell::opt_str(sec.position))?;
+        table.set(&mut c, "sector_verdict", Cell::opt_str(sec.verdict))?;
+        table.set(
+            &mut c,
+            "sector_peer_as_of_min",
+            Cell::opt_str(sec.peer_as_of_min.clone()),
+        )?;
+        table.set(
+            &mut c,
+            "sector_peer_as_of_max",
+            Cell::opt_str(sec.peer_as_of_max.clone()),
+        )?;
+        table.set(
+            &mut c,
+            "sector_blank_reason",
+            Cell::opt_str(sec.blank_reason.clone()),
+        )?;
+        let own = &m.self_history;
+        table.set(&mut c, "self_status", s(own.status))?;
+        table.set(
+            &mut c,
+            "self_sample",
+            Cell::opt_i32(own.sample.and_then(|v| i32::try_from(v).ok())),
+        )?;
+        table.set(
+            &mut c,
+            "self_min_sample",
+            Cell::I32(i32::try_from(evaluate::MIN_SELF_SAMPLE).unwrap_or(0)),
+        )?;
+        table.set(&mut c, "self_periods", Cell::StrList(own.periods.clone()))?;
+        table.set(
+            &mut c,
+            "self_values",
+            Cell::F64List(own.values.iter().map(|v| Some(*v)).collect()),
+        )?;
+        table.set(&mut c, "self_percentile", Cell::opt_f64(own.percentile))?;
+        table.set(&mut c, "self_position", Cell::opt_str(own.position))?;
+        table.set(&mut c, "self_verdict", Cell::opt_str(own.verdict))?;
+        table.set(
+            &mut c,
+            "self_blank_reason",
+            Cell::opt_str(own.blank_reason.clone()),
+        )?;
+        out.push(c);
+    }
+    Ok(out)
+}
+
+// ── reading the inputs ──────────────────────────────────────────────────────
+
+/// Committed reference rows of `market` for the as-of months `months` (`YYYY-MM`).
+pub fn read_references(root: &Path, market: &str, months: &[String]) -> Result<Vec<ReferenceRow>> {
+    let mut out = Vec::new();
+    for month in months {
+        let partition = format!("market={market}/period={month}");
+        if let Some((_, batches)) = read_committed(root, INSTRUMENT_REFERENCE_DATASET, &partition)?
+        {
+            for batch in &batches {
+                out.extend(reference_rows(batch)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Committed financial periods of `market`.
+pub fn read_periods(root: &Path, market: &str) -> Result<Vec<PeriodRow>> {
+    let mut out = Vec::new();
+    if let Some((_, batches)) = read_committed(
+        root,
+        FUNDAMENTAL_PERIODS_DATASET,
+        &periods_partition(market),
+    )? {
+        for batch in &batches {
+            out.extend(period_rows(batch)?);
+        }
+    }
+    Ok(out)
+}
+
+/// `YYYY-MM` of the reference partitions a run reads: from the month before the session
+/// analysed through the run's own month (sources refresh at least monthly; an older as-of is
+/// stale anyway, and a run after a month turn still sees the masters refreshed that day).
+pub fn reference_months(as_of: i32, known_day: i32) -> Vec<String> {
+    let mut months: Vec<String> = Vec::new();
+    let mut day = as_of - 31;
+    while day <= known_day {
+        let label = month_label(day);
+        if !months.contains(&label) {
+            months.push(label);
+        }
+        day += 1;
+    }
+    months
+}
+
+/// Closes of lake instrument `id` by session date.
+pub fn lake_closes(bars: &BarsLoad, tz: chrono_tz::Tz, id: &str) -> BTreeMap<i32, f64> {
+    bars.series
+        .get(id)
+        .map(|series| {
+            series
+                .iter()
+                .filter_map(|b| session_date(tz, b.ts_ns).map(|d| (date32(d), b.value(b.close))))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Closes of a desk index cache (`state/<board>_index_history.json`: `bars: {YYYYMMDD: [o, h, l, c] | null}`).
+pub fn index_cache_closes(path: &Path) -> BTreeMap<i32, f64> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return BTreeMap::new();
+    };
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    if let Some(bars) = doc.get("bars").and_then(serde_json::Value::as_object) {
+        for (day, ohlc) in bars {
+            let close = ohlc
+                .as_array()
+                .and_then(|a| a.get(3))
+                .and_then(serde_json::Value::as_f64);
+            let date = chrono::NaiveDate::parse_from_str(day, "%Y%m%d")
+                .ok()
+                .map(date32);
+            if let (Some(date), Some(close)) = (date, close.filter(|c| c.is_finite() && *c > 0.0)) {
+                out.insert(date, close);
+            }
+        }
+    }
+    out
+}
+
+// ── committing ──────────────────────────────────────────────────────────────
+
+/// Digest of a batch's values minus `skip` columns — equal digests are the same analysis.
+pub fn content_digest(batch: &RecordBatch, skip: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for (i, field) in batch.schema().fields().iter().enumerate() {
+        if skip.contains(&field.name().as_str()) {
+            continue;
+        }
+        hasher.update(field.name().as_bytes());
+        let data = batch.column(i).to_data();
+        for buffer in data.buffers() {
+            hasher.update(buffer.as_slice());
+        }
+        if let Some(nulls) = data.nulls() {
+            hasher.update(nulls.buffer().as_slice());
+        }
+        for child in data.child_data() {
+            for buffer in child.buffers() {
+                hasher.update(buffer.as_slice());
+            }
+        }
+    }
+    format!("content:{}", &hex::encode(hasher.finalize())[..24])
+}
+
+/// What was committed.
+#[derive(Clone, Debug)]
+pub struct CommitReport {
+    /// Dataset.
+    pub dataset: &'static str,
+    /// Partition.
+    pub partition: String,
+    /// New generation, or the current one when the content was unchanged.
+    pub generation: u64,
+    /// A new generation was written.
+    pub written: bool,
+}
+
+fn commit_one(
+    root: &Path,
+    dataset: &'static str,
+    schema_version: &str,
+    partition: &str,
+    batch: RecordBatch,
+    key_columns: &[&str],
+    extra_revisions: &[String],
+) -> Result<CommitReport> {
+    let digest = content_digest(&batch, &["computed_at_ns"]);
+    let dir = layout::partition_dir(root, dataset, partition)?;
+    let current = layout::read_current(&dir)?;
+    if let Some(generation) = current {
+        let manifest = stock_lake::reader::read_manifest_at(root, dataset, partition, generation)?;
+        if manifest.source_revisions().contains(&digest) {
+            return Ok(CommitReport {
+                dataset,
+                partition: partition.to_string(),
+                generation,
+                written: false,
+            });
+        }
+    }
+    let mut revisions = vec!["id-scheme:raw".to_string(), digest];
+    revisions.extend(extra_revisions.iter().cloned());
+    let manifest = commit_partition(&CommitRequest {
+        root,
+        dataset,
+        partition,
+        batches: &[batch],
+        schema_version,
+        key_columns,
+        expected_prev: current.unwrap_or(0),
+        writer_id: WRITER_ID,
+        source_revisions: &revisions,
+        heartbeat_rows: Some(512),
+    })?;
+    Ok(CommitReport {
+        dataset,
+        partition: partition.to_string(),
+        generation: manifest.generation(),
+        written: true,
+    })
+}
+
+/// Commits one run's outputs to `market=<M>/date=<as-of>` of both datasets. A re-run whose
+/// content is unchanged (clock aside) writes nothing.
+pub fn commit_outputs(
+    root: &Path,
+    market: &str,
+    output: Output,
+    inputs_revisions: &[String],
+) -> Result<Vec<CommitReport>> {
+    let partition = format!("market={market}/date={}", date_label(output.as_of_date));
+    Ok(vec![
+        commit_one(
+            root,
+            ANALYSIS_UNIVERSE_DATASET,
+            ANALYSIS_UNIVERSE_V1,
+            &partition,
+            output.universe,
+            &["instrument_id", "as_of_date"],
+            inputs_revisions,
+        )?,
+        commit_one(
+            root,
+            ANALYSIS_EVALUATIONS_DATASET,
+            ANALYSIS_EVALUATIONS_V1,
+            &partition,
+            output.evaluations,
+            &["instrument_id", "as_of_date", "metric"],
+            inputs_revisions,
+        )?,
+    ])
+}

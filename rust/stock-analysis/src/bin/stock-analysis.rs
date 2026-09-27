@@ -1,0 +1,346 @@
+//! `stock-analysis` — stage-1 analysis of every instrument of a market (`plan/UI.md` §19).
+//!
+//! ```text
+//! stock-analysis ingest  --market KR|US --data-root <data> [--staging <file>]
+//! stock-analysis compute --market KR|US --data-root <data> [--months 26]
+//! stock-analysis run     --market KR|US --data-root <data>      (ingest, then compute)
+//! stock-analysis show    --market KR|US --data-root <data> --symbol <ticker>
+//! stock-analysis stats   --market KR|US --data-root <data>
+//! ```
+//!
+//! Reads `<data>/lake/canonical` (bars) and `<data>/state/analysis_universe/<M>.sqlite` (the
+//! collector's staging), writes only `<data>/lake/analysis`. Exit 0 = done (nothing to write
+//! is done), 1 = usage, 2 = an input could not be read, 3 = a lake commit failed.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use stock_analysis::bars::load_d1;
+use stock_analysis::compute::{
+    self, Inputs, commit_outputs, index_cache_closes, lake_benchmark, lake_closes, read_periods,
+    read_references, reference_months,
+};
+use stock_analysis::ingest::{ingest_periods, ingest_reference};
+use stock_analysis::read::{Snapshot, merge_deep};
+use stock_analysis::staging::read_staging;
+use stock_analysis::time::{date_label, market_tz};
+use stock_analysis::{ANALYSIS_LAKE, CANONICAL_LAKE};
+
+struct Args {
+    command: String,
+    market: String,
+    data_root: PathBuf,
+    staging: Option<PathBuf>,
+    months: usize,
+    symbol: Option<String>,
+}
+
+fn usage() -> ExitCode {
+    eprintln!(
+        "usage: stock-analysis <ingest|compute|run|show|stats> --market KR|US --data-root <dir> \
+         [--staging <file>] [--months N] [--symbol S]"
+    );
+    ExitCode::from(1)
+}
+
+fn parse() -> Option<Args> {
+    let mut it = std::env::args().skip(1);
+    let command = it.next()?;
+    let mut args = Args {
+        command,
+        market: String::new(),
+        data_root: PathBuf::from("data"),
+        staging: None,
+        months: 26,
+        symbol: None,
+    };
+    while let Some(flag) = it.next() {
+        let value = it.next()?;
+        match flag.as_str() {
+            "--market" => args.market = value.to_ascii_uppercase(),
+            "--data-root" => args.data_root = PathBuf::from(value),
+            "--staging" => args.staging = Some(PathBuf::from(value)),
+            "--months" => args.months = value.parse().ok()?,
+            "--symbol" => args.symbol = Some(value),
+            _ => return None,
+        }
+    }
+    matches!(args.market.as_str(), "KR" | "US").then_some(args)
+}
+
+fn now_ns() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
+}
+
+fn log(message: &str) {
+    println!("[stock-analysis] {message}");
+}
+
+/// Peak working set of this process in MiB (Windows; `None` elsewhere).
+#[cfg(windows)]
+fn peak_memory_mib() -> Option<f64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut counters = PROCESS_MEMORY_COUNTERS {
+        cb: u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS>()).ok()?,
+        PageFaultCount: 0,
+        PeakWorkingSetSize: 0,
+        WorkingSetSize: 0,
+        QuotaPeakPagedPoolUsage: 0,
+        QuotaPagedPoolUsage: 0,
+        QuotaPeakNonPagedPoolUsage: 0,
+        QuotaNonPagedPoolUsage: 0,
+        PagefileUsage: 0,
+        PeakPagefileUsage: 0,
+    };
+    // SAFETY: the pseudo handle of the current process needs no closing, and `counters` is a
+    // correctly sized, writable PROCESS_MEMORY_COUNTERS.
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &raw mut counters, counters.cb) };
+    (ok != 0).then(|| counters.PeakWorkingSetSize as f64 / (1024.0 * 1024.0))
+}
+
+#[cfg(not(windows))]
+fn peak_memory_mib() -> Option<f64> {
+    None
+}
+
+fn ingest(args: &Args) -> Result<(), (u8, String)> {
+    let staging = args.staging.clone().unwrap_or_else(|| {
+        args.data_root
+            .join("state")
+            .join("analysis_universe")
+            .join(format!("{}.sqlite", args.market))
+    });
+    let started = Instant::now();
+    let (references, periods) = read_staging(&staging, &args.market)
+        .map_err(|e| (2, format!("staging {}: {e}", staging.display())))?;
+    log(&format!(
+        "ingest {} staging rows: reference={} periods={} ({:.2}s)",
+        args.market,
+        references.len(),
+        periods.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    let lake = args.data_root.join(ANALYSIS_LAKE);
+    for report in
+        ingest_reference(&lake, &args.market, &references).map_err(|e| (3, e.to_string()))?
+    {
+        log(&format!(
+            "  {}/{} staged={} unchanged={} added={} restated={} rows={} generation={:?}",
+            report.dataset,
+            report.partition,
+            report.staged,
+            report.unchanged,
+            report.added,
+            report.restated,
+            report.rows,
+            report.generation
+        ));
+    }
+    let report = ingest_periods(&lake, &args.market, &periods).map_err(|e| (3, e.to_string()))?;
+    log(&format!(
+        "  {}/{} staged={} unchanged={} added={} restated={} rows={} generation={:?} ({:.2}s)",
+        report.dataset,
+        report.partition,
+        report.staged,
+        report.unchanged,
+        report.added,
+        report.restated,
+        report.rows,
+        report.generation,
+        started.elapsed().as_secs_f64()
+    ));
+    Ok(())
+}
+
+fn compute_market(args: &Args) -> Result<(), (u8, String)> {
+    let market = args.market.as_str();
+    let tz = market_tz(market).map_err(|e| (1, e.to_string()))?;
+    let started = Instant::now();
+    let canonical = args.data_root.join(CANONICAL_LAKE);
+    let bars = load_d1(&canonical, market, args.months).map_err(|e| (2, format!("bars: {e}")))?;
+    let bar_count: usize = bars.series.values().map(Vec::len).sum();
+    log(&format!(
+        "compute {market} bars: months={} rows={} instruments={} kept_bars={} skipped={:?} ({:.2}s)",
+        bars.months.len(),
+        bars.rows,
+        bars.series.len(),
+        bar_count,
+        bars.skipped_months,
+        started.elapsed().as_secs_f64()
+    ));
+    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let benchmark = lake_closes(&bars, tz, lake_benchmark(market));
+    let benchmark_kosdaq = if market == "KR" {
+        index_cache_closes(
+            &args
+                .data_root
+                .join("state")
+                .join("kosdaq_index_history.json"),
+        )
+    } else {
+        BTreeMap::new()
+    };
+    // The reference months are those of the newest bar; compute re-derives the exact date.
+    let newest = bars
+        .series
+        .values()
+        .filter_map(|s| s.last())
+        .filter_map(|b| stock_analysis::time::session_date(tz, b.ts_ns))
+        .map(stock_analysis::time::date32)
+        .max()
+        .unwrap_or(0);
+    let computed_at_ns = now_ns();
+    let known = compute::known_day(tz, newest, computed_at_ns);
+    let references = read_references(&lake, market, &reference_months(newest, known))
+        .map_err(|e| (2, format!("instrument_reference: {e}")))?;
+    let periods =
+        read_periods(&lake, market).map_err(|e| (2, format!("fundamental_periods: {e}")))?;
+    log(&format!(
+        "  inputs: reference_rows={} period_rows={} benchmark={} kosdaq_index={} ({:.2}s)",
+        references.len(),
+        periods.len(),
+        benchmark.len(),
+        benchmark_kosdaq.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    let inputs = Inputs {
+        market,
+        bars: &bars,
+        references,
+        periods,
+        benchmark,
+        benchmark_kosdaq,
+        computed_at_ns,
+    };
+    let t = Instant::now();
+    let output = compute::compute(&inputs).map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "  computed as_of={} {:?} ({:.2}s compute, {:.2}s total)",
+        date_label(output.as_of_date),
+        output.stats,
+        t.elapsed().as_secs_f64(),
+        started.elapsed().as_secs_f64()
+    ));
+    drop(inputs);
+    drop(bars);
+    let reports = commit_outputs(&lake, market, output, &[]).map_err(|e| (3, e.to_string()))?;
+    for report in reports {
+        log(&format!(
+            "  {}/{} generation={} written={} ({:.2}s total)",
+            report.dataset,
+            report.partition,
+            report.generation,
+            report.written,
+            started.elapsed().as_secs_f64()
+        ));
+    }
+    Ok(())
+}
+
+fn show(args: &Args) -> Result<(), (u8, String)> {
+    let Some(symbol) = &args.symbol else {
+        return Err((1, "--symbol is required".into()));
+    };
+    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let snapshot = Snapshot::load(&lake, &args.market)
+        .map_err(|e| (2, e.to_string()))?
+        .ok_or((2, "no analysis_universe partition".to_string()))?;
+    let Some(doc) = snapshot.document(symbol) else {
+        return Err((
+            2,
+            format!("{symbol} not in {} {}", args.market, snapshot.date),
+        ));
+    };
+    let deep_path = args
+        .data_root
+        .join("observe")
+        .join("company_analysis")
+        .join(format!("{}_{symbol}.json", args.market));
+    let shown = match std::fs::read(&deep_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    {
+        Some(serde_json::Value::Object(deep)) => {
+            let (merged, report) = merge_deep(&deep, &doc);
+            log(&format!("merged with {}: {report:?}", deep_path.display()));
+            merged
+        }
+        _ => doc,
+    };
+    let out = serde_json::json!({
+        "document": shown,
+        "metric_evaluations": snapshot.metric_evaluations(symbol),
+    });
+    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    Ok(())
+}
+
+fn stats(args: &Args) -> Result<(), (u8, String)> {
+    use arrow::array::Array;
+    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let partition = stock_analysis::read::latest_date(
+        &lake,
+        stock_lake::analysis_schema::ANALYSIS_UNIVERSE_DATASET,
+        &args.market,
+    )
+    .map_err(|e| (2, e.to_string()))?
+    .ok_or((2, "no analysis_universe partition".to_string()))?;
+    let (_, batches) = stock_analysis::ingest::read_committed(
+        &lake,
+        stock_lake::analysis_schema::ANALYSIS_UNIVERSE_DATASET,
+        &format!("market={}/date={}", args.market, partition.0),
+    )
+    .map_err(|e| (2, e.to_string()))?
+    .ok_or((2, "not committed".to_string()))?;
+    let rows: usize = batches
+        .iter()
+        .map(arrow::array::RecordBatch::num_rows)
+        .sum();
+    println!("date={} rows={rows}", partition.0);
+    if let Some(first) = batches.first() {
+        for (i, field) in first.schema().fields().iter().enumerate() {
+            let filled: usize = batches
+                .iter()
+                .map(|b| b.column(i).len() - b.column(i).null_count())
+                .sum();
+            println!(
+                "{:<32} {:>6} / {rows} ({:.1}%)",
+                field.name(),
+                filled,
+                filled as f64 * 100.0 / rows.max(1) as f64
+            );
+        }
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let Some(args) = parse() else {
+        return usage();
+    };
+    let result = match args.command.as_str() {
+        "ingest" => ingest(&args),
+        "compute" => compute_market(&args),
+        "run" => ingest(&args).and_then(|()| compute_market(&args)),
+        "show" => show(&args),
+        "stats" => stats(&args),
+        _ => return usage(),
+    };
+    if let Some(peak) = peak_memory_mib() {
+        log(&format!("peak working set {peak:.1} MiB"));
+    }
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err((code, message)) => {
+            eprintln!("[stock-analysis] FAILED — {message}");
+            ExitCode::from(code)
+        }
+    }
+}
