@@ -600,6 +600,30 @@ def test_analysis_requests_record_the_failure_reason_once(in_process):
     assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for) == _common.EXIT_OK
 
 
+def test_analysis_requests_watch_mode_imports_the_producer_while_it_waits(in_process, monkeypatch):
+    """A watch run imports the producer in the background of its first empty poll; a one-pass run
+    with nothing to do never does (it ends at once)."""
+    import threading
+
+    module = _load("analysis_requests")
+    _state, _observe, argv = _requests_env(in_process)
+    warmed = threading.Event()
+    monkeypatch.setattr(module, "_import_producer", warmed.set)
+
+    assert module.main(argv, now_fn=lambda: _NOW) == _common.EXIT_OK
+    assert not warmed.wait(0.2)
+
+    clock = {"t": 0.0}
+
+    def sleep(seconds: float) -> None:
+        clock["t"] += seconds
+
+    code = module.main([*argv, "--watch-seconds", "6", "--poll-seconds", "3"], now_fn=lambda: _NOW,
+                       sleep=sleep, monotonic=lambda: clock["t"])
+    assert code == _common.EXIT_OK
+    assert warmed.wait(5)
+
+
 def test_analysis_requests_watch_mode_takes_a_request_that_arrives_while_polling(in_process):
     module = _load("analysis_requests")
     state, observe, argv = _requests_env(in_process)

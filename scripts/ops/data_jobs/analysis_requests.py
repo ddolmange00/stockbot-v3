@@ -42,6 +42,7 @@ import argparse
 import os
 import sqlite3
 import sys
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -297,6 +298,18 @@ def live_analyzer_for(settings: Any, missing: str | None, log: JobLog):
 # ── the run ──────────────────────────────────────────────────────────────────
 
 
+def _import_producer() -> None:
+    """Import what answering a request imports (the batch producer and the scorer) — the same
+    modules :func:`live_analyzer_for` and :func:`score_instrument` import on the first request."""
+    try:
+        import analysis_scores  # noqa: F401
+        import company_analysis
+
+        company_analysis.load_analyze_stock()
+    except Exception:  # the request path imports again and reports its own failure
+        return
+
+
 def main(
     argv: list[str] | None = None,
     *,
@@ -343,8 +356,13 @@ def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_fo
         heartbeat(conn, now_us, watch_until_us=watch_until_us)
         return due(conn, now_us, answered)
 
-    # Nothing to do writes nothing but the worker row: no log line, no producer import.
+    # Nothing to do writes nothing but the worker row: no log line — and in a one-pass run no
+    # producer import. A watch run imports the producer in the background while it polls, so a
+    # request arriving during the window does not wait for it (~0.6 s, +~40 MB for the window;
+    # imports only — no client, no network, no file).
     waiting = poll()
+    if not waiting and args.watch_seconds > 0 and analyzer_for is None:
+        threading.Thread(target=_import_producer, name="analysis-requests-warm", daemon=True).start()
     while not waiting:
         if expired():
             return EXIT_OK
