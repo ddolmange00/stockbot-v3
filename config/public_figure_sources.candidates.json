@@ -1,0 +1,60 @@
+{
+  "schema": "public_figure_sources.candidates.v1",
+  "note": "인물·기관 발신처 후보 — 이 파일은 어떤 생산자도 읽지 않는다. lead 가 live probe 로 (1) 공식 사이트에서 보도자료 RSS/Atom 주소를 찾아 url 에 적고 (2) 피드 항목 링크가 피드와 같은 host 인지(public_figure_feed 가 host 불일치 항목을 버린다) (3) evidence_url 이 그 피드를 공식 사이트가 안내하는 페이지인지 확인한 뒤, 확인된 항목만 config/public_figure_sources.json 의 sources 로 옮긴다(verification = DOMAIN_OWNED). url 칸의 값은 확인 전 후보이며 검증된 주소가 아니다.",
+  "sources": [
+    {
+      "person_id": "BANK_OF_KOREA",
+      "display_name": "한국은행",
+      "platform": "RSS",
+      "url": null,
+      "evidence_url": "https://www.bok.or.kr/",
+      "probe": "보도자료·통화정책방향 RSS 주소 확인(사이트 RSS 안내 페이지). 금통위 기준금리 결정 공지가 포함되는지 확인",
+      "markets": ["KR_STOCK"]
+    },
+    {
+      "person_id": "FINANCIAL_SERVICES_COMMISSION",
+      "display_name": "금융위원회",
+      "platform": "RSS",
+      "url": null,
+      "evidence_url": "https://www.fsc.go.kr/",
+      "probe": "보도자료 RSS 주소 확인 — 없으면 정책브리핑(korea.kr) 부처별 RSS 로 대체",
+      "markets": ["KR_STOCK"]
+    },
+    {
+      "person_id": "MINISTRY_OF_ECONOMY_AND_FINANCE",
+      "display_name": "기획재정부",
+      "platform": "RSS",
+      "url": null,
+      "evidence_url": "https://www.moef.go.kr/",
+      "probe": "보도자료 RSS 주소 확인 — 없으면 정책브리핑(korea.kr) 부처별 RSS 로 대체",
+      "markets": ["KR_STOCK"]
+    },
+    {
+      "person_id": "KOREA_POLICY_BRIEFING",
+      "display_name": "대한민국 정책브리핑",
+      "platform": "RSS",
+      "url": null,
+      "evidence_url": "https://www.korea.kr/etc/rss.do",
+      "probe": "RSS 안내 페이지의 브리핑룸(대통령실·부처 보도자료) 피드 주소 확인 · 항목 링크 host 가 www.korea.kr 인지",
+      "markets": ["KR_STOCK"]
+    },
+    {
+      "person_id": "US_TREASURY",
+      "display_name": "U.S. Department of the Treasury",
+      "platform": "RSS",
+      "url": null,
+      "evidence_url": "https://home.treasury.gov/news/press-releases",
+      "probe": "press releases RSS 주소 확인 · 항목 링크 host 가 home.treasury.gov 인지",
+      "markets": ["US_STOCK", "KR_STOCK"]
+    },
+    {
+      "person_id": "WHITE_HOUSE",
+      "display_name": "The White House",
+      "platform": "RSS",
+      "url": null,
+      "evidence_url": "https://www.whitehouse.gov/",
+      "probe": "briefing room / presidential actions 피드 주소 확인 · 항목 링크 host 가 www.whitehouse.gov 인지",
+      "markets": ["US_STOCK", "KR_STOCK"]
+    }
+  ]
+}

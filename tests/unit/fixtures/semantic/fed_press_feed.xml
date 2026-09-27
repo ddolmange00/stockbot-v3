@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+<channel>
+<title>Federal Reserve Board - All Press Releases (synthetic fixture)</title>
+<link>https://www.federalreserve.gov/newsevents/pressreleases.htm</link>
+<item>
+<title>Federal Reserve issues FOMC statement</title>
+<link>https://www.federalreserve.gov/newsevents/pressreleases/monetary20260923a.htm</link>
+<description>The Federal Open Market Committee decided to maintain the target range for the federal funds rate.</description>
+<pubDate>Wed, 23 Sep 2026 18:00:00 GMT</pubDate>
+<guid>https://www.federalreserve.gov/newsevents/pressreleases/monetary20260923a.htm</guid>
+</item>
+<item>
+<title>Federal Reserve Board issues enforcement action with former employee of Example Bank</title>
+<link>https://www.federalreserve.gov/newsevents/pressreleases/enforcement20260922a.htm</link>
+<description>Enforcement action.</description>
+<pubDate>Tue, 22 Sep 2026 15:00:00 GMT</pubDate>
+<guid>https://www.federalreserve.gov/newsevents/pressreleases/enforcement20260922a.htm</guid>
+</item>
+</channel>
+</rss>
