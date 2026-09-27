@@ -264,6 +264,10 @@ def board_quotes(raw: RawBatch) -> list[BoardQuote]:
             ]
             if all(price == 0 for price in prices):
                 continue
+            # 정규장 체결이 없는 날(거래정지·시간외만): 시가·고가·저가 0 + 종가 칸에 기준가 — krx_daily 와
+            # 같은 판정(2026-09-27 백필 실측)으로 그날 비교 대상이 아니다.
+            if all(price == 0 for price in prices[:3]) and prices[3] > 0:
+                continue
             if any(price <= 0 for price in prices):
                 raise NormalizeError(f"{where} ({symbol}): 가격 일부만 0 이하 — 손상된 원문")
             if change is None:
