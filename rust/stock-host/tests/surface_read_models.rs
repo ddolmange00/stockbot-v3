@@ -318,6 +318,7 @@ fn read_models_match_their_goldens() {
         briefing::automation(&view),
         briefing::candidates(&view, Some(briefing::TOP_CANDIDATES)),
         briefing::report_index(&view),
+        briefing::event_radar(&view),
     ];
     let mut groups: Vec<&[SourceFile]> = vec![&safety.files, &strip.files, &symbol_files];
     groups.extend(stage1.iter().map(|output| &output.files[..]));

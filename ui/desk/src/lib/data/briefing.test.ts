@@ -310,7 +310,7 @@ describe('ui.event_radar.v1', () => {
       ['반도체 관세 언급(원문 실독).'],
       ['입장 판단 불가', '근거 관세 발언 — 통화정책 톤을 판정할 원문 근거가 없음'],
     ]);
-    expect(steps(byId('OWN:005930:20260923900001:DART_INSIDER'))[1]?.lines).toContain('delta_shares 1000');
+    expect(steps(byId('DART:20260923900001'))[1]?.lines).toContain('shares_change 1000');
     expect(byId('DART:20260923000222')?.blank_reason).toContain('원문 추출 사실 없음');
   });
 
@@ -355,10 +355,17 @@ describe('ui.event_radar.v1', () => {
     ]);
   });
 
-  it('지분 = 오늘 건수·마지막 제출일 · 원천 구획 상태 5개', () => {
-    expect(env.data.ownership).toEqual({ today_count: 1, latest_filed_date: '2026-09-23', latest_day_count: 1, blank_reason: null });
-    expect(env.data.sources.length).toBe(5);
-    expect(env.data.sources.find(([n]) => n === 'stock_ownership_radar')?.[1].as_of_date).toBe('2026-09-23');
+  it('지분 = 시장별 오늘(현지 날짜) 건수·마지막 제출일 + 합계 · 원천 구획 상태 6개(지분은 시장별 생산자 파일)', () => {
+    const o = env.data.ownership!;
+    expect([o.today_count, o.latest_filed_date, o.latest_day_count]).toEqual([3, '2026-09-23', 2]);
+    expect(o.by_market?.KR).toMatchObject({ today: '2026-09-23', today_count: 2, latest_filed_date: '2026-09-23', complete_through: '2026-09-22' });
+    expect(o.by_market?.US).toMatchObject({ today: '2026-09-22', today_count: 1, latest_filed_date: '2026-09-22', blank_reason: null });
+    expect(o.by_market?.KR?.blank_reason).toContain('PARTIAL');
+    expect(env.data.sources.length).toBe(6);
+    expect(env.data.sources.find(([n]) => n === 'kr_ownership_events')?.[1].health).toBe('PARTIAL');
+    // 지분 행의 중요도 = 생산자 선언 규칙(뉴스와 달리 값이 있다).
+    expect(env.data.items.find((e) => e.id === 'DART:20260923900002')?.importance).toBe('HIGH');
+    expect(env.data.items.find((e) => e.id === 'SEC:0000000009-26-000001')?.market).toBe('US');
   });
 });
 

@@ -36,9 +36,12 @@
 //! large `surface_snapshot.json`. Outside the export (plan/UI.md §15) come
 //! today's trade-event partitions ([`ledger`]), the US shadow book and the
 //! latest US candidate file ([`us_state`]) and the session-report store
-//! ([`reports`]).
+//! ([`reports`]). The ownership filings of each market ([`ownership`]) come
+//! from the Rust-era producer `stockbot_io.jobs.ingest_ownership`, read the
+//! same way.
 
 pub mod ledger;
+pub mod ownership;
 pub mod py;
 pub mod reports;
 pub mod rules;
@@ -135,11 +138,15 @@ pub enum SourceId {
     UsTradeEvents,
     /// `market_briefs_dir()` — the append-only session-report store.
     MarketBriefs,
+    /// `data/state/ownership_events/KR.ownership_events.v1.json` (`ingest_ownership`).
+    KrOwnershipEvents,
+    /// `data/state/ownership_events/US.ownership_events.v1.json` (`ingest_ownership`).
+    UsOwnershipEvents,
 }
 
 impl SourceId {
     /// Every source, in the order the health model lists them.
-    pub const ALL: [SourceId; 19] = [
+    pub const ALL: [SourceId; 21] = [
         SourceId::SurfaceSnapshot,
         SourceId::KillSwitch,
         SourceId::EntryPause,
@@ -159,6 +166,8 @@ impl SourceId {
         SourceId::KrTradeEvents,
         SourceId::UsTradeEvents,
         SourceId::MarketBriefs,
+        SourceId::KrOwnershipEvents,
+        SourceId::UsOwnershipEvents,
     ];
 
     /// Stable source name (`source.files[].name`).
@@ -183,6 +192,8 @@ impl SourceId {
             SourceId::KrTradeEvents => "kr_trade_events",
             SourceId::UsTradeEvents => "us_trade_events",
             SourceId::MarketBriefs => "market_briefs",
+            SourceId::KrOwnershipEvents => "kr_ownership_events",
+            SourceId::UsOwnershipEvents => "us_ownership_events",
         }
     }
 
@@ -212,6 +223,8 @@ impl SourceId {
                 "data/us/ledger/counterfactual/trade_events-<KST date>.jsonl"
             }
             SourceId::MarketBriefs => "data/state/market_briefs",
+            SourceId::KrOwnershipEvents => ownership::KR_PATH,
+            SourceId::UsOwnershipEvents => ownership::US_PATH,
         }
     }
 
@@ -635,6 +648,10 @@ pub struct Sources {
     pub us_trade_events: Slot<TradeEvents>,
     /// The session-report store (index of file heads).
     pub market_briefs: Slot<reports::Catalog>,
+    /// KR ownership filings (`ownership_events.v1`).
+    pub kr_ownership: Slot<ownership::OwnershipFile>,
+    /// US ownership filings.
+    pub us_ownership: Slot<ownership::OwnershipFile>,
 }
 
 /// Which sources an [`Importer::poll`] re-imported.
@@ -698,6 +715,8 @@ impl Importer {
                 kr_trade_events: Slot::new(SourceId::KrTradeEvents),
                 us_trade_events: Slot::new(SourceId::UsTradeEvents),
                 market_briefs: Slot::new(SourceId::MarketBriefs),
+                kr_ownership: Slot::new(SourceId::KrOwnershipEvents),
+                us_ownership: Slot::new(SourceId::UsOwnershipEvents),
             },
             kr_last_partition: Ok(None),
             us_last_partition: Ok(None),
@@ -841,6 +860,14 @@ impl Importer {
             SourceId::MarketBriefs,
             reports::poll_catalog(&mut sources.market_briefs, &root, &mut self.report_heads),
         );
+        note(
+            SourceId::KrOwnershipEvents,
+            sources.kr_ownership.poll_file(&root, ownership::parse_kr),
+        );
+        note(
+            SourceId::UsOwnershipEvents,
+            sources.us_ownership.poll_file(&root, ownership::parse_us),
+        );
         changed
     }
 
@@ -867,6 +894,8 @@ impl Importer {
             SourceId::KrTradeEvents => FileState::of(&s.kr_trade_events),
             SourceId::UsTradeEvents => FileState::of(&s.us_trade_events),
             SourceId::MarketBriefs => FileState::of(&s.market_briefs),
+            SourceId::KrOwnershipEvents => FileState::of(&s.kr_ownership),
+            SourceId::UsOwnershipEvents => FileState::of(&s.us_ownership),
         }
     }
 }

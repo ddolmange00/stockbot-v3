@@ -1,0 +1,58 @@
+{
+ "events": [
+  {
+   "amendment": false,
+   "detail_reason": null,
+   "detail_status": "PARSED",
+   "event_id": "SEC:0000000009-26-000001",
+   "filed_at": "2026-09-22T20:05:12.000Z",
+   "filed_date": "2026-09-22",
+   "filer": "DOE JANE",
+   "form": "FORM4",
+   "form_label": "4",
+   "importance": "HIGH",
+   "importance_basis": "장내 매수(P) 포함",
+   "instrument_id": "AAPL",
+   "market": "US",
+   "name": "Apple Inc.",
+   "pct_after": null,
+   "pct_change": null,
+   "reason": null,
+   "relation": "director, officer (Chief Executive Officer)",
+   "shares_after": "4899.5",
+   "shares_change": "899.5",
+   "transaction_codes": [
+    "P",
+    "F"
+   ],
+   "transaction_price": "12.5",
+   "url": "https://www.sec.gov/Archives/edgar/data/320193/000000000926000001/0000000009-26-000001-index.htm"
+  }
+ ],
+ "importance_rule": "ownership_importance.v1: fixture",
+ "market": "US",
+ "produced_at_ns": 1790125200000000000,
+ "schema": "ownership_events.v1",
+ "sources": [
+  {
+   "complete_from": "2026-08-24",
+   "complete_through": "2026-09-21",
+   "detail": "유니버스 fixture 1종목",
+   "revision": "sha256:fixture",
+   "source_id": "sec_submissions",
+   "status": "OK"
+  },
+  {
+   "complete_from": null,
+   "complete_through": null,
+   "detail": "세부 없음 0건",
+   "revision": null,
+   "source_id": "sec_form4_13dg",
+   "status": "OK"
+  }
+ ],
+ "window": {
+  "from": "2026-08-24",
+  "through": "2026-09-22"
+ }
+}

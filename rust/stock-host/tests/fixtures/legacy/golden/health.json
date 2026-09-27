@@ -136,6 +136,18 @@
       "name": "market_briefs",
       "path": "data/state/market_briefs",
       "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_ownership_events",
+      "path": "data/state/ownership_events/KR.ownership_events.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_ownership_events",
+      "path": "data/state/ownership_events/US.ownership_events.v1.json",
+      "status": "OK"
     }
   ],
   "started_at": "2026-09-23T03:02:00.000000Z"

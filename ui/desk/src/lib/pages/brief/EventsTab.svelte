@@ -2,8 +2,9 @@
   import { say } from '../../glossary';
   /**
    * 이벤트(§5.1 · §15) — ui.event_radar.v1 한 흐름 피드(서버 순서). 필터 = 유형 칩(공시·뉴스·인물·지분) · 시장(머리줄) ·
-   * 중요도(응답에 실제로 있는 값만 칩으로 — 뉴스·지분은 생산자 중요도가 없어 중요도를 고르면 빠진다).
-   * 지분 변동은 오늘 제출분만 행으로 오고, "오늘 n건 · 마지막 제출 〈날짜〉(〈n〉건)"을 따로 말한다.
+   * 중요도(응답에 실제로 있는 값만 칩으로 — 뉴스는 생산자 중요도가 없어 중요도를 고르면 빠진다. 지분 중요도는 생산자 선언 규칙).
+   * 지분 변동은 시장마다 마지막 제출일 분이 행으로 오고, "〈시장〉 오늘(〈현지 날짜〉) n건 · 마지막 제출 〈날짜〉(〈n〉건)"을
+   * 시장별로 따로 말한다(국장·미장 탭 = 그 시장 줄, 통합 = 합계 줄 + 시장 줄).
    * "관심종목만" = 사건 행의 종목(시장·코드)이 §17 ui.watchlist.v1 활성 행에 있는 것만 거른다(켤 때만 그 주제를 요구 — 거르기만,
    * 표지를 만들지 않음). 제목 기반 AI 메모는 4단 해석 밖에 따로("AI 메모 · 제목 기반").
    */
@@ -16,7 +17,6 @@
   import SkFeed from '../../widgets/skeleton/SkFeed.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
-  import Unsupported from '../../widgets/state/Unsupported.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import EventLine, { EVENT_TYPE_LABEL } from './EventLine.svelte';
   import Region from './Region.svelte';
@@ -90,20 +90,26 @@
     <span class="meta tone-{line?.tone ?? 'muted'}" use:tip={line?.tip ?? null}>{line?.text ?? ''}</span>
   </div>
 
-  {#if market !== 'KR'}
-    <p><Unsupported market="미장" reason="시장 전체 지분 레이더 없음 — 종목별 내부자 거래만" /></p>
-  {/if}
-
   <!-- 지분 줄은 늘 한 줄 자리(값 전 = 골격, 실패 = "—") — 아래 피드가 밀리지 않는다. 글줄은 span 하나로 감싼다(flex 항목 경계에서
        낱말 사이 공백이 사라지지 않게). -->
   <p class="own">
     {#if topic.env?.data.ownership}
       {@const o = topic.env.data.ownership}
-      <span
-        >지분 변동 오늘 <b class="tnum">{o.today_count ?? '—'}</b>건 · 마지막 제출 <span class="tnum">{o.latest_filed_date ?? '—'}</span>(<span
-          class="tnum">{o.latest_day_count ?? '—'}</span
-        >건){#if o.blank_reason}<span class="dim"> — {o.blank_reason}</span>{/if}</span
-      >
+      {@const m = market === 'all' ? null : (o.by_market?.[market] ?? null)}
+      {#if m}
+        <span
+          >지분 변동 오늘(<span class="tnum">{m.today ?? '—'}</span>) <b class="tnum">{m.today_count ?? '—'}</b>건 · 마지막 제출
+          <span class="tnum">{m.latest_filed_date ?? '—'}</span>(<span class="tnum">{m.latest_day_count ?? '—'}</span>건){#if m.blank_reason}<span
+              class="dim"> — {m.blank_reason}</span
+            >{/if}</span
+        >
+      {:else}
+        <span
+          >지분 변동 오늘 <b class="tnum">{o.today_count ?? '—'}</b>건 · 마지막 제출 <span class="tnum">{o.latest_filed_date ?? '—'}</span>(<span
+            class="tnum">{o.latest_day_count ?? '—'}</span
+          >건){#if o.blank_reason}<span class="dim"> — {o.blank_reason}</span>{/if}</span
+        >
+      {/if}
     {:else if topic.env}
       <span class="dim">지분 변동 요약 없음(ownership 없음)</span>
     {:else if currentError(topic) !== null}

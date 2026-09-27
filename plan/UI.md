@@ -1156,6 +1156,14 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - **권장 예약**(lead 가 등록): 국장 08:30 · 12:00 · 15:50 KST · 통합 08:40 · 12:10 · 16:00 KST · 미장 22:00 · 01:30 · 06:20 KST(= 장전 09:00/08:00 ET · 장중 12:30/11:30 ET · 장마감 17:20/16:20 ET — 한 KST 시각으로 서머타임 양쪽이 창 안).
 - **남은 공백**(원천이 없어 브리핑이 공백으로 말하는 것): 러셀2000(IWM 이 `us_market_brief` 수집 목록에 없음) · 원/달러(표면 export `kr_night_live` 에만 있고 파일 원천 없음) · 국장 보드별 투자자 수급(export `market_flows` 에만 — 업종별 수급으로 대신) · 국장 장중 실시간 지수(`ingest_market_context --set intraday` 예약이 돌 때만) · 미장 장중 실시간(`us_market_brief` 갱신 주기에 달림) · 기사 본문(제목만).
 
+지분 원천 교체(2026-09-27 · 생산자 작업 P7 — 위 `ui.event_radar.v1` 지분 항목을 대체):
+
+- 지분 행의 원천 = 새 생산자 `python -m stockbot_io.jobs.ingest_ownership --market KR|US`(레거시 `stock_ownership_radar` 는 이 모델에서 더 읽지 않는다 — 관심종목 231 한정·컷오버 뒤 정지). 산출물 `data/state/ownership_events/<MARKET>.ownership_events.v1.json`(원자 교체, 임포터 원천 `kr_ownership_events`·`us_ownership_events` — 데이터 건강에도 나온다). KR = DART 지분공시 목록 전체(상장사) + 임원·주요주주 소유보고(`elestock`)·대량보유(`majorstock`) 세부, US = 유니버스 종목마다 EDGAR Form 4·13D·13G(Form 4 원본 XML 파싱).
+- 행 = 시장마다 **그 파일의 마지막 제출일** 분(오늘만이 아니다 — 주말·휴일에도 비지 않는다). `id` = `DART:<접수번호>` · `SEC:<accession>`. `at` = SEC 접수 시각이 있을 때만(DART 는 제출일만 — `null` + 사유), `date` = `at` 의 KST 날짜(없으면 제출일), `filed_date` = 원천 제출일. `source.url` = DART 뷰어 · EDGAR 색인 쪽. 핵심 변화(`key_changes`) = `relation · shares_after · shares_change · pct_after · pct_change_pp · transaction_codes · transaction_price · reason`(원문 그대로의 정확한 소수 문자열, 없으면 `null`). 세부를 못 받은 공시는 `document_status: LIST_ONLY` + 사유로 남고 수치·중요도 `null`.
+- `importance` = 생산자 **선언 규칙** `ownership_importance.v1`(표시 정렬용 · 매매 권한 없음 · 임계 [U]): KR 대량보유 5% 선 통과·|Δ비율| ≥ 1.00%p HIGH 그 밖 MEDIUM · KR 임원·주요주주 |Δ비율| ≥ 1.00%p HIGH · ≥ 0.10%p MEDIUM · 그 밖 INFO · US Form 4 장내 매수(P) HIGH · 장내 매도(S) MEDIUM · 그 밖 INFO · 13D HIGH · 13G MEDIUM. 규칙 원문은 `ownership.by_market.<M>.importance_rule`. `top5`(D2)는 그대로 지분을 넣지 않는다.
+- `ownership` 블록 = 합계(`today_count` = 시장별 **현지 날짜** 오늘 건수의 합 · `latest_filed_date` · `latest_day_count`) + `by_market{KR|US:{today, today_count, latest_filed_date, latest_day_count, window_from, window_through, complete_through, produced_at, importance_rule, blank_reason}}`. `complete_through` = 원천이 그날 접수를 닫은 마지막 날(그 뒤는 더 올 수 있음). 파일 없음·판독 불가·36시간 초과(STALE)·원천 PARTIAL 은 `blank_reason` 과 `sources.<kr|us>_ownership_events.health` 로 말한다.
+- 화면: 국장·미장 탭은 그 시장 줄("지분 변동 오늘(〈현지 날짜〉) n건 · 마지막 제출 〈날짜〉(〈n〉건)"), 통합은 합계 줄. 미장 "시장 전체 지분 레이더 없음" 고정 문구는 지웠다 — 미장 원천 상태는 서버 사유로 보인다.
+
 ## 16 단계 2 계약 — 러너 원천 조회 모델 v1 (정본: 이 절 · 2026-09-26)
 
 > 원천 전환: Rust Shadow 러너(`stock-runtime`·`stock-execd`, `stockctl` 감독)가 쓴 상태를 `stock-surface serve` 가 **읽기 전용 러너 어댑터**로 읽는다(`source.kind = "RUNTIME"`). §14·§15 의 legacy 임포터(`LEGACY_IMPORT`)는 그대로 두고, 러너 사실 화면(자동매매 국장·미장 · 포트폴리오의 Shadow 장부(§18, 2026-09-26 계좌에서 이동) · 시스템)만 이 원천을 쓴다. §14 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한)을 그대로 상속한다.

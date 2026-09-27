@@ -1566,7 +1566,8 @@ fn sort_key(at: &Value, seen_at: &Value, date: Option<&str>) -> Option<i64> {
 }
 
 /// `ui.event_radar.v1` — disclosures, market news, public-figure posts and
-/// today's ownership filings, newest first (`at`, else `seen_at`, else the
+/// each market's latest filing day of ownership filings (the Rust-era
+/// producer `ingest_ownership`, [`ownership_markets`]), newest first (`at`, else `seen_at`, else the
 /// KST midnight of `date`); `date` is the KST date of `at`, the producer's
 /// filing date only for an item without `at` (that date is also `filed_date`);
 /// `top5` = today's CRITICAL/HIGH disclosures and HIGH posts by importance then
@@ -1705,32 +1706,34 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
         items.push(item);
     }
 
-    let (radar, radar_state) = view.state("stock_ownership_radar");
-    let ownership = radar.and_then(|section| section.ownership.as_ref());
     let today = view.today_kst.clone();
-    if let (Some(ownership), Some(today)) = (ownership, today.as_deref())
-        && ownership.latest_filed_date.as_deref() == Some(today)
-    {
-        for event in &ownership.latest {
-            items.push(ownership_item(view, event));
+    let owned = ownership_markets(view);
+    let mut ownership_reasons = Reasons::default();
+    let mut by_market = Map::new();
+    for market in &owned {
+        by_market.insert(market.market.to_string(), market.block.clone());
+        if let Some(reason) = market.block.get("blank_reason").and_then(Value::as_str) {
+            ownership_reasons.push(format!("{} — {reason}", market.market));
         }
     }
-    let ownership_block = match (radar, ownership) {
-        (Some(_), Some(ownership)) => json!({
-            "today_count": today.as_ref().map(|today| ownership.by_filed_date.get(today).copied().unwrap_or(0)),
-            "latest_filed_date": ownership.latest_filed_date,
-            "latest_day_count": ownership.latest_filed_date.as_ref().map(|date| ownership.by_filed_date.get(date).copied().unwrap_or(0)),
-            "blank_reason": null,
-        }),
-        (Some(_), None) => json!({
-            "today_count": null, "latest_filed_date": null, "latest_day_count": null,
-            "blank_reason": "stock_ownership_radar 에 rows 목록 없음",
-        }),
-        (None, _) => json!({
-            "today_count": null, "latest_filed_date": null, "latest_day_count": null,
-            "blank_reason": radar_state.get("blank_reason"),
-        }),
-    };
+    let loaded: Vec<&OwnershipMarket> = owned.iter().filter(|m| m.loaded).collect();
+    let latest = loaded.iter().filter_map(|m| m.latest.clone()).max();
+    let ownership_block = json!({
+        "today_count": (!loaded.is_empty()).then(|| loaded.iter().map(|m| m.today_count).sum::<usize>()),
+        "latest_filed_date": latest,
+        "latest_day_count": latest.as_ref().map(|date| loaded
+            .iter()
+            .filter(|m| m.latest.as_ref() == Some(date))
+            .map(|m| m.latest_count)
+            .sum::<usize>()),
+        "by_market": by_market,
+        "blank_reason": ownership_reasons.value(),
+    });
+    let mut ownership_states = Vec::new();
+    for market in owned {
+        ownership_states.push((market.source_name, market.state));
+        items.extend(market.rows);
+    }
 
     // Newest first, then type and id for a stable order; an item with no
     // time at all last.
@@ -1752,19 +1755,32 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
     });
     let mut files = vec![surface_file(view.ctx)];
     files.extend(symbol_files(view.importer()));
+    files.push(file(
+        view.importer(),
+        SourceId::KrOwnershipEvents,
+        "KR 지분 공시 산출물 없음 — ingest_ownership --market KR 미실행",
+    ));
+    files.push(file(
+        view.importer(),
+        SourceId::UsOwnershipEvents,
+        "US 지분 공시 산출물 없음 — ingest_ownership --market US 미실행",
+    ));
+    let mut sources = json!({
+        "watchlist_disclosures": disclosures_state,
+        "kr_market_news": kr_news_state,
+        "us_market": us_state,
+        "public_figure_posts": figures_state,
+    });
+    for (name, state) in ownership_states {
+        sources[name] = state;
+    }
     let mut data = json!({
         "today_kst": today,
         "items": items.into_iter().map(|item| item.row).collect::<Vec<_>>(),
         "top5": top5,
         "ownership": ownership_block,
         "ai_notes": ai_notes,
-        "sources": {
-            "watchlist_disclosures": disclosures_state,
-            "kr_market_news": kr_news_state,
-            "us_market": us_state,
-            "public_figure_posts": figures_state,
-            "stock_ownership_radar": radar_state,
-        },
+        "sources": sources,
     });
     if let Some(overlay) = view.semantic {
         data["sources"]["semantic_disclosures"] = overlay.disclosures.state.clone();
@@ -2154,101 +2170,259 @@ fn figure_item(view: &View<'_>, row: &Map<String, Value>, relevance: Option<Stri
     }
 }
 
-/// The ownership facts shown as the item's key changes.
-const OWNERSHIP_FACTS: &[&str] = &[
-    "reported_shares",
-    "reported_ratio",
-    "delta_shares",
-    "delta_ratio_pp",
-    "shares_after",
-    "shares_change",
-    "ownership_pct",
-    "ownership_change_pct",
-    "holding_pct",
-    "holding_pct_change",
-    "transaction_date",
-    "transaction_code",
-    "transaction_price",
-    "trade_date",
-    "effective_date",
-    "lag_days",
-    "security_title",
-    "derivative",
-    "ownership_nature",
-];
+/// An ownership file older than this is `STALE`: the producer runs at least
+/// once a day per market (`ingest_ownership` schedule), so 36 hours is a day
+/// missed with slack.
+const OWNERSHIP_STALE_US: i64 = 36 * 3_600 * 1_000_000;
 
-fn ownership_item(view: &View<'_>, event: &crate::legacy_import::surface::OwnershipEvent) -> Item {
+/// One market's ownership filings, projected for the radar.
+struct OwnershipMarket {
+    market: &'static str,
+    /// `sources` key of its state.
+    source_name: &'static str,
+    loaded: bool,
+    latest: Option<String>,
+    latest_count: usize,
+    today_count: usize,
+    /// `ownership.by_market.<market>`.
+    block: Value,
+    /// `sources.<source_name>` (§15 state).
+    state: Value,
+    /// The latest filing day's rows.
+    rows: Vec<Item>,
+}
+
+/// Both markets' `ownership_events.v1` files (`legacy_import::ownership`):
+/// per market, its own date today, the latest filing date in the file and
+/// that day's rows. A file that is absent, unreadable or older than
+/// [`OWNERSHIP_STALE_US`] says so; its rows (when readable) still show, with
+/// the state saying how old they are.
+fn ownership_markets(view: &View<'_>) -> Vec<OwnershipMarket> {
+    let sources = &view.importer().sources;
+    [
+        ("KR", "kr_ownership_events", &sources.kr_ownership),
+        ("US", "us_ownership_events", &sources.us_ownership),
+    ]
+    .into_iter()
+    .map(|(market, source_name, slot)| {
+        let today = market_trading_date(market, view.ctx.now_us);
+        let blank = |reason: String| {
+            (
+                json!({
+                    "today": today, "today_count": null, "latest_filed_date": null,
+                    "latest_day_count": null, "window_from": null, "window_through": null,
+                    "complete_through": null, "produced_at": null, "importance_rule": null,
+                    "blank_reason": reason,
+                }),
+                json!({
+                    "status": null, "health": null, "error_code": null, "as_of": null,
+                    "as_of_date": null, "as_of_basis": null, "blank_reason": reason,
+                }),
+            )
+        };
+        let file = match &slot.outcome {
+            Outcome::Loaded(file) => file,
+            Outcome::Missing => {
+                let (block, state) = blank(format!(
+                    "지분 공시 산출물 없음 — ingest_ownership --market {market} 미실행"
+                ));
+                return OwnershipMarket {
+                    market,
+                    source_name,
+                    loaded: false,
+                    latest: None,
+                    latest_count: 0,
+                    today_count: 0,
+                    block,
+                    state,
+                    rows: Vec::new(),
+                };
+            }
+            Outcome::Unreadable(reason) => {
+                let (block, state) = blank(format!("지분 공시 산출물 판독 불가 — {reason}"));
+                return OwnershipMarket {
+                    market,
+                    source_name,
+                    loaded: false,
+                    latest: None,
+                    latest_count: 0,
+                    today_count: 0,
+                    block,
+                    state,
+                    rows: Vec::new(),
+                };
+            }
+        };
+        let mut reasons = Reasons::default();
+        let produced_us = file.produced_at_ns / 1_000;
+        let produced_at = rfc3339_micros(produced_us);
+        let stale = view.ctx.now_us.saturating_sub(produced_us) > OWNERSHIP_STALE_US;
+        if stale {
+            reasons.push("산출물이 36시간보다 오래됨 — 생산자 일정 확인");
+        }
+        let partial: Vec<String> = file
+            .sources
+            .iter()
+            .filter(|run| run.status != "OK")
+            .map(|run| {
+                format!(
+                    "{} {}{}",
+                    run.source_id,
+                    run.status,
+                    run.detail
+                        .as_ref()
+                        .map(|detail| format!("({detail})"))
+                        .unwrap_or_default()
+                )
+            })
+            .collect();
+        for line in &partial {
+            reasons.push(line.clone());
+        }
+        let latest = file.events.iter().map(|row| row.filed_date).max();
+        let on = |date: Option<chrono::NaiveDate>| {
+            file.events
+                .iter()
+                .filter(|row| Some(row.filed_date) == date)
+                .count()
+        };
+        let today_date = today
+            .as_deref()
+            .and_then(|text| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok());
+        let complete_through = file
+            .sources
+            .iter()
+            .filter_map(|run| run.complete_through)
+            .min();
+        let health = if stale {
+            "STALE"
+        } else if !partial.is_empty() {
+            "PARTIAL"
+        } else if file.events.is_empty() {
+            "EMPTY"
+        } else {
+            "LIVE"
+        };
+        let rows = file
+            .events
+            .iter()
+            .filter(|row| Some(row.filed_date) == latest)
+            .map(|row| ownership_row(view, row))
+            .collect();
+        OwnershipMarket {
+            market,
+            source_name,
+            loaded: true,
+            latest: latest.map(|date| date.to_string()),
+            latest_count: on(latest),
+            today_count: on(today_date),
+            block: json!({
+                "today": today,
+                "today_count": on(today_date),
+                "latest_filed_date": latest.map(|date| date.to_string()),
+                "latest_day_count": on(latest),
+                "window_from": file.window.from.to_string(),
+                "window_through": file.window.through.to_string(),
+                "complete_through": complete_through.map(|date| date.to_string()),
+                "produced_at": produced_at,
+                "importance_rule": file.importance_rule,
+                "blank_reason": reasons.value(),
+            }),
+            state: json!({
+                "status": "OBSERVED",
+                "health": health,
+                "error_code": null,
+                "as_of": produced_at,
+                "as_of_date": null,
+                "as_of_basis": "SECTION",
+                "blank_reason": reasons.value(),
+            }),
+            rows,
+        }
+    })
+    .collect()
+}
+
+/// A readable label per `ownership_events.v1` form.
+fn ownership_form_label(form: &str) -> &'static str {
+    match form {
+        "ELESTOCK" => "임원·주요주주 소유보고",
+        "MAJORSTOCK" => "대량보유(5%) 보고",
+        "FORM4" => "내부자 거래(Form 4)",
+        "SC13D" => "대량보유(13D)",
+        "SC13G" => "대량보유(13G)",
+        _ => "지분 공시",
+    }
+}
+
+/// One `OWNERSHIP` item: the producer's facts, its link and its declared
+/// importance; `at` only where the source gives an instant (SEC acceptance),
+/// otherwise the filing date.
+fn ownership_row(view: &View<'_>, row: &crate::legacy_import::ownership::OwnershipRow) -> Item {
     let mut reasons = Reasons::default();
-    let fact = |key: &str| event.fact.get(key).cloned().unwrap_or(Value::Null);
-    let symbol = event
-        .symbol
-        .as_ref()
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let market = event.market.as_ref().and_then(Value::as_str);
-    let event_type = text(Some(&fact("event_type"))).unwrap_or_default();
-    let reporter = text(Some(&fact("reporter")));
-    // A filing has no time: its date is the filing date.
-    let filed_date = normalized_date(
-        event
-            .fact
-            .get("filing_date")
-            .or_else(|| event.fact.get("filed_date")),
-    );
-    let date = filed_date.clone();
-    let receipt = text(Some(&fact("receipt_no"))).filter(|receipt| !receipt.is_empty());
-    let id = match &receipt {
-        Some(receipt) => format!("OWN:{symbol}:{receipt}:{event_type}"),
+    let at = match &row.filed_at {
+        Some(text) => match utc_time(text) {
+            Ok(stamp) => json!(stamp),
+            Err(why) => {
+                reasons.push(format!("접수 시각 {why}"));
+                Value::Null
+            }
+        },
         None => {
-            let canonical = serde_json::to_string(&event.fact).unwrap_or_default();
-            format!("OWN:{symbol}:{event_type}:{}", short_hash(&canonical))
+            reasons.push("원천이 제출일만 줌(시각 없음)");
+            Value::Null
         }
     };
-    let title = match &reporter {
-        Some(reporter) if !reporter.is_empty() => format!("{event_type} — {reporter}"),
-        _ => event_type.clone(),
-    };
-    let (entry, reason) = view.symbol(market, symbol, event.name.as_ref());
+    let filed_date = row.filed_date.to_string();
+    let date = at_kst_date(&at).unwrap_or_else(|| filed_date.clone());
+    let producer_name = row.name.clone().map(Value::String);
+    let (entry, reason) = view.symbol(
+        Some(row.market.as_str()),
+        &row.instrument_id,
+        producer_name.as_ref(),
+    );
     reasons.extend(reason);
-    reasons.push("지분 공시는 제출일만(시각 없음) · 생산자 중요도 없음");
-    let facts: Map<String, Value> = OWNERSHIP_FACTS
-        .iter()
-        .filter_map(|key| {
-            event
-                .fact
-                .get(*key)
-                .map(|value| (key.to_string(), value.clone()))
-        })
-        .collect();
-    let source_name = if event_type.starts_with("SEC_") {
-        "SEC"
-    } else if event_type.starts_with("DART_") {
-        "DART"
-    } else {
-        ""
+    if let Some(why) = &row.detail_reason {
+        reasons.push(format!("세부 없음 — {why}"));
+    }
+    let title = match &row.filer {
+        Some(filer) => format!("{} — {filer}", ownership_form_label(&row.form)),
+        None => ownership_form_label(&row.form).to_string(),
     };
-    let order = sort_key(&Value::Null, &Value::Null, date.as_deref());
+    let source_name = if row.event_id.starts_with("SEC:") {
+        "SEC"
+    } else {
+        "DART"
+    };
+    let order = sort_key(&at, &Value::Null, Some(&date));
     let item = json!({
-        "id": id,
+        "id": row.event_id,
         "type": "OWNERSHIP",
-        "market": market,
-        "at": null,
+        "market": row.market,
+        "at": at,
         "seen_at": null,
         "date": date,
         "filed_date": filed_date,
         "title": title,
-        "source": {"name": (!source_name.is_empty()).then_some(source_name), "url": null},
-        "importance": null,
-        "classification": {"category_label": event_type, "form_label": fact("report_type"), "risk_level": null},
+        "source": {"name": source_name, "url": row.url},
+        "importance": row.importance,
+        "classification": {
+            "category_label": ownership_form_label(&row.form),
+            "form_label": row.form_label,
+            "risk_level": null,
+        },
         "symbols": [entry],
         "interpretation": {
             "what": title,
-            "key_changes": facts,
+            "key_changes": crate::legacy_import::ownership::facts(row),
             "meaning": null,
             "direction_risk": null,
             "status": null,
-            "document_status": null,
-            "blank_reason": "지분 해석 생산자 없음 — 사실 행만",
+            "document_status": row.detail_status,
+            "blank_reason": format!(
+                "지분 해석 생산자 없음 — 사실 행만 · 중요도 = 선언 규칙({})",
+                row.importance_basis
+            ),
         },
         "ai_note": null,
         "provider_text": null,
@@ -2257,10 +2431,10 @@ fn ownership_item(view: &View<'_>, event: &crate::legacy_import::surface::Owners
     });
     Item {
         sort_key: order,
-        id,
+        id: row.event_id.clone(),
         kind: "OWNERSHIP",
-        date,
-        importance: None,
+        date: Some(date),
+        importance: row.importance.clone(),
         row: item,
     }
 }

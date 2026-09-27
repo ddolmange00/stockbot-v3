@@ -1459,11 +1459,34 @@ export interface EventRow {
   blank_reason: string | null;
 }
 
+/** 한 시장의 지분 공시 요약(`ownership_events.v1` — 생산자 `ingest_ownership`). `today` = 그 시장 현지 날짜. */
+export interface OwnershipMarketBlock {
+  today: string | null;
+  today_count: number | null;
+  latest_filed_date: string | null;
+  latest_day_count: number | null;
+  window_from: string | null;
+  window_through: string | null;
+  /** 원천이 그날 접수를 닫은 마지막 날(그 뒤 날짜는 아직 더 올 수 있다). */
+  complete_through: string | null;
+  produced_at: string | null;
+  /** 생산자가 선언한 중요도 규칙 원문. */
+  importance_rule: string | null;
+  blank_reason: string | null;
+}
+
 export interface EventRadarData {
   items: EventRow[];
   /** 핵심 5(D2) — 서버 순서 그대로의 사건 id. */
   top5: string[];
-  ownership: { today_count: number | null; latest_filed_date: string | null; latest_day_count: number | null; blank_reason: string | null } | null;
+  ownership: {
+    today_count: number | null;
+    latest_filed_date: string | null;
+    latest_day_count: number | null;
+    /** 시장별 요약 — 서버 반영 전 응답이면 null. */
+    by_market: Partial<Record<Market, OwnershipMarketBlock>> | null;
+    blank_reason: string | null;
+  } | null;
   ai_notes: {
     kr_news_notes: Row[] | null;
     news_notes: Row[] | null;
@@ -1616,6 +1639,28 @@ export function parseEventRadar(raw: unknown): EventRadarEnvelope {
         today_count: intOrNull(has(w, 'today_count', wp), `${wp}.today_count`),
         latest_filed_date: dateOrNull(has(w, 'latest_filed_date', wp), `${wp}.latest_filed_date`),
         latest_day_count: intOrNull(has(w, 'latest_day_count', wp), `${wp}.latest_day_count`),
+        by_market: nullableObj(opt(w, 'by_market'), `${wp}.by_market`, (b, bp) => {
+          const out: Partial<Record<Market, OwnershipMarketBlock>> = {};
+          for (const m of MARKETS) {
+            const v = opt(b, m);
+            if (v === null) continue;
+            const mp = `${bp}.${m}`;
+            const x = obj(v, mp);
+            out[m] = {
+              today: dateOrNull(has(x, 'today', mp), `${mp}.today`),
+              today_count: intOrNull(has(x, 'today_count', mp), `${mp}.today_count`),
+              latest_filed_date: dateOrNull(has(x, 'latest_filed_date', mp), `${mp}.latest_filed_date`),
+              latest_day_count: intOrNull(has(x, 'latest_day_count', mp), `${mp}.latest_day_count`),
+              window_from: dateOrNull(has(x, 'window_from', mp), `${mp}.window_from`),
+              window_through: dateOrNull(has(x, 'window_through', mp), `${mp}.window_through`),
+              complete_through: dateOrNull(has(x, 'complete_through', mp), `${mp}.complete_through`),
+              produced_at: timeOrNull(has(x, 'produced_at', mp), `${mp}.produced_at`),
+              importance_rule: strOrNull(has(x, 'importance_rule', mp), `${mp}.importance_rule`),
+              blank_reason: blankReasonOptional(x, mp),
+            };
+          }
+          return out;
+        }),
         blank_reason: blankReasonOptional(w, wp),
       })),
       ai_notes: nullableObj(opt(o, 'ai_notes'), `${p}.ai_notes`, (a, ap) => ({

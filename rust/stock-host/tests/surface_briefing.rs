@@ -775,22 +775,64 @@ fn the_event_radar_top5_and_source_based_interpretation() {
     let insecure = item("DART:20260922000333");
     assert_eq!(insecure["source"]["url"], Value::Null);
     assert!(reason(insecure).contains("https 아닌 원문 URL 은 싣지 않음"));
-    // Ownership: only today's filings are rows; the block says what the latest day was.
-    assert_eq!(data["ownership"]["today_count"], 1);
+    // Ownership (the `ingest_ownership` files): each market's latest filing
+    // day are rows; "today" is each market's own date (KR 2026-09-23 KST, US
+    // 2026-09-22 ET at 03:02Z), the combined block sums them.
+    assert_eq!(data["ownership"]["today_count"], 3);
     assert_eq!(data["ownership"]["latest_filed_date"], "2026-09-23");
+    assert_eq!(data["ownership"]["latest_day_count"], 2);
+    let kr = &data["ownership"]["by_market"]["KR"];
+    assert_eq!(
+        (kr["today"].clone(), kr["today_count"].clone()),
+        (json!("2026-09-23"), json!(2))
+    );
+    assert_eq!(kr["complete_through"], "2026-09-22");
+    let us = &data["ownership"]["by_market"]["US"];
+    assert_eq!(
+        (us["today"].clone(), us["today_count"].clone()),
+        (json!("2026-09-22"), json!(1))
+    );
     let ownership: Vec<&Value> = items
         .iter()
         .filter(|item| item["type"] == "OWNERSHIP")
         .collect();
-    assert_eq!(ownership.len(), 1);
-    assert_eq!(ownership[0]["id"], "OWN:005930:20260923900001:DART_INSIDER");
-    assert_eq!(
-        ownership[0]["interpretation"]["key_changes"]["delta_shares"],
-        1000
+    let ids: Vec<&str> = ownership
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ownership.len(), 3, "{ids:?}");
+    assert!(
+        !ids.contains(&"DART:20260922900003"),
+        "an older KR day is not a row"
     );
-    // A filing has no time: its date is the filing date, which is also `filed_date`.
-    assert_eq!(ownership[0]["date"], "2026-09-23");
-    assert_eq!(ownership[0]["filed_date"], "2026-09-23");
+    let insider = item("DART:20260923900001");
+    assert_eq!(
+        insider["interpretation"]["key_changes"]["shares_change"],
+        "1000"
+    );
+    assert_eq!(insider["importance"], "INFO");
+    assert_eq!(
+        insider["source"]["url"],
+        "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923900001"
+    );
+    // A DART filing has no time: its date is the filing date, which is also `filed_date`.
+    assert_eq!(insider["at"], Value::Null);
+    assert_eq!(insider["date"], "2026-09-23");
+    assert_eq!(insider["filed_date"], "2026-09-23");
+    assert_eq!(item("DART:20260923900002")["importance"], "HIGH");
+    // A SEC filing has its acceptance instant: `date` is its KST date.
+    let form4 = item("SEC:0000000009-26-000001");
+    assert_eq!(form4["at"], "2026-09-22T20:05:12.000000Z");
+    assert_eq!(form4["date"], "2026-09-23");
+    assert_eq!(form4["filed_date"], "2026-09-22");
+    assert_eq!(form4["market"], "US");
+    assert_eq!(
+        form4["interpretation"]["key_changes"]["transaction_codes"],
+        "P/F"
+    );
+    // The producer's own PARTIAL run is the source state, not hidden.
+    assert_eq!(data["sources"]["kr_ownership_events"]["health"], "PARTIAL");
+    assert_eq!(data["sources"]["us_ownership_events"]["health"], "LIVE");
 
     // A disclosure accepted at 01:30 KST on the 23rd, filed "20260922": the
     // event's date is the KST date of its time, the filing date stays apart.
@@ -822,16 +864,23 @@ fn the_event_radar_top5_and_source_based_interpretation() {
             .contains(&json!("DART:20260922000444"))
     );
 
-    // Two days later nothing is "today": no top 5, no ownership rows.
+    // Two days later nothing is "today": no top 5, no ownership filed today;
+    // the latest filing day still shows, and the files read STALE (> 36 h).
     let later = build(&imported_at(&repo, now_b()), now_b());
     assert_eq!(later.events.data["top5"], json!([]));
     assert_eq!(later.events.data["ownership"]["today_count"], 0);
-    assert!(
+    assert_eq!(
+        later.events.data["sources"]["kr_ownership_events"]["health"],
+        "STALE"
+    );
+    assert_eq!(
         later.events.data["items"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|item| item["type"] != "OWNERSHIP")
+            .filter(|item| item["type"] == "OWNERSHIP")
+            .count(),
+        3
     );
 }
 
