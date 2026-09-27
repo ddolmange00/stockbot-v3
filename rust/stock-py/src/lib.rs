@@ -11,6 +11,8 @@ mod kernel;
 // `stock-lake` 바인딩. 모듈 이름이 `lake` 가 아닌 이유는 이 파일이 계약 쪽
 // `stock_domain::lake`(파티션 규칙)를 같은 이름으로 쓰고 있기 때문이다.
 mod lake_io;
+// 분석 lake(`stock-analysis`) 바인딩 — 종목분석 심층 문서 저장소.
+mod analysis_io;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -498,5 +500,6 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bars_schema_json, m)?)?;
     kernel::register(m)?;
     lake_io::register(m)?;
+    analysis_io::register(m)?;
     Ok(())
 }

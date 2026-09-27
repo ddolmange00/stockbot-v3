@@ -47,7 +47,7 @@
       "blank_reason": "아직 만들어진 종목분석 없음",
       "mtime": null,
       "name": "company_analysis",
-      "path": "data/observe/company_analysis/US_INTC.json",
+      "path": "data/lake/analysis/analysis_deep/market=US/bucket=07",
       "status": "MISSING"
     },
     {

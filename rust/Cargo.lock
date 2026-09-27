@@ -2553,6 +2553,7 @@ dependencies = [
  "pyo3",
  "serde",
  "serde_json",
+ "stock-analysis",
  "stock-data",
  "stock-domain",
  "stock-lake",

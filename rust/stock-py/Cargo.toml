@@ -22,6 +22,8 @@ stock-runtime = { path = "../stock-runtime" }
 # S8 E-5b 심볼 마스터. `symbol_resolve` 하나만 노출한다 — 발급은 마스터 소유자(`stock-migrate
 # symbols bootstrap`)만 하고, Python 은 판정만 받는다.
 stock-symbol = { path = "../stock-symbol" }
+# 분석 lake(`analysis_deep.v1` …). 문서 검증·버킷·추가 전용 커밋의 정본이고 stock-py 는 변환만 한다.
+stock-analysis = { path = "../stock-analysis" }
 pyo3 = { workspace = true }
 # arrow is required to pattern-match `DataType` when mapping Arrow schemas to the
 # contract strings; it must stay on the same version as stock-domain's arrow.

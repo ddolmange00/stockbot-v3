@@ -18,6 +18,10 @@ pub enum AnalysisError {
     /// A value broke the dataset contract (column, row and reason in the message).
     #[error("{0}")]
     Invalid(String),
+    /// A committed file does not verify (named in the message) — the stored data, not the
+    /// caller's input, is at fault.
+    #[error("{0}")]
+    Corrupt(String),
 }
 
 /// `Result` of this crate.

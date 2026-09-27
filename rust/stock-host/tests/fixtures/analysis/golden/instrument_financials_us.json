@@ -308,7 +308,7 @@
     {
       "blank_reason": null,
       "name": "company_analysis",
-      "path": "data/observe/company_analysis/US_NVDA.json",
+      "path": "data/lake/analysis/analysis_deep/market=US/bucket=22",
       "status": "OK"
     }
   ]

@@ -47,7 +47,7 @@
       "blank_reason": null,
       "mtime": "2026-09-26T00:00:00.000000Z",
       "name": "company_analysis",
-      "path": "data/observe/company_analysis/US_INTC.json",
+      "path": "data/lake/analysis/analysis_deep/market=US/bucket=07",
       "status": "OK"
     },
     {

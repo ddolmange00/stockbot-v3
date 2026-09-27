@@ -1,11 +1,11 @@
 //! `ui.instrument_overview.v1` — the stored company analysis of one
 //! instrument, one tab at a time (`plan/UI.md` §19).
 //!
-//! Source: `data/observe/company_analysis/<M>_<S>.json`, the file the Python
-//! `/api/stock/analysis` route projects (`build_full_analysis_view`). The file
-//! is read whole and closed, then parsed: a file that cannot be read right
-//! now (contention with the writer's replace) is `503` with `Retry-After`; an
-//! absent file is `MISSING`; one that is not `company_analysis.v1` of this
+//! Source: the instrument's current deep analysis in the analysis lake
+//! (`data/lake/analysis/analysis_deep/market=<M>/bucket=<NN>`, `analysis_deep.v1` — the
+//! store the Python producer writes, `stock_analysis::deep`), laid over its stage-1 row.
+//! A lake that cannot be read right now is `503` with `Retry-After`; no stored
+//! analysis is `MISSING`; one that is not `company_analysis.v1` of this
 //! instrument is `UNREADABLE` — both `200` with `analysis: null` and why.
 //!
 //! What is carried is the stored facts only. The legacy view adds two blocks
@@ -105,9 +105,9 @@ impl Section {
     }
 }
 
-/// The analysis file as one request read it.
+/// The stored analysis as one request read it.
 pub enum Stored {
-    /// No file.
+    /// None stored.
     Missing,
     /// Present, not this instrument's `company_analysis.v1`.
     Unreadable(String),
@@ -115,48 +115,47 @@ pub enum Stored {
     Loaded(Map<String, Value>),
 }
 
-/// Repository-relative path of an instrument's analysis.
+/// Repository-relative path of the lake partition holding an instrument's analyses
+/// (`analysis_deep.v1`, `market=<M>/bucket=<NN>`).
 pub fn relative_path(inst: &Instrument) -> String {
     format!(
-        "data/observe/company_analysis/{}_{}.json",
-        inst.market, inst.symbol
+        "data/{}/{}/{}",
+        stock_analysis::ANALYSIS_LAKE,
+        stock_lake::analysis_schema::ANALYSIS_DEEP_DATASET,
+        stock_analysis::deep::deep_partition(
+            inst.market,
+            stock_analysis::deep::bucket_of(&inst.symbol)
+        )
     )
 }
 
-/// Reads the file whole (then closes it) and checks its contract. `Err` is
-/// a read that failed this time — `503`, nothing kept.
+/// Reads the instrument's current analysis from the lake (`analysis_deep.v1`, the store the
+/// producers write) and checks its contract. `Err` is a read that failed this time — `503`,
+/// nothing kept.
 pub fn load(root: &Path, inst: &Instrument) -> Result<(Stored, SourceFile), Refused> {
     let relative = relative_path(inst);
-    let path = root.join(&relative);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((
-                Stored::Missing,
-                SourceFile {
-                    name: "company_analysis",
-                    path: relative,
-                    mtime: None,
-                    status: SourceStatus::Missing,
-                    blank_reason: Some(missing_reason().to_string()),
-                },
-            ));
-        }
-        Err(error) => {
-            return Err(Refused::Unavailable(format!(
-                "종목분석 정본을 지금 읽을 수 없음 — {error}"
-            )));
-        }
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let found = stock_analysis::deep::DeepCache::global()
+        .get(&lake, inst.market, &inst.symbol)
+        .map_err(|error| {
+            Refused::Unavailable(format!("종목분석 정본을 지금 읽을 수 없음 — {error}"))
+        })?;
+    let Some(deep) = found else {
+        return Ok((
+            Stored::Missing,
+            SourceFile {
+                name: "company_analysis",
+                path: relative,
+                mtime: None,
+                status: SourceStatus::Missing,
+                blank_reason: Some(missing_reason().to_string()),
+            },
+        ));
     };
-    let mtime = std::fs::metadata(&path)
-        .ok()
-        .and_then(|meta| meta.modified().ok())
-        .and_then(crate::legacy_import::system_time_us)
-        .and_then(rfc3339_micros);
-    let stored = match serde_json::from_slice::<Value>(&bytes) {
-        Err(error) => Stored::Unreadable(format!("JSON 아님 — {error}")),
-        Ok(Value::Object(doc)) => check(doc, inst),
-        Ok(_) => Stored::Unreadable("최상위가 객체가 아님".to_string()),
+    let mtime = rfc3339_micros(deep.imported_at_ns / 1_000);
+    let stored = match stock_analysis::deep::parse(&deep.text) {
+        Ok(doc) => check(doc, inst),
+        Err(reason) => Stored::Unreadable(reason),
     };
     let (status, reason) = match &stored {
         Stored::Unreadable(reason) => (SourceStatus::Unreadable, Some(reason.clone())),
@@ -980,64 +979,6 @@ fn stage1_layer(root: &Path, inst: &Instrument) -> (Option<Stage1>, Option<Sourc
     }
 }
 
-fn doc_cutoff_ns(doc: &Map<String, Value>) -> Option<i64> {
-    doc.get("pit_cutoff")
-        .and_then(Value::as_str)
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t.replace(' ', "T")).ok())
-        .and_then(|t| t.timestamp_nanos_opt())
-}
-
-/// The deep analysis from the lake (`analysis_deep.v1`, the converted store) when it is newer
-/// than the per-symbol JSON file or the file is absent. The JSON file is the producer's spool
-/// until the producers write the lake directly; either way the newer document is served and
-/// its origin is the source entry's path.
-fn prefer_lake_deep(
-    root: &Path,
-    inst: &Instrument,
-    stored: Stored,
-    file: SourceFile,
-) -> (Stored, SourceFile) {
-    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
-    let Ok(Some(snapshot)) = stock_analysis::deep::DeepCache::global().snapshot(&lake, inst.market)
-    else {
-        return (stored, file);
-    };
-    let Some((cutoff, text, source_path)) = snapshot.get(&inst.symbol) else {
-        return (stored, file);
-    };
-    let file_cutoff = match &stored {
-        Stored::Loaded(doc) => doc_cutoff_ns(doc),
-        _ => None,
-    };
-    if file_cutoff.is_some_and(|ns| ns >= cutoff) {
-        return (stored, file);
-    }
-    match stock_analysis::deep::parse(&text) {
-        Ok(doc) => {
-            let checked = check(doc, inst);
-            let lake_file = SourceFile {
-                name: "company_analysis",
-                path: format!(
-                    "data/{}/analysis_deep/market={} ({source_path})",
-                    stock_analysis::ANALYSIS_LAKE,
-                    inst.market
-                ),
-                mtime: None,
-                status: match &checked {
-                    Stored::Unreadable(_) => SourceStatus::Unreadable,
-                    _ => SourceStatus::Ok,
-                },
-                blank_reason: match &checked {
-                    Stored::Unreadable(reason) => Some(reason.clone()),
-                    _ => None,
-                },
-            };
-            (checked, lake_file)
-        }
-        Err(_) => (stored, file),
-    }
-}
-
 fn read_with(
     root: &Path,
     names: &NameIndex,
@@ -1046,7 +987,6 @@ fn read_with(
     section: Section,
 ) -> Answer {
     let (stored, file) = load(root, inst)?;
-    let (stored, file) = prefer_lake_deep(root, inst, stored, file);
     let (name, name_reason) = dictionary_name(names, inst);
     let mut files = vec![file];
     let (stage1, stage1_file) = stage1_layer(root, inst);

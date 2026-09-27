@@ -1,0 +1,200 @@
+//! Append-only document partitions: the write path shared by the verbatim-document datasets
+//! (`analysis_deep.v1`, `filing_documents.v1`, `filing_digests.v1`).
+//!
+//! A lake generation is a snapshot of its partition, so adding one document means committing the
+//! partition's rows plus the new one. These datasets are therefore partitioned small (a symbol
+//! bucket, a receipt day) — a write rewrites tens of documents, not a market — and every append
+//! runs under the partition lock from read to commit, so two producers writing the same partition
+//! serialise instead of losing a row to a compare-and-swap race.
+//!
+//! Rows are never dropped: the next generation holds every committed row (checked) plus the rows
+//! whose key is new. A superseded generation therefore holds nothing the current one lacks, and
+//! [`append`] collects the ones past the lake's reader grace (the generation it just superseded is
+//! kept until the next append, so a reader that resolved it a moment ago still finds its files).
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use arrow::array::RecordBatch;
+use stock_lake::commit::{CommitRequest, FailPoint, commit_partition_locked};
+use stock_lake::compaction::{DEFAULT_MIN_GRACE_NS, GcRequest, gc};
+use stock_lake::layout::{self, PartitionLock};
+use stock_lake::reader::{Verify, read_partition};
+
+use crate::WRITER_ID;
+use crate::error::{AnalysisError, Result};
+
+/// Rows per row group of a document partition: small, so a reader of one document decodes
+/// few others (documents are tens to hundreds of KB each).
+pub const DOC_ROW_GROUP_ROWS: usize = 16;
+
+/// How long a quarantined writer's output (a refused commit) is kept as evidence.
+const QUARANTINE_GRACE_NS: i64 = 7 * 24 * 3_600 * 1_000_000_000;
+
+/// A row of a verbatim-document dataset.
+pub trait DocRow: Sized + Clone {
+    /// The commit key of the row (unique within its partition).
+    fn key(&self) -> String;
+    /// Sort order of the committed file.
+    fn order(&self) -> (String, i64);
+    /// Rows → one batch of the dataset schema.
+    fn batch(rows: &[Self]) -> Result<RecordBatch>;
+    /// One batch → rows.
+    fn rows(batch: &RecordBatch) -> Result<Vec<Self>>;
+}
+
+/// A dataset of verbatim documents.
+#[derive(Clone, Copy, Debug)]
+pub struct DocSpec {
+    /// Dataset directory below the lake root.
+    pub dataset: &'static str,
+    /// Schema contract version.
+    pub version: &'static str,
+    /// Commit key columns (what [`DocRow::key`] joins).
+    pub key_columns: &'static [&'static str],
+}
+
+/// What one append did to one partition.
+#[derive(Clone, Debug, Default)]
+pub struct AppendOutcome {
+    /// Partition below the dataset.
+    pub partition: String,
+    /// Rows whose key was new.
+    pub added: usize,
+    /// Rows already committed (same key).
+    pub unchanged: usize,
+    /// Rows in the partition after the append.
+    pub rows: usize,
+    /// Generation committed, or the one left in place when nothing was new.
+    pub generation: Option<u64>,
+    /// Superseded generations collected.
+    pub collected: Vec<u64>,
+    /// Why the collection of superseded generations failed (the append itself landed).
+    pub gc_error: Option<String>,
+}
+
+/// Committed rows of a partition (`None` generation when nothing is committed yet). A file
+/// that does not verify is an error — appending onto a partial read would drop its rows.
+pub fn read<R: DocRow>(
+    lake: &Path,
+    spec: &DocSpec,
+    partition: &str,
+) -> Result<(Option<u64>, Vec<R>)> {
+    let dir = layout::partition_dir(lake, spec.dataset, partition)?;
+    if layout::read_current(&dir)?.is_none() {
+        return Ok((None, Vec::new()));
+    }
+    let outcome = read_partition(lake, spec.dataset, partition, Verify::Sha256)?;
+    if !outcome.quarantined.is_empty() {
+        return Err(AnalysisError::Corrupt(format!(
+            "{}/{partition} generation {} has files that do not verify ({})",
+            spec.dataset,
+            outcome.generation,
+            outcome
+                .quarantined
+                .iter()
+                .map(|q| format!("{}: {}", q.path, q.reason))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+    let mut rows = Vec::new();
+    for batch in &outcome.batches {
+        rows.extend(R::rows(batch)?);
+    }
+    Ok((Some(outcome.generation), rows))
+}
+
+/// Appends `incoming` to `partition`: rows whose key is already committed (or repeated within
+/// `incoming`) add nothing; the rest become the next generation together with every committed
+/// row. Nothing new = no commit.
+pub fn append<R: DocRow>(
+    lake: &Path,
+    spec: &DocSpec,
+    partition: &str,
+    incoming: Vec<R>,
+    now_ns: i64,
+) -> Result<AppendOutcome> {
+    let dir = layout::partition_dir(lake, spec.dataset, partition)?;
+    let lock = PartitionLock::acquire(&dir, WRITER_ID, layout::LOCK_WAIT)?;
+    let (generation, mut rows) = read::<R>(lake, spec, partition)?;
+    let mut outcome = AppendOutcome {
+        partition: partition.to_string(),
+        generation,
+        ..AppendOutcome::default()
+    };
+    let mut known: HashSet<String> = rows.iter().map(DocRow::key).collect();
+    let committed = rows.len();
+    for row in incoming {
+        if known.insert(row.key()) {
+            rows.push(row);
+            outcome.added += 1;
+        } else {
+            outcome.unchanged += 1;
+        }
+    }
+    outcome.rows = rows.len();
+    if outcome.added == 0 {
+        drop(lock);
+        return Ok(outcome);
+    }
+    debug_assert_eq!(rows.len(), committed + outcome.added);
+    rows.sort_by_key(DocRow::order);
+    let batch = R::batch(&rows)?;
+    let revisions = vec![format!("{}:{}", spec.dataset, rows.len())];
+    let request = CommitRequest {
+        root: lake,
+        dataset: spec.dataset,
+        partition,
+        batches: std::slice::from_ref(&batch),
+        schema_version: spec.version,
+        key_columns: spec.key_columns,
+        expected_prev: generation.unwrap_or(0),
+        writer_id: WRITER_ID,
+        source_revisions: &revisions,
+        heartbeat_rows: Some(DOC_ROW_GROUP_ROWS),
+    };
+    let manifest = commit_partition_locked(&request, FailPoint::None, &lock)?;
+    drop(lock);
+    outcome.generation = Some(manifest.generation());
+    // The generation just superseded stays until the next append; older ones past the grace go.
+    let pinned: Vec<u64> = generation.into_iter().collect();
+    match gc(&GcRequest {
+        root: lake,
+        dataset: spec.dataset,
+        partition,
+        grace_ns: DEFAULT_MIN_GRACE_NS,
+        min_grace_ns: DEFAULT_MIN_GRACE_NS,
+        quarantine_grace_ns: QUARANTINE_GRACE_NS,
+        now_ns,
+        pinned: &pinned,
+    }) {
+        Ok(report) => outcome.collected = report.collected,
+        Err(error) => outcome.gc_error = Some(error.to_string()),
+    }
+    Ok(outcome)
+}
+
+/// Committed partitions of a dataset one level below `prefix` (e.g. the bucket or date
+/// directories of `market=KR`), as partition strings, sorted.
+pub fn child_partitions(lake: &Path, spec: &DocSpec, prefix: &str) -> Result<Vec<String>> {
+    let dir = layout::partition_dir(lake, spec.dataset, prefix)?;
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.contains('=') && entry.path().join(layout::CURRENT_FILE).exists() {
+            found.push(format!("{prefix}/{name}"));
+        }
+    }
+    found.sort();
+    Ok(found)
+}

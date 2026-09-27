@@ -189,13 +189,12 @@ impl Fixture {
         let mut doc: Value = serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
         doc["pit_cutoff"] = json!(pit_cutoff);
         doc["identity"]["symbol"] = json!(symbol);
-        let to = self.root().join("data/observe/company_analysis");
-        std::fs::create_dir_all(&to).unwrap();
-        std::fs::write(
-            to.join(format!("{market}_{symbol}.json")),
-            serde_json::to_vec(&doc).unwrap(),
-        )
-        .unwrap();
+        // Another content is another analysis (the producer's id is its content address).
+        doc["analysis_id"] = json!(format!("analysis_{symbol}_{pit_cutoff}"));
+        let lake = self.root().join("data").join(stock_analysis::ANALYSIS_LAKE);
+        let report =
+            stock_analysis::deep::put(&lake, market, vec![doc.to_string()], "fixture", 1).unwrap();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
     }
 
     fn config(&self) -> CommandConfig {

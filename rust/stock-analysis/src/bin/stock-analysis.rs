@@ -6,8 +6,8 @@
 //! stock-analysis run     --market KR|US --data-root <data>      (ingest, then compute)
 //! stock-analysis show    --market KR|US --data-root <data> --symbol <ticker>
 //! stock-analysis stats   --market KR|US --data-root <data>
-//! stock-analysis convert-deep --market KR|US --data-root <data>   (observe/company_analysis JSON → lake analysis_deep)
-//! stock-analysis verify-deep  --market KR|US --data-root <data>   (which JSON files are in the lake byte for byte)
+//! stock-analysis convert-deep --market KR|US --data-root <data>   (observe/company_analysis JSON + the per-market layout → analysis_deep buckets)
+//! stock-analysis verify-deep  --market KR|US --data-root <data>   (old JSON files / per-market rows all in the buckets byte for byte; exit 2 if not)
 //! ```
 //!
 //! Reads `<data>/lake/canonical` (bars) and `<data>/state/analysis_universe/<M>.sqlite` (the
@@ -260,21 +260,22 @@ fn show(args: &Args) -> Result<(), (u8, String)> {
             format!("{symbol} not in {} {}", args.market, snapshot.date),
         ));
     };
-    let deep_path = args
-        .data_root
-        .join("observe")
-        .join("company_analysis")
-        .join(format!("{}_{symbol}.json", args.market));
-    let shown = match std::fs::read(&deep_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    let lake_deep = stock_analysis::deep::get(&lake, &args.market, symbol, None)
+        .map_err(|e| (2, format!("analysis_deep: {e}")))?;
+    let shown = match lake_deep
+        .as_ref()
+        .map(|row| stock_analysis::deep::parse(&row.document))
     {
-        Some(serde_json::Value::Object(deep)) => {
+        Some(Ok(deep)) => {
             let (merged, report) = merge_deep(&deep, &doc);
-            log(&format!("merged with {}: {report:?}", deep_path.display()));
+            log(&format!(
+                "merged with analysis_deep {}: {report:?}",
+                lake_deep.as_ref().map_or("", |r| r.analysis_id.as_str())
+            ));
             merged
         }
-        _ => doc,
+        Some(Err(why)) => return Err((2, format!("analysis_deep document: {why}"))),
+        None => doc,
     };
     let out = serde_json::json!({
         "document": shown,
@@ -290,15 +291,15 @@ fn convert_deep(args: &Args) -> Result<(), (u8, String)> {
     let report = stock_analysis::deep::convert(&args.data_root, &lake, &args.market, now_ns())
         .map_err(|e| (3, e.to_string()))?;
     log(&format!(
-        "convert-deep {} files={} bytes={} unchanged={} added={} refused={} rows={} generation={:?} ({:.2}s)",
+        "convert-deep {} files={} bytes={} legacy_rows={} added={} unchanged={} refused={} rows={} ({:.2}s)",
         args.market,
         report.files,
         report.file_bytes,
-        report.unchanged,
+        report.legacy_rows,
         report.added,
+        report.unchanged,
         report.refused.len(),
         report.rows,
-        report.generation,
         started.elapsed().as_secs_f64()
     ));
     for (name, why) in report.refused.iter().take(20) {
@@ -309,20 +310,39 @@ fn convert_deep(args: &Args) -> Result<(), (u8, String)> {
 
 fn verify_deep(args: &Args) -> Result<(), (u8, String)> {
     let lake = args.data_root.join(ANALYSIS_LAKE);
-    let (present, absent) = stock_analysis::deep::verify(&args.data_root, &lake, &args.market)
+    let report = stock_analysis::deep::verify(&args.data_root, &lake, &args.market)
         .map_err(|e| (2, e.to_string()))?;
-    let bytes: u64 = present.iter().map(|(_, n)| n).sum();
+    let bytes: u64 = report.files_in_lake.iter().map(|(_, n)| n).sum();
     log(&format!(
-        "verify-deep {} in_lake={} ({} bytes) not_in_lake={}",
+        "verify-deep {} rows={} corrupt_rows={} json_in_lake={} ({} bytes) json_not_in_lake={} legacy_rows={} legacy_missing={}",
         args.market,
-        present.len(),
+        report.rows,
+        report.corrupt_rows.len(),
+        report.files_in_lake.len(),
         bytes,
-        absent.len()
+        report.files_not_in_lake.len(),
+        report.legacy_rows,
+        report.legacy_missing.len()
     ));
-    for path in absent.iter().take(20) {
+    for path in report.files_not_in_lake.iter().take(20) {
         log(&format!("  not in lake: {}", path.display()));
     }
-    Ok(())
+    for key in report
+        .legacy_missing
+        .iter()
+        .chain(&report.corrupt_rows)
+        .take(20)
+    {
+        log(&format!("  row: {key}"));
+    }
+    if report.corrupt_rows.is_empty()
+        && report.files_not_in_lake.is_empty()
+        && report.legacy_missing.is_empty()
+    {
+        Ok(())
+    } else {
+        Err((2, "old store not fully in the lake (see above)".into()))
+    }
 }
 
 fn stats(args: &Args) -> Result<(), (u8, String)> {

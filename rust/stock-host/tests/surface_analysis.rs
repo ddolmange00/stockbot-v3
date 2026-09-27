@@ -71,11 +71,17 @@ fn sources() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/analysis/sources")
 }
 
+/// Stores `text` as a producer does (`stockcore.analysis_deep_put` → `stock_analysis::deep::put`).
+fn store_analysis(root: &Path, market: &str, text: String) {
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let report = stock_analysis::deep::put(&lake, market, vec![text], "fixture", BASE_NS).unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+}
+
 fn install_analyses(root: &Path) {
-    let to = root.join("data/observe/company_analysis");
-    std::fs::create_dir_all(&to).unwrap();
-    for name in ["KR_005930.json", "US_NVDA.json"] {
-        std::fs::copy(sources().join("company_analysis").join(name), to.join(name)).unwrap();
+    for (market, name) in [("KR", "KR_005930.json"), ("US", "US_NVDA.json")] {
+        let text = std::fs::read_to_string(sources().join("company_analysis").join(name)).unwrap();
+        store_analysis(root, market, text);
     }
     // The reference-data producers' side files (plan/UI.md §23), written by
     // the producers themselves (`tests/fixtures/refdata/gen_refdata.py`).
@@ -767,15 +773,22 @@ fn missing_foreign_or_corrupt_sources_say_why() {
     assert!(data["blank_reason"].is_string());
     assert_eq!(files[0].status.code(), "MISSING");
 
-    // A file whose identity is another instrument is refused, not shown.
-    std::fs::copy(
-        root.join("data/observe/company_analysis/KR_005930.json"),
-        root.join("data/observe/company_analysis/KR_000660.json"),
+    // A document that is not `company_analysis.v1` of its market is refused by the store and
+    // never shown.
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let mut foreign: Value = serde_json::from_str(
+        &std::fs::read_to_string(sources().join("company_analysis/KR_005930.json")).unwrap(),
     )
     .unwrap();
+    foreign["identity"]["symbol"] = json!("000660");
+    foreign["schema_version"] = json!("company_analysis.v0");
+    let report =
+        stock_analysis::deep::put(&lake, "KR", vec![foreign.to_string()], "fixture", BASE_NS)
+            .unwrap();
+    assert_eq!((report.added, report.refused.len()), (0, 1));
     let (data, files) = overview::read(root, &fx.names, &absent, Section::Overview).unwrap();
     assert_eq!(data["analysis"], Value::Null);
-    assert_eq!(files[0].status.code(), "UNREADABLE");
+    assert_eq!(files[0].status.code(), "MISSING");
 
     // A month whose parquet does not verify: its bars are missing and said so.
     let september = root.join("data/lake/canonical/bars/market=KR/tf=D1/period=2026-09");
@@ -1386,7 +1399,7 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
         stock_analysis::read::STAGE1_REVISION
     );
     assert_eq!(data["blank_reason"], Value::Null);
-    assert_eq!(files[0].status.code(), "MISSING", "no deep analysis file");
+    assert_eq!(files[0].status.code(), "MISSING", "no deep analysis stored");
     assert!(
         files
             .iter()
@@ -1451,21 +1464,4 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
             .as_array()
             .is_some_and(|d| !d.is_empty())
     );
-
-    // The deep documents converted to the lake (analysis_deep.v1) serve without their JSON file.
-    let before = data.clone();
-    let report = stock_analysis::deep::convert(&root.join("data"), &lake, "KR", 1).unwrap();
-    assert_eq!((report.added, report.refused.len()), (1, 0));
-    let (in_lake, not_in_lake) =
-        stock_analysis::deep::verify(&root.join("data"), &lake, "KR").unwrap();
-    assert_eq!((in_lake.len(), not_in_lake.len()), (1, 0));
-    std::fs::remove_file(root.join("data/observe/company_analysis/KR_005930.json")).unwrap();
-    let (after, files) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
-    assert!(
-        files[0].path.contains("analysis_deep"),
-        "{:?}",
-        files[0].path
-    );
-    assert_eq!(after["analysis"], before["analysis"]);
-    assert_eq!(after["body"], before["body"]);
 }

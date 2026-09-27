@@ -3,14 +3,14 @@
 //!
 //! | route | model | source |
 //! |---|---|---|
-//! | `GET /api/v1/instrument?market=&symbol=&section=` | `ui.instrument_overview.v1` | `LEGACY_IMPORT` — the stored analysis `data/observe/company_analysis/<M>_<S>.json` ([`overview`]) |
+//! | `GET /api/v1/instrument?market=&symbol=&section=` | `ui.instrument_overview.v1` | `LEGACY_IMPORT` — the stored analysis in the analysis lake (`analysis_deep.v1`, `data/lake/analysis/analysis_deep/market=<M>/bucket=<NN>`) over its stage-1 row ([`overview`]) |
 //! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1\|M5\|M1][&limit=][&ext=0\|1]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` (or intraday `M5` · `M1`) bars of `data/lake/canonical`, intraday merged with the collector's live cache (every session labelled; `ext=1` = extended sessions too), with the drawn overlays ([`chart`]) |
 //! | `GET /api/v1/runtime/instrument?market=&symbol=` | `ui.runtime_instrument.v1` | `RUNTIME` — the Rust Shadow runner's facts for the instrument ([`bot`]) |
 //! | `GET /api/v1/instrument/quick?market=&symbol=` | `ui.symbol_quick.v1` | `COMPOSITE` — the three above, cut to the P-01 drawer ([`quick`]) |
 //!
 //! Every route is read when requested, off the async threads, and never
-//! writes: the analysis file is read whole and closed before it is parsed
-//! (the producer's `os.replace` must never meet an open handle), the lake is
+//! writes: the stored analysis is read from the lake's committed generation
+//! (a producer's commit never changes what a reader already resolved), the bars lake is
 //! read through its committed-generation reader, the runner's databases
 //! through the §16 read-only opener. Nothing here computes a price, a score,
 //! a distance or a verdict: a value no producer writes is a `gaps[]` entry or

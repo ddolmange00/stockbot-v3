@@ -302,7 +302,7 @@
     {
       "blank_reason": null,
       "name": "company_analysis",
-      "path": "data/observe/company_analysis/KR_005930.json",
+      "path": "data/lake/analysis/analysis_deep/market=KR/bucket=00",
       "status": "OK"
     }
   ]

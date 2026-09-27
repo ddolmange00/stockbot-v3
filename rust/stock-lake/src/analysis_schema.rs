@@ -18,7 +18,7 @@
 //! | `fundamental_periods` | `fundamental_periods.v1` | instrument · period · source revision · revision | `market=<M>` |
 //! | `analysis_universe` | `analysis_universe.v1` | instrument · as-of date | `market=<M>/date=<YYYY-MM-DD>` |
 //! | `analysis_evaluations` | `analysis_evaluations.v1` | instrument · as-of date · metric | `market=<M>/date=<YYYY-MM-DD>` |
-//! | `analysis_deep` | `analysis_deep.v1` | instrument · analysis id | `market=<M>` |
+//! | `analysis_deep` | `analysis_deep.v1` | instrument · analysis id | `market=<M>/bucket=<NN>` (symbol bucket, `stock_analysis::deep::bucket_of`) |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -308,7 +308,8 @@ pub fn analysis_universe_schema_v1() -> Schema {
 
 /// `analysis_deep.v1` — a deep `company_analysis.v1` document (disclosure digests, news,
 /// flows, consensus, governance, …) as the producer wrote it, one row per instrument and
-/// `analysis_id`, partition `market=<M>`.
+/// `analysis_id`, partition `market=<M>/bucket=<NN>` (32 symbol buckets, so one save rewrites a
+/// bucket, not the market; rows are appended, a re-analysis never replaces the earlier one).
 ///
 /// `document` holds the producer's bytes verbatim (UTF-8 text of the document) so its
 /// `analysis_id` — the sha256 of its own content — still verifies after the move; the

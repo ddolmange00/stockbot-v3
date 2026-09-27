@@ -73,11 +73,14 @@ fn repo(tag: &str) -> LegacyRepo {
     }
     let analyses = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/analysis/sources/company_analysis");
-    let to = repo.root().join("data/observe/company_analysis");
-    std::fs::create_dir_all(&to).unwrap();
+    let lake = repo.root().join("data").join(stock_analysis::ANALYSIS_LAKE);
     for entry in std::fs::read_dir(analyses).unwrap() {
         let entry = entry.unwrap();
-        std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let market = name.split_once('_').map(|(m, _)| m.to_string()).unwrap();
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        let report = stock_analysis::deep::put(&lake, &market, vec![text], "fixture", 1).unwrap();
+        assert!(report.refused.is_empty(), "{name}: {:?}", report.refused);
     }
     repo
 }

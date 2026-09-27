@@ -50,9 +50,8 @@
 //! # Where the analysis itself is read
 //!
 //! Whether an instrument needs a request is read from the stored analysis
-//! ([`stored_value`] — today `data/observe/company_analysis/<M>_<S>.json`, the
-//! file the instrument page reads). That function is the one place to change
-//! when the analysis moves to its new store.
+//! ([`stored_value`] — the instrument's current analysis in the analysis lake,
+//! `analysis_deep.v1`, through the instrument page's own reader `overview::load`).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
