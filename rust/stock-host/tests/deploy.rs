@@ -412,20 +412,60 @@ restart_limit = 10
         path
     }
 
-    /// Runs the generator a day after the lake was committed, as a cutover
-    /// runs over a lake committed before its day: the runner's backfill takes
-    /// what was knowable before the day's start, and a daily bar committed on
-    /// the day itself is the daily feed's to deliver.
+    /// Runs the generator a day after the lake was committed.
     fn init(
         &self,
         us_universe: &Path,
         calendar_start: NaiveDate,
     ) -> Result<Generated, DeployError> {
-        deploy::init(
-            &self.operator(us_universe, calendar_start),
-            wall_ns() + 86_400 * NS,
-        )
+        self.init_at(us_universe, calendar_start, wall_ns() + 86_400 * NS)
     }
+
+    /// Runs the generator at `at`.
+    fn init_at(
+        &self,
+        us_universe: &Path,
+        calendar_start: NaiveDate,
+        at: i64,
+    ) -> Result<Generated, DeployError> {
+        deploy::init(&self.operator(us_universe, calendar_start), at)
+    }
+}
+
+/// The 2026-09-27 blocker: the lake's history rewritten after the earliest
+/// market midnight of the boot's day (the US one, the previous afternoon in
+/// Seoul) and before the boot. A first boot replays nothing and holds it; it
+/// was deferred to the replay's start, which no daily feed of an older month
+/// ever delivers, and the rehearsal reported the empty store as zeros.
+#[test]
+fn a_first_boot_holds_history_committed_after_the_days_first_midnight() {
+    let world = World::new();
+    let generated = world
+        .init_at(&world.us_universe, world.start, wall_ns() + 3_600 * NS)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    for (market, universe, rectangle_warm, _) in &generated.rehearsal.daily {
+        assert_eq!(rectangle_warm, universe, "{market}");
+    }
+    for (market, _, held) in &generated.rehearsal.benchmarks {
+        assert!(*held > 50, "{market}: {held}");
+    }
+    assert!(generated.rehearsal.without_history.is_empty());
+}
+
+/// A market whose every instrument the runner boots without is a refusal
+/// that says why — here, the lake committed after the rehearsal instant —
+/// never a report of zeros.
+#[test]
+fn a_market_the_runner_boots_without_is_a_refusal_with_its_reason() {
+    let world = World::new();
+    let error = world
+        .init_at(&world.us_universe, world.start, wall_ns() - 3_600 * NS)
+        .expect_err("the lake is not knowable an hour ago");
+    let message = error.to_string();
+    assert!(
+        message.contains("booted holding no") && message.contains("not knowable"),
+        "{message}"
+    );
 }
 
 fn read_json(path: &Path) -> Value {
@@ -445,8 +485,9 @@ fn has(list: &[String], flag: &str, value: &str) -> bool {
 #[test]
 fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_runner_boots_on() {
     let world = World::new();
+    let at = wall_ns() + 86_400 * NS;
     let generated = world
-        .init(&world.us_universe, world.start)
+        .init_at(&world.us_universe, world.start, at)
         .unwrap_or_else(|error| panic!("deploy init: {error}"));
     let out = world.out();
     println!("{}", generated.render());
@@ -676,15 +717,14 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
             "{market} benchmark history reached the store: {held}"
         );
     }
+    assert!(generated.rehearsal.without_history.is_empty());
     assert!(
         !std::env::temp_dir()
-            .read_dir()
-            .expect("temp")
-            .filter_map(Result::ok)
-            .any(|entry| entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(&format!("stock-deploy-rehearsal-{}-", std::process::id()))),
+            .join(format!(
+                "stock-deploy-rehearsal-{}-{at}",
+                std::process::id()
+            ))
+            .exists(),
         "the rehearsal's scratch directory is removed"
     );
 }

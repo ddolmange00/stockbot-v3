@@ -700,9 +700,12 @@ through `packages::{register, activate}`, the accounts opened and
 `Runner::boot` over the real lake. It prints every digest, the bindings, what
 the packages declare that nothing produces, the rehearsal's D1 depth per market
 and the ordered commands below. `--at` rehearses as of another instant (the
-cutover's): a D1 generation is knowable from its commit instant, and the boot's
-backfill admits what was knowable before the day's start — one committed on the
-day reaches the runner through the daily feed. A refusal writes nothing when it
+cutover's): a D1 generation is knowable from its commit instant, and a first
+boot's backfill admits what is knowable at the boot instant (a restart keeps
+the instant the journal's runner took). A market whose history the rehearsal's
+runner holds none of refuses, naming the commit instants against the boot's;
+instruments of a market that hold none are listed as a warning — never a
+silent zero. A refusal writes nothing when it
 comes before the files are rendered, and names the file and loader otherwise.
 It starts no process, opens no socket and never reads the collector's env file.
 
@@ -968,7 +971,9 @@ policy (normally 30 seconds), then checkpoints/outbox/receipts are restored.
   active set re-verified under `packages::context`, `ScanRuntime` and
   `ManageRuntime` restored from `runner_state()`, the engine sequence and tick
   number from their high-water marks, the provider daily history backfilled up
-  to the journal replay's start (`lake_daily::LakeDailyBackfill`) and today's
+  to what the journal's runner held — a first boot's own instant, a restart's
+  carried instant or the journal replay's start when that is later
+  (`lake_daily::LakeDailyBackfill`) — and today's
   `runner_journal` replayed from local midnight through the same drain loop as
   a live tick (no re-deciding), then `note_state_recovered`. The runner is the
   host's `ReadinessSource`.

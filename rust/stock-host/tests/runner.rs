@@ -10,7 +10,7 @@
 //!
 //! | instant | what happens |
 //! |---|---|
-//! | boot 08:55 | 200 `D1` and 200 `W1` bars of history (the daily backfill, up to the replay's start) |
+//! | boot 08:55 | 200 `D1` and 200 `W1` bars of history (the daily backfill, up to the first boot's instant) |
 //! | 09:00:01–02 | the daily feed's September bars (weeks rolled up from them), bursts of 201 `H1` and `M30` bars, the zones and 201 `M15` history bars |
 //! | 09:01:00 | a print; the injected discovery signal and Family: the candidate is `DISCOVERED`, then `OBSERVING` |
 //! | 09:02:00 | a print; the injected scenario: `SCENARIO_READY`, the entry waits |
@@ -1219,8 +1219,9 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
     }
     assert_eq!(
         *rig.backfilled.borrow(),
-        [kst(date("2026-09-22"), 0, 0, 0)],
-        "the daily history reaches the replay's start — today's midnight — and no later"
+        [day(8, 55, 0)],
+        "a first boot replays nothing: the daily history reaches its own instant — a \
+         generation committed since midnight is history it holds — and no later"
     );
     let warm = report(&reports, "warm-1");
     assert_eq!(warm.inputs, BUDGET, "the first warm-up tick is the budget");
@@ -1662,11 +1663,12 @@ fn a_restarted_runner_commits_what_the_uninterrupted_one_commits() {
     assert_eq!(sealed(&resumed), sealed(&straight));
     let trials = |reports: &[(&str, TickReport)]| report(reports, "seal").trials.clone();
     assert_eq!(trials(&resumed), trials(&straight));
-    let midnight = kst(date("2026-09-22"), 0, 0, 0);
+    let first_boot = day(8, 55, 0);
     assert_eq!(
         *restarted.backfilled.borrow(),
-        [midnight, midnight, midnight],
-        "every boot backfills up to the same replay start"
+        [first_boot, first_boot, first_boot],
+        "every boot backfills up to what the journal's runner held: the first boot's instant, \
+         carried in the journal"
     );
     assert_eq!(
         restarted.activity(day(15, 40, 0)),

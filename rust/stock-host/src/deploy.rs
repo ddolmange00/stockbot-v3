@@ -728,6 +728,9 @@ struct LakeScan {
     scales: BTreeSet<u8>,
     /// Why the backfill's own conversion refuses a row, per instrument.
     refused: BTreeMap<String, Vec<String>>,
+    /// Per instrument, the latest commit instant of a generation holding a
+    /// row of it: the instant its history became knowable to the runner.
+    committed: BTreeMap<String, i64>,
 }
 
 /// Reads the committed `D1` generation of every month of `from..=to`, and
@@ -775,6 +778,11 @@ fn scan_lake(
                 continue;
             }
             *scan.rows.entry(row.instrument_id.clone()).or_default() += 1;
+            let committed_at = scan
+                .committed
+                .entry(row.instrument_id.clone())
+                .or_insert(committed.committed_at_ns);
+            *committed_at = (*committed_at).max(committed.committed_at_ns);
             scan.days.insert(day);
             scan.scales.insert(row.price_scale);
             if let Err(error) = daily_fact(
@@ -1313,6 +1321,48 @@ pub struct Rehearsal {
     pub benchmarks: Vec<(MarketId, String, usize)>,
     /// `strategy@version` activated.
     pub activated: Vec<String>,
+    /// `(market, instruments the lake holds D1 rows of but the runner's store
+    /// holds none of after its boot, why)` — every market with such an
+    /// instrument; a market where it is every instrument refuses the
+    /// rehearsal instead.
+    pub without_history: Vec<(MarketId, usize, String)>,
+}
+
+/// Why the lake's rows of `ids` are not in the store the runner booted with:
+/// the latest commit instant of their generations against the instant the
+/// boot took its history up to.
+fn history_gap(market: &MarketPlan, ids: &[&str], cut_ns: i64) -> String {
+    let after = ids
+        .iter()
+        .filter(|id| {
+            market
+                .scan
+                .committed
+                .get(**id)
+                .is_some_and(|at| *at > cut_ns)
+        })
+        .count();
+    let latest = ids
+        .iter()
+        .filter_map(|id| market.scan.committed.get(*id))
+        .max()
+        .copied();
+    let instant = |ns: i64| chrono::DateTime::from_timestamp_nanos(ns).to_rfc3339();
+    if after > 0 {
+        format!(
+            "{after} of them are held only by generations committed after {} (latest {}): \
+             not knowable at the runner's boot",
+            instant(cut_ns),
+            latest.map_or_else(|| "-".to_owned(), instant)
+        )
+    } else {
+        format!(
+            "their generations were committed by {} and knowable at {}: the runner's daily \
+             backfill took them and the store holds none — a runner defect",
+            latest.map_or_else(|| "-".to_owned(), instant),
+            instant(cut_ns)
+        )
+    }
 }
 
 /// Boots the Shadow runner from the written config in a scratch state
@@ -1412,7 +1462,42 @@ fn rehearse_in(
     let bars = runner.bars();
     let mut daily = Vec::new();
     let mut benchmarks = Vec::new();
+    let mut without_history = Vec::new();
     for market in markets {
+        // An instrument the lake holds rows of and the store holds none of
+        // is named, never counted as a silent zero (a first boot takes the
+        // history knowable at its own instant, `runner.rs` "Boot").
+        let mut expected: Vec<&str> = market
+            .universe
+            .instruments
+            .iter()
+            .map(|i| i.instrument_id.as_str())
+            .chain(market.benchmark.as_deref())
+            .filter(|id| market.scan.rows.contains_key(*id))
+            .collect();
+        expected.sort_unstable();
+        let empty: Vec<&str> = expected
+            .iter()
+            .copied()
+            .filter(|id| bars.completed_len(id, Timeframe::D1) == 0)
+            .collect();
+        if !empty.is_empty() {
+            let why = history_gap(market, &empty, now_ns);
+            if empty.len() == expected.len() {
+                return Err(refuse(format!(
+                    "rehearsal: the runner booted holding no {} D1 bar of the {} instruments the \
+                     lake holds rows of ({}); {why}",
+                    market.market,
+                    expected.len(),
+                    listed(&empty)
+                )));
+            }
+            without_history.push((
+                market.market,
+                empty.len(),
+                format!("{}; {why}", listed(&empty)),
+            ));
+        }
         let held: Vec<usize> = market
             .universe
             .instruments
@@ -1443,6 +1528,7 @@ fn rehearse_in(
         daily,
         benchmarks,
         activated,
+        without_history,
     })
 }
 
@@ -1910,8 +1996,8 @@ impl Generated {
         }
         let _ = writeln!(
             out,
-            "rehearsal: Runner::boot passed with {} active; bars held at boot (a D1 generation \
-             committed after the day's start reaches the runner through the daily feed instead)",
+            "rehearsal: Runner::boot passed with {} active; bars held at a first boot (history \
+             knowable at the rehearsal instant; a generation committed later is the daily feed's)",
             self.rehearsal.activated.join(", ")
         );
         for (market, universe, rect, momentum) in &self.rehearsal.daily {
@@ -1928,6 +2014,13 @@ impl Generated {
                 out,
                 "  {market} benchmark {id}: {held} D1 bars held (gate needs {})",
                 derive_acc::SLOW_WINDOW
+            );
+        }
+        for (market, count, why) in &self.rehearsal.without_history {
+            let _ = writeln!(
+                out,
+                "WARNING {market}: {count} instrument(s) the lake holds D1 rows of booted with no D1 \
+                 bar: {why}"
             );
         }
         for warning in &self.warnings {

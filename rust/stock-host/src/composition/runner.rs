@@ -20,7 +20,10 @@
 //!    scratch composition with the same bar lanes, and the bars it drains go
 //!    into the store — history only, never common truth. The provider's
 //!    `D1`/`W1` history is the [`DailyBackfill`]'s (`lake_daily.rs`), admitted
-//!    up to the start of the journal replay (step 3) and no later.
+//!    up to what the journal's runner held and no later: a first boot — no
+//!    journal, nothing to replay — takes what is knowable at its own instant;
+//!    a restart takes the instant the journal's runner took (the carry keeps
+//!    it), or the start of the journal replay (step 3) when that is later.
 //! 3. Common truth is built with the declared bar lanes, the weekly roll-up
 //!    and the derived facts ([`Derivations`]), the derivation over it
 //!    (`derive.rs`), and the sources: the lake feeds, the tails
@@ -755,11 +758,14 @@ impl QuoteSource for NoQuotes {
 /// Provider daily bars (`D1`, and the `W1` rolled up from them) a boot warms
 /// the bar store with — `lake_daily.rs` `LakeDailyBackfill`.
 ///
-/// Called once per boot with `until_ns` = the start of the journal replay, so
-/// the store never holds a daily bar the replayed views could not have seen:
-/// the derivations skip a store that is ahead of the view, and a store warmed
-/// to the boot instant would make a restarted runner derive differently from
-/// one that never stopped.
+/// Called once per boot with `until_ns` = what the journal's runner held, so
+/// the store never holds a daily bar the replayed views could not have seen
+/// and a restarted runner derives what one that never stopped derives. A
+/// first boot (no journal) replays no view and takes its own instant: a
+/// generation committed after the earliest market midnight — a history
+/// rewrite of a month no daily feed opens — would otherwise never reach the
+/// store. A restart takes the instant the journal's runner took (carried in
+/// the journal), or the start of the journal replay when that is later.
 pub trait DailyBackfill {
     /// Admits the daily history knowable at `until_ns` into `bars`; returns
     /// how many bars were admitted.
@@ -996,6 +1002,10 @@ struct CarryState {
     runs: BTreeMap<String, RunCarry>,
     /// The `tape_from_ns` the derivations run under ([`Derivations`]).
     tape_from_ns: Option<i64>,
+    /// The instant the journal's runner took its daily history up to
+    /// ([`DailyBackfill`]); absent in a carry written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backfill_until_ns: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1301,6 +1311,8 @@ pub struct Runner {
     derivation: Option<Derivation>,
     /// The `tape_from_ns` the derivation runs under.
     tape_from_ns: Option<i64>,
+    /// The instant the daily history was taken up to ([`DailyBackfill`]).
+    backfill_until_ns: i64,
     queue_capacity: usize,
     bars: BarStore,
     scan: ScanRuntime,
@@ -1725,9 +1737,17 @@ impl Runner {
                 break;
             }
         }
-        // The daily history the replayed views could see, and no later day.
+        // The daily history the journal's runner held, and no later day
+        // (module doc, "Boot" step 2): a first boot replays nothing and takes
+        // what is knowable at its own instant; a restart takes the instant
+        // the journal's runner took, unless the replay starts later.
+        let backfill_until_ns = match (committed_at, carry.backfill_until_ns) {
+            (None, _) => now.unix_ns,
+            (Some(_), Some(carried)) => carried.max(start).min(now.unix_ns),
+            (Some(_), None) => start,
+        };
         if let Some(daily) = config.daily.as_mut() {
-            daily.backfill(&mut bars, start)?;
+            daily.backfill(&mut bars, backfill_until_ns)?;
         }
         let mut truth = RuntimeComposition::new(
             boot,
@@ -1931,6 +1951,7 @@ impl Runner {
             composition: truth,
             derivation,
             tape_from_ns,
+            backfill_until_ns,
             queue_capacity,
             bars,
             scan,
@@ -3950,6 +3971,7 @@ impl Runner {
             session_closes: self.closes.clone(),
             runs,
             tape_from_ns: self.tape_from_ns,
+            backfill_until_ns: Some(self.backfill_until_ns),
         }
     }
 

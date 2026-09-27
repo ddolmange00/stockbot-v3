@@ -1932,9 +1932,11 @@ fn us_september() -> Vec<BarRow> {
 }
 
 /// The runtime of the two-market config runs each market on its own session
-/// clock: one boot backfills each market's daily history up to the journal's
-/// start — the earlier of the two local midnights, New York's — so each
-/// market's Monday bar arrives through its own daily feed at the first tick,
+/// clock: a first boot backfills each market's daily history through the
+/// last session before its own market-local date, as knowable at the boot —
+/// KR's Monday bar, received Monday 16:05 KST, is history the boot holds;
+/// New York's date is still Monday, so its history ends Friday — and each
+/// market's daily bars arrive through its own daily feed at the first tick,
 /// under its own source; and each account's run opens at its own market's
 /// open — KR at 09:00 KST, US only at 09:30 EDT (22:30 KST) — as
 /// `run:<account>:<its date>`.
@@ -1987,10 +1989,11 @@ fn the_runtime_runs_kr_and_us_on_their_own_session_clocks() {
     assert_eq!(
         latest(&runner),
         (
-            Some(kst(date("2026-09-18"), 15, 30, 0)),
+            Some(kst(date("2026-09-21"), 15, 30, 0)),
             Some(edt(date("2026-09-18"), 16, 0)),
         ),
-        "the backfill stops before either Monday bar was received"
+        "each market's history ends at the last session before its own date, as \
+         knowable at the first boot"
     );
 
     let mut clock = Script(boot_at);
