@@ -736,7 +736,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             output.publish(serde_json::to_string(&snapshot)?);
             return Ok(());
         }
-        let now = clock.sample()?;
+        let mut now = clock.sample()?;
         // Consume whatever the SNTP thread produced since the last tick. A
         // failure carries its reason code onto the health document; it does not
         // discard the held measurement, which ages into STALE by itself.
@@ -858,6 +858,15 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 let Ok(event) = transport.events.try_recv() else {
                     break;
                 };
+                // The pipe worker reads on its own thread, so this event may
+                // have been read after `now` was sampled — while this
+                // iteration sampled telemetry or the host. A frame is judged
+                // at an instant after it was read: a reconcile observed after
+                // the stale `now` would otherwise read as evidence from the
+                // future ("invalid reconcile evidence") and fence the writer.
+                // Everything after this block runs at the fresh instant too
+                // (the host refuses a monotonic step back).
+                now = clock.sample()?;
                 match event {
                     PipeEvent::Connected(epoch) => {
                         generation = Some(epoch);
