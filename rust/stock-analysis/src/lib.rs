@@ -34,6 +34,7 @@ pub mod ingest;
 pub mod piotroski;
 pub mod provider_cache;
 pub mod read;
+pub mod scores;
 pub mod staging;
 pub mod table;
 pub mod time;

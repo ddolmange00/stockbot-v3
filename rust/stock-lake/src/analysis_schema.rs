@@ -25,6 +25,7 @@
 //! | `provider_cache` | `provider_cache.v1` | cache key (replaced when written again) | `source=<S>/kind=<K>/bucket=<NNNN>` |
 //! | `chart_series` | `chart_series.v1` | bar set id | `bucket=<NNN>` (id hash) |
 //! | `chart_latest` | `chart_latest.v1` | market · symbol · interval (replaced when moved) | `scope=all` |
+//! | `analysis_scores` | `analysis_scores.v1` | instrument (replaced when written again) | `market=<M>/bucket=<NN>` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -51,6 +52,11 @@ pub const CHART_SERIES_V1: &str = "chart_series.v1";
 pub const CHART_LATEST_DATASET: &str = "chart_latest";
 /// First contract of [`CHART_LATEST_DATASET`].
 pub const CHART_LATEST_V1: &str = "chart_latest.v1";
+/// Horizon scores, sleeves and metric verdicts stored per instrument (the `analysis_scores`
+/// producer's `company_analysis_scores.v1` documents), one row per instrument.
+pub const ANALYSIS_SCORES_DATASET: &str = "analysis_scores";
+/// First contract of [`ANALYSIS_SCORES_DATASET`].
+pub const ANALYSIS_SCORES_V1: &str = "analysis_scores.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -408,6 +414,23 @@ pub fn filing_digests_schema_v1() -> Schema {
         utf8("record_sha256", false),
         utf8("source_path", false),
         Field::new("source_mtime_ns", DataType::Int64, true),
+        Field::new("written_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `analysis_scores.v1` — the stored `company_analysis_scores.v1` document of one instrument
+/// (`scripts/ops/data_jobs/analysis_scores.py`), partition `market=<M>/bucket=<NN>` (the
+/// `analysis_deep` symbol bucket). One row per instrument, replaced when the producer writes it
+/// again; `analysis_id` and `formula_revision` are what the document rests on.
+pub fn analysis_scores_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("analysis_id", true),
+        utf8("formula_revision", true),
+        utf8("document", false),
+        utf8("document_sha256", false),
+        utf8("source_path", false),
         Field::new("written_at_ns", DataType::Int64, false),
     ])
 }

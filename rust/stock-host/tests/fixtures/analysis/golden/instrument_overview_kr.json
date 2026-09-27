@@ -1400,7 +1400,7 @@
     {
       "blank_reason": null,
       "name": "company_analysis_scores",
-      "path": "data/observe/company_analysis_scores/KR_005930.json",
+      "path": "data/lake/analysis/analysis_scores/market=KR/bucket=00",
       "status": "OK"
     },
     {

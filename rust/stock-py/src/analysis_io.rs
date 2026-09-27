@@ -483,7 +483,69 @@ fn chart_latest_point(
     Ok(out.unbind())
 }
 
+// ── stored score documents (`stock_analysis::scores`) ──────────────────────
+
+/// `company_analysis_scores.v1` 문서들을 저장한다(같은 종목은 교체). 반환 = `{"added", "replaced",
+/// "unchanged", "refused": [(위치, 이유)]}`.
+#[pyfunction]
+#[pyo3(signature = (lake_root, market, documents, *, writer, now_ns=None))]
+fn analysis_scores_put(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    documents: Vec<String>,
+    writer: &str,
+    now_ns: Option<i64>,
+) -> PyResult<Py<PyDict>> {
+    check_writer(writer)?;
+    let now = match now_ns {
+        Some(ns) => ns,
+        None => self::now_ns()?,
+    };
+    let mut rows = Vec::new();
+    let mut refused = Vec::new();
+    for (index, document) in documents.into_iter().enumerate() {
+        match stock_analysis::scores::score_row(document, market, format!("producer:{writer}"), now)
+        {
+            Ok(row) => rows.push(row),
+            Err(why) => refused.push((format!("documents[{index}]"), why)),
+        }
+    }
+    let lake = Path::new(lake_root);
+    let outcomes = py
+        .detach(|| stock_analysis::scores::put(lake, market, rows, now))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    out.set_item("added", outcomes.iter().map(|o| o.added).sum::<usize>())?;
+    out.set_item(
+        "replaced",
+        outcomes.iter().map(|o| o.replaced).sum::<usize>(),
+    )?;
+    out.set_item(
+        "unchanged",
+        outcomes.iter().map(|o| o.unchanged).sum::<usize>(),
+    )?;
+    out.set_item("refused", refused)?;
+    Ok(out.unbind())
+}
+
+/// `market` 의 저장된 점수 문서 전부 — `{종목: 문서 원문}`.
+#[pyfunction]
+fn analysis_scores_all(py: Python<'_>, lake_root: &str, market: &str) -> PyResult<Py<PyDict>> {
+    let lake = Path::new(lake_root);
+    let rows = py
+        .detach(|| stock_analysis::scores::all(lake, market))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    for (symbol, row) in rows {
+        out.set_item(symbol, row.document)?;
+    }
+    Ok(out.unbind())
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(analysis_scores_put, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_scores_all, m)?)?;
     m.add_function(wrap_pyfunction!(chart_series_put, m)?)?;
     m.add_function(wrap_pyfunction!(chart_series_get, m)?)?;
     m.add_function(wrap_pyfunction!(chart_latest_all, m)?)?;

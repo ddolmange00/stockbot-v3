@@ -71,6 +71,14 @@ fn sources() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/analysis/sources")
 }
 
+/// Stores a score document as the `analysis_scores` job does (`stock_analysis::scores::put`).
+fn store_scores(root: &Path, market: &str, text: String) {
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let row = stock_analysis::scores::score_row(text, market, "producer:fixture".into(), BASE_NS)
+        .unwrap();
+    stock_analysis::scores::put(&lake, market, vec![row], BASE_NS).unwrap();
+}
+
 /// Stores `text` as a producer does (`stockcore.analysis_deep_put` → `stock_analysis::deep::put`).
 fn store_analysis(root: &Path, market: &str, text: String) {
     let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
@@ -83,16 +91,15 @@ fn install_analyses(root: &Path) {
         let text = std::fs::read_to_string(sources().join("company_analysis").join(name)).unwrap();
         store_analysis(root, market, text);
     }
-    // The reference-data producers' side files (plan/UI.md §23), written by
-    // the producers themselves (`tests/fixtures/refdata/gen_refdata.py`).
-    let scores = root.join("data/observe/company_analysis_scores");
-    std::fs::create_dir_all(&scores).unwrap();
-    for name in ["KR_005930.json", "US_NVDA.json"] {
-        std::fs::copy(
-            sources().join("company_analysis_scores").join(name),
-            scores.join(name),
-        )
-        .unwrap();
+    // The reference-data producers' score documents (plan/UI.md §23), written by
+    // the producers themselves (`tests/fixtures/refdata/gen_refdata.py`), stored as the
+    // `analysis_scores` job stores them (the analysis lake, `analysis_scores.v1`).
+    for (market, name) in [("KR", "KR_005930.json"), ("US", "US_NVDA.json")] {
+        store_scores(
+            root,
+            market,
+            std::fs::read_to_string(sources().join("company_analysis_scores").join(name)).unwrap(),
+        );
     }
     let flow = root.join("data/observe/investor_flow/KR");
     std::fs::create_dir_all(&flow).unwrap();
@@ -604,11 +611,11 @@ fn golden_instrument_models_for_both_markets() {
     assert_eq!(latest["value_unit"], "KIS_TR_PBMN");
     assert!(kr_files.iter().any(|f| f.name == "investor_flow"));
     // Scores of another analysis are not shown: the gap names both ids.
-    let other = root.join("data/observe/company_analysis_scores/KR_005930.json");
-    let original = std::fs::read_to_string(&other).unwrap();
+    let original =
+        std::fs::read_to_string(sources().join("company_analysis_scores/KR_005930.json")).unwrap();
     let mut doc: Value = serde_json::from_str(&original).unwrap();
     doc["analysis"]["analysis_id"] = json!("analysis_other");
-    std::fs::write(&other, doc.to_string()).unwrap();
+    store_scores(root, "KR", doc.to_string());
     let (stale, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
     assert!(stale["body"]["horizon_scores"].is_null());
     let reason = stale["body"]["gaps"]
@@ -621,7 +628,7 @@ fn golden_instrument_models_for_both_markets() {
         .unwrap()
         .to_string();
     assert!(reason.contains("analysis_other"), "{reason}");
-    std::fs::write(&other, original).unwrap();
+    store_scores(root, "KR", original);
     // The US has no investor-type flow source: said, not zero.
     let (us_overview, _) = overview::read(root, &fx.names, &us_nvda(), Section::Overview).unwrap();
     assert!(us_overview["body"]["investor_latest"].is_null());

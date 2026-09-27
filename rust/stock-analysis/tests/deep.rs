@@ -141,6 +141,37 @@ fn put_appends_revisions_and_reads_the_newest() {
 }
 
 #[test]
+fn a_live_holders_lock_is_never_broken() {
+    let t = Temp::new("lock");
+    let lake = t.lake();
+    let partition = deep_partition("KR", bucket_of("005930"));
+    let dir = layout::partition_dir(&lake, "analysis_deep", &partition).unwrap();
+    // A holder whose heartbeat is fresh (a writer mid-commit): the store waits, then refuses —
+    // it breaks only a lock whose heartbeat went silent (a killed writer).
+    let held = stock_lake::PartitionLock::acquire(&dir, "other", std::time::Duration::from_secs(1))
+        .unwrap();
+    let error = deep::put(
+        &lake,
+        "KR",
+        vec![doc("KR", "005930", "a1", "2026-09-01T06:00:00+00:00")],
+        "test",
+        SECOND,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("locked"), "{error}");
+    drop(held);
+    let report = deep::put(
+        &lake,
+        "KR",
+        vec![doc("KR", "005930", "a1", "2026-09-01T06:00:00+00:00")],
+        "test",
+        SECOND,
+    )
+    .unwrap();
+    assert_eq!(report.added, 1);
+}
+
+#[test]
 fn put_refuses_what_is_not_this_markets_analysis() {
     let t = Temp::new("refuse");
     let lake = t.lake();

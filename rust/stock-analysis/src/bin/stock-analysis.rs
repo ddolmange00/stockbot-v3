@@ -14,6 +14,8 @@
 //! stock-analysis verify-cache    --data-root <data>               (every old response file in the lake byte for byte; exit 2 if not)
 //! stock-analysis convert-charts  --data-root <data>               (observe/chart_series by_id revisions + latest pointers → chart_series / chart_latest)
 //! stock-analysis verify-charts   --data-root <data>               (every old chart file in the lake byte for byte, pointers named; exit 2 if not)
+//! stock-analysis convert-scores --market KR|US --data-root <data> (observe/company_analysis_scores → analysis_scores)
+//! stock-analysis verify-scores  --market KR|US --data-root <data> (every old score file in the lake; exit 2 if not)
 //!
 //! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
 //! rehearsal reads the real old files and writes an isolated lake).
@@ -60,8 +62,11 @@ impl Args {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: stock-analysis <ingest|compute|run|show|stats> --market KR|US --data-root <dir> \
-         [--staging <file>] [--months N] [--symbol S]"
+        "usage: stock-analysis <ingest|compute|run|show|stats|convert-deep|verify-deep|\
+         convert-filings|verify-filings|convert-scores|verify-scores> --market KR|US --data-root <dir> \
+         [--staging <file>] [--months N] [--symbol S] [--lake-root <dir>]\n       \
+         stock-analysis <convert-cache|verify-cache|convert-charts|verify-charts> --data-root <dir> \
+         [--lake-root <dir>]"
     );
     ExitCode::from(1)
 }
@@ -90,7 +95,12 @@ fn parse() -> Option<Args> {
             _ => return None,
         }
     }
-    matches!(args.market.as_str(), "KR" | "US").then_some(args)
+    // The provider cache and the chart sets are not per market.
+    let market_free = matches!(
+        args.command.as_str(),
+        "convert-cache" | "verify-cache" | "convert-charts" | "verify-charts"
+    );
+    (market_free || matches!(args.market.as_str(), "KR" | "US")).then_some(args)
 }
 
 fn now_ns() -> i64 {
@@ -510,6 +520,48 @@ fn verify_charts(args: &Args) -> Result<(), (u8, String)> {
     }
 }
 
+fn convert_scores(args: &Args) -> Result<(), (u8, String)> {
+    let started = Instant::now();
+    let report =
+        stock_analysis::scores::convert(&args.data_root, &args.lake(), &args.market, now_ns())
+            .map_err(|e| (3, e.to_string()))?;
+    log(&format!(
+        "convert-scores {} files={} bytes={} added={} replaced={} unchanged={} refused={} ({:.2}s)",
+        args.market,
+        report.files,
+        report.bytes,
+        report.added,
+        report.replaced,
+        report.unchanged,
+        report.refused.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    for (name, why) in report.refused.iter().take(20) {
+        log(&format!("  refused {name}: {why}"));
+    }
+    Ok(())
+}
+
+fn verify_scores(args: &Args) -> Result<(), (u8, String)> {
+    let report = stock_analysis::scores::verify(&args.data_root, &args.lake(), &args.market)
+        .map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "verify-scores {} files={} bytes={} not_in_lake={}",
+        args.market,
+        report.files,
+        report.bytes,
+        report.refused.len()
+    ));
+    for (name, why) in report.refused.iter().take(20) {
+        log(&format!("  not in lake {name}: {why}"));
+    }
+    if report.refused.is_empty() {
+        Ok(())
+    } else {
+        Err((2, "old score files not all in the lake (see above)".into()))
+    }
+}
+
 fn stats(args: &Args) -> Result<(), (u8, String)> {
     use arrow::array::Array;
     let lake = args.lake();
@@ -565,6 +617,8 @@ fn main() -> ExitCode {
         "verify-filings" => verify_filings(&args),
         "convert-cache" => convert_cache(&args),
         "convert-charts" => convert_charts(&args),
+        "convert-scores" => convert_scores(&args),
+        "verify-scores" => verify_scores(&args),
         "verify-charts" => verify_charts(&args),
         "verify-cache" => verify_cache(&args),
         _ => return usage(),

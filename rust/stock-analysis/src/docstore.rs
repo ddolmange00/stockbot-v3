@@ -81,6 +81,26 @@ pub struct AppendOutcome {
     pub gc_error: Option<String>,
 }
 
+/// How long a partition lock's heartbeat may be silent before a writer treats its holder as
+/// dead. A document commit takes well under a second and beats between its steps, so two
+/// silent minutes is a writer that was killed mid-commit (a job timeout), not a slow one.
+const STALE_LOCK_AFTER_NS: i64 = 120 * 1_000_000_000;
+
+/// The partition lock. A lock left by a killed writer (heartbeat silent past
+/// [`STALE_LOCK_AFTER_NS`]) is broken by the lake's own recovery — which also removes that
+/// writer's half-written output — and the lock is taken again; a live holder is waited for
+/// ([`layout::LOCK_WAIT`]) and then refused.
+fn acquire(lake: &Path, spec: &DocSpec, partition: &str, dir: &Path) -> Result<PartitionLock> {
+    match PartitionLock::acquire(dir, WRITER_ID, layout::LOCK_WAIT) {
+        Ok(lock) => Ok(lock),
+        Err(stock_lake::LakeError::PartitionLocked { .. }) => {
+            stock_lake::recover::recover(lake, spec.dataset, partition, STALE_LOCK_AFTER_NS)?;
+            Ok(PartitionLock::acquire(dir, WRITER_ID, layout::LOCK_WAIT)?)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Committed rows of a partition (`None` generation when nothing is committed yet). A file
 /// that does not verify is an error — appending onto a partial read would drop its rows.
 pub fn read<R: DocRow>(
@@ -147,7 +167,7 @@ fn write<R: DocRow>(
     replace: bool,
 ) -> Result<AppendOutcome> {
     let dir = layout::partition_dir(lake, spec.dataset, partition)?;
-    let lock = PartitionLock::acquire(&dir, WRITER_ID, layout::LOCK_WAIT)?;
+    let lock = acquire(lake, spec, partition, &dir)?;
     let (generation, mut rows) = read::<R>(lake, spec, partition)?;
     let mut outcome = AppendOutcome {
         partition: partition.to_string(),

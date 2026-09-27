@@ -568,7 +568,8 @@ fn the_symbol_master_dataset_is_registered() {
             "filing_digests",
             "provider_cache",
             "chart_series",
-            "chart_latest"
+            "chart_latest",
+            "analysis_scores"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

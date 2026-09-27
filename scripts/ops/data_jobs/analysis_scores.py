@@ -21,8 +21,8 @@ Rust 표면은 계산하지 않는다(§19) — 그래서 **같은 함수, 같�
 ``pit_cutoff``)로 계산한 결과를 저장한다. 새 공식은 없다. 두 함수 모두 순수(시계·네트워크·쓰기 0)이고
 퇴역·울타리 모듈에 기대지 않는다.
 
-출력 = ``<data-root>/observe/company_analysis_scores/<M>_<S>.json``(`company_analysis_scores.v1`, 원자
-쓰기) — 입력 판본(``analysis_id`` · ``revision`` · ``pit_cutoff`` · 정본 파일 sha256)과 공식 판본(두 모듈
+출력 = 분석 lake ``<data-root>/lake/analysis/analysis_scores``(`analysis_scores.v1`, 종목당 1행 — 문서
+``company_analysis_scores.v1`` 원문, 다시 쓰면 교체, 버킷마다 커밋 1회) — 입력 판본(``analysis_id`` · ``revision`` · ``pit_cutoff`` · 정본 파일 sha256)과 공식 판본(두 모듈
 소스 sha256)을 같이 싣는다. 입력 정본은 분석 lake(``<data-root>/lake/analysis/analysis_deep``, 종목마다 현재
 분석 — ``CompanyAnalysisStore``)에서 읽고, ``file_sha256`` 은 저장된 문서 바이트의 sha256 이다(옛 파일에서 옮긴
 문서는 파일 바이트 그대로라 같은 값). 판본이 둘 다 같고 판정 블록 요약(``metric_evaluations.digest`` — 동료 값이 바뀌면
@@ -140,6 +140,44 @@ def market_peers(items: list[tuple[str, bytes]]) -> list[Any]:
     return peers
 
 
+class ScoreStore:
+    """그 시장의 저장된 점수 문서(분석 lake ``analysis_scores``)와 이번 실행이 쓸 문서 — 쓰기는
+    :meth:`flush` 한 번(버킷마다 커밋 1회)."""
+
+    def __init__(self, data_root: Path, market: str) -> None:
+        from stockbot.shared.analysis_lake import score_documents
+        from stockbot.shared.paths import analysis_lake_dir
+
+        self.market = market
+        self.lake = analysis_lake_dir(data_root / "observe")
+        self.stored = score_documents(self.lake, market)
+        self.pending: list[str] = []
+
+    def old(self, name: str) -> dict[str, Any] | None:
+        text = self.stored.get(name.removeprefix(f"{self.market}_").removesuffix(".json"))
+        try:
+            doc = json.loads(text) if text is not None else None
+        except ValueError:
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def add(self, document: dict[str, Any]) -> None:
+        from stockbot.shared.utils.atomic_json import json_document_text
+
+        self.pending.append(json_document_text(document))
+
+    def flush(self) -> None:
+        """쓸 문서를 저장한다. 거부(계약 위반)도 쓰기 실패로 올린다."""
+        if not self.pending:
+            return
+        from stockbot.shared.analysis_lake import store_score_documents
+
+        report = store_score_documents(self.lake, self.market, self.pending, writer=JOB)
+        if report["refused"]:
+            raise RuntimeError(f"analysis lake refused {report['refused'][0]}")
+        self.pending = []
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="지평 점수·슬리브 신호 저장(분석 정본마다)")
     parser.add_argument("--markets", default="KR,US")
@@ -154,26 +192,27 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     moment = now or datetime.now(UTC)
     markets = [m.strip().upper() for m in args.markets.split(",") if m.strip()]
     log = rd.JobLog(data_root, JOB, "ALL" if len(markets) > 1 else markets[0], moment)
-    out_dir = data_root / "observe" / "company_analysis_scores"
     revision = formula_revision()
     written = skipped = failed = 0
     for market in markets:
         try:
             items = stored_analyses(data_root, market)
+            store = ScoreStore(data_root, market)
         except RuntimeError as exc:
             log(f"{market} 분석 lake 읽기 실패 — {type(exc).__name__}: {str(exc)[:200]}")
             failed += 1
             continue
         peers = market_peers(items)
         for name, raw in items:
-            outcome = score_one(
-                name, raw, out_dir, peers, revision, moment, force=args.force, log=log
-            )
-            if outcome == "write_error":
-                return rd.EXIT_WRITE
+            outcome = score_one(name, raw, store, peers, revision, moment, force=args.force, log=log)
             written += outcome == "written"
             skipped += outcome == "skipped"
             failed += outcome == "failed"
+        try:
+            store.flush()
+        except Exception as exc:
+            log(f"{market} 점수 쓰기 실패 — {type(exc).__name__}: {str(exc)[:200]}")
+            return rd.EXIT_WRITE
     log(f"done 새로 씀 {written} · 그대로 {skipped} · 실패 {failed} · 공식 판본 {revision}")
     return rd.EXIT_PARTIAL if failed else rd.EXIT_OK
 
@@ -181,7 +220,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
 def score_one(
     name: str,
     raw: bytes,
-    out_dir: Path,
+    store: ScoreStore,
     peers: list[Any],
     revision: str,
     moment: datetime,
@@ -189,11 +228,10 @@ def score_one(
     force: bool,
     log: Any,
 ) -> str:
-    """정본 하나 → 저장 문서 하나. ``written`` · ``skipped``(판본·판정 요약이 같음) · ``failed``(사유는 로그) ·
-    ``write_error``(쓰기 실패 — 호출자가 멈춘다)."""
-    target = out_dir / name
+    """정본 하나 → 저장할 문서 하나(``store`` 에 쌓고 쓰기는 호출자의 ``flush``). ``written`` ·
+    ``skipped``(판본·판정 요약이 같음) · ``failed``(사유는 로그)."""
     sha = hashlib.sha256(raw).hexdigest()
-    old = rd.read_json(target)
+    old = store.old(name)
     try:
         evaluations = evaluate_metrics(raw, peers)
     except Exception as exc:
@@ -215,11 +253,7 @@ def score_one(
     if f"{document['market']}_{document['symbol']}.json" != name:
         log(f"{name} 정본 신원({document['market']}/{document['symbol']})이 저장 종목과 다름 — 건너뜀")
         return "failed"
-    try:
-        rd.write_json(target, document)
-    except Exception as exc:
-        log(f"쓰기 실패 {target}: {type(exc).__name__}")
-        return "write_error"
+    store.add(document)
     return "written"
 
 
@@ -228,8 +262,8 @@ def score_symbols(
 ) -> dict[str, str]:
     """``symbols`` 의 정본만 다시 계산한다(요청형 분석 직후 — ``analysis_requests.py``). 동료 비교군은
     배치와 같이 같은 시장 저장 정본 전부다(판정이 배치와 갈리지 않게). 종목마다 결과(``score_one``)."""
-    out_dir = data_root / "observe" / "company_analysis_scores"
     items = stored_analyses(data_root, market)
+    store = ScoreStore(data_root, market)
     peers = market_peers(items)
     by_name = dict(items)
     revision = formula_revision()
@@ -241,7 +275,12 @@ def score_symbols(
             log(f"{name} 정본 없음 — 점수 계산 건너뜀")
             outcome[symbol] = "failed"
             continue
-        outcome[symbol] = score_one(name, raw, out_dir, peers, revision, now, force=False, log=log)
+        outcome[symbol] = score_one(name, raw, store, peers, revision, now, force=False, log=log)
+    try:
+        store.flush()
+    except Exception as exc:
+        log(f"{market} 점수 쓰기 실패 — {type(exc).__name__}: {str(exc)[:200]}")
+        outcome = {s: "write_error" if o == "written" else o for s, o in outcome.items()}
     return outcome
 
 

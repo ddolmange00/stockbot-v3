@@ -572,7 +572,10 @@ def test_analysis_requests_answer_one_request_and_score_that_instrument(in_proce
     assert rows[nvda][3] == _us(_NOW) and rows[nvda][4] == _us(_NOW)
     assert rows[old][0] == "EXPIRED"                              # never started within 72 h
     # The batch scorer's own functions scored that one instrument (metric evaluations included).
-    scores = json.loads((observe / "company_analysis_scores" / "US_NVDA.json").read_text("utf-8"))
+    from stockbot.shared.analysis_lake import score_documents
+    from stockbot.shared.paths import analysis_lake_dir
+
+    scores = json.loads(score_documents(analysis_lake_dir(observe), "US")["NVDA"])
     assert scores["symbol"] == "NVDA" and "metric_evaluations" in scores
     assert _worker(module, state)[1] is None                       # nothing in progress now
     log = next((state / "logs" / "analysis_requests").glob("*.log")).read_text(encoding="utf-8")

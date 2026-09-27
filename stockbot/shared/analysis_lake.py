@@ -221,6 +221,20 @@ def filing_documents(
     ))
 
 
+def score_documents(lake: Path, market: str) -> dict[str, str]:
+    """Stored ``company_analysis_scores.v1`` documents of ``market`` by symbol (``analysis_scores``)."""
+    return dict(core("analysis_scores_all").analysis_scores_all(str(lake), _market(market)))
+
+
+def store_score_documents(
+    lake: Path, market: str, texts: list[str], *, writer: str
+) -> dict[str, Any]:
+    """Writes score documents (an instrument written again is replaced; one commit per bucket)."""
+    market = _market(market)
+    sys.audit(WRITE_AUDIT_EVENT, str(lake), "analysis_scores", market)
+    return core("analysis_scores_put").analysis_scores_put(str(lake), market, texts, writer=writer)
+
+
 def chart_sets(lake: Path, bar_set_ids: Iterable[str]) -> dict[str, str]:
     """Stored ``chart_series.v1`` documents of the asked ids (absent ids absent)."""
     ids = list(dict.fromkeys(bar_set_ids))

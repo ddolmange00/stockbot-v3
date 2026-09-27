@@ -7,7 +7,7 @@
 //! | `data/observe/investor_flow/KR_market.json` (`market_investor_flow.v1`) | `investor_flow.py --market KR --phase close` | `ui.sector_flow.v1.investor_market` |
 //! | `data/us/observe/finra_short_volume/US_<date>.json` (`finra_short_volume.v1`, latest name) | `investor_flow.py --market US` | `ui.sector_flow.v1.us_short_volume` |
 //! | `data/observe/investor_flow/KR/<S>.json` (`investor_flow.v1`) | `investor_flow.py` | `ui.instrument_overview.v1` overview · flow (per request) |
-//! | `data/observe/company_analysis_scores/<M>_<S>.json` (`company_analysis_scores.v1`) | `analysis_scores.py` | `ui.instrument_overview.v1` overview (per request) — horizon scores, sleeves and the `metric_evaluations.v1` block (sector / own-history verdicts per metric) |
+//! | analysis lake `analysis_scores` (`data/lake/analysis/analysis_scores/market=<M>/bucket=<NN>`, documents `company_analysis_scores.v1`) | `analysis_scores.py` | `ui.instrument_overview.v1` overview (per request) — horizon scores, sleeves and the `metric_evaluations.v1` block (sector / own-history verdicts per metric) |
 //!
 //! Nothing here computes: every number is the producer's, carried with its
 //! unit words and as-of; an absent or refused file is `null` + why. The US has
@@ -65,7 +65,7 @@ const KR_MARKET_MISSING: &str =
 const FINRA_MISSING: &str = "FINRA 공매도 거래량 자료 없음(미장 공매도 수집 작업이 아직 돌지 않음)";
 const DICTIONARY_MISSING: &str =
     "종목명 사전 없음(symbol_dictionary 작업 미가동) — 두 검색 마스터만";
-const SCORES_MISSING: &str = "저장 파일 없음(analysis_scores 작업이 이 종목을 아직 쓰지 않음)";
+const SCORES_MISSING: &str = "저장된 점수 없음(analysis_scores 작업이 이 종목을 아직 쓰지 않음)";
 
 // ── the symbol dictionary ───────────────────────────────────────────────────
 
@@ -483,9 +483,76 @@ pub struct InstrumentExtras {
 
 fn scores_rel(inst: &Instrument) -> String {
     format!(
-        "data/observe/company_analysis_scores/{}_{}.json",
-        inst.market, inst.symbol
+        "data/{}/{}/{}",
+        stock_analysis::ANALYSIS_LAKE,
+        stock_lake::analysis_schema::ANALYSIS_SCORES_DATASET,
+        stock_analysis::deep::deep_partition(
+            inst.market,
+            stock_analysis::deep::bucket_of(&inst.symbol)
+        )
     )
+}
+
+/// The instrument's stored score document from the analysis lake (`analysis_scores.v1`, the
+/// store the `analysis_scores` producer writes) — `MISSING` when none, `UNREADABLE` (with why)
+/// when the lake cannot be read now or the document is not `company_analysis_scores.v1`.
+fn read_scores(root: &Path, inst: &Instrument) -> (Option<Map<String, Value>>, SourceFile) {
+    let rel = scores_rel(inst);
+    let file = |status, reason: Option<String>, mtime| SourceFile {
+        name: "company_analysis_scores",
+        path: rel.clone(),
+        mtime,
+        status,
+        blank_reason: reason,
+    };
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let row = match stock_analysis::scores::get(&lake, inst.market, &inst.symbol) {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            return (
+                None,
+                file(
+                    SourceStatus::Missing,
+                    Some(SCORES_MISSING.to_string()),
+                    None,
+                ),
+            );
+        }
+        Err(error) => {
+            return (
+                None,
+                file(
+                    SourceStatus::Unreadable,
+                    Some(format!("지금 읽을 수 없음 — {error}")),
+                    None,
+                ),
+            );
+        }
+    };
+    let mtime = rfc3339_micros(row.written_at_ns / 1_000);
+    match serde_json::from_str::<Value>(&row.document) {
+        Ok(Value::Object(doc))
+            if doc.get("schema").and_then(Value::as_str) == Some(SCORES_SCHEMA) =>
+        {
+            (Some(doc), file(SourceStatus::Ok, None, mtime))
+        }
+        Ok(_) => (
+            None,
+            file(
+                SourceStatus::Unreadable,
+                Some(format!("schema 가 {SCORES_SCHEMA} 이 아님")),
+                mtime,
+            ),
+        ),
+        Err(error) => (
+            None,
+            file(
+                SourceStatus::Unreadable,
+                Some(format!("JSON 아님 — {error}")),
+                mtime,
+            ),
+        ),
+    }
 }
 
 fn investor_rel(inst: &Instrument) -> String {
@@ -740,13 +807,7 @@ pub fn instrument_extras(
 ) -> InstrumentExtras {
     let mut out = InstrumentExtras::default();
     if scores {
-        let (doc, file) = read_side(
-            root,
-            scores_rel(inst),
-            "company_analysis_scores",
-            SCORES_SCHEMA,
-            SCORES_MISSING,
-        );
+        let (doc, file) = read_scores(root, inst);
         let (horizon, sleeves, reason) = score_blocks(doc.as_ref(), analysis_id);
         let (metrics, metric_reason) = match &reason {
             // The same analysis gate as the scores: a stored file resting on
