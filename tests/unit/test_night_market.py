@@ -22,7 +22,7 @@ import pytest
 from stockbot.markets.kr.calendar.market_session import KST
 from stockbot.markets.kr.sources import night_market as nm
 from stockbot.shared.utils.atomic_json import write_json
-from tests.unit._analysis_lake import store_raw_analysis
+from tests.unit._analysis_lake import store_raw_analysis, store_raw_chart
 
 # ── 실조회 fixture (2026-08-02 · 원문 그대로) ─────────────────────────────────────────────
 
@@ -272,13 +272,10 @@ def test_parse_kis_unknown_sign_code_drops_change_not_price():
 # ── 3. 정규장 종가 로컬 SSOT ────────────────────────────────────────────────────────────
 
 def _write_chart(observe_dir, symbol, *, date, close):
-    write_json(
-        observe_dir / "chart_series" / f"KR_{symbol}_1d.json",
-        {"schema_version": "chart_series.v1", "symbol": symbol, "bars": [
-            {"date": "2026-07-30", "close": 1.0},
-            {"date": date, "close": close},
-        ]},
-    )
+    store_raw_chart(observe_dir, "KR", symbol, "1d", {"bars": [
+        {"date": "2026-07-30", "close": 1.0},
+        {"date": date, "close": close},
+    ]})
 
 
 def test_resolve_regular_close_prefers_chart_series(tmp_path):

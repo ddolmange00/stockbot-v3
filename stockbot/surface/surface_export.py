@@ -180,8 +180,8 @@ from stockbot.shared.paths import (
     DATA_LEDGER_DIR,
     aaii_sentiment_path,
     alpha_vantage_state_path,
+    analysis_lake_dir,
     candidates_dir,
-    chart_series_revision_path,
     desk_surface_snapshot_path,
     external_broker_snapshot_path,
     external_position_annotations_path,
@@ -7100,7 +7100,7 @@ def _referenced_chart_ids(
 #: 그래도 값이 아니라 **stat 신원**을 키로 쓴다 — 손으로 만든 fixture 나 다른 observe 루트가 같은
 #: id 를 다른 내용으로 쓰더라도 캐시가 그것을 가리지 못하게(테스트 간 오염 0). stat 이 실패하면
 #: 히트가 성립하지 않으므로 "파일은 사라졌는데 인덱스는 살아 있다"는 거짓 정상도 만들지 않는다.
-_CHART_INDEX_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_CHART_INDEX_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 _CHART_INDEX_CACHE_MAX = 8192
 
 
@@ -7124,14 +7124,12 @@ def _chart_index_row(series: Any) -> dict[str, Any]:
     }
 
 
-def _chart_index_identity(observe_dir: str | Path, bar_set_id: str) -> tuple[str, int, int] | None:
-    """revision 파일의 stat 신원(경로·크기·mtime_ns). 부재/규약밖 id/stat 실패 = None."""
-    try:
-        path = chart_series_revision_path(observe_dir, bar_set_id)
-        stat = path.stat()
-    except (OSError, ValueError):
+def _chart_index_identity(observe_dir: str | Path, bar_set_id: str) -> tuple[str, str] | None:
+    """revision 의 신원 = (분석 lake 루트, bar_set_id). lake 의 bar set 은 한 번 쓰이면 바뀌지 않으므로
+    (추가 전용) id 가 내용의 신원이고, lake 루트가 테스트·다른 observe 루트를 가른다. 규약밖 id = None."""
+    if not isinstance(bar_set_id, str) or re.fullmatch(r"bars_[A-Fa-f0-9]{24}", bar_set_id) is None:
         return None
-    return (str(path), stat.st_size, stat.st_mtime_ns)
+    return (str(analysis_lake_dir(observe_dir)), bar_set_id)
 
 
 def build_chart_series_section(
@@ -7154,12 +7152,12 @@ def build_chart_series_section(
     try:
         store = ChartSeriesStore(observe_dir)
         if bar_set_ids is None:
-            catalog = store.load_all()
-            items = [_chart_index_row(item) for item in catalog.series]
-            errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
+            # The latest pointers carry the index fields: no set is opened for the index.
+            items = store.latest_index()
+            errors = []
         else:
             items, errors = _pinned_chart_index(store, observe_dir, bar_set_ids)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: the analysis lake cannot be read
         return {
             "status": "BROKEN", "count": 0, "items": [],
             "errors": [{"file": "<catalog>", "error": str(exc)[:300]}],
@@ -7196,7 +7194,7 @@ def _pinned_chart_index(
     계약위반/규약밖 id = 그 사유). memo 는 **성공 행만** 담는다 — 실패는 매번 다시 확인한다.
     """
     rows: dict[str, dict[str, Any]] = {}
-    identities: dict[str, tuple[str, int, int]] = {}
+    identities: dict[str, tuple[str, str]] = {}
     pending: list[str] = []
     for bar_set_id in dict.fromkeys(bar_set_ids):
         identity = _chart_index_identity(observe_dir, bar_set_id)

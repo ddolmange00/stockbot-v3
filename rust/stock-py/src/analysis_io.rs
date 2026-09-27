@@ -362,7 +362,132 @@ fn provider_cache_partition(source: &str, key: &str) -> PyResult<String> {
     stock_analysis::provider_cache::cache_partition(source, key).map_err(analysis_err)
 }
 
+// ── chart bar sets (`stock_analysis::charts`) ───────────────────────────────
+
+/// `chart_series.v1` 문서들을 bar set 저장소에 추가한다(같은 id 는 아무것도 안 함). 반환 =
+/// `{"added", "unchanged", "refused": [(위치, 이유)]}`.
+#[pyfunction]
+#[pyo3(signature = (lake_root, documents, *, writer, now_ns=None))]
+fn chart_series_put(
+    py: Python<'_>,
+    lake_root: &str,
+    documents: Vec<String>,
+    writer: &str,
+    now_ns: Option<i64>,
+) -> PyResult<Py<PyDict>> {
+    check_writer(writer)?;
+    let now = match now_ns {
+        Some(ns) => ns,
+        None => self::now_ns()?,
+    };
+    let mut rows = Vec::new();
+    let mut refused = Vec::new();
+    for (index, document) in documents.into_iter().enumerate() {
+        match stock_analysis::charts::series_row(
+            document,
+            format!("producer:{writer}"),
+            None,
+            None,
+            now,
+        ) {
+            Ok(row) => rows.push(row),
+            Err(why) => refused.push((format!("documents[{index}]"), why)),
+        }
+    }
+    let lake = Path::new(lake_root);
+    let outcomes = py
+        .detach(|| stock_analysis::charts::put_series(lake, rows, now))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    out.set_item("added", outcomes.iter().map(|o| o.added).sum::<usize>())?;
+    out.set_item(
+        "unchanged",
+        outcomes.iter().map(|o| o.unchanged).sum::<usize>(),
+    )?;
+    out.set_item("refused", refused)?;
+    Ok(out.unbind())
+}
+
+/// id 들의 bar set 문서(원문) — `{id: 문서}`. 없는 id 는 빠진다. 버킷마다 한 번 읽는다.
+#[pyfunction]
+fn chart_series_get(py: Python<'_>, lake_root: &str, ids: Vec<String>) -> PyResult<Py<PyDict>> {
+    let lake = Path::new(lake_root);
+    let found = py
+        .detach(|| stock_analysis::charts::get_series(lake, &ids))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    for (id, row) in found {
+        out.set_item(id, row.document)?;
+    }
+    Ok(out.unbind())
+}
+
+/// 모든 latest 포인터 — `[{"market", "symbol", "interval", "bar_set_id", "bar_count", "source",
+/// "as_of", "written_at_ns"}]`.
+#[pyfunction]
+fn chart_latest_all(py: Python<'_>, lake_root: &str) -> PyResult<Py<PyList>> {
+    let lake = Path::new(lake_root);
+    let rows = py
+        .detach(|| stock_analysis::charts::latest(lake))
+        .map_err(analysis_err)?;
+    let out = PyList::empty(py);
+    for row in rows {
+        let item = PyDict::new(py);
+        item.set_item("market", row.market)?;
+        item.set_item("symbol", row.symbol)?;
+        item.set_item("interval", row.interval)?;
+        item.set_item("bar_set_id", row.bar_set_id)?;
+        item.set_item("bar_count", row.bar_count)?;
+        item.set_item("source", row.source)?;
+        item.set_item("as_of", row.as_of)?;
+        item.set_item("written_at_ns", row.written_at_ns)?;
+        out.append(item)?;
+    }
+    Ok(out.unbind())
+}
+
+/// 저장된 bar set 을 그 (시장, 종목, 주기)의 latest 로 가리킨다. 저장되지 않은 id 는 `ValueError`.
+#[pyfunction]
+#[pyo3(signature = (lake_root, bar_set_id, *, now_ns=None))]
+fn chart_latest_point(
+    py: Python<'_>,
+    lake_root: &str,
+    bar_set_id: String,
+    now_ns: Option<i64>,
+) -> PyResult<Py<PyDict>> {
+    let now = match now_ns {
+        Some(ns) => ns,
+        None => self::now_ns()?,
+    };
+    let lake = Path::new(lake_root);
+    let outcome = py
+        .detach(|| {
+            let stored =
+                stock_analysis::charts::get_series(lake, std::slice::from_ref(&bar_set_id))?;
+            let Some(row) = stored.get(&bar_set_id) else {
+                return Err(stock_analysis::AnalysisError::Invalid(format!(
+                    "bar set {bar_set_id} is not stored — store the set before pointing at it"
+                )));
+            };
+            stock_analysis::charts::put_latest(
+                lake,
+                vec![stock_analysis::charts::latest_of(row, now)],
+                now,
+            )
+        })
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    out.set_item("replaced", outcome.replaced)?;
+    out.set_item("added", outcome.added)?;
+    out.set_item("unchanged", outcome.unchanged)?;
+    Ok(out.unbind())
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chart_series_put, m)?)?;
+    m.add_function(wrap_pyfunction!(chart_series_get, m)?)?;
+    m.add_function(wrap_pyfunction!(chart_latest_all, m)?)?;
+    m.add_function(wrap_pyfunction!(chart_latest_point, m)?)?;
     m.add_function(wrap_pyfunction!(provider_cache_partition, m)?)?;
     m.add_function(wrap_pyfunction!(filing_document_put, m)?)?;
     m.add_function(wrap_pyfunction!(filing_documents_get, m)?)?;

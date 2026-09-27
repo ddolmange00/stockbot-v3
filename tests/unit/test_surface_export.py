@@ -2996,22 +2996,18 @@ def test_build_surface_snapshot_includes_honest_empty_company_analysis(tmp_path)
     assert snap["trading_scenario_views"]["items"] == []
 
 
-def test_chart_series_section_projects_bar_identity_and_isolates_damage(tmp_path):
+def test_chart_series_section_projects_bar_identity_from_the_latest_pointers(tmp_path):
     from stockbot.analysis.chart_series_store import ChartSeriesStore
-    from stockbot.shared.paths import chart_series_dir
     from tests.unit.test_chart_series import _series
 
     store = ChartSeriesStore(tmp_path)
     store.save(_series())
-    (chart_series_dir(tmp_path) / "KR_000660_1d.json").write_text(
-        "{broken", encoding="utf-8"
-    )
 
     section = surface_export.build_chart_series_section(tmp_path)
 
-    assert section["status"] == "PARTIAL"
+    assert section["status"] == "VALID"
     assert section["count"] == 1
-    assert len(section["errors"]) == 1
+    assert section["errors"] == []
     item = section["items"][0]
     # S13-2: 행은 봉 본문이 아니라 **신원 인덱스**다(봉은 store·차트 API 소관).
     assert set(item) == {"bar_set_id", "symbol", "market", "interval", "as_of", "bar_count"}
@@ -3056,36 +3052,31 @@ def test_chart_series_section_can_project_only_pinned_revisions(tmp_path):
 
 
 def test_chart_series_index_only_names_revisions_that_really_exist(tmp_path):
-    """S13-2 참조 무결 락: 인덱스가 가리키는 ``bar_set_id`` 는 ``by_id`` 에 **실재**해야 한다.
+    """S13-2 참조 무결 락: 인덱스가 가리키는 ``bar_set_id`` 는 lake 에 **실재**해야 한다.
 
-    본문을 store 로 옮긴 뒤부터 인덱스 행 하나가 곧 "저 파일을 열면 봉이 있다"는 약속이다.
-    뮤테이션(정본 revision 삭제)으로 그 약속이 지켜지는지 증명한다 — 파일이 없으면 행이 사라지고
-    ``errors`` 에 사유가 남아야 한다(유령 행으로 남으면 화면이 빈 차트를 정상으로 오인한다).
+    인덱스 행 하나가 곧 "그 id 를 읽으면 봉이 있다"는 약속이다 — 저장되지 않은 id 를 pin 하면 행이
+    생기지 않고 ``errors`` 에 사유가 남아야 한다(유령 행으로 남으면 화면이 빈 차트를 정상으로 오인한다).
     """
     from stockbot.analysis.chart_series_store import ChartSeriesStore
-    from stockbot.shared.paths import chart_series_revision_path
     from tests.unit.test_chart_series import _series
 
     series = _series()
     store = ChartSeriesStore(tmp_path)
     store.save(series)
+    ghost = "bars_" + "0" * 24
 
     section = surface_export.build_chart_series_section(
-        tmp_path, bar_set_ids=(series.bar_set_id,)
+        tmp_path, bar_set_ids=(series.bar_set_id, ghost)
     )
     assert [row["bar_set_id"] for row in section["items"]] == [series.bar_set_id]
-    for row in section["items"]:
-        assert chart_series_revision_path(tmp_path, row["bar_set_id"]).is_file()
+    assert store.load_by_id(series.bar_set_id) == series
+    assert section["status"] == "PARTIAL"
+    assert section["errors"] == [{"file": ghost, "error": "missing revision"}]
 
-    chart_series_revision_path(tmp_path, series.bar_set_id).unlink()
     surface_export._CHART_INDEX_CACHE.clear()
-
-    after = surface_export.build_chart_series_section(
-        tmp_path, bar_set_ids=(series.bar_set_id,)
-    )
+    after = surface_export.build_chart_series_section(tmp_path, bar_set_ids=(ghost,))
     assert after["items"] == []
     assert after["status"] == "BROKEN"
-    assert after["errors"] == [{"file": series.bar_set_id, "error": "missing revision"}]
 
 
 def test_chart_series_index_memo_never_serves_a_different_file(tmp_path):

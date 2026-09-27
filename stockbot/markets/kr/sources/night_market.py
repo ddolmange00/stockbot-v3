@@ -75,10 +75,8 @@ from stockbot.markets.kr.feed.kis_daily_records import (
     build_daily_chart_params,
     fetch_daily_history,
 )
-from stockbot.shared.analysis_lake import stored_analysis_document
+from stockbot.shared.analysis_lake import latest_chart_document, stored_analysis_document
 from stockbot.shared.kis.order_records import _to_float
-from stockbot.shared.paths import chart_series_path
-from stockbot.shared.utils.atomic_json import read_json_or_none
 from stockbot.shared.utils.logging import get_logger
 from stockbot.shared.utils.time_utils import is_kr_manage_session, utc_now, utc_now_iso
 
@@ -763,14 +761,15 @@ def resolve_regular_close(
     """그 종목의 **정규장 마지막 종가**를 로컬 durable 저장소에서 읽는다. 없으면 ``None``.
 
     우선순위:
-      1. ``chart_series/<M>_<SYM>_1d.json`` 마지막 봉 — ``date`` 가 있어 **거래일이 명시적**이다.
+      1. 저장된 최신 일봉 차트(분석 lake ``chart_latest``→``chart_series``) 마지막 봉 — ``date`` 가
+         있어 **거래일이 명시적**이다.
       2. 저장 종목분석(분석 lake)의 ``market_snapshot.price`` — 거래일 대신 관측시각.
 
     새로 fetch 하지 않는다. 야간 카드는 관측 표면이고, 여기서 KIS 를 부르면 종목 수만큼 콜이
     늘어 러너와 앱키 rate-limit 을 다툰다.
     """
     try:
-        chart = read_json_or_none(chart_series_path(observe_dir, market, symbol, "1d"))
+        chart = latest_chart_document(observe_dir, market, symbol, "1d")
     except (ValueError, OSError) as exc:
         log.debug("night_close_chart_unreadable", extra={"symbol": symbol, "error": repr(exc)[:100]})
         chart = None

@@ -470,7 +470,9 @@ def test_kr_producer_loads_only_verbatim_dart_business_facts_with_receipt(tmp_pa
     business = analysis.evidence.section("business")
     assert business.health.value == "LIVE"
     assert business.source == "opendart_document"
-    assert byte_calls == [
+    # The sections load concurrently (concurrent_sections): which document is fetched first is
+    # thread timing, not part of the contract — each is fetched exactly once.
+    assert sorted(byte_calls, key=lambda call: call[1]["rcept_no"]) == [
         (
             "https://opendart.fss.or.kr/api/document.xml",
             {"crtfc_key": "secret", "rcept_no": receipt_no},

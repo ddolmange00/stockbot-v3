@@ -23,6 +23,8 @@
 //! | `filing_documents` | `filing_documents.v1` | receipt · parser revision | `market=<M>/bucket=<NNNN>` (receipt hash, 1,024) |
 //! | `filing_digests` | `filing_digests.v1` | receipt · record sha256 | `market=<M>/month=<YYYY-MM>` |
 //! | `provider_cache` | `provider_cache.v1` | cache key (replaced when written again) | `source=<S>/kind=<K>/bucket=<NNNN>` |
+//! | `chart_series` | `chart_series.v1` | bar set id | `bucket=<NNN>` (id hash) |
+//! | `chart_latest` | `chart_latest.v1` | market · symbol · interval (replaced when moved) | `scope=all` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -40,6 +42,15 @@ pub const FILING_DIGESTS_V1: &str = "filing_digests.v1";
 pub const PROVIDER_CACHE_DATASET: &str = "provider_cache";
 /// First contract of [`PROVIDER_CACHE_DATASET`].
 pub const PROVIDER_CACHE_V1: &str = "provider_cache.v1";
+/// Immutable chart bar sets the producers pinned (`chart_series.v1` documents), one row per
+/// `bar_set_id`.
+pub const CHART_SERIES_DATASET: &str = "chart_series";
+/// First contract of [`CHART_SERIES_DATASET`].
+pub const CHART_SERIES_V1: &str = "chart_series.v1";
+/// The latest chart of each instrument and interval (a pointer to a [`CHART_SERIES_DATASET`] row).
+pub const CHART_LATEST_DATASET: &str = "chart_latest";
+/// First contract of [`CHART_LATEST_DATASET`].
+pub const CHART_LATEST_V1: &str = "chart_latest.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -397,6 +408,45 @@ pub fn filing_digests_schema_v1() -> Schema {
         utf8("record_sha256", false),
         utf8("source_path", false),
         Field::new("source_mtime_ns", DataType::Int64, true),
+        Field::new("written_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `chart_series.v1` — one immutable bar set as the producer stored it
+/// (`stockbot/analysis/chart_series_store.py`), partition `bucket=<NNN>` (hash of the id).
+///
+/// `document` is the `chart_series.v1` JSON verbatim — its `bar_set_id` is what analyses,
+/// candidates and evaluations pin, so the set is kept whole and never rewritten; identity,
+/// size and provenance are columns.
+pub fn chart_series_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("bar_set_id", false),
+        utf8("market", false),
+        utf8("symbol", false),
+        utf8("interval", false),
+        utf8("as_of", true),
+        utf8("source", true),
+        Field::new("bar_count", DataType::Int64, false),
+        utf8("document", false),
+        utf8("source_path", false),
+        utf8("source_file_sha256", true),
+        Field::new("source_mtime_ns", DataType::Int64, true),
+        Field::new("written_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `chart_latest.v1` — which bar set is the latest chart of an instrument and interval, one row
+/// per (market, symbol, interval), partition `scope=all`. Written again when the producer moves
+/// the pointer (a partial series never replaces a fuller one — the producer's downgrade guard).
+pub fn chart_latest_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        utf8("symbol", false),
+        utf8("interval", false),
+        utf8("bar_set_id", false),
+        Field::new("bar_count", DataType::Int64, false),
+        utf8("source", true),
+        utf8("as_of", true),
         Field::new("written_at_ns", DataType::Int64, false),
     ])
 }

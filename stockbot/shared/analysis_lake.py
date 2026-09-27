@@ -221,6 +221,61 @@ def filing_documents(
     ))
 
 
+def chart_sets(lake: Path, bar_set_ids: Iterable[str]) -> dict[str, str]:
+    """Stored ``chart_series.v1`` documents of the asked ids (absent ids absent)."""
+    ids = list(dict.fromkeys(bar_set_ids))
+    if not ids:
+        return {}
+    return dict(core("chart_series_get").chart_series_get(str(lake), ids))
+
+
+def store_chart_sets(lake: Path, texts: list[str], *, writer: str) -> dict[str, Any]:
+    """Appends ``chart_series.v1`` documents (an id already stored adds nothing)."""
+    sys.audit(WRITE_AUDIT_EVENT, str(lake), "chart_series", len(texts))
+    return core("chart_series_put").chart_series_put(str(lake), texts, writer=writer)
+
+
+def chart_pointers(lake: Path) -> list[dict[str, Any]]:
+    """Every latest-chart pointer (``market``, ``symbol``, ``interval``, ``bar_set_id``,
+    ``bar_count``, ``source``, ``as_of``, ``written_at_ns``)."""
+    return list(core("chart_latest_all").chart_latest_all(str(lake)))
+
+
+def point_chart(lake: Path, bar_set_id: str) -> None:
+    """Makes the stored set ``bar_set_id`` the latest chart of its instrument and interval."""
+    sys.audit(WRITE_AUDIT_EVENT, str(lake), "chart_latest", bar_set_id)
+    core("chart_latest_point").chart_latest_point(str(lake), bar_set_id)
+
+
+def latest_chart_document(
+    observe_dir: str | Path, market: str, symbol: str, interval: str
+) -> dict[str, Any] | None:
+    """The parsed latest chart of (market, symbol, interval) as stored, or ``None`` when none is
+    stored or it cannot be read now (logged) — for readers that look at a few fields."""
+    lake = analysis_lake_dir(observe_dir)
+    slot = (str(market).upper(), str(symbol).strip(), str(interval).strip())
+    try:
+        pointer = next(
+            (r for r in chart_pointers(lake) if (r["market"], r["symbol"], r["interval"]) == slot),
+            None,
+        )
+        if pointer is None:
+            return None
+        text = chart_sets(lake, [pointer["bar_set_id"]]).get(pointer["bar_set_id"])
+    except AnalysisLakeUnavailable:
+        raise
+    except (RuntimeError, ValueError) as exc:
+        log.warning("chart_lake_unreadable", extra={"slot": "|".join(slot), "error": str(exc)[:200]})
+        return None
+    if text is None:
+        return None
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
 def cached_filing_html(cache_path: str | Path) -> str | None:
     """The stored original named the old way (``<cache_dir>/doc_html_<receipt>.json``), any parser
     revision, or ``None`` when absent, empty or unreadable now — for readers that never fetch."""

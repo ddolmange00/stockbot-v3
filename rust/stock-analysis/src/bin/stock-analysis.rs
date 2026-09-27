@@ -12,6 +12,8 @@
 //! stock-analysis verify-filings  --market KR --data-root <data>   (every old document / digest file in the lake; exit 2 if not)
 //! stock-analysis convert-cache   --data-root <data>               (the other dart_analysis_cache responses → provider_cache)
 //! stock-analysis verify-cache    --data-root <data>               (every old response file in the lake byte for byte; exit 2 if not)
+//! stock-analysis convert-charts  --data-root <data>               (observe/chart_series by_id revisions + latest pointers → chart_series / chart_latest)
+//! stock-analysis verify-charts   --data-root <data>               (every old chart file in the lake byte for byte, pointers named; exit 2 if not)
 //!
 //! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
 //! rehearsal reads the real old files and writes an isolated lake).
@@ -463,6 +465,51 @@ fn verify_cache(args: &Args) -> Result<(), (u8, String)> {
     }
 }
 
+fn convert_charts(args: &Args) -> Result<(), (u8, String)> {
+    let started = Instant::now();
+    let report = stock_analysis::charts::convert(&args.data_root, &args.lake())
+        .map_err(|e| (3, e.to_string()))?;
+    log(&format!(
+        "convert-charts revisions={} ({} bytes) latest={} ({} bytes) added={} unchanged={} pointers={} refused={} ({:.2}s)",
+        report.revision_files,
+        report.revision_bytes,
+        report.latest_files,
+        report.latest_bytes,
+        report.added,
+        report.unchanged,
+        report.pointers,
+        report.refused.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    for (name, why) in report.refused.iter().take(20) {
+        log(&format!("  refused {name}: {why}"));
+    }
+    Ok(())
+}
+
+fn verify_charts(args: &Args) -> Result<(), (u8, String)> {
+    let started = Instant::now();
+    let report = stock_analysis::charts::verify(&args.data_root, &args.lake())
+        .map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "verify-charts revisions={} ({} bytes) latest={} ({} bytes) not_in_lake={} ({:.2}s)",
+        report.revision_files,
+        report.revision_bytes,
+        report.latest_files,
+        report.latest_bytes,
+        report.refused.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    for (name, why) in report.refused.iter().take(20) {
+        log(&format!("  not in lake {name}: {why}"));
+    }
+    if report.refused.is_empty() {
+        Ok(())
+    } else {
+        Err((2, "old chart files not all in the lake (see above)".into()))
+    }
+}
+
 fn stats(args: &Args) -> Result<(), (u8, String)> {
     use arrow::array::Array;
     let lake = args.lake();
@@ -517,6 +564,8 @@ fn main() -> ExitCode {
         "convert-filings" => convert_filings(&args),
         "verify-filings" => verify_filings(&args),
         "convert-cache" => convert_cache(&args),
+        "convert-charts" => convert_charts(&args),
+        "verify-charts" => verify_charts(&args),
         "verify-cache" => verify_cache(&args),
         _ => return usage(),
     };

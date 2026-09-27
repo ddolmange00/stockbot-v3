@@ -23,6 +23,7 @@
 //! instrument's rows to `stock-surface` without re-computing anything.
 
 pub mod bars;
+pub mod charts;
 pub mod compute;
 pub mod deep;
 pub mod docstore;

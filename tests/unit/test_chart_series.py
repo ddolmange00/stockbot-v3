@@ -73,10 +73,11 @@ def test_chart_series_id_changes_with_bar_content_and_store_round_trips(tmp_path
     )
     store = ChartSeriesStore(tmp_path)
 
-    path = store.save(original)
+    saved = store.save(original)
 
     assert changed.bar_set_id != original.bar_set_id
-    assert path.name == "KR_005930_1d.json"
+    assert saved == original.bar_set_id
+    assert not (tmp_path / "chart_series").exists(), "the analysis lake, no JSON files"
     assert store.load("KR", "005930", "1d") == original
 
 
@@ -211,9 +212,9 @@ def test_intraday_series_labels_bars_by_local_minute_and_round_trips(tmp_path) -
     assert parsed.interval == "15m"
     assert [bar.date for bar in parsed.bars] == ["2026-07-31 09:00", "2026-07-31 09:15"]
     store = ChartSeriesStore(tmp_path)
-    assert store.save(series).name == "KR_005930_15m.json"
+    assert store.save(series) == series.bar_set_id
     assert store.load("KR", "005930", "15m") == series
-    # 일봉과 다른 파일·다른 revision — 한 종목이 두 시계열을 동시에 갖는다.
+    # 일봉과 다른 latest 포인터·다른 revision — 한 종목이 두 시계열을 동시에 갖는다.
     store.save(_series())
     assert store.load("KR", "005930", "1d").interval == "1d"
     assert store.load("KR", "005930", "15m").interval == "15m"
