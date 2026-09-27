@@ -121,8 +121,17 @@ def load_names(env_file: str | Path, names: tuple[str, ...]) -> dict[str, str]:
     return {name: settings.get(name) or "" for name in names if name in settings}
 
 
-def collector_argv(phase: str, *, lake_root: str, state_dir: str, dry_run: bool) -> list[str]:
+def collector_argv(
+    phase: str,
+    *,
+    lake_root: str,
+    state_dir: str,
+    dry_run: bool,
+    history_sessions: int | None = None,
+) -> list[str]:
     argv = [*PHASES[phase][0], "--lake-root", lake_root]
+    if history_sessions is not None:
+        argv += ["--history-sessions", str(history_sessions)]
     if PHASES[phase][0][1] == "kis":
         argv += ["--token-cache-dir", state_dir]
     argv.append("--dry-run" if dry_run else "--commit")
@@ -136,6 +145,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lake-root", default="data/lake/features")
     parser.add_argument("--state-dir", default="data/state", help="token cache · logs · lock")
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
+    parser.add_argument(
+        "--history-sessions",
+        type=int,
+        default=None,
+        help="one-off history rebuild: passed through to the collector (e.g. 270 after the KRX board backfill)",
+    )
     return parser
 
 
@@ -166,7 +181,11 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, collecto
             from stockbot_io.jobs.ingest_market_context import main as run
         code = run(
             collector_argv(
-                phase, lake_root=args.lake_root, state_dir=str(state_dir), dry_run=args.dry_run
+                phase,
+                lake_root=args.lake_root,
+                state_dir=str(state_dir),
+                dry_run=args.dry_run,
+                history_sessions=args.history_sessions,
             ),
             environ=environ,
         )
