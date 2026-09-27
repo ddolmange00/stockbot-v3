@@ -649,7 +649,10 @@ def produce_us_company_analysis(
             raise SectionUnavailable(
                 f"SEC EDGAR 티커→CIK 맵에 {inner.symbol} 없음(미국 상장 정본 재무 조회 불가)."
             )
-        facts = sec_client.fetch_companyfacts(cik)
+        # as-of = 제출일: 분석 기준 시각(UTC 날짜) **전에** 접수된 사실만 — `filter_companyfacts_pit` 와
+        # 같은 보수 규칙이되, 정정(/A)이 기준일 뒤면 정정 전 값이 남도록 dedup 전에 거른다.
+        cutoff = datetime.fromisoformat(inner.pit_cutoff.replace("Z", "+00:00")).date()
+        facts = sec_client.fetch_companyfacts(cik, filed_before=cutoff)
         if facts is None:
             raise SectionUnavailable(
                 f"SEC companyfacts(CIK{cik:010d}) 응답이 없거나 형식이 유효하지 않음."

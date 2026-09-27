@@ -40,7 +40,7 @@ import time
 import urllib.request
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 
@@ -163,6 +163,10 @@ class SecFact:
     filed: str | None
     frame: str | None
     accn: str | None = None
+    # 같은 (start,end) 가 처음 접수된 날(그 기간 숫자가 처음 공개된 날 — as-of) 과, 고른 값이 그 첫
+    # 접수 값과 다른가(= 뒤 제출·``/A`` 가 값을 고쳤다 — 정정). 비교표 재수록은 값이 같으면 정정이 아니다.
+    first_filed: str | None = None
+    amended: bool = False
 
     @property
     def duration_days(self) -> int | None:
@@ -286,11 +290,18 @@ def _to_date(value: object) -> date | None:
         return None
 
 
-def _parse_unit_rows(rows: object) -> tuple[SecFact, ...]:
-    """한 (태그,단위)의 행들을 (start,end) 기준 dedup(**filed 최신 우선**)해 종료일 오름차순 반환."""
+def _parse_unit_rows(rows: object, filed_before: date | None = None) -> tuple[SecFact, ...]:
+    """한 (태그,단위)의 행들을 (start,end) 기준 dedup(**filed 최신 우선**)해 종료일 오름차순 반환.
+
+    ``filed_before`` 를 주면 그날 **전에** 접수된 행만 쓴다(접수일 없는 행은 알 수 없으니 뺀다). 거르기는
+    dedup **전**이다 — 뒤에 나온 정정(``/A``)이 기준일 뒤라면 그 기간은 정정 전 값으로 남아야 하고,
+    dedup 뒤에 거르면 정정을 버리면서 원래 값까지 사라진다.
+    """
     if not isinstance(rows, list):
         return ()
+    cutoff = filed_before.isoformat() if filed_before is not None else None
     best: dict[tuple[date | None, date], SecFact] = {}
+    first: dict[tuple[date | None, date], tuple[str, float]] = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -306,6 +317,8 @@ def _parse_unit_rows(rows: object) -> tuple[SecFact, ...]:
             continue
         start = _to_date(row.get("start"))
         filed = row.get("filed") if isinstance(row.get("filed"), str) else ""
+        if cutoff is not None and (not filed or filed >= cutoff):
+            continue  # 기준일에 아직 몰랐던 사실(또는 언제 알았는지 모르는 사실)
         fact = SecFact(
             start=start,
             end=end,
@@ -321,10 +334,25 @@ def _parse_unit_rows(rows: object) -> tuple[SecFact, ...]:
         prev = best.get(key)
         if prev is None or (fact.filed or "") >= (prev.filed or ""):
             best[key] = fact
-    return tuple(sorted(best.values(), key=lambda f: (f.end, f.start or f.end)))
+        earliest = first.get(key)
+        if filed and (earliest is None or filed < earliest[0]):
+            first[key] = (filed, val)
+    out: list[SecFact] = []
+    for key, fact in best.items():
+        earliest = first.get(key)
+        out.append(
+            replace(
+                fact,
+                first_filed=earliest[0] if earliest is not None else None,
+                amended=earliest is not None and earliest[1] != fact.val,
+            )
+        )
+    return tuple(sorted(out, key=lambda f: (f.end, f.start or f.end)))
 
 
-def _parse_taxonomy(node: object) -> dict[str, dict[str, tuple[SecFact, ...]]]:
+def _parse_taxonomy(
+    node: object, filed_before: date | None = None
+) -> dict[str, dict[str, tuple[SecFact, ...]]]:
     out: dict[str, dict[str, tuple[SecFact, ...]]] = {}
     if not isinstance(node, dict):
         return out
@@ -336,7 +364,7 @@ def _parse_taxonomy(node: object) -> dict[str, dict[str, tuple[SecFact, ...]]]:
             continue
         parsed: dict[str, tuple[SecFact, ...]] = {}
         for unit, rows in units.items():
-            facts = _parse_unit_rows(rows)
+            facts = _parse_unit_rows(rows, filed_before)
             if facts:
                 parsed[str(unit)] = facts
         if parsed:
@@ -344,20 +372,39 @@ def _parse_taxonomy(node: object) -> dict[str, dict[str, tuple[SecFact, ...]]]:
     return out
 
 
-def parse_company_facts(payload: object) -> SecCompanyFacts | None:
-    """``companyfacts`` 응답 → :class:`SecCompanyFacts`. 형태 미준수 → None(fail-soft)."""
+def _cik_of(value: object) -> int | None:
+    """``cik`` = 정수, 또는 숫자만인 문자열. SEC 는 2026-09 현재 신규 등록사 일부에 0 채운 10자리
+    문자열(``"0001699031"`` — GRAIL·Gemini·Beta Bionics 실측)을 준다. 정수만 받던 파서가 이 회사들을
+    형태 미준수로 버려 재무가 Finnhub 폴백으로 떨어졌다(매출·이익 절대액 공백)."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+        return number if number > 0 else None
+    return None
+
+
+def parse_company_facts(
+    payload: object, *, filed_before: date | None = None
+) -> SecCompanyFacts | None:
+    """``companyfacts`` 응답 → :class:`SecCompanyFacts`. 형태 미준수 → None(fail-soft).
+
+    ``filed_before`` = 이 날짜 **전에** 접수된 사실만(기준 시점에 공개돼 있던 것 — 미래 정보 차단).
+    """
     if not isinstance(payload, dict):
         return None
-    cik = payload.get("cik")
+    cik = _cik_of(payload.get("cik"))
     facts = payload.get("facts")
-    if not isinstance(cik, int) or not isinstance(facts, dict):
+    if cik is None or not isinstance(facts, dict):
         return None
     entity = payload.get("entityName")
     return SecCompanyFacts(
         cik=cik,
         entity_name=str(entity).strip() if isinstance(entity, str) else "",
-        us_gaap=_parse_taxonomy(facts.get("us-gaap")),
-        dei=_parse_taxonomy(facts.get("dei")),
+        us_gaap=_parse_taxonomy(facts.get("us-gaap"), filed_before),
+        dei=_parse_taxonomy(facts.get("dei"), filed_before),
     )
 
 
@@ -411,6 +458,9 @@ class _FlowResolved:
     quarter: dict[tuple[int, int], float]
     quarter_basis: dict[tuple[int, int], str]
     annual: dict[int, float]
+    # 값을 만든 사실들(차분이면 두 누적) — 기간의 공개일·정정 계보(:func:`_period_provenance`).
+    quarter_facts: dict[tuple[int, int], tuple[SecFact, ...]] = field(default_factory=dict)
+    annual_facts: dict[int, tuple[SecFact, ...]] = field(default_factory=dict)
 
 
 def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int) -> _FlowResolved:
@@ -419,9 +469,9 @@ def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int) -> _FlowResolved:
     손익은 3개월을 직접 발행하므로 그 값을 쓰고, 현금흐름처럼 **누적(YTD)만** 있으면 형제 분기와
     차분한다: ``Q3 3개월 = 9M누적 - 6M누적``. 형제가 없으면 누적을 그대로 두고 basis 를 YTD 로 남긴다.
     """
-    three_month: dict[tuple[int, int], float] = {}
-    ytd: dict[tuple[int, int], float] = {}
-    annual: dict[int, tuple[date, float]] = {}
+    three_month: dict[tuple[int, int], SecFact] = {}
+    ytd: dict[tuple[int, int], SecFact] = {}
+    annual: dict[int, SecFact] = {}
     for fact in facts:
         d = fact.duration_days
         if d is None:
@@ -432,41 +482,48 @@ def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int) -> _FlowResolved:
             kept = annual.get(fy)
             if (
                 kept is None
-                or (fact.end.month == fye_month and kept[0].month != fye_month)
+                or (fact.end.month == fye_month and kept.end.month != fye_month)
                 or (
-                    (fact.end.month == fye_month) == (kept[0].month == fye_month)
-                    and fact.end > kept[0]
+                    (fact.end.month == fye_month) == (kept.end.month == fye_month)
+                    and fact.end > kept.end
                 )
             ):
-                annual[fy] = (fact.end, fact.val)
+                annual[fy] = fact
         elif _QUARTER_MIN <= d <= _QUARTER_MAX:
-            three_month[(fy, _fiscal_quarter(fact.end, fye_month))] = fact.val
+            three_month[(fy, _fiscal_quarter(fact.end, fye_month))] = fact
         elif _HALF_MIN <= d <= _HALF_MAX or _NINE_MIN <= d <= _NINE_MAX:
-            ytd[(fy, _fiscal_quarter(fact.end, fye_month))] = fact.val
+            ytd[(fy, _fiscal_quarter(fact.end, fye_month))] = fact
     # 1분기 누적 = 1분기 3개월(항등) — 차분 체인의 기점이 되도록 채워 둔다.
-    for (fy, q), value in three_month.items():
+    for (fy, q), fact in three_month.items():
         if q == 1:
-            ytd.setdefault((fy, 1), value)
+            ytd.setdefault((fy, 1), fact)
     quarter: dict[tuple[int, int], float] = {}
     basis: dict[tuple[int, int], str] = {}
+    sources: dict[tuple[int, int], tuple[SecFact, ...]] = {}
     for key in set(three_month) | set(ytd):
         fy, q = key
         if key in three_month:
-            quarter[key] = three_month[key]
+            quarter[key] = three_month[key].val
             basis[key] = PERIOD_BASIS_QUARTER_3M
+            sources[key] = (three_month[key],)
         elif q == 1 and key in ytd:
-            quarter[key] = ytd[key]
+            quarter[key] = ytd[key].val
             basis[key] = PERIOD_BASIS_QUARTER_3M
+            sources[key] = (ytd[key],)
         elif q > 1 and key in ytd and (fy, q - 1) in ytd:
-            quarter[key] = ytd[key] - ytd[(fy, q - 1)]
+            quarter[key] = ytd[key].val - ytd[(fy, q - 1)].val
             basis[key] = PERIOD_BASIS_QUARTER_3M
+            sources[key] = (ytd[key], ytd[(fy, q - 1)])
         elif key in ytd:
-            quarter[key] = ytd[key]
+            quarter[key] = ytd[key].val
             basis[key] = PERIOD_BASIS_YTD
+            sources[key] = (ytd[key],)
     return _FlowResolved(
         quarter=quarter,
         quarter_basis=basis,
-        annual={fy: value for fy, (_end, value) in annual.items()},
+        annual={fy: fact.val for fy, fact in annual.items()},
+        quarter_facts=sources,
+        annual_facts={fy: (fact,) for fy, fact in annual.items()},
     )
 
 
@@ -673,7 +730,17 @@ def _financial_period(
         statement_scope=StatementScope.CONSOLIDATED,
         currency=_UNIT_USD,
         unit=1,
-        source_revision=f"sec:{cik}:{fy}:{fp_label}",
+        source_revision=f"sec:{cik}:{fy}:{fp_label}"
+        + _period_provenance(
+            (
+                metrics.revenue,
+                metrics.operating_profit,
+                metrics.net_income,
+                metrics.ocf,
+            ),
+            fy,
+            quarter,
+        ),
         coverage=coverage,
         proxy_fields=(),
         income_basis=income_basis,
@@ -687,6 +754,29 @@ def _financial_period(
         net_debt=net_debt,
         **values,
     )
+
+
+def _period_provenance(
+    flows: tuple[_FlowResolved, ...], fy: int, quarter: int | None
+) -> str:
+    """기간 계보 꼬리 — ``:filed=<날>`` (그 기간의 매출·영업이익·순이익·영업현금흐름이 **모두** 처음
+    공개된 날 = 구성 사실의 첫 접수일 중 가장 늦은 날) + 정정이 있으면 ``:amended=<날>`` (값을 고친 가장
+    늦은 접수일). 정정이 들어오면 기간의 ``source_revision`` 이 바뀌어 분석 revision 도 바뀐다 — 같은
+    기간의 다른 값을 같은 이름으로 싣지 않는다. 구성 사실이 없으면 빈 꼬리(구 표기 그대로)."""
+    facts: list[SecFact] = []
+    for flow in flows:
+        if quarter is None:
+            facts.extend(flow.annual_facts.get(fy, ()))
+        else:
+            facts.extend(flow.quarter_facts.get((fy, quarter), ()))
+    first = [fact.first_filed for fact in facts if fact.first_filed]
+    if not first:
+        return ""
+    tail = f":filed={max(first)}"
+    amended = [fact.filed for fact in facts if fact.amended and fact.filed]
+    if amended:
+        tail += f":amended={max(amended)}"
+    return tail
 
 
 def _prior_flow(
@@ -971,14 +1061,18 @@ class SecEdgarClient:
         normalized = str(ticker or "").strip().upper().replace(".", "-")
         return self._load_cik_map().get(normalized)
 
-    def fetch_companyfacts(self, cik: int) -> SecCompanyFacts | None:
-        """companyfacts 1콜(us-gaap/dei 전 개념). 실패/형태 미준수 → None(fail-soft)."""
+    def fetch_companyfacts(
+        self, cik: int, *, filed_before: date | None = None
+    ) -> SecCompanyFacts | None:
+        """companyfacts 1콜(us-gaap/dei 전 개념). 실패/형태 미준수 → None(fail-soft).
+
+        ``filed_before`` = 그날 전에 접수된 사실만(:func:`parse_company_facts`)."""
         try:
             payload = self._fetch(_COMPANYFACTS_URL.format(cik=cik))
         except Exception as exc:
             logger.warning("sec companyfacts fetch failed for CIK%010d: %r", cik, exc)
             return None
-        return parse_company_facts(payload)
+        return parse_company_facts(payload, filed_before=filed_before)
 
     def fetch_companyconcept(
         self, cik: int, tag: str, *, taxonomy: str = "us-gaap"

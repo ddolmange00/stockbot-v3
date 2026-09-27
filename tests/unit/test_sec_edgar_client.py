@@ -408,3 +408,31 @@ def test_empty_facts_yield_no_periods() -> None:
 def test_parse_company_facts_rejects_malformed_payload() -> None:
     assert parse_company_facts(None) is None
     assert parse_company_facts({"cik": "not-int", "facts": {}}) is None
+
+
+def test_zero_padded_string_cik_is_the_same_company() -> None:
+    """SEC 가 신규 등록사 일부에 주는 ``"0001699031"`` 꼴(2026-09-27 GRAIL·Gemini 실측) — 버리면 재무가
+    Finnhub 폴백으로 떨어져 매출·이익 절대액이 빈다."""
+    payload = {**_facts_payload(), "cik": f"{_CIK:010d}"}
+    facts = parse_company_facts(payload)
+    assert facts is not None and facts.cik == _CIK
+    assert normalize_sec_financials(facts)
+
+
+def test_as_of_keeps_the_value_known_then_and_a_correction_is_a_new_revision() -> None:
+    """FY2025 Q1 매출: 04-01 접수 999e9 → 04-30 접수 130e9(정정). 04-15 기준 = 정정 전 값 · 그 뒤 접수는
+    없다. 기준 없음 = 정정 값 + 계보 꼬리가 정정 접수일을 말한다."""
+    from datetime import date
+
+    before = parse_company_facts(_facts_payload(), filed_before=date(2025, 4, 15))
+    assert before is not None
+    then = {(p.period_type, p.fiscal_year, p.fiscal_quarter): p for p in normalize_sec_financials(before)}
+    assert then[("QUARTERLY", 2025, 1)].revenue == 999e9
+    assert ("ANNUAL", 2025, None) not in then  # 2026-02 접수 = 그때 몰랐다
+    assert then[("QUARTERLY", 2025, 1)].source_revision.endswith(":filed=2025-04-01")
+
+    now = _periods()
+    q1 = now[("QUARTERLY", 2025, 1)]
+    assert q1.revenue == 130e9
+    assert q1.source_revision == f"sec:{_CIK}:2025:Q1:filed=2025-04-30:amended=2025-04-30"
+    assert now[("ANNUAL", 2025, None)].source_revision == f"sec:{_CIK}:2025:FY:filed=2026-02-15"

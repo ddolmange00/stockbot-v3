@@ -18,6 +18,11 @@ runner, and the worker that drained the queue stops at cutover. One run of this 
    deterministic request per market trading date (``data-analyze-<m>-<symbol>-<yyyymmdd>``,
    actor ``data_jobs``), so a re-run the same day never repeats a success or retries a failure.
 
+3. with ``--sec-refill-before DATE`` (US), then re-runs stored analyses whose financials are not SEC
+   companyfacts (``non_sec_fundamentals_symbols`` — the names the padded-``cik`` parser defect left
+   on Finnhub ratios) that were produced before DATE, oldest first, under the same per-day
+   request ids.
+
 At most ``--limit`` analyses run per call. Each one is ``scripts/analyze_stock.py``'s own
 ``run_job_once`` (DART + the account-less ``KIS_QUOTE_*`` client, US: the KIS overseas quote TRs
 and SEC/Finnhub) — the same producer, called without ``TraderEnvGuard`` (the S8-H fence refuses it
@@ -70,6 +75,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="an analysis whose pit_cutoff is older than this is refreshed (default 20)",
     )
     parser.add_argument("--no-drain", action="store_true", help="skip pending desk requests")
+    parser.add_argument(
+        "--sec-refill-before",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help=(
+            "US: after the desk names, re-run stored analyses produced before this UTC date whose "
+            "financials are not the SEC companyfacts canon (Finnhub fallback or none), oldest first, "
+            "within --limit. Give the date the SEC cik fix was deployed: an analysis produced after "
+            "it that is still not SEC is a real gap (foreign filer, IFRS, no 10-K), not a re-run"
+        ),
+    )
     return parser
 
 
@@ -112,6 +128,42 @@ def analysis_is_fresh(observe_dir: Path, market: str, symbol: str, *, now: datet
         return False  # missing or unreadable: refresh it
     cutoff = _parse_iso(raw.get("pit_cutoff"))
     return cutoff is not None and now - cutoff <= max_age
+
+
+#: The fundamentals evidence source of an analysis whose financials came from SEC companyfacts.
+SEC_FUNDAMENTALS_SOURCE = "sec_edgar_companyfacts"
+
+
+def non_sec_fundamentals_symbols(observe_dir: Path, market: str, before: str) -> list[str]:
+    """Stored analyses of ``market`` produced before ``before`` (UTC ``YYYY-MM-DD``) whose
+    fundamentals section is not SEC companyfacts, oldest ``pit_cutoff`` first (read only).
+
+    Until 2026-09-27 the SEC parser refused a ``cik`` SEC sends as a zero-padded string, so those
+    companies fell back to Finnhub ratios and the desk showed no revenue / operating income / net
+    income. A stored analysis keeps its old financials until it is produced again; this names them.
+    """
+    from stockbot.shared.utils.atomic_json import read_json_state
+
+    folder = observe_dir / "company_analysis"
+    found: list[tuple[str, str]] = []
+    for path in folder.glob(f"{market}_*.json"):
+        raw = read_json_state(path)
+        if not isinstance(raw, dict):
+            continue
+        sections = (raw.get("evidence") or {}).get("sections") or []
+        sources = {
+            section.get("source")
+            for section in sections
+            if isinstance(section, dict) and section.get("section") == "fundamentals"
+        }
+        if SEC_FUNDAMENTALS_SOURCE in sources:
+            continue
+        cutoff = _parse_iso(raw.get("pit_cutoff"))
+        if cutoff is not None and cutoff.astimezone(UTC).date().isoformat() >= before:
+            continue  # produced by the fixed parser: a remaining gap is real, not a re-run
+        symbol = path.stem[len(market) + 1 :]
+        found.append((str(raw.get("pit_cutoff") or ""), symbol))
+    return [symbol for _cutoff, symbol in sorted(found)]
 
 
 def watchlist_symbols(settings: Any, market: str) -> list[str]:
@@ -237,6 +289,31 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
                 and request_id not in queue
             ):
                 queue.append(request_id)
+        refill = 0
+        if args.sec_refill_before and market == "US":
+            # Freshness does not matter here: a fresh analysis on Finnhub ratios is still the gap.
+            for symbol in non_sec_fundamentals_symbols(observe_dir, market, args.sec_refill_before):
+                if len(queue) >= args.limit:
+                    break
+                if symbol in seen:
+                    continue
+                seen.add(symbol)
+                request_id = request_id_for(market, symbol, trading_date)
+                job = store.load(request_id) or submit_analyze_symbol(
+                    state_dir,
+                    symbol=symbol,
+                    fallback_name=symbol,
+                    actor=ACTOR,
+                    market=market,
+                    request_id=request_id,
+                    requested_at=moment.isoformat(),
+                )
+                if (
+                    job.status in (AnalyzeSymbolJobStatus.PENDING, AnalyzeSymbolJobStatus.RUNNING)
+                    and request_id not in queue
+                ):
+                    queue.append(request_id)
+                    refill += 1
         succeeded = failed = 0
         for request_id in queue[: args.limit]:
             try:
@@ -247,7 +324,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
                 continue
             succeeded += 1
         log(
-            f"[{JOB}] {market} candidates_file={cand_file} fresh={fresh} "
+            f"[{JOB}] {market} candidates_file={cand_file} fresh={fresh} sec_refill={refill} "
             f"ran={succeeded + failed} succeeded={succeeded} failed={failed} "
             f"left={max(len(queue) - args.limit, 0)}"
         )

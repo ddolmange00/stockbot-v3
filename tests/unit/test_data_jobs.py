@@ -352,6 +352,41 @@ def test_company_analysis_respects_the_batch_limit(in_process):
     assert code == 0 and len(ran) == 2
 
 
+def test_company_analysis_sec_refill_reruns_only_non_sec_financials(in_process):
+    module = _load("company_analysis")
+    state, observe = in_process / "state", in_process / "observe"
+    now = datetime(2026, 9, 28, 14, 0, tzinfo=UTC)
+
+    def stored(symbol: str, source: str | None, age_h: int) -> None:
+        path = observe / "company_analysis" / f"US_{symbol}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        sections = [{"section": "fundamentals", "source": source}] if source else []
+        path.write_text(json.dumps({
+            "pit_cutoff": (now - timedelta(hours=age_h)).isoformat(),
+            "evidence": {"sections": sections},
+        }), encoding="utf-8")
+
+    stored("AAPL", "sec_edgar_companyfacts", 90)
+    stored("GRAL", "finnhub_basic_financials", 50)
+    stored("BRUN", "fundamentals_provider", 20)  # fresh, still not SEC
+    stored("GEMI", "finnhub_basic_financials", 70)
+    stored("RY", "finnhub_basic_financials", 1)  # produced after the fix: a real gap, not a re-run
+    env = _env_file(in_process / "trade.env", {
+        "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe),
+        "US_DATA_STATE_DIR": str(state), "US_DATA_OBSERVE_DIR": str(in_process / "us_observe"),
+    })
+    ran: list[str] = []
+    argv = ["--market", "US", "--cwd", str(in_process), "--env-file", str(env), "--limit", "5"]
+    assert module.main(argv, now=now, runner=ran.append) == 0
+    assert ran == []  # without the flag nothing stored is re-run
+    assert module.main([*argv, "--sec-refill-before", "2026-09-28"], now=now, runner=ran.append) == 0
+    assert ran == [
+        "data-analyze-us-GEMI-20260928",
+        "data-analyze-us-GRAL-20260928",
+        "data-analyze-us-BRUN-20260928",
+    ]
+
+
 # ------------------------------------------------------------ US scan
 
 
