@@ -60,6 +60,7 @@ pub mod config;
 pub mod health;
 pub mod legacy;
 pub mod lock;
+pub mod scheduling;
 pub mod stack;
 // Also read by the legacy importer's runner liveness rule (`legacy_import::rules`).
 pub(crate) mod os;
@@ -1291,6 +1292,8 @@ fn signature(body: &str, volatile: &str) -> String {
 /// Everything [`Supervisor::boot`] and [`Supervisor::serve`] refuse. The
 /// children are always stopped and the directory always released first.
 pub fn run(state_dir: &Path, config: Config) -> Result<()> {
+    // Before the first child: they inherit it (`scheduling`).
+    eprintln!("{}", scheduling::normalize());
     let mut supervisor = Supervisor::new(state_dir, config)?;
     for line in supervisor.boot_report() {
         eprintln!("orphan reaper: {line}");
