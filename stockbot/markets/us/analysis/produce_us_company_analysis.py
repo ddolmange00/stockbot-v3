@@ -124,7 +124,7 @@ from stockbot.shared.contracts.company_analysis import (
 )
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from stockbot.shared.contracts.us_research import US_RESEARCH_COMPONENT_KEYS, UsResearchComponent
-from stockbot.shared.utils.concurrent_fetch import prefetch_in_order
+from stockbot.shared.utils.concurrent_fetch import prefetch_in_order, start_in_background
 
 logger = logging.getLogger(__name__)
 
@@ -844,6 +844,20 @@ def produce_us_company_analysis(
         """FINRA consolidated NMS RegSHO 일별 off-exchange 공매도 유량."""
         if finra_client is None:
             raise SectionUnavailable("FINRA RegSHO 클라이언트가 이 실행에 미주입.")
+        # 조회 거래일은 아래에서 시세 일봉이 정한다(KIS 페이징 수 초 뒤). 그 첫 후보는 거의 늘
+        # 달력상 마지막 완료 세션(장중이면 오늘도)이라, 그 날짜의 FINRA 파일을 미리 받기 시작해
+        # 두고 일봉이 그 날짜를 고르면 그 결과(값·예외 그대로)를 쓴다 — 같은 날짜·같은 호출이라
+        # 결과는 같고, FINRA CDN 왕복(1~5초)이 시세 뒤에 줄서지 않는다. 다른 날짜는 전처럼 받는다.
+        speculative: dict[str, Any] = {}
+        completed = latest_completed_session(cutoff, _US_CALENDAR)
+        for guess in (cutoff_et.date(), completed):
+            if guess is None or guess > cutoff_et.date() or not _US_CALENDAR.is_trading_day(guess):
+                continue
+            compact = guess.strftime("%Y%m%d")
+            if compact not in speculative:
+                speculative[compact] = start_in_background(
+                    lambda day=guess.isoformat(): finra_client.fetch_regsho(inner.symbol, day)
+                )
         market_load = load_market(inner)
         series = market_load.chart_series
         if series is None or not series.bars:
@@ -857,7 +871,11 @@ def produce_us_company_analysis(
         received_response = False
         for trading_date in candidate_dates:
             try:
-                fetched = finra_client.fetch_regsho(inner.symbol, trading_date)
+                prefetched = speculative.get(trading_date.replace("-", ""))
+                fetched = (
+                    prefetched() if prefetched is not None
+                    else finra_client.fetch_regsho(inner.symbol, trading_date)
+                )
             except HTTPError as exc:
                 if exc.code in {403, 404}:  # unpublished CDN objects answer 403 or 404
                     last_unavailable_error = exc
@@ -930,19 +948,29 @@ def produce_us_company_analysis(
         cik = sec_client.cik_for(inner.symbol)
         if cik is None:
             raise SectionUnavailable(f"SEC 티커→CIK 맵에 {inner.symbol} 없음.")
-        transactions = (
-            form4_client.fetch_transactions(
-                cik, cutoff_date=cutoff_et.date().isoformat(),
-                pit_cutoff=inner.pit_cutoff, max_filings=20
-            )
-            if form4_client is not None else ()
+        # Form 4 와 13D/G 는 서로 독립인 SEC 문서 묶음이다 — 함께 받고, 실패는 원래 순서(Form 4
+        # 먼저)대로 드러낸다.
+        fetched_transactions, fetched_holders = prefetch_in_order(
+            lambda fetch: fetch(),
+            (
+                lambda: (
+                    form4_client.fetch_transactions(
+                        cik, cutoff_date=cutoff_et.date().isoformat(),
+                        pit_cutoff=inner.pit_cutoff, max_filings=20
+                    )
+                    if form4_client is not None else ()
+                ),
+                lambda: (
+                    schedule13_client.fetch_major_holders(
+                        cik, pit_cutoff=inner.pit_cutoff, max_filings=40
+                    )
+                    if schedule13_client is not None else ()
+                ),
+            ),
+            max_workers=2,
         )
-        major_holders = (
-            schedule13_client.fetch_major_holders(
-                cik, pit_cutoff=inner.pit_cutoff, max_filings=40
-            )
-            if schedule13_client is not None else ()
-        )
+        transactions = fetched_transactions()
+        major_holders = fetched_holders()
         governance_cache["major_holders"] = tuple(major_holders)
         holders_settled.set()
         facts = _sec_facts()
@@ -1082,6 +1110,13 @@ def produce_us_company_analysis(
         facts = sec_filing_client.fetch_disclosures(
             cik, pit_cutoff=inner.pit_cutoff, limit=20,
             sector=sector, industry=industry, market_cap_usd=market_cap_usd,
+            # 8-K/6-K 첨부(exhibit) 조회를 끈다 — 결과는 그대로다: 첨부 후보는 인덱스 페이지의
+            # 링크 순서대로 2개였는데, EDGAR 인덱스 페이지는 문서 표 앞에 사이트 내비 링크
+            # (/index.htm · /edgar/searchedgar/companysearch.html)를 두어 그 둘이 늘 2칸을 차지했고,
+            # 파일 폴더 밖 링크라 요청은 404 로 건너뛰어졌다(실측 2026-09-28 AMD 8-K 8건 전부).
+            # 즉 첨부 본문은 한 번도 실리지 않았고, 8-K 마다 인덱스 1콜만 SEC 10 req/s 예산을 썼다.
+            # 실제 첨부(EX-99 보도자료 등)를 싣는 것은 결과가 바뀌는 별도 결정이다.
+            max_attachments_per_filing=0,
         )
         members = tuple(fact.source_revision for fact in facts)
         revision = "sec_disclosures_manifest_" + hashlib.sha256(
@@ -1235,15 +1270,18 @@ def produce_us_company_analysis(
             lag = (now.astimezone(cutoff.tzinfo) - cutoff).total_seconds()
             if lag < 0 or lag > 300:
                 raise SectionUnavailable("현재 Finnhub 응답을 historical/future PIT에 소급하지 않습니다.")
+            end = cutoff_et.date() - timedelta(days=1)
+            start = end - timedelta(days=550)
+            # 실적 이력 조회는 일봉과 무관하다 — 시세(KIS 페이징)를 기다리는 동안 받아 두고, 판정
+            # 순서(일봉 없음이 먼저)와 결과(값·예외)는 그대로 쓴다.
+            history = start_in_background(lambda: finnhub_client.fetch_earnings_history(
+                symbol=inner.symbol, from_date=start.isoformat(), to_date=end.isoformat(),
+                limit=12, raise_on_error=True,
+            ))
             market = load_market(inner)
             if market.chart_series is None:
                 raise SectionUnavailable("실적 후 반응을 계산할 pin 일봉이 없습니다.")
-            end = cutoff_et.date() - timedelta(days=1)
-            start = end - timedelta(days=550)
-            rows = finnhub_client.fetch_earnings_history(
-                symbol=inner.symbol, from_date=start.isoformat(), to_date=end.isoformat(),
-                limit=12, raise_on_error=True,
-            )
+            rows = history()
             return build_earnings_history_component(
                 rows, chart_series=market.chart_series, observed_at=inner.pit_cutoff,
             )

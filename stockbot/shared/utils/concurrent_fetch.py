@@ -48,6 +48,16 @@ def prefetch_in_order(
     return [_future(future) for future in futures]
 
 
+def start_in_background(fetch: Callable[[], R]) -> Callable[[], R]:
+    """Start ``fetch`` on its own thread now; the returned thunk waits for it and returns its
+    value or re-raises its exception. For a request whose arguments are known before the input
+    that gates its use — the caller still decides, later and in its own order, whether to use it."""
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="background-fetch")
+    future = executor.submit(fetch)
+    executor.shutdown(wait=False)
+    return future.result
+
+
 def _value(value: R) -> Callable[[], R]:
     return lambda: value
 
@@ -63,4 +73,4 @@ def _future(future: Future[R]) -> Callable[[], R]:
     return future.result
 
 
-__all__ = ["DEFAULT_WORKERS", "prefetch_in_order"]
+__all__ = ["DEFAULT_WORKERS", "prefetch_in_order", "start_in_background"]
