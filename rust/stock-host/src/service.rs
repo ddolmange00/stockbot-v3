@@ -827,6 +827,22 @@ impl HostService {
         .control_frame()
     }
 
+    /// The transport's evidence that the open connection is not silent: a
+    /// whole frame of it arrived at `arrived_mono` (this process's monotonic
+    /// frame) and waits in the transport's queue. The frame itself is still
+    /// judged — and a bad one still drops the connection — when the loop takes
+    /// it; this only keeps a loop that was busy past the peer timeout (a long
+    /// runner tick) from reading its own queued backlog as a silent peer.
+    /// Nothing when no connection is open; an older arrival changes nothing.
+    pub fn note_peer_traffic(&mut self, arrived_mono: i64) {
+        if !self.connection_open {
+            return;
+        }
+        if let Some(seen) = self.peer_seen_mono {
+            self.peer_seen_mono = Some(seen.max(arrived_mono));
+        }
+    }
+
     pub fn receive_bytes(&mut self, bytes: &[u8], now: Time) -> Result<Vec<Frame>> {
         self.guard(now)?;
         let events = self.decoder.push(bytes, now.monotonic_ns);

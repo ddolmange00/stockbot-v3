@@ -525,15 +525,15 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         Some((path, hash)) => Some(ShadowConfig::load(&path, &hash)?),
         None => None,
     };
+    // The origin of this process's monotonic frame. The clock-sync worker dates
+    // its measurements, and the pipe worker its frames' arrivals, from the same
+    // origin, so their age is comparable with the `Time` the service ticks on.
+    let origin = Instant::now();
     // Validate ACL/endpoints before creating state or claiming ownership.
     let transport = match options.pipe {
-        Some(pipe) => Some(pipe_worker(kind, pipe)?),
+        Some(pipe) => Some(pipe_worker(kind, pipe, origin)?),
         None => None,
     };
-    // The origin of this process's monotonic frame. The clock-sync worker dates
-    // its measurements from the same origin, so their age is comparable with the
-    // `Time` the service ticks on.
-    let origin = Instant::now();
     let mut clock = OsClock(origin);
     let now = clock.sample()?;
     let deployment = Deployment::load(
@@ -709,11 +709,19 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             _ = interval.tick() => {},
         }
         // A late interval tick is ready at once, so back-to-back long steps
-        // (a runner catching up on the full board) never gave the pipe worker
-        // — a task on this same thread — a turn: nothing was written or read,
-        // and the second step's replies overflowed the command queue
-        // (`execution pipe backpressure`, first real cutover 2026-09-27).
+        // (a runner catching up on the full board) never gave the tasks on this
+        // thread a turn. The pipe worker has its own thread now (`pipe_worker`);
+        // the human command server's tasks still run here.
         tokio::task::yield_now().await;
+        // Frames the pipe worker took off the connection while this loop was
+        // busy wait in its queue, and the step below judges the peer timeout
+        // before the transport block takes them: their arrival is the peer's
+        // liveness, not the instant this loop gets to them.
+        if let (Some(transport), Some(epoch)) = (transport.as_ref(), generation)
+            && let Some(arrived) = transport.arrived(epoch)
+        {
+            host.note_peer_traffic(arrived);
+        }
         let step_started = Instant::now();
         let stepped = host.step(&mut clock, &mut stop, &mut evidence);
         slow_section(kind, "host_step", step_started);
@@ -856,12 +864,26 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         sent_through = 0;
                         let hello = host.begin_connection(now)?;
                         transport.send(epoch, hello)?;
+                        // Behind the Hello, so the peer holds this session
+                        // before it reads the ping; it also arms the worker's
+                        // keepalive from the connection's first instant, not
+                        // from a first ping a busy loop may not get to send.
+                        transport.ping(epoch, host.ping()?)?;
                     }
                     PipeEvent::Frame(epoch, frame) if generation == Some(epoch) => {
                         match host.receive_frame(frame, now) {
                             Ok(Some(reply)) => transport.send(epoch, reply)?,
                             Ok(None) => {}
-                            Err(_) => {
+                            Err(error) => {
+                                // Which refusal: a frame of a connection the
+                                // host already dropped reads "isolated" here.
+                                eprintln!(
+                                    "{}",
+                                    serde_json::json!({
+                                        "event": "EXECUTION_FRAME_REFUSED", "epoch": epoch,
+                                        "code": code(&error), "detail": error.to_string(),
+                                    })
+                                );
                                 transport.close(
                                     epoch,
                                     "EXECUTION_PROTOCOL_REJECTED",
@@ -896,7 +918,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     if now.monotonic_ns - last_ping >= IPC_TIMEOUT_NS / 4
                         && transport.commands.capacity() > 0
                     {
-                        transport.send(epoch, host.ping()?)?;
+                        transport.ping(epoch, host.ping()?)?;
                         last_ping = now.monotonic_ns;
                     }
                 } else if let Some(reason @ "EXECUTION_PEER_TIMEOUT") = host.snapshot().fault {
@@ -1246,6 +1268,9 @@ enum PipeEvent {
 }
 enum PipeCommand {
     Send(u64, stock_ipc::Frame),
+    /// A ping for `epoch`: written like [`PipeCommand::Send`] and kept as that
+    /// connection's keepalive (`serve_pipe`).
+    Ping(u64, stock_ipc::Frame),
     /// Drop `epoch`'s connection: the host's reason and how long the service
     /// loop had been away from the transport when it decided (`loop_gap_ms`),
     /// both logged on the connection's `EXECUTION_PIPE_CLOSED` line.
@@ -1261,14 +1286,32 @@ enum PipeCommand {
 /// then held the worker in a send while its commands waited behind it.
 const PIPE_QUEUE: usize = 256;
 
+/// How long the pipe worker keeps a connection alive for a loop that has not
+/// commanded it. A busy loop (a long runner tick, a starved step) is covered;
+/// a loop that stays away longer is treated as hung: the keepalive stops, the
+/// peer's own timeout drops the connection, and the gap shows on both sides.
+/// Below `stockctl`'s child health staleness (15 s in the deployed config).
+const KEEPALIVE_COVER: Duration = Duration::from_secs(10);
+
+/// The newest whole frame the worker took off a connection: its epoch and the
+/// instant, on the service's monotonic frame (`OsClock`), it arrived.
+type Arrival = std::sync::Arc<std::sync::Mutex<Option<(u64, i64)>>>;
+
 struct PipeWorker {
     commands: mpsc::Sender<PipeCommand>,
     events: mpsc::Receiver<PipeEvent>,
+    arrival: Arrival,
 }
 impl PipeWorker {
     fn send(&self, epoch: u64, frame: stock_ipc::Frame) -> Result<()> {
+        self.command(PipeCommand::Send(epoch, frame))
+    }
+    fn ping(&self, epoch: u64, frame: stock_ipc::Frame) -> Result<()> {
+        self.command(PipeCommand::Ping(epoch, frame))
+    }
+    fn command(&self, command: PipeCommand) -> Result<()> {
         self.commands
-            .try_send(PipeCommand::Send(epoch, frame))
+            .try_send(command)
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => {
                     HostError::Contract("execution pipe backpressure")
@@ -1292,15 +1335,35 @@ impl PipeWorker {
             }
         }
     }
+    /// When the newest whole frame of `epoch` arrived, if one did.
+    fn arrived(&self, epoch: u64) -> Option<i64> {
+        let arrival = *self.arrival.lock().ok()?;
+        arrival.and_then(|(id, at)| (id == epoch).then_some(at))
+    }
 }
 
 #[cfg(not(windows))]
-fn pipe_worker(_: ServiceKind, _: PipeOptions) -> Result<PipeWorker> {
+fn pipe_worker(_: ServiceKind, _: PipeOptions, _: Instant) -> Result<PipeWorker> {
     Err(HostError::Contract("named pipes require Windows"))
 }
 
+/// The execution pipe's worker, on its own OS thread and Tokio runtime.
+///
+/// It used to be a task on the service loop's single-threaded runtime, so it
+/// ran only while that loop awaited: a runner tick or any other step that held
+/// the loop for ~2 s (SHADOW_SLOW_STEP runner_tick 1.7~2.4 s; a Task Scheduler
+/// start at below-normal CPU, low I/O and low memory priority stalled execd's
+/// loop the same way) wrote no ping, answered no ping and read nothing. The
+/// peer then saw a silent connection and closed it as EXECUTION_PEER_TIMEOUT
+/// (`CLOSED_BY_HOST` on its side, `READ_FAILED`/`WRITE_FAILED` on this one), a
+/// frame half-written before the stall aged past the reader's half-frame
+/// deadline (`FRAME_REJECTED`), and the stalled side itself judged the peer's
+/// queued frames as silence. On its own thread the worker writes whole frames,
+/// reads, keeps the connection alive and stamps arrivals whatever the loop is
+/// doing; every protocol decision — handshake, ACK, replay, the timeout itself
+/// — stays the host's, on the loop.
 #[cfg(windows)]
-fn pipe_worker(kind: ServiceKind, options: PipeOptions) -> Result<PipeWorker> {
+fn pipe_worker(kind: ServiceKind, options: PipeOptions, origin: Instant) -> Result<PipeWorker> {
     use stock_ipc::{
         Execution,
         windows::{Endpoint, PipeIdentities},
@@ -1309,33 +1372,75 @@ fn pipe_worker(kind: ServiceKind, options: PipeOptions) -> Result<PipeWorker> {
     let identities = PipeIdentities::from_sids(&options.runtime_sid, &options.execd_sid)?;
     let (send, commands) = mpsc::channel(PIPE_QUEUE);
     let (events, receive) = mpsc::channel(PIPE_QUEUE);
-    tokio::spawn(async move {
-        let mut commands = commands;
-        let mut epoch = 0_u64;
-        while !events.is_closed() {
-            epoch += 1;
-            if kind == ServiceKind::Execd {
-                match endpoint.bind(&identities, IPC_TIMEOUT_NS) {
-                    Ok(mut pipe) => {
-                        // Dedicated task, so an absent client never stalls core heartbeat.
-                        if pipe.connect().await.is_ok() {
-                            serve_pipe(&mut pipe, epoch, &events, &mut commands).await;
-                        }
-                    }
-                    Err(_) => {
-                        let _ = events.send(PipeEvent::Disconnected(epoch)).await;
-                    }
-                }
-            } else if let Ok(mut pipe) = endpoint.open(IPC_TIMEOUT_NS) {
-                serve_pipe(&mut pipe, epoch, &events, &mut commands).await;
+    let arrival = Arrival::default();
+    let stamp = std::sync::Arc::clone(&arrival);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    std::thread::Builder::new()
+        .name("execution-pipe".into())
+        .spawn(move || {
+            // The thread is tiny and mostly parked in I/O; above its process's
+            // other threads, a busy or deprioritized process still answers.
+            // A refusal leaves it at the default, which is only slower.
+            // SAFETY: the pseudo-handle of the calling thread, no ownership.
+            unsafe {
+                use windows_sys::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+                };
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
             }
-            tokio::time::sleep(TICK).await;
-        }
-    });
+            runtime.block_on(async move {
+                let mut commands = commands;
+                let mut epoch = 0_u64;
+                while !events.is_closed() {
+                    epoch += 1;
+                    if kind == ServiceKind::Execd {
+                        match endpoint.bind(&identities, IPC_TIMEOUT_NS) {
+                            Ok(mut pipe) => {
+                                // Its own thread, so an absent client never stalls core heartbeat.
+                                if pipe.connect().await.is_ok() {
+                                    serve_pipe(
+                                        &mut pipe,
+                                        epoch,
+                                        &events,
+                                        &mut commands,
+                                        &stamp,
+                                        origin,
+                                    )
+                                    .await;
+                                }
+                            }
+                            Err(_) => {
+                                let _ = events.send(PipeEvent::Disconnected(epoch)).await;
+                            }
+                        }
+                    } else if let Ok(mut pipe) = endpoint.open(IPC_TIMEOUT_NS) {
+                        serve_pipe(&mut pipe, epoch, &events, &mut commands, &stamp, origin).await;
+                    }
+                    tokio::time::sleep(TICK).await;
+                }
+            });
+        })?;
     Ok(PipeWorker {
         commands: send,
         events: receive,
+        arrival,
     })
+}
+
+/// One whole frame within the IPC deadline, or why not.
+#[cfg(windows)]
+async fn write_within<P: tokio::io::AsyncWrite + Unpin>(
+    pipe: &mut stock_ipc::windows::Pipe<stock_ipc::Execution, P>,
+    frame: &stock_ipc::Frame,
+) -> std::result::Result<(), &'static str> {
+    let deadline = Duration::from_nanos(IPC_TIMEOUT_NS as u64);
+    match tokio::time::timeout(deadline, pipe.write_frame(frame)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err("WRITE_FAILED"),
+        Err(_) => Err("WRITE_DEADLINE"),
+    }
 }
 
 #[cfg(windows)]
@@ -1344,34 +1449,63 @@ async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     epoch: u64,
     events: &mpsc::Sender<PipeEvent>,
     commands: &mut mpsc::Receiver<PipeCommand>,
+    arrival: &Arrival,
+    origin: Instant,
 ) {
     use stock_ipc::DecodeEvent;
-    use tokio::time::timeout;
     if events.send(PipeEvent::Connected(epoch)).await.is_err() {
         return;
     }
+    // The host's own cadence, a quarter of the timeout: the keepalive only
+    // fills a gap the host's pings left, so a responsive loop sends all of them.
+    let keepalive_every = Duration::from_nanos(IPC_TIMEOUT_NS as u64 / 4);
+    // The host's ping, once it sent one on this connection — the first right
+    // behind its Hello, which is what makes it valid for the peer to answer
+    // (the peer reads the Hello first). The same bytes every time: a control
+    // frame carries no sequence (seq 1) and names only the session.
+    let mut keepalive: Option<stock_ipc::Frame> = None;
     let (mut last_read, mut last_write) = (Instant::now(), Instant::now());
+    // The loop's last command of any kind — it pings every quarter timeout
+    // while connected, so a live loop keeps this fresh (`KEEPALIVE_COVER`).
+    let mut commanded = Instant::now();
     let mut host = None;
     let cause = loop {
         // Never cancel a partial write to service a tick/read. Deadline failure
         // drops the whole connection; durable outbox drives the next replay.
         // Waiting for reads must not impose a tick delay on every write. This
-        // select cancels reads safely; writes run to completion or timeout.
+        // select cancels reads (and the keepalive's sleep) safely; writes run
+        // to completion or timeout.
+        let idle_until = tokio::time::Instant::from_std(last_write + keepalive_every);
         tokio::select! {
-            command = commands.recv() => match command {
+            command = commands.recv() => match command.inspect(|_| commanded = Instant::now()) {
                 Some(PipeCommand::Close(id, reason, gap)) if id == epoch => {
                     host = Some((reason, gap));
                     break "CLOSED_BY_HOST";
                 }
                 Some(PipeCommand::Send(id, frame)) if id == epoch => {
-                    match timeout(Duration::from_nanos(IPC_TIMEOUT_NS as u64), pipe.write_frame(&frame)).await {
-                        Ok(Ok(())) => last_write = Instant::now(),
-                        Ok(Err(_)) => break "WRITE_FAILED",
-                        Err(_) => break "WRITE_DEADLINE",
+                    if let Err(cause) = write_within(pipe, &frame).await {
+                        break cause;
                     }
+                    last_write = Instant::now();
+                },
+                Some(PipeCommand::Ping(id, frame)) if id == epoch => {
+                    if let Err(cause) = write_within(pipe, &frame).await {
+                        break cause;
+                    }
+                    last_write = Instant::now();
+                    keepalive = Some(frame);
                 },
                 None => break "HOST_GONE",
                 _ => {},
+            },
+            () = tokio::time::sleep_until(idle_until),
+                if keepalive.is_some() && commanded.elapsed() < KEEPALIVE_COVER => {
+                if let Some(frame) = keepalive.as_ref() {
+                    if let Err(cause) = write_within(pipe, frame).await {
+                        break cause;
+                    }
+                    last_write = Instant::now();
+                }
             },
             decoded = pipe.read() => {
                 let Ok(decoded) = decoded else { break "READ_FAILED"; };
@@ -1379,9 +1513,15 @@ async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 for event in decoded {
                     match event {
                         DecodeEvent::Frame(frame) => {
-                            last_read = Instant::now();
                             if events.send(PipeEvent::Frame(epoch, frame)).await.is_err() {
                                 return;
+                            }
+                            // After the frame is queued: an arrival names a
+                            // frame the host will take.
+                            last_read = Instant::now();
+                            let at = i64::try_from(origin.elapsed().as_nanos()).unwrap_or(i64::MAX);
+                            if let Ok(mut newest) = arrival.lock() {
+                                *newest = Some((epoch, at));
                             }
                         }
                         DecodeEvent::Reject(_) => {
@@ -1400,10 +1540,10 @@ async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         }
     };
     // Why a connection ended, once per connection: the health document says
-    // only that the peer went away.
-    // `since_read_ms`/`since_write_ms`: the last whole frame this worker took
-    // off / wrote to the pipe — a peer that kept talking while the host judged
-    // it silent shows here, beside the host's reason and its loop gap.
+    // only that the peer went away. `since_read_ms`/`since_write_ms`: the last
+    // whole frame this worker took off / wrote to the pipe — a peer that kept
+    // talking while the host judged it silent shows here, beside the host's
+    // reason and its loop gap.
     let (host_reason, loop_gap_ms) = host.unzip();
     eprintln!(
         "{}",

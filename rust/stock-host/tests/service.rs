@@ -1453,6 +1453,31 @@ fn handshake_deadline_is_enforced_even_when_peer_never_sends_any_bytes() {
     assert!(host.receive_frame(hello, now(82)).is_err());
 }
 
+/// A frame the transport took off the connection while the loop was busy
+/// counts from its arrival, not from when the loop gets to it — and silence
+/// past the timeout from the newest arrival still times the peer out.
+#[test]
+fn a_queued_arrival_is_liveness_but_silence_after_it_still_times_out() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Runtime, 0);
+    // No connection: an arrival opens nothing and moves nothing.
+    host.note_peer_traffic(70);
+    host.begin_connection(now(1)).unwrap();
+    // Arrived at 60; the loop's next step is at 100, past 1 + 80.
+    host.note_peer_traffic(60);
+    // An older arrival never moves liveness back.
+    host.note_peer_traffic(10);
+    let snapshot = host.tick(now(100), Vec::new(), false).unwrap();
+    assert_eq!(snapshot.fault, Some("AWAITING_EXECUTION_HANDSHAKE"));
+    let snapshot = host.tick(now(140), Vec::new(), false).unwrap();
+    assert_eq!(snapshot.fault, Some("EXECUTION_PEER_TIMEOUT"));
+    // Disconnected: a late arrival of the dropped connection revives nothing.
+    host.note_peer_traffic(139);
+    let snapshot = host.tick(now(141), Vec::new(), false).unwrap();
+    assert_eq!(snapshot.fault, Some("EXECUTION_PEER_TIMEOUT"));
+    assert!(!snapshot.execution_connected);
+}
+
 #[test]
 fn clean_shutdown_restarts_without_dirty_marker() {
     let dir = Temp::new();
