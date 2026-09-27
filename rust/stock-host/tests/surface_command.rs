@@ -554,6 +554,9 @@ fn scrub(value: &mut Value, key: Option<&str>) {
         Value::String(text) => {
             if key == Some("csrf_token") {
                 *text = "<token>".into();
+            } else if key == Some("date") && text.len() == 10 && text.as_bytes()[4] == b'-' {
+                // `today.date` is the wall-clock trading date of the run.
+                *text = "<today>".into();
             } else if text.starts_with("<state>") {
                 *text = text.replace('\\', "/");
             } else if key.is_some_and(|k| k == "at" || k.ends_with("_at"))

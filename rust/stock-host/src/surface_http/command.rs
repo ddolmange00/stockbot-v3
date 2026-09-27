@@ -1615,7 +1615,7 @@ pub(super) fn check_headers(gate: &Gate, headers: &HeaderMap) -> Result<(), Refu
                 "명령은 이 서버가 준 페이지에서만(Origin 없음)",
             )
         })?;
-    if origin != format!("http://{host}") {
+    if origin != format!("http://{host}") && !super::server::proxied_same_origin(origin, host) {
         return Err(forbidden(
             "ORIGIN_REFUSED",
             "명령은 이 서버가 준 페이지에서만(Origin 이 이 서버와 다름)",

@@ -1116,24 +1116,46 @@ pub fn allow_hosts(names: Vec<String>) -> Result<(), String> {
         .map_err(|_| "allowed hosts are already set".to_string())
 }
 
-/// The host part of a `Host`/authority value is `127.0.0.1`, `localhost`,
-/// `[::1]` or a name the operator allowed ([`allow_hosts`]).
-fn loopback_authority(authority: &str) -> bool {
+/// The host name of a `Host`/authority value, lower-cased, without its port.
+fn authority_host(authority: &str) -> Option<String> {
     let host = if let Some(rest) = authority.strip_prefix('[') {
-        match rest.split_once(']') {
-            Some((inner, _)) => inner,
-            None => return false,
-        }
+        rest.split_once(']')?.0
     } else {
         authority
             .rsplit_once(':')
             .map_or(authority, |(host, _)| host)
     };
-    let host = host.to_ascii_lowercase();
-    matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1")
-        || ALLOWED_HOSTS
-            .get()
-            .is_some_and(|allowed| allowed.contains(&host))
+    Some(host.to_ascii_lowercase())
+}
+
+/// The host part of a `Host`/authority value is `127.0.0.1`, `localhost`,
+/// `[::1]` or a name the operator allowed ([`allow_hosts`]).
+fn loopback_authority(authority: &str) -> bool {
+    let Some(host) = authority_host(authority) else {
+        return false;
+    };
+    matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") || operator_allowed(&host)
+}
+
+fn operator_allowed(host: &str) -> bool {
+    ALLOWED_HOSTS
+        .get()
+        .is_some_and(|allowed| allowed.iter().any(|name| name == host))
+}
+
+/// A page served through the operator's TLS proxy for an allowed name
+/// (`tailscale serve` → `https://<name>:<port>` in front of this server): its
+/// `Origin` is `https://<name>[:port]` while the proxied `Host` names the same
+/// host. Same host name, an operator-allowed name, and https — the proxy's
+/// port is not this server's, so ports are not compared.
+pub(super) fn proxied_same_origin(origin: &str, host: &str) -> bool {
+    let Some(authority) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    match (authority_host(authority), authority_host(host)) {
+        (Some(origin_host), Some(host)) => origin_host == host && operator_allowed(&host),
+        _ => false,
+    }
 }
 
 /// Every request must address this machine by a loopback name: a page on

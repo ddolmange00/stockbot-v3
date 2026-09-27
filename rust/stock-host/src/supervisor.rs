@@ -913,12 +913,21 @@ impl Supervisor {
         {
             return;
         }
+        let previous = self.legacy.is_fail().then(|| self.legacy.refusal());
         self.scan_legacy();
         if self.legacy.is_fail() {
             // Health FAIL, not an automatic shutdown: tearing a running platform
             // down would itself break the pending work §9-4 protects. The
             // refusal is published and `stockctl health` exits non-zero.
             self.fault = Some(self.legacy.refusal());
+            self.publish(true);
+        } else if previous.is_some() && self.fault == previous {
+            // The daemon that was seen is gone (a short-lived process whose
+            // command line carried a marker): the fault this scan raised is
+            // withdrawn by the scan that no longer observes it, so health does
+            // not report a machine state that has ended. A fault from anything
+            // else is left as it is.
+            self.fault = None;
             self.publish(true);
         }
     }

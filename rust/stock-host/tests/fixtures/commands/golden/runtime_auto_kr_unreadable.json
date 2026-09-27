@@ -94,7 +94,7 @@
     },
     "timeline": [],
     "today": {
-      "date": "2026-09-27",
+      "date": "<today>",
       "fills": null,
       "fills_blank_reason": "execution.sqlite 를 읽지 못함",
       "no_trade_total": null
