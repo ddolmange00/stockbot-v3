@@ -37,7 +37,10 @@ from typing import Any
 
 from stockbot.analysis.semantic.digest import (
     EXCERPT_CHARS,
+    ClassifyFn,
     cached_digest,
+    classification_input,
+    classify_direction,
     digest_view,
     input_fingerprint,
     produce_digest,
@@ -278,6 +281,7 @@ def run(
     llm: LlmAvailability,
     http_get: HttpGet,
     chat_fn: ChatFn | None = None,
+    classify_fn: ClassifyFn | None = None,
     max_fetch: int = 12,
     max_llm: int = 6,
     llm_min_importance: str = "INFO",
@@ -340,7 +344,7 @@ def run(
     fetch_left = max(0, max_fetch)
     llm_left = max(0, max_llm)
     llm_floor = _RANK.get(llm_min_importance, _RANK["INFO"])
-    counts = {"articles": len(ordered), "bodies": 0, "fetched": 0, "refused": 0,
+    counts = {"articles": len(ordered), "direction_decided": 0, "direction_undecided": 0, "direction_unavailable": 0, "bodies": 0, "fetched": 0, "refused": 0,
               "fetch_failed": 0, "too_short": 0, "digests_produced": 0, "digests_cached": 0,
               "digests_unavailable": 0, "digests_rejected": 0}
     items: dict[str, Any] = {}
@@ -428,6 +432,12 @@ def run(
                 else:
                     digest_block = {**digest_view(None), "status": "PENDING",
                                     "reason": "이번 실행 AI 메모 예산 소진 — 다음 실행"}
+        direction = None
+        if text:
+            state, basis = classification_input(article.title, digest_block.get("summary"), text)
+            direction = classify_direction(kind="NEWS", key=article.url, text=state, input_basis=basis,
+                                           cache_dir=digest_cache, classify_fn=classify_fn, now=now_iso)
+            counts[f"direction_{str(direction.get('status')).lower()}"] += 1
         mentioned = importance["basis"].get("matched") if importance["rule"] == "WATCHLIST_MENTION" else []
         items[article.url] = {
             "url": article.url,
@@ -447,8 +457,10 @@ def run(
             "facts": facts,
             "facts_revision": FACT_EXTRACTOR_REVISION,
             "digest": digest_block,
+            "direction": direction,
         }
-    partial = (counts["fetch_failed"] > 0 or counts["digests_unavailable"] > 0)
+    partial = (counts["fetch_failed"] > 0 or counts["digests_unavailable"] > 0
+               or counts["direction_unavailable"] > 0)
     record = {
         "schema": SCHEMA,
         "generated_at_utc": now_iso,

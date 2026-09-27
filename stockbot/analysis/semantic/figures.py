@@ -61,7 +61,8 @@ from stockbot.analysis.public_figure_feed import (
     interpret_public_figure_post,
 )
 from stockbot.analysis.public_figure_store import PUBLIC_FIGURE_STORE_FILENAME, PublicFigureStore
-from stockbot.analysis.semantic.llm import ChatFn, LlmAvailability
+from stockbot.analysis.semantic.digest import ClassifyFn, classification_input, classify_direction
+from stockbot.analysis.semantic.llm import ChatFn, LlmAvailability, ollama_chat
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 
 SCHEMA = "figure_semantic.v1"
@@ -175,6 +176,22 @@ def reaction_projection(cache_dir: Path, post_id: str, category: object, publish
     return interpret_post_reactions(category, record)
 
 
+def _tone(post: dict[str, Any], post_id: str, digest: dict[str, Any] | None, cache_dir: Path,
+          classify_fn: ClassifyFn | None, now_iso: str) -> dict[str, Any] | None:
+    """The post's tone label over its fetched original (none without one)."""
+    try:
+        doc = read_json_or_none(doc_cache_path(cache_dir, post_id))
+    except ValueError:
+        return None
+    text = doc.get("text") if isinstance(doc, dict) and doc.get("status") == "FETCHED" else None
+    if not isinstance(text, str) or not text.strip():
+        return None
+    summary = digest.get("summary") if isinstance(digest, dict) and digest.get("status") == "PRODUCED" else None
+    state, basis = classification_input(str(post.get("raw_title") or ""), summary, text)
+    return classify_direction(kind="FIGURE", key=post_id, text=state, input_basis=basis,
+                              cache_dir=cache_dir, classify_fn=classify_fn, now=now_iso)
+
+
 @dataclass
 class RunResult:
     record: dict[str, Any]
@@ -190,6 +207,7 @@ def run(
     now: datetime,
     llm: LlmAvailability,
     chat_fn: ChatFn | None = None,
+    classify_fn: ClassifyFn | None = None,
     feed_fetch: FetchText | None = None,
     doc_fetch: FetchText | None = None,
     reaction_fetch_json: FetchJson | None = None,
@@ -222,7 +240,8 @@ def run(
     digest_horizon = now_utc - timedelta(days=DIGEST_MAX_AGE_DAYS)
     reaction_horizon = now_utc - timedelta(days=REACTION_ELIGIBLE_DAYS)
     llm_left = max(0, max_llm)
-    counts = {"posts": len(posts), "shown": 0, "documents": 0, "digests_produced": 0,
+    counts = {"posts": len(posts), "shown": 0, "tone_decided": 0, "tone_undecided": 0,
+              "tone_unavailable": 0, "documents": 0, "digests_produced": 0,
               "digests_unavailable": 0, "digests_rejected": 0, "doc_transient": 0}
     eligible: list[tuple[dict[str, Any], str]] = []
     for post in posts:
@@ -261,7 +280,7 @@ def run(
         llm_left -= 1
         record = produce_public_figure_digest(
             post_id=post_id, title=str(post.get("raw_title") or "공식 원문"), document_text=text,
-            cache_dir=cache_dir, model=llm.model, chat_fn=chat_fn, now=now_iso,
+            cache_dir=cache_dir, model=llm.model, chat_fn=chat_fn or ollama_chat, now=now_iso,
         )
         if record.get("status") == "PRODUCED":
             counts["digests_produced"] += 1
@@ -285,6 +304,10 @@ def run(
         person = persons.get(str(post.get("person_id") or ""))
         url = str(post.get("source_url") or "")
         low = relevance == "LOW"
+        digest = None if low else digest_projection(cache_dir, post_id, llm=llm)
+        tone = None if low else _tone(post, post_id, digest, cache_dir, classify_fn, now_iso)
+        if tone is not None:
+            counts[f"tone_{str(tone.get('status')).lower()}"] += 1
         items[post_id] = {
             "post_id": post_id,
             "person_id": str(post.get("person_id") or ""),
@@ -300,14 +323,18 @@ def run(
             # Only the codes — the title template's sentences are not carried.
             "interpretation": {"category": category, "relevance": relevance or None,
                                "decision_use": interpretation.get("decision_use")},
-            "original_digest": None if low else digest_projection(cache_dir, post_id, llm=llm),
+            "original_digest": digest,
+            # The tone label is the calibrated classifier's (owner 2026-09-27), not the generated
+            # digest's stance: "AI 분류 — 매매 판단 아님" with its confidence, "판단 보류" below the bar.
+            "tone": tone,
             "reaction_reading": None if low else reaction_projection(
                 cache_dir, post_id, category, post.get("published_at_utc"), now_utc),
             "markets": person["markets"] if person else [],
             "market_basis": "SOURCE_REGISTRY" if person else None,
         }
     partial = (feed["status"] == "PARTIAL" or counts["digests_unavailable"] > 0
-               or counts["doc_transient"] > 0 or bool(reactions.get("transient_errors")))
+               or counts["doc_transient"] > 0 or bool(reactions.get("transient_errors"))
+               or counts["tone_unavailable"] > 0)
     record = {
         "schema": SCHEMA,
         "generated_at_utc": now_iso,

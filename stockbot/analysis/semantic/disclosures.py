@@ -38,7 +38,10 @@ from urllib.parse import urlparse
 from stockbot.analysis.filing_intelligence import build_filing_findings
 from stockbot.analysis.semantic.digest import (
     EXCERPT_CHARS,
+    ClassifyFn,
     cached_digest,
+    classification_input,
+    classify_direction,
     digest_view,
     input_fingerprint,
     produce_digest,
@@ -411,6 +414,7 @@ def run(
     now: datetime,
     llm: LlmAvailability,
     chat_fn: ChatFn | None = None,
+    classify_fn: ClassifyFn | None = None,
     dart_api_key: str | None = None,
     dart_get_bytes: DartGetBytes | None = None,
     sec_get_bytes: SecGetBytes | None = None,
@@ -446,7 +450,7 @@ def run(
     llm_floor = _RANK.get(llm_min_importance, _RANK["MEDIUM"])
     fetch_left = max(0, max_fetch)
     llm_left = max(0, max_llm)
-    counts = {"rows": len(rows), "documents": 0, "fetched": 0, "fetch_failed": 0,
+    counts = {"rows": len(rows), "direction_decided": 0, "direction_undecided": 0, "direction_unavailable": 0, "documents": 0, "fetched": 0, "fetch_failed": 0,
               "digests_produced": 0, "digests_cached": 0, "digests_unavailable": 0,
               "digests_rejected": 0}
     items: dict[str, Any] = {}
@@ -519,6 +523,12 @@ def run(
                 else:
                     digest_block = {**digest_view(None), "status": "PENDING",
                                     "reason": "이번 실행 AI 요약 예산 소진 — 다음 실행"}
+        direction = None
+        if doc.html and text.strip():
+            state, basis = classification_input(row.title, digest_block.get("summary"), text)
+            direction = classify_direction(kind="DISCLOSURE", key=row.key, text=state, input_basis=basis,
+                                           cache_dir=digest_cache, classify_fn=classify_fn, now=now_iso)
+            counts[f"direction_{str(direction.get('status')).lower()}"] += 1
         items[row.key] = {
             "key": row.key,
             "event_id": row.event_id,
@@ -535,11 +545,13 @@ def run(
             "facts_revision": FACT_EXTRACTOR_REVISION,
             "findings": findings,
             "digest": digest_block,
+            "direction": direction,
             "first_seen_at_utc": first_seen.get(row.key, now_iso),
         }
     partial = (
         (not llm.available and counts["documents"] > 0)
         or counts["fetch_failed"] > 0 or counts["digests_unavailable"] > 0
+        or counts["direction_unavailable"] > 0
     )
     record = {
         "schema": SCHEMA,

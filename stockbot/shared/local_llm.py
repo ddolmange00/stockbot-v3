@@ -23,15 +23,21 @@ DEFAULT_LOCAL_LLM_MODEL = "gemma4:12b"
 DEFAULT_LOCAL_EMBEDDING_MODEL = "qwen3-embedding:0.6b"
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
 OLLAMA_EMBED_URL = "http://localhost:11434/api/embed"
+# 2026-09-27 대표님 결정: 방향·어조 같은 **분류 라벨**은 Ollaya(보정 확률 분류기, ``ollaya serve``)가 맡는다
+# — 생성은 위 Ollama 가 필요할 때만 적재·즉시 해제(``stockbot.analysis.llm_runtime``).
+OLLAYA_DECIDE_URL = "http://127.0.0.1:11435/v1/systemone"
+DEFAULT_CLASSIFIER_MODEL = "laya:multilingual"
 # Keep every caller on one measured operating window.  Ollama reloads its ~10GB model server when
 # ``num_ctx`` changes, so ordinary requests stay at 20,480.  Losslessly compacted full-company
 # packets may step once to 22,528; native 32K was measured CPU-offloaded and about 3.6x slower.
 DEFAULT_LOCAL_LLM_CONTEXT_TOKENS = 20_480
 
 __all__ = [
+    "DEFAULT_CLASSIFIER_MODEL",
     "DEFAULT_LOCAL_EMBEDDING_MODEL",
     "DEFAULT_LOCAL_LLM_CONTEXT_TOKENS",
     "DEFAULT_LOCAL_LLM_MODEL",
     "OLLAMA_CHAT_URL",
     "OLLAMA_EMBED_URL",
+    "OLLAYA_DECIDE_URL",
 ]

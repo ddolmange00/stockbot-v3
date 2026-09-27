@@ -49,11 +49,7 @@ from stockbot.analysis.session_brief_inputs import (
     Session,
     iso_ns,
 )
-from stockbot.shared.local_llm import (
-    DEFAULT_LOCAL_LLM_CONTEXT_TOKENS,
-    DEFAULT_LOCAL_LLM_MODEL,
-    OLLAMA_CHAT_URL,
-)
+from stockbot.shared.local_llm import DEFAULT_LOCAL_LLM_CONTEXT_TOKENS, DEFAULT_LOCAL_LLM_MODEL
 from stockbot.shared.utils.text_hygiene import injection_reason
 
 logger = logging.getLogger(__name__)
@@ -374,19 +370,19 @@ ChatFn = Callable[[str, list[dict[str, str]], dict[str, Any]], Mapping[str, Any]
 
 
 def ollama_chat(model: str, messages: list[dict[str, str]], schema: dict[str, Any]) -> Mapping[str, Any]:
-    import httpx
+    """The shared on-demand runtime (``llm_runtime``): the server is started if it is down, the
+    machine-wide generation lock is held for the call, and the model unloads when it answers
+    (``keep_alive: 0``). Server/model/lock failure raises — :func:`produce` writes it as the gap."""
+    from stockbot.analysis import llm_runtime
 
-    response = httpx.post(
-        OLLAMA_CHAT_URL,
-        json={
-            "model": model, "messages": messages, "format": schema, "stream": False,
-            "think": False,  # schema JSON path: thinking tokens would eat the answer (local_llm note)
-            "options": {"temperature": 0.2, "num_ctx": DEFAULT_LOCAL_LLM_CONTEXT_TOKENS},
-        },
+    availability = llm_runtime.ensure_ollama(model)
+    if not availability.available:
+        raise llm_runtime.LlmUnavailable(availability.reason or "로컬 LLM 사용 불가")
+    return llm_runtime.ollama_chat(
+        model, messages, schema,
+        options={"temperature": 0.2, "num_ctx": DEFAULT_LOCAL_LLM_CONTEXT_TOKENS},
         timeout=_LLM_TIMEOUT_SEC,
     )
-    response.raise_for_status()
-    return response.json()
 
 
 class LlmUnusable(Exception):

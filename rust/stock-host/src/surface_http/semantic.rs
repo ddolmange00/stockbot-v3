@@ -394,19 +394,74 @@ fn meaning(item: &Map<String, Value>) -> Option<Value> {
     }))
 }
 
-/// `direction_risk` from a produced digest — the producer's labelled explanation.
+/// `direction_risk` — the producer's labelled explanation (risks) with its
+/// classified direction, when either exists.
+///
+/// The direction/tone itself is the producer's calibrated classification
+/// (`direction`, [`classified_stance`]) — the generated digest carries only
+/// the summary, key points and risks (owner 2026-09-27).
 fn explanation(item: &Map<String, Value>) -> Option<Value> {
-    let digest = produced(item)?;
-    let explanation = object(digest, "explanation")?;
-    Some(json!({
-        "label": explanation.get("label"),
-        "stance": explanation.get("direction"),
-        "stance_evidence": explanation.get("evidence"),
-        "risks": explanation.get("risks"),
-        "model": digest.get("model"),
-        "generated_at": time_of(digest, "created_at_utc"),
-        "basis": "AI_EXPLANATION",
-    }))
+    let digest = produced(item);
+    let direction = object(item, "direction");
+    if digest.is_none() && direction.is_none() {
+        return None;
+    }
+    let explanation = digest.and_then(|digest| object(digest, "explanation"));
+    let pick = |key: &str| {
+        explanation
+            .and_then(|explanation| explanation.get(key))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let mut out = Map::new();
+    out.insert("label".into(), pick("label"));
+    out.insert("risks".into(), pick("risks"));
+    out.insert("stance_evidence".into(), Value::Null);
+    out.insert(
+        "model".into(),
+        digest
+            .and_then(|digest| digest.get("model"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    out.insert(
+        "generated_at".into(),
+        digest.map_or(Value::Null, |digest| time_of(digest, "created_at_utc")),
+    );
+    out.insert("basis".into(), json!("AI_EXPLANATION"));
+    out.extend(classified_stance(direction));
+    Some(Value::Object(out))
+}
+
+/// The producer's calibrated direction/tone label as stance fields: the
+/// Korean label when `DECIDED`, "판단 보류" when `UNDECIDED` (confidence
+/// under the stated threshold), none when the classifier was unavailable —
+/// always with its status, confidence, threshold, label and reason.
+pub fn classified_stance(block: Option<&Map<String, Value>>) -> Map<String, Value> {
+    let get = |key: &str| {
+        block
+            .and_then(|block| block.get(key))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let status = block.and_then(|block| text(block, "status"));
+    let stance = match status {
+        Some("DECIDED" | "UNDECIDED") => get("label_ko"),
+        _ => Value::Null,
+    };
+    [
+        ("stance", stance),
+        ("stance_status", get("status")),
+        ("stance_confidence", get("confidence")),
+        ("stance_threshold", get("threshold")),
+        ("stance_label", get("basis_label")),
+        ("stance_model", get("model")),
+        ("stance_input_basis", get("input_basis")),
+        ("stance_reason", get("reason")),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_string(), value))
+    .collect()
 }
 
 /// The digest's key points as key changes (`text` + cited `fact_ids`).
@@ -539,12 +594,17 @@ pub fn apply_disclosure(row: &mut Value, lookup: Lookup<'_>) -> Option<String> {
     }
     drop.push(NO_DIGEST);
     drop.push(NO_DIRECTION);
-    match explanation(item) {
-        Some(explanation) => interp["direction_risk"] = explanation,
-        // One sentence for both AI slots, as the producer gave it (a summary
-        // already read by the legacy digest keeps its place).
-        None if legacy_meaning => add.push(digest_reason(item, "방향·리스크 AI 해석")),
-        None => add.push(digest_reason(item, "원문 AI 요약·해석")),
+    if let Some(explanation) = explanation(item) {
+        interp["direction_risk"] = explanation;
+    }
+    // One sentence for the generated slots, as the producer gave it (a summary
+    // already read by the legacy digest keeps its place).
+    if produced(item).is_none() {
+        add.push(if legacy_meaning {
+            digest_reason(item, "AI 위험 요인")
+        } else {
+            digest_reason(item, "원문 AI 요약·해석")
+        });
     }
     let reason = interp["blank_reason"].clone();
     interp["blank_reason"] = rewrite(&reason, &drop, &add);
@@ -751,16 +811,16 @@ pub fn apply_calendar(row: &mut Value, lookup: Lookup<'_>) {
                 "explanation": null,
                 "blank_reason": reading.get("reason"),
             });
-            if let Some(digest) = object(reading, "digest") {
-                let wrapper: Map<String, Value> =
-                    [("digest".to_string(), Value::Object(digest.clone()))]
-                        .into_iter()
-                        .collect();
+            let wrapper: Map<String, Value> = ["digest", "direction"]
+                .into_iter()
+                .filter_map(|key| Some((key.to_string(), reading.get(key)?.clone())))
+                .collect();
+            block["explanation"] = explanation(&wrapper).unwrap_or(Value::Null);
+            if object(reading, "digest").is_some() {
                 match meaning(&wrapper) {
                     Some(meaning) => {
                         block["summary"] = meaning;
                         block["key_points"] = key_points(&wrapper).unwrap_or(Value::Null);
-                        block["explanation"] = explanation(&wrapper).unwrap_or(Value::Null);
                     }
                     None => block["blank_reason"] = json!(digest_reason(&wrapper, "발표 AI 해석")),
                 }

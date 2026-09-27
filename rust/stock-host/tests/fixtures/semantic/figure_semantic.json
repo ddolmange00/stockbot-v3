@@ -8,7 +8,9 @@
     "model": "gemma4:12b",
     "reason": null,
     "runtime": "ollama",
-    "endpoint": "http://localhost:11434/api/chat"
+    "endpoint": "http://localhost:11434/api/chat",
+    "keep_alive": "0 (on demand)",
+    "started_server": false
   },
   "registry": {
     "source": "public_figure_sources.json",
@@ -46,6 +48,9 @@
   "counts": {
     "posts": 2,
     "shown": 1,
+    "tone_decided": 1,
+    "tone_undecided": 0,
+    "tone_unavailable": 0,
     "documents": 1,
     "digests_produced": 1,
     "digests_unavailable": 0,
@@ -73,6 +78,7 @@
         "decision_use": "CONTEXT_ONLY"
       },
       "original_digest": null,
+      "tone": null,
       "reaction_reading": null,
       "markets": [
         "US",
@@ -118,6 +124,23 @@
         "source_truncated": false,
         "source_read_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260923a.htm",
         "authority": "CONTEXT_ONLY"
+      },
+      "tone": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "7f02be88a5429cd9",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "DECIDED",
+        "label": "neutral",
+        "confidence": 0.81,
+        "probabilities": {
+          "neutral": 0.81
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": null,
+        "label_ko": "중립"
       },
       "reaction_reading": {
         "confirmation": "PENDING",

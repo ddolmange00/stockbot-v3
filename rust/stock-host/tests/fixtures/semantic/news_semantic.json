@@ -29,7 +29,9 @@
     "model": "gemma4:12b",
     "reason": null,
     "runtime": "ollama",
-    "endpoint": "http://localhost:11434/api/chat"
+    "endpoint": "http://localhost:11434/api/chat",
+    "keep_alive": "0 (on demand)",
+    "started_server": false
   },
   "allowlist": {
     "source": "news_body_sources.json",
@@ -132,6 +134,9 @@
   "first_seen_basis": "이 생산자가 기사 주소를 처음 본 실행 시각(실행 주기 해상도)",
   "counts": {
     "articles": 12,
+    "direction_decided": 0,
+    "direction_undecided": 4,
+    "direction_unavailable": 0,
     "bodies": 4,
     "fetched": 5,
     "refused": 7,
@@ -186,7 +191,8 @@
         "key_points": null,
         "explanation": null,
         "source_truncated": null
-      }
+      },
+      "direction": null
     },
     "https://example.com/fed-holds": {
       "url": "https://example.com/fed-holds",
@@ -326,7 +332,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_news.v1",
+        "prompt_revision": "semantic_news.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -340,13 +346,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "914724279fe97c55",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "UNDECIDED",
+        "label": null,
+        "confidence": 0.55,
+        "probabilities": {
+          "negative": 0.55
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": "확신도 0.55 < 기준 0.70 — 판단 보류",
+        "label_ko": "판단 보류"
       }
     },
     "https://finnhub.io/api/news?id=0f3e2249080cb45434dcabf774b7c0917c8b512cc2c7c30464eb49761d7046b4": {
@@ -392,7 +413,8 @@
         "key_points": null,
         "explanation": null,
         "source_truncated": null
-      }
+      },
+      "direction": null
     },
     "https://finnhub.io/api/news?id=268e9edb92e5efb4a187a24f06b7d11008678dd44dab0736581ff9f9565126b3": {
       "url": "https://finnhub.io/api/news?id=268e9edb92e5efb4a187a24f06b7d11008678dd44dab0736581ff9f9565126b3",
@@ -437,7 +459,8 @@
         "key_points": null,
         "explanation": null,
         "source_truncated": null
-      }
+      },
+      "direction": null
     },
     "https://finnhub.io/api/news?id=29afb0d0da9a758635b415b21af875d0fd597d54c01f2d721169f070844a7f15": {
       "url": "https://finnhub.io/api/news?id=29afb0d0da9a758635b415b21af875d0fd597d54c01f2d721169f070844a7f15",
@@ -482,7 +505,8 @@
         "key_points": null,
         "explanation": null,
         "source_truncated": null
-      }
+      },
+      "direction": null
     },
     "https://finnhub.io/api/news?id=aca6c48f552a9639261e81be80a0412603bfc4bf03ae4c09439c566d0035c8ce": {
       "url": "https://finnhub.io/api/news?id=aca6c48f552a9639261e81be80a0412603bfc4bf03ae4c09439c566d0035c8ce",
@@ -619,7 +643,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_news.v1",
+        "prompt_revision": "semantic_news.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -633,13 +657,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "951a977c2c571ce3",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "UNDECIDED",
+        "label": null,
+        "confidence": 0.55,
+        "probabilities": {
+          "negative": 0.55
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": "확신도 0.55 < 기준 0.70 — 판단 보류",
+        "label_ko": "판단 보류"
       }
     },
     "https://news.example.com/a1": {
@@ -775,7 +814,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_news.v1",
+        "prompt_revision": "semantic_news.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -789,13 +828,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "57f98db1969cd2ce",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "UNDECIDED",
+        "label": null,
+        "confidence": 0.55,
+        "probabilities": {
+          "negative": 0.55
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": "확신도 0.55 < 기준 0.70 — 판단 보류",
+        "label_ko": "판단 보류"
       }
     },
     "https://news.example.com/a2": {
@@ -845,7 +899,8 @@
         "key_points": null,
         "explanation": null,
         "source_truncated": null
-      }
+      },
+      "direction": null
     },
     "https://www.cstimes.com/news/articleView.html?idxno=721781": {
       "url": "https://www.cstimes.com/news/articleView.html?idxno=721781",
@@ -902,7 +957,8 @@
         "key_points": null,
         "explanation": null,
         "source_truncated": null
-      }
+      },
+      "direction": null
     },
     "https://www.newsis.com/view/NISX20260923_0003801268": {
       "url": "https://www.newsis.com/view/NISX20260923_0003801268",
@@ -946,7 +1002,8 @@
         "key_points": null,
         "explanation": null,
         "source_truncated": null
-      }
+      },
+      "direction": null
     },
     "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111": {
       "url": "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111",
@@ -1003,7 +1060,8 @@
         "key_points": null,
         "explanation": null,
         "source_truncated": null
-      }
+      },
+      "direction": null
     },
     "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m": {
       "url": "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m",
@@ -1138,7 +1196,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_news.v1",
+        "prompt_revision": "semantic_news.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -1152,13 +1210,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "5f43a7481c73ae1b",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "UNDECIDED",
+        "label": null,
+        "confidence": 0.55,
+        "probabilities": {
+          "negative": 0.55
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": "확신도 0.55 < 기준 0.70 — 판단 보류",
+        "label_ko": "판단 보류"
       }
     }
   },

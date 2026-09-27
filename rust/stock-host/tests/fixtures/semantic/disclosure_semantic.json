@@ -22,7 +22,9 @@
     "model": "gemma4:12b",
     "reason": null,
     "runtime": "ollama",
-    "endpoint": "http://localhost:11434/api/chat"
+    "endpoint": "http://localhost:11434/api/chat",
+    "keep_alive": "0 (on demand)",
+    "started_server": false
   },
   "rule_version": "disclosure_importance.v1",
   "rule_table": {
@@ -145,6 +147,9 @@
   "receipt_time_note": "DART 는 접수일만 준다(list.json rcept_dt · 원문 ZIP 에 접수 시각 없음) — 시각을 만들지 않는다",
   "counts": {
     "rows": 14,
+    "direction_decided": 8,
+    "direction_undecided": 0,
+    "direction_unavailable": 0,
     "documents": 8,
     "fetched": 4,
     "fetch_failed": 0,
@@ -199,6 +204,7 @@
         "explanation": null,
         "source_truncated": null
       },
+      "direction": null,
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
     "KR:20260724000625": {
@@ -465,7 +471,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_disclosure.v1",
+        "prompt_revision": "semantic_disclosure.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -479,13 +485,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "545c80dd6cb86a24",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "DECIDED",
+        "label": "positive",
+        "confidence": 0.92,
+        "probabilities": {
+          "positive": 0.92
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": null,
+        "label_ko": "긍정적"
       },
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
@@ -534,6 +555,7 @@
         "explanation": null,
         "source_truncated": null
       },
+      "direction": null,
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
     "KR:20260730800103": {
@@ -581,6 +603,7 @@
         "explanation": null,
         "source_truncated": null
       },
+      "direction": null,
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
     "KR:20260821000616": {
@@ -628,6 +651,7 @@
         "explanation": null,
         "source_truncated": null
       },
+      "direction": null,
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
     "KR:20260922000333": {
@@ -676,6 +700,7 @@
         "explanation": null,
         "source_truncated": null
       },
+      "direction": null,
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
     "KR:20260922000444": {
@@ -943,7 +968,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_disclosure.v1",
+        "prompt_revision": "semantic_disclosure.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -957,13 +982,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "69f4b86e4ef50b8b",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "DECIDED",
+        "label": "positive",
+        "confidence": 0.92,
+        "probabilities": {
+          "positive": 0.92
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": null,
+        "label_ko": "긍정적"
       },
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
@@ -1576,7 +1616,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_disclosure.v1",
+        "prompt_revision": "semantic_disclosure.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -1590,13 +1630,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "2cd5babac644d74f",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "DECIDED",
+        "label": "positive",
+        "confidence": 0.92,
+        "probabilities": {
+          "positive": 0.92
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": null,
+        "label_ko": "긍정적"
       },
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
@@ -1857,7 +1912,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_disclosure.v1",
+        "prompt_revision": "semantic_disclosure.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -1871,13 +1926,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "c97f957f6e919da4",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "DECIDED",
+        "label": "positive",
+        "confidence": 0.92,
+        "probabilities": {
+          "positive": 0.92
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": null,
+        "label_ko": "긍정적"
       },
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
@@ -1926,6 +1996,7 @@
         "explanation": null,
         "source_truncated": null
       },
+      "direction": null,
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
     "US:0001045810-26-000069": {
@@ -2145,7 +2216,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_disclosure.v1",
+        "prompt_revision": "semantic_disclosure.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -2159,13 +2230,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "fd16986e9587fa57",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "DECIDED",
+        "label": "positive",
+        "confidence": 0.92,
+        "probabilities": {
+          "positive": 0.92
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": null,
+        "label_ko": "긍정적"
       },
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
@@ -2384,7 +2470,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_disclosure.v1",
+        "prompt_revision": "semantic_disclosure.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -2398,13 +2484,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "db70d1b47fedae26",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "DECIDED",
+        "label": "positive",
+        "confidence": 0.92,
+        "probabilities": {
+          "positive": 0.92
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": null,
+        "label_ko": "긍정적"
       },
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
@@ -2555,7 +2656,7 @@
         "status": "PRODUCED",
         "reason": null,
         "model": "gemma4:12b",
-        "prompt_revision": "semantic_disclosure.v1",
+        "prompt_revision": "semantic_disclosure.v2",
         "created_at_utc": "2026-09-23T02:58:00+00:00",
         "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
         "key_points": [
@@ -2569,13 +2670,28 @@
         ],
         "explanation": {
           "label": "AI 해석 — 매매 판단 아님",
-          "direction": "혼재",
-          "evidence": "원문 근거 문장(생성기 고정 응답)",
           "risks": [
             "원문이 밝힌 위험 요인(생성기 고정 응답)"
           ]
         },
         "source_truncated": false
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "bdd22777ad67a104",
+        "input_basis": "TITLE+AI_SUMMARY",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "DECIDED",
+        "label": "positive",
+        "confidence": 0.92,
+        "probabilities": {
+          "positive": 0.92
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": null,
+        "label_ko": "긍정적"
       },
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     },
@@ -2798,6 +2914,23 @@
         "key_points": null,
         "explanation": null,
         "source_truncated": null
+      },
+      "direction": {
+        "schema_version": "semantic_direction.v1",
+        "basis_label": "AI 분류 — 매매 판단 아님",
+        "input_fingerprint": "26ab4d2b2d9db749",
+        "input_basis": "TITLE+EXCERPT",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "status": "DECIDED",
+        "label": "positive",
+        "confidence": 0.92,
+        "probabilities": {
+          "positive": 0.92
+        },
+        "threshold": 0.7,
+        "model": "laya:multilingual",
+        "reason": null,
+        "label_ko": "긍정적"
       },
       "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
     }

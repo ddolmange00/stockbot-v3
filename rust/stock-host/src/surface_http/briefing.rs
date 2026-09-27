@@ -2104,7 +2104,18 @@ fn figure_item(view: &View<'_>, row: &Map<String, Value>, relevance: Option<Stri
     interpretation_reasons.extend(digest_reasons.0);
     let reaction = reaction_reading(row.get("reaction_reading"));
     // Direction and risk: the post's stance and the reading's code.
-    let direction_risk = if produced || !reaction.is_null() {
+    // A post from the figure producer carries its tone as a calibrated
+    // classification (plan/UI.md §24, "AI 분류 — 매매 판단 아님"): that label,
+    // never the generated digest's stance.
+    let direction_risk = if let Some(tone) = row.get("tone").and_then(Value::as_object) {
+        let mut block = semantic::classified_stance(Some(tone));
+        block.insert("stance_evidence".into(), Value::Null);
+        block.insert(
+            "confirmation".into(),
+            reaction.get("confirmation").cloned().unwrap_or(Value::Null),
+        );
+        Value::Object(block)
+    } else if produced || !reaction.is_null() {
         json!({
             "stance": digest_field("stance"),
             "stance_evidence": digest_field("stance_evidence"),

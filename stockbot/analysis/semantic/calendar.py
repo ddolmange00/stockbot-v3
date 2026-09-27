@@ -34,7 +34,10 @@ from typing import Any
 
 from stockbot.analysis.macro_interpretation import interpret_macro_release
 from stockbot.analysis.semantic.digest import (
+    ClassifyFn,
     cached_digest,
+    classification_input,
+    classify_direction,
     digest_view,
     input_fingerprint,
     produce_digest,
@@ -198,6 +201,7 @@ def run(
     now: datetime,
     llm: LlmAvailability,
     chat_fn: ChatFn | None = None,
+    classify_fn: ClassifyFn | None = None,
     release_days: int = 14,
     max_llm: int = 4,
     log: Callable[[str], None] = print,
@@ -277,7 +281,7 @@ def run(
         inputs["macro_releases"] = {"status": "MISSING"}
 
     llm_left = max(0, max_llm)
-    counts = {"rows": 0, "readings_produced": 0, "readings_cached": 0,
+    counts = {"rows": 0, "direction_decided": 0, "direction_undecided": 0, "direction_unavailable": 0, "readings_produced": 0, "readings_cached": 0,
               "readings_unavailable": 0, "readings_rejected": 0}
     release_floor = (now_utc - timedelta(days=release_days)).isoformat()
     for event in events:
@@ -364,6 +368,12 @@ def run(
                 else:
                     reading["digest"] = {**digest_view(None), "status": "PENDING",
                                          "reason": "이번 실행 AI 해석 예산 소진 — 다음 실행"}
+            title = f"{event.get('kind')} {event.get('data_period') or ''}".strip()
+            state, basis = classification_input(title, reading["digest"].get("summary"), text)
+            reading["direction"] = classify_direction(
+                kind="RELEASE", key=row_id, text=state, input_basis=basis, cache_dir=digest_cache,
+                classify_fn=classify_fn, now=now_iso)
+            counts[f"direction_{str(reading['direction'].get('status')).lower()}"] += 1
             item["release_reading"] = reading
         elif country != "KR":
             if event.get("actual") is not None:
@@ -375,7 +385,7 @@ def run(
                              "note": "해외 보조 일정은 숫자 예상치를 싣지 않음(원문 문자열만)"})
     counts["rows"] = len(items)
     no_input = all(block.get("status") != "READ" for block in inputs.values())
-    partial = counts["readings_unavailable"] > 0
+    partial = counts["readings_unavailable"] > 0 or counts["direction_unavailable"] > 0
     record = {
         "schema": SCHEMA,
         "generated_at_utc": now_iso,

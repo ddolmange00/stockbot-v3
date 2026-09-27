@@ -28,6 +28,7 @@ for _path in (_REPO, _REPO / "python"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+from stockbot.analysis import llm_runtime  # noqa: E402
 from stockbot.analysis.semantic import calendar  # noqa: E402
 from stockbot.analysis.semantic.job_runtime import (  # noqa: E402
     EXIT_NO_INPUT,
@@ -65,7 +66,12 @@ def main(argv: list[str] | None = None) -> int:
     now = lambda: datetime.now(UTC)  # noqa: E731
     log = JobLog(state_dir, JOB, now)
     try:
-        with run_lock(state_dir / "locks" / f"{JOB}.lock", time.time):
+        # One on-demand generation batch: the model is loaded at the first call (under the
+        # machine-wide lock) and unloaded when the job leaves the session.
+        with (
+            run_lock(state_dir / "locks" / f"{JOB}.lock", time.time),
+            llm_runtime.OllamaSession(args.model) as session,
+        ):
             llm = (LlmAvailability("UNAVAILABLE", args.model, "--no-llm 로 LLM 을 끈 실행")
                    if args.no_llm else probe(args.model))
             if not llm.available:
@@ -73,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
             result = calendar.run(
                 state_dir=state_dir, observe_dir=_anchored(args.observe_dir), now=now(), llm=llm,
                 release_days=args.release_days, max_llm=args.max_llm, log=log,
+                chat_fn=session.chat,
             )
     except RuntimeError as exc:
         log(f"[{JOB}] {exc}")

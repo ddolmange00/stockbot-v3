@@ -418,10 +418,10 @@ class LiveOllamaCallAttempted(BaseException):
 
 
 def _ollama_guarded_ports() -> frozenset[int]:
-    """가드 대상 포트 = 로컬 LLM 엔드포인트 상수(SSOT)에서 읽은 포트."""
-    from stockbot.shared.local_llm import OLLAMA_CHAT_URL, OLLAMA_EMBED_URL
+    """가드 대상 포트 = 로컬 LLM 엔드포인트 상수(SSOT)에서 읽은 포트(생성 Ollama · 분류 Ollaya)."""
+    from stockbot.shared.local_llm import OLLAMA_CHAT_URL, OLLAMA_EMBED_URL, OLLAYA_DECIDE_URL
 
-    ports = {urlsplit(url).port for url in (OLLAMA_CHAT_URL, OLLAMA_EMBED_URL)}
+    ports = {urlsplit(url).port for url in (OLLAMA_CHAT_URL, OLLAMA_EMBED_URL, OLLAYA_DECIDE_URL)}
     ports.discard(None)
     assert ports, "local_llm 엔드포인트 상수에서 포트를 못 읽었다 — 가드가 침묵 통과한다"
     return frozenset(int(port) for port in ports)

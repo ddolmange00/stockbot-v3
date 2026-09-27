@@ -1838,3 +1838,10 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 - 국장 지표 설문 예상치 = 공개 원천 없음 · 국장 발표값 = KOSIS 공개 API 미연결.
 - 인물 국장 발신처 = 후보 파일만(주소 미확인). 한국어 원문은 public_figure_digest 의 24,000자 발췌가 문맥 창을 넘을 수 있어(1토큰/자) 절단 폐기될 수 있다 — 등록 전 확인.
 - 기사 본문 허용 목록의 발행처 약관 검토(`review: UNREVIEWED_TERMS`) — 운영 전 확인.
+
+LLM 런타임(대표님 2026-09-27 결정 — ollaya.dev 검토 뒤, 이 절과 세션 브리핑에 공통):
+
+- **생성**(요약·핵심·위험 요인·세션 해설) = 로컬 Ollama `gemma4:12b` **필요할 때만 적재·즉시 해제** — `stockbot.analysis.llm_runtime`: 서버가 꺼져 있으면 `ollama serve` 를 띄우고 기다린다(못 띄우면 사유가 공백 칸) · 기계 전체 생성 잠금(파일 잠금, 대기 상한 900초 — 넘으면 "다른 작업이 쓰는 중" 공백) 아래에서만 부른다 · 단건 = `keep_alive: 0` · 작업 한 번 = 세션(첫 호출에 잠금·적재, 호출 사이 2분 유지, 작업 끝에 `keep_alive: 0` 해제 요청 + 잠금 해제 — 오류여도). 모델 적재 13.5~15 GB 라 상주시키지 않는다.
+- **방향·어조 라벨** = Ollaya `laya:multilingual`(보정 확률 분류기, `ollaya serve` 127.0.0.1:11435 `POST /v1/systemone`, `choice` 질문). 라벨은 **확신도 ≥ 0.70** 일 때만(`DECIDED`), 미만이면 "판단 보류"(`UNDECIDED` + 사유), 분류기 없음 = `UNAVAILABLE` + 사유(캐시 안 함 — 다음 실행 재시도). 표기 "AI 분류 — 매매 판단 아님" + 확신도·기준. 입력 = 제목 + (AI 요약, 없으면 원문 앞부분) 800자. 공시·뉴스 = 방향(긍정적·부정적·혼재·중립), 발표 = 위험자산에 대한 방향, 인물 = 통화정책 어조(완화적·긴축적·중립·혼재·해당 없음). 생성 모델은 더 이상 방향을 쓰지 않는다(프롬프트 판본 `semantic_*.v2`) — 인물은 생성 다이제스트의 `stance` 대신 이 분류를 보인다.
+- **중요도는 분류기로 정하지 않는다** — 실측(대형 실적 호조를 low 0.55 로 판정)대로 선언 규칙표 그대로.
+- 표면 모양: `direction_risk{label(생성 해설 라벨), risks, stance(분류 라벨 한국어 · 판단 보류), stance_status(DECIDED·UNDECIDED·UNAVAILABLE), stance_confidence, stance_threshold, stance_label("AI 분류 — 매매 판단 아님"), stance_model, stance_input_basis, stance_reason, stance_evidence: null, basis}` — 생성 해설이 없어도 분류가 있으면 싣는다. 발표 읽기 `release_reading.explanation` 도 같은 모양. 화면은 "〈stance_label〉 · 방향|어조 〈stance〉 (확신도 · 기준)"을 그대로 옮긴다(판정 계산 없음).

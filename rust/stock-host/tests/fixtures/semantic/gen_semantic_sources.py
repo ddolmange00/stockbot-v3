@@ -33,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[4]
 sys.path.insert(0, str(REPO))
 
+from stockbot.analysis.llm_runtime import classify_choice  # noqa: E402
 from stockbot.analysis.semantic import calendar, disclosures, figures, news  # noqa: E402
 from stockbot.analysis.semantic.llm import LlmAvailability  # noqa: E402
 from stockbot.analysis.semantic.source_fetch import RawResponse  # noqa: E402
@@ -50,6 +51,20 @@ def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+# The classifier stand-in: one fixed calibrated answer per question kind — disclosures decided
+# (0.92), news below the threshold (0.55 → "판단 보류"), releases decided, figure tone decided.
+_ANSWERS = {"shareholders": ("positive", 0.92), "article": ("negative", 0.55),
+            "economic release": ("positive", 0.88), "monetary-policy": ("neutral", 0.81)}
+
+
+def classify(state, *, question_id, instructions, criteria, threshold):
+    label, confidence = next(v for k, v in _ANSWERS.items() if k in instructions)
+    answer = {"answers": {question_id: {"type": "choice", "choice": label, "confidence": confidence,
+                                        "probabilities": {label: confidence}}}}
+    return classify_choice(state, question_id=question_id, instructions=instructions, criteria=criteria,
+                           threshold=threshold, post_fn=lambda _u, _b, _t: answer)
+
+
 def chat(model, messages, schema):
     props = schema["properties"]
     if "stance" in props:
@@ -62,7 +77,6 @@ def chat(model, messages, schema):
         ids = point.get("fact_ids", {}).get("items", {}).get("enum", [])
         body = {"summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
                 "key_points": [{"point": "원문에서 확인된 핵심 수치", **({"fact_ids": ids[:2]} if ids else {})}],
-                "direction": "혼재", "direction_evidence": "원문 근거 문장(생성기 고정 응답)",
                 "risks": ["원문이 밝힌 위험 요인(생성기 고정 응답)"]}
     return {"message": {"content": json.dumps(body, ensure_ascii=False)}, "prompt_eval_count": 3000}
 
@@ -102,7 +116,7 @@ def main() -> None:
                 return read(SEMANTIC_DOCS / "sec_ex99_1.htm").encode()
             return read(SEMANTIC_DOCS / "sec_8k_primary.htm").encode()
 
-        disclosures.run(observe_dir=observe, now=NOW, llm=LLM, chat_fn=chat, sec_get_bytes=sec,
+        disclosures.run(classify_fn=classify, observe_dir=observe, now=NOW, llm=LLM, chat_fn=chat, sec_get_bytes=sec,
                         max_fetch=20, max_llm=20, company_analysis_days=3650, log=lambda _m: None)
 
         # ── news: the fixture feeds + instrument news behind a fake web
@@ -146,7 +160,7 @@ def main() -> None:
                 return RawResponse(302, {"Location": "https://www.paywalled.example/story"}, b"")
             raise AssertionError(f"generator fetched an unexpected URL {url}")
 
-        news.run(state_dir=state, us_state_dir=us_state, observe_dir=observe, allowlist_path=allowlist,
+        news.run(classify_fn=classify, state_dir=state, us_state_dir=us_state, observe_dir=observe, allowlist_path=allowlist,
                  now=NOW, llm=LLM, http_get=web, chat_fn=chat, max_fetch=40, max_llm=40,
                  company_analysis_days=3650, log=lambda _m: None)
 
@@ -177,13 +191,13 @@ def main() -> None:
         receipts = [{"event_id": row["event_id"], "captured_at_utc": "2026-09-20T00:00:00Z",
                      "raw_sha256": hashlib.sha256(row["event_id"].encode()).hexdigest()} for row in ledger]
         MacroReleaseStore(state / "macro_releases.sqlite3").capture(ledger, receipts)
-        calendar.run(state_dir=state, observe_dir=observe, now=NOW, llm=LLM, chat_fn=chat,
+        calendar.run(classify_fn=classify, state_dir=state, observe_dir=observe, now=NOW, llm=LLM, chat_fn=chat,
                      release_days=30, log=lambda _m: None)
 
         # ── figures: the Fed registry entry over a fixture feed and statement page
         registry = root / "public_figure_sources.json"
         registry.write_text(read(REPO / "config" / "public_figure_sources.json"), encoding="utf-8")
-        figures.run(state_dir=state, observe_dir=observe, registry_path=registry, now=NOW, llm=LLM,
+        figures.run(classify_fn=classify, state_dir=state, observe_dir=observe, registry_path=registry, now=NOW, llm=LLM,
                     chat_fn=chat, feed_fetch=lambda _url: read(SEMANTIC_DOCS / "fed_press_feed.xml"),
                     doc_fetch=lambda _url: read(SEMANTIC_DOCS / "fed_statement.html"),
                     max_reactions=0, log=lambda _m: None)

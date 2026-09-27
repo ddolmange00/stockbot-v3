@@ -46,7 +46,14 @@ describe('§24 사건 결합 — 공시·뉴스·인물', () => {
     expect(dart.importance_rule?.rule_version).toBe('disclosure_importance.v1');
     const lines = directionLines(dart.interpretation!.direction_risk);
     expect(lines[0]).toBe(LABEL);
-    expect(lines).toContain('방향 혼재');
+    // 방향 = 보정 분류(Ollaya)의 라벨 + 서버가 준 확신도·기준 그대로.
+    expect(lines).toContain('AI 분류 — 매매 판단 아님 · 방향 긍정적 (확신도 0.92 · 기준 0.70)');
+    // 기준 미달 = 서버 값 "판단 보류".
+    const a1 = events.items.find((e) => e.type === 'NEWS' && e.source?.url === 'https://news.example.com/a1')!;
+    expect(directionLines(a1.interpretation!.direction_risk)).toContain('AI 분류 — 매매 판단 아님 · 방향 판단 보류 (확신도 0.55 · 기준 0.70)');
+    // 인물 어조도 분류 라벨(생성 해설의 입장이 아니다).
+    const figure = events.items.find((e) => e.type === 'FIGURE')!;
+    expect(directionLines(figure.interpretation!.direction_risk)[0]).toBe('AI 분류 — 매매 판단 아님 · 어조 중립 (확신도 0.81 · 기준 0.70)');
     expect(lines.some((l) => l.startsWith('위험 '))).toBe(true);
     expect(steps(dart.interpretation)[2]?.lines.length).toBe(1);
     const facts = factLines(dart.interpretation!.facts);
@@ -115,7 +122,8 @@ describe('§24 종목분석 공시·뉴스 탭 — 두 시장 같은 깊이', ()
       const env = parseOverview(envelope('ui.instrument_overview.v1', market === 'KR' ? 'e23a000000000003' : 'e23a000000000004', golden as Golden));
       if (env.data.content?.section !== 'news') throw new Error('news');
       const items = env.data.content.body.disclosures.items;
-      const read = items.find((i) => i.interpretation?.direction_risk !== null && i.interpretation?.direction_risk !== undefined);
+      // 생성 해설(라벨)이 있는 공시 — 해설 없이 분류만 있는 공시(중요도 INFO)는 라벨이 없다.
+      const read = items.find((i) => typeof i.interpretation?.direction_risk?.label === 'string');
       expect(read).toBeDefined();
       expect(directionLines(read!.interpretation!.direction_risk)[0]).toBe(LABEL);
       expect(factLines(read!.interpretation!.facts).length).toBeGreaterThan(0);

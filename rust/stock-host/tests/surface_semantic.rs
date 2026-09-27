@@ -30,6 +30,7 @@ use stock_host::surface_http::models::{Context, ModelOutput};
 use stock_host::surface_http::semantic::{self, SemanticOverlay, SemanticReader};
 
 const LABEL: &str = "AI 해석 — 매매 판단 아님";
+const CLASSIFIED: &str = "AI 분류 — 매매 판단 아님";
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/semantic")
@@ -204,6 +205,15 @@ fn the_join_carries_the_producers_facts_and_labelled_explanation_only() {
     let interp = &dart["interpretation"];
     assert_eq!(interp["direction_risk"]["label"], LABEL);
     assert_eq!(interp["direction_risk"]["basis"], "AI_EXPLANATION");
+    // The direction is the calibrated classifier's label, with its confidence
+    // and the threshold it cleared — not a generated sentence.
+    let risk = &interp["direction_risk"];
+    assert_eq!(risk["stance_label"], CLASSIFIED);
+    assert_eq!(risk["stance_status"], "DECIDED");
+    assert_eq!(risk["stance"], "긍정적");
+    assert_eq!(risk["stance_confidence"], 0.92);
+    assert_eq!(risk["stance_threshold"], 0.7);
+    assert!(risk["stance_evidence"].is_null());
     assert_eq!(interp["meaning"]["basis"], "DOCUMENT");
     let facts = interp["facts"].as_array().unwrap();
     assert!(!facts.is_empty());
@@ -248,6 +258,11 @@ fn the_join_carries_the_producers_facts_and_labelled_explanation_only() {
     );
     assert_eq!(a1["interpretation"]["meaning"]["basis"], "DOCUMENT");
     assert_eq!(a1["interpretation"]["direction_risk"]["label"], LABEL);
+    // Below the threshold the label is withheld: "판단 보류" with the reason.
+    let undecided = &a1["interpretation"]["direction_risk"];
+    assert_eq!(undecided["stance_status"], "UNDECIDED");
+    assert_eq!(undecided["stance"], "판단 보류");
+    assert!(text(&undecided["stance_reason"]).contains("0.55"));
     assert!(!text(&a1["blank_reason"]).contains("기사 본문 미수집"));
     let a2 = news_item(&events, "https://news.example.com/a2");
     assert!(a2["interpretation"].is_null());
@@ -268,6 +283,11 @@ fn the_join_carries_the_producers_facts_and_labelled_explanation_only() {
     for figure in &figures {
         assert_eq!(figure["markets"], serde_json::json!(["US", "KR"]));
         assert_eq!(figure["market_basis"], "SOURCE_REGISTRY");
+        // Tone = the classifier's label, never the generated digest's stance.
+        let tone = &figure["interpretation"]["direction_risk"];
+        assert_eq!(tone["stance_label"], CLASSIFIED);
+        assert_eq!(tone["stance"], "중립");
+        assert!(tone["stance_evidence"].is_null());
         assert!(!text(&figure["blank_reason"]).contains("시장 귀속 없음"));
     }
     assert_eq!(events["sources"]["semantic_figures"]["health"], "LIVE");
@@ -351,7 +371,11 @@ fn an_unavailable_llm_leaves_the_producers_reason_not_a_template() {
     let (_, events) = briefing_models(&repo, &overlay);
     let interp = &item(&events, "DART:20260923000222")["interpretation"];
     assert!(interp["meaning"].is_null());
-    assert!(interp["direction_risk"].is_null());
+    // No generated explanation (label, risks) — the classifier's label is its
+    // own producer and still stands.
+    assert!(interp["direction_risk"]["label"].is_null());
+    assert!(interp["direction_risk"]["risks"].is_null());
+    assert_eq!(interp["direction_risk"]["stance_label"], CLASSIFIED);
     assert_eq!(interp["status"], "UNAVAILABLE");
     // The facts still join — the deterministic layers did not need the LLM.
     assert!(!interp["facts"].as_array().unwrap().is_empty());

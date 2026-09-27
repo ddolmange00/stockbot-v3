@@ -29,7 +29,9 @@
     "model": "gemma4:12b",
     "reason": null,
     "runtime": "ollama",
-    "endpoint": "http://localhost:11434/api/chat"
+    "endpoint": "http://localhost:11434/api/chat",
+    "keep_alive": "0 (on demand)",
+    "started_server": false
   },
   "rule_version": "calendar_importance.v1",
   "rule_table": {
@@ -117,6 +119,9 @@
   },
   "counts": {
     "rows": 11,
+    "direction_decided": 1,
+    "direction_undecided": 0,
+    "direction_unavailable": 0,
     "readings_produced": 1,
     "readings_cached": 0,
     "readings_unavailable": 0,
@@ -453,7 +458,7 @@
           "status": "PRODUCED",
           "reason": null,
           "model": "gemma4:12b",
-          "prompt_revision": "semantic_release.v1",
+          "prompt_revision": "semantic_release.v2",
           "created_at_utc": "2026-09-23T02:58:00+00:00",
           "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
           "key_points": [
@@ -467,13 +472,28 @@
           ],
           "explanation": {
             "label": "AI 해석 — 매매 판단 아님",
-            "direction": "혼재",
-            "evidence": "원문 근거 문장(생성기 고정 응답)",
             "risks": [
               "원문이 밝힌 위험 요인(생성기 고정 응답)"
             ]
           },
           "source_truncated": false
+        },
+        "direction": {
+          "schema_version": "semantic_direction.v1",
+          "basis_label": "AI 분류 — 매매 판단 아님",
+          "input_fingerprint": "d6a528e6dd05e13b",
+          "input_basis": "TITLE+AI_SUMMARY",
+          "created_at_utc": "2026-09-23T02:58:00+00:00",
+          "status": "DECIDED",
+          "label": "positive",
+          "confidence": 0.88,
+          "probabilities": {
+            "positive": 0.88
+          },
+          "threshold": 0.7,
+          "model": "laya:multilingual",
+          "reason": null,
+          "label_ko": "긍정적"
         }
       }
     },

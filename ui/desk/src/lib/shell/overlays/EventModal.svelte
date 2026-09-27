@@ -16,7 +16,7 @@
   import { now } from '../../now.svelte';
   import { EVENT_TYPE_LABEL } from '../../pages/brief/EventLine.svelte';
   import { CAL_INTERP, calendarTitle, earningsEntries, interpValue, kstHm, reactionCell, reactionTable, withUnit } from '../../pages/brief/calendar';
-  import { STEP_LABELS, axisBasisLine, factLines, steps } from '../../pages/brief/event';
+  import { STEP_LABELS, axisBasisLine, directionLines, factLines, steps } from '../../pages/brief/event';
   import FactList from '../../pages/brief/FactList.svelte';
   import ValueView from '../../pages/brief/ValueView.svelte';
   import { jsonText } from '../../pages/brief/view';
@@ -248,14 +248,12 @@
           <h3 id="ev-{entry.id}-ai-release">{ex && typeof ex.label === 'string' ? ex.label : 'AI 해석 — 매매 판단 아님'}</h3>
           {#if sm && typeof sm.text === 'string'}
             <p class="ai">{sm.text}</p>
-            {#if ex}
-              <p class="ai">방향 {jsonText(ex.stance ?? null)} — {jsonText(ex.stance_evidence ?? null)}</p>
-              {#if Array.isArray(ex.risks)}{#each ex.risks as r, i (i)}<p class="ai">위험 {jsonText(r)}</p>{/each}{/if}
-            {/if}
             <p class="dim">발표 사실만 근거 · {jsonText(sm.model ?? null)}{typeof sm.generated_at === 'string' ? ` · ${kstStamp(sm.generated_at, now.ms)}` : ''}</p>
           {:else}
             <p class="dim">{typeof rr.blank_reason === 'string' ? rr.blank_reason : '발표 해석 없음'}</p>
           {/if}
+          <!-- 방향 = 보정 분류(AI 분류 — 확신도·기준 동봉, 기준 미달이면 판단 보류) · 위험 = 생성 해설. 라벨은 머리말에 이미 있다. -->
+          {#if ex}{#each directionLines(ex).filter((line) => line !== ex.label) as line, i (i)}<p class="ai">{line}</p>{/each}{/if}
         </section>
       {/if}
       {#if cal.earnings}

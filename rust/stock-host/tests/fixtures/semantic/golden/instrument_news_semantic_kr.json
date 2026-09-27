@@ -223,8 +223,15 @@
                 "risks": [
                   "원문이 밝힌 위험 요인(생성기 고정 응답)"
                 ],
-                "stance": "혼재",
-                "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+                "stance": "긍정적",
+                "stance_confidence": 0.92,
+                "stance_evidence": null,
+                "stance_input_basis": "TITLE+AI_SUMMARY",
+                "stance_label": "AI 분류 — 매매 판단 아님",
+                "stance_model": "laya:multilingual",
+                "stance_reason": null,
+                "stance_status": "DECIDED",
+                "stance_threshold": 0.7
               },
               "document": {
                 "chars": 785,
@@ -668,8 +675,15 @@
                 "risks": [
                   "원문이 밝힌 위험 요인(생성기 고정 응답)"
                 ],
-                "stance": "혼재",
-                "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+                "stance": "판단 보류",
+                "stance_confidence": 0.55,
+                "stance_evidence": null,
+                "stance_input_basis": "TITLE+AI_SUMMARY",
+                "stance_label": "AI 분류 — 매매 판단 아님",
+                "stance_model": "laya:multilingual",
+                "stance_reason": "확신도 0.55 < 기준 0.70 — 판단 보류",
+                "stance_status": "UNDECIDED",
+                "stance_threshold": 0.7
               },
               "document": {
                 "chars": 329,
@@ -781,7 +795,7 @@
                 "basis": "DOCUMENT",
                 "generated_at": "2026-09-23T02:58:00.000000Z",
                 "model": "gemma4:12b",
-                "prompt_revision": "semantic_news.v1",
+                "prompt_revision": "semantic_news.v2",
                 "source_truncated": false,
                 "text": "원문이 알린 사실의 요약(생성기 고정 응답)."
               },

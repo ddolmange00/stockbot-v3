@@ -95,7 +95,19 @@ export function directionLines(direction: JsonObject | null, reaction: EventReac
     const explained = textIn(direction, 'basis') === 'AI_EXPLANATION';
     if (label) out.push(label);
     const stance = textIn(direction, 'stance');
-    if (stance) out.push(`${explained ? '방향' : '입장'} ${stance}`);
+    // 방향·어조가 생산자의 보정 분류일 때(§24 — "AI 분류 — 매매 판단 아님") = 그 라벨 + 서버가 준 확신도·기준 그대로.
+    // 기준 미달이면 서버 값 "판단 보류", 분류기가 없었으면 서버 사유. 화면은 판정을 만들지 않는다.
+    const stanceLabel = textIn(direction, 'stance_label');
+    const conf = typeof direction.stance_confidence === 'number' ? direction.stance_confidence : null;
+    const bar = typeof direction.stance_threshold === 'number' ? direction.stance_threshold : null;
+    const noun = explained ? '방향' : stanceLabel ? '어조' : '입장';
+    if (stanceLabel) {
+      const measure = conf !== null ? ` (확신도 ${conf.toFixed(2)}${bar !== null ? ` · 기준 ${bar.toFixed(2)}` : ''})` : '';
+      const why = textIn(direction, 'stance_reason');
+      out.push(stance ? `${stanceLabel} · ${noun} ${stance}${measure}` : `${stanceLabel} · ${noun} 없음${why ? ` — ${why}` : ''}`);
+    } else if (stance) {
+      out.push(`${noun} ${stance}`);
+    }
     const evidence = Object.hasOwn(direction, 'stance_evidence') ? direction.stance_evidence : null;
     if (evidence !== null && evidence !== undefined) {
       out.push(...(Array.isArray(evidence) ? evidence.map((e) => `근거 ${jsonText(e, 160)}`) : [`근거 ${jsonText(evidence, 160)}`]));
