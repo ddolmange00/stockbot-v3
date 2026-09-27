@@ -50,7 +50,11 @@ import atlasRelationsKr005930 from '../../../../../rust/stock-host/tests/fixture
 import atlasRelationsKr088980 from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_kr_088980.json';
 import atlasRelationsUsNvda from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_us_nvda.json';
 import atlasLibrary from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/report_library.json';
-import type { RelationsRequest } from '../data/atlas';
+import atlasRelationsKr005380 from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_kr_005380.json';
+import atlasSectorTree from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/sector_tree.json';
+import atlasFieldKrElec from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/field_kr_elec.json';
+import atlasFieldUsSemis from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/field_us_semis.json';
+import type { FieldRequest, RelationsRequest } from '../data/atlas';
 import type { FactsRequest, FixtureVariant, ReportRequest, TopicId } from '../data/protocol';
 import type { RuntimeRequest } from '../data/runtime';
 import type { InstrumentRequest } from '../data/instrument';
@@ -172,6 +176,7 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
     case 'atlasMapUs':
     case 'atlasKnowledge':
     case 'atlasLibrary':
+    case 'atlasSectors':
       return atlasEnvelope(id);
     default: {
       const brief = GOLDEN_BRIEF[id];
@@ -329,11 +334,12 @@ function stage6Envelope(id: keyof typeof GOLDEN_STAGE6) {
  * §21 골든(`rust/stock-host/tests/fixtures/atlas/golden/` — `surface_atlas.rs` 가 합성 저장소·레이크·배포 설정을 읽어 만든
  * `data`·`files`). 저장소 경로는 `<repo>` 로 바뀌어 있다. 두 변형이 같은 골든을 쓴다.
  */
-const GOLDEN_ATLAS: Record<'atlasMapKr' | 'atlasMapUs' | 'atlasKnowledge' | 'atlasLibrary', { schema: string; golden: Golden; id: string }> = {
+const GOLDEN_ATLAS: Record<'atlasMapKr' | 'atlasMapUs' | 'atlasKnowledge' | 'atlasLibrary' | 'atlasSectors', { schema: string; golden: Golden; id: string }> = {
   atlasMapKr: { schema: 'ui.market_map.v1', golden: atlasMapKr as Golden, id: 'f1a0c3e5b7d92a01' },
   atlasMapUs: { schema: 'ui.market_map.v1', golden: atlasMapUs as Golden, id: 'f1a0c3e5b7d92a02' },
   atlasKnowledge: { schema: 'ui.knowledge.v1', golden: atlasKnowledge as Golden, id: 'f1a0c3e5b7d92a03' },
   atlasLibrary: { schema: 'ui.report_library.v1', golden: atlasLibrary as Golden, id: 'f1a0c3e5b7d92a04' },
+  atlasSectors: { schema: 'ui.sector_tree.v1', golden: atlasSectorTree as Golden, id: 'f1a0c3e5b7d92a05' },
 };
 
 /** 지도 골든이 평가된 시각(`surface_atlas.rs` `NOW_US`). */
@@ -350,7 +356,19 @@ export function fixtureRelations(req: RelationsRequest): unknown {
   if (req.market === 'KR' && req.code === '005930' && req.depth === 2) return wrap(atlasRelationsKr005930 as Golden, 'f1a0c3e5b7d92b01');
   if (req.market === 'US' && req.code.toUpperCase() === 'NVDA' && req.depth === 2) return wrap(atlasRelationsUsNvda as Golden, 'f1a0c3e5b7d92b02');
   if (req.market === 'KR' && req.code === '088980' && req.depth === 1) return wrap(atlasRelationsKr088980 as Golden, 'f1a0c3e5b7d92b03');
+  if (req.market === 'KR' && req.code === '005380' && req.depth === 1) return wrap(atlasRelationsKr005380 as Golden, 'f1a0c3e5b7d92b04');
   return null;
 }
 
-export const FIXTURE_RELATIONS_SCOPE = 'FIXTURE 골든 = 국장 005930(2단계) · 미장 NVDA(2단계) · 국장 088980(1단계) 세 건';
+export const FIXTURE_RELATIONS_SCOPE = 'FIXTURE 골든 = 국장 005930(2단계) · 미장 NVDA(2단계) · 국장 088980(1단계) · 국장 005380(1단계) 네 건';
+
+/** §21.1 분야 구성 골든 두 건(첫 쪽, 기본 30행) — 같은 분야의 첫 쪽만. */
+export function fixtureField(req: FieldRequest): unknown {
+  const wrap = (golden: Golden, id: string) => goldenEnvelope('ui.field_members.v1', id, ATLAS_GOLDEN_NOW, golden);
+  if (req.offset !== 0) return null;
+  if (req.market === 'KR' && req.id === 'KR:ELEC') return wrap(atlasFieldKrElec as Golden, 'f1a0c3e5b7d92c01');
+  if (req.market === 'US' && req.id === 'US:Technology|Semiconductors') return wrap(atlasFieldUsSemis as Golden, 'f1a0c3e5b7d92c02');
+  return null;
+}
+
+export const FIXTURE_FIELD_SCOPE = 'FIXTURE 골든 = 국장 KR:ELEC · 미장 US:Technology|Semiconductors 첫 쪽';

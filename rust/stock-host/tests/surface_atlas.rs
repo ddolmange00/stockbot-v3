@@ -431,7 +431,7 @@ fn near(value: &Value, expected: f64) {
     assert!((got - expected).abs() < 0.0006, "{got} vs {expected}");
 }
 
-fn rs_at<'a>(rs: &'a Value, window: u64) -> &'a Value {
+fn rs_at(rs: &Value, window: u64) -> &Value {
     rs.as_array()
         .unwrap()
         .iter()

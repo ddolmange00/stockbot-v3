@@ -35,6 +35,8 @@ export const ATLAS_SCHEMA = {
   relationshipGraph: 'ui.relationship_graph.v1',
   knowledge: 'ui.knowledge.v1',
   reportLibrary: 'ui.report_library.v1',
+  sectorTree: 'ui.sector_tree.v1',
+  fieldMembers: 'ui.field_members.v1',
 } as const;
 
 export type AtlasMarket = 'KR' | 'US';
@@ -355,6 +357,498 @@ export function parseMarketMap(raw: unknown): MarketMapEnvelope {
   return parseEnvelope(raw, ATLAS_SCHEMA.marketMap, parseMarketMapData);
 }
 
+// ─────────────────────────────── §21.1 상대강도 · 계층 공통 ───────────────────────────────
+
+/** 섹터·분야의 한 창(20·60세션) 상대강도 — 값은 서버 계산(%, 소수 셋째 자리), 없으면 null + 사유. */
+export interface GroupRsRow {
+  window: number;
+  return_pct: number | null;
+  /** 분야만(섹터 행은 null). */
+  vs_sector_pct: number | null;
+  vs_market_pct: number | null;
+  members_used: number;
+  blank_reason: string | null;
+}
+
+/** 종목 짧은 상대강도(선두·동료). */
+export interface PeerRsRow {
+  window: number;
+  return_pct: number | null;
+  vs_field_pct: number | null;
+  blank_reason: string | null;
+}
+
+/** 분야 구성 표의 종목 상대강도(분야 안 자리 포함). */
+export interface MemberRsRow extends PeerRsRow {
+  vs_sector_pct: number | null;
+  vs_market_pct: number | null;
+  rank_in_field: { rank: number; of: number } | null;
+}
+
+export interface TreePeer {
+  code: string;
+  name: string;
+  mcap: number | null;
+  /** 종목 중심 응답에서만 — 그 종목이 중심인가. */
+  is_center: boolean | null;
+  rs: PeerRsRow[];
+}
+
+export interface SectorRef {
+  id: string;
+  name: string;
+}
+
+function parseGroupRsRow(v: unknown, p: string): GroupRsRow {
+  const o = obj(v, p);
+  return {
+    window: count(has(o, 'window', p), `${p}.window`),
+    return_pct: numOrNull(has(o, 'return_pct', p), `${p}.return_pct`),
+    vs_sector_pct: numOrNull(opt(o, 'vs_sector_pct'), `${p}.vs_sector_pct`),
+    vs_market_pct: numOrNull(has(o, 'vs_market_pct', p), `${p}.vs_market_pct`),
+    members_used: count(has(o, 'members_used', p), `${p}.members_used`),
+    blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
+  };
+}
+
+function parsePeerRsRow(v: unknown, p: string): PeerRsRow {
+  const o = obj(v, p);
+  return {
+    window: count(has(o, 'window', p), `${p}.window`),
+    return_pct: numOrNull(has(o, 'return_pct', p), `${p}.return_pct`),
+    vs_field_pct: numOrNull(has(o, 'vs_field_pct', p), `${p}.vs_field_pct`),
+    blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
+  };
+}
+
+function parseRank(v: unknown, p: string): { rank: number; of: number } | null {
+  if (v === null) return null;
+  const o = obj(v, p);
+  return { rank: count(has(o, 'rank', p), `${p}.rank`), of: count(has(o, 'of', p), `${p}.of`) };
+}
+
+function parseMemberRsRow(v: unknown, p: string): MemberRsRow {
+  const o = obj(v, p);
+  return {
+    ...parsePeerRsRow(v, p),
+    vs_sector_pct: numOrNull(has(o, 'vs_sector_pct', p), `${p}.vs_sector_pct`),
+    vs_market_pct: numOrNull(has(o, 'vs_market_pct', p), `${p}.vs_market_pct`),
+    rank_in_field: parseRank(has(o, 'rank_in_field', p), `${p}.rank_in_field`),
+  };
+}
+
+function parseTreePeer(v: unknown, p: string): TreePeer {
+  const o = obj(v, p);
+  return {
+    code: str(has(o, 'code', p), `${p}.code`),
+    name: str(has(o, 'name', p), `${p}.name`),
+    mcap: numOrNull(has(o, 'mcap', p), `${p}.mcap`),
+    is_center: boolOrNull(opt(o, 'is_center'), `${p}.is_center`),
+    rs: list(has(o, 'rs', p), `${p}.rs`, parsePeerRsRow),
+  };
+}
+
+function parseSectorRef(v: unknown, p: string): SectorRef | null {
+  if (v === null) return null;
+  const o = obj(v, p);
+  return { id: str(has(o, 'id', p), `${p}.id`), name: str(has(o, 'name', p), `${p}.name`) };
+}
+
+/** 관계선 종류(§21.1) — 종류마다 층·출처와 시장별 상태. 생산자가 없으면 `NO_PRODUCER`(채우지 않는다). */
+export const EDGE_STATUSES = ['OK', 'EMPTY', 'NOT_READY', 'UNSUPPORTED', 'NO_PRODUCER'] as const;
+export type EdgeStatus = (typeof EDGE_STATUSES)[number];
+
+export interface EdgeKind {
+  kind: string;
+  level: 'SECTOR' | 'FIELD' | 'INSTRUMENT';
+  label: string;
+  source: string;
+  basis: string;
+  markets: { market: AtlasMarket; status: EdgeStatus; blank_reason: string | null }[];
+}
+
+function parseEdgeKind(v: unknown, p: string): EdgeKind {
+  const o = obj(v, p);
+  return {
+    kind: str(has(o, 'kind', p), `${p}.kind`),
+    level: oneOf(has(o, 'level', p), `${p}.level`, ['SECTOR', 'FIELD', 'INSTRUMENT'] as const),
+    label: str(has(o, 'label', p), `${p}.label`),
+    source: str(has(o, 'source', p), `${p}.source`),
+    basis: str(has(o, 'basis', p), `${p}.basis`),
+    markets: list(has(o, 'markets', p), `${p}.markets`, (m, q) => {
+      const x = obj(m, q);
+      return {
+        market: oneOf(has(x, 'market', q), `${q}.market`, ATLAS_MARKETS),
+        status: oneOf(has(x, 'status', q), `${q}.status`, EDGE_STATUSES),
+        blank_reason: strOrNull(has(x, 'blank_reason', q), `${q}.blank_reason`),
+      };
+    }),
+  };
+}
+
+// ─────────────────────────────── ui.sector_tree.v1 ───────────────────────────────
+
+export interface TaxonomyInfo {
+  schema: string;
+  version: string | null;
+  review: {
+    state: 'PROPOSED' | 'REVIEWED';
+    proposed_by: string | null;
+    proposed_at: string | null;
+    reviewed_by: string | null;
+    reviewed_at: string | null;
+    note: string | null;
+  } | null;
+  rule: string | null;
+  path: string;
+  status: 'OK' | 'MISSING' | 'UNREADABLE';
+  blank_reason: string | null;
+}
+
+export interface SectorRsMapRow {
+  sector: string;
+  name: string | null;
+  cap_weighted_return_pct: number | null;
+  market_return_pct: number | null;
+  rs_pct: number | null;
+  rank: number;
+  n_sectors: number;
+  member_count: number;
+  is_leading: boolean;
+  is_lagging: boolean;
+}
+
+export interface TreeMarket {
+  market: AtlasMarket;
+  status: 'READY' | 'NOT_READY';
+  blank_reason: string | null;
+  mcap_unit: string;
+  counts: { instruments: number; in_fields: number; unassigned: number; unmapped_fields: number; with_bars: number };
+  benchmark: { instrument_id: string | null; name: string | null; status: string; blank_reason: string | null };
+  as_of: string | null;
+  weight_basis: { source: string; as_of: string | null; note: string | null };
+  windows: { window: number; base_date: string | null; market_return_pct: number | null; blank_reason: string | null }[];
+  sector_rs_map: {
+    capability: string;
+    axis: string;
+    horizon_sessions: number;
+    as_of: string | null;
+    base_date: string | null;
+    members: number;
+    rows: SectorRsMapRow[];
+    runtime_binding: string;
+    runtime_binding_reason: string | null;
+    blank_reason: string | null;
+  };
+}
+
+export interface TreeSector {
+  id: string;
+  name: string;
+  us_sector: string;
+  markets: { market: AtlasMarket; fields: number; count: number; mcap_sum: number | null; rs: GroupRsRow[] }[];
+}
+
+export interface TreeField {
+  id: string;
+  market: AtlasMarket;
+  name: string;
+  name_status: 'OK' | 'UNRESOLVED';
+  /** 선언 섹터 id(없으면 null + 사유). */
+  sector: string | null;
+  sector_blank_reason: string | null;
+  source: { kind: 'KIS' | 'NASDAQ'; codes: string[] | null; us_sector: string | null; industry: string | null };
+  count: number;
+  mcap_known: number;
+  mcap_sum: number | null;
+  with_bars: number;
+  rs: GroupRsRow[];
+  leaders: TreePeer[];
+}
+
+export interface FieldEdge {
+  kind: string;
+  a: string;
+  b: string;
+  basis: string;
+  review_state: string | null;
+}
+
+export interface SectorTreeData {
+  status: 'READY' | 'NOT_READY';
+  blank_reason: string | null;
+  taxonomy: TaxonomyInfo;
+  windows: number[];
+  leaders_rule: string;
+  markets: TreeMarket[];
+  sectors: TreeSector[];
+  sectors_blank_reason: string | null;
+  fields: TreeField[];
+  field_edges: FieldEdge[];
+  field_edges_blank_reason: string | null;
+  edge_kinds: EdgeKind[];
+  defects: { source: string; key: string; reason: string }[];
+  gaps: Gap[];
+}
+
+export type SectorTreeEnvelope = Envelope<typeof ATLAS_SCHEMA.sectorTree, SectorTreeData>;
+
+function parseTaxonomy(v: unknown, p: string): TaxonomyInfo {
+  const o = obj(v, p);
+  const review = has(o, 'review', p);
+  return {
+    schema: str(has(o, 'schema', p), `${p}.schema`),
+    version: strOrNull(has(o, 'version', p), `${p}.version`),
+    review:
+      review === null
+        ? null
+        : (() => {
+            const r = obj(review, `${p}.review`);
+            const q = `${p}.review`;
+            return {
+              state: oneOf(has(r, 'state', q), `${q}.state`, ['PROPOSED', 'REVIEWED'] as const),
+              proposed_by: strOrNull(has(r, 'proposed_by', q), `${q}.proposed_by`),
+              proposed_at: strOrNull(has(r, 'proposed_at', q), `${q}.proposed_at`),
+              reviewed_by: strOrNull(has(r, 'reviewed_by', q), `${q}.reviewed_by`),
+              reviewed_at: strOrNull(has(r, 'reviewed_at', q), `${q}.reviewed_at`),
+              note: strOrNull(has(r, 'note', q), `${q}.note`),
+            };
+          })(),
+    rule: strOrNull(has(o, 'rule', p), `${p}.rule`),
+    path: str(has(o, 'path', p), `${p}.path`),
+    status: oneOf(has(o, 'status', p), `${p}.status`, ['OK', 'MISSING', 'UNREADABLE'] as const),
+    blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
+  };
+}
+
+function parseTreeMarket(v: unknown, p: string): TreeMarket {
+  const o = obj(v, p);
+  const c = obj(has(o, 'counts', p), `${p}.counts`);
+  const b = obj(has(o, 'benchmark', p), `${p}.benchmark`);
+  const w = obj(has(o, 'weight_basis', p), `${p}.weight_basis`);
+  const m = obj(has(o, 'sector_rs_map', p), `${p}.sector_rs_map`);
+  const mp = `${p}.sector_rs_map`;
+  const cnt = (k: string) => count(has(c, k, `${p}.counts`), `${p}.counts.${k}`);
+  return {
+    market: oneOf(has(o, 'market', p), `${p}.market`, ATLAS_MARKETS),
+    status: oneOf(has(o, 'status', p), `${p}.status`, ['READY', 'NOT_READY'] as const),
+    blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
+    mcap_unit: str(has(o, 'mcap_unit', p), `${p}.mcap_unit`),
+    counts: { instruments: cnt('instruments'), in_fields: cnt('in_fields'), unassigned: cnt('unassigned'), unmapped_fields: cnt('unmapped_fields'), with_bars: cnt('with_bars') },
+    benchmark: {
+      instrument_id: strOrNull(has(b, 'instrument_id', `${p}.benchmark`), `${p}.benchmark.instrument_id`),
+      name: strOrNull(has(b, 'name', `${p}.benchmark`), `${p}.benchmark.name`),
+      status: str(has(b, 'status', `${p}.benchmark`), `${p}.benchmark.status`),
+      blank_reason: strOrNull(has(b, 'blank_reason', `${p}.benchmark`), `${p}.benchmark.blank_reason`),
+    },
+    as_of: dateOrNull(has(o, 'as_of', p), `${p}.as_of`),
+    weight_basis: {
+      source: str(has(w, 'source', `${p}.weight_basis`), `${p}.weight_basis.source`),
+      as_of: dateOrNull(has(w, 'as_of', `${p}.weight_basis`), `${p}.weight_basis.as_of`),
+      note: strOrNull(opt(w, 'note'), `${p}.weight_basis.note`),
+    },
+    windows: list(has(o, 'windows', p), `${p}.windows`, (x, q) => {
+      const r = obj(x, q);
+      return {
+        window: count(has(r, 'window', q), `${q}.window`),
+        base_date: dateOrNull(has(r, 'base_date', q), `${q}.base_date`),
+        market_return_pct: numOrNull(has(r, 'market_return_pct', q), `${q}.market_return_pct`),
+        blank_reason: strOrNull(has(r, 'blank_reason', q), `${q}.blank_reason`),
+      };
+    }),
+    sector_rs_map: {
+      capability: str(has(m, 'capability', mp), `${mp}.capability`),
+      axis: str(has(m, 'axis', mp), `${mp}.axis`),
+      horizon_sessions: count(has(m, 'horizon_sessions', mp), `${mp}.horizon_sessions`),
+      as_of: dateOrNull(has(m, 'as_of', mp), `${mp}.as_of`),
+      base_date: dateOrNull(has(m, 'base_date', mp), `${mp}.base_date`),
+      members: count(has(m, 'members', mp), `${mp}.members`),
+      rows: list(has(m, 'rows', mp), `${mp}.rows`, (x, q) => {
+        const r = obj(x, q);
+        return {
+          sector: str(has(r, 'sector', q), `${q}.sector`),
+          name: strOrNull(has(r, 'name', q), `${q}.name`),
+          cap_weighted_return_pct: numOrNull(has(r, 'cap_weighted_return_pct', q), `${q}.cap_weighted_return_pct`),
+          market_return_pct: numOrNull(has(r, 'market_return_pct', q), `${q}.market_return_pct`),
+          rs_pct: numOrNull(has(r, 'rs_pct', q), `${q}.rs_pct`),
+          rank: count(has(r, 'rank', q), `${q}.rank`),
+          n_sectors: count(has(r, 'n_sectors', q), `${q}.n_sectors`),
+          member_count: count(has(r, 'member_count', q), `${q}.member_count`),
+          is_leading: has(r, 'is_leading', q) === true,
+          is_lagging: has(r, 'is_lagging', q) === true,
+        };
+      }),
+      runtime_binding: str(has(m, 'runtime_binding', mp), `${mp}.runtime_binding`),
+      runtime_binding_reason: strOrNull(opt(m, 'runtime_binding_reason'), `${mp}.runtime_binding_reason`),
+      blank_reason: strOrNull(has(m, 'blank_reason', mp), `${mp}.blank_reason`),
+    },
+  };
+}
+
+function parseSectorTreeData(raw: unknown, p: string): SectorTreeData {
+  const o = obj(raw, p);
+  return {
+    status: oneOf(has(o, 'status', p), `${p}.status`, ['READY', 'NOT_READY'] as const),
+    blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
+    taxonomy: parseTaxonomy(has(o, 'taxonomy', p), `${p}.taxonomy`),
+    windows: list(has(o, 'windows', p), `${p}.windows`, (v, q) => count(v, q)),
+    leaders_rule: str(has(o, 'leaders_rule', p), `${p}.leaders_rule`),
+    markets: list(has(o, 'markets', p), `${p}.markets`, parseTreeMarket),
+    sectors: list(has(o, 'sectors', p), `${p}.sectors`, (v, q): TreeSector => {
+      const s = obj(v, q);
+      return {
+        id: str(has(s, 'id', q), `${q}.id`),
+        name: str(has(s, 'name', q), `${q}.name`),
+        us_sector: str(has(s, 'us_sector', q), `${q}.us_sector`),
+        markets: list(has(s, 'markets', q), `${q}.markets`, (x, r) => {
+          const m = obj(x, r);
+          return {
+            market: oneOf(has(m, 'market', r), `${r}.market`, ATLAS_MARKETS),
+            fields: count(has(m, 'fields', r), `${r}.fields`),
+            count: count(has(m, 'count', r), `${r}.count`),
+            mcap_sum: numOrNull(has(m, 'mcap_sum', r), `${r}.mcap_sum`),
+            rs: list(has(m, 'rs', r), `${r}.rs`, parseGroupRsRow),
+          };
+        }),
+      };
+    }),
+    sectors_blank_reason: strOrNull(opt(o, 'sectors_blank_reason'), `${p}.sectors_blank_reason`),
+    fields: list(has(o, 'fields', p), `${p}.fields`, (v, q): TreeField => {
+      const f = obj(v, q);
+      const s = obj(has(f, 'source', q), `${q}.source`);
+      const sp = `${q}.source`;
+      const codes = has(s, 'codes', sp);
+      return {
+        id: str(has(f, 'id', q), `${q}.id`),
+        market: oneOf(has(f, 'market', q), `${q}.market`, ATLAS_MARKETS),
+        name: str(has(f, 'name', q), `${q}.name`),
+        name_status: oneOf(has(f, 'name_status', q), `${q}.name_status`, ['OK', 'UNRESOLVED'] as const),
+        sector: strOrNull(has(f, 'sector', q), `${q}.sector`),
+        sector_blank_reason: strOrNull(has(f, 'sector_blank_reason', q), `${q}.sector_blank_reason`),
+        source: {
+          kind: oneOf(has(s, 'kind', sp), `${sp}.kind`, ['KIS', 'NASDAQ'] as const),
+          codes: codes === null ? null : list(codes, `${sp}.codes`, str),
+          us_sector: strOrNull(has(s, 'us_sector', sp), `${sp}.us_sector`),
+          industry: strOrNull(has(s, 'industry', sp), `${sp}.industry`),
+        },
+        count: count(has(f, 'count', q), `${q}.count`),
+        mcap_known: count(has(f, 'mcap_known', q), `${q}.mcap_known`),
+        mcap_sum: numOrNull(has(f, 'mcap_sum', q), `${q}.mcap_sum`),
+        with_bars: count(has(f, 'with_bars', q), `${q}.with_bars`),
+        rs: list(has(f, 'rs', q), `${q}.rs`, parseGroupRsRow),
+        leaders: list(has(f, 'leaders', q), `${q}.leaders`, parseTreePeer),
+      };
+    }),
+    field_edges: list(has(o, 'field_edges', p), `${p}.field_edges`, (v, q) => {
+      const e = obj(v, q);
+      return {
+        kind: str(has(e, 'kind', q), `${q}.kind`),
+        a: str(has(e, 'a', q), `${q}.a`),
+        b: str(has(e, 'b', q), `${q}.b`),
+        basis: str(has(e, 'basis', q), `${q}.basis`),
+        review_state: strOrNull(has(e, 'review_state', q), `${q}.review_state`),
+      };
+    }),
+    field_edges_blank_reason: strOrNull(has(o, 'field_edges_blank_reason', p), `${p}.field_edges_blank_reason`),
+    edge_kinds: list(has(o, 'edge_kinds', p), `${p}.edge_kinds`, parseEdgeKind),
+    defects: list(has(o, 'defects', p), `${p}.defects`, (v, q) => {
+      const d = obj(v, q);
+      return { source: str(has(d, 'source', q), `${q}.source`), key: str(has(d, 'key', q), `${q}.key`), reason: str(has(d, 'reason', q), `${q}.reason`) };
+    }),
+    gaps: list(has(o, 'gaps', p), `${p}.gaps`, parseGap),
+  };
+}
+
+export function parseSectorTree(raw: unknown): SectorTreeEnvelope {
+  return parseEnvelope(raw, ATLAS_SCHEMA.sectorTree, parseSectorTreeData);
+}
+
+// ─────────────────────────────── ui.field_members.v1 ───────────────────────────────
+
+export interface FieldMember {
+  code: string;
+  name: string;
+  board: string;
+  mcap: number | null;
+  leader: boolean;
+  rs: MemberRsRow[];
+  lake: { status: string; last_date: string | null };
+  bot: { bound: boolean | null; candidates: number; held: number | null };
+}
+
+export interface FieldMembersData {
+  market: AtlasMarket;
+  field: { id: string; name: string; sector: SectorRef | null; count: number };
+  mcap_unit: string;
+  leaders_rule: string;
+  offset: number;
+  limit: number;
+  total: number;
+  next_offset: number | null;
+  members: FieldMember[];
+}
+
+export type FieldMembersEnvelope = Envelope<typeof ATLAS_SCHEMA.fieldMembers, FieldMembersData>;
+
+function parseFieldMembersData(raw: unknown, p: string): FieldMembersData {
+  const o = obj(raw, p);
+  const f = obj(has(o, 'field', p), `${p}.field`);
+  const fp = `${p}.field`;
+  return {
+    market: oneOf(has(o, 'market', p), `${p}.market`, ATLAS_MARKETS),
+    field: {
+      id: str(has(f, 'id', fp), `${fp}.id`),
+      name: str(has(f, 'name', fp), `${fp}.name`),
+      sector: parseSectorRef(has(f, 'sector', fp), `${fp}.sector`),
+      count: count(has(f, 'count', fp), `${fp}.count`),
+    },
+    mcap_unit: str(has(o, 'mcap_unit', p), `${p}.mcap_unit`),
+    leaders_rule: str(has(o, 'leaders_rule', p), `${p}.leaders_rule`),
+    offset: count(has(o, 'offset', p), `${p}.offset`),
+    limit: count(has(o, 'limit', p), `${p}.limit`),
+    total: count(has(o, 'total', p), `${p}.total`),
+    next_offset: intOrNull(has(o, 'next_offset', p), `${p}.next_offset`),
+    members: list(has(o, 'members', p), `${p}.members`, (v, q): FieldMember => {
+      const m = obj(v, q);
+      const lake = obj(has(m, 'lake', q), `${q}.lake`);
+      const bot = obj(has(m, 'bot', q), `${q}.bot`);
+      return {
+        code: str(has(m, 'code', q), `${q}.code`),
+        name: str(has(m, 'name', q), `${q}.name`),
+        board: str(has(m, 'board', q), `${q}.board`),
+        mcap: numOrNull(has(m, 'mcap', q), `${q}.mcap`),
+        leader: has(m, 'leader', q) === true,
+        rs: list(has(m, 'rs', q), `${q}.rs`, parseMemberRsRow),
+        lake: { status: str(has(lake, 'status', `${q}.lake`), `${q}.lake.status`), last_date: dateOrNull(has(lake, 'last_date', `${q}.lake`), `${q}.lake.last_date`) },
+        bot: {
+          bound: boolOrNull(has(bot, 'bound', `${q}.bot`), `${q}.bot.bound`),
+          candidates: count(has(bot, 'candidates', `${q}.bot`), `${q}.bot.candidates`),
+          held: intOrNull(has(bot, 'held', `${q}.bot`), `${q}.bot.held`),
+        },
+      };
+    }),
+  };
+}
+
+export function parseFieldMembers(raw: unknown): FieldMembersEnvelope {
+  return parseEnvelope(raw, ATLAS_SCHEMA.fieldMembers, parseFieldMembersData);
+}
+
+/** 분야 구성 한 쪽 요청(요청 한 번 — 주제가 아니다). */
+export interface FieldRequest {
+  market: AtlasMarket;
+  id: string;
+  offset: number;
+  limit: number;
+}
+
+export const FIELD_PATH = '/api/v1/atlas/field';
+
+export function fieldPath(req: FieldRequest): string {
+  const q = new URLSearchParams({ market: req.market, id: req.id, offset: String(req.offset), limit: String(req.limit) });
+  return `${FIELD_PATH}?${q.toString()}`;
+}
+
 // ─────────────────────────────── ui.relationship_graph.v1 ───────────────────────────────
 
 export interface GroupRef {
@@ -428,6 +922,118 @@ export interface RelationshipGraphData {
   links_blank_reason: string | null;
   link_kinds: LinkKind[];
   gaps: Gap[];
+  // ── §21.1 계층·상대강도(2026-09-27) ──
+  path: {
+    sector: SectorRef | null;
+    sector_blank_reason: string | null;
+    field: { id: string; name: string; market: AtlasMarket } | null;
+    field_blank_reason: string | null;
+  };
+  memberships: { kind: 'FIELD' | 'SECTOR_ETF' | 'US_INDUSTRY'; id: string; name: string | null; sector: string | null; source: string; as_of: string | null }[];
+  /** 소속들이 가리키는 선언 섹터 id(둘 이상이면 여러 섹터에 걸친 종목). */
+  sectors_spanned: string[];
+  rs: InstrumentRs | null;
+  field_peers: {
+    field_id: string | null;
+    total: number;
+    leaders: TreePeer[];
+    below: TreePeer[];
+    below_truncated: boolean;
+    blank_reason: string | null;
+  };
+  counterparts: Counterpart[];
+  edge_kinds: EdgeKind[];
+}
+
+export interface InstrumentRsWindow {
+  window: number;
+  base_date: string | null;
+  return_pct: number | null;
+  field_return_pct: number | null;
+  sector_return_pct: number | null;
+  market_return_pct: number | null;
+  vs_field_pct: number | null;
+  vs_sector_pct: number | null;
+  vs_market_pct: number | null;
+  field_vs_sector_pct: number | null;
+  sector_vs_market_pct: number | null;
+  rank_in_field: { rank: number; of: number } | null;
+  blank_reason: string | null;
+}
+
+export interface InstrumentRs {
+  as_of: string | null;
+  benchmark: { instrument_id: string | null; name: string | null };
+  weight_basis: { source: string; as_of: string | null; note: string | null };
+  windows: InstrumentRsWindow[];
+  blank_reason: string | null;
+}
+
+export interface Counterpart {
+  field: { id: string; market: AtlasMarket; name: string; sector: SectorRef | null };
+  basis: string;
+  review_state: string | null;
+  count: number;
+  rs: GroupRsRow[];
+  leaders: TreePeer[];
+}
+
+function parseInstrumentRs(v: unknown, p: string): InstrumentRs | null {
+  if (v === null) return null;
+  const o = obj(v, p);
+  const b = obj(has(o, 'benchmark', p), `${p}.benchmark`);
+  const w = obj(has(o, 'weight_basis', p), `${p}.weight_basis`);
+  return {
+    as_of: dateOrNull(has(o, 'as_of', p), `${p}.as_of`),
+    benchmark: {
+      instrument_id: strOrNull(has(b, 'instrument_id', `${p}.benchmark`), `${p}.benchmark.instrument_id`),
+      name: strOrNull(has(b, 'name', `${p}.benchmark`), `${p}.benchmark.name`),
+    },
+    weight_basis: {
+      source: str(has(w, 'source', `${p}.weight_basis`), `${p}.weight_basis.source`),
+      as_of: dateOrNull(has(w, 'as_of', `${p}.weight_basis`), `${p}.weight_basis.as_of`),
+      note: strOrNull(opt(w, 'note'), `${p}.weight_basis.note`),
+    },
+    windows: list(has(o, 'windows', p), `${p}.windows`, (x, q) => {
+      const r = obj(x, q);
+      const n = (k: string) => numOrNull(has(r, k, q), `${q}.${k}`);
+      return {
+        window: count(has(r, 'window', q), `${q}.window`),
+        base_date: dateOrNull(has(r, 'base_date', q), `${q}.base_date`),
+        return_pct: n('return_pct'),
+        field_return_pct: n('field_return_pct'),
+        sector_return_pct: n('sector_return_pct'),
+        market_return_pct: n('market_return_pct'),
+        vs_field_pct: n('vs_field_pct'),
+        vs_sector_pct: n('vs_sector_pct'),
+        vs_market_pct: n('vs_market_pct'),
+        field_vs_sector_pct: n('field_vs_sector_pct'),
+        sector_vs_market_pct: n('sector_vs_market_pct'),
+        rank_in_field: parseRank(has(r, 'rank_in_field', q), `${q}.rank_in_field`),
+        blank_reason: strOrNull(has(r, 'blank_reason', q), `${q}.blank_reason`),
+      };
+    }),
+    blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
+  };
+}
+
+function parseCounterpart(v: unknown, p: string): Counterpart {
+  const o = obj(v, p);
+  const f = obj(has(o, 'field', p), `${p}.field`);
+  const fp = `${p}.field`;
+  return {
+    field: {
+      id: str(has(f, 'id', fp), `${fp}.id`),
+      market: oneOf(has(f, 'market', fp), `${fp}.market`, ATLAS_MARKETS),
+      name: str(has(f, 'name', fp), `${fp}.name`),
+      sector: parseSectorRef(has(f, 'sector', fp), `${fp}.sector`),
+    },
+    basis: str(has(o, 'basis', p), `${p}.basis`),
+    review_state: strOrNull(has(o, 'review_state', p), `${p}.review_state`),
+    count: count(has(o, 'count', p), `${p}.count`),
+    rs: list(has(o, 'rs', p), `${p}.rs`, parseGroupRsRow),
+    leaders: list(has(o, 'leaders', p), `${p}.leaders`, parseTreePeer),
+  };
 }
 
 export type RelationshipGraphEnvelope = Envelope<typeof ATLAS_SCHEMA.relationshipGraph, RelationshipGraphData>;
@@ -547,6 +1153,56 @@ function parseRelationsData(raw: unknown, p: string): RelationshipGraphData {
     links_blank_reason: strOrNull(has(o, 'links_blank_reason', p), `${p}.links_blank_reason`),
     link_kinds: list(has(o, 'link_kinds', p), `${p}.link_kinds`, parseLinkKind),
     gaps: list(has(o, 'gaps', p), `${p}.gaps`, parseGap),
+    ...parseRelationExtras(o, p),
+  };
+}
+
+function parseRelationExtras(o: ReturnType<typeof obj>, p: string): Pick<RelationshipGraphData, 'path' | 'memberships' | 'sectors_spanned' | 'rs' | 'field_peers' | 'counterparts' | 'edge_kinds'> {
+  const path = obj(has(o, 'path', p), `${p}.path`);
+  const pp = `${p}.path`;
+  const field = has(path, 'field', pp);
+  const peers = obj(has(o, 'field_peers', p), `${p}.field_peers`);
+  const fp = `${p}.field_peers`;
+  return {
+    path: {
+      sector: parseSectorRef(has(path, 'sector', pp), `${pp}.sector`),
+      sector_blank_reason: strOrNull(has(path, 'sector_blank_reason', pp), `${pp}.sector_blank_reason`),
+      field:
+        field === null
+          ? null
+          : (() => {
+              const f = obj(field, `${pp}.field`);
+              return {
+                id: str(has(f, 'id', `${pp}.field`), `${pp}.field.id`),
+                name: str(has(f, 'name', `${pp}.field`), `${pp}.field.name`),
+                market: oneOf(has(f, 'market', `${pp}.field`), `${pp}.field.market`, ATLAS_MARKETS),
+              };
+            })(),
+      field_blank_reason: strOrNull(has(path, 'field_blank_reason', pp), `${pp}.field_blank_reason`),
+    },
+    memberships: list(has(o, 'memberships', p), `${p}.memberships`, (v, q) => {
+      const m = obj(v, q);
+      return {
+        kind: oneOf(has(m, 'kind', q), `${q}.kind`, ['FIELD', 'SECTOR_ETF', 'US_INDUSTRY'] as const),
+        id: str(has(m, 'id', q), `${q}.id`),
+        name: strOrNull(has(m, 'name', q), `${q}.name`),
+        sector: strOrNull(has(m, 'sector', q), `${q}.sector`),
+        source: str(has(m, 'source', q), `${q}.source`),
+        as_of: dateOrNull(has(m, 'as_of', q), `${q}.as_of`),
+      };
+    }),
+    sectors_spanned: list(has(o, 'sectors_spanned', p), `${p}.sectors_spanned`, str),
+    rs: parseInstrumentRs(has(o, 'rs', p), `${p}.rs`),
+    field_peers: {
+      field_id: strOrNull(has(peers, 'field_id', fp), `${fp}.field_id`),
+      total: count(has(peers, 'total', fp), `${fp}.total`),
+      leaders: list(has(peers, 'leaders', fp), `${fp}.leaders`, parseTreePeer),
+      below: list(has(peers, 'below', fp), `${fp}.below`, parseTreePeer),
+      below_truncated: has(peers, 'below_truncated', fp) === true,
+      blank_reason: strOrNull(has(peers, 'blank_reason', fp), `${fp}.blank_reason`),
+    },
+    counterparts: list(has(o, 'counterparts', p), `${p}.counterparts`, parseCounterpart),
+    edge_kinds: list(has(o, 'edge_kinds', p), `${p}.edge_kinds`, parseEdgeKind),
   };
 }
 

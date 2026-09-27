@@ -25,7 +25,16 @@ import type {
 } from './contracts';
 import { SCHEMA } from './contracts';
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
-import type { KnowledgeEnvelope, MarketMapEnvelope, RelationshipGraphEnvelope, RelationsRequest, ReportLibraryEnvelope } from './atlas';
+import type {
+  FieldMembersEnvelope,
+  FieldRequest,
+  KnowledgeEnvelope,
+  MarketMapEnvelope,
+  RelationshipGraphEnvelope,
+  RelationsRequest,
+  ReportLibraryEnvelope,
+  SectorTreeEnvelope,
+} from './atlas';
 import type { MarketContextEnvelope } from './market_context';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
 import type { InstrumentEnvelope, InstrumentRequest } from './instrument';
@@ -71,6 +80,8 @@ export const TOPICS = {
   atlasMapUs: { path: '/api/v1/atlas/map?market=US', schema: SCHEMA.marketMap, ws: 'atlas_map_us' },
   atlasKnowledge: { path: '/api/v1/atlas/knowledge', schema: SCHEMA.knowledge, ws: 'atlas_knowledge' },
   atlasLibrary: { path: '/api/v1/atlas/library', schema: SCHEMA.reportLibrary, ws: 'atlas_library' },
+  /** §21.1 관계망 — 두 시장 섹터 → 분야 계층·상대강도 한 문서(실데이터 원문 358KB · br 29KB). */
+  atlasSectors: { path: '/api/v1/atlas/sectors', schema: SCHEMA.sectorTree, ws: 'atlas_sectors' },
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
 
 /** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
@@ -90,7 +101,7 @@ export const STAGE6_TOPICS = ['account', 'systemData', 'systemLogs'] as const;
 export type Stage6TopicId = (typeof STAGE6_TOPICS)[number];
 
 /** §21 지도·자료실 주제 — 지도·자료실 페이지(와 P-13)가 열려 있는 동안만 받는다(지도는 보고 있는 시장 하나만). */
-export const ATLAS_TOPICS = ['atlasMapKr', 'atlasMapUs', 'atlasKnowledge', 'atlasLibrary'] as const;
+export const ATLAS_TOPICS = ['atlasMapKr', 'atlasMapUs', 'atlasKnowledge', 'atlasLibrary', 'atlasSectors'] as const;
 export type AtlasTopicId = (typeof ATLAS_TOPICS)[number];
 
 /** 요구가 있을 때만 받는 주제(셸 주제는 늘 받는다). */
@@ -147,6 +158,7 @@ export interface TopicEnvelopes {
   atlasMapUs: MarketMapEnvelope;
   atlasKnowledge: KnowledgeEnvelope;
   atlasLibrary: ReportLibraryEnvelope;
+  atlasSectors: SectorTreeEnvelope;
 }
 
 export type FetchErrorKind = 'network' | 'timeout' | 'http' | 'not_found' | 'contract' | 'parse' | 'worker';
@@ -271,6 +283,8 @@ export type InstrumentOutcome = { kind: 'ready'; env: InstrumentEnvelope } | { k
 export type FactsOutcome = { kind: 'ready'; env: ReportFactsEnvelope } | { kind: 'error'; error: FetchError };
 /** §21 관계망 한 번(요청 때 만든다). */
 export type RelationsOutcome = { kind: 'ready'; env: RelationshipGraphEnvelope } | { kind: 'error'; error: FetchError };
+/** §21.1 분야 구성 한 쪽(요청 때 만든다). */
+export type FieldOutcome = { kind: 'ready'; env: FieldMembersEnvelope } | { kind: 'error'; error: FetchError };
 
 /** FIXTURE 변형(개발 빌드 전용) — Rust 골든 now_a · now_b. */
 export type FixtureVariant = 'a' | 'b';
@@ -286,7 +300,8 @@ export type ToWorker =
   | { t: 'facts'; id: number; req: FactsRequest }
   | { t: 'runtime'; id: number; req: RuntimeRequest }
   | { t: 'instrument'; id: number; req: InstrumentRequest }
-  | { t: 'relations'; id: number; req: RelationsRequest };
+  | { t: 'relations'; id: number; req: RelationsRequest }
+  | { t: 'field'; id: number; req: FieldRequest };
 
 export type FromWorker =
   | { t: 'health'; state: TopicWire<HealthEnvelope> }
@@ -316,6 +331,7 @@ export type FromWorker =
   | { t: 'atlasMapUs'; state: TopicWire<MarketMapEnvelope> }
   | { t: 'atlasKnowledge'; state: TopicWire<KnowledgeEnvelope> }
   | { t: 'atlasLibrary'; state: TopicWire<ReportLibraryEnvelope> }
+  | { t: 'atlasSectors'; state: TopicWire<SectorTreeEnvelope> }
   | { t: 'dictionary'; state: TopicWire<DictionaryMeta> }
   | { t: 'ws'; state: WsState }
   | { t: 'search'; id: number; outcome: SearchOutcome }
@@ -325,6 +341,7 @@ export type FromWorker =
   | { t: 'runtime'; id: number; outcome: RuntimeOutcome }
   | { t: 'instrument'; id: number; outcome: InstrumentOutcome }
   | { t: 'relations'; id: number; outcome: RelationsOutcome }
+  | { t: 'field'; id: number; outcome: FieldOutcome }
   | { t: 'log'; level: 'warn' | 'error'; message: string };
 
 /** 리포트 본문 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */

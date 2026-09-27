@@ -110,6 +110,11 @@ export type Domain =
   | 'symbolConfidence'
   | 'lakeCoverage'
   | 'relationType'
+  // §21.1 관계망 v2
+  | 'edgeKind'
+  | 'edgeStatus'
+  | 'reviewState'
+  | 'membership'
   // §22 운영 명령(단계 8)
   | 'humanCommand'
   | 'commandPhase'
@@ -894,6 +899,33 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   relationType: {
     INDUSTRY_DEMAND_PROXY: '산업 수요 연계',
+  },
+  // ── §21.1 관계망 v2(골든 atlas/golden/sector_tree.json · relations_*.json) ──
+  edgeKind: {
+    IN_SECTOR: '섹터에 속함',
+    IN_FIELD: '분야에 속함',
+    CROSS_MARKET_FIELD: '국장·미장 대응 분야',
+    SECTOR_ETF: '같은 섹터 ETF',
+    LINKED: '연계 자산',
+    SUPPLY_CHAIN: '공급망',
+    CUSTOMER: '주요 고객',
+    THEME: '같은 테마',
+  },
+  edgeStatus: {
+    OK: '원천 있음',
+    EMPTY: '해당 관계 없음',
+    NOT_READY: '원천 준비 안 됨',
+    UNSUPPORTED: '미지원',
+    NO_PRODUCER: '생산자 없음',
+  },
+  reviewState: {
+    PROPOSED: '검토 전 초안',
+    REVIEWED: '검토됨',
+  },
+  membership: {
+    FIELD: '분야',
+    SECTOR_ETF: '섹터 ETF',
+    US_INDUSTRY: 'NASDAQ 세부 업종',
   },
   axis: {
     SUPPORT_CONFLUENCE: '지지 합류',

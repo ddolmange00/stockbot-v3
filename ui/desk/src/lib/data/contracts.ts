@@ -66,6 +66,8 @@ export const SCHEMA = {
   marketMap: 'ui.market_map.v1',
   knowledge: 'ui.knowledge.v1',
   reportLibrary: 'ui.report_library.v1',
+  /** §21.1 관계망 섹터 계층(양 시장 한 문서). */
+  sectorTree: 'ui.sector_tree.v1',
 } as const;
 
 export type SchemaName = (typeof SCHEMA)[keyof typeof SCHEMA];

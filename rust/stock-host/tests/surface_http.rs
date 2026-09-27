@@ -234,8 +234,9 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     assert_eq!(health["data"]["bind"], addr.to_string());
     // 19 legacy files + the two ownership producer files (kr|us_ownership_events).
     assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 21);
-    // 21 through §17/§18 + §20 account · data_health · log_tail + §21 atlas (4).
-    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 28);
+    // 21 through §17/§18 + §20 account · data_health · log_tail + §21 atlas (4)
+    // + §21.1 sector tree.
+    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 29);
     assert_eq!(health["data"]["assets"]["status"], "MISSING");
     assert_eq!(health["data"]["importer"]["alive"], true);
     assert_eq!(health["data"]["importer"]["blank_reason"], Value::Null);

@@ -3,7 +3,7 @@
  * 여기서는 값을 만들지 않는다. 받은 봉투를 그대로 두고, 화면은 그 필드만 그린다.
  */
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
-import type { KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope } from './atlas';
+import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorTreeEnvelope } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
 import type {
   AutomationEnvelope,
@@ -24,6 +24,7 @@ import {
   type DictionaryMeta,
   type FactsOutcome,
   type FactsRequest,
+  type FieldOutcome,
   type InstrumentOutcome,
   type FetchError,
   type FixtureVariant,
@@ -82,6 +83,7 @@ class DeskData {
   atlasMapUs = $state.raw<TopicState<MarketMapEnvelope>>(IDLE);
   atlasKnowledge = $state.raw<TopicState<KnowledgeEnvelope>>(IDLE);
   atlasLibrary = $state.raw<TopicState<ReportLibraryEnvelope>>(IDLE);
+  atlasSectors = $state.raw<TopicState<SectorTreeEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -112,6 +114,7 @@ const factsWaiters = new Map<number, (outcome: FactsOutcome) => void>();
 const runtimeWaiters = new Map<number, (outcome: RuntimeOutcome) => void>();
 const instrumentWaiters = new Map<number, (outcome: InstrumentOutcome) => void>();
 const relationsWaiters = new Map<number, (outcome: RelationsOutcome) => void>();
+const fieldWaiters = new Map<number, (outcome: FieldOutcome) => void>();
 
 function send(message: ToWorker): void {
   worker?.postMessage(message);
@@ -201,10 +204,21 @@ function handle(message: FromWorker): void {
     case 'atlasLibrary':
       desk.atlasLibrary = mergeTopic(desk.atlasLibrary, message.state);
       break;
+    case 'atlasSectors':
+      desk.atlasSectors = mergeTopic(desk.atlasSectors, message.state);
+      break;
     case 'relations': {
       const resolve = relationsWaiters.get(message.id);
       if (resolve) {
         relationsWaiters.delete(message.id);
+        resolve(message.outcome);
+      }
+      break;
+    }
+    case 'field': {
+      const resolve = fieldWaiters.get(message.id);
+      if (resolve) {
+        fieldWaiters.delete(message.id);
         resolve(message.outcome);
       }
       break;
@@ -302,6 +316,7 @@ function workerFailed(reason: string): void {
   desk.atlasMapUs = { kind: 'error', env: desk.atlasMapUs.env, error, at, retryAt: null };
   desk.atlasKnowledge = { kind: 'error', env: desk.atlasKnowledge.env, error, at, retryAt: null };
   desk.atlasLibrary = { kind: 'error', env: desk.atlasLibrary.env, error, at, retryAt: null };
+  desk.atlasSectors = { kind: 'error', env: desk.atlasSectors.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });
@@ -316,6 +331,8 @@ function workerFailed(reason: string): void {
   instrumentWaiters.clear();
   for (const resolve of relationsWaiters.values()) resolve({ kind: 'error', error });
   relationsWaiters.clear();
+  for (const resolve of fieldWaiters.values()) resolve({ kind: 'error', error });
+  fieldWaiters.clear();
 }
 
 /**
@@ -411,6 +428,16 @@ export function requestRelations(req: RelationsRequest): Promise<RelationsOutcom
   return new Promise((resolve) => {
     relationsWaiters.set(id, resolve);
     send({ t: 'relations', id, req });
+  });
+}
+
+/** §21.1 분야 구성 한 쪽(시총 순, 서버가 자른다). */
+export function requestField(req: FieldRequest): Promise<FieldOutcome> {
+  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
+  const id = nextId++;
+  return new Promise((resolve) => {
+    fieldWaiters.set(id, resolve);
+    send({ t: 'field', id, req });
   });
 }
 

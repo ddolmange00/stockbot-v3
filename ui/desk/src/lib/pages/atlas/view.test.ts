@@ -17,7 +17,7 @@ function codes(d: MarketMapData, set: Set<number>): string[] {
 }
 
 describe('연결 강조(#13) — 골든', () => {
-  it('국장 005930: 같은 업종 종목 + 연계(다른 시장은 목록으로만)', () => {
+  it('국장 005930: 같은 업종 종목 + 같은 섹터 ETF(TIGER 200 IT, P5 원천) + 연계(다른 시장은 목록으로만)', () => {
     const d = map('atlasMapKr');
     const at = d.nodes.findIndex((n) => n.code === '005930');
     const c = connected(d, at);

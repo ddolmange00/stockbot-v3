@@ -487,6 +487,12 @@
       "status": "MISSING"
     },
     {
+      "blank_reason": "국장 섹터 ETF 편입 관측 없음(kr_sector_etf_holdings.json — 생산자 scripts/ops/data_jobs/sector_etf_holdings.py --market KR 가 만듦)",
+      "name": "kr_sector_etf_holdings",
+      "path": "data/state/kr_sector_etf_holdings.json",
+      "status": "MISSING"
+    },
+    {
       "blank_reason": "연계 자산 관계 파일 없음(linked_ideas.json — 데스크 시장 데이터 갱신이 만듦)",
       "name": "linked_ideas",
       "path": "data/state/linked_ideas.json",

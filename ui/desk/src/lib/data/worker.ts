@@ -14,7 +14,18 @@
  *   예제로 대체하는 경로도 없다.
  */
 import { parseDiscover, parseScreener, parseWatchlist } from './discover';
-import { parseKnowledge, parseMarketMap, parseRelationshipGraph, parseReportLibrary, relationsPath, type RelationsRequest } from './atlas';
+import {
+  fieldPath,
+  parseFieldMembers,
+  parseKnowledge,
+  parseMarketMap,
+  parseRelationshipGraph,
+  parseReportLibrary,
+  parseSectorTree,
+  relationsPath,
+  type FieldRequest,
+  type RelationsRequest,
+} from './atlas';
 import { parseMarketContext } from './market_context';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
 import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
@@ -68,6 +79,7 @@ import {
   type FromWorker,
   type ReportOutcome,
   type RelationsOutcome,
+  type FieldOutcome,
   type ReportRequest,
   type RuntimeOutcome,
   type InstrumentOutcome,
@@ -117,6 +129,7 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   atlasMapUs: parseMarketMap,
   atlasKnowledge: parseKnowledge,
   atlasLibrary: parseReportLibrary,
+  atlasSectors: parseSectorTree,
 };
 
 /** 지금 페이지가 요구하는 주제(§15 브리핑 · §16 러너 원천). */
@@ -773,6 +786,30 @@ async function relations(id: number, req: RelationsRequest): Promise<void> {
   else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
 }
 
+/** §21.1 분야 구성 한 쪽 — 주제가 아니라 한 번 조회(서버 메모리에서 만든다). */
+async function field(id: number, req: FieldRequest): Promise<void> {
+  const path = fieldPath(req);
+  const reply = (outcome: FieldOutcome) => scope.postMessage({ t: 'field', id, outcome });
+  if (fixture !== null) {
+    const f = await loadFixtures();
+    const golden = f.fixtureField(req);
+    if (golden === null) {
+      reply({ kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — ${f.FIXTURE_FIELD_SCOPE}`, path, retrying: false } });
+      return;
+    }
+    try {
+      reply({ kind: 'ready', env: parseFieldMembers(structuredClone(golden)) });
+    } catch (e) {
+      const message = e instanceof ContractError ? `계약 불일치 — ${e.message}` : errorText(e);
+      reply({ kind: 'error', error: { kind: 'contract', status: null, message, path, retrying: false } });
+    }
+    return;
+  }
+  const got = await fetchOnce(path, parseFieldMembers, null);
+  if (got.kind === 'ready') reply({ kind: 'ready', env: got.value });
+  else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
+}
+
 // ─────────────────────────────── 검색 ───────────────────────────────
 
 let searchCtrl: AbortController | null = null;
@@ -862,6 +899,9 @@ scope.addEventListener('message', (event) => {
       break;
     case 'relations':
       void relations(m.id, m.req);
+      break;
+    case 'field':
+      void field(m.id, m.req);
       break;
     case 'warm-dictionary':
       warmDictionary();
