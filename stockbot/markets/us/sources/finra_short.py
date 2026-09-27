@@ -118,6 +118,51 @@ def parse_regsho_daily(text: str, *, symbol: str) -> tuple[FinraRegShoRow, ...]:
     return tuple(rows[key] for key in sorted(rows))
 
 
+def parse_regsho_daily_all(text: str) -> dict[str, FinraRegShoRow]:
+    """FINRA consolidated NMS 파이프 파일 한 날치 → ``{symbol: row}``(전 심볼, 한 번 훑기).
+
+    :func:`parse_regsho_daily` 와 같은 행 검증(6칸 · 날짜 · 음수 아님 · 총량 양수 · 시장 칸)을 쓴다.
+    한 파일에 날짜가 둘 이상이면 계약 이탈로 ``ValueError`` — 날짜를 섞어 한 날로 내지 않는다.
+    """
+    rows: dict[str, FinraRegShoRow] = {}
+    dates: set[str] = set()
+    for raw in str(text or "").splitlines():
+        parts = raw.strip().split("|")
+        if len(parts) != 6 or parts[0] == "Date":
+            continue
+        trade_date = _date(parts[0], "compact")
+        symbol = parts[1].strip().upper()
+        short = _number(parts[2])
+        exempt = _number(parts[3])
+        total = _number(parts[4], positive=True)
+        market = parts[5].strip()
+        if (
+            trade_date is None or not symbol or short is None or exempt is None
+            or total is None or not market
+        ):
+            continue
+        dates.add(trade_date)
+        rows.setdefault(symbol, FinraRegShoRow(
+            trade_date=trade_date,
+            symbol=symbol,
+            short_volume=short,
+            short_exempt_volume=exempt,
+            total_volume=total,
+            market=market,
+        ))
+    if len(dates) > 1:
+        raise ValueError(f"FINRA Reg SHO 파일에 날짜가 여럿이다: {sorted(dates)}")
+    return rows
+
+
+def regsho_daily_url(trading_date: str) -> str:
+    """그 날짜(YYYY-MM-DD · YYYYMMDD)의 CNMS 파일 주소."""
+    compact = str(trading_date or "").replace("-", "")
+    if _date(compact, "compact") is None:
+        raise ValueError("trading_date must be YYYY-MM-DD or YYYYMMDD")
+    return _REGSHO_URL.format(date=compact)
+
+
 def parse_consolidated_short_interest(
     text: str, *, symbol: str
 ) -> tuple[FinraShortInterestRow, ...]:
@@ -195,6 +240,10 @@ class FinraShortClient:
             self._fetch(_REGSHO_URL.format(date=compact), None), symbol=symbol
         )
 
+    def fetch_regsho_all(self, trading_date: str) -> dict[str, FinraRegShoRow]:
+        """그 날짜 CNMS 파일 전체(전 심볼) — 한 번 받아 한 번 훑는다."""
+        return parse_regsho_daily_all(self._fetch(regsho_daily_url(trading_date), None))
+
 
 __all__ = [
     "FinraRegShoRow",
@@ -202,4 +251,6 @@ __all__ = [
     "FinraShortInterestRow",
     "parse_consolidated_short_interest",
     "parse_regsho_daily",
+    "parse_regsho_daily_all",
+    "regsho_daily_url",
 ]

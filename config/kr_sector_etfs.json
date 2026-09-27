@@ -1,0 +1,19 @@
+{
+  "schema": "kr_sector_etf_set.v1",
+  "family": "TIGER 200 섹터 ETF — KRX 200 섹터 지수(코스피200 구성 종목을 섹터로 나눈 지수) 추종",
+  "why": "미장 SPDR Select Sector(S&P 500 을 11 섹터로 나눈 펀드)와 같은 모양: 한 지수의 구성 종목을 섹터 펀드로 나눈 계열이라 한 종목이 한 펀드에만 든다. KODEX 반도체·은행처럼 겹치는 테마 ETF 는 넣지 않는다(두 펀드에 든 종목은 어느 쪽에도 잇지 않는 규칙이 겹침을 지워 버린다).",
+  "verification": "코드는 생산자가 KIS 공개 마스터(ETF 그룹 EF)의 이름에 name_contains 가 들어 있는지 매번 확인한다. 다르면 그 펀드는 싣지 않고 receipts 에 NAME_MISMATCH 로 남긴다 — 운영 probe 로 확인 전의 코드가 잘못된 편입을 만들지 않는다.",
+  "funds": [
+    {"code": "139220", "name_contains": "200 건설", "sector": "건설"},
+    {"code": "139230", "name_contains": "200 중공업", "sector": "중공업"},
+    {"code": "139240", "name_contains": "200 철강소재", "sector": "철강·소재"},
+    {"code": "139250", "name_contains": "200 에너지화학", "sector": "에너지·화학"},
+    {"code": "139260", "name_contains": "200 IT", "sector": "정보기술"},
+    {"code": "139270", "name_contains": "200 금융", "sector": "금융"},
+    {"code": "139290", "name_contains": "200 경기소비재", "sector": "경기소비재"},
+    {"code": "227540", "name_contains": "200 헬스케어", "sector": "헬스케어"},
+    {"code": "227550", "name_contains": "200 산업재", "sector": "산업재"},
+    {"code": "227560", "name_contains": "200 생활소비재", "sector": "생활소비재"},
+    {"code": "315270", "name_contains": "200 커뮤니케이션", "sector": "커뮤니케이션서비스"}
+  ]
+}

@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""지평 점수 · 슬리브 신호(반대 근거 포함) 저장 생산자 — 종목분석 정본마다 한 파일.
+
+    python scripts/ops/data_jobs/analysis_scores.py [--markets KR,US] [--data-root data] [--force]
+
+왜: legacy `/api/stock/analysis` 는 요청 때마다 Python 으로 두 블록을 계산해 붙였다
+(`stockbot/analysis/analyze_symbol.py::build_full_analysis_view`):
+
+* ``horizon_decision_scores`` = `stockbot.analysis.horizon_scoring.build_horizon_decision_scores(
+  analysis, decision_cutoff=analysis.pit_cutoff)` — 단타·스윙·중장기 세 지평의 독립 연구 점수
+  (합산 없음, authority ``RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION``).
+* ``investment_sleeves`` = `stockbot.strategies.ranking.investment_sleeves.classify_investment_sleeves(
+  analysis, decision_cutoff=analysis.pit_cutoff)` — 관찰 전용(``WATCH_ONLY``) 분류, 관측 신호
+  ``observed_signals`` · 반대 근거 ``counter_evidence`` · 빠진 능력 ``missing_capabilities``.
+
+Rust 표면은 계산하지 않는다(§19) — 그래서 **같은 함수, 같은 인자**(`context` 없음, 기준 시각 = 분석
+``pit_cutoff``)로 계산한 결과를 저장한다. 새 공식은 없다. 두 함수 모두 순수(시계·네트워크·쓰기 0)이고
+퇴역·울타리 모듈에 기대지 않는다.
+
+출력 = ``<data-root>/observe/company_analysis_scores/<M>_<S>.json``(`company_analysis_scores.v1`, 원자
+쓰기) — 입력 판본(``analysis_id`` · ``revision`` · ``pit_cutoff`` · 정본 파일 sha256)과 공식 판본(두 모듈
+소스 sha256)을 같이 싣는다. 판본이 둘 다 같으면 다시 쓰지 않는다(멱등). 정본을 읽지 못하면 그 종목만
+건너뛰고 사유를 로그에 남긴다(종료 3).
+
+권장 일정: 분석 정본이 갱신되는 주기를 따라 30분마다(두 시장 공통 — 파일이 바뀐 종목만 계산).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _refdata as rd
+
+JOB = "analysis_scores"
+SCHEMA = "company_analysis_scores.v1"
+FORMULA_FILES = (
+    rd.REPO / "stockbot" / "analysis" / "horizon_scoring.py",
+    rd.REPO / "stockbot" / "analysis" / "filing_intelligence.py",
+    rd.REPO / "stockbot" / "strategies" / "ranking" / "investment_sleeves.py",
+)
+FORMULA = {
+    "horizon_decision_scores": "stockbot.analysis.horizon_scoring.build_horizon_decision_scores(analysis, decision_cutoff=pit_cutoff)",
+    "investment_sleeves": "stockbot.strategies.ranking.investment_sleeves.classify_investment_sleeves(analysis, decision_cutoff=pit_cutoff)",
+    "same_as": "stockbot.analysis.analyze_symbol.build_full_analysis_view — legacy /api/stock/analysis 가 요청 때 계산하던 것과 같은 함수·인자(context 없음)",
+}
+
+
+def formula_revision() -> str:
+    digest = hashlib.sha256()
+    for path in FORMULA_FILES:
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
+def score_document(raw: bytes, now: datetime, revision: str) -> dict[str, Any]:
+    """정본 바이트 → 저장 문서. 계약 위반은 `CompanyAnalysisContractError`(호출자가 사유로)."""
+    from stockbot.analysis.horizon_scoring import build_horizon_decision_scores
+    from stockbot.shared.contracts.company_analysis import parse_company_analysis
+    from stockbot.strategies.ranking.investment_sleeves import classify_investment_sleeves
+
+    analysis = parse_company_analysis(json.loads(raw.decode("utf-8")))
+    cutoff = analysis.pit_cutoff
+    return {
+        "schema": SCHEMA,
+        "market": analysis.identity.market,
+        "symbol": analysis.identity.symbol,
+        "generated_at_utc": rd.utc_iso(now),
+        "analysis": {
+            "analysis_id": analysis.analysis_id,
+            "revision": analysis.revision,
+            "evidence_set_id": analysis.evidence.evidence_set_id,
+            "pit_cutoff": cutoff,
+            "file_sha256": hashlib.sha256(raw).hexdigest(),
+        },
+        "decision_cutoff": cutoff,
+        "formula": FORMULA,
+        "formula_revision": revision,
+        "horizon_decision_scores": build_horizon_decision_scores(analysis, decision_cutoff=cutoff),
+        "investment_sleeves": [
+            item.to_dict() for item in classify_investment_sleeves(analysis, decision_cutoff=cutoff)
+        ],
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="지평 점수·슬리브 신호 저장(분석 정본마다)")
+    parser.add_argument("--markets", default="KR,US")
+    parser.add_argument("--data-root", default=str(rd.default_data_root()))
+    parser.add_argument("--force", action="store_true", help="판본이 같아도 다시 계산")
+    return parser
+
+
+def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    data_root = Path(args.data_root)
+    moment = now or datetime.now(UTC)
+    markets = [m.strip().upper() for m in args.markets.split(",") if m.strip()]
+    log = rd.JobLog(data_root, JOB, "ALL" if len(markets) > 1 else markets[0], moment)
+    source_dir = data_root / "observe" / "company_analysis"
+    out_dir = data_root / "observe" / "company_analysis_scores"
+    if not source_dir.is_dir():
+        log(f"분석 정본 폴더 없음: {source_dir}")
+        return rd.EXIT_USAGE
+    revision = formula_revision()
+    written = skipped = failed = 0
+    for market in markets:
+        for path in sorted(source_dir.glob(f"{market}_*.json")):
+            target = out_dir / path.name
+            try:
+                raw = path.read_bytes()
+            except OSError as exc:
+                failed += 1
+                log(f"{path.name} 읽기 실패({type(exc).__name__}) — 다음 실행에 다시")
+                continue
+            sha = hashlib.sha256(raw).hexdigest()
+            old = rd.read_json(target)
+            if (
+                not args.force
+                and isinstance(old, dict)
+                and old.get("formula_revision") == revision
+                and (old.get("analysis") or {}).get("file_sha256") == sha
+            ):
+                skipped += 1
+                continue
+            try:
+                document = score_document(raw, moment, revision)
+            except Exception as exc:
+                failed += 1
+                log(f"{path.name} 계산 불가 — {type(exc).__name__}: {str(exc)[:160]}")
+                continue
+            if f"{document['market']}_{document['symbol']}.json" != path.name:
+                failed += 1
+                log(f"{path.name} 정본 신원({document['market']}/{document['symbol']})이 파일 이름과 다름 — 건너뜀")
+                continue
+            try:
+                rd.write_json(target, document)
+            except Exception as exc:
+                log(f"쓰기 실패 {target}: {type(exc).__name__}")
+                return rd.EXIT_WRITE
+            written += 1
+    log(f"done 새로 씀 {written} · 그대로 {skipped} · 실패 {failed} · 공식 판본 {revision}")
+    return rd.EXIT_PARTIAL if failed else rd.EXIT_OK
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -365,6 +365,36 @@ def parse_master_mst(raw: bytes, market: str) -> dict[str, MasterRow]:
     return out
 
 
+def parse_master_names(raw: bytes, market: str) -> dict[str, tuple[str, str]]:
+    """마스터 ``*.mst`` → ``{종목코드: (이름, 그룹코드)}`` — **모든 그룹**(주식 ``ST`` · ETF ``EF`` ·
+    ETN ``EN`` · 리츠 등). 종목명 사전 전용이다(업종·밸류 축은 :func:`parse_master_mst` 가 주식만).
+
+    같은 바이트 레이아웃·같은 실패 규칙: 꼬리보다 짧은 줄은 레이아웃 위반 → KisMasterParseError,
+    주식 행이 하나도 없으면(빈 응답·레코드 폭 이동) 빈 사전을 신선한 것으로 내지 않고 실패한다.
+    """
+    tail = _MASTER_TAIL_BYTES.get(market)
+    if tail is None:
+        raise KisMasterParseError(f"unknown master market {market!r} (expect KOSPI/KOSDAQ)")
+    out: dict[str, tuple[str, str]] = {}
+    for line in raw.split(b"\n"):
+        if not line.strip():
+            continue
+        if len(line) <= tail:
+            raise KisMasterParseError(
+                f"{market} master record shorter than the {tail}-byte tail (got {len(line)})"
+            )
+        head, block = line[:-tail], line[-tail:]
+        code = _ascii(head, _OFF_CODE)
+        name = head[_NAME_START:].decode("cp949", errors="replace").strip()
+        if code and name:
+            out.setdefault(code, (name, _ascii(block, _OFF_GROUP)))
+    if not any(group == _STOCK_GROUP_CODE for _name, group in out.values()):
+        raise KisMasterParseError(
+            f"{market} master produced 0 stock rows — empty download or record-width drift"
+        )
+    return out
+
+
 def _ascii(buf: bytes, span: tuple[int, int]) -> str:
     return buf[span[0]:span[1]].decode("ascii", errors="replace").strip()
 
@@ -1046,6 +1076,7 @@ __all__ = [
     "load_sector_names_cache",
     "load_value_master_cache",
     "parse_master_mst",
+    "parse_master_names",
     "parse_sector_names",
     "save_master_cache",
     "save_sector_names_cache",

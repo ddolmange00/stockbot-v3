@@ -271,6 +271,20 @@ def parse_investor_simple(payload: Any) -> list[InvestorFlowRow]:
     return out
 
 
+def parse_market_investor_daily(payload: Any) -> list[InvestorFlowRow]:
+    """시장별 투자자매매동향(일별 · ``FHPTJ04040000``) envelope → 분해 포함 ``InvestorFlowRow``(오름차순).
+
+    종목 TR 과 같은 순매수 키 이름(``frgn_ntby_qty`` · ``frgn_ntby_tr_pbmn`` … — KIS open-trading-api
+    ``inquire_investor_daily_by_market`` 컬럼 표)을 같은 행 계약으로 읽는다. 종가·거래량 칸은 시장 행에
+    없어 ``None``. 금액 단위는 종목 TR 처럼 실측되지 않았다 — 소비자가 미검증으로 표기한다.
+    """
+    rows = extract_kis_rows(payload, "output")
+    require_kis_row_keys(rows, ("stck_bsop_date", "frgn_ntby_qty", "orgn_ntby_qty"), "output")
+    out = [row for row in (_investor_row(item, _INVESTOR_DAILY_KEYS) for item in rows) if row]
+    out.sort(key=lambda item: item.date)
+    return out
+
+
 def parse_loan_balances(payload: Any) -> list[LoanBalanceRow]:
     """daily-loan-trans envelope → ``LoanBalanceRow``(오름차순). 날짜 키는 ``bsop_date``."""
     rows = extract_kis_rows(payload, "output1")
@@ -577,5 +591,6 @@ __all__ = [
     "parse_investor_daily",
     "parse_investor_simple",
     "parse_loan_balances",
+    "parse_market_investor_daily",
     "parse_short_sale_rows",
 ]

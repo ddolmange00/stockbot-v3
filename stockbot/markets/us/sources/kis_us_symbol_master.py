@@ -36,6 +36,8 @@ class KisUsSymbolName:
     name_ko: str
     name_en: str
     venue: str
+    #: KIS 증권 유형(1 지수 · 2 주식 · 3 ETP · 4 워런트). 사전 작업만 ETP 를 함께 받는다.
+    security_type: str = "2"
 
     def to_dict(self) -> dict[str, str]:
         return {
@@ -50,8 +52,14 @@ def _normalize_symbol(raw: str) -> str:
     return str(raw or "").strip().upper().replace("/", ".")
 
 
-def parse_kis_us_master(raw: bytes, *, venue: str) -> dict[str, KisUsSymbolName]:
-    """CP949 탭 구분 마스터를 파싱한다. Security type 2(주식)만 반환한다."""
+def parse_kis_us_master(
+    raw: bytes, *, venue: str, security_types: frozenset[str] = frozenset({"2"})
+) -> dict[str, KisUsSymbolName]:
+    """CP949 탭 구분 마스터를 파싱한다. 기본은 Security type 2(주식)만 반환한다.
+
+    ``security_types`` 는 종목명 사전(`scripts/ops/data_jobs/symbol_dictionary.py`)이 ETP(3)를
+    함께 받을 때만 넓힌다 — 검색 유니버스 마스터(주식만)의 범위는 바뀌지 않는다.
+    """
     if venue not in _VENUE_NAMES:
         raise KisUsMasterError(f"unsupported KIS US venue: {venue!r}")
     try:
@@ -69,7 +77,8 @@ def parse_kis_us_master(raw: bytes, *, venue: str) -> dict[str, KisUsSymbolName]
                 f"{venue} master line {line_no} must have {_EXPECTED_COLUMNS} columns; "
                 f"got {len(columns)}"
             )
-        if columns[8].strip() != "2":
+        security_type = columns[8].strip()
+        if security_type not in security_types:
             continue
         symbol = _normalize_symbol(columns[4])
         name_ko = columns[6].strip()
@@ -83,6 +92,7 @@ def parse_kis_us_master(raw: bytes, *, venue: str) -> dict[str, KisUsSymbolName]
                 name_ko=name_ko,
                 name_en=name_en,
                 venue=_VENUE_NAMES[venue],
+                security_type=security_type,
             ),
         )
     return names
@@ -130,12 +140,14 @@ def _read_expected_member(payload: bytes, *, venue: str) -> bytes:
 def load_kis_us_symbol_names(
     *,
     http_get: Callable[[str], bytes] = _http_get,
+    security_types: frozenset[str] = frozenset({"2"}),
 ) -> dict[str, KisUsSymbolName]:
     """NASDAQ·NYSE·AMEX 공개 마스터를 내려받아 심볼별 한글명으로 합친다."""
     combined: dict[str, KisUsSymbolName] = {}
     for venue, url in KIS_US_MASTER_URLS.items():
         member = _read_expected_member(http_get(url), venue=venue)
-        for symbol, item in parse_kis_us_master(member, venue=venue).items():
+        parsed = parse_kis_us_master(member, venue=venue, security_types=security_types)
+        for symbol, item in parsed.items():
             combined.setdefault(symbol, item)
     return combined
 

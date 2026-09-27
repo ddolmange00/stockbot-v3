@@ -1,0 +1,288 @@
+"""참조 데이터 생산자(`scripts/ops/data_jobs/*`) — 계약 행동만(무네트워크 · tmp_path).
+
+* 지평 점수·슬리브 저장본 = legacy `/api/stock/analysis` 가 요청 때 계산하던 값과 같다(같은 함수·같은 인자).
+* 수급: 정산 전 날짜는 저장하지 않는다 · 가집계는 정규장 안에서만 · 미장은 "수급"을 만들지 않는다(FINRA 별도 축).
+* 사전: ETF/ETP 가 들어가고, 실패한 시장은 직전 블록을 그 기준일로 유지하며, 못 찾은 종목은 이름을 짓지 않는다.
+* 섹터 ETF: 이름이 확인되지 않은 코드는 싣지 않는다 · 주식 아닌 구성 행은 뺀다 · 전 펀드 실패면 직전 파일 유지.
+* 시가 갭: 개장 뒤 캡처 거부 · lake 가 세션을 빠뜨린 곳에는 목표값을 만들지 않는다 · 모델은 null.
+"""
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import shutil
+import sys
+import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+_REPO = Path(__file__).resolve().parents[2]
+_JOBS = _REPO / "scripts" / "ops" / "data_jobs"
+_FIXTURE_ANALYSES = _REPO / "rust" / "stock-host" / "tests" / "fixtures" / "analysis" / "sources" / "company_analysis"
+
+
+def _load(name: str):
+    if str(_JOBS) not in sys.path:
+        sys.path.insert(0, str(_JOBS))
+    spec = importlib.util.spec_from_file_location(f"refdata_job_{name}", _JOBS / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclasses resolve annotations through sys.modules
+    spec.loader.exec_module(module)
+    return module
+
+
+analysis_scores = _load("analysis_scores")
+investor_flow = _load("investor_flow")
+symbol_dictionary = _load("symbol_dictionary")
+sector_etf_holdings = _load("sector_etf_holdings")
+open_gap_series = _load("open_gap_series")
+tag_edge = _load("tag_edge")
+
+
+# ── 지평 점수 · 슬리브 ──────────────────────────────────────────────────────
+
+
+def test_stored_scores_equal_the_legacy_on_request_projection(tmp_path: Path) -> None:
+    from stockbot.analysis.analyze_symbol import build_full_analysis_view
+    from stockbot.shared.contracts.company_analysis import parse_company_analysis
+
+    analyses = tmp_path / "observe" / "company_analysis"
+    analyses.mkdir(parents=True)
+    shutil.copy(_FIXTURE_ANALYSES / "KR_005930.json", analyses)
+    now = datetime(2026, 9, 27, tzinfo=UTC)
+    assert analysis_scores.main(["--data-root", str(tmp_path), "--markets", "KR"], now=now) == 0
+    stored = json.loads((tmp_path / "observe" / "company_analysis_scores" / "KR_005930.json").read_text(encoding="utf-8"))
+    legacy = build_full_analysis_view(
+        parse_company_analysis(json.loads((analyses / "KR_005930.json").read_text(encoding="utf-8")))
+    ).to_dict()
+    assert json.loads(json.dumps(legacy["horizon_decision_scores"])) == stored["horizon_decision_scores"]
+    assert json.loads(json.dumps(legacy["investment_sleeves"])) == stored["investment_sleeves"]
+    assert stored["analysis"]["analysis_id"] == legacy["analysis_id"]
+    # 같은 정본·같은 공식 판본이면 다시 쓰지 않는다(멱등).
+    target = tmp_path / "observe" / "company_analysis_scores" / "KR_005930.json"
+    before = target.stat().st_mtime_ns
+    assert analysis_scores.main(["--data-root", str(tmp_path), "--markets", "KR"], now=now) == 0
+    assert target.stat().st_mtime_ns == before
+
+
+# ── 투자자 수급 ─────────────────────────────────────────────────────────────
+
+
+def _day(date: str, foreign: int, inst: int) -> dict:
+    return {
+        "stck_bsop_date": date.replace("-", ""), "stck_clpr": "70000", "acml_vol": "1", "acml_tr_pbmn": "1",
+        "frgn_ntby_qty": str(foreign), "frgn_ntby_tr_pbmn": "1", "orgn_ntby_qty": str(inst), "orgn_ntby_tr_pbmn": "1",
+    }
+
+
+class _Kis:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def get(self, path: str, tr_id: str, params: dict) -> dict:
+        self.calls.append(tr_id)
+        days = [_day("2026-09-01", 10, 1), _day("2026-09-02", 20, 2), _day("2026-09-03", 30, 3)]
+        if tr_id == "FHPTJ04040000":
+            return {"rt_cd": "0", "output": days}
+        if tr_id == "FHPTJ04160001":
+            return {"rt_cd": "0", "output2": list(reversed(days))}
+        if tr_id == "HHPTJ04160200":
+            return {"rt_cd": "0", "output2": [{"bsop_hour_gb": "1", "frgn_fake_ntby_qty": "5", "orgn_fake_ntby_qty": "", "sum_fake_ntby_qty": "5"}]}
+        raise AssertionError(tr_id)
+
+    def query(self, *, tr_id: str, path: str, params: dict) -> dict:
+        return self.get(path, tr_id, params)
+
+
+def test_an_unsettled_session_never_reaches_the_flow_files(tmp_path: Path) -> None:
+    # 2026-09-03 15:40 KST — the session closed but the 150-minute settle has not passed.
+    now = datetime(2026, 9, 3, 6, 40, tzinfo=UTC)
+    rc = investor_flow.main(["--market", "KR", "--data-root", str(tmp_path), "--symbols", "005930"], client=_Kis(), now=now)
+    assert rc == 0
+    symbol = json.loads((tmp_path / "observe" / "investor_flow" / "KR" / "005930.json").read_text(encoding="utf-8"))
+    assert [r["date"] for r in symbol["daily"]["rows"]] == ["2026-09-01", "2026-09-02"]
+    assert symbol["daily"]["through_session"] == "2026-09-02"
+    market = json.loads((tmp_path / "observe" / "investor_flow" / "KR_market.json").read_text(encoding="utf-8"))
+    assert all(r["date"] <= "2026-09-02" for b in market["boards"] for r in b["rows"])
+    assert market["qty_unit_verified"] is False  # 시장 TR 단위는 실측 전
+
+
+def test_the_intraday_estimate_is_taken_only_inside_the_session(tmp_path: Path) -> None:
+    kis = _Kis()
+    evening = datetime(2026, 9, 3, 10, 0, tzinfo=UTC)  # 19:00 KST
+    assert investor_flow.main(["--market", "KR", "--phase", "intraday", "--data-root", str(tmp_path), "--symbols", "005930"], client=kis, now=evening) == 0
+    assert kis.calls == []
+    assert not (tmp_path / "observe" / "investor_flow" / "KR" / "005930.json").exists()
+    morning = datetime(2026, 9, 3, 2, 0, tzinfo=UTC)  # 11:00 KST
+    assert investor_flow.main(["--market", "KR", "--phase", "intraday", "--data-root", str(tmp_path), "--symbols", "005930"], client=kis, now=morning) == 0
+    doc = json.loads((tmp_path / "observe" / "investor_flow" / "KR" / "005930.json").read_text(encoding="utf-8"))
+    assert doc["intraday_estimate"]["session_date"] == "2026-09-03"
+    assert "확정치 아님" in doc["intraday_estimate"]["basis"]
+    assert doc["intraday_estimate"]["rows"] == [{"slot": "1", "foreign_qty": 5.0, "institution_qty": None, "sum_qty": 5.0}]
+
+
+def test_the_us_axis_is_finra_short_volume_never_flows(tmp_path: Path) -> None:
+    from stockbot.markets.us.sources.finra_short import parse_regsho_daily_all
+
+    text = "Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market\n20260902|NVDA|40|0|100|Q\n20260902|OTHER|1|0|10|Q\n"
+    now = datetime(2026, 9, 3, 0, 0, tzinfo=UTC)
+    rc = investor_flow.main(
+        ["--market", "US", "--data-root", str(tmp_path)],
+        finra_fetch=lambda _date: parse_regsho_daily_all(text), now=now,
+        runner_universe=lambda: (None, ["NVDA"]),
+    )
+    assert rc == 0
+    doc = json.loads((tmp_path / "us" / "observe" / "finra_short_volume" / "US_2026-09-02.json").read_text(encoding="utf-8"))
+    assert doc["rows"] == {"NVDA": [40.0, 0.0, 100.0]}
+    assert doc["totals"]["short_ratio"] == pytest.approx(0.4)
+    assert "투자자 유형별 순매수가 아니다" in doc["basis"]
+    with pytest.raises(ValueError):
+        parse_regsho_daily_all(text + "20260903|NVDA|1|0|2|Q\n")
+
+
+# ── 종목명 사전 ─────────────────────────────────────────────────────────────
+
+
+def _mst(rows: list[tuple[str, str, str]], tail: int) -> bytes:
+    lines = [code.ljust(9).encode() + b" " * 12 + name.encode("cp949") + group.encode() + b"0" * (tail - 2) for code, name, group in rows]
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("x.mst", b"\n".join(lines) + b"\n")
+    return buffer.getvalue()
+
+
+def _dictionary_deps(now: datetime, *, us_fails: bool = False):
+    from stockbot.markets.kr.sources.kis_sector_master import MASTER_URLS
+    from stockbot.markets.us.sources.kis_us_symbol_master import KisUsSymbolName
+
+    zips = {
+        MASTER_URLS["KOSPI"]: _mst([("005930", "삼성전자", "ST"), ("069500", "KODEX 200", "EF")], 227),
+        MASTER_URLS["KOSDAQ"]: _mst([("247540", "에코프로비엠", "ST")], 221),
+    }
+    names = {"TSLL": KisUsSymbolName("TSLL", "테슬라 2배", "DIREXION TSLA 2X", "NASDAQ", "3")}
+
+    def us_names(types: frozenset[str]):
+        if us_fails:
+            raise OSError("download failed")
+        return {s: i for s, i in names.items() if i.security_type in types}
+
+    return symbol_dictionary.Deps(
+        get_bytes=lambda url: zips[url], us_names=us_names, now=lambda: now,
+        runner_universe=lambda: ("u@1", ["TSLL", "ZZZZ"]),
+    )
+
+
+def test_the_dictionary_names_etfs_and_never_invents_a_name(tmp_path: Path) -> None:
+    now = datetime(2026, 9, 27, tzinfo=UTC)
+    args = ["--data-root", str(tmp_path), "--no-legacy-caches"]
+    assert symbol_dictionary.main(args, deps=_dictionary_deps(now)) == 0
+    doc = json.loads((tmp_path / "state" / "symbol_dictionary.json").read_text(encoding="utf-8"))
+    assert doc["markets"]["KR"]["rows"]["069500"] == ["KODEX 200", None, "KOSPI", "ETF"]
+    assert doc["markets"]["US"]["rows"]["TSLL"][3] == "ETP"
+    assert [(u["symbol"], u["source"]) for u in doc["coverage"]["unresolved"]] == [("ZZZZ", "runner_universe")]
+    # A failed market keeps the previous block with its own as-of — never an empty "fresh" one.
+    later = datetime(2026, 9, 28, tzinfo=UTC)
+    assert symbol_dictionary.main(args, deps=_dictionary_deps(later, us_fails=True)) == 3
+    doc = json.loads((tmp_path / "state" / "symbol_dictionary.json").read_text(encoding="utf-8"))
+    assert doc["markets"]["US"]["status"] == "STALE_KEPT"
+    assert doc["markets"]["US"]["as_of"] == "2026-09-26"
+    assert "TSLL" in doc["markets"]["US"]["rows"]
+
+
+# ── 섹터 ETF 편입 ───────────────────────────────────────────────────────────
+
+
+def test_an_unverified_fund_code_is_not_published(tmp_path: Path) -> None:
+    (tmp_path / "state").mkdir(parents=True)
+    (tmp_path / "state" / "symbol_dictionary.json").write_text(json.dumps({
+        "schema": "symbol_dictionary.v1",
+        "markets": {"KR": {"rows": {
+            "005930": ["삼성전자", None, "KOSPI", "STOCK"],
+            "139260": ["TIGER 200IT", None, "KOSPI", "ETF"],
+            "139270": ["TIGER 200 금융", None, "KOSPI", "ETF"],
+        }}},
+    }, ensure_ascii=False), encoding="utf-8")
+    config = tmp_path / "funds.json"
+    config.write_text(json.dumps({"funds": [
+        {"code": "139260", "name_contains": "200 IT"},
+        {"code": "139270", "name_contains": "200 IT"},
+        {"code": "999999", "name_contains": "200 IT"},
+    ]}, ensure_ascii=False), encoding="utf-8")
+
+    def get(path: str, tr_id: str, params: dict) -> dict:
+        assert tr_id == "FHKST121600C0"
+        return {"output1": {"etf_cnfg_issu_cnt": "2"}, "output2": [
+            {"stck_shrn_iscd": "005930", "hts_kor_isnm": "삼성전자", "etf_cnfg_issu_rlim": "30.1"},
+            {"stck_shrn_iscd": "", "hts_kor_isnm": "원화예금", "etf_cnfg_issu_rlim": "0.2"},
+        ]}
+
+    now = datetime(2026, 9, 26, 10, tzinfo=UTC)
+    rc = sector_etf_holdings.main(["--market", "KR", "--data-root", str(tmp_path), "--config", str(config)], client_get=get, now=now)
+    assert rc == 3
+    doc = json.loads((tmp_path / "state" / "kr_sector_etf_holdings.json").read_text(encoding="utf-8"))
+    assert [f["fund_ticker"] for f in doc["funds"]] == ["139260"]
+    assert doc["funds"][0]["holdings"] == [{"symbol": "005930", "name": "삼성전자", "weight_pct": 30.1}]
+    assert doc["funds"][0]["excluded_rows"] == 1
+    assert {r["fund_ticker"]: r["status"] for r in doc["receipts"]} == {"139260": "OK", "139270": "NAME_MISMATCH", "999999": "NAME_UNVERIFIED"}
+    assert doc["decision_weight"] == 0.0
+
+    def broken(path: str, tr_id: str, params: dict) -> dict:
+        raise OSError("down")
+
+    before = (tmp_path / "state" / "kr_sector_etf_holdings.json").read_bytes()
+    assert sector_etf_holdings.main(["--market", "KR", "--data-root", str(tmp_path), "--config", str(config)], client_get=broken, now=now) == 2
+    assert (tmp_path / "state" / "kr_sector_etf_holdings.json").read_bytes() == before
+
+
+# ── 시가 갭 시계열 ──────────────────────────────────────────────────────────
+
+
+def test_capture_after_the_open_is_refused(tmp_path: Path) -> None:
+    after_open = datetime(2026, 9, 17, 0, 5, tzinfo=UTC)  # 09:05 KST
+    rc = open_gap_series.main(["--phase", "capture", "--data-root", str(tmp_path)], now=after_open, fetch=lambda s: [])
+    assert rc == 1
+    assert not (tmp_path / "learning" / "open_gap" / "KR_features.jsonl").exists()
+
+
+def test_label_skips_a_session_the_lake_missed_and_leaves_the_model_null(tmp_path: Path) -> None:
+    before_open = datetime(2026, 9, 16, 23, 40, tzinfo=UTC)  # 2026-09-17 08:40 KST
+    quotes = [{"symbol": "KORU", "current": 10.0, "prev_close": 9.5, "change_pct": 5.26, "market_time_utc": "2026-09-24T20:00:00+00:00"}]
+    assert open_gap_series.main(["--phase", "capture", "--data-root", str(tmp_path)], now=before_open, fetch=lambda s: quotes) == 0
+
+    def ts(day: str) -> int:
+        return int(datetime.fromisoformat(f"{day}T00:00:00+00:00").timestamp() * 1e9)  # 09:00 KST label
+
+    bars = {  # 09-16 is missing: 09-17's previous session per XKRX is 09-16, so no target from 09-15
+        "2026-09": [
+            {"instrument_id": "KOSPI", "ts_ns": ts("2026-09-14"), "open": 3000_00, "close": 3010_00, "price_scale": 2, "revision": 1},
+            {"instrument_id": "KOSPI", "ts_ns": ts("2026-09-15"), "open": 3020_00, "close": 3030_00, "price_scale": 2, "revision": 1},
+            {"instrument_id": "KOSPI", "ts_ns": ts("2026-09-15"), "open": 3021_00, "close": 3031_00, "price_scale": 2, "revision": 2},
+            {"instrument_id": "KOSPI", "ts_ns": ts("2026-09-17"), "open": 3050_00, "close": 3060_00, "price_scale": 2, "revision": 1},
+            {"instrument_id": "005930", "ts_ns": ts("2026-09-17"), "open": 1, "close": 1, "price_scale": 0, "revision": 1},
+        ],
+    }
+
+    def read_bars(root: str, market: str, tf: str, date_iso: str) -> dict:
+        return {"rows": bars.get(date_iso[:7], [])}
+
+    after = datetime(2026, 9, 17, 10, tzinfo=UTC)
+    assert open_gap_series.main(["--phase", "label", "--data-root", str(tmp_path)], now=after, read_bars=read_bars) == 0
+    doc = json.loads((tmp_path / "learning" / "open_gap" / "KR_series.json").read_text(encoding="utf-8"))
+    assert doc["rows"][0]["session_date"] == "2026-09-17"
+    assert doc["rows"][0]["target"] is None
+    history = {r["session_date"]: r for r in doc["target_history"]}
+    assert history["2026-09-15"]["open"] == 3021.0  # the higher revision wins
+    assert history["2026-09-15"]["prev_close"] == 3010.0
+    assert "2026-09-17" not in history
+    assert doc["model"] is None and doc["status"] == "COLLECTING"
+    assert doc["complete_sessions"] == 0
+
+
+def test_the_us_tag_edge_is_refused_with_its_reason(tmp_path: Path) -> None:
+    assert tag_edge.main(["--market", "US", "--data-root", str(tmp_path)]) == 1
+    log = next((tmp_path / "state" / "logs" / "tag_edge").glob("US-*.log")).read_text(encoding="utf-8")
+    assert "국장 규칙" in log
