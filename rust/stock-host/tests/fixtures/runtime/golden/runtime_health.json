@@ -1,26 +1,24 @@
 {
   "data": {
     "alerts": [],
+    "execution_mode": {
+      "as_of": "2023-11-14T22:13:20.000000Z",
+      "blank_reason": null,
+      "mode": "SHADOW",
+      "source": "RUNTIME_HEARTBEAT"
+    },
     "gaps": [
-      {
-        "field": "runtime_heartbeat",
-        "reason": "runtime_heartbeat 표에 쓰는 곳이 없음 — 생존 신호는 writer_lease 와 감독기 문서"
-      },
       {
         "field": "collector",
         "reason": "수집기(stock-stream)는 감독기가 상태를 게시하지 않음"
-      },
-      {
-        "field": "execution_mode",
-        "reason": "러너 실행 모드 게시 없음 — 모드 배지는 legacy export 값"
       }
     ],
     "generations": [
       {
         "blank_reason": null,
         "db": "runtime.sqlite",
-        "expected_generation": 9,
-        "generation": 9,
+        "expected_generation": 10,
+        "generation": 10,
         "state_dir": "<state>",
         "status": "OK"
       },
@@ -39,6 +37,20 @@
         "generation": null,
         "state_dir": "<state>",
         "status": "MISSING"
+      }
+    ],
+    "heartbeats": [
+      {
+        "age_sec": 1.0,
+        "blank_reason": null,
+        "execution_mode": "SHADOW",
+        "phase": "RECOVERING",
+        "pid": 4101,
+        "sent_at": "2023-11-14T22:13:20.000000Z",
+        "sequence": 7,
+        "state_dir": "<state>",
+        "status": "LIVE",
+        "writer": "STOCK_RUNTIME"
       }
     ],
     "leases": [
@@ -83,8 +95,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 9,
-            "generation": 9,
+            "expected_generation": 10,
+            "generation": 10,
             "status": "OK"
           },
           "state_dir": "<state>"

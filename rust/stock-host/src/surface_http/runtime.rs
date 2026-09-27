@@ -8,12 +8,15 @@
 //! | `ui.runtime_health.v1` | `/api/v1/runtime/system` | every tick |
 //! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
 //!
-//! Nothing here computes a price, a P&L, a score or a verdict: a value the
+//! Nothing here computes a price, a P&L, a score or a verdict: the current
+//! mark, the distances, the unrealized P&L and the NAV are the runner's own
+//! display valuation (generation 10, projected by [`display`]); a value the
 //! runner does not persist is a `gaps[]` entry, and a section whose source
 //! could not be read is `null` with its reason (never an empty list or a 0).
 //! Capital is per market: a market model carries that market's account rows
 //! only.
 
+pub mod display;
 pub mod read;
 pub mod review;
 
@@ -237,7 +240,7 @@ impl RuntimeRead {
         }
     }
 
-    fn now_ns(&self) -> i64 {
+    pub(crate) fn now_ns(&self) -> i64 {
         self.now_us.saturating_mul(NANOS_PER_MICRO)
     }
 
@@ -689,22 +692,17 @@ fn control_rows_json(control: Option<&read::Control>) -> Value {
 }
 
 /// The gaps every market model states (§16 — no producer in the runner).
+///
+/// The current price, the distance to entry, the unrealized P&L and the R
+/// multiple are the runner's display valuation (generation 10) and sit on the
+/// rows themselves (`current`, `distance`, `valuation`) with their own reasons
+/// when absent.
 fn auto_gaps() -> Vec<Value> {
     vec![
-        gap(
-            "current_price",
-            "러너가 종목 현재가를 상태 DB 에 싣지 않음 — 시세 조회 모델 없음",
-        ),
         gap(
             "entry_band",
             "러너 시나리오의 진입은 가격 하나(coordinates.entry) — 진입 밴드 없음",
         ),
-        gap(
-            "entry_distance_pct",
-            "현재가가 없어 진입까지 거리를 말할 수 없음 — 생산자 없음",
-        ),
-        gap("unrealized_pnl", "평가 손익 생산자 없음"),
-        gap("r_multiple", "보유의 R 배수 생산자 없음"),
         gap("risk_budget_used", "리스크 예산 사용률 생산자 없음"),
         gap(
             "today_realized_pnl",
@@ -712,7 +710,7 @@ fn auto_gaps() -> Vec<Value> {
         ),
         gap(
             "sleeve_performance",
-            "슬리브 성과(청산 수·승률·평균 R·PF·MDD) 생산자 없음",
+            "슬리브 성과(승률·평균 R·PF·MDD)는 복기·검증 R2 에 — 닫힌 로트 원장을 요청 때 다시 세워 집계하므로 매초 게시하는 이 요약에는 싣지 않음",
         ),
         gap(
             "watchdog",
@@ -1104,20 +1102,34 @@ pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput 
                 })
                 .collect();
             waiting.sort_by(|a, b| waiting_order(a, b));
-            let families = |c: &Candidate| {
+            let facts_of = |c: &Candidate| {
                 open.iter()
                     .find(|(x, _)| std::ptr::eq(*x, c))
-                    .map(|(_, facts)| &facts.families)
+                    .map(|(_, facts)| *facts)
             };
+            let now_ns = read.now_ns();
             let rows: Vec<Value> = waiting
                 .iter()
-                .map(|c| candidate_row(c, &read.instruments, families(c), names))
+                .map(|c| {
+                    let facts = facts_of(c);
+                    let mut row =
+                        candidate_row(c, &read.instruments, facts.map(|f| &f.families), names);
+                    display::decorate_candidate(&mut row, display::Display::of(facts, now_ns));
+                    row
+                })
                 .collect();
             capped(&mut data, "waiting", rows, LIST_CAP);
             let observing: Vec<Value> = open
                 .iter()
                 .filter(|(c, _)| matches!(c.record.state.code(), "DISCOVERED" | "OBSERVING"))
-                .map(|(c, facts)| candidate_row(c, &read.instruments, Some(&facts.families), names))
+                .map(|(c, facts)| {
+                    let mut row = candidate_row(c, &read.instruments, Some(&facts.families), names);
+                    display::decorate_candidate(
+                        &mut row,
+                        display::Display::of(Some(facts), now_ns),
+                    );
+                    row
+                })
                 .collect();
             capped(&mut data, "observing", observing, LIST_CAP);
             data.insert("no_trade".into(), no_trade_json(read, market, names));
@@ -1132,13 +1144,19 @@ pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput 
         scope.home(read).and_then(|d| d.facts.as_ref()),
     ) {
         (Some((_, account)), Some(facts)) => {
+            let shown = display::Display::of(Some(facts), read.now_ns());
             let rows: Vec<Value> = facts
                 .positions
                 .iter()
                 .filter(|p| p.account_id == account.account_id)
-                .map(|p| position_row(p, &read.instruments, names))
+                .map(|p| {
+                    let mut row = position_row(p, &read.instruments, names);
+                    display::decorate_position(&mut row, shown);
+                    row
+                })
                 .collect();
             capped(&mut data, "positions", rows, LIST_CAP);
+            data.insert("valuation".into(), shown.account(&account.account_id));
             data.insert(
                 "closed_positions".into(),
                 Value::from(
@@ -1153,6 +1171,7 @@ pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput 
         }
         _ => {
             data.insert("positions".into(), Value::Null);
+            data.insert("valuation".into(), Value::Null);
             data.insert("closed_positions".into(), Value::Null);
             data.insert(
                 "positions_blank_reason".into(),
@@ -1225,8 +1244,20 @@ fn today_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
 
 // ── ui.runtime_account.v1 ───────────────────────────────────────────────────
 
-/// `ui.runtime_account.v1` for `market`.
+/// `ui.runtime_account.v1` for `market`, without a USD/KRW rate: `combined`
+/// is then `null` with its reason ([`account_with_fx`]).
 pub fn account(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput {
+    account_with_fx(read, market, names, &display::fx_from_strip(&Value::Null))
+}
+
+/// `ui.runtime_account.v1` for `market`; `fx` is the desk strip's USD/KRW
+/// ([`display::fx_from_strip`]), used only for the display-only `combined`.
+pub fn account_with_fx(
+    read: &RuntimeRead,
+    market: &str,
+    names: &NameIndex,
+    fx: &Value,
+) -> ModelOutput {
     let (source, _) = read.source_block(Some(market));
     let scope = MarketScope::new(read, market);
     let mut data = Map::new();
@@ -1285,6 +1316,7 @@ pub fn account(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutp
     };
     match facts {
         Some(facts) if scope.account.is_some() => {
+            let shown = display::Display::of(Some(facts), read.now_ns());
             let lots: Vec<Value> = facts
                 .lots
                 .iter()
@@ -1306,11 +1338,13 @@ pub fn account(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutp
                         "opened_at": at_ns(lot.opened_at_ns),
                         "updated_at": at_ns(lot.updated_at_ns),
                         "state_revision": lot.state_revision,
+                        "valuation": shown.lot(&lot.position_id, &lot.instrument_id),
                         "blank_reason": reason,
                     })
                 })
                 .collect();
             data.insert("lots".into(), Value::Array(lots));
+            data.insert("valuation".into(), shown.account(&account_id));
             data.insert(
                 "reservations".into(),
                 Value::Array(mine(&facts.reservations)),
@@ -1323,7 +1357,13 @@ pub fn account(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutp
             data.insert("book_blank_reason".into(), Value::Null);
         }
         _ => {
-            for key in ["lots", "reservations", "pending_buys", "open_orders"] {
+            for key in [
+                "lots",
+                "valuation",
+                "reservations",
+                "pending_buys",
+                "open_orders",
+            ] {
                 data.insert(key.into(), Value::Null);
             }
             data.insert(
@@ -1376,12 +1416,12 @@ pub fn account(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutp
         "gaps".into(),
         json!([
             gap("broker_account", "이 장부는 Shadow 가상 장부 — 브로커 실계좌가 아니고 주문도 없음. Toss 실계좌는 계좌 페이지에 따로 있고 숫자를 섞지 않음"),
-            gap("combined", "국장·미장 합산은 환율 생산자가 없어 싣지 않음"),
-            gap("growth_curve", "입금 보정 NAV 곡선 생산자 없음"),
+            gap("growth_curve", "입금 보정 NAV 곡선 생산자 없음 — 러너는 현재 평가만 게시(이력 없음)"),
             gap("plan_compliance", "보유 계획 준수 조회 모델 없음"),
-            gap("unrealized_pnl", "평가 손익 생산자 없음"),
         ]),
     );
+    data.insert("fx".into(), fx.clone());
+    data.insert("combined".into(), display::combined(read, fx));
     data.insert("row_defects".into(), defects_json(&defects));
     ModelOutput {
         data: Value::Object(data),
@@ -1587,6 +1627,16 @@ pub fn apply_runner(safety: &mut ModelOutput, read: &RuntimeRead) {
     };
     if read.config.configured() {
         data.insert("runner".into(), runner_block(read));
+        // The mode badge is the runner's own heartbeat from here on, never
+        // the legacy export's `system.mode` (generation 10).
+        let (mode, at, reason) = display::execution_mode(read);
+        data.insert("mode".into(), mode.map_or(Value::Null, Value::String));
+        data.insert("mode_source".into(), Value::String("RUST_RUNTIME".into()));
+        data.insert("mode_as_of".into(), at_value(at));
+        data.insert(
+            "mode_blank_reason".into(),
+            reason.map_or(Value::Null, Value::String),
+        );
         safety.files.extend(read.files().into_iter().filter(|file| {
             file.name == "health_stockctl"
                 || (file.name == "health_service" && file.path.ends_with("stock-runtime.json"))
@@ -1622,8 +1672,18 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
     let mut active_revision = Value::Null;
     let mut packages_reason: Option<String> = None;
     let mut collector_seen = false;
+    let mut heartbeats = Vec::new();
     for deployment in &read.deployments {
         let dir = deployment.state_dir.display().to_string();
+        heartbeats.push(match &deployment.facts {
+            Some(facts) => display::heartbeat_json(&dir, facts.heartbeat.as_ref(), now_ns),
+            None => json!({
+                "state_dir": dir, "writer": null, "pid": null, "sequence": null,
+                "execution_mode": null, "phase": null, "sent_at": null, "age_sec": null,
+                "status": "UNREADABLE",
+                "blank_reason": format!("{} 를 읽지 못함", read::RUNTIME_DB),
+            }),
+        });
         let supervisor_stale = match &deployment.health.stockctl {
             Doc::Loaded(doc, _) => supervisor_fresh(doc, now_ns).err(),
             _ => None,
@@ -1772,22 +1832,23 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
         }
     }
     alerts.sort_by(|a, b| b["last_seen"].as_str().cmp(&a["last_seen"].as_str()));
-    let mut gaps = vec![gap(
-        "runtime_heartbeat",
-        "runtime_heartbeat 표에 쓰는 곳이 없음 — 생존 신호는 writer_lease 와 감독기 문서",
-    )];
+    let mut gaps = Vec::new();
     if !collector_seen {
         gaps.push(gap(
             "collector",
             "수집기(stock-stream)는 감독기가 상태를 게시하지 않음",
         ));
     }
-    gaps.push(gap(
-        "execution_mode",
-        "러너 실행 모드 게시 없음 — 모드 배지는 legacy export 값",
-    ));
+    let (mode, mode_at, mode_reason) = display::execution_mode(read);
     let data = json!({
         "runtime_source": source,
+        "heartbeats": heartbeats,
+        "execution_mode": {
+            "mode": mode,
+            "as_of": at_value(mode_at),
+            "source": "RUNTIME_HEARTBEAT",
+            "blank_reason": if read.config.configured() { mode_reason } else { Some("러너 상태 폴더가 지정되지 않음".to_string()) },
+        },
         "supervisors": supervisors,
         "services": services,
         "leases": leases,
@@ -1977,8 +2038,13 @@ pub fn lane(
     ))
 }
 
-/// `ui.runtime_candidate.v1` (P-02).
-pub fn candidate(config: &RuntimeConfig, names: &NameIndex, id: Option<&str>) -> Answer {
+/// `ui.runtime_candidate.v1` (P-02); `now_us` judges the display facts' age.
+pub fn candidate(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    id: Option<&str>,
+    now_us: i64,
+) -> Answer {
     let id = id
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| Refused::Invalid("INVALID_ID", "id 필요".into()))?;
@@ -2003,10 +2069,16 @@ pub fn candidate(config: &RuntimeConfig, names: &NameIndex, id: Option<&str>) ->
             .map(|(position_id, account_id)| json!({"position_id": position_id, "account_id": account_id}))
             .collect();
         let market = opened.instruments.market(&candidate.instrument_id);
+        let shown = read::display_facts(conn, &mut defects).map_err(sql_refused)?;
+        let mut row = candidate_row(&candidate, &opened.instruments, None, names);
+        display::decorate_candidate(
+            &mut row,
+            display::Display::from_display(&shown, now_us.saturating_mul(NANOS_PER_MICRO)),
+        );
         return Ok((
             json!({
                 "market": market,
-                "candidate": candidate_row(&candidate, &opened.instruments, None, names),
+                "candidate": row,
                 "no_trades": no_trades,
                 "tape_links": links,
                 "positions": positions,
@@ -2018,8 +2090,13 @@ pub fn candidate(config: &RuntimeConfig, names: &NameIndex, id: Option<&str>) ->
     Err(Refused::NotFound(format!("후보 {id} 없음")))
 }
 
-/// `ui.runtime_position.v1` (P-03).
-pub fn position(config: &RuntimeConfig, names: &NameIndex, id: Option<&str>) -> Answer {
+/// `ui.runtime_position.v1` (P-03); `now_us` judges the display facts' age.
+pub fn position(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    id: Option<&str>,
+    now_us: i64,
+) -> Answer {
     let id = id
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| Refused::Invalid("INVALID_ID", "id 필요".into()))?;
@@ -2051,6 +2128,12 @@ pub fn position(config: &RuntimeConfig, names: &NameIndex, id: Option<&str>) -> 
             ),
         };
         let mut row = position_row(&position, &opened.instruments, names);
+        let mut defects = Vec::new();
+        let shown = read::display_facts(conn, &mut defects).map_err(sql_refused)?;
+        display::decorate_position(
+            &mut row,
+            display::Display::from_display(&shown, now_us.saturating_mul(NANOS_PER_MICRO)),
+        );
         if let Value::Object(map) = &mut row {
             for (key, wire) in [
                 ("ladder", "ladder"),
@@ -2070,6 +2153,7 @@ pub fn position(config: &RuntimeConfig, names: &NameIndex, id: Option<&str>) -> 
                 "lot_events": lot_events,
                 "fills": fills,
                 "fills_blank_reason": fills_reason,
+                "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
             }),
             opened.files,
         ));

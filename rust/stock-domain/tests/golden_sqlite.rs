@@ -95,6 +95,8 @@ fn all_three_ddl_sets_apply_and_declare_their_tables() {
                 "idempotency_keys",
                 "runtime_heartbeat",
                 "kill_switch",
+                "runtime_mark",
+                "runtime_valuation",
                 "writer_lease",
             ],
         ),

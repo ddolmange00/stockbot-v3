@@ -19,6 +19,7 @@ mod research;
 mod runner;
 mod telemetry;
 mod tick;
+mod valuation;
 
 const CHANNEL: ipc::Channel = ipc::Channel::Execution;
 const SCOPE: &str = "stock-host.reconcile.v1";

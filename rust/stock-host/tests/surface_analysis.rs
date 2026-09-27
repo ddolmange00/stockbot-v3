@@ -61,6 +61,9 @@ use world::*;
 const HOUR: i64 = 3_600_000_000_000;
 const DAY: i64 = 24 * HOUR;
 const NS: i64 = 1_000_000_000;
+/// The request instant of the runner-source reads (the display facts are
+/// judged for age against it): just after the world's own instants.
+const ANALYSIS_NOW_US: i64 = BASE_NS / 1_000 + 1_000_000;
 
 // ── the stored analyses ─────────────────────────────────────────────────────
 
@@ -674,7 +677,7 @@ fn golden_instrument_models_for_both_markets() {
     // The runner's view: A/B in expiry order, the observing one open without a card.
     let kr_bot = answer_golden(
         "runtime_instrument_kr",
-        bot::read(&fx.config, &fx.names, &kr_samsung()),
+        bot::read(&fx.config, &fx.names, &kr_samsung(), ANALYSIS_NOW_US),
         &fx,
     );
     let data = &kr_bot["data"];
@@ -700,7 +703,7 @@ fn golden_instrument_models_for_both_markets() {
     assert_eq!(data["no_trades"].as_array().unwrap().len(), 1);
     let us_bot = answer_golden(
         "runtime_instrument_us",
-        bot::read(&fx.config, &fx.names, &us_nvda()),
+        bot::read(&fx.config, &fx.names, &us_nvda(), ANALYSIS_NOW_US),
         &fx,
     );
     assert_eq!(
@@ -713,7 +716,7 @@ fn golden_instrument_models_for_both_markets() {
     let outside = analysis::instrument(Some("KR"), Some("035720")).unwrap();
     let untracked = answer_golden(
         "runtime_instrument_untracked",
-        bot::read(&fx.config, &fx.names, &outside),
+        bot::read(&fx.config, &fx.names, &outside, ANALYSIS_NOW_US),
         &fx,
     );
     assert_eq!(untracked["data"]["tracked"], false);
@@ -743,7 +746,7 @@ fn golden_instrument_models_for_both_markets() {
     for (inst, tag) in [(kr_samsung(), "kr"), (us_nvda(), "us")] {
         let out = answer_golden(
             &format!("symbol_quick_{tag}"),
-            quick::read(&store, &inst),
+            quick::read(&store, &inst, ANALYSIS_NOW_US),
             &fx,
         );
         assert_no_template(&out);
@@ -805,7 +808,13 @@ fn missing_foreign_or_corrupt_sources_say_why() {
     assert_eq!(files[0].status.code(), "MISSING");
 
     // No runner named: NOT_CONFIGURED, no empty verdict.
-    let (data, _) = bot::read(&RuntimeConfig::default(), &fx.names, &kr_samsung()).unwrap();
+    let (data, _) = bot::read(
+        &RuntimeConfig::default(),
+        &fx.names,
+        &kr_samsung(),
+        ANALYSIS_NOW_US,
+    )
+    .unwrap();
     assert_eq!(data["runtime_source"]["status"], "NOT_CONFIGURED");
     assert_eq!(data["tracked"], Value::Null);
     assert!(data["scenario_blank_reason"].is_string());

@@ -33,6 +33,7 @@ use serde_json::{Map, Value, json};
 use super::briefing::{self, Reasons, View, rows_of, time};
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
+use super::runtime::display::{self, Display};
 use super::runtime::read::Candidate;
 use super::runtime::{self, RuntimeRead};
 use crate::legacy_import::py::{normalized_date, rfc3339_micros};
@@ -404,24 +405,29 @@ fn number(value: Option<&Value>) -> Value {
 
 /// The runner's open candidates of `market` by venue symbol, or why the
 /// runner cannot be asked (`None` when it cannot).
-/// Open runner candidates of one market by venue symbol.
-type RunnerIndex<'r> = BTreeMap<String, Vec<&'r Candidate>>;
+/// Open runner candidates of one market by venue symbol, each with the
+/// display facts (generation 10) of the deployment holding it.
+type RunnerIndex<'r> = BTreeMap<String, Vec<(&'r Candidate, Display<'r>)>>;
 
 fn runner_index<'r>(read: &'r RuntimeRead, market: &str) -> Option<RunnerIndex<'r>> {
     if runtime::candidate_blank(read).is_some() {
         return None;
     }
     let mut index: RunnerIndex<'r> = BTreeMap::new();
-    for (candidate, _) in runtime::market_candidates(read, market, true) {
+    for (candidate, facts) in runtime::market_candidates(read, market, true) {
         if let Some(symbol) = read.instruments.symbol(&candidate.instrument_id) {
-            index.entry(symbol.to_string()).or_default().push(candidate);
+            index
+                .entry(symbol.to_string())
+                .or_default()
+                .push((candidate, Display::of(Some(facts), read.now_ns())));
         }
     }
     Some(index)
 }
 
-/// A runner candidate as a scan row or a watchlist row names it.
-fn runner_join(candidate: &Candidate) -> Value {
+/// A runner candidate as a scan row or a watchlist row names it, with the
+/// runner's current mark of the instrument and the scenario's distances.
+fn runner_join(candidate: &Candidate, display: Display<'_>) -> Value {
     let record = &candidate.record;
     let scenario = record.scenario.as_ref();
     json!({
@@ -433,6 +439,8 @@ fn runner_join(candidate: &Candidate) -> Value {
         "last_why_not": record.last_why_not,
         "wait_label": scenario.map(|s| s.coordinates().wait_label()),
         "expiry_at": scenario.and_then(|s| rfc3339_micros(s.coordinates().expiry_at_ns().div_euclid(1_000))),
+        "current": display.mark(&candidate.instrument_id),
+        "distance": display.distance(record.id.as_str()),
     })
 }
 
@@ -445,7 +453,7 @@ fn runner_for(index: Option<&RunnerIndex<'_>>, symbol: Option<&str>) -> Value {
                 .get(symbol)
                 .into_iter()
                 .flatten()
-                .map(|candidate| runner_join(candidate))
+                .map(|(candidate, display)| runner_join(candidate, *display))
                 .collect(),
         ),
     }
@@ -883,7 +891,10 @@ fn runner_block(
                 .iter()
                 .take(runtime::LIST_CAP)
                 .map(|(c, facts)| {
-                    runtime::candidate_row(c, &read.instruments, Some(&facts.families), names)
+                    let mut row =
+                        runtime::candidate_row(c, &read.instruments, Some(&facts.families), names);
+                    display::decorate_candidate(&mut row, Display::of(Some(facts), read.now_ns()));
+                    row
                 })
                 .collect();
             out.insert("rows".into(), Value::Array(rows));
@@ -956,7 +967,7 @@ fn discover_gaps(market: &str) -> Vec<Value> {
     let mut gaps = vec![
         gap(
             "current_price_distance",
-            "현재가 기준 레벨까지 거리 생산자 없음 — 스캔 시점 가까운 레벨까지 ATR 거리만(국장)",
+            "스캔 레벨까지의 현재가 거리 생산자 없음 — 스캔 시점 가까운 레벨까지 ATR 거리만(국장). 러너 후보는 runner[].distance 에 러너 기준가로 진입·손절·목표까지 거리",
         ),
         gap(
             "tags",
@@ -975,7 +986,7 @@ fn discover_gaps(market: &str) -> Vec<Value> {
     } else {
         gaps.push(gap(
             "current_price",
-            "미장 후보 파일에 현재가 없음 — 스캔 때 가격(capture_price)만",
+            "미장 후보 파일에 현재가 없음 — 스캔 때 가격(capture_price)만. 러너가 추적하는 종목은 runner[].current 에 러너 기준가",
         ));
         gaps.push(gap(
             "scenario_match",

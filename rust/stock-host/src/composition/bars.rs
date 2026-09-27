@@ -805,6 +805,23 @@ impl BarStore {
         })
     }
 
+    /// Every completed bar of a lane with its provenance, oldest first; empty
+    /// for a lane the store holds nothing of. A reader's view (the runner's
+    /// display valuation and No-Trade labeller): nothing is copied or changed.
+    pub fn completed(
+        &self,
+        instrument: &str,
+        timeframe: Timeframe,
+    ) -> impl Iterator<Item = CompletedBar<'_>> {
+        self.lane(instrument, timeframe)
+            .into_iter()
+            .flat_map(|lane| lane.bars.iter().zip(lane.meta.iter()))
+            .map(|(bar, meta)| CompletedBar {
+                bar,
+                provenance: *meta,
+            })
+    }
+
     /// Warmup of one lane against the deepest requirement declared for its
     /// timeframe.
     pub fn warmup_state(&self, instrument: &str, timeframe: Timeframe) -> WarmupState {

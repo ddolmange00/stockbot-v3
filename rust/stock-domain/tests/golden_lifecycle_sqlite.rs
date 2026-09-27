@@ -871,9 +871,15 @@ fn allocate(
 /// dropping or duplicating a single object or row.
 #[test]
 fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
+    // Generation 10 appends the valuation tables after it; the lifecycle DDL
+    // is still applied whole, in place, right before them.
     assert!(
-        sqlite::RUNTIME_DDL.ends_with(sqlite::LIFECYCLE_DDL),
-        "the lifecycle DDL is the last part of RUNTIME_DDL"
+        sqlite::RUNTIME_DDL.ends_with(&format!(
+            "{}{}",
+            sqlite::LIFECYCLE_DDL,
+            sqlite::VALUATION_DDL
+        )),
+        "the lifecycle DDL is followed only by the generation-10 valuation DDL"
     );
     let scratch = Scratch::new("schema");
     let objects = |writer: &WriterConnection| -> Vec<(String, String)> {

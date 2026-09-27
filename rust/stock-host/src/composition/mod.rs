@@ -17,6 +17,7 @@ pub mod runner;
 pub mod scan;
 mod source;
 mod truth;
+pub mod valuation;
 pub use bars::{
     Admitted, BarProvenance, BarRejected, BarStore, BarsUnavailable, CompletedBar, RevisionRecord,
     WarmupState, bar_timeframe, interval_ns,

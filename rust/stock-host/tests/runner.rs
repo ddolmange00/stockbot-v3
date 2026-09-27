@@ -1349,6 +1349,93 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
     assert!(!rig.runtime().snapshot().fenced);
 }
 
+// ── the display valuation (runtime.sqlite generation 10) ────────────────────
+
+/// After the entry fills (30 shares at 10 560, fee 10), the runner's display
+/// valuation over its own book and state: the mark is the book's mid, the
+/// mean of 10 550 and 10 560 = 10 555 — fresh, since the book is as of the
+/// instant asked;
+/// the lot is worth 316 650, −150 gross, and −841 after its 10 entry fee and
+/// the 681 the KR schedule would charge to close it (0.015% + 0.20% of
+/// 316 650 = 680.7975, rounded up); the account's NAV is its cash
+/// (10 000 000 − 316 800 − 10) + 316 650 = 9 999 840; the scenario's entry
+/// 10 550 is −5 below the mark, −5 bp. The refusal the scenario tick recorded
+/// has no session after it yet: pending, never labelled from today's bars.
+/// The host publishes it all and nothing on the decision side reads it.
+#[test]
+fn the_runner_values_its_own_book_at_the_mark_and_publishes_it() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    morning(&mut rig, Restarts::None);
+    let at = time(day(9, 15, 3));
+    let runtime = rig.runtime.as_ref().expect("runtime");
+    let runner = rig.runner.as_mut().expect("runner");
+    let snapshot = runner.valuation(runtime, at).expect("valued");
+    assert!(snapshot.refusals.is_empty(), "{:?}", snapshot.refusals);
+    let mark = snapshot
+        .marks
+        .iter()
+        .find(|mark| mark.instrument_id == INSTRUMENT)
+        .expect("the instrument is marked");
+    assert_eq!(mark.source.code(), "BOOK_MID");
+    assert_eq!(mark.price, "10555");
+    assert!(!mark.stale);
+    let row = |scope: &str, subject: &str| {
+        snapshot
+            .rows
+            .iter()
+            .find(|row| row.scope == scope && row.subject_id == subject)
+            .unwrap_or_else(|| panic!("no {scope} row for {subject}"))
+            .doc
+            .clone()
+    };
+    let lot = snapshot
+        .rows
+        .iter()
+        .find(|row| row.scope == "LOT")
+        .expect("the open lot is valued")
+        .doc
+        .clone();
+    assert_eq!(lot["market_value"], "316650");
+    assert_eq!(lot["unrealized_gross"], "-150");
+    assert_eq!(lot["close_fee"], "681");
+    assert_eq!(lot["unrealized_net"], "-841");
+    assert!(
+        lot["r_multiple_bp"].as_i64().is_some_and(|r| r < 0),
+        "{lot}"
+    );
+    let account = row("ACCOUNT", ACCOUNT);
+    assert_eq!(account["nav_mark"], "9999840");
+    assert_eq!(account["missing"], Value::Null);
+    let scenario = row("SCENARIO", candidate().as_str());
+    assert_eq!(scenario["entry"]["distance"], "-5");
+    assert_eq!(scenario["entry"]["distance_bp"], -5);
+    let instrument = row("INSTRUMENT", INSTRUMENT);
+    assert_eq!(instrument["week52"]["basis"], "COMPLETED_D1");
+
+    let pass = runner
+        .forward_labels(runtime, at.unix_ns)
+        .expect("the refusals are read");
+    assert!(pass.labels.is_empty(), "no session after today exists yet");
+    assert!(pass.pending >= 1, "{pass:?}");
+
+    rig.runtime()
+        .publish_valuation(&snapshot)
+        .expect("published");
+    assert_eq!(
+        rig.count("SELECT count(*) FROM runtime_mark"),
+        i64::try_from(snapshot.marks.len()).unwrap()
+    );
+    assert_eq!(
+        rig.count("SELECT count(*) FROM runtime_valuation"),
+        i64::try_from(snapshot.rows.len()).unwrap()
+    );
+    // The next tick decides as it would have: nothing reads the display rows.
+    let next = rig.tick(day(9, 15, 4));
+    assert!(next.refused.is_none());
+    assert!(!rig.runtime().snapshot().fenced);
+}
+
 // ── the HOT demand the collector follows ─────────────────────────────────────
 
 /// `composition::hot_set` over the same day: the candidate is demanded as

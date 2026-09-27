@@ -467,7 +467,20 @@ CREATE TABLE IF NOT EXISTS execution_would_submits (
 ) STRICT;
 ";
 
-/// `runtime.sqlite` generation 1 → 9.
+/// `runtime_heartbeat` gains `phase` (generation 10).
+///
+/// Additive: the rows a generation-9 file could hold take the `'UNKNOWN'`
+/// default — generation 9 had the table and no writer, so there are none in a
+/// real file, and a row planted by hand is labelled as the unstated phase it
+/// is rather than given one. `migrations/runtime.sql` declares the same column
+/// for a file created at generation 10.
+const RUNTIME_HEARTBEAT_PHASE_9_TO_10: &str = "\
+ALTER TABLE runtime_heartbeat
+  ADD COLUMN phase TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK (phase IN (
+    'STARTING', 'RECOVERING', 'READY', 'DEGRADED', 'DRAINING', 'STOPPED', 'UNKNOWN'));
+";
+
+/// `runtime.sqlite` generation 1 → 10.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
 /// registry tables and lived in a working tree only — `git` has generation 1
@@ -531,6 +544,14 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         from: 8,
         to: 9,
         steps: &[super::LIFECYCLE_DDL],
+    },
+    // The valuation tables are additive and start empty (the runner publishes
+    // its first snapshot after boot); the heartbeat column is the one step
+    // that touches an existing table.
+    Migration {
+        from: 9,
+        to: 10,
+        steps: &[super::VALUATION_DDL, RUNTIME_HEARTBEAT_PHASE_9_TO_10],
     },
 ];
 

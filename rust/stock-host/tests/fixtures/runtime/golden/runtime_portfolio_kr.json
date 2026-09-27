@@ -80,18 +80,8 @@
     "blank_reason": null,
     "gaps": [
       {
-        "field": "valuation",
-        "reason": "종목 현재가·평가 손익 생산자 없음 — 원가 기준 장부만",
-        "zone": "P1"
-      },
-      {
-        "field": "combined",
-        "reason": "환율 생산자 없음",
-        "zone": "P1"
-      },
-      {
         "field": "equity_curve",
-        "reason": "평가 생산자 없음 — 아래는 세션 봉인 장부(원가·실현 기준)",
+        "reason": "평가 NAV 이력 없음 — 러너는 현재 평가만 게시, 곡선은 세션 봉인 장부(원가·실현 기준)",
         "zone": "P2"
       },
       {
@@ -108,11 +98,6 @@
         "field": "top_up_allocation",
         "reason": "입금·충전 배분 계획 생산자 없음",
         "zone": "P3"
-      },
-      {
-        "field": "unrealized_pnl",
-        "reason": "평가 손익 생산자 없음",
-        "zone": "P4"
       },
       {
         "field": "thesis_state",
@@ -193,12 +178,46 @@
         "stop": "950",
         "strategy": "W01",
         "symbol": "005930",
-        "updated_at": "2023-11-14T22:13:20.000000Z"
+        "updated_at": "2023-11-14T22:13:20.000000Z",
+        "valuation": {
+          "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+          "close_fee": null,
+          "close_fee_basis": null,
+          "mark": {
+            "age_sec": null,
+            "as_of": null,
+            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "price": null,
+            "published_at": null,
+            "quality": null,
+            "source": null,
+            "stale": null,
+            "status": "MISSING"
+          },
+          "market_value": null,
+          "r_blank_reason": null,
+          "r_multiple_bp": null,
+          "unrealized_gross": null,
+          "unrealized_net": null,
+          "unrealized_net_bp_of_cost": null
+        }
       }
     ],
     "market": "KR",
     "row_defects": [],
     "sessions": {
+      "drawdown": {
+        "basis": "SEALED_BOOK_AT_COST",
+        "blank_reason": null,
+        "max_drawdown": "0",
+        "max_drawdown_bp": 0,
+        "peak_run_id": "run:KR-ACCT-1:2023-11-15",
+        "peak_sealed_at": "2023-11-14T22:13:20.000000Z",
+        "points": 1,
+        "rule": "closed_lot_aggregates.v1",
+        "trough_run_id": "run:KR-ACCT-1:2023-11-15",
+        "trough_sealed_at": "2023-11-14T22:13:20.000000Z"
+      },
       "rows": [
         {
           "accounting_hash": null,
@@ -248,6 +267,23 @@
       "sealed_in_rows": 1,
       "total_count": 2,
       "truncated": false
+    },
+    "valuation": {
+      "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+      "book_at_cost": null,
+      "close_fees": null,
+      "lots": null,
+      "lots_marked": null,
+      "lots_stale_mark": null,
+      "lots_without_mark": null,
+      "market_value": null,
+      "nav_after_close_fees": null,
+      "nav_mark": null,
+      "published_at": null,
+      "status": "MISSING",
+      "unrealized_gross": null,
+      "unrealized_net": null,
+      "unrealized_net_bp_of_book": null
     }
   },
   "files": [

@@ -4,8 +4,38 @@
       "blank_reason": null,
       "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
       "created_at": "2023-11-14T16:13:20.000000Z",
+      "current": {
+        "age_sec": 3.0,
+        "as_of": "2023-11-14T22:13:18.000000Z",
+        "blank_reason": null,
+        "price": "1020",
+        "published_at": "2023-11-14T22:13:20.000000Z",
+        "quality": "HEALTHY",
+        "source": "TRADE",
+        "stale": false,
+        "status": "LIVE"
+      },
       "decision": null,
       "discovery_axis": "STRUCTURAL",
+      "distance": {
+        "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
+        "blank_reason": null,
+        "entry": {
+          "distance": "69980",
+          "distance_bp": 686078,
+          "price": "71000"
+        },
+        "stop": {
+          "distance": "67480",
+          "distance_bp": 661568,
+          "price": "68500"
+        },
+        "target": {
+          "distance": "74980",
+          "distance_bp": 735098,
+          "price": "76000"
+        }
+      },
       "ended_at": null,
       "entry_state": "WATCH",
       "family": null,
@@ -60,7 +90,11 @@
         "instrument_id": "KR:005930",
         "missing_condition": "can_trigger",
         "name": "삼성전자",
-        "outcome": null,
+        "outcome": {
+          "labeled_at": "2023-11-14T22:13:20.000000Z",
+          "observed_at": "2023-11-14T20:13:20.000000Z",
+          "r_multiple_bp": 20000
+        },
         "reasons": [
           "ENTRY_NOT_TRIGGERED"
         ],

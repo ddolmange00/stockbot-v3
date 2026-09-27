@@ -1261,6 +1261,22 @@ impl ShadowConfig {
         Ok(())
     }
 
+    /// The declared universe: every `instruments[]` id and the market its
+    /// venue symbol names. The runner uses it for its display valuation only
+    /// (`composition::valuation`), where an instrument no view has shown yet
+    /// still needs a market to be valued in.
+    pub fn instrument_markets(&self) -> BTreeMap<String, MarketId> {
+        self.instruments
+            .iter()
+            .map(|instrument| {
+                (
+                    instrument.id.as_str().to_owned(),
+                    instrument.symbol.market(),
+                )
+            })
+            .collect()
+    }
+
     /// The runtime's [`RunnerConfig`] at `now`, under the deployment's
     /// `release_identity`: the pinned boot, the accounts and their fee
     /// schedules, the quote tolerance, the lake feeds, tails, daily feeds,

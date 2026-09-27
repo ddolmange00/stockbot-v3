@@ -13,11 +13,16 @@
 //! own types: a lot's realized P&L is the execution kernel's `LotLedger`
 //! replayed from `execution_lot_events` exactly as the runtime rebuilds it
 //! ([`crate::execution::books`]), a sealed run's books are the tape kernel's
-//! `TerminalAccounting`, an arm result is `ShadowTradeResult`. Nothing here
-//! prices a holding, computes an R multiple, a win rate or a verdict: those
-//! are `gaps[]` with the zone they belong to. The arithmetic this module does
-//! is bookkeeping over those facts — sums of one account's own amounts at one
-//! scale, and a share of the account's book at cost in basis points.
+//! `TerminalAccounting`, an arm result is `ShadowTradeResult`. A holding's
+//! price and unrealized P&L are the runner's own display valuation
+//! (generation 10, [`super::display`]); the closed-lot aggregates (win rate,
+//! average and median R, profit factor) and the sealed curve's drawdown are
+//! the execution kernel's `performance` functions over the replayed ledger —
+//! the same numbers anyone replaying the ledger gets. What is still missing
+//! is a `gaps[]` entry with the zone it belongs to. The arithmetic this module
+//! does itself is bookkeeping over those facts — sums of one account's own
+//! amounts at one scale, and a share of the account's book at cost in basis
+//! points.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,10 +30,12 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::Fixed;
+use stock_execution::performance::{self, Amount, ClosedLot};
 use stock_execution::shadow::ShadowTradeResult;
 use stock_position::PositionState;
 use stock_runtime::tape::{CapitalOpening, TerminalAccounting};
 
+use super::display::{self, Display};
 use super::read::{self, Defect, InstrumentMap, Position};
 use super::{
     Answer, NANOS_PER_MICRO, Opened, Refused, account_json, at_ns, at_value, check_market,
@@ -71,15 +78,9 @@ fn legacy(route: &str) -> String {
 fn portfolio_gaps() -> Vec<Value> {
     let fixed = [
         (
-            "P1",
-            "valuation",
-            "종목 현재가·평가 손익 생산자 없음 — 원가 기준 장부만",
-        ),
-        ("P1", "combined", "환율 생산자 없음"),
-        (
             "P2",
             "equity_curve",
-            "평가 생산자 없음 — 아래는 세션 봉인 장부(원가·실현 기준)",
+            "평가 NAV 이력 없음 — 러너는 현재 평가만 게시, 곡선은 세션 봉인 장부(원가·실현 기준)",
         ),
         (
             "P3",
@@ -88,7 +89,6 @@ fn portfolio_gaps() -> Vec<Value> {
         ),
         ("P3", "sector_allocation", "러너에 종목 → 섹터 귀속 없음"),
         ("P3", "top_up_allocation", "입금·충전 배분 계획 생산자 없음"),
-        ("P4", "unrealized_pnl", "평가 손익 생산자 없음"),
         (
             "P4",
             "thesis_state",
@@ -122,21 +122,6 @@ fn portfolio_gaps() -> Vec<Value> {
 
 fn review_gaps() -> Vec<Value> {
     let fixed = [
-        (
-            "R2",
-            "r_multiple",
-            "행의 1R 과 실현 손익은 러너 사실 — 그 비율을 게시하는 곳 없음",
-        ),
-        (
-            "R2",
-            "sleeve_performance",
-            "러너 원장 위의 집계(승률·평균 R·PF·MDD)를 게시하는 곳 없음",
-        ),
-        (
-            "R2",
-            "no_trade_outcome_labels",
-            "러너에 no_trade_outcome 을 쓰는 곳 없음 — 표는 있음, 라벨 전 건수만 셈",
-        ),
         (
             "R2",
             "fill_calibration",
@@ -548,11 +533,14 @@ fn run_session(run_id: &str) -> Option<String> {
 }
 
 /// The account's decision runs and their seals, newest first.
+/// One sealed session's book at cost: `(sealed_at_ns, run_id, raw, scale)`.
+type CurvePoint = (i64, String, i128, u8);
+
 fn sessions(
     conn: &Connection,
     account_id: &str,
     defects: &mut Vec<Defect>,
-) -> rusqlite::Result<(Vec<Value>, usize)> {
+) -> rusqlite::Result<(Vec<Value>, usize, Vec<CurvePoint>)> {
     let total: i64 = conn.query_row(
         "SELECT count(*) FROM decision_run WHERE account_id = ?1",
         [account_id],
@@ -583,6 +571,7 @@ fn sessions(
         ))
     })?;
     let mut out = Vec::new();
+    let mut curve = Vec::new();
     for row in rows {
         let (
             run_id,
@@ -612,6 +601,9 @@ fn sessions(
                         let at = |raw: i128| decimal128(raw, t.scale());
                         let book =
                             t.cash() + t.reserved() + t.deployed() + t.unsettled() + t.fees();
+                        if let Some(at) = sealed {
+                            curve.push((at, run_id.clone(), book, t.scale()));
+                        }
                         json!({
                             "opening": {
                                 "opening_cash": decimal128(o.opening_cash(), o.scale()),
@@ -664,7 +656,104 @@ fn sessions(
             "blank_reason": blank,
         }));
     }
-    Ok((out, usize::try_from(total).unwrap_or(0)))
+    curve.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    Ok((out, usize::try_from(total).unwrap_or(0), curve))
+}
+
+/// `drawdown{basis, points, max_drawdown, max_drawdown_bp, peak_run_id,
+/// peak_sealed_at, trough_run_id, trough_sealed_at, rule, blank_reason}` of
+/// the sealed sessions' book at cost, oldest first
+/// (`stock_execution::performance::max_drawdown`).
+fn drawdown_json(curve: &[CurvePoint]) -> Value {
+    let empty = |reason: String| {
+        json!({
+            "basis": "SEALED_BOOK_AT_COST", "points": curve.len(), "max_drawdown": null,
+            "max_drawdown_bp": null, "peak_run_id": null, "peak_sealed_at": null,
+            "trough_run_id": null, "trough_sealed_at": null,
+            "rule": performance::PERFORMANCE_RULE_ID, "blank_reason": reason,
+        })
+    };
+    let money: Option<Vec<stock_domain::numeric::Money>> = curve
+        .iter()
+        .map(|(_, _, raw, scale)| {
+            i64::try_from(*raw)
+                .ok()
+                .and_then(|raw| stock_domain::numeric::Money::new(raw, *scale).ok())
+        })
+        .collect();
+    let Some(money) = money else {
+        return empty("봉인 장부 금액이 정수 범위를 넘음".to_string());
+    };
+    match performance::max_drawdown(&money) {
+        Ok(None) => empty("봉인 세션 없음 — 표본 0 은 낙폭을 내지 않음".to_string()),
+        Ok(Some(d)) => json!({
+            "basis": "SEALED_BOOK_AT_COST",
+            "points": d.points,
+            "max_drawdown": amount(d.max_drawdown),
+            "max_drawdown_bp": d.max_drawdown_bp,
+            "peak_run_id": curve[d.peak_index].1,
+            "peak_sealed_at": at_ns(curve[d.peak_index].0),
+            "trough_run_id": curve[d.trough_index].1,
+            "trough_sealed_at": at_ns(curve[d.trough_index].0),
+            "rule": performance::PERFORMANCE_RULE_ID,
+            "blank_reason": (curve.len() >= SESSION_CAP).then(|| {
+                format!("최근 {SESSION_CAP} 세션 안의 봉인 세션만")
+            }),
+        }),
+        Err(error) => empty(format!("낙폭 계산 실패 — {error}")),
+    }
+}
+
+fn amount(value: Amount) -> String {
+    decimal128(value.raw, value.scale)
+}
+
+/// One cohort's closed-lot aggregates
+/// (`stock_execution::performance::aggregate`); `no_r` is why a cohort carries
+/// no R at all (`None` for SWING, the one cohort `STRATEGY.md` §11 measures in
+/// net R).
+fn cohort_json(cohort: &str, lots: &[ClosedLot], no_r: Option<&'static str>) -> Value {
+    let blank = |closed: usize, reason: String| {
+        json!({
+            "cohort": cohort, "closed": closed, "wins": null, "losses": null, "breakeven": null,
+            "win_rate_bp": null, "gross_profit": null, "gross_loss": null, "net": null,
+            "profit_factor_bp": null, "r": null, "r_blank_reason": null, "evidence_label": null,
+            "blank_reason": reason,
+        })
+    };
+    match performance::aggregate(lots) {
+        Ok(None) => blank(0, "닫힌 로트 없음 — 표본 0 은 집계하지 않음".to_string()),
+        Ok(Some(a)) => {
+            let r_reason = if no_r.is_some() {
+                no_r
+            } else if a.r.is_none() {
+                Some("1R 이 기록된 닫힌 로트 없음 — 러너 관리 상태(position_state)에 1R 이 있음")
+            } else {
+                None
+            };
+            json!({
+                "cohort": cohort,
+                "closed": a.closed,
+                "wins": a.wins,
+                "losses": a.losses,
+                "breakeven": a.breakeven,
+                "win_rate_bp": a.win_rate_bp,
+                "gross_profit": amount(a.gross_profit),
+                "gross_loss": amount(a.gross_loss),
+                "net": amount(a.net),
+                "profit_factor_bp": a.profit_factor_bp,
+                "profit_factor_blank_reason": a.profit_factor_bp.is_none().then_some("손실 로트 없음 — PF 정의되지 않음"),
+                "r": a.r.map(|r| json!({
+                    "n": r.n, "excluded": r.excluded, "mean_bp": r.mean_bp,
+                    "median_bp": r.median_bp, "min_bp": r.min_bp, "max_bp": r.max_bp,
+                })),
+                "r_blank_reason": r_reason,
+                "evidence_label": a.evidence_label,
+                "blank_reason": null,
+            })
+        }
+        Err(error) => blank(lots.len(), format!("집계 계산 실패 — {error}")),
+    }
 }
 
 fn sessions_block(
@@ -672,20 +761,26 @@ fn sessions_block(
     account_id: &str,
     defects: &mut Vec<Defect>,
 ) -> Result<Value, Refused> {
-    let (rows, total) = sessions(conn, account_id, defects).map_err(sql_refused)?;
+    let (rows, total, curve) = sessions(conn, account_id, defects).map_err(sql_refused)?;
     let sealed = rows.iter().filter(|r| !r["sealed_at"].is_null()).count();
     Ok(json!({
         "rows": rows,
         "total_count": total,
         "truncated": total > SESSION_CAP,
         "sealed_in_rows": sealed,
+        "drawdown": drawdown_json(&curve),
     }))
 }
 
 // ── ui.runtime_portfolio.v1 ────────────────────────────────────────────────
 
 /// `ui.runtime_portfolio.v1` (자동매매 · 포트폴리오 P1–P6, one market).
-pub fn portfolio(config: &super::RuntimeConfig, names: &NameIndex, market: Option<&str>) -> Answer {
+pub fn portfolio(
+    config: &super::RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    now_us: i64,
+) -> Answer {
     let market = check_market(market)?;
     let opened = open_all(config);
     let found = home(&opened, market)?;
@@ -697,6 +792,7 @@ pub fn portfolio(config: &super::RuntimeConfig, names: &NameIndex, market: Optio
                 json!({
                     "market": market, "account": null, "account_blank_reason": reason,
                     "allocation": null, "holdings": null, "sessions": null, "attribution": null,
+                    "valuation": null,
                     "gaps": portfolio_gaps(), "row_defects": [],
                     "blank_reason": reason,
                 }),
@@ -757,10 +853,13 @@ pub fn portfolio(config: &super::RuntimeConfig, names: &NameIndex, market: Optio
         "sleeve_cost_total": sleeve_total.text(),
         "sleeves_match_deployed": sleeve_total.same(deployed),
     });
+    let shown = read::display_facts(&tx, &mut defects).map_err(sql_refused)?;
+    let shown = Display::from_display(&shown, now_us.saturating_mul(NANOS_PER_MICRO));
     let holdings: Vec<Value> = positions
         .iter()
         .map(|p| {
             let mut row = position_row(p, &opened.instruments, names);
+            display::decorate_position(&mut row, shown);
             if let Value::Object(map) = &mut row {
                 map.insert(
                     "share_bp".into(),
@@ -786,6 +885,7 @@ pub fn portfolio(config: &super::RuntimeConfig, names: &NameIndex, market: Optio
             "account_blank_reason": null,
             "allocation": allocation,
             "holdings": holdings,
+            "valuation": shown.account(&account.account_id),
             "sessions": sessions,
             "attribution": attribution,
             "gaps": portfolio_gaps(),
@@ -890,7 +990,7 @@ pub fn review(
                     "market": market, "account_id": null, "currency": null,
                     "closed_trades": null, "closed_trades_total_count": null,
                     "outcomes": outcomes, "shadow_results": null, "shadow_results_blank_reason": reason,
-                    "sessions": null, "trials": null,
+                    "sessions": null, "trials": null, "performance": null,
                     "gaps": review_gaps(), "row_defects": defects_json(&defects),
                     "blank_reason": reason,
                 }),
@@ -948,6 +1048,7 @@ pub fn review(
         .take(CLOSED_CAP)
         .map(|(_, v)| v)
         .collect();
+    let performance = performance_json(&lots, &states, account);
 
     let sessions = sessions_block(&tx, &account.account_id, &mut defects)?;
     let trials = trials_json(&tx, &account.account_id, &mut defects).map_err(sql_refused)?;
@@ -983,12 +1084,86 @@ pub fn review(
             "shadow_results_blank_reason": shadow_reason,
             "sessions": sessions,
             "trials": trials,
+            "performance": performance,
             "gaps": review_gaps(),
             "row_defects": defects_json(&defects),
             "blank_reason": null,
         }),
         opened.files,
     ))
+}
+
+/// `performance{rule, currency, cohorts[], all}` — the closed lots' aggregates
+/// per sleeve (the sleeve and 1R of each are its `position_state` row's; a lot
+/// without one is its own `UNKNOWN` cohort, R excluded).
+fn performance_json(
+    lots: &[LotView],
+    states: &BTreeMap<String, Position>,
+    account: &read::Account,
+) -> Value {
+    let mut cohorts: BTreeMap<&'static str, Vec<ClosedLot>> = BTreeMap::new();
+    let mut all = Vec::new();
+    for lot in lots.iter().filter(|lot| lot.closed) {
+        let state = states
+            .get(&format!("{}:{}", account.account_id, lot.lot_id))
+            .map(|p| &p.state);
+        let sleeve = state.map_or("UNKNOWN", |s| s.sleeve().code());
+        let risk = state
+            .filter(|s| s.sleeve().code() == "SWING")
+            .map(|s| s.initial_risk_1r());
+        cohorts.entry(sleeve).or_default().push(ClosedLot {
+            realized_pnl: lot.realized,
+            initial_risk_1r: risk,
+        });
+        all.push(ClosedLot {
+            realized_pnl: lot.realized,
+            initial_risk_1r: None,
+        });
+    }
+    let mut rows = vec![
+        cohort_json(
+            "SWING",
+            cohorts.get("SWING").map_or(&[][..], Vec::as_slice),
+            None,
+        ),
+        cohort_json(
+            "ACCUMULATE",
+            cohorts.get("ACCUMULATE").map_or(&[][..], Vec::as_slice),
+            Some("ACCUMULATE 는 R 을 쓰지 않음(STRATEGY §11 — 자본 수익 지표로 따로 잰다)"),
+        ),
+    ];
+    if let Some(unknown) = cohorts.get("UNKNOWN") {
+        rows.push(cohort_json(
+            "UNKNOWN",
+            unknown,
+            Some("슬리브를 모르는 로트(러너 관리 상태 없음)는 1R 도 없어 R 에 넣지 않음"),
+        ));
+    }
+    json!({
+        "rule": performance::PERFORMANCE_RULE_ID,
+        "currency": account.currency,
+        "basis": "CLOSED_LOTS_NET_OF_FEES",
+        "cohorts": rows,
+        "all": cohort_json(
+            "ALL",
+            &all,
+            Some("전체 코호트는 슬리브를 섞으므로 R 을 싣지 않음 — R 은 SWING 코호트"),
+        ),
+    })
+}
+
+/// A closed lot's realized R multiple in basis points of its 1R, floored, when
+/// its SWING `position_state` states a positive 1R.
+fn lot_r_bp(realized: Fixed, state: Option<&PositionState>) -> Option<i64> {
+    let state = state.filter(|s| s.sleeve().code() == "SWING")?;
+    performance::aggregate(&[ClosedLot {
+        realized_pnl: realized,
+        initial_risk_1r: Some(state.initial_risk_1r()),
+    }])
+    .ok()
+    .flatten()
+    .and_then(|a| a.r)
+    .map(|r| r.mean_bp)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1055,6 +1230,7 @@ fn closed_trade(
             "sleeve": state.map(|s| s.sleeve().code()),
             "initial_stop": state.and_then(|s| s.initial_stop()).map(read::fixed),
             "initial_risk_1r": state.map(|s| read::fixed(s.initial_risk_1r())),
+            "r_multiple_bp": lot_r_bp(lot.realized, state),
             "opened_at": at_value(opened_at),
             "closed_at": at_value(closed_at),
             "fills": fills,

@@ -94,14 +94,14 @@ pub fn related(index: &AtlasIndex, inst: &Instrument) -> (Value, Option<String>,
     }
 }
 
-/// `ui.symbol_quick.v1`.
-pub fn read(store: &Store, inst: &Instrument) -> Answer {
+/// `ui.symbol_quick.v1`; `now_us` judges the runner's display facts' age.
+pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     let names = store.names();
     // The same semantic join as the page (plan/UI.md §24) — drawer and page agree.
     let semantic = store.semantic();
     let (stored, analysis_file) = overview::load(store.instrument().root(), inst)?;
     let (chart_data, chart_files) = chart::read(store.instrument(), inst, MINI_BARS)?;
-    let (bot_data, bot_files) = bot::read(store.runtime_config(), &names, inst)?;
+    let (bot_data, bot_files) = bot::read(store.runtime_config(), &names, inst, now_us)?;
     let (name, name_reason) = overview::dictionary_name(&names, inst);
     let (rel, rel_reason, atlas_files) = related(&store.atlas(), inst);
 
@@ -180,6 +180,7 @@ pub fn read(store: &Store, inst: &Instrument) -> Answer {
         "runtime_source": bot_data["runtime_source"],
         "tracked": bot_data["tracked"],
         "tracked_blank_reason": bot_data["tracked_blank_reason"],
+        "current": bot_data["current"],
         "open_count": bot_data["open"].as_array().map(Vec::len),
         "card": first_card,
         "scenario_cards_total_count": bot_data["scenario_cards_total_count"],

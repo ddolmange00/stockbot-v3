@@ -300,12 +300,12 @@ fn golden_portfolio_and_review_for_both_markets() {
     let state = fx.world.dir.0.clone();
     let kr = golden(
         "runtime_portfolio_kr",
-        review::portfolio(&fx.config, &fx.names, Some("KR")),
+        review::portfolio(&fx.config, &fx.names, Some("KR"), NOW_US),
         &state,
     );
     let us = golden(
         "runtime_portfolio_us",
-        review::portfolio(&fx.config, &fx.names, Some("US")),
+        review::portfolio(&fx.config, &fx.names, Some("US"), NOW_US),
         &state,
     );
     let kr_review = golden(
@@ -393,9 +393,11 @@ fn golden_portfolio_and_review_for_both_markets() {
     assert_eq!(us_review["data"]["shadow_results"]["rows"], json!([]));
     assert_eq!(us_review["data"]["trials"]["rows"], json!([]));
 
-    // Every zone names its missing producers.
+    // Every zone that still misses a producer names it. P1 misses none since
+    // generation 10: its valuation is the runner's (`valuation`) and its
+    // combined view is `ui.runtime_account.v1.combined`.
     for (model, zones) in [
-        (&kr, ["P1", "P2", "P3", "P4", "P5", "P6"].as_slice()),
+        (&kr, ["P2", "P3", "P4", "P5", "P6"].as_slice()),
         (&kr_review, ["R1", "R2", "R3", "R4"].as_slice()),
     ] {
         for zone in zones {
@@ -415,7 +417,7 @@ fn golden_portfolio_and_review_for_both_markets() {
 fn an_unconfigured_or_unknown_market_is_said_not_emptied() {
     let names = NameIndex::default();
     let empty = RuntimeConfig::default();
-    let (data, _) = review::portfolio(&empty, &names, Some("KR")).unwrap();
+    let (data, _) = review::portfolio(&empty, &names, Some("KR"), NOW_US).unwrap();
     assert!(data["account"].is_null());
     assert!(data["holdings"].is_null() && data["sessions"].is_null());
     assert!(data["blank_reason"].is_string());
@@ -427,7 +429,7 @@ fn an_unconfigured_or_unknown_market_is_said_not_emptied() {
         Err(runtime::Refused::Invalid(..))
     ));
     assert!(matches!(
-        review::portfolio(&empty, &names, None),
+        review::portfolio(&empty, &names, None, NOW_US),
         Err(runtime::Refused::Invalid(..))
     ));
 }
@@ -460,7 +462,7 @@ fn a_ledger_that_does_not_replay_is_a_defect_not_a_zero() {
         state_dirs: vec![copy.clone()],
         shadow_configs: fx.config.shadow_configs.clone(),
     };
-    let (data, _) = review::portfolio(&config, &fx.names, Some("KR")).unwrap();
+    let (data, _) = review::portfolio(&config, &fx.names, Some("KR"), NOW_US).unwrap();
     let attribution = &data["attribution"];
     assert!(attribution["reconciled"].is_null(), "{attribution}");
     assert!(attribution["reconciled_blank_reason"].is_string());

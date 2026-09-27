@@ -32,6 +32,7 @@ use stock_domain::discovery::DiscoveryAxis;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::family::Family;
 use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
 use stock_domain::numeric::{Money, Price};
 use stock_domain::quality::Quality;
 use stock_domain::scenario::{
@@ -289,6 +290,161 @@ fn publish_health(world: &mut World, observed_ns: i64, runtime_running: bool) {
     }
 }
 
+/// The runner's display facts (generation 10) as the runtime publishes them:
+/// the producer's own functions over the world's own capital view and lots.
+/// KR:005930 has a fresh S1 print (the KR lot and the KR scenario value
+/// against it) and three completed daily bars; US:AAPL only a stale book
+/// (its scenario's distances are marked stale); US:MSFT only its last daily
+/// close. One forward outcome labels the KR refusal; the heartbeat says
+/// SHADOW.
+fn publish_display(
+    world: &mut World,
+    registry: &CandidateRegistry,
+    kr_ready: &CandidateId,
+    us_ready: &CandidateId,
+    decided: i64,
+) {
+    use stock_execution::FeeSchedule;
+    use stock_host::composition::valuation::{
+        MarkSource, NoTradeLabel, OUTCOME_GENERATOR_VERSION, Observation, ValuationSnapshot,
+        account_row, choose_mark, instrument_row, lot_row, scenario_row,
+    };
+    const SEC: i64 = 1_000_000_000;
+    const MAX_AGE: i64 = 30 * SEC;
+    let now = world.tick();
+    let at = now.unix_ns;
+    let observation = |source, raw: i64, scale: u8, as_of_ns: i64| Observation {
+        source,
+        price: Price::new(raw, scale).unwrap(),
+        as_of_ns,
+        quality: Quality::Healthy,
+    };
+    let kr_mark = choose_mark(
+        "KR:005930",
+        MarketId::Kr,
+        &[
+            observation(MarkSource::Trade, 1_020, 0, at - 2 * SEC),
+            observation(MarkSource::D1Close, 1_000, 0, at - 20 * HOUR),
+        ],
+        at,
+        MAX_AGE,
+    )
+    .unwrap();
+    let us_book = choose_mark(
+        "US:AAPL",
+        MarketId::Us,
+        &[observation(MarkSource::BookMid, 23_210, 0, at - 120 * SEC)],
+        at,
+        MAX_AGE,
+    )
+    .unwrap();
+    let us_daily = choose_mark(
+        "US:MSFT",
+        MarketId::Us,
+        &[observation(MarkSource::D1Close, 41_890, 0, at - 30 * HOUR)],
+        at,
+        MAX_AGE,
+    )
+    .unwrap();
+    let host = world.runtime();
+    let kr_fees = FeeSchedule::Kr(stock_data::cost::KrCostModel::default_2026().unwrap());
+    let mut rows = Vec::new();
+    for (key, fees) in [
+        (kr(), kr_fees.clone()),
+        (
+            us(),
+            FeeSchedule::Us(stock_data::cost::UsCostModel::default_2026().unwrap()),
+        ),
+    ] {
+        let view = host.capital_view(&key, now).unwrap();
+        let mut figures = Vec::new();
+        for lot in host.open_lots(&key).unwrap() {
+            let mark = (lot.instrument_id.as_str() == "KR:005930").then_some(&kr_mark);
+            let (row, lot_figures) = lot_row(
+                &lot,
+                key.account_id(),
+                key.market(),
+                view.scale,
+                &fees,
+                Some(money(1_500)),
+                mark,
+                at,
+            );
+            rows.push(row);
+            figures.push((lot_figures, mark.is_some_and(|m| m.stale)));
+        }
+        rows.push(account_row(&view, &figures, at));
+    }
+    for (id, market, mark) in [
+        (kr_ready, MarketId::Kr, &kr_mark),
+        (us_ready, MarketId::Us, &us_book),
+    ] {
+        let record = record_of(registry, id);
+        rows.push(scenario_row(
+            id.as_str(),
+            id.instrument_id(),
+            market,
+            record.scenario.as_ref().unwrap(),
+            Some(mark),
+            at,
+        ));
+    }
+    let bar = |day: i64, open: i64, high: i64, low: i64, close: i64| {
+        stock_data::bar::Bar::new(
+            BASE_NS - day * DAY,
+            price(open),
+            price(high),
+            price(low),
+            price(close),
+            1_000,
+        )
+        .unwrap()
+    };
+    rows.push(instrument_row(
+        "KR:005930",
+        MarketId::Kr,
+        &[
+            bar(3, 990, 1_050, 980, 1_000),
+            bar(2, 1_000, 1_080, 995, 1_060),
+            bar(1, 1_060, 1_070, 960, 1_000),
+        ],
+        Some(&kr_mark),
+        at,
+    ));
+    rows.push(instrument_row(
+        "US:AAPL",
+        MarketId::Us,
+        &[],
+        Some(&us_book),
+        at,
+    ));
+    host.publish_valuation(&ValuationSnapshot {
+        published_at_ns: at,
+        marks: vec![kr_mark, us_book, us_daily],
+        rows,
+        unplaced: Vec::new(),
+        refusals: Vec::new(),
+    })
+    .unwrap();
+    host.write_runtime_heartbeat(4101, 7, ExecutionMode::Shadow, now)
+        .unwrap();
+    let written = host
+        .record_no_trade_outcomes(&[NoTradeLabel {
+            candidate_id: kr_ready.as_str().to_owned(),
+            decided_at_ns: decided,
+            generator_version: OUTCOME_GENERATOR_VERSION.to_owned(),
+            labeled_at_ns: at,
+            outcome: stock_runtime::no_trade::ForwardOutcome::new(
+                decided + HOUR,
+                20_000,
+                "no_trade_forward_d1.v1 outcome=WIN fill=2023-11-16 exit=2023-11-17@76000 sessions=2 horizon=10 basis=GROSS_NO_FEES",
+            )
+            .unwrap(),
+        }])
+        .unwrap();
+    assert_eq!(written, 1);
+}
+
 /// The state both markets' goldens read.
 struct Fixture {
     world: World,
@@ -480,6 +636,7 @@ fn fixture() -> Fixture {
         .runtime()
         .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
         .unwrap();
+    publish_display(&mut world, &registry, &kr_ready, &us_ready, decided);
     publish_health(&mut world, BASE_NS, true);
 
     let repo = legacy_repo::LegacyRepo::full("runtime-names");
@@ -632,7 +789,7 @@ fn golden_runner_models_for_both_markets() {
         assert_eq!(data["runtime_source"]["kind"], "RUNTIME");
         assert_eq!(
             data["runtime_source"]["deployments"][0]["runtime"]["generation"],
-            9
+            10
         );
         assert_eq!(
             data["runtime_source"]["deployments"][0]["execution"]["generation"],
@@ -700,7 +857,7 @@ fn golden_runner_models_for_both_markets() {
     );
     let candidate = answer_golden(
         "runtime_candidate_kr",
-        runtime::candidate(&fx.config, &fx.names, Some(fx.kr_ready.as_str())),
+        runtime::candidate(&fx.config, &fx.names, Some(fx.kr_ready.as_str()), NOW_US),
         &state,
     );
     assert_eq!(
@@ -711,10 +868,42 @@ fn golden_runner_models_for_both_markets() {
     assert_eq!(candidate["data"]["no_trades"].as_array().unwrap().len(), 1);
     let position = answer_golden(
         "runtime_position_kr",
-        runtime::position(&fx.config, &fx.names, Some(&fx.kr_position)),
+        runtime::position(&fx.config, &fx.names, Some(&fx.kr_position), NOW_US),
         &state,
     );
     assert_eq!(position["data"]["position"]["qty"], "30");
+
+    // The runner's display facts, as the rows carry them (generation 10).
+    let kr_row = &kr.data["waiting"][0];
+    assert_eq!(kr_row["current"]["price"], "1020");
+    assert_eq!(kr_row["current"]["source"], "TRADE");
+    assert_eq!(kr_row["current"]["status"], "LIVE");
+    assert_eq!(kr_row["distance"]["entry"]["price"], "71000");
+    let us_row = &us.data["waiting"][0];
+    assert_eq!(us_row["current"]["source"], "BOOK_MID");
+    assert_eq!(
+        us_row["current"]["status"], "STALE",
+        "a 120 s book is past the 30 s tolerance"
+    );
+    let lot = &kr.data["positions"][0]["valuation"];
+    assert_eq!(lot["market_value"], "30600");
+    assert_eq!(lot["unrealized_gross"], "600");
+    assert!(lot["close_fee"].as_str().is_some_and(|fee| fee != "0"));
+    assert_eq!(kr.data["valuation"]["status"], "LIVE");
+    assert!(kr.data["valuation"]["nav_mark"].is_string());
+    assert_eq!(
+        us.data["positions"][0]["valuation"]["blank_reason"],
+        "러너가 이 로트의 평가를 게시하지 않음 — 열린 로트가 아님(수량 0) 또는 게시 전",
+        "a position_state row with no open lot has no lot valuation"
+    );
+    let health = runtime::system(&read);
+    assert_eq!(health.data["heartbeats"][0]["execution_mode"], "SHADOW");
+    assert_eq!(health.data["heartbeats"][0]["status"], "LIVE");
+    assert_eq!(health.data["execution_mode"]["mode"], "SHADOW");
+    for gap in health.data["gaps"].as_array().unwrap() {
+        assert_ne!(gap["field"], "runtime_heartbeat");
+        assert_ne!(gap["field"], "execution_mode");
+    }
     answer_golden(
         "runtime_no_trade_us",
         runtime::no_trade(
@@ -745,7 +934,7 @@ fn temp(tag: &str) -> PathBuf {
 /// with no database is MISSING, and the adapter creates nothing in it.
 #[test]
 fn another_generation_or_no_database_is_not_ready_never_empty() {
-    for generation in [8_i64, 10] {
+    for generation in [9_i64, 11] {
         let dir = temp(&format!("gen{generation}"));
         let conn = rusqlite::Connection::open(dir.join("runtime.sqlite")).unwrap();
         conn.pragma_update(None, "user_version", generation)
@@ -835,7 +1024,11 @@ fn another_generation_or_no_database_is_not_ready_never_empty() {
 #[test]
 fn the_reader_never_blocks_the_runtime_writer() {
     let mut fx = fixture();
-    let (file, conn) = runtime::read::open_checked(&fx.world.dir.0, runtime::read::RUNTIME_DB, 9);
+    let (file, conn) = runtime::read::open_checked(
+        &fx.world.dir.0,
+        runtime::read::RUNTIME_DB,
+        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+    );
     assert_eq!(file.status.code(), "OK");
     let conn = conn.unwrap();
     let tx = conn.unchecked_transaction().unwrap();
@@ -981,11 +1174,11 @@ fn request_time_reads_refuse_what_the_contract_does_not_name() {
         "INVALID_DATE",
     );
     assert!(matches!(
-        runtime::candidate(&fx.config, names, Some("nope")),
+        runtime::candidate(&fx.config, names, Some("nope"), NOW_US),
         Err(runtime::Refused::NotFound(_))
     ));
     assert!(matches!(
-        runtime::position(&fx.config, names, Some("nope")),
+        runtime::position(&fx.config, names, Some("nope"), NOW_US),
         Err(runtime::Refused::NotFound(_))
     ));
     let (data, _) = runtime::lane(

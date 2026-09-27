@@ -7,21 +7,6 @@
     "currency": "USD",
     "gaps": [
       {
-        "field": "r_multiple",
-        "reason": "행의 1R 과 실현 손익은 러너 사실 — 그 비율을 게시하는 곳 없음",
-        "zone": "R2"
-      },
-      {
-        "field": "sleeve_performance",
-        "reason": "러너 원장 위의 집계(승률·평균 R·PF·MDD)를 게시하는 곳 없음",
-        "zone": "R2"
-      },
-      {
-        "field": "no_trade_outcome_labels",
-        "reason": "러너에 no_trade_outcome 을 쓰는 곳 없음 — 표는 있음, 라벨 전 건수만 셈",
-        "zone": "R2"
-      },
-      {
         "field": "fill_calibration",
         "reason": "IMP-80 §8 live-dry 관측 생산자 없음",
         "zone": "R2"
@@ -164,8 +149,75 @@
       "unlabeled": 0,
       "window_days": 32
     },
+    "performance": {
+      "all": {
+        "blank_reason": "닫힌 로트 없음 — 표본 0 은 집계하지 않음",
+        "breakeven": null,
+        "closed": 0,
+        "cohort": "ALL",
+        "evidence_label": null,
+        "gross_loss": null,
+        "gross_profit": null,
+        "losses": null,
+        "net": null,
+        "profit_factor_bp": null,
+        "r": null,
+        "r_blank_reason": null,
+        "win_rate_bp": null,
+        "wins": null
+      },
+      "basis": "CLOSED_LOTS_NET_OF_FEES",
+      "cohorts": [
+        {
+          "blank_reason": "닫힌 로트 없음 — 표본 0 은 집계하지 않음",
+          "breakeven": null,
+          "closed": 0,
+          "cohort": "SWING",
+          "evidence_label": null,
+          "gross_loss": null,
+          "gross_profit": null,
+          "losses": null,
+          "net": null,
+          "profit_factor_bp": null,
+          "r": null,
+          "r_blank_reason": null,
+          "win_rate_bp": null,
+          "wins": null
+        },
+        {
+          "blank_reason": "닫힌 로트 없음 — 표본 0 은 집계하지 않음",
+          "breakeven": null,
+          "closed": 0,
+          "cohort": "ACCUMULATE",
+          "evidence_label": null,
+          "gross_loss": null,
+          "gross_profit": null,
+          "losses": null,
+          "net": null,
+          "profit_factor_bp": null,
+          "r": null,
+          "r_blank_reason": null,
+          "win_rate_bp": null,
+          "wins": null
+        }
+      ],
+      "currency": "USD",
+      "rule": "closed_lot_aggregates.v1"
+    },
     "row_defects": [],
     "sessions": {
+      "drawdown": {
+        "basis": "SEALED_BOOK_AT_COST",
+        "blank_reason": "봉인 세션 없음 — 표본 0 은 낙폭을 내지 않음",
+        "max_drawdown": null,
+        "max_drawdown_bp": null,
+        "peak_run_id": null,
+        "peak_sealed_at": null,
+        "points": 0,
+        "rule": "closed_lot_aggregates.v1",
+        "trough_run_id": null,
+        "trough_sealed_at": null
+      },
       "rows": [],
       "sealed_in_rows": 0,
       "total_count": 0,

@@ -30,6 +30,7 @@ use serde_json::Value;
 use stock_position::PositionState;
 use stock_strategy::lifecycle::CandidateRecordWire;
 
+use crate::composition::valuation::MarkDoc;
 use crate::legacy_import::SourceStatus;
 use crate::supervisor::health::{ChildHealth, SupervisorHealth};
 
@@ -594,9 +595,38 @@ pub struct Packages {
     pub members: Vec<(String, String, Option<String>, String)>,
 }
 
+/// `runtime_heartbeat` (generation 10: the runtime writes it once a second
+/// while a Shadow runner is booted).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heartbeat {
+    pub writer: String,
+    pub pid: i64,
+    pub sequence: i64,
+    pub execution_mode: String,
+    pub sent_at_ns: i64,
+    pub phase: String,
+}
+
+/// The runner's display valuation (generation 10, `valuation.sql`), each
+/// document read through its owner where it has one (`MarkDoc`).
+#[derive(Clone, Debug, Default)]
+pub struct DisplayFacts {
+    /// `instrument_id → mark`.
+    pub marks: BTreeMap<String, MarkDoc>,
+    /// `(scope, subject_id) → document`.
+    pub valuations: BTreeMap<(String, String), Value>,
+    /// The publication instant the rows state (one per snapshot; the newest
+    /// when a torn read ever saw two).
+    pub published_at_ns: Option<i64>,
+}
+
 /// What one poll read from `runtime.sqlite`.
 #[derive(Clone, Debug, Default)]
 pub struct RuntimeFacts {
+    /// The runner's marks and valuation (generation 10).
+    pub display: DisplayFacts,
+    /// This deployment's `runtime_heartbeat` row, when one was written.
+    pub heartbeat: Option<Heartbeat>,
     pub accounts: Vec<Account>,
     pub controls: BTreeMap<String, Control>,
     /// The runtime's reading of each account's controls ([`ControlView`]).
@@ -1315,9 +1345,88 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
         }
     }
     facts.lease = lease(&tx, RUNTIME_DB)?;
+    facts.display = display_facts(&tx, &mut defects)?;
+    facts.heartbeat = heartbeat(&tx)?;
     facts.defects = defects;
     tx.finish()?;
     Ok(facts)
+}
+
+/// `runtime_heartbeat`'s row of the runtime writer, if any.
+pub(crate) fn heartbeat(conn: &Connection) -> Sql<Option<Heartbeat>> {
+    conn.query_row(
+        "SELECT writer, pid, sequence, execution_mode, sent_at_ns, phase FROM runtime_heartbeat \
+         ORDER BY sent_at_ns DESC LIMIT 1",
+        [],
+        |r| {
+            Ok(Heartbeat {
+                writer: r.get(0)?,
+                pid: r.get(1)?,
+                sequence: r.get(2)?,
+                execution_mode: r.get(3)?,
+                sent_at_ns: r.get(4)?,
+                phase: r.get(5)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// The runner's published marks and valuation rows. A mark that does not
+/// parse as `MarkDoc`, or a valuation that is not a JSON object, is a
+/// [`Defect`] and left out.
+pub(crate) fn display_facts(conn: &Connection, defects: &mut Vec<Defect>) -> Sql<DisplayFacts> {
+    let mut out = DisplayFacts::default();
+    let mut stmt = conn.prepare(
+        "SELECT instrument_id, published_at_ns, mark_json FROM runtime_mark ORDER BY instrument_id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (instrument, at, text) = row?;
+        match serde_json::from_str::<MarkDoc>(&text) {
+            Ok(mark) => {
+                out.published_at_ns = out.published_at_ns.max(Some(at));
+                out.marks.insert(instrument, mark);
+            }
+            Err(error) => defects.push(Defect {
+                table: "runtime_mark",
+                key: instrument,
+                reason: format!("MarkDoc 로 읽을 수 없음 — {error}"),
+            }),
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT scope, subject_id, published_at_ns, valuation_json FROM runtime_valuation ORDER BY scope, subject_id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (scope, subject, at, text) = row?;
+        match serde_json::from_str::<Value>(&text) {
+            Ok(doc @ Value::Object(_)) => {
+                out.published_at_ns = out.published_at_ns.max(Some(at));
+                out.valuations.insert((scope, subject), doc);
+            }
+            Ok(_) | Err(_) => defects.push(Defect {
+                table: "runtime_valuation",
+                key: format!("{scope}/{subject}"),
+                reason: "문서가 JSON 객체가 아님".to_string(),
+            }),
+        }
+    }
+    Ok(out)
 }
 
 const FILL_COLUMNS: &str = "fill_id, order_id, account_id, instrument_id, side, qty_raw, qty_scale, price_raw, price_scale, fee_raw, fee_scale, attribution, occurred_at_ns";

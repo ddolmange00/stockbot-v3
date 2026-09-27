@@ -476,6 +476,48 @@ impl HostService {
         self.durable.alerts()
     }
 
+    /// The runner's display valuation (`runtime.sqlite` generation 10), runtime
+    /// writer only: one snapshot replaces the last in one transaction. No
+    /// decision reads it back (`composition::valuation`).
+    pub fn publish_valuation(
+        &mut self,
+        snapshot: &crate::composition::valuation::ValuationSnapshot,
+    ) -> Result<()> {
+        let result = self.durable.publish_valuation(snapshot);
+        self.storage_result(result)
+    }
+
+    /// Restates this runtime's `runtime_heartbeat` row with the service's
+    /// lifecycle state as its phase and the runner's execution mode.
+    pub fn write_runtime_heartbeat(
+        &mut self,
+        pid: u32,
+        sequence: u64,
+        mode: stock_domain::exec_mode::ExecutionMode,
+        now: Time,
+    ) -> Result<()> {
+        let phase = self.fsm.state();
+        let result = self
+            .durable
+            .write_heartbeat(pid, sequence, mode, phase, now.unix_ns);
+        self.storage_result(result)
+    }
+
+    /// No-Trade records the forward-outcome generator can follow and has not
+    /// labelled, read-only.
+    pub fn unlabeled_no_trades(&self, since_ns: i64, limit: usize) -> Result<Vec<(String, i64)>> {
+        self.durable.unlabeled_no_trades(since_ns, limit)
+    }
+
+    /// Attaches forward outcomes, each once; returns how many were written.
+    pub fn record_no_trade_outcomes(
+        &mut self,
+        labels: &[crate::composition::valuation::NoTradeLabel],
+    ) -> Result<usize> {
+        let result = self.durable.record_no_trade_outcomes(labels);
+        self.storage_result(result)
+    }
+
     /// Replace the current host sample; a failed observation WITHDRAWS earlier
     /// evidence. Callers cannot retain a previous PASS through a failed probe.
     pub fn observe_host(

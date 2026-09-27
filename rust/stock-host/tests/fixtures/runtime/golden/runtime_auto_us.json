@@ -32,24 +32,8 @@
     },
     "gaps": [
       {
-        "field": "current_price",
-        "reason": "러너가 종목 현재가를 상태 DB 에 싣지 않음 — 시세 조회 모델 없음"
-      },
-      {
         "field": "entry_band",
         "reason": "러너 시나리오의 진입은 가격 하나(coordinates.entry) — 진입 밴드 없음"
-      },
-      {
-        "field": "entry_distance_pct",
-        "reason": "현재가가 없어 진입까지 거리를 말할 수 없음 — 생산자 없음"
-      },
-      {
-        "field": "unrealized_pnl",
-        "reason": "평가 손익 생산자 없음"
-      },
-      {
-        "field": "r_multiple",
-        "reason": "보유의 R 배수 생산자 없음"
       },
       {
         "field": "risk_budget_used",
@@ -61,7 +45,7 @@
       },
       {
         "field": "sleeve_performance",
-        "reason": "슬리브 성과(청산 수·승률·평균 R·PF·MDD) 생산자 없음"
+        "reason": "슬리브 성과(승률·평균 R·PF·MDD)는 복기·검증 R2 에 — 닫힌 로트 원장을 요청 때 다시 세워 집계하므로 매초 게시하는 이 요약에는 싣지 않음"
       },
       {
         "field": "watchdog",
@@ -210,8 +194,26 @@
         "blank_reason": null,
         "candidate_id": "US:MSFT:W01@1.0.0:base-1:DAYS:1",
         "created_at": "2023-11-14T16:13:20.000000Z",
+        "current": {
+          "age_sec": 108001.0,
+          "as_of": "2023-11-13T16:13:20.000000Z",
+          "blank_reason": "직전 완료 일봉 종가 기준(2023-11-14 01:13:20 KST) — 시세 허용 30초를 넘은 값",
+          "price": "41890",
+          "published_at": "2023-11-14T22:13:20.000000Z",
+          "quality": "HEALTHY",
+          "source": "D1_CLOSE",
+          "stale": true,
+          "status": "STALE"
+        },
         "decision": null,
         "discovery_axis": "STRUCTURAL",
+        "distance": {
+          "basis": null,
+          "blank_reason": "러너가 이 후보의 시나리오 거리를 게시하지 않음 — 시나리오 전이거나 종목의 시장을 모름",
+          "entry": null,
+          "stop": null,
+          "target": null
+        },
         "ended_at": null,
         "entry_state": null,
         "family": null,
@@ -267,7 +269,29 @@
         "stop": "40200",
         "strategy": "W01",
         "symbol": "MSFT",
-        "updated_at": "2023-11-14T22:13:20.000000Z"
+        "updated_at": "2023-11-14T22:13:20.000000Z",
+        "valuation": {
+          "blank_reason": "러너가 이 로트의 평가를 게시하지 않음 — 열린 로트가 아님(수량 0) 또는 게시 전",
+          "close_fee": null,
+          "close_fee_basis": null,
+          "mark": {
+            "age_sec": 108001.0,
+            "as_of": "2023-11-13T16:13:20.000000Z",
+            "blank_reason": "직전 완료 일봉 종가 기준(2023-11-14 01:13:20 KST) — 시세 허용 30초를 넘은 값",
+            "price": "41890",
+            "published_at": "2023-11-14T22:13:20.000000Z",
+            "quality": "HEALTHY",
+            "source": "D1_CLOSE",
+            "stale": true,
+            "status": "STALE"
+          },
+          "market_value": null,
+          "r_blank_reason": null,
+          "r_multiple_bp": null,
+          "unrealized_gross": null,
+          "unrealized_net": null,
+          "unrealized_net_bp_of_cost": null
+        }
       }
     ],
     "positions_blank_reason": null,
@@ -291,8 +315,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 9,
-            "generation": 9,
+            "expected_generation": 10,
+            "generation": 10,
             "status": "OK"
           },
           "state_dir": "<state>"
@@ -408,13 +432,60 @@
         "KR:999999"
       ]
     },
+    "valuation": {
+      "blank_reason": null,
+      "book_at_cost": "15000.00",
+      "close_fees": "0.00",
+      "lots": 0,
+      "lots_marked": 0,
+      "lots_stale_mark": 0,
+      "lots_without_mark": 0,
+      "market_value": "0.00",
+      "nav_after_close_fees": "15000.00",
+      "nav_mark": "15000.00",
+      "published_at": "2023-11-14T22:13:20.000000Z",
+      "status": "LIVE",
+      "unrealized_gross": "0.00",
+      "unrealized_net": "0.00",
+      "unrealized_net_bp_of_book": 0
+    },
     "waiting": [
       {
         "blank_reason": null,
         "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
         "created_at": "2023-11-14T16:13:20.000000Z",
+        "current": {
+          "age_sec": 121.0,
+          "as_of": "2023-11-14T22:11:20.000000Z",
+          "blank_reason": "호가 중간값 기준(2023-11-15 07:11:20 KST) — 시세 허용 30초를 넘은 값",
+          "price": "23210",
+          "published_at": "2023-11-14T22:13:20.000000Z",
+          "quality": "HEALTHY",
+          "source": "BOOK_MID",
+          "stale": true,
+          "status": "STALE"
+        },
         "decision": null,
         "discovery_axis": "STRUCTURAL",
+        "distance": {
+          "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
+          "blank_reason": null,
+          "entry": {
+            "distance": "-60",
+            "distance_bp": -26,
+            "price": "23150"
+          },
+          "stop": {
+            "distance": "-810",
+            "distance_bp": -349,
+            "price": "22400"
+          },
+          "target": {
+            "distance": "1590",
+            "distance_bp": 685,
+            "price": "24800"
+          }
+        },
         "ended_at": null,
         "entry_state": "WATCH",
         "family": {

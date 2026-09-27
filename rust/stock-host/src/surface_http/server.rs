@@ -703,7 +703,7 @@ async fn runtime_candidate(
         query,
         headers,
         runtime::RUNTIME_CANDIDATE,
-        |config, names, pairs, _| runtime::candidate(config, names, last(pairs, "id")),
+        |config, names, pairs, now| runtime::candidate(config, names, last(pairs, "id"), now),
     )
     .await
 }
@@ -718,7 +718,7 @@ async fn runtime_position(
         query,
         headers,
         runtime::RUNTIME_POSITION,
-        |config, names, pairs, _| runtime::position(config, names, last(pairs, "id")),
+        |config, names, pairs, now| runtime::position(config, names, last(pairs, "id"), now),
     )
     .await
 }
@@ -759,7 +759,9 @@ async fn runtime_portfolio(
         query,
         headers,
         runtime::review::RUNTIME_PORTFOLIO,
-        |config, names, pairs, _| runtime::review::portfolio(config, names, last(pairs, "market")),
+        |config, names, pairs, now| {
+            runtime::review::portfolio(config, names, last(pairs, "market"), now)
+        },
     )
     .await
 }

@@ -24,6 +24,7 @@ use stock_runtime::tape::{DecisionStep, StepKind};
 
 pub(crate) use execd::*;
 pub(crate) use runtime::*;
+pub(crate) use shadow_adapter::fee_at_scale;
 pub use shadow_adapter::{
     AccountObservation, ArmResults, KIS_ORD_DVSN_LIMIT, KIS_ORD_DVSN_MARKET, KIS_ORDER_CASH_PATH,
     KIS_US_ORDER_PATH, KrOrderRouting, MarketSnapshot, OrderRouting, ShadowExecutionAdapter,

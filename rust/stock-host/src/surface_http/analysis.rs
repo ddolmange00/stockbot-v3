@@ -264,9 +264,9 @@ async fn bot_route(
         headers,
         super::runtime::SOURCE_KIND,
         RUNTIME_INSTRUMENT,
-        |store, pairs, _| {
+        |store, pairs, now| {
             let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
-            bot::read(store.runtime_config(), &store.names(), &inst)
+            bot::read(store.runtime_config(), &store.names(), &inst, now)
         },
     )
     .await
@@ -283,9 +283,9 @@ async fn quick_route(
         headers,
         COMPOSITE_KIND,
         SYMBOL_QUICK,
-        |store, pairs, _| {
+        |store, pairs, now| {
             let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
-            quick::read(store, &inst)
+            quick::read(store, &inst, now)
         },
     )
     .await

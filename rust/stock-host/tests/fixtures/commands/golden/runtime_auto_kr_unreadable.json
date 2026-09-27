@@ -32,24 +32,8 @@
     },
     "gaps": [
       {
-        "field": "current_price",
-        "reason": "러너가 종목 현재가를 상태 DB 에 싣지 않음 — 시세 조회 모델 없음"
-      },
-      {
         "field": "entry_band",
         "reason": "러너 시나리오의 진입은 가격 하나(coordinates.entry) — 진입 밴드 없음"
-      },
-      {
-        "field": "entry_distance_pct",
-        "reason": "현재가가 없어 진입까지 거리를 말할 수 없음 — 생산자 없음"
-      },
-      {
-        "field": "unrealized_pnl",
-        "reason": "평가 손익 생산자 없음"
-      },
-      {
-        "field": "r_multiple",
-        "reason": "보유의 R 배수 생산자 없음"
       },
       {
         "field": "risk_budget_used",
@@ -61,7 +45,7 @@
       },
       {
         "field": "sleeve_performance",
-        "reason": "슬리브 성과(청산 수·승률·평균 R·PF·MDD) 생산자 없음"
+        "reason": "슬리브 성과(승률·평균 R·PF·MDD)는 복기·검증 R2 에 — 닫힌 로트 원장을 요청 때 다시 세워 집계하므로 매초 게시하는 이 요약에는 싣지 않음"
       },
       {
         "field": "watchdog",
@@ -94,8 +78,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 9,
-            "generation": 9,
+            "expected_generation": 10,
+            "generation": 10,
             "status": "OK"
           },
           "state_dir": "<state>"
@@ -118,6 +102,23 @@
     "unattributed": {
       "count": 0,
       "instruments": []
+    },
+    "valuation": {
+      "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+      "book_at_cost": null,
+      "close_fees": null,
+      "lots": null,
+      "lots_marked": null,
+      "lots_stale_mark": null,
+      "lots_without_mark": null,
+      "market_value": null,
+      "nav_after_close_fees": null,
+      "nav_mark": null,
+      "published_at": null,
+      "status": "MISSING",
+      "unrealized_gross": null,
+      "unrealized_net": null,
+      "unrealized_net_bp_of_book": null
     },
     "waiting": null
   },

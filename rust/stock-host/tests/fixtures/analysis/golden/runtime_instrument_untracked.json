@@ -3,26 +3,15 @@
     "closed": [],
     "closed_positions": 0,
     "closed_total_count": 0,
+    "current": {
+      "blank_reason": "배포 설정에 KR 035720 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)",
+      "price": null,
+      "status": "MISSING"
+    },
     "gaps": [
-      {
-        "field": "current_price",
-        "reason": "종목 현재가 — 러너가 게시하지 않음(시세 조회 모델 없음)"
-      },
-      {
-        "field": "entry_distance_pct",
-        "reason": "진입까지 거리 — 현재가 생산자 없음 · 표면·화면은 계산하지 않음"
-      },
       {
         "field": "entry_band",
         "reason": "진입 밴드 — 러너 시나리오는 진입 가격 하나"
-      },
-      {
-        "field": "unrealized_pnl",
-        "reason": "평가 손익 — 러너가 게시하지 않음"
-      },
-      {
-        "field": "r_multiple",
-        "reason": "R 배수 — 러너가 게시하지 않음"
       },
       {
         "field": "scenario_revisions",
@@ -57,7 +46,13 @@
     "symbol": "035720",
     "timeline": [],
     "tracked": false,
-    "tracked_blank_reason": "배포 설정에 KR 035720 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)"
+    "tracked_blank_reason": "배포 설정에 KR 035720 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)",
+    "week52": {
+      "blank_reason": "배포 설정에 KR 035720 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)",
+      "high": null,
+      "low": null,
+      "position_bp": null
+    }
   },
   "files": [
     {

@@ -506,12 +506,15 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         (Some(config), _) if kind == ServiceKind::Runtime => {
             let at = clock.sample()?;
             let release = deployment.compatibility().release_identity;
-            let runner = shadow_boot(
+            let mut runner = shadow_boot(
                 "runner",
                 config.initialize_accounts(&mut host, at).and_then(|()| {
                     Runner::boot(&mut host, config.runner_config(&release, at)?, at)
                 }),
             )?;
+            // The display valuation only: the decision side keeps attributing
+            // an instrument by the views it arrived on.
+            runner.place_instruments(config.instrument_markets());
             eprintln!(
                 "{}",
                 serde_json::json!({
@@ -531,6 +534,10 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         )),
         _ => Evidence::Absent,
     };
+    // The runner's display facts for the desk — heartbeat, marks and
+    // valuation, No-Trade forward outcomes (`composition::valuation`).
+    let mut display = matches!(evidence, Evidence::Runner { .. })
+        .then(|| crate::composition::valuation::DisplayPublisher::new(std::process::id()));
     // The runner's HOT demand, for the collector (`composition::hot_set`).
     let mut hot_demand = matches!(evidence, Evidence::Runner { .. }).then(|| {
         crate::composition::hot_set::HotSetPublisher::new(
@@ -787,6 +794,14 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         && let Some(reason) = publisher.publish(runner, now.unix_ns)
                     {
                         eprintln!("{reason}");
+                    }
+                    // After the tick and at a fresh instant: the host refuses
+                    // a clock that steps back behind the tick's commit.
+                    if let Some(display) = display.as_mut() {
+                        let at = clock.sample()?;
+                        for line in display.step(runner, &mut host, at) {
+                            eprintln!("{line}");
+                        }
                     }
                 }
                 Err(error) => {

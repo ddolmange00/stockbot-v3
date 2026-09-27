@@ -15,6 +15,26 @@
     },
     "account_blank_reason": null,
     "book_blank_reason": null,
+    "combined": {
+      "blank_reason": "USD/KRW 없음 — 시장 띠에 USD/KRW 항목이 없음",
+      "currency": "KRW",
+      "fx": {
+        "as_of": null,
+        "blank_reason": "시장 띠에 USD/KRW 항목이 없음",
+        "pair": "USD/KRW",
+        "rate": null,
+        "source": null,
+        "status": "MISSING",
+        "use": "DISPLAY_ONLY"
+      },
+      "kr_nav": "10000550",
+      "note": "표시용 환산 — 국장·미장 자본은 독립이고 환율은 어떤 사이징에도 쓰지 않음",
+      "status": "MISSING",
+      "total": null,
+      "us_nav": "15000.00",
+      "us_nav_krw": null,
+      "use": "DISPLAY_ONLY"
+    },
     "control": {
       "blank_reason": "제어 기록 없음",
       "kill": {
@@ -46,26 +66,27 @@
         "symbol": "005930"
       }
     ],
+    "fx": {
+      "as_of": null,
+      "blank_reason": "시장 띠에 USD/KRW 항목이 없음",
+      "pair": "USD/KRW",
+      "rate": null,
+      "source": null,
+      "status": "MISSING",
+      "use": "DISPLAY_ONLY"
+    },
     "gaps": [
       {
         "field": "broker_account",
         "reason": "이 장부는 Shadow 가상 장부 — 브로커 실계좌가 아니고 주문도 없음. Toss 실계좌는 계좌 페이지에 따로 있고 숫자를 섞지 않음"
       },
       {
-        "field": "combined",
-        "reason": "국장·미장 합산은 환율 생산자가 없어 싣지 않음"
-      },
-      {
         "field": "growth_curve",
-        "reason": "입금 보정 NAV 곡선 생산자 없음"
+        "reason": "입금 보정 NAV 곡선 생산자 없음 — 러너는 현재 평가만 게시(이력 없음)"
       },
       {
         "field": "plan_compliance",
         "reason": "보유 계획 준수 조회 모델 없음"
-      },
-      {
-        "field": "unrealized_pnl",
-        "reason": "평가 손익 생산자 없음"
       }
     ],
     "lots": [
@@ -83,7 +104,29 @@
         "state_revision": 1,
         "strategy": "W01",
         "symbol": "005930",
-        "updated_at": "2023-11-14T22:13:20.000000Z"
+        "updated_at": "2023-11-14T22:13:20.000000Z",
+        "valuation": {
+          "blank_reason": null,
+          "close_fee": "66",
+          "close_fee_basis": "HYPOTHETICAL_FULL_CLOSE_AT_MARK",
+          "mark": {
+            "age_sec": 3.0,
+            "as_of": "2023-11-14T22:13:18.000000Z",
+            "blank_reason": null,
+            "price": "1020",
+            "published_at": "2023-11-14T22:13:20.000000Z",
+            "quality": "HEALTHY",
+            "source": "TRADE",
+            "stale": false,
+            "status": "LIVE"
+          },
+          "market_value": "30600",
+          "r_blank_reason": null,
+          "r_multiple_bp": 3226,
+          "unrealized_gross": "600",
+          "unrealized_net": "484",
+          "unrealized_net_bp_of_cost": 161
+        }
       }
     ],
     "market": "KR",
@@ -130,8 +173,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 9,
-            "generation": 9,
+            "expected_generation": 10,
+            "generation": 10,
             "status": "OK"
           },
           "state_dir": "<state>"
@@ -139,6 +182,23 @@
       ],
       "kind": "RUNTIME",
       "status": "READY"
+    },
+    "valuation": {
+      "blank_reason": null,
+      "book_at_cost": "10000000",
+      "close_fees": "66",
+      "lots": 1,
+      "lots_marked": 1,
+      "lots_stale_mark": 0,
+      "lots_without_mark": 0,
+      "market_value": "30600",
+      "nav_after_close_fees": "10000484",
+      "nav_mark": "10000550",
+      "published_at": "2023-11-14T22:13:20.000000Z",
+      "status": "LIVE",
+      "unrealized_gross": "600",
+      "unrealized_net": "484",
+      "unrealized_net_bp_of_book": 0
     }
   },
   "files": [

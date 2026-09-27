@@ -132,8 +132,31 @@
       "stop": "950",
       "strategy": "W01",
       "symbol": "005930",
-      "updated_at": "2023-11-14T22:13:20.000000Z"
-    }
+      "updated_at": "2023-11-14T22:13:20.000000Z",
+      "valuation": {
+        "blank_reason": null,
+        "close_fee": "66",
+        "close_fee_basis": "HYPOTHETICAL_FULL_CLOSE_AT_MARK",
+        "mark": {
+          "age_sec": 3.0,
+          "as_of": "2023-11-14T22:13:18.000000Z",
+          "blank_reason": null,
+          "price": "1020",
+          "published_at": "2023-11-14T22:13:20.000000Z",
+          "quality": "HEALTHY",
+          "source": "TRADE",
+          "stale": false,
+          "status": "LIVE"
+        },
+        "market_value": "30600",
+        "r_blank_reason": null,
+        "r_multiple_bp": 3226,
+        "unrealized_gross": "600",
+        "unrealized_net": "484",
+        "unrealized_net_bp_of_cost": 161
+      }
+    },
+    "row_defects": []
   },
   "files": [
     {

@@ -32,24 +32,8 @@
     },
     "gaps": [
       {
-        "field": "current_price",
-        "reason": "러너가 종목 현재가를 상태 DB 에 싣지 않음 — 시세 조회 모델 없음"
-      },
-      {
         "field": "entry_band",
         "reason": "러너 시나리오의 진입은 가격 하나(coordinates.entry) — 진입 밴드 없음"
-      },
-      {
-        "field": "entry_distance_pct",
-        "reason": "현재가가 없어 진입까지 거리를 말할 수 없음 — 생산자 없음"
-      },
-      {
-        "field": "unrealized_pnl",
-        "reason": "평가 손익 생산자 없음"
-      },
-      {
-        "field": "r_multiple",
-        "reason": "보유의 R 배수 생산자 없음"
       },
       {
         "field": "risk_budget_used",
@@ -61,7 +45,7 @@
       },
       {
         "field": "sleeve_performance",
-        "reason": "슬리브 성과(청산 수·승률·평균 R·PF·MDD) 생산자 없음"
+        "reason": "슬리브 성과(승률·평균 R·PF·MDD)는 복기·검증 R2 에 — 닫힌 로트 원장을 요청 때 다시 세워 집계하므로 매초 게시하는 이 요약에는 싣지 않음"
       },
       {
         "field": "watchdog",
@@ -196,7 +180,11 @@
           "instrument_id": "KR:005930",
           "missing_condition": "can_trigger",
           "name": "삼성전자",
-          "outcome": null,
+          "outcome": {
+            "labeled_at": "2023-11-14T22:13:20.000000Z",
+            "observed_at": "2023-11-14T20:13:20.000000Z",
+            "r_multiple_bp": 20000
+          },
           "reasons": [
             "ENTRY_NOT_TRIGGERED"
           ],
@@ -210,8 +198,26 @@
         "blank_reason": null,
         "candidate_id": "KR:000660:W01@1.0.0:base-1:DAYS:1",
         "created_at": "2023-11-14T16:13:20.000000Z",
+        "current": {
+          "age_sec": null,
+          "as_of": null,
+          "blank_reason": "러너가 이 종목의 기준가를 게시하지 않음 — 호가·체결·완료 일봉이 모두 없거나 추적 종목이 아님",
+          "price": null,
+          "published_at": null,
+          "quality": null,
+          "source": null,
+          "stale": null,
+          "status": "MISSING"
+        },
         "decision": null,
         "discovery_axis": "STRUCTURAL",
+        "distance": {
+          "basis": null,
+          "blank_reason": "러너가 이 후보의 시나리오 거리를 게시하지 않음 — 시나리오 전이거나 종목의 시장을 모름",
+          "entry": null,
+          "stop": null,
+          "target": null
+        },
         "ended_at": null,
         "entry_state": null,
         "family": null,
@@ -267,7 +273,29 @@
         "stop": "950",
         "strategy": "W01",
         "symbol": "005930",
-        "updated_at": "2023-11-14T22:13:20.000000Z"
+        "updated_at": "2023-11-14T22:13:20.000000Z",
+        "valuation": {
+          "blank_reason": null,
+          "close_fee": "66",
+          "close_fee_basis": "HYPOTHETICAL_FULL_CLOSE_AT_MARK",
+          "mark": {
+            "age_sec": 3.0,
+            "as_of": "2023-11-14T22:13:18.000000Z",
+            "blank_reason": null,
+            "price": "1020",
+            "published_at": "2023-11-14T22:13:20.000000Z",
+            "quality": "HEALTHY",
+            "source": "TRADE",
+            "stale": false,
+            "status": "LIVE"
+          },
+          "market_value": "30600",
+          "r_blank_reason": null,
+          "r_multiple_bp": 3226,
+          "unrealized_gross": "600",
+          "unrealized_net": "484",
+          "unrealized_net_bp_of_cost": 161
+        }
       }
     ],
     "positions_blank_reason": null,
@@ -291,8 +319,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 9,
-            "generation": 9,
+            "expected_generation": 10,
+            "generation": 10,
             "status": "OK"
           },
           "state_dir": "<state>"
@@ -346,7 +374,11 @@
         "kind": "NO_TRADE",
         "missing_condition": "can_trigger",
         "name": "삼성전자",
-        "outcome": null,
+        "outcome": {
+          "labeled_at": "2023-11-14T22:13:20.000000Z",
+          "observed_at": "2023-11-14T20:13:20.000000Z",
+          "r_multiple_bp": 20000
+        },
         "reasons": [
           "ENTRY_NOT_TRIGGERED"
         ],
@@ -445,13 +477,60 @@
         "KR:999999"
       ]
     },
+    "valuation": {
+      "blank_reason": null,
+      "book_at_cost": "10000000",
+      "close_fees": "66",
+      "lots": 1,
+      "lots_marked": 1,
+      "lots_stale_mark": 0,
+      "lots_without_mark": 0,
+      "market_value": "30600",
+      "nav_after_close_fees": "10000484",
+      "nav_mark": "10000550",
+      "published_at": "2023-11-14T22:13:20.000000Z",
+      "status": "LIVE",
+      "unrealized_gross": "600",
+      "unrealized_net": "484",
+      "unrealized_net_bp_of_book": 0
+    },
     "waiting": [
       {
         "blank_reason": null,
         "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
         "created_at": "2023-11-14T16:13:20.000000Z",
+        "current": {
+          "age_sec": 3.0,
+          "as_of": "2023-11-14T22:13:18.000000Z",
+          "blank_reason": null,
+          "price": "1020",
+          "published_at": "2023-11-14T22:13:20.000000Z",
+          "quality": "HEALTHY",
+          "source": "TRADE",
+          "stale": false,
+          "status": "LIVE"
+        },
         "decision": null,
         "discovery_axis": "STRUCTURAL",
+        "distance": {
+          "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
+          "blank_reason": null,
+          "entry": {
+            "distance": "69980",
+            "distance_bp": 686078,
+            "price": "71000"
+          },
+          "stop": {
+            "distance": "67480",
+            "distance_bp": 661568,
+            "price": "68500"
+          },
+          "target": {
+            "distance": "74980",
+            "distance_bp": 735098,
+            "price": "76000"
+          }
+        },
         "ended_at": null,
         "entry_state": "WATCH",
         "family": {

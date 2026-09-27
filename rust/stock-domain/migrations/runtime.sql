@@ -209,13 +209,22 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   settled_at_ns   INTEGER
 ) STRICT;
 
+-- The runner's liveness row, one per writer, restated by the runtime at most
+-- once a second while a Shadow runner is booted (generation 10). `phase` is
+-- the service lifecycle state (stock_runtime::lifecycle::ServiceState, §8)
+-- at the instant of the row. 'UNKNOWN' is the value of a row written before
+-- the column existed — generation 9 had a table and no writer, so no real
+-- file carries one — and the runtime never writes it.
 CREATE TABLE IF NOT EXISTS runtime_heartbeat (
   writer         TEXT    NOT NULL PRIMARY KEY,
   pid            INTEGER NOT NULL,
   sequence       INTEGER NOT NULL,
   execution_mode TEXT    NOT NULL CHECK (execution_mode IN (
                    'REPLAY', 'SHADOW', 'LIVE_DRY_RUN', 'LIMITED_LIVE', 'PRODUCTION_LIVE')),
-  sent_at_ns     INTEGER NOT NULL
+  sent_at_ns     INTEGER NOT NULL,
+  phase          TEXT    NOT NULL DEFAULT 'UNKNOWN' CHECK (phase IN (
+                   'STARTING', 'RECOVERING', 'READY', 'DEGRADED', 'DRAINING', 'STOPPED',
+                   'UNKNOWN'))
 ) STRICT;
 
 -- One row per account: KR may be halted while US keeps trading.

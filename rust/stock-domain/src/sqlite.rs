@@ -168,6 +168,11 @@ pub const RESEARCH_DDL: &str = include_str!("../migrations/research.sql");
 /// decision tape, the runner journal, position state and committed capital
 /// allocations (`plan/S8.md` §C, `IMP-70` §8/§10/§15).
 pub const LIFECYCLE_DDL: &str = include_str!("../migrations/lifecycle.sql");
+/// The runner's display valuation (`migrations/valuation.sql`, generation 10):
+/// the current mark of each tracked instrument and what it makes of the
+/// runner's own lots, scenarios, instruments and accounts. Part of
+/// [`RUNTIME_DDL`].
+pub const VALUATION_DDL: &str = include_str!("../migrations/valuation.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
@@ -180,6 +185,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/observability.sql"),
     include_str!("../migrations/research.sql"),
     include_str!("../migrations/lifecycle.sql"),
+    include_str!("../migrations/valuation.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -230,7 +236,14 @@ pub const RUNTIME_DDL: &str = concat!(
 /// allocations. Before it, that state was the snapshot of one process's memory,
 /// so a restart could not continue a run. Purely additive, so the migration is
 /// the DDL itself.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 9;
+///
+/// Generation 10 adds the runner's display valuation ([`VALUATION_DDL`]:
+/// `runtime_mark`, `runtime_valuation`) and the `phase` of `runtime_heartbeat`,
+/// which the runtime now writes. The tables are additive and start empty; the
+/// column is added with its `'UNKNOWN'` default, which no generation-9 row can
+/// contradict because generation 9 had no heartbeat writer. Nothing on the
+/// decision side reads either table.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 10;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

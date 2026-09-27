@@ -235,6 +235,11 @@ use super::plan::{
     SkippedDraft, entry_intent_id, plan,
 };
 use super::scan::{EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot};
+use super::valuation::{
+    ForwardBar, ForwardLabel, MarkBook, OUTCOME_BATCH, OUTCOME_GENERATOR_VERSION,
+    OUTCOME_WINDOW_NS, Observation, ValuationSnapshot, account_row, choose_mark, instrument_row,
+    label_forward, lot_row, refused_plan, scenario_row,
+};
 use super::{
     BarRejected, BarStore, BootInputs, IngestClock, LakeReplaySource, MarketSource,
     RuntimeComposition, RuntimeInput, SourceError, SourceProvenance, TruthView, bar_timeframe,
@@ -1342,6 +1347,13 @@ pub struct Runner {
     last_carry: serde_json::Value,
     /// Runs whose seal the host refused in this process: not asked again.
     seal_refused: BTreeSet<String>,
+    /// The newest `S1` print per instrument, for the display valuation only
+    /// (`valuation.rs`); no decision reads it.
+    marks: MarkBook,
+    /// The deployment's instrument → market list (`shadow_config.v1`
+    /// `instruments[]`), for the display valuation only: `markets` is what the
+    /// views said and stays the decision side's one attribution.
+    declared_markets: BTreeMap<String, MarketId>,
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -1939,6 +1951,8 @@ impl Runner {
             resync_due: false,
             last_carry,
             seal_refused: BTreeSet::new(),
+            marks: MarkBook::default(),
+            declared_markets: BTreeMap::new(),
         };
         runner.warm_daily(earlier, &daily_generations, window)?;
         runner.replay(host, window, first)?;
@@ -2225,6 +2239,236 @@ impl Runner {
     /// The next tick runs exits first (a refusal before it).
     pub const fn exits_first(&self) -> bool {
         self.exits_first
+    }
+
+    /// The execution mode every run of this runner executes in.
+    pub const fn mode(&self) -> ExecutionMode {
+        self.mode
+    }
+
+    // ── display valuation (`valuation.rs`) — read by the desk, never by a
+    // decision ──────────────────────────────────────────────────────────────
+
+    /// The deployment's instrument → market list (`shadow_config.v1`
+    /// `instruments[]`), for the display valuation only: the decision side
+    /// keeps attributing an instrument by the views it arrived on.
+    pub fn place_instruments(&mut self, markets: BTreeMap<String, MarketId>) {
+        self.declared_markets = markets;
+    }
+
+    fn display_market(&self, instrument: &str) -> Option<MarketId> {
+        self.markets
+            .get(instrument)
+            .or_else(|| self.declared_markets.get(instrument))
+            .copied()
+            .or(match self.accounts.as_slice() {
+                [only] => Some(only.key.market()),
+                _ => None,
+            })
+    }
+
+    /// The display valuation at `now` (`valuation.rs`): a mark per tracked
+    /// instrument (open candidates, open lots, managed lots) and what it makes
+    /// of every lot, scenario, instrument and account. Reads only; the book is
+    /// asked at `now`, after every question of the tick. A book that cannot be
+    /// read is reported and leaves that instrument its other observations.
+    ///
+    /// # Errors
+    ///
+    /// A host read that fails (the capital view, the open lots).
+    pub fn valuation(&mut self, host: &HostService, now: Time) -> Result<ValuationSnapshot> {
+        let now_ns = now.unix_ns;
+        let mut snapshot = ValuationSnapshot {
+            published_at_ns: now_ns,
+            ..ValuationSnapshot::default()
+        };
+        let mut reads = Vec::with_capacity(self.accounts.len());
+        for account in &self.accounts {
+            reads.push((
+                account.key.clone(),
+                account.policy.clone(),
+                host.capital_view(&account.key, now)?,
+                host.open_lots(&account.key)?,
+            ));
+        }
+        let mut tracked: BTreeMap<String, MarketId> = BTreeMap::new();
+        for (key, _, _, lots) in &reads {
+            for lot in lots {
+                tracked.insert(lot.instrument_id.as_str().to_owned(), key.market());
+            }
+        }
+        for lot in self
+            .manage
+            .lots()
+            .filter(|lot| !lot.state().phase().is_terminal())
+        {
+            tracked
+                .entry(lot.state().instrument_id().as_str().to_owned())
+                .or_insert(lot.account().market());
+        }
+        let open: Vec<&CandidateRecordWire> = self
+            .committed
+            .values()
+            .filter(|record| !record.state.is_terminal())
+            .collect();
+        for record in &open {
+            let instrument = record.id.instrument_id();
+            if tracked.contains_key(instrument) {
+                continue;
+            }
+            match self.display_market(instrument) {
+                Some(market) => {
+                    tracked.insert(instrument.to_owned(), market);
+                }
+                None => snapshot.unplaced.push(instrument.to_owned()),
+            }
+        }
+        snapshot.unplaced.sort();
+        snapshot.unplaced.dedup();
+        let tolerance = |market: MarketId| {
+            reads
+                .iter()
+                .find(|(key, ..)| key.market() == market)
+                .or(reads.first())
+                .map(|(_, policy, ..)| policy.quote_max_age_ns)
+        };
+        let mut marks = BTreeMap::new();
+        for (instrument, market) in &tracked {
+            let Some(max_age_ns) = tolerance(*market) else {
+                continue;
+            };
+            let mut observations = Vec::with_capacity(3);
+            match self.quotes.quote(*market, instrument, now_ns) {
+                Ok(Some(quote)) => observations.extend(Observation::book(quote)),
+                Ok(None) => {}
+                Err(error) => snapshot
+                    .refusals
+                    .push(format!("{instrument}: book not read: {error}")),
+            }
+            observations.extend(self.marks.print(instrument));
+            if let Some(daily) = self.bars.latest_completed(instrument, Timeframe::D1) {
+                observations.extend(Observation::daily(daily.bar, &daily.provenance));
+            }
+            if let Some(mark) = choose_mark(instrument, *market, &observations, now_ns, max_age_ns)
+            {
+                marks.insert(instrument.clone(), mark);
+            }
+        }
+        let risk: BTreeMap<&str, stock_domain::numeric::Money> = self
+            .manage
+            .lots()
+            .map(|lot| (lot.position_id(), lot.state().initial_risk_1r()))
+            .collect();
+        for (key, policy, view, lots) in &reads {
+            let mut figures = Vec::with_capacity(lots.len());
+            for lot in lots {
+                let mark = marks.get(lot.instrument_id.as_str());
+                let (row, lot_figures) = lot_row(
+                    lot,
+                    key.account_id(),
+                    key.market(),
+                    view.scale,
+                    &policy.fees,
+                    risk.get(lot.position_id.as_str()).copied(),
+                    mark,
+                    now_ns,
+                );
+                snapshot.rows.push(row);
+                figures.push((lot_figures, mark.is_some_and(|m| m.stale)));
+            }
+            snapshot.rows.push(account_row(view, &figures, now_ns));
+        }
+        for record in &open {
+            let instrument = record.id.instrument_id();
+            if let (Some(scenario), Some(market)) =
+                (record.scenario.as_ref(), tracked.get(instrument))
+            {
+                snapshot.rows.push(scenario_row(
+                    record.id.as_str(),
+                    instrument,
+                    *market,
+                    scenario,
+                    marks.get(instrument),
+                    now_ns,
+                ));
+            }
+        }
+        for (instrument, market) in &tracked {
+            let daily: Vec<stock_data::bar::Bar> = self
+                .bars
+                .completed(instrument, Timeframe::D1)
+                .map(|completed| *completed.bar)
+                .collect();
+            snapshot.rows.push(instrument_row(
+                instrument,
+                *market,
+                &daily,
+                marks.get(instrument),
+                now_ns,
+            ));
+        }
+        snapshot.marks = marks.into_values().collect();
+        Ok(snapshot)
+    }
+
+    /// One pass of the No-Trade forward-outcome generator (`valuation.rs`
+    /// [`label_forward`]) over the records the host lists as followable and
+    /// unlabelled, on the completed daily bars the bar store holds. Reads only.
+    ///
+    /// # Errors
+    ///
+    /// The host's read of the records.
+    pub fn forward_labels(
+        &self,
+        host: &HostService,
+        now_ns: i64,
+    ) -> Result<super::valuation::LabelPass> {
+        let mut pass = super::valuation::LabelPass::default();
+        let since = now_ns.saturating_sub(OUTCOME_WINDOW_NS);
+        for (candidate_id, decided_at_ns) in host.unlabeled_no_trades(since, OUTCOME_BATCH)? {
+            let refuse = |pass: &mut super::valuation::LabelPass, code: &'static str| {
+                *pass.unlabelable.entry(code).or_insert(0) += 1;
+            };
+            let Some(record) = self.committed.get(&candidate_id) else {
+                refuse(&mut pass, "CANDIDATE_NOT_HELD");
+                continue;
+            };
+            let instrument = record.id.instrument_id();
+            let Some(market) = self.display_market(instrument) else {
+                refuse(&mut pass, "MARKET_UNKNOWN");
+                continue;
+            };
+            let plan =
+                match refused_plan(record.scenario.as_ref(), record.ready_at_ns, decided_at_ns) {
+                    Ok(plan) => plan,
+                    Err(code) => {
+                        refuse(&mut pass, code);
+                        continue;
+                    }
+                };
+            let bars: Vec<ForwardBar> = self
+                .bars
+                .completed(instrument, Timeframe::D1)
+                .map(|completed| ForwardBar {
+                    bar: *completed.bar,
+                    available_at_ns: completed.provenance.available_at_ns,
+                })
+                .collect();
+            match label_forward(market, decided_at_ns, plan, &bars) {
+                ForwardLabel::Pending { .. } => pass.pending += 1,
+                ForwardLabel::Unlabelable(code) => refuse(&mut pass, code),
+                ForwardLabel::Labeled(outcome) => {
+                    pass.labels.push(super::valuation::NoTradeLabel {
+                        candidate_id,
+                        decided_at_ns,
+                        generator_version: OUTCOME_GENERATOR_VERSION.to_owned(),
+                        labeled_at_ns: now_ns,
+                        outcome,
+                    });
+                }
+            }
+        }
+        Ok(pass)
     }
 
     // ── one tick ─────────────────────────────────────────────────────────────
@@ -2740,6 +2984,7 @@ impl Runner {
             }
         }
         self.markets.insert(view.instrument.clone(), view.market);
+        self.marks.observe(view);
         if let Some(critical) = self.critical.get(view.market.code())
             && let Some(at_ns) = view.execution_market_event_ns(critical)
         {

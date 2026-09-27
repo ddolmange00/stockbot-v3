@@ -785,6 +785,15 @@ impl Materializer {
         {
             session_briefs::apply(brief, &self.session_briefs, now_us);
         }
+        // The display-only USD/KRW of the combined view is the rate the
+        // market strip already shows (`ui.index_strip.v1` item `USDKRW`).
+        let fx = built
+            .iter()
+            .find(|(model, _)| *model == Model::IndexStrip)
+            .map_or_else(
+                || runtime::display::fx_from_strip(&Value::Null),
+                |(_, strip)| runtime::display::fx_from_strip(&strip.data),
+            );
         for market in runtime::MARKETS {
             if let (Some(auto), Some(account)) =
                 (Model::runtime_auto(market), Model::runtime_account(market))
@@ -792,7 +801,7 @@ impl Materializer {
                 built.push((auto, runtime::auto(&runtime_read, market, &self.names)));
                 built.push((
                     account,
-                    runtime::account(&runtime_read, market, &self.names),
+                    runtime::account_with_fx(&runtime_read, market, &self.names, &fx),
                 ));
             }
         }

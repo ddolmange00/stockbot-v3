@@ -138,7 +138,7 @@
     "gaps": [
       {
         "field": "current_price_distance",
-        "reason": "현재가 기준 레벨까지 거리 생산자 없음 — 스캔 시점 가까운 레벨까지 ATR 거리만(국장)"
+        "reason": "스캔 레벨까지의 현재가 거리 생산자 없음 — 스캔 시점 가까운 레벨까지 ATR 거리만(국장). 러너 후보는 runner[].distance 에 러너 기준가로 진입·손절·목표까지 거리"
       },
       {
         "field": "tags",
@@ -231,7 +231,25 @@
         "runner": [
           {
             "candidate_id": "KR:005930:S04@1.0.0:base-1:DAYS:1",
+            "current": {
+              "age_sec": null,
+              "as_of": null,
+              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+              "price": null,
+              "published_at": null,
+              "quality": null,
+              "source": null,
+              "stale": null,
+              "status": "MISSING"
+            },
             "discovery_axis": "STRUCTURAL",
+            "distance": {
+              "basis": null,
+              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+              "entry": null,
+              "stop": null,
+              "target": null
+            },
             "entry_state": "WATCH",
             "expiry_at": "2023-11-17T22:13:20.000000Z",
             "last_why_not": null,
@@ -310,7 +328,25 @@
         "runner": [
           {
             "candidate_id": "KR:000660:S04@1.0.0:base-1:DAYS:1",
+            "current": {
+              "age_sec": null,
+              "as_of": null,
+              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+              "price": null,
+              "published_at": null,
+              "quality": null,
+              "source": null,
+              "stale": null,
+              "status": "MISSING"
+            },
             "discovery_axis": "STRUCTURAL",
+            "distance": {
+              "basis": null,
+              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+              "entry": null,
+              "stop": null,
+              "target": null
+            },
             "entry_state": null,
             "expiry_at": null,
             "last_why_not": null,
@@ -698,8 +734,26 @@
           "blank_reason": "종목명 사전에 111111 없음",
           "candidate_id": "KR:111111:S04@1.0.0:base-1:DAYS:1",
           "created_at": "2023-11-14T16:13:20.000000Z",
+          "current": {
+            "age_sec": null,
+            "as_of": null,
+            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "price": null,
+            "published_at": null,
+            "quality": null,
+            "source": null,
+            "stale": null,
+            "status": "MISSING"
+          },
           "decision": null,
           "discovery_axis": "STRUCTURAL",
+          "distance": {
+            "basis": null,
+            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "entry": null,
+            "stop": null,
+            "target": null
+          },
           "ended_at": null,
           "entry_state": null,
           "family": null,
@@ -725,8 +779,26 @@
           "blank_reason": null,
           "candidate_id": "KR:000660:S04@1.0.0:base-1:DAYS:1",
           "created_at": "2023-11-14T16:13:20.000000Z",
+          "current": {
+            "age_sec": null,
+            "as_of": null,
+            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "price": null,
+            "published_at": null,
+            "quality": null,
+            "source": null,
+            "stale": null,
+            "status": "MISSING"
+          },
           "decision": null,
           "discovery_axis": "STRUCTURAL",
+          "distance": {
+            "basis": null,
+            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "entry": null,
+            "stop": null,
+            "target": null
+          },
           "ended_at": null,
           "entry_state": null,
           "family": null,
@@ -752,8 +824,26 @@
           "blank_reason": null,
           "candidate_id": "KR:005930:S04@1.0.0:base-1:DAYS:1",
           "created_at": "2023-11-14T16:13:20.000000Z",
+          "current": {
+            "age_sec": null,
+            "as_of": null,
+            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "price": null,
+            "published_at": null,
+            "quality": null,
+            "source": null,
+            "stale": null,
+            "status": "MISSING"
+          },
           "decision": null,
           "discovery_axis": "STRUCTURAL",
+          "distance": {
+            "basis": null,
+            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "entry": null,
+            "stop": null,
+            "target": null
+          },
           "ended_at": null,
           "entry_state": "WATCH",
           "family": null,
@@ -814,8 +904,8 @@
             ],
             "runtime": {
               "blank_reason": null,
-              "expected_generation": 9,
-              "generation": 9,
+              "expected_generation": 10,
+              "generation": 10,
               "status": "OK"
             },
             "state_dir": "<state>"

@@ -15,8 +15,11 @@
 //! `position_row`). The scenario cards (A · B · C) are the open candidates
 //! that carry a scenario, in the Z4 order (expiry soonest, then id), the
 //! first three lettered by that order — the letter is a position, not a
-//! grade. Nothing is computed: distance to entry, P&L, R and the evaluation
-//! request are `gaps[]`.
+//! grade. The current mark, the distance to entry, stop and target, a
+//! position's unrealized P&L and R multiple and the 52-week range are the
+//! runner's own display valuation (generation 10,
+//! [`crate::surface_http::runtime::display`]), carried on the rows with their
+//! reasons when absent; nothing is computed here.
 
 use std::collections::BTreeMap;
 
@@ -26,9 +29,10 @@ use serde_json::{Value, json};
 use super::Instrument;
 use crate::legacy_import::SourceStatus;
 use crate::surface_http::briefing::NameIndex;
+use crate::surface_http::runtime::display::{self, Display};
 use crate::surface_http::runtime::read::{
-    Candidate, Defect, NoTrade, POSITION_COLUMNS, Position, candidate_rows, no_trade_rows,
-    position_rows,
+    Candidate, Defect, DisplayFacts, NoTrade, POSITION_COLUMNS, Position, candidate_rows,
+    display_facts, no_trade_rows, position_rows,
 };
 use crate::surface_http::runtime::{
     Answer, RuntimeConfig, candidate_row, no_trade_row, open_all, position_row, sql_refused,
@@ -54,6 +58,9 @@ struct Held {
     positions: Vec<Position>,
     families: BTreeMap<String, (String, i64)>,
     defects: Vec<Defect>,
+    /// The runner's display facts, merged across deployments (a deployment
+    /// holds its own instruments' rows only).
+    display: DisplayFacts,
 }
 
 fn read_held(conn: &Connection, ids: &[String], held: &mut Held) -> rusqlite::Result<()> {
@@ -102,6 +109,10 @@ fn read_held(conn: &Connection, ids: &[String], held: &mut Held) -> rusqlite::Re
             held.families.insert(id.clone(), (family, at));
         }
     }
+    let shown = display_facts(&tx, &mut held.defects)?;
+    held.display.published_at_ns = held.display.published_at_ns.max(shown.published_at_ns);
+    held.display.marks.extend(shown.marks);
+    held.display.valuations.extend(shown.valuations);
     tx.finish()
 }
 
@@ -111,17 +122,7 @@ fn gap(field: &str, reason: &str) -> Value {
 
 fn gaps() -> Vec<Value> {
     vec![
-        gap(
-            "current_price",
-            "종목 현재가 — 러너가 게시하지 않음(시세 조회 모델 없음)",
-        ),
-        gap(
-            "entry_distance_pct",
-            "진입까지 거리 — 현재가 생산자 없음 · 표면·화면은 계산하지 않음",
-        ),
         gap("entry_band", "진입 밴드 — 러너 시나리오는 진입 가격 하나"),
-        gap("unrealized_pnl", "평가 손익 — 러너가 게시하지 않음"),
-        gap("r_multiple", "R 배수 — 러너가 게시하지 않음"),
         gap(
             "scenario_revisions",
             "시나리오 개정 이력 — 후보 기록은 최신 시나리오 하나만 보관",
@@ -194,8 +195,8 @@ fn timeline(candidates: &[Value], no_trades: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// `ui.runtime_instrument.v1`.
-pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument) -> Answer {
+/// `ui.runtime_instrument.v1`; `now_us` judges the display facts' age.
+pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument, now_us: i64) -> Answer {
     let opened = open_all(config);
     let ids = opened.instruments.ids_of(inst.market, &inst.symbol);
     let mut held = Held::default();
@@ -238,7 +239,12 @@ pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument) -> Ans
     };
     let ready = status == "READY";
     let families = &held.families;
-    let row_of = |c: &Candidate| candidate_row(c, &opened.instruments, Some(families), names);
+    let shown = Display::from_display(&held.display, now_us.saturating_mul(1_000));
+    let row_of = |c: &Candidate| {
+        let mut row = candidate_row(c, &opened.instruments, Some(families), names);
+        display::decorate_candidate(&mut row, shown);
+        row
+    };
     let mut open: Vec<&Candidate> = held
         .candidates
         .iter()
@@ -287,8 +293,30 @@ pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument) -> Ans
         .positions
         .iter()
         .filter(|p| p.state.phase().code() != "CLOSED")
-        .map(|p| position_row(p, &opened.instruments, names))
+        .map(|p| {
+            let mut row = position_row(p, &opened.instruments, names);
+            display::decorate_position(&mut row, shown);
+            row
+        })
         .collect();
+    // The instrument's own mark and 52-week range: the first runner id that
+    // has one (a symbol is one runner instrument in every deployment seen).
+    let current = ids
+        .iter()
+        .map(|id| shown.mark(id))
+        .find(|mark| !mark["price"].is_null())
+        .or_else(|| ids.first().map(|id| shown.mark(id)))
+        .unwrap_or_else(|| {
+            json!({"price": null, "status": "MISSING", "blank_reason": tracked_reason.clone().or_else(|| blank.clone())})
+        });
+    let week52 = ids
+        .iter()
+        .map(|id| shown.week52(id))
+        .find(|w| !w["high"].is_null())
+        .or_else(|| ids.first().map(|id| shown.week52(id)))
+        .unwrap_or_else(|| {
+            json!({"high": null, "low": null, "position_bp": null, "blank_reason": tracked_reason.clone().or_else(|| blank.clone())})
+        });
     let closed_positions = held
         .positions
         .iter()
@@ -327,6 +355,8 @@ pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument) -> Ans
             "instrument_ids": ids,
             "tracked": tracked,
             "tracked_blank_reason": tracked_reason,
+            "current": current,
+            "week52": week52,
             "scenario_cards": cards,
             "scenario_cards_total_count": with_scenario,
             "scenario_blank_reason": scenario_blank,

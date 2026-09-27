@@ -996,7 +996,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (5, 6),
             (6, 7),
             (7, 8),
-            (8, sqlite::RUNTIME_SCHEMA_VERSION)
+            (8, 9),
+            (9, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1376,6 +1377,98 @@ fn runtime_generation_8_to_9_carries_every_row() {
     assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
 }
 
+/// Generation 9 → 10 adds the runner's display valuation and the heartbeat's
+/// `phase`, and nothing else: every row of every older table survives, the two
+/// new tables start empty, the one planted heartbeat row reads `UNKNOWN` (it was
+/// written before the column existed, so its phase is not a fact), and a
+/// failure after the real steps leaves the file at generation 9 with neither
+/// table nor column behind.
+#[test]
+fn runtime_generation_9_to_10_carries_every_row() {
+    let scratch = Scratch::new("runtime-9-to-10");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 9).expect("reach generation 9");
+    let valuation_tables = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master
+              WHERE tbl_name IN ('runtime_mark', 'runtime_valuation')",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count")
+    };
+    assert_eq!(valuation_tables(&conn), 0);
+    assert!(!columns(&conn, "runtime_heartbeat").contains(&"phase".to_owned()));
+    let before: Vec<(String, i64)> = [
+        "open_positions",
+        "capital_reservations",
+        "runtime_heartbeat",
+        "kill_switch",
+    ]
+    .into_iter()
+    .map(|table| (table.to_owned(), count(&conn, table)))
+    .collect();
+
+    let step = DbKind::Runtime
+        .migrations()
+        .iter()
+        .find(|migration| migration.from == 9)
+        .expect("the 9 -> 10 step is declared");
+    assert_eq!(step.to, 10);
+    let fail = Migration {
+        from: 10,
+        to: 10,
+        steps: &["INSERT INTO missing_valuation_migration_table VALUES (1)"],
+    };
+    assert!(migrate::apply_plan(&mut conn, &[step, &fail], 9, 10).is_err());
+    assert_eq!(user_version(scratch.path()), 9);
+    assert_eq!(
+        valuation_tables(&conn),
+        0,
+        "a rolled-back step leaves no table"
+    );
+    assert!(!columns(&conn, "runtime_heartbeat").contains(&"phase".to_owned()));
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 9, 10).expect("generation 9 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (9, 10, 2));
+    assert_eq!(user_version(scratch.path()), 10);
+    for (table, rows) in &before {
+        assert_eq!(count(&conn, table), *rows, "{table} lost rows");
+    }
+    assert_eq!(count(&conn, "runtime_mark"), 0);
+    assert_eq!(count(&conn, "runtime_valuation"), 0);
+    let phase: String = conn
+        .query_row("SELECT phase FROM runtime_heartbeat", [], |row| row.get(0))
+        .expect("the carried heartbeat row");
+    assert_eq!(phase, "UNKNOWN");
+    // The column's vocabulary is enforced on the migrated table too.
+    assert!(
+        conn.execute("UPDATE runtime_heartbeat SET phase = 'RUNNING'", [])
+            .is_err()
+    );
+    conn.execute("UPDATE runtime_heartbeat SET phase = 'READY'", [])
+        .expect("a lifecycle state is a phase");
+
+    // The migrated file opens as the writer's own; the DDL every open applies
+    // adds nothing to it.
+    drop(conn);
+    let db = sqlite::open_with_wal(
+        scratch.path(),
+        WriterId::StockRuntime,
+        sqlite::RUNTIME_DDL,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+        Durability::Normal,
+    )
+    .expect("the migrated file opens");
+    db.read(|conn| {
+        assert_eq!(count(conn, "runtime_mark"), 0);
+        Ok(())
+    })
+    .expect("readable");
+}
+
 /// Generation 4 → 5 adds `execution_shadow_results` and nothing else: every row
 /// of every older table survives, the new table starts empty, and a failure after
 /// the real DDL leaves the file at generation 4 with no half-created table.
@@ -1720,11 +1813,11 @@ fn crash_between_migration_and_repair_cannot_skip_the_repair() {
 }
 
 /// A file that starts further back still repairs at the one step that needs it:
-/// 5 → 6 → 7 → 8 → 9 offers the repair every step, and only the 6 → 7 call
+/// 5 → 6 → 7 → 8 → 9 → 10 offers the repair every step, and only the 6 → 7 call
 /// finds anything to restate.
 ///
 /// The whole path is one transaction, so the file stays generation 5 until all
-/// four steps and the repair commit together.
+/// five steps and the repair commit together.
 #[test]
 fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
     let scratch = Scratch::new("repair-from-5");
@@ -1755,12 +1848,18 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
 
     assert_eq!(
         steps,
-        vec![(5, 6), (6, 7), (7, 8), (8, sqlite::RUNTIME_SCHEMA_VERSION)],
+        vec![
+            (5, 6),
+            (6, 7),
+            (7, 8),
+            (8, 9),
+            (9, sqlite::RUNTIME_SCHEMA_VERSION)
+        ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5, 5, 5, 5],
+        vec![5, 5, 5, 5, 5],
         "nothing is published until the whole path commits"
     );
 

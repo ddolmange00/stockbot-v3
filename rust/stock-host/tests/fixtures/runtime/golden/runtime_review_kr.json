@@ -37,6 +37,7 @@
         "opened_at": "2023-11-14T22:13:20.000000Z",
         "package_version": "1.0.0",
         "position_id": "KR-ACCT-1:lot-kr-1",
+        "r_multiple_bp": null,
         "realized_pnl": "2890",
         "scenario_id": "scn-W01",
         "scenario_revision": 3,
@@ -48,21 +49,6 @@
     "closed_trades_total_count": 1,
     "currency": "KRW",
     "gaps": [
-      {
-        "field": "r_multiple",
-        "reason": "행의 1R 과 실현 손익은 러너 사실 — 그 비율을 게시하는 곳 없음",
-        "zone": "R2"
-      },
-      {
-        "field": "sleeve_performance",
-        "reason": "러너 원장 위의 집계(승률·평균 R·PF·MDD)를 게시하는 곳 없음",
-        "zone": "R2"
-      },
-      {
-        "field": "no_trade_outcome_labels",
-        "reason": "러너에 no_trade_outcome 을 쓰는 곳 없음 — 표는 있음, 라벨 전 건수만 셈",
-        "zone": "R2"
-      },
       {
         "field": "fill_calibration",
         "reason": "IMP-80 §8 live-dry 관측 생산자 없음",
@@ -206,8 +192,93 @@
       "unlabeled": 0,
       "window_days": 32
     },
+    "performance": {
+      "all": {
+        "blank_reason": null,
+        "breakeven": 0,
+        "closed": 1,
+        "cohort": "ALL",
+        "evidence_label": "HOLD",
+        "gross_loss": "0",
+        "gross_profit": "2890",
+        "losses": 0,
+        "net": "2890",
+        "profit_factor_blank_reason": "손실 로트 없음 — PF 정의되지 않음",
+        "profit_factor_bp": null,
+        "r": null,
+        "r_blank_reason": "전체 코호트는 슬리브를 섞으므로 R 을 싣지 않음 — R 은 SWING 코호트",
+        "win_rate_bp": 10000,
+        "wins": 1
+      },
+      "basis": "CLOSED_LOTS_NET_OF_FEES",
+      "cohorts": [
+        {
+          "blank_reason": "닫힌 로트 없음 — 표본 0 은 집계하지 않음",
+          "breakeven": null,
+          "closed": 0,
+          "cohort": "SWING",
+          "evidence_label": null,
+          "gross_loss": null,
+          "gross_profit": null,
+          "losses": null,
+          "net": null,
+          "profit_factor_bp": null,
+          "r": null,
+          "r_blank_reason": null,
+          "win_rate_bp": null,
+          "wins": null
+        },
+        {
+          "blank_reason": "닫힌 로트 없음 — 표본 0 은 집계하지 않음",
+          "breakeven": null,
+          "closed": 0,
+          "cohort": "ACCUMULATE",
+          "evidence_label": null,
+          "gross_loss": null,
+          "gross_profit": null,
+          "losses": null,
+          "net": null,
+          "profit_factor_bp": null,
+          "r": null,
+          "r_blank_reason": null,
+          "win_rate_bp": null,
+          "wins": null
+        },
+        {
+          "blank_reason": null,
+          "breakeven": 0,
+          "closed": 1,
+          "cohort": "UNKNOWN",
+          "evidence_label": "HOLD",
+          "gross_loss": "0",
+          "gross_profit": "2890",
+          "losses": 0,
+          "net": "2890",
+          "profit_factor_blank_reason": "손실 로트 없음 — PF 정의되지 않음",
+          "profit_factor_bp": null,
+          "r": null,
+          "r_blank_reason": "슬리브를 모르는 로트(러너 관리 상태 없음)는 1R 도 없어 R 에 넣지 않음",
+          "win_rate_bp": 10000,
+          "wins": 1
+        }
+      ],
+      "currency": "KRW",
+      "rule": "closed_lot_aggregates.v1"
+    },
     "row_defects": [],
     "sessions": {
+      "drawdown": {
+        "basis": "SEALED_BOOK_AT_COST",
+        "blank_reason": null,
+        "max_drawdown": "0",
+        "max_drawdown_bp": 0,
+        "peak_run_id": "run:KR-ACCT-1:2023-11-15",
+        "peak_sealed_at": "2023-11-14T22:13:20.000000Z",
+        "points": 1,
+        "rule": "closed_lot_aggregates.v1",
+        "trough_run_id": "run:KR-ACCT-1:2023-11-15",
+        "trough_sealed_at": "2023-11-14T22:13:20.000000Z"
+      },
       "rows": [
         {
           "accounting_hash": null,

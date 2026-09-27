@@ -868,6 +868,7 @@ fn downgrade_runtime_to_generation_six(conn: &Connection) {
         "PRAGMA foreign_keys=OFF;
          DROP TRIGGER IF EXISTS open_positions_revision_is_monotone;
          ALTER TABLE open_positions DROP COLUMN state_revision;
+         ALTER TABLE runtime_heartbeat DROP COLUMN phase;
          CREATE TABLE execution_accounts_6 (
            account_id TEXT NOT NULL PRIMARY KEY,
            market TEXT NOT NULL CHECK(market IN ('KR','US')),

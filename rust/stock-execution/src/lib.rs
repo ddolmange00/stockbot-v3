@@ -36,6 +36,8 @@
 //! [`shadow`] is that module's consumer: the `IMP-80` §13 result schema a
 //! [`fill_model::FillOutcome`] becomes, and the §12 old-Python-vs-Rust
 //! divergence ledger whose acceptance is "사유 없는 divergence 0".
+//! [`performance`] reads the ledger after the fact — closed-lot aggregates and
+//! the drawdown of a sealed equity curve — and decides nothing.
 //!
 //! # How the modules join up
 //!
@@ -81,6 +83,7 @@ pub mod idempotency;
 pub mod lot;
 pub mod netting;
 pub mod order;
+pub mod performance;
 pub mod preflight;
 pub mod reconcile;
 pub mod shadow;

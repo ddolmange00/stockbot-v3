@@ -1377,7 +1377,7 @@ fn framed_digest(parts: &[&str]) -> String {
 /// by a truncated fee — and the exact figure is what [`ShadowTradeResult`]
 /// keeps. The real per-fill rounding a broker applies is `STRATEGY.md` §15 U7,
 /// unmeasured: this is a stated convention, not a measurement.
-fn fee_at_scale(value: Money, scale: u8) -> Result<Money, DomainError> {
+pub(crate) fn fee_at_scale(value: Money, scale: u8) -> Result<Money, DomainError> {
     if value.scale() <= scale {
         return value.normalize_to(scale);
     }
