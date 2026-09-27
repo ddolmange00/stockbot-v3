@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from stockbot.market_data.indicators.daily_indicators import wilder_atr
+from stockbot.market_data.indicators.daily_indicators import wilder_atr, wilder_atr_prefixes
 
 
 class SwingBarLike(Protocol):
@@ -44,8 +44,12 @@ def reversal_threshold(
     bars: Sequence[SwingBarLike], index: int, params: SwingParams
 ) -> float:
     """Causal reversal fraction at ``index``; ATR uses only ``bars[:index+1]``."""
-    atr = wilder_atr(bars[: index + 1], params.atr_period)
-    close = bars[index].close
+    return _threshold_from_atr(
+        wilder_atr(bars[: index + 1], params.atr_period), bars[index].close, params
+    )
+
+
+def _threshold_from_atr(atr: float | None, close: float, params: SwingParams) -> float:
     if atr is None or close <= 0:
         return params.reversal_min_pct
     return max(params.reversal_min_pct, params.reversal_atr_mult * (atr / close))
@@ -90,8 +94,11 @@ def detect_swings(
     extreme_high, extreme_high_index = bars[0].high, 0
     extreme_low, extreme_low_index = bars[0].low, 0
 
+    # reversal_threshold(bars, index) for every index, from one ATR pass (each prefix ATR is the
+    # same value wilder_atr gives that prefix — the per-index recomputation was quadratic).
+    atrs = wilder_atr_prefixes(bars, resolved.atr_period)
     for index in range(1, len(bars)):
-        threshold = reversal_threshold(bars, index, resolved)
+        threshold = _threshold_from_atr(atrs[index], bars[index].close, resolved)
         bar = bars[index]
         if direction in (None, "up") and bar.high >= extreme_high:
             extreme_high, extreme_high_index = bar.high, index

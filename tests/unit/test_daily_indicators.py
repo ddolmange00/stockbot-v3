@@ -160,3 +160,25 @@ def test_bollinger_bands_insufficient_none():
 
 def test_bollinger_bands_nonfinite_none():
     assert bollinger_bands([2.0, 4.0, float("nan")], window=3) is None
+
+
+def test_wilder_atr_prefixes_equal_each_prefix_call_bit_for_bit():
+    """The one-pass series (swing thresholds) must be the per-prefix ATR exactly: seeded,
+    recursive, degenerate (flat → None, then positive again) and corrupt (None from there on)."""
+    import random
+
+    from stockbot.market_data.indicators.daily_indicators import wilder_atr_prefixes
+
+    rng = random.Random(7)
+    bars = [_bar(50, 50, 50) for _ in range(6)]  # flat start: zero ATR prefixes
+    price = 50.0
+    for _ in range(300):
+        price *= 1 + rng.uniform(-0.04, 0.04)
+        bars.append(_bar(price * (1 + rng.uniform(0, 0.03)), price * (1 - rng.uniform(0, 0.03)),
+                         price))
+    corrupt = [*bars[:200], _bar(float("nan"), 1, 1), *bars[200:]]
+    for series in (bars, corrupt):
+        for period in (1, 2, 14):
+            expected = [wilder_atr(series[: i + 1], period) for i in range(len(series))]
+            assert wilder_atr_prefixes(series, period) == expected
+    assert wilder_atr_prefixes(bars, 0) == [None] * len(bars)

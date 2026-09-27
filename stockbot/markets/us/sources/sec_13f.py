@@ -13,6 +13,7 @@ import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,10 @@ def _rows(text: str) -> tuple[dict[str, str], ...]:
     return tuple(csv.DictReader(io.StringIO(text), delimiter="\t"))
 
 
+@lru_cache(maxsize=16384)
 def _sec_date(value: str) -> date | None:
+    # A 13F snapshot re-parses every PIT submission row (tens of thousands) whose dates repeat
+    # a few hundred distinct values; strptime per row was most of the snapshot's time.
     for fmt in ("%d-%b-%Y", "%Y-%m-%d"):
         try:
             return datetime.strptime(str(value or "").strip(), fmt).date()

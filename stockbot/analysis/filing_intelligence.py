@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from html.parser import HTMLParser
 from typing import Any
 
@@ -322,13 +323,30 @@ def _contract_direction(sentence: str) -> str | None:
     return None
 
 
-def _contains_marker(text: str, marker: str) -> bool:
-    """Match ASCII filing terms on token boundaries (``EMA`` must not match ``remained``)."""
-    if marker.isascii():
-        return re.search(
-            rf"(?<![a-z0-9]){re.escape(marker.lower())}(?![a-z0-9])", text,
-        ) is not None
-    return marker in text
+@lru_cache(maxsize=1024)
+def _markers_matcher(markers: tuple[str, ...]) -> Callable[[str], bool]:
+    """Does lowercased ``text`` contain any of ``markers``? Compiled once per rule.
+
+    ASCII filing terms match on token boundaries (``EMA`` must not match ``remained``); they form
+    one alternation whose every alternative keeps its own boundaries, so it matches exactly where
+    a separate search per marker would. Other markers are substring tests. Building and escaping
+    a pattern per marker per sentence was most of a filing's parse time.
+    """
+    ascii_markers = [marker for marker in markers if marker.isascii()]
+    other_markers = tuple(marker for marker in markers if not marker.isascii())
+    pattern = (
+        re.compile("|".join(
+            rf"(?<![a-z0-9]){re.escape(marker.lower())}(?![a-z0-9])" for marker in ascii_markers
+        ))
+        if ascii_markers else None
+    )
+
+    def matches(text: str) -> bool:
+        if pattern is not None and pattern.search(text) is not None:
+            return True
+        return any(marker in text for marker in other_markers)
+
+    return matches
 
 
 def _evidence_excerpt(text: str, markers: Sequence[str], *, limit: int = 520) -> str:
@@ -385,10 +403,7 @@ def build_filing_findings(
     for index, unit in enumerate(_evidence_units(text)):
         sentence = unit.text
         lower = sentence.lower()
-        matches = [
-            rule for rule in rules
-            if any(_contains_marker(lower, marker) for marker in rule[2])
-        ]
+        matches = [rule for rule in rules if _markers_matcher(tuple(rule[2]))(lower)]
         if not matches:
             continue
         by_category: dict[str, tuple[str, str, tuple[str, ...]]] = {}

@@ -77,6 +77,39 @@ def wilder_atr(bars: Sequence[_BarLike], period: int = 14) -> float | None:
     return atr
 
 
+def wilder_atr_prefixes(bars: Sequence[_BarLike], period: int = 14) -> list[float | None]:
+    """``[wilder_atr(bars[:i + 1], period) for i in range(len(bars))]`` in one pass.
+
+    Same arithmetic in the same order as :func:`wilder_atr` on each prefix — the seed is the same
+    ``sum`` over the same first ``period`` true ranges and every later value the same recursion —
+    so each element equals that call bit for bit; only the repeated work of recomputing every
+    prefix from its first bar (quadratic in the series length) is gone. A non-finite bar makes
+    that prefix and every longer one ``None``, as it makes each of those calls return ``None``.
+    """
+    out: list[float | None] = [None] * len(bars)
+    if period < 1:
+        return out
+    true_ranges: list[float] = []
+    atr = 0.0
+    for i in range(1, len(bars)):
+        cur, prev = bars[i], bars[i - 1]
+        if not _all_finite(cur.high, cur.low, prev.close):
+            return out  # this prefix and every longer one hold the corrupt bar
+        true_ranges.append(max(
+            cur.high - cur.low,
+            abs(cur.high - prev.close),
+            abs(cur.low - prev.close),
+        ))
+        if len(true_ranges) < period:
+            continue
+        if len(true_ranges) == period:
+            atr = sum(true_ranges[:period]) / period  # SMA seed
+        else:
+            atr = (atr * (period - 1) + true_ranges[-1]) / period  # Wilder RMA
+        out[i] = atr if math.isfinite(atr) and atr > 0.0 else None
+    return out
+
+
 def avg_volume(bars: Sequence[_BarLike], window: int = 20) -> float | None:
     """Mean of the trailing `window` daily volumes (RVOL denominator baseline).
 
