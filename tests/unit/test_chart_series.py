@@ -260,6 +260,40 @@ def test_minute_label_must_be_canonical() -> None:
         ChartBar("2026-07-31T09:00", 70000, 70400, 69900, 70200, 1)
 
 
+def test_label_fast_path_accepts_and_rejects_exactly_what_strptime_does() -> None:
+    """The memoized label check is an accelerator of the strptime rule, not a second rule."""
+
+    def strptime_rule(label: str) -> str:
+        fmt = "%Y-%m-%d %H:%M" if len(label) == 16 else "%Y-%m-%d"
+        try:
+            parsed = datetime.strptime(label, fmt)
+        except ValueError:
+            return "format"
+        return "ok" if parsed.strftime(fmt) == label else "canonical"
+
+    def contract(label: str) -> str:
+        try:
+            ChartBar(label, 1.0, 2.0, 1.0, 1.0, 0.0)
+        except ChartSeriesContractError as exc:
+            return "format" if "YYYY-MM-DD or" in str(exc) else "canonical"
+        return "ok"
+
+    labels = [
+        "2026-09-28", "2026-9-28", "2026-09-28 09:05", "2026-09-28 9:05", "2026-02-29",
+        "2024-02-29", "2026-13-01", "2026-00-10", "2026-01-00", "2026-09-31", "0000-01-01",
+        "0001-01-01", "9999-12-31 23:59", "2026-09-28 24:00", "2026-09-28 23:60",
+        "2026-09-28T09:05", "2026-09-28 09:05:00", " 2026-09-28", "2026-09-28 ",
+        "2026-09-28 09:5", "2026-09-2809:05",
+        "".join(chr(0xFF10 + digit) for digit in (2, 0, 2, 6)) + "-09-28",  # fullwidth digits
+    ]
+    day = datetime(2023, 1, 1)
+    for step in range(0, 1500, 11):
+        moment = day + timedelta(days=step, minutes=step * 7)
+        labels += [moment.strftime("%Y-%m-%d"), moment.strftime("%Y-%m-%d %H:%M")]
+    for label in labels:
+        assert contract(label) == strptime_rule(label), label
+
+
 def test_intraday_and_daily_share_one_bar_set_id_formula() -> None:
     """같은 내용이면 같은 id, 한 봉만 달라도 다른 id — 조립부가 하나임을 보장."""
     first = _intraday_series()

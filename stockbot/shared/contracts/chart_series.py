@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from functools import lru_cache
 from typing import Any
 
 CHART_SERIES_SCHEMA_VERSION = "chart_series.v1"
@@ -50,6 +51,28 @@ def _finite(value: object, field_name: str, *, positive: bool = False) -> float:
     return number
 
 
+# ASCII digits only: ``strptime`` accepts other Unicode digits, but they never re-format to the label.
+_CANONICAL_LABEL = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})(?: ([0-9]{2}):([0-9]{2}))?")
+
+
+@lru_cache(maxsize=65_536)
+def _is_canonical_label(label: str) -> bool:
+    """Fast path of the label check: True only for a label ``strptime`` accepts **and** that
+    re-formats to itself — zero-padded fields matching the format of the label's length, a real
+    calendar date and time. Anything else (False) takes the original ``strptime`` path, which
+    raises the same errors as before. A pure function of the string, so memoized: one analysis
+    builds ~10k bars over a few thousand distinct labels (1m/5m/15m share them)."""
+    match = _CANONICAL_LABEL.fullmatch(label)
+    if match is None or (len(label) == 16) != (match.group(4) is not None):
+        return False
+    year, month, day, hour, minute = (int(part) if part else 0 for part in match.groups())
+    try:
+        datetime(year, month, day, hour, minute)
+    except ValueError:
+        return False
+    return True
+
+
 @dataclass(frozen=True)
 class ChartBar:
     """OHLCV 한 봉. ``date`` = 봉 **시작** 라벨(``YYYY-MM-DD`` 또는 ``YYYY-MM-DD HH:MM``)."""
@@ -63,15 +86,16 @@ class ChartBar:
 
     def __post_init__(self) -> None:
         label = _text(self.date, "bar date")
-        fmt = _BAR_MINUTE_FORMAT if len(label) == len("YYYY-MM-DD HH:MM") else _BAR_DATE_FORMAT
-        try:
-            parsed = datetime.strptime(label, fmt)
-        except ValueError as exc:
-            raise ChartSeriesContractError(
-                "bar date must be YYYY-MM-DD or YYYY-MM-DD HH:MM"
-            ) from exc
-        if parsed.strftime(fmt) != self.date:
-            raise ChartSeriesContractError("bar date must be a canonical label")
+        if not _is_canonical_label(label):
+            fmt = _BAR_MINUTE_FORMAT if len(label) == len("YYYY-MM-DD HH:MM") else _BAR_DATE_FORMAT
+            try:
+                parsed = datetime.strptime(label, fmt)
+            except ValueError as exc:
+                raise ChartSeriesContractError(
+                    "bar date must be YYYY-MM-DD or YYYY-MM-DD HH:MM"
+                ) from exc
+            if parsed.strftime(fmt) != self.date:
+                raise ChartSeriesContractError("bar date must be a canonical label")
         open_ = _finite(self.open, "open", positive=True)
         high = _finite(self.high, "high", positive=True)
         low = _finite(self.low, "low", positive=True)
