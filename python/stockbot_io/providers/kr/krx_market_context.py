@@ -14,10 +14,13 @@
   않는다). 목록 밖의 "코스피200 … 옵션" 상품은 세지 않고 사유만 남긴다. 위클리는 없는 날이 있다(2025-05-02 실측 —
   목요일물 행 없음).
 * 유가증권 — 종목마다 ``MKT_NM``("KOSPI") · ``CMPPREVDD_PRC``(전일 대비, 원). 그 거래일 종가 기준 KOSPI 상승·하락 종목 수
-  ``kr_breadth_kospi_adv_close`` · ``kr_breadth_kospi_dec_close`` (QTY) — 공포·탐욕 일별 시장 폭의 원자료(장중 폭 = KIS 업종
-  현재지수). 2026-09-23 실측 942행에서 상승 311 · 하락 548 = 같은 날 장 마감 뒤 KIS 업종 현재지수(0001)의
+  ``kr_breadth_kospi_adv_close`` · ``kr_breadth_kospi_dec_close`` (QTY — 데스크 시장 폭 표시, 공포·탐욕 산출 2.x 의 폭
+  원자료였고 3.0.0 부터는 아래 거래량을 쓴다). 2026-09-23 실측 942행에서 상승 311 · 하락 548 = 같은 날 장 마감 뒤 KIS 업종 현재지수(0001)의
   ``ascn_issu_cnt``·``down_issu_cnt`` 와 같다. 보합은 세는 범위가 KIS 와 달라(KRX 83 · KIS 55) 싣지 않는다. 전일 대비가 비어
-  있는 종목("" · "-")은 세지 않고 수를 사유로 남긴다.
+  있는 종목("" · "-")은 세지 않고 수를 사유로 남긴다. 같은 종목들의 그날 거래량(``ACC_TRDVOL``, 주)을 상승·하락 쪽으로 더한
+  ``kr_breadth_kospi_adv_volume_close`` · ``kr_breadth_kospi_dec_volume_close`` (QTY, 주) — 공포·탐욕 시장 폭의 본뜻(상승·하락
+  거래량, 산출 판본 3.0.0). 같은 응답의 종목별 고가·저가·종가·전일 대비는 :func:`board_quotes` 가 52주 신고가·신저가
+  산출(`stockbot_io.derive.kr_highs_lows`)에 넘긴다.
 
 ``ts_ns`` = 그 거래일 정규장 개장(일봉 라벨 규칙), ``available_at_ns`` = 응답 수신 시각. 빈 응답(휴장·미발행)은 행 없이
 사유만 남긴다.
@@ -28,17 +31,21 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 import httpx
 
-from ...normalize.bars import NormalizeError, session_open_ns
+from ...normalize.bars import NormalizeError, decimal_of, session_open_ns
 from ...normalize.features import NormalizedFeatures, count_of, feature_row, finite_of
 from ..base import ProviderError, RawBatch, RawPayload, RawRequest, as_text
 from .krx_daily import ROWS_KEY, fetch_block
 
 PROVIDER_ID = "krx_openapi"
-PROVIDER_VERSION = "1.0.0"
+#: 1.1.0 = 상승·하락 거래량 feature 추가(2026-09-27, 기존 feature 의 뜻은 그대로).
+PROVIDER_VERSION = "1.1.0"
 MARKET = "KR"
 OPTIONS = "drv/opt_bydd_trd"
 STOCKS = "sto/stk_bydd_trd"
@@ -55,6 +62,22 @@ CALL_VOLUME = "kr_opt_k200_call_volume"
 PUT_CALL = "kr_opt_k200_put_call"
 ADV_CLOSE = "kr_breadth_kospi_adv_close"
 DEC_CLOSE = "kr_breadth_kospi_dec_close"
+ADV_VOLUME_CLOSE = "kr_breadth_kospi_adv_volume_close"
+DEC_VOLUME_CLOSE = "kr_breadth_kospi_dec_volume_close"
+#: 유가증권 일별의 가격 칸(시가·고가·저가·종가) — `krx_daily` 와 같은 필드.
+PRICE_FIELDS = ("TDD_OPNPRC", "TDD_HGPRC", "TDD_LWPRC", "TDD_CLSPRC")
+
+
+@dataclass(frozen=True, slots=True)
+class BoardQuote:
+    """그 거래일 KOSPI 종목 하나 — KRX 유가증권 일별 원문 값(원, 수정 전 가격)."""
+
+    symbol: str
+    high: Decimal
+    low: Decimal
+    close: Decimal
+    #: 전일 대비(원, 부호 포함). 그날 기준가 = 종가 - 전일 대비.
+    change: Decimal
 
 
 class KrxMarketContextProvider:
@@ -181,42 +204,92 @@ def _options(payload: RawPayload, date_iso: str, report: NormalizedFeatures) -> 
         report.skipped.append(f"{date_iso}: 콜 거래량 0 — 풋/콜 값 없음(MISSING 행)")
 
 
-def _breadth(payload: RawPayload, date_iso: str, report: NormalizedFeatures) -> None:
-    adv = dec = blank = 0
+def _kospi_rows(
+    payload: RawPayload, date_iso: str
+) -> Iterator[tuple[str, dict[str, Any], Decimal | None]]:
+    """(위치, 행, 전일 대비) — KOSPI 가 아닌 행은 원문 손상, 전일 대비가 빈 행("" · "-")은 None."""
     for where, row in _rows(payload, date_iso):
         if as_text(row.get("MKT_NM")) != "KOSPI":
             raise NormalizeError(
                 f"{where}: MKT_NM={row.get('MKT_NM')!r} — 유가증권 일별에 KOSPI 가 아닌 행"
             )
         text = as_text(row.get("CMPPREVDD_PRC")).strip()
-        if text in ("", "-"):
+        change = None if text in ("", "-") else finite_of(text, f"{where} CMPPREVDD_PRC")
+        yield where, row, change
+
+
+def _breadth(payload: RawPayload, date_iso: str, report: NormalizedFeatures) -> None:
+    adv = dec = blank = adv_volume = dec_volume = 0
+    for where, row, change in _kospi_rows(payload, date_iso):
+        if change is None:
             blank += 1
             continue
-        change = finite_of(text, f"{where} CMPPREVDD_PRC")
         if change > 0:
             adv += 1
+            adv_volume += count_of(row.get("ACC_TRDVOL"), f"{where} ACC_TRDVOL")
         elif change < 0:
             dec += 1
+            dec_volume += count_of(row.get("ACC_TRDVOL"), f"{where} ACC_TRDVOL")
     if blank:
         report.skipped.append(f"{date_iso}: 전일 대비가 빈 종목 {blank}개 — 상승·하락에 넣지 않음")
     at = session_open_ns(MARKET, date_iso)
     received = payload.fetched_at_ns
-    report.rows.append(feature_row(MARKET, ADV_CLOSE, at, received, kind="QTY", raw=adv, scale=0))
-    report.rows.append(feature_row(MARKET, DEC_CLOSE, at, received, kind="QTY", raw=dec, scale=0))
+    for feature_id, count in (
+        (ADV_CLOSE, adv),
+        (DEC_CLOSE, dec),
+        (ADV_VOLUME_CLOSE, adv_volume),
+        (DEC_VOLUME_CLOSE, dec_volume),
+    ):
+        report.rows.append(
+            feature_row(MARKET, feature_id, at, received, kind="QTY", raw=count, scale=0)
+        )
+
+
+def board_quotes(raw: RawBatch) -> list[BoardQuote]:
+    """그 거래일 KOSPI 보드의 종목별 고가·저가·종가·전일 대비(`sto/stk_bydd_trd` 응답). 체결이 없는 종목(가격 모두 0 —
+    `krx_daily` 와 같은 판정)과 전일 대비가 빈 종목은 빠진다: 그날 52주 비교의 대상이 아니다. 가격 일부만 0 이하이면 원문
+    손상이라 오류. 빈 응답(휴장·미발행)이면 빈 목록."""
+    date_iso = raw.request.date_iso
+    out: list[BoardQuote] = []
+    for payload in raw.payloads:
+        if payload.endpoint.partition(":")[0] != STOCKS:
+            continue
+        for where, row, change in _kospi_rows(payload, date_iso):
+            symbol = as_text(row.get("ISU_CD"))
+            if not symbol:
+                raise NormalizeError(f"{where}: ISU_CD 가 비어 있다")
+            prices = [
+                decimal_of(as_text(row.get(name)), f"{where} ({symbol}) {name}")
+                for name in PRICE_FIELDS
+            ]
+            if all(price == 0 for price in prices):
+                continue
+            if any(price <= 0 for price in prices):
+                raise NormalizeError(f"{where} ({symbol}): 가격 일부만 0 이하 — 손상된 원문")
+            if change is None:
+                continue
+            _open, high, low, close = prices
+            out.append(BoardQuote(symbol, high, low, close, change))
+    return out
 
 
 __all__ = [
     "ADV_CLOSE",
+    "ADV_VOLUME_CLOSE",
     "CALL_VOLUME",
     "DEC_CLOSE",
+    "DEC_VOLUME_CLOSE",
     "ENDPOINTS",
     "MONTHLY",
     "OPTIONS",
+    "PRICE_FIELDS",
     "PRODUCTS",
     "PROVIDER_ID",
     "PROVIDER_VERSION",
     "PUT_CALL",
     "PUT_VOLUME",
     "STOCKS",
+    "BoardQuote",
     "KrxMarketContextProvider",
+    "board_quotes",
 ]

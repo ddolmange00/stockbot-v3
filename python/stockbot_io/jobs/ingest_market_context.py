@@ -8,7 +8,7 @@
         --token-cache-dir data/state --commit
     python -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
     python -m stockbot_io.jobs.ingest_market_context --provider krx [--history-sessions 725] \\
-        [--derive kr_fear_greed] --lake-root data/lake/features --commit
+        [--bars-root data/lake/canonical] [--derive kr_fear_greed] --lake-root data/lake/features --commit
     python -m stockbot_io.jobs.ingest_market_context --provider ecos [--history-sessions 725] \\
         [--derive kr_fear_greed] --lake-root data/lake/features --commit
 
@@ -30,7 +30,12 @@ not yet published in the morning is taken by a later run; days already in the la
 re-observations; a backfill asks for more). A failed request is tried ``KRX_RETRIES`` more times.
 The key comes from the environment variable ``--api-key-env`` names (``KRX_OPENAPI_KEY``; only
 ``KRX_*`` names); a day without rows (holiday, not yet published) is skipped with its reason, and a
-run that finds no session at all is a provider failure (exit 2).
+run that finds no session at all is a provider failure (exit 2). The same KOSPI response also gives the
+advancing and declining volume at the close. With ``--bars-root`` (the canonical lake) each fetched
+session's KOSPI board is compared with the 52 weeks of daily bars before it for the counts of new
+52-week highs and lows (`stockbot_io.derive.kr_highs_lows`); a session whose window the bars do not
+cover for the whole board writes no row and says why (a later run looks again). Reading the bars is
+read-only; a bars read failure keeps the collected rows and exits 3, like a failed derive.
 
 ``--provider ecos`` reads the Bank of Korea ECOS daily market rates (`stockbot_io.providers.kr.ecos_rates` —
 KTB 3y, corporate AA- and BBB- 3y) for the date span covering ``--history-sessions`` sessions before the
@@ -66,7 +71,7 @@ from typing import Any
 import httpx
 import stockcore
 
-from ..derive import kr_fear_greed
+from ..derive import kr_fear_greed, kr_highs_lows
 from ..manifest import (
     JobManifest,
     add_gc_arguments,
@@ -84,7 +89,11 @@ from ..providers.kr.kis_market_context import (
     SETS,
     KisMarketContextProvider,
 )
-from ..providers.kr.krx_market_context import KrxMarketContextProvider
+from ..providers.kr.krx_market_context import (
+    BoardQuote,
+    KrxMarketContextProvider,
+    board_quotes,
+)
 from ..providers.us.cnn_fear_greed import CnnFearGreedProvider
 
 DATASET = "features"
@@ -145,6 +154,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "키를 담은 환경변수 이름 — krx 기본 KRX_OPENAPI_KEY(KRX_ 만) · ecos 기본 BOK_API_KEY(BOK_·ECOS_ 만)."
             " 값은 그 원천 요청에만 쓰고 출력·기록하지 않는다"
+        ),
+    )
+    parser.add_argument(
+        "--bars-root",
+        default=None,
+        help=(
+            "krx: canonical lake 루트(data/lake/canonical) — 받은 거래일마다 KOSPI 52주 신고가·신저가 종목 수를"
+            " 그 앞 52주 일봉으로 센다(읽기만). 생략 = 세지 않는다"
         ),
     )
     parser.add_argument(
@@ -273,6 +290,9 @@ def main(
     if args.provider in ("krx", "ecos") and args.sets:
         print("[ingest_market_context] --set 은 kis 전용이다", file=sys.stderr)
         return EXIT_PROVIDER
+    if args.bars_root is not None and args.provider != "krx":
+        print("[ingest_market_context] --bars-root 는 krx 전용이다", file=sys.stderr)
+        return EXIT_PROVIDER
     key_env = ""
     if args.provider in KEY_ENVS:
         default_env, prefixes = KEY_ENVS[args.provider]
@@ -308,6 +328,8 @@ def main(
         "ecos": EcosRatesProvider.version,
     }[args.provider]
     report = NormalizedFeatures()
+    #: krx + --bars-root: 받은 거래일 → 그날 KOSPI 보드(52주 신고가·신저가 산출 입력).
+    quotes_by_day: dict[str, list[BoardQuote]] = {}
     # 계보: 실행 전체(job manifest) · 파티션마다 그 파티션 행을 만든 원문만(커밋 generation).
     revisions: list[str] = []
     lineage: dict[str, set[str]] = {}
@@ -410,6 +432,9 @@ def main(
                         report.rows.extend(part.rows)
                         report.skipped.extend(part.skipped)
                         collected(raw, part.rows)
+                        if args.bars_root is not None:
+                            # 원문은 버리고 52주 비교에 쓰는 종목별 네 값만 남긴다.
+                            quotes_by_day[day.isoformat()] = board_quotes(raw)
                         got += bool(part.rows)
                         tries += 1
                     day -= timedelta(days=1)
@@ -454,12 +479,33 @@ def main(
         # 산출이 실패해도 이번 실행이 받은 행은 커밋한다(5분 스냅샷은 다시 받을 수 없다) — 실패는
         # skipped · stderr 에 남기고 종료코드 3 으로 알린다.
         derive_error: str | None = None
+        if args.provider == "krx" and args.bars_root is None:
+            report.skipped.append(
+                f"{kr_highs_lows.HIGH_ID}·{kr_highs_lows.LOW_ID}: --bars-root 없음 — 52주 신고가·신저가를 세지 않음"
+            )
+        elif quotes_by_day:
+            try:
+                counted = kr_highs_lows.derive_rows(Path(args.bars_root), quotes_by_day, now_ns())
+            except (ValueError, RuntimeError, OSError) as exc:
+                derive_error = f"52주 신고가·신저가 {type(exc).__name__}: {exc}"
+                print(f"[ingest_market_context] {derive_error}", file=sys.stderr)
+                report.skipped.append(
+                    f"{derive_error} — 이번 실행의 신고가·신저가 행 없음(수집 행은 커밋)"
+                )
+            else:
+                report.rows.extend(counted.rows)
+                report.skipped.extend(counted.skipped)
+                for row in counted.rows:
+                    partition = stockcore.market_features_partition(market, row["ts_ns"])
+                    groups.setdefault(partition, []).append(row)
         if args.derives:
             try:
                 committed = read_committed(lake_root, history_partitions(market, started))
                 derived = kr_fear_greed.derive(committed, report.rows, now_ns())
             except (ValueError, RuntimeError, OSError) as exc:
-                derive_error = f"derive {type(exc).__name__}: {exc}"
+                derive_error = f"derive {type(exc).__name__}: {exc}" + (
+                    f" · {derive_error}" if derive_error else ""
+                )
                 print(f"[ingest_market_context] {derive_error}", file=sys.stderr)
                 report.skipped.append(
                     f"{derive_error} — 이번 실행의 공포·탐욕 행 없음(수집 행은 커밋)"

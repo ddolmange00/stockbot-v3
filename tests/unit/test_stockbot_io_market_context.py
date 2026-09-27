@@ -584,16 +584,19 @@ def fg_sessions(count: int, *, breadth: float | None = None) -> list[fg.Session]
 
 
 def test_component_scores_follow_the_fixed_rules() -> None:
-    sessions = fg_sessions(400, breadth=(311 - 548) / (311 + 548))
+    # 시장 폭 = 상승·하락 거래량 비 · 주가 강도 = 52주 신고가·신저가 순비(3.0.0) — 둘 다 그날 값만으로 점수.
+    sessions = [
+        replace(s, strength=(12 - 30) / (12 + 30))
+        for s in fg_sessions(400, breadth=(3_110_000 - 5_480_000) / (3_110_000 + 5_480_000))
+    ]
     scores = fg.component_scores(sessions)
     early, last = scores[100], scores[-1]
-    assert (
-        early["momentum"] is None and early["strength"] is None
-    )  # 이력 부족 — 0 이나 50 으로 채우지 않는다
-    assert last["breadth"] == pytest.approx(50 * (1 + (311 - 548) / 859))
-    window = [s.kospi for s in sessions[-250:]]
-    position = (sessions[-1].kospi - min(window)) / (max(window) - min(window))
-    assert last["strength"] == pytest.approx(position * 100)
+    assert early["momentum"] is None  # 이력 부족 — 0 이나 50 으로 채우지 않는다
+    assert last["breadth"] == pytest.approx(50 * (1 + (3_110_000 - 5_480_000) / 8_590_000))
+    assert last["strength"] == pytest.approx(50 * (1 - 18 / 42))
+    # 원자료가 없는 날의 두 지표는 값이 없다(지수 위치·종목 수 대용으로 채우지 않는다).
+    bare = fg.component_scores(fg_sessions(400))[-1]
+    assert bare["strength"] is None and bare["breadth"] is None
     for name in ("momentum", "volatility", "safe_haven"):
         assert 0 < last[name] < 100
     value, count = fg.index_of(last)
@@ -633,11 +636,13 @@ def test_component_rules_pinned_by_hand() -> None:
     mom = {j: k[j] / (sum(k[j - 124 : j + 1]) / 125) - 1 for j in span}
     vol = {j: v[j] / (sum(v[j - 49 : j + 1]) / 50) - 1 for j in span}
     safe = {j: (k[j] / k[j - 20] - 1) - (e[j] / e[j - 20] - 1) for j in span}
-    lo, hi = min(k[n - 250 :]), max(k[n - 250 :])
     assert last["momentum"] == pytest.approx(_mid_rank(list(mom.values()), mom[n - 1]))
     assert last["volatility"] == pytest.approx(100 - _mid_rank(list(vol.values()), vol[n - 1]))
     assert last["safe_haven"] == pytest.approx(_mid_rank(list(safe.values()), safe[n - 1]))
-    assert last["strength"] == pytest.approx((k[n - 1] - lo) / (hi - lo) * 100)
+    # 주가 강도는 KOSPI 종가 범위가 아니라 신고가·신저가 원자료로만(3.0.0) — 원자료가 없으면 값 없음.
+    assert last["strength"] is None
+    # 신고가·신저가가 둘 다 0 인 날은 관측된 균형(순 0 = 50)이지 결손이 아니다.
+    assert fg._net_highs(0, 0) == 0.0 and fg._net_highs(None, 3) is None
 
     # 마지막 날 VKOSPI 가 50일 평균의 두 배로 튀면 창에서 가장 높아 공포 쪽(0 근처), 채권이 갈수록 빨리 빠지면
     # 주식 - 채권 20일 수익률 차가 마지막에 가장 커 탐욕 쪽(100 근처).
@@ -703,16 +708,40 @@ def history_rows(sessions: list[fg.Session], received: int) -> list[dict[str, An
     return rows
 
 
-def breadth_rows(sessions: list[fg.Session], received: int) -> list[dict[str, Any]]:
-    """KRX 종가 기준 KOSPI 상승·하락 종목 수(날마다 같게 — 폭 점수 50 × (1 - 50/850))."""
+#: 날마다 같은 KRX 원자료의 점수 — 시장 폭 = 거래량 400 : 450, 주가 강도 = 52주 신고가 30 : 신저가 10.
+BREADTH_SCORE = 50 * (1 - 50 / 850)
+STRENGTH_SCORE = 50 * (1 + 20 / 40)
+
+
+def krx_rows(
+    sessions: list[fg.Session],
+    received: int,
+    *,
+    volume: bool = True,
+    highs: bool = True,
+    pcr: bool = True,
+) -> list[dict[str, Any]]:
+    """KRX 종가 기준 일별 원자료(날마다 같게): 상승·하락 거래량 · 52주 신고가·신저가 · 풋/콜 0.7."""
     rows = []
     for s in sessions:
         at = session_open_ns("KR", s.day)
-        for feature_id, count in (
-            ("kr_breadth_kospi_adv_close", 400),
-            ("kr_breadth_kospi_dec_close", 450),
-        ):
+        counts = []
+        if volume:
+            counts += [
+                ("kr_breadth_kospi_adv_volume_close", 400),
+                ("kr_breadth_kospi_dec_volume_close", 450),
+            ]
+        if highs:
+            counts += [
+                ("kr_breadth_kospi_high52w_close", 30),
+                ("kr_breadth_kospi_low52w_close", 10),
+            ]
+        for feature_id, count in counts:
             rows.append(feature_row("KR", feature_id, at, received, kind="QTY", raw=count, scale=0))
+        if pcr:
+            rows.append(
+                feature_row("KR", "kr_opt_k200_put_call", at, received, kind="RATIO", value=0.7)
+            )
     return rows
 
 
@@ -731,7 +760,7 @@ def live_rows(at: int, *, vkospi: bool = True) -> list[dict[str, Any]]:
 def test_derive_writes_live_rows_and_only_missing_daily_rows() -> None:
     sessions = fg_sessions(400)
     received = INTRADAY_NS - 3_600_000_000_000
-    committed = [*history_rows(sessions, received), *breadth_rows(sessions, received)]
+    committed = [*history_rows(sessions, received), *krx_rows(sessions, received)]
     # 이 판본의 일별 지수가 이미 있는 날은 다시 쓰지 않는다. 옛 판본(1.0.0) 행은 새 판본을 막지 않는다.
     kept_day = session_open_ns("KR", sessions[-1].day)
     old_day = session_open_ns("KR", sessions[-2].day)
@@ -747,37 +776,44 @@ def test_derive_writes_live_rows_and_only_missing_daily_rows() -> None:
     assert daily and kept_day not in {row["ts_ns"] for row in daily}
     assert old_day in {row["ts_ns"] for row in daily}
     assert {row["feature_version"] for row in report.rows} == {fg.DERIVED_VERSION}
-    # 일별 지표 행 = 그날 산출된 지표만(풋/콜·금리 이력 없음 → 그 행 없음), 지수와 같은 ts. 폭 = KRX 종가 기준.
+    # 일별 지표 행 = 일곱 지표 모두, 지수와 같은 ts — 산출되지 않은 지표(금리 이력 없음 → 정크본드)는 값 없음(MISSING)
+    # 행이다(3.0.0: 읽는 쪽이 다른 날 값이나 0 으로 채우지 않게). 폭·강도 = KRX 종가 기준 원자료.
     last = daily[-1]
     parts = {
-        row["feature_id"]: row["value"]
+        row["feature_id"]: row
         for row in report.rows
         if row["ts_ns"] == last["ts_ns"] and row["feature_id"].startswith(f"{fg.DAILY_ID}_")
     }
-    five = ("momentum", "strength", "breadth", "volatility", "safe_haven")
-    assert set(parts) == {f"{fg.DAILY_ID}_{n}" for n in five}
-    assert parts[f"{fg.DAILY_ID}_breadth"] == pytest.approx(50 * (1 - 50 / 850))
-    assert last["value"] == pytest.approx(sum(parts.values()) / 5)
-    # 창이 차는 차례대로 지표 3~5개 — HEALTHY 는 5개부터.
-    assert {row["sample_n"] for row in daily} == {3, 4, 5}
-    assert all((row["quality"] == "HEALTHY") == (row["sample_n"] == 5) for row in daily)
-    assert daily[-1]["sample_n"] == 5
+    assert set(parts) == {f"{fg.DAILY_ID}_{n}" for n in fg.COMPONENTS}
+    missing = parts[f"{fg.DAILY_ID}_junk_bond"]
+    assert missing["value"] is None and missing["quality"] == "MISSING"
+    present = [row["value"] for row in parts.values() if row["value"] is not None]
+    assert len(present) == 6
+    assert parts[f"{fg.DAILY_ID}_breadth"]["value"] == pytest.approx(BREADTH_SCORE)
+    assert parts[f"{fg.DAILY_ID}_strength"]["value"] == pytest.approx(STRENGTH_SCORE)
+    assert last["value"] == pytest.approx(sum(present) / 6)
+    # 창이 차는 차례대로 지표 3~6개 — HEALTHY 는 5개부터.
+    assert {row["sample_n"] for row in daily} == {3, 4, 5, 6}
+    assert all((row["quality"] == "HEALTHY") == (row["sample_n"] >= 5) for row in daily)
+    assert daily[-1]["sample_n"] == 6
     live = {row["feature_id"]: row for row in report.rows if row["ts_ns"] == INTRADAY_NS}
     index = live[fg.INDEX_ID]
-    assert index["sample_n"] == 5 and index["quality"] == "HEALTHY"
-    parts = [live[f"{fg.INDEX_ID}_{name}"]["value"] for name in fg.COMPONENTS]
-    assert index["value"] == pytest.approx(sum(v for v in parts if v is not None) / 5)
+    assert index["sample_n"] == 6 and index["quality"] == "HEALTHY"
+    values = [live[f"{fg.INDEX_ID}_{name}"]["value"] for name in fg.COMPONENTS]
+    assert index["value"] == pytest.approx(sum(v for v in values if v is not None) / 6)
     assert any(
         "ECOS 회사채 금리차 이력 부족(최근 250거래일 중 0개" in line for line in report.skipped
     )
-    assert live[f"{fg.INDEX_ID}_breadth"]["value"] == pytest.approx(50 * (1 + (311 - 548) / 859))
+    # 실시간 폭·강도 = 마지막 거래일 점수(장중 원천 없음 — KIS 장중 종목 수는 지표에 쓰지 않는다).
+    assert live[f"{fg.INDEX_ID}_breadth"]["value"] == pytest.approx(BREADTH_SCORE)
+    assert live[f"{fg.INDEX_ID}_strength"]["value"] == pytest.approx(STRENGTH_SCORE)
     assert {row["available_at_ns"] for row in live.values()} == {INTRADAY_NS + 1}
 
-    # VKOSPI 현재값이 없으면 그 지표는 MISSING 행 + 사유, 지수는 나머지 4개로.
+    # VKOSPI 현재값이 없으면 그 지표는 MISSING 행 + 사유, 지수는 나머지 5개로.
     partial = fg.derive(committed, live_rows(INTRADAY_NS, vkospi=False), INTRADAY_NS + 1)
     by_id = {row["feature_id"]: row for row in partial.rows if row["ts_ns"] == INTRADAY_NS}
     assert by_id[f"{fg.INDEX_ID}_volatility"]["quality"] == "MISSING"
-    assert by_id[fg.INDEX_ID]["sample_n"] == 4
+    assert by_id[fg.INDEX_ID]["sample_n"] == 5
     assert any("VKOSPI 현재값 없음" in line for line in partial.skipped)
 
 
@@ -803,8 +839,11 @@ def test_put_call_and_junk_bond_rules_and_the_live_carry_over() -> None:
     )
     assert last["put_call"] == pytest.approx(expected)
 
-    # 실시간: 지금 점에는 일별 원자료가 없으니 마지막 거래일의 풋/콜·정크본드 점수가 들어간다.
-    rows = history_rows(rich, INTRADAY_NS - 3_600_000_000_000)
+    # 실시간: 지금 점에는 일별 원자료가 없으니 마지막 거래일의 풋/콜·정크본드(와 폭·강도) 점수가 들어간다.
+    rows = [
+        *history_rows(rich, INTRADAY_NS - 3_600_000_000_000),
+        *krx_rows(rich, INTRADAY_NS - 3_600_000_000_000, pcr=False),
+    ]
     for s in rich:
         at = session_open_ns("KR", s.day)
         rows.append(
@@ -824,7 +863,7 @@ def test_put_call_and_junk_bond_rules_and_the_live_carry_over() -> None:
 def test_late_daily_inputs_wait_and_live_takes_the_day_before() -> None:
     sessions = [replace(s, pcr=0.7 + 0.001 * (i % 7)) for i, s in enumerate(fg_sessions(400))]
     received = INTRADAY_NS - 3_600_000_000_000
-    rows = history_rows(sessions, received)
+    rows = [*history_rows(sessions, received), *krx_rows(sessions, received, pcr=False)]
     for s in sessions[:-1]:  # 마지막 거래일의 풋/콜은 아직 오지 않았다
         at = session_open_ns("KR", s.day)
         rows.append(
@@ -862,7 +901,7 @@ def test_late_daily_inputs_wait_and_live_takes_the_day_before() -> None:
             kind="RATIO", value=s.pcr,
         )
         for s in (sessions[-1], nxt)
-    ]  # fmt: skip
+    ] + krx_rows([nxt], INTRADAY_NS + 3, pcr=False)  # fmt: skip
     second = fg.derive([*later, *arrived], [], INTRADAY_NS + 4)
     days = [r["ts_ns"] for r in second.rows if r["feature_id"] == fg.DAILY_ID]
     assert days == [last_day, session_open_ns("KR", nxt.day)]
@@ -876,23 +915,40 @@ def test_daily_rows_wait_for_the_first_krx_fill() -> None:
     rows = history_rows(fg_sessions(400), INTRADAY_NS - 3_600_000_000_000)
     report = fg.derive(rows, live_rows(INTRADAY_NS), INTRADAY_NS + 1)
     assert not [r for r in report.rows if r["feature_id"] == fg.DAILY_ID]
-    assert any("첫 채움" in line for line in report.skipped)
+    assert any("모두 시작되기 전" in line for line in report.skipped)
     assert any(r["feature_id"] == fg.INDEX_ID and r["value"] is not None for r in report.rows)
-    # KRX 가 일부(최근 5거래일)만 있어도 그 앞 거래일은 쓰지 않는다 — 나중의 채움이 채울 수 있게.
+    # 폭·풋/콜은 이력 전체에 있어도 신고가·신저가(bars 52주 이력이 필요)가 최근 5거래일부터면 그 앞 거래일은 쓰지
+    # 않는다 — 한 번 쓴 날은 다시 쓰지 않으므로, 강도 없이 굳히지 않고 나중의 채움이 채울 수 있게.
     sessions = fg_sessions(400)
     received = INTRADAY_NS - 3_600_000_000_000
     partial = fg.derive(
-        [*history_rows(sessions, received), *breadth_rows(sessions[-5:], received)], [], INTRADAY_NS
+        [
+            *history_rows(sessions, received),
+            *krx_rows(sessions, received, highs=False),
+            *krx_rows(sessions[-5:], received, volume=False, pcr=False),
+        ],
+        [],
+        INTRADAY_NS,
     )
     days = {r["ts_ns"] for r in partial.rows if r["feature_id"] == fg.DAILY_ID}
     assert days == {session_open_ns("KR", s.day) for s in sessions[-5:]}
-    assert any("시작되기 전 395거래일" in line for line in partial.skipped)
+    assert any(
+        "시작되기 전 395거래일" in line and "52주 신고가" not in line for line in partial.skipped
+    )
+    # 신고가·신저가가 하나도 없으면 무엇을 기다리는지 말한다.
+    none = fg.derive(
+        [*history_rows(sessions, received), *krx_rows(sessions, received, highs=False)],
+        [],
+        INTRADAY_NS,
+    )
+    assert not [r for r in none.rows if r["feature_id"] == fg.DAILY_ID]
+    assert any("아직 없는 원자료: KOSPI 52주 신고가" in line for line in none.skipped)
     # 대기는 원자료로 판정 — 원자료가 다 와도 창 표본이 모자라 점수가 없는 날은 기다리지 않고 쓴다.
     gappy = [
         replace(s, pcr=None if 330 <= i <= 351 else 0.7 + 0.001 * (i % 7))
         for i, s in enumerate(sessions)
     ]
-    rows = [*history_rows(gappy, received), *breadth_rows(gappy, received)]
+    rows = [*history_rows(gappy, received), *krx_rows(gappy, received, pcr=False)]
     rows += [
         feature_row(
             "KR", "kr_opt_k200_put_call", session_open_ns("KR", s.day), received, kind="RATIO",
@@ -904,9 +960,10 @@ def test_daily_rows_wait_for_the_first_krx_fill() -> None:
     latest = session_open_ns("KR", gappy[-1].day)
     written = fg.derive(rows, [], INTRADAY_NS).rows
     assert latest in {r["ts_ns"] for r in written if r["feature_id"] == fg.DAILY_ID}
-    assert not any(
-        r["feature_id"] == f"{fg.DAILY_ID}_put_call" and r["ts_ns"] == latest for r in written
-    )
+    put_call = [
+        r for r in written if r["feature_id"] == f"{fg.DAILY_ID}_put_call" and r["ts_ns"] == latest
+    ]
+    assert [(r["value"], r["quality"]) for r in put_call] == [(None, "MISSING")]
 
 
 def test_equal_spreads_rank_as_ties_after_rounding() -> None:
@@ -944,7 +1001,11 @@ def test_derive_without_history_writes_a_missing_index() -> None:
     report = fg.derive([], live_rows(INTRADAY_NS), INTRADAY_NS + 1)
     by_id = {row["feature_id"]: row for row in report.rows}
     assert by_id[fg.INDEX_ID]["value"] is None and by_id[fg.INDEX_ID]["quality"] == "MISSING"
-    assert by_id[f"{fg.INDEX_ID}_breadth"]["value"] is not None  # 폭은 이력이 필요 없다
+    # 폭·강도는 거래일 종가 원자료뿐 — 없으면 값 없음 행 + 사유(장중 종목 수로 대신하지 않는다, 0 도 아니다).
+    for name in ("breadth", "strength"):
+        assert by_id[f"{fg.INDEX_ID}_{name}"]["value"] is None
+        assert by_id[f"{fg.INDEX_ID}_{name}"]["quality"] == "MISSING"
+    assert any("상승·하락 거래량) 원자료가 lake 에 아직 없다" in line for line in report.skipped)
     assert any("3개 미만" in line for line in report.skipped)
 
 
@@ -1127,7 +1188,7 @@ def test_job_derives_and_commits_the_fear_greed_rows(tmp_path, capsys) -> None:
     assert len(index) == 1 and index[0]["ts_ns"] == later and index[0]["value"] is not None
     # KRX 원자료가 없으면(첫 채움 전) 일별 행은 쓰지 않고 사유는 manifest 에.
     assert not any(row["feature_id"] == fg.DAILY_ID for row in rows)
-    assert any("첫 채움" in line for line in job_manifests(tmp_path)[0]["skipped"])
+    assert any("모두 시작되기 전" in line for line in job_manifests(tmp_path)[0]["skipped"])
 
 
 def test_job_commits_collected_rows_when_the_derive_fails(tmp_path, capsys, monkeypatch) -> None:
@@ -1176,7 +1237,10 @@ def krx_body(day: str = "20260922") -> dict[str, Any]:
 
 
 def stock_row(change: str, day: str = "20260922", market: str = "KOSPI") -> dict[str, str]:
-    return {"BAS_DD": day, "MKT_NM": market, "CMPPREVDD_PRC": change, "ISU_CD": "005930"}
+    return {
+        "BAS_DD": day, "MKT_NM": market, "CMPPREVDD_PRC": change, "ISU_CD": "005930",
+        "ACC_TRDVOL": "1,000",
+    }  # fmt: skip
 
 
 def stock_body(day: str = "20260922") -> dict[str, Any]:
@@ -1229,6 +1293,9 @@ def test_krx_counts_regular_kospi200_options_and_close_breadth() -> None:
     # 종가 기준 KOSPI 상승·하락 종목 수 — 보합은 싣지 않고, 전일 대비가 빈 종목은 세지 않고 사유만.
     assert by_id["kr_breadth_kospi_adv_close"]["value_raw"] == 2
     assert by_id["kr_breadth_kospi_dec_close"]["value_raw"] == 3
+    # 같은 종목들의 거래량을 상승·하락 쪽으로 더한다(보합·빈 종목 제외) — 시장 폭의 본뜻(3.0.0).
+    assert by_id["kr_breadth_kospi_adv_volume_close"]["value_raw"] == 2_000
+    assert by_id["kr_breadth_kospi_dec_volume_close"]["value_raw"] == 3_000
     assert any("빈 종목 1개" in line for line in report.skipped)
     assert {row["ts_ns"] for row in report.rows} == {ns(datetime(2026, 9, 22, 9, 0, tzinfo=KST))}
     assert {row["available_at_ns"] for row in report.rows} == {received}
@@ -1301,10 +1368,13 @@ def test_job_krx_pages_back_one_session_per_request(tmp_path, capsys) -> None:
     assert len(outcome["source_revisions"]) == 4
     rows = outcome["rows"]
     assert sorted({r["feature_id"] for r in rows}) == [
-        "kr_breadth_kospi_adv_close", "kr_breadth_kospi_dec_close",
+        "kr_breadth_kospi_adv_close", "kr_breadth_kospi_adv_volume_close",
+        "kr_breadth_kospi_dec_close", "kr_breadth_kospi_dec_volume_close",
         "kr_opt_k200_call_volume", "kr_opt_k200_put_call", "kr_opt_k200_put_volume",
     ]  # fmt: skip
-    assert len(rows) == 10
+    assert len(rows) == 14
+    # --bars-root 없이는 신고가·신저가를 세지 않고 그렇게 말한다.
+    assert any("--bars-root 없음" in line for line in job_manifests(tmp_path)[-1]["skipped"])
 
 
 def test_job_krx_rechecks_recent_sessions_retries_and_fails_on_nothing(tmp_path, capsys) -> None:
