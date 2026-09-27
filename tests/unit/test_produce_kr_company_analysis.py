@@ -1787,6 +1787,35 @@ def test_lake_session_not_yet_available_at_the_cutoff_is_paged_from_kis(tmp_path
     assert "20260728" in _minute_dates(quote)
 
 
+def test_second_analysis_pages_only_the_newest_daily_page_when_history_agrees(tmp_path) -> None:
+    first = _FakeQuoteClient()
+    _produce(tmp_path, first)
+    stored = ChartSeriesStore(tmp_path).load("KR", "005930", "1d")
+    second = _FakeQuoteClient()
+    analysis = _produce(tmp_path, second)
+
+    assert len(first.daily_ranges) == 8          # 750봉 = 8페이지
+    assert len(second.daily_ranges) == 1         # 최신 1페이지 + 저장본의 더 오래된 봉
+    again = ChartSeriesStore(tmp_path).load("KR", "005930", "1d")
+    assert again.bars == stored.bars and len(again.bars) == 750
+    assert analysis.market_snapshot.bar_revision == again.bar_set_id
+
+
+def test_re_based_daily_history_is_paged_in_full_again(tmp_path) -> None:
+    _produce(tmp_path, _FakeQuoteClient())
+    split = _SplitAdjustedQuoteClient()
+    _produce(tmp_path, split)
+
+    assert len(split.daily_ranges) == 1 + 8      # 최신 페이지가 저장본과 어긋남 → 전부 다시
+    fresh = tmp_path / "fresh"
+    reference = _SplitAdjustedQuoteClient()
+    _produce(fresh, reference)
+    assert (
+        ChartSeriesStore(tmp_path).load("KR", "005930", "1d").bars
+        == ChartSeriesStore(fresh).load("KR", "005930", "1d").bars
+    )
+
+
 def test_nxt_display_query_is_skipped_before_nxt_opens(tmp_path) -> None:
     """PIT 가 NXT 개장(08:00) 전이면 당일 NXT 봉이 있을 수 없다 — 부르지 않는다(쓰는 것도 없다)."""
     quote = _FakeQuoteClient()

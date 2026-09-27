@@ -21,6 +21,8 @@ from stockbot.analysis.build_chart_series import (
 from stockbot.analysis.build_company_analysis import compute_drawdown_from_high
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.daily_history_reuse import extend_with_stored_daily
+from stockbot.analysis.daily_history_reuse import stored_series_or_none as _stored_series
 from stockbot.analysis.news_analysis_loaders import build_naver_news_load
 from stockbot.analysis.produce_company_analysis import (
     CompanyAnalysisRequest,
@@ -138,6 +140,8 @@ _DAILY_TARGET_BARS = 750
 _DAILY_LOOKBACK_DAYS = 1500
 # 100행/콜 → 750봉에 8콜. 부분 페이지·경계 손실 여유로 10.
 _DAILY_MAX_PAGES = 10
+# 이 분석의 일봉 시리즈 원천 표기 — 저장본 재사용은 이 원천의 저장본만 잇는다.
+_DAILY_SOURCE = "kis_daily_history"
 
 # 리포트 심화 3축 조회 창(온디맨드 분석 전용 — 스캔 경로는 이 loader 를 쓰지 않는다).
 # 컨센서스: 1년. 증권사 목표주가는 분기~반기 주기로 갱신돼 1년이면 대부분의 커버리지 증권사가
@@ -1075,13 +1079,30 @@ def produce_kr_company_analysis(
                 daily_pages.append(payload if isinstance(payload, dict) else {})
                 return payload
 
-            bars = tuple(fetch_daily_history(
-                fetch_daily_page,
-                start_yyyymmdd=start,
-                end_yyyymmdd=end,
-                target_bars=_DAILY_TARGET_BARS,
-                max_pages=_DAILY_MAX_PAGES,
-            ))
+            # 지난 분석이 저장한 같은 원천의 750봉이 있으면 최신 1페이지만 받고, 겹치는 봉이 전부
+            # 같을 때(수정주가 재산출 없음) 그보다 오래된 봉을 저장본에서 잇는다(8콜 → 1콜).
+            # 어긋나면 전처럼 전부 받는다(``extend_with_stored_daily``).
+            bars = None
+            stored_daily = _stored_series(chart_store, "KR", inner.symbol, "1d")
+            if stored_daily is not None:
+                recent = fetch_daily_history(
+                    fetch_daily_page,
+                    start_yyyymmdd=start,
+                    end_yyyymmdd=end,
+                    target_bars=_DAILY_TARGET_BARS,
+                    max_pages=1,
+                )
+                bars = extend_with_stored_daily(
+                    recent, stored_daily, source=_DAILY_SOURCE, target_bars=_DAILY_TARGET_BARS,
+                )
+            if bars is None:
+                bars = tuple(fetch_daily_history(
+                    fetch_daily_page,
+                    start_yyyymmdd=start,
+                    end_yyyymmdd=end,
+                    target_bars=_DAILY_TARGET_BARS,
+                    max_pages=_DAILY_MAX_PAGES,
+                ))
             if not bars:
                 raise RuntimeError("KIS daily history returned no usable bars")
             # W3-T3: 이 창에 **있어야 할 거래일** 대비 실제 봉을 센다. 캘린더가 한 날이라도 모르면
@@ -1105,7 +1126,7 @@ def produce_kr_company_analysis(
                 adjusted=True,
                 timezone="Asia/Seoul",
                 session="KRX_AS_OF",
-                source="kis_daily_history",
+                source=_DAILY_SOURCE,
                 as_of=inner.pit_cutoff,
                 gap_count=daily_integrity.gap_count,
                 bars=bars,

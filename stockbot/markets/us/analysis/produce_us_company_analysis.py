@@ -49,6 +49,7 @@ from stockbot.analysis.build_chart_series import (
 from stockbot.analysis.build_company_analysis import compute_drawdown_from_high
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.daily_history_reuse import extend_with_stored_daily, stored_series_or_none
 from stockbot.analysis.produce_company_analysis import (
     CompanyAnalysisRequest,
     SectionLoad,
@@ -138,6 +139,8 @@ _US_CALENDAR = UsTradingCalendar()
 _DAILY_TARGET_BARS = 1_000
 # 100행/콜 → 10콜. 부분 페이지·경계 중복(커서 일자 1행 재반환) 여유로 13.
 _DAILY_MAX_PAGES = 13
+# 이 분석의 일봉 시리즈 원천 표기 — 저장본 재사용은 이 원천의 저장본만 잇는다.
+_DAILY_SOURCE = "kis_us_daily_history"
 
 # 장중 1·5·15분봉: KIS 해외 분봉을 NMIN=1로 한 번만 페이징한 뒤 세 TF를 같은 원천에서 합성한다.
 # 목표 1,920행 = 120행×16콜로 프리+정규+애프터(04:00~20:00 ET) 약 2거래일. TF별 별도 조회는
@@ -467,13 +470,30 @@ def produce_us_company_analysis(
                 raise RuntimeError(
                     "KIS overseas session/quote returned no usable venue on NAS/NYS/AMS"
                 )
-            bars = tuple(fetch_us_daily_history(
-                quote_client,
-                inner.symbol,
-                target_bars=daily_target_bars,
-                excd=venue,  # 세션/현재가가 응답한 거래소로 고정(페이지마다 재탐색 금지)
-                max_pages=_DAILY_MAX_PAGES,
-            ))
+            # 지난 분석이 저장한 같은 원천의 1,000봉이 있으면 최신 1페이지만 받고, 겹치는 봉이 전부
+            # 같을 때(수정주가 재산출 없음 — 이 차트는 배당도 소급 반영하므로 배당락 날엔 어긋난다)
+            # 그보다 오래된 봉을 저장본에서 잇는다(10콜+ → 1콜). 어긋나면 전처럼 전부 받는다.
+            bars = None
+            stored_daily = stored_series_or_none(chart_store, "US", inner.symbol, "1d")
+            if stored_daily is not None:
+                recent = fetch_us_daily_history(
+                    quote_client,
+                    inner.symbol,
+                    target_bars=daily_target_bars,
+                    excd=venue,
+                    max_pages=1,
+                )
+                bars = extend_with_stored_daily(
+                    recent, stored_daily, source=_DAILY_SOURCE, target_bars=daily_target_bars,
+                )
+            if bars is None:
+                bars = tuple(fetch_us_daily_history(
+                    quote_client,
+                    inner.symbol,
+                    target_bars=daily_target_bars,
+                    excd=venue,  # 세션/현재가가 응답한 거래소로 고정(페이지마다 재탐색 금지)
+                    max_pages=_DAILY_MAX_PAGES,
+                ))
             if not bars:
                 raise RuntimeError("KIS overseas daily history returned no usable bars")
             # W3-T3: NYSE 거래일 대비 결번 계량(KR 동형). 캘린더가 한 날이라도 모르면 expected 는
@@ -493,7 +513,7 @@ def produce_us_company_analysis(
                 adjusted=True,  # MODP=1 수정주가(액면분할·배당 반영) — 장기 창의 연속성 확보
                 timezone="America/New_York",
                 session="US_AS_OF",
-                source="kis_us_daily_history",
+                source=_DAILY_SOURCE,
                 as_of=inner.pit_cutoff,
                 gap_count=daily_integrity.gap_count,
                 bars=bars,

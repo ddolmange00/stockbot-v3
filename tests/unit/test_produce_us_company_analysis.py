@@ -246,6 +246,37 @@ def test_us_producer_pages_daily_history_into_one_us_chart_identity(tmp_path) ->
     assert analysis.market_snapshot.expected_session == "AFTER"
 
 
+def test_second_us_analysis_pages_only_the_newest_daily_page_when_history_agrees(tmp_path) -> None:
+    first = _FakeUsQuoteClient()
+    _produce(tmp_path, first)
+    stored = ChartSeriesStore(tmp_path).load("US", "AAPL", "1d")
+    second = _FakeUsQuoteClient()
+    _produce(tmp_path, second)
+
+    assert len(first.daily_cursors) >= 10
+    assert second.daily_cursors == [""]          # 최신 1페이지만(BYMD 공백 = 최신부터)
+    again = ChartSeriesStore(tmp_path).load("US", "AAPL", "1d")
+    assert again.bars == stored.bars and len(again.bars) == 1_000
+
+    class Rebased(_FakeUsQuoteClient):           # 배당락·분할로 수정주가가 재산출된 날
+        def _daily_rows(self, bymd: str) -> list[dict[str, str]]:
+            rows = super()._daily_rows(bymd)
+            for row in rows:
+                for key in ("open", "high", "low", "clos"):
+                    row[key] = f"{float(row[key]) * 0.99:.2f}"
+            return rows
+
+    rebased = Rebased()
+    _produce(tmp_path, rebased)
+    assert len(rebased.daily_cursors) == 1 + len(first.daily_cursors)
+    reference = tmp_path / "fresh"
+    _produce(reference, Rebased())
+    assert (
+        ChartSeriesStore(tmp_path).load("US", "AAPL", "1d").bars
+        == ChartSeriesStore(reference).load("US", "AAPL", "1d").bars
+    )
+
+
 def test_us_producer_uses_the_verified_active_session_trade(tmp_path) -> None:
     class SessionClient(_FakeUsQuoteClient):
         def query(self, *, tr_id: str, path: str, params: dict[str, str]):
