@@ -1379,7 +1379,7 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
         ),
         gap(
             "advice",
-            "보유 조언 · 손절·목표 직접 지정은 운영 명령 계약 뒤",
+            "보유 조언 생산자 없음 · 손절·목표 직접 지정은 §22 운영 명령 어휘(제동·해제만)에 없음",
         ),
         gap(
             "per_market_curve",

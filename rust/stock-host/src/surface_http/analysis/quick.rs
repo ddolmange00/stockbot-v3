@@ -1,15 +1,19 @@
 //! `ui.symbol_quick.v1` — the P-01 drawer in one request (`plan/UI.md` §19):
 //! the header facts of the stored analysis (price snapshot, valuation), the last 60 daily bars, the
 //! runner's coordinates for the instrument, the newest disclosure with its
-//! four-step reading and the three newest events. Built from the same three
-//! readers as the page ([`super::overview`], [`super::chart`], [`super::bot`]),
-//! so the drawer and the page never disagree; `source.kind` is `COMPOSITE`
+//! four-step reading, the three newest events and the instrument's related
+//! instruments (the §21 atlas memberships, three per group). Built from the
+//! same readers as the page ([`super::overview`], [`super::chart`],
+//! [`super::bot`]) and the atlas relations ([`atlas::relations`]), so the
+//! drawer, the page and the map never disagree; `source.kind` is `COMPOSITE`
 //! and `source.files` lists every file read.
 
 use serde_json::{Value, json};
 
 use super::overview::{self, Doc, Stored};
 use super::{Instrument, bot, chart};
+use crate::surface_http::atlas::{self, AtlasIndex};
+use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::materializer::Store;
 use crate::surface_http::runtime::Answer;
 
@@ -17,6 +21,78 @@ use crate::surface_http::runtime::Answer;
 pub const MINI_BARS: usize = 60;
 /// Events listed.
 const RECENT_EVENTS: usize = 3;
+/// Related instruments per group (§6 P-01 "관계 상위 3").
+pub const RELATED_PER_GROUP: usize = 3;
+/// Linked-asset rows carried.
+const RELATED_LINKS: usize = 3;
+
+/// The P-01 "관계 상위 3" block from the atlas index (plan/UI.md §21): the
+/// instrument's groups in the relations model's order, each with its first
+/// [`RELATED_PER_GROUP`] other members under §21's own selection (market cap
+/// descending, unknown cap last, then code) — no score, no cross-group
+/// ranking — and its active linked assets. `null` + the reason when the
+/// atlas does not know the instrument.
+pub fn related(index: &AtlasIndex, inst: &Instrument) -> (Value, Option<String>, Vec<SourceFile>) {
+    let graph = if inst.market == "KR" {
+        &index.kr
+    } else {
+        &index.us
+    };
+    let files = graph.files.clone();
+    match atlas::relations(index, Some(inst.market), Some(&inst.symbol), Some("2")) {
+        Ok((data, _)) => {
+            let groups: Vec<Value> = data["groups"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .map(|g| {
+                    let top: Vec<Value> = g["members"]
+                        .as_array()
+                        .map(|m| m.iter().take(RELATED_PER_GROUP).cloned().collect())
+                        .unwrap_or_default();
+                    json!({
+                        "kind": g["kind"], "code": g["code"], "name": g["name"],
+                        "name_status": g["name_status"], "connects": g["connects"],
+                        "basis": g["basis"], "peer_count": g["peer_count"],
+                        "top": top, "blank_reason": g["blank_reason"],
+                    })
+                })
+                .collect();
+            let all_links = data["links"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let links: Vec<Value> = all_links
+                .iter()
+                .take(RELATED_LINKS)
+                .map(|l| {
+                    json!({
+                        "relation_type": l["relation_type"], "label": l["label"],
+                        "other": {"market": l["other"]["market"], "code": l["other"]["code"], "name": l["other"]["name"]},
+                    })
+                })
+                .collect();
+            (
+                json!({
+                    "mcap_unit": data["center"]["mcap_unit"],
+                    "groups": groups,
+                    "links": links,
+                    "links_total_count": all_links.len(),
+                    "links_blank_reason": data["links_blank_reason"],
+                }),
+                None,
+                files,
+            )
+        }
+        Err(atlas::Refused::NotFound(message)) => (
+            Value::Null,
+            Some(graph.blank_reason.clone().unwrap_or(message)),
+            files,
+        ),
+        Err(atlas::Refused::Invalid(_, message)) => (Value::Null, Some(message), files),
+    }
+}
 
 /// `ui.symbol_quick.v1`.
 pub fn read(store: &Store, inst: &Instrument) -> Answer {
@@ -25,6 +101,7 @@ pub fn read(store: &Store, inst: &Instrument) -> Answer {
     let (chart_data, chart_files) = chart::read(store.instrument(), inst, MINI_BARS)?;
     let (bot_data, bot_files) = bot::read(store.runtime_config(), &names, inst)?;
     let (name, name_reason) = overview::dictionary_name(&names, inst);
+    let (rel, rel_reason, atlas_files) = related(&store.atlas(), inst);
 
     let (header, lead, recent, analysis_blank) = match &stored {
         Stored::Loaded(map) => {
@@ -120,6 +197,7 @@ pub fn read(store: &Store, inst: &Instrument) -> Answer {
     let mut files = vec![analysis_file];
     files.extend(chart_files);
     files.extend(bot_files);
+    files.extend(atlas_files);
     Ok((
         json!({
             "market": inst.market,
@@ -132,8 +210,8 @@ pub fn read(store: &Store, inst: &Instrument) -> Answer {
             "bot": bot,
             "lead_disclosure": lead,
             "recent_events": recent,
-            "relations": null,
-            "relations_blank_reason": "관계 상위 3 — 관계망 조회 모델 없음(지도·자료실 단계)",
+            "relations": rel,
+            "relations_blank_reason": rel_reason,
         }),
         files,
     ))

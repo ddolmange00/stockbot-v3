@@ -145,18 +145,6 @@
         "reason": "후보 행에 탐지 태그 목록 없음 — 등급 근거 축·후보 유형으로만 거른다"
       },
       {
-        "field": "compare_price_60d",
-        "reason": "60일 정규화 가격 원천이 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤"
-      },
-      {
-        "field": "compare_valuation",
-        "reason": "밸류에이션 생산자가 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤"
-      },
-      {
-        "field": "compare_recent_events",
-        "reason": "종목별 최근 이벤트가 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤"
-      },
-      {
         "field": "core_second_layer",
         "reason": "core 스크린 2층(DART 정본 재무 심화) 병합 미구현 — 1층 순서 그대로"
       },

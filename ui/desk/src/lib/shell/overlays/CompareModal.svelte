@@ -2,16 +2,15 @@
   /**
    * P-09 비교 모달(§6 — 가운데 720px · 폰 전체 시트). 시장 후보 비교 바구니의 최대 3종목을 나란히: 등급·근거 축 · 점수 3축 ·
    * 스캔 전략 → 유력 진입 전략 · 핵심 레벨 · 현재가 · 시나리오 정합 · 러너 상태 · 논지 상태. 값은 `ui.discover.v1` 행 그대로(§17) —
-   * 비교 점수·순위·추천을 만들지 않는다. 60일 정규화 가격 · 밸류에이션 · 최근 이벤트는 서버가 선언한 계약 공백 줄
-   * (종목 요약 조회 모델과 합류 뒤). 바구니는 시장을 섞을 수 있다(행이 제 시장을 들고 있다) — 가격 단위는 시장마다 다르다.
+   * 비교 점수·순위·추천을 만들지 않는다. 60일 일봉 · 밸류에이션 · 최근 이벤트는 칸마다 §19 `ui.symbol_quick.v1`(CompareQuickCell).
+   * 바구니는 시장을 섞을 수 있다(행이 제 시장을 들고 있다) — 가격 단위는 시장마다 다르다.
    */
-  import type { DiscoverMarket, Gap, ScanRow } from '../../data/discover';
+  import type { DiscoverMarket, ScanRow } from '../../data/discover';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { discoverState } from '../../pages/discover/state.svelte';
   import { priceText, primaryRunner, rowKey, scoreText } from '../../pages/discover/view';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import CompareQuickCell from './CompareQuickCell.svelte';
   import Term from '../../widgets/Term.svelte';
   import Modal from '../Modal.svelte';
@@ -32,17 +31,6 @@
   });
 
   const picked = $derived(discoverState.compare.map((key) => ({ key, row: rowsByKey.get(key) ?? null })));
-
-  const gaps = $derived.by(() => {
-    const all: Gap[] = [...(desk.discoverKr.env?.data.gaps ?? []), ...(desk.discoverUs.env?.data.gaps ?? [])];
-    const want: [string, string][] = [
-      // 60일 가격 · 밸류에이션 · 최근 이벤트는 칸마다 §19 ui.symbol_quick.v1 이 채운다(CompareQuickCell) — 서버 공백 줄로 다시 말하지 않는다.
-    ];
-    return want.flatMap(([field, label]) => {
-      const g = all.find((x) => x.field === field);
-      return g ? [{ label, reason: g.reason }] : [];
-    });
-  });
 
   function supported(row: ScanRow): string[] {
     return (row.match?.outcomes ?? []).filter((o) => o.status === 'SUPPORTED' && o.playbook).map((o) => o.playbook as string);
@@ -107,9 +95,6 @@
           {/if}
         </section>
       {/each}
-    </div>
-    <div class="gaps">
-      {#each gaps as g (g.label)}<ContractGap field={g.label} reason={g.reason} compact />{/each}
     </div>
   {/if}
 </Modal>
@@ -195,11 +180,5 @@
   .blank {
     font-size: var(--fs-14);
     color: var(--ink3);
-  }
-
-  .gaps {
-    display: grid;
-    gap: 2px;
-    margin-top: 16px;
   }
 </style>

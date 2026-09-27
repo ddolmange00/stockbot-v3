@@ -18,12 +18,8 @@
     },
     "gaps": [
       {
-        "field": "mini_chart",
-        "reason": "60일 미니 차트 원천이 이 조회 모델에 없음 — 종목 차트 조회 모델(ui.instrument_chart.v1)과 합류 뒤"
-      },
-      {
         "field": "classification_change",
-        "reason": "분류 변경·삭제는 명령 계약(P-11) 뒤 — 지금은 읽기만"
+        "reason": "분류 변경·삭제 — Rust 쓰기 경로 없음: §22 운영 명령은 제동·해제뿐이고, 관심종목 쓰기(set_classification·remove_registration)는 legacy Python(구 대시보드·러너 intake)에만 있음"
       }
     ],
     "news": {

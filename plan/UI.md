@@ -1251,11 +1251,11 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   - `facets`(D3, 스캔 행 수만 셈 — 건수 내림차순, 같으면 코드 순, 값 없음은 `code: null`) = `grade · entry_strategy(미장 = playbook) · candidate_type · axis_hit · sector_flag · origin`, 각 `[{code, count}]`.
   - `runner` = `runtime_source`(§16 공통 머리) · `lanes`(§16 `lanes.open` 과 같은 열린 역 건수) · `rows[]`(러너의 그 시장 열린 후보 — §16 Z4 행 모양, 발견 늦은 순, 200 상한 + `rows_total_count`·`rows_truncated`) · `not_in_scan`(스캔 목록에 없는 러너 후보 수) · `blank_reason`. 러너 발굴에는 유니버스 → 스카우트 깔때기 기록 표가 없다(러너 깔때기 = 역 건수).
   - `core`(D4) = `status(PRESENT|MISSING|UNREADABLE) · file · trading_date · generated_at · ranked_count · top_n · rows[{position, symbol, name, sector, composite_score, family_scores{}, flags[], blank_reasons[]}](파일 순서 상위 20) · blank_reason`. 2층(DART 심화) 병합은 이 서버에 없다 — 1층 순서 그대로(`gaps.core_second_layer`).
-  - `gaps[]` = `current_price_distance` · `tags`(후보 행에 탐지 태그 목록 없음) · `compare_price_60d` · `compare_valuation` · `compare_recent_events`(P-09 — 종목 요약 조회 모델과 합류 뒤) · `core_second_layer` · 국장 `sector` · 미장 `current_price`·`scenario_match`·`funnel_conversion`.
+  - `gaps[]` = `current_price_distance` · `tags`(후보 행에 탐지 태그 목록 없음) · `core_second_layer` · 국장 `sector` · 미장 `current_price`·`scenario_match`·`funnel_conversion`. (2026-09-27 배선: P-09 의 60일 일봉·밸류에이션·최근 이벤트는 칸마다 §19 `ui.symbol_quick.v1` 이 채워 `compare_*` 공백 세 항목을 뺐다.)
 - `ui.watchlist.v1` — `state`(watchlist 구획 상태) · `news{state, generated_at, source, failed_symbols, blank_reason}` · `disclosures{state}` · `counts{KR, US, unknown}` · `rows[]` · `runner_join_blank_reason` · `gaps[]`.
   - 행(생산자 순서, 비활성 행 포함 — `active`) = `symbol · name · market · active · registered_at · last_seen(날짜) · registration_source · registration{kind, codes[], text}`(`registration_reason` 이 `종류:코드,코드` 꼴일 때만 나눔, 그 밖은 `text` 원문) `· classification · action_state · scan_strategy · price{current, change_pct, as_of, stale, basis} · news[≤3]{title, url(https 만), published_at, source} · news_count · disclosures[≤3]{event_id, title, filed_date, accepted_at, category_label, importance, risk_level, document_status, url} · disclosure_count · scan{rank, grade}|null`(오늘 스캔 목록에 있을 때 — 국장 `display_rank`, 미장 `rank`) `· runner[]|null · blank_reason`. 뉴스·공시는 최근 먼저.
   - `market` = 등록 출처(`registration_provenance.market`), 없으면 종목 사전(국장 먼저) — 코드 모양으로 추정하지 않는다. 둘 다 없으면 `null` + 사유(`counts.unknown`).
-  - `gaps` = `mini_chart`(60일 미니 차트 — 종목 차트 조회 모델과 합류 뒤) · `classification_change`(분류 변경·삭제 = P-11 뒤).
+  - `gaps` = `classification_change`(분류 변경·삭제 — Rust 쓰기 경로 없음: §22 운영 명령 어휘는 제동·해제뿐이고 관심종목 쓰기 `set_classification`·`remove_registration` 은 legacy Python 에만). 60일 미니 차트는 2026-09-27 배선 — 상세 칸이 고른 행 하나만 §19 `ui.symbol_quick.v1`(일봉 달 색인 최근 60봉 + 러너 레벨)을 지연 요청한다(목록 행마다 받지 않음 · §11 예산), `mini_chart` 공백 항목은 뺐다.
 - `ui.screener.v1` — `markets{KR|US:{receipts, receipts_blank_reason, tag_edge, tag_edge_blank_reason, factor_screen, factor_screen_blank_reason}}`.
   - `receipts`(국장 `candidates.screener_receipts`) = `status · scanned_count · death_tag_count · unknown_tags[] · scan_file · trading_date · created_at · rows[{screener, hit_count, died_count, top_death_gate, top_death_count, death_gates[{gate, count}]}] · blank_reason`. 미장 = `null` + "미장 스캔에는 검색식 영수증 생산자 없음".
   - `tag_edge` = `tag_edges` 머리(`label · fdr_method · fdr_level · n_tags · n_tags_in_fdr_family · n_significant`) + `significant[≤10]{tag, family, n_days, treat_n, pooled_treat_rate, pooled_control_rate, edge, q_value}` + `file · report_date` — 유의 행만(검증 본문 = 복기·검증 R2). `significant` 는 생산자의 스크리닝 플래그다(증명된 edge 아님 — 화면 문구).
@@ -1269,16 +1269,17 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - D3 = 면 필터 칩(개수 = 서버 `facets`) + [표 | 레이더]. 레이더 = 각도 = 섹터(국장은 섹터 이름이 없어 선도·부진·표시 없음 세 구역), 반지름 = 맥락 점수(서버 값 그대로의 위치일 뿐 새 점수 아님).
 - D4 = core 행 또는 사유 한 줄(접힘).
 - 러너 발굴 절 = 러너의 열린 후보(스캔 목록에 없는 것 포함) — 행 = P-02.
-- 관심종목 = 왼쪽 목록(가상 스크롤) ↔ 오른쪽 상세(뉴스·공시 3 · 봇 좌표 · [종목분석 열기]). 미니 차트는 계약 공백 줄.
+- 관심종목 = 왼쪽 목록(가상 스크롤) ↔ 오른쪽 상세(미니 차트 60일+레벨 · 뉴스·공시 3 · 봇 좌표 · [종목분석 열기]). 미니 차트 = 고른 행의 `ui.symbol_quick.v1` 한 번(지연 로드, 색인 데우는 중이면 1.5초 간격 20번 재요청).
 - 검색식·태그 = 검색식 영수증 표 · 태그 edge 한 줄 + 유의 태그 · 미장 팩터 스크린 절.
-- P-09(가운데 모달 720px) = 최대 3종목 나란히: 등급·근거 축 · 점수 3축 · 스캔/진입 전략 · 핵심 레벨 · 시나리오 정합(국장) · 러너 상태. 60일 정규화 가격 · 밸류에이션 · 최근 이벤트 = 서버 `gaps` 줄.
+- P-09(가운데 모달 720px) = 최대 3종목 나란히: 등급·근거 축 · 점수 3축 · 스캔/진입 전략 · 핵심 레벨 · 시나리오 정합(국장) · 러너 상태 · 60일 일봉(종목별 자기 축 — 정규화 생산자 없음) · 밸류에이션 · 최근 이벤트 3(칸마다 §19 `ui.symbol_quick.v1`, `CompareQuickCell`).
+- (2026-09-27 배선) 브리핑 이벤트의 "관심종목만"(§5.1) = 사건 행 종목(`symbols[].market`, 없으면 행 `market` · `code`)이 이 모델의 활성 행(`시장:기호`)에 있는 것만 거른다 — 켤 때만 `watchlist` 주제를 요구하고 표지를 만들지 않는다. 관심종목을 못 받으면 그 사유를 적는다.
 
 백엔드 공백(lead 로):
 
 - 러너 발굴의 깔때기 기록(유니버스 → 스카우트 수·탈락 사유)과 후보 행의 등급·점수 3축·핵심 레벨 — 지금은 legacy 스캔만.
 - 국장 후보 섹터 이름(생산자는 `sector_rs_flag` 만) · 미장 후보 현재가 · 미장 시나리오 정합.
 - 단계별 탈락 종목 목록(생산자는 건수만).
-- P-09·관심 상세의 60일 가격·밸류에이션·최근 이벤트 = 종목 요약·차트 조회 모델(단계 3)과 합류.
+- (2026-09-27 해소) P-09·관심 상세의 60일 일봉·밸류에이션·최근 이벤트 = §19 `ui.symbol_quick.v1` 합류 완료. 60일 **정규화** 가격만 정규화 생산자가 없어 하지 않는다.
 
 ## 18 단계 5 계약 — 포트폴리오 · 복기·검증 조회 모델 v1 (정본: 이 절 · 2026-09-26)
 
@@ -1382,7 +1383,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   - `news` = `disclosures{…Block 머리, total, items[]}` · `news{…, total, items[]}`.
   - `flow` = `supply_snapshot` · `investor_flow` · `short_interest` · `short_flow` · `credit_balance` · `institutional_ownership` · `governance`(내부자 거래·주요 주주·자사주·희석 — 수급·가격 탭의 지분 쪽).
   - `consensus` = `consensus` · `upcoming_earnings` · `us_research`.
-  - `relations` = `sector{sector, industry, industry_code, sector_rank, sector_peer_count, rank_asof, rank_blank_reason}` · `major_holders{value, evidence_section, blank_reason}` · `graph: null` + `graph_blank_reason` · `peers: null` + `peers_blank_reason`(관계망·섹터 동료 모델은 지도·자료실 단계).
+  - `relations` = `sector{sector, industry, industry_code, sector_rank, sector_peer_count, rank_asof, rank_blank_reason}` · `major_holders{value, evidence_section, blank_reason}` · `graph: null` + `graph_blank_reason` · `peers: null` + `peers_blank_reason` — 분석 정본에는 없는 값이라 이 모델은 계속 null 이고, 사유는 생산 모델(§21 `ui.relationship_graph.v1`)을 가리킨다. 관계·섹터 탭은 2026-09-27 부터 그 모델을 2단계로 한 번 요청해 섹터 동료(묶음마다 시총 큰 순 20 — §21 선별)·소속 묶음·연계 자산·§21 공백을 보이고, 요청이 실패할 때만 이 두 사유 줄을 보인다.
   - `evidence` = `pit_cutoff` · `sections[]`(정본 `evidence.sections` 원문) · `missing_capabilities[]` · `detail_blank_reasons{derived_metrics, governance}`.
 - `ui.instrument_chart.v1` — `market · symbol · tf:"D1" · basis:"COMPLETED_DAILY_BAR" · columns[trade_date, open, high, low, close, volume, turnover, quality] · rows[[…]] | null + rows_blank_reason · bar_count · total_count · last_trade_date · as_of: null + as_of_blank_reason("일봉 — 거래일만") · received_at(보인 봉의 최대 수신 시각) · completeness(COMPLETE|PARTIAL|NOT_READY) · pending_months[] · completeness_blank_reason · months_read[] · unread[] · schema_versions[] · id_schemes[] · timeframes[{tf, available, blank_reason}]`.
   - 원천 = 커밋 세대 읽기(`CURRENT` → 매니페스트 → sha256 검증 파일, `stock_stream::pipeline::read_committed_bars`). 최신 달부터 읽어 1000봉에서 멈춘다. lake id 는 raw 티커(`id-scheme:raw`, 배포 생성기 규칙) — 종목 기호 = id. 한 날의 여러 revision 은 가장 높은 것(정정 = 새 revision). 거래일 = 봉 라벨(정규장 시작)의 시장 현지 날짜. 값은 행 scale 의 10진 문자열(반올림·환산·묶기 없음). lake 의 `D1` 행은 끝난 세션만(쓰는 쪽 계약 — `stock-migrate` `INCOMPLETE_SESSION`), 표면은 다시 판정하지 않는다.
@@ -1395,7 +1396,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   - **시나리오 A·B·C** = 시나리오가 있는 열린 후보를 Z4 순서(만료 이른 순, 같으면 id)로 앞 3개, 글자는 그 순서의 위치(등급 아님). 카드가 없으면 `scenario_blank_reason`(배포 미지정 · 유니버스 밖 · 열린 후보 n건 시나리오 전 · 최근 종결 사유 · 후보 기록 없음).
   - `timeline` = 후보마다 러너가 찍은 상태 시각(발견·관찰·시나리오 준비·종결) + 미진입 결정, 늦은 순.
   - `gaps[]` = `current_price` · `entry_distance_pct` · `entry_band` · `unrealized_pnl` · `r_multiple` · `scenario_revisions`(후보 기록은 최신 시나리오 하나) · `evaluation_request`(쓰기 명령은 운영 명령 단계 뒤) · `manual_position`(Toss 실계좌 조회 모델 없음).
-- `ui.symbol_quick.v1`(P-01) — `market · symbol · name · header{sector, industry, corp_class, snapshot(Block), valuation(Block)} | null · analysis_blank_reason · mini_chart{columns, rows(최근 60봉), rows_blank_reason, last_trade_date, completeness, completeness_blank_reason} · bot{runtime_source, tracked, tracked_blank_reason, open_count, card(첫 카드), scenario_cards_total_count, scenario_blank_reason, positions[], latest_no_trade} · lead_disclosure(해석 칸이 있는 최신 공시 하나 — 없으면 최신 공시) · recent_events[≤3]{id, type, title, at, date}(공시+뉴스 최신 먼저) · relations: null + relations_blank_reason`. 세 원천을 같은 읽기로 만든다(페이지와 드로어가 다른 말을 하지 않게). 골든 두 종목 본문 20KB 미만(테스트가 강제). P-09 비교 모달도 칸마다 이 모델을 한 번 요청해 60일 일봉(종목별 자기 축 — 정규화 생산자가 없어 정규화하지 않음) · 밸류에이션(PER·PBR·EPS 원값) · 최근 이벤트 3 을 보인다(`CompareQuickCell`) — `ui.discover.v1` 의 `compare_price_60d`·`compare_valuation`·`compare_recent_events` 공백은 화면이 더 보이지 않는다(서버 공백 항목 정리는 §17 소유자 몫).
+- `ui.symbol_quick.v1`(P-01) — `market · symbol · name · header{sector, industry, corp_class, snapshot(Block), valuation(Block)} | null · analysis_blank_reason · mini_chart{columns, rows(최근 60봉), rows_blank_reason, last_trade_date, completeness, completeness_blank_reason} · bot{runtime_source, tracked, tracked_blank_reason, open_count, card(첫 카드), scenario_cards_total_count, scenario_blank_reason, positions[], latest_no_trade} · lead_disclosure(해석 칸이 있는 최신 공시 하나 — 없으면 최신 공시) · recent_events[≤3]{id, type, title, at, date}(공시+뉴스 최신 먼저) · relations{mcap_unit, groups[{kind, code, name, name_status, connects, basis, peer_count, top[≤3]{code, name, mcap}, blank_reason}], links[≤3]{relation_type, label, other{market, code, name}}, links_total_count, links_blank_reason} | null · relations_blank_reason`. **관계 상위 3**(2026-09-27 배선) = §21 `ui.relationship_graph.v1` 2단계 답을 같은 색인에서 만들어 묶음마다 멤버 앞 3개를 자른 것 — 선별은 §21 그대로(시총 큰 순 · 시총 없음 뒤 · 같으면 코드), 묶음끼리 섞어 다시 순위 매기지 않고 점수·세기 없음. `connects: false` 묶음은 `top: []` + 사유. 지도 명부에 없는 종목·임포터 첫 틱 전은 `relations: null` + 사유(빈 목록으로 "관계 없음"처럼 보이지 않게). `source.files` 에 그 시장 명부 원천 파일이 붙는다. 세 원천을 같은 읽기로 만든다(페이지와 드로어가 다른 말을 하지 않게). 골든 두 종목 본문 20KB 미만(테스트가 강제). P-09 비교 모달도 칸마다 이 모델을 한 번 요청해 60일 일봉(종목별 자기 축 — 정규화 생산자가 없어 정규화하지 않음) · 밸류에이션(PER·PBR·EPS 원값) · 최근 이벤트 3 을 보인다(`CompareQuickCell`) — `ui.discover.v1` 의 `compare_price_60d`·`compare_valuation`·`compare_recent_events` 공백은 화면이 더 보이지 않는다(서버 공백 항목 정리는 §17 소유자 몫).
 
 화면 배치(§5.4 · §6 그대로):
 
@@ -1413,7 +1414,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 - 종목 현재가·등락·실시간 분봉(수집기 S1 lake 가 생기면 분봉 모델), 주봉·월봉(묶기 규칙을 가진 생산자), 52주 위치.
 - 지평 점수·슬리브 신호의 저장(Python 분석 워커가 정본에 저장하거나 Rust 연구 모델이 생산) — 그 전까지 A3 규칙 기반 칸은 공백 줄.
-- 관계망·섹터 동료 모델(지도·자료실 단계) · 러너 후보 등급 · 시나리오 개정 이력 · 평가 요청 상태(명령 단계) · Toss 실계좌 보유.
+- (관계망·섹터 동료 = §21 `ui.relationship_graph.v1` 로 해소, 2026-09-27) · 러너 후보 등급 · 시나리오 개정 이력 · 평가 요청 상태(명령 단계) · Toss 실계좌 보유.
 - 국장 기술지표·컨센서스·투자자 흐름·신용잔고(정본에 생산자 사유가 있고 칸에 그대로 보인다 — §8 패리티 표와 같은 공백).
 
 ## 20 단계 6 계약 — 계좌(Toss 실계좌) · 시스템 데이터·로그 · 스택 가동 판정 (정본: 이 절 · 2026-09-26)

@@ -164,7 +164,7 @@ pub fn load(root: &Path, inst: &Instrument) -> Result<(Stored, SourceFile), Refu
 }
 
 fn missing_reason() -> &'static str {
-    "저장된 종목분석 정본 없음 — 분석 생산은 Python 분석 워커 몫(화면의 분석 요청은 운영 명령 단계 뒤)"
+    "저장된 종목분석 정본 없음 — 분석 생산은 Python 분석 워커 몫(데스크의 분석 요청 명령은 §22 운영 명령 어휘에 없음)"
 }
 
 fn check(doc: Map<String, Value>, inst: &Instrument) -> Stored {
@@ -713,9 +713,9 @@ fn relations_body(doc: &Doc<'_>) -> Value {
             },
         },
         "graph": null,
-        "graph_blank_reason": "관계망(같은 섹터·지분 겹침·같은 뉴스·같은 ETF) 조회 모델 없음 — 지도·자료실 단계의 관계망 모델이 생산",
+        "graph_blank_reason": "분석 정본에는 관계망이 없음 — 관계망(소속 묶음·연계 자산)은 ui.relationship_graph.v1(/api/v1/atlas/relations, §21)이 생산",
         "peers": null,
-        "peers_blank_reason": "섹터 동료 표 조회 모델 없음 — 지도·자료실 단계의 섹터 모델이 생산",
+        "peers_blank_reason": "분석 정본에는 섹터 동료 표가 없음 — 동료는 ui.relationship_graph.v1 2단계 묶음 멤버(시총 큰 순 20, §21)가 생산",
     })
 }
 

@@ -353,8 +353,37 @@
         "type": "NEWS"
       }
     ],
-    "relations": null,
-    "relations_blank_reason": "관계 상위 3 — 관계망 조회 모델 없음(지도·자료실 단계)",
+    "relations": {
+      "groups": [
+        {
+          "basis": "KIS 지수업종 중분류(중분류가 없으면 대분류) — 업종이 없는 종목은 잇지 않음",
+          "blank_reason": null,
+          "code": "0013",
+          "connects": true,
+          "kind": "SECTOR",
+          "name": null,
+          "name_status": "UNRESOLVED",
+          "peer_count": 2,
+          "top": [
+            {
+              "code": "000660",
+              "mcap": null,
+              "name": "SK하이닉스"
+            },
+            {
+              "code": "005935",
+              "mcap": null,
+              "name": "삼성전자우"
+            }
+          ]
+        }
+      ],
+      "links": [],
+      "links_blank_reason": "연계 자산 관계 파일 없음(linked_ideas.json — 데스크 시장 데이터 갱신이 만듦)",
+      "links_total_count": 0,
+      "mcap_unit": "KRW_100M"
+    },
+    "relations_blank_reason": null,
     "symbol": "005930"
   },
   "files": [
@@ -387,6 +416,30 @@
       "name": "execution_db",
       "path": "<state>/execution.sqlite",
       "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "KR 업종명 캐시 없음(kis_sector_names.json) — 업종은 코드로만 보임",
+      "name": "kis_sector_names",
+      "path": "data/state/kis_sector_names.json",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "KR 밸류 마스터 없음(kis_value_master.json) — KR 시총 전부 비어 있음",
+      "name": "kis_value_master",
+      "path": "data/state/kis_value_master.json",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "연계 자산 관계 파일 없음(linked_ideas.json — 데스크 시장 데이터 갱신이 만듦)",
+      "name": "linked_ideas",
+      "path": "data/state/linked_ideas.json",
+      "status": "MISSING"
     }
   ]
 }

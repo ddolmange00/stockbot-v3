@@ -278,7 +278,7 @@
       }
     ],
     "relations": null,
-    "relations_blank_reason": "관계 상위 3 — 관계망 조회 모델 없음(지도·자료실 단계)",
+    "relations_blank_reason": "US 명부에 NVDA 없음",
     "symbol": "NVDA"
   },
   "files": [
@@ -311,6 +311,30 @@
       "name": "execution_db",
       "path": "<state>/execution.sqlite",
       "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "NASDAQ 스크리너 캐시 없음(nasdaq_screener.json — 미장 스캔이 만듦) — 미장 섹터·시총 비어 있음",
+      "name": "nasdaq_screener",
+      "path": "data/us/observe/universe/nasdaq_screener.json",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "SPDR 섹터 ETF 보유 관측 없음(us_sector_etf_holdings.json — 수집 슬롯 미가동 또는 약관 확인 전 OFF)",
+      "name": "us_sector_etf_holdings",
+      "path": "data/us/state/us_sector_etf_holdings.json",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "연계 자산 관계 파일 없음(linked_ideas.json — 데스크 시장 데이터 갱신이 만듦)",
+      "name": "linked_ideas",
+      "path": "data/state/linked_ideas.json",
+      "status": "MISSING"
     }
   ]
 }

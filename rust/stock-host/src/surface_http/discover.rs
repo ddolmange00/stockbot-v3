@@ -953,18 +953,6 @@ fn discover_gaps(market: &str) -> Vec<Value> {
             "후보 행에 탐지 태그 목록 없음 — 등급 근거 축·후보 유형으로만 거른다",
         ),
         gap(
-            "compare_price_60d",
-            "60일 정규화 가격 원천이 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤",
-        ),
-        gap(
-            "compare_valuation",
-            "밸류에이션 생산자가 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤",
-        ),
-        gap(
-            "compare_recent_events",
-            "종목별 최근 이벤트가 이 조회 모델에 없음 — 종목 요약 조회 모델(ui.symbol_quick.v1)과 합류 뒤",
-        ),
-        gap(
             "core_second_layer",
             "core 스크린 2층(DART 정본 재무 심화) 병합 미구현 — 1층 순서 그대로",
         ),
@@ -1378,8 +1366,10 @@ pub fn watchlist(view: &View<'_>, read: &RuntimeRead) -> ModelOutput {
     data.insert(
         "gaps".into(),
         json!([
-            gap("mini_chart", "60일 미니 차트 원천이 이 조회 모델에 없음 — 종목 차트 조회 모델(ui.instrument_chart.v1)과 합류 뒤"),
-            gap("classification_change", "분류 변경·삭제는 명령 계약(P-11) 뒤 — 지금은 읽기만"),
+            gap(
+                "classification_change",
+                "분류 변경·삭제 — Rust 쓰기 경로 없음: §22 운영 명령은 제동·해제뿐이고, 관심종목 쓰기(set_classification·remove_registration)는 legacy Python(구 대시보드·러너 intake)에만 있음",
+            ),
         ]),
     );
     let mut files = vec![super::models::surface_file(ctx)];

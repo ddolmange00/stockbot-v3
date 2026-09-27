@@ -38,6 +38,13 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
       const quick = parseQuick(golden({ kind: 'quick', market, symbol }));
       expect(quick.data.mini.bars?.length).toBeGreaterThan(0);
       expect(quick.data.header?.valuation.evidence_section).toBe('fundamentals');
+      // 관계 상위 3 = 지도 명부의 소속 묶음마다 최대 3 — 명부에 없으면 null + 사유(빈 목록으로 "관계 없음"처럼 보이지 않게).
+      if (quick.data.relations) {
+        expect(quick.data.relations_blank_reason).toBeNull();
+        for (const g of quick.data.relations.groups) expect(g.top.length).toBeLessThanOrEqual(3);
+      } else {
+        expect(quick.data.relations_blank_reason).toBeTruthy();
+      }
     }
   });
 

@@ -3,7 +3,7 @@
    * P-14 명령 팔레트 — `/` · `Ctrl K`. 결과 묶음: 종목(ui.symbol_search.v1, 서버 순서 그대로) · 페이지 · 최근 · 동작.
    * Enter = 종목분석 · Shift+Enter = 종목 퀵 드로어(P-01, 단계 3 자리표시) · ↑↓ · Esc.
    * 종목 사전(ui.symbol_dictionary.v1)은 Worker 에 캐시되고, 팔레트를 열 때 미리 받는다.
-   * 쓰기 동작은 없다(관심 추가 등은 P-11 계약 뒤).
+   * 쓰기 동작은 없다(관심 추가 등은 §22 운영 명령 어휘에 없음 — 운영 명령은 CommandBar·P-11).
    */
   import { onMount } from 'svelte';
   import type { SymbolRef } from '../data/contracts';

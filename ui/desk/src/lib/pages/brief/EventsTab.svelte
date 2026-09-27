@@ -4,9 +4,10 @@
    * 이벤트(§5.1 · §15) — ui.event_radar.v1 한 흐름 피드(서버 순서). 필터 = 유형 칩(공시·뉴스·인물·지분) · 시장(머리줄) ·
    * 중요도(응답에 실제로 있는 값만 칩으로 — 뉴스·지분은 생산자 중요도가 없어 중요도를 고르면 빠진다).
    * 지분 변동은 오늘 제출분만 행으로 오고, "오늘 n건 · 마지막 제출 〈날짜〉(〈n〉건)"을 따로 말한다.
-   * "관심종목만"은 행에 관심종목 표지가 없어 계약 공백. 제목 기반 AI 메모는 4단 해석 밖에 따로("AI 메모 · 제목 기반").
+   * "관심종목만" = 사건 행의 종목(시장·코드)이 §17 ui.watchlist.v1 활성 행에 있는 것만 거른다(켤 때만 그 주제를 요구 — 거르기만,
+   * 표지를 만들지 않음). 제목 기반 AI 메모는 4단 해석 밖에 따로("AI 메모 · 제목 기반").
    */
-  import { desk } from '../../data/client.svelte';
+  import { demandTopics, desk } from '../../data/client.svelte';
   import { EVENT_TYPES, type EventType, type Row } from '../../data/briefing';
   import { currentError } from '../../data/protocol';
   import { now } from '../../now.svelte';
@@ -14,7 +15,6 @@
   import { tip } from '../../shell/tooltip.svelte';
   import SkFeed from '../../widgets/skeleton/SkFeed.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import Unsupported from '../../widgets/state/Unsupported.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
@@ -44,7 +44,13 @@
   const unknown = $derived(unknownMarketNote(unknownMarketCount(all, market)));
   /** 응답에 실제로 있는 중요도 값(처음 나온 순서). */
   const levels = $derived([...new Set(items.map((e) => e.importance).filter((x): x is string => x !== null))]);
-  const feed = $derived(items.filter((e) => shown[e.type] && (importance === null || e.importance === importance)));
+  // 관심종목만 — 켤 때만 관심종목 주제를 요구하고, 활성 행의 시장:코드 집합으로 거른다.
+  let watchOnly = $state(false);
+  $effect(() => (watchOnly ? demandTopics('brief-events-watch', ['watchlist']) : undefined));
+  const watchRows = $derived(watchOnly ? (desk.watchlist.env?.data.rows ?? null) : null);
+  const watchKeys = $derived(new Set((watchRows ?? []).filter((r) => r.active !== false && r.market && r.symbol).map((r) => `${r.market}:${r.symbol}`)));
+  const watched = (e: (typeof items)[number]) => e.symbols.some((s) => watchKeys.has(`${s.market ?? e.market}:${s.code}`));
+  const feed = $derived(items.filter((e) => shown[e.type] && (importance === null || e.importance === importance) && (!watchOnly || watched(e))));
   /** 막대 끝 = 원천 구획 상태(§15 state — 공시·뉴스·인물·지분·미장) + 보이는 건수(+ 시장 미상), 원천 절이 없으면 봉투 생성 시각. */
   const line = $derived.by(() => {
     const env = topic.env;
@@ -79,7 +85,8 @@
         {/each}
       {/if}
     </div>
-    <ContractGap field="관심종목만 보기" reason="사건 목록에 관심종목 표시가 아직 없음" compact />
+    <ToggleChip label="관심종목만" pressed={watchOnly} ontoggle={() => (watchOnly = !watchOnly)} />
+    {#if watchOnly && watchRows === null}<span class="meta tone-muted">관심종목 {desk.watchlist.env ? `— ${desk.watchlist.env.data.state.blank_reason ?? '구획 없음'}` : '받는 중'}</span>{/if}
     <span class="meta tone-{line?.tone ?? 'muted'}" use:tip={line?.tip ?? null}>{line?.text ?? ''}</span>
   </div>
 

@@ -27,6 +27,7 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake::{LAKE_CANONICAL, bars_partition};
 use stock_domain::market::MarketId;
 use stock_host::legacy_import::Importer;
+use stock_host::surface_http::analysis::{self, quick};
 use stock_host::surface_http::atlas::{self, Atlas, AtlasTick, Refused};
 use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::models::ModelOutput;
@@ -437,6 +438,60 @@ fn connections_are_producer_memberships_only() {
         .map(|g| g["field"].as_str().unwrap())
         .collect();
     assert!(gaps.contains(&"day_change") && gaps.contains(&"business_relations"));
+}
+
+/// P-01 "관계 상위 3" (`ui.symbol_quick.v1.relations`, plan/UI.md §19/§21):
+/// the first three members of each group exactly as the relations model
+/// selects them (cap descending, unknown last, then code) — no cross-group
+/// ranking, no score; a group that does not connect carries none, and an
+/// instrument off the roster is `null` with the reason.
+#[test]
+fn the_quick_drawer_takes_the_relations_models_first_three_per_group() {
+    let repo = Repo::new("quick");
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    tick(&mut atlas, repo.root(), &names, NOW_US);
+    let index = atlas.index();
+    for (name, market, code) in [
+        ("quick_relations_kr_005930", "KR", "005930"),
+        ("quick_relations_us_nvda", "US", "nvda"),
+    ] {
+        let inst = analysis::instrument(Some(market), Some(code)).unwrap();
+        let (block, reason, files) = quick::related(&index, &inst);
+        assert_eq!(reason, None, "{code}");
+        golden(
+            name,
+            &portable(
+                &json!({"data": block, "files": files_json(&files)}),
+                repo.root(),
+            ),
+        );
+        let (full, _) = atlas::relations(&index, Some(market), Some(code), Some("2")).unwrap();
+        let groups = block["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), full["groups"].as_array().unwrap().len());
+        for (cut, whole) in groups.iter().zip(full["groups"].as_array().unwrap()) {
+            let members = whole["members"].as_array().unwrap();
+            let want: Vec<&Value> = members.iter().take(quick::RELATED_PER_GROUP).collect();
+            let got: Vec<&Value> = cut["top"].as_array().unwrap().iter().collect();
+            assert_eq!(got, want, "{code} {}", whole["kind"]);
+            assert_eq!(cut["peer_count"], whole["peer_count"]);
+        }
+        let text = serde_json::to_string(&block).unwrap();
+        for word in ["strength", "score", "correlation", "rank"] {
+            assert!(!text.contains(word), "{word} in P-01 relations");
+        }
+    }
+    // An unclassified instrument is placed but connects nothing.
+    let spcx = analysis::instrument(Some("US"), Some("SPCX")).unwrap();
+    let (block, reason, _) = quick::related(&index, &spcx);
+    assert_eq!(reason, None);
+    assert_eq!(block["groups"][0]["connects"], false);
+    assert_eq!(block["groups"][0]["top"], json!([]));
+    // Off the roster: null + the reason, never an empty list that reads "no relations".
+    let absent = analysis::instrument(Some("KR"), Some("000001")).unwrap();
+    let (block, reason, _) = quick::related(&index, &absent);
+    assert_eq!(block, Value::Null);
+    assert!(reason.unwrap().contains("000001"));
 }
 
 #[test]

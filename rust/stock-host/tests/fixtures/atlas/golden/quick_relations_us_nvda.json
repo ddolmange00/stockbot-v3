@@ -1,0 +1,101 @@
+{
+  "data": {
+    "groups": [
+      {
+        "basis": "NASDAQ 스크리너 섹터(12분류, 미장 섹터 정본) — 섹터가 없는 종목은 잇지 않음",
+        "blank_reason": null,
+        "code": "Technology",
+        "connects": true,
+        "kind": "SECTOR",
+        "name": "Technology",
+        "name_status": "OK",
+        "peer_count": 2,
+        "top": [
+          {
+            "code": "AAPL",
+            "mcap": 3400000000000,
+            "name": "애플"
+          },
+          {
+            "code": "MSFT",
+            "mcap": 3100000000000,
+            "name": "마이크로소프트"
+          }
+        ]
+      },
+      {
+        "basis": "NASDAQ 스크리너 세부 업종",
+        "blank_reason": null,
+        "code": "Semiconductors",
+        "connects": true,
+        "kind": "INDUSTRY",
+        "name": "Semiconductors",
+        "name_status": "OK",
+        "peer_count": 0,
+        "top": []
+      },
+      {
+        "basis": "SPDR 섹터 ETF 편입 — 관측 전용 · 판단 가중 0 · S&P 500 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
+        "blank_reason": null,
+        "code": "XLK",
+        "connects": true,
+        "kind": "SECTOR_ETF",
+        "name": "Technology Select Sector SPDR ETF",
+        "name_status": "OK",
+        "peer_count": 2,
+        "top": [
+          {
+            "code": "AAPL",
+            "mcap": 3400000000000,
+            "name": "애플"
+          },
+          {
+            "code": "MSFT",
+            "mcap": 3100000000000,
+            "name": "마이크로소프트"
+          }
+        ]
+      }
+    ],
+    "links": [
+      {
+        "label": "반도체 수요 연계",
+        "other": {
+          "code": "005930",
+          "market": "KR",
+          "name": "삼성전자"
+        },
+        "relation_type": "INDUSTRY_DEMAND_PROXY"
+      }
+    ],
+    "links_blank_reason": null,
+    "links_total_count": 1,
+    "mcap_unit": "USD"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "nasdaq_screener",
+      "path": "data/us/observe/universe/nasdaq_screener.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_sector_etf_holdings",
+      "path": "data/us/state/us_sector_etf_holdings.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "linked_ideas",
+      "path": "data/state/linked_ideas.json",
+      "status": "OK"
+    }
+  ]
+}

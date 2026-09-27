@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
    * 시장 후보 · 관심종목(§5.3 — 목록 ↔ 상세 나란히, 계약 §17 `ui.watchlist.v1`).
-   * 왼쪽 목록 = 가상 스크롤(행 높이 고정), 오른쪽 상세 = 시세 · 등록 경로 · 뉴스·공시 3 · 봇 좌표(오늘 스캔 순위·등급, 러너 후보) ·
-   * [종목분석 열기]. 두 시장이 한 응답이고 화면은 거르기만 한다. 시장을 모르는 행(서버가 추정하지 않음)은 "시장 미상"으로 남긴다.
-   * 분류 변경·삭제와 미니 차트는 서버가 선언한 계약 공백 줄.
+   * 왼쪽 목록 = 가상 스크롤(행 높이 고정), 오른쪽 상세 = 시세 · 미니 차트(60일+레벨 — 고른 행 하나만 §19 ui.symbol_quick.v1 을
+   * 지연 요청) · 등록 경로 · 뉴스·공시 3 · 봇 좌표(오늘 스캔 순위·등급, 러너 후보) · [종목분석 열기]. 두 시장이 한 응답이고 화면은
+   * 거르기만 한다. 시장을 모르는 행(서버가 추정하지 않음)은 "시장 미상"으로 남긴다. 분류 변경·삭제는 서버가 선언한 계약 공백 줄.
    */
   import type { WatchRow } from '../../data/discover';
   import { demandTopics, desk } from '../../data/client.svelte';
@@ -65,6 +65,10 @@
     st.watchSelected = keyOf(rows[next]);
     if (viewport) viewport.scrollTop = scrollToRow(viewport.scrollTop, height, ROW, next);
   }
+
+  // 미니 차트(차트 코드)는 상세를 처음 그릴 때 받는다 — 시장 후보 페이지 첫 청크에 섞이지 않게.
+  let mini: Promise<typeof import('./WatchMiniChart.svelte')> | null = null;
+  const miniModule = () => (mini ??= import('./WatchMiniChart.svelte'));
 
   function openAnalysis(row: WatchRow) {
     if (row.market && row.symbol) router.navigate(analysisPath(row.market, row.symbol));
@@ -196,14 +200,25 @@
                     </dd>
                   </div>
                 </dl>
+                {#if r.market && r.symbol}
+                  {@const m = r.market}
+                  {@const sym = r.symbol}
+                  {#await miniModule() then Mini}
+                    {#key `${m}:${sym}`}<Mini.default market={m} symbol={sym} />{/key}
+                  {:catch e}
+                    <p class="note">미니 차트를 불러오지 못했습니다 — {e instanceof Error ? e.message : String(e)}</p>
+                  {/await}
+                {:else}
+                  <p class="note">60일 미니 차트 — 시장·종목 기호를 모르는 행이라 요청하지 않음</p>
+                {/if}
                 {#if r.blank_reason}<p class="note">{r.blank_reason}</p>{/if}
                 <div class="actions">
                   <button type="button" class="btn" disabled={!r.market || !r.symbol} onclick={() => openAnalysis(r)}>종목분석 열기</button>
                   <button type="button" class="btn ghost" disabled={!r.market || !r.symbol} onclick={(e) => r.market && r.symbol && overlays.open('drawer', { type: 'symbol', market: r.market, code: r.symbol }, { returnFocus: e.currentTarget })}>퀵 드로어</button>
-                  <button type="button" class="btn ghost" aria-disabled="true" use:tip={'분류 변경·삭제는 명령 계약(P-11) 뒤 — 지금은 읽기만'}>분류 변경</button>
+                  <button type="button" class="btn ghost" aria-disabled="true" use:tip={d.gaps.find((g) => g.field === 'classification_change')?.reason ?? '분류 변경·삭제 — 쓰기 경로 없음'}>분류 변경</button>
                 </div>
                 {#each d.gaps as g (g.field)}
-                  <ContractGap field={g.field === 'mini_chart' ? '60일 미니 차트' : '분류 변경·삭제'} reason={g.reason} compact />
+                  <ContractGap field={g.field === 'classification_change' ? '분류 변경·삭제' : g.field} reason={g.reason} compact />
                 {/each}
                 <h3 class="h3">뉴스 {r.news_count > r.news.length ? `(최근 ${r.news.length} / ${r.news_count})` : ''}</h3>
                 {#if r.news.length === 0}

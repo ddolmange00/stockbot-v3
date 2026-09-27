@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * P-01 종목 퀵 드로어(§6) — 본문은 §19 ui.symbol_quick.v1 한 번 요청(SymbolQuick, 지연 로드). 동작 단추는 여기.
-   * [비교에 담기] = 시장 후보 비교 바구니(P-09, 그 종목의 스캔 행이 있을 때만) · 관심 추가(P-11 — 명령 계약 뒤)는 자리만.
+   * [비교에 담기] = 시장 후보 비교 바구니(P-09, 그 종목의 스캔 행이 있을 때만) · 관심 추가는 자리만(Rust 쓰기 경로 없음 — §22 운영 명령은 제동·해제뿐).
    * 이름은 종목 사전(ui.symbol_dictionary.v1)에서만 찾고, 없으면 코드만 적는다.
    */
   import { demandTopics, desk, lookupSymbol, type LookupResult } from '../../data/client.svelte';
@@ -120,7 +120,7 @@
       <button type="button" class="act" aria-disabled={compareBlocked !== null} aria-pressed={inBasket} use:tip={compareBlocked} onclick={toggleCompare}>
         {inBasket ? '비교에서 빼기' : '비교에 담기'}{discoverState.compare.length ? ` (${discoverState.compare.length}/${COMPARE_MAX})` : ''}
       </button>
-      <button type="button" class="act" aria-disabled="true" use:tip={'운영 명령 계약 대기 — P-11(단계 8) 전에는 쓰기 없음'}>관심 추가</button>
+      <button type="button" class="act" aria-disabled="true" use:tip={'관심 추가 — Rust 쓰기 경로 없음(§22 운영 명령은 제동·해제뿐, 관심종목 쓰기는 legacy Python 에만)'}>관심 추가</button>
     </div>
   {/snippet}
 </Drawer>

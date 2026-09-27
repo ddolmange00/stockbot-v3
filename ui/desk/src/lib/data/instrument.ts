@@ -7,6 +7,7 @@
  *   그린다. 값을 모르면 서버가 `null` + 사유(`blank_reason`)를 보낸다. 가드는 null 을 0·빈 목록으로 바꾸지 않는다.
  * - 러너 행(후보·미진입·포지션)은 §16 가드(runtime.ts)를 그대로 쓴다. 공시·뉴스 행은 §15 사건 가드(briefing.ts)를 그대로 쓴다.
  */
+import { NAME_STATUSES, type NameStatus } from './atlas';
 import { parseEventRow, type EventRow } from './briefing';
 import {
   blankReasonRequired,
@@ -609,8 +610,70 @@ export interface QuickData {
   };
   lead_disclosure: EventRow | null;
   recent_events: { id: string; type: string; title: string | null; at: string | null; date: string | null }[];
-  relations_blank_reason: string;
+  /** 관계 상위 3(§21 소속 묶음마다 시총 큰 순 3 · 연계 자산) — 지도 명부에 없으면 null + 사유. */
+  relations: QuickRelations | null;
+  relations_blank_reason: string | null;
   defects: RowDefect[];
+}
+
+export interface QuickRelatedGroup {
+  kind: string;
+  code: string;
+  name: string | null;
+  name_status: NameStatus;
+  connects: boolean;
+  basis: string | null;
+  peer_count: number;
+  top: { code: string; name: string; mcap: number | null }[];
+  blank_reason: string | null;
+}
+
+export interface QuickRelations {
+  mcap_unit: string;
+  groups: QuickRelatedGroup[];
+  links: { relation_type: string | null; label: string | null; other: { market: RuntimeMarket | null; code: string; name: string | null } }[];
+  links_total_count: number;
+  links_blank_reason: string | null;
+}
+
+function parseQuickRelations(o: Obj, path: string): QuickRelations {
+  return {
+    mcap_unit: str(has(o, 'mcap_unit', path), `${path}.mcap_unit`),
+    groups: list(has(o, 'groups', path), `${path}.groups`, (v, gp) => {
+      const g = obj(v, gp);
+      return {
+        kind: str(has(g, 'kind', gp), `${gp}.kind`),
+        code: str(has(g, 'code', gp), `${gp}.code`),
+        name: strOrNull(has(g, 'name', gp), `${gp}.name`),
+        name_status: oneOf(has(g, 'name_status', gp), `${gp}.name_status`, NAME_STATUSES),
+        connects: has(g, 'connects', gp) === true,
+        basis: strOrNull(has(g, 'basis', gp), `${gp}.basis`),
+        peer_count: num(has(g, 'peer_count', gp), `${gp}.peer_count`),
+        top: list(has(g, 'top', gp), `${gp}.top`, (m, mp) => {
+          const x = obj(m, mp);
+          return { code: str(has(x, 'code', mp), `${mp}.code`), name: str(has(x, 'name', mp), `${mp}.name`), mcap: numOrNull(has(x, 'mcap', mp), `${mp}.mcap`) };
+        }),
+        blank_reason: strOrNull(has(g, 'blank_reason', gp), `${gp}.blank_reason`),
+      };
+    }),
+    links: list(has(o, 'links', path), `${path}.links`, (v, lp) => {
+      const l = obj(v, lp);
+      const other = obj(has(l, 'other', lp), `${lp}.other`);
+      const op = `${lp}.other`;
+      const m = has(other, 'market', op);
+      return {
+        relation_type: strOrNull(has(l, 'relation_type', lp), `${lp}.relation_type`),
+        label: strOrNull(has(l, 'label', lp), `${lp}.label`),
+        other: {
+          market: m === null ? null : oneOf(m, `${op}.market`, MARKETS),
+          code: str(has(other, 'code', op), `${op}.code`),
+          name: strOrNull(opt(other, 'name'), `${op}.name`),
+        },
+      };
+    }),
+    links_total_count: num(has(o, 'links_total_count', path), `${path}.links_total_count`),
+    links_blank_reason: strOrNull(has(o, 'links_blank_reason', path), `${path}.links_blank_reason`),
+  };
 }
 
 export type QuickEnvelope = Envelope<typeof INSTRUMENT_SCHEMA.quick, QuickData>;
@@ -667,7 +730,8 @@ export function parseQuick(raw: unknown): QuickEnvelope {
           date: dateOrNull(has(e, 'date', p), `${p}.date`),
         };
       }),
-      relations_blank_reason: str(has(o, 'relations_blank_reason', path), `${path}.relations_blank_reason`),
+      relations: nullableObj(has(o, 'relations', path), `${path}.relations`, parseQuickRelations),
+      relations_blank_reason: strOrNull(has(o, 'relations_blank_reason', path), `${path}.relations_blank_reason`),
       defects,
     };
   });

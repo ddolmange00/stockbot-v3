@@ -5,7 +5,8 @@
    * 키 이름표 사전(원 키는 툴팁), 금액 단위는 서버 `source_unit` 원문, coverage 만 백분율) · 분석(`analysis` — 상태 · 가격/수급 기준일 ·
    * 생산자 결합 거부 사유 원문 · 그 섹터 행의 signal 코드 · direction 라벨 · 수치 — 규칙 문장은 서버가 싣지 않는다). 미장 = 섹터 ETF 행
    * (실시간/일간 축을 섞지 않음) · 투자자 수급 미지원. 행 값은 구조 렌더러(ValueView)로 — 원문 JSON 문자열로 찍지 않는다.
-   * 구성 종목 상·하위 5 와 관련 이벤트 3 은 원천 구획이 없어 계약 공백(D9 — 단계 7 지도 모델).
+   * 구성 종목 상·하위 5 와 관련 이벤트 3 은 계약 공백(D9) — 상·하위는 전 종목 오늘 등락 생산자가 없고(§21 day_change), 사건 행에는
+   * 섹터 귀속이 없다. 구성 종목 명단 자체는 [지도에서 보기](§21 업종 멤버).
    * 부제는 시장·섹터만 — 한 구획의 상태가 모달 전체의 상태처럼 보이지 않게 한다.
    */
   import type { Row, SectionState } from '../../data/briefing';
@@ -176,12 +177,12 @@
 
     <section aria-labelledby="sm-{entry.id}-mv">
       <h3 id="sm-{entry.id}-mv">상승·하락 상위 5</h3>
-      <ContractGap field="구성 종목 상·하위 5" reason="시장 지도 단계에서 채움" compact />
+      <ContractGap field="구성 종목 상·하위 5" reason="전 종목 오늘 등락 생산자 없음(지도 day_change 공백과 같음) — 구성 종목 명단은 [지도에서 보기]" compact />
     </section>
 
     <section aria-labelledby="sm-{entry.id}-ev">
       <h3 id="sm-{entry.id}-ev">관련 이벤트 3</h3>
-      <ContractGap field="관련 이벤트" reason="시장 지도 단계에서 채움" compact />
+      <ContractGap field="관련 이벤트" reason="사건 행에 섹터 귀속이 없음 — 사건을 섹터로 묶는 생산자 없음" compact />
     </section>
   </div>
 

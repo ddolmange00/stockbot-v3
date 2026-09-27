@@ -2,7 +2,7 @@
   /**
    * P-01 종목 퀵 드로어 본문(§6 · §19 `ui.symbol_quick.v1` 한 번 요청, 목표 20KB 이내) —
    * ① 머리(섹터·분석 기준가·세션·as-of) ② 미니 차트 60일 + 봇 레벨 ③ 봇 좌표(러너 시나리오 상태·보유·최근 미진입) ④ 해석(최신 공시 4단)
-   * ⑤ 최근 이벤트 3 ⑥ 관계 상위 3(조회 모델 없음 — 서버 공백 줄). 값은 서버 그대로, 없는 칸은 서버 사유.
+   * ⑤ 최근 이벤트 3 ⑥ 관계 상위 3(§21 소속 묶음마다 시총 큰 순 3 — 서버 선별 그대로, 세기·점수 없음). 값은 서버 그대로, 없는 칸은 서버 사유.
    * 처음 열 때 받는다(셸 첫 청크에 차트 코드가 섞이지 않게 — SymbolDrawer 가 지연 로드).
    */
   import type { RuntimeMarket } from '../../data/runtime';
@@ -14,6 +14,7 @@
   import { field, levelsOf, numberText } from '../../pages/analysis/view';
   import { steps } from '../../pages/brief/event';
   import { decimalText } from '../../pages/auto/view';
+  import { groupLabel, mcapText } from '../../pages/atlas/view';
   import Term from '../../widgets/Term.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
@@ -47,6 +48,13 @@
 
   function openEvent(id: string) {
     overlays.open('modal', { type: 'instrumentEvent', market, symbol: code, id });
+  }
+
+  // 묶음 종류 이름(§21 link_kinds 와 같은 말).
+  const KIND_WORD: Record<string, string> = { SECTOR: '같은 업종', INDUSTRY: '같은 세부 업종', SECTOR_ETF: '같은 섹터 ETF' };
+
+  function openRelated(m: RuntimeMarket, c: string) {
+    overlays.open('drawer', { type: 'symbol', market: m, code: c });
   }
 </script>
 
@@ -136,7 +144,35 @@
   </section>
 
   <section class="blk" aria-label="관계">
-    <ContractGap field="관계 상위 3" reason={d.relations_blank_reason} compact />
+    <h3>관계 상위 3 <span class="dim">· 같은 묶음 소속 · 시총 큰 순(세기 아님)</span></h3>
+    {#if d.relations}
+      {@const rel = d.relations}
+      {#each rel.groups as g (g.kind + g.code)}
+        <p class="row">
+          <span class="dim">{KIND_WORD[g.kind] ?? g.kind} · {groupLabel(g)}{g.connects ? ` · ${g.peer_count}종목` : ''}</span>
+          {#if !g.connects}
+            <span class="dim">{g.blank_reason ?? '잇지 않는 묶음'}</span>
+          {:else if g.top.length === 0}
+            <span class="dim">같은 묶음의 다른 종목 없음</span>
+          {:else}
+            {#each g.top as m (m.code)}
+              <button type="button" class="ev" onclick={() => openRelated(market, m.code)}>{m.name} <span class="dim mono">{m.code}</span>{#if mcapText(m.mcap, rel.mcap_unit)} <span class="dim tnum">{mcapText(m.mcap, rel.mcap_unit)}</span>{/if}</button>
+            {/each}
+          {/if}
+        </p>
+      {:else}
+        <p class="dim">소속 묶음 없음</p>
+      {/each}
+      {#each rel.links as l (l.other.code)}
+        <p class="row">
+          <span class="dim">연계 자산{l.label ? ` · ${l.label}` : ''}</span>
+          {#if l.other.market}<button type="button" class="ev" onclick={() => l.other.market && openRelated(l.other.market, l.other.code)}>{l.other.name ?? l.other.code} <span class="dim mono">{l.other.code}</span></button>{:else}<span>{l.other.code}</span>{/if}
+        </p>
+      {/each}
+      {#if rel.links.length === 0 && rel.links_blank_reason}<p class="dim">연계 자산 — {rel.links_blank_reason}</p>{/if}
+    {:else}
+      <Blank reason={d.relations_blank_reason} compact />
+    {/if}
   </section>
   {#if q.state.error}<ErrorState error={q.state.error} pending={q.state.pending} onretry={() => q.reload(req)} compact />{/if}
 {:else if q.state.error}

@@ -3,7 +3,7 @@
    * 종목분석(§5.4) — "이 종목은 어떤가, 봇은 어떻게 판단했나". 9탭, 국장·미장 같은 깊이(§8). 원천 = §19 조회 모델:
    * 분석 정본(`ui.instrument_overview.v1`, 탭별 요청) · lake 완료 일봉(`ui.instrument_chart.v1`) · 러너 사실(`ui.runtime_instrument.v1`).
    * 시장은 주소(= 검색 결과의 analysis_market)가 정하고 UI 는 추정하지 않는다. 종목 이름은 종목 사전(Worker) → 서버 사전 조인 → 분석 정본 순.
-   * 화면은 값을 만들지 않는다: 없는 값은 서버 사유·공백 줄. 쓰기 단추(관심 추가 · 시나리오 평가 요청)는 명령 계약 전 비활성.
+   * 화면은 값을 만들지 않는다: 없는 값은 서버 사유·공백 줄. 쓰기 단추(관심 추가 · 시나리오 평가 요청)는 §22 운영 명령 어휘에 없어 비활성.
    */
   import { untrack } from 'svelte';
   import type { DictionaryEntry } from '../../data/contracts';
@@ -153,7 +153,7 @@
     }
   }
 
-  const COMMAND_OFF = '쓰기 명령 — 사유·revision·2단 확인 계약(운영 명령 단계) 뒤에 켠다';
+  const COMMAND_OFF = '쓰기 경로 없음 — §22 운영 명령 어휘는 제동·해제뿐(관심 추가·평가 요청 명령 없음)';
 </script>
 
 <PageFrame page="analysis" {tab} {tabHref}>
@@ -285,7 +285,7 @@
           ]}
         />
       {:else if content?.section === 'relations'}
-        <RelationsTab body={content.body} />
+        <RelationsTab body={content.body} market={mkt} {symbol} />
       {:else if content?.section === 'evidence'}
         <EvidenceTab body={content.body} meta={s.env?.data.analysis ?? null} />
       {:else if !s.error}

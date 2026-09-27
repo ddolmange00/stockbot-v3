@@ -213,7 +213,7 @@
             </ul>
           {/if}
           <div class="gaps">{#each gapsIn(d.gaps, 'R3') as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}</div>
-          <p class="dim">[채택/보류]는 운영 명령 계약(P-11) 뒤 — 지금은 쓰기 없음</p>
+          <p class="dim">[채택/보류] — §22 운영 명령 어휘(제동·해제)에 없음 · 지금은 쓰기 없음</p>
         </Section>
       </div>
 

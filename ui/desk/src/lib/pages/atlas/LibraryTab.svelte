@@ -2,7 +2,7 @@
   /**
    * 자료실 서브탭 — plan/UI.md §5.7(브리핑 "리서치 탭"이 여기로 이동, §7), 원천 = §21 `ui.report_library.v1`.
    * 리포트 목록(종목 리포트 · 전략 자료 · 미분류) · 받은 편지함 대기 수 · 리서치 라운지(로컬 모델 요약 — 원문 발췌는 싣지 않는다).
-   * 행 클릭 = P-13. [PDF 업로드]는 쓰기라 명령 계약(P-11, 단계 8) 전에는 비활성.
+   * 행 클릭 = P-13. [PDF 업로드]는 쓰기라 비활성 — §22 운영 명령 어휘(제동·해제)에 업로드가 없고 Rust 쓰기 경로도 없다.
    */
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
@@ -32,7 +32,7 @@
           {#each Object.entries(d.counts) as [k, n], i (k)}{i ? ' · ' : ''}{say('docKind', k)} {n}{/each}
           · 받은 편지함 대기 <span use:tip={d.inbox.blank_reason ?? `폴더 ${d.inbox.path}`}>{d.inbox.pending ?? '모름'}</span>
         </p>
-        <button type="button" class="upload" aria-disabled="true" use:tip={'쓰기 명령 계약 대기 — P-11(단계 8) 전에는 업로드 없음. 지금은 data/inbox/reports/ 에 PDF 를 넣으면 워커가 처리합니다.'}>PDF 업로드</button>
+        <button type="button" class="upload" aria-disabled="true" use:tip={'업로드 쓰기 경로 없음 — §22 운영 명령은 제동·해제뿐. data/inbox/reports/ 에 PDF 를 넣으면 리포트 처리 생산자가 돌 때 처리(대기 수 = 받은 편지함 대기)'}>PDF 업로드</button>
       </div>
       <div class="filters" role="group" aria-label="종류">
         {#each Object.keys(d.counts) as k (k)}

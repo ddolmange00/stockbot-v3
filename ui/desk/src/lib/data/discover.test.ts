@@ -43,7 +43,9 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(us.core.status).toBe('PRESENT');
     expect(kr.core.status).toBe('MISSING');
     expect(kr.core.rows).toBeNull();
-    expect(us.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['current_price', 'compare_price_60d']));
+    expect(us.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['current_price']));
+    // P-09 의 60일 일봉·밸류에이션·최근 이벤트는 칸마다 ui.symbol_quick.v1 이 채운다 — 후보 모델은 더 공백으로 선언하지 않는다.
+    for (const d of [kr, us]) expect(d.gaps.map((g) => g.field).filter((f) => f.startsWith('compare_'))).toEqual([]);
     expect(kr.row_defects).toEqual([]);
   });
 

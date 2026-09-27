@@ -1,0 +1,68 @@
+{
+  "data": {
+    "groups": [
+      {
+        "basis": "KIS 지수업종 중분류(중분류가 없으면 대분류) — 업종이 없는 종목은 잇지 않음",
+        "blank_reason": null,
+        "code": "0013",
+        "connects": true,
+        "kind": "SECTOR",
+        "name": "전기·전자",
+        "name_status": "OK",
+        "peer_count": 2,
+        "top": [
+          {
+            "code": "000660",
+            "mcap": 1500000,
+            "name": "SK하이닉스"
+          },
+          {
+            "code": "042700",
+            "mcap": null,
+            "name": "한미반도체"
+          }
+        ]
+      }
+    ],
+    "links": [
+      {
+        "label": "반도체 수요 연계",
+        "other": {
+          "code": "NVDA",
+          "market": "US",
+          "name": "엔비디아"
+        },
+        "relation_type": "INDUSTRY_DEMAND_PROXY"
+      }
+    ],
+    "links_blank_reason": null,
+    "links_total_count": 1,
+    "mcap_unit": "KRW_100M"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_names",
+      "path": "data/state/kis_sector_names.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_value_master",
+      "path": "data/state/kis_value_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "linked_ideas",
+      "path": "data/state/linked_ideas.json",
+      "status": "OK"
+    }
+  ]
+}
