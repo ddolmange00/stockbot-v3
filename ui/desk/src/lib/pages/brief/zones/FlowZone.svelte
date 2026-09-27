@@ -6,6 +6,8 @@
    * 검증 전 = "주"·"억" 없이 숫자 + 표 아래 "단위 미확인"(사유 `unit_verified_reason` 은 툴팁 — 키보드 포커스로도) ·
    * unit null = 숫자 + "단위 미상"과 사유 원문.
    * 미장은 투자자 수급 원천이 없어(`us_flows: null`) 흐린 한 줄 — 사유는 서버 `us_flows_blank_reason`(받기 전에는 §8 패리티 문구).
+   * §23: 국장 = 생산자 investor_flow 의 시장 합계 최근 정산 세션 한 줄(`investor_market`, 단위 미검증이면 "단위 미확인") ·
+   * 미장 = FINRA 장외 공매도 거래량 비중 한 줄(`us_short_volume` — "수급 아님" 별도 축, 한계 문장은 툴팁).
    * 행 클릭 → 이벤트 탭 수급 필터는 계약 공백이라 행을 누를 수 없다(plan/UI.md §13·§15 잔여).
    */
   import { desk } from '../../../data/client.svelte';
@@ -45,6 +47,8 @@
     return { tone: 'muted', text: `미장 미지원 — ${usReason}`, tip: usReason };
   });
 
+  /** 생산자 순매수 수량(단위 검증 전이라 접미사 없음). */
+  const signedQty = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toLocaleString('ko-KR')}`);
   const z = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}`);
   const dir = (v: number | null) => (v === null || v === 0 ? '' : v > 0 ? 'up' : 'down');
   /** 보드의 누적 표기 상태(두 칸이 같은 단위라 값과 무관 — 0 으로 판정). */
@@ -167,8 +171,32 @@
         {/snippet}
       </TopicBody>
     {/if}
-    {#if market !== 'KR' && !embedded}
-      <p class="us-none">미장 — {usReason}</p>
+    {#if market !== 'US' && topic.env}
+      {@const im = topic.env.data.investor_market}
+      {#if im && im.status !== 'OK'}
+        <p class="unit-note">시장 투자자 순매수(정산) — {im.blank_reason ?? im.status}</p>
+      {:else if im}
+        <p class="unit-note tnum">
+          시장 투자자 순매수 {im.through_session ?? '—'} 정산(생산자 investor_flow) —
+          {#each im.boards as b, i (b.board ?? i)}
+            {@const last = b.rows.at(-1)}
+            {i ? ' · ' : ''}{b.board ?? '—'} 외국인 {signedQty(last?.foreign_net_qty ?? null)} 기관 {signedQty(last?.institution_net_qty ?? null)} 개인 {signedQty(last?.individual_net_qty ?? null)}
+          {/each}
+          {#if !im.qty_unit_verified}<span class="flag" use:tip={im.unit_note ?? '단위 미검증'}>단위 미확인</span>{/if}
+        </p>
+      {/if}
+    {/if}
+    {#if market !== 'KR'}
+      {@const sv = topic.env?.data.us_short_volume ?? null}
+      {#if !embedded}<p class="us-none">미장 — {usReason}</p>{/if}
+      {#if sv && sv.status === 'OK' && sv.totals}
+        <p class="unit-note tnum" use:tip={sv.basis ?? ''}>
+          별도 축(수급 아님) — FINRA 장외 공매도 거래량 비중 {sv.totals.short_ratio === null ? '—' : `${(sv.totals.short_ratio * 100).toFixed(1)}%`}
+          · {sv.trade_date ?? '—'} · {sv.totals.symbols ?? '—'}종목{#if sv.sectors === null && sv.sectors_blank_reason} · 섹터별 없음({sv.sectors_blank_reason}){/if}
+        </p>
+      {:else if sv}
+        <p class="unit-note">별도 축 FINRA 공매도 거래량 — {sv.blank_reason ?? sv.status}</p>
+      {/if}
     {/if}
   </div>
 {/snippet}

@@ -224,6 +224,107 @@
         "note": null,
         "value": null
       },
+      "investor_blank_reason": null,
+      "investor_daily": {
+        "decomposed": true,
+        "qty_unit": "SHARES",
+        "rows": [
+          {
+            "date": "2026-08-28",
+            "foreign_net_qty": 120000.0,
+            "foreign_net_value": 8400.0,
+            "individual_net_qty": -70000.0,
+            "individual_net_value": -4900.0,
+            "institution_net_qty": -50000.0,
+            "institution_net_value": -3500.0,
+            "investment_trust_net_qty": null,
+            "investment_trust_net_value": null,
+            "other_corporation_net_qty": null,
+            "other_corporation_net_value": null,
+            "pension_net_qty": 12000.0,
+            "pension_net_value": 840.0,
+            "private_fund_net_qty": null,
+            "private_fund_net_value": null
+          },
+          {
+            "date": "2026-08-31",
+            "foreign_net_qty": -80000.0,
+            "foreign_net_value": -5600.0,
+            "individual_net_qty": 50000.0,
+            "individual_net_value": 3500.0,
+            "institution_net_qty": 30000.0,
+            "institution_net_value": 2100.0,
+            "investment_trust_net_qty": null,
+            "investment_trust_net_value": null,
+            "other_corporation_net_qty": null,
+            "other_corporation_net_value": null,
+            "pension_net_qty": 12000.0,
+            "pension_net_value": 840.0,
+            "private_fund_net_qty": null,
+            "private_fund_net_value": null
+          },
+          {
+            "date": "2026-09-01",
+            "foreign_net_qty": 50000.0,
+            "foreign_net_value": 3500.0,
+            "individual_net_qty": -60000.0,
+            "individual_net_value": -4200.0,
+            "institution_net_qty": 10000.0,
+            "institution_net_value": 700.0,
+            "investment_trust_net_qty": null,
+            "investment_trust_net_value": null,
+            "other_corporation_net_qty": null,
+            "other_corporation_net_value": null,
+            "pension_net_qty": 12000.0,
+            "pension_net_value": 840.0,
+            "private_fund_net_qty": null,
+            "private_fund_net_value": null
+          },
+          {
+            "date": "2026-09-02",
+            "foreign_net_qty": 210000.0,
+            "foreign_net_value": 14700.0,
+            "individual_net_qty": -170000.0,
+            "individual_net_value": -11900.0,
+            "institution_net_qty": -40000.0,
+            "institution_net_value": -2800.0,
+            "investment_trust_net_qty": null,
+            "investment_trust_net_value": null,
+            "other_corporation_net_qty": null,
+            "other_corporation_net_value": null,
+            "pension_net_qty": 12000.0,
+            "pension_net_value": 840.0,
+            "private_fund_net_qty": null,
+            "private_fund_net_value": null
+          }
+        ],
+        "rows_total_count": 4,
+        "source": "FHPTJ04160001",
+        "through_session": "2026-09-02",
+        "value_unit": "KIS_TR_PBMN",
+        "value_unit_note": "백만원(FHPTJ04160001 실측 2026-08-02 — 3분류 폴백도 같은 표기)"
+      },
+      "investor_estimate": {
+        "basis": "KIS 종목별 외인기관 추정가집계(HHPTJ04160200) — 증권사 직원이 장중 입력한 수치의 단순 누계(입력 시각 외국인 09:30·11:20·13:20·14:30 · 기관 10:00·11:20·13:20·14:30, 사정에 따라 변동). 확정치 아님",
+        "observed_at": "2026-09-03T02:00:00.000000Z",
+        "qty_unit": "SHARES",
+        "rows": [
+          {
+            "foreign_qty": 35000.0,
+            "institution_qty": null,
+            "slot": "1",
+            "sum_qty": 35000.0
+          },
+          {
+            "foreign_qty": 52000.0,
+            "institution_qty": -12000.0,
+            "slot": "2",
+            "sum_qty": 40000.0
+          }
+        ],
+        "session_date": "2026-09-03",
+        "source": "HHPTJ04160200"
+      },
       "investor_flow": {
         "as_of": null,
         "blank_reason": "investor_flow provider not configured",
@@ -297,6 +398,12 @@
       "blank_reason": null,
       "name": "company_analysis",
       "path": "data/observe/company_analysis/KR_005930.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "investor_flow",
+      "path": "data/observe/investor_flow/KR/005930.json",
       "status": "OK"
     }
   ]

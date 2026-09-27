@@ -409,6 +409,133 @@ export interface KrRsSector {
   is_lagging: boolean | null;
 }
 
+/** 투자자 유형별 순매수 한 날(plan/UI.md §23 — 생산자 `investor_flow` 원값, 수량·금액 단위는 블록의 단위 칸). */
+export interface InvestorFlowRow {
+  date: string | null;
+  foreign_net_qty: number | null;
+  foreign_net_value: number | null;
+  institution_net_qty: number | null;
+  institution_net_value: number | null;
+  individual_net_qty: number | null;
+  individual_net_value: number | null;
+  pension_net_qty: number | null;
+  pension_net_value: number | null;
+}
+
+const INVESTOR_KEYS = [
+  'foreign_net_qty',
+  'foreign_net_value',
+  'institution_net_qty',
+  'institution_net_value',
+  'individual_net_qty',
+  'individual_net_value',
+  'pension_net_qty',
+  'pension_net_value',
+] as const;
+
+export function parseInvestorFlowRow(value: unknown, path: string): InvestorFlowRow {
+  const o = obj(value, path);
+  const row = { date: dateOrNull(has(o, 'date', path), `${path}.date`) } as InvestorFlowRow;
+  for (const key of INVESTOR_KEYS) row[key] = numOrNull(opt(o, key) ?? null, `${path}.${key}`);
+  return row;
+}
+
+/** 국장 시장 합계 투자자 수급(§23 `investor_market`) — `status` 가 OK 가 아니면 나머지는 null + 사유. */
+export interface InvestorMarket {
+  status: string;
+  blank_reason: string | null;
+  through_session: string | null;
+  generated_at: string | null;
+  source: string | null;
+  qty_unit: string | null;
+  qty_unit_verified: boolean;
+  value_unit: string | null;
+  value_unit_verified: boolean;
+  unit_note: string | null;
+  boards: { board: string | null; through_session: string | null; rows: InvestorFlowRow[]; rows_total_count: number | null; blank_reason: string | null }[];
+}
+
+function parseInvestorMarket(value: unknown, path: string): InvestorMarket | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, path);
+  const status = str(has(o, 'status', path), `${path}.status`);
+  const ok = status === 'OK';
+  return {
+    status,
+    blank_reason: strOrNull(opt(o, 'blank_reason') ?? null, `${path}.blank_reason`),
+    through_session: ok ? dateOrNull(has(o, 'through_session', path), `${path}.through_session`) : null,
+    generated_at: ok ? timeOrNull(has(o, 'generated_at', path), `${path}.generated_at`) : null,
+    source: ok ? strOrNull(has(o, 'source', path), `${path}.source`) : null,
+    qty_unit: ok ? strOrNull(has(o, 'qty_unit', path), `${path}.qty_unit`) : null,
+    qty_unit_verified: ok ? boolOrNull(has(o, 'qty_unit_verified', path), `${path}.qty_unit_verified`) === true : false,
+    value_unit: ok ? strOrNull(has(o, 'value_unit', path), `${path}.value_unit`) : null,
+    value_unit_verified: ok ? boolOrNull(has(o, 'value_unit_verified', path), `${path}.value_unit_verified`) === true : false,
+    unit_note: ok ? strOrNull(has(o, 'unit_note', path), `${path}.unit_note`) : null,
+    boards: ok
+      ? list(has(o, 'boards', path), `${path}.boards`, (v, p) => {
+          const b = obj(v, p);
+          return {
+            board: strOrNull(has(b, 'board', p), `${p}.board`),
+            through_session: dateOrNull(has(b, 'through_session', p), `${p}.through_session`),
+            rows: list(has(b, 'rows', p), `${p}.rows`, parseInvestorFlowRow),
+            rows_total_count: intOrNull(has(b, 'rows_total_count', p), `${p}.rows_total_count`),
+            blank_reason: strOrNull(has(b, 'blank_reason', p), `${p}.blank_reason`),
+          };
+        })
+      : [],
+  };
+}
+
+/** 미장 FINRA 장외 공매도 거래량(§23 `us_short_volume`) — 수급이 아닌 별도 축. `basis` 가 그 한계 문장(생산자 원문). */
+export interface UsShortVolume {
+  status: string;
+  blank_reason: string | null;
+  trade_date: string | null;
+  generated_at: string | null;
+  source: string | null;
+  basis: string | null;
+  totals: { symbols: number | null; short_volume: number | null; total_volume: number | null; short_ratio: number | null; universe_symbols: number | null; missing_symbols: number | null } | null;
+  sectors: { sector: string | null; symbols: number | null; short_volume: number | null; total_volume: number | null; short_ratio: number | null }[] | null;
+  sectors_blank_reason: string | null;
+}
+
+function parseUsShortVolume(value: unknown, path: string): UsShortVolume | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, path);
+  const status = str(has(o, 'status', path), `${path}.status`);
+  const blank = strOrNull(opt(o, 'blank_reason') ?? null, `${path}.blank_reason`);
+  if (status !== 'OK') {
+    return { status, blank_reason: blank, trade_date: null, generated_at: null, source: null, basis: null, totals: null, sectors: null, sectors_blank_reason: null };
+  }
+  const t = obj(has(o, 'totals', path), `${path}.totals`);
+  const tp = `${path}.totals`;
+  const n = (src: Obj, key: string, p: string) => numOrNull(has(src, key, p), `${p}.${key}`);
+  return {
+    status,
+    blank_reason: blank,
+    trade_date: dateOrNull(has(o, 'trade_date', path), `${path}.trade_date`),
+    generated_at: timeOrNull(has(o, 'generated_at', path), `${path}.generated_at`),
+    source: strOrNull(has(o, 'source', path), `${path}.source`),
+    basis: strOrNull(has(o, 'basis', path), `${path}.basis`),
+    totals: {
+      symbols: n(t, 'symbols', tp),
+      short_volume: n(t, 'short_volume', tp),
+      total_volume: n(t, 'total_volume', tp),
+      short_ratio: n(t, 'short_ratio', tp),
+      universe_symbols: n(t, 'universe_symbols', tp),
+      missing_symbols: n(t, 'missing_symbols', tp),
+    },
+    sectors:
+      has(o, 'sectors', path) === null
+        ? null
+        : list(has(o, 'sectors', path), `${path}.sectors`, (v, p) => {
+            const s = obj(v, p);
+            return { sector: strOrNull(has(s, 'sector', p), `${p}.sector`), symbols: n(s, 'symbols', p), short_volume: n(s, 'short_volume', p), total_volume: n(s, 'total_volume', p), short_ratio: n(s, 'short_ratio', p) };
+          }),
+    sectors_blank_reason: strOrNull(has(o, 'sectors_blank_reason', path), `${path}.sectors_blank_reason`),
+  };
+}
+
 export interface FlowBoard {
   board: string;
   /** 보드 행 상태 원문. */
@@ -462,6 +589,10 @@ export interface SectorFlowData {
   /** 미장 투자자 수급 — 원천이 없어 null(화면 "미지원" 칩) + 사유. */
   us_flows: Row | null;
   us_flows_blank_reason: string | null;
+  /** 국장 시장 합계 투자자 수급(§23, 생산자 investor_flow) — 서버가 싣지 않으면 null. */
+  investor_market: InvestorMarket | null;
+  /** 미장 FINRA 장외 공매도 거래량 — 수급이 아닌 별도 축(§23). */
+  us_short_volume: UsShortVolume | null;
   sector_flows: {
     state: SectionState;
     data_date: string | null;
@@ -596,6 +727,8 @@ function parseSectorFlowData(value: unknown, path: string): SectorFlowData {
     },
     us_flows: nullableObj(has(o, 'us_flows', path), `${path}.us_flows`, (u, p) => parseRow(u, p)),
     us_flows_blank_reason: strOrNull(opt(o, 'us_flows_blank_reason'), `${path}.us_flows_blank_reason`),
+    investor_market: parseInvestorMarket(opt(o, 'investor_market'), `${path}.investor_market`),
+    us_short_volume: parseUsShortVolume(opt(o, 'us_short_volume'), `${path}.us_short_volume`),
     sector_flows: {
       state: parseState(has(sf, 'state', sfp), `${sfp}.state`),
       data_date: dateOrNull(has(sf, 'data_date', sfp), `${sfp}.data_date`),

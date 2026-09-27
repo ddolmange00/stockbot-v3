@@ -249,8 +249,18 @@ impl DiscoverFiles {
     }
 }
 
-const CORE_MISSING: &str = "core 스크린 산출 없음 — 스크린 작업이 아직 이 시장 파일을 쓰지 않음";
-const EDGE_MISSING: &str = "태그 edge 리포트 없음 — EOD 판정 슬롯이 이 시장 리포트를 쓰지 않음";
+const CORE_MISSING: &str = "core 스크린 산출 없음 — core_screen 작업(scripts/ops/data_jobs/core_screen.py)이 아직 이 시장 파일을 쓰지 않음";
+const EDGE_MISSING: &str = "태그 edge 리포트 없음 — tag_edge 작업(scripts/ops/data_jobs/tag_edge.py)이 아직 이 시장 리포트를 쓰지 않음";
+const US_EDGE_MISSING: &str = "미장 태그 edge 미생산 — 판정 코드(tag_verdict)가 국장 규칙(마감 15:30 · KR 왕복비용 · 원화 거래대금 · 국장 하위시장 스냅샷)에 묶여 있어 미장 비용·마감 규약이 정해질 때까지 만들지 않음";
+
+/// Why a market's tag-edge report is absent (the US one is refused by design).
+fn edge_missing(market: &str) -> &'static str {
+    if market == "US" {
+        US_EDGE_MISSING
+    } else {
+        EDGE_MISSING
+    }
+}
 
 /// `core_screen.v1` reduced to the head and its first [`FACTOR_ROWS`] rows in
 /// file order (the producer writes them ranked; this reader does not merge
@@ -1443,7 +1453,7 @@ fn edge_block(files: &DiscoverFiles, market: &str) -> (Value, Value) {
                 latest
                     .reason
                     .clone()
-                    .unwrap_or_else(|| EDGE_MISSING.to_string())
+                    .unwrap_or_else(|| edge_missing(market).to_string())
             ),
         ),
         Some(summary) => {
@@ -1536,8 +1546,8 @@ pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
     }
     let mut out_files = vec![super::models::surface_file(view.context())];
     out_files.extend(super::models::symbol_files(view.importer()));
-    for latest in [&files.kr_edge, &files.us_edge] {
-        out_files.push(latest.file(EDGE_MISSING));
+    for (latest, market) in [(&files.kr_edge, "KR"), (&files.us_edge, "US")] {
+        out_files.push(latest.file(edge_missing(market)));
     }
     for latest in [&files.kr_core, &files.us_core] {
         out_files.push(latest.file(CORE_MISSING));

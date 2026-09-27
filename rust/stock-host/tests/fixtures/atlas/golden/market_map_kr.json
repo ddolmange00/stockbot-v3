@@ -68,8 +68,31 @@
       "sector_assigned": 7,
       "sectors": 5
     },
-    "funds": [],
-    "funds_blank_reason": "국장 섹터 ETF 편입 원천 없음",
+    "funds": [
+      {
+        "as_of": "2026-09-02",
+        "code": "139260",
+        "connects": true,
+        "count": 1,
+        "id": "139260",
+        "mcap_known": 1,
+        "mcap_sum": 4500000,
+        "name": "TIGER 200 IT",
+        "name_status": "OK"
+      },
+      {
+        "as_of": "2026-09-02",
+        "code": "139290",
+        "connects": true,
+        "count": 2,
+        "id": "139290",
+        "mcap_known": 2,
+        "mcap_sum": 900000,
+        "name": "TIGER 200 경기소비재",
+        "name_status": "OK"
+      }
+    ],
+    "funds_blank_reason": null,
     "gaps": [
       {
         "field": "day_change",
@@ -121,12 +144,12 @@
         "status": "UNSUPPORTED"
       },
       {
-        "basis": "국장 섹터 ETF 편입 원천 없음",
-        "blank_reason": "국장 섹터 ETF 편입 원천 없음",
+        "basis": "KRX 200 섹터 ETF(TIGER 200 섹터 계열) 편입 — 관측 전용 · 판단 가중 0 · 코스피200 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
+        "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
         "column": "fund",
         "kind": "SECTOR_ETF",
         "label": "같은 섹터 ETF",
-        "status": "UNSUPPORTED"
+        "status": "OK"
       },
       {
         "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
@@ -193,7 +216,7 @@
         "KOSPI",
         1,
         null,
-        null,
+        1,
         400000,
         389,
         71,
@@ -219,7 +242,7 @@
         "KOSPI",
         1,
         null,
-        null,
+        1,
         500000,
         303,
         71,
@@ -232,7 +255,7 @@
         "KOSPI",
         0,
         null,
-        null,
+        0,
         4500000,
         -309,
         71,
@@ -377,6 +400,12 @@
         "blank_reason": null,
         "fetched_at": "2026-09-24T22:00:10+00:00",
         "source": "kis_value_master"
+      },
+      {
+        "as_of": "2026-09-02",
+        "blank_reason": null,
+        "fetched_at": "2026-09-02T10:00:00Z",
+        "source": "kr_sector_etf_holdings"
       }
     ],
     "status": "READY"
@@ -398,6 +427,12 @@
       "blank_reason": null,
       "name": "kis_value_master",
       "path": "data/state/kis_value_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_sector_etf_holdings",
+      "path": "data/state/kr_sector_etf_holdings.json",
       "status": "OK"
     },
     {

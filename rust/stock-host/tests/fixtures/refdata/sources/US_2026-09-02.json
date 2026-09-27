@@ -1,0 +1,41 @@
+{
+ "schema": "finra_short_volume.v1",
+ "market": "US",
+ "trade_date": "2026-09-02",
+ "generated_at_utc": "2026-09-03T00:00:00Z",
+ "source": "FINRA Reg SHO daily short sale volume — CNMSshvol<날짜>.txt",
+ "basis": "FINRA Reg SHO 일별 공매도 거래량(CNMS 통합 파일) — 장외(TRF·ADF·ORF) 보고 체결 중 공매도 표시분. 거래소 체결은 빠져 있고, 공매도 잔고가 아니며, 투자자 유형별 순매수가 아니다",
+ "columns": [
+  "short_volume",
+  "short_exempt_volume",
+  "total_volume"
+ ],
+ "rows": {
+  "AAPL": [
+   4100000.0,
+   1200.0,
+   10250000.0
+  ],
+  "NVDA": [
+   9000000.0,
+   5000.0,
+   20000000.0
+  ],
+  "TSLL": [
+   800000.0,
+   0.0,
+   1600000.0
+  ]
+ },
+ "totals": {
+  "symbols": 3,
+  "short_volume": 13900000.0,
+  "total_volume": 31850000.0,
+  "short_ratio": 0.4364207221350079,
+  "universe_symbols": 4,
+  "missing_symbols": 1
+ },
+ "sectors": null,
+ "sector_source": null,
+ "sectors_blank_reason": "NASDAQ 스크리너 당일 캐시 없음 — 섹터별 합 생략(OSError)"
+}

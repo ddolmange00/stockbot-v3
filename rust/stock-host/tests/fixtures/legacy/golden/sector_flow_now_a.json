@@ -65,6 +65,177 @@
         "status": "VALID"
       }
     },
+    "investor_market": {
+      "blank_reason": null,
+      "boards": [
+        {
+          "blank_reason": null,
+          "board": "KOSPI",
+          "dropped_unsettled": 1,
+          "rows": [
+            {
+              "date": "2026-08-28",
+              "foreign_net_qty": 1200000.0,
+              "foreign_net_value": 84000.0,
+              "individual_net_qty": -700000.0,
+              "individual_net_value": -49000.0,
+              "institution_net_qty": -500000.0,
+              "institution_net_value": -35000.0,
+              "investment_trust_net_qty": null,
+              "investment_trust_net_value": null,
+              "other_corporation_net_qty": null,
+              "other_corporation_net_value": null,
+              "pension_net_qty": 12000.0,
+              "pension_net_value": 840.0,
+              "private_fund_net_qty": null,
+              "private_fund_net_value": null
+            },
+            {
+              "date": "2026-08-31",
+              "foreign_net_qty": -800000.0,
+              "foreign_net_value": -56000.0,
+              "individual_net_qty": 500000.0,
+              "individual_net_value": 35000.0,
+              "institution_net_qty": 300000.0,
+              "institution_net_value": 21000.0,
+              "investment_trust_net_qty": null,
+              "investment_trust_net_value": null,
+              "other_corporation_net_qty": null,
+              "other_corporation_net_value": null,
+              "pension_net_qty": 12000.0,
+              "pension_net_value": 840.0,
+              "private_fund_net_qty": null,
+              "private_fund_net_value": null
+            },
+            {
+              "date": "2026-09-01",
+              "foreign_net_qty": 500000.0,
+              "foreign_net_value": 35000.0,
+              "individual_net_qty": -600000.0,
+              "individual_net_value": -42000.0,
+              "institution_net_qty": 100000.0,
+              "institution_net_value": 7000.0,
+              "investment_trust_net_qty": null,
+              "investment_trust_net_value": null,
+              "other_corporation_net_qty": null,
+              "other_corporation_net_value": null,
+              "pension_net_qty": 12000.0,
+              "pension_net_value": 840.0,
+              "private_fund_net_qty": null,
+              "private_fund_net_value": null
+            },
+            {
+              "date": "2026-09-02",
+              "foreign_net_qty": 2100000.0,
+              "foreign_net_value": 147000.0,
+              "individual_net_qty": -1700000.0,
+              "individual_net_value": -119000.0,
+              "institution_net_qty": -400000.0,
+              "institution_net_value": -28000.0,
+              "investment_trust_net_qty": null,
+              "investment_trust_net_value": null,
+              "other_corporation_net_qty": null,
+              "other_corporation_net_value": null,
+              "pension_net_qty": 12000.0,
+              "pension_net_value": 840.0,
+              "private_fund_net_qty": null,
+              "private_fund_net_value": null
+            }
+          ],
+          "rows_total_count": 4,
+          "source": "FHPTJ04040000",
+          "through_session": "2026-09-02"
+        },
+        {
+          "blank_reason": null,
+          "board": "KOSDAQ",
+          "dropped_unsettled": 1,
+          "rows": [
+            {
+              "date": "2026-08-28",
+              "foreign_net_qty": 1200000.0,
+              "foreign_net_value": 84000.0,
+              "individual_net_qty": -700000.0,
+              "individual_net_value": -49000.0,
+              "institution_net_qty": -500000.0,
+              "institution_net_value": -35000.0,
+              "investment_trust_net_qty": null,
+              "investment_trust_net_value": null,
+              "other_corporation_net_qty": null,
+              "other_corporation_net_value": null,
+              "pension_net_qty": 12000.0,
+              "pension_net_value": 840.0,
+              "private_fund_net_qty": null,
+              "private_fund_net_value": null
+            },
+            {
+              "date": "2026-08-31",
+              "foreign_net_qty": -800000.0,
+              "foreign_net_value": -56000.0,
+              "individual_net_qty": 500000.0,
+              "individual_net_value": 35000.0,
+              "institution_net_qty": 300000.0,
+              "institution_net_value": 21000.0,
+              "investment_trust_net_qty": null,
+              "investment_trust_net_value": null,
+              "other_corporation_net_qty": null,
+              "other_corporation_net_value": null,
+              "pension_net_qty": 12000.0,
+              "pension_net_value": 840.0,
+              "private_fund_net_qty": null,
+              "private_fund_net_value": null
+            },
+            {
+              "date": "2026-09-01",
+              "foreign_net_qty": 500000.0,
+              "foreign_net_value": 35000.0,
+              "individual_net_qty": -600000.0,
+              "individual_net_value": -42000.0,
+              "institution_net_qty": 100000.0,
+              "institution_net_value": 7000.0,
+              "investment_trust_net_qty": null,
+              "investment_trust_net_value": null,
+              "other_corporation_net_qty": null,
+              "other_corporation_net_value": null,
+              "pension_net_qty": 12000.0,
+              "pension_net_value": 840.0,
+              "private_fund_net_qty": null,
+              "private_fund_net_value": null
+            },
+            {
+              "date": "2026-09-02",
+              "foreign_net_qty": 2100000.0,
+              "foreign_net_value": 147000.0,
+              "individual_net_qty": -1700000.0,
+              "individual_net_value": -119000.0,
+              "institution_net_qty": -400000.0,
+              "institution_net_value": -28000.0,
+              "investment_trust_net_qty": null,
+              "investment_trust_net_value": null,
+              "other_corporation_net_qty": null,
+              "other_corporation_net_value": null,
+              "pension_net_qty": 12000.0,
+              "pension_net_value": 840.0,
+              "private_fund_net_qty": null,
+              "private_fund_net_value": null
+            }
+          ],
+          "rows_total_count": 4,
+          "source": "FHPTJ04040000",
+          "through_session": "2026-09-02"
+        }
+      ],
+      "generated_at": "2026-09-02T10:00:00.000000Z",
+      "market": "KR",
+      "qty_unit": "SHARES",
+      "qty_unit_verified": false,
+      "source": "KIS 시장별 투자자매매동향(일별, FHPTJ04040000)",
+      "status": "OK",
+      "through_session": "2026-09-02",
+      "unit_note": "시장 TR 의 수량·금액 단위는 원 명세와 대조하지 못했다(종목 TR 금액 = 백만원 실측). 화면은 검증 전까지 단위 없이 보인다",
+      "value_unit": "KIS_TR_PBMN",
+      "value_unit_verified": false
+    },
     "kr_rs": {
       "asof": "2026-09-22T07:10:00.000000Z",
       "blank_reason": null,
@@ -147,7 +318,7 @@
       "universe_count": 2470
     },
     "us_flows": null,
-    "us_flows_blank_reason": "미장 투자자 수급 원천 없음",
+    "us_flows_blank_reason": "미장 투자자 유형별 순매수 공개 원천 없음 — 거래소·FINRA 가 외국인·기관·개인 구분 매매를 공표하지 않음(13F 는 분기 보유 잔고·45일 지연 — 흐름 아님). FINRA 장외 공매도 거래량은 별도 축(us_short_volume)",
     "us_sectors": {
       "daily": {
         "blank_reason": null,
@@ -202,6 +373,26 @@
         "health": "LIVE",
         "status": null
       }
+    },
+    "us_short_volume": {
+      "basis": "FINRA Reg SHO 일별 공매도 거래량(CNMS 통합 파일) — 장외(TRF·ADF·ORF) 보고 체결 중 공매도 표시분. 거래소 체결은 빠져 있고, 공매도 잔고가 아니며, 투자자 유형별 순매수가 아니다",
+      "blank_reason": null,
+      "generated_at": "2026-09-03T00:00:00.000000Z",
+      "market": "US",
+      "sector_source": null,
+      "sectors": null,
+      "sectors_blank_reason": "NASDAQ 스크리너 당일 캐시 없음 — 섹터별 합 생략(OSError)",
+      "source": "FINRA Reg SHO daily short sale volume — CNMSshvol<날짜>.txt",
+      "status": "OK",
+      "totals": {
+        "missing_symbols": 1,
+        "short_ratio": 0.4364207221350079,
+        "short_volume": 13900000.0,
+        "symbols": 3,
+        "total_volume": 31850000.0,
+        "universe_symbols": 4
+      },
+      "trade_date": "2026-09-02"
     }
   },
   "files": [
@@ -209,6 +400,18 @@
       "blank_reason": null,
       "name": "surface_snapshot",
       "path": "data/observe/surface_snapshot.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_market_investor_flow",
+      "path": "data/observe/investor_flow/KR_market.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_finra_short_volume",
+      "path": "data/us/observe/finra_short_volume/US_2026-09-02.json",
       "status": "OK"
     }
   ]

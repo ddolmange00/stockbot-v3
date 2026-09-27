@@ -62,6 +62,25 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
     expect(news.blank_reason).toContain('기사 본문 미수집');
   });
 
+  it('§23 저장된 지평 점수·슬리브 · 국장 종목 수급(날짜와 함께) · 미장은 수급 공백 사유', () => {
+    const kr = parseOverview(golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'overview' }));
+    const us = parseOverview(golden({ kind: 'overview', market: 'US', symbol: 'NVDA', section: 'overview' }));
+    if (kr.data.content?.section !== 'overview' || us.data.content?.section !== 'overview') throw new Error('overview');
+    const k = kr.data.content.body;
+    expect(k.horizon_scores?.scores.map((s) => s.horizon)).toEqual(['INTRADAY', 'SWING', 'LONG_TERM']);
+    expect(k.horizon_scores?.aggregation_rule).toBe('NO_CROSS_HORIZON_OVERALL_SCORE');
+    expect(k.sleeves?.map((s) => s.authority)).toEqual(['WATCH_ONLY', 'WATCH_ONLY', 'WATCH_ONLY']);
+    expect(k.investor_latest?.date).toBe('2026-09-02');
+    expect(k.gaps.map((g) => g.field)).not.toContain('horizon_decision_scores');
+    const u = us.data.content.body;
+    expect(u.investor_latest).toBeNull();
+    expect(u.gaps.find((g) => g.field === 'investor_today')?.reason).toContain('공개 원천 없음');
+    const flow = parseOverview(golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'flow' }));
+    if (flow.data.content?.section !== 'flow') throw new Error('flow');
+    expect(flow.data.content.body.investor_daily?.rows.length).toBe(4);
+    expect(flow.data.content.body.investor_estimate?.basis).toContain('확정치 아님');
+  });
+
   it('러너 유니버스 밖 종목은 빈 목록이 아니라 사유로 말한다', () => {
     const out = parseBot(golden({ kind: 'bot', market: 'KR', symbol: '035720' }));
     expect(out.data.tracked).toBe(false);

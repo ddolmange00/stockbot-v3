@@ -8,7 +8,7 @@
  * - 러너 행(후보·미진입·포지션)은 §16 가드(runtime.ts)를 그대로 쓴다. 공시·뉴스 행은 §15 사건 가드(briefing.ts)를 그대로 쓴다.
  */
 import { NAME_STATUSES, type NameStatus } from './atlas';
-import { parseEventRow, type EventRow } from './briefing';
+import { parseEventRow, parseInvestorFlowRow, type EventRow, type InvestorFlowRow } from './briefing';
 import {
   blankReasonRequired,
   boolOrNull,
@@ -152,7 +152,166 @@ export interface AnalysisMeta {
   schema_version: string | null;
 }
 
+/** 지평 하나(§23 저장된 `horizon_decision_scores.scores.<지평>` — 생산자 값 그대로, 화면은 점수를 만들지 않는다). */
+export interface HorizonScore {
+  status: string | null;
+  score: number | null;
+  grade: string | null;
+  coverage: number | null;
+  minimum_coverage: number | null;
+  hard_gates: string[];
+  missing_evidence: string[];
+}
+
+/** 지평 점수 묶음 — 세 지평은 합산하지 않는다(`aggregation_rule`), 권한 = 연구 전용(`authority`). */
+export interface HorizonScores {
+  authority: string | null;
+  aggregation_rule: string | null;
+  pit_cutoff: string | null;
+  generated_at: string | null;
+  scores: { horizon: string; score: HorizonScore }[];
+}
+
+/** 슬리브 신호 하나 — 관측 신호 · 반대 근거 · 빠진 능력(생산자 코드). 관찰 전용. */
+export interface Sleeve {
+  sleeve: string | null;
+  status: string | null;
+  score: number | null;
+  observed_signals: string[];
+  counter_evidence: string[];
+  missing_capabilities: string[];
+  authority: string | null;
+}
+
+/** 종목 투자자 수급 최신 정산 행(§23, 국장 생산자 investor_flow) + 출처·단위. */
+export interface InvestorLatest extends InvestorFlowRow {
+  source: string | null;
+  decomposed: boolean | null;
+  through_session: string | null;
+  value_unit: string | null;
+  qty_unit: string | null;
+}
+
+/** 장중 추정 가집계(확정치 아님 — `basis` 가 그 문장). */
+export interface InvestorEstimate {
+  session_date: string | null;
+  observed_at: string | null;
+  basis: string | null;
+  rows: { slot: string | null; foreign_qty: number | null; institution_qty: number | null; sum_qty: number | null }[];
+}
+
+/** 종목 일별 수급 시계열(수급·가격 탭). */
+export interface InvestorDaily {
+  source: string | null;
+  decomposed: boolean | null;
+  through_session: string | null;
+  value_unit: string | null;
+  qty_unit: string | null;
+  rows: InvestorFlowRow[];
+  rows_total_count: number | null;
+}
+
+const strList = (value: unknown, path: string): string[] => (value === null ? [] : list(value, path, (v, p) => str(v, p)));
+
+function parseHorizon(value: unknown, path: string): HorizonScores | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  const s = obj(has(o, 'scores', path), `${path}.scores`);
+  return {
+    authority: strOrNull(has(o, 'authority', path), `${path}.authority`),
+    aggregation_rule: strOrNull(has(o, 'aggregation_rule', path), `${path}.aggregation_rule`),
+    pit_cutoff: timeOrNull(has(o, 'pit_cutoff', path), `${path}.pit_cutoff`),
+    generated_at: timeOrNull(has(o, 'generated_at', path), `${path}.generated_at`),
+    scores: ['INTRADAY', 'SWING', 'LONG_TERM']
+      .filter((h) => Object.hasOwn(s, h))
+      .map((horizon) => {
+        const p = `${path}.scores.${horizon}`;
+        const h = obj(s[horizon], p);
+        return {
+          horizon,
+          score: {
+            status: strOrNull(opt(h, 'status'), `${p}.status`),
+            score: numOrNull(opt(h, 'score'), `${p}.score`),
+            grade: strOrNull(opt(h, 'grade'), `${p}.grade`),
+            coverage: numOrNull(opt(h, 'coverage'), `${p}.coverage`),
+            minimum_coverage: numOrNull(opt(h, 'minimum_coverage'), `${p}.minimum_coverage`),
+            hard_gates: strList(opt(h, 'hard_gates'), `${p}.hard_gates`),
+            missing_evidence: strList(opt(h, 'missing_evidence'), `${p}.missing_evidence`),
+          },
+        };
+      }),
+  };
+}
+
+function parseSleeves(value: unknown, path: string): Sleeve[] | null {
+  if (value === null) return null;
+  return list(value, path, (v, p) => {
+    const o = obj(v, p);
+    return {
+      sleeve: strOrNull(has(o, 'sleeve', p), `${p}.sleeve`),
+      status: strOrNull(has(o, 'status', p), `${p}.status`),
+      score: numOrNull(has(o, 'score', p), `${p}.score`),
+      observed_signals: strList(has(o, 'observed_signals', p), `${p}.observed_signals`),
+      counter_evidence: strList(has(o, 'counter_evidence', p), `${p}.counter_evidence`),
+      missing_capabilities: strList(has(o, 'missing_capabilities', p), `${p}.missing_capabilities`),
+      authority: strOrNull(has(o, 'authority', p), `${p}.authority`),
+    };
+  });
+}
+
+function parseInvestorHead(o: Obj, path: string) {
+  return {
+    source: strOrNull(has(o, 'source', path), `${path}.source`),
+    decomposed: boolOrNull(has(o, 'decomposed', path), `${path}.decomposed`),
+    through_session: dateOrNull(has(o, 'through_session', path), `${path}.through_session`),
+    value_unit: strOrNull(has(o, 'value_unit', path), `${path}.value_unit`),
+    qty_unit: strOrNull(has(o, 'qty_unit', path), `${path}.qty_unit`),
+  };
+}
+
+function parseInvestorLatest(value: unknown, path: string): InvestorLatest | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return { ...parseInvestorFlowRow(o, path), ...parseInvestorHead(o, path) };
+}
+
+function parseInvestorDaily(value: unknown, path: string): InvestorDaily | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return {
+    ...parseInvestorHead(o, path),
+    rows: list(has(o, 'rows', path), `${path}.rows`, parseInvestorFlowRow),
+    rows_total_count: numOrNull(has(o, 'rows_total_count', path), `${path}.rows_total_count`),
+  };
+}
+
+function parseInvestorEstimate(value: unknown, path: string): InvestorEstimate | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return {
+    session_date: dateOrNull(has(o, 'session_date', path), `${path}.session_date`),
+    observed_at: timeOrNull(has(o, 'observed_at', path), `${path}.observed_at`),
+    basis: strOrNull(has(o, 'basis', path), `${path}.basis`),
+    rows: list(has(o, 'rows', path), `${path}.rows`, (v, p) => {
+      const r = obj(v, p);
+      return {
+        slot: strOrNull(has(r, 'slot', p), `${p}.slot`),
+        foreign_qty: numOrNull(has(r, 'foreign_qty', p), `${p}.foreign_qty`),
+        institution_qty: numOrNull(has(r, 'institution_qty', p), `${p}.institution_qty`),
+        sum_qty: numOrNull(has(r, 'sum_qty', p), `${p}.sum_qty`),
+      };
+    }),
+  };
+}
+
 export interface OverviewBody {
+  /** §23 저장된 지평 점수(없거나 다른 분석 판본이면 null — 사유는 gaps). */
+  horizon_scores: HorizonScores | null;
+  /** §23 저장된 슬리브 신호·반대 근거. */
+  sleeves: Sleeve[] | null;
+  /** §23 국장 종목 투자자 수급 최신 정산 행(미장 = null, 사유는 gaps.investor_today). */
+  investor_latest: InvestorLatest | null;
+  investor_estimate: InvestorEstimate | null;
   snapshot: Block;
   valuation: Block;
   derived: Block;
@@ -180,7 +339,12 @@ export interface NewsBody {
 
 export const FLOW_KEYS = ['supply_snapshot', 'investor_flow', 'short_interest', 'short_flow', 'credit_balance', 'institutional_ownership', 'governance'] as const;
 export const CONSENSUS_KEYS = ['consensus', 'upcoming_earnings', 'us_research'] as const;
-export type FlowBody = Record<(typeof FLOW_KEYS)[number], Block>;
+export type FlowBody = Record<(typeof FLOW_KEYS)[number], Block> & {
+  /** §23 국장 생산자 investor_flow 일별 시계열(미장·없음 = null, 사유 = investor_blank_reason). */
+  investor_daily: InvestorDaily | null;
+  investor_estimate: InvestorEstimate | null;
+  investor_blank_reason: string | null;
+};
 export type ConsensusBody = Record<(typeof CONSENSUS_KEYS)[number], Block>;
 
 export interface RelationsBody {
@@ -242,6 +406,10 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
       return {
         section,
         body: {
+          horizon_scores: parseHorizon(opt(o, 'horizon_scores'), `${path}.horizon_scores`),
+          sleeves: parseSleeves(opt(o, 'sleeves'), `${path}.sleeves`),
+          investor_latest: parseInvestorLatest(opt(o, 'investor_latest'), `${path}.investor_latest`),
+          investor_estimate: parseInvestorEstimate(opt(o, 'investor_estimate'), `${path}.investor_estimate`),
           snapshot: block('snapshot'),
           valuation: block('valuation'),
           derived: block('derived'),
@@ -291,7 +459,15 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
         },
       };
     case 'flow':
-      return { section, body: Object.fromEntries(FLOW_KEYS.map((k) => [k, block(k)])) as FlowBody };
+      return {
+        section,
+        body: {
+          ...(Object.fromEntries(FLOW_KEYS.map((k) => [k, block(k)])) as Record<(typeof FLOW_KEYS)[number], Block>),
+          investor_daily: parseInvestorDaily(opt(o, 'investor_daily'), `${path}.investor_daily`),
+          investor_estimate: parseInvestorEstimate(opt(o, 'investor_estimate'), `${path}.investor_estimate`),
+          investor_blank_reason: strOrNull(opt(o, 'investor_blank_reason'), `${path}.investor_blank_reason`),
+        },
+      };
     case 'consensus':
       return { section, body: Object.fromEntries(CONSENSUS_KEYS.map((k) => [k, block(k)])) as ConsensusBody };
     case 'relations': {

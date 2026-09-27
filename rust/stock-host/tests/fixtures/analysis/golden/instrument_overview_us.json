@@ -80,22 +80,273 @@
       "disclosure_total": 4,
       "gaps": [
         {
-          "field": "horizon_decision_scores",
-          "reason": "지평 점수 — 정본에 저장되지 않음(legacy 화면이 요청 때 Python 으로 계산) · Rust 표면은 계산하지 않음"
-        },
-        {
-          "field": "investment_sleeves",
-          "reason": "슬리브 신호·반대 근거 — 정본에 저장되지 않음(legacy 화면이 요청 때 Python 으로 계산) · Rust 표면은 계산하지 않음"
-        },
-        {
           "field": "week52_position",
           "reason": "52주 위치(%) — 생산자 미제공 · 화면·표면은 계산하지 않음(고저 원값만)"
         },
         {
           "field": "investor_today",
-          "reason": "외국인·기관 오늘 순매수 — 분석 정본 값 없음(국장 투자자 수급 원천 미배선 · 미장 등가 원장 없음)"
+          "reason": "외국인·기관 — 미장은 투자자 유형별 순매수 공개 원천 없음(거래소·FINRA 미공표) · 공매도 거래량(FINRA)은 수급·가격 탭"
         }
       ],
+      "horizon_scores": {
+        "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
+        "authority": "RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION",
+        "cutoffs": {
+          "A": ">=80",
+          "B": "60-79.9",
+          "C": "<60"
+        },
+        "decision_cutoff": "2026-09-22T16:54:42.142231Z",
+        "formula_revision": "247c5b6bb94b79e5",
+        "generated_at": "2026-09-02T10:00:00.000000Z",
+        "pit_cutoff": "2026-09-22T16:54:42.142231Z",
+        "price_receipt": {
+          "as_of": "2026-09-22T16:54:42.142231Z",
+          "source": "kis_overseas_quote_close_reference",
+          "stale": true,
+          "status": "REFERENCE",
+          "value": 229.215
+        },
+        "schema_version": "horizon_decision_scores.v1",
+        "scores": {
+          "INTRADAY": {
+            "axes": {
+              "event_and_filing_risk": {
+                "evidence": [
+                  "filing_risk_rank=3",
+                  "news_count=4"
+                ],
+                "missing": [],
+                "score": 30.0,
+                "weight": 0.2
+              },
+              "liquidity": {
+                "evidence": [],
+                "missing": [
+                  "intraday_trade_value_or_volume"
+                ],
+                "score": null,
+                "weight": 0.3
+              },
+              "price_integrity": {
+                "evidence": [
+                  "price=229.215",
+                  "session=CLOSED_REFERENCE",
+                  "expected_session=REGULAR",
+                  "source=kis_overseas_quote_close_reference"
+                ],
+                "missing": [
+                  "fresh_session_aware_price"
+                ],
+                "score": null,
+                "weight": 0.25
+              },
+              "timing": {
+                "evidence": [
+                  "price_vs_sma5_pct=3.05",
+                  "price_vs_sma20_pct=3.99",
+                  "rsi14=59.7646"
+                ],
+                "missing": [],
+                "score": 80.0,
+                "weight": 0.25
+              }
+            },
+            "caps": [],
+            "coverage": 0.45,
+            "eligibility_gates": [
+              "FRESH_SESSION_PRICE_REQUIRED",
+              "INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED"
+            ],
+            "grade": null,
+            "hard_gates": [],
+            "horizon": "INTRADAY",
+            "minimum_coverage": 0.75,
+            "missing_evidence": [
+              "fresh_session_aware_price",
+              "intraday_trade_value_or_volume"
+            ],
+            "score": null,
+            "status": "INSUFFICIENT_DATA",
+            "warnings": [
+              "atr14_pct=2.71",
+              "decision_price_vs_regular_reference_pct=0.86",
+              "HIGH:contract:F-000078-fb9fbb57a5",
+              "HIGH:liquidity:F-000075-f74286f3a2",
+              "HIGH:regulatory:F-000075-ced5c772f6",
+              "HIGH:dilution:F-000075-ba096870fc",
+              "HIGH:export_control:F-000075-8853b2be1f",
+              "HIGH:litigation:F-000075-73a7591e7e",
+              "HIGH:contract:F-000075-63d2aee87f",
+              "HIGH:contract:F-000069-c9ffdf4c80"
+            ]
+          },
+          "LONG_TERM": {
+            "axes": {
+              "balance_sheet": {
+                "evidence": [
+                  "debt_ratio_pct=31.4763",
+                  "current_ratio_pct=390.526",
+                  "net_debt=-2.137e+09"
+                ],
+                "missing": [],
+                "score": 88.3,
+                "weight": 0.2
+              },
+              "business_and_filing_evidence": {
+                "evidence": [
+                  "business_facts=2",
+                  "disclosures=4",
+                  "filing_risk_rank=3"
+                ],
+                "missing": [],
+                "score": 20.0,
+                "weight": 0.1
+              },
+              "capital_allocation": {
+                "evidence": [
+                  "recent_dilution_events=0",
+                  "recent_dilution_proxies=3",
+                  "recent_repurchase_periods=3"
+                ],
+                "missing": [],
+                "score": 40.0,
+                "weight": 0.1
+              },
+              "financial_quality": {
+                "evidence": [
+                  "piotroski=4/9",
+                  "free_cash_flow=9.6676e+10",
+                  "roa_pct=75.418",
+                  "ocf_to_abs_net_income=0.856"
+                ],
+                "missing": [],
+                "score": 72.4,
+                "weight": 0.25
+              },
+              "growth_durability": {
+                "evidence": [
+                  "revenue_yoy_pct=65.4735",
+                  "operating_profit_yoy_pct=60.0764",
+                  "net_income_yoy_pct=64.7462",
+                  "annual_revenue_cagr_pct=88.27",
+                  "nondeclining_revenue_years=2/2"
+                ],
+                "missing": [],
+                "score": 87.0,
+                "weight": 0.2
+              },
+              "valuation": {
+                "evidence": [
+                  "per=46.7786",
+                  "pbr=24.3626"
+                ],
+                "missing": [],
+                "score": 25.0,
+                "weight": 0.15
+              }
+            },
+            "caps": [
+              {
+                "max_score": 79.9,
+                "reason": "RECENT_DILUTION_REQUIRES_CAPITAL_RAISE_REVIEW"
+              }
+            ],
+            "coverage": 1.0,
+            "eligibility_gates": [],
+            "grade": "B",
+            "hard_gates": [],
+            "horizon": "LONG_TERM",
+            "minimum_coverage": 0.6,
+            "missing_evidence": [],
+            "score": 62.9,
+            "status": "SCORED",
+            "warnings": [
+              "HIGH:contract:F-000078-fb9fbb57a5",
+              "HIGH:liquidity:F-000075-f74286f3a2",
+              "HIGH:regulatory:F-000075-ced5c772f6",
+              "HIGH:dilution:F-000075-ba096870fc",
+              "HIGH:export_control:F-000075-8853b2be1f",
+              "HIGH:litigation:F-000075-73a7591e7e",
+              "HIGH:contract:F-000075-63d2aee87f",
+              "HIGH:contract:F-000069-c9ffdf4c80"
+            ]
+          },
+          "SWING": {
+            "axes": {
+              "filing_risk_resilience": {
+                "evidence": [
+                  "filing_risk_rank=3"
+                ],
+                "missing": [],
+                "score": 25.0,
+                "weight": 0.15
+              },
+              "fundamental_catalyst": {
+                "evidence": [
+                  "annual_revenue_yoy_pct=65.4735",
+                  "annual_operating_profit_yoy_pct=60.0764"
+                ],
+                "missing": [],
+                "score": 87.5,
+                "weight": 0.15
+              },
+              "momentum_and_volatility": {
+                "evidence": [
+                  "rsi14=59.7646",
+                  "realized_vol_annual_pct=39.803",
+                  "position_in_252d_range=0.906"
+                ],
+                "missing": [],
+                "score": 68.3,
+                "weight": 0.2
+              },
+              "participation_and_relative_strength": {
+                "evidence": [],
+                "missing": [
+                  "investor_flow_or_sector_relative_strength"
+                ],
+                "score": null,
+                "weight": 0.2
+              },
+              "trend_structure": {
+                "evidence": [
+                  "decision_price=229.215",
+                  "above_moving_averages=5/5",
+                  "bar_count=1000"
+                ],
+                "missing": [],
+                "score": 100.0,
+                "weight": 0.3
+              }
+            },
+            "caps": [],
+            "coverage": 0.8,
+            "eligibility_gates": [],
+            "grade": "B",
+            "hard_gates": [],
+            "horizon": "SWING",
+            "minimum_coverage": 0.6,
+            "missing_evidence": [
+              "investor_flow_or_sector_relative_strength"
+            ],
+            "score": 75.7,
+            "status": "SCORED",
+            "warnings": [
+              "HIGH:contract:F-000078-fb9fbb57a5",
+              "HIGH:liquidity:F-000075-f74286f3a2",
+              "HIGH:regulatory:F-000075-ced5c772f6",
+              "HIGH:dilution:F-000075-ba096870fc",
+              "HIGH:export_control:F-000075-8853b2be1f",
+              "HIGH:litigation:F-000075-73a7591e7e",
+              "HIGH:contract:F-000075-63d2aee87f",
+              "HIGH:contract:F-000069-c9ffdf4c80"
+            ]
+          }
+        }
+      },
+      "investor_estimate": null,
+      "investor_latest": null,
       "latest_disclosures": [
         {
           "ai_note": null,
@@ -417,6 +668,52 @@
         "f_score": 4,
         "prior_period": "2025 FY"
       },
+      "sleeves": [
+        {
+          "authority": "WATCH_ONLY",
+          "counter_evidence": [],
+          "missing_capabilities": [
+            "durable_moat_evidence",
+            "capital_allocation_history"
+          ],
+          "observed_signals": [
+            "positive_free_cash_flow",
+            "roa_gte_5pct",
+            "debt_ratio_lte_100pct"
+          ],
+          "score": 60.0,
+          "sleeve": "BUFFETT_CORE",
+          "status": "NO_MATCH"
+        },
+        {
+          "authority": "WATCH_ONLY",
+          "counter_evidence": [],
+          "missing_capabilities": [
+            "rd_intensity",
+            "product_adoption",
+            "tam_and_unit_economics"
+          ],
+          "observed_signals": [
+            "revenue_growth_gte_20pct",
+            "price_above_sma60",
+            "gross_margin_gte_30pct"
+          ],
+          "score": 100.0,
+          "sleeve": "ARK_INNOVATION",
+          "status": "RESEARCH_WATCH"
+        },
+        {
+          "authority": "WATCH_ONLY",
+          "counter_evidence": [],
+          "missing_capabilities": [],
+          "observed_signals": [
+            "positive_free_cash_flow"
+          ],
+          "score": 25.0,
+          "sleeve": "BURRY_CONTRARIAN",
+          "status": "NO_MATCH"
+        }
+      ],
       "snapshot": {
         "as_of": "2026-09-22T16:54:42.142231Z",
         "blank_reason": null,
@@ -553,6 +850,12 @@
       "blank_reason": null,
       "name": "company_analysis",
       "path": "data/observe/company_analysis/US_NVDA.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "company_analysis_scores",
+      "path": "data/observe/company_analysis_scores/US_NVDA.json",
       "status": "OK"
     }
   ]

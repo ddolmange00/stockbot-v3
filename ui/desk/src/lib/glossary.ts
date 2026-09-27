@@ -119,7 +119,13 @@ export type Domain =
   // §15 세션 브리핑(시장 탭 × 단계, 계약 메모 2026-09-27)
   | 'briefPhase'
   | 'factBasis'
-  | 'inputRole';
+  | 'inputRole'
+  // §23 참조 데이터 생산자(지평 점수 · 슬리브 신호)
+  | 'scoreHorizon'
+  | 'horizonStatus'
+  | 'researchSleeve'
+  | 'sleeveStatus'
+  | 'researchCode';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -175,6 +181,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SHADOW_DECISION: '섀도 판단(실주문 없음)',
     OBSERVE_ONLY: '관찰 전용',
     CONTEXT_ONLY: '참고 전용',
+    RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION: '연구용 사전 점수 — 주문 입력 아님',
+    WATCH_ONLY: '관찰 전용',
+    NO_CROSS_HORIZON_OVERALL_SCORE: '지평끼리 합산하지 않음',
   },
   lane: {
     REQUESTED: '요청',
@@ -1036,6 +1045,93 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   inputRole: {
     PRIMARY: '이 시장',
     INPUT: '다른 시장 영향(입력)',
+  },
+  /** §23 지평 점수(`horizon_scoring.py`) — 세 지평은 합산하지 않는다. */
+  scoreHorizon: {
+    INTRADAY: '단타',
+    SWING: '스윙',
+    LONG_TERM: '중장기',
+  },
+  horizonStatus: {
+    SCORED: '점수 산출',
+    INSUFFICIENT_DATA: '근거 부족',
+    BLOCKED: '차단',
+    FUTURE_DATA_BLOCKED: '미래 자료 차단',
+  },
+  /** §23 슬리브(`investment_sleeves.py`) — 투자자 이름은 관점 이름일 뿐 매수 권한이 아니다(관찰 전용). */
+  researchSleeve: {
+    BUFFETT_CORE: '버핏 관점 — 품질·현금흐름',
+    ARK_INNOVATION: 'ARK 관점 — 혁신 성장',
+    BURRY_CONTRARIAN: '버리 관점 — 역발상',
+  },
+  sleeveStatus: {
+    RESEARCH_WATCH: '연구 관찰',
+    NO_MATCH: '해당 없음',
+    INSUFFICIENT_DATA: '근거 부족',
+    FUTURE_DATA_BLOCKED: '미래 자료 차단',
+  },
+  /** 지평 점수·슬리브의 신호·반대 근거·빠진 근거·관문 코드(두 모듈이 내는 코드만). */
+  researchCode: {
+    analysis_pit_cutoff_after_decision_cutoff: '분석 기준 시각이 판단 시각 뒤',
+    ANALYSIS_PIT_AFTER_DECISION_CUTOFF: '분석 기준 시각이 판단 시각 뒤',
+    annual_financials: '연간 재무',
+    annual_revenue_growth: '연 매출 성장',
+    annual_growth_rates: '연간 성장률',
+    capital_allocation_history: '자본 배분 이력',
+    corporate_action_or_critical_disclosure_risk: '자본거래·중대 공시 위험',
+    debt_ratio: '부채비율',
+    debt_ratio_lte_100pct: '부채비율 100% 이하',
+    drawdown_from_high_lte_minus_25pct: '고점 대비 25% 이상 하락',
+    durable_moat_evidence: '지속적 경쟁우위 근거',
+    free_cash_flow: '잉여현금흐름',
+    full_piotroski_coverage: '피오트로스키 9항목 전부',
+    gross_margin: '매출총이익률',
+    gross_margin_gte_30pct: '매출총이익률 30% 이상',
+    lookback_drawdown: '기간 낙폭',
+    per_between_0_and_25: 'PER 0~25',
+    per_lte_12_or_pbr_lte_1_5: 'PER 12 이하 또는 PBR 1.5 이하',
+    per_or_pbr: 'PER 또는 PBR',
+    piotroski_f_score_gte_5: '피오트로스키 5점 이상',
+    piotroski_f_score_gte_7_of_9: '피오트로스키 9점 중 7점 이상',
+    piotroski_survival_check: '피오트로스키 생존 점검',
+    positive_earnings_multiple: '이익 배수 양수',
+    positive_free_cash_flow: '잉여현금흐름 흑자',
+    price_above_sma60: '가격이 60일선 위',
+    product_adoption: '제품 채택 근거',
+    rd_intensity: '연구개발 비중',
+    return_on_assets: '총자산이익률',
+    revenue_growth_gte_20pct: '매출 성장 20% 이상',
+    roa_gte_5pct: 'ROA 5% 이상',
+    sma60_price_confirmation: '60일선 가격 확인',
+    tam_and_unit_economics: '시장 규모·단위 경제성',
+    technicals: '기술지표',
+    technicals_and_fresh_price: '기술지표·신선한 시세',
+    fresh_session_aware_price: '세션 반영 신선한 시세',
+    investor_flow_or_sector_relative_strength: '투자자 수급 또는 섹터 상대강도',
+    intraday_trade_value_or_volume: '장중 거래대금·거래량',
+    trade_value_for_comparable_liquidity: '비교 가능한 거래대금',
+    at_least_two_moving_averages: '이동평균 2개 이상',
+    sma5_sma20_or_rsi14: '5·20일선 또는 RSI14',
+    rsi_volatility_or_252d_range: 'RSI·변동성 또는 52주 범위',
+    business_or_filing_evidence: '사업·공시 근거',
+    candidate_catalyst_or_filing_evidence: '후보 촉매·공시 근거',
+    debt_current_ratio_or_net_debt: '부채·유동비율 또는 순부채',
+    piotroski_coverage_below_6_of_9: '피오트로스키 관측 6항목 미만',
+    piotroski_fcf_roa_or_cash_conversion: '피오트로스키 현금흐름·ROA·현금전환',
+    piotroski_unobserved_components: '피오트로스키 관측 안 된 항목',
+    positive_per_or_pbr: 'PER·PBR 양수',
+    FRESH_SESSION_PRICE_REQUIRED: '세션 신선 시세 필요',
+    INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED: '장중 유동성 근거 필요',
+    INTRADAY_TIMING_EVIDENCE_REQUIRED: '장중 타이밍 근거 필요',
+    CANDIDATE_LIQUIDITY_OR_SPREAD_RISK: '유동성·호가 스프레드 위험',
+    EXTREME_ATR_RELATIVE_TO_PRICE: '가격 대비 변동폭 과다',
+    THIN_FLOAT_GAP_RISK: '유통 주식 적음 — 갭 위험',
+    CRITICAL_EXTRACTIVE_FILING_FINDING: '공시 원문에서 중대 사항',
+    GRADE_A_REQUIRES_BROADER_INDEPENDENT_EVIDENCE: 'A 등급은 더 넓은 독립 근거 필요',
+    RECENT_DILUTION_REQUIRES_CAPITAL_RAISE_REVIEW: '최근 희석 — 자금조달 검토 필요',
+    RECENT_MATERIAL_DILUTION_OR_REFIX: '최근 중대 희석·리픽싱',
+    VERIFIED_EXTENDED_SESSION_GAP_DOWN_GTE_4PCT: '확인된 시간외 4% 이상 하락',
+    VERIFIED_EXTENDED_SESSION_GAP_DOWN_GTE_8PCT: '확인된 시간외 8% 이상 하락',
   },
 };
 

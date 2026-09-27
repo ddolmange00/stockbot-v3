@@ -543,14 +543,27 @@ pub struct Holdings {
 /// `us_sector_etf_holdings.v1`.
 const HOLDINGS_SCHEMA: &str = "us_sector_etf_holdings.v1";
 
+/// `kr_sector_etf_holdings.v1` — the KR mirror (`scripts/ops/data_jobs/sector_etf_holdings.py`).
+const KR_HOLDINGS_SCHEMA: &str = "kr_sector_etf_holdings.v1";
+
 /// Parses the SPDR holdings observation.
 pub fn parse_holdings(bytes: &[u8]) -> Result<Holdings, String> {
+    parse_holdings_of(bytes, HOLDINGS_SCHEMA, "utc_date")
+}
+
+/// Parses the KR sector-ETF holdings observation (same shape; its date is
+/// the KST day it was read, `kst_date`).
+pub fn parse_kr_holdings(bytes: &[u8]) -> Result<Holdings, String> {
+    parse_holdings_of(bytes, KR_HOLDINGS_SCHEMA, "kst_date")
+}
+
+fn parse_holdings_of(bytes: &[u8], schema: &str, date_key: &str) -> Result<Holdings, String> {
     let document: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let object = document
         .as_object()
         .ok_or_else(|| "문서가 객체가 아님".to_string())?;
-    if object.get("schema").and_then(Value::as_str) != Some(HOLDINGS_SCHEMA) {
-        return Err(format!("schema 가 {HOLDINGS_SCHEMA} 이 아님"));
+    if object.get("schema").and_then(Value::as_str) != Some(schema) {
+        return Err(format!("schema 가 {schema} 이 아님"));
     }
     let raw_funds = object
         .get("funds")
@@ -615,7 +628,7 @@ pub fn parse_holdings(bytes: &[u8]) -> Result<Holdings, String> {
     }
     Ok(Holdings {
         stamp: Stamp {
-            as_of: object.get("utc_date").and_then(Value::as_str).and_then(ymd),
+            as_of: object.get(date_key).and_then(Value::as_str).and_then(ymd),
             fetched_at: object
                 .get("generated_at_utc")
                 .and_then(Value::as_str)

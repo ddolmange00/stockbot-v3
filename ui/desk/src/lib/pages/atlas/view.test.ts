@@ -22,7 +22,7 @@ describe('연결 강조(#13) — 골든', () => {
     const at = d.nodes.findIndex((n) => n.code === '005930');
     const c = connected(d, at);
     expect(codes(d, c.nodes)).toEqual(['000660', '005930', '042700']);
-    expect(c.byKind).toEqual({ SECTOR: 2, LINKED: 1 });
+    expect(c.byKind).toEqual({ SECTOR: 2, SECTOR_ETF: 0, LINKED: 1 }); // 139260 의 다른 종목(000660)은 두 펀드에 들어 잇지 않음
     expect(c.external).toEqual([{ relation_id: '005930-NVDA-SEMI_DEMAND', market: 'US', code: 'NVDA', label: '반도체 수요 연계' }]);
     expect(c.nodes.size).toBeLessThan(d.nodes.length);
   });
@@ -44,11 +44,18 @@ describe('연결 강조(#13) — 골든', () => {
     expect(c.byKind).toEqual({ SECTOR: 2, INDUSTRY: 0, SECTOR_ETF: 2, LINKED: 0 });
   });
 
-  it('미지원 연결 종류(국장 세부 업종·섹터 ETF)는 쓰지 않는다 — 같은 null 열이 연결이 되지 않게', () => {
+  it('미지원 연결 종류(국장 세부 업종)는 쓰지 않는다 — 같은 null 열이 연결이 되지 않게', () => {
     const d = map('atlasMapKr');
-    expect(d.link_kinds.filter((k) => k.status === 'UNSUPPORTED').map((k) => k.kind)).toEqual(['INDUSTRY', 'SECTOR_ETF']);
+    expect(d.link_kinds.filter((k) => k.status === 'UNSUPPORTED').map((k) => k.kind)).toEqual(['INDUSTRY']);
     const at = d.nodes.findIndex((n) => n.code === '035720');
     expect(codes(d, connected(d, at).nodes)).toEqual(['035720']);
+  });
+
+  it('국장 섹터 ETF(§23): 한 펀드에 든 종목끼리 잇고, 두 펀드에 든 종목은 어느 쪽에도 잇지 않는다', () => {
+    const d = map('atlasMapKr');
+    const at = d.nodes.findIndex((n) => n.code === '005380');
+    expect(connected(d, at).byKind.SECTOR_ETF).toBe(1);
+    expect(d.nodes.find((n) => n.code === '000660')?.fund).toBeNull();
   });
 });
 

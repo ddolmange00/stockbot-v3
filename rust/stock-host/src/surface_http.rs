@@ -44,6 +44,7 @@ pub mod hub;
 pub mod market_context;
 pub mod materializer;
 pub mod models;
+pub mod refdata;
 pub mod runtime;
 pub mod server;
 pub mod session_briefs;

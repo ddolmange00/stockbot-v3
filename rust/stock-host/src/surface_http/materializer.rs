@@ -601,6 +601,9 @@ pub struct Materializer {
     system: SystemReader,
     /// The market-specific session briefs (§15 note 2026-09-27).
     session_briefs: SessionBriefs,
+    /// The reference-data producers' files (§23): the symbol dictionary and
+    /// the sector-flow additions.
+    refdata: super::refdata::RefFiles,
 }
 
 impl Materializer {
@@ -623,6 +626,7 @@ impl Materializer {
             toss: TossReader::new(root),
             system: SystemReader::new(root),
             session_briefs: SessionBriefs::new(root),
+            refdata: super::refdata::RefFiles::new(root),
         }
     }
 
@@ -657,12 +661,17 @@ impl Materializer {
     pub fn tick(&mut self, now_us: i64) -> TickReport {
         let changed = self.importer.poll_at(now_us);
         let mut report = TickReport::default();
+        let dictionary_changed = self.refdata.poll();
         let masters_changed = self.first
+            || dictionary_changed
             || changed.contains(SourceId::KisSectorMaster)
             || changed.contains(SourceId::UsUniverseMaster);
         if masters_changed {
             let s = &self.importer.sources;
-            self.names = Arc::new(NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome));
+            self.names = Arc::new(
+                NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome)
+                    .with_dictionary(self.refdata.dictionary()),
+            );
             *self
                 .store
                 .names
@@ -731,6 +740,12 @@ impl Materializer {
             (built, ctx.memory.clone(), briefing::ai_date(&view))
         };
         self.onsets = onsets;
+        if let Some((_, flow)) = built
+            .iter_mut()
+            .find(|(model, _)| *model == Model::SectorFlow)
+        {
+            self.refdata.augment_sector_flow(flow);
+        }
         built.push((
             Model::MarketContext,
             market_context::market_context(&self.lake, now_us),

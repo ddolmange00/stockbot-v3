@@ -157,6 +157,21 @@ impl NameIndex {
         }
     }
 
+    /// Adds the symbol dictionary's names (`symbol_dictionary.v1` — ETFs,
+    /// ETNs, ETPs and names the two masters leave out) **behind** the masters:
+    /// a master name always wins.
+    pub fn with_dictionary(
+        mut self,
+        dictionary: Option<&super::refdata::SymbolDictionary>,
+    ) -> NameIndex {
+        for (market, code, name) in dictionary.map(|d| d.entries.as_slice()).unwrap_or_default() {
+            self.names
+                .entry((*market, code.clone()))
+                .or_insert_with(|| name.clone());
+        }
+        self
+    }
+
     /// The name of `code` and the market it was found in; `market` narrows
     /// the lookup (`None` = KR, then US).
     pub fn resolve(

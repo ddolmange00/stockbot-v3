@@ -1,0 +1,95 @@
+{
+ "schema": "kr_sector_etf_holdings.v1",
+ "kst_date": "2026-09-02",
+ "generated_at_utc": "2026-09-02T10:00:00Z",
+ "source": "KIS ETF 구성종목시세(FHKST121600C0)",
+ "family": "fixture",
+ "role": "OBSERVATION_ONLY_NOT_SECTOR_SSOT",
+ "decision_weight": 0.0,
+ "analysis_unit": "DAY_LEVEL",
+ "funds": [
+  {
+   "fund_ticker": "139260",
+   "fund_name": "TIGER 200 IT",
+   "sector_label": null,
+   "as_of": "2026-09-02",
+   "holding_count": 2,
+   "declared_count": 3,
+   "excluded_rows": 1,
+   "holdings": [
+    {
+     "symbol": "005930",
+     "name": "삼성전자",
+     "weight_pct": 25.5
+    },
+    {
+     "symbol": "000660",
+     "name": "SK하이닉스",
+     "weight_pct": 25.5
+    }
+   ]
+  },
+  {
+   "fund_ticker": "139290",
+   "fund_name": "TIGER 200 경기소비재",
+   "sector_label": null,
+   "as_of": "2026-09-02",
+   "holding_count": 3,
+   "declared_count": 4,
+   "excluded_rows": 1,
+   "holdings": [
+    {
+     "symbol": "005380",
+     "name": "현대차",
+     "weight_pct": 25.5
+    },
+    {
+     "symbol": "000270",
+     "name": "기아",
+     "weight_pct": 25.5
+    },
+    {
+     "symbol": "000660",
+     "name": "SK하이닉스",
+     "weight_pct": 25.5
+    }
+   ]
+  }
+ ],
+ "receipts": [
+  {
+   "fund_ticker": "139260",
+   "status": "OK",
+   "reason": null
+  },
+  {
+   "fund_ticker": "139290",
+   "status": "OK",
+   "reason": null
+  },
+  {
+   "fund_ticker": "139270",
+   "status": "EMPTY",
+   "reason": "국장 주식 구성 행 0(뺀 행 1)"
+  },
+  {
+   "fund_ticker": "069500",
+   "status": "NAME_MISMATCH",
+   "reason": "사전 이름 'KODEX 200' 에 '200 IT' 없음"
+  },
+  {
+   "fund_ticker": "999999",
+   "status": "NAME_UNVERIFIED",
+   "reason": "사전 국장 ETF 행에 이 코드 없음"
+  }
+ ],
+ "health": {
+  "status": "PARTIAL",
+  "fund_count": 2,
+  "failed": [
+   "139270",
+   "069500",
+   "999999"
+  ]
+ }
+}

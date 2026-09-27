@@ -1,0 +1,738 @@
+//! Files of the reference-data producers (`scripts/ops/data_jobs/*`,
+//! `plan/UI.md` §23) — read-only, whole-file-then-close, never written here.
+//!
+//! | file | producer | read into |
+//! |---|---|---|
+//! | `data/state/symbol_dictionary.json` (`symbol_dictionary.v1`) | `symbol_dictionary.py` | the name dictionary every model joins ([`NameIndex`] — behind the two masters) |
+//! | `data/observe/investor_flow/KR_market.json` (`market_investor_flow.v1`) | `investor_flow.py --market KR --phase close` | `ui.sector_flow.v1.investor_market` |
+//! | `data/us/observe/finra_short_volume/US_<date>.json` (`finra_short_volume.v1`, latest name) | `investor_flow.py --market US` | `ui.sector_flow.v1.us_short_volume` |
+//! | `data/observe/investor_flow/KR/<S>.json` (`investor_flow.v1`) | `investor_flow.py` | `ui.instrument_overview.v1` overview · flow (per request) |
+//! | `data/observe/company_analysis_scores/<M>_<S>.json` (`company_analysis_scores.v1`) | `analysis_scores.py` | `ui.instrument_overview.v1` overview (per request) |
+//!
+//! Nothing here computes: every number is the producer's, carried with its
+//! unit words and as-of; an absent or refused file is `null` + why. The US has
+//! no investor-type flow source at all (exchanges and FINRA publish none) —
+//! that is said, and the FINRA off-exchange short volume is carried as its
+//! own labelled axis, never as "flows".
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+
+use super::analysis::Instrument;
+use super::briefing::utc_time;
+use super::envelope::SourceFile;
+use super::filecache::CachedFile;
+use super::models::ModelOutput;
+use crate::legacy_import::py::rfc3339_micros;
+use crate::legacy_import::{Outcome, SourceStatus};
+
+/// The symbol dictionary.
+pub const DICTIONARY_REL: &str = "data/state/symbol_dictionary.json";
+/// The KR market investor-flow totals.
+pub const KR_MARKET_FLOW_REL: &str = "data/observe/investor_flow/KR_market.json";
+/// The FINRA short-volume folder (one file per US session).
+pub const FINRA_DIR_REL: &str = "data/us/observe/finra_short_volume";
+
+const DICTIONARY_SCHEMA: &str = "symbol_dictionary.v1";
+const MARKET_FLOW_SCHEMA: &str = "market_investor_flow.v1";
+const FINRA_SCHEMA: &str = "finra_short_volume.v1";
+const INVESTOR_SCHEMA: &str = "investor_flow.v1";
+const SCORES_SCHEMA: &str = "company_analysis_scores.v1";
+
+/// Board rows `ui.sector_flow.v1.investor_market` carries (the latest, oldest first).
+const MARKET_FLOW_ROWS: usize = 20;
+/// Daily rows the flow tab carries (the latest, oldest first).
+const DAILY_ROWS: usize = 30;
+/// Investor groups carried from a flow row (`<group>_net_qty` · `<group>_net_value`).
+const GROUPS: [&str; 7] = [
+    "foreign",
+    "institution",
+    "individual",
+    "pension",
+    "investment_trust",
+    "private_fund",
+    "other_corporation",
+];
+
+/// `ui.sector_flow.v1.us_flows_blank_reason` — why the US has no flows.
+pub const US_FLOWS_REASON: &str = "미장 투자자 유형별 순매수 공개 원천 없음 — 거래소·FINRA 가 외국인·기관·개인 구분 매매를 공표하지 않음(13F 는 분기 보유 잔고·45일 지연 — 흐름 아님). FINRA 장외 공매도 거래량은 별도 축(us_short_volume)";
+const US_INVESTOR_REASON: &str = "외국인·기관 — 미장은 투자자 유형별 순매수 공개 원천 없음(거래소·FINRA 미공표) · 공매도 거래량(FINRA)은 수급·가격 탭";
+const KR_INVESTOR_MISSING: &str =
+    "외국인·기관 — 종목 수급 파일 없음(investor_flow 작업이 이 종목을 아직 쓰지 않음)";
+const KR_MARKET_MISSING: &str =
+    "국장 시장 투자자 수급 파일 없음(investor_flow 작업 --phase close 미가동)";
+const FINRA_MISSING: &str = "FINRA 공매도 거래량 파일 없음(investor_flow 작업 --market US 미가동)";
+const DICTIONARY_MISSING: &str =
+    "종목명 사전 없음(symbol_dictionary 작업 미가동) — 두 검색 마스터만";
+const SCORES_MISSING: &str = "저장 파일 없음(analysis_scores 작업이 이 종목을 아직 쓰지 않음)";
+
+// ── the symbol dictionary ───────────────────────────────────────────────────
+
+/// `symbol_dictionary.v1` reduced to what the name index joins.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SymbolDictionary {
+    /// `(market, code, name)` — KR name, US Korean name else English name.
+    pub entries: Vec<(&'static str, String, String)>,
+    /// Held or universe symbols the producer could not name.
+    pub unresolved: Vec<(String, String)>,
+}
+
+/// Parses `symbol_dictionary.v1`. A row without any name is left out (the
+/// code is never turned into a name here).
+pub fn parse_dictionary(bytes: &[u8]) -> Result<SymbolDictionary, String> {
+    let doc: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let doc = doc.as_object().ok_or("문서가 객체가 아님")?;
+    if doc.get("schema").and_then(Value::as_str) != Some(DICTIONARY_SCHEMA) {
+        return Err(format!("schema 가 {DICTIONARY_SCHEMA} 이 아님"));
+    }
+    let columns: Vec<&str> = doc
+        .get("columns")
+        .and_then(Value::as_array)
+        .map(|c| c.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if columns.get(..2) != Some(&["name", "name_en"][..]) {
+        return Err("columns 가 [name, name_en, …] 이 아님".to_string());
+    }
+    let mut entries = Vec::new();
+    for market in ["KR", "US"] {
+        let rows = doc
+            .get("markets")
+            .and_then(|m| m.get(market))
+            .and_then(|m| m.get("rows"))
+            .and_then(Value::as_object);
+        for (code, row) in rows.into_iter().flatten() {
+            let text = |i: usize| {
+                row.get(i)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+            };
+            if let Some(name) = text(0).or_else(|| text(1)) {
+                let code = if market == "US" {
+                    code.trim().to_uppercase()
+                } else {
+                    code.trim().to_string()
+                };
+                entries.push((market, code, name.to_string()));
+            }
+        }
+    }
+    let unresolved = doc
+        .get("coverage")
+        .and_then(|c| c.get("unresolved"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|u| {
+            Some((
+                u.get("market")?.as_str()?.to_string(),
+                u.get("symbol")?.as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    Ok(SymbolDictionary {
+        entries,
+        unresolved,
+    })
+}
+
+// ── the sector-flow files ───────────────────────────────────────────────────
+
+fn number(value: Option<&Value>) -> Value {
+    value
+        .filter(|v| v.as_f64().is_some_and(f64::is_finite))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn time_of(value: Option<&Value>) -> Value {
+    value
+        .and_then(Value::as_str)
+        .and_then(|t| utc_time(t).ok())
+        .map_or(Value::Null, Value::String)
+}
+
+fn text(value: Option<&Value>) -> Value {
+    value
+        .filter(|v| v.is_string() || v.is_boolean())
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// One investor-flow row: the date and each group's net quantity and value.
+fn flow_row(row: &Map<String, Value>) -> Value {
+    let mut out = Map::new();
+    out.insert("date".into(), text(row.get("date")));
+    for group in GROUPS {
+        for kind in ["qty", "value"] {
+            let key = format!("{group}_net_{kind}");
+            let value = number(row.get(&key));
+            out.insert(key, value);
+        }
+    }
+    Value::Object(out)
+}
+
+fn last_rows(rows: Option<&Value>, keep: usize) -> (Vec<Value>, usize) {
+    let all: Vec<&Map<String, Value>> = rows
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .collect();
+    let total = all.len();
+    let start = total.saturating_sub(keep);
+    (all[start..].iter().map(|r| flow_row(r)).collect(), total)
+}
+
+fn schema_object<'a>(doc: &'a Value, schema: &str) -> Result<&'a Map<String, Value>, String> {
+    let object = doc.as_object().ok_or("문서가 객체가 아님")?;
+    if object.get("schema").and_then(Value::as_str) != Some(schema) {
+        return Err(format!("schema 가 {schema} 이 아님"));
+    }
+    Ok(object)
+}
+
+/// `market_investor_flow.v1` → the `investor_market` block (without `status`).
+pub fn parse_market_flow(bytes: &[u8]) -> Result<Value, String> {
+    let doc: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let doc = schema_object(&doc, MARKET_FLOW_SCHEMA)?;
+    let boards: Vec<Value> = doc
+        .get("boards")
+        .and_then(Value::as_array)
+        .ok_or("boards 가 배열이 아님")?
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|board| {
+            let (rows, total) = last_rows(board.get("rows"), MARKET_FLOW_ROWS);
+            json!({
+                "board": text(board.get("board")),
+                "source": text(board.get("source")),
+                "through_session": text(board.get("through_session")),
+                "rows": rows,
+                "rows_total_count": total,
+                "dropped_unsettled": number(board.get("dropped_unsettled")),
+                "blank_reason": text(board.get("blank_reason")),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "market": "KR",
+        "source": "KIS 시장별 투자자매매동향(일별, FHPTJ04040000)",
+        "generated_at": time_of(doc.get("generated_at_utc")),
+        "through_session": text(doc.get("through_session")),
+        "qty_unit": text(doc.get("qty_unit")),
+        "qty_unit_verified": doc.get("qty_unit_verified").and_then(Value::as_bool).unwrap_or(false),
+        "value_unit": text(doc.get("value_unit")),
+        "value_unit_verified": doc.get("value_unit_verified").and_then(Value::as_bool).unwrap_or(false),
+        "unit_note": text(doc.get("unit_note")),
+        "boards": boards,
+    }))
+}
+
+/// `finra_short_volume.v1` → the `us_short_volume` block (per-symbol rows left out).
+pub fn parse_finra(bytes: &[u8]) -> Result<Value, String> {
+    let doc: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let doc = schema_object(&doc, FINRA_SCHEMA)?;
+    let totals = doc.get("totals").and_then(Value::as_object);
+    let pick = |key: &str| number(totals.and_then(|t| t.get(key)));
+    let sectors = doc.get("sectors").and_then(Value::as_array).map(|rows| {
+        rows.iter()
+            .filter_map(Value::as_object)
+            .map(|row| {
+                json!({
+                    "sector": text(row.get("sector")),
+                    "symbols": number(row.get("symbols")),
+                    "short_volume": number(row.get("short_volume")),
+                    "total_volume": number(row.get("total_volume")),
+                    "short_ratio": number(row.get("short_ratio")),
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    Ok(json!({
+        "market": "US",
+        "trade_date": text(doc.get("trade_date")),
+        "generated_at": time_of(doc.get("generated_at_utc")),
+        "source": text(doc.get("source")),
+        "basis": text(doc.get("basis")),
+        "totals": {
+            "symbols": pick("symbols"),
+            "short_volume": pick("short_volume"),
+            "total_volume": pick("total_volume"),
+            "short_ratio": pick("short_ratio"),
+            "universe_symbols": pick("universe_symbols"),
+            "missing_symbols": pick("missing_symbols"),
+        },
+        "sectors": sectors,
+        "sector_source": text(doc.get("sector_source")),
+        "sectors_blank_reason": text(doc.get("sectors_blank_reason")),
+    }))
+}
+
+/// The reference files the importer thread polls every tick (changed files only).
+#[derive(Debug)]
+pub struct RefFiles {
+    root: PathBuf,
+    dictionary: CachedFile<SymbolDictionary>,
+    kr_market: CachedFile<Value>,
+    finra: CachedFile<Value>,
+    finra_dir_error: Option<String>,
+}
+
+impl RefFiles {
+    /// The files below `root`; nothing is read until [`RefFiles::poll`].
+    pub fn new(root: &Path) -> RefFiles {
+        RefFiles {
+            root: root.to_path_buf(),
+            dictionary: CachedFile::new(root, DICTIONARY_REL),
+            kr_market: CachedFile::new(root, KR_MARKET_FLOW_REL),
+            finra: CachedFile::new(root, &format!("{FINRA_DIR_REL}/US_<date>.json")),
+            finra_dir_error: None,
+        }
+    }
+
+    /// The latest `US_YYYY-MM-DD.json` name of the FINRA folder.
+    fn latest_finra(&mut self) -> Option<String> {
+        let entries = match std::fs::read_dir(self.root.join(FINRA_DIR_REL)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.finra_dir_error = None;
+                return None;
+            }
+            Err(error) => {
+                self.finra_dir_error = Some(format!("{FINRA_DIR_REL}: {error}"));
+                return None;
+            }
+        };
+        self.finra_dir_error = None;
+        entries
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| {
+                name.len() == "US_YYYY-MM-DD.json".len()
+                    && name.starts_with("US_")
+                    && name.ends_with(".json")
+                    && chrono::NaiveDate::parse_from_str(&name[3..13], "%Y-%m-%d").is_ok()
+            })
+            .max()
+    }
+
+    /// Re-reads what changed. Returns whether the dictionary changed (the
+    /// name index is rebuilt then).
+    pub fn poll(&mut self) -> bool {
+        let dictionary = self.dictionary.poll(parse_dictionary);
+        self.kr_market.poll(parse_market_flow);
+        if let Some(name) = self.latest_finra() {
+            let rel = format!("{FINRA_DIR_REL}/{name}");
+            let root = self.root.clone();
+            self.finra.retarget(&root, &rel);
+            self.finra.poll(parse_finra);
+        } else {
+            let root = self.root.clone();
+            self.finra
+                .retarget(&root, &format!("{FINRA_DIR_REL}/US_<date>.json"));
+            self.finra.poll(parse_finra);
+        }
+        dictionary
+    }
+
+    /// The dictionary, when it was read.
+    pub fn dictionary(&self) -> Option<&SymbolDictionary> {
+        self.dictionary.outcome.loaded()
+    }
+
+    /// The dictionary's `source.files[]` entry.
+    pub fn dictionary_file(&self) -> SourceFile {
+        self.dictionary
+            .source_file("symbol_dictionary", DICTIONARY_MISSING)
+    }
+
+    fn block(file: &CachedFile<Value>, missing: &str) -> Value {
+        match &file.outcome {
+            Outcome::Loaded(value) => {
+                let mut out = value.clone();
+                out["status"] = json!("OK");
+                out["blank_reason"] = Value::Null;
+                out
+            }
+            Outcome::Missing => json!({"status": "MISSING", "blank_reason": missing}),
+            Outcome::Unreadable(reason) => json!({"status": "UNREADABLE", "blank_reason": reason}),
+        }
+    }
+
+    /// Adds the KR market investor totals and the US FINRA short-volume axis
+    /// to `ui.sector_flow.v1`, and says why the US has no flows.
+    pub fn augment_sector_flow(&self, output: &mut ModelOutput) {
+        let Some(data) = output.data.as_object_mut() else {
+            return;
+        };
+        data.insert(
+            "investor_market".into(),
+            Self::block(&self.kr_market, KR_MARKET_MISSING),
+        );
+        let mut finra = Self::block(&self.finra, FINRA_MISSING);
+        if let Some(error) = &self.finra_dir_error {
+            finra = json!({"status": "UNREADABLE", "blank_reason": error});
+        }
+        data.insert("us_short_volume".into(), finra);
+        data.insert("us_flows_blank_reason".into(), json!(US_FLOWS_REASON));
+        output.files.push(
+            self.kr_market
+                .source_file("kr_market_investor_flow", KR_MARKET_MISSING),
+        );
+        output.files.push(
+            self.finra
+                .source_file("us_finra_short_volume", FINRA_MISSING),
+        );
+    }
+}
+
+// ── per-instrument side files (read when requested) ─────────────────────────
+
+/// One side file as a request read it.
+pub fn read_side(
+    root: &Path,
+    rel: String,
+    name: &'static str,
+    schema: &str,
+    missing: &str,
+) -> (Option<Map<String, Value>>, SourceFile) {
+    let path = root.join(&rel);
+    let file = |status, reason: Option<String>, mtime| SourceFile {
+        name,
+        path: rel.clone(),
+        mtime,
+        status,
+        blank_reason: reason,
+    };
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (
+                None,
+                file(SourceStatus::Missing, Some(missing.to_string()), None),
+            );
+        }
+        Err(error) => {
+            return (
+                None,
+                file(
+                    SourceStatus::Unreadable,
+                    Some(format!(
+                        "지금 읽을 수 없음(생산자 교체 중일 수 있음) — {error}"
+                    )),
+                    None,
+                ),
+            );
+        }
+    };
+    let mtime = std::fs::metadata(&path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(crate::legacy_import::system_time_us)
+        .and_then(rfc3339_micros);
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(doc)) if doc.get("schema").and_then(Value::as_str) == Some(schema) => {
+            (Some(doc), file(SourceStatus::Ok, None, mtime))
+        }
+        Ok(_) => (
+            None,
+            file(
+                SourceStatus::Unreadable,
+                Some(format!("schema 가 {schema} 이 아님")),
+                mtime,
+            ),
+        ),
+        Err(error) => (
+            None,
+            file(
+                SourceStatus::Unreadable,
+                Some(format!("JSON 아님 — {error}")),
+                mtime,
+            ),
+        ),
+    }
+}
+
+/// What the overview and flow tabs add from the side files.
+#[derive(Debug, Default)]
+pub struct InstrumentExtras {
+    /// `horizon_scores` (overview) or `null`.
+    pub horizon: Value,
+    /// `sleeves` (overview) or `null`.
+    pub sleeves: Value,
+    /// Why the two are `null`.
+    pub scores_reason: Option<(String, String)>,
+    /// `investor_latest` (overview) or `null`.
+    pub investor_latest: Value,
+    /// `investor_estimate` (overview · flow) or `null`.
+    pub investor_estimate: Value,
+    /// `investor_daily` (flow) or `null`.
+    pub investor_daily: Value,
+    /// Why the investor blocks are `null`.
+    pub investor_reason: Option<String>,
+    /// The side files read.
+    pub files: Vec<SourceFile>,
+}
+
+fn scores_rel(inst: &Instrument) -> String {
+    format!(
+        "data/observe/company_analysis_scores/{}_{}.json",
+        inst.market, inst.symbol
+    )
+}
+
+fn investor_rel(inst: &Instrument) -> String {
+    format!("data/observe/investor_flow/KR/{}.json", inst.symbol)
+}
+
+/// The stored horizon scores and sleeves, when they rest on the analysis
+/// `analysis_id` the request read.
+fn score_blocks(
+    doc: Option<&Map<String, Value>>,
+    analysis_id: Option<&str>,
+) -> (Value, Value, Option<(String, String)>) {
+    let Some(doc) = doc else {
+        return (
+            Value::Null,
+            Value::Null,
+            Some((
+                format!("지평 점수 — {SCORES_MISSING}"),
+                format!("슬리브 신호·반대 근거 — {SCORES_MISSING}"),
+            )),
+        );
+    };
+    let stored = doc
+        .get("analysis")
+        .and_then(|a| a.get("analysis_id"))
+        .and_then(Value::as_str);
+    if stored.is_none() || stored != analysis_id {
+        let why = format!(
+            "저장 파일의 분석 {} ≠ 지금 정본 {} — 재산출 대기",
+            stored.unwrap_or("없음"),
+            analysis_id.unwrap_or("없음")
+        );
+        return (
+            Value::Null,
+            Value::Null,
+            Some((
+                format!("지평 점수 — {why}"),
+                format!("슬리브 신호·반대 근거 — {why}"),
+            )),
+        );
+    }
+    let horizon = doc
+        .get("horizon_decision_scores")
+        .and_then(Value::as_object);
+    let horizon_value = horizon.map_or(Value::Null, |h| {
+        json!({
+            "schema_version": text(h.get("schema_version")),
+            "authority": text(h.get("authority")),
+            "aggregation_rule": text(h.get("aggregation_rule")),
+            "cutoffs": h.get("cutoffs").cloned().unwrap_or(Value::Null),
+            "pit_cutoff": time_of(h.get("pit_cutoff")),
+            "decision_cutoff": time_of(h.get("decision_cutoff")),
+            "price_receipt": h.get("price_receipt").and_then(Value::as_object).map_or(Value::Null, |r| json!({
+                "value": number(r.get("value")),
+                "as_of": time_of(r.get("as_of")),
+                "source": text(r.get("source")),
+                "status": text(r.get("status")),
+                "stale": r.get("stale").and_then(Value::as_bool),
+            })),
+            "scores": h.get("scores").cloned().unwrap_or(Value::Null),
+            "generated_at": time_of(doc.get("generated_at_utc")),
+            "formula_revision": text(doc.get("formula_revision")),
+        })
+    });
+    let sleeves = doc
+        .get("investment_sleeves")
+        .and_then(Value::as_array)
+        .map_or(Value::Null, |rows| {
+            Value::Array(
+                rows.iter()
+                    .filter_map(Value::as_object)
+                    .map(|row| {
+                        json!({
+                            "sleeve": text(row.get("sleeve")),
+                            "status": text(row.get("status")),
+                            "score": number(row.get("score")),
+                            "observed_signals": row.get("observed_signals").cloned().unwrap_or(json!([])),
+                            "counter_evidence": row.get("counter_evidence").cloned().unwrap_or(json!([])),
+                            "missing_capabilities": row.get("missing_capabilities").cloned().unwrap_or(json!([])),
+                            "authority": text(row.get("authority")),
+                        })
+                    })
+                    .collect(),
+            )
+        });
+    (horizon_value, sleeves, None)
+}
+
+fn investor_blocks(doc: Option<&Map<String, Value>>) -> (Value, Value, Value, Option<String>) {
+    let Some(doc) = doc else {
+        return (
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Some(KR_INVESTOR_MISSING.to_string()),
+        );
+    };
+    let daily = doc.get("daily").and_then(Value::as_object);
+    let (latest, daily_value) = match daily {
+        Some(d) => {
+            let (rows, total) = last_rows(d.get("rows"), DAILY_ROWS);
+            let head = json!({
+                "source": text(d.get("source")),
+                "decomposed": d.get("decomposed").and_then(Value::as_bool),
+                "through_session": text(d.get("through_session")),
+                "value_unit": text(d.get("value_unit")),
+                "value_unit_note": text(d.get("value_unit_note")),
+                "qty_unit": text(d.get("qty_unit")),
+            });
+            let latest = rows.last().map_or(Value::Null, |row| {
+                let mut out = head.clone();
+                if let (Some(o), Some(r)) = (out.as_object_mut(), row.as_object()) {
+                    o.extend(r.clone());
+                }
+                out
+            });
+            let mut all = head;
+            all["rows"] = Value::Array(rows);
+            all["rows_total_count"] = json!(total);
+            (latest, all)
+        }
+        None => (Value::Null, Value::Null),
+    };
+    let estimate = doc
+        .get("intraday_estimate")
+        .and_then(Value::as_object)
+        .map_or(Value::Null, |e| {
+            json!({
+                "session_date": text(e.get("session_date")),
+                "observed_at": time_of(e.get("observed_at_utc")),
+                "source": text(e.get("source")),
+                "basis": text(e.get("basis")),
+                "qty_unit": text(e.get("qty_unit")),
+                "rows": e.get("rows").cloned().unwrap_or(json!([])),
+            })
+        });
+    let reason = latest.is_null().then(|| {
+        doc.get("daily_blank_reason")
+            .and_then(Value::as_str)
+            .map_or_else(
+                || "외국인·기관 — 종목 수급 파일에 정산된 일별 행 없음".to_string(),
+                |r| format!("외국인·기관 — {r}"),
+            )
+    });
+    (latest, estimate, daily_value, reason)
+}
+
+/// Reads the side files of `inst` for the overview (`scores` true) or flow tab.
+pub fn instrument_extras(
+    root: &Path,
+    inst: &Instrument,
+    analysis_id: Option<&str>,
+    scores: bool,
+) -> InstrumentExtras {
+    let mut out = InstrumentExtras::default();
+    if scores {
+        let (doc, file) = read_side(
+            root,
+            scores_rel(inst),
+            "company_analysis_scores",
+            SCORES_SCHEMA,
+            SCORES_MISSING,
+        );
+        let (horizon, sleeves, reason) = score_blocks(doc.as_ref(), analysis_id);
+        out.horizon = horizon;
+        out.sleeves = sleeves;
+        out.scores_reason = reason;
+        out.files.push(file);
+    }
+    if inst.market == "KR" {
+        let (doc, file) = read_side(
+            root,
+            investor_rel(inst),
+            "investor_flow",
+            INVESTOR_SCHEMA,
+            KR_INVESTOR_MISSING,
+        );
+        let (latest, estimate, daily, reason) = investor_blocks(doc.as_ref());
+        out.investor_latest = latest;
+        out.investor_estimate = estimate;
+        out.investor_daily = daily;
+        out.investor_reason = reason;
+        out.files.push(file);
+    } else {
+        out.investor_reason = Some(US_INVESTOR_REASON.to_string());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dictionary_row_without_any_name_is_left_out() {
+        let bytes = br#"{"schema":"symbol_dictionary.v1","columns":["name","name_en","board","kind"],
+            "markets":{"KR":{"rows":{"069500":["KODEX 200",null,"KOSPI","ETF"]}},
+                       "US":{"rows":{"tsll":[null,"Direxion Daily TSLA Bull 2X","NASDAQ","ETP"],"NONAME":[null,null,"NYSE","ETP"]}}},
+            "coverage":{"unresolved":[{"market":"US","symbol":"ZZZZ"}]}}"#;
+        let dict = parse_dictionary(bytes).unwrap();
+        assert_eq!(
+            dict.entries,
+            vec![
+                ("KR", "069500".to_string(), "KODEX 200".to_string()),
+                (
+                    "US",
+                    "TSLL".to_string(),
+                    "Direxion Daily TSLA Bull 2X".to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            dict.unresolved,
+            vec![("US".to_string(), "ZZZZ".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_master_name_wins_over_the_dictionary() {
+        use crate::legacy_import::universe::parse_kr;
+        use crate::surface_http::briefing::NameIndex;
+        let kr = parse_kr(
+            r#"{"markets":{"KOSPI":{"005930":["삼성전자","ST","0027","0013","0000"]}}}"#.as_bytes(),
+        )
+        .unwrap();
+        let dict = parse_dictionary(
+            r#"{"schema":"symbol_dictionary.v1","columns":["name","name_en","board","kind"],
+                "markets":{"KR":{"rows":{"005930":["사전 이름",null,"KOSPI","STOCK"],"069500":["KODEX 200",null,"KOSPI","ETF"]}},
+                           "US":{"rows":{"TSLL":["테슬라 2배",null,"NASDAQ","ETP"]}}}}"#
+                .as_bytes(),
+        )
+        .unwrap();
+        let names =
+            NameIndex::build(&Outcome::Loaded(kr), &Outcome::Missing).with_dictionary(Some(&dict));
+        assert_eq!(names.resolve(Some("KR"), "005930").unwrap().0, "삼성전자");
+        assert_eq!(names.resolve(Some("KR"), "069500").unwrap().0, "KODEX 200");
+        assert_eq!(names.resolve(Some("US"), "TSLL").unwrap().0, "테슬라 2배");
+        assert!(names.resolve(Some("US"), "ZZZZ").is_err());
+    }
+
+    #[test]
+    fn scores_of_another_analysis_are_not_shown() {
+        let doc: Map<String, Value> = serde_json::from_str(
+            r#"{"schema":"company_analysis_scores.v1","analysis":{"analysis_id":"r1"},
+                "horizon_decision_scores":{"scores":{}},"investment_sleeves":[]}"#,
+        )
+        .unwrap();
+        let (h, s, why) = score_blocks(Some(&doc), Some("r2"));
+        assert!(h.is_null() && s.is_null());
+        assert!(why.unwrap().0.contains("r1"));
+        let (h, _, why) = score_blocks(Some(&doc), Some("r1"));
+        assert!(h.is_object() && why.is_none());
+    }
+}

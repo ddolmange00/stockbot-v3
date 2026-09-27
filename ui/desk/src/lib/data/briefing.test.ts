@@ -90,9 +90,22 @@ describe('ui.sector_flow.v1', () => {
     expect(f.boards?.map((b) => b.board)).toEqual(['KOSPI', 'KOSDAQ']);
   });
 
-  it('미장 수급 = null + 사유(화면 "미지원")', () => {
+  it('미장 수급 = null + 사유(화면 "미지원") — FINRA 공매도 거래량은 수급이 아닌 별도 축(§23)', () => {
     expect(env.data.us_flows).toBeNull();
-    expect(env.data.us_flows_blank_reason).toBe('미장 투자자 수급 원천 없음');
+    expect(env.data.us_flows_blank_reason).toContain('미장 투자자 유형별 순매수 공개 원천 없음');
+    const sv = env.data.us_short_volume;
+    expect(sv?.status).toBe('OK');
+    expect(sv?.basis).toContain('투자자 유형별 순매수가 아니다');
+    expect(sv?.sectors).toBeNull();
+    expect(sv?.sectors_blank_reason).not.toBeNull();
+  });
+
+  it('국장 시장 투자자 수급(§23) = 정산된 날만 · 단위 미검증 표기', () => {
+    const im = env.data.investor_market;
+    expect(im?.status).toBe('OK');
+    expect(im?.qty_unit_verified).toBe(false);
+    expect(im?.boards.map((b) => b.board)).toEqual(['KOSPI', 'KOSDAQ']);
+    expect(im?.boards[0].rows.at(-1)?.date).toBe(im?.through_session);
   });
 
   it('미장 섹터 = 실시간·일간 두 축을 따로(합치지 않음) · 결합 거부 사유는 원문 그대로', () => {

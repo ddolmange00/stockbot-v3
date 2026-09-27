@@ -46,7 +46,11 @@ fn fixtures() -> PathBuf {
 
 /// Where each fixture goes under the repository root (the repository
 /// `.gitignore` ignores `data/`, so the fixtures are stored flat).
-const LAYOUT: [(&str, &str); 11] = [
+const LAYOUT: [(&str, &str); 12] = [
+    (
+        "kr_sector_etf_holdings.json",
+        "data/state/kr_sector_etf_holdings.json",
+    ),
     (
         "kis_sector_master.json",
         "data/state/kis_sector_master.json",
@@ -352,10 +356,23 @@ fn connections_are_producer_memberships_only() {
         vec![
             ("SECTOR".into(), "OK".into()),
             ("INDUSTRY".into(), "UNSUPPORTED".into()),
-            ("SECTOR_ETF".into(), "UNSUPPORTED".into()),
+            ("SECTOR_ETF".into(), "OK".into()),
             ("LINKED".into(), "OK".into()),
         ]
     );
+    // KR sector ETFs (the producer's own file, `fixtures/refdata/gen_refdata.py`):
+    // a stock in one fund joins it, one held by two funds joins neither.
+    let fund_code = |map: &Value, code: &str| {
+        row(map, code)[5].as_u64().map(|i| {
+            map["funds"][i as usize]["code"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+    };
+    assert_eq!(fund_code(kr, "005930").as_deref(), Some("139260"));
+    assert_eq!(fund_code(kr, "005380").as_deref(), Some("139290"));
+    assert_eq!(fund_code(kr, "000660"), None, "held by two funds");
     assert_eq!(kinds(us).iter().filter(|k| k.1 == "OK").count(), 4);
     // The unclassified KR instrument and the US blank-sector one sit in an
     // UNASSIGNED group that does not connect.

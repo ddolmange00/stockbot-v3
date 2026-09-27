@@ -20,8 +20,15 @@
     "center": {
       "board": "KOSPI",
       "code": "005930",
-      "fund": null,
-      "fund_blank_reason": "국장 섹터 ETF 편입 원천 없음",
+      "fund": {
+        "code": "139260",
+        "connects": true,
+        "id": "139260",
+        "kind": "SECTOR_ETF",
+        "name": "TIGER 200 IT",
+        "name_status": "OK"
+      },
+      "fund_blank_reason": null,
       "industry": null,
       "industry_blank_reason": "국장 세부 업종 원천 없음 — 업종은 KIS 지수업종 한 층",
       "mcap": 4500000,
@@ -85,6 +92,20 @@
         "name": "전기·전자",
         "name_status": "OK",
         "peer_count": 2
+      },
+      {
+        "as_of": "2026-09-02",
+        "basis": "KRX 200 섹터 ETF(TIGER 200 섹터 계열) 편입 — 관측 전용 · 판단 가중 0 · 코스피200 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
+        "blank_reason": null,
+        "code": "139260",
+        "connects": true,
+        "id": "139260",
+        "kind": "SECTOR_ETF",
+        "members": [],
+        "members_truncated": false,
+        "name": "TIGER 200 IT",
+        "name_status": "OK",
+        "peer_count": 0
       }
     ],
     "link_kinds": [
@@ -105,12 +126,12 @@
         "status": "UNSUPPORTED"
       },
       {
-        "basis": "국장 섹터 ETF 편입 원천 없음",
-        "blank_reason": "국장 섹터 ETF 편입 원천 없음",
+        "basis": "KRX 200 섹터 ETF(TIGER 200 섹터 계열) 편입 — 관측 전용 · 판단 가중 0 · 코스피200 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
+        "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
         "column": "fund",
         "kind": "SECTOR_ETF",
         "label": "같은 섹터 ETF",
-        "status": "UNSUPPORTED"
+        "status": "OK"
       },
       {
         "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
@@ -161,6 +182,12 @@
       "blank_reason": null,
       "name": "kis_value_master",
       "path": "data/state/kis_value_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_sector_etf_holdings",
+      "path": "data/state/kr_sector_etf_holdings.json",
       "status": "OK"
     },
     {

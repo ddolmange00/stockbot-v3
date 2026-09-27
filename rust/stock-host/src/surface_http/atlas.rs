@@ -11,7 +11,7 @@
 //! **Connections are memberships a producer published, never a score.** Two
 //! instruments are connected when they share a group the producer assigned —
 //! the KIS index-industry axis (KR), the NASDAQ screener sector and industry
-//! (US), the SPDR sector-fund holdings (US, observation only, decision weight
+//! (US), the sector-fund holdings (US SPDR · KR TIGER 200 sectors, observation only, decision weight
 //! 0) — or when the linked-asset producer published an active link between
 //! them. Which of those are connections, and why, is stated once per model in
 //! `link_kinds`; the desk only matches those columns. There is no relation
@@ -90,7 +90,7 @@ pub enum GroupKind {
     Sector,
     /// NASDAQ industry (US).
     Industry,
-    /// SPDR Select Sector fund (US).
+    /// Sector fund (US SPDR Select Sector · KR TIGER 200 sector ETF).
     Fund,
 }
 
@@ -156,7 +156,7 @@ pub struct MarketGraph {
     pub sectors: Vec<Group>,
     /// Industry groups (US).
     pub industries: Vec<Group>,
-    /// Fund groups (US).
+    /// Fund groups (US SPDR · KR sector ETFs).
     pub funds: Vec<Group>,
     /// Coordinates (groups = sectors).
     pub layout: Layout,
@@ -258,23 +258,50 @@ fn link_kind(
     json!({"kind": kind, "column": column, "label": label, "status": status, "basis": basis, "blank_reason": blank})
 }
 
-/// The KR graph from the KIS masters.
+/// One fund group per published fund (ticker order, as the file lists them).
+fn fund_groups(held: Option<&Holdings>) -> Vec<Group> {
+    held.map(|h| {
+        h.funds
+            .iter()
+            .map(|f| Group {
+                id: f.ticker.clone(),
+                code: f.ticker.clone(),
+                name: Some(f.name.clone()).filter(|n| !n.is_empty()),
+                name_status: if f.name.is_empty() {
+                    "UNRESOLVED"
+                } else {
+                    "OK"
+                },
+                connects: true,
+                members: Vec::new(),
+                as_of: f.as_of.clone(),
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The KR graph from the KIS masters and the KR sector-ETF holdings.
 fn kr_graph(
     master: &Watched<KrMaster>,
     names: &Watched<SectorNames>,
     values: &Watched<ValueMaster>,
+    holdings: &Watched<Holdings>,
     links: &Watched<Links>,
 ) -> MarketGraph {
     let master_missing =
         "KR 종목 마스터 캐시 없음(kis_sector_master.json — 스캔/앱 최초 기동 후 생성)";
     let names_missing = "KR 업종명 캐시 없음(kis_sector_names.json) — 업종은 코드로만 보임";
     let values_missing = "KR 밸류 마스터 없음(kis_value_master.json) — KR 시총 전부 비어 있음";
+    let holdings_missing = "국장 섹터 ETF 편입 관측 없음(kr_sector_etf_holdings.json — sector_etf_holdings 작업 미가동)";
     let mut defects = Vec::new();
     let mut nodes = Vec::new();
     let mut sector_index: BTreeMap<String, usize> = BTreeMap::new();
     let mut sectors: Vec<Group> = Vec::new();
     let names_map = names.outcome.loaded().map(|n| &n.names);
     let caps = values.outcome.loaded().map(|v| &v.caps);
+    let held = holdings.outcome.loaded();
+    let mut funds = fund_groups(held);
     if let Some(master) = master.outcome.loaded() {
         for (code, reason) in &master.defects {
             defects.push(json!({"code": code, "reason": reason}));
@@ -299,6 +326,10 @@ fn kr_graph(
                 });
                 sectors.len() - 1
             });
+            let fund = held.and_then(|h| h.member_of.get(&member.code)).copied();
+            if let Some(f) = fund {
+                funds[f].members.push(nodes.len());
+            }
             sectors[index].members.push(nodes.len());
             nodes.push(Node {
                 code: member.code.clone(),
@@ -307,7 +338,7 @@ fn kr_graph(
                 cap: caps.and_then(|c| c.get(&member.code)).copied(),
                 sector: index,
                 industry: None,
-                fund: None,
+                fund,
             });
         }
     }
@@ -327,7 +358,13 @@ fn kr_graph(
             values.outcome.loaded().map(|m| &m.stamp),
             values.blank(values_missing),
         ),
+        stamp_json(
+            "kr_sector_etf_holdings",
+            held.map(|m| &m.stamp),
+            holdings.blank(holdings_missing),
+        ),
     ];
+    let ambiguous = held.map_or(0, |h| h.ambiguous.len());
     let sector_status = if master.outcome.loaded().is_some() {
         "OK"
     } else {
@@ -354,28 +391,33 @@ fn kr_graph(
             "SECTOR_ETF",
             Some("fund"),
             "같은 섹터 ETF",
-            "UNSUPPORTED",
-            "국장 섹터 ETF 편입 원천 없음",
-            Some("국장 섹터 ETF 편입 원천 없음".to_string()),
+            if held.is_some() { "OK" } else { "NOT_READY" },
+            "KRX 200 섹터 ETF(TIGER 200 섹터 계열) 편입 — 관측 전용 · 판단 가중 0 · 코스피200 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
+            holdings.blank(holdings_missing).or_else(|| {
+                (ambiguous > 0)
+                    .then(|| format!("두 펀드에 든 종목 {ambiguous}개는 어느 펀드에도 잇지 않음"))
+            }),
         ),
         links_kind(links),
     ];
+    let funds_blank = holdings.blank(holdings_missing);
     finish(
         "KR",
         nodes,
         sectors,
         Vec::new(),
-        Vec::new(),
+        funds,
         "KRW_100M",
         master.blank(master_missing),
         Some("국장 세부 업종 원천 없음 — 업종은 KIS 지수업종 한 층".to_string()),
-        Some("국장 섹터 ETF 편입 원천 없음".to_string()),
+        funds_blank,
         link_kinds,
         sources_as_of,
         vec![
             master.file(master_missing),
             names.file(names_missing),
             values.file(values_missing),
+            holdings.file(holdings_missing),
             links.file(LINKS_MISSING),
         ],
         defects,
@@ -422,26 +464,7 @@ fn us_graph(
     let mut nodes = Vec::new();
     let mut sectors: Vec<Group> = Vec::new();
     let mut industries: Vec<Group> = Vec::new();
-    let mut funds: Vec<Group> = held
-        .map(|h| {
-            h.funds
-                .iter()
-                .map(|f| Group {
-                    id: f.ticker.clone(),
-                    code: f.ticker.clone(),
-                    name: Some(f.name.clone()).filter(|n| !n.is_empty()),
-                    name_status: if f.name.is_empty() {
-                        "UNRESOLVED"
-                    } else {
-                        "OK"
-                    },
-                    connects: true,
-                    members: Vec::new(),
-                    as_of: f.as_of.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut funds: Vec<Group> = fund_groups(held);
     let mut sector_index: BTreeMap<String, usize> = BTreeMap::new();
     let mut industry_index: BTreeMap<String, usize> = BTreeMap::new();
     if let Some(universe) = universe.outcome.loaded() {
@@ -873,6 +896,7 @@ pub struct Atlas {
     kr_master: Watched<KrMaster>,
     sector_names: Watched<SectorNames>,
     values: Watched<ValueMaster>,
+    kr_holdings: Watched<Holdings>,
     us_universe: Watched<UsUniverse>,
     screener: Watched<Screener>,
     holdings: Watched<Holdings>,
@@ -893,6 +917,10 @@ impl Atlas {
             kr_master: Watched::new("kis_sector_master", "data/state/kis_sector_master.json"),
             sector_names: Watched::new("kis_sector_names", "data/state/kis_sector_names.json"),
             values: Watched::new("kis_value_master", "data/state/kis_value_master.json"),
+            kr_holdings: Watched::new(
+                "kr_sector_etf_holdings",
+                "data/state/kr_sector_etf_holdings.json",
+            ),
             us_universe: Watched::new("us_universe_master", "data/state/us_universe_master.json"),
             screener: Watched::new(
                 "nasdaq_screener",
@@ -927,7 +955,8 @@ impl Atlas {
         let root = self.root.clone();
         let kr_changed = self.kr_master.poll(&root, sources::parse_kr_master)
             | self.sector_names.poll(&root, sources::parse_sector_names)
-            | self.values.poll(&root, sources::parse_value_master);
+            | self.values.poll(&root, sources::parse_value_master)
+            | self.kr_holdings.poll(&root, sources::parse_kr_holdings);
         let us_changed = self.us_universe.poll(&root, sources::parse_us_universe)
             | self.screener.poll(&root, sources::parse_screener)
             | self.holdings.poll(&root, sources::parse_holdings);
@@ -948,6 +977,7 @@ impl Atlas {
                 &self.kr_master,
                 &self.sector_names,
                 &self.values,
+                &self.kr_holdings,
                 &self.links,
             ))
         } else {

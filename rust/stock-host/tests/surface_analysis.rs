@@ -74,6 +74,25 @@ fn install_analyses(root: &Path) {
     for name in ["KR_005930.json", "US_NVDA.json"] {
         std::fs::copy(sources().join("company_analysis").join(name), to.join(name)).unwrap();
     }
+    // The reference-data producers' side files (plan/UI.md §23), written by
+    // the producers themselves (`tests/fixtures/refdata/gen_refdata.py`).
+    let scores = root.join("data/observe/company_analysis_scores");
+    std::fs::create_dir_all(&scores).unwrap();
+    for name in ["KR_005930.json", "US_NVDA.json"] {
+        std::fs::copy(
+            sources().join("company_analysis_scores").join(name),
+            scores.join(name),
+        )
+        .unwrap();
+    }
+    let flow = root.join("data/observe/investor_flow/KR");
+    std::fs::create_dir_all(&flow).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/refdata/sources/investor_flow_KR_005930.json"),
+        flow.join("005930.json"),
+    )
+    .unwrap();
 }
 
 // ── the lake ────────────────────────────────────────────────────────────────
@@ -548,8 +567,10 @@ fn golden_instrument_models_for_both_markets() {
         }
     }
 
-    // The overview carries both computed legacy blocks as gaps, never values.
-    let (kr_overview, _) =
+    // The two legacy blocks are carried from the stored scores file of this
+    // very analysis (plan/UI.md §23) — never computed here — and the KR
+    // investor-flow file fills "외국인·기관" with its own date.
+    let (kr_overview, kr_files) =
         overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
     let gaps: Vec<&str> = kr_overview["body"]["gaps"]
         .as_array()
@@ -557,7 +578,52 @@ fn golden_instrument_models_for_both_markets() {
         .iter()
         .map(|g| g["field"].as_str().unwrap())
         .collect();
-    assert!(gaps.contains(&"horizon_decision_scores") && gaps.contains(&"investment_sleeves"));
+    assert!(!gaps.contains(&"horizon_decision_scores") && !gaps.contains(&"investment_sleeves"));
+    assert!(!gaps.contains(&"investor_today"), "{gaps:?}");
+    let horizon = &kr_overview["body"]["horizon_scores"];
+    assert_eq!(
+        horizon["aggregation_rule"],
+        "NO_CROSS_HORIZON_OVERALL_SCORE"
+    );
+    assert!(horizon["scores"]["LONG_TERM"]["status"].is_string());
+    assert!(kr_overview["body"]["sleeves"][0]["counter_evidence"].is_array());
+    let latest = &kr_overview["body"]["investor_latest"];
+    assert_eq!(
+        latest["date"], "2026-09-02",
+        "the unsettled 09-03 row never reached the file"
+    );
+    assert_eq!(latest["value_unit"], "KIS_TR_PBMN");
+    assert!(kr_files.iter().any(|f| f.name == "investor_flow"));
+    // Scores of another analysis are not shown: the gap names both ids.
+    let other = root.join("data/observe/company_analysis_scores/KR_005930.json");
+    let original = std::fs::read_to_string(&other).unwrap();
+    let mut doc: Value = serde_json::from_str(&original).unwrap();
+    doc["analysis"]["analysis_id"] = json!("analysis_other");
+    std::fs::write(&other, doc.to_string()).unwrap();
+    let (stale, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
+    assert!(stale["body"]["horizon_scores"].is_null());
+    let reason = stale["body"]["gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["field"] == "horizon_decision_scores")
+        .unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(reason.contains("analysis_other"), "{reason}");
+    std::fs::write(&other, original).unwrap();
+    // The US has no investor-type flow source: said, not zero.
+    let (us_overview, _) = overview::read(root, &fx.names, &us_nvda(), Section::Overview).unwrap();
+    assert!(us_overview["body"]["investor_latest"].is_null());
+    assert!(
+        us_overview["body"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["field"] == "investor_today"
+                && g["reason"].as_str().unwrap().contains("공개 원천 없음"))
+    );
     // A DART row has a receipt day, not an instant.
     let first = &kr_overview["body"]["latest_disclosures"][0];
     assert_eq!(first["at"], Value::Null, "{first}");

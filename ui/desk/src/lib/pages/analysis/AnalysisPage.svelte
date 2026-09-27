@@ -26,6 +26,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import PageFrame from '../PageFrame.svelte';
   import BlocksTab from './BlocksTab.svelte';
+  import InvestorFlowPanel from './InvestorFlowPanel.svelte';
   import ChartTab from './ChartTab.svelte';
   import EvidenceTab from './EvidenceTab.svelte';
   import FinancialsTab from './FinancialsTab.svelte';
@@ -265,6 +266,7 @@
       {:else if content?.section === 'news'}
         <NewsTab body={content.body} market={mkt} {symbol} />
       {:else if content?.section === 'flow'}
+        <InvestorFlowPanel body={content.body} />
         <BlocksTab
           blocks={[
             { key: 'investor_flow', title: '투자자별 흐름', block: content.body.investor_flow },

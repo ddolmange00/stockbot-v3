@@ -1,0 +1,152 @@
+{
+ "schema": "symbol_dictionary.v1",
+ "generated_at_utc": "2026-09-02T10:00:00Z",
+ "columns": [
+  "name",
+  "name_en",
+  "board",
+  "kind"
+ ],
+ "markets": {
+  "KR": {
+   "status": "OK",
+   "source": "KIS 공개 종목 마스터(kospi_code.mst · kosdaq_code.mst) — 전 그룹",
+   "as_of": "2026-09-02",
+   "fetched_at_utc": "2026-09-02T10:00:00Z",
+   "count": 10,
+   "kinds": {
+    "ETF": 4,
+    "ETN": 1,
+    "STOCK": 5
+   },
+   "rows": {
+    "000270": [
+     "기아",
+     null,
+     "KOSPI",
+     "STOCK"
+    ],
+    "000660": [
+     "SK하이닉스",
+     null,
+     "KOSPI",
+     "STOCK"
+    ],
+    "005380": [
+     "현대차",
+     null,
+     "KOSPI",
+     "STOCK"
+    ],
+    "005930": [
+     "삼성전자",
+     null,
+     "KOSPI",
+     "STOCK"
+    ],
+    "069500": [
+     "KODEX 200",
+     null,
+     "KOSPI",
+     "ETF"
+    ],
+    "139260": [
+     "TIGER 200 IT",
+     null,
+     "KOSPI",
+     "ETF"
+    ],
+    "139270": [
+     "TIGER 200 금융",
+     null,
+     "KOSPI",
+     "ETF"
+    ],
+    "139290": [
+     "TIGER 200 경기소비재",
+     null,
+     "KOSPI",
+     "ETF"
+    ],
+    "247540": [
+     "에코프로비엠",
+     null,
+     "KOSDAQ",
+     "STOCK"
+    ],
+    "530036": [
+     "삼성 인버스 2X WTI원유 선물 ETN",
+     null,
+     "KOSPI",
+     "ETN"
+    ]
+   },
+   "blank_reason": null
+  },
+  "US": {
+   "status": "OK",
+   "source": "KIS 공개 해외 마스터(nasmst · nysmst · amsmst) — 주식(2)·ETP(3)",
+   "as_of": "2026-09-02",
+   "fetched_at_utc": "2026-09-02T10:00:00Z",
+   "count": 4,
+   "kinds": {
+    "ETP": 2,
+    "STOCK": 2
+   },
+   "rows": {
+    "AAPL": [
+     "애플",
+     "APPLE INC",
+     "NASDAQ",
+     "STOCK"
+    ],
+    "AMDL": [
+     "그래니트셰어즈 AMD 2배 ETF",
+     "GRANITESHARES 2X LONG AMD DAILY",
+     "NASDAQ",
+     "ETP"
+    ],
+    "NVDA": [
+     "엔비디아",
+     "NVIDIA CORP",
+     "NASDAQ",
+     "STOCK"
+    ],
+    "TSLL": [
+     "디렉시온 테슬라 2배 ETF",
+     "DIREXION DAILY TSLA BULL 2X",
+     "NASDAQ",
+     "ETP"
+    ]
+   },
+   "blank_reason": null
+  }
+ },
+ "coverage": {
+  "held": {
+   "KR": [],
+   "US": [
+    "LINT",
+    "TSLL"
+   ]
+  },
+  "runner_universe_us": {
+   "ref": "fixture_universe@1#0000",
+   "count": 3
+  },
+  "unresolved": [
+   {
+    "market": "US",
+    "symbol": "LINT",
+    "source": "toss_account",
+    "reason": "KIS 공개 마스터(주식·ETF/ETP)와 검색 마스터 어디에도 없음 — 상장폐지·장외·표기 차이 가능(이름을 짓지 않음)"
+   },
+   {
+    "market": "US",
+    "symbol": "ZZZZ",
+    "source": "runner_universe",
+    "reason": "KIS 공개 마스터(주식·ETF/ETP)와 검색 마스터 어디에도 없음 — 상장폐지·장외·표기 차이 가능(이름을 짓지 않음)"
+   }
+  ]
+ }
+}

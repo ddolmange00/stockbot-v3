@@ -252,6 +252,9 @@
         "note": null,
         "value": null
       },
+      "investor_blank_reason": "외국인·기관 — 미장은 투자자 유형별 순매수 공개 원천 없음(거래소·FINRA 미공표) · 공매도 거래량(FINRA)은 수급·가격 탭",
+      "investor_daily": null,
+      "investor_estimate": null,
       "investor_flow": {
         "as_of": null,
         "blank_reason": "일별 투자자 분해는 미국 등가가 없다 — 13F를 일별 순매수로 변환하지 않는다.",

@@ -396,7 +396,39 @@ fn briefing_models_match_their_goldens() {
     let importer = imported_at(&repo, now_a());
     let built = build(&importer, now_a());
     model_golden("briefing_now_a", &built.briefing);
-    model_golden("sector_flow_now_a", &built.sector_flow);
+    // The materializer adds the reference-data producers' sector-flow blocks
+    // (plan/UI.md §23): the KR market investor totals and the US FINRA axis,
+    // from files the producers themselves wrote (`fixtures/refdata`).
+    let refdata =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/refdata/sources");
+    for (name, target) in [
+        (
+            "KR_market.json",
+            "data/observe/investor_flow/KR_market.json",
+        ),
+        (
+            "US_2026-09-02.json",
+            "data/us/observe/finra_short_volume/US_2026-09-02.json",
+        ),
+    ] {
+        let to = repo.root().join(target);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(refdata.join(name), to).unwrap();
+    }
+    let mut files = stock_host::surface_http::refdata::RefFiles::new(repo.root());
+    files.poll();
+    let mut sector_flow = built.sector_flow.clone();
+    files.augment_sector_flow(&mut sector_flow);
+    assert_eq!(sector_flow.data["investor_market"]["status"], "OK");
+    assert_eq!(
+        sector_flow.data["us_short_volume"]["trade_date"],
+        "2026-09-02"
+    );
+    assert!(
+        sector_flow.data["us_flows"].is_null(),
+        "the US has no flows — never filled"
+    );
+    model_golden("sector_flow_now_a", &sector_flow);
     model_golden("calendar_now_a", &built.calendar);
     model_golden("event_radar_now_a", &built.events);
     // The US book carries no write time: its `as_of` is the file's mtime,

@@ -3,7 +3,7 @@
     "markets": {
       "KR": {
         "factor_screen": null,
-        "factor_screen_blank_reason": "core 스크린 산출 없음 — 스크린 작업이 아직 이 시장 파일을 쓰지 않음",
+        "factor_screen_blank_reason": "core 스크린 산출 없음 — core_screen 작업(scripts/ops/data_jobs/core_screen.py)이 아직 이 시장 파일을 쓰지 않음",
         "receipts": {
           "blank_reason": null,
           "created_at": "2026-09-23T01:40:00.000000Z",
@@ -159,7 +159,7 @@
         "receipts": null,
         "receipts_blank_reason": "미장 스캔에는 검색식 영수증 생산자 없음 — 미장은 팩터 스크린 절",
         "tag_edge": null,
-        "tag_edge_blank_reason": "태그 edge 리포트 없음 — EOD 판정 슬롯이 이 시장 리포트를 쓰지 않음"
+        "tag_edge_blank_reason": "미장 태그 edge 미생산 — 판정 코드(tag_verdict)가 국장 규칙(마감 15:30 · KR 왕복비용 · 원화 거래대금 · 국장 하위시장 스냅샷)에 묶여 있어 미장 비용·마감 규약이 정해질 때까지 만들지 않음"
       }
     }
   },
@@ -189,13 +189,13 @@
       "status": "OK"
     },
     {
-      "blank_reason": "태그 edge 리포트 없음 — EOD 판정 슬롯이 이 시장 리포트를 쓰지 않음",
+      "blank_reason": "미장 태그 edge 미생산 — 판정 코드(tag_verdict)가 국장 규칙(마감 15:30 · KR 왕복비용 · 원화 거래대금 · 국장 하위시장 스냅샷)에 묶여 있어 미장 비용·마감 규약이 정해질 때까지 만들지 않음",
       "name": "tag_edge_us",
       "path": "data/learning/verdict_reports",
       "status": "MISSING"
     },
     {
-      "blank_reason": "core 스크린 산출 없음 — 스크린 작업이 아직 이 시장 파일을 쓰지 않음",
+      "blank_reason": "core 스크린 산출 없음 — core_screen 작업(scripts/ops/data_jobs/core_screen.py)이 아직 이 시장 파일을 쓰지 않음",
       "name": "core_screen_kr",
       "path": "data/observe/core_screen",
       "status": "MISSING"

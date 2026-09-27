@@ -10,8 +10,12 @@
 //!
 //! What is carried is the stored facts only. The legacy view adds two blocks
 //! it computes when asked (`investment_sleeves`, `horizon_decision_scores`,
-//! `analyze_symbol.py`); they are not stored, and this surface does not
-//! compute them — they are `gaps[]`. Rule sentences are not carried:
+//! `analyze_symbol.py`); this surface does not compute them — the
+//! `analysis_scores` producer stores them per analysis revision
+//! (`company_analysis_scores.v1`, [`refdata`]) and they are carried only when
+//! they rest on the analysis this request read, else `gaps[]`. The overview
+//! and flow tabs also carry the KR investor-flow file (`investor_flow.v1`).
+//! Rule sentences are not carried:
 //! a disclosure's `summary_line` (a template, or the findings joined),
 //! `analysis_lenses` and the `filing_items` tags. A disclosure is shaped like
 //! a `ui.event_radar.v1` item (§15, four-step interpretation from the
@@ -32,6 +36,7 @@ use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::{fromisoformat_utc, kst_date, normalized_date, rfc3339_micros};
 use crate::surface_http::briefing::{NameIndex, passthrough, utc_time};
 use crate::surface_http::envelope::SourceFile;
+use crate::surface_http::refdata::{self, InstrumentExtras};
 use crate::surface_http::runtime::{Answer, Refused};
 
 /// The schema the file must declare.
@@ -582,21 +587,26 @@ fn gap(field: &str, reason: &str) -> Value {
     json!({"field": field, "reason": reason})
 }
 
-/// The two legacy view blocks this surface does not compute.
-fn computed_gaps() -> Vec<Value> {
-    vec![
-        gap(
-            "horizon_decision_scores",
-            "지평 점수 — 정본에 저장되지 않음(legacy 화면이 요청 때 Python 으로 계산) · Rust 표면은 계산하지 않음",
-        ),
-        gap(
-            "investment_sleeves",
-            "슬리브 신호·반대 근거 — 정본에 저장되지 않음(legacy 화면이 요청 때 Python 으로 계산) · Rust 표면은 계산하지 않음",
-        ),
-    ]
+/// The two legacy view blocks this surface does not compute: carried from
+/// the stored `company_analysis_scores.v1` (same Python functions, stored by
+/// `analysis_scores.py`), or a gap each when that file is absent or rests on
+/// another analysis revision.
+fn computed_gaps(extras: &InstrumentExtras) -> Vec<Value> {
+    match &extras.scores_reason {
+        None => Vec::new(),
+        Some((horizon, sleeves)) => vec![
+            gap("horizon_decision_scores", horizon),
+            gap("investment_sleeves", sleeves),
+        ],
+    }
 }
 
-fn overview_body(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Value {
+fn overview_body(
+    doc: &Doc<'_>,
+    inst: &Instrument,
+    name: &Value,
+    extras: &InstrumentExtras,
+) -> Value {
     let disclosures = disclosure_items(doc, inst, name);
     let marks: Vec<Value> = disclosures
         .iter()
@@ -647,7 +657,7 @@ fn overview_body(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Value {
             || json!({"text": null, "source_url": null, "blank_reason": doc.block("business_facts", "business")["blank_reason"]}),
             |fact| json!({"text": fact.get("text"), "source_url": https(fact.get("source_url")), "blank_reason": null}),
         );
-    let mut gaps = computed_gaps();
+    let mut gaps = computed_gaps(extras);
     gaps.push(gap(
         "week52_position",
         "52주 위치(%) — 생산자 미제공 · 화면·표면은 계산하지 않음(고저 원값만)",
@@ -657,13 +667,20 @@ fn overview_body(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Value {
         s.get("foreign_net_buy_krw").is_none_or(Value::is_null)
             && s.get("institution_net_buy_krw").is_none_or(Value::is_null)
     });
-    if flow_null {
+    if flow_null && extras.investor_latest.is_null() {
         gaps.push(gap(
             "investor_today",
-            "외국인·기관 오늘 순매수 — 분석 정본 값 없음(국장 투자자 수급 원천 미배선 · 미장 등가 원장 없음)",
+            extras
+                .investor_reason
+                .as_deref()
+                .unwrap_or("외국인·기관 — 종목 수급 값 없음"),
         ));
     }
     json!({
+        "horizon_scores": extras.horizon,
+        "sleeves": extras.sleeves,
+        "investor_latest": extras.investor_latest,
+        "investor_estimate": extras.investor_estimate,
         "snapshot": doc.block("market_snapshot", "price_bars"),
         "valuation": doc.block("valuation", "fundamentals"),
         "derived": doc.block("derived_metrics", "derived_metrics"),
@@ -745,10 +762,17 @@ fn evidence_body(doc: &Doc<'_>) -> Value {
     })
 }
 
-/// The body of one tab.
-pub fn body(doc: &Doc<'_>, inst: &Instrument, name: &Value, section: Section) -> Value {
+/// The body of one tab; `extras` = the side files the overview and flow tabs
+/// add (`refdata::instrument_extras`, empty for the other tabs).
+pub fn body(
+    doc: &Doc<'_>,
+    inst: &Instrument,
+    name: &Value,
+    section: Section,
+    extras: &InstrumentExtras,
+) -> Value {
     match section {
-        Section::Overview => overview_body(doc, inst, name),
+        Section::Overview => overview_body(doc, inst, name, extras),
         Section::Financials => json!({
             "periods": doc.block("financial_periods", "fundamentals"),
             "valuation": doc.block("valuation", "fundamentals"),
@@ -777,6 +801,13 @@ pub fn body(doc: &Doc<'_>, inst: &Instrument, name: &Value, section: Section) ->
             "credit_balance": doc.block("credit_balance", "credit_balance"),
             "institutional_ownership": doc.block("institutional_ownership", "institutional_ownership"),
             "governance": doc.block("governance", "governance"),
+            "investor_daily": extras.investor_daily,
+            "investor_estimate": extras.investor_estimate,
+            "investor_blank_reason": if extras.investor_daily.is_null() {
+                json!(extras.investor_reason)
+            } else {
+                Value::Null
+            },
         }),
         Section::Consensus => json!({
             "consensus": doc.block("consensus", "consensus"),
@@ -800,13 +831,28 @@ pub fn dictionary_name(names: &NameIndex, inst: &Instrument) -> (Value, Value) {
 pub fn read(root: &Path, names: &NameIndex, inst: &Instrument, section: Section) -> Answer {
     let (stored, file) = load(root, inst)?;
     let (name, name_reason) = dictionary_name(names, inst);
+    let mut files = vec![file];
     let (analysis, identity, body_value, blank) = match &stored {
         Stored::Loaded(map) => {
             let doc = Doc::new(map);
+            let extras = match section {
+                Section::Overview | Section::Flow => {
+                    // `revision` names the producer version; the analysis itself is `analysis_id`.
+                    let analysis_id = map.get("analysis_id").and_then(Value::as_str);
+                    refdata::instrument_extras(
+                        root,
+                        inst,
+                        analysis_id,
+                        section == Section::Overview,
+                    )
+                }
+                _ => InstrumentExtras::default(),
+            };
+            files.extend(extras.files.iter().cloned());
             (
                 meta_json(&doc),
                 identity_json(&doc),
-                body(&doc, inst, &name, section),
+                body(&doc, inst, &name, section, &extras),
                 Value::Null,
             )
         }
@@ -835,6 +881,6 @@ pub fn read(root: &Path, names: &NameIndex, inst: &Instrument, section: Section)
             "body": body_value,
             "blank_reason": blank,
         }),
-        vec![file],
+        files,
     ))
 }
