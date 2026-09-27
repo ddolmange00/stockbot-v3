@@ -63,9 +63,15 @@ export type InstrumentSection = (typeof SECTIONS)[number];
 /** 요청 때 읽는 네 모델의 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
 export type InstrumentRequest =
   | { kind: 'overview'; market: RuntimeMarket; symbol: string; section: InstrumentSection }
-  | { kind: 'chart'; market: RuntimeMarket; symbol: string }
+  | { kind: 'chart'; market: RuntimeMarket; symbol: string; tf?: ChartTf }
   | { kind: 'bot'; market: RuntimeMarket; symbol: string }
-  | { kind: 'quick'; market: RuntimeMarket; symbol: string };
+  | { kind: 'quick'; market: RuntimeMarket; symbol: string }
+  /** 분석용 시나리오(후보가 아닌 종목도 — 봇 후보 아님). 계약 = `GET /api/v1/scenario?market=&instrument=`(후보 화면 작업이 구현). */
+  | { kind: 'scenario'; market: RuntimeMarket; symbol: string };
+
+/** 차트 시간틀 — 일봉 · 5분봉 · 1분봉(분봉은 lake 적재 뒤에만 봉이 있다). */
+export const CHART_TFS = ['D1', 'M5', 'M1'] as const;
+export type ChartTf = (typeof CHART_TFS)[number];
 
 export function instrumentPath(req: InstrumentRequest): string {
   const q = new URLSearchParams({ market: req.market, symbol: req.symbol });
@@ -74,7 +80,10 @@ export function instrumentPath(req: InstrumentRequest): string {
       q.set('section', req.section);
       return `/api/v1/instrument?${q}`;
     case 'chart':
+      if (req.tf && req.tf !== 'D1') q.set('tf', req.tf);
       return `/api/v1/instrument/chart?${q}`;
+    case 'scenario':
+      return `/api/v1/scenario?${new URLSearchParams({ market: req.market, instrument: req.symbol })}`;
     case 'bot':
       return `/api/v1/runtime/instrument?${q}`;
     case 'quick':
@@ -305,7 +314,108 @@ function parseInvestorEstimate(value: unknown, path: string): InvestorEstimate |
   };
 }
 
+/** 지표 판정의 비교 하나(섹터 동료 · 자기 연간 이력) — 생산자 `metric_evaluations.v1` 그대로(화면은 판정을 만들지 않는다). */
+export interface MetricComparison {
+  status: string | null;
+  group_basis: string | null;
+  group: string | null;
+  sample: number | null;
+  min_sample: number | null;
+  /** 0–100 중간순위 백분위(값의 크기 위치 — 좋고 나쁨은 `verdict`). */
+  percentile: number | null;
+  /** 값이 큰 순 순위(1 = 최대). */
+  rank_high: number | null;
+  median: number | null;
+  /** HIGH · MIDDLE · LOW(값의 크기). */
+  position: string | null;
+  /** FAVORABLE · NEUTRAL · UNFAVORABLE(지표 방향 규칙) · 방향 없는 지표는 null. */
+  verdict: string | null;
+  peer_as_of_min: string | null;
+  peer_as_of_max: string | null;
+  periods: (string | null)[];
+  values: (number | null)[];
+  blank_reason: string | null;
+}
+
+export interface MetricEvaluation {
+  metric: string;
+  /** x · pct · score · KRW · USD. */
+  unit: string | null;
+  direction: string | null;
+  value: number | null;
+  period: string | null;
+  as_of: string | null;
+  status: string | null;
+  blank_reason: string | null;
+  sector: MetricComparison | null;
+  self_history: MetricComparison | null;
+}
+
+/** 생산자 `analysis_scores` 의 `metric_evaluations.v1`(규칙 판본 `rule_version`). */
+export interface MetricEvaluations {
+  rule_version: string | null;
+  as_of: string | null;
+  universe_count: number | null;
+  rules: JsonObject | null;
+  metrics: MetricEvaluation[];
+}
+
+function parseComparison(value: unknown, path: string): MetricComparison | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  const s = (k: string) => strOrNull(opt(o, k), `${path}.${k}`);
+  const n = (k: string) => numOrNull(opt(o, k), `${path}.${k}`);
+  return {
+    status: s('status'),
+    group_basis: s('group_basis'),
+    group: s('group'),
+    sample: n('sample'),
+    min_sample: n('min_sample'),
+    percentile: n('percentile'),
+    rank_high: n('rank_high'),
+    median: n('median'),
+    position: s('position'),
+    verdict: s('verdict'),
+    peer_as_of_min: timeOrNull(opt(o, 'peer_as_of_min'), `${path}.peer_as_of_min`),
+    peer_as_of_max: timeOrNull(opt(o, 'peer_as_of_max'), `${path}.peer_as_of_max`),
+    periods: opt(o, 'periods') === null ? [] : list(opt(o, 'periods'), `${path}.periods`, (v, p) => strOrNull(v, p)),
+    values: opt(o, 'values') === null ? [] : list(opt(o, 'values'), `${path}.values`, (v, p) => numOrNull(v, p)),
+    blank_reason: s('blank_reason'),
+  };
+}
+
+export function parseMetricEvaluations(value: unknown, path: string): MetricEvaluations | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return {
+    rule_version: strOrNull(opt(o, 'rule_version'), `${path}.rule_version`),
+    as_of: timeOrNull(opt(o, 'as_of'), `${path}.as_of`),
+    universe_count: numOrNull(opt(o, 'universe_count'), `${path}.universe_count`),
+    rules: json(opt(o, 'rules'), `${path}.rules`),
+    metrics: list(has(o, 'metrics', path), `${path}.metrics`, (v, p) => {
+      const m = obj(v, p);
+      return {
+        metric: str(has(m, 'metric', p), `${p}.metric`),
+        unit: strOrNull(opt(m, 'unit'), `${p}.unit`),
+        direction: strOrNull(opt(m, 'direction'), `${p}.direction`),
+        value: numOrNull(opt(m, 'value'), `${p}.value`),
+        period: strOrNull(opt(m, 'period'), `${p}.period`),
+        as_of: timeOrNull(opt(m, 'as_of'), `${p}.as_of`),
+        status: strOrNull(opt(m, 'status'), `${p}.status`),
+        blank_reason: strOrNull(opt(m, 'blank_reason'), `${p}.blank_reason`),
+        sector: parseComparison(opt(m, 'sector'), `${p}.sector`),
+        self_history: parseComparison(opt(m, 'self_history'), `${p}.self_history`),
+      };
+    }),
+  };
+}
+
 export interface OverviewBody {
+  /** 생산자 지표 판정(섹터·자기 이력 대비) — 저장 파일이 없거나 다른 분석 판본이면 null(사유 = gaps.metric_evaluations). */
+  metric_evaluations: MetricEvaluations | null;
+  /** 컨센서스·실적 일정(요약의 일정 줄) — 이 필드가 없는 옛 서버면 null. */
+  consensus: Block | null;
+  upcoming_earnings: Block | null;
   /** §23 저장된 지평 점수(없거나 다른 분석 판본이면 null — 사유는 gaps). */
   horizon_scores: HorizonScores | null;
   /** §23 저장된 슬리브 신호·반대 근거. */
@@ -407,6 +517,9 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
       return {
         section,
         body: {
+          metric_evaluations: parseMetricEvaluations(opt(o, 'metric_evaluations'), `${path}.metric_evaluations`),
+          consensus: opt(o, 'consensus') === null ? null : block('consensus'),
+          upcoming_earnings: opt(o, 'upcoming_earnings') === null ? null : block('upcoming_earnings'),
           horizon_scores: parseHorizon(opt(o, 'horizon_scores'), `${path}.horizon_scores`),
           sleeves: parseSleeves(opt(o, 'sleeves'), `${path}.sleeves`),
           investor_latest: parseInvestorLatest(opt(o, 'investor_latest'), `${path}.investor_latest`),
@@ -546,6 +659,8 @@ export const COMPLETENESS = ['COMPLETE', 'PARTIAL', 'NOT_READY'] as const;
 export type Completeness = (typeof COMPLETENESS)[number];
 
 export const CHART_COLUMNS = ['trade_date', 'open', 'high', 'low', 'close', 'volume', 'turnover', 'quality'] as const;
+/** 분봉 행 — 시장 현지 거래일 · 봉 시작 분(HH:MM). */
+export const INTRADAY_COLUMNS = ['trade_date', 'local_time', 'open', 'high', 'low', 'close', 'volume', 'turnover', 'quality'] as const;
 
 export interface Bar {
   date: string;
@@ -557,6 +672,128 @@ export interface Bar {
   volume: number;
   turnover: string | null;
   quality: string;
+  /** 분봉만 — 시장 현지 봉 시작 분 "HH:MM"(일봉은 없음). */
+  time?: string;
+}
+
+/** 서버가 차트 봉에서 그린 겹침 값(`chart-overlays` 규칙 — 배열은 봉과 같은 길이·순서). 신호·판정이 아니다. */
+export interface ChartOverlays {
+  rule_version: string | null;
+  rules: JsonObject | null;
+  ma: { window: number; values: (number | null)[]; last: number | null; close_vs_pct: number | null }[];
+  bollinger: { window: number; num_std: number; lower: (number | null)[]; mid: (number | null)[]; upper: (number | null)[] } | null;
+  change_pct: (number | null)[];
+  volume_profile: {
+    bars_used: number | null;
+    from: string | null;
+    to: string | null;
+    poc_index: number | null;
+    bins: { lo: number; hi: number; volume: number; share: number }[] | null;
+    blank_reason: string | null;
+  } | null;
+  swings: {
+    pivots: { date: string | null; kind: 'HIGH' | 'LOW'; price: string }[] | null;
+    support: string | null;
+    resistance: string | null;
+    support_blank_reason: string | null;
+    resistance_blank_reason: string | null;
+    blank_reason: string | null;
+  } | null;
+  range_52w: {
+    sessions: number | null;
+    high: string | null;
+    high_date: string | null;
+    low: string | null;
+    low_date: string | null;
+    close: string | null;
+    position_pct: number | null;
+    blank_reason: string | null;
+  } | null;
+  blank_reason: string | null;
+}
+
+const numList = (value: unknown, path: string, length: number): (number | null)[] => {
+  const out = list(value, path, (v, p) => numOrNull(v, p));
+  if (out.length !== length) fail(path, `봉 수(${length})와 같은 길이`, out.length);
+  return out;
+};
+
+function parseOverlays(value: unknown, path: string, bars: number): ChartOverlays | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  const sub = <T>(key: string, parse: (x: Obj, p: string) => T): T | null => nullableObj(opt(o, key), `${path}.${key}`, parse);
+  return {
+    rule_version: strOrNull(opt(o, 'rule_version'), `${path}.rule_version`),
+    rules: json(opt(o, 'rules'), `${path}.rules`),
+    ma:
+      opt(o, 'ma') === null
+        ? []
+        : list(opt(o, 'ma'), `${path}.ma`, (v, p) => {
+            const m = obj(v, p);
+            return {
+              window: num(has(m, 'window', p), `${p}.window`),
+              values: numList(has(m, 'values', p), `${p}.values`, bars),
+              last: numOrNull(opt(m, 'last'), `${p}.last`),
+              close_vs_pct: numOrNull(opt(m, 'close_vs_pct'), `${p}.close_vs_pct`),
+            };
+          }),
+    bollinger: sub('bollinger', (b, p) => ({
+      window: num(has(b, 'window', p), `${p}.window`),
+      num_std: num(has(b, 'num_std', p), `${p}.num_std`),
+      lower: numList(has(b, 'lower', p), `${p}.lower`, bars),
+      mid: numList(has(b, 'mid', p), `${p}.mid`, bars),
+      upper: numList(has(b, 'upper', p), `${p}.upper`, bars),
+    })),
+    change_pct: opt(o, 'change_pct') === null ? [] : numList(opt(o, 'change_pct'), `${path}.change_pct`, bars),
+    volume_profile: sub('volume_profile', (v, p) => ({
+      bars_used: numOrNull(opt(v, 'bars_used'), `${p}.bars_used`),
+      from: strOrNull(opt(v, 'from'), `${p}.from`),
+      to: strOrNull(opt(v, 'to'), `${p}.to`),
+      poc_index: numOrNull(opt(v, 'poc_index'), `${p}.poc_index`),
+      bins:
+        opt(v, 'bins') === null
+          ? null
+          : list(opt(v, 'bins'), `${p}.bins`, (b, bp) => {
+              const x = obj(b, bp);
+              return {
+                lo: num(has(x, 'lo', bp), `${bp}.lo`),
+                hi: num(has(x, 'hi', bp), `${bp}.hi`),
+                volume: num(has(x, 'volume', bp), `${bp}.volume`),
+                share: num(has(x, 'share', bp), `${bp}.share`),
+              };
+            }),
+      blank_reason: strOrNull(opt(v, 'blank_reason'), `${p}.blank_reason`),
+    })),
+    swings: sub('swings', (w, p) => ({
+      pivots:
+        opt(w, 'pivots') === null
+          ? null
+          : list(opt(w, 'pivots'), `${p}.pivots`, (v, pp) => {
+              const x = obj(v, pp);
+              return {
+                date: strOrNull(opt(x, 'date'), `${pp}.date`),
+                kind: oneOf(has(x, 'kind', pp), `${pp}.kind`, ['HIGH', 'LOW'] as const),
+                price: decimal(has(x, 'price', pp), `${pp}.price`),
+              };
+            }),
+      support: decimalOrNull(opt(w, 'support'), `${p}.support`),
+      resistance: decimalOrNull(opt(w, 'resistance'), `${p}.resistance`),
+      support_blank_reason: strOrNull(opt(w, 'support_blank_reason'), `${p}.support_blank_reason`),
+      resistance_blank_reason: strOrNull(opt(w, 'resistance_blank_reason'), `${p}.resistance_blank_reason`),
+      blank_reason: strOrNull(opt(w, 'blank_reason'), `${p}.blank_reason`),
+    })),
+    range_52w: sub('range_52w', (r, p) => ({
+      sessions: numOrNull(opt(r, 'sessions'), `${p}.sessions`),
+      high: decimalOrNull(opt(r, 'high'), `${p}.high`),
+      high_date: strOrNull(opt(r, 'high_date'), `${p}.high_date`),
+      low: decimalOrNull(opt(r, 'low'), `${p}.low`),
+      low_date: strOrNull(opt(r, 'low_date'), `${p}.low_date`),
+      close: decimalOrNull(opt(r, 'close'), `${p}.close`),
+      position_pct: numOrNull(opt(r, 'position_pct'), `${p}.position_pct`),
+      blank_reason: strOrNull(opt(r, 'blank_reason'), `${p}.blank_reason`),
+    })),
+    blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
+  };
 }
 
 export interface Timeframe {
@@ -586,26 +823,39 @@ export interface ChartData {
   schema_versions: string[];
   id_schemes: string[];
   timeframes: Timeframe[];
+  /** 분봉 응답의 시장 시간대(IANA) — 일봉은 null. */
+  timezone: string | null;
+  /** 차트 경로의 겹침 값 — P-01 미니 차트·옛 서버면 null. */
+  overlays: ChartOverlays | null;
 }
 
 export type ChartEnvelope = Envelope<typeof INSTRUMENT_SCHEMA.chart, ChartData>;
 
 function parseBars(columns: unknown, rows: unknown, path: string): Bar[] | null {
   const cols = list(columns, `${path}.columns`, (v, p) => str(v, p));
-  if (cols.join() !== CHART_COLUMNS.join()) fail(`${path}.columns`, CHART_COLUMNS.join(','), columns);
+  const intraday = cols.join() === INTRADAY_COLUMNS.join();
+  if (!intraday && cols.join() !== CHART_COLUMNS.join()) fail(`${path}.columns`, `${CHART_COLUMNS.join(',')} 또는 ${INTRADAY_COLUMNS.join(',')}`, columns);
   if (rows === null) return null;
+  const width = intraday ? INTRADAY_COLUMNS.length : CHART_COLUMNS.length;
+  const k = intraday ? 1 : 0;
   return list(rows, `${path}.rows`, (v, p) => {
-    if (!Array.isArray(v) || v.length !== CHART_COLUMNS.length) fail(p, `${CHART_COLUMNS.length}칸 행`, v);
-    return {
+    if (!Array.isArray(v) || v.length !== width) fail(p, `${width}칸 행`, v);
+    const bar: Bar = {
       date: date(v[0], `${p}[0]`),
-      open: decimal(v[1], `${p}[1]`),
-      high: decimal(v[2], `${p}[2]`),
-      low: decimal(v[3], `${p}[3]`),
-      close: decimal(v[4], `${p}[4]`),
-      volume: num(v[5], `${p}[5]`),
-      turnover: decimalOrNull(v[6], `${p}[6]`),
-      quality: str(v[7], `${p}[7]`),
+      open: decimal(v[1 + k], `${p}[${1 + k}]`),
+      high: decimal(v[2 + k], `${p}[${2 + k}]`),
+      low: decimal(v[3 + k], `${p}[${3 + k}]`),
+      close: decimal(v[4 + k], `${p}[${4 + k}]`),
+      volume: num(v[5 + k], `${p}[${5 + k}]`),
+      turnover: decimalOrNull(v[6 + k], `${p}[${6 + k}]`),
+      quality: str(v[7 + k], `${p}[${7 + k}]`),
     };
+    if (intraday) {
+      const t = str(v[1], `${p}[1]`);
+      if (!/^\d{2}:\d{2}$/.test(t)) fail(`${p}[1]`, 'HH:MM', t);
+      bar.time = t;
+    }
+    return bar;
   });
 }
 
@@ -621,10 +871,19 @@ function parseTimeframes(value: unknown, path: string): Timeframe[] {
 }
 
 export function parseChart(raw: unknown): ChartEnvelope {
-  return parseEnvelope(raw, INSTRUMENT_SCHEMA.chart, (value, path) => {
-    const o = obj(value, path);
-    const strs = (key: string) => list(has(o, key, path), `${path}.${key}`, (v, p) => str(v, p));
-    return {
+  const env = parseEnvelope(raw, INSTRUMENT_SCHEMA.chart, (value, path) => parseChartData(obj(value, path), path));
+  return env;
+}
+
+function parseChartData(o: Obj, path: string): ChartData {
+  const data = parseChartBase(o, path);
+  data.overlays = parseOverlays(opt(o, 'overlays'), `${path}.overlays`, data.bars?.length ?? 0);
+  return data;
+}
+
+function parseChartBase(o: Obj, path: string): ChartData {
+  const strs = (key: string) => list(has(o, key, path), `${path}.${key}`, (v, p) => str(v, p));
+  return {
       market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
       symbol: str(has(o, 'symbol', path), `${path}.symbol`),
       tf: str(has(o, 'tf', path), `${path}.tf`),
@@ -644,8 +903,9 @@ export function parseChart(raw: unknown): ChartEnvelope {
       schema_versions: strs('schema_versions'),
       id_schemes: strs('id_schemes'),
       timeframes: parseTimeframes(has(o, 'timeframes', path), `${path}.timeframes`),
+      timezone: strOrNull(opt(o, 'timezone'), `${path}.timezone`),
+      overlays: null,
     };
-  });
 }
 
 // ─────────────────────────────── ui.runtime_instrument.v1 ───────────────────────────────
@@ -922,7 +1182,55 @@ export function parseQuick(raw: unknown): QuickEnvelope {
   });
 }
 
-export type InstrumentEnvelope = OverviewEnvelope | ChartEnvelope | BotEnvelope | QuickEnvelope;
+// ─────────────────────────────── 분석용 시나리오(요청 때) ───────────────────────────────
+
+/**
+ * `GET /api/v1/scenario?market=&instrument=` — 후보가 아닌 종목도 요청하면 분석용 시나리오를 계산해 돌려준다(봇 후보 아님).
+ * 계약은 후보 화면 작업이 구현한다(2026-09-27) — 응답 스키마 이름은 그쪽이 정하므로 `ui.` 로 시작하는 어떤 이름이든 받고,
+ * 몸통은 러너 시나리오 카드(`{slot, candidate}`) 또는 후보 행(`CandidateRow`)을 재사용한다고 가정한다. 모르는 모양은 계약 불일치.
+ */
+export interface ScenarioPreviewData {
+  market: RuntimeMarket | null;
+  symbol: string | null;
+  /** 서버가 적은 권한·용도(예: 분석용 · 봇 후보 아님). */
+  authority: string | null;
+  cards: ScenarioCard[];
+  computed_at: string | null;
+  blank_reason: string | null;
+  defects: RowDefect[];
+}
+
+export type ScenarioEnvelope = Envelope<string, ScenarioPreviewData>;
+
+export function parseScenarioPreview(raw: unknown): ScenarioEnvelope {
+  const schema = obj(raw, '$').schema;
+  if (typeof schema !== 'string' || !schema.startsWith('ui.')) fail('$.schema', '"ui.*" 스키마 이름', schema);
+  return parseEnvelope(raw, schema, (value, path) => {
+    const o = obj(value, path);
+    const defects: RowDefect[] = [];
+    let cards: ScenarioCard[] = [];
+    if (opt(o, 'scenario_cards') !== null) {
+      cards = lenientList(opt(o, 'scenario_cards'), `${path}.scenario_cards`, parseCard, defects, looseId('slot'));
+    } else if (opt(o, 'candidates') !== null) {
+      const rows = lenientList(opt(o, 'candidates'), `${path}.candidates`, parseCandidateRow, defects, looseId('candidate_id'));
+      cards = rows.map((candidate, i) => ({ slot: String.fromCharCode(65 + i), candidate }));
+    } else if (opt(o, 'candidate') !== null) {
+      cards = [{ slot: 'A', candidate: parseCandidateRow(opt(o, 'candidate'), `${path}.candidate`) }];
+    }
+    const market = opt(o, 'market');
+    return {
+      market: market === null ? null : oneOf(market, `${path}.market`, MARKETS),
+      symbol: strOrNull(opt(o, 'symbol') ?? opt(o, 'instrument'), `${path}.symbol`),
+      authority: strOrNull(opt(o, 'authority'), `${path}.authority`),
+      cards,
+      computed_at: timeOrNull(opt(o, 'computed_at') ?? opt(o, 'as_of'), `${path}.computed_at`),
+      blank_reason: strOrNull(opt(o, 'blank_reason') ?? opt(o, 'scenario_blank_reason'), `${path}.blank_reason`),
+      defects,
+    };
+  });
+}
+
+export type InstrumentEnvelope = OverviewEnvelope | ChartEnvelope | BotEnvelope | QuickEnvelope | ScenarioEnvelope;
 
 export function parseInstrument(kind: InstrumentRequest['kind'], raw: unknown): InstrumentEnvelope {
   switch (kind) {
@@ -934,5 +1242,7 @@ export function parseInstrument(kind: InstrumentRequest['kind'], raw: unknown): 
       return parseBot(raw);
     case 'quick':
       return parseQuick(raw);
+    case 'scenario':
+      return parseScenarioPreview(raw);
   }
 }

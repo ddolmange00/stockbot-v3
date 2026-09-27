@@ -32,6 +32,36 @@
 //! (`completeness: PARTIAL`, or `NOT_READY` with `rows: null` when no bar of
 //! the window is warm) — the desk asks again shortly. Only months newer than
 //! the oldest one the series needs count as pending.
+//!
+//! # Intraday (`tf=M5` · `tf=M1`)
+//!
+//! `bars/market=<M>/tf=M5|M1/date=YYYY-MM-DD[/bucket=NN]` — the day grain
+//! `stock_domain::lake::bars_partition` gives an intraday timeframe (a
+//! month-grained `period=YYYY-MM` directory is read the same way). The newest
+//! [`INTRADAY_PARTITIONS`] committed partitions are read through the same
+//! committed-generation reader, decoded once per generation into a bounded
+//! [`IntradayCache`]. A row is `[trade_date, local_time, open, high, low,
+//! close, volume, turnover, quality]` ([`INTRADAY_COLUMNS`]) — the market-local
+//! day and minute of the bar's label (its interval start). No partition yet
+//! is `200` with `rows: null` and "분봉 적재 전"; `timeframes[]` marks `M5` /
+//! `M1` available only when a committed partition exists.
+//!
+//! # Overlays (`overlays`, [`OVERLAY_RULE`])
+//!
+//! The chart route adds drawn values computed from the very bars it serves
+//! (and the assembled bars before them as warm-up), each point from bars up
+//! to and including its own: simple moving averages 5 · 20 · 60 · 120 and
+//! Bollinger 20 ± 2σ (`stock_data::indicators`, the functions the Python
+//! analysis producer mirrors), the change from the previous close, a
+//! volume-by-price distribution of the latest 120 bars (volume spread evenly
+//! over each bar's low–high, as `overhead_supply` imputes it; 24 display
+//! bins), confirmed swing pivots and the nearest swing support / resistance
+//! (`stock_data::structure::detect_swings`, default parameters — the analysis
+//! producer's rule), and the 52-week range with the last close's position
+//! (daily only). A value a window cannot yet give is `null`; an overlay that
+//! cannot be computed says why. They are chart geometry for the desk, not a
+//! signal, score or verdict. The P-01 drawer's mini chart ([`read`]) carries
+//! none.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -40,8 +70,14 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use stock_data::bar::{Bar, to_f64};
+use stock_data::calendar::{local_datetime, market_tz};
+use stock_data::indicators::{bollinger_bands, sma};
+use stock_data::structure::{SwingKind, SwingParams, detect_swings, nearest_swing_levels};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Price;
 use stock_lake::layout;
-use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
+use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_within};
 
 use super::{Instrument, InstrumentReads};
 use crate::legacy_import::SourceStatus;
@@ -78,14 +114,51 @@ pub const COLUMNS: [&str; 8] = [
     "quality",
 ];
 
-/// `tf` of a request: `D1` only (`422` otherwise — the others are declared
-/// in `timeframes[]`).
-pub fn check_tf(tf: Option<&str>) -> Result<(), Refused> {
+/// The columns of an intraday answer's `rows[]`, in order.
+pub const INTRADAY_COLUMNS: [&str; 9] = [
+    "trade_date",
+    "local_time",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "turnover",
+    "quality",
+];
+
+/// A timeframe the chart route serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tf {
+    /// Completed daily bars.
+    D1,
+    /// Five-minute bars.
+    M5,
+    /// One-minute bars.
+    M1,
+}
+
+impl Tf {
+    /// The lake / wire code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Tf::D1 => "D1",
+            Tf::M5 => "M5",
+            Tf::M1 => "M1",
+        }
+    }
+}
+
+/// `tf` of a request: `D1` (default), `M5` or `M1` (`422` otherwise — the
+/// others are declared in `timeframes[]`).
+pub fn check_tf(tf: Option<&str>) -> Result<Tf, Refused> {
     match tf {
-        None | Some("D1") => Ok(()),
+        None | Some("D1") => Ok(Tf::D1),
+        Some("M5") => Ok(Tf::M5),
+        Some("M1") => Ok(Tf::M1),
         Some(other) => Err(Refused::Invalid(
             "INVALID_TF",
-            format!("tf {other} — 이 조회 모델은 D1 만(나머지는 timeframes 에 사유)"),
+            format!("tf {other} — 이 조회 모델은 D1·M5·M1 만(나머지는 timeframes 에 사유)"),
         )),
     }
 }
@@ -131,9 +204,22 @@ struct Month {
     rows: HashMap<String, Vec<Row>>,
 }
 
+impl Month {
+    fn row_count(&self) -> usize {
+        self.rows.values().map(Vec::len).sum()
+    }
+}
+
 fn decode(market: &str, month: &str, lake: &Path) -> Result<Option<Month>, String> {
-    let partition = format!("market={market}/tf=D1/{month}");
-    let Some(committed) = read_committed_bars(lake, &partition).map_err(|e| e.to_string())? else {
+    decode_partition(lake, &format!("market={market}/tf=D1/{month}"), u64::MAX)
+}
+
+/// Verifies and decodes one committed partition (`partition` below the bars
+/// dataset), refusing a generation of more than `max_rows` rows.
+fn decode_partition(lake: &Path, partition: &str, max_rows: u64) -> Result<Option<Month>, String> {
+    let Some(committed) =
+        read_committed_bars_within(lake, partition, max_rows).map_err(|e| e.to_string())?
+    else {
         return Ok(None);
     };
     let mut qualities: Vec<String> = Vec::new();
@@ -438,49 +524,640 @@ fn scan(lake: &Path, market: &str) -> std::io::Result<Vec<(String, Option<u64>)>
         .collect())
 }
 
-fn intraday_reason(lake: &Path, market: &str) -> String {
-    let s1 = lake.join(prefix(market, "S1"));
-    if s1.is_dir() {
-        "분봉 — lake 에 S1 파티션은 있으나 이 조회 모델(v1)은 일봉만 · 분봉 모델은 다음 단계"
-            .to_string()
-    } else {
-        "분봉 — lake 에 이 시장 S1 파티션 없음(Rust 수집기 stock-stream 가동 전)".to_string()
-    }
-}
-
 /// The lake root of `reads`.
 pub fn lake_root(root: &Path) -> PathBuf {
     root.join(LAKE_ROOT)
 }
 
-/// `ui.instrument_chart.v1`.
+// ── intraday (M1 · M5) ──────────────────────────────────────────────────────
+
+/// Committed intraday partitions a request reads at most (newest first).
+const INTRADAY_PARTITIONS: usize = 20;
+/// Rows the intraday cache holds at most (≈ 64 B a row) — the oldest
+/// partitions are dropped first.
+const INTRADAY_CACHE_ROWS: usize = 1_500_000;
+/// A generation holding more rows than this is refused before it is decoded.
+const INTRADAY_MAX_PARTITION_ROWS: u64 = 5_000_000;
+
+/// Decoded intraday partitions, shared by requests (keyed by the partition
+/// path below the dataset and the generation `CURRENT` names — a moved
+/// generation is decoded again). Bounded by [`INTRADAY_CACHE_ROWS`].
+#[derive(Debug, Default)]
+pub struct IntradayCache {
+    held: Mutex<Vec<(String, Arc<Month>)>>,
+}
+
+impl IntradayCache {
+    fn get_or_load(
+        &self,
+        lake: &Path,
+        partition: &str,
+        generation: u64,
+    ) -> Result<Option<Arc<Month>>, String> {
+        {
+            let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some((_, month)) = held
+                .iter()
+                .find(|(p, m)| p == partition && m.generation == generation)
+            {
+                return Ok(Some(Arc::clone(month)));
+            }
+        }
+        let Some(month) = decode_partition(lake, partition, INTRADAY_MAX_PARTITION_ROWS)? else {
+            return Ok(None);
+        };
+        let month = Arc::new(month);
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|(p, _)| p != partition);
+        held.push((partition.to_string(), Arc::clone(&month)));
+        let mut total: usize = held.iter().map(|(_, m)| m.row_count()).sum();
+        while total > INTRADAY_CACHE_ROWS && held.len() > 1 {
+            let (_, dropped) = held.remove(0);
+            total -= dropped.row_count();
+        }
+        Ok(Some(month))
+    }
+}
+
+/// The committed partitions of `market` / `tf`, newest first: each
+/// `date=YYYY-MM-DD` directory (`stock_domain::lake::bars_partition` places
+/// an intraday bar by its trading day) — or `period=YYYY-MM` should a writer
+/// grain by month — either holding `CURRENT` itself or split into
+/// `bucket=NN` sub-partitions that do (`bars_partition_bucketed`; which
+/// bucket holds an instrument depends on the writer's bucket count, so every
+/// bucket of a day is read).
+/// A trading day's committed partitions: `(day directory, [(partition, generation)])`.
+type DayPartitions = (String, Vec<(String, u64)>);
+
+fn intraday_listing(lake: &Path, market: &str, tf: Tf) -> std::io::Result<Vec<DayPartitions>> {
+    let base = prefix(market, tf.code());
+    let dir = lake.join(&base);
+    let mut days: Vec<String> = std::fs::read_dir(&dir)?
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.starts_with("date=") || name.starts_with("period="))
+        .collect();
+    days.sort_unstable_by(|a, b| label_of(b).cmp(label_of(a)));
+    let mut out = Vec::new();
+    for day in days {
+        let day_dir = dir.join(&day);
+        let rel = format!("market={market}/tf={}/{day}", tf.code());
+        let mut parts = Vec::new();
+        if let Ok(Some(generation)) = layout::read_current(&day_dir) {
+            parts.push((rel.clone(), generation));
+        } else if let Ok(entries) = std::fs::read_dir(&day_dir) {
+            let mut buckets: Vec<String> = entries
+                .filter_map(Result::ok)
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.starts_with("bucket="))
+                .collect();
+            buckets.sort_unstable();
+            for bucket in buckets {
+                if let Ok(Some(generation)) = layout::read_current(&day_dir.join(&bucket)) {
+                    parts.push((format!("{rel}/{bucket}"), generation));
+                }
+            }
+        }
+        if !parts.is_empty() {
+            out.push((day, parts));
+        }
+    }
+    Ok(out)
+}
+
+fn label_of(name: &str) -> &str {
+    name.split_once('=').map_or(name, |(_, label)| label)
+}
+
+/// Whether `market` has any committed `tf` partition (the timeframe list).
+fn intraday_available(lake: &Path, market: &str, tf: Tf) -> bool {
+    intraday_listing(lake, market, tf).is_ok_and(|listing| !listing.is_empty())
+}
+
+fn intraday_blank(market: &str, tf: Tf) -> String {
+    format!(
+        "분봉 적재 전 — lake 에 이 시장({market}) {} 파티션 없음",
+        tf.code()
+    )
+}
+
+/// `timeframes[]` of an answer.
+fn timeframes(lake: &Path, market: &str) -> Value {
+    let intraday = |tf: Tf| {
+        let available = intraday_available(lake, market, tf);
+        json!({
+            "tf": tf.code(),
+            "available": available,
+            "blank_reason": if available { Value::Null } else { json!(intraday_blank(market, tf)) },
+        })
+    };
+    json!([
+        {"tf": "D1", "available": true, "blank_reason": null},
+        intraday(Tf::M5),
+        intraday(Tf::M1),
+        {"tf": "W1", "available": false, "blank_reason": "주봉 — 조회 모델 v1 은 일봉·분봉만(표면은 봉을 묶지 않음)"},
+        {"tf": "MN1", "available": false, "blank_reason": "월봉 — 조회 모델 v1 은 일봉·분봉만(표면은 봉을 묶지 않음)"},
+    ])
+}
+
+// ── overlays (`chart-overlays` rule) ─────────────────────────────────────────
+
+/// The overlay rule version (bump on any change of a formula or window).
+pub const OVERLAY_RULE: &str = "chart-overlays.2026-09-27.1";
+/// Moving-average windows (bars).
+const MA_WINDOWS: [usize; 4] = [5, 20, 60, 120];
+/// Bollinger window and width (population standard deviations).
+const BOLLINGER_WINDOW: usize = 20;
+const BOLLINGER_STD: f64 = 2.0;
+/// Volume-profile window (latest bars), minimum bars and display bins.
+const PROFILE_LOOKBACK: usize = 120;
+const PROFILE_MIN_BARS: usize = 60;
+const PROFILE_BINS: usize = 24;
+/// The 52-week range window (sessions, daily only).
+const RANGE_WINDOW: usize = 252;
+
+/// A statistic rounded two digits past the price scale (a drawn value, not
+/// a price — prices stay decimal strings).
+fn stat(value: f64, scale: u8) -> Value {
+    if !value.is_finite() {
+        return Value::Null;
+    }
+    let factor = 10f64.powi(i32::from(scale) + 2);
+    json!((value * factor).round() / factor)
+}
+
+fn pct(value: f64) -> Value {
+    if value.is_finite() {
+        json!((value * 100.0).round() / 100.0)
+    } else {
+        Value::Null
+    }
+}
+
+/// Overlays over `series` (every bar assembled, oldest first); the served
+/// bars are `series[from..]`, and every array is aligned with them. Each
+/// point uses only bars up to and including its own (no look-ahead).
+fn overlays(series: &[Row], from: usize, labels: &[String], tf: Tf) -> Value {
+    let rule = json!({
+        "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
+        "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
+        "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)",
+        "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
+        "range_52w": "최근 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 일봉만",
+        "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
+    });
+    let Some(first) = series.first() else {
+        return json!({"rule_version": OVERLAY_RULE, "rules": rule, "blank_reason": "봉 없음"});
+    };
+    let scale = first.scale;
+    if series.iter().any(|r| r.scale != scale) {
+        return json!({
+            "rule_version": OVERLAY_RULE, "rules": rule,
+            "blank_reason": "봉마다 가격 자릿수(scale)가 달라 겹쳐 그릴 값을 내지 않음",
+        });
+    }
+    let price = |raw: i64| Price::new(raw, scale).ok();
+    let closes: Vec<Price> = series.iter().filter_map(|r| price(r.close)).collect();
+    if closes.len() != series.len() {
+        return json!({"rule_version": OVERLAY_RULE, "rules": rule, "blank_reason": "가격 자릿수가 범위 밖"});
+    }
+    let to = series.len();
+    let at = |f: &dyn Fn(&[Price]) -> Option<f64>| -> Vec<Value> {
+        (from..to)
+            .map(|i| f(&closes[..=i]).map_or(Value::Null, |v| stat(v, scale)))
+            .collect()
+    };
+    let last_close = to_f64(closes[to - 1]);
+    let ma: Vec<Value> = MA_WINDOWS
+        .iter()
+        .map(|&w| {
+            let values = at(&|c: &[Price]| sma(c, w).ok().flatten());
+            let last = sma(&closes, w).ok().flatten();
+            json!({
+                "window": w,
+                "values": values,
+                "last": last.map_or(Value::Null, |v| stat(v, scale)),
+                "close_vs_pct": last.map_or(Value::Null, |v| pct((last_close / v - 1.0) * 100.0)),
+            })
+        })
+        .collect();
+    let band = |pick: fn((f64, f64, f64)) -> f64| {
+        at(&move |c: &[Price]| {
+            bollinger_bands(c, BOLLINGER_WINDOW, BOLLINGER_STD)
+                .ok()
+                .flatten()
+                .map(pick)
+        })
+    };
+    let bollinger = json!({
+        "window": BOLLINGER_WINDOW,
+        "num_std": BOLLINGER_STD,
+        "lower": band(|b| b.0),
+        "mid": band(|b| b.1),
+        "upper": band(|b| b.2),
+    });
+    let change: Vec<Value> = (from..to)
+        .map(|i| {
+            if i == 0 {
+                return Value::Null;
+            }
+            let prev = to_f64(closes[i - 1]);
+            if prev > 0.0 {
+                pct((to_f64(closes[i]) / prev - 1.0) * 100.0)
+            } else {
+                Value::Null
+            }
+        })
+        .collect();
+    json!({
+        "rule_version": OVERLAY_RULE,
+        "rules": rule,
+        "ma": ma,
+        "bollinger": bollinger,
+        "change_pct": change,
+        "volume_profile": volume_profile(series, labels, from, scale),
+        "swings": swings(series, from, labels, scale),
+        "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
+            json!({"blank_reason": "분봉 — 52주 범위는 일봉에서"})
+        },
+        "blank_reason": null,
+    })
+}
+
+/// Label of `series[i]`, where `labels` names the served bars `series[from..]`.
+fn label_at(labels: &[String], from: usize, i: usize) -> Value {
+    i.checked_sub(from)
+        .and_then(|k| labels.get(k))
+        .map_or(Value::Null, |l| json!(l))
+}
+
+fn volume_profile(series: &[Row], labels: &[String], from: usize, scale: u8) -> Value {
+    let start = series.len().saturating_sub(PROFILE_LOOKBACK);
+    let window = &series[start..];
+    if window.len() < PROFILE_MIN_BARS {
+        return json!({
+            "bins": null,
+            "blank_reason": format!("봉 {}개 — 매물대 분포는 최소 {PROFILE_MIN_BARS}봉", window.len()),
+        });
+    }
+    let unit = 10f64.powi(i32::from(scale));
+    let lo = window.iter().map(|r| r.low).min().unwrap_or(0) as f64 / unit;
+    let hi = window.iter().map(|r| r.high).max().unwrap_or(0) as f64 / unit;
+    if hi.partial_cmp(&lo) != Some(std::cmp::Ordering::Greater) {
+        return json!({"bins": null, "blank_reason": "창 안 가격 범위가 없음(모든 봉 같은 가격)"});
+    }
+    let width = (hi - lo) / PROFILE_BINS as f64;
+    let index = |p: f64| (((p - lo) / width) as usize).min(PROFILE_BINS - 1);
+    let mut vols = [0f64; PROFILE_BINS];
+    for r in window {
+        let (h, l, c) = (
+            r.high as f64 / unit,
+            r.low as f64 / unit,
+            r.close as f64 / unit,
+        );
+        let v = r.volume.max(0) as f64;
+        if h <= l {
+            vols[index(c)] += v;
+            continue;
+        }
+        for (i, slot) in vols
+            .iter_mut()
+            .enumerate()
+            .take(index(h) + 1)
+            .skip(index(l))
+        {
+            let bin_lo = lo + i as f64 * width;
+            let overlap = h.min(bin_lo + width) - l.max(bin_lo);
+            if overlap > 0.0 {
+                *slot += v * overlap / (h - l);
+            }
+        }
+    }
+    let total: f64 = vols.iter().sum();
+    if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return json!({"bins": null, "blank_reason": "창 안 거래량 합이 0"});
+    }
+    let poc = vols.iter().enumerate().fold(
+        0usize,
+        |best, (i, v)| if *v > vols[best] { i } else { best },
+    );
+    let bins: Vec<Value> = vols
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            json!({
+                "lo": stat(lo + i as f64 * width, scale),
+                "hi": stat(lo + (i + 1) as f64 * width, scale),
+                "volume": v.round(),
+                "share": (v / total * 10_000.0).round() / 10_000.0,
+            })
+        })
+        .collect();
+    json!({
+        "bars_used": window.len(),
+        "from": label_at(labels, from, start),
+        "to": labels.last(),
+        "poc_index": poc,
+        "bins": bins,
+        "blank_reason": null,
+    })
+}
+
+fn kernel_bars(series: &[Row], scale: u8) -> Result<Vec<Bar>, String> {
+    series
+        .iter()
+        .map(|r| {
+            let p = |raw: i64| Price::new(raw, scale).map_err(|e| e.to_string());
+            Bar::new(
+                r.ts_ns,
+                p(r.open)?,
+                p(r.high)?,
+                p(r.low)?,
+                p(r.close)?,
+                r.volume,
+            )
+            .map_err(|e| e.to_string())
+        })
+        .collect()
+}
+
+fn swings(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
+    let bars = match kernel_bars(series, scale) {
+        Ok(bars) => bars,
+        Err(why) => {
+            return json!({"pivots": null, "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}")});
+        }
+    };
+    let volumes: Vec<i64> = series.iter().map(|r| r.volume).collect();
+    let found = match detect_swings(&bars, &SwingParams::default(), Some(&volumes)) {
+        Ok(found) => found,
+        Err(why) => {
+            return json!({"pivots": null, "blank_reason": format!("스윙 계산 불가 — {why}")});
+        }
+    };
+    let last = bars.last().map(Bar::close);
+    let (support, resistance) = match last.map(|close| nearest_swing_levels(&bars, close)) {
+        Some(Ok(levels)) => levels,
+        _ => (None, None),
+    };
+    let pivots: Vec<Value> = found
+        .iter()
+        .filter(|s| s.idx >= from)
+        .map(|s| {
+            json!({
+                "date": label_at(labels, from, s.idx),
+                "kind": if s.kind == SwingKind::High { "HIGH" } else { "LOW" },
+                "price": decimal(s.price.raw(), i64::from(scale)),
+            })
+        })
+        .collect();
+    let level =
+        |p: Option<Price>| p.map_or(Value::Null, |p| json!(decimal(p.raw(), i64::from(scale))));
+    json!({
+        "pivots": pivots,
+        "support": level(support),
+        "resistance": level(resistance),
+        "support_blank_reason": if support.is_none() { json!("마지막 종가 아래 확정 스윙 저점 없음") } else { Value::Null },
+        "resistance_blank_reason": if resistance.is_none() { json!("마지막 종가 위 확정 스윙 고점 없음") } else { Value::Null },
+        "blank_reason": null,
+    })
+}
+
+fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
+    if series.len() < RANGE_WINDOW {
+        return json!({
+            "blank_reason": format!("일봉 {}세션 — 52주 범위는 {RANGE_WINDOW}세션 필요", series.len()),
+        });
+    }
+    let start = series.len() - RANGE_WINDOW;
+    let window = &series[start..];
+    let (hi_i, hi) = window
+        .iter()
+        .enumerate()
+        .fold((0, i64::MIN), |best, (i, r)| {
+            if r.high >= best.1 { (i, r.high) } else { best }
+        });
+    let (lo_i, lo) = window
+        .iter()
+        .enumerate()
+        .fold((0, i64::MAX), |best, (i, r)| {
+            if r.low <= best.1 { (i, r.low) } else { best }
+        });
+    let close = window.last().map_or(0, |r| r.close);
+    let position = if hi > lo {
+        pct((close - lo) as f64 / (hi - lo) as f64 * 100.0)
+    } else {
+        Value::Null
+    };
+    let date = |i: usize| label_at(labels, from, start + i);
+    json!({
+        "sessions": RANGE_WINDOW,
+        "high": decimal(hi, i64::from(scale)),
+        "high_date": date(hi_i),
+        "low": decimal(lo, i64::from(scale)),
+        "low_date": date(lo_i),
+        "close": decimal(close, i64::from(scale)),
+        "position_pct": position,
+        "blank_reason": null,
+    })
+}
+
+// ── answers ─────────────────────────────────────────────────────────────────
+
+/// `ui.instrument_chart.v1` of the daily bars without overlays (the P-01
+/// drawer's mini chart).
 pub fn read(reads: &InstrumentReads, inst: &Instrument, limit: usize) -> Answer {
+    read_d1(reads, inst, limit, false)
+}
+
+/// `ui.instrument_chart.v1` for a request's `tf`, overlays included (the
+/// chart route).
+pub fn read_tf(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usize) -> Answer {
+    match tf {
+        Tf::D1 => read_d1(reads, inst, limit, true),
+        Tf::M1 | Tf::M5 => read_intraday(reads, inst, tf, limit),
+    }
+}
+
+fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usize) -> Answer {
+    let lake = lake_root(reads.root());
+    let market = market_key(inst.market);
+    let path = format!("{LAKE_ROOT}/{}", prefix(market, tf.code()));
+    let name = if tf == Tf::M1 {
+        "lake_bars_m1"
+    } else {
+        "lake_bars_m5"
+    };
+    let timeframes = timeframes(&lake, market);
+    let tz = market_tz(if market == "US" {
+        MarketId::Us
+    } else {
+        MarketId::Kr
+    });
+    let listing = match intraday_listing(&lake, market, tf) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            return Err(Refused::Unavailable(format!(
+                "lake 분봉 폴더를 읽을 수 없음 — {error}"
+            )));
+        }
+    };
+    let mut unread: Vec<String> = Vec::new();
+    let mut read_parts: Vec<String> = Vec::new();
+    let mut schemas: Vec<String> = Vec::new();
+    let mut by_ts: BTreeMap<i64, (Row, Arc<Month>)> = BTreeMap::new();
+    for (day, parts) in listing.iter().take(INTRADAY_PARTITIONS) {
+        for (partition, generation) in parts {
+            match reads.intraday().get_or_load(&lake, partition, *generation) {
+                Ok(Some(month)) => {
+                    if !schemas.contains(&month.schema) {
+                        schemas.push(month.schema.clone());
+                    }
+                    unread.extend(month.quarantined.iter().map(|q| format!("{day}: {q}")));
+                    for row in month.rows.get(&inst.symbol).into_iter().flatten() {
+                        match by_ts.get(&row.ts_ns) {
+                            Some((kept, _)) if kept.revision >= row.revision => {}
+                            _ => {
+                                by_ts.insert(row.ts_ns, (*row, Arc::clone(&month)));
+                            }
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => unread.push(format!("{day}: {why}")),
+            }
+        }
+        read_parts.push(day.clone());
+        if by_ts.len() >= limit + MA_WINDOWS[MA_WINDOWS.len() - 1] {
+            break;
+        }
+    }
+    let total_seen = by_ts.len();
+    let series: Vec<(Row, Arc<Month>)> = by_ts.into_values().collect();
+    let from = series.len().saturating_sub(limit);
+    let mut rows: Vec<Value> = Vec::with_capacity(series.len() - from);
+    let mut labels: Vec<String> = Vec::with_capacity(series.len() - from);
+    for (r, month) in &series[from..] {
+        let local = local_datetime(r.ts_ns, tz);
+        let day = local.format("%Y-%m-%d").to_string();
+        let minute = local.format("%H:%M").to_string();
+        labels.push(format!("{day} {minute}"));
+        let scale = i64::from(r.scale);
+        rows.push(json!([
+            day,
+            minute,
+            decimal(r.open, scale),
+            decimal(r.high, scale),
+            decimal(r.low, scale),
+            decimal(r.close, scale),
+            r.volume,
+            r.turnover.map(|t| decimal(t, scale)),
+            month
+                .qualities
+                .get(usize::from(r.quality))
+                .cloned()
+                .unwrap_or_default()
+        ]));
+    }
+    let plain: Vec<Row> = series.iter().map(|(r, _)| *r).collect();
+    let rows_blank = if !rows.is_empty() {
+        None
+    } else if listing.is_empty() {
+        Some(intraday_blank(market, tf))
+    } else {
+        Some(format!(
+            "lake {}에 이 종목({}) 행 없음",
+            tf.code(),
+            inst.symbol
+        ))
+    };
+    let received = series.iter().map(|(r, _)| r.available_ns).max();
+    let (status, reason) = if listing.is_empty() {
+        (SourceStatus::Missing, rows_blank.clone())
+    } else if !unread.is_empty() {
+        (
+            SourceStatus::Unreadable,
+            Some(format!(
+                "읽지 못한 파티션·파일 {}건 — 그 봉은 빠져 있음",
+                unread.len()
+            )),
+        )
+    } else {
+        (SourceStatus::Ok, None)
+    };
+    let overlays_value = if rows.is_empty() {
+        Value::Null
+    } else {
+        overlays(&plain, from, &labels, tf)
+    };
+    Ok((
+        json!({
+            "market": inst.market,
+            "symbol": inst.symbol,
+            "tf": tf.code(),
+            "basis": "COMMITTED_INTRADAY_BAR",
+            "timezone": tz.name(),
+            "columns": INTRADAY_COLUMNS,
+            "rows": if rows.is_empty() { Value::Null } else { Value::Array(rows) },
+            "rows_blank_reason": rows_blank,
+            "completeness": "COMPLETE",
+            "pending_months": [],
+            "completeness_blank_reason": null,
+            "bar_count": labels.len(),
+            "total_count": total_seen,
+            "last_trade_date": labels.last().map(|l| l[..10].to_string()),
+            "as_of": null,
+            "as_of_blank_reason": "분봉 — 봉 시작 시각(시장 현지)만",
+            "received_at": received.and_then(|ns| rfc3339_micros(ns.div_euclid(1_000))),
+            "months_read": read_parts,
+            "unread": unread,
+            "schema_versions": schemas,
+            "id_schemes": [],
+            "timeframes": timeframes,
+            "overlays": overlays_value,
+        }),
+        vec![SourceFile {
+            name,
+            path,
+            mtime: None,
+            status,
+            blank_reason: reason,
+        }],
+    ))
+}
+
+fn read_d1(
+    reads: &InstrumentReads,
+    inst: &Instrument,
+    limit: usize,
+    with_overlays: bool,
+) -> Answer {
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
     let path = format!("{LAKE_ROOT}/{}", prefix(market, "D1"));
-    let intraday = intraday_reason(&lake, market);
-    let timeframes = json!([
-        {"tf": "D1", "available": true, "blank_reason": null},
-        {"tf": "W1", "available": false, "blank_reason": "주봉 — 조회 모델 v1 은 일봉만(표면은 봉을 묶지 않음)"},
-        {"tf": "MN1", "available": false, "blank_reason": "월봉 — 조회 모델 v1 은 일봉만(표면은 봉을 묶지 않음)"},
-        {"tf": "INTRADAY", "available": false, "blank_reason": intraday},
-    ]);
+    let timeframes = timeframes(&lake, market);
     let listing = match scan(&lake, market) {
         Ok(listing) => listing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let reason = "lake 에 이 시장 일봉 파티션 없음".to_string();
+            let mut data = json!({
+                "market": inst.market, "symbol": inst.symbol, "tf": "D1",
+                "basis": "COMPLETED_DAILY_BAR",
+                "columns": COLUMNS, "rows": null, "rows_blank_reason": reason,
+                "completeness": "COMPLETE", "pending_months": [], "completeness_blank_reason": null,
+                "bar_count": 0, "total_count": null, "last_trade_date": null,
+                "as_of": null, "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
+                "received_at": null,
+                "months_read": [], "unread": [], "schema_versions": [], "id_schemes": [],
+                "timeframes": timeframes,
+            });
+            if with_overlays {
+                data["overlays"] = Value::Null;
+            }
             return Ok((
-                json!({
-                    "market": inst.market, "symbol": inst.symbol, "tf": "D1",
-                    "basis": "COMPLETED_DAILY_BAR",
-                    "columns": COLUMNS, "rows": null, "rows_blank_reason": reason,
-                    "completeness": "COMPLETE", "pending_months": [], "completeness_blank_reason": null,
-                    "bar_count": 0, "total_count": null, "last_trade_date": null,
-                    "as_of": null, "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
-                    "received_at": null,
-                    "months_read": [], "unread": [], "schema_versions": [], "id_schemes": [],
-                    "timeframes": timeframes,
-                }),
+                data,
                 vec![SourceFile {
                     name: "lake_bars_d1",
                     path,
@@ -525,13 +1202,16 @@ pub fn read(reads: &InstrumentReads, inst: &Instrument, limit: usize) -> Answer 
     }
     let total_seen = by_ts.len();
     let mut unread = found.unread;
-    let mut days: Vec<(String, Row, &Month)> = Vec::with_capacity(total_seen.min(limit));
-    for (row, month) in by_ts.into_values().skip(total_seen.saturating_sub(limit)) {
+    // Every assembled bar (the overlays' warm-up), then the served tail.
+    let mut all: Vec<(String, Row, &Month)> = Vec::with_capacity(total_seen);
+    for (row, month) in by_ts.into_values() {
         match local_date(market, row.ts_ns) {
-            Some(day) => days.push((day, row, month)),
+            Some(day) => all.push((day, row, month)),
             None => unread.push(format!("거래일을 정할 수 없는 봉 {}", row.ts_ns)),
         }
     }
+    let from = all.len().saturating_sub(limit);
+    let days = &all[from..];
     let rows: Vec<Value> = days
         .iter()
         .map(|(day, r, month)| {
@@ -595,30 +1275,40 @@ pub fn read(reads: &InstrumentReads, inst: &Instrument, limit: usize) -> Answer 
         (SourceStatus::Ok, completeness_reason.clone())
     };
     let months_read: Vec<&String> = found.months.iter().map(|(m, _)| m).collect();
+    let mut data = json!({
+        "market": inst.market,
+        "symbol": inst.symbol,
+        "tf": "D1",
+        "basis": "COMPLETED_DAILY_BAR",
+        "columns": COLUMNS,
+        "rows": if completeness == "NOT_READY" { Value::Null } else { Value::Array(rows.clone()) },
+        "rows_blank_reason": rows_blank,
+        "completeness": completeness,
+        "pending_months": pending,
+        "completeness_blank_reason": completeness_reason,
+        "bar_count": days.len(),
+        "total_count": total_seen,
+        "last_trade_date": days.last().map(|(d, _, _)| d.clone()),
+        "as_of": null,
+        "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
+        "received_at": received.and_then(|ns| rfc3339_micros(ns.div_euclid(1_000))),
+        "months_read": months_read,
+        "unread": unread,
+        "schema_versions": schemas,
+        "id_schemes": id_schemes,
+        "timeframes": timeframes,
+    });
+    if with_overlays {
+        data["overlays"] = if rows.is_empty() || completeness == "NOT_READY" {
+            Value::Null
+        } else {
+            let plain: Vec<Row> = all.iter().map(|(_, r, _)| *r).collect();
+            let labels: Vec<String> = days.iter().map(|(d, _, _)| d.clone()).collect();
+            overlays(&plain, from, &labels, Tf::D1)
+        };
+    }
     Ok((
-        json!({
-            "market": inst.market,
-            "symbol": inst.symbol,
-            "tf": "D1",
-            "basis": "COMPLETED_DAILY_BAR",
-            "columns": COLUMNS,
-            "rows": if completeness == "NOT_READY" { Value::Null } else { Value::Array(rows) },
-            "rows_blank_reason": rows_blank,
-            "completeness": completeness,
-            "pending_months": pending,
-            "completeness_blank_reason": completeness_reason,
-            "bar_count": days.len(),
-            "total_count": total_seen,
-            "last_trade_date": days.last().map(|(d, _, _)| d.clone()),
-            "as_of": null,
-            "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
-            "received_at": received.and_then(|ns| rfc3339_micros(ns.div_euclid(1_000))),
-            "months_read": months_read,
-            "unread": unread,
-            "schema_versions": schemas,
-            "id_schemes": id_schemes,
-            "timeframes": timeframes,
-        }),
+        data,
         vec![SourceFile {
             name: "lake_bars_d1",
             path,

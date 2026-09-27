@@ -1,40 +1,40 @@
 <script lang="ts">
   /**
-   * 생산자 구획 하나(§19 Block) — 머리 한 줄(근거 구획 · 생산자 건강 · as-of) + 값(구조 렌더러, 생산자 키는 이름표) 또는 비어 있는 사유.
-   * 값이 있을 때의 생산자 메모(`note` — 예: "FINRA 반월 잔고 …")는 흐린 한 줄로 함께. 건강이 지연이면 호박 칩, 값은 그대로 보인다.
+   * 생산자 구획 하나(§19 Block) — 제목 + 값(구조 렌더러, 생산자 키는 한국어 이름표) 또는 비어 있는 사유. 리비전·원천 id·기준 시각
+   * 같은 메타는 본문에서 빼 "출처"로(2026-09-27 — 원시값 노출 금지), 빈 칸(null·빈 목록)은 그리지 않고, 시각은 KST 로.
+   * 생산자 건강이 지연이면 흐림 + 작은 표식.
    */
   import type { Block } from '../../data/instrument';
-  import { kstStamp } from '../../format';
-  import { now } from '../../now.svelte';
-  import Term from '../../widgets/Term.svelte';
+  import { say } from '../../glossary';
   import Blank from '../../widgets/state/Blank.svelte';
-  import StaleChip from '../../widgets/state/StaleChip.svelte';
   import ValueView from '../brief/ValueView.svelte';
-  import { ANALYSIS_KEY_LABELS, EVIDENCE_SECTION_LABEL } from './view';
+  import SourceNote from './SourceNote.svelte';
+  import { ANALYSIS_KEY_LABELS, EVIDENCE_SECTION_LABEL, kstShort, readable } from './view';
 
   let { block, title }: { block: Block; title: string } = $props();
 
-  const empty = $derived(
-    block.value === null || (Array.isArray(block.value) && block.value.length === 0) || (typeof block.value === 'object' && block.value !== null && Object.keys(block.value).length === 0),
-  );
+  const shaped = $derived(readable(block.value));
+  const empty = $derived(shaped.value === null);
 </script>
 
 <div class="block">
   <p class="bh">
     <b>{title}</b>
-    <span class="src">근거 {EVIDENCE_SECTION_LABEL[block.evidence_section] ?? block.evidence_section}</span>
-    {#if block.health}<span class="health"><Term domain="status" code={block.health} /></span>{/if}
-    {#if block.health === 'STALE'}
-      <StaleChip asOf={block.as_of} />
-    {:else if block.as_of}
-      <span class="asof tnum">as-of {kstStamp(block.as_of, now.ms)}</span>
-    {/if}
+    {#if block.health === 'STALE'}<span class="stale">지연</span>{/if}
+    <SourceNote
+      lines={[
+        `근거 ${EVIDENCE_SECTION_LABEL[block.evidence_section] ?? block.evidence_section}`,
+        block.health ? `생산자 상태 ${say('status', block.health, block.health)}` : null,
+        block.as_of ? `기준 ${kstShort(block.as_of)}` : null,
+        ...shaped.sources,
+      ]}
+    />
   </p>
   {#if empty}
     <Blank reason={block.blank_reason} compact />
   {:else}
-    <div class="val" class:dim={block.health === 'STALE'}><ValueView value={block.value} labels={ANALYSIS_KEY_LABELS} /></div>
-    {#if block.note}<p class="note">생산자 메모 — {block.note}</p>{/if}
+    <div class="val" class:dim={block.health === 'STALE'}><ValueView value={shaped.value} labels={ANALYSIS_KEY_LABELS} /></div>
+    {#if block.note}<p class="note">{block.note}</p>{/if}
   {/if}
 </div>
 
@@ -62,12 +62,14 @@
     color: var(--ink);
   }
 
-  .health {
-    color: var(--ink2);
+  .stale {
+    font-size: var(--fs-12);
+    color: var(--warn);
   }
 
   .val {
     min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .dim {

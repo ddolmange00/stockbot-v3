@@ -6,6 +6,7 @@
 import type { Level } from './CandleChart.svelte';
 import type { ScenarioCard } from '../../data/instrument';
 import type { PositionRow } from '../../data/runtime';
+import type { EventRow } from '../../data/briefing';
 import { decimalText } from '../auto/view';
 
 /** 시나리오 카드 · 포지션 → 차트 레벨(가격이 없는 칸은 선이 없다). */
@@ -244,6 +245,34 @@ export const ANALYSIS_KEY_LABELS: Readonly<Record<string, string>> = {
   health: '건강',
   member_revisions: '구성 리비전',
   blank_reason: '빈 칸 사유',
+  // 수급·가격 탭 표 열(공매도 거래 · 대차 · 신용 · 기관 보유 행, 2026-09-27)
+  date: '날짜',
+  close: '종가',
+  volume: '거래량',
+  trade_value: '거래대금',
+  short_qty: '공매도 수량',
+  short_value: '공매도 금액',
+  short_volume_ratio_pct: '공매도 비중(%)',
+  short_value_ratio_pct: '공매도 금액 비중(%)',
+  short_avg_price: '공매도 평균가',
+  accum_short_qty: '누적 공매도 수량',
+  accum_short_ratio_pct: '누적 공매도 비중(%)',
+  loan_qty: '대차 수량',
+  loan_balance_qty: '대차 잔고 수량',
+  repay_qty: '상환 수량',
+  balance_value: '잔고 금액',
+  balance_ratio_pct: '잔고 비율(%)',
+  credit_qty: '신용 수량',
+  credit_balance_qty: '신용 잔고 수량',
+  credit_ratio_pct: '신용 비율(%)',
+  holders: '보유 기관',
+  holder: '보유 기관',
+  shares: '주식 수',
+  holding_pct: '보유 비율(%)',
+  value: '금액',
+  filed_date: '신고일',
+  reporter: '신고자',
+  report_type: '보고 유형',
 };
 
 /** 재무 기간 표의 열(서버 키 순서가 아니라 읽는 순서 — 값은 서버 원값). */
@@ -272,4 +301,172 @@ export function numberText(value: unknown): string {
 export function field(value: unknown, key: string): unknown {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
   return Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : null;
+}
+
+// ─────────────────────────────── 종목분석 재구성(2026-09-27) ───────────────────────────────
+
+/** 원 단위 큰 금액 — "1,197억 원" · "3.2조 원"(자릿수 표기만, 환산 없음). */
+export function krwText(value: number): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '−' : '';
+  if (abs >= 1e12) return `${sign}${(abs / 1e12).toLocaleString('ko-KR', { maximumFractionDigits: 1 })}조 원`;
+  if (abs >= 1e8) return `${sign}${Math.round(abs / 1e8).toLocaleString('ko-KR')}억 원`;
+  return `${sign}${Math.round(abs).toLocaleString('ko-KR')}원`;
+}
+
+/** 달러 큰 금액 — "$264.4B" · "$830M". */
+export function usdText(value: number): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '−' : '';
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(1)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(0)}M`;
+  return `${sign}$${abs.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+}
+
+/** 통화 코드가 붙은 금액(재무 표) — KRW 는 억·조, USD 는 B·M, 그 밖은 자릿수. */
+export function moneyText(value: number | null, currency: string | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  if (currency === 'KRW') return krwText(value);
+  if (currency === 'USD') return usdText(value);
+  return numberText(value);
+}
+
+/** 지표 판정 값 한 칸 — 단위(생산자 `unit`)대로: 배 · % · 점 · 금액. 없으면 —. */
+export function metricValueText(value: number | null, unit: string | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  switch (unit) {
+    case 'x':
+      return `${value.toLocaleString('en-US', { maximumFractionDigits: 1, minimumFractionDigits: 1 })}배`;
+    case 'pct':
+      return `${value.toLocaleString('en-US', { maximumFractionDigits: 1, minimumFractionDigits: 1 })}%`;
+    case 'score':
+      return `${value}점`;
+    case 'KRW':
+      return krwText(value);
+    case 'USD':
+      return usdText(value);
+    default:
+      return numberText(value);
+  }
+}
+
+/** 부호 붙은 백분율 "+2.69%" · "−0.04%"(서버 값 그대로 소수 둘째 자리). */
+export function signedPct(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  return `${value > 0 ? '+' : value < 0 ? '−' : ''}${Math.abs(value).toFixed(2)}%`;
+}
+
+/** 10진 문자열 가격 → 자릿수 구분 글자(소수 끝 0 은 둘째 자리까지만 남긴다 — 값은 그대로). */
+export function priceText(value: string | null): string {
+  if (value === null) return '—';
+  const [whole, frac] = value.split('.');
+  const n = Number(whole);
+  if (!Number.isFinite(n) || whole === '') return value;
+  const head = `${whole.startsWith('-') ? '−' : ''}${Math.abs(n).toLocaleString('en-US')}`;
+  const trimmed = frac?.replace(/0+$/, '') ?? '';
+  return trimmed ? `${head}.${trimmed.length < 2 ? trimmed.padEnd(2, '0') : trimmed}` : head;
+}
+
+const KST_SHORT = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+/** ISO 시각(RFC3339) → KST "MM.DD HH:MM". 해석 불가면 null. */
+export function kstShort(iso: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const p = KST_SHORT.formatToParts(d);
+  const pick = (t: Intl.DateTimeFormatPartTypes) => p.find((x) => x.type === t)?.value ?? '';
+  return `${pick('month')}.${pick('day')} ${pick('hour')}:${pick('minute')}`;
+}
+
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** 출처 칸으로 옮기는 메타 키(본문에서 뺀다 — 리비전 해시 · 원천 id · 관측 시각). */
+export function isSourceKey(key: string): boolean {
+  return (
+    key === 'source_revision' ||
+    key.endsWith('_revision') ||
+    key.endsWith('_revisions') ||
+    key === 'sources' ||
+    key === 'source' ||
+    key === 'observed_at' ||
+    key === 'as_of' ||
+    key === 'source_tr' ||
+    key === 'receipt_no' ||
+    key === 'accession_number' ||
+    key === 'issuer_cik' ||
+    key === 'cusip' ||
+    key === 'previous_accession'
+  );
+}
+
+/**
+ * 구획 값을 읽는 모양으로 — 메타 키는 `sources` 로 빼고(출처 툴팁), null·빈 목록·빈 객체 칸은 뺀다(값이 없다는 사실은
+ * 구획 사유가 말한다), ISO 시각은 KST 짧은 글자로. 값 자체는 바꾸지 않는다.
+ */
+export function readable(value: unknown): { value: unknown; sources: string[] } {
+  const sources: string[] = [];
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string' && ISO_TIME.test(v)) return kstShort(v) ?? v;
+    if (Array.isArray(v)) {
+      const items = v.map(walk).filter((x) => x !== undefined);
+      return items.length ? items : undefined;
+    }
+    if (v !== null && typeof v === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+        if (isSourceKey(k)) {
+          const name = ANALYSIS_KEY_LABELS[k] ?? k;
+          if (typeof x === 'string' || typeof x === 'number') sources.push(`${name} ${typeof x === 'string' && ISO_TIME.test(x) ? (kstShort(x) ?? x) : x}`);
+          else if (Array.isArray(x) && x.length) sources.push(`${name} ${x.join(', ')}`);
+          continue;
+        }
+        const w = walk(x);
+        if (w !== undefined) out[k] = w;
+      }
+      return Object.keys(out).length ? out : undefined;
+    }
+    if (v === null || v === undefined) return undefined;
+    return v;
+  };
+  const cleaned = walk(value);
+  return { value: cleaned ?? null, sources: [...new Set(sources)] };
+}
+
+/** 같은 날 같은 제목의 공시 묶음 — 요지(원문 AI 요약)는 묶음 안 첫 요지. 서버 순서(최신 먼저) 유지. */
+export interface DisclosureGroup {
+  key: string;
+  date: string | null;
+  title: string;
+  items: EventRow[];
+  digest: string | null;
+  /** 날짜별 묶음을 몇 개 이었나(목록이 요지 없는 같은 제목을 접을 때). */
+  runs?: number;
+}
+
+/** 공시 한 건의 원문 요지(해석 생산자의 원문 AI 요약 `interpretation.meaning.text`) — 없으면 null. */
+export function digestOf(event: EventRow): string | null {
+  const meaning = event.interpretation?.meaning ?? null;
+  const text = meaning && typeof meaning === 'object' ? (meaning as Record<string, unknown>).text : null;
+  return typeof text === 'string' && text.trim() ? text.trim() : null;
+}
+
+export function groupDisclosures(events: readonly EventRow[]): DisclosureGroup[] {
+  const out: DisclosureGroup[] = [];
+  const index = new Map<string, DisclosureGroup>();
+  for (const e of events) {
+    const day = e.date ?? e.filed_date ?? null;
+    const title = e.title ?? e.classification?.form_label ?? '제목 없음';
+    const key = `${day ?? '?'}|${title}`;
+    let g = index.get(key);
+    if (!g) {
+      g = { key, date: day, title, items: [], digest: null };
+      index.set(key, g);
+      out.push(g);
+    }
+    g.items.push(e);
+    g.digest ??= digestOf(e);
+  }
+  return out;
 }

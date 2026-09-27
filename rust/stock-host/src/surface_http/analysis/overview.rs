@@ -13,8 +13,13 @@
 //! `analyze_symbol.py`); this surface does not compute them — the
 //! `analysis_scores` producer stores them per analysis revision
 //! (`company_analysis_scores.v1`, [`refdata`]) and they are carried only when
-//! they rest on the analysis this request read, else `gaps[]`. The overview
-//! and flow tabs also carry the KR investor-flow file (`investor_flow.v1`).
+//! they rest on the analysis this request read, else `gaps[]` — and with
+//! them the producer's `metric_evaluations.v1` block (each key metric's
+//! sector-percentile / own-history position and verdict under its declared
+//! direction rule; the desk renders it, never judges). The overview tab also
+//! carries the stored `consensus` and `upcoming_earnings` blocks (the summary's
+//! schedule row). The overview and flow tabs also carry the KR investor-flow
+//! file (`investor_flow.v1`).
 //! Rule sentences are not carried:
 //! a disclosure's `summary_line` (a template, or the findings joined),
 //! `analysis_lenses` and the `filing_items` tags. A disclosure is shaped like
@@ -706,6 +711,9 @@ fn overview_body(
             |fact| json!({"text": fact.get("text"), "source_url": https(fact.get("source_url")), "blank_reason": null}),
         );
     let mut gaps = computed_gaps(extras);
+    if let Some(reason) = &extras.metric_reason {
+        gaps.push(gap("metric_evaluations", reason));
+    }
     gaps.push(gap(
         "week52_position",
         "52주 위치(%) — 생산자 미제공 · 화면·표면은 계산하지 않음(고저 원값만)",
@@ -727,6 +735,9 @@ fn overview_body(
     json!({
         "horizon_scores": extras.horizon,
         "sleeves": extras.sleeves,
+        "metric_evaluations": extras.metric_evaluations,
+        "consensus": doc.block("consensus", "consensus"),
+        "upcoming_earnings": doc.block("upcoming_earnings", "earnings_event"),
         "investor_latest": extras.investor_latest,
         "investor_estimate": extras.investor_estimate,
         "snapshot": doc.block("market_snapshot", "price_bars"),

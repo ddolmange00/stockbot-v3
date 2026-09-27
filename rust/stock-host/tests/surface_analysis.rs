@@ -644,7 +644,7 @@ fn golden_instrument_models_for_both_markets() {
     warm(&reads, root);
     let kr_chart = answer_golden(
         "instrument_chart_kr",
-        chart::read(&reads, &kr_samsung(), 731),
+        chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 731),
         &fx,
     );
     assert_eq!(kr_chart["data"]["bar_count"], 4);
@@ -652,7 +652,7 @@ fn golden_instrument_models_for_both_markets() {
     assert_eq!(kr_chart["data"]["last_trade_date"], "2026-09-02");
     let us_chart = answer_golden(
         "instrument_chart_us",
-        chart::read(&reads, &us_nvda(), 731),
+        chart::read_tf(&reads, &us_nvda(), chart::Tf::D1, 731),
         &fx,
     );
     assert_eq!(
@@ -893,6 +893,165 @@ fn a_cold_index_says_partial_and_follows_new_generations() {
     assert_eq!(data["last_trade_date"], "2026-09-03");
 }
 
+// ── overlays · intraday ─────────────────────────────────────────────────────
+
+/// `n` KR sessions of `symbol` from 2026-03-02 on weekdays, close `base + i`
+/// (ticks), high/low ±1 000 — except bar `spike`, whose volume is 100× so the
+/// volume profile's heaviest bin must hold its price.
+fn kr_series(symbol: &str, n: usize, spike: usize) -> Vec<(String, BarRow)> {
+    let mut day = NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+    let mut out = Vec::new();
+    while out.len() < n {
+        if day.format("%u").to_string().parse::<u32>().unwrap() <= 5 {
+            let i = out.len();
+            let label = day.format("%Y-%m-%d").to_string();
+            let close = 100_000 + i64::try_from(i).unwrap() * 100;
+            let volume = if i == spike { 100_000 } else { 1_000 };
+            out.push((label.clone(), kr_row(symbol, &label, close, volume)));
+        }
+        day = day.succ_opt().unwrap();
+    }
+    out
+}
+
+fn install_series(lake: &Path, rows: Vec<(String, BarRow)>) {
+    let mut months: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
+    for (day, row) in rows {
+        months.entry(day[..7].to_string()).or_default().push(row);
+    }
+    for (month, rows) in months {
+        commit(lake, &format!("market=KR/tf=D1/period={month}"), rows);
+    }
+}
+
+/// The chart route's overlays are computed from the served bars only, each
+/// point from bars up to its own: a moving average is the plain mean of the
+/// trailing closes (null until its window fills), the change is against the
+/// previous close, the volume profile's heaviest bin holds the heavy bar, and
+/// the 52-week range needs 252 sessions (said, not faked, below that).
+#[test]
+fn chart_overlays_follow_the_served_bars() {
+    let repo = legacy_repo::LegacyRepo::empty("analysis-overlays");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    install_series(&lake, kr_series("005930", 130, 120));
+    let reads = analysis::InstrumentReads::new(root);
+    warm(&reads, root);
+
+    // The drawer's mini chart carries no overlays.
+    let (mini, _) = chart::read(&reads, &kr_samsung(), 60).unwrap();
+    assert!(mini.get("overlays").is_none());
+
+    let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 100).unwrap();
+    assert_eq!(data["bar_count"], 100);
+    let o = &data["overlays"];
+    assert_eq!(o["rule_version"], chart::OVERLAY_RULE);
+    // Served bar k is series bar 30 + k; its close is 100 000 + (30 + k)·100.
+    let ma20 = &o["ma"][1];
+    assert_eq!(ma20["window"], 20);
+    let values = ma20["values"].as_array().unwrap();
+    assert_eq!(values.len(), 100);
+    // Series bar 49 (served 19): mean of closes 30..=49 = 100 000 + 39.5·100.
+    assert_eq!(values[19], json!(103_950.0));
+    let ma120 = o["ma"][3]["values"].as_array().unwrap();
+    assert!(
+        ma120[88].is_null(),
+        "window 120 is not full at series bar 118"
+    );
+    assert_eq!(ma120[89], json!(100_000.0 + 59.5 * 100.0));
+    // Last close 112 900 against SMA20 111 950 (closes 110..=129).
+    assert_eq!(ma20["last"], json!(111_950.0));
+    assert_eq!(ma20["close_vs_pct"], json!(0.85));
+    let change = o["change_pct"].as_array().unwrap();
+    assert_eq!(change.len(), 100);
+    assert_eq!(change[99], json!(0.09));
+    let upper = o["bollinger"]["upper"].as_array().unwrap();
+    assert_eq!(upper.len(), 100);
+    assert!(upper[99].as_f64().unwrap() > values[99].as_f64().unwrap());
+
+    let vp = &o["volume_profile"];
+    assert_eq!(vp["bars_used"], 120);
+    let bins = vp["bins"].as_array().unwrap();
+    assert_eq!(bins.len(), 24);
+    let share: f64 = bins.iter().map(|b| b["share"].as_f64().unwrap()).sum();
+    assert!((share - 1.0).abs() < 1e-3, "{share}");
+    let poc = &bins[vp["poc_index"].as_u64().unwrap() as usize];
+    let spike_close = 100_000.0 + 120.0 * 100.0;
+    assert!(
+        poc["lo"].as_f64().unwrap() <= spike_close + 1_000.0
+            && poc["hi"].as_f64().unwrap() >= spike_close - 1_500.0,
+        "{poc}"
+    );
+    assert!(o["swings"]["pivots"].is_array());
+    assert!(
+        o["range_52w"]["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("252")
+    );
+}
+
+/// Intraday reads the day partitions of `tf=M5` (bucketed or not): no
+/// partition is 200 with rows null and "분봉 적재 전"; a committed one is
+/// served with the market-local day and minute, and marks M5 available.
+#[test]
+fn intraday_bars_are_read_or_said_to_be_absent() {
+    let repo = legacy_repo::LegacyRepo::empty("analysis-intraday");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    install_series(&lake, kr_series("005930", 5, 0));
+    let reads = analysis::InstrumentReads::new(root);
+
+    let (data, files) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M5, 200).unwrap();
+    assert_eq!(data["rows"], Value::Null);
+    assert!(
+        data["rows_blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("분봉 적재 전")
+    );
+    assert_eq!(files[0].status.code(), "MISSING");
+    let m5 = data["timeframes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["tf"] == "M5")
+        .unwrap()
+        .clone();
+    assert_eq!(m5["available"], false);
+
+    let bar = |minute: u32, close: i64| {
+        let mut row = kr_row("005930", "2026-09-02", close, 10);
+        row.ts_ns = local("2026-09-02", 9, minute, 9);
+        row
+    };
+    commit(
+        &lake,
+        "market=KR/tf=M5/date=2026-09-02/bucket=03",
+        vec![bar(0, 70_000), bar(5, 70_100), bar(10, 70_200)],
+    );
+    let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M5, 200).unwrap();
+    assert_eq!(data["tf"], "M5");
+    assert_eq!(data["columns"][1], "local_time");
+    assert_eq!(data["bar_count"], 3);
+    assert_eq!(data["rows"][0][0], "2026-09-02");
+    assert_eq!(data["rows"][2][1], "09:10");
+    assert_eq!(data["rows"][2][5], "70200");
+    assert!(data["overlays"]["ma"].is_array());
+    assert!(data["overlays"]["range_52w"]["blank_reason"].is_string());
+    let (daily, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 10).unwrap();
+    let m5 = daily["timeframes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["tf"] == "M5")
+        .unwrap()
+        .clone();
+    assert_eq!(m5["available"], true);
+}
+
 // ── the routes ──────────────────────────────────────────────────────────────
 
 async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
@@ -964,6 +1123,15 @@ async fn the_server_serves_instrument_models() {
             (status, body["schema"].as_str()),
             (200, Some("ui.instrument_chart.v1"))
         );
+        assert!(body["data"]["overlays"].is_object(), "{body}");
+        let (status, body) = get(
+            addr,
+            &format!("/api/v1/instrument/chart?market={market}&symbol={symbol}&tf=M5"),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["data"]["tf"], "M5");
+        assert_eq!(body["data"]["rows"], Value::Null);
         let (status, body) = get(
             addr,
             &format!("/api/v1/runtime/instrument?market={market}&symbol={symbol}"),

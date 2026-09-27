@@ -12,6 +12,10 @@
 * ``investment_sleeves`` = `stockbot.strategies.ranking.investment_sleeves.classify_investment_sleeves(
   analysis, decision_cutoff=analysis.pit_cutoff)` — 관찰 전용(``WATCH_ONLY``) 분류, 관측 신호
   ``observed_signals`` · 반대 근거 ``counter_evidence`` · 빠진 능력 ``missing_capabilities``.
+* ``metric_evaluations`` = `stockbot.analysis.metric_evaluations.evaluate(analysis, peers)` — 핵심 수치(PER·PBR·
+  ROA·마진·부채 …)의 같은 섹터 동료 대비 백분위·위치·판정과 자기 연간 이력 대비(`metric_evaluations.v1`, 규칙
+  판본 ``rule_version``). 동료 = 같은 시장의 모든 저장 정본이라 한 번에 모두 읽어 요약한 뒤 종목마다 판정한다.
+  데스크 종목분석 요약의 "좋은가 나쁜가"는 이 블록만 옮긴다(화면이 판정을 만들지 않는다).
 
 Rust 표면은 계산하지 않는다(§19) — 그래서 **같은 함수, 같은 인자**(`context` 없음, 기준 시각 = 분석
 ``pit_cutoff``)로 계산한 결과를 저장한다. 새 공식은 없다. 두 함수 모두 순수(시계·네트워크·쓰기 0)이고
@@ -19,7 +23,8 @@ Rust 표면은 계산하지 않는다(§19) — 그래서 **같은 함수, 같�
 
 출력 = ``<data-root>/observe/company_analysis_scores/<M>_<S>.json``(`company_analysis_scores.v1`, 원자
 쓰기) — 입력 판본(``analysis_id`` · ``revision`` · ``pit_cutoff`` · 정본 파일 sha256)과 공식 판본(두 모듈
-소스 sha256)을 같이 싣는다. 판본이 둘 다 같으면 다시 쓰지 않는다(멱등). 정본을 읽지 못하면 그 종목만
+소스 sha256)을 같이 싣는다. 판본이 둘 다 같고 판정 블록 요약(``metric_evaluations.digest`` — 동료 값이 바뀌면
+달라진다)도 같으면 다시 쓰지 않는다(멱등). 정본을 읽지 못하면 그 종목만
 건너뛰고 사유를 로그에 남긴다(종료 3).
 
 권장 일정: 분석 정본이 갱신되는 주기를 따라 30분마다(두 시장 공통 — 파일이 바뀐 종목만 계산).
@@ -44,10 +49,12 @@ FORMULA_FILES = (
     rd.REPO / "stockbot" / "analysis" / "horizon_scoring.py",
     rd.REPO / "stockbot" / "analysis" / "filing_intelligence.py",
     rd.REPO / "stockbot" / "strategies" / "ranking" / "investment_sleeves.py",
+    rd.REPO / "stockbot" / "analysis" / "metric_evaluations.py",
 )
 FORMULA = {
     "horizon_decision_scores": "stockbot.analysis.horizon_scoring.build_horizon_decision_scores(analysis, decision_cutoff=pit_cutoff)",
     "investment_sleeves": "stockbot.strategies.ranking.investment_sleeves.classify_investment_sleeves(analysis, decision_cutoff=pit_cutoff)",
+    "metric_evaluations": "stockbot.analysis.metric_evaluations.evaluate(analysis, peers=같은 시장 저장 정본 전부)",
     "same_as": "stockbot.analysis.analyze_symbol.build_full_analysis_view — legacy /api/stock/analysis 가 요청 때 계산하던 것과 같은 함수·인자(context 없음)",
 }
 
@@ -60,8 +67,21 @@ def formula_revision() -> str:
     return digest.hexdigest()[:16]
 
 
-def score_document(raw: bytes, now: datetime, revision: str) -> dict[str, Any]:
-    """정본 바이트 → 저장 문서. 계약 위반은 `CompanyAnalysisContractError`(호출자가 사유로)."""
+def evaluate_metrics(raw: bytes, peers: list[Any] | None = None) -> dict[str, Any]:
+    """정본 바이트 → 판정 블록. ``peers`` = 같은 시장 정본 요약(`metric_evaluations.summarize`) — None 이면 이
+    정본 하나만(동료 비교는 표본 부족 사유로 NOT_READY)."""
+    from stockbot.analysis.metric_evaluations import evaluate, summarize
+
+    doc = json.loads(raw.decode("utf-8"))
+    return evaluate(doc, peers if peers is not None else [summarize(doc)])
+
+
+def score_document(
+    raw: bytes, now: datetime, revision: str, evaluations: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """정본 바이트 → 저장 문서. 계약 위반은 `CompanyAnalysisContractError`(호출자가 사유로).
+
+    ``evaluations`` = 이미 계산한 판정 블록(없으면 이 정본 하나로 계산)."""
     from stockbot.analysis.horizon_scoring import build_horizon_decision_scores
     from stockbot.shared.contracts.company_analysis import parse_company_analysis
     from stockbot.strategies.ranking.investment_sleeves import classify_investment_sleeves
@@ -87,7 +107,24 @@ def score_document(raw: bytes, now: datetime, revision: str) -> dict[str, Any]:
         "investment_sleeves": [
             item.to_dict() for item in classify_investment_sleeves(analysis, decision_cutoff=cutoff)
         ],
+        "metric_evaluations": evaluations if evaluations is not None else evaluate_metrics(raw),
     }
+
+
+def market_peers(paths: list[Path]) -> list[Any]:
+    """같은 시장 정본 전부의 판정용 요약(읽지 못하거나 JSON 이 아닌 파일은 비교군에서 빠진다 — 그 종목 자신의
+    실패는 본 루프가 사유로 남긴다)."""
+    from stockbot.analysis.metric_evaluations import summarize
+
+    peers = []
+    for path in paths:
+        try:
+            doc = json.loads(path.read_bytes().decode("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict):
+            peers.append(summarize(doc))
+    return peers
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -112,7 +149,9 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     revision = formula_revision()
     written = skipped = failed = 0
     for market in markets:
-        for path in sorted(source_dir.glob(f"{market}_*.json")):
+        paths = sorted(source_dir.glob(f"{market}_*.json"))
+        peers = market_peers(paths)
+        for path in paths:
             target = out_dir / path.name
             try:
                 raw = path.read_bytes()
@@ -122,16 +161,23 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
                 continue
             sha = hashlib.sha256(raw).hexdigest()
             old = rd.read_json(target)
+            try:
+                evaluations = evaluate_metrics(raw, peers)
+            except Exception as exc:
+                failed += 1
+                log(f"{path.name} 판정 불가 — {type(exc).__name__}: {str(exc)[:160]}")
+                continue
             if (
                 not args.force
                 and isinstance(old, dict)
                 and old.get("formula_revision") == revision
                 and (old.get("analysis") or {}).get("file_sha256") == sha
+                and (old.get("metric_evaluations") or {}).get("digest") == evaluations["digest"]
             ):
                 skipped += 1
                 continue
             try:
-                document = score_document(raw, moment, revision)
+                document = score_document(raw, moment, revision, evaluations)
             except Exception as exc:
                 failed += 1
                 log(f"{path.name} 계산 불가 — {type(exc).__name__}: {str(exc)[:160]}")

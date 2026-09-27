@@ -3,12 +3,13 @@
    * 종목분석(§5.4) — "이 종목은 어떤가, 봇은 어떻게 판단했나". 9탭, 국장·미장 같은 깊이(§8). 원천 = §19 조회 모델:
    * 분석 정본(`ui.instrument_overview.v1`, 탭별 요청) · lake 완료 일봉(`ui.instrument_chart.v1`) · 러너 사실(`ui.runtime_instrument.v1`).
    * 시장은 주소(= 검색 결과의 analysis_market)가 정하고 UI 는 추정하지 않는다. 종목 이름은 종목 사전(Worker) → 서버 사전 조인 → 분석 정본 순.
-   * 화면은 값을 만들지 않는다: 없는 값은 서버 사유·공백 줄. 쓰기 단추(관심 추가 · 시나리오 평가 요청)는 §22 운영 명령 어휘에 없어 비활성.
+   * 화면은 값을 만들지 않는다: 없는 값은 서버 사유·공백 줄. 머리 = 이름 · 코드 · 거래소 · 섹터 · 마지막 일봉 종가와 등락(서버 차트 값) ·
+   * 러너 좌표 한 줄. 차트 시간틀(일봉 · 5분 · 1분)은 페이지가 들고, 요약은 늘 일봉 값을 읽는다.
    */
   import { untrack } from 'svelte';
   import type { DictionaryEntry } from '../../data/contracts';
   import { desk, lookupSymbol, type LookupResult } from '../../data/client.svelte';
-  import { isMarket, type InstrumentSection, type InstrumentRequest } from '../../data/instrument';
+  import { isMarket, type ChartTf, type InstrumentSection, type InstrumentRequest } from '../../data/instrument';
   import { currentError, describeError } from '../../data/protocol';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -22,20 +23,19 @@
   import Blank from '../../widgets/state/Blank.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
-  import StaleChip from '../../widgets/state/StaleChip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import PageFrame from '../PageFrame.svelte';
-  import BlocksTab from './BlocksTab.svelte';
-  import InvestorFlowPanel from './InvestorFlowPanel.svelte';
   import ChartTab from './ChartTab.svelte';
+  import ConsensusTab from './ConsensusTab.svelte';
   import EvidenceTab from './EvidenceTab.svelte';
   import FinancialsTab from './FinancialsTab.svelte';
+  import FlowTab from './FlowTab.svelte';
   import NewsTab from './NewsTab.svelte';
   import OverviewTab from './OverviewTab.svelte';
   import { InstrumentQuery } from './query.svelte';
   import RelationsTab from './RelationsTab.svelte';
   import ScenariosTab from './ScenariosTab.svelte';
-  import { field, numberText } from './view';
+  import { field, priceText, signedPct } from './view';
 
   let { tab, market, symbol }: { tab: string; market: string | null; symbol: string | null } = $props();
 
@@ -59,16 +59,32 @@
   const head = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'overview' }>>();
   const section = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'overview' }>>();
   const chart = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'chart' }>>();
+  const intraday = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'chart' }>>();
   const bot = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'bot' }>>();
 
   const headReq = $derived(mkt && symbol ? { kind: 'overview' as const, market: mkt, symbol, section: 'overview' as const } : null);
   const sectionReq = $derived(mkt && symbol && TAB_SECTION[tab] ? { kind: 'overview' as const, market: mkt, symbol, section: TAB_SECTION[tab] as InstrumentSection } : null);
-  const chartReq = $derived(mkt && symbol && (tab === 'overview' || tab === 'chart') ? { kind: 'chart' as const, market: mkt, symbol } : null);
+  // 머리의 종가·등락도 일봉 겹침 값을 쓰므로 일봉은 탭과 관계없이 받는다(ETag 로 대부분 304).
+  const chartReq = $derived(mkt && symbol ? { kind: 'chart' as const, market: mkt, symbol } : null);
+  let tf = $state<ChartTf>('D1');
+  let tfFor = '';
+  $effect(() => {
+    // 다른 종목이면 일봉으로.
+    const key = `${market}/${symbol}`;
+    if (key !== tfFor) {
+      tfFor = key;
+      tf = 'D1';
+    }
+  });
+  const intradayReq = $derived(mkt && symbol && tf !== 'D1' && (tab === 'overview' || tab === 'chart') ? { kind: 'chart' as const, market: mkt, symbol, tf } : null);
   const botReq = $derived(mkt && symbol ? { kind: 'bot' as const, market: mkt, symbol } : null);
 
   $effect(() => head.set(headReq));
   $effect(() => section.set(sectionReq));
   $effect(() => chart.set(chartReq));
+  $effect(() => intraday.set(intradayReq));
+  const panel = $derived(tf === 'D1' ? chart.state : intraday.state);
+  const panelReload = () => (tf === 'D1' ? chartReq && chart.reload(chartReq) : intradayReq && intraday.reload(intradayReq));
   $effect(() => bot.set(botReq));
   $effect(() => {
     const req = botReq;
@@ -127,6 +143,9 @@
   const identity = $derived(headData?.identity ?? null);
   const overviewBody = $derived(headData?.content?.section === 'overview' ? headData.content.body : null);
   const snap = $derived(overviewBody?.snapshot ?? null);
+  const daily = $derived(chart.state.env?.data ?? null);
+  const lastBar = $derived(daily?.bars?.at(-1) ?? null);
+  const lastChange = $derived(daily?.overlays && daily.bars && daily.overlays.change_pct.length === daily.bars.length ? (daily.overlays.change_pct.at(-1) ?? null) : null);
   const displayName = $derived(
     (ref !== 'pending' && ref?.name) || headData?.name || (typeof field(identity, 'name') === 'string' ? (field(identity, 'name') as string) : null),
   );
@@ -154,7 +173,6 @@
     }
   }
 
-  const COMMAND_OFF = '쓰기 경로 없음 — §22 운영 명령 어휘는 제동·해제뿐(관심 추가·평가 요청 명령 없음)';
 </script>
 
 <PageFrame page="analysis" {tab} {tabHref}>
@@ -169,54 +187,40 @@
           {:else}
             <span class="name missing">{symbol}</span>
           {/if}
-          <button type="button" class="cmd" disabled use:tip={COMMAND_OFF} aria-label="관심 추가(비활성)">♥</button>
-          <button type="button" class="cmd" disabled use:tip={COMMAND_OFF}>시나리오 평가 요청</button>
-        </p>
-        <p class="id-line">
           <span class="code mono">{symbol}</span>
-          <span class="mkt mono">{market}</span>
           {#if field(identity, 'corp_class')}<span class="exch"><Term domain="exchange" code={field(identity, 'corp_class') as string} /></span>{/if}
-          {#if ref !== 'pending' && ref && altName(ref)}<span class="alt">{altName(ref)}</span>{/if}
           {#if typeof field(identity, 'sector') === 'string'}
             <button type="button" class="chip" onclick={openSector}>{field(identity, 'sector')}</button>
           {/if}
           {#if typeof field(identity, 'industry') === 'string'}<span class="alt">{field(identity, 'industry')}</span>{/if}
+          {#if ref !== 'pending' && ref && altName(ref)}<span class="alt">{altName(ref)}</span>{/if}
           {#if ref === null && !displayName}<span class="note">{dictFailure ?? '종목 사전에 없음'}</span>{/if}
         </p>
         <p class="px-line">
-          {#if snap && field(snap.value, 'price') !== null}
-            <span class="px tnum">{numberText(field(snap.value, 'price'))}</span>
-            {#if field(snap.value, 'price_currency')}<span class="dim">{field(snap.value, 'price_currency')}</span>{/if}
-            <span class="dim">분석 기준가</span>
-            {#if field(snap.value, 'price_session')}<span class="dim"><Term domain="priceSession" code={field(snap.value, 'price_session') as string} /></span>{/if}
-            {#if snap.health === 'STALE'}<StaleChip asOf={snap.as_of} />{:else if typeof field(snap.value, 'price_as_of') === 'string'}<span class="dim tnum">as-of {kstStamp(field(snap.value, 'price_as_of') as string, now.minute)}</span>{/if}
-            <span class="gap" use:tip={'실시간 시세 조회 모델 없음 — 분석 정본의 기준가만'}>등락 — 생산자 없음</span>
+          {#if lastBar}
+            <span class="px tnum">{priceText(lastBar.close)}</span>
+            {#if lastChange !== null}<span class="chg tnum" class:up={lastChange > 0} class:down={lastChange < 0}>{signedPct(lastChange)}</span>{/if}
+            <span class="dim tnum">{lastBar.date.slice(5, 7)}.{lastBar.date.slice(8, 10)} 종가{#if field(snap?.value ?? null, 'price_currency')} · {field(snap?.value ?? null, 'price_currency')}{/if}</span>
           {:else if headData && !headData.content}
             <span class="dim">{headData.blank_reason ?? '분석 정본 없음'}</span>
           {/if}
-        </p>
-        <p class="bot-line" aria-label="봇 좌표">
+          {#if botData?.current?.price}
+            {@const cur = botData.current}
+            <span class="dim tnum" class:warn={cur.stale === true} use:tip={cur.blank_reason ?? (cur.as_of ? `러너 기준가 ${kstStamp(cur.as_of, now.minute)}${cur.stale ? ' · 기준 시간 초과' : ''}` : null)}>러너 기준가 {cur.price ? priceText(cur.price) : '—'}</span>
+          {/if}
           {#if botData}
             {#if botData.tracked === false}
-              <span class="coord dim" use:tip={botData.tracked_blank_reason}>러너 유니버스 밖</span>
+              <span class="dim" use:tip={botData.tracked_blank_reason}>러너 유니버스 밖</span>
             {:else if botData.runtime_source.status !== 'READY'}
-              <span class="coord warn" use:tip={botData.runtime_source.blank_reason}>러너 {say('runtimeSource', botData.runtime_source.status, botData.runtime_source.status)}</span>
+              <span class="dim" use:tip={botData.runtime_source.blank_reason}>러너 {say('runtimeSource', botData.runtime_source.status, botData.runtime_source.status)}</span>
+            {:else}
+              <span class="dim">
+                러너 시나리오 {#if firstCard}{firstCard.slot} · <Term domain="candidateState" code={firstCard.candidate.state} />{#if botData.scenario_cards_total_count > 1} 외 {botData.scenario_cards_total_count - 1}{/if}{:else}없음{/if}
+                · Shadow 보유 {botData.positions.length ? `${botData.positions.length}건` : '없음'}
+              </span>
             {/if}
-            <span class="coord">
-              시나리오
-              {#if firstCard}
-                {firstCard.slot} · <Term domain="candidateState" code={firstCard.candidate.state} />{#if firstCard.candidate.entry_state} · <Term domain="entryState" code={firstCard.candidate.entry_state} />{/if}
-                {#if botData.scenario_cards_total_count > 1}<span class="dim"> 외 {botData.scenario_cards_total_count - 1}</span>{/if}
-              {:else}
-                <span class="dim" use:tip={botData.scenario_blank_reason}>없음</span>
-              {/if}
-            </span>
-            <span class="coord">Shadow 보유 {botData.positions.length ? `${botData.positions.length}건` : '없음'}</span>
-            <span class="coord dim" use:tip={'러너 후보는 등급을 게시하지 않음(스캔 후보 등급은 시장 후보 페이지)'}>후보 등급 — 러너 어휘에 없음</span>
           {:else if bot.state.error}
-            <span class="coord warn">러너 사실 — {describeError(bot.state.error)}</span>
-          {:else}
-            <Skeleton width="260px" height="16px" />
+            <span class="dim warn">러너 사실 — {describeError(bot.state.error)}</span>
           {/if}
         </p>
       </div>
@@ -234,27 +238,31 @@
         market={mkt}
         {symbol}
         body={overviewBody}
-        {identity}
-        chart={chart.state.env}
-        chartError={chart.state.error}
-        chartPending={chart.state.pending}
+        chart={panel.env}
+        daily={chart.state.env}
+        chartError={panel.error}
+        chartPending={panel.pending}
+        {tf}
+        ontf={(next) => (tf = next)}
         bot={bot.state.env}
-        evidenceHref={analysisPath(mkt, symbol, 'evidence')}
-        onchartretry={() => chartReq && chart.reload(chartReq)}
+        newsHref={analysisPath(mkt, symbol, 'news')}
+        onchartretry={panelReload}
       />
     {:else if tab === 'chart'}
       <ChartTab
         market={mkt}
         {symbol}
         body={overviewBody}
-        chart={chart.state.env}
-        chartError={chart.state.error}
-        chartPending={chart.state.pending}
+        chart={panel.env}
+        chartError={panel.error}
+        chartPending={panel.pending}
+        {tf}
+        ontf={(next) => (tf = next)}
         bot={bot.state.env}
-        onchartretry={() => chartReq && chart.reload(chartReq)}
+        onchartretry={panelReload}
       />
     {:else if tab === 'scenarios'}
-      <ScenariosTab bot={bot.state.env} error={bot.state.error} pending={bot.state.pending} onretry={() => botReq && bot.reload(botReq)} />
+      <ScenariosTab market={mkt} {symbol} bot={bot.state.env} error={bot.state.error} pending={bot.state.pending} onretry={() => botReq && bot.reload(botReq)} />
     {:else}
       {@const s = section.state}
       {@const content = s.env?.data.content ?? null}
@@ -262,30 +270,13 @@
       {#if s.env && !content}
         <Blank reason={s.env.data.blank_reason} />
       {:else if content?.section === 'financials'}
-        <FinancialsTab body={content.body} />
+        <FinancialsTab body={content.body} market={mkt} />
       {:else if content?.section === 'news'}
         <NewsTab body={content.body} market={mkt} {symbol} />
       {:else if content?.section === 'flow'}
-        <InvestorFlowPanel body={content.body} />
-        <BlocksTab
-          blocks={[
-            { key: 'investor_flow', title: '투자자별 흐름', block: content.body.investor_flow },
-            { key: 'supply_snapshot', title: '투자자 순매수', block: content.body.supply_snapshot },
-            { key: 'short_interest', title: '공매도 잔고', block: content.body.short_interest },
-            { key: 'short_flow', title: '공매도·대차 흐름', block: content.body.short_flow },
-            { key: 'credit_balance', title: '신용잔고', block: content.body.credit_balance },
-            { key: 'institutional_ownership', title: '기관 보유', block: content.body.institutional_ownership },
-            { key: 'governance', title: '지배구조·자본거래(내부자·주요 주주·자사주·희석)', block: content.body.governance },
-          ]}
-        />
+        <FlowTab body={content.body} market={mkt} />
       {:else if content?.section === 'consensus'}
-        <BlocksTab
-          blocks={[
-            { key: 'consensus', title: '의견 분포·목표가', block: content.body.consensus },
-            { key: 'upcoming_earnings', title: '실적 발표 일정', block: content.body.upcoming_earnings },
-            { key: 'us_research', title: '미국 리서치', block: content.body.us_research },
-          ]}
-        />
+        <ConsensusTab body={content.body} market={mkt} />
       {:else if content?.section === 'relations'}
         <RelationsTab body={content.body} market={mkt} {symbol} />
       {:else if content?.section === 'evidence'}
@@ -339,9 +330,7 @@
     min-width: 0;
   }
 
-  .id-line,
-  .px-line,
-  .bot-line {
+  .px-line {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
@@ -361,25 +350,23 @@
     color: var(--ink2);
   }
 
-  .cmd {
-    padding: 1px 8px;
-    border: 1px dashed var(--line2);
-    border-radius: var(--r-chip);
-    font-size: var(--fs-12);
-    color: var(--ink3);
-    cursor: not-allowed;
-  }
-
-  .code,
-  .mkt {
+  .code {
     font-size: var(--fs-13);
     color: var(--ink2);
   }
 
-  .mkt {
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
-    padding: 1px 6px;
+  .chg {
+    font-size: var(--fs-15);
+    font-weight: 600;
+    color: var(--ink2);
+  }
+
+  .up {
+    color: var(--up);
+  }
+
+  .down {
+    color: var(--down);
   }
 
   .exch,
@@ -406,15 +393,9 @@
     color: var(--ink);
   }
 
-  .dim,
-  .gap {
+  .dim {
     font-size: var(--fs-13);
     color: var(--ink3);
-  }
-
-  .coord {
-    font-size: var(--fs-13);
-    color: var(--ink2);
   }
 
   .warn {

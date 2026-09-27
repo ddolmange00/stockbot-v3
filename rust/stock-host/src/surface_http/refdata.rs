@@ -7,7 +7,7 @@
 //! | `data/observe/investor_flow/KR_market.json` (`market_investor_flow.v1`) | `investor_flow.py --market KR --phase close` | `ui.sector_flow.v1.investor_market` |
 //! | `data/us/observe/finra_short_volume/US_<date>.json` (`finra_short_volume.v1`, latest name) | `investor_flow.py --market US` | `ui.sector_flow.v1.us_short_volume` |
 //! | `data/observe/investor_flow/KR/<S>.json` (`investor_flow.v1`) | `investor_flow.py` | `ui.instrument_overview.v1` overview · flow (per request) |
-//! | `data/observe/company_analysis_scores/<M>_<S>.json` (`company_analysis_scores.v1`) | `analysis_scores.py` | `ui.instrument_overview.v1` overview (per request) |
+//! | `data/observe/company_analysis_scores/<M>_<S>.json` (`company_analysis_scores.v1`) | `analysis_scores.py` | `ui.instrument_overview.v1` overview (per request) — horizon scores, sleeves and the `metric_evaluations.v1` block (sector / own-history verdicts per metric) |
 //!
 //! Nothing here computes: every number is the producer's, carried with its
 //! unit words and as-of; an absent or refused file is `null` + why. The US has
@@ -465,6 +465,10 @@ pub struct InstrumentExtras {
     pub sleeves: Value,
     /// Why the two are `null`.
     pub scores_reason: Option<(String, String)>,
+    /// `metric_evaluations` (overview, `metric_evaluations.v1`) or `null`.
+    pub metric_evaluations: Value,
+    /// Why `metric_evaluations` is `null`.
+    pub metric_reason: Option<String>,
     /// `investor_latest` (overview) or `null`.
     pub investor_latest: Value,
     /// `investor_estimate` (overview · flow) or `null`.
@@ -570,6 +574,104 @@ fn score_blocks(
     (horizon_value, sleeves, None)
 }
 
+const METRIC_SCHEMA: &str = "metric_evaluations.v1";
+
+/// One comparison (`sector` or `self_history`) of a metric, keys named.
+fn comparison(value: Option<&Value>) -> Value {
+    let Some(c) = value.and_then(Value::as_object) else {
+        return Value::Null;
+    };
+    let numbers = |key: &str| {
+        c.get(key)
+            .and_then(Value::as_array)
+            .map_or(json!([]), |rows| {
+                Value::Array(rows.iter().map(|v| number(Some(v))).collect())
+            })
+    };
+    let texts = |key: &str| {
+        c.get(key)
+            .and_then(Value::as_array)
+            .map_or(json!([]), |rows| {
+                Value::Array(rows.iter().map(|v| text(Some(v))).collect())
+            })
+    };
+    json!({
+        "status": text(c.get("status")),
+        "group_basis": text(c.get("group_basis")),
+        "group": text(c.get("group")),
+        "sample": number(c.get("sample")),
+        "min_sample": number(c.get("min_sample")),
+        "percentile": number(c.get("percentile")),
+        "rank_high": number(c.get("rank_high")),
+        "median": number(c.get("median")),
+        "position": text(c.get("position")),
+        "verdict": text(c.get("verdict")),
+        "peer_as_of_min": time_of(c.get("peer_as_of_min")),
+        "peer_as_of_max": time_of(c.get("peer_as_of_max")),
+        "periods": texts("periods"),
+        "values": numbers("values"),
+        "blank_reason": text(c.get("blank_reason")),
+    })
+}
+
+/// The stored `metric_evaluations.v1` block, projected key by key (a value
+/// that is not a finite number is `null`, a time that is not RFC 3339 UTC is
+/// `null`); `null` + why when the file carries none (written before the
+/// producer added it) or another schema.
+fn metric_block(doc: Option<&Map<String, Value>>) -> (Value, Option<String>) {
+    let Some(block) = doc
+        .and_then(|d| d.get("metric_evaluations"))
+        .and_then(Value::as_object)
+    else {
+        return (
+            Value::Null,
+            Some(
+                "지표 판정 — 저장 파일에 metric_evaluations 없음(analysis_scores 재실행 전)"
+                    .to_string(),
+            ),
+        );
+    };
+    if block.get("schema").and_then(Value::as_str) != Some(METRIC_SCHEMA) {
+        return (
+            Value::Null,
+            Some(format!("지표 판정 — schema 가 {METRIC_SCHEMA} 이 아님")),
+        );
+    }
+    let metrics: Vec<Value> = block
+        .get("metrics")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .map(|m| {
+            json!({
+                "metric": text(m.get("metric")),
+                "unit": text(m.get("unit")),
+                "direction": text(m.get("direction")),
+                "value": number(m.get("value")),
+                "period": text(m.get("period")),
+                "as_of": time_of(m.get("as_of")),
+                "status": text(m.get("status")),
+                "blank_reason": text(m.get("blank_reason")),
+                "sector": comparison(m.get("sector")),
+                "self_history": comparison(m.get("self_history")),
+            })
+        })
+        .collect();
+    let universe = block.get("universe").and_then(Value::as_object);
+    (
+        json!({
+            "schema": METRIC_SCHEMA,
+            "rule_version": text(block.get("rule_version")),
+            "as_of": time_of(block.get("as_of")),
+            "universe_count": number(universe.and_then(|u| u.get("count"))),
+            "rules": block.get("rules").filter(|r| r.is_object()).cloned().unwrap_or(Value::Null),
+            "metrics": metrics,
+        }),
+        None,
+    )
+}
+
 fn investor_blocks(doc: Option<&Map<String, Value>>) -> (Value, Value, Value, Option<String>) {
     let Some(doc) = doc else {
         return (
@@ -646,9 +748,20 @@ pub fn instrument_extras(
             SCORES_MISSING,
         );
         let (horizon, sleeves, reason) = score_blocks(doc.as_ref(), analysis_id);
+        let (metrics, metric_reason) = match &reason {
+            // The same analysis gate as the scores: a stored file resting on
+            // another analysis revision carries none of its blocks.
+            Some((horizon_reason, _)) => (
+                Value::Null,
+                Some(horizon_reason.replacen("지평 점수", "지표 판정", 1)),
+            ),
+            None => metric_block(doc.as_ref()),
+        };
         out.horizon = horizon;
         out.sleeves = sleeves;
         out.scores_reason = reason;
+        out.metric_evaluations = metrics;
+        out.metric_reason = metric_reason;
         out.files.push(file);
     }
     if inst.market == "KR" {

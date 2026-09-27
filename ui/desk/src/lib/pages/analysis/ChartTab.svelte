@@ -1,15 +1,16 @@
 <script lang="ts">
   /**
-   * 차트 탭(§5.4) — 전체 차트 작업면: lake 완료 일봉 + 러너 레벨 + 공시 핀(번호 목록) · 생산자 기술지표(원값 — 미장 33필드, 국장은 사유) ·
-   * 원천 기록(읽은 달 · 스키마 · id 체계). 멀티 TF·실시간 분봉·비교 겹침은 조회 모델이 없어 시간틀 단추가 서버 사유로 꺼진다.
+   * 차트 탭(§5.4) — 큰 차트 작업면(일봉 · 5분 · 1분, 겹침 토글) · 공시 핀 목록(같은 날 같은 제목은 한 줄) · 기술지표 표
+   * (분석 정본 기술지표 원값을 읽는 이름으로 — 리비전·봉 수 같은 메타는 "출처").
    */
-  import type { BotEnvelope, ChartEnvelope, OverviewBody } from '../../data/instrument';
+  import type { BotEnvelope, ChartEnvelope, ChartTf, OverviewBody } from '../../data/instrument';
   import type { FetchError } from '../../data/protocol';
   import { overlays } from '../../shell/overlay.svelte';
+  import Blank from '../../widgets/state/Blank.svelte';
   import Section from '../auto/Section.svelte';
-  import BlockView from './BlockView.svelte';
   import ChartPanel from './ChartPanel.svelte';
-  import { levelsOf } from './view';
+  import SourceNote from './SourceNote.svelte';
+  import { field, kstShort, levelsOf, numberText } from './view';
 
   let {
     market,
@@ -18,6 +19,8 @@
     chart,
     chartError,
     chartPending,
+    tf,
+    ontf,
     bot,
     onchartretry,
   }: {
@@ -27,15 +30,43 @@
     chart: ChartEnvelope | null;
     chartError: FetchError | null;
     chartPending: boolean;
+    tf: ChartTf;
+    ontf: (tf: ChartTf) => void;
     bot: BotEnvelope | null;
     onchartretry: () => void;
   } = $props();
 
   const levels = $derived(bot ? levelsOf(bot.data.scenario_cards, bot.data.positions) : []);
   const pins = $derived(body?.disclosure_marks.filter((m) => m.date !== null) ?? []);
-  const marks = $derived(pins.map((m) => ({ id: m.id, date: m.date as string, label: m.title ?? m.id })));
+  const marks = $derived(tf === 'D1' ? pins.map((m) => ({ id: m.id, date: m.date as string, label: m.title ?? m.id })) : []);
   const first = $derived(chart?.data.bars?.[0]?.date ?? null);
-  const inRange = $derived(first ? pins.filter((m) => (m.date as string) >= first) : pins);
+  const pinGroups = $derived.by(() => {
+    const out: { key: string; date: string; title: string; ids: string[] }[] = [];
+    for (const m of first ? pins.filter((p) => (p.date as string) >= first) : pins) {
+      const title = m.title ?? '제목 없음';
+      const last = out.at(-1);
+      if (last && last.date === m.date && last.title === title) last.ids.push(m.id);
+      else out.push({ key: m.id, date: m.date as string, title, ids: [m.id] });
+    }
+    return out;
+  });
+
+  /** 기술지표 표 — 읽는 순서와 이름(값은 분석 정본 원값). */
+  const TECH_ROWS: { label: string; keys: string[]; join?: string }[] = [
+    { label: '이동평균 5 · 20 · 60 · 120 · 240', keys: ['sma5', 'sma20', 'sma60', 'sma120', 'sma240'], join: ' · ' },
+    { label: '볼린저 하단 · 중심 · 상단', keys: ['bb_lower', 'bb_mid', 'bb_upper'], join: ' · ' },
+    { label: 'RSI(14)', keys: ['rsi14'] },
+    { label: 'ATR(14)', keys: ['atr14'] },
+    { label: '52주 고 · 저', keys: ['high_252', 'low_252'], join: ' · ' },
+    { label: '전일 고 · 저', keys: ['prior_high', 'prior_low'], join: ' · ' },
+    { label: '스윙 지지 · 저항', keys: ['swing_support', 'swing_resistance'], join: ' · ' },
+    { label: '거래 집중 가격 · 가치 영역', keys: ['vp_poc', 'vp_val', 'vp_vah'], join: ' · ' },
+    { label: '위 매물대 하단 · 상단 · 강도', keys: ['supply_zone_lo', 'supply_zone_hi', 'supply_zone_strength'], join: ' · ' },
+    { label: '베타', keys: ['beta'] },
+    { label: '실현 변동성 · 잔차 변동성(연 %)', keys: ['realized_vol_annual_pct', 'residual_vol_annual_pct'], join: ' · ' },
+  ];
+  const tech = $derived(body?.technicals.value ?? null);
+  const techRows = $derived(TECH_ROWS.filter((r) => r.keys.some((k) => typeof field(tech, k) === 'number')));
 
   function openEvent(id: string) {
     overlays.open('modal', { type: 'instrumentEvent', market, symbol, id });
@@ -43,30 +74,45 @@
 </script>
 
 <div class="stack">
-  <Section id="ch" eyebrow="C1" title="차트 작업면">
-    <ChartPanel env={chart} error={chartError} pending={chartPending} {levels} {marks} height={520} onretry={onchartretry} onmark={openEvent} />
-    {#if chart}
-      <p class="meta mono">읽은 달 {chart.data.months_read.length} · 스키마 {chart.data.schema_versions.join(', ') || '—'} · id 체계 {chart.data.id_schemes.join(', ') || '—'} · {chart.data.as_of_blank_reason ?? ''}</p>
-    {/if}
+  <Section id="ch" eyebrow="CHART" title="차트 작업면">
+    <ChartPanel env={chart} error={chartError} pending={chartPending} {levels} {marks} {tf} {ontf} height={540} onretry={onchartretry} onmark={openEvent} />
   </Section>
 
-  <Section id="pins" eyebrow="C2" title="공시 핀">
-    <ol class="pins">
-      {#each inRange as m, i (m.id)}
-        <li>
-          <span class="n mono">{i + 1}</span>
-          <span class="d tnum">{m.date}</span>
-          <button type="button" onclick={() => openEvent(m.id)}>{m.title ?? m.id}</button>
-        </li>
+  <div class="cols">
+    <Section id="tech" eyebrow="TECHNICALS" title="기술지표">
+      {#if techRows.length}
+        <dl class="read">
+          {#each techRows as r (r.label)}
+            <div><dt>{r.label}</dt><dd class="tnum">{r.keys.map((k) => (typeof field(tech, k) === 'number' ? numberText(field(tech, k)) : '—')).join(r.join ?? '')}</dd></div>
+          {/each}
+        </dl>
+        <p class="meta">
+          <SourceNote
+            lines={[
+              body?.technicals.as_of ? `분석 정본 기술지표 · 기준 ${kstShort(body.technicals.as_of)}` : '분석 정본 기술지표',
+              typeof field(tech, 'bar_count') === 'number' ? `봉 ${field(tech, 'bar_count')}개로 계산` : null,
+              typeof field(tech, 'beta_benchmark') === 'string' ? `베타 기준 ${field(tech, 'beta_benchmark')} · ${field(tech, 'beta_window_days') ?? '—'}일` : null,
+            ]}
+          />
+        </p>
       {:else}
-        <li class="meta">차트 구간 안의 공시 없음</li>
-      {/each}
-    </ol>
-  </Section>
+        <Blank reason={body?.technicals.blank_reason ?? '분석 정본에 기술지표 없음'} compact />
+      {/if}
+    </Section>
 
-  {#if body}
-    <BlockView block={body.technicals} title="기술지표(생산자 원값)" />
-  {/if}
+    <Section id="pins" eyebrow="FILINGS" title="차트 구간 공시">
+      <ol class="pins">
+        {#each pinGroups as g (g.key)}
+          <li>
+            <span class="d tnum">{g.date.slice(5, 7)}.{g.date.slice(8, 10)}</span>
+            <button type="button" onclick={() => openEvent(g.ids[0])}>{g.title}{#if g.ids.length > 1}<span class="n"> ×{g.ids.length}</span>{/if}</button>
+          </li>
+        {:else}
+          <li class="meta">차트 구간 안의 공시 없음</li>
+        {/each}
+      </ol>
+    </Section>
+  </div>
 </div>
 
 <style>
@@ -75,10 +121,45 @@
     gap: var(--sp-24);
   }
 
+  .cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--sp-24) var(--gutter);
+  }
+
+  @media (max-width: 1100px) {
+    .cols {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
   .meta {
     font-size: var(--fs-12);
     color: var(--ink3);
     overflow-wrap: anywhere;
+  }
+
+  .read {
+    display: grid;
+  }
+
+  .read div {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  dt {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  dd {
+    font-size: var(--fs-14);
+    color: var(--ink);
   }
 
   .pins {
@@ -94,13 +175,14 @@
     font-size: var(--fs-14);
   }
 
-  .n {
-    color: var(--accent);
-  }
-
   .d {
     color: var(--ink3);
     font-size: var(--fs-13);
+  }
+
+  .n {
+    color: var(--ink3);
+    font-size: var(--fs-12);
   }
 
   .pins button {

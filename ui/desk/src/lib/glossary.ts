@@ -153,7 +153,14 @@ export type Domain =
   | 'engineVote'
   // 시스템 · 데이터(ui.data_health.v1) — 수집 원천 id · 표면 export 구획 이름
   | 'dataSource'
-  | 'exportSection';
+  | 'exportSection'
+  // 종목분석 요약(2026-09-27) — 생산자 metric_evaluations.v1 · 피오트로스키 구성 · 컨센서스 추천 분포
+  | 'metric'
+  | 'metricPosition'
+  | 'metricVerdict'
+  | 'piotroskiItem'
+  | 'recommendation'
+  | 'researchHealth';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -1440,6 +1447,71 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CONNORS_RSI_OVERBOUGHT: 'Connors RSI2 과매수',
     CONNORS_RSI_STRONG_OVERBOUGHT: 'Connors RSI2 강한 과매수',
     ANCHORED_VWAP_BELOW_BOTH: 'Anchored VWAP 양 아래',
+  },
+  /** 지표 판정 블록의 지표 코드(생산자 `stockbot/analysis/metric_evaluations.py`). */
+  metric: {
+    per: 'PER',
+    pbr: 'PBR',
+    roa_pct: 'ROA',
+    operating_margin_pct: '영업이익률',
+    gross_margin_pct: '매출총이익률',
+    revenue_yoy_pct: '매출 증가율',
+    debt_ratio_pct: '부채비율',
+    current_ratio_pct: '유동비율',
+    interest_coverage: '이자보상배율',
+    piotroski_f_score: '피오트로스키 점수',
+    drawdown_from_close_pct: '3년 고점 대비 하락',
+    market_cap: '시가총액',
+    realized_vol_annual_pct: '연 변동성',
+  },
+  /** 비교군 안 값의 크기 위치(좋고 나쁨 아님). */
+  metricPosition: {
+    HIGH: '높음',
+    MIDDLE: '중간',
+    LOW: '낮음',
+  },
+  /** 지표 방향 규칙을 옮긴 판정. */
+  metricVerdict: {
+    FAVORABLE: '유리',
+    NEUTRAL: '중립',
+    UNFAVORABLE: '불리',
+  },
+  /** 피오트로스키 9항목(생산자 `piotroski.components`). */
+  piotroskiItem: {
+    ni_positive: '순이익 흑자',
+    cfo_positive: '영업현금흐름 흑자',
+    roa_increase: 'ROA 개선',
+    cfo_gt_ni: '영업현금흐름 > 순이익',
+    leverage_decrease: '장기부채 비율 감소',
+    current_ratio_increase: '유동비율 개선',
+    no_new_issuance: '신주 발행 없음',
+    gross_margin_increase: '매출총이익률 개선',
+    asset_turnover_increase: '자산회전율 개선',
+  },
+  /** 컨센서스 추천 분포 칸(미장 `recommendations`) · 국장 증권사 의견 코드. */
+  recommendation: {
+    strong_buy: '적극 매수',
+    buy: '매수',
+    hold: '보유',
+    sell: '매도',
+    strong_sell: '적극 매도',
+    BUY: '매수',
+    HOLD: '보유',
+    SELL: '매도',
+    STRONG_BUY: '적극 매수',
+    STRONG_SELL: '적극 매도',
+    MAINTAINED: '유지',
+    UPGRADED: '상향',
+    DOWNGRADED: '하향',
+    NEW: '신규',
+  },
+  /** 미국 리서치 구성의 원천 건강(생산자 `us_research.components[].health`). */
+  researchHealth: {
+    LIVE: '최신',
+    STALE: '지연',
+    UNSUPPORTED: '원천 없음',
+    MISSING: '없음',
+    PARTIAL: '일부',
   },
 };
 

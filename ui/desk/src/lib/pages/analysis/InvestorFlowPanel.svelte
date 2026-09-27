@@ -120,4 +120,19 @@
     color: var(--ink3);
     overflow-wrap: anywhere;
   }
+
+  /* 폰: 가로 스크롤 없이 — 연기금·외국인 금액 열은 접고(값은 PC), 날짜는 월.일. */
+  @media (max-width: 640px) {
+    th:nth-child(5),
+    td:nth-child(5),
+    th:nth-child(6),
+    td:nth-child(6) {
+      display: none;
+    }
+
+    th,
+    td {
+      padding: 0 4px;
+    }
+  }
 </style>

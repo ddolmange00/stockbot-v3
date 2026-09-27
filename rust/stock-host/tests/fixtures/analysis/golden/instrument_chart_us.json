@@ -25,6 +25,99 @@
       "period=2026-09",
       "period=2026-08"
     ],
+    "overlays": {
+      "blank_reason": null,
+      "bollinger": {
+        "lower": [
+          null,
+          null,
+          null
+        ],
+        "mid": [
+          null,
+          null,
+          null
+        ],
+        "num_std": 2.0,
+        "upper": [
+          null,
+          null,
+          null
+        ],
+        "window": 20
+      },
+      "change_pct": [
+        null,
+        0.86,
+        -0.31
+      ],
+      "ma": [
+        {
+          "close_vs_pct": null,
+          "last": null,
+          "values": [
+            null,
+            null,
+            null
+          ],
+          "window": 5
+        },
+        {
+          "close_vs_pct": null,
+          "last": null,
+          "values": [
+            null,
+            null,
+            null
+          ],
+          "window": 20
+        },
+        {
+          "close_vs_pct": null,
+          "last": null,
+          "values": [
+            null,
+            null,
+            null
+          ],
+          "window": 60
+        },
+        {
+          "close_vs_pct": null,
+          "last": null,
+          "values": [
+            null,
+            null,
+            null
+          ],
+          "window": 120
+        }
+      ],
+      "range_52w": {
+        "blank_reason": "일봉 3세션 — 52주 범위는 252세션 필요"
+      },
+      "rule_version": "chart-overlays.2026-09-27.1",
+      "rules": {
+        "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
+        "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
+        "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
+        "range_52w": "최근 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 일봉만",
+        "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
+        "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)"
+      },
+      "swings": {
+        "blank_reason": null,
+        "pivots": [],
+        "resistance": null,
+        "resistance_blank_reason": "마지막 종가 위 확정 스윙 고점 없음",
+        "support": null,
+        "support_blank_reason": "마지막 종가 아래 확정 스윙 저점 없음"
+      },
+      "volume_profile": {
+        "bins": null,
+        "blank_reason": "봉 3개 — 매물대 분포는 최소 60봉"
+      }
+    },
     "pending_months": [],
     "received_at": "2026-09-02T20:30:00.000000Z",
     "rows": [
@@ -73,18 +166,23 @@
       },
       {
         "available": false,
-        "blank_reason": "주봉 — 조회 모델 v1 은 일봉만(표면은 봉을 묶지 않음)",
+        "blank_reason": "분봉 적재 전 — lake 에 이 시장(US) M5 파티션 없음",
+        "tf": "M5"
+      },
+      {
+        "available": false,
+        "blank_reason": "분봉 적재 전 — lake 에 이 시장(US) M1 파티션 없음",
+        "tf": "M1"
+      },
+      {
+        "available": false,
+        "blank_reason": "주봉 — 조회 모델 v1 은 일봉·분봉만(표면은 봉을 묶지 않음)",
         "tf": "W1"
       },
       {
         "available": false,
-        "blank_reason": "월봉 — 조회 모델 v1 은 일봉만(표면은 봉을 묶지 않음)",
+        "blank_reason": "월봉 — 조회 모델 v1 은 일봉·분봉만(표면은 봉을 묶지 않음)",
         "tf": "MN1"
-      },
-      {
-        "available": false,
-        "blank_reason": "분봉 — lake 에 이 시장 S1 파티션 없음(Rust 수집기 stock-stream 가동 전)",
-        "tf": "INTRADAY"
       }
     ],
     "total_count": 3,

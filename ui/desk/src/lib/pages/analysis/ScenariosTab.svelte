@@ -17,8 +17,16 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Section from '../auto/Section.svelte';
   import ScenarioCard from './ScenarioCard.svelte';
+  import ScenarioOnDemand from './ScenarioOnDemand.svelte';
 
-  let { bot, error, pending, onretry }: { bot: BotEnvelope | null; error: FetchError | null; pending: boolean; onretry: () => void } = $props();
+  let {
+    market,
+    symbol,
+    bot,
+    error,
+    pending,
+    onretry,
+  }: { market: 'KR' | 'US'; symbol: string; bot: BotEnvelope | null; error: FetchError | null; pending: boolean; onretry: () => void } = $props();
 
   const b = $derived(bot?.data ?? null);
   const withoutCard = $derived(b ? b.open.filter((c) => !b.scenario_cards.some((card) => card.candidate.candidate_id === c.candidate_id)) : []);
@@ -34,7 +42,8 @@
       {#each b.scenario_cards as card (card.slot)}
         <ScenarioCard {card} gaps={b.gaps} />
       {:else}
-        <Blank reason={b.scenario_blank_reason} />
+        <Blank reason={b.scenario_blank_reason} compact />
+        <ScenarioOnDemand {market} {symbol} />
       {/each}
       {#if b.scenario_cards_total_count > b.scenario_cards.length}
         <p class="dim">시나리오 {b.scenario_cards_total_count}건 중 카드 {b.scenario_cards.length}장 — 나머지는 아래 열린 후보</p>
@@ -100,6 +109,7 @@
   {#if error}<ErrorState {error} {pending} {onretry} compact />{/if}
 {:else if error}
   <ErrorState {error} {pending} {onretry} />
+  <ScenarioOnDemand {market} {symbol} />
 {:else}
   <SkLines lines={8} />
 {/if}

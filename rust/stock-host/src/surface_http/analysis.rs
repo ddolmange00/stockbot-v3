@@ -4,7 +4,7 @@
 //! | route | model | source |
 //! |---|---|---|
 //! | `GET /api/v1/instrument?market=&symbol=&section=` | `ui.instrument_overview.v1` | `LEGACY_IMPORT` — the stored analysis `data/observe/company_analysis/<M>_<S>.json` ([`overview`]) |
-//! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` bars of `data/lake/canonical` ([`chart`]) |
+//! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1\|M5\|M1][&limit=]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` (or intraday `M5` · `M1`) bars of `data/lake/canonical` with the drawn overlays ([`chart`]) |
 //! | `GET /api/v1/runtime/instrument?market=&symbol=` | `ui.runtime_instrument.v1` | `RUNTIME` — the Rust Shadow runner's facts for the instrument ([`bot`]) |
 //! | `GET /api/v1/instrument/quick?market=&symbol=` | `ui.symbol_quick.v1` | `COMPOSITE` — the three above, cut to the P-01 drawer ([`quick`]) |
 //!
@@ -56,12 +56,14 @@ pub const COMPOSITE_KIND: &str = "COMPOSITE";
 /// The longest symbol a request may name.
 const SYMBOL_MAX: usize = 16;
 
-/// The repository root the instrument reads resolve against, and the shared
-/// daily-bar month index ([`chart::D1Index`]).
+/// The repository root the instrument reads resolve against, the shared
+/// daily-bar month index ([`chart::D1Index`]) and the intraday partition
+/// cache ([`chart::IntradayCache`]).
 #[derive(Debug)]
 pub struct InstrumentReads {
     root: PathBuf,
     index: Arc<chart::D1Index>,
+    intraday: Arc<chart::IntradayCache>,
 }
 
 impl InstrumentReads {
@@ -70,6 +72,7 @@ impl InstrumentReads {
         InstrumentReads {
             root: root.to_path_buf(),
             index: Arc::new(chart::D1Index::default()),
+            intraday: Arc::new(chart::IntradayCache::default()),
         }
     }
 
@@ -81,6 +84,11 @@ impl InstrumentReads {
     /// The daily-bar month index.
     pub fn index(&self) -> &Arc<chart::D1Index> {
         &self.index
+    }
+
+    /// The intraday partition cache.
+    pub fn intraday(&self) -> &Arc<chart::IntradayCache> {
+        &self.intraday
     }
 
     /// Warms the month index of both markets in the background (`serve`
@@ -245,9 +253,9 @@ async fn chart_route(
         INSTRUMENT_CHART,
         |store, pairs, _| {
             let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
-            chart::check_tf(last(pairs, "tf"))?;
+            let tf = chart::check_tf(last(pairs, "tf"))?;
             let limit = chart::parse_limit(last(pairs, "limit"))?;
-            chart::read(store.instrument(), &inst, limit)
+            chart::read_tf(store.instrument(), &inst, tf, limit)
         },
     )
     .await

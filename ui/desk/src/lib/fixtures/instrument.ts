@@ -80,6 +80,9 @@ export function fixtureInstrument(req: InstrumentRequest): unknown {
       return known ? wrap('bot', 0x300 + m, (req.market === 'KR' ? botKr : botUs) as Golden) : null;
     case 'quick':
       return known ? wrap('quick', 0x400 + m, (req.market === 'KR' ? quickKr : quickUs) as Golden) : null;
+    case 'scenario':
+      // 분석용 시나리오 계약(후보 화면 작업)의 생산자 골든은 아직 없다 — 화면은 "준비 중"으로 보인다.
+      return null;
   }
 }
 

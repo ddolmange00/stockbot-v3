@@ -14,9 +14,10 @@
  "formula": {
   "horizon_decision_scores": "stockbot.analysis.horizon_scoring.build_horizon_decision_scores(analysis, decision_cutoff=pit_cutoff)",
   "investment_sleeves": "stockbot.strategies.ranking.investment_sleeves.classify_investment_sleeves(analysis, decision_cutoff=pit_cutoff)",
+  "metric_evaluations": "stockbot.analysis.metric_evaluations.evaluate(analysis, peers=같은 시장 저장 정본 전부)",
   "same_as": "stockbot.analysis.analyze_symbol.build_full_analysis_view — legacy /api/stock/analysis 가 요청 때 계산하던 것과 같은 함수·인자(context 없음)"
  },
- "formula_revision": "247c5b6bb94b79e5",
+ "formula_revision": "5b5d9e7c67f3b723",
  "horizon_decision_scores": {
   "schema_version": "horizon_decision_scores.v1",
   "analysis_id": "analysis_4af408efd5ce955cf9ab5781",
@@ -299,5 +300,554 @@
    "authority": "WATCH_ONLY",
    "short_capability": false
   }
- ]
+ ],
+ "metric_evaluations": {
+  "schema": "metric_evaluations.v1",
+  "rule_version": "metric-eval.2026-09-27.1",
+  "as_of": "2026-09-22T23:17:48.285539Z",
+  "universe": {
+   "market": "KR",
+   "source": "company_analysis 저장 정본",
+   "count": 1
+  },
+  "rules": {
+   "group": "같은 시장 · 같은 identity.sector 의 저장 분석 정본(표본 = 그 지표가 유한수인 종목, 자기 포함)",
+   "percentile": "자기를 뺀 동료 중 (작은 값 수 + 같은 값 수 ÷ 2) ÷ (표본 - 1) × 100 — 중간순위 0~100",
+   "rank_high": "값이 큰 순서의 순위(1 = 최대)",
+   "position": "백분위 ≥ 66.67 → HIGH · ≤ 33.33 → LOW · 그 사이 MIDDLE",
+   "verdict": "HIGHER_IS_FAVORABLE: HIGH=FAVORABLE·LOW=UNFAVORABLE · LOWER_IS_FAVORABLE: 반대 · NONE: null · MIDDLE=NEUTRAL",
+   "self_history": "연간(ANNUAL) 재무 기간 값의 같은 백분위(회계연도 순)",
+   "min_sector_sample": 8,
+   "min_self_sample": 3,
+   "as_of": "판정에 쓴 입력(자기 + 동료 정본 pit_cutoff) 중 가장 늦은 시각",
+   "positive_only": "PER·PBR 은 0 이하 값을 비교에서 뺀다"
+  },
+  "metrics": [
+   {
+    "metric": "per",
+    "unit": "x",
+    "direction": "LOWER_IS_FAVORABLE",
+    "value": 41.86222558667676,
+    "period": null,
+    "as_of": "2026-09-22T22:00:42.926563Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "NOT_READY",
+     "sample": null,
+     "min_sample": 3,
+     "periods": [],
+     "values": [],
+     "percentile": null,
+     "position": null,
+     "verdict": null,
+     "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+    }
+   },
+   {
+    "metric": "pbr",
+    "unit": "x",
+    "direction": "LOWER_IS_FAVORABLE",
+    "value": null,
+    "period": null,
+    "as_of": "2026-09-22T22:00:42.926563Z",
+    "status": "NOT_READY",
+    "blank_reason": "분석 정본 밸류에이션에 PBR 값 없음",
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": null,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "분석 정본 밸류에이션에 PBR 값 없음"
+    },
+    "self_history": {
+     "status": "NOT_READY",
+     "sample": null,
+     "min_sample": 3,
+     "periods": [],
+     "values": [],
+     "percentile": null,
+     "position": null,
+     "verdict": null,
+     "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+    }
+   },
+   {
+    "metric": "roa_pct",
+    "unit": "pct",
+    "direction": "HIGHER_IS_FAVORABLE",
+    "value": 8.360219954531726,
+    "period": "2025FY",
+    "as_of": "2026-09-22T23:17:48.285539Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "READY",
+     "sample": 3,
+     "min_sample": 3,
+     "periods": [
+      "2023FY",
+      "2024FY",
+      "2025FY"
+     ],
+     "values": [
+      3.425097400260487,
+      7.100165812975108,
+      8.360219954531726
+     ],
+     "percentile": 100.0,
+     "position": "HIGH",
+     "verdict": "FAVORABLE",
+     "blank_reason": null
+    }
+   },
+   {
+    "metric": "operating_margin_pct",
+    "unit": "pct",
+    "direction": "HIGHER_IS_FAVORABLE",
+    "value": 13.069626776247608,
+    "period": "2025FY",
+    "as_of": "2026-09-22T23:17:48.285539Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "READY",
+     "sample": 3,
+     "min_sample": 3,
+     "periods": [
+      "2023FY",
+      "2024FY",
+      "2025FY"
+     ],
+     "values": [
+      2.536143615753196,
+      10.877077402197314,
+      13.069626776247608
+     ],
+     "percentile": 100.0,
+     "position": "HIGH",
+     "verdict": "FAVORABLE",
+     "blank_reason": null
+    }
+   },
+   {
+    "metric": "gross_margin_pct",
+    "unit": "pct",
+    "direction": "HIGHER_IS_FAVORABLE",
+    "value": 39.37892286557561,
+    "period": "2025FY",
+    "as_of": "2026-09-22T23:17:48.285539Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "READY",
+     "sample": 3,
+     "min_sample": 3,
+     "periods": [
+      "2023FY",
+      "2024FY",
+      "2025FY"
+     ],
+     "values": [
+      30.33454888189257,
+      37.99258547776552,
+      39.37892286557561
+     ],
+     "percentile": 100.0,
+     "position": "HIGH",
+     "verdict": "FAVORABLE",
+     "blank_reason": null
+    }
+   },
+   {
+    "metric": "revenue_yoy_pct",
+    "unit": "pct",
+    "direction": "HIGHER_IS_FAVORABLE",
+    "value": 10.880093313642895,
+    "period": "2025FY",
+    "as_of": "2026-09-22T23:17:48.285539Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "READY",
+     "sample": 3,
+     "min_sample": 3,
+     "periods": [
+      "2023FY",
+      "2024FY",
+      "2025FY"
+     ],
+     "values": [
+      -14.325404881875926,
+      16.195311176612968,
+      10.880093313642895
+     ],
+     "percentile": 50.0,
+     "position": "MIDDLE",
+     "verdict": "NEUTRAL",
+     "blank_reason": null
+    }
+   },
+   {
+    "metric": "debt_ratio_pct",
+    "unit": "pct",
+    "direction": "LOWER_IS_FAVORABLE",
+    "value": 29.93712690499687,
+    "period": "2025FY",
+    "as_of": "2026-09-22T23:17:48.285539Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "READY",
+     "sample": 3,
+     "min_sample": 3,
+     "periods": [
+      "2023FY",
+      "2024FY",
+      "2025FY"
+     ],
+     "values": [
+      25.35983733846436,
+      27.931897811908623,
+      29.93712690499687
+     ],
+     "percentile": 100.0,
+     "position": "HIGH",
+     "verdict": "UNFAVORABLE",
+     "blank_reason": null
+    }
+   },
+   {
+    "metric": "current_ratio_pct",
+    "unit": "pct",
+    "direction": "HIGHER_IS_FAVORABLE",
+    "value": 232.7614645009478,
+    "period": "2025FY",
+    "as_of": "2026-09-22T23:17:48.285539Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "READY",
+     "sample": 3,
+     "min_sample": 3,
+     "periods": [
+      "2023FY",
+      "2024FY",
+      "2025FY"
+     ],
+     "values": [
+      258.76647522488673,
+      243.29933623533063,
+      232.7614645009478
+     ],
+     "percentile": 0.0,
+     "position": "LOW",
+     "verdict": "UNFAVORABLE",
+     "blank_reason": null
+    }
+   },
+   {
+    "metric": "interest_coverage",
+    "unit": "x",
+    "direction": "HIGHER_IS_FAVORABLE",
+    "value": 92.8215166159283,
+    "period": "2025FY",
+    "as_of": "2026-09-22T23:17:48.285539Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "READY",
+     "sample": 3,
+     "min_sample": 3,
+     "periods": [
+      "2023FY",
+      "2024FY",
+      "2025FY"
+     ],
+     "values": [
+      7.774412181495955,
+      48.47938594087244,
+      92.8215166159283
+     ],
+     "percentile": 100.0,
+     "position": "HIGH",
+     "verdict": "FAVORABLE",
+     "blank_reason": null
+    }
+   },
+   {
+    "metric": "piotroski_f_score",
+    "unit": "score",
+    "direction": "HIGHER_IS_FAVORABLE",
+    "value": 7.0,
+    "period": "2025FY",
+    "as_of": "2026-09-22T23:17:48.285539Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "NOT_READY",
+     "sample": null,
+     "min_sample": 3,
+     "periods": [],
+     "values": [],
+     "percentile": null,
+     "position": null,
+     "verdict": null,
+     "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+    }
+   },
+   {
+    "metric": "drawdown_from_close_pct",
+    "unit": "pct",
+    "direction": "NONE",
+    "value": 23.724137931034484,
+    "period": null,
+    "as_of": "2026-09-22T23:17:48.285539Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "NOT_READY",
+     "sample": null,
+     "min_sample": 3,
+     "periods": [],
+     "values": [],
+     "percentile": null,
+     "position": null,
+     "verdict": null,
+     "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+    }
+   },
+   {
+    "metric": "market_cap",
+    "unit": "KRW",
+    "direction": "NONE",
+    "value": 1616496000000000.0,
+    "period": null,
+    "as_of": "2026-09-22T23:17:48.285539Z",
+    "status": "READY",
+    "blank_reason": null,
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": 1,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+    },
+    "self_history": {
+     "status": "NOT_READY",
+     "sample": null,
+     "min_sample": 3,
+     "periods": [],
+     "values": [],
+     "percentile": null,
+     "position": null,
+     "verdict": null,
+     "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+    }
+   },
+   {
+    "metric": "realized_vol_annual_pct",
+    "unit": "pct",
+    "direction": "NONE",
+    "value": null,
+    "period": null,
+    "as_of": null,
+    "status": "NOT_READY",
+    "blank_reason": "분석 정본에 기술지표 없음",
+    "sector": {
+     "status": "NOT_READY",
+     "group_basis": "SECTOR",
+     "group": "전기·전자",
+     "sample": null,
+     "min_sample": 8,
+     "percentile": null,
+     "rank_high": null,
+     "median": null,
+     "position": null,
+     "verdict": null,
+     "peer_as_of_min": null,
+     "peer_as_of_max": null,
+     "blank_reason": "분석 정본에 기술지표 없음"
+    },
+    "self_history": {
+     "status": "NOT_READY",
+     "sample": null,
+     "min_sample": 3,
+     "periods": [],
+     "values": [],
+     "percentile": null,
+     "position": null,
+     "verdict": null,
+     "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+    }
+   }
+  ],
+  "digest": "065e44d3bbf31ae9"
+ }
 }
