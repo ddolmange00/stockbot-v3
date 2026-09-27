@@ -12,10 +12,15 @@ import 할 수 없다(``tests/unit/test_process_boundary.py`` 의 전이 order-p
 """
 from __future__ import annotations
 
+import importlib.metadata
 import logging
+import os
+import sqlite3
+import tempfile
 import threading
 from datetime import date, timedelta
 from functools import lru_cache
+from pathlib import Path
 
 from stockbot.markets.kr.calendar.market_session import TradingDayCalendar
 
@@ -64,12 +69,126 @@ def xkrx_calendar_or_none() -> TradingDayCalendar | None:
         return None
 
 
+class XkrxSessionTable:
+    """The XKRX calendar's session set, read from a table instead of rebuilt (same answers).
+
+    Building the calendar costs ~1.8 s CPU in every new process (pandas import + the lunar holiday
+    rules) — paid per request by a short-lived data job. The session set is a pure function of the
+    package version and of the day the package computed its default bounds (``exchange_calendars``
+    fixes ``[today - 20y, today + 1y]`` at import), so a table written by the first process of a day
+    answers every later process of that day with the calendar's own facts:
+    in bounds → the session set · outside → ``ValueError`` (the calendar raises ``DateOutOfBounds``;
+    :func:`kr_is_open_day` maps both to "unknown") · :data:`KR_AD_HOC_CLOSURES` applied on top.
+    """
+
+    def __init__(self, first: str, last: str, sessions: frozenset[str]) -> None:
+        self._first, self._last, self._sessions = first, last, sessions
+
+    def is_open_day(self, yyyymmdd: str) -> bool:
+        if yyyymmdd in KR_AD_HOC_CLOSURES:
+            return False
+        date.fromisoformat(f"{yyyymmdd[:4]}-{yyyymmdd[4:6]}-{yyyymmdd[6:]}")  # malformed → raise
+        if not self._first <= yyyymmdd <= self._last:
+            raise ValueError(f"{yyyymmdd} outside XKRX bounds {self._first}..{self._last}")
+        return yyyymmdd in self._sessions
+
+
+_TABLE_SCHEMA = "xkrx_sessions.v1"
+_TABLE_SCOPE = str(os.getuid()) if hasattr(os, "getuid") else "user"
+#: A derived memo (rebuilt from the package whenever absent, stale or unreadable) — per user, like
+#: the SEC request throttle, so every stockbot process of this user shares it.
+_TABLE_PATH = Path(tempfile.gettempdir()) / f"stockbot-xkrx-{_TABLE_SCOPE}" / "sessions.sqlite3"
+
+
+def _package_version() -> str | None:
+    try:
+        return importlib.metadata.version("exchange_calendars")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def _shift_years(day: date, years: int) -> date:
+    """``day`` ± years as ``pandas.DateOffset(years=…)`` moves a date (29 Feb → 28 Feb)."""
+    try:
+        return day.replace(year=day.year + years)
+    except ValueError:
+        return day.replace(year=day.year + years, day=28)
+
+
+def _bounds_key(today: date) -> str:
+    """The default bounds ``exchange_calendars`` fixes when imported on ``today``."""
+    return f"{_shift_years(today, -20).isoformat()}..{_shift_years(today, 1).isoformat()}"
+
+
+def _load_session_table(path: Path, version: str, bounds: str) -> XkrxSessionTable | None:
+    try:
+        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT first, last, sessions FROM tables WHERE schema = ? AND version = ? AND bounds = ?",
+            (_TABLE_SCHEMA, version, bounds),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    first, last, packed = row
+    sessions = frozenset(packed.split(",")) if packed else frozenset()
+    return XkrxSessionTable(first, last, sessions)
+
+
+def _store_session_table(path: Path, version: str, bounds: str, calendar: object) -> None:
+    cal = calendar._cal  # type: ignore[attr-defined]
+    first = cal.first_session.strftime("%Y%m%d")
+    last = cal.last_session.strftime("%Y%m%d")
+    packed = ",".join(day.strftime("%Y%m%d") for day in cal.sessions)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(path, timeout=2.0, isolation_level=None)
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS tables (schema TEXT NOT NULL, version TEXT NOT NULL, "
+                "bounds TEXT NOT NULL, first TEXT NOT NULL, last TEXT NOT NULL, "
+                "sessions TEXT NOT NULL, PRIMARY KEY (schema, version, bounds)) STRICT"
+            )
+            conn.execute("DELETE FROM tables WHERE schema = ? AND bounds != ?", (_TABLE_SCHEMA, bounds))
+            conn.execute(
+                "INSERT OR REPLACE INTO tables VALUES (?, ?, ?, ?, ?, ?)",
+                (_TABLE_SCHEMA, version, bounds, first, last, packed),
+            )
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error) as exc:
+        log.info("xkrx session table not stored: %r", exc)
+
+
 _CALENDAR_LOCK = threading.Lock()
 
 
 @lru_cache(maxsize=1)
 def _build_calendar() -> TradingDayCalendar | None:
-    return xkrx_calendar_or_none()
+    """This process' calendar: the day's session table when one is stored, else the package
+    calendar (whose sessions are then stored for the next process of the day)."""
+    version = _package_version()
+    bounds = _bounds_key(date.today())
+    if version is not None:
+        table = _load_session_table(_TABLE_PATH, version, bounds)
+        if table is not None:
+            return table
+    calendar = xkrx_calendar_or_none()
+    if calendar is not None and version is not None and isinstance(calendar, XkrxHolidayCalendar):
+        import exchange_calendars.exchange_calendar as ec
+
+        imported = (
+            f"{ec.GLOBAL_DEFAULT_START.date().isoformat()}..{ec.GLOBAL_DEFAULT_END.date().isoformat()}"
+        )
+        if imported == bounds:  # the package fixed today's bounds (not a process from yesterday)
+            _store_session_table(_TABLE_PATH, version, bounds, calendar)
+    return calendar
 
 
 def _cached_calendar() -> TradingDayCalendar | None:
