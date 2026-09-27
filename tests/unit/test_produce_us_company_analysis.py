@@ -277,6 +277,50 @@ def test_second_us_analysis_pages_only_the_newest_daily_page_when_history_agrees
     )
 
 
+def _produce_after_hours(tmp_path, client, *, target: int = 480):
+    """A cut-off after the fake's whole 04:00~20:00 grid, so every fetched minute is complete."""
+    later = datetime(2026, 7, 31, 1, 30, tzinfo=UTC)  # 21:30 ET
+    return produce_us_company_analysis(
+        CompanyAnalysisRequest(
+            symbol="AAPL", market="US", fallback_name="AAPL", pit_cutoff=later.isoformat(),
+            generator_revision="test.v1",
+        ),
+        company_store=CompanyAnalysisStore(tmp_path), chart_store=ChartSeriesStore(tmp_path),
+        quote_client=client, now=later, intraday_target_bars=target,
+    )
+
+
+def test_second_us_analysis_pages_minutes_only_back_to_the_stored_end(tmp_path) -> None:
+    first = _FakeUsQuoteClient()
+    _produce_after_hours(tmp_path, first)
+    stored = {i: ChartSeriesStore(tmp_path).load("US", "AAPL", i) for i in ("1m", "5m", "15m")}
+    second = _FakeUsQuoteClient()
+    _produce_after_hours(tmp_path, second)
+
+    assert len(first.minute_cursors) == 4          # 480봉 = 120 × 4
+    assert len(second.minute_cursors) == 1         # 저장본 끝과 겹칠 때까지 1쪽 + 저장본의 이전 봉
+    for interval, before in stored.items():
+        after = ChartSeriesStore(tmp_path).load("US", "AAPL", interval)
+        assert after.bars == before.bars and after.gap_count == before.gap_count
+
+    class Revised(_FakeUsQuoteClient):             # 저장 뒤 원천이 과거 분봉을 고쳤다
+        def _minute_rows(self, keyb: str, next_flag: str, nmin: int) -> list[dict[str, str]]:
+            rows = super()._minute_rows(keyb, next_flag, nmin)
+            for row in rows:
+                row["evol"] = "12001"
+            return rows
+
+    revised = Revised()
+    _produce_after_hours(tmp_path, revised)
+    assert len(revised.minute_cursors) == 1 + 4    # 겹치는 봉이 달라 전부 다시
+    fresh = tmp_path / "fresh"
+    _produce_after_hours(fresh, Revised())
+    assert (
+        ChartSeriesStore(tmp_path).load("US", "AAPL", "1m").bars
+        == ChartSeriesStore(fresh).load("US", "AAPL", "1m").bars
+    )
+
+
 def test_us_producer_uses_the_verified_active_session_trade(tmp_path) -> None:
     class SessionClient(_FakeUsQuoteClient):
         def query(self, *, tr_id: str, path: str, params: dict[str, str]):

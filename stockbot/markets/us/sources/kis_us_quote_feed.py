@@ -608,6 +608,7 @@ def fetch_us_minute_history(
     excd: str | None = None,
     include_prev_day: bool = True,
     max_pages: int = 10,
+    stop_at: tuple[str, str] | None = None,
 ) -> list[UsMinuteBar]:
     """Page ``HHDFS76950200`` backwards into up to ``target_bars`` chronological minute bars.
 
@@ -617,8 +618,9 @@ def fetch_us_minute_history(
     server-side boundary change degrades into a shorter series, never a double-counted minute.
 
     Stops at: ``target_bars`` reached · an empty page · a cursor that did not advance ·
-    ``max_pages``. Failure policy = the daily walker's (first page raises, later page keeps the
-    contiguous recent slice).
+    ``max_pages`` · with ``stop_at`` = ``(YYYYMMDD, HHMMSS)``, the first page reaching back to that
+    bar (the caller already holds the older bars). Failure policy = the daily walker's (first page
+    raises, later page keeps the contiguous recent slice).
     """
     if target_bars < 1:
         raise ValueError(f"target_bars must be >= 1, got {target_bars}")
@@ -656,6 +658,8 @@ def fetch_us_minute_history(
         if len(by_key) >= target_bars:
             break
         oldest = page[0]  # ascending — page[0] is the oldest bar of this page
+        if stop_at is not None and (oldest.date, oldest.time) <= stop_at:
+            break
         try:
             anchor = datetime.strptime(oldest.date + oldest.time, "%Y%m%d%H%M%S")
         except ValueError:

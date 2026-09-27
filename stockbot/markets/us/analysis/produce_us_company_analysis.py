@@ -36,6 +36,7 @@ import hashlib
 import logging
 import math
 import threading
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -79,6 +80,7 @@ from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
 from stockbot.markets.us.sources.finnhub_client import FinnhubClient, UsBasicFinancials
 from stockbot.markets.us.sources.finra_short import FinraShortClient
 from stockbot.markets.us.sources.kis_us_quote_feed import (
+    UsMinuteBar,
     fetch_us_daily_history,
     fetch_us_day_trade,
     fetch_us_minute_history,
@@ -261,6 +263,83 @@ def _earnings_event_is_upcoming(
     return False
 
 
+#: 저장된 1분봉과 새로 받은 봉이 겹쳐야 하는 봉 수 · 대조에서 빼는 저장본 끝 봉 수(체결 지연 반영이
+#: 끝나지 않았을 수 있는 마지막 몇 분 — 그 구간은 새로 받은 봉이 이긴다).
+_MINUTE_MIN_OVERLAP = 30
+_MINUTE_SETTLE_BARS = 5
+_INTRADAY_SOURCE = "kis_us_minute_history_1m"
+
+
+def _minute_key(label: str) -> tuple[str, str]:
+    """``YYYY-MM-DD HH:MM`` (ET) → the pager's ``(YYYYMMDD, HHMMSS)`` key."""
+    return label[:10].replace("-", ""), f"{label[11:13]}{label[14:16]}00"
+
+
+def _reusable_minutes(stored: ChartSeries | None) -> ChartSeries | None:
+    if (
+        stored is None
+        or stored.interval != "1m"
+        or stored.source != _INTRADAY_SOURCE
+        or stored.timezone != "America/New_York"
+        or len(stored.bars) < _MINUTE_MIN_OVERLAP + _MINUTE_SETTLE_BARS
+    ):
+        return None
+    return stored
+
+
+def _minute_stop_key(stored: ChartSeries | None) -> tuple[str, str] | None:
+    """How far back the newest pages must reach: ``_MINUTE_MIN_OVERLAP`` settled stored bars."""
+    stored = _reusable_minutes(stored)
+    if stored is None:
+        return None
+    return _minute_key(stored.bars[-(_MINUTE_SETTLE_BARS + _MINUTE_MIN_OVERLAP)].date)
+
+
+def _extend_with_stored_minutes(
+    recent: Sequence[UsMinuteBar], stored: ChartSeries | None, *, target_bars: int,
+) -> list[UsMinuteBar] | None:
+    """The newest pages + the stored 1-minute bars older than them, or ``None`` = page it all.
+
+    The stored ``1m`` series is the previous analysis' own pager output resampled to completed
+    minutes (``resample_minute_bars(minutes=1)`` keeps a 1-minute bar as it is), so its older bars
+    are the bars a full fetch returns again — provided the provider did not change them. That is
+    checked where the two overlap: every stored bar from the oldest fetched one up to the stored
+    series' last ``_MINUTE_SETTLE_BARS`` bars must come back equal (open·high·low·close·volume),
+    at least ``_MINUTE_MIN_OVERLAP`` of them. The stored ``1m`` series carries no ``eamt`` —
+    the spliced older bars have ``amount=None``; this producer reads only prices and volume.
+    The result must reach the target depth (a full fetch does), else ``None``.
+    """
+    stored = _reusable_minutes(stored)
+    if stored is None or not recent:
+        return None
+    fetched = {(bar.date, bar.time): bar for bar in recent}
+    oldest = min(fetched)
+    held = [(_minute_key(bar.date), bar) for bar in stored.bars]
+    compared = [
+        (key, bar) for key, bar in held[:-_MINUTE_SETTLE_BARS] if key >= oldest
+    ]
+    if len(compared) < _MINUTE_MIN_OVERLAP:
+        return None
+    for key, bar in compared:
+        again = fetched.get(key)
+        if again is None or (again.open, again.high, again.low, again.close, again.volume) != (
+            bar.open, bar.high, bar.low, bar.close, bar.volume,
+        ):
+            return None
+    older = [
+        UsMinuteBar(
+            date=key[0], time=key[1], open=bar.open, high=bar.high, low=bar.low,
+            close=bar.close, volume=bar.volume,
+        )
+        for key, bar in held
+        if key < oldest
+    ]
+    merged = older + sorted(recent, key=lambda bar: (bar.date, bar.time))
+    if len(merged) < target_bars:
+        return None
+    return merged[-target_bars:]
+
+
 def produce_us_company_analysis(
     request: CompanyAnalysisRequest,
     *,
@@ -365,13 +444,33 @@ def produce_us_company_analysis(
         실패 사유만 영수증에 남는다(빈 15분 차트를 '거래 없음'으로 오독시키지 않는다).
         """
         try:
+            # 지난 분석이 저장한 1분봉(같은 원천)이 있으면 그 끝과 겹칠 때까지만 거슬러 받고, 겹치는
+            # 봉이 전부 같으면 더 오래된 봉은 저장본에서 잇는다(``_extend_with_stored_minutes``) —
+            # 16콜 → 새 봉 수/120 + 1콜. 어긋나거나 이을 수 없으면 전처럼 목표 깊이까지 받는다.
+            stored_minutes = stored_series_or_none(chart_store, "US", inner.symbol, "1m")
+            stop_at = _minute_stop_key(stored_minutes)
             raw = fetch_us_minute_history(
                 quote_client,
                 inner.symbol,
                 nmin=_INTRADAY_SOURCE_NMIN,
                 target_bars=intraday_target_bars,
                 max_pages=_INTRADAY_MAX_PAGES,
+                stop_at=stop_at,
             )
+            if stop_at is not None and raw:
+                spliced = _extend_with_stored_minutes(
+                    raw, stored_minutes, target_bars=intraday_target_bars,
+                )
+                if spliced is not None:
+                    raw = spliced
+                elif len(raw) < intraday_target_bars:
+                    raw = fetch_us_minute_history(
+                        quote_client,
+                        inner.symbol,
+                        nmin=_INTRADAY_SOURCE_NMIN,
+                        target_bars=intraday_target_bars,
+                        max_pages=_INTRADAY_MAX_PAGES,
+                    )
             if not raw:
                 return {}, "분봉: KIS 해외 1분봉 응답 없음", ()
             minute_bars = [
@@ -415,7 +514,7 @@ def produce_us_company_analysis(
                     adjusted=False,
                     timezone="America/New_York",
                     session="US_INTRADAY",
-                    source="kis_us_minute_history_1m",
+                    source=_INTRADAY_SOURCE,
                     as_of=inner.pit_cutoff,
                     gap_count=integrity.gap_count,
                     bars=resampled,
