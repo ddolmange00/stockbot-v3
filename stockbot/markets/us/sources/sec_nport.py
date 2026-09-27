@@ -17,6 +17,7 @@ from stockbot.shared.contracts.us_research import (
     UsResearchRecord,
 )
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.utils.keyed_once import KeyedOnce
 
 SEC_NPORT_SCHEMA = "sec_nport_index.v1"
 SEC_NPORT_PARSER_REVISION = "sec_nport_parser.v1.1"
@@ -29,6 +30,19 @@ def _sha256(path: Path) -> str:
         while chunk := source.read(1024 * 1024):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+# The index of a generation is written once and then only read (a new ingest writes a new
+# generation directory). Its ~1.4 GB digest is checked on every lookup; within one process the
+# same (path, size, mtime) is the same bytes, so the digest is computed once per process.
+_INDEX_DIGESTS: KeyedOnce[tuple[str, int, int], str] = KeyedOnce()
+
+
+def _index_digest(path: Path) -> str:
+    stat = path.stat()
+    return _INDEX_DIGESTS.get(
+        (str(path.resolve()), stat.st_size, stat.st_mtime_ns), lambda: _sha256(path)
+    )
 
 
 def _number(value: object) -> float | None:
@@ -211,6 +225,19 @@ class SecNportCacheClient:
     def __init__(self, root: Path) -> None:
         self.root = Path(root).resolve()
 
+    def warm(self) -> None:
+        """Verify the current generation's index digest now (same check, earlier) so a lookup
+        that must wait for its CUSIP does not then wait for the digest. Failures are left to
+        the lookup, which reports them as before."""
+        try:
+            manifest = read_json_or_none(self.root / "current.json")
+            if isinstance(manifest, dict) and manifest.get("schema_version") == SEC_NPORT_SCHEMA:
+                db_path = Path(str(manifest["index_path"]))
+                if db_path.is_file():
+                    _index_digest(db_path)
+        except Exception:  # the lookup repeats the check and raises its own error
+            return
+
     def fetch_component(
         self, symbol: str, *, pit_cutoff: str, cusip: str | None = None, limit: int = 20,
     ) -> UsResearchComponent:
@@ -222,7 +249,7 @@ class SecNportCacheClient:
         if observed > cutoff:
             raise ValueError("SEC N-PORT generation was observed after the PIT cutoff")
         db_path = Path(str(manifest["index_path"]))
-        if not db_path.is_file() or _sha256(db_path) != manifest.get("index_sha256"):
+        if not db_path.is_file() or _index_digest(db_path) != manifest.get("index_sha256"):
             raise ValueError("SEC N-PORT index digest mismatch")
         connection = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
         try:

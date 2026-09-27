@@ -304,6 +304,11 @@ def produce_us_company_analysis(
     cutoff = datetime.fromisoformat(request.pit_cutoff.replace("Z", "+00:00"))
     cutoff_et = cutoff.astimezone(_ET)
     market_cache: dict[str, object] = {}
+    nport_warm = getattr(sec_nport_client, "warm", None)
+    if nport_warm is not None and concurrent_sections:
+        # 펀드 보유(심층)는 13D/G CUSIP 을 기다린 뒤 N-PORT 색인(~1.4GB) 해시를 검증한다 — 그
+        # 검증을 지금 배경에서 해 두면 CUSIP 이 정해진 뒤엔 조회만 남는다(같은 검증).
+        start_in_background(nport_warm)
 
     def identity_loader(inner: CompanyAnalysisRequest):
         name = (company_name or "").strip()
