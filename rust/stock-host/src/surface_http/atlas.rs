@@ -931,6 +931,7 @@ pub struct Atlas {
     kr_holdings: Watched<Holdings>,
     us_universe: Watched<UsUniverse>,
     screener: Watched<Screener>,
+    holdings: Watched<Holdings>,
     links: Watched<Links>,
     taxonomy: Watched<Taxonomy>,
     benchmarks: Watched<Benchmarks>,

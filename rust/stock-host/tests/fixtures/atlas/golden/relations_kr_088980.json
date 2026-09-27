@@ -104,7 +104,7 @@
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": null,
+            "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
             "market": "KR",
             "status": "OK"
           },

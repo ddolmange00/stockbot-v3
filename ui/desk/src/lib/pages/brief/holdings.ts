@@ -84,8 +84,8 @@ export function marketHoldings(market: HoldMarket, env: RuntimeAutoEnvelope | nu
   }
   const rows = d.positions.map(holding);
   let pnl: Known<string>;
-  if (d.valuation?.unrealized_net != null) pnl = { value: d.valuation.unrealized_net, reason: null };
-  else if (rows.length === 0) pnl = { value: null, reason: HOLD_NONE };
+  if (rows.length === 0) pnl = { value: null, reason: HOLD_NONE };
+  else if (d.valuation?.unrealized_net != null) pnl = { value: d.valuation.unrealized_net, reason: null };
   else if (rows.every((r) => r.pnl !== null)) pnl = { value: addDecimals(rows.map((r) => r.pnl as string)), reason: null };
   else {
     const lotReason = d.positions.find((p) => p.valuation?.unrealized_net == null)?.valuation?.blank_reason ?? null;

@@ -899,6 +899,55 @@
       },
       {
         "ai_note": null,
+        "at": "2026-09-22T20:05:12.000000Z",
+        "blank_reason": null,
+        "classification": {
+          "category_label": "내부자 거래(Form 4)",
+          "form_label": "4",
+          "risk_level": null
+        },
+        "date": "2026-09-23",
+        "filed_date": "2026-09-22",
+        "id": "SEC:0000000009-26-000001",
+        "importance": "HIGH",
+        "interpretation": {
+          "blank_reason": "지분 해석 생산자 없음 — 사실 행만 · 중요도 = 선언 규칙(장내 매수(P) 포함)",
+          "direction_risk": null,
+          "document_status": "PARSED",
+          "key_changes": {
+            "pct_after": null,
+            "pct_change_pp": null,
+            "reason": null,
+            "relation": "director, officer (Chief Executive Officer)",
+            "shares_after": "4899.5",
+            "shares_change": "899.5",
+            "transaction_codes": "P/F",
+            "transaction_price": "12.5"
+          },
+          "meaning": null,
+          "status": null,
+          "what": "내부자 거래(Form 4) — DOE JANE"
+        },
+        "market": "US",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": null,
+        "source": {
+          "name": "SEC",
+          "url": "https://www.sec.gov/Archives/edgar/data/320193/000000000926000001/0000000009-26-000001-index.htm"
+        },
+        "symbols": [
+          {
+            "code": "AAPL",
+            "market": "US",
+            "name": "애플"
+          }
+        ],
+        "title": "내부자 거래(Form 4) — DOE JANE",
+        "type": "OWNERSHIP"
+      },
+      {
+        "ai_note": null,
         "at": "2026-09-22T20:05:00.000000Z",
         "blank_reason": null,
         "classification": {
@@ -959,33 +1008,33 @@
       {
         "ai_note": null,
         "at": null,
-        "blank_reason": "지분 공시는 제출일만(시각 없음) · 생산자 중요도 없음",
+        "blank_reason": "원천이 제출일만 줌(시각 없음)",
         "classification": {
-          "category_label": "DART_INSIDER",
-          "form_label": null,
+          "category_label": "임원·주요주주 소유보고",
+          "form_label": "임원ㆍ주요주주특정증권등소유상황보고서",
           "risk_level": null
         },
         "date": "2026-09-23",
         "filed_date": "2026-09-23",
-        "id": "OWN:005930:20260923900001:DART_INSIDER",
-        "importance": null,
+        "id": "DART:20260923900001",
+        "importance": "INFO",
         "interpretation": {
-          "blank_reason": "지분 해석 생산자 없음 — 사실 행만",
+          "blank_reason": "지분 해석 생산자 없음 — 사실 행만 · 중요도 = 선언 규칙(|Δ비율| 0%p < 0.10%p)",
           "direction_risk": null,
-          "document_status": null,
+          "document_status": "PARSED",
           "key_changes": {
-            "delta_ratio_pp": null,
-            "delta_shares": 1000,
-            "effective_date": null,
-            "lag_days": 2,
-            "reported_ratio": null,
-            "reported_shares": null,
-            "shares_after": 21000,
-            "trade_date": "2026-09-21"
+            "pct_after": "0.01",
+            "pct_change_pp": "0",
+            "reason": null,
+            "relation": "등기임원 · 대표이사",
+            "shares_after": "11000",
+            "shares_change": "1000",
+            "transaction_codes": null,
+            "transaction_price": null
           },
           "meaning": null,
           "status": null,
-          "what": "DART_INSIDER — 홍길동"
+          "what": "임원·주요주주 소유보고 — 홍길동"
         },
         "market": "KR",
         "provider_text": null,
@@ -993,7 +1042,7 @@
         "seen_at": null,
         "source": {
           "name": "DART",
-          "url": null
+          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923900001"
         },
         "symbols": [
           {
@@ -1002,7 +1051,56 @@
             "name": "삼성전자"
           }
         ],
-        "title": "DART_INSIDER — 홍길동",
+        "title": "임원·주요주주 소유보고 — 홍길동",
+        "type": "OWNERSHIP"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "원천이 제출일만 줌(시각 없음)",
+        "classification": {
+          "category_label": "대량보유(5%) 보고",
+          "form_label": "주식등의대량보유상황보고서(일반)",
+          "risk_level": null
+        },
+        "date": "2026-09-23",
+        "filed_date": "2026-09-23",
+        "id": "DART:20260923900002",
+        "importance": "HIGH",
+        "interpretation": {
+          "blank_reason": "지분 해석 생산자 없음 — 사실 행만 · 중요도 = 선언 규칙(5% 선 통과)",
+          "direction_risk": null,
+          "document_status": "PARSED",
+          "key_changes": {
+            "pct_after": "5.2",
+            "pct_change_pp": "0.4",
+            "reason": "보유비율 변동",
+            "relation": "대량보유(5%) · 일반",
+            "shares_after": "36000000",
+            "shares_change": "1500000",
+            "transaction_codes": null,
+            "transaction_price": null
+          },
+          "meaning": null,
+          "status": null,
+          "what": "대량보유(5%) 보고 — 국민연금공단"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": null,
+        "source": {
+          "name": "DART",
+          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923900002"
+        },
+        "symbols": [
+          {
+            "code": "000660",
+            "market": "KR",
+            "name": "SK하이닉스"
+          }
+        ],
+        "title": "대량보유(5%) 보고 — 국민연금공단",
         "type": "OWNERSHIP"
       },
       {
@@ -1326,10 +1424,36 @@
       }
     ],
     "ownership": {
-      "blank_reason": null,
-      "latest_day_count": 1,
+      "blank_reason": "KR — dart_elestock_majorstock PARTIAL(세부 없음 1건 · 세부 실패 회사 0)",
+      "by_market": {
+        "KR": {
+          "blank_reason": "dart_elestock_majorstock PARTIAL(세부 없음 1건 · 세부 실패 회사 0)",
+          "complete_through": "2026-09-22",
+          "importance_rule": "ownership_importance.v1: fixture",
+          "latest_day_count": 2,
+          "latest_filed_date": "2026-09-23",
+          "produced_at": "2026-09-23T02:00:00.000000Z",
+          "today": "2026-09-23",
+          "today_count": 2,
+          "window_from": "2026-08-25",
+          "window_through": "2026-09-23"
+        },
+        "US": {
+          "blank_reason": null,
+          "complete_through": "2026-09-21",
+          "importance_rule": "ownership_importance.v1: fixture",
+          "latest_day_count": 1,
+          "latest_filed_date": "2026-09-22",
+          "produced_at": "2026-09-23T01:00:00.000000Z",
+          "today": "2026-09-22",
+          "today_count": 1,
+          "window_from": "2026-08-24",
+          "window_through": "2026-09-22"
+        }
+      },
+      "latest_day_count": 2,
       "latest_filed_date": "2026-09-23",
-      "today_count": 1
+      "today_count": 3
     },
     "semantic": {
       "disclosures": {
@@ -1407,6 +1531,15 @@
         "health": "LIVE",
         "status": "OK"
       },
+      "kr_ownership_events": {
+        "as_of": "2026-09-23T02:00:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": "dart_elestock_majorstock PARTIAL(세부 없음 1건 · 세부 실패 회사 0)",
+        "error_code": null,
+        "health": "PARTIAL",
+        "status": "OBSERVED"
+      },
       "public_figure_posts": {
         "as_of": "2026-09-23T02:40:00.000000Z",
         "as_of_basis": "SECTION",
@@ -1443,15 +1576,6 @@
         "health": "LIVE",
         "status": "OK"
       },
-      "stock_ownership_radar": {
-        "as_of": null,
-        "as_of_basis": "SECTION",
-        "as_of_date": "2026-09-23",
-        "blank_reason": null,
-        "error_code": null,
-        "health": "LIVE",
-        "status": "OBSERVED"
-      },
       "us_market": {
         "as_of": "2026-09-23T02:59:00.000000Z",
         "as_of_basis": "SECTION",
@@ -1460,6 +1584,15 @@
         "error_code": null,
         "health": "LIVE",
         "status": null
+      },
+      "us_ownership_events": {
+        "as_of": "2026-09-23T01:00:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OBSERVED"
       },
       "watchlist_disclosures": {
         "as_of": "2026-09-23T02:55:00.000000Z",
@@ -1495,6 +1628,18 @@
       "blank_reason": null,
       "name": "us_universe_master",
       "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_ownership_events",
+      "path": "data/state/ownership_events/KR.ownership_events.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_ownership_events",
+      "path": "data/state/ownership_events/US.ownership_events.v1.json",
       "status": "OK"
     },
     {

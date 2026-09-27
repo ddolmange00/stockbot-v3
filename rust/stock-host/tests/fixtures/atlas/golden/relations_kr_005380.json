@@ -111,7 +111,7 @@
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": null,
+            "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
             "market": "KR",
             "status": "OK"
           },
@@ -246,8 +246,8 @@
         "peer_count": 1
       },
       {
-        "as_of": "2026-09-25",
-        "basis": "TIGER 200 섹터 ETF 편입 — 관측 전용 · 판단 가중 0 · 코스피200 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
+        "as_of": "2026-09-02",
+        "basis": "KRX 200 섹터 ETF(TIGER 200 섹터 계열) 편입 — 관측 전용 · 판단 가중 0 · 코스피200 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
         "blank_reason": null,
         "code": "139290",
         "connects": true,
@@ -278,8 +278,8 @@
         "status": "UNSUPPORTED"
       },
       {
-        "basis": "TIGER 200 섹터 ETF 편입 — 관측 전용 · 판단 가중 0 · 코스피200 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
-        "blank_reason": null,
+        "basis": "KRX 200 섹터 ETF(TIGER 200 섹터 계열) 편입 — 관측 전용 · 판단 가중 0 · 코스피200 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
+        "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
         "column": "fund",
         "kind": "SECTOR_ETF",
         "label": "같은 섹터 ETF",
@@ -307,7 +307,7 @@
         "source": "KIS 지수업종"
       },
       {
-        "as_of": "2026-09-25",
+        "as_of": "2026-09-02",
         "id": "139290",
         "kind": "SECTOR_ETF",
         "name": "TIGER 200 경기소비재",

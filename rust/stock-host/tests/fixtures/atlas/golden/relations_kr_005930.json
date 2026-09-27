@@ -218,7 +218,7 @@
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": null,
+            "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
             "market": "KR",
             "status": "OK"
           },
@@ -526,7 +526,7 @@
         "source": "KIS 지수업종"
       },
       {
-        "as_of": "2026-09-25",
+        "as_of": "2026-09-02",
         "id": "139260",
         "kind": "SECTOR_ETF",
         "name": "TIGER 200 IT",
