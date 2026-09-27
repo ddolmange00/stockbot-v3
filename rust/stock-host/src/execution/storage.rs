@@ -326,6 +326,37 @@ pub(crate) fn store_truth(
     Ok(())
 }
 
+/// Whether execd's truth for `observation`'s pair is `MATCHED` on an answer
+/// the broker now gives again: the same account, instrument, scope, position
+/// and orders, only the observation's name and instants moved. Stored
+/// evidence that no longer reads as an observation is no repeat.
+pub(crate) fn repeats_matched_truth(
+    conn: &Connection,
+    observation: &ReconcileObservation,
+) -> Result<bool> {
+    let stored: Option<(String, String)> = conn
+        .query_row(
+            "SELECT state,evidence_json FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
+            params![observation.account_id, observation.instrument_id.as_str()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((state, evidence)) = stored else {
+        return Ok(false);
+    };
+    if state != "MATCHED" {
+        return Ok(false);
+    }
+    let Ok(prior) = serde_json::from_str::<ReconcileObservation>(&evidence) else {
+        return Ok(false);
+    };
+    Ok(prior.account_id == observation.account_id
+        && prior.instrument_id == observation.instrument_id
+        && prior.scope == observation.scope
+        && prior.position_qty == observation.position_qty
+        && prior.orders == observation.orders)
+}
+
 pub(crate) fn invalidate_truth(
     tx: &Transaction<'_>,
     account: &str,

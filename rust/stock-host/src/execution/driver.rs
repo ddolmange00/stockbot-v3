@@ -7,13 +7,15 @@
 //! 1. **Tape.** [`ShadowMarketFeed::advance`] brings the venue's tape up to
 //!    `now` and never past it, before anything is driven, so every answer the
 //!    venue gives in this tick is priced on the market as it stood at `now`.
-//! 2. **Truth.** Every watched `(account, instrument)` that is due — never
-//!    answered, [`RECONCILE_INTERVAL_NS`] since its last answer, or left
-//!    unanswered by an earlier tick — is answered from the venue's own book
-//!    (`ShadowExecutionAdapter::observe`) through `HostService::reconcile_venue`
-//!    — the `reconcile_execution` path that writes execd's truth and sends
-//!    `Wire::ExecutionTruth` to the runtime, with the venue's three-arm results
-//!    at hand for an order the answer seals.
+//! 2. **Truth.** Every `(account, instrument)` of the reconcile scope (below)
+//!    that is due — never answered, [`RECONCILE_INTERVAL_NS`] since its last
+//!    answer, or left unanswered by an earlier tick — is answered from the
+//!    venue's own book (`ShadowExecutionAdapter::observe`) through
+//!    `HostService::reconcile_venue` — the `reconcile_execution` path that
+//!    writes execd's truth and sends `Wire::ExecutionTruth` to the runtime,
+//!    with the venue's three-arm results at hand for an order the answer
+//!    seals. First, the pair of every new intent this tick is about to drive
+//!    whose truth at execd is not fresh is answered on the intent's request.
 //! 3. **Drive.** Every intent `HostService::drive_queue` lists goes through
 //!    `HostService::drive_execution` against the venue — intents this driver has
 //!    driven before (a cancel attempt, a re-drive) first, then new ones, each
@@ -43,6 +45,33 @@
 //! new one because its answer (a cancel acknowledged) moves the truth a new
 //! intent on that instrument is about to be judged on. When the outbox has no
 //! room for that restatement, the tick drives nothing more.
+//!
+//! # The reconcile scope
+//!
+//! Truth is restated for the pairs something is at stake on, not for the
+//! whole universe (`STRATEGY.md` §9: HOT = "후보 대기·보유·주문만, 전
+//! 유니버스 금지"; a full KR board is ~3,000 pairs, which one venue answered
+//! at ~50 a second — a round of a minute, four times the validity):
+//!
+//! * a pair the venue's book trades (`ShadowExecutionAdapter::booked_pairs`):
+//!   every position and every order, working or sealed, of the session;
+//! * a pair something moved and that was not restated since (`dirty`);
+//! * a pair the runner declared near entry — its HOT demand
+//!   ([`ExecdDriver::set_demand`], `hot_demand.v1`: open positions, pending
+//!   orders, candidates `OBSERVING` or `SCENARIO_READY`), since new risk on an
+//!   instrument needs `MATCHED` truth *before* its first intent;
+//! * a pair watched outright ([`ExecdDriver::watch`]).
+//!
+//! Every other pair is known — its tape is fed, an intent on it is driven —
+//! and its truth lapses when its last answer's validity ends. That is the
+//! gate working, not a gap: the runtime's planner and execd's preflight both
+//! refuse new risk on a pair whose truth is not `MATCHED` and valid, and a
+//! pair that becomes near entry is answered within an interval of the runner
+//! saying so. An intent that reaches execd on a pair whose truth has lapsed
+//! meanwhile has its pair answered on its request before it is driven; if
+//! that answer cannot be made this tick, preflight judges the intent on the
+//! truth there is, as it always did — an entry is refused, a protective exit
+//! is not.
 //!
 //! # What the driver learns on the way through
 //!
@@ -200,7 +229,8 @@ pub struct BookedOrder {
 /// that holds for drives the venue refuses outright.
 pub const MAX_DRIVES_PER_TICK: usize = 16;
 
-/// How often each watched pair is reconciled when nothing happened to it.
+/// How often each pair of the reconcile scope is reconciled when nothing
+/// happened to it.
 ///
 /// `[U]` prior: five seconds — five S1 bars, and far inside the validity below,
 /// so one missed or refused reconcile never lets truth lapse. The venue is
@@ -349,6 +379,15 @@ pub struct DriverReport {
     /// observation — a wall clock that stepped back. Truth is never restated
     /// with an older instant.
     pub reconcile_clock_skipped: usize,
+    /// Pairs in the reconcile scope at this tick (module doc, "The reconcile
+    /// scope"), due or not.
+    pub reconcile_scope: usize,
+    /// Of the reconciles accepted, those made on a new intent's request.
+    pub reconcile_requested: usize,
+    /// Why the runner's HOT demand could not be followed at this tick — the
+    /// last demand read is followed meanwhile. Stated by the composition that
+    /// reads it (`ShadowExecd`), never by the driver.
+    pub demand_fault: Option<String>,
 }
 
 impl DriverReport {
@@ -369,10 +408,13 @@ impl DriverReport {
     }
 }
 
-/// One watched `(account, instrument)`.
+/// One known `(account, instrument)`.
 #[derive(Debug)]
 struct Pair {
     instrument: InstrumentId,
+    /// Watched outright ([`ExecdDriver::watch`]): in the reconcile scope
+    /// whatever the book and the demand say.
+    standing: bool,
     /// Engine monotonic instant of the last accepted reconcile.
     reconciled_mono_ns: Option<i64>,
     /// Wall instant the last accepted observation described, and how many had
@@ -386,6 +428,7 @@ impl Pair {
     fn new(instrument: InstrumentId) -> Pair {
         Pair {
             instrument,
+            standing: false,
             reconciled_mono_ns: None,
             observed: None,
             dirty: false,
@@ -638,6 +681,8 @@ fn add_venue(
 pub struct ExecdDriver {
     venues: Venues,
     pairs: BTreeMap<(String, String), Pair>,
+    /// The runner's HOT demand, as pairs ([`ExecdDriver::set_demand`]).
+    demand: BTreeSet<(String, String)>,
     /// Account and instrument of every order the probe saw, by intent.
     orders: BTreeMap<String, (String, String)>,
     /// The last pair the due pass reconciled; the next pass starts after it.
@@ -667,6 +712,7 @@ impl ExecdDriver {
         Ok(ExecdDriver {
             venues,
             pairs: BTreeMap::new(),
+            demand: BTreeSet::new(),
             orders: BTreeMap::new(),
             cursor: None,
             restored: false,
@@ -694,12 +740,25 @@ impl ExecdDriver {
         Ok(self)
     }
 
-    /// Watches `(account_id, instrument)`: its tape is fed and its truth
-    /// reconciled from the next tick on, whether or not an order on it exists
-    /// yet — new risk on an instrument needs `MATCHED` truth *before* its first
-    /// intent. Returns whether the pair is new; an account no venue books
+    /// Watches `(account_id, instrument)` outright: it is registered
+    /// ([`ExecdDriver::register`]) and its truth reconciled every interval from
+    /// the next tick on, whether or not an order on it exists or the runner
+    /// wants it. Returns whether the pair is new; an account no venue books
     /// (several venues, none of them its own) is not watched.
     pub fn watch(&mut self, account_id: &str, instrument: InstrumentId) -> bool {
+        let key = (account_id.to_string(), instrument.as_str().to_string());
+        let new = self.register(account_id, instrument);
+        if let Some(pair) = self.pairs.get_mut(&key) {
+            pair.standing = true;
+        }
+        new
+    }
+
+    /// Registers `(account_id, instrument)`: its tape is fed from the next
+    /// tick on, and its truth is reconciled while it is in the reconcile scope
+    /// (module doc). Returns whether the pair is new; an account no venue
+    /// books (several venues, none of them its own) is not registered.
+    pub fn register(&mut self, account_id: &str, instrument: InstrumentId) -> bool {
         let Ok(venue) = self.venues.account_venue(account_id) else {
             return false;
         };
@@ -712,12 +771,66 @@ impl ExecdDriver {
         true
     }
 
-    /// Every watched pair, in reconcile order.
+    /// Replaces the runner's HOT demand with `pairs`: each is registered and
+    /// in the reconcile scope until a later demand leaves it out. A pair of
+    /// an account no venue books is left out. Returns how many pairs the
+    /// demand holds.
+    pub fn set_demand(&mut self, pairs: impl IntoIterator<Item = (String, InstrumentId)>) -> usize {
+        let mut demand = BTreeSet::new();
+        for (account_id, instrument) in pairs {
+            if self.venues.of_account(&account_id).is_none() {
+                continue;
+            }
+            let key = (account_id.clone(), instrument.as_str().to_string());
+            self.register(&account_id, instrument);
+            demand.insert(key);
+        }
+        self.demand = demand;
+        self.demand.len()
+    }
+
+    /// The runner's HOT demand the driver follows, as `(account, instrument)`.
+    pub fn demand(&self) -> &BTreeSet<(String, String)> {
+        &self.demand
+    }
+
+    /// Every known pair, in reconcile order.
     pub fn watched(&self) -> Vec<(String, InstrumentId)> {
         self.pairs
             .iter()
             .map(|((account, _), pair)| (account.clone(), pair.instrument.clone()))
             .collect()
+    }
+
+    /// The pairs watched outright ([`ExecdDriver::watch`]), in reconcile order.
+    pub fn standing(&self) -> Vec<(String, InstrumentId)> {
+        self.pairs
+            .iter()
+            .filter(|(_, pair)| pair.standing)
+            .map(|((account, _), pair)| (account.clone(), pair.instrument.clone()))
+            .collect()
+    }
+
+    /// The reconcile scope now (module doc, "The reconcile scope"): the pairs
+    /// the venues' books trade, the pairs something moved, the demand and the
+    /// pairs watched outright — each a known pair.
+    pub fn reconcile_scope(&self) -> BTreeSet<(String, String)> {
+        let mut scope: BTreeSet<(String, String)> = self
+            .pairs
+            .iter()
+            .filter(|(key, pair)| pair.standing || pair.dirty || self.demand.contains(*key))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for venue in &self.venues.venues {
+            scope.extend(
+                venue
+                    .adapter
+                    .booked_pairs()
+                    .into_iter()
+                    .filter(|key| self.pairs.contains_key(key)),
+            );
+        }
+        scope
     }
 
     /// The venue — of a driver of several, the first in market order.
@@ -838,6 +951,26 @@ impl ExecdDriver {
         let (known, new): (Vec<String>, Vec<String>) = queue
             .into_iter()
             .partition(|intent_id| self.orders.contains_key(intent_id));
+        // The pairs of the new intents this tick can drive whose truth at
+        // execd is not fresh: each is answered before the drives, so the
+        // intent's preflight judges truth made on its request.
+        let mut requested = BTreeSet::new();
+        for intent_id in new
+            .iter()
+            .take(MAX_DRIVES_PER_TICK.saturating_sub(known.len()))
+        {
+            let Some((account_id, instrument)) = host.execution_pair(intent_id)? else {
+                continue;
+            };
+            if self.venues.of_account(&account_id).is_none()
+                || host.execution_truth_fresh(&account_id, instrument.as_str(), now)?
+            {
+                continue;
+            }
+            let key = (account_id.clone(), instrument.as_str().to_string());
+            self.register(&account_id, instrument);
+            requested.insert(key);
+        }
         // Only an order the venue holds can have moved at execd without the
         // venue: an intent refused before it reached the venue is still `INTENT`,
         // which every answer rightly omits.
@@ -852,7 +985,7 @@ impl ExecdDriver {
                     .map(|_| key.clone())
             })
             .collect();
-        self.reconcile_due(host, now, &held, &mut report)?;
+        self.reconcile_due(host, now, &held, &requested, &mut report)?;
 
         let mut halted = false;
         for intent_id in known.iter().chain(new.iter()) {
@@ -1006,8 +1139,9 @@ impl ExecdDriver {
         Some(key)
     }
 
-    /// Reconciles every due pair, round-robin from the pair after the last one
-    /// this pass reconciled, at most [`MAX_RECONCILES_PER_TICK`].
+    /// Reconciles the pairs `requested` for new intents, then every due pair
+    /// of the reconcile scope, round-robin from the pair after the last one
+    /// this pass reconciled, at most [`MAX_RECONCILES_PER_TICK`] of those.
     ///
     /// A pair with an intent of this driver still queued is left for that
     /// intent's drive: execd may already have moved the order (a runtime cancel
@@ -1019,9 +1153,22 @@ impl ExecdDriver {
         host: &mut HostService,
         now: Time,
         held: &BTreeSet<(String, String)>,
+        requested: &BTreeSet<(String, String)>,
         report: &mut DriverReport,
     ) -> Result<(), DriverError> {
-        let keys: Vec<(String, String)> = self.pairs.keys().cloned().collect();
+        // One per new intent this tick can drive: the requests are bounded by
+        // the drives, not by the routine budget below.
+        for key in requested {
+            if held.contains(key) {
+                continue;
+            }
+            if self.reconcile_pair(host, now, key, report)? {
+                report.reconcile_requested += 1;
+            }
+        }
+        let scope = self.reconcile_scope();
+        report.reconcile_scope = scope.len();
+        let keys: Vec<(String, String)> = scope.into_iter().collect();
         let start = self
             .cursor
             .as_ref()

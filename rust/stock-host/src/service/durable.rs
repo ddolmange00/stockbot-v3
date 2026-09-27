@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 pub(crate) mod control;
 
@@ -55,6 +55,14 @@ pub(super) struct DurableExecution {
     /// (`chain::PROGRESS_INTERVAL_NS`). A process's own memory: a restart polls
     /// every working order at once, which only repeats an answer.
     progress_asked: BTreeMap<String, i64>,
+    /// Execd: the `(account, instrument)` pairs whose current `MATCHED`
+    /// episode this process has already written its reconcile rows for. A
+    /// restatement that only repeats that answer is then a confirmation: it
+    /// moves the truth's freshness and leaves its receipt and frame, and
+    /// writes no copy of rows already on file (`reconcile_with`). A process's
+    /// own memory, so the first reconcile after a restart writes its rows
+    /// again.
+    recorded: BTreeSet<(String, String)>,
 }
 
 impl DurableExecution {
@@ -167,6 +175,7 @@ impl DurableExecution {
             tapes: BTreeMap::new(),
             cancel_asked: BTreeMap::new(),
             progress_asked: BTreeMap::new(),
+            recorded: BTreeSet::new(),
         };
         host.recover_chain(now)?;
         if host.counts()?.1 > MAX_UNACKED {

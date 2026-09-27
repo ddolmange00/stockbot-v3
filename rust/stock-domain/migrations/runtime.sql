@@ -208,6 +208,12 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   created_at_ns   INTEGER NOT NULL,
   settled_at_ns   INTEGER
 ) STRICT;
+-- The open human reconcile requests are counted after every execution frame
+-- (`DurableExecution::counts`), and this table keeps a receipt of every frame
+-- for the life of the file: the count reads the few requests through this
+-- index instead of scanning every receipt, a cost that grew with the day.
+CREATE INDEX IF NOT EXISTS ix_idempotency_reconcile_requested
+  ON idempotency_keys (scope) WHERE outcome = 'RECONCILE_REQUESTED';
 
 -- The runner's liveness row, one per writer, restated by the runtime at most
 -- once a second while a Shadow runner is booted (generation 10). `phase` is

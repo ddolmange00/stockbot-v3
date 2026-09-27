@@ -43,7 +43,7 @@ use stock_host::composition::runner::{QuoteSource, Runner, TickBudget, TickRepor
 use stock_host::composition::{
     BootDocument, CalendarInput, KrCalendarInput, UsCalendarInput, session_revision,
 };
-use stock_host::execution::driver::RECONCILE_INTERVAL_NS;
+use stock_host::execution::driver::{RECONCILE_INTERVAL_NS, RECONCILE_VALIDITY_NS};
 use stock_host::packages::{self, Member};
 use stock_host::service::{Clock, HostError, HostService, Result as HostResult, Time};
 use stock_host::shadow_config::{Rollover, ShadowConfig, ShadowExecd, VenueSession, runner_log};
@@ -1294,6 +1294,129 @@ fn execd_answers_one_session_at_a_time() {
         None,
         "judged again only a reconcile interval later"
     );
+}
+
+/// Execd restates truth for what the runner says is near entry, held or
+/// ordered — its HOT demand — and not for the whole universe: every
+/// instrument is registered (fed, drivable) and none is in the reconcile
+/// scope until the runner's `hot_demand.v1` names it. An instrument outside
+/// the universe has no venue symbol and is left out. An unreadable document
+/// is a fault the step reports while the last demand read is still followed,
+/// and a document that names nothing empties the scope.
+#[test]
+fn execd_restates_truth_for_the_runners_hot_demand_only() {
+    use stock_stream::hot_demand::{
+        DemandReason, HotDemandDocument, HotDemandEntry, UnplacedDemand, hot_demand_path,
+    };
+
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.document()).expect("loads");
+    let opened = day(9, 0, 5);
+    let state = Temp::new();
+    let mut runtime = HostService::open(
+        &state.0,
+        ServiceKind::Runtime,
+        "shadow-config",
+        time(opened),
+        lease(),
+        DAY,
+    )
+    .expect("the runtime opens");
+    let mut execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        time(opened),
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    config
+        .initialize_accounts(&mut runtime, time(opened))
+        .expect("the account opens");
+    let mut venue = ShadowExecd::new(config, &execd, time(opened))
+        .expect("the venue")
+        .following_demand(&state.0);
+    let pair = (ACCOUNT.to_string(), INSTRUMENT.to_string());
+    let truth = |at: i64| {
+        Connection::open(state.0.join("execution.sqlite"))
+            .expect("execution.sqlite")
+            .query_row(
+                "SELECT state='MATCHED' AND valid_until_ns >= ?3 FROM execution_truth \
+                 WHERE account_id=?1 AND instrument_id=?2",
+                rusqlite::params![ACCOUNT, INSTRUMENT, at],
+                |r| r.get::<_, bool>(0),
+            )
+            .ok()
+    };
+
+    // Nothing stated yet: the universe is known, none of it in scope.
+    let report = venue.tick(&mut execd, time(opened)).expect("a step");
+    assert_eq!(venue.driver().watched().len(), 1, "registered");
+    assert_eq!((report.reconcile_scope, report.reconciled.len()), (0, 0));
+    assert_eq!(report.demand_fault, None, "no document is an empty demand");
+    assert_eq!(truth(opened), None);
+
+    // The runner names the instrument near entry, and one it cannot trade.
+    let entry = |instrument: &str| HotDemandEntry {
+        market: MarketId::Kr,
+        instrument_id: instrument.to_string(),
+        reason: DemandReason::EntryNearCandidate,
+        strategy_id: Some(S04.to_string()),
+        requested_at_ns: opened,
+    };
+    let at = opened + NS;
+    HotDemandDocument::new(
+        at,
+        "stock-runtime:golden",
+        vec![entry(INSTRUMENT), entry("KR:999999")],
+        vec![UnplacedDemand {
+            instrument_id: "KR:888888".to_string(),
+            reason: DemandReason::EntryNearCandidate,
+            why: "golden".to_string(),
+        }],
+    )
+    .write(&state.0)
+    .expect("the runner's document");
+    let report = venue.tick(&mut execd, time(at)).expect("a step");
+    assert_eq!(
+        venue.driver().demand(),
+        &BTreeSet::from([pair.clone()]),
+        "the universe's instrument, on its market's account"
+    );
+    assert_eq!((report.reconcile_scope, report.reconciled.len()), (1, 1));
+    assert_eq!(truth(at), Some(true));
+
+    // Read at most once a second: a document within the second is not read.
+    std::fs::write(hot_demand_path(&state.0), b"{ not a document").expect("corrupt");
+    let report = venue.tick(&mut execd, time(at + NS / 2)).expect("a step");
+    assert_eq!(report.demand_fault, None);
+    // An unreadable one is a fault; the last demand is still followed.
+    let later = at + 6 * NS;
+    let report = venue.tick(&mut execd, time(later)).expect("a step");
+    assert!(
+        report
+            .demand_fault
+            .as_deref()
+            .is_some_and(|fault| fault.starts_with("hot demand unreadable")),
+        "{:?}",
+        report.demand_fault
+    );
+    assert_eq!((report.reconcile_scope, report.reconciled.len()), (1, 1));
+
+    // A document naming nothing: the pair leaves the scope, its truth lapses
+    // at the end of its last answer's validity.
+    let emptied = later + NS;
+    HotDemandDocument::new(emptied, "stock-runtime:golden", Vec::new(), Vec::new())
+        .write(&state.0)
+        .expect("the runner's document");
+    let report = venue.tick(&mut execd, time(emptied)).expect("a step");
+    assert_eq!((report.reconcile_scope, report.demand_fault), (0, None));
+    let lapsed = later + RECONCILE_VALIDITY_NS + 1;
+    let report = venue.tick(&mut execd, time(lapsed)).expect("a step");
+    assert_eq!((report.reconcile_scope, report.reconciled.len()), (0, 0));
+    assert_eq!(truth(lapsed), Some(false), "no new risk on it");
+    assert!(!execd.snapshot().fenced);
 }
 
 // ── the runtime side, one session ───────────────────────────────────────────

@@ -634,7 +634,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let mut shadow_execd = match shadow {
         Some(config) if kind == ServiceKind::Execd => {
             let config_sha256 = config.sha256().to_owned();
-            let execd = shadow_boot("venue", ShadowExecd::new(config, &host, clock.sample()?))?;
+            let execd = shadow_boot("venue", ShadowExecd::new(config, &host, clock.sample()?))?
+                .following_demand(&options.directory);
             eprintln!(
                 "{}",
                 serde_json::json!({

@@ -106,7 +106,7 @@
 //!   short; the runtime's admission refuses a sell beyond the lot, so the
 //!   venue does not repeat that refusal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1049,6 +1049,22 @@ impl ShadowExecutionAdapter {
     /// The instant the order was submitted to this venue, once it was.
     pub fn submitted_at_ns(&self, intent_id: &str) -> Option<i64> {
         self.submissions.get(intent_id).copied()
+    }
+
+    /// Every `(account, instrument)` an order of this venue's book trades,
+    /// as `(account id, instrument id)`: the only pairs on which the venue
+    /// holds anything — a position is built by the book's own fills — and so
+    /// the pairs whose truth can move without an intent arriving.
+    pub fn booked_pairs(&self) -> BTreeSet<(String, String)> {
+        self.book
+            .values()
+            .map(|order| {
+                (
+                    order.account_id.clone(),
+                    order.instrument.as_str().to_owned(),
+                )
+            })
+            .collect()
     }
 
     /// The venue's answer for one account, from its own book: the cash it

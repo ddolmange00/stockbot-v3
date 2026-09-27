@@ -244,6 +244,7 @@ use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::alert::EvidenceRef;
 use stock_runtime::config::{CapabilityBinding, digest};
 use stock_runtime::lifecycle::{ConditionStatement, ConditionStatus, ReadyCondition};
+use stock_stream::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 
 use crate::composition::derive::DERIVED_CAPABILITIES;
 use crate::composition::derive_acc::{self, BenchmarkGate};
@@ -1557,7 +1558,9 @@ impl ShadowConfig {
     }
 
     /// Execd's driver for the venues of `sessions` (one per market, in
-    /// market order), every (account, instrument) of a market watched.
+    /// market order), every (account, instrument) of a market registered —
+    /// fed and drivable; its truth is reconciled while it is in the driver's
+    /// reconcile scope (`ExecdDriver::reconcile_scope`).
     fn driver(&self, sessions: &[VenueSession]) -> Result<ExecdDriver> {
         let mut driver: Option<ExecdDriver> = None;
         for venue in &self.venues {
@@ -1578,11 +1581,42 @@ impl ShadowConfig {
         for account in &self.accounts {
             for instrument in &self.instruments {
                 if instrument.symbol.market() == account.key.market() {
-                    driver.watch(account.key.account_id(), instrument.id.clone());
+                    driver.register(account.key.account_id(), instrument.id.clone());
                 }
             }
         }
         Ok(driver)
+    }
+
+    /// The runner's HOT demand as execd's pairs: every account of the
+    /// market an entry names, on that entry's instrument when the universe
+    /// holds it there; an unplaced entry on the market the universe holds
+    /// its instrument in. An instrument outside the universe has no venue
+    /// symbol and is left out — an intent on it is refused by the venue.
+    fn demand_pairs(&self, document: &HotDemandDocument) -> Vec<(String, InstrumentId)> {
+        let placed = document
+            .entries
+            .iter()
+            .map(|entry| (Some(entry.market), entry.instrument_id.as_str()));
+        let unplaced = document
+            .unplaced
+            .iter()
+            .map(|entry| (None, entry.instrument_id.as_str()));
+        let mut pairs = Vec::new();
+        for (market, instrument_id) in placed.chain(unplaced) {
+            let Some(instrument) = self.instruments.iter().find(|instrument| {
+                instrument.id.as_str() == instrument_id
+                    && market.is_none_or(|market| instrument.symbol.market() == market)
+            }) else {
+                continue;
+            };
+            for account in &self.accounts {
+                if account.key.market() == instrument.symbol.market() {
+                    pairs.push((account.key.account_id().to_owned(), instrument.id.clone()));
+                }
+            }
+        }
+        pairs
     }
 
     /// The market of `account_id`, when the config declares it.
@@ -1701,6 +1735,27 @@ struct MarketSession {
     held_at_mono: Option<i64>,
 }
 
+/// How often execd reads the runner's HOT demand: the runner builds it at
+/// most once a second (`composition::hot_set::BUILD_INTERVAL_NS`).
+pub const DEMAND_READ_INTERVAL_NS: i64 = 1_000_000_000;
+
+/// Execd's reading of the runner's HOT demand (`hot_demand.v1`, the file the
+/// collector follows): which pairs the driver keeps in its reconcile scope
+/// besides the ones its book trades (`crate::execution::driver`, "The
+/// reconcile scope").
+///
+/// The file is the runner's one statement of what is near entry, held or
+/// ordered. A missing file is an empty demand (the runner has stated
+/// nothing); an unreadable one, or one older than [`HOT_DEMAND_STALE_NS`], is
+/// a fault the step reports while the last demand read is followed — the
+/// reader rule the collector keeps. Nothing here admits risk: a pair left out
+/// only lets its truth lapse, which refuses new risk on it.
+struct DemandReader {
+    state_dir: PathBuf,
+    read_at_mono: Option<i64>,
+    fault: Option<String>,
+}
+
 /// Execd's Shadow composition (module doc, "One venue per market and
 /// session").
 pub struct ShadowExecd {
@@ -1708,6 +1763,7 @@ pub struct ShadowExecd {
     /// One per market, in market order.
     markets: Vec<MarketSession>,
     driver: ExecdDriver,
+    demand: Option<DemandReader>,
 }
 
 impl ShadowExecd {
@@ -1733,7 +1789,55 @@ impl ShadowExecd {
             config,
             markets,
             driver,
+            demand: None,
         })
+    }
+
+    /// The composition following the runner's HOT demand under `state_dir`
+    /// (the directory both processes are started with), read at most every
+    /// [`DEMAND_READ_INTERVAL_NS`] (type doc of `DemandReader`).
+    #[must_use]
+    pub fn following_demand(mut self, state_dir: impl Into<PathBuf>) -> ShadowExecd {
+        self.demand = Some(DemandReader {
+            state_dir: state_dir.into(),
+            read_at_mono: None,
+            fault: None,
+        });
+        self
+    }
+
+    /// Reads the runner's HOT demand when it is due and hands it to the
+    /// driver. Returns the fault in force, if any.
+    fn follow_demand(&mut self, now: Time) -> Option<String> {
+        let reader = self.demand.as_mut()?;
+        if reader
+            .read_at_mono
+            .is_some_and(|at| now.monotonic_ns.saturating_sub(at) < DEMAND_READ_INTERVAL_NS)
+        {
+            return reader.fault.clone();
+        }
+        reader.read_at_mono = Some(now.monotonic_ns);
+        match HotDemandDocument::read(&reader.state_dir) {
+            Ok(document) => {
+                let pairs = document
+                    .as_ref()
+                    .map(|document| self.config.demand_pairs(document))
+                    .unwrap_or_default();
+                let stale = document.as_ref().and_then(|document| {
+                    (now.unix_ns.saturating_sub(document.produced_at_ns) > HOT_DEMAND_STALE_NS)
+                        .then(|| {
+                            format!(
+                                "hot demand stale: produced at {} by {}",
+                                document.produced_at_ns, document.producer
+                            )
+                        })
+                });
+                self.driver.set_demand(pairs);
+                reader.fault = stale;
+            }
+            Err(error) => reader.fault = Some(format!("hot demand unreadable: {error}")),
+        }
+        reader.fault.clone()
     }
 
     /// The session each market's venue answers for, in market order.
@@ -1781,8 +1885,22 @@ impl ShadowExecd {
             sessions[index] = session;
             let mut driver = self.config.driver(&sessions)?;
             for (account, instrument) in self.driver.watched() {
+                driver.register(&account, instrument);
+            }
+            for (account, instrument) in self.driver.standing() {
                 driver.watch(&account, instrument);
             }
+            let demand: Vec<(String, InstrumentId)> = self
+                .driver
+                .watched()
+                .into_iter()
+                .filter(|(account, instrument)| {
+                    self.driver
+                        .demand()
+                        .contains(&(account.clone(), instrument.as_str().to_owned()))
+                })
+                .collect();
+            driver.set_demand(demand);
             let from = std::mem::replace(&mut self.markets[index].session, session);
             self.markets[index].held_at_mono = None;
             self.driver = driver;
@@ -1791,9 +1909,13 @@ impl ShadowExecd {
         Ok(None)
     }
 
-    /// One driver step at `now` (`ExecdDriver::tick`).
+    /// One driver step at `now` (`ExecdDriver::tick`), after the runner's
+    /// HOT demand is read when it is due ([`ShadowExecd::following_demand`]).
     pub fn tick(&mut self, host: &mut HostService, now: Time) -> Result<DriverReport> {
-        self.driver.tick(host, now).map_err(host_error)
+        let fault = self.follow_demand(now);
+        let mut report = self.driver.tick(host, now).map_err(host_error)?;
+        report.demand_fault = fault;
+        Ok(report)
     }
 
     /// Execd's whole durable book against every venue's
@@ -1959,16 +2081,20 @@ pub struct ExecdLevels {
     /// A reconcile was skipped because the wall clock stood behind the pair's
     /// last answer.
     pub clock_behind: bool,
+    /// The runner's HOT demand could not be followed (unreadable or stale):
+    /// the last demand read is followed meanwhile.
+    pub demand_fault: bool,
 }
 
 impl ExecdLevels {
-    const NAMES: [&'static str; 6] = [
+    const NAMES: [&'static str; 7] = [
         "reconcile_backlog",
         "drive_backlog",
         "tape_backlog",
         "feed_degraded",
         "reconcile_refused",
         "clock_behind",
+        "demand_fault",
     ];
 
     fn of(report: &DriverReport) -> ExecdLevels {
@@ -1979,10 +2105,11 @@ impl ExecdLevels {
             feed_degraded: !report.feed.degraded.is_empty(),
             reconcile_refused: !report.reconcile_refused.is_empty(),
             clock_behind: report.reconcile_clock_skipped > 0,
+            demand_fault: report.demand_fault.is_some(),
         }
     }
 
-    const fn flags(self) -> [bool; 6] {
+    const fn flags(self) -> [bool; 7] {
         [
             self.reconcile_backlog,
             self.drive_backlog,
@@ -1990,10 +2117,11 @@ impl ExecdLevels {
             self.feed_degraded,
             self.reconcile_refused,
             self.clock_behind,
+            self.demand_fault,
         ]
     }
 
-    fn from_flags(flags: [bool; 6]) -> ExecdLevels {
+    fn from_flags(flags: [bool; 7]) -> ExecdLevels {
         ExecdLevels {
             reconcile_backlog: flags[0],
             drive_backlog: flags[1],
@@ -2001,6 +2129,7 @@ impl ExecdLevels {
             feed_degraded: flags[3],
             reconcile_refused: flags[4],
             clock_behind: flags[5],
+            demand_fault: flags[6],
         }
     }
 
@@ -2031,6 +2160,10 @@ impl ExecdLevels {
 struct ExecdWindow {
     steps: u64,
     reconciled: u64,
+    /// Of those, made on a new intent's request.
+    reconcile_requested: u64,
+    /// The largest reconcile scope a step of the window had.
+    reconcile_scope_max: usize,
     reconcile_deferred_max: usize,
     reconcile_refused: u64,
     reconcile_clock_skipped: u64,
@@ -2063,6 +2196,8 @@ impl ExecdWindow {
         let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         self.steps += 1;
         self.reconciled += count(report.reconciled.len());
+        self.reconcile_requested += count(report.reconcile_requested);
+        self.reconcile_scope_max = self.reconcile_scope_max.max(report.reconcile_scope);
         self.reconcile_deferred_max = self.reconcile_deferred_max.max(report.reconcile_deferred);
         self.reconcile_refused += count(report.reconcile_refused.len());
         self.reconcile_clock_skipped += count(report.reconcile_clock_skipped);
@@ -2084,6 +2219,10 @@ impl ExecdWindow {
         self.bars_malformed += count(feed.bars_malformed);
         self.degraded += count(feed.degraded.len());
         sample(&mut self.degraded_samples, feed.degraded.iter().cloned());
+        sample(
+            &mut self.degraded_samples,
+            report.demand_fault.iter().cloned(),
+        );
         sample(
             &mut self.refusal_samples,
             report.reconcile_refused.iter().map(|refusal| {
@@ -2122,6 +2261,8 @@ struct ExecdStateLine<'a> {
     degraded: &'a [String],
     reconcile_refused: &'a [crate::execution::driver::ReconcileRefusal],
     reconcile_clock_skipped: usize,
+    reconcile_scope: usize,
+    demand_fault: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -2204,6 +2345,8 @@ impl ExecdLog {
                 degraded: &report.feed.degraded,
                 reconcile_refused: &report.reconcile_refused,
                 reconcile_clock_skipped: report.reconcile_clock_skipped,
+                reconcile_scope: report.reconcile_scope,
+                demand_fault: report.demand_fault.as_deref(),
             })?);
         }
         self.seen = self.seen.union(levels);

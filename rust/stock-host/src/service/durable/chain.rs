@@ -953,6 +953,37 @@ impl DurableExecution {
         })?)
     }
 
+    /// Execd: the account and instrument of `intent_id`, when execd holds it.
+    pub fn execution_pair(
+        &self,
+        intent_id: &str,
+    ) -> Result<Option<(String, stock_domain::instrument::InstrumentId)>> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self.writer.read(|conn| {
+            let held: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM execution_intents WHERE intent_id=?1)",
+                [intent_id],
+                |r| r.get(0),
+            )?;
+            if !held {
+                return Ok(None);
+            }
+            let (handoff, _) = chain::load(conn, intent_id)?;
+            Ok(Some((
+                handoff.order.account_id().to_owned(),
+                handoff.order.instrument_id().clone(),
+            )))
+        })?)
+    }
+
+    /// Execd: `chain::fresh` for one pair at `now`.
+    pub fn truth_fresh(&self, account: &str, instrument: &str, now: Time) -> Result<bool> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self
+            .writer
+            .read(|conn| chain::fresh(conn, account, instrument, now.unix_ns))?)
+    }
+
     /// Intents execd still owes a drive, in id order: never submitted
     /// (`INTENT`/`PREFLIGHT` — except a live-dry order whose would-submit is
     /// already recorded, which is never submitted), waiting for the venue's
@@ -1100,6 +1131,27 @@ impl DurableExecution {
         {
             return Ok(());
         }
+        // A confirmation (module doc on `DurableExecution::recorded`): this
+        // process already wrote the rows of the pair's current MATCHED
+        // episode, execd's truth still holds it (every execution event on the
+        // pair sets it back to RECOVERING), and the broker answers exactly as
+        // it did then — only the answer's name and instants moved — with no
+        // working order the chain would replay. Every judgement below still
+        // runs; a confirmation only leaves out the copies of MATCHED rows
+        // already on file. The restatement itself keeps its receipt
+        // (`idempotency_keys`) and its frame, the observation in full.
+        let pair = (
+            observation.account_id.clone(),
+            observation.instrument_id.as_str().to_owned(),
+        );
+        let confirming = self.recorded.contains(&pair)
+            && observation
+                .orders
+                .iter()
+                .all(|order| order.state.is_terminal())
+            && self
+                .writer
+                .read(|conn| chain::repeats_matched_truth(conn, &observation))?;
         let ids=self.writer.read(|conn|{
             let mut stmt=conn.prepare("SELECT intent_id FROM execution_intents WHERE account_id=?1 AND instrument_id=?2 ORDER BY intent_id")?;
             Ok(stmt.query_map(params![observation.account_id,observation.instrument_id.as_str()],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?)
@@ -1151,19 +1203,21 @@ impl DurableExecution {
                         })
                         .ok_or(HostError::Contract("position overflow"))?;
                     let prefix = format!("{}:{id}", observation.observation_id);
-                    self.writer.write_transaction(|tx| {
-                        chain::finding(
-                            tx,
-                            &prefix,
-                            &request,
-                            &record,
-                            None,
-                            "MATCHED",
-                            "sealed order absent from an open-order listing, as expected",
-                            now.unix_ns,
-                            true,
-                        )
-                    })?;
+                    if !confirming {
+                        self.writer.write_transaction(|tx| {
+                            chain::finding(
+                                tx,
+                                &prefix,
+                                &request,
+                                &record,
+                                None,
+                                "MATCHED",
+                                "sealed order absent from an open-order listing, as expected",
+                                now.unix_ns,
+                                true,
+                            )
+                        })?;
+                    }
                     continue;
                 }
                 self.writer.write_transaction(|tx| {
@@ -1328,8 +1382,11 @@ impl DurableExecution {
                     -record.cumulative_filled().raw()
                 })
                 .ok_or(HostError::Contract("position overflow"))?;
+            // A settled order that agrees again, in a confirmation, has its
+            // MATCHED finding on file already.
+            let repeat = confirming && settled && clean;
             self.writer.write_transaction(|tx|{
-                chain::finding(tx,&prefix,&request,&record,Some(observed),if clean {"MATCHED"} else {classified.state.code()},&classified.evidence.detail,now.unix_ns,clean)?;
+                if !repeat {chain::finding(tx,&prefix,&request,&record,Some(observed),if clean {"MATCHED"} else {classified.state.code()},&classified.evidence.detail,now.unix_ns,clean)?;}
                 if clean {tx.execute("UPDATE execution_reconcile SET resolved_at_ns=?2 WHERE order_id=?1 AND resolved_at_ns IS NULL",params![id,now.unix_ns])?;}
                 Ok(())
             })?;
@@ -1341,12 +1398,21 @@ impl DurableExecution {
             && observation
                 .position_qty
                 .is_some_and(|q| q.scale() == 0 && q.raw() == expected_qty);
+        let repeat = confirming && matched;
         self.enqueue_chain(&wire,now,CrashPoint::None,|tx|{
             chain::store_truth(tx,&observation,matched)?;
-            tx.execute("INSERT INTO execution_reconcile VALUES (?1,?2,?3,NULL,?4,?5,?6,?7,?8,?9)",params![observation.observation_id,observation.account_id,observation.instrument_id.as_str(),if matched {"MATCHED"} else {"DIVERGED_UNKNOWN"},chain::json(&expected_qty)?,chain::json(&observation)?,"account/instrument reconcile",now.unix_ns,if matched {Some(now.unix_ns)} else {None}])?;
+            if !repeat {tx.execute("INSERT INTO execution_reconcile VALUES (?1,?2,?3,NULL,?4,?5,?6,?7,?8,?9)",params![observation.observation_id,observation.account_id,observation.instrument_id.as_str(),if matched {"MATCHED"} else {"DIVERGED_UNKNOWN"},chain::json(&expected_qty)?,chain::json(&observation)?,"account/instrument reconcile",now.unix_ns,if matched {Some(now.unix_ns)} else {None}])?;}
             if matched {tx.execute("UPDATE execution_reconcile SET resolved_at_ns=?3 WHERE account_id=?1 AND instrument_id=?2 AND order_id IS NULL AND resolved_at_ns IS NULL",params![observation.account_id,observation.instrument_id.as_str(),now.unix_ns])?;}
             Ok(())
-        })
+        })?;
+        // `enqueue_chain` also returns early, writing nothing, for an answer
+        // it already holds: the episode is then whatever it was.
+        if matched {
+            self.recorded.insert(pair);
+        } else {
+            self.recorded.remove(&pair);
+        }
+        Ok(())
     }
 }
 
@@ -1361,6 +1427,27 @@ impl crate::service::HostService {
     /// its submission instant. Read-only.
     pub fn execution_book(&self) -> Result<Vec<BookedOrder>> {
         self.durable.execution_book()
+    }
+
+    /// Execd only: the account and instrument of the intent `intent_id`
+    /// execd holds, `None` for one it does not. Read-only.
+    pub fn execution_pair(
+        &self,
+        intent_id: &str,
+    ) -> Result<Option<(String, stock_domain::instrument::InstrumentId)>> {
+        self.durable.execution_pair(intent_id)
+    }
+
+    /// Execd only: whether execd's broker truth for `(account, instrument)`
+    /// is `MATCHED` and valid at `now` — the rule preflight holds a new-risk
+    /// order to (`chain::fresh`). Read-only.
+    pub fn execution_truth_fresh(
+        &self,
+        account: &str,
+        instrument: &str,
+        now: Time,
+    ) -> Result<bool> {
+        self.durable.truth_fresh(account, instrument, now)
     }
 
     /// Execd only: `reconcile_execution` with the venue that answered at hand,

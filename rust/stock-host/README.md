@@ -1132,7 +1132,8 @@ execd's book (`HostService::execution_book` → `ShadowExecutionAdapter::restore
 each order's handoff with its plan, its record, execd's attribution of its
 fills to the lots and `orders.submitted_at_ns`) and the three-arm results of the
 sealed orders. Each tick it advances the feed to `now` (never
-beyond — no look-ahead), restates execution truth for the pairs that are due,
+beyond — no look-ahead), restates execution truth for the pairs of its
+reconcile scope that are due,
 then drives `drive_queue(now)` (new intents, cancels) and
 `progress_queue(now)` (working orders the venue is polled about, every
 `PROGRESS_INTERVAL_NS` = 1 s `[U]`), at most `MAX_DRIVES_PER_TICK` = 16.
@@ -1148,6 +1149,41 @@ orders. Reconcile answers are named
 `shadow-reconcile:<account>:<instrument>:<observed_at_ns>:<n>`, unique across
 restarts (a restarted venue that numbered its answers from 1 again made execd
 fence itself on a reused id).
+
+**Reconcile scope.** Truth is restated for the pairs something is at stake
+on, not for the universe (`STRATEGY.md` §9 "전 유니버스 금지"): a pair the
+venue's book trades (every order and position of the session,
+`ShadowExecutionAdapter::booked_pairs`), a pair something moved and that was
+not restated since, a pair of the runner's HOT demand (`hot_demand.v1`, the
+file the collector follows: open positions, pending orders, candidates
+`OBSERVING`/`SCENARIO_READY` — `ExecdDriver::set_demand`, read by
+`ShadowExecd::following_demand` at most once a second), and a pair watched
+outright (`ExecdDriver::watch`). Every universe pair is registered (fed,
+drivable) and its truth lapses at the end of its last answer's validity when
+it leaves the scope — which is the gate refusing new risk on it, not a gap.
+The pair of a new intent whose truth at execd is not fresh is answered on
+the intent's request before the drive (`DriverReport::reconcile_requested`);
+when that cannot be made in the tick, preflight judges the intent on the
+truth there is (an entry is refused, a protective exit is not). An
+unreadable or stale (`HOT_DEMAND_STALE_NS`) demand is the `demand_fault`
+condition while the last demand read is followed. Measured on a copy of the
+real state (full KR board + US, 2,983 pairs): the empty demand of a weekend
+leaves the scope at 0 (it was 2,983, answered at ~48 a second, 7 % fresh at
+any instant); an 80-pair demand is restated at 16 a second with 100 % of the
+pairs fresh at both execd and the runtime over five minutes.
+
+**Confirmations.** A restatement that only repeats the pair's `MATCHED`
+answer — same position and orders, no working order, only the name and
+instants moved — once this process has written that answer's rows, moves
+`execution_truth` and keeps its receipt (`idempotency_keys`, the request hash)
+and its frame (`ipc_outbox`, the observation in full), and writes no copy of
+the `execution_reconcile` rows already on file (pair row and settled-order
+findings). A changed answer, a divergence, a working order and the first
+answer after a restart write their rows as before, so a rollback's
+`BROKER_RECONCILE` evidence still finds a row newer than the restart. The
+counts taken after every frame read two partial indexes
+(`ix_idempotency_reconcile_requested`, `ix_reconcile_unresolved`; created by
+the DDL at open, no generation change) instead of scanning every receipt.
 
 The venue prices a working order as the tape grows, not once at submission:
 `ExecutionAdapter::progress(order, now)` (default: no news) re-walks the
@@ -1284,7 +1320,8 @@ from `runtime.sqlite`.
 `ShadowMarketFeed` with `LakeDailyHints` and, under a `LAKE` book, the
 runner's book on its points, and the `ExecdDriver` over both,
 every account opened with its stated cash, every universe symbol declared and
-every (account, instrument) watched. Each loop, after the transport work:
+every (account, instrument) registered and the runner's HOT demand followed
+(reconcile scope above). Each loop, after the transport work:
 `roll`, then `tick`. At the first tick of a later market-local date a new venue
 takes over for that date's session (the next trading day's when it has none)
 with the same accounts, symbols and watched pairs, and seats execd's book back

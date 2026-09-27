@@ -1727,15 +1727,17 @@ fn an_intent_on_an_instrument_the_tape_lacks_is_refused_once_then_priced() {
     assert!(driver.feed().is_registered(&other()));
     assert!(
         driver.watched().contains(&(ACCOUNT.to_string(), other())),
-        "the pair is watched from now on"
+        "the pair is known from now on"
     );
 
     let priced = rig.tick(&mut driver, sec(4));
     assert!(priced.refused.is_empty(), "{:?}", priced.refused);
     assert_eq!(priced.submissions, 1);
     assert_eq!(rig.order_state("int-other"), "ACK");
-    // The refused intent never reached the venue, so its pair was not held
-    // back: its truth was stated before the drive and restated after it.
+    // The refused intent never reached the venue, so nothing was at stake on
+    // its pair before the drive (it is in no reconcile scope, and the truth
+    // stated by hand is still fresh, so the drive asked for none): its truth
+    // is restated once the venue answered.
     let stated: Vec<&str> = priced
         .reconciled
         .iter()
@@ -1743,11 +1745,9 @@ fn an_intent_on_an_instrument_the_tape_lacks_is_refused_once_then_priced() {
         .collect();
     assert_eq!(
         stated,
-        vec![
-            format!("shadow-reconcile:{ACCOUNT}:{OTHER}:{}:0", sec(4)).as_str(),
-            format!("shadow-reconcile:{ACCOUNT}:{OTHER}:{}:1", sec(4)).as_str(),
-        ]
+        vec![format!("shadow-reconcile:{ACCOUNT}:{OTHER}:{}:0", sec(4)).as_str()]
     );
+    assert_eq!(priced.reconcile_requested, 0);
     assert_eq!(priced.reconcile_deferred, 0);
 }
 
@@ -1941,6 +1941,211 @@ fn reconcile_follows_its_interval_and_every_venue_answer() {
         Some("MATCHED")
     );
     assert!(!rig.tick(&mut driver, boundary + 2 * SECOND).reconcile_run());
+}
+
+/// A driver over the lake whose account's instrument is registered — fed and
+/// drivable — but neither watched outright nor in the runner's demand.
+fn registered_driver(lake: &Path) -> ExecdDriver {
+    let feed = feed_over(lake, Box::new(LakeDailyHints::new(lake, MarketId::Kr)));
+    let mut driver = ExecdDriver::new(shadow_venue(), feed, &accounts()).unwrap();
+    assert!(driver.register(ACCOUNT, instrument()));
+    driver
+}
+
+/// Whether the runtime's planner may take new risk on `instrument` now: the
+/// instrument is in `CapitalView::fresh_instruments`, the rule `reserve`
+/// applies as well.
+fn admissible(rig: &mut Rig, instrument: &str) -> bool {
+    let now = rig.step();
+    rig.runtime()
+        .capital_view(&kr(), now)
+        .unwrap()
+        .fresh_instruments
+        .contains(instrument)
+}
+
+/// A pair outside the reconcile scope — known, fed, but nothing held,
+/// ordered or near entry on it — is never restated, however many intervals
+/// pass, so new risk on it stays refused; the runner's demand brings it into
+/// the scope, it is restated at the next tick and new risk becomes admissible.
+/// Once the demand leaves it, it is restated no more and its truth lapses at
+/// the end of its last answer's validity: the gate refuses again.
+#[test]
+fn only_the_reconcile_scope_is_restated_and_new_risk_needs_it() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..40).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = registered_driver(&rig.lake);
+    for second in [2, 8, 14, 20] {
+        let report = rig.tick(&mut driver, sec(second));
+        assert_eq!(
+            (report.reconcile_scope, report.reconciled.len()),
+            (0, 0),
+            "{second}"
+        );
+    }
+    assert_eq!(rig.truth(K::Execd, INSTRUMENT), None);
+    assert_eq!(rig.truth(K::Runtime, INSTRUMENT), None);
+    assert!(!admissible(&mut rig, INSTRUMENT), "no truth, no new risk");
+
+    assert_eq!(driver.set_demand([(ACCOUNT.to_string(), instrument())]), 1);
+    let report = rig.tick(&mut driver, sec(21));
+    assert_eq!((report.reconcile_scope, report.reconciled.len()), (1, 1));
+    assert_eq!(
+        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+        Some("MATCHED")
+    );
+    assert!(admissible(&mut rig, INSTRUMENT));
+    let report = rig.tick(&mut driver, sec(26));
+    assert_eq!(report.reconciled.len(), 1, "every interval while demanded");
+
+    assert_eq!(driver.set_demand([]), 0);
+    let report = rig.tick(&mut driver, sec(31));
+    assert_eq!((report.reconcile_scope, report.reconciled.len()), (0, 0));
+    rig.to(sec(26) + RECONCILE_VALIDITY_NS - 1);
+    assert!(
+        admissible(&mut rig, INSTRUMENT),
+        "valid to its last instant"
+    );
+    rig.to(sec(26) + RECONCILE_VALIDITY_NS + 1);
+    assert!(!admissible(&mut rig, INSTRUMENT), "lapsed: refused again");
+}
+
+/// An intent that reaches execd on a pair whose truth lapsed after the
+/// runtime admitted it has its pair answered on its request before it is
+/// driven, so its preflight judges truth made for it — instead of refusing
+/// the entry for good on truth nobody was restating. Once the venue holds
+/// the order, the pair is in the scope because the book trades it, demand or
+/// no demand.
+#[test]
+fn an_intent_on_a_lapsed_pair_is_driven_on_truth_made_at_its_request() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..40).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    let mut driver = registered_driver(&rig.lake);
+    driver.set_demand([(ACCOUNT.to_string(), instrument())]);
+    assert_eq!(rig.tick(&mut driver, sec(2)).reconciled.len(), 1);
+    assert_eq!(
+        rig.enter(&instrument(), &["int-late"], PRICE),
+        vec!["int-late".to_string()]
+    );
+    // The demand moves on before execd gets to the intent, and the truth the
+    // runtime admitted it on lapses.
+    driver.set_demand([]);
+    let at = sec(2) + RECONCILE_VALIDITY_NS + SECOND;
+    let now = rig.to(at);
+    assert!(
+        !rig.execd()
+            .execution_truth_fresh(ACCOUNT, INSTRUMENT, now)
+            .unwrap()
+    );
+    let report = driver.tick(rig.execd(), now).unwrap();
+    rig.pump();
+    assert_eq!(report.reconcile_requested, 1);
+    assert_eq!(
+        report.reconciled[0].observation_id,
+        format!("shadow-reconcile:{ACCOUNT}:{INSTRUMENT}:{at}:0"),
+        "answered at the drive's instant, before it"
+    );
+    assert_eq!(report.submissions, 1);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_ne!(rig.order_state("int-late"), "REJECTED");
+
+    // The venue holds the order now: its pair is restated every interval.
+    let report = rig.tick(&mut driver, at + RECONCILE_INTERVAL_NS);
+    assert_eq!(report.reconcile_scope, 1);
+    assert!(report.reconcile_run());
+    assert_eq!(report.reconcile_requested, 0);
+}
+
+/// A restatement that only repeats the pair's MATCHED answer — same position,
+/// same orders, only its name and instants moved — moves the truth and leaves
+/// its receipt and its frame, and writes no copy of the reconcile row already
+/// on file. A changed answer writes its rows again, and so does the first
+/// restatement of a restarted process.
+#[test]
+fn a_repeated_matched_answer_moves_the_truth_without_copying_its_rows() {
+    let mut rig = Rig::new();
+    // Flat, and a print through `LIMIT` at second 28.
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..50)
+            .map(|second| match second {
+                28 => bar(INSTRUMENT, 28, (PRICE, PRICE, LIMIT - 100, LIMIT), 400),
+                _ => flat(INSTRUMENT, second),
+            })
+            .collect(),
+    );
+    let mut first = driver(&rig.lake);
+    let rows = |rig: &Rig| -> (i64, i64, i64) {
+        let db = rig.db(K::Execd);
+        let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        (
+            count("SELECT count(*) FROM execution_reconcile WHERE order_id IS NULL"),
+            count("SELECT count(*) FROM execution_reconcile WHERE order_id IS NOT NULL"),
+            count("SELECT count(*) FROM idempotency_keys WHERE outcome='EXECUTION_TRUTH'"),
+        )
+    };
+    let observed = |rig: &Rig| -> i64 {
+        rig.db(K::Execd)
+            .query_row(
+                "SELECT observed_at_ns FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
+                [ACCOUNT, INSTRUMENT],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    for (n, second) in [2, 7, 12].into_iter().enumerate() {
+        assert_eq!(rig.tick(&mut first, sec(second)).reconciled.len(), 1);
+        let n = i64::try_from(n).unwrap();
+        assert_eq!(rows(&rig), (1, 0, n + 1), "one row, a receipt each");
+        assert_eq!(observed(&rig), sec(second), "the truth moves");
+        assert_eq!(
+            rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+            Some("MATCHED")
+        );
+    }
+
+    // An order fills: the answer changed, its rows are written; the next
+    // answer repeats it and writes none.
+    rig.enter(&instrument(), &["int-filled"], LIMIT);
+    for second in 25..=31 {
+        rig.tick(&mut first, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-filled"), "FILLED");
+    let settled = rows(&rig);
+    assert!(settled.0 > 1 && settled.1 >= 1, "{settled:?}");
+    let report = rig.tick(&mut first, sec(37));
+    assert_eq!(report.reconciled.len(), 1);
+    let repeated = rows(&rig);
+    assert_eq!(
+        (repeated.0, repeated.1, repeated.2),
+        (settled.0, settled.1, settled.2 + 1),
+        "a repeat: its receipt only"
+    );
+    assert_eq!(observed(&rig), sec(37));
+    assert_eq!(
+        rig.truth(K::Runtime, INSTRUMENT).as_deref(),
+        Some("MATCHED")
+    );
+
+    // A restarted process writes its first answer's rows again.
+    drop(first);
+    rig.restart_execd();
+    let mut restarted = driver(&rig.lake);
+    let report = rig.tick(&mut restarted, sec(43));
+    assert_eq!(report.reconciled.len(), 1);
+    let after = rows(&rig);
+    assert_eq!(after.0, repeated.0 + 1, "the pair's row again");
+    assert!(after.1 > repeated.1, "the sealed order's finding again");
+    assert!(!rig.execd().snapshot().fenced);
 }
 
 /// A restarted execd's venue numbers its answers from one again; the driver

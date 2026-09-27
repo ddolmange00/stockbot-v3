@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS execution_reconcile (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_reconcile_open
   ON execution_reconcile (state, account_id);
+-- The unresolved findings: counted after every execution frame and resolved
+-- per pair by every reconcile that matches, so neither scans the history.
+CREATE INDEX IF NOT EXISTS ix_reconcile_unresolved
+  ON execution_reconcile (account_id, instrument_id) WHERE resolved_at_ns IS NULL;
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
   idempotency_key TEXT    NOT NULL PRIMARY KEY,
@@ -98,3 +102,9 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   created_at_ns   INTEGER NOT NULL,
   settled_at_ns   INTEGER
 ) STRICT;
+-- The open human reconcile requests are counted after every execution frame
+-- (`DurableExecution::counts`), and this table keeps a receipt of every frame
+-- for the life of the file: the count reads the few requests through this
+-- index instead of scanning every receipt, a cost that grew with the day.
+CREATE INDEX IF NOT EXISTS ix_idempotency_reconcile_requested
+  ON idempotency_keys (scope) WHERE outcome = 'RECONCILE_REQUESTED';
