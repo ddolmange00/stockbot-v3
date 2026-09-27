@@ -28,8 +28,11 @@
     const cap = say('capability', data.order_capability, '미상');
     const reason = data.order_capability_reason ? ` — ${say('capability', data.order_capability_reason)}` : '';
     const env = data.env ?? '미상';
-    const blank = data.mode === null && data.blank_reason ? ` · 모드 미상: ${data.blank_reason}` : '';
-    return `주문 능력 ${cap}${reason} · env ${env}${blank} · 누르면 운용 상태`;
+    // 러너 배포가 있으면 모드는 러너 heartbeat 의 실행 모드다(legacy export 값이 아니다 — 세대 10).
+    const source = data.mode_source === 'RUST_RUNTIME' ? ' · 모드 = 러너 heartbeat' : '';
+    const why = data.mode_blank_reason ?? data.blank_reason;
+    const blank = data.mode === null && why ? ` · 모드 미상: ${why}` : '';
+    return `주문 능력 ${cap}${reason} · env ${env}${source}${blank} · 누르면 운용 상태`;
   });
 
   /** 모드 배지의 접근 이름 — 받기 전에는 "불러오는 중", 조회 실패면 실패, 받은 뒤 null 이면 "미상". */

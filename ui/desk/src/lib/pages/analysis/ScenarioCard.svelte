@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * 시나리오 카드(§5.4 A2) — 러너가 이미 산출한 시나리오를 그대로(같은 근거): 진입 조건 · 무효화/손절 · 목표 · 현재가와의 거리 ·
-   * 필요한 확인 · 유효기간 · 봇 상태. 화면은 레벨을 계산하지 않는다 — 현재가와의 거리는 생산자가 없어 서버 공백 줄로만.
+   * 필요한 확인 · 유효기간 · 봇 상태. 화면은 레벨을 계산하지 않는다 — 현재가와 각 레벨까지의 거리는 러너 표시 평가(세대 10,
+   * `current`·`distance`)를 그대로 옮기고, 없으면 서버 사유(옛 모델이면 서버 공백 줄).
    * 카드를 누르면 P-02(러너 후보·시나리오 드로어). 칸 글자(A·B·C)는 서버가 준 순서 위치일 뿐 등급이 아니다.
    */
   import type { ScenarioCard } from '../../data/instrument';
@@ -11,13 +12,18 @@
   import { overlays } from '../../shell/overlay.svelte';
   import Term from '../../widgets/Term.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
-  import { decimalText, gapOf, untilText } from '../auto/view';
+  import { tip } from '../../shell/tooltip.svelte';
+  import { decimalText, distanceCell, gapOf, markCell, untilText } from '../auto/view';
 
   let { card, gaps, active = false }: { card: ScenarioCard; gaps: readonly Gap[]; active?: boolean } = $props();
 
   const c = $derived(card.candidate);
   const s = $derived(c.scenario);
   const distance = $derived(gapOf(gaps, 'entry_distance_pct'));
+  const cur = $derived(markCell(c.current, now.ms));
+  const toEntry = $derived(distanceCell(c.distance?.entry ?? null, c.distance));
+  const toStop = $derived(distanceCell(c.distance?.stop ?? null, c.distance));
+  const toTarget = $derived(distanceCell(c.distance?.target ?? null, c.distance));
 
   function open(event: Event) {
     overlays.open('drawer', { type: 'runtimeCandidate', id: c.candidate_id }, { returnFocus: event.currentTarget as HTMLElement });
@@ -35,6 +41,13 @@
   </button>
   {#if s}
     <dl class="kv">
+      <div>
+        <dt>현재가(러너)</dt>
+        <dd>
+          <span class="px tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</span>
+          {#if c.distance}<span class="dim tnum">진입까지 <span use:tip={toEntry.tip}>{toEntry.text}</span> · 손절까지 <span use:tip={toStop.tip}>{toStop.text}</span> · 목표까지 <span use:tip={toTarget.tip}>{toTarget.text}</span></span>{/if}
+        </dd>
+      </div>
       <div>
         <dt>진입 조건</dt>
         <dd>
@@ -96,6 +109,10 @@
   .head:hover .strat {
     text-decoration: underline;
     text-underline-offset: 3px;
+  }
+
+  .stale {
+    color: var(--warn);
   }
 
   .slot {

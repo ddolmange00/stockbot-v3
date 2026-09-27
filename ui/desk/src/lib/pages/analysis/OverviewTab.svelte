@@ -16,7 +16,8 @@
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import StaleChip from '../../widgets/state/StaleChip.svelte';
   import Section from '../auto/Section.svelte';
-  import { decimalText } from '../auto/view';
+  import { bpText, rText } from '../../data/valuation';
+  import { decimalText, markCell } from '../auto/view';
   import ChartPanel from './ChartPanel.svelte';
   import EventItem from './EventItem.svelte';
   import ScenarioCard from './ScenarioCard.svelte';
@@ -179,6 +180,14 @@
           <div><dt>PBR</dt><dd class="tnum">{kv(field(val, 'pbr'))}</dd></div>
           <div><dt>EPS</dt><dd class="tnum">{kv(field(val, 'eps'))}</dd></div>
           <div><dt>52주 고·저</dt><dd class="tnum">{body.week52.high === null ? '—' : `${numberText(body.week52.high)} · ${numberText(body.week52.low)}`}</dd></div>
+          {#if b?.current}
+            {@const cur = markCell(b.current, now.ms)}
+            <div><dt>현재가(러너)</dt><dd class="tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</dd></div>
+          {/if}
+          {#if b?.week52}
+            {@const w = b.week52}
+            <div><dt>52주 위치(러너 · 완료 일봉)</dt><dd class="tnum" use:tip={w.blank_reason ?? (w.high ? `고 ${decimalText(w.high)}(${w.high_date ?? '—'}) · 저 ${decimalText(w.low ?? '')}(${w.low_date ?? '—'}) · ${w.sessions ?? '—'}세션` : null)}>{w.position_bp !== null ? bpText(w.position_bp) : '—'}</dd></div>
+          {/if}
           <div><dt>피오트로스키</dt><dd class="tnum">{body.piotroski.f_score === null ? '—' : `${body.piotroski.f_score} / ${body.piotroski.coverage ?? '—'} (${body.piotroski.current_period ?? '—'})`}</dd></div>
           <div><dt>거래대금(마지막 일봉)</dt><dd class="tnum">{chart?.data.bars?.at(-1)?.turnover ? decimalText(chart.data.bars.at(-1)?.turnover ?? '') : '—'}</dd></div>
         </dl>
@@ -203,7 +212,8 @@
           {@const last = est.rows.at(-1)}
           <p class="why tnum" use:tip={est.basis ?? ''}>장중 추정 가집계({est.session_date ?? '—'} · 확정치 아님) — 외국인 {qty(last?.foreign_qty ?? null)} · 기관 {qty(last?.institution_qty ?? null)}주</p>
         {/if}
-        {#each body.gaps.filter((g) => g.field === 'week52_position' || g.field === 'investor_today') as g (g.field)}
+        {#if b?.week52 && b.week52.position_bp === null}<p class="why">52주 위치(러너) — {b.week52.position_blank_reason ?? b.week52.blank_reason ?? '사유 미제공'}</p>{/if}
+        {#each body.gaps.filter((g) => (g.field === 'week52_position' && b?.week52?.position_bp === undefined) || g.field === 'investor_today') as g (g.field)}
           <ContractGap field={g.field === 'week52_position' ? '52주 위치' : '외국인·기관 오늘'} reason={g.reason} compact />
         {/each}
         <ContractGap field="등락" reason="실시간 시세 조회 모델 없음 — 분석 기준가만" compact />
@@ -221,6 +231,9 @@
           <button type="button" class="pos" onclick={(e) => openPosition(p.position_id, e)}>
             <span>Shadow 보유 <b class="tnum">{decimalText(p.qty)}</b>주 · 평단 <b class="tnum">{decimalText(p.avg_price)}</b></span>
             <span class="dim">손절 {p.stop ? decimalText(p.stop) : '—'} · <Term domain="positionPhase" code={p.phase} /> · {p.strategy}</span>
+            {#if p.valuation}
+              <span class="tnum" use:tip={p.valuation.blank_reason ?? p.valuation.r_blank_reason}>평가 손익(청산 수수료 뺌) {p.valuation.unrealized_net ? decimalText(p.valuation.unrealized_net) : '—'} · {rText(p.valuation.r_multiple_bp) ?? 'R —'}</span>
+            {/if}
           </button>
         {:else}
           <p class="dim" use:tip={b.tracked_blank_reason}>{b.tracked === false ? '러너 유니버스 밖 — Shadow 보유 없음' : 'Shadow 보유 없음'}</p>
@@ -236,6 +249,10 @@
 </div>
 
 <style>
+  .stale {
+    color: var(--warn);
+  }
+
   .grid {
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));

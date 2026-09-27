@@ -2,8 +2,10 @@
   /**
    * 자동매매 · 포트폴리오 — plan/UI.md §5.2 P1–P6, 원천 §18 `ui.runtime_portfolio.v1`(요청 때 읽음) + §16 `ui.runtime_account.v1`
    * (두 시장의 Shadow 계좌 · 장부 원문) + `ui.runtime_health.v1`(전략 패키지). 2026-09-26 대표님 결정으로 Shadow 가상 장부의 정본
-   * 자리다(계좌 페이지는 Toss 실계좌만). 통화는 시장별로만 — 합산은 환율 생산자가 없어 서버가 선언한 계약 공백. 평가액·손익·곡선처럼
-   * 러너가 게시하지 않는 값은 서버가 칸(zone)까지 정해 보낸 공백 줄로만 말한다. 계좌 주제의 스냅샷이 바뀌면 다시 읽는다(폴링 없음).
+   * 자리다(계좌 페이지는 Toss 실계좌만). 통화는 시장별로 — [합산]은 서버의 표시용 원화 환산(`combined`, 시장 띠의 USD/KRW,
+   * 사이징에 쓰지 않음)을 그대로 보인다. 평가 NAV·평가 손익·R 은 러너 표시 평가(세대 10), 세션 곡선의 최대 낙폭은 집행 커널
+   * 함수 값이다. 러너가 게시하지 않는 값은 서버가 칸(zone)까지 정해 보낸 공백 줄로만 말한다. 계좌 주제의 스냅샷이 바뀌면 다시
+   * 읽는다(폴링 없음).
    */
   import { demandTopics, desk, requestRuntime } from '../../data/client.svelte';
   import type { FetchError } from '../../data/protocol';
@@ -22,11 +24,15 @@
   import { ends, gapLabel, gapsIn, sealedSeries, shareText } from './ledger';
   import Section from './Section.svelte';
   import ShadowBook from './ShadowBook.svelte';
-  import { MARKET_WORD, controlLine, decimalDirection, decimalText, moneyText, sourceLine } from './view';
+  import { bpText, rText } from '../../data/valuation';
+  import { MARKET_WORD, controlLine, decimalDirection, decimalText, markCell, moneyText, sourceLine } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
 
   let market = $state<RuntimeMarket>('KR');
+  let showCombined = $state(false);
+  /** 서버의 표시용 합산(두 시장 계좌 모델에 같은 값이 실린다 — 국장 쪽을 읽는다). */
+  const combined = $derived(desk.runtimeAccountKr.env?.data.combined ?? desk.runtimeAccountUs.env?.data.combined ?? null);
   let env = $state.raw<RuntimePortfolioEnvelope | null>(null);
   let error = $state<FetchError | null>(null);
   let loading = $state(false);
@@ -91,8 +97,23 @@
     {#each ['KR', 'US'] as const as m (m)}
       <button type="button" class="chip" aria-pressed={market === m} onclick={() => (market = m)}>{MARKET_WORD[m]} {m === 'KR' ? 'KRW' : 'USD'}</button>
     {/each}
-    <button type="button" class="chip" aria-disabled="true" use:tip={d?.gaps.find((g) => g.field === 'combined')?.reason ?? '환율 생산자 없음'}>합산</button>
+    <button
+      type="button"
+      class="chip"
+      aria-pressed={showCombined}
+      aria-disabled={combined === null}
+      use:tip={combined === null ? '합산 — 러너 계좌 모델을 받는 중(또는 세대 10 이전 모델)' : (combined.blank_reason ?? combined.note)}
+      onclick={() => {
+        if (combined !== null) showCombined = !showCombined;
+      }}>합산(원화 환산)</button>
   </div>
+  {#if showCombined && combined}
+    <p class="combined" class:stale={combined.status !== 'LIVE'}>
+      합산 {combined.total ? `${decimalText(combined.total)}원` : '—'}
+      <span class="dim">= 국장 {combined.kr_nav ? `${decimalText(combined.kr_nav)}원` : '—'} + 미장 {combined.us_nav ? `${decimalText(combined.us_nav)} USD` : '—'} × {combined.fx?.rate ? decimalText(combined.fx.rate) : '환율 —'}{combined.fx?.as_of ? ` (${kstStamp(combined.fx.as_of, now.minute)})` : ''} · 표시용 — 두 시장 자본은 독립, 환율은 사이징에 쓰지 않음</span>
+      {#if combined.blank_reason}<span class="why">{combined.blank_reason}</span>{/if}
+    </p>
+  {/if}
 
   <!-- P1 NAV 판독줄 — 통화별로 나눠 두 시장을 한 번에(합산 없음) -->
   <Section id="pf-p1" eyebrow="P1" title="장부 판독줄 — Shadow 가상 장부(브로커 계좌 아님 · 주문 없음)">
@@ -115,6 +136,11 @@
                   <div><dt>누적 실현 손익</dt><dd class="tnum dir-{decimalDirection(a.realized_pnl)}">{moneyText(a.realized_pnl, a.currency)}</dd></div>
                   <div><dt>수수료(누적 · 보유분)</dt><dd class="tnum">{moneyText(a.accrued_fee, a.currency)} · {moneyText(a.open_fee_basis, a.currency)}</dd></div>
                   <div><dt>보유 로트</dt><dd class="tnum">{acc.data.lots?.length ?? '—'}</dd></div>
+                  {#if acc.data.valuation}
+                    {@const v = acc.data.valuation}
+                    <div><dt>평가 NAV</dt><dd class="tnum" class:stale={v.status === 'STALE'} use:tip={v.blank_reason}>{v.nav_mark ? moneyText(v.nav_mark, a.currency) : '—'}</dd></div>
+                    <div><dt>평가 손익(청산 수수료 뺌)</dt><dd class="tnum dir-{decimalDirection(v.unrealized_net)}" class:stale={v.status === 'STALE'} use:tip={v.blank_reason}>{v.unrealized_net ? moneyText(v.unrealized_net, a.currency) : '—'}{v.unrealized_net_bp_of_book !== null ? ` · ${bpText(v.unrealized_net_bp_of_book)}` : ''}</dd></div>
+                  {/if}
                 </dl>
               {:else}
                 <p class="blank">Shadow 계좌 없음 — {acc.data.account_blank_reason ?? '사유 미제공'}</p>
@@ -145,6 +171,12 @@
             {@const series = sealedSeries(d.sessions.rows)}
             {#if series.length >= 2}
               <Sparkline points={series} height={56} label="봉인 세션 원가 기준 장부" />
+            {/if}
+            {#if d.sessions.drawdown}
+              {@const dd = d.sessions.drawdown}
+              <p class="sub" use:tip={dd.peak_run_id ? `고점 ${dd.peak_run_id} → 저점 ${dd.trough_run_id ?? '—'}` : null}>
+                최대 낙폭(봉인 장부, 원가 기준) {dd.max_drawdown !== null ? `${decimalText(dd.max_drawdown)}${dd.max_drawdown_bp !== null ? ` · ${bpText(-dd.max_drawdown_bp)}` : ''}` : '—'} · 세션 {dd.points}{dd.blank_reason ? ` — ${dd.blank_reason}` : ''}
+              </p>
             {/if}
             {#if d.sessions.rows.length === 0}
               <p class="blank">이 계좌의 결정 기록(세션) 없음</p>
@@ -217,15 +249,19 @@
           {:else}
             <div class="tbl-wrap">
               <table class="tbl">
-                <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">원가</th><th class="num">비중</th><th class="num">손절(최초→현재)</th><th>시나리오</th></tr></thead>
+                <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">원가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">비중</th><th class="num">손절(최초→현재)</th><th>시나리오</th></tr></thead>
                 <tbody>
                   {#each d.holdings as h (h.position_id)}
+                    {@const cur = markCell(h.valuation?.mark ?? null, now.ms)}
                     <tr>
                       <td><button type="button" class="link nm" onclick={(e) => openPosition(h.position_id, e)}>{nameOf(h)}</button>{#if h.symbol}<span class="code mono">{h.symbol}</span>{/if}</td>
                       <td><Term domain="sleeve" code={h.sleeve} /></td>
                       <td class="num tnum">{decimalText(h.qty)}</td>
                       <td class="num tnum">{decimalText(h.avg_price)}</td>
+                      <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
                       <td class="num tnum">{decimalText(h.cost_basis)}</td>
+                      <td class="num tnum dir-{decimalDirection(h.valuation?.unrealized_net ?? null)}" use:tip={h.valuation ? (h.valuation.blank_reason ?? `가정 청산 수수료 ${h.valuation.close_fee ?? '—'} 뺌`) : null}>{h.valuation?.unrealized_net ? decimalText(h.valuation.unrealized_net) : '—'}</td>
+                      <td class="num tnum" use:tip={h.valuation?.r_blank_reason ?? null}>{rText(h.valuation?.r_multiple_bp ?? null) ?? '—'}</td>
                       <td class="num tnum" use:tip={'원가 기준 장부 안의 비중(서버 bp) — 평가 비중 아님'}>{shareText(h.share_bp)}</td>
                       <td class="num tnum">{h.initial_stop ? decimalText(h.initial_stop) : '—'} → {h.stop ? decimalText(h.stop) : '—'}</td>
                       <td class="mono dim">{h.scenario_id} · {h.scenario_revision}</td>
@@ -476,6 +512,25 @@
     font-size: var(--fs-14);
     color: var(--warn);
     overflow-wrap: anywhere;
+  }
+
+  .combined {
+    display: grid;
+    gap: 2px;
+    font-size: var(--fs-15);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .combined .why {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .stale,
+  .readout dd.stale,
+  .combined.stale {
+    color: var(--warn);
   }
 
   .dir-up {

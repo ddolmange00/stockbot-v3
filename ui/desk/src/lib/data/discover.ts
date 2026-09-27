@@ -37,6 +37,7 @@ import {
   type RowDefect,
 } from './guard';
 import { parseState, type SectionState } from './briefing';
+import { parseDistance, parseMark, type DistanceBlock, type MarkBlock } from './valuation';
 import { parseCandidateRow, parseRuntimeSource, type CandidateRow, type RuntimeSource } from './runtime';
 
 export const DISCOVER_SCHEMA = {
@@ -96,6 +97,9 @@ export interface RunnerJoin {
   last_why_not: string | null;
   wait_label: string | null;
   expiry_at: string | null;
+  /** 러너 기준가와 시나리오 거리(세대 10 표시 평가) — 옛 모델이면 null. */
+  current: MarkBlock | null;
+  distance: DistanceBlock | null;
 }
 
 function parseRunnerJoins(value: unknown, path: string): RunnerJoin[] | null {
@@ -111,6 +115,8 @@ function parseRunnerJoins(value: unknown, path: string): RunnerJoin[] | null {
       last_why_not: strOrNull(has(o, 'last_why_not', p), `${p}.last_why_not`),
       wait_label: strOrNull(has(o, 'wait_label', p), `${p}.wait_label`),
       expiry_at: timeOrNull(has(o, 'expiry_at', p), `${p}.expiry_at`),
+      current: parseMark(opt(o, 'current'), `${p}.current`),
+      distance: parseDistance(opt(o, 'distance'), `${p}.distance`),
     };
   });
 }

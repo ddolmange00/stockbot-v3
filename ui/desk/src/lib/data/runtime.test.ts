@@ -38,7 +38,7 @@ function contractPath(fn: () => unknown): string {
 }
 
 describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊이)', () => {
-  it('자동매매 국장·미장 — 원천 RUNTIME · 세대 9/5 · 레인은 커널 어휘 순서 · 자본은 그 시장 계좌만', () => {
+  it('자동매매 국장·미장 — 원천 RUNTIME · 세대 10/5 · 레인은 커널 어휘 순서 · 자본은 그 시장 계좌만', () => {
     for (const [id, market, currency] of [
       ['runtimeAutoKr', 'KR', 'KRW'],
       ['runtimeAutoUs', 'US', 'USD'],
@@ -47,7 +47,7 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.market).toBe(market);
       expect(d.runtime_source.kind).toBe('RUNTIME');
       expect(d.runtime_source.status).toBe('READY');
-      expect(d.runtime_source.deployments[0].runtime.generation).toBe(9);
+      expect(d.runtime_source.deployments[0].runtime.generation).toBe(10);
       expect(d.runtime_source.deployments[0].execution.generation).toBe(5);
       expect(d.account?.currency).toBe(currency);
       expect(d.lanes?.open.map((l) => l.state)).toEqual(['DISCOVERED', 'OBSERVING', ...ENTRY_STATES.map(() => 'SCENARIO_READY')]);
@@ -56,8 +56,11 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.waiting?.length).toBe(1);
       expect(d.positions?.length).toBe(1);
       expect(d.defects).toEqual([]);
-      // 러너가 게시하지 않는 값은 서버가 공백으로 선언한다(화면이 만들지 않는다).
-      expect(d.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['current_price', 'unrealized_pnl', 'sleeve_performance']));
+      // 러너가 게시하지 않는 값은 서버가 공백으로 선언한다(화면이 만들지 않는다). 현재가·평가 손익은 세대 10부터
+      // 러너 표시 평가(`current`·`valuation`)라 공백에서 빠졌다.
+      expect(d.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['entry_band', 'risk_budget_used', 'sleeve_performance']));
+      expect(d.gaps.map((g) => g.field)).not.toContain('current_price');
+      expect(d.waiting?.[0].current).not.toBeNull();
     }
   });
 

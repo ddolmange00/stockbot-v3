@@ -8,6 +8,7 @@
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { ServiceRow } from '../../data/runtime';
   import { ago, kstStamp } from '../../format';
+  import { say } from '../../glossary';
   import { tabPath } from '../../nav';
   import { now } from '../../now.svelte';
   import CommandBar from '../../shell/CommandBar.svelte';
@@ -126,8 +127,16 @@
               </div>
             </Section>
 
-            <Section id="sys-storage" eyebrow="STATE" title="쓰기 임대 · 스키마 세대">
+            <Section id="sys-storage" eyebrow="STATE" title="러너 heartbeat · 쓰기 임대 · 스키마 세대" meta={d.execution_mode ? { tone: d.execution_mode.mode ? 'ok' : 'muted', text: d.execution_mode.mode ? `실행 모드 ${say('execMode', d.execution_mode.mode, d.execution_mode.mode)}(러너 게시)` : '실행 모드 모름', tip: d.execution_mode.blank_reason } : null}>
               <ul class="rows">
+                {#each d.heartbeats ?? [] as h (h.state_dir)}
+                  <li class:warn={h.status !== 'LIVE'}>
+                    <span>
+                      러너 heartbeat · {h.status === 'LIVE' ? '살아 있음' : h.status === 'STALE' ? '멈춤 의심' : '없음'}{#if h.sent_at}{` · ${kstStamp(h.sent_at, now.ms)} (${h.age_sec !== null ? `${h.age_sec}초 전` : ago(h.sent_at, now.ms)})`}{/if}{#if h.execution_mode}{' · '}<Term domain="execMode" code={h.execution_mode} />{/if}{#if h.phase}{' · '}<Term domain="lifecycle" code={h.phase} />{/if}{#if h.sequence !== null}{' · 순번 '}<span class="mono">{h.sequence}</span>{/if}{#if h.pid !== null}{' · PID '}<span class="mono">{h.pid}</span>{/if}
+                    </span>
+                    {#if h.blank_reason}<span class="reason">{h.blank_reason}</span>{/if}
+                  </li>
+                {/each}
                 {#each d.leases as l (l.state_dir + l.db)}
                   <li><span class="mono">{l.db}</span> · <Term domain="service" code={l.writer} /> · PID <span class="mono">{l.pid}</span> · heartbeat {l.heartbeat_at ? `${kstStamp(l.heartbeat_at, now.ms)} (${ago(l.heartbeat_at, now.ms)})` : '—'}</li>
                 {/each}
@@ -221,6 +230,10 @@
     display: block;
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .rows li.warn {
+    color: var(--warn);
   }
 
   .dim,

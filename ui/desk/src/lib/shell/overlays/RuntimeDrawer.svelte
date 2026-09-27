@@ -24,11 +24,13 @@
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
   import ValueView from '../../pages/brief/ValueView.svelte';
-  import { decimalText, untilText } from '../../pages/auto/view';
+  import { bpText, rText } from '../../data/valuation';
+  import { decimalText, distanceCell, markCell, untilText } from '../../pages/auto/view';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import Drawer from '../Drawer.svelte';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
+  import { tip } from '../tooltip.svelte';
 
   type Content = Extract<OverlayContent, { type: 'runtimeCandidate' | 'runtimePosition' | 'runtimeLane' | 'runtimeNoTrade' }>;
   let { entry, content }: { entry: OverlayEntry; content: Content } = $props();
@@ -155,9 +157,13 @@
       {@const s = c.scenario}
       <h3>시나리오 <span class="mono dim">{s.scenario_id} · 개정 {s.revision}</span></h3>
       <dl class="kv">
-        <div><dt>진입가</dt><dd class="tnum">{decimalText(s.entry)}</dd></div>
-        <div><dt>손절</dt><dd class="tnum">{s.stop ? decimalText(s.stop) : '—'}</dd></div>
-        <div><dt>목표</dt><dd class="tnum">{s.target ? decimalText(s.target) : '—'}</dd></div>
+        {#if c.current}
+          {@const cur = markCell(c.current, now.ms)}
+          <div><dt>현재가(러너)</dt><dd class="tnum" use:tip={cur.tip}>{cur.text}{cur.stale ? ' · 낡음' : ''}</dd></div>
+        {/if}
+        <div><dt>진입가</dt><dd class="tnum">{decimalText(s.entry)}{c.distance ? ` · 까지 ${distanceCell(c.distance.entry, c.distance).text}` : ''}</dd></div>
+        <div><dt>손절</dt><dd class="tnum">{s.stop ? decimalText(s.stop) : '—'}{c.distance?.stop ? ` · 까지 ${distanceCell(c.distance.stop, c.distance).text}` : ''}</dd></div>
+        <div><dt>목표</dt><dd class="tnum">{s.target ? decimalText(s.target) : '—'}{c.distance?.target ? ` · 까지 ${distanceCell(c.distance.target, c.distance).text}` : ''}</dd></div>
         <div><dt>기다리는 것</dt><dd>{s.wait_label}</dd></div>
         <div><dt>만료</dt><dd class="tnum">{stamp(s.expiry_at)} · {untilText(s.expiry_at, now.minute)}</dd></div>
         <div><dt>시장 문장</dt><dd>{s.market_sentence}</dd></div>
@@ -216,7 +222,15 @@
       <div><dt>수량</dt><dd class="tnum">{decimalText(p.qty)}</dd></div>
       <div><dt>평단</dt><dd class="tnum">{decimalText(p.avg_price)}</dd></div>
       <div><dt>원가</dt><dd class="tnum">{decimalText(p.cost_basis)}</dd></div>
-      <div><dt>기준가</dt><dd class="tnum">{p.mark ? decimalText(p.mark) : '—'}</dd></div>
+      {#if p.valuation}
+        {@const v = p.valuation}
+        {@const cur = markCell(v.mark, now.ms)}
+        <div><dt>현재가(러너)</dt><dd class="tnum" use:tip={cur.tip}>{cur.text}{cur.stale ? ' · 낡음' : ''}</dd></div>
+        <div><dt>평가액</dt><dd class="tnum">{v.market_value ? decimalText(v.market_value) : '—'}</dd></div>
+        <div><dt>평가 손익(원가 대비 · 청산 수수료 뺌)</dt><dd class="tnum" use:tip={v.blank_reason}>{v.unrealized_gross ? decimalText(v.unrealized_gross) : '—'} · {v.unrealized_net ? decimalText(v.unrealized_net) : '—'}{v.unrealized_net_bp_of_cost !== null ? ` (${bpText(v.unrealized_net_bp_of_cost)})` : ''}</dd></div>
+        <div><dt>R 배수</dt><dd class="tnum" use:tip={v.r_blank_reason}>{rText(v.r_multiple_bp) ?? '—'}</dd></div>
+      {/if}
+      <div><dt>관리 기준가</dt><dd class="tnum">{p.mark ? decimalText(p.mark) : '—'}</dd></div>
       <div><dt>손절 최초 → 현재</dt><dd class="tnum">{p.initial_stop ? decimalText(p.initial_stop) : '—'} → {p.stop ? decimalText(p.stop) : '—'}</dd></div>
       <div><dt>주당 위험</dt><dd class="tnum">{p.per_share_risk ? decimalText(p.per_share_risk) : '—'}</dd></div>
       <div><dt>1R</dt><dd class="tnum">{decimalText(p.initial_risk_1r)}</dd></div>

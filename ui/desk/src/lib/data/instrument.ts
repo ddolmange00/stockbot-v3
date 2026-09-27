@@ -9,6 +9,7 @@
  */
 import { NAME_STATUSES, type NameStatus } from './atlas';
 import { parseEventRow, parseInvestorFlowRow, type EventRow, type InvestorFlowRow } from './briefing';
+import { parseMark, parseWeek52, type MarkBlock, type Week52 } from './valuation';
 import {
   blankReasonRequired,
   boolOrNull,
@@ -682,6 +683,10 @@ export interface BotData {
   /** 러너 유니버스 안(true) · 밖(false) · 모름(null — 배포 미지정·설정 없음). */
   tracked: boolean | null;
   tracked_blank_reason: string | null;
+  /** 러너 기준가(세대 10) — 옛 모델이면 null. */
+  current: MarkBlock | null;
+  /** 러너 봉 저장소 완료 일봉의 52주 범위와 기준가 위치 — 옛 모델이면 null. */
+  week52: Week52 | null;
   scenario_cards: ScenarioCard[];
   scenario_cards_total_count: number;
   scenario_blank_reason: string | null;
@@ -739,6 +744,8 @@ function parseBotData(o: Obj, path: string, defects: RowDefect[]): BotData {
     instrument_ids: list(has(o, 'instrument_ids', path), `${path}.instrument_ids`, (v, p) => str(v, p)),
     tracked: boolOrNull(has(o, 'tracked', path), `${path}.tracked`),
     tracked_blank_reason: strOrNull(has(o, 'tracked_blank_reason', path), `${path}.tracked_blank_reason`),
+    current: parseMark(opt(o, 'current'), `${path}.current`),
+    week52: parseWeek52(opt(o, 'week52'), `${path}.week52`),
     scenario_cards: lenientList(has(o, 'scenario_cards', path), `${path}.scenario_cards`, parseCard, defects, looseId('slot')),
     scenario_cards_total_count: num(has(o, 'scenario_cards_total_count', path), `${path}.scenario_cards_total_count`),
     scenario_blank_reason: strOrNull(has(o, 'scenario_blank_reason', path), `${path}.scenario_blank_reason`),
@@ -777,6 +784,7 @@ export interface QuickData {
     runtime_source: InstrumentSource;
     tracked: boolean | null;
     tracked_blank_reason: string | null;
+    current: MarkBlock | null;
     open_count: number | null;
     card: ScenarioCard | null;
     scenario_cards_total_count: number;
@@ -888,6 +896,7 @@ export function parseQuick(raw: unknown): QuickEnvelope {
         runtime_source: parseInstrumentSource(has(b, 'runtime_source', bp), `${bp}.runtime_source`),
         tracked: boolOrNull(has(b, 'tracked', bp), `${bp}.tracked`),
         tracked_blank_reason: strOrNull(has(b, 'tracked_blank_reason', bp), `${bp}.tracked_blank_reason`),
+        current: parseMark(opt(b, 'current'), `${bp}.current`),
         open_count: numOrNull(has(b, 'open_count', bp), `${bp}.open_count`),
         card: card === null ? null : parseCard(card, `${bp}.card`),
         scenario_cards_total_count: num(has(b, 'scenario_cards_total_count', bp), `${bp}.scenario_cards_total_count`),

@@ -3,8 +3,10 @@
  * 값·판정은 만들지 않는다: 상태·사유·건수는 서버 값 그대로, 없는 값은 서버가 선언한 계약 공백(`gaps`)으로만 말한다.
  * 여기서 하는 계산은 셋뿐이다 — 10진 문자열의 자릿수 표기, 받은 시각과 지금의 차이(남은 시간·경과), 가격 사다리 눈금의 위치(배치).
  */
+import { kstStamp } from '../../format';
 import { say } from '../../glossary';
 import type { Gap, Lanes, PositionRow, RuntimeControl, RuntimeMarket, RuntimeSource } from '../../data/runtime';
+import { bpText, type DistanceBlock, type LevelDistance, type MarkBlock } from '../../data/valuation';
 
 export type Tone = 'ok' | 'warn' | 'crit' | 'muted';
 
@@ -135,3 +137,25 @@ export function controlLine(control: RuntimeControl | null, reason: string | nul
 }
 
 export const MARKET_WORD: Record<RuntimeMarket, string> = { KR: '국장', US: '미장' };
+
+/**
+ * 러너 기준가 한 칸(세대 10 표시 평가) — 값은 서버 문자열 그대로, 낡음·원천·as-of 는 서버 판정 그대로 툴팁으로.
+ * 기준가가 없으면 서버 사유를 툴팁에 두고 칸은 "—".
+ */
+export function markCell(mark: MarkBlock | null, nowMs: number): { text: string; stale: boolean; tip: string | null } {
+  if (mark === null) return { text: '—', stale: false, tip: '이 조회 모델에는 러너 기준가가 없음(세대 10 이전 러너)' };
+  if (mark.price === null) return { text: '—', stale: false, tip: mark.blank_reason };
+  const parts = [
+    `${say('markSource', mark.source, '원천 미상')}${mark.as_of ? ` · ${kstStamp(mark.as_of, nowMs)} 기준` : ''}`,
+    mark.age_sec !== null ? `${mark.age_sec}초 전` : null,
+    mark.blank_reason,
+  ].filter(Boolean);
+  return { text: decimalText(mark.price), stale: mark.status === 'STALE', tip: parts.join(' · ') };
+}
+
+/** 진입(또는 손절·목표)까지 러너가 잰 거리 — `bp` 를 퍼센트 글자로 옮길 뿐(값은 서버 bp). */
+export function distanceCell(level: LevelDistance | null, block: DistanceBlock | null): { text: string; tip: string | null } {
+  if (block === null) return { text: '—', tip: '이 조회 모델에는 러너 거리가 없음(세대 10 이전 러너)' };
+  if (level === null || level.distance_bp === null) return { text: '—', tip: block.blank_reason };
+  return { text: bpText(level.distance_bp) ?? '—', tip: `수준 ${decimalText(level.price)} − 기준가 = ${level.distance ? decimalText(level.distance) : '—'}${block.blank_reason ? ` · ${block.blank_reason}` : ''}` };
+}

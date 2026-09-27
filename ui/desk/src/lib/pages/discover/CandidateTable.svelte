@@ -7,6 +7,7 @@
    * 키보드: 표에 포커스 → ↑↓ 또는 J·K 로 행 이동, Enter = P-01, Space = 비교 담기.
    */
   import type { DiscoverMarket, ScanRow } from '../../data/discover';
+  import { bpText } from '../../data/valuation';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -93,7 +94,13 @@
     const r = row.runner;
     if (r === null) return '러너 원천을 읽지 못함 — 러너가 이 종목을 들고 있는지 모름';
     if (r.length === 0) return '러너(Rust)의 열린 후보에 이 종목이 없음';
-    return r.map((x) => `${x.candidate_id}${x.last_why_not ? ` · 마지막 미진입 ${x.last_why_not}` : ''}`).join('\n');
+    return r
+      .map((x) => {
+        const mark = x.current?.price ? ` · 러너 기준가 ${x.current.price}${x.current.status === 'STALE' ? '(낡음)' : ''}` : '';
+        const entry = x.distance?.entry?.distance_bp !== null && x.distance?.entry ? ` · 진입까지 ${bpText(x.distance.entry.distance_bp)}` : '';
+        return `${x.candidate_id}${x.last_why_not ? ` · 마지막 미진입 ${x.last_why_not}` : ''}${mark}${entry}`;
+      })
+      .join('\n');
   }
 
   function levelTip(row: ScanRow): string | null {

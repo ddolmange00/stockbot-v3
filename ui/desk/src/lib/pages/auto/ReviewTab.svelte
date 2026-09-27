@@ -2,8 +2,9 @@
   /**
    * 자동매매 · 복기·검증 — plan/UI.md §5.2 R1–R4, 원천 §18 `ui.runtime_review.v1`(요청 때 읽음, 시장 하나씩).
    * 러너가 남긴 사실만 그린다: 청산 거래(집행 커널 원장의 닫힌 로트 · 실현 손익), 미진입 기록의 사후 결과 건수, execd 의 세 갈래
-   * 모의 체결 결과(IMP-80 §9), 결정 기록 세션과 봉인 장부, 등록된 trial. 판정 칩·승률·R 배수·legacy 연구 지표는 서버가 칸까지
-   * 정해 보낸 공백 줄로만 — 결론을 화면이 만들지 않는다. 그 시장 Shadow 계좌 주제의 스냅샷이 바뀌면 다시 읽는다.
+   * 모의 체결 결과(IMP-80 §9), 결정 기록 세션과 봉인 장부, 등록된 trial, 닫힌 로트 집계(승률·평균/중앙 R·PF — 집행 커널 함수,
+   * 표본 수와 STRATEGY §11 측정 라벨을 함께). 판정 칩·legacy 연구 지표는 서버가 칸까지 정해 보낸 공백 줄로만 — 결론을 화면이
+   * 만들지 않는다. 그 시장 Shadow 계좌 주제의 스냅샷이 바뀌면 다시 읽는다.
    */
   import { demandTopics, desk, requestRuntime } from '../../data/client.svelte';
   import type { FetchError } from '../../data/protocol';
@@ -19,6 +20,7 @@
   import RowDefects from '../brief/RowDefects.svelte';
   import { gapLabel, gapsIn } from './ledger';
   import Section from './Section.svelte';
+  import { bpText, rText, ratioText } from '../../data/valuation';
   import { MARKET_WORD, decimalDirection, decimalText, moneyText } from './view';
 
   $effect(() => demandTopics('auto-review', ['runtimeAccountKr', 'runtimeAccountUs']));
@@ -110,6 +112,34 @@
       <!-- R2 전략 검증 — 러너 사실(청산 · 미진입 사후 · 세 갈래) + 공백 -->
       <div class="r2">
         <Section id="rv-r2" eyebrow="R2" title="전략 검증">
+          <h3>닫힌 로트 집계 <span class="dim">— 수수료 차감 실현 기준 · 평균만 보지 말 것(표본 수·중앙값 함께)</span></h3>
+          {#if d.performance === null}
+            <p class="blank">{d.blank_reason ?? '집계 없음 — 이 조회 모델에는 집계가 없음'}</p>
+          {:else}
+            <div class="tbl-wrap">
+              <table class="tbl">
+                <thead><tr><th>코호트</th><th class="num">청산</th><th class="num">승률</th><th class="num">평균 R · 중앙 R (n)</th><th class="num">PF</th><th class="num">순손익</th><th>표본</th></tr></thead>
+                <tbody>
+                  {#each [...d.performance.cohorts, d.performance.all] as c (c.cohort)}
+                    <tr>
+                      <td><Term domain="cohort" code={c.cohort} /></td>
+                      <td class="num tnum">{c.closed}</td>
+                      <td class="num tnum" use:tip={c.blank_reason}>{bpText(c.win_rate_bp) ?? '—'}{c.wins !== null ? ` (${c.wins}승 ${c.losses}패${c.breakeven ? ` ${c.breakeven}무` : ''})` : ''}</td>
+                      <td class="num tnum" use:tip={c.r_blank_reason ?? (c.r ? `최소 ${rText(c.r.min_bp)} · 최대 ${rText(c.r.max_bp)} · 1R 없는 로트 ${c.r.excluded}건 제외` : null)}>{c.r ? `${rText(c.r.mean_bp)} · ${rText(c.r.median_bp)} (${c.r.n})` : '—'}</td>
+                      <td class="num tnum" use:tip={c.profit_factor_blank_reason}>{ratioText(c.profit_factor_bp) ?? '—'}</td>
+                      <td class="num tnum dir-{decimalDirection(c.net)}">{c.net ? moneyText(c.net, d.performance.currency) : '—'}</td>
+                      <td>{#if c.evidence_label}<Term domain="evidenceLabel" code={c.evidence_label} />{:else}—{/if}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+            {#if d.sessions?.drawdown}
+              {@const dd = d.sessions.drawdown}
+              <p class="dim">최대 낙폭(봉인 세션 장부, 원가 기준) {dd.max_drawdown !== null ? `${decimalText(dd.max_drawdown)}${dd.max_drawdown_bp !== null ? ` · ${bpText(-dd.max_drawdown_bp)}` : ''}` : '—'} · 세션 {dd.points}{dd.blank_reason ? ` — ${dd.blank_reason}` : ''}</p>
+            {/if}
+          {/if}
+
           <h3>청산 거래 <span class="dim">— 실현 손익 = 집행 커널 원장(수수료 차감)</span></h3>
           {#if d.closed_trades === null}
             <p class="blank">{d.blank_reason ?? '사유 미제공'}</p>
@@ -118,7 +148,7 @@
           {:else}
             <div class="tbl-wrap">
               <table class="tbl">
-                <thead><tr><th>종목</th><th>전략</th><th>진입 → 청산</th><th class="num">체결</th><th class="num">1R</th><th class="num">실현 손익</th></tr></thead>
+                <thead><tr><th>종목</th><th>전략</th><th>진입 → 청산</th><th class="num">체결</th><th class="num">1R</th><th class="num">R</th><th class="num">실현 손익</th></tr></thead>
                 <tbody>
                   {#each d.closed_trades as t (t.position_id)}
                     <tr>
@@ -130,6 +160,7 @@
                       <td class="tnum">{stamp(t.opened_at)} → {stamp(t.closed_at)}</td>
                       <td class="num tnum" use:tip={t.fills.map((f) => `${f.side} ${decimalText(f.qty)} @ ${f.price ? decimalText(f.price) : '—'} (수수료 ${decimalText(f.fee)})`).join(' · ')}>{t.fills.length}</td>
                       <td class="num tnum">{t.initial_risk_1r ? decimalText(t.initial_risk_1r) : '—'}</td>
+                      <td class="num tnum" use:tip={t.r_multiple_bp === null ? 'R 없음 — SWING 로트의 1R 이 관리 상태에 있을 때만' : null}>{rText(t.r_multiple_bp) ?? '—'}</td>
                       <td class="num tnum dir-{decimalDirection(t.realized_pnl)}">{moneyText(t.realized_pnl, t.currency)}</td>
                     </tr>
                   {/each}
@@ -152,7 +183,7 @@
             {#if o.recent.length}
               <ul class="rows">
                 {#each o.recent as r (r.candidate_id + (r.decided_at ?? ''))}
-                  <li><button type="button" class="link" onclick={(e) => openCandidate(r.candidate_id, e)}>{nameOf(r)}</button> · {stamp(r.decided_at)} · 사후 {r.outcome?.r_multiple_bp ?? '—'}bp</li>
+                  <li><button type="button" class="link" onclick={(e) => openCandidate(r.candidate_id, e)}>{nameOf(r)}</button> · {stamp(r.decided_at)} · 사후 {rText(r.outcome?.r_multiple_bp ?? null) ?? '—'}{r.outcome?.observed_at ? ` (관측 ${stamp(r.outcome.observed_at)})` : ''}</li>
                 {/each}
               </ul>
             {/if}

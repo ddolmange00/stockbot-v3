@@ -40,6 +40,29 @@ import {
   type Obj,
   type RowDefect,
 } from './guard';
+import {
+  parseAccountValuation,
+  parseCombined,
+  parseDistance,
+  parseDrawdown,
+  parseExecutionMode,
+  parseFx,
+  parseHeartbeat,
+  parseLotValuation,
+  parseMark,
+  parsePerformance,
+  signedIntOrNull,
+  type AccountValuation,
+  type CombinedBlock,
+  type DistanceBlock,
+  type DrawdownBlock,
+  type ExecutionModeBlock,
+  type FxBlock,
+  type HeartbeatRow,
+  type LotValuation,
+  type MarkBlock,
+  type PerformanceBlock,
+} from './valuation';
 
 export const RUNTIME_SCHEMA = {
   auto: 'ui.runtime_auto.v1',
@@ -296,6 +319,10 @@ export interface CandidateRow {
   terminal_reason: TerminalReason | null;
   ended_at: string | null;
   blank_reason: string | null;
+  /** 러너 기준가(세대 10 표시 평가) — 옛 모델이면 null. */
+  current: MarkBlock | null;
+  /** 시나리오 진입·손절·목표까지 러너 기준가로 잰 거리 — 옛 모델이면 null. */
+  distance: DistanceBlock | null;
 }
 
 export function parseCandidateRow(value: unknown, path: string): CandidateRow {
@@ -350,6 +377,8 @@ export function parseCandidateRow(value: unknown, path: string): CandidateRow {
     terminal_reason: oneOfOrNull(has(o, 'terminal_reason', path), `${path}.terminal_reason`, TERMINAL_REASONS),
     ended_at: timeOrNull(has(o, 'ended_at', path), `${path}.ended_at`),
     blank_reason: blankReasonRequired(o, path),
+    current: parseMark(opt(o, 'current'), `${path}.current`),
+    distance: parseDistance(opt(o, 'distance'), `${path}.distance`),
   };
 }
 
@@ -389,6 +418,8 @@ export interface PositionRow {
   ladder: unknown;
   exit_order_list: unknown;
   fill_ledger: unknown;
+  /** 러너 표시 평가(세대 10) — 평가액·평가 손익·R 배수. 옛 모델이면 null. */
+  valuation: LotValuation | null;
 }
 
 export function parsePositionRow(value: unknown, path: string): PositionRow {
@@ -427,6 +458,7 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     ladder: opt(o, 'ladder'),
     exit_order_list: opt(o, 'exit_order_list'),
     fill_ledger: opt(o, 'fill_ledger'),
+    valuation: parseLotValuation(opt(o, 'valuation'), `${path}.valuation`),
   };
 }
 
@@ -569,6 +601,8 @@ export interface RuntimeAutoData {
   candidates_blank_reason: string | null;
   unattributed: { count: number; instruments: string[] };
   positions: PositionRow[] | null;
+  /** 이 시장 계좌의 평가 NAV(러너 표시 평가). */
+  valuation: AccountValuation | null;
   closed_positions: number | null;
   positions_blank_reason: string | null;
   today: { date: string; fills: { buy: number; sell: number } | null; fills_blank_reason: string | null; no_trade_total: number | null } | null;
@@ -649,6 +683,7 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
       instruments: strList(has(unattributed, 'instruments', `${path}.unattributed`), `${path}.unattributed.instruments`),
     },
     positions: rowsOrNull(o, 'positions', path, parsePositionRow, defects, cuts, 'position_id'),
+    valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
     closed_positions: numOrNull(has(o, 'closed_positions', path), `${path}.closed_positions`),
     positions_blank_reason: strOrNull(has(o, 'positions_blank_reason', path), `${path}.positions_blank_reason`),
     today: nullableObj(has(o, 'today', path), `${path}.today`, (t, p) => ({
@@ -704,6 +739,7 @@ export interface LotRow {
   updated_at: string | null;
   state_revision: number;
   blank_reason: string | null;
+  valuation: LotValuation | null;
 }
 
 /** 러너 쪽 행 원문(예약·대기 매수·러너가 믿는 주문·execd 주문) — 표에 싣는 열만 형식을 확인하고 나머지는 원문. */
@@ -716,6 +752,11 @@ export interface RuntimeAccountData {
   account_blank_reason: string | null;
   control: RuntimeControl | null;
   lots: LotRow[] | null;
+  /** 이 시장 계좌의 평가 NAV. */
+  valuation: AccountValuation | null;
+  /** 표시용 환율(시장 띠와 같은 값) · 국장+미장 원화 합산 — 사이징에 쓰지 않는다. */
+  fx: FxBlock | null;
+  combined: CombinedBlock | null;
   reservations: BookRow[] | null;
   pending_buys: BookRow[] | null;
   open_orders: BookRow[] | null;
@@ -747,6 +788,7 @@ function parseLotRow(value: unknown, path: string): LotRow {
     updated_at: timeOrNull(has(o, 'updated_at', path), `${path}.updated_at`),
     state_revision: num(has(o, 'state_revision', path), `${path}.state_revision`),
     blank_reason: blankReasonRequired(o, path),
+    valuation: parseLotValuation(opt(o, 'valuation'), `${path}.valuation`),
   };
 }
 
@@ -771,6 +813,9 @@ function parseAccountData(value: unknown, path: string): RuntimeAccountData {
     account_blank_reason: strOrNull(has(o, 'account_blank_reason', path), `${path}.account_blank_reason`),
     control: parseControl(has(o, 'control', path), `${path}.control`),
     lots: lots === null ? null : lenientList(lots, `${path}.lots`, parseLotRow, defects, looseId('position_id')),
+    valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
+    fx: parseFx(opt(o, 'fx'), `${path}.fx`),
+    combined: parseCombined(opt(o, 'combined'), `${path}.combined`),
     reservations: book('reservations', 'reservation_id'),
     pending_buys: book('pending_buys', 'pending_id'),
     open_orders: book('open_orders', 'intent_id'),
@@ -848,6 +893,10 @@ export interface ServiceRow {
 
 export interface RuntimeHealthData {
   runtime_source: RuntimeSource;
+  /** 배포 폴더마다 러너 heartbeat(세대 10). 옛 모델이면 빈 목록이 아니라 null. */
+  heartbeats: HeartbeatRow[] | null;
+  /** 러너가 게시한 실행 모드(heartbeat) — 모드 배지의 원천. */
+  execution_mode: ExecutionModeBlock | null;
   supervisors: SupervisorRow[];
   services: ServiceRow[];
   leases: { state_dir: string; db: string; writer: string; pid: string | number; acquired_at: string | null; heartbeat_at: string | null }[];
@@ -864,8 +913,11 @@ function parseHealthData(value: unknown, path: string): RuntimeHealthData {
   const o = obj(value, path);
   const defects: RowDefect[] = [];
   const packages = obj(has(o, 'packages', path), `${path}.packages`);
+  const heartbeats = opt(o, 'heartbeats');
   return {
     runtime_source: parseRuntimeSource(has(o, 'runtime_source', path), `${path}.runtime_source`),
+    heartbeats: heartbeats === null ? null : lenientList(heartbeats, `${path}.heartbeats`, parseHeartbeat, defects, looseId('state_dir')),
+    execution_mode: parseExecutionMode(opt(o, 'execution_mode'), `${path}.execution_mode`),
     supervisors: lenientList(has(o, 'supervisors', path), `${path}.supervisors`, (v, p) => {
       const s = obj(v, p);
       const services = has(s, 'services', p);
@@ -1245,6 +1297,8 @@ export interface Sessions {
   total_count: number;
   truncated: boolean;
   sealed_in_rows: number;
+  /** 봉인 세션 곡선의 최대 낙폭(집행 커널 함수) — 옛 모델이면 null. */
+  drawdown: DrawdownBlock | null;
 }
 
 function parseSessionRow(value: unknown, path: string): SessionRow {
@@ -1288,6 +1342,7 @@ function parseSessions(value: unknown, path: string, defects: RowDefect[]): Sess
     total_count: num(has(o, 'total_count', p), `${p}.total_count`),
     truncated: bool(has(o, 'truncated', p), `${p}.truncated`),
     sealed_in_rows: num(has(o, 'sealed_in_rows', p), `${p}.sealed_in_rows`),
+    drawdown: parseDrawdown(opt(o, 'drawdown'), `${p}.drawdown`),
   }));
 }
 
@@ -1330,6 +1385,8 @@ export interface RuntimePortfolioData {
   account_blank_reason: string | null;
   allocation: Allocation | null;
   holdings: HoldingRow[] | null;
+  /** 이 시장 계좌의 평가 NAV(러너 표시 평가). */
+  valuation: AccountValuation | null;
   sessions: Sessions | null;
   attribution: Attribution | null;
   gaps: ZonedGap[];
@@ -1376,6 +1433,7 @@ export function parseRuntimePortfolio(raw: unknown): RuntimePortfolioEnvelope {
               defects,
               looseId('position_id'),
             ),
+      valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
       sessions: parseSessions(has(o, 'sessions', path), `${path}.sessions`, defects),
       attribution: nullableObj(has(o, 'attribution', path), `${path}.attribution`, (a, p) => ({
         by_instrument: lenientList(
@@ -1431,6 +1489,8 @@ export interface ClosedTrade {
   sleeve: string | null;
   initial_stop: string | null;
   initial_risk_1r: string | null;
+  /** 실현 손익 ÷ 1R(bp, SWING 만 — 서버 커널 값). */
+  r_multiple_bp: number | null;
   opened_at: string | null;
   closed_at: string | null;
   fills: { fill_id: string; side: string; qty: string; price: string | null; fee: string; at: string | null }[];
@@ -1458,6 +1518,7 @@ function parseClosedTrade(value: unknown, path: string): ClosedTrade {
     sleeve: strOrNull(has(o, 'sleeve', path), `${path}.sleeve`),
     initial_stop: decimalOrNull(has(o, 'initial_stop', path), `${path}.initial_stop`),
     initial_risk_1r: decimalOrNull(has(o, 'initial_risk_1r', path), `${path}.initial_risk_1r`),
+    r_multiple_bp: signedIntOrNull(opt(o, 'r_multiple_bp'), `${path}.r_multiple_bp`),
     opened_at: timeOrNull(has(o, 'opened_at', path), `${path}.opened_at`),
     closed_at: timeOrNull(has(o, 'closed_at', path), `${path}.closed_at`),
     fills: list(has(o, 'fills', path), `${path}.fills`, (f, fp) => {
@@ -1618,6 +1679,8 @@ export interface RuntimeReviewData {
   shadow_results_blank_reason: string | null;
   sessions: Sessions | null;
   trials: { rows: TrialRow[]; total_count: number; truncated: boolean } | null;
+  /** 닫힌 로트 집계(승률·평균/중앙 R·PF) — 집행 커널 함수, 표본 0 이면 사유. */
+  performance: PerformanceBlock | null;
   gaps: ZonedGap[];
   row_defects: ServerDefect[];
   blank_reason: string | null;
@@ -1665,6 +1728,7 @@ export function parseRuntimeReview(raw: unknown): RuntimeReviewEnvelope {
         total_count: num(has(t, 'total_count', p), `${p}.total_count`),
         truncated: bool(has(t, 'truncated', p), `${p}.truncated`),
       })),
+      performance: parsePerformance(opt(o, 'performance'), `${path}.performance`),
       gaps: parseZonedGaps(has(o, 'gaps', path), `${path}.gaps`),
       row_defects: parseServerDefects(has(o, 'row_defects', path), `${path}.row_defects`),
       blank_reason: blankReasonRequired(o, path),

@@ -221,6 +221,10 @@ export interface MarketSession {
 
 export interface SafetyData {
   mode: string | null;
+  /** 모드의 원천 — `RUST_RUNTIME`(러너 heartbeat, 세대 10)이면 legacy export 값이 아니다. 옛 모델은 null. */
+  mode_source: string | null;
+  mode_as_of: string | null;
+  mode_blank_reason: string | null;
   env: string | null;
   order_capability: string | null;
   order_capability_reason: string | null;
@@ -243,6 +247,9 @@ function parseSafetyData(value: unknown, path: string): SafetyData {
   const o = obj(value, path);
   return {
     mode: strOrNull(has(o, 'mode', path), `${path}.mode`),
+    mode_source: strOrNull(opt(o, 'mode_source'), `${path}.mode_source`),
+    mode_as_of: timeOrNull(opt(o, 'mode_as_of'), `${path}.mode_as_of`),
+    mode_blank_reason: strOrNull(opt(o, 'mode_blank_reason'), `${path}.mode_blank_reason`),
     env: strOrNull(has(o, 'env', path), `${path}.env`),
     order_capability: strOrNull(has(o, 'order_capability', path), `${path}.order_capability`),
     order_capability_reason: strOrNull(has(o, 'order_capability_reason', path), `${path}.order_capability_reason`),

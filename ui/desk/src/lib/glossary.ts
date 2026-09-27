@@ -131,7 +131,11 @@ export type Domain =
   | 'earningsKey'
   | 'earningsBasis'
   | 'earningsHour'
-  | 'reactionAxis';
+  | 'reactionAxis'
+  // 러너 표시 평가(세대 10 — §16·§18·§19)
+  | 'markSource'
+  | 'cohort'
+  | 'evidenceLabel';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -329,6 +333,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     shadow: '섀도 운용',
     paper: '모의투자',
     live: '실거래',
+    // 러너 heartbeat 의 실행 모드(ExecutionMode — 세대 10부터 모드 배지의 원천).
+    REPLAY: '재현',
+    SHADOW: '섀도 운용',
+    LIVE_DRY_RUN: '실전 모의',
+    LIMITED_LIVE: '제한 실거래',
+    PRODUCTION_LIVE: '실거래',
   },
   capability: {
     DISABLED: '주문 불가',
@@ -1192,6 +1202,24 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     US2Y: '미 2년물 금리 방향',
     ES: 'S&P 500 선물',
     USDKRW: '원/달러',
+  },
+  /** 러너 기준가의 원천(`runtime_mark.source`). */
+  markSource: {
+    BOOK_MID: '호가 중간값',
+    TRADE: '최근 체결(S1)',
+    D1_CLOSE: '직전 일봉 종가',
+  },
+  /** 닫힌 로트 집계의 코호트(슬리브별 · 전체). */
+  cohort: {
+    SWING: '스윙',
+    ACCUMULATE: '적립',
+    UNKNOWN: '슬리브 미상',
+    ALL: '전체',
+  },
+  /** STRATEGY §11 측정 라벨 — 판정이 아니라 표본 크기 표시. */
+  evidenceLabel: {
+    HOLD: '표본 부족(30건 미만)',
+    REVIEW: '검토 가능(30건 이상)',
   },
 };
 
