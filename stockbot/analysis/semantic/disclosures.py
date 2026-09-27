@@ -8,7 +8,7 @@ those feeds — they have their own producers.
 Per disclosure (keyed ``<market>:<receipt_no>``):
 
 1. **original document** — KR: the OpenDART ``document.xml`` through the shared cache
-   (``dart_analysis_cache/doc_html_<receipt>.json``, ``load_document_html_cached``; without a DART
+   (the analysis lake's ``filing_documents``, ``load_document_html_cached``; without a DART
    key only an already cached document is read). US: the SEC Archives primary document (host
    ``www.sec.gov`` only, the SEC fair-access UA and throttle of ``sec_edgar_client``), plus up to
    two EX-99.x exhibits an 8-K/6-K index page declares (the press release usually lives in EX-99.1;
@@ -242,11 +242,9 @@ def _doc_cache_path(cache_dir: Path, row: Row) -> Path:
 
 
 def _dart_cached_html(dart_cache: Path, receipt: str) -> str | None:
-    raw = read_json_or_none(dart_cache / f"doc_html_{receipt}.json")
-    if isinstance(raw, dict) and raw.get("receipt_no") == receipt and isinstance(raw.get("html"), str):
-        html = raw["html"]
-        return html if html.strip() else None
-    return None
+    from stockbot.shared.analysis_lake import cached_filing_html
+
+    return cached_filing_html(dart_cache / f"doc_html_{receipt}.json")
 
 
 def _sec_primary_url(row: Row) -> str | None:

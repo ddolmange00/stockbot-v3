@@ -1,4 +1,4 @@
-//! `stockcore` 분석 lake 바인딩 — `stock_analysis::deep`(`analysis_deep.v1`) 노출층.
+//! `stockcore` 분석 lake 바인딩 — `stock_analysis::{deep, filings, provider_cache}` 노출층.
 //!
 //! 규칙은 여기 없다. 문서 검증(스키마·신원·`pit_cutoff`)·버킷 파티션·추가 전용 커밋·세대 정리·
 //! "현재 분석" 선택은 전부 `stock_analysis::deep` 이 소유하고, 이 모듈은 Python 문자열 ↔ 행 변환과
@@ -150,7 +150,226 @@ fn analysis_deep_index(py: Python<'_>, lake_root: &str, market: &str) -> PyResul
     Ok(out.unbind())
 }
 
+// ── filing documents · digests (`stock_analysis::filings`) ─────────────────
+
+fn outcome_list<'py>(
+    py: Python<'py>,
+    partitions: &[stock_analysis::docstore::AppendOutcome],
+) -> PyResult<Bound<'py, PyList>> {
+    let out = PyList::empty(py);
+    for p in partitions {
+        let item = PyDict::new(py);
+        item.set_item("partition", &p.partition)?;
+        item.set_item("added", p.added)?;
+        item.set_item("replaced", p.replaced)?;
+        item.set_item("unchanged", p.unchanged)?;
+        item.set_item("rows", p.rows)?;
+        item.set_item("generation", p.generation)?;
+        item.set_item("gc_error", p.gc_error.clone())?;
+        out.append(item)?;
+    }
+    Ok(out)
+}
+
+fn check_writer(writer: &str) -> PyResult<()> {
+    if writer.is_empty() || writer.contains(['/', '\\']) {
+        return Err(PyValueError::new_err(format!(
+            "writer {writer:?} 는 짧은 이름이어야 한다"
+        )));
+    }
+    Ok(())
+}
+
+/// 공시 원문 하나를 `filing_documents` 에 추가한다(같은 접수번호·파서 판본이면 아무것도 안 함).
+/// 반환 = `{"added", "unchanged", "partitions": [...]}`.
+#[pyfunction]
+#[pyo3(signature = (lake_root, market, receipt_no, parser_revision, document, *, source_sha256=None, writer, now_ns=None))]
+#[allow(clippy::too_many_arguments)]
+fn filing_document_put(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    receipt_no: &str,
+    parser_revision: &str,
+    document: String,
+    source_sha256: Option<String>,
+    writer: &str,
+    now_ns: Option<i64>,
+) -> PyResult<Py<PyDict>> {
+    check_writer(writer)?;
+    let now = match now_ns {
+        Some(ns) => ns,
+        None => self::now_ns()?,
+    };
+    let row = stock_analysis::filings::document_row(
+        market,
+        receipt_no,
+        parser_revision,
+        source_sha256,
+        document,
+        writer,
+        now,
+    )
+    .map_err(analysis_err)?;
+    let lake = Path::new(lake_root);
+    let report = py
+        .detach(|| stock_analysis::filings::put_documents(lake, vec![row], now))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    out.set_item("added", report.added)?;
+    out.set_item("unchanged", report.unchanged)?;
+    out.set_item("partitions", outcome_list(py, &report.partitions)?)?;
+    Ok(out.unbind())
+}
+
+/// 접수번호들의 최신 원문(`parser_revision` 을 주면 그 판본만) — `{접수번호: {"parser_revision",
+/// "source_sha256", "document"}}`. 없는 접수번호는 빠진다. 파티션마다 한 번 읽는다.
+#[pyfunction]
+#[pyo3(signature = (lake_root, market, receipts, *, parser_revision=None))]
+fn filing_documents_get(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    receipts: Vec<String>,
+    parser_revision: Option<&str>,
+) -> PyResult<Py<PyDict>> {
+    let lake = Path::new(lake_root);
+    let found = py
+        .detach(|| stock_analysis::filings::get_documents(lake, market, &receipts, parser_revision))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    for (receipt, row) in found {
+        let item = PyDict::new(py);
+        item.set_item("parser_revision", row.parser_revision)?;
+        item.set_item("source_sha256", row.source_sha256)?;
+        item.set_item("document", row.document)?;
+        out.set_item(receipt, item)?;
+    }
+    Ok(out.unbind())
+}
+
+/// LLM 요지 레코드(JSON 원문) 하나를 `filing_digests` 에 추가한다. 반환 = `{"added", "unchanged",
+/// "partitions"}`. 레코드가 `filing_llm_digest` 모양(접수번호)이 아니면 `ValueError`.
+#[pyfunction]
+#[pyo3(signature = (lake_root, market, record, *, writer, now_ns=None))]
+fn filing_digest_put(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    record: String,
+    writer: &str,
+    now_ns: Option<i64>,
+) -> PyResult<Py<PyDict>> {
+    check_writer(writer)?;
+    let now = match now_ns {
+        Some(ns) => ns,
+        None => self::now_ns()?,
+    };
+    let row = stock_analysis::filings::digest_row(
+        market,
+        record,
+        format!("producer:{writer}"),
+        None,
+        now,
+    )
+    .map_err(PyValueError::new_err)?;
+    let lake = Path::new(lake_root);
+    let report = py
+        .detach(|| stock_analysis::filings::put_digests(lake, vec![row], now))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    out.set_item("added", report.added)?;
+    out.set_item("unchanged", report.unchanged)?;
+    out.set_item("partitions", outcome_list(py, &report.partitions)?)?;
+    Ok(out.unbind())
+}
+
+/// 접수번호들의 가장 나중에 쓰인 요지 레코드(JSON 원문) — `{접수번호: 레코드}`.
+#[pyfunction]
+fn filing_digests_get(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    receipts: Vec<String>,
+) -> PyResult<Py<PyDict>> {
+    let lake = Path::new(lake_root);
+    let found = py
+        .detach(|| stock_analysis::filings::get_digests(lake, market, &receipts))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    for (receipt, row) in found {
+        out.set_item(receipt, row.record)?;
+    }
+    Ok(out.unbind())
+}
+
+// ── provider response cache (`stock_analysis::provider_cache`) ──────────────
+
+/// 캐시 항목을 쓴다(같은 키는 교체). 반환 = `{"added", "replaced", "unchanged", "partitions"}`.
+#[pyfunction]
+#[pyo3(signature = (lake_root, source, key, record, *, writer, now_ns=None))]
+fn provider_cache_put(
+    py: Python<'_>,
+    lake_root: &str,
+    source: &str,
+    key: &str,
+    record: String,
+    writer: &str,
+    now_ns: Option<i64>,
+) -> PyResult<Py<PyDict>> {
+    check_writer(writer)?;
+    let now = match now_ns {
+        Some(ns) => ns,
+        None => self::now_ns()?,
+    };
+    let row = stock_analysis::provider_cache::entry(source, key, record, writer, now)
+        .map_err(analysis_err)?;
+    let lake = Path::new(lake_root);
+    let report = py
+        .detach(|| stock_analysis::provider_cache::put(lake, vec![row], now))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    out.set_item("added", report.added)?;
+    out.set_item("replaced", report.replaced)?;
+    out.set_item("unchanged", report.unchanged)?;
+    out.set_item("partitions", outcome_list(py, &report.partitions)?)?;
+    Ok(out.unbind())
+}
+
+/// 키들의 캐시 레코드(JSON 원문) — `{키: 레코드}`. 없는 키는 빠진다.
+#[pyfunction]
+fn provider_cache_get(
+    py: Python<'_>,
+    lake_root: &str,
+    source: &str,
+    keys: Vec<String>,
+) -> PyResult<Py<PyDict>> {
+    let lake = Path::new(lake_root);
+    let found = py
+        .detach(|| stock_analysis::provider_cache::get(lake, source, &keys))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    for (key, row) in found {
+        out.set_item(key, row.record)?;
+    }
+    Ok(out.unbind())
+}
+
+/// 캐시 키의 파티션(`source=<S>/kind=<K>/bucket=<NNNN>`) — 여러 키를 읽는 쪽이 파티션별로 묶어
+/// 파티션마다 한 번만 읽게 한다.
+#[pyfunction]
+fn provider_cache_partition(source: &str, key: &str) -> PyResult<String> {
+    stock_analysis::provider_cache::cache_partition(source, key).map_err(analysis_err)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(provider_cache_partition, m)?)?;
+    m.add_function(wrap_pyfunction!(filing_document_put, m)?)?;
+    m.add_function(wrap_pyfunction!(filing_documents_get, m)?)?;
+    m.add_function(wrap_pyfunction!(filing_digest_put, m)?)?;
+    m.add_function(wrap_pyfunction!(filing_digests_get, m)?)?;
+    m.add_function(wrap_pyfunction!(provider_cache_put, m)?)?;
+    m.add_function(wrap_pyfunction!(provider_cache_get, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_index, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_put, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_get, m)?)?;

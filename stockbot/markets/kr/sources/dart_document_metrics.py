@@ -20,7 +20,11 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from stockbot.markets.kr.sources.dart_client import DartApiError
-from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.analysis_lake import (
+    AnalysisLakeUnavailable,
+    filing_documents,
+    store_filing_document,
+)
 
 _BASE_URL = "https://opendart.fss.or.kr/api"
 _DOCUMENT_URL = f"{_BASE_URL}/document.xml"
@@ -463,28 +467,31 @@ def load_document_html_cached(
     receipt_no: str,
     cache_path: str | Path,
 ) -> str:
+    """The extracted original of ``receipt_no`` from the analysis lake (``filing_documents.v1``,
+    this parser revision), or fetched once and stored there. ``cache_path`` names the cache the
+    old code kept per receipt (``<cache_dir>/doc_html_<receipt>.json``); its folder selects the
+    lake (:func:`~stockbot.shared.analysis_lake.dart_cache_lake`)."""
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("api_key is required")
     if len(receipt_no) != 14 or not receipt_no.isdigit():
         raise ValueError("receipt_no must be fourteen digits")
-    cached = read_json_or_none(cache_path)
-    if (
-        isinstance(cached, dict)
-        and cached.get("receipt_no") == receipt_no
-        and cached.get("parser_revision") == _PARSER_REVISION
-        and isinstance(cached.get("html"), str)
-    ):
-        return cached["html"]
+    cache_dir = Path(cache_path).parent
+    try:
+        stored = filing_documents(cache_dir, [receipt_no], parser_revision=_PARSER_REVISION)
+    except AnalysisLakeUnavailable:
+        raise
+    except (RuntimeError, ValueError):
+        stored = {}  # a partition that cannot be read now: fetch (the write will say more)
+    if receipt_no in stored:
+        return stored[receipt_no]["document"]
     payload = get_bytes(_DOCUMENT_URL, {"crtfc_key": api_key, "rcept_no": receipt_no})
     html = extract_document_html(payload, receipt_no=receipt_no)
-    write_json(
-        cache_path,
-        {
-            "receipt_no": receipt_no,
-            "parser_revision": _PARSER_REVISION,
-            "source_sha256": hashlib.sha256(payload).hexdigest(),
-            "html": html,
-        },
+    store_filing_document(
+        cache_dir,
+        receipt_no,
+        parser_revision=_PARSER_REVISION,
+        document=html,
+        source_sha256=hashlib.sha256(payload).hexdigest(),
     )
     return html
 

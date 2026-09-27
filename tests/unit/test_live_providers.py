@@ -710,8 +710,8 @@ def test_governance_lane_shares_one_list_json_fetch_with_the_disclosure_lane(
     assert http.calls.count("elestock.json") == 1
     # 표제가 가리키지 않은 6개 endpoint 는 아예 부르지 않는다(콜 예산의 근거).
     assert not {"majorstock.json", "tsstkDpDecsn.json", "piicDecsn.json"} & set(http.calls)
-    # 구조화 캐시는 분석 producer 와 같은 요청키 파일명이다.
-    assert list(tmp_path.glob(f"dart_analysis_cache/governance_{_GOV_CORP}_elestock_*.json"))
+    # 구조화 캐시는 분석 producer 와 같은 요청키로 분석 lake provider_cache 에 남는다.
+    assert list((tmp_path / "lake/analysis/provider_cache/source=dart/kind=governance").glob("bucket=*/CURRENT"))
 
 
 def test_governance_lane_reuses_the_disclosure_corp_map(monkeypatch, tmp_path):

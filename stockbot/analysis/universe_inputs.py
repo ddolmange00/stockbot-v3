@@ -42,13 +42,13 @@ from stockbot.markets.kr.sources.dart_company_fundamentals import (
     parse_full_financial_statements,
     resolve_quarterly_cash_flow_basis,
 )
+from stockbot.shared.analysis_lake import cached_json, cached_json_many
 from stockbot.shared.contracts.company_analysis import (
     FINANCIAL_BALANCE_FIELDS,
     FINANCIAL_METRIC_FIELDS,
     FinancialPeriod,
     StatementScope,
 )
-from stockbot.shared.utils.atomic_json import read_json_or_none
 
 REFERENCE_DATASET = "instrument_reference"
 PERIODS_DATASET = "fundamental_periods"
@@ -351,34 +351,75 @@ def multi_account_reports(
     return MultiAccountSlot(reports=reports, skipped=skipped)
 
 
+def _full_report_key(corp_code: str, business_year: int, report_code: str, fs_div: str) -> str:
+    return f"financial_{corp_code}_{business_year}_{report_code}_{fs_div}"
+
+
+def _full_report_of(
+    cached: object, corp_code: str, business_year: int, report_code: str, fs_div: str
+) -> DartFinancialReport | None:
+    """한 캐시 항목 → 보고서(요청키가 다르거나 다른 보고서면 None)."""
+    if not isinstance(cached, dict) or not isinstance(cached.get("payload"), dict):
+        return None
+    if cached.get("request") != {
+        "corp_code": corp_code,
+        "business_year": business_year,
+        "report_code": report_code,
+        "fs_div": fs_div,
+    }:
+        return None
+    try:
+        report = parse_full_financial_statements(cached["payload"], requested_fs_div=fs_div)
+    except DartApiError:
+        return None
+    if report is not None and report.report_code == report_code and report.business_year == business_year:
+        return report
+    return None
+
+
 def cached_full_report(
     cache_dir: Path, corp_code: str, business_year: int, report_code: str
 ) -> DartFinancialReport | None:
     """구 데스크가 받아 둔 OpenDART 전체 재무제표 캐시만 읽는다(연결 → 별도 순서, 네트워크 0).
 
-    심층 분석(`produce_kr_company_analysis._load_report`)과 같은 파일·같은 순서·같은 요청키 검증이다. 캐시가 없거나
-    요청과 다른 보고서면 None — 받으러 가지 않는다(부족분은 다중회사 주요계정이 채운다).
+    심층 분석(`produce_kr_company_analysis._load_report`)과 같은 항목(분석 lake ``provider_cache`` 의
+    ``financial_*`` 키)·같은 순서·같은 요청키 검증이다. 캐시가 없거나 요청과 다른 보고서면 None —
+    받으러 가지 않는다(부족분은 다중회사 주요계정이 채운다).
     """
     for fs_div in ("CFS", "OFS"):
-        path = cache_dir / f"financial_{corp_code}_{business_year}_{report_code}_{fs_div}.json"
-        cached = read_json_or_none(path)
-        if not isinstance(cached, dict) or not isinstance(cached.get("payload"), dict):
-            continue
-        request = cached.get("request")
-        if request != {
-            "corp_code": corp_code,
-            "business_year": business_year,
-            "report_code": report_code,
-            "fs_div": fs_div,
-        }:
-            continue
-        try:
-            report = parse_full_financial_statements(cached["payload"], requested_fs_div=fs_div)
-        except DartApiError:
-            continue
-        if report is not None and report.report_code == report_code and report.business_year == business_year:
+        key = _full_report_key(corp_code, business_year, report_code, fs_div)
+        report = _full_report_of(
+            cached_json(Path(cache_dir) / f"{key}.json"), corp_code, business_year, report_code, fs_div
+        )
+        if report is not None:
             return report
     return None
+
+
+def cached_full_reports(
+    cache_dir: Path, wanted: Iterable[tuple[str, int, str]]
+) -> dict[tuple[str, int, str], DartFinancialReport]:
+    """:func:`cached_full_report` 를 여러 ``(corp_code, business_year, report_code)`` 에 한 번에 —
+    캐시 파티션마다 한 번 읽는다(전 종목 수집이 키마다 파티션을 다시 읽지 않게). 같은 선택 규칙
+    (연결 우선, 없으면 별도)."""
+    keys: dict[str, tuple[str, int, str, str]] = {}
+    for corp_code, business_year, report_code in wanted:
+        for fs_div in ("CFS", "OFS"):
+            keys[_full_report_key(corp_code, business_year, report_code, fs_div)] = (
+                corp_code, business_year, report_code, fs_div,
+            )
+    found: dict[tuple[str, int, str, str], DartFinancialReport] = {}
+    for key, cached in cached_json_many(cache_dir, keys):
+        corp_code, business_year, report_code, fs_div = keys[key]
+        report = _full_report_of(cached, corp_code, business_year, report_code, fs_div)
+        if report is not None:
+            found[(corp_code, business_year, report_code, fs_div)] = report
+    out: dict[tuple[str, int, str], DartFinancialReport] = {}
+    for (corp_code, business_year, report_code, fs_div), report in found.items():
+        slot = (corp_code, business_year, report_code)
+        if fs_div == "CFS" or slot not in out:
+            out[slot] = report
+    return out
 
 
 def dart_available_date(receipt_no: str) -> str | None:

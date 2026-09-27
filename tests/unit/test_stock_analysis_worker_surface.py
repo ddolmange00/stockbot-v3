@@ -27,6 +27,7 @@ from stockbot.shared.contracts.watchlist import (
 )
 from stockbot.shared.paths import external_broker_snapshot_path, watchlist_path
 from stockbot.shared.utils.atomic_json import write_json
+from tests.unit._analysis_lake import store_raw_filing_document
 
 
 def _worker_module():
@@ -241,12 +242,7 @@ def _filing_digest_fixture(tmp_path, receipts: int):
     for index in range(receipts):
         receipt = f"2026081200{index:04d}"
         html = f"<html><body><p>공시 본문 {index} 입니다.</p></body></html>"
-        write_json(cache_dir / f"doc_html_{receipt}.json", {
-            "receipt_no": receipt,
-            "parser_revision": "test",
-            "source_sha256": "0" * 64,
-            "html": html,
-        })
+        store_raw_filing_document(cache_dir, receipt, html, source_sha256="0" * 64)
         disclosures.append(DisclosureFact(
             receipt_no=receipt,
             title=f"공시 {index}",
@@ -392,13 +388,11 @@ def test_filing_digest_slot_ignores_a_document_the_analysis_did_not_pin(
         worker, "produce_filing_digest",
         lambda **_kwargs: pytest.fail("다른 원문 위에서 요약을 만들면 안 된다"),
     )
-    cached_path = next(cache_dir.glob("doc_html_*.json"))
-    write_json(cached_path, {
-        "receipt_no": cached_path.stem.removeprefix("doc_html_"),
-        "parser_revision": "test",
-        "source_sha256": "0" * 64,
-        "html": "<html><body><p>정정된 다른 원문입니다.</p></body></html>",
-    })
+    # A newer extraction of the same receipt (another parser revision) is another original.
+    store_raw_filing_document(
+        cache_dir, "20260812000000", "<html><body><p>정정된 다른 원문입니다.</p></body></html>",
+        parser_revision="test.v2", source_sha256="0" * 64,
+    )
 
     assert worker._refresh_filing_digest_once() is False
 
@@ -442,7 +436,7 @@ def test_fast_watchlist_feed_documents_are_summarized_before_analysis_catalog(
     receipt = "20260821000001"
     html = "<html><body><p>신규 공급계약 공시 본문</p></body></html>"
     fingerprint = document_fingerprint(html)
-    write_json(cache / f"doc_html_{receipt}.json", {"receipt_no": receipt, "html": html})
+    store_raw_filing_document(cache, receipt, html)
     write_json(watchlist_disclosures_path(observe), {
         "schema_version": "watchlist_disclosures.v1",
         "rows": [{

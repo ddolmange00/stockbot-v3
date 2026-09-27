@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from stockbot.markets.kr.sources.dart_client import DartApiError
+from stockbot.shared.analysis_lake import cached_json, store_cached_json
 from stockbot.shared.contracts.company_analysis import (
     FINANCIAL_METRIC_FIELDS,
     PERIOD_BASIS_ANNUAL,
@@ -23,7 +24,6 @@ from stockbot.shared.contracts.company_analysis import (
     FinancialPeriod,
     StatementScope,
 )
-from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 
 _STATUS_OK = "000"
 _STATUS_NO_DATA = "013"
@@ -249,7 +249,7 @@ def load_company_profile_cached(
     _required_text(corp_code, "corp_code")
     if len(cache_date) != 8 or not cache_date.isdigit():
         raise ValueError("cache_date must be YYYYMMDD")
-    cached = read_json_or_none(cache_path)
+    cached = cached_json(cache_path)
     if (
         isinstance(cached, dict)
         and cached.get("cache_date") == cache_date
@@ -262,7 +262,7 @@ def load_company_profile_cached(
             pass
     payload = get_json(_COMPANY_URL, {"crtfc_key": api_key, "corp_code": corp_code})
     profile = parse_company_profile(payload)
-    write_json(cache_path, {
+    store_cached_json(cache_path, {
         "cache_date": cache_date,
         "corp_code": corp_code,
         "payload": payload,
@@ -304,7 +304,7 @@ def load_full_financial_report_cached(
             return None
         return report
 
-    cached = read_json_or_none(cache_path)
+    cached = cached_json(cache_path)
     if (
         isinstance(cached, dict)
         and cached.get("request") == request_key
@@ -327,7 +327,7 @@ def load_full_financial_report_cached(
     # no-data(013)·code mismatch(None)는 캐시하지 않는다 — 당해연도 분기는 아직 미제출일 뿐 곧 나온다.
     # 영구 캐시하면 이후 실제 제출된 분기가 stale no-data 로 영영 가려진다(신선도 정직성 §D).
     if report is not None:
-        write_json(cache_path, {"request": request_key, "payload": payload})
+        store_cached_json(cache_path, {"request": request_key, "payload": payload})
     return report
 
 

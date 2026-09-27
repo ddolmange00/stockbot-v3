@@ -26,6 +26,9 @@
 //! | `analysis_universe` | `analysis_universe.v1` | [`crate::analysis_schema`] |
 //! | `analysis_evaluations` | `analysis_evaluations.v1` | [`crate::analysis_schema`] |
 //! | `analysis_deep` | `analysis_deep.v1` | [`crate::analysis_schema`] |
+//! | `filing_documents` | `filing_documents.v1` | [`crate::analysis_schema`] |
+//! | `filing_digests` | `filing_digests.v1` | [`crate::analysis_schema`] |
+//! | `provider_cache` | `provider_cache.v1` | [`crate::analysis_schema`] |
 //!
 //! Adding a version here is the deliberate act that makes a migration readable;
 //! it is not something a writer can do by writing a new string into a manifest.
@@ -51,10 +54,13 @@ use stock_domain::lake::FEATURES_DATASET;
 
 use crate::analysis_schema::{
     ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1, ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1,
-    ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1, FUNDAMENTAL_PERIODS_DATASET,
+    ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1, FILING_DIGESTS_DATASET, FILING_DIGESTS_V1,
+    FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET,
     FUNDAMENTAL_PERIODS_V1, INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1,
-    analysis_deep_schema_v1, analysis_evaluations_schema_v1, analysis_universe_schema_v1,
-    fundamental_periods_schema_v1, instrument_reference_schema_v1,
+    PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1, analysis_deep_schema_v1,
+    analysis_evaluations_schema_v1, analysis_universe_schema_v1, filing_digests_schema_v1,
+    filing_documents_schema_v1, fundamental_periods_schema_v1, instrument_reference_schema_v1,
+    provider_cache_schema_v1,
 };
 use crate::error::LakeError;
 
@@ -87,7 +93,7 @@ pub const CORPORATE_ACTIONS_V1: &str = "corporate_actions.v1";
 pub const QUOTES_V1: &str = "quotes.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 15] = [
+pub const KNOWN: [(&str, &[&str]); 18] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // The REST minute tape: the `bars` columns, one writer (the collector),
     // kept apart from `bars/…/tf=M1` whose writer is the provider backfill.
@@ -109,6 +115,9 @@ pub const KNOWN: [(&str, &[&str]); 15] = [
     (ANALYSIS_UNIVERSE_DATASET, &[ANALYSIS_UNIVERSE_V1]),
     (ANALYSIS_EVALUATIONS_DATASET, &[ANALYSIS_EVALUATIONS_V1]),
     (ANALYSIS_DEEP_DATASET, &[ANALYSIS_DEEP_V1]),
+    (FILING_DOCUMENTS_DATASET, &[FILING_DOCUMENTS_V1]),
+    (FILING_DIGESTS_DATASET, &[FILING_DIGESTS_V1]),
+    (PROVIDER_CACHE_DATASET, &[PROVIDER_CACHE_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -207,6 +216,9 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         }
         (ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1) => Ok(analysis_universe_schema_v1()),
         (ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1) => Ok(analysis_deep_schema_v1()),
+        (FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1) => Ok(filing_documents_schema_v1()),
+        (FILING_DIGESTS_DATASET, FILING_DIGESTS_V1) => Ok(filing_digests_schema_v1()),
+        (PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1) => Ok(provider_cache_schema_v1()),
         (ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1) => {
             Ok(analysis_evaluations_schema_v1())
         }

@@ -1,8 +1,10 @@
 """DART 공시 원문 → 로컬 LLM 다이제스트(요약 + 핵심 키워드) — DK-3 슬라이스 1.
 
 대표님 2026-08-16: *"공시데이터도 LLM이 읽거나 알아서 중요 단어 추출해서 핵심 내용 볼 수 있도록."*
-원문 캐시(``data/observe/dart_analysis_cache/doc_html_<rcept_no>.json``)는 이미 118MB 쌓여 있는데
-어떤 LLM 도 그것을 읽지 않았다. 이 모듈이 그 한 구간(원문 → 사람이 읽는 핵심)을 잇는다.
+원문 캐시(당시 ``data/observe/dart_analysis_cache/doc_html_<rcept_no>.json``, 지금은 분석 lake
+``filing_documents``)는 이미 118MB 쌓여 있는데 어떤 LLM 도 그것을 읽지 않았다. 이 모듈이 그 한
+구간(원문 → 사람이 읽는 핵심)을 잇는다. 레코드는 분석 lake ``filing_digests`` 에 남는다(접수번호당
+모든 레코드 보존, 읽을 때는 가장 나중에 쓰인 것).
 
 경계(설계로 못박은 것):
 
@@ -32,6 +34,11 @@ import httpx
 from stockbot.analysis.filing_intelligence import (
     _StructuralTextExtractor,  # 원문 구조 보존 추출 SSOT(표 행·섹션) — 사본 금지
 )
+from stockbot.shared.analysis_lake import (
+    AnalysisLakeUnavailable,
+    filing_digest_records,
+    store_filing_digest,
+)
 from stockbot.shared.contracts.company_analysis import (
     CompanyAnalysisContractError,
     FilingDigest,
@@ -42,7 +49,6 @@ from stockbot.shared.local_llm import (
     DEFAULT_LOCAL_LLM_MODEL,
     OLLAMA_CHAT_URL,
 )
-from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
 from stockbot.shared.utils.text_hygiene import injection_reason
 from stockbot.shared.utils.time_utils import utc_now_iso
 
@@ -75,11 +81,6 @@ _SYSTEM_PROMPT = """당신은 한국 공시(DART)를 읽는 애널리스트 보�
 - 다른 키를 추가하지 않는다."""
 
 ChatFn = Callable[[str, list[dict[str, str]], dict[str, Any]], Mapping[str, Any]]
-
-
-def digest_cache_path(document_cache_dir: str | Path, receipt_no: str) -> Path:
-    """원문 캐시(``doc_html_*.json``)와 같은 디렉터리의 형제 파일."""
-    return Path(document_cache_dir) / f"llm_digest_{receipt_no}.json"
 
 
 def document_fingerprint(document_html: str) -> str:
@@ -263,9 +264,13 @@ def _matching_record(
     model: str,
     prompt_revision: str,
 ) -> dict[str, Any] | None:
-    """같은 (원문·모델·프롬프트) 신원의 캐시 레코드. 하나라도 다르면 없는 것으로 본다."""
-    raw = read_json_state(digest_cache_path(document_cache_dir, receipt_no))
-    if raw is JsonStateRead.MISSING or raw is JsonStateRead.UNREADABLE:
+    """같은 (원문·모델·프롬프트) 신원의 저장 레코드(분석 lake ``filing_digests`` 의 가장 나중에 쓰인 것).
+    하나라도 다르거나 지금 읽지 못하면 없는 것으로 본다."""
+    try:
+        raw = filing_digest_records(document_cache_dir, [receipt_no]).get(receipt_no)
+    except AnalysisLakeUnavailable:
+        raise
+    except (RuntimeError, ValueError):
         return None
     if not isinstance(raw, dict):
         return None
@@ -392,7 +397,7 @@ def produce_filing_digest(
         receipt_no=receipt_no, source_doc_fingerprint=fingerprint, model=model,
         created_at=created_at, digest=digest, reject_reason=reject_reason,
     )
-    write_json(digest_cache_path(document_cache_dir, receipt_no), record)
+    store_filing_digest(document_cache_dir, record)
     return record
 
 
@@ -401,7 +406,6 @@ __all__ = [
     "FILING_DIGEST_PROMPT_REVISION",
     "FILING_DIGEST_SCHEMA_VERSION",
     "TRANSPORT_REJECT_PREFIX",
-    "digest_cache_path",
     "document_fingerprint",
     "filing_digest_status",
     "load_filing_digest",

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from collections.abc import Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -123,14 +124,190 @@ def stored_analysis_document(
     return raw if isinstance(raw, dict) else None
 
 
+# ── the deep producer's OpenDART cache (was ``<data>/observe/dart_analysis_cache/*.json``) ──────
+
+#: Folder name of the old OpenDART cache; the callers still name their cache by a path in it.
+DART_CACHE_DIRNAME = "dart_analysis_cache"
+#: ``source`` of the OpenDART entries in ``provider_cache.v1``.
+DART_SOURCE = "dart"
+
+
+def dart_cache_lake(cache_dir: str | Path) -> Path:
+    """The analysis lake holding the cache named by ``cache_dir``: the data root's lake for
+    ``<data>/observe/dart_analysis_cache``; a private one inside any other folder (a test's or a
+    tool's own cache folder — sharing a parent must not share a cache)."""
+    folder = Path(cache_dir)
+    if folder.name == DART_CACHE_DIRNAME:
+        return analysis_lake_dir(folder.parent)
+    return folder / "lake" / "analysis"
+
+
+def cached_json(cache_path: str | Path) -> Any | None:
+    """The cached response of ``<cache_dir>/<key>.json`` (``provider_cache.v1``, key = the file
+    stem), or ``None`` when absent or unreadable now (a miss: the caller fetches again)."""
+    path = Path(cache_path)
+    key = path.stem
+    try:
+        found = core("provider_cache_get").provider_cache_get(
+            str(dart_cache_lake(path.parent)), DART_SOURCE, [key]
+        )
+    except AnalysisLakeUnavailable:
+        raise
+    except (RuntimeError, ValueError) as exc:
+        log.warning("provider_cache_unreadable", extra={"key": key, "error": str(exc)[:200]})
+        return None
+    text = found.get(key)
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        log.warning("provider_cache_not_json", extra={"key": key})
+        return None
+
+
+def cached_json_many(cache_dir: str | Path, keys: Iterable[str]) -> Iterator[tuple[str, Any]]:
+    """``(key, cached response)`` of every stored key among ``keys`` (the cache named by
+    ``cache_dir``), one partition at a time — each partition is read once and only its matches
+    are held, so a bulk reader's memory is one partition. A partition that cannot be read now is
+    skipped (logged): its keys are misses."""
+    stockcore = core("provider_cache_partition")
+    lake = str(dart_cache_lake(cache_dir))
+    by_partition: dict[str, list[str]] = {}
+    for key in dict.fromkeys(keys):
+        by_partition.setdefault(stockcore.provider_cache_partition(DART_SOURCE, key), []).append(key)
+    for partition, wanted in sorted(by_partition.items()):
+        try:
+            found = stockcore.provider_cache_get(lake, DART_SOURCE, wanted)
+        except (RuntimeError, ValueError) as exc:
+            log.warning(
+                "provider_cache_unreadable", extra={"partition": partition, "error": str(exc)[:200]}
+            )
+            continue
+        for key, text in found.items():
+            try:
+                yield key, json.loads(text)
+            except ValueError:
+                log.warning("provider_cache_not_json", extra={"key": key})
+
+
+def store_cached_json(cache_path: str | Path, data: Any, *, writer: str = "dart_cache") -> None:
+    """Stores ``data`` as the cached response of ``<cache_dir>/<key>.json`` (replacing it)."""
+    from stockbot.shared.utils.atomic_json import json_document_text
+
+    path = Path(cache_path)
+    lake = dart_cache_lake(path.parent)
+    sys.audit(WRITE_AUDIT_EVENT, str(lake), "provider_cache", path.stem)
+    core("provider_cache_put").provider_cache_put(
+        str(lake), DART_SOURCE, path.stem, json_document_text(data), writer=writer
+    )
+
+
+def filing_documents(
+    cache_dir: str | Path,
+    receipts: list[str],
+    *,
+    parser_revision: str | None = None,
+    market: str = "KR",
+) -> dict[str, dict[str, Any]]:
+    """Newest stored original of each receipt (of ``parser_revision`` when given):
+    ``{receipt: {"parser_revision", "source_sha256", "document"}}``; absent receipts are absent.
+    A lake that cannot be read raises ``RuntimeError``."""
+    if not receipts:
+        return {}
+    return dict(core("filing_documents_get").filing_documents_get(
+        str(dart_cache_lake(cache_dir)), _market(market), list(receipts),
+        parser_revision=parser_revision,
+    ))
+
+
+def cached_filing_html(cache_path: str | Path) -> str | None:
+    """The stored original named the old way (``<cache_dir>/doc_html_<receipt>.json``), any parser
+    revision, or ``None`` when absent, empty or unreadable now — for readers that never fetch."""
+    path = Path(cache_path)
+    receipt = path.stem.removeprefix("doc_html_")
+    try:
+        found = filing_documents(path.parent, [receipt])
+    except AnalysisLakeUnavailable:
+        raise
+    except (RuntimeError, ValueError) as exc:
+        log.warning("filing_document_unreadable", extra={"receipt": receipt, "error": str(exc)[:200]})
+        return None
+    html = (found.get(receipt) or {}).get("document")
+    return html if isinstance(html, str) and html.strip() else None
+
+
+def store_filing_document(
+    cache_dir: str | Path,
+    receipt_no: str,
+    *,
+    parser_revision: str,
+    document: str,
+    source_sha256: str | None,
+    market: str = "KR",
+    writer: str = "dart_document",
+) -> None:
+    """Stores one extracted original (a receipt + parser revision already stored adds nothing)."""
+    lake = dart_cache_lake(cache_dir)
+    sys.audit(WRITE_AUDIT_EVENT, str(lake), "filing_documents", receipt_no)
+    core("filing_document_put").filing_document_put(
+        str(lake), _market(market), receipt_no, parser_revision, document,
+        source_sha256=source_sha256, writer=writer,
+    )
+
+
+def filing_digest_records(
+    cache_dir: str | Path, receipts: list[str], *, market: str = "KR"
+) -> dict[str, dict[str, Any]]:
+    """Latest written digest record of each receipt (parsed), absent receipts absent."""
+    if not receipts:
+        return {}
+    found = core("filing_digests_get").filing_digests_get(
+        str(dart_cache_lake(cache_dir)), _market(market), list(receipts)
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for receipt, text in found.items():
+        try:
+            record = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(record, dict):
+            out[receipt] = record
+    return out
+
+
+def store_filing_digest(
+    cache_dir: str | Path, record: dict[str, Any], *, market: str = "KR",
+    writer: str = "filing_digest",
+) -> None:
+    """Stores one digest record (every record is kept; readers take the latest written)."""
+    from stockbot.shared.utils.atomic_json import json_document_text
+
+    lake = dart_cache_lake(cache_dir)
+    sys.audit(WRITE_AUDIT_EVENT, str(lake), "filing_digests", str(record.get("receipt_no")))
+    core("filing_digest_put").filing_digest_put(
+        str(lake), _market(market), json_document_text(record), writer=writer
+    )
+
+
 __all__ = [
     "ANALYSIS_MARKETS",
+    "DART_CACHE_DIRNAME",
     "WRITE_AUDIT_EVENT",
     "AnalysisLakeUnavailable",
+    "cached_filing_html",
+    "cached_json",
+    "cached_json_many",
     "core",
+    "dart_cache_lake",
     "deep_index",
     "deep_put",
     "deep_text",
     "deep_texts",
+    "filing_digest_records",
+    "filing_documents",
+    "store_cached_json",
+    "store_filing_digest",
+    "store_filing_document",
     "stored_analysis_document",
 ]

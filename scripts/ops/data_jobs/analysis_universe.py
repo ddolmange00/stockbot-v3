@@ -13,7 +13,7 @@
 
 1. **재고 먼저**(읽기만, 원본 수정 0) — KR: KIS 업종 마스터(``state/kis_sector_master.json``+이름) · KIS 밸류 마스터
    (``state/kis_value_master.json``) · DART 고유번호 캐시 · 구 데스크 OpenDART 전체 재무제표 캐시
-   (``observe/dart_analysis_cache/financial_*``). US: NASDAQ 명부(``state/us_universe_master.json``) · 스크리너 캐시 ·
+   (분석 lake ``provider_cache`` 의 ``financial_*``, 옛 ``observe/dart_analysis_cache/financial_*``). US: NASDAQ 명부(``state/us_universe_master.json``) · 스크리너 캐시 ·
    SEC CIK 맵 · SEC compact 재무(``us/observe/sec_facts``) · 심층 분석 정본의 SEC 재무 기간.
 2. **부족분만 일괄 원천** — KR: KRX Open API 일별(유가·코스닥 2콜 = 전 종목 상장주식수·시가총액) · OpenDART 다중회사
    주요계정(``fnlttMultiAcnt``, 1콜 = 100사, 보고서 슬롯마다 ~28콜; 재무제표 캐시가 없는 보고서만 쓴다). US: SEC
@@ -217,7 +217,6 @@ def kr_collect(
         load_cached_taxonomy,
         load_value_master_cache,
     )
-    from stockbot.shared.utils.atomic_json import read_json_or_none
 
     counts: dict[str, int] = {}
     state = data_root / "state"
@@ -228,7 +227,9 @@ def kr_collect(
 
     taxonomy = load_cached_taxonomy(state)
     value = load_value_master_cache(state / "kis_value_master.json")
-    corp = read_json_or_none(cache_dir / "corp_codes.json")
+    from stockbot.shared.analysis_lake import cached_json
+
+    corp = cached_json(cache_dir / "corp_codes.json")
     corp_map: dict[str, str] = dict((corp or {}).get("mapping") or {}) if isinstance(corp, dict) else {}
     corp_date = str((corp or {}).get("date") or "") if isinstance(corp, dict) else ""
     lake = lake_recent_instruments(data_root / "lake" / "canonical", "KR", today)
@@ -354,6 +355,10 @@ def kr_collect(
         cached = ui.load_multi_slot(conn, year, code)
         if cached:
             multi[(year, code)] = ui.multi_account_reports(cached[0], business_year=year, report_code=code)
+    full_reports = ui.cached_full_reports(
+        cache_dir,
+        [(corp_map[s], year, code) for s in sorted(universe) if s in corp_map for year, code, _end in slots],
+    )
     period_rows: list[dict[str, Any]] = []
     full_used = multi_used = companies_with = 0
     failed_normalize: dict[str, int] = {}
@@ -364,7 +369,7 @@ def kr_collect(
         candidates: list[list[tuple[Any, str]]] = []
         for year, code, _end in slots:
             choices: list[tuple[Any, str]] = []
-            full = ui.cached_full_report(cache_dir, corp_code, year, code)
+            full = full_reports.get((corp_code, year, code))
             if full is not None:
                 choices.append((full, ui.SRC_DART_FULL))
             slot = multi.get((year, code))

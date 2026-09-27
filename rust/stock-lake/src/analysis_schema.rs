@@ -1,4 +1,5 @@
-//! The four analysis-universe datasets (`rust/stock-analysis`, `plan/UI.md` §19 "1단").
+//! The analysis lake datasets (`rust/stock-analysis`, `plan/UI.md` §19 "1단") — the stage-1 inputs and results,
+//! the deep analyses, and the disclosure documents, digests and provider responses the deep producer keeps.
 //!
 //! They live under their own lake root (`data/lake/analysis`), beside `canonical` and
 //! `features`, because their identity column is the **raw venue ticker** of the bars they are
@@ -19,10 +20,26 @@
 //! | `analysis_universe` | `analysis_universe.v1` | instrument · as-of date | `market=<M>/date=<YYYY-MM-DD>` |
 //! | `analysis_evaluations` | `analysis_evaluations.v1` | instrument · as-of date · metric | `market=<M>/date=<YYYY-MM-DD>` |
 //! | `analysis_deep` | `analysis_deep.v1` | instrument · analysis id | `market=<M>/bucket=<NN>` (symbol bucket, `stock_analysis::deep::bucket_of`) |
+//! | `filing_documents` | `filing_documents.v1` | receipt · parser revision | `market=<M>/bucket=<NNNN>` (receipt hash, 1,024) |
+//! | `filing_digests` | `filing_digests.v1` | receipt · record sha256 | `market=<M>/month=<YYYY-MM>` |
+//! | `provider_cache` | `provider_cache.v1` | cache key (replaced when written again) | `source=<S>/kind=<K>/bucket=<NNNN>` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
 
+/// Original disclosure documents (OpenDART `document.xml`, extracted), one row per receipt and
+/// parser revision.
+pub const FILING_DOCUMENTS_DATASET: &str = "filing_documents";
+/// First contract of [`FILING_DOCUMENTS_DATASET`].
+pub const FILING_DOCUMENTS_V1: &str = "filing_documents.v1";
+/// Local-LLM digests of disclosure documents, one row per receipt and record.
+pub const FILING_DIGESTS_DATASET: &str = "filing_digests";
+/// First contract of [`FILING_DIGESTS_DATASET`].
+pub const FILING_DIGESTS_V1: &str = "filing_digests.v1";
+/// Provider response cache (OpenDART list/statement/governance responses), one row per key.
+pub const PROVIDER_CACHE_DATASET: &str = "provider_cache";
+/// First contract of [`PROVIDER_CACHE_DATASET`].
+pub const PROVIDER_CACHE_V1: &str = "provider_cache.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -330,6 +347,77 @@ pub fn analysis_deep_schema_v1() -> Schema {
         Field::new("source_mtime_ns", DataType::Int64, true),
         Field::new("imported_at_ns", DataType::Int64, false),
         utf8("document", false),
+    ])
+}
+
+/// `filing_documents.v1` — one disclosure's original document as the producer extracted it
+/// (`stockbot/markets/kr/sources/dart_document_metrics.py`), partition
+/// `market=<M>/bucket=<NNNN>` (receipt-number hash — filing days are too skewed to partition by).
+///
+/// `document` is the extracted text verbatim, `source_sha256` the sha256 of the provider bytes it
+/// was extracted from (`None` when the old cache did not record it), `extra` any other fields of
+/// the old cache record as a JSON object. A document extracted by another parser revision is
+/// another row of the same receipt.
+pub fn filing_documents_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("receipt_no", false),
+        utf8("market", false),
+        Field::new("receipt_date", DataType::Date32, false),
+        utf8("parser_revision", false),
+        utf8("source_sha256", true),
+        utf8("document", false),
+        utf8("extra", true),
+        utf8("source_path", false),
+        utf8("source_file_sha256", true),
+        Field::new("source_mtime_ns", DataType::Int64, true),
+        Field::new("written_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `filing_digests.v1` — one local-LLM digest record of a disclosure
+/// (`stockbot/analysis/filing_digest.py`, `filing_llm_digest.v1`), partition
+/// `market=<M>/month=<YYYY-MM>`.
+///
+/// `record` is the record verbatim (JSON text); the identity the producer matches on
+/// (`source_doc_fingerprint`, `model`, `prompt_revision`), its time and outcome and the digest
+/// object are columns so a reader selects without parsing every record.
+pub fn filing_digests_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("receipt_no", false),
+        utf8("market", false),
+        Field::new("receipt_date", DataType::Date32, false),
+        utf8("schema_version", true),
+        utf8("source_doc_fingerprint", true),
+        utf8("model", true),
+        utf8("prompt_revision", true),
+        utf8("created_at", true),
+        utf8("status", true),
+        utf8("digest", true),
+        utf8("record", false),
+        utf8("record_sha256", false),
+        utf8("source_path", false),
+        Field::new("source_mtime_ns", DataType::Int64, true),
+        Field::new("written_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `provider_cache.v1` — one cached provider response (the producer's own request cache: OpenDART
+/// statements, disclosure lists, governance and structured-risk responses, corp codes), partition
+/// `source=<S>/kind=<K>/bucket=<NNNN>`.
+///
+/// A cache, not a ledger: a key written again replaces its row (`written_at_ns` says when).
+/// `record` is the cached JSON verbatim.
+pub fn provider_cache_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("source", false),
+        utf8("kind", false),
+        utf8("cache_key", false),
+        utf8("record", false),
+        utf8("record_sha256", false),
+        Field::new("record_bytes", DataType::Int64, false),
+        utf8("source_path", false),
+        Field::new("source_mtime_ns", DataType::Int64, true),
+        Field::new("written_at_ns", DataType::Int64, false),
     ])
 }
 

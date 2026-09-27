@@ -24,6 +24,23 @@ def require_lake_binding() -> None:
         pytest.skip("stockcore without the analysis lake binding")
 
 
+def store_raw_filing_document(
+    cache_dir: str | Path,
+    receipt_no: str,
+    html: str,
+    *,
+    parser_revision: str = "test",
+    source_sha256: str | None = None,
+) -> None:
+    """Stores an extracted original as ``load_document_html_cached`` does (the cache folder names
+    the lake, ``analysis_lake.dart_cache_lake``)."""
+    require_lake_binding()
+    analysis_lake.store_filing_document(
+        cache_dir, receipt_no, parser_revision=parser_revision, document=html,
+        source_sha256=source_sha256,
+    )
+
+
 def store_raw_analysis(
     observe_dir: str | Path,
     market: str,

@@ -23,8 +23,8 @@ PDF 를 `data/inbox/reports/` 에 넣거나(데스크 업로드도 같은 자리
 `processed/` 로 이동하며 PDF 값은 KIS 컨센서스와 합산하지 않는다.
 
 DK-3(2026-08-16): **DART 공시 원문 다이제스트**도 이 워커의 데몬 슬롯이 만든다 — 분석이 이미
-받아둔 원문 캐시(`data/observe/dart_analysis_cache/doc_html_*.json`)를 로컬 Ollama 가 읽어
-요약·키워드를 같은 디렉터리(`llm_digest_*.json`)에 남긴다. DART·KIS 호출 0(캐시만 읽음) ·
+받아둔 원문(분석 lake `filing_documents`)을 로컬 Ollama 가 읽어
+요약·키워드를 분석 lake `filing_digests` 에 남긴다. DART·KIS 호출 0(캐시만 읽음) ·
 사이클당 3건 · 산출은 표시/프롬프트용 서술이며 risk_level·차단 사유 같은 판정 축에 관여하지 않는다.
 
 DK-1(2026-08-17): **데스크 EVALUATE_SCENARIOS 요청**도 이 워커의 데몬 슬롯이 드레인한다 — 데스크
@@ -1781,29 +1781,23 @@ def _start_watchlist_disclosures() -> threading.Thread:
 
 
 def _cached_document_html(path: Path) -> str | None:
-    """캐시된 DART 원문 HTML. 파일 부재·손상은 None(다음 주기 재시도) — 워커를 죽이지 않는다."""
-    try:
-        cached = read_json_or_none(path)
-    except (OSError, ValueError):
-        return None
-    if not isinstance(cached, dict):
-        return None
-    html = cached.get("html")
-    return html if isinstance(html, str) and html.strip() else None
+    """저장된 DART 원문 HTML(분석 lake ``filing_documents``, 옛 캐시 경로로 지정). 부재·판독 불가는
+    None(다음 주기 재시도) — 워커를 죽이지 않는다."""
+    from stockbot.shared.analysis_lake import cached_filing_html
+
+    return cached_filing_html(path)
 
 
 def _refresh_filing_digest_once(limit: int = _FILING_DIGEST_PER_CYCLE) -> bool:
     """DK-3: 이미 캐시된 DART 공시 원문을 로컬 LLM 이 읽어 요약·키워드를 만든다.
 
-    **DART·KIS 무접촉** — 원문은 분석이 이미 받아둔 ``doc_html_*.json`` 만 읽는다(공시 API 콜 0).
+    **DART·KIS 무접촉** — 원문은 분석이 이미 받아둔 원문(분석 lake ``filing_documents``)만 읽는다(공시 API 콜 0).
     사이클당 최대 ``limit`` 건만 처리한다: 14b 요약 1건이 수십 초라, 몰아 처리하면 그동안 다른
     데스크 슬롯이 굶는다. 로컬 LLM 이 응답하지 않으면 그 사이클을 즉시 접고(캐시 오염 0) 다음
     주기에 다시 시도한다.
     """
     _state_dir, observe_dir, _ledger_dir = worker_dirs()
-    cache_dir = observe_dir / "dart_analysis_cache"
-    if not cache_dir.exists():
-        return False
+    cache_dir = observe_dir / "dart_analysis_cache"  # names the lake (analysis_lake.dart_cache_lake)
     catalog = CompanyAnalysisStore(observe_dir).load_all()
     produced = 0
     seen: set[str] = set()

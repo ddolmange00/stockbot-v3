@@ -16,6 +16,7 @@ from stockbot.markets.kr.sources.dart_client import (
     parse_corp_code_zip,
     parse_disclosure_list,
 )
+from stockbot.shared.analysis_lake import store_cached_json
 
 
 def _corp_zip(entries, *, name="CORPCODE.xml", extra=None):
@@ -195,7 +196,7 @@ def test_load_dart_corp_code_map_keeps_alphanumeric_krx_codes_across_the_cache(t
 
 def test_load_dart_corp_code_map_refetches_corrupt_or_wrong_date_cache(tmp_path):
     cache = tmp_path / "corp_codes.json"
-    cache.write_text('{"date":"20260729","mapping":{"bad":"value"}}')
+    store_cached_json(cache, {"date": "20260729", "mapping": {"bad": "value"}})  # the lake entry
     calls = 0
 
     def get_bytes(_url, _params):

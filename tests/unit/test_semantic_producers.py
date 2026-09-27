@@ -34,6 +34,7 @@ from stockbot.analysis.semantic.source_fetch import (
     fetch_allowlisted,
 )
 from stockbot.market_data.macro_release_store import MacroReleaseStore
+from tests.unit._analysis_lake import store_raw_filing_document
 
 REPO = Path(__file__).resolve().parents[2]
 FIX = Path(__file__).resolve().parent / "fixtures" / "semantic"
@@ -255,11 +256,10 @@ def _feed(observe: Path) -> None:
     (observe / "watchlist_disclosures.json").write_text(json.dumps(
         {"schema_version": "watchlist_disclosures.v1", "status": "LIVE", "fetched_at_utc": "2026-09-23T02:55:00+00:00",
          "rows": rows}, ensure_ascii=False), encoding="utf-8")
-    cache = observe / "dart_analysis_cache"
-    cache.mkdir(parents=True, exist_ok=True)
-    (cache / "doc_html_20260722000001.json").write_text(json.dumps(
-        {"receipt_no": "20260722000001", "parser_revision": "x", "source_sha256": "0" * 64,
-         "html": DART_DOC.read_text(encoding="utf-8")}, ensure_ascii=False), encoding="utf-8")
+    store_raw_filing_document(
+        observe / "dart_analysis_cache", "20260722000001", DART_DOC.read_text(encoding="utf-8"),
+        parser_revision="x", source_sha256="0" * 64,
+    )
 
 
 def _sec_get(requested: list):

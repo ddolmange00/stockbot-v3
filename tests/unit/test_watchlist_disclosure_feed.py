@@ -18,6 +18,7 @@ from stockbot.markets.kr.sources.dart_client import DartApiError
 from stockbot.shared.paths import watchlist_disclosures_path
 from stockbot.shared.utils.atomic_json import write_json
 from stockbot.surface.surface_export import _read_watchlist_disclosures
+from tests.unit._analysis_lake import store_raw_filing_document
 
 
 def _dart_row(
@@ -347,7 +348,7 @@ def test_surface_projection_attaches_only_matching_cached_llm_digest(tmp_path) -
     html = "<html><body><p>계약금액 1,000억원의 공급계약입니다.</p></body></html>"
     fingerprint = document_fingerprint(html)
     cache = tmp_path / "dart_analysis_cache"
-    write_json(cache / f"doc_html_{receipt}.json", {"receipt_no": receipt, "html": html})
+    store_raw_filing_document(cache, receipt, html)
     produce_filing_digest(
         receipt_no=receipt,
         document_html=html,

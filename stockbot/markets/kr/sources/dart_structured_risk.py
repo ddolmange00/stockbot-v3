@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from stockbot.markets.kr.signals.dart_disclosure import DisclosureRecord
-from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
+from stockbot.shared.analysis_lake import cached_json, store_cached_json
 
 _BASE_URL = "https://opendart.fss.or.kr/api"
 _STATUS_OK = "000"
@@ -157,11 +157,9 @@ def _request_payload(
             f"{endpoint}|{request}".encode()
         ).hexdigest()[:24]
         cache_path = Path(cache_dir) / f"structured_{endpoint}_{digest}.json"
-        cached = read_json_state(cache_path)
+        cached = cached_json(cache_path)
         if (
-            cached is not JsonStateRead.MISSING
-            and cached is not JsonStateRead.UNREADABLE
-            and isinstance(cached, dict)
+            isinstance(cached, dict)
             and cached.get("endpoint") == endpoint
             and cached.get("request") == request
             and isinstance(cached.get("payload"), dict)
@@ -175,7 +173,7 @@ def _request_payload(
         if not isinstance(payload, dict):
             raise DartStructuredApiError(f"{endpoint}: payload is not an object")
         if cache_path is not None:
-            write_json(cache_path, {
+            store_cached_json(cache_path, {
                 "endpoint": endpoint, "request": request, "payload": payload,
             })
     status = payload.get("status")

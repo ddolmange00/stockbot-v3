@@ -7,12 +7,13 @@
 //! runs under the partition lock from read to commit, so two producers writing the same partition
 //! serialise instead of losing a row to a compare-and-swap race.
 //!
-//! Rows are never dropped: the next generation holds every committed row (checked) plus the rows
-//! whose key is new. A superseded generation therefore holds nothing the current one lacks, and
-//! [`append`] collects the ones past the lake's reader grace (the generation it just superseded is
-//! kept until the next append, so a reader that resolved it a moment ago still finds its files).
+//! [`append`] never drops a row: the next generation holds every committed row plus the rows whose
+//! key is new, so a superseded generation holds nothing the current one lacks. [`upsert`] is the
+//! cache variant (a key written again replaces its row). Both collect the superseded generations
+//! past the lake's reader grace (the one just superseded is kept until the next write, so a reader
+//! that resolved it a moment ago still finds its files).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 
 use arrow::array::RecordBatch;
@@ -35,6 +36,11 @@ const QUARANTINE_GRACE_NS: i64 = 7 * 24 * 3_600 * 1_000_000_000;
 pub trait DocRow: Sized + Clone {
     /// The commit key of the row (unique within its partition).
     fn key(&self) -> String;
+    /// Content address of the row's payload when the dataset keeps one — an [`upsert`] of the
+    /// same key and content is no change (append-only datasets need none).
+    fn digest(&self) -> Option<&str> {
+        None
+    }
     /// Sort order of the committed file.
     fn order(&self) -> (String, i64);
     /// Rows → one batch of the dataset schema.
@@ -61,7 +67,9 @@ pub struct AppendOutcome {
     pub partition: String,
     /// Rows whose key was new.
     pub added: usize,
-    /// Rows already committed (same key).
+    /// Rows that replaced a committed row of the same key ([`upsert`] only).
+    pub replaced: usize,
+    /// Rows already committed (same key; with [`upsert`], same key and content).
     pub unchanged: usize,
     /// Rows in the partition after the append.
     pub rows: usize,
@@ -115,6 +123,29 @@ pub fn append<R: DocRow>(
     incoming: Vec<R>,
     now_ns: i64,
 ) -> Result<AppendOutcome> {
+    write(lake, spec, partition, incoming, now_ns, false)
+}
+
+/// Writes `incoming` to `partition` as a cache does: a row whose key is committed with other
+/// content replaces that row (the last of `incoming` wins); same key and content adds nothing.
+pub fn upsert<R: DocRow>(
+    lake: &Path,
+    spec: &DocSpec,
+    partition: &str,
+    incoming: Vec<R>,
+    now_ns: i64,
+) -> Result<AppendOutcome> {
+    write(lake, spec, partition, incoming, now_ns, true)
+}
+
+fn write<R: DocRow>(
+    lake: &Path,
+    spec: &DocSpec,
+    partition: &str,
+    incoming: Vec<R>,
+    now_ns: i64,
+    replace: bool,
+) -> Result<AppendOutcome> {
     let dir = layout::partition_dir(lake, spec.dataset, partition)?;
     let lock = PartitionLock::acquire(&dir, WRITER_ID, layout::LOCK_WAIT)?;
     let (generation, mut rows) = read::<R>(lake, spec, partition)?;
@@ -123,18 +154,28 @@ pub fn append<R: DocRow>(
         generation,
         ..AppendOutcome::default()
     };
-    let mut known: HashSet<String> = rows.iter().map(DocRow::key).collect();
+    let mut at: HashMap<String, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| (row.key(), i))
+        .collect();
     let committed = rows.len();
     for row in incoming {
-        if known.insert(row.key()) {
-            rows.push(row);
-            outcome.added += 1;
-        } else {
-            outcome.unchanged += 1;
+        match at.get(&row.key()) {
+            None => {
+                at.insert(row.key(), rows.len());
+                rows.push(row);
+                outcome.added += 1;
+            }
+            Some(&i) if replace && rows[i].digest() != row.digest() => {
+                rows[i] = row;
+                outcome.replaced += 1;
+            }
+            Some(_) => outcome.unchanged += 1,
         }
     }
     outcome.rows = rows.len();
-    if outcome.added == 0 {
+    if outcome.added == 0 && outcome.replaced == 0 {
         drop(lock);
         return Ok(outcome);
     }
@@ -173,6 +214,32 @@ pub fn append<R: DocRow>(
         Err(error) => outcome.gc_error = Some(error.to_string()),
     }
     Ok(outcome)
+}
+
+/// FNV-1a (32 bit) of `bytes` — the bucket hash of the document datasets (stable across builds
+/// and platforms; changing it moves rows to other partitions).
+pub fn fnv1a32(bytes: impl IntoIterator<Item = u8>) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in bytes {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+/// sha256 of `bytes`, lower-case hex.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// mtime of a file, UTC ns (`None` when it cannot be read).
+pub fn mtime_ns(path: &Path) -> Option<i64> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
 }
 
 /// Committed partitions of a dataset one level below `prefix` (e.g. the bucket or date

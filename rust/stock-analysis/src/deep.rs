@@ -89,6 +89,10 @@ impl DocRow for DeepRow {
         format!("{}\u{1f}{}", self.instrument_id, self.analysis_id)
     }
 
+    fn digest(&self) -> Option<&str> {
+        Some(&self.source_sha256)
+    }
+
     fn order(&self) -> (String, i64) {
         (self.instrument_id.clone(), self.pit_cutoff_ns)
     }

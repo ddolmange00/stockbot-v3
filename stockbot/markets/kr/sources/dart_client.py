@@ -27,7 +27,7 @@ from stockbot.markets.kr.signals.dart_disclosure import (
     assess_recent_disclosures,
 )
 from stockbot.markets.kr.sources.dart_structured_risk import load_dart_structured_risk
-from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.analysis_lake import cached_json, store_cached_json
 from stockbot.shared.utils.logging import get_logger
 
 # DART URL 쿼리스트링에 crtfc_key 가 그대로 들어간다 — httpx 요청 라인 INFO 로깅을 모듈 차원에서
@@ -231,7 +231,7 @@ def load_dart_corp_code_map(
     """
     if len(today_yyyymmdd) != 8 or not today_yyyymmdd.isdigit():
         raise ValueError("today_yyyymmdd must be YYYYMMDD")
-    cached = read_json_or_none(cache_path)
+    cached = cached_json(cache_path)
     if isinstance(cached, dict) and cached.get("date") == today_yyyymmdd:
         raw_mapping = cached.get("mapping")
         if isinstance(raw_mapping, dict):
@@ -249,7 +249,7 @@ def load_dart_corp_code_map(
                 return mapping
     mapping = fetch_corp_code_map(get_bytes, api_key)
     if mapping:
-        write_json(cache_path, {"date": today_yyyymmdd, "mapping": mapping})
+        store_cached_json(cache_path, {"date": today_yyyymmdd, "mapping": mapping})
     return mapping
 
 
@@ -287,7 +287,7 @@ def load_disclosure_list_cached(
     if bgn_de > end_de:
         raise ValueError("bgn_de cannot exceed end_de")
 
-    cached = read_json_or_none(cache_path)
+    cached = cached_json(cache_path)
     if (
         isinstance(cached, dict)
         and cached.get("corp_code") == corp_code
@@ -323,7 +323,7 @@ def load_disclosure_list_cached(
             return records
 
     records = fetch_disclosure_list(get_json, api_key, corp_code, bgn_de, end_de)
-    write_json(cache_path, {
+    store_cached_json(cache_path, {
         "corp_code": corp_code,
         "bgn_de": bgn_de,
         "end_de": end_de,

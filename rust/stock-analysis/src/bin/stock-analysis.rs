@@ -8,6 +8,13 @@
 //! stock-analysis stats   --market KR|US --data-root <data>
 //! stock-analysis convert-deep --market KR|US --data-root <data>   (observe/company_analysis JSON + the per-market layout → analysis_deep buckets)
 //! stock-analysis verify-deep  --market KR|US --data-root <data>   (old JSON files / per-market rows all in the buckets byte for byte; exit 2 if not)
+//! stock-analysis convert-filings --market KR --data-root <data>   (dart_analysis_cache doc_html_* / llm_digest_* → filing_documents / filing_digests)
+//! stock-analysis verify-filings  --market KR --data-root <data>   (every old document / digest file in the lake; exit 2 if not)
+//! stock-analysis convert-cache   --data-root <data>               (the other dart_analysis_cache responses → provider_cache)
+//! stock-analysis verify-cache    --data-root <data>               (every old response file in the lake byte for byte; exit 2 if not)
+//!
+//! `--lake-root <dir>` writes/reads another analysis lake than `<data>/lake/analysis` (a conversion
+//! rehearsal reads the real old files and writes an isolated lake).
 //! ```
 //!
 //! Reads `<data>/lake/canonical` (bars) and `<data>/state/analysis_universe/<M>.sqlite` (the
@@ -37,6 +44,16 @@ struct Args {
     staging: Option<PathBuf>,
     months: usize,
     symbol: Option<String>,
+    lake_root: Option<PathBuf>,
+}
+
+impl Args {
+    /// The analysis lake: `--lake-root`, else `<data-root>/lake/analysis`.
+    fn lake(&self) -> PathBuf {
+        self.lake_root
+            .clone()
+            .unwrap_or_else(|| self.data_root.join(ANALYSIS_LAKE))
+    }
 }
 
 fn usage() -> ExitCode {
@@ -57,6 +74,7 @@ fn parse() -> Option<Args> {
         staging: None,
         months: 26,
         symbol: None,
+        lake_root: None,
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -66,6 +84,7 @@ fn parse() -> Option<Args> {
             "--staging" => args.staging = Some(PathBuf::from(value)),
             "--months" => args.months = value.parse().ok()?,
             "--symbol" => args.symbol = Some(value),
+            "--lake-root" => args.lake_root = Some(PathBuf::from(value)),
             _ => return None,
         }
     }
@@ -129,7 +148,7 @@ fn ingest(args: &Args) -> Result<(), (u8, String)> {
         periods.len(),
         started.elapsed().as_secs_f64()
     ));
-    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let lake = args.lake();
     for report in
         ingest_reference(&lake, &args.market, &references).map_err(|e| (3, e.to_string()))?
     {
@@ -177,7 +196,7 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
         bars.skipped_months,
         started.elapsed().as_secs_f64()
     ));
-    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let lake = args.lake();
     let benchmark = lake_closes(&bars, tz, lake_benchmark(market));
     let benchmark_kosdaq = if market == "KR" {
         index_cache_closes(
@@ -250,7 +269,7 @@ fn show(args: &Args) -> Result<(), (u8, String)> {
     let Some(symbol) = &args.symbol else {
         return Err((1, "--symbol is required".into()));
     };
-    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let lake = args.lake();
     let snapshot = Snapshot::load(&lake, &args.market)
         .map_err(|e| (2, e.to_string()))?
         .ok_or((2, "no analysis_universe partition".to_string()))?;
@@ -287,7 +306,7 @@ fn show(args: &Args) -> Result<(), (u8, String)> {
 
 fn convert_deep(args: &Args) -> Result<(), (u8, String)> {
     let started = Instant::now();
-    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let lake = args.lake();
     let report = stock_analysis::deep::convert(&args.data_root, &lake, &args.market, now_ns())
         .map_err(|e| (3, e.to_string()))?;
     log(&format!(
@@ -309,7 +328,7 @@ fn convert_deep(args: &Args) -> Result<(), (u8, String)> {
 }
 
 fn verify_deep(args: &Args) -> Result<(), (u8, String)> {
-    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let lake = args.lake();
     let report = stock_analysis::deep::verify(&args.data_root, &lake, &args.market)
         .map_err(|e| (2, e.to_string()))?;
     let bytes: u64 = report.files_in_lake.iter().map(|(_, n)| n).sum();
@@ -345,9 +364,108 @@ fn verify_deep(args: &Args) -> Result<(), (u8, String)> {
     }
 }
 
+fn convert_filings(args: &Args) -> Result<(), (u8, String)> {
+    let started = Instant::now();
+    let report = stock_analysis::filings::convert(&args.data_root, &args.lake(), &args.market)
+        .map_err(|e| (3, e.to_string()))?;
+    log(&format!(
+        "convert-filings {} documents={} ({} bytes) digests={} ({} bytes) added={} unchanged={} refused={} partitions={} ({:.2}s)",
+        args.market,
+        report.document_files,
+        report.document_bytes,
+        report.digest_files,
+        report.digest_bytes,
+        report.added,
+        report.unchanged,
+        report.refused.len(),
+        report.partitions,
+        started.elapsed().as_secs_f64()
+    ));
+    for (name, why) in report.refused.iter().take(20) {
+        log(&format!("  refused {name}: {why}"));
+    }
+    Ok(())
+}
+
+fn verify_filings(args: &Args) -> Result<(), (u8, String)> {
+    let started = Instant::now();
+    let report = stock_analysis::filings::verify(&args.data_root, &args.lake(), &args.market)
+        .map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "verify-filings {} documents={} ({} bytes) digests={} ({} bytes) not_in_lake={} partitions={} ({:.2}s)",
+        args.market,
+        report.document_files,
+        report.document_bytes,
+        report.digest_files,
+        report.digest_bytes,
+        report.refused.len(),
+        report.partitions,
+        started.elapsed().as_secs_f64()
+    ));
+    for (name, why) in report.refused.iter().take(20) {
+        log(&format!("  not in lake {name}: {why}"));
+    }
+    if report.refused.is_empty() {
+        Ok(())
+    } else {
+        Err((2, "old filing files not all in the lake (see above)".into()))
+    }
+}
+
+fn log_kinds(kinds: &BTreeMap<String, (usize, u64)>) {
+    for (kind, (files, bytes)) in kinds {
+        log(&format!("  kind={kind} files={files} bytes={bytes}"));
+    }
+}
+
+fn convert_cache(args: &Args) -> Result<(), (u8, String)> {
+    let started = Instant::now();
+    let report = stock_analysis::provider_cache::convert(&args.data_root, &args.lake())
+        .map_err(|e| (3, e.to_string()))?;
+    log(&format!(
+        "convert-cache files={} bytes={} added={} replaced={} unchanged={} refused={} partitions={} ({:.2}s)",
+        report.files,
+        report.bytes,
+        report.added,
+        report.replaced,
+        report.unchanged,
+        report.refused.len(),
+        report.partitions,
+        started.elapsed().as_secs_f64()
+    ));
+    log_kinds(&report.kinds);
+    for (name, why) in report.refused.iter().take(20) {
+        log(&format!("  refused {name}: {why}"));
+    }
+    Ok(())
+}
+
+fn verify_cache(args: &Args) -> Result<(), (u8, String)> {
+    let started = Instant::now();
+    let report = stock_analysis::provider_cache::verify(&args.data_root, &args.lake())
+        .map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "verify-cache files={} bytes={} not_in_lake={} partitions={} ({:.2}s)",
+        report.files,
+        report.bytes,
+        report.refused.len(),
+        report.partitions,
+        started.elapsed().as_secs_f64()
+    ));
+    log_kinds(&report.kinds);
+    for (name, why) in report.refused.iter().take(20) {
+        log(&format!("  not in lake {name}: {why}"));
+    }
+    if report.refused.is_empty() {
+        Ok(())
+    } else {
+        Err((2, "old cache files not all in the lake (see above)".into()))
+    }
+}
+
 fn stats(args: &Args) -> Result<(), (u8, String)> {
     use arrow::array::Array;
-    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let lake = args.lake();
     let partition = stock_analysis::read::latest_date(
         &lake,
         stock_lake::analysis_schema::ANALYSIS_UNIVERSE_DATASET,
@@ -396,6 +514,10 @@ fn main() -> ExitCode {
         "stats" => stats(&args),
         "convert-deep" => convert_deep(&args),
         "verify-deep" => verify_deep(&args),
+        "convert-filings" => convert_filings(&args),
+        "verify-filings" => verify_filings(&args),
+        "convert-cache" => convert_cache(&args),
+        "verify-cache" => verify_cache(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {

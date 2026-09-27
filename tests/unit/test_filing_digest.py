@@ -12,12 +12,12 @@ from stockbot.analysis.filing_digest import (
     FILING_DIGEST_PROMPT_REVISION,
     FILING_DIGEST_SCHEMA_VERSION,
     TRANSPORT_REJECT_PREFIX,
-    digest_cache_path,
     document_fingerprint,
     filing_digest_status,
     load_filing_digest,
     produce_filing_digest,
 )
+from stockbot.shared.analysis_lake import filing_digest_records
 from stockbot.shared.contracts.company_analysis import FilingFinding
 from stockbot.shared.local_llm import DEFAULT_LOCAL_LLM_MODEL
 
@@ -82,7 +82,7 @@ def test_digest_is_produced_and_persisted_with_source_identity(tmp_path) -> None
     assert record["source_doc_fingerprint"] == document_fingerprint(_HTML)
     assert record["reject_reason"] is None
     assert record["digest"]["keywords"] == ["공급계약", "45,000백만원", "삼성디스플레이"]
-    assert digest_cache_path(tmp_path, _RECEIPT).exists()
+    assert filing_digest_records(tmp_path, [_RECEIPT])[_RECEIPT] == record  # stored in the lake
 
     # finding_id 는 스키마 enum 으로 묶여 생성 자체가 실제 목록 밖으로 못 나간다.
     _model, messages, schema = calls[0]
@@ -243,7 +243,7 @@ def test_local_llm_failure_is_reported_without_poisoning_the_cache(tmp_path) -> 
     assert record["status"] == "REJECTED"
     assert record["reject_reason"] == f"{TRANSPORT_REJECT_PREFIX}ConnectionError"
     # 전송 실패를 영속하면 로컬 LLM 이 잠깐 꺼진 사이의 실패가 그 문서의 영구 상태가 된다.
-    assert not digest_cache_path(tmp_path, _RECEIPT).exists()
+    assert filing_digest_records(tmp_path, [_RECEIPT]) == {}
     assert filing_digest_status(
         tmp_path, _RECEIPT, source_doc_fingerprint=document_fingerprint(_HTML),
     ) is None

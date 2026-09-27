@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 from stockbot.markets.kr.sources.dart_client import DartApiError
-from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.analysis_lake import cached_json, store_cached_json
 
 _BASE_URL = "https://opendart.fss.or.kr/api"
 _LIST_URL = f"{_BASE_URL}/list.json"
@@ -202,7 +202,7 @@ def load_latest_business_report_receipt_cached(
         "end_date": end,
         "selector_revision": _REPORT_SELECTOR_REVISION,
     }
-    cached = read_json_or_none(cache_path)
+    cached = cached_json(cache_path)
     if isinstance(cached, dict) and cached.get("request") == request:
         receipt = cached.get("receipt_no")
         if receipt is None or (isinstance(receipt, str) and len(receipt) == 14 and receipt.isdigit()):
@@ -219,7 +219,7 @@ def load_latest_business_report_receipt_cached(
         "page_count": "100",
     })
     receipt = parse_latest_business_report_receipt(payload)
-    write_json(cache_path, {"request": request, "receipt_no": receipt})
+    store_cached_json(cache_path, {"request": request, "receipt_no": receipt})
     return receipt
 
 
@@ -232,7 +232,7 @@ def load_business_document_cached(
     if not isinstance(api_key, str) or not api_key.strip():
         raise ValueError("api_key is required")
     receipt = _receipt(receipt_no)
-    cached = read_json_or_none(cache_path)
+    cached = cached_json(cache_path)
     if (
         isinstance(cached, dict)
         and cached.get("receipt_no") == receipt
@@ -248,7 +248,7 @@ def load_business_document_cached(
     # 게시되거나 파서가 개선돼도 같은 접수번호가 다시 조회되지 않는다. 검증된 문장만 immutable
     # cache로 승격하고 빈 결과는 다음 사용자 재분석에서 공식 원문을 다시 확인한다.
     if sentences:
-        write_json(cache_path, {
+        store_cached_json(cache_path, {
             "receipt_no": receipt,
             "parser_revision": _PARSER_REVISION,
             "source_sha256": hashlib.sha256(payload).hexdigest(),

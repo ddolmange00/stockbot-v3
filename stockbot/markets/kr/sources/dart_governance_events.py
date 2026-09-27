@@ -39,13 +39,13 @@ from pathlib import Path
 from stockbot.markets.kr.calendar.market_session import TradingDayCalendar
 from stockbot.markets.kr.signals.dart_disclosure import DisclosureRecord
 from stockbot.markets.kr.sources.dart_client import DartApiError
+from stockbot.shared.analysis_lake import cached_json, store_cached_json
 from stockbot.shared.contracts.company_analysis import (
     DilutionEvent,
     InsiderTrade,
     MajorHolderChange,
     TreasuryEvent,
 )
-from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 from stockbot.shared.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -429,7 +429,7 @@ def _cached_payload(
     """엔드포인트 1콜 = 요청키로 고정된 캐시 1개. 같은 날 같은 창은 다시 부르지 않는다."""
     request_key = {"endpoint": endpoint, **params}
     if cache_path is not None:
-        cached = read_json_or_none(cache_path)
+        cached = cached_json(cache_path)
         if (
             isinstance(cached, dict)
             and cached.get("request") == request_key
@@ -440,7 +440,7 @@ def _cached_payload(
     if not isinstance(payload, dict):
         raise DartApiError(f"DART {endpoint} payload is not an object")
     if cache_path is not None and payload.get("status") in {_STATUS_OK, _STATUS_NO_DATA}:
-        write_json(cache_path, {"request": request_key, "payload": payload})
+        store_cached_json(cache_path, {"request": request_key, "payload": payload})
     return payload
 
 

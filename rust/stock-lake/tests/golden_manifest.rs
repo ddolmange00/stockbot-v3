@@ -563,7 +563,10 @@ fn the_symbol_master_dataset_is_registered() {
             "fundamental_periods",
             "analysis_universe",
             "analysis_evaluations",
-            "analysis_deep"
+            "analysis_deep",
+            "filing_documents",
+            "filing_digests",
+            "provider_cache"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)
