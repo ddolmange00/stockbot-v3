@@ -569,18 +569,6 @@ pub fn tcp_peer_sid(peer: SocketAddr, server: SocketAddr) -> Result<String, Stri
         .map_err(|error| format!("접속 프로세스(pid {pid})의 사용자를 읽지 못함 — {error}"))
 }
 
-/// The user SID of this process.
-#[cfg(windows)]
-fn own_sid() -> Result<String, String> {
-    stock_ipc::windows::process_user_sid(None).map_err(|error| error.to_string())
-}
-
-/// Not Windows: no user to compare with, so every desk write is refused.
-#[cfg(not(windows))]
-fn own_sid() -> Result<String, String> {
-    Err("사용자 확인은 Windows 전용 — 이 플랫폼에서는 쓰기 요청을 받지 않음".to_string())
-}
-
 /// Not Windows: no owner lookup, so every POST is refused.
 ///
 /// # Errors
@@ -758,45 +746,6 @@ impl Gate {
     /// [`super::analysis_request`]) is checked against the same token.
     pub(super) fn token(&self) -> &str {
         &self.token
-    }
-
-    /// The Windows user a desk write that is not an operator command must come
-    /// from: the deployment's operator (`--human-sid`) when the command path is
-    /// configured, otherwise the user this server itself runs as.
-    ///
-    /// # Errors
-    ///
-    /// Why no such user can be named (not Windows, or the process token could
-    /// not be read) — every such write is then refused.
-    pub(super) fn desk_user(&self) -> Result<String, String> {
-        match &self.setup {
-            Some(setup) => Ok(setup.config.operator_sid.clone()),
-            None => own_sid(),
-        }
-    }
-
-    /// Refuses a desk write (not an operator command) whose connection is not
-    /// owned by a process of [`Gate::desk_user`] — the same OS check the
-    /// command route makes, also when no command path is configured.
-    pub(super) fn check_desk_peer(&self, peer: SocketAddr) -> Result<(), Refused> {
-        let forbidden = |message: String| Refused(StatusCode::FORBIDDEN, "PEER_REFUSED", message);
-        let expected = self
-            .desk_user()
-            .map_err(|why| forbidden(format!("요청한 사용자를 확인할 수 없어 거절 — {why}")))?;
-        let server = self.server.get().copied().ok_or_else(|| {
-            forbidden("서버 주소를 아직 모름 — 접속 프로세스를 확인할 수 없어 거절".to_string())
-        })?;
-        let sid = self
-            .peer
-            .peer_sid(peer, server)
-            .map_err(|why| forbidden(format!("접속 프로세스를 확인하지 못해 거절 — {why}")))?;
-        if sid != expected {
-            return Err(forbidden(
-                "요청한 프로세스의 사용자가 이 데스크의 사용자가 아님 — 이 컴퓨터의 데스크 사용자 브라우저에서만"
-                    .to_string(),
-            ));
-        }
-        Ok(())
     }
 
     /// Why no command can be sent at all, or `None`.

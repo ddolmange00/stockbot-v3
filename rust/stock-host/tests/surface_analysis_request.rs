@@ -665,14 +665,17 @@ async fn a_foreign_malformed_or_excess_post_writes_nothing() {
     assert_eq!(fx.request_ids().len(), 1, "one request, merged");
     running.stop().await.unwrap();
 
-    // Another user's process on this machine: refused before anything.
+    // A connection owned by another account (the tailnet proxy that carries the
+    // owner's phone) is not refused: an analysis request is no operator
+    // command (lead decision 2026-09-27) — the token, Origin, rate and queue
+    // bound limit it.
     let fx = Fixture::new("peer");
     let running = fx.serve_as("S-1-5-21-SOMEONE-ELSE").await;
     let addr = running.addr;
     let token = desk_token(&status(addr, "US", "INTC").await);
     let reply = post(addr, &token, &ask("US", "INTC")).await;
-    assert_eq!((reply.status, reply.code().as_str()), (403, "PEER_REFUSED"));
-    assert!(fx.request_ids().is_empty());
+    assert_eq!(reply.status, 202);
+    assert_eq!(fx.request_ids().len(), 1);
     running.stop().await.unwrap();
 
     // The queue bound: QUEUE_MAX requests waiting refuse one more.

@@ -34,14 +34,18 @@
 //!
 //! Loopback `Host` (every route), then for the POST: `Origin` equal to this
 //! server, `application/json`, the per-process `X-Desk-Token` (the same token
-//! `GET /api/v1/commands` hands out — also in this model's GET), the
-//! connection owned by a process of the desk's user
-//! ([`super::command::Gate::check_desk_peer`]: the operator SID of the
-//! deployment, or this server's own user without a command path), at most
+//! `GET /api/v1/commands` hands out — also in this model's GET), at most
 //! [`BODY_MAX`] bytes, [`RATE_MAX`] POSTs per [`RATE_WINDOW`] and at most
 //! [`QUEUE_MAX`] requests waiting. The body is `{market, symbol}` only; the
 //! symbol must be the analysis producer's grammar (KR six digits, US 1–6
 //! capitals with `.`/`-`), otherwise `422`.
+//!
+//! Unlike an operator command there is no connection-owner check: a request
+//! asks a data job to fetch public data for one instrument (no order, no
+//! account, no runtime state), and the owner's phone reaches the desk through
+//! the tailnet proxy, whose connection belongs to the proxy's service account
+//! (lead decision 2026-09-27). The token, `Origin`, the rate and the queue
+//! bound are what limit it.
 //!
 //! # Where the analysis itself is read
 //!
@@ -51,14 +55,13 @@
 //! when the analysis moves to its new store.
 
 use std::collections::VecDeque;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{ConnectInfo, Query, Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use axum::routing::get;
@@ -547,12 +550,7 @@ fn model(
         None => None,
     };
     let (stored, stored_file) = stored_value(root, market, symbol, now);
-    let off = state
-        .commands
-        .desk_user()
-        .err()
-        .map(|why| format!("이 표면에서는 분석을 요청할 수 없음 — {why}"));
-    let blank = grammar.err().or(off);
+    let blank = grammar.err();
     let data = json!({
         "market": market,
         "symbol": symbol,
@@ -846,33 +844,9 @@ struct Body {
 }
 
 async fn post_route(State(state): State<AppState>, request: Request) -> Response {
-    let peer = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0);
     let (parts, body) = request.into_parts();
     let headers = parts.headers;
-    let gate = Arc::clone(&state.commands);
-    if let Err(refused) = check_headers(&gate, &headers) {
-        return refused.response();
-    }
-    let peer_ok = match peer {
-        None => Err(Refused(
-            StatusCode::FORBIDDEN,
-            "PEER_REFUSED",
-            "접속 주소를 모름 — 접속 프로세스를 확인할 수 없어 거절".to_string(),
-        )),
-        Some(peer) => tokio::task::spawn_blocking(move || gate.check_desk_peer(peer))
-            .await
-            .unwrap_or_else(|_| {
-                Err(Refused(
-                    StatusCode::FORBIDDEN,
-                    "PEER_REFUSED",
-                    "접속 프로세스 확인 작업 실패 — 거절".to_string(),
-                ))
-            }),
-    };
-    if let Err(refused) = peer_ok {
+    if let Err(refused) = check_headers(&state.commands, &headers) {
         return refused.response();
     }
     if let Err(refused) = state.analysis_requests.rate() {
