@@ -1,0 +1,550 @@
+"""Offline: the HIDDEN_GEM input producer (`stockbot_io.jobs.ingest_acc_inputs`) — DART, KIS and SEC
+fixture responses through httpx.MockTransport, written as one acc_inputs.v1 snapshot per market.
+
+The documents written here are the wire contract the Rust host reads
+(`rust/stock-host/src/composition/acc_inputs.rs`); `STOCKBOT_ACC_FIXTURE_DIR` copies them to the Rust
+goldens' fixture folder so both sides are tested against the same bytes.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+from datetime import UTC, date, datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
+
+from stockbot_io.acc_inputs import exact_eps
+from stockbot_io.jobs import ingest_acc_inputs
+from stockbot_io.providers.kr.dart_buyback import parse_any_date
+from stockbot_io.providers.kr.dart_index import (
+    is_direct_buyback,
+    is_preliminary_earnings,
+    periodic,
+)
+from stockbot_io.providers.kr.kis_acc import merge_flows, parse_flow_rows
+
+KST = timezone(timedelta(hours=9))
+DART_KEY = "fixture-dart-key-abcdef"
+BASE = "https://openapi.koreainvestment.com:9443"
+KIS_ENV = {
+    "KIS_QUOTE_APP_KEY": "PSfakeappkey000000000000000000000000",
+    "KIS_QUOTE_APP_SECRET": "fakesecret" * 18,
+    "KIS_QUOTE_ENV": "prod",
+    "KIS_QUOTE_BASE_URL": BASE,
+}
+AGENT = "Fictional test contact nobody@example.invalid"
+#: Friday 2026-09-25 20:00 KST — after the close and DART's filing window.
+NOW_KR = int(datetime(2026, 9, 25, 20, 0, tzinfo=KST).timestamp() * 1e9)
+#: Monday 2026-09-28 06:30 ET = 10:30 UTC.
+NOW_US = int(datetime(2026, 9, 28, 10, 30, tzinfo=UTC).timestamp() * 1e9)
+
+
+def sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
+    """Weekdays; KR closes 15:30 KST, US 16:00 ET (EDT = UTC-4 in September)."""
+    out = []
+    day = start
+    while day <= end:
+        if day.weekday() < 5:
+            if market == "KR":
+                close = datetime(day.year, day.month, day.day, 15, 30, tzinfo=KST)
+            else:
+                close = datetime(day.year, day.month, day.day, 20, 0, tzinfo=UTC)
+            out.append((day, int(close.timestamp() * 1e9)))
+        day += timedelta(days=1)
+    return out
+
+
+def listing(rcept: str, report: str, day: str) -> dict:
+    return {
+        "corp_code": "00126380",
+        "corp_name": "삼성전자",
+        "stock_code": "005930",
+        "corp_cls": "Y",
+        "report_nm": report,
+        "rcept_no": rcept,
+        "flr_nm": "삼성전자",
+        "rcept_dt": day,
+        "rm": "",
+    }
+
+
+LISTS = {
+    "A": [
+        listing("20250314000001", "사업보고서 (2024.12)", "20250314"),
+        listing("20260316000001", "사업보고서 (2025.12)", "20260316"),
+        listing("20260814000002", "반기보고서 (2026.06)", "20260814"),
+    ],
+    "B": [
+        listing("20260820000003", "주요사항보고서(자기주식취득결정)", "20260820"),
+        listing("20260821000004", "주요사항보고서(자기주식취득신탁계약체결결정)", "20260821"),
+    ],
+    "D": [listing("20260901000005", "임원ㆍ주요주주특정증권등소유상황보고서", "20260901")],
+    "I": [listing("20260728000006", "연결재무제표기준영업(잠정)실적(공정공시)", "20260728")],
+}
+
+
+def fs_row(sj: str, account: str, **amounts: str) -> dict:
+    return {"rcept_no": "", "sj_div": sj, "account_id": account, "currency": "KRW", **amounts}
+
+
+ANNUAL_2025 = [
+    fs_row("IS", "dart_OperatingIncomeLoss", thstrm_amount="1,000"),
+    fs_row("IS", "ifrs-full_ProfitLoss", thstrm_amount="800"),
+    fs_row(
+        "CF",
+        "ifrs-full_CashFlowsFromUsedInOperatingActivities",
+        thstrm_amount="900",
+        frmtrm_amount="850",
+    ),
+    fs_row("BS", "ifrs-full_Equity", thstrm_amount="5,000", frmtrm_amount="4,600"),
+]
+HALF_2026 = [
+    fs_row(
+        "IS",
+        "dart_OperatingIncomeLoss",
+        thstrm_amount="400",
+        thstrm_add_amount="700",
+        frmtrm_q_amount="300",
+        frmtrm_add_amount="500",
+    ),
+    fs_row(
+        "IS",
+        "ifrs-full_ProfitLoss",
+        thstrm_amount="300",
+        thstrm_add_amount="550",
+        frmtrm_q_amount="200",
+        frmtrm_add_amount="400",
+    ),
+    fs_row(
+        "IS", "ifrs-full_BasicEarningsLossPerShare", thstrm_amount="1,250", frmtrm_q_amount="1,000"
+    ),
+    fs_row(
+        "CF",
+        "ifrs-full_CashFlowsFromUsedInOperatingActivities",
+        thstrm_amount="600",
+        frmtrm_amount="-",
+    ),
+    fs_row("BS", "ifrs-full_Equity", thstrm_amount="5,400", frmtrm_amount="5,000"),
+    fs_row("BS", "ifrs-full_Liabilities", thstrm_amount="3,000"),
+    fs_row("BS", "ifrs-full_CashAndCashEquivalents", thstrm_amount="1,000"),
+    fs_row("BS", "ifrs-full_ShortTermBorrowings", thstrm_amount="700"),
+    fs_row("BS", "dart_BondsIssued", thstrm_amount="300"),
+]
+
+
+def flow_rows(end: date, n: int) -> list[dict]:
+    rows = []
+    day = end
+    while len(rows) < n:
+        if day.weekday() < 5:
+            rows.append(
+                {
+                    "stck_bsop_date": day.strftime("%Y%m%d"),
+                    "frgn_ntby_qty": "10" if len(rows) < 5 else "-3",
+                    "orgn_ntby_qty": "5",
+                }
+            )
+        day -= timedelta(days=1)
+    return rows  # newest first
+
+
+class KrServer:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        url = urlparse(str(request.url))
+        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        self.calls.append(
+            url.path + ("?" + query.get("pblntf_ty", "") if "list" in url.path else "")
+        )
+        if url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 86_400})
+        if url.netloc == "opendart.fss.or.kr":
+            assert query.pop("crtfc_key") == DART_KEY
+            if url.path.endswith("list.json"):
+                lo, hi = query["bgn_de"], query["end_de"]
+                rows = [r for r in LISTS[query["pblntf_ty"]] if lo <= r["rcept_dt"] <= hi]
+                return httpx.Response(
+                    200, json={"status": "000", "page_no": 1, "total_page": 1, "list": rows}
+                )
+            if url.path.endswith("fnlttSinglAcntAll.json"):
+                assert query["fs_div"] == "CFS"
+                table = {("2025", "11011"): ANNUAL_2025, ("2026", "11012"): HALF_2026}
+                rows = table.get((query["bsns_year"], query["reprt_code"]))
+                if rows is None:
+                    return httpx.Response(200, json={"status": "013"})
+                return httpx.Response(200, json={"status": "000", "list": rows})
+            if url.path.endswith("tsstkAqDecsn.json"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "status": "000",
+                        "list": [
+                            {
+                                "rcept_no": "20260820000003",
+                                "aq_pp": "주가안정 및 주주가치 제고",
+                                "aqexpd_bgd": "2026년 08월 21일",
+                                "aqexpd_edd": "2026년 11월 20일",
+                            }
+                        ],
+                    },
+                )
+            raise AssertionError(f"unexpected DART {url.path}")
+        tr = request.headers["tr_id"]
+        if tr == "FHPTJ04160001":
+            end = datetime.strptime(query["FID_INPUT_DATE_1"], "%Y%m%d").date()
+            return httpx.Response(200, json={"rt_cd": "0", "output2": flow_rows(end, 30)})
+        if tr == "FHKST663300C0":
+            return httpx.Response(
+                200,
+                json={
+                    "rt_cd": "0",
+                    "output": [
+                        {"stck_bsop_date": "20260801", "mbcr_name": "가증권", "invt_opnn": "BUY"}
+                    ],
+                },
+            )
+        raise AssertionError(f"unexpected KIS {tr}")
+
+
+def snapshot(root: Path, market: str) -> dict:
+    files = sorted((root / "acc_inputs" / market).glob("*.acc_inputs.v1.json"))
+    assert len(files) >= 1
+    return json.loads(files[-1].read_text(encoding="utf-8"))
+
+
+def export_fixture(root: Path, market: str) -> None:
+    target = os.environ.get("STOCKBOT_ACC_FIXTURE_DIR")
+    if target:
+        files = sorted((root / "acc_inputs" / market).glob("*.acc_inputs.v1.json"))
+        dest = Path(target) / market
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy(files[-1], dest / files[-1].name)
+
+
+def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path):
+    server = KrServer()
+    code = ingest_acc_inputs.main(
+        ["--market", "KR", "--state-dir", str(tmp_path)],
+        client=httpx.Client(transport=httpx.MockTransport(server)),
+        now_ns=lambda: NOW_KR,
+        environ={"DART_API_KEY": DART_KEY, **KIS_ENV},
+        sessions=sessions,
+    )
+    assert code == 0
+    doc = snapshot(tmp_path, "KR")
+    export_fixture(tmp_path, "KR")
+    assert doc["schema"] == "acc_inputs.v1" and doc["as_of_date"] == "2026-09-25"
+    assert doc["as_of_ns"] == int(datetime(2026, 9, 25, 15, 30, tzinfo=KST).timestamp() * 1e9)
+    assert doc["produced_at_ns"] == NOW_KR
+    assert doc["defaults"]["holdings"]["status"] == "UNSUPPORTED"
+    entry = doc["instruments"]["005930"]
+    fin = entry["financials"]
+    assert fin["status"] == "PRESENT" and fin["basis"] == "CFS"
+    # TTM = FY2025 + H1 2026 - H1 2025.
+    assert fin["operating_income_ttm"] == 1000 + 700 - 500
+    assert fin["net_income_ttm"] == 800 + 550 - 400
+    # The prior-year cash-flow YTD is "-" (absent): the TTM is unknown, never a zero.
+    assert fin["operating_cash_flow_ttm"] is None
+    assert (fin["equity"], fin["equity_year_ago"]) == (5400, None)
+    assert fin["interest_bearing_debt"] == 1000
+    assert fin["eps_quarter"] == {"raw": 1250, "scale": 0}
+    assert fin["eps_quarter_year_ago"] == {"raw": 1000, "scale": 0}
+    assert (fin["period_end"], fin["available_date"]) == ("2026-06-30", "2026-08-14")
+    # Buybacks: the direct decision only (the trust contract is not one), purpose verbatim.
+    buybacks = entry["buybacks"]
+    assert buybacks["records"] == [
+        {
+            "disclosed": "2026-08-20",
+            "acquisition_end": "2026-11-20",
+            "purpose": "주가안정 및 주주가치 제고",
+            "filing": "20260820000003",
+        }
+    ]
+    assert (buybacks["complete_from"], buybacks["complete_through"]) == ("2026-06-17", "2026-09-25")
+    assert entry["insider"]["records"] == ["2026-09-01"]
+    assert [r["date"] for r in entry["earnings"]["records"]] == ["2026-07-28", "2026-08-14"]
+    assert all(r["versus_estimate"] is None for r in entry["earnings"]["records"])
+    flows = entry["flows"]
+    assert flows["complete_through"] == "2026-09-25"
+    assert flows["complete_from"] <= "2026-07-27", "backfilled past the 60-day window"
+    assert flows["records"][-1] == {"date": "2026-09-25", "foreign": 10, "institution": 5}
+    assert (
+        entry["coverage"]["report_dates"] == ["2026-08-01"] and entry["coverage"]["census"] is None
+    )
+    assert DART_KEY not in json.dumps(doc)
+
+    # A second run the same evening: closed days come from the cache, statements too.
+    server.calls.clear()
+    assert (
+        ingest_acc_inputs.main(
+            ["--market", "KR", "--state-dir", str(tmp_path)],
+            client=httpx.Client(transport=httpx.MockTransport(server)),
+            now_ns=lambda: NOW_KR + 60_000_000_000,
+            environ={"DART_API_KEY": DART_KEY, **KIS_ENV},
+            sessions=sessions,
+        )
+        == 0
+    )
+    assert not any("fnlttSinglAcntAll" in call or "tsstkAqDecsn" in call for call in server.calls)
+    assert not any("list.json" in call for call in server.calls), server.calls
+
+
+def test_kr_without_kis_keys_marks_the_kis_inputs_missing(tmp_path):
+    code = ingest_acc_inputs.main(
+        ["--market", "KR", "--state-dir", str(tmp_path)],
+        client=httpx.Client(transport=httpx.MockTransport(KrServer())),
+        now_ns=lambda: NOW_KR,
+        environ={"DART_API_KEY": DART_KEY},
+        sessions=sessions,
+    )
+    assert code == 0
+    entry = snapshot(tmp_path, "KR")["instruments"]["005930"]
+    assert entry["flows"]["status"] == "MISSING" and "KIS" in entry["flows"]["reason"]
+    assert entry["coverage"]["status"] == "MISSING"
+    assert entry["financials"]["status"] == "PRESENT"
+
+
+def fact(start: str | None, end: str, val, form: str, filed: str, accn: str) -> dict:
+    row = {
+        "end": end,
+        "val": val,
+        "accn": accn,
+        "fy": 2026,
+        "fp": "Q2",
+        "form": form,
+        "filed": filed,
+    }
+    if start:
+        row["start"] = start
+    return row
+
+
+def facts_body() -> dict:
+    duration = lambda fy, now, then: [  # noqa: E731
+        fact("2025-01-01", "2025-12-31", fy, "10-K", "2026-02-20", "0001-26-000001"),
+        fact("2026-01-01", "2026-06-30", now, "10-Q", "2026-08-01", "0001-26-000002"),
+        fact("2025-01-01", "2025-06-30", then, "10-Q", "2026-08-01", "0001-26-000002"),
+        # Filed after the as-of date: never read.
+        fact("2026-01-01", "2026-09-30", 999999, "10-Q", "2026-11-01", "0001-26-000003"),
+    ]
+    return {
+        "cik": 1,
+        "entityName": "Zeta A",
+        "facts": {
+            "us-gaap": {
+                "OperatingIncomeLoss": {"units": {"USD": duration(1000, 700, 500)}},
+                "NetIncomeLoss": {"units": {"USD": duration(800, 550, 400)}},
+                "NetCashProvidedByUsedInOperatingActivities": {
+                    "units": {"USD": duration(900, 600, 450)}
+                },
+                "StockholdersEquity": {
+                    "units": {
+                        "USD": [
+                            fact(None, "2026-06-30", 5400, "10-Q", "2026-08-01", "0001-26-000002"),
+                            fact(None, "2025-06-30", 5000, "10-Q", "2025-08-01", "0001-25-000002"),
+                        ]
+                    }
+                },
+                "Liabilities": {
+                    "units": {
+                        "USD": [
+                            fact(None, "2026-06-30", 3000, "10-Q", "2026-08-01", "0001-26-000002")
+                        ]
+                    }
+                },
+                "CashAndCashEquivalentsAtCarryingValue": {
+                    "units": {
+                        "USD": [
+                            fact(None, "2026-06-30", 1000, "10-Q", "2026-08-01", "0001-26-000002")
+                        ]
+                    }
+                },
+                "LongTermDebtNoncurrent": {
+                    "units": {
+                        "USD": [
+                            fact(None, "2026-06-30", 700, "10-Q", "2026-08-01", "0001-26-000002")
+                        ]
+                    }
+                },
+                "EarningsPerShareBasic": {
+                    "units": {
+                        "USD/shares": [
+                            fact(
+                                "2026-04-01",
+                                "2026-06-30",
+                                1.25,
+                                "10-Q",
+                                "2026-08-01",
+                                "0001-26-000002",
+                            ),
+                            fact(
+                                "2025-04-01",
+                                "2025-06-30",
+                                1.0,
+                                "10-Q",
+                                "2026-08-01",
+                                "0001-26-000002",
+                            ),
+                        ]
+                    }
+                },
+            }
+        },
+    }
+
+
+def us_server(calls: list[str]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        calls.append(url)
+        assert request.headers["User-Agent"] == AGENT
+        if url.endswith("company_tickers.json"):
+            return httpx.Response(
+                200, json={"0": {"cik_str": 1, "ticker": "ZZA", "title": "Zeta A"}}
+            )
+        if "companyfacts/CIK0000000001.json" in url:
+            return httpx.Response(200, json=facts_body())
+        if url.endswith("CIK0000000001.json"):
+            rows = [
+                ("0001-26-000010", "2026-09-10", "4", ""),
+                ("0001-26-000011", "2026-07-30", "8-K", "2.02,9.01"),
+                ("0001-26-000012", "2026-08-01", "10-Q", ""),
+                ("0001-26-000013", "2026-08-05", "8-K", "5.02"),
+                ("0001-26-000014", "2026-03-01", "4", ""),
+            ]
+            return httpx.Response(
+                200,
+                json={
+                    "filings": {
+                        "recent": {
+                            "accessionNumber": [r[0] for r in rows],
+                            "filingDate": [r[1] for r in rows],
+                            "acceptanceDateTime": [r[1] + "T12:00:00.000Z" for r in rows],
+                            "form": [r[2] for r in rows],
+                            "primaryDocument": ["d.xml" for _ in rows],
+                            "items": [r[3] for r in rows],
+                        }
+                    }
+                },
+            )
+        raise AssertionError(url)
+
+    return httpx.MockTransport(handler)
+
+
+def test_us_snapshot_from_companyfacts_and_submissions(tmp_path):
+    universe = tmp_path / "universe.json"
+    universe.write_text(
+        json.dumps(
+            {
+                "schema": "stockbot_universe.v1",
+                "universe_id": "FIXTURE",
+                "version": "1.0.0",
+                "market": "US",
+                "id_scheme": "raw",
+                "members": [
+                    {"instrument_id": "ZZA", "symbol": "ZZA", "kis_excd": "NAS"},
+                    {"instrument_id": "NOCIK", "symbol": "NOCIK", "kis_excd": "NYS"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+    code = ingest_acc_inputs.main(
+        ["--market", "US", "--state-dir", str(tmp_path), "--universe", str(universe)],
+        client=httpx.Client(transport=us_server(calls)),
+        now_ns=lambda: NOW_US,
+        environ={"SEC_USER_AGENT": AGENT},
+        sessions=sessions,
+    )
+    assert code == 0
+    doc = snapshot(tmp_path, "US")
+    export_fixture(tmp_path, "US")
+    assert doc["as_of_date"] == "2026-09-25", (
+        "Monday 06:30 ET: Friday is the last completed session"
+    )
+    assert {key: value["status"] for key, value in doc["defaults"].items()} == {
+        "coverage": "UNSUPPORTED",
+        "holdings": "UNSUPPORTED",
+        "buybacks": "UNSUPPORTED",
+        "flows": "UNSUPPORTED",
+    }
+    fin = doc["instruments"]["ZZA"]["financials"]
+    assert fin["basis"] == "US_GAAP" and fin["period_end"] == "2026-06-30"
+    assert fin["operating_income_ttm"] == 1200 and fin["operating_cash_flow_ttm"] == 1050
+    assert (fin["equity"], fin["equity_year_ago"]) == (5400, 5000)
+    assert fin["interest_bearing_debt"] == 700
+    assert fin["eps_quarter"] == {"raw": 125, "scale": 2} and fin["eps_quarter_year_ago"] == {
+        "raw": 1,
+        "scale": 0,
+    }
+    entry = doc["instruments"]["ZZA"]
+    assert entry["insider"]["records"] == ["2026-09-10"], "the March Form 4 is before the window"
+    assert [r["date"] for r in entry["earnings"]["records"]] == ["2026-07-30", "2026-08-01"]
+    assert doc["instruments"]["NOCIK"]["financials"]["status"] == "MISSING"
+
+
+def test_classifiers_and_parsers():
+    assert periodic("사업보고서 (2025.12)") == ("11011", 2025, 12)
+    assert periodic("[기재정정]반기보고서 (2026.06)") == ("11012", 2026, 6)
+    assert periodic("분기보고서 (2026.03)") == ("11013", 2026, 3)
+    assert periodic("분기보고서 (2026.09)") == ("11014", 2026, 9)
+    assert periodic("사업보고서 (2026.03)") is None, "a March year-end is not read as a quarter"
+    assert is_direct_buyback("주요사항보고서(자기주식취득결정)")
+    assert not is_direct_buyback("주요사항보고서(자기주식취득신탁계약체결결정)")
+    assert is_preliminary_earnings("영업(잠정)실적(공정공시)")
+    assert parse_any_date("2026년 11월 20일") == "2026-11-20"
+    assert parse_any_date("-") is None
+    from decimal import Decimal
+
+    assert exact_eps(Decimal("1234.50")) == {"raw": 12345, "scale": 1}
+    assert exact_eps(Decimal("-12")) == {"raw": -12, "scale": 0}
+    # A missing value cuts the series: only the part after it is contiguous and known.
+    rows = parse_flow_rows(
+        {
+            "output2": [
+                {"stck_bsop_date": "20260925", "frgn_ntby_qty": "1", "orgn_ntby_qty": "2"},
+                {"stck_bsop_date": "20260924", "frgn_ntby_qty": "", "orgn_ntby_qty": "2"},
+                {"stck_bsop_date": "20260923", "frgn_ntby_qty": "3", "orgn_ntby_qty": "4"},
+            ]
+        }
+    )
+    assert [r["date"] for r in rows] == ["2026-09-25"]
+    # Merging: only overlapping batches join; a newer disjoint batch restarts the history.
+    a = [
+        {"date": "2026-09-01", "foreign": 1, "institution": 1},
+        {"date": "2026-09-02", "foreign": 1, "institution": 1},
+    ]
+    b = [
+        {"date": "2026-09-02", "foreign": 1, "institution": 1},
+        {"date": "2026-09-03", "foreign": 2, "institution": 2},
+    ]
+    c = [{"date": "2026-09-10", "foreign": 5, "institution": 5}]
+    assert [r["date"] for r in merge_flows(a, b)[0]] == ["2026-09-01", "2026-09-02", "2026-09-03"]
+    assert merge_flows(a, c)[0] == c
+    changed = [{"date": "2026-09-02", "foreign": 9, "institution": 1}]
+    assert merge_flows(a, changed)[1] is True
+
+
+@pytest.mark.parametrize("argv", [["--as-of", "2026-09-26"], ["--as-of", "nope"]])
+def test_a_bad_as_of_is_a_usage_error(tmp_path, argv):
+    assert (
+        ingest_acc_inputs.main(
+            ["--market", "KR", "--state-dir", str(tmp_path), *argv],
+            now_ns=lambda: NOW_KR,
+            environ={"DART_API_KEY": DART_KEY},
+            sessions=sessions,
+        )
+        == 1
+    )

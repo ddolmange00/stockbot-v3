@@ -19,14 +19,13 @@ Contract every such job keeps (`python/stockbot_io/README.md` 경계):
 from __future__ import annotations
 
 import contextlib
-import json
-import os
 import sys
-import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Any
+from typing import IO
+
+from ..fsio import atomic_write_json
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -74,25 +73,6 @@ class JobLog:
                 handle.write(text + "\n")
         except OSError as exc:  # 표준 출력 사본은 남는다 — 로그 실패로 job 을 실패시키지 않는다
             print(f"{stamp} log write failed ({type(exc).__name__}) — {self.path}", flush=True)
-
-
-def atomic_write_json(path: Path, document: Any) -> None:
-    """``path`` 를 같은 디렉터리 임시 파일 + ``os.replace`` 로 바꾼다(키 정렬 · UTF-8 · 끝 줄바꿈)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = (json.dumps(document, ensure_ascii=False, sort_keys=True, indent=1) + "\n").encode(
-        "utf-8"
-    )
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
 
 
 def _try_lock(handle: IO[str]) -> bool:

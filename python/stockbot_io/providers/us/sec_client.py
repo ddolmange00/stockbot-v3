@@ -113,6 +113,9 @@ class SecClient:
         if not isinstance(recent, Mapping) or any(key not in recent for key in required):
             raise ProviderError("SEC submissions: filings.recent lacks required arrays")
         columns = {key: recent[key] for key in required}
+        # 8-K 항목(``2.02`` 실적 발표 등) — 있으면 같이 싣는다.
+        if isinstance(recent.get("items"), list):
+            columns["items"] = recent["items"]
         if any(not isinstance(values, list) for values in columns.values()):
             raise ProviderError("SEC submissions: filings.recent fields are not arrays")
         size = len(columns["accessionNumber"])
