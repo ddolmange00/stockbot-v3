@@ -65,9 +65,7 @@ export type InstrumentRequest =
   | { kind: 'overview'; market: RuntimeMarket; symbol: string; section: InstrumentSection }
   | { kind: 'chart'; market: RuntimeMarket; symbol: string; tf?: ChartTf }
   | { kind: 'bot'; market: RuntimeMarket; symbol: string }
-  | { kind: 'quick'; market: RuntimeMarket; symbol: string }
-  /** 분석용 시나리오(후보가 아닌 종목도 — 봇 후보 아님). 계약 = `GET /api/v1/scenario?market=&instrument=`(후보 화면 작업이 구현). */
-  | { kind: 'scenario'; market: RuntimeMarket; symbol: string };
+  | { kind: 'quick'; market: RuntimeMarket; symbol: string };
 
 /** 차트 시간틀 — 일봉 · 5분봉 · 1분봉(분봉은 lake 적재 뒤에만 봉이 있다). */
 export const CHART_TFS = ['D1', 'M5', 'M1'] as const;
@@ -82,8 +80,6 @@ export function instrumentPath(req: InstrumentRequest): string {
     case 'chart':
       if (req.tf && req.tf !== 'D1') q.set('tf', req.tf);
       return `/api/v1/instrument/chart?${q}`;
-    case 'scenario':
-      return `/api/v1/scenario?${new URLSearchParams({ market: req.market, instrument: req.symbol })}`;
     case 'bot':
       return `/api/v1/runtime/instrument?${q}`;
     case 'quick':
@@ -1182,55 +1178,7 @@ export function parseQuick(raw: unknown): QuickEnvelope {
   });
 }
 
-// ─────────────────────────────── 분석용 시나리오(요청 때) ───────────────────────────────
-
-/**
- * `GET /api/v1/scenario?market=&instrument=` — 후보가 아닌 종목도 요청하면 분석용 시나리오를 계산해 돌려준다(봇 후보 아님).
- * 계약은 후보 화면 작업이 구현한다(2026-09-27) — 응답 스키마 이름은 그쪽이 정하므로 `ui.` 로 시작하는 어떤 이름이든 받고,
- * 몸통은 러너 시나리오 카드(`{slot, candidate}`) 또는 후보 행(`CandidateRow`)을 재사용한다고 가정한다. 모르는 모양은 계약 불일치.
- */
-export interface ScenarioPreviewData {
-  market: RuntimeMarket | null;
-  symbol: string | null;
-  /** 서버가 적은 권한·용도(예: 분석용 · 봇 후보 아님). */
-  authority: string | null;
-  cards: ScenarioCard[];
-  computed_at: string | null;
-  blank_reason: string | null;
-  defects: RowDefect[];
-}
-
-export type ScenarioEnvelope = Envelope<string, ScenarioPreviewData>;
-
-export function parseScenarioPreview(raw: unknown): ScenarioEnvelope {
-  const schema = obj(raw, '$').schema;
-  if (typeof schema !== 'string' || !schema.startsWith('ui.')) fail('$.schema', '"ui.*" 스키마 이름', schema);
-  return parseEnvelope(raw, schema, (value, path) => {
-    const o = obj(value, path);
-    const defects: RowDefect[] = [];
-    let cards: ScenarioCard[] = [];
-    if (opt(o, 'scenario_cards') !== null) {
-      cards = lenientList(opt(o, 'scenario_cards'), `${path}.scenario_cards`, parseCard, defects, looseId('slot'));
-    } else if (opt(o, 'candidates') !== null) {
-      const rows = lenientList(opt(o, 'candidates'), `${path}.candidates`, parseCandidateRow, defects, looseId('candidate_id'));
-      cards = rows.map((candidate, i) => ({ slot: String.fromCharCode(65 + i), candidate }));
-    } else if (opt(o, 'candidate') !== null) {
-      cards = [{ slot: 'A', candidate: parseCandidateRow(opt(o, 'candidate'), `${path}.candidate`) }];
-    }
-    const market = opt(o, 'market');
-    return {
-      market: market === null ? null : oneOf(market, `${path}.market`, MARKETS),
-      symbol: strOrNull(opt(o, 'symbol') ?? opt(o, 'instrument'), `${path}.symbol`),
-      authority: strOrNull(opt(o, 'authority'), `${path}.authority`),
-      cards,
-      computed_at: timeOrNull(opt(o, 'computed_at') ?? opt(o, 'as_of'), `${path}.computed_at`),
-      blank_reason: strOrNull(opt(o, 'blank_reason') ?? opt(o, 'scenario_blank_reason'), `${path}.blank_reason`),
-      defects,
-    };
-  });
-}
-
-export type InstrumentEnvelope = OverviewEnvelope | ChartEnvelope | BotEnvelope | QuickEnvelope | ScenarioEnvelope;
+export type InstrumentEnvelope = OverviewEnvelope | ChartEnvelope | BotEnvelope | QuickEnvelope;
 
 export function parseInstrument(kind: InstrumentRequest['kind'], raw: unknown): InstrumentEnvelope {
   switch (kind) {
@@ -1242,7 +1190,5 @@ export function parseInstrument(kind: InstrumentRequest['kind'], raw: unknown): 
       return parseBot(raw);
     case 'quick':
       return parseQuick(raw);
-    case 'scenario':
-      return parseScenarioPreview(raw);
   }
 }

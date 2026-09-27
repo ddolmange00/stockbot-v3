@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EventRow } from '../../data/briefing';
 import { ContractError } from '../../data/guard';
-import { parseChart, parseOverview, parseScenarioPreview } from '../../data/instrument';
+import { parseChart, parseOverview } from '../../data/instrument';
 import { fixtureInstrument } from '../../fixtures/instrument';
 import { groupDisclosures, metricValueText, priceText, readable } from './view';
 
@@ -64,26 +64,6 @@ describe('지표 판정(metric_evaluations.v1)', () => {
     expect(metricValueText(null, 'x')).toBe('—');
     expect(priceText('95.7800')).toBe('95.78');
     expect(priceText('14030')).toBe('14,030');
-  });
-});
-
-describe('분석용 시나리오 가드', () => {
-  const env = (data: unknown, schema = 'ui.scenario_preview.v1') => ({
-    schema,
-    snapshot_id: '0123456789abcdef',
-    generated_at: '2026-09-27T00:00:00Z',
-    source: { kind: 'RUNTIME', files: [] },
-    data,
-  });
-
-  it('후보 행이 없으면 카드 0장 + 서버 사유', () => {
-    const got = parseScenarioPreview(env({ market: 'KR', symbol: '072950', candidates: [], blank_reason: '계산할 셋업 없음' }));
-    expect(got.data.cards).toEqual([]);
-    expect(got.data.blank_reason).toBe('계산할 셋업 없음');
-  });
-
-  it('ui.* 가 아닌 스키마는 거부', () => {
-    expect(() => parseScenarioPreview(env({}, 'scenario'))).toThrow(ContractError);
   });
 });
 

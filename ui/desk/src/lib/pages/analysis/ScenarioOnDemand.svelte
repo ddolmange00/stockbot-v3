@@ -1,22 +1,21 @@
 <script lang="ts">
   /**
    * 요청 시나리오 — 봇 후보가 아닌 종목도 [시나리오 보기]를 누르면 분석용 시나리오를 받아 보인다(봇 후보 아님 · 주문 권한 없음).
-   * 계약 = `GET /api/v1/scenario?market=&instrument=`(후보 화면 작업이 구현) — 경로가 아직 없으면(404 · FIXTURE 골든 없음)
-   * "시나리오 계산 준비 중" 한 줄. 카드는 러너 시나리오 카드와 같은 모양(ScenarioCard)으로 그린다.
+   * 계약 = `GET /api/v1/scenario?market=&instrument=` → `ui.scenario_request.v1`(§17.1). 그리기는 시장 후보 정보 카드와 같은
+   * ScenarioRequestView — 성립·불성립·미달 조건은 서버 값만 쓴다.
    */
-  import type { ScenarioEnvelope } from '../../data/instrument';
-  import { describeError } from '../../data/protocol';
+  import { tip } from '../../shell/tooltip.svelte';
+  import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
-  import { InstrumentQuery } from './query.svelte';
-  import ScenarioCard from './ScenarioCard.svelte';
-  import SourceNote from './SourceNote.svelte';
-  import { kstShort } from './view';
+  import { DetailQuery } from '../discover/detail.svelte';
+  import ScenarioRequestView from '../discover/ScenarioRequestView.svelte';
 
   let { market, symbol }: { market: 'KR' | 'US'; symbol: string } = $props();
 
-  const q = new InstrumentQuery<{ kind: 'scenario'; market: 'KR' | 'US'; symbol: string }>();
+  const q = new DetailQuery<{ kind: 'scenario'; market: 'KR' | 'US'; symbol: string }>();
   let asked = $state<string | null>(null);
   const key = $derived(`${market}:${symbol}`);
+  const req = $derived({ kind: 'scenario' as const, market, symbol });
 
   $effect(() => {
     // 다른 종목으로 가면 다시 누를 때까지 요청하지 않는다.
@@ -28,34 +27,24 @@
 
   function ask() {
     asked = key;
-    q.set({ kind: 'scenario', market, symbol });
-    if (q.state.env || q.state.error) q.reload({ kind: 'scenario', market, symbol });
+    q.set(req);
+    if (q.state.env || q.state.error) q.reload(req);
   }
 
-  const env = $derived(q.state.env as ScenarioEnvelope | null);
-  const notReady = $derived(q.state.error !== null && (q.state.error.kind === 'not_found' || q.state.error.status === 404 || q.state.error.status === 501));
+  const s = $derived(q.state.env?.data ?? null);
 </script>
 
 <div class="od">
   {#if asked === null}
     <button type="button" class="ask" onclick={ask}>시나리오 보기</button>
     <span class="note">분석용 계산 — 봇 후보가 아님</span>
-  {:else if q.state.pending && !env}
-    <Skeleton width="100%" height="64px" />
-  {:else if notReady}
-    <p class="note">시나리오 계산 준비 중</p>
+  {:else if s}
+    <p class="note"><span use:tip={s.read_only.note}>분석용 · 봇 후보 아님 · 주문 없음</span></p>
+    <ScenarioRequestView {s} {market} />
   {:else if q.state.error}
-    <p class="note">시나리오를 받지 못함 — {describeError(q.state.error)} <button type="button" class="again" onclick={ask}>다시</button></p>
-  {:else if env}
-    <p class="note">
-      분석용 · 봇 후보 아님{env.data.computed_at ? ` · 계산 ${kstShort(env.data.computed_at)}` : ''}
-      <SourceNote lines={[env.data.authority ? `권한 ${env.data.authority}` : null, `스키마 ${env.schema}`]} />
-    </p>
-    {#each env.data.cards as card (card.slot)}
-      <ScenarioCard {card} gaps={[]} />
-    {:else}
-      <p class="note">{env.data.blank_reason ?? '시나리오 없음 — 사유 미제공'}</p>
-    {/each}
+    <ErrorState error={q.state.error} pending={q.state.pending} onretry={ask} compact />
+  {:else}
+    <Skeleton width="100%" height="64px" />
   {/if}
 </div>
 
@@ -67,7 +56,7 @@
     min-width: 0;
   }
 
-  .od > :global(article) {
+  .od > :global(.srv) {
     width: 100%;
   }
 
@@ -88,11 +77,5 @@
     font-size: var(--fs-12);
     color: var(--ink3);
     overflow-wrap: anywhere;
-  }
-
-  .again {
-    margin-left: 6px;
-    text-decoration: underline;
-    color: var(--ink2);
   }
 </style>

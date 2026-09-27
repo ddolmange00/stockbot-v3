@@ -4,7 +4,7 @@
  * 메인 스레드에 주소별 마지막 봉투를 조금 남겨(최근 32) 탭을 오가도 곧바로 그린다 — 새 값은 Worker 가 ETag 로 확인한다.
  */
 import { requestInstrument } from '../../data/client.svelte';
-import type { BotEnvelope, ChartEnvelope, InstrumentEnvelope, InstrumentRequest, OverviewEnvelope, QuickEnvelope, ScenarioEnvelope } from '../../data/instrument';
+import type { BotEnvelope, ChartEnvelope, InstrumentEnvelope, InstrumentRequest, OverviewEnvelope, QuickEnvelope } from '../../data/instrument';
 import { instrumentPath } from '../../data/instrument';
 import type { FetchError } from '../../data/protocol';
 
@@ -32,9 +32,7 @@ type EnvOf<R extends InstrumentRequest> = R['kind'] extends 'overview'
     ? ChartEnvelope
     : R['kind'] extends 'bot'
       ? BotEnvelope
-      : R['kind'] extends 'scenario'
-        ? ScenarioEnvelope
-        : QuickEnvelope;
+      : QuickEnvelope;
 
 /** 요청 하나(주소가 바뀌면 새로). `load()` = 다시 받기(ETag 로 대부분 304). */
 export class InstrumentQuery<R extends InstrumentRequest> {
