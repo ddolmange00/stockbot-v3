@@ -13,6 +13,11 @@ score 34.69 "fear", timestamp 2026-09-23T23:02:03Z). 방식은 대표님 지시(
 * ``us_mkt_fear_greed_cnn_<구성>`` — 구성 7지표의 현재 점수(ts = 구성 ``timestamp`` ms). 구성의
   ``data`` 는 점수가 아니라 지표마다 단위가 다른 원값이라 싣지 않는다.
 
+CNN 이 구성 하나를 빼고 보내면(구획 없음 · ``score`` 없음/null · ``score`` 0 에 원값 ``data`` 가 비어 있음 —
+2026-09-27 데스크에서 주가 강도·시장 폭이 0 · HEALTHY 로 보인 결함) 그 구성은 **값 없는 행**(value null ·
+quality MISSING, ts = 구성 ``timestamp``, 없으면 지수 ``timestamp``)과 사유 한 줄로 남긴다 — 0 을 점수로 쓰지 않고,
+구성 하나 때문에 지수·다른 구성까지 버리지 않는다.
+
 ``available_at_ns`` = 응답 수신 시각. CNN 시각이 수신 시각보다 늦으면(시계 차이) 그 행을 만들지 않고
 사유를 남긴다 — 시각을 고쳐 쓰지 않는다.
 """
@@ -32,7 +37,7 @@ from ...normalize.features import NormalizedFeatures, feature_row
 from ..base import ProviderError, RawBatch, RawPayload, RawRequest, payload_sha256
 
 PROVIDER_ID = "cnn_fear_greed"
-PROVIDER_VERSION = "1.0.0"
+PROVIDER_VERSION = "1.1.0"
 MARKET = "US"
 URL = "https://production.dataviz.cnn.io/index/fearandgreed/graphdata"
 MAX_RESPONSE_BYTES = 1_000_000
@@ -166,6 +171,36 @@ def _append(
     report.rows.append(feature_row(MARKET, feature_id, ts_ns, received, kind="STAT", value=value))
 
 
+def _component_missing(section: Any) -> str | None:
+    """CNN 이 구성을 뺀 모양이면 그 사유, 점수가 있으면 None."""
+    if not isinstance(section, Mapping):
+        return "구획 없음"
+    score = section.get("score")
+    if score is None:
+        return "score 없음"
+    series = section.get("data")
+    if (
+        isinstance(score, int | float)
+        and not isinstance(score, bool)
+        and float(score) == 0.0
+        and not (isinstance(series, list) and series)
+    ):
+        return "score 0 · 원값 data 비어 있음(CNN 이 뺀 구성)"
+    return None
+
+
+def _append_missing(
+    report: NormalizedFeatures, feature_id: str, ts_ns: int, received: int, why: str
+) -> None:
+    if ts_ns > received:
+        report.skipped.append(
+            f"{feature_id}: CNN 시각 {ts_ns} 가 수신 시각 {received} 보다 늦다(시계 차이) — 행을 만들지 않음"
+        )
+        return
+    report.skipped.append(f"{feature_id}: CNN 구성 값 없음 — {why} → 값 없는 행(MISSING)")
+    report.rows.append(feature_row(MARKET, feature_id, ts_ns, received, kind="STAT", value=None))
+
+
 def _normalize(payload: RawPayload, report: NormalizedFeatures) -> None:
     body, received = payload.body, payload.fetched_at_ns
     head = _section(body, "fear_and_greed")
@@ -187,7 +222,16 @@ def _normalize(payload: RawPayload, report: NormalizedFeatures) -> None:
         _append(report, INDEX_ID, ts_ns, received, _score(point.get("y"), f"{where}.y"))
 
     for key, tail in COMPONENTS.items():
-        section = _section(body, key)
+        section = body.get(key)
+        why = _component_missing(section)
+        if why is not None:
+            stamp = section.get("timestamp") if isinstance(section, Mapping) else None
+            try:
+                ts_ns = _ms_ns(stamp, f"{key}.timestamp")
+            except NormalizeError:
+                ts_ns = now_ts
+            _append_missing(report, f"{INDEX_ID}_{tail}", ts_ns, received, f"{key} {why}")
+            continue
         ts_ns = _ms_ns(section.get("timestamp"), f"{key}.timestamp")
         _append(
             report,

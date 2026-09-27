@@ -1074,6 +1074,54 @@ def test_cnn_index_history_and_components(tmp_path) -> None:
     assert any("시계 차이" in line for line in late.skipped)
 
 
+def test_cnn_component_cnn_left_out_is_a_value_less_row_not_zero() -> None:
+    """CNN 이 구성을 빼고 보내면(score 0 + 원값 없음 · 구획 없음) 0 · HEALTHY 가 아니라 MISSING 행."""
+    body = cnn_body()
+    body["stock_price_strength"] = {
+        "score": 0,
+        "rating": "extreme fear",
+        "timestamp": 1_790_195_782_000.0,
+        "data": [],
+    }
+    del body["stock_price_breadth"]
+    body["put_call_options"] = {
+        "score": 0.0,
+        "rating": "extreme fear",
+        "timestamp": 1_790_195_782_000.0,
+        "data": [{"x": 1_790_195_782_000.0, "y": 0.61}],
+    }
+    received = ns(datetime(2026, 9, 24, 1, 0, tzinfo=UTC))
+    provider = CnnFearGreedProvider(cnn_http(body), now_ns=lambda: received)
+    report = provider.normalize_report(provider.fetch(RawRequest("US", "2026-09-24")))
+    by_id = {
+        row["feature_id"]: row
+        for row in report.rows
+        if row["feature_id"] != "us_mkt_fear_greed_cnn"
+    }
+    assert len(by_id) == 7
+    for tail, ts in (("strength", 1_790_195_782 * 10**9), ("breadth", 1_790_204_523 * 10**9)):
+        row = by_id[f"us_mkt_fear_greed_cnn_{tail}"]
+        assert (row["value"], row["quality"], row["sample_n"], row["ts_ns"]) == (
+            None,
+            "MISSING",
+            None,
+            ts,
+        )
+        assert any(
+            line.startswith(f"us_mkt_fear_greed_cnn_{tail}: CNN 구성 값 없음")
+            for line in report.skipped
+        )
+    # 원값이 있는 0 은 CNN 이 낸 점수 0 이다.
+    assert (
+        by_id["us_mkt_fear_greed_cnn_put_call"]["value"],
+        by_id["us_mkt_fear_greed_cnn_put_call"]["quality"],
+    ) == (0.0, "HEALTHY")
+    assert by_id["us_mkt_fear_greed_cnn_momentum"]["value"] == 31.8
+    assert [r["value"] for r in report.rows if r["feature_id"] == "us_mkt_fear_greed_cnn"][
+        -1
+    ] == 34.6857142857143
+
+
 # ── job ──────────────────────────────────────────────────────────────────────
 
 
