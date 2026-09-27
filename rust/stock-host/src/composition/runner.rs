@@ -3386,6 +3386,7 @@ impl Runner {
                             .get(instrument)
                             .filter(|fact| fact.at.decision_at_ns() <= now_ns)
                             .map(|fact| fact.family),
+                        hidden_gem_grade: decided_grade(view),
                     },
                 );
             }
@@ -4746,4 +4747,26 @@ fn warm_history(
         }
     }
     Ok(generations)
+}
+
+/// The view's decided `HIDDEN_GEM.GRADE` (`derive_acc.rs`): the fact's grade
+/// code when it is `HEALTHY` or `DEGRADED`; a `MISSING` fact carries none.
+fn decided_grade(view: &TruthView) -> Option<stock_strategy::accumulate::Grade> {
+    use stock_strategy::accumulate::Grade;
+    let fact = view.facts.get(&CapabilityId(
+        super::derive_acc::HIDDEN_GEM_GRADE.to_string(),
+    ))?;
+    if !matches!(fact.quality, Quality::Healthy | Quality::Degraded) {
+        return None;
+    }
+    match fact
+        .codes
+        .get(super::derive_acc::HIDDEN_GEM_GRADE_CODE)?
+        .as_str()
+    {
+        "A" => Some(Grade::A),
+        "B" => Some(Grade::B),
+        "C" => Some(Grade::C),
+        _ => None,
+    }
 }

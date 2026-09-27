@@ -48,6 +48,7 @@ use stock_runtime::event::EventId;
 use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord};
 use stock_runtime::replay::ReplayMode;
 use stock_runtime::tape::{DecisionStep, DecisionTape, StepItem, StepKind, TapeLink};
+use stock_strategy::accumulate::Grade;
 use stock_strategy::ir::{CompileContext, RuntimeState};
 use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DecisionMark, OrderMark};
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
@@ -386,6 +387,7 @@ fn facts(at: i64) -> InstrumentFacts {
         adv_turnover: None,
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
+        hidden_gem_grade: None,
     }
 }
 
@@ -1826,17 +1828,19 @@ fn a_restart_plans_the_same_batch() {
 
 // ── one draft's refusal, and the runner's contract ─────────────────────────
 
-/// A draft this planner cannot size is that draft's refusal, never the
+/// A draft this planner cannot order is that draft's refusal, never the
 /// batch's: an ACC trigger (`TARGET_WEIGHT`, `STRATEGY.md` §7-2) between two
-/// S04 triggers is refused `SAFETY_DENY` with its row and released, and both
-/// S04 triggers plan exactly as they would alone.
+/// S04 triggers is sized and refused `SAFETY_DENY` `ACCUMULATE_UNMANAGED`
+/// with its row and released, and both S04 triggers plan exactly as they
+/// would alone.
 #[test]
-fn a_draft_the_planner_cannot_size_is_refused_beside_plannable_ones() {
+fn a_draft_the_planner_cannot_order_is_refused_beside_plannable_ones() {
     let at = at_default();
     let mut case = Case::new(at);
     case.activate_acc(None);
     let first = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let acc = case.add_id(acc_candidate("KRX:000660"), STOPLESS);
+    case.facts("KRX:000660").hidden_gem_grade = Some(Grade::A);
     let last = case.add("KRX:035420", "BASE", BASE_GEOMETRY);
     let (batch, seq) = case.run().expect("the batch plans");
 
@@ -1866,7 +1870,7 @@ fn a_draft_the_planner_cannot_size_is_refused_beside_plannable_ones() {
     assert!(
         row.missing_condition()
             .unwrap()
-            .starts_with("UNSUPPORTED_CAPITAL_POLICY: ACC_HIDDEN_GEM sizes by TARGET_WEIGHT"),
+            .starts_with("ACCUMULATE_UNMANAGED: tranche 1/12 sized 12 at limit 10000"),
         "{:?}",
         row.missing_condition()
     );
@@ -2342,4 +2346,112 @@ fn the_batch_commits_through_the_host_without_fencing_it() {
         .expect("the plan's order link");
     assert_eq!(submitted, order.item.id());
     assert!(!world.runtime().snapshot().fenced);
+}
+
+// ── ACCUMULATE (TARGET_WEIGHT, 대표님 확정 2026-09-27) ──────────────────────
+
+/// ACC's first tranche on the 10 000 000 account, by hand (`STRATEGY.md` §7-2):
+///
+/// ```text
+/// target    = 10 000 000 × 1 000 bp = 1 000 000       scheduled = floor(/12) = 83 333
+/// limit     = tick_floor(10 000) = 10 000               no chase
+/// grade A   = × 1.5 → 124 999 → 12 shares             grade B = 83 333 → 8 shares
+/// ```
+///
+/// Sized within the caps, then refused `ACCUMULATE_UNMANAGED`: no plan, no
+/// reservation, no link — ACCUMULATE lots are not managed yet.
+#[test]
+fn an_accumulate_first_tranche_is_sized_within_the_caps_and_never_ordered() {
+    let at = at_default();
+    let acc_case = |grade: Option<Grade>| {
+        let mut case = Case::new(at);
+        case.activate_acc(None);
+        let id = case.add_id(acc_candidate("KRX:000660"), STOPLESS);
+        case.facts("KRX:000660").hidden_gem_grade = grade;
+        (case, id)
+    };
+    let condition = |row: &NoTradeRecord| row.missing_condition().unwrap().to_string();
+
+    let (case, id) = acc_case(Some(Grade::A));
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    let text = condition(&row);
+    assert!(
+        text.starts_with(
+            "ACCUMULATE_UNMANAGED: tranche 1/12 sized 12 at limit 10000 (target 1000000"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("scheduled 83333"), "{text}");
+    assert!(text.contains("= 1500000 ppm"), "{text}");
+
+    let (case, id) = acc_case(Some(Grade::B));
+    let text = condition(&assert_refused(&case, &id, NoTradeReason::SafetyDeny));
+    assert!(text.contains("sized 8 at limit 10000"), "{text}");
+
+    // No decided grade: not ready. Grade C: no entry.
+    let (case, id) = acc_case(None);
+    let text = condition(&assert_refused(&case, &id, NoTradeReason::DataNotReady));
+    assert!(text.starts_with("HIDDEN_GEM.GRADE of KRX:000660"), "{text}");
+    let (case, id) = acc_case(Some(Grade::C));
+    let text = condition(&assert_refused(&case, &id, NoTradeReason::SafetyDeny));
+    assert!(text.contains("등급 C"), "{text}");
+
+    // ADV 1 %: 5 000 000 → 50 000 → 5 shares, clipped; 900 000 → below one.
+    let (mut case, id) = acc_case(Some(Grade::A));
+    case.facts("KRX:000660").adv_turnover = Some(money(5_000_000));
+    let text = condition(&assert_refused(&case, &id, NoTradeReason::SafetyDeny));
+    assert!(text.contains("sized 5 at limit 10000"), "{text}");
+    assert!(text.contains("ADV-clipped"), "{text}");
+    let (mut case, id) = acc_case(Some(Grade::A));
+    case.facts("KRX:000660").adv_turnover = Some(money(900_000));
+    assert_refused(&case, &id, NoTradeReason::LiquidityDeny);
+
+    // The spread gate is RISK_BASED's.
+    let (mut case, id) = acc_case(Some(Grade::A));
+    case.facts("KRX:000660").quote = Some(
+        PreflightQuote::new(
+            price(10_000),
+            price(10_100),
+            Qty::new(1_000, 0).expect("qty"),
+            Qty::new(1_000, 0).expect("qty"),
+            at - NS,
+            Quality::Healthy,
+        )
+        .expect("quote"),
+    );
+    assert_refused(&case, &id, NoTradeReason::LiquidityDeny);
+
+    // Four other names at 9 % each (36 % above 5 %): a first tranche is at
+    // most 1/12 × 10 % × 2.0 = 1.67 % of capital, so it never crosses 5 % and
+    // neither cap binds (the kernel's goldens clip later tranches): still 12.
+    let (mut case, id) = acc_case(Some(Grade::A));
+    case.account = account(
+        6_400_000,
+        0,
+        &[
+            ("KRX:000001", 900_000),
+            ("KRX:000002", 900_000),
+            ("KRX:000003", 900_000),
+            ("KRX:000004", 900_000),
+        ],
+    );
+    case.account
+        .fresh_instruments
+        .insert("KRX:000660".to_string());
+    let text = condition(&assert_refused(&case, &id, NoTradeReason::SafetyDeny));
+    assert!(text.contains("sized 12 at limit 10000"), "{text}");
+    assert!(!text.contains("cap-clipped"), "{text}");
+
+    // An accumulation plan the planner does not know.
+    let mut case = Case::new(at);
+    case.activate_acc(Some(
+        CapitalPolicy::target_weight(1_000, "EQUAL_4_TRANCHE_V9").expect("policy"),
+    ));
+    let id = case.add_id(acc_candidate("KRX:000660"), STOPLESS);
+    case.facts("KRX:000660").hidden_gem_grade = Some(Grade::A);
+    let text = condition(&assert_refused(&case, &id, NoTradeReason::SafetyDeny));
+    assert!(
+        text.starts_with("UNSUPPORTED_ACCUMULATION_PLAN: EQUAL_4_TRANCHE_V9"),
+        "{text}"
+    );
 }

@@ -50,15 +50,18 @@
 //! | – | the candidate's record is still the draft's trigger: open, `TRIGGERED` on the draft's scenario, not before its floor, before its expiry | [`SkippedDraft`] — no row, no move |
 //! | 1 | the draft's intent is registered already | `MarkOrdered` only |
 //! | 2 | account: kill `ENGAGED`/`UNREADABLE`, new risk paused, clock health, draining | `SAFETY_DENY` |
-//! | 3 | package: a capital policy other than `RISK_BASED` (`UNSUPPORTED_CAPITAL_POLICY`), a risk budget with no rate (`UNSUPPORTED_RISK_BUDGET`) | `SAFETY_DENY` |
+//! | 3 | package: a capital policy other than `RISK_BASED` or `TARGET_WEIGHT` (`UNSUPPORTED_CAPITAL_POLICY`), a risk budget with no rate (`UNSUPPORTED_RISK_BUDGET`), an accumulation plan other than [`ACCUMULATION_PLANS`] (`UNSUPPORTED_ACCUMULATION_PLAN`) | `SAFETY_DENY` |
 //! | 3 | facts: none for the instrument (`MISSING`), another market's (`MARKET_MISMATCH`, `UNSUPPORTED`), scenario prices or ADV off the account's money scale (`SCALE_MISMATCH`, `UNSUPPORTED`), a negative ADV (`CONFLICTED`) | `DATA_NOT_READY` |
-//! | 3 | instrument: session not `REGULAR` or unknown; broker truth not `MATCHED` and valid; held, with a working BUY, or sized earlier in the batch (arbitration may still refuse that one); no price stop | `SAFETY_DENY` |
+//! | 3 | instrument: session not `REGULAR` or unknown; broker truth not `MATCHED` and valid; held, with a working BUY, or sized earlier in the batch (arbitration may still refuse that one); no price stop (`RISK_BASED` only — ACCUMULATE has none, §7-2) | `SAFETY_DENY` |
 //! | 3 | market event unseen, from the future, or ≥ 15 min old | `DATA_NOT_READY` |
 //! | 3 | quote absent, from the future, older than the policy's quote tolerance (`STALE`), or not `HEALTHY` — except a replay without a quote, which records `spread_unobserved` and passes | `DATA_NOT_READY` |
 //! | 4 | the chase limit cannot be placed; the limit is not above the stop; the stop is wider than 8 % of the limit (`STOP_TOO_WIDE`); reward/risk below 1.5 (`HARD_GATE`) | `SAFETY_DENY` |
 //! | 4 | the 1R budget sizes below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | spread above 50 bp of the mid; ADV 1 % leaves below one share | `LIQUIDITY_DENY` |
 //! | 5 | the notional cap leaves below one share | `CAPITAL_DENY` (policy) |
+//! | 4T | `TARGET_WEIGHT`: no decided `HIDDEN_GEM.GRADE` | `DATA_NOT_READY` |
+//! | 4T | `TARGET_WEIGHT`: the limit cannot be placed; grade `C`; the tranche sizes below one share (`CAPITAL_DENY`), ADV 1 % leaves below one share (`LIQUIDITY_DENY`), the 10 % name cap or the 40 % sum of names above 5 % leaves none (`CAPITAL_DENY`) — see "ACCUMULATE sizing" | as named |
+//! | 4T | `TARGET_WEIGHT` sized: `ACCUMULATE_UNMANAGED` — no ACCUMULATE lot management exists yet, so the sized tranche is stated and not ordered | `SAFETY_DENY` |
 //! | 6 | the outbox's frame budget is used by the batch's earlier grants (`OUTBOX_BACKPRESSURE`) | `SAFETY_DENY` |
 //! | 6 | the batch's arbitration refuses the request | `CAPITAL_DENY` (capital), with `COMPETING_OPPORTUNITY` when the request alone would have been granted |
 //! | 7 | `ExecutionPlan::order` refuses the plan | [`PlanError::Internal`] — a defect |
@@ -113,6 +116,30 @@
 //! | stale quote | above [`PlanPolicy::quote_max_age_ns`] | the venue's preflight check 13 (`StaleThresholds::quote_ns`) |
 //! | notional cap | 20 % of capital (`per_instrument_ppm` 200 000) | `STRATEGY.md` §6 |
 //! | sector · pending | 1 000 000 ppm (non-binding) | `STRATEGY.md` §6 경고선 |
+//!
+//! # ACCUMULATE sizing (`TARGET_WEIGHT`, `STRATEGY.md` §7-2)
+//!
+//! 대표님 확정 2026-09-27: the planner sizes an ACCUMULATE package's **first**
+//! tranche — the entry the package's guard triggers only when every ACC gate
+//! passes — with the kernel's §7-2 chain
+//! (`stock_strategy::accumulate::tranche::size_tranche`), per account:
+//!
+//! ```text
+//! limit      = tick_floor(entry)                                  no chase: ACCUMULATE buys at or under its entry
+//! target     = capital_base × target_weight_bps / 10 000
+//! scheduled  = floor(target / 12)
+//! mult       = clamp(grade × regime, 0.25, 2.0)                   A 1.5 · B 1.0 · C refused; regime 1.0 (no producer)
+//! qty        = floor(floor(scheduled × mult) / limit)
+//! qty        ≤ floor(ADV × 1 % / limit) · 10 % of capital per name · names above 5 % ≤ 40 %
+//! ```
+//!
+//! The spread gate is the same as `RISK_BASED`'s. Later tranches (one per
+//! trading week, `ACCUMULATION.TRANCHE_DUE`) add to a held position, which
+//! gate 3 refuses — they need the ACCUMULATE lot management that does not
+//! exist yet: `manage.rs` refuses to open an ACCUMULATE lot. So a sized
+//! tranche is **refused** `SAFETY_DENY` `ACCUMULATE_UNMANAGED`, its row
+//! stating the sized numbers; no plan, no reservation, no order. Granting it
+//! would reserve capital for a lot the tick then cannot open.
 //!
 //! # Arbitration
 //!
@@ -201,8 +228,9 @@
 //!
 //! The starter-and-ladder split (`STRATEGY.md` §5-2) — one leg carries the
 //! whole 1R; grade, volatility, regime and overheat multipliers until their
-//! producers exist; ACCUMULATE sizing (`TARGET_WEIGHT`, `STRATEGY.md` §7-2);
-//! applying the moves — the runner does, on the scan's registry.
+//! producers exist; ordering an ACCUMULATE tranche (sized, then refused
+//! `ACCUMULATE_UNMANAGED`, above); applying the moves — the runner does, on
+//! the scan's registry.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -235,6 +263,8 @@ use stock_runtime::no_trade::{
 };
 use stock_runtime::tape::{NumericObservation, StepItem, StepKind, TapeLink};
 use stock_runtime::trial::PackagePin;
+use stock_strategy::accumulate::Grade;
+use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::lifecycle::CandidateRegistry;
 use stock_strategy::registry::store::ActiveSet;
 
@@ -251,6 +281,11 @@ use crate::execution::{AllocationCommit, CapitalView, ExecutionPlan, KillView};
 /// listed here has no rate the planner could apply: the draft is refused
 /// (`UNSUPPORTED_RISK_BUDGET`).
 pub const RISK_BUDGETS: [(&str, u32); 1] = [("NAV_RISK_0P5PCT_V1", 50)];
+
+/// Accumulation plans a `TARGET_WEIGHT` package may reference:
+/// `EQUAL_12_TRANCHE_V1` (`stock_strategy::registry::policy`; §7-2 "회차 12 =
+/// 목표액 / 12 균등", one per trading week — 대표님 확정 2026-09-27).
+pub const ACCUMULATION_PLANS: [&str; 1] = ["EQUAL_12_TRANCHE_V1"];
 
 /// `final_mult`, and each axis of it, in millionths.
 const PPM: i128 = 1_000_000;
@@ -506,6 +541,9 @@ pub struct InstrumentFacts {
     pub sector: Option<SectorId>,
     /// The instrument's Family knowable at the instant; picks the chase cap.
     pub family: Option<Family>,
+    /// The decided §3-2 grade (`HIDDEN_GEM.GRADE`) at the instant, when one
+    /// is; sizes a `TARGET_WEIGHT` tranche.
+    pub hidden_gem_grade: Option<Grade>,
 }
 
 /// The tick's market facts, by instrument id.
@@ -701,7 +739,16 @@ struct Prepared<'a> {
 /// account's.
 struct Usable<'a> {
     facts: &'a InstrumentFacts,
-    risk_bp: u32,
+    sizing: Sizing,
+}
+
+/// How the package sizes.
+#[derive(Clone, Copy)]
+enum Sizing {
+    /// `RISK_BASED` at this many bp of capital per 1R.
+    Risk { risk_bp: u32 },
+    /// `TARGET_WEIGHT` toward this many bp of capital.
+    TargetWeight { target_weight_bps: u32 },
 }
 
 impl Prepared<'_> {
@@ -1093,31 +1140,51 @@ fn usability<'a>(
     account: &PlanAccount,
     quality: Quality,
 ) -> Result<Usable<'a>, Refusal> {
-    let risk_bp = match capital_policy {
+    let sizing = match capital_policy {
         CapitalPolicy::RiskBased {
             risk_budget_policy_ref,
             ..
-        } => RISK_BUDGETS
-            .iter()
-            .find(|(reference, _)| *reference == risk_budget_policy_ref.as_str())
-            .map(|(_, bp)| *bp)
-            .ok_or_else(|| {
-                Refusal::new(
+        } => Sizing::Risk {
+            risk_bp: RISK_BUDGETS
+                .iter()
+                .find(|(reference, _)| *reference == risk_budget_policy_ref.as_str())
+                .map(|(_, bp)| *bp)
+                .ok_or_else(|| {
+                    Refusal::new(
+                        NoTradeReason::SafetyDeny,
+                        quality,
+                        format!(
+                            "UNSUPPORTED_RISK_BUDGET: {risk_budget_policy_ref} of {} has no rate here",
+                            candidate.strategy_id()
+                        ),
+                    )
+                })?,
+        },
+        CapitalPolicy::TargetWeight {
+            target_weight_bps,
+            accumulation_plan_ref,
+        } => {
+            if !ACCUMULATION_PLANS.contains(&accumulation_plan_ref.as_str()) {
+                return Err(Refusal::new(
                     NoTradeReason::SafetyDeny,
                     quality,
                     format!(
-                        "UNSUPPORTED_RISK_BUDGET: {risk_budget_policy_ref} of {} has no rate here",
+                        "UNSUPPORTED_ACCUMULATION_PLAN: {accumulation_plan_ref} of {} is not planned here",
                         candidate.strategy_id()
                     ),
-                )
-            })?,
+                ));
+            }
+            Sizing::TargetWeight {
+                target_weight_bps: *target_weight_bps,
+            }
+        }
         other => {
             return Err(Refusal::new(
                 NoTradeReason::SafetyDeny,
                 quality,
                 format!(
-                    "UNSUPPORTED_CAPITAL_POLICY: {} sizes by {}; only RISK_BASED is planned \
-                     (STRATEGY.md §5-3; ACCUMULATE §7-2 is not)",
+                    "UNSUPPORTED_CAPITAL_POLICY: {} sizes by {}; RISK_BASED (STRATEGY.md §5-3) \
+                     and TARGET_WEIGHT (§7-2) are planned",
                     candidate.strategy_id(),
                     other.kind_code()
                 ),
@@ -1177,7 +1244,7 @@ fn usability<'a>(
             format!("ADV {} of {instrument} is negative", adv.raw()),
         );
     }
-    Ok(Usable { facts, risk_bp })
+    Ok(Usable { facts, sizing })
 }
 
 /// Whether the candidate's record is still the draft's trigger; `None` = it
@@ -1341,20 +1408,30 @@ fn judge(
         Ok(usable) => usable,
         Err(refusal) => return Ok(Err(refusal.clone())),
     };
-    match instrument_gate(entry, usable, input, claimed) {
-        Ok(stop) => size(entry, usable, input, base, stop),
-        Err(refusal) => Ok(Err(refusal)),
+    match (
+        usable.sizing,
+        instrument_gate(entry, usable, input, claimed),
+    ) {
+        (_, Err(refusal)) => Ok(Err(refusal)),
+        (Sizing::Risk { risk_bp }, Ok(stop)) => match stop {
+            Some(stop) => size(entry, usable, input, base, stop, risk_bp),
+            None => Err(internal("a RISK_BASED draft passed gate 3 without a stop")),
+        },
+        (Sizing::TargetWeight { target_weight_bps }, Ok(_)) => {
+            size_tranche_one(entry, usable, input, base, target_weight_bps)
+        }
     }
 }
 
 /// Gate 3's instrument rows: the instrument may take new risk now. `Ok` is
-/// the scenario's stop.
+/// the scenario's stop — required of `RISK_BASED`, absent from ACCUMULATE
+/// (§7-2 "stop 이 없으므로").
 fn instrument_gate(
     entry: &Prepared<'_>,
     usable: &Usable<'_>,
     input: &PlanInput<'_>,
     claimed: &BTreeMap<String, CandidateId>,
-) -> Result<Price, Refusal> {
+) -> Result<Option<Price>, Refusal> {
     let safety = |condition: String| Err(entry.refusal(NoTradeReason::SafetyDeny, condition));
     let now = input.at.decision_at_ns();
     let account = input.account;
@@ -1392,13 +1469,14 @@ fn instrument_gate(
         ));
     }
     let scenario = &entry.draft.scenario;
-    let Some(stop) = scenario.coordinates().stop() else {
+    let stop = scenario.coordinates().stop();
+    if stop.is_none() && matches!(usable.sizing, Sizing::Risk { .. }) {
         return safety(format!(
             "scenario {}@{} has no price stop (HARD_GATE)",
             scenario.scenario_id(),
             scenario.revision()
         ));
-    };
+    }
     for (quality, condition) in [
         event_age(facts.last_market_event_ns, now),
         quote_state(facts.quote, input, now),
@@ -1422,6 +1500,7 @@ fn size(
     input: &PlanInput<'_>,
     base: i64,
     stop: Price,
+    risk_bp: u32,
 ) -> Judged {
     let refuse =
         |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
@@ -1490,27 +1569,19 @@ fn size(
     // Grade, volatility, regime and overheat have no producer: each is 1.0.
     let final_mult = rr_ppm.clamp(MULT_MIN_PPM, MULT_MAX_PPM);
     let base = i128::from(base);
-    let risk_bp = i128::from(usable.risk_bp);
-    let mut qty = base * risk_bp * final_mult / (BP * PPM * risk);
+    let risk_bp_wide = i128::from(risk_bp);
+    let mut qty = base * risk_bp_wide * final_mult / (BP * PPM * risk);
     if qty < 1 {
         return refuse(
             NoTradeReason::CapitalDeny,
             format!(
-                "1R {} bp of {base} x {final_mult} ppm / risk {risk} per share is below one share",
-                usable.risk_bp
+                "1R {risk_bp} bp of {base} x {final_mult} ppm / risk {risk} per share is below one share"
             ),
         );
     }
 
-    if let Some(quote) = facts.quote {
-        let bid = i128::from(quote.bid().raw());
-        let ask = i128::from(quote.ask().raw());
-        if 2 * BP * (ask - bid) > i128::from(MAX_SPREAD_BP) * (ask + bid) {
-            return refuse(
-                NoTradeReason::LiquidityDeny,
-                format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"),
-            );
-        }
+    if let Some(condition) = spread_refusal(facts.quote) {
+        return refuse(NoTradeReason::LiquidityDeny, condition);
     }
     let adv_cap_qty = match facts.adv_turnover {
         None => None,
@@ -1559,7 +1630,7 @@ fn size(
         qty: i64::try_from(qty).map_err(internal)?,
         limit,
         sector,
-        budget_1r: i64::try_from(base * risk_bp / BP).map_err(internal)?,
+        budget_1r: i64::try_from(base * risk_bp_wide / BP).map_err(internal)?,
         final_mult_ppm: i64::try_from(final_mult).map_err(internal)?,
         requested: money(notional + i128::from(fee_budget.raw()))?,
         exposure: money(notional)?,
@@ -1568,6 +1639,129 @@ fn size(
         adv_cap_qty,
         spread_unobserved: facts.quote.is_none(),
     }))
+}
+
+/// The spread gate: a quote wider than [`MAX_SPREAD_BP`] of its mid.
+fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
+    let quote = quote?;
+    let bid = i128::from(quote.bid().raw());
+    let ask = i128::from(quote.ask().raw());
+    (2 * BP * (ask - bid) > i128::from(MAX_SPREAD_BP) * (ask + bid))
+        .then(|| format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"))
+}
+
+/// Gate 4T: an ACCUMULATE package's first tranche (module doc, "ACCUMULATE
+/// sizing") — sized by the kernel, then refused `ACCUMULATE_UNMANAGED` with
+/// its numbers.
+fn size_tranche_one(
+    entry: &Prepared<'_>,
+    usable: &Usable<'_>,
+    input: &PlanInput<'_>,
+    base: i64,
+    target_weight_bps: u32,
+) -> Judged {
+    let refuse =
+        |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
+    let facts = usable.facts;
+    let instrument = entry.instrument.as_str();
+    let Some(grade) = facts.hidden_gem_grade else {
+        return Ok(Err(Refusal::new(
+            NoTradeReason::DataNotReady,
+            Quality::Missing,
+            format!("HIDDEN_GEM.GRADE of {instrument} is not decided at the instant"),
+        )));
+    };
+    let market = input.account.account.market();
+    let entry_price = entry.draft.scenario.coordinates().entry();
+    let limit = match round_to_market_tick(market, entry_price, RoundMode::Down) {
+        Ok(limit) if limit.raw() > 0 => limit,
+        Ok(limit) => {
+            return refuse(
+                NoTradeReason::SafetyDeny,
+                format!(
+                    "the limit {} of entry {} is not positive",
+                    limit.raw(),
+                    entry_price.raw()
+                ),
+            );
+        }
+        Err(error) => {
+            return refuse(
+                NoTradeReason::SafetyDeny,
+                format!(
+                    "the limit of entry {} cannot be placed: {error}",
+                    entry_price.raw()
+                ),
+            );
+        }
+    };
+    if let Some(condition) = spread_refusal(facts.quote) {
+        return refuse(NoTradeReason::LiquidityDeny, condition);
+    }
+    let others = input
+        .account
+        .snapshot
+        .positions()
+        .iter()
+        .filter(|position| position.instrument() != &entry.instrument)
+        .map(|position| i128::from(position.notional().raw()))
+        .collect();
+    let sizing = TrancheSizing {
+        capital_base: i128::from(base),
+        target_weight_bps,
+        plan_target: None,
+        grade,
+        regime_ppm: None,
+        limit: i128::from(limit.raw()),
+        adv_turnover: facts.adv_turnover.map(|adv| i128::from(adv.raw())),
+        // Gate 3 refused a held instrument or one with a working BUY.
+        held: 0,
+        others,
+    };
+    match size_tranche(&sizing) {
+        Err(refusal) => {
+            let reason = match refusal.code {
+                "CAPITAL_DENY" => NoTradeReason::CapitalDeny,
+                "LIQUIDITY_DENY" => NoTradeReason::LiquidityDeny,
+                _ => NoTradeReason::SafetyDeny,
+            };
+            refuse(
+                reason,
+                format!("ACCUMULATE tranche 1/{TRANCHES}: {}", refusal.why),
+            )
+        }
+        Ok(sized) => refuse(
+            NoTradeReason::SafetyDeny,
+            format!(
+                "ACCUMULATE_UNMANAGED: tranche 1/{TRANCHES} sized {} at limit {} (target {} = \
+                 {target_weight_bps} bp of {base}, scheduled {}, grade {} x regime {} = {} ppm, \
+                 amount {}{}{}) — no ACCUMULATE lot management exists (manage.rs refuses the \
+                 lot), so nothing is reserved or ordered",
+                sized.qty,
+                limit.raw(),
+                sized.target,
+                sized.scheduled,
+                grade.code(),
+                if sized.regime_neutral {
+                    "1.0 (no producer)"
+                } else {
+                    "given"
+                },
+                sized.mult_ppm,
+                sized.amount,
+                if sized.adv_clipped {
+                    ", ADV-clipped"
+                } else {
+                    ""
+                },
+                if sized.cap_clipped {
+                    ", cap-clipped"
+                } else {
+                    ""
+                },
+            ),
+        ),
+    }
 }
 
 /// `tick_floor(entry × (10_000 + cap) / 10_000)` on the market's grid.
