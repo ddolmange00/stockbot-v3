@@ -193,6 +193,11 @@
 //!   before the boot's market-local date: that day's bar is received after
 //!   its close, so no later one can be knowable at the replay's start, and its
 //!   month is the newest the provider can have committed.
+//! * Each daily feed (`DailyFeed`) reads the same instruments of its market —
+//!   the universe's and the benchmark's — from the month's generation;
+//!   whatever else the partition holds (another job's backfill of the
+//!   market, a listing the universe does not name) is left out and counted in
+//!   the feed's provenance, logged as `SHADOW_DAILY_FEED` ([`daily_feed_log`]).
 //! * The runner's decision inputs are the package-selected
 //!   [`DiscoveryPlanner`] and it has no named source.
 //!
@@ -249,7 +254,7 @@ use crate::composition::runner::{
     DailyBackfill, DailyFeed, Derivations, LakeFeed, LaneDeclaration, NoQuotes, PinnedBoot,
     QuoteSource, RunnerAccount, RunnerConfig, TailFeed, TickBudget, TickReport, TrialProvenance,
 };
-use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition};
+use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
 use crate::execution::driver::{
     BookedOrder, DriverError, DriverReport, ExecdDriver, RECONCILE_INTERVAL_NS,
     RECONCILE_VALIDITY_NS, ShadowAccountConfig,
@@ -658,6 +663,29 @@ fn refuse(reason: &'static str) -> HostError {
     HostError::Contract(reason)
 }
 
+/// The instruments a market's daily feed and daily backfill read: the
+/// market's `instruments[]` — the universe `deploy init` fixed — and its
+/// benchmark, which the gate reads like any daily lane ("Benchmarks": context,
+/// not universe). Nothing else the lake holds for the market is read
+/// (`lake_daily.rs`, "The universe").
+fn daily_universe(
+    instruments: &[Instrument],
+    benchmarks: &[(MarketId, String)],
+    market: MarketId,
+) -> BTreeSet<String> {
+    instruments
+        .iter()
+        .filter(|instrument| instrument.symbol.market() == market)
+        .map(|instrument| instrument.id.as_str().to_owned())
+        .chain(
+            benchmarks
+                .iter()
+                .filter(|(held, _)| *held == market)
+                .map(|(_, id)| id.clone()),
+        )
+        .collect()
+}
+
 fn composition(error: impl core::fmt::Display) -> HostError {
     HostError::Composition(error.to_string())
 }
@@ -1038,11 +1066,14 @@ impl ShadowConfig {
                     "shadow config: a daily feed's route binds no OHLCV.D1 of its market",
                 ));
             }
+            // The instruments are the market's universe and its benchmark,
+            // stated once the benchmarks are read (below).
             daily_feeds.push(DailyFeed {
                 market: declared.market,
                 route: declared.route,
                 provider: provider(declared.provider)?,
                 ingest: declared.ingest.clock(),
+                instruments: BTreeSet::new(),
             });
         }
         let mut daily_history: Vec<DailyHistoryConfig> = Vec::new();
@@ -1143,6 +1174,9 @@ impl ShadowConfig {
                 .collect(),
             acc_inputs: runner.derivations.acc_inputs,
         };
+        for feed in &mut daily_feeds {
+            feed.instruments = daily_universe(&instruments, &derivations.benchmarks, feed.market);
+        }
         let axes = runner.trial;
         if [
             &axes.universe_snapshot,
@@ -1332,21 +1366,11 @@ impl ShadowConfig {
             let to = last_session_before(calendar.as_ref(), now.unix_ns)?;
             let boot =
                 BootInputs::load(&self.boot_bytes, &self.boot_sha256).map_err(composition)?;
-            let instruments = self
-                .instruments
-                .iter()
-                .filter(|instrument| instrument.symbol.market() == history.market)
-                .map(|instrument| instrument.id.as_str().to_owned())
-                // The universe of the market, and its benchmark: the gate reads
-                // the benchmark's history like any daily lane.
-                .chain(
-                    self.derivations
-                        .benchmarks
-                        .iter()
-                        .filter(|(market, _)| *market == history.market)
-                        .map(|(_, id)| id.clone()),
-                )
-                .collect();
+            let instruments = daily_universe(
+                &self.instruments,
+                &self.derivations.benchmarks,
+                history.market,
+            );
             backfills.push(
                 LakeDailyBackfill::new(
                     &boot,
@@ -1760,6 +1784,22 @@ struct TrialLine<'a> {
     strategy_id: &'a str,
     trial_spec_hash: &'a str,
     recorded: &'static str,
+}
+
+/// One daily feed's generation as a structured log line
+/// (`SHADOW_DAILY_FEED`), at boot and whenever the feed is reopened: the
+/// partition and generation, the rows it hands common truth and what its
+/// universe left out (`universe.outside_rows`, `outside_statements`,
+/// `outside_instruments` — zero stated as zero, never omitted).
+pub fn daily_feed_log(name: &str, provenance: &SourceProvenance) -> serde_json::Result<String> {
+    serde_json::to_string(&serde_json::json!({
+        "event": "SHADOW_DAILY_FEED",
+        "source": name,
+        "partition": provenance.partition,
+        "generation": provenance.generation,
+        "rows": provenance.rows,
+        "universe": provenance.universe,
+    }))
 }
 
 /// One runner tick as a structured log line (`SHADOW_RUNNER_TICK`) when it

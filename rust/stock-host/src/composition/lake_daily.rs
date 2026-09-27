@@ -68,6 +68,25 @@
 //! generation's commit instant — the only instant the lineage records. A
 //! `MISSING` or uncovered session changes nothing: the capability ages from
 //! the last bar and goes `STALE` on its own budget, never a zero bar.
+//!
+//! # The universe
+//!
+//! A daily partition holds whatever the lake's writers collected for the
+//! market — the runner's board, and everything another job backfilled into
+//! the same month (the desk's atlas roster, a new listing) — while a
+//! deployment trades the universe its `deploy init` fixed. Both readers
+//! therefore read a generation for a set of instruments: the backfill for
+//! [`DailyHistory::instruments`], the source for the universe it is opened
+//! with (the deployment's instruments of the market and its benchmark,
+//! `shadow_config.rs`). A row, a `NO_TRADE` or a `MISSING` of an instrument
+//! outside it is no fact, no coverage statement and no covered session, so a
+//! generation read for a universe says exactly what the same generation
+//! without those instruments says. What was left out is counted in the
+//! provenance ([`UniverseScope`]: rows, statements, distinct instruments),
+//! never dropped without a trace; a session's collection (`coverage:`) is a
+//! statement about the session, not an instrument, and is read whole. A
+//! statement is refused by the same rules whoever it names — a malformed
+//! generation is not read for part of its instruments.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -83,6 +102,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_provider::orchestrator::registry::ProviderId;
+use stock_runtime::config::digest;
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{
@@ -93,7 +113,7 @@ use super::bars::{Admitted, BarStore, HeldBar, WeeklyLane, derived_fact};
 use super::source::{at_market_scale, whole};
 use super::{
     BootInputs, CoveredSession, IngestClock, MarketSource, RuntimeInput, SourceError,
-    SourceProvenance,
+    SourceProvenance, UniverseScope,
 };
 use crate::service::Time;
 
@@ -235,19 +255,26 @@ impl DailyCoverage {
         self.traded.extend(other.traded);
     }
 
-    /// Reads a committed daily generation of the calendar's market: its rows,
-    /// and its lineage's coverage and bar-status entries (module doc,
-    /// "Coverage"). `keep` selects the sessions read; an entry of another
-    /// session is still parsed, so a malformed one is refused wherever it is.
+    /// Reads a committed daily generation of the calendar's market for
+    /// `universe`: its rows, and its lineage's coverage and bar-status entries
+    /// (module doc, "Coverage"). `keep` selects the sessions read; an entry of
+    /// another session is still parsed, so a malformed one is refused wherever
+    /// it is. A row or a statement of an instrument outside `universe` is not
+    /// read (module doc, "The universe"); every statement of one is counted
+    /// in `left`, whatever its session — rows are counted by the reader that
+    /// walks them.
     ///
     /// Refused ([`SourceError::Contract`]): an entry that does not parse,
     /// another timeframe than `D1`, a date outside the partition's
-    /// `period=YYYY-MM` month, and a kept session the calendar does not open.
+    /// `period=YYYY-MM` month, and a kept session the calendar does not open —
+    /// whoever the entry names.
     fn of(
         partition: &str,
         committed: &CommittedBars,
         calendar: &dyn MarketCalendar,
+        universe: &BTreeSet<String>,
         keep: impl Fn(NaiveDate) -> bool,
+        left: &mut LeftOut,
     ) -> Result<DailyCoverage, SourceError> {
         let market = calendar.market();
         let month = partition
@@ -256,6 +283,9 @@ impl DailyCoverage {
             .map(str::to_owned);
         let mut coverage = DailyCoverage::default();
         for row in &committed.rows {
+            if !universe.contains(&row.instrument_id) {
+                continue;
+            }
             let date = local_datetime(row.ts_ns, market_tz(market)).date_naive();
             if keep(date) {
                 coverage.traded.insert((row.instrument_id.clone(), date));
@@ -309,6 +339,12 @@ impl DailyCoverage {
                     _ => return Err(malformed("the status is neither NO_TRADE nor MISSING")),
                 }
             };
+            // A statement about an instrument outside the universe is the
+            // generation's, whatever its session: counted like its rows.
+            let outside = status.is_some() && !universe.contains(*fourth);
+            if outside {
+                left.statement(fourth);
+            }
             if !keep(date) {
                 continue;
             }
@@ -323,6 +359,7 @@ impl DailyCoverage {
                         .or_default()
                         .insert(((*third).to_owned(), (*fourth).to_owned()));
                 }
+                Some(_) if outside => {}
                 Some(status) => {
                     coverage
                         .stated
@@ -356,6 +393,64 @@ fn is_scope(scope: &str) -> bool {
                 && digest.len() == LISTED_DIGEST_HEX
                 && digest.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     )
+}
+
+/// What a reader of a universe left out of one generation (module doc, "The
+/// universe").
+#[derive(Debug, Default)]
+struct LeftOut {
+    rows: usize,
+    statements: usize,
+    instruments: BTreeSet<String>,
+}
+
+impl LeftOut {
+    fn row(&mut self, instrument: &str) {
+        self.rows += 1;
+        self.name(instrument);
+    }
+
+    fn statement(&mut self, instrument: &str) {
+        self.statements += 1;
+        self.name(instrument);
+    }
+
+    fn name(&mut self, instrument: &str) {
+        if !self.instruments.contains(instrument) {
+            self.instruments.insert(instrument.to_owned());
+        }
+    }
+
+    /// The provenance's account of it, for `universe`.
+    fn scope(&self, universe: &BTreeSet<String>) -> UniverseScope {
+        UniverseScope {
+            universe_sha256: universe_sha256(universe),
+            instruments: universe.len(),
+            outside_rows: self.rows,
+            outside_statements: self.statements,
+            outside_instruments: self.instruments.len(),
+        }
+    }
+}
+
+/// sha256 of `universe`'s ids, sorted (a `BTreeSet`'s order), one per line.
+fn universe_sha256(universe: &BTreeSet<String>) -> String {
+    let mut text = String::with_capacity(universe.iter().map(|id| id.len() + 1).sum());
+    for id in universe {
+        text.push_str(id);
+        text.push('\n');
+    }
+    digest(text.as_bytes())
+}
+
+/// A universe is at least one instrument, none blank.
+fn check_universe(universe: &BTreeSet<String>, reader: &str) -> Result<(), SourceError> {
+    if universe.is_empty() || universe.iter().any(|id| id.trim().is_empty()) {
+        return Err(SourceError::Contract(format!(
+            "a {reader} names at least one instrument, none blank"
+        )));
+    }
+    Ok(())
 }
 
 /// The sessions `coverage` states `NO_TRADE` without a row, as common truth
@@ -560,6 +655,7 @@ fn provenance_of(
     route: &str,
     provider: &ProviderId,
     rows: usize,
+    universe: UniverseScope,
 ) -> SourceProvenance {
     SourceProvenance {
         kind: LAKE_REPLAY,
@@ -573,13 +669,15 @@ fn provenance_of(
         provider: provider.clone(),
         rows,
         quarantined: committed.quarantined.clone(),
+        universe: Some(universe),
     }
 }
 
 // ── the replay source ────────────────────────────────────────────────────────
 
 /// Replays one committed generation of a daily `bars` partition into
-/// `OHLCV.D1` facts (module doc).
+/// `OHLCV.D1` facts (module doc), for the universe it is opened with (module
+/// doc, "The universe").
 ///
 /// Pinned when opened: the whole generation is decoded then, so a later
 /// commit changes `CURRENT`, not what this source holds. Facts leave in
@@ -601,9 +699,15 @@ pub struct LakeDailySource {
 
 impl LakeDailySource {
     /// Opens the committed generation of the daily `partition` (below the
-    /// `bars` dataset of the lake `root`) of `calendar`'s market, attributing
-    /// its facts to `route` and `provider` — which the composition checks
-    /// against its own registry when they are applied.
+    /// `bars` dataset of the lake `root`) of `calendar`'s market for
+    /// `universe`, attributing its facts to `route` and `provider` — which the
+    /// composition checks against its own registry when they are applied.
+    ///
+    /// Only `universe`'s rows become facts, and only its instruments'
+    /// statements become coverage and covered sessions; what the generation holds of
+    /// other instruments is counted in the provenance's [`UniverseScope`]
+    /// (module doc, "The universe"). An empty universe, or a blank id in it,
+    /// is refused.
     pub fn open(
         root: &Path,
         partition: &str,
@@ -611,14 +715,28 @@ impl LakeDailySource {
         provider: ProviderId,
         ingest: IngestClock,
         calendar: &dyn MarketCalendar,
+        universe: &BTreeSet<String>,
     ) -> Result<Self, SourceError> {
+        check_universe(universe, "daily source")?;
         let committed = committed(root, partition, calendar.market(), ingest)?;
         whole(partition, &committed)?;
-        let coverage = DailyCoverage::of(partition, &committed, calendar, |_| true)?;
+        let mut left = LeftOut::default();
+        let coverage = DailyCoverage::of(
+            partition,
+            &committed,
+            calendar,
+            universe,
+            |_| true,
+            &mut left,
+        )?;
         let covered = covered_sessions(partition, &coverage, &committed, calendar)?;
         let mut ordered: Vec<(i64, u64, String, NormalizedFact)> =
-            Vec::with_capacity(committed.rows.len());
+            Vec::with_capacity(committed.rows.len().min(universe.len().saturating_mul(31)));
         for (index, row) in committed.rows.iter().enumerate() {
+            if !universe.contains(&row.instrument_id) {
+                left.row(&row.instrument_id);
+                continue;
+            }
             let ingested_at_ns = ingest_of(row, &committed, ingest)?;
             let fact = daily_fact(row, calendar, route, provider.clone(), ingested_at_ns)?;
             let source_seq = u64::try_from(index)
@@ -635,6 +753,7 @@ impl LakeDailySource {
                 route,
                 &provider,
                 ordered.len(),
+                left.scope(universe),
             ),
             pending: ordered.into_iter().map(|(_, _, _, fact)| fact).collect(),
             coverage,
@@ -693,10 +812,12 @@ pub struct BackfillReport {
     /// Rows of the range not yet knowable at the backfill's instant — later
     /// than it by their ingest clock. They are the live source's to deliver.
     pub deferred: usize,
-    /// The generations read, one per month of the range, in month order.
+    /// The generations read, one per month of the range, in month order —
+    /// each with what of it lay outside the history's instruments (module
+    /// doc, "The universe").
     pub partitions: Vec<SourceProvenance>,
     /// What they state about each session of the range (module doc,
-    /// "Coverage"), for every instrument they name.
+    /// "Coverage"), for the history's instruments.
     pub coverage: DailyCoverage,
 }
 
@@ -758,13 +879,7 @@ impl LakeDailyBackfill {
                 history.from, history.to
             )));
         }
-        if history.instruments.is_empty()
-            || history.instruments.iter().any(|id| id.trim().is_empty())
-        {
-            return Err(SourceError::Contract(
-                "a backfill names at least one instrument, none blank".into(),
-            ));
-        }
+        check_universe(&history.instruments, "backfill")?;
         if history.route.trim().is_empty() {
             return Err(SourceError::Contract("a backfill names its route".into()));
         }
@@ -820,9 +935,15 @@ impl LakeDailyBackfill {
             // What the generation states about the range's sessions — only
             // when the statement was knowable at `until_ns` (the lineage's one
             // instant is the commit); its rows count as they are admitted.
-            let mut stated = DailyCoverage::of(&partition, &committed, calendar, |date| {
-                history.from <= date && date <= history.to
-            })?;
+            let mut left = LeftOut::default();
+            let mut stated = DailyCoverage::of(
+                &partition,
+                &committed,
+                calendar,
+                &history.instruments,
+                |date| history.from <= date && date <= history.to,
+                &mut left,
+            )?;
             stated.traded.clear();
             if committed.committed_at_ns > until_ns {
                 stated = DailyCoverage::default();
@@ -831,6 +952,9 @@ impl LakeDailyBackfill {
             let mut read = 0;
             for row in &committed.rows {
                 if !history.instruments.contains(&row.instrument_id) {
+                    // The generation's row, whatever its date: the source
+                    // counts a generation's rows the same way.
+                    left.row(&row.instrument_id);
                     continue;
                 }
                 let date = local_datetime(row.ts_ns, market_tz(market)).date_naive();
@@ -866,6 +990,7 @@ impl LakeDailyBackfill {
                 &history.route,
                 &history.provider,
                 read,
+                left.scope(&history.instruments),
             ));
             month = month.checked_add_months(Months::new(1)).ok_or_else(|| {
                 SourceError::Contract(format!("the month after {month} is not representable"))

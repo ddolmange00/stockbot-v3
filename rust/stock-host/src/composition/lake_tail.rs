@@ -511,6 +511,7 @@ impl MarketSource for LakeTailSource {
             provider: self.provider.clone(),
             rows: 0,
             quarantined: Vec::new(),
+            universe: None,
         }
     }
 }

@@ -407,6 +407,61 @@ fn lake() -> Temp {
     lake_with(&[])
 }
 
+/// An instrument of the market the deployment's universe does not name —
+/// another job's backfill of the month, a new listing.
+const OUTSIDE: &str = "KRX:999990";
+
+/// The daily feed's universe: the fixture's instruments.
+fn universe() -> BTreeSet<String> {
+    [INSTRUMENT, OTHER]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The statements the mixed generation makes about [`OUTSIDE`]: every
+/// statement a universe instrument could have, none about the universe.
+const OUTSIDE_STATEMENTS: [&str; 2] = [
+    "bar-status:D1:2026-09-21:NO_TRADE:KRX:999990",
+    "bar-status:D1:2026-09-18:MISSING:KRX:999990",
+];
+
+/// [`lake`], whose daily generation also holds [`OUTSIDE`]'s bar of every
+/// September session (received with the universe's, at other prices) and
+/// [`OUTSIDE_STATEMENTS`] — the same number of commits, so the same
+/// generations.
+fn lake_mixed() -> Temp {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.0.clone(), "runner-golden");
+    let mut daily = september();
+    daily.extend(september().into_iter().map(|mut row| {
+        row.instrument_id = OUTSIDE.to_string();
+        row.close = 20_000;
+        row.high = 20_050;
+        row
+    }));
+    let mut prints = today();
+    prints.sort_by_key(|row| row.ts_ns);
+    for (partition, rows, lineage) in [
+        (PARTITION, prints, Vec::new()),
+        (HISTORY, yesterday(), Vec::new()),
+        (
+            DAILY,
+            daily,
+            OUTSIDE_STATEMENTS.map(str::to_string).to_vec(),
+        ),
+    ] {
+        writer
+            .commit(&CommitUnit {
+                partition: partition.to_string(),
+                rows,
+                source_revisions: lineage,
+            })
+            .expect("committed generation");
+    }
+    lake
+}
+
 // ── the history a boot backfills ────────────────────────────────────────────
 
 /// The ends of the `count` `timeframe` bars before the one holding `before`,
@@ -619,6 +674,7 @@ impl MarketSource for Tape {
             provider: provider("KIS_WS"),
             rows: self.rows,
             quarantined: Vec::new(),
+            universe: None,
         }
     }
 }
@@ -724,6 +780,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             route: "kr-d1".into(),
             provider: provider("KIS_WS"),
             ingest: IngestClock::Row,
+            instruments: universe(),
         }],
         history: Vec::new(),
         sources: vec![NamedSource {
@@ -1810,10 +1867,18 @@ fn a_daily_feed_is_spliced_at_its_watermark_when_a_new_generation_is_committed()
         .expect("a new generation");
 
     // Inside the probe interval nothing is reopened.
-    rig.tick(day(9, 0, 30));
+    assert!(rig.tick(day(9, 0, 30)).daily_opened.is_empty());
     assert_eq!(journaled_from(&rig, "daily:KR"), first);
-    // The next probe splices; the correction waits for its ingest instant.
-    rig.tick(day(9, 1, 3));
+    // The next probe splices, and the tick reports the generation it opened;
+    // the correction waits for its ingest instant.
+    let reopened = rig.tick(day(9, 1, 3)).daily_opened;
+    assert_eq!(
+        reopened
+            .iter()
+            .map(|(name, provenance)| (name.as_str(), provenance.rows))
+            .collect::<Vec<_>>(),
+        [("daily:KR", september().len() + 1)]
+    );
     let monday_close = kst(monday, 15, 30, 0);
     assert_eq!(
         journaled_from(&rig, "daily:KR")[first.len()..],
@@ -1853,6 +1918,157 @@ fn a_daily_feed_is_spliced_at_its_watermark_when_a_new_generation_is_committed()
     assert!(
         view.facts.contains_key(&CapabilityId("OHLCV.W1".into())),
         "and the weeks rolled up from them"
+    );
+}
+
+/// Every instrument a journaled input names.
+fn journaled_instruments(rig: &Rig) -> BTreeSet<String> {
+    rig.strings(
+        "SELECT DISTINCT json_extract(input.value, '$.input.fact.instrument') \
+         FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') AS input \
+         WHERE json_extract(input.value, '$.input.fact.instrument') IS NOT NULL",
+    )
+    .into_iter()
+    .collect()
+}
+
+/// The month's daily partition also holds an instrument the universe does not
+/// name — its bar of every session, a `NO_TRADE` and a `MISSING` about it.
+/// The feed reads the universe only: the day journals the same daily facts,
+/// commits the same decisions, seals the same run and registers the same
+/// trial as over the partition without it, and a restarted runner commits
+/// what the uninterrupted one commits over it. The left-out rows, statements
+/// and instrument are counted in the feed's provenance, and common truth
+/// holds nothing of the instrument.
+#[test]
+fn a_daily_feed_reads_the_universe_and_counts_what_it_left_out() {
+    let clean = lake();
+    let mixed = lake_mixed();
+    let mut plain = Rig::new(&clean.0);
+    let straight = session(&mut plain, Restarts::None);
+    let mut continuous = Rig::new(&mixed.0);
+    let beside = session(&mut continuous, Restarts::None);
+    let mut restarted = Rig::new(&mixed.0);
+    let resumed = session(&mut restarted, Restarts::Twice);
+
+    // Restart = continuous over the mixed partition, commit for commit.
+    let digests = |reports: &[(&str, TickReport)]| -> Vec<(String, Option<String>, Option<u64>)> {
+        reports
+            .iter()
+            .map(|(name, report)| {
+                (
+                    name.to_string(),
+                    report.commit_digest.clone(),
+                    report.tick_seq,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(digests(&resumed), digests(&beside));
+
+    // The same day as over the partition without the instrument. (The
+    // commits' digests differ only by the feed's provenance in the journal's
+    // carry, which names what was left out.)
+    for rig in [&continuous, &restarted] {
+        assert_eq!(
+            journaled_from(rig, "daily:KR"),
+            journaled_from(&plain, "daily:KR"),
+            "the daily facts journaled"
+        );
+        assert!(
+            !journaled_instruments(rig).contains(OUTSIDE),
+            "nothing of the left-out instrument is journaled"
+        );
+    }
+    let decided = |reports: &[(&str, TickReport)]| -> Vec<_> {
+        reports
+            .iter()
+            .map(|(name, report)| {
+                (
+                    name.to_string(),
+                    report.tick_seq,
+                    report
+                        .receipt
+                        .as_ref()
+                        .map(|receipt| receipt.admitted.clone()),
+                    report.no_trades,
+                    report.entries,
+                    report.exits,
+                    report.cancels,
+                    report.refusals.clone(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(decided(&beside), decided(&straight));
+    assert_eq!(decided(&resumed), decided(&straight));
+    let sealed = |reports: &[(&str, TickReport)]| report(reports, "seal").sealed.clone();
+    assert_eq!(sealed(&beside), sealed(&straight));
+    let trials = |reports: &[(&str, TickReport)]| report(reports, "seal").trials.clone();
+    assert_eq!(trials(&beside), trials(&straight));
+    assert_eq!(
+        restarted.activity(day(15, 40, 0)),
+        plain.activity(day(15, 40, 0)),
+        "the same session activity"
+    );
+
+    // What each feed left out, in its provenance.
+    let scope = |rig: &mut Rig| {
+        let feeds = rig.runner().daily_feeds();
+        let [(name, provenance)] = feeds.as_slice() else {
+            panic!("one daily feed: {feeds:?}")
+        };
+        assert_eq!(name, "daily:KR");
+        assert_eq!(provenance.rows, september().len(), "the universe's rows");
+        provenance.universe.clone().expect("a universe")
+    };
+    let left_out = scope(&mut restarted);
+    let none_left = scope(&mut plain);
+    assert_eq!(
+        (
+            left_out.instruments,
+            left_out.outside_rows,
+            left_out.outside_statements,
+            left_out.outside_instruments,
+        ),
+        (2, september().len(), OUTSIDE_STATEMENTS.len(), 1)
+    );
+    assert_eq!(
+        (
+            none_left.outside_rows,
+            none_left.outside_statements,
+            none_left.outside_instruments
+        ),
+        (0, 0, 0),
+        "nothing left out is stated as nothing, not omitted"
+    );
+    assert_eq!(left_out.universe_sha256, none_left.universe_sha256);
+
+    // Common truth holds nothing of the instrument.
+    let at = day(15, 40, 0);
+    let held = restarted
+        .runner()
+        .truth()
+        .view(MarketId::Kr, OUTSIDE, 0, at)
+        .map(|view| view.facts.contains_key(&CapabilityId("OHLCV.D1".into())));
+    assert!(
+        !matches!(held, Ok(true)),
+        "no daily fact of the left-out instrument: {held:?}"
+    );
+}
+
+/// A daily feed without an instrument does not boot: the universe is stated,
+/// never read as "every row the partition holds".
+#[test]
+fn a_daily_feed_without_a_universe_is_refused() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let mut config = rig.config();
+    config.daily_feeds[0].instruments = BTreeSet::new();
+    let refused = rig.boot_with(config, day(8, 55, 0));
+    assert!(
+        matches!(&refused, Err(HostError::Composition(reason)) if reason.contains("at least one instrument")),
+        "{refused:?}"
     );
 }
 

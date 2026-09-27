@@ -392,6 +392,12 @@ pub struct LaneDeclaration {
 /// boot whose journal counted another generation of the feed splices the
 /// same way. The probe reads the lake on the tick's thread: one small file,
 /// and one month's partition when it changed.
+///
+/// Every generation is read for [`DailyFeed::instruments`] only
+/// (`lake_daily.rs`, "The universe"): the month's partition also holds what
+/// other jobs backfilled for the market, which is neither common truth nor
+/// coverage here. What each generation opened left out is in its provenance
+/// ([`Runner::daily_feeds`], [`TickReport::daily_opened`]).
 #[derive(Clone, Debug)]
 pub struct DailyFeed {
     /// The market whose daily partitions are read.
@@ -402,6 +408,10 @@ pub struct DailyFeed {
     pub provider: ProviderId,
     /// Which recorded clock is their ingest instant.
     pub ingest: IngestClock,
+    /// The instruments read: the deployment's universe of the market and the
+    /// benchmark its derivations read — the daily backfill's instruments.
+    /// At least one, none blank.
+    pub instruments: BTreeSet<String>,
 }
 
 /// Common truth's own derivations, declared before its first input.
@@ -887,6 +897,10 @@ pub struct TickReport {
     pub reaction_ns: Vec<u64>,
     /// POSITION samples, engine ns.
     pub position_ns: Vec<u64>,
+    /// Daily feeds the tick's probe reopened on another generation or month
+    /// ([`DailyFeed`]): the source's name and the provenance of what it
+    /// opened, what the universe left out of it included.
+    pub daily_opened: Vec<(String, SourceProvenance)>,
 }
 
 impl TickReport {
@@ -918,6 +932,7 @@ impl TickReport {
             trials: Vec::new(),
             reaction_ns: Vec::new(),
             position_ns: Vec::new(),
+            daily_opened: Vec::new(),
         }
     }
 
@@ -2748,14 +2763,27 @@ impl Runner {
             .map(|(name, _)| name.clone())
             .collect();
         for name in names {
-            if let Err(error) = self.reopen_daily(&root, &name, now) {
-                report.refuse(
+            match self.reopen_daily(&root, &name, now) {
+                Ok(Some(opened)) => report.daily_opened.push((name, opened)),
+                Ok(None) => {}
+                Err(error) => report.refuse(
                     "daily_feed",
                     "DAILY_FEED_NOT_REOPENED",
                     format!("{name}: {error}"),
-                );
+                ),
             }
         }
+    }
+
+    /// Every daily feed ([`DailyFeed`]) by source name, with the provenance
+    /// of the generation it reads now — what its universe left out of it
+    /// included (`SourceProvenance::universe`).
+    pub fn daily_feeds(&self) -> Vec<(String, SourceProvenance)> {
+        self.sources
+            .iter()
+            .filter(|(_, slot)| slot.daily.is_some())
+            .map(|(name, slot)| (name.clone(), slot.source.provenance()))
+            .collect()
     }
 
     /// Lets every tail read what the collector committed since its last probe
@@ -2777,10 +2805,16 @@ impl Runner {
         }
     }
 
-    /// One daily feed's probe ([`Runner::probe_daily`]).
-    fn reopen_daily(&mut self, root: &Path, name: &str, now: Time) -> Result<()> {
+    /// One daily feed's probe ([`Runner::probe_daily`]): the provenance of
+    /// the generation it opened, `None` when nothing changed.
+    fn reopen_daily(
+        &mut self,
+        root: &Path,
+        name: &str,
+        now: Time,
+    ) -> Result<Option<SourceProvenance>> {
         let Some(daily) = self.sources.get(name).and_then(|slot| slot.daily.as_ref()) else {
-            return Ok(());
+            return Ok(None);
         };
         let market = daily.feed.market;
         let [month, _] = months_of(market, now.unix_ns)?;
@@ -2791,7 +2825,7 @@ impl Runner {
         } else if current_generation(root, &daily.partition)? != Some(daily.generation) {
             daily.partition.clone()
         } else {
-            return Ok(());
+            return Ok(None);
         };
         let feed = daily.feed.clone();
         let source = LakeDailySource::open(
@@ -2801,12 +2835,14 @@ impl Runner {
             feed.provider.clone(),
             feed.ingest,
             self.composition.boot.calendar(market),
+            &feed.instruments,
         )
         .map_err(composition)?;
         self.composition
             .cover(&feed.route, source.covered_sessions())
             .map_err(composition)?;
-        let generation = source.provenance().generation;
+        let provenance = source.provenance();
+        let generation = provenance.generation;
         let slot = self
             .sources
             .get_mut(name)
@@ -2818,7 +2854,8 @@ impl Runner {
                 partition: target,
                 generation,
             },
-        )
+        )?;
+        Ok(Some(provenance))
     }
 
     /// Drains common truth at `at` and walks every view in delivery order:
@@ -4457,6 +4494,7 @@ fn open_daily(
             feed.provider.clone(),
             feed.ingest,
             calendar,
+            &feed.instruments,
         )
         .map_err(composition)?;
         let generation = source.provenance().generation;

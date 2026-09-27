@@ -176,6 +176,33 @@ pub struct SourceProvenance {
     /// "Files that did not verify"). Kept in the provenance — and so in its
     /// digest — so that a reader that ever carries one says so.
     pub quarantined: Vec<String>,
+    /// The instruments the source read the generation for, and what of the
+    /// generation it left out; `None` for a source that reads every row.
+    ///
+    /// Absent from the digest when `None`, so a source without a universe
+    /// keeps the digest it always had; a restricted source's digest names its
+    /// universe, so a journal's cursor never counts another universe's bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub universe: Option<UniverseScope>,
+}
+
+/// What a lake source restricted to a universe of instruments read and left
+/// out of one generation (`lake_daily.rs`, "The universe"). Nothing it left
+/// out becomes a fact, a coverage statement or a covered session — and all of
+/// it is counted here, never dropped without a trace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UniverseScope {
+    /// sha256 of the universe's instrument ids, sorted, one per line.
+    pub universe_sha256: String,
+    /// Instruments in the universe.
+    pub instruments: usize,
+    /// Rows of the generation whose instrument is outside the universe.
+    pub outside_rows: usize,
+    /// `bar-status` statements (`NO_TRADE`, `MISSING`) of the generation about
+    /// an instrument outside the universe.
+    pub outside_statements: usize,
+    /// Distinct instruments of those rows and statements.
+    pub outside_instruments: usize,
 }
 
 impl SourceProvenance {
@@ -457,6 +484,7 @@ impl LakeReplaySource {
                 provider,
                 rows: rows.len(),
                 quarantined,
+                universe: None,
             },
             rows,
             next: 0,

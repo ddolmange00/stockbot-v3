@@ -345,6 +345,16 @@ fn slow_step(stage: &str, started: Instant) {
     }
 }
 
+/// A daily feed's generation on stderr (`SHADOW_DAILY_FEED`,
+/// `shadow_config::daily_feed_log`): what it reads and what its universe left
+/// out. Observation only.
+fn daily_feed_line(name: &str, provenance: &crate::composition::SourceProvenance) {
+    match crate::shadow_config::daily_feed_log(name, provenance) {
+        Ok(line) => eprintln!("{line}"),
+        Err(_) => eprintln!("shadow daily feed log line refused"),
+    }
+}
+
 /// The Shadow runner's boot timeline on stderr, one `SHADOW_BOOT_STAGE` line
 /// per stage as it completes: the stage's own milliseconds and the process's
 /// (from the origin of its monotonic frame). Observation only.
@@ -593,6 +603,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     "issued_seq": runner.issued_seq(),
                 })
             );
+            for (name, provenance) in runner.daily_feeds() {
+                daily_feed_line(&name, &provenance);
+            }
             Evidence::Runner {
                 runner: Box::new(runner),
                 budget: config.budget(),
@@ -880,6 +893,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         Ok(Some(line)) => eprintln!("{line}"),
                         Ok(None) => {}
                         Err(_) => eprintln!("shadow runner tick log line refused"),
+                    }
+                    for (name, provenance) in &report.daily_opened {
+                        daily_feed_line(name, provenance);
                     }
                     runner_fault = None;
                     if let Some(publisher) = hot_demand.as_mut()

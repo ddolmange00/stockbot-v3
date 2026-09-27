@@ -34,7 +34,7 @@ pub use input::{RecordedInput, RuntimeInput};
 pub(crate) use source::at_market_scale;
 pub use source::{
     IngestClock, LakeReplaySource, MarketSource, REPLAY_MAX_ROWS, SourceDrain, SourceError,
-    SourceProvenance, drain_source,
+    SourceProvenance, UniverseScope, drain_source,
 };
 pub use truth::DerivedRoute;
 pub use truth::{Admission, CommonTruth, CoveredSession, RuntimeComposition, TruthView};

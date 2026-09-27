@@ -325,6 +325,15 @@ fn commit(writer: &mut LakeWriter, partition: &str, rows: Vec<BarRow>) {
 
 const KR_JUNE: &str = "market=KR/tf=D1/period=2025-06";
 
+/// Every instrument the fixtures write: the universe a source reads the
+/// whole generation for.
+fn board() -> BTreeSet<String> {
+    [SAMSUNG, HYNIX, LG, APPLE, "IDX:KOSPI", "XNAS:SNDL"]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
 /// Every fact a source emits up to `upto_ns`.
 fn drained(source: &mut LakeDailySource, upto_ns: i64) -> Vec<NormalizedFact> {
     let mut out = Vec::new();
@@ -368,6 +377,7 @@ fn a_daily_row_is_a_fact_of_its_whole_session() {
         provider(KRX),
         IngestClock::Row,
         calendar.as_ref(),
+        &board(),
     )
     .expect("a v2 daily generation");
     let provenance = source.provenance();
@@ -458,6 +468,7 @@ fn an_early_close_ends_the_day_early_and_a_holiday_holds_no_bar() {
         provider(NYSE),
         IngestClock::Row,
         us.as_ref(),
+        &board(),
     )
     .expect("a US daily generation");
     let facts = drained(&mut source, et("2025-12-31", 0, 0));
@@ -496,6 +507,7 @@ fn an_early_close_ends_the_day_early_and_a_holiday_holds_no_bar() {
             provider(KRX),
             IngestClock::Row,
             calendar.as_ref(),
+            &board(),
         )
         .expect_err("a closed day holds no daily bar");
         assert!(
@@ -522,6 +534,7 @@ fn every_daily_fact_is_at_its_markets_one_price_scale() {
             provider(NYSE),
             IngestClock::Row,
             us.as_ref(),
+            &board(),
         )
     };
     // A sub-dollar name at four decimals, with turnover at the same scale.
@@ -615,6 +628,7 @@ fn rows_the_calendar_cannot_place_are_refused_not_guessed() {
             provider(KRX),
             IngestClock::Row,
             kr.as_ref(),
+            &board(),
         )
         .expect_err(expect);
         assert!(
@@ -658,6 +672,7 @@ fn rows_the_calendar_cannot_place_are_refused_not_guessed() {
             provider(KRX),
             IngestClock::Row,
             calendar,
+            &board(),
         )
     };
     assert!(matches!(
@@ -688,7 +703,15 @@ fn the_ingest_clock_is_the_rows_own_or_the_generation_commit() {
         kr_row(SAMSUNG, "2025-06-04", 56_000, 2_000),
     ];
     let open = |root: &Path, ingest: IngestClock| {
-        LakeDailySource::open(root, KR_JUNE, "kr-d1", provider(KRX), ingest, kr.as_ref())
+        LakeDailySource::open(
+            root,
+            KR_JUNE,
+            "kr-d1",
+            provider(KRX),
+            ingest,
+            kr.as_ref(),
+            &board(),
+        )
     };
 
     let v1 = Temp::new();
@@ -1259,6 +1282,7 @@ fn a_backfill_refuses_a_hole_rather_than_read_it_as_quiet() {
         provider(KRX),
         IngestClock::Row,
         truth.calendar_handle(MarketId::Kr).as_ref(),
+        &board(),
     );
     assert!(
         matches!(&refused, Err(SourceError::ProvenanceMissing(reason)) if reason.contains("did not verify")),
@@ -1328,6 +1352,7 @@ fn a_daily_generation_states_what_became_of_each_session() {
         provider(KRX),
         IngestClock::Row,
         kr.as_ref(),
+        &board(),
     )
     .expect("a stated generation");
     let coverage = source.coverage();
@@ -1424,6 +1449,7 @@ fn a_daily_generation_states_what_became_of_each_session() {
         provider(KRX),
         IngestClock::GenerationCommit,
         kr.as_ref(),
+        &board(),
     )
     .expect("a migrated generation");
     assert_eq!(
@@ -1435,6 +1461,202 @@ fn a_daily_generation_states_what_became_of_each_session() {
         DayStatus::Uncovered
     );
     assert!(source.covered_sessions().is_empty());
+}
+
+/// A generation is read for a universe (`lake_daily.rs`, "The universe"): the
+/// month's partition also holds instruments the deployment does not trade —
+/// rows of one, statements of another. The source and the backfill read of it
+/// exactly what they read of the same generation without them — the facts,
+/// the coverage, the sessions handed to common truth, the bars and weeks
+/// admitted — and the provenance counts what was left out, zero as zero.
+#[test]
+fn a_generation_is_read_for_its_universe_and_what_it_left_out_is_counted() {
+    const LEFT: &str = "KRX:035420";
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let kr = truth.calendar_handle(MarketId::Kr);
+    let universe: BTreeSet<String> = [SAMSUNG, HYNIX].into_iter().map(str::to_string).collect();
+    let rows = vec![
+        kr_row(SAMSUNG, "2025-06-02", 55_000, 1_000),
+        kr_row(SAMSUNG, "2025-06-04", 56_000, 2_000),
+        kr_row(HYNIX, "2025-06-02", 200_000, 4_000),
+    ];
+    let lineage = [
+        "coverage:D1:2025-06-02:krx_openapi:ALL",
+        "coverage:D1:2025-06-04:krx_openapi:ALL",
+        "coverage:D1:2025-06-05:kis_kr:LISTED:3:0123456789abcdef",
+        "bar-status:D1:2025-06-04:NO_TRADE:KRX:000660",
+        "bar-status:D1:2025-06-05:NO_TRADE:KRX:005930",
+    ];
+    // LG traded every session; LEFT did not trade on 06-02 and was not
+    // received on 06-05 — had they been read, LG's rows would be facts and
+    // LEFT's NO_TRADE a covered session.
+    let outside_rows = vec![
+        kr_row(LG, "2025-06-02", 80_000, 500),
+        kr_row(LG, "2025-06-04", 81_000, 600),
+        kr_row(LG, "2025-06-05", 82_000, 700),
+    ];
+    let outside_statements = [
+        "bar-status:D1:2025-06-02:NO_TRADE:KRX:035420",
+        "bar-status:D1:2025-06-05:MISSING:KRX:035420",
+    ];
+    let clean = Temp::new();
+    commit_stating(
+        &mut LakeWriter::new(clean.root(), "fixture-krx"),
+        KR_JUNE,
+        rows.clone(),
+        &lineage,
+    );
+    let mixed = Temp::new();
+    let mut mixed_rows = outside_rows.clone();
+    mixed_rows.extend(rows);
+    let mut mixed_lineage = outside_statements.to_vec();
+    mixed_lineage.extend(lineage);
+    commit_stating(
+        &mut LakeWriter::new(mixed.root(), "fixture-krx"),
+        KR_JUNE,
+        mixed_rows,
+        &mixed_lineage,
+    );
+    let open = |root: &Path| {
+        LakeDailySource::open(
+            root,
+            KR_JUNE,
+            "kr-d1",
+            provider(KRX),
+            IngestClock::Row,
+            kr.as_ref(),
+            &universe,
+        )
+        .expect("a stated generation")
+    };
+    let mut read_clean = open(clean.root());
+    let mut read_mixed = open(mixed.root());
+
+    assert_eq!(read_mixed.coverage(), read_clean.coverage());
+    assert_eq!(
+        read_mixed.coverage().status(LEFT, date("2025-06-02")),
+        DayStatus::Missing,
+        "a statement about an instrument outside the universe is not read"
+    );
+    // Each generation states its sessions at its own commit instant.
+    let sessions = |source: &LakeDailySource| -> Vec<(String, i64)> {
+        let committed_at = source.provenance().committed_at_ns;
+        source
+            .covered_sessions()
+            .iter()
+            .map(|session| {
+                assert_eq!(session.available_at_ns, committed_at);
+                (session.instrument.clone(), session.occurred_at_ns)
+            })
+            .collect()
+    };
+    assert_eq!(sessions(&read_mixed), sessions(&read_clean));
+    assert_eq!(
+        sessions(&read_mixed),
+        [
+            (HYNIX.to_string(), kst("2025-06-04", 15, 30)),
+            (SAMSUNG.to_string(), kst("2025-06-05", 15, 30)),
+        ]
+    );
+
+    let (clean_provenance, mixed_provenance) = (read_clean.provenance(), read_mixed.provenance());
+    assert_eq!((clean_provenance.rows, mixed_provenance.rows), (3, 3));
+    let clean_scope = clean_provenance.universe.expect("a universe");
+    let mixed_scope = mixed_provenance.universe.expect("a universe");
+    assert_eq!(clean_scope.universe_sha256, mixed_scope.universe_sha256);
+    assert_eq!(
+        (
+            clean_scope.instruments,
+            clean_scope.outside_rows,
+            clean_scope.outside_statements,
+            clean_scope.outside_instruments
+        ),
+        (2, 0, 0, 0)
+    );
+    assert_eq!(
+        (
+            mixed_scope.instruments,
+            mixed_scope.outside_rows,
+            mixed_scope.outside_statements,
+            mixed_scope.outside_instruments
+        ),
+        (2, outside_rows.len(), outside_statements.len(), 2)
+    );
+    let far = kst("2030-01-01", 0, 0);
+    assert_eq!(drained(&mut read_mixed, far), drained(&mut read_clean, far));
+
+    // The backfill of the same universe, knowable once both were committed.
+    let inputs = boot(&doc);
+    let until = clean_provenance
+        .committed_at_ns
+        .max(mixed_provenance.committed_at_ns);
+    let backfill = |root: &Path| {
+        let backfill = LakeDailyBackfill::new(&inputs, history(root, "2025-06-02", "2025-06-30"))
+            .expect("a backfill");
+        let mut bars = store(&truth, true);
+        let report = backfill.backfill(&mut bars, until).expect("backfilled");
+        let mut held = Vec::new();
+        for instrument in [SAMSUNG, HYNIX, LG] {
+            for timeframe in [Timeframe::D1, Timeframe::W1] {
+                let len = bars.completed_len(instrument, timeframe);
+                held.push((
+                    instrument,
+                    timeframe,
+                    len,
+                    bars.bars(instrument, timeframe, len.max(1))
+                        .map(<[Bar]>::to_vec)
+                        .ok(),
+                ));
+            }
+        }
+        (report, held)
+    };
+    let (clean_report, clean_bars) = backfill(clean.root());
+    let (mixed_report, mixed_bars) = backfill(mixed.root());
+    assert_eq!(mixed_bars, clean_bars);
+    assert_eq!(
+        (
+            mixed_report.daily,
+            mixed_report.weekly,
+            mixed_report.deferred
+        ),
+        (
+            clean_report.daily,
+            clean_report.weekly,
+            clean_report.deferred
+        )
+    );
+    assert_eq!(mixed_report.coverage, clean_report.coverage);
+    let [partition] = mixed_report.partitions.as_slice() else {
+        panic!("one month read")
+    };
+    let scope = partition.universe.as_ref().expect("a universe");
+    assert_eq!(
+        (
+            partition.rows,
+            scope.outside_rows,
+            scope.outside_statements,
+            scope.outside_instruments
+        ),
+        (3, 3, 2, 2)
+    );
+
+    // A universe is stated: none, or a blank id, is refused.
+    for refused in [BTreeSet::new(), BTreeSet::from([" ".to_string()])] {
+        assert!(matches!(
+            LakeDailySource::open(
+                clean.root(),
+                KR_JUNE,
+                "kr-d1",
+                provider(KRX),
+                IngestClock::Row,
+                kr.as_ref(),
+                &refused,
+            ),
+            Err(SourceError::Contract(_))
+        ));
+    }
 }
 
 /// A coverage or bar-status entry that does not parse is an error, never
@@ -1472,6 +1694,7 @@ fn a_malformed_statement_refuses_the_generation() {
             provider(KRX),
             IngestClock::Row,
             kr.as_ref(),
+            &board(),
         );
         assert!(
             matches!(&refused, Err(SourceError::Contract(reason)) if reason.contains(entry)),
