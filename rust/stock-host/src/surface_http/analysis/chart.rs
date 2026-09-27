@@ -645,7 +645,9 @@ fn intraday_blank(market: &str, tf: Tf) -> String {
 /// `timeframes[]` of an answer.
 fn timeframes(lake: &Path, market: &str) -> Value {
     let intraday = |tf: Tf| {
-        let available = intraday_available(lake, market, tf);
+        // M5 is served from M1 when no M5 partition exists (`read_intraday`).
+        let available = intraday_available(lake, market, tf)
+            || (tf == Tf::M5 && intraday_available(lake, market, Tf::M1));
         json!({
             "tf": tf.code(),
             "available": available,
@@ -980,14 +982,61 @@ pub fn read_tf(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usize)
     }
 }
 
+/// Groups time-ordered M1 bars into five-minute bars by their five-minute
+/// window (`ts_ns` floored to 5 minutes — both markets' session opens and
+/// time-zone offsets are whole hours or half hours, so windows align with
+/// the clock). A window takes its first bar's open, the extremes, its last
+/// bar's close, the summed volume and turnover (no turnover when a bar lacks
+/// it), the highest revision and availability, and a non-`HEALTHY` quality
+/// when any bar carries one.
+fn five_minute(bars: impl Iterator<Item = (Row, Arc<Month>)>) -> Vec<(Row, Arc<Month>)> {
+    const WINDOW_NS: i64 = 300_000_000_000;
+    let mut out: Vec<(Row, Arc<Month>)> = Vec::new();
+    for (bar, month) in bars {
+        let start = bar.ts_ns - bar.ts_ns.rem_euclid(WINDOW_NS);
+        match out.last_mut() {
+            Some((acc, acc_month)) if acc.ts_ns == start && acc.scale == bar.scale => {
+                acc.high = acc.high.max(bar.high);
+                acc.low = acc.low.min(bar.low);
+                acc.close = bar.close;
+                acc.volume += bar.volume;
+                acc.turnover = acc.turnover.zip(bar.turnover).map(|(a, b)| a + b);
+                acc.available_ns = acc.available_ns.max(bar.available_ns);
+                acc.revision = acc.revision.max(bar.revision);
+                let healthy = |m: &Month, q: u16| {
+                    m.qualities.get(usize::from(q)).is_none_or(|name| name == "HEALTHY")
+                };
+                if healthy(acc_month, acc.quality) && !healthy(&month, bar.quality) {
+                    acc.quality = bar.quality;
+                    *acc_month = month;
+                }
+            }
+            _ => {
+                let mut first = bar;
+                first.ts_ns = start;
+                out.push((first, month));
+            }
+        }
+    }
+    out
+}
+
 fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usize) -> Answer {
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
-    let path = format!("{LAKE_ROOT}/{}", prefix(market, tf.code()));
-    let name = if tf == Tf::M1 {
-        "lake_bars_m1"
-    } else {
-        "lake_bars_m5"
+    // No M5 writer yet: five-minute bars are the lake's M1 bars grouped by
+    // their five-minute window (open = first, high = max, low = min, close =
+    // last, volume and turnover summed) — the same bars, a coarser grain.
+    let derive_m5 = tf == Tf::M5
+        && !intraday_available(&lake, market, Tf::M5)
+        && intraday_available(&lake, market, Tf::M1);
+    let read_tf = if derive_m5 { Tf::M1 } else { tf };
+    let grain = if derive_m5 { 5 } else { 1 };
+    let path = format!("{LAKE_ROOT}/{}", prefix(market, read_tf.code()));
+    let name = match (tf, derive_m5) {
+        (Tf::M1, _) => "lake_bars_m1",
+        (_, true) => "lake_bars_m1_as_m5",
+        _ => "lake_bars_m5",
     };
     let timeframes = timeframes(&lake, market);
     let tz = market_tz(if market == "US" {
@@ -995,7 +1044,7 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
     } else {
         MarketId::Kr
     });
-    let listing = match intraday_listing(&lake, market, tf) {
+    let listing = match intraday_listing(&lake, market, read_tf) {
         Ok(listing) => listing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => {
@@ -1030,12 +1079,16 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
             }
         }
         read_parts.push(day.clone());
-        if by_ts.len() >= limit + MA_WINDOWS[MA_WINDOWS.len() - 1] {
+        if by_ts.len() >= (limit + MA_WINDOWS[MA_WINDOWS.len() - 1]) * grain {
             break;
         }
     }
     let total_seen = by_ts.len();
-    let series: Vec<(Row, Arc<Month>)> = by_ts.into_values().collect();
+    let series: Vec<(Row, Arc<Month>)> = if derive_m5 {
+        five_minute(by_ts.into_values())
+    } else {
+        by_ts.into_values().collect()
+    };
     let from = series.len().saturating_sub(limit);
     let mut rows: Vec<Value> = Vec::with_capacity(series.len() - from);
     let mut labels: Vec<String> = Vec::with_capacity(series.len() - from);
