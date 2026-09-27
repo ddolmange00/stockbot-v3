@@ -200,6 +200,22 @@ def test_untraded_symbol_is_excluded_not_written_as_zero(provider) -> None:
     assert report.no_trade_symbols == ["900110"]
 
 
+def test_halted_symbol_with_carried_close_is_no_trade(provider) -> None:
+    """KRX 는 거래 없는 날 시가·고가·저가·거래량 0 + 종가 칸에 기준가를 싣는다(2024-08-06 003560 실측)."""
+    carried = dict.fromkeys(("TDD_OPNPRC", "TDD_HGPRC", "TDD_LWPRC"), "0")
+    report = provider.normalize_report(
+        batch([krx_row("005930"), krx_row("003560", ACC_TRDVOL="0", ACC_TRDVAL="0", **carried)])
+    )
+    assert [row["instrument_id"] for row in report.rows] == ["005930"]
+    assert report.no_trade_symbols == ["003560"]
+
+
+def test_carried_close_with_volume_is_still_corrupt(provider) -> None:
+    carried = dict.fromkeys(("TDD_OPNPRC", "TDD_HGPRC", "TDD_LWPRC"), "0")
+    with pytest.raises(NormalizeError, match="003560"):
+        provider.normalize_report(batch([krx_row("003560", ACC_TRDVOL="10", **carried)]))
+
+
 def test_zero_price_with_volume_is_a_corrupt_row(provider) -> None:
     zeros = dict.fromkeys(("TDD_OPNPRC", "TDD_HGPRC", "TDD_LWPRC", "TDD_CLSPRC"), "0")
     with pytest.raises(NormalizeError, match="900110"):

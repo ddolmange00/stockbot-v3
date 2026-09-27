@@ -12,7 +12,8 @@
 이 provider 가 원문에 대해 내리는 유일한 판정은 **체결 없는 종목**이다. KRX 는 그날 거래가
 없던 종목의 가격을 ``0`` 으로 준다(현행 모듈 주석의 실측: KOSPI 32 · KOSDAQ 89행). ``0`` 은
 가격이 아니라 부재이고, `bars` 의 가격 열은 non-nullable 이므로 그런 행은 **쓰지 않고**
-`NormalizedBars.no_trade_symbols` 로 세어 manifest 에 남긴다. 가격 일부만 0 이거나 거래량이
+`NormalizedBars.no_trade_symbols` 로 세어 manifest 에 남긴다. 거래정지 등으로 시가·고가·저가·
+거래량만 0 이고 종가 칸에 기준가가 실린 행도 무거래다. 그 밖에 가격 일부만 0 이거나 거래량이
 있는데 가격이 0 인 행은 손상된 원문이라 오류다.
 
 키는 헤더로만 전달하며 로그·예외 메시지·manifest 어디에도 값이 들어가지 않는다.
@@ -203,6 +204,12 @@ class KrxDailyProvider:
                 zero_prices = [name for name, value in prices.items() if value == 0]
                 if zero_prices:
                     if len(zero_prices) == len(prices) and volume == 0:
+                        report.no_trade_symbols.append(symbol)
+                        continue
+                    # 거래 없는 날(거래정지 등) KRX 는 시가·고가·저가·거래량을 0 으로 두고 종가 칸에
+                    # 기준가(직전 종가)를 싣는다 — 체결이 아니라 부재다(2026-09-27 백필 실측: 2024-08-06
+                    # 003560). 봉으로 쓰지 않고 무거래로 센다.
+                    if volume == 0 and set(zero_prices) == {"open", "high", "low"}:
                         report.no_trade_symbols.append(symbol)
                         continue
                     raise NormalizeError(
