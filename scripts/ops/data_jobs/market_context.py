@@ -62,7 +62,12 @@ KIS_QUOTE_NAMES = (
 #: phase -> (collector arguments, market, lock wait seconds)
 PHASES: dict[str, tuple[tuple[str, ...], str, float]] = {
     "daily": (("--provider", "kis", "--set", "daily"), "KR", 600.0),
-    "krx": (("--provider", "krx", "--derive", "kr_fear_greed"), "KR", 600.0),
+    # --bars-root: the 52-week highs/lows (price strength) read the canonical D1 lake (DAT-22 3.0.0).
+    "krx": (
+        ("--provider", "krx", "--derive", "kr_fear_greed", "--bars-root", "data/lake/canonical"),
+        "KR",
+        600.0,
+    ),
     "ecos": (("--provider", "ecos", "--derive", "kr_fear_greed"), "KR", 600.0),
     "preopen": (("--provider", "kis", "--set", "preopen"), "KR", 0.0),
     "intraday": (
