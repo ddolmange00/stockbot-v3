@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from stockbot.shared.contracts.company_analysis import TECHNICALS_REFILL_MARK
+
 
 @dataclass(frozen=True)
 class AnalysisReference:
@@ -281,7 +283,15 @@ def build_instrument_workspace_section(
                 _text(row, "analysis_id") != analysis_id
                 or _text(row, "analysis_revision") != analysis_revision
             ):
-                if _created_before(row, analysis_cutoff):
+                if analysis_revision == f"{_text(row, 'analysis_revision')}{TECHNICALS_REFILL_MARK}":
+                    # Same evidence set and pit_cutoff (checked above); the stored revision only
+                    # added the technicals derived from the same pinned bars afterwards. The
+                    # scenario pins the analysis as it was before that: earlier, not broken.
+                    _warning(
+                        warnings, symbol, "SCENARIO_FROM_PRE_REFILL_ANALYSIS",
+                        "scenario pins the analysis before its technicals were refilled",
+                    )
+                elif _created_before(row, analysis_cutoff):
                     _warning(
                         warnings, symbol, "SCENARIO_FROM_EARLIER_ANALYSIS",
                         "scenario analysis revision predates the stored analysis revision",

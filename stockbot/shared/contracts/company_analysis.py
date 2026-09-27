@@ -27,6 +27,10 @@ from stockbot.shared.contracts.instrument_evidence import (
 from stockbot.shared.contracts.us_research import UsResearchSnapshot
 
 COMPANY_ANALYSIS_SCHEMA_VERSION = "company_analysis.v1"
+#: Revision suffix of a stored analysis whose ``technicals`` block alone was derived afterwards from
+#: the bar revision it already pinned (``stockbot.analysis.refill_company_technicals``): same evidence
+#: set and ``pit_cutoff`` as ``<revision without the suffix>``, new ``analysis_id``.
+TECHNICALS_REFILL_MARK = "+technicals_refill.v1"
 _MARKETS = frozenset({"KR", "US", "CRYPTO"})
 _PERIOD_TYPES = frozenset({"ANNUAL", "QUARTERLY"})
 _RISK_LEVELS = frozenset({"INFO", "CAUTION", "RISK", "CRITICAL", "UNKNOWN"})

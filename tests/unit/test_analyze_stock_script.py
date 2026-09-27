@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +23,7 @@ from stockbot.analysis.analyze_symbol_jobs import (
     CandidateAnalysisPin,
     submit_analyze_symbol,
 )
+from stockbot.analysis.build_chart_series import build_chart_series
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
 from stockbot.analysis.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR
@@ -36,17 +37,39 @@ from stockbot.markets.kr.sources.kis_sector_master import (
     save_master_cache,
     save_sector_names_cache,
 )
-from stockbot.shared.contracts.company_analysis import SupplySnapshot
+from stockbot.shared.contracts.company_analysis import SupplySnapshot, compute_technicals
+from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
 from stockbot.shared.paths import kis_sector_master_cache_path, kis_sector_names_cache_path
 from stockbot.shared.utils.env_loader import Settings
-from tests.unit.test_chart_series import _series
 from tests.unit.test_produce_company_analysis import _IdentityLoader
 from tests.unit.test_produce_kr_company_analysis import (
     _business_document_zip,
     _dart_get_json,
     _FakeQuoteClient,
 )
+
+
+def _long_series(*, symbol: str = "005930", sessions: int = 40, as_of: str = "2026-07-29T06:30:00+00:00"):
+    """Weekday daily bars ending 2026-07-29 — long enough for RSI14 and the 20-day Bollinger band."""
+    days: list[date] = []
+    day = date(2026, 7, 29)
+    while len(days) < sessions:
+        if day.weekday() < 5:
+            days.append(day)
+        day -= timedelta(days=1)
+    bars = []
+    for index, session in enumerate(reversed(days)):
+        close = 70000 + (index % 7) * 300 - (index % 3) * 200 + index * 20
+        bars.append(DailyBar(
+            session.strftime("%Y%m%d"), close - 100, close + 400, close - 500, close,
+            1_000_000 + index * 1000,
+        ))
+    return build_chart_series(
+        symbol=symbol, market="KR", interval="1d", adjusted=False, timezone="Asia/Seoul",
+        session="KRX_REGULAR", source="kis_daily_history", as_of=as_of, gap_count=0,
+        bars=tuple(bars),
+    )
 
 
 def _corp_zip(*, stock_code: str = "005930", corp_code: str = "00126380") -> bytes:
@@ -753,7 +776,7 @@ def test_candidate_pinned_job_reuses_archived_bar_without_kis_client(tmp_path) -
         },
         "test",
     )
-    series = _series()
+    series = _long_series()
     ChartSeriesStore(observe).save(series)
     pin = CandidateAnalysisPin(
         candidate_id="scan-1:005930",
@@ -804,6 +827,14 @@ def test_candidate_pinned_job_reuses_archived_bar_without_kis_client(tmp_path) -
         item.health.value for item in analysis.evidence.sections
         if item.section == "price_bars"
     ) == "LIVE"
+    # The pinned series is the technicals' input — the same derivation as the KIS path.
+    expected = compute_technicals(series, analysis.market_snapshot)
+    assert expected is not None and expected.rsi14 is not None and expected.bb_mid is not None
+    assert analysis.technicals is not None
+    assert analysis.technicals.bar_revision == series.bar_set_id
+    assert analysis.technicals.rsi14 == expected.rsi14
+    assert analysis.technicals.bb_mid == expected.bb_mid
+    assert analysis.technicals.bar_count == len(series.bars)
 
 
 def test_candidate_pin_missing_chart_fails_before_dart_network(tmp_path) -> None:

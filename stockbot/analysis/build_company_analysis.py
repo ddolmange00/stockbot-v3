@@ -14,6 +14,7 @@ from stockbot.market_data.factor_momentum import (
 )
 from stockbot.shared.contracts.chart_series import ChartBar, ChartSeries
 from stockbot.shared.contracts.company_analysis import (
+    TECHNICALS_REFILL_MARK,
     AnalysisFact,
     CompanyAnalysis,
     CompanyIdentity,
@@ -257,6 +258,78 @@ def attach_market_risk(
     )
 
 
+def derive_technicals(
+    chart_series: ChartSeries | None,
+    market_snapshot: MarketSnapshot | None,
+    *,
+    benchmark_label: str | None,
+    benchmark_closes: Mapping[str, float] | None,
+) -> TechnicalSnapshot | None:
+    """가격 봉 → 기술지표 + 레벨 블록 + 시장 리스크 블록(베타·변동성) — 파생 체인의 단일 출처.
+
+    ``build_company_analysis`` 와 저장본 technicals 재적용(:func:`with_derived_technicals`)이 같은
+    함수를 부른다(사본을 두면 두 경로의 지표가 갈린다). 입력은 pin 된 봉뿐이다.
+    """
+    return attach_market_risk(
+        attach_price_levels(compute_technicals(chart_series, market_snapshot), chart_series),
+        chart_series,
+        benchmark_label=benchmark_label,
+        benchmark_closes=benchmark_closes,
+    )
+
+
+def content_analysis_id(content: Mapping[str, object]) -> str:
+    """``analysis_id`` = 분석 본문(``schema_version``·``analysis_id`` 제외)의 sha256 — 내용 주소."""
+    encoded = json.dumps(
+        content,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"analysis_{hashlib.sha256(encoded).hexdigest()[:24]}"
+
+
+def with_derived_technicals(
+    analysis: CompanyAnalysis,
+    chart_series: ChartSeries,
+    *,
+    benchmark_label: str | None,
+    benchmark_closes: Mapping[str, float] | None,
+) -> CompanyAnalysis | None:
+    """저장본 ``analysis`` 에 pin 된 봉으로 technicals 만 파생해 붙인 **새 revision**(불가하면 None).
+
+    다른 블록·evidence·pit_cutoff 는 그대로다(외부 조회 0). 입력 봉은 ``market_snapshot.bar_revision``
+    과 같은 ``bar_set_id`` 여야 하고(아니면 ValueError), 파생은 :func:`derive_technicals` 그대로다.
+    revision 에 :data:`TECHNICALS_REFILL_MARK` 를 붙이고 ``analysis_id`` 는 새 본문으로 다시 계산한다.
+    pin 검증(technicals.bar_revision 이 usable price_bars evidence 에 있는가)은 계약 생성자가 한다.
+    """
+    snapshot = analysis.market_snapshot
+    if snapshot is None or chart_series.bar_set_id != snapshot.bar_revision:
+        raise ValueError("chart series is not the analysis' pinned bar revision")
+    technicals = derive_technicals(
+        chart_series,
+        snapshot,
+        benchmark_label=benchmark_label,
+        benchmark_closes=benchmark_closes,
+    )
+    if technicals is None:
+        return None
+    revision = (
+        analysis.revision
+        if analysis.revision.endswith(TECHNICALS_REFILL_MARK)
+        else analysis.revision + TECHNICALS_REFILL_MARK
+    )
+    body = replace(analysis, revision=revision, technicals=technicals).to_dict()
+    body.pop("schema_version")
+    body.pop("analysis_id")
+    return replace(
+        analysis,
+        analysis_id=content_analysis_id(body),
+        revision=revision,
+        technicals=technicals,
+    )
+
+
 def build_company_analysis(
     *,
     revision: str,
@@ -347,11 +420,9 @@ def build_company_analysis(
     # 파생 기술지표(가격 봉 → ATR/RSI/볼린저/이평/52주). 리포트·자동매매 공용으로 여기서 계산·영속.
     # 이어서 같은 봉으로 레벨 블록(매물대·Value Area·전일 고저·스윙 S/R)과 시장 리스크 블록
     # (베타·변동성)을 부착한다 — 스캔 후보가 아닌 임의 검색 종목도 같은 지표를 갖는다.
-    technicals = attach_market_risk(
-        attach_price_levels(
-            compute_technicals(chart_series, market_snapshot), chart_series
-        ),
+    technicals = derive_technicals(
         chart_series,
+        market_snapshot,
         benchmark_label=benchmark_label,
         benchmark_closes=benchmark_closes,
     )
@@ -387,13 +458,7 @@ def build_company_analysis(
         "us_research": us_research.to_dict() if us_research else None,
         "missing_capabilities": list(missing),
     }
-    encoded = json.dumps(
-        content,
-        sort_keys=True,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    analysis_id = f"analysis_{hashlib.sha256(encoded).hexdigest()[:24]}"
+    analysis_id = content_analysis_id(content)
     return CompanyAnalysis(
         analysis_id=analysis_id,
         revision=revision,

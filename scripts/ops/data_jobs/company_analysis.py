@@ -23,6 +23,14 @@ runner, and the worker that drained the queue stops at cutover. One run of this 
    on Finnhub ratios) that were produced before DATE, oldest first, under the same per-day
    request ids.
 
+``--technicals-refill`` is a separate, network-free mode (nothing else runs): every stored analysis
+of the market whose ``technicals`` is null gets them derived from the bar revision it already pins
+(``stockbot.analysis.refill_company_technicals`` — the producer's own derivation, the benchmark from
+the same disk caches the producer reads) and is saved as a new revision (``+technicals_refill.v1``,
+same evidence and ``pit_cutoff``). No KIS/DART credential is needed and ``--limit`` does not apply;
+``--dry-run`` only counts. It fills the analyses the candidate-pinned path wrote without technicals
+until 2026-09-27; a document it cannot fill stays as it is, counted under a reason in the log.
+
 At most ``--limit`` analyses run per call. Each one is ``scripts/analyze_stock.py``'s own
 ``run_job_once`` (DART + the account-less ``KIS_QUOTE_*`` client, US: the KIS overseas quote TRs
 and SEC/Finnhub) — the same producer, called without ``TraderEnvGuard`` (the S8-H fence refuses it
@@ -85,6 +93,19 @@ def build_parser() -> argparse.ArgumentParser:
             "within --limit. Give the date the SEC cik fix was deployed: an analysis produced after "
             "it that is still not SEC is a real gap (foreign filer, IFRS, no 10-K), not a re-run"
         ),
+    )
+    parser.add_argument(
+        "--technicals-refill",
+        action="store_true",
+        help=(
+            "only derive the missing technicals of stored analyses from their pinned bar revision "
+            "and save new revisions (no network, no analysis run, --limit ignored)"
+        ),
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="with --technicals-refill: count what would be refilled, write nothing",
     )
     return parser
 
@@ -235,6 +256,14 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
     state_dir = resolve_state_dir(settings)
     observe_dir = resolve_observe_dir(settings)
 
+    if args.technicals_refill:
+        return run_job(
+            f"{JOB}",
+            state_dir,
+            lambda log: technicals_refill(settings, market, observe_dir, log, dry_run=args.dry_run),
+            lock_name=f"{JOB}-{market}",
+        )
+
     def body(log: JobLog) -> int:
         moment = (now or datetime.now(UTC)).astimezone(UTC)
         run = runner
@@ -331,6 +360,33 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
         return EXIT_PROVIDER if failed else EXIT_OK
 
     return run_job(f"{JOB}", state_dir, body, lock_name=f"{JOB}-{market}")
+
+
+def technicals_refill(
+    settings: Any, market: str, observe_dir: Path, log: JobLog, *, dry_run: bool = False
+) -> int:
+    """``--technicals-refill``: fill null ``technicals`` from each analysis' pinned bars (no network).
+
+    The benchmark is the producer's own choice (``analyze_stock._benchmark_for_symbol`` over the
+    cached sector taxonomy — KR board index / US SPY history on disk), joined on the pinned bars'
+    dates only.
+    """
+    from stockbot.analysis.refill_company_technicals import refill_company_technicals
+
+    analyze = load_analyze_stock()
+    taxonomy = analyze._load_cached_sector_taxonomy(settings) if market == "KR" else None
+
+    def benchmark_for(symbol: str):
+        return analyze._benchmark_for_symbol(settings, taxonomy, symbol, market=market)
+
+    result = refill_company_technicals(
+        observe_dir, market, benchmark_for=benchmark_for, dry_run=dry_run
+    )
+    log(f"[{JOB}] {market} technicals_refill{' (dry run)' if dry_run else ''} {result.summary()}")
+    for reason, symbols in sorted(result.skipped.items()):
+        shown = " ".join(symbols[:20]) + (" ..." if len(symbols) > 20 else "")
+        log(f"[{JOB}] {market} technicals_refill skipped {reason}: {shown}")
+    return EXIT_OK
 
 
 def _live_runner(settings: Any, market: str, log: JobLog):

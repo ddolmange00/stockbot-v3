@@ -340,6 +340,29 @@ def test_scenario_analysis_revision_drift_follows_the_same_temporal_rule() -> No
     assert [item["code"] for item in errored["errors"]] == ["SCENARIO_ANALYSIS_MISMATCH"]
 
 
+def test_scenario_pinning_the_analysis_before_its_technicals_refill_is_a_warning() -> None:
+    """The refill keeps evidence and pit_cutoff, so a later scenario is not provably 'earlier'
+    by time — the revision mark says it pins the same analysis before the technicals were added."""
+    refilled = {**_analysis(), "analysis_id": "analysis-2", "revision": "analysis.rev1+technicals_refill.v1"}
+    other = {**_analysis(), "analysis_id": "analysis-2", "revision": "analysis.rev2"}
+    chart = [{"symbol": "005930", "market": "KR", "bar_set_id": "bars_111111111111111111111111"}]
+    scenario = _scenario(created_at="2026-07-30T02:00:00+00:00")
+
+    warned = build_instrument_workspace_section(
+        analysis_items=[refilled], chart_items=chart, candidate_rows=[_candidate()],
+        watchlist_rows=[], scenario_rows=[scenario], position_rows=[],
+    )
+    errored = build_instrument_workspace_section(
+        analysis_items=[other], chart_items=chart, candidate_rows=[_candidate()],
+        watchlist_rows=[], scenario_rows=[scenario], position_rows=[],
+    )
+
+    assert warned["errors"] == []
+    assert [item["code"] for item in warned["warnings"]] == ["SCENARIO_FROM_PRE_REFILL_ANALYSIS"]
+    assert warned["items"][0]["scenario_refs"] == []  # still no link (no-fallback)
+    assert [item["code"] for item in errored["errors"]] == ["SCENARIO_ANALYSIS_MISMATCH"]
+
+
 def test_bar_revision_drift_across_rescans_is_a_warning_not_corruption() -> None:
     """2026-09-08 실측 755건: 장중 재스캔이 봉 캐시를 갱신하면 bar_revision 이 바뀐다 — 시간 공존."""
     scenario = _scenario()

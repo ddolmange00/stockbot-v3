@@ -399,6 +399,11 @@ def _candidate_market_loader(
                 price_as_of=pin.current_price_asof,
                 bar_revision=pin.bar_revision,
             ),
+            # The pinned series read and checked above is the technicals' input
+            # (produce_company_analysis derives them only from a SectionLoad's chart_series).
+            # Without it every candidate-pinned analysis stored technicals=null (662 of 682 KR
+            # analyses on 2026-09-27). Its bar_set_id is pin.bar_revision = a member revision.
+            chart_series=series,
         )
 
     return load

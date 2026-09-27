@@ -387,6 +387,38 @@ def test_company_analysis_sec_refill_reruns_only_non_sec_financials(in_process):
     ]
 
 
+def test_company_analysis_technicals_refill_fills_stored_analyses_without_any_run(in_process):
+    from stockbot.analysis.chart_series_store import ChartSeriesStore
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from tests.unit.test_analyze_stock_script import _long_series
+    from tests.unit.test_refill_company_technicals import _produce
+
+    module = _load("company_analysis")
+    state, observe = in_process / "state", in_process / "observe"
+    series = _long_series()
+    ChartSeriesStore(observe).save(series)
+    stored = _produce(observe, series, with_chart=False)
+    assert stored.technicals is None
+    # No KIS/DART credential in the file: the refill mode needs none.
+    env = _env_file(in_process / "trade.env", {
+        "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe),
+    })
+
+    def never(request_id: str) -> None:
+        raise AssertionError(f"refill mode ran an analysis: {request_id}")
+
+    argv = ["--market", "KR", "--cwd", str(in_process), "--env-file", str(env), "--technicals-refill"]
+    assert module.main([*argv, "--dry-run"], runner=never) == 0
+    assert CompanyAnalysisStore(observe).load("KR", "005930").technicals is None
+    assert module.main(argv, runner=never) == 0
+    refilled = CompanyAnalysisStore(observe).load("KR", "005930")
+    assert refilled.technicals is not None and refilled.technicals.rsi14 is not None
+    assert refilled.technicals.bar_revision == series.bar_set_id
+    log = next((state / "logs" / "company_analysis").glob("*.log")).read_text(encoding="utf-8")
+    assert "KR technicals_refill (dry run) examined=1 already_present=0 refilled=1" in log
+    assert "KR technicals_refill examined=1 already_present=0 refilled=1 skipped=0" in log
+
+
 # ------------------------------------------------------------ US scan
 
 
