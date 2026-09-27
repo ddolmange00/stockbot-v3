@@ -7,9 +7,9 @@
       "held_count": 0,
       "lake": {
         "blank_reason": null,
-        "instruments": 1,
-        "nodes_with_bars": 1,
-        "partitions": 1,
+        "instruments": 5,
+        "nodes_with_bars": 4,
+        "partitions": 4,
         "status": "OK"
       },
       "not_on_map": [],

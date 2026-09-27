@@ -519,7 +519,7 @@ Toss 읽기 전용 실계좌. 자동매매의 가상 장부와 **숫자를 섞�
 | 서브탭 | 보여줄 것 | 데이터 | 상호작용 |
 |---|---|---|---|
 | 시장 지도 | 현재 `/v2`를 이 페이지 안으로. **대표님 #13 버그**: 종목 하나를 누르면 전체 종목이 다 뜨는 문제 → 선택 종목과 연결된 섹터·관계 노드만 강조, 나머지 흐림 | `/api/v2/map`(market_map.v1, 1.7MB) → 하루 1회 Arrow 스냅샷 + 브라우저 캐시, 등락만 변경분 | 휠 확대, 노드 hover = 렌즈(미니 차트), 클릭 = P-01, 범례 = 필터 |
-| 관계망 | 선택 종목 중심 2단계 관계 그래프, 관계 유형 토글, 옆 목록(관계 유형·근거) | relations → `ui.relationship_graph.v1` | 노드 클릭 = 중심 이동, 더블클릭 = 종목분석 |
+| 관계망 | **섹터 → 분야 → 종목** 계층(대표님 2026-09-27): 섹터 안의 분야, 분야마다 시총 상위 종목과 그 아래 작은 종목, 국장·미장 분야를 한 그래프에서 잇는 대응선(선언 매핑), 여러 섹터에 걸친 종목(분야·섹터 ETF 소속이 다른 섹터), 종목 vs 분야 · 분야 vs 섹터 · 섹터 vs 시장 상대강도(20·60세션, 값 + 색 범례), 관계선 종류별 출처 | `ui.sector_tree.v1`(섹터 계층·양 시장) + `ui.relationship_graph.v1`(종목 중심 — 경로·소속·상대강도·동료·대응 분야) + `ui.field_members.v1`(분야 구성 종목, 페이지) | 노드 클릭 = **선택**(옆 패널에 그 노드의 정보 + 연결선 강조, 중심은 그대로) · [중심으로] = 중심 이동 · 더블클릭 = 종목분석 · [국장·미장 함께/국장/미장] · [20/60세션] |
 | 지식 | 지식 회로(지식 3건: 종목 논지 2 · 전략 노트 1 · 섹터 관점 0, 최근 3, 성장) + 학습(사후 판정) 병합 | `/api/knowledge`, V108 learn 화면 데이터 | 항목 클릭 = P-13 |
 | 자료실 | 리포트 목록(종목 리포트·전략 자료·미분류), 받은 편지함 대기 수, 리서치 라운지 | `/api/reports/library`, `/api/reports` | 행 = P-13, [PDF 업로드]는 계약 뒤 |
 
@@ -906,6 +906,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | ui.instrument_overview.v1 | stock/analysis full(탭별로 나눠 요청) | 종목분석 |
 | ui.instrument_chart.v1 | stock/chart · chart/latest · chart/live | A1 · 차트 탭 |
 | ui.relationship_graph.v1 | V108 stock/relations(실행 서버 404) | 관계·섹터 · 관계망 |
+| ui.sector_tree.v1 · ui.field_members.v1 | (신규 — 섹터 → 분야 → 종목 계층 · 상대강도, §21) | 관계망 |
 | ui.account.v1 | positions MANUAL_EXTERNAL · performance · capital · manual/review | 계좌 |
 | ui.runtime_health.v1 | ops(2.8초) · dev/status | 시스템 상태 |
 | ui.data_health.v1 | section_health · data_completeness · progress data_health(36초) | 시스템 데이터 |
@@ -1561,6 +1562,8 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 |---|---|---|---|---|
 | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` | 시장 지도 M1·M2 · 관계망 검색 | `atlas_map_kr` · `atlas_map_us` | 국장 2,719종목 208KB / 52KB · 미장 6,179종목 558KB / 149KB |
 | `GET /api/v1/atlas/relations?market=&code=[&depth=1\|2]` | `ui.relationship_graph.v1` | 관계망 · M2 "봇이 아는 것" · (단계 3 종목분석 관계·섹터 탭이 depth=1 로 재사용) | — (요청 때 메모리에서 만듦, 0.3ms) | 005930 depth 2 약 4KB |
+| `GET /api/v1/atlas/sectors` | `ui.sector_tree.v1` | 관계망(섹터 계층 · 양 시장 한 그래프) | `atlas_sectors` | §21.1 실측 |
+| `GET /api/v1/atlas/field?market=&id=[&offset=&limit=]` | `ui.field_members.v1` | 관계망 옆 패널(분야 구성 종목 · 페이지) | — (요청 때 메모리에서) | 30행 한 쪽 |
 | `GET /api/v1/atlas/knowledge` | `ui.knowledge.v1` | 지식 · P-13 | `atlas_knowledge` | 2.4KB / 0.9KB |
 | `GET /api/v1/atlas/library` | `ui.report_library.v1` | 자료실 · P-13 | `atlas_library` | 6.5KB / 2.2KB |
 
@@ -1576,8 +1579,11 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | `us_universe_master` | `data/state/us_universe_master.json`(`us_universe_master.v1`) | 미장 종목 = `symbols[]`(티커 대문자, 중복은 첫 행). 이름 = `name_ko` → `name` → 티커(§14 사전과 같은 규칙), 거래소 = `exchange`(없으면 `US`) |
 | `nasdaq_screener` | `data/us/observe/universe/nasdaq_screener.json` | 미장 섹터 정본(owner 2026-09-06) — `sector`(12분류) · `industry` · `marketCap`(USD, 비었거나 0 이하 = `null`). 필수 키가 빠진 행이 있으면 파일 전체 `UNREADABLE`(`parse_screener_rows` fail-loud). 티커 `/` → `.` |
 | `us_sector_etf_holdings` | `data/us/state/us_sector_etf_holdings.json`(`us_sector_etf_holdings.v1`) | SPDR 섹터 ETF 11펀드 편입 — **관측 전용 · 판단 가중 0 · S&P 500 구성 종목만**. 두 펀드에 든 종목은 어느 쪽에도 잇지 않는다(`sector_map_from_holdings`) |
+| `kr_sector_etf_holdings` | `data/state/kr_sector_etf_holdings.json`(`kr_sector_etf_holdings.v1`, 생산자 = P5 `scripts/ops/data_jobs/sector_etf_holdings.py --market KR`) | TIGER 200 섹터 ETF 11펀드 편입 — 미장 파일과 같은 모양·같은 규칙(관측 전용 · 두 펀드에 든 종목은 잇지 않음). 파일이 없으면 국장 `SECTOR_ETF` = `NOT_READY` + 생산자 사유(예전 `UNSUPPORTED` 를 대체) |
+| `atlas_taxonomy` | `config/atlas_taxonomy.v1.json`(`atlas_taxonomy.v1`, 저장소 파일 · 검토 상태 `review.state` = `PROPOSED`\|`REVIEWED`) | **선언 매핑**(모델 점수 아님): 섹터 12(= NASDAQ 스크리너 섹터 1:1) · 국장 분야(KIS 축 코드 목록 → 분야 id·이름·섹터, 코스피·코스닥 같은 이름 코드를 한 분야로) · 섹터 ETF → 섹터 · 국장 분야 ↔ 미장 (섹터, 세부 업종) 대응 목록과 근거 문장. 틀린 파일(스키마·중복 id·한 KIS 코드가 두 분야·모르는 섹터 참조·검토 상태 필드 누락)은 **통째로 `UNREADABLE`**(손으로 고치는 선언 파일이라 일부만 믿지 않는다) |
+| `benchmarks` | `python/stockbot_io/universe/benchmarks.v1.json`(`stockbot_benchmarks.v1`) | 시장 기준 = `KOSPI`(국장) · `SPY`(미장) — 러너 `BENCHMARK.MA50_MA200` 과 같은 등록부. 상대강도의 세션 축과 "시장" 수익률 |
 | `linked_ideas` | `data/state/linked_ideas.json`(`linked_ideas.v1`) | 연계 자산 — 생산자가 1차 근거로 활성화한 행만(`ACTIVE`). 근거 주소가 https 가 아니면 `null`. 반대편 종목의 시장은 행에 없어 **명부로 찾는다**(국장·미장 명부 중 한쪽에만 있을 때만, 아니면 `market: null` + 사유) |
-| `lake_d1` | `data/lake/canonical/bars/market=<M>/tf=D1/period=*` | 종목별 첫·마지막 일봉 거래일과 세션 수(`read_committed_bars`, sha256 검증). 날짜 = 봉 라벨의 시장 현지 날짜. 60초에 한 번만 보고, 세대가 바뀐 파티션만 다시 읽음. 검증 실패 파일은 사유로 |
+| `lake_d1` | `data/lake/canonical/bars/market=<M>/tf=D1/period=*` | 종목별 첫·마지막 일봉 거래일과 세션 수(`read_committed_bars`, sha256 검증). 날짜 = 봉 라벨의 시장 현지 날짜. 60초에 한 번만 보고, 세대가 바뀐 파티션만 다시 읽음. 검증 실패 파일은 사유로. **최근 5개 월 파티션의 종가**를 상대강도용으로 들고 있다(종목·날짜마다 `pit_available_at_ns` · `quality` · `revision` 과 함께 — §21.1) |
 | 러너(§16) | `--runtime-state` · `--shadow-config` | 배포 설정이 부르는 종목(`bound`) · 열린 후보(상태·진입 상태·전략) · 열린 포지션 수. 배포가 없으면 `NOT_CONFIGURED` |
 | `knowledge` | `data/knowledge/<SYMBOL_THESIS\|SECTOR_VIEW\|STRATEGY_NOTE>/*.json`(`knowledge_item.v1`) | `knowledge_base.knowledge_summary` 와 같은 검사(계약 위반 파일은 `broken`) — 파생 SQLite 색인은 열지 않음 |
 | `broker_reports` · `report_inbox` | `data/observe/broker_reports/<코드\|UNMATCHED>/*.json`(`broker_report.v1`) · `data/inbox/reports` | `BrokerReportReader.library` 와 같은 검사. 받은 편지함 = 파일 수(폴더·점 파일 제외 — `processed/` 는 세지 않음) |
@@ -1604,7 +1610,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 - 시장 지도 = 머리 요약(종목·업종·분류·시총·레이크 일봉·배포·후보·보유 수 + 원천 기준일) · [국장·미장] · M1 캔버스(9/12, Canvas 2D — 좌표 그대로 · 의미 줌 · 휠/끌기/업종 확대/더블클릭 전체 · 고리 = 봇이 아는 종목 · 점선 원 = 분류 없음) · M1 아래 계약 공백 줄(색 = 오늘 등락 등) · M2(3/12) 검색 · 선택 종목 요약(업종·세부 업종·섹터 ETF·시총 · 연결 종류별 수 · 다른 시장 연계 · 봇이 아는 것 = 레이크 일봉 기간 + 러너 원천 · [빠른 보기 = P-01] [관계망에서 보기] [종목분석]) · 업종 범례(= 필터) · 연결 기준(`link_kinds.basis`).
 - 클릭 = **선택 + 연결 종목만 강조(나머지 흐림) + M2 요약**. P-01 은 [빠른 보기]·관계망 더블클릭으로 연다(DECISION — P-01 드로어가 M2 옆 패널을 덮지 않게).
-- 관계망 = 선택 종목 중심 SVG 방사 그래프(1단계 묶음·연계, 2단계 멤버) · 관계 유형 토글 · 옆 목록(유형 · 근거 · 멤버 · 연계 근거 주소) · 점 클릭 = 중심 이동 · 더블클릭 = 종목분석. 선은 "같은 묶음" 뿐, 굵기·거리로 세기를 흉내 내지 않는다.
+- 관계망 = §21.1(2026-09-27 대표님 피드백으로 교체 — 예전 "선택 종목 중심 방사 그래프 · 점 클릭 = 중심 이동"은 관계를 알려 주지 못하고 누르면 중심이 바뀌어 정보가 없었다).
 - 지식 = 요약(건수·종류별·종목·섹터·축적 시작) · 성장 스파크라인 · 항목 목록(→ P-13) · 읽지 못한 기록 · 학습 계약 공백 줄. 자료실 = 요약(종류별 · 받은 편지함 대기) · 종류 필터 · 목록(요약 논지 한 줄 = 리서치 라운지) · [PDF 업로드] 비활성(P-11 전).
 - P-13 = §6 필드 그대로(종류 · 종목(신뢰도) · 증권사 · 발간일 · 목표가(결측 사유) · 투자의견 · 요약(로컬 모델 표기) · 원본 파일 · 보관 경로 · 등록 시각 · 해시).
 
@@ -1613,7 +1619,67 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 오늘 등락 색(M1 "색 = 오늘 등락")·렌즈 미니 차트 — 전 종목 등락 생산자 없음 · 종목 차트 조회 모델(단계 3) 뒤. 등락 변경분 WS 도 그 뒤.
 - 사업 관계(DAT-20) · 실제 시장 반응 전파(DAT-15) · 테마 노출(DAT-19) · 종목별 capability 상태.
 - 연계 자산 등록부(`config/linked_asset_registry.json`)는 1건이며 1차 근거 없음으로 비활성 — 실데이터 `links` 는 0 건(`EMPTY` + 생산자 사유).
+- 공급망·고객(공시가 명시한 거래 상대) · 같은 테마 관계선 — 생산자 없음(§21.1 `edge_kinds` = `NO_PRODUCER`). DART 사업보고서 "주요 매출처"·SEC 10-K "major customers" 를 원문에서 뽑아 1차 근거와 함께 싣는 생산자가 생기면 같은 자리에 들어간다. LLM 추론·상관계수로 채우지 않는다.
 - P-07 섹터 퀵 모달의 구성 종목 상하위 5 · 관련 이벤트 3(§15 D9) — 구성 종목은 이 지도의 업종 멤버로 채울 수 있으나 "상승/하락 상위"는 등락 생산자가 없어 여전히 공백. 이 단계에서 P-07 은 바꾸지 않았다.
+
+### 21.1 관계망 v2 — 섹터 → 분야 → 종목 · 상대강도 · 국장·미장 한 그래프 (정본: 이 절 · 2026-09-27)
+
+> 대표님(2026-09-27): "종목중심으로 관계된 종목이 뭐가있는지 알수가 없고 가지에 달린 종목 누르면 갑자기 그 가지 종목이 메인 헤드로 올라가버리고 정보를 1도 전달을 안해 … 원래 목표는 어떤 섹터가 있으면 그 섹터내에서 각 분야가 있고 그 분야 연결되는 관계선이 있고 상위 그 섹터의 상위 종목과 연관된 하위종목이 뭐가 있는지, 그 종목간의 상대강도같은거 알 수 있도록 해서 국장이던 미장이던 같이 연결되고 또 여러 섹터에 걸친 종목도 한눈에 볼 수 있게". 이 절이 §21 의 관계망 화면과 계층·상대강도 계약을 정한다. 서버 = `surface_http/atlas.rs` + `atlas/{taxonomy,tree}.rs`, 순수 계산 = `stock_data::relative_strength`.
+
+**계층.**
+
+- **섹터** = `atlas_taxonomy.sectors` 12개(NASDAQ 스크리너 섹터 12분류를 1:1 로 옮긴 선언 목록, 양 시장 공통 id). 미장 종목의 섹터 = 스크리너 섹터 라벨로 찾은 선언 섹터, 국장 종목의 섹터 = 그 분야의 선언 섹터.
+- **분야** = 생산자가 준 가장 좁은 분류. 국장 = `kr_fields`(KIS 축 코드 목록 — 코스피 `0013`·코스닥 `1028` "전기·전자" 처럼 같은 이름 코드를 한 분야로). 목록에 없는 KIS 축 코드 = 분야 `KR:KIS:<코드>`(이름 = KIS 업종명, 섹터 `null` + "선언 매핑에 없는 KIS 업종 코드") — 조용히 버리지 않는다. 미장 = `US:<스크리너 섹터>|<세부 업종>`(행 그대로 — 같은 세부 업종 라벨이 여러 섹터에 있으면 분야도 여럿), 세부 업종이 빈칸이면 `US:<섹터>|`(이름 "세부 업종 없음"), 선언 목록에 없는 섹터 라벨은 섹터 `null` + 사유.
+- **분류 없음**(KIS `0000` · 스크리너 섹터 빈칸)은 분야가 아니다 — `counts.unassigned` 로 세고 잇지 않는다(#13 규칙 그대로).
+- **여러 섹터에 걸침** = 종목의 소속(분야의 섹터 · 섹터 ETF 의 선언 섹터 `fund_sectors`)이 가리키는 섹터가 둘 이상 — `memberships[]` · `sectors_spanned[]`. 예: 운송장비·부품(산업재) 종목이 TIGER 200 경기소비재에 들어 있으면 두 섹터.
+
+**선두 종목과 그 아래 종목**(선별 규칙 — 이 절이 정함): 분야 안 시총 큰 순(시총 없음은 뒤, 같으면 코드). 선두 = 시총이 있는 앞의 3. 그 아래 = 선두 다음 순서 그대로(종목 중심 그림은 12까지 + `below_truncated`, 분야 구성 표는 페이지로 전부). 시총 원천 = 국장 `kis_value_master`(억원) · 미장 스크리너(USD). 크기 순 나열이지 순위·점수가 아니다.
+
+**상대강도(RS) — 생산 규칙.**
+
+- 원천 = 레이크의 완료 `D1` 종가만(장중 봉·틱을 섞지 않는다). 봉은 `pit_available_at_ns ≤ 계산 시각` · `quality = HEALTHY` 만, 같은 날 정정본은 가장 높은 `revision` — 계산 시각 뒤에 알게 된 봉은 쓰지 않는다(미래 정보 없음).
+- 세션 축 = 시장 기준 종목(`benchmarks`: KOSPI · SPY)의 쓸 수 있는 일봉 날짜, `as_of` = 그 마지막 날. 창 W ∈ {20, 60}: 시작일 = 축에서 `as_of` 로부터 W 세션 앞. 기준 종목 봉이 W+1 개 미만이면 그 창 전체가 `null` + 사유.
+- 종목 수익률 = 종가(as_of) ÷ 종가(시작일) − 1(%). 두 날 모두 봉이 있어야 한다(없으면 `null` + "기준일 봉 없음"·"시작일 봉 없음") — 한 창 안의 모든 값이 같은 두 날을 쓴다(레거시 `build_sector_rs_provider` 규칙).
+- 묶음 수익률(분야 · 섹터의 그 시장 부분) = 시총 가중 평균 — 커널 `stock_data::sector_rs::cap_weighted_return`(0·음수 시총·비유한 값은 건너뜀). 쓸 수 있는 구성 종목(수익률 + 시총)이 3 미만(`SectorRsParams::default().min_members`)이면 `null` + "일봉·시총이 있는 구성 종목 N개 < 3". 가중치는 **현재 시총 원천**이다(기준일 시총이 아님 — `weight_basis{source, as_of}` 로 밝힘).
+- 시장 수익률 = 기준 종목 수익률. 차(%p) = 종목 vs 분야 · 종목 vs 섹터 · 종목 vs 시장 · 분야 vs 섹터 · 분야 vs 시장 · 섹터 vs 시장. 섹터는 **시장마다 따로**(국장 부분 vs KOSPI, 미장 부분 vs SPY) — 통화·시장을 섞은 합산은 없다.
+- `rank_in_field{rank, of}` = 분야 안에서 그 창 수익률이 큰 순 자리(수익률이 있는 구성 종목끼리) — 값의 순서일 뿐 점수·등급이 아니다.
+- 수는 % 소수 셋째 자리로 반올림(차는 반올림 전 값끼리 뺀다).
+- **`SECTOR_RS.MAP`**(S04·ACC 의 선택 능력, `registry/capability.rs` CONFIRMATORY) — 같은 레이크 읽기로 커널 `compute_sector_rs_map`(기본 매개변수)을 레거시 축(국장 KIS 축 코드 · 미장 스크리너 섹터)·21세션(`SECTOR_RS_HORIZON_SESSIONS_DEFAULT`)으로 돌린 표를 `markets[].sector_rs_map` 에 싣는다. 러너 바인딩은 없다(`runtime_binding: "NOT_BOUND"` — 러너가 아직 이 능력을 게시하지 않음). S04 의 뜻·권한은 바꾸지 않는다. 러너 composition 은 같은 순수 함수(`stock_data::relative_strength`)로 게시하면 된다.
+
+**관계선 종류(`edge_kinds`) — 선 하나하나가 출처를 갖는다.**
+
+| kind | 층 | 뜻 | 출처 | 상태 |
+|---|---|---|---|---|
+| `IN_SECTOR` | 섹터 → 분야 | 이 섹터에 속함 | `atlas_taxonomy`(국장) · 스크리너 섹터(미장) | 선언 파일대로 |
+| `IN_FIELD` | 분야 → 종목 | 이 분야에 속함 | KIS 지수업종 · NASDAQ 스크리너 | 원천대로 |
+| `CROSS_MARKET_FIELD` | 분야 ↔ 분야 | 국장·미장 대응 분야 | `atlas_taxonomy.field_pairs`(근거 문장 · 검토 상태) | 검토 전이면 `PROPOSED` 로 보임 |
+| `SECTOR_ETF` | 펀드 → 종목 | 같은 섹터 ETF 편입(관측 전용) | SPDR(미장) · TIGER 200(국장, P5) | 원천대로 |
+| `LINKED` | 종목 ↔ 종목 | 연계 자산 | `linked_ideas`(1차 근거 https) | 원천대로(실데이터 현재 `EMPTY`) |
+| `SUPPLY_CHAIN` · `CUSTOMER` | 종목 ↔ 종목 | 공시가 밝힌 공급 · 주요 고객 | DART·SEC 원문 추출 생산자 | `NO_PRODUCER` |
+| `THEME` | 종목 ↔ 종목 | 같은 테마 | 테마 분류 생산자 | `NO_PRODUCER` |
+
+상관계수·동행성·LLM 추론으로 선을 만들지 않는다. 선의 굵기·거리는 세기를 뜻하지 않는다.
+
+**모델별 필드.**
+
+- `ui.sector_tree.v1`(`GET /api/v1/atlas/sectors`, 주제 `atlas_sectors` — 양 시장 한 문서) — `status(READY|NOT_READY) · blank_reason · taxonomy{schema, version, review{state(PROPOSED|REVIEWED), proposed_by, proposed_at, reviewed_by, reviewed_at, note}, rule, path, status(OK|MISSING|UNREADABLE), blank_reason} · windows[20, 60] · leaders_rule · markets[{market, status, blank_reason, mcap_unit, counts{instruments, in_fields, unassigned, unmapped_fields, with_bars}, benchmark{instrument_id, name, status(OK|MISSING|NO_BARS), blank_reason}, as_of, weight_basis{source, as_of}, windows[{window, base_date, market_return_pct, blank_reason}], sector_rs_map{capability, kernel, axis, horizon_sessions, params{min_members, min_sectors_for_rank, leading_quantile, lagging_quantile}, as_of, base_date, members, rows[{sector, name, cap_weighted_return_pct, market_return_pct, rs_pct, rank, n_sectors, member_count, is_leading, is_lagging}], runtime_binding, blank_reason}}] · sectors[{id, name, us_sector, markets[{market, fields, count, mcap_sum, rs[]}]}] · fields[{id, market, name, sector, sector_blank_reason, source{kind(KIS|NASDAQ), codes[], us_sector, industry}, count, mcap_known, mcap_sum, with_bars, rs[], leaders[{code, name, mcap, rs[{window, return_pct, vs_field_pct}]}]}] · field_edges[{kind, a, b, basis, review_state}] · field_edges_blank_reason · edge_kinds[{kind, level(SECTOR|FIELD|INSTRUMENT), label, source, basis, markets[{market, status(OK|EMPTY|NOT_READY|UNSUPPORTED|NO_PRODUCER), blank_reason}]}] · defects[{source, key, reason}] · sectors_blank_reason · gaps[]`.
+  - 섹터 `rs[]`·분야 `rs[]` = 창마다 한 칸, 20 → 60 순서: `{window, return_pct, vs_sector_pct(분야만), vs_market_pct, members_used, blank_reason}`. 선두의 `rs[]` = `{window, return_pct, vs_field_pct, blank_reason}`. `mcap_sum` 단위 = 그 시장 `mcap_unit`, 알 수 없으면 `null`. `with_bars` = 기준일(`as_of`) 종가가 있는 종목 수.
+  - 순서: 섹터 = 선언 순서, 분야 = 시장(KR → US) · 섹터 선언 순서(섹터 없음은 뒤) · 시총 합 큰 순 · id.
+  - `defects[]` = 선언 파일의 대응 목록 중 명부에 종목이 없는 분야(오타 발견용 — 대응선을 싣지 않고 이름을 남김).
+  - 실측(2026-09-27, 실저장소 사본 · 이 절의 선언 파일): 분야 228(국장 26 · 미장 202) · 대응선 71 · defects 0 · 원문 358KB / br 29KB · 첫 틱 8.2초(디버그, 레이크 sha256 전량 포함). relations 1단계 7.6KB(005930) · 8.5KB(NVDA), 2단계 21KB · 18KB. 분야 한 쪽(30행) 16KB. 국장 기준일 = 2026-09-23(레이크의 KOSPI 일봉이 그날까지) · 그날 종가가 있는 국장 종목 289 / 1,067(나머지는 "기준일 봉 없음" — 레이크 국장 일봉 적재가 종목마다 다르게 끝남, 생산자 공백) · 미장 기준일 2026-09-25 · 135종목 전부.
+- `ui.field_members.v1`(`GET /api/v1/atlas/field?market=&id=[&offset=0&limit=30]`, 요청 때 메모리에서) — `market · field{id, name, sector, count} · mcap_unit · leaders_rule · offset · limit · total · next_offset|null · members[{code, name, board, mcap, leader, rs[{window, return_pct, vs_field_pct, vs_sector_pct, vs_market_pct, rank_in_field{rank, of}|null, blank_reason}], lake{status, last_date}, bot{bound|null, candidates, held|null}}]`. 순서 = 선두 규칙과 같은 시총 순. `limit` 1–100(기본 30), 형식 오류 422, 모르는 분야 404.
+- `ui.relationship_graph.v1` 추가 필드(기존 필드는 그대로 — P-01 `ui.symbol_quick.v1.relations` 와 종목분석 관계·섹터 탭이 계속 읽는다): `path{sector{id, name}|null, sector_blank_reason, field{id, name, market}|null, field_blank_reason} · memberships[{kind(FIELD|SECTOR_ETF|US_INDUSTRY), id, name, sector, source, as_of}] · sectors_spanned[] · rs{as_of, benchmark{instrument_id, name}, weight_basis{source, as_of}, windows[{window, base_date, return_pct, field_return_pct, sector_return_pct, market_return_pct, vs_field_pct, vs_sector_pct, vs_market_pct, field_vs_sector_pct, sector_vs_market_pct, rank_in_field, blank_reason}], blank_reason} · field_peers{field_id, total, leaders[], below[], below_truncated, blank_reason}`(peer = `{code, name, mcap, is_center, rs[{window, return_pct, vs_field_pct, blank_reason}]}`, 2단계만 — 1단계는 빈 목록 + 사유) `· counterparts[{field{id, market, name, sector}, basis, review_state, count, rs[], leaders[]}]`(대응 분야 — 2단계만) `· edge_kinds[]`.
+
+**화면(관계망 서브탭).**
+
+- 머리 요약(맨 위): 선언 매핑 버전·검토 상태 · 시장별 RS 기준일·기준 종목·가중 원천 · [국장·미장 함께 | 국장 | 미장] · [20세션 | 60세션] · 종목 찾기.
+- 섹터 띠: 12 섹터(선언 순서) — 시장별 "섹터 vs 시장" 값과 색. 누르면 선택, [중심으로] 로 그 섹터 계층도.
+- 캔버스(8/12, SVG) 두 모양 — 그림 좌표는 화면이 계산하지만 값이 아니다:
+  - **섹터 중심**: 가운데 섹터 → 왼쪽 국장 분야 · 오른쪽 미장 분야(`IN_SECTOR`) → 각 분야 바깥에 선두 3(`IN_FIELD`). 국장↔미장 대응 분야 = 점선 곡선(`CROSS_MARKET_FIELD`), 이 섹터 밖 분야와의 대응은 목록으로. 분야 점 색 = 분야 vs 섹터, 종목 점 색 = 종목 vs 분야(고른 창).
+  - **종목 중심**: 섹터 → 분야 → 종목(경로) · 분야의 선두 3과 그 아래 종목 · 섹터 ETF 소속(점선, 펀드의 선언 섹터가 다르면 "다른 섹터") · 대응 분야(다른 시장)와 그 선두 · 연계 자산.
+- **클릭 = 선택**: 옆 패널(4/12)에 그 노드의 정보가 뜨고 캔버스는 그 노드에 닿는 선과 이웃만 강조(나머지 흐림). **중심은 그대로다.** 종목 = 섹터 경로 · 소속 · 관계선(종류·출처) · RS 값 · 봇이 아는 것(`relations?depth=1` 한 번) · [중심으로] [종목분석] [빠른 보기 = P-01]. 분야 = 섹터 · 원천 코드 · 구성 수 · RS · 대응 분야 · 구성 종목 표(`ui.field_members.v1`, 30행씩). 섹터 = 시장별 RS · 분야 목록. **[중심으로] 만 중심을 옮긴다.** 종목 더블클릭 = 종목분석.
+- 색 = 값의 표현: 양 = `--up`, 음 = `--down`, 진하기 3단(|차| < 1%p · 1–5%p · ≥ 5%p) — 범례에 기준을 적는다. 값이 없으면 회색 + 사유(0 으로 칠하지 않는다).
+- 예산: 들어올 때 `ui.sector_tree.v1` 한 번(양 시장) · 선택 때 relations 1단계 한 번 · 분야 표 한 쪽. 실측은 lead 의 실저장소 측정(`surface_atlas` `measure_a_real_repository`)으로 이 줄에 적는다.
 
 ## 22 단계 8 계약 — 운영 명령 P-11 `ui.human_command.v1` (정본: 이 절 · 2026-09-26 대표님 승인)
 

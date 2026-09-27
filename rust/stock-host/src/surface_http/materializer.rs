@@ -179,10 +179,12 @@ pub enum Model {
     AtlasKnowledge,
     /// `ui.report_library.v1`.
     AtlasLibrary,
+    /// `ui.sector_tree.v1` (plan/UI.md §21.1).
+    AtlasSectors,
 }
 
 impl Model {
-    const ALL: [Model; 28] = [
+    const ALL: [Model; 29] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -211,6 +213,7 @@ impl Model {
         Model::AtlasMapUs,
         Model::AtlasKnowledge,
         Model::AtlasLibrary,
+        Model::AtlasSectors,
     ];
 
     /// `(invalidation topic, schema)`. The two candidate views are separate
@@ -246,6 +249,7 @@ impl Model {
             Model::AtlasMapUs => ("atlas_map_us", atlas::MARKET_MAP),
             Model::AtlasKnowledge => ("atlas_knowledge", atlas::KNOWLEDGE),
             Model::AtlasLibrary => ("atlas_library", atlas::REPORT_LIBRARY),
+            Model::AtlasSectors => ("atlas_sectors", atlas::SECTOR_TREE),
         }
     }
 
@@ -831,6 +835,7 @@ impl Materializer {
             (Model::AtlasMapUs, atlas.map_us),
             (Model::AtlasKnowledge, atlas.knowledge),
             (Model::AtlasLibrary, atlas.library),
+            (Model::AtlasSectors, atlas.sectors),
         ] {
             if let Some(output) = output {
                 built.push((model, output));

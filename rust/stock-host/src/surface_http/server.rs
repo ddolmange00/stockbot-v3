@@ -32,6 +32,8 @@
 //! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/runtime/instrument?market=&symbol=` | plan/UI.md §19 종목분석, read on request ([`super::analysis`]) |
 //! | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` (plan/UI.md §21) |
 //! | `GET /api/v1/atlas/relations?market=&code=[&depth=1\|2]` | `ui.relationship_graph.v1`, built per request from the importer's atlas index; unknown instrument `404` |
+//! | `GET /api/v1/atlas/sectors` | `ui.sector_tree.v1` (plan/UI.md §21.1) |
+//! | `GET /api/v1/atlas/field?market=&id=[&offset=&limit=]` | `ui.field_members.v1` (§21.1), built per request; unknown field `404` |
 //! | `GET /api/v1/atlas/knowledge` | `ui.knowledge.v1` |
 //! | `GET /api/v1/atlas/library` | `ui.report_library.v1` |
 //! | `GET /api/v1/commands` · `POST /api/v1/commands` · `GET /api/v1/commands/receipt?id=` | plan/UI.md §22 operator commands ([`super::command`]) — the one write route |
@@ -140,6 +142,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/stack/health", get(stack_health))
         .route("/api/v1/atlas/map", get(atlas_map))
         .route("/api/v1/atlas/relations", get(atlas_relations))
+        .route("/api/v1/atlas/sectors", get(atlas_sectors))
+        .route("/api/v1/atlas/field", get(atlas_field))
         .route("/api/v1/atlas/knowledge", get(atlas_knowledge))
         .route("/api/v1/atlas/library", get(atlas_library))
         .route("/ws/v1", get(websocket))
@@ -564,6 +568,48 @@ async fn atlas_knowledge(State(state): State<AppState>, headers: HeaderMap) -> R
 
 async fn atlas_library(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::AtlasLibrary), &headers)
+}
+
+async fn atlas_sectors(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::AtlasSectors), &headers)
+}
+
+/// `ui.field_members.v1`: one page of a field, from the atlas index in memory.
+async fn atlas_field(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let index = state.store.atlas();
+    match atlas::field_members(
+        &index,
+        last(&pairs, "market"),
+        last(&pairs, "id"),
+        last(&pairs, "offset"),
+        last(&pairs, "limit"),
+    ) {
+        Ok((data, files)) => respond(
+            &Published::build(
+                atlas::FIELD_MEMBERS,
+                &data,
+                &files,
+                now_us(),
+                String::new(),
+                Effort::Dynamic,
+            ),
+            &headers,
+        ),
+        Err(atlas::Refused::Invalid(code, message)) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
+        }
+        Err(atlas::Refused::NotFound(message)) => {
+            json_error(StatusCode::NOT_FOUND, "ATLAS_NOT_FOUND", &message)
+        }
+    }
 }
 
 /// `ui.relationship_graph.v1`: answered from the atlas index in memory (no

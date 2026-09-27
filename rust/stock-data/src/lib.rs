@@ -32,6 +32,7 @@ pub mod intraday;
 pub mod quality;
 pub mod quant;
 pub mod regime;
+pub mod relative_strength;
 pub mod resample;
 pub mod sector_rs;
 pub mod structure;

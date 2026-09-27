@@ -5,8 +5,17 @@
 //! |---|---|---|
 //! | `ui.market_map.v1` | `GET /api/v1/atlas/map?market=KR\|US` | every listed instrument of a market, its group memberships, coordinates, what the runner holds on it |
 //! | `ui.relationship_graph.v1` | `GET /api/v1/atlas/relations?market=&code=&depth=1\|2` | one instrument, its groups and links (and at depth 2 their members), what the lake and the runner know of it |
+//! | `ui.sector_tree.v1` | `GET /api/v1/atlas/sectors` | both markets' sector → field hierarchy, field leaders, relative strength, cross-market field edges (§21.1) |
+//! | `ui.field_members.v1` | `GET /api/v1/atlas/field?market=&id=&offset=&limit=` | one field's members with their relative strength, a page at a time (§21.1) |
 //! | `ui.knowledge.v1` | `GET /api/v1/atlas/knowledge` | knowledge items |
 //! | `ui.report_library.v1` | `GET /api/v1/atlas/library` | broker-report records, inbox |
+//!
+//! **The 관계망 hierarchy** ([`tree`], §21.1) is sector → field → instrument
+//! from the producers' classifications and the declared taxonomy
+//! ([`taxonomy`] — a reviewed mapping file, not a score), with relative
+//! strength over the lake's completed daily closes. The relationship graph
+//! carries each instrument's path, memberships, strength, field peers and the
+//! other market's corresponding fields on top of its §21 groups and links.
 //!
 //! **Connections are memberships a producer published, never a score.** Two
 //! instruments are connected when they share a group the producer assigned —
@@ -33,6 +42,8 @@ pub mod lake;
 pub mod layout;
 pub mod library;
 pub mod sources;
+pub mod taxonomy;
+pub mod tree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -46,6 +57,8 @@ use self::library::{Knowledge, Library};
 use self::sources::{
     Holdings, KrMaster, Links, Screener, SectorNames, Stamp, UsUniverse, ValueMaster, Watched,
 };
+use self::taxonomy::{Benchmarks, Taxonomy};
+use self::tree::Tree;
 use super::briefing::NameIndex;
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
@@ -60,6 +73,14 @@ pub const RELATIONSHIP_GRAPH: &str = "ui.relationship_graph.v1";
 pub const KNOWLEDGE: &str = "ui.knowledge.v1";
 /// `ui.report_library.v1`.
 pub const REPORT_LIBRARY: &str = "ui.report_library.v1";
+/// `ui.sector_tree.v1` (§21.1).
+pub const SECTOR_TREE: &str = "ui.sector_tree.v1";
+/// `ui.field_members.v1` (§21.1).
+pub const FIELD_MEMBERS: &str = "ui.field_members.v1";
+/// Instruments under the leaders a depth-2 answer carries (cap order).
+pub const BELOW_CAP: usize = 12;
+/// Default and largest page of `ui.field_members.v1`.
+pub const FIELD_PAGE: (usize, usize) = (30, 100);
 /// Members of one group a depth-2 answer carries (cap descending, then code).
 pub const PEER_CAP: usize = 20;
 /// The map's row columns, in order.
@@ -205,7 +226,7 @@ fn stamp_json(source: &str, stamp: Option<&Stamp>, blank: Option<String>) -> Val
 }
 
 /// Sorts member indices cap descending (unknown last), then code.
-fn sort_members(nodes: &[Node], members: &mut [usize]) {
+pub(crate) fn sort_members(nodes: &[Node], members: &mut [usize]) {
     members.sort_by(|&a, &b| {
         let (na, nb) = (&nodes[a], &nodes[b]);
         match (na.cap, nb.cap) {
@@ -760,6 +781,10 @@ pub struct AtlasIndex {
     pub links_blank: Option<String>,
     /// The links' `source.files` entry.
     pub links_file: SourceFile,
+    /// The 관계망 hierarchy and its relative strength (§21.1).
+    pub tree: Arc<Tree>,
+    /// `source.files` of the declared taxonomy and the benchmark registry.
+    pub tree_files: Vec<SourceFile>,
 }
 
 impl AtlasIndex {
@@ -803,6 +828,8 @@ impl AtlasIndex {
                 status: SourceStatus::Missing,
                 blank_reason: None,
             },
+            tree: Arc::new(Tree::empty()),
+            tree_files: Vec::new(),
         }
     }
 
@@ -887,7 +914,12 @@ pub struct AtlasTick {
     pub knowledge: Option<ModelOutput>,
     /// `ui.report_library.v1`.
     pub library: Option<ModelOutput>,
+    /// `ui.sector_tree.v1` (§21.1).
+    pub sectors: Option<ModelOutput>,
 }
+
+const TAXONOMY_MISSING: &str = "선언 매핑 파일 없음(config/atlas_taxonomy.v1.json) — 섹터 계층·국장↔미장 대응 분야를 만들 수 없음";
+const BENCHMARKS_MISSING: &str = "기준 종목 등록부 없음(python/stockbot_io/universe/benchmarks.v1.json) — 상대강도의 세션 축·시장 수익률을 만들 수 없음";
 
 /// The atlas' sources and last build (owned by the importer thread).
 #[derive(Debug)]
@@ -899,8 +931,9 @@ pub struct Atlas {
     kr_holdings: Watched<Holdings>,
     us_universe: Watched<UsUniverse>,
     screener: Watched<Screener>,
-    holdings: Watched<Holdings>,
     links: Watched<Links>,
+    taxonomy: Watched<Taxonomy>,
+    benchmarks: Watched<Benchmarks>,
     lake: LakeCoverage,
     knowledge: Knowledge,
     library: Library,
@@ -931,6 +964,11 @@ impl Atlas {
                 "data/us/state/us_sector_etf_holdings.json",
             ),
             links: Watched::new("linked_ideas", "data/state/linked_ideas.json"),
+            taxonomy: Watched::new("atlas_taxonomy", "config/atlas_taxonomy.v1.json"),
+            benchmarks: Watched::new(
+                "benchmarks",
+                "python/stockbot_io/universe/benchmarks.v1.json",
+            ),
             lake: LakeCoverage::new(root),
             knowledge: Knowledge::default(),
             library: Library::default(),
@@ -957,6 +995,8 @@ impl Atlas {
             | self.sector_names.poll(&root, sources::parse_sector_names)
             | self.values.poll(&root, sources::parse_value_master)
             | self.kr_holdings.poll(&root, sources::parse_kr_holdings);
+        let declared_changed = self.taxonomy.poll(&root, taxonomy::parse_taxonomy)
+            | self.benchmarks.poll(&root, taxonomy::parse_benchmarks);
         let us_changed = self.us_universe.poll(&root, sources::parse_us_universe)
             | self.screener.poll(&root, sources::parse_screener)
             | self.holdings.poll(&root, sources::parse_holdings);
@@ -995,16 +1035,55 @@ impl Atlas {
         };
         let bot_kr = bot_facts(runtime, "KR");
         let bot_us = bot_facts(runtime, "US");
+        let lake_file = lake_file(&self.lake.markets, self.lake.rel);
+        let now_ns = now_us.saturating_mul(1_000);
+        let pit_passed = old
+            .tree
+            .pending_pit_ns
+            .is_some_and(|pending| pending <= now_ns);
+        let tree_changed =
+            first || kr_changed || us_changed || lake_changed || declared_changed || pit_passed;
+        let tree = if tree_changed {
+            Arc::new(Tree::build(&tree::Inputs {
+                kr: &kr,
+                us: &us,
+                taxonomy: match self.taxonomy.outcome.loaded() {
+                    Some(t) => Ok(Arc::new(t.clone())),
+                    None => Err(self
+                        .taxonomy
+                        .blank(TAXONOMY_MISSING)
+                        .unwrap_or_else(|| TAXONOMY_MISSING.to_string())),
+                },
+                taxonomy_json: taxonomy_json(&self.taxonomy),
+                benchmarks: self.benchmarks.outcome.loaded().ok_or_else(|| {
+                    self.benchmarks
+                        .blank(BENCHMARKS_MISSING)
+                        .unwrap_or_else(|| BENCHMARKS_MISSING.to_string())
+                }),
+                series: &self.lake.series,
+                lake_blank: (lake_file.status != SourceStatus::Ok)
+                    .then(|| lake_file.blank_reason.clone())
+                    .flatten(),
+                now_ns,
+            }))
+        } else {
+            Arc::clone(&old.tree)
+        };
         let index = AtlasIndex {
             kr: Arc::clone(&kr),
             us: Arc::clone(&us),
             lake: self.lake.markets.clone(),
-            lake_file: lake_file(&self.lake.markets, self.lake.rel),
+            lake_file,
             links: self.links.outcome.loaded().cloned(),
             links_blank: self.links.blank(LINKS_MISSING),
             links_file: self.links.file(LINKS_MISSING),
             bot_kr,
             bot_us,
+            tree,
+            tree_files: vec![
+                self.taxonomy.file(TAXONOMY_MISSING),
+                self.benchmarks.file(BENCHMARKS_MISSING),
+            ],
         };
         let map_changed = |market: &str| {
             first
@@ -1036,9 +1115,38 @@ impl Atlas {
                 volatile: &[],
             });
         }
+        if tree_changed || links_changed {
+            tick.sectors = Some(sectors_model(&index));
+        }
         self.index = Arc::new(index);
         tick
     }
+}
+
+/// `taxonomy{…}` of the §21.1 models.
+fn taxonomy_json(slot: &Watched<Taxonomy>) -> Value {
+    let loaded = slot.outcome.loaded();
+    let status = match &slot.outcome {
+        crate::legacy_import::Outcome::Loaded(_) => "OK",
+        crate::legacy_import::Outcome::Missing => "MISSING",
+        crate::legacy_import::Outcome::Unreadable(_) => "UNREADABLE",
+    };
+    json!({
+        "schema": taxonomy::TAXONOMY_SCHEMA,
+        "version": loaded.map(|t| t.version.clone()),
+        "review": loaded.map(|t| json!({
+            "state": t.review.state,
+            "proposed_by": t.review.proposed_by,
+            "proposed_at": t.review.proposed_at,
+            "reviewed_by": t.review.reviewed_by,
+            "reviewed_at": t.review.reviewed_at,
+            "note": t.review.note,
+        })),
+        "rule": loaded.map(|t| t.rule.clone()),
+        "path": slot.rel,
+        "status": status,
+        "blank_reason": slot.blank(TAXONOMY_MISSING),
+    })
 }
 
 fn group_json(nodes: &[Node], group: &Group, placed: Option<layout::Placed>) -> Value {
@@ -1191,6 +1299,529 @@ fn map_model(index: &AtlasIndex, market: &str) -> ModelOutput {
         files,
         volatile: &[],
     }
+}
+
+/// `edge_kinds[]` (§21.1): each relation-line kind, its level, its source and
+/// its status per market.
+fn edge_kinds(index: &AtlasIndex) -> Value {
+    let t = &index.tree;
+    let declared = t.taxonomy.is_some();
+    let per_market = |f: &dyn Fn(&MarketGraph) -> (String, Option<String>)| -> Value {
+        Value::Array(
+            [&index.kr, &index.us]
+                .iter()
+                .map(|g| {
+                    let (status, blank) = f(g);
+                    json!({"market": g.market, "status": status, "blank_reason": blank})
+                })
+                .collect(),
+        )
+    };
+    let from_link = |kind: &'static str| {
+        move |g: &MarketGraph| -> (String, Option<String>) {
+            g.link_kinds.iter().find(|k| k["kind"] == kind).map_or(
+                ("NOT_READY".to_string(), None),
+                |k| {
+                    (
+                        k["status"].as_str().unwrap_or("NOT_READY").to_string(),
+                        k["blank_reason"].as_str().map(str::to_string),
+                    )
+                },
+            )
+        }
+    };
+    let tax_blank = t.taxonomy_json["blank_reason"].as_str().map(str::to_string);
+    let fields_of = |g: &MarketGraph| t.fields.iter().filter(|f| f.market == g.market).count();
+    let no_producer = |why: &'static str| {
+        move |_: &MarketGraph| ("NO_PRODUCER".to_string(), Some(why.to_string()))
+    };
+    let rows = [
+        (
+            "IN_SECTOR",
+            "SECTOR",
+            "섹터에 속함",
+            "atlas_taxonomy(국장 분야 → 섹터) · NASDAQ 스크리너 섹터(미장)",
+            "선언 매핑 파일과 스크리너 섹터 라벨",
+            per_market(&|_| {
+                if declared {
+                    ("OK".to_string(), None)
+                } else {
+                    ("NOT_READY".to_string(), tax_blank.clone())
+                }
+            }),
+        ),
+        (
+            "IN_FIELD",
+            "FIELD",
+            "분야에 속함",
+            "KIS 지수업종(국장) · NASDAQ 스크리너 (섹터, 세부 업종)(미장)",
+            "생산자가 준 가장 좁은 분류",
+            per_market(&|g| {
+                if fields_of(g) > 0 {
+                    ("OK".to_string(), None)
+                } else {
+                    ("NOT_READY".to_string(), g.blank_reason.clone())
+                }
+            }),
+        ),
+        (
+            "CROSS_MARKET_FIELD",
+            "FIELD",
+            "국장·미장 대응 분야",
+            "atlas_taxonomy.field_pairs",
+            "선언 매핑의 대응 목록과 근거 문장(모델 점수 아님)",
+            per_market(&|_| {
+                if !declared {
+                    ("NOT_READY".to_string(), tax_blank.clone())
+                } else if t.edges.is_empty() {
+                    (
+                        "EMPTY".to_string(),
+                        Some("양쪽 명부에 모두 있는 대응 분야 없음".to_string()),
+                    )
+                } else {
+                    ("OK".to_string(), None)
+                }
+            }),
+        ),
+        (
+            "SECTOR_ETF",
+            "INSTRUMENT",
+            "같은 섹터 ETF",
+            "SPDR Select Sector(미장) · TIGER 200 섹터(국장)",
+            "관측 전용 · 판단 가중 0 — 두 펀드에 든 종목은 잇지 않음",
+            per_market(&from_link("SECTOR_ETF")),
+        ),
+        (
+            "LINKED",
+            "INSTRUMENT",
+            "연계 자산",
+            "linked_ideas(1차 근거 https 로 활성화된 행)",
+            "연계 자산 등록 — 1차 근거로 활성화된 관계만",
+            per_market(&from_link("LINKED")),
+        ),
+        (
+            "SUPPLY_CHAIN",
+            "INSTRUMENT",
+            "공급망",
+            "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출",
+            "공시가 밝힌 공급 관계",
+            per_market(&no_producer("공시 원문에서 공급 관계를 뽑는 생산자가 없음")),
+        ),
+        (
+            "CUSTOMER",
+            "INSTRUMENT",
+            "주요 고객",
+            "DART 사업보고서 주요 매출처·SEC 10-K major customers",
+            "공시가 밝힌 고객 관계",
+            per_market(&no_producer("공시 원문에서 주요 고객을 뽑는 생산자가 없음")),
+        ),
+        (
+            "THEME",
+            "INSTRUMENT",
+            "같은 테마",
+            "테마 분류 생산자",
+            "선언된 테마 소속",
+            per_market(&no_producer("테마 분류 생산자가 없음")),
+        ),
+    ];
+    Value::Array(
+        rows.into_iter()
+            .map(|(kind, level, label, source, basis, markets)| {
+                json!({"kind": kind, "level": level, "label": label, "source": source, "basis": basis, "markets": markets})
+            })
+            .collect(),
+    )
+}
+
+/// The market of a published graph.
+fn graph_of<'a>(index: &'a AtlasIndex, market: &str) -> &'a MarketGraph {
+    if market == "KR" { &index.kr } else { &index.us }
+}
+
+/// `ui.sector_tree.v1` (§21.1).
+fn sectors_model(index: &AtlasIndex) -> ModelOutput {
+    let t = &index.tree;
+    let markets: Vec<Value> = t
+        .markets
+        .iter()
+        .map(|m| {
+            let graph = graph_of(index, m.market);
+            let fields = t.fields.iter().filter(|f| f.market == m.market).count();
+            json!({
+                "market": m.market,
+                "status": if fields > 0 { "READY" } else { "NOT_READY" },
+                "blank_reason": if fields > 0 { None } else { m.blank.clone().or_else(|| Some("분야를 만들 분류가 없음".to_string())) },
+                "mcap_unit": graph.mcap_unit,
+                "counts": {
+                    "instruments": graph.nodes.len(),
+                    "in_fields": m.node_field.iter().filter(|f| f.is_some()).count(),
+                    "unassigned": m.unassigned,
+                    "unmapped_fields": t.fields.iter().filter(|f| f.market == m.market && f.sector.is_none()).count(),
+                    "with_bars": m.with_bars,
+                },
+                "benchmark": m.benchmark,
+                "as_of": m.as_of.map(lake::date_text),
+                "weight_basis": m.weight_basis,
+                "windows": m.windows.iter().map(|w| json!({
+                    "window": w.window,
+                    "base_date": w.base_date.map(lake::date_text),
+                    "market_return_pct": w.market_ret.map(tree::round3),
+                    "blank_reason": w.blank,
+                })).collect::<Vec<_>>(),
+                "sector_rs_map": m.sector_rs_map,
+            })
+        })
+        .collect();
+    let sectors: Vec<Value> = t
+        .taxonomy
+        .as_deref()
+        .map(|tax| {
+            tax.sectors
+                .iter()
+                .enumerate()
+                .map(|(s, decl)| {
+                    json!({
+                        "id": decl.id,
+                        "name": decl.name,
+                        "us_sector": decl.us_sector,
+                        "markets": t.markets.iter().map(|m| {
+                            let (fields, count, sum) = m.sector_counts.get(s).copied().unwrap_or((0, 0, None));
+                            json!({
+                                "market": m.market,
+                                "fields": fields,
+                                "count": count,
+                                "mcap_sum": sum,
+                                "rs": m.sector_rs.get(s).map_or(json!([]), |rs| tree::group_rs_json(rs, false)),
+                            })
+                        }).collect::<Vec<_>>(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let fields: Vec<Value> = t
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(f, field)| {
+            let graph = graph_of(index, field.market);
+            let (codes, us_sector, industry, kind) = match &field.source {
+                tree::FieldSource::Kis(codes) => (json!(codes), Value::Null, Value::Null, "KIS"),
+                tree::FieldSource::Nasdaq(sector, industry) => {
+                    (Value::Null, json!(sector), json!(industry), "NASDAQ")
+                }
+            };
+            json!({
+                "id": field.id,
+                "market": field.market,
+                "name": field.name,
+                "name_status": field.name_status,
+                "sector": field.sector.and_then(|s| t.taxonomy.as_deref().map(|tax| tax.sectors[s].id.clone())),
+                "sector_blank_reason": field.sector_blank,
+                "source": {"kind": kind, "codes": codes, "us_sector": us_sector, "industry": industry},
+                "count": field.members.len(),
+                "mcap_known": field.mcap_known,
+                "mcap_sum": field.mcap_sum,
+                "with_bars": field.with_bars,
+                "rs": tree::group_rs_json(&field.rs, true),
+                "leaders": t.leaders(f, graph).into_iter().map(|m| t.peer_json(graph, m, None)).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let edges: Vec<Value> = t
+        .edges
+        .iter()
+        .map(|e| {
+            json!({
+                "kind": "CROSS_MARKET_FIELD",
+                "a": t.fields[e.kr].id,
+                "b": t.fields[e.us].id,
+                "basis": e.basis,
+                "review_state": t.review_state(),
+            })
+        })
+        .collect();
+    let ready = !t.fields.is_empty();
+    let data = json!({
+        "status": if ready { "READY" } else { "NOT_READY" },
+        "blank_reason": if ready { None } else { index.kr.blank_reason.clone().or_else(|| index.us.blank_reason.clone()).or_else(|| Some("두 시장 모두 분야를 만들 분류가 없음".to_string())) },
+        "taxonomy": t.taxonomy_json,
+        "windows": tree::WINDOWS,
+        "leaders_rule": tree::LEADERS_RULE,
+        "markets": markets,
+        "sectors": sectors,
+        "sectors_blank_reason": t.taxonomy.is_none().then(|| t.taxonomy_json["blank_reason"].clone()),
+        "fields": fields,
+        "field_edges": edges,
+        "field_edges_blank_reason": t.edges.is_empty().then(|| {
+            t.taxonomy_json["blank_reason"].as_str().map_or_else(|| "양쪽 명부에 모두 있는 대응 분야 없음".to_string(), str::to_string)
+        }),
+        "edge_kinds": edge_kinds(index),
+        "defects": t.defects,
+        "gaps": gaps(),
+    });
+    let mut files = index.kr.files.clone();
+    files.extend(index.us.files.iter().cloned());
+    files.push(index.lake_file.clone());
+    files.extend(index.tree_files.iter().cloned());
+    ModelOutput {
+        data,
+        files,
+        volatile: &[],
+    }
+}
+
+/// `ui.field_members.v1` for `?market=&id=&offset=&limit=` (§21.1).
+pub fn field_members(
+    index: &AtlasIndex,
+    market: Option<&str>,
+    id: Option<&str>,
+    offset: Option<&str>,
+    limit: Option<&str>,
+) -> Result<(Value, Vec<SourceFile>), Refused> {
+    let market = market
+        .filter(|m| matches!(*m, "KR" | "US"))
+        .ok_or_else(|| Refused::Invalid("INVALID_MARKET", "market must be KR or US".to_string()))?;
+    let id = id
+        .filter(|i| !i.is_empty() && i.len() <= 200)
+        .ok_or_else(|| Refused::Invalid("INVALID_FIELD", "id is required".to_string()))?;
+    let number =
+        |raw: Option<&str>, default: usize, name: &'static str| -> Result<usize, Refused> {
+            match raw {
+                None => Ok(default),
+                Some(text) => text.parse::<usize>().map_err(|_| {
+                    Refused::Invalid(name, format!("{name} must be a non-negative integer"))
+                }),
+            }
+        };
+    let offset = number(offset, 0, "INVALID_OFFSET")?;
+    let limit = number(limit, FIELD_PAGE.0, "INVALID_LIMIT")?;
+    if limit == 0 || limit > FIELD_PAGE.1 {
+        return Err(Refused::Invalid(
+            "INVALID_LIMIT",
+            format!("limit must be 1..={}", FIELD_PAGE.1),
+        ));
+    }
+    let t = &index.tree;
+    let &f = t
+        .by_id
+        .get(id)
+        .filter(|&&f| t.fields[f].market == market)
+        .ok_or_else(|| Refused::NotFound(format!("{market} 에 분야 {id} 없음")))?;
+    let field = &t.fields[f];
+    let graph = graph_of(index, market);
+    let rs = t.market(market);
+    let bot = index.bot(market);
+    let coverage = index.lake.get(market);
+    let leaders: BTreeSet<usize> = t.leaders(f, graph).into_iter().collect();
+    let total = field.members.len();
+    let members: Vec<Value> = field
+        .members
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|&m| {
+            let node = &graph.nodes[m];
+            let state = bot.per_code.get(&node.code);
+            let last = coverage.and_then(|c| c.instruments.get(&node.code)).map(|c| c.last.clone());
+            json!({
+                "code": node.code,
+                "name": node.name,
+                "board": node.board,
+                "mcap": node.cap,
+                "leader": leaders.contains(&m),
+                "rs": rs.and_then(|r| r.node_rs.get(m)).map_or(json!([]), |r| tree::inst_rs_json(r, true)),
+                "lake": {"status": if last.is_some() { "OK" } else { "NO_BARS" }, "last_date": last},
+                "bot": {
+                    "bound": (bot.status != "NOT_CONFIGURED").then(|| state.is_some_and(|s| s.bound)),
+                    "candidates": state.map_or(0, |s| s.candidates.len()),
+                    "held": (bot.status != "NOT_CONFIGURED").then(|| state.map_or(0, |s| s.held)),
+                },
+            })
+        })
+        .collect();
+    let next = offset.saturating_add(limit);
+    let data = json!({
+        "market": market,
+        "field": {
+            "id": field.id,
+            "name": field.name,
+            "sector": t.sector_ref(field.sector),
+            "count": total,
+        },
+        "mcap_unit": graph.mcap_unit,
+        "leaders_rule": tree::LEADERS_RULE,
+        "offset": offset,
+        "limit": limit,
+        "total": total,
+        "next_offset": (next < total).then_some(next),
+        "members": members,
+    });
+    let mut files = graph.files.clone();
+    files.push(index.lake_file.clone());
+    files.extend(index.tree_files.iter().cloned());
+    files.extend(bot.files.iter().cloned());
+    Ok((data, files))
+}
+
+/// The §21.1 fields of `ui.relationship_graph.v1` for node `at` of `market`.
+fn relation_extras(
+    index: &AtlasIndex,
+    market: &str,
+    at: usize,
+    depth: u8,
+) -> serde_json::Map<String, Value> {
+    let t = &index.tree;
+    let graph = graph_of(index, market);
+    let node = &graph.nodes[at];
+    let mt = t.market(market);
+    let field = mt.and_then(|m| m.node_field.get(at).copied().flatten());
+    let tax = t.taxonomy.as_deref();
+    let mut out = serde_json::Map::new();
+    let unassigned_reason = "생산자가 분류하지 않은 종목 — 어느 분야에도 속하지 않음";
+    // Path.
+    out.insert(
+        "path".into(),
+        json!({
+            "sector": field.and_then(|f| t.fields[f].sector).map_or(Value::Null, |s| t.sector_ref(Some(s))),
+            "sector_blank_reason": match field {
+                None => Some(unassigned_reason.to_string()),
+                Some(f) => t.fields[f].sector_blank.clone(),
+            },
+            "field": field.map_or(Value::Null, |f| json!({"id": t.fields[f].id, "name": t.fields[f].name, "market": market})),
+            "field_blank_reason": field.is_none().then_some(unassigned_reason),
+        }),
+    );
+    // Memberships and the sectors they span.
+    let mut memberships = Vec::new();
+    let mut spanned: BTreeSet<usize> = BTreeSet::new();
+    if let Some(f) = field {
+        let fl = &t.fields[f];
+        if let Some(s) = fl.sector {
+            spanned.insert(s);
+        }
+        memberships.push(json!({
+            "kind": "FIELD", "id": fl.id, "name": fl.name,
+            "sector": fl.sector.and_then(|s| tax.map(|x| x.sectors[s].id.clone())),
+            "source": if market == "KR" { "KIS 지수업종" } else { "NASDAQ 스크리너" },
+            "as_of": null,
+        }));
+    }
+    if let Some(fi) = node.fund {
+        let fund = &graph.funds[fi];
+        let sector = tax.and_then(|x| x.fund_sectors.get(&fund.code.to_uppercase()).copied());
+        if let Some(s) = sector {
+            spanned.insert(s);
+        }
+        memberships.push(json!({
+            "kind": "SECTOR_ETF", "id": fund.id, "name": fund.name,
+            "sector": sector.and_then(|s| tax.map(|x| x.sectors[s].id.clone())),
+            "source": if market == "KR" { "TIGER 200 섹터 ETF 편입(관측 전용)" } else { "SPDR 섹터 ETF 편입(관측 전용)" },
+            "as_of": fund.as_of,
+        }));
+    }
+    if let Some(ii) = node.industry {
+        let industry = &graph.industries[ii];
+        memberships.push(json!({
+            "kind": "US_INDUSTRY", "id": industry.id, "name": industry.name,
+            "sector": null,
+            "source": "NASDAQ 스크리너 세부 업종(섹터를 가로지르는 같은 라벨)",
+            "as_of": null,
+        }));
+    }
+    out.insert("memberships".into(), Value::Array(memberships));
+    out.insert(
+        "sectors_spanned".into(),
+        Value::Array(t.sector_ids(&spanned)),
+    );
+    // Relative strength.
+    let rs = mt.map(|m| {
+        let windows: Vec<Value> = tree::WINDOWS
+            .iter()
+            .enumerate()
+            .map(|(w, &window)| {
+                let r = &m.node_rs[at][w];
+                let fr = field.map(|f| &t.fields[f].rs[w]);
+                let sr = field
+                    .and_then(|f| t.fields[f].sector)
+                    .and_then(|s| m.sector_rs.get(s))
+                    .map(|s| &s[w]);
+                let p = |v: Option<f64>| v.map(tree::round3);
+                json!({
+                    "window": window,
+                    "base_date": m.windows[w].base_date.map(lake::date_text),
+                    "return_pct": p(r.ret),
+                    "field_return_pct": p(fr.and_then(|x| x.ret)),
+                    "sector_return_pct": p(sr.and_then(|x| x.ret)),
+                    "market_return_pct": p(m.windows[w].market_ret),
+                    "vs_field_pct": p(r.vs_field),
+                    "vs_sector_pct": p(r.vs_sector),
+                    "vs_market_pct": p(r.vs_market),
+                    "field_vs_sector_pct": p(fr.and_then(|x| x.vs_sector)),
+                    "sector_vs_market_pct": p(sr.and_then(|x| x.vs_market)),
+                    "rank_in_field": r.rank.map_or(Value::Null, |(rank, of)| json!({"rank": rank, "of": of})),
+                    "blank_reason": r.blank.clone().or_else(|| m.windows[w].blank.clone()),
+                })
+            })
+            .collect();
+        json!({
+            "as_of": m.as_of.map(lake::date_text),
+            "benchmark": {"instrument_id": m.benchmark["instrument_id"], "name": m.benchmark["name"]},
+            "weight_basis": m.weight_basis,
+            "windows": windows,
+            "blank_reason": m.benchmark["blank_reason"],
+        })
+    });
+    out.insert("rs".into(), rs.unwrap_or(Value::Null));
+    // Field peers and the other market's fields (depth 2).
+    let peers = match (field, depth) {
+        (Some(f), 2) => {
+            let leaders = t.leaders(f, graph);
+            let below: Vec<usize> = t.fields[f]
+                .members
+                .iter()
+                .copied()
+                .filter(|m| !leaders.contains(m))
+                .collect();
+            json!({
+                "field_id": t.fields[f].id,
+                "total": t.fields[f].members.len(),
+                "leaders": leaders.iter().map(|&m| t.peer_json(graph, m, Some(at))).collect::<Vec<_>>(),
+                "below": below.iter().take(BELOW_CAP).map(|&m| t.peer_json(graph, m, Some(at))).collect::<Vec<_>>(),
+                "below_truncated": below.len() > BELOW_CAP,
+                "blank_reason": null,
+            })
+        }
+        (None, _) => {
+            json!({"field_id": null, "total": 0, "leaders": [], "below": [], "below_truncated": false, "blank_reason": unassigned_reason})
+        }
+        (Some(f), _) => {
+            json!({"field_id": t.fields[f].id, "total": t.fields[f].members.len(), "leaders": [], "below": [], "below_truncated": false, "blank_reason": "1단계 응답은 분야 동료를 싣지 않음(depth=2)"})
+        }
+    };
+    out.insert("field_peers".into(), peers);
+    let counterparts: Vec<Value> = match (field, depth) {
+        (Some(f), 2) => t
+            .counterparts(f)
+            .into_iter()
+            .map(|(o, basis)| {
+                let other = &t.fields[o];
+                let og = graph_of(index, other.market);
+                json!({
+                    "field": t.field_ref(o),
+                    "basis": basis,
+                    "review_state": t.review_state(),
+                    "count": other.members.len(),
+                    "rs": tree::group_rs_json(&other.rs, true),
+                    "leaders": t.leaders(o, og).into_iter().map(|m| t.peer_json(og, m, None)).collect::<Vec<_>>(),
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    out.insert("counterparts".into(), Value::Array(counterparts));
+    out.insert("edge_kinds".into(), edge_kinds(index));
+    out
 }
 
 /// Why a relations request is refused.
@@ -1354,7 +1985,8 @@ pub fn relations(
             .or_else(|| index.links.as_ref().and_then(|l| l.blank_reason.clone()))
             .unwrap_or_else(|| "이 종목에 닿는 활성 연계 관계 없음".to_string())
     });
-    let data = json!({
+    let extras = relation_extras(index, market, at, depth);
+    let mut data = json!({
         "market": market,
         "code": code,
         "depth": depth,
@@ -1377,8 +2009,12 @@ pub fn relations(
         "link_kinds": graph.link_kinds,
         "gaps": gaps(),
     });
+    if let Some(object) = data.as_object_mut() {
+        object.extend(extras);
+    }
     let mut files = graph.files.clone();
     files.push(index.lake_file.clone());
+    files.extend(index.tree_files.iter().cloned());
     files.extend(bot.files.iter().cloned());
     Ok((data, files))
 }

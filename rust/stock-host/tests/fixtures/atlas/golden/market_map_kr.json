@@ -7,9 +7,9 @@
       "held_count": 0,
       "lake": {
         "blank_reason": null,
-        "instruments": 2,
-        "nodes_with_bars": 2,
-        "partitions": 2,
+        "instruments": 7,
+        "nodes_with_bars": 6,
+        "partitions": 4,
         "status": "OK"
       },
       "not_on_map": [],
@@ -229,7 +229,7 @@
         "KOSPI",
         0,
         null,
-        null,
+        0,
         1500000,
         -115,
         71,

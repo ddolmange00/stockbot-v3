@@ -3,9 +3,9 @@
     "bot": {
       "lake": {
         "blank_reason": null,
-        "first_date": "2026-09-23",
+        "first_date": "2026-06-26",
         "last_date": "2026-09-24",
-        "sessions": 2,
+        "sessions": 65,
         "status": "OK"
       },
       "runtime": {
@@ -51,7 +51,283 @@
       }
     },
     "code": "NVDA",
+    "counterparts": [
+      {
+        "basis": "반도체·전자 기기",
+        "count": 4,
+        "field": {
+          "id": "KR:ELEC",
+          "market": "KR",
+          "name": "전기·전자",
+          "sector": {
+            "id": "TECH",
+            "name": "정보기술"
+          }
+        },
+        "leaders": [
+          {
+            "code": "005930",
+            "mcap": 4500000,
+            "name": "삼성전자",
+            "rs": [
+              {
+                "blank_reason": null,
+                "return_pct": 8.197,
+                "vs_field_pct": 3.812,
+                "window": 20
+              },
+              {
+                "blank_reason": null,
+                "return_pct": 29.412,
+                "vs_field_pct": 11.622,
+                "window": 60
+              }
+            ]
+          },
+          {
+            "code": "000660",
+            "mcap": 1500000,
+            "name": "SK하이닉스",
+            "rs": [
+              {
+                "blank_reason": null,
+                "return_pct": -7.813,
+                "vs_field_pct": -12.197,
+                "window": 20
+              },
+              {
+                "blank_reason": null,
+                "return_pct": -20.27,
+                "vs_field_pct": -38.06,
+                "window": 60
+              }
+            ]
+          },
+          {
+            "code": "247540",
+            "mcap": 120000,
+            "name": "에코프로비엠",
+            "rs": [
+              {
+                "blank_reason": null,
+                "return_pct": 13.889,
+                "vs_field_pct": 9.504,
+                "window": 20
+              },
+              {
+                "blank_reason": null,
+                "return_pct": 57.692,
+                "vs_field_pct": 39.903,
+                "window": 60
+              }
+            ]
+          }
+        ],
+        "review_state": "PROPOSED",
+        "rs": [
+          {
+            "blank_reason": null,
+            "members_used": 3,
+            "return_pct": 4.385,
+            "vs_market_pct": 0.708,
+            "vs_sector_pct": 0.0,
+            "window": 20
+          },
+          {
+            "blank_reason": null,
+            "members_used": 3,
+            "return_pct": 17.789,
+            "vs_market_pct": 5.885,
+            "vs_sector_pct": 0.0,
+            "window": 60
+          }
+        ]
+      }
+    ],
     "depth": 2,
+    "edge_kinds": [
+      {
+        "basis": "선언 매핑 파일과 스크리너 섹터 라벨",
+        "kind": "IN_SECTOR",
+        "label": "섹터에 속함",
+        "level": "SECTOR",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "atlas_taxonomy(국장 분야 → 섹터) · NASDAQ 스크리너 섹터(미장)"
+      },
+      {
+        "basis": "생산자가 준 가장 좁은 분류",
+        "kind": "IN_FIELD",
+        "label": "분야에 속함",
+        "level": "FIELD",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "KIS 지수업종(국장) · NASDAQ 스크리너 (섹터, 세부 업종)(미장)"
+      },
+      {
+        "basis": "선언 매핑의 대응 목록과 근거 문장(모델 점수 아님)",
+        "kind": "CROSS_MARKET_FIELD",
+        "label": "국장·미장 대응 분야",
+        "level": "FIELD",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "atlas_taxonomy.field_pairs"
+      },
+      {
+        "basis": "관측 전용 · 판단 가중 0 — 두 펀드에 든 종목은 잇지 않음",
+        "kind": "SECTOR_ETF",
+        "label": "같은 섹터 ETF",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "SPDR Select Sector(미장) · TIGER 200 섹터(국장)"
+      },
+      {
+        "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
+        "kind": "LINKED",
+        "label": "연계 자산",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "linked_ideas(1차 근거 https 로 활성화된 행)"
+      },
+      {
+        "basis": "공시가 밝힌 공급 관계",
+        "kind": "SUPPLY_CHAIN",
+        "label": "공급망",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "market": "KR",
+            "status": "NO_PRODUCER"
+          },
+          {
+            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "market": "US",
+            "status": "NO_PRODUCER"
+          }
+        ],
+        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출"
+      },
+      {
+        "basis": "공시가 밝힌 고객 관계",
+        "kind": "CUSTOMER",
+        "label": "주요 고객",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "market": "KR",
+            "status": "NO_PRODUCER"
+          },
+          {
+            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "market": "US",
+            "status": "NO_PRODUCER"
+          }
+        ],
+        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers"
+      },
+      {
+        "basis": "선언된 테마 소속",
+        "kind": "THEME",
+        "label": "같은 테마",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "테마 분류 생산자가 없음",
+            "market": "KR",
+            "status": "NO_PRODUCER"
+          },
+          {
+            "blank_reason": "테마 분류 생산자가 없음",
+            "market": "US",
+            "status": "NO_PRODUCER"
+          }
+        ],
+        "source": "테마 분류 생산자"
+      }
+    ],
+    "field_peers": {
+      "below": [],
+      "below_truncated": false,
+      "blank_reason": null,
+      "field_id": "US:Technology|Semiconductors",
+      "leaders": [
+        {
+          "code": "NVDA",
+          "is_center": true,
+          "mcap": 4200000000000,
+          "name": "엔비디아",
+          "rs": [
+            {
+              "blank_reason": null,
+              "return_pct": 21.277,
+              "vs_field_pct": null,
+              "window": 20
+            },
+            {
+              "blank_reason": null,
+              "return_pct": 111.111,
+              "vs_field_pct": null,
+              "window": 60
+            }
+          ]
+        }
+      ],
+      "total": 1
+    },
     "gaps": [
       {
         "field": "day_change",
@@ -195,7 +471,100 @@
       }
     ],
     "links_blank_reason": null,
-    "market": "US"
+    "market": "US",
+    "memberships": [
+      {
+        "as_of": null,
+        "id": "US:Technology|Semiconductors",
+        "kind": "FIELD",
+        "name": "Semiconductors",
+        "sector": "TECH",
+        "source": "NASDAQ 스크리너"
+      },
+      {
+        "as_of": "2026-09-24",
+        "id": "XLK",
+        "kind": "SECTOR_ETF",
+        "name": "Technology Select Sector SPDR ETF",
+        "sector": "TECH",
+        "source": "SPDR 섹터 ETF 편입(관측 전용)"
+      },
+      {
+        "as_of": null,
+        "id": "US:I:Semiconductors",
+        "kind": "US_INDUSTRY",
+        "name": "Semiconductors",
+        "sector": null,
+        "source": "NASDAQ 스크리너 세부 업종(섹터를 가로지르는 같은 라벨)"
+      }
+    ],
+    "path": {
+      "field": {
+        "id": "US:Technology|Semiconductors",
+        "market": "US",
+        "name": "Semiconductors"
+      },
+      "field_blank_reason": null,
+      "sector": {
+        "id": "TECH",
+        "name": "정보기술"
+      },
+      "sector_blank_reason": null
+    },
+    "rs": {
+      "as_of": "2026-09-24",
+      "benchmark": {
+        "instrument_id": "SPY",
+        "name": "SPDR S&P 500 ETF Trust"
+      },
+      "blank_reason": null,
+      "weight_basis": {
+        "as_of": "2026-09-25",
+        "note": "현재 시총 원천을 가중치로 씀 — 기준일 시점 시총이 아님",
+        "source": "nasdaq_screener"
+      },
+      "windows": [
+        {
+          "base_date": "2026-08-27",
+          "blank_reason": null,
+          "field_return_pct": null,
+          "field_vs_sector_pct": null,
+          "market_return_pct": 4.505,
+          "rank_in_field": {
+            "of": 1,
+            "rank": 1
+          },
+          "return_pct": 21.277,
+          "sector_return_pct": 9.328,
+          "sector_vs_market_pct": 4.824,
+          "vs_field_pct": null,
+          "vs_market_pct": 16.772,
+          "vs_sector_pct": 11.948,
+          "window": 20
+        },
+        {
+          "base_date": "2026-07-02",
+          "blank_reason": null,
+          "field_return_pct": null,
+          "field_vs_sector_pct": null,
+          "market_return_pct": 14.851,
+          "rank_in_field": {
+            "of": 1,
+            "rank": 1
+          },
+          "return_pct": 111.111,
+          "sector_return_pct": 48.57,
+          "sector_vs_market_pct": 33.718,
+          "vs_field_pct": null,
+          "vs_market_pct": 96.26,
+          "vs_sector_pct": 62.541,
+          "window": 60
+        }
+      ]
+    },
+    "sectors_spanned": [
+      "TECH"
+    ]
   },
   "files": [
     {
@@ -226,6 +595,18 @@
       "blank_reason": null,
       "name": "lake_d1",
       "path": "data/lake/canonical/bars",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "atlas_taxonomy",
+      "path": "config/atlas_taxonomy.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "benchmarks",
+      "path": "python/stockbot_io/universe/benchmarks.v1.json",
       "status": "OK"
     },
     {

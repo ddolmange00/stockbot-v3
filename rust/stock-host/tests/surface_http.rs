@@ -781,7 +781,8 @@ async fn websocket_says_hello_then_invalidates_on_change() {
             "atlas_map_kr",
             "atlas_map_us",
             "atlas_knowledge",
-            "atlas_library"
+            "atlas_library",
+            "atlas_sectors"
         ])
     );
     let seq = hello["seq"].as_u64().unwrap();

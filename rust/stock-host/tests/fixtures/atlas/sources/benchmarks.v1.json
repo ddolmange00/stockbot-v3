@@ -1,0 +1,8 @@
+{
+ "schema": "stockbot_benchmarks.v1",
+ "version": "1.0.0",
+ "benchmarks": [
+  {"market": "KR", "instrument_id": "KOSPI", "name": "KOSPI composite index", "source": "kis_index_daily"},
+  {"market": "US", "instrument_id": "SPY", "name": "SPDR S&P 500 ETF Trust", "source": "kis_overseas_dailyprice"}
+ ]
+}

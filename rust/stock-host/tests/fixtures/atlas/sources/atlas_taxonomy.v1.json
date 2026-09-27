@@ -1,0 +1,32 @@
+{
+  "schema": "atlas_taxonomy.v1",
+  "version": "0.0.1-test",
+  "review": {
+    "state": "PROPOSED",
+    "proposed_by": "surface_atlas fixture",
+    "proposed_at": "2026-09-27",
+    "reviewed_by": null,
+    "reviewed_at": null,
+    "note": "합성 — 0026(일반서비스)은 일부러 선언하지 않았다(선언 밖 KIS 코드 = 섹터 없는 분야)"
+  },
+  "rule": "합성 규칙 문장",
+  "sectors": [
+    {"id": "TECH", "name": "정보기술", "us_sector": "Technology"},
+    {"id": "FIN", "name": "금융", "us_sector": "Finance"},
+    {"id": "INDUSTRIALS", "name": "산업재", "us_sector": "Industrials"},
+    {"id": "DISCRETIONARY", "name": "경기소비재", "us_sector": "Consumer Discretionary"}
+  ],
+  "kr_fields": [
+    {"id": "KR:ELEC", "name": "전기·전자", "sector": "TECH", "kis_codes": ["0013", "1028"]},
+    {"id": "KR:TRANSEQ", "name": "운송장비·부품", "sector": "INDUSTRIALS", "kis_codes": ["0015", "1030"]}
+  ],
+  "fund_sectors": [
+    {"fund": "XLK", "sector": "TECH"},
+    {"fund": "XLF", "sector": "FIN"},
+    {"fund": "139260", "sector": "TECH"},
+    {"fund": "139290", "sector": "DISCRETIONARY"}
+  ],
+  "field_pairs": [
+    {"kr": "KR:ELEC", "us": [["Technology", "Semiconductors"], ["Technology", "Computer Manufacturing"], ["Technology", "Electronic Components"]], "basis": "반도체·전자 기기"}
+  ]
+}

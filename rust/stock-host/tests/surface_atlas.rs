@@ -15,6 +15,7 @@
 //! FIXTURE mode read them — nothing on the UI side is hand-written); set
 //! `STOCK_HOST_UPDATE_GOLDEN=1` to rewrite them, then review the diff by eye.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -46,7 +47,12 @@ fn fixtures() -> PathBuf {
 
 /// Where each fixture goes under the repository root (the repository
 /// `.gitignore` ignores `data/`, so the fixtures are stored flat).
-const LAYOUT: [(&str, &str); 12] = [
+const LAYOUT: [(&str, &str); 14] = [
+    ("atlas_taxonomy.v1.json", "config/atlas_taxonomy.v1.json"),
+    (
+        "benchmarks.v1.json",
+        "python/stockbot_io/universe/benchmarks.v1.json",
+    ),
     (
         "kr_sector_etf_holdings.json",
         "data/state/kr_sector_etf_holdings.json",
@@ -134,7 +140,13 @@ impl Drop for Repo {
     }
 }
 
-fn daily(market: &str, instrument: &str, date: NaiveDate, open_hour_utc: u32) -> BarRow {
+fn daily(
+    market: &str,
+    instrument: &str,
+    date: NaiveDate,
+    open_hour_utc: u32,
+    close: i64,
+) -> BarRow {
     let label = date
         .and_hms_opt(open_hour_utc, 30, 0)
         .unwrap()
@@ -145,10 +157,10 @@ fn daily(market: &str, instrument: &str, date: NaiveDate, open_hour_utc: u32) ->
         instrument_id: instrument.to_string(),
         market: market.to_string(),
         ts_ns: label,
-        open: 100,
-        high: 110,
-        low: 90,
-        close: 105,
+        open: close,
+        high: close,
+        low: close,
+        close,
         price_scale: 0,
         volume: 1_000,
         turnover: None,
@@ -160,37 +172,91 @@ fn daily(market: &str, instrument: &str, date: NaiveDate, open_hour_utc: u32) ->
     }
 }
 
-/// KR: 005930 on three September sessions and one in August; US: NVDA on two.
+/// Sessions of the synthetic lake: the 65 weekdays ending 2026-09-24.
+const SESSIONS: usize = 65;
+
+fn sessions() -> Vec<NaiveDate> {
+    let mut out = Vec::new();
+    let mut day = NaiveDate::from_ymd_opt(2026, 9, 24).unwrap();
+    while out.len() < SESSIONS {
+        if !matches!(day.format("%a").to_string().as_str(), "Sat" | "Sun") {
+            out.push(day);
+        }
+        day = day.pred_opt().unwrap();
+    }
+    out.reverse();
+    out
+}
+
+/// Closes `base + step·i` on session `i` (hand-checkable window returns);
+/// `skip` drops sessions.
+const KR_SERIES: [(&str, i64, i64, &[usize]); 7] = [
+    ("KOSPI", 2_500, 5, &[]),
+    ("005930", 60_000, 300, &[]),
+    ("000660", 150_000, -500, &[]),
+    ("042700", 80_000, 500, &[]),
+    ("247540", 100_000, 1_000, &[]),
+    ("005380", 200_000, 0, &[]),
+    // No close on the 60-session window's first session (index 64 − 60).
+    ("000270", 90_000, 100, &[4]),
+];
+const US_SERIES: [(&str, i64, i64, &[usize]); 5] = [
+    ("SPY", 400, 1, &[]),
+    ("AAPL", 200, 1, &[]),
+    ("MSFT", 400, -1, &[]),
+    ("NVDA", 100, 2, &[]),
+    ("XOM", 110, 0, &[]),
+];
+
+/// 2026-09-26T06:00:00Z — after [`NOW_US`]: rows available then are not
+/// knowable at `NOW_US`.
+const LATER_NS: i64 = (NOW_US + 6 * 3_600_000_000) * 1_000;
+
+/// The lake: every instrument of [`KR_SERIES`]/[`US_SERIES`] on its
+/// sessions, plus rows knowable only at [`LATER_NS`] — a 2026-09-25 session
+/// for KOSPI and 005930 and a correction of 000660's last close.
 fn commit_bars(root: &Path) {
     let lake = root.join("data").join(LAKE_CANONICAL);
-    let day = |d: &str| NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
-    let units: [(MarketId, &str, Vec<BarRow>); 3] = [
-        (
-            MarketId::Kr,
-            "2026-08-31",
-            vec![daily("KR", "005930", day("2026-08-31"), 0)],
-        ),
-        (
-            MarketId::Kr,
-            "2026-09-22",
-            vec![
-                daily("KR", "005930", day("2026-09-22"), 0),
-                daily("KR", "005930", day("2026-09-23"), 0),
-                daily("KR", "005930", day("2026-09-24"), 0),
-                daily("KR", "000660", day("2026-09-24"), 0),
-            ],
-        ),
-        (
-            MarketId::Us,
-            "2026-09-23",
-            vec![
-                daily("US", "NVDA", day("2026-09-23"), 13),
-                daily("US", "NVDA", day("2026-09-24"), 13),
-            ],
-        ),
-    ];
-    for (market, date, rows) in units {
-        let domain = bars_partition(market, Timeframe::D1, date).unwrap();
+    let days = sessions();
+    let mut units: BTreeMap<(&str, String), Vec<BarRow>> = BTreeMap::new();
+    let mut add = |market: &'static str, row: BarRow, date: NaiveDate| {
+        units
+            .entry((market, date.format("%Y-%m").to_string()))
+            .or_default()
+            .push(row);
+    };
+    for (code, hour, series) in KR_SERIES
+        .iter()
+        .map(|s| ("KR", 0, *s))
+        .chain(US_SERIES.iter().map(|s| ("US", 13, *s)))
+    {
+        let (instrument, base, step, skip) = series;
+        for (i, day) in days.iter().enumerate() {
+            if skip.contains(&i) {
+                continue;
+            }
+            let close = base + step * i64::try_from(i).unwrap();
+            add(code, daily(code, instrument, *day, hour, close), *day);
+        }
+    }
+    let late_day = NaiveDate::from_ymd_opt(2026, 9, 25).unwrap();
+    for (instrument, close) in [("KOSPI", 9_999), ("005930", 99_999)] {
+        let mut row = daily("KR", instrument, late_day, 0, close);
+        row.pit_available_at_ns = LATER_NS;
+        add("KR", row, late_day);
+    }
+    let last = *days.last().unwrap();
+    let mut correction = daily("KR", "000660", last, 0, 1);
+    correction.revision = 1;
+    correction.pit_available_at_ns = LATER_NS;
+    add("KR", correction, last);
+    for ((code, month), rows) in units {
+        let market = if code == "KR" {
+            MarketId::Kr
+        } else {
+            MarketId::Us
+        };
+        let domain = bars_partition(market, Timeframe::D1, &format!("{month}-01")).unwrap();
         let partition = stock_lake::layout::from_domain_partition("bars", &domain).unwrap();
         LakeWriter::new(&lake, "atlas-golden")
             .commit(&CommitUnit {
@@ -308,11 +374,20 @@ fn golden_atlas_models_for_both_markets() {
         first.library.as_ref().unwrap(),
         repo.root(),
     );
+    output_golden(
+        "sector_tree",
+        first
+            .sectors
+            .as_ref()
+            .expect("first tick publishes the tree"),
+        repo.root(),
+    );
     let index = atlas.index();
     for (name, market, code, depth) in [
         ("relations_kr_005930", "KR", "005930", "2"),
         ("relations_us_nvda", "US", "nvda", "2"),
         ("relations_kr_088980", "KR", "088980", "1"),
+        ("relations_kr_005380", "KR", "005380", "1"),
     ] {
         let (data, files) =
             atlas::relations(&index, Some(market), Some(code), Some(depth)).unwrap();
@@ -324,6 +399,282 @@ fn golden_atlas_models_for_both_markets() {
             ),
         );
     }
+    for (name, market, id) in [
+        ("field_kr_elec", "KR", "KR:ELEC"),
+        ("field_us_semis", "US", "US:Technology|Semiconductors"),
+    ] {
+        let (data, files) =
+            atlas::field_members(&index, Some(market), Some(id), None, None).unwrap();
+        golden(
+            name,
+            &portable(
+                &json!({"data": data, "files": files_json(&files)}),
+                repo.root(),
+            ),
+        );
+    }
+}
+
+fn close_at(base: i64, step: i64, index: usize) -> f64 {
+    (base + step * i64::try_from(index).unwrap()) as f64
+}
+
+fn window_pct(base: i64, step: i64, window: usize) -> f64 {
+    let last = SESSIONS - 1;
+    (close_at(base, step, last) / close_at(base, step, last - window) - 1.0) * 100.0
+}
+
+fn near(value: &Value, expected: f64) {
+    let got = value
+        .as_f64()
+        .unwrap_or_else(|| panic!("not a number: {value}"));
+    assert!((got - expected).abs() < 0.0006, "{got} vs {expected}");
+}
+
+fn rs_at<'a>(rs: &'a Value, window: u64) -> &'a Value {
+    rs.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["window"] == window)
+        .unwrap()
+}
+
+/// §21.1: sector → field → instrument from the producers' classes and the
+/// declared taxonomy; leaders by cap; an undeclared KIS code is its own field
+/// without a sector; the declared KR ↔ US pairs become edges only where both
+/// ends have members; the relation kinds without a producer say so.
+#[test]
+fn the_tree_is_sector_field_instrument_from_declared_and_produced_classes() {
+    let repo = Repo::new("tree");
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    let first = tick(&mut atlas, repo.root(), &names, NOW_US);
+    let tree = &first.sectors.as_ref().unwrap().data;
+    assert_eq!(tree["status"], "READY");
+    assert_eq!(tree["taxonomy"]["review"]["state"], "PROPOSED");
+    let field = |id: &str| -> &Value {
+        tree["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == id)
+            .unwrap_or_else(|| panic!("no field {id}"))
+    };
+    // KOSPI 0013 and KOSDAQ 1028 are one field; the cap-less member is no leader.
+    let elec = field("KR:ELEC");
+    assert_eq!(elec["sector"], "TECH");
+    assert_eq!(elec["count"], 4);
+    let leaders: Vec<&str> = elec["leaders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(leaders, ["005930", "000660", "247540"]);
+    // An undeclared KIS code: its own field, no sector, the reason.
+    let service = field("KR:KIS:0026");
+    assert_eq!(service["sector"], Value::Null);
+    assert!(
+        service["sector_blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("선언 매핑")
+    );
+    // US fields are (screener sector, industry).
+    assert_eq!(field("US:Technology|Semiconductors")["sector"], "TECH");
+    assert_eq!(
+        field("US:Energy|Integrated oil Companies")["sector"],
+        Value::Null
+    );
+    let counts = |m: usize| &tree["markets"][m]["counts"];
+    assert_eq!(counts(0)["unassigned"], 1, "088980");
+    assert_eq!(counts(1)["unassigned"], 2, "TINY, SPCX");
+    // Pairs become edges only where both ends exist.
+    let edges: Vec<(&str, &str)> = tree["field_edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["a"].as_str().unwrap(), e["b"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        edges,
+        [
+            ("KR:ELEC", "US:Technology|Semiconductors"),
+            ("KR:ELEC", "US:Technology|Computer Manufacturing"),
+        ]
+    );
+    assert!(
+        tree["defects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["key"] == "US:Technology|Electronic Components")
+    );
+    // Relation kinds without a producer are stated, never filled.
+    let kinds = tree["edge_kinds"].as_array().unwrap();
+    for kind in ["SUPPLY_CHAIN", "CUSTOMER", "THEME"] {
+        let row = kinds.iter().find(|k| k["kind"] == kind).unwrap();
+        assert!(
+            row["markets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["status"] == "NO_PRODUCER")
+        );
+    }
+    let etf = kinds.iter().find(|k| k["kind"] == "SECTOR_ETF").unwrap();
+    assert_eq!(etf["markets"][0]["status"], "OK", "KR from the P5 file");
+    // The declared file of the repository parses whole.
+    let real = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/atlas_taxonomy.v1.json"),
+    )
+    .unwrap();
+    let parsed = atlas::taxonomy::parse_taxonomy(&real).unwrap();
+    assert_eq!(parsed.sectors.len(), 12);
+    assert!(parsed.kr_field("0013").is_some() && parsed.kr_field("1028").is_some());
+}
+
+/// §21.1 relative strength: two fixed sessions on the benchmark axis,
+/// cap-weighted groups with a floor of three, nothing that was not knowable at
+/// the computing instant (a later session, a later correction) — until it is.
+#[test]
+fn relative_strength_uses_fixed_sessions_and_only_what_was_knowable() {
+    let repo = Repo::new("rs");
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    let first = tick(&mut atlas, repo.root(), &names, NOW_US);
+    let tree = &first.sectors.as_ref().unwrap().data;
+    let kr = &tree["markets"][0];
+    // The 2026-09-25 rows become knowable only later: the axis ends 09-24.
+    assert_eq!(kr["as_of"], "2026-09-24");
+    assert_eq!(kr["benchmark"]["instrument_id"], "KOSPI");
+    near(
+        &rs_at(&kr["windows"], 20)["market_return_pct"],
+        window_pct(2_500, 5, 20),
+    );
+    near(
+        &rs_at(&kr["windows"], 60)["market_return_pct"],
+        window_pct(2_500, 5, 60),
+    );
+    let index = atlas.index();
+    let (samsung, _) = atlas::relations(&index, Some("KR"), Some("005930"), Some("1")).unwrap();
+    let w20 = rs_at(&samsung["rs"]["windows"], 20);
+    let own = window_pct(60_000, 300, 20);
+    near(&w20["return_pct"], own);
+    // Field = cap-weighted over the three members with a return and a cap
+    // (042700 has no cap); 000660 is measured on its revision-0 close (the
+    // correction is not yet knowable).
+    let hynix = window_pct(150_000, -500, 20);
+    let ecopro = window_pct(100_000, 1_000, 20);
+    let field = (4_500_000.0 * own + 1_500_000.0 * hynix + 120_000.0 * ecopro) / 6_120_000.0;
+    near(&w20["field_return_pct"], field);
+    near(&w20["vs_field_pct"], own - field);
+    near(&w20["vs_market_pct"], own - window_pct(2_500, 5, 20));
+    assert_eq!(w20["rank_in_field"], json!({"rank": 3, "of": 4}));
+    // The KR part of TECH is the same members: field vs sector = 0.
+    near(&w20["field_vs_sector_pct"], 0.0);
+    // Two members only: no field return, the reason; a missing start: none.
+    let (kia, _) = atlas::relations(&index, Some("KR"), Some("000270"), Some("1")).unwrap();
+    assert_eq!(
+        rs_at(&kia["rs"]["windows"], 20)["field_return_pct"],
+        Value::Null
+    );
+    let w60 = rs_at(&kia["rs"]["windows"], 60);
+    assert_eq!(w60["return_pct"], Value::Null);
+    assert!(w60["blank_reason"].as_str().unwrap().contains("시작일"));
+    // SECTOR_RS.MAP on the legacy axis over 21 sessions, not bound to the runner.
+    let map = &kr["sector_rs_map"];
+    assert_eq!(map["capability"], "SECTOR_RS.MAP");
+    assert_eq!(map["horizon_sessions"], 21);
+    assert_eq!(map["runtime_binding"], "NOT_BOUND");
+    // Later, the rows become knowable: the axis moves and the tree republishes.
+    let later_us = LATER_NS / 1_000 + 1;
+    let quiet = tick(&mut atlas, repo.root(), &names, NOW_US + 1_000_000);
+    assert!(quiet.sectors.is_none(), "nothing became knowable yet");
+    let moved = tick(&mut atlas, repo.root(), &names, later_us);
+    let tree = &moved.sectors.as_ref().expect("republished").data;
+    assert_eq!(tree["markets"][0]["as_of"], "2026-09-25");
+    let (hynix_now, _) =
+        atlas::relations(&atlas.index(), Some("KR"), Some("000660"), Some("1")).unwrap();
+    assert!(
+        rs_at(&hynix_now["rs"]["windows"], 20)["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("기준일")
+    );
+}
+
+/// §21.1 on the relationship graph: the path, the memberships and the
+/// sectors they span, the field's leaders and the names under them, and the
+/// other market's corresponding fields — an instrument's information without
+/// moving the centre.
+#[test]
+fn the_relationship_graph_carries_path_memberships_peers_and_counterparts() {
+    let repo = Repo::new("extras");
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    tick(&mut atlas, repo.root(), &names, NOW_US);
+    let index = atlas.index();
+    // 현대차: 운송장비·부품 (산업재) and TIGER 200 경기소비재 — two sectors.
+    let (hyundai, _) = atlas::relations(&index, Some("KR"), Some("005380"), Some("1")).unwrap();
+    assert_eq!(hyundai["path"]["sector"]["id"], "INDUSTRIALS");
+    assert_eq!(hyundai["path"]["field"]["id"], "KR:TRANSEQ");
+    assert_eq!(
+        hyundai["sectors_spanned"],
+        json!(["INDUSTRIALS", "DISCRETIONARY"])
+    );
+    assert_eq!(hyundai["field_peers"]["leaders"], json!([]), "depth 1");
+    let (samsung, _) = atlas::relations(&index, Some("KR"), Some("005930"), Some("2")).unwrap();
+    let peers = &samsung["field_peers"];
+    assert_eq!(peers["leaders"][0]["is_center"], true);
+    assert_eq!(peers["below"][0]["code"], "042700");
+    let other: Vec<&str> = samsung["counterparts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["field"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        other,
+        [
+            "US:Technology|Semiconductors",
+            "US:Technology|Computer Manufacturing"
+        ]
+    );
+    assert_eq!(samsung["counterparts"][0]["leaders"][0]["code"], "NVDA");
+    let (nvda, _) = atlas::relations(&index, Some("US"), Some("NVDA"), Some("2")).unwrap();
+    assert_eq!(nvda["counterparts"][0]["field"]["id"], "KR:ELEC");
+    assert_eq!(nvda["counterparts"][0]["review_state"], "PROPOSED");
+    // The unclassified instrument has no path, no peers — with the reason.
+    let (unclassified, _) =
+        atlas::relations(&index, Some("KR"), Some("088980"), Some("2")).unwrap();
+    assert_eq!(unclassified["path"]["field"], Value::Null);
+    assert!(unclassified["field_peers"]["blank_reason"].is_string());
+    // Field pages.
+    let (page, _) =
+        atlas::field_members(&index, Some("KR"), Some("KR:ELEC"), Some("1"), Some("2")).unwrap();
+    assert_eq!(page["total"], 4);
+    assert_eq!(page["members"].as_array().unwrap().len(), 2);
+    assert_eq!(page["members"][0]["code"], "000660");
+    assert_eq!(page["next_offset"], 3);
+    assert!(matches!(
+        atlas::field_members(
+            &index,
+            Some("KR"),
+            Some("US:Technology|Semiconductors"),
+            None,
+            None
+        ),
+        Err(Refused::NotFound(_))
+    ));
+    assert!(matches!(
+        atlas::field_members(&index, Some("KR"), Some("KR:ELEC"), None, Some("0")),
+        Err(Refused::Invalid("INVALID_LIMIT", _))
+    ));
+    assert!(matches!(
+        atlas::field_members(&index, Some("KR"), Some("KR:ELEC"), Some("x"), None),
+        Err(Refused::Invalid("INVALID_OFFSET", _))
+    ));
 }
 
 /// The contract the desk's highlight relies on (bug #13): a connection is a
@@ -518,7 +869,8 @@ fn what_the_bot_knows_is_the_lake_and_the_deployment() {
     let mut atlas = Atlas::new(repo.root());
     let first = tick(&mut atlas, repo.root(), &names, NOW_US);
     let kr = &first.map_kr.as_ref().unwrap().data;
-    assert_eq!(kr["bot"]["lake"]["nodes_with_bars"], 2);
+    // 005930 000660 042700 247540 005380 000270 (KOSPI is no map node).
+    assert_eq!(kr["bot"]["lake"]["nodes_with_bars"], 6);
     assert_eq!(kr["bot"]["bound_count"], 1);
     assert_eq!(kr["bot"]["runtime_source"]["status"], "NOT_READY");
     let state = row(kr, "005930")[10].as_u64().unwrap() as usize;
@@ -526,9 +878,12 @@ fn what_the_bot_knows_is_the_lake_and_the_deployment() {
     assert_eq!(row(kr, "000660")[10], Value::Null);
     let index = atlas.index();
     let (samsung, _) = atlas::relations(&index, Some("KR"), Some("005930"), None).unwrap();
+    // What the lake holds (its 2026-09-25 row included — relative strength,
+    // not coverage, waits until a row is knowable).
+    let first_session = sessions()[0].format("%Y-%m-%d").to_string();
     assert_eq!(
         samsung["bot"]["lake"],
-        json!({"status": "OK", "first_date": "2026-08-31", "last_date": "2026-09-24", "sessions": 4, "blank_reason": null})
+        json!({"status": "OK", "first_date": first_session, "last_date": "2026-09-25", "sessions": SESSIONS + 1, "blank_reason": null})
     );
     assert_eq!(samsung["bot"]["runtime"]["bound"], true);
     assert_eq!(samsung["depth"], 1);
@@ -570,6 +925,7 @@ fn a_quiet_tick_publishes_nothing_and_a_changed_source_republishes_its_market_on
     let quiet = tick(&mut atlas, repo.root(), &names, NOW_US + 1_000_000);
     assert!(quiet.map_kr.is_none() && quiet.map_us.is_none());
     assert!(quiet.knowledge.is_none() && quiet.library.is_none());
+    assert!(quiet.sectors.is_none());
     // A new value master (another length): only the KR map moves.
     let path = repo.root().join("data/state/kis_value_master.json");
     let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -687,6 +1043,23 @@ async fn the_routes_serve_the_atlas() {
     assert_eq!(body["data"]["center"]["name"], "삼성전자");
     let (status, _) = get(addr, "/api/v1/atlas/relations?market=KR&code=000000").await;
     assert_eq!(status, 404);
+    let (status, body) = get(addr, "/api/v1/atlas/sectors").await;
+    assert_eq!(
+        (status, body["schema"].as_str()),
+        (200, Some("ui.sector_tree.v1"))
+    );
+    let (status, body) = get(
+        addr,
+        "/api/v1/atlas/field?market=US&id=US%3ATechnology%7CSemiconductors&limit=5",
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["schema"], "ui.field_members.v1");
+    assert_eq!(body["data"]["members"][0]["code"], "NVDA");
+    let (status, _) = get(addr, "/api/v1/atlas/field?market=KR&id=KR%3ANOPE").await;
+    assert_eq!(status, 404);
+    let (status, _) = get(addr, "/api/v1/atlas/field?market=KR&id=KR%3AELEC&limit=500").await;
+    assert_eq!(status, 422);
     let (status, body) = get(addr, "/api/v1/atlas/knowledge").await;
     assert_eq!(
         (status, body["schema"].as_str()),
@@ -711,15 +1084,24 @@ fn measure_a_real_repository() {
     };
     let names = names(&root);
     let mut atlas = Atlas::new(&root);
-    let read = RuntimeRead::poll(&RuntimeConfig::default(), NOW_US);
+    // The wall clock: which lake rows are knowable is decided against it.
+    let now_us = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros(),
+    )
+    .unwrap();
+    let read = RuntimeRead::poll(&RuntimeConfig::default(), now_us);
     let started = std::time::Instant::now();
-    let out = atlas.tick(NOW_US, &read, &names);
+    let out = atlas.tick(now_us, &read, &names);
     let elapsed = started.elapsed();
     for (name, output) in [
         ("map_kr", &out.map_kr),
         ("map_us", &out.map_us),
         ("knowledge", &out.knowledge),
         ("library", &out.library),
+        ("sectors", &out.sectors),
     ] {
         let output = output.as_ref().unwrap();
         let published = Published::build(
@@ -747,4 +1129,51 @@ fn measure_a_real_repository() {
         started.elapsed(),
         relations.to_string().len()
     );
+    let index = atlas.index();
+    for (market, code) in [("KR", "005930"), ("US", "NVDA")] {
+        let (one, _) = atlas::relations(&index, Some(market), Some(code), Some("1")).unwrap();
+        let (two, _) = atlas::relations(&index, Some(market), Some(code), Some("2")).unwrap();
+        println!(
+            "{market} {code}: depth 1 {} B · depth 2 {} B · rs {}",
+            one.to_string().len(),
+            two.to_string().len(),
+            one["rs"]
+        );
+        let field = one["path"]["field"]["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if let Ok((page, _)) = atlas::field_members(&index, Some(market), Some(&field), None, None)
+        {
+            println!(
+                "field {field}: page {} B · total {}",
+                page.to_string().len(),
+                page["total"]
+            );
+        }
+    }
+    if let Some(sectors) = &out.sectors {
+        let d = &sectors.data;
+        println!(
+            "tree: fields {} · edges {} · defects {} · KR {} · US {}",
+            d["fields"].as_array().map_or(0, Vec::len),
+            d["field_edges"].as_array().map_or(0, Vec::len),
+            d["defects"].as_array().map_or(0, Vec::len),
+            d["markets"][0]["counts"],
+            d["markets"][1]["counts"],
+        );
+        for m in d["markets"].as_array().into_iter().flatten() {
+            println!(
+                "{} as_of {} · windows {} · SECTOR_RS.MAP rows {} ({})",
+                m["market"],
+                m["as_of"],
+                m["windows"],
+                m["sector_rs_map"]["rows"].as_array().map_or(0, Vec::len),
+                m["sector_rs_map"]["blank_reason"]
+            );
+        }
+        for defect in d["defects"].as_array().into_iter().flatten() {
+            println!("defect {defect}");
+        }
+    }
 }

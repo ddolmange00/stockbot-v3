@@ -1,0 +1,264 @@
+{
+  "data": {
+    "field": {
+      "count": 4,
+      "id": "KR:ELEC",
+      "name": "전기·전자",
+      "sector": {
+        "id": "TECH",
+        "name": "정보기술"
+      }
+    },
+    "leaders_rule": "분야 안 시총 큰 순(시총 없음은 뒤, 같으면 코드) — 선두 = 시총이 있는 앞의 3, 그 아래 = 선두 다음 순서 그대로. 크기 순 나열이지 순위·점수가 아님",
+    "limit": 30,
+    "market": "KR",
+    "mcap_unit": "KRW_100M",
+    "members": [
+      {
+        "board": "KOSPI",
+        "bot": {
+          "bound": true,
+          "candidates": 0,
+          "held": 0
+        },
+        "code": "005930",
+        "lake": {
+          "last_date": "2026-09-25",
+          "status": "OK"
+        },
+        "leader": true,
+        "mcap": 4500000,
+        "name": "삼성전자",
+        "rs": [
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 3
+            },
+            "return_pct": 8.197,
+            "vs_field_pct": 3.812,
+            "vs_market_pct": 4.52,
+            "vs_sector_pct": 3.812,
+            "window": 20
+          },
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 3
+            },
+            "return_pct": 29.412,
+            "vs_field_pct": 11.622,
+            "vs_market_pct": 17.507,
+            "vs_sector_pct": 11.622,
+            "window": 60
+          }
+        ]
+      },
+      {
+        "board": "KOSPI",
+        "bot": {
+          "bound": false,
+          "candidates": 0,
+          "held": 0
+        },
+        "code": "000660",
+        "lake": {
+          "last_date": "2026-09-24",
+          "status": "OK"
+        },
+        "leader": true,
+        "mcap": 1500000,
+        "name": "SK하이닉스",
+        "rs": [
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 4
+            },
+            "return_pct": -7.813,
+            "vs_field_pct": -12.197,
+            "vs_market_pct": -11.489,
+            "vs_sector_pct": -12.197,
+            "window": 20
+          },
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 4
+            },
+            "return_pct": -20.27,
+            "vs_field_pct": -38.06,
+            "vs_market_pct": -32.175,
+            "vs_sector_pct": -38.06,
+            "window": 60
+          }
+        ]
+      },
+      {
+        "board": "KOSDAQ",
+        "bot": {
+          "bound": false,
+          "candidates": 0,
+          "held": 0
+        },
+        "code": "247540",
+        "lake": {
+          "last_date": "2026-09-24",
+          "status": "OK"
+        },
+        "leader": true,
+        "mcap": 120000,
+        "name": "에코프로비엠",
+        "rs": [
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 1
+            },
+            "return_pct": 13.889,
+            "vs_field_pct": 9.504,
+            "vs_market_pct": 10.212,
+            "vs_sector_pct": 9.504,
+            "window": 20
+          },
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 1
+            },
+            "return_pct": 57.692,
+            "vs_field_pct": 39.903,
+            "vs_market_pct": 45.788,
+            "vs_sector_pct": 39.903,
+            "window": 60
+          }
+        ]
+      },
+      {
+        "board": "KOSPI",
+        "bot": {
+          "bound": false,
+          "candidates": 0,
+          "held": 0
+        },
+        "code": "042700",
+        "lake": {
+          "last_date": "2026-09-24",
+          "status": "OK"
+        },
+        "leader": false,
+        "mcap": null,
+        "name": "한미반도체",
+        "rs": [
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 2
+            },
+            "return_pct": 9.804,
+            "vs_field_pct": 5.419,
+            "vs_market_pct": 6.127,
+            "vs_sector_pct": 5.419,
+            "window": 20
+          },
+          {
+            "blank_reason": null,
+            "rank_in_field": {
+              "of": 4,
+              "rank": 2
+            },
+            "return_pct": 36.585,
+            "vs_field_pct": 18.796,
+            "vs_market_pct": 24.681,
+            "vs_sector_pct": 18.796,
+            "window": 60
+          }
+        ]
+      }
+    ],
+    "next_offset": null,
+    "offset": 0,
+    "total": 4
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_names",
+      "path": "data/state/kis_sector_names.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_value_master",
+      "path": "data/state/kis_value_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_sector_etf_holdings",
+      "path": "data/state/kr_sector_etf_holdings.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "linked_ideas",
+      "path": "data/state/linked_ideas.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "lake_d1",
+      "path": "data/lake/canonical/bars",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "atlas_taxonomy",
+      "path": "config/atlas_taxonomy.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "benchmarks",
+      "path": "python/stockbot_io/universe/benchmarks.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<repo>/deploy/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+      "name": "runtime_db",
+      "path": "<repo>/deploy/state/runtime.sqlite",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+      "name": "execution_db",
+      "path": "<repo>/deploy/state/execution.sqlite",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "감독기가 이 문서를 게시하지 않음",
+      "name": "health_stockctl",
+      "path": "<repo>/deploy/state/health/stockctl.json",
+      "status": "MISSING"
+    }
+  ]
+}
