@@ -17,6 +17,7 @@ from stockbot.shared.contracts.us_research import (
     UsResearchRecord,
 )
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
+from stockbot.shared.utils.file_digest_memo import remembered_sha256
 from stockbot.shared.utils.keyed_once import KeyedOnce
 
 SEC_NPORT_SCHEMA = "sec_nport_index.v1"
@@ -33,15 +34,18 @@ def _sha256(path: Path) -> str:
 
 
 # The index of a generation is written once and then only read (a new ingest writes a new
-# generation directory). Its ~1.4 GB digest is checked on every lookup; within one process the
-# same (path, size, mtime) is the same bytes, so the digest is computed once per process.
+# generation directory). Its ~1.4 GB digest is checked on every lookup; the same (path, size,
+# mtime) is the same bytes, so the digest is computed once per process — and remembered across
+# processes for a day (``remembered_sha256``: the per-request data job no longer reads 1.4 GB per
+# US analysis; damage that keeps size and mtime is still caught by the next day's re-hash).
 _INDEX_DIGESTS: KeyedOnce[tuple[str, int, int], str] = KeyedOnce()
 
 
 def _index_digest(path: Path) -> str:
     stat = path.stat()
     return _INDEX_DIGESTS.get(
-        (str(path.resolve()), stat.st_size, stat.st_mtime_ns), lambda: _sha256(path)
+        (str(path.resolve()), stat.st_size, stat.st_mtime_ns),
+        lambda: remembered_sha256(path, compute=_sha256),
     )
 
 
