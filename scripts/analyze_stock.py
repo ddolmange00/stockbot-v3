@@ -644,8 +644,14 @@ def run_job_once(
     dart_get_json: Any,
     now: datetime | None = None,
     report_discovery_fn: Any | None = None,
+    project: bool = True,
 ) -> AnalyzeSymbolJob:
-    """Consume one durable job and close its receipt around the same one-shot producer."""
+    """Consume one durable job and close its receipt around the same one-shot producer.
+
+    ``project=False`` closes the receipt without rebuilding the Surface after the job — for a
+    batch caller (``scripts/ops/data_jobs/company_analysis.py``) whose periodic surface refresh
+    publishes the job states once instead of once per job.
+    """
     current = (now or datetime.now(UTC)).astimezone(UTC)
     store = AnalyzeSymbolJobStore(resolve_state_dir(settings))
     job = store.load(request_id)
@@ -661,7 +667,7 @@ def run_job_once(
     # only close their durable receipt; the shadow evaluator reads CompanyAnalysisStore directly
     # and the worker/runner periodic export publishes the job state.  Desk requests still project
     # immediately because the Desk poll waits for this job's status/analysis_id in the snapshot.
-    project_now = job.actor != SHADOW_PREMARKET_ACTOR
+    project_now = project and job.actor != SHADOW_PREMARKET_ACTOR
     try:
         # 시장별 producer 라우팅 — 계약·저장소·표면은 같고 loader 조합만 다르다(SU-1).
         if job.market == "US":

@@ -1021,6 +1021,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - `ui.symbol_search.v1.data` = `query`·`results[{code, name, market, analysis_market}]`·`universe_count`·`blank_reason`.
 - WS: 클라이언트별 송신 큐 상한 64 — 넘치면 그 클라이언트만 끊고(느린 소비자) 생산자는 막지 않는다. `seq` 가 건너뛰면 클라이언트가 전체 GET 재요청(IMP-60 §6). `invalidate.topic` = `safety` · `index_strip` · `symbols`(사전·검색). health 는 주제가 아니다.
 - 화면의 재조회: health 는 15초마다 조회(임포터 정지는 health 조회 시점에 판정되므로 WS 가 조용해도 잡힌다). WS 가 5초 넘게 끊기면 주의 띠에 "변경 스트림 끊김 — 값이 멈춰 있을 수 있음"을 올리고, 다시 붙을 때까지 safety·index_strip 을 15초마다 조회한다.
+- 컷오버 뒤 이 절의 `LEGACY_IMPORT` 생산자(2026-09-27): `surface_snapshot.json` = data job `surface_refresh`(2분 주기 · 컷오버 뒤 `system.runtime.pending_control_requests` 는 `[]` + `control_error` "retired" — legacy 제어 원장은 읽지 않는다) · `owner_requests.json` = `owner_requests`(5분). `runner_watchdog_refresh.json`·`runner_watchdog.jsonl`·`.run/trade_runner.pid` 는 생산자가 없다(워치독은 legacy 러너만 보고 퇴역 런처로 재기동했다) — `runner` 블록은 낡음·부재 사유를 내고, 러너 사실은 §16 `RUNTIME` 이 소유한다.
 - `surface_snapshot.status` 어휘(생산자 값 그대로): `LIVE`(정상) · `FALLBACK` · `DEGRADED` · `STALE` · `OFFLINE`(export 전) · `BROKEN`. `LIVE` 외에는 주의 한 건.
 - 바인딩 `127.0.0.1` 만(기본 포트 9120). 쓰기 경로(POST) 없음.
 - 셸 테스트 훅: 셸이 실데이터로 첫 렌더를 마치면 `document.documentElement.dataset.deskReady = "1"`, 각 페이지 루트는 `data-page="<page>"`·`data-subtab="<subtab>"`.
@@ -1280,6 +1281,11 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - 국장 후보 섹터 이름(생산자는 `sector_rs_flag` 만) · 미장 후보 현재가 · 미장 시나리오 정합.
 - 단계별 탈락 종목 목록(생산자는 건수만).
 - (2026-09-27 해소) P-09·관심 상세의 60일 일봉·밸류에이션·최근 이벤트 = §19 `ui.symbol_quick.v1` 합류 완료. 60일 **정규화** 가격만 정규화 생산자가 없어 하지 않는다.
+
+컷오버 뒤 원천(2026-09-27 · 생산자 = `scripts/ops/data_jobs/*`, 일정 = `rust/stock-host/README.md` "Data jobs that replace the analysis worker"):
+
+- 국장 스캔 export(`data/observe/candidates/KR_*.json`)는 **퇴역** — legacy 스캔은 컷오버 뒤 import 자체가 거부되고(`scan_orchestration` → `shadow_lifecycle` → 퇴역 모듈) 펜스된 시나리오 큐(legacy 트레이더 입력)에 적재한다. 국장 후보의 원천은 러너 발굴(`runner` 블록, `RUNTIME`)이다. 원천을 잃는 국장 필드 — 이 서버는 값을 만들지 않고 파일 만료·부재 사유를 그대로 낸다: `counts.KR.scan` · `scan`(+`run`·`grade_note`) · `funnel`(stages·rejects_top·conversion) · `rows[]` 스캔 행 전부(등급·점수 3축·핵심 레벨·match·thesis·invalidation·reference_price·level_distance_atr) · `facets` · `ui.screener.v1` `markets.KR.receipts` · `ui.watchlist.v1` 행의 국장 `scan{rank, grade}` · §15 브리핑 `ui.candidate_row.v1`(top5·full)의 국장 행 · 표면 export 의 `market_flows`(후보에서 조립) · 국장 실적 캘린더 모집단(`symbols_from_latest_candidates` — 마지막 스캔 파일에 멈춤) · 브리핑 보관(`market_briefs`) 의 kind 판정(후보 `scan_mode` 에서 유도 — 브리핑 생산자 몫). 러너 발굴로 스캔 블록을 바꾸는 일은 위 "백엔드 공백" 첫 줄 그대로다.
+- 미장 스캔 export(`data/us/observe/candidates/US_*.json`)는 표시 전용 data job(`us_scan`)이 계속 만든다 — 퇴역 모듈 import 0 · 펜스 저장소 쓰기 0(후보 파일과 관측 원장만) · `TraderEnvGuard` 없이 매매 이름 없는 설정으로 돈다. 러너 발굴 블록은 그대로 옆에 붙는다.
 
 ## 18 단계 5 계약 — 포트폴리오 · 복기·검증 조회 모델 v1 (정본: 이 절 · 2026-09-26)
 

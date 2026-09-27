@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Market-context features (DAT-22) — one phase of ``stockbot_io.jobs.ingest_market_context``.
+
+    C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\market_context.py
+        --phase daily|krx|ecos|preopen|intraday|session|cnn [--env-file env\\trade.env]
+        [--lake-root data\\lake\\features] [--state-dir data\\state] [--dry-run]
+
+The collector itself is ``python/stockbot_io/jobs/ingest_market_context.py`` (it commits to
+``data/lake/features/features/market=<KR|US>/scope=MARKET``, which ``stock-surface``'s
+``/api/v1/market-context`` reads). ``plan/DAT.md`` DAT-22 fixed the order but its schedule was never
+registered; this entry is what the Windows tasks call, one phase per task:
+
+| phase | collector call | when (plan/DAT.md DAT-22 ②) |
+|---|---|---|
+| ``daily`` | ``--provider kis --set daily`` | KR 07:30 KST, trading days |
+| ``krx`` | ``--provider krx --derive kr_fear_greed`` | KR after the KRX daily publication |
+| ``ecos`` | ``--provider ecos --derive kr_fear_greed`` | KR after the ECOS daily publication |
+| ``preopen`` | ``--provider kis --set preopen`` | 08:30-09:00 KST every 5 min |
+| ``intraday`` | ``--provider kis --set intraday --derive kr_fear_greed`` | 09:01-15:40 KST every 5 min |
+| ``session`` | ``preopen`` or ``intraday`` by the KST clock, nothing outside both | one 5-minute task |
+| ``cnn`` | ``--provider cnn`` (US fear-greed) | hourly |
+
+The collector reads its keys from the environment only; this wrapper loads exactly the names a
+phase needs from ``--env-file`` (``KIS_QUOTE_*`` and the quote namespace's forbidden names so the
+provider's own firewall still fires · ``KRX_OPENAPI_KEY`` · ``BOK_API_KEY``) and hands them to the
+collector's ``environ`` argument — no name enters ``os.environ`` and no value is printed. The KIS
+token cache is ``--state-dir`` (the one the other KIS quote jobs share, so the issuance limit is
+not doubled). Every KR phase takes one lock (``market_context-KR``): two commits to the same month
+partition would race on its generation (DAT-22 ②). A five-minute phase that finds the lock busy
+skips; a once-a-day phase waits up to ten minutes for it.
+
+Exit codes are the collector's (0 ok · 2 provider · 3 lake) plus 1 = missing credential file for a
+credentialed phase, 5 = fenced. Special session days (수능 · first trading day of the year) are not
+known to the collector's window (DAT-22 ⑤): leave those days out of the task triggers.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _common import (
+    EXIT_OK,
+    EXIT_USAGE,
+    JobLog,
+    add_common_arguments,
+    enter_cwd,
+    run_job,
+)
+
+JOB = "market_context"
+KST = timezone(timedelta(hours=9))
+KIS_QUOTE_NAMES = (
+    "KIS_QUOTE_APP_KEY",
+    "KIS_QUOTE_APP_SECRET",
+    "KIS_QUOTE_ENV",
+    "KIS_QUOTE_BASE_URL",
+)
+#: phase -> (collector arguments, market, lock wait seconds)
+PHASES: dict[str, tuple[tuple[str, ...], str, float]] = {
+    "daily": (("--provider", "kis", "--set", "daily"), "KR", 600.0),
+    "krx": (("--provider", "krx", "--derive", "kr_fear_greed"), "KR", 600.0),
+    "ecos": (("--provider", "ecos", "--derive", "kr_fear_greed"), "KR", 600.0),
+    "preopen": (("--provider", "kis", "--set", "preopen"), "KR", 0.0),
+    "intraday": (
+        ("--provider", "kis", "--set", "intraday", "--derive", "kr_fear_greed"),
+        "KR",
+        0.0,
+    ),
+    "cnn": (("--provider", "cnn"), "US", 0.0),
+}
+#: The collection windows of DAT-22 (KST): pre-open expectations, then the continuous session.
+PREOPEN_WINDOW = (time(8, 30), time(9, 0))
+INTRADAY_WINDOW = (time(9, 1), time(15, 40))
+
+
+def session_phase(now: datetime) -> str | None:
+    """``preopen`` / ``intraday`` by the KST wall clock; ``None`` outside both or on a weekend.
+
+    Whether the day is a KRX session is the collector's own call (KIS ``CTCA0903R`` before any
+    quote TR); this only keeps a five-minute trigger from asking at night.
+    """
+    kst = now.astimezone(KST)
+    if kst.weekday() >= 5:
+        return None
+    clock = kst.time()
+    if PREOPEN_WINDOW[0] <= clock < PREOPEN_WINDOW[1]:
+        return "preopen"
+    if INTRADAY_WINDOW[0] <= clock <= INTRADAY_WINDOW[1]:
+        return "intraday"
+    return None
+
+
+def credential_names(phase: str) -> tuple[str, ...]:
+    """The environment names one phase's provider reads — nothing else is loaded."""
+    provider = PHASES[phase][0][1]
+    if provider == "kis":
+        from stockbot_io.providers.kis import FORBIDDEN_QUOTE_VARS
+
+        return (*KIS_QUOTE_NAMES, *FORBIDDEN_QUOTE_VARS)
+    if provider == "krx":
+        return ("KRX_OPENAPI_KEY",)
+    if provider == "ecos":
+        return ("BOK_API_KEY",)
+    return ()
+
+
+def load_names(env_file: str | Path, names: tuple[str, ...]) -> dict[str, str]:
+    """Only ``names`` from the credential file (through the existing loader)."""
+    from stockbot.shared.utils.env_loader import load_env
+
+    settings = load_env(env_file)
+    return {name: settings.get(name) or "" for name in names if name in settings}
+
+
+def collector_argv(phase: str, *, lake_root: str, state_dir: str, dry_run: bool) -> list[str]:
+    argv = [*PHASES[phase][0], "--lake-root", lake_root]
+    if PHASES[phase][0][1] == "kis":
+        argv += ["--token-cache-dir", state_dir]
+    argv.append("--dry-run" if dry_run else "--commit")
+    return argv
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=f"data_jobs/{JOB}.py", description=__doc__.split("\n")[0])
+    add_common_arguments(parser)
+    parser.add_argument("--phase", required=True, choices=[*PHASES, "session"])
+    parser.add_argument("--lake-root", default="data/lake/features")
+    parser.add_argument("--state-dir", default="data/state", help="token cache · logs · lock")
+    parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
+    return parser
+
+
+def main(argv: list[str] | None = None, *, now: datetime | None = None, collector=None) -> int:
+    args = build_parser().parse_args(argv)
+    enter_cwd(args.cwd)
+    phase = args.phase
+    state_dir = Path(args.state_dir)
+    if phase == "session":
+        resolved = session_phase(now or datetime.now(KST))
+        if resolved is None:
+            JobLog(state_dir, JOB)(f"[{JOB}] session: outside the KR pre-open and session windows")
+            return EXIT_OK
+        phase = resolved
+    market = PHASES[phase][1]
+
+    def body(log: JobLog) -> int:
+        names = credential_names(phase)
+        environ: dict[str, str] = {}
+        if names:
+            if not Path(args.env_file).is_file():
+                log(f"[{JOB}] {phase}: credential file not found — {args.env_file}")
+                return EXIT_USAGE
+            environ = load_names(args.env_file, names)
+            log(f"[{JOB}] {phase}: names loaded {sorted(environ)}")
+        run = collector
+        if run is None:
+            from stockbot_io.jobs.ingest_market_context import main as run
+        code = run(
+            collector_argv(
+                phase, lake_root=args.lake_root, state_dir=str(state_dir), dry_run=args.dry_run
+            ),
+            environ=environ,
+        )
+        log(f"[{JOB}] {phase}: collector exit={code}")
+        return int(code)
+
+    return run_job(
+        f"{JOB}", state_dir, body, lock_name=f"{JOB}-{market}", lock_wait_s=PHASES[phase][2]
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

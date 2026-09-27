@@ -1,0 +1,277 @@
+"""Shared harness of the desk data jobs (``scripts/ops/data_jobs/*.py``).
+
+A data job is one idempotent run of a producer the desk reads (``stock-surface`` LEGACY_IMPORT
+sources, the lake ``features``). It replaces one slot of the retired analysis worker
+(``scripts/ops/stock_analysis_worker.py``), which stops at the Rust cutover. The contract every
+job keeps:
+
+* **No trading authority.** A job never selects, sizes, enters or orders, never writes the
+  runtime/execution databases and never imports a module the S8-H fence retires
+  (``stockbot.shared.legacy_retirement.RETIRED_MODULES``). A job that finds one loaded after its
+  run exits :data:`EXIT_FENCED` — the same producer would refuse to start once the Rust marker
+  exists, so it is a defect to fix, not a warning.
+* **No trading credential in the process.** :func:`producer_settings` reads the env file through
+  the existing loader and drops every name of the account-bearing main credential namespace
+  (``KIS_*`` except the account-less ``KIS_QUOTE_*`` split and the ``KIS_ENV`` mode token),
+  ``TOSS_*`` and the trading enablement flags. Nothing is printed from it.
+* **Outside the repository venv.** The scheduled interpreter is ``C:\\stock\\venv-desk`` with
+  ``PYTHONPATH=<repo>\\python;<repo>``; the cutover inventory counts repo-venv interpreters as
+  legacy (``rust/stock-host/README.md`` "Monday cutover").
+* **One run at a time, visible.** An OS file lock under ``<state>/data_jobs/`` makes a second
+  overlapping launch a logged skip (exit 0); every line goes to
+  ``<state>/logs/<job>/<UTC date>.log`` with a UTC stamp and to stdout.
+
+Exit codes: 0 = done (or nothing due, or skipped because a run is in progress) · 1 = usage or
+configuration (missing credential file for a credentialed job, bad argument) · 2 = a provider or
+producer failure (retry next run) · 3 = a write failure · 5 = fenced (a retired module was
+imported or the legacy authority refused).
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import os
+import re
+import sys
+import time
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import IO
+
+REPO = Path(__file__).resolve().parents[3]
+
+EXIT_OK = 0
+EXIT_USAGE = 1
+EXIT_PROVIDER = 2
+EXIT_WRITE = 3
+EXIT_FENCED = 5
+
+#: The default credential file (the one the analysis worker read — ``_ANALYZE_ENV``).
+DEFAULT_ENV_FILE = "env/trade.env"
+
+
+def bootstrap_paths() -> None:
+    """``<repo>/python`` (stockbot_io) and ``<repo>`` (stockbot) first on ``sys.path``."""
+    for entry in (str(REPO), str(REPO / "python")):
+        if entry in sys.path:
+            sys.path.remove(entry)
+        sys.path.insert(0, entry)
+
+
+bootstrap_paths()
+
+from stockbot.shared.legacy_retirement import (  # noqa: E402
+    RETIRED_MODULES,
+    AuthorityProbeError,
+    LegacyAuthorityRetired,
+)
+from stockbot.shared.utils.env_loader import Settings, load_env  # noqa: E402
+from stockbot.shared.utils.file_lock import try_lock_exclusive, unlock  # noqa: E402
+
+#: Names that belong to the trading side and never enter a producer process.
+_TRADING_FLAGS = frozenset({"ENABLE_TRADING", "CONFIRM_LIVE_TRADING"})
+
+
+def is_trading_name(name: str) -> bool:
+    """True for a name a producer must not hold (the main KIS credential, Toss, trading flags)."""
+    if name.startswith("KIS_QUOTE_"):
+        # The account-less split. Its own firewall (``from_trader_quote_settings``) refuses an
+        # account field in it loudly — keeping every KIS_QUOTE_* name lets that check fire.
+        return False
+    if name == "KIS_ENV":
+        return False  # "paper"/"prod" mode token the surface export displays; no credential
+    if name.startswith(("KIS_", "TOSS_")):
+        return True
+    return name in _TRADING_FLAGS
+
+
+def producer_settings(env_file: str | Path | None) -> tuple[Settings, str | None]:
+    """The env file's values minus every trading name, and why it is empty when it is.
+
+    A missing file is not an error here: keyless axes still run and the credentialed ones fail
+    with their own reason (the analysis worker's CR-3 behaviour). The caller decides whether a
+    job needs the file.
+    """
+    if env_file is None:
+        return Settings({}, source="<no env file>"), "env file not given"
+    path = Path(env_file)
+    if not path.is_file():
+        return Settings({}, source="<no env file>"), f"env file not found: {path}"
+    loaded = load_env(path)
+    kept = {name: loaded.get(name) or "" for name in loaded if not is_trading_name(name)}
+    return Settings(kept, source=f"{loaded.source} (producer view: trading names dropped)"), None
+
+
+_URL = re.compile(r"(https?://[^\s?#'\"]+)[?#][^\s'\"]*")
+_SECRET = re.compile(
+    r"(?i)(?<![0-9A-Za-z_])(api[_-]?key|app[_-]?key|app[_-]?secret|secret|token|"
+    r"crtfc[_-]?key|authorization|bearer|account_no)(?![0-9A-Za-z_])(\s*[:=]\s*)[^\s,;&]+"
+)
+
+
+def redact(text: str) -> str:
+    """Drop URL query strings and ``key=value`` secrets from a message before it is logged."""
+    return _SECRET.sub(r"\1\2<redacted>", _URL.sub(r"\1?<redacted>", text))[:400]
+
+
+class JobLog:
+    """One line per call, UTC-stamped, appended to the job's dated log and echoed to stdout."""
+
+    def __init__(self, state_dir: Path, job: str) -> None:
+        self.path = Path(state_dir) / "logs" / job / f"{datetime.now(UTC).date().isoformat()}.log"
+
+    def __call__(self, message: str) -> None:
+        stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        lines = [f"{stamp} {part}" for part in message.rstrip("\n").splitlines() or [""]]
+        text = "\n".join(lines)
+        print(text, flush=True)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.path, "a", encoding="utf-8") as handle:
+                handle.write(text + "\n")
+        except OSError as exc:  # the stdout copy stays; a log failure never fails the job
+            print(f"{stamp} log write failed ({type(exc).__name__}) — {self.path}", flush=True)
+
+
+@contextlib.contextmanager
+def single_run(state_dir: Path, name: str, *, wait_s: float = 0.0) -> Iterator[bool]:
+    """Yield True while this process holds ``<state>/data_jobs/<name>.lock``, False when busy.
+
+    An OS lock (released by the kernel when the process dies), so a crashed run never leaves a
+    stale lock behind. ``wait_s`` > 0 retries every 5 s until then (a once-a-day run waits for a
+    five-minute run to finish instead of losing its day).
+    """
+    path = Path(state_dir) / "data_jobs" / f"{name}.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle: IO[str] = open(path, "a+", encoding="utf-8")  # noqa: SIM115 — held for the run
+    try:
+        deadline = time.monotonic() + max(wait_s, 0.0)
+        while not try_lock_exclusive(handle, nonblocking=True):
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(min(5.0, max(deadline - time.monotonic(), 0.0)))
+        else:
+            try:
+                yield True
+            finally:
+                unlock(handle)
+            return
+        yield False
+    finally:
+        handle.close()
+
+
+#: Retired modules already loaded before the job and not its doing. Empty in a job process (its
+#: own imports count); an in-process test that shares ``sys.modules`` with other tests sets it.
+FENCE_BASELINE: frozenset[str] = frozenset()
+
+
+def retired_modules_loaded() -> list[str]:
+    """Retired (fenced) legacy modules present in this process — must stay empty."""
+    return sorted(
+        name for name in RETIRED_MODULES if name in sys.modules and name not in FENCE_BASELINE
+    )
+
+
+def run_job(
+    job: str,
+    state_dir: Path,
+    body: Callable[[JobLog], int],
+    *,
+    lock_name: str | None = None,
+    lock_wait_s: float = 0.0,
+) -> int:
+    """Run ``body`` once under the job lock and the fence check; return the exit code."""
+    log = JobLog(state_dir, job)
+    with single_run(state_dir, lock_name or job, wait_s=lock_wait_s) as acquired:
+        if not acquired:
+            log(f"[{job}] skip — another run holds the lock ({lock_name or job})")
+            return EXIT_OK
+        log(f"[{job}] start pid={os.getpid()} cwd={Path.cwd()}")
+        try:
+            code = body(log)
+        except (LegacyAuthorityRetired, AuthorityProbeError) as exc:
+            log(f"[{job}] FENCED — {type(exc).__name__}: {redact(str(exc))}")
+            return EXIT_FENCED
+        except Exception as exc:
+            log(f"[{job}] FAILED — {type(exc).__name__}: {redact(str(exc))}")
+            return EXIT_PROVIDER
+        retired = retired_modules_loaded()
+        if retired:
+            log(f"[{job}] FENCED — retired legacy modules were imported: {', '.join(retired)}")
+            return EXIT_FENCED
+        log(f"[{job}] done exit={code}")
+        return code
+
+
+def add_common_arguments(parser: argparse.ArgumentParser, *, env_file: bool = True) -> None:
+    parser.add_argument(
+        "--cwd",
+        default=str(REPO),
+        help="working directory the data/ defaults resolve against (default: the repository)",
+    )
+    if env_file:
+        parser.add_argument(
+            "--env-file",
+            default=DEFAULT_ENV_FILE,
+            help="credential file, read through the existing loader; trading names are dropped",
+        )
+
+
+def enter_cwd(path: str) -> None:
+    os.chdir(path)
+
+
+WORKER_PATH = REPO / "scripts" / "ops" / "stock_analysis_worker.py"
+
+
+def load_worker_slots():
+    """The analysis worker module as a library: its slot rules, without its daemon.
+
+    Some producer rules still live only in the worker (the owner-request producers, the US scan
+    slot table). A job calls those functions directly instead of copying them; importing the
+    module starts no thread and opens no lock (``main()`` does that). When the worker file is
+    retired, these functions move here — the jobs' tests fail first if that is forgotten.
+    """
+    import importlib.util
+
+    name = "stock_analysis_worker_slots"
+    loaded = sys.modules.get(name)
+    if loaded is not None:
+        return loaded
+    spec = importlib.util.spec_from_file_location(name, WORKER_PATH)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {WORKER_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
+__all__ = [
+    "DEFAULT_ENV_FILE",
+    "EXIT_FENCED",
+    "EXIT_OK",
+    "EXIT_PROVIDER",
+    "EXIT_USAGE",
+    "EXIT_WRITE",
+    "FENCE_BASELINE",
+    "REPO",
+    "WORKER_PATH",
+    "JobLog",
+    "add_common_arguments",
+    "bootstrap_paths",
+    "enter_cwd",
+    "is_trading_name",
+    "load_worker_slots",
+    "producer_settings",
+    "redact",
+    "retired_modules_loaded",
+    "run_job",
+    "single_run",
+]

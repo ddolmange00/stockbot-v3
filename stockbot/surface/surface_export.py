@@ -109,7 +109,6 @@ from stockbot.analysis.public_figure_store import (
 from stockbot.analysis.quote_poll import quote_marks_snapshot
 from stockbot.analysis.review_external_position import review_external_position
 from stockbot.analysis.stock_ownership_radar import build_stock_ownership_radar
-from stockbot.app.runtime.control_requests import RuntimeControlStore
 from stockbot.app.runtime.heartbeat import heartbeat_age_seconds, read_heartbeat
 from stockbot.app.runtime.idle_policy import (
     kr_session_open,
@@ -170,7 +169,12 @@ from stockbot.shared.contracts.scenario_match import (
     ScenarioMatchContractError,
     parse_scenario_match_set,
 )
-from stockbot.shared.legacy_retirement import read_legacy_kill, read_legacy_pause
+from stockbot.shared.legacy_retirement import (
+    AuthorityProbeError,
+    read_legacy_kill,
+    read_legacy_pause,
+    rust_selected,
+)
 from stockbot.shared.market_freshness import MARK_STALE_AFTER_SECONDS
 from stockbot.shared.paths import (
     DATA_LEDGER_DIR,
@@ -2638,12 +2642,30 @@ def build_system_section(
     control_error: str | None = None
     pending_controls: list[dict[str, Any]] = []
     control_receipts: list[dict[str, Any]] = []
+    # The legacy runtime-control ledger lives in a RETIRED module (``legacy_retirement``): after
+    # the Rust cutover its import is refused, and the former module-level import took this whole
+    # export down — and every producer importing it (the desk data jobs, analyze_stock, the Toss
+    # snapshot consumer). Read it only while the legacy authority is still selected; after
+    # cutover the Rust runtime owns control, so say so instead of reporting "0 pending".
     try:
-        control_store = RuntimeControlStore(state_root)
-        pending_controls = [request.to_dict() for request in control_store.pending()]
-        control_receipts = [receipt.to_dict() for receipt in control_store.all_receipts()[-20:]]
-    except (OSError, TypeError, ValueError, KeyError) as exc:
-        control_error = f"runtime control ledger unreadable: {type(exc).__name__}"
+        legacy_retired: bool | None = rust_selected()
+    except AuthorityProbeError:
+        legacy_retired = None
+    if legacy_retired is None:
+        control_error = "runtime control ledger not read: authority state cannot be verified"
+    elif legacy_retired:
+        control_error = "runtime control ledger retired: the Rust runtime owns control (S8-H)"
+    else:
+        try:
+            from stockbot.app.runtime.control_requests import RuntimeControlStore
+
+            control_store = RuntimeControlStore(state_root)
+            pending_controls = [request.to_dict() for request in control_store.pending()]
+            control_receipts = [
+                receipt.to_dict() for receipt in control_store.all_receipts()[-20:]
+            ]
+        except (OSError, TypeError, ValueError, KeyError) as exc:
+            control_error = f"runtime control ledger unreadable: {type(exc).__name__}"
     all_expected_alive = bool(expected_alive) and all(expected_alive)
     heartbeat_identity_matches = bool(
         manifest is not None

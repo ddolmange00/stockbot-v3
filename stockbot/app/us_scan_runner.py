@@ -167,6 +167,18 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = load_env(parse_env_file_arg(args) or resolve_env_file())
     TraderEnvGuard.check(settings)
+    return run_once(settings, slot=slot, dry_run=dry_run)
+
+
+def run_once(settings: Settings, *, slot: str | None, dry_run: bool = False) -> int:
+    """One scan pass with already-loaded settings (no env loading, no boot guard).
+
+    ``main`` is the legacy CLI: it loads the trader env and runs ``TraderEnvGuard`` (which the
+    S8-H fence refuses after the Rust cutover). The display-only data job
+    (``scripts/ops/data_jobs/us_scan.py``) calls this directly with a producer view of the
+    settings — the pass itself reads only account-less quote credentials and public sources and
+    writes the candidate file and its observation ledgers.
+    """
     config = build_config(settings)
     calendar = UsTradingCalendar()
     now = datetime.now(tz=UTC)

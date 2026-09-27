@@ -763,6 +763,65 @@ identities. Golden: `tests/deploy.rs` (a KR + US lake, S04 + ACC, every loader
 and the rehearsal; a prefixed id and a calendar short of the backfill refuse
 before anything is written).
 
+### Data jobs that replace the analysis worker (step 5)
+
+Step 5 stops `scripts/ops/stock_analysis_worker.py` (a live one refuses
+`stockctl start`), and the legacy runner has been stopped since 09-23. The desk
+still reads files those two wrote (`stock-surface serve`, `LEGACY_IMPORT`), so
+each producer the desk needs runs as a scheduled **data job**:
+`scripts/ops/data_jobs/<job>.py`, one idempotent run per trigger, no trading
+authority (no retired module, no fenced store, no trading credential in the
+process — the env file is read with every `KIS_*` name except `KIS_QUOTE_*`/
+`KIS_ENV`, every `TOSS_*` name and the trading flags dropped), its own lock (an
+overlapping launch is a logged skip, exit 0), a log under
+`data/state/logs/<job>/`, exit 0 ok · 1 config · 2 provider · 3 write · 5
+fenced. The interpreter is `C:\stock\venv-desk` (outside the legacy tree, like
+`ingest-daily.cmd`); every task calls the template
+`scripts/ops/data_jobs/data-job.cmd` copied to `C:\stock\bin`:
+`C:\stock\bin\data-job.cmd <job> [args]`. The fence was checked, not assumed:
+before this, `stockbot/surface/surface_export.py` imported the retired
+`stockbot.app.runtime.control_requests` at module level, so the surface export,
+`scripts/analyze_stock.py` and `scripts/ops/toss_snapshot_consumer.py` could
+not be imported once the Rust marker existed; that read is now lazy and says
+"retired" after cutover (`tests/unit/test_data_jobs.py` loads every job under
+`STOCKBOT_TRADING_AUTHORITY=rust`).
+
+| job | writes (desk source) | market | phase | local time (Task Scheduler, KST) | command |
+|---|---|---|---|---|---|
+| `surface_refresh` | `data/observe/surface_snapshot.json` (every `LEGACY_IMPORT` section: calendar, events, macro, news, index strip, watchlist…) and the desk market-data axes it refreshes when their own cadence is due (`desk_source_health.sqlite3`) | KR+US | all | every 2 min, all day (the snapshot is `STALE` after 5 min) | `data-job.cmd surface_refresh` |
+| `owner_requests` | `data/observe/owner_requests.json` (`/api/v1/safety` `owner_requests`) | KR+US | all | every 5 min, all day | `data-job.cmd owner_requests` |
+| `market_context` | lake `features` `MKT:KR` (`/api/v1/market-context`) | KR | 장전 daily closes | 07:30 Mon–Fri | `data-job.cmd market_context --phase daily` |
+| `market_context` | KRX options put/call · close breadth + daily fear-greed | KR | 장전 · 장마감 | 07:45 and 18:30 Mon–Fri (KRX publication time unmeasured, DAT-22 ⑧ — each run re-reads 5 sessions) | `data-job.cmd market_context --phase krx` |
+| `market_context` | ECOS rates + daily fear-greed | KR | 장전 · 장마감 | 07:50 and 18:40 Mon–Fri (ECOS publication unmeasured, ⑨) | `data-job.cmd market_context --phase ecos` |
+| `market_context` | pre-open expectations 08:30–09:00 · breadth, live indices, live fear-greed 09:01–15:40 | KR | 장전 · 장중 | every 5 min 08:25–15:45 Mon–Fri (KIS holiday lookup inside; leave 수능일 and the first session of the year out, ⑤) | `data-job.cmd market_context --phase session` |
+| `market_context` | lake `features` `MKT:US` (CNN fear-greed) | US | all | hourly at :05 | `data-job.cmd market_context --phase cnn` |
+| `company_analysis` | `data/observe/company_analysis/KR_*.json` (`/api/v1/instrument`) | KR | 장전 · 장중 · 장마감 | 06:40, 12:10, 16:10 Mon–Fri | `data-job.cmd company_analysis --market KR --limit 8` |
+| `company_analysis` | `data/observe/company_analysis/US_*.json` | US | pre-market · session · after close (ET) | 21:40, 01:30, 05:40 KST while EDT (08:40 / 12:30 / 16:40 ET; +1 h KST from 11-02 EST) | `data-job.cmd company_analysis --market US --limit 8` |
+| `us_scan` | `data/us/observe/candidates/US_*.json` (`us_candidates`, discover US scan block) | US | PRE · INTRADAY slots 10:00/11:30/14:00 ET · CLOSE | every 15 min 21:00–06:45 KST while EDT (08:00–17:45 ET; +1 h from 11-02) — the job runs a pass only when its slot is due and not yet produced | `data-job.cmd us_scan` |
+| `data_completeness` | `data/learning/data_completeness/KR_*.json` (system data page) | KR | 장마감 | 16:50 Mon–Fri | `data-job.cmd data_completeness --market KR` |
+| `data_completeness` | `data/us/learning/data_completeness/US_*.json` | US | pre-market | 22:00 KST Mon–Fri | `data-job.cmd data_completeness --market US` |
+
+Retired with the worker, on purpose:
+
+- **KR scan export** (`desk-kr-research-scan`, `KR_<mode>_<date>.json`): the
+  legacy scan cannot run after cutover — `stockbot.app.scan.scan_runner` imports
+  `stockbot.app.runtime.shadow_lifecycle`, which imports a retired module, and
+  the scan enqueues into the fenced scenario queue (the legacy trader's input)
+  and sizes plans from the shadow sizing context. KR candidates on the desk come
+  from the Rust runner's discovery (`/api/v1/discover` `runner` block); the KR
+  scan block, funnel, facets, screener receipts and the briefing's KR candidate
+  rows show their "no producer" reason (plan/UI.md §17 note).
+- **Runner watchdog** (`desk-runner-watchdog`,
+  `data/observe/runner_watchdog_refresh.json`, `runner_watchdog.jsonl`): it only
+  watched `stockbot.app.runner` and restarted it through `scripts/restart_bot.py`,
+  which the fence refuses after cutover. The runtime's own health is
+  `stockctl health`.
+- **US watchlist curation after a scan**: it edits the desk watchlist (a
+  curation decision), not data.
+
+The other worker slots belong to the producers of the briefing, the semantic
+digests, flows/reference data and marks; each lists its own task.
+
 ## Clock health (OPS-17, IN-0014 P0-6)
 
 Durations, deadlines, retries and lease ages are on the monotonic clock. The
