@@ -175,7 +175,7 @@ pub fn load(root: &Path, inst: &Instrument) -> Result<(Stored, SourceFile), Refu
 }
 
 fn missing_reason() -> &'static str {
-    "저장된 종목분석 정본 없음 — 분석 생산은 Python 분석 워커 몫(데스크의 분석 요청 명령은 §22 운영 명령 어휘에 없음)"
+    "아직 만들어진 종목분석 없음"
 }
 
 fn check(doc: Map<String, Value>, inst: &Instrument) -> Stored {

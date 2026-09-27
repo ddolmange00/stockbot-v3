@@ -152,48 +152,83 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
         paths = sorted(source_dir.glob(f"{market}_*.json"))
         peers = market_peers(paths)
         for path in paths:
-            target = out_dir / path.name
-            try:
-                raw = path.read_bytes()
-            except OSError as exc:
-                failed += 1
-                log(f"{path.name} 읽기 실패({type(exc).__name__}) — 다음 실행에 다시")
-                continue
-            sha = hashlib.sha256(raw).hexdigest()
-            old = rd.read_json(target)
-            try:
-                evaluations = evaluate_metrics(raw, peers)
-            except Exception as exc:
-                failed += 1
-                log(f"{path.name} 판정 불가 — {type(exc).__name__}: {str(exc)[:160]}")
-                continue
-            if (
-                not args.force
-                and isinstance(old, dict)
-                and old.get("formula_revision") == revision
-                and (old.get("analysis") or {}).get("file_sha256") == sha
-                and (old.get("metric_evaluations") or {}).get("digest") == evaluations["digest"]
-            ):
-                skipped += 1
-                continue
-            try:
-                document = score_document(raw, moment, revision, evaluations)
-            except Exception as exc:
-                failed += 1
-                log(f"{path.name} 계산 불가 — {type(exc).__name__}: {str(exc)[:160]}")
-                continue
-            if f"{document['market']}_{document['symbol']}.json" != path.name:
-                failed += 1
-                log(f"{path.name} 정본 신원({document['market']}/{document['symbol']})이 파일 이름과 다름 — 건너뜀")
-                continue
-            try:
-                rd.write_json(target, document)
-            except Exception as exc:
-                log(f"쓰기 실패 {target}: {type(exc).__name__}")
+            outcome = score_one(path, out_dir, peers, revision, moment, force=args.force, log=log)
+            if outcome == "write_error":
                 return rd.EXIT_WRITE
-            written += 1
+            written += outcome == "written"
+            skipped += outcome == "skipped"
+            failed += outcome == "failed"
     log(f"done 새로 씀 {written} · 그대로 {skipped} · 실패 {failed} · 공식 판본 {revision}")
     return rd.EXIT_PARTIAL if failed else rd.EXIT_OK
+
+
+def score_one(
+    path: Path,
+    out_dir: Path,
+    peers: list[Any],
+    revision: str,
+    moment: datetime,
+    *,
+    force: bool,
+    log: Any,
+) -> str:
+    """정본 하나 → 저장 문서 하나. ``written`` · ``skipped``(판본·판정 요약이 같음) · ``failed``(사유는 로그) ·
+    ``write_error``(쓰기 실패 — 호출자가 멈춘다)."""
+    target = out_dir / path.name
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        log(f"{path.name} 읽기 실패({type(exc).__name__}) — 다음 실행에 다시")
+        return "failed"
+    sha = hashlib.sha256(raw).hexdigest()
+    old = rd.read_json(target)
+    try:
+        evaluations = evaluate_metrics(raw, peers)
+    except Exception as exc:
+        log(f"{path.name} 판정 불가 — {type(exc).__name__}: {str(exc)[:160]}")
+        return "failed"
+    if (
+        not force
+        and isinstance(old, dict)
+        and old.get("formula_revision") == revision
+        and (old.get("analysis") or {}).get("file_sha256") == sha
+        and (old.get("metric_evaluations") or {}).get("digest") == evaluations["digest"]
+    ):
+        return "skipped"
+    try:
+        document = score_document(raw, moment, revision, evaluations)
+    except Exception as exc:
+        log(f"{path.name} 계산 불가 — {type(exc).__name__}: {str(exc)[:160]}")
+        return "failed"
+    if f"{document['market']}_{document['symbol']}.json" != path.name:
+        log(f"{path.name} 정본 신원({document['market']}/{document['symbol']})이 파일 이름과 다름 — 건너뜀")
+        return "failed"
+    try:
+        rd.write_json(target, document)
+    except Exception as exc:
+        log(f"쓰기 실패 {target}: {type(exc).__name__}")
+        return "write_error"
+    return "written"
+
+
+def score_symbols(
+    data_root: Path, market: str, symbols: list[str], *, now: datetime, log: Any
+) -> dict[str, str]:
+    """``symbols`` 의 정본만 다시 계산한다(요청형 분석 직후 — ``analysis_requests.py``). 동료 비교군은
+    배치와 같이 같은 시장 저장 정본 전부다(판정이 배치와 갈리지 않게). 종목마다 결과(``score_one``)."""
+    source_dir = data_root / "observe" / "company_analysis"
+    out_dir = data_root / "observe" / "company_analysis_scores"
+    peers = market_peers(sorted(source_dir.glob(f"{market}_*.json")))
+    revision = formula_revision()
+    outcome: dict[str, str] = {}
+    for symbol in symbols:
+        path = source_dir / f"{market}_{symbol}.json"
+        if not path.is_file():
+            log(f"{path.name} 정본 없음 — 점수 계산 건너뜀")
+            outcome[symbol] = "failed"
+            continue
+        outcome[symbol] = score_one(path, out_dir, peers, revision, now, force=False, log=log)
+    return outcome
 
 
 if __name__ == "__main__":

@@ -391,6 +391,30 @@ def technicals_refill(
 
 def _live_runner(settings: Any, market: str, log: JobLog):
     """``run_job_once`` bound to one quote client and one HTTP client for the whole batch."""
+    clients = live_clients(settings, market, log)
+    if clients is None:
+        return None
+    analyze = clients["analyze"]
+
+    def run(request_id: str) -> None:
+        analyze.run_job_once(
+            settings,
+            request_id=request_id,
+            quote_client=clients["quote_client"],
+            dart_get_bytes=clients["dart_get_bytes"],
+            dart_get_json=clients["dart_get_json"],
+            report_discovery_fn=clients["report_discovery_fn"],
+            project=False,
+        )
+
+    return run
+
+
+def live_clients(settings: Any, market: str, log: JobLog) -> dict[str, Any] | None:
+    """The producer's clients for one market, built once per run: ``analyze_stock`` itself, the
+    account-less quote client (authenticated now), the OpenDART byte/JSON getters over one HTTP
+    client and the broker-report discovery. ``None`` when the ``KIS_QUOTE_*`` split is missing.
+    ``analysis_requests.py`` calls the producer through the same clients."""
     import httpx
 
     from stockbot.shared.kis.config import from_trader_quote_settings
@@ -416,20 +440,13 @@ def _live_runner(settings: Any, market: str, log: JobLog):
 
     build = analyze.build_us_quote_client if market == "US" else analyze.build_quote_client
     quote_client = build(settings, http=http, probe_auth=True)
-    discovery = analyze._naver_report_discovery(settings)
-
-    def run(request_id: str) -> None:
-        analyze.run_job_once(
-            settings,
-            request_id=request_id,
-            quote_client=quote_client,
-            dart_get_bytes=get_bytes,
-            dart_get_json=get_json,
-            report_discovery_fn=discovery,
-            project=False,
-        )
-
-    return run
+    return {
+        "analyze": analyze,
+        "quote_client": quote_client,
+        "dart_get_bytes": get_bytes,
+        "dart_get_json": get_json,
+        "report_discovery_fn": analyze._naver_report_discovery(settings),
+    }
 
 
 if __name__ == "__main__":

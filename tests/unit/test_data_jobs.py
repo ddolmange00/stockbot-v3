@@ -37,12 +37,17 @@ _JOB_IMPORTS = {
     "market_context": ("stockbot_io.jobs.ingest_market_context",),
     "owner_requests": (),
     "data_completeness": (),
+    "analysis_requests": ("stockbot.shared.paths",),
 }
 #: job -> a loader it runs at call time (analyze_stock / the worker / run_data_completeness)
 _JOB_LOADERS = {
     "company_analysis": "module.load_analyze_stock()",
     "us_scan": "_common.load_worker_slots()",
     "owner_requests": "_common.load_worker_slots()",
+    # the batch job's producer wiring and the scorer it reuses
+    "analysis_requests": (
+        "import company_analysis, analysis_scores; company_analysis.load_analyze_stock()"
+    ),
     "data_completeness": (
         "s = importlib.util.spec_from_file_location('rdc', _common.REPO / 'scripts' / "
         "'run_data_completeness.py'); m = importlib.util.module_from_spec(s); "
@@ -460,3 +465,164 @@ def test_us_scan_runs_a_due_slot_once_and_marks_it(in_process):
     assert scans == ["1000"]                        # produced: not repeated
     assert module.main(argv, scan=scan, now=datetime(2026, 9, 27, 15, 10, tzinfo=UTC)) == 0
     assert scans == ["1000"]                        # Sunday: nothing due
+
+
+# ------------------------------------------------------------ desk analysis requests
+
+#: The queue schema ``stock-surface`` applies (``analysis_request.rs`` ``DDL``), pinned by its test.
+_SCHEMA_GOLDEN = (
+    _REPO / "rust" / "stock-host" / "tests" / "fixtures" / "analysis_request" / "golden"
+    / "analysis_requests_schema.sql"
+)
+_FIXTURE_ANALYSES = (
+    _REPO / "rust" / "stock-host" / "tests" / "fixtures" / "analysis" / "sources" / "company_analysis"
+)
+_NOW = datetime(2026, 9, 27, 12, 0, tzinfo=UTC)
+
+
+def _us(moment: datetime) -> int:
+    return int(moment.timestamp() * 1_000_000)
+
+
+def _desk_request(module, state: Path, market: str, symbol: str, at: datetime) -> str:
+    """A request as the desk server queues it (its INSERT, on the schema either side applies)."""
+    conn = module.open_queue(state)
+    request_id = f"desk-analyze-{market.lower()}-{symbol}-{at.strftime('%Y%m%dT%H%M%S%fZ')}"
+    conn.execute(
+        "INSERT INTO requests (request_id, market, symbol, state, requested_at_us) "
+        "VALUES (?, ?, ?, 'QUEUED', ?)",
+        (request_id, market, symbol, _us(at)),
+    )
+    conn.close()
+    return request_id
+
+
+def _rows(module, state: Path) -> dict[str, tuple]:
+    conn = module.open_queue(state)
+    rows = conn.execute(
+        "SELECT request_id, state, detail, analysis_id, started_at_us, completed_at_us FROM requests"
+    ).fetchall()
+    conn.close()
+    return {row[0]: row[1:] for row in rows}
+
+
+def _worker(module, state: Path) -> tuple | None:
+    conn = module.open_queue(state)
+    row = conn.execute(
+        "SELECT checked_at_us, current_request_id, watch_until_us FROM worker WHERE id = 1"
+    ).fetchone()
+    conn.close()
+    return row
+
+
+def _requests_env(in_process: Path) -> tuple[Path, Path, list[str]]:
+    state, observe = in_process / "state", in_process / "observe"
+    env = _env_file(in_process / "trade.env", {
+        "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe), "KIS_APP_KEY": "main",
+    })
+    return state, observe, ["--cwd", str(in_process), "--env-file", str(env)]
+
+
+def test_the_job_and_the_desk_server_share_one_queue_schema():
+    module = _load("analysis_requests")
+    assert module.DDL == _SCHEMA_GOLDEN.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def test_analysis_requests_with_an_empty_queue_record_only_their_check(in_process):
+    module = _load("analysis_requests")
+    state, _observe, argv = _requests_env(in_process)
+
+    def never(market: str):
+        raise AssertionError(f"an empty queue built a {market} analyzer")
+
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=never) == _common.EXIT_OK
+    assert _worker(module, state) == (_us(_NOW), None, None)
+    assert not (state / "logs" / "analysis_requests").exists()   # no log line for nothing to do
+    conn = module.open_queue(state)
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    conn.close()
+
+
+def test_analysis_requests_answer_one_request_and_score_that_instrument(in_process):
+    module = _load("analysis_requests")
+    state, observe, argv = _requests_env(in_process)
+    nvda = _desk_request(module, state, "US", "NVDA", _NOW - timedelta(minutes=1))
+    old = _desk_request(module, state, "US", "AAPL", _NOW - timedelta(days=4))
+    built: list[str] = []
+
+    def analyzer_for(market: str):
+        built.append(market)
+
+        def analyze(market: str, symbol: str, now: datetime) -> str:   # the producer stores it
+            target = observe / "company_analysis"
+            target.mkdir(parents=True, exist_ok=True)
+            (target / f"{market}_{symbol}.json").write_bytes(
+                (_FIXTURE_ANALYSES / "US_NVDA.json").read_bytes()
+            )
+            return "analysis-us-nvda-1"
+
+        return analyze
+
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for) == _common.EXIT_OK
+    assert built == ["US"]
+    rows = _rows(module, state)
+    assert rows[nvda][:2] == ("DONE", None) and rows[nvda][2] == "analysis-us-nvda-1"
+    assert rows[nvda][3] == _us(_NOW) and rows[nvda][4] == _us(_NOW)
+    assert rows[old][0] == "EXPIRED"                              # never started within 72 h
+    # The batch scorer's own functions scored that one instrument (metric evaluations included).
+    scores = json.loads((observe / "company_analysis_scores" / "US_NVDA.json").read_text("utf-8"))
+    assert scores["symbol"] == "NVDA" and "metric_evaluations" in scores
+    assert _worker(module, state)[1] is None                       # nothing in progress now
+    log = next((state / "logs" / "analysis_requests").glob("*.log")).read_text(encoding="utf-8")
+    assert "US:NVDA done" in log and "US:NVDA scores written" in log
+
+
+def test_analysis_requests_record_the_failure_reason_once(in_process):
+    module = _load("analysis_requests")
+    state, _observe, argv = _requests_env(in_process)
+    kr = _desk_request(module, state, "KR", "005930", _NOW - timedelta(minutes=2))
+    us = _desk_request(module, state, "US", "INTC", _NOW - timedelta(minutes=1))
+
+    def analyzer_for(market: str):
+        if market == "US":   # no account-less quote credential: nothing runs, the reason stays
+            raise module.Unavailable("시세 조회 자격증명(계좌 없는 KIS_QUOTE)이 설정되지 않음")
+
+        def analyze(market: str, symbol: str, now: datetime) -> str:
+            raise RuntimeError("provider down")
+
+        return analyze
+
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for) == _common.EXIT_PROVIDER
+    rows = _rows(module, state)
+    assert rows[kr][:2] == ("FAILED", "원천 조회·저장 중 멈춤(RuntimeError)")
+    assert rows[us][:2] == ("FAILED", "시세 조회 자격증명(계좌 없는 KIS_QUOTE)이 설정되지 않음")
+    # Terminal: the next run has nothing to do (no retry storm).
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for) == _common.EXIT_OK
+
+
+def test_analysis_requests_watch_mode_takes_a_request_that_arrives_while_polling(in_process):
+    module = _load("analysis_requests")
+    state, observe, argv = _requests_env(in_process)
+    clock = {"t": 0.0}
+    arrived: list[str] = []
+
+    def sleep(seconds: float) -> None:          # a desk request arrives during the first wait
+        clock["t"] += seconds
+        if not arrived:
+            arrived.append(_desk_request(module, state, "KR", "005930", _NOW))
+
+    def analyzer_for(market: str):
+        def analyze(market: str, symbol: str, now: datetime) -> str:
+            return "analysis-kr-1"
+        return analyze
+
+    code = module.main(
+        [*argv, "--watch-seconds", "10", "--poll-seconds", "3"],
+        now_fn=lambda: _NOW, analyzer_for=analyzer_for, sleep=sleep,
+        monotonic=lambda: clock["t"],
+    )
+    assert code == _common.EXIT_OK
+    assert _rows(module, state)[arrived[0]][0] == "DONE"
+    assert clock["t"] >= 10                          # it kept watching until the window ended
+    assert _worker(module, state)[2] == _us(_NOW) + 10_000_000
+

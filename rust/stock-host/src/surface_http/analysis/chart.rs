@@ -1260,7 +1260,7 @@ fn read_d1(
     } else if found.months.is_empty() && unread.is_empty() {
         Some("lake 에 커밋된 일봉 달이 없음".to_string())
     } else {
-        Some(format!("lake 일봉에 이 종목({}) 행 없음", inst.symbol))
+        Some("일봉 적재 전".to_string())
     };
     let received = days.iter().map(|(_, r, _)| r.available_ns).max();
     let (status, reason) = if !unread.is_empty() {

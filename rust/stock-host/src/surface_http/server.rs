@@ -38,7 +38,8 @@
 //! | `GET /api/v1/atlas/field?market=&id=[&offset=&limit=]` | `ui.field_members.v1` (§21.1), built per request; unknown field `404` |
 //! | `GET /api/v1/atlas/knowledge` | `ui.knowledge.v1` |
 //! | `GET /api/v1/atlas/library` | `ui.report_library.v1` |
-//! | `GET /api/v1/commands` · `POST /api/v1/commands` · `GET /api/v1/commands/receipt?id=` | plan/UI.md §22 operator commands ([`super::command`]) — the one write route |
+//! | `GET /api/v1/commands` · `POST /api/v1/commands` · `GET /api/v1/commands/receipt?id=` | plan/UI.md §22 operator commands ([`super::command`]) |
+//! | `GET /api/v1/analysis/request?market=&symbol=` · `POST /api/v1/analysis/request` | plan/UI.md §19.1 analysis requests ([`super::analysis_request`]) — a request row for the analysis job, no command |
 //! | `GET /ws/v1` | `hello` then `invalidate` messages |
 //! | any method on any other `/api/*` or `/ws/*` path | `404` JSON |
 //! | another method on a route above | `405` |
@@ -52,10 +53,12 @@
 //! cannot be read right now (contention, a vanished file) is `503` with
 //! `Retry-After` — not a verdict, nothing is kept.
 //!
-//! The only write route is `POST /api/v1/commands` (plan/UI.md §22 — the
+//! Two routes write: `POST /api/v1/commands` (plan/UI.md §22 — the
 //! audited human path — brakes and the two manual releases, no order, no
 //! mode change — same-origin, token and the operator's own process; see
-//! [`super::command`]). Every request must name a loopback `Host`
+//! [`super::command`]) and `POST /api/v1/analysis/request` (plan/UI.md §19.1
+//! — one request row in the analysis request queue, under the same
+//! browser and user checks; see [`super::analysis_request`]). Every request must name a loopback `Host`
 //! (DNS-rebinding guard) and a WebSocket upgrade from a browser must come
 //! from a loopback `Origin`.
 //!
@@ -104,8 +107,11 @@ pub struct AppState {
     pub hub: Arc<Hub>,
     /// `ui/desk/dist` and its compressed-file cache.
     pub assets: Arc<Assets>,
-    /// Operator commands (plan/UI.md §22): the one write route and its gate.
+    /// Operator commands (plan/UI.md §22): the command route and its gate
+    /// (its token and user check also guard the analysis request route).
     pub commands: Arc<super::command::Gate>,
+    /// Analysis requests (plan/UI.md §19.1): the request queue route.
+    pub analysis_requests: Arc<super::analysis_request::Requests>,
 }
 
 /// The router.
@@ -150,6 +156,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/atlas/library", get(atlas_library))
         .route("/ws/v1", get(websocket))
         .merge(super::analysis::routes())
+        .merge(super::analysis_request::routes())
         .merge(super::scenario::routes())
         .merge(super::candidate_detail::routes())
         .merge(super::command::routes())

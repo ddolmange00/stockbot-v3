@@ -1513,6 +1513,21 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 2026-09-27 반영: `ui.runtime_instrument.v1` 머리에 `current`(§16 기준가 블록 — 러너 id 중 기준가가 있는 첫 id) · `week52{basis:"COMPLETED_D1", sessions, complete, from_date, to_date, high, high_date, low, low_date, last_close, position_bp, position_blank_reason, blank_reason}`(러너 봉 저장소 완료 일봉 252 세션 — 분석 정본의 `high_252/low_252` 와 따로), 후보 행 `current`·`distance`, 보유 행 `valuation`. `gaps` 에서 `current_price`·`entry_distance_pct`·`unrealized_pnl`·`r_multiple` 가 빠졌다. `ui.symbol_quick.v1.bot.current` 도 같은 값. 화면: A2 카드 = 현재가(러너) + 진입·손절·목표까지 · A4 = 현재가(러너) · 52주 위치(러너, 정본 공백 줄 대신) · A5 = 평가 손익 · R. §17 `runner[]`(스캔 행·관심종목 행의 러너 합류)에도 `current`·`distance` 가 붙는다(D2 봇 상태 칸 툴팁).
 
+### 19.1 종목분석 생성 요청 `ui.analysis_request.v1` (2026-09-27)
+
+검색해 연 종목에 분석이 없거나(배치 대상 밖 — 예: 미장 INTC) 오래됐으면(`pit_cutoff` 20시간 초과 = 배치 `company_analysis --max-age-hours` 기본값) 데스크가 한 번 요청하고, 처리 작업이 만들면 페이지가 다시 받는다. **매매 명령이 아니다** — 계좌·주문·포지션·모드 없음, human pipe·§22 어휘와 무관.
+
+| 주소 | 답 |
+|---|---|
+| `GET /api/v1/analysis/request?market=&symbol=` | `market · symbol · requestable · blank_reason · csrf_token · stored{status(MISSING\|FRESH\|STALE\|UNREADABLE), pit_cutoff, stale_after_hours, needs_request, blank_reason} · request{request_id, state(QUEUED\|RUNNING\|DONE\|FAILED\|EXPIRED), requested_at, started_at, completed_at, queue_position(QUEUED 일 때 1=다음), failure_reason, expired_blank_reason, analysis_id} \| null · queue{queued, running, window_hours} · worker{checked_at, silent, blank_reason} · answer(null) · limits` |
+| `POST /api/v1/analysis/request` `{market, symbol}` | 같은 모델 — `202` + `answer: CREATED`(새 요청) · `200` + `MERGED`(같은 종목이 대기·진행 중) |
+
+- **대기열 = SQLite** `data/state/analysis_requests.sqlite`(WAL, `meta.schema = analysis_requests.v1`) — 표 `requests`(시각은 UTC 마이크로초 정수) · `worker`(처리 작업의 마지막 확인 한 행). 스키마 문장은 Rust `analysis_request.rs::DDL` 과 작업 `analysis_requests.py::DDL` 이 같은 글이고(먼저 여는 쪽이 적용), 테스트가 골든(`tests/fixtures/analysis_request/golden/analysis_requests_schema.sql`)으로 둘을 맞춘다. 부분 유일 색인이 종목당 대기·진행 요청을 하나로 묶고, POST 는 `BEGIN IMMEDIATE` 한 트랜잭션에서 합치기·상한·삽입을 정한다.
+- **보안** = §22 POST 규칙 재사용: 루프백 Host · `Origin` = 이 서버 · `application/json` · `X-Desk-Token`(§22 와 같은 프로세스 토큰 — 이 모델 GET 에도 실림) · 접속 프로세스의 Windows 사용자 = 배포 운영자 SID(명령 통로 없으면 이 서버 자신의 사용자) · 본문 512B · 분당 12회 · 대기 30건. 기호는 분석 생산자 문법(국장 숫자 6자리 · 미장 대문자 1–6자, `.`·`-`) — 밖이면 422(GET 은 200 + `requestable: false` + 사유).
+- **만료** — 72시간 안에 끝나지 않은 요청은 `EXPIRED`(작업이 더 잡지 않음, 다음 POST 가 표시하고 새로 받는다).
+- **처리 작업** `scripts/ops/data_jobs/analysis_requests.py`: 만료 표시 → 다음 요청(`RUNNING` 잔여 먼저, 그다음 오래된 `QUEUED`)을 잡아 `RUNNING` → `write_deep_sections`(결과를 만들고 저장하는 **유일한 자리** — 지금은 배치와 같은 생산자 `analyze_once`/`analyze_us_once` 가 종목분석 정본을 쓰고 그 종목만 `company_analysis_scores` 를 다시 계산; 심층 구획이 새 저장소로 옮겨 가면 이 함수만 바뀐다) → `DONE`(+ 분석 id) / `FAILED`(+ 사용자 말 사유). 빈 대기열은 `worker` 행만 쓰고 로그 없이 끝난다.
+- **화면**(종목분석 머리 한 줄): 서버가 `needs_request` 이고 요청 전이면 저절로 한 번 요청(세션 안 같은 종목 중복 없음 · 실패 뒤에는 저절로 다시 보내지 않음) → "분석 생성 중 · 대기 N번째"(처리 작업이 3분 넘게 확인되지 않으면 서버 사유 덧붙임) / "분석 생성 중 · 시작 hh:mm" → `DONE` 이 되면 개요·탭 모델을 다시 받는다. 실패 = "분석 생성 실패 — 사유" + [다시 요청]. 대기·진행 중에는 3초마다 다시 묻는다(보이지 않는 탭은 쉼).
+
 ## 20 단계 6 계약 — 계좌(Toss 실계좌) · 시스템 데이터·로그 · 스택 가동 판정 (정본: 이 절 · 2026-09-26)
 
 > 끝 조건(§13 단계 6): 계좌 5초 폴링 제거 · 시스템 36초 경로 제거. 세 모델 모두 임포터 틱(기본 1초)에 **바뀐 파일만** 다시 읽어 물질화하고, 내용이 바뀔 때만 게시·`/ws/v1` invalidate 한다 — 화면은 주기 조회를 하지 않는다(§14 의 스트림 끊김 대비 15초 재조회만 남는다). 요청 때 조립 0. §14 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한)을 상속한다. 쓰기·브로커 호출·env 파일 읽기 0.

@@ -22,7 +22,10 @@
 //!   `--stockctl-config`, an operator brake or one of the two manual releases
 //!   (kill release, new-risk resume) handed to the audited `stock-human`
 //!   path — no order, no mode change, same-origin + token + the operator's
-//!   own process.
+//!   own process — and `POST /api/v1/analysis/request` (plan/UI.md §19.1,
+//!   [`analysis_request`]): one request row in the analysis request queue
+//!   (`data/state/analysis_requests.sqlite`), under the same browser and user
+//!   checks; the data job answers it, nothing here analyses.
 //!   No provider, broker or network call exists here.
 //! * **Materialised.** A dedicated thread polls the files (default 1 s),
 //!   re-imports only changed ones, rebuilds the read models and publishes a
@@ -34,6 +37,7 @@
 
 pub mod account_toss;
 pub mod analysis;
+pub mod analysis_request;
 pub mod atlas;
 pub mod briefing;
 pub mod candidate_detail;
@@ -260,8 +264,10 @@ pub async fn start_with_commands(
         .spawn(move || {
             warming.warm();
         })?;
+    let analysis_requests = Arc::new(analysis_request::Requests::new(&config.repo_root));
     let app = server::router(AppState {
         store,
+        analysis_requests,
         hub: Arc::clone(&hub),
         assets,
         commands: {

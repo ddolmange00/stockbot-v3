@@ -32,8 +32,11 @@
   import FlowTab from './FlowTab.svelte';
   import NewsTab from './NewsTab.svelte';
   import OverviewTab from './OverviewTab.svelte';
+  import AnalysisRequestLine from './AnalysisRequestLine.svelte';
   import { InstrumentQuery } from './query.svelte';
   import RelationsTab from './RelationsTab.svelte';
+  import { requestLine } from './request';
+  import { AnalysisRequestTracker } from './requestTracker.svelte';
   import ScenariosTab from './ScenariosTab.svelte';
   import { field, priceText, signedPct } from './view';
 
@@ -94,6 +97,21 @@
     }, BOT_REFRESH_MS);
     return () => clearInterval(timer);
   });
+
+  // 분석이 없거나 오래된 종목은 열면 한 번 분석 생성을 요청하고(§19.1 — 서버 판정 · 세션 안 중복 없음), 끝나면 분석을 다시 받는다.
+  const analysisRequest = new AnalysisRequestTracker(() => {
+    const h = untrack(() => headReq);
+    const s = untrack(() => sectionReq);
+    if (h) head.reload(h);
+    if (s) section.reload(s);
+  });
+  $effect(() => {
+    const m = mkt;
+    const s = symbol;
+    untrack(() => analysisRequest.set(m, s));
+  });
+  $effect(() => () => analysisRequest.stop());
+  const reqLine = $derived(requestLine(analysisRequest.data, analysisRequest.postError, now.minute));
 
   // 일봉 색인이 데워지는 중이면(PARTIAL·NOT_READY, §19) 잠시 뒤 다시 묻는다 — 서버가 뒤에서 데우고 있다(20번까지).
   const CHART_RETRY_MS = 1_500;
@@ -201,9 +219,10 @@
             <span class="px tnum">{priceText(lastBar.close)}</span>
             {#if lastChange !== null}<span class="chg tnum" class:up={lastChange > 0} class:down={lastChange < 0}>{signedPct(lastChange)}</span>{/if}
             <span class="dim tnum">{lastBar.date.slice(5, 7)}.{lastBar.date.slice(8, 10)} 종가{#if field(snap?.value ?? null, 'price_currency')} · {field(snap?.value ?? null, 'price_currency')}{/if}</span>
-          {:else if headData && !headData.content}
-            <span class="dim">{headData.blank_reason ?? '분석 정본 없음'}</span>
+          {:else if headData && !headData.content && reqLine.kind === 'none'}
+            <span class="dim">{headData.blank_reason ?? '분석 없음'}</span>
           {/if}
+          <AnalysisRequestLine line={reqLine} busy={analysisRequest.busy} onretry={() => void analysisRequest.ask()} />
           {#if botData?.current?.price}
             {@const cur = botData.current}
             <span class="dim tnum" class:warn={cur.stale === true} use:tip={cur.blank_reason ?? (cur.as_of ? `러너 기준가 ${kstStamp(cur.as_of, now.minute)}${cur.stale ? ' · 기준 시간 초과' : ''}` : null)}>러너 기준가 {cur.price ? priceText(cur.price) : '—'}</span>

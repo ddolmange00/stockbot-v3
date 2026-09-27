@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""Analysis requests — answer the desk's on-demand analysis requests (종목분석 생성 요청).
+
+    C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\analysis_requests.py
+        [--env-file env\\trade.env] [--watch-seconds 0] [--poll-seconds 3] [--max-per-run 0]
+
+The Rust desk (``stock-surface serve``, ``POST /api/v1/analysis/request``, plan/UI.md §19.1) queues
+one request per instrument the owner opens without an analysis (or with one older than 20 hours) in
+``data/state/analysis_requests.sqlite`` (WAL; schema :data:`DDL` = the server's ``DDL``, compared by
+``tests/unit/test_data_jobs.py`` with its golden). One run of this job:
+
+1. marks requests not finished within 72 hours ``EXPIRED`` (the desk may ask again);
+2. takes the next request — a crashed run's ``RUNNING`` one first, then ``QUEUED`` oldest first — moves
+   it to ``RUNNING`` and runs :func:`write_deep_sections`, the one place the result is produced and
+   stored; the row becomes ``DONE`` (+ the analysis id) or ``FAILED`` (+ the reason in the desk's
+   words);
+3. records its last check in the ``worker`` row (every run, also with nothing to do) — the desk tells
+   "waiting for the job" from "the job is not running" with it.
+
+An empty queue ends at once with no log line (the ``worker`` row only). A run that finds another
+holding the lock ends silently (that run drains the queue). ``--watch-seconds N`` keeps polling every
+``--poll-seconds`` for N seconds before ending, so a request is picked up within seconds instead of at
+the next scheduled start; the analysis itself (tens of seconds per instrument) dominates either way.
+
+Results — :func:`write_deep_sections`: today the analysis producer the batch job runs
+(``scripts/analyze_stock.py`` ``analyze_once`` KR = the account-less ``KIS_QUOTE_*`` client + DART,
+``analyze_us_once`` US = the KIS overseas quote TRs + SEC/Finnhub via
+``produce_us_company_analysis``, through ``company_analysis.live_clients``), which stores the
+instrument page's analysis, then that one instrument's ``company_analysis_scores`` (the batch
+``analysis_scores`` functions). No new analysis logic. When the deep sections move to their new store,
+only that function changes.
+
+No trading authority: no order, no account, no runtime database; the trading names of the credential
+file never enter the process (``_common.producer_settings``).
+
+Exit: 0 = every request answered or nothing to do · 2 = at least one request failed (its row carries
+the reason) · 5 = fenced.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sqlite3
+import sys
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _common import (  # noqa: E402
+    EXIT_OK,
+    EXIT_PROVIDER,
+    JobLog,
+    add_common_arguments,
+    enter_cwd,
+    guarded,
+    producer_settings,
+    single_run,
+)
+
+JOB = "analysis_requests"
+DB_NAME = "analysis_requests.sqlite"
+SCHEMA = "analysis_requests.v1"
+#: The queue's schema — the same text as ``analysis_request.rs`` ``DDL`` (whichever side opens the
+#: file first applies it; the test compares the two).
+DDL = """\
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS requests (
+  request_id TEXT PRIMARY KEY,
+  market TEXT NOT NULL CHECK (market IN ('KR', 'US')),
+  symbol TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('QUEUED', 'RUNNING', 'DONE', 'FAILED', 'EXPIRED')),
+  requested_at_us INTEGER NOT NULL,
+  started_at_us INTEGER,
+  completed_at_us INTEGER,
+  detail TEXT,
+  analysis_id TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS requests_by_instrument ON requests (market, symbol, requested_at_us);
+CREATE INDEX IF NOT EXISTS requests_waiting ON requests (requested_at_us) WHERE state = 'QUEUED';
+CREATE UNIQUE INDEX IF NOT EXISTS requests_one_active ON requests (market, symbol) WHERE state IN ('QUEUED', 'RUNNING');
+CREATE TABLE IF NOT EXISTS worker (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  checked_at_us INTEGER NOT NULL,
+  pid INTEGER NOT NULL,
+  watch_until_us INTEGER,
+  current_request_id TEXT,
+  current_started_at_us INTEGER
+) STRICT;
+INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', 'analysis_requests.v1');
+"""
+#: A request not finished within this window is expired (``analysis_request.rs`` ``WINDOW_HOURS``).
+WINDOW_US = 72 * 3_600 * 1_000_000
+
+
+class Unavailable(Exception):
+    """The analysis cannot run at all (no credential, no quote connection): the reason as said."""
+
+
+class Request(NamedTuple):
+    request_id: str
+    market: str
+    symbol: str
+    state: str
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=f"data_jobs/{JOB}.py", description=__doc__.split("\n")[0])
+    add_common_arguments(parser)
+    parser.add_argument(
+        "--watch-seconds",
+        type=float,
+        default=0.0,
+        help="keep polling the queue this long before ending (default 0 = one pass)",
+    )
+    parser.add_argument(
+        "--poll-seconds", type=float, default=3.0, help="poll interval with --watch-seconds"
+    )
+    parser.add_argument(
+        "--max-per-run",
+        type=int,
+        default=0,
+        help="analyses per run at most (default 0 = until the queue is empty)",
+    )
+    return parser
+
+
+def to_us(moment: datetime) -> int:
+    return int(moment.timestamp() * 1_000_000)
+
+
+# ── the queue ────────────────────────────────────────────────────────────────
+
+
+def open_queue(state_dir: Path) -> sqlite3.Connection:
+    """``<state>/analysis_requests.sqlite`` — created with :data:`DDL` when absent, WAL, autocommit
+    (write transactions are explicit ``BEGIN IMMEDIATE``)."""
+    path = Path(state_dir) / DB_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=2.0, isolation_level=None)
+    mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+    if str(mode).lower() != "wal":
+        conn.close()
+        raise RuntimeError(f"{path}: journal_mode is {mode!r}, expected 'wal'")
+    conn.executescript(DDL)
+    schema = conn.execute("SELECT value FROM meta WHERE key = 'schema'").fetchone()
+    if schema is None or schema[0] != SCHEMA:
+        conn.close()
+        raise RuntimeError(f"{path}: schema {schema and schema[0]!r}, expected {SCHEMA!r}")
+    return conn
+
+
+def expire(conn: sqlite3.Connection, now_us: int) -> int:
+    return conn.execute(
+        "UPDATE requests SET state = 'EXPIRED', completed_at_us = ? "
+        "WHERE state IN ('QUEUED', 'RUNNING') AND requested_at_us < ?",
+        (now_us, now_us - WINDOW_US),
+    ).rowcount
+
+
+def due(conn: sqlite3.Connection, now_us: int, skip: set[str]) -> list[Request]:
+    """Active requests within the window: RUNNING (a crashed run's — this run holds the lock) first,
+    then QUEUED oldest first. ``skip`` = ids this run already answered."""
+    rows = conn.execute(
+        "SELECT request_id, market, symbol, state FROM requests "
+        "WHERE state IN ('QUEUED', 'RUNNING') AND requested_at_us >= ? "
+        "ORDER BY state = 'QUEUED', requested_at_us, request_id",
+        (now_us - WINDOW_US,),
+    ).fetchall()
+    return [Request(*row) for row in rows if row[0] not in skip]
+
+
+def claim(conn: sqlite3.Connection, request: Request, now_us: int) -> bool:
+    """``RUNNING`` + start time, only while it is still active (never a row the desk expired)."""
+    return conn.execute(
+        "UPDATE requests SET state = 'RUNNING', started_at_us = ? "
+        "WHERE request_id = ? AND state IN ('QUEUED', 'RUNNING')",
+        (now_us, request.request_id),
+    ).rowcount == 1
+
+
+def finish(
+    conn: sqlite3.Connection,
+    request_id: str,
+    *,
+    ok: bool,
+    now_us: int,
+    detail: str | None = None,
+    analysis_id: str | None = None,
+) -> None:
+    conn.execute(
+        "UPDATE requests SET state = ?, completed_at_us = ?, detail = ?, analysis_id = ? "
+        "WHERE request_id = ? AND state = 'RUNNING'",
+        ("DONE" if ok else "FAILED", now_us, (detail or "")[:300] or None, analysis_id, request_id),
+    )
+
+
+def heartbeat(
+    conn: sqlite3.Connection,
+    now_us: int,
+    *,
+    watch_until_us: int | None,
+    current: Request | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO worker (id, checked_at_us, pid, watch_until_us, current_request_id, "
+        "current_started_at_us) VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET "
+        "checked_at_us = excluded.checked_at_us, pid = excluded.pid, "
+        "watch_until_us = excluded.watch_until_us, current_request_id = excluded.current_request_id, "
+        "current_started_at_us = excluded.current_started_at_us",
+        (
+            now_us,
+            os.getpid(),
+            watch_until_us,
+            current.request_id if current else None,
+            now_us if current else None,
+        ),
+    )
+
+
+# ── the result: the one place it is produced and stored ──────────────────────
+
+
+def score_instrument(data_root: Path, market: str, symbol: str, now: datetime, log: JobLog) -> str:
+    """That one instrument's ``company_analysis_scores`` (horizon scores, sleeves,
+    ``metric_evaluations`` against every stored analysis of the market) — the batch job's own code."""
+    import analysis_scores
+
+    return analysis_scores.score_symbols(data_root, market, [symbol], now=now, log=log)[symbol]
+
+
+def write_deep_sections(
+    analyze: Callable[[str, str, datetime], str],
+    market: str,
+    symbol: str,
+    now: datetime,
+    data_root: Path,
+    log: JobLog,
+) -> str:
+    """Produce and store one instrument's analysis; return its id. **The one place** that decides
+    what the request produces and where it is stored — today ``analyze`` (the batch producer) writes
+    the instrument page's analysis, then the instrument's scores are recomputed. A score failure
+    leaves the analysis standing (the 30-minute batch scores it again)."""
+    analysis_id = analyze(market, symbol, now)
+    try:
+        outcome = score_instrument(data_root, market, symbol, now, log)
+    except Exception as exc:
+        outcome = f"failed ({type(exc).__name__})"
+    log(f"[{JOB}] {market}:{symbol} scores {outcome}")
+    return analysis_id
+
+
+def live_analyzer_for(settings: Any, missing: str | None, log: JobLog):
+    """``market -> analyze(market, symbol, now) -> analysis_id``: the batch producer through the
+    batch job's clients (``company_analysis.live_clients``), built once per market per run."""
+
+    def build(market: str):
+        if missing:
+            raise Unavailable("분석에 필요한 설정 파일이 없음")
+        import company_analysis  # the batch job, same folder — its producer wiring as is
+
+        try:
+            clients = company_analysis.live_clients(settings, market, log)
+        except Exception as exc:  # authentication or the network, before any analysis
+            raise Unavailable(f"시세 연결 실패({type(exc).__name__})") from exc
+        if clients is None:
+            raise Unavailable("시세 조회 자격증명(계좌 없는 KIS_QUOTE)이 설정되지 않음")
+        analyze_stock = clients["analyze"]
+
+        def analyze(market: str, symbol: str, now: datetime) -> str:
+            if market == "US":
+                receipt = analyze_stock.analyze_us_once(
+                    settings, symbol=symbol, fallback_name=symbol,
+                    quote_client=clients["quote_client"], now=now, project_surface=False,
+                )
+            else:
+                receipt = analyze_stock.analyze_once(
+                    settings, symbol=symbol, fallback_name=symbol,
+                    quote_client=clients["quote_client"],
+                    dart_get_bytes=clients["dart_get_bytes"],
+                    dart_get_json=clients["dart_get_json"], now=now, project_surface=False,
+                    report_discovery_fn=clients["report_discovery_fn"],
+                )
+            return str(receipt["analysis_id"])
+
+        return analyze
+
+    return build
+
+
+# ── the run ──────────────────────────────────────────────────────────────────
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    now_fn: Callable[[], datetime] | None = None,
+    analyzer_for: Callable[[str], Callable[[str, str, datetime], str]] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> int:
+    args = build_parser().parse_args(argv)
+    enter_cwd(args.cwd)
+    from stockbot.shared.paths import resolve_observe_dir, resolve_state_dir
+
+    settings, missing = producer_settings(args.env_file)
+    state_dir = Path(resolve_state_dir(settings))
+    data_root = Path(resolve_observe_dir(settings)).parent
+    clock = now_fn or (lambda: datetime.now(UTC))
+
+    with single_run(state_dir, JOB) as acquired:
+        if not acquired:
+            return EXIT_OK  # the run holding the lock drains the queue (a watch run, or a long one)
+        conn = open_queue(state_dir)
+        try:
+            return _run(args, conn, settings, missing, state_dir, data_root, clock,
+                        analyzer_for, sleep, monotonic)
+        finally:
+            conn.close()
+
+
+def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_for, sleep,
+         monotonic) -> int:
+    log = JobLog(state_dir, JOB)
+    start = monotonic()
+    watch_until_us = (
+        to_us(clock()) + int(args.watch_seconds * 1_000_000) if args.watch_seconds > 0 else None
+    )
+    answered: set[str] = set()
+
+    def expired() -> bool:
+        return monotonic() - start >= args.watch_seconds
+
+    def poll() -> list[Request]:
+        now_us = to_us(clock())
+        expire(conn, now_us)
+        heartbeat(conn, now_us, watch_until_us=watch_until_us)
+        return due(conn, now_us, answered)
+
+    # Nothing to do writes nothing but the worker row: no log line, no producer import.
+    waiting = poll()
+    while not waiting:
+        if expired():
+            return EXIT_OK
+        sleep(max(args.poll_seconds, 0.2))
+        waiting = poll()
+
+    build = analyzer_for or live_analyzer_for(settings, missing, log)
+    analyzers: dict[str, Any] = {}
+
+    def answer(request: Request) -> bool:
+        now = clock()
+        if not claim(conn, request, to_us(now)):
+            return True  # the desk expired it meanwhile: nothing to answer
+        heartbeat(conn, to_us(now), watch_until_us=watch_until_us, current=request)
+        try:
+            analyze = analyzers.get(request.market)
+            if analyze is None:
+                analyze = analyzers[request.market] = build(request.market)
+            analysis_id = write_deep_sections(
+                analyze, request.market, request.symbol, now, data_root, log
+            )
+        except Unavailable as exc:
+            detail = str(exc)
+        except Exception as exc:
+            detail = f"원천 조회·저장 중 멈춤({type(exc).__name__})"
+        else:
+            finish(conn, request.request_id, ok=True, now_us=to_us(clock()),
+                   analysis_id=analysis_id)
+            log(f"[{JOB}] {request.request_id} {request.market}:{request.symbol} done")
+            return True
+        finish(conn, request.request_id, ok=False, now_us=to_us(clock()), detail=detail)
+        log(f"[{JOB}] {request.request_id} {request.market}:{request.symbol} failed — {detail}")
+        return False
+
+    def body(log: JobLog) -> int:
+        nonlocal waiting
+        ran = succeeded = failed = 0
+        while True:
+            if waiting and not (args.max_per_run and ran >= args.max_per_run):
+                request = waiting[0]
+                answered.add(request.request_id)
+                ok = answer(request)
+                ran += 1
+                succeeded += ok
+                failed += not ok
+            elif expired() or (args.max_per_run and ran >= args.max_per_run):
+                break
+            else:
+                sleep(max(args.poll_seconds, 0.2))
+            waiting = poll()
+        log(f"[{JOB}] ran={ran} succeeded={succeeded} failed={failed} left={len(waiting)}")
+        return EXIT_PROVIDER if failed else EXIT_OK
+
+    log(f"[{JOB}] start pid={os.getpid()} due={len(waiting)} watch_seconds={args.watch_seconds:g}")
+    return guarded(JOB, log, body)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

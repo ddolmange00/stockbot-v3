@@ -189,20 +189,26 @@ def run_job(
             log(f"[{job}] skip — another run holds the lock ({lock_name or job})")
             return EXIT_OK
         log(f"[{job}] start pid={os.getpid()} cwd={Path.cwd()}")
-        try:
-            code = body(log)
-        except (LegacyAuthorityRetired, AuthorityProbeError) as exc:
-            log(f"[{job}] FENCED — {type(exc).__name__}: {redact(str(exc))}")
-            return EXIT_FENCED
-        except Exception as exc:
-            log(f"[{job}] FAILED — {type(exc).__name__}: {redact(str(exc))}")
-            return EXIT_PROVIDER
-        retired = retired_modules_loaded()
-        if retired:
-            log(f"[{job}] FENCED — retired legacy modules were imported: {', '.join(retired)}")
-            return EXIT_FENCED
-        log(f"[{job}] done exit={code}")
-        return code
+        return guarded(job, log, body)
+
+
+def guarded(job: str, log: JobLog, body: Callable[[JobLog], int]) -> int:
+    """``body`` under the fence check and the exit-code mapping of :func:`run_job` (the caller
+    already holds the job's lock)."""
+    try:
+        code = body(log)
+    except (LegacyAuthorityRetired, AuthorityProbeError) as exc:
+        log(f"[{job}] FENCED — {type(exc).__name__}: {redact(str(exc))}")
+        return EXIT_FENCED
+    except Exception as exc:
+        log(f"[{job}] FAILED — {type(exc).__name__}: {redact(str(exc))}")
+        return EXIT_PROVIDER
+    retired = retired_modules_loaded()
+    if retired:
+        log(f"[{job}] FENCED — retired legacy modules were imported: {', '.join(retired)}")
+        return EXIT_FENCED
+    log(f"[{job}] done exit={code}")
+    return code
 
 
 def add_common_arguments(parser: argparse.ArgumentParser, *, env_file: bool = True) -> None:
@@ -267,6 +273,7 @@ __all__ = [
     "add_common_arguments",
     "bootstrap_paths",
     "enter_cwd",
+    "guarded",
     "is_trading_name",
     "load_worker_slots",
     "producer_settings",

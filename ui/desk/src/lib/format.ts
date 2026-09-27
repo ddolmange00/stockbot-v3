@@ -46,6 +46,15 @@ export function kstStamp(iso: string, now: number = Date.now()): string {
   return `${pick('month')}.${pick('day')} ${pick('hour')}:${pick('minute')}:${pick('second')}`;
 }
 
+/** 분 단위 KST 시각 "23:10" — 오늘(KST)이 아니면 "09.22 23:10". */
+export function kstHm(iso: string, now: number = Date.now()): string {
+  const d = new Date(iso);
+  const p = dateTimeKst.formatToParts(d);
+  const pick = (t: Intl.DateTimeFormatPartTypes) => p.find((x) => x.type === t)?.value ?? '';
+  const hm = `${pick('hour')}:${pick('minute')}`;
+  return kstDay(d.getTime()) === kstDay(now) ? hm : `${pick('month')}.${pick('day')} ${hm}`;
+}
+
 /** 일봉 거래일 "YYYY-MM-DD" → "09.22"(시각 변환 없음 — 날짜 이름표일 뿐). */
 export function tradeDay(date: string): string {
   return `${date.slice(5, 7)}.${date.slice(8, 10)}`;

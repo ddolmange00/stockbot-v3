@@ -4,6 +4,7 @@ rem Copy to C:\stock\bin\data-job.cmd. Usage: data-job.cmd <job> [job arguments]
 rem   e.g. data-job.cmd surface_refresh
 rem        data-job.cmd market_context --phase session
 rem        data-job.cmd company_analysis --market KR --limit 8
+rem        data-job.cmd analysis_requests --watch-seconds 55
 rem Interpreter lives OUTSIDE the repository: the cutover inventory counts any interpreter under the
 rem legacy root as a legacy candidate (rust/stock-host/README.md "Monday cutover", data jobs).
 rem Every job is idempotent, holds its own lock (an overlapping launch is a logged skip, exit 0) and
