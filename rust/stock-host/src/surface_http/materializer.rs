@@ -45,6 +45,7 @@ use super::hub::Hub;
 use super::market_context::{self, LakeFeatures};
 use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
 use super::runtime::{self, RuntimeConfig, RuntimeRead};
+use super::session_briefs::{self, SessionBriefs};
 use super::system_ext::{self, SystemReader};
 use crate::legacy_import::reports::{Catalog, ReportEntry};
 use crate::legacy_import::rules::OsProcessQuery;
@@ -598,6 +599,8 @@ pub struct Materializer {
     toss: TossReader,
     /// The system page's lake, log and state files (§20).
     system: SystemReader,
+    /// The market-specific session briefs (§15 note 2026-09-27).
+    session_briefs: SessionBriefs,
 }
 
 impl Materializer {
@@ -619,6 +622,7 @@ impl Materializer {
             discover_files: DiscoverFiles::default(),
             toss: TossReader::new(root),
             system: SystemReader::new(root),
+            session_briefs: SessionBriefs::new(root),
         }
     }
 
@@ -733,6 +737,14 @@ impl Materializer {
         ));
         if let Some((_, safety)) = built.iter_mut().find(|(model, _)| *model == Model::Safety) {
             runtime::apply_runner(safety, &runtime_read);
+        }
+        // The briefing's per-market session briefs (§15 note 2026-09-27).
+        self.session_briefs.refresh();
+        if let Some((_, brief)) = built
+            .iter_mut()
+            .find(|(model, _)| *model == Model::Briefing)
+        {
+            session_briefs::apply(brief, &self.session_briefs, now_us);
         }
         for market in runtime::MARKETS {
             if let (Some(auto), Some(account)) =

@@ -115,7 +115,11 @@ export type Domain =
   | 'commandPhase'
   | 'commandBlock'
   | 'commandIntake'
-  | 'rejectReason';
+  | 'rejectReason'
+  // §15 세션 브리핑(시장 탭 × 단계, 계약 메모 2026-09-27)
+  | 'briefPhase'
+  | 'factBasis'
+  | 'inputRole';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -150,6 +154,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SECTION_UNSUPPORTED: '미지원 구획',
     SECTION_SOURCE_DATE_MISMATCH: '원천 날짜 불일치',
     NOT_WIRED: '아직 발행 안 됨',
+    LLM_UNAVAILABLE: 'AI 해설 없음',
+    NO_FACTS: '쓸 사실 없음',
   },
   basis: {
     LATEST_COMPLETED_KR_SESSION: '직전에 끝난 국장 세션',
@@ -692,6 +698,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NASDAQ: '나스닥',
     NYSE: '뉴욕증권거래소',
     AMEX: 'NYSE American',
+    XKRX: '한국거래소 달력',
+    XNYS: '뉴욕증권거래소 달력',
   },
   priceSession: {
     CLOSED_REFERENCE: '장 마감 참조가',
@@ -1011,6 +1019,23 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FUTURE_EVIDENCE: '미래 시각 증거',
     EVIDENCE_PRECEDES_COMMAND: '명령 이전 증거',
     RUNTIME_REFUSED: '러너가 거부',
+  },
+  briefPhase: {
+    PRE: '장전',
+    INTRADAY: '장중',
+    CLOSE: '장마감',
+  },
+  factBasis: {
+    LIVE: '장중 실시간',
+    SESSION_CLOSE: '이 세션 마감',
+    PREV_CLOSE: '전 세션 값',
+    OBSERVED: '관측',
+    SCHEDULED: '예정',
+    RELEASED: '발표됨',
+  },
+  inputRole: {
+    PRIMARY: '이 시장',
+    INPUT: '다른 시장 영향(입력)',
   },
 };
 

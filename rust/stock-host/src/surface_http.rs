@@ -46,6 +46,7 @@ pub mod materializer;
 pub mod models;
 pub mod runtime;
 pub mod server;
+pub mod session_briefs;
 pub mod stack_health;
 pub mod system_ext;
 

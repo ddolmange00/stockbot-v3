@@ -1,0 +1,85 @@
+/**
+ * I 세션 요약 — 탭(통합·국장·미장)마다 다른 브리핑, 단계(장전·장중·장마감) 선택, 서버 지연 판정 그대로.
+ * 입력 = Rust 생산자 골든(`briefing_now_a` · `session_briefs_now_b`, 원천은 Python 생산자가 만든 `sources/session_briefs`).
+ */
+import { describe, expect, it } from 'vitest';
+import sessionBriefsB from '../../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_briefs_now_b.json';
+import { parseBriefing } from '../../data/briefing';
+import { ContractError } from '../../data/contracts';
+import { parseSessionBriefs } from '../../data/sessionBriefs';
+import { fixtureTopic } from '../../fixtures/index';
+import { citation, marketCode, summaryView } from './sessionBrief';
+
+const briefs = parseBriefing(structuredClone(fixtureTopic('a', 'briefing'))).data.session_briefs;
+
+describe('세션 요약 = 탭마다 그 시장의 브리핑', () => {
+  it('통합·국장·미장의 머리 문장이 서로 다르다(같은 글을 세 탭에 돌려 쓰지 않는다)', () => {
+    const heads = (['all', 'KR', 'US'] as const).map((m) => summaryView(briefs, m, null).entry?.brief?.headline?.text);
+    expect(heads.every((h) => typeof h === 'string' && h.length > 0)).toBe(true);
+    expect(new Set(heads).size).toBe(3);
+    expect(marketCode('all')).toBe('ALL');
+  });
+
+  it('기본 단계 = 서버 default_phase, 세션일은 시장 현지 날짜', () => {
+    const kr = summaryView(briefs, 'KR', null);
+    const us = summaryView(briefs, 'US', null);
+    expect([kr.phase, kr.block.session_date]).toEqual(['INTRADAY', '2026-09-23']);
+    expect([us.phase, us.block.session_date]).toEqual(['CLOSE', '2026-09-22']);
+    expect(kr.tone).toBe('ok');
+    expect(kr.metaText).toBe('장중 · 세션 2026-09-23(한국거래소 달력 · KST) · 입력 기준 2026-09-23T01:55:00.000000Z · 없는 원천 1');
+    expect(us.metaText.startsWith('장마감 · 세션 2026-09-22(뉴욕증권거래소 달력 · ET)')).toBe(true);
+    expect(kr.entry?.brief?.header.absent_inputs).toEqual(['국장 러너(섀도)']);
+  });
+
+  it('국장 탭은 국장 입력이 주제이고 미장은 입력 구획으로만 온다', () => {
+    const brief = summaryView(briefs, 'KR', null).entry!.brief!;
+    const roles = Object.fromEntries(brief.inputs.map((i) => [i.input, i.role]));
+    expect(roles.kr_index).toBe('PRIMARY');
+    expect(roles.us_index).toBe('INPUT');
+    expect(roles.us_news).toBeUndefined();
+  });
+
+  it('단계를 고르면 그 단계 — 지난 단계는 서버가 지연으로 판정, 없는 단계는 사유 원문', () => {
+    const pre = summaryView(briefs, 'KR', 'PRE');
+    expect(pre.phase).toBe('PRE');
+    expect(pre.entry?.brief?.stale).toBe(true);
+    expect(pre.entry?.brief?.stale_reason).toContain('09:00:00 KST');
+    expect(pre.tone).toBe('warn');
+    const close = summaryView(briefs, 'KR', 'CLOSE');
+    expect(close.entry?.status).toBe('MISSING');
+    expect(close.entry?.brief).toBeNull();
+    expect(close.entry?.blank_reason).toBeTruthy();
+    expect(close.options.map((o) => o.label)).toEqual(['장전', '장중', '장마감·없음']);
+  });
+
+  it('LLM 이 없던 장전 = 해설 없음 + 사유 + 입력 공백(화면이 문장을 짓지 않는다)', () => {
+    const brief = summaryView(briefs, 'KR', 'PRE').entry!.brief!;
+    expect(brief.status).toBe('LLM_UNAVAILABLE');
+    expect(brief.headline).toBeNull();
+    expect(brief.sections).toEqual([]);
+    expect(brief.status_reason).toContain('ollama');
+    expect(brief.gaps.length).toBeGreaterThan(0);
+    expect(summaryView(briefs, 'KR', 'PRE').metaText).toMatch(/^장전 · 세션 2026-09-23\(한국거래소 달력 · KST\) · .* · AI 해설 없음 · 지연$/);
+  });
+
+  it('인용 사실 = 서버 값·단위·기준 그대로(숫자는 자릿수 구분만)', () => {
+    const brief = summaryView(briefs, 'KR', null).entry!.brief!;
+    const fact = brief.sections.find((s) => s.input === 'kr_index')!.facts[0];
+    expect(citation(fact)).toEqual({ label: 'KOSPI 현재', value: '3,451 pt', basis: '장중 실시간' });
+  });
+
+  it('now_b = 모든 브리핑이 다음 단계를 넘겨 지연', () => {
+    const later = parseSessionBriefs(sessionBriefsB.data, '$.data');
+    for (const code of ['ALL', 'KR', 'US'] as const) {
+      for (const entry of Object.values(later.markets[code].phases)) {
+        if (entry.brief) expect(entry.brief.stale, `${code} ${entry.brief.phase}`).toBe(true);
+      }
+    }
+  });
+
+  it('계약 위반(단계 칸 누락)은 모델 오류로 막는다', () => {
+    const broken = structuredClone(sessionBriefsB.data) as { markets: { KR: { phases: Record<string, unknown> } } };
+    delete broken.markets.KR.phases.INTRADAY;
+    expect(() => parseSessionBriefs(broken, '$.data')).toThrow(ContractError);
+  });
+});

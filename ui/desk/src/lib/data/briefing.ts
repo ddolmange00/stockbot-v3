@@ -12,6 +12,7 @@
  *   JSON 그대로 두고, 화면은 원문 키·값(JSON)으로만 그린다.
  */
 import { SCHEMA } from './contracts';
+import { parseSessionBriefs, type SessionBriefs } from './sessionBriefs';
 import {
   ContractError,
   arr,
@@ -229,6 +230,8 @@ export interface BriefingData {
   header: BriefingHeader;
   gap_forecast: GapForecast;
   session_summary: SessionSummary;
+  /** 시장 탭 × 단계 세션 브리핑(§15 계약 메모 2026-09-27) — I 세션 요약 칸이 탭마다 이 값을 그린다. */
+  session_briefs: SessionBriefs;
   reports: ReportsStatus;
   external: External;
   blank_reason: string | null;
@@ -333,6 +336,7 @@ function parseBriefingData(value: unknown, path: string): BriefingData {
       })),
       blank_reason: blankReasonRequired(s, sp),
     },
+    session_briefs: parseSessionBriefs(has(o, 'session_briefs', path), `${path}.session_briefs`),
     reports: {
       state: stateOrNull(opt(r, 'state'), `${rp}.state`),
       status: strOrNull(has(r, 'status', rp), `${rp}.status`),

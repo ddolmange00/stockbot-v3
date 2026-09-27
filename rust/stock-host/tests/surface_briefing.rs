@@ -27,6 +27,7 @@ use stock_host::surface_http::envelope::SourceFile;
 use stock_host::surface_http::hub::Hub;
 use stock_host::surface_http::materializer::{Materializer, ProcessFacts, now_us};
 use stock_host::surface_http::models::{self, Context, ModelOutput};
+use stock_host::surface_http::session_briefs::{self, SessionBriefs};
 
 fn python() -> Value {
     let text = std::fs::read_to_string(fixtures().join("python_expected.json")).unwrap();
@@ -63,8 +64,14 @@ fn build(importer: &Importer, now: i64) -> Built {
     let s = &importer.sources;
     let names = NameIndex::build(&s.kr_master.outcome, &s.us_master.outcome);
     let view = View::new(&ctx, &names);
+    let mut briefing_out = briefing::briefing(&view);
+    session_briefs::apply(
+        &mut briefing_out,
+        &SessionBriefs::read(importer.root()),
+        now,
+    );
     Built {
-        briefing: briefing::briefing(&view),
+        briefing: briefing_out,
         sector_flow: briefing::sector_flow(&view),
         calendar: briefing::calendar(&view),
         events: briefing::event_radar(&view),

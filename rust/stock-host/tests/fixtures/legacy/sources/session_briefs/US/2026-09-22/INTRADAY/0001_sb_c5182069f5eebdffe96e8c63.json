@@ -1,0 +1,358 @@
+{
+  "schema_version": "session_brief.v1",
+  "brief_id": "sb_c5182069f5eebdffe96e8c63",
+  "market": "US",
+  "phase": "INTRADAY",
+  "session_date": "2026-09-22",
+  "sequence": 1,
+  "generated_at": "2026-09-22T16:00:00Z",
+  "clock": {
+    "now": "2026-09-22T16:00:00Z",
+    "timezone": "America/New_York",
+    "calendar": "XNYS",
+    "session_open": "2026-09-22T13:30:00Z",
+    "session_close": "2026-09-22T20:00:00Z",
+    "previous_session": "2026-09-21",
+    "next_session": "2026-09-23",
+    "window_start": "2026-09-22T13:30:00Z",
+    "valid_until": "2026-09-22T20:00:00Z"
+  },
+  "status": "PRODUCED",
+  "status_reason": null,
+  "explanation": {
+    "headline": {
+      "text": "미장 장중 시험 해설 — 사실 14건",
+      "fact_ids": [
+        "us_index.spy_current"
+      ]
+    },
+    "sections": [
+      {
+        "input": "us_index",
+        "label": "미장 지수(ETF)·시장 폭",
+        "text": "us_index 구획 시험 해설 — 인용 us_index.spy_current",
+        "fact_ids": [
+          "us_index.spy_current",
+          "us_index.spy_change_pct"
+        ]
+      },
+      {
+        "input": "us_sentiment",
+        "label": "미장 공포·탐욕",
+        "text": "us_sentiment 구획 시험 해설 — 인용 us_sentiment.us_mkt_fear_greed_cnn",
+        "fact_ids": [
+          "us_sentiment.us_mkt_fear_greed_cnn"
+        ]
+      },
+      {
+        "input": "us_sectors",
+        "label": "미장 업종(섹터 ETF)",
+        "text": "us_sectors 구획 시험 해설 — 인용 us_sectors.xlk",
+        "fact_ids": [
+          "us_sectors.xlk",
+          "us_sectors.xlf"
+        ]
+      },
+      {
+        "input": "us_news",
+        "label": "미장 뉴스(제목)",
+        "text": "us_news 구획 시험 해설 — 인용 us_news.1",
+        "fact_ids": [
+          "us_news.1"
+        ]
+      },
+      {
+        "input": "us_disclosures",
+        "label": "미장 SEC 제출(관심종목)",
+        "text": "us_disclosures 구획 시험 해설 — 인용 us_disclosures.1",
+        "fact_ids": [
+          "us_disclosures.1"
+        ]
+      },
+      {
+        "input": "us_calendar",
+        "label": "미장 일정(경제지표·실적)",
+        "text": "us_calendar 구획 시험 해설 — 인용 us_calendar.macro_1",
+        "fact_ids": [
+          "us_calendar.macro_1",
+          "us_calendar.earn_FDX"
+        ]
+      }
+    ],
+    "next_watch": {
+      "text": "다음 확인 항목 시험 문장",
+      "fact_ids": [
+        "us_index.spy_current"
+      ]
+    },
+    "caveats": "시험용 고정 답 — 실제 모델 출력 아님"
+  },
+  "facts": [
+    {
+      "fact_id": "us_index.spy_current",
+      "input": "us_index",
+      "label": "S&P500(SPY) 가격",
+      "value": 671.2,
+      "unit": "USD",
+      "as_of": "2026-09-22T15:59:00Z",
+      "basis": "LIVE",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_index.spy_change_pct",
+      "input": "us_index",
+      "label": "S&P500(SPY) 전일 대비",
+      "value": 0.78,
+      "unit": "%",
+      "as_of": "2026-09-22T15:59:00Z",
+      "basis": "LIVE",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_index.qqq_current",
+      "input": "us_index",
+      "label": "나스닥100(QQQ) 가격",
+      "value": 602.4,
+      "unit": "USD",
+      "as_of": "2026-09-22T15:59:00Z",
+      "basis": "LIVE",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_index.qqq_change_pct",
+      "input": "us_index",
+      "label": "나스닥100(QQQ) 전일 대비",
+      "value": 1.19,
+      "unit": "%",
+      "as_of": "2026-09-22T15:59:00Z",
+      "basis": "LIVE",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_index.dia_current",
+      "input": "us_index",
+      "label": "다우(DIA) 가격",
+      "value": 461.0,
+      "unit": "USD",
+      "as_of": "2026-09-22T15:59:00Z",
+      "basis": "LIVE",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_index.dia_change_pct",
+      "input": "us_index",
+      "label": "다우(DIA) 전일 대비",
+      "value": 0.02,
+      "unit": "%",
+      "as_of": "2026-09-22T15:59:00Z",
+      "basis": "LIVE",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
+      "input": "us_sentiment",
+      "label": "CNN 공포·탐욕 지수(2026-09-21)",
+      "value": 44.9,
+      "unit": "점",
+      "as_of": "2026-09-21",
+      "basis": "PREV_CLOSE",
+      "source": "lake features MKT:US"
+    },
+    {
+      "fact_id": "us_sectors.xlk",
+      "input": "us_sectors",
+      "label": "기술(XLK) 등락",
+      "value": 1.42,
+      "unit": "%",
+      "as_of": "2026-09-22T15:55:00Z",
+      "basis": "LIVE",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_sectors.xlf",
+      "input": "us_sectors",
+      "label": "금융(XLF) 등락",
+      "value": 0.12,
+      "unit": "%",
+      "as_of": "2026-09-22T15:55:00Z",
+      "basis": "LIVE",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_sectors.xle",
+      "input": "us_sectors",
+      "label": "에너지(XLE) 등락",
+      "value": -1.1,
+      "unit": "%",
+      "as_of": "2026-09-22T15:55:00Z",
+      "basis": "LIVE",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_news.1",
+      "input": "us_news",
+      "label": "기사 제목(Reuters)",
+      "value": "Chipmakers extend rally on data-center orders",
+      "unit": null,
+      "as_of": "2026-09-22T15:10:00Z",
+      "basis": "OBSERVED",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_disclosures.1",
+      "input": "us_disclosures",
+      "label": "NVIDIA(NVDA) 주요 사건 · 중요도 MEDIUM",
+      "value": "8-K · NVDA",
+      "unit": null,
+      "as_of": "2026-09-22T15:00:00Z",
+      "basis": "OBSERVED",
+      "source": "data/observe/watchlist_disclosures.json"
+    },
+    {
+      "fact_id": "us_calendar.macro_1",
+      "input": "us_calendar",
+      "label": "경제지표(index)",
+      "value": {
+        "지표": "Consumer confidence",
+        "발표": 101.2,
+        "이전": 98.7,
+        "설문 예상": 99.5
+      },
+      "unit": "index",
+      "as_of": "2026-09-22T14:00:00Z",
+      "basis": "RELEASED",
+      "source": "data/state/us_market_brief.json"
+    },
+    {
+      "fact_id": "us_calendar.earn_FDX",
+      "input": "us_calendar",
+      "label": "실적 발표(amc)",
+      "value": "FDX",
+      "unit": null,
+      "as_of": "2026-09-22",
+      "basis": "SCHEDULED",
+      "source": "data/state/us_market_brief.json"
+    }
+  ],
+  "inputs": [
+    {
+      "input": "us_index",
+      "label": "미장 지수(ETF)·시장 폭",
+      "role": "PRIMARY",
+      "status": "OK",
+      "as_of": "2026-09-22T15:59:00Z",
+      "source": "data/state/us_market_brief.json",
+      "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+      "fact_count": 6
+    },
+    {
+      "input": "us_sentiment",
+      "label": "미장 공포·탐욕",
+      "role": "PRIMARY",
+      "status": "OK",
+      "as_of": "2026-09-21T00:00:00Z",
+      "source": "lake features MKT:US",
+      "reason": "장중 실시간 값 미수집 — 전 세션 종가만 참고로 씀",
+      "fact_count": 1
+    },
+    {
+      "input": "us_sectors",
+      "label": "미장 업종(섹터 ETF)",
+      "role": "PRIMARY",
+      "status": "OK",
+      "as_of": "2026-09-22T15:55:00Z",
+      "source": "data/state/us_market_brief.json",
+      "reason": null,
+      "fact_count": 3
+    },
+    {
+      "input": "us_news",
+      "label": "미장 뉴스(제목)",
+      "role": "PRIMARY",
+      "status": "OK",
+      "as_of": "2026-09-22T15:55:00Z",
+      "source": "data/state/us_market_brief.json",
+      "reason": "기사 본문 미수집 — 제목만",
+      "fact_count": 1
+    },
+    {
+      "input": "us_disclosures",
+      "label": "미장 SEC 제출(관심종목)",
+      "role": "PRIMARY",
+      "status": "OK",
+      "as_of": "2026-09-22T15:55:00Z",
+      "source": "data/observe/watchlist_disclosures.json",
+      "reason": "공시 본문 해석 없음 — 제목·분류만",
+      "fact_count": 1
+    },
+    {
+      "input": "us_calendar",
+      "label": "미장 일정(경제지표·실적)",
+      "role": "PRIMARY",
+      "status": "OK",
+      "as_of": "2026-09-22T15:55:00Z",
+      "source": "data/state/us_market_brief.json",
+      "reason": null,
+      "fact_count": 2
+    },
+    {
+      "input": "us_runner",
+      "label": "미장 러너(섀도)",
+      "role": "PRIMARY",
+      "status": "MISSING",
+      "as_of": null,
+      "source": "runtime.sqlite",
+      "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+      "fact_count": 0
+    }
+  ],
+  "gaps": [
+    {
+      "input": "us_index",
+      "label": "미장 지수(ETF)·시장 폭",
+      "status": "PARTIAL",
+      "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+      "as_of": "2026-09-22T15:59:00Z"
+    },
+    {
+      "input": "us_sentiment",
+      "label": "미장 공포·탐욕",
+      "status": "PARTIAL",
+      "reason": "장중 실시간 값 미수집 — 전 세션 종가만 참고로 씀",
+      "as_of": "2026-09-21T00:00:00Z"
+    },
+    {
+      "input": "us_news",
+      "label": "미장 뉴스(제목)",
+      "status": "PARTIAL",
+      "reason": "기사 본문 미수집 — 제목만",
+      "as_of": "2026-09-22T15:55:00Z"
+    },
+    {
+      "input": "us_disclosures",
+      "label": "미장 SEC 제출(관심종목)",
+      "status": "PARTIAL",
+      "reason": "공시 본문 해석 없음 — 제목·분류만",
+      "as_of": "2026-09-22T15:55:00Z"
+    },
+    {
+      "input": "us_runner",
+      "label": "미장 러너(섀도)",
+      "status": "MISSING",
+      "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+      "as_of": null
+    }
+  ],
+  "ai": {
+    "model": "fixture-llm",
+    "prompt_revision": "session-brief-v1",
+    "generated_at": "2026-09-22T16:00:00Z"
+  },
+  "facts_fingerprint": "5c8223d5b2d0e4e9fec77c38f659385b25c3e133cf740d25356f477cf87b7d89",
+  "supersedes": {
+    "session_date": "2026-09-22",
+    "phase": "PRE",
+    "brief_id": "sb_bcfa50b180168150acbc9ce6"
+  },
+  "authority": "EXPLANATION_ONLY"
+}

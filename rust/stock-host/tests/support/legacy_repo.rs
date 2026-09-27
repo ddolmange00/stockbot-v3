@@ -76,7 +76,21 @@ impl LegacyRepo {
         for source in SourceId::ALL {
             repo.install(source);
         }
+        repo.install_session_briefs();
         repo
+    }
+
+    /// Copies `sources/session_briefs` (the per-market session briefs,
+    /// `gen_session_briefs.py`) to `data/state/session_briefs` — a store read
+    /// outside the importer's source table (`surface_http::session_briefs`).
+    pub fn install_session_briefs(&self) {
+        let from = fixtures().join("sources").join("session_briefs");
+        if from.is_dir() {
+            copy_tree(
+                &from,
+                &self.0.join(stock_host::surface_http::session_briefs::DIR),
+            );
+        }
     }
 
     /// Copies the fixture of `source` into place. The export's

@@ -1,0 +1,2071 @@
+{
+  "data": {
+    "markets": {
+      "ALL": {
+        "blank_reason": null,
+        "default_phase": "PRE",
+        "market": "ALL",
+        "phases": {
+          "CLOSE": {
+            "blank_reason": "이 단계 브리핑 없음 — 생산 전",
+            "brief": null,
+            "status": "MISSING"
+          },
+          "INTRADAY": {
+            "blank_reason": "이 단계 브리핑 없음 — 생산 전",
+            "brief": null,
+            "status": "MISSING"
+          },
+          "PRE": {
+            "blank_reason": null,
+            "brief": {
+              "ai": {
+                "generated_at": "2026-09-22T23:45:00.000000Z",
+                "model": "fixture-llm",
+                "prompt_revision": "session-brief-v1"
+              },
+              "authority": "EXPLANATION_ONLY",
+              "brief_id": "sb_17497a4ce26d3bf7139eff07",
+              "caveats": "시험용 고정 답 — 실제 모델 출력 아님",
+              "gaps": [
+                {
+                  "as_of": "2026-09-22T20:00:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "input": "kr_runner",
+                  "label": "국장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "status": "MISSING"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "input": "us_runner",
+                  "label": "미장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "status": "MISSING"
+                }
+              ],
+              "generated_at": "2026-09-22T23:45:00.000000Z",
+              "header": {
+                "absent_input_count": 2,
+                "absent_inputs": [
+                  "국장 러너(섀도)",
+                  "미장 러너(섀도)"
+                ],
+                "calendar": "XKRX",
+                "generated_at": "2026-09-22T23:45:00.000000Z",
+                "inputs_as_of": "2026-09-22T23:40:00.000000Z",
+                "session_date": "2026-09-23",
+                "stale_input_count": 0,
+                "stale_inputs": [],
+                "timezone": "Asia/Seoul"
+              },
+              "headline": {
+                "facts": [
+                  {
+                    "as_of": null,
+                    "as_of_date": "2026-09-22",
+                    "basis": "SESSION_CLOSE",
+                    "fact_id": "kr_index.kr_mkt_kospi",
+                    "input": "kr_index",
+                    "label": "KOSPI 종가(2026-09-22)",
+                    "source": "lake features MKT:KR",
+                    "unit": "pt",
+                    "value": 3432.8
+                  }
+                ],
+                "text": "통합 장전 시험 해설 — 사실 27건"
+              },
+              "inputs": [
+                {
+                  "as_of": "2026-09-22T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 5,
+                  "input": "kr_index",
+                  "label": "국장 지수·변동성·시장 폭",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T20:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 9,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T23:40:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 3,
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T07:30:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 6,
+                  "input": "kr_sectors",
+                  "label": "국장 업종 상대강도",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T15:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "kr_calendar",
+                  "label": "국장 일정(경제지표·실적)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T23:40:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 2,
+                  "input": "us_calendar",
+                  "label": "미장 일정(경제지표·실적)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "fact_count": 0,
+                  "input": "kr_runner",
+                  "label": "국장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "role": "PRIMARY",
+                  "status": "MISSING"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "fact_count": 0,
+                  "input": "us_runner",
+                  "label": "미장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "role": "PRIMARY",
+                  "status": "MISSING"
+                }
+              ],
+              "market": "ALL",
+              "next_watch": {
+                "facts": [
+                  {
+                    "as_of": null,
+                    "as_of_date": "2026-09-22",
+                    "basis": "SESSION_CLOSE",
+                    "fact_id": "kr_index.kr_mkt_kospi",
+                    "input": "kr_index",
+                    "label": "KOSPI 종가(2026-09-22)",
+                    "source": "lake features MKT:KR",
+                    "unit": "pt",
+                    "value": 3432.8
+                  }
+                ],
+                "text": "다음 확인 항목 시험 문장"
+              },
+              "phase": "PRE",
+              "sections": [
+                {
+                  "facts": [
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "kr_index.kr_mkt_kospi",
+                      "input": "kr_index",
+                      "label": "KOSPI 종가(2026-09-22)",
+                      "source": "lake features MKT:KR",
+                      "unit": "pt",
+                      "value": 3432.8
+                    },
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "kr_index.kr_mkt_kospi_change_pct",
+                      "input": "kr_index",
+                      "label": "KOSPI 전일 대비(2026-09-22)",
+                      "source": "lake features MKT:KR",
+                      "unit": "%",
+                      "value": 0.93
+                    }
+                  ],
+                  "input": "kr_index",
+                  "label": "국장 지수·변동성·시장 폭",
+                  "text": "kr_index 구획 시험 해설 — 인용 kr_index.kr_mkt_kospi"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T20:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_index.spy_current",
+                      "input": "us_index",
+                      "label": "S&P500(SPY) 가격",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "USD",
+                      "value": 671.2
+                    },
+                    {
+                      "as_of": "2026-09-22T20:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_index.spy_change_pct",
+                      "input": "us_index",
+                      "label": "S&P500(SPY) 전일 대비",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 0.48
+                    }
+                  ],
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "text": "us_index 구획 시험 해설 — 인용 us_index.spy_current"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
+                      "input": "us_sentiment",
+                      "label": "CNN 공포·탐욕 지수(2026-09-22)",
+                      "source": "lake features MKT:US",
+                      "unit": "점",
+                      "value": 51.3
+                    }
+                  ],
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "text": "us_sentiment 구획 시험 해설 — 인용 us_sentiment.us_mkt_fear_greed_cnn"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T23:40:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sectors.xlk",
+                      "input": "us_sectors",
+                      "label": "기술(XLK) 등락",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 1.42
+                    },
+                    {
+                      "as_of": "2026-09-22T23:40:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sectors.xlf",
+                      "input": "us_sectors",
+                      "label": "금융(XLF) 등락",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 0.12
+                    }
+                  ],
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "text": "us_sectors 구획 시험 해설 — 인용 us_sectors.xlk"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "kr_sectors.1_rs_pct",
+                      "input": "kr_sectors",
+                      "label": "전기·전자 시장 대비 상대강도(순위 1/3, 기준일 2026-09-22)",
+                      "source": "data/observe/sector_rs_snapshot_KR.json",
+                      "unit": "%p",
+                      "value": 3.1
+                    },
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "kr_sectors.1_cap_weighted_return_pct",
+                      "input": "kr_sectors",
+                      "label": "전기·전자 시총가중 수익률(순위 1/3, 기준일 2026-09-22)",
+                      "source": "data/observe/sector_rs_snapshot_KR.json",
+                      "unit": "%",
+                      "value": 4.0
+                    }
+                  ],
+                  "input": "kr_sectors",
+                  "label": "국장 업종 상대강도",
+                  "text": "kr_sectors 구획 시험 해설 — 인용 kr_sectors.1_rs_pct"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-23T03:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SCHEDULED",
+                      "fact_id": "kr_calendar.macro_1",
+                      "input": "kr_calendar",
+                      "label": "경제지표 발표 예정(관세청)",
+                      "source": "data/state/kr_macro_calendar.json",
+                      "unit": null,
+                      "value": "9월 1~20일 수출입 현황"
+                    }
+                  ],
+                  "input": "kr_calendar",
+                  "label": "국장 일정(경제지표·실적)",
+                  "text": "kr_calendar 구획 시험 해설 — 인용 kr_calendar.macro_1"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-23T12:30:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SCHEDULED",
+                      "fact_id": "us_calendar.macro_1",
+                      "input": "us_calendar",
+                      "label": "경제지표(%)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": {
+                        "설문 예상": 3.1,
+                        "지표": "GDP (third estimate)"
+                      }
+                    },
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-23",
+                      "basis": "SCHEDULED",
+                      "fact_id": "us_calendar.earn_MU",
+                      "input": "us_calendar",
+                      "label": "실적 발표(amc)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": null,
+                      "value": "MU"
+                    }
+                  ],
+                  "input": "us_calendar",
+                  "label": "미장 일정(경제지표·실적)",
+                  "text": "us_calendar 구획 시험 해설 — 인용 us_calendar.macro_1"
+                }
+              ],
+              "sequence": 1,
+              "session_date": "2026-09-23",
+              "stale": true,
+              "stale_reason": "다음 단계 시작(2026-09-23 09:00:00 KST) 지남 — 이 브리핑은 그 전 단계 기준",
+              "status": "PRODUCED",
+              "status_reason": null,
+              "supersedes": null,
+              "valid_until": "2026-09-23T00:00:00.000000Z"
+            },
+            "status": "OK"
+          }
+        },
+        "session_date": "2026-09-23"
+      },
+      "KR": {
+        "blank_reason": null,
+        "default_phase": "INTRADAY",
+        "market": "KR",
+        "phases": {
+          "CLOSE": {
+            "blank_reason": "이 단계 브리핑 없음 — 생산 전",
+            "brief": null,
+            "status": "MISSING"
+          },
+          "INTRADAY": {
+            "blank_reason": null,
+            "brief": {
+              "ai": {
+                "generated_at": "2026-09-23T02:00:00.000000Z",
+                "model": "fixture-llm",
+                "prompt_revision": "session-brief-v1"
+              },
+              "authority": "EXPLANATION_ONLY",
+              "brief_id": "sb_2779b9dcc3671ebcf912bf37",
+              "caveats": "시험용 고정 답 — 실제 모델 출력 아님",
+              "gaps": [
+                {
+                  "as_of": "2026-09-22T20:00:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-23T01:55:00.000000Z",
+                  "as_of_date": null,
+                  "input": "kr_news",
+                  "label": "국장 시장 뉴스(제목)",
+                  "reason": "기사 본문 미수집 — 제목만",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-23T01:55:00.000000Z",
+                  "as_of_date": null,
+                  "input": "kr_disclosures",
+                  "label": "국장 공시(관심종목)",
+                  "reason": "공시 본문 해석 없음 — 제목·분류만",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "input": "kr_runner",
+                  "label": "국장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "status": "MISSING"
+                }
+              ],
+              "generated_at": "2026-09-23T02:00:00.000000Z",
+              "header": {
+                "absent_input_count": 1,
+                "absent_inputs": [
+                  "국장 러너(섀도)"
+                ],
+                "calendar": "XKRX",
+                "generated_at": "2026-09-23T02:00:00.000000Z",
+                "inputs_as_of": "2026-09-23T01:55:00.000000Z",
+                "session_date": "2026-09-23",
+                "stale_input_count": 0,
+                "stale_inputs": [],
+                "timezone": "Asia/Seoul"
+              },
+              "headline": {
+                "facts": [
+                  {
+                    "as_of": "2026-09-23T01:55:00.000000Z",
+                    "as_of_date": null,
+                    "basis": "LIVE",
+                    "fact_id": "kr_index.kr_mkt_kospi_last",
+                    "input": "kr_index",
+                    "label": "KOSPI 현재",
+                    "source": "lake features MKT:KR",
+                    "unit": "pt",
+                    "value": 3451.0
+                  }
+                ],
+                "text": "국장 장중 시험 해설 — 사실 33건"
+              },
+              "inputs": [
+                {
+                  "as_of": "2026-09-22T20:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 9,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "role": "INPUT",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "reason": null,
+                  "role": "INPUT",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-23T01:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 3,
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "reason": null,
+                  "role": "INPUT",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-23T01:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 7,
+                  "input": "kr_index",
+                  "label": "국장 지수·변동성·시장 폭",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T07:30:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 6,
+                  "input": "kr_sectors",
+                  "label": "국장 업종 상대강도",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T06:40:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 4,
+                  "input": "kr_flows",
+                  "label": "국장 업종별 투자자 수급",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-23T01:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "kr_news",
+                  "label": "국장 시장 뉴스(제목)",
+                  "reason": "기사 본문 미수집 — 제목만",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-23T01:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "kr_disclosures",
+                  "label": "국장 공시(관심종목)",
+                  "reason": "공시 본문 해석 없음 — 제목·분류만",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T15:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "kr_calendar",
+                  "label": "국장 일정(경제지표·실적)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "fact_count": 0,
+                  "input": "kr_runner",
+                  "label": "국장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "role": "PRIMARY",
+                  "status": "MISSING"
+                }
+              ],
+              "market": "KR",
+              "next_watch": {
+                "facts": [
+                  {
+                    "as_of": "2026-09-23T01:55:00.000000Z",
+                    "as_of_date": null,
+                    "basis": "LIVE",
+                    "fact_id": "kr_index.kr_mkt_kospi_last",
+                    "input": "kr_index",
+                    "label": "KOSPI 현재",
+                    "source": "lake features MKT:KR",
+                    "unit": "pt",
+                    "value": 3451.0
+                  }
+                ],
+                "text": "다음 확인 항목 시험 문장"
+              },
+              "phase": "INTRADAY",
+              "sections": [
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T20:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_index.spy_current",
+                      "input": "us_index",
+                      "label": "S&P500(SPY) 가격",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "USD",
+                      "value": 671.2
+                    },
+                    {
+                      "as_of": "2026-09-22T20:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_index.spy_change_pct",
+                      "input": "us_index",
+                      "label": "S&P500(SPY) 전일 대비",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 0.48
+                    }
+                  ],
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "text": "us_index 구획 시험 해설 — 인용 us_index.spy_current"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
+                      "input": "us_sentiment",
+                      "label": "CNN 공포·탐욕 지수(2026-09-22)",
+                      "source": "lake features MKT:US",
+                      "unit": "점",
+                      "value": 51.3
+                    }
+                  ],
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "text": "us_sentiment 구획 시험 해설 — 인용 us_sentiment.us_mkt_fear_greed_cnn"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-23T01:55:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sectors.xlk",
+                      "input": "us_sectors",
+                      "label": "기술(XLK) 등락",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 1.42
+                    },
+                    {
+                      "as_of": "2026-09-23T01:55:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sectors.xlf",
+                      "input": "us_sectors",
+                      "label": "금융(XLF) 등락",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 0.12
+                    }
+                  ],
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "text": "us_sectors 구획 시험 해설 — 인용 us_sectors.xlk"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-23T01:55:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "LIVE",
+                      "fact_id": "kr_index.kr_mkt_kospi_last",
+                      "input": "kr_index",
+                      "label": "KOSPI 현재",
+                      "source": "lake features MKT:KR",
+                      "unit": "pt",
+                      "value": 3451.0
+                    },
+                    {
+                      "as_of": "2026-09-23T01:55:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "LIVE",
+                      "fact_id": "kr_index.kr_mkt_kosdaq_last",
+                      "input": "kr_index",
+                      "label": "KOSDAQ 현재",
+                      "source": "lake features MKT:KR",
+                      "unit": "pt",
+                      "value": 869.9
+                    }
+                  ],
+                  "input": "kr_index",
+                  "label": "국장 지수·변동성·시장 폭",
+                  "text": "kr_index 구획 시험 해설 — 인용 kr_index.kr_mkt_kospi_last"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "PREV_CLOSE",
+                      "fact_id": "kr_sectors.1_rs_pct",
+                      "input": "kr_sectors",
+                      "label": "전기·전자 시장 대비 상대강도(순위 1/3, 기준일 2026-09-22)",
+                      "source": "data/observe/sector_rs_snapshot_KR.json",
+                      "unit": "%p",
+                      "value": 3.1
+                    },
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "PREV_CLOSE",
+                      "fact_id": "kr_sectors.1_cap_weighted_return_pct",
+                      "input": "kr_sectors",
+                      "label": "전기·전자 시총가중 수익률(순위 1/3, 기준일 2026-09-22)",
+                      "source": "data/observe/sector_rs_snapshot_KR.json",
+                      "unit": "%",
+                      "value": 4.0
+                    }
+                  ],
+                  "input": "kr_sectors",
+                  "label": "국장 업종 상대강도",
+                  "text": "kr_sectors 구획 시험 해설 — 인용 kr_sectors.1_rs_pct"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "PREV_CLOSE",
+                      "fact_id": "kr_flows.0013_foreign_net",
+                      "input": "kr_flows",
+                      "label": "전기·전자 외국인 순매수(2026-09-22)",
+                      "source": "data/observe/sector_flow_snapshot_KR.json",
+                      "unit": "백만원",
+                      "value": 125000.0
+                    },
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "PREV_CLOSE",
+                      "fact_id": "kr_flows.0013_institution_net",
+                      "input": "kr_flows",
+                      "label": "전기·전자 기관 순매수(2026-09-22)",
+                      "source": "data/observe/sector_flow_snapshot_KR.json",
+                      "unit": "백만원",
+                      "value": -3000.0
+                    }
+                  ],
+                  "input": "kr_flows",
+                  "label": "국장 업종별 투자자 수급",
+                  "text": "kr_flows 구획 시험 해설 — 인용 kr_flows.0013_foreign_net"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-23T00:20:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "OBSERVED",
+                      "fact_id": "kr_news.1",
+                      "input": "kr_news",
+                      "label": "기사 제목(뉴스1)",
+                      "source": "data/state/kr_market_news.json",
+                      "unit": null,
+                      "value": "원/달러 환율 1,380원대 하락 출발"
+                    }
+                  ],
+                  "input": "kr_news",
+                  "label": "국장 시장 뉴스(제목)",
+                  "text": "kr_news 구획 시험 해설 — 인용 kr_news.1"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-23T00:30:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "OBSERVED",
+                      "fact_id": "kr_disclosures.1",
+                      "input": "kr_disclosures",
+                      "label": "삼성전자(005930) 자사주 · 중요도 HIGH",
+                      "source": "data/observe/watchlist_disclosures.json",
+                      "unit": null,
+                      "value": "주요사항보고서(자기주식취득결정)"
+                    }
+                  ],
+                  "input": "kr_disclosures",
+                  "label": "국장 공시(관심종목)",
+                  "text": "kr_disclosures 구획 시험 해설 — 인용 kr_disclosures.1"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-23T03:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SCHEDULED",
+                      "fact_id": "kr_calendar.macro_1",
+                      "input": "kr_calendar",
+                      "label": "경제지표 발표 예정(관세청)",
+                      "source": "data/state/kr_macro_calendar.json",
+                      "unit": null,
+                      "value": "9월 1~20일 수출입 현황"
+                    }
+                  ],
+                  "input": "kr_calendar",
+                  "label": "국장 일정(경제지표·실적)",
+                  "text": "kr_calendar 구획 시험 해설 — 인용 kr_calendar.macro_1"
+                }
+              ],
+              "sequence": 1,
+              "session_date": "2026-09-23",
+              "stale": false,
+              "stale_reason": null,
+              "status": "PRODUCED",
+              "status_reason": null,
+              "supersedes": {
+                "brief_id": "sb_f7d9ef06f378316fcde1f768",
+                "phase": "PRE",
+                "session_date": "2026-09-23"
+              },
+              "valid_until": "2026-09-23T06:30:00.000000Z"
+            },
+            "status": "OK"
+          },
+          "PRE": {
+            "blank_reason": null,
+            "brief": {
+              "ai": null,
+              "authority": "EXPLANATION_ONLY",
+              "brief_id": "sb_f7d9ef06f378316fcde1f768",
+              "caveats": null,
+              "gaps": [
+                {
+                  "as_of": "2026-09-22T20:00:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-22T23:35:00.000000Z",
+                  "as_of_date": null,
+                  "input": "kr_news",
+                  "label": "국장 시장 뉴스(제목)",
+                  "reason": "기사 본문 미수집 — 제목만",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-22T23:35:00.000000Z",
+                  "as_of_date": null,
+                  "input": "kr_disclosures",
+                  "label": "국장 공시(관심종목)",
+                  "reason": "이 단계 창 안의 관심종목 공시 없음",
+                  "status": "EMPTY"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "input": "kr_runner",
+                  "label": "국장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "status": "MISSING"
+                }
+              ],
+              "generated_at": "2026-09-22T23:40:00.000000Z",
+              "header": {
+                "absent_input_count": 2,
+                "absent_inputs": [
+                  "국장 공시(관심종목)",
+                  "국장 러너(섀도)"
+                ],
+                "calendar": "XKRX",
+                "generated_at": "2026-09-22T23:40:00.000000Z",
+                "inputs_as_of": "2026-09-22T23:35:00.000000Z",
+                "session_date": "2026-09-23",
+                "stale_input_count": 0,
+                "stale_inputs": [],
+                "timezone": "Asia/Seoul"
+              },
+              "headline": null,
+              "inputs": [
+                {
+                  "as_of": "2026-09-22T20:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 9,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "role": "INPUT",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "reason": null,
+                  "role": "INPUT",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T23:35:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 3,
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "reason": null,
+                  "role": "INPUT",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 5,
+                  "input": "kr_index",
+                  "label": "국장 지수·변동성·시장 폭",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T07:30:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 6,
+                  "input": "kr_sectors",
+                  "label": "국장 업종 상대강도",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T06:40:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 4,
+                  "input": "kr_flows",
+                  "label": "국장 업종별 투자자 수급",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T23:35:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "kr_news",
+                  "label": "국장 시장 뉴스(제목)",
+                  "reason": "기사 본문 미수집 — 제목만",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T23:35:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 0,
+                  "input": "kr_disclosures",
+                  "label": "국장 공시(관심종목)",
+                  "reason": "이 단계 창 안의 관심종목 공시 없음",
+                  "role": "PRIMARY",
+                  "status": "EMPTY"
+                },
+                {
+                  "as_of": "2026-09-22T15:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "kr_calendar",
+                  "label": "국장 일정(경제지표·실적)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "fact_count": 0,
+                  "input": "kr_runner",
+                  "label": "국장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "role": "PRIMARY",
+                  "status": "MISSING"
+                }
+              ],
+              "market": "KR",
+              "next_watch": null,
+              "phase": "PRE",
+              "sections": [],
+              "sequence": 1,
+              "session_date": "2026-09-23",
+              "stale": true,
+              "stale_reason": "다음 단계 시작(2026-09-23 09:00:00 KST) 지남 — 이 브리핑은 그 전 단계 기준",
+              "status": "LLM_UNAVAILABLE",
+              "status_reason": "AI 해설 생성 실패 — ConnectionError: ollama 연결 거부(생성기 — LLM 꺼짐 흉내)",
+              "supersedes": null,
+              "valid_until": "2026-09-23T00:00:00.000000Z"
+            },
+            "status": "OK"
+          }
+        },
+        "session_date": "2026-09-23"
+      },
+      "US": {
+        "blank_reason": null,
+        "default_phase": "CLOSE",
+        "market": "US",
+        "phases": {
+          "CLOSE": {
+            "blank_reason": null,
+            "brief": {
+              "ai": {
+                "generated_at": "2026-09-22T21:10:00.000000Z",
+                "model": "fixture-llm",
+                "prompt_revision": "session-brief-v1"
+              },
+              "authority": "EXPLANATION_ONLY",
+              "brief_id": "sb_611876b72d5d9f9ca8ab2200",
+              "caveats": "시험용 고정 답 — 실제 모델 출력 아님",
+              "gaps": [
+                {
+                  "as_of": "2026-09-22T20:00:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-21T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "reason": "2026-09-22 마감 값 미수집 — 전 세션 종가만 참고로 씀",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-22T21:05:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_news",
+                  "label": "미장 뉴스(제목)",
+                  "reason": "기사 본문 미수집 — 제목만",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-22T21:05:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_disclosures",
+                  "label": "미장 SEC 제출(관심종목)",
+                  "reason": "공시 본문 해석 없음 — 제목·분류만",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "input": "us_runner",
+                  "label": "미장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "status": "MISSING"
+                }
+              ],
+              "generated_at": "2026-09-22T21:10:00.000000Z",
+              "header": {
+                "absent_input_count": 1,
+                "absent_inputs": [
+                  "미장 러너(섀도)"
+                ],
+                "calendar": "XNYS",
+                "generated_at": "2026-09-22T21:10:00.000000Z",
+                "inputs_as_of": "2026-09-22T21:05:00.000000Z",
+                "session_date": "2026-09-22",
+                "stale_input_count": 0,
+                "stale_inputs": [],
+                "timezone": "America/New_York"
+              },
+              "headline": {
+                "facts": [
+                  {
+                    "as_of": "2026-09-22T20:00:00.000000Z",
+                    "as_of_date": null,
+                    "basis": "SESSION_CLOSE",
+                    "fact_id": "us_index.spy_current",
+                    "input": "us_index",
+                    "label": "S&P500(SPY) 가격",
+                    "source": "data/state/us_market_brief.json",
+                    "unit": "USD",
+                    "value": 671.2
+                  }
+                ],
+                "text": "미장 장마감 시험 해설 — 사실 20건"
+              },
+              "inputs": [
+                {
+                  "as_of": "2026-09-22T20:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 9,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-21T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "reason": "2026-09-22 마감 값 미수집 — 전 세션 종가만 참고로 씀",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T21:05:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 3,
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T21:05:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 2,
+                  "input": "us_news",
+                  "label": "미장 뉴스(제목)",
+                  "reason": "기사 본문 미수집 — 제목만",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T21:05:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "us_disclosures",
+                  "label": "미장 SEC 제출(관심종목)",
+                  "reason": "공시 본문 해석 없음 — 제목·분류만",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T21:05:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 4,
+                  "input": "us_calendar",
+                  "label": "미장 일정(경제지표·실적)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "fact_count": 0,
+                  "input": "us_runner",
+                  "label": "미장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "role": "PRIMARY",
+                  "status": "MISSING"
+                }
+              ],
+              "market": "US",
+              "next_watch": {
+                "facts": [
+                  {
+                    "as_of": "2026-09-22T20:00:00.000000Z",
+                    "as_of_date": null,
+                    "basis": "SESSION_CLOSE",
+                    "fact_id": "us_index.spy_current",
+                    "input": "us_index",
+                    "label": "S&P500(SPY) 가격",
+                    "source": "data/state/us_market_brief.json",
+                    "unit": "USD",
+                    "value": 671.2
+                  }
+                ],
+                "text": "다음 확인 항목 시험 문장"
+              },
+              "phase": "CLOSE",
+              "sections": [
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T20:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_index.spy_current",
+                      "input": "us_index",
+                      "label": "S&P500(SPY) 가격",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "USD",
+                      "value": 671.2
+                    },
+                    {
+                      "as_of": "2026-09-22T20:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_index.spy_change_pct",
+                      "input": "us_index",
+                      "label": "S&P500(SPY) 전일 대비",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 0.48
+                    }
+                  ],
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "text": "us_index 구획 시험 해설 — 인용 us_index.spy_current"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-21",
+                      "basis": "PREV_CLOSE",
+                      "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
+                      "input": "us_sentiment",
+                      "label": "CNN 공포·탐욕 지수(2026-09-21)",
+                      "source": "lake features MKT:US",
+                      "unit": "점",
+                      "value": 44.9
+                    }
+                  ],
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "text": "us_sentiment 구획 시험 해설 — 인용 us_sentiment.us_mkt_fear_greed_cnn"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T21:05:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sectors.xlk",
+                      "input": "us_sectors",
+                      "label": "기술(XLK) 등락",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 1.42
+                    },
+                    {
+                      "as_of": "2026-09-22T21:05:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sectors.xlf",
+                      "input": "us_sectors",
+                      "label": "금융(XLF) 등락",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 0.12
+                    }
+                  ],
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "text": "us_sectors 구획 시험 해설 — 인용 us_sectors.xlk"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T18:40:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "OBSERVED",
+                      "fact_id": "us_news.1",
+                      "input": "us_news",
+                      "label": "기사 제목(AP)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": null,
+                      "value": "Oil slides as inventories build"
+                    },
+                    {
+                      "as_of": "2026-09-22T15:10:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "OBSERVED",
+                      "fact_id": "us_news.2",
+                      "input": "us_news",
+                      "label": "기사 제목(Reuters)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": null,
+                      "value": "Chipmakers extend rally on data-center orders"
+                    }
+                  ],
+                  "input": "us_news",
+                  "label": "미장 뉴스(제목)",
+                  "text": "us_news 구획 시험 해설 — 인용 us_news.1"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T15:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "OBSERVED",
+                      "fact_id": "us_disclosures.1",
+                      "input": "us_disclosures",
+                      "label": "NVIDIA(NVDA) 주요 사건 · 중요도 MEDIUM",
+                      "source": "data/observe/watchlist_disclosures.json",
+                      "unit": null,
+                      "value": "8-K · NVDA"
+                    }
+                  ],
+                  "input": "us_disclosures",
+                  "label": "미장 SEC 제출(관심종목)",
+                  "text": "us_disclosures 구획 시험 해설 — 인용 us_disclosures.1"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T14:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "RELEASED",
+                      "fact_id": "us_calendar.macro_1",
+                      "input": "us_calendar",
+                      "label": "경제지표(index)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "index",
+                      "value": {
+                        "발표": 101.2,
+                        "설문 예상": 99.5,
+                        "이전": 98.7,
+                        "지표": "Consumer confidence"
+                      }
+                    },
+                    {
+                      "as_of": "2026-09-23T12:30:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SCHEDULED",
+                      "fact_id": "us_calendar.macro_2",
+                      "input": "us_calendar",
+                      "label": "경제지표(%)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": {
+                        "설문 예상": 3.1,
+                        "지표": "GDP (third estimate)"
+                      }
+                    }
+                  ],
+                  "input": "us_calendar",
+                  "label": "미장 일정(경제지표·실적)",
+                  "text": "us_calendar 구획 시험 해설 — 인용 us_calendar.macro_1"
+                }
+              ],
+              "sequence": 1,
+              "session_date": "2026-09-22",
+              "stale": false,
+              "stale_reason": null,
+              "status": "PRODUCED",
+              "status_reason": null,
+              "supersedes": {
+                "brief_id": "sb_c5182069f5eebdffe96e8c63",
+                "phase": "INTRADAY",
+                "session_date": "2026-09-22"
+              },
+              "valid_until": "2026-09-23T08:00:00.000000Z"
+            },
+            "status": "OK"
+          },
+          "INTRADAY": {
+            "blank_reason": null,
+            "brief": {
+              "ai": {
+                "generated_at": "2026-09-22T16:00:00.000000Z",
+                "model": "fixture-llm",
+                "prompt_revision": "session-brief-v1"
+              },
+              "authority": "EXPLANATION_ONLY",
+              "brief_id": "sb_c5182069f5eebdffe96e8c63",
+              "caveats": "시험용 고정 답 — 실제 모델 출력 아님",
+              "gaps": [
+                {
+                  "as_of": "2026-09-22T15:59:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-21T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "reason": "장중 실시간 값 미수집 — 전 세션 종가만 참고로 씀",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-22T15:55:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_news",
+                  "label": "미장 뉴스(제목)",
+                  "reason": "기사 본문 미수집 — 제목만",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-22T15:55:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_disclosures",
+                  "label": "미장 SEC 제출(관심종목)",
+                  "reason": "공시 본문 해석 없음 — 제목·분류만",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "input": "us_runner",
+                  "label": "미장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "status": "MISSING"
+                }
+              ],
+              "generated_at": "2026-09-22T16:00:00.000000Z",
+              "header": {
+                "absent_input_count": 1,
+                "absent_inputs": [
+                  "미장 러너(섀도)"
+                ],
+                "calendar": "XNYS",
+                "generated_at": "2026-09-22T16:00:00.000000Z",
+                "inputs_as_of": "2026-09-22T15:59:00.000000Z",
+                "session_date": "2026-09-22",
+                "stale_input_count": 0,
+                "stale_inputs": [],
+                "timezone": "America/New_York"
+              },
+              "headline": {
+                "facts": [
+                  {
+                    "as_of": "2026-09-22T15:59:00.000000Z",
+                    "as_of_date": null,
+                    "basis": "LIVE",
+                    "fact_id": "us_index.spy_current",
+                    "input": "us_index",
+                    "label": "S&P500(SPY) 가격",
+                    "source": "data/state/us_market_brief.json",
+                    "unit": "USD",
+                    "value": 671.2
+                  }
+                ],
+                "text": "미장 장중 시험 해설 — 사실 14건"
+              },
+              "inputs": [
+                {
+                  "as_of": "2026-09-22T15:59:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 6,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-21T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "reason": "장중 실시간 값 미수집 — 전 세션 종가만 참고로 씀",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T15:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 3,
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T15:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "us_news",
+                  "label": "미장 뉴스(제목)",
+                  "reason": "기사 본문 미수집 — 제목만",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T15:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "us_disclosures",
+                  "label": "미장 SEC 제출(관심종목)",
+                  "reason": "공시 본문 해석 없음 — 제목·분류만",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T15:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 2,
+                  "input": "us_calendar",
+                  "label": "미장 일정(경제지표·실적)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "fact_count": 0,
+                  "input": "us_runner",
+                  "label": "미장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "role": "PRIMARY",
+                  "status": "MISSING"
+                }
+              ],
+              "market": "US",
+              "next_watch": {
+                "facts": [
+                  {
+                    "as_of": "2026-09-22T15:59:00.000000Z",
+                    "as_of_date": null,
+                    "basis": "LIVE",
+                    "fact_id": "us_index.spy_current",
+                    "input": "us_index",
+                    "label": "S&P500(SPY) 가격",
+                    "source": "data/state/us_market_brief.json",
+                    "unit": "USD",
+                    "value": 671.2
+                  }
+                ],
+                "text": "다음 확인 항목 시험 문장"
+              },
+              "phase": "INTRADAY",
+              "sections": [
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T15:59:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "LIVE",
+                      "fact_id": "us_index.spy_current",
+                      "input": "us_index",
+                      "label": "S&P500(SPY) 가격",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "USD",
+                      "value": 671.2
+                    },
+                    {
+                      "as_of": "2026-09-22T15:59:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "LIVE",
+                      "fact_id": "us_index.spy_change_pct",
+                      "input": "us_index",
+                      "label": "S&P500(SPY) 전일 대비",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 0.78
+                    }
+                  ],
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "text": "us_index 구획 시험 해설 — 인용 us_index.spy_current"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-21",
+                      "basis": "PREV_CLOSE",
+                      "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
+                      "input": "us_sentiment",
+                      "label": "CNN 공포·탐욕 지수(2026-09-21)",
+                      "source": "lake features MKT:US",
+                      "unit": "점",
+                      "value": 44.9
+                    }
+                  ],
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "text": "us_sentiment 구획 시험 해설 — 인용 us_sentiment.us_mkt_fear_greed_cnn"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T15:55:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "LIVE",
+                      "fact_id": "us_sectors.xlk",
+                      "input": "us_sectors",
+                      "label": "기술(XLK) 등락",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 1.42
+                    },
+                    {
+                      "as_of": "2026-09-22T15:55:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "LIVE",
+                      "fact_id": "us_sectors.xlf",
+                      "input": "us_sectors",
+                      "label": "금융(XLF) 등락",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 0.12
+                    }
+                  ],
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "text": "us_sectors 구획 시험 해설 — 인용 us_sectors.xlk"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T15:10:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "OBSERVED",
+                      "fact_id": "us_news.1",
+                      "input": "us_news",
+                      "label": "기사 제목(Reuters)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": null,
+                      "value": "Chipmakers extend rally on data-center orders"
+                    }
+                  ],
+                  "input": "us_news",
+                  "label": "미장 뉴스(제목)",
+                  "text": "us_news 구획 시험 해설 — 인용 us_news.1"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T15:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "OBSERVED",
+                      "fact_id": "us_disclosures.1",
+                      "input": "us_disclosures",
+                      "label": "NVIDIA(NVDA) 주요 사건 · 중요도 MEDIUM",
+                      "source": "data/observe/watchlist_disclosures.json",
+                      "unit": null,
+                      "value": "8-K · NVDA"
+                    }
+                  ],
+                  "input": "us_disclosures",
+                  "label": "미장 SEC 제출(관심종목)",
+                  "text": "us_disclosures 구획 시험 해설 — 인용 us_disclosures.1"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T14:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "RELEASED",
+                      "fact_id": "us_calendar.macro_1",
+                      "input": "us_calendar",
+                      "label": "경제지표(index)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "index",
+                      "value": {
+                        "발표": 101.2,
+                        "설문 예상": 99.5,
+                        "이전": 98.7,
+                        "지표": "Consumer confidence"
+                      }
+                    },
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "SCHEDULED",
+                      "fact_id": "us_calendar.earn_FDX",
+                      "input": "us_calendar",
+                      "label": "실적 발표(amc)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": null,
+                      "value": "FDX"
+                    }
+                  ],
+                  "input": "us_calendar",
+                  "label": "미장 일정(경제지표·실적)",
+                  "text": "us_calendar 구획 시험 해설 — 인용 us_calendar.macro_1"
+                }
+              ],
+              "sequence": 1,
+              "session_date": "2026-09-22",
+              "stale": true,
+              "stale_reason": "다음 단계 시작(2026-09-23 05:00:00 KST) 지남 — 이 브리핑은 그 전 단계 기준",
+              "status": "PRODUCED",
+              "status_reason": null,
+              "supersedes": {
+                "brief_id": "sb_bcfa50b180168150acbc9ce6",
+                "phase": "PRE",
+                "session_date": "2026-09-22"
+              },
+              "valid_until": "2026-09-22T20:00:00.000000Z"
+            },
+            "status": "OK"
+          },
+          "PRE": {
+            "blank_reason": null,
+            "brief": {
+              "ai": {
+                "generated_at": "2026-09-22T13:00:00.000000Z",
+                "model": "fixture-llm",
+                "prompt_revision": "session-brief-v1"
+              },
+              "authority": "EXPLANATION_ONLY",
+              "brief_id": "sb_bcfa50b180168150acbc9ce6",
+              "caveats": "시험용 고정 답 — 실제 모델 출력 아님",
+              "gaps": [
+                {
+                  "as_of": "2026-09-21T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "input": "kr_index",
+                  "label": "국장 지수·변동성·시장 폭",
+                  "reason": "2026-09-22 마감 값 미수집 — 전 세션 종가만 참고로 씀",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-21T20:00:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "status": "PARTIAL"
+                },
+                {
+                  "as_of": "2026-09-22T12:55:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_news",
+                  "label": "미장 뉴스(제목)",
+                  "reason": "이 단계 창 안에 발행된 기사 없음",
+                  "status": "EMPTY"
+                },
+                {
+                  "as_of": "2026-09-22T12:55:00.000000Z",
+                  "as_of_date": null,
+                  "input": "us_disclosures",
+                  "label": "미장 SEC 제출(관심종목)",
+                  "reason": "이 단계 창 안의 관심종목 공시 없음",
+                  "status": "EMPTY"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "input": "us_runner",
+                  "label": "미장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "status": "MISSING"
+                }
+              ],
+              "generated_at": "2026-09-22T13:00:00.000000Z",
+              "header": {
+                "absent_input_count": 3,
+                "absent_inputs": [
+                  "미장 뉴스(제목)",
+                  "미장 SEC 제출(관심종목)",
+                  "미장 러너(섀도)"
+                ],
+                "calendar": "XNYS",
+                "generated_at": "2026-09-22T13:00:00.000000Z",
+                "inputs_as_of": "2026-09-22T12:55:00.000000Z",
+                "session_date": "2026-09-22",
+                "stale_input_count": 0,
+                "stale_inputs": [],
+                "timezone": "America/New_York"
+              },
+              "headline": {
+                "facts": [
+                  {
+                    "as_of": "2026-09-21T20:00:00.000000Z",
+                    "as_of_date": null,
+                    "basis": "SESSION_CLOSE",
+                    "fact_id": "us_index.spy_current",
+                    "input": "us_index",
+                    "label": "S&P500(SPY) 가격",
+                    "source": "data/state/us_market_brief.json",
+                    "unit": "USD",
+                    "value": 671.2
+                  }
+                ],
+                "text": "미장 장전 시험 해설 — 사실 13건"
+              },
+              "inputs": [
+                {
+                  "as_of": "2026-09-21T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "kr_index",
+                  "label": "국장 지수·변동성·시장 폭",
+                  "reason": "2026-09-22 마감 값 미수집 — 전 세션 종가만 참고로 씀",
+                  "role": "INPUT",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-21T20:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 6,
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "reason": "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음",
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-21T00:00:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 1,
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T12:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 3,
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": "2026-09-22T12:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 0,
+                  "input": "us_news",
+                  "label": "미장 뉴스(제목)",
+                  "reason": "이 단계 창 안에 발행된 기사 없음",
+                  "role": "PRIMARY",
+                  "status": "EMPTY"
+                },
+                {
+                  "as_of": "2026-09-22T12:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 0,
+                  "input": "us_disclosures",
+                  "label": "미장 SEC 제출(관심종목)",
+                  "reason": "이 단계 창 안의 관심종목 공시 없음",
+                  "role": "PRIMARY",
+                  "status": "EMPTY"
+                },
+                {
+                  "as_of": "2026-09-22T12:55:00.000000Z",
+                  "as_of_date": null,
+                  "fact_count": 2,
+                  "input": "us_calendar",
+                  "label": "미장 일정(경제지표·실적)",
+                  "reason": null,
+                  "role": "PRIMARY",
+                  "status": "OK"
+                },
+                {
+                  "as_of": null,
+                  "as_of_date": null,
+                  "fact_count": 0,
+                  "input": "us_runner",
+                  "label": "미장 러너(섀도)",
+                  "reason": "러너 배포 미지정(--runtime-state · --shadow-config) — 러너 상태 없음",
+                  "role": "PRIMARY",
+                  "status": "MISSING"
+                }
+              ],
+              "market": "US",
+              "next_watch": {
+                "facts": [
+                  {
+                    "as_of": "2026-09-21T20:00:00.000000Z",
+                    "as_of_date": null,
+                    "basis": "SESSION_CLOSE",
+                    "fact_id": "us_index.spy_current",
+                    "input": "us_index",
+                    "label": "S&P500(SPY) 가격",
+                    "source": "data/state/us_market_brief.json",
+                    "unit": "USD",
+                    "value": 671.2
+                  }
+                ],
+                "text": "다음 확인 항목 시험 문장"
+              },
+              "phase": "PRE",
+              "sections": [
+                {
+                  "facts": [
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-21",
+                      "basis": "PREV_CLOSE",
+                      "fact_id": "kr_index.kr_mkt_kospi",
+                      "input": "kr_index",
+                      "label": "KOSPI 종가(2026-09-21)",
+                      "source": "lake features MKT:KR",
+                      "unit": "pt",
+                      "value": 3401.2
+                    }
+                  ],
+                  "input": "kr_index",
+                  "label": "국장 지수·변동성·시장 폭",
+                  "text": "kr_index 구획 시험 해설 — 인용 kr_index.kr_mkt_kospi"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-21T20:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_index.spy_current",
+                      "input": "us_index",
+                      "label": "S&P500(SPY) 가격",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "USD",
+                      "value": 671.2
+                    },
+                    {
+                      "as_of": "2026-09-21T20:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_index.spy_change_pct",
+                      "input": "us_index",
+                      "label": "S&P500(SPY) 전일 대비",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 0.48
+                    }
+                  ],
+                  "input": "us_index",
+                  "label": "미장 지수(ETF)·시장 폭",
+                  "text": "us_index 구획 시험 해설 — 인용 us_index.spy_current"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-21",
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sentiment.us_mkt_fear_greed_cnn",
+                      "input": "us_sentiment",
+                      "label": "CNN 공포·탐욕 지수(2026-09-21)",
+                      "source": "lake features MKT:US",
+                      "unit": "점",
+                      "value": 44.9
+                    }
+                  ],
+                  "input": "us_sentiment",
+                  "label": "미장 공포·탐욕",
+                  "text": "us_sentiment 구획 시험 해설 — 인용 us_sentiment.us_mkt_fear_greed_cnn"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T12:55:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sectors.xlk",
+                      "input": "us_sectors",
+                      "label": "기술(XLK) 등락",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 1.42
+                    },
+                    {
+                      "as_of": "2026-09-22T12:55:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SESSION_CLOSE",
+                      "fact_id": "us_sectors.xlf",
+                      "input": "us_sectors",
+                      "label": "금융(XLF) 등락",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "%",
+                      "value": 0.12
+                    }
+                  ],
+                  "input": "us_sectors",
+                  "label": "미장 업종(섹터 ETF)",
+                  "text": "us_sectors 구획 시험 해설 — 인용 us_sectors.xlk"
+                },
+                {
+                  "facts": [
+                    {
+                      "as_of": "2026-09-22T14:00:00.000000Z",
+                      "as_of_date": null,
+                      "basis": "SCHEDULED",
+                      "fact_id": "us_calendar.macro_1",
+                      "input": "us_calendar",
+                      "label": "경제지표(index)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": "index",
+                      "value": {
+                        "설문 예상": 99.5,
+                        "지표": "Consumer confidence"
+                      }
+                    },
+                    {
+                      "as_of": null,
+                      "as_of_date": "2026-09-22",
+                      "basis": "SCHEDULED",
+                      "fact_id": "us_calendar.earn_FDX",
+                      "input": "us_calendar",
+                      "label": "실적 발표(amc)",
+                      "source": "data/state/us_market_brief.json",
+                      "unit": null,
+                      "value": "FDX"
+                    }
+                  ],
+                  "input": "us_calendar",
+                  "label": "미장 일정(경제지표·실적)",
+                  "text": "us_calendar 구획 시험 해설 — 인용 us_calendar.macro_1"
+                }
+              ],
+              "sequence": 1,
+              "session_date": "2026-09-22",
+              "stale": true,
+              "stale_reason": "다음 단계 시작(2026-09-22 22:30:00 KST) 지남 — 이 브리핑은 그 전 단계 기준",
+              "status": "PRODUCED",
+              "status_reason": null,
+              "supersedes": null,
+              "valid_until": "2026-09-22T13:30:00.000000Z"
+            },
+            "status": "OK"
+          }
+        },
+        "session_date": "2026-09-22"
+      }
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "session_briefs",
+      "path": "data/state/session_briefs/ALL/2026-09-23/PRE/0001_sb_17497a4ce26d3bf7139eff07.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "session_briefs",
+      "path": "data/state/session_briefs/KR/2026-09-23/PRE/0001_sb_f7d9ef06f378316fcde1f768.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "session_briefs",
+      "path": "data/state/session_briefs/KR/2026-09-23/INTRADAY/0001_sb_2779b9dcc3671ebcf912bf37.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "session_briefs",
+      "path": "data/state/session_briefs/US/2026-09-22/PRE/0001_sb_bcfa50b180168150acbc9ce6.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "session_briefs",
+      "path": "data/state/session_briefs/US/2026-09-22/INTRADAY/0001_sb_c5182069f5eebdffe96e8c63.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "session_briefs",
+      "path": "data/state/session_briefs/US/2026-09-22/CLOSE/0001_sb_611876b72d5d9f9ca8ab2200.json",
+      "status": "OK"
+    }
+  ]
+}

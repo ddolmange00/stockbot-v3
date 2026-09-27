@@ -1,36 +1,51 @@
 <script lang="ts">
   /**
-   * I 세션 요약(보드 맨 위) — ui.briefing.v1 `session_summary`: 시장 논지 · 미장 영향 · 수급 · 유의점을 이름 붙은 문단으로, 원문
-   * 전문(자르지 않는다 — 2026-09-24 대표님 "제일 중요한 요약이 너무 밑에 가있고 심지어 내용도 짤려있다") + "AI 보조 해설 · 모델 · 생성 시각".
-   * 상태는 서버 판정 그대로(STALE = 해석 날짜 < 브리핑 기준일, D1) — STALE 칩 + 흐리게, MISSING 이면 사유 원문. "원문 보기" = 세션 리포트 탭.
+   * I 세션 요약(보드 맨 위) — ui.briefing.v1 `session_briefs`(§15 계약 메모 2026-09-27): 지금 탭(통합·국장·미장)의 브리핑을
+   * 장전·장중·장마감 중 하나로 보인다(2026-09-27 대표님 "국장탭에서는 국장 전용으로, 미장탭에서는 미장 전용으로 … 장중,장전,장마감
+   * 각각에서"). 기본 단계 = 서버 `default_phase`(그 세션의 가장 늦은 단계). 다음 단계가 시작됐는데 새 브리핑이 없으면 서버가
+   * `stale` — 지연 칩 + 흐리게. 문단은 원문 전문(자르지 않음 — 2026-09-24 대표님) + 문단마다 인용한 사실(값·단위·기준·시각).
+   * 해설이 없으면 서버 사유와 입력 공백만 — 화면이 문장을 짓지 않는다. "원문 보기" = 세션 리포트 탭.
    */
   import { desk } from '../../../data/client.svelte';
-  import { kstStamp } from '../../../format';
+  import type { BriefPhase } from '../../../data/sessionBriefs';
+  import { kstStamp, tradeDay } from '../../../format';
+  import { say } from '../../../glossary';
   import { now } from '../../../now.svelte';
+  import type { BriefMarket } from '../../../router.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
+  import Segmented from '../../../widgets/Segmented.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
   import StaleChip from '../../../widgets/state/StaleChip.svelte';
-  import { say } from '../../../glossary';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
+  import { citation, marketCode, summaryView } from '../sessionBrief';
   import TopicBody from '../TopicBody.svelte';
-  import { stateLine, type ZoneLine } from '../view';
+  import type { ZoneLine } from '../view';
   import Zone from '../Zone.svelte';
 
-  let { folded, ontoggle }: { folded?: boolean; ontoggle?: () => void } = $props();
+  let { market, folded, ontoggle }: { market: BriefMarket; folded?: boolean; ontoggle?: () => void } = $props();
 
   const ID: ZoneId = 'I';
   const topic = $derived(desk.briefing);
-  const summary = $derived(topic.env?.data.session_summary ?? null);
+  /** 탭마다 고른 단계(null = 서버 기본 단계). 탭을 오가도 각자 기억한다. */
+  let chosen = $state<Record<string, BriefPhase | null>>({ ALL: null, KR: null, US: null });
+  const view = $derived(
+    topic.env ? summaryView(topic.env.data.session_briefs, market, chosen[marketCode(market)], (iso) => kstStamp(iso, now.ms)) : null,
+  );
 
-  /** 칸 머리 = 서버 판정 `status`(LIVE·STALE·MISSING, 판정할 날짜가 없으면 null) + 해석 날짜, 툴팁 = 구획 상태(§15 state) 원문과 사유. */
+  /** 제목 옆 한 줄 = 세션 머리 정보(서버 값) — 툴팁은 지연·해설 없음 사유와 이전·없는 원천의 이름. */
   const meta = $derived.by((): ZoneLine | string => {
-    if (!summary) return zoneMeta(ZONES[ID]);
-    const tone = summary.status === 'LIVE' ? 'ok' : summary.status === 'STALE' ? 'warn' : 'muted';
-    const text = `${say('status', summary.status, '판정 없음')}${summary.ai?.kst_date ? ` · 해석 ${summary.ai.kst_date}` : ''}`;
-    const tip = [text, summary.state ? stateLine(summary.state, now.ms).tip : null, summary.blank_reason].filter((x): x is string => !!x).join(' · ');
-    return { tone, text, tip };
+    if (!view) return zoneMeta(ZONES[ID]);
+    const b = view.entry?.brief ?? null;
+    const reason = b?.stale_reason ?? b?.status_reason ?? view.entry?.blank_reason ?? view.block.blank_reason;
+    const older = b?.header.stale_inputs.length ? `이전 원천: ${b.header.stale_inputs.join(', ')}` : null;
+    const absent = b?.header.absent_inputs.length ? `없는 원천: ${b.header.absent_inputs.join(', ')}` : null;
+    return { tone: view.tone, text: view.metaText, tip: [view.metaText, reason, older, absent].filter((x): x is string => !!x).join(' · ') };
   });
+
+  function asOf(at: string | null, day: string | null): string | null {
+    return at ? kstStamp(at, now.ms) : day ? tradeDay(day) : null;
+  }
 </script>
 
 <Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: '/brief/reports', label: '원문 보기 →' }}>
@@ -39,30 +54,82 @@
       <SkLines lines={4} />
       <p class="by"><span class="ai">AI 보조 해설</span><Skeleton width="72px" height="12px" /><Skeleton width="64px" height="12px" /></p>
     {/snippet}
-    {#snippet children(env)}
-      {@const s = env.data.session_summary}
-      {#if s.status === 'MISSING' || (s.market_thesis === null && s.us_impact_on_kr === null && s.flow_summary === null && s.caveats === null)}
-        <Blank reason={s.blank_reason} />
-      {:else}
-        <dl class="brief" class:dim={s.status === 'STALE'}>
-          {#each [['시장 논지', s.market_thesis, 'lead'], ['미장 영향', s.us_impact_on_kr, ''], ['수급', s.flow_summary, ''], ['유의점', s.caveats, 'note']] as [label, text, tone] (label)}
-            {#if text}
-              <div class="para {tone}"><dt>{label}</dt><dd>{text}</dd></div>
-            {/if}
-          {/each}
-        </dl>
+    {#snippet children()}
+      {#if view}
+        {@const code = marketCode(market)}
+        {@const brief = view.entry?.brief ?? null}
+        <div class="phase">
+          <Segmented
+            label="브리핑 단계"
+            options={view.options}
+            value={view.phase ?? 'PRE'}
+            onchange={(id: BriefPhase) => (chosen = { ...chosen, [code]: id })}
+          />
+        </div>
+        {#if !brief}
+          <Blank reason={view.entry?.blank_reason ?? view.block.blank_reason} />
+        {:else}
+          {#if brief.headline}
+            <dl class="brief" class:dim={brief.stale}>
+              <div class="para lead">
+                <dt>{say('briefPhase', brief.phase)}</dt>
+                <dd>{brief.headline.text}</dd>
+              </div>
+              {#each brief.sections as s, i (i)}
+                <div class="para">
+                  <dt>{s.label ?? s.input}</dt>
+                  <dd>
+                    {s.text}
+                    {#if s.facts.length}
+                      <ul class="cites">
+                        {#each s.facts as f (f.fact_id)}
+                          {@const c = citation(f)}
+                          <li title={f.source ?? ''}>
+                            <span class="cl">{c.label}</span>
+                            <span class="cv tnum">{c.value}</span>
+                            {#if c.basis}<span class="cb">{c.basis}</span>{/if}
+                            {#if asOf(f.as_of, f.as_of_date)}<span class="ca tnum">{asOf(f.as_of, f.as_of_date)}</span>{/if}
+                          </li>
+                        {/each}
+                      </ul>
+                    {/if}
+                  </dd>
+                </div>
+              {/each}
+              {#if brief.next_watch}
+                <div class="para"><dt>다음 확인</dt><dd>{brief.next_watch.text}</dd></div>
+              {/if}
+              {#if brief.caveats}
+                <div class="para note"><dt>유의점</dt><dd>{brief.caveats}</dd></div>
+              {/if}
+            </dl>
+          {:else}
+            <Blank reason={brief.status_reason} />
+          {/if}
+          {#if brief.gaps.length}
+            <ul class="gaps" aria-label="입력 공백">
+              {#each brief.gaps as g (g.input)}
+                <li><span class="gl">{g.label ?? g.input}</span> <span class="gs">{say('status', g.status)}</span> {g.reason ?? ''}</li>
+              {/each}
+            </ul>
+          {/if}
+          <p class="by">
+            <span class="ai">AI 보조 해설</span>
+            <span class="mono">{brief.ai?.model ?? '모델 없음'}</span>
+            <span class="tnum">{kstStamp(brief.generated_at, now.ms)} 생성</span>
+            {#if brief.stale}<span title={brief.stale_reason ?? ''}><StaleChip asOf={brief.generated_at} /></span>{/if}
+          </p>
+        {/if}
       {/if}
-      <p class="by">
-        <span class="ai">AI 보조 해설</span>
-        <span class="mono">{s.ai?.model ?? '모델 미상'}</span>
-        <span class="tnum">{s.ai?.generated_at ? `${kstStamp(s.ai.generated_at, now.ms)} 생성` : '생성 시각 미상'}</span>
-        {#if s.status === 'STALE'}<StaleChip asOf={s.ai?.generated_at ?? null} />{/if}
-      </p>
     {/snippet}
   </TopicBody>
 </Zone>
 
 <style>
+  .phase {
+    margin-bottom: 16px;
+  }
+
   /* 칸 폭을 다 쓴다(글 폭을 묶으면 오른쪽이 반쯤 빈다 — 2026-09-24 대표님). */
   .brief {
     display: grid;
@@ -72,7 +139,7 @@
 
   .para {
     display: grid;
-    grid-template-columns: 76px minmax(0, 1fr);
+    grid-template-columns: 96px minmax(0, 1fr);
     column-gap: 20px;
     align-items: baseline;
   }
@@ -80,7 +147,6 @@
   dt {
     font-size: var(--fs-13);
     color: var(--ink3);
-    white-space: nowrap;
   }
 
   dd {
@@ -106,6 +172,46 @@
 
   .brief.dim dd {
     color: var(--ink3);
+  }
+
+  .cites {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin: 4px 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .cites li {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0 6px;
+  }
+
+  .cv {
+    color: var(--ink2);
+  }
+
+  .gaps {
+    margin: 16px 0 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 4px;
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .gl {
+    color: var(--ink2);
+  }
+
+  .gs {
+    font-family: var(--f-mono);
+    font-size: var(--fs-12);
   }
 
   .by {

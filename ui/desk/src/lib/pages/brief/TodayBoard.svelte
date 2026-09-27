@@ -40,7 +40,7 @@
 
 {#if settled}
 <div class="board" class:kr={market === 'KR'} class:us={market === 'US'}>
-  <div class="a-summary" style:--i={0}><SummaryZone /></div>
+  <div class="a-summary" style:--i={0}><SummaryZone {market} /></div>
   <div class="a-side" style:--i={1}><BotZone {market} /></div>
   <div class="a-market" style:--i={2}><TempZone {market} /></div>
   <div class="a-sectors" style:--i={3}><SectorZone {market} /></div>
