@@ -345,6 +345,22 @@ fn slow_step(stage: &str, started: Instant) {
     }
 }
 
+/// A loop section of either service that held the loop past a second — the
+/// span in which its own pipe traffic waited (`SHADOW_SLOW_STEP` with the
+/// service named, since both services write one log).
+fn slow_section(kind: ServiceKind, stage: &str, started: Instant) {
+    let elapsed = started.elapsed();
+    if elapsed >= Duration::from_secs(1) {
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "SHADOW_SLOW_STEP", "service": kind, "stage": stage,
+                "ms": elapsed.as_millis(),
+            })
+        );
+    }
+}
+
 /// A daily feed's generation on stderr (`SHADOW_DAILY_FEED`,
 /// `shadow_config::daily_feed_log`): what it reads and what its universe left
 /// out. Observation only.
@@ -661,6 +677,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let mut generation = None;
     let mut sent_through = 0;
     let mut last_ping = now.monotonic_ns;
+    let mut transport_visit = Instant::now();
     let mut previous = String::new();
     let output = health_output();
     // OPS-15: only the runtime writer owns telemetry. Every process boot is its own
@@ -698,7 +715,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         // (`execution pipe backpressure`, first real cutover 2026-09-27).
         tokio::task::yield_now().await;
         let step_started = Instant::now();
-        let snapshot = match host.step(&mut clock, &mut stop, &mut evidence) {
+        let stepped = host.step(&mut clock, &mut stop, &mut evidence);
+        slow_section(kind, "host_step", step_started);
+        let snapshot = match stepped {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 output.publish(serde_json::to_string(&host.snapshot())?);
@@ -721,6 +740,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             }
             host.note_clock_sync(sample, &clock_sync, now);
         }
+        let telemetry_started = Instant::now();
         if let Some((sampler, alerter, last_prune_ns)) = telemetry.as_mut() {
             let step_elapsed_ns =
                 u64::try_from(step_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -756,6 +776,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 }
             }
         }
+        slow_section(kind, "telemetry", telemetry_started);
         #[cfg(windows)]
         if let Some(server) = human.as_mut() {
             // At most one command per tick: console load cannot starve leases.
@@ -772,7 +793,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         if now.monotonic_ns - observed_at >= resample_ns || connected != observed_connected {
             observed_at = now.monotonic_ns;
             observed_connected = connected;
+            let observe_started = Instant::now();
             let _ = observe(&mut host, &deployment, now);
+            slow_section(kind, "host_observe", observe_started);
         }
         // At most one local command per tick; a control flood cannot starve lease/IPC.
         if let Ok(command) = input.try_recv() {
@@ -810,6 +833,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 },
             }
         }
+        // How long this loop was away from the transport since its last visit:
+        // the runner's tick and everything else a step does in between.
+        let loop_gap_ms = transport_visit.elapsed().as_millis() as u64;
+        transport_visit = Instant::now();
+        let transport_started = transport_visit;
         if let Some(transport) = transport.as_mut() {
             // Bounded work per tick; no telemetry shares this channel or task.
             for _ in 0..16 {
@@ -834,7 +862,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                             Ok(Some(reply)) => transport.send(epoch, reply)?,
                             Ok(None) => {}
                             Err(_) => {
-                                transport.close(epoch)?;
+                                transport.close(
+                                    epoch,
+                                    "EXECUTION_PROTOCOL_REJECTED",
+                                    loop_gap_ms,
+                                )?;
                                 host.disconnect(now, "EXECUTION_PROTOCOL_REJECTED")?;
                                 generation = None;
                             }
@@ -867,12 +899,13 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         transport.send(epoch, host.ping()?)?;
                         last_ping = now.monotonic_ns;
                     }
-                } else if host.snapshot().fault == Some("EXECUTION_PEER_TIMEOUT") {
-                    transport.close(epoch)?;
+                } else if let Some(reason @ "EXECUTION_PEER_TIMEOUT") = host.snapshot().fault {
+                    transport.close(epoch, reason, loop_gap_ms)?;
                     generation = None;
                 }
             }
         }
+        slow_section(kind, "transport", transport_started);
         // The Shadow runner's one bounded tick, last: it samples the clock
         // itself, after every host call this iteration made at `now`, and the
         // frames it commits go out on the next iteration's transport step.
@@ -927,6 +960,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         // instant: a new session's venue first — a rollover that fails leaves
         // the old venue working — then the driver's bounded step.
         if let Some(execd) = shadow_execd.as_mut() {
+            let venue_started = Instant::now();
             let rolled = match execd.roll(&host, now) {
                 Ok(rollover) => {
                     if let Some(rollover) = rollover
@@ -954,6 +988,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 }
                 Err(error) => shadow_failure(error, "execd_driver", &mut driver_fault),
             });
+            slow_section(kind, "execd_venue", venue_started);
             if let Err(error) = stepped {
                 output.publish(serde_json::to_string(&host.snapshot())?);
                 return Err(error);
@@ -964,11 +999,13 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             if let Evidence::Venue(readiness) = &mut evidence {
                 let draining = host.snapshot().lifecycle_state == ServiceState::Draining;
                 if readiness.due(now, draining) {
+                    let book_started = Instant::now();
                     match readiness.note(now, execd.reconcile_book(&host)) {
                         Ok(Some(line)) => eprintln!("{line}"),
                         Ok(None) => {}
                         Err(_) => eprintln!("shadow book reconcile log line refused"),
                     }
+                    slow_section(kind, "book_reconcile", book_started);
                 }
             }
         }
@@ -1209,7 +1246,10 @@ enum PipeEvent {
 }
 enum PipeCommand {
     Send(u64, stock_ipc::Frame),
-    Close(u64),
+    /// Drop `epoch`'s connection: the host's reason and how long the service
+    /// loop had been away from the transport when it decided (`loop_gap_ms`),
+    /// both logged on the connection's `EXECUTION_PIPE_CLOSED` line.
+    Close(u64, &'static str, u64),
 }
 /// Room of the worker's two queues, in frames. Above the protocol's own
 /// window — at most `MAX_UNACKED` (64) unacknowledged data frames each way,
@@ -1241,8 +1281,11 @@ impl PipeWorker {
     /// Asks the worker to drop `epoch`'s connection. A full queue is not a
     /// refusal: the worker is then inside a write that the IPC deadline
     /// bounds, and that deadline drops the connection by itself.
-    fn close(&self, epoch: u64) -> Result<()> {
-        match self.commands.try_send(PipeCommand::Close(epoch)) {
+    fn close(&self, epoch: u64, reason: &'static str, loop_gap_ms: u64) -> Result<()> {
+        match self
+            .commands
+            .try_send(PipeCommand::Close(epoch, reason, loop_gap_ms))
+        {
             Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
             Err(mpsc::error::TrySendError::Closed(_)) => {
                 Err(HostError::Contract("execution pipe worker stopped"))
@@ -1307,6 +1350,8 @@ async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     if events.send(PipeEvent::Connected(epoch)).await.is_err() {
         return;
     }
+    let (mut last_read, mut last_write) = (Instant::now(), Instant::now());
+    let mut host = None;
     let cause = loop {
         // Never cancel a partial write to service a tick/read. Deadline failure
         // drops the whole connection; durable outbox drives the next replay.
@@ -1314,10 +1359,13 @@ async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         // select cancels reads safely; writes run to completion or timeout.
         tokio::select! {
             command = commands.recv() => match command {
-                Some(PipeCommand::Close(id)) if id == epoch => break "CLOSED_BY_HOST",
+                Some(PipeCommand::Close(id, reason, gap)) if id == epoch => {
+                    host = Some((reason, gap));
+                    break "CLOSED_BY_HOST";
+                }
                 Some(PipeCommand::Send(id, frame)) if id == epoch => {
                     match timeout(Duration::from_nanos(IPC_TIMEOUT_NS as u64), pipe.write_frame(&frame)).await {
-                        Ok(Ok(())) => {},
+                        Ok(Ok(())) => last_write = Instant::now(),
                         Ok(Err(_)) => break "WRITE_FAILED",
                         Err(_) => break "WRITE_DEADLINE",
                     }
@@ -1331,6 +1379,7 @@ async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 for event in decoded {
                     match event {
                         DecodeEvent::Frame(frame) => {
+                            last_read = Instant::now();
                             if events.send(PipeEvent::Frame(epoch, frame)).await.is_err() {
                                 return;
                             }
@@ -1352,9 +1401,18 @@ async fn serve_pipe<P: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     };
     // Why a connection ended, once per connection: the health document says
     // only that the peer went away.
+    // `since_read_ms`/`since_write_ms`: the last whole frame this worker took
+    // off / wrote to the pipe — a peer that kept talking while the host judged
+    // it silent shows here, beside the host's reason and its loop gap.
+    let (host_reason, loop_gap_ms) = host.unzip();
     eprintln!(
         "{}",
-        serde_json::json!({"event": "EXECUTION_PIPE_CLOSED", "epoch": epoch, "cause": cause})
+        serde_json::json!({
+            "event": "EXECUTION_PIPE_CLOSED", "epoch": epoch, "cause": cause,
+            "host_reason": host_reason, "loop_gap_ms": loop_gap_ms,
+            "since_read_ms": last_read.elapsed().as_millis(),
+            "since_write_ms": last_write.elapsed().as_millis(),
+        })
     );
     let _ = events.send(PipeEvent::Disconnected(epoch)).await;
 }
