@@ -11,7 +11,8 @@ Per disclosure (keyed ``<market>:<receipt_no>``):
    (``dart_analysis_cache/doc_html_<receipt>.json``, ``load_document_html_cached``; without a DART
    key only an already cached document is read). US: the SEC Archives primary document (host
    ``www.sec.gov`` only, the SEC fair-access UA and throttle of ``sec_edgar_client``), plus up to
-   two same-folder exhibits for an 8-K (the press release usually lives in EX-99.1), cached under
+   two EX-99.x exhibits an 8-K/6-K index page declares (the press release usually lives in EX-99.1;
+   ``sec_filing_index.exhibit_urls`` — the instrument analysis' rule), cached under
    ``<observe>/semantic/cache/docs``;
 2. **findings** (``filing_intelligence.build_filing_findings`` — the same extractor both markets'
    loaders use) and **facts** with spans (``semantic.facts``);
@@ -59,6 +60,7 @@ from stockbot.analysis.semantic.importance import (
 )
 from stockbot.analysis.semantic.llm import ChatFn, LlmAvailability
 from stockbot.markets.us.sources.sec_8k_items import normalize_8k_item
+from stockbot.markets.us.sources.sec_filing_index import exhibit_urls, filing_index_url
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 
 SCHEMA = "disclosure_semantic.v1"
@@ -249,26 +251,6 @@ def _sec_primary_url(row: Row) -> str | None:
     return url
 
 
-def _sec_exhibit_urls(index_html: str, primary_url: str, accession: str) -> list[str]:
-    base = primary_url.rsplit("/", 1)[0]
-    primary_name = primary_url.rsplit("/", 1)[-1]
-    names: list[str] = []
-    for href in re.findall(r'href=["\']([^"\']+)["\']', index_html, flags=re.IGNORECASE):
-        name = href.rsplit("/", 1)[-1]
-        lower = name.lower()
-        if (
-            name == primary_name
-            or lower.endswith("-index.html")
-            or lower.endswith("-index-headers.html")
-            or not lower.endswith((".htm", ".html", ".txt"))
-            or lower == f"{accession}.txt"  # the full submission file, not an exhibit
-            or name in names
-        ):
-            continue
-        names.append(name)
-    return [f"{base}/{name}" for name in names[:MAX_EXHIBITS]]
-
-
 @dataclass
 class DocResult:
     status: str  # FETCHED | CACHED | NO_CREDENTIAL | REFUSED | FETCH_FAILED | NOT_ATTEMPTED | EMPTY
@@ -347,12 +329,12 @@ def load_document(
         parts = [get(primary)]
         exhibits: list[str] = []
         if (row.form_type or "").upper().startswith(("8-K", "6-K")):
-            index_url = f"{primary.rsplit('/', 1)[0]}/{row.receipt_no}-index.html"
             try:
-                index_html = get(index_url)
+                index_html = get(filing_index_url(primary, row.receipt_no))
             except Exception:
                 index_html = ""
-            for url in _sec_exhibit_urls(index_html, primary, row.receipt_no):
+            # EX-99.x exhibits the index page declares — the instrument analysis' rule.
+            for url in exhibit_urls(index_html, primary_url=primary, limit=MAX_EXHIBITS):
                 try:
                     text = get(url)
                 except Exception:

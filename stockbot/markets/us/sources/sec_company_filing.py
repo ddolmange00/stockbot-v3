@@ -5,7 +5,6 @@ import hashlib
 import re
 from collections.abc import Callable
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
 
 from stockbot.analysis.filing_intelligence import (
     build_filing_findings,
@@ -14,6 +13,7 @@ from stockbot.analysis.filing_intelligence import (
 )
 from stockbot.markets.us.sources.sec_8k_items import item_spec, normalize_8k_item
 from stockbot.markets.us.sources.sec_edgar_client import fetch_sec_document
+from stockbot.markets.us.sources.sec_filing_index import exhibit_urls, filing_index_url
 from stockbot.markets.us.sources.sec_submissions import SecFiling, SecSubmissionsClient
 from stockbot.shared.contracts.company_analysis import AnalysisFact, DisclosureFact, FilingFinding
 from stockbot.shared.utils.concurrent_fetch import prefetch_in_order
@@ -414,7 +414,7 @@ class SecCompanyFilingClient:
             if wants_attachments and filing.form.startswith(("8-K", "6-K"))
         ]
         fetched = dict(zip(first_urls, prefetch_in_order(self._get, first_urls), strict=True))
-        exhibit_urls: list[str] = []
+        attachments: list[str] = []
         for filing in requested:
             index_url = self._index_url(filing)
             if index_url not in fetched:
@@ -423,13 +423,13 @@ class SecCompanyFilingClient:
                 index = self._as_text(fetched[index_url]())
             except Exception:
                 continue
-            exhibit_urls.extend(
+            attachments.extend(
                 url for url in self._exhibit_urls(
                     filing, index, limit=max_attachments_per_filing
-                ) if url is not None and url not in fetched
+                ) if url not in fetched
             )
-        exhibit_urls = list(dict.fromkeys(exhibit_urls))
-        fetched.update(zip(exhibit_urls, prefetch_in_order(self._get, exhibit_urls), strict=True))
+        attachments = list(dict.fromkeys(attachments))
+        fetched.update(zip(attachments, prefetch_in_order(self._get, attachments), strict=True))
 
         def get(url: str) -> object:
             outcome = fetched.get(url)
@@ -476,42 +476,13 @@ class SecCompanyFilingClient:
 
     @staticmethod
     def _index_url(filing: SecFiling) -> str:
-        base = filing.archive_url.rsplit("/", 1)[0]
-        return f"{base}/{filing.accession_number}-index.html"
+        return filing_index_url(filing.archive_url, filing.accession_number)
 
     @staticmethod
-    def _exhibit_urls(filing: SecFiling, index: str | None, *, limit: int) -> list[str | None]:
-        """The first ``limit`` exhibit candidates the index page names, as URLs to request.
-
-        A candidate the page links only from outside this filing's directory (the EDGAR site
-        navigation — ``/index.htm``, ``/edgar/searchedgar/companysearch.html`` come first on
-        every index page) is not a document of the filing, so ``<filing dir>/<name>`` does not
-        exist and would answer 404: it stays a candidate (it still takes its slot, as before)
-        but maps to ``None`` = not requested, skipped as that 404 was.
-        """
-        if not index:
-            return []
-        base = filing.archive_url.rsplit("/", 1)[0]
-        base_path = urlsplit(base).path
-        names: list[str] = []
-        in_filing: set[str] = set()
-        for href in re.findall(r'href=["\']([^"\']+)["\']', index, flags=re.I):
-            name = href.rsplit("/", 1)[-1]
-            if "/" not in href or urlsplit(href).path == f"{base_path}/{name}":
-                in_filing.add(name)
-            lower = name.lower()
-            if (
-                name == filing.primary_document
-                or lower.endswith("-index.html")
-                or not lower.endswith((".htm", ".html", ".txt"))
-                or name in names
-            ):
-                continue
-            names.append(name)
-        return [
-            f"{base}/{name}" if name in in_filing else None
-            for name in names[:max(0, limit)]
-        ]
+    def _exhibit_urls(filing: SecFiling, index: str | None, *, limit: int) -> list[str]:
+        """The filing's first ``limit`` EX-99 exhibits the index page declares
+        (``sec_filing_index.exhibit_urls`` — the rule the disclosure semantics producer uses)."""
+        return exhibit_urls(index, primary_url=filing.archive_url, limit=limit)
 
     def _fetch_attachments(
         self, filing: SecFiling, *, limit: int, get: Callable[[str], object] | None = None,
@@ -523,8 +494,6 @@ class SecCompanyFilingClient:
             return []
         excerpts: list[str] = []
         for url in self._exhibit_urls(filing, index, limit=limit):
-            if url is None:
-                continue
             try:
                 attachment = self._as_text(fetch(url))
             except Exception:

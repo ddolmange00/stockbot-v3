@@ -81,7 +81,12 @@ def test_sec_client_fetches_event_filing_primary_and_attachment() -> None:
     index_url = f"{base}/{filing.accession_number}-index.html"
     pages = {
         filing.archive_url: "<p>Item 2.02 results were furnished in Exhibit 99.1.</p>",
-        index_url: '<a href="ex99-1.htm">EX-99.1</a>',
+        index_url: (
+            '<a href="/index.htm">Home</a><a href="/edgar/searchedgar/companysearch.html">Search</a>'
+            '<table class="tableFile" summary="Document Format Files">'
+            '<tr><td>2</td><td>PRESS RELEASE</td><td><a href="ex99-1.htm">ex99-1.htm</a></td>'
+            '<td>EX-99.1</td><td>100</td></tr></table>'
+        ),
         f"{base}/ex99-1.htm": (
             "<p>Cash and cash equivalents were $8 million and the Company identified "
             "substantial doubt about its ability to continue as a going concern.</p>"

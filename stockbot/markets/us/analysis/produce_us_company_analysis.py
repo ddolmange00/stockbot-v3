@@ -1135,13 +1135,9 @@ def produce_us_company_analysis(
         facts = sec_filing_client.fetch_disclosures(
             cik, pit_cutoff=inner.pit_cutoff, limit=20,
             sector=sector, industry=industry, market_cap_usd=market_cap_usd,
-            # 8-K/6-K 첨부(exhibit) 조회를 끈다 — 결과는 그대로다: 첨부 후보는 인덱스 페이지의
-            # 링크 순서대로 2개였는데, EDGAR 인덱스 페이지는 문서 표 앞에 사이트 내비 링크
-            # (/index.htm · /edgar/searchedgar/companysearch.html)를 두어 그 둘이 늘 2칸을 차지했고,
-            # 파일 폴더 밖 링크라 요청은 404 로 건너뛰어졌다(실측 2026-09-28 AMD 8-K 8건 전부).
-            # 즉 첨부 본문은 한 번도 실리지 않았고, 8-K 마다 인덱스 1콜만 SEC 10 req/s 예산을 썼다.
-            # 실제 첨부(EX-99 보도자료 등)를 싣는 것은 결과가 바뀌는 별도 결정이다.
-            max_attachments_per_filing=0,
+            # 8-K/6-K 는 인덱스 페이지가 신고한 문서 유형 EX-99.x(보도자료·실적 발표 등) 첨부를
+            # 최대 2건 함께 읽는다(``sec_filing_index.exhibit_urls`` — 공시 해석과 같은 규칙).
+            # 불변 문서라 영구 캐시(sec_document_cache)가 재분석의 재요청을 없앤다.
         )
         members = tuple(fact.source_revision for fact in facts)
         revision = "sec_disclosures_manifest_" + hashlib.sha256(
