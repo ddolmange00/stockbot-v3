@@ -18,10 +18,15 @@
 //! | `fundamental_periods` | `fundamental_periods.v1` | instrument · period · source revision · revision | `market=<M>` |
 //! | `analysis_universe` | `analysis_universe.v1` | instrument · as-of date | `market=<M>/date=<YYYY-MM-DD>` |
 //! | `analysis_evaluations` | `analysis_evaluations.v1` | instrument · as-of date · metric | `market=<M>/date=<YYYY-MM-DD>` |
+//! | `analysis_deep` | `analysis_deep.v1` | instrument · analysis id | `market=<M>` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
 
+/// Deep (per-request) analyses, one row per instrument and analysis revision.
+pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
+/// First contract of [`ANALYSIS_DEEP_DATASET`].
+pub const ANALYSIS_DEEP_V1: &str = "analysis_deep.v1";
 /// Identity/size/value facts, one row per instrument, source and as-of date.
 pub const INSTRUMENT_REFERENCE_DATASET: &str = "instrument_reference";
 /// First contract of [`INSTRUMENT_REFERENCE_DATASET`].
@@ -299,6 +304,32 @@ pub fn analysis_universe_schema_v1() -> Schema {
         fields.push(utf8(&format!("{section}_blank_reason"), true));
     }
     Schema::new(fields)
+}
+
+/// `analysis_deep.v1` — a deep `company_analysis.v1` document (disclosure digests, news,
+/// flows, consensus, governance, …) as the producer wrote it, one row per instrument and
+/// `analysis_id`, partition `market=<M>`.
+///
+/// `document` holds the producer's bytes verbatim (UTF-8 text of the document) so its
+/// `analysis_id` — the sha256 of its own content — still verifies after the move; the
+/// column is zstd-compressed by the lake writer (about a tenth of the file size). The
+/// identity, cutoff and provenance of the source file are columns, so a reader picks the
+/// newest revision of an instrument without opening any document.
+pub fn analysis_deep_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("analysis_id", false),
+        utf8("revision", false),
+        utf8("pit_cutoff", false),
+        Field::new("pit_cutoff_ns", DataType::Int64, false),
+        utf8("source_path", false),
+        utf8("source_sha256", false),
+        Field::new("source_bytes", DataType::Int64, false),
+        Field::new("source_mtime_ns", DataType::Int64, true),
+        Field::new("imported_at_ns", DataType::Int64, false),
+        utf8("document", false),
+    ])
 }
 
 /// `analysis_evaluations.v1` — one metric of one instrument under

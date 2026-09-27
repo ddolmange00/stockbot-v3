@@ -6,6 +6,8 @@
 //! stock-analysis run     --market KR|US --data-root <data>      (ingest, then compute)
 //! stock-analysis show    --market KR|US --data-root <data> --symbol <ticker>
 //! stock-analysis stats   --market KR|US --data-root <data>
+//! stock-analysis convert-deep --market KR|US --data-root <data>   (observe/company_analysis JSON → lake analysis_deep)
+//! stock-analysis verify-deep  --market KR|US --data-root <data>   (which JSON files are in the lake byte for byte)
 //! ```
 //!
 //! Reads `<data>/lake/canonical` (bars) and `<data>/state/analysis_universe/<M>.sqlite` (the
@@ -282,6 +284,47 @@ fn show(args: &Args) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+fn convert_deep(args: &Args) -> Result<(), (u8, String)> {
+    let started = Instant::now();
+    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let report = stock_analysis::deep::convert(&args.data_root, &lake, &args.market, now_ns())
+        .map_err(|e| (3, e.to_string()))?;
+    log(&format!(
+        "convert-deep {} files={} bytes={} unchanged={} added={} refused={} rows={} generation={:?} ({:.2}s)",
+        args.market,
+        report.files,
+        report.file_bytes,
+        report.unchanged,
+        report.added,
+        report.refused.len(),
+        report.rows,
+        report.generation,
+        started.elapsed().as_secs_f64()
+    ));
+    for (name, why) in report.refused.iter().take(20) {
+        log(&format!("  refused {name}: {why}"));
+    }
+    Ok(())
+}
+
+fn verify_deep(args: &Args) -> Result<(), (u8, String)> {
+    let lake = args.data_root.join(ANALYSIS_LAKE);
+    let (present, absent) = stock_analysis::deep::verify(&args.data_root, &lake, &args.market)
+        .map_err(|e| (2, e.to_string()))?;
+    let bytes: u64 = present.iter().map(|(_, n)| n).sum();
+    log(&format!(
+        "verify-deep {} in_lake={} ({} bytes) not_in_lake={}",
+        args.market,
+        present.len(),
+        bytes,
+        absent.len()
+    ));
+    for path in absent.iter().take(20) {
+        log(&format!("  not in lake: {}", path.display()));
+    }
+    Ok(())
+}
+
 fn stats(args: &Args) -> Result<(), (u8, String)> {
     use arrow::array::Array;
     let lake = args.data_root.join(ANALYSIS_LAKE);
@@ -331,6 +374,8 @@ fn main() -> ExitCode {
         "run" => ingest(&args).and_then(|()| compute_market(&args)),
         "show" => show(&args),
         "stats" => stats(&args),
+        "convert-deep" => convert_deep(&args),
+        "verify-deep" => verify_deep(&args),
         _ => return usage(),
     };
     if let Some(peak) = peak_memory_mib() {

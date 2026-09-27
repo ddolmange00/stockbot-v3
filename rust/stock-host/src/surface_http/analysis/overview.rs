@@ -980,6 +980,64 @@ fn stage1_layer(root: &Path, inst: &Instrument) -> (Option<Stage1>, Option<Sourc
     }
 }
 
+fn doc_cutoff_ns(doc: &Map<String, Value>) -> Option<i64> {
+    doc.get("pit_cutoff")
+        .and_then(Value::as_str)
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t.replace(' ', "T")).ok())
+        .and_then(|t| t.timestamp_nanos_opt())
+}
+
+/// The deep analysis from the lake (`analysis_deep.v1`, the converted store) when it is newer
+/// than the per-symbol JSON file or the file is absent. The JSON file is the producer's spool
+/// until the producers write the lake directly; either way the newer document is served and
+/// its origin is the source entry's path.
+fn prefer_lake_deep(
+    root: &Path,
+    inst: &Instrument,
+    stored: Stored,
+    file: SourceFile,
+) -> (Stored, SourceFile) {
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let Ok(Some(snapshot)) = stock_analysis::deep::DeepCache::global().snapshot(&lake, inst.market)
+    else {
+        return (stored, file);
+    };
+    let Some((cutoff, text, source_path)) = snapshot.get(&inst.symbol) else {
+        return (stored, file);
+    };
+    let file_cutoff = match &stored {
+        Stored::Loaded(doc) => doc_cutoff_ns(doc),
+        _ => None,
+    };
+    if file_cutoff.is_some_and(|ns| ns >= cutoff) {
+        return (stored, file);
+    }
+    match stock_analysis::deep::parse(&text) {
+        Ok(doc) => {
+            let checked = check(doc, inst);
+            let lake_file = SourceFile {
+                name: "company_analysis",
+                path: format!(
+                    "data/{}/analysis_deep/market={} ({source_path})",
+                    stock_analysis::ANALYSIS_LAKE,
+                    inst.market
+                ),
+                mtime: None,
+                status: match &checked {
+                    Stored::Unreadable(_) => SourceStatus::Unreadable,
+                    _ => SourceStatus::Ok,
+                },
+                blank_reason: match &checked {
+                    Stored::Unreadable(reason) => Some(reason.clone()),
+                    _ => None,
+                },
+            };
+            (checked, lake_file)
+        }
+        Err(_) => (stored, file),
+    }
+}
+
 fn read_with(
     root: &Path,
     names: &NameIndex,
@@ -988,6 +1046,7 @@ fn read_with(
     section: Section,
 ) -> Answer {
     let (stored, file) = load(root, inst)?;
+    let (stored, file) = prefer_lake_deep(root, inst, stored, file);
     let (name, name_reason) = dictionary_name(names, inst);
     let mut files = vec![file];
     let (stage1, stage1_file) = stage1_layer(root, inst);

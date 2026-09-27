@@ -1243,4 +1243,16 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
             .as_array()
             .is_some_and(|d| !d.is_empty())
     );
+
+    // The deep documents converted to the lake (analysis_deep.v1) serve without their JSON file.
+    let before = data.clone();
+    let report = stock_analysis::deep::convert(&root.join("data"), &lake, "KR", 1).unwrap();
+    assert_eq!((report.added, report.refused.len()), (1, 0));
+    let (in_lake, not_in_lake) = stock_analysis::deep::verify(&root.join("data"), &lake, "KR").unwrap();
+    assert_eq!((in_lake.len(), not_in_lake.len()), (1, 0));
+    std::fs::remove_file(root.join("data/observe/company_analysis/KR_005930.json")).unwrap();
+    let (after, files) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
+    assert!(files[0].path.contains("analysis_deep"), "{:?}", files[0].path);
+    assert_eq!(after["analysis"], before["analysis"]);
+    assert_eq!(after["body"], before["body"]);
 }

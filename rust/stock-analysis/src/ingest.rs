@@ -236,7 +236,7 @@ pub fn ingest_reference(
         };
         if merged.added > 0 {
             let mut snapshot = merged.rows;
-            snapshot.sort_by(|a, b| (a.key(), a.revision).cmp(&(b.key(), b.revision)));
+            snapshot.sort_by_key(|r| (r.key(), r.revision));
             let digest = content_digest(snapshot.iter().map(|r| r.source_revision.as_str()));
             let batch = reference_batch(&snapshot)?;
             report.generation = Some(commit(

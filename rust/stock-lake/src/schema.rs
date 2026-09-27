@@ -24,6 +24,7 @@
 //! | `fundamental_periods` | `fundamental_periods.v1` | [`crate::analysis_schema`] |
 //! | `analysis_universe` | `analysis_universe.v1` | [`crate::analysis_schema`] |
 //! | `analysis_evaluations` | `analysis_evaluations.v1` | [`crate::analysis_schema`] |
+//! | `analysis_deep` | `analysis_deep.v1` | [`crate::analysis_schema`] |
 //!
 //! Adding a version here is the deliberate act that makes a migration readable;
 //! it is not something a writer can do by writing a new string into a manifest.
@@ -48,7 +49,8 @@ use stock_domain::feature_rows;
 use stock_domain::lake::FEATURES_DATASET;
 
 use crate::analysis_schema::{
-    ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1, ANALYSIS_UNIVERSE_DATASET,
+    ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1, ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1,
+    ANALYSIS_UNIVERSE_DATASET, analysis_deep_schema_v1,
     ANALYSIS_UNIVERSE_V1, FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1,
     INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1, analysis_evaluations_schema_v1,
     analysis_universe_schema_v1, fundamental_periods_schema_v1, instrument_reference_schema_v1,
@@ -84,7 +86,7 @@ pub const CORPORATE_ACTIONS_V1: &str = "corporate_actions.v1";
 pub const QUOTES_V1: &str = "quotes.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 13] = [
+pub const KNOWN: [(&str, &[&str]); 14] = [
     ("bars", &[BARS_V1, BARS_V2]),
     ("features", &[FEATURES_V1]),
     ("candidates", &[CANDIDATES_V1]),
@@ -101,6 +103,7 @@ pub const KNOWN: [(&str, &[&str]); 13] = [
     (FUNDAMENTAL_PERIODS_DATASET, &[FUNDAMENTAL_PERIODS_V1]),
     (ANALYSIS_UNIVERSE_DATASET, &[ANALYSIS_UNIVERSE_V1]),
     (ANALYSIS_EVALUATIONS_DATASET, &[ANALYSIS_EVALUATIONS_V1]),
+    (ANALYSIS_DEEP_DATASET, &[ANALYSIS_DEEP_V1]),
 ];
 
 /// `quotes.v1` — one row per instrument per second in which its book was
@@ -194,6 +197,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
             Ok(fundamental_periods_schema_v1())
         }
         (ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1) => Ok(analysis_universe_schema_v1()),
+        (ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1) => Ok(analysis_deep_schema_v1()),
         (ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1) => {
             Ok(analysis_evaluations_schema_v1())
         }

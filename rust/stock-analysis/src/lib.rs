@@ -24,6 +24,7 @@
 
 pub mod bars;
 pub mod compute;
+pub mod deep;
 pub mod error;
 pub mod evaluate;
 pub mod ingest;
