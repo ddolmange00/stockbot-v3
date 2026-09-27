@@ -16,7 +16,8 @@
   import { now } from '../../now.svelte';
   import { EVENT_TYPE_LABEL } from '../../pages/brief/EventLine.svelte';
   import { CAL_INTERP, calendarTitle, earningsEntries, interpValue, kstHm, reactionCell, reactionTable, withUnit } from '../../pages/brief/calendar';
-  import { STEP_LABELS, axisBasisLine, steps } from '../../pages/brief/event';
+  import { STEP_LABELS, axisBasisLine, factLines, steps } from '../../pages/brief/event';
+  import FactList from '../../pages/brief/FactList.svelte';
   import ValueView from '../../pages/brief/ValueView.svelte';
   import { jsonText } from '../../pages/brief/view';
   import SkKeyValues from '../../widgets/skeleton/SkKeyValues.svelte';
@@ -119,6 +120,7 @@
             {@const m = ev.interpretation.meaning}
             <p class="dim">의미 출처 — {jsonText(m.basis ?? null)} · 모델 {jsonText(m.model ?? null)}{typeof m.generated_at === 'string' ? ` · ${kstStamp(m.generated_at, now.ms)}` : ''}</p>
           {/if}
+          <FactList facts={factLines(ev.interpretation.facts)} total={ev.interpretation.facts_total ?? null} />
         {/if}
       </section>
 
@@ -179,7 +181,14 @@
               : '—'}
           </dd>
         </div>
-        <div><dt>중요도</dt><dd class="dim">{cal.importance ?? '생산자 미제공'}</dd></div>
+        <div>
+          <dt>중요도</dt>
+          {#if cal.importance}
+            <dd>{say('importance', cal.importance, cal.importance)}{#if cal.importance_rule}<span class="dim"> · 선언 규칙 {jsonText(cal.importance_rule.rule_version ?? null)}</span>{/if}</dd>
+          {:else}
+            <dd class="dim">계약 공백 — 생산자 중요도 미제공</dd>
+          {/if}
+        </div>
       </dl>
       {#if cal.blank_reason}<p class="dim">{cal.blank_reason}</p>{/if}
       {#if cal.interpretation}
@@ -231,6 +240,24 @@
           <p class="dim">반응 관측 없음</p>
         {/if}
       </section>
+      {#if cal.release_reading}
+        {@const rr = cal.release_reading}
+        {@const ex = rr.explanation && typeof rr.explanation === 'object' && !Array.isArray(rr.explanation) ? (rr.explanation as Record<string, unknown>) : null}
+        {@const sm = rr.summary && typeof rr.summary === 'object' && !Array.isArray(rr.summary) ? (rr.summary as Record<string, unknown>) : null}
+        <section aria-labelledby="ev-{entry.id}-ai-release">
+          <h3 id="ev-{entry.id}-ai-release">{ex && typeof ex.label === 'string' ? ex.label : 'AI 해석 — 매매 판단 아님'}</h3>
+          {#if sm && typeof sm.text === 'string'}
+            <p class="ai">{sm.text}</p>
+            {#if ex}
+              <p class="ai">방향 {jsonText(ex.stance ?? null)} — {jsonText(ex.stance_evidence ?? null)}</p>
+              {#if Array.isArray(ex.risks)}{#each ex.risks as r, i (i)}<p class="ai">위험 {jsonText(r)}</p>{/each}{/if}
+            {/if}
+            <p class="dim">발표 사실만 근거 · {jsonText(sm.model ?? null)}{typeof sm.generated_at === 'string' ? ` · ${kstStamp(sm.generated_at, now.ms)}` : ''}</p>
+          {:else}
+            <p class="dim">{typeof rr.blank_reason === 'string' ? rr.blank_reason : '발표 해석 없음'}</p>
+          {/if}
+        </section>
+      {/if}
       {#if cal.earnings}
         <section aria-labelledby="ev-{entry.id}-earn">
           <h3 id="ev-{entry.id}-earn">실적 일정</h3>

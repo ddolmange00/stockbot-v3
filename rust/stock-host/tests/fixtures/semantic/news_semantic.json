@@ -1,0 +1,1179 @@
+{
+  "schema": "news_semantic.v1",
+  "generated_at_utc": "2026-09-23T02:58:00+00:00",
+  "producer": "stockbot.analysis.semantic.news",
+  "authority": "EXPLANATION_ONLY",
+  "inputs": {
+    "kr_market_news": {
+      "status": "READ",
+      "rows": 2,
+      "as_of": "2026-09-23T02:50:00+00:00"
+    },
+    "us_market_brief": {
+      "status": "READ",
+      "rows": 2,
+      "as_of": "2026-09-23T02:40:00+00:00"
+    },
+    "company_analysis": {
+      "status": "READ",
+      "files": 2,
+      "rows": 8,
+      "window_days": 3650
+    },
+    "watchlist": {
+      "instruments": 1
+    }
+  },
+  "llm": {
+    "status": "AVAILABLE",
+    "model": "gemma4:12b",
+    "reason": null,
+    "runtime": "ollama",
+    "endpoint": "http://localhost:11434/api/chat"
+  },
+  "allowlist": {
+    "source": "news_body_sources.json",
+    "documents": [
+      "apnews.com",
+      "biz.chosun.com",
+      "biz.heraldcorp.com",
+      "example.com",
+      "finance.yahoo.com",
+      "n.news.naver.com",
+      "news.einfomax.co.kr",
+      "news.example.com",
+      "news.mt.co.kr",
+      "news.naver.com",
+      "news1.kr",
+      "view.asiae.co.kr",
+      "www.ajunews.com",
+      "www.asiae.co.kr",
+      "www.benzinga.com",
+      "www.chosun.com",
+      "www.cnbc.com",
+      "www.donga.com",
+      "www.dt.co.kr",
+      "www.edaily.co.kr",
+      "www.etnews.com",
+      "www.fnnews.com",
+      "www.fool.com",
+      "www.hani.co.kr",
+      "www.hankyung.com",
+      "www.heraldcorp.com",
+      "www.inews24.com",
+      "www.investing.com",
+      "www.joongang.co.kr",
+      "www.khan.co.kr",
+      "www.marketwatch.com",
+      "www.mediapen.com",
+      "www.mk.co.kr",
+      "www.mt.co.kr",
+      "www.nasdaq.com",
+      "www.news1.kr",
+      "www.newsis.com",
+      "www.newspim.com",
+      "www.nocutnews.co.kr",
+      "www.reuters.com",
+      "www.sedaily.com",
+      "www.yna.co.kr",
+      "zdnet.co.kr"
+    ],
+    "redirectors": [
+      "finnhub.io"
+    ]
+  },
+  "rule_version": "news_importance.v1",
+  "rule_table": {
+    "watchlist_mention": "HIGH",
+    "policy_topics": [
+      "FED",
+      "FX",
+      "OIL",
+      "RATES",
+      "TRADE"
+    ],
+    "policy_terms": [
+      "fomc",
+      "federal reserve",
+      "fed",
+      "powell",
+      "rate cut",
+      "rate hike",
+      "interest rate",
+      "inflation",
+      "cpi",
+      "pce",
+      "payrolls",
+      "jobs report",
+      "unemployment rate",
+      "tariff",
+      "treasury yield",
+      "bond yield",
+      "recession",
+      "gdp",
+      "연준",
+      "금리",
+      "기준금리",
+      "금통위",
+      "한은",
+      "환율",
+      "원달러",
+      "관세",
+      "물가",
+      "소비자물가",
+      "고용",
+      "국채",
+      "유가",
+      "무역수지"
+    ],
+    "policy": "MEDIUM",
+    "default": "INFO"
+  },
+  "first_seen_basis": "이 생산자가 기사 주소를 처음 본 실행 시각(실행 주기 해상도)",
+  "counts": {
+    "articles": 12,
+    "bodies": 4,
+    "fetched": 5,
+    "refused": 7,
+    "fetch_failed": 0,
+    "too_short": 1,
+    "digests_produced": 4,
+    "digests_cached": 0,
+    "digests_unavailable": 0,
+    "digests_rejected": 0
+  },
+  "items": {
+    "http://example.com/chips": {
+      "url": "http://example.com/chips",
+      "market": "US",
+      "title": "Chipmakers rally on AI demand",
+      "published_at": "2026-09-23T07:00:00+00:00",
+      "source_name": "Bloomberg",
+      "producer_topic": null,
+      "origin": [
+        "US_MARKET_BRIEF"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "INFO",
+        "rule_version": "news_importance.v1",
+        "rule": "DEFAULT",
+        "basis": {
+          "producer_topic": null
+        }
+      },
+      "symbols": [],
+      "body": {
+        "status": "REFUSED",
+        "reason": "https 아닌 원문 주소",
+        "final_url": null,
+        "host": null,
+        "extraction": null,
+        "chars": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "code": "NOT_HTTPS"
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": null,
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      }
+    },
+    "https://example.com/fed-holds": {
+      "url": "https://example.com/fed-holds",
+      "market": "US",
+      "title": "Fed holds rates, signals patience",
+      "published_at": "2026-09-23T08:00:00+00:00",
+      "source_name": "Reuters",
+      "producer_topic": null,
+      "origin": [
+        "US_MARKET_BRIEF"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "news_importance.v1",
+        "rule": "POLICY_TERM_IN_TITLE",
+        "basis": {
+          "terms": [
+            "fed"
+          ],
+          "producer_topic": null
+        }
+      },
+      "symbols": [],
+      "body": {
+        "status": "COLLECTED",
+        "reason": null,
+        "final_url": "https://example.com/fed-holds",
+        "host": "example.com",
+        "extraction": "BODY_CONTAINER_CLASS",
+        "chars": 588,
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "77b5eba3e85df709"
+      },
+      "facts": [
+        {
+          "fact_id": "X-357a650131",
+          "kind": "DATE",
+          "label": null,
+          "text": "September 23, 2026",
+          "value": "2026-09-23",
+          "unit": null,
+          "locator": "block:1",
+          "span": [
+            54,
+            72
+          ],
+          "quote": "The Federal Reserve held its benchmark rate steady on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled i…"
+        },
+        {
+          "fact_id": "X-76874443fd",
+          "kind": "RATIO",
+          "label": null,
+          "text": "4.25%",
+          "value": 4.25,
+          "unit": "PERCENT",
+          "locator": "block:1",
+          "span": [
+            102,
+            107
+          ],
+          "quote": "…e steady on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled it would be patient before cutting."
+        },
+        {
+          "fact_id": "X-ecf4b0b4c6",
+          "kind": "RATIO",
+          "label": null,
+          "text": "4.50%",
+          "value": 4.5,
+          "unit": "PERCENT",
+          "locator": "block:1",
+          "span": [
+            111,
+            116
+          ],
+          "quote": "…on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled it would be patient before cutting."
+        },
+        {
+          "fact_id": "X-5240ccd8a5",
+          "kind": "RATIO",
+          "label": null,
+          "text": "2.6%",
+          "value": 2.6,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            48,
+            52
+          ],
+          "quote": "Chair Jerome Powell said inflation had eased to 2.6% but remained above the 2% goal, and that the labor market w…"
+        },
+        {
+          "fact_id": "X-5ec547965b",
+          "kind": "RATIO",
+          "label": null,
+          "text": "2%",
+          "value": 2.0,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            76,
+            78
+          ],
+          "quote": "…ell said inflation had eased to 2.6% but remained above the 2% goal, and that the labor market was cooling gradually. Trea…"
+        },
+        {
+          "fact_id": "X-119569c5ef",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "$40 billion",
+          "value": 40000000000.0,
+          "unit": "USD",
+          "locator": "block:3",
+          "span": [
+            109,
+            120
+          ],
+          "quote": "…d, with the sector index up 2.3%. Investors now price about $40 billion of additional corporate bond issuance before year-end, acco…"
+        },
+        {
+          "fact_id": "X-a821fba74f",
+          "kind": "RATIO",
+          "label": null,
+          "text": "2.3%",
+          "value": 2.3,
+          "unit": "PERCENT",
+          "locator": "block:3",
+          "span": [
+            77,
+            81
+          ],
+          "quote": "…ing Example Semiconductor rallied, with the sector index up 2.3%. Investors now price about $40 billion of additional corpor…"
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_news.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-357a650131",
+              "X-76874443fd"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      }
+    },
+    "https://finnhub.io/api/news?id=0f3e2249080cb45434dcabf774b7c0917c8b512cc2c7c30464eb49761d7046b4": {
+      "url": "https://finnhub.io/api/news?id=0f3e2249080cb45434dcabf774b7c0917c8b512cc2c7c30464eb49761d7046b4",
+      "market": "US",
+      "title": "Nvidia Gains as Apple Pulls AI Off the Meter",
+      "published_at": "2026-09-22T15:49:39+00:00",
+      "source_name": "Yahoo",
+      "producer_topic": null,
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "INFO",
+        "rule_version": "news_importance.v1",
+        "rule": "DEFAULT",
+        "basis": {
+          "producer_topic": null
+        }
+      },
+      "symbols": [],
+      "body": {
+        "status": "REFUSED",
+        "reason": "허용 목록 밖 발행처(www.paywalled.example)",
+        "final_url": null,
+        "host": null,
+        "extraction": null,
+        "chars": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "code": "HOST_NOT_ALLOWED"
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": null,
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      }
+    },
+    "https://finnhub.io/api/news?id=268e9edb92e5efb4a187a24f06b7d11008678dd44dab0736581ff9f9565126b3": {
+      "url": "https://finnhub.io/api/news?id=268e9edb92e5efb4a187a24f06b7d11008678dd44dab0736581ff9f9565126b3",
+      "market": "US",
+      "title": "AI Fears Are Reaching Fever Pitch But I’m Not Slowing Down My Nvidia Accumulation",
+      "published_at": "2026-09-22T15:43:16+00:00",
+      "source_name": "Yahoo",
+      "producer_topic": null,
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "INFO",
+        "rule_version": "news_importance.v1",
+        "rule": "DEFAULT",
+        "basis": {
+          "producer_topic": null
+        }
+      },
+      "symbols": [],
+      "body": {
+        "status": "REFUSED",
+        "reason": "허용 목록 밖 발행처(www.paywalled.example)",
+        "final_url": null,
+        "host": null,
+        "extraction": null,
+        "chars": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "code": "HOST_NOT_ALLOWED"
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": null,
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      }
+    },
+    "https://finnhub.io/api/news?id=29afb0d0da9a758635b415b21af875d0fd597d54c01f2d721169f070844a7f15": {
+      "url": "https://finnhub.io/api/news?id=29afb0d0da9a758635b415b21af875d0fd597d54c01f2d721169f070844a7f15",
+      "market": "US",
+      "title": "Why Labcorp Holdings Stock Dropped Today",
+      "published_at": "2026-09-22T15:44:09+00:00",
+      "source_name": "Yahoo",
+      "producer_topic": null,
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "INFO",
+        "rule_version": "news_importance.v1",
+        "rule": "DEFAULT",
+        "basis": {
+          "producer_topic": null
+        }
+      },
+      "symbols": [],
+      "body": {
+        "status": "REFUSED",
+        "reason": "허용 목록 밖 발행처(www.paywalled.example)",
+        "final_url": null,
+        "host": null,
+        "extraction": null,
+        "chars": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "code": "HOST_NOT_ALLOWED"
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": null,
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      }
+    },
+    "https://finnhub.io/api/news?id=aca6c48f552a9639261e81be80a0412603bfc4bf03ae4c09439c566d0035c8ce": {
+      "url": "https://finnhub.io/api/news?id=aca6c48f552a9639261e81be80a0412603bfc4bf03ae4c09439c566d0035c8ce",
+      "market": "US",
+      "title": "AMD Holds Flat After Joining the $1 Trillion Club",
+      "published_at": "2026-09-22T15:56:00+00:00",
+      "source_name": "Yahoo",
+      "producer_topic": null,
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "INFO",
+        "rule_version": "news_importance.v1",
+        "rule": "DEFAULT",
+        "basis": {
+          "producer_topic": null
+        }
+      },
+      "symbols": [],
+      "body": {
+        "status": "COLLECTED",
+        "reason": null,
+        "final_url": "https://www.cnbc.com/2026/09/22/example-chips.html",
+        "host": "www.cnbc.com",
+        "extraction": "BODY_CONTAINER_CLASS",
+        "chars": 588,
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "77b5eba3e85df709"
+      },
+      "facts": [
+        {
+          "fact_id": "X-b8ecf7dc9c",
+          "kind": "DATE",
+          "label": null,
+          "text": "September 23, 2026",
+          "value": "2026-09-23",
+          "unit": null,
+          "locator": "block:1",
+          "span": [
+            54,
+            72
+          ],
+          "quote": "The Federal Reserve held its benchmark rate steady on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled i…"
+        },
+        {
+          "fact_id": "X-ebab796093",
+          "kind": "RATIO",
+          "label": null,
+          "text": "4.25%",
+          "value": 4.25,
+          "unit": "PERCENT",
+          "locator": "block:1",
+          "span": [
+            102,
+            107
+          ],
+          "quote": "…e steady on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled it would be patient before cutting."
+        },
+        {
+          "fact_id": "X-305a38ba54",
+          "kind": "RATIO",
+          "label": null,
+          "text": "4.50%",
+          "value": 4.5,
+          "unit": "PERCENT",
+          "locator": "block:1",
+          "span": [
+            111,
+            116
+          ],
+          "quote": "…on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled it would be patient before cutting."
+        },
+        {
+          "fact_id": "X-83c788c4e0",
+          "kind": "RATIO",
+          "label": null,
+          "text": "2.6%",
+          "value": 2.6,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            48,
+            52
+          ],
+          "quote": "Chair Jerome Powell said inflation had eased to 2.6% but remained above the 2% goal, and that the labor market w…"
+        },
+        {
+          "fact_id": "X-30477ceb46",
+          "kind": "RATIO",
+          "label": null,
+          "text": "2%",
+          "value": 2.0,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            76,
+            78
+          ],
+          "quote": "…ell said inflation had eased to 2.6% but remained above the 2% goal, and that the labor market was cooling gradually. Trea…"
+        },
+        {
+          "fact_id": "X-670b33aff5",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "$40 billion",
+          "value": 40000000000.0,
+          "unit": "USD",
+          "locator": "block:3",
+          "span": [
+            109,
+            120
+          ],
+          "quote": "…d, with the sector index up 2.3%. Investors now price about $40 billion of additional corporate bond issuance before year-end, acco…"
+        },
+        {
+          "fact_id": "X-014e093908",
+          "kind": "RATIO",
+          "label": null,
+          "text": "2.3%",
+          "value": 2.3,
+          "unit": "PERCENT",
+          "locator": "block:3",
+          "span": [
+            77,
+            81
+          ],
+          "quote": "…ing Example Semiconductor rallied, with the sector index up 2.3%. Investors now price about $40 billion of additional corpor…"
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_news.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-b8ecf7dc9c",
+              "X-ebab796093"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      }
+    },
+    "https://news.example.com/a1": {
+      "url": "https://news.example.com/a1",
+      "market": "KR",
+      "title": "코스피, 외국인 매수에 2650선 회복",
+      "published_at": "2026-09-23T11:20:00+09:00",
+      "source_name": "Naver News Search",
+      "producer_topic": "코스피",
+      "origin": [
+        "KR_MARKET_NEWS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "news_importance.v1",
+        "rule": "WATCHLIST_MENTION",
+        "basis": {
+          "matched": [
+            {
+              "symbol": "005930",
+              "market": "KR",
+              "name": "삼성전자"
+            }
+          ],
+          "searched": "TITLE+BODY"
+        }
+      },
+      "symbols": [
+        {
+          "code": "005930",
+          "market": "KR"
+        }
+      ],
+      "body": {
+        "status": "COLLECTED",
+        "reason": null,
+        "final_url": "https://news.example.com/a1",
+        "host": "news.example.com",
+        "extraction": "BODY_CONTAINER_ID",
+        "chars": 329,
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "58f8025365445d9f"
+      },
+      "facts": [
+        {
+          "fact_id": "X-3ad9f24599",
+          "kind": "RATIO",
+          "label": null,
+          "text": "1.2%",
+          "value": 1.2,
+          "unit": "PERCENT",
+          "locator": "block:1",
+          "span": [
+            56,
+            60
+          ],
+          "quote": "코스피 지수가 23일 외국인 순매수에 힘입어 2,650선을 회복했다. 이날 코스피는 전 거래일 대비 1.2% 오른 2,653.40에 장을 마쳤다."
+        },
+        {
+          "fact_id": "X-1b3608ccfb",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "4,500억원",
+          "value": 450000000000.0,
+          "unit": "KRW",
+          "locator": "block:2",
+          "span": [
+            14,
+            21
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했…"
+        },
+        {
+          "fact_id": "X-9c3f3261cf",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "1,200억원",
+          "value": 120000000000.0,
+          "unit": "KRW",
+          "locator": "block:2",
+          "span": [
+            34,
+            41
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-68d85c29c2",
+          "kind": "RATIO",
+          "label": null,
+          "text": "2.1%",
+          "value": 2.1,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            56,
+            60
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-605ae9fa23",
+          "kind": "RATIO",
+          "label": null,
+          "text": "3.4%",
+          "value": 3.4,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            73,
+            77
+          ],
+          "quote": "… 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-ad77b60fb9",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "1,350원",
+          "value": 1350.0,
+          "unit": "KRW",
+          "locator": "block:3",
+          "span": [
+            70,
+            76
+          ],
+          "quote": "…준의 금리 동결 기대와 반도체 업황 개선 전망이 투자심리를 지지한 것으로 보고 있다. 다만 원·달러 환율이 1,350원대에서 등락하며 변동성은 여전하다는 지적이 나온다."
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_news.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-3ad9f24599",
+              "X-1b3608ccfb"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      }
+    },
+    "https://news.example.com/a2": {
+      "url": "https://news.example.com/a2",
+      "market": "KR",
+      "title": "원달러 환율 1350원대 등락",
+      "published_at": "2026-09-22T16:05:00+09:00",
+      "source_name": "Naver News Search",
+      "producer_topic": "환율",
+      "origin": [
+        "KR_MARKET_NEWS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "news_importance.v1",
+        "rule": "POLICY_TERM_IN_TITLE",
+        "basis": {
+          "terms": [
+            "환율",
+            "원달러"
+          ],
+          "producer_topic": "환율"
+        }
+      },
+      "symbols": [],
+      "body": {
+        "status": "REFUSED",
+        "reason": "news.example.com robots.txt 가 수집을 허용하지 않음",
+        "final_url": null,
+        "host": null,
+        "extraction": null,
+        "chars": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "code": "ROBOTS_DISALLOW"
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": null,
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      }
+    },
+    "https://www.cstimes.com/news/articleView.html?idxno=721781": {
+      "url": "https://www.cstimes.com/news/articleView.html?idxno=721781",
+      "market": "KR",
+      "title": "키움증권 \" 삼성전자 , HBM·파운드리 중장기 성장성 주목\"",
+      "published_at": "2026-09-23T08:12:00+09:00",
+      "source_name": "naver_news_search",
+      "producer_topic": null,
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "news_importance.v1",
+        "rule": "WATCHLIST_MENTION",
+        "basis": {
+          "matched": [
+            {
+              "symbol": "005930",
+              "market": "KR",
+              "name": "삼성전자"
+            }
+          ],
+          "searched": "TITLE"
+        }
+      },
+      "symbols": [
+        {
+          "code": "005930",
+          "market": "KR"
+        }
+      ],
+      "body": {
+        "status": "REFUSED",
+        "reason": "허용 목록 밖 발행처(www.cstimes.com)",
+        "final_url": null,
+        "host": null,
+        "extraction": null,
+        "chars": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "code": "HOST_NOT_ALLOWED"
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": null,
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      }
+    },
+    "https://www.newsis.com/view/NISX20260923_0003801268": {
+      "url": "https://www.newsis.com/view/NISX20260923_0003801268",
+      "market": "KR",
+      "title": "美 반도체 랠리에 삼전·닉스 프리마켓서 2~3%↑",
+      "published_at": "2026-09-23T08:05:00+09:00",
+      "source_name": "naver_news_search",
+      "producer_topic": null,
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "INFO",
+        "rule_version": "news_importance.v1",
+        "rule": "DEFAULT",
+        "basis": {
+          "producer_topic": null
+        }
+      },
+      "symbols": [],
+      "body": {
+        "status": "TOO_SHORT",
+        "reason": "추출한 본문이 0자 — 유료·스크립트 화면으로 보고 해석하지 않음",
+        "final_url": "https://www.newsis.com/view/NISX20260923_0003801268",
+        "host": "www.newsis.com",
+        "extraction": "WHOLE_PAGE",
+        "chars": 0,
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "e3b0c44298fc1c14"
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": null,
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      }
+    },
+    "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111": {
+      "url": "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111",
+      "market": "KR",
+      "title": "[더벨][이슈 & 보드] 삼성전자 신제윤 의장, 성과급 논란 속 주식 매입 ...",
+      "published_at": "2026-09-23T08:12:00+09:00",
+      "source_name": "naver_news_search",
+      "producer_topic": null,
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "news_importance.v1",
+        "rule": "WATCHLIST_MENTION",
+        "basis": {
+          "matched": [
+            {
+              "symbol": "005930",
+              "market": "KR",
+              "name": "삼성전자"
+            }
+          ],
+          "searched": "TITLE"
+        }
+      },
+      "symbols": [
+        {
+          "code": "005930",
+          "market": "KR"
+        }
+      ],
+      "body": {
+        "status": "REFUSED",
+        "reason": "허용 목록 밖 발행처(www.thebell.co.kr)",
+        "final_url": null,
+        "host": null,
+        "extraction": null,
+        "chars": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "code": "HOST_NOT_ALLOWED"
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": null,
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      }
+    },
+    "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m": {
+      "url": "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m",
+      "market": "KR",
+      "title": "[마켓뷰] 추석 앞둔 코스피, 미 기술주 강세에 상승세 이어갈까",
+      "published_at": "2026-09-23T08:07:00+09:00",
+      "source_name": "naver_news_search",
+      "producer_topic": null,
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00",
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "news_importance.v1",
+        "rule": "WATCHLIST_MENTION",
+        "basis": {
+          "matched": [
+            {
+              "symbol": "005930",
+              "market": "KR",
+              "name": "삼성전자"
+            }
+          ],
+          "searched": "TITLE+BODY"
+        }
+      },
+      "symbols": [
+        {
+          "code": "005930",
+          "market": "KR"
+        }
+      ],
+      "body": {
+        "status": "COLLECTED",
+        "reason": null,
+        "final_url": "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m",
+        "host": "www.yna.co.kr",
+        "extraction": "BODY_CONTAINER_ID",
+        "chars": 329,
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "58f8025365445d9f"
+      },
+      "facts": [
+        {
+          "fact_id": "X-ab8e0db0ba",
+          "kind": "RATIO",
+          "label": null,
+          "text": "1.2%",
+          "value": 1.2,
+          "unit": "PERCENT",
+          "locator": "block:1",
+          "span": [
+            56,
+            60
+          ],
+          "quote": "코스피 지수가 23일 외국인 순매수에 힘입어 2,650선을 회복했다. 이날 코스피는 전 거래일 대비 1.2% 오른 2,653.40에 장을 마쳤다."
+        },
+        {
+          "fact_id": "X-ff9ddf7b49",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "4,500억원",
+          "value": 450000000000.0,
+          "unit": "KRW",
+          "locator": "block:2",
+          "span": [
+            14,
+            21
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했…"
+        },
+        {
+          "fact_id": "X-68986a054d",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "1,200억원",
+          "value": 120000000000.0,
+          "unit": "KRW",
+          "locator": "block:2",
+          "span": [
+            34,
+            41
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-8558ed40e2",
+          "kind": "RATIO",
+          "label": null,
+          "text": "2.1%",
+          "value": 2.1,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            56,
+            60
+          ],
+          "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-4d6f40764e",
+          "kind": "RATIO",
+          "label": null,
+          "text": "3.4%",
+          "value": 3.4,
+          "unit": "PERCENT",
+          "locator": "block:2",
+          "span": [
+            73,
+            77
+          ],
+          "quote": "… 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다."
+        },
+        {
+          "fact_id": "X-f8811082cc",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "1,350원",
+          "value": 1350.0,
+          "unit": "KRW",
+          "locator": "block:3",
+          "span": [
+            70,
+            76
+          ],
+          "quote": "…준의 금리 동결 기대와 반도체 업황 개선 전망이 투자심리를 지지한 것으로 보고 있다. 다만 원·달러 환율이 1,350원대에서 등락하며 변동성은 여전하다는 지적이 나온다."
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_news.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-ab8e0db0ba",
+              "X-ff9ddf7b49"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      }
+    }
+  },
+  "first_seen": {
+    "http://example.com/chips": "2026-09-23T02:58:00+00:00",
+    "https://example.com/fed-holds": "2026-09-23T02:58:00+00:00",
+    "https://finnhub.io/api/news?id=0f3e2249080cb45434dcabf774b7c0917c8b512cc2c7c30464eb49761d7046b4": "2026-09-23T02:58:00+00:00",
+    "https://finnhub.io/api/news?id=268e9edb92e5efb4a187a24f06b7d11008678dd44dab0736581ff9f9565126b3": "2026-09-23T02:58:00+00:00",
+    "https://finnhub.io/api/news?id=29afb0d0da9a758635b415b21af875d0fd597d54c01f2d721169f070844a7f15": "2026-09-23T02:58:00+00:00",
+    "https://finnhub.io/api/news?id=aca6c48f552a9639261e81be80a0412603bfc4bf03ae4c09439c566d0035c8ce": "2026-09-23T02:58:00+00:00",
+    "https://news.example.com/a1": "2026-09-23T02:58:00+00:00",
+    "https://news.example.com/a2": "2026-09-23T02:58:00+00:00",
+    "https://www.cstimes.com/news/articleView.html?idxno=721781": "2026-09-23T02:58:00+00:00",
+    "https://www.newsis.com/view/NISX20260923_0003801268": "2026-09-23T02:58:00+00:00",
+    "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111": "2026-09-23T02:58:00+00:00",
+    "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m": "2026-09-23T02:58:00+00:00"
+  }
+}

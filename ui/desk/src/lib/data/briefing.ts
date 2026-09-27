@@ -772,8 +772,19 @@ export interface CalendarRow {
   at: string | null;
   /** KST 날짜(발표 시각이 있으면 그 KST 날짜) — 없으면 null. */
   date: string | null;
-  /** 생산자 중요도 — 현재 전부 null(§15 D6, 화면은 계약 공백 칸). */
+  /** 중요도 — 일정 해석 생산자의 선언 규칙 값(§24 · 없으면 null, 화면은 계약 공백 칸). */
   importance: string | null;
+  /** 중요도를 낸 선언 규칙(규칙 판본 · 규칙 · 근거 필드) — 없으면 null. */
+  importance_rule?: JsonObject | null;
+  /** 예상치의 출처 또는 없는 사유(§24 — `status` · `survey_source` · `model_source` · `reason`). */
+  expectation_source?: JsonObject | null;
+  /**
+   * 발표 뒤 읽기(§24) — `status`(OBSERVED · BEFORE_RELEASE · OUT_OF_WINDOW · NO_SOURCE) · `codes{what_changed, confirmation,
+   * reaction_quality, policy_version}` · `numbers{actual, consensus, surprise, previous_initial, previous_revised, unit}` ·
+   * `reactions[{axis, label, basis, windows[{minutes, change_pct}], gap}]` · `facts[]` · AI 해석(`summary` · `key_points` · `explanation`,
+   * 라벨 "AI 해석 — 매매 판단 아님"). 구조 값 그대로 — 문자열로 합치지 않는다.
+   */
+  release_reading?: JsonObject | null;
   expected: {
     survey_consensus: unknown;
     consensus_source: unknown;
@@ -835,6 +846,9 @@ function parseCalendarRow(value: unknown, path: string): CalendarRow {
     at: timeOrNull(has(o, 'at', path), `${path}.at`),
     date: dateOrNull(has(o, 'date', path), `${path}.date`),
     importance: strOrNull(has(o, 'importance', path), `${path}.importance`),
+    importance_rule: jsonObjectOrNull(opt(o, 'importance_rule'), `${path}.importance_rule`),
+    expectation_source: jsonObjectOrNull(opt(o, 'expectation_source'), `${path}.expectation_source`),
+    release_reading: jsonObjectOrNull(opt(o, 'release_reading'), `${path}.release_reading`),
     expected: nullableObj(opt(o, 'expected'), `${path}.expected`, (e, p) => ({
       survey_consensus: opt(e, 'survey_consensus'),
       consensus_source: opt(e, 'consensus_source'),
@@ -1367,6 +1381,15 @@ export interface EventInterpretation {
   key_points: KeyPoint[] | null;
   meaning: JsonObject | null;
   direction_risk: JsonObject | null;
+  /**
+   * 원문 추출 사실(§24 — 공시·기사 원문에서 기계적으로 뽑은 금액·날짜·비율·주식 수·상대방, 근거 위치 `locator`·글자 범위 `span`·
+   * 인용 `quote` 동봉). 해석 생산자가 없으면 null.
+   */
+  facts?: JsonObject[] | null;
+  /** 목록 모델(이벤트)이 앞 몇 건만 실었을 때의 전체 건수 — 전부 실었으면 null. */
+  facts_total?: number | null;
+  /** 원문 수집 상태 블록(§24 — `status` · `reason` · `url` · 수집 시각 …). 없으면 null. */
+  document?: JsonObject | null;
   status: string | null;
   document_status: string | null;
   blank_reason: string | null;
@@ -1405,6 +1428,12 @@ export interface EventRow {
   id: string;
   type: EventType;
   market: string | null;
+  /** 생산자가 선언한 시장들(§24 — 인물 = 발신처 등록부). 한 시장이면 `market` 과 같다. 없으면 빈 목록. */
+  markets?: string[];
+  /** 중요도를 낸 선언 규칙(§24). 없으면 null. */
+  importance_rule?: JsonObject | null;
+  /** `seen_at` 의 근거(뉴스 = 해석 생산자가 처음 본 시각 `SEMANTIC_PRODUCER_FIRST_SEEN`). */
+  seen_at_basis?: string | null;
   /** 사건 시각(공시 접수 등). 처음 본 시각은 `seen_at` 으로 따로. */
   at: string | null;
   seen_at: string | null;
@@ -1414,12 +1443,12 @@ export interface EventRow {
   filed_date: string | null;
   title: string | null;
   source: { name: string | null; url: string | null } | null;
-  /** 공시 CRITICAL/HIGH/MEDIUM/INFO · 인물 HIGH/MEDIUM · 뉴스·지분 null. */
+  /** 공시 CRITICAL/HIGH/MEDIUM/INFO · 인물 HIGH/MEDIUM · 뉴스 = §24 선언 규칙 값(해석 생산자가 결합했을 때, 아니면 null) · 지분 null. */
   importance: string | null;
   /** 분류 칩 — 해석 아님. */
   classification: { category_label: string | null; form_label: string | null; risk_level: string | null } | null;
   symbols: EventSymbol[];
-  /** 뉴스는 기사 본문을 모아 두지 않아 해석 없음(null — 사유는 행 blank_reason). */
+  /** 뉴스는 본문을 받은 기사만 해석이 있다(§24 — 못 받았으면 null, 사유는 행 blank_reason). */
   interpretation: EventInterpretation | null;
   /** 제목 기반 AI 메모 — 4단 밖에 "AI 메모 · 제목 기반"으로 따로(D3). 미장 뉴스는 생산자 메모의 `kr_impact`(국장 영향)도. */
   ai_note: { text: string | null; kr_impact: string | null; model: string | null; generated_at: string | null; basis: string | null } | null;
@@ -1497,6 +1526,12 @@ export function parseEventRow(value: unknown, path: string, sink: RowDefect[]): 
     id: idString(has(o, 'id', path), `${path}.id`),
     type,
     market: strOrNull(has(o, 'market', path), `${path}.market`),
+    markets: (() => {
+      const m = opt(o, 'markets');
+      return Array.isArray(m) ? m.filter((x): x is string => typeof x === 'string') : [];
+    })(),
+    importance_rule: jsonObjectOrNull(opt(o, 'importance_rule'), `${path}.importance_rule`),
+    seen_at_basis: textOrNull(opt(o, 'seen_at_basis')),
     at: timeOrNull(has(o, 'at', path), `${path}.at`),
     seen_at: timeOrNull(opt(o, 'seen_at'), `${path}.seen_at`),
     date: dateOrNull(has(o, 'date', path), `${path}.date`),
@@ -1535,6 +1570,13 @@ export function parseEventRow(value: unknown, path: string, sink: RowDefect[]): 
           : null,
       meaning: jsonObjectOrNull(opt(i, 'meaning'), `${p}.meaning`),
       direction_risk: jsonObjectOrNull(opt(i, 'direction_risk'), `${p}.direction_risk`),
+      facts: (() => {
+        const f = opt(i, 'facts');
+        if (f === undefined || f === null) return null;
+        return arr(f, `${p}.facts`).filter((x): x is JsonObject => x !== null && typeof x === 'object' && !Array.isArray(x));
+      })(),
+      facts_total: intOrNull(opt(i, 'facts_total'), `${p}.facts_total`),
+      document: jsonObjectOrNull(opt(i, 'document'), `${p}.document`),
       status: textOrNull(opt(i, 'status')),
       document_status: textOrNull(opt(i, 'document_status')),
       blank_reason: blankReasonOptional(i, p),

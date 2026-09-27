@@ -1691,3 +1691,54 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 - **시가 갭 모델**: 검증된 모델 없음(`open_gap_forecast` 계약은 테스트만 부름). 이 작업은 표본을 쌓기만 한다(개장 전 캡처 60 완료 세션 ≈ 3개월). 특성 정의·walk-forward 검증은 모델 명세의 몫. HYNX 원천 심볼 미정. 데스크 `open_gap_forecast` 구획은 legacy export 그대로.
 - **연계 자산("연계")**: 등록부 1건이 1차 근거 없음으로 비활성. 명세는 활성 조건(https 근거 · 확인 시각 · `ACTIVE`)만 정하고 근거 수집기를 정의하지 않는다 — 활성화는 사람의 근거 등록. `refresh_linked_ideas` 는 `series={}` 로 불러 활성 행이 생겨도 괴리 값이 비는 결함이 있다(legacy 데스크 갱신).
 - **시장 합계 장중 수급**(`FHPTJ04030000`)은 인자 의미(예제 `999`/`S001`)를 실측하지 못해 넣지 않았다. 시장 TR 수량·금액 단위도 미검증.
+## 24 해석 생산자 계약 — 공시·뉴스·일정·인물 (정본: 이 절 · 2026-09-27 producers 캠페인 P4)
+
+> 근거: 대표님 2026-09-27 "생산자 싹 코드 새로 만들고 연결" · 데스크 공백 줄(공시 "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공", 뉴스 "기사 본문 미수집 — 제목·링크만 · 생산자 중요도 없음", 일정 "생산자 중요도 미제공 · 예상치 없음", 인물 "시장 귀속 없음"). 생산자 = `stockbot.analysis.semantic`(Python · 권한 0 · `authority: EXPLANATION_ONLY`), 한 번 돌고 끝나는 작업 `scripts/ops/data_jobs/semantic_{disclosures,news,calendar,figures}.py`(저장소 venv 밖 인터프리터). 표면 = `rust/stock-host/src/surface_http/semantic.rs`(LEGACY_IMPORT · 읽기 전용 · 바뀐 파일만 다시 읽음). §15 D4(공시 방향·리스크 = null)를 이 절이 바꾼다: 공시·기사의 방향·리스크 칸은 생산자가 라벨을 붙인 **AI 설명**으로 채운다(매매 판단·입력 아님).
+
+| 파일(`data/observe/semantic/`) | schema | 열쇠 | 합쳐지는 곳 |
+|---|---|---|---|
+| `disclosure_semantic.json` | `disclosure_semantic.v1` | `<시장>:<접수번호>` | `ui.event_radar.v1` 공시 행 · `ui.instrument_overview.v1` 공시·뉴스 탭/종합 최신 공시 · `ui.symbol_quick.v1` |
+| `news_semantic.json` | `news_semantic.v1` | 피드가 쓴 기사 URL 그대로 | 이벤트 뉴스 행 · 종목 뉴스 행 |
+| `calendar_semantic.json` | `calendar_semantic.v1` | 일정 행 `id` | `ui.calendar.v1` 행 |
+| `figure_semantic.json` | `figure_semantic.v1` | `post_id` | 이벤트 인물 행(파일이 있으면 export 의 `public_figure_posts` 대신 이 행들) |
+
+생산자가 지키는 것(코드로 강제):
+
+- **원문 → 사실 → 해석 순서.** 원문은 선언된 host 에서만 받는다 — 공시 = OpenDART `document.xml`(공유 캐시 `dart_analysis_cache`, DART 키 없으면 캐시만) · SEC Archives(`www.sec.gov` · 공정접근 UA·속도 제한, 8-K 는 같은 폴더 첨부 최대 2건 — 보통 EX-99.1) · 기사 = `config/news_body_sources.json` 허용 목록(`DOCUMENT` 는 읽음 · `REDIRECTOR` 는 이동만) + **모든 hop 의 robots.txt**(하루 캐시) + https·크기 상한·글 형식. 거절은 사유 문장(`허용 목록 밖 발행처(host)` · `robots.txt 가 수집을 허용하지 않음` · `https 아닌 원문 주소` · `DART 자격 없음 — 캐시된 원문만 읽음`)으로 남고, 일시 실패는 캐시하지 않는다(다음 실행 재시도).
+- **사실(`facts[]`)** = 원문에서 기계적으로 뽑은 금액(KRW·USD, 접미·행 라벨 단위 반영)·비율·날짜·주식 수·상대방(라벨 행)·단위 없는 수(`NUMBER` — 단위를 추측하지 않음). 각 사실 = `{fact_id, kind, label, text(원문 표기), value, unit, locator(구획·블록 — findings 와 같은 주소), span[시작, 끝)(블록 안 글자 범위), quote}`. LLM 무관.
+- **AI 다이제스트** = 로컬 Ollama(`gemma4:12b`, 스키마 강제 · `think:false`) — `summary` · `key_points[{point, fact_ids}]`(인용 id 는 이 문서의 사실·findings 로 enum 결속) · `explanation{label:"AI 해석 — 매매 판단 아님", direction(긍정적·부정적·혼재·중립·판단 불가), evidence, risks[]}`. 문맥 창 90% 초과·주입 흔적·목록 밖 id = 폐기(`REJECTED` 캐시), 전송 실패 = `UNAVAILABLE`(캐시 안 함). 실행 전 가용성 확인(`/api/tags` 에 모델) — 못 쓰면 모든 AI 칸이 `UNAVAILABLE` + 사유, 템플릿 문장 없음.
+- **중요도 = 선언 규칙**(`importance{level, rule_version, rule, basis}` · 값 CRITICAL/HIGH/MEDIUM/INFO): 공시 `disclosure_importance.v1`(국장 = 피드가 찍은 같은 규칙 값 재사용, 없으면 DART 종류·위험 표 · 미장 = 8-K Item 등록부 위험 수준 → CRITICAL/HIGH/MEDIUM/INFO, 2.02 는 MEDIUM 하한, 10-Q/10-K MEDIUM · S-1/S-3/424B HIGH · 지분 서식 INFO) · 뉴스 `news_importance.v1`(관심종목 이름 언급 HIGH — 미장 맨 티커는 `$NVDA`·`(NASDAQ: NVDA)` 형태만 · 정책 주제/제목 용어 MEDIUM · 그 밖 INFO) · 일정 `calendar_importance.v1`(발표 등급표: FOMC·BOK_RATE CRITICAL, NFP·CPI·CORE_CPI·PCE·GDP·국장 CPI HIGH, PPI·고용·산업활동 MEDIUM · 해외 일정 = 원천 등급 그대로 · 실적 MEDIUM). 표 전체가 파일 머리 `rule_table` 에 실린다.
+- **처음 본 시각(뉴스)** = 이 생산자가 URL 을 처음 본 실행 시각(14일 기억) — 행에 `seen_at_basis: SEMANTIC_PRODUCER_FIRST_SEEN`.
+- **예상치 출처(일정)** = 미장 설문 예상 = 매크로 수집기 `consensus_source`(FairEconomy 주간 파일) 중 **발표 전에 수집된 값만**(발표 뒤 수집·수집 시각 없음 = 예상 아님 → `ACTUAL_WITHOUT_CONSENSUS`) · 모델 예측 = `model_nowcast_source` · 국장 = 원천 없음(유료 설문만) → `expectation_source{status:NO_SOURCE, reason}`.
+- **발표 읽기(일정, 미장 · 발표 뒤 14일)** = `release_reading{status(OBSERVED·BEFORE_RELEASE·OUT_OF_WINDOW·NO_SOURCE), released_at, actual_first_captured_at, reaction_captured_at, codes{what_changed, confirmation, reaction_quality, policy_version}, numbers{actual, consensus, surprise, previous_initial, previous_revised, unit}, reactions[{axis, label, basis, windows[{minutes, change_pct}], gap}], facts[], summary, key_points, explanation, blank_reason}` — 코드는 화면 사전으로, 반응은 표로(문자열로 합치지 않음). 원장은 `mode=ro` 로 읽는다. 국장 발표값은 원천 미연결(KOSIS 공개 API 로 가능) → `NO_SOURCE`.
+- **인물 시장 귀속** = 발신처 등록부 `config/public_figure_sources.json` 의 `markets`(US_STOCK→US · KR_STOCK→KR) — 행에 `markets[]` · `market_basis: SOURCE_REGISTRY`(한 시장이면 `market` 도). 등록부 밖이면 빈 목록 + 사유. 새 발신처 후보(한국은행·금융위·기재부·정책브리핑·Treasury·White House)는 `config/public_figure_sources.candidates.json` — live probe 로 주소·항목 host·소유 증거를 확인해 등록부로 옮기기 전까지 어떤 생산자도 읽지 않는다.
+
+표면이 하는 일(`semantic.rs` — 계산 없음, 생산자 값만):
+
+- 공시 행: `interpretation.key_changes` 가 비었으면 생산자 `findings` · `interpretation.facts` · `interpretation.document`(수집 상태 블록, 원문을 읽었으면 `document_status` 도 그 값) · 의미가 비었으면 `meaning{text, model, generated_at, prompt_revision, source_truncated, basis:"DOCUMENT"}` · `direction_risk{label, stance(=direction), stance_evidence, risks, model, generated_at, basis:"AI_EXPLANATION"}` · `status` = 다이제스트 상태 · 행 `importance`(D2 핵심 5 순위에도 이 값) + `importance_rule`. 채운 칸의 옛 사유 문장은 빠지고, 못 채운 칸은 생산자 사유 한 문장("원문 AI 요약·해석 없음 — 〈사유〉").
+- 뉴스 행: 본문을 받았으면(`COLLECTED`·`CACHED`) `interpretation{what, key_changes[{text, fact_ids}], facts, meaning, direction_risk, status, document_status, document, blank_reason}`, 못 받았으면 `interpretation: null` + "기사 본문 미수집 — 〈사유〉" · `importance` + `importance_rule` · `seen_at`(+ basis) · 언급 종목 `symbols`(행에 없을 때). 제목 기반 `ai_note`(D3)는 그대로 4단 밖. 핵심 5(D2)는 뉴스를 넣지 않는다(바뀌지 않음).
+- 목록 크기: 이벤트 목록은 사건마다 사실 앞 6건(생산자 순서 — 라벨 표 행 먼저)과, 잘랐으면 `facts_total`·`facts_truncated`. 종목 공시·뉴스 탭(한 종목·요청 시)은 전부(생산자 상한 40).
+- 인물 행: `markets` · `market_basis`. 화면의 국장·미장 거르기는 `market` 또는 `markets` 로(두 시장이면 두 탭 모두) — "시장 미상"은 둘 다 없을 때만.
+- 일정 행: `importance` + `importance_rule` · `expectation_source` · `release_reading` · 사유 문장 재작성("생산자 중요도 미제공" 제거 · 국장 "예상치 없음 — 〈원천 없음 사유〉" · 발표 전 "발표 전 — 해석은 발표 뒤").
+- 원천 상태: 이벤트 `sources.semantic_disclosures|semantic_news|semantic_figures` · 일정 `sources.semantic.state` = §15 state 모양(`health` LIVE = 읽음+LLM 가용 · PARTIAL = LLM 없이 생산 · PENDING = 아직 파일 없음 · BROKEN = 읽을 수 없음), 생산자 머리 사실은 이벤트 `semantic{disclosures, news, figures}` · 일정 `sources.semantic.detail`. 네 파일은 `source.files` 에도.
+- 파일이 없거나 이 행을 아직 처리하지 않았으면 행 사유에 그 사실("공시 원문 해석 생산자가 아직 결과를 쓰지 않음" 등). `View::new` 만 쓰는 호출(단계 1 골든)은 결합 전 계약 그대로.
+
+화면(최소 추가): 방향·리스크 줄 = 라벨 먼저 → "방향 〈…〉" → 근거 → "위험 〈…〉"(event.ts) · P-06·종목 사건 모달에 "원문 추출 사실 n건 — 근거 위치 동봉"(접힘, `FactList`) · 캘린더·오늘 일정의 행 제목 옆 중요도 칩(한 행도 없을 때만 계약 공백 칸) · P-06 일정 = 중요도 + 선언 규칙 판본, 발표 AI 해석(라벨·요약·방향·위험). 발표 읽기의 코드·반응 표 서식은 U9 몫(구조 값만 넘긴다).
+
+작업 일정 권고(lead 가 예약 작업 등록 — 이 절은 등록하지 않는다):
+
+| 작업 | 국장(KST) | 미장(KST, 뉴욕 시각 괄호) | 비고 |
+|---|---|---|---|
+| `semantic_disclosures` | 07:30 · 08:40 · 장중 30분마다(09:00–15:30) · 16:10 · 18:30 | 21:30(08:30 ET) · 장중 1시간마다 · 06:10(17:10 ET) | 피드(관심종목 공시) 새로 고침 뒤 · `--env-file` 로 `DART_API_KEY` |
+| `semantic_news` | 07:20 · 장중 30분마다 · 15:40 | 21:20 · 장중 1시간마다 · 05:40 | 뉴스 피드 수집 뒤 |
+| `semantic_calendar` | 07:00 · 08:10(08:00 발표 뒤) · 16:00 | 21:00 · 21:45(08:30 ET 발표 +15분) · 22:45 · 04:30(FOMC 뒤) | 반응 +30분 관측 뒤 한 번 더 |
+| `semantic_figures` | 07:10 · 12:00 · 18:00 | 22:10 · 03:40(FOMC 뒤) · 05:10 | Fed 원문·반응(+30분) |
+
+미장 시각은 뉴욕 시각이 기준이다(위 KST 는 서머타임 중 값 — 11월 해제 뒤 KST 로 1시간 늦게). 실행 = `C:\stock\venv-desk\Scripts\python.exe` + `PYTHONPATH=<repo>\python;<repo>` · 로그 `data/state/logs/<작업>/` · 잠금 `data/state/locks/<작업>.lock` · 종료 0 완료 · 1 사용법·잠금·설정 · 2 입력 없음 · 4 일부(LLM 없음·일시 수집 실패 — 파일은 씀). 입력 피드(관심종목 공시 `watchlist_disclosures.json` · `kr_market_news.json` · `us_market_brief.json` · `kr_macro_calendar.json` · `kr_earnings_calendar.json` · 매크로 원장)는 이 작업들이 쓰지 않는다 — 각 피드 생산자 작업 몫.
+
+남은 공백(원천이 없거나 미확인):
+
+- DART 접수 **시각**: OpenDART `list.json` 은 `rcept_dt`(날짜)만, 원문 ZIP 에도 접수 시각이 없다 → "접수 시각 없음(DART 접수일만)" 유지. 시각을 주는 후보 = DART 오늘의 공시 RSS(pubDate)·KRX KIND 공시 목록 — 미확인(live probe 필요).
+- 국장 지표 설문 예상치 = 공개 원천 없음 · 국장 발표값 = KOSIS 공개 API 미연결.
+- 인물 국장 발신처 = 후보 파일만(주소 미확인). 한국어 원문은 public_figure_digest 의 24,000자 발췌가 문맥 창을 넘을 수 있어(1토큰/자) 절단 폐기될 수 있다 — 등록 전 확인.
+- 기사 본문 허용 목록의 발행처 약관 검토(`review: UNREVIEWED_TERMS`) — 운영 전 확인.

@@ -1,0 +1,2805 @@
+{
+  "schema": "disclosure_semantic.v1",
+  "generated_at_utc": "2026-09-23T02:58:00+00:00",
+  "producer": "stockbot.analysis.semantic.disclosures",
+  "authority": "EXPLANATION_ONLY",
+  "inputs": {
+    "watchlist_feed": {
+      "status": "READ",
+      "as_of": "2026-09-23T02:55:00+00:00",
+      "rows": 5,
+      "feed_status": "LIVE"
+    },
+    "company_analysis": {
+      "status": "READ",
+      "window_days": 3650,
+      "files": 2,
+      "rows": 9
+    }
+  },
+  "llm": {
+    "status": "AVAILABLE",
+    "model": "gemma4:12b",
+    "reason": null,
+    "runtime": "ollama",
+    "endpoint": "http://localhost:11434/api/chat"
+  },
+  "rule_version": "disclosure_importance.v1",
+  "rule_table": {
+    "kr_kind": {
+      "HARD": "CRITICAL",
+      "CAPITAL": "HIGH",
+      "CATALYST": "MEDIUM",
+      "EARNINGS": "MEDIUM",
+      "OPS": "MEDIUM"
+    },
+    "kr_risk": {
+      "CRITICAL": "CRITICAL",
+      "RISK": "HIGH",
+      "CAUTION": "MEDIUM"
+    },
+    "sec_8k_item_risk": {
+      "CRITICAL": "CRITICAL",
+      "RISK": "HIGH",
+      "CAUTION": "MEDIUM",
+      "INFO": "INFO"
+    },
+    "sec_8k_unknown_item": "MEDIUM",
+    "sec_8k_item_floor": {
+      "2.02": "MEDIUM"
+    },
+    "sec_forms": [
+      {
+        "form": "NT 10-K",
+        "level": "HIGH",
+        "label": "late annual report notice"
+      },
+      {
+        "form": "NT 10-Q",
+        "level": "HIGH",
+        "label": "late quarterly report notice"
+      },
+      {
+        "form": "10-K",
+        "level": "MEDIUM",
+        "label": "annual report"
+      },
+      {
+        "form": "10-Q",
+        "level": "MEDIUM",
+        "label": "quarterly report"
+      },
+      {
+        "form": "20-F",
+        "level": "MEDIUM",
+        "label": "foreign annual report"
+      },
+      {
+        "form": "40-F",
+        "level": "MEDIUM",
+        "label": "foreign annual report"
+      },
+      {
+        "form": "6-K",
+        "level": "MEDIUM",
+        "label": "foreign current report"
+      },
+      {
+        "form": "S-1",
+        "level": "HIGH",
+        "label": "registration (capital raising)"
+      },
+      {
+        "form": "S-3",
+        "level": "HIGH",
+        "label": "shelf registration (capital raising)"
+      },
+      {
+        "form": "S-4",
+        "level": "HIGH",
+        "label": "registration (business combination)"
+      },
+      {
+        "form": "F-1",
+        "level": "HIGH",
+        "label": "foreign registration"
+      },
+      {
+        "form": "F-3",
+        "level": "HIGH",
+        "label": "foreign shelf registration"
+      },
+      {
+        "form": "424B",
+        "level": "HIGH",
+        "label": "prospectus (capital raising)"
+      },
+      {
+        "form": "SC 13D",
+        "level": "INFO",
+        "label": "beneficial ownership"
+      },
+      {
+        "form": "SC 13G",
+        "level": "INFO",
+        "label": "beneficial ownership"
+      },
+      {
+        "form": "4",
+        "level": "INFO",
+        "label": "insider transaction"
+      },
+      {
+        "form": "3",
+        "level": "INFO",
+        "label": "insider initial statement"
+      },
+      {
+        "form": "5",
+        "level": "INFO",
+        "label": "insider annual statement"
+      }
+    ],
+    "default": "INFO"
+  },
+  "receipt_time_note": "DART 는 접수일만 준다(list.json rcept_dt · 원문 ZIP 에 접수 시각 없음) — 시각을 만들지 않는다",
+  "counts": {
+    "rows": 14,
+    "documents": 8,
+    "fetched": 4,
+    "fetch_failed": 0,
+    "digests_produced": 7,
+    "digests_cached": 0,
+    "digests_unavailable": 0,
+    "digests_rejected": 0
+  },
+  "items": {
+    "KR:20260723800875": {
+      "key": "KR:20260723800875",
+      "event_id": null,
+      "market": "KR",
+      "symbol": "005930",
+      "receipt_no": "20260723800875",
+      "source": "OpenDART",
+      "title": "풍문또는보도에대한해명(미확정)",
+      "filed_date": "2026-07-23",
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "DART_KIND_RISK_TABLE",
+        "basis": {
+          "form_type": "OPS",
+          "risk_level": "INFO"
+        }
+      },
+      "document": {
+        "status": "NO_CREDENTIAL",
+        "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+        "url": null,
+        "source": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "chars": null,
+        "truncated": null
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [],
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "KR:20260724000625": {
+      "key": "KR:20260724000625",
+      "event_id": null,
+      "market": "KR",
+      "symbol": "005930",
+      "receipt_no": "20260724000625",
+      "source": "OpenDART",
+      "title": "주식등의대량보유상황보고서(일반)",
+      "filed_date": "2026-07-24",
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "DART_KIND_RISK_TABLE",
+        "basis": {
+          "form_type": "OWNERSHIP",
+          "risk_level": "CAUTION"
+        }
+      },
+      "document": {
+        "status": "CACHED",
+        "reason": null,
+        "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260724000625",
+        "source": "OPENDART_DOCUMENT",
+        "fetched_at_utc": null,
+        "fingerprint": "bb5ee8a7da83b8de",
+        "chars": 785,
+        "truncated": false
+      },
+      "facts": [
+        {
+          "fact_id": "X-25cb204745",
+          "kind": "NUMBER",
+          "label": "확정 계약금액",
+          "text": "4,500,000,000",
+          "value": 4500000000.0,
+          "unit": null,
+          "locator": "block:5",
+          "span": [
+            10,
+            23
+          ],
+          "quote": "확정 계약금액 | 4,500,000,000"
+        },
+        {
+          "fact_id": "X-d2e825ad44",
+          "kind": "AMOUNT",
+          "label": "계약금액 총액(원)",
+          "text": "4,500,000,000",
+          "value": 4500000000.0,
+          "unit": "KRW",
+          "locator": "block:7",
+          "span": [
+            13,
+            26
+          ],
+          "quote": "계약금액 총액(원) | 4,500,000,000"
+        },
+        {
+          "fact_id": "X-698bb28e2f",
+          "kind": "AMOUNT",
+          "label": "최근 매출액(원)",
+          "text": "80,504,197,379",
+          "value": 80504197379.0,
+          "unit": "KRW",
+          "locator": "block:8",
+          "span": [
+            12,
+            26
+          ],
+          "quote": "최근 매출액(원) | 80,504,197,379"
+        },
+        {
+          "fact_id": "X-6b6d7fbbf5",
+          "kind": "RATIO",
+          "label": "매출액 대비(%)",
+          "text": "5.59",
+          "value": 5.59,
+          "unit": "PERCENT",
+          "locator": "block:9",
+          "span": [
+            12,
+            16
+          ],
+          "quote": "매출액 대비(%) | 5.59"
+        },
+        {
+          "fact_id": "X-d21f5eb396",
+          "kind": "PARTY",
+          "label": "3. 계약상대방",
+          "text": "삼성디스플레이(주)",
+          "value": "삼성디스플레이(주)",
+          "unit": null,
+          "locator": "block:10",
+          "span": [
+            11,
+            21
+          ],
+          "quote": "3. 계약상대방 | 삼성디스플레이(주)"
+        },
+        {
+          "fact_id": "X-def38606aa",
+          "kind": "AMOUNT",
+          "label": "- 최근 매출액(원)",
+          "text": "29,710,588,000,000",
+          "value": 29710588000000.0,
+          "unit": "KRW",
+          "locator": "block:11",
+          "span": [
+            14,
+            32
+          ],
+          "quote": "- 최근 매출액(원) | 29,710,588,000,000"
+        },
+        {
+          "fact_id": "X-73fcc19517",
+          "kind": "DATE",
+          "label": "5. 계약기간 · 시작일",
+          "text": "2026-06-25",
+          "value": "2026-06-25",
+          "unit": null,
+          "locator": "block:16",
+          "span": [
+            16,
+            26
+          ],
+          "quote": "5. 계약기간 | 시작일 | 2026-06-25"
+        },
+        {
+          "fact_id": "X-8f1b441fdb",
+          "kind": "DATE",
+          "label": "종료일",
+          "text": "2026-11-30",
+          "value": "2026-11-30",
+          "unit": null,
+          "locator": "block:17",
+          "span": [
+            6,
+            16
+          ],
+          "quote": "종료일 | 2026-11-30"
+        },
+        {
+          "fact_id": "X-919ce8df49",
+          "kind": "RATIO",
+          "label": "대금지급 조건 등",
+          "text": "60%",
+          "value": 60.0,
+          "unit": "PERCENT",
+          "locator": "block:19",
+          "span": [
+            24,
+            27
+          ],
+          "quote": "대금지급 조건 등 | 계약금(30),중도금(60%), 잔금(10%)"
+        },
+        {
+          "fact_id": "X-945008bd89",
+          "kind": "RATIO",
+          "label": "대금지급 조건 등",
+          "text": "10%",
+          "value": 10.0,
+          "unit": "PERCENT",
+          "locator": "block:19",
+          "span": [
+            33,
+            36
+          ],
+          "quote": "대금지급 조건 등 | 계약금(30),중도금(60%), 잔금(10%)"
+        },
+        {
+          "fact_id": "X-3024b71fce",
+          "kind": "DATE",
+          "label": "8. 계약(수주)일자",
+          "text": "2026-06-25",
+          "value": "2026-06-25",
+          "unit": null,
+          "locator": "block:23",
+          "span": [
+            14,
+            24
+          ],
+          "quote": "8. 계약(수주)일자 | 2026-06-25"
+        },
+        {
+          "fact_id": "X-0c9313bcf6",
+          "kind": "DATE",
+          "label": null,
+          "text": "2026.06.25",
+          "value": "2026-06-25",
+          "unit": null,
+          "locator": "block:1",
+          "span": [
+            26,
+            36
+          ],
+          "quote": "영우디에스피/단일판매ㆍ공급계약체결(자율공시)/(2026.06.25)단일판매ㆍ공급계약체결(자율공시)"
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [
+        {
+          "finding_id": "F-000625-da5b00f547",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "영우디에스피/단일판매ㆍ공급계약체결(자율공시)/(2026.06.25)단일판매ㆍ공급계약체결(자율공시)",
+          "evidence_basis": "BODY",
+          "source_locator": "block:1"
+        },
+        {
+          "finding_id": "F-000625-e7f37c9af8",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "1. 판매ㆍ공급계약 내용 | 디스플레이장비",
+          "evidence_basis": "BODY",
+          "source_locator": "block:3"
+        },
+        {
+          "finding_id": "F-000625-4a694271ac",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "확정 계약금액 | 4,500,000,000",
+          "evidence_basis": "BODY",
+          "source_locator": "block:5"
+        },
+        {
+          "finding_id": "F-000625-57605ea0aa",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "조건부 계약금액 | -",
+          "evidence_basis": "BODY",
+          "source_locator": "block:6"
+        },
+        {
+          "finding_id": "F-000625-20f61d7902",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "계약금액 총액(원) | 4,500,000,000",
+          "evidence_basis": "BODY",
+          "source_locator": "block:7"
+        },
+        {
+          "finding_id": "F-000625-eb47e3419c",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "-. 상기 2. 계약내역의 확정 계약금액은 VAT 제외 금액입니다.",
+          "evidence_basis": "BODY",
+          "source_locator": "block:26"
+        },
+        {
+          "finding_id": "F-000625-f3605b418a",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "-. 계약금액 및 계약기간 등은 향후 진행상황에 따라 변경될 수 있습니다.",
+          "evidence_basis": "BODY",
+          "source_locator": "block:28"
+        }
+      ],
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_disclosure.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-25cb204745",
+              "X-d2e825ad44"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "KR:20260730800077": {
+      "key": "KR:20260730800077",
+      "event_id": null,
+      "market": "KR",
+      "symbol": "005930",
+      "receipt_no": "20260730800077",
+      "source": "OpenDART",
+      "title": "연결재무제표기준영업(잠정)실적(공정공시)",
+      "filed_date": "2026-07-30",
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "DART_KIND_RISK_TABLE",
+        "basis": {
+          "form_type": "EARNINGS",
+          "risk_level": "INFO"
+        }
+      },
+      "document": {
+        "status": "NO_CREDENTIAL",
+        "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+        "url": null,
+        "source": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "chars": null,
+        "truncated": null
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [],
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "KR:20260730800103": {
+      "key": "KR:20260730800103",
+      "event_id": null,
+      "market": "KR",
+      "symbol": "005930",
+      "receipt_no": "20260730800103",
+      "source": "OpenDART",
+      "title": "[기재정정]연결재무제표기준영업(잠정)실적(공정공시)",
+      "filed_date": "2026-07-30",
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "DART_KIND_RISK_TABLE",
+        "basis": {
+          "form_type": "EARNINGS",
+          "risk_level": "INFO"
+        }
+      },
+      "document": {
+        "status": "NO_CREDENTIAL",
+        "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+        "url": null,
+        "source": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "chars": null,
+        "truncated": null
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [],
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "KR:20260821000616": {
+      "key": "KR:20260821000616",
+      "event_id": null,
+      "market": "KR",
+      "symbol": "005930",
+      "receipt_no": "20260821000616",
+      "source": "OpenDART",
+      "title": "주요사항보고서(자기주식취득결정)",
+      "filed_date": "2026-08-21",
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "DART_KIND_RISK_TABLE",
+        "basis": {
+          "form_type": "CAPITAL",
+          "risk_level": "INFO"
+        }
+      },
+      "document": {
+        "status": "NO_CREDENTIAL",
+        "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+        "url": null,
+        "source": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "chars": null,
+        "truncated": null
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [],
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "KR:20260922000333": {
+      "key": "KR:20260922000333",
+      "event_id": "DART:20260922000333",
+      "market": "KR",
+      "symbol": "035720",
+      "receipt_no": "20260922000333",
+      "source": "OpenDART",
+      "title": "기업설명회(IR)개최",
+      "filed_date": "2026-09-22",
+      "origin": [
+        "WATCHLIST_FEED"
+      ],
+      "importance": {
+        "level": "INFO",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "DART_FEED_RULE",
+        "basis": {
+          "feed_importance": "INFO",
+          "form_type": null,
+          "risk_level": "LOW"
+        }
+      },
+      "document": {
+        "status": "NO_CREDENTIAL",
+        "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+        "url": null,
+        "source": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "chars": null,
+        "truncated": null
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [],
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "KR:20260922000444": {
+      "key": "KR:20260922000444",
+      "event_id": "DART:20260922000444",
+      "market": "KR",
+      "symbol": "000100",
+      "receipt_no": "20260922000444",
+      "source": "OpenDART",
+      "title": "단일판매ㆍ공급계약체결",
+      "filed_date": "2026-09-22",
+      "origin": [
+        "WATCHLIST_FEED"
+      ],
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "DART_FEED_RULE",
+        "basis": {
+          "feed_importance": "HIGH",
+          "form_type": null,
+          "risk_level": "LOW"
+        }
+      },
+      "document": {
+        "status": "CACHED",
+        "reason": null,
+        "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260922000444",
+        "source": "OPENDART_DOCUMENT",
+        "fetched_at_utc": null,
+        "fingerprint": "bb5ee8a7da83b8de",
+        "chars": 785,
+        "truncated": false
+      },
+      "facts": [
+        {
+          "fact_id": "X-e7f1a82c2e",
+          "kind": "NUMBER",
+          "label": "확정 계약금액",
+          "text": "4,500,000,000",
+          "value": 4500000000.0,
+          "unit": null,
+          "locator": "block:5",
+          "span": [
+            10,
+            23
+          ],
+          "quote": "확정 계약금액 | 4,500,000,000"
+        },
+        {
+          "fact_id": "X-d81cfd1a08",
+          "kind": "AMOUNT",
+          "label": "계약금액 총액(원)",
+          "text": "4,500,000,000",
+          "value": 4500000000.0,
+          "unit": "KRW",
+          "locator": "block:7",
+          "span": [
+            13,
+            26
+          ],
+          "quote": "계약금액 총액(원) | 4,500,000,000"
+        },
+        {
+          "fact_id": "X-40fc3b1846",
+          "kind": "AMOUNT",
+          "label": "최근 매출액(원)",
+          "text": "80,504,197,379",
+          "value": 80504197379.0,
+          "unit": "KRW",
+          "locator": "block:8",
+          "span": [
+            12,
+            26
+          ],
+          "quote": "최근 매출액(원) | 80,504,197,379"
+        },
+        {
+          "fact_id": "X-762ed634eb",
+          "kind": "RATIO",
+          "label": "매출액 대비(%)",
+          "text": "5.59",
+          "value": 5.59,
+          "unit": "PERCENT",
+          "locator": "block:9",
+          "span": [
+            12,
+            16
+          ],
+          "quote": "매출액 대비(%) | 5.59"
+        },
+        {
+          "fact_id": "X-4ce673379e",
+          "kind": "PARTY",
+          "label": "3. 계약상대방",
+          "text": "삼성디스플레이(주)",
+          "value": "삼성디스플레이(주)",
+          "unit": null,
+          "locator": "block:10",
+          "span": [
+            11,
+            21
+          ],
+          "quote": "3. 계약상대방 | 삼성디스플레이(주)"
+        },
+        {
+          "fact_id": "X-5b82df0efd",
+          "kind": "AMOUNT",
+          "label": "- 최근 매출액(원)",
+          "text": "29,710,588,000,000",
+          "value": 29710588000000.0,
+          "unit": "KRW",
+          "locator": "block:11",
+          "span": [
+            14,
+            32
+          ],
+          "quote": "- 최근 매출액(원) | 29,710,588,000,000"
+        },
+        {
+          "fact_id": "X-c9b066dfb6",
+          "kind": "DATE",
+          "label": "5. 계약기간 · 시작일",
+          "text": "2026-06-25",
+          "value": "2026-06-25",
+          "unit": null,
+          "locator": "block:16",
+          "span": [
+            16,
+            26
+          ],
+          "quote": "5. 계약기간 | 시작일 | 2026-06-25"
+        },
+        {
+          "fact_id": "X-a0d7d22730",
+          "kind": "DATE",
+          "label": "종료일",
+          "text": "2026-11-30",
+          "value": "2026-11-30",
+          "unit": null,
+          "locator": "block:17",
+          "span": [
+            6,
+            16
+          ],
+          "quote": "종료일 | 2026-11-30"
+        },
+        {
+          "fact_id": "X-fcc632d0d7",
+          "kind": "RATIO",
+          "label": "대금지급 조건 등",
+          "text": "60%",
+          "value": 60.0,
+          "unit": "PERCENT",
+          "locator": "block:19",
+          "span": [
+            24,
+            27
+          ],
+          "quote": "대금지급 조건 등 | 계약금(30),중도금(60%), 잔금(10%)"
+        },
+        {
+          "fact_id": "X-889547306c",
+          "kind": "RATIO",
+          "label": "대금지급 조건 등",
+          "text": "10%",
+          "value": 10.0,
+          "unit": "PERCENT",
+          "locator": "block:19",
+          "span": [
+            33,
+            36
+          ],
+          "quote": "대금지급 조건 등 | 계약금(30),중도금(60%), 잔금(10%)"
+        },
+        {
+          "fact_id": "X-767a57f206",
+          "kind": "DATE",
+          "label": "8. 계약(수주)일자",
+          "text": "2026-06-25",
+          "value": "2026-06-25",
+          "unit": null,
+          "locator": "block:23",
+          "span": [
+            14,
+            24
+          ],
+          "quote": "8. 계약(수주)일자 | 2026-06-25"
+        },
+        {
+          "fact_id": "X-d37479bde6",
+          "kind": "DATE",
+          "label": null,
+          "text": "2026.06.25",
+          "value": "2026-06-25",
+          "unit": null,
+          "locator": "block:1",
+          "span": [
+            26,
+            36
+          ],
+          "quote": "영우디에스피/단일판매ㆍ공급계약체결(자율공시)/(2026.06.25)단일판매ㆍ공급계약체결(자율공시)"
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [
+        {
+          "finding_id": "F-000444-d785737d44",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "영우디에스피/단일판매ㆍ공급계약체결(자율공시)/(2026.06.25)단일판매ㆍ공급계약체결(자율공시)",
+          "evidence_basis": "BODY",
+          "source_locator": "block:1"
+        },
+        {
+          "finding_id": "F-000444-e454d02404",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "1. 판매ㆍ공급계약 내용 | 디스플레이장비",
+          "evidence_basis": "BODY",
+          "source_locator": "block:3"
+        },
+        {
+          "finding_id": "F-000444-fcabb30f60",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "확정 계약금액 | 4,500,000,000",
+          "evidence_basis": "BODY",
+          "source_locator": "block:5"
+        },
+        {
+          "finding_id": "F-000444-9cfa6ab265",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "조건부 계약금액 | -",
+          "evidence_basis": "BODY",
+          "source_locator": "block:6"
+        },
+        {
+          "finding_id": "F-000444-361a2462e3",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "계약금액 총액(원) | 4,500,000,000",
+          "evidence_basis": "BODY",
+          "source_locator": "block:7"
+        },
+        {
+          "finding_id": "F-000444-37dc735afe",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "-. 상기 2. 계약내역의 확정 계약금액은 VAT 제외 금액입니다.",
+          "evidence_basis": "BODY",
+          "source_locator": "block:26"
+        },
+        {
+          "finding_id": "F-000444-0affd692e3",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "-. 계약금액 및 계약기간 등은 향후 진행상황에 따라 변경될 수 있습니다.",
+          "evidence_basis": "BODY",
+          "source_locator": "block:28"
+        }
+      ],
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_disclosure.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-e7f1a82c2e",
+              "X-d81cfd1a08"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "KR:20260923000111": {
+      "key": "KR:20260923000111",
+      "event_id": "DART:20260923000111",
+      "market": "KR",
+      "symbol": "005930",
+      "receipt_no": "20260923000111",
+      "source": "OpenDART",
+      "title": "주요사항보고서(자기주식취득결정)",
+      "filed_date": "2026-09-23",
+      "origin": [
+        "WATCHLIST_FEED"
+      ],
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "DART_FEED_RULE",
+        "basis": {
+          "feed_importance": "HIGH",
+          "form_type": null,
+          "risk_level": "LOW"
+        }
+      },
+      "document": {
+        "status": "CACHED",
+        "reason": null,
+        "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000111",
+        "source": "OPENDART_DOCUMENT",
+        "fetched_at_utc": null,
+        "fingerprint": "d420c30622093b06",
+        "chars": 1587,
+        "truncated": false
+      },
+      "facts": [
+        {
+          "fact_id": "X-a1e52b413c",
+          "kind": "DATE",
+          "label": "당기실적",
+          "text": "2026-04-01",
+          "value": "2026-04-01",
+          "unit": null,
+          "locator": "block:4",
+          "span": [
+            7,
+            17
+          ],
+          "quote": "당기실적 | 2026-04-01 | ~ | 2026-06-30"
+        },
+        {
+          "fact_id": "X-d37b323390",
+          "kind": "DATE",
+          "label": "당기실적 · ~",
+          "text": "2026-06-30",
+          "value": "2026-06-30",
+          "unit": null,
+          "locator": "block:4",
+          "span": [
+            24,
+            34
+          ],
+          "quote": "당기실적 | 2026-04-01 | ~ | 2026-06-30"
+        },
+        {
+          "fact_id": "X-c4c104385d",
+          "kind": "DATE",
+          "label": "전기실적",
+          "text": "2026-01-01",
+          "value": "2026-01-01",
+          "unit": null,
+          "locator": "block:5",
+          "span": [
+            7,
+            17
+          ],
+          "quote": "전기실적 | 2026-01-01 | ~ | 2026-03-31"
+        },
+        {
+          "fact_id": "X-bd022dcb0b",
+          "kind": "DATE",
+          "label": "전기실적 · ~",
+          "text": "2026-03-31",
+          "value": "2026-03-31",
+          "unit": null,
+          "locator": "block:5",
+          "span": [
+            24,
+            34
+          ],
+          "quote": "전기실적 | 2026-01-01 | ~ | 2026-03-31"
+        },
+        {
+          "fact_id": "X-8fc590f62b",
+          "kind": "DATE",
+          "label": "전년동기실적",
+          "text": "2025-04-01",
+          "value": "2025-04-01",
+          "unit": null,
+          "locator": "block:6",
+          "span": [
+            9,
+            19
+          ],
+          "quote": "전년동기실적 | 2025-04-01 | ~ | 2025-06-30"
+        },
+        {
+          "fact_id": "X-4c05099d86",
+          "kind": "DATE",
+          "label": "전년동기실적 · ~",
+          "text": "2025-06-30",
+          "value": "2025-06-30",
+          "unit": null,
+          "locator": "block:6",
+          "span": [
+            26,
+            36
+          ],
+          "quote": "전년동기실적 | 2025-04-01 | ~ | 2025-06-30"
+        },
+        {
+          "fact_id": "X-fa24863950",
+          "kind": "DATE",
+          "label": "당기누계실적",
+          "text": "2026-01-01",
+          "value": "2026-01-01",
+          "unit": null,
+          "locator": "block:7",
+          "span": [
+            9,
+            19
+          ],
+          "quote": "당기누계실적 | 2026-01-01 | ~ | 2026-06-30"
+        },
+        {
+          "fact_id": "X-9880e3c31f",
+          "kind": "DATE",
+          "label": "당기누계실적 · ~",
+          "text": "2026-06-30",
+          "value": "2026-06-30",
+          "unit": null,
+          "locator": "block:7",
+          "span": [
+            26,
+            36
+          ],
+          "quote": "당기누계실적 | 2026-01-01 | ~ | 2026-06-30"
+        },
+        {
+          "fact_id": "X-be000edabc",
+          "kind": "DATE",
+          "label": "전년동기누적실적",
+          "text": "2025-01-01",
+          "value": "2025-01-01",
+          "unit": null,
+          "locator": "block:8",
+          "span": [
+            11,
+            21
+          ],
+          "quote": "전년동기누적실적 | 2025-01-01 | ~ | 2025-06-30"
+        },
+        {
+          "fact_id": "X-f82a028038",
+          "kind": "DATE",
+          "label": "전년동기누적실적 · ~",
+          "text": "2025-06-30",
+          "value": "2025-06-30",
+          "unit": null,
+          "locator": "block:8",
+          "span": [
+            28,
+            38
+          ],
+          "quote": "전년동기누적실적 | 2025-01-01 | ~ | 2025-06-30"
+        },
+        {
+          "fact_id": "X-ce31886648",
+          "kind": "NUMBER",
+          "label": "매출액 · 당해실적",
+          "text": "1,714,995",
+          "value": 1714995.0,
+          "unit": null,
+          "locator": "block:13",
+          "span": [
+            13,
+            22
+          ],
+          "quote": "매출액 | 당해실적 | 1,714,995 | 1,338,734 | 28.11 | - | 745,663 | 130.00 | -"
+        },
+        {
+          "fact_id": "X-516d315bff",
+          "kind": "NUMBER",
+          "label": "매출액 · 당해실적",
+          "text": "1,338,734",
+          "value": 1338734.0,
+          "unit": null,
+          "locator": "block:13",
+          "span": [
+            25,
+            34
+          ],
+          "quote": "매출액 | 당해실적 | 1,714,995 | 1,338,734 | 28.11 | - | 745,663 | 130.00 | -"
+        },
+        {
+          "fact_id": "X-c5b52a8260",
+          "kind": "NUMBER",
+          "label": "매출액 · 당해실적",
+          "text": "28.11",
+          "value": 28.11,
+          "unit": null,
+          "locator": "block:13",
+          "span": [
+            37,
+            42
+          ],
+          "quote": "매출액 | 당해실적 | 1,714,995 | 1,338,734 | 28.11 | - | 745,663 | 130.00 | -"
+        },
+        {
+          "fact_id": "X-534f548832",
+          "kind": "NUMBER",
+          "label": "매출액 · 당해실적",
+          "text": "745,663",
+          "value": 745663.0,
+          "unit": null,
+          "locator": "block:13",
+          "span": [
+            49,
+            56
+          ],
+          "quote": "매출액 | 당해실적 | 1,714,995 | 1,338,734 | 28.11 | - | 745,663 | 130.00 | -"
+        },
+        {
+          "fact_id": "X-16e4fd396a",
+          "kind": "NUMBER",
+          "label": "매출액 · 당해실적",
+          "text": "130.00",
+          "value": 130.0,
+          "unit": null,
+          "locator": "block:13",
+          "span": [
+            59,
+            65
+          ],
+          "quote": "매출액 | 당해실적 | 1,714,995 | 1,338,734 | 28.11 | - | 745,663 | 130.00 | -"
+        },
+        {
+          "fact_id": "X-5914a58e13",
+          "kind": "NUMBER",
+          "label": "누계실적",
+          "text": "3,053,729",
+          "value": 3053729.0,
+          "unit": null,
+          "locator": "block:14",
+          "span": [
+            7,
+            16
+          ],
+          "quote": "누계실적 | 3,053,729 | - | - | - | 1,537,068 | 98.67 | -"
+        },
+        {
+          "fact_id": "X-03fdb72289",
+          "kind": "NUMBER",
+          "label": "누계실적",
+          "text": "1,537,068",
+          "value": 1537068.0,
+          "unit": null,
+          "locator": "block:14",
+          "span": [
+            31,
+            40
+          ],
+          "quote": "누계실적 | 3,053,729 | - | - | - | 1,537,068 | 98.67 | -"
+        },
+        {
+          "fact_id": "X-adad29d6f7",
+          "kind": "NUMBER",
+          "label": "누계실적",
+          "text": "98.67",
+          "value": 98.67,
+          "unit": null,
+          "locator": "block:14",
+          "span": [
+            43,
+            48
+          ],
+          "quote": "누계실적 | 3,053,729 | - | - | - | 1,537,068 | 98.67 | -"
+        },
+        {
+          "fact_id": "X-866d63b670",
+          "kind": "NUMBER",
+          "label": "영업이익 · 당해실적",
+          "text": "894,924",
+          "value": 894924.0,
+          "unit": null,
+          "locator": "block:15",
+          "span": [
+            14,
+            21
+          ],
+          "quote": "영업이익 | 당해실적 | 894,924 | 572,328 | 56.37 | - | 46,761 | 1,813.83 | -"
+        },
+        {
+          "fact_id": "X-000a32b409",
+          "kind": "NUMBER",
+          "label": "영업이익 · 당해실적",
+          "text": "572,328",
+          "value": 572328.0,
+          "unit": null,
+          "locator": "block:15",
+          "span": [
+            24,
+            31
+          ],
+          "quote": "영업이익 | 당해실적 | 894,924 | 572,328 | 56.37 | - | 46,761 | 1,813.83 | -"
+        },
+        {
+          "fact_id": "X-fae7bbbdc5",
+          "kind": "NUMBER",
+          "label": "영업이익 · 당해실적",
+          "text": "56.37",
+          "value": 56.37,
+          "unit": null,
+          "locator": "block:15",
+          "span": [
+            34,
+            39
+          ],
+          "quote": "영업이익 | 당해실적 | 894,924 | 572,328 | 56.37 | - | 46,761 | 1,813.83 | -"
+        },
+        {
+          "fact_id": "X-992879cdce",
+          "kind": "NUMBER",
+          "label": "영업이익 · 당해실적",
+          "text": "46,761",
+          "value": 46761.0,
+          "unit": null,
+          "locator": "block:15",
+          "span": [
+            46,
+            52
+          ],
+          "quote": "영업이익 | 당해실적 | 894,924 | 572,328 | 56.37 | - | 46,761 | 1,813.83 | -"
+        },
+        {
+          "fact_id": "X-bd20fa3afc",
+          "kind": "NUMBER",
+          "label": "영업이익 · 당해실적",
+          "text": "1,813.83",
+          "value": 1813.83,
+          "unit": null,
+          "locator": "block:15",
+          "span": [
+            55,
+            63
+          ],
+          "quote": "영업이익 | 당해실적 | 894,924 | 572,328 | 56.37 | - | 46,761 | 1,813.83 | -"
+        },
+        {
+          "fact_id": "X-045bfb933a",
+          "kind": "NUMBER",
+          "label": "누계실적",
+          "text": "1,467,252",
+          "value": 1467252.0,
+          "unit": null,
+          "locator": "block:16",
+          "span": [
+            7,
+            16
+          ],
+          "quote": "누계실적 | 1,467,252 | - | - | - | 113,613 | 1,191.45 | -"
+        },
+        {
+          "fact_id": "X-3cc2369ea9",
+          "kind": "NUMBER",
+          "label": "누계실적",
+          "text": "113,613",
+          "value": 113613.0,
+          "unit": null,
+          "locator": "block:16",
+          "span": [
+            31,
+            38
+          ],
+          "quote": "누계실적 | 1,467,252 | - | - | - | 113,613 | 1,191.45 | -"
+        },
+        {
+          "fact_id": "X-54672accca",
+          "kind": "NUMBER",
+          "label": "누계실적",
+          "text": "1,191.45",
+          "value": 1191.45,
+          "unit": null,
+          "locator": "block:16",
+          "span": [
+            41,
+            49
+          ],
+          "quote": "누계실적 | 1,467,252 | - | - | - | 113,613 | 1,191.45 | -"
+        },
+        {
+          "fact_id": "X-4dcc428dd0",
+          "kind": "NUMBER",
+          "label": "법인세비용차감전계속사업이익 · 당해실적",
+          "text": "944,398",
+          "value": 944398.0,
+          "unit": null,
+          "locator": "block:17",
+          "span": [
+            24,
+            31
+          ],
+          "quote": "법인세비용차감전계속사업이익 | 당해실적 | 944,398 | 588,284 | 60.53 | - | 57,561 | 1,540.69 | -"
+        },
+        {
+          "fact_id": "X-6b8dde0c01",
+          "kind": "NUMBER",
+          "label": "법인세비용차감전계속사업이익 · 당해실적",
+          "text": "588,284",
+          "value": 588284.0,
+          "unit": null,
+          "locator": "block:17",
+          "span": [
+            34,
+            41
+          ],
+          "quote": "법인세비용차감전계속사업이익 | 당해실적 | 944,398 | 588,284 | 60.53 | - | 57,561 | 1,540.69 | -"
+        },
+        {
+          "fact_id": "X-151dbddaba",
+          "kind": "NUMBER",
+          "label": "법인세비용차감전계속사업이익 · 당해실적",
+          "text": "60.53",
+          "value": 60.53,
+          "unit": null,
+          "locator": "block:17",
+          "span": [
+            44,
+            49
+          ],
+          "quote": "법인세비용차감전계속사업이익 | 당해실적 | 944,398 | 588,284 | 60.53 | - | 57,561 | 1,540.69 | -"
+        },
+        {
+          "fact_id": "X-3e920107dd",
+          "kind": "NUMBER",
+          "label": "법인세비용차감전계속사업이익 · 당해실적",
+          "text": "57,561",
+          "value": 57561.0,
+          "unit": null,
+          "locator": "block:17",
+          "span": [
+            56,
+            62
+          ],
+          "quote": "법인세비용차감전계속사업이익 | 당해실적 | 944,398 | 588,284 | 60.53 | - | 57,561 | 1,540.69 | -"
+        },
+        {
+          "fact_id": "X-62e7944526",
+          "kind": "NUMBER",
+          "label": "법인세비용차감전계속사업이익 · 당해실적",
+          "text": "1,540.69",
+          "value": 1540.69,
+          "unit": null,
+          "locator": "block:17",
+          "span": [
+            65,
+            73
+          ],
+          "quote": "…차감전계속사업이익 | 당해실적 | 944,398 | 588,284 | 60.53 | - | 57,561 | 1,540.69 | -"
+        },
+        {
+          "fact_id": "X-a28821df82",
+          "kind": "NUMBER",
+          "label": "누계실적",
+          "text": "1,532,682",
+          "value": 1532682.0,
+          "unit": null,
+          "locator": "block:18",
+          "span": [
+            7,
+            16
+          ],
+          "quote": "누계실적 | 1,532,682 | - | - | - | 149,077 | 928.11 | -"
+        },
+        {
+          "fact_id": "X-3547e486c8",
+          "kind": "NUMBER",
+          "label": "누계실적",
+          "text": "149,077",
+          "value": 149077.0,
+          "unit": null,
+          "locator": "block:18",
+          "span": [
+            31,
+            38
+          ],
+          "quote": "누계실적 | 1,532,682 | - | - | - | 149,077 | 928.11 | -"
+        },
+        {
+          "fact_id": "X-a3ab9eeb4e",
+          "kind": "NUMBER",
+          "label": "누계실적",
+          "text": "928.11",
+          "value": 928.11,
+          "unit": null,
+          "locator": "block:18",
+          "span": [
+            41,
+            47
+          ],
+          "quote": "누계실적 | 1,532,682 | - | - | - | 149,077 | 928.11 | -"
+        },
+        {
+          "fact_id": "X-c0cb9b826f",
+          "kind": "NUMBER",
+          "label": "당기순이익 · 당해실적",
+          "text": "716,245",
+          "value": 716245.0,
+          "unit": null,
+          "locator": "block:19",
+          "span": [
+            15,
+            22
+          ],
+          "quote": "당기순이익 | 당해실적 | 716,245 | 472,253 | 51.67 | - | 51,164 | 1,299.90 | -"
+        },
+        {
+          "fact_id": "X-e922765b04",
+          "kind": "NUMBER",
+          "label": "당기순이익 · 당해실적",
+          "text": "472,253",
+          "value": 472253.0,
+          "unit": null,
+          "locator": "block:19",
+          "span": [
+            25,
+            32
+          ],
+          "quote": "당기순이익 | 당해실적 | 716,245 | 472,253 | 51.67 | - | 51,164 | 1,299.90 | -"
+        },
+        {
+          "fact_id": "X-a9fca66d31",
+          "kind": "NUMBER",
+          "label": "당기순이익 · 당해실적",
+          "text": "51.67",
+          "value": 51.67,
+          "unit": null,
+          "locator": "block:19",
+          "span": [
+            35,
+            40
+          ],
+          "quote": "당기순이익 | 당해실적 | 716,245 | 472,253 | 51.67 | - | 51,164 | 1,299.90 | -"
+        },
+        {
+          "fact_id": "X-05594480b6",
+          "kind": "NUMBER",
+          "label": "당기순이익 · 당해실적",
+          "text": "51,164",
+          "value": 51164.0,
+          "unit": null,
+          "locator": "block:19",
+          "span": [
+            47,
+            53
+          ],
+          "quote": "당기순이익 | 당해실적 | 716,245 | 472,253 | 51.67 | - | 51,164 | 1,299.90 | -"
+        },
+        {
+          "fact_id": "X-d7e5201698",
+          "kind": "NUMBER",
+          "label": "당기순이익 · 당해실적",
+          "text": "1,299.90",
+          "value": 1299.9,
+          "unit": null,
+          "locator": "block:19",
+          "span": [
+            56,
+            64
+          ],
+          "quote": "당기순이익 | 당해실적 | 716,245 | 472,253 | 51.67 | - | 51,164 | 1,299.90 | -"
+        },
+        {
+          "fact_id": "X-f2bda92e5f",
+          "kind": "NUMBER",
+          "label": "누계실적",
+          "text": "1,188,497",
+          "value": 1188497.0,
+          "unit": null,
+          "locator": "block:20",
+          "span": [
+            7,
+            16
+          ],
+          "quote": "누계실적 | 1,188,497 | - | - | - | 133,393 | 790.97 | -"
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [
+        {
+          "finding_id": "F-000111-027ba5b1f0",
+          "category": "auditor",
+          "importance": "HIGH",
+          "text": "등에 대한 외부감사인의 회계감사가 완료되지 않은 상태에서 작성된 자료이므로,",
+          "evidence_basis": "BODY",
+          "source_locator": "block:35"
+        }
+      ],
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_disclosure.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-a1e52b413c",
+              "X-d37b323390"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "KR:20260923000222": {
+      "key": "KR:20260923000222",
+      "event_id": "DART:20260923000222",
+      "market": "KR",
+      "symbol": "000660",
+      "receipt_no": "20260923000222",
+      "source": "OpenDART",
+      "title": "유상증자결정",
+      "filed_date": "2026-09-23",
+      "origin": [
+        "WATCHLIST_FEED"
+      ],
+      "importance": {
+        "level": "CRITICAL",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "DART_FEED_RULE",
+        "basis": {
+          "feed_importance": "CRITICAL",
+          "form_type": null,
+          "risk_level": "HIGH"
+        }
+      },
+      "document": {
+        "status": "CACHED",
+        "reason": null,
+        "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000222",
+        "source": "OPENDART_DOCUMENT",
+        "fetched_at_utc": null,
+        "fingerprint": "db648944fef4ca86",
+        "chars": 880,
+        "truncated": false
+      },
+      "facts": [
+        {
+          "fact_id": "X-d714e5fb7b",
+          "kind": "NUMBER",
+          "label": "확정 계약금액",
+          "text": "19,259,280,612",
+          "value": 19259280612.0,
+          "unit": null,
+          "locator": "block:5",
+          "span": [
+            10,
+            24
+          ],
+          "quote": "확정 계약금액 | 19,259,280,612"
+        },
+        {
+          "fact_id": "X-dee43d06e0",
+          "kind": "AMOUNT",
+          "label": "계약금액 총액(원)",
+          "text": "19,259,280,612",
+          "value": 19259280612.0,
+          "unit": "KRW",
+          "locator": "block:7",
+          "span": [
+            13,
+            27
+          ],
+          "quote": "계약금액 총액(원) | 19,259,280,612"
+        },
+        {
+          "fact_id": "X-58aa9871d0",
+          "kind": "AMOUNT",
+          "label": "최근 매출액(원)",
+          "text": "102,746,224,632",
+          "value": 102746224632.0,
+          "unit": "KRW",
+          "locator": "block:8",
+          "span": [
+            12,
+            27
+          ],
+          "quote": "최근 매출액(원) | 102,746,224,632"
+        },
+        {
+          "fact_id": "X-483776f4cb",
+          "kind": "RATIO",
+          "label": "매출액 대비(%)",
+          "text": "18.74",
+          "value": 18.74,
+          "unit": "PERCENT",
+          "locator": "block:9",
+          "span": [
+            12,
+            17
+          ],
+          "quote": "매출액 대비(%) | 18.74"
+        },
+        {
+          "fact_id": "X-c018f4ee4e",
+          "kind": "DATE",
+          "label": "5. 계약기간 · 시작일",
+          "text": "2026-07-21",
+          "value": "2026-07-21",
+          "unit": null,
+          "locator": "block:16",
+          "span": [
+            16,
+            26
+          ],
+          "quote": "5. 계약기간 | 시작일 | 2026-07-21"
+        },
+        {
+          "fact_id": "X-8809b57b73",
+          "kind": "DATE",
+          "label": "종료일",
+          "text": "2026-12-20",
+          "value": "2026-12-20",
+          "unit": null,
+          "locator": "block:17",
+          "span": [
+            6,
+            16
+          ],
+          "quote": "종료일 | 2026-12-20"
+        },
+        {
+          "fact_id": "X-ae32a68733",
+          "kind": "DATE",
+          "label": "8. 계약(수주)일자",
+          "text": "2026-07-21",
+          "value": "2026-07-21",
+          "unit": null,
+          "locator": "block:23",
+          "span": [
+            14,
+            24
+          ],
+          "quote": "8. 계약(수주)일자 | 2026-07-21"
+        },
+        {
+          "fact_id": "X-9148152b6d",
+          "kind": "DATE",
+          "label": "9. 공시유보 관련내용 · 유보기한",
+          "text": "2026-12-20",
+          "value": "2026-12-20",
+          "unit": null,
+          "locator": "block:24",
+          "span": [
+            22,
+            32
+          ],
+          "quote": "9. 공시유보 관련내용 | 유보기한 | 2026-12-20"
+        },
+        {
+          "fact_id": "X-3497c000b8",
+          "kind": "DATE",
+          "label": null,
+          "text": "2026.07.22",
+          "value": "2026-07-22",
+          "unit": null,
+          "locator": "block:1",
+          "span": [
+            17,
+            27
+          ],
+          "quote": "디알젬/단일판매ㆍ공급계약체결/(2026.07.22)단일판매ㆍ공급계약체결"
+        },
+        {
+          "fact_id": "X-5fd6377dc7",
+          "kind": "DATE",
+          "label": null,
+          "text": "2026년 7월 21일",
+          "value": "2026-07-21",
+          "unit": null,
+          "locator": "block:28",
+          "span": [
+            28,
+            40
+          ],
+          "quote": "- 상기 계약금액은 USD 12,995,466이며 2026년 7월 21일자 서울외국환중개 매매기준율 1,482원을 적용하여 계산하였습니다."
+        },
+        {
+          "fact_id": "X-9c85914f22",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "1,482원",
+          "value": 1482.0,
+          "unit": "KRW",
+          "locator": "block:28",
+          "span": [
+            56,
+            62
+          ],
+          "quote": "- 상기 계약금액은 USD 12,995,466이며 2026년 7월 21일자 서울외국환중개 매매기준율 1,482원을 적용하여 계산하였습니다."
+        },
+        {
+          "fact_id": "X-c9903a500f",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "USD 12,995,466",
+          "value": 12995466.0,
+          "unit": "USD",
+          "locator": "block:28",
+          "span": [
+            11,
+            25
+          ],
+          "quote": "- 상기 계약금액은 USD 12,995,466이며 2026년 7월 21일자 서울외국환중개 매매기준율 1,482원을 적용하여 계산하였습니다."
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [
+        {
+          "finding_id": "F-000222-f8f1da0ba2",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "디알젬/단일판매ㆍ공급계약체결/(2026.07.22)단일판매ㆍ공급계약체결",
+          "evidence_basis": "BODY",
+          "source_locator": "block:1"
+        },
+        {
+          "finding_id": "F-000222-124f8fb5ee",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "1. 판매ㆍ공급계약 내용 | 의료기기(X-ray) 공급계약",
+          "evidence_basis": "BODY",
+          "source_locator": "block:3"
+        },
+        {
+          "finding_id": "F-000222-be04708cd4",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "확정 계약금액 | 19,259,280,612",
+          "evidence_basis": "BODY",
+          "source_locator": "block:5"
+        },
+        {
+          "finding_id": "F-000222-c22c77195d",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "조건부 계약금액 | -",
+          "evidence_basis": "BODY",
+          "source_locator": "block:6"
+        },
+        {
+          "finding_id": "F-000222-fd89f0ff7c",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "계약금액 총액(원) | 19,259,280,612",
+          "evidence_basis": "BODY",
+          "source_locator": "block:7"
+        },
+        {
+          "finding_id": "F-000222-e9618075f3",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "- 상기 계약금액은 USD 12,995,466이며 2026년 7월 21일자 서울외국환중개 매매기준율 1,482원을 적용하여 계산하였습니다.",
+          "evidence_basis": "BODY",
+          "source_locator": "block:28"
+        }
+      ],
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_disclosure.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-d714e5fb7b",
+              "X-dee43d06e0"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "US:0000320193-26-000100": {
+      "key": "US:0000320193-26-000100",
+      "event_id": "SEC:AAPL:0000320193-26-000100",
+      "market": "US",
+      "symbol": "AAPL",
+      "receipt_no": "0000320193-26-000100",
+      "source": "SEC EDGAR",
+      "title": "8-K Current report",
+      "filed_date": "2026-09-23",
+      "origin": [
+        "WATCHLIST_FEED"
+      ],
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "SEC_8K_NO_ITEMS",
+        "basis": {
+          "form_type": "8-K",
+          "filing_items": []
+        }
+      },
+      "document": {
+        "status": "REFUSED",
+        "reason": "SEC 원문 주소가 없거나 www.sec.gov Archives 밖",
+        "url": null,
+        "source": null,
+        "fetched_at_utc": null,
+        "fingerprint": null,
+        "chars": null,
+        "truncated": null
+      },
+      "facts": [],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [],
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": "SEC 원문 주소가 없거나 www.sec.gov Archives 밖",
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "US:0001045810-26-000069": {
+      "key": "US:0001045810-26-000069",
+      "event_id": null,
+      "market": "US",
+      "symbol": "NVDA",
+      "receipt_no": "0001045810-26-000069",
+      "source": "SEC EDGAR",
+      "title": "8-K · 1.01 중요계약 체결 · 2.03 직접금융 의무·부외약정 · 7.01 Regulation FD 공시",
+      "filed_date": "2026-08-17",
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "SEC_8K_ITEM_TABLE",
+        "basis": {
+          "form_type": "8-K",
+          "filing_items": [
+            "1.01",
+            "2.03",
+            "7.01"
+          ],
+          "item_risk": [
+            "1.01=CAUTION",
+            "2.03=CAUTION",
+            "7.01=INFO"
+          ]
+        }
+      },
+      "document": {
+        "status": "FETCHED",
+        "reason": null,
+        "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000069/nvda-20260817.htm",
+        "source": "SEC_ARCHIVES",
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "cd319ab6ceb660f1",
+        "chars": 3131,
+        "truncated": false
+      },
+      "facts": [
+        {
+          "fact_id": "X-7a6a3851d1",
+          "kind": "DATE",
+          "label": "99.1",
+          "text": "September 2, 2026",
+          "value": "2026-09-02",
+          "unit": null,
+          "locator": "section:Item 9.01 Financial Statements and Exhibits.|block:15",
+          "span": [
+            27,
+            44
+          ],
+          "quote": "99.1 | Press release dated September 2, 2026"
+        },
+        {
+          "fact_id": "X-95078c3d86",
+          "kind": "DATE",
+          "label": null,
+          "text": "September 2, 2026",
+          "value": "2026-09-02",
+          "unit": null,
+          "locator": "section:FORM 8-K|block:6",
+          "span": [
+            50,
+            67
+          ],
+          "quote": "Date of Report (Date of earliest event reported): September 2, 2026"
+        },
+        {
+          "fact_id": "X-ab81fd7cba",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "$1.25 billion",
+          "value": 1250000000.0,
+          "unit": "USD",
+          "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
+          "span": [
+            208,
+            221
+          ],
+          "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…"
+        },
+        {
+          "fact_id": "X-d692fdf272",
+          "kind": "DATE",
+          "label": null,
+          "text": "September 30, 2026",
+          "value": "2026-09-30",
+          "unit": null,
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            150,
+            168
+          ],
+          "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026."
+        },
+        {
+          "fact_id": "X-2d6c9ce5a0",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "$250 million",
+          "value": 250000000.0,
+          "unit": "USD",
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            67,
+            79
+          ],
+          "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…"
+        },
+        {
+          "fact_id": "X-bbbf8d29e1",
+          "kind": "RATIO",
+          "label": null,
+          "text": "20%",
+          "value": 20.0,
+          "unit": "PERCENT",
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            94,
+            97
+          ],
+          "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…"
+        },
+        {
+          "fact_id": "X-8f448379a5",
+          "kind": "RATIO",
+          "label": null,
+          "text": "1.5%",
+          "value": 1.5,
+          "unit": "PERCENT",
+          "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:37",
+          "span": [
+            119,
+            123
+          ],
+          "quote": "…ation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management."
+        },
+        {
+          "fact_id": "X-388b46e5ff",
+          "kind": "SHARES",
+          "label": null,
+          "text": "2,000,000 shares",
+          "value": 2000000,
+          "unit": "SHARES",
+          "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:38",
+          "span": [
+            102,
+            118
+          ],
+          "quote": "…y $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of t…"
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [
+        {
+          "finding_id": "F-000069-1814680e52",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "Item 1.01 Entry into a Material Definitive Agreement.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:FORM 8-K|block:9"
+        },
+        {
+          "finding_id": "F-000069-4c757124fd",
+          "category": "customer_concentration",
+          "importance": "HIGH",
+          "text": "Forward-looking statements in this release involve risks and uncertainties, including supply chain disruptions and customer concentration.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:39"
+        },
+        {
+          "finding_id": "F-000069-5c8c06c9b8",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "On September 2, 2026, Example Semiconductor Corporation (the \"Company\") entered into a supply agreement with Acme Foundry Ltd. (the \"Supplier\") under which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination right for either party upon 180 days' notice.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10"
+        },
+        {
+          "finding_id": "F-000069-23e533f4f6",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "In connection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12"
+        },
+        {
+          "finding_id": "F-000069-d5181102f2",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "SANTA CLARA, Calif., September 2, 2026 -- Example Semiconductor Corporation (NASDAQ: EXSC) today announced a three-year wafer supply agreement with Acme Foundry Ltd. valued at $1.25 billion.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:36"
+        },
+        {
+          "finding_id": "F-000069-230f0062b9",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "The agreement secures capacity for the Company's next-generation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:37"
+        },
+        {
+          "finding_id": "F-000069-0892372f08",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "Under the agreement the Company will prepay $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of the arrangement.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:38"
+        }
+      ],
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_disclosure.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-7a6a3851d1",
+              "X-95078c3d86"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "US:0001045810-26-000073": {
+      "key": "US:0001045810-26-000073",
+      "event_id": null,
+      "market": "US",
+      "symbol": "NVDA",
+      "receipt_no": "0001045810-26-000073",
+      "source": "SEC EDGAR",
+      "title": "8-K · 2.02 영업실적 및 재무상태 · 9.01 재무제표·첨부자료",
+      "filed_date": "2026-08-26",
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "SEC_8K_ITEM_TABLE",
+        "basis": {
+          "form_type": "8-K",
+          "filing_items": [
+            "2.02",
+            "9.01"
+          ],
+          "item_risk": [
+            "2.02=INFO",
+            "9.01=INFO"
+          ]
+        }
+      },
+      "document": {
+        "status": "FETCHED",
+        "reason": null,
+        "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000073/nvda-20260826.htm",
+        "source": "SEC_ARCHIVES",
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "cd319ab6ceb660f1",
+        "chars": 3131,
+        "truncated": false
+      },
+      "facts": [
+        {
+          "fact_id": "X-7963f109db",
+          "kind": "DATE",
+          "label": "99.1",
+          "text": "September 2, 2026",
+          "value": "2026-09-02",
+          "unit": null,
+          "locator": "section:Item 9.01 Financial Statements and Exhibits.|block:15",
+          "span": [
+            27,
+            44
+          ],
+          "quote": "99.1 | Press release dated September 2, 2026"
+        },
+        {
+          "fact_id": "X-eca5cc095b",
+          "kind": "DATE",
+          "label": null,
+          "text": "September 2, 2026",
+          "value": "2026-09-02",
+          "unit": null,
+          "locator": "section:FORM 8-K|block:6",
+          "span": [
+            50,
+            67
+          ],
+          "quote": "Date of Report (Date of earliest event reported): September 2, 2026"
+        },
+        {
+          "fact_id": "X-3856101c1a",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "$1.25 billion",
+          "value": 1250000000.0,
+          "unit": "USD",
+          "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
+          "span": [
+            208,
+            221
+          ],
+          "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…"
+        },
+        {
+          "fact_id": "X-f51266a9ff",
+          "kind": "DATE",
+          "label": null,
+          "text": "September 30, 2026",
+          "value": "2026-09-30",
+          "unit": null,
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            150,
+            168
+          ],
+          "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026."
+        },
+        {
+          "fact_id": "X-69f4e90b4b",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "$250 million",
+          "value": 250000000.0,
+          "unit": "USD",
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            67,
+            79
+          ],
+          "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…"
+        },
+        {
+          "fact_id": "X-5a4d31aa7a",
+          "kind": "RATIO",
+          "label": null,
+          "text": "20%",
+          "value": 20.0,
+          "unit": "PERCENT",
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            94,
+            97
+          ],
+          "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…"
+        },
+        {
+          "fact_id": "X-813679d964",
+          "kind": "RATIO",
+          "label": null,
+          "text": "1.5%",
+          "value": 1.5,
+          "unit": "PERCENT",
+          "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:37",
+          "span": [
+            119,
+            123
+          ],
+          "quote": "…ation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management."
+        },
+        {
+          "fact_id": "X-c86a4c1915",
+          "kind": "SHARES",
+          "label": null,
+          "text": "2,000,000 shares",
+          "value": 2000000,
+          "unit": "SHARES",
+          "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:38",
+          "span": [
+            102,
+            118
+          ],
+          "quote": "…y $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of t…"
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [
+        {
+          "finding_id": "F-000073-eeb2537097",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "Item 1.01 Entry into a Material Definitive Agreement.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:FORM 8-K|block:9"
+        },
+        {
+          "finding_id": "F-000073-c77bb91bcf",
+          "category": "customer_concentration",
+          "importance": "HIGH",
+          "text": "Forward-looking statements in this release involve risks and uncertainties, including supply chain disruptions and customer concentration.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:39"
+        },
+        {
+          "finding_id": "F-000073-ac8c472d72",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "On September 2, 2026, Example Semiconductor Corporation (the \"Company\") entered into a supply agreement with Acme Foundry Ltd. (the \"Supplier\") under which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination right for either party upon 180 days' notice.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10"
+        },
+        {
+          "finding_id": "F-000073-72f2a152a0",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "In connection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12"
+        },
+        {
+          "finding_id": "F-000073-4fd91cb12f",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "SANTA CLARA, Calif., September 2, 2026 -- Example Semiconductor Corporation (NASDAQ: EXSC) today announced a three-year wafer supply agreement with Acme Foundry Ltd. valued at $1.25 billion.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:36"
+        },
+        {
+          "finding_id": "F-000073-90e7c5c23c",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "The agreement secures capacity for the Company's next-generation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:37"
+        },
+        {
+          "finding_id": "F-000073-f3e3cd0979",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "Under the agreement the Company will prepay $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of the arrangement.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:38"
+        }
+      ],
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_disclosure.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-7963f109db",
+              "X-eca5cc095b"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "US:0001045810-26-000075": {
+      "key": "US:0001045810-26-000075",
+      "event_id": null,
+      "market": "US",
+      "symbol": "NVDA",
+      "receipt_no": "0001045810-26-000075",
+      "source": "SEC EDGAR",
+      "title": "10-Q · 분기보고서",
+      "filed_date": "2026-08-26",
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "SEC_FORM:10-Q (quarterly report)",
+        "basis": {
+          "form_type": "10-Q"
+        }
+      },
+      "document": {
+        "status": "FETCHED",
+        "reason": null,
+        "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000075/nvda-20260726.htm",
+        "source": "SEC_ARCHIVES",
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "8fc00496105f1131",
+        "chars": 1170,
+        "truncated": false
+      },
+      "facts": [
+        {
+          "fact_id": "X-55caa2bdca",
+          "kind": "DATE",
+          "label": "99.1",
+          "text": "September 2, 2026",
+          "value": "2026-09-02",
+          "unit": null,
+          "locator": "section:Item 9.01 Financial Statements and Exhibits.|block:15",
+          "span": [
+            27,
+            44
+          ],
+          "quote": "99.1 | Press release dated September 2, 2026"
+        },
+        {
+          "fact_id": "X-66787219bd",
+          "kind": "DATE",
+          "label": null,
+          "text": "September 2, 2026",
+          "value": "2026-09-02",
+          "unit": null,
+          "locator": "section:FORM 8-K|block:6",
+          "span": [
+            50,
+            67
+          ],
+          "quote": "Date of Report (Date of earliest event reported): September 2, 2026"
+        },
+        {
+          "fact_id": "X-301b141cb2",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "$1.25 billion",
+          "value": 1250000000.0,
+          "unit": "USD",
+          "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
+          "span": [
+            208,
+            221
+          ],
+          "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…"
+        },
+        {
+          "fact_id": "X-9b8d0a2c60",
+          "kind": "DATE",
+          "label": null,
+          "text": "September 30, 2026",
+          "value": "2026-09-30",
+          "unit": null,
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            150,
+            168
+          ],
+          "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026."
+        },
+        {
+          "fact_id": "X-e0f2a1ab23",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "$250 million",
+          "value": 250000000.0,
+          "unit": "USD",
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            67,
+            79
+          ],
+          "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…"
+        },
+        {
+          "fact_id": "X-6091c97fff",
+          "kind": "RATIO",
+          "label": null,
+          "text": "20%",
+          "value": 20.0,
+          "unit": "PERCENT",
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            94,
+            97
+          ],
+          "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…"
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [
+        {
+          "finding_id": "F-000075-8049f2ea1c",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "Item 1.01 Entry into a Material Definitive Agreement.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:FORM 8-K|block:9"
+        },
+        {
+          "finding_id": "F-000075-ca0e8e9485",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "On September 2, 2026, Example Semiconductor Corporation (the \"Company\") entered into a supply agreement with Acme Foundry Ltd. (the \"Supplier\") under which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination right for either party upon 180 days' notice.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10"
+        },
+        {
+          "finding_id": "F-000075-0b7ee42eda",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "In connection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12"
+        }
+      ],
+      "digest": {
+        "status": "PRODUCED",
+        "reason": null,
+        "model": "gemma4:12b",
+        "prompt_revision": "semantic_disclosure.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+        "key_points": [
+          {
+            "point": "원문에서 확인된 핵심 수치",
+            "fact_ids": [
+              "X-55caa2bdca",
+              "X-66787219bd"
+            ]
+          }
+        ],
+        "explanation": {
+          "label": "AI 해석 — 매매 판단 아님",
+          "direction": "혼재",
+          "evidence": "원문 근거 문장(생성기 고정 응답)",
+          "risks": [
+            "원문이 밝힌 위험 요인(생성기 고정 응답)"
+          ]
+        },
+        "source_truncated": false
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    },
+    "US:0001045810-26-000078": {
+      "key": "US:0001045810-26-000078",
+      "event_id": null,
+      "market": "US",
+      "symbol": "NVDA",
+      "receipt_no": "0001045810-26-000078",
+      "source": "SEC EDGAR",
+      "title": "8-K · 8.01 기타 중요사건",
+      "filed_date": "2026-09-03",
+      "origin": [
+        "COMPANY_ANALYSIS"
+      ],
+      "importance": {
+        "level": "INFO",
+        "rule_version": "disclosure_importance.v1",
+        "rule": "SEC_8K_ITEM_TABLE",
+        "basis": {
+          "form_type": "8-K",
+          "filing_items": [
+            "8.01"
+          ],
+          "item_risk": [
+            "8.01=INFO"
+          ]
+        }
+      },
+      "document": {
+        "status": "FETCHED",
+        "reason": null,
+        "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000078/nvda-20260902.htm",
+        "source": "SEC_ARCHIVES",
+        "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+        "fingerprint": "798d23b629a14679",
+        "chars": 1932,
+        "truncated": false
+      },
+      "facts": [
+        {
+          "fact_id": "X-67836ef349",
+          "kind": "DATE",
+          "label": "99.1",
+          "text": "September 2, 2026",
+          "value": "2026-09-02",
+          "unit": null,
+          "locator": "section:Item 9.01 Financial Statements and Exhibits.|block:15",
+          "span": [
+            27,
+            44
+          ],
+          "quote": "99.1 | Press release dated September 2, 2026"
+        },
+        {
+          "fact_id": "X-88683c2aa7",
+          "kind": "DATE",
+          "label": null,
+          "text": "September 2, 2026",
+          "value": "2026-09-02",
+          "unit": null,
+          "locator": "section:FORM 8-K|block:6",
+          "span": [
+            50,
+            67
+          ],
+          "quote": "Date of Report (Date of earliest event reported): September 2, 2026"
+        },
+        {
+          "fact_id": "X-040932dc7d",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "$1.25 billion",
+          "value": 1250000000.0,
+          "unit": "USD",
+          "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
+          "span": [
+            208,
+            221
+          ],
+          "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…"
+        },
+        {
+          "fact_id": "X-7064073ff3",
+          "kind": "DATE",
+          "label": null,
+          "text": "September 30, 2026",
+          "value": "2026-09-30",
+          "unit": null,
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            150,
+            168
+          ],
+          "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026."
+        },
+        {
+          "fact_id": "X-7df8002b1b",
+          "kind": "AMOUNT",
+          "label": null,
+          "text": "$250 million",
+          "value": 250000000.0,
+          "unit": "USD",
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            67,
+            79
+          ],
+          "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…"
+        },
+        {
+          "fact_id": "X-dc7b59255f",
+          "kind": "RATIO",
+          "label": null,
+          "text": "20%",
+          "value": 20.0,
+          "unit": "PERCENT",
+          "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+          "span": [
+            94,
+            97
+          ],
+          "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…"
+        },
+        {
+          "fact_id": "X-f613a11c60",
+          "kind": "RATIO",
+          "label": null,
+          "text": "1.5%",
+          "value": 1.5,
+          "unit": "PERCENT",
+          "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:20",
+          "span": [
+            119,
+            123
+          ],
+          "quote": "…ation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management."
+        },
+        {
+          "fact_id": "X-af705964b2",
+          "kind": "SHARES",
+          "label": null,
+          "text": "2,000,000 shares",
+          "value": 2000000,
+          "unit": "SHARES",
+          "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:21",
+          "span": [
+            102,
+            118
+          ],
+          "quote": "…y $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of t…"
+        }
+      ],
+      "facts_revision": "semantic_facts.v1",
+      "findings": [
+        {
+          "finding_id": "F-000078-11e28b3044",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "Item 1.01 Entry into a Material Definitive Agreement.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:FORM 8-K|block:9"
+        },
+        {
+          "finding_id": "F-000078-5b98ad506a",
+          "category": "customer_concentration",
+          "importance": "HIGH",
+          "text": "Forward-looking statements in this release involve risks and uncertainties, including supply chain disruptions and customer concentration.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:22"
+        },
+        {
+          "finding_id": "F-000078-15dc8de2c4",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "On September 2, 2026, Example Semiconductor Corporation (the \"Company\") entered into a supply agreement with Acme Foundry Ltd. (the \"Supplier\") under which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination right for either party upon 180 days' notice.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10"
+        },
+        {
+          "finding_id": "F-000078-efd597ac7a",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "In connection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12"
+        },
+        {
+          "finding_id": "F-000078-8ecf007bb6",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "SANTA CLARA, Calif., September 2, 2026 -- Example Semiconductor Corporation (NASDAQ: EXSC) today announced a three-year wafer supply agreement with Acme Foundry Ltd. valued at $1.25 billion.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:19"
+        },
+        {
+          "finding_id": "F-000078-97b9d2b039",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "The agreement secures capacity for the Company's next-generation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:20"
+        },
+        {
+          "finding_id": "F-000078-d24153accf",
+          "category": "contract",
+          "importance": "HIGH",
+          "text": "Under the agreement the Company will prepay $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of the arrangement.",
+          "evidence_basis": "BODY",
+          "source_locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:21"
+        }
+      ],
+      "digest": {
+        "status": "NOT_ATTEMPTED",
+        "reason": "중요도 INFO — AI 요약은 MEDIUM 이상만",
+        "model": null,
+        "prompt_revision": null,
+        "created_at_utc": null,
+        "summary": null,
+        "key_points": null,
+        "explanation": null,
+        "source_truncated": null
+      },
+      "first_seen_at_utc": "2026-09-23T02:58:00+00:00"
+    }
+  }
+}

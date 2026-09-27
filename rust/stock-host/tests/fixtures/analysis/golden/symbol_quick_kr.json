@@ -190,7 +190,7 @@
       "id": "DISC:KR:20260724000625",
       "importance": null,
       "interpretation": {
-        "blank_reason": "방향·리스크 판단 없음 — 생산자 미제공",
+        "blank_reason": "방향·리스크 판단 없음 — 생산자 미제공 · 공시 원문 해석 생산자가 아직 결과를 쓰지 않음",
         "direction_risk": null,
         "document_status": "PARSED",
         "key_changes": [
@@ -439,6 +439,18 @@
       "blank_reason": "연계 자산 관계 파일 없음(linked_ideas.json — 데스크 시장 데이터 갱신이 만듦)",
       "name": "linked_ideas",
       "path": "data/state/linked_ideas.json",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "공시 원문 해석 생산자가 아직 결과를 쓰지 않음",
+      "name": "disclosure_semantic",
+      "path": "data/observe/semantic/disclosure_semantic.json",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "기사 본문 해석 생산자가 아직 결과를 쓰지 않음",
+      "name": "news_semantic",
+      "path": "data/observe/semantic/news_semantic.json",
       "status": "MISSING"
     }
   ]

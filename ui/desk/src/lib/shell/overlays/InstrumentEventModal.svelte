@@ -10,7 +10,8 @@
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { EVENT_TYPE_LABEL } from '../../pages/brief/EventLine.svelte';
-  import { STEP_LABELS, steps } from '../../pages/brief/event';
+  import { STEP_LABELS, factLines, steps } from '../../pages/brief/event';
+  import FactList from '../../pages/brief/FactList.svelte';
   import ValueView from '../../pages/brief/ValueView.svelte';
   import { jsonText } from '../../pages/brief/view';
   import { InstrumentQuery } from '../../pages/analysis/query.svelte';
@@ -84,6 +85,7 @@
             {@const m = ev.interpretation.meaning}
             <p class="dim">의미 출처 — 원문 AI 요약 · 모델 {jsonText(m.model ?? null)}{typeof m.generated_at === 'string' ? ` · ${kstStamp(m.generated_at, now.ms)}` : ''}</p>
           {/if}
+          <FactList facts={factLines(ev.interpretation.facts)} />
         {/if}
         {#if ev.blank_reason}<p class="dim">{ev.blank_reason}</p>{/if}
       </section>

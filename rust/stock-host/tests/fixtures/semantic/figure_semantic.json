@@ -1,0 +1,176 @@
+{
+  "schema": "figure_semantic.v1",
+  "generated_at_utc": "2026-09-23T02:58:00+00:00",
+  "producer": "stockbot.analysis.semantic.figures",
+  "authority": "CONTEXT_ONLY",
+  "llm": {
+    "status": "AVAILABLE",
+    "model": "gemma4:12b",
+    "reason": null,
+    "runtime": "ollama",
+    "endpoint": "http://localhost:11434/api/chat"
+  },
+  "registry": {
+    "source": "public_figure_sources.json",
+    "persons": {
+      "FEDERAL_RESERVE_BOARD": {
+        "markets": [
+          "US",
+          "KR"
+        ],
+        "declared": [
+          "US_STOCK",
+          "KR_STOCK",
+          "CRYPTO"
+        ],
+        "display_name": "Federal Reserve Board",
+        "platform": "RSS",
+        "feed_host": "www.federalreserve.gov"
+      }
+    },
+    "kr_sources": 1,
+    "us_sources": 1
+  },
+  "feed": {
+    "status": "OK",
+    "posts": 2,
+    "errors": [],
+    "revised": 0
+  },
+  "reactions": {
+    "processed": 0,
+    "observed_sections": null,
+    "pending_sections": null,
+    "transient_errors": null
+  },
+  "counts": {
+    "posts": 2,
+    "shown": 1,
+    "documents": 1,
+    "digests_produced": 1,
+    "digests_unavailable": 0,
+    "digests_rejected": 0,
+    "doc_transient": 0
+  },
+  "status": "OBSERVED",
+  "blank_reason": null,
+  "items": {
+    "03000f3e4acce4a4fcfc563c36edfafd13317aacf3d6a8e4b4bda2fdedf0af81": {
+      "post_id": "03000f3e4acce4a4fcfc563c36edfafd13317aacf3d6a8e4b4bda2fdedf0af81",
+      "person_id": "FEDERAL_RESERVE_BOARD",
+      "display_name": "Federal Reserve Board",
+      "platform": "RSS",
+      "verification": "DOMAIN_OWNED",
+      "published_at_utc": "2026-09-22T15:00:00Z",
+      "collected_at_utc": "2026-09-23T02:58:00+00:00",
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/enforcement20260922a.htm",
+      "title": "Federal Reserve Board issues enforcement action with former employee of Example Bank",
+      "excerpt": "Enforcement action.",
+      "mapped_symbols": [],
+      "interpretation": {
+        "category": "SUPERVISION_ENFORCEMENT",
+        "relevance": "LOW",
+        "decision_use": "CONTEXT_ONLY"
+      },
+      "original_digest": null,
+      "reaction_reading": null,
+      "markets": [
+        "US",
+        "KR"
+      ],
+      "market_basis": "SOURCE_REGISTRY"
+    },
+    "cb0673ac40fb70a860d7306bdcaa49daf98487a5b43f0f53093f1a4cc6535998": {
+      "post_id": "cb0673ac40fb70a860d7306bdcaa49daf98487a5b43f0f53093f1a4cc6535998",
+      "person_id": "FEDERAL_RESERVE_BOARD",
+      "display_name": "Federal Reserve Board",
+      "platform": "RSS",
+      "verification": "DOMAIN_OWNED",
+      "published_at_utc": "2026-09-23T18:00:00Z",
+      "collected_at_utc": "2026-09-23T02:58:00+00:00",
+      "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260923a.htm",
+      "title": "Federal Reserve issues FOMC statement",
+      "excerpt": "The Federal Open Market Committee decided to maintain the target range for the federal funds rate.",
+      "mapped_symbols": [],
+      "interpretation": {
+        "category": "MONETARY_POLICY",
+        "relevance": "HIGH",
+        "decision_use": "CONTEXT_ONLY"
+      },
+      "original_digest": {
+        "status": "PRODUCED",
+        "summary": "위원회는 기준금리 목표 범위를 유지하고 추가 조정은 지표를 보고 판단하겠다고 밝혔다.",
+        "key_points": [
+          {
+            "topic": "금리 경로",
+            "point": "목표 범위 4.25~4.50% 유지"
+          },
+          {
+            "topic": "물가",
+            "point": "물가는 다소 높은 수준"
+          }
+        ],
+        "stance": "중립",
+        "stance_evidence": "decided to maintain the target range",
+        "model": "gemma4:12b",
+        "prompt_revision": "public_figure_digest.v1",
+        "created_at_utc": "2026-09-23T02:58:00+00:00",
+        "source_truncated": false,
+        "source_read_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260923a.htm",
+        "authority": "CONTEXT_ONLY"
+      },
+      "reaction_reading": {
+        "confirmation": "PENDING",
+        "confirmation_ko": "발표 후 +30분 확인 창 관측 대기 중입니다",
+        "intraday_status": "PENDING_WINDOW",
+        "as_of": null,
+        "axis_rows": [
+          {
+            "axis": "US2Y",
+            "label_ko": "미국 2년물",
+            "p5": null,
+            "p30": null,
+            "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+            "gap": null
+          },
+          {
+            "axis": "DXY",
+            "label_ko": "달러지수",
+            "p5": null,
+            "p30": null,
+            "basis": "달러지수 %변화",
+            "gap": null
+          },
+          {
+            "axis": "NQ",
+            "label_ko": "나스닥",
+            "p5": null,
+            "p30": null,
+            "basis": "나스닥100 선물 %변화",
+            "gap": null
+          },
+          {
+            "axis": "USDKRW",
+            "label_ko": "원/달러",
+            "p5": null,
+            "p30": null,
+            "basis": "원/달러 환율 %변화(상승=원화 약세)",
+            "gap": null
+          }
+        ],
+        "kr_next_session": {
+          "status": "PENDING_SESSION",
+          "rows": [],
+          "reason": null,
+          "basis": null
+        },
+        "policy_version": "figure-reaction.v1"
+      },
+      "markets": [
+        "US",
+        "KR"
+      ],
+      "market_basis": "SOURCE_REGISTRY"
+    }
+  }
+}

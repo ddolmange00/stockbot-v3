@@ -97,6 +97,8 @@ pub fn related(index: &AtlasIndex, inst: &Instrument) -> (Value, Option<String>,
 /// `ui.symbol_quick.v1`.
 pub fn read(store: &Store, inst: &Instrument) -> Answer {
     let names = store.names();
+    // The same semantic join as the page (plan/UI.md §24) — drawer and page agree.
+    let semantic = store.semantic();
     let (stored, analysis_file) = overview::load(store.instrument().root(), inst)?;
     let (chart_data, chart_files) = chart::read(store.instrument(), inst, MINI_BARS)?;
     let (bot_data, bot_files) = bot::read(store.runtime_config(), &names, inst)?;
@@ -114,8 +116,8 @@ pub fn read(store: &Store, inst: &Instrument) -> Answer {
                     .unwrap_or(Value::Null)
             };
             let snapshot = doc.block("market_snapshot", "price_bars");
-            let disclosures = overview::disclosure_items(&doc, inst, &name);
-            let news = overview::news_items(&doc, inst, &name);
+            let disclosures = overview::disclosure_items_joined(&doc, inst, &name, Some(&semantic));
+            let news = overview::news_items_joined(&doc, inst, &name, Some(&semantic));
             let lead = disclosures
                 .iter()
                 .find(|item| {
@@ -198,6 +200,7 @@ pub fn read(store: &Store, inst: &Instrument) -> Answer {
     files.extend(chart_files);
     files.extend(bot_files);
     files.extend(atlas_files);
+    files.extend(semantic.files(&[&semantic.disclosures, &semantic.news]));
     Ok((
         json!({
             "market": inst.market,

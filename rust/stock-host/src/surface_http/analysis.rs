@@ -220,7 +220,13 @@ async fn overview_route(
         |store, pairs, _| {
             let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
             let section = overview::Section::parse(last(pairs, "section"))?;
-            overview::read(store.instrument().root(), &store.names(), &inst, section)
+            overview::read_joined(
+                store.instrument().root(),
+                &store.names(),
+                &store.semantic(),
+                &inst,
+                section,
+            )
         },
     )
     .await

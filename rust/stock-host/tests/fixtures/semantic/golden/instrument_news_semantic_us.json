@@ -1,0 +1,1241 @@
+{
+  "data": {
+    "analysis": {
+      "analysis_id": "analysis_08465b7fb5e1bebcc591c8b2",
+      "evidence_set_id": "evidence_688b3e9aa758b4623eef3ef9",
+      "pit_cutoff": "2026-09-22T16:54:42.142231Z",
+      "revision": "company_analysis:stock_analyze_once.v1",
+      "schema_version": "company_analysis.v1"
+    },
+    "blank_reason": null,
+    "body": {
+      "disclosures": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "disclosures",
+        "health": "LIVE",
+        "items": [
+          {
+            "ai_note": null,
+            "at": "2026-09-03T12:03:56.000000Z",
+            "blank_reason": null,
+            "classification": {
+              "category_label": null,
+              "form_label": "8-K",
+              "risk_level": "CAUTION"
+            },
+            "date": "2026-09-03",
+            "filed_date": "2026-09-03",
+            "id": "DISC:US:0001045810-26-000078",
+            "importance": "INFO",
+            "importance_rule": {
+              "basis": {
+                "filing_items": [
+                  "8.01"
+                ],
+                "form_type": "8-K",
+                "item_risk": [
+                  "8.01=INFO"
+                ]
+              },
+              "rule": "SEC_8K_ITEM_TABLE",
+              "rule_version": "disclosure_importance.v1"
+            },
+            "interpretation": {
+              "blank_reason": "원문 AI 요약·해석 없음 — 중요도 INFO — AI 요약은 MEDIUM 이상만",
+              "direction_risk": null,
+              "document": {
+                "chars": 1932,
+                "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
+                "fingerprint": "798d23b629a14679",
+                "reason": null,
+                "source": "SEC_ARCHIVES",
+                "status": "FETCHED",
+                "truncated": false,
+                "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000078/nvda-20260902.htm"
+              },
+              "document_status": "FETCHED",
+              "facts": [
+                {
+                  "fact_id": "X-67836ef349",
+                  "kind": "DATE",
+                  "label": "99.1",
+                  "locator": "section:Item 9.01 Financial Statements and Exhibits.|block:15",
+                  "quote": "99.1 | Press release dated September 2, 2026",
+                  "span": [
+                    27,
+                    44
+                  ],
+                  "text": "September 2, 2026",
+                  "unit": null,
+                  "value": "2026-09-02"
+                },
+                {
+                  "fact_id": "X-88683c2aa7",
+                  "kind": "DATE",
+                  "label": null,
+                  "locator": "section:FORM 8-K|block:6",
+                  "quote": "Date of Report (Date of earliest event reported): September 2, 2026",
+                  "span": [
+                    50,
+                    67
+                  ],
+                  "text": "September 2, 2026",
+                  "unit": null,
+                  "value": "2026-09-02"
+                },
+                {
+                  "fact_id": "X-040932dc7d",
+                  "kind": "AMOUNT",
+                  "label": null,
+                  "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
+                  "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…",
+                  "span": [
+                    208,
+                    221
+                  ],
+                  "text": "$1.25 billion",
+                  "unit": "USD",
+                  "value": 1250000000.0
+                },
+                {
+                  "fact_id": "X-7064073ff3",
+                  "kind": "DATE",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
+                  "span": [
+                    150,
+                    168
+                  ],
+                  "text": "September 30, 2026",
+                  "unit": null,
+                  "value": "2026-09-30"
+                },
+                {
+                  "fact_id": "X-7df8002b1b",
+                  "kind": "AMOUNT",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…",
+                  "span": [
+                    67,
+                    79
+                  ],
+                  "text": "$250 million",
+                  "unit": "USD",
+                  "value": 250000000.0
+                },
+                {
+                  "fact_id": "X-dc7b59255f",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…",
+                  "span": [
+                    94,
+                    97
+                  ],
+                  "text": "20%",
+                  "unit": "PERCENT",
+                  "value": 20.0
+                },
+                {
+                  "fact_id": "X-f613a11c60",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:20",
+                  "quote": "…ation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management.",
+                  "span": [
+                    119,
+                    123
+                  ],
+                  "text": "1.5%",
+                  "unit": "PERCENT",
+                  "value": 1.5
+                },
+                {
+                  "fact_id": "X-af705964b2",
+                  "kind": "SHARES",
+                  "label": null,
+                  "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:21",
+                  "quote": "…y $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of t…",
+                  "span": [
+                    102,
+                    118
+                  ],
+                  "text": "2,000,000 shares",
+                  "unit": "SHARES",
+                  "value": 2000000
+                }
+              ],
+              "key_changes": [
+                {
+                  "category": "contract",
+                  "evidence_basis": "BODY",
+                  "filing_item": "8.01",
+                  "finding_id": "F-000078-fb9fbb57a5",
+                  "importance": "HIGH",
+                  "source_locator": "block:1",
+                  "text": "On September 2, 2026, NVIDIA Corporation (“NVIDIA”) entered into a definitive agreement to acquire Hugging Face, Inc. (“Hugging Face”). Hugging Face operates a platform and community for developing, sharing and deploying open-source models, datasets and applications."
+                },
+                {
+                  "category": "sec_8k_item",
+                  "evidence_basis": "METADATA",
+                  "filing_item": "8.01",
+                  "finding_id": "F-000078-e8177439c6",
+                  "importance": "INFO",
+                  "text": "SEC submissions metadata에 8-K Item 8.01 (기타 중요사건)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음."
+                }
+              ],
+              "meaning": null,
+              "status": "NOT_ATTEMPTED",
+              "what": "8-K · 8.01 기타 중요사건"
+            },
+            "market": "US",
+            "provider_text": null,
+            "reaction": null,
+            "seen_at": null,
+            "source": {
+              "name": "SEC",
+              "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000078/nvda-20260902.htm"
+            },
+            "symbols": [
+              {
+                "code": "NVDA",
+                "market": "US",
+                "name": null
+              }
+            ],
+            "title": "8-K · 8.01 기타 중요사건",
+            "type": "DISCLOSURE"
+          },
+          {
+            "ai_note": null,
+            "at": "2026-08-26T20:36:00.000000Z",
+            "blank_reason": null,
+            "classification": {
+              "category_label": null,
+              "form_label": "10-Q",
+              "risk_level": "CAUTION"
+            },
+            "date": "2026-08-27",
+            "filed_date": "2026-08-26",
+            "id": "DISC:US:0001045810-26-000075",
+            "importance": "MEDIUM",
+            "importance_rule": {
+              "basis": {
+                "form_type": "10-Q"
+              },
+              "rule": "SEC_FORM:10-Q (quarterly report)",
+              "rule_version": "disclosure_importance.v1"
+            },
+            "interpretation": {
+              "blank_reason": null,
+              "direction_risk": {
+                "basis": "AI_EXPLANATION",
+                "generated_at": "2026-09-23T02:58:00.000000Z",
+                "label": "AI 해석 — 매매 판단 아님",
+                "model": "gemma4:12b",
+                "risks": [
+                  "원문이 밝힌 위험 요인(생성기 고정 응답)"
+                ],
+                "stance": "혼재",
+                "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+              },
+              "document": {
+                "chars": 1170,
+                "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
+                "fingerprint": "8fc00496105f1131",
+                "reason": null,
+                "source": "SEC_ARCHIVES",
+                "status": "FETCHED",
+                "truncated": false,
+                "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000075/nvda-20260726.htm"
+              },
+              "document_status": "FETCHED",
+              "facts": [
+                {
+                  "fact_id": "X-55caa2bdca",
+                  "kind": "DATE",
+                  "label": "99.1",
+                  "locator": "section:Item 9.01 Financial Statements and Exhibits.|block:15",
+                  "quote": "99.1 | Press release dated September 2, 2026",
+                  "span": [
+                    27,
+                    44
+                  ],
+                  "text": "September 2, 2026",
+                  "unit": null,
+                  "value": "2026-09-02"
+                },
+                {
+                  "fact_id": "X-66787219bd",
+                  "kind": "DATE",
+                  "label": null,
+                  "locator": "section:FORM 8-K|block:6",
+                  "quote": "Date of Report (Date of earliest event reported): September 2, 2026",
+                  "span": [
+                    50,
+                    67
+                  ],
+                  "text": "September 2, 2026",
+                  "unit": null,
+                  "value": "2026-09-02"
+                },
+                {
+                  "fact_id": "X-301b141cb2",
+                  "kind": "AMOUNT",
+                  "label": null,
+                  "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
+                  "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…",
+                  "span": [
+                    208,
+                    221
+                  ],
+                  "text": "$1.25 billion",
+                  "unit": "USD",
+                  "value": 1250000000.0
+                },
+                {
+                  "fact_id": "X-9b8d0a2c60",
+                  "kind": "DATE",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
+                  "span": [
+                    150,
+                    168
+                  ],
+                  "text": "September 30, 2026",
+                  "unit": null,
+                  "value": "2026-09-30"
+                },
+                {
+                  "fact_id": "X-e0f2a1ab23",
+                  "kind": "AMOUNT",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…",
+                  "span": [
+                    67,
+                    79
+                  ],
+                  "text": "$250 million",
+                  "unit": "USD",
+                  "value": 250000000.0
+                },
+                {
+                  "fact_id": "X-6091c97fff",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…",
+                  "span": [
+                    94,
+                    97
+                  ],
+                  "text": "20%",
+                  "unit": "PERCENT",
+                  "value": 20.0
+                }
+              ],
+              "key_changes": [
+                {
+                  "category": "liquidity",
+                  "evidence_basis": "BODY",
+                  "finding_id": "F-000075-f74286f3a2",
+                  "importance": "HIGH",
+                  "source_locator": "block:145",
+                  "text": "Cash and cash equivalents | $ | 22,443 | | | $ | 10,605"
+                },
+                {
+                  "category": "regulatory",
+                  "evidence_basis": "BODY",
+                  "finding_id": "F-000075-ced5c772f6",
+                  "importance": "HIGH",
+                  "source_locator": "block:1047|part:7",
+                  "text": "export controls, which required us to offer degraded products to the Chinese market, discriminated unfairly against customers in the China market and therefore violated the terms of China’s approval of our Mellanox acquisition."
+                },
+                {
+                  "category": "dilution",
+                  "evidence_basis": "BODY",
+                  "finding_id": "F-000075-ba096870fc",
+                  "importance": "HIGH",
+                  "source_locator": "block:424",
+                  "text": "(3)    Included investments in unregistered warrants and preferred stock convertible to common stock in public companies."
+                },
+                {
+                  "category": "export_control",
+                  "evidence_basis": "BODY",
+                  "finding_id": "F-000075-8853b2be1f",
+                  "importance": "HIGH",
+                  "source_locator": "block:1039|part:5",
+                  "text": "Entity List or other USG restricted parties lists (which is expected to change from time to time), and generally fulfill our contractual obligations and have a material adverse effect on our business."
+                },
+                {
+                  "category": "litigation",
+                  "evidence_basis": "BODY",
+                  "finding_id": "F-000075-73a7591e7e",
+                  "importance": "HIGH",
+                  "source_locator": "block:674",
+                  "text": "The plaintiffs in the putative securities class action lawsuit, captioned 4:18-cv-07669-HSG, initially filed on December 21, 2018 in the United States District Court for the Northern District of California, and titled In Re NVIDIA Corporation Securities Litigation, filed an amended complaint on May 13, 2020."
+                },
+                {
+                  "category": "contract",
+                  "evidence_basis": "BODY",
+                  "finding_id": "F-000075-63d2aee87f",
+                  "importance": "HIGH",
+                  "source_locator": "block:506",
+                  "text": "(3)    Related to the Groq, Inc. non-exclusive license agreement."
+                },
+                {
+                  "category": "inventory",
+                  "evidence_basis": "BODY",
+                  "finding_id": "F-000075-2a13343991",
+                  "importance": "MEDIUM",
+                  "source_locator": "block:321",
+                  "text": "In November 2024, the Financial Accounting Standards Board, or FASB, issued a new accounting standard requiring disclosures of certain additional expense information on an annual and interim basis, including, among other items, the amounts of purchases of inventory, employee compensation, depreciation, and intangible asset amortization included within each income statement expense caption, as applicable."
+                },
+                {
+                  "category": "capacity",
+                  "evidence_basis": "BODY",
+                  "finding_id": "F-000075-090ff82e35",
+                  "importance": "MEDIUM",
+                  "source_locator": "block:664",
+                  "text": "Utilization | (401) | | | (156) | | | (589) | | | (236)"
+                }
+              ],
+              "meaning": {
+                "basis": "DOCUMENT",
+                "generated_at": "2026-09-23T02:58:00.000000Z",
+                "model": "gemma4:12b",
+                "prompt_revision": "semantic_disclosure.v1",
+                "source_truncated": false,
+                "text": "원문이 알린 사실의 요약(생성기 고정 응답)."
+              },
+              "status": "PRODUCED",
+              "what": "10-Q · 분기보고서"
+            },
+            "market": "US",
+            "provider_text": null,
+            "reaction": null,
+            "seen_at": null,
+            "source": {
+              "name": "SEC",
+              "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000075/nvda-20260726.htm"
+            },
+            "symbols": [
+              {
+                "code": "NVDA",
+                "market": "US",
+                "name": null
+              }
+            ],
+            "title": "10-Q · 분기보고서",
+            "type": "DISCLOSURE"
+          },
+          {
+            "ai_note": null,
+            "at": "2026-08-26T20:21:19.000000Z",
+            "blank_reason": null,
+            "classification": {
+              "category_label": null,
+              "form_label": "8-K",
+              "risk_level": "INFO"
+            },
+            "date": "2026-08-27",
+            "filed_date": "2026-08-26",
+            "id": "DISC:US:0001045810-26-000073",
+            "importance": "MEDIUM",
+            "importance_rule": {
+              "basis": {
+                "filing_items": [
+                  "2.02",
+                  "9.01"
+                ],
+                "form_type": "8-K",
+                "item_risk": [
+                  "2.02=INFO",
+                  "9.01=INFO"
+                ]
+              },
+              "rule": "SEC_8K_ITEM_TABLE",
+              "rule_version": "disclosure_importance.v1"
+            },
+            "interpretation": {
+              "blank_reason": null,
+              "direction_risk": {
+                "basis": "AI_EXPLANATION",
+                "generated_at": "2026-09-23T02:58:00.000000Z",
+                "label": "AI 해석 — 매매 판단 아님",
+                "model": "gemma4:12b",
+                "risks": [
+                  "원문이 밝힌 위험 요인(생성기 고정 응답)"
+                ],
+                "stance": "혼재",
+                "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+              },
+              "document": {
+                "chars": 3131,
+                "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
+                "fingerprint": "cd319ab6ceb660f1",
+                "reason": null,
+                "source": "SEC_ARCHIVES",
+                "status": "FETCHED",
+                "truncated": false,
+                "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000073/nvda-20260826.htm"
+              },
+              "document_status": "FETCHED",
+              "facts": [
+                {
+                  "fact_id": "X-7963f109db",
+                  "kind": "DATE",
+                  "label": "99.1",
+                  "locator": "section:Item 9.01 Financial Statements and Exhibits.|block:15",
+                  "quote": "99.1 | Press release dated September 2, 2026",
+                  "span": [
+                    27,
+                    44
+                  ],
+                  "text": "September 2, 2026",
+                  "unit": null,
+                  "value": "2026-09-02"
+                },
+                {
+                  "fact_id": "X-eca5cc095b",
+                  "kind": "DATE",
+                  "label": null,
+                  "locator": "section:FORM 8-K|block:6",
+                  "quote": "Date of Report (Date of earliest event reported): September 2, 2026",
+                  "span": [
+                    50,
+                    67
+                  ],
+                  "text": "September 2, 2026",
+                  "unit": null,
+                  "value": "2026-09-02"
+                },
+                {
+                  "fact_id": "X-3856101c1a",
+                  "kind": "AMOUNT",
+                  "label": null,
+                  "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
+                  "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…",
+                  "span": [
+                    208,
+                    221
+                  ],
+                  "text": "$1.25 billion",
+                  "unit": "USD",
+                  "value": 1250000000.0
+                },
+                {
+                  "fact_id": "X-f51266a9ff",
+                  "kind": "DATE",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
+                  "span": [
+                    150,
+                    168
+                  ],
+                  "text": "September 30, 2026",
+                  "unit": null,
+                  "value": "2026-09-30"
+                },
+                {
+                  "fact_id": "X-69f4e90b4b",
+                  "kind": "AMOUNT",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…",
+                  "span": [
+                    67,
+                    79
+                  ],
+                  "text": "$250 million",
+                  "unit": "USD",
+                  "value": 250000000.0
+                },
+                {
+                  "fact_id": "X-5a4d31aa7a",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…",
+                  "span": [
+                    94,
+                    97
+                  ],
+                  "text": "20%",
+                  "unit": "PERCENT",
+                  "value": 20.0
+                },
+                {
+                  "fact_id": "X-813679d964",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:37",
+                  "quote": "…ation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management.",
+                  "span": [
+                    119,
+                    123
+                  ],
+                  "text": "1.5%",
+                  "unit": "PERCENT",
+                  "value": 1.5
+                },
+                {
+                  "fact_id": "X-c86a4c1915",
+                  "kind": "SHARES",
+                  "label": null,
+                  "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:38",
+                  "quote": "…y $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of t…",
+                  "span": [
+                    102,
+                    118
+                  ],
+                  "text": "2,000,000 shares",
+                  "unit": "SHARES",
+                  "value": 2000000
+                }
+              ],
+              "key_changes": [
+                {
+                  "category": "sec_8k_item",
+                  "evidence_basis": "METADATA",
+                  "filing_item": "2.02",
+                  "finding_id": "F-000073-9c83bf2dcd",
+                  "importance": "INFO",
+                  "text": "SEC submissions metadata에 8-K Item 2.02 (영업실적 및 재무상태)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음."
+                },
+                {
+                  "category": "sec_8k_item",
+                  "evidence_basis": "METADATA",
+                  "filing_item": "9.01",
+                  "finding_id": "F-000073-6dac40637f",
+                  "importance": "INFO",
+                  "text": "SEC submissions metadata에 8-K Item 9.01 (재무제표·첨부자료)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음."
+                }
+              ],
+              "meaning": {
+                "basis": "DOCUMENT",
+                "generated_at": "2026-09-23T02:58:00.000000Z",
+                "model": "gemma4:12b",
+                "prompt_revision": "semantic_disclosure.v1",
+                "source_truncated": false,
+                "text": "원문이 알린 사실의 요약(생성기 고정 응답)."
+              },
+              "status": "PRODUCED",
+              "what": "8-K · 2.02 영업실적 및 재무상태 · 9.01 재무제표·첨부자료"
+            },
+            "market": "US",
+            "provider_text": null,
+            "reaction": null,
+            "seen_at": null,
+            "source": {
+              "name": "SEC",
+              "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000073/nvda-20260826.htm"
+            },
+            "symbols": [
+              {
+                "code": "NVDA",
+                "market": "US",
+                "name": null
+              }
+            ],
+            "title": "8-K · 2.02 영업실적 및 재무상태 · 9.01 재무제표·첨부자료",
+            "type": "DISCLOSURE"
+          },
+          {
+            "ai_note": null,
+            "at": "2026-08-17T12:41:33.000000Z",
+            "blank_reason": null,
+            "classification": {
+              "category_label": null,
+              "form_label": "8-K",
+              "risk_level": "CAUTION"
+            },
+            "date": "2026-08-17",
+            "filed_date": "2026-08-17",
+            "id": "DISC:US:0001045810-26-000069",
+            "importance": "MEDIUM",
+            "importance_rule": {
+              "basis": {
+                "filing_items": [
+                  "1.01",
+                  "2.03",
+                  "7.01"
+                ],
+                "form_type": "8-K",
+                "item_risk": [
+                  "1.01=CAUTION",
+                  "2.03=CAUTION",
+                  "7.01=INFO"
+                ]
+              },
+              "rule": "SEC_8K_ITEM_TABLE",
+              "rule_version": "disclosure_importance.v1"
+            },
+            "interpretation": {
+              "blank_reason": null,
+              "direction_risk": {
+                "basis": "AI_EXPLANATION",
+                "generated_at": "2026-09-23T02:58:00.000000Z",
+                "label": "AI 해석 — 매매 판단 아님",
+                "model": "gemma4:12b",
+                "risks": [
+                  "원문이 밝힌 위험 요인(생성기 고정 응답)"
+                ],
+                "stance": "혼재",
+                "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+              },
+              "document": {
+                "chars": 3131,
+                "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
+                "fingerprint": "cd319ab6ceb660f1",
+                "reason": null,
+                "source": "SEC_ARCHIVES",
+                "status": "FETCHED",
+                "truncated": false,
+                "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000069/nvda-20260817.htm"
+              },
+              "document_status": "FETCHED",
+              "facts": [
+                {
+                  "fact_id": "X-7a6a3851d1",
+                  "kind": "DATE",
+                  "label": "99.1",
+                  "locator": "section:Item 9.01 Financial Statements and Exhibits.|block:15",
+                  "quote": "99.1 | Press release dated September 2, 2026",
+                  "span": [
+                    27,
+                    44
+                  ],
+                  "text": "September 2, 2026",
+                  "unit": null,
+                  "value": "2026-09-02"
+                },
+                {
+                  "fact_id": "X-95078c3d86",
+                  "kind": "DATE",
+                  "label": null,
+                  "locator": "section:FORM 8-K|block:6",
+                  "quote": "Date of Report (Date of earliest event reported): September 2, 2026",
+                  "span": [
+                    50,
+                    67
+                  ],
+                  "text": "September 2, 2026",
+                  "unit": null,
+                  "value": "2026-09-02"
+                },
+                {
+                  "fact_id": "X-ab81fd7cba",
+                  "kind": "AMOUNT",
+                  "label": null,
+                  "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
+                  "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…",
+                  "span": [
+                    208,
+                    221
+                  ],
+                  "text": "$1.25 billion",
+                  "unit": "USD",
+                  "value": 1250000000.0
+                },
+                {
+                  "fact_id": "X-d692fdf272",
+                  "kind": "DATE",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
+                  "span": [
+                    150,
+                    168
+                  ],
+                  "text": "September 30, 2026",
+                  "unit": null,
+                  "value": "2026-09-30"
+                },
+                {
+                  "fact_id": "X-2d6c9ce5a0",
+                  "kind": "AMOUNT",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…",
+                  "span": [
+                    67,
+                    79
+                  ],
+                  "text": "$250 million",
+                  "unit": "USD",
+                  "value": 250000000.0
+                },
+                {
+                  "fact_id": "X-bbbf8d29e1",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
+                  "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…",
+                  "span": [
+                    94,
+                    97
+                  ],
+                  "text": "20%",
+                  "unit": "PERCENT",
+                  "value": 20.0
+                },
+                {
+                  "fact_id": "X-8f448379a5",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:37",
+                  "quote": "…ation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management.",
+                  "span": [
+                    119,
+                    123
+                  ],
+                  "text": "1.5%",
+                  "unit": "PERCENT",
+                  "value": 1.5
+                },
+                {
+                  "fact_id": "X-388b46e5ff",
+                  "kind": "SHARES",
+                  "label": null,
+                  "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:38",
+                  "quote": "…y $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of t…",
+                  "span": [
+                    102,
+                    118
+                  ],
+                  "text": "2,000,000 shares",
+                  "unit": "SHARES",
+                  "value": 2000000
+                }
+              ],
+              "key_changes": [
+                {
+                  "category": "contract",
+                  "evidence_basis": "BODY",
+                  "filing_item": "1.01",
+                  "finding_id": "F-000069-c9ffdf4c80",
+                  "importance": "HIGH",
+                  "source_locator": "block:6",
+                  "text": "Upon a Trigger Event, NVIDIA may elect to (i) assume the applicable lease, (ii) require the Lessor to seek to relet the applicable premises, (iii) initiate a sale process, (iv) allow the applicable lease to be terminated, or (v) defer the exercise of these remedies for up to one year while paying specified project agreement costs."
+                },
+                {
+                  "category": "contract",
+                  "evidence_basis": "BODY",
+                  "filing_item": "1.01",
+                  "finding_id": "F-000069-871d57b0d1",
+                  "importance": "HIGH",
+                  "source_locator": "block:3",
+                  "text": "On August 17, 2026, NVIDIA entered into multiple residual value guaranties (collectively, the “Agreements”) with SB Energy (the “Lessor”) relating to leases for approximately 4.25 gigawatts of IT load in the aggregate at the Portsmouth Site. An Agreement generally will become effective upon commencement of the applicable lease. NVIDIA also can provide credit support to secure approximately an additional 3.8 gigawatts at the Portsmouth Site, exercisable in its sole discretion."
+                },
+                {
+                  "category": "contract",
+                  "evidence_basis": "BODY",
+                  "filing_item": "1.01",
+                  "finding_id": "F-000069-1d0225a5b7",
+                  "importance": "HIGH",
+                  "source_locator": "block:6|part:2",
+                  "text": "NVIDIA’s obligations under an Agreement will terminate upon the earliest to occur of (i) the 20th anniversary of the commencement of the applicable lease, (ii) the termination of the applicable lease by OpenAI in accordance with its terms, (iii) OpenAI achieving a satisfactory credit rating, and (iv) other customary termination events."
+                },
+                {
+                  "category": "sec_8k_item",
+                  "evidence_basis": "METADATA",
+                  "filing_item": "1.01",
+                  "finding_id": "F-000069-450ed428aa",
+                  "importance": "MEDIUM",
+                  "text": "SEC submissions metadata에 8-K Item 1.01 (중요계약 체결)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음."
+                },
+                {
+                  "category": "sec_8k_item",
+                  "evidence_basis": "METADATA",
+                  "filing_item": "2.03",
+                  "finding_id": "F-000069-28eeffca29",
+                  "importance": "MEDIUM",
+                  "text": "SEC submissions metadata에 8-K Item 2.03 (직접금융 의무·부외약정)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음."
+                },
+                {
+                  "category": "sec_8k_item",
+                  "evidence_basis": "METADATA",
+                  "filing_item": "7.01",
+                  "finding_id": "F-000069-4436b8b74b",
+                  "importance": "INFO",
+                  "text": "SEC submissions metadata에 8-K Item 7.01 (Regulation FD 공시)가 기재됨. 이 근거는 Item 존재만 증명하며 본문 내용·금액·방향은 증명하지 않음."
+                }
+              ],
+              "meaning": {
+                "basis": "DOCUMENT",
+                "generated_at": "2026-09-23T02:58:00.000000Z",
+                "model": "gemma4:12b",
+                "prompt_revision": "semantic_disclosure.v1",
+                "source_truncated": false,
+                "text": "원문이 알린 사실의 요약(생성기 고정 응답)."
+              },
+              "status": "PRODUCED",
+              "what": "8-K · 1.01 중요계약 체결 · 2.03 직접금융 의무·부외약정 · 7.01 Regulation FD 공시"
+            },
+            "market": "US",
+            "provider_text": null,
+            "reaction": null,
+            "seen_at": null,
+            "source": {
+              "name": "SEC",
+              "url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000069/nvda-20260817.htm"
+            },
+            "symbols": [
+              {
+                "code": "NVDA",
+                "market": "US",
+                "name": null
+              }
+            ],
+            "title": "8-K · 1.01 중요계약 체결 · 2.03 직접금융 의무·부외약정 · 7.01 Regulation FD 공시",
+            "type": "DISCLOSURE"
+          }
+        ],
+        "note": "일부 SEC 공시는 본문/첨부 fetch 실패 또는 문서 예산 초과로 metadata만 포함.",
+        "total": 4
+      },
+      "news": {
+        "as_of": "2026-09-22T16:54:42.142231Z",
+        "blank_reason": null,
+        "evidence_section": "news",
+        "health": "LIVE",
+        "items": [
+          {
+            "ai_note": null,
+            "at": "2026-09-22T15:56:00.000000Z",
+            "blank_reason": null,
+            "classification": null,
+            "date": "2026-09-23",
+            "id": "NEWS:US:finnhub_news_05f5488e8a11fbcdf3ea245e",
+            "importance": "INFO",
+            "importance_rule": {
+              "basis": {
+                "producer_topic": null
+              },
+              "rule": "DEFAULT",
+              "rule_version": "news_importance.v1"
+            },
+            "interpretation": {
+              "blank_reason": null,
+              "direction_risk": {
+                "basis": "AI_EXPLANATION",
+                "generated_at": "2026-09-23T02:58:00.000000Z",
+                "label": "AI 해석 — 매매 판단 아님",
+                "model": "gemma4:12b",
+                "risks": [
+                  "원문이 밝힌 위험 요인(생성기 고정 응답)"
+                ],
+                "stance": "혼재",
+                "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+              },
+              "document": {
+                "chars": 588,
+                "extraction": "BODY_CONTAINER_CLASS",
+                "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
+                "final_url": "https://www.cnbc.com/2026/09/22/example-chips.html",
+                "fingerprint": "77b5eba3e85df709",
+                "host": "www.cnbc.com",
+                "reason": null,
+                "status": "COLLECTED"
+              },
+              "document_status": "COLLECTED",
+              "facts": [
+                {
+                  "fact_id": "X-b8ecf7dc9c",
+                  "kind": "DATE",
+                  "label": null,
+                  "locator": "block:1",
+                  "quote": "The Federal Reserve held its benchmark rate steady on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled i…",
+                  "span": [
+                    54,
+                    72
+                  ],
+                  "text": "September 23, 2026",
+                  "unit": null,
+                  "value": "2026-09-23"
+                },
+                {
+                  "fact_id": "X-ebab796093",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "block:1",
+                  "quote": "…e steady on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled it would be patient before cutting.",
+                  "span": [
+                    102,
+                    107
+                  ],
+                  "text": "4.25%",
+                  "unit": "PERCENT",
+                  "value": 4.25
+                },
+                {
+                  "fact_id": "X-305a38ba54",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "block:1",
+                  "quote": "…on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled it would be patient before cutting.",
+                  "span": [
+                    111,
+                    116
+                  ],
+                  "text": "4.50%",
+                  "unit": "PERCENT",
+                  "value": 4.5
+                },
+                {
+                  "fact_id": "X-83c788c4e0",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "block:2",
+                  "quote": "Chair Jerome Powell said inflation had eased to 2.6% but remained above the 2% goal, and that the labor market w…",
+                  "span": [
+                    48,
+                    52
+                  ],
+                  "text": "2.6%",
+                  "unit": "PERCENT",
+                  "value": 2.6
+                },
+                {
+                  "fact_id": "X-30477ceb46",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "block:2",
+                  "quote": "…ell said inflation had eased to 2.6% but remained above the 2% goal, and that the labor market was cooling gradually. Trea…",
+                  "span": [
+                    76,
+                    78
+                  ],
+                  "text": "2%",
+                  "unit": "PERCENT",
+                  "value": 2.0
+                },
+                {
+                  "fact_id": "X-670b33aff5",
+                  "kind": "AMOUNT",
+                  "label": null,
+                  "locator": "block:3",
+                  "quote": "…d, with the sector index up 2.3%. Investors now price about $40 billion of additional corporate bond issuance before year-end, acco…",
+                  "span": [
+                    109,
+                    120
+                  ],
+                  "text": "$40 billion",
+                  "unit": "USD",
+                  "value": 40000000000.0
+                },
+                {
+                  "fact_id": "X-014e093908",
+                  "kind": "RATIO",
+                  "label": null,
+                  "locator": "block:3",
+                  "quote": "…ing Example Semiconductor rallied, with the sector index up 2.3%. Investors now price about $40 billion of additional corpor…",
+                  "span": [
+                    77,
+                    81
+                  ],
+                  "text": "2.3%",
+                  "unit": "PERCENT",
+                  "value": 2.3
+                }
+              ],
+              "key_changes": [
+                {
+                  "fact_ids": [
+                    "X-b8ecf7dc9c",
+                    "X-ebab796093"
+                  ],
+                  "text": "원문에서 확인된 핵심 수치"
+                }
+              ],
+              "meaning": {
+                "basis": "DOCUMENT",
+                "generated_at": "2026-09-23T02:58:00.000000Z",
+                "model": "gemma4:12b",
+                "prompt_revision": "semantic_news.v1",
+                "source_truncated": false,
+                "text": "원문이 알린 사실의 요약(생성기 고정 응답)."
+              },
+              "status": "PRODUCED",
+              "what": "AMD Holds Flat After Joining the $1 Trillion Club"
+            },
+            "market": "US",
+            "provider_text": null,
+            "reaction": null,
+            "seen_at": "2026-09-23T02:58:00.000000Z",
+            "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
+            "source": {
+              "name": "Yahoo",
+              "url": "https://finnhub.io/api/news?id=aca6c48f552a9639261e81be80a0412603bfc4bf03ae4c09439c566d0035c8ce"
+            },
+            "symbols": [
+              {
+                "code": "NVDA",
+                "market": "US",
+                "name": null
+              }
+            ],
+            "title": "AMD Holds Flat After Joining the $1 Trillion Club",
+            "type": "NEWS"
+          },
+          {
+            "ai_note": null,
+            "at": "2026-09-22T15:49:39.000000Z",
+            "blank_reason": "기사 본문 미수집 — 허용 목록 밖 발행처(www.paywalled.example)",
+            "classification": null,
+            "date": "2026-09-23",
+            "id": "NEWS:US:finnhub_news_e0c20c4ab2f5d6a92c44945b",
+            "importance": "INFO",
+            "importance_rule": {
+              "basis": {
+                "producer_topic": null
+              },
+              "rule": "DEFAULT",
+              "rule_version": "news_importance.v1"
+            },
+            "interpretation": null,
+            "market": "US",
+            "provider_text": null,
+            "reaction": null,
+            "seen_at": "2026-09-23T02:58:00.000000Z",
+            "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
+            "source": {
+              "name": "Yahoo",
+              "url": "https://finnhub.io/api/news?id=0f3e2249080cb45434dcabf774b7c0917c8b512cc2c7c30464eb49761d7046b4"
+            },
+            "symbols": [
+              {
+                "code": "NVDA",
+                "market": "US",
+                "name": null
+              }
+            ],
+            "title": "Nvidia Gains as Apple Pulls AI Off the Meter",
+            "type": "NEWS"
+          },
+          {
+            "ai_note": null,
+            "at": "2026-09-22T15:44:09.000000Z",
+            "blank_reason": "기사 본문 미수집 — 허용 목록 밖 발행처(www.paywalled.example)",
+            "classification": null,
+            "date": "2026-09-23",
+            "id": "NEWS:US:finnhub_news_9a35a97ae133fec14e6dff69",
+            "importance": "INFO",
+            "importance_rule": {
+              "basis": {
+                "producer_topic": null
+              },
+              "rule": "DEFAULT",
+              "rule_version": "news_importance.v1"
+            },
+            "interpretation": null,
+            "market": "US",
+            "provider_text": null,
+            "reaction": null,
+            "seen_at": "2026-09-23T02:58:00.000000Z",
+            "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
+            "source": {
+              "name": "Yahoo",
+              "url": "https://finnhub.io/api/news?id=29afb0d0da9a758635b415b21af875d0fd597d54c01f2d721169f070844a7f15"
+            },
+            "symbols": [
+              {
+                "code": "NVDA",
+                "market": "US",
+                "name": null
+              }
+            ],
+            "title": "Why Labcorp Holdings Stock Dropped Today",
+            "type": "NEWS"
+          },
+          {
+            "ai_note": null,
+            "at": "2026-09-22T15:43:16.000000Z",
+            "blank_reason": "기사 본문 미수집 — 허용 목록 밖 발행처(www.paywalled.example)",
+            "classification": null,
+            "date": "2026-09-23",
+            "id": "NEWS:US:finnhub_news_b264b3274730c28df475ea09",
+            "importance": "INFO",
+            "importance_rule": {
+              "basis": {
+                "producer_topic": null
+              },
+              "rule": "DEFAULT",
+              "rule_version": "news_importance.v1"
+            },
+            "interpretation": null,
+            "market": "US",
+            "provider_text": null,
+            "reaction": null,
+            "seen_at": "2026-09-23T02:58:00.000000Z",
+            "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
+            "source": {
+              "name": "Yahoo",
+              "url": "https://finnhub.io/api/news?id=268e9edb92e5efb4a187a24f06b7d11008678dd44dab0736581ff9f9565126b3"
+            },
+            "symbols": [
+              {
+                "code": "NVDA",
+                "market": "US",
+                "name": null
+              }
+            ],
+            "title": "AI Fears Are Reaching Fever Pitch But I’m Not Slowing Down My Nvidia Accumulation",
+            "type": "NEWS"
+          }
+        ],
+        "note": null,
+        "total": 4
+      }
+    },
+    "identity": {
+      "address": null,
+      "ceo_name": null,
+      "corp_class": "NASDAQ",
+      "corp_code": null,
+      "established_date": null,
+      "fiscal_month": null,
+      "homepage_url": null,
+      "industry": "Semiconductors",
+      "industry_code": null,
+      "ir_url": null,
+      "market_cap_krw": null,
+      "market_cap_usd": 5479858000000.0,
+      "name": "NVIDIA Corporation - Common Stock",
+      "sector": "Technology"
+    },
+    "market": "US",
+    "name": null,
+    "name_blank_reason": "종목명 사전에 NVDA 없음",
+    "section": "news",
+    "symbol": "NVDA"
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "company_analysis",
+      "path": "data/observe/company_analysis/US_NVDA.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "disclosure_semantic",
+      "path": "data/observe/semantic/disclosure_semantic.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "news_semantic",
+      "path": "data/observe/semantic/news_semantic.json",
+      "status": "OK"
+    }
+  ]
+}

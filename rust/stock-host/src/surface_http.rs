@@ -46,6 +46,7 @@ pub mod materializer;
 pub mod models;
 pub mod refdata;
 pub mod runtime;
+pub mod semantic;
 pub mod server;
 pub mod session_briefs;
 pub mod stack_health;

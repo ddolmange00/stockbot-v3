@@ -56,6 +56,7 @@ use sha2::{Digest, Sha256};
 
 use super::envelope::SourceFile;
 use super::models::{Context, ModelOutput, epoch_time, file, surface_file, symbol_files};
+use super::semantic::{self, SemanticOverlay};
 use crate::legacy_import::ledger::TradeEvents;
 use crate::legacy_import::py::{
     fromisoformat_utc, is_expired, kst_date, normalized_date, parse_iso_or_none, parse_iso_text,
@@ -210,6 +211,8 @@ pub struct View<'a> {
     digest: Option<&'a SurfaceDigest>,
     names: &'a NameIndex,
     today_kst: Option<String>,
+    /// The semantic overlays (plan/UI.md §24), when the caller joins them.
+    semantic: Option<&'a SemanticOverlay>,
 }
 
 impl<'a> View<'a> {
@@ -220,7 +223,16 @@ impl<'a> View<'a> {
             digest: ctx.snapshot.live(),
             names,
             today_kst: kst_date(ctx.now_us),
+            semantic: None,
         }
+    }
+
+    /// The same view joining the semantic overlays (plan/UI.md §24) onto the
+    /// event radar and the calendar. Without it the builders keep the
+    /// pre-overlay contract.
+    pub fn with_semantic(mut self, overlay: &'a SemanticOverlay) -> View<'a> {
+        self.semantic = Some(overlay);
+        self
     }
 
     pub(super) fn importer(&self) -> &'a Importer {
@@ -1221,7 +1233,7 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
             reasons.push("발표 해석 없음(macro_release_analysis 에 이 일정의 해석 행 없음)");
         }
         let released_at = time(econ.get("released_at_utc"), "released_at_utc", &mut reasons);
-        let row = json!({
+        let mut row = json!({
             "id": id,
             "market": "US",
             "kind": "MACRO",
@@ -1251,6 +1263,7 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
             },
             "blank_reason": reasons.value(),
         });
+        join_calendar(view, &mut row);
         events.push(Event {
             date: date_string(&row),
             at: at_string(&row),
@@ -1286,7 +1299,7 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
                 date.as_deref().unwrap_or("")
             )
         });
-        let row = json!({
+        let mut row = json!({
             "id": id,
             "market": "KR",
             "kind": "MACRO",
@@ -1312,6 +1325,7 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
             },
             "blank_reason": reasons.value(),
         });
+        join_calendar(view, &mut row);
         events.push(Event {
             date: date_string(&row),
             at: at_string(&row),
@@ -1373,7 +1387,7 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
                 at.as_str().unwrap_or("")
             )
         });
-        let row = json!({
+        let mut row = json!({
             "id": id,
             "market": market,
             "kind": "MACRO",
@@ -1400,6 +1414,7 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
             },
             "blank_reason": reasons.value(),
         });
+        join_calendar(view, &mut row);
         events.push(Event {
             date: date_string(&row),
             at: at_string(&row),
@@ -1421,7 +1436,7 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
     });
     let mut us_reasons = Reasons::default();
     us_reasons.text(us.and_then(|section| section.get("blank_reason")));
-    let sources = json!({
+    let mut sources = json!({
         "us": {
             "state": us_state,
             "kst_date": field(us, "kst_date"),
@@ -1445,6 +1460,11 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
     });
     let mut files = vec![surface_file(view.ctx)];
     files.extend(symbol_files(view.importer()));
+    if let Some(overlay) = view.semantic {
+        sources["semantic"] =
+            json!({"state": overlay.calendar.state, "detail": overlay.calendar.detail});
+        files.push(overlay.calendar.file.clone());
+    }
     ModelOutput {
         data: json!({
             "today_kst": view.today_kst,
@@ -1453,6 +1473,15 @@ pub fn calendar(view: &View<'_>) -> ModelOutput {
         }),
         files,
         volatile: &[],
+    }
+}
+
+/// The semantic join of one calendar row (plan/UI.md §24) — only when the
+/// view carries the overlay.
+fn join_calendar(view: &View<'_>, row: &mut Value) {
+    if let Some(overlay) = view.semantic {
+        let id = row["id"].as_str().unwrap_or_default().to_string();
+        semantic::apply_calendar(row, overlay.calendar(&id));
     }
 }
 
@@ -1470,7 +1499,7 @@ fn earnings_event(
     reasons.extend(name_reason);
     reasons.push("실적 발표 시각 없음(날짜만) · 생산자 중요도 미제공");
     let id = format!("{market}:EARN:{symbol}:{}", date.as_deref().unwrap_or(""));
-    let row = json!({
+    let mut row = json!({
         "id": id,
         "market": market,
         "kind": "EARNINGS",
@@ -1491,6 +1520,7 @@ fn earnings_event(
         "source": {"quality": null, "status": null, "url": null, "attribution": null},
         "blank_reason": reasons.value(),
     });
+    join_calendar(view, &mut row);
     Event {
         date: date_string(&row),
         at: None,
@@ -1558,7 +1588,24 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
 
     let (disclosures, disclosures_state) = view.state("watchlist_disclosures");
     for row in rows_of(disclosures, "rows") {
-        items.push(disclosure_item(view, row));
+        let mut item = disclosure_item(view, row);
+        if let Some(overlay) = view.semantic {
+            let market = text_of(row.get("market")).unwrap_or_default();
+            // The receipt/accession, else the tail of the event id (`SEC:<symbol>:<accession>`).
+            let receipt = text_of(row.get("receipt_no"))
+                .or_else(|| {
+                    text_of(row.get("event_id"))
+                        .and_then(|id| id.rsplit(':').next().map(str::to_string))
+                })
+                .unwrap_or_default();
+            if let Some(level) =
+                semantic::apply_disclosure(&mut item.row, overlay.disclosure(&market, &receipt))
+            {
+                item.importance = Some(level);
+            }
+            semantic::cap_facts(&mut item.row, semantic::LIST_FACTS);
+        }
+        items.push(item);
     }
 
     let (kr_news, kr_news_state) = view.state("kr_market_news");
@@ -1578,7 +1625,7 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
             });
         let mut reasons = Reasons::default();
         let at = time(row.get("published_at"), "published_at", &mut reasons);
-        items.push(news_item(News {
+        let mut item = news_item(News {
             market: row.get("market").and_then(Value::as_str).unwrap_or("KR"),
             title,
             at,
@@ -1588,7 +1635,9 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
             ai_note: note,
             provider_text: Value::Null,
             reasons,
-        }));
+        });
+        join_news(view, &mut item, row.get("url"));
+        items.push(item);
     }
 
     let (us, us_state) = view.state("us_market");
@@ -1612,7 +1661,7 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
         if at.is_null() {
             reasons.push("기사 시각(ts_epoch) 없음");
         }
-        items.push(news_item(News {
+        let mut item = news_item(News {
             market: "US",
             title: headline,
             at,
@@ -1622,11 +1671,23 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
             ai_note: note,
             provider_text: row.get("summary").cloned().unwrap_or(Value::Null),
             reasons,
-        }));
+        });
+        join_news(view, &mut item, row.get("url"));
+        items.push(item);
     }
 
     let (figures, figures_state) = view.state("public_figure_posts");
-    for row in rows_of(figures, "rows") {
+    // The standalone figure producer's rows (plan/UI.md §24, same row shape)
+    // replace the export's when its file is read — the export is written by
+    // the legacy slots, which stop at cutover.
+    let figure_rows: Vec<&Map<String, Value>> = match view
+        .semantic
+        .and_then(|overlay| overlay.figures.layer.as_deref())
+    {
+        Some(layer) => layer.items.values().collect(),
+        None => rows_of(figures, "rows"),
+    };
+    for row in figure_rows {
         let relevance = row
             .get("interpretation")
             .and_then(|interpretation| interpretation.get("relevance"))
@@ -1636,7 +1697,12 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
         if relevance.as_deref() == Some("LOW") {
             continue;
         }
-        items.push(figure_item(view, row, relevance));
+        let mut item = figure_item(view, row, relevance);
+        if let Some(overlay) = view.semantic {
+            let person = text_of(row.get("person_id")).unwrap_or_default();
+            semantic::apply_figure(&mut item.row, overlay.figure_markets(&person));
+        }
+        items.push(item);
     }
 
     let (radar, radar_state) = view.state("stock_ownership_radar");
@@ -1686,23 +1752,54 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
     });
     let mut files = vec![surface_file(view.ctx)];
     files.extend(symbol_files(view.importer()));
+    let mut data = json!({
+        "today_kst": today,
+        "items": items.into_iter().map(|item| item.row).collect::<Vec<_>>(),
+        "top5": top5,
+        "ownership": ownership_block,
+        "ai_notes": ai_notes,
+        "sources": {
+            "watchlist_disclosures": disclosures_state,
+            "kr_market_news": kr_news_state,
+            "us_market": us_state,
+            "public_figure_posts": figures_state,
+            "stock_ownership_radar": radar_state,
+        },
+    });
+    if let Some(overlay) = view.semantic {
+        data["sources"]["semantic_disclosures"] = overlay.disclosures.state.clone();
+        data["sources"]["semantic_news"] = overlay.news.state.clone();
+        data["sources"]["semantic_figures"] = overlay.figures.state.clone();
+        data["semantic"] = json!({
+            "disclosures": overlay.disclosures.detail,
+            "news": overlay.news.detail,
+            "figures": overlay.figures.detail,
+        });
+        files.extend(overlay.files(&[&overlay.disclosures, &overlay.news, &overlay.figures]));
+    }
     ModelOutput {
-        data: json!({
-            "today_kst": today,
-            "items": items.into_iter().map(|item| item.row).collect::<Vec<_>>(),
-            "top5": top5,
-            "ownership": ownership_block,
-            "ai_notes": ai_notes,
-            "sources": {
-                "watchlist_disclosures": disclosures_state,
-                "kr_market_news": kr_news_state,
-                "us_market": us_state,
-                "public_figure_posts": figures_state,
-                "stock_ownership_radar": radar_state,
-            },
-        }),
+        data,
         files,
         volatile: &[],
+    }
+}
+
+/// The semantic join of one news item (plan/UI.md §24) — keyed by the URL the
+/// feed wrote; only when the view carries the overlay.
+fn join_news(view: &View<'_>, item: &mut Item, url: Option<&Value>) {
+    let Some(overlay) = view.semantic else {
+        return;
+    };
+    let lookup = match url.and_then(Value::as_str).filter(|url| !url.is_empty()) {
+        Some(url) => overlay.news(url),
+        None => semantic::Lookup::NotProcessed,
+    };
+    let level = semantic::apply_news(&mut item.row, lookup, |market, code| {
+        view.symbol(Some(market), code, None).0
+    });
+    semantic::cap_facts(&mut item.row, semantic::LIST_FACTS);
+    if level.is_some() {
+        item.importance = level;
     }
 }
 

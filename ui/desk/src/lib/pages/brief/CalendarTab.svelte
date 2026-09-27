@@ -3,7 +3,8 @@
    * 캘린더·매크로(§5.1 · §15) — 위: 월 달력(일요일 시작 · 날짜마다 건수 · 오늘 표시 · 달 넘기기, 2026-09-24 대표님 "일정은 날짜
    * 카드가 아니라 달력으로" — 누르면 그 날 목록), 아래: 그 날의 시각순 목록(서버 순서). 보이는 달 밖 행은 "이 달 밖 〈n〉건" +
    * [전체 목록]으로 닿는다(지난 발표의 결과·해석까지 — §15 화면 규칙(검수 반영)).
-   * 필터 = 시장(머리줄) · 실적만. 중요도는 생산자가 주지 않아 계약 공백 칸(D6). 행을 누르면 P-06.
+   * 필터 = 시장(머리줄) · 실적만. 중요도 = 일정 해석 생산자의 선언 규칙 값(§24 — 행 제목 옆 칩), 한 행도 없으면 계약 공백 칸.
+   * 행을 누르면 P-06.
    * 미장 지표는 설문 예상(survey_consensus)과 모델 예측(model_nowcast)을 다른 칸으로.
    * 오늘 보드 달력 팝오버의 [자세히 보기]로 오면(calendarFocus) 그 날짜의 달·날을 골라 둔다.
    */
@@ -20,6 +21,7 @@
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
+  import { say } from '../../glossary';
   import { calendarInterp, calendarTitle, kstHm, withUnit } from './calendar';
   import { calendarFocus } from './calendarFocus.svelte';
   import { monthDiff } from './month';
@@ -105,6 +107,8 @@
   const day = $derived(picked !== null && days.includes(picked) ? picked : today);
   const list = $derived(showAll ? scoped : day ? scoped.filter((r) => r.date === day) : []);
   const columns = $derived(showAll ? ALL_COLUMNS : COLUMNS);
+  /** 중요도를 실은 행이 하나라도 있나(없으면 계약 공백 칸을 그대로). */
+  const hasImportance = $derived((topic.env?.data.rows ?? []).some((r) => r.importance !== null));
 
   const v = (x: unknown, unit: unknown) => withUnit(x, unit) ?? '—';
 
@@ -178,7 +182,7 @@
       <ToggleChip label="전체 목록" pressed={showAll} ontoggle={() => (showAll = !showAll)} />
       <span class="out tnum">{#if topic.env}이 달 밖 {outside}건{/if}</span>
     </div>
-    <ContractGap field="중요도" reason="생산자 중요도 미제공" compact />
+    {#if !hasImportance}<ContractGap field="중요도" reason="생산자 중요도 미제공" compact />{/if}
     <p class="note">{depth}</p>
   </div>
 
@@ -211,7 +215,7 @@
                         {#if showAll}{r.date ? dayLabel(r.date) : '날짜 없음'}{r.at ? ` ${kstHm(r.at)}` : ''}{:else}{r.at ? kstHm(r.at) : '날짜만'}{/if}
                       </td>
                       <td class="mkt">{r.market}</td>
-                      <td class="title"><button type="button" class="link" onclick={() => open(r)}>{calendarTitle(r)}</button></td>
+                      <td class="title"><button type="button" class="link" onclick={() => open(r)}>{calendarTitle(r)}</button>{#if r.importance}<span class="imp">{say('importance', r.importance, r.importance)}</span>{/if}</td>
                       <td class="end tnum">{r.expected ? v(r.expected.survey_consensus, r.unit) : '—'}</td>
                       <td class="end tnum">{r.expected ? v(r.expected.model_nowcast, r.unit) : '—'}</td>
                       <td class="end tnum">{v(r.actual, r.unit)}</td>
@@ -232,6 +236,15 @@
 </div>
 
 <style>
+  .imp {
+    margin-left: 6px;
+    padding: 0 4px;
+    border-radius: 2px;
+    background: var(--s2);
+    color: var(--ink2);
+    font-size: var(--fs-12);
+    white-space: nowrap;
+  }
   .cal {
     display: grid;
     gap: 16px;

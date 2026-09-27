@@ -46,6 +46,7 @@ use super::market_context::{self, LakeFeatures};
 use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
 use super::runtime::{self, RuntimeConfig, RuntimeRead};
 use super::session_briefs::{self, SessionBriefs};
+use super::semantic::{SemanticOverlay, SemanticReader};
 use super::system_ext::{self, SystemReader};
 use crate::legacy_import::reports::{Catalog, ReportEntry};
 use crate::legacy_import::rules::OsProcessQuery;
@@ -391,6 +392,9 @@ pub struct Store {
     instrument: super::analysis::InstrumentReads,
     /// What an atlas relations request reads (plan/UI.md §21).
     atlas: RwLock<Arc<AtlasIndex>>,
+    /// The semantic overlays of the last tick (plan/UI.md §24) — the
+    /// instrument page joins them at request time.
+    semantic: RwLock<Arc<SemanticOverlay>>,
 }
 
 fn read<T>(slot: &RwLock<Arc<T>>) -> Arc<T> {
@@ -444,7 +448,13 @@ impl Store {
             runtime,
             instrument: super::analysis::InstrumentReads::new(root),
             atlas: RwLock::new(Atlas::new(Path::new("")).index()),
+            semantic: RwLock::new(Arc::new(SemanticOverlay::default())),
         }
+    }
+
+    /// The semantic overlays the last tick read (plan/UI.md §24).
+    pub fn semantic(&self) -> Arc<SemanticOverlay> {
+        read(&self.semantic)
     }
 
     /// The atlas index the last tick built (plan/UI.md §21).
@@ -604,6 +614,8 @@ pub struct Materializer {
     /// The reference-data producers' files (§23): the symbol dictionary and
     /// the sector-flow additions.
     refdata: super::refdata::RefFiles,
+    /// The semantic producers' overlay files (plan/UI.md §24).
+    semantic: SemanticReader,
 }
 
 impl Materializer {
@@ -627,6 +639,7 @@ impl Materializer {
             system: SystemReader::new(root),
             session_briefs: SessionBriefs::new(root),
             refdata: super::refdata::RefFiles::new(root),
+            semantic: SemanticReader::new(root),
         }
     }
 
@@ -696,9 +709,20 @@ impl Materializer {
         // deployment named, `runner` is the Rust runner's. The §17 models join
         // the scan export with it.
         let runtime_read = RuntimeRead::poll(&self.facts.runtime, now_us);
+        // The semantic overlays (plan/UI.md §24): re-read when a file changed,
+        // joined onto the event radar and the calendar, and kept for the
+        // instrument page's request-time join.
+        if self.semantic.poll() {
+            *self
+                .store
+                .semantic
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = self.semantic.overlay();
+        }
+        let semantic = self.semantic.overlay();
         let (mut built, onsets, ai) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
-            let view = View::new(&ctx, &self.names);
+            let view = View::new(&ctx, &self.names).with_semantic(&semantic);
             let mut built: Vec<(Model, ModelOutput)> = vec![
                 (Model::Safety, models::safety(&ctx)),
                 (Model::IndexStrip, models::index_strip(&ctx)),

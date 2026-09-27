@@ -90,12 +90,18 @@ export function axisBasisLine(rows: readonly ReactionAxis[]): string | null {
 export function directionLines(direction: JsonObject | null, reaction: EventReaction | null = null): string[] {
   const out: string[] = [];
   if (direction !== null) {
+    // 공시·기사의 방향·리스크는 생산자가 라벨을 붙인 AI 설명(§24 — "AI 해석 — 매매 판단 아님")이다. 라벨을 먼저, 그대로.
+    const label = textIn(direction, 'label');
+    const explained = textIn(direction, 'basis') === 'AI_EXPLANATION';
+    if (label) out.push(label);
     const stance = textIn(direction, 'stance');
-    if (stance) out.push(`입장 ${stance}`);
+    if (stance) out.push(`${explained ? '방향' : '입장'} ${stance}`);
     const evidence = Object.hasOwn(direction, 'stance_evidence') ? direction.stance_evidence : null;
     if (evidence !== null && evidence !== undefined) {
       out.push(...(Array.isArray(evidence) ? evidence.map((e) => `근거 ${jsonText(e, 160)}`) : [`근거 ${jsonText(evidence, 160)}`]));
     }
+    const risks = Object.hasOwn(direction, 'risks') ? direction.risks : null;
+    if (Array.isArray(risks)) out.push(...risks.filter((r): r is string => typeof r === 'string' && r !== '').map((r) => `위험 ${r}`));
   }
   const confirmation = (direction ? textIn(direction, 'confirmation') : null) ?? reaction?.confirmation ?? null;
   // 판정 문구가 이미 "반응"을 담는 경우가 많아("긍정 반응 확인") 머리말은 "판정" — "반응 반응 관측 안 됨" 같은 겹말을 피한다.
@@ -105,6 +111,33 @@ export function directionLines(direction: JsonObject | null, reaction: EventReac
     if (reaction.blank_reason) out.push(`반응 관측 불가 — ${reaction.blank_reason}`);
   }
   return out;
+}
+
+/** 원문 추출 사실 한 개(§24 — 생산자 필드 그대로). */
+export interface FactLine {
+  id: string;
+  /** "라벨 · 원문 표기" (라벨이 없으면 원문 표기만). */
+  text: string;
+  /** 근거 위치(구획·블록) + 글자 범위. */
+  where: string;
+  /** 원문 인용(앞뒤 문맥 포함). */
+  quote: string | null;
+}
+
+/** 원문 추출 사실 → 줄(값은 원문 표기 그대로 — 화면이 환산·계산하지 않는다). */
+export function factLines(facts: readonly JsonObject[] | null | undefined): FactLine[] {
+  if (facts === null || facts === undefined) return [];
+  return facts.map((f, i) => {
+    const label = textIn(f, 'label');
+    const raw = textIn(f, 'text') ?? jsonText(Object.hasOwn(f, 'value') ? f.value : null, 80);
+    const span = Array.isArray(f.span) && f.span.length === 2 ? ` · ${f.span[0]}–${f.span[1]}자` : '';
+    return {
+      id: textIn(f, 'fact_id') ?? String(i),
+      text: label ? `${label} · ${raw}` : raw,
+      where: `${textIn(f, 'locator') ?? '위치 미상'}${span}`,
+      quote: textIn(f, 'quote'),
+    };
+  });
 }
 
 /** 4단(무엇 → 핵심 변화 → 의미 → 방향·리스크). 해석이 없으면(뉴스) 빈 목록. `reaction` = 사건의 반응(방향 칸에 수치로). */

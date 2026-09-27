@@ -38,6 +38,7 @@ use crate::surface_http::briefing::{NameIndex, passthrough, utc_time};
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::refdata::{self, InstrumentExtras};
 use crate::surface_http::runtime::{Answer, Refused};
+use crate::surface_http::semantic::{self, SemanticOverlay};
 
 /// The schema the file must declare.
 const ANALYSIS_SCHEMA: &str = "company_analysis.v1";
@@ -368,13 +369,31 @@ fn date_key(date: Option<&str>) -> i64 {
 /// (`dart_analysis_loaders.py`) — so its `at` is `null` and the day is
 /// `filed_date`; a SEC row carries its acceptance instant.
 pub fn disclosure_items(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Vec<Value> {
+    disclosure_items_joined(doc, inst, name, None)
+}
+
+/// [`disclosure_items`] with the semantic overlay joined (plan/UI.md §24):
+/// original-document facts, the AI summary and the labelled direction/risk
+/// explanation, and the declared importance of `<market>:<receipt_no>`.
+pub fn disclosure_items_joined(
+    doc: &Doc<'_>,
+    inst: &Instrument,
+    name: &Value,
+    semantic: Option<&SemanticOverlay>,
+) -> Vec<Value> {
     let rows = doc
         .get("disclosures")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_object)
-        .map(|row| disclosure_item(row, inst, name))
+        .map(|row| {
+            let (key, receipt, mut item) = disclosure_item(row, inst, name);
+            if let Some(overlay) = semantic {
+                semantic::apply_disclosure(&mut item, overlay.disclosure(inst.market, &receipt));
+            }
+            (key, receipt, item)
+        })
         .collect();
     newest_first(rows)
 }
@@ -496,6 +515,18 @@ fn disclosure_item(
 /// The instrument's news as `ui.event_radar.v1` items (title and link only —
 /// no article body is collected), newest first.
 pub fn news_items(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Vec<Value> {
+    news_items_joined(doc, inst, name, None)
+}
+
+/// [`news_items`] with the semantic overlay joined (plan/UI.md §24): the
+/// collected body's facts and AI memo, the declared importance and the first
+/// time the producer saw the article (keyed by the URL the analysis wrote).
+pub fn news_items_joined(
+    doc: &Doc<'_>,
+    inst: &Instrument,
+    name: &Value,
+    semantic: Option<&SemanticOverlay>,
+) -> Vec<Value> {
     let rows = doc
         .get("news")
         .and_then(Value::as_array)
@@ -544,6 +575,22 @@ pub fn news_items(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Vec<Value> 
                 "reaction": null,
                 "blank_reason": reasons.join(" · "),
             });
+            let mut item = item;
+            if let Some(overlay) = semantic {
+                let lookup = match row
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|u| !u.is_empty())
+                {
+                    Some(url) => overlay.news(url),
+                    None => semantic::Lookup::NotProcessed,
+                };
+                semantic::apply_news(
+                    &mut item,
+                    lookup,
+                    |market, code| json!({"code": code, "name": null, "market": market}),
+                );
+            }
             (micros.unwrap_or(i64::MIN), revision, item)
         })
         .collect();
@@ -606,8 +653,9 @@ fn overview_body(
     inst: &Instrument,
     name: &Value,
     extras: &InstrumentExtras,
+    semantic: Option<&SemanticOverlay>,
 ) -> Value {
-    let disclosures = disclosure_items(doc, inst, name);
+    let disclosures = disclosure_items_joined(doc, inst, name, semantic);
     let marks: Vec<Value> = disclosures
         .iter()
         .map(|item| {
@@ -771,8 +819,20 @@ pub fn body(
     section: Section,
     extras: &InstrumentExtras,
 ) -> Value {
+    body_joined(doc, inst, name, section, extras, None)
+}
+
+/// [`body`] with the semantic overlay joined onto the disclosure and news items.
+pub fn body_joined(
+    doc: &Doc<'_>,
+    inst: &Instrument,
+    name: &Value,
+    section: Section,
+    extras: &InstrumentExtras,
+    semantic: Option<&SemanticOverlay>,
+) -> Value {
     match section {
-        Section::Overview => overview_body(doc, inst, name, extras),
+        Section::Overview => overview_body(doc, inst, name, extras, semantic),
         Section::Financials => json!({
             "periods": doc.block("financial_periods", "fundamentals"),
             "valuation": doc.block("valuation", "fundamentals"),
@@ -780,8 +840,8 @@ pub fn body(
             "business_facts": doc.block("business_facts", "business"),
         }),
         Section::News => {
-            let disclosures = disclosure_items(doc, inst, name);
-            let news = news_items(doc, inst, name);
+            let disclosures = disclosure_items_joined(doc, inst, name, semantic);
+            let news = news_items_joined(doc, inst, name, semantic);
             let mut d = doc.block("disclosures", "disclosures");
             let mut n = doc.block("news", "news");
             for (block, items) in [(&mut d, disclosures), (&mut n, news)] {
@@ -829,6 +889,32 @@ pub fn dictionary_name(names: &NameIndex, inst: &Instrument) -> (Value, Value) {
 
 /// `ui.instrument_overview.v1`.
 pub fn read(root: &Path, names: &NameIndex, inst: &Instrument, section: Section) -> Answer {
+    read_with(root, names, None, inst, section)
+}
+
+/// [`read`] joining the semantic overlays (plan/UI.md §24) — the route's read.
+/// The overlay files are named in `source.files` beside the analysis file.
+pub fn read_joined(
+    root: &Path,
+    names: &NameIndex,
+    semantic: &SemanticOverlay,
+    inst: &Instrument,
+    section: Section,
+) -> Answer {
+    let (data, mut files) = read_with(root, names, Some(semantic), inst, section)?;
+    if matches!(section, Section::Overview | Section::News) {
+        files.extend(semantic.files(&[&semantic.disclosures, &semantic.news]));
+    }
+    Ok((data, files))
+}
+
+fn read_with(
+    root: &Path,
+    names: &NameIndex,
+    semantic: Option<&SemanticOverlay>,
+    inst: &Instrument,
+    section: Section,
+) -> Answer {
     let (stored, file) = load(root, inst)?;
     let (name, name_reason) = dictionary_name(names, inst);
     let mut files = vec![file];
@@ -852,7 +938,7 @@ pub fn read(root: &Path, names: &NameIndex, inst: &Instrument, section: Section)
             (
                 meta_json(&doc),
                 identity_json(&doc),
-                body(&doc, inst, &name, section, &extras),
+                body_joined(&doc, inst, &name, section, &extras, semantic),
                 Value::Null,
             )
         }

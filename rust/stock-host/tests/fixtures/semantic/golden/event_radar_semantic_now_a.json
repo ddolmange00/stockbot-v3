@@ -1,0 +1,1519 @@
+{
+  "data": {
+    "ai_notes": {
+      "blank_reason": null,
+      "generated_at": "2026-09-22T23:30:00.000000Z",
+      "kr_news_notes": [
+        {
+          "implication": "외국인 수급 개선 신호",
+          "title": "코스피, 외국인 매수에 2650선 회복"
+        }
+      ],
+      "model": "gemma3:12b",
+      "news_notes": [
+        {
+          "headline": "Fed holds rates, signals patience",
+          "kr_impact": "원화 강세 요인",
+          "why_matters": "금리 동결로 위험자산 부담 완화"
+        }
+      ],
+      "ownership_summary": "삼성전자 임원 매수 1건."
+    },
+    "items": [
+      {
+        "ai_note": null,
+        "at": "2026-09-23T18:00:00.000000Z",
+        "blank_reason": null,
+        "classification": {
+          "category_label": "MONETARY_POLICY",
+          "form_label": "RSS",
+          "risk_level": null
+        },
+        "date": "2026-09-24",
+        "filed_date": null,
+        "id": "FIGURE:cb0673ac40fb70a860d7306bdcaa49daf98487a5b43f0f53093f1a4cc6535998",
+        "importance": "HIGH",
+        "interpretation": {
+          "blank_reason": null,
+          "direction_risk": {
+            "confirmation": "PENDING",
+            "stance": "중립",
+            "stance_evidence": "decided to maintain the target range"
+          },
+          "document_status": null,
+          "key_changes": [
+            {
+              "point": "목표 범위 4.25~4.50% 유지",
+              "topic": "금리 경로"
+            },
+            {
+              "point": "물가는 다소 높은 수준",
+              "topic": "물가"
+            }
+          ],
+          "meaning": {
+            "basis": "DOCUMENT",
+            "generated_at": "2026-09-23T02:58:00.000000Z",
+            "model": "gemma4:12b",
+            "source_read_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260923a.htm",
+            "source_truncated": false,
+            "text": "위원회는 기준금리 목표 범위를 유지하고 추가 조정은 지표를 보고 판단하겠다고 밝혔다."
+          },
+          "status": "PRODUCED",
+          "what": "Federal Reserve issues FOMC statement"
+        },
+        "market": null,
+        "market_basis": "SOURCE_REGISTRY",
+        "markets": [
+          "US",
+          "KR"
+        ],
+        "provider_text": "The Federal Open Market Committee decided to maintain the target range for the federal funds rate.",
+        "reaction": {
+          "as_of": null,
+          "axis_rows": [
+            {
+              "axis": "US2Y",
+              "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+              "gap": null,
+              "label_ko": "미국 2년물",
+              "p30": null,
+              "p5": null
+            },
+            {
+              "axis": "DXY",
+              "basis": "달러지수 %변화",
+              "gap": null,
+              "label_ko": "달러지수",
+              "p30": null,
+              "p5": null
+            },
+            {
+              "axis": "NQ",
+              "basis": "나스닥100 선물 %변화",
+              "gap": null,
+              "label_ko": "나스닥",
+              "p30": null,
+              "p5": null
+            },
+            {
+              "axis": "USDKRW",
+              "basis": "원/달러 환율 %변화(상승=원화 약세)",
+              "gap": null,
+              "label_ko": "원/달러",
+              "p30": null,
+              "p5": null
+            }
+          ],
+          "blank_reason": "발표 후 +30분 확인 창 관측 대기 중입니다",
+          "confirmation": "PENDING",
+          "intraday_status": "PENDING_WINDOW",
+          "kr_next_session": {
+            "basis": null,
+            "reason": null,
+            "rows": [],
+            "status": "PENDING_SESSION"
+          },
+          "policy_version": "figure-reaction.v1"
+        },
+        "seen_at": "2026-09-23T02:58:00.000000Z",
+        "source": {
+          "name": "Federal Reserve Board",
+          "url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260923a.htm"
+        },
+        "symbols": [],
+        "title": "Federal Reserve issues FOMC statement",
+        "type": "FIGURE"
+      },
+      {
+        "ai_note": {
+          "basis": "TITLE_ONLY",
+          "generated_at": "2026-09-22T23:30:00.000000Z",
+          "kr_impact": "원화 강세 요인",
+          "model": "gemma3:12b",
+          "text": "금리 동결로 위험자산 부담 완화"
+        },
+        "at": "2026-09-23T08:00:00.000000Z",
+        "blank_reason": null,
+        "classification": null,
+        "date": "2026-09-23",
+        "filed_date": null,
+        "id": "NEWS:3faa1e902cfc9964",
+        "importance": "MEDIUM",
+        "importance_rule": {
+          "basis": {
+            "producer_topic": null,
+            "terms": [
+              "fed"
+            ]
+          },
+          "rule": "POLICY_TERM_IN_TITLE",
+          "rule_version": "news_importance.v1"
+        },
+        "interpretation": {
+          "blank_reason": null,
+          "direction_risk": {
+            "basis": "AI_EXPLANATION",
+            "generated_at": "2026-09-23T02:58:00.000000Z",
+            "label": "AI 해석 — 매매 판단 아님",
+            "model": "gemma4:12b",
+            "risks": [
+              "원문이 밝힌 위험 요인(생성기 고정 응답)"
+            ],
+            "stance": "혼재",
+            "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+          },
+          "document": {
+            "chars": 588,
+            "extraction": "BODY_CONTAINER_CLASS",
+            "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
+            "final_url": "https://example.com/fed-holds",
+            "fingerprint": "77b5eba3e85df709",
+            "host": "example.com",
+            "reason": null,
+            "status": "COLLECTED"
+          },
+          "document_status": "COLLECTED",
+          "facts": [
+            {
+              "fact_id": "X-357a650131",
+              "kind": "DATE",
+              "label": null,
+              "locator": "block:1",
+              "quote": "The Federal Reserve held its benchmark rate steady on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled i…",
+              "span": [
+                54,
+                72
+              ],
+              "text": "September 23, 2026",
+              "unit": null,
+              "value": "2026-09-23"
+            },
+            {
+              "fact_id": "X-76874443fd",
+              "kind": "RATIO",
+              "label": null,
+              "locator": "block:1",
+              "quote": "…e steady on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled it would be patient before cutting.",
+              "span": [
+                102,
+                107
+              ],
+              "text": "4.25%",
+              "unit": "PERCENT",
+              "value": 4.25
+            },
+            {
+              "fact_id": "X-ecf4b0b4c6",
+              "kind": "RATIO",
+              "label": null,
+              "locator": "block:1",
+              "quote": "…on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled it would be patient before cutting.",
+              "span": [
+                111,
+                116
+              ],
+              "text": "4.50%",
+              "unit": "PERCENT",
+              "value": 4.5
+            },
+            {
+              "fact_id": "X-5240ccd8a5",
+              "kind": "RATIO",
+              "label": null,
+              "locator": "block:2",
+              "quote": "Chair Jerome Powell said inflation had eased to 2.6% but remained above the 2% goal, and that the labor market w…",
+              "span": [
+                48,
+                52
+              ],
+              "text": "2.6%",
+              "unit": "PERCENT",
+              "value": 2.6
+            },
+            {
+              "fact_id": "X-5ec547965b",
+              "kind": "RATIO",
+              "label": null,
+              "locator": "block:2",
+              "quote": "…ell said inflation had eased to 2.6% but remained above the 2% goal, and that the labor market was cooling gradually. Trea…",
+              "span": [
+                76,
+                78
+              ],
+              "text": "2%",
+              "unit": "PERCENT",
+              "value": 2.0
+            },
+            {
+              "fact_id": "X-119569c5ef",
+              "kind": "AMOUNT",
+              "label": null,
+              "locator": "block:3",
+              "quote": "…d, with the sector index up 2.3%. Investors now price about $40 billion of additional corporate bond issuance before year-end, acco…",
+              "span": [
+                109,
+                120
+              ],
+              "text": "$40 billion",
+              "unit": "USD",
+              "value": 40000000000.0
+            }
+          ],
+          "facts_total": 7,
+          "facts_truncated": true,
+          "key_changes": [
+            {
+              "fact_ids": [
+                "X-357a650131",
+                "X-76874443fd"
+              ],
+              "text": "원문에서 확인된 핵심 수치"
+            }
+          ],
+          "meaning": {
+            "basis": "DOCUMENT",
+            "generated_at": "2026-09-23T02:58:00.000000Z",
+            "model": "gemma4:12b",
+            "prompt_revision": "semantic_news.v1",
+            "source_truncated": false,
+            "text": "원문이 알린 사실의 요약(생성기 고정 응답)."
+          },
+          "status": "PRODUCED",
+          "what": "Fed holds rates, signals patience"
+        },
+        "market": "US",
+        "provider_text": "The Federal Reserve left rates unchanged.",
+        "reaction": null,
+        "seen_at": "2026-09-23T02:58:00.000000Z",
+        "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
+        "source": {
+          "name": "Reuters",
+          "url": "https://example.com/fed-holds"
+        },
+        "symbols": [],
+        "title": "Fed holds rates, signals patience",
+        "type": "NEWS"
+      },
+      {
+        "ai_note": null,
+        "at": "2026-09-23T07:00:00.000000Z",
+        "blank_reason": "https 아닌 원문 URL 은 싣지 않음 · 이 기사의 AI 메모 없음 · 기사 본문 미수집 — https 아닌 원문 주소",
+        "classification": null,
+        "date": "2026-09-23",
+        "filed_date": null,
+        "id": "NEWS:61949c4835cbaf3e",
+        "importance": "INFO",
+        "importance_rule": {
+          "basis": {
+            "producer_topic": null
+          },
+          "rule": "DEFAULT",
+          "rule_version": "news_importance.v1"
+        },
+        "interpretation": null,
+        "market": "US",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-23T02:58:00.000000Z",
+        "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
+        "source": {
+          "name": "Bloomberg",
+          "url": null
+        },
+        "symbols": [],
+        "title": "Chipmakers rally on AI demand",
+        "type": "NEWS"
+      },
+      {
+        "ai_note": {
+          "basis": "TITLE_ONLY",
+          "generated_at": "2026-09-22T23:30:00.000000Z",
+          "model": "gemma3:12b",
+          "text": "외국인 수급 개선 신호"
+        },
+        "at": "2026-09-23T02:20:00.000000Z",
+        "blank_reason": null,
+        "classification": {
+          "category_label": "코스피",
+          "form_label": null,
+          "risk_level": null
+        },
+        "date": "2026-09-23",
+        "filed_date": null,
+        "id": "NEWS:0e688f1ee79500ab",
+        "importance": "HIGH",
+        "importance_rule": {
+          "basis": {
+            "matched": [
+              {
+                "market": "KR",
+                "name": "삼성전자",
+                "symbol": "005930"
+              }
+            ],
+            "searched": "TITLE+BODY"
+          },
+          "rule": "WATCHLIST_MENTION",
+          "rule_version": "news_importance.v1"
+        },
+        "interpretation": {
+          "blank_reason": null,
+          "direction_risk": {
+            "basis": "AI_EXPLANATION",
+            "generated_at": "2026-09-23T02:58:00.000000Z",
+            "label": "AI 해석 — 매매 판단 아님",
+            "model": "gemma4:12b",
+            "risks": [
+              "원문이 밝힌 위험 요인(생성기 고정 응답)"
+            ],
+            "stance": "혼재",
+            "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+          },
+          "document": {
+            "chars": 329,
+            "extraction": "BODY_CONTAINER_ID",
+            "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
+            "final_url": "https://news.example.com/a1",
+            "fingerprint": "58f8025365445d9f",
+            "host": "news.example.com",
+            "reason": null,
+            "status": "COLLECTED"
+          },
+          "document_status": "COLLECTED",
+          "facts": [
+            {
+              "fact_id": "X-3ad9f24599",
+              "kind": "RATIO",
+              "label": null,
+              "locator": "block:1",
+              "quote": "코스피 지수가 23일 외국인 순매수에 힘입어 2,650선을 회복했다. 이날 코스피는 전 거래일 대비 1.2% 오른 2,653.40에 장을 마쳤다.",
+              "span": [
+                56,
+                60
+              ],
+              "text": "1.2%",
+              "unit": "PERCENT",
+              "value": 1.2
+            },
+            {
+              "fact_id": "X-1b3608ccfb",
+              "kind": "AMOUNT",
+              "label": null,
+              "locator": "block:2",
+              "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했…",
+              "span": [
+                14,
+                21
+              ],
+              "text": "4,500억원",
+              "unit": "KRW",
+              "value": 450000000000.0
+            },
+            {
+              "fact_id": "X-9c3f3261cf",
+              "kind": "AMOUNT",
+              "label": null,
+              "locator": "block:2",
+              "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다.",
+              "span": [
+                34,
+                41
+              ],
+              "text": "1,200억원",
+              "unit": "KRW",
+              "value": 120000000000.0
+            },
+            {
+              "fact_id": "X-68d85c29c2",
+              "kind": "RATIO",
+              "label": null,
+              "locator": "block:2",
+              "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다.",
+              "span": [
+                56,
+                60
+              ],
+              "text": "2.1%",
+              "unit": "PERCENT",
+              "value": 2.1
+            },
+            {
+              "fact_id": "X-605ae9fa23",
+              "kind": "RATIO",
+              "label": null,
+              "locator": "block:2",
+              "quote": "… 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다.",
+              "span": [
+                73,
+                77
+              ],
+              "text": "3.4%",
+              "unit": "PERCENT",
+              "value": 3.4
+            },
+            {
+              "fact_id": "X-ad77b60fb9",
+              "kind": "AMOUNT",
+              "label": null,
+              "locator": "block:3",
+              "quote": "…준의 금리 동결 기대와 반도체 업황 개선 전망이 투자심리를 지지한 것으로 보고 있다. 다만 원·달러 환율이 1,350원대에서 등락하며 변동성은 여전하다는 지적이 나온다.",
+              "span": [
+                70,
+                76
+              ],
+              "text": "1,350원",
+              "unit": "KRW",
+              "value": 1350.0
+            }
+          ],
+          "key_changes": [
+            {
+              "fact_ids": [
+                "X-3ad9f24599",
+                "X-1b3608ccfb"
+              ],
+              "text": "원문에서 확인된 핵심 수치"
+            }
+          ],
+          "meaning": {
+            "basis": "DOCUMENT",
+            "generated_at": "2026-09-23T02:58:00.000000Z",
+            "model": "gemma4:12b",
+            "prompt_revision": "semantic_news.v1",
+            "source_truncated": false,
+            "text": "원문이 알린 사실의 요약(생성기 고정 응답)."
+          },
+          "status": "PRODUCED",
+          "what": "코스피, 외국인 매수에 2650선 회복"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-23T02:58:00.000000Z",
+        "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
+        "source": {
+          "name": "Naver News Search",
+          "url": "https://news.example.com/a1"
+        },
+        "symbols": [
+          {
+            "code": "005930",
+            "market": "KR",
+            "name": "삼성전자"
+          }
+        ],
+        "title": "코스피, 외국인 매수에 2650선 회복",
+        "type": "NEWS"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만)",
+        "classification": {
+          "category_label": "증자",
+          "form_label": "주요사항보고서",
+          "risk_level": "HIGH"
+        },
+        "date": "2026-09-23",
+        "filed_date": "2026-09-23",
+        "id": "DART:20260923000222",
+        "importance": "CRITICAL",
+        "importance_rule": {
+          "basis": {
+            "feed_importance": "CRITICAL",
+            "form_type": null,
+            "risk_level": "HIGH"
+          },
+          "rule": "DART_FEED_RULE",
+          "rule_version": "disclosure_importance.v1"
+        },
+        "interpretation": {
+          "blank_reason": null,
+          "direction_risk": {
+            "basis": "AI_EXPLANATION",
+            "generated_at": "2026-09-23T02:58:00.000000Z",
+            "label": "AI 해석 — 매매 판단 아님",
+            "model": "gemma4:12b",
+            "risks": [
+              "원문이 밝힌 위험 요인(생성기 고정 응답)"
+            ],
+            "stance": "혼재",
+            "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+          },
+          "document": {
+            "chars": 880,
+            "fetched_at_utc": null,
+            "fingerprint": "db648944fef4ca86",
+            "reason": null,
+            "source": "OPENDART_DOCUMENT",
+            "status": "CACHED",
+            "truncated": false,
+            "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000222"
+          },
+          "document_status": "CACHED",
+          "facts": [
+            {
+              "fact_id": "X-d714e5fb7b",
+              "kind": "NUMBER",
+              "label": "확정 계약금액",
+              "locator": "block:5",
+              "quote": "확정 계약금액 | 19,259,280,612",
+              "span": [
+                10,
+                24
+              ],
+              "text": "19,259,280,612",
+              "unit": null,
+              "value": 19259280612.0
+            },
+            {
+              "fact_id": "X-dee43d06e0",
+              "kind": "AMOUNT",
+              "label": "계약금액 총액(원)",
+              "locator": "block:7",
+              "quote": "계약금액 총액(원) | 19,259,280,612",
+              "span": [
+                13,
+                27
+              ],
+              "text": "19,259,280,612",
+              "unit": "KRW",
+              "value": 19259280612.0
+            },
+            {
+              "fact_id": "X-58aa9871d0",
+              "kind": "AMOUNT",
+              "label": "최근 매출액(원)",
+              "locator": "block:8",
+              "quote": "최근 매출액(원) | 102,746,224,632",
+              "span": [
+                12,
+                27
+              ],
+              "text": "102,746,224,632",
+              "unit": "KRW",
+              "value": 102746224632.0
+            },
+            {
+              "fact_id": "X-483776f4cb",
+              "kind": "RATIO",
+              "label": "매출액 대비(%)",
+              "locator": "block:9",
+              "quote": "매출액 대비(%) | 18.74",
+              "span": [
+                12,
+                17
+              ],
+              "text": "18.74",
+              "unit": "PERCENT",
+              "value": 18.74
+            },
+            {
+              "fact_id": "X-c018f4ee4e",
+              "kind": "DATE",
+              "label": "5. 계약기간 · 시작일",
+              "locator": "block:16",
+              "quote": "5. 계약기간 | 시작일 | 2026-07-21",
+              "span": [
+                16,
+                26
+              ],
+              "text": "2026-07-21",
+              "unit": null,
+              "value": "2026-07-21"
+            },
+            {
+              "fact_id": "X-8809b57b73",
+              "kind": "DATE",
+              "label": "종료일",
+              "locator": "block:17",
+              "quote": "종료일 | 2026-12-20",
+              "span": [
+                6,
+                16
+              ],
+              "text": "2026-12-20",
+              "unit": null,
+              "value": "2026-12-20"
+            }
+          ],
+          "facts_total": 12,
+          "facts_truncated": true,
+          "key_changes": [
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000222-f8f1da0ba2",
+              "importance": "HIGH",
+              "source_locator": "block:1",
+              "text": "디알젬/단일판매ㆍ공급계약체결/(2026.07.22)단일판매ㆍ공급계약체결"
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000222-124f8fb5ee",
+              "importance": "HIGH",
+              "source_locator": "block:3",
+              "text": "1. 판매ㆍ공급계약 내용 | 의료기기(X-ray) 공급계약"
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000222-be04708cd4",
+              "importance": "HIGH",
+              "source_locator": "block:5",
+              "text": "확정 계약금액 | 19,259,280,612"
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000222-c22c77195d",
+              "importance": "HIGH",
+              "source_locator": "block:6",
+              "text": "조건부 계약금액 | -"
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000222-fd89f0ff7c",
+              "importance": "HIGH",
+              "source_locator": "block:7",
+              "text": "계약금액 총액(원) | 19,259,280,612"
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000222-e9618075f3",
+              "importance": "HIGH",
+              "source_locator": "block:28",
+              "text": "- 상기 계약금액은 USD 12,995,466이며 2026년 7월 21일자 서울외국환중개 매매기준율 1,482원을 적용하여 계산하였습니다."
+            }
+          ],
+          "meaning": {
+            "basis": "DOCUMENT",
+            "generated_at": "2026-09-23T02:58:00.000000Z",
+            "model": "gemma4:12b",
+            "prompt_revision": "semantic_disclosure.v1",
+            "source_truncated": false,
+            "text": "원문이 알린 사실의 요약(생성기 고정 응답)."
+          },
+          "status": "PRODUCED",
+          "what": "유상증자결정"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-23T02:10:00.000000Z",
+        "source": {
+          "name": "OpenDART",
+          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000222"
+        },
+        "symbols": [
+          {
+            "code": "000660",
+            "market": "KR",
+            "name": "SK하이닉스"
+          }
+        ],
+        "title": "유상증자결정",
+        "type": "DISCLOSURE"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만)",
+        "classification": {
+          "category_label": "자사주",
+          "form_label": "주요사항보고서",
+          "risk_level": "LOW"
+        },
+        "date": "2026-09-23",
+        "filed_date": "2026-09-23",
+        "id": "DART:20260923000111",
+        "importance": "HIGH",
+        "importance_rule": {
+          "basis": {
+            "feed_importance": "HIGH",
+            "form_type": null,
+            "risk_level": "LOW"
+          },
+          "rule": "DART_FEED_RULE",
+          "rule_version": "disclosure_importance.v1"
+        },
+        "interpretation": {
+          "blank_reason": null,
+          "direction_risk": {
+            "basis": "AI_EXPLANATION",
+            "generated_at": "2026-09-23T02:58:00.000000Z",
+            "label": "AI 해석 — 매매 판단 아님",
+            "model": "gemma4:12b",
+            "risks": [
+              "원문이 밝힌 위험 요인(생성기 고정 응답)"
+            ],
+            "stance": "혼재",
+            "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+          },
+          "document": {
+            "chars": 1587,
+            "fetched_at_utc": null,
+            "fingerprint": "d420c30622093b06",
+            "reason": null,
+            "source": "OPENDART_DOCUMENT",
+            "status": "CACHED",
+            "truncated": false,
+            "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000111"
+          },
+          "document_status": "CACHED",
+          "facts": [
+            {
+              "fact_id": "X-a1e52b413c",
+              "kind": "DATE",
+              "label": "당기실적",
+              "locator": "block:4",
+              "quote": "당기실적 | 2026-04-01 | ~ | 2026-06-30",
+              "span": [
+                7,
+                17
+              ],
+              "text": "2026-04-01",
+              "unit": null,
+              "value": "2026-04-01"
+            },
+            {
+              "fact_id": "X-d37b323390",
+              "kind": "DATE",
+              "label": "당기실적 · ~",
+              "locator": "block:4",
+              "quote": "당기실적 | 2026-04-01 | ~ | 2026-06-30",
+              "span": [
+                24,
+                34
+              ],
+              "text": "2026-06-30",
+              "unit": null,
+              "value": "2026-06-30"
+            },
+            {
+              "fact_id": "X-c4c104385d",
+              "kind": "DATE",
+              "label": "전기실적",
+              "locator": "block:5",
+              "quote": "전기실적 | 2026-01-01 | ~ | 2026-03-31",
+              "span": [
+                7,
+                17
+              ],
+              "text": "2026-01-01",
+              "unit": null,
+              "value": "2026-01-01"
+            },
+            {
+              "fact_id": "X-bd022dcb0b",
+              "kind": "DATE",
+              "label": "전기실적 · ~",
+              "locator": "block:5",
+              "quote": "전기실적 | 2026-01-01 | ~ | 2026-03-31",
+              "span": [
+                24,
+                34
+              ],
+              "text": "2026-03-31",
+              "unit": null,
+              "value": "2026-03-31"
+            },
+            {
+              "fact_id": "X-8fc590f62b",
+              "kind": "DATE",
+              "label": "전년동기실적",
+              "locator": "block:6",
+              "quote": "전년동기실적 | 2025-04-01 | ~ | 2025-06-30",
+              "span": [
+                9,
+                19
+              ],
+              "text": "2025-04-01",
+              "unit": null,
+              "value": "2025-04-01"
+            },
+            {
+              "fact_id": "X-4c05099d86",
+              "kind": "DATE",
+              "label": "전년동기실적 · ~",
+              "locator": "block:6",
+              "quote": "전년동기실적 | 2025-04-01 | ~ | 2025-06-30",
+              "span": [
+                26,
+                36
+              ],
+              "text": "2025-06-30",
+              "unit": null,
+              "value": "2025-06-30"
+            }
+          ],
+          "facts_total": 40,
+          "facts_truncated": true,
+          "key_changes": [
+            {
+              "category": "AMOUNT",
+              "evidence_basis": "DOCUMENT",
+              "finding_id": "f1",
+              "importance": "HIGH",
+              "source_locator": "표 2",
+              "text": "취득 예정 금액 3조원"
+            }
+          ],
+          "meaning": {
+            "basis": "DOCUMENT",
+            "cited_finding_ids": [
+              "f1"
+            ],
+            "generated_at": "2026-09-23T01:20:00.000000Z",
+            "keywords": [
+              "자사주",
+              "3조원"
+            ],
+            "model": "gemma3:12b",
+            "text": "삼성전자가 3조원 규모 자사주 취득을 결정했다(원문 실독)."
+          },
+          "status": "PRODUCED",
+          "what": "주요사항보고서(자기주식취득결정)"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-23T01:05:00.000000Z",
+        "source": {
+          "name": "OpenDART",
+          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000111"
+        },
+        "symbols": [
+          {
+            "code": "005930",
+            "market": "KR",
+            "name": "삼성전자"
+          }
+        ],
+        "title": "주요사항보고서(자기주식취득결정)",
+        "type": "DISCLOSURE"
+      },
+      {
+        "ai_note": null,
+        "at": "2026-09-22T20:05:00.000000Z",
+        "blank_reason": null,
+        "classification": {
+          "category_label": "기타",
+          "form_label": "수시공시",
+          "risk_level": "MEDIUM"
+        },
+        "date": "2026-09-23",
+        "filed_date": "2026-09-23",
+        "id": "SEC:AAPL:0000320193-26-000100",
+        "importance": "MEDIUM",
+        "importance_rule": {
+          "basis": {
+            "filing_items": [],
+            "form_type": "8-K"
+          },
+          "rule": "SEC_8K_NO_ITEMS",
+          "rule_version": "disclosure_importance.v1"
+        },
+        "interpretation": {
+          "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약·해석 없음 — SEC 원문 주소가 없거나 www.sec.gov Archives 밖",
+          "direction_risk": null,
+          "document": {
+            "chars": null,
+            "fetched_at_utc": null,
+            "fingerprint": null,
+            "reason": "SEC 원문 주소가 없거나 www.sec.gov Archives 밖",
+            "source": null,
+            "status": "REFUSED",
+            "truncated": null,
+            "url": null
+          },
+          "document_status": "PARSED",
+          "facts": [],
+          "key_changes": null,
+          "meaning": null,
+          "status": "NOT_ATTEMPTED",
+          "what": "8-K Current report"
+        },
+        "market": "US",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-22T20:10:00.000000Z",
+        "source": {
+          "name": "SEC",
+          "url": "https://www.sec.gov/ix?doc=/x.htm"
+        },
+        "symbols": [
+          {
+            "code": "AAPL",
+            "market": "US",
+            "name": "애플"
+          }
+        ],
+        "title": "8-K Current report",
+        "type": "DISCLOSURE"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "지분 공시는 제출일만(시각 없음) · 생산자 중요도 없음",
+        "classification": {
+          "category_label": "DART_INSIDER",
+          "form_label": null,
+          "risk_level": null
+        },
+        "date": "2026-09-23",
+        "filed_date": "2026-09-23",
+        "id": "OWN:005930:20260923900001:DART_INSIDER",
+        "importance": null,
+        "interpretation": {
+          "blank_reason": "지분 해석 생산자 없음 — 사실 행만",
+          "direction_risk": null,
+          "document_status": null,
+          "key_changes": {
+            "delta_ratio_pp": null,
+            "delta_shares": 1000,
+            "effective_date": null,
+            "lag_days": 2,
+            "reported_ratio": null,
+            "reported_shares": null,
+            "shares_after": 21000,
+            "trade_date": "2026-09-21"
+          },
+          "meaning": null,
+          "status": null,
+          "what": "DART_INSIDER — 홍길동"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": null,
+        "source": {
+          "name": "DART",
+          "url": null
+        },
+        "symbols": [
+          {
+            "code": "005930",
+            "market": "KR",
+            "name": "삼성전자"
+          }
+        ],
+        "title": "DART_INSIDER — 홍길동",
+        "type": "OWNERSHIP"
+      },
+      {
+        "ai_note": null,
+        "at": "2026-09-22T07:05:00.000000Z",
+        "blank_reason": "이 기사의 AI 메모 없음 · 기사 본문 미수집 — news.example.com robots.txt 가 수집을 허용하지 않음",
+        "classification": {
+          "category_label": "환율",
+          "form_label": null,
+          "risk_level": null
+        },
+        "date": "2026-09-22",
+        "filed_date": null,
+        "id": "NEWS:a76d6681bc3256d5",
+        "importance": "MEDIUM",
+        "importance_rule": {
+          "basis": {
+            "producer_topic": "환율",
+            "terms": [
+              "환율",
+              "원달러"
+            ]
+          },
+          "rule": "POLICY_TERM_IN_TITLE",
+          "rule_version": "news_importance.v1"
+        },
+        "interpretation": null,
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-23T02:58:00.000000Z",
+        "seen_at_basis": "SEMANTIC_PRODUCER_FIRST_SEEN",
+        "source": {
+          "name": "Naver News Search",
+          "url": "https://news.example.com/a2"
+        },
+        "symbols": [],
+        "title": "원달러 환율 1350원대 등락",
+        "type": "NEWS"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만)",
+        "classification": {
+          "category_label": "수주",
+          "form_label": "주요사항보고서",
+          "risk_level": "LOW"
+        },
+        "date": "2026-09-22",
+        "filed_date": "2026-09-22",
+        "id": "DART:20260922000444",
+        "importance": "HIGH",
+        "importance_rule": {
+          "basis": {
+            "feed_importance": "HIGH",
+            "form_type": null,
+            "risk_level": "LOW"
+          },
+          "rule": "DART_FEED_RULE",
+          "rule_version": "disclosure_importance.v1"
+        },
+        "interpretation": {
+          "blank_reason": null,
+          "direction_risk": {
+            "basis": "AI_EXPLANATION",
+            "generated_at": "2026-09-23T02:58:00.000000Z",
+            "label": "AI 해석 — 매매 판단 아님",
+            "model": "gemma4:12b",
+            "risks": [
+              "원문이 밝힌 위험 요인(생성기 고정 응답)"
+            ],
+            "stance": "혼재",
+            "stance_evidence": "원문 근거 문장(생성기 고정 응답)"
+          },
+          "document": {
+            "chars": 785,
+            "fetched_at_utc": null,
+            "fingerprint": "bb5ee8a7da83b8de",
+            "reason": null,
+            "source": "OPENDART_DOCUMENT",
+            "status": "CACHED",
+            "truncated": false,
+            "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260922000444"
+          },
+          "document_status": "CACHED",
+          "facts": [
+            {
+              "fact_id": "X-e7f1a82c2e",
+              "kind": "NUMBER",
+              "label": "확정 계약금액",
+              "locator": "block:5",
+              "quote": "확정 계약금액 | 4,500,000,000",
+              "span": [
+                10,
+                23
+              ],
+              "text": "4,500,000,000",
+              "unit": null,
+              "value": 4500000000.0
+            },
+            {
+              "fact_id": "X-d81cfd1a08",
+              "kind": "AMOUNT",
+              "label": "계약금액 총액(원)",
+              "locator": "block:7",
+              "quote": "계약금액 총액(원) | 4,500,000,000",
+              "span": [
+                13,
+                26
+              ],
+              "text": "4,500,000,000",
+              "unit": "KRW",
+              "value": 4500000000.0
+            },
+            {
+              "fact_id": "X-40fc3b1846",
+              "kind": "AMOUNT",
+              "label": "최근 매출액(원)",
+              "locator": "block:8",
+              "quote": "최근 매출액(원) | 80,504,197,379",
+              "span": [
+                12,
+                26
+              ],
+              "text": "80,504,197,379",
+              "unit": "KRW",
+              "value": 80504197379.0
+            },
+            {
+              "fact_id": "X-762ed634eb",
+              "kind": "RATIO",
+              "label": "매출액 대비(%)",
+              "locator": "block:9",
+              "quote": "매출액 대비(%) | 5.59",
+              "span": [
+                12,
+                16
+              ],
+              "text": "5.59",
+              "unit": "PERCENT",
+              "value": 5.59
+            },
+            {
+              "fact_id": "X-4ce673379e",
+              "kind": "PARTY",
+              "label": "3. 계약상대방",
+              "locator": "block:10",
+              "quote": "3. 계약상대방 | 삼성디스플레이(주)",
+              "span": [
+                11,
+                21
+              ],
+              "text": "삼성디스플레이(주)",
+              "unit": null,
+              "value": "삼성디스플레이(주)"
+            },
+            {
+              "fact_id": "X-5b82df0efd",
+              "kind": "AMOUNT",
+              "label": "- 최근 매출액(원)",
+              "locator": "block:11",
+              "quote": "- 최근 매출액(원) | 29,710,588,000,000",
+              "span": [
+                14,
+                32
+              ],
+              "text": "29,710,588,000,000",
+              "unit": "KRW",
+              "value": 29710588000000.0
+            }
+          ],
+          "facts_total": 12,
+          "facts_truncated": true,
+          "key_changes": [
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000444-d785737d44",
+              "importance": "HIGH",
+              "source_locator": "block:1",
+              "text": "영우디에스피/단일판매ㆍ공급계약체결(자율공시)/(2026.06.25)단일판매ㆍ공급계약체결(자율공시)"
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000444-e454d02404",
+              "importance": "HIGH",
+              "source_locator": "block:3",
+              "text": "1. 판매ㆍ공급계약 내용 | 디스플레이장비"
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000444-fcabb30f60",
+              "importance": "HIGH",
+              "source_locator": "block:5",
+              "text": "확정 계약금액 | 4,500,000,000"
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000444-9cfa6ab265",
+              "importance": "HIGH",
+              "source_locator": "block:6",
+              "text": "조건부 계약금액 | -"
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000444-361a2462e3",
+              "importance": "HIGH",
+              "source_locator": "block:7",
+              "text": "계약금액 총액(원) | 4,500,000,000"
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000444-37dc735afe",
+              "importance": "HIGH",
+              "source_locator": "block:26",
+              "text": "-. 상기 2. 계약내역의 확정 계약금액은 VAT 제외 금액입니다."
+            },
+            {
+              "category": "contract",
+              "evidence_basis": "BODY",
+              "finding_id": "F-000444-0affd692e3",
+              "importance": "HIGH",
+              "source_locator": "block:28",
+              "text": "-. 계약금액 및 계약기간 등은 향후 진행상황에 따라 변경될 수 있습니다."
+            }
+          ],
+          "meaning": {
+            "basis": "DOCUMENT",
+            "generated_at": "2026-09-23T02:58:00.000000Z",
+            "model": "gemma4:12b",
+            "prompt_revision": "semantic_disclosure.v1",
+            "source_truncated": false,
+            "text": "원문이 알린 사실의 요약(생성기 고정 응답)."
+          },
+          "status": "PRODUCED",
+          "what": "단일판매ㆍ공급계약체결"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-22T07:00:00.000000Z",
+        "source": {
+          "name": "OpenDART",
+          "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260922000444"
+        },
+        "symbols": [
+          {
+            "code": "000100",
+            "market": "KR",
+            "name": "유한양행"
+          }
+        ],
+        "title": "단일판매ㆍ공급계약체결",
+        "type": "DISCLOSURE"
+      },
+      {
+        "ai_note": null,
+        "at": null,
+        "blank_reason": "접수 시각 없음(제출일·처음 본 시각만) · https 아닌 원문 URL 은 싣지 않음",
+        "classification": {
+          "category_label": "IR",
+          "form_label": "공정공시",
+          "risk_level": "LOW"
+        },
+        "date": "2026-09-22",
+        "filed_date": "2026-09-22",
+        "id": "DART:20260922000333",
+        "importance": "INFO",
+        "importance_rule": {
+          "basis": {
+            "feed_importance": "INFO",
+            "form_type": null,
+            "risk_level": "LOW"
+          },
+          "rule": "DART_FEED_RULE",
+          "rule_version": "disclosure_importance.v1"
+        },
+        "interpretation": {
+          "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약·해석 없음 — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+          "direction_risk": null,
+          "document": {
+            "chars": null,
+            "fetched_at_utc": null,
+            "fingerprint": null,
+            "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
+            "source": null,
+            "status": "NO_CREDENTIAL",
+            "truncated": null,
+            "url": null
+          },
+          "document_status": "PARSED",
+          "facts": [],
+          "key_changes": null,
+          "meaning": null,
+          "status": "NOT_ATTEMPTED",
+          "what": "기업설명회(IR)개최"
+        },
+        "market": "KR",
+        "provider_text": null,
+        "reaction": null,
+        "seen_at": "2026-09-22T06:00:00.000000Z",
+        "source": {
+          "name": "OpenDART",
+          "url": null
+        },
+        "symbols": [
+          {
+            "code": "035720",
+            "market": "KR",
+            "name": "카카오"
+          }
+        ],
+        "title": "기업설명회(IR)개최",
+        "type": "DISCLOSURE"
+      }
+    ],
+    "ownership": {
+      "blank_reason": null,
+      "latest_day_count": 1,
+      "latest_filed_date": "2026-09-23",
+      "today_count": 1
+    },
+    "semantic": {
+      "disclosures": {
+        "counts": {
+          "digests_cached": 0,
+          "digests_produced": 7,
+          "digests_rejected": 0,
+          "digests_unavailable": 0,
+          "documents": 8,
+          "fetch_failed": 0,
+          "fetched": 4,
+          "rows": 14
+        },
+        "generated_at": "2026-09-23T02:58:00.000000Z",
+        "llm": {
+          "endpoint": "http://localhost:11434/api/chat",
+          "model": "gemma4:12b",
+          "reason": null,
+          "runtime": "ollama",
+          "status": "AVAILABLE"
+        },
+        "rule_version": "disclosure_importance.v1"
+      },
+      "figures": {
+        "counts": {
+          "digests_produced": 1,
+          "digests_rejected": 0,
+          "digests_unavailable": 0,
+          "doc_transient": 0,
+          "documents": 1,
+          "posts": 2,
+          "shown": 1
+        },
+        "generated_at": "2026-09-23T02:58:00.000000Z",
+        "llm": {
+          "endpoint": "http://localhost:11434/api/chat",
+          "model": "gemma4:12b",
+          "reason": null,
+          "runtime": "ollama",
+          "status": "AVAILABLE"
+        },
+        "rule_version": null
+      },
+      "news": {
+        "counts": {
+          "articles": 12,
+          "bodies": 4,
+          "digests_cached": 0,
+          "digests_produced": 4,
+          "digests_rejected": 0,
+          "digests_unavailable": 0,
+          "fetch_failed": 0,
+          "fetched": 5,
+          "refused": 7,
+          "too_short": 1
+        },
+        "generated_at": "2026-09-23T02:58:00.000000Z",
+        "llm": {
+          "endpoint": "http://localhost:11434/api/chat",
+          "model": "gemma4:12b",
+          "reason": null,
+          "runtime": "ollama",
+          "status": "AVAILABLE"
+        },
+        "rule_version": "news_importance.v1"
+      }
+    },
+    "sources": {
+      "kr_market_news": {
+        "as_of": "2026-09-23T03:00:00.250000Z",
+        "as_of_basis": "EXPORT_CUTOFF",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OK"
+      },
+      "public_figure_posts": {
+        "as_of": "2026-09-23T02:40:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OBSERVED"
+      },
+      "semantic_disclosures": {
+        "as_of": "2026-09-23T02:58:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OK"
+      },
+      "semantic_figures": {
+        "as_of": "2026-09-23T02:58:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OK"
+      },
+      "semantic_news": {
+        "as_of": "2026-09-23T02:58:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OK"
+      },
+      "stock_ownership_radar": {
+        "as_of": null,
+        "as_of_basis": "SECTION",
+        "as_of_date": "2026-09-23",
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OBSERVED"
+      },
+      "us_market": {
+        "as_of": "2026-09-23T02:59:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": null
+      },
+      "watchlist_disclosures": {
+        "as_of": "2026-09-23T02:55:00.000000Z",
+        "as_of_basis": "SECTION",
+        "as_of_date": null,
+        "blank_reason": null,
+        "error_code": null,
+        "health": "LIVE",
+        "status": "OBSERVED"
+      }
+    },
+    "today_kst": "2026-09-23",
+    "top5": [
+      "DART:20260923000222",
+      "DART:20260923000111",
+      "SEC:AAPL:0000320193-26-000100"
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "surface_snapshot",
+      "path": "data/observe/surface_snapshot.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "us_universe_master",
+      "path": "data/state/us_universe_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "disclosure_semantic",
+      "path": "data/observe/semantic/disclosure_semantic.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "news_semantic",
+      "path": "data/observe/semantic/news_semantic.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "figure_semantic",
+      "path": "data/observe/semantic/figure_semantic.json",
+      "status": "OK"
+    }
+  ]
+}

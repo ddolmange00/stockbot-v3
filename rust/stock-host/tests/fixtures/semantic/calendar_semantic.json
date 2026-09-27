@@ -1,0 +1,558 @@
+{
+  "schema": "calendar_semantic.v1",
+  "generated_at_utc": "2026-09-23T02:58:00+00:00",
+  "producer": "stockbot.analysis.semantic.calendar",
+  "authority": "EXPLANATION_ONLY",
+  "inputs": {
+    "us_market_brief": {
+      "status": "READ",
+      "econ": 3,
+      "earnings": 2,
+      "as_of": "2026-09-23T02:40:00+00:00"
+    },
+    "kr_macro_calendar": {
+      "status": "READ",
+      "rows": 2,
+      "as_of": null
+    },
+    "kr_earnings_calendar": {
+      "status": "READ",
+      "rows": 3
+    },
+    "macro_releases": {
+      "status": "READ",
+      "events": 3
+    }
+  },
+  "llm": {
+    "status": "AVAILABLE",
+    "model": "gemma4:12b",
+    "reason": null,
+    "runtime": "ollama",
+    "endpoint": "http://localhost:11434/api/chat"
+  },
+  "rule_version": "calendar_importance.v1",
+  "rule_table": {
+    "release_tiers": [
+      {
+        "market": "KR",
+        "code": "BOK_RATE",
+        "level": "CRITICAL"
+      },
+      {
+        "market": "KR",
+        "code": "CPI",
+        "level": "HIGH"
+      },
+      {
+        "market": "KR",
+        "code": "EMPLOYMENT",
+        "level": "MEDIUM"
+      },
+      {
+        "market": "KR",
+        "code": "EXPORTS",
+        "level": "HIGH"
+      },
+      {
+        "market": "KR",
+        "code": "INDUSTRIAL_ACTIVITY",
+        "level": "MEDIUM"
+      },
+      {
+        "market": "US",
+        "code": "CORE_CPI",
+        "level": "HIGH"
+      },
+      {
+        "market": "US",
+        "code": "CPI",
+        "level": "HIGH"
+      },
+      {
+        "market": "US",
+        "code": "FOMC",
+        "level": "CRITICAL"
+      },
+      {
+        "market": "US",
+        "code": "GDP",
+        "level": "HIGH"
+      },
+      {
+        "market": "US",
+        "code": "NFP",
+        "level": "HIGH"
+      },
+      {
+        "market": "US",
+        "code": "PCE",
+        "level": "HIGH"
+      },
+      {
+        "market": "US",
+        "code": "PPI",
+        "level": "MEDIUM"
+      }
+    ],
+    "release_default": "INFO",
+    "foreign_source_tier": {
+      "high": "HIGH",
+      "medium": "MEDIUM",
+      "low": "INFO"
+    },
+    "earnings": "MEDIUM"
+  },
+  "expectation_sources": {
+    "US": {
+      "survey": {
+        "FAIRECONOMY_WEEKLY_EXPORT": "FairEconomy(ForexFactory) 주간 공개 일정 파일 — 발표 전 수집분만"
+      },
+      "model": "CLEVELAND_FED_NOWCAST 등 매크로 수집기의 model_nowcast_source"
+    },
+    "KR": {
+      "survey": null,
+      "reason": "국장 지표의 설문 예상치를 공개하는 원천 없음(유료 설문만 존재) — 공식 일정만"
+    }
+  },
+  "counts": {
+    "rows": 11,
+    "readings_produced": 1,
+    "readings_cached": 0,
+    "readings_unavailable": 0,
+    "readings_rejected": 0
+  },
+  "items": {
+    "EUR:ECB:RATE:2026-09-24": {
+      "id": "EUR:ECB:RATE:2026-09-24",
+      "market": "EUR",
+      "kind": "MACRO",
+      "code": "RATE",
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "calendar_importance.v1",
+        "rule": "FOREIGN_SOURCE_TIER",
+        "basis": {
+          "importance_raw": "high"
+        }
+      },
+      "expectation": {
+        "status": "NONE",
+        "survey_source": null,
+        "model_source": null,
+        "reason": null,
+        "note": "해외 보조 일정은 숫자 예상치를 싣지 않음(원문 문자열만)"
+      },
+      "release_reading": null
+    },
+    "KR:BOK:RATE:2026-10-15": {
+      "id": "KR:BOK:RATE:2026-10-15",
+      "market": "KR",
+      "kind": "MACRO",
+      "code": "BOK_RATE",
+      "importance": {
+        "level": "CRITICAL",
+        "rule_version": "calendar_importance.v1",
+        "rule": "RELEASE_TIER_TABLE",
+        "basis": {
+          "market": "KR",
+          "code": "BOK_RATE"
+        }
+      },
+      "expectation": {
+        "status": "NO_SOURCE",
+        "survey_source": null,
+        "model_source": null,
+        "reason": "국장 지표의 설문 예상치를 공개하는 원천 없음(유료 설문만 존재) — 공식 일정만"
+      },
+      "release_reading": {
+        "status": "NO_SOURCE",
+        "reason": "국장 지표 발표값 원천 미연결 — 국가데이터처 KOSIS 공개 API 로 받을 수 있음(키·통계표 확인 필요)"
+      }
+    },
+    "KR:EARN:000660:2026-10-23": {
+      "id": "KR:EARN:000660:2026-10-23",
+      "market": "KR",
+      "kind": "EARNINGS",
+      "code": "000660",
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "calendar_importance.v1",
+        "rule": "EARNINGS_COVERED_INSTRUMENT",
+        "basis": {
+          "market": "KR",
+          "code": "000660"
+        }
+      },
+      "expectation": null,
+      "release_reading": null
+    },
+    "KR:EARN:005930:2026-10-08": {
+      "id": "KR:EARN:005930:2026-10-08",
+      "market": "KR",
+      "kind": "EARNINGS",
+      "code": "005930",
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "calendar_importance.v1",
+        "rule": "EARNINGS_COVERED_INSTRUMENT",
+        "basis": {
+          "market": "KR",
+          "code": "005930"
+        }
+      },
+      "expectation": null,
+      "release_reading": null
+    },
+    "KR:EARN:035720:2026-11-06": {
+      "id": "KR:EARN:035720:2026-11-06",
+      "market": "KR",
+      "kind": "EARNINGS",
+      "code": "035720",
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "calendar_importance.v1",
+        "rule": "EARNINGS_COVERED_INSTRUMENT",
+        "basis": {
+          "market": "KR",
+          "code": "035720"
+        }
+      },
+      "expectation": null,
+      "release_reading": null
+    },
+    "KR:KOSTAT:CPI:2026-10-02": {
+      "id": "KR:KOSTAT:CPI:2026-10-02",
+      "market": "KR",
+      "kind": "MACRO",
+      "code": "CPI",
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "calendar_importance.v1",
+        "rule": "RELEASE_TIER_TABLE",
+        "basis": {
+          "market": "KR",
+          "code": "CPI"
+        }
+      },
+      "expectation": {
+        "status": "NO_SOURCE",
+        "survey_source": null,
+        "model_source": null,
+        "reason": "국장 지표의 설문 예상치를 공개하는 원천 없음(유료 설문만 존재) — 공식 일정만"
+      },
+      "release_reading": {
+        "status": "NO_SOURCE",
+        "reason": "국장 지표 발표값 원천 미연결 — 국가데이터처 KOSIS 공개 API 로 받을 수 있음(키·통계표 확인 필요)"
+      }
+    },
+    "US:BLS:CPI:2026-09-11": {
+      "id": "US:BLS:CPI:2026-09-11",
+      "market": "US",
+      "kind": "MACRO",
+      "code": "CPI",
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "calendar_importance.v1",
+        "rule": "RELEASE_TIER_TABLE",
+        "basis": {
+          "market": "US",
+          "code": "CPI"
+        }
+      },
+      "expectation": {
+        "status": "SURVEY",
+        "survey_source": "FAIRECONOMY_WEEKLY_EXPORT",
+        "survey_source_label": "FairEconomy(ForexFactory) 주간 공개 일정 파일 — 발표 전 수집분만",
+        "model_source": null,
+        "reason": null
+      },
+      "release_reading": {
+        "status": "OBSERVED",
+        "released_at_utc": "2026-09-11T12:30:02Z",
+        "actual_first_captured_at_utc": "2026-09-20T00:00:00Z",
+        "reaction_captured_at_utc": "2026-09-11T13:05:00Z",
+        "codes": {
+          "what_changed": "ABOVE_CONSENSUS",
+          "confirmation": "CONFIRMED_RISK_ON",
+          "reaction_quality": "T30M_OBSERVED",
+          "policy_version": "macro-interpretation.v1"
+        },
+        "numbers": {
+          "actual": 0.3,
+          "consensus": 0.2,
+          "surprise": 0.1,
+          "previous_initial": 0.2,
+          "previous_revised": 0.1,
+          "unit": "%"
+        },
+        "reactions": [
+          {
+            "axis": "BTC",
+            "label": "비트코인 선물",
+            "basis": null,
+            "windows": [],
+            "gap": "봉 없음"
+          },
+          {
+            "axis": "DXY",
+            "label": "달러지수",
+            "basis": "달러지수 %변화",
+            "windows": [
+              {
+                "minutes": 5,
+                "change_pct": 0.02
+              },
+              {
+                "minutes": 30,
+                "change_pct": -0.11
+              }
+            ],
+            "gap": null
+          },
+          {
+            "axis": "NQ",
+            "label": "나스닥100 선물",
+            "basis": "나스닥100 선물 %변화",
+            "windows": [
+              {
+                "minutes": 5,
+                "change_pct": -0.21
+              },
+              {
+                "minutes": 30,
+                "change_pct": 0.34
+              }
+            ],
+            "gap": null
+          },
+          {
+            "axis": "US2Y",
+            "label": "미국 2년물(수익률 방향 대리)",
+            "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+            "windows": [
+              {
+                "minutes": 5,
+                "change_pct": 0.08
+              },
+              {
+                "minutes": 30,
+                "change_pct": -0.05
+              }
+            ],
+            "gap": null
+          }
+        ],
+        "facts": [
+          {
+            "fact_id": "R-ACTUAL",
+            "kind": "ACTUAL",
+            "label": "CPI 실제치(2026-08)",
+            "text": "0.3%",
+            "value": 0.3,
+            "unit": "%"
+          },
+          {
+            "fact_id": "R-CONSENSUS",
+            "kind": "CONSENSUS",
+            "label": "설문 예상(FAIRECONOMY_WEEKLY_EXPORT)",
+            "text": "0.2%",
+            "value": 0.2,
+            "unit": "%"
+          },
+          {
+            "fact_id": "R-PREVIOUS_INITIAL",
+            "kind": "PREVIOUS",
+            "label": "이전치(최초)",
+            "text": "0.2%",
+            "value": 0.2,
+            "unit": "%"
+          },
+          {
+            "fact_id": "R-PREVIOUS_REVISED",
+            "kind": "PREVIOUS",
+            "label": "이전치(수정)",
+            "text": "0.1%",
+            "value": 0.1,
+            "unit": "%"
+          },
+          {
+            "fact_id": "R-WHAT_CHANGED",
+            "kind": "CODE",
+            "label": "예상 대비",
+            "text": "ABOVE_CONSENSUS",
+            "value": "ABOVE_CONSENSUS",
+            "unit": null
+          },
+          {
+            "fact_id": "R-SURPRISE",
+            "kind": "SURPRISE",
+            "label": "실제-예상",
+            "text": "+0.1%",
+            "value": 0.1,
+            "unit": "%"
+          },
+          {
+            "fact_id": "R-RX-DXY-5",
+            "kind": "REACTION",
+            "label": "달러지수 발표 뒤 +5분",
+            "text": "+0.02%",
+            "value": 0.02,
+            "unit": "PERCENT"
+          },
+          {
+            "fact_id": "R-RX-DXY-30",
+            "kind": "REACTION",
+            "label": "달러지수 발표 뒤 +30분",
+            "text": "-0.11%",
+            "value": -0.11,
+            "unit": "PERCENT"
+          },
+          {
+            "fact_id": "R-RX-NQ-5",
+            "kind": "REACTION",
+            "label": "나스닥100 선물 발표 뒤 +5분",
+            "text": "-0.21%",
+            "value": -0.21,
+            "unit": "PERCENT"
+          },
+          {
+            "fact_id": "R-RX-NQ-30",
+            "kind": "REACTION",
+            "label": "나스닥100 선물 발표 뒤 +30분",
+            "text": "+0.34%",
+            "value": 0.34,
+            "unit": "PERCENT"
+          },
+          {
+            "fact_id": "R-RX-US2Y-5",
+            "kind": "REACTION",
+            "label": "미국 2년물(수익률 방향 대리) 발표 뒤 +5분",
+            "text": "+0.08%",
+            "value": 0.08,
+            "unit": "PERCENT"
+          },
+          {
+            "fact_id": "R-RX-US2Y-30",
+            "kind": "REACTION",
+            "label": "미국 2년물(수익률 방향 대리) 발표 뒤 +30분",
+            "text": "-0.05%",
+            "value": -0.05,
+            "unit": "PERCENT"
+          },
+          {
+            "fact_id": "R-CONFIRMATION",
+            "kind": "CODE",
+            "label": "반응 정렬(결정론 규칙)",
+            "text": "CONFIRMED_RISK_ON",
+            "value": "CONFIRMED_RISK_ON",
+            "unit": null
+          }
+        ],
+        "digest": {
+          "status": "PRODUCED",
+          "reason": null,
+          "model": "gemma4:12b",
+          "prompt_revision": "semantic_release.v1",
+          "created_at_utc": "2026-09-23T02:58:00+00:00",
+          "summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+          "key_points": [
+            {
+              "point": "원문에서 확인된 핵심 수치",
+              "fact_ids": [
+                "R-ACTUAL",
+                "R-CONSENSUS"
+              ]
+            }
+          ],
+          "explanation": {
+            "label": "AI 해석 — 매매 판단 아님",
+            "direction": "혼재",
+            "evidence": "원문 근거 문장(생성기 고정 응답)",
+            "risks": [
+              "원문이 밝힌 위험 요인(생성기 고정 응답)"
+            ]
+          },
+          "source_truncated": false
+        }
+      }
+    },
+    "US:EARN:AAPL:2026-09-24": {
+      "id": "US:EARN:AAPL:2026-09-24",
+      "market": "US",
+      "kind": "EARNINGS",
+      "code": "AAPL",
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "calendar_importance.v1",
+        "rule": "EARNINGS_COVERED_INSTRUMENT",
+        "basis": {
+          "market": "US",
+          "code": "AAPL"
+        }
+      },
+      "expectation": null,
+      "release_reading": null
+    },
+    "US:EARN:NOPE:2026-09-23": {
+      "id": "US:EARN:NOPE:2026-09-23",
+      "market": "US",
+      "kind": "EARNINGS",
+      "code": "NOPE",
+      "importance": {
+        "level": "MEDIUM",
+        "rule_version": "calendar_importance.v1",
+        "rule": "EARNINGS_COVERED_INSTRUMENT",
+        "basis": {
+          "market": "US",
+          "code": "NOPE"
+        }
+      },
+      "expectation": null,
+      "release_reading": null
+    },
+    "US:ECON:PCE:2026-09-25": {
+      "id": "US:ECON:PCE:2026-09-25",
+      "market": "US",
+      "kind": "MACRO",
+      "code": "PCE",
+      "importance": {
+        "level": "HIGH",
+        "rule_version": "calendar_importance.v1",
+        "rule": "RELEASE_TIER_TABLE",
+        "basis": {
+          "market": "US",
+          "code": "PCE"
+        }
+      },
+      "expectation": null,
+      "release_reading": null
+    },
+    "US:FED:FOMC:2026-09-23": {
+      "id": "US:FED:FOMC:2026-09-23",
+      "market": "US",
+      "kind": "MACRO",
+      "code": "FOMC",
+      "importance": {
+        "level": "CRITICAL",
+        "rule_version": "calendar_importance.v1",
+        "rule": "RELEASE_TIER_TABLE",
+        "basis": {
+          "market": "US",
+          "code": "FOMC"
+        }
+      },
+      "expectation": {
+        "status": "NONE",
+        "survey_source": null,
+        "survey_source_label": null,
+        "model_source": null,
+        "reason": "설문 예상치 없음"
+      },
+      "release_reading": {
+        "status": "BEFORE_RELEASE",
+        "reason": "발표 전 — 발표 뒤 실제치·반응으로 읽음"
+      }
+    }
+  }
+}

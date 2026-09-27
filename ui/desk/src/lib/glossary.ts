@@ -168,6 +168,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NOT_WIRED: '아직 발행 안 됨',
     LLM_UNAVAILABLE: 'AI 해설 없음',
     NO_FACTS: '쓸 사실 없음',
+    // §24 해석 생산자의 AI 요약 상태.
+    NOT_ATTEMPTED: '시도 안 함',
+    STALE_IDENTITY: '원문 갱신 — 재생산 대기',
+    DOC_REJECTED: '원문 수집 불가',
   },
   basis: {
     LATEST_COMPLETED_KR_SESSION: '직전에 끝난 국장 세션',
@@ -274,6 +278,15 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NOT_REQUESTED: '본문 요청 안 함',
     PENDING: '본문 대기',
     FETCH_FAILED: '본문 받기 실패',
+    // §24 해석 생산자의 원문 수집 상태.
+    FETCHED: '원문 받음',
+    CACHED: '원문 보관본',
+    COLLECTED: '기사 본문 받음',
+    NO_CREDENTIAL: '자격 없음 — 원문 미수집',
+    REFUSED: '수집 정책상 제외',
+    TOO_SHORT: '본문 너무 짧음',
+    NOT_ATTEMPTED: '이번 실행 미수집',
+    EMPTY: '원문 비어 있음',
   },
   whatChanged: {
     ABOVE_CONSENSUS: '예상 상회',

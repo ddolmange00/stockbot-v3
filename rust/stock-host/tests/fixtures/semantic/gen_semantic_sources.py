@@ -1,0 +1,199 @@
+"""Regenerate the plan/UI.md §24 semantic overlay fixtures next to this script.
+
+Run from the repository root with the project interpreter:
+
+    .venv/Scripts/python.exe rust/stock-host/tests/fixtures/semantic/gen_semantic_sources.py
+
+The four files (``disclosure_semantic.json`` · ``news_semantic.json`` · ``calendar_semantic.json`` ·
+``figure_semantic.json``) are written by the real Python producers
+(``stockbot.analysis.semantic``) over inputs rebuilt from the stage-1 legacy fixture export
+(``../legacy/sources/surface_snapshot.json`` — the same disclosure receipts, news URLs, calendar ids)
+and the §19 analysis fixtures (``../analysis/sources/company_analysis``), with:
+
+* original documents from ``tests/fixtures`` / ``tests/unit/fixtures/semantic`` behind injected
+  transports (DART document cache files, a fake SEC Archives, a fake web with robots.txt rules);
+* a schema-forced stub for the local LLM (it answers exactly the requested shape and cites the
+  first ids the schema's ``enum`` offers);
+* a fixed clock (2026-09-23T02:58:00Z, two minutes before the goldens' ``now_a``).
+
+Deterministic; nothing is fetched and nothing outside a temporary directory and this folder is
+written. The Rust goldens over these files are ``surface_semantic.rs``.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import sys
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[4]
+sys.path.insert(0, str(REPO))
+
+from stockbot.analysis.semantic import calendar, disclosures, figures, news  # noqa: E402
+from stockbot.analysis.semantic.llm import LlmAvailability  # noqa: E402
+from stockbot.analysis.semantic.source_fetch import RawResponse  # noqa: E402
+from stockbot.market_data.macro_release_store import MacroReleaseStore  # noqa: E402
+
+NOW = datetime(2026, 9, 23, 2, 58, tzinfo=UTC)
+LLM = LlmAvailability("AVAILABLE", "gemma4:12b", None)
+LEGACY = HERE.parent / "legacy" / "sources"
+ANALYSIS = HERE.parent / "analysis" / "sources" / "company_analysis"
+DOCS = REPO / "tests" / "fixtures"
+SEMANTIC_DOCS = REPO / "tests" / "unit" / "fixtures" / "semantic"
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def chat(model, messages, schema):
+    props = schema["properties"]
+    if "stance" in props:
+        body = {"summary": "위원회는 기준금리 목표 범위를 유지하고 추가 조정은 지표를 보고 판단하겠다고 밝혔다.",
+                "key_points": [{"topic": "금리 경로", "point": "목표 범위 4.25~4.50% 유지"},
+                               {"topic": "물가", "point": "물가는 다소 높은 수준"}],
+                "stance": "중립", "stance_evidence": "decided to maintain the target range"}
+    else:
+        point = props["key_points"]["items"]["properties"]
+        ids = point.get("fact_ids", {}).get("items", {}).get("enum", [])
+        body = {"summary": "원문이 알린 사실의 요약(생성기 고정 응답).",
+                "key_points": [{"point": "원문에서 확인된 핵심 수치", **({"fact_ids": ids[:2]} if ids else {})}],
+                "direction": "혼재", "direction_evidence": "원문 근거 문장(생성기 고정 응답)",
+                "risks": ["원문이 밝힌 위험 요인(생성기 고정 응답)"]}
+    return {"message": {"content": json.dumps(body, ensure_ascii=False)}, "prompt_eval_count": 3000}
+
+
+def main() -> None:
+    snapshot = json.loads(read(LEGACY / "surface_snapshot.json"))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        state, us_state, observe = root / "state", root / "us_state", root / "observe"
+        for directory in (state, us_state, observe / "dart_analysis_cache", observe / "company_analysis"):
+            directory.mkdir(parents=True)
+
+        # ── disclosures: the fixture feed rows + cached DART originals + a fake SEC Archives
+        rows = [dict(row) for row in snapshot["watchlist_disclosures"]["rows"]]
+        (observe / "watchlist_disclosures.json").write_text(json.dumps(
+            {"schema_version": "watchlist_disclosures.v1", "status": "LIVE",
+             "fetched_at_utc": "2026-09-23T02:55:00+00:00", "rows": rows}, ensure_ascii=False), encoding="utf-8")
+        cached = {
+            "20260923000111": DOCS / "dart_prelim_earnings_samsung.html",
+            "20260923000222": DOCS / "dart_supply_contract_drgem.html",
+            "20260922000444": DOCS / "dart_supply_contract_samsung_display.html",
+            "20260724000625": DOCS / "dart_supply_contract_samsung_display.html",
+        }
+        for receipt, path in cached.items():
+            (observe / "dart_analysis_cache" / f"doc_html_{receipt}.json").write_text(json.dumps(
+                {"receipt_no": receipt, "parser_revision": "fixture", "source_sha256": "0" * 64,
+                 "html": read(path)}, ensure_ascii=False), encoding="utf-8")
+        for path in ANALYSIS.glob("*.json"):
+            shutil.copy(path, observe / "company_analysis" / path.name)
+        disclosures.COMPANY_ANALYSIS_WINDOW_DAYS = 90  # the analysis fixtures are July to September
+
+        def sec(url: str) -> bytes:
+            name = url.rsplit("/", 1)[-1]
+            if name.endswith("-index.html"):
+                return read(SEMANTIC_DOCS / "sec_8k_index.html").encode()
+            if name == "ex991.htm":
+                return read(SEMANTIC_DOCS / "sec_ex99_1.htm").encode()
+            return read(SEMANTIC_DOCS / "sec_8k_primary.htm").encode()
+
+        disclosures.run(observe_dir=observe, now=NOW, llm=LLM, chat_fn=chat, sec_get_bytes=sec,
+                        max_fetch=20, max_llm=20, company_analysis_days=3650, log=lambda _m: None)
+
+        # ── news: the fixture feeds + instrument news behind a fake web
+        (state / "kr_market_news.json").write_text(json.dumps(
+            {"schema": "kr_market_news.v1", "generated_at_utc": "2026-09-23T02:50:00+00:00",
+             "rows": snapshot["kr_market_news"]["rows"]}, ensure_ascii=False), encoding="utf-8")
+        us_market = snapshot["us_market"]
+        (state / "us_market_brief.json").write_text(json.dumps(
+            {"schema_version": "us_market_brief.v1", "fetched_at_utc": "2026-09-23T02:40:00+00:00",
+             "news": us_market["news"], "econ_calendar": us_market["econ_calendar"],
+             "earnings": us_market["earnings"]}, ensure_ascii=False), encoding="utf-8")
+        (state / "kis_sector_master.json").write_text(json.dumps(
+            {"markets": {"KOSPI": {"005930": ["삼성전자", "ST"], "000660": ["SK하이닉스", "ST"]}}},
+            ensure_ascii=False), encoding="utf-8")
+        (state / "watchlist.json").write_text(json.dumps(
+            {"version": 1, "records": {"005930": {"symbol": "005930", "active": True}}}), encoding="utf-8")
+        allow = json.loads(read(REPO / "config" / "news_body_sources.json"))
+        allow["hosts"] += [{"host": "news.example.com", "role": "DOCUMENT", "review": "fixture"},
+                           {"host": "example.com", "role": "DOCUMENT", "review": "fixture"}]
+        allowlist = root / "news_body_sources.json"
+        allowlist.write_text(json.dumps(allow, ensure_ascii=False), encoding="utf-8")
+        kr_article = read(SEMANTIC_DOCS / "news_kr_article.html").encode()
+        us_article = read(SEMANTIC_DOCS / "news_us_article.html").encode()
+        cnbc = "https://www.cnbc.com/2026/09/22/example-chips.html"
+
+        def web(url: str) -> RawResponse:
+            html = {"content-type": "text/html; charset=utf-8"}
+            if url == "https://news.example.com/robots.txt":
+                return RawResponse(200, {"content-type": "text/plain"}, b"User-agent: *\nDisallow: /a2\n")
+            if url.endswith("/robots.txt"):
+                return RawResponse(404, {}, b"")
+            if url == "https://news.example.com/a1" or url.startswith("https://www.yna.co.kr/"):
+                return RawResponse(200, html, kr_article)
+            if url == "https://example.com/fed-holds" or url == cnbc:
+                return RawResponse(200, html, us_article)
+            if url.startswith("https://www.newsis.com/"):
+                return RawResponse(200, html, "<html><body><p>로그인이 필요합니다.</p></body></html>".encode())
+            if url.startswith("https://finnhub.io/api/news?id=aca6"):
+                return RawResponse(302, {"Location": cnbc}, b"")
+            if url.startswith("https://finnhub.io/api/news"):
+                return RawResponse(302, {"Location": "https://www.paywalled.example/story"}, b"")
+            raise AssertionError(f"generator fetched an unexpected URL {url}")
+
+        news.run(state_dir=state, us_state_dir=us_state, observe_dir=observe, allowlist_path=allowlist,
+                 now=NOW, llm=LLM, http_get=web, chat_fn=chat, max_fetch=40, max_llm=40,
+                 company_analysis_days=3650, log=lambda _m: None)
+
+        # ── calendar: the fixture schedules + a macro ledger with one released US event
+        (state / "kr_macro_calendar.json").write_text(json.dumps(
+            {"rows": snapshot["kr_macro_calendar"]["rows"]}, ensure_ascii=False), encoding="utf-8")
+        (state / "kr_earnings_calendar.json").write_text(json.dumps(
+            {"rows": snapshot["kr_earnings"]["rows"]}, ensure_ascii=False), encoding="utf-8")
+        ledger = [
+            {"event_id": "US:BLS:CPI:2026-09-11", "kind": "CPI", "country": "US", "unit": "%",
+             "scheduled_at_utc": "2026-09-11T12:30:00Z", "released_at_utc": "2026-09-11T12:30:02Z",
+             "actual": 0.3, "survey_consensus": 0.2, "consensus_source": "FAIRECONOMY_WEEKLY_EXPORT",
+             "consensus_captured_at_utc": "2026-09-10T00:00:00Z", "previous_initial": 0.2,
+             "previous_revised": 0.1, "data_period": "2026-08",
+             "reaction_timeline": {"NQ": {"5": -0.21, "30": 0.34}, "US2Y": {"5": 0.08, "30": -0.05},
+                                   "DXY": {"5": 0.02, "30": -0.11}},
+             "reaction_basis": {"NQ": "나스닥100 선물 %변화", "DXY": "달러지수 %변화",
+                                "US2Y": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)"},
+             "reaction_gaps": {"BTC": "봉 없음"}, "reaction_quality": "T30M_OBSERVED",
+             "reaction_captured_at_utc": "2026-09-11T13:05:00Z",
+             "reactions": {"NQ": 0.34, "US2Y": -0.05, "DXY": -0.11}},
+            {"event_id": "US:FED:FOMC:2026-09-23", "kind": "FOMC", "country": "US",
+             "scheduled_at_utc": "2026-09-23T18:00:00Z"},
+            {"event_id": "EUR:ECB:RATE:2026-09-24", "kind": "RATE", "country": "EUR",
+             "scheduled_at_utc": "2026-09-24T12:15:00Z", "importance_raw": "high",
+             "title_raw": "ECB Main Refinancing Rate"},
+        ]
+        receipts = [{"event_id": row["event_id"], "captured_at_utc": "2026-09-20T00:00:00Z",
+                     "raw_sha256": hashlib.sha256(row["event_id"].encode()).hexdigest()} for row in ledger]
+        MacroReleaseStore(state / "macro_releases.sqlite3").capture(ledger, receipts)
+        calendar.run(state_dir=state, observe_dir=observe, now=NOW, llm=LLM, chat_fn=chat,
+                     release_days=30, log=lambda _m: None)
+
+        # ── figures: the Fed registry entry over a fixture feed and statement page
+        registry = root / "public_figure_sources.json"
+        registry.write_text(read(REPO / "config" / "public_figure_sources.json"), encoding="utf-8")
+        figures.run(state_dir=state, observe_dir=observe, registry_path=registry, now=NOW, llm=LLM,
+                    chat_fn=chat, feed_fetch=lambda _url: read(SEMANTIC_DOCS / "fed_press_feed.xml"),
+                    doc_fetch=lambda _url: read(SEMANTIC_DOCS / "fed_statement.html"),
+                    max_reactions=0, log=lambda _m: None)
+
+        for name in ("disclosure_semantic.json", "news_semantic.json", "calendar_semantic.json",
+                     "figure_semantic.json"):
+            document = json.loads((observe / "semantic" / name).read_text(encoding="utf-8"))
+            (HERE / name).write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(f"wrote {name}: {len(document.get('items') or {})} items")
+
+
+if __name__ == "__main__":
+    main()

@@ -5,12 +5,13 @@
    * 2) 오늘 일정(ui.calendar.v1 `date == today_kst` · 서버 순서 = 시각순) — 한 행 = 시각 · 시장 · 종류(지표발표 · 실적발표) · 이름 ·
    *    예상→발표(원문 값),
    * 3) 핵심 사건 5(ui.event_radar.v1 `top5` — 서버가 고른 순서 그대로) — 시각·유형·출처 · 제목 · 4단 해석 한 줄 · 영향 종목 칩.
-   * 모두 시장 선택으로만 거른다. 행 → P-06 · 종목 칩 → P-01 · "전체 이벤트" = 칸 머리 링크. 오늘 일정 중요도는 생산자가 주지 않아
-   * 칸마다 되풀이하지 않고 캘린더 탭에만 공백 표지로 둔다.
+   * 모두 시장 선택으로만 거른다. 행 → P-06 · 종목 칩 → P-01 · "전체 이벤트" = 칸 머리 링크. 오늘 일정 중요도 = 일정 해석 생산자의
+   * 선언 규칙 값(§24 — 이름 옆 작은 글자), 값이 없는 행은 칸마다 되풀이하지 않고 캘린더 탭에만 공백 표지로 둔다.
    */
   import { desk } from '../../../data/client.svelte';
   import type { CalendarRow } from '../../../data/briefing';
   import { currentError } from '../../../data/protocol';
+  import { say } from '../../../glossary';
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
@@ -90,7 +91,7 @@
               <span class="st tnum">{r.at ? kstHm(r.at) : '날짜만'}</span>
               <span class="sm">{r.market}</span>
               <span class="sk"><span class="dot k-{k.toLowerCase()}" aria-hidden="true"></span>{DOT_LABEL[k]}</span>
-              <span class="sx">{calendarTitle(r)}</span>
+              <span class="sx">{calendarTitle(r)}{#if r.importance}<span class="imp">{say('importance', r.importance, r.importance)}</span>{/if}</span>
               <span class="sv tnum">{calendarValue(r)}</span>
             </button>
           </li>
@@ -185,6 +186,13 @@
     color: var(--ink);
     text-decoration: underline;
     text-underline-offset: 3px;
+  }
+
+  .imp {
+    margin-left: 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    white-space: nowrap;
   }
 
   .st,

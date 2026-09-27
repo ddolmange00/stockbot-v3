@@ -82,17 +82,20 @@ export function generatedLine(generatedAt: string, nowMs: number, extra: string 
   return { tone: 'ok', text, tip: text };
 }
 
-/** [통합·국장·미장] 거르기 — 행의 `market` 으로만(통합 = 그대로). */
-export function byMarket<T extends { market: string | null }>(rows: readonly T[], market: BriefMarket): T[] {
-  return market === 'all' ? [...rows] : rows.filter((r) => r.market === market);
+/**
+ * [통합·국장·미장] 거르기 — 행의 `market`, 또는 생산자가 선언한 `markets`(§24 인물 = 발신처 등록부 — 두 시장이면 두 탭 모두)로만
+ * (통합 = 그대로). 화면이 시장을 추측하지 않는다.
+ */
+export function byMarket<T extends { market: string | null; markets?: readonly string[] }>(rows: readonly T[], market: BriefMarket): T[] {
+  return market === 'all' ? [...rows] : rows.filter((r) => r.market === market || (r.markets ?? []).includes(market));
 }
 
 /**
  * 국장·미장으로 거를 때 빠지는 "시장 미상"(`market: null`) 행 수 — 소리 없이 빼지 않고 "시장 미상 〈n〉건 — 통합에서 보임"으로
  * 알린다(§15 화면 규칙(검수 반영)). 통합이면 0.
  */
-export function unknownMarketCount<T extends { market: string | null }>(rows: readonly T[], market: BriefMarket): number {
-  return market === 'all' ? 0 : rows.filter((r) => r.market === null).length;
+export function unknownMarketCount<T extends { market: string | null; markets?: readonly string[] }>(rows: readonly T[], market: BriefMarket): number {
+  return market === 'all' ? 0 : rows.filter((r) => r.market === null && (r.markets ?? []).length === 0).length;
 }
 
 /** "시장 미상 〈n〉건 — 통합에서 보임"(n = 0 이면 null). */
