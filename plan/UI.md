@@ -1513,6 +1513,14 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 2026-09-27 반영: `ui.runtime_instrument.v1` 머리에 `current`(§16 기준가 블록 — 러너 id 중 기준가가 있는 첫 id) · `week52{basis:"COMPLETED_D1", sessions, complete, from_date, to_date, high, high_date, low, low_date, last_close, position_bp, position_blank_reason, blank_reason}`(러너 봉 저장소 완료 일봉 252 세션 — 분석 정본의 `high_252/low_252` 와 따로), 후보 행 `current`·`distance`, 보유 행 `valuation`. `gaps` 에서 `current_price`·`entry_distance_pct`·`unrealized_pnl`·`r_multiple` 가 빠졌다. `ui.symbol_quick.v1.bot.current` 도 같은 값. 화면: A2 카드 = 현재가(러너) + 진입·손절·목표까지 · A4 = 현재가(러너) · 52주 위치(러너, 정본 공백 줄 대신) · A5 = 평가 손익 · R. §17 `runner[]`(스캔 행·관심종목 행의 러너 합류)에도 `current`·`distance` 가 붙는다(D2 봇 상태 칸 툴팁).
 
+**1단 전 종목 분석(2026-09-28, 대표님 지시 "모든 종목 분석을 다 가지고 있어야지")** — 원천이 넷이 됐다. 화면 계약(`ui.instrument_overview.v1` 필드)은 그대로이고 `analysis` 에 `stage1` 하나가 늘었다.
+
+- 원천 = lake `data/lake/analysis` 의 `analysis_universe.v1`(종목·기준 세션마다 한 행: 가격·기술지표·52주·스윙·베타·낙폭·시총·PER/PBR+산출 근거·재무 요약·피오트로스키·구획 health/사유) · `analysis_evaluations.v1`(종목×지표 판정, `metric_evaluations.py` 규칙 판본 그대로 · 비교군 = 그 시장 전 종목) · `fundamental_periods.v1` · `instrument_reference.v1` · `analysis_deep.v1`(심층 분석 문서 — 구 `company_analysis/*.json` 을 바이트 그대로 옮긴 곳). 생산 = `scripts/ops/data_jobs/analysis_universe.py`(재고 + 일괄 원천 → SQLite 스테이징) → Rust `stock-analysis run`(적재 + 시장 한 번 계산).
+- 읽기 = 시장의 최신 `date=` 파티션을 세대마다 한 번 해독해 공유(`stock_analysis::read::UniverseCache`), 요청은 기호로 찾는다. 행을 `company_analysis.v1` 모양으로 **응답 때** 그리며(저장하지 않음) 1단이 다루지 않는 구획(공시·뉴스·수급·컨센서스·지배구조…)은 `UNSUPPORTED` + "요청하면 채움".
+- 심층 분석이 있으면 겹친다(`merge_deep`): 심층 구획은 심층 문서 그대로, 가격 묶음(스냅숏·기술지표·밸류·파생·시총)은 1단 세션 마감이 심층 가격 관측보다 늦을 때만 1단, 재무 묶음은 1단이 더 새 기간을 가질 때만 1단. 하나라도 가져오면 `analysis_id` 가 `<심층 id>+<1단 id>` 가 된다(심층 기준 저장 점수가 이 화면을 설명한다고 주장하지 않게). `analysis.stage1{price_from_stage1, financials_from_stage1, deep_analysis_id, …}` 가 어느 층에서 왔는지 말한다. overview `metric_evaluations` 는 1단 것(전 종목 섹터 비교).
+- 심층 문서 = JSON 파일과 lake `analysis_deep` 중 `pit_cutoff` 가 늦은 쪽(JSON 폴더는 심층 생산자가 lake 에 직접 쓰기 전까지의 스풀). `source.files` 에 `analysis_universe`(OK/MISSING/UNREADABLE)와 읽은 곳을 적는다.
+- 남은 공백: 1단 매물대·Value Area(Python 생산자만) · 우선주 괴리 · 1단 US 는 lake D1 이 명부 전 종목으로 채워진 뒤부터 가격·기술지표가 찬다(2026-09-28 백필 적재 중).
+
 ### 19.1 종목분석 생성 요청 `ui.analysis_request.v1` (2026-09-27)
 
 검색해 연 종목에 분석이 없거나(배치 대상 밖 — 예: 미장 INTC) 오래됐으면(`pit_cutoff` 20시간 초과 = 배치 `company_analysis --max-age-hours` 기본값) 데스크가 한 번 요청하고, 처리 작업이 만들면 페이지가 다시 받는다. **매매 명령이 아니다** — 계좌·주문·포지션·모드 없음, human pipe·§22 어휘와 무관.
@@ -1523,7 +1531,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | `POST /api/v1/analysis/request` `{market, symbol}` | 같은 모델 — `202` + `answer: CREATED`(새 요청) · `200` + `MERGED`(같은 종목이 대기·진행 중) |
 
 - **대기열 = SQLite** `data/state/analysis_requests.sqlite`(WAL, `meta.schema = analysis_requests.v1`) — 표 `requests`(시각은 UTC 마이크로초 정수) · `worker`(처리 작업의 마지막 확인 한 행). 스키마 문장은 Rust `analysis_request.rs::DDL` 과 작업 `analysis_requests.py::DDL` 이 같은 글이고(먼저 여는 쪽이 적용), 테스트가 골든(`tests/fixtures/analysis_request/golden/analysis_requests_schema.sql`)으로 둘을 맞춘다. 부분 유일 색인이 종목당 대기·진행 요청을 하나로 묶고, POST 는 `BEGIN IMMEDIATE` 한 트랜잭션에서 합치기·상한·삽입을 정한다.
-- **보안** = §22 POST 규칙 재사용: 루프백 Host · `Origin` = 이 서버 · `application/json` · `X-Desk-Token`(§22 와 같은 프로세스 토큰 — 이 모델 GET 에도 실림) · 접속 프로세스의 Windows 사용자 = 배포 운영자 SID(명령 통로 없으면 이 서버 자신의 사용자) · 본문 512B · 분당 12회 · 대기 30건. 기호는 분석 생산자 문법(국장 숫자 6자리 · 미장 대문자 1–6자, `.`·`-`) — 밖이면 422(GET 은 200 + `requestable: false` + 사유).
+- **보안** = §22 POST 규칙 재사용: 루프백 Host · `Origin` = 이 서버 · `application/json` · `X-Desk-Token`(§22 와 같은 프로세스 토큰 — 이 모델 GET 에도 실림) · 접속 프로세스 사용자 확인 없음(매매 명령 아님 · 폰은 tailnet 프록시 계정으로 들어옴 — 리드 판단 2026-09-27) · 본문 512B · 분당 12회 · 대기 30건. 기호는 분석 생산자 문법(국장 숫자 6자리 · 미장 대문자 1–6자, `.`·`-`) — 밖이면 422(GET 은 200 + `requestable: false` + 사유).
 - **만료** — 72시간 안에 끝나지 않은 요청은 `EXPIRED`(작업이 더 잡지 않음, 다음 POST 가 표시하고 새로 받는다).
 - **처리 작업** `scripts/ops/data_jobs/analysis_requests.py`: 만료 표시 → 다음 요청(`RUNNING` 잔여 먼저, 그다음 오래된 `QUEUED`)을 잡아 `RUNNING` → `write_deep_sections`(결과를 만들고 저장하는 **유일한 자리** — 지금은 배치와 같은 생산자 `analyze_once`/`analyze_us_once` 가 종목분석 정본을 쓰고 그 종목만 `company_analysis_scores` 를 다시 계산; 심층 구획이 새 저장소로 옮겨 가면 이 함수만 바뀐다) → `DONE`(+ 분석 id) / `FAILED`(+ 사용자 말 사유). 빈 대기열은 `worker` 행만 쓰고 로그 없이 끝난다.
 - **화면**(종목분석 머리 한 줄): 서버가 `needs_request` 이고 요청 전이면 저절로 한 번 요청(세션 안 같은 종목 중복 없음 · 실패 뒤에는 저절로 다시 보내지 않음) → "분석 생성 중 · 대기 N번째"(처리 작업이 3분 넘게 확인되지 않으면 서버 사유 덧붙임) / "분석 생성 중 · 시작 hh:mm" → `DONE` 이 되면 개요·탭 모델을 다시 받는다. 실패 = "분석 생성 실패 — 사유" + [다시 요청]. 대기·진행 중에는 3초마다 다시 묻는다(보이지 않는 탭은 쉼).

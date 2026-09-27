@@ -37,15 +37,15 @@ import math
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _refdata as rd  # noqa: E402  (sys.path: <repo>/python, <repo>)
-from _common import (  # noqa: E402
+import _refdata as rd
+from _common import (
     EXIT_FENCED,
     EXIT_OK,
     EXIT_USAGE,
@@ -212,7 +212,10 @@ def kr_collect(
     client: Any = None,
 ) -> dict[str, int]:
     from stockbot.analysis import universe_inputs as ui
-    from stockbot.markets.kr.sources.kis_sector_master import load_cached_taxonomy, load_value_master_cache
+    from stockbot.markets.kr.sources.kis_sector_master import (
+        load_cached_taxonomy,
+        load_value_master_cache,
+    )
     from stockbot.shared.utils.atomic_json import read_json_or_none
 
     counts: dict[str, int] = {}
