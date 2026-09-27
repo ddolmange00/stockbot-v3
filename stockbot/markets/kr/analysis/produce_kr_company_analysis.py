@@ -495,6 +495,10 @@ def produce_kr_company_analysis(
     # 같이 부르므로, 첫 호출만 원천을 부르고 나머지는 그 값(또는 같은 예외)을 기다린다.
     profile_lock = threading.Lock()
     kis_market_lock = threading.Lock()
+    # 시세 구획의 첫 단계(현재가·일봉) 메모 — 일봉 마지막 거래일만 필요한 구획이 분봉 처리를 기다리지
+    # 않게 따로 둔다(``_daily_stage``).
+    daily_stage: dict[str, object] = {}
+    daily_stage_lock = threading.Lock()
 
     def company_profile() -> DartCompanyProfile | None:
         with profile_lock:
@@ -1032,6 +1036,79 @@ def produce_kr_company_analysis(
             tuple(lake_sessions[date].revision for date in sorted(lake_sessions)),
         )
 
+    def _daily_stage(
+        inner: CompanyAnalysisRequest,
+    ) -> tuple[dict, float, tuple, list[dict]]:
+        """현재가 + 일봉(= 시세 구획의 첫 단계) — 메모. 일봉의 마지막 거래일만 필요한 구획(투자자
+        분해·신용잔고)은 이것만 기다린다: 분봉·차트 저장까지 끝나기를 기다릴 이유가 없다."""
+        with daily_stage_lock:
+            cached_error = daily_stage.get("error")
+            if isinstance(cached_error, Exception):
+                raise cached_error
+            if "value" in daily_stage:
+                return daily_stage["value"]
+            try:
+                price_payload = quote_client.query(
+                    tr_id=quote_client.config.tr_ids.price,
+                    path=_PRICE_PATH,
+                    params={"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": inner.symbol},
+                )
+                price_output = price_payload.get("output")
+                if not isinstance(price_output, dict):
+                    raise RuntimeError("KIS current-price output is not an object")
+                price = _positive_number(price_output.get("stck_prpr"), "stck_prpr")
+                # 같은 응답에 이미 들어 있는 주식수·자본금·액면가·PBR(추가 콜 0).
+                # ``pbr`` = 종목검색·HTS 통상값 → valuation 주값(KIS). 자체 재무 BPS 폴백 분모용
+                # 주식수도 같은 스냅샷에서 온다.
+                start = (now_kst - timedelta(days=_DAILY_LOOKBACK_DAYS)).strftime("%Y%m%d")
+                end = now_kst.strftime("%Y%m%d")
+                daily_pages: list[dict] = []
+
+                def fetch_daily_page(page_start: str, page_end: str) -> dict:
+                    payload = quote_client.query(
+                        tr_id=quote_client.config.tr_ids.daily_chart,
+                        path=DAILY_CHART_PATH,
+                        params=build_daily_chart_params(
+                            inner.symbol,
+                            start_yyyymmdd=page_start,
+                            end_yyyymmdd=page_end,
+                        ),
+                    )
+                    daily_pages.append(payload if isinstance(payload, dict) else {})
+                    return payload
+
+                # 지난 분석이 저장한 같은 원천의 750봉이 있으면 최신 1페이지만 받고, 겹치는 봉이 전부
+                # 같을 때(수정주가 재산출 없음) 그보다 오래된 봉을 저장본에서 잇는다(8콜 → 1콜).
+                # 어긋나면 전처럼 전부 받는다(``extend_with_stored_daily``).
+                bars = None
+                stored_daily = _stored_series(chart_store, "KR", inner.symbol, "1d")
+                if stored_daily is not None:
+                    recent = fetch_daily_history(
+                        fetch_daily_page,
+                        start_yyyymmdd=start,
+                        end_yyyymmdd=end,
+                        target_bars=_DAILY_TARGET_BARS,
+                        max_pages=1,
+                    )
+                    bars = extend_with_stored_daily(
+                        recent, stored_daily, source=_DAILY_SOURCE, target_bars=_DAILY_TARGET_BARS,
+                    )
+                if bars is None:
+                    bars = tuple(fetch_daily_history(
+                        fetch_daily_page,
+                        start_yyyymmdd=start,
+                        end_yyyymmdd=end,
+                        target_bars=_DAILY_TARGET_BARS,
+                        max_pages=_DAILY_MAX_PAGES,
+                    ))
+                if not bars:
+                    raise RuntimeError("KIS daily history returned no usable bars")
+            except Exception as exc:
+                daily_stage["error"] = exc
+                raise
+            daily_stage["value"] = (price_output, price, bars, daily_pages)
+            return daily_stage["value"]
+
     def load_kis_market(
         inner: CompanyAnalysisRequest,
     ) -> tuple[SectionLoad[MarketSnapshot], float | None, str | None]:
@@ -1048,63 +1125,9 @@ def produce_kr_company_analysis(
         if isinstance(cached_result, tuple):
             return cached_result
         try:
-            price_payload = quote_client.query(
-                tr_id=quote_client.config.tr_ids.price,
-                path=_PRICE_PATH,
-                params={"FID_COND_MRKT_DIV_CODE": "J", "FID_INPUT_ISCD": inner.symbol},
-            )
-            price_output = price_payload.get("output")
-            if not isinstance(price_output, dict):
-                raise RuntimeError("KIS current-price output is not an object")
-            price = _positive_number(price_output.get("stck_prpr"), "stck_prpr")
-            # 같은 응답에 이미 들어 있는 주식수·자본금·액면가·PBR(추가 콜 0).
-            # ``pbr`` = 종목검색·HTS 통상값 → valuation 주값(KIS). 자체 재무 BPS 폴백 분모용
-            # 주식수도 같은 스냅샷에서 온다.
+            price_output, price, bars, daily_pages = _daily_stage(inner)
             listed_shares = _optional_positive_number(price_output.get("lstn_stcn"))
             reference_pbr = _optional_positive_number(price_output.get("pbr"))
-            start = (now_kst - timedelta(days=_DAILY_LOOKBACK_DAYS)).strftime("%Y%m%d")
-            end = now_kst.strftime("%Y%m%d")
-            daily_pages: list[dict] = []
-
-            def fetch_daily_page(page_start: str, page_end: str) -> dict:
-                payload = quote_client.query(
-                    tr_id=quote_client.config.tr_ids.daily_chart,
-                    path=DAILY_CHART_PATH,
-                    params=build_daily_chart_params(
-                        inner.symbol,
-                        start_yyyymmdd=page_start,
-                        end_yyyymmdd=page_end,
-                    ),
-                )
-                daily_pages.append(payload if isinstance(payload, dict) else {})
-                return payload
-
-            # 지난 분석이 저장한 같은 원천의 750봉이 있으면 최신 1페이지만 받고, 겹치는 봉이 전부
-            # 같을 때(수정주가 재산출 없음) 그보다 오래된 봉을 저장본에서 잇는다(8콜 → 1콜).
-            # 어긋나면 전처럼 전부 받는다(``extend_with_stored_daily``).
-            bars = None
-            stored_daily = _stored_series(chart_store, "KR", inner.symbol, "1d")
-            if stored_daily is not None:
-                recent = fetch_daily_history(
-                    fetch_daily_page,
-                    start_yyyymmdd=start,
-                    end_yyyymmdd=end,
-                    target_bars=_DAILY_TARGET_BARS,
-                    max_pages=1,
-                )
-                bars = extend_with_stored_daily(
-                    recent, stored_daily, source=_DAILY_SOURCE, target_bars=_DAILY_TARGET_BARS,
-                )
-            if bars is None:
-                bars = tuple(fetch_daily_history(
-                    fetch_daily_page,
-                    start_yyyymmdd=start,
-                    end_yyyymmdd=end,
-                    target_bars=_DAILY_TARGET_BARS,
-                    max_pages=_DAILY_MAX_PAGES,
-                ))
-            if not bars:
-                raise RuntimeError("KIS daily history returned no usable bars")
             # W3-T3: 이 창에 **있어야 할 거래일** 대비 실제 봉을 센다. 캘린더가 한 날이라도 모르면
             # expected 는 None 이고 그때 verdict 는 UNKNOWN 이다(온전한 것으로 접지 않는다).
             daily_integrity = daily_series_integrity(
@@ -1230,13 +1253,17 @@ def produce_kr_company_analysis(
         투자자 분해 TR 은 휴장일 날짜로 부르면 실패한다(실측 ``rt_cd=2 OPSQ2001``). 달력 오늘을
         그냥 넘기면 주말·공휴일 분석에서 수급 축이 통째로 사라지므로, 같은 revision 이 쓰는 봉의
         마지막 날짜를 쓴다. 일봉을 못 받은 경우에만 PIT 커토프 날짜로 물러선다.
+
+        일봉 단계(``_daily_stage``)만 기다린다 — 시세 구획의 분봉·차트 저장이 끝나기 전에 수급·신용
+        조회가 시작된다(같은 봉 = 같은 날짜). 후보 pin 경로(``market_loader`` 주입)는 이 구획들을 켜지
+        않는다.
         """
         try:
-            series = load_kis_market(inner)[0].chart_series
+            bars = _daily_stage(inner)[2]
         except Exception:
-            series = None
-        if series is not None and series.bars:
-            return series.bars[-1].date.replace("-", "")
+            bars = ()
+        if bars:
+            return bars[-1].date
         return cutoff_kst.strftime("%Y%m%d")
 
     def consensus_loader(inner: CompanyAnalysisRequest):
