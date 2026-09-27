@@ -2548,6 +2548,101 @@ fn a_restarted_execd_prices_a_resting_order_exactly_as_the_uninterrupted_one() {
     assert!(reports.iter().all(|report| report.refused.is_empty()));
 }
 
+/// The whole-book reconcile — the Shadow venue's answer to "reconcile pending
+/// broker state" — finds execd's book and the venue's in agreement through an
+/// order's life (empty, working, filled) and after a restart seats the book
+/// back; and it names every disagreement when one book lacks what the other
+/// holds: the order, its position and the account's cash.
+#[test]
+fn the_whole_book_reconcile_agrees_through_an_orders_life_and_names_what_one_book_lacks() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        through_tape(INSTRUMENT),
+    );
+    let mut driver = driver(&rig.lake);
+    let judge = |rig: &mut Rig, driver: &ExecdDriver| {
+        let book = rig.execd().execution_book().unwrap();
+        driver.reconcile_book(&book).unwrap()
+    };
+    rig.tick(&mut driver, sec(2));
+    let empty = judge(&mut rig, &driver);
+    assert!(empty.matched(), "{:?}", empty.divergences);
+    assert_eq!(
+        (empty.accounts, empty.orders, empty.working, empty.positions),
+        (1, 0, 0, 0)
+    );
+
+    rig.enter(&instrument(), &["int-book"], LIMIT);
+    rig.tick(&mut driver, sec(5) + 500_000_000);
+    assert_eq!(rig.order_state("int-book"), "ACK");
+    let working = judge(&mut rig, &driver);
+    assert!(working.matched(), "{:?}", working.divergences);
+    assert_eq!(
+        (working.orders, working.working, working.positions),
+        (1, 1, 1)
+    );
+
+    for second in 6..=9 {
+        rig.tick(&mut driver, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-book"), "FILLED");
+    let filled = judge(&mut rig, &driver);
+    assert!(filled.matched(), "{:?}", filled.divergences);
+    assert_eq!((filled.orders, filled.working, filled.positions), (1, 0, 1));
+
+    // A restarted venue seats execd's book back on its first tick.
+    let mut restarted = self::driver(&rig.lake);
+    let lost = judge(&mut rig, &restarted);
+    assert!(!lost.matched());
+    assert_eq!(lost.divergences.len(), 3, "{:?}", lost.divergences);
+    assert_eq!(
+        lost.divergences[0],
+        "order int-book: execd holds it (FILLED), the venue does not"
+    );
+    assert_eq!(
+        lost.divergences[1],
+        format!("position {ACCOUNT}/{INSTRUMENT}: execd {SHARES} vs venue 0")
+    );
+    // Execd's cash is the opening less the fill's notional and fee.
+    let paid = SHARES * LIMIT;
+    let cash = &lost.divergences[2];
+    assert!(
+        cash.starts_with(&format!("cash {ACCOUNT}: execd "))
+            && cash.ends_with(&format!(" vs venue {OPENING} (raw, scale 0)")),
+        "{cash}"
+    );
+    let execd_cash: i64 = cash
+        .trim_start_matches(&format!("cash {ACCOUNT}: execd "))
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        execd_cash <= OPENING - paid && execd_cash > OPENING - paid - FEE_BUDGET,
+        "{cash}"
+    );
+    rig.tick(&mut restarted, sec(11));
+    let seated = judge(&mut rig, &restarted);
+    assert!(seated.matched(), "{:?}", seated.divergences);
+
+    // Execd without the order the venue holds: named the other way round.
+    let blind = restarted.reconcile_book(&[]).unwrap();
+    assert_eq!(
+        blind.divergences[0],
+        "order int-book: the venue holds it (FILLED), execd does not"
+    );
+    assert_eq!(
+        blind.divergences[1],
+        format!("position {ACCOUNT}/{INSTRUMENT}: execd 0 vs venue {SHARES}")
+    );
+    assert!(
+        blind.divergences[2].starts_with(&format!("cash {ACCOUNT}: execd {OPENING} vs venue "))
+    );
+}
+
 /// An order preflight refused never reached the venue; the venue's complete
 /// answer rightly omits it, and the instrument's truth stays `MATCHED`.
 #[test]

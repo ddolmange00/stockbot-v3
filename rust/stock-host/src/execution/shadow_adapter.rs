@@ -363,6 +363,39 @@ impl AccountObservation {
     }
 }
 
+/// Execd's book against the Shadow venues' — what the broker reconcile of the
+/// §10 shutdown and of execd's readiness is in Shadow, where the venue's book
+/// is the broker's ([`ShadowExecutionAdapter::reconcile_book`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct BookReconcile {
+    /// Accounts whose cash was compared.
+    pub accounts: usize,
+    /// Orders that reached the broker (a broker order id in either book).
+    pub orders: usize,
+    /// Of those, orders the venue still works.
+    pub working: usize,
+    /// `(account, instrument)` positions compared.
+    pub positions: usize,
+    /// Every disagreement, named. Empty: the books agree.
+    pub divergences: Vec<String>,
+}
+
+impl BookReconcile {
+    /// Whether the books agree.
+    pub fn matched(&self) -> bool {
+        self.divergences.is_empty()
+    }
+
+    /// Adds another venue's comparison: counts summed, divergences appended.
+    pub fn absorb(&mut self, other: BookReconcile) {
+        self.accounts += other.accounts;
+        self.orders += other.orders;
+        self.working += other.working;
+        self.positions += other.positions;
+        self.divergences.extend(other.divergences);
+    }
+}
+
 /// The account axes of the KR `order-cash` body that no [`OrderIntent`] carries.
 ///
 /// `CANO` and `ACNT_PRDT_CD` are broker account identity. This adapter never
@@ -1221,6 +1254,193 @@ impl ShadowExecutionAdapter {
         })
     }
 
+    /// Execd's whole book against this venue's, for the accounts this venue
+    /// books: every order either side says reached the broker, every
+    /// `(account, instrument)` position and every account's cash
+    /// ([`BookReconcile`]).
+    ///
+    /// This is the venue's answer to "reconcile pending broker state" (§10):
+    /// in Shadow the venue's book is the broker's, so the comparison is made
+    /// against it, and every disagreement is named rather than counted as
+    /// agreement.
+    ///
+    /// * **Orders** — an order is the broker's once it carries a broker order
+    ///   id. Each one held by both books must agree on state, filled and
+    ///   cancelled quantity and the fills (ids and facts); one held by only
+    ///   one book is a divergence. An order execd has moved to
+    ///   `PENDING_CANCEL` that the venue still works is a cancel the venue has
+    ///   not been asked yet, not a disagreement, and it stays counted as
+    ///   working.
+    /// * **Positions** — the venue's net fills per pair against the net of
+    ///   execd's records.
+    /// * **Cash** — the account's opening moved by each book's own fills: the
+    ///   venue's reported fills against execd's fill ledgers (notional and fee).
+    ///
+    /// Orders of an account this venue does not book are not this venue's to
+    /// judge.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for an amount that leaves `i64` or an
+    /// execd fill without a fee.
+    pub fn reconcile_book(&self, execd: &[BookedOrder]) -> Result<BookReconcile, DomainError> {
+        let mut report = BookReconcile {
+            accounts: self.accounts.len(),
+            ..BookReconcile::default()
+        };
+        let mut held: BTreeMap<&str, &OrderRecord> = BTreeMap::new();
+        for booked in execd {
+            let intent = booked.record.intent();
+            if self.accounts.contains_key(intent.account_id()) && booked.record.order_id().is_some()
+            {
+                held.insert(intent.intent_id(), &booked.record);
+            }
+        }
+        for (intent_id, simulated) in &self.book {
+            if !self.accounts.contains_key(&simulated.account_id)
+                || simulated.record.order_id().is_none()
+            {
+                continue;
+            }
+            report.orders += 1;
+            let venue = &simulated.record;
+            if !venue.state().is_terminal() {
+                report.working += 1;
+            }
+            let Some(record) = held.remove(intent_id.as_str()) else {
+                report.divergences.push(format!(
+                    "order {intent_id}: the venue holds it ({}), execd does not",
+                    venue.state().code()
+                ));
+                continue;
+            };
+            let cancel_asked = record.state() == OrderState::PendingCancel
+                && !venue.state().is_terminal()
+                && venue.state() != OrderState::PendingCancel;
+            if record.state() != venue.state() && !cancel_asked {
+                report.divergences.push(format!(
+                    "order {intent_id}: execd {} vs venue {}",
+                    record.state().code(),
+                    venue.state().code()
+                ));
+            }
+            if record.order_id() != venue.order_id() {
+                report.divergences.push(format!(
+                    "order {intent_id}: broker order id differs between the books"
+                ));
+            }
+            if record.cumulative_filled() != venue.cumulative_filled()
+                || record.cancelled() != venue.cancelled()
+            {
+                report.divergences.push(format!(
+                    "order {intent_id}: execd filled {} cancelled {} vs venue filled {} cancelled {}",
+                    record.cumulative_filled().raw(),
+                    record.cancelled().raw(),
+                    venue.cumulative_filled().raw(),
+                    venue.cancelled().raw()
+                ));
+            }
+            if record.fills() != venue.fills() {
+                report.divergences.push(format!(
+                    "order {intent_id}: execd holds {} fills, the venue {} or with other facts",
+                    record.fills().len(),
+                    venue.fills().len()
+                ));
+            }
+        }
+        for (intent_id, record) in held {
+            report.orders += 1;
+            report.divergences.push(format!(
+                "order {intent_id}: execd holds it ({}), the venue does not",
+                record.state().code()
+            ));
+        }
+
+        // Positions: every pair either book has an order on.
+        let mut execd_net: BTreeMap<(&str, &str), (&InstrumentId, i64)> = BTreeMap::new();
+        for booked in execd {
+            let intent = booked.record.intent();
+            if !self.accounts.contains_key(intent.account_id()) {
+                continue;
+            }
+            let filled = booked.record.cumulative_filled().raw();
+            let (_, net) = execd_net
+                .entry((intent.account_id(), intent.instrument_id().as_str()))
+                .or_insert((intent.instrument_id(), 0));
+            *net = match intent.side() {
+                Side::Buy => net.checked_add(filled),
+                Side::Sell => net.checked_sub(filled),
+            }
+            .ok_or_else(|| refuse("reconcile.position", "net quantity left i64"))?;
+        }
+        for simulated in self.book.values() {
+            if self.accounts.contains_key(&simulated.account_id) {
+                execd_net
+                    .entry((simulated.account_id.as_str(), simulated.instrument.as_str()))
+                    .or_insert((&simulated.instrument, 0));
+            }
+        }
+        for ((account_id, _), (instrument, net)) in execd_net {
+            report.positions += 1;
+            let venue = self.position(account_id, instrument)?;
+            if venue.raw() != net || venue.scale() != 0 {
+                report.divergences.push(format!(
+                    "position {account_id}/{}: execd {net} vs venue {}",
+                    instrument.as_str(),
+                    venue.raw()
+                ));
+            }
+        }
+
+        // Cash: the opening moved by each book's own fills.
+        for (account_id, opening) in &self.accounts {
+            let scale = opening.scale();
+            let mut venue = opening.raw();
+            for simulated in self.book.values() {
+                if &simulated.account_id != account_id {
+                    continue;
+                }
+                let side = simulated.record.intent().side();
+                for fill in &simulated.fills {
+                    venue = cash_after(venue, side, fill.qty, fill.price, fill.fee, scale)?;
+                }
+            }
+            let mut held_cash = opening.raw();
+            for booked in execd {
+                let intent = booked.record.intent();
+                if intent.account_id() != account_id {
+                    continue;
+                }
+                let ledger = booked.record.fills();
+                for fill_id in ledger.ids() {
+                    let Some(facts) = ledger.get(fill_id) else {
+                        continue;
+                    };
+                    let fee = facts.fee().ok_or_else(|| {
+                        refuse(
+                            "reconcile.cash",
+                            format!("{} holds a fill without a fee", intent.intent_id()),
+                        )
+                    })?;
+                    held_cash = cash_after(
+                        held_cash,
+                        intent.side(),
+                        facts.qty(),
+                        facts.price(),
+                        fee,
+                        scale,
+                    )?;
+                }
+            }
+            if venue != held_cash {
+                report.divergences.push(format!(
+                    "cash {account_id}: execd {held_cash} vs venue {venue} (raw, scale {scale})"
+                ));
+            }
+        }
+        Ok(report)
+    }
+
     /// The latest observation at or before `now_ns`, or a refusal.
     fn snapshot_at(
         &self,
@@ -1403,6 +1623,27 @@ fn amount_at(price: Price, qty: Qty, scale: u8) -> Result<i64, DomainError> {
         .checked_mul(qty.raw())
         .ok_or_else(|| refuse("account.notional", "notional left i64"))?;
     Ok(Money::new(raw, price.scale())?.normalize_to(scale)?.raw())
+}
+
+/// `balance` after one fill: a BUY pays its notional, a SELL receives it, and
+/// both pay the fee — the rule [`ShadowExecutionAdapter::account`] books cash
+/// by.
+fn cash_after(
+    balance: i64,
+    side: Side,
+    qty: Qty,
+    price: Price,
+    fee: Money,
+    scale: u8,
+) -> Result<i64, DomainError> {
+    let notional = amount_at(price, qty, scale)?;
+    let fee = fee.normalize_to(scale)?.raw();
+    match side {
+        Side::Buy => balance.checked_sub(notional),
+        Side::Sell => balance.checked_add(notional),
+    }
+    .and_then(|balance| balance.checked_sub(fee))
+    .ok_or_else(|| refuse("reconcile.cash", "the balance left i64"))
 }
 
 /// Renders a fixed-point price the way the KIS body states it.

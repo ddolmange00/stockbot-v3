@@ -422,6 +422,25 @@ impl Managed {
         self.field("lifecycle_state").and_then(Value::as_str)
     }
 
+    /// Where the child stands in its §10 shutdown, from its last snapshot:
+    /// `CODE next STEP held: why` (`Snapshot::shutdown_hold`), or its state
+    /// when it owes no step.
+    fn shutdown_position(&self) -> String {
+        let mut said = self.child.code().to_string();
+        if let Some(step) = self.field("next_shutdown_step").and_then(Value::as_str) {
+            said.push_str(" next ");
+            said.push_str(step);
+        } else if let Some(state) = self.lifecycle_state() {
+            said.push(' ');
+            said.push_str(state);
+        }
+        if let Some(hold) = self.field("shutdown_hold").and_then(Value::as_str) {
+            said.push_str(" held: ");
+            said.push_str(hold);
+        }
+        said
+    }
+
     fn execution_connected(&self) -> bool {
         self.field("execution_connected") == Some(&Value::Bool(true))
     }
@@ -1042,10 +1061,17 @@ impl Supervisor {
             let settled = self.services.iter().all(Managed::settled);
             if settled || expired {
                 if !settled {
+                    let unsettled: Vec<String> = self
+                        .services
+                        .iter()
+                        .filter(|s| !s.settled())
+                        .map(Managed::shutdown_position)
+                        .collect();
                     self.fault = Some(format!(
                         "pending work did not settle within {}ms; STOP issued and the services \
-                         keep refusing to release until it does",
-                        self.config.stop_timeout_ms
+                         keep refusing to release until it does [{}]",
+                        self.config.stop_timeout_ms,
+                        unsettled.join("; ")
                     ));
                 }
                 // Only execd: the runtime stops on its own audited command, and
@@ -1060,15 +1086,15 @@ impl Supervisor {
             return Ok(());
         }
         if expired && self.services.iter().any(|s| s.running.is_some()) {
-            let stuck: Vec<&str> = self
+            let stuck: Vec<String> = self
                 .services
                 .iter()
                 .filter(|s| s.running.is_some())
-                .map(|s| s.child.code())
+                .map(Managed::shutdown_position)
                 .collect();
             let message = format!(
                 "{} did not exit within {}ms of STOP",
-                stuck.join(", "),
+                stuck.join("; "),
                 self.config.stop_timeout_ms
             );
             self.fault = Some(message);

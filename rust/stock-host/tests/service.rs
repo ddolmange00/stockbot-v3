@@ -1098,10 +1098,24 @@ fn execd_shutdown_needs_pending_broker_safety_and_real_reconcile_evidence() {
         host.snapshot().next_shutdown_step,
         Some(ShutdownStep::ReconcilePendingBroker)
     );
+    assert!(
+        host.snapshot()
+            .shutdown_hold
+            .is_some_and(|hold| hold.starts_with("PENDING_WORK: 1 orders")),
+        "{:?}",
+        host.snapshot().shutdown_hold
+    );
     db.execute("UPDATE execution_reconcile SET resolved_at_ns=1", [])
         .unwrap();
     host.tick(now(5), Vec::new(), true).unwrap();
     assert_ne!(lease_pid(&db), 0); // resolved local row is not proof of broker truth
+    assert_eq!(
+        host.snapshot().shutdown_hold.as_deref(),
+        Some(
+            "BROKER_RECONCILE_NOT_MET: CREDENTIAL_HEALTH (no statement); BROKER_READ (no \
+             statement); RECONCILE (no statement)"
+        )
+    );
     for time in 6..10 {
         host.tick(
             now(time),
@@ -1111,7 +1125,174 @@ fn execd_shutdown_needs_pending_broker_safety_and_real_reconcile_evidence() {
         .unwrap();
     }
     assert_eq!(host.snapshot().lifecycle_state, S::Stopped);
+    assert_eq!(host.snapshot().shutdown_hold, None);
     assert_eq!(lease_pid(&db), 0);
+}
+
+/// The runtime drains and stops before execd (the supervisor mirrors its
+/// drain), so a broker-truth restatement execd sent as it left is never
+/// acknowledged. While the runtime is connected every unacknowledged frame
+/// holds execd's drain; once it is gone only a frame that carries more than a
+/// restatement does — an execution event — and so does a reconcile that names
+/// a divergence. With neither, execd reconciles, persists, releases its lease
+/// and stops, and the restatement stays in its outbox for the next handshake.
+#[test]
+fn execd_drain_is_held_by_handoff_and_divergence_but_not_by_a_restatement_nobody_can_ack() {
+    let dir = Temp::new();
+    let mut runtime = dir.open(K::Runtime, 0);
+    let mut execd = dir.open(K::Execd, 0);
+    connect(&mut runtime, &mut execd, 1);
+    let instrument = InstrumentId::new("KR:005930").unwrap();
+    execd
+        .reconcile_execution(
+            stock_host::execution::ReconcileObservation {
+                observation_id: "obs-1".into(),
+                account_id: "KR-ACCT-1".into(),
+                instrument_id: instrument,
+                observed_at_ns: now(2).unix_ns,
+                valid_until_ns: now(2).unix_ns + 1_000,
+                position_qty: Some(Qty::new(0, 0).unwrap()),
+                orders: Vec::new(),
+                scope: stock_host::execution::ObservationScope::AllOrders,
+            },
+            now(2),
+        )
+        .unwrap();
+    assert_eq!(
+        execd.snapshot().unacked_frames,
+        1,
+        "the restatement is in flight"
+    );
+    // An execution event in flight beside it, as a frame execd committed.
+    let event = serde_json::to_vec(&Wire::ExecutionUpdate {
+        update: Box::new(stock_host::execution::ExecutionUpdate {
+            event_id: "evt-1".into(),
+            intent_id: "int-1".into(),
+            expected_revision: 0,
+            event: stock_execution::OrderEvent::Unknown {
+                reason: "in flight".into(),
+            },
+            occurred_at_ns: now(2).unix_ns,
+            preflight: None,
+        }),
+    })
+    .unwrap();
+    let frame = stock_ipc::Frame::new(stock_ipc::Channel::Execution, 2, &event).unwrap();
+    let db = dir.db(K::Execd);
+    db.execute(
+        "INSERT INTO ipc_outbox(channel,session_id,seq,frame,created_at_ns) \
+         VALUES ('EXECUTION','test-session',?1,?2,2)",
+        rusqlite::params![2_u64.to_be_bytes().to_vec(), encode(&frame)],
+    )
+    .unwrap();
+    let met = |time| evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time);
+    for time in 3..6 {
+        execd.tick(now(time), met(time), true).unwrap();
+    }
+    let held = execd.snapshot();
+    assert_eq!(
+        held.next_shutdown_step,
+        Some(ShutdownStep::ReconcilePendingBroker)
+    );
+    assert_eq!(
+        held.shutdown_hold.as_deref(),
+        Some("UNACKED_HANDOFF: 2 execution frames the peer has not acknowledged"),
+        "the runtime is connected: it is there to take both"
+    );
+
+    execd
+        .disconnect(now(6), "EXECUTION_PEER_UNAVAILABLE")
+        .unwrap();
+    execd.tick(now(7), met(7), true).unwrap();
+    assert_eq!(
+        execd.snapshot().shutdown_hold.as_deref(),
+        Some("UNACKED_HANDOFF: 1 execution frames the peer has not acknowledged"),
+        "the runtime is gone: the execution event still holds, the restatement does not"
+    );
+
+    // The event was acknowledged before the runtime left; the reconcile now
+    // names a divergence, and that is what the drain reports.
+    db.execute(
+        "UPDATE ipc_outbox SET acked_at_ns=7 WHERE seq=?1",
+        [2_u64.to_be_bytes().to_vec()],
+    )
+    .unwrap();
+    let mut diverged = evidence(&[C::CredentialHealth, C::BrokerRead], 8);
+    diverged.push(
+        ConditionStatement::new(
+            C::Reconcile,
+            ConditionStatus::NotMet,
+            EvidenceRef::new(
+                "SHADOW_BOOK_DIVERGED at 8: 1 divergences: position KR-ACCT-1/KR:005930: \
+                 execd 0 vs venue 10",
+            )
+            .unwrap(),
+            now(8).unix_ns,
+        )
+        .unwrap(),
+    );
+    execd.tick(now(8), diverged, true).unwrap();
+    let hold = execd.snapshot().shutdown_hold.unwrap();
+    assert!(
+        hold.starts_with("BROKER_RECONCILE_NOT_MET: RECONCILE (SHADOW_BOOK_DIVERGED at 8"),
+        "{hold}"
+    );
+    assert!(hold.contains("execd 0 vs venue 10"), "{hold}");
+    assert_ne!(lease_pid(&db), 0);
+
+    for time in 9..13 {
+        execd.tick(now(time), met(time), true).unwrap();
+    }
+    assert_eq!(execd.snapshot().lifecycle_state, S::Stopped);
+    assert_eq!(execd.snapshot().shutdown_hold, None);
+    assert_eq!(lease_pid(&db), 0);
+    let kept: i64 = db
+        .query_row(
+            "SELECT count(*) FROM ipc_outbox WHERE acked_at_ns IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kept, 1,
+        "the restatement stays durable for the next handshake"
+    );
+}
+
+/// A producer stamps its statements with the wall reading; the host stamps its
+/// own refusal from its monotonic projection. When the wall runs ahead of the
+/// projection, the host's `CREDENTIAL_HEALTH` refusal still overrides the
+/// producer's statement — it used to be refused as an older observation, and
+/// that refusal fenced the service.
+#[test]
+fn the_hosts_credential_refusal_overrides_a_producer_statement_stamped_ahead_of_it() {
+    let dir = Temp::new();
+    stock_host::safety::select_rust(&dir.0, &dir.0).unwrap();
+    // No host sample: host safety is unverified, so the host refuses credentials.
+    let mut execd =
+        HostService::open(&dir.0, K::Execd, "test-session", now(0), policy(), 80).unwrap();
+    let ahead = Time {
+        monotonic_ns: 5,
+        unix_ns: now(5).unix_ns + 500,
+    };
+    let stated = vec![
+        ConditionStatement::new(
+            C::CredentialHealth,
+            ConditionStatus::Met,
+            EvidenceRef::new("producer: no broker credential is used").unwrap(),
+            ahead.unix_ns,
+        )
+        .unwrap(),
+    ];
+    let snapshot = execd.tick(ahead, stated, false).unwrap();
+    assert!(!snapshot.fenced, "{:?}", snapshot.fault);
+    let credential = snapshot
+        .readiness
+        .iter()
+        .find(|s| s.condition() == C::CredentialHealth)
+        .unwrap();
+    assert_eq!(credential.status(), ConditionStatus::NotMet);
+    assert_eq!(credential.observed_at_ns(), ahead.unix_ns);
 }
 
 #[test]

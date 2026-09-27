@@ -441,6 +441,34 @@ fn command(audited: Audited, args: &Args, config: &Config) -> Result<ExitCode> {
     await_effect(audited, state_dir, &owner, timeout_ms)
 }
 
+/// Where each execution service stands in its §10 shutdown, from its
+/// published health document: `; STOCK_EXECD next STEP held: why` for each
+/// that owes a step. Empty when none does or none can be read.
+fn shutdown_holds(state_dir: &Path) -> String {
+    let mut said = String::new();
+    for (code, file) in [
+        ("STOCK_RUNTIME", "stock-runtime.json"),
+        ("STOCK_EXECD", "stock-execd.json"),
+    ] {
+        let Ok(document) = health::read(state_dir, file) else {
+            continue;
+        };
+        let snapshot = &document["snapshot"];
+        let Some(step) = snapshot["next_shutdown_step"].as_str() else {
+            continue;
+        };
+        said.push_str("; ");
+        said.push_str(code);
+        said.push_str(" next ");
+        said.push_str(step);
+        if let Some(hold) = snapshot["shutdown_hold"].as_str() {
+            said.push_str(" held: ");
+            said.push_str(hold);
+        }
+    }
+    said
+}
+
 /// Waits for the supervisor's published document to reflect an APPLIED
 /// lifecycle command.
 fn await_effect(
@@ -491,8 +519,9 @@ fn await_effect(
         if Instant::now() >= deadline {
             return Err(refused(format!(
                 "the applied {} command was not reflected in stockctl.json within {timeout_ms}ms \
-                 (phase = {phase})",
-                audited.verb()
+                 (phase = {phase}){}",
+                audited.verb(),
+                shutdown_holds(state_dir)
             )));
         }
         std::thread::sleep(Duration::from_millis(50));

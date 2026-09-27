@@ -113,6 +113,7 @@ fn snapshot(execution_connected: bool, pending_orders: u32, unacked: u64) -> Sna
         release_identity: None,
         lease_token: 1,
         next_shutdown_step: None,
+        shutdown_hold: None,
         pending: PendingWork::new(pending_orders, 2),
         unacked_frames: unacked,
         reconcile_requests: 0,

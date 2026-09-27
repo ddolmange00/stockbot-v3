@@ -608,7 +608,7 @@ proves it. Do not reorder.
 | 3 | **Autostart residue is gone**: the Startup folder, `Run`/`RunOnce` and the **Task Scheduler store** (`%SystemRoot%\System32\Tasks`, walked recursively) are all scanned, and a marker in any of them refuses the boot. A store that cannot be **enumerated** refuses too. Individual definitions that cannot be **read** — Task Scheduler writes a per-task DACL (`SYSTEM`, `Administrators`, `NT TASK\<task>`; inheritance blocked) that it re-applies, so granting read on the folder does not open them; measured here: 296 definitions, 233 readable, 63 refused — are covered by one administrator command: `stockctl legacy-attest <state-dir>` reads **every** definition or exits 1, and seals what it read into `<state-dir>/legacy_attestation.v1.json` (`legacy_attestation.v1`: host fingerprint, store root, marker-list digest, per-file path/size/mtime/sha256/marker verdict, whole-document `sealed_sha256`). There is no allow list: an ordinary scan may skip a refused definition only while the seal accounts for exactly it. **Re-seal** whenever a sealed definition's size or last-write time changes (Windows Update servicing its own tasks does this), whenever `legacy_markers` changes, or on a different host — each of those returns the scan to `legacy_scan_incomplete` until `legacy-attest` is run again. The seal does not expire; the set comparison is its validity. | `stockctl start` refuses (`legacy_autostart_detected`, or `legacy_scan_incomplete` with the reason in `legacy.errors`); the registry walk refuses an unreadable hive, an over-long value and an enumeration that ends early. `stockctl legacy-attest` exits 1 naming the definitions it could not read, and writes nothing; a sealed definition that carries a marker is reported and still refuses the boot. A manual `schtasks /query /fo LIST /v \| findstr /i stockbot` is development evidence only — it is not completion authority for stage 95. Declaring `legacy_autostart_dirs` in `stockctl.toml` relocates the Startup-folder scan only: the task store is observed on every scan and its seal consulted whatever the configuration says (`legacy_task_store` may relocate it for a test platform, never skip it — `GPT-AUTO-CHECK-0059` P0-2). `legacy_task_store` (in `stockctl.toml` and in `host_deployment.v1`) names **where** the store is, never what may be skipped. |
 | 4 | **Deployment manifest** (`host_deployment.v1`): `release_bundle` with the real `stock-runtime.exe`/`stock-execd.exe` digests, `legacy_root` = the repository that owns the retired Python deployment (must resolve), credential ownership as installed. Pass `--authority-root <repo>/data/state` so the marker lands where the fence reads. | `Deployment::load` refuses an unresolvable `legacy_root`, a dirty bundle or a credential contract violation. |
 | 5 | `stockctl start <state-dir> --config stockctl.toml` — runtime boots first (verify rollback → inventory → cutover → open → verify_storage → select_release → observe_host), then execd, then the read model. | Marker exists: `<authority-root>\rust-authority.v1`. The runtime's own cold-boot inventory observes the task store through the same function as the supervisor's scan, so a service started **by hand** refuses on an unobserved store too (`cold boot inventory is incomplete`). Fence latched: `.venv\Scripts\python.exe -c "from stockbot.shared.legacy_retirement import rust_selected; print(rust_selected())"` → `True`; `python -m stockbot.app.runner` → `LegacyAuthorityRetired`. |
-| 6 | `stockctl health` — `stockctl.json` SERVING with `legacy_scan_incomplete=false` and `legacy_attestation=not_needed` or `matched(N)`, both execution services RUNNING with `host_safety_verified=true` and `stock-surface.json` `STARTING` (and, with a `[collector]`, `stock-stream.json` `IDLE` or `STREAMING`). Green is **serving only** (GPT-AUTO-CHECK A-0070/B-0072): a runtime or execd that is `DEGRADED`, `DRAINING` or `STOPPED`, or a read model in any state but `STARTING`, fails the report with that state as its status. `READY` is **not** reachable in this slice (execd's broker conditions have no producer yet; `CALENDAR_LOADED` and `COMMON_TRUTH_HEALTH` have one only while the runtime runs the Shadow runner, `--shadow-config`) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy, and on `LEGACY_UNKNOWN` — a document that does not publish `legacy_scan_incomplete` is read as incomplete, and one that does not publish `legacy.attested` reports `legacy_attestation=unknown`). `absent(N unread)` means step 3's `legacy-attest` has not been run; `mismatch` means it must be run again. |
+| 6 | `stockctl health` — `stockctl.json` SERVING with `legacy_scan_incomplete=false` and `legacy_attestation=not_needed` or `matched(N)`, both execution services RUNNING with `host_safety_verified=true` and `stock-surface.json` `STARTING` (and, with a `[collector]`, `stock-stream.json` `IDLE` or `STREAMING`). Green is **serving only** (GPT-AUTO-CHECK A-0070/B-0072): a runtime or execd that is `DEGRADED`, `DRAINING` or `STOPPED`, or a read model in any state but `STARTING`, fails the report with that state as its status. `READY` is **not** reachable in this slice (execd's `EXECUTION_MODE_LOADED` has no producer yet — in Shadow its `CREDENTIAL_HEALTH`, `BROKER_READ` and `RECONCILE` are stated from the venues' own books, `shadow_config::VenueReadiness`; `CALENDAR_LOADED` and `COMMON_TRUTH_HEALTH` have one only while the runtime runs the Shadow runner, `--shadow-config`) and the health document says so instead of faking evidence. | `stockctl health --json` (exit 1 on MISSING/STALE/legacy, and on `LEGACY_UNKNOWN` — a document that does not publish `legacy_scan_incomplete` is read as incomplete, and one that does not publish `legacy.attested` reports `legacy_attestation=unknown`). `absent(N unread)` means step 3's `legacy-attest` has not been run; `mismatch` means it must be run again. |
 | 7 | **Rollback** = `stockctl stop`. Reviving the Python authority is an owner decision, never automatic: the fence stays latched while any of `rust-authority.v1`, `runtime.sqlite`, `execution.sqlite` exists in the state root. | `legacy_retirement.py` (`_AUTHORITY_ARTIFACTS`). |
 
 ### Rolling back to a previous ReleaseBundle
@@ -959,6 +959,19 @@ handoff and pending orders/reservations, then releases the lease and stops.
 Nonempty execd broker state additionally requires current credential/read/
 reconcile evidence. Missing evidence leaves DRAINING with its lease held;
 there is no forced-success timeout. An unreleased lease marks a dirty restart.
+What holds a step is published on the snapshot as `shutdown_hold`
+(`PENDING_WORK`, `UNACKED_HANDOFF`, or `BROKER_RECONCILE_NOT_MET` with the
+evidence of the unmet condition — a divergence the reconcile found is named
+there), and `stockctl stop` and the supervisor's stop faults repeat it. The
+runtime drains and stops before execd, so execd's handoff wait counts every
+unacknowledged frame while the runtime is connected and, once it is gone, only
+frames that carry more than a broker-truth restatement: a restatement in flight
+when the runtime left stays in the outbox and is replayed at the next
+handshake, where the next reconcile supersedes it; an execution event still
+holds the step. In Shadow the reconcile evidence is the whole-book comparison
+of execd's durable book with the venues' (`ExecdDriver::reconcile_book`:
+orders that reached the broker, positions, cash), made every step while execd
+drains; the driver stops routine per-pair restatements while draining.
 An abrupt process death leaves its SQLite lease to expire under the existing
 policy (normally 30 seconds), then checkpoints/outbox/receipts are restored.
 
@@ -1285,8 +1298,14 @@ Structured stderr lines, one JSON object each: `SHADOW_RUNNER_BOOTED` and
 `SHADOW_VENUE_OPENED` (with the config digest), `SHADOW_RUNNER_TICK` (a
 refused commit, producer refusals, escalations, closed candidates, sealed runs
 and registered trials — only when there is one), `SHADOW_EXECD_TICK` (the
-`DriverReport`, when it did more than move the tape and restate routine
-truth), `SHADOW_VENUE_ROLLOVER`, `SHADOW_STEP_FAILED` and
+`DriverReport` of a step that acted: a drive other than a poll answered with
+nothing, a fill, a refused drive, a restore, a session-close marker),
+`SHADOW_EXECD_STATE` (a condition setting in — reconcile, drive or tape
+backlog, feed degradation, refused reconciles, a clock behind the last
+answer — with what the step said about it), `SHADOW_EXECD_SUMMARY` (once a
+minute: the window's counts, the conditions in force, the ones that did not
+recur and are cleared, the first distinct degradations and refusals),
+`SHADOW_BOOK_RECONCILE` (the whole-book reconcile's verdict, when it changes), `SHADOW_VENUE_ROLLOVER`, `SHADOW_STEP_FAILED` and
 `SHADOW_BOOT_REFUSED` (once per episode), `SHADOW_BOOT_STAGE` (the runner's
 boot timeline: each stage's and the process's milliseconds), `SHADOW_SLOW_STEP`
 (a runner tick or display step that held the loop for a second or more),

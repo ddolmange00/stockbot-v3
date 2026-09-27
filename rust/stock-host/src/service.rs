@@ -295,6 +295,11 @@ pub struct Snapshot {
     pub release_identity: Option<String>,
     pub lease_token: u64,
     pub next_shutdown_step: Option<ShutdownStep>,
+    /// Why `next_shutdown_step` did not complete at the last drain step — the
+    /// outstanding orders, the unacknowledged handoff, or the broker condition
+    /// that is not met, with its evidence (a named divergence included).
+    /// `None` when no step is held.
+    pub shutdown_hold: Option<String>,
     pub pending: PendingWork,
     pub unacked_frames: u64,
     pub reconcile_requests: u64,
@@ -340,6 +345,8 @@ pub struct HostService {
     pending: PendingWork,
     unacked_frames: u64,
     reconcile_requests: u64,
+    /// [`Snapshot::shutdown_hold`].
+    shutdown_hold: Option<String>,
     selected: Option<Compatibility>,
     host_observation: Option<(HostObservation, i64)>,
     /// `verify_storage` ran since the last `observe_host`; the sample reuses that check
@@ -423,6 +430,7 @@ impl HostService {
             pending: PendingWork::NONE,
             unacked_frames: 0,
             reconcile_requests: 0,
+            shutdown_hold: None,
             selected: None,
             host_observation: None,
             storage_checked: false,
@@ -639,6 +647,7 @@ impl HostService {
             release_identity: self.selected.as_ref().map(|s| s.release_identity.clone()),
             lease_token: self.durable.token(),
             next_shutdown_step: self.fsm.plan().and_then(|p| p.next_step()),
+            shutdown_hold: self.shutdown_hold.clone(),
             pending: self.pending,
             unacked_frames: self.unacked_frames,
             reconcile_requests: self.reconcile_requests,
@@ -1393,11 +1402,21 @@ impl HostService {
             }
         }
         if self.fsm.kind() == ServiceKind::Execd && !self.host_verified(now) {
+            // The host's refusal overrides whatever a producer stated about
+            // credentials. It is stamped no older than that statement: the set
+            // refuses an older observation replacing a newer one, and the
+            // producer stamps with the wall reading while the host projects
+            // from its anchor, so a wall clock that ran ahead of the projection
+            // would otherwise turn this override into a fence.
+            let mut at = self.host_instant(now);
+            if let Some(stated) = evidence.statement(ReadyCondition::CredentialHealth) {
+                at.unix_ns = at.unix_ns.max(stated.observed_at_ns());
+            }
             evidence.record(statement(
                 ReadyCondition::CredentialHealth,
                 false,
                 "host inventory, compatibility and credential ownership unverified",
-                self.host_instant(now),
+                at,
             )?)?;
         }
         self.evidence = evidence;
@@ -1671,25 +1690,11 @@ impl HostService {
 
     fn advance_shutdown(&mut self, now: Time) -> Result<()> {
         let Some(step) = self.fsm.plan().and_then(|p| p.next_step()) else {
+            self.shutdown_hold = None;
             return Ok(());
         };
-        if (step.clears_pending_orders() || step == ShutdownStep::ReleaseLease)
-            && (!self.pending.is_clear() || self.unacked_frames != 0)
-        {
-            return Ok(());
-        }
-        if self.fsm.kind() == ServiceKind::Execd
-            && matches!(
-                step,
-                ShutdownStep::ReconcilePendingBroker
-                    | ShutdownStep::PersistState
-                    | ShutdownStep::ReleaseLease
-            )
-            && !self.durable.empty_domain()?
-            && !(self.met(ReadyCondition::CredentialHealth)
-                && self.met(ReadyCondition::BrokerRead)
-                && self.met(ReadyCondition::Reconcile))
-        {
+        self.shutdown_hold = self.shutdown_hold_for(step)?;
+        if self.shutdown_hold.is_some() {
             return Ok(());
         }
         match step {
@@ -1716,6 +1721,85 @@ impl HostService {
                 .complete_step(ShutdownStep::Stop, self.pending, now.monotonic_ns)?;
         }
         Ok(())
+    }
+
+    /// Why `step` cannot complete now, named; `None` when it can.
+    ///
+    /// * A step that clears pending work, and the lease release, wait for no
+    ///   outstanding order, broker finding or capital reservation and for the
+    ///   peer to have acknowledged the handoff ([`Self::unacked_handoff`]).
+    /// * Execd's reconcile, persist and release wait, once its file holds any
+    ///   state, for the broker conditions to be met — credentials, a broker
+    ///   read and a reconcile against broker truth — and a condition that is
+    ///   not met is named with its evidence, so a divergence the reconcile
+    ///   found is what the drain reports.
+    fn shutdown_hold_for(&self, step: ShutdownStep) -> Result<Option<String>> {
+        if step.clears_pending_orders() || step == ShutdownStep::ReleaseLease {
+            if !self.pending.is_clear() {
+                return Ok(Some(format!(
+                    "PENDING_WORK: {} orders or unresolved broker findings, {} capital \
+                     reservations outstanding",
+                    self.pending.pending_orders, self.pending.capital_reservations
+                )));
+            }
+            let unacked = self.unacked_handoff()?;
+            if unacked != 0 {
+                return Ok(Some(format!(
+                    "UNACKED_HANDOFF: {unacked} execution frames the peer has not acknowledged"
+                )));
+            }
+        }
+        if self.fsm.kind() == ServiceKind::Execd
+            && matches!(
+                step,
+                ShutdownStep::ReconcilePendingBroker
+                    | ShutdownStep::PersistState
+                    | ShutdownStep::ReleaseLease
+            )
+            && !self.durable.empty_domain()?
+        {
+            let unmet: Vec<String> = [
+                ReadyCondition::CredentialHealth,
+                ReadyCondition::BrokerRead,
+                ReadyCondition::Reconcile,
+            ]
+            .into_iter()
+            .filter(|condition| !self.met(*condition))
+            .map(|condition| match self.evidence.statement(condition) {
+                Some(stated) => format!("{} ({})", condition.code(), stated.evidence()),
+                None => format!("{} (no statement)", condition.code()),
+            })
+            .collect();
+            if !unmet.is_empty() {
+                return Ok(Some(format!(
+                    "BROKER_RECONCILE_NOT_MET: {}",
+                    unmet.join("; ")
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The unacknowledged execution frames that hold a step clearing pending
+    /// work.
+    ///
+    /// Every one of them while the peer is connected: it is there to take them.
+    /// Execd with no runtime connected is held only by frames that carry more
+    /// than a broker-truth restatement: the runtime drains and stops before
+    /// execd does (the supervisor mirrors its drain), so a restatement that
+    /// was in flight when it left can never be acknowledged. It is durable in
+    /// the outbox, is replayed at the next handshake like every frame of a
+    /// lost connection, and is superseded there by the next reconcile; it is
+    /// no order, fill or request left in flight. An execution event, a cancel
+    /// or any frame that cannot be read back still holds the step.
+    fn unacked_handoff(&self) -> Result<u64> {
+        if self.unacked_frames == 0
+            || self.fsm.kind() != ServiceKind::Execd
+            || self.durable.connected()
+        {
+            return Ok(self.unacked_frames);
+        }
+        self.durable.unacked_beyond_truth()
     }
 }
 

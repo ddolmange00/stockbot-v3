@@ -368,6 +368,34 @@ impl DurableExecution {
         })?)
     }
 
+    /// Unacknowledged execution frames that carry more than a broker-truth
+    /// restatement (`Wire::ExecutionTruth`): the execution events, requests
+    /// and handoffs a peer still has to act on. A frame that cannot be read
+    /// back as a wire is counted — an unknown frame is never taken for a
+    /// restatement.
+    pub fn unacked_beyond_truth(&self) -> Result<u64> {
+        let frames: Vec<Vec<u8>> = self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT frame FROM ipc_outbox WHERE channel='EXECUTION' AND acked_at_ns IS NULL",
+            )?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?;
+        let restatement = |frame: &[u8]| {
+            FrameHeader::decode_exact(Channel::Execution, frame).is_ok()
+                && frame.get(HEADER_BYTES..).is_some_and(|payload| {
+                    matches!(
+                        serde_json::from_slice::<Wire>(payload),
+                        Ok(Wire::ExecutionTruth { .. })
+                    )
+                })
+        };
+        let held = frames.iter().filter(|frame| !restatement(frame)).count();
+        Ok(u64::try_from(held).unwrap_or(u64::MAX))
+    }
+
     /// Whether this file holds no state a process has to recover before it
     /// may act on it. For the runtime that includes the runner's generation-9
     /// snapshot — candidates, Families, position states, an issued sequence and

@@ -236,7 +236,9 @@ use stock_execution::{
     StressProfile,
 };
 use stock_provider::orchestrator::registry::ProviderId;
+use stock_runtime::alert::EvidenceRef;
 use stock_runtime::config::{CapabilityBinding, digest};
+use stock_runtime::lifecycle::{ConditionStatement, ConditionStatus, ReadyCondition};
 
 use crate::composition::derive::DERIVED_CAPABILITIES;
 use crate::composition::derive_acc::{self, BenchmarkGate};
@@ -249,11 +251,13 @@ use crate::composition::runner::{
 };
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition};
 use crate::execution::driver::{
-    BookedOrder, DriverError, DriverReport, ExecdDriver, RECONCILE_INTERVAL_NS, ShadowAccountConfig,
+    BookedOrder, DriverError, DriverReport, ExecdDriver, RECONCILE_INTERVAL_NS,
+    RECONCILE_VALIDITY_NS, ShadowAccountConfig,
 };
 use crate::execution::market_feed::{LakeDailyHints, ShadowMarketFeed};
 use crate::execution::{
-    KrOrderRouting, OrderRouting, ShadowExecutionAdapter, ShadowVenue, UsExchange, UsOrderRouting,
+    BookReconcile, KrOrderRouting, OrderRouting, ShadowExecutionAdapter, ShadowVenue, UsExchange,
+    UsOrderRouting,
 };
 use crate::service::{HostError, HostService, Result, Time};
 
@@ -1703,6 +1707,13 @@ impl ShadowExecd {
     pub fn tick(&mut self, host: &mut HostService, now: Time) -> Result<DriverReport> {
         self.driver.tick(host, now).map_err(host_error)
     }
+
+    /// Execd's whole durable book against every venue's
+    /// (`ExecdDriver::reconcile_book`) — read-only on both sides.
+    pub fn reconcile_book(&self, host: &HostService) -> Result<BookReconcile> {
+        let book = host.execution_book()?;
+        self.driver.reconcile_book(&book).map_err(host_error)
+    }
 }
 
 // ── log lines ────────────────────────────────────────────────────────────────
@@ -1823,38 +1834,482 @@ struct ExecdLine<'a> {
     report: &'a DriverReport,
 }
 
-/// One execd step as a structured log line (`SHADOW_EXECD_TICK`, the whole
-/// [`DriverReport`]) when it did more than move the tape and restate routine
-/// truth: a drive, a restore, a refusal, a deferral, a clock-skipped
-/// reconcile, a session-close marker, a tape backlog or anything the feed
-/// could not state. `None` otherwise — the tape and the reconciles are in
-/// `execution.sqlite`.
-pub fn execd_log(report: &DriverReport) -> serde_json::Result<Option<String>> {
-    let feed = &report.feed;
-    let notable = report.drives > 0
-        || report.restored > 0
-        || report.restored_orders > 0
-        || report.deferred > 0
-        || !report.refused.is_empty()
-        || !report.reconcile_refused.is_empty()
-        || report.reconcile_deferred > 0
-        || report.reconcile_clock_skipped > 0
-        || feed.markers > 0
-        || feed.backlog > 0
-        || feed.revisions_ignored > 0
-        || feed.late_bars > 0
-        || feed.points_behind_tape > 0
-        || feed.bars_unclassified > 0
-        || feed.bars_malformed > 0
-        || !feed.degraded.is_empty();
-    if !notable {
-        return Ok(None);
+/// How often [`ExecdLog`] summarizes execd's steps: `[U]` one minute.
+pub const EXECD_SUMMARY_INTERVAL_NS: i64 = 60_000_000_000;
+
+/// The conditions an execd step can be in for many steps running — each is
+/// logged when it sets in, not on every step it lasts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ExecdLevels {
+    /// Due reconciles were left for a later step (per-step bound, outbox
+    /// budget, a queued intent on the pair).
+    pub reconcile_backlog: bool,
+    /// Listed intents were left for a later step.
+    pub drive_backlog: bool,
+    /// Bars knowable at the step were held back by the per-advance bound.
+    pub tape_backlog: bool,
+    /// The feed could not read or state something.
+    pub feed_degraded: bool,
+    /// The host refused a reconcile.
+    pub reconcile_refused: bool,
+    /// A reconcile was skipped because the wall clock stood behind the pair's
+    /// last answer.
+    pub clock_behind: bool,
+}
+
+impl ExecdLevels {
+    const NAMES: [&'static str; 6] = [
+        "reconcile_backlog",
+        "drive_backlog",
+        "tape_backlog",
+        "feed_degraded",
+        "reconcile_refused",
+        "clock_behind",
+    ];
+
+    fn of(report: &DriverReport) -> ExecdLevels {
+        ExecdLevels {
+            reconcile_backlog: report.reconcile_deferred > 0,
+            drive_backlog: report.deferred > 0,
+            tape_backlog: report.feed.backlog > 0,
+            feed_degraded: !report.feed.degraded.is_empty(),
+            reconcile_refused: !report.reconcile_refused.is_empty(),
+            clock_behind: report.reconcile_clock_skipped > 0,
+        }
     }
-    serde_json::to_string(&ExecdLine {
-        event: "SHADOW_EXECD_TICK",
-        report,
-    })
-    .map(Some)
+
+    const fn flags(self) -> [bool; 6] {
+        [
+            self.reconcile_backlog,
+            self.drive_backlog,
+            self.tape_backlog,
+            self.feed_degraded,
+            self.reconcile_refused,
+            self.clock_behind,
+        ]
+    }
+
+    fn from_flags(flags: [bool; 6]) -> ExecdLevels {
+        ExecdLevels {
+            reconcile_backlog: flags[0],
+            drive_backlog: flags[1],
+            tape_backlog: flags[2],
+            feed_degraded: flags[3],
+            reconcile_refused: flags[4],
+            clock_behind: flags[5],
+        }
+    }
+
+    fn union(self, other: ExecdLevels) -> ExecdLevels {
+        let (a, b) = (self.flags(), other.flags());
+        ExecdLevels::from_flags(std::array::from_fn(|i| a[i] || b[i]))
+    }
+
+    fn intersection(self, other: ExecdLevels) -> ExecdLevels {
+        let (a, b) = (self.flags(), other.flags());
+        ExecdLevels::from_flags(std::array::from_fn(|i| a[i] && b[i]))
+    }
+
+    /// The names of the conditions set in `self` and not in `other`.
+    fn beyond(self, other: ExecdLevels) -> Vec<&'static str> {
+        let (a, b) = (self.flags(), other.flags());
+        ExecdLevels::NAMES
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| a[*i] && !b[*i])
+            .map(|(_, name)| *name)
+            .collect()
+    }
+}
+
+/// What a summary window of execd's steps added up to.
+#[derive(Clone, Debug, Default, Serialize)]
+struct ExecdWindow {
+    steps: u64,
+    reconciled: u64,
+    reconcile_deferred_max: usize,
+    reconcile_refused: u64,
+    reconcile_clock_skipped: u64,
+    queued_max: usize,
+    deferred_max: usize,
+    drives: u64,
+    polls: u64,
+    fills: u64,
+    filled_qty: i64,
+    refused: u64,
+    markers: u64,
+    bars_released: u64,
+    points_admitted: u64,
+    tape_backlog_max: usize,
+    revisions_ignored: u64,
+    late_bars: u64,
+    points_behind_tape: u64,
+    bars_unclassified: u64,
+    bars_malformed: u64,
+    degraded: u64,
+    /// The first distinct feed degradations and reconcile refusals of the
+    /// window, [`ExecdLog::SAMPLES`] of each at most.
+    degraded_samples: Vec<String>,
+    refusal_samples: Vec<String>,
+}
+
+impl ExecdWindow {
+    fn add(&mut self, report: &DriverReport) {
+        let feed = &report.feed;
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        self.steps += 1;
+        self.reconciled += count(report.reconciled.len());
+        self.reconcile_deferred_max = self.reconcile_deferred_max.max(report.reconcile_deferred);
+        self.reconcile_refused += count(report.reconcile_refused.len());
+        self.reconcile_clock_skipped += count(report.reconcile_clock_skipped);
+        self.queued_max = self.queued_max.max(report.queued);
+        self.deferred_max = self.deferred_max.max(report.deferred);
+        self.drives += count(report.drives);
+        self.polls += count(report.polls);
+        self.fills += count(report.fills);
+        self.filled_qty = self.filled_qty.saturating_add(report.filled_qty);
+        self.refused += count(report.refused.len());
+        self.markers += count(feed.markers);
+        self.bars_released += count(feed.bars_released);
+        self.points_admitted += count(feed.points_admitted);
+        self.tape_backlog_max = self.tape_backlog_max.max(feed.backlog);
+        self.revisions_ignored += count(feed.revisions_ignored);
+        self.late_bars += count(feed.late_bars);
+        self.points_behind_tape += count(feed.points_behind_tape);
+        self.bars_unclassified += count(feed.bars_unclassified);
+        self.bars_malformed += count(feed.bars_malformed);
+        self.degraded += count(feed.degraded.len());
+        sample(&mut self.degraded_samples, feed.degraded.iter().cloned());
+        sample(
+            &mut self.refusal_samples,
+            report.reconcile_refused.iter().map(|refusal| {
+                format!(
+                    "{}/{}: {}",
+                    refusal.account_id, refusal.instrument_id, refusal.reason
+                )
+            }),
+        );
+    }
+}
+
+/// Keeps the first [`ExecdLog::SAMPLES`] distinct `items` in `samples`.
+fn sample(samples: &mut Vec<String>, items: impl Iterator<Item = String>) {
+    for item in items {
+        if samples.len() >= ExecdLog::SAMPLES {
+            return;
+        }
+        if !samples.contains(&item) {
+            samples.push(item);
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ExecdStateLine<'a> {
+    event: &'static str,
+    at_ns: i64,
+    /// The conditions that set in at this step.
+    set: Vec<&'static str>,
+    levels: ExecdLevels,
+    /// What the step said about them.
+    reconcile_deferred: usize,
+    deferred: usize,
+    tape_backlog: usize,
+    degraded: &'a [String],
+    reconcile_refused: &'a [crate::execution::driver::ReconcileRefusal],
+    reconcile_clock_skipped: usize,
+}
+
+#[derive(Serialize)]
+struct ExecdSummaryLine<'a> {
+    event: &'static str,
+    from_ns: i64,
+    to_ns: i64,
+    /// The conditions in force at the end of the window.
+    levels: ExecdLevels,
+    /// The conditions that did not recur during the window and are over.
+    cleared: Vec<&'static str>,
+    window: &'a ExecdWindow,
+}
+
+/// Execd's structured log lines, rate-bounded (module doc: `rust/stock-host`
+/// README, "Structured stderr lines").
+///
+/// Per step, at most:
+///
+/// * `SHADOW_EXECD_TICK` — the whole [`DriverReport`] — when the step acted:
+///   a drive other than a poll the venue answered with nothing, a fill, a
+///   refused drive, a restore or a session-close marker.
+/// * `SHADOW_EXECD_STATE` when one of [`ExecdLevels`] sets in, naming it and
+///   what the step said about it.
+///
+/// And once a window ([`EXECD_SUMMARY_INTERVAL_NS`]): `SHADOW_EXECD_SUMMARY`,
+/// the window's counts, the conditions still in force and the ones that did
+/// not recur during it (`cleared`), and the first distinct degradations and
+/// refusals. A condition is cleared only at a window's end, so one that comes
+/// and goes costs a line when it sets in and nothing more within a window.
+#[derive(Debug, Default)]
+pub struct ExecdLog {
+    levels: ExecdLevels,
+    seen: ExecdLevels,
+    window: ExecdWindow,
+    from: Option<Time>,
+}
+
+impl ExecdLog {
+    /// Distinct degradations and refusals a summary carries.
+    pub const SAMPLES: usize = 5;
+
+    /// A log with nothing seen yet.
+    pub fn new() -> ExecdLog {
+        ExecdLog::default()
+    }
+
+    /// The lines for one step at `now`, in order.
+    ///
+    /// # Errors
+    ///
+    /// A line that does not serialize.
+    pub fn step(&mut self, report: &DriverReport, now: Time) -> serde_json::Result<Vec<String>> {
+        let mut lines = Vec::new();
+        let from = *self.from.get_or_insert(now);
+        let acted = report.drives > report.polls.saturating_sub(report.polls_answered)
+            || report.fills > 0
+            || !report.refused.is_empty()
+            || report.restored > 0
+            || report.restored_orders > 0
+            || report.feed.markers > 0;
+        if acted {
+            lines.push(serde_json::to_string(&ExecdLine {
+                event: "SHADOW_EXECD_TICK",
+                report,
+            })?);
+        }
+        let levels = ExecdLevels::of(report);
+        let set = levels.beyond(self.levels);
+        if !set.is_empty() {
+            self.levels = self.levels.union(levels);
+            lines.push(serde_json::to_string(&ExecdStateLine {
+                event: "SHADOW_EXECD_STATE",
+                at_ns: now.unix_ns,
+                set,
+                levels: self.levels,
+                reconcile_deferred: report.reconcile_deferred,
+                deferred: report.deferred,
+                tape_backlog: report.feed.backlog,
+                degraded: &report.feed.degraded,
+                reconcile_refused: &report.reconcile_refused,
+                reconcile_clock_skipped: report.reconcile_clock_skipped,
+            })?);
+        }
+        self.seen = self.seen.union(levels);
+        self.window.add(report);
+        if now.monotonic_ns.saturating_sub(from.monotonic_ns) >= EXECD_SUMMARY_INTERVAL_NS {
+            let cleared = self.levels.beyond(self.seen);
+            self.levels = self.levels.intersection(self.seen);
+            lines.push(serde_json::to_string(&ExecdSummaryLine {
+                event: "SHADOW_EXECD_SUMMARY",
+                from_ns: from.unix_ns,
+                to_ns: now.unix_ns,
+                levels: self.levels,
+                cleared,
+                window: &self.window,
+            })?);
+            self.window = ExecdWindow::default();
+            self.seen = ExecdLevels::default();
+            self.from = Some(now);
+        }
+        Ok(lines)
+    }
+}
+
+/// Execd's broker conditions in Shadow, from the venues' own books
+/// (`crate::execution::driver`, "The whole-book reconcile, and draining").
+///
+/// In Shadow the venue is the broker, so what `IMP-60` §8 asks of execd —
+/// `CREDENTIAL_HEALTH`, `BROKER_READ`, `RECONCILE` — is stated from the venue:
+///
+/// * `CREDENTIAL_HEALTH` is met: the Shadow venue is the broker and uses no
+///   broker credential. Whether the process holds one it must not is the
+///   host's to judge (credential ownership in the host sample), and the host's
+///   refusal overrides this statement.
+/// * `BROKER_READ` is met while the last whole-book reconcile read the venues'
+///   books and is younger than [`RECONCILE_VALIDITY_NS`].
+/// * `RECONCILE` is met while that reconcile found execd's book and the
+///   venues' in agreement; otherwise it is not met, and the statement names
+///   the divergences — which is what a held §10 `RECONCILE_PENDING_BROKER`
+///   then reports (`Snapshot::shutdown_hold`).
+///
+/// `EXECUTION_MODE_LOADED` is not stated here, so execd does not become READY
+/// on this evidence alone.
+///
+/// A reconcile is due at the first step, every [`RECONCILE_INTERVAL_NS`], and
+/// at every step while execd drains — the shutdown's reconcile is made at the
+/// instant it is judged.
+#[derive(Debug, Default)]
+pub struct VenueReadiness {
+    last: Option<(Time, std::result::Result<BookReconcile, String>)>,
+}
+
+#[derive(Serialize)]
+struct BookReconcileLine<'a> {
+    event: &'static str,
+    at_ns: i64,
+    matched: Option<bool>,
+    reconcile: Option<&'a BookReconcile>,
+    refused: Option<&'a str>,
+}
+
+impl VenueReadiness {
+    /// Nothing reconciled yet.
+    pub fn new() -> VenueReadiness {
+        VenueReadiness::default()
+    }
+
+    /// Whether a whole-book reconcile is due at `now`.
+    pub fn due(&self, now: Time, draining: bool) -> bool {
+        draining
+            || self.last.as_ref().is_none_or(|(at, _)| {
+                now.monotonic_ns.saturating_sub(at.monotonic_ns) >= RECONCILE_INTERVAL_NS
+            })
+    }
+
+    /// Records the reconcile made at `now`. Returns a `SHADOW_BOOK_RECONCILE`
+    /// line when its verdict differs from the last one's: agreement turned to
+    /// divergence or back, other divergences, a refusal.
+    ///
+    /// # Errors
+    ///
+    /// A line that does not serialize.
+    pub fn note(
+        &mut self,
+        now: Time,
+        result: Result<BookReconcile>,
+    ) -> serde_json::Result<Option<String>> {
+        let result = result.map_err(|error| error.to_string());
+        let verdict = |result: &std::result::Result<BookReconcile, String>| match result {
+            Ok(reconcile) => Ok(reconcile.divergences.clone()),
+            Err(error) => Err(error.clone()),
+        };
+        let changed = self
+            .last
+            .as_ref()
+            .is_none_or(|(_, last)| verdict(last) != verdict(&result));
+        let line = if changed {
+            Some(serde_json::to_string(&BookReconcileLine {
+                event: "SHADOW_BOOK_RECONCILE",
+                at_ns: now.unix_ns,
+                matched: result.as_ref().ok().map(BookReconcile::matched),
+                reconcile: result.as_ref().ok(),
+                refused: result.as_ref().err().map(String::as_str),
+            })?)
+        } else {
+            None
+        };
+        self.last = Some((now, result));
+        Ok(line)
+    }
+
+    /// The three statements, as of `now`.
+    ///
+    /// # Errors
+    ///
+    /// A statement the lifecycle kernel refuses (a negative instant).
+    pub fn statements(&self, now: Time) -> Result<Vec<ConditionStatement>> {
+        let state = |condition, met: bool, evidence: String| -> Result<ConditionStatement> {
+            ConditionStatement::new(
+                condition,
+                if met {
+                    ConditionStatus::Met
+                } else {
+                    ConditionStatus::NotMet
+                },
+                EvidenceRef::new(evidence).map_err(composition)?,
+                now.unix_ns,
+            )
+            .map_err(composition)
+        };
+        let mut statements = vec![state(
+            ReadyCondition::CredentialHealth,
+            true,
+            "SHADOW_VENUE: the Shadow book is the broker; no broker credential is used".into(),
+        )?];
+        let (read, reconciled) = match &self.last {
+            None => (
+                (
+                    false,
+                    "SHADOW_BOOK_NOT_READ: no whole-book reconcile yet".to_string(),
+                ),
+                (
+                    false,
+                    "SHADOW_BOOK_NOT_READ: no whole-book reconcile yet".to_string(),
+                ),
+            ),
+            Some((at, Err(error))) => {
+                let why = format!("SHADOW_BOOK_REFUSED at {}: {error}", at.unix_ns);
+                ((false, why.clone()), (false, why))
+            }
+            Some((at, Ok(_)))
+                if now.monotonic_ns.saturating_sub(at.monotonic_ns) > RECONCILE_VALIDITY_NS =>
+            {
+                let why = format!(
+                    "SHADOW_BOOK_STALE: the last whole-book reconcile ({}) is older than {} ms",
+                    at.unix_ns,
+                    RECONCILE_VALIDITY_NS / 1_000_000
+                );
+                ((false, why.clone()), (false, why))
+            }
+            Some((at, Ok(reconcile))) => {
+                let read = format!(
+                    "shadow venue books read at {}: {} accounts, {} broker orders",
+                    at.unix_ns, reconcile.accounts, reconcile.orders
+                );
+                let reconciled = if reconcile.matched() {
+                    (
+                        true,
+                        format!(
+                            "shadow book reconcile at {}: execd and the venues agree on {} orders \
+                             ({} working), {} positions and {} cash balances",
+                            at.unix_ns,
+                            reconcile.orders,
+                            reconcile.working,
+                            reconcile.positions,
+                            reconcile.accounts
+                        ),
+                    )
+                } else {
+                    let shown: Vec<&str> = reconcile
+                        .divergences
+                        .iter()
+                        .take(ExecdLog::SAMPLES)
+                        .map(String::as_str)
+                        .collect();
+                    (
+                        false,
+                        format!(
+                            "SHADOW_BOOK_DIVERGED at {}: {} divergences: {}{}",
+                            at.unix_ns,
+                            reconcile.divergences.len(),
+                            shown.join("; "),
+                            if reconcile.divergences.len() > shown.len() {
+                                "; …"
+                            } else {
+                                ""
+                            }
+                        ),
+                    )
+                };
+                ((true, read), reconciled)
+            }
+        };
+        statements.push(state(ReadyCondition::BrokerRead, read.0, read.1)?);
+        statements.push(state(
+            ReadyCondition::Reconcile,
+            reconciled.0,
+            reconciled.1,
+        )?);
+        Ok(statements)
+    }
 }
 
 #[derive(Serialize)]

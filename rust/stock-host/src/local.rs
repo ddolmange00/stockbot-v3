@@ -18,7 +18,7 @@ use crate::cutover::Deployment;
 use crate::service::{
     Clock, HostError, HostService, ReadinessSource, Request, Result, StopSource, Time,
 };
-use crate::shadow_config::{ShadowConfig, ShadowExecd};
+use crate::shadow_config::{ExecdLog, ShadowConfig, ShadowExecd, VenueReadiness};
 
 const TICK: Duration = Duration::from_millis(50);
 const IPC_TIMEOUT_NS: i64 = 2_000_000_000;
@@ -46,8 +46,9 @@ impl Clock for OsClock {
     }
 }
 
-/// The host's readiness source: the Shadow runner (`--shadow-config`), the
-/// pinned boot composition alone (`--boot`), or neither.
+/// The host's readiness source: the Shadow runner (runtime, `--shadow-config`),
+/// the Shadow venues' books (execd, `--shadow-config`), the pinned boot
+/// composition alone (`--boot`), or neither.
 enum Evidence {
     Absent,
     Boot(Box<RuntimeComposition>),
@@ -55,13 +56,16 @@ enum Evidence {
         runner: Box<Runner>,
         budget: TickBudget,
     },
+    Venue(VenueReadiness),
 }
 impl ReadinessSource for Evidence {
     fn observe(&mut self, kind: ServiceKind, now: Time) -> Result<Vec<ConditionStatement>> {
         match self {
             Evidence::Boot(runtime) => runtime.observe(kind, now),
             Evidence::Runner { runner, .. } => runner.observe(kind, now),
-            Evidence::Absent => Ok(Vec::new()), // absent config cannot satisfy readiness
+            Evidence::Venue(venue) if kind == ServiceKind::Execd => venue.statements(now),
+            // absent config cannot satisfy readiness
+            Evidence::Venue(_) | Evidence::Absent => Ok(Vec::new()),
         }
     }
 }
@@ -594,6 +598,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 budget: config.budget(),
             }
         }
+        // Execd's broker conditions, from the venues' books once the venue
+        // has stepped (`VenueReadiness`).
+        (Some(_), _) if kind == ServiceKind::Execd => Evidence::Venue(VenueReadiness::new()),
         (_, Some(boot)) => Evidence::Boot(Box::new(
             RuntimeComposition::new(boot, now)
                 .map_err(|e| HostError::Composition(e.to_string()))?,
@@ -630,6 +637,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // logged once per episode.
     let (mut runner_fault, mut rollover_fault, mut driver_fault) = (None, None, None);
     let mut last_rollover = None;
+    let mut execd_log = ExecdLog::new();
     let mut stop = Stop(false);
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -782,7 +790,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     Evidence::Runner { .. } => {
                         eprintln!("data refused: the Shadow runner owns common truth");
                     }
-                    Evidence::Absent => {
+                    Evidence::Venue(_) | Evidence::Absent => {
                         eprintln!("data refused: pinned runtime boot inputs are required");
                     }
                 },
@@ -920,9 +928,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             };
             let stepped = rolled.and_then(|()| match execd.tick(&mut host, now) {
                 Ok(report) => {
-                    match crate::shadow_config::execd_log(&report) {
-                        Ok(Some(line)) => eprintln!("{line}"),
-                        Ok(None) => {}
+                    match execd_log.step(&report, now) {
+                        Ok(lines) => lines.iter().for_each(|line| eprintln!("{line}")),
                         Err(_) => eprintln!("shadow execd tick log line refused"),
                     }
                     driver_fault = None;
@@ -933,6 +940,19 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             if let Err(error) = stepped {
                 output.publish(serde_json::to_string(&host.snapshot())?);
                 return Err(error);
+            }
+            // After the step, so the venues' books hold every answer it gave:
+            // execd's whole book against theirs, the evidence of its broker
+            // conditions and of the §10 reconcile (every step while draining).
+            if let Evidence::Venue(readiness) = &mut evidence {
+                let draining = host.snapshot().lifecycle_state == ServiceState::Draining;
+                if readiness.due(now, draining) {
+                    match readiness.note(now, execd.reconcile_book(&host)) {
+                        Ok(Some(line)) => eprintln!("{line}"),
+                        Ok(None) => {}
+                        Err(_) => eprintln!("shadow book reconcile log line refused"),
+                    }
+                }
             }
         }
         let encoded = serde_json::to_string(&host.snapshot())?;

@@ -74,6 +74,19 @@
 //! account no venue books has no venue: its calls are refused and it is not
 //! watched.
 //!
+//! # The whole-book reconcile, and draining
+//!
+//! [`ExecdDriver::reconcile_book`] compares execd's whole durable book with
+//! every venue's — the orders that reached the broker, the positions and the
+//! cash — and names every disagreement. It writes nothing and sends nothing:
+//! it is the evidence execd's broker conditions (`BROKER_READ`, `RECONCILE`)
+//! and the §10 `RECONCILE_PENDING_BROKER` step are judged on in Shadow
+//! (`crate::shadow_config::VenueReadiness`).
+//!
+//! While execd drains, routine restatements stop: no new risk is admitted and
+//! the runtime is leaving, so a restatement would only be a frame nobody
+//! acknowledges. A pair the venue answered for is still restated.
+//!
 //! # Restart
 //!
 //! A restarted venue starts with an empty book and an empty tape. On its first
@@ -98,7 +111,8 @@ use stock_execution::{FillAllocator, OrderEvent, OrderIntent, OrderRecord};
 
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
 use super::{
-    ArmResults, CrashPoint, ExecutionAdapter, IntentHandoff, PreflightInput, ShadowExecutionAdapter,
+    ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, PreflightInput,
+    ShadowExecutionAdapter,
 };
 use crate::service::{HostError, HostService, Time};
 
@@ -311,6 +325,8 @@ pub struct DriverReport {
     pub settled: usize,
     /// Working orders the venue was asked about (progress polls).
     pub polls: usize,
+    /// Of those, polls the venue answered with news (a fill, an expiry).
+    pub polls_answered: usize,
     /// Orders of execd's book handed back to the venue (first tick only).
     pub restored_orders: usize,
     /// Fill events the venue answered with in this tick's drives.
@@ -863,6 +879,36 @@ impl ExecdDriver {
         Ok(report)
     }
 
+    /// Execd's whole book (`HostService::execution_book`) against every
+    /// venue's ([`ShadowExecutionAdapter::reconcile_book`], module doc "The
+    /// venue's account book"): each venue judges the accounts it books, and an
+    /// order that reached the broker on an account no venue books is a
+    /// divergence of its own — nobody could have answered for it.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError::Venue`] when a venue could not state its book.
+    pub fn reconcile_book(&self, book: &[BookedOrder]) -> Result<BookReconcile, DriverError> {
+        let mut report = BookReconcile::default();
+        for venue in &self.venues.venues {
+            report.absorb(venue.adapter.reconcile_book(book)?);
+        }
+        for order in book {
+            let intent = order.record.intent();
+            if order.record.order_id().is_some()
+                && self.venues.of_account(intent.account_id()).is_none()
+            {
+                report.orders += 1;
+                report.divergences.push(format!(
+                    "order {}: account {} is booked by no shadow venue",
+                    intent.intent_id(),
+                    intent.account_id()
+                ));
+            }
+        }
+        Ok(report)
+    }
+
     /// The venue of the order `intent_id` names, by its account in `accounts`
     /// (intent → account, from execd's book) — the only venue's, for a
     /// driver of one.
@@ -937,6 +983,7 @@ impl ExecdDriver {
         }
         if seen.polled {
             report.polls += 1;
+            report.polls_answered += usize::from(seen.news);
         }
         if !seen.preflight && !seen.cancelled && !seen.polled {
             report.settled += 1;
@@ -979,9 +1026,18 @@ impl ExecdDriver {
             .cursor
             .as_ref()
             .map_or(0, |cursor| keys.partition_point(|key| key <= cursor));
+        // Draining: no new risk is admitted any more and the runtime is on its
+        // way out, so a routine restatement would only leave a frame nobody
+        // acknowledges. A pair the venue answered for is still restated.
+        let draining =
+            host.snapshot().lifecycle_state == stock_runtime::lifecycle::ServiceState::Draining;
         let mut done = 0;
         for key in keys[start..].iter().chain(keys[..start].iter()) {
-            if !self.pairs.get(key).is_some_and(|pair| pair.due(now)) {
+            if !self
+                .pairs
+                .get(key)
+                .is_some_and(|pair| pair.due(now) && (pair.dirty || !draining))
+            {
                 continue;
             }
             if done >= MAX_RECONCILES_PER_TICK || held.contains(key) {
