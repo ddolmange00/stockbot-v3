@@ -7,9 +7,20 @@ use chrono::NaiveDate;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_strategy::accumulate::{
-    Buyback, Catalyst, Coverage, DecisionDay, Feed, Financials, FlowDay, Grade, HiddenGemInputs,
-    Holdings, Input, Release, Verdict, evaluate,
+    self, Buyback, Catalyst, Coverage, DecisionDay, Evaluation, Feed, Financials, FlowDay, Grade,
+    HiddenGemInputs, Holdings, Input, Reading, Release, Verdict,
 };
+
+/// ④ as a caller with too few bars hands it in: unknown.
+fn chart_unknown() -> Reading {
+    Reading::new(Verdict::Unknown).note(Verdict::Unknown, "차트", "fixture: bars not read")
+}
+
+/// §3-2 ①–③ with ④ unknown (the chart has its own goldens,
+/// `golden_accumulate_rulings.rs`).
+fn evaluate(inputs: &HiddenGemInputs, day: DecisionDay) -> Evaluation {
+    accumulate::evaluate(inputs, &chart_unknown(), day)
+}
 
 fn day(text: &str) -> NaiveDate {
     text.parse().expect("fixture date")
@@ -95,6 +106,7 @@ fn inputs(financials: Financials, catalyst: Catalyst) -> HiddenGemInputs {
         }),
         holdings: Input::Unsupported("no source".into()),
         catalyst,
+        disclosures: Input::Missing("not produced".into()),
     }
 }
 
@@ -425,7 +437,7 @@ fn the_grade_is_published_only_where_the_unknowns_cannot_change_it() {
     assert_eq!((e.met, e.unknown), (1, 1));
     assert_eq!(e.grade, Some(Grade::C));
     assert_eq!(e.at_least_three, Some(false));
-    assert_eq!(e.chart.verdict, Verdict::Unknown, "④ is not defined");
+    assert_eq!(e.chart.verdict, Verdict::Unknown, "④ as handed in");
 
     // ③ unknown as well: m=1, u=2 → still C (at most three).
     let mut open = quiet();
@@ -446,6 +458,7 @@ fn the_grade_is_published_only_where_the_unknowns_cannot_change_it() {
             flows: Input::Missing("not produced".into()),
             earnings: Input::Missing("not produced".into()),
         },
+        disclosures: Input::Missing("not produced".into()),
     };
     let e = evaluate(&nothing, d);
     assert_eq!((e.met, e.unknown, e.grade), (0, 4, None));
@@ -483,4 +496,11 @@ fn the_grade_is_published_only_where_the_unknowns_cannot_change_it() {
         Quality::Degraded,
         "the worst input quality"
     );
+
+    // The same three with ④ decided (대표님 확정 2026-09-27): met → A, not met → B.
+    let chart = |verdict: Verdict| Reading::new(verdict).note(verdict, "차트", "fixture");
+    let e = accumulate::evaluate(&met, &chart(Verdict::Met), d);
+    assert_eq!((e.met, e.unknown, e.grade), (4, 0, Some(Grade::A)));
+    let e = accumulate::evaluate(&met, &chart(Verdict::NotMet), d);
+    assert_eq!((e.met, e.unknown, e.grade), (3, 0, Some(Grade::B)));
 }

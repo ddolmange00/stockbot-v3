@@ -312,6 +312,8 @@ impl World {
             capability("BENCHMARK.MA50_MA200", "LAKE_D1", 35_100_000_000_000),
             capability("HIDDEN_GEM.GRADE", "LAKE_D1", 35_100_000_000_000),
             capability("CALENDAR.TRADING_DAYS", "LAKE_D1", 35_100_000_000_000),
+            capability("THESIS.INVALIDATION", "LAKE_D1", 35_100_000_000_000),
+            capability("ACCUMULATION.TRANCHE_DUE", "LAKE_D1", 35_100_000_000_000),
         ]
         .join("\n");
         let path_of = |path: &Path| format!("'{}'", path.display());
@@ -478,6 +480,8 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
         ("BENCHMARK.MA50_MA200", "benchmark-ma50-ma200"),
         ("HIDDEN_GEM.GRADE", "hidden-gem-grade"),
         ("CALENDAR.TRADING_DAYS", "calendar-trading-days"),
+        ("THESIS.INVALIDATION", "thesis-invalidation"),
+        ("ACCUMULATION.TRANCHE_DUE", "accumulation-tranche-due"),
     ];
     for (market, prefix) in [(MarketId::Kr, "kr"), (MarketId::Us, "us")] {
         let mut want: Vec<(String, String)> = expected
@@ -504,11 +508,17 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
         generated.unbound
     );
     assert!(
-        !generated
-            .unbound
+        !generated.unbound.iter().any(|line| {
+            [
+                "HIDDEN_GEM.GRADE",
+                "CALENDAR.TRADING_DAYS",
+                "THESIS.INVALIDATION",
+                "ACCUMULATION.TRANCHE_DUE",
+            ]
             .iter()
-            .any(|line| line.contains("HIDDEN_GEM.GRADE") || line.contains("CALENDAR.TRADING_DAYS")),
-        "the grade and the trading-day axis are derived: {:?}",
+            .any(|derived| line.contains(derived))
+        }),
+        "the grade, the thesis, the tranche schedule and the trading-day axis are derived: {:?}",
         generated.unbound
     );
 
@@ -706,6 +716,8 @@ fn the_shipped_example_is_an_operator_file_for_what_s04_and_acc_bind() {
             "BENCHMARK.MA50_MA200",
             "HIDDEN_GEM.GRADE",
             "CALENDAR.TRADING_DAYS",
+            "THESIS.INVALIDATION",
+            "ACCUMULATION.TRANCHE_DUE",
         ])
     );
     assert_eq!(

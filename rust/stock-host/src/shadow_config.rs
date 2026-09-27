@@ -149,8 +149,9 @@
 //! # ACCUMULATE inputs
 //!
 //! `runner.derivations.acc_inputs` — an absolute directory, named exactly when
-//! the derived facts include `HIDDEN_GEM.GRADE` (and a key a document may omit
-//! otherwise) — is where the `acc_inputs.v1` snapshots the grade is read from
+//! the derived facts include `HIDDEN_GEM.GRADE` or `THESIS.INVALIDATION` (and a
+//! key a document may omit otherwise) — is where the `acc_inputs.v1` snapshots
+//! the grade and the thesis are read from
 //! live (`composition/acc_inputs.rs`). It need not exist yet: no snapshot is
 //! no grade, and the package waits `DATA_NOT_READY`.
 //!
@@ -462,7 +463,8 @@ struct DerivationsDecl {
     /// `BENCHMARK.MA50_MA200` names no benchmark (module doc, "Benchmarks").
     #[serde(default)]
     benchmarks: Vec<BenchmarkDecl>,
-    /// Named exactly when `HIDDEN_GEM.GRADE` is derived (module doc,
+    /// Named exactly when `HIDDEN_GEM.GRADE` or `THESIS.INVALIDATION` is
+    /// derived (module doc,
     /// "ACCUMULATE inputs").
     #[serde(default)]
     acc_inputs: Option<PathBuf>,
@@ -1102,16 +1104,20 @@ impl ShadowConfig {
                 "shadow config: derivations.tape_from_ns is not an instant",
             ));
         }
-        let grades = facts.contains(&derive_acc::HIDDEN_GEM_GRADE);
+        let grades = derive_acc::ACC_INPUT_CAPABILITIES
+            .iter()
+            .any(|capability| facts.contains(capability));
         match &runner.derivations.acc_inputs {
             None if grades => {
                 return Err(refuse(
-                    "shadow config: derivations.acc_inputs is required when HIDDEN_GEM.GRADE is derived",
+                    "shadow config: derivations.acc_inputs is required when HIDDEN_GEM.GRADE or \
+                     THESIS.INVALIDATION is derived",
                 ));
             }
             Some(_) if !grades => {
                 return Err(refuse(
-                    "shadow config: derivations.acc_inputs is named and HIDDEN_GEM.GRADE is not derived",
+                    "shadow config: derivations.acc_inputs is named and neither \
+                     HIDDEN_GEM.GRADE nor THESIS.INVALIDATION is derived",
                 ));
             }
             Some(dir) if !dir.is_absolute() => {

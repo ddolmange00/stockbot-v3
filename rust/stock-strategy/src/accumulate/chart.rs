@@ -1,0 +1,191 @@
+//! `STRATEGY.md` §3-2 ④ 차트 — 대표님 확정 2026-09-27: the legacy rules as
+//! they are, over **completed** daily bars only.
+//!
+//! * **Trend template** (`stockbot/strategies/signals/specialists/trend_template.py`
+//!   `TrendTemplateParams`: `ma_fast` 50, `ma_mid` 150, `ma_slow` 200,
+//!   `ma_slow_trend_window` 22, `high_lookback` 252, `high_within_pct` 25,
+//!   `min_bars` 252), the three parts the ruling names, each computed as
+//!   `compute_trend_template` computes it over the latest 252 bars:
+//!   SMA50 > SMA150 > SMA200 (its criteria 2 and 4), SMA200 above the SMA200
+//!   of the closes without the last 22 bars (criterion 3), and the close within
+//!   25 % under the 52-week high — the highest high of those 252 bars
+//!   (criterion 7). A window whose lowest low is not positive or whose high is
+//!   not above its low is degenerate: not judged, as the legacy returns `None`.
+//! * **Box** (`rectangle_breakout.py` `RectangleParams`, ported as
+//!   `stock_data::structure::breakout::rectangle_facts`, `base_window` 80): a
+//!   horizontal base in the latest 80 bars — two or more swing highs and two or
+//!   more swing lows clustered into rails, a width of 4–35 % and touches that
+//!   alternate. The breakout confirmation and the close-above-MA50 test are
+//!   the detector's entry parts, not the base: they are not required. No rail
+//!   in the window (the detector finds nothing to cluster) is no box.
+//!
+//! Every comparison is exact integer arithmetic on the prices at one scale.
+//! Fewer than 252 bars: `Unknown` (warm-up), never `NotMet`.
+
+use stock_data::bar::Bar;
+use stock_data::structure::breakout::rectangle_facts;
+use stock_domain::numeric::Fixed;
+
+use super::{Reading, Verdict};
+
+/// `ma_fast`.
+pub const MA_FAST: usize = 50;
+/// `ma_mid`.
+pub const MA_MID: usize = 150;
+/// `ma_slow`.
+pub const MA_SLOW: usize = 200;
+/// `ma_slow_trend_window`: SMA200 now against SMA200 this many bars ago.
+pub const SLOW_TREND_WINDOW: usize = 22;
+/// `high_lookback` and `min_bars` (52 weeks of sessions).
+pub const LOOKBACK: usize = 252;
+/// `high_within_pct`: the close at most this % under the 52-week high.
+pub const HIGH_WITHIN_PCT: i128 = 25;
+/// The rectangle's structural reasons — the base; `close_below_trend` and
+/// `no_breakout` are the detector's entry parts (module doc).
+const BOX_REASONS: [&str; 5] = [
+    "too_few_top_touches",
+    "too_few_bottom_touches",
+    "box_too_narrow",
+    "box_too_wide",
+    "touches_not_alternating",
+];
+
+/// ④ over completed daily bars, oldest first.
+pub fn chart_condition(d1: &[Bar]) -> Reading {
+    if d1.len() < LOOKBACK {
+        return Reading::new(Verdict::Unknown).note(
+            Verdict::Unknown,
+            "차트",
+            format!(
+                "완료 일봉 {}개 — {LOOKBACK}개 전에는 판정하지 않음",
+                d1.len()
+            ),
+        );
+    }
+    let trend = match trend_template(d1) {
+        Ok(trend) => trend,
+        Err(why) => {
+            return Reading::new(Verdict::Unknown).note(Verdict::Unknown, "차트", why);
+        }
+    };
+    let boxed = base_box(d1);
+    let verdict = trend
+        .aligned
+        .and(trend.rising)
+        .and(trend.near_high)
+        .and(boxed.0);
+    Reading::new(verdict)
+        .note(trend.aligned, "SMA50 > SMA150 > SMA200", "정배열 아님")
+        .note(
+            trend.rising,
+            "SMA200 상승(22거래일)",
+            "22거래일 전 SMA200 보다 크지 않음",
+        )
+        .note(
+            trend.near_high,
+            "52주 고가 −25% 이내",
+            "52주 고가에서 25% 넘게 떨어져 있음",
+        )
+        .note(boxed.0, "80거래일 박스", boxed.1)
+}
+
+/// The three trend-template parts the ruling names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Trend {
+    /// SMA50 > SMA150 > SMA200.
+    pub aligned: Verdict,
+    /// SMA200 above the SMA200 of the closes without the last 22 bars.
+    pub rising: Verdict,
+    /// The close at most 25 % under the highest high of the window.
+    pub near_high: Verdict,
+}
+
+/// The trend template over the latest [`LOOKBACK`] of `d1` (completed daily
+/// bars, oldest first); `Err` = fewer bars, a scale that cannot be shared, or
+/// a degenerate window (module doc).
+pub fn trend_template(d1: &[Bar]) -> Result<Trend, String> {
+    if d1.len() < LOOKBACK {
+        return Err(format!("완료 일봉 {}개 — {LOOKBACK}개 필요", d1.len()));
+    }
+    let window = &d1[d1.len() - LOOKBACK..];
+    let scale = window
+        .iter()
+        .flat_map(|bar| [bar.close().scale(), bar.high().scale(), bar.low().scale()])
+        .max()
+        .unwrap_or(0);
+    let at = |price: Fixed| -> Result<i128, String> {
+        price
+            .normalize_to(scale)
+            .map(|p| i128::from(p.raw()))
+            .map_err(|error| format!("가격 스케일을 맞출 수 없음: {error}"))
+    };
+    let closes = window
+        .iter()
+        .map(|bar| at(bar.close()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let n = closes.len();
+    let sum = |from: usize, to: usize| closes[from..to].iter().sum::<i128>();
+    let s50 = sum(n - MA_FAST, n);
+    let s150 = sum(n - MA_MID, n);
+    let s200 = sum(n - MA_SLOW, n);
+    let prev = n - SLOW_TREND_WINDOW;
+    let s200_prev = sum(prev - MA_SLOW, prev);
+    let mut high = i128::MIN;
+    let mut low = i128::MAX;
+    for bar in window {
+        high = high.max(at(bar.high())?);
+        low = low.min(at(bar.low())?);
+    }
+    if low <= 0 || high <= low {
+        return Err("52주 고저가 퇴화(저가 ≤ 0 또는 고가 ≤ 저가) — 판정하지 않음".to_string());
+    }
+    let close = closes[n - 1];
+    Ok(Trend {
+        // Σ50/50 > Σ150/150 ⟺ 3·Σ50 > Σ150; Σ150/150 > Σ200/200 ⟺ 4·Σ150 > 3·Σ200.
+        aligned: Verdict::of(3 * s50 > s150 && 4 * s150 > 3 * s200),
+        rising: Verdict::of(s200 > s200_prev),
+        // (high − close)/high ≤ 25/100 ⟺ 100·(high − close) ≤ 25·high.
+        near_high: Verdict::of(100 * (high - close) <= HIGH_WITHIN_PCT * high),
+    })
+}
+
+/// The 80-session base (module doc): the verdict and, when not met, why.
+pub fn base_box(d1: &[Bar]) -> (Verdict, String) {
+    match rectangle_facts(d1, None) {
+        Err(error) => (Verdict::Unknown, format!("박스 판정 불가: {error}")),
+        Ok(None) => (
+            Verdict::NotMet,
+            "최근 80거래일에 스윙 고점·저점 레일이 없음".to_string(),
+        ),
+        Ok(Some(facts)) => {
+            let failed: Vec<&str> = facts
+                .reasons
+                .iter()
+                .copied()
+                .filter(|reason| BOX_REASONS.contains(reason))
+                .collect();
+            if failed.is_empty() {
+                (Verdict::Met, String::new())
+            } else {
+                (
+                    Verdict::NotMet,
+                    failed
+                        .iter()
+                        .map(|reason| box_reason(reason))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                )
+            }
+        }
+    }
+}
+
+fn box_reason(code: &str) -> &'static str {
+    match code {
+        "too_few_top_touches" => "상단 레일 터치 2회 미만",
+        "too_few_bottom_touches" => "하단 레일 터치 2회 미만",
+        "box_too_narrow" => "박스 폭 4% 미만",
+        "box_too_wide" => "박스 폭 35% 초과",
+        _ => "고점·저점 터치가 번갈지 않음",
+    }
+}

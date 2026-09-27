@@ -18,9 +18,13 @@ KR (원천 → 입력):
 * ③ 자사주 — DART 주요사항보고(``B``, 100일)의 직접 취득 결정 + ``tsstkAqDecsn`` 목적·기간 · 내부자 — 지분공시
   (``D``)의 임원·주요주주 소유보고 날짜 · 수급 — KIS 종목별 투자자 일별(``FHPTJ04160001``) 이력 · 실적 발표 —
   정기보고서 제출일 + 거래소 공시(``I``)의 영업(잠정)실적 날짜(발표 전 저장한 추정치는 아직 없다 → ``null``).
+* §7-2 논지 무효화(대표님 확정 2026-09-27)의 공시 목록 — 주요사항보고(``B``)·거래소 공시(``I``)의 제목 그대로
+  (날짜·제목·접수번호, 창 = 자사주와 같은 100일 ⊇ 90일). 차단 범주 판정은 호스트 커널이 한다
+  (`rust/stock-strategy/src/accumulate/thesis.rs`).
 
 US: ① SEC ``companyfacts`` · ③ 내부자 = EDGAR Form 4 제출일 · 실적 발표 = 8-K 2.02·10-Q·10-K 제출일.
-② 커버리지·보유율, ③ 자사주·수급은 원천이 없어 ``UNSUPPORTED``(사유 = 어떤 원천이 있어야 하는가).
+② 커버리지·보유율, ③ 자사주·수급, 논지 무효화 공시 목록은 원천이 없어 ``UNSUPPORTED``(사유 = 어떤 원천이
+있어야 하는가).
 
 공시 목록은 날짜별 캐시(``<state>/acc_inputs/cache/<MARKET>/…``) — 접수가 닫힌 날은 한 번만 받는다. 재무제표·
 자사주 세부도 접수번호별 캐시, 수급은 종목별 연속 이력 캐시.
@@ -324,6 +328,20 @@ def run_kr(
         entry["earnings"] = feed(
             *span, [{"date": day, "versus_estimate": None} for day in sorted(releases)]
         )
+        # §7-2 thesis block list: every major-event and exchange title in the span, verbatim.
+        filed = sorted(
+            {
+                (day, str(row.get("rcept_no") or ""), str(row.get("report_nm") or "").strip())
+                for row in (*rows["B"], *rows["I"])
+                if (day := parse_dart_date(row.get("rcept_dt")))
+                and span[0] <= day <= span[1]
+                and str(row.get("rcept_no") or "").strip()
+                and str(row.get("report_nm") or "").strip()
+            }
+        )
+        entry["disclosures"] = feed(
+            *span, [{"date": day, "title": title, "filing": rcept} for day, rcept, title in filed]
+        )
         # ③ flows and ② coverage (KIS).
         if kis is None:
             entry["flows"] = missing(kis_reason or "KIS 시세 키 없음")
@@ -514,6 +532,9 @@ def run_us(
             "미장 자사주 매입의 구조화 공시 원천 없음 — 10-Q Item 2 표 파싱이 있어야 한다"
         ),
         "flows": unsupported("미장에는 투자자 유형별(외국인·기관) 일별 순매수 공표가 없다"),
+        "disclosures": unsupported(
+            "미장 논지 무효화 공시 목록 원천 없음 — 8-K Item 4.01·1.03·3.01 과 거래소 거래정지 통지 파싱이 있어야 한다"
+        ),
     }
     return sources, defaults, instruments
 

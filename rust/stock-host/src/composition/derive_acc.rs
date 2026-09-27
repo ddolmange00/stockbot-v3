@@ -53,11 +53,15 @@
 //!
 //! # `HIDDEN_GEM.GRADE` — the §3-2 grade ([`HiddenGemGrade`])
 //!
-//! Read from the `acc_inputs.v1` snapshots the Python producers write
-//! (`acc_inputs.rs`), graded by `stock_strategy::accumulate::evaluate` on the
-//! view's market-local date. A snapshot is read only once admissible at the
-//! view's instant (`AccInputBook::admissible`). Per consuming instrument, on
-//! the market's `HIDDEN_GEM.GRADE` route:
+//! Conditions ①–③ are read from the `acc_inputs.v1` snapshots the Python
+//! producers write (`acc_inputs.rs`); ④ 차트 (대표님 확정 2026-09-27) is judged
+//! by `stock_strategy::accumulate::chart::chart_condition` from the
+//! instrument's completed `D1` bars in the [`BarStore`] — none while the latest
+//! bar is not yet knowable at the view's instant or is of a quality no
+//! decision reads (`④ UNKNOWN`). Graded by `stock_strategy::accumulate::evaluate`
+//! on the view's market-local date. A snapshot is read only once admissible at
+//! the view's instant (`AccInputBook::admissible`). Per consuming instrument,
+//! on the market's `HIDDEN_GEM.GRADE` route:
 //!
 //! * `occurred_at_ns` = the snapshot's `as_of_ns` (the as-of session's close),
 //!   `available_at_ns` = its `produced_at_ns`, ingested at the view;
@@ -67,15 +71,37 @@
 //!   `decision_date`; values `conditions_met`, `conditions_unknown`;
 //! * `hidden_gem_grade` (`A` | `B` | `C`) **only when every open condition
 //!   cannot change it**, the fact then `HEALTHY` or `DEGRADED` (the worst input
-//!   quality). Otherwise the fact carries no grade and is `MISSING` — the
-//!   capability gate blocks on it, so yesterday's grade is never left standing
-//!   while today's inputs cannot decide one.
+//!   quality, the latest bar's included when ④ was decided). Otherwise the
+//!   fact carries no grade and is `MISSING` — the capability gate blocks on
+//!   it, so yesterday's grade is never left standing while today's inputs
+//!   cannot decide one.
 //!
 //! A new admissible snapshot or a new decision date re-grades every instrument
 //! of the market seen so far; any other view grades its own instrument when it
-//! does not carry the current reading. Before any snapshot is admissible
-//! nothing is published. While `STRATEGY.md` §3-2 ④ is undefined no grade is
-//! `A` or `B` (`stock_strategy::accumulate` module doc).
+//! does not carry the current reading (the snapshot, the date and its latest
+//! daily bar). Before any snapshot is admissible nothing is published.
+//!
+//! # `THESIS.INVALIDATION` — §7-2 청산 사유 ①
+//!
+//! 대표님 확정 2026-09-27: a §7-1 ⑤ block disclosure within 90 days, or ① or
+//! ③ not met on the current data (`stock_strategy::accumulate::thesis`).
+//! Published beside the grade, from the same evaluation, with the same clocks
+//! and codes `thesis_reason`, `input_snapshot`, `decision_date`; flag
+//! `thesis_invalidation` only when decided. Undecided (a disclosure feed short
+//! of the 90 days, ① or ③ unknown) is a `MISSING` fact without the flag —
+//! stale or partial data never reads as an intact thesis.
+//!
+//! # `ACCUMULATION.TRANCHE_DUE` — the weekly schedule ([`TrancheSchedule`])
+//!
+//! 대표님 확정 2026-09-27: one tranche per trading week, twelve in all
+//! (`stock_strategy::accumulate::tranche::tranche_due`), over the running
+//! plans `Derivation::set_acc_plans` hands in (none: the first tranche is due
+//! on every open day — its gates are the package's guard and the planner's).
+//! Per consuming instrument, on the first view of each market-local date and on
+//! every view of an instrument whose reading changed: flag `next_tranche_due`,
+//! value `tranche_index`, codes `plan_state` and `tranche_week`; clocked at
+//! the date's local midnight, ingested at the view. A day the calendar does
+//! not know is a `MISSING` fact without the flag.
 //!
 //! # `CALENDAR.TRADING_DAYS` — the trading-day axis ([`TradingDayAxis`])
 //!
@@ -88,14 +114,11 @@
 //!
 //! # Registered, never published here
 //!
-//! [`UNPRODUCED`]: `PROMOTION.SWING_TO_ACCUMULATE` (§7-3),
-//! `ACCUMULATION.TRANCHE_DUE` (§7-2) and `THESIS.INVALIDATION` (§7-2 ①) need
-//! a ruling the canon does not give (the moment a promotion happens, the
-//! tranche cadence and `TARGET_WEIGHT` sizing, the thesis-invalidation
-//! judgement) — see `stock_strategy::registry::capability`. No derivation
-//! produces them, so a deployment cannot declare them derived
-//! (`Derivation::new` refuses), and a package that requires one stays
-//! `DATA_NOT_READY`.
+//! [`UNPRODUCED`]: `PROMOTION.SWING_TO_ACCUMULATE` (§7-3) needs condition ②
+//! sources and a promotion moment the canon does not give — see
+//! `stock_strategy::registry::capability`. No derivation produces it, so a
+//! deployment cannot declare it derived (`Derivation::new` refuses), and a
+//! package that requires it stays `DATA_NOT_READY`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -108,7 +131,9 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
+use stock_provider::orchestrator::health::worse_of;
 use stock_provider::orchestrator::registry::ProviderId;
+use stock_strategy::accumulate::tranche::AccPlan;
 use stock_strategy::accumulate::{self, DecisionDay, Evaluation};
 use stock_stream::facts::NormalizedFact;
 
@@ -124,17 +149,42 @@ pub const BENCHMARK_GATE: &str = "BENCHMARK.MA50_MA200";
 pub const HIDDEN_GEM_GRADE: &str = "HIDDEN_GEM.GRADE";
 /// The trading-day axis.
 pub const TRADING_DAYS: &str = "CALENDAR.TRADING_DAYS";
+/// The §7-2 ① thesis invalidation.
+pub const THESIS_INVALIDATION: &str = "THESIS.INVALIDATION";
+/// The §7-2 weekly tranche schedule.
+pub const TRANCHE_DUE: &str = "ACCUMULATION.TRANCHE_DUE";
 
 /// Every capability this module derives (a deployment declares it with the
 /// others, `RuntimeComposition::with_derived_facts`).
-pub const DERIVED_CAPABILITIES: [&str; 3] = [BENCHMARK_GATE, HIDDEN_GEM_GRADE, TRADING_DAYS];
+pub const DERIVED_CAPABILITIES: [&str; 5] = [
+    BENCHMARK_GATE,
+    HIDDEN_GEM_GRADE,
+    TRADING_DAYS,
+    THESIS_INVALIDATION,
+    TRANCHE_DUE,
+];
+
+/// The capabilities read from the `acc_inputs.v1` snapshots: a deployment
+/// deriving any of them names the snapshot directory.
+pub const ACC_INPUT_CAPABILITIES: [&str; 2] = [HIDDEN_GEM_GRADE, THESIS_INVALIDATION];
 
 /// The ACCUMULATE capabilities registered ahead of any producer (module doc).
-pub const UNPRODUCED: [&str; 3] = [
-    "PROMOTION.SWING_TO_ACCUMULATE",
-    "ACCUMULATION.TRANCHE_DUE",
-    "THESIS.INVALIDATION",
-];
+pub const UNPRODUCED: [&str; 1] = ["PROMOTION.SWING_TO_ACCUMULATE"];
+
+/// `THESIS.INVALIDATION` flag: the thesis is invalidated (only when decided).
+pub const THESIS_INVALIDATION_FLAG: &str = "thesis_invalidation";
+/// `THESIS.INVALIDATION` code: `BLOCK_EVENT` | `FINANCIALS_NOT_MET` |
+/// `CATALYST_NOT_MET` | `INTACT` | `UNDECIDED`.
+pub const THESIS_REASON: &str = "thesis_reason";
+
+/// `ACCUMULATION.TRANCHE_DUE` flag: a tranche is due today.
+pub const NEXT_TRANCHE_DUE: &str = "next_tranche_due";
+/// `ACCUMULATION.TRANCHE_DUE` value: the current trading week's tranche (1–12).
+pub const TRANCHE_INDEX: &str = "tranche_index";
+/// `ACCUMULATION.TRANCHE_DUE` code: `NO_PLAN` | `ACTIVE` | `COMPLETE`.
+pub const PLAN_STATE: &str = "plan_state";
+/// `ACCUMULATION.TRANCHE_DUE` code: Monday of the date's week.
+pub const TRANCHE_WEEK: &str = "tranche_week";
 
 /// `HIDDEN_GEM.GRADE` code: `A` | `B` | `C`, only when decided.
 pub const HIDDEN_GEM_GRADE_CODE: &str = "hidden_gem_grade";
@@ -440,9 +490,10 @@ impl BenchmarkGate {
     }
 }
 
-// ── HIDDEN_GEM.GRADE ────────────────────────────────────────────────────────
+// ── HIDDEN_GEM.GRADE · THESIS.INVALIDATION ─────────────────────────────────
 
-/// The §3-2 grade over the admissible snapshot (module doc).
+/// The §3-2 grade and the §7-2 thesis over the admissible snapshot and the
+/// instrument's completed daily bars (module doc).
 #[derive(Debug, Default)]
 pub struct HiddenGemGrade {
     book: AccInputBook,
@@ -450,22 +501,30 @@ pub struct HiddenGemGrade {
     named: bool,
     /// Market code → the reading last broadcast.
     broadcast: BTreeMap<&'static str, GradeKey>,
-    /// Instrument → its market, its reading and the fact last published.
+    /// Instrument → its market, its reading and the facts last published.
     consumers: BTreeMap<String, GradeConsumer>,
 }
 
 /// `(snapshot id, decision date)`.
 type GradeKey = (String, NaiveDate);
+/// A consumer's reading: the market's key and the `(occurred, revision)` of
+/// the latest daily bar its chart read.
+type ConsumerKey = (GradeKey, Option<(i64, u32)>);
 
 #[derive(Clone, Debug)]
 struct GradeConsumer {
     market: MarketId,
-    key: Option<GradeKey>,
+    key: Option<ConsumerKey>,
     published: BTreeMap<&'static str, NormalizedFact>,
 }
 
 /// One consumer's change in a [`GradeStep`].
-type GradeChange = (String, MarketId, Option<GradeKey>, Option<NormalizedFact>);
+type GradeChange = (
+    String,
+    MarketId,
+    Option<ConsumerKey>,
+    Vec<(&'static str, NormalizedFact)>,
+);
 
 /// What one view changes, applied by [`HiddenGemGrade::commit`] once the whole
 /// view succeeded.
@@ -473,6 +532,13 @@ type GradeChange = (String, MarketId, Option<GradeKey>, Option<NormalizedFact>);
 pub(super) struct GradeStep {
     broadcast: Option<(&'static str, GradeKey)>,
     consumers: Vec<GradeChange>,
+}
+
+/// The routes the grade's facts go out on, per market.
+#[derive(Clone, Copy, Default)]
+pub(super) struct GradeRoutes<'a> {
+    pub grade: Option<&'a (String, ProviderId)>,
+    pub thesis: Option<&'a (String, ProviderId)>,
 }
 
 impl HiddenGemGrade {
@@ -514,19 +580,23 @@ impl HiddenGemGrade {
     pub(super) fn on_view(
         &self,
         view: &TruthView,
-        route: Option<&(String, ProviderId)>,
+        bars: &BarStore,
+        routes: GradeRoutes<'_>,
         calendar: Option<&dyn MarketCalendar>,
         consumer: bool,
     ) -> Result<(Vec<NormalizedFact>, GradeStep)> {
         let mut step = GradeStep::default();
-        let (Some((route, provider)), Some(calendar)) = (route, calendar) else {
+        let Some(calendar) = calendar else {
             return Ok((Vec::new(), step));
         };
+        if routes.grade.is_none() && routes.thesis.is_none() {
+            return Ok((Vec::new(), step));
+        }
         let market = view.market;
         let Some(snapshot) = self.book.admissible(market, view.decision_at_ns) else {
             if consumer && !self.consumers.contains_key(&view.instrument) {
                 step.consumers
-                    .push((view.instrument.clone(), market, None, None));
+                    .push((view.instrument.clone(), market, None, Vec::new()));
             }
             return Ok((Vec::new(), step));
         };
@@ -549,37 +619,50 @@ impl HiddenGemGrade {
                     .map(|(id, _)| id.as_str()),
             );
         }
-        if consumer
-            && self
+        if consumer {
+            let bar_key = latest_bar_key(bars, &view.instrument, view.decision_at_ns);
+            if self
                 .consumers
                 .get(&view.instrument)
-                .is_none_or(|held| held.key.as_ref() != Some(&key))
-        {
-            targets.insert(view.instrument.as_str());
+                .is_none_or(|held| held.key.as_ref() != Some(&(key.clone(), bar_key)))
+            {
+                targets.insert(view.instrument.as_str());
+            }
         }
         let mut out = Vec::new();
         for instrument in targets {
-            let evaluation = accumulate::evaluate(&snapshot.inputs(instrument), day);
-            let fact = grade_fact(
-                snapshot,
-                &evaluation,
-                instrument,
-                market,
-                (route, provider),
-                date,
-                view.decision_at_ns,
-            )?;
+            let bar_key = latest_bar_key(bars, instrument, view.decision_at_ns);
+            let (chart, bar_quality) = chart_of(bars, instrument, view.decision_at_ns)?;
+            let inputs = snapshot.inputs(instrument);
+            let evaluation = accumulate::evaluate(&inputs, &chart, day);
+            let thesis = accumulate::thesis::thesis(&inputs, &evaluation, day);
             let published = self
                 .consumers
                 .get(instrument)
                 .map(|held| held.published.clone())
                 .unwrap_or_default();
-            let news = stamp(&published, HIDDEN_GEM_GRADE, fact)?;
-            if let Some(news) = &news {
-                out.push(news.clone());
+            let mut news = Vec::new();
+            let clocks = (snapshot, view.decision_at_ns, date);
+            if let Some(route) = routes.grade {
+                let fact = grade_fact(clocks, &evaluation, bar_quality, instrument, market, route)?;
+                if let Some(fact) = stamp(&published, HIDDEN_GEM_GRADE, fact)? {
+                    out.push(fact.clone());
+                    news.push((HIDDEN_GEM_GRADE, fact));
+                }
             }
-            step.consumers
-                .push((instrument.to_string(), market, Some(key.clone()), news));
+            if let Some(route) = routes.thesis {
+                let fact = thesis_fact(clocks, &thesis, instrument, market, route);
+                if let Some(fact) = stamp(&published, THESIS_INVALIDATION, fact)? {
+                    out.push(fact.clone());
+                    news.push((THESIS_INVALIDATION, fact));
+                }
+            }
+            step.consumers.push((
+                instrument.to_string(),
+                market,
+                Some((key.clone(), bar_key)),
+                news,
+            ));
         }
         Ok((out, step))
     }
@@ -598,22 +681,60 @@ impl HiddenGemGrade {
             if key.is_some() {
                 held.key = key;
             }
-            if let Some(fact) = news {
-                held.published.insert(HIDDEN_GEM_GRADE, fact);
+            for (capability, fact) in news {
+                held.published.insert(capability, fact);
             }
         }
     }
 }
 
+/// `(occurred, revision)` of the instrument's latest completed daily bar
+/// knowable at `now`.
+fn latest_bar_key(bars: &BarStore, instrument: &str, now: i64) -> Option<(i64, u32)> {
+    bars.latest_completed(instrument, Timeframe::D1)
+        .filter(|latest| latest.provenance.ingested_at_ns <= now)
+        .map(|latest| (latest.provenance.occurred_at_ns, latest.provenance.revision))
+}
+
+/// ④ over the instrument's completed daily bars knowable at `now`, and the
+/// latest bar's quality. A store warmed past `now` (its latest bar not yet
+/// knowable) or a bar of a quality no decision reads judges nothing.
+fn chart_of(bars: &BarStore, instrument: &str, now: i64) -> Result<(accumulate::Reading, Quality)> {
+    let unknown = |why: String| {
+        accumulate::Reading::new(accumulate::Verdict::Unknown).note(
+            accumulate::Verdict::Unknown,
+            "차트",
+            why,
+        )
+    };
+    let Some(latest) = bars.latest_completed(instrument, Timeframe::D1) else {
+        return Ok((unknown("완료 일봉 없음".to_string()), Quality::Missing));
+    };
+    if latest.provenance.ingested_at_ns > now {
+        return Ok((
+            unknown("최신 일봉이 이 시각엔 아직 알려지지 않음".to_string()),
+            Quality::Missing,
+        ));
+    }
+    let quality = latest.provenance.quality;
+    if !matches!(quality, Quality::Healthy | Quality::Degraded) {
+        return Ok((
+            unknown(format!("최신 일봉 품질 {}", quality.code())),
+            quality,
+        ));
+    }
+    let lane = held_bars(bars, instrument, Timeframe::D1)?;
+    Ok((accumulate::chart::chart_condition(lane), quality))
+}
+
 /// One instrument's grade fact (module doc).
 fn grade_fact(
-    snapshot: &Arc<AccSnapshot>,
+    (snapshot, now_ns, date): (&Arc<AccSnapshot>, i64, NaiveDate),
     evaluation: &Evaluation,
+    bar_quality: Quality,
     instrument: &str,
     market: MarketId,
-    (route, provider): (&String, &ProviderId),
-    date: NaiveDate,
-    now_ns: i64,
+    (route, provider): &(String, ProviderId),
 ) -> Result<NormalizedFact> {
     let mut codes = BTreeMap::from([
         (
@@ -647,7 +768,12 @@ fn grade_fact(
     let quality = match evaluation.grade {
         Some(grade) => {
             codes.insert(HIDDEN_GEM_GRADE_CODE.to_string(), grade.code().to_string());
-            evaluation.input_quality
+            // The chart read the bars only when ④ is decided.
+            if evaluation.chart.verdict == accumulate::Verdict::Unknown {
+                evaluation.input_quality
+            } else {
+                worse_of(evaluation.input_quality, bar_quality)
+            }
         }
         None => Quality::Missing,
     };
@@ -670,9 +796,187 @@ fn grade_fact(
     })
 }
 
+/// One instrument's thesis fact (module doc): the flag only when decided,
+/// `MISSING` otherwise.
+fn thesis_fact(
+    (snapshot, now_ns, date): (&Arc<AccSnapshot>, i64, NaiveDate),
+    thesis: &accumulate::thesis::Thesis,
+    instrument: &str,
+    market: MarketId,
+    (route, provider): &(String, ProviderId),
+) -> NormalizedFact {
+    let codes = BTreeMap::from([
+        (THESIS_REASON.to_string(), thesis.reason.to_string()),
+        (INPUT_SNAPSHOT.to_string(), snapshot.id.clone()),
+        (DECISION_DATE.to_string(), date.to_string()),
+    ]);
+    let (flags, quality) = match thesis.invalidated {
+        Some(invalidated) => (
+            BTreeMap::from([(THESIS_INVALIDATION_FLAG.to_string(), invalidated)]),
+            thesis.quality,
+        ),
+        None => (BTreeMap::new(), Quality::Missing),
+    };
+    NormalizedFact {
+        provider: provider.clone(),
+        route: route.clone(),
+        instrument: instrument.to_string(),
+        market,
+        occurred_at_ns: snapshot.as_of_ns,
+        available_at_ns: snapshot.produced_at_ns,
+        ingested_at_ns: now_ns,
+        revision: 0,
+        quality,
+        values: BTreeMap::new(),
+        codes,
+        flags,
+    }
+}
+
 /// A count of at most four conditions as a scale-0 value.
 fn count(n: u8) -> Result<Fixed> {
     Fixed::new(i64::from(n), 0).map_err(|error| contract(error.to_string()))
+}
+
+// ── ACCUMULATION.TRANCHE_DUE ────────────────────────────────────────────────
+
+/// The weekly tranche schedule of every consuming instrument (module doc).
+#[derive(Debug, Default)]
+pub struct TrancheSchedule {
+    /// Instrument → its running ACCUMULATE plan (`Derivation::set_acc_plans`).
+    plans: BTreeMap<String, AccPlan>,
+    /// Market code → the date last broadcast.
+    dates: BTreeMap<&'static str, NaiveDate>,
+    consumers: BTreeMap<String, ScheduleConsumer>,
+}
+
+#[derive(Clone, Debug)]
+struct ScheduleConsumer {
+    market: MarketId,
+    published: Option<NormalizedFact>,
+}
+
+/// What one view changes ([`TrancheSchedule::commit`]).
+#[derive(Debug, Default)]
+pub(super) struct ScheduleStep {
+    date: Option<(&'static str, NaiveDate)>,
+    consumers: Vec<(String, MarketId, Option<NormalizedFact>)>,
+}
+
+impl TrancheSchedule {
+    /// Replaces the running plans; the next view of each instrument whose
+    /// plan changed publishes it.
+    pub fn set_plans(&mut self, plans: BTreeMap<String, AccPlan>) {
+        self.plans = plans;
+    }
+
+    /// The running plans.
+    pub fn plans(&self) -> &BTreeMap<String, AccPlan> {
+        &self.plans
+    }
+
+    /// The facts one view derives and the step recording them.
+    pub(super) fn on_view(
+        &self,
+        view: &TruthView,
+        route: Option<&(String, ProviderId)>,
+        calendar: Option<&dyn MarketCalendar>,
+        consumer: bool,
+    ) -> Result<(Vec<NormalizedFact>, ScheduleStep)> {
+        let mut step = ScheduleStep::default();
+        let (Some((route, provider)), Some(calendar)) = (route, calendar) else {
+            return Ok((Vec::new(), step));
+        };
+        let market = view.market;
+        let date = local_date(market, view.decision_at_ns);
+        let mut targets: BTreeSet<&str> = BTreeSet::new();
+        if self.dates.get(market.code()) != Some(&date) {
+            step.date = Some((market.code(), date));
+            targets.extend(
+                self.consumers
+                    .iter()
+                    .filter(|(_, held)| held.market == market)
+                    .map(|(id, _)| id.as_str()),
+            );
+        }
+        if consumer {
+            targets.insert(view.instrument.as_str());
+        }
+        let midnight = date
+            .and_hms_opt(0, 0, 0)
+            .and_then(|naive| naive.and_local_timezone(market_tz(market)).earliest())
+            .and_then(|local| local.timestamp_nanos_opt())
+            .ok_or_else(|| contract(format!("{date} has no {market} midnight")))?;
+        let mut out = Vec::new();
+        for instrument in targets {
+            let empty = AccPlan::default();
+            let plan = self.plans.get(instrument).unwrap_or(&empty);
+            let due = accumulate::tranche::tranche_due(plan, calendar, date);
+            // Not decided: a value-less MISSING fact retracts yesterday's.
+            let (flags, quality) = match due.due {
+                Some(flag) => (
+                    BTreeMap::from([(NEXT_TRANCHE_DUE.to_string(), flag)]),
+                    Quality::Healthy,
+                ),
+                None => (BTreeMap::new(), Quality::Missing),
+            };
+            let mut values = BTreeMap::new();
+            if let Some(index) = due.index {
+                values.insert(
+                    TRANCHE_INDEX.to_string(),
+                    Fixed::new(i64::from(index), 0).map_err(|e| contract(e.to_string()))?,
+                );
+            }
+            let fact = NormalizedFact {
+                provider: provider.clone(),
+                route: route.clone(),
+                instrument: instrument.to_string(),
+                market,
+                occurred_at_ns: midnight,
+                available_at_ns: midnight,
+                ingested_at_ns: view.decision_at_ns,
+                revision: 0,
+                quality,
+                values,
+                codes: BTreeMap::from([
+                    (PLAN_STATE.to_string(), due.state.code().to_string()),
+                    (TRANCHE_WEEK.to_string(), due.week.to_string()),
+                ]),
+                flags,
+            };
+            let published = self
+                .consumers
+                .get(instrument)
+                .and_then(|held| held.published.clone())
+                .map(|fact| BTreeMap::from([(TRANCHE_DUE, fact)]))
+                .unwrap_or_default();
+            let news = stamp(&published, TRANCHE_DUE, fact)?;
+            if let Some(news) = &news {
+                out.push(news.clone());
+            }
+            step.consumers.push((instrument.to_string(), market, news));
+        }
+        Ok((out, step))
+    }
+
+    /// Records a step [`TrancheSchedule::on_view`] returned.
+    pub(super) fn commit(&mut self, step: ScheduleStep) {
+        if let Some((code, date)) = step.date {
+            self.dates.insert(code, date);
+        }
+        for (instrument, market, news) in step.consumers {
+            let held = self
+                .consumers
+                .entry(instrument)
+                .or_insert(ScheduleConsumer {
+                    market,
+                    published: None,
+                });
+            if let Some(fact) = news {
+                held.published = Some(fact);
+            }
+        }
+    }
 }
 
 // ── CALENDAR.TRADING_DAYS ───────────────────────────────────────────────────

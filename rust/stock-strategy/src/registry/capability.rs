@@ -30,8 +30,8 @@
 //! package that requires them — nothing reads as available because it is
 //! registered.
 //!
-//! The canonical ACCUMULATE package (`STRATEGY.md` §7-2) adds two produced
-//! ids and three registered ahead of any producer:
+//! The canonical ACCUMULATE package (`STRATEGY.md` §7-2) adds four produced
+//! ids and one registered ahead of any producer:
 //!
 //! * `BENCHMARK.MA50_MA200` — the §7-2 market-direction gate, published by
 //!   `rust/stock-host/src/composition/derive_acc.rs` from the market
@@ -39,14 +39,19 @@
 //! * `HIDDEN_GEM.GRADE` (§3-2) — graded by [`crate::accumulate`] from the
 //!   `acc_inputs.v1` snapshots the Python producers write, published by
 //!   `derive_acc.rs` only where the open conditions cannot change the grade
-//!   (while §3-2 ④ is undefined, only `C`);
-//! * `PROMOTION.SWING_TO_ACCUMULATE` (§7-3), `ACCUMULATION.TRANCHE_DUE` (§7-2
-//!   twelve-tranche plan) and `THESIS.INVALIDATION` (§7-2 exit reason ①) —
-//!   their meaning is the canonical sentence each cites, but the canon does
-//!   not fix the moment of a promotion, the tranche cadence or the
-//!   invalidation judgement, so **no host derivation publishes them**. A
-//!   package that requires one is blocked by [`CapabilityGate`] on every view:
-//!   honest `NOT_READY`, never a default value.
+//!   (④ 차트 from the instrument's completed daily bars, 대표님 확정
+//!   2026-09-27);
+//! * `THESIS.INVALIDATION` (§7-2 exit reason ①, 대표님 확정 2026-09-27: a
+//!   90-day §7-1 ⑤ block disclosure or ①/③ not met,
+//!   [`crate::accumulate::thesis`]) and `ACCUMULATION.TRANCHE_DUE` (§7-2, one
+//!   tranche per trading week, [`crate::accumulate::tranche`]) — published by
+//!   `derive_acc.rs`;
+//! * `PROMOTION.SWING_TO_ACCUMULATE` (§7-3) — its meaning is the canonical
+//!   sentence it cites, but condition ② has no source in either market and
+//!   the canon does not fix the moment of a promotion, so **no host
+//!   derivation publishes it**. A package that requires it is blocked by
+//!   [`CapabilityGate`] on every view: honest `NOT_READY`, never a default
+//!   value.
 
 use std::collections::BTreeMap;
 
@@ -320,7 +325,8 @@ const BUILTIN_FEATURES: [(&str, u32); 13] = [
 /// | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band`, published by `stock-host` `composition/derive.rs` (S-4b) |
 /// | `BENCHMARK.MA50_MA200` | the market benchmark's completed `D1` closes, published by `stock-host` `composition/derive_acc.rs` |
 /// | `HIDDEN_GEM.GRADE` | `accumulate.rs` over the `acc_inputs.v1` snapshots, published by `stock-host` `composition/derive_acc.rs` |
-/// | `PROMOTION.SWING_TO_ACCUMULATE` · `ACCUMULATION.TRANCHE_DUE` · `THESIS.INVALIDATION` | none yet (module doc) |
+/// | `THESIS.INVALIDATION` · `ACCUMULATION.TRANCHE_DUE` | `accumulate/thesis.rs` · `accumulate/tranche.rs`, published by `stock-host` `composition/derive_acc.rs` |
+/// | `PROMOTION.SWING_TO_ACCUMULATE` | none yet (module doc) |
 /// | `FEATURE.*` | `feature_registry.rs:523` (13 specs) |
 /// | `CALENDAR.*` | `calendar/session.rs:410`, `calendar/trading_days.rs:71` |
 /// | `REGIME.*` | `regime.rs:809/885/1146/1230/1305` |
@@ -422,12 +428,14 @@ pub fn builtin() -> CapabilityRegistry {
         Required,
         None,
     );
-    // `STRATEGY.md` §7-2 twelve equal tranches: flag `next_tranche_due`. Needs
-    // a tranche cadence (the canon states none) and a TARGET_WEIGHT buy plan.
+    // `STRATEGY.md` §7-2 twelve equal tranches, one per trading week (대표님
+    // 확정 2026-09-27): flag `next_tranche_due`, published by `stock-host`
+    // `composition/derive_acc.rs` (`crate::accumulate::tranche`).
     add("ACCUMULATION.TRANCHE_DUE".to_owned(), None, Required, None);
-    // `STRATEGY.md` §7-2 exit reason ① thesis invalidation (financial
-    // deterioration, catalyst gone, governance event): flag
-    // `thesis_invalidation`. Needs the §7-2 event judgement.
+    // `STRATEGY.md` §7-2 exit reason ① thesis invalidation (대표님 확정
+    // 2026-09-27: 90-day §7-1 ⑤ block disclosure or ①/③ not met): flag
+    // `thesis_invalidation`, published by `derive_acc.rs`
+    // (`crate::accumulate::thesis`).
     add("THESIS.INVALIDATION".to_owned(), None, Required, None);
 
     // Registry-defined features; the feature registry owns kind/unit/warmup.

@@ -1,8 +1,11 @@
 //! Golden: the ACCUMULATE facts the host derives beside the market-direction
 //! gate (`composition/derive_acc.rs`) — `HIDDEN_GEM.GRADE` from the
 //! `acc_inputs.v1` snapshots (`composition/acc_inputs.rs`, graded by
-//! `stock_strategy::accumulate`) and `CALENDAR.TRADING_DAYS` off the boot
-//! calendar — for KR and US through one engine.
+//! `stock_strategy::accumulate`, ④ from completed daily bars),
+//! `THESIS.INVALIDATION` beside it, `ACCUMULATION.TRANCHE_DUE` over the
+//! running plans and `CALENDAR.TRADING_DAYS` off the boot calendar — for KR
+//! and US through one engine (대표님 확정 2026-09-27 for ④, the thesis and
+//! the weekly cadence).
 //!
 //! The KR and US snapshots under `tests/fixtures/acc_inputs/` are the Python
 //! producer's own output (`tests/unit/test_stockbot_io_acc_inputs.py` with
@@ -18,6 +21,13 @@
 //! * the fact is clocked at the snapshot's as-of close, so without a new
 //!   snapshot it ages past the package's 585 session minutes (stale);
 //! * a new decision date re-grades every instrument of the market seen;
+//! * ④ is judged from the instrument's completed daily bars (met → the grade
+//!   can be decided `B`), unknown without them;
+//! * the thesis is invalidated by a block disclosure or a condition not met,
+//!   and a stale disclosure feed is `MISSING`, never "intact";
+//! * the tranche schedule is due once per trading week, the first tranche on
+//!   any open day, and says nothing decided for a day the calendar does not
+//!   know;
 //! * the trading-day axis names the session, its neighbours and the calendar
 //!   revision, KR and US, and says nothing for a day the calendar does not
 //!   know;
@@ -30,6 +40,8 @@ use chrono::{Datelike, NaiveDate, TimeZone};
 use serde_json::{Value, json};
 use stock_data::calendar::{MarketCalendar, market_tz};
 use stock_data::intraday::session_elapsed_ns;
+use stock_data::resample::{SessionInterval, session_interval};
+use stock_domain::arrow_schema::Timeframe;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
@@ -42,18 +54,24 @@ use stock_host::composition::derive::Derivation;
 use stock_host::composition::derive_acc::{
     AT_LEAST_THREE, CALENDAR_REVISION, COND_CATALYST, COND_CHART, COND_NEGLECT, COND_QUALITY,
     CONDITIONS_MET, CONDITIONS_UNKNOWN, DECISION_DATE, HIDDEN_GEM_GRADE, HIDDEN_GEM_GRADE_CODE,
-    INPUT_SNAPSHOT, NEXT_SESSION_DATE, PREVIOUS_SESSION_DATE, SESSION_DATE, TRADING_DAY_FLAG,
-    TRADING_DAYS,
+    INPUT_SNAPSHOT, NEXT_SESSION_DATE, NEXT_TRANCHE_DUE, PLAN_STATE, PREVIOUS_SESSION_DATE,
+    SESSION_DATE, THESIS_INVALIDATION, THESIS_INVALIDATION_FLAG, THESIS_REASON, TRADING_DAY_FLAG,
+    TRADING_DAYS, TRANCHE_DUE, TRANCHE_INDEX, TRANCHE_WEEK,
 };
+use stock_host::composition::lake_daily::daily_fact;
 use stock_host::composition::{
     BarStore, BootDocument, BootInputs, CalendarInput, KrCalendarInput, RuntimeComposition,
     TruthView, session_revision,
 };
 use stock_host::service::Time;
+use stock_provider::orchestrator::registry::ProviderId;
 use stock_provider::orchestrator::registry::ProviderRegistry;
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
+use stock_strategy::accumulate::tranche::AccPlan;
+use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::capability::builtin;
 use stock_stream::facts::NormalizedFact;
+use stock_stream::pipeline::BarRow;
 
 const NS: i64 = 1_000_000_000;
 const MINUTE: i64 = 60 * NS;
@@ -62,13 +80,17 @@ const NYSE: &str = "US_DAILY";
 /// ACC's `max_staleness_ms` for both capabilities, in ns (585 session minutes).
 const ACC_BUDGET_NS: i64 = 35_100_000 * 1_000_000;
 
-const ROUTES: [(&str, &str, &str); 6] = [
+const ROUTES: [(&str, &str, &str); 10] = [
     ("kr-d1", "OHLCV.D1", KRX),
     ("us-d1", "OHLCV.D1", NYSE),
     ("kr-grade", HIDDEN_GEM_GRADE, KRX),
     ("us-grade", HIDDEN_GEM_GRADE, NYSE),
     ("kr-days", TRADING_DAYS, KRX),
     ("us-days", TRADING_DAYS, NYSE),
+    ("kr-thesis", THESIS_INVALIDATION, KRX),
+    ("us-thesis", THESIS_INVALIDATION, NYSE),
+    ("kr-tranche", TRANCHE_DUE, KRX),
+    ("us-tranche", TRANCHE_DUE, NYSE),
 ];
 
 fn date(text: &str) -> NaiveDate {
@@ -83,10 +105,11 @@ fn market_of(route: &str) -> MarketId {
     }
 }
 
-/// KR: weekdays of 2026 except 2026-10-05 (a fixture holiday).
+/// KR: weekdays of 2025–2026 except 2026-10-05 (a fixture holiday) — enough
+/// sessions before September 2026 for ④'s 252 daily bars.
 fn kr_open_days() -> BTreeSet<NaiveDate> {
     let mut open = BTreeSet::new();
-    let mut day = date("2026-01-02");
+    let mut day = date("2025-01-02");
     while day <= date("2026-12-31") {
         if day.weekday().num_days_from_monday() < 5 && day != date("2026-10-05") {
             open.insert(day);
@@ -124,7 +147,7 @@ fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
     let calendar = CalendarInput {
         kr: KrCalendarInput {
             revision: "kr-acc-inputs-fixture-v1".into(),
-            start: date("2026-01-02"),
+            start: date("2025-01-02"),
             end: date("2026-12-31"),
             open_days: kr_open_days(),
         },
@@ -202,7 +225,15 @@ struct World {
 
 impl World {
     fn new() -> World {
-        let truth = truth(&ROUTES, &[HIDDEN_GEM_GRADE, TRADING_DAYS]);
+        let truth = truth(
+            &ROUTES,
+            &[
+                HIDDEN_GEM_GRADE,
+                TRADING_DAYS,
+                THESIS_INVALIDATION,
+                TRANCHE_DUE,
+            ],
+        );
         let bars = BarStore::from_capabilities(&builtin())
             .with_calendar(truth.calendar_handle(MarketId::Kr))
             .and_then(|store| store.with_calendar(truth.calendar_handle(MarketId::Us)))
@@ -239,6 +270,58 @@ impl World {
 
     fn calendar(&self, market: MarketId) -> std::sync::Arc<dyn MarketCalendar + Send + Sync> {
         self.truth.calendar_handle(market)
+    }
+
+    /// Admits `closes` as KR daily bars of `instrument` on the sessions
+    /// ending 2026-09-25, each received five minutes after its session.
+    fn fill_kr(&mut self, instrument: &str, closes: &[i64]) {
+        let calendar = self.calendar(MarketId::Kr);
+        let mut days: Vec<SessionInterval> = Vec::new();
+        let mut day = date("2026-09-25");
+        while days.len() < closes.len() {
+            if let Some(session) =
+                session_interval(Timeframe::D1, calendar.as_ref(), day).expect("known day")
+            {
+                days.push(session);
+            }
+            day = day.pred_opt().expect("previous day");
+        }
+        days.reverse();
+        for (session, close) in days.iter().zip(closes) {
+            let received = session.end_ns + 5 * MINUTE;
+            let row = BarRow {
+                instrument_id: instrument.to_string(),
+                market: "KR".to_string(),
+                ts_ns: session.start_ns,
+                open: *close,
+                high: *close,
+                low: *close,
+                close: *close,
+                price_scale: 0,
+                volume: 1_000,
+                turnover: None,
+                pit_available_at_ns: received,
+                quality: "HEALTHY".to_string(),
+                source_id: "fixture".to_string(),
+                revision: 0,
+                ingested_at_ns: Some(received + NS),
+            };
+            let fact = daily_fact(
+                &row,
+                calendar.as_ref(),
+                "kr-d1",
+                ProviderId::new(KRX).expect("provider"),
+                received + NS,
+            )
+            .expect("a daily fact");
+            self.bars
+                .admit(
+                    &CapabilityId("OHLCV.D1".to_string()),
+                    &fact,
+                    fact.ingested_at_ns,
+                )
+                .expect("admitted");
+        }
     }
 }
 
@@ -469,11 +552,19 @@ fn the_producer_snapshots_parse_and_grade_in_both_markets() {
     assert_eq!(samsung.codes[COND_NEGLECT], "NOT_MET");
     assert_eq!(samsung.codes[COND_CATALYST], "MET");
     assert_eq!(samsung.codes[AT_LEAST_THREE], "UNKNOWN");
+    // The producer's block list holds a halt lifted (no block): with ① unknown
+    // the thesis is not decided.
+    let thesis = of(&facts, "kr-thesis", "005930").expect("a thesis fact");
+    assert_eq!(thesis.codes[THESIS_REASON], "UNDECIDED");
+    assert_eq!(thesis.quality, Quality::Missing);
     let facts = world.view(MarketId::Us, "ZZA", us_at.max(et(2026, 9, 28, 9, 0)));
     let zeta = of(&facts, "us-grade", "ZZA").expect("a fact");
     assert_eq!(zeta.quality, Quality::Missing);
     assert_eq!(zeta.codes[COND_NEGLECT], "UNKNOWN");
     assert_eq!(zeta.codes[COND_CATALYST], "UNKNOWN");
+    // No US block-list source: never "intact".
+    let thesis = of(&facts, "us-thesis", "ZZA").expect("a thesis fact");
+    assert!(!thesis.flags.contains_key(THESIS_INVALIDATION_FLAG));
 }
 
 // ── the trading-day axis ─────────────────────────────────────────────────────
@@ -615,4 +706,203 @@ fn the_grade_and_its_directory_are_declared_together() {
         .expect("the store");
     let plain = Derivation::new(&no_grade, &bars, 0).expect("a derivation");
     assert!(plain.with_acc_inputs(Some(PathBuf::from("x"))).is_err());
+}
+
+// ── ④ from bars, the thesis, the tranche schedule (대표님 확정 2026-09-27) ──
+
+fn strong() -> Value {
+    json!({"status": "PRESENT", "quality": "HEALTHY", "source_id": "fixture", "basis": "CFS",
+           "currency": "KRW", "period_end": "2026-06-30", "available_date": "2026-08-14",
+           "filings": ["x"], "operating_income_ttm": 50, "operating_cash_flow_ttm": 40,
+           "net_income_ttm": 30, "equity": 100, "equity_year_ago": 90,
+           "total_liabilities": 60, "cash": 20, "short_term_investments": 5,
+           "interest_bearing_debt": 10, "eps_quarter": {"raw": 130, "scale": 0},
+           "eps_quarter_year_ago": {"raw": 100, "scale": 0}})
+}
+
+fn disclosures(through: &str, records: Value) -> Value {
+    json!({"status": "PRESENT", "quality": "HEALTHY", "complete_from": "2026-06-01",
+           "complete_through": through, "records": records})
+}
+
+/// A KR snapshot as of 2026-09-25: every name has ① met (except `000001`, a
+/// loss-maker), ② not met (a report on 2026-08-01) and ③ met (a buyback
+/// running to 2026-11-09).
+///
+/// | name | disclosures | thesis |
+/// |---|---|---|
+/// | `000001` | none | ① not met → invalidated |
+/// | `000003` | a trading halt on 2026-09-10 | block → invalidated |
+/// | `000004` | complete, no block | intact |
+/// | `000005` | complete only through 2026-09-18 | not decided |
+fn thesis_snapshot(produced_at_ns: i64) -> Vec<u8> {
+    let entry = |financials: Value, disclosures: Option<Value>| {
+        let mut e = quiet_feeds("2026-01-01", "2026-09-25");
+        e["buybacks"]["records"] = json!([{"disclosed": "2026-08-10",
+            "acquisition_end": "2026-11-09", "purpose": "주가안정", "filing": "b1"}]);
+        e["financials"] = financials;
+        e["coverage"] = json!({"status": "PRESENT", "quality": "HEALTHY",
+            "report_dates": ["2026-08-01"], "census": null, "sources": ["kis_invest_opinion"]});
+        e["flows"] = json!({"status": "MISSING", "reason": "fixture"});
+        if let Some(d) = disclosures {
+            e["disclosures"] = d;
+        }
+        e
+    };
+    let doc = json!({
+        "schema": "acc_inputs.v1", "market": "KR", "as_of_date": "2026-09-25",
+        "as_of_ns": kst(2026, 9, 25, 15, 30), "produced_at_ns": produced_at_ns,
+        "producer": {"job": "fixture", "version": "1.0.0"},
+        "sources": [{"source_id": "fixture", "status": "OK"}],
+        "defaults": {"holdings": {"status": "UNSUPPORTED", "reason": "기관 보유율 원천 없음"}},
+        "instruments": {
+            "000001": entry(loss_maker(), None),
+            "000003": entry(strong(), Some(disclosures("2026-09-25",
+                json!([{"date": "2026-09-10", "title": "주권매매거래정지", "filing": "d3"}])))),
+            "000004": entry(strong(), Some(disclosures("2026-09-25",
+                json!([{"date": "2026-09-01", "title": "분기보고서", "filing": "d4"}])))),
+            "000005": entry(strong(), Some(disclosures("2026-09-18", json!([])))),
+        },
+    });
+    serde_json::to_vec(&doc).expect("bytes")
+}
+
+/// Published beside the grade from the same evaluation: invalidated by a
+/// condition not met or a block within 90 days, intact only on a complete
+/// feed, and a stale feed is a `MISSING` fact without the flag.
+#[test]
+fn the_thesis_is_invalidated_by_a_block_or_a_breach_and_never_intact_on_stale_data() {
+    let produced = kst(2026, 9, 25, 20, 0);
+    let mut world = World::new();
+    world
+        .derivation
+        .insert_acc_snapshot(AccSnapshot::parse(&thesis_snapshot(produced)).expect("parses"));
+    let monday = kst(2026, 9, 28, 8, 50);
+    for (k, (instrument, flag, reason)) in [
+        ("000001", Some(true), "FINANCIALS_NOT_MET"),
+        ("000003", Some(true), "BLOCK_EVENT"),
+        ("000004", Some(false), "INTACT"),
+        ("000005", None, "UNDECIDED"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = monday + i64::try_from(k).expect("small") * MINUTE;
+        let facts = world.view(MarketId::Kr, instrument, at);
+        let fact = of(&facts, "kr-thesis", instrument).expect(instrument);
+        assert_eq!(
+            fact.flags.get(THESIS_INVALIDATION_FLAG).copied(),
+            flag,
+            "{instrument}"
+        );
+        assert_eq!(fact.codes[THESIS_REASON], reason, "{instrument}");
+        assert_eq!(
+            fact.quality,
+            if flag.is_some() {
+                Quality::Healthy
+            } else {
+                Quality::Missing
+            },
+            "{instrument}"
+        );
+        assert_eq!(fact.codes[DECISION_DATE], "2026-09-28");
+        assert_eq!(fact.occurred_at_ns, kst(2026, 9, 25, 15, 30));
+        assert_eq!(fact.available_at_ns, produced);
+    }
+}
+
+/// 220 rising closes, then an 80-session box 10 000 ↔ 12 000 (the kernel's
+/// golden series): ④ met from the store's bars, so `000004` (① met, ② not
+/// met, ③ met) is decided `B`; `000005` has no bars: ④ unknown, no grade.
+#[test]
+fn the_chart_is_judged_from_the_instruments_completed_daily_bars() {
+    let produced = kst(2026, 9, 25, 20, 0);
+    let mut world = World::new();
+    world
+        .derivation
+        .insert_acc_snapshot(AccSnapshot::parse(&thesis_snapshot(produced)).expect("parses"));
+    let mut closes: Vec<i64> = (0..220).map(|i| 5_000 + 20 * i).collect();
+    for k in 0..80_i64 {
+        let (leg, into) = (k / 10, k % 10);
+        closes.push(if leg % 2 == 0 {
+            10_000 + 200 * into
+        } else {
+            12_000 - 200 * into
+        });
+    }
+    world.fill_kr("000004", &closes);
+    let monday = kst(2026, 9, 28, 8, 50);
+    let facts = world.view(MarketId::Kr, "000004", monday);
+    let graded = of(&facts, "kr-grade", "000004").expect("graded");
+    assert_eq!(graded.codes[COND_CHART], "MET");
+    assert_eq!(graded.codes[COND_QUALITY], "MET");
+    assert_eq!(graded.codes[COND_NEGLECT], "NOT_MET");
+    assert_eq!(graded.codes[COND_CATALYST], "MET");
+    assert_eq!(graded.codes[HIDDEN_GEM_GRADE_CODE], "B");
+    assert_eq!(graded.quality, Quality::Healthy);
+
+    let facts = world.view(MarketId::Kr, "000005", monday + MINUTE);
+    let bare = of(&facts, "kr-grade", "000005").expect("a fact");
+    assert_eq!(bare.codes[COND_CHART], "UNKNOWN");
+    assert_eq!(bare.quality, Quality::Missing);
+    assert!(!bare.codes.contains_key(HIDDEN_GEM_GRADE_CODE));
+}
+
+/// No plan: the first tranche is due on an open day. A plan bought this week:
+/// nothing more until next week. The fixture holiday Monday 2026-10-05 is
+/// closed, and its week is still tranche 2 from Tuesday. A day the calendar
+/// does not know is `MISSING`.
+#[test]
+fn the_tranche_schedule_is_due_once_per_trading_week() {
+    let mut world = World::new();
+    let monday = kst(2026, 9, 28, 8, 50);
+    let facts = world.view(MarketId::Kr, "000004", monday);
+    let first = of(&facts, "kr-tranche", "000004").expect("a schedule fact");
+    assert!(first.flags[NEXT_TRANCHE_DUE]);
+    assert_eq!(first.values[TRANCHE_INDEX], Fixed::new(1, 0).unwrap());
+    assert_eq!(first.codes[PLAN_STATE], "NO_PLAN");
+    assert_eq!(first.codes[TRANCHE_WEEK], "2026-09-28");
+    assert_eq!(first.occurred_at_ns, kst(2026, 9, 28, 0, 0));
+    assert_eq!(first.quality, Quality::Healthy);
+
+    world.derivation.set_acc_plans(BTreeMap::from([(
+        "000004".to_string(),
+        AccPlan {
+            start: Some(date("2026-09-28")),
+            bought_weeks: BTreeSet::from([date("2026-09-28")]),
+        },
+    )]));
+    let due = |world: &mut World, at: i64| {
+        let facts = world.view(MarketId::Kr, "000004", at);
+        let fact = of(&facts, "kr-tranche", "000004")
+            .expect("a schedule fact")
+            .clone();
+        (
+            fact.flags.get(NEXT_TRANCHE_DUE).copied(),
+            fact.values.get(TRANCHE_INDEX).copied(),
+            fact.quality,
+        )
+    };
+    let one = Some(Fixed::new(1, 0).unwrap());
+    let two = Some(Fixed::new(2, 0).unwrap());
+    // The plan changed: the same day's next view republishes.
+    assert_eq!(
+        due(&mut world, monday + MINUTE),
+        (Some(false), one, Quality::Healthy)
+    );
+    assert_eq!(
+        due(&mut world, kst(2026, 10, 3, 10, 0)),
+        (Some(false), one, Quality::Healthy)
+    );
+    assert_eq!(
+        due(&mut world, kst(2026, 10, 5, 10, 0)),
+        (Some(false), two, Quality::Healthy)
+    );
+    assert_eq!(
+        due(&mut world, kst(2026, 10, 6, 9, 0)),
+        (Some(true), two, Quality::Healthy)
+    );
+    // Past the KR table: the week is not known.
+    let (flag, _, quality) = due(&mut world, kst(2027, 1, 4, 9, 0));
+    assert_eq!((flag, quality), (None, Quality::Missing));
 }

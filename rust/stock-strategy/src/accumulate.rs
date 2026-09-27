@@ -33,14 +33,18 @@
 //! | ③ streak 과 60일 창 | only the window's own days, and the whole run of any run that reaches into the window |
 //! | ③ 내부자 순매수 | a reported holding change is not a trade reason: any insider report in the window is `Unknown` |
 //! | ③ 실적 서프라이즈 | no threshold is stated: a release in the window with no estimate stored before it, or one beaten, is `Unknown`; one missed or met is not a surprise |
-//! | ④ 차트 | box length, alignment window and volume dry-up/expansion are not defined: always `Unknown` |
+//!
+//! ④ 차트 was ruled by the owner on 2026-09-27 (the legacy trend template and
+//! 80-session box, [`chart`]); it is judged from completed daily bars by the
+//! caller and handed to [`evaluate`]. The same ruling fixed the thesis
+//! invalidation ([`thesis`]) and the weekly tranche cadence ([`tranche`]).
 //!
 //! # The grade
 //!
 //! "4조건 전부 = A, 3조건 = B, 그 외 = C". With `m` conditions met and `u`
 //! unknown: `m + u ≤ 2` ⇒ `C` whatever the unknowns turn out to be; `m = 4` ⇒
 //! `A`; `m = 3 ∧ u = 0` ⇒ `B`; anything else has no grade ([`Evaluation::grade`]
-//! is `None`). While ④ is undefined no instrument can reach `A` or `B`.
+//! is `None`).
 //!
 //! # Windows and availability
 //!
@@ -55,6 +59,10 @@
 //! reaches from the window's start through the last trading day before `D`
 //! (the caller's `previous_session` — filings and flows follow the trading
 //! calendar).
+
+pub mod chart;
+pub mod thesis;
+pub mod tranche;
 
 use chrono::{Days, Months, NaiveDate};
 use serde::Serialize;
@@ -89,12 +97,9 @@ pub const INCENTIVE_PURPOSE_KEYWORDS: [&str; 9] = [
 ];
 /// The points of §3-2 the canon leaves open, each decided here only where
 /// every reading agrees (module doc) — `(part, what an owner ruling must fix)`.
+/// ④ 차트 left this list with the owner's ruling of 2026-09-27.
 /// Shown as is wherever the grade is explained.
-pub const OPEN_RULINGS: [(&str, &str); 8] = [
-    (
-        "④ 차트",
-        "장기 베이스(≥ 8주 박스)의 박스 정의 · 정배열 진입/200일선 상향 전환의 판정 창 · 거래량 드라이업→확대의 기준이 없음 — 이것이 정해질 때까지 A·B 등급은 나오지 않는다",
-    ),
+pub const OPEN_RULINGS: [(&str, &str); 7] = [
     (
         "① 순차입금",
         "순차입금 = 차입금+사채(−현금·단기금융상품?) · 리스부채 포함 여부 — 모든 정의가 같은 답일 때만 판정",
@@ -189,14 +194,16 @@ pub struct Reading {
 }
 
 impl Reading {
-    fn new(verdict: Verdict) -> Reading {
+    /// A reading with no note yet.
+    pub fn new(verdict: Verdict) -> Reading {
         Reading {
             verdict,
             notes: Vec::new(),
         }
     }
 
-    fn note(mut self, verdict: Verdict, part: &str, why: impl Into<String>) -> Reading {
+    /// Adds `part: why` when `verdict` is not met.
+    pub fn note(mut self, verdict: Verdict, part: &str, why: impl Into<String>) -> Reading {
         if verdict != Verdict::Met {
             self.notes.push(format!("{part}: {}", why.into()));
         }
@@ -321,13 +328,17 @@ pub struct Catalyst {
     pub earnings: Input<Feed<Release>>,
 }
 
-/// Everything §3-2 reads for one instrument.
+/// Everything §3-2 and the §7-2 thesis read for one instrument (the chart is
+/// judged from bars by the caller, [`chart::chart_condition`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HiddenGemInputs {
     pub financials: Input<Financials>,
     pub coverage: Input<Coverage>,
     pub holdings: Input<Holdings>,
     pub catalyst: Catalyst,
+    /// Disclosure titles — the §7-1 ⑤ block list of the thesis
+    /// ([`thesis::thesis`]).
+    pub disclosures: Input<Feed<thesis::Disclosure>>,
 }
 
 // ── evaluation ──────────────────────────────────────────────────────────────
@@ -377,8 +388,9 @@ pub struct DecisionDay {
     pub previous_session: NaiveDate,
 }
 
-/// Evaluates §3-2 for one instrument on `day`.
-pub fn evaluate(inputs: &HiddenGemInputs, day: DecisionDay) -> Evaluation {
+/// Evaluates §3-2 for one instrument on `day`, with ④ as the caller judged it
+/// from the instrument's completed daily bars ([`chart::chart_condition`]).
+pub fn evaluate(inputs: &HiddenGemInputs, chart: &Reading, day: DecisionDay) -> Evaluation {
     let mut quality = Quality::Healthy;
     let mut worst = |q: Quality| {
         if rank(q) > rank(quality) {
@@ -408,7 +420,7 @@ pub fn evaluate(inputs: &HiddenGemInputs, day: DecisionDay) -> Evaluation {
     let quality_condition = quality_condition(&inputs.financials);
     let neglect = neglect(&inputs.coverage, &inputs.holdings, day);
     let catalyst = catalyst(&inputs.catalyst, day);
-    let chart = chart();
+    let chart = chart.clone();
     let verdicts = [
         quality_condition.verdict,
         neglect.verdict,
@@ -453,7 +465,9 @@ fn feed_quality<T>(input: &Input<Feed<T>>) -> Option<Quality> {
     }
 }
 
-const fn rank(quality: Quality) -> u8 {
+/// How bad a quality is, `HEALTHY` 0 … `MISSING` 5 (the worst of several
+/// inputs is the one of highest rank).
+pub const fn rank(quality: Quality) -> u8 {
     match quality {
         Quality::Healthy => 0,
         Quality::Degraded => 1,
@@ -887,19 +901,6 @@ fn earnings(
         why.push(incomplete("실적 발표 목록", feed));
     }
     (verdict, why.join("; "))
-}
-
-// ── ④ chart ─────────────────────────────────────────────────────────────────
-
-/// "장기 베이스(≥ 8주 박스) 후 구조 전환: 50>150>200 정배열 진입 또는 200일선
-/// 상향 전환, 52주 고점 −25% 이내, 거래량 드라이업→확대" — the box, the
-/// alignment window and the volume terms are not defined.
-fn chart() -> Reading {
-    Reading::new(Verdict::Unknown).note(
-        Verdict::Unknown,
-        "차트",
-        "박스 정의 · 정배열 판정 창 · 거래량 드라이업→확대 기준이 정해지지 않음",
-    )
 }
 
 // ── dates ───────────────────────────────────────────────────────────────────

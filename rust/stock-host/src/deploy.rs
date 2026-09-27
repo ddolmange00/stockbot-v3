@@ -208,8 +208,9 @@ pub struct PathsDecl {
     pub benchmarks: PathBuf,
     /// Where the `acc_inputs.v1` snapshots are written
     /// (`python/stockbot_io/jobs/ingest_acc_inputs.py --out-dir`): required
-    /// when a package declares `HIDDEN_GEM.GRADE`, which the host then grades
-    /// from them (`composition/acc_inputs.rs`). It may not exist yet.
+    /// when a package declares `HIDDEN_GEM.GRADE` or `THESIS.INVALIDATION`,
+    /// which the host then derives from them (`composition/acc_inputs.rs`). It
+    /// may not exist yet.
     #[serde(default)]
     pub acc_inputs: Option<PathBuf>,
     /// The collector's `--env-file`; passed through, never read.
@@ -1120,7 +1121,10 @@ fn shadow_config(
                 "facts": plan.derived,
                 "tape_from_ns": tape_from_ns,
                 "benchmarks": benchmarks,
-                "acc_inputs": if plan.derived.contains(&derive_acc::HIDDEN_GEM_GRADE) {
+                "acc_inputs": if derive_acc::ACC_INPUT_CAPABILITIES
+                    .iter()
+                    .any(|capability| plan.derived.contains(capability))
+                {
                     json!(operator.paths.acc_inputs)
                 } else {
                     Value::Null
@@ -1555,10 +1559,13 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         )));
     }
     let gate = plan.derived.contains(&derive_acc::BENCHMARK_GATE);
-    if plan.derived.contains(&derive_acc::HIDDEN_GEM_GRADE) && operator.paths.acc_inputs.is_none() {
+    if let Some(reader) = derive_acc::ACC_INPUT_CAPABILITIES
+        .iter()
+        .find(|capability| plan.derived.contains(capability))
+        && operator.paths.acc_inputs.is_none()
+    {
         return Err(refuse(format!(
-            "a package declares {} and paths.acc_inputs names no snapshot directory",
-            derive_acc::HIDDEN_GEM_GRADE
+            "a package declares {reader} and paths.acc_inputs names no snapshot directory"
         )));
     }
     if operator.markets.is_empty() {

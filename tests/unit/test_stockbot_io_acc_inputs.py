@@ -87,7 +87,10 @@ LISTS = {
         listing("20260821000004", "주요사항보고서(자기주식취득신탁계약체결결정)", "20260821"),
     ],
     "D": [listing("20260901000005", "임원ㆍ주요주주특정증권등소유상황보고서", "20260901")],
-    "I": [listing("20260728000006", "연결재무제표기준영업(잠정)실적(공정공시)", "20260728")],
+    "I": [
+        listing("20260728000006", "연결재무제표기준영업(잠정)실적(공정공시)", "20260728"),
+        listing("20260910000007", "주권매매거래정지해제", "20260910"),
+    ],
 }
 
 
@@ -274,6 +277,30 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path):
     assert entry["insider"]["records"] == ["2026-09-01"]
     assert [r["date"] for r in entry["earnings"]["records"]] == ["2026-07-28", "2026-08-14"]
     assert all(r["versus_estimate"] is None for r in entry["earnings"]["records"])
+    # The thesis block list: B and I titles verbatim inside the span — the host judges them.
+    disclosures = entry["disclosures"]
+    assert (disclosures["complete_from"], disclosures["complete_through"]) == (
+        "2026-06-17",
+        "2026-09-25",
+    )
+    assert disclosures["records"] == [
+        {
+            "date": "2026-07-28",
+            "title": "연결재무제표기준영업(잠정)실적(공정공시)",
+            "filing": "20260728000006",
+        },
+        {
+            "date": "2026-08-20",
+            "title": "주요사항보고서(자기주식취득결정)",
+            "filing": "20260820000003",
+        },
+        {
+            "date": "2026-08-21",
+            "title": "주요사항보고서(자기주식취득신탁계약체결결정)",
+            "filing": "20260821000004",
+        },
+        {"date": "2026-09-10", "title": "주권매매거래정지해제", "filing": "20260910000007"},
+    ]
     flows = entry["flows"]
     assert flows["complete_through"] == "2026-09-25"
     assert flows["complete_from"] <= "2026-07-27", "backfilled past the 60-day window"
@@ -479,6 +506,7 @@ def test_us_snapshot_from_companyfacts_and_submissions(tmp_path):
         "holdings": "UNSUPPORTED",
         "buybacks": "UNSUPPORTED",
         "flows": "UNSUPPORTED",
+        "disclosures": "UNSUPPORTED",
     }
     fin = doc["instruments"]["ZZA"]["financials"]
     assert fin["basis"] == "US_GAAP" and fin["period_end"] == "2026-06-30"

@@ -559,7 +559,8 @@ fn golden_discover_models_join_the_scan_with_the_runner() {
     // HIDDEN_GEM (§3-2) as the kernel judges the producer's snapshot, for the
     // day after its as-of: ① unknown (no TTM cash flow), ② not met (a broker
     // opinion in six months), ③ met (a direct buyback inside both windows),
-    // ④ unknown (undefined) — no grade, the open rulings stated.
+    // ④ unknown (judged by the runner from daily bars, not on this screen) —
+    // no grade, the open rulings stated (④ left them on 2026-09-27).
     let gem = &screener["markets"]["KR"]["hidden_gem"];
     assert_eq!(gem["decision_date"], "2026-09-23");
     assert_eq!(gem["snapshot"]["as_of_date"], "2026-09-22");
@@ -572,7 +573,13 @@ fn golden_discover_models_join_the_scan_with_the_runner() {
     assert_eq!(samsung["conditions"]["neglect"]["verdict"], "NOT_MET");
     assert_eq!(samsung["conditions"]["quality"]["verdict"], "UNKNOWN");
     assert_eq!(samsung["conditions"]["chart"]["verdict"], "UNKNOWN");
-    assert_eq!(gem["open_rulings"].as_array().unwrap().len(), 8);
+    assert!(
+        samsung["conditions"]["chart"]["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("러너가 완료 일봉으로 판정")
+    );
+    assert_eq!(gem["open_rulings"].as_array().unwrap().len(), 7);
     assert!(gem["unsupported"]["holdings"].as_str().is_some());
     assert!(screener["markets"]["US"]["hidden_gem"].is_null());
     assert!(

@@ -45,7 +45,10 @@
 //!                 "records": [{"date": "2026-09-25", "foreign": 10, "institution": -5}]},
 //!       "earnings": {"status": "PRESENT", "quality": "HEALTHY", "complete_from": "2026-03-01",
 //!                    "complete_through": "2026-09-25",
-//!                    "records": [{"date": "2026-08-14", "versus_estimate": null}]}
+//!                    "records": [{"date": "2026-08-14", "versus_estimate": null}]},
+//!       "disclosures": {"status": "PRESENT", "quality": "HEALTHY", "complete_from": "2026-06-27",
+//!                       "complete_through": "2026-09-25",
+//!                       "records": [{"date": "2026-09-01", "title": "…", "filing": "…"}]}
 //!     }
 //!   }
 //! }
@@ -60,8 +63,9 @@
 //! the status, not by a quality). Amounts are whole units of the statement
 //! currency (`i64`); EPS is exact (`raw`, `scale`). `versus_estimate` is
 //! `"BEAT"`, `"MISS"`, `"INLINE"` or `null` (no estimate stored before the
-//! release). Unknown fields are refused, so a producer change cannot pass
-//! silently.
+//! release). `disclosures` (the §7-2 thesis block list, 대표님 확정
+//! 2026-09-27) holds every disclosure title filed in its span, dates within it.
+//! Unknown fields are refused, so a producer change cannot pass silently.
 //!
 //! # Which snapshot a decision reads
 //!
@@ -90,6 +94,7 @@ use sha2::{Digest, Sha256};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
+use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{
     Buyback, Catalyst, Coverage, Feed, Financials, FlowDay, HiddenGemInputs, Holdings, Input,
     Release,
@@ -168,6 +173,7 @@ impl AccSnapshot {
                         flows: Input::Missing(missing()),
                         earnings: Input::Missing(missing()),
                     },
+                    disclosures: Input::Missing(missing()),
                 }
             })
     }
@@ -232,6 +238,7 @@ impl AccSnapshot {
                     flows: pick(&entry.flows, &defaults.flows, flows)?,
                     earnings: pick(&entry.earnings, &defaults.earnings, earnings)?,
                 },
+                disclosures: pick(&entry.disclosures, &defaults.disclosures, disclosures)?,
             })
         };
         let mut instruments = BTreeMap::new();
@@ -456,6 +463,8 @@ struct InstrumentWire {
     flows: Option<InputWire<FeedWire<FlowWire>>>,
     #[serde(default)]
     earnings: Option<InputWire<FeedWire<ReleaseWire>>>,
+    #[serde(default)]
+    disclosures: Option<InputWire<FeedWire<DisclosureWire>>>,
 }
 
 /// `status` = `PRESENT` (the body, which states its `quality`), `MISSING` or
@@ -598,6 +607,14 @@ struct FlowWire {
 struct ReleaseWire {
     date: NaiveDate,
     versus_estimate: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DisclosureWire {
+    date: NaiveDate,
+    title: String,
+    filing: String,
 }
 
 /// The entry's input, else the default's, else missing.
@@ -755,6 +772,30 @@ fn earnings(w: FeedWire<ReleaseWire>, quality: Quality) -> Result<Feed<Release>,
         records.push(Release {
             date: r.date,
             versus_estimate,
+        });
+    }
+    Ok(Feed {
+        complete_from,
+        complete_through,
+        records,
+        quality,
+    })
+}
+
+fn disclosures(w: FeedWire<DisclosureWire>, quality: Quality) -> Result<Feed<Disclosure>, String> {
+    let (complete_from, complete_through) = w.span()?;
+    let mut records = Vec::with_capacity(w.records.len());
+    for r in w.records {
+        if r.date < complete_from || r.date > complete_through {
+            return Err("a disclosure lies outside complete_from ..= complete_through".into());
+        }
+        if r.title.trim().is_empty() || r.filing.trim().is_empty() {
+            return Err("a disclosure has a blank title or filing".into());
+        }
+        records.push(Disclosure {
+            date: r.date,
+            title: r.title,
+            filing: r.filing,
         });
     }
     Ok(Feed {

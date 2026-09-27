@@ -188,6 +188,26 @@ budget_priority = "REQUIRED_LIVE_TRUTH"
 timestamp_semantics = "exchange_event_time"
 revision_policy = "append_revision"
 
+# 대표님 확정 2026-09-27: the §7-2 thesis (90-day block list ∨ ①/③ not met, from paths.acc_inputs)
+# and the weekly tranche schedule (one tranche per trading week, 12 in all), both host-derived.
+[capabilities."THESIS.INVALIDATION"]
+provider = "LAKE_D1"
+freshness_ns = 35_100_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
+[capabilities."ACCUMULATION.TRANCHE_DUE"]
+provider = "LAKE_D1"
+freshness_ns = 35_100_000_000_000
+freshness_clock = "EVENT"
+class = "NEW_ENTRY"
+budget_priority = "REQUIRED_LIVE_TRUTH"
+timestamp_semantics = "exchange_event_time"
+revision_policy = "append_revision"
+
 [identities]
 pipe_namespace = "stockbot-shadow"
 runtime_sid = "S-1-5-21-REPLACE"      # the user stockctl runs as: `whoami /user`

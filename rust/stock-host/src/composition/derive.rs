@@ -23,7 +23,9 @@
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
-//! | `HIDDEN_GEM.GRADE` | see `derive_acc.rs` (the §3-2 grade over the admissible `acc_inputs.v1` snapshot, `acc_inputs.rs`) | each new admissible snapshot or market-local date, for every instrument of its market |
+//! | `HIDDEN_GEM.GRADE` | see `derive_acc.rs` (the §3-2 grade: ①–③ over the admissible `acc_inputs.v1` snapshot, `acc_inputs.rs`; ④ over the instrument's `D1` bars) | each new admissible snapshot or market-local date, for every instrument of its market; each new latest `D1` bar of the instrument |
+//! | `THESIS.INVALIDATION` | see `derive_acc.rs` (§7-2 ①: a 90-day block disclosure or ①/③ not met) | with the grade |
+//! | `ACCUMULATION.TRANCHE_DUE` | see `derive_acc.rs` (the weekly tranche schedule over the running plans, `Derivation::set_acc_plans`) | each new market-local date, for every instrument of its market; each plan change |
 //! | `CALENDAR.TRADING_DAYS` | see `derive_acc.rs` (the boot calendar's trading-day axis) | each new market-local date, for every instrument of its market |
 //!
 //! Each fact is published only once its producer's own warmup is met (C11: the
@@ -153,13 +155,16 @@ use stock_domain::numeric::{Fixed, Money, Price, RoundMode};
 use stock_domain::quality::Quality;
 use stock_provider::orchestrator::health::worse_of;
 use stock_provider::orchestrator::registry::ProviderId;
+use stock_strategy::accumulate::tranche::AccPlan;
 use stock_strategy::lifecycle::QUEUE_TTL_TRADING_DAYS;
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 
 use super::acc_inputs::{AccInputBook, AccSnapshot};
 use super::bars::{BarProvenance, BarStore, HeldBar};
-use super::derive_acc::{self, BenchmarkGate, HiddenGemGrade, TradingDayAxis};
+use super::derive_acc::{
+    self, BenchmarkGate, GradeRoutes, HiddenGemGrade, TradingDayAxis, TrancheSchedule,
+};
 use super::{CompositionError, Result, RuntimeComposition, TruthView};
 
 // ── the published vocabulary ────────────────────────────────────────────────
@@ -310,6 +315,8 @@ pub struct Derivation {
     grade: HiddenGemGrade,
     /// The trading-day axis (`derive_acc.rs`).
     axis: TradingDayAxis,
+    /// The weekly tranche schedule (`derive_acc.rs`).
+    schedule: TrancheSchedule,
 }
 
 impl core::fmt::Debug for Derivation {
@@ -511,6 +518,9 @@ impl Derivation {
         if declares(derive_acc::BENCHMARK_GATE) {
             daily_need = daily_need.max(derive_acc::SLOW_WINDOW);
         }
+        if declares(derive_acc::HIDDEN_GEM_GRADE) {
+            daily_need = daily_need.max(stock_strategy::accumulate::chart::LOOKBACK);
+        }
         if declares(ZONES) {
             let longest = MA_LEVEL_PERIODS.into_iter().max().unwrap_or(0);
             daily_need = daily_need.max(longest).max(ATR_PERIOD + 1);
@@ -543,30 +553,33 @@ impl Derivation {
             benchmark: BenchmarkGate::default(),
             grade: HiddenGemGrade::default(),
             axis: TradingDayAxis::default(),
+            schedule: TrancheSchedule::default(),
         })
     }
 
-    /// Names the directory the `HIDDEN_GEM.GRADE` snapshots are read from
-    /// (`acc_inputs.rs`), nothing read yet ([`Derivation::refresh_acc_inputs`]).
-    /// A derivation that declares the grade needs one; one that does not takes
-    /// `None`. The directory itself may not exist yet: no snapshot is no
-    /// grade, never a refusal.
+    /// Names the directory the `HIDDEN_GEM.GRADE` and `THESIS.INVALIDATION`
+    /// snapshots are read from (`acc_inputs.rs`), nothing read yet
+    /// ([`Derivation::refresh_acc_inputs`]). A derivation that declares either
+    /// needs one; one that declares neither takes `None`. The directory itself
+    /// may not exist yet: no snapshot is no grade, never a refusal.
     pub fn with_acc_inputs(mut self, dir: Option<PathBuf>) -> Result<Self> {
         let declared = self
             .routes
             .keys()
-            .any(|(_, capability)| *capability == derive_acc::HIDDEN_GEM_GRADE);
+            .any(|(_, capability)| derive_acc::ACC_INPUT_CAPABILITIES.contains(capability));
         match (&dir, declared) {
             (None, true) => {
                 return Err(contract(format!(
-                    "{} is derived and no acc_inputs directory is named",
-                    derive_acc::HIDDEN_GEM_GRADE
+                    "{} or {} is derived and no acc_inputs directory is named",
+                    derive_acc::HIDDEN_GEM_GRADE,
+                    derive_acc::THESIS_INVALIDATION
                 )));
             }
             (Some(_), false) => {
                 return Err(contract(format!(
-                    "an acc_inputs directory is named and {} is not derived",
-                    derive_acc::HIDDEN_GEM_GRADE
+                    "an acc_inputs directory is named and neither {} nor {} is derived",
+                    derive_acc::HIDDEN_GEM_GRADE,
+                    derive_acc::THESIS_INVALIDATION
                 )));
             }
             _ => {}
@@ -588,6 +601,18 @@ impl Derivation {
     /// Adds a parsed snapshot (tests and drills).
     pub fn insert_acc_snapshot(&mut self, snapshot: AccSnapshot) {
         self.grade.insert(snapshot);
+    }
+
+    /// Replaces the running ACCUMULATE plans `ACCUMULATION.TRANCHE_DUE` reads
+    /// (instrument → plan; `derive_acc.rs`). Each consuming instrument's next
+    /// view publishes the schedule the new plans give.
+    pub fn set_acc_plans(&mut self, plans: BTreeMap<String, AccPlan>) {
+        self.schedule.set_plans(plans);
+    }
+
+    /// The running ACCUMULATE plans held.
+    pub fn acc_plans(&self) -> &BTreeMap<String, AccPlan> {
+        self.schedule.plans()
     }
 
     /// Names the benchmark whose completed `D1` bars each market's
@@ -719,11 +744,22 @@ impl Derivation {
             .map(|calendar| calendar.as_ref() as &dyn MarketCalendar);
         let (grade, grade_step) = self.grade.on_view(
             view,
-            self.route(view.market, derive_acc::HIDDEN_GEM_GRADE),
+            bars,
+            GradeRoutes {
+                grade: self.route(view.market, derive_acc::HIDDEN_GEM_GRADE),
+                thesis: self.route(view.market, derive_acc::THESIS_INVALIDATION),
+            },
             calendar,
             consumer,
         )?;
         out.extend(grade);
+        let (schedule, schedule_step) = self.schedule.on_view(
+            view,
+            self.route(view.market, derive_acc::TRANCHE_DUE),
+            calendar,
+            consumer,
+        )?;
+        out.extend(schedule);
         let (axis, axis_step) = self.axis.on_view(
             view,
             self.route(view.market, derive_acc::TRADING_DAYS),
@@ -743,6 +779,7 @@ impl Derivation {
         self.boundaries.extend(passed);
         self.benchmark.commit(gate_step);
         self.grade.commit(grade_step);
+        self.schedule.commit(schedule_step);
         self.axis.commit(axis_step);
         Ok(out)
     }

@@ -10,6 +10,12 @@
 //! the day the runtime grades it for (`composition/derive_acc.rs`), so the
 //! screen and the runner agree; the date is stated (`decision_date`).
 //!
+//! ④ 차트 (대표님 확정 2026-09-27) is judged by the runner from each
+//! instrument's completed daily bars (`derive_acc.rs`); this screen reads no
+//! bars, so here ④ is `UNKNOWN` with that stated ([`CHART_NOT_READ`]) and no
+//! instrument shows `A` or `B` — the runner's `HIDDEN_GEM.GRADE` fact is the
+//! grade a decision reads.
+//!
 //! Block: `snapshot{id, as_of_date, produced_at, instruments}`,
 //! `decision_date`, `sources[]` (the producer's own runs), `unsupported{input:
 //! reason}` (what has no source in this market, and which source would make
@@ -26,7 +32,7 @@ use std::path::Path;
 use chrono::{Days, NaiveDate};
 use serde_json::{Map, Value, json};
 use stock_domain::market::MarketId;
-use stock_strategy::accumulate::{self, DecisionDay, Input, OPEN_RULINGS, Reading};
+use stock_strategy::accumulate::{self, DecisionDay, Input, OPEN_RULINGS, Reading, Verdict};
 
 use super::briefing::{View, market_trading_date};
 use super::envelope::SourceFile;
@@ -38,6 +44,8 @@ use crate::legacy_import::py::rfc3339_micros;
 pub const ACC_INPUTS_DIR: &str = "data/state/acc_inputs";
 /// Rows of the table.
 pub const ROWS: usize = 200;
+/// ④'s note on this screen (module doc).
+pub const CHART_NOT_READ: &str = "러너가 완료 일봉으로 판정 — 이 화면은 계산하지 않음";
 
 /// The book over `root`'s snapshot directory.
 pub fn book(root: &Path) -> AccInputBook {
@@ -135,8 +143,9 @@ pub fn block(view: &View<'_>, book: &AccInputBook, market: &str) -> (Value, Valu
     let mut undecided = 0_u64;
     let mut met_any = 0_u64;
     let mut rows: Vec<(u8, String, Value)> = Vec::new();
+    let chart = Reading::new(Verdict::Unknown).note(Verdict::Unknown, "차트", CHART_NOT_READ);
     for code in snapshot.instruments() {
-        let evaluation = accumulate::evaluate(&snapshot.inputs(code), day);
+        let evaluation = accumulate::evaluate(&snapshot.inputs(code), &chart, day);
         match evaluation.grade {
             Some(grade) => {
                 let key = grade.code().to_string();
@@ -189,6 +198,7 @@ pub fn block(view: &View<'_>, book: &AccInputBook, market: &str) -> (Value, Valu
         ("insider", reason_of(&defaults.catalyst.insider)),
         ("flows", reason_of(&defaults.catalyst.flows)),
         ("earnings", reason_of(&defaults.catalyst.earnings)),
+        ("disclosures", reason_of(&defaults.disclosures)),
     ] {
         if let Some(why) = why {
             unsupported.insert(name.to_string(), json!(why));

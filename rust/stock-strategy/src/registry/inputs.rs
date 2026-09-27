@@ -103,8 +103,8 @@ pub enum Binding {
 /// | `market_direction_gate` | `BENCHMARK.MA50_MA200` | the market benchmark's completed `D1` closes (`STRATEGY.md` §7-2), published by `stock-host` `composition/derive_acc.rs` |
 /// | `hidden_gem_grade` | `HIDDEN_GEM.GRADE` | `STRATEGY.md` §3-2 graded by `accumulate.rs`, published by `stock-host` `composition/derive_acc.rs` |
 /// | `promoted_from_swing` | `PROMOTION.SWING_TO_ACCUMULATE` | none yet — `STRATEGY.md` §7-3 |
-/// | `next_tranche_due` | `ACCUMULATION.TRANCHE_DUE` | none yet — `STRATEGY.md` §7-2 |
-/// | `thesis_invalidation` | `THESIS.INVALIDATION` | none yet — `STRATEGY.md` §7-2 exit reason ① |
+/// | `next_tranche_due` | `ACCUMULATION.TRANCHE_DUE` | `STRATEGY.md` §7-2 weekly tranches, `accumulate/tranche.rs`, published by `stock-host` `composition/derive_acc.rs` |
+/// | `thesis_invalidation` | `THESIS.INVALIDATION` | `STRATEGY.md` §7-2 exit reason ①, `accumulate/thesis.rs`, published by `stock-host` `composition/derive_acc.rs` |
 ///
 /// The candidate-scoped rows read the latest completed bar of the trigger
 /// timeframe against the candidate's frozen trigger `T`: `level_respect` is

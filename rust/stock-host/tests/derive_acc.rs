@@ -19,8 +19,8 @@
 //! * a fact is clocked at the benchmark bar and carries its quality; the same
 //!   datum is not repeated, a correction is the next revision;
 //! * the benchmark derives nothing for itself, a deployment must name exactly
-//!   the benchmarks its gate routes need, and the three ACCUMULATE
-//!   capabilities with no producer cannot be declared derived.
+//!   the benchmarks its gate routes need, and the ACCUMULATE capability
+//!   with no producer cannot be declared derived.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -663,10 +663,10 @@ fn a_deployment_names_exactly_the_benchmarks_its_gate_routes_need() {
     assert!(derivation().with_benchmarks(&[kr]).is_ok());
 }
 
-/// The three ACCUMULATE capabilities with no producer (the grade and the
-/// trading-day axis are derived, `tests/derive_acc_inputs.rs`): a deployment
-/// that declares one derived is refused rather than left waiting for a fact
-/// that can never come.
+/// The ACCUMULATE capability with no producer (the grade, the thesis, the
+/// tranche schedule and the trading-day axis are derived,
+/// `tests/derive_acc_inputs.rs`): a deployment that declares it derived is
+/// refused rather than left waiting for a fact that can never come.
 #[test]
 fn the_capabilities_without_a_producer_cannot_be_declared_derived() {
     assert_eq!(
@@ -674,9 +674,12 @@ fn the_capabilities_without_a_producer_cannot_be_declared_derived() {
         [
             BENCHMARK_GATE,
             derive_acc::HIDDEN_GEM_GRADE,
-            derive_acc::TRADING_DAYS
+            derive_acc::TRADING_DAYS,
+            derive_acc::THESIS_INVALIDATION,
+            derive_acc::TRANCHE_DUE
         ]
     );
+    assert_eq!(UNPRODUCED, ["PROMOTION.SWING_TO_ACCUMULATE"]);
     for capability in UNPRODUCED {
         let routes = [("kr-d1", "OHLCV.D1", KRX), ("kr-acc", capability, KRX)];
         let truth = truth(&routes, &[capability]);
