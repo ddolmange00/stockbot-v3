@@ -29,10 +29,11 @@ from stockbot.shared.contracts.knowledge_item import (
     KNOWLEDGE_KIND_SYMBOL_THESIS,
     KnowledgeItem,
 )
-from stockbot.shared.paths import broker_report_path, company_analysis_path
+from stockbot.shared.paths import broker_report_path
 from stockbot.shared.utils.atomic_json import write_json
 from stockbot.surface.dashboard.app import create_app
 from stockbot.surface.dashboard.thesis_prefill import thesis_prefill
+from tests.unit._analysis_lake import store_raw_analysis
 from tests.unit.test_quote_poll import _OPEN, _Client
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -58,7 +59,7 @@ def _analysis(**over) -> dict:
 
 
 def _write_analysis(observe_dir: Path, **over) -> None:
-    write_json(company_analysis_path(observe_dir, "KR", "005930"), _analysis(**over))
+    store_raw_analysis(observe_dir, "KR", "005930", _analysis(**over))
 
 
 def _write_report(observe_dir: Path, *, target: int, broker: str, date: str, sha: str) -> None:

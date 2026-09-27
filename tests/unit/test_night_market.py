@@ -22,6 +22,7 @@ import pytest
 from stockbot.markets.kr.calendar.market_session import KST
 from stockbot.markets.kr.sources import night_market as nm
 from stockbot.shared.utils.atomic_json import write_json
+from tests.unit._analysis_lake import store_raw_analysis
 
 # ── 실조회 fixture (2026-08-02 · 원문 그대로) ─────────────────────────────────────────────
 
@@ -282,8 +283,8 @@ def _write_chart(observe_dir, symbol, *, date, close):
 
 def test_resolve_regular_close_prefers_chart_series(tmp_path):
     _write_chart(tmp_path, "005930", date="2026-07-31", close=262500.0)
-    write_json(
-        tmp_path / "company_analysis" / "KR_005930.json",
+    store_raw_analysis(
+        tmp_path, "KR", "005930",
         {"market_snapshot": {"price": 999.0, "price_as_of": "2026-08-01T16:21:46+00:00"}},
     )
     close = nm.resolve_regular_close(tmp_path, "005930")
@@ -293,8 +294,8 @@ def test_resolve_regular_close_prefers_chart_series(tmp_path):
 
 
 def test_resolve_regular_close_falls_back_to_company_analysis(tmp_path):
-    write_json(
-        tmp_path / "company_analysis" / "KR_000660.json",
+    store_raw_analysis(
+        tmp_path, "KR", "000660",
         {"market_snapshot": {"price": 1718000.0, "price_as_of": "2026-08-01T17:23:15+00:00"}},
     )
     close = nm.resolve_regular_close(tmp_path, "000660")
@@ -308,7 +309,7 @@ def test_resolve_regular_close_missing_is_none_not_zero(tmp_path):
 
 def test_resolve_regular_close_rejects_nonpositive(tmp_path):
     _write_chart(tmp_path, "005930", date="2026-07-31", close=0.0)
-    write_json(tmp_path / "company_analysis" / "KR_005930.json", {"market_snapshot": {"price": -1}})
+    store_raw_analysis(tmp_path, "KR", "005930", {"market_snapshot": {"price": -1}})
     assert nm.resolve_regular_close(tmp_path, "005930") is None
 
 

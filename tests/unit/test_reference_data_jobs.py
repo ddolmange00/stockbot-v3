@@ -11,7 +11,6 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
-import shutil
 import sys
 import zipfile
 from datetime import UTC, datetime
@@ -49,16 +48,14 @@ tag_edge = _load("tag_edge")
 def test_stored_scores_equal_the_legacy_on_request_projection(tmp_path: Path) -> None:
     from stockbot.analysis.analyze_symbol import build_full_analysis_view
     from stockbot.shared.contracts.company_analysis import parse_company_analysis
+    from tests.unit._analysis_lake import store_raw_analysis
 
-    analyses = tmp_path / "observe" / "company_analysis"
-    analyses.mkdir(parents=True)
-    shutil.copy(_FIXTURE_ANALYSES / "KR_005930.json", analyses)
+    fixture = json.loads((_FIXTURE_ANALYSES / "KR_005930.json").read_text(encoding="utf-8"))
+    store_raw_analysis(tmp_path / "observe", "KR", "005930", fixture)
     now = datetime(2026, 9, 27, tzinfo=UTC)
     assert analysis_scores.main(["--data-root", str(tmp_path), "--markets", "KR"], now=now) == 0
     stored = json.loads((tmp_path / "observe" / "company_analysis_scores" / "KR_005930.json").read_text(encoding="utf-8"))
-    legacy = build_full_analysis_view(
-        parse_company_analysis(json.loads((analyses / "KR_005930.json").read_text(encoding="utf-8")))
-    ).to_dict()
+    legacy = build_full_analysis_view(parse_company_analysis(fixture)).to_dict()
     assert json.loads(json.dumps(legacy["horizon_decision_scores"])) == stored["horizon_decision_scores"]
     assert json.loads(json.dumps(legacy["investment_sleeves"])) == stored["investment_sleeves"]
     assert stored["analysis"]["analysis_id"] == legacy["analysis_id"]

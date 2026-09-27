@@ -200,6 +200,13 @@ def read_json_state(path: str | Path) -> Any | JsonStateRead:
         return JsonStateRead.UNREADABLE
 
 
+def json_document_text(data: Any, *, indent: int = 2) -> str:
+    """The text :func:`write_json` writes for *data* — NaN/Inf → null, UTF-8 kept, trailing
+    newline — with LF line ends (``write_json`` writes in text mode, so its file carries the
+    platform's). For stores that keep the document text somewhere other than a file."""
+    return json.dumps(_drop_non_finite(data), ensure_ascii=False, indent=indent, allow_nan=False) + "\n"
+
+
 def write_json(path: str | Path, data: dict[str, Any], *, indent: int = 2) -> None:
     """Write *data* to *path* atomically.
 

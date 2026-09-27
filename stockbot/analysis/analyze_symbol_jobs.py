@@ -16,11 +16,11 @@ from stockbot.shared.utils.time_utils import utc_now_iso
 
 SCHEMA_VERSION = "analyze_symbol_job.v1"
 
-# 분석 job 이 지원하는 시장(SU-1). 계약·저장 경로(company_analysis_path)·차트 계약은 이미 시장
+# 분석 job 이 지원하는 시장(SU-1). 계약·저장소(분석 lake, analysis_symbol)·차트 계약은 이미 시장
 # 중립이고, 시장별로 갈리는 것은 **심볼 문법과 producer 라우팅** 둘뿐이다.
 ANALYSIS_MARKETS = ("KR", "US")
 # 미장 티커: 대문자 시작 + 클래스주 구분자(. -) 허용, 최대 6자(BRK.A · BRK-A · GOOGL).
-# NASDAQ 심볼 디렉터리 실측 형태이며, 파일명 traversal 은 company_analysis_path 가 2차로 막는다.
+# NASDAQ 심볼 디렉터리 실측 형태이며, 기호 문자 집합은 analysis_symbol 이 2차로 막는다.
 _US_SYMBOL_RE = re.compile(r"[A-Z][A-Z.\-]{0,5}")
 
 

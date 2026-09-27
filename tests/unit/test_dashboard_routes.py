@@ -3848,7 +3848,7 @@ class TestDeskSurface:
         for path in (
             "surface_snapshot.json",
             "data/state/quote_poll.json",
-            "data/observe/company_analysis/",
+            "data/lake/analysis/analysis_deep/",
             "company_research_advisor",
             "sync_toss_positions.py",
         ):
@@ -4780,11 +4780,9 @@ class TestStockAnalysisReadRoute:
         assert "quick" not in body and "full" not in body
 
     def test_corrupt_analysis_is_a_typed_500_with_the_reason(self, client, observe_dir):
-        from stockbot.shared.paths import company_analysis_dir
+        from tests.unit._analysis_lake import store_raw_analysis
 
-        target = company_analysis_dir(observe_dir)
-        target.mkdir(parents=True, exist_ok=True)
-        (target / "KR_005930.json").write_text("{broken", encoding="utf-8")
+        store_raw_analysis(observe_dir, "KR", "005930")  # passes the lake, not the contract
 
         response = client.get("/api/stock/analysis?symbol=005930&market=KR")
 

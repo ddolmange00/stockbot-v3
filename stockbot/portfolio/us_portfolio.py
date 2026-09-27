@@ -16,8 +16,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from stockbot.shared.analysis_lake import stored_analysis_document
 from stockbot.shared.contracts.company_analysis import parse_company_analysis
-from stockbot.shared.paths import company_analysis_path
 from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
 from stockbot.shared.utils.time_utils import utc_now_iso
 
@@ -295,11 +295,14 @@ def _analysis_revision_exists(observe_dir: str | Path, symbol: str, revision: st
     """Validate the exact analysis through shared contracts only.
 
     ``us_trade`` must not import the KR application layer.  CompanyAnalysis is a cross-market
-    contract, so the US lane reads its canonical shared path and validates the whole document
-    before trusting the revision.
+    contract, so the US lane reads the shared analysis lake (``stockbot.shared.analysis_lake``)
+    and validates the whole document before trusting the revision.
     """
-    raw = read_json_state(company_analysis_path(observe_dir, "US", symbol))
-    if not isinstance(raw, dict):
+    try:
+        raw = stored_analysis_document(observe_dir, "US", symbol)
+    except ValueError:
+        return False
+    if raw is None:
         return False
     try:
         analysis = parse_company_analysis(raw)

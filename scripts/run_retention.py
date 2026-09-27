@@ -63,7 +63,6 @@ from stockbot.shared.paths import (  # noqa: E402
     chart_series_dir,
     chart_series_revision_dir,
     chart_series_revision_path,
-    company_analysis_dir,
     first5m_volume_dir,
     measurement_reject_records_dir,
     surface_snapshot_path,
@@ -167,18 +166,37 @@ def _chart_reference_roots(data_root: Path) -> tuple[Path, ...]:
 
     ``data/us`` 는 제외한다: US EOD 스캔의 bar_revision 은 ``us-eod-yf-<hex>`` 라는 **다른 식별자
     네임스페이스**여서 by_id 파일을 가리키지 않는다(us_trade/observe/us_scan.py::_bar_revision).
-    US **종목분석**의 pin 은 KR 과 같은 ``data/observe/company_analysis/US_*.json`` 에 살고 포함된다.
+    **종목분석**(KR·US)의 pin 은 파일이 아니라 분석 lake(``data/lake/analysis/analysis_deep``)의 문서에 산다 —
+    :func:`_analysis_lake_documents` 가 저장된 모든 revision 을 따로 읽는다.
     """
     observe_root = data_root / Path(DATA_OBSERVE_DIR).name
     return (
         chart_series_dir(observe_root),             # latest 포인터가 든 자기 bar_set_id
-        company_analysis_dir(observe_root),         # 분석 정본 pin(가격·기술·밸류·파생·evidence 전 축)
         candidates_dir(observe_root),               # 후보 evidence·시나리오 매치 evidence_keys
         surface_snapshot_path(observe_root),        # 데스크 read-model(지금 화면이 여는 revision)
         data_root / Path(DATA_STATE_DIR).name,      # 큐·워치리스트·브리핑·조언·패킷·job·포지션 원장
         data_root / Path(DATA_LEDGER_DIR).name,     # 체결·포지션 원장
         data_root / Path(DATA_LEARNING_DIR).name,   # thesis·측정·forward 저널
     )
+
+
+def _analysis_lake_documents(data_root: Path) -> tuple[list[str], list[Path]]:
+    """분석 lake 에 저장된 종목분석 문서 전부(현재 분석만이 아니라 모든 revision — 옛 revision 도 id 로 다시
+    읽히므로 그 pin 도 참조다). 반환=(문서 원문들, 읽지 못한 시장 파티션). 바인딩이 없거나 lake 를 읽지 못하면
+    그 시장을 판독불가로 돌려 스윕을 멈추게 한다(모름이면 보존)."""
+    from stockbot.shared.analysis_lake import ANALYSIS_MARKETS, deep_texts
+    from stockbot.shared.paths import analysis_lake_dir
+
+    observe_root = data_root / Path(DATA_OBSERVE_DIR).name
+    lake = analysis_lake_dir(observe_root)
+    texts: list[str] = []
+    unreadable: list[Path] = []
+    for market in ANALYSIS_MARKETS:
+        try:
+            texts.extend(text for _symbol, text in deep_texts(lake, market, all_revisions=True))
+        except (RuntimeError, ValueError):
+            unreadable.append(lake / "analysis_deep" / f"market={market}")
+    return texts, unreadable
 
 
 def _collect_chart_revision_refs(
@@ -213,6 +231,11 @@ def _collect_chart_revision_refs(
                 unreadable.append(path)  # 손상 = pin 전량을 봤다는 보장 없음 → 모름(보존)
                 continue
             referenced.update(match.group(0).lower() for match in _BAR_SET_ID_RE.finditer(text))
+    documents, lake_unreadable = _analysis_lake_documents(data_root)
+    unreadable.extend(lake_unreadable)
+    for text in documents:
+        scanned += 1
+        referenced.update(match.group(0).lower() for match in _BAR_SET_ID_RE.finditer(text))
     return referenced, unreadable, scanned
 
 

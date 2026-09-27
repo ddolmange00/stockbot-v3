@@ -7423,7 +7423,7 @@ def build_company_analysis_section(
     """
     try:
         catalog = CompanyAnalysisStore(observe_dir).load_all()
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: the analysis lake cannot be read
         return {
             "status": "BROKEN",
             "count": 0,
@@ -7548,7 +7548,7 @@ def slim_company_analysis_section(section: dict[str, Any]) -> dict[str, Any]:
     S13-3(2026-09-05): 이 섹션이 파일의 77.2%(46.06MB)였고 그 90.5%가 항목별 ``full`` 전량이었다.
     실소비자를 전수로 확인한 결과 스냅샷을 읽어 **목록·집계·가격·레벨**을 만드는 경로는
     :data:`_COMPANY_ANALYSIS_SUMMARY_FULL_KEYS` 네 축만 쓰고, 나머지 축은 한 번에 한 종목만 보는
-    리포트 탭 소비다 — 그 본문은 ``data/observe/company_analysis/<MKT>_<SYM>.json`` 정본에서
+    리포트 탭 소비다 — 그 본문은 분석 lake(``CompanyAnalysisStore``)의 정본에서
     직접 읽는다(실측 최대 종목 9.4ms).
 
     ``quick``(실측 1.95MB)과 ``context``(2.37MB)는 그대로 남긴다. ``quick`` 은 설계상 목록 투영이고,

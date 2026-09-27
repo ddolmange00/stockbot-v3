@@ -605,8 +605,9 @@ def test_concurrent_sections_overlap_loaders_and_store_the_same_bytes(tmp_path) 
     assert concurrent.evidence.section("news").health is EvidenceHealth.BROKEN
     assert concurrent.market_snapshot == source.market_snapshot
     stored = [
-        next((tmp_path / name).rglob("*.json")).read_bytes()
+        CompanyAnalysisStore(tmp_path / name).load_text("KR", "005930")
         for name in ("sequential", "concurrent")
     ]
+    assert stored[0] is not None
     assert stored[0] == stored[1]
     assert sequential == concurrent

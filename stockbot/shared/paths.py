@@ -28,7 +28,6 @@ __all__ = [
     "CAPITAL_FLOW_LOG_FILENAME",
     "CAPITAL_SAMPLES_DIRNAME",
     "CHART_SERIES_DIRNAME",
-    "COMPANY_ANALYSIS_DIRNAME",
     "COMPANY_DECISION_PACKET_DIRNAME",
     "CONFIG_DIRNAME",
     "CONTROL_REQUESTS_DIRNAME",
@@ -125,6 +124,8 @@ __all__ = [
     "alpha_vantage_state_path",
     "analysis_job_path",
     "analysis_jobs_dir",
+    "analysis_lake_dir",
+    "analysis_symbol",
     "band_transition_log_path",
     "bar_integrity_verdict_log_path",
     "broker_report_path",
@@ -138,8 +139,6 @@ __all__ = [
     "chart_series_path",
     "chart_series_revision_dir",
     "chart_series_revision_path",
-    "company_analysis_dir",
-    "company_analysis_path",
     "company_decision_packet_dir",
     "company_decision_packet_path",
     "company_research_advice_dir",
@@ -448,7 +447,6 @@ SURFACE_COMMAND_RECEIPTS_DIRNAME = "surface_command_receipts"
 SCENARIO_EVALUATIONS_DIRNAME = "scenario_evaluations"
 SCENARIO_EVALUATION_JOBS_DIRNAME = "scenario_evaluation_jobs"
 MARKET_BRIEFS_DIRNAME = "market_briefs"
-COMPANY_ANALYSIS_DIRNAME = "company_analysis"    # symbol별 immutable CompanyAnalysis 최신 revision
 COMPANY_DECISION_PACKET_DIRNAME = "company_decision_packets"  # 분석 정본+live overlay의 공통 LLM 입력
 REJECT_RECORDS_DIRNAME = "reject_records"        # 거래 코호트 reject jsonl(forward-IC substrate)
 FACTOR_SNAPSHOTS_DIRNAME = "factor_snapshots"    # 거래 코호트 per-factor 스냅샷 jsonl
@@ -1009,20 +1007,33 @@ def chart_series_path(
     )
 
 
-def company_analysis_dir(observe_dir: str | Path | None = None) -> Path:
-    """종목별 CompanyAnalysis 최신 revision 디렉토리."""
-    return _under(observe_dir, DATA_OBSERVE_DIR, COMPANY_ANALYSIS_DIRNAME)
+def analysis_lake_dir(observe_dir: str | Path | None = None) -> Path:
+    """분석 lake 루트 — ``<data>/observe`` 의 형제 ``<data>/lake/analysis``.
+
+    종목분석 정본(``analysis_deep.v1``, :class:`~stockbot.analysis.company_analysis_store.CompanyAnalysisStore`)·
+    1단 전 종목 분석·공시 원문/요지(``filing_documents.v1`` · ``filing_digests.v1``)가 여기 산다. 규칙과 쓰기는
+    Rust ``stock_analysis``(``stockcore.analysis_*`` 바인딩)가 소유하고 Rust 표면도 ``<data>/lake/analysis``
+    를 읽는다.
+
+    이름이 ``observe`` 가 아닌 관측 폴더(테스트·도구의 개별 폴더)는 자기 안에 ``lake/analysis`` 를 둔다 —
+    형제에 두면 같은 부모를 쓰는 다른 폴더(pytest 의 ``tmp_path`` 들은 부모가 같다)와 lake 가 섞인다. 운영
+    관측 루트는 언제나 ``<data>/observe`` 라 운영 경로는 하나다.
+    """
+    base = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    if base.name == Path(DATA_OBSERVE_DIR).name:
+        return base.parent / "lake" / "analysis"
+    return base / "lake" / "analysis"
 
 
-def company_analysis_path(
-    observe_dir: str | Path | None,
-    market: str,
-    symbol: str,
-) -> Path:
-    """Return a traversal-safe ``<market>_<symbol>.json`` analysis path."""
+def analysis_symbol(market: str, symbol: str) -> tuple[str, str]:
+    """종목분석 신원 ``(market, symbol)`` 을 검증해 돌려준다(시장 대문자, 기호는 공백 제거).
+
+    시장은 분석 lake 가 받는 ``KR`` · ``US`` 만, 기호는 ``[A-Za-z0-9._-]+``(``.`` 로 시작 금지) — 옛 JSON
+    저장 경로 검증기와 같은 규칙이라 요청·편입 job 의 기호 판정이 바뀌지 않는다.
+    """
     normalized_market = str(market).upper()
     normalized_symbol = str(symbol).strip()
-    if normalized_market not in {"KR", "US", "CRYPTO"}:
+    if normalized_market not in {"KR", "US"}:
         raise ValueError(f"unsupported analysis market: {market!r}")
     if (
         not normalized_symbol
@@ -1030,7 +1041,7 @@ def company_analysis_path(
         or re.fullmatch(r"[A-Za-z0-9._-]+", normalized_symbol) is None
     ):
         raise ValueError(f"unsafe analysis symbol: {symbol!r}")
-    return company_analysis_dir(observe_dir) / f"{normalized_market}_{normalized_symbol}.json"
+    return normalized_market, normalized_symbol
 
 
 def reject_records_dir(observe_dir: str | Path | None = None) -> Path:

@@ -21,6 +21,7 @@ A document that cannot be refilled is left as it is and counted under a reason.
 from __future__ import annotations
 
 import collections
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -38,8 +39,6 @@ from stockbot.shared.contracts.company_analysis import (
     CompanyAnalysisContractError,
     parse_company_analysis,
 )
-from stockbot.shared.paths import company_analysis_dir, company_analysis_path
-from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state
 
 #: ``symbol -> (benchmark_label, {date: close})`` — the analysis producer's benchmark choice.
 BenchmarkFor = Callable[[str], tuple[str | None, Mapping[str, float] | None]]
@@ -47,7 +46,7 @@ BenchmarkFor = Callable[[str], tuple[str | None, Mapping[str, float] | None]]
 SKIP_UNREADABLE = "unreadable_json"
 SKIP_CONTRACT = "analysis_contract_error"
 SKIP_NOT_ROUND_TRIP = "analysis_not_round_trip"
-SKIP_PATH_IDENTITY = "file_name_identity_mismatch"
+SKIP_PATH_IDENTITY = "stored_identity_mismatch"
 SKIP_NO_MARKET_SNAPSHOT = "no_market_snapshot"
 SKIP_CHART_MISSING = "chart_revision_missing"
 SKIP_CHART_UNREADABLE = "chart_revision_unreadable"
@@ -103,13 +102,14 @@ def refill_company_technicals(
     examined = already = 0
     refilled: list[str] = []
     skipped: dict[str, list[str]] = collections.defaultdict(list)
-    for path in sorted(company_analysis_dir(observe).glob(f"{market}_*.json")):
-        symbol = path.stem[len(market) + 1 :]
+    updates: list[CompanyAnalysis] = []
+    for symbol, text in store.texts(market):
         examined += 1
-        raw = read_json_state(path)
-        if raw is JsonStateRead.MISSING or raw is JsonStateRead.UNREADABLE or not isinstance(
-            raw, dict
-        ):
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            raw = None
+        if not isinstance(raw, dict):
             skipped[SKIP_UNREADABLE].append(symbol)
             continue
         if raw.get("technicals") is not None:
@@ -120,9 +120,7 @@ def refill_company_technicals(
         except (CompanyAnalysisContractError, ValueError, TypeError):
             skipped[SKIP_CONTRACT].append(symbol)
             continue
-        if company_analysis_path(
-            observe, analysis.identity.market, analysis.identity.symbol
-        ) != path:
+        if (analysis.identity.market, analysis.identity.symbol) != (market, symbol):
             skipped[SKIP_PATH_IDENTITY].append(symbol)
             continue
         if not _round_trips(analysis):
@@ -159,13 +157,17 @@ def refill_company_technicals(
             skipped[SKIP_NOT_DERIVABLE].append(symbol)
             continue
         if not dry_run:
-            # A producer run may have replaced the file meanwhile: never overwrite a newer one.
-            current = read_json_state(path)
-            if not isinstance(current, dict) or current.get("analysis_id") != analysis.analysis_id:
+            # A producer run may have stored a newer analysis meanwhile: nothing to refill then
+            # (the refill keeps the old ``pit_cutoff``, so it would not be current anyway).
+            current = store.load_text(market, symbol)
+            if current is None or json.loads(current).get("analysis_id") != analysis.analysis_id:
                 skipped[SKIP_CHANGED].append(symbol)
                 continue
-            store.save(updated)
+            updates.append(updated)
         refilled.append(symbol)
+    if updates:
+        # One commit per touched bucket for the whole refill, not one per document.
+        store.save_many(updates)
     return TechnicalsRefillResult(
         examined=examined,
         already_present=already,

@@ -24,9 +24,9 @@ from stockbot.scenario.us_scenario import UsShadowSizing
 from stockbot.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from stockbot.shared.contracts.instrument_evidence import CandidateEvidence
 from stockbot.shared.contracts.shadow_comparison import ShadowComparisonArm
-from stockbot.shared.paths import company_analysis_path
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 from stockbot.strategies.us_catalog import match_seed
+from tests.unit._analysis_lake import store_raw_analysis
 
 _NOW = datetime(2026, 7, 10, 19, 0, tzinfo=UTC)
 _EXPIRY = "2026-07-10T20:00:00-04:00"
@@ -559,7 +559,7 @@ def test_default_analysis_loader_validates_full_us_company_analysis(tmp_path) ->
         ),
         evidence=replace(base.evidence, symbol="NVDA", market="US"),
     )
-    write_json(company_analysis_path(tmp_path, "US", "NVDA"), analysis.to_dict())
+    store_raw_analysis(tmp_path, "US", "NVDA", analysis.to_dict())
     loaded = load_us_analysis_identity(tmp_path, "NVDA")
     assert loaded is not None
     assert loaded.symbol == "NVDA"

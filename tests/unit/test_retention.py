@@ -26,6 +26,7 @@ from stockbot.learning.exit_attribution.retention import (
     plan_file,
     plan_partition_dir,
 )
+from tests.unit._analysis_lake import store_raw_analysis
 
 _TODAY = date(2026, 9, 30)
 
@@ -465,10 +466,7 @@ def test_chart_sweep_keeps_referenced_revision_even_when_ancient(tmp_path: Path)
     pinned_path = _make_revision(tmp_path, pinned, days_old_mtime=400)
     orphan_path = _make_revision(tmp_path, orphan, days_old_mtime=400)
     _make_latest(tmp_path, "KR_005930_1d.json", _bar_id("latest-other"))
-    _write_json(
-        tmp_path / "observe" / "company_analysis" / "KR_005930.json",
-        {"market_snapshot": {"bar_revision": pinned}},
-    )
+    store_raw_analysis(tmp_path / "observe", "KR", "005930", {"market_snapshot": {"bar_revision": pinned}})
     rc = mod.main(_sweep_args(tmp_path, "--apply"))
     assert rc == 0
     assert pinned_path.exists()       # 분석이 pin 한 정본 보존
@@ -505,9 +503,14 @@ def test_chart_sweep_blocked_by_corrupt_reference_doc(tmp_path: Path, capsys):
     mod = _load_script()
     old = _make_revision(tmp_path, _bar_id("old"), days_old_mtime=30)
     _make_latest(tmp_path, "KR_005930_1d.json", _bar_id("latest-other"))
-    analysis = tmp_path / "observe" / "company_analysis" / "KR_005930.json"
-    analysis.parent.mkdir(parents=True, exist_ok=True)
-    analysis.write_text('{"market_snapshot": {"bar_revision": "bars_', encoding="utf-8")  # 절단
+    # 분석 lake 의 파일이 검증되지 않는다(비트 손상) — 그 문서들의 pin 을 모른다.
+    store_raw_analysis(tmp_path / "observe", "KR", "005930", {"market_snapshot": {"bar_revision": "x"}})
+    partition = next((tmp_path / "lake" / "analysis" / "analysis_deep" / "market=KR").iterdir())
+    generation = (partition / "CURRENT").read_text().strip()
+    part = next((partition / f"gen-{generation}").glob("*.parquet"))
+    data = bytearray(part.read_bytes())
+    data[len(data) // 2] ^= 0xFF
+    part.write_bytes(bytes(data))
     rc = mod.main(_sweep_args(tmp_path, "--apply"))
     assert rc == 0                 # 배치는 실패시키지 않는다(다른 클래스는 계속 돈다)
     assert old.exists()            # 삭제 0 — 손상 문서의 pin 을 모르므로 전체 보존
@@ -549,13 +552,12 @@ def test_chart_sweep_rejects_negative_keep_days(tmp_path: Path):
     [
         # latest 포인터 자신 — 다른 종목/시간축 latest 가 그 revision 을 계속 연다.
         ("observe/chart_series/KR_000660_15m.json", {"bar_set_id": "%ID%", "bars": []}),
-        # 분석 정본: 실측 pin 필드는 9종 — 그중 필드명이 서로 다른 3종을 대표로 잠근다.
-        ("observe/company_analysis/KR_005930.json", {"technicals": {"bar_revision": "%ID%"}}),
-        ("observe/company_analysis/US_AAPL.json", {"valuation": {"price_revision": "%ID%"}}),
-        (
-            "observe/company_analysis/KR_000660.json",
-            {"market_snapshot": {"intraday_bar_revisions": {"5m": "%ID%"}}},
-        ),
+        # 분석 정본(분석 lake): 실측 pin 필드는 9종 — 그중 필드명이 서로 다른 3종을 대표로 잠근다.
+        ("lake:KR:005930", {"technicals": {"bar_revision": "%ID%"}}),
+        ("lake:US:AAPL", {"valuation": {"price_revision": "%ID%"}}),
+        ("lake:KR:000660", {"market_snapshot": {"intraday_bar_revisions": {"5m": "%ID%"}}}),
+        # 옛 revision 의 pin — 현재 분석이 더 새 revision 이어도 옛 것은 id 로 다시 읽힌다.
+        ("lake-older:KR:005930", {"technicals": {"bar_revision": "%ID%"}}),
         # 후보 파일 evidence + 시나리오 매치 evidence_keys(리스트 원소 pin).
         (
             "observe/candidates/KR_CLOSE_2026-08-14.json",
@@ -599,7 +601,16 @@ def test_chart_sweep_reference_source_coverage(tmp_path: Path, rel: str, doc: di
     kept = _make_revision(tmp_path, kept_id, days_old_mtime=90)
     control = _make_revision(tmp_path, control_id, days_old_mtime=90)
     _make_latest(tmp_path, "KR_000001_1d.json", _bar_id("latest-other"))  # 가드③ 충족
-    _write_json(tmp_path / rel, json.loads(json.dumps(doc).replace("%ID%", kept_id)))
+    pinned_doc = json.loads(json.dumps(doc).replace("%ID%", kept_id))
+    if rel.startswith("lake"):
+        kind, market, symbol = rel.split(":")
+        store_raw_analysis(tmp_path / "observe", market, symbol, pinned_doc,
+                           pit_cutoff="2026-08-01T06:00:00+00:00")
+        if kind == "lake-older":
+            store_raw_analysis(tmp_path / "observe", market, symbol, {"technicals": None},
+                               pit_cutoff="2026-09-01T06:00:00+00:00")
+    else:
+        _write_json(tmp_path / rel, pinned_doc)
 
     rc = mod.main(_sweep_args(tmp_path, "--apply"))
     assert rc == 0

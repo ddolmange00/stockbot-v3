@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from stockbot.analysis.quote_poll import quotes_snapshot
+from stockbot.shared.analysis_lake import stored_analysis_document
 from stockbot.shared.contracts.broker_report import parse_broker_report
-from stockbot.shared.paths import broker_report_symbol_dir, company_analysis_path
+from stockbot.shared.paths import broker_report_symbol_dir
 from stockbot.shared.utils.atomic_json import JSON_STATE_READ_ERRORS, read_json_or_none
 
 # 참조 칩 배수 — "근거"가 아니라 눈금이라 라벨로 그렇게 말한다.
@@ -30,7 +31,7 @@ _MAX_BROKER_CHIPS = 3
 def load_analysis_view(observe_dir: str | Path, symbol: str) -> dict[str, Any] | None:
     """저장된 CompanyAnalysis 의 표시 뷰(full 우선). 부재·손상 = None(사유는 호출자 몫)."""
     try:
-        raw = read_json_or_none(company_analysis_path(observe_dir, "KR", symbol))
+        raw = stored_analysis_document(observe_dir, "KR", symbol)
     except (JSON_STATE_READ_ERRORS, ValueError):
         return None
     if not isinstance(raw, dict):

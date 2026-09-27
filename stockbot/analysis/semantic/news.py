@@ -4,7 +4,7 @@ Input (read-only):
 
 * KR market news ``<state>/kr_market_news.json`` (Naver News Search API rows — publisher links),
 * US market news ``<state>/us_market_brief.json`` ``news`` (Finnhub/Google News rows),
-* the news of recently written company analyses ``<observe>/company_analysis/<M>_<S>.json``,
+* the news of recently written company analyses (the analysis lake, ``CompanyAnalysisStore``),
 * the active watchlists (``<state>/watchlist.json``, ``<us-state>/watchlist.json``) with names from
   the universe masters (for the "names a watchlist instrument" rule),
 * ``config/news_body_sources.json`` (the reviewed host allowlist).
@@ -177,24 +177,15 @@ def _us_news(raw: Mapping[str, Any]) -> list[Article]:
 
 
 def _company_news(observe_dir: Path, now: datetime, days: int) -> tuple[list[Article], int]:
-    directory = observe_dir / "company_analysis"
-    if days <= 0 or not directory.is_dir():
+    if days <= 0:
         return [], 0
-    cutoff = now.timestamp() - days * 86400
+    from stockbot.analysis.semantic.disclosures import _recent_analyses
+
     since = (now - timedelta(days=COMPANY_ANALYSIS_NEWS_DAYS)).isoformat()
     out: list[Article] = []
     files = 0
-    for path in sorted(directory.glob("*.json")):
-        try:
-            if path.stat().st_mtime < cutoff:
-                continue
-        except OSError:
-            continue
-        raw = read_json_or_none(path)
-        if not isinstance(raw, dict):
-            continue
+    for market, _symbol, raw in _recent_analyses(observe_dir, now - timedelta(days=days)):
         files += 1
-        market = path.stem.split("_", 1)[0] if "_" in path.stem else None
         for row in raw.get("news") or []:
             if not isinstance(row, Mapping):
                 continue

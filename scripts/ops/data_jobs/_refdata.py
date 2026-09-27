@@ -238,13 +238,7 @@ def runner_universe_us() -> tuple[str | None, list[str]]:
 
 
 def analysed_symbols(data_root: Path, market: str) -> set[str]:
-    """분석 정본이 있는 종목(`observe/company_analysis/<M>_<S>.json`)."""
-    folder = data_root / "observe" / "company_analysis"
-    prefix = f"{market}_"
-    if not folder.is_dir():
-        return set()
-    return {
-        path.stem[len(prefix):]
-        for path in folder.glob(f"{prefix}*.json")
-        if len(path.stem) > len(prefix)
-    }
+    """분석 정본이 있는 종목(분석 lake ``analysis_deep`` — ``CompanyAnalysisStore.index``)."""
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+
+    return {item["symbol"] for item in CompanyAnalysisStore(data_root / "observe").index(market)}

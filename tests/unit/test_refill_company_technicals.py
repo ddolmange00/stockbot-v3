@@ -17,7 +17,6 @@ from stockbot.analysis.refill_company_technicals import (
 )
 from stockbot.shared.contracts.company_analysis import TECHNICALS_REFILL_MARK, MarketSnapshot
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
-from stockbot.shared.paths import company_analysis_path
 from tests.unit.test_analyze_stock_script import _long_series
 from tests.unit.test_produce_company_analysis import _IdentityLoader
 
@@ -101,15 +100,15 @@ def test_refill_dry_run_writes_nothing(tmp_path) -> None:
     series = _long_series()
     ChartSeriesStore(tmp_path).save(series)
     _produce(tmp_path, series, with_chart=False)
-    path = company_analysis_path(tmp_path, "KR", "005930")
-    before = path.read_bytes()
+    store = CompanyAnalysisStore(tmp_path)
+    before = store.texts("KR", all_revisions=True)
 
     result = refill_company_technicals(
         tmp_path, "KR", benchmark_for=lambda _symbol: (None, None), dry_run=True
     )
 
     assert result.refilled == ("005930",)
-    assert path.read_bytes() == before
+    assert store.texts("KR", all_revisions=True) == before
 
 
 def test_refill_skips_with_a_reason_when_the_pinned_series_is_absent_or_after_the_cutoff(
@@ -122,12 +121,12 @@ def test_refill_skips_with_a_reason_when_the_pinned_series_is_absent_or_after_th
     _produce(late_dir, late, with_chart=False)
 
     for observe, reason in ((absent_dir, SKIP_CHART_MISSING), (late_dir, SKIP_CHART_AFTER_CUTOFF)):
-        path = company_analysis_path(observe, "KR", "005930")
-        before = path.read_bytes()
+        store = CompanyAnalysisStore(observe)
+        before = store.texts("KR", all_revisions=True)
         result = refill_company_technicals(
             observe, "KR", benchmark_for=lambda _symbol: (None, None)
         )
         assert result.refilled == ()
         assert dict(result.skipped) == {reason: ("005930",)}
-        assert path.read_bytes() == before
-        assert json.loads(before)["technicals"] is None
+        assert store.texts("KR", all_revisions=True) == before
+        assert json.loads(before[0][1])["technicals"] is None

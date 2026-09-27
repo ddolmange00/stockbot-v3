@@ -389,6 +389,10 @@ def _guard_real_data_tree_mutations():
             if any(_fd_relative(fd) for fd in args[2:4]):
                 return
             hit = _real(args[0]) or _real(args[1])
+        elif event == "stockbot.analysis_lake.write":
+            # The analysis lake is written by Rust (stockcore), invisible to the events above;
+            # ``stockbot.shared.analysis_lake`` raises this one with the lake root first.
+            hit = _real(args[0])
         else:
             return
         if hit is not None:

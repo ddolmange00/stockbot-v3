@@ -24,6 +24,13 @@ def test_mutations_under_the_real_data_tree_are_refused(tmp_path, monkeypatch) -
         sqlite3.connect(probe_db)
     assert not probe_db.exists()
 
+    # The analysis lake is written by Rust, so the store announces the write first.
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from tests.unit.test_company_analysis import _analysis
+
+    with pytest.raises(pytest.fail.Exception, match="REAL"):
+        CompanyAnalysisStore(Path("data/observe")).save(_analysis())
+
     # 상대 경로는 호출 시점 cwd 기준 — tmp 로 옮기면 같은 상대 경로가 실 트리가 아니다.
     monkeypatch.chdir(tmp_path)
     Path("data/state").mkdir(parents=True)

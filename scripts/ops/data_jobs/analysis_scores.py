@@ -23,7 +23,9 @@ Rust 표면은 계산하지 않는다(§19) — 그래서 **같은 함수, 같�
 
 출력 = ``<data-root>/observe/company_analysis_scores/<M>_<S>.json``(`company_analysis_scores.v1`, 원자
 쓰기) — 입력 판본(``analysis_id`` · ``revision`` · ``pit_cutoff`` · 정본 파일 sha256)과 공식 판본(두 모듈
-소스 sha256)을 같이 싣는다. 판본이 둘 다 같고 판정 블록 요약(``metric_evaluations.digest`` — 동료 값이 바뀌면
+소스 sha256)을 같이 싣는다. 입력 정본은 분석 lake(``<data-root>/lake/analysis/analysis_deep``, 종목마다 현재
+분석 — ``CompanyAnalysisStore``)에서 읽고, ``file_sha256`` 은 저장된 문서 바이트의 sha256 이다(옛 파일에서 옮긴
+문서는 파일 바이트 그대로라 같은 값). 판본이 둘 다 같고 판정 블록 요약(``metric_evaluations.digest`` — 동료 값이 바뀌면
 달라진다)도 같으면 다시 쓰지 않는다(멱등). 정본을 읽지 못하면 그 종목만
 건너뛰고 사유를 로그에 남긴다(종료 3).
 
@@ -111,16 +113,27 @@ def score_document(
     }
 
 
-def market_peers(paths: list[Path]) -> list[Any]:
-    """같은 시장 정본 전부의 판정용 요약(읽지 못하거나 JSON 이 아닌 파일은 비교군에서 빠진다 — 그 종목 자신의
-    실패는 본 루프가 사유로 남긴다)."""
+def stored_analyses(data_root: Path, market: str) -> list[tuple[str, bytes]]:
+    """``(<M>_<S>.json 이름, 문서 바이트)`` — 분석 lake 에 저장된 그 시장 종목마다 현재 분석(종목 순). 이름은
+    출력 파일 이름이다."""
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+
+    store = CompanyAnalysisStore(data_root / "observe")
+    return [
+        (f"{market}_{symbol}.json", text.encode("utf-8")) for symbol, text in store.texts(market)
+    ]
+
+
+def market_peers(items: list[tuple[str, bytes]]) -> list[Any]:
+    """같은 시장 정본 전부의 판정용 요약(JSON 이 아닌 문서는 비교군에서 빠진다 — 그 종목 자신의 실패는 본
+    루프가 사유로 남긴다)."""
     from stockbot.analysis.metric_evaluations import summarize
 
     peers = []
-    for path in paths:
+    for _name, raw in items:
         try:
-            doc = json.loads(path.read_bytes().decode("utf-8"))
-        except (OSError, ValueError):
+            doc = json.loads(raw.decode("utf-8"))
+        except ValueError:
             continue
         if isinstance(doc, dict):
             peers.append(summarize(doc))
@@ -141,18 +154,21 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     moment = now or datetime.now(UTC)
     markets = [m.strip().upper() for m in args.markets.split(",") if m.strip()]
     log = rd.JobLog(data_root, JOB, "ALL" if len(markets) > 1 else markets[0], moment)
-    source_dir = data_root / "observe" / "company_analysis"
     out_dir = data_root / "observe" / "company_analysis_scores"
-    if not source_dir.is_dir():
-        log(f"분석 정본 폴더 없음: {source_dir}")
-        return rd.EXIT_USAGE
     revision = formula_revision()
     written = skipped = failed = 0
     for market in markets:
-        paths = sorted(source_dir.glob(f"{market}_*.json"))
-        peers = market_peers(paths)
-        for path in paths:
-            outcome = score_one(path, out_dir, peers, revision, moment, force=args.force, log=log)
+        try:
+            items = stored_analyses(data_root, market)
+        except RuntimeError as exc:
+            log(f"{market} 분석 lake 읽기 실패 — {type(exc).__name__}: {str(exc)[:200]}")
+            failed += 1
+            continue
+        peers = market_peers(items)
+        for name, raw in items:
+            outcome = score_one(
+                name, raw, out_dir, peers, revision, moment, force=args.force, log=log
+            )
             if outcome == "write_error":
                 return rd.EXIT_WRITE
             written += outcome == "written"
@@ -163,7 +179,8 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
 
 
 def score_one(
-    path: Path,
+    name: str,
+    raw: bytes,
     out_dir: Path,
     peers: list[Any],
     revision: str,
@@ -174,18 +191,13 @@ def score_one(
 ) -> str:
     """정본 하나 → 저장 문서 하나. ``written`` · ``skipped``(판본·판정 요약이 같음) · ``failed``(사유는 로그) ·
     ``write_error``(쓰기 실패 — 호출자가 멈춘다)."""
-    target = out_dir / path.name
-    try:
-        raw = path.read_bytes()
-    except OSError as exc:
-        log(f"{path.name} 읽기 실패({type(exc).__name__}) — 다음 실행에 다시")
-        return "failed"
+    target = out_dir / name
     sha = hashlib.sha256(raw).hexdigest()
     old = rd.read_json(target)
     try:
         evaluations = evaluate_metrics(raw, peers)
     except Exception as exc:
-        log(f"{path.name} 판정 불가 — {type(exc).__name__}: {str(exc)[:160]}")
+        log(f"{name} 판정 불가 — {type(exc).__name__}: {str(exc)[:160]}")
         return "failed"
     if (
         not force
@@ -198,10 +210,10 @@ def score_one(
     try:
         document = score_document(raw, moment, revision, evaluations)
     except Exception as exc:
-        log(f"{path.name} 계산 불가 — {type(exc).__name__}: {str(exc)[:160]}")
+        log(f"{name} 계산 불가 — {type(exc).__name__}: {str(exc)[:160]}")
         return "failed"
-    if f"{document['market']}_{document['symbol']}.json" != path.name:
-        log(f"{path.name} 정본 신원({document['market']}/{document['symbol']})이 파일 이름과 다름 — 건너뜀")
+    if f"{document['market']}_{document['symbol']}.json" != name:
+        log(f"{name} 정본 신원({document['market']}/{document['symbol']})이 저장 종목과 다름 — 건너뜀")
         return "failed"
     try:
         rd.write_json(target, document)
@@ -216,18 +228,20 @@ def score_symbols(
 ) -> dict[str, str]:
     """``symbols`` 의 정본만 다시 계산한다(요청형 분석 직후 — ``analysis_requests.py``). 동료 비교군은
     배치와 같이 같은 시장 저장 정본 전부다(판정이 배치와 갈리지 않게). 종목마다 결과(``score_one``)."""
-    source_dir = data_root / "observe" / "company_analysis"
     out_dir = data_root / "observe" / "company_analysis_scores"
-    peers = market_peers(sorted(source_dir.glob(f"{market}_*.json")))
+    items = stored_analyses(data_root, market)
+    peers = market_peers(items)
+    by_name = dict(items)
     revision = formula_revision()
     outcome: dict[str, str] = {}
     for symbol in symbols:
-        path = source_dir / f"{market}_{symbol}.json"
-        if not path.is_file():
-            log(f"{path.name} 정본 없음 — 점수 계산 건너뜀")
+        name = f"{market}_{symbol}.json"
+        raw = by_name.get(name)
+        if raw is None:
+            log(f"{name} 정본 없음 — 점수 계산 건너뜀")
             outcome[symbol] = "failed"
             continue
-        outcome[symbol] = score_one(path, out_dir, peers, revision, now, force=False, log=log)
+        outcome[symbol] = score_one(name, raw, out_dir, peers, revision, now, force=False, log=log)
     return outcome
 
 

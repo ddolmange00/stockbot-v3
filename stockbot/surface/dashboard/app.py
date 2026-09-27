@@ -3130,7 +3130,7 @@ def create_app(
         """한 종목의 **저장 분석 정본 전량**(quick + full 6탭 본문) — 판독 전용.
 
         S13-3(2026-09-05): 표면 스냅샷의 ``company_analysis`` 항목은 요약행(목록·가격·레벨·뉴스)
-        이고, 리포트 본문은 여기서 읽는다. 소스는 ``data/observe/company_analysis/<MKT>_<SYM>.json``
+        이고, 리포트 본문은 여기서 읽는다. 소스는 분석 lake(``CompanyAnalysisStore``)의 현재
         정본 하나이고 투영은 producer 와 같은 SSOT(:func:`build_quick_analysis_view` /
         :func:`build_full_analysis_view`)라 **화면이 보던 형상 그대로**다. 네트워크·자격증명·주문
         경로 무접촉이고 새 계산도 하지 않는다(``ANALYZE_SYMBOL`` 생산기는 POST 쪽).

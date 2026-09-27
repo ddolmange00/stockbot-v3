@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import math
 import subprocess
@@ -511,12 +512,15 @@ def us_collect(
     # 심층 분석 정본의 SEC 재무 기간(재고) — SEC 를 아직 받지 않은 종목의 기간으로 쓴다.
     fetched = {row[0] for row in conn.execute("SELECT symbol FROM sec_status WHERE status = 'OK'")}
     harvested = 0
-    deep_dir = data_root / "observe" / "company_analysis"
-    for path in sorted(deep_dir.glob("US_*.json")):
-        symbol = path.stem[3:]
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+
+    for symbol, text in CompanyAnalysisStore(data_root / "observe").texts("US"):
         if symbol in fetched:
             continue
-        doc = read_json_or_none(path)
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            continue
         if not isinstance(doc, dict):
             continue
         items = [p for p in doc.get("financial_periods") or [] if isinstance(p, dict)

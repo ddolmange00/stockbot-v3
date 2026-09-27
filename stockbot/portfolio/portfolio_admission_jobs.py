@@ -110,7 +110,7 @@ from stockbot.shared.contracts.portfolio_ledger import (
 from stockbot.shared.paths import (
     DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
-    company_analysis_path,
+    analysis_symbol,
     portfolio_admission_job_path,
     portfolio_admission_jobs_dir,
 )
@@ -269,7 +269,7 @@ class PortfolioAdmissionJob:
         # 계약 모듈이 명시한 것과 같다(우선주·ETN·스팩 체계를 전수 확인하지 않았다 — 좁히면 정당한
         # 종목이 거부된다). traversal 안전만 이 검증기가 보장한다.
         try:
-            company_analysis_path(Path("."), self.market, self.symbol)
+            analysis_symbol(self.market, self.symbol)
         except ValueError as exc:
             raise PortfolioAdmissionJobError(str(exc)) from exc
         if self.symbol != self.symbol.strip():

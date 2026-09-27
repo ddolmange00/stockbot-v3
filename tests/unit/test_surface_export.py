@@ -2645,14 +2645,12 @@ def test_company_analysis_section_projects_same_quick_and_full_revision_and_isol
     tmp_path,
 ):
     from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
-    from stockbot.shared.paths import company_analysis_dir
+    from tests.unit._analysis_lake import store_raw_analysis
     from tests.unit.test_company_analysis import _analysis
 
     store = CompanyAnalysisStore(tmp_path)
     store.save(_analysis())
-    (company_analysis_dir(tmp_path) / "KR_000660.json").write_text(
-        "{broken", encoding="utf-8"
-    )
+    store_raw_analysis(tmp_path, "KR", "000660")  # passes the lake, not the contract
 
     section = surface_export.build_company_analysis_section(tmp_path)
 
@@ -2742,12 +2740,12 @@ def test_company_analysis_summary_row_is_much_smaller_than_the_full_section(tmp_
 def test_slim_company_analysis_section_keeps_the_health_envelope(tmp_path):
     """손상 섹션의 status/count/errors/blank_reason 계약은 축소로 바뀌지 않는다."""
     from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
-    from stockbot.shared.paths import company_analysis_dir
+    from tests.unit._analysis_lake import store_raw_analysis
     from tests.unit.test_company_analysis import _analysis
 
     observe = tmp_path / "observe"
     CompanyAnalysisStore(observe).save(_analysis())
-    (company_analysis_dir(observe) / "KR_000660.json").write_text("{broken", encoding="utf-8")
+    store_raw_analysis(observe, "KR", "000660")  # passes the lake, not the contract
 
     full_section = surface_export.build_company_analysis_section(observe)
     slim_section = surface_export.slim_company_analysis_section(full_section)

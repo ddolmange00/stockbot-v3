@@ -352,7 +352,7 @@
           <ol>
             <li>데스크 <code>POST /api/stock/analyze</code>가 PENDING 마커만 쓴다. 대시보드는 KIS를 부르지 않는다.</li>
             <li>워커가 <code>scripts/analyze_stock.py --next-pending</code>을 실행한다. KR은 DART·KIS·수급, US는 SEC·Finnhub·KIS 해외시세.</li>
-            <li>결과: <code>data/observe/company_analysis/KR_005930.json</code> (최신 revision) + <code>data/observe/chart_series/KR_005930_1d.json</code> 등.</li>
+            <li>결과: <code>data/lake/analysis/analysis_deep/</code> 의 KR 005930 행(revision 누적, 최신 = 현재 분석) + <code>data/observe/chart_series/KR_005930_1d.json</code> 등.</li>
             <li>화면 탭(재무·사업·수급·차트…)은 이 원장의 Quick/Full view다. 결정론. LLM 없음.</li>
             <li>리서치 버튼 <code>POST /api/stock/research</code>가 공통 판단 패킷을 만든 뒤 <code>generate_company_research_advice</code>를 호출한다. 사실 시트 48KB 캡, 출력 JSON 스키마, 권한 <code>RESEARCH_ONLY</code>.</li>
           </ol>
@@ -362,7 +362,7 @@
           <table>
             <thead><tr><th>산출</th><th>경로</th><th>누가 씀</th><th>누가 읽음</th></tr></thead>
             <tbody>
-              <tr><td>분석 정본</td><td><code>data/observe/company_analysis/&lt;MKT&gt;_&lt;SYM&gt;.json</code></td><td>워커</td><td>데스크, 리서치, 시나리오 평가</td></tr>
+              <tr><td>분석 정본</td><td><code>data/lake/analysis/analysis_deep/market=&lt;MKT&gt;/bucket=&lt;NN&gt;</code></td><td>워커</td><td>데스크, 리서치, 시나리오 평가</td></tr>
               <tr><td>차트 정본</td><td><code>data/observe/chart_series/&lt;MKT&gt;_&lt;SYM&gt;_&lt;interval&gt;.json</code></td><td>워커</td><td>/api/stock/chart · latest</td></tr>
               <tr><td>판단 패킷</td><td><code>data/state/company_decision_packets/</code></td><td>데스크 리서치 요청</td><td>리서치·보유 조언 공통 사실</td></tr>
               <tr><td>리서치 캐시</td><td><code>data/state/company_research_advice/&lt;MKT&gt;_&lt;SYM&gt;.json</code></td><td>로컬 LLM</td><td>같은 fingerprint면 재호출 0</td></tr>
@@ -952,7 +952,7 @@
                 <td>observe</td>
                 <td><code>data/observe</code></td>
                 <td>스캔·분석·표면 export</td>
-                <td>surface_snapshot.json · candidates/ · company_analysis/ · chart_series/ · broker_reports/</td>
+                <td>surface_snapshot.json · candidates/ · lake/analysis/ · chart_series/ · broker_reports/</td>
               </tr>
               <tr>
                 <td>inbox</td>

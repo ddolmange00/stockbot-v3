@@ -549,8 +549,8 @@ def test_us_producer_saves_under_us_market_key(tmp_path) -> None:
 
     stored = CompanyAnalysisStore(tmp_path).load("US", "AAPL")
     assert stored is not None and stored.analysis_id == analysis.analysis_id
-    assert (tmp_path / "company_analysis" / "US_AAPL.json").exists()
-    # KR 분석과 같은 디렉토리를 쓰지만 키가 시장별이라 서로를 덮지 않는다.
+    assert not (tmp_path / "company_analysis").exists()  # the analysis lake, no JSON file
+    # KR 분석과 같은 저장소를 쓰지만 키가 시장별이라 서로를 덮지 않는다.
     assert CompanyAnalysisStore(tmp_path).load("KR", "AAPL") is None
 
 

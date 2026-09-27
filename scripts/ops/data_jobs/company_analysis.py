@@ -4,8 +4,8 @@
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\company_analysis.py
         --market KR|US [--limit 8] [--max-age-hours 20] [--env-file env\\trade.env]
 
-``stock-surface`` shows ``data/observe/company_analysis/<M>_<S>.json`` on the instrument page
-(``/api/v1/instrument``). Until the cutover almost all of them were produced for candidates the
+``stock-surface`` shows the instrument's stored analysis (the analysis lake, ``analysis_deep.v1`` —
+``CompanyAnalysisStore``) on the instrument page (``/api/v1/instrument``). Until the cutover almost all of them were produced for candidates the
 legacy runner nominated (analysis-job actors ``shadow_premarket`` KR and ``us_shadow_plan`` US —
 4,537 of 4,678 jobs on 2026-09-27); both nominations are legacy decision paths and stop with the
 runner, and the worker that drained the queue stops at cutover. One run of this job:
@@ -141,10 +141,16 @@ def _parse_iso(value: object) -> datetime | None:
 def analysis_is_fresh(observe_dir: Path, market: str, symbol: str, *, now: datetime,
                       max_age: timedelta) -> bool:
     """The stored analysis exists, parses as JSON and its ``pit_cutoff`` is within ``max_age``."""
-    from stockbot.shared.paths import company_analysis_path
-    from stockbot.shared.utils.atomic_json import read_json_state
+    import json
 
-    raw = read_json_state(company_analysis_path(observe_dir, market, symbol))
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.shared.contracts.company_analysis import CompanyAnalysisContractError
+
+    try:
+        text = CompanyAnalysisStore(observe_dir).load_text(market, symbol)
+        raw = json.loads(text) if text is not None else None
+    except (CompanyAnalysisContractError, ValueError):
+        raw = None
     if not isinstance(raw, dict):
         return False  # missing or unreadable: refresh it
     cutoff = _parse_iso(raw.get("pit_cutoff"))
@@ -163,12 +169,16 @@ def non_sec_fundamentals_symbols(observe_dir: Path, market: str, before: str) ->
     companies fell back to Finnhub ratios and the desk showed no revenue / operating income / net
     income. A stored analysis keeps its old financials until it is produced again; this names them.
     """
-    from stockbot.shared.utils.atomic_json import read_json_state
+    import json
 
-    folder = observe_dir / "company_analysis"
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+
     found: list[tuple[str, str]] = []
-    for path in folder.glob(f"{market}_*.json"):
-        raw = read_json_state(path)
+    for symbol, text in CompanyAnalysisStore(observe_dir).texts(market):
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            continue
         if not isinstance(raw, dict):
             continue
         sections = (raw.get("evidence") or {}).get("sections") or []
@@ -182,7 +192,6 @@ def non_sec_fundamentals_symbols(observe_dir: Path, market: str, before: str) ->
         cutoff = _parse_iso(raw.get("pit_cutoff"))
         if cutoff is not None and cutoff.astimezone(UTC).date().isoformat() >= before:
             continue  # produced by the fixed parser: a remaining gap is real, not a re-run
-        symbol = path.stem[len(market) + 1 :]
         found.append((str(raw.get("pit_cutoff") or ""), symbol))
     return [symbol for _cutoff, symbol in sorted(found)]
 

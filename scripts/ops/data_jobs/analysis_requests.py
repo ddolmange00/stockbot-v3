@@ -27,8 +27,8 @@ Results — :func:`write_deep_sections`: today the analysis producer the batch j
 ``analyze_us_once`` US = the KIS overseas quote TRs + SEC/Finnhub via
 ``produce_us_company_analysis``, through ``company_analysis.live_clients``), which stores the
 instrument page's analysis, then that one instrument's ``company_analysis_scores`` (the batch
-``analysis_scores`` functions). No new analysis logic. When the deep sections move to their new store,
-only that function changes.
+``analysis_scores`` functions). No new analysis logic. The producer stores the analysis in the analysis
+lake (``analysis_deep.v1`` through ``CompanyAnalysisStore``), where the desk reads it.
 
 No trading authority: no order, no account, no runtime database; the trading names of the credential
 file never enter the process (``_common.producer_settings``).

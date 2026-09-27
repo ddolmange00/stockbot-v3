@@ -452,7 +452,10 @@ def test_a_new_analysis_revision_leaves_exactly_one_row_per_scenario(tmp_path) -
     queue = _enqueue(state_dir, _one_playbook_candidate())
     first = prepare_shadow_evaluations(state_dir, observe_dir, completed_at=NOW.isoformat())
 
-    CompanyAnalysisStore(observe_dir).save(_analysis(revision="company_analysis.v1:git:next"))
+    # Another revision is another content, so another content address (the store keys on it).
+    CompanyAnalysisStore(observe_dir).save(replace(
+        _analysis(revision="company_analysis.v1:git:next"), analysis_id="analysis-005930-2",
+    ))
     second = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:05:00+00:00"
     )

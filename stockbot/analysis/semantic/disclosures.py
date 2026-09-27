@@ -2,7 +2,7 @@
 
 Input (read-only): the watchlist receipt feed ``<observe>/watchlist_disclosures.json``
 (``watchlist_disclosures.v1``) and the disclosures of recently written company analyses
-``<observe>/company_analysis/<M>_<S>.json`` (the instrument page's rows). Nothing here refreshes
+(the analysis lake, ``CompanyAnalysisStore`` — the instrument page's rows). Nothing here refreshes
 those feeds — they have their own producers.
 
 Per disclosure (keyed ``<market>:<receipt_no>``):
@@ -28,6 +28,7 @@ this producer does not invent a time.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -144,11 +145,7 @@ def _feed_rows(raw: Mapping[str, Any]) -> list[Row]:
     return rows
 
 
-def _company_rows(path: Path, raw: Mapping[str, Any], since: str) -> list[Row]:
-    stem = path.stem
-    if "_" not in stem:
-        return []
-    market, symbol = stem.split("_", 1)
+def _company_rows(market: str, symbol: str, raw: Mapping[str, Any], since: str) -> list[Row]:
     if market not in {"KR", "US"}:
         return []
     rows: list[Row] = []
@@ -199,20 +196,11 @@ def collect_rows(
     files = 0
     count = 0
     if company_analysis_days > 0:
-        cutoff = now.timestamp() - company_analysis_days * 86400
+        written_since = now - timedelta(days=company_analysis_days)
         since = (now - timedelta(days=COMPANY_ANALYSIS_WINDOW_DAYS)).date().isoformat()
-        directory = observe_dir / "company_analysis"
-        for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
-            try:
-                if path.stat().st_mtime < cutoff:
-                    continue
-            except OSError:
-                continue
-            raw = read_json_or_none(path)
-            if not isinstance(raw, dict):
-                continue
+        for market, symbol, raw in _recent_analyses(observe_dir, written_since):
             files += 1
-            for row in _company_rows(path, raw, since):
+            for row in _company_rows(market, symbol, raw, since):
                 count += 1
                 existing = by_key.get(row.key)
                 if existing is None:
@@ -224,6 +212,26 @@ def collect_rows(
         "window_days": company_analysis_days, "files": files, "rows": count,
     }
     return list(by_key.values()), inputs
+
+
+def _recent_analyses(
+    observe_dir: Path, written_since: datetime
+) -> list[tuple[str, str, dict[str, Any]]]:
+    """``(market, symbol, document)`` of the stored analyses written since ``written_since`` (the
+    analysis lake, ``CompanyAnalysisStore``); a document that does not parse is skipped."""
+    from stockbot.analysis.company_analysis_store import ANALYSIS_MARKETS, CompanyAnalysisStore
+
+    store = CompanyAnalysisStore(observe_dir)
+    out: list[tuple[str, str, dict[str, Any]]] = []
+    for market in ANALYSIS_MARKETS:
+        for symbol, text in store.texts(market, written_since=written_since):
+            try:
+                raw = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(raw, dict):
+                out.append((market, symbol, raw))
+    return out
 
 
 # ── documents ──────────────────────────────────────────────────────────────────

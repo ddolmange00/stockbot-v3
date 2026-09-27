@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from stockbot.scenario.us_scenario import UsShadowSizing
+from stockbot.shared.analysis_lake import stored_analysis_document
 from stockbot.shared.contracts.candidate_schema import CandidateItem
 from stockbot.shared.contracts.company_analysis import parse_company_analysis
 from stockbot.shared.contracts.shadow_comparison import (
@@ -40,7 +41,6 @@ from stockbot.shared.contracts.shadow_comparison import (
     ShadowComparisonArm,
     shadow_comparison_arm,
 )
-from stockbot.shared.paths import company_analysis_path
 from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
 from stockbot.strategies.us_catalog import UsStrategySeed
 
@@ -174,8 +174,11 @@ class UsAnalysisIdentity:
 def load_us_analysis_identity(
     observe_dir: str | Path, symbol: str,
 ) -> UsAnalysisIdentity | None:
-    raw = read_json_state(company_analysis_path(observe_dir, "US", symbol))
-    if raw in (JsonStateRead.MISSING, JsonStateRead.UNREADABLE) or not isinstance(raw, dict):
+    try:
+        raw = stored_analysis_document(observe_dir, "US", symbol)
+    except ValueError:
+        return None  # not an analysable symbol
+    if raw is None:
         return None
     try:
         analysis = parse_company_analysis(raw)

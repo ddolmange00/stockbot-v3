@@ -68,10 +68,10 @@ def test_analysis_views_do_not_create_trading_scenarios_or_scores() -> None:
 
 def test_load_analyze_symbol_reads_non_candidate_from_durable_analysis_store(tmp_path) -> None:
     analysis = _analysis()
-    CompanyAnalysisStore(tmp_path).save(analysis)
+    CompanyAnalysisStore(tmp_path / "observe").save(analysis)
 
     result = load_analyze_symbol(
-        CompanyAnalysisStore(tmp_path), symbol="005930", market="kr"
+        CompanyAnalysisStore(tmp_path / "observe"), symbol="005930", market="kr"
     )
 
     assert result is not None
@@ -82,7 +82,7 @@ def test_load_analyze_symbol_reads_non_candidate_from_durable_analysis_store(tmp
 
 def test_load_analyze_symbol_returns_none_without_synthesizing_missing_analysis(tmp_path) -> None:
     assert load_analyze_symbol(
-        CompanyAnalysisStore(tmp_path), symbol="005930", market="KR"
+        CompanyAnalysisStore(tmp_path / "observe"), symbol="005930", market="KR"
     ) is None
 
 

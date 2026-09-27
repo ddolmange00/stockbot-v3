@@ -14,7 +14,7 @@ LLM 어드바이저의 사실 시트를 생산한다. 주문·진입 결정권�
 
 ## 모듈 (63)
 
-- **분석 정본 (9)**: `produce_company_analysis.py`(`produce_company_analysis` — 섹션 조립 진입점), `build_company_analysis.py`, `company_analysis_store.py`(`CompanyAnalysisStore` — immutable revision), `analysis_context.py`, `analyze_symbol.py`(`build_quick_analysis_view`·`build_full_analysis_view`), `analyze_symbol_jobs.py`(`submit_analyze_symbol` — 요청·영수증), `company_decision_packet.py`, `decision_feature_bundle.py`(`evaluate_eligibility`), `horizon_scoring.py`
+- **분석 정본 (9)**: `produce_company_analysis.py`(`produce_company_analysis` — 섹션 조립 진입점), `build_company_analysis.py`, `company_analysis_store.py`(`CompanyAnalysisStore` — 분석 lake `analysis_deep.v1`, revision 누적), `analysis_context.py`, `analyze_symbol.py`(`build_quick_analysis_view`·`build_full_analysis_view`), `analyze_symbol_jobs.py`(`submit_analyze_symbol` — 요청·영수증), `company_decision_packet.py`, `decision_feature_bundle.py`(`evaluate_eligibility`), `horizon_scoring.py`
 - **차트·시세 (5)**: `build_chart_series.py`, `chart_series_store.py`, `quote_poll.py`(`parse_kr_quote`·세션 판정), `benchmark_race.py`, `open_gap_forecast.py`
 - **공시·리포트·지식 (10)**: `filing_digest.py`(`produce_filing_digest`), `filing_intelligence.py`(`build_filing_findings`·`deterministic_filing_gate`), `broker_report_intake.py`(PDF 인박스 — 네트워크 0), `discover_broker_reports.py`, `watchlist_disclosure_feed.py`, `news_analysis_loaders.py`, `knowledge_base.py`(`register_knowledge`·`search_knowledge`), `knowledge_index.py`(임베딩 하이브리드 랭크), `strategy_extraction.py`, `strategy_proposal_store.py`
 - **브리핑·매크로·외부 컨텍스트 (11)**: `build_market_brief.py`, `market_brief_store.py`, `market_flow_analysis.py`, `macro_interpretation.py`, `interpretation_brief.py`, `us_market_brief.py`, `us_research_bundle.py`, `refresh_desk_market_data.py`(데스크 데이터 새로고침 영수증), `external_context_features.py`, `external_context_judgment.py`, `external_context_policy.py`
@@ -61,7 +61,7 @@ LLM 어드바이저의 사실 시트를 생산한다. 주문·진입 결정권�
 
 ## 상태 파일 (`../shared/paths.py`)
 
-`company_analysis_dir()` · `company_decision_packet_dir()` · `chart_series_dir()` · `market_briefs_dir()` · `analysis_jobs_dir()` · `scenario_evaluations_dir()`·`scenario_evaluation_jobs_dir()` · `broker_reports_dir()` + `inbox_reports_dir()`/`inbox_reports_processed_dir()` · `knowledge_dir()`·`knowledge_index_path()` · `strategy_proposals_dir()` · `position_advice_dir()`·`company_research_advice_dir()`·`desk_trader_advice_path()` · `external_context_bundles_path()`·`external_context_policy_path()`
+`analysis_lake_dir()` · `company_decision_packet_dir()` · `chart_series_dir()` · `market_briefs_dir()` · `analysis_jobs_dir()` · `scenario_evaluations_dir()`·`scenario_evaluation_jobs_dir()` · `broker_reports_dir()` + `inbox_reports_dir()`/`inbox_reports_processed_dir()` · `knowledge_dir()`·`knowledge_index_path()` · `strategy_proposals_dir()` · `position_advice_dir()`·`company_research_advice_dir()`·`desk_trader_advice_path()` · `external_context_bundles_path()`·`external_context_policy_path()`
 
 ## 테스트
 

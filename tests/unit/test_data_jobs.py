@@ -293,9 +293,9 @@ def test_a_five_minute_kr_phase_skips_while_another_kr_phase_commits(in_process)
 
 
 def _analysis(observe: Path, market: str, symbol: str, cutoff: datetime) -> None:
-    path = observe / "company_analysis" / f"{market}_{symbol}.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"pit_cutoff": cutoff.isoformat()}), encoding="utf-8")
+    from tests.unit._analysis_lake import store_raw_analysis
+
+    store_raw_analysis(observe, market, symbol, pit_cutoff=cutoff.isoformat())
 
 
 def test_company_analysis_refreshes_only_stale_names_once_per_day(in_process):
@@ -365,13 +365,13 @@ def test_company_analysis_sec_refill_reruns_only_non_sec_financials(in_process):
     now = datetime(2026, 9, 28, 14, 0, tzinfo=UTC)
 
     def stored(symbol: str, source: str | None, age_h: int) -> None:
-        path = observe / "company_analysis" / f"US_{symbol}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        from tests.unit._analysis_lake import store_raw_analysis
+
         sections = [{"section": "fundamentals", "source": source}] if source else []
-        path.write_text(json.dumps({
-            "pit_cutoff": (now - timedelta(hours=age_h)).isoformat(),
-            "evidence": {"sections": sections},
-        }), encoding="utf-8")
+        store_raw_analysis(
+            observe, "US", symbol, {"evidence": {"sections": sections}},
+            pit_cutoff=(now - timedelta(hours=age_h)).isoformat(),
+        )
 
     stored("AAPL", "sec_edgar_companyfacts", 90)
     stored("GRAL", "finnhub_basic_financials", 50)
@@ -527,7 +527,7 @@ def _requests_env(in_process: Path) -> tuple[Path, Path, list[str]]:
 
 def test_the_job_and_the_desk_server_share_one_queue_schema():
     module = _load("analysis_requests")
-    assert module.DDL == _SCHEMA_GOLDEN.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert _SCHEMA_GOLDEN.read_text(encoding="utf-8").replace("\r\n", "\n") == module.DDL
 
 
 def test_analysis_requests_with_an_empty_queue_record_only_their_check(in_process):
@@ -556,11 +556,11 @@ def test_analysis_requests_answer_one_request_and_score_that_instrument(in_proce
         built.append(market)
 
         def analyze(market: str, symbol: str, now: datetime) -> str:   # the producer stores it
-            target = observe / "company_analysis"
-            target.mkdir(parents=True, exist_ok=True)
-            (target / f"{market}_{symbol}.json").write_bytes(
-                (_FIXTURE_ANALYSES / "US_NVDA.json").read_bytes()
-            )
+            from tests.unit._analysis_lake import store_raw_analysis
+
+            doc = json.loads((_FIXTURE_ANALYSES / "US_NVDA.json").read_text(encoding="utf-8"))
+            doc["identity"]["symbol"] = symbol
+            store_raw_analysis(observe, market, symbol, doc)
             return "analysis-us-nvda-1"
 
         return analyze
