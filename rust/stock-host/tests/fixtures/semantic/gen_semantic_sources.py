@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import sys
 import tempfile
 from datetime import UTC, datetime
@@ -86,7 +85,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         state, us_state, observe = root / "state", root / "us_state", root / "observe"
-        for directory in (state, us_state, observe / "dart_analysis_cache", observe / "company_analysis"):
+        for directory in (state, us_state, observe):
             directory.mkdir(parents=True)
 
         # ── disclosures: the fixture feed rows + cached DART originals + a fake SEC Archives
@@ -100,12 +99,19 @@ def main() -> None:
             "20260922000444": DOCS / "dart_supply_contract_samsung_display.html",
             "20260724000625": DOCS / "dart_supply_contract_samsung_display.html",
         }
+        from stockbot.shared import analysis_lake
+        from stockbot.shared.paths import analysis_lake_dir
+
         for receipt, path in cached.items():
-            (observe / "dart_analysis_cache" / f"doc_html_{receipt}.json").write_text(json.dumps(
-                {"receipt_no": receipt, "parser_revision": "fixture", "source_sha256": "0" * 64,
-                 "html": read(path)}, ensure_ascii=False), encoding="utf-8")
+            analysis_lake.store_filing_document(
+                observe / "dart_analysis_cache", receipt, parser_revision="fixture",
+                document=read(path), source_sha256="0" * 64,
+            )
         for path in ANALYSIS.glob("*.json"):
-            shutil.copy(path, observe / "company_analysis" / path.name)
+            analysis_lake.deep_put(
+                analysis_lake_dir(observe), path.name.split("_", 1)[0],
+                [path.read_text(encoding="utf-8")], writer="fixture",
+            )
         disclosures.COMPANY_ANALYSIS_WINDOW_DAYS = 90  # the analysis fixtures are July to September
 
         def sec(url: str) -> bytes:

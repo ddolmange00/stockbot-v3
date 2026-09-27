@@ -6,7 +6,8 @@ Run from the repository root with the project interpreter:
 
     .venv/Scripts/python.exe rust/stock-host/tests/fixtures/analysis/gen_sources.py
 
-Reads the two real producer files ``data/observe/company_analysis/KR_005930.json``
+Reads the two real stored analyses (the analysis lake, ``CompanyAnalysisStore``; once
+``data/observe/company_analysis/KR_005930.json``
 and ``US_NVDA.json`` (written by the Python analysis worker, public filings,
 prices and headlines only — no credential, account or personal data), trims
 the long lists so the fixtures stay small, and checks each result with the
@@ -63,10 +64,16 @@ def trim(doc: dict) -> dict:
 
 
 def main() -> None:
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+
     OUT.mkdir(parents=True, exist_ok=True)
+    store = CompanyAnalysisStore(REPO / "data" / "observe")  # the analysis lake (analysis_deep)
     for name in ("KR_005930", "US_NVDA"):
-        source = REPO / "data" / "observe" / "company_analysis" / f"{name}.json"
-        doc = trim(json.loads(source.read_text(encoding="utf-8")))
+        market, symbol = name.split("_", 1)
+        text = store.load_text(market, symbol)
+        if text is None:
+            raise SystemExit(f"{name}: no stored analysis in the analysis lake")
+        doc = trim(json.loads(text))
         parse_company_analysis(doc)
         (OUT / f"{name}.json").write_text(
             json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
