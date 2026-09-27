@@ -5,9 +5,9 @@
 
 ## 커서
 
-현재: **[2026-09-26 KST — 주말 캠페인: GPT 감사 0001~0079 대조(미해결 약 45건 → 워커 W1~W8 로 종결, 잔여는 CHANGELOG 09-26) · KR/US 동일 깊이(한 S04 엔진·한 배포 KR+US 계좌·US would-submit) · 수집기 감독 상주·HOT 수요 추종 · 데스크 러너 조회 모델(§16) · ACC 컴파일 · 배포 생성기 `stockctl deploy init` · 최종 회귀 green(맥 워크스페이스·Windows 프로세스 골든·pytest 영향 479)]**
+현재: **[2026-09-27 KST — 생산자·배선 캠페인 완료(CHANGELOG 09-27): 데이터 생산자 독립 작업화·시장×시점 브리핑·러너 마크/평가/사후결과·해설·참조 데이터·관계망 재설계·화면 개편·ACC 규칙 확정 · 컷오버 차단 결함 2건 수정 · 통합 검증 green · 배포 리허설 통과(번들 rb-1ec72258abcc) · 컷오버 대기]**
 가동: 2026-09-26 실측 — legacy `stock_analysis_worker`·대시보드 9101·Toss 폴러/소비자 = 09-25 19:34 재부팅 뒤 `STOCKBOT Desk Boot.lnk` 가 재기동(가동 중, legacy 러너 0) · Rust 스택 미기동(컷오버 = 월 09-28 08시 전) · lake D1 적재 완료(KR 1,066 · US 135, US 장중 스냅샷 49행 제외 세대 2) · 예약작업 `\STOCK\` 일봉 수집 4개 등록(첫 실행 09-26 18:30 KR) · 바깥 venv `C:\stockenv-desk` · live 주문·Toss 주문 API·env·kill 변경 없음.
-다음: ① 월 09-28 08시 전 컷오버 = `rust/stock-host/README.md` 'Monday cutover' 1~10(release 설치 `C:\stockin` → ReleaseBundle(깨끗한 worktree) → `deploy init` → 분석 워커 정지·Startup 바로가기 교체·데스크 바깥 venv → **대표님 관리자 `legacy-attest`** → 첫 부팅 → S04+ACC 등록·활성 → Shadow start → health → `stock-surface serve`) ② 첫 수집 로그 확인(KR 09-26 18:30 · US 09-27 07:00, KOSPI/SPY 이력 자기 복구) ③ 잔여 = CHANGELOG 09-26 '잔여' + S-10 fault 주입(RC).
+다음: ① 컷오버(README 'Monday cutover' 5~10 + 분석 워커 정지·Startup `stack-boot.cmd` 교체·커맨더센터 배선 적용(scratchpad diff)·킬 켜기→해제 실측) ② 월 09-28 첫 장 실측(호가 HDFSASP0·KRX 발행 시각·브리핑 LLM·메모리) ③ ACC 진입 경로(PROMOTION 생산자·ACC 발견/시나리오·ACCUMULATE 관리) ④ 관계 생산자(공급망·고객)·관심종목 쓰기 계약 ⑤ S-10 fault 주입·5일 soak.
 결정 대기: ⓐ IN→check 매핑(W6 판단분) 검토 · superseded 대체 check ⓑ PressureGate 임계·예산(IN-0044) ⓒ L13 capsule 축(RNG 없는 run 의 seed 등) ⓓ R7 커널 롤백 전체 아티팩트 요구 ⓔ 계좌 화면의 Shadow 장부 위치(§5.5 는 실계좌 전용 — 자동매매·포트폴리오로 옮길지) ⓕ 마일스톤 교차 검수 시점 ⓖ 디스크(`C:\pt` 70GB·GPT target 27GB·Temp·Downloads, 대표님 직접). 확정(09-26): Shadow 자본 KR 20,000,000 KRW·US 15,000 USD(scale 4)·`quote_max_age_ns` 30 s · execd 신원 = 자격증명 보유 시만.
 
 ## backlog 요약
