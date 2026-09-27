@@ -13,6 +13,7 @@ import 할 수 없다(``tests/unit/test_process_boundary.py`` 의 전이 order-p
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import date, timedelta
 from functools import lru_cache
 
@@ -63,10 +64,27 @@ def xkrx_calendar_or_none() -> TradingDayCalendar | None:
         return None
 
 
+_CALENDAR_LOCK = threading.Lock()
+
+
 @lru_cache(maxsize=1)
-def _cached_calendar() -> TradingDayCalendar | None:
-    """프로세스 수명 1벌. 어댑터 구성은 매번 같은 결과라 캐시가 사실을 바꾸지 않는다."""
+def _build_calendar() -> TradingDayCalendar | None:
     return xkrx_calendar_or_none()
+
+
+def _cached_calendar() -> TradingDayCalendar | None:
+    """프로세스 수명 1벌. 어댑터 구성은 매번 같은 결과라 캐시가 사실을 바꾸지 않는다.
+
+    구성(음력 공휴일 규칙 포함 ~1.2초 CPU)은 한 번만 한다 — 여러 스레드가 동시에 처음 부르면
+    잠금 뒤에서 첫 구성을 기다린다(lru_cache 만으로는 동시 첫 호출이 각자 구성한다).
+    """
+    with _CALENDAR_LOCK:
+        return _build_calendar()
+
+
+def warm_kr_calendar() -> None:
+    """캘린더를 지금 구성해 둔다(결과는 같다 — 첫 판정이 구성 시간을 기다리지 않게 할 뿐)."""
+    _cached_calendar()
 
 
 @lru_cache(maxsize=4096)

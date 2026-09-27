@@ -41,7 +41,7 @@ from stockbot.markets.kr.analysis.dart_analysis_loaders import (
     build_dart_fundamentals_load,
     build_dart_identity_load,
 )
-from stockbot.markets.kr.calendar.kr_calendar import kr_is_open_day
+from stockbot.markets.kr.calendar.kr_calendar import kr_is_open_day, warm_kr_calendar
 from stockbot.markets.kr.feed.kis_daily_minute_records import (
     DAILY_MINUTE_CHART_PATH,
     build_daily_minute_chart_params,
@@ -115,6 +115,7 @@ from stockbot.shared.contracts.company_analysis import (
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from stockbot.shared.paths import display_extended_chart_path
 from stockbot.shared.utils.atomic_json import write_json
+from stockbot.shared.utils.concurrent_fetch import start_in_background
 from stockbot.strategies.ranking.sector_peers import (
     SectorPeerStanding,
     build_sector_peer_standing,
@@ -448,6 +449,10 @@ def produce_kr_company_analysis(
                 raise ValueError("taxonomy sector names fetched_at must include timezone")
             if names_fetched > cutoff:
                 raise ValueError("taxonomy sector names fetched_at exceeds analysis PIT")
+    if market_loader is None and concurrent_sections:
+        # 일봉 결번 기대 세션·분봉 병합이 XKRX 캘린더를 쓴다. 첫 구성(~1.2초 CPU)을 KIS 페이징
+        # 대기 동안 미리 해 둔다 — 시세 loader 가 일봉을 받은 뒤 그 자리에서 기다리지 않게.
+        start_in_background(warm_kr_calendar)
     profile_cache: dict[str, DartCompanyProfile | None] = {}
     kis_market_cache: dict[str, object] = {}
     # 구획 loader 가 동시에 돈다 — 아래 두 메모(회사 개황·KIS 시세)는 신원·뉴스·수급·파생 loader 가
