@@ -198,7 +198,7 @@
                     {#each d.observing as r (r.candidate_id)}
                       <li>
                         <button type="button" class="link" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>
-                        <span class="sub"><Term domain="candidateState" code={r.state} /> · {r.strategy_id}@{r.strategy_version} · 발견 {r.created_at ? kstStamp(r.created_at, now.minute) : '—'}</span>
+                        <span class="sub"><Term domain="candidateState" code={r.state} /> · <span use:tip={`${r.strategy_id}@${r.strategy_version}`}><Term domain="strategy" code={r.strategy_id} /></span> · 발견 {r.created_at ? kstStamp(r.created_at, now.minute) : '—'}</span>
                       </li>
                     {/each}
                   </ul>
@@ -367,7 +367,7 @@
   <tr class="row">
     <td>
       <button type="button" class="link nm" onclick={open}>{candidateName(r)}</button>{#if r.symbol}<span class="code mono">{r.symbol}</span>{/if}
-      <span class="sub">{r.strategy_id}@{r.strategy_version}{#if r.family} · <Term domain="family" code={r.family.family} />{/if}</span>
+      <span class="sub"><span use:tip={`${r.strategy_id}@${r.strategy_version}`}><Term domain="strategy" code={r.strategy_id} /></span>{#if r.family} · <Term domain="family" code={r.family.family} />{/if}</span>
     </td>
     <td><Term domain="entryState" code={r.entry_state} /></td>
     <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>

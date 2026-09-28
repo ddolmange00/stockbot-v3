@@ -8,6 +8,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import Section from '../auto/Section.svelte';
   import BlockView from './BlockView.svelte';
+  import FlowSummary from './FlowSummary.svelte';
   import InvestorFlowPanel from './InvestorFlowPanel.svelte';
   import SourceNote from './SourceNote.svelte';
   import { field, kstShort, numberText } from './view';
@@ -17,8 +18,8 @@
   const BLOCKS: { key: keyof FlowBody; title: string }[] = [
     { key: 'short_interest', title: '공매도 잔고' },
     { key: 'short_flow', title: '공매도 거래' },
-    { key: 'supply_snapshot', title: '투자자 순매수(분석 정본)' },
-    { key: 'investor_flow', title: '투자자별 흐름(분석 정본)' },
+    { key: 'supply_snapshot', title: '투자자 순매수(최근일)' },
+    { key: 'investor_flow', title: '투자자별 흐름(일별)' },
     { key: 'credit_balance', title: '신용잔고' },
     { key: 'institutional_ownership', title: '기관 보유' },
   ];
@@ -42,13 +43,9 @@
 </script>
 
 <div class="stack">
-  {#if market === 'KR' && body.investor_daily}
-    <InvestorFlowPanel {body} />
-  {/if}
-
-  {#each present as x (x.key)}
-    <BlockView block={body[x.key] as Block} title={x.title} />
-  {/each}
+  <Section id="flow-summary" eyebrow="SUMMARY" title="수급 요약">
+    <FlowSummary {body} {market} />
+  </Section>
 
   {#if gov && (holders.length || insiders.length || treasury.length || dilution.length)}
     <Section id="gov" eyebrow="OWNERSHIP" title="지분 · 자본거래">
@@ -85,7 +82,7 @@
       {#if treasury.length}
         <h3>자사주</h3>
         <ul class="ln">
-          {#each treasury as t, i (i)}
+          {#each treasury.slice(0, 8) as t, i (i)}
             <li>
               <span class="d tnum">{field(t, 'filed_date') ?? '—'}</span>
               <span class="who">{KIND[String(field(t, 'kind'))] ?? field(t, 'kind')}</span>
@@ -94,6 +91,7 @@
             </li>
           {/each}
         </ul>
+        {#if treasury.length > 8}<p class="dim">외 {treasury.length - 8}건</p>{/if}
       {/if}
       {#if dilution.length}
         <h3>희석(증자·메자닌)</h3>
@@ -119,6 +117,18 @@
         />
       </p>
     </Section>
+  {/if}
+
+  {#if present.length || (market === 'KR' && body.investor_daily)}
+    <details class="raw">
+      <summary>원천 값 표 — {[...(market === 'KR' && body.investor_daily ? ['투자자 순매수(일별)'] : []), ...present.map((x) => x.title)].join(' · ')}</summary>
+      {#if market === 'KR' && body.investor_daily}
+        <InvestorFlowPanel {body} />
+      {/if}
+      {#each present as x (x.key)}
+        <BlockView block={body[x.key] as Block} title={x.title} />
+      {/each}
+    </details>
   {/if}
 
   {#if absent.length}
@@ -168,6 +178,10 @@
     color: var(--ink3);
   }
 
+  .who .dim {
+    margin-left: 4px;
+  }
+
   .up {
     color: var(--up);
   }
@@ -179,6 +193,21 @@
   .warn {
     font-size: var(--fs-12);
     color: var(--warn);
+  }
+
+  .raw {
+    display: grid;
+    gap: var(--sp-16);
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+    min-width: 0;
+  }
+
+  .raw > summary {
+    cursor: pointer;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
   }
 
   .absent {

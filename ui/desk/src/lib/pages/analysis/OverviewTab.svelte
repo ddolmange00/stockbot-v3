@@ -86,7 +86,7 @@
   <div class="main">
     <Section id="summary" eyebrow="SUMMARY" title="종목 요약">
       <OutlookPanel {market} {symbol} />
-      <h3 class="sub">지표 요약 <span class="dim">— 생산자 값과 판정</span></h3>
+      <h3 class="sub">지표 요약 <span class="dim">— 값과 판정(섹터·자기 이력 대비)</span></h3>
       {#if body}
         <SummaryPanel {market} {body} chart={daily} />
       {:else if headPending}

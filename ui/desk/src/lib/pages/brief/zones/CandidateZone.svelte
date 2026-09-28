@@ -136,7 +136,7 @@
                   <Blank reason={c.blank_reason} compact />
                 {:else}
                   <table>
-                    <caption class="visually-hidden">{MARKET_LABEL[m]} 후보 상위 5 — 순위 {rf}</caption>
+                    <caption class="visually-hidden">{MARKET_LABEL[m]} 후보 상위 5 — {rf === 'display_rank' ? '표시 순위' : '원천 순위'}</caption>
                     <thead>
                       <tr>{#each COLUMNS as col (col.label)}<th scope="col" class:end={col.align === 'end'} style:width={col.width}>{col.label}</th>{/each}</tr>
                     </thead>

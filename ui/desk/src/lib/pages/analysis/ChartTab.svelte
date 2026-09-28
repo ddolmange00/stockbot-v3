@@ -91,14 +91,14 @@
         <p class="meta">
           <SourceNote
             lines={[
-              body?.technicals.as_of ? `분석 정본 기술지표 · 기준 ${kstShort(body.technicals.as_of)}` : '분석 정본 기술지표',
+              body?.technicals.as_of ? `종목분석 기술지표 · 기준 ${kstShort(body.technicals.as_of)}` : '종목분석 기술지표',
               typeof field(tech, 'bar_count') === 'number' ? `봉 ${field(tech, 'bar_count')}개로 계산` : null,
               typeof field(tech, 'beta_benchmark') === 'string' ? `베타 기준 ${field(tech, 'beta_benchmark')} · ${field(tech, 'beta_window_days') ?? '—'}일` : null,
             ]}
           />
         </p>
       {:else}
-        <Blank reason={body?.technicals.blank_reason ?? '분석 정본에 기술지표 없음'} compact />
+        <Blank reason={body?.technicals.blank_reason ?? '기술지표 없음'} compact />
       {/if}
     </Section>
 

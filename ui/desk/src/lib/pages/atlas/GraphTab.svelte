@@ -185,7 +185,7 @@
     </div>
     <p class="muted kinds">
       선은 관계가 있다는 뜻뿐 — 굵기·거리는 세기가 아닙니다.
-      {#each kinds.filter((k) => k.markets.every((m) => m.status === 'NO_PRODUCER')) as k, i (k.kind)}{i === 0 ? ' 생산자 없음: ' : ' · '}<Term domain="edgeKind" code={k.kind} />{/each}
+      {#each kinds.filter((k) => k.markets.every((m) => m.status === 'NO_PRODUCER')) as k, i (k.kind)}{i === 0 ? ' 아직 없는 관계: ' : ' · '}<Term domain="edgeKind" code={k.kind} />{/each}
       {#if (kr ?? us)?.logos.status === 'MISSING'} · 로고 저장소 없음 — 이름 첫 글자로 표시{/if}
     </p>
   {/if}

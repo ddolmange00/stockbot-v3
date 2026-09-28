@@ -197,7 +197,7 @@
   {/if}
 
   {#if market !== 'KR'}
-    <p class="note">미장 리포트 생산자 없음 — 국장 리포트</p>
+    <p class="note">미장 세션 리포트는 아직 없음 — 국장 리포트만</p>
   {/if}
 
   <div class="cols">

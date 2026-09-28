@@ -53,12 +53,12 @@
       {#if warming}<p class="warn">{d.mini.completeness_blank_reason}</p>{/if}
     </div>
     <div class="blk">
-      <p class="lbl">밸류에이션 <span class="dim">· 분석 정본</span></p>
+      <p class="lbl">밸류에이션 <span class="dim">· 종목분석</span></p>
       {#if val && val.value !== null}
         <p class="tnum">PER {text(field(val.value, 'per'))} · PBR {text(field(val.value, 'pbr'))} · EPS {text(field(val.value, 'eps'))}</p>
         {#if val.as_of}<p class="dim tnum">as-of {kstStamp(val.as_of, now.minute)}</p>{/if}
       {:else}
-        <p class="dim">{val?.blank_reason ?? d.analysis_blank_reason ?? '분석 정본 없음'}</p>
+        <p class="dim">{val?.blank_reason ?? d.analysis_blank_reason ?? '종목분석 없음'}</p>
       {/if}
     </div>
     <div class="blk">

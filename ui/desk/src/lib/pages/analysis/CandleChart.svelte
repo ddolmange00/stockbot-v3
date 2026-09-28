@@ -359,9 +359,16 @@
     bars.forEach((b, i) => {
       if (!firstOfDate.has(b.date)) firstOfDate.set(b.date, i);
     });
+    // 같은 날 공시가 여럿이면 핀 하나 + 건수(핀이 봉 위로 기둥처럼 쌓여 차트를 가리지 않게) — 누르면 그날 첫 공시.
+    const byDate = new Map<string, { id: string; n: number }>();
     for (const m of marks) {
-      const i = firstOfDate.get(m.date);
-      if (i !== undefined) out.push({ time: t[i], position: 'aboveBar', shape: 'arrowDown', color: c.accent, size: 1, id: `mark:${m.id}` });
+      const seen = byDate.get(m.date);
+      if (seen) seen.n += 1;
+      else byDate.set(m.date, { id: m.id, n: 1 });
+    }
+    for (const [date, g] of byDate) {
+      const i = firstOfDate.get(date);
+      if (i !== undefined) out.push({ time: t[i], position: 'aboveBar', shape: 'arrowDown', color: c.accent, size: 1, id: `mark:${g.id}`, ...(g.n > 1 ? { text: String(g.n) } : {}) });
     }
     // 확정 스윙 고저 — 서버 봉 이름표(일봉 "YYYY-MM-DD" · 분봉 "YYYY-MM-DD HH:MM")로 붙인다.
     const sw = show.swings ? overlays?.swings : null;

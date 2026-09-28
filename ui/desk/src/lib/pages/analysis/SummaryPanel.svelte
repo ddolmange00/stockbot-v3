@@ -128,10 +128,10 @@
         <span class="fact" use:tip={sw.resistance_blank_reason}><span class="k">저항(스윙 고점)</span><b class="tnum">{priceText(sw.resistance)}</b></span>
       {/if}
       {#if field(tech, 'vp_poc') !== null}
-        <span class="fact" use:tip={`거래량 가치 영역 ${numberText(field(tech, 'vp_val'))} ~ ${numberText(field(tech, 'vp_vah'))} · 분석 정본 기술지표`}><span class="k">거래 집중 가격</span><b class="tnum">{numberText(field(tech, 'vp_poc'))}</b></span>
+        <span class="fact" use:tip={`거래량 가치 영역 ${numberText(field(tech, 'vp_val'))} ~ ${numberText(field(tech, 'vp_vah'))} · 종목분석 기술지표`}><span class="k">거래 집중 가격</span><b class="tnum">{numberText(field(tech, 'vp_poc'))}</b></span>
       {/if}
       {#if field(tech, 'supply_zone_lo') !== null}
-        <span class="fact" use:tip={`매물대 강도 ${numberText(field(tech, 'supply_zone_strength'))} · 분석 정본 기술지표`}><span class="k">위 매물대</span><b class="tnum">{numberText(field(tech, 'supply_zone_lo'))} ~ {numberText(field(tech, 'supply_zone_hi'))}</b></span>
+        <span class="fact" use:tip={`매물대 강도 ${numberText(field(tech, 'supply_zone_strength'))} · 종목분석 기술지표`}><span class="k">위 매물대</span><b class="tnum">{numberText(field(tech, 'supply_zone_lo'))} ~ {numberText(field(tech, 'supply_zone_hi'))}</b></span>
       {/if}
       {#if !ov?.swings && field(tech, 'vp_poc') === null}<span class="dim">레벨 값 없음</span>{/if}
     </dd>

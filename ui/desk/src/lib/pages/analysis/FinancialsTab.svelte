@@ -138,7 +138,7 @@
         {#if hidden.length}<span use:tip={hidden.join(' · ')}>값 없는 항목 {hidden.length}개 숨김</span>{/if}
         <SourceNote
           lines={[
-            `분석 정본 재무제표(${market === 'KR' ? 'DART' : '미국 재무 원천'})`,
+            `재무제표(${market === 'KR' ? 'DART' : '미국 SEC'})`,
             body.periods.as_of ? `기준 ${kstShort(body.periods.as_of)}` : null,
             typeof shown[0]?.statement_scope === 'string' ? `범위 ${shown[0].statement_scope === 'CONSOLIDATED' ? '연결' : shown[0].statement_scope}` : null,
             typeof shown[0]?.currency === 'string' ? `통화 ${shown[0].currency}` : null,

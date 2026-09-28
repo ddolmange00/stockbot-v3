@@ -79,7 +79,7 @@
 <svelte:window onkeydown={keydown} />
 
 <div class="gv" class:has-sel={selection !== null}>
-  <div class="stage">
+  <div class="stage" class:narrow>
     {#if world.nodes.length === 0}
       <p class="muted empty">그릴 종목이 없습니다 — {world.docs.KR?.blank_reason ?? world.docs.US?.blank_reason ?? '그래프 원천을 아직 받지 못함'}</p>
     {:else}
@@ -98,7 +98,7 @@
     </div>
   {:else if !narrow}
     <div class="side hint">
-      <p class="muted">점·분야 원·섹터 이름을 누르면 여기에 정보가 나옵니다. 누르기만 해서는 그림이 움직이지 않습니다 — [그림에서 보기]·[전체]로만 옮깁니다.</p>
+      <p class="muted">점·분야·섹터를 누르면 여기에 정보가 나옵니다.</p>
     </div>
   {/if}
 </div>
@@ -135,6 +135,19 @@
     background: color-mix(in srgb, var(--bg) 82%, transparent);
     color: var(--ink);
     font-size: var(--fs-15);
+  }
+
+  /* 폰: 확대 단추를 그림 위에 겹치지 않고 그림 위 한 줄로(섹터 이름을 가리지 않게). */
+  .stage.narrow {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .stage.narrow .zoom {
+    position: static;
+    order: -1;
+    justify-content: flex-end;
   }
 
   .zoom .wide {

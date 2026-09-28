@@ -63,7 +63,7 @@
         lines={[
           evals.rule_version ? `판정 규칙 ${evals.rule_version}` : null,
           evals.as_of ? `기준 ${kstShort(evals.as_of)}` : null,
-          evals.universe_count !== null ? `비교 모집단 = 저장 분석 정본 ${evals.universe_count}종목(같은 시장)` : null,
+          evals.universe_count !== null ? `비교 모집단 = 같은 시장 분석 종목 ${evals.universe_count}개` : null,
           '위치 = 비교군 안 값의 크기(백분위 67 이상 높음 · 33 이하 낮음) · 판정 = 지표별 방향 규칙(생산자)',
         ]}
       />

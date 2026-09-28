@@ -321,7 +321,7 @@
               <p class="sub">배포 개정 {packages.active_revision ?? '—'}</p>
               <ul class="rows">
                 {#each packages.members as m (m.state_dir + m.strategy_id)}
-                  <li><span class="mono">{m.strategy_id}</span> · {m.version ?? '버전 미상'} · <Term domain="deploymentState" code={m.runtime_state} /></li>
+                  <li><Term domain="strategy" code={m.strategy_id} /> <span class="dim">{m.version ?? '버전 미상'}</span> · <Term domain="deploymentState" code={m.runtime_state} /></li>
                 {/each}
               </ul>
             {/if}

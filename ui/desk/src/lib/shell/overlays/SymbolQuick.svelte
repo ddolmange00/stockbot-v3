@@ -146,7 +146,7 @@
       {/each}
       {#if lead.interpretation?.blank_reason}<p class="dim">{lead.interpretation.blank_reason}</p>{/if}
     {:else}
-      <Blank reason={d.analysis_blank_reason ?? '분석 정본에 공시 없음'} compact />
+      <Blank reason={d.analysis_blank_reason ?? '공시 없음'} compact />
     {/if}
   </section>
 
