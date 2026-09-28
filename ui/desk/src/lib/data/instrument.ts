@@ -177,6 +177,8 @@ export interface HorizonScores {
   aggregation_rule: string | null;
   pit_cutoff: string | null;
   generated_at: string | null;
+  /** 1단 가격을 얹은 분석이면 서버가 심층 분석 자체의 점수를 읽고 `DEEP_ANALYSIS` 로 적는다(null = 이 분석의 점수). */
+  analysis_basis: string | null;
   scores: { horizon: string; score: HorizonScore }[];
 }
 
@@ -230,6 +232,7 @@ function parseHorizon(value: unknown, path: string): HorizonScores | null {
     aggregation_rule: strOrNull(has(o, 'aggregation_rule', path), `${path}.aggregation_rule`),
     pit_cutoff: timeOrNull(has(o, 'pit_cutoff', path), `${path}.pit_cutoff`),
     generated_at: timeOrNull(has(o, 'generated_at', path), `${path}.generated_at`),
+    analysis_basis: strOrNull(opt(o, 'analysis_basis'), `${path}.analysis_basis`),
     scores: ['INTRADAY', 'SWING', 'LONG_TERM']
       .filter((h) => Object.hasOwn(s, h))
       .map((horizon) => {

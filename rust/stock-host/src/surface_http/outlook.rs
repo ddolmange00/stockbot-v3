@@ -1154,12 +1154,17 @@ fn horizon_block(
         }
     };
     files.extend(read_files);
-    let mut basis = "ANALYSIS";
     let mut hs = data
         .get("body")
         .and_then(|b| b.get("horizon_scores"))
         .filter(|h| h.is_object())
         .cloned();
+    // The overview read already falls back to the deep analysis' own scores
+    // and marks them (`analysis_basis`).
+    let mut basis = match hs.as_ref().and_then(|h| str_of(h, "analysis_basis")) {
+        Some("DEEP_ANALYSIS") => "DEEP_ANALYSIS",
+        _ => "ANALYSIS",
+    };
     // The page layers the daily stage-1 prices over the deep analysis and
     // gates the stored scores on the layered id (`<deep>+universe:…`), which
     // the scores producer — computing from the deep analysis alone — never

@@ -1410,6 +1410,42 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
     // The stored deep analysis stays authoritative for its own sections; its newer price stands.
     let (data, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
     assert_eq!(data["analysis"]["stage1"]["price_from_stage1"], false);
+    // Its own id: the stored scores are this analysis' scores.
+    assert!(data["body"]["horizon_scores"].is_object());
+    assert_eq!(
+        data["body"]["horizon_scores"]["analysis_basis"],
+        Value::Null
+    );
+
+    // A deep price older than the stage-1 session: the layer's prices stand and the analysis is
+    // renamed `<deep>+<stage1>`, on which the scores producer never writes. The scores are the
+    // deep analysis' own — read on its id and said so, not hidden behind the layered id.
+    {
+        let deep_file = root.join("data/observe/company_analysis/KR_005930.json");
+        let original = std::fs::read(&deep_file).unwrap();
+        let mut doc: Value = serde_json::from_slice(&original).unwrap();
+        doc["market_snapshot"]["price_as_of"] = json!("2026-08-03T06:30:00+00:00");
+        std::fs::write(&deep_file, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let (layered, _) =
+            overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
+        std::fs::write(&deep_file, &original).unwrap();
+        assert_eq!(layered["analysis"]["stage1"]["price_from_stage1"], true);
+        let deep = &layered["analysis"]["stage1"]["deep_analysis_id"];
+        assert!(deep.is_string(), "{deep}");
+        assert_ne!(&layered["analysis"]["analysis_id"], deep);
+        let hs = &layered["body"]["horizon_scores"];
+        assert_eq!(hs["analysis_basis"], "DEEP_ANALYSIS", "{hs}");
+        assert_eq!(&hs["analysis_id"], deep);
+        assert!(hs["scores"].is_object());
+        assert!(
+            !layered["body"]["gaps"]
+                .as_array()
+                .is_some_and(|g| g.iter().any(|g| g["field"] == "horizon_decision_scores")),
+            "{}",
+            layered["body"]["gaps"]
+        );
+    }
+    let (data, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
     assert!(
         data["body"]["latest_disclosures"]
             .as_array()

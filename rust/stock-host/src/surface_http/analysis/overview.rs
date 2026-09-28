@@ -1077,6 +1077,32 @@ fn read_with(
                         analysis_id,
                         section == Section::Overview,
                     );
+                    // The stage-1 layer renames the analysis `<deep>+universe:…`; the scores
+                    // producer computes from the deep analysis alone and never writes that id,
+                    // so the gate above hides the scores of nearly every layered instrument.
+                    // The scores are the deep analysis' own: read them on its id and say so
+                    // (`analysis_basis`), with their own as-of (`pit_cutoff`).
+                    if section == Section::Overview
+                        && extras.horizon.is_null()
+                        && let Some(deep) = map
+                            .get("stage1")
+                            .and_then(|s| s.get("deep_analysis_id"))
+                            .and_then(Value::as_str)
+                        && Some(deep) != analysis_id
+                    {
+                        let own = refdata::instrument_extras(root, inst, Some(deep), true);
+                        if let Value::Object(mut horizon) = own.horizon {
+                            horizon.insert("analysis_basis".into(), json!("DEEP_ANALYSIS"));
+                            horizon.insert("analysis_id".into(), json!(deep));
+                            extras.horizon = Value::Object(horizon);
+                            extras.sleeves = own.sleeves;
+                            extras.scores_reason = None;
+                            if extras.metric_evaluations.is_null() {
+                                extras.metric_evaluations = own.metric_evaluations;
+                                extras.metric_reason = own.metric_reason;
+                            }
+                        }
+                    }
                     // Stage 1 judges every instrument against its whole market's sector: its
                     // verdicts replace the stored per-analysis ones (a deep analysis' scores
                     // compared it with the few hundred other deep analyses only).
