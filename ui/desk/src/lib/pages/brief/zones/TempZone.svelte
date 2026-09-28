@@ -581,4 +581,77 @@
       font-size: 20px;
     }
   }
+
+  /*
+   * 폰(2026-09-28 대표님 폰 피드백 — 게이지 열이 잘리고 선물 값·등락이 겹치고 세로선이 칸을 가로지름): 한 줄 호가판 대신
+   * 묶음(국장 · 미장)을 세로로 쌓고, 묶음 안 칸은 2열 격자. 가로 밀기 없음 · 칸 사이 세로선 없음(간격만) · 게이지 칸은 한 줄 전체.
+   * 파생 줄은 값·등락이 모자라면 줄바꿈(겹치지 않게).
+   */
+  @media (max-width: 760px) {
+    .line {
+      display: grid;
+      overflow-x: visible;
+      padding-bottom: 0;
+    }
+
+    .grp {
+      min-width: 0;
+    }
+
+    .grp + .grp {
+      margin: 18px 0 0;
+      padding: 16px 0 0;
+      border-left: 0;
+      border-top: 1px solid var(--line2);
+    }
+
+    .cells {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 16px;
+      row-gap: 18px;
+    }
+
+    .cell,
+    .cell:first-child {
+      padding: 0;
+      border-left: 0;
+    }
+
+    .lbl {
+      min-height: 0;
+    }
+
+    .gauge-cell {
+      grid-column: 1 / -1;
+      grid-template-columns: minmax(96px, 128px) minmax(0, 1fr);
+      align-items: center;
+      column-gap: 16px;
+    }
+
+    .gauge-cell > .lbl {
+      grid-column: 1 / -1;
+    }
+
+    .gbtn {
+      width: 100%;
+      grid-row: span 2;
+    }
+
+    .gauge-cell > .when,
+    .gauge-cell > .night {
+      grid-column: 2;
+    }
+
+    .sub {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      column-gap: 8px;
+    }
+
+    .slbl,
+    .swhen {
+      flex-basis: 100%;
+    }
+  }
 </style>
