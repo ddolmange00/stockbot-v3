@@ -196,7 +196,10 @@ export type Domain =
   | 'pathBasis'
   | 'pathStatus'
   | 'reviewPeriod'
-  | 'reviewScope';
+  | 'reviewScope'
+  // P-06 경제지표 팝업(2026-09-28) — ui.calendar.v1 행의 `market`(발표 국가·통화권)과 `code`(지표) — 실응답에 나온 코드
+  | 'calendarRegion'
+  | 'macroIndicator';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -1978,6 +1981,63 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     KR: '국장',
     US: '미장',
     ALL: '통합',
+  },
+  /** 일정 행 `market` = 발표 국가·통화권(원천 FairEconomy 는 통화 코드로 적는다). */
+  calendarRegion: {
+    US: '미국',
+    KR: '한국',
+    JPY: '일본',
+    EUR: '유로존',
+    CNY: '중국',
+  },
+  /**
+   * 경제지표 코드 → 무엇을 재는 지표인지 한 줄(표준 정의 — 해석·전망 아님). 국가가 코드에 없는 지표는 국가를 쓰지 않는다
+   * (같은 코드가 다른 나라 행에 올 수 있다 — 국가는 팝업 머리줄의 `market`).
+   */
+  macroIndicator: {
+    NFP: '비농업 부문 고용자 수의 전월 대비 증감 — 고용 경기',
+    PPI: '생산자물가지수 — 생산자가 받는 판매 가격의 변화(도매 물가)',
+    CPI: '소비자물가지수 — 소비자가 사는 상품·서비스 가격의 변화',
+    CORE_CPI: '근원 소비자물가 — 식품·에너지를 뺀 소비자 물가의 변화',
+    GDP: '국내총생산 — 경제 전체가 만든 부가가치(성장률)',
+    PCE: '개인소비지출 물가 — 가계 소비 전반의 가격 변화',
+    SPPI_Y_Y: '기업 서비스 가격지수 전년 대비 — 기업끼리 사고파는 서비스(운송·광고·리스 등) 가격의 변화',
+    SPANISH_FLASH_CPI_Y_Y: '스페인 소비자물가 속보치 전년 대비',
+    ITALIAN_10_Y_BOND_AUCTION: '이탈리아 10년 국채 입찰 — 낙찰 금리와 응찰 수요',
+    INDUSTRIAL_ACTIVITY: '산업활동동향 — 생산·소비·투자의 월간 흐름',
+    PRELIM_INDUSTRIAL_PRODUCTION_M_M: '광공업 생산 예비치 전월 대비 — 공장·광산 생산량의 변화',
+    RETAIL_SALES_Y_Y: '소매판매 전년 대비 — 소매점 매출로 본 소비 경기',
+    MANUFACTURING_PMI: '제조업 구매관리자지수 — 기업 설문, 50 위 = 확장 · 아래 = 수축',
+    NON_MANUFACTURING_PMI: '비제조업 구매관리자지수 — 서비스·건설 기업 설문, 50 위 = 확장 · 아래 = 수축',
+    RATINGDOG_MANUFACTURING_PMI: '민간(RatingDog · S&P Global) 제조업 구매관리자지수 — 50 위 = 확장 · 아래 = 수축',
+    RATINGDOG_SERVICES_PMI: '민간(RatingDog · S&P Global) 서비스업 구매관리자지수 — 50 위 = 확장 · 아래 = 수축',
+    HOUSING_STARTS_Y_Y: '주택 착공 전년 대비 — 건설 경기',
+    GERMAN_IMPORT_PRICES_M_M: '독일 수입물가 전월 대비 — 들여오는 원자재·상품 가격의 변화',
+    GERMAN_RETAIL_SALES_M_M: '독일 소매판매 전월 대비 — 소비 경기',
+    GERMAN_PRELIM_CPI_M_M: '독일 소비자물가 예비치 전월 대비',
+    FRENCH_CONSUMER_SPENDING_M_M: '프랑스 가계 소비지출 전월 대비',
+    FRENCH_PRELIM_CPI_M_M: '프랑스 소비자물가 예비치 전월 대비',
+    GERMAN_UNEMPLOYMENT_CHANGE: '독일 실업자 수 전월 대비 증감',
+    ITALIAN_PRELIM_CPI_M_M: '이탈리아 소비자물가 예비치 전월 대비',
+    GERMAN_10_Y_BOND_AUCTION: '독일 10년 국채 입찰 — 낙찰 금리와 응찰 수요',
+    TANKAN_MANUFACTURING_INDEX: '일본은행 단칸(기업 단기경제관측) 제조업 업황 — "좋다" 비율 − "나쁘다" 비율',
+    TANKAN_NON_MANUFACTURING_INDEX: '일본은행 단칸(기업 단기경제관측) 비제조업 업황 — "좋다" 비율 − "나쁘다" 비율',
+    FINAL_MANUFACTURING_PMI: '제조업 구매관리자지수 확정치 — 50 위 = 확장 · 아래 = 수축',
+    SPANISH_MANUFACTURING_PMI: '스페인 제조업 구매관리자지수 — 50 위 = 확장 · 아래 = 수축',
+    ITALIAN_MANUFACTURING_PMI: '이탈리아 제조업 구매관리자지수 — 50 위 = 확장 · 아래 = 수축',
+    FRENCH_FINAL_MANUFACTURING_PMI: '프랑스 제조업 구매관리자지수 확정치 — 50 위 = 확장 · 아래 = 수축',
+    GERMAN_FINAL_MANUFACTURING_PMI: '독일 제조업 구매관리자지수 확정치 — 50 위 = 확장 · 아래 = 수축',
+    ITALIAN_MONTHLY_UNEMPLOYMENT_RATE: '이탈리아 월간 실업률',
+    UNEMPLOYMENT_RATE: '실업률 — 경제활동인구 가운데 실업자 비율',
+    SPANISH_10_Y_BOND_AUCTION: '스페인 10년 국채 입찰 — 낙찰 금리와 응찰 수요',
+    FRENCH_10_Y_BOND_AUCTION: '프랑스 10년 국채 입찰 — 낙찰 금리와 응찰 수요',
+    TOKYO_CORE_CPI_Y_Y: '도쿄 근원 소비자물가(신선식품 제외) 전년 대비 — 전국 물가보다 먼저 나온다',
+    MONETARY_BASE_Y_Y: '본원통화 전년 대비 — 중앙은행이 공급한 현금·지급준비금 규모',
+    SPANISH_UNEMPLOYMENT_CHANGE: '스페인 실업자 수 전월 대비 증감',
+    ITALIAN_RETAIL_SALES_M_M: '이탈리아 소매판매 전월 대비 — 소비 경기',
+    CORE_CPI_FLASH_ESTIMATE_Y_Y: '근원 소비자물가 속보치 전년 대비 — 에너지·식품 등 변동 큰 품목 제외',
+    CPI_FLASH_ESTIMATE_Y_Y: '소비자물가 속보치 전년 대비',
+    EMPLOYMENT: '고용동향 — 취업자 수·실업률의 월간 발표',
   },
 };
 

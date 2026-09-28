@@ -1,10 +1,12 @@
 <script lang="ts">
-  import { say } from '../../glossary';
+  import { say, term } from '../../glossary';
   /**
    * P-06 이벤트 모달(§6 · §15) — 사건(ui.event_radar.v1 항목) 또는 일정(ui.calendar.v1 행)을 id 로 찾아 그린다.
    * 사건: 유형·시각(처음 본 시각 따로)·출처 · 분류 칩(해석 아님) · 4단 해석(원문 기반 칸만, 빈 칸은 생산자 사유 원문) ·
    *   영향 종목 칩(→ 모달을 닫고 P-01) · 반응 · 원문 발췌(접힘) · AI 메모(제목 기반 — 4단 밖) · [원문 열기 ↗](https 만).
-   * 일정: 예상(설문)·모델 예측·발표·이전(수정) · 결정론 해석 · 발표 뒤 반응 · 출처(원 코드는 제목 툴팁).
+   * 일정: 머리줄 한 줄 = 종류 · 국가 · 발표 시각 · 중요도(선언 규칙 id 는 툴팁) · 이전 값, 본문 첫 줄 = 무엇을 재는 지표인지(사전
+   *   macroIndicator 에 있을 때만) · 예상(설문)·모델 예측·발표 중 값이 있는 칸만(셋 다 없으면 "예상·발표 전" 한 줄, 사유는 툴팁) ·
+   *   결정론 해석 · 발표 뒤 반응(관측이 있을 때만) · 출처(사전 이름, 원 코드는 툴팁 — 발 줄의 작은 글). 2026-09-28 대표님 폰 피드백.
    *   2026-09-27 대표님 "원 코드·JSON 말고": 해석 코드(MATCHED_CONSENSUS · CONFIRMED_RISK_OFF · T30M_OBSERVED · 규칙 판)와 출처 코드는
    *   사전 말(원 코드는 툴팁), 발표 뒤 반응은 축 × 창(+5분·+30분) 작은 표 + 대리 지표 설명 각주, 실적 원문은 이름표·값 줄.
    * 값이 없거나 최신 응답에서 사라졌으면 그렇다고 적는다(지어내지 않음).
@@ -44,12 +46,75 @@
     if (market) overlays.open('drawer', { type: 'symbol', market, code });
   }
 
-  /** 일정 값 + 행 단위(원문 그대로, 환산 없음) — 값이 없으면 "—". */
-  const withRowUnit = (row: CalendarRow, value: unknown) => withUnit(value, row.unit) ?? '—';
-
   /** 출처·예측 원천 코드 → 사전 말(모르면 원문), 원 코드는 툴팁. */
   const srcText = (v: unknown) => (typeof v === 'string' ? say('quality', v, v) : jsonText(v));
   const rxTable = $derived(cal ? reactionTable(cal.reaction) : null);
+
+  /**
+   * 일정 값 행 — 값이 있는 칸만(2026-09-28 대표님 "— 만 줄지어 있는 행 숨김"). 셋 다 없으면 빈 목록 → 한 줄 요약.
+   * 예측 원천 코드는 사전 말(원 코드는 툴팁).
+   */
+  interface CalValue {
+    label: string;
+    value: string;
+    extra: string | null;
+    extraTip: string | null;
+  }
+  const calValues = $derived.by((): CalValue[] => {
+    if (!cal) return [];
+    const out: CalValue[] = [];
+    const e = cal.expected;
+    const survey = e ? withUnit(e.survey_consensus, cal.unit) : null;
+    if (survey !== null)
+      out.push({ label: '예상(설문)', value: survey, extra: e?.consensus_source ? srcText(e.consensus_source) : null, extraTip: e?.consensus_source ? `원 코드 ${jsonText(e.consensus_source)}` : null });
+    const model = e ? withUnit(e.model_nowcast, cal.unit) : null;
+    if (model !== null)
+      out.push({ label: '모델 예측', value: model, extra: e?.model_nowcast_source ? srcText(e.model_nowcast_source) : null, extraTip: e?.model_nowcast_source ? `원 코드 ${jsonText(e.model_nowcast_source)}` : null });
+    const actual = withUnit(cal.actual, cal.unit);
+    if (actual !== null) out.push({ label: '발표', value: actual, extra: cal.released_at ? kstStamp(cal.released_at, now.ms) : null, extraTip: null });
+    return out;
+  });
+
+  /** 값이 하나도 없을 때의 한 줄 — 발표 시각이 아직이면 "예상·발표 전", 지났는데 발표값이 없으면 그렇게. 사유 원문은 툴팁. */
+  const calPending = $derived.by((): { text: string; tip: string | null } | null => {
+    if (!cal || calValues.length) return null;
+    const due = cal.at ? Date.parse(cal.at) : null;
+    const text = due !== null && due > now.ms ? '예상·발표 전' : '예상 없음 · 발표값 미수신';
+    const tipParts = [cal.blank_reason, typeof cal.expectation_source?.note === 'string' ? cal.expectation_source.note : null].filter((x): x is string => !!x);
+    return { text, tip: tipParts.length ? tipParts.join(' · ') : null };
+  });
+
+  /** 이전 값 한 줄(최초·수정이 있으면 괄호로). 없으면 null. */
+  const calPrevious = $derived.by((): string | null => {
+    if (!cal?.previous) return null;
+    const p = cal.previous;
+    const v = withUnit(p.value, cal.unit);
+    const init = withUnit(p.initial, cal.unit);
+    const rev = withUnit(p.revised, cal.unit);
+    if (v === null && init === null && rev === null) return null;
+    const more = [init !== null ? `최초 ${init}` : null, rev !== null ? `수정 ${rev}` : null].filter(Boolean).join(' · ');
+    return `이전 ${v ?? '—'}${more ? ` (${more})` : ''}`;
+  });
+
+  /** 중요도 선언 규칙(규칙 판본 · 규칙) — 화면 글자가 아니라 툴팁(내부 id). */
+  const importanceTip = $derived.by((): string | null => {
+    const r = cal?.importance_rule;
+    if (!r) return null;
+    const parts = [r.rule_version, r.rule].filter((x) => typeof x === 'string');
+    return parts.length ? `선언 규칙 ${parts.join(' · ')}` : null;
+  });
+
+  /** 출처 — 사전에 있는 이름만 글자로, 원 코드·품질·상태는 툴팁. */
+  const calSource = $derived.by((): { text: string; tip: string } | null => {
+    const s = cal?.source;
+    if (!s) return null;
+    const codes = [s.attribution, s.quality].filter((x): x is string => typeof x === 'string' && x !== '');
+    const names = codes.map((c) => term('quality', c)).filter((t) => t?.known).map((t) => t!.text);
+    const status = typeof s.status === 'string' ? say('status', s.status, s.status) : null;
+    const tipParts = [codes.length ? `원 코드 ${codes.join(' · ')}` : null, status ? `상태 ${status}` : null].filter(Boolean);
+    if (!names.length && !tipParts.length) return null;
+    return { text: names.length ? `출처 ${names.join(' · ')}` : '출처', tip: tipParts.join(' · ') };
+  });
 </script>
 
 <Modal {entry} {title}>
@@ -64,9 +129,12 @@
         {#if ev.source?.name}<span>{ev.source.name}</span>{/if}
         {#if ev.importance}<span class="chip">{say('importance', ev.importance, ev.importance)}</span>{/if}
       {:else if cal}
+        <!-- 국가 · 발표 시각 · 중요도 · 이전 값 = 한 줄(2026-09-28 대표님) — 선언 규칙 id 는 중요도 툴팁. -->
         <span class="chip">{say('calendarKind', cal.kind, cal.kind)}</span>
-        <span class="mono">{cal.market}</span>
+        <span use:tip={term('calendarRegion', cal.market)?.known ? `원 코드 ${cal.market}` : null}>{say('calendarRegion', cal.market, cal.market)}</span>
         <span class="tnum">{cal.date}{cal.at ? ` ${kstHm(cal.at)} KST` : ''}</span>
+        {#if cal.importance}<span use:tip={importanceTip}>중요도 {say('importance', cal.importance, cal.importance)}</span>{:else}<span class="dim" use:tip={'계약 공백 — 생산자 중요도 미제공'}>중요도 —</span>{/if}
+        {#if calPrevious}<span class="tnum">{calPrevious}</span>{/if}
 
       {:else}
         <span class="dim">불러오는 중</span>
@@ -160,37 +228,21 @@
         </section>
       {/if}
     {:else if cal}
-      <dl class="kv">
-        <div>
-          <dt>예상(설문)</dt>
-          <dd class="tnum">{cal.expected ? withRowUnit(cal, cal.expected.survey_consensus) : '—'}{#if cal.expected?.consensus_source}<span class="src" use:tip={`원 코드 ${jsonText(cal.expected.consensus_source)}`}> · {srcText(cal.expected.consensus_source)}</span>{/if}</dd>
-        </div>
-        <div>
-          <dt>모델 예측</dt>
-          <dd class="tnum">{cal.expected ? withRowUnit(cal, cal.expected.model_nowcast) : '—'}{#if cal.expected?.model_nowcast_source}<span class="src" use:tip={`원 코드 ${jsonText(cal.expected.model_nowcast_source)}`}> · {srcText(cal.expected.model_nowcast_source)}</span>{/if}</dd>
-        </div>
-        <div>
-          <dt>발표</dt>
-          <dd class="tnum">{withRowUnit(cal, cal.actual)}{cal.released_at ? ` · ${kstStamp(cal.released_at, now.ms)}` : ''}</dd>
-        </div>
-        <div>
-          <dt>이전(수정)</dt>
-          <dd class="tnum">
-            {cal.previous
-              ? `${withRowUnit(cal, cal.previous.value)} · 최초 ${withRowUnit(cal, cal.previous.initial)} · 수정 ${withRowUnit(cal, cal.previous.revised)}`
-              : '—'}
-          </dd>
-        </div>
-        <div>
-          <dt>중요도</dt>
-          {#if cal.importance}
-            <dd>{say('importance', cal.importance, cal.importance)}{#if cal.importance_rule}<span class="dim"> · 선언 규칙 {jsonText(cal.importance_rule.rule_version ?? null)}</span>{/if}</dd>
-          {:else}
-            <dd class="dim">계약 공백 — 생산자 중요도 미제공</dd>
-          {/if}
-        </div>
-      </dl>
-      {#if cal.blank_reason}<p class="dim">{cal.blank_reason}</p>{/if}
+      {@const what = term('macroIndicator', cal.code)}
+      {#if what?.known}<p class="what">{what.text}</p>{/if}
+      {#if calValues.length}
+        <!-- 값이 있는 칸만. 생산자 사유 원문(blank_reason)은 표 툴팁 — 화면 글자로 반복하지 않는다. -->
+        <dl class="kv" use:tip={cal.blank_reason}>
+          {#each calValues as v (v.label)}
+            <div>
+              <dt>{v.label}</dt>
+              <dd class="tnum">{v.value}{#if v.extra}<span class="src" use:tip={v.extraTip}> · {v.extra}</span>{/if}</dd>
+            </div>
+          {/each}
+        </dl>
+      {:else if calPending}
+        <p class="pending" use:tip={calPending.tip}>{calPending.text}</p>
+      {/if}
       {#if cal.interpretation}
         {@const interp = cal.interpretation}
         <section aria-labelledby="ev-{entry.id}-cal">
@@ -202,9 +254,11 @@
           </dl>
         </section>
       {/if}
+      <!-- 발표 뒤 반응 — 관측이 없으면 구획째 숨긴다(2026-09-28 대표님). -->
+      {#if cal.reaction}
       <section aria-labelledby="ev-{entry.id}-rx">
         <h3 id="ev-{entry.id}-rx">발표 뒤 반응</h3>
-        {#if cal.reaction && rxTable}
+        {#if rxTable}
           <!-- 축 × 창 표(발표 직전 대비 변화율 %) — 대리 지표 설명은 각주(생산자 근거 문장 원문). -->
           <table class="rxt">
             <caption class="visually-hidden">발표 뒤 반응 — 축별 변화율(%)</caption>
@@ -233,13 +287,12 @@
             </ol>
           {/if}
           {#if cal.reaction.captured_at}<p class="dim">관측 {kstStamp(cal.reaction.captured_at, now.ms)}</p>{/if}
-        {:else if cal.reaction}
+        {:else}
           <!-- 모양이 표로 옮길 수 없는 반응 원문 — 구조 렌더러(JSON 문자열로 찍지 않는다). -->
           <div class="rest"><ValueView value={cal.reaction} /></div>
-        {:else}
-          <p class="dim">반응 관측 없음</p>
         {/if}
       </section>
+      {/if}
       {#if cal.release_reading}
         {@const rr = cal.release_reading}
         {@const ex = rr.explanation && typeof rr.explanation === 'object' && !Array.isArray(rr.explanation) ? (rr.explanation as Record<string, unknown>) : null}
@@ -266,13 +319,6 @@
           </dl>
         </section>
       {/if}
-      {#if cal.source && (cal.source.attribution || cal.source.quality || cal.source.status)}
-        <p class="dim">
-          출처 — {[cal.source.attribution, cal.source.quality].filter((x) => x !== null && x !== undefined).map(srcText).join(' · ')}{cal.source.status
-            ? ` · ${typeof cal.source.status === 'string' ? say('status', cal.source.status, cal.source.status) : jsonText(cal.source.status)}`
-            : ''}
-        </p>
-      {/if}
     {:else if topic.env !== null}
       <p class="dim">이 {source === 'events' ? '사건' : '일정'}이 최신 응답에 없습니다(id {id}).</p>
     {:else if error}
@@ -296,8 +342,10 @@
       {:else if cal?.source?.url}
         <a class="act" href={cal.source.url} target="_blank" rel="noopener noreferrer">출처 열기 ↗</a>
       {:else}
-        <span class="act off">원문 주소 없음</span>
+        <!-- 누를 것이 없으니 단추 모양이 아니라 작은 글(2026-09-28 대표님). -->
+        <span class="off">원문 주소 없음</span>
       {/if}
+      {#if calSource}<span class="off" use:tip={calSource.tip || null}>{calSource.text}</span>{/if}
     </div>
   {/snippet}
 </Modal>
@@ -531,7 +579,19 @@
   .actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    align-items: center;
+    gap: 6px 14px;
+  }
+
+  .what {
+    font-size: var(--fs-14);
+    line-height: 1.55;
+    color: var(--ink2);
+  }
+
+  .pending {
+    font-size: var(--fs-14);
+    color: var(--ink3);
   }
 
   .act {
@@ -545,8 +605,8 @@
     color: var(--ink);
   }
 
-  .act.off {
-    border-style: dashed;
+  .off {
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 </style>
