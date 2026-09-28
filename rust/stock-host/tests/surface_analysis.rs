@@ -1441,14 +1441,23 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
     // renamed `<deep>+<stage1>`, on which the scores producer never writes. The scores are the
     // deep analysis' own — read on its id and said so, not hidden behind the layered id.
     {
-        let deep_file = root.join("data/observe/company_analysis/KR_005930.json");
-        let original = std::fs::read(&deep_file).unwrap();
-        let mut doc: Value = serde_json::from_slice(&original).unwrap();
+        // The lake is append-only per (instrument, analysis_id): the older-priced analysis is a
+        // new revision with a later cutoff, and its producer's scores name that revision.
+        let original =
+            std::fs::read_to_string(sources().join("company_analysis/KR_005930.json")).unwrap();
+        let mut doc: Value = serde_json::from_str(&original).unwrap();
+        doc["analysis_id"] = json!("analysis_layered_fixture");
+        doc["pit_cutoff"] = json!("2026-09-22T23:17:49+00:00");
         doc["market_snapshot"]["price_as_of"] = json!("2026-08-03T06:30:00+00:00");
-        std::fs::write(&deep_file, serde_json::to_vec(&doc).unwrap()).unwrap();
+        store_analysis(root, "KR", doc.to_string());
+        let scores =
+            std::fs::read_to_string(sources().join("company_analysis_scores/KR_005930.json"))
+                .unwrap();
+        let mut scores: Value = serde_json::from_str(&scores).unwrap();
+        scores["analysis"]["analysis_id"] = json!("analysis_layered_fixture");
+        store_scores(root, "KR", scores.to_string());
         let (layered, _) =
             overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
-        std::fs::write(&deep_file, &original).unwrap();
         assert_eq!(layered["analysis"]["stage1"]["price_from_stage1"], true);
         let deep = &layered["analysis"]["stage1"]["deep_analysis_id"];
         assert!(deep.is_string(), "{deep}");
