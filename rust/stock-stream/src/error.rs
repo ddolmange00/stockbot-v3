@@ -161,6 +161,14 @@ pub enum StreamError {
     #[error(transparent)]
     Domain(#[from] DomainError),
 
+    /// A KIS REST quotation call failed (`crate::rest`): the TR, the HTTP
+    /// status and the `msg_cd` only — never a body, a URL or a token.
+    #[error("kis rest: {reason}")]
+    Rest {
+        /// What failed, safe to log.
+        reason: String,
+    },
+
     /// Filesystem failure outside the lake's own paths.
     #[error("io {path}: {kind}")]
     Io {
@@ -201,6 +209,7 @@ impl StreamError {
             StreamError::Feed(_) => "FEED",
             StreamError::Lake(_) => "LAKE",
             StreamError::Domain(_) => "DOMAIN",
+            StreamError::Rest { .. } => "REST",
             StreamError::Io { .. } => "IO",
         }
     }

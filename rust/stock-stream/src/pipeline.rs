@@ -1563,11 +1563,12 @@ fn bounded(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
 fn rows_to_batch<'a>(
     rows: impl ExactSizeIterator<Item = &'a BarRow>,
     schema_version: &str,
+    timeframe: Timeframe,
 ) -> Result<RecordBatch, StreamError> {
     let count = rows.len();
     let schema = Arc::new(match schema_version {
-        BARS_V1 => bars_schema(Timeframe::S1),
-        BARS_V2 => bars_schema_v2(Timeframe::S1),
+        BARS_V1 => bars_schema(timeframe),
+        BARS_V2 => bars_schema_v2(timeframe),
         other => {
             return Err(StreamError::BarRow {
                 reason: format!("{other} is not a bars schema version this writer writes"),
@@ -1796,14 +1797,25 @@ pub fn read_committed_bars_within(
     partition: &str,
     max_rows: u64,
 ) -> Result<Option<CommittedBars>, StreamError> {
-    let partition_dir = layout::partition_dir(root, BARS_DATASET, partition)?;
+    read_committed_bars_in(root, BARS_DATASET, partition, max_rows)
+}
+
+/// [`read_committed_bars_within`] of a partition of another bars-shaped
+/// dataset — the REST minute tape (`crate::tape::TAPE_DATASET`) has the
+/// `bars` columns in a dataset of its own.
+pub fn read_committed_bars_in(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    max_rows: u64,
+) -> Result<Option<CommittedBars>, StreamError> {
+    let partition_dir = layout::partition_dir(root, dataset, partition)?;
     let mut moved = Vec::with_capacity(COMMITTED_READ_ATTEMPTS);
     for _ in 0..COMMITTED_READ_ATTEMPTS {
         let Some(generation) = layout::read_current(&partition_dir)? else {
             return Ok(None);
         };
-        let manifest =
-            stock_lake::reader::read_manifest_at(root, BARS_DATASET, partition, generation)?;
+        let manifest = stock_lake::reader::read_manifest_at(root, dataset, partition, generation)?;
         let recorded = manifest.total_rows();
         if recorded > max_rows {
             return Err(StreamError::BarRow {
@@ -1813,7 +1825,7 @@ pub fn read_committed_bars_within(
                 ),
             });
         }
-        let outcome = read_partition(root, BARS_DATASET, partition, Verify::Sha256)?;
+        let outcome = read_partition(root, dataset, partition, Verify::Sha256)?;
         if outcome.generation != generation {
             moved.push(format!("{generation}->{}", outcome.generation));
             continue;
@@ -1902,6 +1914,10 @@ impl PartitionState {
 pub struct LakeWriter {
     root: PathBuf,
     writer_id: String,
+    /// Dataset below the root: [`BARS_DATASET`], or the REST minute tape's.
+    dataset: &'static str,
+    /// Timeframe the rows are, stated in every file's schema metadata.
+    timeframe: Timeframe,
     partitions: BTreeMap<String, PartitionState>,
     promotions: u64,
     /// Schema version for partitions this writer creates. Existing partitions
@@ -1941,9 +1957,30 @@ impl LakeWriter {
         LakeWriter {
             root: root.into(),
             writer_id: writer_id.into(),
+            dataset: BARS_DATASET,
+            timeframe: Timeframe::S1,
             partitions: BTreeMap::new(),
             promotions: 0,
             new_partition_schema,
+        }
+    }
+
+    /// A writer of `timeframe` rows into `dataset` — the same snapshot,
+    /// closed-revision and id-scheme rules, another dataset. New partitions are
+    /// [`BARS_V2`]. The REST minute tape (`crate::tape`) is the one caller: its
+    /// rows are `M1` and live in a dataset of their own, so they can never
+    /// merge into — or be merged by — the provider minute backfill of
+    /// `bars/…/tf=M1`.
+    pub fn for_dataset(
+        root: impl Into<PathBuf>,
+        writer_id: impl Into<String>,
+        dataset: &'static str,
+        timeframe: Timeframe,
+    ) -> LakeWriter {
+        LakeWriter {
+            dataset,
+            timeframe,
+            ..LakeWriter::new(root, writer_id)
         }
     }
 
@@ -1957,6 +1994,11 @@ impl LakeWriter {
     /// Lake root.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Dataset written.
+    pub const fn dataset(&self) -> &'static str {
+        self.dataset
     }
 
     /// Rows this writer currently holds for a partition.
@@ -2019,12 +2061,12 @@ impl LakeWriter {
         }
 
         let schema_version = state.schema_version.clone();
-        let batch = rows_to_batch(state.rows.values(), &schema_version)?;
+        let batch = rows_to_batch(state.rows.values(), &schema_version, self.timeframe)?;
         let batches = [batch];
         let revisions: Vec<String> = state.source_revisions.iter().cloned().collect();
         let manifest = commit_partition(&CommitRequest {
             root: &self.root,
-            dataset: BARS_DATASET,
+            dataset: self.dataset,
             partition: &unit.partition,
             batches: &batches,
             schema_version: &schema_version,
@@ -2042,7 +2084,9 @@ impl LakeWriter {
             schema_version = %schema_version,
             new_rows = unit.rows.len(),
             total_rows = state.rows.len(),
-            "1-second bars committed"
+            dataset = self.dataset,
+            timeframe = self.timeframe.code(),
+            "bars committed"
         );
         Ok(manifest)
     }
@@ -2069,13 +2113,13 @@ impl LakeWriter {
         if self.partitions.contains_key(partition) {
             return Ok(());
         }
-        let partition_dir = layout::partition_dir(&self.root, BARS_DATASET, partition)?;
+        let partition_dir = layout::partition_dir(&self.root, self.dataset, partition)?;
         let mut state = PartitionState {
             schema_version: self.new_partition_schema.to_string(),
             ..PartitionState::default()
         };
         if let Some(generation) = layout::read_current(&partition_dir)? {
-            let outcome = read_partition(&self.root, BARS_DATASET, partition, Verify::Sha256)?;
+            let outcome = read_partition(&self.root, self.dataset, partition, Verify::Sha256)?;
             if !outcome.quarantined.is_empty() {
                 // Committing on top of a partially readable generation would
                 // silently drop the rows we could not read.
@@ -2094,7 +2138,7 @@ impl LakeWriter {
             }
             let manifest = stock_lake::reader::read_manifest_at(
                 &self.root,
-                BARS_DATASET,
+                self.dataset,
                 partition,
                 generation,
             )?;

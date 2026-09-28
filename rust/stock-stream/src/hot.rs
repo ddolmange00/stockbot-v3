@@ -414,6 +414,14 @@ impl HotSet {
         self
     }
 
+    /// The listing venue a US ticker is subscribed under, when one is known.
+    pub fn us_venue(&self, ticker: &str) -> Option<UsVenue> {
+        self.config
+            .us_venues
+            .get(&ticker.trim().to_ascii_uppercase())
+            .copied()
+    }
+
     /// Market every demand of this set belongs to.
     pub fn market(&self) -> MarketId {
         self.config.market

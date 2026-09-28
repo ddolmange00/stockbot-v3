@@ -10,8 +10,21 @@
 //!         └─ a window:  SessionSpec(market, date) ─▶ Pipeline + LakeWriter (+ QuoteWriter)
 //!                       HotSet(market, cap 40) ◀── hot_demand.v1 (runtime) + --symbols
 //!                       KisWsSession ── targets follow the demand, acks decide what is held
+//!                       (--rest-tape) tape::run ── every demanded instrument's M1 bars and,
+//!                                    for the ones the socket does not carry, the REST book
 //!                       at the window's end: close the open second, commit, close the socket
 //! ```
+//!
+//! # Tiers
+//!
+//! With `--rest-tape` every supported demand is fed: the socket's 40 wire
+//! units carry the `S1` prints and the live book of the instruments the
+//! allocator ranks first (tier WS), and the REST tape (`crate::tape`) carries
+//! every demanded instrument's minute bars plus a REST book at each `M15`
+//! boundary for the rest (tier REST). The snapshot's `tiers` says how many are
+//! in each and how many have neither (`unfed`: no slot and no live tape yet —
+//! a first contact still paging back to the open, a failing poll, an
+//! unsupported id). Without the flag the socket is the only feed, as before.
 //!
 //! # Why a session per window
 //!
@@ -61,11 +74,13 @@ use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
+use crate::rest::{KisRest, RestConfig};
 use crate::schedule::{self, Plan, Window};
 use crate::session::{
     ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, SessionMetrics,
     SubscribeAction, Subscription,
 };
+use crate::tape::{TAPE_DATASET, Tape, TapeEvent, TapeTarget, TapeView};
 use crate::wall_clock_ns;
 
 /// Contract string the collector publishes as its `service`.
@@ -444,6 +459,17 @@ pub struct WireView {
     pub reconnects: u64,
 }
 
+/// How the demanded instruments are fed (module doc, "Tiers").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct TierView {
+    /// Carried by the socket (prints and book).
+    pub ws: usize,
+    /// Not on the socket, fed by a live REST tape (bars, boundary books).
+    pub rest: usize,
+    /// Neither: no slot, no live tape, or no wire identity at all.
+    pub unfed: usize,
+}
+
 /// One snapshot, printed on change and on every `HEALTH`.
 ///
 /// No timestamp of its own, like the read model's: when it was seen is the
@@ -484,6 +510,14 @@ pub struct CollectorSnapshot {
     pub rows_committed: u64,
     /// Quote rows committed, this process.
     pub quote_rows_committed: u64,
+    /// How the active session's demand is fed; `None` outside a window.
+    pub tiers: Option<TierView>,
+    /// The REST tape of the active session; `None` without `--rest-tape`.
+    pub tape: Option<TapeView>,
+    /// REST minute bars committed, this process.
+    pub tape_rows_committed: u64,
+    /// REST books committed, this process.
+    pub tape_quote_rows_committed: u64,
     /// Last failure, safe to show.
     pub fault: Option<String>,
 }
@@ -512,6 +546,8 @@ pub struct CollectorOptions {
     pub us_venues: BTreeMap<String, UsVenue>,
     /// Connect, subscribe and aggregate; commit nothing.
     pub dry_run: bool,
+    /// Also run the REST tape (module doc, "Tiers"); `None` = the socket only.
+    pub rest_tape: Option<RestConfig>,
 }
 
 /// How a window ended.
@@ -562,8 +598,28 @@ struct Collector {
     session_failed: bool,
     rows_committed: u64,
     quote_rows_committed: u64,
+    tape_rows_committed: u64,
+    tape_quote_rows_committed: u64,
+    /// The tape's targets, in poll order, from the last allocation.
+    tape_targets: Vec<TapeTarget>,
+    tape_view: Option<TapeView>,
     fault: Option<String>,
     printed: Option<String>,
+}
+
+/// A running REST tape.
+struct TapeLink {
+    events: mpsc::Receiver<TapeEvent>,
+    shutdown: watch::Sender<bool>,
+    plan: watch::Sender<Vec<TapeTarget>>,
+    handle: tokio::task::JoinHandle<Result<(), StreamError>>,
+}
+
+async fn next_tape(link: &mut Option<TapeLink>) -> Option<TapeEvent> {
+    match link {
+        Some(link) => link.events.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 impl Collector {
@@ -616,8 +672,18 @@ impl Collector {
             wire: self.wire,
             rows_committed: self.rows_committed,
             quote_rows_committed: self.quote_rows_committed,
+            tiers: self.tiers(),
+            tape: self.tape_view.clone(),
+            tape_rows_committed: self.tape_rows_committed,
+            tape_quote_rows_committed: self.tape_quote_rows_committed,
             fault: self.fault.clone(),
         }
+    }
+
+    /// Module doc, "Tiers": by distinct wire ticker of the active session.
+    fn tiers(&self) -> Option<TierView> {
+        let hot = self.hot_view.as_ref()?;
+        tier_view(&hot.demands, self.tape_view.as_ref())
     }
 
     /// Prints the snapshot when it changed, or always when asked.
@@ -779,6 +845,7 @@ impl Collector {
             lines.push(line);
         }
         let update = hot.apply(&demands, now_ns)?;
+        self.tape_targets = tape_targets(hot, &demands, &update);
         let mut mark = |ticker: &str, status: &'static str, detail: Option<String>| {
             for index in named.get(ticker).into_iter().flatten() {
                 lines[*index].status = status;
@@ -839,6 +906,38 @@ impl Collector {
                 .unwrap_or_default(),
         });
         Ok(update)
+    }
+
+    /// Starts the REST tape of the window's session over the current targets.
+    fn start_tape(&self, spec: &SessionSpec, config: &RestConfig) -> Result<TapeLink, StreamError> {
+        let api = KisRest::new(&self.credentials, config)?;
+        let tape = Tape::new(
+            spec.clone(),
+            stock_domain::lake::INTRADAY_DEFAULT_BUCKETS,
+            self.options.quotes,
+        );
+        let (plan, plan_rx) = watch::channel(self.tape_targets.clone());
+        let (events_tx, events) = mpsc::channel(256);
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let handle = tokio::spawn(crate::tape::run(api, tape, plan_rx, events_tx, shutdown_rx));
+        Ok(TapeLink {
+            events,
+            shutdown,
+            plan,
+            handle,
+        })
+    }
+
+    /// Commits one tape batch: bars into the tape's dataset, books through
+    /// the session's one quote writer. Returns the rows committed; a dry run
+    /// (or no lake) writes and counts nothing.
+    fn commit_tape(
+        &self,
+        writer: Option<&mut LakeWriter>,
+        quote_writer: Option<&mut QuoteWriter>,
+        batch: &crate::tape::TapeBatch,
+    ) -> Result<(u64, u64), StreamError> {
+        commit_tape_batch(writer, quote_writer, self.options.dry_run, batch)
     }
 
     fn connect(&self, targets: Vec<Subscription>) -> Result<Link, StreamError> {
@@ -918,7 +1017,7 @@ impl Collector {
         let persist_quotes = self.options.quotes;
         let mut pipeline = Pipeline::new(PipelineConfig {
             persist_quotes,
-            ..PipelineConfig::for_session(spec)
+            ..PipelineConfig::for_session(spec.clone())
         })?;
         let writer_id = format!("stock-stream-{}", std::process::id());
         let (mut writer, mut quote_writer) = match (&self.options.lake_root, self.options.dry_run) {
@@ -943,6 +1042,25 @@ impl Collector {
         let update = self.allocate(&mut hot, now)?;
         let mut link = Some(self.connect(update.targets)?);
         let mut retry_at: Option<tokio::time::Instant> = None;
+        let mut tape_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) if self.options.rest_tape.is_some() => {
+                Some(LakeWriter::for_dataset(
+                    root.clone(),
+                    format!("stock-stream-tape-{}", std::process::id()),
+                    TAPE_DATASET,
+                    stock_domain::arrow_schema::Timeframe::M1,
+                ))
+            }
+            _ => None,
+        };
+        let mut tape = match &self.options.rest_tape {
+            Some(config) => Some(self.start_tape(&spec, config)?),
+            None => None,
+        };
+        let base_tape_rows = self.tape_rows_committed;
+        let base_tape_quotes = self.tape_quote_rows_committed;
+        let mut tape_rows = 0_u64;
+        let mut tape_quotes = 0_u64;
         self.note_wire(link.as_ref(), &pipeline, now);
         self.publish(false)?;
 
@@ -965,6 +1083,42 @@ impl Collector {
                     Some(Control::Stop | Control::Closed) | None => break Served::Stop,
                 },
                 event = next_event(&mut link) => event,
+                tape_event = next_tape(&mut tape) => {
+                    match tape_event {
+                        Some(TapeEvent::Rows(batch)) => {
+                            let (bars, books) = self.commit_tape(
+                                tape_writer.as_mut(),
+                                quote_writer.as_mut(),
+                                &batch,
+                            )?;
+                            tape_rows += bars;
+                            tape_quotes += books;
+                            self.tape_rows_committed = base_tape_rows + tape_rows;
+                            self.tape_quote_rows_committed = base_tape_quotes + tape_quotes;
+                        }
+                        Some(TapeEvent::View(view)) => self.tape_view = Some(view),
+                        // The tape ended: its session is over, or it failed.
+                        None => {
+                            if let Some(ended) = tape.take() {
+                                match ended.handle.await {
+                                    Ok(Ok(())) => {}
+                                    Ok(Err(error)) => {
+                                        tracing::error!(
+                                            code = error.code(),
+                                            "REST tape ended: {error}"
+                                        );
+                                        self.fault = Some(format!("tape: {}", error.code()));
+                                    }
+                                    Err(_) => {
+                                        self.fault = Some("tape: task did not finish".to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.publish(false)?;
+                    continue;
+                }
                 () = retry(retry_at) => {
                     retry_at = None;
                     self.session_failed = false;
@@ -983,6 +1137,9 @@ impl Collector {
                         && let Some(link) = &link
                     {
                         let _ = link.targets.send(update.targets);
+                    }
+                    if let Some(tape) = &tape {
+                        let _ = tape.plan.send(self.tape_targets.clone());
                     }
                     pipeline.on_idle(now)?;
                     self.note_wire(link.as_ref(), &pipeline, now);
@@ -1069,6 +1226,26 @@ impl Collector {
             self.publish(false)?;
         };
 
+        // The tape's last rows first, then the socket's.
+        if let Some(ended) = tape.take() {
+            let _ = ended.shutdown.send(true);
+            let TapeLink {
+                mut events, handle, ..
+            } = ended;
+            while let Some(event) = events.recv().await {
+                if let TapeEvent::Rows(batch) = event {
+                    let (bars, books) =
+                        self.commit_tape(tape_writer.as_mut(), quote_writer.as_mut(), &batch)?;
+                    tape_rows += bars;
+                    tape_quotes += books;
+                }
+            }
+            if let Ok(Err(error)) = handle.await {
+                tracing::error!(code = error.code(), "REST tape ended: {error}");
+            }
+            self.tape_rows_committed = base_tape_rows + tape_rows;
+            self.tape_quote_rows_committed = base_tape_quotes + tape_quotes;
+        }
         // The window is over or a stop arrived: close the socket, then close
         // the open second and write what is held, so the tail of the session
         // is not lost with the process.
@@ -1097,6 +1274,8 @@ impl Collector {
         );
         self.session = None;
         self.hot_view = None;
+        self.tape_view = None;
+        self.tape_targets = Vec::new();
         self.capacity_breach = false;
         self.session_failed = false;
         self.wire = WireView::default();
@@ -1117,6 +1296,142 @@ async fn retry(at: Option<tokio::time::Instant>) {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
+}
+
+/// Module doc, "Tiers", counted by distinct wire ticker: with a tape, its own
+/// tally plus the demands without a wire identity; without one, the socket's
+/// subscriptions and everything else unfed.
+pub fn tier_view(demands: &[DemandLine], tape: Option<&TapeView>) -> Option<TierView> {
+    fn distinct(mut ids: Vec<&str>) -> Vec<&str> {
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+    let unsupported = distinct(
+        demands
+            .iter()
+            .filter(|line| line.wire.is_none())
+            .map(|line| line.instrument_id.as_str())
+            .collect(),
+    )
+    .len();
+    Some(match tape {
+        Some(tape) => TierView {
+            ws: tape.ws,
+            rest: tape.rest,
+            unfed: tape.unfed + unsupported,
+        },
+        None => {
+            let subscribed = distinct(
+                demands
+                    .iter()
+                    .filter(|line| line.status == "SUBSCRIBED")
+                    .filter_map(|line| line.wire.as_deref())
+                    .collect(),
+            );
+            let mut others = distinct(
+                demands
+                    .iter()
+                    .filter(|line| line.status != "SUBSCRIBED")
+                    .filter_map(|line| line.wire.as_deref())
+                    .collect(),
+            );
+            others.retain(|wire| !subscribed.contains(wire));
+            TierView {
+                ws: subscribed.len(),
+                rest: 0,
+                unfed: others.len() + unsupported,
+            }
+        }
+    })
+}
+
+/// The tape's targets after one allocation: every supported demand once, in
+/// the allocator's own order — rank, urgency, the claim's FIFO — so the
+/// instruments nearest their trigger are polled first; `ws_held` = the socket
+/// carries it. A US ticker without a known venue has no minute chart key and
+/// is left out (the HOT set already reports it unsupported).
+pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec<TapeTarget> {
+    let mut order: Vec<(u8, u64, i64, &str)> = demands
+        .iter()
+        .map(|demand| {
+            (
+                demand.reason.rank(),
+                demand.urgency,
+                demand.requested_at_ns,
+                demand.instrument_id.as_str(),
+            )
+        })
+        .collect();
+    order.sort();
+    let granted: std::collections::BTreeSet<&str> = update
+        .allocation
+        .subscribed
+        .iter()
+        .map(|subscription| subscription.instrument_id.as_str())
+        .collect();
+    let unsupported: std::collections::BTreeSet<&str> = update
+        .unsupported
+        .iter()
+        .map(|unsupported| unsupported.instrument_id.as_str())
+        .collect();
+    let mut targets: Vec<TapeTarget> = Vec::new();
+    for (_, _, _, ticker) in order {
+        if unsupported.contains(ticker)
+            || targets.iter().any(|target| target.instrument_id == ticker)
+        {
+            continue;
+        }
+        let us_venue = hot.us_venue(ticker);
+        if hot.market() == MarketId::Us && us_venue.is_none() {
+            continue;
+        }
+        targets.push(TapeTarget {
+            instrument_id: ticker.to_string(),
+            us_venue,
+            ws_held: granted.contains(ticker),
+        });
+    }
+    targets
+}
+
+/// Commits one REST tape batch (`crate::tape`): bars into the tape's own
+/// dataset through `writer`, books through the session's one quote writer.
+/// Returns the rows committed; a dry run writes and counts nothing.
+///
+/// # Errors
+///
+/// The writers'.
+pub fn commit_tape_batch(
+    writer: Option<&mut LakeWriter>,
+    quote_writer: Option<&mut QuoteWriter>,
+    dry_run: bool,
+    batch: &crate::tape::TapeBatch,
+) -> Result<(u64, u64), StreamError> {
+    let mut bars = 0_u64;
+    let mut books = 0_u64;
+    match writer {
+        Some(writer) if !dry_run => {
+            for unit in &batch.bars {
+                tokio::task::block_in_place(|| writer.commit(unit))?;
+                bars += unit.rows() as u64;
+            }
+        }
+        _ if !batch.bars.is_empty() => {
+            let rows: usize = batch.bars.iter().map(CommitUnit::rows).sum();
+            tracing::info!(rows, "dry-run: REST minute bars not committed");
+        }
+        _ => {}
+    }
+    if let Some(writer) = quote_writer
+        && !dry_run
+    {
+        for unit in &batch.quotes {
+            tokio::task::block_in_place(|| writer.commit(unit))?;
+            books += unit.rows() as u64;
+        }
+    }
+    Ok((bars, books))
 }
 
 /// Commits the due bar units, or reports what a dry run would have written.
@@ -1242,6 +1557,10 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         session_failed: false,
         rows_committed: 0,
         quote_rows_committed: 0,
+        tape_rows_committed: 0,
+        tape_quote_rows_committed: 0,
+        tape_targets: Vec::new(),
+        tape_view: None,
         fault: None,
         printed: None,
     };

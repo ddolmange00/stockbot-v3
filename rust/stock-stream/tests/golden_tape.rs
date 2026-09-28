@@ -1,0 +1,558 @@
+//! Golden: the tiered tape (`stock_stream::tape`) against a scripted quote
+//! API — no socket, no credential, no KIS endpoint.
+//!
+//! What is pinned: a first contact pages back to the open and writes the
+//! day's complete minutes in order (the forming minute never, a no-trade
+//! minute never, the domestic turnover chain from the cumulative value); a
+//! live lane's next poll writes only the new minutes and a changed recent one
+//! as its next revision; at an `M15` boundary the instrument the socket does
+//! not carry gets a REST book before its minutes and the one it carries does
+//! not; the US tape keeps the regular session at scale 4 and calls every bar
+//! `DEGRADED`; the rows land in `bars_rest`, not `bars`, and a restarted
+//! writer continues the partition; and the collector's tiers count every
+//! demand as socket, REST or unfed.
+
+mod common;
+
+use std::collections::VecDeque;
+
+use serde_json::{Value, json};
+use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
+use stock_feed::alloc::{Demand, DemandReason, NO_URGENCY};
+use stock_provider::quote::QuoteQualityKind;
+use stock_stream::collector::{DemandLine, tape_targets, tier_view};
+use stock_stream::config::SessionSpec;
+use stock_stream::error::StreamError;
+use stock_stream::hot::{HotConfig, HotSet, UsVenue};
+use stock_stream::pipeline::{BARS_DATASET, BarRow, LakeWriter, read_committed_bars_in};
+use stock_stream::rest::RestStats;
+use stock_stream::tape::{
+    KR_BOOK_TR, KR_MINUTE_TR, LaneState, QuoteApi, TAPE_DATASET, TAPE_SOURCE_ID, Tape, TapeBatch,
+    TapeTarget, TapeView, US_MINUTE_TR, parse_us_minutes,
+};
+use tokio::sync::mpsc;
+
+const SECOND: i64 = 1_000_000_000;
+const MINUTE: i64 = 60 * SECOND;
+
+/// A scripted quote API: answers in order, checks each TR, and advances its
+/// clock 100 ms a call from a stated instant.
+struct Scripted {
+    answers: VecDeque<(&'static str, Value)>,
+    now: i64,
+    calls: Vec<(String, Vec<(String, String)>)>,
+}
+
+impl Scripted {
+    fn new(now: i64) -> Scripted {
+        Scripted {
+            answers: VecDeque::new(),
+            now,
+            calls: Vec::new(),
+        }
+    }
+
+    fn answer(&mut self, tr: &'static str, body: Value) {
+        self.answers.push_back((tr, body));
+    }
+
+    fn trs(&self) -> Vec<&str> {
+        self.calls.iter().map(|(tr, _)| tr.as_str()).collect()
+    }
+
+    fn param(&self, call: usize, key: &str) -> String {
+        self.calls[call]
+            .1
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl QuoteApi for Scripted {
+    fn get(
+        &mut self,
+        _path: &str,
+        tr_id: &str,
+        params: &[(&str, &str)],
+    ) -> impl std::future::Future<Output = Result<Value, StreamError>> + Send {
+        self.calls.push((
+            tr_id.to_string(),
+            params
+                .iter()
+                .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+                .collect(),
+        ));
+        self.now += SECOND / 10;
+        let answer = match self.answers.pop_front() {
+            Some((tr, body)) if tr == tr_id => Ok(body),
+            Some((tr, _)) => Err(StreamError::Rest {
+                reason: format!("scripted {tr}, called {tr_id}"),
+            }),
+            None => Err(StreamError::Rest {
+                reason: format!("no answer scripted for {tr_id}"),
+            }),
+        };
+        std::future::ready(answer)
+    }
+
+    fn now_ns(&self) -> Result<i64, StreamError> {
+        Ok(self.now)
+    }
+
+    fn stats(&self) -> RestStats {
+        RestStats {
+            calls: self.calls.len() as u64,
+            ..RestStats::default()
+        }
+    }
+}
+
+fn kr_session() -> SessionSpec {
+    SessionSpec::resolve(MarketId::Kr, "2026-09-28", true, false).expect("session")
+}
+
+fn us_session() -> SessionSpec {
+    SessionSpec::resolve(MarketId::Us, "2026-09-28", true, false).expect("session")
+}
+
+/// Local `HH:MM:SS` of the session as Unix ns.
+fn at(session: &SessionSpec, h: i64, m: i64, s: i64) -> i64 {
+    session.midnight_ns() + ((h * 60 + m) * 60 + s) * SECOND
+}
+
+/// One KR chart row: `(label, open, high, low, close, volume, cumulative value)`.
+fn kr_row(label: &str, ohlc: [i64; 4], volume: i64, cumulative: i64) -> Value {
+    json!({
+        "stck_bsop_date": "20260928",
+        "stck_cntg_hour": label,
+        "stck_oprc": ohlc[0].to_string(),
+        "stck_hgpr": ohlc[1].to_string(),
+        "stck_lwpr": ohlc[2].to_string(),
+        "stck_prpr": ohlc[3].to_string(),
+        "cntg_vol": volume.to_string(),
+        "acml_tr_pbmn": cumulative.to_string(),
+    })
+}
+
+fn page(mut rows: Vec<Value>) -> Value {
+    rows.reverse(); // newest first, as KIS answers
+    json!({"rt_cd": "0", "msg_cd": "MCA00000", "output2": rows})
+}
+
+fn target(id: &str, ws_held: bool) -> TapeTarget {
+    TapeTarget {
+        instrument_id: id.to_string(),
+        us_venue: None,
+        ws_held,
+    }
+}
+
+async fn run_cycle(
+    tape: &mut Tape,
+    api: &mut Scripted,
+    targets: &[TapeTarget],
+    boundary: bool,
+) -> Vec<TapeBatch> {
+    let (sink, mut rows) = mpsc::channel(64);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(50);
+    tape.cycle(api, targets, boundary, deadline, &sink)
+        .await
+        .expect("cycle");
+    drop(sink);
+    let mut out = Vec::new();
+    while let Some(batch) = rows.recv().await {
+        out.push(batch);
+    }
+    out
+}
+
+fn bars(batches: &[TapeBatch]) -> Vec<BarRow> {
+    let mut out: Vec<BarRow> = batches
+        .iter()
+        .flat_map(|batch| batch.bars.iter().flat_map(|unit| unit.rows.clone()))
+        .collect();
+    out.sort_by_key(|row| (row.instrument_id.clone(), row.ts_ns, row.revision));
+    out
+}
+
+/// `(label minute offset from 09:00, revision, quality, turnover)`.
+fn shape(session: &SessionSpec, rows: &[BarRow]) -> Vec<(i64, u32, String, Option<i64>)> {
+    rows.iter()
+        .map(|row| {
+            (
+                (row.ts_ns - at(session, 9, 0, 0)) / MINUTE,
+                row.revision,
+                row.quality.clone(),
+                row.turnover,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn kr_first_contact_pages_to_the_open_then_polls_only_the_new_minutes() {
+    let session = kr_session();
+    let mut tape = Tape::new(session.clone(), 16, true);
+    let rest = target("000070", false);
+    let socket = target("005930", true);
+
+    // 09:05:02: 09:00..09:04 complete, 09:05 forming. One short page each:
+    // it reaches the open.
+    let minutes_a = vec![
+        kr_row("090000", [1000, 1002, 999, 1000], 100, 100_000),
+        // No trade: no bar, but the chain carries it.
+        kr_row("090100", [1000, 1000, 1000, 1000], 0, 100_000),
+        kr_row("090200", [1005, 1012, 1005, 1010], 50, 150_500),
+        // 10,000 over 10 shares is 1,000, below the bar's low 1,005: not this
+        // minute's value — turnover absent, DEGRADED.
+        kr_row("090300", [1006, 1010, 1005, 1008], 10, 160_500),
+        kr_row("090400", [1008, 1012, 1006, 1010], 20, 180_700),
+        kr_row("090500", [1010, 1011, 1009, 1011], 3, 183_733),
+    ];
+    let mut api = Scripted::new(at(&session, 9, 5, 2));
+    api.answer(KR_MINUTE_TR, page(minutes_a.clone()));
+    api.answer(KR_MINUTE_TR, page(minutes_a));
+    let first = run_cycle(&mut tape, &mut api, &[rest.clone(), socket.clone()], false).await;
+    assert_eq!(
+        api.trs(),
+        [KR_MINUTE_TR, KR_MINUTE_TR],
+        "no book off the boundary"
+    );
+    assert_eq!(
+        api.param(0, "FID_INPUT_HOUR_1"),
+        "090502",
+        "anchored at the fetch"
+    );
+    assert_eq!(tape.lane_state("000070"), Some(LaneState::Live));
+    let written = bars(&first);
+    let rest_rows: Vec<BarRow> = written
+        .iter()
+        .filter(|row| row.instrument_id == "000070")
+        .cloned()
+        .collect();
+    assert_eq!(
+        shape(&session, &rest_rows),
+        [
+            (0, 0, "HEALTHY".to_string(), Some(100_000)),
+            (2, 0, "HEALTHY".to_string(), Some(50_500)),
+            (3, 0, "DEGRADED".to_string(), None),
+            (4, 0, "HEALTHY".to_string(), Some(20_200)),
+        ]
+    );
+    let row = &rest_rows[0];
+    assert_eq!(
+        (row.source_id.as_str(), row.price_scale, row.market.as_str()),
+        (TAPE_SOURCE_ID, 0, "KR")
+    );
+    assert_eq!(
+        row.pit_available_at_ns,
+        row.ingested_at_ns.expect("receipt")
+    );
+    assert!(
+        row.pit_available_at_ns > row.ts_ns + MINUTE,
+        "known after its minute ended"
+    );
+    for unit in first.iter().flat_map(|batch| batch.bars.iter()) {
+        assert!(
+            unit.partition
+                .starts_with("market=KR/tf=M1/date=2026-09-28/bucket=")
+        );
+        assert!(
+            unit.source_revisions
+                .iter()
+                .any(|r| r.starts_with("kis-rest:FHKST03010200:"))
+        );
+    }
+
+    // 09:15:02, an M15 boundary: 09:04 was revised, 09:05..09:14 closed.
+    let mut minutes_b = vec![
+        kr_row("090400", [1008, 1012, 1006, 1010], 25, 185_750),
+        kr_row("090500", [1010, 1011, 1009, 1011], 5, 190_800),
+    ];
+    let mut cumulative = 190_800;
+    for minute in 6..=15 {
+        cumulative += 10_100;
+        minutes_b.push(kr_row(
+            &format!("09{minute:02}00"),
+            [1010, 1011, 1009, 1010],
+            10,
+            cumulative,
+        ));
+    }
+    let book = json!({"rt_cd": "0", "output1": {
+        "askp1": "1011", "bidp1": "1010", "askp_rsqn1": "30", "bidp_rsqn1": "40",
+        "aspr_acpt_hour": "091501"
+    }});
+    let mut api = Scripted::new(at(&session, 9, 15, 2));
+    api.answer(KR_BOOK_TR, book);
+    api.answer(KR_MINUTE_TR, page(minutes_b.clone()));
+    api.answer(KR_MINUTE_TR, page(minutes_b));
+    let second = run_cycle(&mut tape, &mut api, &[rest, socket], true).await;
+    assert_eq!(
+        api.trs(),
+        [KR_BOOK_TR, KR_MINUTE_TR, KR_MINUTE_TR],
+        "the REST tier's book before its minutes; none for the socket's"
+    );
+    let rest_rows: Vec<BarRow> = bars(&second)
+        .into_iter()
+        .filter(|row| row.instrument_id == "000070")
+        .collect();
+    let minutes: Vec<(i64, u32)> = shape(&session, &rest_rows)
+        .into_iter()
+        .map(|(minute, revision, _, _)| (minute, revision))
+        .collect();
+    assert_eq!(
+        minutes[0],
+        (4, 1),
+        "the changed minute is its next revision"
+    );
+    assert_eq!(minutes[1..].first(), Some(&(5, 0)));
+    assert_eq!(minutes.last(), Some(&(14, 0)), "09:15 is still forming");
+    assert_eq!(rest_rows[0].turnover, Some(25_250));
+
+    let quotes: Vec<_> = second
+        .iter()
+        .flat_map(|batch| batch.quotes.iter().flat_map(|unit| unit.rows.clone()))
+        .collect();
+    assert_eq!(quotes.len(), 1);
+    let quote = &quotes[0];
+    assert_eq!(quote.instrument_id, "000070");
+    assert_eq!(quote.quality, QuoteQualityKind::Normal);
+    assert_eq!((quote.bid_price, quote.ask_price), (Some(1010), Some(1011)));
+    assert_eq!(
+        quote.occurred_at_ns,
+        at(&session, 9, 15, 1),
+        "the book's own change"
+    );
+    assert!(quote.pit_available_at_ns >= at(&session, 9, 15, 2));
+    assert_eq!(quote.source_id, TAPE_SOURCE_ID);
+}
+
+/// A first contact at 12:30 pages the whole morning back to the open (eight
+/// pages of 30) and writes it in order in one commit: 210 minutes, the
+/// forming 12:30 excluded.
+#[tokio::test]
+async fn a_midday_first_contact_pages_back_to_the_open_and_writes_in_order() {
+    let session = kr_session();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let row = |minute: i64| {
+        let label = format!("{:02}{:02}00", 9 + minute / 60, minute % 60);
+        kr_row(&label, [1000, 1000, 1000, 1000], 1, 1_000 * (minute + 1))
+    };
+    let mut api = Scripted::new(at(&session, 12, 30, 2));
+    for index in 0..7 {
+        let from = 181 - 30 * index;
+        api.answer(KR_MINUTE_TR, page((from..from + 30).map(row).collect()));
+    }
+    // The last page holds the open alone: short, the day starts here.
+    api.answer(KR_MINUTE_TR, page(vec![row(0)]));
+    let written = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
+    assert_eq!(api.calls.len(), 8);
+    assert_eq!(
+        api.param(1, "FID_INPUT_HOUR_1"),
+        "120000",
+        "the next page is one minute below"
+    );
+    assert_eq!(tape.lane_state("000070"), Some(LaneState::Live));
+    let rows = bars(&written);
+    assert_eq!(rows.len(), 210, "09:00..12:29");
+    assert_eq!(
+        rows.first().map(|row| row.ts_ns),
+        Some(at(&session, 9, 0, 0))
+    );
+    assert!(
+        rows.windows(2).all(|pair| pair[0].ts_ns < pair[1].ts_ns),
+        "in order"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.quality == "HEALTHY" && row.turnover == Some(1_000))
+    );
+}
+
+#[tokio::test]
+async fn us_keeps_the_regular_session_at_scale_four_and_degraded() {
+    let session = us_session();
+    let row = |label: &str, price: &str, volume: &str| {
+        json!({"xymd": "20260928", "xhms": label, "kymd": "20260928", "khms": "000000",
+               "open": price, "high": price, "low": price, "last": price,
+               "evol": volume, "eamt": "1852.3"})
+    };
+    let mut rows = vec![
+        json!({"xymd": "20260926", "xhms": "155900", "open": "1", "high": "1",
+                                "low": "1", "last": "1", "evol": "1", "eamt": "1"}),
+    ];
+    for minute in 28..=36 {
+        rows.push(row(&format!("09{minute:02}00"), "185.23", "10"));
+    }
+    rows.reverse();
+    let body = json!({"rt_cd": "0", "output2": rows});
+    let (parsed, held, earliest) = parse_us_minutes(&body, &session);
+    assert_eq!(held, 10);
+    assert_eq!(earliest.as_deref(), Some("20260926155900"));
+    assert_eq!(parsed.len(), 9, "the other day's row is not the session's");
+
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 9, 36, 2));
+    api.answer(US_MINUTE_TR, body);
+    let written = run_cycle(
+        &mut tape,
+        &mut api,
+        &[TapeTarget {
+            instrument_id: "AAPL".to_string(),
+            us_venue: Some(UsVenue::Nas),
+            ws_held: false,
+        }],
+        false,
+    )
+    .await;
+    assert_eq!(api.param(0, "EXCD"), "NAS");
+    assert_eq!(
+        (api.param(0, "NEXT"), api.param(0, "KEYB")),
+        (String::new(), String::new())
+    );
+    let rows = bars(&written);
+    let starts: Vec<i64> = rows
+        .iter()
+        .map(|row| (row.ts_ns - at(&session, 9, 30, 0)) / MINUTE)
+        .collect();
+    assert_eq!(
+        starts,
+        [0, 1, 2, 3, 4, 5],
+        "09:30..09:35; pre-market and forming out"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.quality == "DEGRADED" && row.price_scale == 4)
+    );
+    assert_eq!(
+        (rows[0].close, rows[0].turnover),
+        (1_852_300, Some(18_523_000))
+    );
+}
+
+/// The tape's rows commit into `bars_rest`, never `bars`, and a restarted
+/// writer continues the partition instead of replacing it.
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_land_in_their_own_dataset_and_a_restart_continues() {
+    let root = common::TempRoot::new("tape");
+    let session = kr_session();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 9, 3, 2));
+    api.answer(
+        KR_MINUTE_TR,
+        page(vec![
+            kr_row("090000", [1000, 1000, 1000, 1000], 1, 1_000),
+            kr_row("090100", [1000, 1000, 1000, 1000], 1, 2_000),
+            kr_row("090200", [1000, 1000, 1000, 1000], 1, 3_000),
+        ]),
+    );
+    let batches = run_cycle(&mut tape, &mut api, &[target("000070", false)], false).await;
+    let unit = batches[0].bars[0].clone();
+    let mut writer = LakeWriter::for_dataset(
+        root.path(),
+        "golden-tape",
+        TAPE_DATASET,
+        stock_domain::arrow_schema::Timeframe::M1,
+    );
+    writer.commit(&unit).expect("commit");
+    let read = read_committed_bars_in(root.path(), TAPE_DATASET, &unit.partition, u64::MAX)
+        .expect("read")
+        .expect("committed");
+    assert_eq!(read.rows.len(), 3);
+    assert_eq!(read.schema_version, "bars.v2");
+    assert!(
+        read_committed_bars_in(root.path(), BARS_DATASET, &unit.partition, u64::MAX)
+            .expect("read")
+            .is_none(),
+        "nothing in bars"
+    );
+    // A restart re-derives the same first minute: no revision, no loss.
+    let mut restarted = LakeWriter::for_dataset(
+        root.path(),
+        "golden-tape-2",
+        TAPE_DATASET,
+        stock_domain::arrow_schema::Timeframe::M1,
+    );
+    let mut again = unit.clone();
+    again.rows.truncate(1);
+    restarted.commit(&again).expect("commit");
+    let after = read_committed_bars_in(root.path(), TAPE_DATASET, &unit.partition, u64::MAX)
+        .expect("read")
+        .expect("committed");
+    assert_eq!(after.rows, read.rows);
+    assert_eq!(restarted.promotions(), 0);
+}
+
+fn line(id: &str, wire: Option<&str>, status: &'static str) -> DemandLine {
+    DemandLine {
+        instrument_id: id.to_string(),
+        wire: wire.map(str::to_string),
+        reason: DemandReason::EntryNearCandidate,
+        status,
+        detail: None,
+    }
+}
+
+/// With the tape every supported demand is a target in the allocator's
+/// order, socket-held or not, and the tiers add up; without it everything
+/// off the socket is unfed.
+#[test]
+fn every_supported_demand_is_a_target_and_the_tiers_add_up() {
+    let kr = HotConfig {
+        include_nxt: false,
+        include_quote: true,
+        ..HotConfig::kr()
+    };
+    let mut hot = HotSet::new(kr, 4, 0).expect("hot set");
+    let demand = |id: &str, urgency: u64| Demand {
+        instrument_id: InstrumentId::new(id).expect("id"),
+        reason: DemandReason::EntryNearCandidate,
+        strategy_id: Some("S04".to_string()),
+        requested_at_ns: SECOND,
+        weight: 1,
+        urgency,
+    };
+    let demands = [
+        demand("000300", 5),
+        demand("000100", NO_URGENCY),
+        demand("000200", 1),
+        demand("GOOGLE", 1),
+    ];
+    let update = hot.apply(&demands, 2 * SECOND).expect("apply");
+    let targets = tape_targets(&hot, &demands, &update);
+    let order: Vec<(&str, bool)> = targets
+        .iter()
+        .map(|target| (target.instrument_id.as_str(), target.ws_held))
+        .collect();
+    // Two fit on 4 wire units (trade + book): the two most urgent.
+    assert_eq!(
+        order,
+        [("000200", true), ("000300", true), ("000100", false)]
+    );
+
+    let lines = [
+        line("000200", Some("000200"), "SUBSCRIBED"),
+        line("000300", Some("000300"), "SUBSCRIBED"),
+        line("000100", Some("000100"), "REJECTED"),
+        line("GOOGLE", None, "UNSUPPORTED"),
+    ];
+    let without = tier_view(&lines, None).expect("tiers");
+    assert_eq!((without.ws, without.rest, without.unfed), (2, 0, 2));
+    let tape = TapeView {
+        targets: 3,
+        ws: 2,
+        rest: 1,
+        unfed: 0,
+        ..TapeView::default()
+    };
+    let with = tier_view(&lines, Some(&tape)).expect("tiers");
+    assert_eq!(
+        (with.ws, with.rest, with.unfed),
+        (2, 1, 1),
+        "only the id with no wire is unfed"
+    );
+}

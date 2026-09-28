@@ -548,6 +548,8 @@ fn the_symbol_master_dataset_is_registered() {
         datasets,
         vec![
             "bars",
+            // `stock_stream::tape`: the REST minute tape, `bars` columns.
+            "bars_rest",
             "features",
             "candidates",
             "decisions",

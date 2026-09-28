@@ -70,8 +70,10 @@ pub mod hot;
 pub mod hot_demand;
 pub mod pipeline;
 pub mod quotes;
+pub mod rest;
 pub mod schedule;
 pub mod session;
+pub mod tape;
 
 pub use error::StreamError;
 

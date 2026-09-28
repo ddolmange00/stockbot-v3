@@ -34,6 +34,22 @@
 //! each market's session windows in turn from the runtime's own calendar,
 //! follows the HOT demand the runtime publishes in that directory, and speaks
 //! the platform's stdin/stdout control contract (`stock_stream::collector`).
+//! `--rest-tape` adds the REST minute tape and book of every demanded
+//! instrument (`stock_stream::tape`).
+//!
+//! # REST probe
+//!
+//! ```text
+//! stock-stream --rest-probe --env-file env/trade.env --market KR \
+//!              --symbols 005930,000660 [--ws 005930] [--cycles 2] \
+//!              [--token-cache-dir data/state] [--lake-root <isolated lake>]
+//! ```
+//!
+//! The tape alone — no websocket, so a supervised collector's socket is never
+//! doubled — for `--cycles` minute cycles (the first at once), printing each
+//! cycle's health as one JSON line on stdout. `--ws` names symbols to treat
+//! as socket-held (no REST book). Without `--lake-root` nothing is written;
+//! with one, only below it.
 
 #![forbid(unsafe_code)]
 
@@ -55,10 +71,12 @@ use stock_stream::error::StreamError;
 use stock_stream::hot::{HotConfig, HotSet, UsVenue};
 use stock_stream::pipeline::{LakeWriter, Pipeline, PipelineConfig};
 use stock_stream::quotes::QuoteWriter;
+use stock_stream::rest::{KisRest, RestConfig};
 use stock_stream::session::{
     ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, SubscribeAction,
     Subscription,
 };
+use stock_stream::tape::{Tape, TapeTarget};
 use stock_stream::wall_clock_ns;
 use tokio::sync::{mpsc, watch};
 
@@ -87,6 +105,16 @@ supervised (stockctl), every session of every market until stopped:
                          hot_demand.v1.json is read from it
   --calendar <path>      the runtime's boot document; its `calendar` section decides the sessions
   --us-venues <path>     JSON {\"AAPL\": \"NAS\"} for US demands named by bare ticker
+  --rest-tape            also run the REST tape: every demanded instrument's M1 bars
+                         (bars_rest dataset) and, at each M15 boundary, the REST book of the
+                         ones the socket does not carry (with --quotes)
+  --rest-rate <n>        REST calls per second at most (default 8; the app key allows 20 in all)
+  --token-cache-dir <p>  directory of the shared KIS token cache (the Python quote client's)
+
+REST probe (no websocket):
+  stock-stream --rest-probe --env-file <path> --market <KR|US> --symbols <a,b,c>
+               [--ws <a,b>] [--cycles <n>] [--rest-rate <n>] [--token-cache-dir <p>]
+               [--lake-root <isolated lake>] [--session-date <date>]
 ";
 
 #[derive(Debug)]
@@ -221,10 +249,17 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
     let mut us_venues = BTreeMap::new();
     let mut quotes = false;
     let mut dry_run = false;
+    let mut rest_tape = false;
+    let mut rest = RestConfig::default();
     while let Some(flag) = iter.next() {
         match flag.as_str() {
             "--dry-run" => dry_run = true,
             "--quotes" => quotes = true,
+            "--rest-tape" => rest_tape = true,
+            "--rest-rate" => rest.rate_per_sec = rest_rate(&value(&mut iter, "--rest-rate")?)?,
+            "--token-cache-dir" => {
+                rest.token_cache_dir = Some(PathBuf::from(value(&mut iter, "--token-cache-dir")?));
+            }
             "--env-file" => env_file = Some(PathBuf::from(value(&mut iter, "--env-file")?)),
             "--lake-root" => lake_root = Some(PathBuf::from(value(&mut iter, "--lake-root")?)),
             "--calendar" => calendar = Some(PathBuf::from(value(&mut iter, "--calendar")?)),
@@ -280,7 +315,162 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
         symbols,
         us_venues,
         dry_run,
+        rest_tape: rest_tape.then_some(rest),
     })
+}
+
+fn rest_rate(raw: &str) -> Result<u32, StreamError> {
+    match raw.trim().parse::<u32>() {
+        Ok(rate) if (1..=20).contains(&rate) => Ok(rate),
+        _ => Err(StreamError::Config {
+            field: "--rest-rate",
+            reason: format!("{raw:?} is not a rate in 1..=20 calls per second"),
+        }),
+    }
+}
+
+/// `stock-stream --rest-probe …` (module doc, "REST probe").
+async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
+    let mut env_file: Option<PathBuf> = None;
+    let mut market: Option<MarketId> = None;
+    let mut symbols: Vec<String> = Vec::new();
+    let mut ws: Vec<String> = Vec::new();
+    let mut lake_root: Option<PathBuf> = None;
+    let mut session_date: Option<String> = None;
+    let mut cycles = 1_u32;
+    let mut rest = RestConfig::default();
+    let mut us_venues: BTreeMap<String, UsVenue> = BTreeMap::new();
+    let list = |raw: String| -> Vec<String> {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let mut iter = argv.into_iter().skip(1);
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--rest-probe" => {}
+            "--env-file" => env_file = Some(PathBuf::from(value(&mut iter, "--env-file")?)),
+            "--lake-root" => lake_root = Some(PathBuf::from(value(&mut iter, "--lake-root")?)),
+            "--session-date" => session_date = Some(value(&mut iter, "--session-date")?),
+            "--market" => {
+                market = Some(MarketId::from_code(
+                    &value(&mut iter, "--market")?.to_ascii_uppercase(),
+                )?);
+            }
+            "--symbols" => symbols = list(value(&mut iter, "--symbols")?),
+            "--ws" => ws = list(value(&mut iter, "--ws")?),
+            "--cycles" => {
+                cycles =
+                    value(&mut iter, "--cycles")?
+                        .parse()
+                        .map_err(|_| StreamError::Config {
+                            field: "--cycles",
+                            reason: "is not a count".to_string(),
+                        })?;
+            }
+            "--rest-rate" => rest.rate_per_sec = rest_rate(&value(&mut iter, "--rest-rate")?)?,
+            "--token-cache-dir" => {
+                rest.token_cache_dir = Some(PathBuf::from(value(&mut iter, "--token-cache-dir")?));
+            }
+            "--us-venues" => {
+                us_venues =
+                    collector::load_us_venues(&PathBuf::from(value(&mut iter, "--us-venues")?))?;
+            }
+            other => {
+                return Err(StreamError::Config {
+                    field: "argument",
+                    reason: format!("unknown flag {other:?}"),
+                });
+            }
+        }
+    }
+    let market = market.ok_or(StreamError::Config {
+        field: "--market",
+        reason: "is required".to_string(),
+    })?;
+    let env_file = EnvFile::read(&env_file.ok_or(StreamError::Config {
+        field: "--env-file",
+        reason: "is required".to_string(),
+    })?)?;
+    let credentials = StreamCredentials::from_env_file(&env_file)?;
+    let (ids, venues) = resolve_symbols(market, &symbols)?;
+    us_venues.extend(venues);
+    let now = wall_clock_ns()?;
+    let date = match session_date {
+        Some(date) => date,
+        None => local_datetime(now, market_tz(market))
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string(),
+    };
+    let spec = SessionSpec::resolve(market, &date, true, false)?;
+    let targets: Vec<TapeTarget> = ids
+        .iter()
+        .map(|id| TapeTarget {
+            instrument_id: id.clone(),
+            us_venue: us_venues.get(id).copied(),
+            ws_held: ws.iter().any(|held| held.eq_ignore_ascii_case(id)),
+        })
+        .collect();
+    tracing::info!(
+        namespace = credentials.namespace().code(),
+        env = credentials.env().code(),
+        market = market.code(),
+        date = %date,
+        targets = targets.len(),
+        cycles,
+        writes = lake_root.is_some(),
+        "stock-stream REST probe (no websocket)"
+    );
+    let mut api = KisRest::new(&credentials, &rest)?;
+    let mut tape = Tape::new(spec, stock_domain::lake::INTRADAY_DEFAULT_BUCKETS, true);
+    let mut writer = lake_root.as_ref().map(|root| {
+        LakeWriter::for_dataset(
+            root.clone(),
+            format!("stock-stream-probe-{}", std::process::id()),
+            stock_stream::tape::TAPE_DATASET,
+            stock_domain::arrow_schema::Timeframe::M1,
+        )
+    });
+    let mut quote_writer = lake_root.as_ref().map(|root| {
+        QuoteWriter::new(
+            root.clone(),
+            format!("stock-stream-probe-{}", std::process::id()),
+        )
+    });
+    for cycle in 0..cycles {
+        if cycle > 0 {
+            let now = wall_clock_ns()?;
+            let wake = now - now.rem_euclid(60_000_000_000) + 60_000_000_000 + 2_000_000_000;
+            tokio::time::sleep(Duration::from_nanos(u64::try_from(wake - now).unwrap_or(0))).await;
+        }
+        let now = wall_clock_ns()?;
+        let boundary = (now - now.rem_euclid(60_000_000_000)).rem_euclid(900_000_000_000) == 0;
+        let (sink, mut rows) = mpsc::channel(1024);
+        let deadline = tokio::time::Instant::now() + stock_stream::tape::CYCLE_BUDGET;
+        // A probe always takes the books of the tier-REST symbols it names.
+        tape.cycle(&mut api, &targets, boundary || cycle == 0, deadline, &sink)
+            .await?;
+        drop(sink);
+        let mut bars = 0_usize;
+        let mut books = 0_usize;
+        while let Some(batch) = rows.recv().await {
+            bars += batch.bars.iter().map(|unit| unit.rows()).sum::<usize>();
+            books += batch.quotes.iter().map(|unit| unit.rows()).sum::<usize>();
+            collector::commit_tape_batch(writer.as_mut(), quote_writer.as_mut(), false, &batch)?;
+        }
+        let line = serde_json::json!({
+            "cycle": cycle,
+            "boundary": boundary,
+            "bars": bars,
+            "books": books,
+            "view": tape.view(),
+        });
+        println!("{line}");
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -297,7 +487,10 @@ async fn main() -> ExitCode {
 
     let argv: Vec<String> = std::env::args().collect();
     let supervised = argv.get(1).is_some_and(|first| !first.starts_with('-'));
-    let result = if supervised {
+    let probe = argv.iter().any(|arg| arg == "--rest-probe");
+    let result = if probe {
+        rest_probe(argv).await
+    } else if supervised {
         match supervised_options(argv) {
             Ok(options) => collector::run(options).await,
             Err(error) => Err(error),
