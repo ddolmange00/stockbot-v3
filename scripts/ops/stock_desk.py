@@ -1190,6 +1190,12 @@ def main(argv: list[str] | None = None) -> int:
     port = _port()
     if args.stop:
         return stop(port)
+    # Retired (owner, 2026-09-28): the Rust desk (9120) replaced the dashboard (9101) and stock-broker-view (under
+    # stockctl) replaced the Toss poller/consumer. Nothing here starts any more — a launch from anywhere (another
+    # session, an old shortcut) would put an interpreter of this repository back on the machine, which the Rust
+    # runner's cutover inventory refuses as a legacy daemon (2026-09-29 01:25: its boot was refused that way).
+    print("stock_desk: retired — the Rust desk (9120) and stock-broker-view replace it; only --stop is served")
+    return 0
     if args.toss_only:
         _ensure_toss_poller()
         _ensure_toss_consumer()
