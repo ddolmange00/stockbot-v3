@@ -39,6 +39,7 @@ _JOB_IMPORTS = {
     "data_completeness": (),
     "analysis_requests": ("stockbot.shared.paths",),
     "instrument_logos": (),
+    "outlook_summaries": ("stockbot.analysis.outlook_summary", "stockbot.analysis.llm_runtime"),
 }
 #: job -> a loader it runs at call time (analyze_stock / the worker / run_data_completeness)
 _JOB_LOADERS = {

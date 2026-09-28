@@ -204,10 +204,34 @@ pub fn num(value: f64, decimals: usize) -> String {
 }
 
 /// A decimal price string (the scenario's wire form) with separators.
+/// Trailing zeros past two decimals are dropped (`584.7300` → `584.73`,
+/// `639.0000` → `639.00`) — the same value, never rounded.
 fn px_text(text: &str) -> String {
+    let text = match text.split_once('.') {
+        Some((int, frac)) if frac.len() > 2 => {
+            let kept = frac.trim_end_matches('0');
+            let kept = if kept.len() < 2 { &frac[..2] } else { kept };
+            format!("{int}.{kept}")
+        }
+        _ => text.to_string(),
+    };
     let decimals = text.split_once('.').map_or(0, |(_, f)| f.len());
     text.parse::<f64>()
+        .map_or_else(|_| text.clone(), |v| num(v, decimals))
+}
+
+/// A confluence-zone bound (a computed level, not a traded price) for
+/// reading: at most two decimals. The exact value stays in `levels`.
+fn zone_px(text: &str) -> String {
+    let decimals = text.split_once('.').map_or(0, |(_, f)| f.len()).min(2);
+    text.parse::<f64>()
         .map_or_else(|_| text.to_string(), |v| num(v, decimals))
+}
+
+/// An exact price of the trend window (raw at its scale) as [`px_text`].
+fn raw_px(t: &TrendFacts, raw: i128) -> String {
+    let raw = i64::try_from(raw).unwrap_or(i64::MAX);
+    px_text(&super::runtime::read::decimal(raw, i64::from(t.scale)))
 }
 
 fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -437,7 +461,7 @@ fn trend_block(d1: &[Bar], facts: &mut Facts, as_of: Option<&str>) -> (Value, Op
             )
         }
         Ok(t) => {
-            let dp = usize::from(t.scale);
+            let dp = usize::from(t.scale).min(2);
             let items = json!([
                 {"key": "ALIGNED", "verdict": verdict_code(t.trend.aligned),
                  "rule": format!("SMA{MA_FAST} > SMA{MA_MID} > SMA{MA_SLOW}"),
@@ -447,7 +471,7 @@ fn trend_block(d1: &[Bar], facts: &mut Facts, as_of: Option<&str>) -> (Value, Op
                  "values": {"sma200": num(t.sma200(), dp), "sma200_prev": num(t.sma200_prev(), dp)}},
                 {"key": "NEAR_HIGH", "verdict": verdict_code(t.trend.near_high),
                  "rule": format!("종가가 {LOOKBACK}거래일 고가의 −{HIGH_WITHIN_PCT}% 이내"),
-                 "values": {"close": num(t.price(t.close), dp), "high_52w": num(t.price(t.high), dp),
+                 "values": {"close": raw_px(&t, t.close), "high_52w": raw_px(&t, t.high),
                             "from_high_pct": pct_below(t.close, t.high)}},
             ]);
             let all = t.trend.aligned.and(t.trend.rising).and(t.trend.near_high);
@@ -482,8 +506,8 @@ fn trend_block(d1: &[Bar], facts: &mut Facts, as_of: Option<&str>) -> (Value, Op
                 format!(
                     "52주 고가 −25% 이내 {} — 종가 {}, 252거래일 고가 {} 대비 {}% 아래",
                     say_verdict(t.trend.near_high),
-                    num(t.price(t.close), dp),
-                    num(t.price(t.high), dp),
+                    raw_px(&t, t.close),
+                    raw_px(&t, t.high),
                     num(pct_below(t.close, t.high), 1)
                 ),
                 as_of,
@@ -514,7 +538,9 @@ fn say_verdict(verdict: Verdict) -> &'static str {
 
 /// 80-session box (④ ⓑ) and the rectangle's rails the scenario measured.
 fn box_block(d1: &[Bar], s04: &Value, facts: &mut Facts, as_of: Option<&str>) -> Value {
-    let dp = d1.last().map_or(0, |bar| usize::from(bar.close().scale()));
+    let dp = d1
+        .last()
+        .map_or(0, |bar| usize::from(bar.close().scale()).min(2));
     let (verdict, why) = base_box(d1);
     let rect = s04
         .get("detectors")
@@ -577,7 +603,6 @@ fn week52_block(
         );
         return json!({"high": null, "low": null, "close": null, "position_pct": null, "sessions": LOOKBACK, "blank_reason": why});
     };
-    let dp = usize::from(t.scale);
     let position = if t.high > t.low {
         Some(((t.close - t.low) as f64 / (t.high - t.low) as f64 * 1_000.0).round() / 10.0)
     } else {
@@ -588,18 +613,18 @@ fn week52_block(
         "pattern",
         format!(
             "52주(252거래일) 범위 {} ~ {} 중 종가 {} = {}% 지점",
-            num(t.price(t.low), dp),
-            num(t.price(t.high), dp),
-            num(t.price(t.close), dp),
+            raw_px(t, t.low),
+            raw_px(t, t.high),
+            raw_px(t, t.close),
             position.map_or("—".into(), |p| num(p, 1))
         ),
         as_of,
         "LAKE_D1",
     );
     json!({
-        "high": num(t.price(t.high), dp),
-        "low": num(t.price(t.low), dp),
-        "close": num(t.price(t.close), dp),
+        "high": raw_px(t, t.high),
+        "low": raw_px(t, t.low),
+        "close": raw_px(t, t.close),
         "position_pct": position,
         "sessions": LOOKBACK,
         "blank_reason": null,
@@ -700,8 +725,8 @@ fn level_facts(s04: &Value, facts: &mut Facts, as_of: Option<&str>) {
     let zone = |z: &Value| {
         format!(
             "{} ~ {}(겹친 근거 {}개)",
-            str_of(z, "lo").map_or("—".into(), px_text),
-            str_of(z, "hi").map_or("—".into(), px_text),
+            str_of(z, "lo").map_or("—".into(), zone_px),
+            str_of(z, "hi").map_or("—".into(), zone_px),
             z.get("sources")
                 .and_then(Value::as_array)
                 .map_or(0, Vec::len)
@@ -2436,6 +2461,11 @@ mod tests {
         assert_eq!(num(-0.04, 1), "0.0");
         assert_eq!(num(f64::NAN, 1), "—");
         assert_eq!(px_text("6889.74"), "6,889.74");
+        assert_eq!(px_text("584.7300"), "584.73");
+        assert_eq!(px_text("639.0000"), "639.00");
+        assert_eq!(px_text("12.3456"), "12.3456");
+        assert_eq!(px_text("286500"), "286,500");
+        assert_eq!(zone_px("713.5288"), "713.53");
     }
 
     fn outlook_data(digest: &str) -> Value {
