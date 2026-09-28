@@ -21,6 +21,7 @@
 //! | [`hot`] | [`stock_feed::alloc`] | which instruments may hold a scarce subscription |
 //! | [`hot_demand`] | [`stock_feed::alloc`] | (the runtime's HOT demand document, read here, written by `stock-host`) |
 //! | [`schedule`] | [`stock_data::calendar`] | which market session is live, in its own zone |
+//! | [`live`] | [`stock_data::calendar`] · [`tape`] | (the desk's live view: `ui_demand.v1` in, `live_view.v1` cache out) |
 //! | [`collector`] | all of the above | (the supervised multi-market, multi-day run) |
 //! | [`config`] | [`stock_domain`] · [`stock_data::calendar`] | identity, market, session zone |
 //!
@@ -68,6 +69,7 @@ pub mod error;
 pub mod facts;
 pub mod hot;
 pub mod hot_demand;
+pub mod live;
 pub mod pipeline;
 pub mod quotes;
 pub mod rest;

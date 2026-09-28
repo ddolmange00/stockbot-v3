@@ -43,6 +43,9 @@ reqwest = { workspace = true }
 futures-util = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+# The desk's live-view cache (`live::store`): one small WAL file the collector
+# writes and the desk server reads — a cache, not the lake.
+rusqlite = { workspace = true }
 
 [dev-dependencies]
 # `test-util` = `tokio::time::pause`; `io-util` = the offline mock HTTP server.

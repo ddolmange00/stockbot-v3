@@ -50,6 +50,21 @@
 //! cycle's health as one JSON line on stdout. `--ws` names symbols to treat
 //! as socket-held (no REST book). Without `--lake-root` nothing is written;
 //! with one, only below it.
+//!
+//! # Live probe
+//!
+//! ```text
+//! stock-stream --live-probe --env-file env/trade.env --state-dir <isolated dir> \
+//!              --watch KR:005930,US:AAPL [--days 2] [--seconds 60] [--live-rate 3] \
+//!              [--token-cache-dir data/state] [--us-venues <file>] [--calendar <boot.json>]
+//! ```
+//!
+//! The desk's live view alone (`stock_stream::live`) — no websocket, no lake:
+//! it writes a `ui_demand.v1` naming `--watch` into `--state-dir` (which must
+//! not be a running collector's), runs the watch for `--seconds`, and prints
+//! one JSON line a second: calls so far, and per instrument its state, the
+//! milliseconds from the demand to its first price, and the cached minutes by
+//! session. The cache it fills is `<state-dir>/live_view.v1.sqlite`.
 
 #![forbid(unsafe_code)]
 
@@ -69,6 +84,8 @@ use stock_stream::collector::{
 use stock_stream::config::{EnvFile, SessionSpec, StreamCredentials};
 use stock_stream::error::StreamError;
 use stock_stream::hot::{HotConfig, HotSet, UsVenue};
+use stock_stream::live::watch::{DEFAULT_LIVE_RATE_PER_SEC, LiveCalendars, LiveConfig, LiveWatch};
+use stock_stream::live::{LiveReader, UiDemandDocument, UiDemandEntry};
 use stock_stream::pipeline::{LakeWriter, Pipeline, PipelineConfig};
 use stock_stream::quotes::QuoteWriter;
 use stock_stream::rest::{KisRest, RestConfig};
@@ -110,11 +127,18 @@ supervised (stockctl), every session of every market until stopped:
                          ones the socket does not carry (with --quotes)
   --rest-rate <n>        REST calls per second at most (default 8; the app key allows 20 in all)
   --token-cache-dir <p>  directory of the shared KIS token cache (the Python quote client's)
+  --live-rate <n>        the desk live view's REST calls per second at most (default 3)
+  --no-live              no desk live view (ui_demand.v1 is not read, no live_view.v1 cache)
 
 REST probe (no websocket):
   stock-stream --rest-probe --env-file <path> --market <KR|US> --symbols <a,b,c>
                [--ws <a,b>] [--cycles <n>] [--rest-rate <n>] [--token-cache-dir <p>]
                [--lake-root <isolated lake>] [--session-date <date>]
+
+live probe (no websocket, no lake; the desk live view alone):
+  stock-stream --live-probe --env-file <path> --state-dir <isolated dir>
+               --watch <KR:005930,US:AAPL> [--days <1..5>] [--seconds <n>] [--live-rate <n>]
+               [--token-cache-dir <p>] [--us-venues <file>] [--calendar <boot.json>]
 ";
 
 #[derive(Debug)]
@@ -251,12 +275,19 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
     let mut dry_run = false;
     let mut rest_tape = false;
     let mut rest = RestConfig::default();
+    let mut live = Some(RestConfig {
+        rate_per_sec: DEFAULT_LIVE_RATE_PER_SEC,
+        token_cache_dir: None,
+    });
+    let mut live_rate = DEFAULT_LIVE_RATE_PER_SEC;
     while let Some(flag) = iter.next() {
         match flag.as_str() {
             "--dry-run" => dry_run = true,
             "--quotes" => quotes = true,
             "--rest-tape" => rest_tape = true,
+            "--no-live" => live = None,
             "--rest-rate" => rest.rate_per_sec = rest_rate(&value(&mut iter, "--rest-rate")?)?,
+            "--live-rate" => live_rate = rest_rate(&value(&mut iter, "--live-rate")?)?,
             "--token-cache-dir" => {
                 rest.token_cache_dir = Some(PathBuf::from(value(&mut iter, "--token-cache-dir")?));
             }
@@ -305,6 +336,12 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
             reason: "is required unless --dry-run is given".to_string(),
         });
     }
+    // The live view spends the same app key under its own pacer and shares
+    // the token cache (one issued token per key).
+    let live = live.map(|_| RestConfig {
+        rate_per_sec: live_rate,
+        token_cache_dir: rest.token_cache_dir.clone(),
+    });
     Ok(CollectorOptions {
         state_dir,
         env_file: env_file.ok_or_else(|| required("--env-file"))?,
@@ -316,6 +353,7 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
         us_venues,
         dry_run,
         rest_tape: rest_tape.then_some(rest),
+        live,
     })
 }
 
@@ -473,6 +511,210 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
     Ok(())
 }
 
+/// `stock-stream --live-probe …` (module doc, "Live probe").
+async fn live_probe(argv: Vec<String>) -> Result<(), StreamError> {
+    let mut env_file: Option<PathBuf> = None;
+    let mut state_dir: Option<PathBuf> = None;
+    let mut watch_list: Vec<String> = Vec::new();
+    let mut days = 2_u8;
+    let mut seconds = 60_u64;
+    let mut rest = RestConfig {
+        rate_per_sec: DEFAULT_LIVE_RATE_PER_SEC,
+        token_cache_dir: None,
+    };
+    let mut us_venues: BTreeMap<String, UsVenue> = BTreeMap::new();
+    let mut calendars = LiveCalendars::default();
+    let mut iter = argv.into_iter().skip(1);
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--live-probe" => {}
+            "--calendar" => {
+                let path = PathBuf::from(value(&mut iter, "--calendar")?);
+                let boot = std::fs::read(&path).map_err(|error| StreamError::Config {
+                    field: "--calendar",
+                    reason: format!("{}: {error}", path.display()),
+                })?;
+                let (kr, us) = stock_stream::schedule::calendars_from_boot(&boot)?;
+                calendars = LiveCalendars {
+                    kr: Some(kr),
+                    us: Some(us),
+                };
+            }
+            "--env-file" => env_file = Some(PathBuf::from(value(&mut iter, "--env-file")?)),
+            "--state-dir" => state_dir = Some(PathBuf::from(value(&mut iter, "--state-dir")?)),
+            "--watch" => {
+                watch_list = value(&mut iter, "--watch")?
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            "--days" => {
+                days = value(&mut iter, "--days")?
+                    .parse()
+                    .ok()
+                    .filter(|d| (1..=5).contains(d))
+                    .ok_or(StreamError::Config {
+                        field: "--days",
+                        reason: "is not 1..=5".to_string(),
+                    })?;
+            }
+            "--seconds" => {
+                seconds =
+                    value(&mut iter, "--seconds")?
+                        .parse()
+                        .map_err(|_| StreamError::Config {
+                            field: "--seconds",
+                            reason: "is not a count".to_string(),
+                        })?;
+            }
+            "--live-rate" => rest.rate_per_sec = rest_rate(&value(&mut iter, "--live-rate")?)?,
+            "--token-cache-dir" => {
+                rest.token_cache_dir = Some(PathBuf::from(value(&mut iter, "--token-cache-dir")?));
+            }
+            "--us-venues" => {
+                us_venues =
+                    collector::load_us_venues(&PathBuf::from(value(&mut iter, "--us-venues")?))?;
+            }
+            other => {
+                return Err(StreamError::Config {
+                    field: "argument",
+                    reason: format!("unknown flag {other:?}"),
+                });
+            }
+        }
+    }
+    let state_dir = state_dir.ok_or(StreamError::Config {
+        field: "--state-dir",
+        reason: "is required (an isolated directory)".to_string(),
+    })?;
+    if state_dir.join("stockctl.collector.json").exists()
+        || state_dir.join("hot_demand.v1.json").exists()
+    {
+        return Err(StreamError::Config {
+            field: "--state-dir",
+            reason: "is a supervised state directory; the probe needs an isolated one".to_string(),
+        });
+    }
+    std::fs::create_dir_all(&state_dir).map_err(|error| StreamError::Config {
+        field: "--state-dir",
+        reason: error.to_string(),
+    })?;
+    let env_file = EnvFile::read(&env_file.ok_or(StreamError::Config {
+        field: "--env-file",
+        reason: "is required".to_string(),
+    })?)?;
+    let credentials = StreamCredentials::from_env_file(&env_file)?;
+    let started = wall_clock_ns()?;
+    let mut entries = Vec::new();
+    let mut markets: Vec<MarketId> = Vec::new();
+    for item in &watch_list {
+        let (market, rest_of) = item.split_once(':').ok_or(StreamError::Config {
+            field: "--watch",
+            reason: format!("{item:?} is not <KR|US>:<symbol>[:<NAS|NYS|AMS>]"),
+        })?;
+        let market = MarketId::from_code(&market.to_ascii_uppercase())?;
+        let (symbol, venue) = match rest_of.split_once(':') {
+            Some((symbol, venue)) => (symbol, Some(venue.to_ascii_uppercase())),
+            None => (rest_of, None),
+        };
+        if !markets.contains(&market) {
+            markets.push(market);
+        }
+        entries.push(UiDemandEntry {
+            market,
+            symbol: symbol.to_ascii_uppercase(),
+            venue,
+            requested_at_ns: started,
+            expires_at_ns: started + i64::try_from(seconds + 60).unwrap_or(0) * 1_000_000_000,
+            viewers: 1,
+            days,
+        });
+    }
+    UiDemandDocument::new(started, "stock-stream --live-probe", entries)
+        .write(&state_dir)
+        .map_err(|error| StreamError::Config {
+            field: "--state-dir",
+            reason: error.to_string(),
+        })?;
+    tracing::info!(
+        namespace = credentials.namespace().code(),
+        env = credentials.env().code(),
+        watch = watch_list.len(),
+        seconds,
+        rate = rest.rate_per_sec,
+        "stock-stream live probe (no websocket, no lake)"
+    );
+    let mut api = KisRest::new(&credentials, &rest)?;
+    let config = LiveConfig {
+        state_dir: state_dir.clone(),
+        markets,
+        us_venues,
+        calendars,
+    };
+    let mut live = LiveWatch::open(config, started)?;
+    let reader = LiveReader::open(&state_dir)?.ok_or(StreamError::Config {
+        field: "--state-dir",
+        reason: "the cache was not created".to_string(),
+    })?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    let mut tick = tokio::time::interval(stock_stream::live::watch::LIVE_TICK);
+    let mut last_print = tokio::time::Instant::now();
+    while tokio::time::Instant::now() < deadline {
+        tick.tick().await;
+        let now = wall_clock_ns()?;
+        live.read_demand(now);
+        live.tick(&mut api, now).await?;
+        if last_print.elapsed() >= Duration::from_secs(1) {
+            last_print = tokio::time::Instant::now();
+            let mut instruments = Vec::new();
+            for line in live.view(now).watching {
+                let row = reader.watch(line.market, &line.symbol)?;
+                let bars = reader.bars(line.market, &line.symbol, 0, i64::MAX, 0)?;
+                let mut by_session: BTreeMap<&'static str, usize> = BTreeMap::new();
+                for bar in &bars {
+                    *by_session.entry(bar.bar.session.code()).or_default() += 1;
+                }
+                let quote = reader.quote(line.market, &line.symbol)?;
+                instruments.push(serde_json::json!({
+                    "market": line.market.code(),
+                    "symbol": line.symbol,
+                    "state": line.state,
+                    "tier": line.tier,
+                    "first_quote_ms": row.as_ref().and_then(|r| r.first_quote_ns).map(|at| (at - started) / 1_000_000),
+                    "venue": row.as_ref().and_then(|r| r.venue.clone()),
+                    "session": row.as_ref().and_then(|r| r.session.map(|s| s.code())),
+                    "cached_dates": row.as_ref().map(|r| r.cached_dates.clone()),
+                    "detail": row.as_ref().and_then(|r| r.detail.clone()),
+                    "bars": by_session,
+                    "forming": bars.iter().filter(|b| !b.bar.complete).count(),
+                    "price": quote.as_ref().and_then(|q| q.quote.facts.price),
+                    "prev_close": quote.as_ref().and_then(|q| q.quote.facts.prev_close),
+                    "bid": quote.as_ref().and_then(|q| q.quote.facts.bid),
+                    "ask": quote.as_ref().and_then(|q| q.quote.facts.ask),
+                }));
+            }
+            let stats = api.stats();
+            println!(
+                "{}",
+                serde_json::json!({
+                    "t_ms": (now - started) / 1_000_000,
+                    "calls": stats.calls,
+                    "failed": stats.failed,
+                    "rate_limited": stats.rate_limited,
+                    "latency_ms_avg": stats.latency_ms_total.checked_div(stats.calls).unwrap_or(0),
+                    "latency_ms_max": stats.latency_ms_max,
+                    "seq": reader.seq()?,
+                    "instruments": instruments,
+                })
+            );
+        }
+    }
+    live.close(wall_clock_ns()?);
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     // stderr, not stdout: under a supervisor stdout is the health channel,
@@ -488,7 +730,10 @@ async fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().collect();
     let supervised = argv.get(1).is_some_and(|first| !first.starts_with('-'));
     let probe = argv.iter().any(|arg| arg == "--rest-probe");
-    let result = if probe {
+    let live_probe_mode = argv.iter().any(|arg| arg == "--live-probe");
+    let result = if live_probe_mode {
+        live_probe(argv).await
+    } else if probe {
         rest_probe(argv).await
     } else if supervised {
         match supervised_options(argv) {

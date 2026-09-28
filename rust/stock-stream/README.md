@@ -36,6 +36,7 @@
 | `hot` | `src/hot.rs` | Demand → 배분 → KIS TR id/key 집합 diff, wire 단위 한도 |
 | `rest` | `src/rest.rs` | REST 시세 TR 클라이언트: GET·`/quotations/`·`FH`/`HH` 만, Python 시세 클라이언트와 같은 토큰 캐시·잠금, 페이서(기본 8콜/초, `EGW00201` 시 절반) |
 | `tape` | `src/tape.rs` | 계층 테이프(§3-1): HOT 전 종목 완료 `M1` 봉 → `bars_rest`, WS 밖 종목의 M15 경계 REST 호가 → `quotes` |
+| `live` | `src/live/` | 데스크 실시간 보기(§3-2): `ui_demand.v1`(데스크 요청·임대) → REST 조회·추종 → `live_view.v1.sqlite`(단기 캐시), 세션 구분(DAY/PRE/REGULAR/AFTER) |
 | bin | `src/bin/stock-stream.rs` | 진입점(§4) |
 
 ## 2. 비밀 취급 (불변)
@@ -193,6 +194,39 @@
 - **`--rest-probe`**: 웹소켓 없이 테이프만 N 주기 돌리고 주기마다 JSON 한 줄. `--lake-root` 를 주지 않으면 아무것도 쓰지 않는다.
   운영 수집기의 소켓을 겹쳐 열지 않고 REST 호출 수·지연만 잰다.
 
+### 3-2. 데스크 실시간 보기 (`src/live/`, 2026-09-28)
+
+데스크가 종목을 열면 그 종목을 **조회해 단기 캐시에 두고, 보는 동안만 덧붙인다**(트레이딩 앱 방식). lake 영구 적재가 아니고 러너 판단에 들어가지 않는다.
+
+- **요청 = `<state-dir>/ui_demand.v1.json`**(쓰는 쪽 = 데스크 서버 `stock-surface serve`, 임시 파일+rename). 항목마다 **임대**
+  (`expires_at_ns`, 데스크가 15초마다 60초로 갱신, 마지막 보는 사람이 나가면 즉시 삭제). 리더는 문서 시각에서 5분을 넘는 임대를
+  5분으로 자르고, 최신 요청부터 최대 6종목만 따른다. `days`(1..=5, 기본 2) = 캐시할 거래일 수.
+- **웹소켓**: 창 안에서는 `ON_DEMAND_UI` 청구로 HOT 배분에 들어간다. 규칙은 IN-0065 그대로 — 거래 청구(보유·미체결·진입 근접)가
+  원한 슬롯은 절대 가져가지 않고, 그 주기에 거래 청구가 하나라도 거절되면 UI 는 한 슬롯도 못 받는다. 근거: 보유·미체결은 자본
+  보호(`CapacityBreach`), 진입 근접 후보는 살아 있는 호가로 진입 수량을 정한다(`quote_max_age_ns`) — 차트를 보는 사람이 그 호가를
+  REST 15분 경계로 떨어뜨리면 안 된다. 2026-09-28 KR 수요 = 진입 근접 114 → 실제로는 REST 로 받는다. 데스크 청구는 러너의 REST
+  테이프(`bars_rest`)에 절대 들어가지 않는다(`collector::runner_tape_targets`).
+- **REST 추종(`live::watch`)**: 자기 페이서(기본 3콜/초, `--live-rate`, 토큰 캐시 공유). 처음 열면 **호가 1콜 먼저**(첫 가격), 이어
+  각 장소의 최신 분봉 쪽, 그 뒤 캐시 거래일을 거슬러 받는다(틱마다 1쪽). 보는 동안은 현재 세션 장소의 최신 분봉 2초·호가 5초
+  (웹소켓 슬롯이 있으면 분봉 10초·호가 생략, 세션 밖이면 60초). 세션이 바뀌면 이전 장소를 3분 더 15초마다 본다(마감 분 보존).
+- **세션과 장소**(`live::session`, 경계 = `stock_data::calendar::session` 상수): KR `PRE` 08:00–08:49 · `REGULAR` 09:00–15:30 ·
+  `AFTER` 15:31–19:59 — 정규 = `J`(KRX, 러너·일봉과 같은 원천), 장외 = `UN`(통합 = NXT + KRX 시간외; 2026-09-28 실측 `UN` 분 거래량 =
+  `J` + `NX`). US `DAY` 20:00–03:59 ET(`BAQ`/`BAY`/`BAA`, 거래일 = 다음 세션) · `PRE` 04:00–09:29 · `REGULAR` 09:30–15:59(조기 폐장
+  13:00) · `AFTER` ~19:59 — 상장 거래소(`NAS`/`NYS`/`AMS`). 거래소를 모르는 US 종목은 호가 TR 로 **물어서** 찾는다(`rsym` 이 빈 응답 =
+  그 거래소에 없음, 추측 금지).
+- **분봉 규칙**: 거래량 0 = 봉 없음. KR 당일분봉의 맨 위(형성 중) 행은 첫 체결 전에 직전 분을 되풀이하므로(공식 예제 주석, 20:00
+  행 = 19:59 실측) 누적 거래대금이 직전 분과 같으면 봉이 아니다. 끝난 분 + 1초 뒤 받은 행 = `complete`.
+- **캐시 = `<state-dir>/live_view.v1.sqlite`**(WAL): `watch`(상태·계층·세션·장소·첫 가격 시각·캐시 거래일) · `quote`(가격·전일
+  종가·당일 시고저·최우선 호가·호가 시각) · `bar`(M1, 세션·장소·완료 여부). 쓰기마다 `seq` 하나 → 리더는 `seq` 만 보고 바뀐
+  행만 읽는다. 보관: 분봉 6일, 6시간 아무도 안 본 종목은 통째 삭제.
+- **실패**: 종목의 것 — `FAILING` + 사유, 2^n 초(최대 30) 뒤 재시도. 캐시·요청 오류는 스냅샷 `live.fault` 로만, 수집기는 멈추지 않는다.
+- **health**: 스냅샷 `live {watching[{market,symbol,state,tier}], fault}`(느리게 바뀌는 값만 — 스냅샷이 매 폴링 다시 찍히지 않게).
+- **측정(2026-09-28 22:32 KST, 격리 `--live-probe`, KR 장 마감 뒤 · US 정규장)**: 첫 가격 KR 178 ms · AAPL 399 ms · NVDA 735 ms
+  (요청 문서 기록 → 수집기 수신), 3종목·2거래일 캐시 완료 ≈ 36 초(KR 1,382봉 · US 각 ≈ 1,760봉), 이후 1.33 콜/초(3종목), 2분에
+  `EGW00201` 1회(운영 수집기·Python 작업과 앱키 합산).
+- **`--live-probe`**: 웹소켓·lake 없이 이것만 — `--state-dir`(격리, 운영 상태 폴더면 거부)에 요청 문서를 쓰고 `--seconds` 동안
+  초마다 JSON 한 줄(콜 수·첫 가격 지연·세션별 캐시 봉 수).
+
 ### 알려진 비용 (수정 대상 아님)
 
 구독 버스트 구간(`apply_targets`) 동안에는 수신 루프가 돌지 않는다. 종목 20개 × 2피드 × 50ms ≈ 2초
@@ -221,6 +255,9 @@ cargo run -p stock-stream -- \
 | `--rest-rate <n>` | REST 콜/초 상한, 기본 8 |
 | `--token-cache-dir <p>` | 공유 KIS 토큰 캐시 디렉터리 |
 | `--rest-probe` | 웹소켓 없이 테이프만: `--symbols`·`--ws`(소켓 보유 취급)·`--cycles` |
+| `--live-rate <n>` | (supervised) 데스크 실시간 보기의 REST 콜/초 상한, 기본 3 |
+| `--no-live` | (supervised) 데스크 실시간 보기 끔(`ui_demand.v1` 을 읽지 않고 캐시도 없음) |
+| `--live-probe` | 웹소켓·lake 없이 데스크 실시간 보기만: `--state-dir`(격리)·`--watch KR:005930,US:AAPL[:NAS]`·`--days`·`--seconds`·`--calendar` |
 
 `Ctrl-C` = 정상 종료: 소켓을 닫고 열린 초를 닫은 뒤 보류 봉(과 `--quotes` 면 열린 호가 초)을 커밋하고
 끝난다. 10초마다 카운터를 `tracing::info` 로 낸다.
@@ -240,7 +277,7 @@ cargo fmt -p stock-stream -p stock-feed --check
 
 골든: `tests/golden_session.rs`(20) · `tests/golden_pipeline.rs`(26) · `tests/golden_hot.rs`(20) ·
 `tests/golden_env.rs`(20) · `tests/golden_facts.rs`(7) · `tests/golden_s1_minute_parity.rs`(3) ·
-`tests/golden_quotes.rs`(7) · `tests/golden_tape.rs`(5) = 108(+ lib 단위). 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
+`tests/golden_quotes.rs`(7) · `tests/golden_tape.rs`(5) · `tests/golden_live.rs`(3) = 111(+ lib 단위). 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
 (`tests/common::capture_logs`). 프레임 fixture 는 `stock-provider/tests/fixtures/feed/` 를 **읽기만** 한다
 (복사본 금지). 해외 프레임은 fixture 팩에 없어 골든이 25컬럼 라인을 직접 조립하고, 호가 골든은 팩의
 `H0STASP0` 3줄(LOCKED·CROSSED·ONE_SIDED)에 더해 같은 배치로 호가 칸만 바꾼 줄을 조립한다.

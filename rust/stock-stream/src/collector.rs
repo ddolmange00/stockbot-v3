@@ -13,7 +13,29 @@
 //!                       (--rest-tape) tape::run ── every demanded instrument's M1 bars and,
 //!                                    for the ones the socket does not carry, the REST book
 //!                       at the window's end: close the open second, commit, close the socket
+//!
+//!  always (unless --no-live): live::watch ── the desk's ui_demand.v1 → live_view.v1 cache,
+//!                       every session, in and out of the windows (module doc, "The desk")
 //! ```
+//!
+//! # The desk
+//!
+//! The desk server asks for the instrument a person opens (`ui_demand.v1`,
+//! a lease it renews while the page is open). Two things follow, neither of
+//! which touches a trading fact:
+//!
+//! * Inside a window the instrument is an `ON_DEMAND_UI` claim on the HOT
+//!   set. IN-0065 decides whether it gets a slot, and its rule is kept as it
+//!   is: a desk claim takes only capacity no trading claim wanted, and none at
+//!   all in a cycle where a trading claim was refused. An open position or a
+//!   working order is therefore never pushed off the socket by a person
+//!   looking at a chart — nor is an entry-near candidate, whose live book
+//!   sizes its entry (`quote_max_age_ns`). A desk claim is never polled by the
+//!   REST tape (the runner's `bars_rest`); prints of a slot it holds reach the
+//!   live view from the pipeline's last print.
+//! * Always, the live watch (`crate::live::watch`) fetches it over REST with
+//!   its own pacer and keeps the minutes of every session, the forming minute
+//!   and the quote in `live_view.v1.sqlite`, the desk's cache.
 //!
 //! # Tiers
 //!
@@ -72,6 +94,8 @@ use crate::config::{EnvFile, SessionSpec, StreamCredentials};
 use crate::error::StreamError;
 use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
+use crate::live::demand::{UiDemandDocument, UiWatch};
+use crate::live::watch::{LiveCalendars, LiveConfig, LiveInput, LiveView};
 use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
 use crate::rest::{KisRest, RestConfig};
@@ -107,6 +131,8 @@ pub const HOT_URGENCY_HYSTERESIS_BP: u64 = 50;
 pub const REFUSAL_HOLD_NS: i64 = 5 * 60 * 1_000_000_000;
 /// How often counters are logged.
 pub const REPORT_INTERVAL: Duration = Duration::from_secs(10);
+/// Between windows, how often the snapshot is re-checked for the live view.
+pub const LIVE_PUBLISH_IDLE: Duration = Duration::from_secs(5);
 
 // ── control ─────────────────────────────────────────────────────────────────
 
@@ -518,6 +544,8 @@ pub struct CollectorSnapshot {
     pub tape_rows_committed: u64,
     /// REST books committed, this process.
     pub tape_quote_rows_committed: u64,
+    /// The desk's live view; `None` with `--no-live`.
+    pub live: Option<LiveView>,
     /// Last failure, safe to show.
     pub fault: Option<String>,
 }
@@ -548,6 +576,9 @@ pub struct CollectorOptions {
     pub dry_run: bool,
     /// Also run the REST tape (module doc, "Tiers"); `None` = the socket only.
     pub rest_tape: Option<RestConfig>,
+    /// The desk's live view (module doc, "The desk") and its REST client;
+    /// `None` = off (`--no-live`).
+    pub live: Option<RestConfig>,
 }
 
 /// How a window ended.
@@ -605,7 +636,29 @@ struct Collector {
     tape_view: Option<TapeView>,
     fault: Option<String>,
     printed: Option<String>,
+    /// The live watch task.
+    live: Option<LiveLink>,
+    /// The desk's demand, as last read.
+    ui: Vec<UiWatch>,
+    /// UI tickers the socket holds, per market, as last told to the watch.
+    ui_ws: BTreeMap<&'static str, Vec<String>>,
+    /// The newest print forwarded per UI ticker.
+    ui_forwarded: BTreeMap<String, i64>,
+    /// When prints were last forwarded.
+    ui_forwarded_at: Option<tokio::time::Instant>,
 }
+
+/// The running live watch.
+struct LiveLink {
+    inputs: mpsc::Sender<LiveInput>,
+    view: watch::Receiver<LiveView>,
+    shutdown: watch::Sender<bool>,
+    handle: Option<tokio::task::JoinHandle<Result<(), StreamError>>>,
+    fault: Option<String>,
+}
+
+/// How often the socket's last prints of UI instruments are forwarded.
+pub const UI_FORWARD_EVERY: Duration = Duration::from_millis(200);
 
 /// A running REST tape.
 struct TapeLink {
@@ -676,7 +729,116 @@ impl Collector {
             tape: self.tape_view.clone(),
             tape_rows_committed: self.tape_rows_committed,
             tape_quote_rows_committed: self.tape_quote_rows_committed,
+            live: self.live.as_ref().map(|link| {
+                let mut view = link.view.borrow().clone();
+                if view.fault.is_none() {
+                    view.fault.clone_from(&link.fault);
+                }
+                view
+            }),
             fault: self.fault.clone(),
+        }
+    }
+
+    /// Notes a live watch that ended (it only ends on a failure before the
+    /// collector stops it): its fault goes to the snapshot, the collector goes
+    /// on — the watch is display.
+    async fn check_live(&mut self) {
+        let Some(link) = self.live.as_mut() else {
+            return;
+        };
+        if link.handle.as_ref().is_some_and(|h| h.is_finished())
+            && let Some(handle) = link.handle.take()
+        {
+            let fault = match handle.await {
+                Ok(Ok(())) => "live view: ended".to_string(),
+                Ok(Err(error)) => format!("live view: {error}"),
+                Err(_) => "live view: task did not finish".to_string(),
+            };
+            tracing::error!(fault = %fault, "live view stopped; the collector continues");
+            link.fault = Some(fault);
+        }
+    }
+
+    /// Reads the desk's demand (a failed read keeps the last one).
+    fn refresh_ui(&mut self, now_ns: i64) {
+        if self.live.is_none() {
+            return;
+        }
+        match UiDemandDocument::read(&self.options.state_dir) {
+            Ok(Some(document)) => self.ui = document.live(now_ns).0,
+            Ok(None) => self.ui.clear(),
+            Err(error) => {
+                tracing::warn!(error = %error, "ui demand not read; the last one is followed");
+            }
+        }
+    }
+
+    /// Tells the watch which UI tickers of `market` the socket holds, when
+    /// that changed.
+    fn tell_ws_held(&mut self, market: MarketId, symbols: Vec<String>) {
+        let Some(link) = &self.live else {
+            return;
+        };
+        if self.ui_ws.get(market.code()) == Some(&symbols) {
+            return;
+        }
+        if link
+            .inputs
+            .try_send(LiveInput::WsHeld {
+                market,
+                symbols: symbols.clone(),
+            })
+            .is_ok()
+        {
+            self.ui_ws.insert(market.code(), symbols);
+        }
+    }
+
+    /// Forwards the socket's newest prints of the UI tickers it holds, at most
+    /// every [`UI_FORWARD_EVERY`]. Never waits: a full channel drops the print
+    /// (the next one replaces it) — the socket loop is the runner's feed.
+    fn forward_prints(&mut self, market: MarketId, pipeline: &Pipeline) {
+        let Some(link) = &self.live else {
+            return;
+        };
+        let Some(held) = self.ui_ws.get(market.code()) else {
+            return;
+        };
+        if held.is_empty()
+            || self
+                .ui_forwarded_at
+                .is_some_and(|at| at.elapsed() < UI_FORWARD_EVERY)
+        {
+            return;
+        }
+        self.ui_forwarded_at = Some(tokio::time::Instant::now());
+        for symbol in held {
+            let Some(print) = pipeline.latest_print(symbol) else {
+                continue;
+            };
+            if self
+                .ui_forwarded
+                .get(symbol)
+                .is_some_and(|at| *at >= print.occurred_at_ns)
+            {
+                continue;
+            }
+            if link
+                .inputs
+                .try_send(LiveInput::Print {
+                    market,
+                    symbol: symbol.clone(),
+                    price: print.price,
+                    price_scale: print.price_scale,
+                    occurred_at_ns: print.occurred_at_ns,
+                    received_ns: print.received_ns,
+                })
+                .is_ok()
+            {
+                self.ui_forwarded
+                    .insert(symbol.clone(), print.occurred_at_ns);
+            }
         }
     }
 
@@ -810,7 +972,26 @@ impl Collector {
                 ));
             }
         }
-        for (instrument_id, reason, strategy_id, requested_at_ns, urgency) in claims {
+        // The desk's claims (module doc, "The desk"): the same lowest rank,
+        // and kept off the REST tape below.
+        let desk_from = claims.len();
+        for watch in self.ui.iter().filter(|w| w.market == market) {
+            let id = match watch.us_venue {
+                Some(venue) => format!("{}:{}", venue.realtime_code(), watch.symbol),
+                None => watch.symbol.clone(),
+            };
+            claims.push((
+                id,
+                DemandReason::OnDemandUi,
+                None,
+                watch.requested_at_ns.min(now_ns),
+                stock_feed::alloc::NO_URGENCY,
+            ));
+        }
+        let mut desk_demands: Vec<usize> = Vec::new();
+        for (claim, (instrument_id, reason, strategy_id, requested_at_ns, urgency)) in
+            claims.into_iter().enumerate()
+        {
             let index = lines.len();
             let mut line = DemandLine {
                 instrument_id: instrument_id.clone(),
@@ -831,6 +1012,9 @@ impl Collector {
                     line.wire = Some(wire.ticker.clone());
                     line.status = "NOT_ALLOCATED";
                     named.entry(wire.ticker).or_default().push(index);
+                    if claim >= desk_from {
+                        desk_demands.push(demands.len());
+                    }
                     demands.push(Demand {
                         instrument_id: id,
                         reason,
@@ -845,7 +1029,9 @@ impl Collector {
             lines.push(line);
         }
         let update = hot.apply(&demands, now_ns)?;
-        self.tape_targets = tape_targets(hot, &demands, &update);
+        let (targets, desk_held) = runner_tape_targets(hot, &demands, &desk_demands, &update);
+        self.tape_targets = targets;
+        self.tell_ws_held(market, desk_held);
         let mut mark = |ticker: &str, status: &'static str, detail: Option<String>| {
             for index in named.get(ticker).into_iter().flatten() {
                 lines[*index].status = status;
@@ -1039,6 +1225,7 @@ impl Collector {
         self.session_failed = false;
         let now = wall_clock_ns()?;
         self.refresh_demand(now);
+        self.refresh_ui(now);
         let update = self.allocate(&mut hot, now)?;
         let mut link = Some(self.connect(update.targets)?);
         let mut retry_at: Option<tokio::time::Instant> = None;
@@ -1131,6 +1318,8 @@ impl Collector {
                         break Served::WindowEnded;
                     }
                     self.refresh_demand(now);
+                    self.refresh_ui(now);
+                    self.check_live().await;
                     let before = hot.targets();
                     let update = self.allocate(&mut hot, now)?;
                     if update.targets != before
@@ -1181,6 +1370,7 @@ impl Collector {
                     // Refusals are acted on from the session's acknowledgement,
                     // which knows which request was answered.
                     let _ = pipeline.on_frame(frame.as_str(), now)?;
+                    self.forward_prints(market, &pipeline);
                 }
                 Some(SessionEvent::Acknowledged {
                     action,
@@ -1272,6 +1462,7 @@ impl Collector {
             quote_rows_committed = pipeline.counters().quote_rows_committed,
             "session window closed"
         );
+        self.tell_ws_held(market, Vec::new());
         self.session = None;
         self.hot_view = None;
         self.tape_view = None;
@@ -1393,6 +1584,40 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
         });
     }
     targets
+}
+
+/// The tape's targets without the desk's claims, and the desk tickers the
+/// socket granted (module doc, "The desk"): the runner's REST tape follows
+/// the runner's (and the operator's) demand only — a desk claim is the live
+/// view's to fetch — while an instrument the runner also demands stays on the
+/// tape through its own claim. `desk` indexes `demands`.
+pub fn runner_tape_targets(
+    hot: &HotSet,
+    demands: &[Demand],
+    desk: &[usize],
+    update: &HotUpdate,
+) -> (Vec<TapeTarget>, Vec<String>) {
+    let tape_demands: Vec<Demand> = demands
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !desk.contains(i))
+        .map(|(_, demand)| demand.clone())
+        .collect();
+    let mut held: Vec<String> = desk
+        .iter()
+        .filter_map(|i| demands.get(*i))
+        .map(|demand| demand.instrument_id.as_str().to_string())
+        .filter(|ticker| {
+            update
+                .allocation
+                .subscribed
+                .iter()
+                .any(|s| s.instrument_id.as_str() == ticker)
+        })
+        .collect();
+    held.sort();
+    held.dedup();
+    (tape_targets(hot, &tape_demands, update), held)
 }
 
 /// Commits one REST tape batch (`crate::tape`): bars into the tape's own
@@ -1539,6 +1764,39 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
     );
     let mut control = control_channel();
     let started_at_ns = wall_clock_ns()?;
+    let live = match &options.live {
+        Some(rest) => {
+            let api = KisRest::new(&credentials, rest)?;
+            let config = LiveConfig {
+                state_dir: options.state_dir.clone(),
+                markets: options.markets.clone(),
+                us_venues: options.us_venues.clone(),
+                calendars: LiveCalendars {
+                    kr: Some(kr.clone()),
+                    us: Some(us.clone()),
+                },
+            };
+            let (inputs, inputs_rx) = mpsc::channel(256);
+            let (view_tx, view) = watch::channel(LiveView::default());
+            let (shutdown, shutdown_rx) = watch::channel(false);
+            let handle = tokio::spawn(crate::live::watch::run(
+                api,
+                config,
+                inputs_rx,
+                view_tx,
+                shutdown_rx,
+            ));
+            tracing::info!(rate = rest.rate_per_sec, "live view watch started");
+            Some(LiveLink {
+                inputs,
+                view,
+                shutdown,
+                handle: Some(handle),
+                fault: None,
+            })
+        }
+        None => None,
+    };
     let mut collector = Collector {
         options,
         credentials,
@@ -1563,6 +1821,11 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         tape_view: None,
         fault: None,
         printed: None,
+        live,
+        ui: Vec::new(),
+        ui_ws: BTreeMap::new(),
+        ui_forwarded: BTreeMap::new(),
+        ui_forwarded_at: None,
     };
     loop {
         let now = wall_clock_ns()?;
@@ -1582,11 +1845,16 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
                 Served::WindowEnded => continue,
             }
         }
+        collector.check_live().await;
         collector.publish(false)?;
-        let wait = collector.plan.next.as_ref().map_or(IDLE_RECHECK, |next| {
+        let mut wait = collector.plan.next.as_ref().map_or(IDLE_RECHECK, |next| {
             let until = u64::try_from(next.start_ns.saturating_sub(now)).unwrap_or(0);
             Duration::from_nanos(until).min(IDLE_RECHECK)
         });
+        if collector.live.is_some() {
+            // The live view's standing reaches the snapshot between windows too.
+            wait = wait.min(LIVE_PUBLISH_IDLE);
+        }
         tokio::select! {
             request = control.recv() => match request {
                 Some(Control::Health) => collector.publish(true)?,
@@ -1597,6 +1865,14 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
     }
     collector.lifecycle = "DRAINING";
     collector.publish(false)?;
+    if let Some(mut link) = collector.live.take() {
+        let _ = link.shutdown.send(true);
+        if let Some(handle) = link.handle.take() {
+            // Marks the watched rows idle; bounded so a stuck call cannot hold
+            // the stop.
+            let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
+        }
+    }
     collector.lifecycle = "STOPPED";
     collector.publish(true)?;
     Ok(())

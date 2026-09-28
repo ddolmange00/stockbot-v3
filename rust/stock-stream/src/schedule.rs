@@ -162,7 +162,7 @@ pub fn window_on(
 /// A market's verdict on one date: open (and whether early), closed, or
 /// unknown. Asked at local noon, which no zone transition and no session
 /// boundary touches.
-fn verdict(
+pub(crate) fn verdict(
     calendar: &dyn MarketCalendar,
     date: NaiveDate,
 ) -> Result<Option<Option<bool>>, StreamError> {

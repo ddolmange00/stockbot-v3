@@ -658,12 +658,29 @@ struct InstrumentAggregator {
     tr_id: &'static str,
 }
 
+/// An instrument's last print as the socket carried it — the desk's live
+/// price (`crate::live`), never a bar: the session policy that keeps an
+/// auction or extended-hours print out of the `S1` bars does not apply to
+/// "what did it last trade at".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastPrint {
+    /// Price, raw.
+    pub price: i64,
+    /// Its scale.
+    pub price_scale: u8,
+    /// The print's market time.
+    pub occurred_at_ns: i64,
+    /// When the frame was processed.
+    pub received_ns: i64,
+}
+
 /// The frame pipeline.
 #[derive(Debug)]
 pub struct Pipeline {
     config: PipelineConfig,
     aggregators: BTreeMap<String, InstrumentAggregator>,
     quotes: BTreeMap<String, CanonicalQuote>,
+    prints: BTreeMap<String, LastPrint>,
     quote_seconds: QuoteSeconds,
     dedup: DedupStore,
     sequence: SeqTracker,
@@ -695,6 +712,7 @@ impl Pipeline {
             sequence,
             aggregators: BTreeMap::new(),
             quotes: BTreeMap::new(),
+            prints: BTreeMap::new(),
             quote_seconds: QuoteSeconds::default(),
             pending: Vec::new(),
             pending_since_ns: None,
@@ -715,6 +733,11 @@ impl Pipeline {
     /// Latest book for an instrument, if one has been published.
     pub fn latest_quote(&self, instrument_id: &InstrumentId) -> Option<&CanonicalQuote> {
         self.quotes.get(instrument_id.as_str())
+    }
+
+    /// Last print of an instrument, if one arrived (see [`LastPrint`]).
+    pub fn latest_print(&self, instrument_id: &str) -> Option<LastPrint> {
+        self.prints.get(instrument_id).copied()
     }
 
     /// Instruments with a live book, sorted.
@@ -1021,6 +1044,7 @@ impl Pipeline {
                     return Ok(0);
                 };
                 self.counters.trades = self.counters.trades.saturating_add(1);
+                self.note_print(&trade, now_ns);
                 self.push_trade(&trade, frame.price().scale(), TRADE_TR_ID, now_ns)
             }
             KisRecord::OverseasTrade(frame) => {
@@ -1048,6 +1072,7 @@ impl Pipeline {
                     return Ok(0);
                 };
                 self.counters.trades = self.counters.trades.saturating_add(1);
+                self.note_print(&trade, now_ns);
                 self.push_trade(&trade, frame.price_scale(), OVERSEAS_TRADE_TR_ID, now_ns)
             }
             KisRecord::NxtTrade(_) => {
@@ -1310,6 +1335,26 @@ impl Pipeline {
             entry.aggregator.heartbeat(event_ns, now_ns)?;
         }
         Ok(())
+    }
+
+    /// Keeps the newest print per instrument (an older one arriving late
+    /// does not replace it).
+    fn note_print(&mut self, trade: &Trade, now_ns: i64) {
+        let price = trade.price();
+        let print = LastPrint {
+            price: price.raw(),
+            price_scale: price.scale(),
+            occurred_at_ns: trade.occurred_at_ns(),
+            received_ns: now_ns,
+        };
+        let key = trade.instrument_id().as_str();
+        match self.prints.get_mut(key) {
+            Some(held) if held.occurred_at_ns > print.occurred_at_ns => {}
+            Some(held) => *held = print,
+            None => {
+                self.prints.insert(key.to_string(), print);
+            }
+        }
     }
 
     fn push_trade(

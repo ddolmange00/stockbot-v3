@@ -1,0 +1,41 @@
+//! The desk's live view: the instrument a person opens is fetched, cached
+//! briefly and followed while it is watched — every session, labelled.
+//!
+//! ```text
+//!  desk /ws/v1 {"type":"watch"} ─▶ stock-surface serve ─▶ <state-dir>/ui_demand.v1.json (lease)
+//!                                                                │
+//!     stock-stream (supervised) ◀────────────────────────────────┘
+//!       ├ HotSet: ON_DEMAND_UI claim — a socket slot only when no trading claim wants it (IN-0065)
+//!       └ live::watch: KIS REST (own pacer) ─▶ <state-dir>/live_view.v1.sqlite (short-lived cache)
+//!                                                                │ seq poll
+//!     stock-surface serve ◀──────────────────────────────────────┘ ─▶ /ws/v1 {"type":"live"} ─▶ chart
+//! ```
+//!
+//! | module | what it decides |
+//! |---|---|
+//! | [`session`] | which session a minute is (`DAY`/`PRE`/`REGULAR`/`AFTER`) and which venue feeds it |
+//! | [`demand`] | `ui_demand.v1`: what the desk asks for, as a lease |
+//! | [`fetch`] | the KIS calls and what their answers state |
+//! | [`store`] | `live_view.v1`: the cache the desk reads |
+//! | [`watch`] | when each call is made |
+//!
+//! # A view, not a record
+//!
+//! Nothing here is the lake and nothing here reaches the runner: the extended
+//! sessions' minutes and the forming minute exist only in the cache, which
+//! forgets an instrument hours after nobody watches it. The runner's facts —
+//! the socket's regular-session `S1` bars and the REST tape's `M1` bars of its
+//! own HOT demand — are untouched by a desk demand: the tape never polls a
+//! desk-only instrument, and a desk claim on the socket is the allocator's
+//! lowest rank.
+
+pub mod demand;
+pub mod fetch;
+pub mod session;
+pub mod store;
+pub mod watch;
+
+pub use demand::{UI_DEMAND_FILE, UiDemandDocument, UiDemandEntry, UiWatch};
+pub use session::DisplaySession;
+pub use store::{LIVE_STORE_FILE, LiveReader, LiveStore};
+pub use watch::{LiveCalendars, LiveConfig, LiveInput, LiveView, LiveWatch};
