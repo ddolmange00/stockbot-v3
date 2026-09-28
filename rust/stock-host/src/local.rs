@@ -806,8 +806,30 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             let _ = observe(&mut host, &deployment, now);
             slow_section(kind, "host_observe", observe_started);
         }
-        // At most one local command per tick; a control flood cannot starve lease/IPC.
-        if let Ok(command) = input.try_recv() {
+        // Every queued HEALTH probe is answered by one snapshot, then at most
+        // one other local command per tick: a control flood cannot starve
+        // lease/IPC. Taking one command of any kind per tick left the
+        // supervisor's 500 ms probes queueing behind a slow loop (1-10 s steps,
+        // 2026-09-28): the bounded queue filled, the stdin thread stopped
+        // reading, the pipe filled, and stockctl's blocking write to this
+        // stdin held its whole main loop — no health, no restarts.
+        let mut health_asked = false;
+        let mut next = None;
+        while let Ok(command) = input.try_recv() {
+            if matches!(command, Command::Control(Request::Health)) {
+                health_asked = true;
+            } else {
+                next = Some(command);
+                break;
+            }
+        }
+        if health_asked {
+            match host.request(Request::Health, now) {
+                Ok(snapshot) => output.publish(serde_json::to_string(&snapshot)?),
+                Err(_) => eprintln!("control request refused"),
+            }
+        }
+        if let Some(command) = next {
             match command {
                 Command::Control(Request::Reconcile { .. }) => {
                     eprintln!("use stock-human HumanCommand for audited reconciliation");

@@ -186,6 +186,13 @@ struct Managed {
     fault: Option<String>,
     unrecognised_output: u64,
     last_health: Option<Instant>,
+    /// A `HEALTH` probe written and not yet answered by a snapshot line. No
+    /// second probe is written while one is outstanding (until it is
+    /// `health_stale_after_ms` old): a probe only asks for a document, and a
+    /// child whose loop is slow reads its stdin slowly — 500 ms probes behind
+    /// 1-10 s steps (2026-09-28) filled its control queue and then the pipe,
+    /// and the blocking write held this supervisor's whole loop.
+    probe_outstanding: Option<Instant>,
     /// `STOP` has been written to this child. Nothing else is written to its
     /// stdin afterwards: a health probe racing the child's shutdown reads back
     /// as a closing pipe (`os error 232`) and would be recorded as a fault the
@@ -239,6 +246,7 @@ impl Managed {
             fault: None,
             unrecognised_output: 0,
             last_health: None,
+            probe_outstanding: None,
             stop_requested: false,
             closing_write: None,
             restart_at: None,
@@ -290,6 +298,7 @@ impl Managed {
         self.snapshot = None;
         self.last_snapshot_ns = None;
         self.last_health = None;
+        self.probe_outstanding = None;
         self.lines = Some(lines);
         self.running = Some(Running { child, stdin });
         // A fresh child accepts controls again, whatever its predecessor was told.
@@ -310,6 +319,7 @@ impl Managed {
                 }
                 self.snapshot = Some(value);
                 self.last_snapshot_ns = Some(now_ns);
+                self.probe_outstanding = None;
             }
             // COMMON_TRUTH replies and anything else are not health.
             Ok(_) | Err(_) => self.unrecognised_output += 1,
@@ -850,8 +860,15 @@ impl Supervisor {
     /// `health_stale` after `health_stale_after_ms`.
     fn request_health(&mut self) {
         let interval = Duration::from_millis(self.config.health_interval_ms);
+        let unanswered = Duration::from_millis(self.config.health_stale_after_ms);
         for service in &mut self.services {
             if service.running.is_none() {
+                continue;
+            }
+            if service
+                .probe_outstanding
+                .is_some_and(|at| at.elapsed() < unanswered)
+            {
                 continue;
             }
             if service
@@ -859,6 +876,7 @@ impl Supervisor {
                 .is_none_or(|at| at.elapsed() >= interval)
             {
                 service.last_health = Some(Instant::now());
+                service.probe_outstanding = service.last_health;
                 service.send(&Request::Health);
             }
         }
