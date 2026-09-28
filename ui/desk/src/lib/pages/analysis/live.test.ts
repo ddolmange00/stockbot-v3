@@ -1,0 +1,146 @@
+import { describe, expect, it } from 'vitest';
+import type { ChartData } from '../../data/instrument';
+import { mergeLiveBars, parseLiveMessage, type LiveBar, type LiveMessage } from '../../data/live';
+import { extendedRuns } from './chartPrimitives';
+import { withLive } from './liveChart';
+import { tvSymbol, tvWidgetUrl } from './TradingViewChart.svelte';
+
+
+function chart(over: Partial<ChartData> = {}): ChartData {
+  return {
+    market: 'KR',
+    symbol: '005930',
+    tf: 'M1',
+    basis: 'COMMITTED_INTRADAY_BAR',
+    bars: [
+      { date: '2026-09-28', time: '09:00', open: '100', high: '100', low: '100', close: '100', volume: 1, turnover: null, quality: 'HEALTHY' },
+      { date: '2026-09-28', time: '09:01', open: '101', high: '101', low: '101', close: '101', volume: 1, turnover: null, quality: 'HEALTHY' },
+    ],
+    bars_blank_reason: null,
+    completeness: 'COMPLETE',
+    pending_months: [],
+    completeness_blank_reason: null,
+    bar_count: 2,
+    total_count: 2,
+    last_trade_date: '2026-09-28',
+    as_of_blank_reason: null,
+    received_at: null,
+    months_read: [],
+    unread: [],
+    schema_versions: [],
+    id_schemes: [],
+    timeframes: [],
+    timezone: 'Asia/Seoul',
+    sessions: ['REGULAR', 'REGULAR'],
+    row_ts: [1000, 1060],
+    row_sources: ['LAKE', 'LIVE'],
+    forming_last: false,
+    session_rule: null,
+    overlays: null,
+    ...over,
+  };
+}
+
+const bar = (ts: number, close: string, session: LiveBar['session'] = 'REGULAR', complete = true): LiveBar => ({
+  ts,
+  date: '2026-09-28',
+  time: '09:02',
+  open: close,
+  high: close,
+  low: close,
+  close,
+  volume: 5,
+  session,
+  complete,
+});
+
+function message(over: Partial<LiveMessage> = {}): LiveMessage {
+  return { market: 'KR', symbol: '005930', timezone: 'Asia/Seoul', listing: null, watch: null, watch_blank_reason: null, quote: null, day_bar: null, bars: [], reload: false, ...over };
+}
+
+describe('live view', () => {
+  it('parses the server live message and refuses another shape', () => {
+    const raw = {
+      type: 'live',
+      market: 'KR',
+      symbol: '005930',
+      timezone: 'Asia/Seoul',
+      listing: null,
+      watch: { state: 'LIVE', tier: 'REST', session: 'AFTER', venue: 'UN', detail: null, watched_since: null, first_price_ms: 178, cached_dates: ['2026-09-28'], updated_at: null },
+      watch_blank_reason: null,
+      quote: {
+        session: 'AFTER', venue: 'UN', source: 'KIS_REST', price: '270000', prev_close: '285500', change: '-15500', change_pct: -5.43,
+        day_open: null, day_high: null, day_low: null, day_volume: 1, bid: '269500', ask: '270000', bid_size: 1, ask_size: 2,
+        quoted_at: null, price_received_at: null, book_received_at: null,
+      },
+      day_bar: null,
+      columns: ['trade_date', 'local_time', 'open', 'high', 'low', 'close', 'volume', 'session', 'complete', 'ts'],
+      bars: [['2026-09-28', '19:59', '270000', '270000', '269500', '270000', 94996, 'AFTER', true, 1790593140]],
+      reload: false,
+    };
+    const msg = parseLiveMessage(raw);
+    expect(msg.quote?.change_pct).toBe(-5.43);
+    expect(msg.bars[0]).toMatchObject({ session: 'AFTER', ts: 1790593140, complete: true });
+    expect(() => parseLiveMessage({ ...raw, bars: [['x']] })).toThrow();
+    expect(() => parseLiveMessage({ ...raw, columns: ['trade_date'] })).toThrow();
+  });
+
+  it('merges pushed minutes by start: the forming minute is replaced by the finished one', () => {
+    const held = mergeLiveBars([], [bar(1120, '1', 'REGULAR', false)]);
+    const next = mergeLiveBars(held, [bar(1120, '2'), bar(1180, '3', 'REGULAR', false)]);
+    expect(next.map((b) => [b.ts, b.close, b.complete])).toEqual([
+      [1120, '2', true],
+      [1180, '3', false],
+    ]);
+  });
+
+  it('appends live minutes after the server bars and replaces only cache rows', () => {
+    const data = chart();
+    const live = message();
+    const view = withLive(data, live, [bar(1000, '999'), bar(1060, '150'), bar(1120, '102', 'AFTER', false)], true);
+    // 09:00 is the lake's (kept), 09:01 was the cache's (replaced), 09:02 appended and forming.
+    expect(view.bars.map((b) => b.close)).toEqual(['100', '150', '102']);
+    expect(view.sessions).toEqual(['REGULAR', 'REGULAR', 'AFTER']);
+    expect(view.times).toEqual([1000, 1060, 1120]);
+    expect(view.formingLast).toBe(true);
+    expect(view.appended).toBe(1);
+    // Extended sessions off: the after-market minute stays out.
+    expect(withLive(data, live, [bar(1120, '102', 'AFTER')], false).bars).toHaveLength(2);
+    // A minute before the server's last is not inserted (overlays are aligned by index).
+    expect(withLive(data, live, [bar(500, '1')], true).bars).toHaveLength(2);
+    // Another instrument's message changes nothing.
+    expect(withLive(data, message({ symbol: '000660' }), [bar(1120, '1')], true).bars).toHaveLength(2);
+  });
+
+  it('shows the regular session forming daily bar from the provider day values', () => {
+    const daily = chart({
+      tf: 'D1',
+      bars: [{ date: '2026-09-25', open: '1', high: '1', low: '1', close: '1', volume: 1, turnover: null, quality: 'HEALTHY' }],
+      sessions: null,
+      row_ts: null,
+      row_sources: null,
+    });
+    const view = withLive(daily, message({ day_bar: { trade_date: '2026-09-28', open: '2', high: '3', low: '1', close: '2', volume: null } }), [], true);
+    expect(view.bars.at(-1)).toMatchObject({ date: '2026-09-28', close: '2' });
+    expect(view.formingLast).toBe(true);
+    expect(view.formingVolumeUnknown).toBe(true);
+  });
+
+  it('shades runs of extended sessions only', () => {
+    expect(extendedRuns(['PRE', 'PRE', 'REGULAR', null, 'AFTER', 'AFTER', 'DAY'])).toEqual([
+      { from: 0, to: 1, session: 'PRE' },
+      { from: 4, to: 5, session: 'AFTER' },
+      { from: 6, to: 6, session: 'DAY' },
+    ]);
+  });
+
+  it('maps a US listing to the TradingView symbol and builds the widget address', () => {
+    expect(tvSymbol('AAPL', 'NAS')).toBe('NASDAQ:AAPL');
+    expect(tvSymbol('KO', 'NYS')).toBe('NYSE:KO');
+    expect(tvSymbol('XYZ', null)).toBe('XYZ');
+    const url = tvWidgetUrl('NASDAQ:AAPL', '1');
+    expect(url.startsWith('https://www.tradingview-widget.com/embed-widget/advanced-chart/?locale=kr#')).toBe(true);
+    expect(JSON.parse(decodeURIComponent(url.split('#')[1])).symbol).toBe('NASDAQ:AAPL');
+  });
+});
+

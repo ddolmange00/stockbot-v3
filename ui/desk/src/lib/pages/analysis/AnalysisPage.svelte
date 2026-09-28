@@ -5,10 +5,14 @@
    * 시장은 주소(= 검색 결과의 analysis_market)가 정하고 UI 는 추정하지 않는다. 종목 이름은 종목 사전(Worker) → 서버 사전 조인 → 분석 정본 순.
    * 화면은 값을 만들지 않는다: 없는 값은 서버 사유·공백 줄. 머리 = 이름 · 코드 · 거래소 · 섹터 · 마지막 일봉 종가와 등락(서버 차트 값) ·
    * 러너 좌표 한 줄. 차트 시간틀(일봉 · 5분 · 1분)은 페이지가 들고, 요약은 늘 일봉 값을 읽는다.
+   * 실시간(§19): 페이지가 열려 있는 동안 이 종목을 수집기에 요청한다(`watchLive` — 닫으면 거둔다). 머리의 현재가·등락은 수집기
+   * 캐시 값(서버 10진 문자열, 등락 = 서버가 전일 종가로 계산)이고, 없으면 마지막 일봉 종가다.
    */
   import { untrack } from 'svelte';
   import type { DictionaryEntry } from '../../data/contracts';
-  import { desk, lookupSymbol, type LookupResult } from '../../data/client.svelte';
+  import { desk, lookupSymbol, watchLive, type LookupResult } from '../../data/client.svelte';
+  import { SESSION_LABEL, type Session } from '../../data/live';
+  import { chartPrefs } from './chartPrefs.svelte';
   import { isMarket, type ChartTf, type InstrumentSection, type InstrumentRequest } from '../../data/instrument';
   import { currentError, describeError } from '../../data/protocol';
   import { kstStamp } from '../../format';
@@ -79,7 +83,17 @@
       tf = 'D1';
     }
   });
-  const intradayReq = $derived(mkt && symbol && tf !== 'D1' && (tab === 'overview' || tab === 'chart') ? { kind: 'chart' as const, market: mkt, symbol, tf } : null);
+  const intradayReq = $derived(
+    mkt && symbol && tf !== 'D1' && (tab === 'overview' || tab === 'chart') ? { kind: 'chart' as const, market: mkt, symbol, tf, ext: chartPrefs.ext } : null,
+  );
+  // 이 종목을 보는 동안 수집기가 받아 온다(현재가·분봉·장외 세션) — 다른 종목이나 페이지를 떠나면 거둔다.
+  $effect(() => {
+    const m = mkt;
+    const s = symbol;
+    if (!m || !s) return;
+    return watchLive(m, s, 2);
+  });
+  const liveQuote = $derived(desk.live && desk.live.market === mkt && desk.live.symbol === symbol ? desk.live.quote : null);
   const botReq = $derived(mkt && symbol ? { kind: 'bot' as const, market: mkt, symbol } : null);
 
   $effect(() => head.set(headReq));
@@ -215,7 +229,12 @@
           {#if ref === null && !displayName}<span class="note">{dictFailure ?? '종목 사전에 없음'}</span>{/if}
         </p>
         <p class="px-line">
-          {#if lastBar}
+          {#if liveQuote?.price}
+            <span class="px tnum" use:tip={'수집기가 KIS 에서 받은 현재가(실시간 보기) — 등락은 전일 종가 대비'}>{priceText(liveQuote.price)}</span>
+            {#if liveQuote.change_pct !== null}<span class="chg tnum" class:up={liveQuote.change_pct > 0} class:down={liveQuote.change_pct < 0}>{signedPct(liveQuote.change_pct)}</span>{/if}
+            <span class="dim tnum">{liveQuote.session ? SESSION_LABEL[liveQuote.session as Session] : '장 닫힘'}{liveQuote.price_received_at ? ` · ${kstStamp(liveQuote.price_received_at, now.minute)}` : ''}</span>
+          {/if}
+          {#if lastBar && !liveQuote?.price}
             <span class="px tnum">{priceText(lastBar.close)}</span>
             {#if lastChange !== null}<span class="chg tnum" class:up={lastChange > 0} class:down={lastChange < 0}>{signedPct(lastChange)}</span>{/if}
             <span class="dim tnum">{lastBar.date.slice(5, 7)}.{lastBar.date.slice(8, 10)} 종가{#if field(snap?.value ?? null, 'price_currency')} · {field(snap?.value ?? null, 'price_currency')}{/if}</span>

@@ -13,6 +13,7 @@
  * - FIXTURE 모드는 개발 빌드(import.meta.env.DEV)에서만 — 운영 번들에는 예제 코드가 들어가지 않고, 네트워크 실패를
  *   예제로 대체하는 경로도 없다.
  */
+import { parseLiveError, parseLiveMessage } from './live';
 import { parseDiscover, parseScreener, parseWatchlist } from './discover';
 import {
   fieldPath,
@@ -508,6 +509,39 @@ function refetchAll(): void {
   for (const id of TOPIC_IDS) if (wanted(id)) void fetchTopic(id);
 }
 
+/** 실시간 보기로 보고 있는 종목(없으면 null) — 연결(hello)마다 다시 보낸다. */
+let watching: { market: 'KR' | 'US'; symbol: string; days: number } | null = null;
+
+function sendWatch(): void {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify(watching ? { type: 'watch', ...watching } : { type: 'unwatch' }));
+}
+
+/** `live` · `live_error` 메시지면 처리하고 true(무효화 메시지와 섞지 않는다 — seq 가 없다). */
+function onLiveMessage(raw: unknown): boolean {
+  if (typeof raw !== 'object' || raw === null) return false;
+  const type = (raw as { type?: unknown }).type;
+  if (type === 'live') {
+    try {
+      const msg = parseLiveMessage(raw);
+      if (watching && msg.market === watching.market && msg.symbol === watching.symbol) scope.postMessage({ t: 'live', msg });
+    } catch (e) {
+      postWs({ rejected: ws.rejected + 1 });
+      log('warn', `WS: 계약에 맞지 않는 실시간 메시지를 버림 — ${errorText(e)}`);
+    }
+    return true;
+  }
+  if (type === 'live_error') {
+    try {
+      scope.postMessage({ t: 'liveError', error: parseLiveError(raw) });
+    } catch (e) {
+      log('warn', `WS: 실시간 오류 메시지 해석 실패 — ${errorText(e)}`);
+    }
+    return true;
+  }
+  return false;
+}
+
 function onSocketMessage(data: unknown): void {
   const now = Date.now();
   if (typeof data !== 'string') {
@@ -517,7 +551,9 @@ function onSocketMessage(data: unknown): void {
   }
   let msg: ReturnType<typeof parseWsMessage>;
   try {
-    msg = parseWsMessage(JSON.parse(data));
+    const raw: unknown = JSON.parse(data);
+    if (onLiveMessage(raw)) return;
+    msg = parseWsMessage(raw);
   } catch (e) {
     postWs({ rejected: ws.rejected + 1, lastMessageAt: now });
     log('warn', `WS: 계약에 맞지 않는 메시지를 버림 — ${errorText(e)}`);
@@ -526,6 +562,8 @@ function onSocketMessage(data: unknown): void {
   const plan = planWsMessage(ws.seq, msg, (topic) => runtime[topic].env?.snapshot_id ?? null);
   if (msg.type === 'hello') {
     wsAttempt = 0;
+    // 새 연결 — 보고 있던 종목을 다시 알린다(서버는 연결마다 따로 센다).
+    if (watching) sendWatch();
     postWs({
       seq: plan.seq,
       helloMs: Math.round(performance.now() - wsStartedAt),
@@ -941,6 +979,16 @@ scope.addEventListener('message', (event) => {
       break;
     case 'warm-dictionary':
       warmDictionary();
+      break;
+    case 'watch':
+      watching = { market: m.market, symbol: m.symbol, days: m.days };
+      sendWatch();
+      break;
+    case 'unwatch':
+      if (watching) {
+        watching = null;
+        sendWatch();
+      }
       break;
     case 'search':
       void search(m.id, m.q, m.limit);

@@ -398,6 +398,8 @@ fn waiting(watcher: &Watcher, dir: &Path) -> String {
         "type": "live",
         "market": watcher.market.code(),
         "symbol": watcher.symbol,
+        "timezone": market_tz(watcher.market).name(),
+        "listing": null,
         "watch": null,
         "watch_blank_reason": format!(
             "수집기 실시간 캐시 없음 — {} (수집기가 아직 요청을 받지 않았거나 꺼져 있음)",
@@ -405,6 +407,7 @@ fn waiting(watcher: &Watcher, dir: &Path) -> String {
         ),
         "quote": null,
         "day_bar": null,
+        "columns": LIVE_BAR_COLUMNS,
         "bars": [],
         "reload": false,
     })
@@ -502,9 +505,10 @@ fn watch_value(row: &WatchRow) -> Value {
     })
 }
 
-/// One minute as the chart's intraday row plus its session and whether it is
-/// still forming: `[trade_date, local_time, open, high, low, close, volume,
-/// session, complete]`.
+/// One minute as the chart's intraday row plus its session, whether it is
+/// still forming and its start instant (Unix seconds — the chart's time
+/// axis): `[trade_date, local_time, open, high, low, close, volume, session,
+/// complete, ts]`.
 pub fn bar_row(bar: &StoredBar) -> Value {
     let b = &bar.bar;
     let local = local_datetime(b.ts_ns, market_tz(b.market));
@@ -519,11 +523,12 @@ pub fn bar_row(bar: &StoredBar) -> Value {
         b.volume,
         b.session.code(),
         b.complete,
+        b.ts_ns.div_euclid(1_000_000_000),
     ])
 }
 
 /// The columns of a live message's `bars`.
-pub const LIVE_BAR_COLUMNS: [&str; 9] = [
+pub const LIVE_BAR_COLUMNS: [&str; 10] = [
     "trade_date",
     "local_time",
     "open",
@@ -533,7 +538,22 @@ pub const LIVE_BAR_COLUMNS: [&str; 9] = [
     "volume",
     "session",
     "complete",
+    "ts",
 ];
+
+/// The US listing exchange a venue belongs to (`BAQ` → `NAS`, …); `None`
+/// for a KR venue.
+fn listing(market: MarketId, venue: Option<&str>) -> Option<&'static str> {
+    if market != MarketId::Us {
+        return None;
+    }
+    match venue? {
+        "NAS" | "BAQ" => Some("NAS"),
+        "NYS" | "BAY" => Some("NYS"),
+        "AMS" | "BAA" => Some("AMS"),
+        _ => None,
+    }
+}
 
 fn build(
     reader: &LiveReader,
@@ -566,6 +586,12 @@ fn build(
         "market": watcher.market.code(),
         "symbol": watcher.symbol,
         "timezone": market_tz(watcher.market).name(),
+        "listing": listing(
+            watcher.market,
+            row.as_ref()
+                .and_then(|r| r.venue.as_deref())
+                .or(quote.as_ref().map(|q| q.quote.venue.as_str())),
+        ),
         "watch": row.as_ref().map_or(Value::Null, watch_value),
         "watch_blank_reason": if row.is_none() { json!("수집기가 이 종목 요청을 아직 받지 않음(최대 1초)") } else { Value::Null },
         "quote": quote.as_ref().map_or(Value::Null, quote_value),
@@ -695,6 +721,10 @@ mod tests {
         assert_eq!(message["day_bar"]["close"], "270000");
         assert_eq!(message["bars"][0][7], "AFTER");
         assert_eq!(message["bars"][0][8], false);
+        assert_eq!(
+            message["bars"][0][9],
+            (now - 60_000_000_000) / 1_000_000_000
+        );
         assert!(other.receiver.try_recv().is_err(), "not the other client's");
         // Nothing new: nothing sent.
         assert_eq!(live.step(now), 0);

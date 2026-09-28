@@ -55,7 +55,10 @@
 //! day/pre/after). A minute the lake holds is the lake's; the cache fills
 //! only what the lake does not. Every row is labelled: `sessions[]`
 //! (`DAY`/`PRE`/`REGULAR`/`AFTER`, [`SESSION_RULE`]), `row_sources[]`
-//! (`LAKE`/`LIVE`) and `forming_last` (the newest minute is still forming).
+//! (`LAKE`/`LIVE`), `row_ts[]` (the bar's start, Unix seconds — a US day-market
+//! minute's `trade_date` is the next day's, so the date and time columns
+//! alone do not order the rows) and `forming_last` (the newest minute is
+//! still forming).
 //! The overlays are computed over the served series as it is. The daily
 //! bars stay the regular session's (`ext` is ignored there).
 //!
@@ -1234,12 +1237,14 @@ fn read_intraday(
     let mut labels: Vec<String> = Vec::with_capacity(series.len() - from);
     let mut sessions: Vec<Value> = Vec::with_capacity(series.len() - from);
     let mut sources: Vec<&'static str> = Vec::with_capacity(series.len() - from);
+    let mut stamps: Vec<i64> = Vec::with_capacity(series.len() - from);
     for m in &series[from..] {
         let local = local_datetime(m.row.ts_ns, tz);
         let minute = local.format("%H:%M").to_string();
         labels.push(format!("{} {minute}", m.trade_date));
         sessions.push(m.session.map_or(Value::Null, |s| json!(s)));
         sources.push(m.source.code());
+        stamps.push(m.row.ts_ns.div_euclid(1_000_000_000));
         let r = &m.row;
         let scale = i64::from(r.scale);
         rows.push(json!([
@@ -1299,6 +1304,7 @@ fn read_intraday(
             "rows_blank_reason": rows_blank,
             "sessions": sessions,
             "row_sources": sources,
+            "row_ts": stamps,
             "forming_last": forming_last,
             "session_rule": SESSION_RULE,
             "extended": {

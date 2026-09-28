@@ -63,7 +63,7 @@ export type InstrumentSection = (typeof SECTIONS)[number];
 /** 요청 때 읽는 네 모델의 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
 export type InstrumentRequest =
   | { kind: 'overview'; market: RuntimeMarket; symbol: string; section: InstrumentSection }
-  | { kind: 'chart'; market: RuntimeMarket; symbol: string; tf?: ChartTf }
+  | { kind: 'chart'; market: RuntimeMarket; symbol: string; tf?: ChartTf; ext?: boolean }
   | { kind: 'bot'; market: RuntimeMarket; symbol: string }
   | { kind: 'quick'; market: RuntimeMarket; symbol: string };
 
@@ -79,6 +79,8 @@ export function instrumentPath(req: InstrumentRequest): string {
       return `/api/v1/instrument?${q}`;
     case 'chart':
       if (req.tf && req.tf !== 'D1') q.set('tf', req.tf);
+      // 분봉 = 수집기 캐시의 장외 세션(프리·애프터·주간거래)까지(서버 `ext=1`). 일봉은 늘 정규장.
+      if (req.tf && req.tf !== 'D1' && req.ext) q.set('ext', '1');
       return `/api/v1/instrument/chart?${q}`;
     case 'bot':
       return `/api/v1/runtime/instrument?${q}`;
@@ -821,6 +823,16 @@ export interface ChartData {
   timeframes: Timeframe[];
   /** 분봉 응답의 시장 시간대(IANA) — 일봉은 null. */
   timezone: string | null;
+  /** 분봉 행마다 세션(DAY·PRE·REGULAR·AFTER) — 옛 서버·일봉은 null. */
+  sessions: (string | null)[] | null;
+  /** 분봉 행마다 봉 시작(유닉스 초) — 시간 축(미장 주간거래 봉은 거래일이 다음 날이라 날짜·시각 열만으로는 순서가 안 선다). */
+  row_ts: number[] | null;
+  /** 분봉 행마다 원천(LAKE · LIVE). */
+  row_sources: string[] | null;
+  /** 마지막 분봉이 아직 형성 중인가. */
+  forming_last: boolean;
+  /** 서버가 적은 세션 규칙 한 줄(출처 메모). */
+  session_rule: string | null;
   /** 차트 경로의 겹침 값 — P-01 미니 차트·옛 서버면 null. */
   overlays: ChartOverlays | null;
 }
@@ -900,6 +912,11 @@ function parseChartBase(o: Obj, path: string): ChartData {
       id_schemes: strs('id_schemes'),
       timeframes: parseTimeframes(has(o, 'timeframes', path), `${path}.timeframes`),
       timezone: strOrNull(opt(o, 'timezone'), `${path}.timezone`),
+      sessions: opt(o, 'sessions') === null ? null : list(opt(o, 'sessions'), `${path}.sessions`, (v, p) => strOrNull(v, p)),
+      row_ts: opt(o, 'row_ts') === null ? null : list(opt(o, 'row_ts'), `${path}.row_ts`, (v, p) => num(v, p)),
+      row_sources: opt(o, 'row_sources') === null ? null : list(opt(o, 'row_sources'), `${path}.row_sources`, (v, p) => str(v, p)),
+      forming_last: opt(o, 'forming_last') === true,
+      session_rule: strOrNull(opt(o, 'session_rule'), `${path}.session_rule`),
       overlays: null,
     };
 }

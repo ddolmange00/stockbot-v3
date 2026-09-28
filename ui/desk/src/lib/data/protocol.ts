@@ -41,6 +41,7 @@ import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope
 import type { InstrumentEnvelope, InstrumentRequest } from './instrument';
 import type { DetailEnvelope, DetailRequest } from './candidateDetail';
 import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
+import type { LiveError, LiveMessage } from './live';
 
 /**
  * 구독 주제. `path` = §14·§15 GET 경로, `ws` = `/ws/v1` invalidate 의 topic 값(health 는 주제가 아니라 주기 조회).
@@ -311,7 +312,10 @@ export type ToWorker =
   | { t: 'instrument'; id: number; req: InstrumentRequest }
   | { t: 'detail'; id: number; req: DetailRequest }
   | { t: 'relations'; id: number; req: RelationsRequest }
-  | { t: 'field'; id: number; req: FieldRequest };
+  | { t: 'field'; id: number; req: FieldRequest }
+  /** 실시간 보기 — 이 종목을 보는 동안(`/ws/v1` watch, 재연결 때 다시 보낸다). */
+  | { t: 'watch'; market: 'KR' | 'US'; symbol: string; days: number }
+  | { t: 'unwatch' };
 
 export type FromWorker =
   | { t: 'health'; state: TopicWire<HealthEnvelope> }
@@ -355,6 +359,8 @@ export type FromWorker =
   | { t: 'detail'; id: number; outcome: DetailOutcome }
   | { t: 'relations'; id: number; outcome: RelationsOutcome }
   | { t: 'field'; id: number; outcome: FieldOutcome }
+  | { t: 'live'; msg: LiveMessage }
+  | { t: 'liveError'; error: LiveError }
   | { t: 'log'; level: 'warn' | 'error'; message: string };
 
 /** 리포트 본문 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */

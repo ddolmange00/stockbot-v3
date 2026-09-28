@@ -29,19 +29,41 @@
 
 <script lang="ts">
   /**
-   * 캔들 차트(캔버스) — 서버 봉을 그대로 그린다(§5.4 A1 · 차트 탭 · P-01 미니 · 후보 미니).
-   * 한국 관례 색(상승 빨강 · 하락 파랑), 마지막 종가 점선 + 축 태그, 서버 레벨 선 + 오른쪽 이름표, 거래량 막대, 공시 핀.
+   * 캔들 차트 — TradingView Lightweight Charts(Apache-2.0, 로고 표시 유지)로 서버 봉을 그대로 그린다(§5.4 A1 · 차트 탭 · P-01 미니 · 후보 미니).
+   * 한국 관례 색(상승 빨강 · 하락 파랑), 마지막 종가 점선 + 축 태그, 서버 레벨 선 + 이름표, 거래량 막대, 공시 핀.
    * 겹침(이동평균 · 볼린저 · 매물대 · 스윙 지지/저항 · 52주 고저)은 서버 `overlays` 값만 그린다 — 화면이 지표를 계산하지 않는다.
-   * 상호작용(interactive) — 확대 범위에 맞춰 가격 축·거래량·겹침이 같은 창으로 다시 그려진다:
-   * - PC: 휠 = 커서 기준 확대/축소(트랙패드 가로 = 이동) · 드래그 = 이동 · 더블클릭 = 처음 범위 · 봉 위 = 십자선 + 그 봉의 시고저종·거래량·등락률.
-   * - 터치: 두 손가락 = 핀치 확대(중심 기준, 중심이 움직이면 함께 이동) · 한 손가락 가로 = 이동 · 세로 = 페이지 스크롤(빼앗지 않음 —
-   *   첫 움직임의 방향으로 판정하고 가로일 때만 preventDefault) · 탭/길게 누르기 = 십자선(길게 누른 채 끌면 따라감) · 두 번 탭 = 처음 범위.
-   * - 기간 단추(일봉 3개월·6개월·1년·전체 / 분봉 1일·3일·5일·전체) — 서버 봉의 날짜로 센 봉 수만큼 보인다.
-   * - 레벨 위 = `onlevel`. 차트·판독줄 글자는 선택되지 않고, 길게 누르기 메뉴(복사·찾아보기)를 띄우지 않는다.
+   * 장외 세션(프리·애프터·주간거래) 봉 구간은 배경을 칠한다(서버 `sessions` 값). 마지막 봉이 형성 중이면 속을 비운다.
+   * 실시간: 같은 종목·시간틀(`resetKey`)에서 마지막 봉만 바뀌거나 한 봉이 붙으면 `series.update` 로 그 봉만 고친다(보던 확대 범위 유지).
+   * 상호작용(interactive) — 휠·드래그·핀치·두 번 누르기(처음 범위)는 라이브러리, 봉 위 = 판독줄·툴팁, 기간 단추 = 보이는 봉 수.
    */
   import { onMount } from 'svelte';
+  import {
+    CandlestickSeries,
+    ColorType,
+    CrosshairMode,
+    HistogramSeries,
+    LineSeries,
+    LineStyle,
+    TickMarkType,
+    createChart,
+    createSeriesMarkers,
+    type CandlestickData,
+    type HistogramData,
+    type IChartApi,
+    type IPriceLine,
+    type ISeriesApi,
+    type ISeriesMarkersPluginApi,
+    type LineData,
+    type MouseEventParams,
+    type SeriesMarker,
+    type Time,
+    type UTCTimestamp,
+    type WhitespaceData,
+  } from 'lightweight-charts';
   import type { Bar, ChartOverlays } from '../../data/instrument';
-  import { PERIOD_LABEL, clampWindow, decimals, gestureAxis, panEnd, periodSpan, periodsFor, plotBars, priceRange, ticks, zoomWindow, type Period } from './chart';
+  import { SESSION_LABEL, type Session } from '../../data/live';
+  import { PERIOD_LABEL, clampWindow, decimals, periodSpan, periodsFor, type Period } from './chart';
+  import { SessionBands, VolumeProfile, extendedRuns } from './chartPrimitives';
   import { priceText } from './view';
 
   let {
@@ -54,6 +76,12 @@
     label,
     overlays = null,
     show = {},
+    sessions = null,
+    times = null,
+    timezone = null,
+    formingLast = false,
+    formingVolumeUnknown = false,
+    resetKey = null,
     onlevel,
     onmark,
   }: {
@@ -66,76 +94,43 @@
     label: string;
     overlays?: ChartOverlays | null;
     show?: OverlayShow;
+    /** 봉마다 세션(분봉) — 장외 구간 음영. */
+    sessions?: readonly (string | null)[] | null;
+    /** 봉마다 시작 시각(유닉스 초, 분봉) — 없으면 거래일·시각 글자로. */
+    times?: readonly number[] | null;
+    /** 분봉 축 글자의 시간대(IANA). */
+    timezone?: string | null;
+    /** 마지막 봉이 형성 중. */
+    formingLast?: boolean;
+    /** 형성 중인 봉의 거래량을 공급자가 주지 않았다(판독줄 "—"). */
+    formingVolumeUnknown?: boolean;
+    /** 이 값이 바뀌면(다른 종목·시간틀) 처음 보기로 — 같으면 확대 범위를 지킨다. 없으면 봉이 바뀔 때마다 처음 보기로. */
+    resetKey?: string | null;
     onlevel?: (key: string | null) => void;
     onmark?: (id: string) => void;
   } = $props();
 
-  const AXIS_W = 72;
-  const DATE_H = 18;
-
   let host: HTMLDivElement;
-  let canvas: HTMLCanvasElement;
-  let width = $state(0);
-  const plot = $derived(plotBars(bars));
-  // 축 글자 자릿수 — 서버 자릿수를 넘지 않고, 1 이상 가격은 둘째 자리까지(미장 4자리 원값은 판독줄·툴팁).
+  let box: HTMLDivElement;
+  let chart: IChartApi | null = null;
+  let candles: ISeriesApi<'Candlestick'> | null = null;
+  let volume: ISeriesApi<'Histogram'> | null = null;
+  let maSeries = new Map<number, ISeriesApi<'Line'>>();
+  let bbSeries: ISeriesApi<'Line'>[] = [];
+  let priceLines: IPriceLine[] = [];
+  let markers: ISeriesMarkersPluginApi<Time> | null = null;
+  const bands = new SessionBands();
+  const profile = new VolumeProfile();
+  let palette: ReturnType<typeof colors> | null = null;
+
   const digits = $derived(Math.min(decimals(bars), Math.abs(Number(bars.at(-1)?.close ?? 0)) >= 1 ? 2 : 4));
   const fmt = $derived(new Intl.NumberFormat('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
-  // 보이는 창 — 끝(end, 봉 번호 다음)과 폭(span). 휠·핀치의 작은 변화가 반올림에 먹히지 않게 소수로 누적한다(그릴 때 정수 봉).
-  let end = $state(Number.POSITIVE_INFINITY);
-  let span = $state(120);
+
   let hover = $state<number | null>(null);
-  let pointerY = $state<number | null>(null);
   let pointerX = $state(0);
+  let plotW = $state(0);
+  let range = $state<{ from: number; to: number } | null>(null);
   let hoverLevel: string | null = null;
-
-  $effect(() => {
-    // 봉이 바뀌면(다른 종목·시간틀) 처음 보기로.
-    void bars;
-    end = Number.POSITIVE_INFINITY;
-    span = initialSpan;
-    hover = null;
-  });
-
-  const view = $derived(clampWindow(plot.length, Number.isFinite(end) ? end : plot.length, span));
-  const visible = $derived(plot.slice(view.from, view.to));
-  // 참고 선(지지·저항·52주 고저) — 보이는 봉 가까이 있을 때만 축에 넣는다(priceRange `near`).
-  const nearLevels = $derived.by(() => {
-    const out: number[] = [];
-    if (overlays && show.swings && overlays.swings) {
-      for (const p of [overlays.swings.support, overlays.swings.resistance]) if (p !== null) out.push(Number(p));
-    }
-    if (overlays && show.range && overlays.range_52w) {
-      for (const p of [overlays.range_52w.high, overlays.range_52w.low]) if (p !== null) out.push(Number(p));
-    }
-    return out.filter((n) => Number.isFinite(n));
-  });
-  // 볼린저 = 보이는 창 안의 값만(확대 범위와 같은 봉).
-  const extraLevels = $derived.by(() => {
-    const out: number[] = [];
-    if (overlays && show.bollinger && overlays.bollinger) {
-      for (let i = view.from; i < view.to; i++) {
-        const u = overlays.bollinger.upper[i];
-        const l = overlays.bollinger.lower[i];
-        if (u !== null && u !== undefined) out.push(u);
-        if (l !== null && l !== undefined) out.push(l);
-      }
-    }
-    return out.filter((n) => Number.isFinite(n));
-  });
-  const levelPrices = $derived([...levels.map((l) => Number(l.price)).filter((n) => Number.isFinite(n)), ...extraLevels]);
-  const range = $derived(priceRange(visible, levelPrices, nearLevels));
-  const volH = $derived(interactive ? Math.round(height * 0.16) : Math.round(height * 0.18));
-  const priceH = $derived(height - volH - DATE_H);
-  const plotW = $derived(Math.max(0, width - AXIS_W));
-  const step = $derived(visible.length ? plotW / visible.length : 0);
-
-  function y(price: number): number {
-    return 4 + (1 - (price - range.lo) / (range.hi - range.lo || 1)) * (priceH - 8);
-  }
-
-  function priceAt(py: number): number {
-    return range.lo + (1 - (py - 4) / (priceH - 8)) * (range.hi - range.lo);
-  }
 
   function colors() {
     const s = getComputedStyle(host);
@@ -157,6 +152,13 @@
     };
   }
 
+  function alpha(color: string, a: number): string {
+    const hex = /^#([0-9a-f]{6})$/i.exec(color);
+    if (!hex) return color;
+    const n = parseInt(hex[1], 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+
   function toneColor(c: ReturnType<typeof colors>, tone: Level['tone']): string {
     return tone === 'entry' ? c.accent : tone === 'stop' ? c.warn : tone === 'target' ? c.ok : c.ink2;
   }
@@ -166,351 +168,252 @@
     return b.time ? `${b.date.slice(5, 7)}.${b.date.slice(8, 10)} ${b.time}` : b.date;
   }
 
-  function hline(ctx: CanvasRenderingContext2D, price: number, color: string, dash: number[], text: string | null, align: 'left' | 'right' = 'right') {
-    if (!Number.isFinite(price) || price < range.lo || price > range.hi) return;
-    const ly = Math.round(y(price)) + 0.5;
-    ctx.save();
-    ctx.setLineDash(dash);
-    ctx.strokeStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(0, ly);
-    ctx.lineTo(plotW, ly);
-    ctx.stroke();
-    if (text) {
-      const tx = align === 'right' ? plotW - 4 : 4;
-      const w = ctx.measureText(text).width;
-      ctx.fillStyle = getComputedStyle(host).getPropertyValue('--bg').trim() || '#0b0b0c';
-      ctx.globalAlpha = 0.78;
-      ctx.fillRect(align === 'right' ? tx - w - 3 : tx - 3, ly - 15, w + 6, 14);
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = color;
-      ctx.textAlign = align;
-      ctx.fillText(text, tx, ly - 8);
-    }
-    ctx.restore();
-  }
-
-  function series(ctx: CanvasRenderingContext2D, values: readonly (number | null)[], color: string, widthPx = 1.25) {
-    ctx.save();
-    // 확대한 창의 가격 축 밖으로 나간 선(예: 긴 이동평균)은 가격 칸 안에서 자른다 — 날짜 축·거래량 칸을 넘지 않게.
-    ctx.beginPath();
-    ctx.rect(0, 0, plotW, priceH);
-    ctx.clip();
-    ctx.strokeStyle = color;
-    ctx.lineWidth = widthPx;
-    ctx.beginPath();
-    let open = false;
-    for (let i = view.from; i < view.to; i++) {
-      const v = values[i];
-      if (v === null || v === undefined || !Number.isFinite(v)) {
-        open = false;
+  /** 봉 i 의 시각 — 일봉 = 거래일 글자, 분봉 = 서버 유닉스 초(없으면 시장 현지 벽시계를 UTC 로 본 초). 오름차순을 지킨다. */
+  function axisTimes(list: readonly Bar[], ts: readonly number[] | null): Time[] {
+    const out: Time[] = [];
+    let prev = -Infinity;
+    for (let i = 0; i < list.length; i++) {
+      const b = list[i];
+      if (!b.time) {
+        out.push(b.date as Time);
         continue;
       }
-      const x = (i - view.from) * step + step / 2;
-      const py = y(v);
-      if (open) ctx.lineTo(x, py);
-      else ctx.moveTo(x, py);
-      open = true;
+      let t = ts?.[i];
+      if (t === undefined || t === null || !Number.isFinite(t)) {
+        const [y, m, d] = b.date.split('-').map(Number);
+        const [hh, mm] = b.time.split(':').map(Number);
+        t = Date.UTC(y, m - 1, d, hh, mm) / 1000;
+      }
+      // 같은 초·거꾸로 된 행은 1초 뒤로(라이브러리는 오름차순만 받는다 — 서버 행 순서는 그대로).
+      if (t <= prev) t = prev + 1;
+      prev = t;
+      out.push(t as UTCTimestamp);
     }
-    ctx.stroke();
-    ctx.restore();
+    return out;
   }
 
-  function draw() {
-    if (!canvas || width <= 0) return;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    const c = colors();
-    ctx.font = `11px ${c.mono}`;
-    ctx.textBaseline = 'middle';
-    // 격자 + 가격 축
-    for (const t of ticks(range.lo, range.hi, interactive ? 5 : 3)) {
-      const ty = Math.round(y(t)) + 0.5;
-      ctx.strokeStyle = c.line;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, ty);
-      ctx.lineTo(plotW, ty);
-      ctx.stroke();
-      ctx.fillStyle = c.ink3;
-      ctx.textAlign = 'left';
-      ctx.fillText(fmt.format(t), plotW + 6, ty);
+  const zone = $derived(times && times.length ? (timezone ?? 'UTC') : 'UTC');
+  const dayFmt = $derived(new Intl.DateTimeFormat('ko-KR', { timeZone: zone, month: '2-digit', day: '2-digit' }));
+  const minuteFmt = $derived(new Intl.DateTimeFormat('ko-KR', { timeZone: zone, hour: '2-digit', minute: '2-digit', hour12: false }));
+
+  function timeText(t: Time): string {
+    if (typeof t === 'string') return t;
+    if (typeof t === 'number') {
+      const d = new Date(t * 1000);
+      return `${dayFmt.format(d)} ${minuteFmt.format(d)}`;
     }
-    // 매물대(가격대별 거래량) — 봉 뒤에 오른쪽에서 왼쪽으로
-    const vp = overlays?.volume_profile;
-    if (show.profile && vp?.bins?.length) {
-      const maxShare = Math.max(...vp.bins.map((b) => b.share), 1e-9);
-      const maxW = plotW * 0.24;
-      vp.bins.forEach((b, i) => {
-        const top = y(b.hi);
-        const bottom = y(b.lo);
-        if (bottom < 0 || top > priceH) return;
-        const w = (b.share / maxShare) * maxW;
-        ctx.fillStyle = i === vp.poc_index ? c.ink2 : c.ink3;
-        ctx.globalAlpha = i === vp.poc_index ? 0.34 : 0.18;
-        ctx.fillRect(plotW - w, top + 0.5, w, Math.max(1, bottom - top - 1));
-      });
-      ctx.globalAlpha = 1;
+    return `${t.year}-${String(t.month).padStart(2, '0')}-${String(t.day).padStart(2, '0')}`;
+  }
+
+  function tickText(t: Time, type: TickMarkType): string | null {
+    if (typeof t !== 'number') return null;
+    const d = new Date(t * 1000);
+    return type === TickMarkType.Time || type === TickMarkType.TimeWithSeconds ? minuteFmt.format(d) : dayFmt.format(d);
+  }
+
+  // ── 데이터 ──
+  let held: { key: string | null; times: Time[]; candles: CandlestickData<Time>[]; sessions: string } = { key: null, times: [], candles: [], sessions: '' };
+
+  function candlePoint(b: Bar, time: Time, forming: boolean, c: ReturnType<typeof colors>): CandlestickData<Time> {
+    const o = Number(b.open);
+    const cl = Number(b.close);
+    const point: CandlestickData<Time> = { time, open: o, high: Number(b.high), low: Number(b.low), close: cl };
+    if (forming) {
+      // 형성 중인 봉 = 속을 비운 캔들.
+      const col = cl >= o ? c.up : c.down;
+      point.color = alpha(col, 0.12);
+      point.borderColor = col;
+      point.wickColor = col;
     }
-    // 볼린저
-    const bb = overlays?.bollinger;
-    if (show.bollinger && bb) {
-      ctx.save();
-      ctx.setLineDash([2, 3]);
-      series(ctx, bb.upper, c.ink3, 1);
-      series(ctx, bb.lower, c.ink3, 1);
-      ctx.restore();
-      series(ctx, bb.mid, c.line2, 1);
-    }
-    // 거래량
-    const vMax = Math.max(1, ...visible.map((b) => b.v));
-    const body = Math.max(1, Math.min(12, step * 0.7));
-    visible.forEach((b, i) => {
-      const x = i * step + step / 2;
-      const upBar = b.c >= b.o;
-      ctx.fillStyle = upBar ? c.up : c.down;
-      ctx.globalAlpha = 0.35;
-      const vh = (b.v / vMax) * (volH - 4);
-      ctx.fillRect(x - body / 2, priceH + DATE_H + volH - vh, body, vh);
-      ctx.globalAlpha = 1;
-      // 캔들
-      ctx.strokeStyle = upBar ? c.up : c.down;
-      ctx.beginPath();
-      ctx.moveTo(Math.round(x) + 0.5, y(b.h));
-      ctx.lineTo(Math.round(x) + 0.5, y(b.l));
-      ctx.stroke();
-      const top = y(Math.max(b.o, b.c));
-      const bh = Math.max(1, y(Math.min(b.o, b.c)) - top);
-      ctx.fillRect(x - body / 2, top, body, bh);
-    });
-    // 이동평균
-    if (show.ma && overlays) {
-      for (const m of overlays.ma) series(ctx, m.values, MA_COLORS[m.window] ?? c.ink2);
-    }
-    // 날짜 축
-    ctx.fillStyle = c.ink3;
-    const dateY = priceH + DATE_H / 2;
-    if (visible.length) {
-      const n = interactive ? Math.max(2, Math.min(6, Math.floor(plotW / 110))) : 2;
-      const picks = [...new Set(Array.from({ length: n }, (_, k) => Math.round((k * (visible.length - 1)) / (n - 1))))];
-      picks.forEach((i, k) => {
-        ctx.textAlign = k === 0 ? 'left' : k === picks.length - 1 ? 'right' : 'center';
-        ctx.fillText(barLabel(visible[i].bar), Math.min(Math.max(i * step + step / 2, 0), plotW), dateY);
-      });
-    }
-    // 공시 핀
-    const index = new Map(visible.map((b, i) => [b.bar.date, i]));
-    for (const m of marks) {
-      const i = index.get(m.date);
-      if (i === undefined) continue;
-      const x = i * step + step / 2;
-      const py = y(visible[i].h) - 8;
-      ctx.fillStyle = c.accent;
-      ctx.beginPath();
-      ctx.moveTo(x, py + 5);
-      ctx.lineTo(x - 4, py - 2);
-      ctx.lineTo(x + 4, py - 2);
-      ctx.closePath();
-      ctx.fill();
-    }
-    // 스윙 고저 점 + 가장 가까운 지지·저항
-    const sw = overlays?.swings;
-    if (show.swings && sw) {
-      // 서버 봉 이름표 = 일봉 "YYYY-MM-DD" · 분봉 "YYYY-MM-DD HH:MM".
-      const dates = new Map(visible.map((b, i) => [b.bar.time ? `${b.bar.date} ${b.bar.time}` : b.bar.date, i]));
-      for (const p of sw.pivots ?? []) {
-        const i = p.date === null ? undefined : dates.get(p.date);
-        if (i === undefined) continue;
-        const x = i * step + step / 2;
-        const price = Number(p.price);
-        ctx.fillStyle = c.ink2;
-        ctx.beginPath();
-        if (p.kind === 'HIGH') {
-          const py = y(price) - 6;
-          ctx.moveTo(x, py + 4);
-          ctx.lineTo(x - 3.5, py - 2);
-          ctx.lineTo(x + 3.5, py - 2);
-        } else {
-          const py = y(price) + 6;
-          ctx.moveTo(x, py - 4);
-          ctx.lineTo(x - 3.5, py + 2);
-          ctx.lineTo(x + 3.5, py + 2);
+    return point;
+  }
+
+  function volumePoint(b: Bar, time: Time, c: ReturnType<typeof colors>): HistogramData<Time> {
+    return { time, value: b.volume, color: alpha(Number(b.close) >= Number(b.open) ? c.up : c.down, 0.35) };
+  }
+
+  function sameCandle(a: CandlestickData<Time> | undefined, b: CandlestickData<Time> | undefined): boolean {
+    return !!a && !!b && a.time === b.time && a.open === b.open && a.high === b.high && a.low === b.low && a.close === b.close && a.color === b.color;
+  }
+
+  function showLast(span: number) {
+    if (!chart) return;
+    const n = bars.length;
+    const w = clampWindow(n, n, span);
+    chart.timeScale().setVisibleLogicalRange({ from: w.from - 0.5, to: w.to - 0.5 + (interactive ? 2 : 0.5) });
+  }
+
+  function applyData() {
+    if (!chart || !candles || !volume || !palette) return;
+    const c = palette;
+    const t = axisTimes(bars, times);
+    const n1 = bars.length;
+    const forming = (i: number) => formingLast && i === n1 - 1;
+    const prev = held.candles;
+    const n0 = prev.length;
+    const sameView = resetKey !== null && held.key === resetKey;
+    const sessionKey = sessions && sessions.length === n1 ? sessions.join() : '';
+    // 실시간 한 봉: 앞 봉들이 그대로이고 마지막 봉만 바뀌었거나 한 봉이 붙었다 → 그 봉만(나머지 봉·겹침 값은 그대로).
+    if (sameView && n0 > 0 && (n1 === n0 || n1 === n0 + 1) && held.times[n0 - 1] === t[n0 - 1]) {
+      const before = n0 >= 2 ? candlePoint(bars[n0 - 2], t[n0 - 2], forming(n0 - 2), c) : null;
+      if (!before || sameCandle(prev[n0 - 2], before)) {
+        const next = prev.slice();
+        for (let i = n0 - 1; i < n1; i++) {
+          const point = candlePoint(bars[i], t[i], forming(i), c);
+          if (i < n0 && sameCandle(prev[i], point)) continue;
+          candles.update(point);
+          volume.update(volumePoint(bars[i], t[i], c));
+          next[i] = point;
         }
-        ctx.closePath();
-        ctx.fill();
+        const sessionsMoved = sessionKey !== held.sessions;
+        held = { key: resetKey, times: t, candles: next, sessions: sessionKey };
+        if (sessionsMoved || n1 !== n0) applyBands();
+        if (n1 !== n0) applyMarkers();
+        return;
       }
-      if (sw.support !== null) hline(ctx, Number(sw.support), c.ok, [6, 3], `지지 ${priceText(sw.support)}`, 'left');
-      if (sw.resistance !== null) hline(ctx, Number(sw.resistance), c.crit, [6, 3], `저항 ${priceText(sw.resistance)}`, 'left');
     }
-    // 52주 고저
-    const r52 = overlays?.range_52w;
-    if (show.range && r52) {
-      if (r52.high !== null) hline(ctx, Number(r52.high), c.ink2, [1, 3], `52주 고 ${priceText(r52.high)}`, 'left');
-      if (r52.low !== null) hline(ctx, Number(r52.low), c.ink2, [1, 3], `52주 저 ${priceText(r52.low)}`, 'left');
-    }
-    // 서버 레벨
-    for (const l of levels) hline(ctx, Number(l.price), toneColor(c, l.tone), [4, 3], l.label);
-    // 마지막 종가 점선 + 축 태그
-    const last = visible.at(-1);
-    if (last) {
-      const ly = Math.round(y(last.c)) + 0.5;
-      ctx.setLineDash([4, 3]);
-      ctx.strokeStyle = c.ink2;
-      ctx.beginPath();
-      ctx.moveTo(0, ly);
-      ctx.lineTo(plotW, ly);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = c.ink;
-      ctx.fillRect(plotW + 2, ly - 8, AXIS_W - 4, 16);
-      ctx.fillStyle = c.bg;
-      ctx.textAlign = 'left';
-      ctx.fillText(priceText(last.bar.close), plotW + 6, ly);
-    }
-    ctx.setLineDash([]);
-    // 십자선(봉 세로선 + 포인터 가격 가로선과 축 태그)
-    if (interactive && hover !== null && hover >= 0 && hover < visible.length) {
-      const x = Math.round(hover * step + step / 2) + 0.5;
-      ctx.strokeStyle = c.ink3;
-      ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, priceH + DATE_H + volH);
-      ctx.stroke();
-      if (pointerY !== null && pointerY >= 0 && pointerY <= priceH) {
-        const py = Math.round(pointerY) + 0.5;
-        ctx.beginPath();
-        ctx.moveTo(0, py);
-        ctx.lineTo(plotW, py);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = c.ink2;
-        ctx.fillRect(plotW + 2, py - 8, AXIS_W - 4, 16);
-        ctx.fillStyle = c.bg;
-        ctx.textAlign = 'left';
-        ctx.fillText(fmt.format(priceAt(pointerY)), plotW + 6, py);
-      }
-      ctx.setLineDash([]);
-    }
+    const next = bars.map((b, i) => candlePoint(b, t[i], forming(i), c));
+    const keep = sameView ? chart.timeScale().getVisibleLogicalRange() : null;
+    candles.setData(next);
+    volume.setData(bars.map((b, i) => volumePoint(b, t[i], c)));
+    if (keep) chart.timeScale().setVisibleLogicalRange(keep);
+    else showLast(initialSpan);
+    held = { key: resetKey, times: t, candles: next, sessions: sessionKey };
+    applyOverlays();
+    applyMarkers();
+    applyBands();
   }
 
-  $effect(() => {
-    // 그림에 쓰는 값이 바뀔 때마다 한 번 그린다.
-    void [visible, levels, marks, width, height, hover, pointerY, range, overlays, show.ma, show.bollinger, show.profile, show.swings, show.range];
-    draw();
-  });
-
-  onMount(() => {
-    const ro = new ResizeObserver((entries) => {
-      width = Math.floor(entries[0].contentRect.width);
+  function lineData(values: readonly (number | null)[], t: Time[]): (LineData<Time> | WhitespaceData<Time>)[] {
+    return t.map((time, i) => {
+      const v = values[i];
+      return v === null || v === undefined || !Number.isFinite(v) ? { time } : { time, value: v };
     });
-    ro.observe(host);
-    // 휠 확대와 가로 터치 이동은 기본 동작(페이지 스크롤)을 막아야 해서 수동(passive 아님)으로 건다.
-    // 터치는 Touch Events 로만 다룬다(포인터 이벤트는 마우스·펜) — 방향 판정 전에는 기본 동작을 막지 않아 세로 스크롤이 산다.
-    const opts = { passive: false } as const;
-    const touched = () => (lastTouchAt = performance.now());
-    host.addEventListener('touchstart', touched, { passive: true });
-    host.addEventListener('contextmenu', oncontextmenu);
-    canvas.addEventListener('wheel', onwheel, opts);
-    canvas.addEventListener('touchstart', ontouchstart, opts);
-    canvas.addEventListener('touchmove', ontouchmove, opts);
-    canvas.addEventListener('touchend', ontouchend, opts);
-    canvas.addEventListener('touchcancel', ontouchcancel);
-    // iOS Safari 의 페이지 확대 제스처(핀치) — 차트 위에서는 차트 확대로만 쓴다.
-    const nogesture = (e: Event) => e.preventDefault();
-    canvas.addEventListener('gesturestart', nogesture, opts);
-    // 손가락으로 띄운 십자선은 차트 바깥을 누르면 닫는다.
-    const outside = (e: PointerEvent) => {
-      if (touchHover && !host.contains(e.target as Node)) clearHover();
-    };
-    document.addEventListener('pointerdown', outside, true);
-    return () => {
-      ro.disconnect();
-      host.removeEventListener('touchstart', touched);
-      host.removeEventListener('contextmenu', oncontextmenu);
-      canvas.removeEventListener('wheel', onwheel);
-      canvas.removeEventListener('touchstart', ontouchstart);
-      canvas.removeEventListener('touchmove', ontouchmove);
-      canvas.removeEventListener('touchend', ontouchend);
-      canvas.removeEventListener('touchcancel', ontouchcancel);
-      canvas.removeEventListener('gesturestart', nogesture);
-      document.removeEventListener('pointerdown', outside, true);
-      if (press) clearTimeout(press);
-    };
-  });
-
-  // ── 상호작용 ──
-  let drag: { x: number; end: number; moved: boolean } | null = null;
-  /** 십자선이 손가락으로 띄워졌는가(바깥 누름으로 닫기 · 마우스 떠남으로는 닫지 않기). */
-  let touchHover = false;
-
-  function indexAt(clientX: number): number | null {
-    const r = canvas.getBoundingClientRect();
-    const x = clientX - r.left;
-    if (x < 0 || x > plotW || step <= 0) return null;
-    return Math.min(visible.length - 1, Math.floor(x / step));
   }
 
-  function point(clientX: number, clientY: number) {
-    const r = canvas.getBoundingClientRect();
-    pointerX = clientX - r.left;
-    pointerY = clientY - r.top;
-    hover = indexAt(clientX);
-  }
-
-  function clearHover() {
-    hover = null;
-    pointerY = null;
-    touchHover = false;
-  }
-
-  function markAt(clientX: number) {
-    if (!onmark) return;
-    const i = indexAt(clientX);
-    if (i === null) return;
-    const hit = marks.find((m) => m.date === visible[i]?.bar.date);
-    if (hit) onmark(hit.id);
-  }
-
-  /** 지금 창(소수) — 제스처는 시작 때의 창을 고정해 두고 그 기준으로 계산한다(누적 반올림 없음). */
-  function currentWindow() {
-    const total = plot.length;
-    const s = Math.max(Math.min(10, total), Math.min(total, span));
-    const e = Number.isFinite(end) ? Math.min(total, Math.max(s, end)) : total;
-    return { from: e - s, to: e };
-  }
-
-  /** 새 창을 전체 봉 안으로 자르고, 오른쪽 끝에 닿으면 "최근 따라가기"(end = ∞)로 둔다. */
-  function setWindow(nextEnd: number, nextSpan = span) {
-    const total = plot.length;
-    const s = Math.max(Math.min(10, total), Math.min(total, nextSpan));
-    const e = Math.min(total, Math.max(s, nextEnd));
-    span = s;
-    end = e >= total - 0.5 ? Number.POSITIVE_INFINITY : e;
-  }
-
-  function onpointerdown(e: PointerEvent) {
-    if (!interactive || e.pointerType === 'touch' || e.button !== 0) return;
-    drag = { x: e.clientX, end: currentWindow().to, moved: false };
-    canvas.setPointerCapture(e.pointerId);
-  }
-
-  function onpointermove(e: PointerEvent) {
-    if (!interactive || e.pointerType === 'touch') return;
-    if (drag && step > 0) {
-      if (Math.abs(e.clientX - drag.x) > 3) drag.moved = true;
-      if (drag.moved) setWindow(panEnd(drag.end, e.clientX - drag.x, step));
+  function applyOverlays() {
+    if (!chart || !candles || !palette) return;
+    const c = palette;
+    const t = held.times;
+    // 이동평균 — 창마다 한 선(서버 값, 창이 차기 전은 비움).
+    const wantMa = show.ma && overlays ? overlays.ma : [];
+    for (const [w, s] of maSeries) {
+      if (!wantMa.some((m) => m.window === w)) {
+        chart.removeSeries(s);
+        maSeries.delete(w);
+      }
     }
-    point(e.clientX, e.clientY);
-    if (onlevel) {
-      const r = canvas.getBoundingClientRect();
-      const py = e.clientY - r.top;
-      const near = levels.find((l) => Math.abs(y(Number(l.price)) - py) <= 4)?.key ?? null;
+    for (const m of wantMa) {
+      let s = maSeries.get(m.window);
+      if (!s) {
+        s = chart.addSeries(LineSeries, { color: MA_COLORS[m.window] ?? c.ink2, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        maSeries.set(m.window, s);
+      }
+      s.setData(lineData(m.values, t));
+    }
+    // 볼린저 — 위·아래 점선, 가운데 가는 선.
+    for (const s of bbSeries) chart.removeSeries(s);
+    bbSeries = [];
+    const bb = show.bollinger ? overlays?.bollinger : null;
+    if (bb) {
+      const add = (values: readonly (number | null)[], color: string, style: LineStyle) => {
+        const s = chart!.addSeries(LineSeries, { color, lineWidth: 1, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        s.setData(lineData(values, t));
+        bbSeries.push(s);
+      };
+      add(bb.upper, c.ink3, LineStyle.Dotted);
+      add(bb.lower, c.ink3, LineStyle.Dotted);
+      add(bb.mid, c.line2, LineStyle.Solid);
+    }
+    // 매물대.
+    const vp = show.profile ? overlays?.volume_profile : null;
+    profile.set(vp?.bins ?? [], vp?.poc_index ?? null, c.ink3, c.ink2);
+    // 수평선 — 스윙 지지·저항, 52주 고저, 서버 레벨.
+    for (const l of priceLines) candles.removePriceLine(l);
+    priceLines = [];
+    const line = (price: string | null, color: string, style: LineStyle, title: string) => {
+      const p = Number(price);
+      if (price === null || !Number.isFinite(p)) return;
+      priceLines.push(candles!.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: interactive, title }));
+    };
+    const sw = show.swings ? overlays?.swings : null;
+    if (sw) {
+      line(sw.support, c.ok, LineStyle.Dashed, `지지 ${sw.support !== null ? priceText(sw.support) : ''}`);
+      line(sw.resistance, c.crit, LineStyle.Dashed, `저항 ${sw.resistance !== null ? priceText(sw.resistance) : ''}`);
+    }
+    const r52 = show.range ? overlays?.range_52w : null;
+    if (r52) {
+      line(r52.high, c.ink2, LineStyle.SparseDotted, `52주 고 ${r52.high !== null ? priceText(r52.high) : ''}`);
+      line(r52.low, c.ink2, LineStyle.SparseDotted, `52주 저 ${r52.low !== null ? priceText(r52.low) : ''}`);
+    }
+    for (const l of levels) line(l.price, toneColor(c, l.tone), LineStyle.Dashed, l.label);
+  }
+
+  function applyMarkers() {
+    if (!candles || !palette) return;
+    const c = palette;
+    const t = held.times;
+    const out: SeriesMarker<Time>[] = [];
+    // 공시 핀 — 그 거래일의 첫 봉 위.
+    const firstOfDate = new Map<string, number>();
+    bars.forEach((b, i) => {
+      if (!firstOfDate.has(b.date)) firstOfDate.set(b.date, i);
+    });
+    for (const m of marks) {
+      const i = firstOfDate.get(m.date);
+      if (i !== undefined) out.push({ time: t[i], position: 'aboveBar', shape: 'arrowDown', color: c.accent, size: 1, id: `mark:${m.id}` });
+    }
+    // 확정 스윙 고저 — 서버 봉 이름표(일봉 "YYYY-MM-DD" · 분봉 "YYYY-MM-DD HH:MM")로 붙인다.
+    const sw = show.swings ? overlays?.swings : null;
+    if (sw?.pivots) {
+      const index = new Map(bars.map((b, i) => [b.time ? `${b.date} ${b.time}` : b.date, i]));
+      for (const p of sw.pivots) {
+        const i = p.date === null ? undefined : index.get(p.date);
+        if (i === undefined) continue;
+        out.push(
+          p.kind === 'HIGH'
+            ? { time: t[i], position: 'aboveBar', shape: 'arrowDown', color: c.ink2, size: 0.6 }
+            : { time: t[i], position: 'belowBar', shape: 'arrowUp', color: c.ink2, size: 0.6 },
+        );
+      }
+    }
+    out.sort((a, b) => (held.times.indexOf(a.time) - held.times.indexOf(b.time)));
+    if (!markers) markers = createSeriesMarkers(candles, out);
+    else markers.setMarkers(out);
+  }
+
+  function applyBands() {
+    if (!palette) return;
+    const c = palette;
+    const runs = sessions && sessions.length === bars.length ? extendedRuns(sessions) : [];
+    bands.set(
+      runs,
+      { PRE: alpha(c.accent, 0.07), AFTER: alpha(c.accent, 0.07), DAY: alpha(c.ok, 0.06) },
+      interactive ? { PRE: SESSION_LABEL.PRE, AFTER: SESSION_LABEL.AFTER, DAY: SESSION_LABEL.DAY } : {},
+      c.ink3,
+      `10px ${c.mono}`,
+    );
+  }
+
+  // ── 판독줄 · 툴팁 · 레벨 강조 · 핀 누름 ──
+  function onCrosshair(param: MouseEventParams<Time>) {
+    if (!param.point || param.logical === undefined || param.logical === null) {
+      hover = null;
+      if (hoverLevel !== null) {
+        hoverLevel = null;
+        onlevel?.(null);
+      }
+      return;
+    }
+    const i = Math.round(param.logical);
+    hover = i >= 0 && i < bars.length ? i : null;
+    pointerX = param.point.x;
+    if (onlevel && candles) {
+      const y = param.point.y;
+      const near = levels.find((l) => {
+        const ly = candles!.priceToCoordinate(Number(l.price));
+        return ly !== null && Math.abs(ly - y) <= 4;
+      })?.key ?? null;
       if (near !== hoverLevel) {
         hoverLevel = near;
         onlevel(near);
@@ -518,181 +421,115 @@
     }
   }
 
-  function onpointerup(e: PointerEvent) {
-    if (e.pointerType === 'touch') return;
-    const wasDrag = drag?.moved ?? false;
-    drag = null;
-    if (!wasDrag) markAt(e.clientX);
+  function onClick(param: MouseEventParams<Time>) {
+    if (!onmark || param.logical === undefined || param.logical === null) return;
+    const i = Math.round(param.logical);
+    const bar = bars[i];
+    if (!bar) return;
+    const hit = marks.find((m) => m.date === bar.date);
+    if (hit) onmark(hit.id);
   }
 
-  function onwheel(e: WheelEvent) {
-    if (!interactive || plot.length === 0) return;
-    e.preventDefault();
-    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-    const dx = e.deltaX * unit;
-    const dy = e.deltaY * unit;
-    const w = currentWindow();
-    if (Math.abs(dx) > Math.abs(dy)) {
-      // 트랙패드 가로 쓸기 = 이동(오른쪽으로 쓸면 최근 쪽) — 소수 봉으로 누적.
-      if (step > 0) setWindow(w.to + dx / step);
-      return;
-    }
-    // 커서 아래 봉을 고정한 채 확대/축소(휠 한 칸 ≈ 16%).
-    const z = zoomWindow(plot.length, w, fracAt(e.clientX), Math.exp(Math.max(-2, Math.min(2, dy * 0.0015))));
-    setWindow(z.end, z.span);
+  function onRange() {
+    const r = chart?.timeScale().getVisibleLogicalRange();
+    range = r ? { from: r.from, to: r.to } : null;
   }
 
-  // ── 터치 ──
-  type TouchMode =
-    | { kind: 'pending'; x: number; y: number; end: number }
-    | { kind: 'pan'; x: number; end: number }
-    | { kind: 'inspect' }
-    | { kind: 'pinch'; dist: number; frac: number; from: number; to: number; span: number }
-    | { kind: 'scroll' }
-    | { kind: 'done' };
-  let touchMode: TouchMode | null = null;
-  let press: ReturnType<typeof setTimeout> | null = null;
-  let lastTap: { t: number; x: number; y: number } | null = null;
-  const LONG_PRESS_MS = 350;
-
-  function fracAt(clientX: number): number {
-    const r = canvas.getBoundingClientRect();
-    return plotW > 0 ? (clientX - r.left) / plotW : 0.5;
-  }
-
-  function cancelPress() {
-    if (press) {
-      clearTimeout(press);
-      press = null;
-    }
-  }
-
-  function startPinch(e: TouchEvent) {
-    const [a, b] = [e.touches[0], e.touches[1]];
-    const w = currentWindow();
-    cancelPress();
-    clearHover();
-    touchMode = {
-      kind: 'pinch',
-      dist: Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)),
-      frac: fracAt((a.clientX + b.clientX) / 2),
-      from: w.from,
-      to: w.to,
-      span: w.to - w.from,
+  onMount(() => {
+    palette = colors();
+    const c = palette;
+    chart = createChart(box, {
+      autoSize: true,
+      layout: {
+        background: { type: ColorType.Solid, color: 'transparent' },
+        textColor: c.ink3,
+        fontFamily: c.mono,
+        fontSize: 11,
+        attributionLogo: true,
+      },
+      grid: { vertLines: { visible: false }, horzLines: { color: c.line } },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.06, bottom: interactive ? 0.2 : 0.22 } },
+      timeScale: {
+        borderVisible: false,
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: interactive ? 2 : 0,
+        minBarSpacing: 0.3,
+        tickMarkFormatter: (t: Time, type: TickMarkType) => tickText(t, type),
+      },
+      crosshair: interactive
+        ? {
+            mode: CrosshairMode.Normal,
+            vertLine: { color: c.ink3, style: LineStyle.Dashed, labelBackgroundColor: c.ink2 },
+            horzLine: { color: c.ink3, style: LineStyle.Dashed, labelBackgroundColor: c.ink2 },
+          }
+        : { mode: CrosshairMode.Hidden },
+      handleScroll: interactive ? { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false } : false,
+      handleScale: interactive ? { mouseWheel: true, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true } : false,
+      kineticScroll: { touch: true, mouse: false },
+      localization: {
+        locale: 'ko-KR',
+        priceFormatter: (p: number) => fmt.format(p),
+        timeFormatter: (t: Time) => timeText(t),
+      },
+    });
+    candles = chart.addSeries(CandlestickSeries, {
+      upColor: c.up,
+      downColor: c.down,
+      borderUpColor: c.up,
+      borderDownColor: c.down,
+      wickUpColor: c.up,
+      wickDownColor: c.down,
+      priceLineVisible: true,
+      priceLineStyle: LineStyle.Dashed,
+      priceLineColor: c.ink2,
+      lastValueVisible: true,
+    });
+    candles.attachPrimitive(bands);
+    candles.attachPrimitive(profile);
+    volume = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
+    chart.priceScale('vol').applyOptions({ scaleMargins: { top: interactive ? 0.84 : 0.86, bottom: 0 }, visible: false });
+    chart.subscribeCrosshairMove(onCrosshair);
+    chart.subscribeClick(onClick);
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+    const ro = new ResizeObserver((entries) => (plotW = Math.floor(entries[0].contentRect.width)));
+    ro.observe(box);
+    // 두 번 누르기 = 처음 범위(마지막 initialSpan 봉).
+    const reset = () => interactive && showLast(initialSpan);
+    box.addEventListener('dblclick', reset);
+    applyData();
+    return () => {
+      box.removeEventListener('dblclick', reset);
+      ro.disconnect();
+      chart?.remove();
+      chart = null;
+      candles = null;
+      volume = null;
+      markers = null;
+      maSeries = new Map();
+      bbSeries = [];
+      priceLines = [];
     };
-  }
+  });
 
-  function ontouchstart(e: TouchEvent) {
-    if (!interactive || plot.length === 0) return;
-    if (e.touches.length >= 2) {
-      e.preventDefault();
-      startPinch(e);
-      return;
-    }
-    const t = e.touches[0];
-    touchMode = { kind: 'pending', x: t.clientX, y: t.clientY, end: currentWindow().to };
-    cancelPress();
-    press = setTimeout(() => {
-      press = null;
-      if (touchMode?.kind !== 'pending') return;
-      // 길게 누르기 = 십자선을 띄우고 손가락을 따라가게(이때부터 스크롤·이동 없음).
-      touchMode = { kind: 'inspect' };
-      touchHover = true;
-      point(t.clientX, t.clientY);
-    }, LONG_PRESS_MS);
-  }
+  $effect(() => {
+    // 봉·세션·시각이 바뀌면 — 같은 보기(resetKey)면 바뀐 봉만, 아니면 전체.
+    void [bars, sessions, times, formingLast, resetKey];
+    applyData();
+  });
 
-  function ontouchmove(e: TouchEvent) {
-    const m = touchMode;
-    if (!interactive || !m) return;
-    if (e.touches.length >= 2) {
-      if (m.kind !== 'pinch') startPinch(e);
-      e.preventDefault();
-      const p = touchMode as Extract<TouchMode, { kind: 'pinch' }>;
-      const [a, b] = [e.touches[0], e.touches[1]];
-      const dist = Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY));
-      const z = zoomWindow(plot.length, { from: p.from, to: p.to }, p.frac, p.dist / dist, fracAt((a.clientX + b.clientX) / 2));
-      setWindow(z.end, z.span);
-      return;
-    }
-    const t = e.touches[0];
-    switch (m.kind) {
-      case 'pending': {
-        const axis = gestureAxis(t.clientX - m.x, t.clientY - m.y);
-        if (axis === 'pending') return;
-        cancelPress();
-        if (axis === 'y') {
-          // 세로 = 페이지 스크롤에 양보(기본 동작을 막지 않는다).
-          touchMode = { kind: 'scroll' };
-          return;
-        }
-        e.preventDefault();
-        clearHover();
-        touchMode = { kind: 'pan', x: m.x, end: m.end };
-        setWindow(panEnd(m.end, t.clientX - m.x, step));
-        return;
-      }
-      case 'pan':
-        e.preventDefault();
-        setWindow(panEnd(m.end, t.clientX - m.x, step));
-        return;
-      case 'inspect':
-        e.preventDefault();
-        point(t.clientX, t.clientY);
-        return;
-      case 'pinch':
-      case 'scroll':
-      case 'done':
-        if (m.kind !== 'scroll') e.preventDefault();
-        return;
-    }
-  }
+  $effect(() => {
+    void [overlays, levels, marks, show.ma, show.bollinger, show.profile, show.swings, show.range];
+    applyOverlays();
+    applyMarkers();
+  });
 
-  function ontouchend(e: TouchEvent) {
-    const m = touchMode;
-    cancelPress();
-    if (!interactive || !m) return;
-    if (e.touches.length > 0) {
-      // 핀치에서 한 손가락만 뗐다 — 남은 손가락으로 튀지 않게 다 뗄 때까지 무시.
-      touchMode = { kind: 'done' };
-      return;
-    }
-    touchMode = null;
-    if (m.kind !== 'pending' && m.kind !== 'inspect') return;
-    // 탭(또는 길게 누른 뒤 뗌) — 뒤따르는 합성 마우스 이벤트·확대를 막는다.
-    e.preventDefault();
-    const t = e.changedTouches[0];
-    if (m.kind === 'pending') {
-      const now = performance.now();
-      if (lastTap && now - lastTap.t < 320 && Math.hypot(t.clientX - lastTap.x, t.clientY - lastTap.y) < 30) {
-        lastTap = null;
-        reset();
-        clearHover();
-        return;
-      }
-      lastTap = { t: now, x: t.clientX, y: t.clientY };
-      touchHover = true;
-      point(t.clientX, t.clientY);
-      markAt(t.clientX);
-    }
-  }
+  $effect(() => {
+    chart?.applyOptions({ localization: { locale: 'ko-KR', priceFormatter: (p: number) => fmt.format(p), timeFormatter: (t: Time) => timeText(t) } });
+    candles?.applyOptions({ priceFormat: { type: 'price', precision: digits, minMove: 10 ** -digits } });
+  });
 
-  function ontouchcancel() {
-    cancelPress();
-    touchMode = null;
-  }
-
-  function reset() {
-    end = Number.POSITIVE_INFINITY;
-    span = initialSpan;
-  }
-
-  // 손가락 길게 누르기의 메뉴(복사·찾아보기·이미지 저장)는 띄우지 않는다 — 마우스 오른쪽 단추 메뉴는 그대로.
-  let lastTouchAt = -Infinity;
-  function oncontextmenu(e: MouseEvent) {
-    if (performance.now() - lastTouchAt < 1500) e.preventDefault();
-  }
-
+  // ── 기간 단추 ──
   // 봉이 기간보다 짧아 "전체"와 같아지는 단추는 뺀다(60봉 미니 차트에 같은 단추 넷을 두지 않게). "전체"만 남으면 줄을 숨긴다.
   const periodSpans = $derived(new Map(periodsFor(bars).map((p) => [p, periodSpan(bars, p)] as const)));
   const periods = $derived.by<Period[]>(() => {
@@ -700,26 +537,26 @@
     return out.length > 1 ? out : [];
   });
   const activePeriod = $derived.by<Period | null>(() => {
-    if (view.to !== plot.length) return null;
-    const w = view.to - view.from;
+    if (!range) return null;
+    const n = bars.length;
+    if (Math.round(range.to) < n - 1) return null;
+    const w = Math.round(Math.min(range.to, n - 0.5) - Math.max(range.from, -0.5));
     for (const p of periods) {
-      const n = clampWindow(plot.length, plot.length, periodSpans.get(p) ?? 0);
-      if (n.to - n.from === w) return p;
+      const span = clampWindow(n, n, periodSpans.get(p) ?? 0);
+      if (Math.abs(span.to - span.from - w) <= 1) return p;
     }
     return null;
   });
 
   function choosePeriod(p: Period) {
-    span = periodSpans.get(p) ?? plot.length;
-    end = Number.POSITIVE_INFINITY;
-    clearHover();
+    showLast(periodSpans.get(p) ?? bars.length);
   }
 
-  const hoveredIndex = $derived(hover !== null && visible[hover] ? view.from + hover : null);
-  const lastIndex = $derived(plot.length ? plot.length - 1 : null);
-  const shownIndex = $derived(hoveredIndex ?? lastIndex);
-  const shown = $derived(shownIndex !== null ? (plot[shownIndex]?.bar ?? null) : null);
-  const change = $derived(shownIndex !== null && overlays?.change_pct.length === plot.length ? (overlays.change_pct[shownIndex] ?? null) : null);
+  const lastIndex = $derived(bars.length ? bars.length - 1 : null);
+  const shownIndex = $derived(hover ?? lastIndex);
+  const shown = $derived(shownIndex !== null ? (bars[shownIndex] ?? null) : null);
+  const change = $derived(shownIndex !== null && overlays && shownIndex < overlays.change_pct.length ? (overlays.change_pct[shownIndex] ?? null) : null);
+  const shownSession = $derived(shownIndex !== null && sessions ? (sessions[shownIndex] ?? null) : null);
   const vol = new Intl.NumberFormat('en-US');
 
   function pctText(v: number | null): string {
@@ -728,9 +565,11 @@
   }
 
   const tipLeft = $derived(pointerX > plotW / 2);
+  const formingShown = $derived(formingLast && shownIndex === bars.length - 1);
+  const volumeText = $derived(shown ? (formingShown && formingVolumeUnknown ? '—' : vol.format(shown.volume)) : '—');
 </script>
 
-<div class="chart" class:interactive bind:this={host} data-view-from={view.from} data-view-to={view.to} data-bars={plot.length}>
+<div class="chart" class:interactive bind:this={host} data-bars={bars.length}>
   {#if interactive}
     {#if periods.length}
       <div class="periods" role="group" aria-label="보이는 기간">
@@ -741,46 +580,25 @@
     {/if}
     <p class="readout tnum" aria-live="off">
       {#if shown}
-        <span class="d">{barLabel(shown)}{hoveredIndex === null ? ' · 마지막 봉' : ''}</span>
+        <span class="d">{barLabel(shown)}{hover === null ? ' · 마지막 봉' : ''}{formingShown ? ' · 형성 중' : ''}</span>
+        {#if shownSession && shownSession !== 'REGULAR'}<span class="s">{SESSION_LABEL[shownSession as Session] ?? shownSession}</span>{/if}
         <span>시 {priceText(shown.open)}</span><span>고 {priceText(shown.high)}</span><span>저 {priceText(shown.low)}</span><span>종 {priceText(shown.close)}</span>
         {#if overlays}<span class:up={(change ?? 0) > 0} class:down={(change ?? 0) < 0}>{pctText(change)}</span>{/if}
-        <span>거래량 {vol.format(shown.volume)}</span>
+        <span>거래량 {volumeText}</span>
         {#if shown.quality !== 'HEALTHY'}<span class="q">품질 이상</span>{/if}
       {/if}
     </p>
   {/if}
   <div class="plot" role="img" aria-label={label}>
-    <canvas
-      bind:this={canvas}
-      style:height="{height}px"
-      aria-hidden="true"
-      {onpointerdown}
-      {onpointermove}
-      {onpointerup}
-      onpointerleave={(e) => {
-        if (e.pointerType !== 'mouse') return;
-        hover = null;
-        pointerY = null;
-        if (hoverLevel !== null) {
-          hoverLevel = null;
-          onlevel?.(null);
-        }
-      }}
-      ondblclick={() => {
-        if (!interactive) return;
-        reset();
-        clearHover();
-      }}
-      class:interactive
-    ></canvas>
-    {#if interactive && hoveredIndex !== null && shown}
+    <div class="box" class:interactive bind:this={box} style:height="{height}px"></div>
+    {#if interactive && hover !== null && shown}
       <div class="float tnum" class:left={tipLeft} style:--x="{pointerX}px" aria-hidden="true">
-        <b>{barLabel(shown)}</b>
+        <b>{barLabel(shown)}{shownSession && shownSession !== 'REGULAR' ? ` · ${SESSION_LABEL[shownSession as Session] ?? shownSession}` : ''}</b>
         <span>시가 {priceText(shown.open)}</span>
         <span>고가 {priceText(shown.high)}</span>
         <span>저가 {priceText(shown.low)}</span>
         <span>종가 {priceText(shown.close)}{#if overlays} <i class:up={(change ?? 0) > 0} class:down={(change ?? 0) < 0}>{pctText(change)}</i>{/if}</span>
-        <span>거래량 {vol.format(shown.volume)}</span>
+        <span>거래량 {volumeText}</span>
       </div>
     {/if}
   </div>
@@ -802,14 +620,13 @@
     position: relative;
   }
 
-  /* 미니 차트 = 페이지 스크롤·확대는 그대로(두 번 탭 확대만 끔). 작업 차트 = 세로 스크롤만 브라우저에, 가로·핀치는 차트가. */
-  canvas {
-    display: block;
+  /* 미니 차트 = 페이지 스크롤·확대는 그대로. 작업 차트 = 세로 스크롤만 브라우저에, 가로·핀치는 차트가. */
+  .box {
     width: 100%;
     touch-action: manipulation;
   }
 
-  canvas.interactive {
+  .box.interactive {
     cursor: crosshair;
     touch-action: pan-y;
   }
@@ -858,6 +675,10 @@
 
   .d {
     color: var(--ink);
+  }
+
+  .s {
+    color: var(--accent);
   }
 
   .q {

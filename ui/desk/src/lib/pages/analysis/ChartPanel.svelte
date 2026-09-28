@@ -3,9 +3,19 @@
    * 차트 칸(종합 · 차트 탭) — `ui.instrument_chart.v1` 봉 + 서버 겹침 값(이동평균 · 볼린저 · 매물대 · 스윙 지지/저항 · 52주 고저)
    * + 러너 레벨 + 공시 핀. 시간틀 = 일봉 · 5분봉 · 1분봉(분봉은 lake 적재 뒤에만 봉이 있고, 없으면 "분봉 적재 전" 한 줄).
    * 겹침 토글은 그릴 것만 고른다 — 값이 없는 겹침은 단추를 끄고 사유를 툴팁에. 원천 메타(읽은 달 · 스키마 · 수신 시각)는 "출처".
+   * 실시간(§19): 보고 있는 종목의 수집기 캐시 값을 덧붙인다 — 1분봉은 받은 분봉, 일봉은 정규장 진행 중 봉(공급자 당일 값), 5분봉은
+   * 서버를 다시 묻는다(묶기는 서버 일). 분봉은 장외 세션(프리·애프터·주간거래)을 넣을지 고르고, 그 구간은 배경을 칠한다.
+   * 미장은 TradingView 위젯을 보조 차트로 볼 수 있다(자체 데이터 — 출처 줄에 명시).
    */
   import type { ChartEnvelope, ChartTf } from '../../data/instrument';
+  import { desk } from '../../data/client.svelte';
+  import { SESSION_LABEL, type Session } from '../../data/live';
   import type { FetchError } from '../../data/protocol';
+  import { kstStamp } from '../../format';
+  import { now } from '../../now.svelte';
+  import { chartPrefs, setView, toggleExt } from './chartPrefs.svelte';
+  import { withLive } from './liveChart';
+  import TradingViewChart from './TradingViewChart.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
@@ -13,7 +23,7 @@
   import CandleChart, { MA_COLORS, type Level, type Mark, type OverlayShow } from './CandleChart.svelte';
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
   import SourceNote from './SourceNote.svelte';
-  import { kstShort } from './view';
+  import { kstShort, priceText } from './view';
 
   let {
     env,
@@ -43,6 +53,54 @@
 
   const TF_LABEL: Record<string, string> = { D1: '일봉', M5: '5분', M1: '1분', W1: '주봉', MN1: '월봉' };
   const data = $derived(env?.data ?? null);
+  /** 이 차트 종목의 실시간 값(다른 종목의 것이면 null). */
+  const live = $derived(data && desk.live && desk.live.market === data.market && desk.live.symbol === data.symbol ? desk.live : null);
+  const view = $derived(data ? withLive(data, live, live ? desk.liveBars : [], chartPrefs.ext) : null);
+  const resetKey = $derived(data ? `${data.market}/${data.symbol}/${data.tf}/${chartPrefs.ext ? 'ext' : 'reg'}` : null);
+  const hasExtended = $derived(!!view?.sessions?.some((s) => s !== null && s !== 'REGULAR'));
+  const tvMode = $derived(data?.market === 'US' && chartPrefs.view === 'tv');
+  const quote = $derived(live?.quote ?? null);
+  const watchState = $derived(live?.watch ?? null);
+
+  // 실시간이 서버 차트를 다시 받을 때: 처음 받은 캐시가 한꺼번에 왔다(reload) · 5분봉에 새 분이 들어왔다(묶기는 서버) ·
+  // 1분봉 뒤에 붙인 봉이 30개를 넘었다(겹침 값을 서버에서 새로).
+  let refetchTimer: ReturnType<typeof setTimeout> | null = null;
+  function refetchSoon(ms: number) {
+    if (refetchTimer) return;
+    refetchTimer = setTimeout(() => {
+      refetchTimer = null;
+      onretry();
+    }, ms);
+  }
+  $effect(() => {
+    if (live?.reload) refetchSoon(500);
+  });
+  // 위에 연 드로어가 닫혀 이 종목 보기가 다시 시작되면 그동안 쌓인 캐시를 서버에서 다시 받는다.
+  let heldKey: string | null = null;
+  $effect(() => {
+    const key = desk.liveKey;
+    const mine = data ? `${data.market}/${data.symbol}` : null;
+    if (mine && key === mine && heldKey !== null && heldKey !== mine) refetchSoon(300);
+    heldKey = key;
+  });
+  $effect(() => {
+    const n = desk.liveBars.length;
+    const last = desk.liveBars.at(-1)?.ts ?? 0;
+    if (!live || !data || n === 0) return;
+    void last;
+    if (data.tf === 'M5') refetchSoon(3_000);
+    else if (data.tf === 'M1' && (view?.appended ?? 0) >= 30) refetchSoon(1_000);
+  });
+  $effect(() => () => {
+    if (refetchTimer) clearTimeout(refetchTimer);
+  });
+
+  function signed(text: string | null): string {
+    if (text === null) return '';
+    return text.startsWith('-') ? `−${text.slice(1)}` : `+${text}`;
+  }
+  const VENUE_LABEL: Record<string, string> = { J: 'KRX', UN: '통합(KRX+NXT)', NX: 'NXT', NAS: '나스닥', NYS: 'NYSE', AMS: 'AMEX', BAQ: '주간거래', BAY: '주간거래', BAA: '주간거래' };
+  const TIER_LABEL: Record<string, string> = { WS: '실시간 소켓', REST: 'REST 2초', NONE: '대기' };
   const ov = $derived(data?.overlays ?? null);
   const shownTfs = $derived((data?.timeframes ?? []).filter((t) => t.tf === 'D1' || t.tf === 'M5' || t.tf === 'M1'));
 
@@ -81,7 +139,9 @@
   const sourceLines = $derived(
     data
       ? [
-          data.tf === 'D1' ? `lake 완료 일봉 ${data.bar_count}봉` : `lake ${data.tf} 봉 ${data.bar_count}개`,
+          data.tf === 'D1' ? `lake 완료 일봉 ${data.bar_count}봉` : `lake·수집기 캐시 ${data.tf} 봉 ${data.bar_count}개`,
+          view && view.appended ? `실시간 덧붙임 ${view.appended}봉(수집기 캐시)` : null,
+          data.session_rule,
           data.last_trade_date ? `마지막 거래일 ${data.last_trade_date}` : null,
           data.received_at ? `수신 ${kstShort(data.received_at)}` : null,
           data.months_read.length ? `읽은 파티션 ${data.months_read.length}개` : null,
@@ -109,17 +169,65 @@
           </button>
         {/each}
       </div>
-      <div class="ovs" role="group" aria-label="겹쳐 그리기" hidden={!data.bars?.length}>
-        {#each TOGGLES as o (o.key)}
-          {@const off = unavailable(o.key)}
-          <button type="button" class="ov" class:on={overlayPrefs[o.key] && !off} aria-pressed={overlayPrefs[o.key] && !off} disabled={!!off} use:tip={off} onclick={() => toggleOverlay(o.key)}>
-            {o.label}
-          </button>
-        {/each}
-      </div>
+      {#if data.tf !== 'D1' && !tvMode}
+        <button type="button" class="tf" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(수집기가 이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
+      {/if}
+      {#if data.market === 'US'}
+        <div class="tfs" role="group" aria-label="차트 원천">
+          <button type="button" class="tf" class:on={!tvMode} aria-pressed={!tvMode} onclick={() => setView('ours')}>우리 차트</button>
+          <button type="button" class="tf" class:on={tvMode} aria-pressed={tvMode} use:tip={'TradingView 무료 위젯(보조 · 자체 데이터)'} onclick={() => setView('tv')}>TradingView</button>
+        </div>
+      {/if}
+      {#if !tvMode}
+        <div class="ovs" role="group" aria-label="겹쳐 그리기" hidden={!data.bars?.length}>
+          {#each TOGGLES as o (o.key)}
+            {@const off = unavailable(o.key)}
+            <button type="button" class="ov" class:on={overlayPrefs[o.key] && !off} aria-pressed={overlayPrefs[o.key] && !off} disabled={!!off} use:tip={off} onclick={() => toggleOverlay(o.key)}>
+              {o.label}
+            </button>
+          {/each}
+        </div>
+      {/if}
     </div>
-    {#if data.bars && data.bars.length}
-      <CandleChart bars={data.bars} {levels} {marks} {height} overlays={ov} {show} label="{data.symbol} {TF_LABEL[data.tf] ?? data.tf} {data.bar_count}개" {onlevel} {onmark} />
+    {#if live}
+      <p class="live tnum" aria-live="off">
+        {#if quote?.price}
+          <span class="px">{priceText(quote.price)}</span>
+          {#if quote.change !== null}<span class:up={(quote.change_pct ?? 0) > 0} class:down={(quote.change_pct ?? 0) < 0}>{signed(quote.change)}{quote.change_pct !== null ? ` (${quote.change_pct > 0 ? '+' : quote.change_pct < 0 ? '−' : ''}${Math.abs(quote.change_pct).toFixed(2)}%)` : ''}</span>{/if}
+          {#if quote.bid && quote.ask}<span class="dim">매수 {priceText(quote.bid)} · 매도 {priceText(quote.ask)}</span>{/if}
+        {/if}
+        {#if watchState}
+          <span class="dim">{watchState.session ? SESSION_LABEL[watchState.session as Session] : '장 닫힘'} · {VENUE_LABEL[watchState.venue ?? ''] ?? watchState.venue ?? '—'} · {TIER_LABEL[watchState.tier]}</span>
+          {#if quote?.price_received_at}<span class="dim">수신 {kstStamp(quote.price_received_at, now.minute)}</span>{/if}
+          {#if watchState.state === 'FAILING'}<span class="warn" use:tip={watchState.detail}>수집 실패 — {watchState.detail ?? '사유 미제공'}</span>{/if}
+          {#if watchState.state === 'STARTING'}<span class="dim">수집기가 받아 오는 중</span>{/if}
+        {:else}
+          <span class="dim">{live.watch_blank_reason ?? '실시간 대기'}</span>
+        {/if}
+      </p>
+    {:else if desk.liveError && desk.liveKey === `${data.market}/${data.symbol}`}
+      <p class="live dim">실시간 보기 불가 — {desk.liveError.message}</p>
+    {/if}
+    {#if tvMode}
+      <TradingViewChart symbol={data.symbol} listing={live?.listing ?? null} interval={data.tf === 'D1' ? 'D' : data.tf === 'M5' ? '5' : '1'} {height} />
+    {:else if view && view.bars.length}
+      <CandleChart
+        bars={view.bars}
+        sessions={view.sessions}
+        times={view.times}
+        timezone={data.timezone}
+        formingLast={view.formingLast}
+        formingVolumeUnknown={view.formingVolumeUnknown}
+        {resetKey}
+        {levels}
+        {marks}
+        {height}
+        overlays={ov}
+        {show}
+        label="{data.symbol} {TF_LABEL[data.tf] ?? data.tf} {view.bars.length}개"
+        {onlevel}
+        {onmark}
+      />
       <p class="legend">
         {#if show.ma && ov}
           {#each ov.ma as m (m.window)}<span class="lg"><i style:background={MA_COLORS[m.window] ?? 'var(--ink2)'}></i>{m.window}일</span>{/each}
@@ -128,6 +236,8 @@
         {#if show.profile && ov?.volume_profile}<span class="lg"><i class="box"></i>매물대 최근 {ov.volume_profile.bars_used}봉</span>{/if}
         {#if show.swings}<span class="lg"><i class="sup"></i>지지 <i class="res"></i>저항 · ▲▼ 확정 스윙</span>{/if}
         {#if marks.length}<span class="lg">▼ 공시 접수일</span>{/if}
+        {#if hasExtended}<span class="lg"><i class="ext"></i>장외 세션(프리·애프터·주간거래 — 수집기 캐시, 러너 판단 제외)</span>{/if}
+        {#if view?.formingLast}<span class="lg"><i class="forming"></i>형성 중인 봉</span>{/if}
         <SourceNote lines={sourceLines} />
       </p>
     {:else}
@@ -247,6 +357,50 @@
 
   .lg i.sup {
     background: var(--ok);
+  }
+
+  .lg i.ext {
+    width: 12px;
+    height: 10px;
+    background: var(--accent);
+    opacity: 0.25;
+  }
+
+  .lg i.forming {
+    width: 8px;
+    height: 10px;
+    border: 1px solid var(--ink2);
+    background: transparent;
+  }
+
+  .live {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 12px;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .live .px {
+    font-size: var(--fs-16, 16px);
+    color: var(--ink);
+  }
+
+  .live .up {
+    color: var(--up);
+  }
+
+  .live .down {
+    color: var(--down);
+  }
+
+  .live .dim {
+    color: var(--ink3);
+  }
+
+  .live .warn {
+    color: var(--warn);
   }
 
   .lg i.res {

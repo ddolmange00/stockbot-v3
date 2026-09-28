@@ -2,6 +2,7 @@
  * 메인 스레드 데이터 클라이언트 — Worker 가 보낸 검증된 조회 모델을 Svelte 상태로 노출한다.
  * 여기서는 값을 만들지 않는다. 받은 봉투를 그대로 두고, 화면은 그 필드만 그린다.
  */
+import { untrack } from 'svelte';
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
 import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorGraphEnvelope, SectorTreeEnvelope } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
@@ -19,6 +20,7 @@ import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeHealthEnvelope
 import type { InstrumentRequest } from './instrument';
 import type { DetailRequest } from './candidateDetail';
 import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
+import { mergeLiveBars, type LiveBar, type LiveError, type LiveMessage } from './live';
 import {
   mergeTopic,
   type DemandTopicId,
@@ -100,6 +102,14 @@ class DeskData {
     gaps: 0,
     rejected: 0,
   });
+  /** 실시간 보기 — 보고 있는 종목의 마지막 `live` 메시지(봉은 `liveBars` 에 누적). 다른 종목을 보면 비운다. */
+  live = $state.raw<LiveMessage | null>(null);
+  /** 보고 있는 종목의 받은 분봉(수집기 캐시, ts 순) — 차트가 서버 봉 위에 덧붙인다. */
+  liveBars = $state.raw<LiveBar[]>([]);
+  /** 서버가 거절한 실시간 요청(사유 한 줄). */
+  liveError = $state.raw<LiveError | null>(null);
+  /** 실시간으로 보고 있는 종목 키(`KR/005930`) — null 이면 보지 않는다. */
+  liveKey = $state<string | null>(null);
   /** 개발 빌드의 `?fixtures=` 일 때만 true. 화면에 FIXTURE 배지를 띄운다. */
   fixture = $state(false);
   /** Worker 가 남긴 최근 경고(진단용, 최대 20). */
@@ -280,6 +290,17 @@ function handle(message: FromWorker): void {
     case 'ws':
       desk.ws = message.state;
       break;
+    case 'live': {
+      const msg = message.msg;
+      if (desk.liveKey !== `${msg.market}/${msg.symbol}`) break;
+      desk.live = msg;
+      desk.liveError = null;
+      if (msg.bars.length) desk.liveBars = mergeLiveBars(desk.liveBars, msg.bars);
+      break;
+    }
+    case 'liveError':
+      desk.liveError = message.error;
+      break;
     case 'search': {
       const resolve = searchWaiters.get(message.id);
       if (resolve) {
@@ -377,6 +398,41 @@ export function startData(fixture: FixtureVariant | null, fixtureDelayMs = 0): v
     workerFailed(event.message || '스크립트 로드 실패');
   });
   send({ t: 'init', fixture, origin: location.origin, fixtureDelayMs });
+}
+
+/** 실시간 보기 요청 더미 — 가장 나중에 연 부품(종목분석 페이지 위에 연 퀵 드로어 등)의 종목을 본다. 닫으면 그 아래 것으로 돌아간다. */
+const watchStack: { id: number; market: 'KR' | 'US'; symbol: string; days: number }[] = [];
+let nextWatchId = 1;
+
+function applyWatch(): void {
+  // 부품의 `$effect` 안에서 불린다 — 여기서 읽는 상태가 그 효과의 의존이 되면 쓰기와 맞물려 끝없이 다시 돈다.
+  untrack(() => {
+    const top = watchStack.at(-1) ?? null;
+    const key = top ? `${top.market}/${top.symbol}` : null;
+    if (key !== desk.liveKey) {
+      desk.live = null;
+      desk.liveBars = [];
+      desk.liveError = null;
+    }
+    desk.liveKey = key;
+    send(top ? { t: 'watch', market: top.market, symbol: top.symbol, days: top.days } : { t: 'unwatch' });
+  });
+}
+
+/**
+ * 실시간 보기 — 이 종목을 보는 동안 수집기가 KIS 에서 받아 온다(`/ws/v1` watch). 돌려받은 함수가 보기를 끝낸다 — `$effect` 정리 함수로 쓴다.
+ * 서버는 연결마다 한 종목만 본다: 가장 나중에 요청한 부품의 종목, 그것을 닫으면 그 전 요청으로. `days` = 캐시할 거래일 수(1–5).
+ */
+export function watchLive(market: 'KR' | 'US', symbol: string, days = 2): () => void {
+  const id = nextWatchId++;
+  watchStack.push({ id, market, symbol, days });
+  applyWatch();
+  return () => {
+    const at = watchStack.findIndex((w) => w.id === id);
+    if (at < 0) return;
+    watchStack.splice(at, 1);
+    applyWatch();
+  };
 }
 
 /** 수동 [다시 시도] — 백오프를 초기화하고 즉시 재요청. */

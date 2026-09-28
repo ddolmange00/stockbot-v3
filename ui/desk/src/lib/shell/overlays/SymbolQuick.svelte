@@ -6,6 +6,9 @@
    * 처음 열 때 받는다(셸 첫 청크에 차트 코드가 섞이지 않게 — SymbolDrawer 가 지연 로드).
    */
   import type { RuntimeMarket } from '../../data/runtime';
+  import { desk, watchLive } from '../../data/client.svelte';
+  import { SESSION_LABEL, type Session } from '../../data/live';
+  import { priceText, signedPct } from '../../pages/analysis/view';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
@@ -27,6 +30,9 @@
   let { market, code }: { market: RuntimeMarket; code: string } = $props();
 
   const q = new InstrumentQuery<{ kind: 'quick'; market: RuntimeMarket; symbol: string }>();
+  // 드로어가 열려 있는 동안 이 종목의 현재가를 수집기에 요청한다(닫으면 거둔다 — 아래 페이지의 종목으로 돌아간다).
+  $effect(() => watchLive(market, code, 1));
+  const liveQuote = $derived(desk.live && desk.live.market === market && desk.live.symbol === code ? desk.live.quote : null);
   const req = $derived({ kind: 'quick' as const, market, symbol: code });
   $effect(() => q.set(req));
 
@@ -73,7 +79,15 @@
         {#if field(snap.value, 'price_session')}<span class="dim"><Term domain="priceSession" code={field(snap.value, 'price_session') as string} /></span>{/if}
         {#if snap.health === 'STALE'}<StaleChip asOf={snap.as_of} />{:else if typeof field(snap.value, 'price_as_of') === 'string'}<span class="dim tnum">as-of {kstStamp(field(snap.value, 'price_as_of') as string, now.minute)}</span>{/if}
       </p>
-      <ContractGap field="등락" reason="실시간 시세 조회 모델 없음 — 분석 기준가만" compact />
+      {#if liveQuote?.price}
+        <p class="row">
+          <span class="px tnum">{priceText(liveQuote.price)}</span>
+          {#if liveQuote.change_pct !== null}<span class="tnum" class:up={liveQuote.change_pct > 0} class:down={liveQuote.change_pct < 0}>{signedPct(liveQuote.change_pct)}</span>{/if}
+          <span class="dim">현재가 · {liveQuote.session ? SESSION_LABEL[liveQuote.session as Session] : '장 닫힘'}{liveQuote.price_received_at ? ` · ${kstStamp(liveQuote.price_received_at, now.minute)}` : ''}</span>
+        </p>
+      {:else}
+        <ContractGap field="등락" reason="실시간 시세 대기 — 수집기가 받아 오는 중(분석 기준가만)" compact />
+      {/if}
     {:else}
       <Blank reason={d.analysis_blank_reason ?? snap?.blank_reason ?? null} compact />
     {/if}
@@ -264,5 +278,13 @@
   .sk {
     color: var(--ink3);
     margin-right: 6px;
+  }
+
+  .up {
+    color: var(--up);
+  }
+
+  .down {
+    color: var(--down);
   }
 </style>
