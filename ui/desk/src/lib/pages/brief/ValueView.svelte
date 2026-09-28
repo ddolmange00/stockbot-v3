@@ -33,6 +33,9 @@
   const shape = $derived(shapeOf(value));
   /** 펼친 칸 — 객체 행은 키, 표 칸은 "행:열". */
   let open = $state.raw<ReadonlySet<string>>(new Set());
+  /** 폰에서 행 묶음으로 흘린 표는 처음 PHONE_ROWS 행만 — 나머지는 [나머지 n행 보기](데스크톱 표는 늘 전부). */
+  const PHONE_ROWS = 12;
+  let allRows = $state(false);
 
   function toggle(key: string) {
     const next = new Set(open);
@@ -93,13 +96,13 @@
 {:else if shape.kind === 'table'}
   {@const cols = shape.columns}
   <div class="tw">
-    <table class="vt">
+    <table class="vt" class:all={allRows}>
       <thead>
         <tr>{#each cols as c (c)}<th scope="col" class:named={keyTip(c) !== null} use:tip={keyTip(c)}>{keyText(c)}</th>{/each}</tr>
       </thead>
       <tbody>
         {#each shape.rows as row, i (i)}
-          <tr class="vr">
+          <tr class="vr" class:extra={i >= PHONE_ROWS}>
             {#each cols as c (c)}
               {@const has = Object.hasOwn(row, c)}
               {@const v = has ? row[c] : null}
@@ -118,7 +121,7 @@
             {/each}
           </tr>
           {#each cols.filter((c) => open.has(`${i}:${c}`)) as c (c)}
-            <tr class="vn">
+            <tr class="vn" class:extra={i >= PHONE_ROWS}>
               <td colspan={cols.length}>
                 <p class="nk">{i + 1}행 · {keyText(c)}</p>
                 <ValueView value={row[c]} depth={depth + 1} {labels} {formats} />
@@ -128,6 +131,11 @@
         {/each}
       </tbody>
     </table>
+    {#if shape.rows.length > PHONE_ROWS}
+      <button type="button" class="more-rows" aria-expanded={allRows} onclick={() => (allRows = !allRows)}>
+        {allRows ? '처음 ' + PHONE_ROWS + '행만 보기' : `나머지 ${shape.rows.length - PHONE_ROWS}행 보기`}
+      </button>
+    {/if}
   </div>
 {:else}
   <ol class="mixed">
@@ -273,6 +281,11 @@
     list-style: decimal;
   }
 
+  /* 행 수 제한 단추는 폰(행 묶음 흘림)에서만 — 데스크톱 표는 늘 전부 보인다. */
+  .more-rows {
+    display: none;
+  }
+
   /*
    * 폰(2026-09-28 폰 점검 — 넓은 표가 틀 안에서 가로로 밀려 오른쪽 칸 글자가 잘림): 표를 행마다 한 묶음으로 다시 흘린다. 한 행 =
    * "열 이름 값"이 줄바꿈되며 이어지고(열 이름 = data-label), 이 행에 없는 키 · 값이 null 인 칸(표에서 "—")은 숨긴다.
@@ -335,6 +348,20 @@
 
     .vt .vn > td {
       display: block;
+    }
+
+    /* 긴 표는 처음 PHONE_ROWS 행만(행 묶음은 표보다 몇 배 길다 — 공매도 거래 100여 행이 한 화면을 수십 번 넘김). */
+    .vt:not(.all) tr.extra {
+      display: none;
+    }
+
+    .more-rows {
+      display: inline-block;
+      margin-top: 6px;
+      font-size: var(--fs-13);
+      color: var(--ink2);
+      text-decoration: underline;
+      text-underline-offset: 3px;
     }
   }
 </style>

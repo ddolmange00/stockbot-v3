@@ -273,6 +273,25 @@ export const ANALYSIS_KEY_LABELS: Readonly<Record<string, string>> = {
   filed_date: '신고일',
   reporter: '신고자',
   report_type: '보고 유형',
+  // 2026-09-28 폰 점검 — 공매도 거래 · 주요 주주 표에 원 키로 보이던 열(실응답 키, 이름표만 — 값은 서버 원값)
+  balance_change_qty: '잔고 변화 수량',
+  new_qty: '신규 대차 수량',
+  redeem_qty: '상환 수량(반환)',
+  loan_balance_amount: '대차 잔고 금액',
+  contract_pct: '계약 관련 비율(%)',
+  contract_shares: '계약 관련 주식 수',
+  holding_pct_change: '보유 비율 변화',
+  shares_change: '주식 수 변화',
+  reason: '보고 사유',
+  rule: '보고 규칙',
+  security_title: '증권 종류',
+  cusip: 'CUSIP',
+  issuer_cik: '발행사 CIK',
+  previous_accession: '이전 접수 번호',
+  sole_voting_power: '단독 의결권',
+  shared_voting_power: '공동 의결권',
+  sole_dispositive_power: '단독 처분권',
+  shared_dispositive_power: '공동 처분권',
 };
 
 /** 재무 기간 표의 열(서버 키 순서가 아니라 읽는 순서 — 값은 서버 원값). */
