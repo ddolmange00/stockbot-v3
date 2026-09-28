@@ -370,6 +370,7 @@ async fn run() -> Result<(), StreamError> {
                 // Re-priced by `HotSet::apply` from the feed count of the
                 // config; the placeholder is never what the allocator sees.
                 weight: 1,
+                urgency: stock_feed::alloc::NO_URGENCY,
             })
         })
         .collect::<Result<Vec<Demand>, StreamError>>()?;

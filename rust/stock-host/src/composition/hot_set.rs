@@ -19,6 +19,19 @@
 //! `DISCOVERED` candidates are not HOT: they move on the next view of any
 //! timeframe. Nothing else is — a general candidate is WARM (`STRATEGY.md` §9).
 //!
+//! # Precedence inside a rank
+//!
+//! Every candidate entry states its readiness tier (`priority`:
+//! `SCENARIO_READY` before `OBSERVING`) and, when both are known, how far the
+//! latest completed bar of its package's `entry.trigger_tf` closed from the
+//! scenario's frozen trigger (`distance_bp`, absolute basis points of that
+//! close). The collector's allocator ranks a rank's claims on the two before
+//! their FIFO (`HotDemandEntry::urgency`), with a margin that keeps an
+//! incumbent's subscription until a challenger is clearly nearer. An
+//! `OBSERVING` candidate has no trigger yet: its distance is absent, never
+//! guessed, and it queues behind every observing candidate that has one.
+//! Lots state neither: a protective claim already outranks every candidate.
+//!
 //! # The FIFO inside a rank
 //!
 //! The allocator breaks ties inside one rank by the instant the claim was
@@ -48,12 +61,15 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateState;
 use stock_domain::entry::EntryState;
 use stock_domain::market::MarketId;
+use stock_domain::numeric::Price;
 use stock_position::PositionPhase;
 use stock_stream::hot_demand::{
-    DemandReason, HOT_DEMAND_REPUBLISH_NS, HotDemandDocument, HotDemandEntry, UnplacedDemand,
+    DemandReason, HOT_DEMAND_REPUBLISH_NS, HotDemandDocument, HotDemandEntry, PRIORITY_OBSERVING,
+    PRIORITY_SCENARIO_READY, UnplacedDemand,
 };
 
 use super::manage::ManageRuntime;
@@ -75,6 +91,40 @@ pub fn demand(
     at_ns: i64,
     first_seen: &mut BTreeMap<(String, &'static str), i64>,
 ) -> (Vec<HotDemandEntry>, Vec<UnplacedDemand>) {
+    demand_with(scan, manage, market_of, &|_, _| None, at_ns, first_seen)
+}
+
+/// Absolute distance from `close` to `trigger` in basis points of `close`,
+/// saturated at `u32::MAX`; `None` for a non-positive close.
+pub fn distance_bp(close: Price, trigger: Price) -> Option<u32> {
+    let scale = close.scale().max(trigger.scale());
+    let lift = |price: Price| -> Option<i128> {
+        let factor = 10_i128.checked_pow(u32::from(scale - price.scale()))?;
+        i128::from(price.raw()).checked_mul(factor)
+    };
+    let (close, trigger) = (lift(close)?, lift(trigger)?);
+    if close <= 0 {
+        return None;
+    }
+    let bp = (trigger - close).abs().checked_mul(10_000)? / close;
+    Some(u32::try_from(bp).unwrap_or(u32::MAX))
+}
+
+/// [`demand`] with each candidate's precedence (module doc, "Precedence
+/// inside a rank"): `trigger_close(instrument, timeframe)` is the close of
+/// the latest completed bar of that lane, when the runner holds one.
+pub fn demand_with(
+    scan: &ScanRuntime,
+    manage: &ManageRuntime,
+    market_of: &dyn Fn(&str) -> Option<MarketId>,
+    trigger_close: &dyn Fn(&str, Timeframe) -> Option<Price>,
+    at_ns: i64,
+    first_seen: &mut BTreeMap<(String, &'static str), i64>,
+) -> (Vec<HotDemandEntry>, Vec<UnplacedDemand>) {
+    let triggers: BTreeMap<&str, Timeframe> = scan
+        .stepping_packages()
+        .map(|(strategy, ir)| (strategy, ir.entry.trigger_tf))
+        .collect();
     let mut entries = Vec::new();
     let mut unplaced = Vec::new();
     let mut seen_now: BTreeMap<(String, &'static str), i64> = BTreeMap::new();
@@ -100,6 +150,8 @@ pub fn demand(
             reason,
             strategy_id: Some(lot.memory().candidate_id().strategy_id().to_string()),
             requested_at_ns,
+            priority: None,
+            distance_bp: None,
         });
     }
     *first_seen = seen_now;
@@ -128,6 +180,18 @@ pub fn demand(
             (_, Some(observing)) => observing,
             _ => record.created().decision_at_ns(),
         };
+        let (priority, distance) = match (reason, record.state()) {
+            (DemandReason::EntryNearCandidate, CandidateState::ScenarioReady) => {
+                let distance = record.scenario().and_then(|scenario| {
+                    let tf = triggers.get(record.id().strategy_id())?;
+                    let close = trigger_close(&instrument, *tf)?;
+                    distance_bp(close, scenario.coordinates().entry())
+                });
+                (Some(PRIORITY_SCENARIO_READY), distance)
+            }
+            (DemandReason::EntryNearCandidate, _) => (Some(PRIORITY_OBSERVING), None),
+            _ => (None, None),
+        };
         let Some(market) = market_of(&instrument) else {
             unplaced.push(UnplacedDemand {
                 instrument_id: instrument,
@@ -143,6 +207,8 @@ pub fn demand(
             reason,
             strategy_id: Some(record.id().strategy_id().to_string()),
             requested_at_ns,
+            priority,
+            distance_bp: distance,
         });
     }
     (entries, unplaced)
@@ -185,10 +251,17 @@ impl HotSetPublisher {
         }
         self.built_at_ns = Some(now_ns);
         let market_of = |instrument: &str| runner.instrument_market(instrument);
-        let (entries, unplaced) = demand(
+        let trigger_close = |instrument: &str, timeframe: Timeframe| {
+            runner
+                .bars()
+                .latest_completed(instrument, timeframe)
+                .map(|latest| latest.bar.close())
+        };
+        let (entries, unplaced) = demand_with(
             runner.scan(),
             runner.manage(),
             &market_of,
+            &trigger_close,
             now_ns,
             &mut self.first_seen,
         );
@@ -213,5 +286,24 @@ impl HotSetPublisher {
                 first.then_some(reason)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn price(raw: i64, scale: u8) -> Price {
+        Price::new(raw, scale).expect("price")
+    }
+
+    /// Absolute basis points of the close, across scales; no answer for a
+    /// close that is not positive.
+    #[test]
+    fn distance_is_absolute_basis_points_of_the_close() {
+        assert_eq!(distance_bp(price(10_000, 0), price(10_150, 0)), Some(150));
+        assert_eq!(distance_bp(price(10_150, 0), price(10_000, 0)), Some(147));
+        assert_eq!(distance_bp(price(1_852_300, 4), price(18_600, 2)), Some(41));
+        assert_eq!(distance_bp(price(0, 0), price(1, 0)), None);
     }
 }

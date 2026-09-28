@@ -90,6 +90,40 @@ pub struct HotDemandEntry {
     /// When the claim was raised — the allocator's FIFO tie-break inside one
     /// rank. For a candidate, the instant it started waiting (`OBSERVING`).
     pub requested_at_ns: i64,
+    /// Readiness tier inside the rank, lower first: [`PRIORITY_SCENARIO_READY`]
+    /// before [`PRIORITY_OBSERVING`]. Absent = the producer states none, and
+    /// the rank's FIFO decides (a document without it reads exactly as before).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<u8>,
+    /// Distance from the latest completed trigger-timeframe close to the
+    /// candidate's frozen trigger, in basis points of the close, absolute.
+    /// Absent when either is unknown (an `OBSERVING` candidate has no trigger
+    /// yet) — never a guessed distance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance_bp: Option<u32>,
+}
+
+/// [`HotDemandEntry::priority`] of a candidate whose scenario is ready.
+pub const PRIORITY_SCENARIO_READY: u8 = 1;
+/// [`HotDemandEntry::priority`] of a candidate still observing.
+pub const PRIORITY_OBSERVING: u8 = 2;
+
+impl HotDemandEntry {
+    /// The allocator's in-rank precedence of this entry
+    /// ([`stock_feed::alloc::Demand::urgency`]): the tier in the high word,
+    /// the distance in the low one, so a ready scenario precedes every
+    /// observing candidate and the nearer trigger precedes the farther inside
+    /// a tier. An entry that states neither is
+    /// [`stock_feed::alloc::NO_URGENCY`]: the old FIFO.
+    pub fn urgency(&self) -> u64 {
+        match (self.priority, self.distance_bp) {
+            (None, None) => stock_feed::alloc::NO_URGENCY,
+            (priority, distance) => {
+                (u64::from(priority.unwrap_or(u8::MAX)) << 32)
+                    | u64::from(distance.unwrap_or(u32::MAX))
+            }
+        }
+    }
 }
 
 /// An instrument the producer wanted to name and could not place.
@@ -183,6 +217,7 @@ impl HotDemandDocument {
                     strategy_id: entry.strategy_id.clone(),
                     requested_at_ns: entry.requested_at_ns,
                     weight: 1,
+                    urgency: entry.urgency(),
                 })
             })
             .collect()
@@ -269,6 +304,8 @@ mod tests {
             reason,
             strategy_id: Some("S04_SWING_BREAKOUT".to_string()),
             requested_at_ns: at,
+            priority: None,
+            distance_bp: None,
         }
     }
 
@@ -323,5 +360,42 @@ mod tests {
         let mut extra = serde_json::to_value(&one).expect("json");
         extra["priority_override"] = serde_json::json!(true);
         assert!(HotDemandDocument::parse(extra.to_string().as_bytes()).is_err());
+    }
+
+    /// The two precedence fields are optional both ways: a document without
+    /// them reads as before (and writes the same bytes), one with them round
+    /// trips, and the urgency puts a ready scenario before any observing
+    /// candidate and the nearer trigger first inside a tier.
+    #[test]
+    fn precedence_is_optional_and_orders_inside_a_rank() {
+        let plain = entry(MarketId::Kr, "000070", DemandReason::EntryNearCandidate, 5);
+        let text = serde_json::to_string(&plain).expect("json");
+        assert!(!text.contains("priority") && !text.contains("distance_bp"));
+        assert_eq!(plain.urgency(), stock_feed::alloc::NO_URGENCY);
+        let ready = HotDemandEntry {
+            priority: Some(PRIORITY_SCENARIO_READY),
+            distance_bp: Some(900),
+            ..plain.clone()
+        };
+        let near = HotDemandEntry {
+            priority: Some(PRIORITY_OBSERVING),
+            distance_bp: Some(10),
+            ..plain.clone()
+        };
+        let far = HotDemandEntry {
+            distance_bp: Some(400),
+            ..near.clone()
+        };
+        let unknown = HotDemandEntry {
+            distance_bp: None,
+            ..near.clone()
+        };
+        assert!(ready.urgency() < near.urgency());
+        assert!(near.urgency() < far.urgency());
+        assert!(far.urgency() < unknown.urgency());
+        assert!(unknown.urgency() < plain.urgency());
+        let document = HotDemandDocument::new(1, "p", vec![ready.clone(), far], vec![]);
+        let bytes = serde_json::to_vec(&document).expect("json");
+        assert_eq!(HotDemandDocument::parse(&bytes).expect("parse"), document);
     }
 }

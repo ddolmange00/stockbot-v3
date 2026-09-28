@@ -83,6 +83,11 @@ pub const IDLE_RECHECK: Duration = Duration::from_secs(60);
 /// Wait before a session that failed (refused approval, …) is opened again
 /// inside its window.
 pub const SESSION_RETRY: Duration = Duration::from_secs(60);
+/// Margin, in the low word of `HotDemandEntry::urgency` (basis points of
+/// trigger distance), a held candidate is credited before a nearer one takes
+/// its socket slot. `[U]` prior: half a percent — a candidate a few ticks
+/// nearer is not worth a subscribe burst, one a half percent nearer is.
+pub const HOT_URGENCY_HYSTERESIS_BP: u64 = 50;
 /// How long an instrument whose feed KIS refused is held out of the HOT set.
 pub const REFUSAL_HOLD_NS: i64 = 5 * 60 * 1_000_000_000;
 /// How often counters are logged.
@@ -714,7 +719,7 @@ impl Collector {
         let mut lines: Vec<DemandLine> = Vec::new();
         // Ticker → the ids that named it, for the per-instrument record.
         let mut named: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        let mut claims: Vec<(String, DemandReason, Option<String>, i64)> = Vec::new();
+        let mut claims: Vec<(String, DemandReason, Option<String>, i64, u64)> = Vec::new();
         if let Some(document) = &self.demand {
             for entry in document.entries.iter().filter(|e| e.market == market) {
                 claims.push((
@@ -722,6 +727,7 @@ impl Collector {
                     entry.reason,
                     entry.strategy_id.clone(),
                     entry.requested_at_ns,
+                    entry.urgency(),
                 ));
             }
         }
@@ -734,10 +740,11 @@ impl Collector {
                     DemandReason::OnDemandUi,
                     None,
                     self.started_at_ns,
+                    stock_feed::alloc::NO_URGENCY,
                 ));
             }
         }
-        for (instrument_id, reason, strategy_id, requested_at_ns) in claims {
+        for (instrument_id, reason, strategy_id, requested_at_ns, urgency) in claims {
             let index = lines.len();
             let mut line = DemandLine {
                 instrument_id: instrument_id.clone(),
@@ -764,6 +771,7 @@ impl Collector {
                         strategy_id,
                         requested_at_ns,
                         weight: 1,
+                        urgency,
                     });
                 }
                 Err(error) => line.detail = Some(error.to_string()),
@@ -924,7 +932,8 @@ impl Collector {
             self.hot_config(market),
             KIS_WS_SUBSCRIPTION_CAP_DEFAULT,
             HOT_COOLDOWN_NS,
-        )?;
+        )?
+        .with_hysteresis(HOT_URGENCY_HYSTERESIS_BP);
         let base_rows = self.rows_committed;
         let base_quotes = self.quote_rows_committed;
         self.session = Some(window.clone());

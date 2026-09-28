@@ -30,6 +30,7 @@ fn demand(id: &str, reason: DemandReason, at_ns: i64) -> Demand {
         strategy_id: None,
         requested_at_ns: at_ns,
         weight: 1,
+        urgency: stock_feed::alloc::NO_URGENCY,
     }
 }
 
@@ -772,4 +773,85 @@ fn without_a_resolver_the_hot_set_is_unchanged() {
         .map(|target| target.tr_key.as_str())
         .collect();
     assert_eq!(keys, vec!["005930", "005930"]);
+}
+
+/// The operating case of 2026-09-28: more candidates than the socket holds,
+/// every one raised at the same instant. Without precedence the lowest codes
+/// took the 40 wire units; with the runner's urgency the nearest triggers do,
+/// an incumbent keeps its slot through a small reshuffle, and a clearly
+/// nearer challenger swaps in.
+#[test]
+fn urgency_picks_the_nearest_triggers_and_hysteresis_limits_the_swaps() {
+    let kr = HotConfig {
+        include_nxt: false,
+        include_quote: true,
+        ..HotConfig::kr()
+    };
+    let code = |index: u64| format!("{:06}", 100 + index);
+    // 25 candidates at 2 wire units each (trade + book): 20 fit under 40.
+    // Distance falls with the index, except the challenger's (index 4).
+    let cycle = |challenger: u64| -> Vec<Demand> {
+        (0..25_u64)
+            .map(|index| {
+                let distance = if index == 4 {
+                    challenger
+                } else {
+                    1_000 - index * 10
+                };
+                Demand {
+                    urgency: (2_u64 << 32) | distance,
+                    ..demand(&code(index), DemandReason::EntryNearCandidate, SECOND)
+                }
+            })
+            .collect()
+    };
+    let held = |update: &stock_stream::hot::HotUpdate| -> Vec<String> {
+        update
+            .allocation
+            .subscribed
+            .iter()
+            .map(|s| s.instrument_id.to_string())
+            .collect()
+    };
+    let mut hot = HotSet::new(kr.clone(), KIS_WS_SUBSCRIPTION_CAP_DEFAULT, 30 * SECOND)
+        .expect("allocator builds")
+        .with_hysteresis(50);
+    let first = hot.apply(&cycle(960), 2 * SECOND).expect("allocation");
+    let first_held = held(&first);
+    assert_eq!(first_held.len(), 20);
+    assert!(
+        first_held.iter().all(|id| id.as_str() >= "000105"),
+        "{first_held:?}"
+    );
+    assert!(first.wire_units() <= KIS_WS_SUBSCRIPTION_CAP_DEFAULT);
+
+    // The challenger comes 30 bp nearer than the farthest incumbent (000105,
+    // 950): inside the 50 bp margin, nothing moves.
+    let still = hot.apply(&cycle(920), 3 * SECOND).expect("allocation");
+    assert!(still.added.is_empty() && still.removed.is_empty());
+
+    // 100 bp nearer: it swaps in, the farthest incumbent out.
+    let swapped = hot.apply(&cycle(850), 4 * SECOND).expect("allocation");
+    let now_held = held(&swapped);
+    assert!(now_held.contains(&code(4)), "{now_held:?}");
+    assert!(!now_held.contains(&code(5)), "{now_held:?}");
+    assert_eq!((swapped.added.len(), swapped.removed.len()), (2, 2));
+
+    // Without stated urgency the old order is untouched: lowest codes first.
+    let mut plain = HotSet::new(kr, KIS_WS_SUBSCRIPTION_CAP_DEFAULT, 30 * SECOND)
+        .expect("allocator builds")
+        .with_hysteresis(50);
+    let fifo = plain
+        .apply(
+            &(0..25_u64)
+                .map(|index| demand(&code(index), DemandReason::EntryNearCandidate, SECOND))
+                .collect::<Vec<_>>(),
+            2 * SECOND,
+        )
+        .expect("allocation");
+    let fifo_held = held(&fifo);
+    assert_eq!(
+        (fifo_held[0].as_str(), fifo_held[19].as_str()),
+        ("000100", "000119")
+    );
 }

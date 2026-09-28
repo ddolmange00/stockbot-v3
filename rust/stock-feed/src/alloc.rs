@@ -24,8 +24,12 @@
 //!   means held, order-pending or near an entry threshold;
 //! * several strategies wanting the same instrument share **one** subscription;
 //!   the holders are the union and the priority is the strongest claim;
-//! * ordering is `(rank, cooldown, requested_at_ns, instrument_id)`, so the
-//!   result does not depend on the order the demands were collected in;
+//! * ordering is `(rank, cooldown, urgency, requested_at_ns, instrument_id)`,
+//!   so the result does not depend on the order the demands were collected
+//!   in; `urgency` is the caller's optional in-rank precedence (a trigger
+//!   distance), with a held claim credited [`Allocator::with_hysteresis`]'s
+//!   margin so two crossing urgencies do not swap the slot every cycle, and a
+//!   demand that states none keeps the FIFO of `requested_at_ns` exactly;
 //! * a UI on-demand request can never take capacity a trading claim wanted.
 //!   Three rules together make that airtight: protective claims are exempt from
 //!   the cooldown, a non-protective cooldown only applies while the slots are
@@ -168,6 +172,20 @@ pub struct Demand {
     /// for the same instrument must agree: the cost belongs to the instrument,
     /// not to the caller.
     pub weight: u16,
+    /// How urgently the claim needs the wire **inside its rank**, lower first
+    /// ([`Allocator::with_hysteresis`]). [`NO_URGENCY`] — the default, and what
+    /// a demand that states nothing carries — leaves the rank's order the FIFO
+    /// of `requested_at_ns` exactly as before the field existed.
+    #[serde(default = "no_urgency")]
+    pub urgency: u64,
+}
+
+/// [`Demand::urgency`] of a claim that states none: it sorts after every
+/// stated urgency of its rank and is never given the incumbent's margin.
+pub const NO_URGENCY: u64 = u64::MAX;
+
+const fn no_urgency() -> u64 {
+    NO_URGENCY
 }
 
 /// One granted subscription, shared by every demand for that instrument.
@@ -309,6 +327,10 @@ struct Claim {
     /// Earliest `requested_at_ns` among the demands carrying the top reason —
     /// the instant the strongest claim was raised.
     claimed_at_ns: i64,
+    /// Lowest urgency among the demands carrying the top reason, with the
+    /// incumbent's margin applied once the cycle knows the held set
+    /// ([`Allocator::with_hysteresis`]).
+    urgency: u64,
     reasons: BTreeSet<DemandReason>,
     holders: BTreeSet<String>,
 }
@@ -322,10 +344,11 @@ impl Claim {
         self.top_reason.rank()
     }
 
-    fn sort_key(&self) -> (u8, u8, i64, &str) {
+    fn sort_key(&self) -> (u8, u8, u64, i64, &str) {
         (
             self.top_reason.rank(),
             self.cooldown_flag,
+            self.urgency,
             self.claimed_at_ns,
             self.instrument_id.as_str(),
         )
@@ -389,6 +412,9 @@ pub struct Allocator {
     limit: usize,
     id_scheme: IdScheme,
     cooldown_ns: i64,
+    /// Margin a held claim's stated urgency is credited with
+    /// ([`Allocator::with_hysteresis`]); `0` = none.
+    hysteresis: u64,
     current: BTreeMap<String, Held>,
     cooldown: BTreeMap<String, Cooldown>,
     clock: Option<i64>,
@@ -428,10 +454,27 @@ impl Allocator {
             limit,
             id_scheme,
             cooldown_ns,
+            hysteresis: 0,
             current: BTreeMap::new(),
             cooldown: BTreeMap::new(),
             clock: None,
         })
+    }
+
+    /// Credits a claim that holds its subscription with `margin` of
+    /// [`Demand::urgency`] when it is ranked against the others of its rank.
+    ///
+    /// Urgency (a distance to a trigger, a readiness tier) moves every cycle;
+    /// ranking on it raw would hand a slot back and forth between two claims
+    /// whose urgencies cross and recross, each swap a subscribe burst and a
+    /// feed gap. With the margin a challenger displaces an incumbent only
+    /// when it is more urgent by more than `margin`. It applies to stated
+    /// urgencies only: a claim that states none ([`NO_URGENCY`]) keeps the
+    /// rank's FIFO exactly, held or not. Not in the snapshot: it is
+    /// configuration, restated by whoever builds the allocator.
+    pub const fn with_hysteresis(mut self, margin: u64) -> Allocator {
+        self.hysteresis = margin;
+        self
     }
 
     /// How the instrument ids in this allocator's state are spelled.
@@ -509,6 +552,9 @@ impl Allocator {
         let mut ordered: Vec<Claim> = claims.into_values().collect();
         for claim in &mut ordered {
             claim.cooldown_flag = u8::from(self.cooldown.contains_key(claim.key()));
+            if claim.urgency != NO_URGENCY && self.current.contains_key(claim.key()) {
+                claim.urgency = claim.urgency.saturating_sub(self.hysteresis);
+            }
         }
         ordered.sort_by(|left, right| left.sort_key().cmp(&right.sort_key()));
 
@@ -868,6 +914,7 @@ impl Allocator {
             limit: wire.limit,
             id_scheme: wire.id_scheme,
             cooldown_ns: wire.cooldown_ns,
+            hysteresis: 0,
             current,
             cooldown,
             clock: wire.clock_ns,
@@ -959,8 +1006,10 @@ impl Allocator {
                     if demand.reason.rank() < claim.rank() {
                         claim.top_reason = demand.reason;
                         claim.claimed_at_ns = demand.requested_at_ns;
+                        claim.urgency = demand.urgency;
                     } else if demand.reason == claim.top_reason {
                         claim.claimed_at_ns = claim.claimed_at_ns.min(demand.requested_at_ns);
+                        claim.urgency = claim.urgency.min(demand.urgency);
                     }
                     claim.reasons.insert(demand.reason);
                     if let Some(holder) = holder {
@@ -982,6 +1031,7 @@ impl Allocator {
                             weight: demand.weight,
                             cooldown_flag: 0,
                             claimed_at_ns: demand.requested_at_ns,
+                            urgency: demand.urgency,
                             reasons,
                             holders,
                         },

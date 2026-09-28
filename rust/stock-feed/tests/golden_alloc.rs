@@ -9,7 +9,7 @@ use stock_domain::quality::Quality;
 use stock_feed::IdScheme;
 use stock_feed::alloc::{
     Allocation, Allocator, CapacityBreach, Demand, DemandReason, EvictReason,
-    KIS_WS_SUBSCRIPTION_CAP_DEFAULT, RejectReason,
+    KIS_WS_SUBSCRIPTION_CAP_DEFAULT, NO_URGENCY, RejectReason,
 };
 use stock_feed::error::FeedError;
 
@@ -39,6 +39,7 @@ fn weighted(
         strategy_id: strategy.map(str::to_string),
         requested_at_ns: at,
         weight,
+        urgency: NO_URGENCY,
     }
 }
 
@@ -1286,4 +1287,97 @@ fn snapshots_carry_their_id_scheme_and_refuse_the_other_one() {
         Err(FeedError::AllocatorStateCorrupt(_))
     ));
     assert_eq!(IdScheme::ALL.map(IdScheme::code), ["raw", "canonical"]);
+}
+
+/// A demand of rank ENTRY_NEAR with a stated urgency (lower = nearer).
+fn urgent(symbol: &str, at: i64, urgency: u64) -> Demand {
+    Demand {
+        urgency,
+        ..demand(symbol, DemandReason::EntryNearCandidate, Some("S04"), at)
+    }
+}
+
+/// Inside one rank a stated urgency orders the claims ahead of their FIFO;
+/// an incumbent keeps its slot until a challenger is more urgent by more than
+/// the margin, and a demand that states none keeps the old order exactly.
+#[test]
+fn urgency_orders_a_rank_and_hysteresis_keeps_the_incumbent() {
+    // Two slots, three candidates raised at the same instant: without an
+    // urgency the codes decide ("A", "B").
+    let mut plain = Allocator::new(2, COOLDOWN_NS).expect("allocator");
+    let first = plain
+        .allocate(
+            &[
+                demand("C", DemandReason::EntryNearCandidate, Some("S04"), 0),
+                demand("B", DemandReason::EntryNearCandidate, Some("S04"), 0),
+                demand("A", DemandReason::EntryNearCandidate, Some("S04"), 0),
+            ],
+            10,
+        )
+        .expect("allocation");
+    assert_eq!(subscribed(&first), ["A", "B"]);
+
+    // Stated urgency: "C" is nearest, then "A"; "B" is far.
+    let mut alloc = Allocator::new(2, COOLDOWN_NS)
+        .expect("allocator")
+        .with_hysteresis(50);
+    let cycle = alloc
+        .allocate(
+            &[
+                urgent("A", 0, 200),
+                urgent("B", 0, 900),
+                urgent("C", 0, 100),
+            ],
+            10,
+        )
+        .expect("allocation");
+    assert_eq!(subscribed(&cycle), ["C", "A"]);
+    assert_eq!(
+        rejected(&cycle),
+        [("B".to_string(), RejectReason::LimitExceeded)]
+    );
+
+    // "B" comes closer than "A", but by less than the margin: "A" holds.
+    let cycle = alloc
+        .allocate(
+            &[
+                urgent("A", 0, 200),
+                urgent("B", 0, 160),
+                urgent("C", 0, 100),
+            ],
+            20,
+        )
+        .expect("allocation");
+    assert_eq!(subscribed(&cycle), ["C", "A"]);
+
+    // By more than the margin: "B" takes the slot and "A" is evicted under
+    // limit pressure (its cooldown then keeps it from flapping straight back).
+    let cycle = alloc
+        .allocate(
+            &[
+                urgent("A", 0, 200),
+                urgent("B", 0, 140),
+                urgent("C", 0, 100),
+            ],
+            30,
+        )
+        .expect("allocation");
+    assert_eq!(subscribed(&cycle), ["C", "B"]);
+    assert_eq!(cycle.evicted.len(), 1);
+    assert_eq!(cycle.evicted[0].instrument_id.to_string(), "A");
+    assert_eq!(cycle.evicted[0].reason, EvictReason::LimitPressure);
+
+    // A protective claim still outranks every urgency.
+    let cycle = alloc
+        .allocate(
+            &[
+                urgent("A", 0, 0),
+                urgent("B", 0, 140),
+                urgent("C", 0, 100),
+                demand("P", DemandReason::OpenPosition, Some("S04"), 25),
+            ],
+            40,
+        )
+        .expect("allocation");
+    assert_eq!(subscribed(&cycle)[0], "P");
 }

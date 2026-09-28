@@ -406,6 +406,14 @@ impl HotSet {
         })
     }
 
+    /// Credits a held instrument's stated urgency with `margin` when it is
+    /// ranked against its rank's challengers
+    /// ([`stock_feed::alloc::Allocator::with_hysteresis`]).
+    pub fn with_hysteresis(mut self, margin: u64) -> HotSet {
+        self.allocator = self.allocator.with_hysteresis(margin);
+        self
+    }
+
     /// Market every demand of this set belongs to.
     pub fn market(&self) -> MarketId {
         self.config.market
