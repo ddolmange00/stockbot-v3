@@ -57,7 +57,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::config::{EnvFile, SessionSpec, StreamCredentials};
 use crate::error::StreamError;
-use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue};
+use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
@@ -153,7 +153,7 @@ fn control_channel() -> mpsc::Receiver<Control> {
 pub struct WireInstrument {
     /// Market it trades on.
     pub market: MarketId,
-    /// The ticker KIS subscribes by (six digits for KR).
+    /// The ticker KIS subscribes by (a six-character KRX short code for KR).
     pub ticker: String,
     /// The US listing venue, when the id named one.
     pub us_venue: Option<UsVenue>,
@@ -191,10 +191,10 @@ pub fn wire_instrument(id: &str, market: Option<MarketId>) -> Result<WireInstrum
             })?),
         },
         None => {
-            let six_digits = id.len() == 6 && id.bytes().all(|byte| byte.is_ascii_digit());
+            let krx_code = is_krx_short_code(&id.to_ascii_uppercase());
             let market = match market {
                 Some(market) => market,
-                None if six_digits => MarketId::Kr,
+                None if krx_code => MarketId::Kr,
                 None => {
                     return Err(refused(format!(
                         "{id:?} names no venue; spell it KRX:<code> or <NAS|NYS|AMS>:<ticker>"
@@ -690,8 +690,13 @@ impl Collector {
 
     fn hot_config(&self, market: MarketId) -> HotConfig {
         match market {
+            // No `H0NXCNT0`: the pipeline counts NXT prints and uses them for
+            // nothing (`pipeline` § "NXT is observed, not merged"), and on a
+            // 40-subscription socket that feed cost a third of every KR
+            // instrument — 13 instruments instead of 20 with the book on.
             MarketId::Kr => HotConfig {
                 include_quote: self.options.quotes,
+                include_nxt: false,
                 ..HotConfig::kr()
             },
             MarketId::Us => HotConfig {
@@ -1369,6 +1374,13 @@ mod tests {
             wire_instrument("005930", None).expect("bare code").market,
             MarketId::Kr
         );
+        // KRX alphanumeric short codes are KR codes too; a six-letter
+        // ticker without a leading digit is not.
+        for code in ["0009K0", "28513K", "00279K"] {
+            let wire = wire_instrument(code, None).expect("alphanumeric KRX code");
+            assert_eq!((wire.market, wire.ticker.as_str()), (MarketId::Kr, code));
+        }
+        assert!(wire_instrument("GOOGLE", None).is_err());
         let us = wire_instrument("NAS:aapl", None).expect("US id");
         assert_eq!(
             (us.market, us.ticker.as_str(), us.us_venue),

@@ -78,6 +78,24 @@ pub const TR_OVERSEAS_TRADE: &str = "HDFSCNT0";
 /// cites the official source).
 pub const TR_OVERSEAS_QUOTE: &str = "HDFSASP0";
 
+/// Whether `code` is a KRX short code (단축코드), the `tr_key` of every KR feed.
+///
+/// Six characters, ASCII digits and upper-case letters, the first a digit.
+/// KRX ran out of all-digit codes and has issued alphanumeric ones to new
+/// listings (`0009K0`, `00279K`, `28513K`); they are the same six-character
+/// field on the same wire, and refusing them left those instruments without a
+/// feed while the runner demanded one. The leading digit holds for every
+/// code KRX has issued, numeric or not, and keeps a bare six-letter US ticker
+/// from being read as a KR one.
+pub fn is_krx_short_code(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    bytes.len() == 6
+        && bytes[0].is_ascii_digit()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+}
+
 /// A US venue, in the two spellings KIS uses for it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UsVenue {
@@ -211,7 +229,7 @@ impl HotConfig {
             }
         })?;
         // The KR wire needs the KRX ticker; the NXT and book feeds use the same
-        // six digits, so one lookup answers all three. The US wire needs the
+        // six-character short code, so one lookup answers all three. The US wire needs the
         // ticker before the venue map can be consulted at all.
         match self.market {
             MarketId::Kr => resolver
@@ -258,8 +276,8 @@ impl HotConfig {
 
     /// The feeds one instrument needs.
     ///
-    /// Mirrors the identity validation of the Python reference implementation:
-    /// a KR key is exactly six digits, a US symbol is alphanumeric with `.`/`-`
+    /// Follows the identity validation of the Python reference implementation, widened to KRX alphanumeric codes:
+    /// a KR key is a six-character KRX short code ([`is_krx_short_code`]), a US symbol is alphanumeric with `.`/`-`
     /// and must have a known venue. Anything else is
     /// [`StreamError::UnsupportedTarget`], never a best guess.
     ///
@@ -277,9 +295,12 @@ impl HotConfig {
             .to_ascii_uppercase();
         match self.market {
             MarketId::Kr => {
-                if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+                if !is_krx_short_code(&code) {
                     return Err(StreamError::UnsupportedTarget {
-                        reason: format!("KR tr_key must be six digits, got {code:?}"),
+                        reason: format!(
+                            "KR tr_key must be a six-character KRX short code (digits and \
+                             upper-case letters, leading digit), got {code:?}"
+                        ),
                     });
                 }
                 let mut out = vec![Subscription::new(TR_KRX_TRADE, &code)?];

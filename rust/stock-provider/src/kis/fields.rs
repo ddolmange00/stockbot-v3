@@ -31,7 +31,7 @@
 //! | `H0STCNT0` (KRX trade) | 46 | idx 21 = `CCLD_DVSN` |
 //! | `H0NXCNT0` (NXT trade) | 46 | same layout, idx 21 = **`CNTG_CLS_CODE`** — a different id with no published value table, so it is never aliased to the KRX enum |
 //! | `H0STASP0` (KRX book) | 59 | |
-//! | `HDFSCNT0` (overseas trade) | 25 | the legacy official sample lists **26** (an extra leading 실시간종목코드); that count is refused, not index-shifted |
+//! | `HDFSCNT0` (overseas trade) | 25 | the live wire and the legacy official sample carry **26**: a leading 실시간종목코드 (the subscription key), then the 25; decoded by that named column when it is the record's own key, refused by schema otherwise |
 
 /// The 46 columns of `H0STCNT0` (KRX 체결), in wire order.
 pub const TRADE_FIELDS: [&str; 46] = [
@@ -171,9 +171,12 @@ pub const OVERSEAS_TRADE_FIELDS: [&str; 25] = [
 
 /// Column count of the **legacy** official `HDFSCNT0` sample.
 ///
-/// It carries an extra leading 실시간종목코드 before 종목코드, so every index
-/// shifts by one. A frame with this many columns is refused by schema id
-/// rather than parsed with the current layout (GPT-PROPOSAL-0002 §4).
+/// It carries an extra leading 실시간종목코드 (the subscription key,
+/// `DNASAAPL`) before the 25 current columns. This is also the form the live
+/// wire carries (the Python client's capture of 2026-08-06, from which it
+/// served US bars through 2026-09-22). `crate::kis::frame` decodes it by that
+/// one named leading column — only when the key names the record's own
+/// symbol — and refuses any other 26-column record by this schema id.
 pub const OVERSEAS_TRADE_LEGACY_FIELD_COUNT: usize = 26;
 
 /// Schema id reported when a legacy 26-column overseas frame arrives.
@@ -195,8 +198,9 @@ pub const OVERSEAS_TRADE_LEGACY_SCHEMA: &str = "HDFSCNT0-legacy-26";
 ///
 /// Like `HDFSCNT0`, the legacy dispatcher
 /// (`legacy/websocket/python/ws_domestic+overseas_stock.py::stockhoka_overseas`)
-/// reads a **17**-column record with an extra leading 실시간종목코드; that count
-/// is refused by schema id, not index-shifted.
+/// reads a **17**-column record with an extra leading 실시간종목코드; that form
+/// is decoded by its named leading `D` key, as for `HDFSCNT0`, and refused by
+/// schema id when the key is not the record's own.
 pub const OVERSEAS_QUOTE_FIELDS: [&str; 16] = [
     "symb", "zdiv", "xymd", "xhms", "kymd", "khms", "bvol", "avol", "bdvl", "advl", "pbid1",
     "pask1", "vbid1", "vask1", "dbid1", "dask1",

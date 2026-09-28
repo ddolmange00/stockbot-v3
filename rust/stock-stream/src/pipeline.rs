@@ -767,7 +767,17 @@ impl Pipeline {
             Err(err) => {
                 self.counters.parse_failures = self.counters.parse_failures.saturating_add(1);
                 let error = StreamError::from(err);
-                tracing::warn!(code = error.code(), "kis frame refused");
+                // The reason names the TR, the field and the offending value:
+                // a realtime line is public market data (the only secret on this
+                // socket, the approval key, travels in our requests, and the
+                // JSON acks never reach this branch). Without it a refusal is
+                // a counter nobody can act on.
+                tracing::warn!(
+                    code = error.code(),
+                    tr = frame_tr_id(line),
+                    reason = %bounded(&error.to_string(), REFUSAL_REASON_MAX),
+                    "kis frame refused"
+                );
                 return Ok(FrameOutcome::Rejected { code: error.code() });
             }
         };
@@ -1517,6 +1527,31 @@ impl Pipeline {
         self.counters.quote_generations_committed =
             self.counters.quote_generations_committed.saturating_add(1);
     }
+}
+
+/// Longest refusal reason a frame-refusal log line carries. A `FrameShape`
+/// error quotes the line, and a batched frame is kilobytes of carets.
+const REFUSAL_REASON_MAX: usize = 400;
+
+/// The TR id of a realtime line, read from its header only.
+fn frame_tr_id(line: &str) -> &str {
+    let mut parts = line.splitn(3, '|');
+    match (parts.next(), parts.next()) {
+        (Some(_flag), Some(tr)) if !tr.is_empty() && tr.len() <= 16 => tr,
+        _ => "<unknown>",
+    }
+}
+
+/// `text` cut to at most `max` bytes on a character boundary.
+fn bounded(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    if text.len() <= max {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    std::borrow::Cow::Owned(format!("{}...(+{} bytes)", &text[..end], text.len() - end))
 }
 
 /// Builds the record batch for one partition, in that partition's schema version.

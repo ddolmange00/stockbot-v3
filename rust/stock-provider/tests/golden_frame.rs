@@ -632,19 +632,67 @@ fn an_overseas_price_that_disagrees_with_its_own_zdiv_is_refused() {
     ));
 }
 
+/// The wire form of `HDFSCNT0`: the realtime key it was subscribed under
+/// (`DNASAAPL`, or `RBAQAAPL` for the day market), then the 25 current
+/// columns. The Python client decoded this form from the live wire
+/// (2026-08-06) and served US bars from it; it is read by that one named
+/// leading column, never by shifting indices on a guess.
+fn keyed_overseas_line(key: &str, symbol: &str, records: usize) -> String {
+    let mut all = Vec::new();
+    for second in 0..records {
+        let mut payload = vec!["0".to_string(); OVERSEAS_TRADE_FIELD_COUNT];
+        let mut set = |name: &str, value: &str| {
+            payload[index_of(&OVERSEAS_TRADE_FIELDS, name)] = value.to_string();
+        };
+        set("SYMB", symbol);
+        set("ZDIV", "4");
+        set("TYMD", "20260921");
+        set("XYMD", "20260921");
+        set("XHMS", &format!("09300{second}"));
+        set("LAST", "193.4500");
+        set("EVOL", "10");
+        set("TVOL", "5000");
+        let mut record = vec![key.to_string()];
+        record.extend(payload);
+        all.push(record.join("^"));
+    }
+    format!("0|HDFSCNT0|{records}|{}", all.join("^"))
+}
+
 #[test]
-fn the_legacy_overseas_schema_is_refused_by_name_not_index_shifted() {
-    let mut payload = vec!["0".to_string(); OVERSEAS_TRADE_LEGACY_FIELD_COUNT];
-    payload[0] = "RTSYMB".to_string();
-    payload[1] = "DNASAAPL".to_string();
-    let line = format!("0|HDFSCNT0|1|{}", payload.join("^"));
-    match parse_frame(&line, clock()) {
-        Err(ProviderError::UnsupportedSchema { tr, schema, reason }) => {
-            assert_eq!(tr, "HDFSCNT0");
-            assert_eq!(schema, OVERSEAS_TRADE_LEGACY_SCHEMA);
-            assert!(reason.contains("26"), "{reason}");
+fn the_key_prefixed_overseas_trade_decodes_by_its_named_leading_column() {
+    let records = parse_frame(&keyed_overseas_line("DNASAAPL", "AAPL", 2), clock())
+        .expect("the live wire form parses");
+    assert_eq!(records.len(), 2);
+    for (second, record) in records.into_iter().enumerate() {
+        let KisRecord::OverseasTrade(frame) = record else {
+            panic!("expected an overseas trade, got {record:?}");
+        };
+        assert_eq!(frame.instrument_id().as_str(), "AAPL", "SYMB, not the key");
+        assert_eq!(frame.price(), Fixed::new(1_934_500, 4).expect("scale 4"));
+        assert_eq!(frame.trade_volume(), won(10));
+        assert_eq!(frame.local_date(), "20260921");
+        assert_eq!(
+            frame.pit().occurred_at_ns(),
+            SESSION_MIDNIGHT_NS + (34_200 + second as i64) * 1_000_000_000
+        );
+        assert_eq!(frame.raw().len(), OVERSEAS_TRADE_FIELD_COUNT);
+    }
+    // The day-market key is the same form.
+    assert!(parse_frame(&keyed_overseas_line("RBAQAAPL", "AAPL", 1), clock()).is_ok());
+}
+
+#[test]
+fn a_leading_column_that_is_not_the_records_own_key_is_refused_by_schema() {
+    for key in ["DNASMSFT", "RTSYMB", "XNASAAPL", "DNAAPL", ""] {
+        match parse_frame(&keyed_overseas_line(key, "AAPL", 1), clock()) {
+            Err(ProviderError::UnsupportedSchema { tr, schema, reason }) => {
+                assert_eq!(tr, "HDFSCNT0");
+                assert_eq!(schema, OVERSEAS_TRADE_LEGACY_SCHEMA);
+                assert!(reason.contains("realtime key"), "{reason}");
+            }
+            other => panic!("{key:?} must be refused by schema, got {other:?}"),
         }
-        other => panic!("the legacy 26-column schema must be refused, got {other:?}"),
     }
 }
 
@@ -713,18 +761,39 @@ fn an_overseas_book_is_one_level_at_its_own_scale() {
     ));
 }
 
+/// The key-prefixed book (the official legacy dispatcher's 17 columns): the
+/// `D` realtime key, then the 16 current columns. Decoded by that named
+/// column when it names the book's own symbol; otherwise refused by schema.
 #[test]
-fn the_legacy_overseas_book_is_refused_by_name_not_index_shifted() {
-    let mut payload = vec!["0".to_string(); OVERSEAS_QUOTE_LEGACY_FIELD_COUNT];
-    payload[0] = "DNASAAPL".to_string();
-    payload[1] = "AAPL".to_string();
-    let line = format!("0|HDFSASP0|1|{}", payload.join("^"));
-    match parse_frame(&line, clock()) {
-        Err(ProviderError::UnsupportedSchema { tr, schema, .. }) => {
-            assert_eq!(tr, "HDFSASP0");
-            assert_eq!(schema, OVERSEAS_QUOTE_LEGACY_SCHEMA);
+fn the_key_prefixed_overseas_book_decodes_by_its_named_leading_column() {
+    let current = overseas_book_line("4", ("193.4500", "300"), ("193.4700", "200"));
+    let payload = current
+        .strip_prefix("0|HDFSASP0|1|")
+        .expect("built by overseas_book_line");
+    let keyed = format!("0|HDFSASP0|1|DNASAAPL^{payload}");
+    let frame = match parse_frame(&keyed, clock()).expect("parses").pop() {
+        Some(KisRecord::OverseasQuote(frame)) => *frame,
+        other => panic!("expected an overseas book, got {other:?}"),
+    };
+    assert_eq!(frame.instrument_id().as_str(), "AAPL");
+    assert_eq!(
+        frame.bid().price,
+        Fixed::new(1_934_500, 4).expect("scale 4")
+    );
+    assert_eq!(frame.ask().size, won(200));
+    assert_eq!(frame.raw().len(), OVERSEAS_QUOTE_FIELD_COUNT);
+
+    // A day-market key has no book, and a key naming another symbol is not
+    // this record's.
+    for key in ["RBAQAAPL", "DNASMSFT"] {
+        let line = format!("0|HDFSASP0|1|{key}^{payload}");
+        match parse_frame(&line, clock()) {
+            Err(ProviderError::UnsupportedSchema { tr, schema, .. }) => {
+                assert_eq!(tr, "HDFSASP0");
+                assert_eq!(schema, OVERSEAS_QUOTE_LEGACY_SCHEMA);
+            }
+            other => panic!("{key:?} must be refused by schema, got {other:?}"),
         }
-        other => panic!("the legacy 17-column book must be refused, got {other:?}"),
     }
 }
 

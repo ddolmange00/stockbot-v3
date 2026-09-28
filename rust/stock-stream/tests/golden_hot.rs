@@ -311,6 +311,53 @@ fn the_caller_cannot_understate_the_wire_cost() {
     assert_eq!(update.targets.len(), 2);
 }
 
+/// KRX issues alphanumeric short codes to new listings (`0009K0`, `28513K`);
+/// they are six-character tr_keys like any other and get their feeds. A code
+/// of another shape (five characters, a lower-case or leading letter, a
+/// seventh character) is still no KRX code.
+#[test]
+fn an_alphanumeric_krx_short_code_is_subscribed() {
+    let config = HotConfig {
+        include_nxt: false,
+        include_quote: true,
+        ..HotConfig::kr()
+    };
+    let mut hot = HotSet::new(config, 40, 0).expect("allocator builds");
+    let update = hot
+        .apply(
+            &[
+                demand("28513K", DemandReason::EntryNearCandidate, SECOND),
+                demand("0009K0", DemandReason::EntryNearCandidate, SECOND),
+                demand("00279k", DemandReason::EntryNearCandidate, SECOND),
+                demand("K28513", DemandReason::EntryNearCandidate, SECOND),
+                demand("2851K", DemandReason::EntryNearCandidate, SECOND),
+                demand("28513K0", DemandReason::EntryNearCandidate, SECOND),
+            ],
+            SECOND,
+        )
+        .expect("allocation succeeds");
+
+    assert_eq!(
+        feeds(&update.targets),
+        vec![
+            format!("{TR_KRX_QUOTE}:0009K0"),
+            format!("{TR_KRX_QUOTE}:00279K"),
+            format!("{TR_KRX_QUOTE}:28513K"),
+            format!("{TR_KRX_TRADE}:0009K0"),
+            format!("{TR_KRX_TRADE}:00279K"),
+            format!("{TR_KRX_TRADE}:28513K"),
+        ],
+        "a lower-case code is the same code, keyed upper-case on the wire"
+    );
+    let mut refused: Vec<&str> = update
+        .unsupported
+        .iter()
+        .map(|refusal| refusal.instrument_id.as_str())
+        .collect();
+    refused.sort_unstable();
+    assert_eq!(refused, vec!["28513K0", "2851K", "K28513"]);
+}
+
 /// One demand this config cannot map must not cost every other instrument its
 /// feed (adversarial review S2).
 #[test]

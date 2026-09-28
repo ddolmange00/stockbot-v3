@@ -9,8 +9,8 @@
 //! column count that TR declares. Dispatch is by **TR id + observed column
 //! count**, never by TR id alone: `H0NXCNT0` has the same 46-column shape as
 //! `H0STCNT0` but a different meaning at index 21, and `HDFSCNT0` exists in a
-//! current 25-column and a legacy 26-column form whose indices are shifted by
-//! one (GPT-PROPOSAL-0002 §3·§4).
+//! current 25-column and a key-prefixed 26-column form (a leading 실시간종목코드,
+//! then the 25 columns unshifted) — the form the live wire carries.
 //!
 //! # Encryption flag
 //!
@@ -829,22 +829,34 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
         .checked_mul(field_count)
         .ok_or(ProviderError::Overflow("parse_frame::expected_fields"))?;
 
-    // Schema drift is reported by name, never absorbed by shifting indices:
-    // the legacy overseas sample carries an extra leading 실시간종목코드.
+    // The key-prefixed overseas form: every record opens with the realtime
+    // key it was subscribed under (실시간종목코드, `DNASAAPL`) and is then the
+    // current column list, unshifted. This is the form the live wire carries
+    // for `HDFSCNT0` (the Python client's capture of 2026-08-06, which served
+    // US 1-minute bars from it through 2026-09-22) and the official legacy
+    // dispatcher's form for both overseas TRs. It is decoded by that one
+    // named leading column, and only when the key names the record's own
+    // symbol — anything else is still refused by schema id.
     if tr == OVERSEAS_TRADE_TR_ID
         && fields.len()
             == count
                 .checked_mul(OVERSEAS_TRADE_LEGACY_FIELD_COUNT)
                 .ok_or(ProviderError::Overflow("parse_frame::legacy_fields"))?
     {
-        return Err(ProviderError::UnsupportedSchema {
-            tr: tr.to_string(),
-            schema: OVERSEAS_TRADE_LEGACY_SCHEMA.to_string(),
-            reason: format!(
-                "{OVERSEAS_TRADE_LEGACY_FIELD_COUNT} columns per record; this build decodes the \
-                 current {OVERSEAS_TRADE_FIELD_COUNT}-column schema and will not shift indices"
-            ),
-        });
+        let mut records = Vec::with_capacity(count);
+        for chunk in fields.chunks_exact(OVERSEAS_TRADE_LEGACY_FIELD_COUNT) {
+            let record = split_realtime_key(
+                tr,
+                OVERSEAS_TRADE_LEGACY_SCHEMA,
+                chunk,
+                O_SYMBOL,
+                &['D', 'R'],
+            )?;
+            records.push(KisRecord::OverseasTrade(Box::new(parse_overseas_trade(
+                record, clock,
+            )?)));
+        }
+        return Ok(records);
     }
 
     if tr == OVERSEAS_QUOTE_TR_ID
@@ -853,14 +865,15 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
                 .checked_mul(OVERSEAS_QUOTE_LEGACY_FIELD_COUNT)
                 .ok_or(ProviderError::Overflow("parse_frame::legacy_fields"))?
     {
-        return Err(ProviderError::UnsupportedSchema {
-            tr: tr.to_string(),
-            schema: OVERSEAS_QUOTE_LEGACY_SCHEMA.to_string(),
-            reason: format!(
-                "{OVERSEAS_QUOTE_LEGACY_FIELD_COUNT} columns per record; this build decodes the \
-                 current {OVERSEAS_QUOTE_FIELD_COUNT}-column schema and will not shift indices"
-            ),
-        });
+        let mut records = Vec::with_capacity(count);
+        for chunk in fields.chunks_exact(OVERSEAS_QUOTE_LEGACY_FIELD_COUNT) {
+            let record =
+                split_realtime_key(tr, OVERSEAS_QUOTE_LEGACY_SCHEMA, chunk, OQ_SYMBOL, &['D'])?;
+            records.push(KisRecord::OverseasQuote(Box::new(parse_overseas_quote(
+                record, clock,
+            )?)));
+        }
+        return Ok(records);
     }
 
     if fields.len() != expected {
@@ -896,6 +909,43 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
         });
     }
     Ok(records)
+}
+
+/// Splits a key-prefixed overseas record into its current-schema columns.
+///
+/// The leading column must be a realtime key: one of `prefixes`, three
+/// upper-case venue letters, then exactly the record's own symbol column
+/// (`symbol_index`, counted in the current schema). A key that names another
+/// instrument, or no key at all, means the columns are not what this reading
+/// assumes, and the record is refused by `schema` rather than decoded.
+fn split_realtime_key<'a, 'b>(
+    tr: &str,
+    schema: &str,
+    chunk: &'a [&'b str],
+    symbol_index: usize,
+    prefixes: &[char],
+) -> Result<&'a [&'b str], ProviderError> {
+    let refused = |reason: String| ProviderError::UnsupportedSchema {
+        tr: tr.to_string(),
+        schema: schema.to_string(),
+        reason,
+    };
+    let Some((key, record)) = chunk.split_first() else {
+        return Err(refused("empty record".to_string()));
+    };
+    let symbol = record.get(symbol_index).copied().unwrap_or_default().trim();
+    let key = key.trim();
+    let mut chars = key.chars();
+    let prefix_ok = chars.next().is_some_and(|first| prefixes.contains(&first));
+    let venue: String = chars.by_ref().take(3).collect();
+    let rest: String = chars.collect();
+    let venue_ok = venue.len() == 3 && venue.bytes().all(|byte| byte.is_ascii_uppercase());
+    if !prefix_ok || !venue_ok || symbol.is_empty() || rest != symbol {
+        return Err(refused(format!(
+            "leading column {key:?} is not the realtime key of symbol {symbol:?}"
+        )));
+    }
+    Ok(record)
 }
 
 fn parse_trade(fields: &[&str], clock: SessionClock) -> Result<KisTradeFrame, ProviderError> {
