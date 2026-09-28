@@ -213,16 +213,25 @@ pub const OVERSEAS_QUOTE_LEGACY_FIELD_COUNT: usize = 17;
 pub const OVERSEAS_QUOTE_LEGACY_SCHEMA: &str = "HDFSASP0-legacy-17";
 
 /// Column count of the `HDFSASP0` record the live wire carries (2026-09-28
-/// US session, every frame: "expected 16 fields (1 x 16), found 71"): the
-/// legacy 17 — the leading 실시간종목코드 key and the 16 current columns,
-/// level 1 included — followed by levels 2..10, six columns each
-/// (`1 + 16 + 9 x 6 = 71`), the ten-level layout of KIS's overseas book.
-/// Only the leading 17 are read: the free US entitlement is level 1, and the
-/// book this feed serves is level 1.
+/// US session, every frame: "expected 16 fields (1 x 16), found 71").
+///
+/// Every official source states the same leading columns and none states 71
+/// (checked 2026-09-29 against `koreainvestment/open-trading-api` main):
+/// `examples_llm/overseas_stock/asking_price/asking_price.py` and
+/// `examples_user/overseas_stock/overseas_stock_functions_ws.py::asking_price`
+/// list the 16 [`OVERSEAS_QUOTE_FIELDS`]; `legacy/Sample01/kis_ovrseastk_ws.py`
+/// (`bid_usa_cols`) lists the same 16 behind a leading `RSYM` 실시간종목코드 —
+/// the 17 [`OVERSEAS_QUOTE_LEGACY_FIELD_COUNT`]. The live record is that
+/// keyed 17 followed by 54 columns no official source names. The same shape
+/// as the KRX records of that day (`H0STCNT0` 47, `H0STASP0` 63 against 46
+/// and 59): documented leading columns, undocumented columns appended. So the
+/// record is decoded by its documented leading 17 only, under anchors that
+/// prove they did not move (`crate::kis::frame::parse_frame`), and the
+/// appended 54 are neither read nor named.
 pub const OVERSEAS_QUOTE_DEPTH_FIELD_COUNT: usize = 71;
 
 /// Schema id reported when a 71-column overseas book is refused.
-pub const OVERSEAS_QUOTE_DEPTH_SCHEMA: &str = "HDFSASP0-keyed-10-level-71";
+pub const OVERSEAS_QUOTE_DEPTH_SCHEMA: &str = "HDFSASP0-keyed-appended-71";
 
 /// Byte-wise `&str` equality usable in a `const fn`.
 const fn str_eq(left: &str, right: &str) -> bool {

@@ -799,17 +799,18 @@ fn the_key_prefixed_overseas_book_decodes_by_its_named_leading_column() {
 }
 
 /// Live wire, 2026-09-28 US session: every `HDFSASP0` record carried 71
-/// columns — the keyed 17, then levels 2..10 six columns each. Level 1 decodes
-/// from the leading 17 under the key anchor; a key of another symbol, or a
-/// level 1 that reads crossed (the columns are not level-major), is refused
-/// by schema.
+/// columns — the documented keyed 17, then 54 no official source names. Level
+/// 1 decodes from the leading 17 under the anchors; a key of another symbol, a
+/// total size below its level-1 size, or a crossed level 1 is refused by
+/// schema, and the appended columns change nothing.
 #[test]
-fn the_ten_level_keyed_overseas_book_decodes_its_level_one() {
+fn the_keyed_overseas_book_with_appended_columns_decodes_its_leading_columns() {
     let current = overseas_book_line("4", ("193.4500", "300"), ("193.4700", "200"));
     let payload = current
         .strip_prefix("0|HDFSASP0|1|")
         .expect("built by overseas_book_line");
-    let deeper = vec!["0"; 54].join("^");
+    // Whatever the appended columns hold, the leading ones decide.
+    let deeper = (0..54).map(|i| i.to_string()).collect::<Vec<_>>().join("^");
     let line = format!("0|HDFSASP0|1|DNASAAPL^{payload}^{deeper}");
     assert_eq!(
         line.split('|').nth(3).expect("payload").split('^').count(),
@@ -839,7 +840,12 @@ fn the_ten_level_keyed_overseas_book_decodes_its_level_one() {
             .strip_prefix("0|HDFSASP0|1|")
             .expect("built by overseas_book_line")
     );
-    for refused in [other, crossed] {
+    let short_total = format!(
+        "0|HDFSASP0|1|DNASAAPL^{}^{deeper}",
+        payload.replacen("^1200^900^", "^100^900^", 1)
+    );
+    assert_ne!(short_total, line, "the fixture's bvol is 1200");
+    for refused in [other, crossed, short_total] {
         match parse_frame(&refused, clock()) {
             Err(ProviderError::UnsupportedSchema { tr, schema, .. }) => {
                 assert_eq!(tr, "HDFSASP0");

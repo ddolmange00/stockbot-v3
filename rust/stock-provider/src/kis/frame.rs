@@ -877,12 +877,14 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
         return Ok(records);
     }
 
-    // The ten-level keyed form the live wire carries (2026-09-28 US session):
-    // the legacy 17 columns, then levels 2..10. Decoded from the leading 17
-    // only, under the same key anchor, and a level 1 that is crossed (a
-    // positive bid above a positive ask) is refused as proof the columns are
-    // not where this reading puts them — a field-major layout would put
-    // `pbid2` where `pask1` is read.
+    // The keyed form with appended columns the live wire carries (2026-09-28
+    // US session, `OVERSEAS_QUOTE_DEPTH_FIELD_COUNT`): the documented keyed
+    // 17, then 54 columns no official source names. Decoded from the leading
+    // 17 only, and only when anchors prove those columns did not move: the key
+    // names the record's own `symb` (key and symbol positions), each side's
+    // total resting size is at least its level-1 size (`bvol`/`avol` against
+    // `vbid1`/`vask1`), and level 1 is not crossed (a positive `pbid1` above a
+    // positive `pask1`). Anything else is refused by schema id.
     if tr == OVERSEAS_QUOTE_TR_ID
         && fields.len()
             == count
@@ -899,18 +901,33 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
                 &['D'],
             )?;
             let quote = parse_overseas_quote(record, clock)?;
+            let refuse = |reason: String| ProviderError::UnsupportedSchema {
+                tr: tr.to_string(),
+                schema: OVERSEAS_QUOTE_DEPTH_SCHEMA.to_string(),
+                reason,
+            };
+            // Sizes are counts at scale 0, and both prices are at the
+            // record's one `zdiv`, so their raws compare.
+            for (side, total, level) in [
+                ("bid", quote.total_bid_size(), quote.bid().size),
+                ("ask", quote.total_ask_size(), quote.ask().size),
+            ] {
+                if total.raw() < level.raw() {
+                    return Err(refuse(format!(
+                        "{side} total size {} below its level-1 size {}: the leading columns \
+                         moved",
+                        total.raw(),
+                        level.raw()
+                    )));
+                }
+            }
             let (bid, ask) = (quote.bid().price, quote.ask().price);
-            // Both prices are at the record's one `zdiv`, so their raws compare.
             if bid.raw() > 0 && ask.raw() > 0 && bid.raw() > ask.raw() {
-                return Err(ProviderError::UnsupportedSchema {
-                    tr: tr.to_string(),
-                    schema: OVERSEAS_QUOTE_DEPTH_SCHEMA.to_string(),
-                    reason: format!(
-                        "level 1 read as crossed (pbid1 {:?} > pask1 {:?}): the columns are not \
-                         where the level-major reading puts them",
-                        record[OQ_BID_PRICE], record[OQ_ASK_PRICE]
-                    ),
-                });
+                return Err(refuse(format!(
+                    "level 1 read as crossed (pbid1 {:?} > pask1 {:?}): the leading columns \
+                     moved",
+                    record[OQ_BID_PRICE], record[OQ_ASK_PRICE]
+                )));
             }
             records.push(KisRecord::OverseasQuote(Box::new(quote)));
         }
