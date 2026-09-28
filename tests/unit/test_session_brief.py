@@ -352,7 +352,7 @@ def test_no_facts_at_all_is_an_explicit_gap_brief(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- the Rust runner
 
 
-def _runtime(path: Path, *, version: int = 9) -> None:
+def _runtime(path: Path, *, version: int = 10) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.executescript(

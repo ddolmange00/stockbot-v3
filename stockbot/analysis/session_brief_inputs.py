@@ -36,7 +36,7 @@ MINUTE_NS = 60 * NS
 #: collects the last print a few minutes around it).
 CLOSE_TOLERANCE_NS = 10 * MINUTE_NS
 #: The Rust runtime generation this reader understands (``stock_domain::sqlite::RUNTIME_SCHEMA_VERSION``).
-RUNTIME_SCHEMA_VERSION = 9
+RUNTIME_SCHEMA_VERSION = 10
 
 
 @dataclass(frozen=True)
