@@ -1,0 +1,35 @@
+[package]
+name = "stock-broker-view"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "stock_broker_view"
+path = "src/lib.rs"
+
+# The supervised service (stockctl `[broker_view]`), `--once`, and `migrate`.
+[[bin]]
+name = "stock-broker-view"
+path = "src/bin/stock-broker-view.rs"
+required-features = ["net"]
+
+[features]
+default = ["net"]
+# The Toss client, the USD/KRW read, the credential loader and the service
+# loop. The desk (`stock-host`) depends on this crate without it: the store
+# reader only.
+net = ["dep:reqwest", "dep:tokio"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+rusqlite = { workspace = true }
+reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }

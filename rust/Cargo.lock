@@ -2362,6 +2362,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "stock-broker-view"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "hex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "stock-data"
 version = "0.1.0"
 dependencies = [
