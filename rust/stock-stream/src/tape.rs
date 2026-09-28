@@ -232,6 +232,13 @@ pub fn decimal_at(raw: &str, scale: u8) -> Option<i64> {
     Some(if negative { -value } else { value })
 }
 
+/// A KST (UTC+9) `YYYYMMDD` + `HHMMSS` stamp as UTC nanoseconds.
+fn kst_instant_ns(day: &str, label: &str) -> Option<i64> {
+    let date = chrono::NaiveDate::parse_from_str(day, "%Y%m%d").ok()?;
+    let midnight_utc = date.and_hms_opt(0, 0, 0)?.and_utc().timestamp_nanos_opt()?;
+    Some(midnight_utc + hhmmss_ns(label)? - 9 * 3_600 * SECOND_NS)
+}
+
 fn hhmmss_ns(label: &str) -> Option<i64> {
     if label.len() != 6 || !label.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -499,17 +506,21 @@ pub fn parse_us_book(
     else {
         return Ok(None);
     };
-    let date = session.date_iso().replace('-', "");
+    // `dymd`/`dhms` of HHDFS76200100 are Korean wall time (KST, UTC+9 — measured
+    // 2026-09-28 by the live-view probe), not the listing's zone: a US regular
+    // session's quote at 10:00 ET reads 23:00 KST, and after KST midnight the
+    // next KST date. The instant is that KST stamp; it must fall inside the
+    // session's own 36 hours and not after its receipt.
     let stamp = [&head, &levels].into_iter().find_map(|part| {
         let day = text(part, "dymd")?;
         let label = text(part, "dhms")?;
-        (day == date).then_some(label)
+        Some((day, label))
     });
-    let Some(offset) = stamp.and_then(|label| hhmmss_ns(&label)) else {
+    let Some(occurred) = stamp.and_then(|(day, label)| kst_instant_ns(&day, &label)) else {
         return Ok(None);
     };
-    let occurred = session.midnight_ns() + offset;
-    if occurred > received_ns {
+    let window = session.midnight_ns()..session.midnight_ns() + 36 * 3_600 * SECOND_NS;
+    if !window.contains(&occurred) || occurred > received_ns {
         return Ok(None);
     }
     let price = |key: &str| text(&levels, key).and_then(|raw| decimal_at(&raw, US_SCALE));
