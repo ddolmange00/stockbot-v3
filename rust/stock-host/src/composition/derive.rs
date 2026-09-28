@@ -37,7 +37,9 @@
 //!
 //! The trigger is the store's latest completed `D1` bar of the instrument —
 //! whatever view carries the instrument, so a history the store took from a
-//! backfill is derived at the first view after a boot, and a daily fact is
+//! backfill is derived at the first view after a boot (the runner decides on
+//! it at its first deciding tick, `runner.rs` "Boot" step 6, and common truth
+//! serves it from that first fact on), and a daily fact is
 //! computed from the store alone. A view whose instant is earlier than that
 //! bar's ingest (a store warmed past the view) derives nothing daily.
 //!

@@ -7,7 +7,9 @@ use stock_data::intraday::session_elapsed_ns;
 use stock_data::resample::{SessionPolicy, session_interval};
 use stock_domain::time::Clock;
 use stock_domain::{arrow_schema::Timeframe, market::MarketId, quality::Quality};
-use stock_provider::orchestrator::fault_profile::{DamageScope, FaultKind};
+use stock_provider::orchestrator::fault_profile::{
+    DamageScope, FaultKind, FaultProfile, ProviderFaultRow,
+};
 use stock_provider::orchestrator::health::worse_of;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_provider::orchestrator::{ComparisonOutcome, Orchestrator, compare};
@@ -287,6 +289,9 @@ pub struct RuntimeComposition {
     weekly: Option<WeeklyFromDaily>,
     /// Derived route → its declaration ([`RuntimeComposition::with_derived_facts`]).
     derived_facts: Option<BTreeMap<String, DerivedRoute>>,
+    /// The fault profile a derived route's lane is built with: the boot's
+    /// outcomes, one clean fact to be served ([`derived_lane_profile`]).
+    derived_profile: Option<FaultProfile>,
     /// Latest session close applied, per market code.
     closed_sessions: BTreeMap<&'static str, i64>,
     /// The instant of the last freshness sweep ([`RuntimeComposition::tick`])
@@ -311,6 +316,7 @@ impl RuntimeComposition {
             bar_lanes: None,
             weekly: None,
             derived_facts: None,
+            derived_profile: None,
             closed_sessions: BTreeMap::new(),
             swept_for_enqueue: None,
         })
@@ -534,7 +540,10 @@ impl RuntimeComposition {
     /// delivery sequence, past the per-route admission bound — its producer
     /// consumes this composition's own drains and can neither retry nor drop
     /// it. The routes take nothing from outside: a provider's fact there would
-    /// be a second source of a derived datum.
+    /// be a second source of a derived datum. A derived route's lane is served
+    /// from its first clean fact on (and after a fault, from the next clean
+    /// one): the provider's fault outcomes and resync rule apply to it, its
+    /// clean-streak does not ([`derived_lane_profile`]).
     ///
     /// Refused: a second declaration, one after the first input, an empty
     /// list, a capability named twice, a bar capability (`OHLCV.<TF>` — bars
@@ -591,6 +600,7 @@ impl RuntimeComposition {
                 )));
             }
         }
+        self.derived_profile = Some(derived_lane_profile(&self.boot.profile)?);
         self.derived_facts = Some(routes);
         Ok(self)
     }
@@ -631,9 +641,13 @@ impl RuntimeComposition {
         let key = (route.to_string(), instrument.to_string());
         if !self.truth.lanes.contains_key(&key) {
             let binding = self.binding(route)?;
+            let profile = match (&self.derived_facts, &self.derived_profile) {
+                (Some(routes), Some(derived)) if routes.contains_key(route) => derived.clone(),
+                _ => self.boot.profile.clone(),
+            };
             let health = Orchestrator::new(
                 self.boot.registry.health_route(route)?,
-                self.boot.profile.clone(),
+                profile,
                 binding.freshness_ns,
                 self.last_time.unix_ns,
             )?;
@@ -1634,6 +1648,33 @@ impl ReadinessSource for RuntimeComposition {
 
 fn contract(reason: impl Into<String>) -> CompositionError {
     CompositionError::Contract(reason.into())
+}
+
+/// The profile a derived route's lane is built with
+/// ([`RuntimeComposition::with_derived_facts`]): every provider's declared
+/// fault outcomes and resync rule unchanged, and one clean fact to be served
+/// (`hysteresis_n` 1). A derived route has no transport of its own to prove:
+/// its facts are computed from inputs that were served by lanes that proved
+/// themselves, and a fact carries its inputs' quality. The streak a provider
+/// stream needs ("runtime recovery requires at least two clean facts",
+/// `boot.rs`) cannot be met by a fact published once per completed daily bar
+/// — it would hold every daily derived capability `MISSING` from each boot
+/// until the second daily bar after it (2026-09-28: no breakout was served,
+/// so nothing was discovered).
+fn derived_lane_profile(profile: &FaultProfile) -> Result<FaultProfile> {
+    let mut derived = FaultProfile::new();
+    for provider in profile.providers() {
+        let row = profile.row(provider)?;
+        let mut outcomes = BTreeMap::new();
+        for kind in FaultKind::ALL {
+            outcomes.insert(kind, row.outcome(provider, kind)?);
+        }
+        derived.insert(
+            provider.clone(),
+            ProviderFaultRow::new(outcomes, 1, row.requires_resync())?,
+        );
+    }
+    Ok(derived)
 }
 
 /// Whether a datum observed at `observed_ns` (on the binding's freshness

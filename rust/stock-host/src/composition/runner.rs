@@ -49,6 +49,24 @@
 //!    intent registered goes back to `WATCH` (`WAVE2_CONTRACT` §6), committed
 //!    with the first tick.
 //! 5. `HostService::note_state_recovered`.
+//! 6. **The boot's views.** Steps 2–3 decide nothing: the facts they applied
+//!    and derived — a daily breakout among them — sit in common truth, and
+//!    until an instrument's next fact no view of it reaches the decision side
+//!    (the next daily bar is the next session's; the prints follow the HOT
+//!    demand the candidates make). So the first tick that decides also hands
+//!    the decision inputs and the scan common truth's view, at the tick's
+//!    instant, of every instrument a view has shown since the boot that the
+//!    tick's own views do not carry and that has no open candidate
+//!    ([`TickReport::boot_views`]); management never sees them. What an
+//!    uninterrupted runner signalled already is not signalled again — the
+//!    discovery planner reads what was signalled back from the candidate
+//!    registry the runner persists — so a restart decides what the
+//!    uninterrupted runner decided, and a boot that holds a live detection no
+//!    runner signalled (a first boot, a runner that was down) signals it now.
+//!
+//! The daily facts a boot derives are served at once: a derived route's lane
+//! is proven by its first clean fact (`truth.rs` `with_derived_facts`), not by
+//! the provider streak a fact published once per daily bar cannot meet.
 //!
 //! # One tick ([`Runner::tick`])
 //!
@@ -83,7 +101,9 @@
 //!    decision about new risk, so exits never wait behind entries, the outbox
 //!    included.
 //! 6. The decision inputs due now ([`DecisionInputs`]) are applied to the
-//!    scan, then `scan.on_timer` and `scan.on_views`.
+//!    scan, then `scan.on_timer` and `scan.on_views` — over the tick's views
+//!    and, at the first tick that decides after a boot, the boot's ("Boot"
+//!    step 6).
 //! 7. One planner batch per account over the scan's triggers, its
 //!    `frame_budget` the outbox room less the frames steps 4 and 5 produced;
 //!    the directives are applied to the scan, and each granted plan opens its
@@ -856,6 +876,9 @@ pub struct TickReport {
     pub derived: usize,
     /// Views drained, the derived facts' included.
     pub views: usize,
+    /// The boot's views decided on with the tick's own (module doc, "Boot"
+    /// step 6); 0 at every tick but the first that decides.
+    pub boot_views: usize,
     /// Bars the bar store refused (a capacity nobody declared and a daily bar
     /// without its calendar are not counted).
     pub bar_refusals: usize,
@@ -912,6 +935,7 @@ impl TickReport {
             inputs: 0,
             derived: 0,
             views: 0,
+            boot_views: 0,
             bar_refusals: 0,
             scan_outputs: 0,
             no_trades: 0,
@@ -1372,6 +1396,10 @@ pub struct Runner {
     /// newest generation in a run's reads ([`note_generation`]).
     tail_partitions: BTreeSet<String>,
     exits_first: bool,
+    /// The boot's views are still to be decided on (module doc, "Boot" step
+    /// 6): cleared by the first tick that decided and did not have its commit
+    /// refused.
+    boot_views_due: bool,
     /// A commit failed and the scan and management have not been restored
     /// from the file since: the next tick restores them before anything else.
     resync_due: bool,
@@ -2012,6 +2040,7 @@ impl Runner {
             history,
             tail_partitions: BTreeSet::new(),
             exits_first: false,
+            boot_views_due: true,
             resync_due: false,
             last_carry,
             seal_refused: BTreeSet::new(),
@@ -2595,11 +2624,25 @@ impl Runner {
         // ⑤ management of the lots already open, before any new risk.
         self.manage_step(host, &views, &reads, at, &mut gathered, &mut report)?;
 
-        // ⑥ decision inputs and the scan.
+        // ⑥ decision inputs and the scan — the boot's views with the tick's
+        // own at the first tick that decides (module doc, "Boot" step 6).
         let mut decisions = None;
         let mut drafts = Vec::new();
         if !exits_first {
-            let injected = self.decision_inputs(&views, at, &mut report)?;
+            let boot_views = if self.boot_views_due {
+                self.boot_views(&views, now.unix_ns)?
+            } else {
+                Vec::new()
+            };
+            report.boot_views = boot_views.len();
+            let decided: std::borrow::Cow<'_, [TruthView]> = if boot_views.is_empty() {
+                std::borrow::Cow::Borrowed(views.as_slice())
+            } else {
+                let mut all = views.clone();
+                all.extend(boot_views);
+                std::borrow::Cow::Owned(all)
+            };
+            let injected = self.decision_inputs(&decided, at, &mut report)?;
             decisions = Some(InjectedWire::of(&injected));
             self.apply_injected(injected, at, &mut gathered, &mut drafts, &mut report);
             match self.scan.on_timer(at, self.seq) {
@@ -2607,7 +2650,7 @@ impl Runner {
                 Err(error) => report.refuse("scan.on_timer", error.code(), &error),
             }
             let mut seq = self.seq;
-            match self.scan.on_views(&views, &self.bars, &mut seq, at) {
+            match self.scan.on_views(&decided, &self.bars, &mut seq, at) {
                 Ok(outputs) => {
                     self.seq = seq;
                     self.scan_outputs(outputs, &mut gathered, &mut drafts, &mut report);
@@ -2728,6 +2771,11 @@ impl Runner {
                     }
                 }
             }
+        }
+        // The boot's views were decided on and nothing refused what they
+        // decided: a refused commit restored the scan, so they are due again.
+        if !exits_first && report.refused.is_none() {
+            self.boot_views_due = false;
         }
 
         // ⑨ sessions over: seal and register trials.
@@ -3086,6 +3134,33 @@ impl Runner {
             self.market_events.insert(view.instrument.clone(), at_ns);
         }
         refused
+    }
+
+    /// The boot's views (module doc, "Boot" step 6): common truth's view at
+    /// `at_ns` of every instrument a view has shown since the boot — the
+    /// journal replay's and the daily warmup's included — that the tick's own
+    /// views do not carry and that has no open candidate, in id order
+    /// (`delivery_seq` 0: none of them is a delivery).
+    fn boot_views(&self, drained: &[TruthView], at_ns: i64) -> Result<Vec<TruthView>> {
+        let carried: BTreeSet<&str> = drained.iter().map(|v| v.instrument.as_str()).collect();
+        let mut views = Vec::new();
+        for (instrument, market) in &self.markets {
+            if carried.contains(instrument.as_str())
+                || !self
+                    .scan
+                    .candidates()
+                    .open_for_instrument(instrument)
+                    .is_empty()
+            {
+                continue;
+            }
+            views.push(
+                self.composition
+                    .view(*market, instrument, 0, at_ns)
+                    .map_err(composition)?,
+            );
+        }
+        Ok(views)
     }
 
     /// One capital view and the open lots of every account: the one snapshot
