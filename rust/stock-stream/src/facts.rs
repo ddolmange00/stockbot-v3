@@ -191,6 +191,18 @@ impl NormalizedFact {
         route: String,
         ingested_at_ns: i64,
     ) -> Result<Self, String> {
+        Self::from_bar_of(row, 1_000_000_000, provider, route, ingested_at_ns)
+    }
+
+    /// [`NormalizedFact::from_bar`] of a bar `width_ns` wide — a minute
+    /// tape's `M1` row ends a minute after its label, not a second.
+    pub fn from_bar_of(
+        row: &crate::pipeline::BarRow,
+        width_ns: i64,
+        provider: ProviderId,
+        route: String,
+        ingested_at_ns: i64,
+    ) -> Result<Self, String> {
         let fixed = |raw| Fixed::new(raw, row.price_scale).map_err(|e| e.to_string());
         let mut values = BTreeMap::from([
             ("open".into(), fixed(row.open)?),
@@ -210,10 +222,7 @@ impl NormalizedFact {
             route,
             instrument: row.instrument_id.clone(),
             market: MarketId::from_code(&row.market).map_err(|e| e.to_string())?,
-            occurred_at_ns: row
-                .ts_ns
-                .checked_add(1_000_000_000)
-                .ok_or("bar end overflow")?,
+            occurred_at_ns: row.ts_ns.checked_add(width_ns).ok_or("bar end overflow")?,
             available_at_ns: row.pit_available_at_ns,
             ingested_at_ns,
             revision: row.revision,

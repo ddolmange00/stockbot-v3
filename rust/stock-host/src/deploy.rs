@@ -17,6 +17,15 @@
 //! 2. **Bindings, derived.** Per market the operator deploys, one route per
 //!    capability, `<market>-<suffix>` (`kr-s1`, `us-d1`, `kr-structure-zones`):
 //!    * `OHLCV.S1` always — the collector's prints the tail follows;
+//!    * `OHLCV.M1` when the operator states it (`[capabilities."OHLCV.M1"]`,
+//!      the tiered tape): the collector runs its REST minute tape
+//!      (`--rest-tape`, token cache = `paths.authority_root`, the Python quote
+//!      client's `data/state`), a second tail (`timeframe = "M1"`) follows
+//!      `bars_rest`, and the bar lanes take that tape (`bar_lanes.source =
+//!      "M1"`) — every HOT instrument's lanes and session activity from one
+//!      tape, whichever of them hold a socket slot. The lanes' routes and
+//!      `SESSION.ACTIVITY` must then name the minute tape's provider (the
+//!      rehearsal refuses a derived route that does not admit it);
 //!    * every other intraday `OHLCV.<TF>` a package declares, as a bar lane
 //!      rolled up from `S1` (`REGULAR_ONLY`);
 //!    * `OHLCV.D1` when a package declares it or any daily-derived fact is
@@ -114,6 +123,8 @@ pub const FIRST_BOOT_FILE: &str = "stockctl.first-boot.toml";
 pub const US_VENUES_FILE: &str = "us_venues.json";
 
 const PRINTS: &str = "OHLCV.S1";
+/// The REST minute tape's bars (module doc, step 2).
+const MINUTES: &str = "OHLCV.M1";
 const DAILY: &str = "OHLCV.D1";
 const WEEKLY: &str = "OHLCV.W1";
 const UNIVERSE_SCHEMA: &str = "stockbot_universe.v1";
@@ -477,11 +488,13 @@ struct Plan {
     derived: Vec<&'static str>,
     weekly: bool,
     daily: bool,
+    /// The tiered tape: `OHLCV.M1` bound, a minute tail, lanes from `M1`.
+    minutes: bool,
     /// `strategy@version: capability (required|optional)` nothing produces.
     unbound: Vec<String>,
 }
 
-fn plan(packages: &[Package]) -> Plan {
+fn plan(packages: &[Package], minutes: bool) -> Plan {
     let derivable: Vec<&'static str> = derive::DERIVED_CAPABILITIES
         .into_iter()
         .chain(derive_acc::DERIVED_CAPABILITIES)
@@ -511,12 +524,17 @@ fn plan(packages: &[Package]) -> Plan {
     let lanes: Vec<Timeframe> = Timeframe::ALL
         .into_iter()
         .filter(|tf| {
-            bars.contains(tf.code()) && ![Timeframe::S1, Timeframe::D1, Timeframe::W1].contains(tf)
+            bars.contains(tf.code())
+                && ![Timeframe::S1, Timeframe::D1, Timeframe::W1].contains(tf)
+                && !(minutes && *tf == Timeframe::M1)
         })
         .collect();
     let daily = bars.contains(Timeframe::D1.code()) || !derived.is_empty();
     let weekly = bars.contains(Timeframe::W1.code()) || derived.contains(derive::ZONES);
     let mut capabilities = vec![PRINTS.to_owned()];
+    if minutes {
+        capabilities.push(MINUTES.to_owned());
+    }
     capabilities.extend(lanes.iter().map(|tf| format!("OHLCV.{}", tf.code())));
     if daily {
         capabilities.push(DAILY.to_owned());
@@ -536,6 +554,7 @@ fn plan(packages: &[Package]) -> Plan {
         derived,
         weekly,
         daily,
+        minutes,
         unbound,
     }
 }
@@ -1082,6 +1101,12 @@ fn shadow_config(
             "kind": "TAIL", "market": code, "route": route_id(market.market, PRINTS),
             "provider": provider(PRINTS)?
         }));
+        if plan.minutes {
+            feeds.push(json!({
+                "kind": "TAIL", "market": code, "route": route_id(market.market, MINUTES),
+                "provider": provider(MINUTES)?, "timeframe": "M1"
+            }));
+        }
         if plan.daily {
             let route = route_id(market.market, DAILY);
             daily_feeds.push(json!({
@@ -1116,10 +1141,14 @@ fn shadow_config(
     let lanes = if plan.lanes.is_empty() {
         Value::Null
     } else {
-        json!({
+        let mut lanes = json!({
             "timeframes": plan.lanes.iter().map(|tf| tf.code()).collect::<Vec<_>>(),
             "session_policy": "REGULAR_ONLY"
-        })
+        });
+        if plan.minutes {
+            lanes["source"] = json!("M1");
+        }
+        lanes
     };
     Ok(json!({
         "schema": crate::shadow_config::SHADOW_CONFIG_SCHEMA,
@@ -1284,6 +1313,15 @@ fn stockctl_files(
             text(&operator.paths.lake_root),
             "--quotes".to_owned(),
         ];
+        if operator.capabilities.contains_key(MINUTES) {
+            // The REST tape shares the Python quote client's token cache:
+            // one issued token per app key (`stock_stream::rest`).
+            args.extend([
+                "--rest-tape".to_owned(),
+                "--token-cache-dir".to_owned(),
+                text(&operator.paths.authority_root),
+            ]);
+        }
         if let Some(venues) = us_venues {
             args.extend(["--us-venues".to_owned(), text(venues)]);
         }
@@ -1645,7 +1683,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
 
     // 1–2: the packages and what they need bound.
     let packages = compile_packages(&operator.paths.packages, now_ns)?;
-    let plan = plan(&packages);
+    let plan = plan(&packages, operator.capabilities.contains_key(MINUTES));
 
     // 3: the calendar.
     let calendars = calendars(

@@ -2064,3 +2064,59 @@ fn a_statistic_is_its_shortest_decimal_capped_at_six_places() {
         assert!(fixed_from_stat(refused).is_err(), "{refused}");
     }
 }
+
+/// With the lanes on the minute tape (`RuntimeComposition::lane_source` =
+/// `M1`) the session activity accumulates the tape's minutes — the one tape
+/// the lanes read — and the socket's `S1` prints add nothing: a slot that
+/// moves between instruments never counts a minute twice.
+#[test]
+fn with_the_minute_tape_the_session_activity_accumulates_its_minutes_not_the_prints() {
+    let world = session_world();
+    let mut routes: Vec<(&str, &str, &str)> = ROUTES.to_vec();
+    routes.push(("kr-m1", "OHLCV.M1", KIS));
+    let truth = composition(&document(&routes))
+        .with_bar_lanes_from(&[Timeframe::H1], SessionPolicy::RegularOnly, Timeframe::M1)
+        .and_then(|truth| truth.with_weekly_from_daily())
+        .and_then(|truth| truth.with_derived_facts(&DERIVED_CAPABILITIES))
+        .expect("declared");
+    assert_eq!(truth.lane_source(), Some(Timeframe::M1));
+    let mut derivation = Derivation::new(&truth, &world.bars, 0).expect("a derivation");
+
+    // A print of the socket: no activity from it.
+    let socket = print(FLOW, kst(SESSION, 9, 0), 50_000, 10_000);
+    let out = derivation
+        .on_view(&printed(&socket), &world.bars)
+        .expect("derived");
+    assert!(on(&out, "kr-session").is_empty());
+
+    // Two minutes of the tape, 5,000 shares each at 50,000.
+    let minute = |start: i64| {
+        let mut fact = print(FLOW, start, 50_000, 5_000);
+        fact.route = "kr-m1".to_string();
+        fact.occurred_at_ns = start + 60 * NS;
+        fact.available_at_ns = fact.occurred_at_ns + 2 * NS;
+        fact.ingested_at_ns = fact.available_at_ns;
+        fact
+    };
+    let mut last = None;
+    for start in [kst(SESSION, 9, 0), kst(SESSION, 9, 1)] {
+        let fact = minute(start);
+        let at = fact.ingested_at_ns;
+        let seen = TruthView {
+            facts: BTreeMap::from([(CapabilityId("OHLCV.M1".to_string()), fact.clone())]),
+            ..view(MarketId::Kr, FLOW, at, Vec::new())
+        };
+        let out = derivation.on_view(&seen, &world.bars).expect("derived");
+        last = Some((one(&out, "kr-session").clone(), fact.occurred_at_ns));
+    }
+    let (fact, measured) = last.expect("activity");
+    assert_activity(
+        &world,
+        &fact,
+        measured,
+        SESSION,
+        10_000,
+        Some(2 * 50_000 * 5_000),
+    );
+    assert_eq!(fact.quality, Quality::Healthy);
+}

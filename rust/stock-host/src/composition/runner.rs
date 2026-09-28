@@ -260,7 +260,7 @@ use stock_stream::pipeline::BARS_DATASET;
 
 use super::derive::Derivation;
 use super::lake_daily::LakeDailySource;
-use super::lake_tail::{LakeTailSource, TailPin};
+use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::manage::{
     AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, HoldReason, InstrumentGates,
     LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput, ManageRuntime,
@@ -317,6 +317,11 @@ const LAKE_KIND: &str = "LAKE_REPLAY";
 /// The capability every print of an instrument arrives on: the mark source,
 /// and the execution-critical market event where a market binds it.
 const PRINTS: &str = "OHLCV.S1";
+
+/// The capability a minute tape's completed bars arrive on (`TailFeed` of
+/// `timeframe` `M1`): where a market binds it, a market event of an
+/// instrument the socket does not carry.
+const MINUTES: &str = "OHLCV.M1";
 
 /// How far ahead a session is looked for, in calendar days: a runner whose
 /// calendar names no trading day within two weeks has no session to run.
@@ -385,10 +390,15 @@ pub struct LakeFeed {
 pub struct TailFeed {
     /// The market whose day is followed.
     pub market: MarketId,
-    /// The `OHLCV.S1` route its facts enter common truth under.
+    /// The route its facts enter common truth under: the `OHLCV.S1` route,
+    /// or the `OHLCV.M1` route of a minute tape.
     pub route: String,
     /// The provider they are attributed to.
     pub provider: ProviderId,
+    /// The tape followed: `S1` (the socket's prints, `tail:<market>`) or `M1`
+    /// (the collector's REST minute tape, `tail:<market>:M1`,
+    /// `lake_tail.rs` "The minute tape"). At most one of each per market.
+    pub timeframe: Timeframe,
 }
 
 /// A market source the caller built (the live pipeline, a test tape), named
@@ -404,10 +414,14 @@ pub struct NamedSource {
 /// The derived bar lanes common truth runs (`RuntimeComposition::with_bar_lanes`).
 #[derive(Clone, Debug)]
 pub struct LaneDeclaration {
-    /// The timeframes derived from `OHLCV.S1`.
+    /// The timeframes derived from the tape.
     pub timeframes: Vec<Timeframe>,
-    /// The session policy the `S1` bars were aggregated under.
+    /// The session policy the tape's bars were aggregated under.
     pub policy: SessionPolicy,
+    /// The tape the lanes take (`RuntimeComposition::with_bar_lanes_from`):
+    /// `S1`, or `M1` — every instrument's lanes from the minute tape, so a
+    /// socket slot that moves never moves a bar's source.
+    pub source: Timeframe,
 }
 
 /// The provider's daily bars as a market source ([`LakeDailySource`]): the
@@ -1756,8 +1770,11 @@ impl Runner {
             if !markets.contains(tail.market.code()) {
                 return Err(HostError::Contract("a tail's market has no account"));
             }
-            if !tail_markets.insert(tail.market.code()) {
-                return Err(HostError::Contract("one tail per market"));
+            if TailTape::of(tail.timeframe).is_none() {
+                return Err(HostError::Contract("a tail follows an S1 or an M1 tape"));
+            }
+            if !tail_markets.insert((tail.market.code(), tail.timeframe.code())) {
+                return Err(HostError::Contract("one tail per market and tape"));
             }
             // Two sources of one route's prints: every bar would arrive twice.
             if config.feeds.iter().any(|feed| feed.route == tail.route) {
@@ -1865,7 +1882,7 @@ impl Runner {
         .map_err(composition)?;
         if let Some(lanes) = &config.bar_lanes {
             truth = truth
-                .with_bar_lanes(&lanes.timeframes, lanes.policy)
+                .with_bar_lanes_from(&lanes.timeframes, lanes.policy, lanes.source)
                 .map_err(composition)?;
         }
         if config.derivations.weekly_from_daily {
@@ -1929,20 +1946,27 @@ impl Runner {
                 .lake_root
                 .as_deref()
                 .ok_or(HostError::Contract("a tail needs a lake root"))?;
-            let tail = LakeTailSource::open(
+            let tape = TailTape::of(feed.timeframe)
+                .ok_or(HostError::Contract("a tail follows an S1 or an M1 tape"))?;
+            let tail = LakeTailSource::open_tape(
                 root,
                 feed.market,
                 &feed.route,
                 feed.provider.clone(),
                 truth.calendar_handle(feed.market),
+                tape,
             )
             .map_err(composition)?;
-            insert_source(
-                &mut sources,
-                format!("{TAIL_PREFIX}{}", feed.market.code()),
-                Feed::Tail(Box::new(tail)),
-                None,
-            )?;
+            // The prints' tail keeps the name every journal knows it by.
+            let name = match tape {
+                TailTape::Prints => format!("{TAIL_PREFIX}{}", feed.market.code()),
+                TailTape::RestMinutes => format!(
+                    "{TAIL_PREFIX}{}:{}",
+                    feed.market.code(),
+                    feed.timeframe.code()
+                ),
+            };
+            insert_source(&mut sources, name, Feed::Tail(Box::new(tail)), None)?;
         }
         // The daily feeds taken from their first fact, by source name, and
         // their routes ("Boot" step 2, a restated history).
@@ -3159,7 +3183,7 @@ impl Runner {
     /// generation joins the reads of `market`'s runs, replacing an older one
     /// of its partition ([`note_generation`]).
     fn pin_tail(&mut self, market: MarketId, pin: &TailPin) {
-        self.tail_partitions.insert(pin.partition().to_owned());
+        self.tail_partitions.insert(pin.address());
         note_generation(
             self.unrecorded.entry(market.code()).or_default(),
             pin.generation_id().to_owned(),
@@ -4562,15 +4586,17 @@ fn note_generation(set: &mut BTreeSet<String>, id: String, tails: &BTreeSet<Stri
     }
 }
 
-/// The partition and generation a `bars` generation id names
-/// (`LakeGenerationRef::generation_id`); `None` for any other id.
+/// The `<dataset>/<partition>` and generation a tape generation id names
+/// (`LakeGenerationRef::generation_id`, a `bars` or `bars_rest` partition,
+/// `TailPin::address`); `None` for any other id.
 fn generation_address(id: &str) -> Option<(String, u64)> {
     let wire: serde_json::Value = serde_json::from_str(id).ok()?;
-    if wire.get("dataset")?.as_str()? != BARS_DATASET {
+    let dataset = wire.get("dataset")?.as_str()?;
+    if dataset != BARS_DATASET && dataset != stock_stream::tape::TAPE_DATASET {
         return None;
     }
     Some((
-        wire.get("partition")?.as_str()?.to_owned(),
+        format!("{dataset}/{}", wire.get("partition")?.as_str()?),
         wire.get("generation")?.as_u64()?,
     ))
 }
@@ -4803,17 +4829,28 @@ fn critical_capabilities(
     let mut critical = BTreeMap::new();
     for account in accounts {
         let market = account.key.market();
-        let prints = boot
-            .config()
-            .bindings
-            .iter()
-            .any(|binding| binding.market == market && binding.capability == PRINTS);
+        let binds = |capability: &str| {
+            boot.config()
+                .bindings
+                .iter()
+                .any(|binding| binding.market == market && binding.capability == capability)
+        };
+        // With a minute tape an instrument the socket does not carry has no
+        // print: its minute bars are its market events. One the socket
+        // carries has both, and the older of the two ages it.
+        let mut events = BTreeSet::new();
+        if binds(PRINTS) {
+            events.insert(CapabilityId(PRINTS.to_owned()));
+            if binds(MINUTES) {
+                events.insert(CapabilityId(MINUTES.to_owned()));
+            }
+        }
         critical.insert(
             market.code(),
-            if prints {
-                BTreeSet::from([CapabilityId(PRINTS.to_owned())])
-            } else {
+            if events.is_empty() {
                 triggers.clone()
+            } else {
+                events
             },
         );
     }
@@ -4936,7 +4973,7 @@ fn warm_history(
     .map_err(composition)?;
     if let Some(lanes) = lanes {
         truth = truth
-            .with_bar_lanes(&lanes.timeframes, lanes.policy)
+            .with_bar_lanes_from(&lanes.timeframes, lanes.policy, lanes.source)
             .map_err(composition)?;
     }
     let mut clock = first;

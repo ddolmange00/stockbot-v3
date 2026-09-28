@@ -60,6 +60,16 @@
 //! continues exactly after them; a fact applied before a crash and never
 //! committed is not in the journal, and is emitted again.
 //!
+//! # The minute tape
+//!
+//! [`LakeTailSource::open_tape`] with [`TailTape::RestMinutes`] follows the
+//! collector's REST minute tape the same way: the bucket partitions of
+//! `bars_rest/market=<M>/tf=M1/date=<D>` (`stock_stream::tape`), each row an
+//! `OHLCV.M1` fact whose event instant is its minute's end. Nothing else
+//! changes — the same probe, order, restart and refusal rules — and the two
+//! tails of a market are two sources to the runner's journal (`tail:<M>` and
+//! `tail:<M>:M1`), whose provenances name their own dataset and timeframe.
+//!
 //! # Errors
 //!
 //! A partition generation that cannot be read — a lake failure, a file that
@@ -91,7 +101,8 @@ use stock_lake::layout;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::lake_pins::LakeGenerationRef;
 use stock_stream::facts::NormalizedFact;
-use stock_stream::pipeline::{BARS_DATASET, BARS_V2, BarRow, read_committed_bars};
+use stock_stream::pipeline::{BARS_DATASET, BARS_V2, BarRow, read_committed_bars_in};
+use stock_stream::tape::TAPE_DATASET;
 
 use super::runner::{day_start, session_of};
 use super::source::{at_market_scale, readable};
@@ -121,6 +132,7 @@ const BUCKET_SEGMENT: &str = "bucket=";
 /// the generation is read, so a pin always has one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TailPin {
+    dataset: String,
     partition: String,
     id: String,
 }
@@ -128,19 +140,25 @@ pub struct TailPin {
 impl TailPin {
     /// The pin of `partition`'s `generation`, refused when the address is not
     /// one a trial can record.
-    fn new(partition: &str, generation: u64) -> Result<TailPin, SourceError> {
-        let id = LakeGenerationRef::new(BARS_DATASET, partition, generation)
+    fn new(dataset: &str, partition: &str, generation: u64) -> Result<TailPin, SourceError> {
+        let id = LakeGenerationRef::new(dataset, partition, generation)
             .and_then(|reference| reference.generation_id())
             .map_err(|error| SourceError::Contract(format!("no lake address: {error}")))?;
         Ok(TailPin {
+            dataset: dataset.to_owned(),
             partition: partition.to_owned(),
             id,
         })
     }
 
-    /// Partition below the `bars` dataset.
+    /// Partition below the tape's dataset.
     pub fn partition(&self) -> &str {
         &self.partition
+    }
+
+    /// `<dataset>/<partition>`: the partition's address across the tapes.
+    pub fn address(&self) -> String {
+        format!("{}/{}", self.dataset, self.partition)
     }
 
     /// The generation's lake address (`LakeGenerationRef::generation_id`), as
@@ -171,10 +189,42 @@ struct Queued {
 /// event instant, its interval end) and revision.
 type Order = (i64, i64, String, i64, u32);
 
+/// Which of the collector's tapes a tail follows (module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TailTape {
+    /// The socket's `S1` prints: `bars/market=<M>/tf=S1`.
+    Prints,
+    /// The REST minute tape's `M1` bars: `bars_rest/market=<M>/tf=M1`.
+    RestMinutes,
+}
+
+impl TailTape {
+    /// The dataset and the timeframe of the tape's rows.
+    pub const fn layout(self) -> (&'static str, Timeframe) {
+        match self {
+            TailTape::Prints => (BARS_DATASET, Timeframe::S1),
+            TailTape::RestMinutes => (TAPE_DATASET, Timeframe::M1),
+        }
+    }
+
+    /// The tape of `timeframe`'s rows: `S1` prints, `M1` REST minutes.
+    pub fn of(timeframe: Timeframe) -> Option<TailTape> {
+        match timeframe {
+            Timeframe::S1 => Some(TailTape::Prints),
+            Timeframe::M1 => Some(TailTape::RestMinutes),
+            _ => None,
+        }
+    }
+}
+
 /// The day's `S1` partitions of one market as the collector commits them
 /// (module doc).
 pub struct LakeTailSource {
     root: PathBuf,
+    /// Dataset below the root.
+    dataset: &'static str,
+    /// The rows' timeframe.
+    timeframe: Timeframe,
     market: MarketId,
     route: String,
     provider: ProviderId,
@@ -207,6 +257,19 @@ impl LakeTailSource {
         provider: ProviderId,
         calendar: Arc<dyn MarketCalendar + Send + Sync>,
     ) -> Result<Self, SourceError> {
+        Self::open_tape(root, market, route, provider, calendar, TailTape::Prints)
+    }
+
+    /// [`LakeTailSource::open`] of either tape (module doc, "The minute tape").
+    pub fn open_tape(
+        root: &Path,
+        market: MarketId,
+        route: &str,
+        provider: ProviderId,
+        calendar: Arc<dyn MarketCalendar + Send + Sync>,
+        tape: TailTape,
+    ) -> Result<Self, SourceError> {
+        let (dataset, timeframe) = tape.layout();
         if route.trim().is_empty() {
             return Err(SourceError::Contract("a tail names its route".into()));
         }
@@ -218,6 +281,8 @@ impl LakeTailSource {
         }
         Ok(Self {
             root: root.to_path_buf(),
+            dataset,
+            timeframe,
             market,
             route: route.to_owned(),
             provider,
@@ -330,7 +395,7 @@ impl LakeTailSource {
                 return;
             }
         };
-        let buckets = layout::partition_dir(&self.root, BARS_DATASET, &day)
+        let buckets = layout::partition_dir(&self.root, self.dataset, &day)
             .and_then(|dir| layout::list_dir(&dir));
         let buckets = match buckets {
             Ok(entries) => entries,
@@ -350,9 +415,9 @@ impl LakeTailSource {
         }
     }
 
-    /// `market=<M>/tf=S1/date=<D>` below the `bars` dataset.
+    /// `market=<M>/tf=<TF>/date=<D>` below the tape's dataset.
     fn day_partition(&self, date: NaiveDate) -> Result<String, SourceError> {
-        let domain = bars_partition(self.market, Timeframe::S1, &date.to_string())
+        let domain = bars_partition(self.market, self.timeframe, &date.to_string())
             .map_err(|error| SourceError::Contract(error.to_string()))?;
         layout::from_domain_partition(BARS_DATASET, &domain)
             .map_err(|error| SourceError::Contract(error.to_string()))
@@ -362,7 +427,7 @@ impl LakeTailSource {
     /// queued yet, when `CURRENT` names a generation neither read nor
     /// refused. A partition with no `CURRENT` has nothing yet.
     fn read_partition(&mut self, partition: &str) -> Result<(), String> {
-        let current = layout::partition_dir(&self.root, BARS_DATASET, partition)
+        let current = layout::partition_dir(&self.root, self.dataset, partition)
             .and_then(|dir| layout::read_current(&dir))
             .map_err(|error| error.to_string())?;
         let Some(current) = current else {
@@ -393,7 +458,9 @@ impl LakeTailSource {
     /// all of them or, when one cannot be read, none. Returns the generation
     /// read; `None` when `CURRENT` vanished since it was probed.
     fn queue_generation(&mut self, partition: &str) -> Result<Option<u64>, SourceError> {
-        let Some(committed) = read_committed_bars(&self.root, partition)? else {
+        let Some(committed) =
+            read_committed_bars_in(&self.root, self.dataset, partition, u64::MAX)?
+        else {
             return Ok(None);
         };
         readable(&committed, IngestClock::Row)?;
@@ -403,10 +470,13 @@ impl LakeTailSource {
                 committed.quarantined.join("; ")
             )));
         }
-        let pin = TailPin::new(partition, committed.generation)?;
+        let pin = TailPin::new(self.dataset, partition, committed.generation)?;
+        let width = interval_ns(self.timeframe).ok_or_else(|| {
+            SourceError::Contract(format!("{} has no fixed width", self.timeframe.code()))
+        })?;
         let mut fresh = Vec::new();
         for row in &committed.rows {
-            let identity = identity(row)?;
+            let identity = identity(row, width)?;
             if self
                 .taken
                 .get(&row.instrument_id)
@@ -434,8 +504,9 @@ impl LakeTailSource {
             // per market").
             let mut row = row.clone();
             at_market_scale(&mut row)?;
-            let fact = NormalizedFact::from_bar(
+            let fact = NormalizedFact::from_bar_of(
                 &row,
+                width,
                 self.provider.clone(),
                 self.route.clone(),
                 ingested_at_ns,
@@ -457,10 +528,10 @@ impl LakeTailSource {
 }
 
 /// A row's identity as its fact carries it: the event instant
-/// (`NormalizedFact::from_bar`: the interval end) and the revision.
-fn identity(row: &BarRow) -> Result<(i64, u32), SourceError> {
-    interval_ns(Timeframe::S1)
-        .and_then(|width| row.ts_ns.checked_add(width))
+/// (`NormalizedFact::from_bar_of`: the interval end) and the revision.
+fn identity(row: &BarRow, width: i64) -> Result<(i64, u32), SourceError> {
+    row.ts_ns
+        .checked_add(width)
         .map(|end| (end, row.revision))
         .ok_or_else(|| {
             SourceError::Row(format!(
@@ -501,8 +572,8 @@ impl MarketSource for LakeTailSource {
     fn provenance(&self) -> SourceProvenance {
         SourceProvenance {
             kind: LAKE_TAIL,
-            dataset: BARS_DATASET.to_string(),
-            partition: format!("market={}/tf={}", self.market.code(), Timeframe::S1.code()),
+            dataset: self.dataset.to_string(),
+            partition: format!("market={}/tf={}", self.market.code(), self.timeframe.code()),
             generation: 0,
             schema_version: BARS_V2.to_string(),
             committed_at_ns: 0,

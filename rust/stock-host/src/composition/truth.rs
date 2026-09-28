@@ -158,6 +158,9 @@ struct SourceRoute {
 /// The declared bar derivation ([`RuntimeComposition::with_bar_lanes`]).
 struct DerivedBars {
     spec: LaneSpec,
+    /// The tape the lanes take: `S1` (the socket's prints) or `M1` (a minute
+    /// tape, `bars.rs` "Minute intake").
+    source: Timeframe,
     /// Source route → its market and derived routes.
     routes: BTreeMap<String, SourceRoute>,
     /// Every derived route. Common truth takes derived bars there and nothing
@@ -358,10 +361,39 @@ impl RuntimeComposition {
     /// with no binding next to an `S1` one, and a derived route that does not
     /// admit every provider of its source route.
     pub fn with_bar_lanes(
-        mut self,
+        self,
         timeframes: &[Timeframe],
         session_policy: SessionPolicy,
     ) -> Result<Self> {
+        self.with_bar_lanes_from(timeframes, session_policy, Timeframe::S1)
+    }
+
+    /// [`RuntimeComposition::with_bar_lanes`] from another tape: `S1` is
+    /// exactly that; `M1` takes the lanes from every `OHLCV.M1` binding — a
+    /// minute tape's completed bars (`bars.rs`, "Minute intake") — and the
+    /// `OHLCV.S1` routes feed no lane. One tape per instrument: a lane fed
+    /// from both would derive one interval twice and latch the two as a
+    /// conflict. Refused besides: a source other than `S1`/`M1`, and the
+    /// source among the declared timeframes.
+    pub fn with_bar_lanes_from(
+        mut self,
+        timeframes: &[Timeframe],
+        session_policy: SessionPolicy,
+        source: Timeframe,
+    ) -> Result<Self> {
+        if !matches!(source, Timeframe::S1 | Timeframe::M1) {
+            return Err(contract(format!(
+                "bar lanes take an S1 or an M1 tape, not {}",
+                source.code()
+            )));
+        }
+        if timeframes.contains(&source) {
+            return Err(contract(format!(
+                "{} is the tape the lanes take, not a derived timeframe",
+                source.code()
+            )));
+        }
+        let source_bars = format!("{OHLCV_FAMILY}.{}", source.code());
         if self.bar_lanes.is_some() {
             return Err(contract("bar lanes are declared once"));
         }
@@ -382,7 +414,7 @@ impl RuntimeComposition {
             .config
             .bindings
             .iter()
-            .filter(|binding| binding.capability == SOURCE_BARS)
+            .filter(|binding| binding.capability == source_bars)
         {
             let source_route = self.boot.registry.route(&source.route)?;
             let mut targets = BTreeMap::new();
@@ -425,11 +457,12 @@ impl RuntimeComposition {
         }
         if routes.is_empty() {
             return Err(contract(format!(
-                "no {SOURCE_BARS} binding to derive bars from"
+                "no {source_bars} binding to derive bars from"
             )));
         }
         self.bar_lanes = Some(DerivedBars {
             spec,
+            source,
             routes,
             derived,
             lanes: BTreeMap::new(),
@@ -603,6 +636,12 @@ impl RuntimeComposition {
         self.derived_profile = Some(derived_lane_profile(&self.boot.profile)?);
         self.derived_facts = Some(routes);
         Ok(self)
+    }
+
+    /// The tape the declared bar lanes take (`S1` or `M1`); `None` when no
+    /// lane is declared.
+    pub fn lane_source(&self) -> Option<Timeframe> {
+        self.bar_lanes.as_ref().map(|lanes| lanes.source)
     }
 
     /// The routes [`RuntimeComposition::with_derived_facts`] declared, in
@@ -1067,12 +1106,19 @@ impl RuntimeComposition {
             .lanes
             .entry(key)
             .or_insert_with(|| BarLanes::new(&lanes.spec));
-        let output = match HeldBar::from_s1(fact) {
-            Ok(bar) => set.push(bar, &lanes.spec, self.boot.calendar(fact.market)),
+        let calendar = self.boot.calendar(fact.market);
+        let intake = match lanes.source {
+            Timeframe::M1 => {
+                HeldBar::from_m1(fact).map(|bar| set.push_minute(bar, &lanes.spec, calendar))
+            }
+            _ => HeldBar::from_s1(fact).map(|bar| set.push(bar, &lanes.spec, calendar)),
+        };
+        let output = match intake {
+            Ok(output) => output,
             // The intake itself refused: every lane misses this bar.
             Err(reason) => LaneOutput {
                 emitted: Vec::new(),
-                refused: vec![(Timeframe::S1, reason)],
+                refused: vec![(lanes.source, reason)],
             },
         };
         let plan = LanePlan::of(&output, &source.targets, &lanes.spec);

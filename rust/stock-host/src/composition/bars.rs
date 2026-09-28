@@ -122,6 +122,20 @@
 //!   `D1`/`W1` exists only where a composition explicitly declares it, and
 //!   the boot binds `OHLCV.D1`/`W1` to provider routes otherwise.
 //!
+//! # Minute intake (`M1` → declared timeframes)
+//!
+//! A composition may take its lanes from a minute tape instead
+//! ([`BarLanes::push_minute`], the collector's REST tape `bars_rest`): each
+//! `OHLCV.M1` fact is a whole, completed minute and enters the wider lanes as
+//! a member directly — the `S1 → M1` lane is not used, and no second is
+//! claimed that the tape never had. Its witness is the minute's **end**: a
+//! minute bar is only written once its minute is over, so every interval
+//! ending at or before that end has all its members (an `M15` closes on its
+//! last minute, not a minute later on the next one). Revisions, the
+//! correction window and the session close are the `S1` intake's. A minute
+//! without a trade has no bar, so an interval whose last minutes were quiet
+//! closes on the next minute that traded, or at the session close.
+//!
 //! # Weekly lane (provider `D1` → `W1`)
 //!
 //! [`WeeklyLane`] is the one other roll-up: `W1` = `resample_sessions(D1 →
@@ -1054,6 +1068,35 @@ impl HeldBar {
         })
     }
 
+    /// A drained `OHLCV.M1` fact — the minute tape's completed bar — as a
+    /// lane's source bar ("Minute intake"): the store's admission rule, a
+    /// minute's width.
+    pub(super) fn from_m1(fact: &NormalizedFact) -> Result<HeldBar, BarRejected> {
+        match fact.quality {
+            Quality::Healthy | Quality::Degraded => {}
+            other => return Err(BarRejected::Quality(other)),
+        }
+        if claims_cut(fact) {
+            return Err(BarRejected::Malformed(
+                "an M1 tape bar ends on its own grid and is never cut".into(),
+            ));
+        }
+        let start_ns = interval_ns(Timeframe::M1)
+            .and_then(|width| fact.occurred_at_ns.checked_sub(width))
+            .ok_or_else(|| BarRejected::Malformed("interval start underflows".into()))?;
+        Ok(HeldBar {
+            bar: build_bar(fact, start_ns)?,
+            provenance: BarProvenance {
+                occurred_at_ns: fact.occurred_at_ns,
+                available_at_ns: fact.available_at_ns,
+                ingested_at_ns: fact.ingested_at_ns,
+                revision: fact.revision,
+                quality: fact.quality,
+                session_truncated: false,
+            },
+        })
+    }
+
     /// A provider `OHLCV.D1` fact as the weekly lane's member ([`WeeklyLane`]):
     /// a whole bar of an observation (`HEALTHY`, `DEGRADED`) ending at its
     /// trading day's session completion on `calendar` — the fact's market's —
@@ -1322,6 +1365,25 @@ impl BarLanes {
         self.roll(witness, None, spec, calendar)
     }
 
+    /// Takes one completed `M1` bar of a minute tape through every lane
+    /// above the minute (module doc, "Minute intake"): it is the wider lanes'
+    /// member as it is, and its end is the witness that closes them.
+    pub(super) fn push_minute(
+        &mut self,
+        minute: HeldBar,
+        spec: &LaneSpec,
+        calendar: &dyn MarketCalendar,
+    ) -> LaneOutput {
+        let witness = Witness {
+            at_ns: minute.provenance.occurred_at_ns,
+            provenance: minute.provenance,
+            session_close: false,
+        };
+        let mut out = LaneOutput::default();
+        self.roll_wider(witness, &[minute], spec, calendar, &mut out);
+        out
+    }
+
     /// Advances every lane to the witness — members first, bottom up — and
     /// feeds `member`, when there is one, to the `M1` lane.
     fn roll(
@@ -1340,8 +1402,22 @@ impl BarLanes {
             let corrected = self.minute.push(member, policy, calendar);
             minutes.extend(out.take(Timeframe::M1, corrected));
         }
+        self.roll_wider(witness, &minutes, spec, calendar, &mut out);
+        out
+    }
+
+    /// The lanes above the minute: `minutes` as members, then the witness.
+    fn roll_wider(
+        &mut self,
+        witness: Witness,
+        minutes: &[HeldBar],
+        spec: &LaneSpec,
+        calendar: &dyn MarketCalendar,
+        out: &mut LaneOutput,
+    ) {
+        let policy = spec.policy;
         for lane in &mut self.wider {
-            for minute in &minutes {
+            for minute in minutes {
                 let result = lane.push(*minute, policy, calendar);
                 out.take(lane.target, result);
             }
@@ -1350,7 +1426,7 @@ impl BarLanes {
         }
         if let Some(daily) = self.daily.as_mut() {
             let mut days = Vec::new();
-            for minute in &minutes {
+            for minute in minutes {
                 let result = daily.push(*minute, policy, calendar);
                 days.extend(out.take(Timeframe::D1, result));
             }
@@ -1365,7 +1441,6 @@ impl BarLanes {
                 out.take(Timeframe::W1, result);
             }
         }
-        out
     }
 }
 

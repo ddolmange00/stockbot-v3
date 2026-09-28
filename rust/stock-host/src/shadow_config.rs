@@ -282,6 +282,8 @@ const SESSION_SEARCH_DAYS: u64 = 14;
 const ACCOUNT_NOT_INITIALIZED: &str = "capital account is not initialized";
 
 const PRINTS: &str = "OHLCV.S1";
+/// A minute tape's completed bars (a `TAIL` of `timeframe` `M1`).
+const MINUTES: &str = "OHLCV.M1";
 const DAILY: &str = "OHLCV.D1";
 
 // ── the document ─────────────────────────────────────────────────────────────
@@ -401,6 +403,10 @@ enum FeedDecl {
         market: MarketId,
         route: String,
         provider: String,
+        /// `S1` (absent: the socket's prints) or `M1` (the collector's REST
+        /// minute tape, `bars_rest`).
+        #[serde(default)]
+        timeframe: Option<Timeframe>,
     },
 }
 
@@ -444,6 +450,9 @@ impl IngestDecl {
 struct LanesDecl {
     timeframes: Vec<Timeframe>,
     session_policy: SessionPolicyDecl,
+    /// The tape the lanes take: `S1` (absent) or `M1`.
+    #[serde(default)]
+    source: Option<Timeframe>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -1036,22 +1045,45 @@ impl ShadowConfig {
                     market,
                     route,
                     provider: id,
+                    timeframe,
                 } => {
+                    let timeframe = timeframe.unwrap_or(Timeframe::S1);
                     if !markets.contains(market.code()) {
                         return Err(refuse("shadow config: a tail's market has no account"));
                     }
-                    if tails.iter().any(|tail| tail.market == market) {
-                        return Err(refuse("shadow config: one tail per market"));
+                    let capability = match timeframe {
+                        Timeframe::S1 => PRINTS,
+                        Timeframe::M1 => MINUTES,
+                        _ => {
+                            return Err(refuse(
+                                "shadow config: a tail follows an S1 or an M1 tape",
+                            ));
+                        }
+                    };
+                    if tails
+                        .iter()
+                        .any(|tail| tail.market == market && tail.timeframe == timeframe)
+                    {
+                        return Err(refuse("shadow config: one tail per market and tape"));
                     }
-                    if !binds(&bindings, &route, PRINTS, &BTreeSet::from([market.code()])) {
-                        return Err(refuse(
-                            "shadow config: a tail's route binds no OHLCV.S1 of its market",
-                        ));
+                    if !binds(
+                        &bindings,
+                        &route,
+                        capability,
+                        &BTreeSet::from([market.code()]),
+                    ) {
+                        return Err(refuse(match timeframe {
+                            Timeframe::M1 => {
+                                "shadow config: a tail's route binds no OHLCV.M1 of its market"
+                            }
+                            _ => "shadow config: a tail's route binds no OHLCV.S1 of its market",
+                        }));
                     }
                     tails.push(TailFeed {
                         market,
                         route,
                         provider: provider(id)?,
+                        timeframe,
                     });
                 }
             }
@@ -1138,6 +1170,7 @@ impl ShadowConfig {
         let bar_lanes = runner.bar_lanes.map(|lanes| LaneDeclaration {
             timeframes: lanes.timeframes,
             policy: lanes.session_policy.policy(),
+            source: lanes.source.unwrap_or(Timeframe::S1),
         });
         let mut facts: Vec<&'static str> = Vec::with_capacity(runner.derivations.facts.len());
         for name in &runner.derivations.facts {
@@ -1251,7 +1284,7 @@ impl ShadowConfig {
         .map_err(composition)?;
         if let Some(lanes) = &bar_lanes {
             truth = truth
-                .with_bar_lanes(&lanes.timeframes, lanes.policy)
+                .with_bar_lanes_from(&lanes.timeframes, lanes.policy, lanes.source)
                 .map_err(composition)?;
         }
         if derivations.weekly_from_daily {

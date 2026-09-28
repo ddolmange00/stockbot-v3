@@ -76,7 +76,10 @@
 //! ## Session activity
 //!
 //! One regular-session accumulator per instrument (`intraday::SessionAccumulator`,
-//! C3), fed the `S1` bars the views serve, in tape order. A correction of the
+//! C3), fed the `S1` bars the views serve, in tape order — or, when the bar
+//! lanes take the minute tape (`RuntimeComposition::lane_source` = `M1`), its
+//! `OHLCV.M1` bars instead: one tape per instrument for the lanes and the
+//! session totals alike, so a socket slot that moves counts nothing twice. A correction of the
 //! latest bar — the only `S1` correction a view can carry, since common truth
 //! keeps the latest sample — replaces it. At each admitted bar the fact is
 //! measured at the bar's end; at each `M15` boundary of the session a view's
@@ -265,6 +268,8 @@ const M15_NS: i64 = 15 * 60 * 1_000_000_000;
 const STAT_SCALE_CAP: u8 = 6;
 
 const PRINTS: &str = "OHLCV.S1";
+/// A minute tape's completed bars (`lake_tail.rs`, "The minute tape").
+const MINUTES: &str = "OHLCV.M1";
 const HOURS: &str = "OHLCV.H1";
 
 /// The terms a market's session activity is published under (module doc,
@@ -308,6 +313,9 @@ pub struct Derivation {
     /// From this instant on every `S1` bar the feed printed reaches the views
     /// this derivation is fed.
     tape_from_ns: i64,
+    /// The tape the session activity accumulates: `S1`, or `M1` when the
+    /// lanes take the minute tape.
+    tape: Timeframe,
     instruments: BTreeMap<String, Instrument>,
     /// The latest `M15` boundary each market was re-measured at.
     boundaries: BTreeMap<&'static str, i64>,
@@ -394,9 +402,9 @@ struct Totals {
 }
 
 impl SessionTrack {
-    fn new(market: MarketId) -> Result<SessionTrack> {
+    fn new(market: MarketId, tape: Timeframe) -> Result<SessionTrack> {
         Ok(SessionTrack {
-            base: SessionAccumulator::new(market, Timeframe::S1)?,
+            base: SessionAccumulator::new(market, tape)?,
             base_worst: Quality::Healthy,
             base_available: None,
             tail: None,
@@ -550,6 +558,10 @@ impl Derivation {
             routes,
             calendars,
             tape_from_ns,
+            tape: match truth.lane_source() {
+                Some(Timeframe::M1) => Timeframe::M1,
+                _ => Timeframe::S1,
+            },
             instruments: BTreeMap::new(),
             boundaries: BTreeMap::new(),
             benchmark: BenchmarkGate::default(),
@@ -797,7 +809,11 @@ impl Derivation {
         if self.route(view.market, SESSION_ACTIVITY).is_none() {
             return Ok(());
         }
-        let Some(print) = view.facts.get(&CapabilityId(PRINTS.to_string())) else {
+        let tape = match self.tape {
+            Timeframe::M1 => MINUTES,
+            _ => PRINTS,
+        };
+        let Some(print) = view.facts.get(&CapabilityId(tape.to_string())) else {
             return Ok(());
         };
         if !matches!(print.quality, Quality::Healthy | Quality::Degraded) {
@@ -812,13 +828,17 @@ impl Derivation {
         let calendar = self.calendar(view.market)?;
         let held = match &state.session {
             Some(track) => track.clone(),
-            None => SessionTrack::new(view.market)?,
+            None => SessionTrack::new(view.market, self.tape)?,
         };
         // A higher revision of the held latest bar replaces it.
         let correction = held
             .tail
             .is_some_and(|tail| tail.provenance.occurred_at_ns == print.occurred_at_ns);
-        let (track, admission) = match HeldBar::from_s1(print) {
+        let bar = match self.tape {
+            Timeframe::M1 => HeldBar::from_m1(print),
+            _ => HeldBar::from_s1(print),
+        };
+        let (track, admission) = match bar {
             Ok(bar) => held.take(bar, correction, calendar)?,
             // A served bar the tape cannot read: its session's sum misses it.
             Err(_) => {

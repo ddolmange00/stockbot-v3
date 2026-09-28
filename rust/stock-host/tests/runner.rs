@@ -1565,7 +1565,23 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
     let written = HotDemandDocument::read(&dir.0)
         .expect("readable")
         .expect("written");
-    assert_eq!(written.entries, waiting);
+    // The publisher also states the candidate's trigger distance where the
+    // runner holds a trigger-timeframe close (`hot_set::demand_with`); the
+    // rest of the claim is the demand's.
+    let undistanced: Vec<HotDemandEntry> = written
+        .entries
+        .iter()
+        .map(|entry| HotDemandEntry {
+            distance_bp: None,
+            ..entry.clone()
+        })
+        .collect();
+    assert_eq!(undistanced, waiting);
+    assert_eq!(
+        waiting[0].priority,
+        Some(stock_stream::hot_demand::PRIORITY_SCENARIO_READY),
+        "a ready scenario states its tier"
+    );
     assert_eq!(written.produced_at_ns, day(9, 2, 0));
 
     rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
@@ -2138,6 +2154,7 @@ fn past_sessions_warm_the_bar_store_and_nothing_else() {
     config.bar_lanes = Some(LaneDeclaration {
         timeframes: vec![Timeframe::M15],
         policy: SessionPolicy::RegularOnly,
+        source: Timeframe::S1,
     });
     rig.boot_with(config, day(8, 55, 0)).expect("boots");
     let bars = rig.runner().bars();
@@ -2231,6 +2248,7 @@ fn tail_config(rig: &Rig) -> RunnerConfig {
         market: MarketId::Kr,
         route: "kr-s1".into(),
         provider: provider("KIS_WS"),
+        timeframe: Timeframe::S1,
     }];
     config.sources = Vec::new();
     config.daily_feeds = Vec::new();

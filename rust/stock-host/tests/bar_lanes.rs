@@ -1671,3 +1671,162 @@ fn a_cut_hour_replays_identically() {
         assert_eq!(held(&again), held(&world));
     }
 }
+
+// ── the minute intake (the collector's REST minute tape) ────────────────────
+
+/// One completed `M1` bar of the minute tape starting at `start_ns`, on the
+/// `kr-m1` route, received `lag_ns` after its minute ended.
+fn m1(start_ns: i64, ohlc: [i64; 4], volume: i64, lag_ns: i64) -> NormalizedFact {
+    let end = start_ns + MINUTE;
+    NormalizedFact {
+        route: "kr-m1".into(),
+        occurred_at_ns: end,
+        available_at_ns: end + lag_ns,
+        ingested_at_ns: end + lag_ns,
+        values: BTreeMap::from([
+            ("open".into(), price(ohlc[0])),
+            ("high".into(), price(ohlc[1])),
+            ("low".into(), price(ohlc[2])),
+            ("close".into(), price(ohlc[3])),
+            ("volume".into(), price(volume)),
+        ]),
+        ..s1(start_ns, 1, 1, 1, 1, 1)
+    }
+}
+
+/// A world whose lanes take the minute tape (`kr-m1`).
+fn minute_world() -> World {
+    let doc = document_with(&ROUTES, PROVIDER);
+    let mut world = World::over(&doc, &[Timeframe::M15], SessionPolicy::RegularOnly);
+    // `World::over` declared S1 lanes; the truth is rebuilt on the minute tape.
+    world.truth = composition(&doc)
+        .with_bar_lanes_from(&[Timeframe::M15], SessionPolicy::RegularOnly, Timeframe::M1)
+        .expect("minute lanes");
+    world
+}
+
+/// Lanes that take the minute tape: its `M1` bars roll straight into `M15`
+/// — the same bar the offline resample of those minutes makes — and each
+/// quarter closes on its **last** minute (the minute's end is the witness),
+/// not a minute later; the socket's `S1` prints on `kr-bars` feed no lane.
+#[test]
+fn the_minute_tape_rolls_into_m15_closing_on_its_last_minute() {
+    let mut world = minute_world();
+    assert_eq!(world.truth.lane_source(), Some(Timeframe::M1));
+    let open = kst("2026-06-02", 9, 0, 0);
+    let lag = 3 * NS;
+    let mut minutes = Vec::new();
+    for k in 0..45_i64 {
+        let first = 1_000 + k;
+        minutes.push(m1(
+            open + k * MINUTE,
+            [first, first + 4, first - 3, first + 1],
+            10 + k,
+            lag,
+        ));
+    }
+    // A print of the socket inside the first quarter: no lane takes it.
+    world.feed(s1(open + 30 * NS, 5, 9, 1, 7, 1));
+    for (index, fact) in minutes.iter().cloned().enumerate() {
+        world.feed(fact);
+        let fed_end = open + (index as i64 + 1) * MINUTE;
+        for ((occurred, _), _) in world.seen("OHLCV.M15") {
+            assert!(
+                occurred <= fed_end,
+                "an M15 bar ends after the newest minute"
+            );
+        }
+    }
+    let quarters = world.seen("OHLCV.M15");
+    assert_eq!(
+        quarters
+            .keys()
+            .map(|(occurred, _)| *occurred)
+            .collect::<Vec<_>>(),
+        [open + 30 * MINUTE, open + 45 * MINUTE],
+        "the third quarter closed on its own last minute (the route's first          fact is counted, not served: hysteresis 2)"
+    );
+    let last = world.views.last().expect("views").clone();
+    assert_eq!(observations(&last, "OHLCV.M15"), 3);
+    // A quarter is known the moment its last minute was.
+    let second = &quarters[&(open + 30 * MINUTE, 0)];
+    assert_eq!(second.available_at_ns, open + 30 * MINUTE + lag);
+    assert_eq!(second.provider.as_str(), PROVIDER);
+    assert_eq!(second.route, "kr-m15");
+
+    // Bar for bar the offline resample of the same minutes. The offline
+    // kernel closes an interval on a later bar only, so it is handed the
+    // 09:45 minute as its witness; the lanes closed the third quarter on its
+    // own last minute without one.
+    let mut bars: Vec<Bar> = minutes
+        .iter()
+        .map(|fact| bar_of(fact, fact.occurred_at_ns - MINUTE))
+        .collect();
+    let witness = m1(open + 45 * MINUTE, [900, 900, 900, 900], 1, lag);
+    bars.push(bar_of(&witness, open + 45 * MINUTE));
+    let spec = ResampleSpec {
+        source_tf: Timeframe::M1,
+        target_tf: Timeframe::M15,
+        session_policy: SessionPolicy::RegularOnly,
+        session: SessionContext {
+            market: MarketId::Kr,
+            is_trading_day: true,
+            early_close: false,
+        },
+        session_anchor_offset_ns: i64::from(KR_CONTINUOUS_OPEN.minutes_since_midnight()) * MINUTE,
+        tz_offset_ns: KST,
+        interval_closed: IntervalClosed::Left,
+        label: BarLabel::Start,
+        late_tick_grace_ns: 0,
+    };
+    let offline: Vec<Bar> = resample(&bars, &spec)
+        .expect("resamples")
+        .into_bars()
+        .into_iter()
+        .map(|bar| bar.bar())
+        .collect();
+    assert_eq!(offline.len(), 3);
+    for (index, quarter) in quarters.values().enumerate() {
+        assert_eq!(
+            bar_of(quarter, quarter.occurred_at_ns - 15 * MINUTE),
+            offline[index + 1]
+        );
+    }
+}
+
+/// A later revision of a minute re-derives its quarter as the next revision;
+/// the lanes take one tape — never the source as a derived timeframe — and
+/// only an `S1` or an `M1` one.
+#[test]
+fn a_revised_minute_revises_its_quarter_and_the_declaration_is_checked() {
+    let mut world = minute_world();
+    let open = kst("2026-06-02", 9, 0, 0);
+    for k in 0..15_i64 {
+        world.feed(m1(
+            open + k * MINUTE,
+            [1_000, 1_002, 999, 1_001],
+            10,
+            3 * NS,
+        ));
+    }
+    let mut revised = m1(open + 14 * MINUTE, [1_000, 1_010, 999, 1_008], 12, 70 * NS);
+    revised.revision = 1;
+    world.feed(revised);
+    let quarters = world.seen("OHLCV.M15");
+    let corrected = &quarters[&(open + 15 * MINUTE, 1)];
+    assert_eq!(corrected.values["high"], price(1_010));
+    assert_eq!(corrected.values["close"], price(1_008));
+
+    let doc = document_with(&ROUTES, PROVIDER);
+    for (timeframes, source) in [
+        (vec![Timeframe::M1, Timeframe::M15], Timeframe::M1),
+        (vec![Timeframe::M15], Timeframe::M5),
+    ] {
+        assert!(
+            composition(&doc)
+                .with_bar_lanes_from(&timeframes, SessionPolicy::RegularOnly, source)
+                .is_err(),
+            "{timeframes:?} from {source:?}"
+        );
+    }
+}

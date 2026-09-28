@@ -812,3 +812,92 @@ fn a_calendar_that_does_not_reach_the_backfills_first_day_refuses() {
     );
     assert!(!world.out().exists(), "nothing written");
 }
+
+/// The tiered tape: an operator file that states `OHLCV.M1` on the REST
+/// minute tape's provider — and the lanes and the session activity on it —
+/// binds `OHLCV.M1` in every market, adds a minute tail next to the prints'
+/// one, takes the bar lanes from `M1`, runs the collector with `--rest-tape`
+/// on the Python quote client's token cache, and the rehearsal boots on it.
+#[test]
+fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
+    let world = World::new();
+    let at = wall_ns() + 86_400 * NS;
+    let path = world.operator(&world.us_universe, world.start);
+    let mut text = std::fs::read_to_string(&path).expect("operator");
+    for capability in ["OHLCV.M15", "OHLCV.M30", "OHLCV.H1", "SESSION.ACTIVITY"] {
+        let header = format!("[capabilities.\"{capability}\"]\nprovider = \"KIS_WS\"");
+        assert!(text.contains(&header), "{capability}");
+        text = text.replace(
+            &header,
+            &format!("[capabilities.\"{capability}\"]\nprovider = \"KIS_REST\""),
+        );
+    }
+    text = text.replace(
+        "[identities]",
+        "[capabilities.\"OHLCV.M1\"]\nprovider = \"KIS_REST\"\nfreshness_ns = 180000000000\n\
+         freshness_clock = \"EVENT\"\nclass = \"NEW_ENTRY\"\n\
+         budget_priority = \"REQUIRED_LIVE_TRUTH\"\n\
+         timestamp_semantics = \"exchange_event_time\"\nrevision_policy = \"append_revision\"\n\n\
+         [providers.KIS_REST]\n\
+         budget = { req_per_sec = 8, concurrent = 1, daily_quota = 1000000, monthly_quota = 30000000, \
+         monthly_cost_cap = { raw = 0, scale = 0 }, cost_per_request = { raw = 0, scale = 0 } }\n\
+         fault = { auth = \"KEYED\", hysteresis_n = 2, requires_resync = true }\n\n[identities]",
+    );
+    std::fs::write(&path, text).expect("operator rewritten");
+    let generated = deploy::init(&path, at).unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let out = world.out();
+
+    let boot_bytes = std::fs::read(out.join(deploy::BOOT_FILE)).expect("boot.json");
+    let boot = BootInputs::load(&boot_bytes, &generated.boot_sha256).expect("BootInputs::load");
+    for market in [MarketId::Kr, MarketId::Us] {
+        let route = format!("{}-m1", market.code().to_ascii_lowercase());
+        assert!(
+            boot.config()
+                .bindings
+                .iter()
+                .any(|binding| binding.market == market
+                    && binding.capability == "OHLCV.M1"
+                    && binding.route == route),
+            "{market} binds OHLCV.M1 on {route}"
+        );
+    }
+    let shadow = read_json(&out.join(deploy::SHADOW_CONFIG_FILE));
+    let feeds = shadow["runner"]["feeds"].as_array().expect("feeds");
+    assert_eq!(
+        feeds.len(),
+        4,
+        "a prints' tail and a minute tail per market"
+    );
+    assert!(feeds.iter().any(|feed| feed["route"] == "kr-m1"
+        && feed["timeframe"] == "M1"
+        && feed["provider"] == "KIS_REST"));
+    assert!(
+        feeds
+            .iter()
+            .any(|feed| feed["route"] == "kr-s1" && feed.get("timeframe").is_none())
+    );
+    assert_eq!(shadow["runner"]["bar_lanes"]["source"], "M1");
+    assert!(
+        !shadow["runner"]["bar_lanes"]["timeframes"]
+            .as_array()
+            .expect("timeframes")
+            .iter()
+            .any(|tf| tf == "M1"),
+        "the tape is not a derived timeframe"
+    );
+    let config =
+        Config::parse(&std::fs::read_to_string(out.join(deploy::STOCKCTL_FILE)).expect("toml"))
+            .expect("stockctl.toml");
+    let collector = config.collector.expect("the collector is supervised");
+    assert!(args(&collector.args).contains(&"--rest-tape"));
+    assert!(has(
+        &collector.args,
+        "--token-cache-dir",
+        &world.root.0.join("authority").display().to_string()
+    ));
+    // The rehearsal booted the runner on it.
+    assert_eq!(
+        generated.rehearsal.activated,
+        ["S04_SWING_BREAKOUT@1.0.0", "ACC_HIDDEN_GEM@1.0.0"]
+    );
+}

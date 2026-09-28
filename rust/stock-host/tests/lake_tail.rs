@@ -522,3 +522,93 @@ fn the_tail_moves_to_the_next_session_once_this_one_is_over() {
     assert_eq!(late.date(), Some(date("2026-09-23")));
     assert_eq!(ids(&taken(&mut late, next + 5 * NS)), [id(A, next, 0)]);
 }
+
+// ── the minute tape ─────────────────────────────────────────────────────────
+
+/// The minute tape's tail reads `bars_rest/market=KR/tf=M1/…` as the
+/// collector's tape writer commits it: each row an `OHLCV.M1` fact ending a
+/// minute after its label, under its own receipt clock; the prints' tail of
+/// the same lake sees none of it, and the two provenances name their tapes.
+#[test]
+fn the_minute_tape_tail_reads_bars_rest_and_ends_each_bar_a_minute_later() {
+    use stock_host::composition::lake_tail::TailTape;
+    use stock_stream::tape::{TAPE_DATASET, TAPE_SOURCE_ID};
+
+    let lake = Temp::new();
+    let mut writer = LakeWriter::for_dataset(
+        lake.0.clone(),
+        "lake-tail-minutes",
+        TAPE_DATASET,
+        Timeframe::M1,
+    );
+    let minute = |instrument: &str, start: i64, received: i64| BarRow {
+        source_id: TAPE_SOURCE_ID.to_string(),
+        ..bar(instrument, start, 0, received)
+    };
+    let mut units: std::collections::BTreeMap<String, Vec<BarRow>> =
+        std::collections::BTreeMap::new();
+    for row in [
+        minute(A, day(9, 0, 0), day(9, 1, 2)),
+        minute(A, day(9, 1, 0), day(9, 2, 2)),
+        minute(B, day(9, 0, 0), day(9, 1, 2) + 300 * MS),
+    ] {
+        let domain = bars_partition_bucketed(
+            MarketId::Kr,
+            Timeframe::M1,
+            "2026-09-22",
+            &row.instrument_id,
+            INTRADAY_DEFAULT_BUCKETS,
+        )
+        .expect("bucketed partition");
+        units
+            .entry(layout::from_domain_partition("bars", &domain).expect("below the dataset"))
+            .or_default()
+            .push(row);
+    }
+    for (partition, rows) in units {
+        assert!(partition.starts_with("market=KR/tf=M1/date=2026-09-22/bucket="));
+        writer
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("committed generation");
+    }
+
+    let mut minutes = LakeTailSource::open_tape(
+        &lake.0,
+        MarketId::Kr,
+        "kr-m1",
+        ProviderId::new("KIS_REST").expect("provider"),
+        calendar(),
+        TailTape::RestMinutes,
+    )
+    .expect("a minute tail");
+    let facts = drain(&mut minutes, day(9, 2, 5));
+    assert_eq!(
+        ids(&facts),
+        [
+            (A.to_string(), day(9, 1, 0), 0),
+            (B.to_string(), day(9, 1, 0), 0),
+            (A.to_string(), day(9, 2, 0), 0),
+        ],
+        "each minute ends 60 s after its label, in receipt order"
+    );
+    assert!(facts.iter().all(|fact| fact.route == "kr-m1"
+        && fact.provider.as_str() == "KIS_REST"
+        && fact.ingested_at_ns == fact.available_at_ns));
+    let provenance = minutes.provenance();
+    assert_eq!(
+        (provenance.dataset.as_str(), provenance.partition.as_str()),
+        (TAPE_DATASET, "market=KR/tf=M1")
+    );
+    let pin = minutes.last_pin().expect("pinned");
+    assert!(pin.address().starts_with("bars_rest/market=KR/tf=M1/"));
+
+    // The prints' tail of the same lake: nothing — another dataset.
+    let mut prints = tail(&lake.0);
+    assert!(drain(&mut prints, day(9, 2, 5)).is_empty());
+    assert_eq!(prints.provenance().partition, "market=KR/tf=S1");
+    assert_eq!(prints.provenance().dataset, "bars");
+}
