@@ -25,7 +25,13 @@
     if (!a) return { left: (vw - w) / 2, top: 80, w };
     const left = Math.min(Math.max(8, a.left), vw - w - 8);
     const below = a.bottom + GAP;
-    const top = height && below + height > vh - 8 && a.top - GAP - height > 8 ? a.top - GAP - height : below;
+    let top = below;
+    if (height && below + height > vh - 8) {
+      // 아래에 안 들어가면 위로, 위에도 안 들어가면(폰 — 앵커가 화면 가운데) 화면 안에 들도록 아래 끝에 붙인다(2026-09-28 폰 점검 —
+      // 지수 팝오버 아랫줄이 화면 밖으로 잘림).
+      const above = a.top - GAP - height;
+      top = above > 8 ? above : Math.max(8, vh - 8 - height);
+    }
     return { left, top, w };
   });
 </script>

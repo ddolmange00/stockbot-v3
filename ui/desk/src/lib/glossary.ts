@@ -199,7 +199,10 @@ export type Domain =
   | 'reviewScope'
   // P-06 경제지표 팝업(2026-09-28) — ui.calendar.v1 행의 `market`(발표 국가·통화권)과 `code`(지표) — 실응답에 나온 코드
   | 'calendarRegion'
-  | 'macroIndicator';
+  | 'macroIndicator'
+  // P-08 지수 팝오버(2026-09-28) — ui.index_strip.v1 항목 `kind` · `session` — 실응답에 나온 코드
+  | 'indexKind'
+  | 'indexSession';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -434,6 +437,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   source: {
     kis: 'KIS(한국투자증권)',
+    yahoo: 'Yahoo Finance',
+    'yahoo v8 chart (caret index symbols)': 'Yahoo Finance',
     BYBIT_XSTOCK_SPOT: '바이비트 xStock 현물',
     BYBIT_TRADFI_PERP: '바이비트 전통자산 무기한',
     EQUITY_PERPETUAL_PROXY: '주식 무기한 대리',
@@ -2038,6 +2043,17 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CORE_CPI_FLASH_ESTIMATE_Y_Y: '근원 소비자물가 속보치 전년 대비 — 에너지·식품 등 변동 큰 품목 제외',
     CPI_FLASH_ESTIMATE_Y_Y: '소비자물가 속보치 전년 대비',
     EMPLOYMENT: '고용동향 — 취업자 수·실업률의 월간 발표',
+  },
+  indexKind: {
+    INDEX: '지수',
+    FUTURES: '선물',
+    FX: '환율',
+    VOLATILITY: '변동성 지수',
+    SENTIMENT: '심리 지표',
+  },
+  indexSession: {
+    OPEN: '거래 중',
+    CLOSED: '거래 닫힘',
   },
 };
 

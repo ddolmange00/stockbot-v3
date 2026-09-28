@@ -8,21 +8,37 @@
   import { desk } from '../../data/client.svelte';
   import { ago, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
+  import { say, term } from '../../glossary';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
+  import { tip } from '../tooltip.svelte';
   import Popover from '../Popover.svelte';
   import type { OverlayEntry } from '../overlay.svelte';
 
   let { entry, itemKey }: { entry: OverlayEntry; itemKey: string } = $props();
 
   const item = $derived(desk.indexStrip.env?.data.items.find((i) => i.key === itemKey) ?? null);
+  const MARKET: Readonly<Record<string, string>> = { KR: '국장', US: '미장' };
+  /** 코드 → 사전 말, 원 코드는 툴팁(2026-09-28 폰 점검 — "팝업에 원시 코드 금지"). 사전에 없으면 원문. */
+  const codeTip = (domain: 'indexKind' | 'indexSession' | 'status', code: string | null) => {
+    const t = term(domain, code);
+    return t?.known ? `원 코드 ${t.code}` : null;
+  };
+  /** 출처 = 제공처 이름(`… · kis` 의 끝 마디, 사전에 있으면 사전 말). 수집 경로 원문은 툴팁. */
+  const sourceName = $derived.by(() => {
+    const src = item?.source ?? null;
+    if (!src) return null;
+    const parts = src.split(' · ');
+    const tail = parts.length > 1 ? parts[parts.length - 1] : null;
+    return tail ? say('source', tail, tail) : null;
+  });
 </script>
 
 <Popover {entry} label="지수 {item?.label ?? itemKey}">
   {#if item}
     <p class="head">
       <span class="lbl">{item.label}</span>
-      <span class="kind mono">{item.kind}</span>
-      {#if item.market}<span class="kind mono">{item.market}</span>{/if}
+      <span class="kind" use:tip={codeTip('indexKind', item.kind)}>{say('indexKind', item.kind, item.kind)}</span>
+      {#if item.market}<span class="kind">{MARKET[item.market] ?? item.market}</span>{/if}
     </p>
     <dl>
       <div><dt>값</dt><dd class="mono">{item.value ?? '—'}</dd></div>
@@ -33,8 +49,8 @@
         <div><dt>등락</dt><dd>— 등락 기준 없음(기준 없는 숫자는 싣지 않음)</dd></div>
       {/if}
       <div><dt>등락 기준</dt><dd>{item.change_basis ?? '—'}</dd></div>
-      <div><dt>상태</dt><dd class="mono">{item.status}</dd></div>
-      <div><dt>세션</dt><dd class="mono">{item.session ?? '—'}</dd></div>
+      <div><dt>상태</dt><dd use:tip={codeTip('status', item.status)}>{say('status', item.status, item.status)}</dd></div>
+      {#if item.session}<div><dt>세션</dt><dd use:tip={codeTip('indexSession', item.session)}>{say('indexSession', item.session, item.session)}</dd></div>{/if}
       {#if item.trade_date}
         <div><dt>거래일</dt><dd class="tnum">{item.trade_date} 일봉 종가</dd></div>
       {:else}
@@ -43,7 +59,7 @@
           <dd class="tnum">{#if item.as_of}{kstStamp(item.as_of, now.ms)} ({ago(item.as_of, now.ms)}){:else}—{/if}</dd>
         </div>
       {/if}
-      <div><dt>출처</dt><dd class="mono">{item.source ?? '—'}</dd></div>
+      <div><dt>출처</dt><dd use:tip={item.source ? `수집 경로 ${item.source}` : null}>{sourceName ?? (item.source ? '수집 경로 — 툴팁' : '—')}</dd></div>
       {#if item.blank_reason}<div><dt>빈 값 사유</dt><dd>{item.blank_reason}</dd></div>{/if}
     </dl>
   {:else}
@@ -72,9 +88,6 @@
   .kind {
     font-size: var(--fs-12);
     color: var(--ink3);
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
-    padding: 0 5px;
   }
 
   dl {
