@@ -2,6 +2,14 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-09-28~29 — 구 데스크 퇴역·구 JSON → lake·데스크 다듬기(대표님 "다 러스트로 옮기고 구 데스크 꺼", "JSON 저장 폐기", "로딩중이면 로딩중이라고")
+
+- **구 데스크 퇴역**: Toss 계좌 reader = Rust `stock-broker-view`(stockctl 감독, 724 MB → 15~19 MB, 동기화 7.3 s → 1~2 s, 24k 영수증 해시 일치 이관) · `stock_desk.py` 는 `--stop` 만(15eed431) · 러너/감시 = 창 없는 실행(conhost --headless).
+- **보는 종목 실시간·장외 세션**: UI 수요 lease → 수집기 live_view 캐시 → 실시간 가격·분봉, NXT·프리·애프터 표시(러너 판단은 정규장 유지) · Lightweight Charts · 미장 TradingView 탭 · 종합 전망(패턴·시나리오·단타/스윙/중장기·꿀종목)(eff9903a·1fba3ae8·97e4ca02·ccdcc2af·bb376d9e·e8371a0a) · US REST 호가 시각 = KST(5280eb87) · execd 테이프 방출 512봉/회(f1682b1c).
+- **구 JSON → lake**: 심층 분석·점수·DART 원문/요지/응답 캐시·차트 bar set 을 분석 lake 로, 소비자 전수 전환(broker-view 포함)(0c3f5f25~92035766) · 2026-09-29 운영 변환: 7종 검증 전부 not_in_lake 0(deep KR 683·US 144, scores 827, filings 6,177+5,938, charts 21,534+1,808, cache 57,852) · stockcore 휠 교체(venv-desk·venv-dev). 구 폴더(약 6.5 GB) 삭제는 broker-view 새 exe 가동 뒤.
+- **데스크 다듬기**: 진행 표시('불러오는 중 · N초'·'생성 중 · 대기 N번째')·서버 사유를 사용자 말로·수급/가격 탭 요약화·최근 값 재사용(60/30 s)·지평 점수 숨김 결함(f7b547ff~a652e79e) · health 폴더 sla.json 을 서비스로 읽던 결함(fdee1207).
+- **데이터 작업**: `read_env_file` 줄 끝 주석 처리 — DART 키에 주석이 붙어 status 100, 지분 공시·꿀종목 입력 KR 이 09-27부터 전부 실패(c889424e, 재실행 KR 지분 1,977행) · core_screen KR·섹터 ETF 작업에 env 인자 누락 → 추가(섹터 ETF 11펀드) · KRX 일봉은 다음 날 아침 발행 → KR 1단 분석 07:50·core_screen 08:05 실행 추가.
+
 ## 2026-09-27 밤~28 새벽 — 컷오버 실행·데스크 1차 재구성(대표님 "정보 무지성 나열 말고 목적에 맞게", "전 종목 분석", "JSON 저장 폐기")
 
 - **컷오버**: 첫 부팅·권한 표지·패키지 활성 → Shadow 기동 실패 3건 수정 = writer lease keeper 스레드·파이프 흐름 제어(42945ad7)·공통 진실 sweep 1회/시각(ed8239e5) · execd 정상 종료 = 가상 장부 대사·재통지 ack 대기 제외·로그 요약(1d48ba80, stop 361 s→3.7 s) · 대사 범위 = 활성 집합+요청형·반복 MATCHED 무복제(03fe3634) · 일봉 피드 유니버스 필터(1916fa9d, KR 밖 34종목 진술 578건 차단) · 예약작업 봉인 대신 `STOCK Rust runner` 관리자 실행(대표님 결정) · 데스크 킬 켜기/해제/재개 실측.
