@@ -10,9 +10,10 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_provider::error::ProviderError;
 use stock_provider::kis::fields::{
-    NXT_TRADE_FIELDS, OVERSEAS_QUOTE_FIELDS, OVERSEAS_QUOTE_LEGACY_FIELD_COUNT,
-    OVERSEAS_QUOTE_LEGACY_SCHEMA, OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT,
-    OVERSEAS_TRADE_LEGACY_SCHEMA, QUOTE_FIELDS, TRADE_FIELDS, index_of,
+    NXT_TRADE_FIELDS, OVERSEAS_QUOTE_DEPTH_FIELD_COUNT, OVERSEAS_QUOTE_DEPTH_SCHEMA,
+    OVERSEAS_QUOTE_FIELDS, OVERSEAS_QUOTE_LEGACY_FIELD_COUNT, OVERSEAS_QUOTE_LEGACY_SCHEMA,
+    OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT, OVERSEAS_TRADE_LEGACY_SCHEMA,
+    QUOTE_FIELDS, TRADE_FIELDS, index_of,
 };
 use stock_provider::kis::frame::{
     KisRecord, NXT_TRADE_FIELD_COUNT, OVERSEAS_QUOTE_FIELD_COUNT, OVERSEAS_TRADE_FIELD_COUNT,
@@ -793,6 +794,58 @@ fn the_key_prefixed_overseas_book_decodes_by_its_named_leading_column() {
                 assert_eq!(schema, OVERSEAS_QUOTE_LEGACY_SCHEMA);
             }
             other => panic!("{key:?} must be refused by schema, got {other:?}"),
+        }
+    }
+}
+
+/// Live wire, 2026-09-28 US session: every `HDFSASP0` record carried 71
+/// columns — the keyed 17, then levels 2..10 six columns each. Level 1 decodes
+/// from the leading 17 under the key anchor; a key of another symbol, or a
+/// level 1 that reads crossed (the columns are not level-major), is refused
+/// by schema.
+#[test]
+fn the_ten_level_keyed_overseas_book_decodes_its_level_one() {
+    let current = overseas_book_line("4", ("193.4500", "300"), ("193.4700", "200"));
+    let payload = current
+        .strip_prefix("0|HDFSASP0|1|")
+        .expect("built by overseas_book_line");
+    let deeper = vec!["0"; 54].join("^");
+    let line = format!("0|HDFSASP0|1|DNASAAPL^{payload}^{deeper}");
+    assert_eq!(
+        line.split('|').nth(3).expect("payload").split('^').count(),
+        OVERSEAS_QUOTE_DEPTH_FIELD_COUNT
+    );
+    let frame = match parse_frame(&line, clock()).expect("parses").pop() {
+        Some(KisRecord::OverseasQuote(frame)) => *frame,
+        other => panic!("expected an overseas book, got {other:?}"),
+    };
+    assert_eq!(frame.instrument_id().as_str(), "AAPL");
+    assert_eq!(
+        frame.bid().price,
+        Fixed::new(1_934_500, 4).expect("scale 4")
+    );
+    assert_eq!(
+        frame.ask().price,
+        Fixed::new(1_934_700, 4).expect("scale 4")
+    );
+    assert_eq!(frame.bid().size, won(300));
+    assert_eq!(frame.total_ask_size(), won(900));
+
+    let other = format!("0|HDFSASP0|1|DNASMSFT^{payload}^{deeper}");
+    let crossed_payload = overseas_book_line("4", ("193.4700", "300"), ("193.4500", "200"));
+    let crossed = format!(
+        "0|HDFSASP0|1|DNASAAPL^{}^{deeper}",
+        crossed_payload
+            .strip_prefix("0|HDFSASP0|1|")
+            .expect("built by overseas_book_line")
+    );
+    for refused in [other, crossed] {
+        match parse_frame(&refused, clock()) {
+            Err(ProviderError::UnsupportedSchema { tr, schema, .. }) => {
+                assert_eq!(tr, "HDFSASP0");
+                assert_eq!(schema, OVERSEAS_QUOTE_DEPTH_SCHEMA);
+            }
+            other => panic!("must be refused by schema, got {other:?}"),
         }
     }
 }

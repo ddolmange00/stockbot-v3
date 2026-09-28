@@ -212,6 +212,18 @@ pub const OVERSEAS_QUOTE_LEGACY_FIELD_COUNT: usize = 17;
 /// Schema id reported when a legacy 17-column overseas book arrives.
 pub const OVERSEAS_QUOTE_LEGACY_SCHEMA: &str = "HDFSASP0-legacy-17";
 
+/// Column count of the `HDFSASP0` record the live wire carries (2026-09-28
+/// US session, every frame: "expected 16 fields (1 x 16), found 71"): the
+/// legacy 17 — the leading 실시간종목코드 key and the 16 current columns,
+/// level 1 included — followed by levels 2..10, six columns each
+/// (`1 + 16 + 9 x 6 = 71`), the ten-level layout of KIS's overseas book.
+/// Only the leading 17 are read: the free US entitlement is level 1, and the
+/// book this feed serves is level 1.
+pub const OVERSEAS_QUOTE_DEPTH_FIELD_COUNT: usize = 71;
+
+/// Schema id reported when a 71-column overseas book is refused.
+pub const OVERSEAS_QUOTE_DEPTH_SCHEMA: &str = "HDFSASP0-keyed-10-level-71";
+
 /// Byte-wise `&str` equality usable in a `const fn`.
 const fn str_eq(left: &str, right: &str) -> bool {
     let (left, right) = (left.as_bytes(), right.as_bytes());

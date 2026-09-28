@@ -56,9 +56,10 @@ use stock_domain::time::Pit4;
 
 use crate::error::ProviderError;
 use crate::kis::fields::{
-    NXT_TRADE_FIELDS, OVERSEAS_QUOTE_FIELDS, OVERSEAS_QUOTE_LEGACY_FIELD_COUNT,
-    OVERSEAS_QUOTE_LEGACY_SCHEMA, OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT,
-    OVERSEAS_TRADE_LEGACY_SCHEMA, QUOTE_FIELDS, TRADE_FIELDS, index_of,
+    NXT_TRADE_FIELDS, OVERSEAS_QUOTE_DEPTH_FIELD_COUNT, OVERSEAS_QUOTE_DEPTH_SCHEMA,
+    OVERSEAS_QUOTE_FIELDS, OVERSEAS_QUOTE_LEGACY_FIELD_COUNT, OVERSEAS_QUOTE_LEGACY_SCHEMA,
+    OVERSEAS_TRADE_FIELDS, OVERSEAS_TRADE_LEGACY_FIELD_COUNT, OVERSEAS_TRADE_LEGACY_SCHEMA,
+    QUOTE_FIELDS, TRADE_FIELDS, index_of,
 };
 
 /// KRX trade (체결) TR id.
@@ -872,6 +873,46 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
             records.push(KisRecord::OverseasQuote(Box::new(parse_overseas_quote(
                 record, clock,
             )?)));
+        }
+        return Ok(records);
+    }
+
+    // The ten-level keyed form the live wire carries (2026-09-28 US session):
+    // the legacy 17 columns, then levels 2..10. Decoded from the leading 17
+    // only, under the same key anchor, and a level 1 that is crossed (a
+    // positive bid above a positive ask) is refused as proof the columns are
+    // not where this reading puts them — a field-major layout would put
+    // `pbid2` where `pask1` is read.
+    if tr == OVERSEAS_QUOTE_TR_ID
+        && fields.len()
+            == count
+                .checked_mul(OVERSEAS_QUOTE_DEPTH_FIELD_COUNT)
+                .ok_or(ProviderError::Overflow("parse_frame::depth_fields"))?
+    {
+        let mut records = Vec::with_capacity(count);
+        for chunk in fields.chunks_exact(OVERSEAS_QUOTE_DEPTH_FIELD_COUNT) {
+            let record = split_realtime_key(
+                tr,
+                OVERSEAS_QUOTE_DEPTH_SCHEMA,
+                &chunk[..OVERSEAS_QUOTE_LEGACY_FIELD_COUNT],
+                OQ_SYMBOL,
+                &['D'],
+            )?;
+            let quote = parse_overseas_quote(record, clock)?;
+            let (bid, ask) = (quote.bid().price, quote.ask().price);
+            // Both prices are at the record's one `zdiv`, so their raws compare.
+            if bid.raw() > 0 && ask.raw() > 0 && bid.raw() > ask.raw() {
+                return Err(ProviderError::UnsupportedSchema {
+                    tr: tr.to_string(),
+                    schema: OVERSEAS_QUOTE_DEPTH_SCHEMA.to_string(),
+                    reason: format!(
+                        "level 1 read as crossed (pbid1 {:?} > pask1 {:?}): the columns are not \
+                         where the level-major reading puts them",
+                        record[OQ_BID_PRICE], record[OQ_ASK_PRICE]
+                    ),
+                });
+            }
+            records.push(KisRecord::OverseasQuote(Box::new(quote)));
         }
         return Ok(records);
     }
