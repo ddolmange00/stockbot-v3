@@ -22,11 +22,11 @@
       {#each ['KR', 'US', 'ALL'] as const as m (m)}
         <button type="button" class="chip" aria-pressed={view === m} onclick={() => (view = m)}>{VIEW_WORD[m]}</button>
       {/each}
+      <!-- 계좌 값이 도착해도 밀리지 않게 토글 줄 오른쪽에(§11 레이아웃 이동 0). -->
+      <a class="moved" href={router.href(tabPath('auto', 'portfolio'))}>가상 장부 → 자동매매 · 포트폴리오</a>
     </div>
 
     <TossAccount {tab} {view} />
-
-    <p class="moved"><a href={router.href(tabPath('auto', 'portfolio'))}>Shadow 가상 장부 → 자동매매 · 포트폴리오</a></p>
   </div>
 </PageFrame>
 
@@ -59,12 +59,10 @@
   }
 
   .moved {
+    margin-left: auto;
+    align-self: center;
     font-size: var(--fs-13);
-    color: var(--ink3);
-    overflow-wrap: anywhere;
-  }
-
-  .moved a {
     color: var(--ink2);
+    overflow-wrap: anywhere;
   }
 </style>

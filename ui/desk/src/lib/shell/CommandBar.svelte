@@ -7,6 +7,8 @@
   import { commandDesk } from '../data/commands.svelte';
   import { scopeOf, type CommandKind, type ScopeKey } from '../data/commands';
   import { COMMAND_EFFECT, say } from '../glossary';
+  import LoadingNote from '../widgets/state/LoadingNote.svelte';
+  import Skeleton from '../widgets/state/Skeleton.svelte';
   import { overlays } from './overlay.svelte';
 
   let { scope, owner }: { scope: ScopeKey; owner: string } = $props();
@@ -55,7 +57,15 @@
 
 <div class="bar" data-scope={scope}>
   {#if cs.kind === 'idle'}
-    <p class="note">운영 명령 상태 확인 중</p>
+    <!-- 단추 자리를 먼저 잡는다(명령 상태가 도착해도 아래 구획이 밀리지 않게 — §11 레이아웃 이동 0). -->
+    <div class="sk-wrap">
+      <LoadingNote label="운영 명령" overlay />
+      <ul class="cmds" aria-hidden="true">
+        {#each [0, 1, 2, 3, 4] as i (i)}
+          <li><Skeleton width="100%" height="32px" /><Skeleton width="70%" height="12px" /></li>
+        {/each}
+      </ul>
+    </div>
   {/if}
   {#if offReason}<p class="note">{offReason}</p>{/if}
   {#if shared && shared !== offReason}<p class="note">{shared}</p>{/if}
@@ -78,6 +88,10 @@
   .bar {
     display: grid;
     gap: 8px;
+  }
+
+  .sk-wrap {
+    position: relative;
   }
 
   .note {

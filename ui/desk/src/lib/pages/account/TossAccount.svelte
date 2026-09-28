@@ -79,7 +79,7 @@
         meta={{ tone: STATUS_TONE[b.status] ?? 'muted', text: `동기화 · ${b.observed_at ? `${kstStamp(b.observed_at, now.ms)} (${ago(b.observed_at, now.ms)})` : '관측 없음'}`, tip: b.snapshot_id ? `스냅샷 ${b.snapshot_id} · 신선 기준 ${b.stale_after_sec}초` : null }}
       >
         <p class="sync">
-          <Term domain="status" code={b.status} />{#if b.blank_reason} <Mark tone={b.status === 'BROKEN' ? 'crit' : 'warn'} label="토스 동기화" reason={b.blank_reason} />{/if}{#if b.account_ref} · 계좌 <span class="mono">{b.account_ref}</span>{/if}
+          <span use:tip={b.account_ref ? `계좌 ${b.account_ref}` : null}>동기화 <Term domain="status" code={b.status} /></span>{#if b.blank_reason} <Mark tone={b.status === 'BROKEN' ? 'crit' : 'warn'} label="토스 동기화" reason={b.blank_reason} />{/if}
           {#if b.position_count !== null} · 보유 {b.position_count}종목(전 시장){/if}
         </p>
 

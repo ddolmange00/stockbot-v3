@@ -35,6 +35,9 @@
   const TIMELINE_FILTERS = ['ALL', 'CANDIDATE', 'NO_TRADE', 'FILL'] as const;
   const TIMELINE_LABEL: Record<(typeof TIMELINE_FILTERS)[number], string> = { ALL: '전부', CANDIDATE: '후보 상태', NO_TRADE: '미진입', FILL: '체결' };
   let timelineFilter = $state<(typeof TIMELINE_FILTERS)[number]>('ALL');
+  /** 타임라인은 처음 30건만 — 수백 건이 페이지를 수천 px 로 늘리지 않게. [더 보기]로 30건씩. */
+  const TIMELINE_STEP = 30;
+  let timelineLimit = $state(TIMELINE_STEP);
 
   function openCandidate(row: { candidate_id: string }, event: Event) {
     overlays.open('drawer', { type: 'runtimeCandidate', id: row.candidate_id }, { returnFocus: event.currentTarget as HTMLElement });
@@ -45,7 +48,8 @@
   }
 
   function timelineShown(rows: TimelineRow[]): TimelineRow[] {
-    return timelineFilter === 'ALL' ? rows : rows.filter((r) => r.kind === timelineFilter);
+    const all = timelineFilter === 'ALL' ? rows : rows.filter((r) => r.kind === timelineFilter);
+    return all;
   }
 
   function asOf(env: RuntimeAutoEnvelope): string {
@@ -293,14 +297,15 @@
           <Section id="{market}-z7" eyebrow="Z7" title="타임라인" meta={{ tone: 'muted', text: `최근 ${d.timeline.length}건 · 러너 사실만(후보 상태 · 미진입 · 체결)` }}>
             <div class="chips" role="group" aria-label="유형">
               {#each TIMELINE_FILTERS as f (f)}
-                <button type="button" class="chip" aria-pressed={timelineFilter === f} onclick={() => (timelineFilter = f)}>{TIMELINE_LABEL[f]}</button>
+                <button type="button" class="chip" aria-pressed={timelineFilter === f} onclick={() => { timelineFilter = f; timelineLimit = TIMELINE_STEP; }}>{TIMELINE_LABEL[f]}</button>
               {/each}
             </div>
             {#if d.timeline.length === 0}
               <p class="blank">러너 사실 기록 없음</p>
             {:else}
+              {@const tl = timelineShown(d.timeline)}
               <ol class="feed">
-                {#each timelineShown(d.timeline) as r, i (`${r.kind}-${r.at}-${i}`)}
+                {#each tl.slice(0, timelineLimit) as r, i (`${r.kind}-${r.at}-${i}`)}
                   <li class="feed-row">
                     <span class="t tnum">{kstStamp(r.at, now.minute)}</span>
                     {#if r.kind === 'CANDIDATE'}
@@ -319,6 +324,9 @@
                   </li>
                 {/each}
               </ol>
+              {#if tl.length > timelineLimit}
+                <button type="button" class="chip more" onclick={() => (timelineLimit += TIMELINE_STEP)}>더 보기 · {tl.length - timelineLimit}건 남음</button>
+              {/if}
             {/if}
           </Section>
         </div>
@@ -828,6 +836,12 @@
     border-radius: 999px;
     padding: 3px 10px;
     cursor: pointer;
+  }
+
+  .chip.more {
+    margin-top: 8px;
+    min-height: 40px;
+    padding: 0 14px;
   }
 
   .chip[aria-pressed='true'] {

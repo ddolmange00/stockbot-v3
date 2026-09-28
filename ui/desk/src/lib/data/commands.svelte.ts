@@ -12,7 +12,12 @@ export type CommandsState =
   | { kind: 'ready'; env: CommandsEnvelope }
   | { kind: 'error'; error: CommandError; env: CommandsEnvelope | null };
 
+/** 확인 모달(P-11)이 열려 있을 때의 박자 — 보낸 명령의 결과를 빨리 보인다. */
 const POLL_MS = 3000;
+/** 단추 줄만 보일 때의 박자 — 명령 상태는 드물게 바뀐다(서버·데스크 부하를 줄이고 페이지 전환이 이 조회를 기다리지 않게). */
+const IDLE_POLL_MS = 15_000;
+/** 이보다 최근에 받았으면 화면이 새로 열려도 바로 다시 묻지 않는다(마지막 값을 그대로 그린다). */
+const FRESH_MS = 10_000;
 const SESSION_MAX = 20;
 
 class CommandDesk {
@@ -22,13 +27,18 @@ class CommandDesk {
   private owners = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private loading = false;
+  private lastAt = 0;
 
   /** 쓰는 화면이 열릴 때 부른다. 돌려준 함수로 놓는다($effect 정리). */
   demand(owner: string): () => void {
     this.owners.add(owner);
-    if (this.owners.size === 1) {
-      void this.refresh();
-      this.timer = setInterval(() => void this.refresh(), POLL_MS);
+    const urgent = owner.startsWith('p11-');
+    if (urgent || this.state.kind !== 'ready' || Date.now() - this.lastAt > FRESH_MS) void this.refresh();
+    if (this.timer === null) {
+      this.timer = setInterval(() => {
+        const modal = [...this.owners].some((o) => o.startsWith('p11-'));
+        if (modal || Date.now() - this.lastAt >= IDLE_POLL_MS) void this.refresh();
+      }, POLL_MS);
     }
     return () => {
       this.owners.delete(owner);
@@ -48,6 +58,7 @@ class CommandDesk {
     this.loading = true;
     try {
       const got = await fetchCommands();
+      this.lastAt = Date.now();
       if (got.ok) this.state = { kind: 'ready', env: got.value };
       else this.state = { kind: 'error', error: got.error, env: this.state.kind === 'ready' ? this.state.env : null };
     } finally {

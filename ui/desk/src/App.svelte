@@ -134,7 +134,8 @@
         // 첫 화면 뒤 유휴 시간에 나머지 페이지 청크를 미리 받는다(전환 150ms 예산).
         const idle = (cb: () => void) =>
           'requestIdleCallback' in window ? window.requestIdleCallback(cb, { timeout: 3000 }) : setTimeout(cb, 1500);
-        idle(() => PAGES.forEach((p) => prefetch(p.id)));
+        // 첫 화면의 데이터 요청과 겹치지 않게 2초 뒤부터(초기 JS 250KB 예산 — 준비 직후 받은 청크가 부팅 몫으로 잡히지 않게).
+        setTimeout(() => idle(() => PAGES.forEach((p) => prefetch(p.id))), 2_000);
       }),
     );
   });

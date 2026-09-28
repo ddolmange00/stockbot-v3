@@ -60,6 +60,13 @@
   const s = $derived<ScenarioRequest | null>(sq.state.env?.data ?? null);
   const quick = $derived(qq.state.env?.data ?? null);
 
+  // 구획은 위에서부터 차례로 연다(§11 레이아웃 이동 0) — 위 구획의 값이 아직 오는 중이면 그 아래 구획은 그리지 않는다.
+  // 값이 늦게 와서 위 구획이 길어져도 이미 그려진 아래 구획이 밀려 내려가지 않는다(아래는 그 뒤에 나타난다).
+  const settled = (q: { env: unknown; error: unknown; pending: boolean }) => q.env !== null || q.error !== null || !q.pending;
+  const openScenario = $derived(settled(cq.state));
+  const openLevels = $derived(openScenario && settled(sq.state));
+  const openEvents = $derived(openLevels && settled(qq.state));
+
   // 일봉 색인이 데워지는 중이면 잠시 뒤 다시 묻는다(20번까지 — §19 P-01 과 같은 규칙).
   let retries = 0;
   $effect(() => {
@@ -239,6 +246,7 @@
     {/if}
   </section>
 
+  {#if openScenario}
   <!-- (b) 시나리오 상세 -->
   <section class="sec" aria-labelledby="sc-{symbol}">
     <h3 id="sc-{symbol}"><span class="eb">B</span>시나리오</h3>
@@ -283,7 +291,9 @@
       <SkLines lines={4} />
     {/if}
   </section>
+  {/if}
 
+  {#if openLevels}
   <!-- (c) 핵심 레벨 — 시나리오 유형(진입 대기 라벨)에 맞는 레벨을 강조 -->
   <section class="sec" aria-labelledby="lv-{symbol}">
     <h3 id="lv-{symbol}"><span class="eb">C</span>핵심 레벨</h3>
@@ -337,7 +347,9 @@
       <SkLines lines={3} />
     {/if}
   </section>
+  {/if}
 
+  {#if openEvents}
   <!-- (e) 최근 이벤트·공시 -->
   <section class="sec" aria-labelledby="ev-{symbol}">
     <h3 id="ev-{symbol}"><span class="eb">E</span>최근 이벤트·공시</h3>
@@ -353,6 +365,7 @@
       {/if}
     {/if}
   </section>
+  {/if}
 
   <!-- (f) 이동 -->
   <footer class="acts">

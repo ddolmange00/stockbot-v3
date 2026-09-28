@@ -111,11 +111,15 @@
             <Blank reason={brief.status_reason} />
           {/if}
           {#if brief.gaps.length}
-            <ul class="gaps" aria-label="입력 공백">
-              {#each brief.gaps as g (g.input)}
-                <li><span class="gl">{g.label ?? g.input}</span> <span class="gs">{say('status', g.status)}</span> {g.reason ?? ''}</li>
-              {/each}
-            </ul>
+            <!-- 빠진 입력은 유의점 한 줄이 요약한다 — 항목별 사유는 펼쳐서(2026-09-27 "주의 문구가 사방에 너무 많아"). -->
+            <details class="gaps-d">
+              <summary>빠진 입력 {brief.gaps.length}건</summary>
+              <ul class="gaps" aria-label="입력 공백">
+                {#each brief.gaps as g (g.input)}
+                  <li><span class="gl">{g.label ?? g.input}</span> <span class="gs">{say('status', g.status)}</span> {g.reason ?? ''}</li>
+                {/each}
+              </ul>
+            </details>
           {/if}
           <p class="by">
             <span class="ai">AI 보조 해설</span>
@@ -211,8 +215,18 @@
     color: var(--ink2);
   }
 
+  .gaps-d {
+    margin-top: 12px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .gaps-d > summary {
+    cursor: pointer;
+  }
+
   .gaps {
-    margin: 16px 0 0;
+    margin: 8px 0 0;
     padding: 0;
     list-style: none;
     display: grid;
@@ -226,7 +240,6 @@
   }
 
   .gs {
-    font-family: var(--f-mono);
     font-size: var(--fs-12);
   }
 
