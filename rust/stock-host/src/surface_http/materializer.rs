@@ -466,8 +466,9 @@ impl Store {
             status: ImporterStatus::default(),
             poll,
             names: RwLock::new(Arc::new(NameIndex::default())),
+            instrument: super::analysis::InstrumentReads::new(root)
+                .with_live_state(runtime.state_dirs.first().cloned()),
             runtime,
-            instrument: super::analysis::InstrumentReads::new(root),
             atlas: RwLock::new(Atlas::new(Path::new("")).index()),
             semantic: RwLock::new(Arc::new(SemanticOverlay::default())),
         }

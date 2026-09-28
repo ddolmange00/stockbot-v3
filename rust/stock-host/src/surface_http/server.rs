@@ -42,7 +42,7 @@
 //! | `GET /api/v1/atlas/library` | `ui.report_library.v1` |
 //! | `GET /api/v1/commands` · `POST /api/v1/commands` · `GET /api/v1/commands/receipt?id=` | plan/UI.md §22 operator commands ([`super::command`]) |
 //! | `GET /api/v1/analysis/request?market=&symbol=` · `POST /api/v1/analysis/request` | plan/UI.md §19.1 analysis requests ([`super::analysis_request`]) — a request row for the analysis job, no command |
-//! | `GET /ws/v1` | `hello` then `invalidate` messages |
+//! | `GET /ws/v1` | `hello` then `invalidate` messages; a client's `watch` adds `live` messages for that instrument ([`super::live`]) |
 //! | any method on any other `/api/*` or `/ws/*` path | `404` JSON |
 //! | another method on a route above | `405` |
 //! | everything else, `GET`/`HEAD` | `ui/desk/dist`: an existing file; `/assets/*` strictly (`404` when missing); other paths fall back to `index.html`; `503` JSON while the directory is missing |
@@ -117,6 +117,8 @@ pub struct AppState {
     pub commands: Arc<super::command::Gate>,
     /// Analysis requests (plan/UI.md §19.1): the request queue route.
     pub analysis_requests: Arc<super::analysis_request::Requests>,
+    /// The desk's live view over `/ws/v1` ([`super::live`]).
+    pub live: Arc<super::live::LiveHub>,
 }
 
 /// The router.
@@ -1337,16 +1339,19 @@ async fn websocket(
         );
     }
     let hub = Arc::clone(&state.hub);
+    let live = Arc::clone(&state.live);
     upgrade
         .max_message_size(4096)
         .max_frame_size(4096)
-        .on_upgrade(move |socket| client(socket, hub))
+        .on_upgrade(move |socket| client(socket, hub, live))
 }
 
 /// One WebSocket client: `hello`, then its queue, until it closes, errs or
 /// the hub drops it as a slow consumer (the kill signal also interrupts a
-/// send that the client stopped reading).
-async fn client(mut socket: WebSocket, hub: Arc<Hub>) {
+/// send that the client stopped reading). A text message from the client is
+/// a live-view `watch`/`unwatch` ([`super::live`]); anything else carries
+/// nothing.
+async fn client(mut socket: WebSocket, hub: Arc<Hub>, live: Arc<super::live::LiveHub>) {
     let Some(mut subscription) = hub.subscribe() else {
         let _ = socket.send(Message::Close(None)).await;
         return;
@@ -1369,12 +1374,20 @@ async fn client(mut socket: WebSocket, hub: Arc<Hub>) {
                 }
                 incoming = socket.recv() => match incoming {
                     None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
-                    // Text/binary from the client carry nothing; pings are answered by the codec.
+                    Some(Ok(Message::Text(text))) => {
+                        if let Some(reply) = live.on_message(subscription.id, text.as_str())
+                            && socket.send(Message::Text(reply.into())).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                    // Binary from the client carries nothing; pings are answered by the codec.
                     Some(Ok(_)) => {}
                 },
             }
         }
     }
+    live.on_close(subscription.id);
     hub.unsubscribe(subscription.id);
 }
 

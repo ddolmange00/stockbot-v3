@@ -181,6 +181,33 @@ impl Hub {
         }
     }
 
+    /// Queues `message` to one client without waiting (the live view,
+    /// `super::live`); a full queue drops that client as [`Hub::broadcast`]
+    /// does. Returns whether it was queued. No `seq`: a live message is not an
+    /// invalidation and its loss is repaired by the next one, not a refetch.
+    pub fn send_to(&self, id: u64, message: Arc<str>) -> bool {
+        let mut inner = self.lock();
+        let Some(index) = inner.clients.iter().position(|client| client.id == id) else {
+            return false;
+        };
+        match inner.clients[index].sender.try_send(message) {
+            Ok(()) => {
+                inner.sent += 1;
+                true
+            }
+            Err(TrySendError::Full(_)) => {
+                let client = inner.clients.remove(index);
+                client.kill.notify_one();
+                inner.dropped += 1;
+                false
+            }
+            Err(TrySendError::Closed(_)) => {
+                inner.clients.remove(index);
+                false
+            }
+        }
+    }
+
     /// Current counters.
     pub fn stats(&self) -> HubStats {
         let inner = self.lock();

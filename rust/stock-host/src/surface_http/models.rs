@@ -1483,9 +1483,9 @@ pub fn health_files(groups: &[&[SourceFile]]) -> Vec<SourceFile> {
 /// are added by the request handler, because an importer that has stopped
 /// cannot report that it stopped. `files` come from [`health_files`].
 pub fn health(importer: &Importer, files: &[SourceFile], facts: &HealthFacts<'_>) -> ModelOutput {
-    let (retired, files): (Vec<&SourceFile>, Vec<&SourceFile>) = files.iter().partition(|file| {
-        facts.rust_authority && RETIRED_WITH_RUST_AUTHORITY.contains(&file.name)
-    });
+    let (retired, files): (Vec<&SourceFile>, Vec<&SourceFile>) = files
+        .iter()
+        .partition(|file| facts.rust_authority && RETIRED_WITH_RUST_AUTHORITY.contains(&file.name));
     let retired_sources: Vec<Value> = retired
         .iter()
         .map(|file| {

@@ -50,6 +50,7 @@ pub mod envelope;
 pub mod filecache;
 pub mod hidden_gem;
 pub mod hub;
+pub mod live;
 pub mod market_context;
 pub mod materializer;
 pub mod models;
@@ -269,9 +270,14 @@ pub async fn start_with_commands(
             warming.warm();
         })?;
     let analysis_requests = Arc::new(analysis_request::Requests::new(&config.repo_root));
+    // The desk's live view (plan/UI.md §19): the collector's state directory
+    // is the first `--runtime-state` — the one `stockctl` starts it in.
+    let live = live::LiveHub::new(config.runtime.state_dirs.first().cloned(), Arc::clone(&hub));
+    live.spawn(Arc::clone(&stop))?;
     let app = server::router(AppState {
         store,
         analysis_requests,
+        live,
         hub: Arc::clone(&hub),
         assets,
         commands: {

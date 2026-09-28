@@ -46,6 +46,19 @@
 //! is `200` with `rows: null` and "분봉 적재 전"; `timeframes[]` marks `M5` /
 //! `M1` available only when a committed partition exists.
 //!
+//! # The live cache (`ext`, `sessions[]`)
+//!
+//! An intraday answer also takes the minutes of the collector's live cache
+//! (`<runtime-state>/live_view.v1.sqlite`, `stock_stream::live`) — the
+//! instrument's minutes the collector fetched while someone looked at it:
+//! today's, and with `ext=1` every extended session's (KR NXT pre/after, US
+//! day/pre/after). A minute the lake holds is the lake's; the cache fills
+//! only what the lake does not. Every row is labelled: `sessions[]`
+//! (`DAY`/`PRE`/`REGULAR`/`AFTER`, [`SESSION_RULE`]), `row_sources[]`
+//! (`LAKE`/`LIVE`) and `forming_last` (the newest minute is still forming).
+//! The overlays are computed over the served series as it is. The daily
+//! bars stay the regular session's (`ext` is ignored there).
+//!
 //! # Overlays (`overlays`, [`OVERLAY_RULE`])
 //!
 //! The chart route adds drawn values computed from the very bars it serves
@@ -77,6 +90,8 @@ use stock_data::structure::{SwingKind, SwingParams, detect_swings, nearest_swing
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_lake::layout;
+use stock_stream::live::DisplaySession;
+use stock_stream::live::session::session_at;
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_within};
 
 use super::{Instrument, InstrumentReads};
@@ -642,11 +657,13 @@ fn intraday_blank(market: &str, tf: Tf) -> String {
     )
 }
 
-/// `timeframes[]` of an answer.
-fn timeframes(lake: &Path, market: &str) -> Value {
+/// `timeframes[]` of an answer. `live` = the collector's live cache holds
+/// minutes of the instrument (intraday is then available without the lake).
+fn timeframes(lake: &Path, market: &str, live: bool) -> Value {
     let intraday = |tf: Tf| {
         // M5 is served from M1 when no M5 partition exists (`read_intraday`).
-        let available = intraday_available(lake, market, tf)
+        let available = live
+            || intraday_available(lake, market, tf)
             || (tf == Tf::M5 && intraday_available(lake, market, Tf::M1));
         json!({
             "tf": tf.code(),
@@ -974,12 +991,60 @@ pub fn read(reads: &InstrumentReads, inst: &Instrument, limit: usize) -> Answer 
 }
 
 /// `ui.instrument_chart.v1` for a request's `tf`, overlays included (the
-/// chart route).
-pub fn read_tf(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usize) -> Answer {
+/// chart route). `ext` = intraday also takes the extended sessions from the
+/// live cache (module notes, "The live cache"); the daily bars ignore it.
+pub fn read_tf(
+    reads: &InstrumentReads,
+    inst: &Instrument,
+    tf: Tf,
+    limit: usize,
+    ext: bool,
+) -> Answer {
     match tf {
         Tf::D1 => read_d1(reads, inst, limit, true),
-        Tf::M1 | Tf::M5 => read_intraday(reads, inst, tf, limit),
+        Tf::M1 | Tf::M5 => read_intraday(reads, inst, tf, limit, ext),
     }
+}
+
+/// `ext` of a request: `1` (extended sessions included) or `0`/absent.
+pub fn check_ext(ext: Option<&str>) -> Result<bool, Refused> {
+    match ext {
+        None | Some("0") => Ok(false),
+        Some("1") => Ok(true),
+        Some(other) => Err(Refused::Invalid(
+            "INVALID_EXT",
+            format!("ext {other} — 0(정규장만) 또는 1(장외 포함)"),
+        )),
+    }
+}
+
+/// Where a served intraday bar came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// A committed lake partition (`bars/…/tf=M1`).
+    Lake,
+    /// The collector's live cache (`live_view.v1`).
+    Live,
+}
+
+impl Source {
+    const fn code(self) -> &'static str {
+        match self {
+            Source::Lake => "LAKE",
+            Source::Live => "LIVE",
+        }
+    }
+}
+
+/// One intraday bar ready to serve.
+#[derive(Clone, Debug)]
+struct Minute {
+    row: Row,
+    trade_date: String,
+    quality: String,
+    session: Option<&'static str>,
+    source: Source,
+    complete: bool,
 }
 
 /// Groups time-ordered M1 bars into five-minute bars by their five-minute
@@ -987,49 +1052,69 @@ pub fn read_tf(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usize)
 /// time-zone offsets are whole hours or half hours, so windows align with
 /// the clock). A window takes its first bar's open, the extremes, its last
 /// bar's close, the summed volume and turnover (no turnover when a bar lacks
-/// it), the highest revision and availability, and a non-`HEALTHY` quality
-/// when any bar carries one.
-fn five_minute(bars: impl Iterator<Item = (Row, Arc<Month>)>) -> Vec<(Row, Arc<Month>)> {
+/// it), the highest revision and availability, the first non-`HEALTHY`
+/// quality, the first bar's session and trade date, `LIVE` when any bar is
+/// from the live cache, and is complete only when every bar is.
+fn five_minute(bars: impl Iterator<Item = Minute>) -> Vec<Minute> {
     const WINDOW_NS: i64 = 300_000_000_000;
-    let mut out: Vec<(Row, Arc<Month>)> = Vec::new();
-    for (bar, month) in bars {
-        let start = bar.ts_ns - bar.ts_ns.rem_euclid(WINDOW_NS);
+    let mut out: Vec<Minute> = Vec::new();
+    for bar in bars {
+        let start = bar.row.ts_ns - bar.row.ts_ns.rem_euclid(WINDOW_NS);
         match out.last_mut() {
-            Some((acc, acc_month)) if acc.ts_ns == start && acc.scale == bar.scale => {
-                acc.high = acc.high.max(bar.high);
-                acc.low = acc.low.min(bar.low);
-                acc.close = bar.close;
-                acc.volume += bar.volume;
-                acc.turnover = acc.turnover.zip(bar.turnover).map(|(a, b)| a + b);
-                acc.available_ns = acc.available_ns.max(bar.available_ns);
-                acc.revision = acc.revision.max(bar.revision);
-                let healthy = |m: &Month, q: u16| {
-                    m.qualities.get(usize::from(q)).is_none_or(|name| name == "HEALTHY")
-                };
-                if healthy(acc_month, acc.quality) && !healthy(&month, bar.quality) {
+            Some(acc) if acc.row.ts_ns == start && acc.row.scale == bar.row.scale => {
+                acc.row.high = acc.row.high.max(bar.row.high);
+                acc.row.low = acc.row.low.min(bar.row.low);
+                acc.row.close = bar.row.close;
+                acc.row.volume += bar.row.volume;
+                acc.row.turnover = acc.row.turnover.zip(bar.row.turnover).map(|(a, b)| a + b);
+                acc.row.available_ns = acc.row.available_ns.max(bar.row.available_ns);
+                acc.row.revision = acc.row.revision.max(bar.row.revision);
+                if acc.quality == "HEALTHY" && bar.quality != "HEALTHY" {
                     acc.quality = bar.quality;
-                    *acc_month = month;
                 }
+                if bar.source == Source::Live {
+                    acc.source = Source::Live;
+                }
+                acc.complete &= bar.complete;
             }
             _ => {
                 let mut first = bar;
-                first.ts_ns = start;
-                out.push((first, month));
+                first.row.ts_ns = start;
+                out.push(first);
             }
         }
     }
     out
 }
 
-fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usize) -> Answer {
+fn market_id(market: &str) -> MarketId {
+    if market == "US" {
+        MarketId::Us
+    } else {
+        MarketId::Kr
+    }
+}
+
+/// The session rule the `sessions[]` of an intraday answer follows.
+const SESSION_RULE: &str = "봉 시작 시각(시장 현지) 기준 — 국장 PRE 08:00–08:49(NXT) · REGULAR 09:00–15:30 · AFTER 15:31–19:59, \
+미장 DAY 20:00–03:59 ET(주간거래, 다음 거래일) · PRE 04:00–09:29 · REGULAR 09:30–15:59 · AFTER 16:00–19:59. \
+정규장 봉 = lake(분봉 백필) 또는 수집기 캐시의 KRX(J)·상장 거래소, 장외 봉 = 수집기 캐시(국장 통합 UN, 미장 상장 거래소·주간거래 거래소) — \
+장외 봉은 lake 에 없고 러너 판단에 들어가지 않는다";
+
+fn read_intraday(
+    reads: &InstrumentReads,
+    inst: &Instrument,
+    tf: Tf,
+    limit: usize,
+    ext: bool,
+) -> Answer {
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
+    let market_id = market_id(market);
     // No M5 writer yet: five-minute bars are the lake's M1 bars grouped by
     // their five-minute window (open = first, high = max, low = min, close =
     // last, volume and turnover summed) — the same bars, a coarser grain.
-    let derive_m5 = tf == Tf::M5
-        && !intraday_available(&lake, market, Tf::M5)
-        && intraday_available(&lake, market, Tf::M1);
+    let derive_m5 = tf == Tf::M5 && !intraday_available(&lake, market, Tf::M5);
     let read_tf = if derive_m5 { Tf::M1 } else { tf };
     let grain = if derive_m5 { 5 } else { 1 };
     let path = format!("{LAKE_ROOT}/{}", prefix(market, read_tf.code()));
@@ -1038,12 +1123,7 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
         (_, true) => "lake_bars_m1_as_m5",
         _ => "lake_bars_m5",
     };
-    let timeframes = timeframes(&lake, market);
-    let tz = market_tz(if market == "US" {
-        MarketId::Us
-    } else {
-        MarketId::Kr
-    });
+    let tz = market_tz(market_id);
     let listing = match intraday_listing(&lake, market, read_tf) {
         Ok(listing) => listing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -1056,7 +1136,7 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
     let mut unread: Vec<String> = Vec::new();
     let mut read_parts: Vec<String> = Vec::new();
     let mut schemas: Vec<String> = Vec::new();
-    let mut by_ts: BTreeMap<i64, (Row, Arc<Month>)> = BTreeMap::new();
+    let mut by_ts: BTreeMap<i64, Minute> = BTreeMap::new();
     for (day, parts) in listing.iter().take(INTRADAY_PARTITIONS) {
         for (partition, generation) in parts {
             match reads.intraday().get_or_load(&lake, partition, *generation) {
@@ -1067,9 +1147,25 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
                     unread.extend(month.quarantined.iter().map(|q| format!("{day}: {q}")));
                     for row in month.rows.get(&inst.symbol).into_iter().flatten() {
                         match by_ts.get(&row.ts_ns) {
-                            Some((kept, _)) if kept.revision >= row.revision => {}
+                            Some(kept) if kept.row.revision >= row.revision => {}
                             _ => {
-                                by_ts.insert(row.ts_ns, (*row, Arc::clone(&month)));
+                                let local = local_datetime(row.ts_ns, tz);
+                                by_ts.insert(
+                                    row.ts_ns,
+                                    Minute {
+                                        row: *row,
+                                        trade_date: local.format("%Y-%m-%d").to_string(),
+                                        quality: month
+                                            .qualities
+                                            .get(usize::from(row.quality))
+                                            .cloned()
+                                            .unwrap_or_default(),
+                                        session: session_at(market_id, row.ts_ns, false)
+                                            .map(DisplaySession::code),
+                                        source: Source::Lake,
+                                        complete: true,
+                                    },
+                                );
                             }
                         }
                     }
@@ -1083,8 +1179,52 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
             break;
         }
     }
+    // The live cache: the minutes the lake does not hold (today's, and every
+    // extended session's). A minute the lake holds is the lake's.
+    let (cached, cache_file) = reads.live_minutes(market_id, &inst.symbol);
+    let mut live_rows = 0usize;
+    for bar in cached {
+        let session = bar.bar.session;
+        if !ext && session.is_extended() {
+            continue;
+        }
+        if by_ts.contains_key(&bar.bar.ts_ns) {
+            continue;
+        }
+        let b = &bar.bar;
+        live_rows += 1;
+        by_ts.insert(
+            b.ts_ns,
+            Minute {
+                row: Row {
+                    ts_ns: b.ts_ns,
+                    open: b.open,
+                    high: b.high,
+                    low: b.low,
+                    close: b.close,
+                    volume: b.volume,
+                    turnover: None,
+                    available_ns: b.received_ns,
+                    revision: 0,
+                    scale: b.price_scale,
+                    quality: 0,
+                },
+                trade_date: b.trade_date.clone(),
+                // US minute volume is not the consolidated tape (the lake's
+                // US minutes are all DEGRADED for the same reason).
+                quality: if market_id == MarketId::Us {
+                    "DEGRADED".to_string()
+                } else {
+                    "HEALTHY".to_string()
+                },
+                session: Some(session.code()),
+                source: Source::Live,
+                complete: b.complete,
+            },
+        );
+    }
     let total_seen = by_ts.len();
-    let series: Vec<(Row, Arc<Month>)> = if derive_m5 {
+    let series: Vec<Minute> = if derive_m5 {
         five_minute(by_ts.into_values())
     } else {
         by_ts.into_values().collect()
@@ -1092,14 +1232,18 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
     let from = series.len().saturating_sub(limit);
     let mut rows: Vec<Value> = Vec::with_capacity(series.len() - from);
     let mut labels: Vec<String> = Vec::with_capacity(series.len() - from);
-    for (r, month) in &series[from..] {
-        let local = local_datetime(r.ts_ns, tz);
-        let day = local.format("%Y-%m-%d").to_string();
+    let mut sessions: Vec<Value> = Vec::with_capacity(series.len() - from);
+    let mut sources: Vec<&'static str> = Vec::with_capacity(series.len() - from);
+    for m in &series[from..] {
+        let local = local_datetime(m.row.ts_ns, tz);
         let minute = local.format("%H:%M").to_string();
-        labels.push(format!("{day} {minute}"));
+        labels.push(format!("{} {minute}", m.trade_date));
+        sessions.push(m.session.map_or(Value::Null, |s| json!(s)));
+        sources.push(m.source.code());
+        let r = &m.row;
         let scale = i64::from(r.scale);
         rows.push(json!([
-            day,
+            m.trade_date,
             minute,
             decimal(r.open, scale),
             decimal(r.high, scale),
@@ -1107,28 +1251,25 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
             decimal(r.close, scale),
             r.volume,
             r.turnover.map(|t| decimal(t, scale)),
-            month
-                .qualities
-                .get(usize::from(r.quality))
-                .cloned()
-                .unwrap_or_default()
+            m.quality
         ]));
     }
-    let plain: Vec<Row> = series.iter().map(|(r, _)| *r).collect();
+    let forming_last = series.last().is_some_and(|m| !m.complete);
+    let plain: Vec<Row> = series.iter().map(|m| m.row).collect();
     let rows_blank = if !rows.is_empty() {
         None
-    } else if listing.is_empty() {
+    } else if listing.is_empty() && cache_file.status != SourceStatus::Ok {
         Some(intraday_blank(market, tf))
     } else {
         Some(format!(
-            "lake {}에 이 종목({}) 행 없음",
+            "lake {}·수집기 캐시에 이 종목({}) 행 없음 — 종목을 열어 두면 수집기가 받아 온다",
             tf.code(),
             inst.symbol
         ))
     };
-    let received = series.iter().map(|(r, _)| r.available_ns).max();
+    let received = series.iter().map(|m| m.row.available_ns).max();
     let (status, reason) = if listing.is_empty() {
-        (SourceStatus::Missing, rows_blank.clone())
+        (SourceStatus::Missing, Some(intraday_blank(market, tf)))
     } else if !unread.is_empty() {
         (
             SourceStatus::Unreadable,
@@ -1145,6 +1286,7 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
     } else {
         overlays(&plain, from, &labels, tf)
     };
+    let timeframes = timeframes(&lake, market, cache_file.status == SourceStatus::Ok);
     Ok((
         json!({
             "market": inst.market,
@@ -1155,6 +1297,14 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
             "columns": INTRADAY_COLUMNS,
             "rows": if rows.is_empty() { Value::Null } else { Value::Array(rows) },
             "rows_blank_reason": rows_blank,
+            "sessions": sessions,
+            "row_sources": sources,
+            "forming_last": forming_last,
+            "session_rule": SESSION_RULE,
+            "extended": {
+                "included": ext,
+                "live_rows": live_rows,
+            },
             "completeness": "COMPLETE",
             "pending_months": [],
             "completeness_blank_reason": null,
@@ -1171,13 +1321,16 @@ fn read_intraday(reads: &InstrumentReads, inst: &Instrument, tf: Tf, limit: usiz
             "timeframes": timeframes,
             "overlays": overlays_value,
         }),
-        vec![SourceFile {
-            name,
-            path,
-            mtime: None,
-            status,
-            blank_reason: reason,
-        }],
+        vec![
+            SourceFile {
+                name,
+                path,
+                mtime: None,
+                status,
+                blank_reason: reason,
+            },
+            cache_file,
+        ],
     ))
 }
 
@@ -1190,7 +1343,8 @@ fn read_d1(
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
     let path = format!("{LAKE_ROOT}/{}", prefix(market, "D1"));
-    let timeframes = timeframes(&lake, market);
+    let (cached, _) = reads.live_minutes(market_id(market), &inst.symbol);
+    let timeframes = timeframes(&lake, market, !cached.is_empty());
     let listing = match scan(&lake, market) {
         Ok(listing) => listing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

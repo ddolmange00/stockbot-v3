@@ -4,7 +4,7 @@
 //! | route | model | source |
 //! |---|---|---|
 //! | `GET /api/v1/instrument?market=&symbol=&section=` | `ui.instrument_overview.v1` | `LEGACY_IMPORT` — the stored analysis `data/observe/company_analysis/<M>_<S>.json` ([`overview`]) |
-//! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1\|M5\|M1][&limit=]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` (or intraday `M5` · `M1`) bars of `data/lake/canonical` with the drawn overlays ([`chart`]) |
+//! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1\|M5\|M1][&limit=][&ext=0\|1]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` (or intraday `M5` · `M1`) bars of `data/lake/canonical`, intraday merged with the collector's live cache (every session labelled; `ext=1` = extended sessions too), with the drawn overlays ([`chart`]) |
 //! | `GET /api/v1/runtime/instrument?market=&symbol=` | `ui.runtime_instrument.v1` | `RUNTIME` — the Rust Shadow runner's facts for the instrument ([`bot`]) |
 //! | `GET /api/v1/instrument/quick?market=&symbol=` | `ui.symbol_quick.v1` | `COMPOSITE` — the three above, cut to the P-01 drawer ([`quick`]) |
 //!
@@ -64,6 +64,9 @@ pub struct InstrumentReads {
     root: PathBuf,
     index: Arc<chart::D1Index>,
     intraday: Arc<chart::IntradayCache>,
+    /// The collector's state directory, whose `live_view.v1.sqlite` holds the
+    /// live view's minutes (the first `--runtime-state`).
+    live_state: Option<PathBuf>,
 }
 
 impl InstrumentReads {
@@ -73,6 +76,93 @@ impl InstrumentReads {
             root: root.to_path_buf(),
             index: Arc::new(chart::D1Index::default()),
             intraday: Arc::new(chart::IntradayCache::default()),
+            live_state: None,
+        }
+    }
+
+    /// The same reads, with the collector's live cache below `state_dir`.
+    pub fn with_live_state(mut self, state_dir: Option<PathBuf>) -> InstrumentReads {
+        self.live_state = state_dir;
+        self
+    }
+
+    /// The live cache's minutes of an instrument (the last six days) and its
+    /// `source.files` entry. An absent or unreadable cache is no minutes and
+    /// says so — never an error of the chart.
+    pub fn live_minutes(
+        &self,
+        market: stock_domain::market::MarketId,
+        symbol: &str,
+    ) -> (
+        Vec<stock_stream::live::store::StoredBar>,
+        super::envelope::SourceFile,
+    ) {
+        use crate::legacy_import::SourceStatus;
+        let file = |status, reason: Option<String>| super::envelope::SourceFile {
+            name: "live_view_cache",
+            path: self.live_state.as_ref().map_or_else(
+                || "(no --runtime-state)".to_string(),
+                |dir| {
+                    dir.join(stock_stream::live::LIVE_STORE_FILE)
+                        .display()
+                        .to_string()
+                },
+            ),
+            mtime: None,
+            status,
+            blank_reason: reason,
+        };
+        let Some(dir) = &self.live_state else {
+            return (
+                Vec::new(),
+                file(
+                    SourceStatus::Missing,
+                    Some("수집기 상태 폴더(--runtime-state)가 지정되지 않음".to_string()),
+                ),
+            );
+        };
+        let reader = match stock_stream::live::LiveReader::open(dir) {
+            Ok(Some(reader)) => reader,
+            Ok(None) => {
+                return (
+                    Vec::new(),
+                    file(
+                        SourceStatus::Missing,
+                        Some("수집기 실시간 캐시 없음".to_string()),
+                    ),
+                );
+            }
+            Err(error) => {
+                return (
+                    Vec::new(),
+                    file(SourceStatus::Unreadable, Some(error.to_string())),
+                );
+            }
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_nanos()).ok())
+            .unwrap_or(0);
+        match reader.bars(
+            market,
+            symbol,
+            now - stock_stream::live::store::BAR_KEEP_NS,
+            i64::MAX,
+            0,
+        ) {
+            Ok(bars) if bars.is_empty() => (
+                bars,
+                file(
+                    SourceStatus::Missing,
+                    Some("수집기 캐시에 이 종목 분봉 없음(종목을 연 동안 받는다)".to_string()),
+                ),
+            ),
+            Ok(bars) => (bars, file(SourceStatus::Ok, None)),
+            Err(error) => (
+                Vec::new(),
+                file(SourceStatus::Unreadable, Some(error.to_string())),
+            ),
         }
     }
 
@@ -255,7 +345,8 @@ async fn chart_route(
             let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
             let tf = chart::check_tf(last(pairs, "tf"))?;
             let limit = chart::parse_limit(last(pairs, "limit"))?;
-            chart::read_tf(store.instrument(), &inst, tf, limit)
+            let ext = chart::check_ext(last(pairs, "ext"))?;
+            chart::read_tf(store.instrument(), &inst, tf, limit, ext)
         },
     )
     .await

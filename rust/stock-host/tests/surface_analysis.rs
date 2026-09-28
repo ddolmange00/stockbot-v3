@@ -644,7 +644,7 @@ fn golden_instrument_models_for_both_markets() {
     warm(&reads, root);
     let kr_chart = answer_golden(
         "instrument_chart_kr",
-        chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 731),
+        chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 731, false),
         &fx,
     );
     assert_eq!(kr_chart["data"]["bar_count"], 4);
@@ -652,7 +652,7 @@ fn golden_instrument_models_for_both_markets() {
     assert_eq!(kr_chart["data"]["last_trade_date"], "2026-09-02");
     let us_chart = answer_golden(
         "instrument_chart_us",
-        chart::read_tf(&reads, &us_nvda(), chart::Tf::D1, 731),
+        chart::read_tf(&reads, &us_nvda(), chart::Tf::D1, 731, false),
         &fx,
     );
     assert_eq!(
@@ -943,7 +943,7 @@ fn chart_overlays_follow_the_served_bars() {
     let (mini, _) = chart::read(&reads, &kr_samsung(), 60).unwrap();
     assert!(mini.get("overlays").is_none());
 
-    let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 100).unwrap();
+    let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 100, false).unwrap();
     assert_eq!(data["bar_count"], 100);
     let o = &data["overlays"];
     assert_eq!(o["rule_version"], chart::OVERLAY_RULE);
@@ -1004,7 +1004,7 @@ fn intraday_bars_are_read_or_said_to_be_absent() {
     install_series(&lake, kr_series("005930", 5, 0));
     let reads = analysis::InstrumentReads::new(root);
 
-    let (data, files) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M5, 200).unwrap();
+    let (data, files) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M5, 200, false).unwrap();
     assert_eq!(data["rows"], Value::Null);
     assert!(
         data["rows_blank_reason"]
@@ -1032,7 +1032,7 @@ fn intraday_bars_are_read_or_said_to_be_absent() {
         "market=KR/tf=M5/date=2026-09-02/bucket=03",
         vec![bar(0, 70_000), bar(5, 70_100), bar(10, 70_200)],
     );
-    let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M5, 200).unwrap();
+    let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M5, 200, false).unwrap();
     assert_eq!(data["tf"], "M5");
     assert_eq!(data["columns"][1], "local_time");
     assert_eq!(data["bar_count"], 3);
@@ -1041,7 +1041,7 @@ fn intraday_bars_are_read_or_said_to_be_absent() {
     assert_eq!(data["rows"][2][5], "70200");
     assert!(data["overlays"]["ma"].is_array());
     assert!(data["overlays"]["range_52w"]["blank_reason"].is_string());
-    let (daily, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 10).unwrap();
+    let (daily, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 10, false).unwrap();
     let m5 = daily["timeframes"]
         .as_array()
         .unwrap()
@@ -1050,6 +1050,171 @@ fn intraday_bars_are_read_or_said_to_be_absent() {
         .unwrap()
         .clone();
     assert_eq!(m5["available"], true);
+}
+
+/// The live cache fills what the lake does not hold, labelled by session:
+/// `ext=0` keeps the regular session (the lake's minutes and the cache's
+/// regular ones the lake lacks); `ext=1` adds the extended sessions. A minute
+/// the lake holds is the lake's even when the cache holds it too; the newest
+/// minute may be forming; the overlays follow the served series.
+#[test]
+fn intraday_merges_the_live_cache_by_session() {
+    use stock_domain::market::MarketId;
+    use stock_stream::live::DisplaySession;
+    use stock_stream::live::fetch::LiveBar;
+    use stock_stream::live::store::LiveStore;
+
+    let repo = legacy_repo::LegacyRepo::empty("analysis-live-cache");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let minute = |h: u32, m: u32, close: i64| {
+        let mut row = kr_row("005930", "2026-09-28", close, 10);
+        row.ts_ns = local("2026-09-28", h, m, 9);
+        row.open = close;
+        row.high = close;
+        row.low = close;
+        row
+    };
+    commit(
+        &lake,
+        "market=KR/tf=M1/date=2026-09-28/bucket=03",
+        vec![minute(9, 0, 284_500), minute(9, 1, 284_000)],
+    );
+    let state = root.join("runtime-state");
+    std::fs::create_dir_all(&state).unwrap();
+    let cached =
+        |h: u32, m: u32, session: DisplaySession, venue: &str, close: i64, complete: bool| {
+            LiveBar {
+                market: MarketId::Kr,
+                symbol: "005930".into(),
+                trade_date: "2026-09-28".into(),
+                ts_ns: local("2026-09-28", h, m, 9),
+                session,
+                venue: venue.into(),
+                open: close,
+                high: close,
+                low: close,
+                close,
+                price_scale: 0,
+                volume: 5,
+                complete,
+                received_ns: local("2026-09-28", h, m, 9) + 61 * NS,
+            }
+        };
+    // The cache's timestamps are real instants; its retention reads "now",
+    // so the fixture day must be within six days of the test's clock — the
+    // bars are placed relative to today instead when it is not.
+    let mut store = LiveStore::open(&state).unwrap();
+    let today = chrono::Utc::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+    let shift = local(&today, 0, 0, 0) - local("2026-09-28", 0, 0, 0);
+    let bars: Vec<LiveBar> = [
+        cached(8, 0, DisplaySession::Pre, "UN", 285_000, true),
+        cached(9, 1, DisplaySession::Regular, "J", 1, true),
+        cached(10, 0, DisplaySession::Regular, "J", 283_000, true),
+        cached(16, 0, DisplaySession::After, "UN", 270_000, false),
+    ]
+    .into_iter()
+    .map(|mut bar| {
+        bar.ts_ns += shift;
+        bar.received_ns += shift;
+        bar
+    })
+    .collect();
+    store.write(None, None, &bars).unwrap();
+    // Shift the lake minutes the same way so the two series interleave.
+    commit(
+        &lake,
+        &format!("market=KR/tf=M1/date={today}/bucket=03"),
+        vec![
+            {
+                let mut r = minute(9, 0, 284_500);
+                r.ts_ns += shift;
+                r
+            },
+            {
+                let mut r = minute(9, 1, 284_000);
+                r.ts_ns += shift;
+                r
+            },
+        ],
+    );
+    let reads = analysis::InstrumentReads::new(root).with_live_state(Some(state.clone()));
+
+    let (data, files) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M1, 100, false).unwrap();
+    let times: Vec<&str> = data["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r[0] == today.as_str())
+        .map(|r| r[1].as_str().unwrap())
+        .collect();
+    assert_eq!(times, vec!["09:00", "09:01", "10:00"]);
+    let n = data["rows"].as_array().unwrap().len();
+    assert_eq!(data["sessions"].as_array().unwrap().len(), n);
+    assert!(
+        data["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s == "REGULAR")
+    );
+    assert_eq!(data["row_sources"][n - 1], "LIVE");
+    assert_eq!(data["row_sources"][n - 2], "LAKE");
+    // The lake's 09:01, not the cache's.
+    assert_eq!(data["rows"][n - 2][5], "284000");
+    assert_eq!(data["forming_last"], false);
+    assert_eq!(data["extended"]["included"], false);
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "live_view_cache" && f.status.code() == "OK")
+    );
+
+    let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M1, 100, true).unwrap();
+    let today_rows: Vec<(String, String, String)> = data["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(data["sessions"].as_array().unwrap())
+        .zip(data["row_sources"].as_array().unwrap())
+        .filter(|((r, _), _)| r[0] == today.as_str())
+        .map(|((r, s), src)| {
+            (
+                r[1].as_str().unwrap().to_string(),
+                s.as_str().unwrap().to_string(),
+                src.as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let row = |t: &str, s: &str, src: &str| (t.to_string(), s.to_string(), src.to_string());
+    assert_eq!(
+        today_rows,
+        vec![
+            row("08:00", "PRE", "LIVE"),
+            row("09:00", "REGULAR", "LAKE"),
+            row("09:01", "REGULAR", "LAKE"),
+            row("10:00", "REGULAR", "LIVE"),
+            row("16:00", "AFTER", "LIVE"),
+        ]
+    );
+    assert_eq!(data["forming_last"], true);
+    assert_eq!(data["extended"]["live_rows"], 3);
+    let n = data["rows"].as_array().unwrap().len();
+    assert_eq!(data["overlays"]["change_pct"].as_array().unwrap().len(), n);
+    // Five-minute bars keep the session of their first minute.
+    let (m5, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M5, 100, true).unwrap();
+    let sessions: Vec<&str> = m5["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.as_str().unwrap())
+        .collect();
+    assert!(sessions.ends_with(&["PRE", "REGULAR", "REGULAR", "AFTER"]));
+    drop(store);
 }
 
 // ── the routes ──────────────────────────────────────────────────────────────
@@ -1194,8 +1359,12 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
         quality: "HEALTHY".into(),
         revision: 0,
     };
-    stock_analysis::ingest::ingest_reference(&lake, "KR", &[reference("005930"), reference("000660")])
-        .unwrap();
+    stock_analysis::ingest::ingest_reference(
+        &lake,
+        "KR",
+        &[reference("005930"), reference("000660")],
+    )
+    .unwrap();
     let bars = stock_analysis::bars::load_d1(&root.join("data/lake/canonical"), "KR", 26).unwrap();
     let inputs = stock_analysis::compute::Inputs {
         market: "KR",
@@ -1212,7 +1381,10 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
 
     let absent = analysis::instrument(Some("KR"), Some("000660")).unwrap();
     let (data, files) = overview::read(root, &fx.names, &absent, Section::Overview).unwrap();
-    assert_eq!(data["analysis"]["revision"], stock_analysis::read::STAGE1_REVISION);
+    assert_eq!(
+        data["analysis"]["revision"],
+        stock_analysis::read::STAGE1_REVISION
+    );
     assert_eq!(data["blank_reason"], Value::Null);
     assert_eq!(files[0].status.code(), "MISSING", "no deep analysis file");
     assert!(
@@ -1248,11 +1420,16 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
     let before = data.clone();
     let report = stock_analysis::deep::convert(&root.join("data"), &lake, "KR", 1).unwrap();
     assert_eq!((report.added, report.refused.len()), (1, 0));
-    let (in_lake, not_in_lake) = stock_analysis::deep::verify(&root.join("data"), &lake, "KR").unwrap();
+    let (in_lake, not_in_lake) =
+        stock_analysis::deep::verify(&root.join("data"), &lake, "KR").unwrap();
     assert_eq!((in_lake.len(), not_in_lake.len()), (1, 0));
     std::fs::remove_file(root.join("data/observe/company_analysis/KR_005930.json")).unwrap();
     let (after, files) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
-    assert!(files[0].path.contains("analysis_deep"), "{:?}", files[0].path);
+    assert!(
+        files[0].path.contains("analysis_deep"),
+        "{:?}",
+        files[0].path
+    );
     assert_eq!(after["analysis"], before["analysis"]);
     assert_eq!(after["body"], before["body"]);
 }
