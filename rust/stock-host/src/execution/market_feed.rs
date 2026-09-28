@@ -159,8 +159,11 @@ pub const HINT_MONTHS: u32 = 3;
 /// one bar per traded second per instrument, so the bound only bites on a
 /// catch-up (a registration or a restart mid-session), which it spreads over
 /// ticks instead of stalling the execd loop that renews the lease. What it held
-/// back is [`FeedAdvance::backlog`].
-pub const MAX_BARS_PER_ADVANCE: usize = 4_096;
+/// back is [`FeedAdvance::backlog`]. 512, not the first 4,096: an evening restart
+/// (2026-09-28 19:06) replayed the whole KR day at 4,096 bars an advance, ~5 s a
+/// step, the runtime timed execd out (EXECUTION_PEER_TIMEOUT) and fenced it
+/// (HOST_WRITER_FENCED); ~1.2 ms a bar measured, so 512 keeps a step well under 1 s.
+pub const MAX_BARS_PER_ADVANCE: usize = 512;
 
 /// Why the feed could not state something.
 #[derive(Debug, thiserror::Error)]
