@@ -617,6 +617,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     "event": "SHADOW_RUNNER_BOOTED", "config_sha256": config.sha256(),
                     "release_identity": release, "tick_seq": runner.tick_seq(),
                     "issued_seq": runner.issued_seq(),
+                    "daily_restated": runner.restated_daily(),
                 })
             );
             for (name, provenance) in runner.daily_feeds() {

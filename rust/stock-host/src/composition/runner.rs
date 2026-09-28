@@ -24,6 +24,19 @@
 //!    journal, nothing to replay — takes what is knowable at its own instant;
 //!    a restart takes the instant the journal's runner took (the carry keeps
 //!    it), or the start of the journal replay (step 3) when that is later.
+//!    **A restated history** is the exception: under the commit clock
+//!    ([`IngestClock::GenerationCommit`], every `bars.v1` daily partition) a
+//!    generation of a market's range committed after that instant restates
+//!    the rows of the earlier ones at its own commit, so which of them the
+//!    journal's runner held is no longer recorded (`lake_daily.rs`
+//!    `LakeDailyBackfill::backfill_as_of`). That market's history is taken
+//!    at the boot's instant, as a first boot takes it, and its daily feed —
+//!    also when only the feed's own generation was committed after that
+//!    instant — starts from its first fact: no cursor, no watermark, no warm
+//!    (step 3), the journal's facts of its route not replayed and the
+//!    carried backlog's dropped; the feed delivers them all from the first
+//!    tick ([`Runner::restated_daily`]). Without it a restart after the daily
+//!    ingest rewrote a month held none of the month's bars.
 //! 3. Common truth is built with the declared bar lanes, the weekly roll-up
 //!    and the derived facts ([`Derivations`]), the derivation over it
 //!    (`derive.rs`), and the sources: the lake feeds, the tails
@@ -800,6 +813,32 @@ pub trait DailyBackfill {
     /// Admits the daily history knowable at `until_ns` into `bars`; returns
     /// how many bars were admitted.
     fn backfill(&mut self, bars: &mut BarStore, until_ns: i64) -> Result<usize>;
+
+    /// The boot's warmup: [`DailyBackfill::backfill`] at `until_ns`, but a
+    /// market whose history the lake restated after `until_ns` (by `now_ns`,
+    /// the boot's instant) under a clock that no longer tells which rows were
+    /// knowable at `until_ns` is taken at `now_ns` and named in
+    /// [`DailyWarmup::restated`] (`lake_daily.rs`
+    /// `LakeDailyBackfill::backfill_as_of`, "A restated history"). The
+    /// default restates nothing: a history whose rows keep their own clocks.
+    fn warm(&mut self, bars: &mut BarStore, until_ns: i64, now_ns: i64) -> Result<DailyWarmup> {
+        let _ = now_ns;
+        Ok(DailyWarmup {
+            admitted: self.backfill(bars, until_ns)?,
+            restated: BTreeSet::new(),
+        })
+    }
+}
+
+/// What a boot's [`DailyBackfill::warm`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DailyWarmup {
+    /// Bars admitted, daily and weekly.
+    pub admitted: usize,
+    /// The market codes whose history was restated and taken at the boot's
+    /// instant ("Boot" step 2): their daily feeds are taken from the first
+    /// fact.
+    pub restated: BTreeSet<&'static str>,
 }
 
 // ── report ───────────────────────────────────────────────────────────────────
@@ -1400,6 +1439,9 @@ pub struct Runner {
     /// 6): cleared by the first tick that decided and did not have its commit
     /// refused.
     boot_views_due: bool,
+    /// The daily feeds this boot took from their first fact, by source name,
+    /// with their routes (module doc, "Boot" step 2: a restated history).
+    restated_daily: BTreeMap<String, String>,
     /// A commit failed and the scan and management have not been restored
     /// from the file since: the next tick restores them before anything else.
     resync_due: bool,
@@ -1802,9 +1844,16 @@ impl Runner {
             (Some(_), Some(carried)) => carried.max(start).min(now.unix_ns),
             (Some(_), None) => start,
         };
-        if let Some(daily) = config.daily.as_mut() {
-            daily.backfill(&mut bars, backfill_until_ns)?;
-        }
+        // A market whose daily history the lake restated after that instant
+        // is taken at the boot's instant instead ("Boot" step 2).
+        let restated_markets = match config.daily.as_mut() {
+            Some(daily) => {
+                daily
+                    .warm(&mut bars, backfill_until_ns, now.unix_ns)?
+                    .restated
+            }
+            None => BTreeSet::new(),
+        };
         trace("daily_backfill");
         let mut truth = RuntimeComposition::new(
             boot,
@@ -1895,6 +1944,9 @@ impl Runner {
                 None,
             )?;
         }
+        // The daily feeds taken from their first fact, by source name, and
+        // their routes ("Boot" step 2, a restated history).
+        let mut restated = BTreeMap::new();
         for feed in &config.daily_feeds {
             let root = config
                 .lake_root
@@ -1906,9 +1958,22 @@ impl Runner {
             truth
                 .cover(&feed.route, source.covered_sessions())
                 .map_err(composition)?;
+            let name = format!("{DAILY_PREFIX}{}", feed.market.code());
+            // The history was restated, or the feed's own generation was
+            // committed after the instant the history was taken at: under the
+            // commit clock its facts all read as received at that commit, so
+            // neither the journal's cursor nor its watermark says which of
+            // them the journal's runner applied.
+            let committed_at_ns = source.provenance().committed_at_ns;
+            if feed.ingest == IngestClock::GenerationCommit
+                && (restated_markets.contains(feed.market.code())
+                    || (committed_at_ns > backfill_until_ns && committed_at_ns <= now.unix_ns))
+            {
+                restated.insert(name.clone(), feed.route.clone());
+            }
             insert_source(
                 &mut sources,
-                format!("{DAILY_PREFIX}{}", feed.market.code()),
+                name,
                 Feed::Pinned(Box::new(source)),
                 Some(daily),
             )?;
@@ -1929,6 +1994,12 @@ impl Runner {
         // not hold them, and common truth needs them (module doc, "Boot").
         let mut earlier = Vec::new();
         for (name, slot) in &mut sources {
+            // A restated daily feed starts over, as at a first boot: every
+            // fact it holds is delivered from the first tick on, and the
+            // journal's facts of its route are not replayed (`Runner::replay`).
+            if restated.contains_key(name) {
+                continue;
+            }
             let Some(cursor) = carry.sources.get(name) else {
                 continue;
             };
@@ -2033,7 +2104,13 @@ impl Runner {
             market_events: BTreeMap::new(),
             critical,
             closes: carry.session_closes.clone(),
-            backlog: carry.backlog.iter().cloned().collect(),
+            // A restated feed delivers its facts again from the first.
+            backlog: carry
+                .backlog
+                .iter()
+                .filter(|fact| !restated.values().any(|route| *route == fact.route))
+                .cloned()
+                .collect(),
             pending_steps: Vec::new(),
             pending: carry.pending.clone(),
             unrecorded: Generations::new(),
@@ -2041,6 +2118,7 @@ impl Runner {
             tail_partitions: BTreeSet::new(),
             exits_first: false,
             boot_views_due: true,
+            restated_daily: restated,
             resync_due: false,
             last_carry,
             seal_refused: BTreeSet::new(),
@@ -2081,9 +2159,13 @@ impl Runner {
             .values()
             .filter_map(|slot| slot.daily.as_ref().map(|daily| daily.feed.route.clone()))
             .collect();
+        // A restated daily feed delivers every fact of its route again
+        // (module doc, "Boot" step 2): none of the journal's is replayed.
+        let restated: BTreeSet<String> = self.restated_daily.values().cloned().collect();
         let warmed = |input: &RuntimeInput| {
             matches!(input, RuntimeInput::Fact { fact }
-                if fact.ingested_at_ns < window && daily_routes.contains(&fact.route))
+                if restated.contains(&fact.route)
+                    || (fact.ingested_at_ns < window && daily_routes.contains(&fact.route)))
         };
         while let Some(last) = page.last().map(|entry| entry.journal_seq) {
             for entry in &page {
@@ -2316,6 +2398,12 @@ impl Runner {
     /// (`RuntimeComposition::view`).
     pub fn truth(&self) -> &RuntimeComposition {
         &self.composition
+    }
+
+    /// The daily feeds this boot took from their first fact because the lake
+    /// restated their history (module doc, "Boot" step 2), by source name.
+    pub fn restated_daily(&self) -> Vec<String> {
+        self.restated_daily.keys().cloned().collect()
     }
 
     /// The last committed tick's number.

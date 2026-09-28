@@ -252,8 +252,9 @@ use crate::composition::discovery::DiscoveryPlanner;
 use crate::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use crate::composition::quotes::LakeQuotes;
 use crate::composition::runner::{
-    DailyBackfill, DailyFeed, Derivations, LakeFeed, LaneDeclaration, NoQuotes, PinnedBoot,
-    QuoteSource, RunnerAccount, RunnerConfig, TailFeed, TickBudget, TickReport, TrialProvenance,
+    DailyBackfill, DailyFeed, DailyWarmup, Derivations, LakeFeed, LaneDeclaration, NoQuotes,
+    PinnedBoot, QuoteSource, RunnerAccount, RunnerConfig, TailFeed, TickBudget, TickReport,
+    TrialProvenance,
 };
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
 use crate::execution::driver::{
@@ -823,6 +824,17 @@ impl DailyBackfill for DailyBackfills {
             admitted += backfill.backfill(bars, until_ns)?;
         }
         Ok(admitted)
+    }
+
+    /// Each market's warmup, each restated on its own.
+    fn warm(&mut self, bars: &mut BarStore, until_ns: i64, now_ns: i64) -> Result<DailyWarmup> {
+        let mut warmed = DailyWarmup::default();
+        for backfill in &mut self.0 {
+            let one = backfill.warm(bars, until_ns, now_ns)?;
+            warmed.admitted += one.admitted;
+            warmed.restated.extend(one.restated);
+        }
+        Ok(warmed)
     }
 }
 

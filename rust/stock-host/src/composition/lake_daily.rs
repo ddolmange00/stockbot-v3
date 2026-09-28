@@ -804,6 +804,12 @@ impl MarketSource for LakeDailySource {
 /// What one [`LakeDailyBackfill::backfill`] did to the bar store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackfillReport {
+    /// The history was taken at the restart's own instant, not at the one it
+    /// was asked for ([`LakeDailyBackfill::backfill_as_of`], "A restated
+    /// history"): under [`IngestClock::GenerationCommit`] a generation of the
+    /// range was committed after that instant. Always `false` for
+    /// [`LakeDailyBackfill::backfill`].
+    pub restated: bool,
     /// Daily bars the store took (a new interval, or a higher revision).
     pub daily: usize,
     /// Weekly bars the store took, rolled up from those daily bars. Zero when
@@ -911,12 +917,57 @@ impl LakeDailyBackfill {
         bars: &mut BarStore,
         until_ns: i64,
     ) -> Result<BackfillReport, SourceError> {
+        self.backfill_as_of(bars, until_ns, until_ns)
+    }
+
+    /// A restart's [`LakeDailyBackfill::backfill`]: the history knowable at
+    /// `until_ns` — what the journal's runner held — unless the lake restated
+    /// it since, then the history knowable at `now_ns`, the restart's own
+    /// instant ([`BackfillReport::restated`]).
+    ///
+    /// # A restated history
+    ///
+    /// Under [`IngestClock::GenerationCommit`] a row is knowable from the
+    /// commit of the generation it is read from — the only instant a `bars.v1`
+    /// generation records. A generation is a snapshot: every commit of a month
+    /// restates the rows of every earlier one — the daily ingest writes the
+    /// whole month each trading day, a history backfill rewrites whole months
+    /// — so once a generation of the range was committed after `until_ns`,
+    /// the lake no longer says which of its rows were knowable at `until_ns`:
+    /// all of them read as received at the new commit. Taken at `until_ns`,
+    /// the month would hold nothing — neither the rows the journal's runner
+    /// held (stated again) nor the ones it did not — and no live source
+    /// delivers a month's history again (2026-09-28: a restart after the
+    /// 02:10 rewrite of every US month held no US daily bar). So the history
+    /// is then taken at `now_ns`, as a first boot takes it, the row clocks as
+    /// recorded; the runner takes the market's daily feed from its first fact
+    /// as well (`runner.rs`, "Boot" step 2). A row clock
+    /// ([`IngestClock::Row`]) survives a restatement: that history is always
+    /// taken at `until_ns`.
+    pub fn backfill_as_of(
+        &self,
+        bars: &mut BarStore,
+        until_ns: i64,
+        now_ns: i64,
+    ) -> Result<BackfillReport, SourceError> {
         let history = &self.history;
         let calendar = self.calendar.as_ref();
         let market = history.market;
         let mut partitions = Vec::new();
         let mut coverage = DailyCoverage::default();
-        // (instrument, occurred) → the highest revision knowable at `until_ns`.
+        // Under the commit clock all the rows of a generation share its
+        // commit, so the range is read at `now_ns` and taken there only when
+        // a generation of it was committed after `until_ns`: otherwise every
+        // row knowable at `now_ns` is knowable at `until_ns` (or later than
+        // both), and the history read is the one `until_ns` gives.
+        let commit_clock = history.ingest == IngestClock::GenerationCommit;
+        let read_ns = if commit_clock {
+            now_ns.max(until_ns)
+        } else {
+            until_ns
+        };
+        let mut restated = false;
+        // (instrument, occurred) → the highest revision knowable at `read_ns`.
         let mut days: BTreeMap<(String, i64), NormalizedFact> = BTreeMap::new();
         let mut deferred = 0;
         let mut month = history.from.with_day(1).ok_or_else(|| {
@@ -945,8 +996,14 @@ impl LakeDailyBackfill {
                 &mut left,
             )?;
             stated.traded.clear();
-            if committed.committed_at_ns > until_ns {
+            if committed.committed_at_ns > read_ns {
                 stated = DailyCoverage::default();
+            }
+            if commit_clock
+                && committed.committed_at_ns > until_ns
+                && committed.committed_at_ns <= read_ns
+            {
+                restated = true;
             }
             coverage.merge(stated);
             let mut read = 0;
@@ -970,7 +1027,7 @@ impl LakeDailyBackfill {
                     history.provider.clone(),
                     ingested_at_ns,
                 )?;
-                if fact.ingested_at_ns > until_ns {
+                if fact.ingested_at_ns > read_ns {
                     deferred += 1;
                     continue;
                 }
@@ -1000,7 +1057,12 @@ impl LakeDailyBackfill {
         let daily_capability = CapabilityId(DAILY.to_string());
         let weekly_capability = CapabilityId(WEEKLY.to_string());
         let keeps_weeks = bars.capacity(Timeframe::W1).is_some();
+        // The instant the history is taken at: every fact of `days` is
+        // knowable there (a history not restated holds no row received after
+        // `until_ns` and by `read_ns`).
+        let taken_ns = if restated { read_ns } else { until_ns };
         let mut report = BackfillReport {
+            restated,
             daily: 0,
             weekly: 0,
             deferred,
@@ -1011,7 +1073,7 @@ impl LakeDailyBackfill {
         // Keyed by instrument then day end: each instrument's days in order.
         for ((instrument, _), fact) in &days {
             if taken(
-                bars.admit(&daily_capability, fact, until_ns),
+                bars.admit(&daily_capability, fact, taken_ns),
                 instrument,
                 DAILY,
             )? {
@@ -1041,7 +1103,7 @@ impl LakeDailyBackfill {
                             SourceError::Row(format!("{instrument} {WEEKLY}: {refused}"))
                         })?;
                 if taken(
-                    bars.admit(&weekly_capability, &fact, until_ns),
+                    bars.admit(&weekly_capability, &fact, taken_ns),
                     instrument,
                     WEEKLY,
                 )? {
@@ -1061,6 +1123,26 @@ impl super::runner::DailyBackfill for LakeDailyBackfill {
         LakeDailyBackfill::backfill(self, bars, until_ns)
             .map(|report| report.admitted())
             .map_err(|error| crate::service::HostError::Composition(error.to_string()))
+    }
+
+    /// [`LakeDailyBackfill::backfill_as_of`]: a restated history is this
+    /// backfill's market.
+    fn warm(
+        &mut self,
+        bars: &mut BarStore,
+        until_ns: i64,
+        now_ns: i64,
+    ) -> crate::service::Result<super::runner::DailyWarmup> {
+        let report = LakeDailyBackfill::backfill_as_of(self, bars, until_ns, now_ns)
+            .map_err(|error| crate::service::HostError::Composition(error.to_string()))?;
+        let mut restated = BTreeSet::new();
+        if report.restated {
+            restated.insert(self.history.market.code());
+        }
+        Ok(super::runner::DailyWarmup {
+            admitted: report.admitted(),
+            restated,
+        })
     }
 }
 
