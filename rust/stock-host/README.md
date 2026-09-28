@@ -592,6 +592,107 @@ and `STREAMING`; `CONNECTING`, `FEED_STALE`, `DEMAND_MISSING`, `DEMAND_STALE`,
 `SESSION_FAILED` (e.g. a refused approval, retried every 60 s) and
 `CALENDAR_UNKNOWN` fail the report.
 
+## The Toss account reader under `stockctl` (`stock-broker-view <state-dir>`, crate `stock-broker-view`)
+
+The real Toss account, **read only**, in one Rust process. It replaces the
+Python pair `scripts/ops/toss_position_poller.py` (credentialed GET) +
+`scripts/ops/toss_snapshot_consumer.py` (keyless follow-up) and their JSON
+files with one store the desk's account page (`ui.account.v1`) reads.
+
+```toml
+[broker_view]
+exe = 'C:/stock/bin/stock-broker-view.exe'   # optional: default = beside stockctl
+args = [
+  "--repo-root", 'C:/Users/ddolm/orca/stockbot-v3',  # the store: <repo>/data/state/toss_account.sqlite
+  "--env-file", '<the dedicated Toss env file>',     # exactly TOSS_CLIENT_ID, TOSS_CLIENT_SECRET
+  "--salt-file", '<the pseudonymisation salt file>',
+  "--account-seq", "1",
+]
+```
+
+`stockctl deploy init` renders it from the operator file's `[broker_view]`
+(`env_file`, `salt_file`, `account_seq`; paths passed through, never read).
+
+* **Authority.** Four `GET`s (`/api/v1/accounts`, `/holdings`, `/buying-power`
+  KRW+USD, `/orders` OPEN+CLOSED history, ≤ 5 pages) and the OAuth
+  client-credentials `POST`. The client has no other request builder; every
+  call is recorded and re-checked against the allowlist before a commit
+  (`order_endpoint_calls` in each attempt row). The env file must hold exactly
+  the two Toss keys — a KIS key or a trading flag refuses the start. No value
+  of it, the salt, the token or the raw account number is printed. The token
+  lives in memory until 30 s before it expires.
+* **Cadence.** One cycle at start, then every 90 s while a KR (08:00–20:00 KST)
+  or US (04:00–20:00 ET) weekday window is open and every 300 s otherwise, or at
+  once when a JSON marker lands in `data/state/toss_refresh_requests/` — the
+  Python poller's rule.
+* **One cycle.** attempt `STARTED` → accounts → holdings → buying power →
+  snapshot (the Python identities: `snapshot_id`, `position_id`, `event_id`,
+  `sync_id`, and Python's `Decimal` text) → diff against the latest (events
+  another receipt recorded are dropped) → attempt `COMMITTING` → receipt +
+  events + snapshot in **one** transaction → order history upsert → attempt
+  `SUCCEEDED`. Then the consumer's follow-up: a `NEW` position opens its entry
+  review and queues an `analyze_symbol_job.v1` in `data/state/analysis_jobs/`
+  (the queue `data_jobs/company_analysis.py` drains), `INCREASED` counts a
+  scale-in; today's `toss_pnl_sample.v1`; today's `capital_snapshot.v1`
+  (USD/KRW from Yahoo only when USD cash ≠ 0) and at most one
+  `capital_flow.v1`; the buy-score freeze (from the stored
+  `data/observe/company_analysis_scores/<M>_<S>.json` of the current analysis
+  — a score file that lags its analysis freezes nothing that cycle). The
+  consumer's legacy surface rebuild is gone: `surface_snapshot.json` has its own
+  producer (`surface_refresh`, every 2 min) and the account page reads the store.
+* **Store.** `data/state/toss_account.sqlite` (WAL, schema `toss_account.v1`):
+  `snapshot_latest`, `snapshot_history` (each distinct `snapshot_id`),
+  `sync_receipts` + `position_events` (the event id is the de-duplication
+  key), `sync_attempts`, `orders`, `entry_reviews`, `pnl_samples`,
+  `capital_samples`, `capital_flows` (append-only). Each row keeps the document
+  the Python pair wrote as a file. The desk opens it read-only and re-reads it
+  when `PRAGMA data_version` moves. Growth ≈ one attempt + one receipt row per
+  cycle (≈ 1 KB; ≈ 0.5 MB a day at the live cadence).
+* **Health.** `stockctl health` row `stock-broker-view.json`, status =
+  `broker_state`: green only for `SYNCED` (the last sync committed);
+  `PENDING` (no cycle yet), `SYNC_FAILED` (Toss/transport/contract — retried
+  on the next cycle), `CREDENTIALS_REFUSED`, `STORE_UNAVAILABLE` fail it. A
+  credential or store refusal keeps the process up with the reason in its
+  health (retried at each due time) instead of a restart loop.
+* **Supervision.** As the collector: started after it (gate: serving),
+  told `STOP` before it, restarted under `restart_limit`, never the reason the
+  core goes down; orphan record `stockctl.broker_view.json`.
+* **Measured** (2026-09-28, release build, one US holding, 100 orders, live
+  GETs into an isolated root): working set 19 MB, private 5.5 MB, flat between
+  cycles; a cycle 1.1–2.1 s wall (0.9–1.6 s sync), 0.09 s CPU for two cycles.
+  The Python pair at the same time: poller 27 MB WS / 37 MB private (332 s CPU
+  in 1.2 h; sync median 7.3 s, p90 211 s — it re-read all 24k receipt files
+  every cycle), consumer 724 MB WS / 2,374 MB private (977 s CPU in 1.2 h).
+
+### Moving the account over (one order; the lead runs it)
+
+1. Build and install `stock-broker-view.exe` beside `stockctl.exe`; regenerate
+   the deployment with `[broker_view]` in the operator file (`stockctl deploy
+   init`), or add the table by hand to the installed `stockctl.toml`.
+2. `stock-broker-view --contract-check --repo-root <repo> --env-file … --salt-file …`
+   — the credentials load and the store opens; no network call.
+3. Stop the Python poller and consumer (their own PIDs; identities =
+   command lines with `scripts/ops/toss_position_poller.py` /
+   `toss_snapshot_consumer.py`, cwd = the repository) — and whatever launches
+   them (`scripts/ops/stock_desk.py --ensure`) must not start them again.
+4. `stock-broker-view migrate --repo-root <repo>` — writes
+   `data/state/toss_account.sqlite` (refuses if it exists), reads every legacy
+   file back and prints per table: seen / accepted / skipped / stored and the
+   two SHA-256 digests; exit 0 only when every table is equal. Measured on the
+   operational data: 24,356 attempts, 24,036 receipts (3 events), 100 orders,
+   2 reviews, 43 P&L samples, 14 capital samples, 0 flows — all equal, 52 MB;
+   9 s warm, 206 s with a cold file cache.
+5. Start it under `stockctl` (the stack restart that loads the new
+   `stockctl.toml`), or `stock-broker-view --once …` for one manual cycle.
+6. Check: `stockctl health` row `stock-broker-view.json` `SYNCED`; the desk's
+   account page `broker.status` `LIVE` with `source.files[].path`
+   `data/state/toss_account.sqlite#…`; `snapshot_id` equal to the last Python
+   snapshot's when prices did not move.
+7. The legacy files (the snapshot JSON, `toss_orders/`, `toss_entry_reviews/`,
+   `toss_pnl_samples/`, `capital_samples/`, `capital_flows*.jsonl`,
+   `external_broker_sync_receipts/`, `toss_followup_requests/`) are no longer
+   written; their deletion is a separate, approved step.
+
 ## Cutover runbook — one order, every step verifiable (S8 H, PLAN 95)
 
 The Python trading authority is retired by the Rust runtime writing the
@@ -719,7 +820,7 @@ What it derives, and from where:
 | universe | instrument ids are the lake's **raw** tickers (`005930`, `AAPL`). `{ source = "LAKE_D1" }` = every id with a committed `D1` row from `daily_history_from` through the last session before today (KR; the benchmark excluded); `{ source = "FILE", path }` = a `stockbot_universe.v1` file whose ids must each have such a row (a prefixed `NAS:AAPL` is refused), US exchanges from `kis_excd` `NAS`/`NYS`/`AMS` → `NASD`/`NYSE`/`AMEX`, the collector's `us_venues.json` from the same codes. Every row the backfill will read goes through `lake_daily::daily_fact` first: a row it refuses (a closed day, a label off the regular open, a bar received before its session completed) refuses the deployment, all of them listed |
 | benchmarks | `benchmarks.v1.json` → `runner.derivations.benchmarks` (context, never `instruments`); fewer than 200 D1 rows is a warning (the gate stays unknown) |
 | shadow config | accounts as stated; `TAIL` feeds, daily feeds and daily history per market on `GENERATION_COMMIT`; `quotes` `LAKE` with the collector's 16 buckets; venues with `shadow_config.rs`'s stated `[U]` priors (lot 1, no added latency, stress ×2/÷2/×2 + 1,000 ppm, routing `SHADOW-BOOK`/`01`, 16 S1 buckets); `trial.universe_snapshot` = `instruments-sha256:<digest of the instruments array>` |
-| `stockctl.toml` | exes in `install_dir`; runtime `--deployment --authority-root --pipe --runtime-sid --execd-sid --human-pipe --human-sid --human-account --shadow-config --shadow-config-sha256`, execd the same less the human pipe, surface `--deployment`; `[collector]` `--env-file --market KR,US --calendar <boot.json> --lake-root --quotes --us-venues`; `restart_limit` as stated (the example's 10: the collector runs for weeks, each restart waits `restart_backoff_ms`) |
+| `stockctl.toml` | exes in `install_dir`; runtime `--deployment --authority-root --pipe --runtime-sid --execd-sid --human-pipe --human-sid --human-account --shadow-config --shadow-config-sha256`, execd the same less the human pipe, surface `--deployment`; `[collector]` `--env-file --market KR,US --calendar <boot.json> --lake-root --quotes --us-venues`; with an operator `[broker_view]`, `[broker_view]` `--repo-root <paths.repo> --env-file --salt-file --account-seq` (Shadow file only); `restart_limit` as stated (the example's 10: the collector runs for weeks, each restart waits `restart_backoff_ms`) |
 | `stockctl.first-boot.toml` | the same platform without `--shadow-config` and without the collector: it creates `runtime.sqlite` so the packages can be registered before the runner first boots — a runner boot that fails leaves the writer lease held, which `packages register` never takes over |
 
 The desk's HTTP server is **not** a supervised child: `stockctl` starts

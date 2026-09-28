@@ -46,8 +46,8 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 | 분석 워커 | `scripts/ops/stock_analysis_worker.py` | 종목 분석·keyless 요청 드레인(워치리스트·포폴 편입·리포트 인박스) + US 스캔 one-shot 호출(REGULAR/AFTER 슬롯 + PRE 러너-OFF 폴백 21:45 KST~, `stockbot.app.us_scan_runner`, yfinance) + KIS 실시간 차트 WS 스트림(read-only daemon thread) | KIS 시세 앱키(`_start_live_chart_stream`, 계좌·주문 없음) — E-4 one-shot 대체 전까지 |
 | US 주문 러너 | `python -m stockbot.app.us_order_runner` | US live 주문 루프(REGULAR 세션 게이트). 별도 프로세스, 현재 미기동 | KIS 해외 |
 | ~~discord 표면~~ | `stockbot.surface.discord.main` | **폐기 2026-09-16**(대표님 지시) — 운영 표면 = 대시보드 + 텔레그램. 코드·경계 테스트는 남아 있고 `scripts/restart_bot.*` 기동 목록에서 빠져 자동 기동되지 않는다 | 무키(`KIS_*` 전부 금지) |
-| 토스 폴러(thin) | `scripts/ops/toss_position_poller.py` | 계좌·보유 GET 전용 스냅샷·영수증 + 후속 마커 1건(`data/state/toss_followup_requests`). 표면 writer·원장 import 0 — 전이 폐포 30 모듈(`tests/unit/test_process_boundary.py::test_toss_poller_is_a_thin_credentialed_process`) | 토스 전용 read-only env — **유일한 토스 키 보유 프로세스** |
-| 토스 후속 소비자 | `scripts/ops/toss_snapshot_consumer.py` | 그 마커를 드레인해 진입 리뷰·일별 P&L·STR-1 자본 스냅샷/입금 사건·매수점수 동결·데스크 표면 재생성 | 무키 |
+| 토스 계좌 조회 | `stock-broker-view.exe` (crate `rust/stock-broker-view`, `stockctl` `[broker_view]` 감독) | 계좌·보유·주문가능현금·주문 **이력** GET 전용 → `data/state/toss_account.sqlite`(스냅샷·영수증·시도·주문·진입 리뷰·일별 P&L·STR-1 자본/입출금). 후속(진입 리뷰+분석 job·표본·자본·매수점수 동결)도 같은 프로세스 — 주문 경로·KIS·표면 writer 없음. 데스크 계좌 화면은 이 저장소를 읽기 전용으로 읽는다 | 토스 전용 read-only env(정확히 `TOSS_CLIENT_ID`·`TOSS_CLIENT_SECRET`) — **유일한 토스 키 보유 프로세스** |
+| ~~토스 폴러(thin) + 후속 소비자~~ | `scripts/ops/toss_position_poller.py` · `toss_snapshot_consumer.py` | 위 Rust 서비스로 이관(2026-09-28, `wk/toss-rust`). 전환 절차 = `rust/stock-host/README.md` "Moving the account over" — 전환 후 기동하지 않는다. 코드 삭제는 별도 승인 | — |
 | EOD 배치 | `scripts/run_*.py` (launchd/스케줄러) | 다이제스트·판정·코호트·보존 | 읽기 위주 |
 
 러너 수명은 데스크 화면 ON/OFF 토글이 공식 런처에 위임해 소유한다. 데스크 기동은 러너를 켜지 않는다.

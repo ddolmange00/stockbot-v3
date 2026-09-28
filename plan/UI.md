@@ -1601,15 +1601,16 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 ### `ui.account.v1` — "브로커에 실제로 무엇이 있나"(§5.5)
 
-원천(생산자 = 자격 격리 Toss 폴러 `scripts/ops/toss_position_poller.py` + 무키 소비자 `toss_snapshot_consumer.py`, 파일만 읽는다):
+원천(2026-09-28 이관): Toss 계좌 저장소 `data/state/toss_account.sqlite`(`toss_account.v1`, WAL) — 생산자 = Rust 서비스 `stock-broker-view`(자격 격리·GET 전용·`stockctl` 감독). 데스크는 읽기 전용으로 열고 `PRAGMA data_version` 이 움직일 때만 다시 읽는다. 각 행은 퇴역한 Python 폴러·소비자가 파일로 쓰던 **같은 문서**다(`stock-broker-view migrate` 가 이력을 건수·해시 대조로 옮김) — 아래 규칙은 그대로다. `source.files[].path` = `data/state/toss_account.sqlite#<표>`.
 
-| 파일 | 읽는 것 |
+| 표(옛 파일) | 읽는 것 |
 |---|---|
-| `data/state/external_broker_snapshot.json`(`external_broker_snapshot.v1`) | 보유 · 예수금(`cash.krw`·`cash.usd`) · 토스 원화 개요(`totals`) · 관측 시각 · 가명 계좌 id |
-| `data/state/toss_orders/*.json`(`toss_order.v1`) | 체결 · 실현 손익(선입선출) |
-| `data/state/toss_entry_reviews/*.json` | 진입 때 얼린 검토(AC5) |
-| `data/learning/capital_samples/*.json`(`capital_snapshot.v1`) | 원화 환산 NAV 일별 표본(AC3 · 합산) |
-| `data/learning/capital_flows[-<날짜>].jsonl`(`capital_flow.v1`) | 입금·출금 사건(날짜쌍당 최신 revision) |
+| `snapshot_latest`(옛 `data/state/external_broker_snapshot.json`, `external_broker_snapshot.v1`) | 보유 · 예수금(`cash.krw`·`cash.usd`) · 토스 원화 개요(`totals`) · 관측 시각 · 가명 계좌 id |
+| `orders`(옛 `data/state/toss_orders/*.json`, `toss_order.v1`) | 체결 · 실현 손익(선입선출) |
+| `entry_reviews`(옛 `data/state/toss_entry_reviews/*.json`) | 진입 때 얼린 검토(AC5) |
+| `capital_samples`(옛 `data/learning/capital_samples/*.json`, `capital_snapshot.v1`) | 원화 환산 NAV 일별 표본(AC3 · 합산) |
+| `pnl_samples`(옛 `data/learning/toss_pnl_samples/*.json`, `toss_pnl_sample.v1`) | 시장별 NAV 곡선(그 통화) |
+| `capital_flows`(옛 `data/learning/capital_flows[-<날짜>].jsonl`, `capital_flow.v1`) | 입금·출금 사건(날짜쌍당 최신 revision) |
 
 규칙:
 
