@@ -2154,7 +2154,7 @@ fn past_sessions_warm_the_bar_store_and_nothing_else() {
     config.bar_lanes = Some(LaneDeclaration {
         timeframes: vec![Timeframe::M15],
         policy: SessionPolicy::RegularOnly,
-        source: Timeframe::S1,
+        sources: Vec::new(),
     });
     rig.boot_with(config, day(8, 55, 0)).expect("boots");
     let bars = rig.runner().bars();

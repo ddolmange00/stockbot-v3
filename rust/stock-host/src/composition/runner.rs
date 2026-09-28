@@ -418,10 +418,11 @@ pub struct LaneDeclaration {
     pub timeframes: Vec<Timeframe>,
     /// The session policy the tape's bars were aggregated under.
     pub policy: SessionPolicy,
-    /// The tape the lanes take (`RuntimeComposition::with_bar_lanes_from`):
-    /// `S1`, or `M1` — every instrument's lanes from the minute tape, so a
+    /// The tape each market's lanes take
+    /// (`RuntimeComposition::with_bar_lanes_by_market`; a market absent takes
+    /// `S1`): `M1` = every instrument's lanes from the minute tape, so a
     /// socket slot that moves never moves a bar's source.
-    pub source: Timeframe,
+    pub sources: Vec<(MarketId, Timeframe)>,
 }
 
 /// The provider's daily bars as a market source ([`LakeDailySource`]): the
@@ -1882,7 +1883,7 @@ impl Runner {
         .map_err(composition)?;
         if let Some(lanes) = &config.bar_lanes {
             truth = truth
-                .with_bar_lanes_from(&lanes.timeframes, lanes.policy, lanes.source)
+                .with_bar_lanes_by_market(&lanes.timeframes, lanes.policy, &lanes.sources)
                 .map_err(composition)?;
         }
         if config.derivations.weekly_from_daily {
@@ -4973,7 +4974,7 @@ fn warm_history(
     .map_err(composition)?;
     if let Some(lanes) = lanes {
         truth = truth
-            .with_bar_lanes_from(&lanes.timeframes, lanes.policy, lanes.source)
+            .with_bar_lanes_by_market(&lanes.timeframes, lanes.policy, &lanes.sources)
             .map_err(composition)?;
     }
     let mut clock = first;

@@ -313,9 +313,9 @@ pub struct Derivation {
     /// From this instant on every `S1` bar the feed printed reaches the views
     /// this derivation is fed.
     tape_from_ns: i64,
-    /// The tape the session activity accumulates: `S1`, or `M1` when the
-    /// lanes take the minute tape.
-    tape: Timeframe,
+    /// The tape each market's session activity accumulates: `S1`, or `M1`
+    /// where the lanes take the minute tape.
+    tapes: BTreeMap<&'static str, Timeframe>,
     instruments: BTreeMap<String, Instrument>,
     /// The latest `M15` boundary each market was re-measured at.
     boundaries: BTreeMap<&'static str, i64>,
@@ -558,10 +558,16 @@ impl Derivation {
             routes,
             calendars,
             tape_from_ns,
-            tape: match truth.lane_source() {
-                Some(Timeframe::M1) => Timeframe::M1,
-                _ => Timeframe::S1,
-            },
+            tapes: MarketId::ALL
+                .into_iter()
+                .map(|market| {
+                    let tape = match truth.lane_source(market) {
+                        Some(Timeframe::M1) => Timeframe::M1,
+                        _ => Timeframe::S1,
+                    };
+                    (market.code(), tape)
+                })
+                .collect(),
             instruments: BTreeMap::new(),
             boundaries: BTreeMap::new(),
             benchmark: BenchmarkGate::default(),
@@ -809,11 +815,16 @@ impl Derivation {
         if self.route(view.market, SESSION_ACTIVITY).is_none() {
             return Ok(());
         }
-        let tape = match self.tape {
+        let tape = self
+            .tapes
+            .get(view.market.code())
+            .copied()
+            .unwrap_or(Timeframe::S1);
+        let capability = match tape {
             Timeframe::M1 => MINUTES,
             _ => PRINTS,
         };
-        let Some(print) = view.facts.get(&CapabilityId(tape.to_string())) else {
+        let Some(print) = view.facts.get(&CapabilityId(capability.to_string())) else {
             return Ok(());
         };
         if !matches!(print.quality, Quality::Healthy | Quality::Degraded) {
@@ -828,13 +839,13 @@ impl Derivation {
         let calendar = self.calendar(view.market)?;
         let held = match &state.session {
             Some(track) => track.clone(),
-            None => SessionTrack::new(view.market, self.tape)?,
+            None => SessionTrack::new(view.market, tape)?,
         };
         // A higher revision of the held latest bar replaces it.
         let correction = held
             .tail
             .is_some_and(|tail| tail.provenance.occurred_at_ns == print.occurred_at_ns);
-        let bar = match self.tape {
+        let bar = match tape {
             Timeframe::M1 => HeldBar::from_m1(print),
             _ => HeldBar::from_s1(print),
         };

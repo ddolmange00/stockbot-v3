@@ -151,6 +151,8 @@ pub enum Admission {
 struct SourceRoute {
     /// Market of the route's binding.
     market: MarketId,
+    /// The tape the route carries: `S1` prints or `M1` minutes.
+    tape: Timeframe,
     /// Declared timeframe code → the derived route in the same market.
     targets: BTreeMap<&'static str, String>,
 }
@@ -158,9 +160,9 @@ struct SourceRoute {
 /// The declared bar derivation ([`RuntimeComposition::with_bar_lanes`]).
 struct DerivedBars {
     spec: LaneSpec,
-    /// The tape the lanes take: `S1` (the socket's prints) or `M1` (a minute
-    /// tape, `bars.rs` "Minute intake").
-    source: Timeframe,
+    /// The tape each market's lanes take: `S1` (the socket's prints) or `M1`
+    /// (a minute tape, `bars.rs` "Minute intake"); a market absent takes `S1`.
+    sources: BTreeMap<&'static str, Timeframe>,
     /// Source route → its market and derived routes.
     routes: BTreeMap<String, SourceRoute>,
     /// Every derived route. Common truth takes derived bars there and nothing
@@ -365,35 +367,67 @@ impl RuntimeComposition {
         timeframes: &[Timeframe],
         session_policy: SessionPolicy,
     ) -> Result<Self> {
-        self.with_bar_lanes_from(timeframes, session_policy, Timeframe::S1)
+        self.with_bar_lanes_by_market(timeframes, session_policy, &[])
     }
 
-    /// [`RuntimeComposition::with_bar_lanes`] from another tape: `S1` is
-    /// exactly that; `M1` takes the lanes from every `OHLCV.M1` binding — a
-    /// minute tape's completed bars (`bars.rs`, "Minute intake") — and the
-    /// `OHLCV.S1` routes feed no lane. One tape per instrument: a lane fed
-    /// from both would derive one interval twice and latch the two as a
-    /// conflict. Refused besides: a source other than `S1`/`M1`, and the
-    /// source among the declared timeframes.
+    /// [`RuntimeComposition::with_bar_lanes_by_market`] with one tape for
+    /// every market.
     pub fn with_bar_lanes_from(
-        mut self,
+        self,
         timeframes: &[Timeframe],
         session_policy: SessionPolicy,
         source: Timeframe,
     ) -> Result<Self> {
-        if !matches!(source, Timeframe::S1 | Timeframe::M1) {
-            return Err(contract(format!(
-                "bar lanes take an S1 or an M1 tape, not {}",
-                source.code()
-            )));
+        let sources: Vec<(MarketId, Timeframe)> = MarketId::ALL
+            .into_iter()
+            .map(|market| (market, source))
+            .collect();
+        self.with_bar_lanes_by_market(timeframes, session_policy, &sources)
+    }
+
+    /// [`RuntimeComposition::with_bar_lanes`] from a tape chosen per market
+    /// (`sources`; a market absent takes `S1`): `S1` is exactly
+    /// `with_bar_lanes`; `M1` takes that market's lanes from its `OHLCV.M1`
+    /// binding — a minute tape's completed bars (`bars.rs`, "Minute intake")
+    /// — and its `OHLCV.S1` route feeds no lane. One tape per instrument: a
+    /// lane fed from both would derive one interval twice and latch the two
+    /// as a conflict. Refused besides: a tape other than `S1`/`M1`, and a
+    /// tape among the declared timeframes.
+    pub fn with_bar_lanes_by_market(
+        mut self,
+        timeframes: &[Timeframe],
+        session_policy: SessionPolicy,
+        sources: &[(MarketId, Timeframe)],
+    ) -> Result<Self> {
+        let sources: BTreeMap<&'static str, Timeframe> = sources
+            .iter()
+            .map(|(market, tape)| (market.code(), *tape))
+            .collect();
+        for source in sources.values() {
+            if !matches!(source, Timeframe::S1 | Timeframe::M1) {
+                return Err(contract(format!(
+                    "bar lanes take an S1 or an M1 tape, not {}",
+                    source.code()
+                )));
+            }
+            if timeframes.contains(source) {
+                return Err(contract(format!(
+                    "{} is the tape the lanes take, not a derived timeframe",
+                    source.code()
+                )));
+            }
         }
-        if timeframes.contains(&source) {
-            return Err(contract(format!(
-                "{} is the tape the lanes take, not a derived timeframe",
-                source.code()
-            )));
-        }
-        let source_bars = format!("{OHLCV_FAMILY}.{}", source.code());
+        let tape_of =
+            |market: MarketId| sources.get(market.code()).copied().unwrap_or(Timeframe::S1);
+        let source_bars = sources
+            .values()
+            .map(|tape| tape.code())
+            .chain([Timeframe::S1.code()])
+            .collect::<BTreeSet<&str>>()
+            .into_iter()
+            .map(|code| format!("{OHLCV_FAMILY}.{code}"))
+            .collect::<Vec<_>>()
+            .join("/");
         if self.bar_lanes.is_some() {
             return Err(contract("bar lanes are declared once"));
         }
@@ -409,13 +443,9 @@ impl RuntimeComposition {
         }
         let mut routes = BTreeMap::new();
         let mut derived = BTreeSet::new();
-        for source in self
-            .boot
-            .config
-            .bindings
-            .iter()
-            .filter(|binding| binding.capability == source_bars)
-        {
+        for source in self.boot.config.bindings.iter().filter(|binding| {
+            binding.capability == format!("{OHLCV_FAMILY}.{}", tape_of(binding.market).code())
+        }) {
             let source_route = self.boot.registry.route(&source.route)?;
             let mut targets = BTreeMap::new();
             for timeframe in spec.declared() {
@@ -451,6 +481,7 @@ impl RuntimeComposition {
                 source.route.clone(),
                 SourceRoute {
                     market: source.market,
+                    tape: tape_of(source.market),
                     targets,
                 },
             );
@@ -462,7 +493,10 @@ impl RuntimeComposition {
         }
         self.bar_lanes = Some(DerivedBars {
             spec,
-            source,
+            sources: MarketId::ALL
+                .into_iter()
+                .map(|market| (market.code(), tape_of(market)))
+                .collect(),
             routes,
             derived,
             lanes: BTreeMap::new(),
@@ -638,10 +672,16 @@ impl RuntimeComposition {
         Ok(self)
     }
 
-    /// The tape the declared bar lanes take (`S1` or `M1`); `None` when no
-    /// lane is declared.
-    pub fn lane_source(&self) -> Option<Timeframe> {
-        self.bar_lanes.as_ref().map(|lanes| lanes.source)
+    /// The tape `market`'s declared bar lanes take (`S1` or `M1`); `None`
+    /// when no lane is declared.
+    pub fn lane_source(&self, market: MarketId) -> Option<Timeframe> {
+        self.bar_lanes.as_ref().map(|lanes| {
+            lanes
+                .sources
+                .get(market.code())
+                .copied()
+                .unwrap_or(Timeframe::S1)
+        })
     }
 
     /// The routes [`RuntimeComposition::with_derived_facts`] declared, in
@@ -1107,7 +1147,8 @@ impl RuntimeComposition {
             .entry(key)
             .or_insert_with(|| BarLanes::new(&lanes.spec));
         let calendar = self.boot.calendar(fact.market);
-        let intake = match lanes.source {
+        let tape = source.tape;
+        let intake = match tape {
             Timeframe::M1 => {
                 HeldBar::from_m1(fact).map(|bar| set.push_minute(bar, &lanes.spec, calendar))
             }
@@ -1118,7 +1159,7 @@ impl RuntimeComposition {
             // The intake itself refused: every lane misses this bar.
             Err(reason) => LaneOutput {
                 emitted: Vec::new(),
-                refused: vec![(lanes.source, reason)],
+                refused: vec![(tape, reason)],
             },
         };
         let plan = LanePlan::of(&output, &source.targets, &lanes.spec);

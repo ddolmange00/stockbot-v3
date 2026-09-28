@@ -450,9 +450,18 @@ impl IngestDecl {
 struct LanesDecl {
     timeframes: Vec<Timeframe>,
     session_policy: SessionPolicyDecl,
-    /// The tape the lanes take: `S1` (absent) or `M1`.
+    /// The tape each market's lanes take: absent = `S1` everywhere, a
+    /// timeframe = that tape everywhere, `{"KR": "M1"}` = per market (a
+    /// market not named takes `S1`).
     #[serde(default)]
-    source: Option<Timeframe>,
+    source: Option<LaneSourceDecl>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LaneSourceDecl {
+    All(Timeframe),
+    ByMarket(BTreeMap<String, Timeframe>),
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -1167,11 +1176,36 @@ impl ShadowConfig {
                 from: declared.from,
             });
         }
-        let bar_lanes = runner.bar_lanes.map(|lanes| LaneDeclaration {
-            timeframes: lanes.timeframes,
-            policy: lanes.session_policy.policy(),
-            source: lanes.source.unwrap_or(Timeframe::S1),
-        });
+        let bar_lanes = match runner.bar_lanes {
+            None => None,
+            Some(lanes) => {
+                let sources = match lanes.source {
+                    None => Vec::new(),
+                    Some(LaneSourceDecl::All(tape)) => MarketId::ALL
+                        .into_iter()
+                        .map(|market| (market, tape))
+                        .collect(),
+                    Some(LaneSourceDecl::ByMarket(sources)) => {
+                        let mut named = Vec::with_capacity(sources.len());
+                        for (code, tape) in sources {
+                            let market = MarketId::from_code(&code).map_err(|_| {
+                                refuse(
+                                    "shadow config: bar_lanes.source names a market that is \
+                                     not KR or US",
+                                )
+                            })?;
+                            named.push((market, tape));
+                        }
+                        named
+                    }
+                };
+                Some(LaneDeclaration {
+                    timeframes: lanes.timeframes,
+                    policy: lanes.session_policy.policy(),
+                    sources,
+                })
+            }
+        };
         let mut facts: Vec<&'static str> = Vec::with_capacity(runner.derivations.facts.len());
         for name in &runner.derivations.facts {
             let known = DERIVED_CAPABILITIES
@@ -1284,7 +1318,7 @@ impl ShadowConfig {
         .map_err(composition)?;
         if let Some(lanes) = &bar_lanes {
             truth = truth
-                .with_bar_lanes_from(&lanes.timeframes, lanes.policy, lanes.source)
+                .with_bar_lanes_by_market(&lanes.timeframes, lanes.policy, &lanes.sources)
                 .map_err(composition)?;
         }
         if derivations.weekly_from_daily {

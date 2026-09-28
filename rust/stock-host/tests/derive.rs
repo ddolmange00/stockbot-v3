@@ -2079,7 +2079,7 @@ fn with_the_minute_tape_the_session_activity_accumulates_its_minutes_not_the_pri
         .and_then(|truth| truth.with_weekly_from_daily())
         .and_then(|truth| truth.with_derived_facts(&DERIVED_CAPABILITIES))
         .expect("declared");
-    assert_eq!(truth.lane_source(), Some(Timeframe::M1));
+    assert_eq!(truth.lane_source(MarketId::Kr), Some(Timeframe::M1));
     let mut derivation = Derivation::new(&truth, &world.bars, 0).expect("a derivation");
 
     // A print of the socket: no activity from it.

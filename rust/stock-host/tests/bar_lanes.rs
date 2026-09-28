@@ -1712,7 +1712,7 @@ fn minute_world() -> World {
 #[test]
 fn the_minute_tape_rolls_into_m15_closing_on_its_last_minute() {
     let mut world = minute_world();
-    assert_eq!(world.truth.lane_source(), Some(Timeframe::M1));
+    assert_eq!(world.truth.lane_source(MarketId::Kr), Some(Timeframe::M1));
     let open = kst("2026-06-02", 9, 0, 0);
     let lag = 3 * NS;
     let mut minutes = Vec::new();

@@ -813,6 +813,10 @@ fn a_calendar_that_does_not_reach_the_backfills_first_day_refuses() {
     assert!(!world.out().exists(), "nothing written");
 }
 
+fn boot_json_of(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).expect("boot json")
+}
+
 /// The tiered tape: an operator file that states `OHLCV.M1` on the REST
 /// minute tape's provider — and the lanes and the session activity on it —
 /// binds `OHLCV.M1` in every market, adds a minute tail next to the prints'
@@ -824,14 +828,7 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
     let at = wall_ns() + 86_400 * NS;
     let path = world.operator(&world.us_universe, world.start);
     let mut text = std::fs::read_to_string(&path).expect("operator");
-    for capability in ["OHLCV.M15", "OHLCV.M30", "OHLCV.H1", "SESSION.ACTIVITY"] {
-        let header = format!("[capabilities.\"{capability}\"]\nprovider = \"KIS_WS\"");
-        assert!(text.contains(&header), "{capability}");
-        text = text.replace(
-            &header,
-            &format!("[capabilities.\"{capability}\"]\nprovider = \"KIS_REST\""),
-        );
-    }
+    // Two additions only: the minute tape's capability and its provider.
     text = text.replace(
         "[identities]",
         "[capabilities.\"OHLCV.M1\"]\nprovider = \"KIS_REST\"\nfreshness_ns = 180000000000\n\
@@ -849,6 +846,30 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
 
     let boot_bytes = std::fs::read(out.join(deploy::BOOT_FILE)).expect("boot.json");
     let boot = BootInputs::load(&boot_bytes, &generated.boot_sha256).expect("BootInputs::load");
+    // KR's lanes and session activity carry the minute tape's provider;
+    // US's stay on the prints' provider the operator states.
+    let registry = &boot_json_of(&boot_bytes)["provider_registry"]["route"];
+    let primary = |route: &str| {
+        registry
+            .as_array()
+            .expect("routes")
+            .iter()
+            .find(|entry| entry["capability"] == route)
+            .map(|entry| entry["primary"].as_str().expect("primary").to_owned())
+            .expect("route registered")
+    };
+    for (route, provider) in [
+        ("kr-m15", "KIS_REST"),
+        ("kr-h1", "KIS_REST"),
+        ("kr-session-activity", "KIS_REST"),
+        ("kr-m1", "KIS_REST"),
+        ("kr-s1", "KIS_WS"),
+        ("us-m15", "KIS_WS"),
+        ("us-session-activity", "KIS_WS"),
+        ("us-m1", "KIS_REST"),
+    ] {
+        assert_eq!(primary(route), provider, "{route}");
+    }
     for market in [MarketId::Kr, MarketId::Us] {
         let route = format!("{}-m1", market.code().to_ascii_lowercase());
         assert!(
@@ -876,7 +897,9 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
             .iter()
             .any(|feed| feed["route"] == "kr-s1" && feed.get("timeframe").is_none())
     );
-    assert_eq!(shadow["runner"]["bar_lanes"]["source"], "M1");
+    // KR lanes take the minute tape; US keeps the prints (its REST minutes
+    // are DEGRADED: not the consolidated volume).
+    assert_eq!(shadow["runner"]["bar_lanes"]["source"], json!({"KR": "M1"}));
     assert!(
         !shadow["runner"]["bar_lanes"]["timeframes"]
             .as_array()

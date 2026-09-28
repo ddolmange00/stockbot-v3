@@ -23,9 +23,13 @@
 //!      client's `data/state`), a second tail (`timeframe = "M1"`) follows
 //!      `bars_rest`, and the bar lanes take that tape (`bar_lanes.source =
 //!      "M1"`) — every HOT instrument's lanes and session activity from one
-//!      tape, whichever of them hold a socket slot. The lanes' routes and
-//!      `SESSION.ACTIVITY` must then name the minute tape's provider (the
-//!      rehearsal refuses a derived route that does not admit it);
+//!      tape, whichever of them hold a socket slot — in the markets of
+//!      [`MINUTE_LANE_MARKETS`] (KR): a US REST minute's volume is not the
+//!      consolidated tape, every US minute is `DEGRADED` and could never pass
+//!      the capability gate, so the US lanes stay on the prints. In a minute
+//!      lane market the lanes' routes and `SESSION.ACTIVITY` are registered
+//!      under the minute tape's provider — the one their facts carry — and
+//!      elsewhere under the provider the operator states;
 //!    * every other intraday `OHLCV.<TF>` a package declares, as a bar lane
 //!      rolled up from `S1` (`REGULAR_ONLY`);
 //!    * `OHLCV.D1` when a package declares it or any daily-derived fact is
@@ -125,6 +129,9 @@ pub const US_VENUES_FILE: &str = "us_venues.json";
 const PRINTS: &str = "OHLCV.S1";
 /// The REST minute tape's bars (module doc, step 2).
 const MINUTES: &str = "OHLCV.M1";
+/// Markets whose bar lanes take the REST minute tape when it is bound
+/// (module doc, step 2).
+pub const MINUTE_LANE_MARKETS: [MarketId; 1] = [MarketId::Kr];
 const DAILY: &str = "OHLCV.D1";
 const WEEKLY: &str = "OHLCV.W1";
 const UNIVERSE_SCHEMA: &str = "stockbot_universe.v1";
@@ -992,10 +999,27 @@ fn boot_document(
                     "capabilities.\"{capability}\" is not stated; the deployment binds it"
                 ))
             })?;
+            // A lane or the session activity of a minute lane market carries
+            // the minute tape's provider (module doc, step 2).
+            let tape_derived = capability == derive::SESSION_ACTIVITY
+                || plan
+                    .lanes
+                    .iter()
+                    .any(|tf| *capability == format!("OHLCV.{}", tf.code()));
+            let primary = match operator.capabilities.get(MINUTES) {
+                Some(minutes)
+                    if plan.minutes
+                        && tape_derived
+                        && MINUTE_LANE_MARKETS.contains(&market.market) =>
+                {
+                    &minutes.provider
+                }
+                _ => &decl.provider,
+            };
             providers.insert(&decl.provider);
             let route = route_id(market.market, capability);
             routes.push(json!({
-                "capability": route, "primary": decl.provider, "fallback": [],
+                "capability": route, "primary": primary, "fallback": [],
                 "semantic_equivalence": "EXACT",
                 "timestamp_semantics": decl.timestamp_semantics,
                 "revision_policy": decl.revision_policy,
@@ -1146,7 +1170,16 @@ fn shadow_config(
             "session_policy": "REGULAR_ONLY"
         });
         if plan.minutes {
-            lanes["source"] = json!("M1");
+            // The minute tape takes the lanes where its bars can pass the
+            // capability gate: a US minute's volume is not the consolidated
+            // tape (`stock_stream::tape`, every US REST bar DEGRADED), so the
+            // US lanes stay on the socket's prints.
+            let sources: serde_json::Map<String, Value> = MINUTE_LANE_MARKETS
+                .iter()
+                .filter(|market| markets.iter().any(|plan| plan.market == **market))
+                .map(|market| (market.code().to_owned(), json!("M1")))
+                .collect();
+            lanes["source"] = Value::Object(sources);
         }
         lanes
     };
