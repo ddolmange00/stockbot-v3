@@ -411,7 +411,7 @@ def test_runner_state_is_read_per_market_and_never_written(tmp_path: Path) -> No
     old = run(tmp_path / "repo2", "KR", "INTRADAY", "2026-09-23T02:00:00Z",
               deployments=((other.parent, (tmp_path / "rt2" / "shadow_config.json",)),))
     assert _inputs(old)["kr_runner"]["status"] == "UNREADABLE"
-    assert "세대 8" in _inputs(old)["kr_runner"]["reason"]
+    assert "판본 8" in _inputs(old)["kr_runner"]["reason"]
 
 
 def test_the_job_refuses_unpaired_deployments(capsys: pytest.CaptureFixture[str]) -> None:

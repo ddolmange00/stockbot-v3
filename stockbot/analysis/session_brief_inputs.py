@@ -879,7 +879,7 @@ def _runner_rows(db: Path) -> dict[str, list[dict[str, Any]]]:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != RUNTIME_SCHEMA_VERSION:
             raise RuntimeError(
-                f"러너 기록 판본 {version}을 이 브리핑 작업은 읽지 못함(읽는 판본 {RUNTIME_SCHEMA_VERSION}) — 브리핑 작업 갱신 필요"
+                f"러너 기록 판본 {version}(이 브리핑 작업은 판본 {RUNTIME_SCHEMA_VERSION}만 읽음 — 작업 갱신 필요)"
             )
         conn.execute("BEGIN")
         candidates = [
