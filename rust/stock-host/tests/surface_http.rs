@@ -235,8 +235,8 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     // 19 legacy files + the two ownership producer files (kr|us_ownership_events).
     assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 21);
     // 21 through §17/§18 + §20 account · data_health · log_tail + §21 atlas (4)
-    // + §21.1 sector tree.
-    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 29);
+    // + §21.1 sector tree + §21.2 sector graph (2).
+    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 31);
     assert_eq!(health["data"]["assets"]["status"], "MISSING");
     assert_eq!(health["data"]["importer"]["alive"], true);
     assert_eq!(health["data"]["importer"]["blank_reason"], Value::Null);
@@ -783,7 +783,9 @@ async fn websocket_says_hello_then_invalidates_on_change() {
             "atlas_map_us",
             "atlas_knowledge",
             "atlas_library",
-            "atlas_sectors"
+            "atlas_sectors",
+            "atlas_graph_kr",
+            "atlas_graph_us"
         ])
     );
     let seq = hello["seq"].as_u64().unwrap();
