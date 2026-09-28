@@ -104,7 +104,7 @@
               {@const has = Object.hasOwn(row, c)}
               {@const v = has ? row[c] : null}
               <!-- 이 행에 없는 키(열은 키 합집합)는 빈 칸. -->
-              <td class:num={typeof v === 'number'}>
+              <td class:num={typeof v === 'number'} class:miss={!has || v === null} data-label={keyText(c)}>
                 {#if has}
                   {#if isScalar(v)}
                     {@render scalar(v, c)}
@@ -271,5 +271,70 @@
     gap: 4px;
     padding-left: 18px;
     list-style: decimal;
+  }
+
+  /*
+   * 폰(2026-09-28 폰 점검 — 넓은 표가 틀 안에서 가로로 밀려 오른쪽 칸 글자가 잘림): 표를 행마다 한 묶음으로 다시 흘린다. 한 행 =
+   * "열 이름 값"이 줄바꿈되며 이어지고(열 이름 = data-label), 이 행에 없는 키 · 값이 null 인 칸(표에서 "—")은 숨긴다.
+   * 펼친 중첩값 행은 그대로 전폭.
+   */
+  @media (max-width: 760px) {
+    .tw {
+      overflow-x: visible;
+    }
+
+    .vt,
+    .vt tbody {
+      display: block;
+    }
+
+    .vt thead {
+      display: none;
+    }
+
+    .vt tr.vr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      column-gap: 12px;
+      row-gap: 2px;
+      padding: 5px 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .vt tr.vr > td {
+      display: block;
+      padding: 0;
+      border: 0;
+      white-space: normal;
+      text-align: left;
+    }
+
+    .vt tr.vr > td::before {
+      content: attr(data-label) ' ';
+      font: 400 var(--fs-12) / 1.4 var(--f-mono);
+      color: var(--ink3);
+    }
+
+    .vt tr.vr > td.miss {
+      display: none;
+    }
+
+    .vt td .sv.string {
+      white-space: normal;
+    }
+
+    .vt td .sv.long {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .vt .vn {
+      display: block;
+    }
+
+    .vt .vn > td {
+      display: block;
+    }
   }
 </style>
