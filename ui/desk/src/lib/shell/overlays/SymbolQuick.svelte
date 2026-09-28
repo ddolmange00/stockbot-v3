@@ -10,6 +10,7 @@
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import CandleChart from '../../pages/analysis/CandleChart.svelte';
+  import OutlookLine from '../../pages/analysis/OutlookLine.svelte';
   import { InstrumentQuery } from '../../pages/analysis/query.svelte';
   import { field, levelsOf, numberText } from '../../pages/analysis/view';
   import { steps } from '../../pages/brief/event';
@@ -76,6 +77,10 @@
     {:else}
       <Blank reason={d.analysis_blank_reason ?? snap?.blank_reason ?? null} compact />
     {/if}
+  </section>
+
+  <section class="blk" aria-label="종합 전망">
+    <OutlookLine {market} symbol={code} />
   </section>
 
   <section class="blk" aria-label="미니 차트">

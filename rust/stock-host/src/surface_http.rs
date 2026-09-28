@@ -25,7 +25,10 @@
 //!   own process — and `POST /api/v1/analysis/request` (plan/UI.md §19.1,
 //!   [`analysis_request`]): one request row in the analysis request queue
 //!   (`data/state/analysis_requests.sqlite`), under the same browser and user
-//!   checks; the data job answers it, nothing here analyses.
+//!   checks; the data job answers it, nothing here analyses — and
+//!   `POST /api/v1/instrument/outlook/summary` (plan/UI.md §19.2,
+//!   [`outlook`]): one explanation request row in
+//!   `data/state/outlook_summaries.sqlite`, the same checks.
 //!   No provider, broker or network call exists here.
 //! * **Materialised.** A dedicated thread polls the files (default 1 s),
 //!   re-imports only changed ones, rebuilds the read models and publishes a

@@ -1,0 +1,1261 @@
+{
+ "schema": "ui.instrument_outlook.v1",
+ "snapshot_id": "abf9c74bc3036e2a",
+ "generated_at": "2026-09-28T14:21:25.019833Z",
+ "source": {
+  "files": [
+   {
+    "blank_reason": null,
+    "mtime": "2026-09-27T17:05:03.192439Z",
+    "name": "company_analysis",
+    "path": "data/observe/company_analysis/US_AMD.json",
+    "status": "OK"
+   },
+   {
+    "blank_reason": null,
+    "mtime": null,
+    "name": "analysis_universe",
+    "path": "data/lake/analysis/analysis_universe/market=US/date=2026-09-25",
+    "status": "OK"
+   },
+   {
+    "blank_reason": null,
+    "mtime": "2026-09-27T19:16:13.019421Z",
+    "name": "company_analysis_scores",
+    "path": "data/observe/company_analysis_scores/US_AMD.json",
+    "status": "OK"
+   },
+   {
+    "blank_reason": null,
+    "mtime": null,
+    "name": "runtime_db",
+    "path": "C:/stock/state",
+    "status": "OK"
+   },
+   {
+    "blank_reason": null,
+    "mtime": null,
+    "name": "shadow_config",
+    "path": "C:/stock/deploy/shadow_config.json",
+    "status": "OK"
+   },
+   {
+    "blank_reason": null,
+    "mtime": null,
+    "name": "lake_d1",
+    "path": "C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical",
+    "status": "OK"
+   },
+   {
+    "blank_reason": "꿀종목 입력 스냅샷(acc_inputs.v1) 없음 — C:/Users/ddolm/orca/stockbot-v3/data/state/acc_inputs 에 US 스냅샷이 아직 없음(생산자 ingest_acc_inputs 미실행) · ①~③ 판정 불가, 러너도 등급을 게시하지 않음",
+    "mtime": null,
+    "name": "acc_inputs",
+    "path": "C:/Users/ddolm/orca/stockbot-v3/data/state/acc_inputs",
+    "status": "MISSING"
+   },
+   {
+    "blank_reason": null,
+    "mtime": null,
+    "name": "outlook_summaries",
+    "path": "data/state/outlook_summaries.sqlite",
+    "status": "OK"
+   }
+  ],
+  "kind": "COMPOSITE"
+ },
+ "data": {
+  "acc": {
+   "eligibility": {
+    "note": "정본 편입 자격 = 꿀종목 A 또는 SWING 승격(§7-3) — 승격 판정 생산자가 없어 A 경로만 본다",
+    "parts": [
+     {
+      "label": "시장 방향 게이트 통과",
+      "part": "MARKET_GATE",
+      "verdict": "MET"
+     },
+     {
+      "label": "꿀종목 등급 A",
+      "part": "GRADE_A",
+      "verdict": "UNKNOWN"
+     },
+     {
+      "label": "논지 무효 아님",
+      "part": "THESIS_INTACT",
+      "verdict": "UNKNOWN"
+     }
+    ],
+    "rule": "outlook.acc_eligibility.v1",
+    "verdict": "UNKNOWN"
+   },
+   "hidden_gem": {
+    "at_least_three": null,
+    "blank_reason": "꿀종목 입력 스냅샷(acc_inputs.v1) 없음 — C:/Users/ddolm/orca/stockbot-v3/data/state/acc_inputs 에 US 스냅샷이 아직 없음(생산자 ingest_acc_inputs 미실행) · ①~③ 판정 불가, 러너도 등급을 게시하지 않음",
+    "conditions": [
+     {
+      "key": "QUALITY",
+      "label": "① 품질",
+      "no": 1,
+      "notes": [
+       "꿀종목 입력 스냅샷 없음 — 이 조건을 판정할 자료가 없음"
+      ],
+      "verdict": "UNKNOWN"
+     },
+     {
+      "key": "NEGLECT",
+      "label": "② 소외",
+      "no": 2,
+      "notes": [
+       "꿀종목 입력 스냅샷 없음 — 이 조건을 판정할 자료가 없음"
+      ],
+      "verdict": "UNKNOWN"
+     },
+     {
+      "key": "CATALYST",
+      "label": "③ 촉매",
+      "no": 3,
+      "notes": [
+       "꿀종목 입력 스냅샷 없음 — 이 조건을 판정할 자료가 없음"
+      ],
+      "verdict": "UNKNOWN"
+     },
+     {
+      "key": "CHART",
+      "label": "④ 차트",
+      "no": 4,
+      "notes": [
+       "80거래일 박스: 고점·저점 터치가 번갈지 않음"
+      ],
+      "verdict": "NOT_MET"
+     }
+    ],
+    "decision_date": "2026-09-28",
+    "grade": null,
+    "listed": null,
+    "met": null,
+    "snapshot": null,
+    "unknown": null
+   },
+   "market_gate": {
+    "as_of": "2026-09-25",
+    "benchmark": "SPY",
+    "blank_reason": null,
+    "close": "771.3500",
+    "rule": "기준지수 종가 > SMA50 ∧ SMA50 > SMA200(정수 비교)",
+    "sma200": "718.4520000",
+    "sma50": "761.565800",
+    "verdict": "PASS"
+   },
+   "package": {
+    "runtime_state": "ACTIVE",
+    "strategy_id": "ACC_HIDDEN_GEM"
+   },
+   "thesis": {
+    "invalidated": null,
+    "notes": [
+     "꿀종목 입력 스냅샷(acc_inputs.v1) 없음 — C:/Users/ddolm/orca/stockbot-v3/data/state/acc_inputs 에 US 스냅샷이 아직 없음(생산자 ingest_acc_inputs 미실행) · ①~③ 판정 불가, 러너도 등급을 게시하지 않음"
+    ],
+    "reason": "UNDECIDED"
+   },
+   "tranche_rule": {
+    "cadence": "ONE_PER_TRADING_WEEK",
+    "grade_multiplier": {
+     "A": 1.5,
+     "B": 1.0
+    },
+    "multiplier_clamp": [
+     0.25,
+     2.0
+    ],
+    "text": "목표액 = 목표비중 × 자본(편입 때 고정) · 12회차 균등, 한 거래주에 한 회차 · 회차액 × clamp(등급 A 1.5 / B 1.0 × 레짐, 0.25~2.0) · 못 산 회차는 몰아 사지 않음 · 종목별 가격 손절 없음 · 청산 = 논지 무효·계획 익절·재평가 90일·보유 12개월 재심사 (STRATEGY §7-2)",
+    "tranches": 12
+   }
+  },
+  "answer": null,
+  "basis": {
+   "bars": "LAKE_COMPLETED_D1",
+   "benchmark": "SPY",
+   "cache": "HIT",
+   "d1_count": 264,
+   "decision_date": "2026-09-28",
+   "evaluated_at": "2026-09-28T14:21:25.019833Z",
+   "expected_session": "2026-09-25",
+   "fresh": true,
+   "last_close": "630.6300",
+   "last_trade_date": "2026-09-25",
+   "stale_reason": null,
+   "w1_count": 69
+  },
+  "conclusions": {
+   "hidden_gem": {
+    "chart": "NOT_MET",
+    "code": "NOT_READY",
+    "grade": null,
+    "met": null
+   },
+   "horizon": {
+    "code": "NO_JUDGMENT",
+    "eligible": [
+     "SWING",
+     "LONG_TERM"
+    ],
+    "favored": null,
+    "lead": 0.0,
+    "lead_min": 10.0,
+    "reason": "1·2위 차이 0.0점 < 10점 — 동점권, 판단 없음",
+    "reason_code": "TIE",
+    "rule": "outlook.horizon_compare.v1",
+    "second": "LONG_TERM",
+    "top": "SWING"
+   },
+   "pattern": {
+    "code": "BREAKOUT_LIVE",
+    "detector": "MOMENTUM_52W",
+    "precedence": [
+     "BREAKOUT_LIVE",
+     "BOX_BASE",
+     "TREND_TEMPLATE",
+     "NO_PATTERN"
+    ],
+    "rule": "outlook.pattern.v1",
+    "tags": [
+     "BREAKOUT_LIVE",
+     "TREND_TEMPLATE"
+    ]
+   },
+   "scenario": {
+    "acc": {
+     "code": "UNKNOWN",
+     "rule": "outlook.acc_eligibility.v1"
+    },
+    "s04": {
+     "code": "SCENARIO_BUILT",
+     "state": "AT_OR_ABOVE_TRIGGER",
+     "status": "SCENARIO"
+    }
+   }
+  },
+  "csrf_token": "fixture-token",
+  "facts": [
+   {
+    "as_of": "2026-09-27T17:04:54.220351Z",
+    "group": "horizon",
+    "id": "horizon.intraday",
+    "source": "HORIZON_SCORES",
+    "text": "단타 지평 점수 없음(근거 부족) — 근거 충족률 45%(필요 75%) · 빠진 근거 2개 · 충족 안 된 조건 2개"
+   },
+   {
+    "as_of": "2026-09-27T17:04:54.220351Z",
+    "group": "horizon",
+    "id": "horizon.swing",
+    "source": "HORIZON_SCORES",
+    "text": "스윙 지평 점수 59.9 (등급 C, 근거 충족률 80%) — 축: 공시 위험 내성 25 · 실적 촉매 90 · 모멘텀·변동성 48 · 수급·상대강도 — · 추세 구조 100"
+   },
+   {
+    "as_of": "2026-09-27T17:04:54.220351Z",
+    "group": "horizon",
+    "id": "horizon.long_term",
+    "source": "HORIZON_SCORES",
+    "text": "중장기 지평 점수 59.9 (등급 C, 근거 충족률 100%) — 축: 재무 안정성 88 · 사업·공시 근거 20 · 자본 배분 40 · 재무 품질 86 · 성장 지속성 88 · 밸류에이션 25"
+   },
+   {
+    "as_of": "2026-09-27T17:04:54.220351Z",
+    "group": "horizon",
+    "id": "horizon.compare",
+    "source": "RULE",
+    "text": "지평 비교 규칙: 판단 없음 — 1·2위 차이 0.0점 < 10점 — 동점권, 판단 없음"
+   },
+   {
+    "as_of": "2026-09-27T17:04:54.220351Z",
+    "group": "horizon",
+    "id": "horizon.stale",
+    "source": "HORIZON_SCORES",
+    "text": "지평 점수의 분석 기준 시각이 21시간 전 — 20시간 넘은 분석(오래됨)"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "bars",
+    "id": "bars.last",
+    "source": "LAKE_D1",
+    "text": "마지막 완료 일봉 2026-09-25 종가 630.63 (lake 완료 일봉 264개)"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "pattern",
+    "id": "pattern.breakout",
+    "source": "RUNNER_KERNEL",
+    "text": "최근 5거래일 안 돌파 검출: 52주 신고가 돌파 — 돌파 레벨 584.73, 검출일 2026-09-21 (경과 4거래일)"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "pattern",
+    "id": "pattern.trend.aligned",
+    "source": "RUNNER_KERNEL",
+    "text": "이동평균 정배열(SMA50 > SMA150 > SMA200) 충족 — SMA50 504.71 · SMA150 413.06 · SMA200 364.75"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "pattern",
+    "id": "pattern.trend.rising",
+    "source": "RUNNER_KERNEL",
+    "text": "200일선 상승(22거래일 전 대비) 충족 — 지금 364.75 · 22거래일 전 332.01"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "pattern",
+    "id": "pattern.trend.near_high",
+    "source": "RUNNER_KERNEL",
+    "text": "52주 고가 −25% 이내 충족 — 종가 630.63, 252거래일 고가 639.00 대비 1.3% 아래"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "pattern",
+    "id": "pattern.box",
+    "source": "RUNNER_KERNEL",
+    "text": "최근 80거래일 박스 미충족 — 고점·저점 터치가 번갈지 않음 — 상단 레일 538.28 · 하단 레일 433.92 · 폭 24.1% · 길이 65봉 · 상단 터치 2 · 하단 터치 3"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "pattern",
+    "id": "pattern.week52",
+    "source": "LAKE_D1",
+    "text": "52주(252거래일) 범위 154.7798 ~ 639.00 중 종가 630.63 = 98.3% 지점"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "levels",
+    "id": "levels.above",
+    "source": "RUNNER_KERNEL",
+    "text": "위 저항 구간(가까운 순): 713.53 ~ 719.71(겹친 근거 1개)"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "levels",
+    "id": "levels.below",
+    "source": "RUNNER_KERNEL",
+    "text": "아래 지지 구간(가까운 순): 596.15 ~ 602.33(겹친 근거 1개) · 581.64 ~ 587.82(겹친 근거 1개)"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "scenario",
+    "id": "scenario.s04",
+    "source": "S04_PACKAGE",
+    "text": "S04 스윙 돌파 시나리오 성립 — 진입 트리거 584.73 · 손절 560.01 · 1차 익절 609.45 · 2차 익절 658.89 · 목표 = 추적 청산 · 유효기간 2026-09-28까지 · 상태 가격이 트리거 이상"
+   },
+   {
+    "as_of": "2026-09-25",
+    "group": "acc",
+    "id": "acc.market_gate",
+    "source": "RUNNER_KERNEL",
+    "text": "시장 방향 게이트(SPY: 종가 > 50일선 ∧ 50일선 > 200일선) 통과 — 종가 771.35 · SMA50 761.57 · SMA200 718.45"
+   },
+   {
+    "as_of": "2026-09-28",
+    "group": "gem",
+    "id": "gem.cond.quality",
+    "source": "ACC_INPUTS",
+    "text": "꿀종목 조건 ① 품질 판정 불가 — 꿀종목 입력 스냅샷 없음 — 이 조건을 판정할 자료가 없음"
+   },
+   {
+    "as_of": "2026-09-28",
+    "group": "gem",
+    "id": "gem.cond.neglect",
+    "source": "ACC_INPUTS",
+    "text": "꿀종목 조건 ② 소외 판정 불가 — 꿀종목 입력 스냅샷 없음 — 이 조건을 판정할 자료가 없음"
+   },
+   {
+    "as_of": "2026-09-28",
+    "group": "gem",
+    "id": "gem.cond.catalyst",
+    "source": "ACC_INPUTS",
+    "text": "꿀종목 조건 ③ 촉매 판정 불가 — 꿀종목 입력 스냅샷 없음 — 이 조건을 판정할 자료가 없음"
+   },
+   {
+    "as_of": "2026-09-28",
+    "group": "gem",
+    "id": "gem.cond.chart",
+    "source": "RUNNER_KERNEL",
+    "text": "꿀종목 조건 ④ 차트 미충족 — 80거래일 박스: 고점·저점 터치가 번갈지 않음"
+   },
+   {
+    "as_of": "2026-09-28",
+    "group": "gem",
+    "id": "gem.grade",
+    "source": "ACC_INPUTS",
+    "text": "꿀종목 등급 판정 불가 — 꿀종목 입력 스냅샷(재무·소외·촉매 자료)이 아직 없어 ①~③을 판정할 수 없음, 러너도 등급을 게시하지 않음"
+   },
+   {
+    "as_of": "2026-09-28",
+    "group": "acc",
+    "id": "acc.eligibility",
+    "source": "RULE",
+    "text": "모아가기 신규 편입 자격 판정 불가 — 시장 방향 게이트 충족 · 꿀종목 등급 A 판정 불가 · 논지 유지 판정 불가 (스윙에서 모아가기로 넘기는 승격 경로는 판정 생산자가 없어 보지 않음)"
+   },
+   {
+    "as_of": null,
+    "group": "acc",
+    "id": "acc.tranche_rule",
+    "source": "STRATEGY_CANON",
+    "text": "모아가기 규칙: 12회차 균등 분할, 한 거래주에 한 회차, 등급 A 1.5배·B 1.0배, 종목별 가격 손절 없음, 논지 무효 시 청산 (STRATEGY §7-2)"
+   },
+   {
+    "as_of": null,
+    "group": "policy",
+    "id": "policy.intraday",
+    "source": "STRATEGY_CANON",
+    "text": "봇의 매매 전략은 스윙(S04)과 모아가기뿐 — 단타 전략은 정본에서 폐기됨(STRATEGY §3-2b), 단타 지평 점수는 연구용 참고"
+   }
+  ],
+  "facts_digest": "aab22535623a643bf07daffda4acc700d7962ba2006a95f18e807b1f508c62a5",
+  "horizons": {
+   "age_hours": 21,
+   "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
+   "analysis_basis": "ANALYSIS",
+   "authority": "RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION",
+   "blank_reason": null,
+   "compare": {
+    "code": "NO_JUDGMENT",
+    "eligible": [
+     "SWING",
+     "LONG_TERM"
+    ],
+    "favored": null,
+    "lead": 0.0,
+    "lead_min": 10.0,
+    "reason": "1·2위 차이 0.0점 < 10점 — 동점권, 판단 없음",
+    "reason_code": "TIE",
+    "rule": "outlook.horizon_compare.v1",
+    "second": "LONG_TERM",
+    "top": "SWING"
+   },
+   "formula_revision": "cb50b0de4af2860e",
+   "pit_cutoff": "2026-09-27T17:04:54.220351Z",
+   "scores": [
+    {
+     "axes": [
+      {
+       "axis": "event_and_filing_risk",
+       "score": 30.0,
+       "weight": 0.2
+      },
+      {
+       "axis": "liquidity",
+       "score": null,
+       "weight": 0.3
+      },
+      {
+       "axis": "price_integrity",
+       "score": null,
+       "weight": 0.25
+      },
+      {
+       "axis": "timing",
+       "score": 71.7,
+       "weight": 0.25
+      }
+     ],
+     "coverage": 0.45,
+     "gates": [
+      "FRESH_SESSION_PRICE_REQUIRED",
+      "INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED"
+     ],
+     "grade": null,
+     "horizon": "INTRADAY",
+     "minimum_coverage": 0.75,
+     "missing_evidence": [
+      "fresh_session_aware_price",
+      "intraday_trade_value_or_volume"
+     ],
+     "score": null,
+     "status": "INSUFFICIENT_DATA"
+    },
+    {
+     "axes": [
+      {
+       "axis": "filing_risk_resilience",
+       "score": 25.0,
+       "weight": 0.15
+      },
+      {
+       "axis": "fundamental_catalyst",
+       "score": 89.7,
+       "weight": 0.15
+      },
+      {
+       "axis": "momentum_and_volatility",
+       "score": 48.3,
+       "weight": 0.2
+      },
+      {
+       "axis": "participation_and_relative_strength",
+       "score": null,
+       "weight": 0.2
+      },
+      {
+       "axis": "trend_structure",
+       "score": 100.0,
+       "weight": 0.3
+      }
+     ],
+     "coverage": 0.8,
+     "gates": [],
+     "grade": "C",
+     "horizon": "SWING",
+     "minimum_coverage": 0.6,
+     "missing_evidence": [
+      "investor_flow_or_sector_relative_strength"
+     ],
+     "score": 59.9,
+     "status": "SCORED"
+    },
+    {
+     "axes": [
+      {
+       "axis": "balance_sheet",
+       "score": 87.5,
+       "weight": 0.2
+      },
+      {
+       "axis": "business_and_filing_evidence",
+       "score": 20.0,
+       "weight": 0.1
+      },
+      {
+       "axis": "capital_allocation",
+       "score": 40.0,
+       "weight": 0.1
+      },
+      {
+       "axis": "financial_quality",
+       "score": 85.9,
+       "weight": 0.25
+      },
+      {
+       "axis": "growth_durability",
+       "score": 87.5,
+       "weight": 0.2
+      },
+      {
+       "axis": "valuation",
+       "score": 25.0,
+       "weight": 0.15
+      }
+     ],
+     "coverage": 1.0,
+     "gates": [],
+     "grade": "C",
+     "horizon": "LONG_TERM",
+     "minimum_coverage": 0.6,
+     "missing_evidence": [
+      "piotroski_unobserved_components"
+     ],
+     "score": 59.9,
+     "status": "SCORED"
+    }
+   ],
+   "stale": true,
+   "stale_after_hours": 20
+  },
+  "instrument": "AMD",
+  "market": "US",
+  "name": null,
+  "name_blank_reason": "종목명 사전에 AMD 없음(미장 유니버스 마스터 없음(us_universe_master.json — 분석 워커 기동 후 생성).)",
+  "pattern": {
+   "box": {
+    "reason": "고점·저점 터치가 번갈지 않음",
+    "rectangle": {
+     "bottom_touches": 3,
+     "box_bottom": 433.9205333333333,
+     "box_length_bars": 65,
+     "box_top": 538.285,
+     "box_width": 0.2405151603795964,
+     "close": "630.6300",
+     "close_vs_top": 0.17155410238070917,
+     "state": "broke_out",
+     "top_touches": 2
+    },
+    "rule": "최근 80거래일 스윙 고점·저점 레일 각 ≥ 2 · 폭 4~35% · 고저 교대(돌파 확인은 요구하지 않음)",
+    "verdict": "NOT_MET"
+   },
+   "breakout": {
+    "detection": {
+     "age_trading_days": 4,
+     "base_low": null,
+     "breakout_level": "584.7300",
+     "detected_at": "2026-09-21T20:00:00.000000Z",
+     "detected_date": "2026-09-21",
+     "detector": "MOMENTUM_52W",
+     "live_window_trading_days": 5
+    },
+    "detectors": [
+     {
+      "blank_reason": null,
+      "detector": "MOMENTUM_52W",
+      "evaluated": true,
+      "facts": {
+       "base_cv": 0.10231177412541716,
+       "bullish": false,
+       "close": "630.6300",
+       "high_52w": "630.8000",
+       "near_high": true,
+       "tight_base": false,
+       "volume_ok": false,
+       "vrat": 0.8175191596453947
+      },
+      "fired": false,
+      "reasons": [
+       "not_bullish_close",
+       "base_too_wide",
+       "volume_insufficient"
+      ]
+     },
+     {
+      "blank_reason": null,
+      "detector": "RECTANGLE",
+      "evaluated": true,
+      "facts": {
+       "bottom_touches": 3,
+       "box_bottom": 433.9205333333333,
+       "box_length_bars": 65,
+       "box_top": 538.285,
+       "box_width": 0.2405151603795964,
+       "close": "630.6300",
+       "close_vs_top": 0.17155410238070917,
+       "state": "broke_out",
+       "top_touches": 2
+      },
+      "fired": false,
+      "reasons": [
+       "touches_not_alternating"
+      ]
+     }
+    ]
+   },
+   "levels": {
+    "atr_14": "24.711992",
+    "blank_reason": null,
+    "key": {
+     "ma_resistance": null,
+     "ma_support": "622.7580",
+     "price": "630.6300",
+     "prior_close": "629.2600",
+     "prior_high": "630.8000",
+     "prior_low": "599.2400",
+     "resistance": "584.7300",
+     "support": null,
+     "trendline_resistance": "716.6178",
+     "trendline_support": "438.3766",
+     "weekly_resistance": null,
+     "weekly_support": "188.2200"
+    },
+    "zones_above": [
+     {
+      "center": "716.6178",
+      "hi": "719.7068",
+      "lo": "713.5288",
+      "side": "above",
+      "sources": [
+       "trendline_resistance"
+      ],
+      "strength": 1.5
+     }
+    ],
+    "zones_at": [
+     {
+      "center": "625.9748",
+      "hi": "630.8000",
+      "lo": "622.7580",
+      "side": "at",
+      "sources": [
+       "ma_support",
+       "prior_high"
+      ],
+      "strength": 3.0
+     }
+    ],
+    "zones_below": [
+     {
+      "center": "599.2400",
+      "hi": "602.3290",
+      "lo": "596.1510",
+      "side": "below",
+      "sources": [
+       "prior_low"
+      ],
+      "strength": 1.0
+     },
+     {
+      "center": "584.7300",
+      "hi": "587.8190",
+      "lo": "581.6410",
+      "side": "below",
+      "sources": [
+       "resistance"
+      ],
+      "strength": 2.0
+     }
+    ]
+   },
+   "trend_template": {
+    "blank_reason": null,
+    "evaluated": true,
+    "items": [
+     {
+      "key": "ALIGNED",
+      "rule": "SMA50 > SMA150 > SMA200",
+      "values": {
+       "sma150": "413.06",
+       "sma200": "364.75",
+       "sma50": "504.71"
+      },
+      "verdict": "MET"
+     },
+     {
+      "key": "RISING",
+      "rule": "SMA200 > 22거래일 전 SMA200",
+      "values": {
+       "sma200": "364.75",
+       "sma200_prev": "332.01"
+      },
+      "verdict": "MET"
+     },
+     {
+      "key": "NEAR_HIGH",
+      "rule": "종가가 252거래일 고가의 −25% 이내",
+      "values": {
+       "close": "630.63",
+       "from_high_pct": 1.3,
+       "high_52w": "639.00"
+      },
+      "verdict": "MET"
+     }
+    ],
+    "verdict": "MET"
+   },
+   "week52": {
+    "blank_reason": null,
+    "close": "630.63",
+    "high": "639.00",
+    "low": "154.7798",
+    "position_pct": 98.3,
+    "sessions": 252
+   }
+  },
+  "read_only": {
+   "analysis_only": true,
+   "bot_candidate": false,
+   "note": "분석용 계산 — 봇 후보 등록·주문·예약·러너 상태 변경 없음",
+   "orders": false,
+   "reservations": false,
+   "runner_state_changed": false
+  },
+  "rules": {
+   "acc": {
+    "id": "outlook.acc_eligibility.v1",
+    "note": "세 부분의 3값 논리곱(하나라도 미충족 = 미충족, 그 밖 판정 불가 = 판정 불가) — STRATEGY §7-2 편입 자격",
+    "rows": [
+     {
+      "part": "MARKET_GATE",
+      "when": "기준지수 종가 > SMA50 ∧ SMA50 > SMA200"
+     },
+     {
+      "part": "GRADE_A",
+      "when": "꿀종목 등급 A(4조건 모두 충족)"
+     },
+     {
+      "part": "THESIS_INTACT",
+      "when": "논지 무효 아님(①·③ 충족 ∧ 90일 공시 목록 완전)"
+     }
+    ]
+   },
+   "horizon": {
+    "id": "outlook.horizon_compare.v1",
+    "note": "점수는 생산자(horizon_scoring.py) 값 그대로 — 새 가중·합산 없음. 연구용 사전 점수이며 주문 입력이 아님",
+    "rows": [
+     {
+      "code": "NOT_READY",
+      "when": "저장된 지평 점수가 없거나 지금 분석 정본과 판본이 다름"
+     },
+     {
+      "code": "NO_JUDGMENT/INSUFFICIENT_HORIZONS",
+      "when": "상태 SCORED 인 지평이 2개 미만"
+     },
+     {
+      "code": "NO_JUDGMENT/TIE",
+      "when": "1위 − 2위 < 10점(생산자 등급 폭 20점의 절반)"
+     },
+     {
+      "code": "FAVORED",
+      "when": "1위 − 2위 ≥ 10점 — 1위 지평이 상대적으로 유리"
+     }
+    ]
+   },
+   "pattern": {
+    "id": "outlook.pattern.v1",
+    "note": "여러 개가 성립하면 모두 tags 에 싣고, 대표 코드는 위 순서의 첫 것",
+    "rows": [
+     {
+      "code": "BREAKOUT_LIVE",
+      "when": "최근 5거래일 안 돌파 검출(52주 신고가 또는 박스 돌파 — 러너 STRUCTURE.BREAKOUT 생존 창)"
+     },
+     {
+      "code": "BOX_BASE",
+      "when": "최근 80거래일 박스 성립(꿀종목 ④ⓑ 커널)"
+     },
+     {
+      "code": "TREND_TEMPLATE",
+      "when": "추세 템플릿 3항목 모두 충족(정배열 · 200일선 상승 · 52주 고가 −25% 이내)"
+     },
+     {
+      "code": "NO_PATTERN",
+      "when": "위 셋 모두 판정됐고 아무것도 성립하지 않음"
+     },
+     {
+      "code": "NOT_READY",
+      "when": "완료 일봉이 모자라 어느 것도 판정하지 못함"
+     }
+    ]
+   }
+  },
+  "runner": {
+   "tracked": false,
+   "tracked_blank_reason": "러너 유니버스 밖 종목 — 러너는 이 종목을 보지 않음(아래 계산은 같은 규칙의 분석용)"
+  },
+  "s04": {
+   "basis": {
+    "bars": "LAKE_COMPLETED_D1",
+    "d1_count": 264,
+    "evaluated_at": "2026-09-28T14:21:25.019833Z",
+    "last_close": "630.6300",
+    "last_price_basis": "D1_CLOSE",
+    "last_trade_date": "2026-09-25",
+    "runner_last_price_basis": "M15_CLOSE",
+    "w1_count": 69
+   },
+   "detection": {
+    "age_trading_days": 4,
+    "base_low": null,
+    "breakout_level": "584.7300",
+    "detected_at": "2026-09-21T20:00:00.000000Z",
+    "detected_date": "2026-09-21",
+    "detector": "MOMENTUM_52W",
+    "live_window_trading_days": 5
+   },
+   "detectors": [
+    {
+     "blank_reason": null,
+     "detector": "MOMENTUM_52W",
+     "evaluated": true,
+     "facts": {
+      "base_cv": 0.10231177412541716,
+      "bullish": false,
+      "close": "630.6300",
+      "high_52w": "630.8000",
+      "near_high": true,
+      "tight_base": false,
+      "volume_ok": false,
+      "vrat": 0.8175191596453947
+     },
+     "fired": false,
+     "reasons": [
+      "not_bullish_close",
+      "base_too_wide",
+      "volume_insufficient"
+     ]
+    },
+    {
+     "blank_reason": null,
+     "detector": "RECTANGLE",
+     "evaluated": true,
+     "facts": {
+      "bottom_touches": 3,
+      "box_bottom": 433.9205333333333,
+      "box_length_bars": 65,
+      "box_top": 538.285,
+      "box_width": 0.2405151603795964,
+      "close": "630.6300",
+      "close_vs_top": 0.17155410238070917,
+      "state": "broke_out",
+      "top_touches": 2
+     },
+     "fired": false,
+     "reasons": [
+      "touches_not_alternating"
+     ]
+    }
+   ],
+   "entry_rules": {
+    "can_arm": "level_respect AND (rvol_band == 'CONFIRMED' OR rvol_band == 'SOFT_ZONE')",
+    "can_trigger": "resistance_break AND tick_rvol >= 2.0 AND session_turnover >= turnover_floor",
+    "eligible_families": [
+     "F02_BREAKOUT_CONTINUATION"
+    ],
+    "invalidate": "trigger_level_break_intraday",
+    "invalidation": [
+     {
+      "kind": "PRICE_STOP",
+      "spec": "trigger_level_break_intraday"
+     },
+     {
+      "kind": "PRICE_STOP",
+      "spec": "structure_break_intraday"
+     },
+     {
+      "kind": "THESIS",
+      "spec": "rvol_collapse"
+     }
+    ],
+    "primary_tf": "H1",
+    "trigger_tf": "M15"
+   },
+   "exits": {
+    "blank_reason": null,
+    "breakeven_fallback_mfe_r": 0.75,
+    "chandelier_atr": 3.0,
+    "grammar": "SWING",
+    "holding_limit_trading_days": 60,
+    "policy_ref": "SWING_PM_V1",
+    "time_stop_stall_bars": 5,
+    "tp1_fraction": 0.25,
+    "tp1_r": 1.0,
+    "tp2_fraction": 0.33,
+    "tp2_r": 3.0,
+    "trail_r": 2.0
+   },
+   "gaps": [
+    {
+     "field": "last_price",
+     "reason": "러너는 마지막 확정 15분봉 종가(진입 판정 TF)로 돌파 신선도·도달 가능성을 잰다 — 여기는 lake 에 분봉이 없어 마지막 완료 일봉 종가로 쟀다"
+    },
+    {
+     "field": "family",
+     "reason": "Family(F02 돌파 지속) 판정은 최신 확정 60분봉 종가가 돌파 레벨 위인지로 한다 — lake 에 60분봉이 없어 판정하지 않음(진입 가능 Family 는 entry_rules.eligible_families)"
+    },
+    {
+     "field": "session_activity",
+     "reason": "무장·발화 조건의 장중 RVOL·누적 거래대금은 러너의 장중 봉에서만 잰다 — 이 계산에는 없음(다음 확인 사항으로만 적음)"
+    }
+   ],
+   "gates": [
+    {
+     "gate": "STALE_BREAKOUT",
+     "limit_bp": 1000,
+     "measured_bp": 727,
+     "passed": true,
+     "rule": "(마지막 가격 − 트리거) / 마지막 가격 ≤ 10%"
+    },
+    {
+     "gate": "ENTRY_UNREACHABLE",
+     "limit_bp": null,
+     "measured_bp": 727,
+     "passed": true,
+     "rule": "트리거가 마지막 가격 아래일 때 그 거리 ≤ min(1.5 ATR × 5거래일, 가격의 30%)"
+    }
+   ],
+   "instrument": "AMD",
+   "levels": {
+    "atr_14": "24.711992",
+    "blank_reason": null,
+    "key": {
+     "ma_resistance": null,
+     "ma_support": "622.7580",
+     "price": "630.6300",
+     "prior_close": "629.2600",
+     "prior_high": "630.8000",
+     "prior_low": "599.2400",
+     "resistance": "584.7300",
+     "support": null,
+     "trendline_resistance": "716.6178",
+     "trendline_support": "438.3766",
+     "weekly_resistance": null,
+     "weekly_support": "188.2200"
+    },
+    "zones_above": [
+     {
+      "center": "716.6178",
+      "hi": "719.7068",
+      "lo": "713.5288",
+      "side": "above",
+      "sources": [
+       "trendline_resistance"
+      ],
+      "strength": 1.5
+     }
+    ],
+    "zones_at": [
+     {
+      "center": "625.9748",
+      "hi": "630.8000",
+      "lo": "622.7580",
+      "side": "at",
+      "sources": [
+       "ma_support",
+       "prior_high"
+      ],
+      "strength": 3.0
+     }
+    ],
+    "zones_below": [
+     {
+      "center": "599.2400",
+      "hi": "602.3290",
+      "lo": "596.1510",
+      "side": "below",
+      "sources": [
+       "prior_low"
+      ],
+      "strength": 1.0
+     },
+     {
+      "center": "584.7300",
+      "hi": "587.8190",
+      "lo": "581.6410",
+      "side": "below",
+      "sources": [
+       "resistance"
+      ],
+      "strength": 2.0
+     }
+    ]
+   },
+   "market": "US",
+   "name": null,
+   "name_blank_reason": "종목명 사전에 AMD 없음(미장 유니버스 마스터 없음(us_universe_master.json — 분석 워커 기동 후 생성).)",
+   "package": {
+    "active_revision": 1,
+    "discovery_rule": "D1_BREAKOUT_DETECTORS_V1",
+    "others": 0,
+    "runtime_state": "ACTIVE",
+    "scenario_factory": "SWING_SCENARIO_FACTORY_V1@1.0.0",
+    "strategy_id": "S04_SWING_BREAKOUT",
+    "version": "1.0.0"
+   },
+   "read_only": {
+    "analysis_only": true,
+    "bot_candidate": false,
+    "note": "분석용 계산 — 봇 후보 등록·주문·예약·러너 상태 변경 없음",
+    "orders": false,
+    "reservations": false,
+    "runner_state_changed": false
+   },
+   "runner": {
+    "tracked": false,
+    "tracked_blank_reason": "러너 유니버스 밖 종목 — 러너는 이 종목을 보지 않음(아래 계산은 같은 규칙의 분석용)"
+   },
+   "scenario": {
+    "atr_14": "24.711992",
+    "atr_floor_widened": true,
+    "entry": "584.7300",
+    "entry_basis": "TRIGGER_LEVEL",
+    "entry_distance_bp": -727,
+    "expired": false,
+    "expiry_at": "2026-09-28T20:00:00.000000Z",
+    "expiry_basis": "DETECTION_SESSION_END_PLUS_5_TRADING_DAYS",
+    "floor": "584.7300",
+    "floor_source": "base_low_too_deep",
+    "kind": "BREAKOUT_TRIGGER",
+    "risk_per_share": "24.7200",
+    "state": "AT_OR_ABOVE_TRIGGER",
+    "stop": "560.0100",
+    "stop_basis": "BASE_LOW",
+    "stop_width_bp": 422,
+    "support_zone_sources": [
+     "trendline_support"
+    ],
+    "take_profit": {
+     "basis": "ENTRY_PLUS_R",
+     "tp1": "609.4500",
+     "tp2": "658.8900"
+    },
+    "target": null,
+    "target_rule": "TRAIL",
+    "wait_label": "await_break_accept"
+   },
+   "sizing": {
+    "blank_reason": "수량은 러너 계좌 자본·호가·거래대금 기준으로 발주 직전에 정함 — 분석 계산은 수량을 내지 않음",
+    "chase_cap_bp": 300,
+    "formula": "수량 = 자본 × 0.5% × 배수 ÷ (지정가 − 손절가) · 지정가 = 트리거 × (1 + 추격 상한) · 손절 폭 8% 초과면 거부",
+    "kind": "RISK_BASED",
+    "max_stop_width_bp": 800,
+    "risk_budget_bp": 50,
+    "risk_budget_ref": "NAV_RISK_0P5PCT_V1"
+   },
+   "status": "SCENARIO",
+   "verdict": {
+    "code": "SCENARIO_BUILT",
+    "reason": "S04 시나리오 좌표 성립"
+   }
+  },
+  "status": "READY",
+  "status_reason": null,
+  "summary": {
+   "authority": "EXPLANATION_ONLY",
+   "blank_reason": null,
+   "caveats": null,
+   "elapsed_ms": 30593,
+   "facts_digest": "aab22535623a643bf07daffda4acc700d7962ba2006a95f18e807b1f508c62a5",
+   "generated_at": "2026-09-28T14:18:16.983748Z",
+   "model": "gemma4:12b",
+   "paragraphs": [
+    {
+     "fact_ids": [
+      "pattern.box",
+      "pattern.breakout",
+      "pattern.trend.aligned",
+      "pattern.trend.near_high",
+      "pattern.trend.rising",
+      "pattern.week52"
+     ],
+     "label": "차트 패턴",
+     "sentences": [
+      {
+       "fact_ids": [
+        "pattern.breakout"
+       ],
+       "text": "최근 5거래일 내에 52주 신고가 돌파가 검출되었으며, 돌파 레벨은 584.73이고 2026-09-21에 검출되었습니다."
+      },
+      {
+       "fact_ids": [
+        "pattern.trend.aligned",
+        "pattern.trend.rising"
+       ],
+       "text": "이동평균선이 정배열(SMA50 504.71 > SMA150 413.06 > SMA200 364.75) 상태이며, 200일선은 22거래일 전 332.01에서 현재 364.75로 상승했습니다."
+      },
+      {
+       "fact_ids": [
+        "pattern.trend.near_high",
+        "pattern.week52"
+       ],
+       "text": "종가 630.63은 52주 고가인 639.00 대비 1.3% 아래에 위치하여 52주 고가 -25% 이내 조건을 충족하며, 52주 범위 내에서 98.3% 지점에 위치해 있습니다."
+      },
+      {
+       "fact_ids": [
+        "pattern.box"
+       ],
+       "text": "최근 80거래일 박스 조건은 고점과 저점 터치가 번갈이 일어나지 않아 미충족되었습니다."
+      }
+     ],
+     "text": "최근 5거래일 내에 52주 신고가 돌파가 검출되었으며, 돌파 레벨은 584.73이고 2026-09-21에 검출되었습니다. 이동평균선이 정배열(SMA50 504.71 > SMA150 413.06 > SMA200 364.75) 상태이며, 200일선은 22거래일 전 332.01에서 현재 364.75로 상승했습니다. 종가 630.63은 52주 고가인 639.00 대비 1.3% 아래에 위치하여 52주 고가 -25% 이내 조건을 충족하며, 52주 범위 내에서 98.3% 지점에 위치해 있습니다. 최근 80거래일 박스 조건은 고점과 저점 터치가 번갈이 일어나지 않아 미충족되었습니다.",
+     "topic": "PATTERN"
+    },
+    {
+     "fact_ids": [
+      "acc.eligibility",
+      "scenario.s04"
+     ],
+     "label": "가능한 시나리오",
+     "sentences": [
+      {
+       "fact_ids": [
+        "scenario.s04"
+       ],
+       "text": "S04 스윙 돌파 시나리오가 성립되었으며, 진입 트리거는 584.73, 손절은 560.01, 1차 익절은 609.45, 2차 익절은 658.89이며 현재 가격이 트리거 이상입니다."
+      },
+      {
+       "fact_ids": [
+        "acc.eligibility"
+       ],
+       "text": "모아가기 신규 편입 자격은 시장 방향 게이트는 충족하였으나, 꿀종목 등급 및 논지 유지 판정 불가로 인해 판정 불가합니다."
+      }
+     ],
+     "text": "S04 스윙 돌파 시나리오가 성립되었으며, 진입 트리거는 584.73, 손절은 560.01, 1차 익절은 609.45, 2차 익절은 658.89이며 현재 가격이 트리거 이상입니다. 모아가기 신규 편입 자격은 시장 방향 게이트는 충족하였으나, 꿀종목 등급 및 논지 유지 판정 불가로 인해 판정 불가합니다.",
+     "topic": "SCENARIO"
+    },
+    {
+     "fact_ids": [
+      "horizon.compare",
+      "horizon.intraday",
+      "horizon.long_term",
+      "horizon.swing"
+     ],
+     "label": "관점별 유불리",
+     "sentences": [
+      {
+       "fact_ids": [
+        "horizon.intraday"
+       ],
+       "text": "단타 지평 점수는 근거 부족으로 인해 점수가 없습니다."
+      },
+      {
+       "fact_ids": [
+        "horizon.swing",
+        "horizon.long_term"
+       ],
+       "text": "스윙 지평 점수는 59.9로 등급 C이며, 중장기 지평 점수 또한 59.9로 등급 C입니다."
+      },
+      {
+       "fact_ids": [
+        "horizon.compare"
+       ],
+       "text": "지평 비교 규칙에 따른 판단은 동점권으로 판단이 없습니다."
+      }
+     ],
+     "text": "단타 지평 점수는 근거 부족으로 인해 점수가 없습니다. 스윙 지평 점수는 59.9로 등급 C이며, 중장기 지평 점수 또한 59.9로 등급 C입니다. 지평 비교 규칙에 따른 판단은 동점권으로 판단이 없습니다.",
+     "topic": "HORIZON"
+    },
+    {
+     "fact_ids": [
+      "gem.cond.catalyst",
+      "gem.cond.chart",
+      "gem.cond.neglect",
+      "gem.cond.quality",
+      "gem.grade"
+     ],
+     "label": "꿀종목 여부",
+     "sentences": [
+      {
+       "fact_ids": [
+        "gem.cond.quality",
+        "gem.cond.neglect",
+        "gem.cond.catalyst"
+       ],
+       "text": "꿀종목 조건인 품질, 소외, 촉매에 대한 판정은 모두 불가합니다."
+      },
+      {
+       "fact_ids": [
+        "gem.cond.chart",
+        "gem.grade"
+       ],
+       "text": "차트 조건은 80거래일 박스 미충족으로 인해 미충족이며, 꿀종목 등급은 판정 불가합니다."
+      }
+     ],
+     "text": "꿀종목 조건인 품질, 소외, 촉매에 대한 판정은 모두 불가합니다. 차트 조건은 80거래일 박스 미충족으로 인해 미충족이며, 꿀종목 등급은 판정 불가합니다.",
+     "topic": "HIDDEN_GEM"
+    },
+    {
+     "fact_ids": [
+      "levels.above",
+      "levels.below"
+     ],
+     "label": "확인할 것",
+     "sentences": [
+      {
+       "fact_ids": [
+        "levels.above",
+        "levels.below"
+       ],
+       "text": "상단 저항 구간은 713.53 ~ 719.71이며, 하단 지지 구간은 596.15 ~ 602.33 및 581.64 ~ 587.82입니다."
+      }
+     ],
+     "text": "상단 저항 구간은 713.53 ~ 719.71이며, 하단 지지 구간은 596.15 ~ 602.33 및 581.64 ~ 587.82입니다.",
+     "topic": "WATCH"
+    }
+   ],
+   "prompt_revision": "outlook-summary-v1",
+   "request": {
+    "completed_at": "2026-09-28T14:18:16.985826Z",
+    "detail": null,
+    "request_id": "desk-outlook-us-AMD-1790604975461479",
+    "requested_at": "2026-09-28T14:16:15.461479Z",
+    "started_at": "2026-09-28T14:17:46.379619Z",
+    "state": "DONE"
+   },
+   "status": "READY",
+   "worker": {
+    "blank_reason": "요약 작업이 3분 넘게 확인되지 않음 — 요청은 대기열에 남아 있음",
+    "checked_at": "2026-09-28T14:18:16.988388Z",
+    "silent": true
+   }
+  },
+  "symbol": "AMD"
+ }
+}

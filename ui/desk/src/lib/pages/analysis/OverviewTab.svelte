@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * 종합(기본 탭, §5.4 · 2026-09-27 재구성) — 결론 먼저, 근거는 펼쳐 보기.
-   * 왼쪽: 종목 요약(추세 · 가격 위치 · 밸류에이션 · 수익성·안정성 · 성장 · 수급 · 레벨 · 일정 — 값마다 생산자 판정) → 차트(겹침 토글)
+   * 왼쪽: 종목 요약 = 종합 전망(§19.2 — 패턴 · 시나리오 · 관점 · 꿀종목 한 줄 결론 + AI 요약 + 근거) 다음에 지표 요약(추세 · 가격 위치 ·
+   * 밸류에이션 · 수익성·안정성 · 성장 · 수급 · 레벨 · 일정 — 값마다 생산자 판정) → 차트(겹침 토글)
    * → 최근 공시(같은 제목 묶음 + 요지) → [근거 펼쳐 보기](지평 점수 · 슬리브 신호 · 사업 개요).
    * 오른쪽: 지표 판정(섹터 · 자기 이력 대비) · 핵심 레벨 · 시나리오(러너 카드, 없으면 [시나리오 보기] 요청).
    * 화면은 값·판정을 만들지 않는다 — 판정 = `metric_evaluations.v1`, 차트 값 = 서버 `overlays`, 시나리오 = 러너·분석용 계약.
@@ -17,6 +18,7 @@
   import ChartPanel from './ChartPanel.svelte';
   import DisclosureList from './DisclosureList.svelte';
   import MetricsPanel from './MetricsPanel.svelte';
+  import OutlookPanel from './OutlookPanel.svelte';
   import ScenarioCard from './ScenarioCard.svelte';
   import ScenarioOnDemand from './ScenarioOnDemand.svelte';
   import SummaryPanel from './SummaryPanel.svelte';
@@ -70,6 +72,8 @@
 <div class="ov">
   <div class="main">
     <Section id="summary" eyebrow="SUMMARY" title="종목 요약">
+      <OutlookPanel {market} {symbol} />
+      <h3 class="sub">지표 요약 <span class="dim">— 생산자 값과 판정</span></h3>
       <SummaryPanel {market} {body} chart={daily} />
     </Section>
 

@@ -27,6 +27,7 @@
 //! | `GET /api/v1/discover?market=KR\|US` | `ui.discover.v1` (plan/UI.md §17 — scan export joined with the runner) |
 //! | `GET /api/v1/discover/candidate?market=KR\|US&symbol=` | `ui.candidate_detail.v1` (plan/UI.md §17.1 — the scan file the published `ui.discover.v1` names, read on request; [`super::candidate_detail`]) |
 //! | `GET /api/v1/scenario?market=KR\|US&instrument=` | `ui.scenario_request.v1` (plan/UI.md §17.1 — the runner's S04 rule over the lake's completed daily bars, computed on request, read only; [`super::scenario`]) |
+//! | `GET /api/v1/instrument/outlook?market=&symbol=` · `POST /api/v1/instrument/outlook/summary` | `ui.instrument_outlook.v1` (plan/UI.md §19.2 — the runner's own rules over the same lake bars as one fact bundle; the POST queues one explanation row; [`super::outlook`]) |
 //! | `GET /api/v1/watchlist` | `ui.watchlist.v1` |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request |
@@ -54,12 +55,15 @@
 //! cannot be read right now (contention, a vanished file) is `503` with
 //! `Retry-After` — not a verdict, nothing is kept.
 //!
-//! Two routes write: `POST /api/v1/commands` (plan/UI.md §22 — the
+//! Three routes write: `POST /api/v1/commands` (plan/UI.md §22 — the
 //! audited human path — brakes and the two manual releases, no order, no
 //! mode change — same-origin, token and the operator's own process; see
-//! [`super::command`]) and `POST /api/v1/analysis/request` (plan/UI.md §19.1
+//! [`super::command`]), `POST /api/v1/analysis/request` (plan/UI.md §19.1
 //! — one request row in the analysis request queue, under the same
-//! browser and user checks; see [`super::analysis_request`]). Every request must name a loopback `Host`
+//! browser and user checks; see [`super::analysis_request`]) and
+//! `POST /api/v1/instrument/outlook/summary` (plan/UI.md §19.2 — one
+//! explanation request row, the same header checks; see
+//! [`super::outlook`]). Every request must name a loopback `Host`
 //! (DNS-rebinding guard) and a WebSocket upgrade from a browser must come
 //! from a loopback `Origin`.
 //!

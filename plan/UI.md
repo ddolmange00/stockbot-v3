@@ -1587,6 +1587,36 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - **처리 작업** `scripts/ops/data_jobs/analysis_requests.py`: 만료 표시 → 다음 요청(`RUNNING` 잔여 먼저, 그다음 오래된 `QUEUED`)을 잡아 `RUNNING` → `write_deep_sections`(결과를 만들고 저장하는 **유일한 자리** — 지금은 배치와 같은 생산자 `analyze_once`/`analyze_us_once` 가 종목분석 정본을 쓰고 그 종목만 `company_analysis_scores` 를 다시 계산; 심층 구획이 새 저장소로 옮겨 가면 이 함수만 바뀐다) → `DONE`(+ 분석 id) / `FAILED`(+ 사용자 말 사유). 빈 대기열은 `worker` 행만 쓰고 로그 없이 끝난다.
 - **화면**(종목분석 머리 한 줄): 서버가 `needs_request` 이고 요청 전이면 저절로 한 번 요청(세션 안 같은 종목 중복 없음 · 실패 뒤에는 저절로 다시 보내지 않음) → "분석 생성 중 · 대기 N번째"(처리 작업이 3분 넘게 확인되지 않으면 서버 사유 덧붙임) / "분석 생성 중 · 시작 hh:mm" → `DONE` 이 되면 개요·탭 모델을 다시 받는다. 실패 = "분석 생성 실패 — 사유" + [다시 요청]. 대기·진행 중에는 3초마다 다시 묻는다(보이지 않는 탭은 쉼).
 
+### 19.2 종목 종합 전망 `ui.instrument_outlook.v1` (2026-09-28 대표님 지시)
+
+대표님(2026-09-28 22시): "데스크가 보여 주는 게 자동매매에 참고되는 데이터와 전혀 다른 내용이 아니라 원천은 같도록, 하지만 그걸 해석하고 자연어로. 종목을 검색하면 자체 시나리오 생성 알고리즘을 그 종목에 대입해 바로 시나리오 산출 — 차트 패턴, 가능한 시나리오, 단기·스윙·중장기, 스윙/단타 유불리, 꿀종목 — 요약에 다 들어가야".
+
+| 주소 | 답 |
+|---|---|
+| `GET /api/v1/instrument/outlook?market=KR\|US&symbol=` | `ui.instrument_outlook.v1`(`source.kind = COMPOSITE`) — 요청 때 계산, 읽기 전용(`read_only`), `Cache-Control: no-store` |
+| `POST /api/v1/instrument/outlook/summary` `{market, symbol}` | 같은 모델 + `answer`: `CREATED`(202 — 이 사실 묶음의 요약 요청 한 행) · `MERGED`(같은 묶음 대기·진행 중) · `EXISTS`(이미 만든 요약) — §19.1 과 같은 헤더 검사(Origin · JSON · `X-Desk-Token`) · 분당 20회 · 대기 30건 |
+
+**같은 함수·같은 lake 완료 봉**(`rust/stock-host/src/surface_http/outlook.rs`):
+- 봉 = 러너 부트 백필(`LakeDailyBackfill`, 배포 `daily_history`)로 그 종목 + 시장 기준지수(`derivations.benchmarks`)를 한 번에 — `scenario.rs` `history_with`. 캐시 키 = 배포 sha256 · 활성 패키지 revision · 시장 날짜 · 기준지수 · 시장 `D1` 월 파티션 전부의 `CURRENT` 세대(새 커밋이면 다시 읽음, 최대 48종목).
+- `s04` = `scenario::answer_over` — `ui.scenario_request.v1` 의 `data` 와 같은 바이트(같은 봉이면 두 주소가 다를 수 없다).
+- 패턴 = 추세 템플릿(`accumulate::chart::trend_facts` — `trend_template` 가 비교한 합을 그대로 싣는 커널 함수, 판정은 정수 비교 그대로) · 80거래일 박스(`base_box`) · 52주 범위(같은 252봉 창) · 돌파 검출기(=`s04.detection·detectors`) · 겹침 지지/저항 구간(=`s04.levels`).
+- 모아가기/꿀종목 = `derive_acc::market_direction`(기준지수 게이트) · `derive_acc::chart_of`(④) · `accumulate::evaluate`·`thesis`(admissible `acc_inputs.v1` 스냅샷, 판정일 = 시장 날짜, 직전 거래일 = 달력 `walk`) — 러너 `HIDDEN_GEM.GRADE`·`THESIS.INVALIDATION` 과 같은 호출. 스냅샷이 없으면 ①~③ `UNKNOWN`·등급 없음·`NOT_READY`(④는 봉으로 판정).
+- 지평 점수 = 종목분석 페이지의 읽기(`overview::read` → `company_analysis_scores.v1`). 페이지는 1단 가격을 얹은 문서 id(`<심층>+universe:…`)로 점수 판본을 대조해 대부분 종목에서 점수가 숨는다 — 전망은 점수를 계산한 심층 분석 id(`stage1.deep_analysis_id`)로 읽고 `analysis_basis: DEEP_ANALYSIS` 와 그 `pit_cutoff`·`stale`(20시간 초과)을 적는다.
+
+**규칙표(판본 — 답의 `rules` 에 전문)**: 새 가중·새 점수 없음, 커널 판정의 조합만.
+- `outlook.pattern.v1` — 성립하는 것 전부 `tags`, 대표 `code` = 우선순위 `BREAKOUT_LIVE`(5거래일 생존 돌파) > `BOX_BASE`(④ⓑ) > `TREND_TEMPLATE`(④ⓐ 3항목) > `NO_PATTERN`(판정됐으나 없음) · `NOT_READY`(일봉 부족).
+- `outlook.horizon_compare.v1` — `SCORED` 지평 < 2 → `NO_JUDGMENT/INSUFFICIENT_HORIZONS` · 1위 − 2위 < 10점(생산자 등급 폭 20점의 절반) → `NO_JUDGMENT/TIE` · ≥ 10점 → `FAVORED`(1위). 경계 골든: 10.0 유리 · 9.9 동점 · 70.3−60.3 부동소수 잡음은 유리.
+- `outlook.acc_eligibility.v1` — 시장 방향 게이트 ∧ 꿀종목 A ∧ 논지 유지(3값 논리곱) = STRATEGY §7-2 편입 자격(SWING 승격 경로는 생산자 없음 — 보지 않음).
+
+**모델**: `market · symbol · instrument · name · read_only · runner{tracked} · status(READY|PARTIAL|NOT_READY) · status_reason · basis{bars:"LAKE_COMPLETED_D1", d1_count, last_trade_date, last_close, expected_session(직전 거래일), fresh, stale_reason, benchmark, decision_date, evaluated_at, cache(HIT|MISS)} · conclusions{pattern{code, tags, detector}, scenario{s04{status, code, state}, acc{code}}, horizon{rule, code, reason_code, favored, top, second, lead, lead_min, reason}, hidden_gem{code(GRADE_A|B|C|UNDECIDED|NOT_READY), grade, chart, met}} · pattern{trend_template{evaluated, verdict, items[{key(ALIGNED|RISING|NEAR_HIGH), verdict, rule, values}]}, box{verdict, reason, rule, rectangle}, week52{high, low, close, position_pct}, breakout, levels} · s04(=ui.scenario_request.v1 data) · acc{package, market_gate{benchmark, verdict, close, sma50, sma200, as_of}, hidden_gem{snapshot, listed, decision_date, conditions[{no, key, label, verdict, notes}], met, unknown, grade, at_least_three}, thesis{invalidated, reason, notes}, eligibility{rule, verdict, parts}, tranche_rule} · horizons{scores[], pit_cutoff, age_hours, stale, analysis_basis, compare} · rules · facts[{id, group, text, as_of, source}] · facts_digest · summary · csrf_token · answer`.
+- `facts[]` = 사람과 LLM 이 읽는 사실 문장(원시 코드 없음 — 코드는 구조 필드에만), `facts_digest` = sha256(사실 · 규칙 판본 · `outlook.facts.v1`) — 요청 시각 제외.
+
+**AI 요약**(`summary`): 대기열·저장 = SQLite `data/state/outlook_summaries.sqlite`(`outlook_summaries.v1`, WAL — 표 `requests`(요청 행이 사실 묶음 자체를 들고 감) · `summaries`(종목×digest×프롬프트 판본, 종목당 20개 유지) · `worker`). Rust `DDL` = 작업 `DDL`(테스트가 대조). 처리 = `scripts/ops/data_jobs/outlook_summaries.py`(요청형, `data-job.cmd outlook_summaries --watch-seconds 55` 를 1분마다) → `stockbot/analysis/outlook_summary.py`(`outlook-summary-v1`): 로컬 Ollama(`llm_runtime.OllamaSession` — 첫 호출에 적재·작업 끝에 내림·전역 잠금), 스키마 강제 JSON, 3~5문단 주제 순서 고정(차트 패턴 → 가능한 시나리오 → 관점별 유불리 → 꿀종목 여부 → 확인할 것), **문장마다** `fact_ids`(목록 밖 id 폐기), 문단은 자기 주제 무리의 사실을 인용, 두 자리 이상 수는 그 문장이 인용한 사실 글에 있어야 함, 권유 어휘·영문 코드 금지 — 위반이면 답 전체 폐기 → 한 번 사유를 알려 재질문 → 그래도면 `LLM_UNAVAILABLE` + 사유(템플릿 문장 없음). authority `EXPLANATION_ONLY`. 같은 digest 가 이미 있으면 모델을 부르지 않는다. `summary{status(NONE|QUEUED|RUNNING|READY|FAILED|LLM_UNAVAILABLE|UNAVAILABLE), facts_digest, paragraphs[{topic, label, sentences[{text, fact_ids}]}], caveats, model, prompt_revision, generated_at, elapsed_ms, request, worker, blank_reason}` — GET 은 현재 digest 의 요약만 읽는다(다른 묶음 요약은 보이지 않음).
+
+**화면**: 종목분석 종합 탭 "종목 요약" 맨 위 = 한 줄 결론 4행(차트 패턴 · 시나리오 · 관점 · 꿀종목 — 서버 코드를 사전 `outlook*` 로 옮김) → AI 요약(문장 올리면 인용 사실 원문, 생성 중·실패 사유·[다시 요청]) → [근거 펼치기](추세 템플릿 항목 · 박스 · 52주 · S04 시나리오(`ScenarioRequestView`) · 게이트 · 꿀종목 4조건 · 편입 자격 · 지평 점수 · 규칙표 · 사실 원문) → 기존 지표 요약. 요약이 없으면(NONE) 세션당 digest 마다 한 번 저절로 요청. 시장 후보 카드 머리 · 종목 빠른 보기에 한 줄(`OutlookLine` — 요청하지 않음, 요약 있으면 첫 문장). 390·360px 가로 넘침 0(CDP 실측).
+
+**실측**(2026-09-28, 릴리스 빌드, 운영 lake·러너 DB 읽기 전용, 격리 서버·격리 배포 사본): 첫 요청(캐시 미스) 국장 10종목 p50 468–749 ms · p95 614–1,003 ms(두 회차), 미장 p50 843–855 ms · p95 905–948 ms; 같은 세대 반복(캐시) p50 19–32 ms · p95 36–43 ms. 요약(gemma4:12b): 적재 포함 첫 종목 43–55 s, 이어지는 종목 28–33 s, 모델 7.5 GB 전부 VRAM · GPU 사용 최고 8.1–9.2 GB · 호스트 프로세스 1.1–1.7 GB.
+
 ## 20 단계 6 계약 — 계좌(Toss 실계좌) · 시스템 데이터·로그 · 스택 가동 판정 (정본: 이 절 · 2026-09-26)
 
 > 끝 조건(§13 단계 6): 계좌 5초 폴링 제거 · 시스템 36초 경로 제거. 세 모델 모두 임포터 틱(기본 1초)에 **바뀐 파일만** 다시 읽어 물질화하고, 내용이 바뀔 때만 게시·`/ws/v1` invalidate 한다 — 화면은 주기 조회를 하지 않는다(§14 의 스트림 끊김 대비 15초 재조회만 남는다). 요청 때 조립 0. §14 규칙(봉투 · 약한 ETag · RFC3339 UTC · `null` + `blank_reason` · 압축 · 127.0.0.1 · GET 전용 · 1MB 상한)을 상속한다. 쓰기·브로커 호출·env 파일 읽기 0.

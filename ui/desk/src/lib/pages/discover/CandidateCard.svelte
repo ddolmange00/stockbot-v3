@@ -24,6 +24,7 @@
   import Mark from '../../widgets/state/Mark.svelte';
   import Term from '../../widgets/Term.svelte';
   import CandleChart, { type Level } from '../analysis/CandleChart.svelte';
+  import OutlookLine from '../analysis/OutlookLine.svelte';
   import { InstrumentQuery } from '../analysis/query.svelte';
   import { DetailQuery } from './detail.svelte';
   import ScenarioRequestView from './ScenarioRequestView.svelte';
@@ -136,6 +137,8 @@
     </div>
     {#if onclose}<button type="button" class="close" onclick={onclose} aria-label="정보 카드 닫기">닫기</button>{/if}
   </header>
+
+  {#if symbol}<OutlookLine {market} {symbol} />{/if}
 
   <!-- (a) 왜 후보에 올랐나 -->
   <section class="sec" aria-labelledby="why-{symbol}">

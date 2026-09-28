@@ -513,7 +513,7 @@ function parseZone(value: unknown, path: string): Zone {
   };
 }
 
-function parseScenarioRequest(value: unknown, path: string): ScenarioRequest {
+export function parseScenarioRequest(value: unknown, path: string): ScenarioRequest {
   const o = obj(value, path);
   const ro = obj(has(o, 'read_only', path), `${path}.read_only`);
   const runner = obj(has(o, 'runner', path), `${path}.runner`);

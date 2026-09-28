@@ -202,7 +202,21 @@ export type Domain =
   | 'macroIndicator'
   // P-08 지수 팝오버(2026-09-28) — ui.index_strip.v1 항목 `kind` · `session` — 실응답에 나온 코드
   | 'indexKind'
-  | 'indexSession';
+  | 'indexSession'
+  // §19.2 종목 종합 전망(ui.instrument_outlook.v1, 2026-09-28) — 서버 규칙표 결과 코드·사실 출처만
+  | 'outlookStatus'
+  | 'outlookPattern'
+  | 'outlookHorizon'
+  | 'outlookHorizonReason'
+  | 'outlookGem'
+  | 'outlookAcc'
+  | 'outlookVerdict'
+  | 'outlookGate'
+  | 'outlookTrend'
+  | 'outlookSummary'
+  | 'outlookTopic'
+  | 'outlookSource'
+  | 'outlookBasis';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -2054,6 +2068,87 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   indexSession: {
     OPEN: '거래 중',
     CLOSED: '거래 닫힘',
+  },
+  /** §19.2 전망 상태 — PARTIAL = 일봉이 직전 거래일보다 오래됐거나 S04 판정 불가. */
+  outlookStatus: {
+    READY: '최신',
+    PARTIAL: '일부만',
+    NOT_READY: '판정 불가',
+  },
+  /** `outlook.pattern.v1` 대표 코드(돌파 → 박스 → 추세 템플릿 순). */
+  outlookPattern: {
+    BREAKOUT_LIVE: '최근 돌파',
+    BOX_BASE: '박스권 베이스',
+    TREND_TEMPLATE: '상승 추세(정배열)',
+    NO_PATTERN: '뚜렷한 패턴 없음',
+    NOT_READY: '일봉 부족 — 판정 불가',
+  },
+  /** `outlook.horizon_compare.v1` — 저장 지평 점수 비교(1·2위 차이 10점 이상일 때만). */
+  outlookHorizon: {
+    FAVORED: '상대적으로 유리',
+    NO_JUDGMENT: '판단 없음',
+    NOT_READY: '점수 없음',
+  },
+  outlookHorizonReason: {
+    TIE: '점수 차이가 작음(동점권)',
+    INSUFFICIENT_HORIZONS: '점수가 난 관점이 하나 이하',
+  },
+  /** 꿀종목(HIDDEN_GEM) 등급 — 러너 커널 등급 그대로. */
+  outlookGem: {
+    GRADE_A: '꿀종목 A',
+    GRADE_B: '꿀종목 B',
+    GRADE_C: '꿀종목 아님(C)',
+    UNDECIDED: '꿀종목 등급 미정',
+    NOT_READY: '꿀종목 판정 불가',
+  },
+  /** `outlook.acc_eligibility.v1` — 모아가기 신규 편입 자격(게이트 ∧ 등급 A ∧ 논지 유지). */
+  outlookAcc: {
+    MET: '모아가기 편입 자격 있음',
+    NOT_MET: '모아가기 편입 자격 없음',
+    UNKNOWN: '모아가기 편입 판정 불가',
+  },
+  outlookVerdict: {
+    MET: '충족',
+    NOT_MET: '미충족',
+    UNKNOWN: '판정 불가',
+  },
+  outlookGate: {
+    PASS: '통과',
+    FAIL: '미통과',
+  },
+  outlookTrend: {
+    ALIGNED: '이동평균 정배열(50 > 150 > 200)',
+    RISING: '200일선 상승(22거래일 전 대비)',
+    NEAR_HIGH: '52주 고가 −25% 이내',
+  },
+  outlookSummary: {
+    NONE: '요약 없음',
+    QUEUED: '요약 생성 대기',
+    RUNNING: '요약 생성 중',
+    READY: 'AI 요약',
+    FAILED: '요약 실패',
+    LLM_UNAVAILABLE: '로컬 AI 요약 불가',
+    UNAVAILABLE: '요약 저장소를 읽지 못함',
+  },
+  outlookTopic: {
+    PATTERN: '차트 패턴',
+    SCENARIO: '가능한 시나리오',
+    HORIZON: '관점별 유불리',
+    HIDDEN_GEM: '꿀종목 여부',
+    WATCH: '확인할 것',
+  },
+  outlookSource: {
+    LAKE_D1: 'lake 완료 일봉',
+    RUNNER_KERNEL: '러너 판정 커널',
+    S04_PACKAGE: 'S04 전략 패키지',
+    ACC_INPUTS: '꿀종목 입력 스냅샷',
+    HORIZON_SCORES: '저장 지평 점수',
+    RULE: '전망 규칙표',
+    STRATEGY_CANON: '전략 정본',
+  },
+  outlookBasis: {
+    ANALYSIS: '종목분석 정본 기준',
+    DEEP_ANALYSIS: '심층 종목분석 기준',
   },
 };
 

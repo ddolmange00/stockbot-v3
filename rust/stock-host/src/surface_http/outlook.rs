@@ -18,11 +18,11 @@
 //!
 //! | block | runner | here |
 //! |---|---|---|
-//! | bars | the boot backfill over `daily_history` (`LakeDailyBackfill`) | the same, for the instrument and its market's benchmark ([`scenario::history_with`]), cached per lake `D1` generation set |
-//! | `s04` | `STRUCTURE.BREAKOUT` + `swing_v1` | [`scenario::answer_over`] — byte for byte the `ui.scenario_request.v1` data for the same bars |
+//! | bars | the boot backfill over `daily_history` (`LakeDailyBackfill`) | the same, for the instrument and its market's benchmark (`scenario::history_with`), cached per lake `D1` generation set |
+//! | `s04` | `STRUCTURE.BREAKOUT` + `swing_v1` | `scenario::answer_over` — byte for byte the `ui.scenario_request.v1` data for the same bars |
 //! | trend template · box | `derive_acc.rs` ④ (`chart_condition`) | `accumulate::chart::trend_facts` (the values `trend_template` compares) and `base_box` |
 //! | `BENCHMARK.MA50_MA200` | `derive_acc::market_direction` over the benchmark lane | the same call, same lane |
-//! | `HIDDEN_GEM.GRADE` · `THESIS.INVALIDATION` | `accumulate::evaluate` / `thesis` over the admissible `acc_inputs.v1` snapshot, ④ from `chart_of`, decision day = market-local date and the calendar's previous session | the same calls ([`derive_acc::chart_of`], [`derive_acc::walk`]) |
+//! | `HIDDEN_GEM.GRADE` · `THESIS.INVALIDATION` | `accumulate::evaluate` / `thesis` over the admissible `acc_inputs.v1` snapshot, ④ from `chart_of`, decision day = market-local date and the calendar's previous session | the same calls (`derive_acc::chart_of`, `derive_acc::walk`) |
 //! | horizon scores | `company_analysis_scores.v1` (`analysis_scores.py`) | read through `overview::read` — the page's own read, the analysis-revision gate included |
 //!
 //! # Facts and their digest
@@ -699,20 +699,20 @@ fn breakout_facts(s04: &Value, facts: &mut Facts, as_of: Option<&str>) {
     );
 }
 
-/// A detector reason code in words (the kernels' own codes).
+/// A detector reason code in words — the desk glossary's `detectorReason` words, so a code reads the same everywhere.
 fn reason_word(code: &str) -> &str {
     match code {
-        "below_52w_proximity" => "52주 고가 1% 이내 아님",
-        "not_bullish_close" => "양봉 마감 아님",
-        "base_too_wide" => "베이스 종가 변동계수 6% 이상",
-        "volume_insufficient" => "거래량이 직전 평균의 2배 미만",
-        "too_few_top_touches" => "상단 레일 터치 2회 미만",
-        "too_few_bottom_touches" => "하단 레일 터치 2회 미만",
-        "box_too_narrow" => "박스 폭 4% 미만",
-        "box_too_wide" => "박스 폭 35% 초과",
-        "touches_not_alternating" => "고저 터치 교대 아님",
-        "close_below_trend" => "종가가 50일선 아래",
-        "no_breakout" => "상단 돌파 없음",
+        "below_52w_proximity" => "52주 고가의 99% 미만",
+        "not_bullish_close" => "양봉 아님",
+        "base_too_wide" => "직전 30일 변동 6% 이상(베이스 넓음)",
+        "volume_insufficient" => "거래량이 20일 평균의 2배 미만",
+        "too_few_top_touches" => "상단 터치 부족",
+        "too_few_bottom_touches" => "하단 터치 부족",
+        "box_too_narrow" => "박스 폭 너무 좁음",
+        "box_too_wide" => "박스 폭 너무 넓음",
+        "touches_not_alternating" => "상·하단 터치가 번갈지 않음",
+        "close_below_trend" => "종가가 추세 이평 아래",
+        "no_breakout" => "상단 확인선(+0.5%) 미돌파",
         other => other,
     }
 }
@@ -756,7 +756,6 @@ fn level_facts(s04: &Value, facts: &mut Facts, as_of: Option<&str>) {
 
 fn s04_facts(s04: &Value, facts: &mut Facts, as_of: Option<&str>) {
     let verdict = s04.get("verdict").cloned().unwrap_or(Value::Null);
-    let code = str_of(&verdict, "code").unwrap_or("—");
     let reason = str_of(&verdict, "reason").unwrap_or("—");
     let text = match (
         str_of(s04, "status"),
@@ -782,8 +781,8 @@ fn s04_facts(s04: &Value, facts: &mut Facts, as_of: Option<&str>) {
                 _ => "—",
             }
         ),
-        (Some("NOT_READY"), _) => format!("S04 스윙 돌파 시나리오 판정 불가({code}) — {reason}"),
-        _ => format!("S04 스윙 돌파 시나리오 불성립({code}) — {reason}"),
+        (Some("NOT_READY"), _) => format!("S04 스윙 돌파 시나리오 판정 불가 — {reason}"),
+        _ => format!("S04 스윙 돌파 시나리오 불성립 — {reason}"),
     };
     facts.push("scenario.s04", "scenario", text, as_of, "S04_PACKAGE");
 }
@@ -1058,12 +1057,13 @@ fn acc_block(core: AccCore<'_>, facts: &mut Facts, files: &mut Vec<SourceFile>) 
         "gem.grade",
         "gem",
         match grade {
-            Some(g) => format!("꿀종목(HIDDEN_GEM) 등급 {g} — 4조건 중 충족 {}개", gem.get("met").map_or("—".into(), Value::to_string)),
+            Some(g) => format!("꿀종목 등급 {g} — 4조건 중 충족 {}개", gem.get("met").map_or("—".into(), Value::to_string)),
             None if gem_code == "UNDECIDED" => format!(
                 "꿀종목 등급 미정 — 충족 {}개 · 판정 불가 {}개(판정 불가 조건이 등급을 바꿀 수 있어 게시하지 않음)",
                 gem.get("met").map_or("—".into(), Value::to_string),
                 gem.get("unknown").map_or("—".into(), Value::to_string)
             ),
+            None if snapshot.is_none() => "꿀종목 등급 판정 불가 — 꿀종목 입력 스냅샷(재무·소외·촉매 자료)이 아직 없어 ①~③을 판정할 수 없음, 러너도 등급을 게시하지 않음".to_string(),
             None => format!("꿀종목 등급 판정 불가 — {}", str_of(&gem, "blank_reason").unwrap_or("—")),
         },
         str_of(&gem, "decision_date"),
@@ -1085,7 +1085,7 @@ fn acc_block(core: AccCore<'_>, facts: &mut Facts, files: &mut Vec<SourceFile>) 
         "acc.eligibility",
         "acc",
         format!(
-            "ACCUMULATE(모아가기) 신규 편입 자격 {} — 시장 게이트 {} · 등급 A {} · 논지 유지 {} (SWING 승격 경로는 생산자 없음 — 평가 안 함)",
+            "모아가기 신규 편입 자격 {} — 시장 방향 게이트 {} · 꿀종목 등급 A {} · 논지 유지 {} (스윙에서 모아가기로 넘기는 승격 경로는 판정 생산자가 없어 보지 않음)",
             say_verdict(eligibility),
             say_verdict(gate_verdict),
             say_verdict(grade_verdict),
@@ -1106,7 +1106,7 @@ fn acc_block(core: AccCore<'_>, facts: &mut Facts, files: &mut Vec<SourceFile>) 
     facts.push(
         "acc.tranche_rule",
         "acc",
-        "ACCUMULATE 규칙: 12회차 균등 분할, 한 거래주에 한 회차, 등급 A 1.5배·B 1.0배, 종목별 가격 손절 없음, 논지 무효 시 청산 (STRATEGY §7-2)",
+        "모아가기 규칙: 12회차 균등 분할, 한 거래주에 한 회차, 등급 A 1.5배·B 1.0배, 종목별 가격 손절 없음, 논지 무효 시 청산 (STRATEGY §7-2)",
         None,
         "STRATEGY_CANON",
     );
@@ -1282,19 +1282,24 @@ fn horizon_block(
                     coverage.map_or("—".into(), |c| num(c * 100.0, 0)),
                     axes_text.join(" · ")
                 ),
+                // The missing-evidence and gate codes stay in `scores[]` (the
+                // desk names them); the sentence carries counts only.
                 _ => format!(
-                    "{word} 지평 점수 없음({}) — 근거 충족률 {}%{}{}",
+                    "{word} 지평 점수 없음({}) — 근거 충족률 {}%(필요 {}%){}",
                     status_word(status),
                     coverage.map_or("—".into(), |c| num(c * 100.0, 0)),
-                    if missing.is_empty() {
+                    score
+                        .and_then(|s| s.get("minimum_coverage"))
+                        .and_then(Value::as_f64)
+                        .map_or("—".into(), |c| num(c * 100.0, 0)),
+                    if missing.is_empty() && gates.is_empty() {
                         String::new()
                     } else {
-                        format!(" · 빠진 근거 {}", missing.join(", "))
-                    },
-                    if gates.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · 조건 {}", gates.join(", "))
+                        format!(
+                            " · 빠진 근거 {}개 · 충족 안 된 조건 {}개",
+                            missing.len(),
+                            gates.len()
+                        )
                     }
                 ),
             },
@@ -1314,13 +1319,13 @@ fn horizon_block(
         "horizon",
         match str_of(&compare, "code") {
             Some("FAVORED") => format!(
-                "지평 비교 규칙({HORIZON_RULE}): {} 점수가 {} 보다 {}점 높아 상대적으로 유리 (차이 {HORIZON_LEAD_MIN}점 이상일 때만 판정)",
+                "지평 비교 규칙: {} 점수가 {} 보다 {}점 높아 상대적으로 유리 (차이 {HORIZON_LEAD_MIN}점 이상일 때만 판정)",
                 horizon_word(str_of(&compare, "favored").unwrap_or("")),
                 horizon_word(str_of(&compare, "second").unwrap_or("")),
                 compare.get("lead").and_then(Value::as_f64).map_or("—".into(), |l| num(l, 1))
             ),
             _ => format!(
-                "지평 비교 규칙({HORIZON_RULE}): 판단 없음 — {}",
+                "지평 비교 규칙: 판단 없음 — {}",
                 str_of(&compare, "reason").unwrap_or("—")
             ),
         },
@@ -1550,7 +1555,7 @@ pub struct Inputs<'a> {
 }
 
 /// `ui.instrument_outlook.v1` `data` and its files for one instrument at
-/// `now_ns` (without the summary block — [`with_summary`] adds it).
+/// `now_ns` (without the summary block — `with_summary` adds it).
 pub fn outlook(
     inputs: &Inputs<'_>,
     inst: &analysis::Instrument,
@@ -1777,7 +1782,7 @@ pub fn outlook(
     facts.push(
         "policy.intraday",
         "policy",
-        "봇의 매매 전략은 스윙(S04)과 모아가기(ACCUMULATE)뿐 — 단타 전략은 정본에서 폐기됨(STRATEGY §3-2b), 단타 지평 점수는 연구용 참고",
+        "봇의 매매 전략은 스윙(S04)과 모아가기뿐 — 단타 전략은 정본에서 폐기됨(STRATEGY §3-2b), 단타 지평 점수는 연구용 참고",
         None,
         "STRATEGY_CANON",
     );
