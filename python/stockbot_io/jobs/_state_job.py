@@ -19,6 +19,7 @@ Contract every such job keeps (`python/stockbot_io/README.md` 경계):
 from __future__ import annotations
 
 import contextlib
+import re
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
@@ -48,8 +49,13 @@ def read_env_file(path: Path, names: Sequence[str]) -> dict[str, str]:
         if key not in wanted:
             continue
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
+        if value[:1] in ("'", '"') and value.find(value[0], 1) > 0:
+            # A quoted value ends at its closing quote; anything after it is a comment.
+            value = value[1 : value.find(value[0], 1)]
+        else:
+            # dotenv: an unquoted value ends where whitespace + `#` starts a trailing comment
+            # (the key sent with its comment attached is what DART refused as status 100).
+            value = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
         found[key] = value
     return found
 

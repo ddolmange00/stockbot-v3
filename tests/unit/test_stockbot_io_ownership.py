@@ -420,3 +420,16 @@ def test_parsers_and_rules():
     assert us_importance("FORM4", ["A", "F"])[0] == "INFO"
     assert us_importance("FORM4", [])[0] is None
     assert us_importance("SC13D", [])[0] == "HIGH"
+
+
+def test_env_file_value_drops_a_trailing_comment(tmp_path):
+    # trade.env carried `DART_API_KEY=<key>  # 메모`; the key was sent with its comment and
+    # DART answered status 100 (2026-09-27..28, ingest_ownership / ingest_acc_inputs KR).
+    from stockbot_io.jobs._state_job import read_env_file
+
+    env = tmp_path / "x.env"
+    env.write_text(
+        "A=abc123  # 메모\nB='q # kept' # note\nC=tok#en\nD=\"x\"\nE=plain\n", encoding="utf-8"
+    )
+    got = read_env_file(env, ["A", "B", "C", "D", "E"])
+    assert got == {"A": "abc123", "B": "q # kept", "C": "tok#en", "D": "x", "E": "plain"}
