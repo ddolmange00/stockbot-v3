@@ -11,7 +11,6 @@
  */
 import { parseScenarioRequest, type ScenarioRequestEnvelope } from './candidateDetail';
 import {
-  ContractError,
   has,
   intOrNull,
   list,
@@ -25,6 +24,8 @@ import {
   type Envelope,
   type Obj,
 } from './guard';
+import { requestJson, type Result } from './http';
+import { HEAVY_REQUEST_TIMEOUT_MS } from './protocol';
 
 export const OUTLOOK_SCHEMA = 'ui.instrument_outlook.v1' as const;
 export const OUTLOOK_STATUSES = ['READY', 'PARTIAL', 'NOT_READY'] as const;
@@ -359,37 +360,10 @@ export function parseOutlook(raw: unknown): OutlookEnvelope {
 
 // ─────────────────────────────── 요청 ───────────────────────────────
 
-export interface RequestError {
-  status: number;
-  code: string;
-  message: string;
-}
+export type { RequestError, Result } from './http';
 
-export type Result<T> = { ok: true; value: T; status: number } | { ok: false; error: RequestError };
-
-async function readError(res: Response): Promise<RequestError> {
-  try {
-    const body = obj(await res.json(), '$') as Obj;
-    return { status: res.status, code: String(body.error_code ?? res.status), message: String(body.error ?? res.statusText) };
-  } catch {
-    return { status: res.status, code: String(res.status), message: res.statusText || '응답 본문 없음' };
-  }
-}
-
-async function call(url: string, init: RequestInit, timeoutMs: number): Promise<Result<OutlookEnvelope>> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...init, signal: ctrl.signal, cache: 'no-store', credentials: 'same-origin' });
-    if (!res.ok) return { ok: false, error: await readError(res) };
-    return { ok: true, value: parseOutlook(await res.json()), status: res.status };
-  } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    const code = ctrl.signal.aborted ? 'TIMEOUT' : e instanceof ContractError ? 'CONTRACT' : 'NETWORK';
-    return { ok: false, error: { status: 0, code, message } };
-  } finally {
-    clearTimeout(timer);
-  }
+function call(url: string, init: RequestInit, timeoutMs: number): Promise<Result<OutlookEnvelope>> {
+  return requestJson(url, init, parseOutlook, { timeoutMs });
 }
 
 export function outlookPath(m: 'KR' | 'US', symbol: string): string {
@@ -398,7 +372,7 @@ export function outlookPath(m: 'KR' | 'US', symbol: string): string {
 
 /** 전망 한 번(첫 요청은 lake 일봉을 읽어 0.5~1초, 같은 세대면 수십 ms). */
 export function fetchOutlook(m: 'KR' | 'US', symbol: string): Promise<Result<OutlookEnvelope>> {
-  return call(outlookPath(m, symbol), { method: 'GET' }, 20_000);
+  return call(outlookPath(m, symbol), { method: 'GET' }, HEAVY_REQUEST_TIMEOUT_MS);
 }
 
 /** 이 사실 묶음의 AI 요약을 요청한다(같은 묶음이 이미 있거나 진행 중이면 서버가 합친다). */
@@ -410,6 +384,6 @@ export function postOutlookSummary(token: string, m: 'KR' | 'US', symbol: string
       headers: { 'Content-Type': 'application/json', 'X-Desk-Token': token },
       body: JSON.stringify({ market: m, symbol }),
     },
-    20_000,
+    HEAVY_REQUEST_TIMEOUT_MS,
   );
 }

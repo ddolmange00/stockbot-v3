@@ -2,13 +2,16 @@
   /**
    * 피드 행 골격 — 행 = 시각·유형·출처 줄 · 제목 · 해석 한 줄(4단) · 종목 칩. 행 높이 = --feed-row-h.
    */
+  import LoadingNote from '../state/LoadingNote.svelte';
   import Skeleton from '../state/Skeleton.svelte';
 
-  let { rows }: { rows: number } = $props();
+  let { rows, label = null, since = null }: { rows: number; label?: string | null; since?: number | null } = $props();
 
   const slots = $derived(Array.from({ length: rows }, (_, i) => i));
 </script>
 
+<div class="skw">
+  <LoadingNote {label} {since} overlay />
 <ul class="feed" aria-hidden="true">
   {#each slots as i (i)}
     <li class="item">
@@ -19,8 +22,14 @@
     </li>
   {/each}
 </ul>
+</div>
 
 <style>
+  .skw {
+    position: relative;
+    min-width: 0;
+  }
+
   .feed {
     display: grid;
   }

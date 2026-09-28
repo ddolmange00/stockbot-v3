@@ -9,7 +9,7 @@
   import { now } from '../../now.svelte';
   import Drawer from '../../shell/Drawer.svelte';
   import type { OverlayEntry } from '../../shell/overlay.svelte';
-  import Skeleton from '../../widgets/state/Skeleton.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
 
   let { entry, source, id }: { entry: OverlayEntry; source: 'knowledge' | 'library'; id: string } = $props();
@@ -25,7 +25,7 @@
 <Drawer {entry} {title}>
   {#snippet subtitle()}{source === 'library' ? '자료실 기록' : '지식 항목'} · <span class="mono">{id.slice(0, 16)}</span>{/snippet}
   {#if !loaded}
-    <Skeleton width="100%" height="120px" />
+    <SkLines lines={5} label="자료" />
   {:else if record}
     <dl>
       <div><dt>종류</dt><dd><Term domain="docKind" code={record.doc_kind} />{#if record.doc_kind_reason}<span class="why"> — {record.doc_kind_reason}</span>{/if}</dd></div>

@@ -10,6 +10,7 @@
   import type { BotEnvelope, ChartEnvelope, ChartTf, OverviewBody } from '../../data/instrument';
   import type { FetchError } from '../../data/protocol';
   import { kstStamp } from '../../format';
+  import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -22,6 +23,9 @@
   import ScenarioCard from './ScenarioCard.svelte';
   import ScenarioOnDemand from './ScenarioOnDemand.svelte';
   import SummaryPanel from './SummaryPanel.svelte';
+  import SkFeed from '../../widgets/skeleton/SkFeed.svelte';
+  import SkKeyValues from '../../widgets/skeleton/SkKeyValues.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import { field, levelsOf, numberText, priceText, slotOfLevel } from './view';
 
   let {
@@ -32,6 +36,9 @@
     daily: dailyEnv,
     chartError,
     chartPending,
+    chartSince = null,
+    headPending = false,
+    headSince = null,
     tf,
     ontf,
     bot,
@@ -46,12 +53,18 @@
     daily: ChartEnvelope | null;
     chartError: FetchError | null;
     chartPending: boolean;
+    chartSince?: number | null;
+    /** 1단 분석(개요 조회)을 받는 중인가 · 보낸 시각 — 요약·공시·지표 자리의 진행 줄. */
+    headPending?: boolean;
+    headSince?: number | null;
     tf: ChartTf;
     ontf: (tf: ChartTf) => void;
     bot: BotEnvelope | null;
     newsHref: string;
     onchartretry: () => void;
   } = $props();
+
+  const SUMMARY_ROWS = ['추세', '가격 위치', '밸류에이션', '수익성 · 안정성', '성장', '수급', '핵심 레벨', '일정'];
 
   const b = $derived(bot?.data ?? null);
   const cards = $derived(b?.scenario_cards ?? []);
@@ -74,7 +87,13 @@
     <Section id="summary" eyebrow="SUMMARY" title="종목 요약">
       <OutlookPanel {market} {symbol} />
       <h3 class="sub">지표 요약 <span class="dim">— 생산자 값과 판정</span></h3>
-      <SummaryPanel {market} {body} chart={daily} />
+      {#if body}
+        <SummaryPanel {market} {body} chart={daily} />
+      {:else if headPending}
+        <SkKeyValues labels={SUMMARY_ROWS} label="1단 분석" since={headSince} />
+      {:else}
+        <SummaryPanel {market} {body} chart={daily} />
+      {/if}
     </Section>
 
     <Section id="chart" eyebrow="CHART" title="차트">
@@ -82,6 +101,7 @@
         env={chart}
         error={chartError}
         pending={chartPending}
+        since={chartSince}
         {levels}
         {marks}
         {tf}
@@ -96,8 +116,10 @@
     <Section id="filings" eyebrow="FILINGS" title="최근 공시" action={{ href: newsHref, label: body && body.disclosure_total > body.latest_disclosures.length ? `전체 ${body.disclosure_total}건 →` : '공시·뉴스 →' }}>
       {#if body}
         <DisclosureList items={body.latest_disclosures} {market} {symbol} />
+      {:else if headPending}
+        <SkFeed rows={3} label="공시" since={headSince} />
       {:else}
-        <p class="dim">분석 정본을 받는 중</p>
+        <p class="dim">분석 없음</p>
       {/if}
     </Section>
 
@@ -106,7 +128,7 @@
         <summary>근거 펼쳐 보기 — 지평 점수 · 슬리브 신호 · 사업 개요</summary>
         {#if body.horizon_scores}
           {@const hs = body.horizon_scores}
-          <h3 class="sub">지평 점수 <span class="dim">— 연구용 사전 점수(주문 입력 아님) · 지평끼리 합산하지 않음{#if hs.pit_cutoff} · 분석 기준 {kstStamp(hs.pit_cutoff, now.minute)}{/if}</span></h3>
+          <h3 class="sub">지평 점수 <span class="dim">— 연구용 사전 점수(주문 입력 아님) · 지평끼리 합산하지 않음{#if hs.analysis_basis} · {say('outlookBasis', hs.analysis_basis)}{/if}{#if hs.pit_cutoff} · 분석 기준 {kstStamp(hs.pit_cutoff, now.minute)}{/if}</span></h3>
           <dl class="read">
             {#each hs.scores as h (h.horizon)}
               <div>
@@ -145,12 +167,17 @@
     <Section id="metrics" eyebrow="METRICS" title="지표 판정">
       {#if body}
         <MetricsPanel evals={body.metric_evaluations} gap={metricGap} />
+      {:else if headPending}
+        <SkLines lines={8} since={headSince} />
       {:else}
-        <p class="dim">분석 정본을 받는 중</p>
+        <p class="dim">분석 없음</p>
       {/if}
     </Section>
 
     <Section id="levels" eyebrow="LEVELS" title="핵심 레벨">
+      {#if !daily && (chartPending || headPending)}
+        <SkKeyValues labels={['저항', '지지', '52주 고가', '52주 저가', '거래 집중 가격']} since={chartSince ?? headSince} />
+      {:else}
       <dl class="read">
         {#if ov?.swings}
           <div><dt>저항 · 가장 가까운 스윙 고점</dt><dd class="tnum" use:tip={ov.swings.resistance_blank_reason}>{priceText(ov.swings.resistance)}</dd></div>
@@ -175,6 +202,7 @@
         {/each}
       </dl>
       {#if !ov?.swings && field(tech, 'vp_poc') === null && !levels.length}<p class="dim">레벨 값 없음</p>{/if}
+      {/if}
       <p class="dim">
         스윙·52주 = lake 일봉{daily?.last_trade_date ? ` ${daily.last_trade_date}까지` : ''}{field(tech, 'vp_poc') !== null ? ' · 거래 집중·매물대 = 분석 정본 기술지표' : ''}
       </p>

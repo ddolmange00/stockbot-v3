@@ -14,6 +14,7 @@
   import Term from '../../widgets/Term.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import ScenarioRequestView from '../discover/ScenarioRequestView.svelte';
   import { OutlookTracker, summaryActive } from './outlook.svelte';
   import { horizonScoresText, outlookLines, ruleRowLabel, ruleTitle, trendValuesText } from './outlookView';
@@ -88,8 +89,9 @@
         {/each}
         {#if sum.caveats}<p class="para dim">{sum.caveats}</p>{/if}
         <p class="meta">AI 해설 — 문장마다 위 사실만 인용(올리면 원문) · 해설 전용, 매매 판단 아님{sum.model ? ` · 로컬 ${sum.model}` : ''}{sum.generated_at ? ` · ${kstStamp(sum.generated_at, now.minute)}` : ''}</p>
-      {:else if summaryActive(d)}
-        <p class="dim">AI 요약 {say('outlookSummary', sum?.status)} …{sum?.worker_silent && sum.worker_reason ? ` (${sum.worker_reason})` : ''}</p>
+      {:else if summaryActive(d) || t.busy}
+        <LoadingNote label="AI 요약" verb={sum?.status === 'QUEUED' ? '생성 대기' : t.busy && !summaryActive(d) ? '요청 보내는 중' : '생성 중'} detail={sum?.worker_silent ? (sum.worker_reason ?? '처리 작업 응답 없음') : null} since={t.summarySince} always />
+        <SkLines lines={3} />
       {:else if sum && (sum.status === 'FAILED' || sum.status === 'LLM_UNAVAILABLE' || sum.status === 'UNAVAILABLE')}
         <p class="dim">
           {say('outlookSummary', sum.status)} — {sum.blank_reason ?? '사유 없음'}
@@ -178,9 +180,9 @@
       </ol>
     </details>
   {:else if t.error}
-    <p class="dim">종합 전망을 받지 못함 — {t.error.message} <button type="button" class="ask" onclick={() => t.retry()}>다시</button></p>
+    <p class="dim">종합 전망을 받지 못함 — {t.error.message} <button type="button" class="ask" onclick={() => t.retry()} disabled={t.pending}>{t.pending ? '다시 받는 중…' : '다시'}</button></p>
   {:else}
-    <SkLines lines={4} />
+    <SkLines lines={4} label="종합 전망" since={t.since} />
   {/if}
 </div>
 

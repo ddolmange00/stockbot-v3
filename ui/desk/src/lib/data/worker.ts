@@ -61,6 +61,7 @@ import {
   DEMAND_TOPICS,
   FALLBACK_POLL_MS,
   HEALTH_POLL_MS,
+  ONE_SHOT_RETRIES,
   REQUEST_TIMEOUT_MS,
   SEARCH_PATH,
   STREAM_DOWN_CAUTION_MS,
@@ -640,12 +641,29 @@ const reportCache = new Map<string, { env: SessionReportEnvelope; etag: string |
 
 type OneShot<T> = { kind: 'ready'; value: T; etag: string | null } | { kind: 'error'; error: FetchError } | { kind: 'not-modified' };
 
-/** 요청 한 번(주제가 아닌 조회) — 재시도하지 않고 결과를 그대로 돌려준다(화면에 [다시 시도]). */
+/** 요청 한 번(주제가 아닌 조회) — 재시도 규칙은 `fetchOnce`(연결 실패·5xx 만 짧게), 나머지는 화면의 [다시 시도]. */
 /** 503 + `Retry-After`(리포트 파일을 지금 읽을 수 없음 — 경합, §15)는 그 시간만큼 기다려 다시 묻는다(짧은 대기만, 최대 2번). */
 const BUSY_RETRIES = 2;
 const BUSY_WAIT_MAX_MS = 5_000;
 
+/**
+ * 한 번 조회 — 연결 실패·5xx·408·429 는 `ONE_SHOT_RETRIES` 번까지 지수 백오프로 다시 묻는다(메인 스레드 `http.ts` 와 같은 규칙).
+ * 제한 시간 초과·404·그 밖 4xx·계약 불일치는 그대로 돌려준다(화면의 [다시]).
+ */
 async function fetchOnce<T>(path: string, parse: (raw: unknown) => T, etag: string | null): Promise<OneShot<T>> {
+  let got = await fetchOnceRaw(path, parse, etag);
+  for (let attempt = 1; attempt <= ONE_SHOT_RETRIES && got.kind === 'error' && oneShotRetryable(got.error); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, backoffDelay(attempt)));
+    got = await fetchOnceRaw(path, parse, etag);
+  }
+  return got;
+}
+
+function oneShotRetryable(error: FetchError): boolean {
+  return error.kind === 'network' || (error.kind === 'http' && error.status !== null && isRetryableStatus(error.status));
+}
+
+async function fetchOnceRaw<T>(path: string, parse: (raw: unknown) => T, etag: string | null): Promise<OneShot<T>> {
   const fail = (error: Omit<FetchError, 'retrying'>): OneShot<T> => ({ kind: 'error', error: { ...error, retrying: false } });
   try {
     const headers: Record<string, string> = { Accept: 'application/json' };

@@ -23,6 +23,7 @@
   import Tabbar from './lib/shell/Tabbar.svelte';
   import TopBar from './lib/shell/TopBar.svelte';
   import { readString, writeString } from './lib/storage';
+  import LoadingNote from './lib/widgets/state/LoadingNote.svelte';
   import Skeleton from './lib/widgets/state/Skeleton.svelte';
 
   type PageProps = { tab: string; market: string | null; symbol: string | null };
@@ -269,6 +270,7 @@
           </div>
           <div class="ps-intro"><Skeleton width="min(420px, 70%)" height="22px" /><Skeleton width="min(560px, 90%)" height="16px" /></div>
           <div class="skel-grid">
+            <LoadingNote label="화면" overlay />
             <Skeleton height="120px" radius="var(--r-panel)" />
             <Skeleton height="120px" radius="var(--r-panel)" />
             <Skeleton height="120px" radius="var(--r-panel)" />
@@ -381,6 +383,7 @@
   }
 
   .skel-grid {
+    position: relative;
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--gutter);

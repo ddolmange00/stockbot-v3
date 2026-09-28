@@ -8,7 +8,6 @@
  * - 이 모듈은 Worker 캐시를 거치지 않는다(쓰기와 그 영수증은 캐시 대상이 아니다).
  */
 import {
-  ContractError,
   blankReasonRequired,
   boolOrNull,
   fail,
@@ -24,8 +23,8 @@ import {
   strOrNull,
   timeOrNull,
   type Envelope,
-  type Obj,
 } from './guard';
+import { requestJson, type RequestError, type Result } from './http';
 
 export const COMMAND_SCHEMA = { availability: 'ui.human_command.v1', receipt: 'ui.human_command_receipt.v1' } as const;
 
@@ -330,39 +329,13 @@ export function newCommandId(prefix: string, nowMs: number, random: () => number
 
 // ─────────────────────────────── 요청 ───────────────────────────────
 
-/** 서버의 JSON 오류(`error_code`·`error`) 또는 연결 실패. */
-export interface CommandError {
-  status: number;
-  code: string;
-  message: string;
-}
+/** 서버의 JSON 오류(`error_code`·`error`) 또는 연결 실패(status 0) — 공통 계층(`http.ts`)의 모양. */
+export type CommandError = RequestError;
+export type { Result } from './http';
 
-export type Result<T> = { ok: true; value: T; status: number } | { ok: false; error: CommandError };
-
-async function readError(res: Response): Promise<CommandError> {
-  try {
-    const body = obj(await res.json(), '$') as Obj;
-    return { status: res.status, code: String(body.error_code ?? res.status), message: String(body.error ?? res.statusText) };
-  } catch {
-    return { status: res.status, code: String(res.status), message: res.statusText || '응답 본문 없음' };
-  }
-}
-
-async function request<T>(url: string, init: RequestInit, parse: (raw: unknown) => T): Promise<Result<T>> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 10_000);
-  try {
-    const res = await fetch(url, { ...init, signal: ctrl.signal, cache: 'no-store', credentials: 'same-origin' });
-    if (!res.ok) return { ok: false, error: await readError(res) };
-    return { ok: true, value: parse(await res.json()), status: res.status };
-  } catch (e) {
-    // 연결 끊김·시간 초과·응답이 계약과 다름 — 어느 것도 "서버가 거절했다"가 아니다(status 0).
-    const message = e instanceof Error ? e.message : String(e);
-    const code = ctrl.signal.aborted ? 'TIMEOUT' : e instanceof ContractError ? 'CONTRACT' : 'NETWORK';
-    return { ok: false, error: { status: 0, code, message } };
-  } finally {
-    clearTimeout(timer);
-  }
+function request<T>(url: string, init: RequestInit, parse: (raw: unknown) => T): Promise<Result<T>> {
+  // 쓰기(POST)는 공통 계층이 저절로 다시 보내지 않는다 — 명령이 두 번 가지 않는다.
+  return requestJson(url, init, parse);
 }
 
 export function fetchCommands(): Promise<Result<CommandsEnvelope>> {

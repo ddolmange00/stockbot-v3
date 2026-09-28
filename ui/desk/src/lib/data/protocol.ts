@@ -123,6 +123,13 @@ export const FACTS_PAGE_SIZE = 50;
 
 /** 모든 GET 의 제한 시간(§15 화면 규칙 — 넘으면 오류 + 재시도, 화면이 멈춘 채 기다리지 않는다). */
 export const REQUEST_TIMEOUT_MS = 10_000;
+/** 서버가 요청 때 계산하는 무거운 조회(종합 전망 — 첫 계산 0.5~3초, 부하 때 더)의 제한 시간. */
+export const HEAVY_REQUEST_TIMEOUT_MS = 20_000;
+/**
+ * 한 번 조회(주제가 아닌 요청)의 자동 재시도 횟수 — GET 만, 연결 실패·5xx·408·429 일 때 지수 백오프(1초 → 2초).
+ * 제한 시간 초과·4xx·계약 불일치는 재시도하지 않고 화면의 [다시]를 기다린다. 주제(구독)는 끝없이 백오프 재시도.
+ */
+export const ONE_SHOT_RETRIES = 2;
 
 /** §14 화면의 재조회: health 는 15초마다, WS 가 5초 넘게 끊기면 주의 한 건 + safety·index_strip 도 15초마다. */
 export const HEALTH_POLL_MS = 15_000;

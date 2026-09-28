@@ -6,7 +6,7 @@
    */
   import { tip } from '../../shell/tooltip.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
-  import Skeleton from '../../widgets/state/Skeleton.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import { DetailQuery } from '../discover/detail.svelte';
   import ScenarioRequestView from '../discover/ScenarioRequestView.svelte';
 
@@ -44,7 +44,7 @@
   {:else if q.state.error}
     <ErrorState error={q.state.error} pending={q.state.pending} onretry={ask} compact />
   {:else}
-    <Skeleton width="100%" height="64px" />
+    <div class="wide"><SkLines lines={3} label="시나리오" verb="계산 중" /></div>
   {/if}
 </div>
 
@@ -57,6 +57,10 @@
   }
 
   .od > :global(.srv) {
+    width: 100%;
+  }
+
+  .wide {
     width: 100%;
   }
 

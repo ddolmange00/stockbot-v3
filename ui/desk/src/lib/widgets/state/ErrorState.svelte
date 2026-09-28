@@ -3,7 +3,9 @@
    * 오류 — 코드 + 사유 + [다시 시도](§4.6). 자동 재시도는 Worker 가 지수 백오프로, 404 는 재시도하지 않는다.
    */
   import type { FetchError } from '../../data/protocol';
+  import { failureHead, failureText } from '../../data/progress';
   import { now } from '../../now.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
 
   let {
     error,
@@ -20,19 +22,20 @@
     compact?: boolean;
   } = $props();
 
-  const code = $derived(error.status !== null ? `HTTP ${error.status}` : error.kind.toUpperCase());
+  const code = $derived(failureHead(error));
+  /** 원인 코드는 툴팁으로만(화면 글자는 사용자 말). */
+  const text = $derived(failureText(error));
+  const detail = $derived([error.status !== null ? `HTTP ${error.status}` : null, text !== error.message ? error.message : null, error.path || null].filter(Boolean).join(' · ') || null);
   const wait = $derived(retryAt !== null ? Math.max(0, Math.ceil((retryAt - now.ms) / 1000)) : null);
 </script>
 
 <div class="err" class:compact role="status">
-  <span class="code mono">{code}</span>
-  <span class="msg">{error.message}</span>
+  <span class="code" use:tip={detail}>{code}</span>
+  <span class="msg" use:tip={detail}>{text}</span>
   {#if pending}
-    <span class="auto">다시 받는 중</span>
+    <span class="auto">다시 받는 중…</span>
   {:else if error.retrying && wait !== null}
-    <span class="auto tnum">자동 재시도 {wait}초 후</span>
-  {:else if !error.retrying}
-    <span class="auto">자동 재시도 안 함</span>
+    <span class="auto tnum">{wait}초 뒤 다시 시도</span>
   {/if}
   {#if onretry}
     <button type="button" class="retry" onclick={onretry}>다시 시도</button>

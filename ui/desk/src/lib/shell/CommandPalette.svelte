@@ -13,6 +13,7 @@
   import { PAGES, analysisPath, tabPath } from '../nav';
   import { router } from '../router.svelte';
   import ErrorState from '../widgets/state/ErrorState.svelte';
+  import LoadingNote from '../widgets/state/LoadingNote.svelte';
   import Skeleton from '../widgets/state/Skeleton.svelte';
   import { overlays, type OverlayEntry } from './overlay.svelte';
   import { THEME_LABEL, prefs } from './prefs.svelte';
@@ -40,6 +41,8 @@
   let listEl = $state<HTMLDivElement | null>(null);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let searchedFor = $state('');
+  /** 지금 검색을 보낸 시각 — 1초 넘게 걸리면 "종목 찾는 중 · N초". */
+  let searchSince = $state<number | null>(null);
 
   onMount(() => {
     warmDictionary();
@@ -50,6 +53,7 @@
 
   function runSearch(term: string) {
     searching = true;
+    searchSince = Date.now();
     searchSymbols(term, LIMIT).then((result) => {
       if (result === null) return; // 더 새 검색이 시작됨
       if (term !== q.trim()) return; // 그사이 검색어가 바뀜 — 옛 결과를 새 검색어에 붙이지 않는다
@@ -264,6 +268,7 @@
         {#if searching}
           <!-- 로딩 골격 = 결과 행과 같은 높이(§4.6) -->
           <div class="sk-rows" aria-label="검색 중">
+            <LoadingNote label="종목" verb="찾는 중" since={searchSince} overlay />
             {#each [34, 26, 30] as w (w)}
               <div class="sk-opt"><Skeleton width="{w}%" height="14px" /><Skeleton width="72px" height="12px" /></div>
             {/each}
@@ -424,6 +429,7 @@
   }
 
   .sk-rows {
+    position: relative;
     display: grid;
     margin: 0 -8px;
   }

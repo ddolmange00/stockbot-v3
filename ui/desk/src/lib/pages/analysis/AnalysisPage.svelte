@@ -28,6 +28,7 @@
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import PageFrame from '../PageFrame.svelte';
   import ChartTab from './ChartTab.svelte';
   import ConsensusTab from './ConsensusTab.svelte';
@@ -59,6 +60,8 @@
     relations: 'relations',
     evidence: 'evidence',
   };
+
+  const TAB_LABEL: Record<string, string> = { financials: '재무', news: '공시·뉴스', flow: '수급·가격', consensus: '컨센서스', relations: '관계·섹터', evidence: '근거·품질' };
 
   const valid = $derived(isMarket(market) && !!symbol);
   const mkt = $derived(isMarket(market) ? market : null);
@@ -240,6 +243,8 @@
             <span class="dim tnum">{lastBar.date.slice(5, 7)}.{lastBar.date.slice(8, 10)} 종가{#if field(snap?.value ?? null, 'price_currency')} · {field(snap?.value ?? null, 'price_currency')}{/if}</span>
           {:else if headData && !headData.content && reqLine.kind === 'none'}
             <span class="dim">{headData.blank_reason ?? '분석 없음'}</span>
+          {:else if !lastBar && !liveQuote?.price && (head.state.pending || chart.state.pending)}
+            <LoadingNote label="시세·1단 분석" since={head.state.since ?? chart.state.since} />
           {/if}
           <AnalysisRequestLine line={reqLine} busy={analysisRequest.busy} onretry={() => void analysisRequest.ask()} />
           {#if botData?.current?.price}
@@ -280,6 +285,9 @@
         daily={chart.state.env}
         chartError={panel.error}
         chartPending={panel.pending}
+        chartSince={panel.since}
+        headPending={hs.pending}
+        headSince={hs.since}
         {tf}
         ontf={(next) => (tf = next)}
         bot={bot.state.env}
@@ -294,6 +302,7 @@
         chart={panel.env}
         chartError={panel.error}
         chartPending={panel.pending}
+        chartSince={panel.since}
         {tf}
         ontf={(next) => (tf = next)}
         bot={bot.state.env}
@@ -320,7 +329,7 @@
       {:else if content?.section === 'evidence'}
         <EvidenceTab body={content.body} meta={s.env?.data.analysis ?? null} />
       {:else if !s.error}
-        <SkLines lines={10} />
+        <SkLines lines={10} label={TAB_LABEL[tab] ?? null} since={s.since} />
       {/if}
       {#if s.env?.data.defects.length}
         <p class="note">화면 가드가 뺀 행 {s.env.data.defects.length}건 — {s.env.data.defects.map((d) => d.reason).join(' · ')}</p>

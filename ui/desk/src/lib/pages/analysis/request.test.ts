@@ -43,7 +43,7 @@ describe('ui.analysis_request.v1', () => {
     expect(d.answer).toBeNull(); // GET — CREATED/MERGED only on the POST answer
     expect(requestActive(d)).toBe(true);
     expect(shouldAutoRequest(d, false)).toBe(false);
-    expect(requestLine(d, null, NOW)).toEqual({ kind: 'progress', text: '분석 생성 중 · 대기 1번째', note: null });
+    expect(requestLine(d, null, NOW)).toEqual({ kind: 'progress', text: '분석 생성 중 · 대기 1번째', note: null, since: d.request!.requested_at ? Date.parse(d.request!.requested_at) : null });
   });
 
   it('처리 작업이 확인되지 않으면 대기 줄에 서버 사유를 붙인다', () => {
@@ -60,7 +60,7 @@ describe('ui.analysis_request.v1', () => {
       ...d,
       request: { ...d.request!, state: 'RUNNING', queue_position: null, started_at: '2026-09-26T00:32:00.000000Z' },
     };
-    expect(requestLine(running, null, NOW)).toEqual({ kind: 'progress', text: '분석 생성 중 · 시작 09:32', note: null });
+    expect(requestLine(running, null, NOW)).toEqual({ kind: 'progress', text: '분석 생성 중 · 시작 09:32', note: null, since: Date.parse('2026-09-26T00:32:00.000000Z') });
     // 다른 날이면 날짜까지.
     expect(requestLine(running, null, Date.parse('2026-09-28T03:00:00Z'))).toMatchObject({ text: '분석 생성 중 · 시작 09.26 09:32' });
   });

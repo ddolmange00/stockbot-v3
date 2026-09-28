@@ -19,6 +19,7 @@
     chart,
     chartError,
     chartPending,
+    chartSince = null,
     tf,
     ontf,
     bot,
@@ -30,6 +31,7 @@
     chart: ChartEnvelope | null;
     chartError: FetchError | null;
     chartPending: boolean;
+    chartSince?: number | null;
     tf: ChartTf;
     ontf: (tf: ChartTf) => void;
     bot: BotEnvelope | null;
@@ -75,7 +77,7 @@
 
 <div class="stack">
   <Section id="ch" eyebrow="CHART" title="차트 작업면">
-    <ChartPanel env={chart} error={chartError} pending={chartPending} {levels} {marks} {tf} {ontf} height={540} onretry={onchartretry} onmark={openEvent} />
+    <ChartPanel env={chart} error={chartError} pending={chartPending} since={chartSince} {levels} {marks} {tf} {ontf} height={540} onretry={onchartretry} onmark={openEvent} />
   </Section>
 
   <div class="cols">

@@ -3,11 +3,14 @@
    * 가로 막대 목록 골격(§4.6 "차트 = 축 틀") — 행 = 이름 · 막대 자리 · 값. 행 높이 = --bar-row-h.
    * 막대 길이는 모두 같게 둔다(골격이 데이터처럼 읽히지 않게). 묶음이 둘이면 칸이 넓을 때 나란히, 좁으면 위아래.
    */
+  import LoadingNote from '../state/LoadingNote.svelte';
   import Skeleton from '../state/Skeleton.svelte';
 
-  let { groups }: { groups: { label: string; rows: number }[] } = $props();
+  let { groups, label = null, since = null }: { groups: { label: string; rows: number }[]; label?: string | null; since?: number | null } = $props();
 </script>
 
+<div class="skw">
+  <LoadingNote {label} {since} overlay />
 <div class="wrap" aria-hidden="true">
   <div class="groups" class:pair={groups.length > 1}>
     {#each groups as g (g.label)}
@@ -26,8 +29,14 @@
     {/each}
   </div>
 </div>
+</div>
 
 <style>
+  .skw {
+    position: relative;
+    min-width: 0;
+  }
+
   .wrap {
     container-type: inline-size;
   }

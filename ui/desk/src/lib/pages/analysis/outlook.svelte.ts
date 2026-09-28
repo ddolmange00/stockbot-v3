@@ -25,6 +25,10 @@ export class OutlookTracker {
   postError = $state.raw<string | null>(null);
   pending = $state(false);
   busy = $state(false);
+  /** 전망 요청을 보낸 시각(받는 중일 때) — 진행 줄의 경과 시간. */
+  since = $state<number | null>(null);
+  /** AI 요약이 대기·생성 중이 된 시각(이 화면이 본 첫 시각 또는 요청을 보낸 시각). */
+  summarySince = $state<number | null>(null);
   private market: 'KR' | 'US' | null = null;
   private symbol: string | null = null;
   private seq = 0;
@@ -41,6 +45,8 @@ export class OutlookTracker {
     this.error = null;
     this.postError = null;
     this.busy = false;
+    this.since = null;
+    this.summarySince = null;
     if (!market || !symbol || desk.fixture) return;
     void this.refresh(true);
   }
@@ -53,6 +59,13 @@ export class OutlookTracker {
 
   retry(): void {
     void this.refresh(false);
+  }
+
+  /** 새 값 — 요약이 대기·생성 중이 된 첫 시각을 잡고, 끝나면 지운다. */
+  private accept(next: OutlookData): void {
+    this.data = next;
+    if (summaryActive(next)) this.summarySince ??= Date.now();
+    else if (!this.busy) this.summarySince = null;
   }
 
   private schedule(): void {
@@ -72,17 +85,19 @@ export class OutlookTracker {
     const { market, symbol } = this;
     if (!market || !symbol) return;
     this.pending = true;
+    this.since = Date.now();
     const got = await fetchOutlook(market, symbol);
     if (seq !== this.seq) return;
     this.pending = false;
+    this.since = null;
     if (!got.ok) {
       this.error = got.error;
       this.schedule();
       return;
     }
     this.error = null;
-    this.data = got.value.data;
-    const d = this.data;
+    const d = got.value.data;
+    this.accept(d);
     const key = `${market}:${symbol}:${d.facts_digest}`;
     if (auto && this.autoSummary && d.summary.status === 'NONE' && d.csrf_token && !asked.has(key)) {
       await this.ask();
@@ -103,18 +118,21 @@ export class OutlookTracker {
     }
     const seq = this.seq;
     this.busy = true;
+    this.summarySince ??= Date.now();
     try {
       const got = await postOutlookSummary(d.csrf_token, market, symbol);
       if (seq !== this.seq) return;
       if (got.ok) {
         this.postError = null;
-        this.data = got.value.data;
+        this.accept(got.value.data);
       } else {
         this.postError = got.error.message;
       }
     } finally {
       if (seq === this.seq) this.busy = false;
     }
+    if (seq !== this.seq) return;
+    if (!summaryActive(this.data)) this.summarySince = null;
     this.schedule();
   }
 }

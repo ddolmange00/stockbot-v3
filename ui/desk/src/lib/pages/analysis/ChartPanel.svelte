@@ -19,6 +19,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
+  import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import CandleChart, { MA_COLORS, type Level, type Mark, type OverlayShow } from './CandleChart.svelte';
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
@@ -29,6 +30,7 @@
     env,
     error,
     pending,
+    since = null,
     levels = [],
     marks = [],
     height = 380,
@@ -41,6 +43,8 @@
     env: ChartEnvelope | null;
     error: FetchError | null;
     pending: boolean;
+    /** 지금 요청을 보낸 시각(받는 중일 때) — 진행 줄의 경과 시간. */
+    since?: number | null;
     levels?: readonly Level[];
     marks?: readonly Mark[];
     height?: number;
@@ -178,6 +182,7 @@
           <button type="button" class="tf" class:on={tvMode} aria-pressed={tvMode} use:tip={'TradingView 무료 위젯(보조 · 자체 데이터)'} onclick={() => setView('tv')}>TradingView</button>
         </div>
       {/if}
+      {#if pending}<LoadingNote label={TF_LABEL[tf] ?? null} {since} />{/if}
       {#if !tvMode}
         <div class="ovs" role="group" aria-label="겹쳐 그리기" hidden={!data.bars?.length}>
           {#each TOGGLES as o (o.key)}
@@ -252,7 +257,10 @@
   {:else if error}
     <ErrorState {error} {pending} onretry={onretry} />
   {:else}
-    <Skeleton width="100%" height="{height}px" />
+    <div class="sk">
+      <LoadingNote label="차트" {since} overlay />
+      <Skeleton width="100%" height="{height}px" />
+    </div>
   {/if}
   {#if data && error}
     <ErrorState {error} {pending} onretry={onretry} compact />
@@ -261,6 +269,10 @@
 </div>
 
 <style>
+  .sk {
+    position: relative;
+  }
+
   .panel {
     display: grid;
     align-content: start;

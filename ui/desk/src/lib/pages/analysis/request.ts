@@ -8,9 +8,16 @@ import { kstHm } from '../../format';
 export type RequestLine =
   | { kind: 'none' }
   /** 생성 중 — `note` = 처리 작업이 확인되지 않을 때의 서버 사유. */
-  | { kind: 'progress'; text: string; note: string | null }
+  | { kind: 'progress'; text: string; note: string | null; since: number | null }
   /** 실패 — `retry` = [다시 요청]을 보일 수 있나. */
   | { kind: 'failed'; text: string; retry: boolean };
+
+/** 서버 시각(RFC 3339) → ms(없거나 읽을 수 없으면 null) — 진행 줄의 경과 시간 기준. */
+function msOf(t: string | null): number | null {
+  if (t === null) return null;
+  const ms = Date.parse(t);
+  return Number.isFinite(ms) ? ms : null;
+}
 
 /** 대기·진행 중인 요청이 있나(있으면 화면이 몇 초마다 다시 묻는다). */
 export function requestActive(d: AnalysisRequestData | null): boolean {
@@ -39,9 +46,10 @@ export function requestLine(d: AnalysisRequestData | null, postError: string | n
         kind: 'progress',
         text: `분석 생성 중 · 대기 ${r.queue_position ?? '?'}번째`,
         note: d.worker.silent ? d.worker.blank_reason : null,
+        since: msOf(r.requested_at),
       };
     case 'RUNNING':
-      return { kind: 'progress', text: `분석 생성 중${r.started_at ? ` · 시작 ${kstHm(r.started_at, nowMs)}` : ''}`, note: null };
+      return { kind: 'progress', text: `분석 생성 중${r.started_at ? ` · 시작 ${kstHm(r.started_at, nowMs)}` : ''}`, note: null, since: msOf(r.started_at ?? r.requested_at) };
     case 'FAILED':
       // 뒤에 다른 경로로 새 분석이 생겼으면 지난 실패는 보이지 않는다.
       if (!d.stored.needs_request) return { kind: 'none' };

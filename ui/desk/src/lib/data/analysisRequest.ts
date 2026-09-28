@@ -8,7 +8,6 @@
  * - Worker 캐시를 거치지 않는다(요청과 그 진행은 캐시 대상이 아니다).
  */
 import {
-  ContractError,
   fail,
   has,
   intOrNull,
@@ -20,8 +19,8 @@ import {
   strOrNull,
   timeOrNull,
   type Envelope,
-  type Obj,
 } from './guard';
+import { requestJson, type Result } from './http';
 
 export const ANALYSIS_REQUEST_SCHEMA = 'ui.analysis_request.v1' as const;
 export const STORED_STATUSES = ['MISSING', 'FRESH', 'STALE', 'UNREADABLE'] as const;
@@ -153,38 +152,10 @@ export function parseAnalysisRequest(raw: unknown): AnalysisRequestEnvelope {
 
 // ─────────────────────────────── 요청 ───────────────────────────────
 
-/** 서버의 JSON 오류(`error_code`·`error`) 또는 연결 실패(status 0). */
-export interface RequestError {
-  status: number;
-  code: string;
-  message: string;
-}
+export type { RequestError, Result } from './http';
 
-export type Result<T> = { ok: true; value: T; status: number } | { ok: false; error: RequestError };
-
-async function readError(res: Response): Promise<RequestError> {
-  try {
-    const body = obj(await res.json(), '$') as Obj;
-    return { status: res.status, code: String(body.error_code ?? res.status), message: String(body.error ?? res.statusText) };
-  } catch {
-    return { status: res.status, code: String(res.status), message: res.statusText || '응답 본문 없음' };
-  }
-}
-
-async function call(url: string, init: RequestInit): Promise<Result<AnalysisRequestEnvelope>> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 10_000);
-  try {
-    const res = await fetch(url, { ...init, signal: ctrl.signal, cache: 'no-store', credentials: 'same-origin' });
-    if (!res.ok) return { ok: false, error: await readError(res) };
-    return { ok: true, value: parseAnalysisRequest(await res.json()), status: res.status };
-  } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    const code = ctrl.signal.aborted ? 'TIMEOUT' : e instanceof ContractError ? 'CONTRACT' : 'NETWORK';
-    return { ok: false, error: { status: 0, code, message } };
-  } finally {
-    clearTimeout(timer);
-  }
+function call(url: string, init: RequestInit): Promise<Result<AnalysisRequestEnvelope>> {
+  return requestJson(url, init, parseAnalysisRequest);
 }
 
 export function fetchAnalysisRequest(m: 'KR' | 'US', symbol: string): Promise<Result<AnalysisRequestEnvelope>> {

@@ -22,6 +22,8 @@ export interface Loaded<E> {
   env: E | null;
   /** 받는 중. */
   pending: boolean;
+  /** 지금 요청을 보낸 시각(받는 중일 때만) — 진행 줄의 경과 시간. */
+  since: number | null;
   /** 마지막 요청의 실패(성공하면 null). */
   error: FetchError | null;
 }
@@ -36,7 +38,7 @@ type EnvOf<R extends InstrumentRequest> = R['kind'] extends 'overview'
 
 /** 요청 하나(주소가 바뀌면 새로). `load()` = 다시 받기(ETag 로 대부분 304). */
 export class InstrumentQuery<R extends InstrumentRequest> {
-  state = $state.raw<Loaded<EnvOf<R>>>({ env: null, pending: false, error: null });
+  state = $state.raw<Loaded<EnvOf<R>>>({ env: null, pending: false, since: null, error: null });
   private path = '';
   private seq = 0;
 
@@ -47,17 +49,17 @@ export class InstrumentQuery<R extends InstrumentRequest> {
     this.path = path;
     this.seq++;
     if (!req) {
-      this.state = { env: null, pending: false, error: null };
+      this.state = { env: null, pending: false, since: null, error: null };
       return;
     }
-    this.state = { env: (kept.get(path) as EnvOf<R> | undefined) ?? null, pending: true, error: null };
+    this.state = { env: (kept.get(path) as EnvOf<R> | undefined) ?? null, pending: true, since: Date.now(), error: null };
     void this.fetch(req);
   }
 
   /** 지금 주소를 다시 받는다. */
   reload(req: R): void {
     if (instrumentPath(req) !== this.path) return this.set(req);
-    this.state = { ...this.state, pending: true };
+    this.state = { ...this.state, pending: true, since: Date.now() };
     void this.fetch(req);
   }
 
@@ -68,9 +70,9 @@ export class InstrumentQuery<R extends InstrumentRequest> {
     if (seq !== this.seq) return;
     if (outcome.kind === 'ready') {
       keep(path, outcome.env);
-      this.state = { env: outcome.env as EnvOf<R>, pending: false, error: null };
+      this.state = { env: outcome.env as EnvOf<R>, pending: false, since: null, error: null };
     } else {
-      this.state = { env: this.state.env, pending: false, error: outcome.error };
+      this.state = { env: this.state.env, pending: false, since: null, error: outcome.error };
     }
   }
 }
