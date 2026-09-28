@@ -814,3 +814,34 @@ fn every_schema_has_its_own_column_count() {
         assert_eq!(unique.len(), names.len(), "column names must be unique");
     }
 }
+
+/// Live wire, 2026-09-28 KR session: `H0STCNT0` records carried 47 columns and
+/// `H0STASP0` 63, the documented 46 and 59 plus appended ones. The leading
+/// columns decode when the anchors prove they did not move.
+#[test]
+fn appended_columns_decode_by_the_documented_leading_columns() {
+    let trade_line = &lines("kis_h0stcnt0_5.txt")[0];
+    let wider = format!("{trade_line}^APPENDED");
+    assert_eq!(trade(&wider).price(), trade(trade_line).price());
+    let book_line = &book_lines()[0];
+    let wider_book = format!("{book_line}^1^2^3^4");
+    assert_eq!(book(&wider_book).total_ask_size(), book(book_line).total_ask_size());
+}
+
+#[test]
+fn a_column_inserted_in_front_is_refused_by_the_anchors() {
+    let trade_line = &lines("kis_h0stcnt0_5.txt")[0];
+    let (head, payload) = trade_line.rsplit_once('|').expect("payload");
+    let shifted = format!("{head}|123^{payload}");
+    match parse_frame(&shifted, clock()) {
+        Err(ProviderError::Malformed { tr, reason, .. }) => {
+            assert_eq!(tr, "H0STCNT0");
+            assert!(reason.contains("moved") || reason.contains("47-column"), "{reason}");
+        }
+        other => panic!("a shifted record must be refused, got {other:?}"),
+    }
+    let book_line = &book_lines()[0];
+    let (head, payload) = book_line.rsplit_once('|').expect("payload");
+    let shifted = format!("{head}|7^8^9^10^{payload}");
+    assert!(parse_frame(&shifted, clock()).is_err(), "a shifted book must be refused");
+}

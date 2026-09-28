@@ -876,6 +876,30 @@ pub fn parse_frame(line: &str, clock: SessionClock) -> Result<Vec<KisRecord>, Pr
         return Ok(records);
     }
 
+    // Appended columns (live wire, 2026-09-28 KR session: H0STCNT0 carried 47
+    // fields a record, H0STASP0 63, against the official samples' 46 and 59 —
+    // the unified H0UNASP0 sample appends mid-price columns the same way).
+    // A wider record is decoded by its documented leading columns only when
+    // anchors prove those columns did not move: a trade's BSOP_DATE is still an
+    // 8-digit 20xx date, and a quote's ten ask (bid) sizes still sum to its
+    // TOTAL_ASKP_RSQN (TOTAL_BIDP_RSQN). Anything else is refused as before.
+    if matches!(tr, TRADE_TR_ID | QUOTE_TR_ID)
+        && fields.len() > expected
+        && fields.len().is_multiple_of(count)
+    {
+        let width = fields.len() / count;
+        let mut records = Vec::with_capacity(count);
+        for chunk in fields.chunks_exact(width) {
+            let head = &chunk[..field_count];
+            appended_columns_anchor(tr, head, width)?;
+            records.push(match tr {
+                TRADE_TR_ID => KisRecord::Trade(Box::new(parse_trade(head, clock)?)),
+                _ => KisRecord::Quote(Box::new(parse_quote(head, clock)?)),
+            });
+        }
+        return Ok(records);
+    }
+
     if fields.len() != expected {
         return Err(ProviderError::Malformed {
             tr: tr.to_string(),
@@ -946,6 +970,50 @@ fn split_realtime_key<'a, 'b>(
         )));
     }
     Ok(record)
+}
+
+/// Proves a wider record's documented leading columns are where the schema
+/// says (see `parse_frame`, appended columns).
+fn appended_columns_anchor(tr: &str, head: &[&str], width: usize) -> Result<(), ProviderError> {
+    let refuse = |reason: String| ProviderError::Malformed {
+        tr: tr.to_string(),
+        field: "payload".to_string(),
+        reason: format!("{width}-column record: {reason}"),
+    };
+    if tr == TRADE_TR_ID {
+        let date = head[index_of(&TRADE_FIELDS, "BSOP_DATE")];
+        if date.len() != 8 || !date.starts_with("20") || !date.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(refuse(format!(
+                "BSOP_DATE anchor {date:?} is not a date — the leading columns moved"
+            )));
+        }
+        return Ok(());
+    }
+    let size = |i: usize| -> Result<u64, ProviderError> {
+        head[i]
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| refuse(format!("size column {i} {:?} is not a count", head[i])))
+    };
+    for (base, total, side) in [
+        (Q_ASK_SIZE_BASE, Q_TOTAL_ASK_SIZE, "ask"),
+        (Q_BID_SIZE_BASE, Q_TOTAL_BID_SIZE, "bid"),
+    ] {
+        let mut sum: u64 = 0;
+        for level in 0..10 {
+            sum = sum
+                .checked_add(size(base + level)?)
+                .ok_or(ProviderError::Overflow("appended_columns_anchor"))?;
+        }
+        let stated = size(total)?;
+        if sum != stated {
+            return Err(refuse(format!(
+                "{side} sizes sum to {sum}, total column says {stated} — the leading columns moved"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn parse_trade(fields: &[&str], clock: SessionClock) -> Result<KisTradeFrame, ProviderError> {
