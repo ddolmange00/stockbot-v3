@@ -34,6 +34,8 @@
 | `pipeline` | `src/pipeline.rs` | 프레임 → 1초봉 커밋 + 최신 호가, `LakeWriter`(세션 누적 스냅샷 + 세대 CAS) |
 | `quotes` | `src/quotes.rs` | 종목·초당 초 끝 호가 1행(`quotes.v1`), `QuoteWriter`(같은 스냅샷·닫힌 revision 규칙), `read_committed_quotes` |
 | `hot` | `src/hot.rs` | Demand → 배분 → KIS TR id/key 집합 diff, wire 단위 한도 |
+| `rest` | `src/rest.rs` | REST 시세 TR 클라이언트: GET·`/quotations/`·`FH`/`HH` 만, Python 시세 클라이언트와 같은 토큰 캐시·잠금, 페이서(기본 8콜/초, `EGW00201` 시 절반) |
+| `tape` | `src/tape.rs` | 계층 테이프(§3-1): HOT 전 종목 완료 `M1` 봉 → `bars_rest`, WS 밖 종목의 M15 경계 REST 호가 → `quotes` |
 | bin | `src/bin/stock-stream.rs` | 진입점(§4) |
 
 ## 2. 비밀 취급 (불변)
@@ -164,6 +166,32 @@
   타이머는 경과시간만 재고 어떤 instant 도 명명하지 않는다). 되돌아간 시계는 마지막 값으로 고정하고
   `clock_regressions` 로 센다.
 
+### 3-1. 계층 테이프 (`--rest-tape`, 2026-09-28)
+
+웹소켓 한도(40 wire, KR `--quotes` = 20종목)를 넘는 HOT 수요를 REST 로 전부 공급한다(`plan/impl/IMP-50-DATA.md` §11-1).
+
+- **모든 공급 가능 HOT 수요**(WS 보유 여부와 무관)를 분마다(분 경계 + 2초) 분봉 조회한다: KR `FHKST03010200`(당일, 30행/콜,
+  최신순) · US `HHDFS76950200`(120행/콜, `NEXT`/`KEYB`). 러너 lane 이 종목당 테이프 하나만 읽게 하기 위해서다 — S1/M1 을
+  섞으면 전환 구간의 봉이 두 원천에서 파생돼 충돌로 잠긴다. 순서 = allocator 순서(rank → urgency → FIFO).
+- **완료 분만, 장 시작부터.** 응답 수신 1초 전까지 끝나지 않은 분(형성 중인 분)은 보관조차 하지 않는다. 첫 접촉은 장 시작까지
+  역페이징한 뒤에야 쓴다(주기당 KR 14쪽·US 6쪽 상한, 50초 예산을 넘기면 다음 주기에 이어 감). 체결 0 분 = 봉 없음.
+  이미 쓴 최근 5분이 다른 값으로 다시 오면 다음 revision.
+- **KR 거래대금** = `acml_tr_pbmn`(당일 누적) 차분 — 앞 분 행이 없거나 평균가가 저가~고가 밖이면 없음 + `DEGRADED`.
+  **US** = 정규장(09:30–16:00)만, scale 4(더 잘게 오면 거부), 분 거래량이 통합 체결이 아니므로 전 봉 `DEGRADED`.
+- **lake** = `bars_rest/market=<M>/tf=M1/date=<D>/bucket=<NN>`(bars.v2, `source_id=kis-rest`, stock-lake 레지스트리 등록).
+  분봉 백필의 `bars/…/tf=M1/date=<D>` 와 다른 데이터셋 — 쓰는 자가 하나라 `LakeWriter` 스냅샷 규칙(재시작 = 연속)이 그대로다.
+- **REST 호가**: M15 경계 주기(분 시작이 15분 격자)에 WS 에 없는 종목만, 그 종목의 분봉 조회 **직전**에 KR
+  `FHKST01010200` / US `HHDFS76200100` 최우선 1행을 `quotes` 데이터셋(같은 `QuoteWriter`)에 쓴다. `occurred_at_ns` =
+  호가 접수 시각(`aspr_acpt_hour` / `dymd`+`dhms`), 없거나 수신보다 뒤면 행을 만들지 않는다(`books_without_time`).
+  상태 = NORMAL/LOCKED/CROSSED/ONE_SIDED/EMPTY(STALE 은 웹소켓 지연 판정이라 쓰지 않는다 — 나이는 리더가 occurred 로 잰다).
+- **호출 예산**: 기본 8콜/초(`--rest-rate`, 1..=20). KIS 한도는 app key 합산 20/초, Python 작업은 각자 ≈14/초로 달린다.
+  프로세스 간 공유 버킷은 없고 `EGW00201` 을 받으면 30초간 절반으로 달린다. 토큰은 `--token-cache-dir`(Python
+  `KisQuoteClient` 의 `<data>/state`)의 `kis_token.<env>.<fp16>.json` 을 읽고, 없거나 만료면 같은 `.lock` 아래에서 발급·기록한다.
+- **health**: 스냅샷 `tiers {ws, rest, unfed}` · `tape`(targets·live·backfilling·failing·ws·rest·unfed·bars·books·
+  cycles·last_cycle_calls·last_cycle_ms·rest_stats·errors) · `tape_rows_committed` · `tape_quote_rows_committed`.
+- **`--rest-probe`**: 웹소켓 없이 테이프만 N 주기 돌리고 주기마다 JSON 한 줄. `--lake-root` 를 주지 않으면 아무것도 쓰지 않는다.
+  운영 수집기의 소켓을 겹쳐 열지 않고 REST 호출 수·지연만 잰다.
+
 ### 알려진 비용 (수정 대상 아님)
 
 구독 버스트 구간(`apply_targets`) 동안에는 수신 루프가 돌지 않는다. 종목 20개 × 2피드 × 50ms ≈ 2초
@@ -188,6 +216,10 @@ cargo run -p stock-stream -- \
 | `--session-date` | `YYYY-MM-DD`, 기본 = 거래소 현지 오늘 |
 | `--quotes` | KRX 호가 피드도 구독(종목당 wire 1 추가)하고 초 끝 호가를 `quotes` 데이터셋에 커밋 |
 | `--dry-run` | 접속·구독·파싱·집계까지 하고 **커밋 0** |
+| `--rest-tape` | (supervised) 계층 테이프(§3-1) |
+| `--rest-rate <n>` | REST 콜/초 상한, 기본 8 |
+| `--token-cache-dir <p>` | 공유 KIS 토큰 캐시 디렉터리 |
+| `--rest-probe` | 웹소켓 없이 테이프만: `--symbols`·`--ws`(소켓 보유 취급)·`--cycles` |
 
 `Ctrl-C` = 정상 종료: 소켓을 닫고 열린 초를 닫은 뒤 보류 봉(과 `--quotes` 면 열린 호가 초)을 커밋하고
 끝난다. 10초마다 카운터를 `tracing::info` 로 낸다.
@@ -207,7 +239,7 @@ cargo fmt -p stock-stream -p stock-feed --check
 
 골든: `tests/golden_session.rs`(20) · `tests/golden_pipeline.rs`(26) · `tests/golden_hot.rs`(20) ·
 `tests/golden_env.rs`(20) · `tests/golden_facts.rs`(7) · `tests/golden_s1_minute_parity.rs`(3) ·
-`tests/golden_quotes.rs`(7) = 103. 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
+`tests/golden_quotes.rs`(7) · `tests/golden_tape.rs`(5) = 108(+ lib 단위). 마스킹 골든은 `tracing` 출력을 실제로 캡처해 대조한다
 (`tests/common::capture_logs`). 프레임 fixture 는 `stock-provider/tests/fixtures/feed/` 를 **읽기만** 한다
 (복사본 금지). 해외 프레임은 fixture 팩에 없어 골든이 25컬럼 라인을 직접 조립하고, 호가 골든은 팩의
 `H0STASP0` 3줄(LOCKED·CROSSED·ONE_SIDED)에 더해 같은 배치로 호가 칸만 바꾼 줄을 조립한다.

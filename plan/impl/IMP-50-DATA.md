@@ -170,6 +170,38 @@ priority:
 
 UI가 subscription limit을 차지해 포지션 quote를 밀어내면 실패.
 
+같은 rank 안의 순서(2026-09-28): `hot_demand.v1` entry 의 선택 필드 `priority`(SCENARIO_READY 1 < OBSERVING 2)·
+`distance_bp`(|trigger − 최신 trigger_tf 종가| / 종가, bp) → allocator `urgency`(상위 = tier, 하위 = 거리) → FIFO →
+코드. 보유 중인 claim 은 50bp 여유(히스테리시스)를 받아 거리 교차로 매 주기 교체되지 않는다. 두 필드가 없으면 예전 순서 그대로.
+
+### 11-1. 계층 테이프(tiered tape, 2026-09-28)
+
+한도는 app key 당 웹소켓 **40 wire 구독**(`KIS_WS_SUBSCRIPTION_CAP_DEFAULT`, 벤더 샘플 출처 — 공식 확인 전 기본값).
+KR 1종목 = 체결 `H0STCNT0` + 호가 `H0STASP0` = 2 wire(`--quotes`, NXT 미구독) → **20종목**, US = `D`·`R` 체결 2(+호가 1) →
+13~20종목. HOT 수요(2026-09-28 11:23 KST 118건)는 이를 넘으므로 두 계층으로 전부 공급한다:
+
+| 계층 | 누가 | 무엇 | 원천 |
+|---|---|---|---|
+| WS | allocator 상위(보유 > 미체결 > 준비된 시나리오 > 가까운 트리거) | `S1` 체결(마크·실행 이벤트) + 실시간 호가 | `H0STCNT0`·`H0STASP0` / `HDFSCNT0`·`HDFSASP0` |
+| REST | **모든** 공급 가능 HOT 수요 | 완료 `M1` 봉(분마다, 첫 접촉은 장 시작까지 역페이징) | KR `FHKST03010200`(30행/콜) · US `HHDFS76950200`(120행/콜) |
+| REST 호가 | WS 에 없는 종목, **M15 경계 주기마다** 그 종목의 분봉 직전 | 최우선 호가 1행(`quotes.v1`, `source_id=kis-rest`) | KR `FHKST01010200` · US `HHDFS76200100` |
+
+* **봉 원천은 종목당 하나(M1).** 러너의 `M15`/`M30`/`H1` lane 과 `SESSION.ACTIVITY` 는 모든 HOT 종목에 대해 REST `M1`
+  테이프에서 만든다(`bar_lanes.source = "M1"`). WS 슬롯을 얻거나 잃어도 봉의 원천이 바뀌지 않는다 — S1 lane 과 M1 lane 을
+  섞으면 전환 구간의 같은 봉이 두 번 파생돼 common truth 가 MaterialConflict 로 잠그고, 세션 합계가 겹친다. `S1` 은 실행
+  이벤트 나이(`OHLCV.S1` + `OHLCV.M1` 중 오래된 쪽)와 보유 마크에만 쓴다.
+* **M1 은 M1 이라고 쓴다.** lake = `bars_rest/market=<M>/tf=M1/date=<D>/bucket=<NN>`(bars.v2, 쓰는 자 = 수집기 하나),
+  `bars/…/tf=M1/date=<D>`(분봉 백필의 파티션: 이미 있는 종목은 건너뛰고 충돌 행은 거부)와 섞지 않는다. 러너 fact =
+  `OHLCV.M1`(route `<m>-m1`, provider `KIS_REST`), 사건 시각 = 분 끝. 완료되지 않은 분(응답 수신 1초 전까지 끝나지 않은
+  분)·체결 0 분은 행이 아니다. KR 거래대금 = 당일 누적 차분(끊기면 없음 + DEGRADED), US 는 통합 거래량이 아니므로 전 봉
+  DEGRADED. M15 는 마지막 분봉이 도착하면 닫힌다(분 끝 = witness).
+* **호출 예산.** 한 프로세스 페이서 8콜/초 기본(`--rest-rate`, 1..=20), `EGW00201` 이면 30초간 절반. KIS 한도는 app key 합산
+  20콜/초이고 Python 데이터 작업은 각자 0.07초(≈14/초) 간격 — 프로세스 간 공유 버킷은 없다(양쪽 모두 거부 시 backoff 하고
+  수집기는 `rate_limited` 로 센다). 토큰 = Python 시세 클라이언트와 같은 캐시·잠금(`kis_token.<env>.<fp16>.json`).
+  예상 부하: 118종목 × 분당 1콜 ≈ 2콜/초 + M15 경계마다 REST 계층 호가 ≈ 100콜 + 첫 접촉 역페이징(KR 오후 기동 시 종목당 ≈ 12콜).
+* **health.** 수집기 스냅샷 `tiers {ws, rest, unfed}`(unfed = 슬롯도 살아 있는 테이프도 없음 — 역페이징 중·폴링 실패·지원
+  안 되는 id) + `tape`(live/backfilling/failing·콜 수·rate_limited·마지막 주기 ms·오류 5건).
+
 ## 12. quote schema
 
     CanonicalQuote {
