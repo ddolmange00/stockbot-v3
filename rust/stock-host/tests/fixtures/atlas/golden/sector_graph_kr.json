@@ -1,0 +1,907 @@
+{
+  "data": {
+    "analysis": {
+      "blank_reason": "1단 전 종목 분석이 KR 에 아직 없음(data/lake/analysis/analysis_universe)",
+      "date": null,
+      "instruments": 0,
+      "source": "analysis_universe.v1",
+      "status": "MISSING"
+    },
+    "as_of": "2026-09-24",
+    "benchmark": {
+      "blank_reason": null,
+      "instrument_id": "KOSPI",
+      "name": "KOSPI composite index"
+    },
+    "blank_reason": null,
+    "clusters": [
+      {
+        "fields": [
+          0
+        ],
+        "name": "정보기술",
+        "r": 265,
+        "sector": "TECH"
+      },
+      {
+        "fields": [
+          1
+        ],
+        "name": "금융",
+        "r": 114,
+        "sector": "FIN"
+      },
+      {
+        "fields": [
+          2
+        ],
+        "name": "산업재",
+        "r": 157,
+        "sector": "INDUSTRIALS"
+      },
+      {
+        "fields": [
+          3
+        ],
+        "name": "섹터 없음",
+        "r": 103,
+        "sector": null
+      }
+    ],
+    "columns": [
+      "code",
+      "name",
+      "field",
+      "mcap",
+      "x",
+      "y",
+      "r",
+      "w_field_bp",
+      "w_sector_bp",
+      "ret_20",
+      "ret_60",
+      "vs_field_20",
+      "vs_field_60",
+      "vs_sector_20",
+      "vs_sector_60",
+      "pct_20",
+      "pct_60",
+      "marks",
+      "w52",
+      "spans",
+      "logo",
+      "why"
+    ],
+    "counts": {
+      "clusters": 4,
+      "fields": 4,
+      "in_fields": 8,
+      "instruments": 9,
+      "unassigned": 1
+    },
+    "edge_kinds": [
+      {
+        "basis": "선언 매핑 파일과 스크리너 섹터 라벨",
+        "kind": "IN_SECTOR",
+        "label": "섹터에 속함",
+        "level": "SECTOR",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "atlas_taxonomy(국장 분야 → 섹터) · NASDAQ 스크리너 섹터(미장)"
+      },
+      {
+        "basis": "생산자가 준 가장 좁은 분류",
+        "kind": "IN_FIELD",
+        "label": "분야에 속함",
+        "level": "FIELD",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "KIS 지수업종(국장) · NASDAQ 스크리너 (섹터, 세부 업종)(미장)"
+      },
+      {
+        "basis": "선언 매핑의 대응 목록과 근거 문장(모델 점수 아님)",
+        "kind": "CROSS_MARKET_FIELD",
+        "label": "국장·미장 대응 분야",
+        "level": "FIELD",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "atlas_taxonomy.field_pairs"
+      },
+      {
+        "basis": "관측 전용 · 판단 가중 0 — 두 펀드에 든 종목은 잇지 않음",
+        "kind": "SECTOR_ETF",
+        "label": "같은 섹터 ETF",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "SPDR Select Sector(미장) · TIGER 200 섹터(국장)"
+      },
+      {
+        "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
+        "kind": "LINKED",
+        "label": "연계 자산",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "linked_ideas(1차 근거 https 로 활성화된 행)"
+      },
+      {
+        "basis": "선언 매핑 — 같은 회사가 두 시장에 상장(ADR), 양쪽 명부에 모두 있을 때만",
+        "kind": "SAME_ISSUER",
+        "label": "동일 발행사(국장 원주 ↔ 미장 예탁증서)",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "atlas_taxonomy.issuer_pairs(SEC EDGAR 발행사 근거 주소)"
+      },
+      {
+        "basis": "공시가 밝힌 공급 관계",
+        "kind": "SUPPLY_CHAIN",
+        "label": "공급망",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "market": "KR",
+            "status": "NO_PRODUCER"
+          },
+          {
+            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "market": "US",
+            "status": "NO_PRODUCER"
+          }
+        ],
+        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출"
+      },
+      {
+        "basis": "공시가 밝힌 고객 관계",
+        "kind": "CUSTOMER",
+        "label": "주요 고객",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "market": "KR",
+            "status": "NO_PRODUCER"
+          },
+          {
+            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "market": "US",
+            "status": "NO_PRODUCER"
+          }
+        ],
+        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers"
+      },
+      {
+        "basis": "선언된 테마 소속",
+        "kind": "THEME",
+        "label": "같은 테마",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "테마 분류 생산자가 없음",
+            "market": "KR",
+            "status": "NO_PRODUCER"
+          },
+          {
+            "blank_reason": "테마 분류 생산자가 없음",
+            "market": "US",
+            "status": "NO_PRODUCER"
+          }
+        ],
+        "source": "테마 분류 생산자"
+      }
+    ],
+    "edges": [
+      {
+        "a": {
+          "code": "105560",
+          "market": "KR",
+          "name": "KB금융"
+        },
+        "b": {
+          "code": "KB",
+          "market": "US",
+          "name": "KB 파이낸셜 그룹(ADR)"
+        },
+        "basis": "미장 KB = KB금융 보통주의 예탁증서(ADR)",
+        "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001445930",
+        "kind": "SAME_ISSUER",
+        "review_state": "PROPOSED"
+      },
+      {
+        "a": {
+          "code": "005930",
+          "market": "KR",
+          "name": "삼성전자"
+        },
+        "b": {
+          "code": "NVDA",
+          "market": "US",
+          "name": "엔비디아"
+        },
+        "basis": "반도체 수요 연계",
+        "evidence_url": "https://example.com/evidence",
+        "kind": "LINKED",
+        "review_state": null
+      }
+    ],
+    "field_edges": [
+      {
+        "basis": "반도체·전자 기기",
+        "kind": "CROSS_MARKET_FIELD",
+        "kr": "KR:ELEC",
+        "review_state": "PROPOSED",
+        "us": "US:Technology|Semiconductors"
+      },
+      {
+        "basis": "반도체·전자 기기",
+        "kind": "CROSS_MARKET_FIELD",
+        "kr": "KR:ELEC",
+        "review_state": "PROPOSED",
+        "us": "US:Technology|Computer Manufacturing"
+      }
+    ],
+    "fields": [
+      {
+        "cluster": 0,
+        "count": 4,
+        "id": "KR:ELEC",
+        "leaders": 3,
+        "mcap_sum": 6120000,
+        "name": "전기·전자",
+        "r": 220,
+        "rs": [
+          {
+            "blank_reason": null,
+            "members_used": 3,
+            "of": 1,
+            "rank": 1,
+            "return_pct": 4.38,
+            "vs_market_pct": 0.71,
+            "vs_sector_pct": 0.0,
+            "window": 20
+          },
+          {
+            "blank_reason": null,
+            "members_used": 3,
+            "of": 1,
+            "rank": 1,
+            "return_pct": 17.79,
+            "vs_market_pct": 5.88,
+            "vs_sector_pct": 0.0,
+            "window": 60
+          }
+        ],
+        "sector": "TECH",
+        "sector_blank_reason": null,
+        "x": 0,
+        "y": 0
+      },
+      {
+        "cluster": 1,
+        "count": 1,
+        "id": "KR:FIN",
+        "leaders": 1,
+        "mcap_sum": 400000,
+        "name": "금융",
+        "r": 69,
+        "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 20
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 60
+          }
+        ],
+        "sector": "FIN",
+        "sector_blank_reason": null,
+        "x": 0,
+        "y": 0
+      },
+      {
+        "cluster": 2,
+        "count": 2,
+        "id": "KR:TRANSEQ",
+        "leaders": 2,
+        "mcap_sum": 900000,
+        "name": "운송장비·부품",
+        "r": 112,
+        "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 2개 < 3",
+            "members_used": 2,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 20
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
+            "members_used": 1,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 60
+          }
+        ],
+        "sector": "INDUSTRIALS",
+        "sector_blank_reason": null,
+        "x": 0,
+        "y": 0
+      },
+      {
+        "cluster": 3,
+        "count": 1,
+        "id": "KR:KIS:0026",
+        "leaders": 1,
+        "mcap_sum": 180000,
+        "name": "일반서비스",
+        "r": 58,
+        "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 20
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 60
+          }
+        ],
+        "sector": null,
+        "sector_blank_reason": "선언 매핑(atlas_taxonomy)에 없는 KIS 업종 코드",
+        "x": 0,
+        "y": 0
+      }
+    ],
+    "gaps": [
+      {
+        "field": "day_change",
+        "reason": "오늘 등락 — 전 종목 등락을 내는 생산자가 없음(수집기는 관심 종목만 받고, 일봉 등락 값은 게시되지 않음)"
+      },
+      {
+        "field": "business_relations",
+        "reason": "사업 관계(고객·공급·경쟁·지분) — 관계 그래프를 만드는 생산자가 없음"
+      },
+      {
+        "field": "market_transmission",
+        "reason": "시장 반응 전파 강도 — 일봉 원장 기반 전파를 산출하는 생산자가 없음"
+      },
+      {
+        "field": "theme_exposure",
+        "reason": "테마·키워드 노출도 — 테마 분류 생산자가 없음"
+      },
+      {
+        "field": "instrument_capability",
+        "reason": "종목별 데이터 능력 상태 — 러너가 종목 단위로 게시하지 않음(서비스 단위 누락 목록은 시스템 페이지)"
+      }
+    ],
+    "logos": {
+      "blank_reason": "로고 저장소 없음(data/state/instrument_logos.sqlite — instrument_logos 작업이 만듦) — 이니셜로 표시",
+      "count": 0,
+      "fallback": "로고가 없으면 이름 첫 글자(표시만)",
+      "status": "MISSING"
+    },
+    "market": "KR",
+    "mcap_unit": "KRW_100M",
+    "reasons": [
+      "레이크에 최근 일봉 없음",
+      "창 시작일(2026-07-02) 봉 없음"
+    ],
+    "rows": [
+      [
+        "005930",
+        "삼성전자",
+        0,
+        4500000,
+        -71,
+        0,
+        114,
+        7353,
+        7353,
+        8.2,
+        29.4,
+        3.8,
+        11.6,
+        3.8,
+        11.6,
+        33,
+        33,
+        null,
+        null,
+        null,
+        0,
+        null
+      ],
+      [
+        "000660",
+        "SK하이닉스",
+        0,
+        1500000,
+        119,
+        0,
+        66,
+        2451,
+        2451,
+        -7.8,
+        -20.3,
+        -12.2,
+        -38.1,
+        -12.2,
+        -38.1,
+        0,
+        0,
+        null,
+        null,
+        null,
+        0,
+        null
+      ],
+      [
+        "247540",
+        "에코프로비엠",
+        0,
+        120000,
+        54,
+        69,
+        19,
+        196,
+        196,
+        13.9,
+        57.7,
+        9.5,
+        39.9,
+        9.5,
+        39.9,
+        100,
+        100,
+        null,
+        null,
+        null,
+        0,
+        null
+      ],
+      [
+        "042700",
+        "한미반도체",
+        0,
+        null,
+        53,
+        -61,
+        14,
+        null,
+        null,
+        9.8,
+        36.6,
+        5.4,
+        18.8,
+        5.4,
+        18.8,
+        67,
+        67,
+        null,
+        null,
+        null,
+        0,
+        null
+      ],
+      [
+        "105560",
+        "KB금융",
+        1,
+        400000,
+        0,
+        0,
+        34,
+        10000,
+        10000,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        0,
+        [
+          0,
+          0
+        ]
+      ],
+      [
+        "005380",
+        "현대차",
+        2,
+        500000,
+        -39,
+        0,
+        38,
+        5556,
+        5556,
+        0.0,
+        0.0,
+        null,
+        null,
+        null,
+        null,
+        0,
+        null,
+        null,
+        null,
+        [
+          "DISCRETIONARY"
+        ],
+        0,
+        null
+      ],
+      [
+        "000270",
+        "기아",
+        2,
+        400000,
+        43,
+        0,
+        34,
+        4444,
+        4444,
+        2.1,
+        null,
+        null,
+        null,
+        null,
+        null,
+        100,
+        null,
+        null,
+        null,
+        [
+          "DISCRETIONARY"
+        ],
+        0,
+        [
+          null,
+          1
+        ]
+      ],
+      [
+        "035720",
+        "카카오",
+        3,
+        180000,
+        0,
+        0,
+        23,
+        10000,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        0,
+        [
+          0,
+          0
+        ]
+      ]
+    ],
+    "rules": {
+      "color": "상대강도 차(%p) — 종목 vs 섹터(기본) · vs 분야, 고른 창(20·60세션), 서버 값 그대로(행은 소수 첫째 자리)",
+      "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산). 선의 굵기·거리는 세기가 아님",
+      "layout": "그림 좌표(값 아님) — 종목은 분야 원 안에 시총 큰 순 원 채우기, 분야는 섹터·시장 묶음 안에 같은 방식. 좌표 ×100 정수, 종목은 분야 중심 기준 · 분야는 묶음 중심 기준",
+      "leaders": "분야 안 시총 큰 순(시총 없음은 뒤, 같으면 코드) — 선두 = 시총이 있는 앞의 3, 그 아래 = 선두 다음 순서 그대로. 크기 순 나열이지 순위·점수가 아님",
+      "mark": "marks = [20세션, 60세션] — 1 = 선도(섹터 안 상위 10%), −1 = 후행(하위 10%), 0 = 어느 쪽도 아님, 둘 다 0이면 null. 자르기는 섹터 커널과 같은 max(1, round(of × 0.1)), 수익률이 있는 구성 종목 10개 이상일 때만",
+      "position52": "52주 위치 = 1단 분석(analysis_universe.v1) week52_position_pct — 0 = 252세션 최저, 100 = 최고, 그 분석의 종가 기준",
+      "size": "원 넓이 ∝ 시총(반지름 ∝ √시총) — 시장마다 따로 척도(국장 억원 · 미장 백만 달러는 비교하지 않음), 시총 없음 = 작은 고정 원",
+      "standing": "섹터(이 시장 부분) 안에서 그 창 수익률 큰 순 자리 — 같으면 코드 순, of = 수익률이 있는 구성 종목 수, 백분위 = (of − 자리) ÷ (of − 1) × 100(정수). 값의 순서이지 점수가 아님",
+      "weight": "시총 ÷ 분야(또는 섹터의 이 시장 부분) 시총 합, 만분율(bp) — 현재 시총 원천 기준",
+      "why": "why = [20세션, 60세션] 값이 없는 사유의 reasons 번호(없으면 null), 둘 다 있으면 null"
+    },
+    "scale": 100,
+    "sectors": [
+      {
+        "cluster": 0,
+        "count": 4,
+        "fields": 1,
+        "id": "TECH",
+        "mcap_sum": 6120000,
+        "name": "정보기술",
+        "rs": [
+          {
+            "blank_reason": null,
+            "members_used": 3,
+            "of": 1,
+            "rank": 1,
+            "ranked_members": 4,
+            "return_pct": 4.38,
+            "vs_market_pct": 0.71,
+            "window": 20
+          },
+          {
+            "blank_reason": null,
+            "members_used": 3,
+            "of": 1,
+            "rank": 1,
+            "ranked_members": 4,
+            "return_pct": 17.79,
+            "vs_market_pct": 5.88,
+            "window": 60
+          }
+        ]
+      },
+      {
+        "cluster": 1,
+        "count": 1,
+        "fields": 1,
+        "id": "FIN",
+        "mcap_sum": 400000,
+        "name": "금융",
+        "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "ranked_members": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "window": 20
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "ranked_members": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "window": 60
+          }
+        ]
+      },
+      {
+        "cluster": 2,
+        "count": 2,
+        "fields": 1,
+        "id": "INDUSTRIALS",
+        "mcap_sum": 900000,
+        "name": "산업재",
+        "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 2개 < 3",
+            "members_used": 2,
+            "of": null,
+            "rank": null,
+            "ranked_members": 2,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "window": 20
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 1개 < 3",
+            "members_used": 1,
+            "of": null,
+            "rank": null,
+            "ranked_members": 1,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "window": 60
+          }
+        ]
+      },
+      {
+        "cluster": null,
+        "count": 0,
+        "fields": 0,
+        "id": "DISCRETIONARY",
+        "mcap_sum": null,
+        "name": "경기소비재",
+        "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "ranked_members": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "window": 20
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "of": null,
+            "rank": null,
+            "ranked_members": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "window": 60
+          }
+        ]
+      }
+    ],
+    "status": "READY",
+    "taxonomy_review": "PROPOSED",
+    "weight_basis": {
+      "as_of": "2026-09-25",
+      "note": "현재 시총 원천을 가중치로 씀 — 기준일 시점 시총이 아님",
+      "source": "kis_value_master"
+    },
+    "windows": [
+      {
+        "base_date": "2026-08-27",
+        "blank_reason": null,
+        "market_return_pct": 3.68,
+        "window": 20
+      },
+      {
+        "base_date": "2026-07-02",
+        "blank_reason": null,
+        "market_return_pct": 11.9,
+        "window": 60
+      }
+    ]
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_names",
+      "path": "data/state/kis_sector_names.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_value_master",
+      "path": "data/state/kis_value_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_sector_etf_holdings",
+      "path": "data/state/kr_sector_etf_holdings.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "linked_ideas",
+      "path": "data/state/linked_ideas.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "lake_d1",
+      "path": "data/lake/canonical/bars",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "atlas_taxonomy",
+      "path": "config/atlas_taxonomy.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "benchmarks",
+      "path": "python/stockbot_io/universe/benchmarks.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "1단 전 종목 분석이 KR 에 아직 없음(data/lake/analysis/analysis_universe)",
+      "name": "analysis_universe",
+      "path": "data/lake/analysis/analysis_universe/market=KR",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "로고 저장소 없음(data/state/instrument_logos.sqlite — instrument_logos 작업이 만듦) — 이니셜로 표시",
+      "name": "instrument_logos",
+      "path": "data/state/instrument_logos.sqlite",
+      "status": "MISSING"
+    }
+  ]
+}

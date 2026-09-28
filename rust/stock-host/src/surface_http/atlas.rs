@@ -38,9 +38,11 @@
 //! changes; the runner facts are compared every tick and a market's map is
 //! republished only when they moved.
 
+pub mod graph;
 pub mod lake;
 pub mod layout;
 pub mod library;
+pub mod logos;
 pub mod sources;
 pub mod taxonomy;
 pub mod tree;
@@ -785,6 +787,14 @@ pub struct AtlasIndex {
     pub tree: Arc<Tree>,
     /// `source.files` of the declared taxonomy and the benchmark registry.
     pub tree_files: Vec<SourceFile>,
+    /// Standing, weights, spans and layout of every classified instrument (§21.2).
+    pub facts: Arc<graph::Facts>,
+    /// Stage-1 analysis snapshots (KR, US) the facts read — verdicts on request.
+    pub analysis: [Option<Arc<stock_analysis::read::Snapshot>>; 2],
+    /// Instruments with a stored logo.
+    pub logos: Arc<logos::LogoSet>,
+    /// Why there are no logos.
+    pub logos_blank: Option<String>,
 }
 
 impl AtlasIndex {
@@ -830,7 +840,16 @@ impl AtlasIndex {
             },
             tree: Arc::new(Tree::empty()),
             tree_files: Vec::new(),
+            facts: Arc::new(graph::Facts::default()),
+            analysis: [None, None],
+            logos: Arc::new(logos::LogoSet::new()),
+            logos_blank: None,
         }
+    }
+
+    /// The stage-1 snapshot of `market`.
+    fn analysis_of(&self, market: &str) -> Option<&stock_analysis::read::Snapshot> {
+        self.analysis[usize::from(market == "US")].as_deref()
     }
 
     fn graph(&self, market: &str) -> Option<&MarketGraph> {
@@ -916,7 +935,14 @@ pub struct AtlasTick {
     pub library: Option<ModelOutput>,
     /// `ui.sector_tree.v1` (§21.1).
     pub sectors: Option<ModelOutput>,
+    /// `ui.sector_graph.v1`, KR (§21.2).
+    pub graph_kr: Option<ModelOutput>,
+    /// `ui.sector_graph.v1`, US (§21.2).
+    pub graph_us: Option<ModelOutput>,
 }
+
+/// How often the stage-1 analysis partitions are looked at (µs).
+const ANALYSIS_POLL_US: i64 = 60_000_000;
 
 const TAXONOMY_MISSING: &str = "선언 매핑 파일 없음(config/atlas_taxonomy.v1.json) — 섹터 계층·국장↔미장 대응 분야를 만들 수 없음";
 const BENCHMARKS_MISSING: &str = "기준 종목 등록부 없음(python/stockbot_io/universe/benchmarks.v1.json) — 상대강도의 세션 축·시장 수익률을 만들 수 없음";
@@ -938,9 +964,33 @@ pub struct Atlas {
     lake: LakeCoverage,
     knowledge: Knowledge,
     library: Library,
+    logos: logos::LogoStore,
+    analysis: [(Option<Arc<stock_analysis::read::Snapshot>>, Option<String>); 2],
+    analysis_poll_us: Option<i64>,
     index: Arc<AtlasIndex>,
     names: Option<Arc<NameIndex>>,
     first: bool,
+}
+
+/// The stage-1 snapshot of `market` under `root`, or why there is none.
+fn read_analysis(
+    root: &Path,
+    market: &str,
+) -> (Option<Arc<stock_analysis::read::Snapshot>>, Option<String>) {
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    match stock_analysis::read::UniverseCache::global().snapshot(&lake, market) {
+        Ok(Some(snapshot)) => (Some(snapshot), None),
+        Ok(None) => (
+            None,
+            Some(format!(
+                "1단 전 종목 분석이 {market} 에 아직 없음(data/lake/analysis/analysis_universe)"
+            )),
+        ),
+        Err(error) => (
+            None,
+            Some(format!("1단 전 종목 분석을 읽지 못함 — {error}")),
+        ),
+    }
 }
 
 impl Atlas {
@@ -973,6 +1023,9 @@ impl Atlas {
             lake: LakeCoverage::new(root),
             knowledge: Knowledge::default(),
             library: Library::default(),
+            logos: logos::LogoStore::new(root),
+            analysis: [(None, None), (None, None)],
+            analysis_poll_us: None,
             index: Arc::new(AtlasIndex::empty()),
             names: None,
             first: true,
@@ -1003,6 +1056,26 @@ impl Atlas {
             | self.holdings.poll(&root, sources::parse_holdings);
         let links_changed = self.links.poll(&root, sources::parse_links);
         let lake_changed = self.lake.refresh(now_us);
+        let logos_changed = self.logos.refresh(now_us);
+        let analysis_due = self
+            .analysis_poll_us
+            .is_none_or(|last| now_us < last || now_us - last >= ANALYSIS_POLL_US);
+        let mut analysis_changed = false;
+        if analysis_due {
+            self.analysis_poll_us = Some(now_us);
+            for (slot, market) in self.analysis.iter_mut().zip(["KR", "US"]) {
+                let fresh = read_analysis(&root, market);
+                let same = match (&slot.0, &fresh.0) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => slot.1 == fresh.1,
+                    _ => false,
+                };
+                if !same {
+                    analysis_changed = true;
+                    *slot = fresh;
+                }
+            }
+        }
         let names_changed = self
             .names
             .as_ref()
@@ -1070,6 +1143,17 @@ impl Atlas {
         } else {
             Arc::clone(&old.tree)
         };
+        let facts_changed = tree_changed || analysis_changed;
+        let facts = if facts_changed {
+            Arc::new(graph::build(&graph::FactInputs {
+                tree: &tree,
+                kr: &kr,
+                us: &us,
+                analysis: self.analysis.clone(),
+            }))
+        } else {
+            Arc::clone(&old.facts)
+        };
         let index = AtlasIndex {
             kr: Arc::clone(&kr),
             us: Arc::clone(&us),
@@ -1085,6 +1169,10 @@ impl Atlas {
                 self.taxonomy.file(TAXONOMY_MISSING),
                 self.benchmarks.file(BENCHMARKS_MISSING),
             ],
+            facts,
+            analysis: [self.analysis[0].0.clone(), self.analysis[1].0.clone()],
+            logos: Arc::clone(&self.logos.set),
+            logos_blank: self.logos.blank_reason.clone(),
         };
         let map_changed = |market: &str| {
             first
@@ -1118,6 +1206,10 @@ impl Atlas {
         }
         if tree_changed || links_changed {
             tick.sectors = Some(sectors_model(&index));
+        }
+        if facts_changed || links_changed || logos_changed {
+            tick.graph_kr = Some(graph_model(&index, "KR"));
+            tick.graph_us = Some(graph_model(&index, "US"));
         }
         self.index = Arc::new(index);
         tick
@@ -1401,6 +1493,37 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
             per_market(&from_link("LINKED")),
         ),
         (
+            "SAME_ISSUER",
+            "INSTRUMENT",
+            "동일 발행사(국장 원주 ↔ 미장 예탁증서)",
+            "atlas_taxonomy.issuer_pairs(SEC EDGAR 발행사 근거 주소)",
+            "선언 매핑 — 같은 회사가 두 시장에 상장(ADR), 양쪽 명부에 모두 있을 때만",
+            per_market(&|g| {
+                let pairs = t.taxonomy.as_deref().map_or(0, |x| {
+                    x.issuers
+                        .iter()
+                        .filter(|p| {
+                            index.kr.by_code.contains_key(&p.kr)
+                                && index.us.by_code.contains_key(&p.us)
+                        })
+                        .count()
+                });
+                if !declared {
+                    ("NOT_READY".to_string(), tax_blank.clone())
+                } else if pairs == 0 {
+                    (
+                        "EMPTY".to_string(),
+                        Some(format!(
+                            "{} 명부 양쪽에 모두 있는 동일 발행사 선언 없음",
+                            g.market
+                        )),
+                    )
+                } else {
+                    ("OK".to_string(), None)
+                }
+            }),
+        ),
+        (
             "SUPPLY_CHAIN",
             "INSTRUMENT",
             "공급망",
@@ -1565,6 +1688,53 @@ fn sectors_model(index: &AtlasIndex) -> ModelOutput {
     files.extend(index.us.files.iter().cloned());
     files.push(index.lake_file.clone());
     files.extend(index.tree_files.iter().cloned());
+    ModelOutput {
+        data,
+        files,
+        volatile: &[],
+    }
+}
+
+/// `ui.sector_graph.v1` of `market` (§21.2).
+fn graph_model(index: &AtlasIndex, market: &str) -> ModelOutput {
+    let data = graph::model(index, market, &index.logos, index.logos_blank.as_deref());
+    let graph = graph_of(index, market);
+    let mut files = graph.files.clone();
+    files.push(index.lake_file.clone());
+    files.extend(index.tree_files.iter().cloned());
+    let analysis = index.analysis_of(market);
+    files.push(SourceFile {
+        name: "analysis_universe",
+        path: format!(
+            "data/{}/analysis_universe/market={market}",
+            stock_analysis::ANALYSIS_LAKE
+        ),
+        mtime: None,
+        status: if analysis.is_some() {
+            SourceStatus::Ok
+        } else {
+            SourceStatus::Missing
+        },
+        blank_reason: analysis
+            .is_none()
+            .then(|| {
+                data["analysis"]["blank_reason"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .flatten(),
+    });
+    files.push(SourceFile {
+        name: "instrument_logos",
+        path: logos::LOGO_DB.to_string(),
+        mtime: None,
+        status: if index.logos_blank.is_none() {
+            SourceStatus::Ok
+        } else {
+            SourceStatus::Missing
+        },
+        blank_reason: index.logos_blank.clone(),
+    });
     ModelOutput {
         data,
         files,
@@ -1774,6 +1944,97 @@ fn relation_extras(
         })
     });
     out.insert("rs".into(), rs.unwrap_or(Value::Null));
+    // §21.2: standing in the sector, weights, 52-week position, verdicts, same issuer, logo.
+    let facts = index.facts.market(market);
+    out.insert(
+        "standing".into(),
+        facts.map_or(Value::Array(Vec::new()), |f| {
+            graph::standing_json(f, t, market, at)
+        }),
+    );
+    let weights = facts.and_then(|f| f.weights.get(at).copied());
+    out.insert(
+        "weights".into(),
+        json!({
+            "field_bp": weights.and_then(|w| w.0),
+            "sector_bp": weights.and_then(|w| w.1),
+            "basis": "시총 ÷ 분야(섹터의 이 시장 부분) 시총 합, 만분율 — 현재 시총 원천",
+            "blank_reason": weights.is_none_or(|w| w.0.is_none()).then_some(if node.cap.is_none() { "시총 없음" } else { "분야 시총 합 없음" }),
+        }),
+    );
+    let snapshot = index.analysis_of(market);
+    let position = facts.and_then(|f| f.positions.get(&node.code));
+    out.insert(
+        "position52".into(),
+        json!({
+            "pct": position.and_then(|p| p.week52_pct).map(|v| (v * 10.0).round() / 10.0),
+            "high_252": position.and_then(|p| p.high_252),
+            "low_252": position.and_then(|p| p.low_252),
+            "close": position.and_then(|p| p.close),
+            "close_date": position.and_then(|p| p.close_date.clone()),
+            "source": "analysis_universe.v1",
+            "date": snapshot.map(|s| s.date.clone()),
+            "blank_reason": match (snapshot, position.and_then(|p| p.week52_pct)) {
+                (None, _) => facts.and_then(|f| f.analysis["blank_reason"].as_str().map(str::to_string)),
+                (Some(_), None) => Some("1단 분석에 이 종목의 52주 위치 없음(일봉 252세션 미만 또는 분석 밖)".to_string()),
+                _ => None,
+            },
+        }),
+    );
+    let verdicts: Vec<Value> = snapshot
+        .map(|s| s.verdicts(&node.code))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| {
+            json!({
+                "metric": v.metric, "unit": v.unit, "value": v.value, "status": v.status,
+                "group": v.group, "sample": v.sample, "percentile": v.percentile,
+                "position": v.position, "verdict": v.verdict, "blank_reason": v.blank_reason,
+            })
+        })
+        .collect();
+    out.insert(
+        "verdicts".into(),
+        json!({
+            "source": "analysis_evaluations.v1(같은 시장 · 같은 섹터 비교 — 생산자 판정 그대로)",
+            "date": snapshot.map(|s| s.date.clone()),
+            "metrics": verdicts,
+            "blank_reason": if snapshot.is_none() {
+                facts.and_then(|f| f.analysis["blank_reason"].as_str().map(str::to_string))
+            } else if verdicts.is_empty() {
+                Some("1단 판정에 이 종목 행 없음".to_string())
+            } else {
+                None
+            },
+        }),
+    );
+    let issuers: Vec<Value> = graph::instrument_edges(index, market)
+        .into_iter()
+        .filter(|e| e["kind"] == "SAME_ISSUER")
+        .filter_map(|e| {
+            let mine = |end: &Value| end["market"] == market && end["code"] == node.code.as_str();
+            let other = if mine(&e["a"]) {
+                e["b"].clone()
+            } else if mine(&e["b"]) {
+                e["a"].clone()
+            } else {
+                return None;
+            };
+            Some(json!({
+                "market": other["market"], "code": other["code"], "name": other["name"],
+                "basis": e["basis"], "evidence_url": e["evidence_url"], "review_state": e["review_state"],
+            }))
+        })
+        .collect();
+    out.insert("issuers".into(), Value::Array(issuers));
+    out.insert(
+        "logo".into(),
+        json!(
+            index
+                .logos
+                .contains(&(market.to_string(), node.code.clone()))
+        ),
+    );
     // Field peers and the other market's fields (depth 2).
     let peers = match (field, depth) {
         (Some(f), 2) => {

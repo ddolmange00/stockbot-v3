@@ -31,6 +31,13 @@
    "marketCap": "700000000000.00"
   },
   {
+   "symbol": "KB",
+   "name": "KB Financial",
+   "sector": "Finance",
+   "industry": "Major Banks",
+   "marketCap": "30000000000.00"
+  },
+  {
    "symbol": "XOM",
    "name": "Exxon",
    "sector": "Energy",

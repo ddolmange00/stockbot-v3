@@ -105,6 +105,25 @@
         "source": "linked_ideas(1차 근거 https 로 활성화된 행)"
       },
       {
+        "basis": "선언 매핑 — 같은 회사가 두 시장에 상장(ADR), 양쪽 명부에 모두 있을 때만",
+        "kind": "SAME_ISSUER",
+        "label": "동일 발행사(국장 원주 ↔ 미장 예탁증서)",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "atlas_taxonomy.issuer_pairs(SEC EDGAR 발행사 근거 주소)"
+      },
+      {
         "basis": "공시가 밝힌 공급 관계",
         "kind": "SUPPLY_CHAIN",
         "label": "공급망",
@@ -277,6 +296,66 @@
           "us_sector": null
         },
         "with_bars": 4
+      },
+      {
+        "count": 1,
+        "id": "KR:FIN",
+        "leaders": [
+          {
+            "code": "105560",
+            "mcap": 400000,
+            "name": "KB금융",
+            "rs": [
+              {
+                "blank_reason": "레이크에 최근 일봉 없음",
+                "return_pct": null,
+                "vs_field_pct": null,
+                "window": 20
+              },
+              {
+                "blank_reason": "레이크에 최근 일봉 없음",
+                "return_pct": null,
+                "vs_field_pct": null,
+                "window": 60
+              }
+            ]
+          }
+        ],
+        "market": "KR",
+        "mcap_known": 1,
+        "mcap_sum": 400000,
+        "name": "금융",
+        "name_status": "OK",
+        "rs": [
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 20
+          },
+          {
+            "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
+            "members_used": 0,
+            "return_pct": null,
+            "vs_market_pct": null,
+            "vs_sector_pct": null,
+            "window": 60
+          }
+        ],
+        "sector": "FIN",
+        "sector_blank_reason": null,
+        "source": {
+          "codes": [
+            "0021",
+            "1014"
+          ],
+          "industry": null,
+          "kind": "KIS",
+          "us_sector": null
+        },
+        "with_bars": 0
       },
       {
         "count": 2,
@@ -588,7 +667,7 @@
         "with_bars": 1
       },
       {
-        "count": 1,
+        "count": 2,
         "id": "US:Finance|Major Banks",
         "leaders": [
           {
@@ -609,11 +688,30 @@
                 "window": 60
               }
             ]
+          },
+          {
+            "code": "KB",
+            "mcap": 30000000000,
+            "name": "KB 파이낸셜 그룹(ADR)",
+            "rs": [
+              {
+                "blank_reason": "레이크에 최근 일봉 없음",
+                "return_pct": null,
+                "vs_field_pct": null,
+                "window": 20
+              },
+              {
+                "blank_reason": "레이크에 최근 일봉 없음",
+                "return_pct": null,
+                "vs_field_pct": null,
+                "window": 60
+              }
+            ]
           }
         ],
         "market": "US",
-        "mcap_known": 1,
-        "mcap_sum": 700000000000,
+        "mcap_known": 2,
+        "mcap_sum": 730000000000,
         "name": "Major Banks",
         "name_status": "OK",
         "rs": [
@@ -736,8 +834,8 @@
         },
         "blank_reason": null,
         "counts": {
-          "in_fields": 7,
-          "instruments": 8,
+          "in_fields": 8,
+          "instruments": 9,
           "unassigned": 1,
           "unmapped_fields": 1,
           "with_bars": 6
@@ -794,8 +892,8 @@
         },
         "blank_reason": null,
         "counts": {
-          "in_fields": 5,
-          "instruments": 7,
+          "in_fields": 6,
+          "instruments": 8,
           "unassigned": 2,
           "unmapped_fields": 1,
           "with_bars": 4
@@ -912,10 +1010,10 @@
         "id": "FIN",
         "markets": [
           {
-            "count": 0,
-            "fields": 0,
+            "count": 1,
+            "fields": 1,
             "market": "KR",
-            "mcap_sum": null,
+            "mcap_sum": 400000,
             "rs": [
               {
                 "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
@@ -934,10 +1032,10 @@
             ]
           },
           {
-            "count": 1,
+            "count": 2,
             "fields": 1,
             "market": "US",
-            "mcap_sum": 700000000000,
+            "mcap_sum": 730000000000,
             "rs": [
               {
                 "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",

@@ -18,13 +18,17 @@
   ],
   "kr_fields": [
     {"id": "KR:ELEC", "name": "전기·전자", "sector": "TECH", "kis_codes": ["0013", "1028"]},
-    {"id": "KR:TRANSEQ", "name": "운송장비·부품", "sector": "INDUSTRIALS", "kis_codes": ["0015", "1030"]}
+    {"id": "KR:TRANSEQ", "name": "운송장비·부품", "sector": "INDUSTRIALS", "kis_codes": ["0015", "1030"]},
+    {"id": "KR:FIN", "name": "금융", "sector": "FIN", "kis_codes": ["0021", "1014"]}
   ],
   "fund_sectors": [
     {"fund": "XLK", "sector": "TECH"},
     {"fund": "XLF", "sector": "FIN"},
     {"fund": "139260", "sector": "TECH"},
     {"fund": "139290", "sector": "DISCRETIONARY"}
+  ],
+  "issuer_pairs": [
+    {"kr": "105560", "us": "KB", "basis": "미장 KB = KB금융 보통주의 예탁증서(ADR)", "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001445930"}
   ],
   "field_pairs": [
     {"kr": "KR:ELEC", "us": [["Technology", "Semiconductors"], ["Technology", "Computer Manufacturing"], ["Technology", "Electronic Components"]], "basis": "반도체·전자 기기"}

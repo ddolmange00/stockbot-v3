@@ -76,6 +76,19 @@ pub struct PairDecl {
     pub basis: String,
 }
 
+/// One declared KR share ↔ US listing of the same issuer (a depositary receipt).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssuerDecl {
+    /// KR code (6 digits).
+    pub kr: String,
+    /// US ticker (upper case).
+    pub us: String,
+    /// Why they are the same issuer.
+    pub basis: String,
+    /// Primary evidence (https only).
+    pub evidence_url: Option<String>,
+}
+
 /// `config/atlas_taxonomy.v1.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Taxonomy {
@@ -93,6 +106,8 @@ pub struct Taxonomy {
     pub fund_sectors: BTreeMap<String, usize>,
     /// KR ↔ US field pairs.
     pub pairs: Vec<PairDecl>,
+    /// KR ↔ US listings of the same issuer (optional key; absent = none declared).
+    pub issuers: Vec<IssuerDecl>,
 }
 
 impl Taxonomy {
@@ -304,6 +319,41 @@ pub fn parse_taxonomy(bytes: &[u8]) -> Result<Taxonomy, String> {
         });
     }
 
+    let mut issuers: Vec<IssuerDecl> = Vec::new();
+    if root.contains_key("issuer_pairs") {
+        for (i, p) in objects(root, "issuer_pairs")?.into_iter().enumerate() {
+            let at = format!("issuer_pairs[{i}]");
+            let kr = required(p, "kr", &at)?;
+            if kr.len() != 6 || !kr.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return Err(format!("{at}.kr 가 6자리 국장 코드가 아님({kr})"));
+            }
+            let us = required(p, "us", &at)?.to_uppercase();
+            if us.len() > 12
+                || !us
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            {
+                return Err(format!("{at}.us 가 미장 티커 형식이 아님({us})"));
+            }
+            let evidence_url = text(p, "evidence_url");
+            if evidence_url
+                .as_deref()
+                .is_some_and(|u| !u.starts_with("https://"))
+            {
+                return Err(format!("{at}.evidence_url 이 https 주소가 아님"));
+            }
+            if issuers.iter().any(|d| d.kr == kr || d.us == us) {
+                return Err(format!("{at} 의 {kr}·{us} 가 다른 선언과 겹침"));
+            }
+            issuers.push(IssuerDecl {
+                kr,
+                us,
+                basis: required(p, "basis", &at)?,
+                evidence_url,
+            });
+        }
+    }
+
     Ok(Taxonomy {
         version,
         review,
@@ -312,6 +362,7 @@ pub fn parse_taxonomy(bytes: &[u8]) -> Result<Taxonomy, String> {
         kr_fields,
         fund_sectors,
         pairs,
+        issuers,
     })
 }
 
@@ -373,6 +424,31 @@ mod tests {
         assert_eq!(t.us_sector("Finance"), Some(1));
         assert_eq!(t.fund_sectors["XLK"], 0);
         assert_eq!(t.pairs[0].us[0].1, "Semiconductors");
+        assert!(t.issuers.is_empty(), "the key is optional");
+        let with = GOOD.replace(
+            r#""field_pairs""#,
+            r#""issuer_pairs":[{"kr":"105560","us":"kb","basis":"ADR","evidence_url":"https://www.sec.gov/x"}],"field_pairs""#,
+        );
+        let t = parse_taxonomy(with.as_bytes()).unwrap();
+        assert_eq!(
+            (t.issuers[0].kr.as_str(), t.issuers[0].us.as_str()),
+            ("105560", "KB")
+        );
+        for (bad, needle) in [
+            (r#""evidence_url":"https://www.sec.gov/x""#, "https"),
+            (r#""kr":"105560""#, "6자리"),
+        ] {
+            let broken = with.replace(
+                bad,
+                if needle == "https" {
+                    r#""evidence_url":"http://x""#
+                } else {
+                    r#""kr":"KB""#
+                },
+            );
+            let error = parse_taxonomy(broken.as_bytes()).unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
     }
 
     #[test]

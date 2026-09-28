@@ -76,3 +76,44 @@ fn a_group_return_is_cap_weighted_and_needs_the_member_floor() {
     assert_eq!(two.used(), 2);
     assert_eq!(group_return(&[], 0), GroupReturn::TooFew { used: 0 });
 }
+
+#[test]
+fn standing_ranks_descending_with_the_sector_kernels_cut() {
+    use stock_data::relative_strength::standing;
+    // Ten inputs, two unranked (absent, NaN): eight ranked, cut = max(1, round(0.8)) = 1.
+    let values = [
+        Some(5.0),
+        Some(-1.0),
+        None,
+        Some(9.0),
+        Some(5.0),
+        Some(0.0),
+        Some(f64::NAN),
+        Some(3.0),
+        Some(-4.0),
+        Some(2.0),
+    ];
+    let keys = ["E", "B", "X", "A", "C", "F", "N", "G", "H", "D"];
+    let out = standing(&values, &keys, 0.10, 5);
+    let top = out[3].unwrap();
+    assert_eq!((top.rank, top.of), (1, 8));
+    assert_eq!(top.percentile, Some(100.0));
+    assert!(top.leading && !top.lagging);
+    // A tie is broken by key: C before E.
+    assert_eq!(out[4].unwrap().rank, 2);
+    assert_eq!(out[0].unwrap().rank, 3);
+    let bottom = out[8].unwrap();
+    assert_eq!((bottom.rank, bottom.percentile), (8, Some(0.0)));
+    assert!(bottom.lagging && !bottom.leading);
+    assert!(out[2].is_none() && out[6].is_none(), "no value, no rank");
+    // Middle members carry no mark; the percentile is (of − rank)/(of − 1).
+    let mid = out[9].unwrap();
+    assert_eq!(mid.rank, 5);
+    assert!(!mid.leading && !mid.lagging);
+    assert!((mid.percentile.unwrap() - 3.0 / 7.0 * 100.0).abs() < 1e-9);
+    // A thin group is ranked but not marked; one member has no percentile.
+    let thin = standing(&[Some(1.0), Some(2.0)], &["a", "b"], 0.10, 5);
+    assert!(thin.iter().flatten().all(|s| !s.leading && !s.lagging));
+    let one = standing(&[Some(1.0)], &["a"], 0.10, 1);
+    assert_eq!(one[0].unwrap().percentile, None);
+}

@@ -1,0 +1,497 @@
+{
+  "data": {
+    "bot": {
+      "lake": {
+        "blank_reason": "레이크에 이 종목의 일봉이 없음",
+        "first_date": null,
+        "last_date": null,
+        "sessions": 0,
+        "status": "NO_BARS"
+      },
+      "runtime": {
+        "as_of": null,
+        "blank_reason": "<repo>/deploy/state — runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); <repo>/deploy/state — execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음); 국장 Shadow 계좌가 열린 러너 배포 없음",
+        "bound": false,
+        "candidates": [],
+        "held": 0,
+        "status": "NOT_READY"
+      }
+    },
+    "center": {
+      "board": "KOSPI",
+      "code": "105560",
+      "fund": null,
+      "fund_blank_reason": "어느 섹터 ETF 에도 (단독으로) 편입되지 않음",
+      "industry": null,
+      "industry_blank_reason": "국장 세부 업종 원천 없음 — 업종은 KIS 지수업종 한 층",
+      "mcap": 400000,
+      "mcap_unit": "KRW_100M",
+      "name": "KB금융",
+      "sector": {
+        "code": "0021",
+        "connects": true,
+        "id": "KR:0021",
+        "kind": "SECTOR",
+        "name": null,
+        "name_status": "UNRESOLVED"
+      }
+    },
+    "code": "105560",
+    "counterparts": [],
+    "depth": 1,
+    "edge_kinds": [
+      {
+        "basis": "선언 매핑 파일과 스크리너 섹터 라벨",
+        "kind": "IN_SECTOR",
+        "label": "섹터에 속함",
+        "level": "SECTOR",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "atlas_taxonomy(국장 분야 → 섹터) · NASDAQ 스크리너 섹터(미장)"
+      },
+      {
+        "basis": "생산자가 준 가장 좁은 분류",
+        "kind": "IN_FIELD",
+        "label": "분야에 속함",
+        "level": "FIELD",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "KIS 지수업종(국장) · NASDAQ 스크리너 (섹터, 세부 업종)(미장)"
+      },
+      {
+        "basis": "선언 매핑의 대응 목록과 근거 문장(모델 점수 아님)",
+        "kind": "CROSS_MARKET_FIELD",
+        "label": "국장·미장 대응 분야",
+        "level": "FIELD",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "atlas_taxonomy.field_pairs"
+      },
+      {
+        "basis": "관측 전용 · 판단 가중 0 — 두 펀드에 든 종목은 잇지 않음",
+        "kind": "SECTOR_ETF",
+        "label": "같은 섹터 ETF",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "SPDR Select Sector(미장) · TIGER 200 섹터(국장)"
+      },
+      {
+        "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
+        "kind": "LINKED",
+        "label": "연계 자산",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "linked_ideas(1차 근거 https 로 활성화된 행)"
+      },
+      {
+        "basis": "선언 매핑 — 같은 회사가 두 시장에 상장(ADR), 양쪽 명부에 모두 있을 때만",
+        "kind": "SAME_ISSUER",
+        "label": "동일 발행사(국장 원주 ↔ 미장 예탁증서)",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "atlas_taxonomy.issuer_pairs(SEC EDGAR 발행사 근거 주소)"
+      },
+      {
+        "basis": "공시가 밝힌 공급 관계",
+        "kind": "SUPPLY_CHAIN",
+        "label": "공급망",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "market": "KR",
+            "status": "NO_PRODUCER"
+          },
+          {
+            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "market": "US",
+            "status": "NO_PRODUCER"
+          }
+        ],
+        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출"
+      },
+      {
+        "basis": "공시가 밝힌 고객 관계",
+        "kind": "CUSTOMER",
+        "label": "주요 고객",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "market": "KR",
+            "status": "NO_PRODUCER"
+          },
+          {
+            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "market": "US",
+            "status": "NO_PRODUCER"
+          }
+        ],
+        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers"
+      },
+      {
+        "basis": "선언된 테마 소속",
+        "kind": "THEME",
+        "label": "같은 테마",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": "테마 분류 생산자가 없음",
+            "market": "KR",
+            "status": "NO_PRODUCER"
+          },
+          {
+            "blank_reason": "테마 분류 생산자가 없음",
+            "market": "US",
+            "status": "NO_PRODUCER"
+          }
+        ],
+        "source": "테마 분류 생산자"
+      }
+    ],
+    "field_peers": {
+      "below": [],
+      "below_truncated": false,
+      "blank_reason": "1단계 응답은 분야 동료를 싣지 않음(depth=2)",
+      "field_id": "KR:FIN",
+      "leaders": [],
+      "total": 1
+    },
+    "gaps": [
+      {
+        "field": "day_change",
+        "reason": "오늘 등락 — 전 종목 등락을 내는 생산자가 없음(수집기는 관심 종목만 받고, 일봉 등락 값은 게시되지 않음)"
+      },
+      {
+        "field": "business_relations",
+        "reason": "사업 관계(고객·공급·경쟁·지분) — 관계 그래프를 만드는 생산자가 없음"
+      },
+      {
+        "field": "market_transmission",
+        "reason": "시장 반응 전파 강도 — 일봉 원장 기반 전파를 산출하는 생산자가 없음"
+      },
+      {
+        "field": "theme_exposure",
+        "reason": "테마·키워드 노출도 — 테마 분류 생산자가 없음"
+      },
+      {
+        "field": "instrument_capability",
+        "reason": "종목별 데이터 능력 상태 — 러너가 종목 단위로 게시하지 않음(서비스 단위 누락 목록은 시스템 페이지)"
+      }
+    ],
+    "groups": [
+      {
+        "as_of": null,
+        "basis": "KIS 지수업종 중분류(중분류가 없으면 대분류) — 업종이 없는 종목은 잇지 않음",
+        "blank_reason": null,
+        "code": "0021",
+        "connects": true,
+        "id": "KR:0021",
+        "kind": "SECTOR",
+        "members": [],
+        "members_truncated": false,
+        "name": null,
+        "name_status": "UNRESOLVED",
+        "peer_count": 0
+      }
+    ],
+    "issuers": [
+      {
+        "basis": "미장 KB = KB금융 보통주의 예탁증서(ADR)",
+        "code": "KB",
+        "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001445930",
+        "market": "US",
+        "name": "KB 파이낸셜 그룹(ADR)",
+        "review_state": "PROPOSED"
+      }
+    ],
+    "link_kinds": [
+      {
+        "basis": "KIS 지수업종 중분류(중분류가 없으면 대분류) — 업종이 없는 종목은 잇지 않음",
+        "blank_reason": null,
+        "column": "sector",
+        "kind": "SECTOR",
+        "label": "같은 업종",
+        "status": "OK"
+      },
+      {
+        "basis": "국장 업종 원천은 한 층(KIS 지수업종)뿐",
+        "blank_reason": "국장 세부 업종 원천 없음",
+        "column": "industry",
+        "kind": "INDUSTRY",
+        "label": "같은 세부 업종",
+        "status": "UNSUPPORTED"
+      },
+      {
+        "basis": "KRX 200 섹터 ETF(TIGER 200 섹터 계열) 편입 — 관측 전용 · 판단 가중 0 · 코스피200 구성 종목만(두 펀드에 든 종목은 잇지 않음)",
+        "blank_reason": "두 펀드에 든 종목 1개는 어느 펀드에도 잇지 않음",
+        "column": "fund",
+        "kind": "SECTOR_ETF",
+        "label": "같은 섹터 ETF",
+        "status": "OK"
+      },
+      {
+        "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
+        "blank_reason": null,
+        "column": null,
+        "kind": "LINKED",
+        "label": "연계 자산",
+        "status": "OK"
+      }
+    ],
+    "links": [],
+    "links_blank_reason": "이 종목에 닿는 활성 연계 관계 없음",
+    "logo": false,
+    "market": "KR",
+    "memberships": [
+      {
+        "as_of": null,
+        "id": "KR:FIN",
+        "kind": "FIELD",
+        "name": "금융",
+        "sector": "FIN",
+        "source": "KIS 지수업종"
+      }
+    ],
+    "path": {
+      "field": {
+        "id": "KR:FIN",
+        "market": "KR",
+        "name": "금융"
+      },
+      "field_blank_reason": null,
+      "sector": {
+        "id": "FIN",
+        "name": "금융"
+      },
+      "sector_blank_reason": null
+    },
+    "position52": {
+      "blank_reason": "1단 전 종목 분석이 KR 에 아직 없음(data/lake/analysis/analysis_universe)",
+      "close": null,
+      "close_date": null,
+      "date": null,
+      "high_252": null,
+      "low_252": null,
+      "pct": null,
+      "source": "analysis_universe.v1"
+    },
+    "rs": {
+      "as_of": "2026-09-24",
+      "benchmark": {
+        "instrument_id": "KOSPI",
+        "name": "KOSPI composite index"
+      },
+      "blank_reason": null,
+      "weight_basis": {
+        "as_of": "2026-09-25",
+        "note": "현재 시총 원천을 가중치로 씀 — 기준일 시점 시총이 아님",
+        "source": "kis_value_master"
+      },
+      "windows": [
+        {
+          "base_date": "2026-08-27",
+          "blank_reason": "레이크에 최근 일봉 없음",
+          "field_return_pct": null,
+          "field_vs_sector_pct": null,
+          "market_return_pct": 3.676,
+          "rank_in_field": null,
+          "return_pct": null,
+          "sector_return_pct": null,
+          "sector_vs_market_pct": null,
+          "vs_field_pct": null,
+          "vs_market_pct": null,
+          "vs_sector_pct": null,
+          "window": 20
+        },
+        {
+          "base_date": "2026-07-02",
+          "blank_reason": "레이크에 최근 일봉 없음",
+          "field_return_pct": null,
+          "field_vs_sector_pct": null,
+          "market_return_pct": 11.905,
+          "rank_in_field": null,
+          "return_pct": null,
+          "sector_return_pct": null,
+          "sector_vs_market_pct": null,
+          "vs_field_pct": null,
+          "vs_market_pct": null,
+          "vs_sector_pct": null,
+          "window": 60
+        }
+      ]
+    },
+    "sectors_spanned": [
+      "FIN"
+    ],
+    "standing": [
+      {
+        "blank_reason": "레이크에 최근 일봉 없음",
+        "mark": null,
+        "of": null,
+        "percentile": null,
+        "rank": null,
+        "vs_sector_pct": null,
+        "window": 20
+      },
+      {
+        "blank_reason": "레이크에 최근 일봉 없음",
+        "mark": null,
+        "of": null,
+        "percentile": null,
+        "rank": null,
+        "vs_sector_pct": null,
+        "window": 60
+      }
+    ],
+    "verdicts": {
+      "blank_reason": "1단 전 종목 분석이 KR 에 아직 없음(data/lake/analysis/analysis_universe)",
+      "date": null,
+      "metrics": [],
+      "source": "analysis_evaluations.v1(같은 시장 · 같은 섹터 비교 — 생산자 판정 그대로)"
+    },
+    "weights": {
+      "basis": "시총 ÷ 분야(섹터의 이 시장 부분) 시총 합, 만분율 — 현재 시총 원천",
+      "blank_reason": null,
+      "field_bp": 10000,
+      "sector_bp": 10000
+    }
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "kis_sector_master",
+      "path": "data/state/kis_sector_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_sector_names",
+      "path": "data/state/kis_sector_names.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kis_value_master",
+      "path": "data/state/kis_value_master.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "kr_sector_etf_holdings",
+      "path": "data/state/kr_sector_etf_holdings.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "linked_ideas",
+      "path": "data/state/linked_ideas.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "lake_d1",
+      "path": "data/lake/canonical/bars",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "atlas_taxonomy",
+      "path": "config/atlas_taxonomy.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "benchmarks",
+      "path": "python/stockbot_io/universe/benchmarks.v1.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<repo>/deploy/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": "runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+      "name": "runtime_db",
+      "path": "<repo>/deploy/state/runtime.sqlite",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "execution.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
+      "name": "execution_db",
+      "path": "<repo>/deploy/state/execution.sqlite",
+      "status": "MISSING"
+    },
+    {
+      "blank_reason": "감독기가 이 문서를 게시하지 않음",
+      "name": "health_stockctl",
+      "path": "<repo>/deploy/state/health/stockctl.json",
+      "status": "MISSING"
+    }
+  ]
+}

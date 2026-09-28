@@ -88,6 +88,48 @@ pub struct Snapshot {
     periods_by_symbol: HashMap<String, Vec<PeriodRow>>,
 }
 
+/// An instrument's place in its 52-week range (`analysis_universe.v1` columns as written).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Position {
+    /// `week52_position_pct` — 0 = the 252-session low, 100 = the high.
+    pub week52_pct: Option<f64>,
+    /// The session the close belongs to (`YYYY-MM-DD`).
+    pub close_date: Option<String>,
+    /// `high_252`.
+    pub high_252: Option<f64>,
+    /// `low_252`.
+    pub low_252: Option<f64>,
+    /// `close`.
+    pub close: Option<f64>,
+}
+
+/// One metric's same-sector verdict (`analysis_evaluations.v1` `sector_*` columns).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Verdict {
+    /// Metric key (`per`, `roa_pct`, …).
+    pub metric: String,
+    /// Unit.
+    pub unit: Option<String>,
+    /// The instrument's value.
+    pub value: Option<f64>,
+    /// `sector_status` (`READY` · `NOT_READY` …).
+    pub status: String,
+    /// Comparison group.
+    pub group: Option<String>,
+    /// Peers compared.
+    pub sample: Option<i32>,
+    /// Percentile among them.
+    pub percentile: Option<f64>,
+    /// `HIGH` · `MIDDLE` · `LOW`.
+    pub position: Option<String>,
+    /// `FAVORABLE` · `NEUTRAL` · `UNFAVORABLE` (null when the metric has no direction).
+    pub verdict: Option<String>,
+    /// Why there is no comparison.
+    pub blank_reason: Option<String>,
+    /// `evaluation_as_of`.
+    pub as_of: Option<String>,
+}
+
 /// Newest `date=` partition of `dataset/market=<M>` that has a committed generation.
 pub fn latest_date(root: &Path, dataset: &str, market: &str) -> Result<Option<(String, u64)>> {
     let dir = root.join(dataset).join(format!("market={market}"));
@@ -191,6 +233,91 @@ impl Snapshot {
             .get(symbol)
             .or_else(|| self.by_symbol.get(&symbol.to_ascii_uppercase()))?;
         Some((&self.universe[key.0], key.1))
+    }
+
+    /// Every instrument's 52-week position and close date, one decode of two columns
+    /// (the atlas reads them for all instruments at once).
+    pub fn positions(&self) -> HashMap<String, Position> {
+        let mut out = HashMap::with_capacity(self.by_symbol.len());
+        for batch in &self.universe {
+            let (Ok(ids), Ok(pos), Ok(close)) = (
+                column::<StringArray>(batch, "instrument_id"),
+                column::<Float64Array>(batch, "week52_position_pct"),
+                column::<Date32Array>(batch, "close_date"),
+            ) else {
+                continue;
+            };
+            let high = column::<Float64Array>(batch, "high_252").ok();
+            let low = column::<Float64Array>(batch, "low_252").ok();
+            let last = column::<Float64Array>(batch, "close").ok();
+            for r in 0..batch.num_rows() {
+                out.insert(
+                    ids.value(r).to_string(),
+                    Position {
+                        week52_pct: opt_f64(pos, r).filter(|v| v.is_finite()),
+                        close_date: opt_date(close, r).map(date_label),
+                        high_252: high.and_then(|a| opt_f64(a, r)),
+                        low_252: low.and_then(|a| opt_f64(a, r)),
+                        close: last.and_then(|a| opt_f64(a, r)),
+                    },
+                );
+            }
+        }
+        out
+    }
+
+    /// The instrument's metric verdicts against its sector, evaluation order
+    /// (`analysis_evaluations.v1` rows as written — nothing judged here).
+    pub fn verdicts(&self, symbol: &str) -> Vec<Verdict> {
+        let Some((batch, i)) = self.row(symbol) else {
+            return Vec::new();
+        };
+        let Ok(ids) = column::<StringArray>(batch, "instrument_id") else {
+            return Vec::new();
+        };
+        let Some(positions) = self.evals_by_symbol.get(ids.value(i)) else {
+            return Vec::new();
+        };
+        let mut rows: Vec<(i32, Verdict)> = positions
+            .iter()
+            .map(|&(b, r)| {
+                let e = &self.evaluations[b];
+                let s = |name: &str| {
+                    column::<StringArray>(e, name)
+                        .ok()
+                        .and_then(|a| opt_str(a, r))
+                        .map(str::to_string)
+                };
+                let f = |name: &str| {
+                    column::<Float64Array>(e, name)
+                        .ok()
+                        .and_then(|a| opt_f64(a, r))
+                };
+                let n = |name: &str| {
+                    column::<Int32Array>(e, name)
+                        .ok()
+                        .and_then(|a| opt_i32(a, r))
+                };
+                (
+                    n("metric_order").unwrap_or(0),
+                    Verdict {
+                        metric: s("metric").unwrap_or_default(),
+                        unit: s("unit"),
+                        value: f("value"),
+                        status: s("sector_status").unwrap_or_default(),
+                        group: s("sector_group"),
+                        sample: n("sector_sample"),
+                        percentile: f("sector_percentile"),
+                        position: s("sector_position"),
+                        verdict: s("sector_verdict"),
+                        blank_reason: s("sector_blank_reason").or_else(|| s("blank_reason")),
+                        as_of: s("evaluation_as_of"),
+                    },
+                )
+            })
+            .collect();
+        rows.sort_by_key(|(order, _)| *order);
+        rows.into_iter().map(|(_, v)| v).collect()
     }
 
     /// The instrument's stage-1 analysis as a `company_analysis.v1`-shaped document.

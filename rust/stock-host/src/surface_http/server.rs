@@ -159,6 +159,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/atlas/field", get(atlas_field))
         .route("/api/v1/atlas/knowledge", get(atlas_knowledge))
         .route("/api/v1/atlas/library", get(atlas_library))
+        .route("/api/v1/atlas/graph", get(atlas_graph))
+        .route("/api/v1/atlas/logo", get(atlas_logo))
         .route("/ws/v1", get(websocket))
         .merge(super::analysis::routes())
         .merge(super::analysis_request::routes())
@@ -588,6 +590,110 @@ async fn atlas_library(State(state): State<AppState>, headers: HeaderMap) -> Res
 
 async fn atlas_sectors(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::AtlasSectors), &headers)
+}
+
+/// `ui.sector_graph.v1` (plan/UI.md §21.2): one market's published graph.
+async fn atlas_graph(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    match market_model(query, Model::atlas_graph) {
+        Ok(model) => respond(&state.store.model(model), &headers),
+        Err(refusal) => refusal.response(),
+    }
+}
+
+/// One stored instrument logo (plan/UI.md §21.2) — the bytes the logo job
+/// stored, never fetched here. Served sandboxed: an SVG opened directly
+/// cannot run anything under this origin.
+async fn atlas_logo(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let market = match last(&pairs, "market") {
+        Some(m @ ("KR" | "US")) => m.to_string(),
+        _ => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_MARKET",
+                "market must be KR or US",
+            );
+        }
+    };
+    let code = match last(&pairs, "code").map(str::trim) {
+        Some(c)
+            if !c.is_empty()
+                && c.len() <= 16
+                && c.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') =>
+        {
+            c.to_ascii_uppercase()
+        }
+        _ => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_CODE",
+                "code must be 1-16 of [A-Za-z0-9.-]",
+            );
+        }
+    };
+    let root = state.store.instrument().root().to_path_buf();
+    let task =
+        tokio::task::spawn_blocking(move || atlas::logos::fetch(&root, &market, &code)).await;
+    let logo = match task {
+        Ok(Ok(Some(logo))) => logo,
+        Ok(Ok(None)) => {
+            return json_error(StatusCode::NOT_FOUND, "LOGO_NOT_FOUND", "no stored logo");
+        }
+        Ok(Err(reason)) => {
+            return json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "LOGO_STORE_UNREADABLE",
+                &reason,
+            );
+        }
+        Err(_) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "LOGO_TASK_FAILED",
+                "logo read failed",
+            );
+        }
+    };
+    let etag = format!("\"{}\"", logo.sha256);
+    let mut response = if if_none_match(&headers, &logo.sha256) {
+        let mut r = Response::new(Body::empty());
+        *r.status_mut() = StatusCode::NOT_MODIFIED;
+        r
+    } else {
+        Response::new(Body::from(logo.bytes))
+    };
+    let h = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&logo.content_type) {
+        h.insert(header::CONTENT_TYPE, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        h.insert(header::ETAG, value);
+    }
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=86400"),
+    );
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+    );
+    response
 }
 
 /// `ui.field_members.v1`: one page of a field, from the atlas index in memory.

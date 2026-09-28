@@ -76,6 +76,16 @@
     {"fund": "227560", "sector": "STAPLES", "note": "TIGER 200 생활소비재"},
     {"fund": "315270", "sector": "TELECOM", "note": "TIGER 200 커뮤니케이션서비스"}
   ],
+  "issuer_pairs": [
+    {"kr": "105560", "us": "KB", "basis": "미장 KB = KB금융 보통주의 예탁증서(ADR) — 같은 발행사가 SEC 에 해외 발행인 보고서(20-F)를 냄", "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001445930"},
+    {"kr": "055550", "us": "SHG", "basis": "미장 SHG = 신한지주 보통주의 예탁증서(ADR) — 같은 발행사가 SEC 에 해외 발행인 보고서(20-F)를 냄", "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001263043"},
+    {"kr": "316140", "us": "WF", "basis": "미장 WF = 우리금융지주 보통주의 예탁증서(ADR) — 같은 발행사가 SEC 에 해외 발행인 보고서(20-F)를 냄", "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001264136"},
+    {"kr": "005490", "us": "PKX", "basis": "미장 PKX = POSCO홀딩스 보통주의 예탁증서(ADR) — 같은 발행사가 SEC 에 해외 발행인 보고서(20-F)를 냄", "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000889132"},
+    {"kr": "015760", "us": "KEP", "basis": "미장 KEP = 한국전력 보통주의 예탁증서(ADR) — 같은 발행사가 SEC 에 해외 발행인 보고서(20-F)를 냄", "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000887225"},
+    {"kr": "017670", "us": "SKM", "basis": "미장 SKM = SK텔레콤 보통주의 예탁증서(ADR) — 같은 발행사가 SEC 에 해외 발행인 보고서(20-F)를 냄", "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001015650"},
+    {"kr": "030200", "us": "KT", "basis": "미장 KT = KT 보통주의 예탁증서(ADR) — 같은 발행사가 SEC 에 해외 발행인 보고서(20-F)를 냄", "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000892450"},
+    {"kr": "034220", "us": "LPL", "basis": "미장 LPL = LG디스플레이 보통주의 예탁증서(ADR) — 같은 발행사가 SEC 에 해외 발행인 보고서(20-F)를 냄", "evidence_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001290109"}
+  ],
   "field_pairs": [
     {"kr": "KR:ELEC", "us": [["Technology", "Semiconductors"], ["Technology", "Electronic Components"], ["Technology", "Computer Manufacturing"], ["Technology", "Computer peripheral equipment"], ["Technology", "Consumer Electronics/Appliances"], ["Technology", "Electrical Products"]], "basis": "KIS 전기·전자(반도체·부품·기기) ↔ 같은 제품군의 NASDAQ 세부 업종"},
     {"kr": "KR:ITSVC", "us": [["Technology", "Computer Software: Prepackaged Software"], ["Technology", "Computer Software: Programming Data Processing"], ["Technology", "EDP Services"]], "basis": "소프트웨어·데이터 처리·IT 서비스"},

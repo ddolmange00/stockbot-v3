@@ -34,10 +34,10 @@ const GROUP_INNER_PAD: f64 = 0.6;
 const GROUP_PAD: f64 = 0.9;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Circle {
-    x: f64,
-    y: f64,
-    r: f64,
+pub(crate) struct Circle {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) r: f64,
 }
 
 /// `place(b, a, c)`: puts `c` tangent to both `a` and `b`.
@@ -74,7 +74,7 @@ fn intersects(a: Circle, b: Circle) -> bool {
 
 /// Front-chain packing of circles with the given radii, in order; returns
 /// centres around the origin and the radius of a circle enclosing them all.
-fn pack(radii: &[f64]) -> (Vec<Circle>, f64) {
+pub(crate) fn pack(radii: &[f64]) -> (Vec<Circle>, f64) {
     let n = radii.len();
     let mut c: Vec<Circle> = radii
         .iter()

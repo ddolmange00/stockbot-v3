@@ -131,3 +131,61 @@ pub fn group_return(members: &[(f64, f64)], min_members: usize) -> GroupReturn {
         None => GroupReturn::TooFew { used },
     }
 }
+
+/// Where one member stands among the members of its group over one window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Standing {
+    /// 1 = the largest value of the group.
+    pub rank: usize,
+    /// Members ranked (those with a finite value).
+    pub of: usize,
+    /// `(of − rank) / (of − 1) × 100` — 100 = the largest, 0 = the smallest;
+    /// `None` when `of < 2` (one member has no position among others).
+    pub percentile: Option<f64>,
+    /// Inside the top `max(1, round(of·q))` ([`crate::sector_rs`]'s cut).
+    pub leading: bool,
+    /// Inside the bottom cut and not leading.
+    pub lagging: bool,
+}
+
+/// Ranks `values` (one per member, `None` or non-finite = not ranked)
+/// descending, ties by the caller's `keys` ascending so the order is
+/// deterministic, and marks the top and bottom `quantile` with the sector
+/// kernel's cut (`max(1, round_half_even(of·q))`). Marks need `min_ranked`
+/// ranked members — a thin group gets ranks and no marks.
+///
+/// The answer is one slot per input, `None` for a member that was not ranked.
+pub fn standing(
+    values: &[Option<f64>],
+    keys: &[&str],
+    quantile: f64,
+    min_ranked: usize,
+) -> Vec<Option<Standing>> {
+    let mut order: Vec<usize> = (0..values.len())
+        .filter(|&i| values[i].is_some_and(f64::is_finite))
+        .collect();
+    order.sort_by(|&a, &b| {
+        let (x, y) = (values[a].unwrap_or(0.0), values[b].unwrap_or(0.0));
+        y.total_cmp(&x).then_with(|| keys.get(a).cmp(&keys.get(b)))
+    });
+    let of = order.len();
+    let markable = of >= min_ranked.max(2) && quantile > 0.0 && quantile < 1.0;
+    let cut = if markable {
+        crate::sector_rs::quantile_cut(of, quantile)
+    } else {
+        0
+    };
+    let mut out = vec![None; values.len()];
+    for (i, &member) in order.iter().enumerate() {
+        let rank = i + 1;
+        let leading = markable && rank <= cut;
+        out[member] = Some(Standing {
+            rank,
+            of,
+            percentile: (of >= 2).then(|| (of - rank) as f64 / (of - 1) as f64 * 100.0),
+            leading,
+            lagging: markable && rank > of.saturating_sub(cut) && !leading,
+        });
+    }
+    out
+}

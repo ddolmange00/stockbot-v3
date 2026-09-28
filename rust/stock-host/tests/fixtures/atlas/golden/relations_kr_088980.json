@@ -136,6 +136,25 @@
         "source": "linked_ideas(1차 근거 https 로 활성화된 행)"
       },
       {
+        "basis": "선언 매핑 — 같은 회사가 두 시장에 상장(ADR), 양쪽 명부에 모두 있을 때만",
+        "kind": "SAME_ISSUER",
+        "label": "동일 발행사(국장 원주 ↔ 미장 예탁증서)",
+        "level": "INSTRUMENT",
+        "markets": [
+          {
+            "blank_reason": null,
+            "market": "KR",
+            "status": "OK"
+          },
+          {
+            "blank_reason": null,
+            "market": "US",
+            "status": "OK"
+          }
+        ],
+        "source": "atlas_taxonomy.issuer_pairs(SEC EDGAR 발행사 근거 주소)"
+      },
+      {
         "basis": "공시가 밝힌 공급 관계",
         "kind": "SUPPLY_CHAIN",
         "label": "공급망",
@@ -239,6 +258,7 @@
         "peer_count": 0
       }
     ],
+    "issuers": [],
     "link_kinds": [
       {
         "basis": "KIS 지수업종 중분류(중분류가 없으면 대분류) — 업종이 없는 종목은 잇지 않음",
@@ -275,6 +295,7 @@
     ],
     "links": [],
     "links_blank_reason": "이 종목에 닿는 활성 연계 관계 없음",
+    "logo": false,
     "market": "KR",
     "memberships": [],
     "path": {
@@ -282,6 +303,16 @@
       "field_blank_reason": "생산자가 분류하지 않은 종목 — 어느 분야에도 속하지 않음",
       "sector": null,
       "sector_blank_reason": "생산자가 분류하지 않은 종목 — 어느 분야에도 속하지 않음"
+    },
+    "position52": {
+      "blank_reason": "1단 전 종목 분석이 KR 에 아직 없음(data/lake/analysis/analysis_universe)",
+      "close": null,
+      "close_date": null,
+      "date": null,
+      "high_252": null,
+      "low_252": null,
+      "pct": null,
+      "source": "analysis_universe.v1"
     },
     "rs": {
       "as_of": "2026-09-24",
@@ -328,7 +359,39 @@
         }
       ]
     },
-    "sectors_spanned": []
+    "sectors_spanned": [],
+    "standing": [
+      {
+        "blank_reason": null,
+        "mark": null,
+        "of": null,
+        "percentile": null,
+        "rank": null,
+        "vs_sector_pct": null,
+        "window": 20
+      },
+      {
+        "blank_reason": null,
+        "mark": null,
+        "of": null,
+        "percentile": null,
+        "rank": null,
+        "vs_sector_pct": null,
+        "window": 60
+      }
+    ],
+    "verdicts": {
+      "blank_reason": "1단 전 종목 분석이 KR 에 아직 없음(data/lake/analysis/analysis_universe)",
+      "date": null,
+      "metrics": [],
+      "source": "analysis_evaluations.v1(같은 시장 · 같은 섹터 비교 — 생산자 판정 그대로)"
+    },
+    "weights": {
+      "basis": "시총 ÷ 분야(섹터의 이 시장 부분) 시총 합, 만분율 — 현재 시총 원천",
+      "blank_reason": "분야 시총 합 없음",
+      "field_bp": null,
+      "sector_bp": null
+    }
   },
   "files": [
     {

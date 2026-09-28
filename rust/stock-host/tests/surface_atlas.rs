@@ -382,12 +382,31 @@ fn golden_atlas_models_for_both_markets() {
             .expect("first tick publishes the tree"),
         repo.root(),
     );
+    output_golden(
+        "sector_graph_kr",
+        first
+            .graph_kr
+            .as_ref()
+            .expect("first tick publishes the graph"),
+        repo.root(),
+    );
+    output_golden(
+        "sector_graph_us",
+        first
+            .graph_us
+            .as_ref()
+            .expect("first tick publishes the graph"),
+        repo.root(),
+    );
     let index = atlas.index();
     for (name, market, code, depth) in [
         ("relations_kr_005930", "KR", "005930", "2"),
         ("relations_us_nvda", "US", "nvda", "2"),
         ("relations_kr_088980", "KR", "088980", "1"),
         ("relations_kr_005380", "KR", "005380", "1"),
+        ("relations_kr_005930_d1", "KR", "005930", "1"),
+        ("relations_us_nvda_d1", "US", "NVDA", "1"),
+        ("relations_kr_105560", "KR", "105560", "1"),
     ] {
         let (data, files) =
             atlas::relations(&index, Some(market), Some(code), Some(depth)).unwrap();
@@ -675,6 +694,245 @@ fn the_relationship_graph_carries_path_memberships_peers_and_counterparts() {
         atlas::field_members(&index, Some("KR"), Some("KR:ELEC"), Some("x"), None),
         Err(Refused::Invalid("INVALID_OFFSET", _))
     ));
+}
+
+/// A graph row as `column → value`.
+fn graph_row<'a>(graph: &'a Value, code: &str) -> BTreeMap<&'a str, &'a Value> {
+    let columns: Vec<&str> = graph["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap())
+        .collect();
+    let row = graph["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_array().unwrap())
+        .find(|r| r[0] == code)
+        .unwrap_or_else(|| panic!("no graph row {code}"));
+    columns.into_iter().zip(row.iter()).collect()
+}
+
+/// §21.2 `ui.sector_graph.v1`: every classified instrument once, in its
+/// field's cluster order, with the tree's numbers, its standing in the sector
+/// by return (ties by code), weights of the current cap source, the sectors it
+/// spans through a fund, and only declared or produced edges — a missing value
+/// is null with a reason, never zero.
+#[test]
+fn the_sector_graph_ranks_every_member_in_its_sector_once() {
+    let repo = Repo::new("graph");
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    let first = tick(&mut atlas, repo.root(), &names, NOW_US);
+    let kr = &first.graph_kr.as_ref().unwrap().data;
+    let us = &first.graph_us.as_ref().unwrap().data;
+    assert_eq!(kr["status"], "READY");
+    assert_eq!(kr["counts"]["unassigned"], 1, "088980 is placed nowhere");
+    let codes: Vec<&str> = kr["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[0].as_str().unwrap())
+        .collect();
+    assert!(!codes.contains(&"088980"));
+    let unique: std::collections::BTreeSet<&&str> = codes.iter().collect();
+    assert_eq!(unique.len(), codes.len(), "each instrument once");
+
+    // The KR part of TECH: 005930 · 000660 · 042700 · 247540 by 20-session return
+    // (ranks are the card's — the relations model's `standing`).
+    let index = atlas.index();
+    let rank = |code: &str| {
+        let (card, _) = atlas::relations(&index, Some("KR"), Some(code), Some("1")).unwrap();
+        card["standing"][0]["rank"].as_u64()
+    };
+    let returns: Vec<(f64, &str)> = [
+        ("005930", 60_000, 300),
+        ("000660", 150_000, -500),
+        ("042700", 80_000, 500),
+        ("247540", 100_000, 1_000),
+    ]
+    .iter()
+    .map(|&(c, b, s)| (window_pct(b, s, 20), c))
+    .collect();
+    let mut sorted = returns.clone();
+    sorted.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
+    for (i, (_, code)) in sorted.iter().enumerate() {
+        assert_eq!(rank(code), Some(i as u64 + 1), "{code}");
+    }
+    let top = graph_row(kr, sorted[0].1);
+    assert_eq!(top["pct_20"], 100);
+    assert_eq!(graph_row(kr, sorted[3].1)["pct_20"], 0);
+    // Four ranked members < the marking floor: ranks, no marks.
+    assert_eq!(*top["marks"], Value::Null);
+    // The tree's own numbers, rounded to 1 place in the rows.
+    let samsung = graph_row(kr, "005930");
+    assert!((samsung["ret_20"].as_f64().unwrap() - window_pct(60_000, 300, 20)).abs() < 0.05);
+    // Weight of the current cap source: 4,500,000 of the field's known caps.
+    let field_caps = 4_500_000.0 + 1_500_000.0 + 120_000.0;
+    assert_eq!(
+        samsung["w_field_bp"].as_i64().unwrap(),
+        (4_500_000.0 / field_caps * 10_000.0_f64).round() as i64
+    );
+    // No cap: no weight (null, not 0).
+    assert_eq!(*graph_row(kr, "042700")["w_field_bp"], Value::Null);
+    // 현대차 is in 운송장비·부품 (산업재) and a TIGER 200 경기소비재 fund.
+    assert_eq!(graph_row(kr, "005380")["spans"], &json!(["DISCRETIONARY"]));
+    assert_eq!(*samsung["spans"], Value::Null, "its fund is its own sector");
+    // A member without bars has no return, no rank and the reason.
+    let kb = graph_row(kr, "105560");
+    assert_eq!(*kb["ret_20"], Value::Null);
+    assert_eq!(*kb["pct_20"], Value::Null);
+    let why = kb["why"][0].as_u64().unwrap() as usize;
+    assert!(kr["reasons"][why].as_str().unwrap().contains("일봉"));
+    assert_eq!(*samsung["why"], Value::Null, "both windows measured");
+    // Coordinates: members inside their field circle, fields inside their cluster.
+    let fields = kr["fields"].as_array().unwrap();
+    for code in &codes {
+        let row = graph_row(kr, code);
+        let field = &fields[row["field"].as_u64().unwrap() as usize];
+        let (x, y, r) = (
+            row["x"].as_i64().unwrap() as f64,
+            row["y"].as_i64().unwrap() as f64,
+            row["r"].as_i64().unwrap() as f64,
+        );
+        assert!(
+            x.hypot(y) + r <= field["r"].as_f64().unwrap() + 2.0,
+            "{code} leaves its field"
+        );
+    }
+    for cluster in kr["clusters"].as_array().unwrap() {
+        for f in cluster["fields"].as_array().unwrap() {
+            let field = &fields[f.as_u64().unwrap() as usize];
+            let (x, y, r) = (
+                field["x"].as_f64().unwrap(),
+                field["y"].as_f64().unwrap(),
+                field["r"].as_f64().unwrap(),
+            );
+            assert!(x.hypot(y) + r <= cluster["r"].as_f64().unwrap() + 2.0);
+        }
+    }
+    // Edges: the declared same issuer (both documents), the active link; the
+    // field pair; relation kinds without a producer are stated.
+    let kinds = |g: &Value| -> Vec<String> {
+        g["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["kind"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(kinds(kr).contains(&"SAME_ISSUER".to_string()));
+    assert!(kinds(us).contains(&"SAME_ISSUER".to_string()));
+    assert!(kinds(kr).contains(&"LINKED".to_string()));
+    let issuer = kr["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "SAME_ISSUER")
+        .unwrap();
+    assert_eq!(
+        (issuer["a"]["code"].as_str(), issuer["b"]["code"].as_str()),
+        (Some("105560"), Some("KB"))
+    );
+    assert!(
+        issuer["evidence_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://www.sec.gov/")
+    );
+    assert_eq!(kr["field_edges"][0]["kr"], "KR:ELEC");
+    let edge_kinds = kr["edge_kinds"].as_array().unwrap();
+    let same = edge_kinds
+        .iter()
+        .find(|k| k["kind"] == "SAME_ISSUER")
+        .unwrap();
+    assert!(
+        same["markets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["status"] == "OK")
+    );
+    // No logo store: every row 0, the reason once.
+    assert_eq!(kr["logos"]["status"], "MISSING");
+    assert!(codes.iter().all(|c| *graph_row(kr, c)["logo"] == 0));
+    // US caps are published in millions of dollars (the unit says so).
+    assert_eq!(us["mcap_unit"], "USD_1M");
+    assert_eq!(*graph_row(us, "NVDA")["mcap"], 4_200_000);
+    // The relations model carries the same standing for the card.
+    let (card, _) = atlas::relations(&index, Some("KR"), Some("005930"), Some("1")).unwrap();
+    assert_eq!(card["standing"][0]["percentile"], samsung["pct_20"].clone());
+    assert_eq!(card["weights"]["field_bp"], samsung["w_field_bp"].clone());
+    assert!(
+        card["position52"]["blank_reason"].is_string(),
+        "no stage-1 analysis in the fixture"
+    );
+    let (kb_card, _) = atlas::relations(&index, Some("KR"), Some("105560"), Some("1")).unwrap();
+    assert_eq!(kb_card["issuers"][0]["code"], "KB");
+    assert_eq!(kb_card["issuers"][0]["market"], "US");
+    // No score, strength or correlation anywhere.
+    let text = serde_json::to_string(kr).unwrap();
+    for word in ["score", "correlation", "strength"] {
+        assert!(!text.contains(word), "{word} in the graph");
+    }
+}
+
+/// A 10+ member sector part gets `LEAD`/`LAG` marks with the kernel's cut, and
+/// a stored logo is served sandboxed; an absent one is 404.
+#[test]
+fn a_stored_logo_is_flagged_and_marks_need_ten_ranked_members() {
+    use stock_data::relative_strength::standing;
+    use stock_host::surface_http::atlas::graph::{MARK_MIN_RANKED, MARK_QUANTILE};
+    // The marking rule the model publishes, on eleven members.
+    let values: Vec<Option<f64>> = (0..11).map(|i| Some(f64::from(i))).collect();
+    let keys: Vec<String> = (0..11).map(|i| format!("{i:02}")).collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let out = standing(&values, &keys, MARK_QUANTILE, MARK_MIN_RANKED);
+    assert!(out[10].unwrap().leading, "top one of eleven");
+    assert!(out[0].unwrap().lagging, "bottom one of eleven");
+    assert_eq!(
+        out.iter()
+            .flatten()
+            .filter(|s| s.leading || s.lagging)
+            .count(),
+        2
+    );
+
+    let repo = Repo::new("logo");
+    let db = repo.root().join(atlas::logos::LOGO_DB);
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT INTO meta VALUES ('schema', 'instrument_logos.v1');
+         CREATE TABLE logos (market TEXT NOT NULL, code TEXT NOT NULL, source TEXT NOT NULL, source_url TEXT NOT NULL,
+           content_type TEXT NOT NULL, bytes BLOB NOT NULL, sha256 TEXT NOT NULL, fetched_at_us INTEGER NOT NULL,
+           PRIMARY KEY (market, code)) WITHOUT ROWID;",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO logos VALUES ('KR', '005930', 'test', 'https://example.invalid/a.png', 'image/png', ?1, 'abc', 1)",
+        [b"\x89PNG\r\n\x1a\nfake".to_vec()],
+    )
+    .unwrap();
+    drop(conn);
+    let names = names(repo.root());
+    let mut atlas = Atlas::new(repo.root());
+    let first = tick(&mut atlas, repo.root(), &names, NOW_US);
+    let kr = &first.graph_kr.as_ref().unwrap().data;
+    assert_eq!(kr["logos"]["status"], "OK");
+    assert_eq!(*graph_row(kr, "005930")["logo"], 1);
+    assert_eq!(*graph_row(kr, "000660")["logo"], 0);
+    let logo = atlas::logos::fetch(repo.root(), "KR", "005930")
+        .unwrap()
+        .unwrap();
+    assert_eq!(logo.content_type, "image/png");
+    assert!(
+        atlas::logos::fetch(repo.root(), "KR", "000660")
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// The contract the desk's highlight relies on (bug #13): a connection is a
@@ -1060,6 +1318,21 @@ async fn the_routes_serve_the_atlas() {
     assert_eq!(status, 404);
     let (status, _) = get(addr, "/api/v1/atlas/field?market=KR&id=KR%3AELEC&limit=500").await;
     assert_eq!(status, 422);
+    for market in ["KR", "US"] {
+        let (status, body) = get(addr, &format!("/api/v1/atlas/graph?market={market}")).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["schema"], "ui.sector_graph.v1");
+        assert_eq!(body["data"]["market"], market);
+    }
+    let (status, _) = get(addr, "/api/v1/atlas/graph?market=JP").await;
+    assert_eq!(status, 422);
+    let (status, body) = get(addr, "/api/v1/atlas/logo?market=KR&code=005930").await;
+    assert_eq!(
+        (status, body["error_code"].as_str()),
+        (404, Some("LOGO_NOT_FOUND"))
+    );
+    let (status, _) = get(addr, "/api/v1/atlas/logo?market=KR&code=..%2Fx").await;
+    assert_eq!(status, 422);
     let (status, body) = get(addr, "/api/v1/atlas/knowledge").await;
     assert_eq!(
         (status, body["schema"].as_str()),
@@ -1102,8 +1375,11 @@ fn measure_a_real_repository() {
         ("knowledge", &out.knowledge),
         ("library", &out.library),
         ("sectors", &out.sectors),
+        ("graph_kr", &out.graph_kr),
+        ("graph_us", &out.graph_us),
     ] {
         let output = output.as_ref().unwrap();
+        let built = std::time::Instant::now();
         let published = Published::build(
             "x",
             &output.data,
@@ -1113,12 +1389,92 @@ fn measure_a_real_repository() {
             Effort::Published,
         );
         println!(
-            "{name}: rows {} · body {} B · br {} B · gzip {} B · at cap {}",
+            "{name}: rows {} · body {} B · br {} B · gzip {} B · at cap {} · serialize+compress {:?}",
             output.data["rows"].as_array().map_or(0, Vec::len),
             published.body.len(),
             published.encoded.br.as_ref().map_or(0, |b| b.len()),
             published.encoded.gzip.as_ref().map_or(0, |b| b.len()),
             published.body.len() >= MAX_BODY_BYTES - 4096,
+            built.elapsed(),
+        );
+    }
+    // The graph facts alone (standing, weights, spans, layout) over the built tree.
+    let index = atlas.index();
+    let started = std::time::Instant::now();
+    let facts = atlas::graph::build(&atlas::graph::FactInputs {
+        tree: &index.tree,
+        kr: &index.kr,
+        us: &index.us,
+        analysis: [
+            (index.analysis[0].clone(), None),
+            (index.analysis[1].clone(), None),
+        ],
+    });
+    println!(
+        "graph facts rebuild {:?} · KR clusters {} · US clusters {} · KR 52w {} · US 52w {}",
+        started.elapsed(),
+        facts.market("KR").map_or(0, |f| f.clusters.len()),
+        facts.market("US").map_or(0, |f| f.clusters.len()),
+        facts.market("KR").map_or(0, |f| f.positions.len()),
+        facts.market("US").map_or(0, |f| f.positions.len()),
+    );
+    for market in ["KR", "US"] {
+        let started = std::time::Instant::now();
+        let data = atlas::graph::model(&index, market, &index.logos, index.logos_blank.as_deref());
+        let rows = data["rows"].as_array().map_or(0, Vec::len);
+        let with = |name: &str| {
+            let col = atlas::graph::COLUMNS
+                .iter()
+                .position(|c| *c == name)
+                .unwrap();
+            data["rows"].as_array().map_or(0, |r| {
+                r.iter()
+                    .filter(|r| !r[col].is_null() && r[col] != 0)
+                    .count()
+            })
+        };
+        println!(
+            "graph {market} model {:?} · rows {rows} · ret20 {} · ret60 {} · pct20 {} · marked {} · w52 {} · spans {} · logos {} · edges {} · field_edges {}",
+            started.elapsed(),
+            with("ret_20"),
+            with("ret_60"),
+            with("pct_20"),
+            with("marks"),
+            with("w52"),
+            with("spans"),
+            with("logo"),
+            data["edges"].as_array().map_or(0, Vec::len),
+            data["field_edges"].as_array().map_or(0, Vec::len),
+        );
+        // Bytes per column (what the 1 MB envelope cap spends on).
+        let columns = data["columns"].as_array().cloned().unwrap_or_default();
+        let mut sizes: Vec<(String, usize)> = columns
+            .iter()
+            .enumerate()
+            .map(|(c, name)| {
+                let bytes = data["rows"].as_array().map_or(0, |rows| {
+                    rows.iter().map(|r| r[c].to_string().len() + 1).sum()
+                });
+                (name.as_str().unwrap_or_default().to_string(), bytes)
+            })
+            .collect();
+        sizes.sort_by_key(|s| std::cmp::Reverse(s.1));
+        let rest: usize = [
+            "sectors",
+            "clusters",
+            "fields",
+            "reasons",
+            "field_edges",
+            "edges",
+            "edge_kinds",
+            "rules",
+        ]
+        .iter()
+        .map(|k| data[*k].to_string().len())
+        .sum();
+        println!(
+            "graph {market} column bytes {sizes:?} · non-row blocks {rest} B · whole {} B",
+            data.to_string().len()
         );
     }
     let started = std::time::Instant::now();

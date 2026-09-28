@@ -341,7 +341,7 @@ pub fn compute_sector_rs_map(
 /// `round(2.5) == 2`. `f64::round` rounds half away from zero and would return
 /// 3, widening the band by one sector — a real behavioural difference, pinned by
 /// a test.
-fn quantile_cut(n: usize, q: f64) -> usize {
+pub(crate) fn quantile_cut(n: usize, q: f64) -> usize {
     let raw = (n as f64 * q).round_ties_even();
     // `q` is validated into `(0, 1)`, so `raw` lies in `[0, n]`; the saturating
     // cast is a belt-and-braces guard, not a silent clamp of real input.

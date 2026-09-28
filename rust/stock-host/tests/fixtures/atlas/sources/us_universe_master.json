@@ -30,6 +30,12 @@
    "exchange": "NYSE"
   },
   {
+   "symbol": "KB",
+   "name": "KB Financial Group Inc",
+   "name_ko": "KB 파이낸셜 그룹(ADR)",
+   "exchange": "NYSE"
+  },
+  {
    "symbol": "XOM",
    "name": "Exxon Mobil Corporation",
    "name_ko": "엑슨모빌",

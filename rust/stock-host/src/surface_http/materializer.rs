@@ -181,10 +181,14 @@ pub enum Model {
     AtlasLibrary,
     /// `ui.sector_tree.v1` (plan/UI.md §21.1).
     AtlasSectors,
+    /// `ui.sector_graph.v1`, KR (plan/UI.md §21.2).
+    AtlasGraphKr,
+    /// `ui.sector_graph.v1`, US.
+    AtlasGraphUs,
 }
 
 impl Model {
-    const ALL: [Model; 29] = [
+    const ALL: [Model; 31] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -214,6 +218,8 @@ impl Model {
         Model::AtlasKnowledge,
         Model::AtlasLibrary,
         Model::AtlasSectors,
+        Model::AtlasGraphKr,
+        Model::AtlasGraphUs,
     ];
 
     /// `(invalidation topic, schema)`. The two candidate views are separate
@@ -250,6 +256,8 @@ impl Model {
             Model::AtlasKnowledge => ("atlas_knowledge", atlas::KNOWLEDGE),
             Model::AtlasLibrary => ("atlas_library", atlas::REPORT_LIBRARY),
             Model::AtlasSectors => ("atlas_sectors", atlas::SECTOR_TREE),
+            Model::AtlasGraphKr => ("atlas_graph_kr", atlas::graph::SECTOR_GRAPH),
+            Model::AtlasGraphUs => ("atlas_graph_us", atlas::graph::SECTOR_GRAPH),
         }
     }
 
@@ -282,6 +290,15 @@ impl Model {
         match market {
             "KR" => Some(Model::RuntimeAutoKr),
             "US" => Some(Model::RuntimeAutoUs),
+            _ => None,
+        }
+    }
+
+    /// The atlas graph model of `market` (plan/UI.md §21.2).
+    pub fn atlas_graph(market: &str) -> Option<Model> {
+        match market {
+            "KR" => Some(Model::AtlasGraphKr),
+            "US" => Some(Model::AtlasGraphUs),
             _ => None,
         }
     }
@@ -836,6 +853,8 @@ impl Materializer {
             (Model::AtlasKnowledge, atlas.knowledge),
             (Model::AtlasLibrary, atlas.library),
             (Model::AtlasSectors, atlas.sectors),
+            (Model::AtlasGraphKr, atlas.graph_kr),
+            (Model::AtlasGraphUs, atlas.graph_us),
         ] {
             if let Some(output) = output {
                 built.push((model, output));
