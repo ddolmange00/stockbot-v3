@@ -43,6 +43,11 @@ export const GAP_LABEL: Readonly<Record<string, string>> = {
   improvement: '개선 실행(유의 태그 · 승격/미승격 · 이력)',
   strategy_proposals: '대기 전략 제안',
   live_session_audit: 'legacy 세션 감사',
+  // §18.1 복기 귀인
+  detector_record: '후보의 검출기 기록',
+  intraday_path: '보유 중 분봉 경로',
+  accumulate_returns: '적립 자본 수익 지표',
+  no_trade_fees: '미진입 사후 결과 비용 반영',
 };
 
 export function gapLabel(field: string): string {

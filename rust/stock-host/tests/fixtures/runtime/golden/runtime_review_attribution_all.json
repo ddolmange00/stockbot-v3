@@ -2788,19 +2788,19 @@
       "blank_reason": null,
       "name": "shadow_config",
       "path": "<state>/shadow_config.json",
-      "status": "Ok"
+      "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "runtime_db",
       "path": "<state>/runtime.sqlite",
-      "status": "Ok"
+      "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "execution_db",
       "path": "<state>/execution.sqlite",
-      "status": "Ok"
+      "status": "OK"
     }
   ]
 }

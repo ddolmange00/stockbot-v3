@@ -624,7 +624,7 @@ fn read(fx: &Fixture, market: &str, period: Option<&str>) -> Value {
             .unwrap();
     let files: Vec<Value> = files
         .iter()
-        .map(|f| json!({"name": f.name, "path": f.path, "status": format!("{:?}", f.status), "blank_reason": f.blank_reason}))
+        .map(|f| json!({"name": f.name, "path": f.path, "status": f.status.code(), "blank_reason": f.blank_reason}))
         .collect();
     normalized(&json!({"data": data, "files": files}), &fx.world.dir.0)
 }

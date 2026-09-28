@@ -63,6 +63,7 @@ import {
   type MarkBlock,
   type PerformanceBlock,
 } from './valuation';
+import { parseAttributionData, type AttributionData, type ReviewPeriod, type ReviewScope } from './attribution';
 
 export const RUNTIME_SCHEMA = {
   auto: 'ui.runtime_auto.v1',
@@ -75,6 +76,8 @@ export const RUNTIME_SCHEMA = {
   /** §18 자동매매 · 포트폴리오 · 복기·검증(요청 때 읽음). */
   portfolio: 'ui.runtime_portfolio.v1',
   review: 'ui.runtime_review.v1',
+  /** §18.1 복기 귀인(시장 × 전략 × 검출기 × 청산 사유 — 요청 때 읽음). */
+  attribution: 'ui.runtime_review_attribution.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -1188,7 +1191,8 @@ export type RuntimeRequest =
   | { kind: 'position'; id: string }
   | { kind: 'noTrade'; market: RuntimeMarket; reason: NoTradeReason | null; date: string | null; offset: number; limit: number }
   | { kind: 'portfolio'; market: RuntimeMarket }
-  | { kind: 'review'; market: RuntimeMarket };
+  | { kind: 'review'; market: RuntimeMarket }
+  | { kind: 'attribution'; market: ReviewScope; period: ReviewPeriod };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -1210,6 +1214,8 @@ export function runtimePath(req: RuntimeRequest): string {
       return `/api/v1/runtime/portfolio?${new URLSearchParams({ market: req.market })}`;
     case 'review':
       return `/api/v1/runtime/review?${new URLSearchParams({ market: req.market })}`;
+    case 'attribution':
+      return `/api/v1/runtime/review/attribution?${new URLSearchParams({ market: req.market, period: req.period })}`;
   }
 }
 
@@ -1219,7 +1225,8 @@ export type RuntimeDetailEnvelope =
   | RuntimePositionEnvelope
   | RuntimeNoTradeEnvelope
   | RuntimePortfolioEnvelope
-  | RuntimeReviewEnvelope;
+  | RuntimeReviewEnvelope
+  | RuntimeAttributionEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -1235,6 +1242,8 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parseRuntimePortfolio(raw);
     case 'review':
       return parseRuntimeReview(raw);
+    case 'attribution':
+      return parseRuntimeAttribution(raw);
   }
 }
 
@@ -1681,6 +1690,13 @@ export interface RuntimeReviewData {
   defects: RowDefect[];
 }
 export type RuntimeReviewEnvelope = Envelope<typeof RUNTIME_SCHEMA.review, RuntimeReviewData>;
+
+/** §18.1 복기 귀인 봉투. */
+export type RuntimeAttributionEnvelope = Envelope<typeof RUNTIME_SCHEMA.attribution, AttributionData>;
+
+export function parseRuntimeAttribution(raw: unknown): RuntimeAttributionEnvelope {
+  return parseEnvelope(raw, RUNTIME_SCHEMA.attribution, parseAttributionData);
+}
 
 export function parseRuntimeReview(raw: unknown): RuntimeReviewEnvelope {
   return parseEnvelope(raw, RUNTIME_SCHEMA.review, (value, path) => {

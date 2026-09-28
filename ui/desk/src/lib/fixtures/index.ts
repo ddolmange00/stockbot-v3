@@ -35,6 +35,9 @@ import runtimePortfolioKr from '../../../../../rust/stock-host/tests/fixtures/ru
 import runtimePortfolioUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_portfolio_us.json';
 import runtimeReviewKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_kr.json';
 import runtimeReviewUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_us.json';
+import runtimeAttributionKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_kr.json';
+import runtimeAttributionUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_us.json';
+import runtimeAttributionAll from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_all.json';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
 import discoverKr from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_kr.json';
 import discoverUs from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_us.json';
@@ -272,6 +275,13 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.runtime_review.v1', 'f1a0c3e5b7d91c03', runtimeReviewKr as Golden)
         : wrap('ui.runtime_review.v1', 'f1a0c3e5b7d91c04', runtimeReviewUs as Golden);
+    // §18.1 — 세 범위 골든(`surface_review_attribution.rs`: 국장 = 합성 로트 4 · 후보 6 · 미진입 2, 미장 = 빈 장부, 통합). 기간은 전체만.
+    case 'attribution': {
+      if (req.period !== 'ALL') return null;
+      const golden = req.market === 'KR' ? runtimeAttributionKr : req.market === 'US' ? runtimeAttributionUs : runtimeAttributionAll;
+      const id = req.market === 'KR' ? 'f1a0c3e5b7d91c05' : req.market === 'US' ? 'f1a0c3e5b7d91c06' : 'f1a0c3e5b7d91c07';
+      return wrap('ui.runtime_review_attribution.v1', id, golden as Golden);
+    }
   }
 }
 
@@ -281,9 +291,12 @@ export const GOLDEN_REVIEW = {
   portfolioUs: runtimePortfolioUs as Golden,
   reviewKr: runtimeReviewKr as Golden,
   reviewUs: runtimeReviewUs as Golden,
+  attributionKr: runtimeAttributionKr as Golden,
+  attributionUs: runtimeAttributionUs as Golden,
+  attributionAll: runtimeAttributionAll as Golden,
 };
 
-export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · 후보 ${runtimeCandidateKr.data.candidate.candidate_id} · 포지션 ${runtimePositionKr.data.position.position_id} · 미장 미진입(전부) 한 건씩 · 포트폴리오·복기 두 시장`;
+export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · 후보 ${runtimeCandidateKr.data.candidate.candidate_id} · 포지션 ${runtimePositionKr.data.position.position_id} · 미장 미진입(전부) 한 건씩 · 포트폴리오·복기 두 시장 · 복기 귀인 세 범위(기간 전체)`;
 
 // ─────────────────────────────── §17 시장 후보 ───────────────────────────────
 

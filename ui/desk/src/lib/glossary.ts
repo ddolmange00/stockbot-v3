@@ -184,7 +184,19 @@ export type Domain =
   | 'guardExpr'
   | 'invalidationKind'
   | 'approachRoute'
-  | 'scenarioGate';
+  | 'scenarioGate'
+  // §18.1 복기 귀인(ui.runtime_review_attribution.v1, 2026-09-28) — 서버 코드만
+  | 'exitClass'
+  | 'exitFamily'
+  | 'verdict'
+  | 'verdictStatus'
+  | 'reviewStage'
+  | 'funnelDrop'
+  | 'pathKind'
+  | 'pathBasis'
+  | 'pathStatus'
+  | 'reviewPeriod'
+  | 'reviewScope';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -295,6 +307,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     S04_SWING_BREAKOUT: 'S04 스윙 돌파',
     S04_swing_breakout: 'S04 스윙 돌파',
     S03s_pullback_swing: 'S03s 스윙 눌림',
+    ACC_HIDDEN_GEM: 'ACC 꿀종목 적립',
   },
   style: {
     SWING: '스윙',
@@ -1882,6 +1895,88 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   scenarioGate: {
     STALE_BREAKOUT: '돌파 신선도',
     ENTRY_UNREACHABLE: '트리거 도달 가능성',
+  },
+  /** §18.1 청산 분류 — 러너 매도 사유 + 그때의 손절(최초·올림·TP1 뒤 본전·TP2 뒤 추적)으로 서버가 정한 코드. */
+  exitClass: {
+    INITIAL_STOP: '최초 손절',
+    RAISED_STOP: '올린 손절',
+    BREAKEVEN_STOP: 'TP1 뒤 본전 손절',
+    TRAIL_STOP: '추적 손절',
+    STOP_UNCLASSIFIED: '손절(손절값 미상)',
+    PROTECTION_FALLBACK: '보호 기한 청산',
+    GIVEBACK: '수익 반납 청산',
+    REVERSE_SIGNAL: '역신호 청산',
+    TAKE_PROFIT_1: '1차 익절',
+    TAKE_PROFIT_2: '2차 익절',
+    TIME_STOP: '시간 손절',
+    HOLDING_LIMIT: '보유 한도 청산',
+    HUMAN: '수동 청산',
+    UNKNOWN: '청산 사유 미상',
+  },
+  exitFamily: {
+    STOP: '손절류',
+    PROFIT: '익절류',
+    SIGNAL: '신호',
+    TIME: '시간',
+    HUMAN: '수동',
+    UNKNOWN: '미상',
+  },
+  /** 판정표 review_verdict.v1 의 행 이름(배지) — 문장은 서버 `text`. */
+  verdict: {
+    NEGATIVE_EXPECTANCY: '기대값 음수',
+    POSITIVE_EXPECTANCY: '기대값 양수',
+    LOW_EXIT_CAPTURE: '청산 효율 낮음',
+    STOP_TOO_TIGHT: '손절 촘촘',
+    EARLY_TAKE_PROFIT: '익절 이름',
+    TIME_STOP_PREMATURE: '시간 손절 뒤 상승',
+    TIME_STOP_PROTECTIVE: '시간 손절이 하락 피함',
+    ENTRY_FILTER_COSTLY: '놓친 기회 큼',
+    ENTRY_FILTER_PROTECTIVE: '미진입이 손실 피함',
+  },
+  verdictStatus: {
+    FIRED: '해당',
+    NOT_FIRED: '해당 없음',
+    INSUFFICIENT_SAMPLE: '표본 부족',
+  },
+  reviewStage: {
+    SCENARIO: '시나리오 전 탈락',
+    TRIGGER: '트리거 전 탈락',
+    FILL: '체결 전 탈락',
+  },
+  funnelDrop: {
+    OPEN: '진행 중',
+    HORIZON_EXPIRED: '기간 만료',
+    STRUCTURE_LOST: '구조 이탈',
+    EVIDENCE_STALE: '근거 낡음',
+    THESIS_INVALIDATED: '논지 무효',
+    GRADE_DEMOTED: '등급 강등',
+    SUPERSEDED: '다른 후보로 대체',
+  },
+  pathKind: {
+    DETECTOR: '검출기',
+    DISCOVERY_AXIS: '발견 축',
+    UNKNOWN: '경로 미상',
+  },
+  pathBasis: {
+    RECOMPUTED_D1: '발견일 일봉으로 검출 함수 재계산',
+    CANDIDATE_RECORD: '후보 기록',
+    NONE: '근거 없음',
+  },
+  pathStatus: {
+    COMPLETE: '보유 구간 일봉 완결',
+    PARTIAL: '일부 일봉만',
+    MISSING: '일봉 없음',
+  },
+  reviewPeriod: {
+    TODAY: '오늘',
+    WEEK: '주',
+    MONTH: '월',
+    ALL: '전체',
+  },
+  reviewScope: {
+    KR: '국장',
+    US: '미장',
+    ALL: '통합',
   },
 };
 
