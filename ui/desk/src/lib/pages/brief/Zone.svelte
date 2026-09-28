@@ -83,10 +83,12 @@
     margin-bottom: 16px;
   }
 
+  /* 제목은 줄어들 수 있다 — 긴 제목이 폰 화면 밖으로 밀려 나가지 않고 줄을 바꾼다(2026-09-28 폰 점검). */
   .ttl {
     display: grid;
     gap: 4px;
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
   }
 
   .eyebrow {
@@ -102,7 +104,7 @@
     line-height: 1.25;
     letter-spacing: -0.01em;
     color: var(--ink);
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   /* 상태 줄은 말줄임 없이 접힌다. */

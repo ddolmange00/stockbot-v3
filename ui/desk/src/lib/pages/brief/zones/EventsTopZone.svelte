@@ -253,6 +253,13 @@
     color: var(--ink3);
   }
 
+  /* 폰은 한 열이라 옆 칸과 높이를 맞출 일이 없다 — 사건이 없을 때 피드 5행 높이의 빈 자리를 남기지 않는다. */
+  @media (max-width: 760px) {
+    .list {
+      min-height: 0;
+    }
+  }
+
   @container (max-width: 420px) {
     .srow {
       grid-template-columns: 44px 28px minmax(0, 1fr);

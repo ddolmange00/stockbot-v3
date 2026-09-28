@@ -171,5 +171,22 @@
     h1 {
       font-size: var(--fs-20);
     }
+
+    /* 서브탭이 폭을 넘으면 가로로 밀지 않고 다음 줄로(2026-09-28 폰 점검 — 종목분석 9탭의 끝 탭이 화면 밖에서 잘림). */
+    .tabs ul {
+      flex-wrap: wrap;
+      overflow-x: visible;
+      row-gap: 0;
+    }
+
+    .tabs a,
+    .tabs .off {
+      padding: 8px 10px 10px;
+    }
+
+    .tabs a[aria-current='page']::after {
+      left: 10px;
+      right: 10px;
+    }
   }
 </style>

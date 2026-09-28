@@ -43,6 +43,11 @@
     const base = i?.blank_reason ?? event.blank_reason;
     return base === null ? null : `${base}${states.length ? ` (${states.join(' · ')})` : ''}`;
   });
+  /**
+   * 행에 보이는 사유 = 첫 마디만(2026-09-28 폰 점검 — 줄바꿈을 풀자 같은 사유 문장이 행마다 3~4줄로 되풀이됨. 주의 문구 최소화).
+   * 전체 사유는 툴팁 · 이벤트 모달.
+   */
+  const whyShort = $derived(why === null ? null : why.split(' · ')[0]);
 
   function openEvent() {
     overlays.open('modal', { type: 'event', source: 'events', id: event.id });
@@ -66,7 +71,7 @@
   {#if said}
     <p class="interp" use:tip={said}>{said}</p>
   {:else}
-    <p class="interp dim" use:tip={why}>{why ?? '해석 칸 사유 미제공'}</p>
+    <p class="interp dim" use:tip={why}>{whyShort ?? '해석 칸 사유 미제공'}</p>
   {/if}
   <p class="chips">
     {#each event.symbols.slice(0, 4) as s, i (i)}
@@ -172,5 +177,45 @@
   .more {
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  /*
+   * 폰(2026-09-28 대표님 — 말줄임 금지, 잘리면 줄바꿈): 고정 행 높이 · 한 줄 말줄임을 풀고 제목 · 해석 · 머리줄 · 칩이 줄을 바꾼다.
+   * 폰은 툴팁(마우스 올림)으로 잘린 나머지를 볼 수 없다.
+   */
+  @media (max-width: 760px) {
+    .ev {
+      height: auto;
+      min-height: var(--feed-row-h);
+      grid-template-rows: none;
+      gap: 4px;
+      padding: 8px 0;
+    }
+
+    .meta,
+    .chips {
+      flex-wrap: wrap;
+      row-gap: 4px;
+      overflow: visible;
+      white-space: normal;
+    }
+
+    .chips:empty {
+      display: none;
+    }
+
+    .src,
+    .title,
+    .interp {
+      overflow: visible;
+      white-space: normal;
+      text-overflow: clip;
+      overflow-wrap: anywhere;
+    }
+
+    .title,
+    .interp {
+      line-height: 1.45;
+    }
   }
 </style>

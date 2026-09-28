@@ -210,18 +210,23 @@
                 <tbody>
                   {#each list as r, i (i)}
                     {@const interp = calendarInterp(r)}
+                    {@const survey = r.expected ? v(r.expected.survey_consensus, r.unit) : '—'}
+                    {@const model = r.expected ? v(r.expected.model_nowcast, r.unit) : '—'}
+                    {@const actual = v(r.actual, r.unit)}
+                    {@const prev = previous(r)}
+                    <!-- 폰은 표를 행 묶음으로 다시 흘린다(가로 밀기 없음) — 칸 이름은 data-label, 값 없는 칸(blank)은 폰에서 숨김. -->
                     <tr>
-                      <td class="tnum">
+                      <td class="tnum when">
                         {#if showAll}{r.date ? dayLabel(r.date) : '날짜 없음'}{r.at ? ` ${kstHm(r.at)}` : ''}{:else}{r.at ? kstHm(r.at) : '날짜만'}{/if}
                       </td>
                       <td class="mkt">{r.market}</td>
                       <td class="title"><button type="button" class="link" onclick={() => open(r)}>{calendarTitle(r)}</button>{#if r.importance}<span class="imp">{say('importance', r.importance, r.importance)}</span>{/if}</td>
-                      <td class="end tnum">{r.expected ? v(r.expected.survey_consensus, r.unit) : '—'}</td>
-                      <td class="end tnum">{r.expected ? v(r.expected.model_nowcast, r.unit) : '—'}</td>
-                      <td class="end tnum">{v(r.actual, r.unit)}</td>
-                      <td class="end tnum">{previous(r)}</td>
-                      <td class="interp" use:tip={interp}>{interp ?? '—'}</td>
-                      <td class="end">{r.reaction ? '관측' : '—'}</td>
+                      <td class="end tnum val" class:blank={survey === '—'} data-label="예상">{survey}</td>
+                      <td class="end tnum val" class:blank={model === '—'} data-label="모델">{model}</td>
+                      <td class="end tnum val" class:blank={actual === '—'} data-label="발표">{actual}</td>
+                      <td class="end tnum val" class:blank={prev === '—'} data-label="이전">{prev}</td>
+                      <td class="interp" class:blank={interp === null} use:tip={interp}>{interp ?? '—'}</td>
+                      <td class="end val" class:blank={!r.reaction} data-label="반응">{r.reaction ? '관측' : '—'}</td>
                     </tr>
                   {/each}
                 </tbody>
@@ -531,6 +536,80 @@
     }
 
     .tag {
+      display: none;
+    }
+
+    /*
+     * 일정 표 = 행마다 한 묶음(2026-09-28 폰 점검 — 9칸 표가 가로로 밀리고 칸 안 글자가 말줄임으로 잘림). 첫 줄 = 시각 · 시장 ·
+     * 지표(줄바꿈), 다음 줄 = 값이 있는 칸만 "이름 값", 해석은 한 줄 전체. 머리 행은 숨기고 칸 이름은 data-label.
+     */
+    .scroll {
+      overflow-x: visible;
+    }
+
+    table,
+    tbody {
+      display: block;
+      min-width: 0;
+    }
+
+    thead {
+      display: none;
+    }
+
+    tr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      column-gap: 12px;
+      row-gap: 3px;
+      padding: 9px 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    tbody tr:last-child {
+      border-bottom: 0;
+    }
+
+    th,
+    td {
+      display: block;
+      height: auto;
+      padding: 0;
+      border: 0;
+      white-space: normal;
+      overflow: visible;
+      text-overflow: clip;
+      text-align: left;
+    }
+
+    td.title {
+      flex: 1 1 0;
+      min-width: 55%;
+    }
+
+    .link {
+      white-space: normal;
+      overflow: visible;
+      overflow-wrap: anywhere;
+    }
+
+    td.val {
+      font-size: var(--fs-12);
+    }
+
+    td.val::before {
+      content: attr(data-label) ' ';
+      color: var(--ink3);
+    }
+
+    td.interp {
+      flex-basis: 100%;
+      max-width: none;
+      font-size: var(--fs-12);
+    }
+
+    td.blank {
       display: none;
     }
   }

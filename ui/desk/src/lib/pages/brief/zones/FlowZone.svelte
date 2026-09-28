@@ -291,6 +291,32 @@
     color: var(--ink2);
   }
 
+  /* 폰(2026-09-28 폰 점검 — 긴 열 이름 탓에 표가 가로로 밀림): 열 이름은 줄을 바꾸고 칸 여백을 줄여 390px 안에 든다. 값은 한 줄. */
+  @media (max-width: 760px) {
+    thead th {
+      height: auto;
+      padding-top: 4px;
+      padding-bottom: 4px;
+      white-space: normal;
+      vertical-align: bottom;
+      line-height: 1.3;
+    }
+
+    th,
+    td {
+      padding: 0 4px;
+    }
+
+    th:first-child {
+      padding-left: 0;
+    }
+
+    td:last-child,
+    th:last-child {
+      padding-right: 0;
+    }
+  }
+
   .unit-note {
     margin-top: 6px;
     font-size: var(--fs-12);
