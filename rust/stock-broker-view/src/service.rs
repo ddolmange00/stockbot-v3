@@ -233,9 +233,11 @@ impl Paths {
     pub fn state_dir(&self) -> PathBuf {
         self.repo_root.join("data/state")
     }
-    /// `data/observe`.
-    pub fn observe_dir(&self) -> PathBuf {
-        self.repo_root.join("data/observe")
+    /// The analysis lake (`data/lake/analysis`: `analysis_deep`, `analysis_scores`).
+    pub fn analysis_lake(&self) -> PathBuf {
+        self.repo_root
+            .join("data")
+            .join(stock_analysis::ANALYSIS_LAKE)
     }
     /// The store.
     pub fn store(&self) -> PathBuf {
@@ -723,7 +725,7 @@ impl<T: Transport, F: Transport> Service<T, F> {
     /// `freeze_pending_buy_scores`: reviews rewritten (only those that changed
     /// are written).
     fn freeze(&mut self, now: i64) -> Result<usize, StoreError> {
-        let observe = self.paths.observe_dir();
+        let lake = self.paths.analysis_lake();
         let mut changed = 0;
         for review in self.store.entry_reviews()? {
             let Some(symbol) = review.get("symbol").and_then(Value::as_str) else {
@@ -737,7 +739,7 @@ impl<T: Transport, F: Transport> Service<T, F> {
                 .filter(|m| crate::py::truthy(Some(m)))
                 .and_then(crate::py::py_str)
                 .unwrap_or_else(|| "KR".to_string());
-            let analysis = ledger::read_analysis(&observe, &market, symbol);
+            let analysis = ledger::read_analysis(&lake, &market, symbol).map_err(StoreError::Io)?;
             let updated = ledger::freeze_review(&review, &analysis, now);
             if updated != review {
                 self.store.put_entry_review(position_id, &updated, now)?;

@@ -23,6 +23,8 @@ default = ["net"]
 net = ["dep:reqwest", "dep:tokio"]
 
 [dependencies]
+# The analysis lake (`analysis_deep` · `analysis_scores`) the buy-score freeze reads.
+stock-analysis = { path = "../stock-analysis" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

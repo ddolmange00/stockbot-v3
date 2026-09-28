@@ -686,18 +686,19 @@ pub fn capital_flow_row(event: &Value, existing: &[Value]) -> Option<(String, Va
 
 /// What `freeze_pending_buy_scores` reads of one instrument's analysis.
 ///
-/// The Python consumer loaded `data/observe/company_analysis/<M>_<S>.json` and
-/// ran `build_horizon_decision_scores(analysis)` itself. This port reads the
-/// stored result of that same function for that same analysis —
-/// `data/observe/company_analysis_scores/<M>_<S>.json`
+/// The Python consumer loads the instrument's current analysis
+/// (`CompanyAnalysisStore.load`, the analysis lake's `analysis_deep.v1`) and
+/// runs `build_horizon_decision_scores(analysis)` itself. This port reads the
+/// stored result of that same function for that same analysis — the
+/// `company_analysis_scores.v1` document in the lake's `analysis_scores.v1`
 /// (`data_jobs/analysis_scores.py`, called with `decision_cutoff =
 /// pit_cutoff`, which leaves every score unchanged) — and uses it only when
-/// its `analysis.analysis_id` is the current analysis's. A score file that
+/// its `analysis.analysis_id` is the current analysis's. A score document that
 /// lags its analysis gives no current score this cycle (nothing is frozen
 /// from a stale one); the next cycle after the score job runs does.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AnalysisRead {
-    /// Whether the analysis file exists and parsed.
+    /// Whether a current analysis is stored and parsed.
     pub present: bool,
     /// `analysis.pit_cutoff`.
     pub pit_cutoff: Option<String>,
@@ -705,8 +706,17 @@ pub struct AnalysisRead {
     pub current: Option<Map<String, Value>>,
 }
 
-/// Reads `<observe>/company_analysis/<M>_<S>.json` and its stored scores.
-pub fn read_analysis(observe_dir: &Path, market: &str, symbol: &str) -> AnalysisRead {
+/// Reads the current analysis of `market`/`symbol` and its stored scores from the analysis lake
+/// (`<data>/lake/analysis`: `analysis_deep` and `analysis_scores`).
+///
+/// An instrument with nothing stored (or a market the lake does not hold) reads as no analysis;
+/// a lake that cannot be read now is an error — never "no analysis", which would rewrite the
+/// review's `entry_style` from a read failure.
+pub fn read_analysis(
+    analysis_lake: &Path,
+    market: &str,
+    symbol: &str,
+) -> Result<AnalysisRead, String> {
     let safe = |s: &str| {
         !s.is_empty()
             && s.chars()
@@ -715,23 +725,28 @@ pub fn read_analysis(observe_dir: &Path, market: &str, symbol: &str) -> Analysis
     };
     let market = market.to_uppercase();
     let symbol = symbol.trim();
-    if !matches!(market.as_str(), "KR" | "US" | "CRYPTO") || !safe(symbol) {
-        return AnalysisRead::default();
+    if !matches!(market.as_str(), "KR" | "US") || !safe(symbol) {
+        return Ok(AnalysisRead::default());
     }
-    let name = format!("{market}_{symbol}.json");
-    let read = |dir: &str| -> Option<Value> {
-        let bytes = std::fs::read(observe_dir.join(dir).join(&name)).ok()?;
-        serde_json::from_slice(&bytes).ok()
-    };
-    let Some(analysis) = read("company_analysis").filter(Value::is_object) else {
-        return AnalysisRead::default();
+    let lake_error = |error: stock_analysis::AnalysisError| format!("analysis lake: {error}");
+    let doc = stock_analysis::deep::DeepCache::global()
+        .get(analysis_lake, &market, symbol)
+        .map_err(lake_error)?;
+    let Some(analysis) = doc
+        .and_then(|doc| serde_json::from_str::<Value>(&doc.text).ok())
+        .filter(Value::is_object)
+    else {
+        return Ok(AnalysisRead::default());
     };
     let analysis_id = analysis.get("analysis_id").and_then(Value::as_str);
     let pit_cutoff = analysis
         .get("pit_cutoff")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let current = read("company_analysis_scores").and_then(|scores| {
+    let scores = stock_analysis::scores::get(analysis_lake, &market, symbol)
+        .map_err(lake_error)?
+        .and_then(|row| serde_json::from_str::<Value>(&row.document).ok());
+    let current = scores.and_then(|scores| {
         let stored_id = scores.pointer("/analysis/analysis_id")?.as_str()?;
         if Some(stored_id) != analysis_id {
             return None;
@@ -770,11 +785,11 @@ pub fn read_analysis(observe_dir: &Path, market: &str, symbol: &str) -> Analysis
         );
         Some(out)
     });
-    AnalysisRead {
+    Ok(AnalysisRead {
         present: true,
         pit_cutoff,
         current,
-    }
+    })
 }
 
 /// `classify_entry_style(first_seen_at, analysis_pit, has_thesis=False)`.

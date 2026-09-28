@@ -636,9 +636,10 @@ args = [
   (the queue `data_jobs/company_analysis.py` drains), `INCREASED` counts a
   scale-in; today's `toss_pnl_sample.v1`; today's `capital_snapshot.v1`
   (USD/KRW from Yahoo only when USD cash ≠ 0) and at most one
-  `capital_flow.v1`; the buy-score freeze (from the stored
-  `data/observe/company_analysis_scores/<M>_<S>.json` of the current analysis
-  — a score file that lags its analysis freezes nothing that cycle). The
+  `capital_flow.v1`; the buy-score freeze (the current analysis and its stored
+  `company_analysis_scores.v1` from the analysis lake, `data/lake/analysis`
+  `analysis_deep` · `analysis_scores` — a score document that lags its analysis
+  freezes nothing that cycle; a lake that cannot be read fails the step). The
   consumer's legacy surface rebuild is gone: `surface_snapshot.json` has its own
   producer (`surface_refresh`, every 2 min) and the account page reads the store.
 * **Store.** `data/state/toss_account.sqlite` (WAL, schema `toss_account.v1`):
