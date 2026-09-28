@@ -13,6 +13,9 @@ import { fetchOutlook, postOutlookSummary, type OutlookData, type RequestError }
 
 const asked = new Set<string>();
 const POLL_MS = 3_000;
+/** 종목 → 마지막 전망과 받은 시각. 이보다 최근이면 같은 종목을 다시 열어도 묻지 않는다(같은 lake 세대 — 요약이 생성 중이면 따라가기만). */
+const recent = new Map<string, { data: OutlookData; at: number }>();
+const FRESH_MS = 30_000;
 
 export function summaryActive(d: OutlookData | null): boolean {
   const s = d?.summary.status;
@@ -48,6 +51,12 @@ export class OutlookTracker {
     this.since = null;
     this.summarySince = null;
     if (!market || !symbol || desk.fixture) return;
+    const hit = recent.get(`${market}:${symbol}`);
+    if (hit && Date.now() - hit.at < FRESH_MS) {
+      this.accept(hit.data, true);
+      this.schedule();
+      return;
+    }
     void this.refresh(true);
   }
 
@@ -62,8 +71,9 @@ export class OutlookTracker {
   }
 
   /** 새 값 — 요약이 대기·생성 중이 된 첫 시각을 잡고, 끝나면 지운다. */
-  private accept(next: OutlookData): void {
+  private accept(next: OutlookData, cached = false): void {
     this.data = next;
+    if (!cached && this.market && this.symbol) recent.set(`${this.market}:${this.symbol}`, { data: next, at: Date.now() });
     if (summaryActive(next)) this.summarySince ??= Date.now();
     else if (!this.busy) this.summarySince = null;
   }

@@ -10,11 +10,19 @@ import type { FetchError } from '../../data/protocol';
 
 const KEEP = 32;
 const kept = new Map<string, InstrumentEnvelope>();
+/** 주소 → 마지막으로 받은 시각. 이보다 최근이면 같은 주소를 다시 열어도 묻지 않는다(탭·행을 오갈 때 — reload 는 늘 묻는다). */
+const keptAt = new Map<string, number>();
+const FRESH_MS = 30_000;
 
 function keep(path: string, env: InstrumentEnvelope): void {
   kept.delete(path);
   kept.set(path, env);
-  while (kept.size > KEEP) kept.delete(kept.keys().next().value as string);
+  keptAt.set(path, Date.now());
+  while (kept.size > KEEP) {
+    const old = kept.keys().next().value as string;
+    kept.delete(old);
+    keptAt.delete(old);
+  }
 }
 
 export interface Loaded<E> {
@@ -52,7 +60,12 @@ export class InstrumentQuery<R extends InstrumentRequest> {
       this.state = { env: null, pending: false, since: null, error: null };
       return;
     }
-    this.state = { env: (kept.get(path) as EnvOf<R> | undefined) ?? null, pending: true, since: Date.now(), error: null };
+    const env = (kept.get(path) as EnvOf<R> | undefined) ?? null;
+    if (env && Date.now() - (keptAt.get(path) ?? 0) < FRESH_MS) {
+      this.state = { env, pending: false, since: null, error: null };
+      return;
+    }
+    this.state = { env, pending: true, since: Date.now(), error: null };
     void this.fetch(req);
   }
 

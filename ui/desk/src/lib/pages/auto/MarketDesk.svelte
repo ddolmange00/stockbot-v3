@@ -7,6 +7,7 @@
    * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 운영 명령 단추 = §22 CommandBar(허용·사유는 서버 값, 누르면 P-11).
    */
   import CommandBar from '../../shell/CommandBar.svelte';
+  import { commandDesk } from '../../data/commands.svelte';
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { RuntimeTopicId } from '../../data/protocol';
   import type { CandidateRow, NoTradeReason, RuntimeAutoEnvelope, RuntimeMarket, TimelineRow } from '../../data/runtime';
@@ -28,6 +29,8 @@
 
   const topicId = $derived<RuntimeTopicId>(market === 'KR' ? 'runtimeAutoKr' : 'runtimeAutoUs');
   $effect(() => demandTopics(`auto-${market}`, [topicId, 'runtimeSystem']));
+  // Z1 단추 줄의 명령 상태 — 판을 그리기 전부터 받는다(골격 동안에도).
+  $effect(() => commandDesk.demand(`auto-desk-${market}`));
 
   const topic = $derived(market === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
   const safety = $derived(desk.safety.env?.data ?? null);
@@ -74,6 +77,10 @@
       {@const src = sourceLine(d.runtime_source)}
       {@const control = controlLine(d.control, d.account_blank_reason)}
       {@const runner = safety?.runner ?? null}
+      {#if commandDesk.state.kind === 'idle'}
+        <!-- 운영 명령 상태(Z1 단추 줄)가 오기 전에는 판 전체를 골격으로 — 단추 줄이 늦게 자라 아래 구획을 밀지 않게(§11 레이아웃 이동 0). -->
+        <div class="sk"><SkLines lines={8} /></div>
+      {:else}
 
       <!-- 요약(맨 위): 원천 준비 상태 · 시장 미상 후보 -->
       <p class="source tone-{src.tone}" use:tip={src.tip}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[market]} 러너 원천 · {src.text}</p>
@@ -364,6 +371,7 @@
         </details>
       {/if}
       <RowDefects defects={d.defects} cuts={d.cuts} />
+      {/if}
     {/snippet}
   </TopicBody>
 </div>

@@ -9,11 +9,19 @@ import type { FetchError } from '../../data/protocol';
 
 const KEEP = 24;
 const kept = new Map<string, DetailEnvelope>();
+/** 주소 → 마지막으로 받은 시각. 이보다 최근이면 같은 행을 다시 골라도 서버에 다시 묻지 않는다(후보 근거·요청형 시나리오는 스캔·일봉 세대가 바뀔 때만 바뀐다 — [다시]·reload 는 늘 묻는다). */
+const keptAt = new Map<string, number>();
+const FRESH_MS = 60_000;
 
 function keep(path: string, env: DetailEnvelope): void {
   kept.delete(path);
   kept.set(path, env);
-  while (kept.size > KEEP) kept.delete(kept.keys().next().value as string);
+  keptAt.set(path, Date.now());
+  while (kept.size > KEEP) {
+    const old = kept.keys().next().value as string;
+    kept.delete(old);
+    keptAt.delete(old);
+  }
 }
 
 export interface Loaded<E> {
@@ -38,7 +46,12 @@ export class DetailQuery<R extends DetailRequest> {
       this.state = { env: null, pending: false, error: null };
       return;
     }
-    this.state = { env: (kept.get(path) as EnvOf<R> | undefined) ?? null, pending: true, error: null };
+    const env = (kept.get(path) as EnvOf<R> | undefined) ?? null;
+    if (env && Date.now() - (keptAt.get(path) ?? 0) < FRESH_MS) {
+      this.state = { env, pending: false, error: null };
+      return;
+    }
+    this.state = { env, pending: true, error: null };
     void this.fetch(req);
   }
 

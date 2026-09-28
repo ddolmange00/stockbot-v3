@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 시장 후보 정보 카드(§17.1, 2026-09-27 대표님 "종목을 누르면 카드 안에 그 종목이 뜬 이유 · 자세한 시나리오").
-   * 순서: (a) 왜 후보에 올랐나 → (b) 시나리오 상세 → (c) 핵심 레벨 → (d) 일봉 차트 → (e) 최근 이벤트 → (f) 이동 단추.
+   * 순서: (a) 왜 후보에 올랐나 → (b) 시나리오 상세 → (c) 핵심 레벨 → (d) 일봉 차트 → (e) 최근 이벤트. 이동 단추(종목분석 · 비교)는 머리 바로 아래.
    *
    * 원천 세 개를 한 번씩 요청한다(고른 종목 하나만 — 목록 행마다 받지 않는다 · §11):
    * - `ui.candidate_detail.v1` — 스캔 파일의 그 행 근거(발화 신호·검색식 탈락·점수 축·등급 근거·플레이북별 레벨·시나리오 정합).
@@ -144,6 +144,14 @@
     </div>
     {#if onclose}<button type="button" class="close" onclick={onclose} aria-label="정보 카드 닫기">닫기</button>{/if}
   </header>
+
+  <!-- 이동 단추는 머리 바로 아래 — 아래 구획이 차례로 열려도 움직이지 않는다(§11 레이아웃 이동 0). -->
+  <footer class="acts">
+    <a class="btn primary" href={router.href(analysisPath(market, symbol))}>종목분석 열기</a>
+    <button type="button" class="btn" aria-pressed={picked} disabled={!picked && compare.length >= COMPARE_MAX} onclick={() => oncompare(row)}>
+      {picked ? '비교에서 빼기' : `비교에 담기 (${compare.length}/${COMPARE_MAX})`}
+    </button>
+  </footer>
 
   {#if symbol}<OutlookLine {market} {symbol} />{/if}
 
@@ -367,13 +375,6 @@
   </section>
   {/if}
 
-  <!-- (f) 이동 -->
-  <footer class="acts">
-    <a class="btn primary" href={router.href(analysisPath(market, symbol))}>종목분석 열기</a>
-    <button type="button" class="btn" aria-pressed={picked} disabled={!picked && compare.length >= COMPARE_MAX} onclick={() => oncompare(row)}>
-      {picked ? '비교에서 빼기' : `비교에 담기 (${compare.length}/${COMPARE_MAX})`}
-    </button>
-  </footer>
 </article>
 
 <style>
@@ -671,8 +672,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    padding-top: 14px;
-    border-top: 1px solid var(--line);
   }
 
   .btn {
