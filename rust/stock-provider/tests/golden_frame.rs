@@ -825,7 +825,10 @@ fn appended_columns_decode_by_the_documented_leading_columns() {
     assert_eq!(trade(&wider).price(), trade(trade_line).price());
     let book_line = &book_lines()[0];
     let wider_book = format!("{book_line}^1^2^3^4");
-    assert_eq!(book(&wider_book).total_ask_size(), book(book_line).total_ask_size());
+    assert_eq!(
+        book(&wider_book).total_ask_size(),
+        book(book_line).total_ask_size()
+    );
 }
 
 #[test]
@@ -836,12 +839,18 @@ fn a_column_inserted_in_front_is_refused_by_the_anchors() {
     match parse_frame(&shifted, clock()) {
         Err(ProviderError::Malformed { tr, reason, .. }) => {
             assert_eq!(tr, "H0STCNT0");
-            assert!(reason.contains("moved") || reason.contains("47-column"), "{reason}");
+            assert!(
+                reason.contains("moved") || reason.contains("47-column"),
+                "{reason}"
+            );
         }
         other => panic!("a shifted record must be refused, got {other:?}"),
     }
     let book_line = &book_lines()[0];
     let (head, payload) = book_line.rsplit_once('|').expect("payload");
     let shifted = format!("{head}|7^8^9^10^{payload}");
-    assert!(parse_frame(&shifted, clock()).is_err(), "a shifted book must be refused");
+    assert!(
+        parse_frame(&shifted, clock()).is_err(),
+        "a shifted book must be refused"
+    );
 }

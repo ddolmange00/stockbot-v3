@@ -982,8 +982,7 @@ fn appended_columns_anchor(tr: &str, head: &[&str], width: usize) -> Result<(), 
     };
     if tr == TRADE_TR_ID {
         let date = head[index_of(&TRADE_FIELDS, "BSOP_DATE")];
-        if date.len() != 8 || !date.starts_with("20") || !date.bytes().all(|b| b.is_ascii_digit())
-        {
+        if date.len() != 8 || !date.starts_with("20") || !date.bytes().all(|b| b.is_ascii_digit()) {
             return Err(refuse(format!(
                 "BSOP_DATE anchor {date:?} is not a date — the leading columns moved"
             )));
