@@ -385,7 +385,12 @@ impl HealthDocs {
                     .filter_map(|entry| entry.ok())
                     .filter_map(|entry| entry.file_name().into_string().ok())
                     .filter(|name| {
-                        name.ends_with(".json") && name != "stockctl.json" && !name.starts_with('.')
+                        // `sla.json` is the SLA sampler's report (`observability::SLA_FILE`), not a
+                        // service's health document.
+                        name.ends_with(".json")
+                            && name != "stockctl.json"
+                            && name != crate::observability::SLA_FILE
+                            && !name.starts_with('.')
                     })
                     .collect()
             })
