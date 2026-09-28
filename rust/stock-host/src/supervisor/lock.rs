@@ -36,6 +36,7 @@ use stock_domain::sqlite::LEASE_TTL_NS;
 use stock_runtime::lifecycle::ServiceKind;
 use stock_runtime::reaper::ChildRecordWire;
 
+use super::health::Child;
 use super::os::{self, Identity};
 
 /// Services `stockctl` starts, and therefore the only ones it may reap.
@@ -166,7 +167,8 @@ impl Lock {
             })?;
         let reaped = if previous.is_some() {
             let mut reaped = reap_orphans(state_dir, now_ns);
-            reaped.extend(reap_collector(state_dir, now_ns));
+            reaped.extend(reap_aux(state_dir, Child::Collector, now_ns));
+            reaped.extend(reap_aux(state_dir, Child::BrokerView, now_ns));
             reaped
         } else {
             Vec::new()
@@ -225,6 +227,22 @@ pub fn collector_path(state_dir: &Path) -> PathBuf {
     state_dir.join("stockctl.collector.json")
 }
 
+/// `<state-dir>/stockctl.broker_view.json`.
+pub fn broker_view_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("stockctl.broker_view.json")
+}
+
+/// The reaper record file of a child that is not a §1 service (the collector,
+/// the Toss account reader); `None` for a §1 service, whose record is the
+/// child set.
+pub fn aux_record_path(state_dir: &Path, child: Child) -> Option<PathBuf> {
+    match child {
+        Child::Collector => Some(collector_path(state_dir)),
+        Child::BrokerView => Some(broker_view_path(state_dir)),
+        Child::Service(_) => None,
+    }
+}
+
 /// The collector child, as the reaper needs to recognise it.
 ///
 /// Not a [`ChildRecordWire`]: that record's `owner_service` and `lease_id`
@@ -254,36 +272,55 @@ pub fn write_collector(state_dir: &Path, record: &CollectorRecord) -> std::io::R
     write_json(&collector_path(state_dir), record)
 }
 
-/// Reaps a collector a dead supervisor left behind, by the reaper's own rule
-/// (`IMP-60` §11): parent gone — this runs only after the recorded owner of
-/// the lock was proven gone — the heartbeat older than the lease TTL, and the
-/// live pid still the exact recorded process. A collector left running would
-/// keep a second websocket session and a second lake writer next to the one
-/// the new supervisor starts.
-fn reap_collector(state_dir: &Path, now_ns: i64) -> Option<String> {
-    let bytes = match std::fs::read(collector_path(state_dir)) {
+/// Replaces the recorded non-§1 child (`child` = the collector or the Toss
+/// account reader); a §1 service has no such record and nothing is written.
+///
+/// # Errors
+///
+/// The OS error from writing or renaming.
+pub fn write_aux(state_dir: &Path, child: Child, record: &CollectorRecord) -> std::io::Result<()> {
+    match aux_record_path(state_dir, child) {
+        Some(path) => write_json(&path, record),
+        None => Ok(()),
+    }
+}
+
+/// Reaps a collector (or the Toss account reader) a dead supervisor left
+/// behind, by the reaper's own rule (`IMP-60` §11): parent gone — this runs
+/// only after the recorded owner of the lock was proven gone — the heartbeat
+/// older than the lease TTL, and the live pid still the exact recorded
+/// process. A collector left running would keep a second websocket session
+/// and a second lake writer next to the one the new supervisor starts; an
+/// account reader left running would be a second writer of its store.
+fn reap_aux(state_dir: &Path, child: Child, now_ns: i64) -> Option<String> {
+    let path = aux_record_path(state_dir, child)?;
+    let label = match child {
+        Child::BrokerView => "broker view",
+        _ => "collector",
+    };
+    let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(error) => return Some(format!("collector record: {error}")),
+        Err(error) => return Some(format!("{label} record: {error}")),
     };
     let record: CollectorRecord = match serde_json::from_slice(&bytes) {
         Ok(record) => record,
-        Err(error) => return Some(format!("collector record: {error}")),
+        Err(error) => return Some(format!("{label} record: {error}")),
     };
     let pid = record.pid;
     let identity = match os::identity(pid) {
         Ok(identity) => identity,
-        Err(error) => return Some(format!("collector pid {pid}: process query: {error}")),
+        Err(error) => return Some(format!("{label} pid {pid}: process query: {error}")),
     };
     match identity {
-        Identity::Gone => return Some(format!("collector pid {pid}: already gone")),
+        Identity::Gone => return Some(format!("{label} pid {pid}: already gone")),
         // Unreadable identity is never proof of anything: keep.
         Identity::Opaque => {
-            return Some(format!("collector pid {pid}: KEEP (identity unreadable)"));
+            return Some(format!("{label} pid {pid}: KEEP (identity unreadable)"));
         }
         Identity::Alive { start_time_ns } if start_time_ns != record.start_time_ns => {
             return Some(format!(
-                "collector pid {pid}: KEEP (pid reused by another process)"
+                "{label} pid {pid}: KEEP (pid reused by another process)"
             ));
         }
         Identity::Alive { .. } => {}
@@ -291,22 +328,19 @@ fn reap_collector(state_dir: &Path, now_ns: i64) -> Option<String> {
     let age = now_ns.saturating_sub(record.heartbeat_ns);
     if record.heartbeat_ns > now_ns {
         return Some(format!(
-            "collector pid {pid}: KEEP (heartbeat in the future: clock incident)"
+            "{label} pid {pid}: KEEP (heartbeat in the future: clock incident)"
         ));
     }
     if age <= LEASE_TTL_NS {
         return Some(format!(
-            "collector pid {pid}: KEEP (heard from {}ms ago, inside the lease TTL)",
+            "{label} pid {pid}: KEEP (heard from {}ms ago, inside the lease TTL)",
             age / 1_000_000
         ));
     }
     Some(match os::terminate(pid, record.start_time_ns) {
-        Ok(true) => format!(
-            "collector pid {pid}: REAP ({})",
-            super::health::COLLECTOR_CODE
-        ),
-        Ok(false) => format!("collector pid {pid}: vanished before the signal"),
-        Err(error) => format!("collector pid {pid}: terminate: {error}"),
+        Ok(true) => format!("{label} pid {pid}: REAP ({})", child.code()),
+        Ok(false) => format!("{label} pid {pid}: vanished before the signal"),
+        Err(error) => format!("{label} pid {pid}: terminate: {error}"),
     })
 }
 

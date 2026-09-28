@@ -228,3 +228,12 @@ restart_limit = 10                    # the collector runs for weeks; each resta
 start_timeout_ms = 300_000             # boot order incl. the runner's full-board D1 backfill (measured > 30 s on 2,848 KR names, 2026-09-27)
 stop_timeout_ms = 120_000
 health_stale_after_ms = 15_000
+
+# The Toss account reader (stock-broker-view.exe, supervised like the collector): GET-only
+# (accounts, holdings, buying-power, order history) into <paths.repo>/data/state/toss_account.sqlite,
+# the store the desk's account page reads. Both files are passed through, never read here; the
+# env file must hold exactly TOSS_CLIENT_ID and TOSS_CLIENT_SECRET. Omit the table to run without it.
+[broker_view]
+env_file = 'C:/stock/env/toss.env'
+salt_file = 'C:/stock/env/toss.salt'
+account_seq = 1

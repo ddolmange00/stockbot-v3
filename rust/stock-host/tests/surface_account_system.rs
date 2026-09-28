@@ -748,6 +748,42 @@ fn a_stale_or_absent_snapshot_says_so() {
     assert_eq!(output.files[1].status.code(), "OK");
 }
 
+/// The Toss account reader's health row (`stockctl health`, `/api/v1/stack/health`):
+/// green only while it is up and its last sync committed; its own verdict is the status.
+#[test]
+fn the_account_reader_row_is_green_only_after_a_committed_sync() {
+    use stock_host::supervisor::health::{self, Child};
+    use stock_host::supervisor::stack::child_row;
+
+    let state = Temp::new("broker-row");
+    let now_ns = micros(NOW_A) * 1_000;
+    let publish = |broker_state: &str| {
+        state.json(
+            &format!("health/{}", health::BROKER_VIEW_FILE),
+            &json!({
+                "service": health::BROKER_VIEW_CODE,
+                "supervisor": {"running": true, "health_stale": false, "restarts": 0,
+                               "observed_at_ns": now_ns, "fault": null},
+                "snapshot": {"service": "STOCK_BROKER_VIEW", "lifecycle_state": "STARTING",
+                             "execution_connected": false, "broker_write_capable": false,
+                             "broker_state": broker_state},
+            }),
+        );
+    };
+    for (broker_state, green) in [
+        ("SYNCED", true),
+        ("PENDING", false),
+        ("SYNC_FAILED", false),
+        ("CREDENTIALS_REFUSED", false),
+    ] {
+        publish(broker_state);
+        let (row, _, ok) = child_row(state.path(), Child::BrokerView, now_ns);
+        assert_eq!((row.status.as_str(), ok), (broker_state, green));
+        assert!(row.detail.contains(&format!("broker={broker_state}")));
+    }
+    assert!(!Child::BrokerView.owns_execution_state());
+}
+
 /// The page follows the store: a commit by the writer is read on the next
 /// poll (`PRAGMA data_version`), nothing else is re-read.
 #[test]

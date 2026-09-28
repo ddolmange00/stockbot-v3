@@ -33,7 +33,9 @@ use super::legacy::LegacyScan;
 ///   readiness is declared — never `RECOVERING`, `DEGRADED`, `DRAINING` or
 ///   `STOPPED`;
 /// * the collector: lifecycle `STARTING` (it declares no readiness either)
-///   and a `collector_state` in [`COLLECTOR_SERVING_STATES`].
+///   and a `collector_state` in [`COLLECTOR_SERVING_STATES`];
+/// * the Toss account reader: lifecycle `STARTING` and a `broker_state` in
+///   [`BROKER_VIEW_SERVING_STATES`] (its last sync committed).
 ///
 /// `snapshot` is the child's own document, unmodified.
 pub fn child_serving(child: Child, snapshot: &serde_json::Value) -> bool {
@@ -65,6 +67,13 @@ pub fn child_serving(child: Child, snapshot: &serde_json::Value) -> bool {
                     .get("collector_state")
                     .and_then(serde_json::Value::as_str)
                     .is_some_and(|code| COLLECTOR_SERVING_STATES.contains(&code))
+        }
+        Child::BrokerView => {
+            state == ServiceState::Starting
+                && snapshot
+                    .get("broker_state")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|code| BROKER_VIEW_SERVING_STATES.contains(&code))
         }
     }
 }
@@ -216,6 +225,17 @@ pub const COLLECTOR_CODE: &str = "STOCK_STREAM";
 /// File the collector's health is published under.
 pub const COLLECTOR_FILE: &str = "stock-stream.json";
 
+/// Contract string of the Toss account reader (`stock-broker-view.exe`).
+pub const BROKER_VIEW_CODE: &str = "STOCK_BROKER_VIEW";
+
+/// File the Toss account reader's health is published under.
+pub const BROKER_VIEW_FILE: &str = "stock-broker-view.json";
+
+/// Toss account reader states that mean it is doing its job: the last sync
+/// committed. `PENDING` (no cycle yet), `SYNC_FAILED`, `CREDENTIALS_REFUSED`
+/// and `STORE_UNAVAILABLE` are a reader that is up and not delivering.
+pub const BROKER_VIEW_SERVING_STATES: [&str; 1] = ["SYNCED"];
+
 /// One child the supervisor starts: one of the three `IMP-60` §1 services, or
 /// the market-data collector.
 ///
@@ -233,6 +253,10 @@ pub enum Child {
     Service(ServiceKind),
     /// `stock-stream.exe`, the HOT websocket collector.
     Collector,
+    /// `stock-broker-view.exe`, the Toss account reader: GET-only, its own
+    /// SQLite store, no execution state and no order capability — parented
+    /// exactly like the collector.
+    BrokerView,
 }
 
 impl Child {
@@ -241,6 +265,7 @@ impl Child {
         match self {
             Child::Service(kind) => kind.code(),
             Child::Collector => COLLECTOR_CODE,
+            Child::BrokerView => BROKER_VIEW_CODE,
         }
     }
 
@@ -249,14 +274,15 @@ impl Child {
         match self {
             Child::Service(kind) => file_name(kind),
             Child::Collector => COLLECTOR_FILE,
+            Child::BrokerView => BROKER_VIEW_FILE,
         }
     }
 
-    /// [`owns_execution_state`]; the collector owns none.
+    /// [`owns_execution_state`]; the collector and the account reader own none.
     pub const fn owns_execution_state(self) -> bool {
         match self {
             Child::Service(kind) => owns_execution_state(kind),
-            Child::Collector => false,
+            Child::Collector | Child::BrokerView => false,
         }
     }
 
@@ -264,7 +290,7 @@ impl Child {
     pub const fn service(self) -> Option<ServiceKind> {
         match self {
             Child::Service(kind) => Some(kind),
-            Child::Collector => None,
+            Child::Collector | Child::BrokerView => None,
         }
     }
 }

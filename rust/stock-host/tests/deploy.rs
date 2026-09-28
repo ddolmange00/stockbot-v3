@@ -388,7 +388,14 @@ observation_max_age_ns = 60000000000
 
 [supervisor]
 restart_limit = 10
+
+[broker_view]
+env_file = {toss_env}
+salt_file = {toss_salt}
+account_seq = 1
 "#,
+            toss_env = path_of(&self.root.0.join("toss-credentials").join("toss.env")),
+            toss_salt = path_of(&self.root.0.join("toss-credentials").join("toss.salt")),
             repo = path_of(&self.legacy),
             bin = path_of(&self.root.0.join("bin")),
             state = path_of(&self.root.0.join("state")),
@@ -676,10 +683,29 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
         &out.join(deploy::US_VENUES_FILE).display().to_string()
     ));
     assert!(args(&collector.args).contains(&"--quotes"));
+    // The Toss account reader: its store below the repository, its files passed through.
+    let reader = config
+        .broker_view
+        .expect("the Toss account reader is supervised");
+    assert!(
+        reader
+            .exe
+            .as_ref()
+            .is_some_and(|exe| exe.ends_with("stock-broker-view.exe"))
+    );
+    assert!(has(
+        &reader.args,
+        "--repo-root",
+        &world.legacy.display().to_string()
+    ));
+    assert!(has(&reader.args, "--account-seq", "1"));
+    assert!(args(&reader.args).contains(&"--env-file"));
+    assert!(args(&reader.args).contains(&"--salt-file"));
     let first =
         Config::parse(&std::fs::read_to_string(out.join(deploy::FIRST_BOOT_FILE)).expect("toml"))
             .expect("stockctl.first-boot.toml");
     assert!(first.collector.is_none());
+    assert!(first.broker_view.is_none(), "not a first-boot child");
     assert!(!args(&first.runtime_args).contains(&"--shadow-config"));
     assert!(has(&first.runtime_args, "--pipe", "stockbot-golden"));
     assert!(has(&first.runtime_args, "--human-account", "KR-SHADOW-1"));
@@ -767,6 +793,10 @@ fn the_shipped_example_is_an_operator_file_for_what_s04_and_acc_bind() {
             .map(String::as_str)
             .collect::<Vec<_>>(),
         ["KR", "US"]
+    );
+    assert!(
+        operator.broker_view.is_some(),
+        "the example supervises the Toss account reader"
     );
 }
 

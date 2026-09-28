@@ -300,11 +300,18 @@ pub fn child_row(state_dir: &Path, child: Child, now_ns: i64) -> (Row, Option<Va
     let collector_state = body
         .pointer("/snapshot/collector_state")
         .and_then(Value::as_str);
+    // The account reader's verdict on its last sync.
+    let broker_state = body
+        .pointer("/snapshot/broker_state")
+        .and_then(Value::as_str);
     let detail = format!(
-        "lifecycle={}{} execution_connected={connected} restarts={restarts} age={}ms{fault}",
+        "lifecycle={}{}{} execution_connected={connected} restarts={restarts} age={}ms{fault}",
         lifecycle.unwrap_or("NO_SNAPSHOT"),
         collector_state
             .map(|state| format!(" collector={state}"))
+            .unwrap_or_default(),
+        broker_state
+            .map(|state| format!(" broker={state}"))
             .unwrap_or_default(),
         age_ms(&body, now_ns).map_or_else(|| "?".to_string(), |age| age.to_string()),
     );
@@ -320,6 +327,9 @@ pub fn child_row(state_dir: &Path, child: Child, now_ns: i64) -> (Row, Option<Va
         // is leaving, its lifecycle says so.
         Some(ServiceState::Starting) if child == Child::Collector => {
             collector_state.unwrap_or("NO_COLLECTOR_STATE").to_string()
+        }
+        Some(ServiceState::Starting) if child == Child::BrokerView => {
+            broker_state.unwrap_or("NO_BROKER_STATE").to_string()
         }
         // The read model answers for itself: its own §8 state is the status.
         // Only its steady state is green ([`health::child_serving`]).
@@ -356,23 +366,27 @@ pub fn stack_report(
     let mut rows = Vec::new();
     let mut documents = serde_json::Map::new();
     let (row, body, mut ok) = supervisor_row(state_dir, now_ns, default_stale_after_ms);
-    let collector = collector_configured
-        || body
-            .as_ref()
+    let managed = |code: &str| {
+        body.as_ref()
             .and_then(|overview| overview.get("services"))
             .and_then(Value::as_array)
             .is_some_and(|services| {
                 services
                     .iter()
-                    .any(|service| service.as_str() == Some(health::COLLECTOR_CODE))
-            });
+                    .any(|service| service.as_str() == Some(code))
+            })
+    };
+    let collector = collector_configured || managed(health::COLLECTOR_CODE);
+    // The account reader is a row whenever the supervisor says it manages one.
+    let broker_view = managed(health::BROKER_VIEW_CODE);
     documents.insert("stockctl".to_string(), body.unwrap_or(Value::Null));
     rows.push(row);
     // Every child the supervisor starts, in start order.
     let children = ServiceKind::ALL
         .into_iter()
         .map(Child::Service)
-        .chain(collector.then_some(Child::Collector));
+        .chain(collector.then_some(Child::Collector))
+        .chain(broker_view.then_some(Child::BrokerView));
     for child in children {
         let name = child.file_name();
         let (row, body, child_ok) = child_row(state_dir, child, now_ns);

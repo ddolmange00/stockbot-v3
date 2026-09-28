@@ -54,6 +54,15 @@
 //! budget, and — owning no execution state — never takes the core down when
 //! that budget is spent. Its orphan record is `stockctl.collector.json`
 //! ([`lock::CollectorRecord`]).
+//!
+//! # The Toss account reader
+//!
+//! With a `[broker_view]` table the supervisor parents `stock-broker-view.exe`
+//! ([`health::Child::BrokerView`]) on the collector's terms: started after it
+//! (gated on serving), told `STOP` before it, restarted under the same budget,
+//! and never the reason the core goes down — it owns no execution state and
+//! can only read the Toss account (GET) into its own store. Its orphan record
+//! is `stockctl.broker_view.json`.
 
 pub mod attestation;
 pub mod config;
@@ -140,6 +149,7 @@ const fn exe_name(child: Child) -> &'static str {
         Child::Service(ServiceKind::Execd) => "stock-execd.exe",
         Child::Service(ServiceKind::Surface) => "stock-surface.exe",
         Child::Collector => "stock-stream.exe",
+        Child::BrokerView => "stock-broker-view.exe",
     }
 }
 
@@ -494,8 +504,8 @@ impl Managed {
             .max(start_time_ns)
     }
 
-    /// The reaper record of a §1 service. `None` for the collector, whose
-    /// record is [`Managed::collector_record`].
+    /// The reaper record of a §1 service. `None` for the collector and the
+    /// account reader, whose records are [`Managed::aux_record`].
     fn record(&self, supervisor_pid: u32) -> Option<std::result::Result<ChildRecordWire, String>> {
         let kind = self.child.service()?;
         let pid = self.pid?;
@@ -515,11 +525,12 @@ impl Managed {
         Some(built.map_err(|error| error.to_string()))
     }
 
-    /// The collector's reaper record: the same identity axes as a §1 child's
-    /// (pid, start time, heartbeat, command hash) without the service and
-    /// lease axes it does not have ([`lock::CollectorRecord`]).
-    fn collector_record(&self) -> Option<lock::CollectorRecord> {
-        if self.child != Child::Collector {
+    /// The reaper record of the collector or the account reader: the same
+    /// identity axes as a §1 child's (pid, start time, heartbeat, command hash)
+    /// without the service and lease axes they do not have
+    /// ([`lock::CollectorRecord`]).
+    fn aux_record(&self) -> Option<lock::CollectorRecord> {
+        if self.child.service().is_some() {
             return None;
         }
         let pid = self.pid?;
@@ -603,8 +614,8 @@ impl Supervisor {
         let surface = Child::Service(ServiceKind::Surface);
         // Start order. Everything that walks the services in reverse — the
         // shutdown mirror, the reaper — takes it from this vector. The indices
-        // are fixed: runtime 0, execd 1, read model 2, collector 3 when
-        // configured.
+        // are fixed: runtime 0, execd 1, read model 2; then the collector and
+        // the Toss account reader, each when configured.
         let mut services = vec![
             Managed::new(
                 runtime,
@@ -627,6 +638,13 @@ impl Supervisor {
                 Child::Collector,
                 exe(&collector.exe, Child::Collector)?,
                 collector.args.clone(),
+            ));
+        }
+        if let Some(reader) = &config.broker_view {
+            services.push(Managed::new(
+                Child::BrokerView,
+                exe(&reader.exe, Child::BrokerView)?,
+                reader.args.clone(),
             ));
         }
         Ok(Supervisor {
@@ -750,12 +768,20 @@ impl Supervisor {
         // collector that never starts refuses the cold boot. Whether its feed
         // is delivering is its health, not a boot gate — outside a session it
         // is idle by design.
-        if self.services.len() > 3 {
+        // The account reader after it, on the same terms: serving (its
+        // lifecycle), not its sync verdict — a Toss outage is its health, not a
+        // reason to refuse the platform.
+        for index in 3..self.services.len() {
             let now = now_ns()?;
-            self.services[3].spawn(&state_dir, now)?;
-            self.wait_until(deadline, "the collector did not start serving", |s| {
-                s.services[3].serving()
-            })?;
+            self.services[index].spawn(&state_dir, now)?;
+            let failure = format!(
+                "{} did not start serving",
+                match self.services[index].child {
+                    Child::BrokerView => "the Toss account reader",
+                    _ => "the collector",
+                }
+            );
+            self.wait_until(deadline, &failure, |s| s.services[index].serving())?;
         }
         self.phase = Phase::Serving;
         self.publish(true);
@@ -1020,7 +1046,8 @@ impl Supervisor {
     }
 
     /// `STOP` for every child that owns no execution state, in reverse start
-    /// order — the collector, when there is one, then the read model.
+    /// order — the account reader and the collector, when there are, then the
+    /// read model.
     ///
     /// The collector's `STOP` is its whole shutdown: it closes the socket,
     /// closes its open second and commits what it holds (`stock-stream`'s
@@ -1274,10 +1301,12 @@ impl Supervisor {
             }
         }
         let written = lock::write_children(&self.state_dir, &wires).and_then(|()| {
-            match self.services.iter().find_map(Managed::collector_record) {
-                Some(record) => lock::write_collector(&self.state_dir, &record),
-                None => Ok(()),
-            }
+            self.services
+                .iter()
+                .try_for_each(|service| match service.aux_record() {
+                    Some(record) => lock::write_aux(&self.state_dir, service.child, &record),
+                    None => Ok(()),
+                })
         });
         match written {
             Ok(()) => self.children_written = Some(Instant::now()),

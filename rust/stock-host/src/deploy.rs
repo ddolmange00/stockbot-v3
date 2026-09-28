@@ -77,9 +77,15 @@
 //!    boot leaves its writer lease held, so this is where a bad deployment is
 //!    refused, not at the cutover.
 //!
-//! Nothing here starts a process, opens a socket or reads the collector's
-//! env file (its path is passed through). Nothing is written outside the
-//! output directory and the scratch directory.
+//! With a `[broker_view]` table the Shadow `stockctl.toml` also supervises the
+//! Toss account reader (`stock-broker-view.exe --repo-root <paths.repo>
+//! --env-file … --salt-file … --account-seq …`): GET-only, into
+//! `<repo>/data/state/toss_account.sqlite`, the store the desk's account page
+//! reads. Its env and salt paths pass through like the collector's.
+//!
+//! Nothing here starts a process, opens a socket or reads the collector's or
+//! the account reader's env file (their paths are passed through). Nothing is
+//! written outside the output directory and the scratch directory.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -202,6 +208,23 @@ pub struct OperatorFile {
     pub deployment: DeploymentDecl,
     #[serde(default)]
     pub supervisor: SupervisorDecl,
+    /// The Toss account reader; absent = not supervised.
+    #[serde(default)]
+    pub broker_view: Option<BrokerViewDecl>,
+}
+
+/// `[broker_view]`: the Toss account reader's credentials, by path.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerViewDecl {
+    /// The dedicated Toss env file (exactly `TOSS_CLIENT_ID`,
+    /// `TOSS_CLIENT_SECRET`); passed through, never read here.
+    pub env_file: PathBuf,
+    /// The pseudonymisation salt file; passed through, never read here.
+    pub salt_file: PathBuf,
+    /// Toss `accountSeq`. Absent = 1.
+    #[serde(default)]
+    pub account_seq: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1265,6 +1288,8 @@ struct StockctlToml {
     health_stale_after_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     collector: Option<CollectorToml>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    broker_view: Option<CollectorToml>,
 }
 
 #[derive(Serialize)]
@@ -1322,7 +1347,23 @@ fn stockctl_files(
     }
     let mut execd_args = common;
     let mut collector = None;
+    let mut broker_view = None;
     if let Some((path, sha256)) = shadow {
+        if let Some(reader) = &operator.broker_view {
+            broker_view = Some(CollectorToml {
+                exe: bin("stock-broker-view.exe"),
+                args: vec![
+                    "--repo-root".to_owned(),
+                    text(&operator.paths.repo),
+                    "--env-file".to_owned(),
+                    text(&reader.env_file),
+                    "--salt-file".to_owned(),
+                    text(&reader.salt_file),
+                    "--account-seq".to_owned(),
+                    reader.account_seq.unwrap_or(1).to_string(),
+                ],
+            });
+        }
         for args in [&mut runtime_args, &mut execd_args] {
             args.extend([
                 "--shadow-config".to_owned(),
@@ -1376,6 +1417,7 @@ fn stockctl_files(
         stop_timeout_ms: operator.supervisor.stop_timeout_ms,
         health_stale_after_ms: operator.supervisor.health_stale_after_ms,
         collector,
+        broker_view,
     };
     let body = toml::to_string(&document).map_err(|error| refuse(error.to_string()))?;
     Ok(format!(
@@ -1677,6 +1719,24 @@ fn absolute(paths: &PathsDecl) -> Result<()> {
     Ok(())
 }
 
+fn broker_view(decl: Option<&BrokerViewDecl>) -> Result<()> {
+    let Some(decl) = decl else {
+        return Ok(());
+    };
+    for (name, path) in [("env_file", &decl.env_file), ("salt_file", &decl.salt_file)] {
+        if !path.is_absolute() {
+            return Err(refuse(format!(
+                "broker_view.{name} must be absolute: {}",
+                path.display()
+            )));
+        }
+    }
+    if decl.account_seq == Some(0) {
+        return Err(refuse("broker_view.account_seq must be positive"));
+    }
+    Ok(())
+}
+
 fn identities(ids: &IdentitiesDecl) -> Result<()> {
     for (name, sid) in [
         ("runtime_sid", &ids.runtime_sid),
@@ -1707,6 +1767,7 @@ fn identities(ids: &IdentitiesDecl) -> Result<()> {
 fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
     let mut warnings = Vec::new();
     absolute(&operator.paths)?;
+    broker_view(operator.broker_view.as_ref())?;
     identities(&operator.identities)?;
     let tape_from_ns = DateTime::parse_from_rfc3339(&operator.runner.tape_from)
         .ok()

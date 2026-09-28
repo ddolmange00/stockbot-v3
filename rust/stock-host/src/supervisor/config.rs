@@ -134,6 +134,29 @@ pub struct Config {
     /// = no collector is started, and `stockctl health` has no row for it.
     #[serde(default)]
     pub collector: Option<CollectorConfig>,
+    /// The Toss account reader (`[broker_view]`), when this deployment
+    /// supervises one. Absent = not started, no health row.
+    #[serde(default)]
+    pub broker_view: Option<BrokerViewConfig>,
+}
+
+/// `[broker_view]`: the `stock-broker-view.exe` child — the real Toss
+/// account, GET-only, into its own store (`data/state/toss_account.sqlite`).
+///
+/// Parented like the collector: started after it, stopped before it, restarted
+/// under the same budget, and — owning no execution state and no order
+/// capability — never the reason the core goes down. Its arguments pass
+/// through unparsed (its `--env-file` and `--salt-file` are paths the
+/// supervisor never opens).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerViewConfig {
+    /// `stock-broker-view.exe`. Defaults to the sibling of the running `stockctl`.
+    #[serde(default)]
+    pub exe: Option<PathBuf>,
+    /// Arguments appended after the state directory.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 /// `[collector]`: the `stock-stream.exe` child.
@@ -177,6 +200,7 @@ impl Default for Config {
             legacy_autostart_dirs: Vec::new(),
             legacy_task_store: None,
             collector: None,
+            broker_view: None,
         }
     }
 }
