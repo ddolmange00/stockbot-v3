@@ -186,8 +186,11 @@ KR 1종목 = 체결 `H0STCNT0` + 호가 `H0STASP0` = 2 wire(`--quotes`, NXT 미�
 | REST | **모든** 공급 가능 HOT 수요 | 완료 `M1` 봉(분마다, 첫 접촉은 장 시작까지 역페이징) | KR `FHKST03010200`(30행/콜) · US `HHDFS76950200`(120행/콜) |
 | REST 호가 | WS 에 없는 종목, **M15 경계 주기마다** 그 종목의 분봉 직전 | 최우선 호가 1행(`quotes.v1`, `source_id=kis-rest`) | KR `FHKST01010200` · US `HHDFS76200100` |
 
-* **봉 원천은 종목당 하나(M1).** 러너의 `M15`/`M30`/`H1` lane 과 `SESSION.ACTIVITY` 는 모든 HOT 종목에 대해 REST `M1`
-  테이프에서 만든다(`bar_lanes.source = "M1"`). WS 슬롯을 얻거나 잃어도 봉의 원천이 바뀌지 않는다 — S1 lane 과 M1 lane 을
+* **봉 원천은 종목당 하나(KR = M1).** KR 러너의 `M15`/`M30`/`H1` lane 과 `SESSION.ACTIVITY` 는 모든 HOT 종목에 대해 REST
+  `M1` 테이프에서 만든다(`bar_lanes.source = {"KR": "M1"}`, `stockctl deploy init` 가 KR lane route·SESSION.ACTIVITY 를
+  `OHLCV.M1` provider 로 등록). **US 는 S1 lane 유지** — US REST 분봉 거래량은 통합 체결이 아니라 전 봉 DEGRADED 이고,
+  DEGRADED lane 은 필수 capability 게이트(HEALTHY)를 통과하지 못한다. 그래서 US 의 REST 계층 종목은 봉·세션 활동이 없고
+  (DATA_NOT_READY, 정직), US 에서 이번 작업의 효과는 WS 40 wire 를 트리거 가까운 순으로 배정하는 것이다. WS 슬롯을 얻거나 잃어도 봉의 원천이 바뀌지 않는다 — S1 lane 과 M1 lane 을
   섞으면 전환 구간의 같은 봉이 두 번 파생돼 common truth 가 MaterialConflict 로 잠그고, 세션 합계가 겹친다. `S1` 은 실행
   이벤트 나이(`OHLCV.S1` + `OHLCV.M1` 중 오래된 쪽)와 보유 마크에만 쓴다.
 * **M1 은 M1 이라고 쓴다.** lake = `bars_rest/market=<M>/tf=M1/date=<D>/bucket=<NN>`(bars.v2, 쓰는 자 = 수집기 하나),
