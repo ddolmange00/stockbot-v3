@@ -1005,7 +1005,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 | `GET /api/v1/index-strip` | `ui.index_strip.v1` | 지수·선물·환율·변동성 항목 목록 |
 | `GET /api/v1/symbols/search?q=&limit=` | `ui.symbol_search.v1` | 종목 검색(현행 `/api/universe/search` 와 같은 결과 순서) |
 | `GET /api/v1/symbols/dictionary` | `ui.symbol_dictionary.v1` | Worker 캐시용 전체 종목 사전 |
-| `GET /ws/v1` | 변경 알림 | `hello{seq}` · `invalidate{topic, snapshot_id, seq}` — 받으면 해당 GET 재요청 |
+| `GET /ws/v1` | 변경 알림 | `hello{seq}` · `invalidate{topic, snapshot_id, seq}` — 받으면 해당 GET 재요청. 클라이언트 `watch` 뒤 그 연결에만 `live`(§19.2) |
 | `GET /` · `/assets/*` | 정적 | `ui/desk/dist` |
 
 공통 봉투(모든 GET):
@@ -1616,6 +1616,30 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 **화면**: 종목분석 종합 탭 "종목 요약" 맨 위 = 한 줄 결론 4행(차트 패턴 · 시나리오 · 관점 · 꿀종목 — 서버 코드를 사전 `outlook*` 로 옮김) → AI 요약(문장 올리면 인용 사실 원문, 생성 중·실패 사유·[다시 요청]) → [근거 펼치기](추세 템플릿 항목 · 박스 · 52주 · S04 시나리오(`ScenarioRequestView`) · 게이트 · 꿀종목 4조건 · 편입 자격 · 지평 점수 · 규칙표 · 사실 원문) → 기존 지표 요약. 요약이 없으면(NONE) 세션당 digest 마다 한 번 저절로 요청. 시장 후보 카드 머리 · 종목 빠른 보기에 한 줄(`OutlookLine` — 요청하지 않음, 요약 있으면 첫 문장). 390·360px 가로 넘침 0(CDP 실측).
 
 **실측**(2026-09-28, 릴리스 빌드, 운영 lake·러너 DB 읽기 전용, 격리 서버·격리 배포 사본): 첫 요청(캐시 미스) 국장 10종목 p50 468–749 ms · p95 614–1,003 ms(두 회차), 미장 p50 843–855 ms · p95 905–948 ms; 같은 세대 반복(캐시) p50 19–32 ms · p95 36–43 ms. 요약(gemma4:12b): 적재 포함 첫 종목 43–55 s, 이어지는 종목 28–33 s, 모델 7.5 GB 전부 VRAM · GPU 사용 최고 8.1–9.2 GB · 호스트 프로세스 1.1–1.7 GB.
+
+### 19.3 실시간 보기 — 보는 종목의 현재가·분봉·장외 세션 (2026-09-28 대표님 "종목 볼 때만큼이라도 실시간으로")
+
+트레이딩 앱 방식: 종목을 열면 수집기가 KIS REST 로 그 종목의 분봉(정규 + 장외 세션)을 조회해 **단기 캐시**에 두고, 보는 동안만
+현재가·마지막 봉을 덧붙여 민다. lake 영구 적재가 아니고 러너 판단에 들어가지 않는다(리드 설계 2026-09-28).
+
+- **요청**: 브라우저 → `/ws/v1` `{"type":"watch","market","symbol"[,"venue","days"]}` / `{"type":"unwatch"}`(연결당 한 종목, 분당 30회 변경
+  상한). 서버가 수집기 상태 폴더(첫 `--runtime-state`)에 `ui_demand.v1.json` 임대(60초, 15초마다 갱신, 마지막 시청자가 나가면 즉시 삭제)를 쓴다.
+  표면은 키를 갖지 않는다 — 시세는 수집기 경유.
+- **수집**(`rust/stock-stream/src/live/`): 창 안이면 HOT `ON_DEMAND_UI` 청구(IN-0065 그대로 — 거래 청구가 원한 슬롯은 절대 못 가져가고, 거래
+  청구가 하나라도 거절된 주기엔 0), 늘 REST 추종(자기 페이서 3콜/초 기본, 호가 먼저 → 장소별 최신 분봉 → 캐시 거래일 역방향). 세션·장소:
+  KR `PRE` 08:00–08:49 · `REGULAR` 09:00–15:30(`J` = 러너·일봉과 같은 원천) · `AFTER` 15:31–19:59(`UN` 통합) · US `DAY` 20:00–03:59 ET
+  (`BAQ`/`BAY`/`BAA`, 다음 거래일) · `PRE`/`REGULAR`/`AFTER`(상장 거래소). 캐시 = `<state>/live_view.v1.sqlite`(분봉 6일, 6시간 안 본 종목 삭제).
+- **푸시**: `{"type":"live",market,symbol,timezone,listing,watch,quote,day_bar,columns,bars,reload}` — 그 종목을 보는 연결에만. `quote` = 서버 10진
+  문자열(현재가·전일 종가·당일 시고저·최우선 호가·수신 시각), 등락 = 서버가 현재가·전일 종가로 계산. `day_bar` = 정규장 진행 중 일봉(공급자 당일 값,
+  정규 장소일 때만). `bars` = 마지막으로 알린 뒤 바뀐 분봉 `[trade_date, local_time, open, high, low, close, volume, session, complete, ts]`, 한 번에
+  240개 넘으면 `reload: true`(차트를 다시 받으라). 거절 = `{"type":"live_error",code,message}`.
+- **차트**(`ui.instrument_chart.v1` 추가 필드, 옛 화면과 호환): 분봉 = lake + 캐시 병합(lake 분 우선), 행마다 `sessions[]` · `row_sources[]`
+  (`LAKE`/`LIVE`) · `row_ts[]`(유닉스 초) · `forming_last`, `ext=1` = 장외 세션 포함, `session_rule` 한 줄. 일봉은 정규장 그대로.
+- **화면**: 차트 = TradingView Lightweight Charts(Apache-2.0, 로고 유지) — 장외 구간 배경 음영 · 형성 중 봉 속 빈 캔들 · 같은 보기에서 마지막 봉만
+  `series.update`. 1분봉 = 받은 분봉 덧붙임, 일봉 = `day_bar`, 5분봉 = 서버 재조회. 종목 머리·차트 위 한 줄 = 현재가·등락·호가·세션·장소·수집 계층
+  ·수신 시각, 실패는 사유 그대로. 미장 보조 탭 "TradingView" = 무료 위젯 iframe(자체 데이터 명시).
+- **실측(2026-09-28 23:2x KST, 격리 수집기 + 9131 데스크 + 헤드리스 Chrome)**: 새 미장 종목 첫 현재가 0.7 s · 수집기 수신 → 브라우저 중앙값
+  82–141 ms(최대 265 ms) · 6종목 추종 2.37 콜/초(미장 정규장 3 + 국장 마감 3) · 캐시 1.2 MB(6종목 × 2거래일 9,631봉).
 
 ## 20 단계 6 계약 — 계좌(Toss 실계좌) · 시스템 데이터·로그 · 스택 가동 판정 (정본: 이 절 · 2026-09-26)
 
