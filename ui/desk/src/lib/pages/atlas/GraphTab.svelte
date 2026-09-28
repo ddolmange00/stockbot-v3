@@ -1,27 +1,25 @@
 <script lang="ts">
   /**
-   * 관계망 서브탭 — plan/UI.md §5.7 · §21.1(2026-09-27 대표님 피드백으로 교체).
-   * 섹터 → 분야 → 종목 계층을 국장·미장 한 그래프로: 원천 = `ui.sector_tree.v1`(주제, 양 시장 한 문서) + 종목 중심일 때
-   * `ui.relationship_graph.v1` 2단계 한 번 + 옆 패널의 1단계·분야 구성 한 쪽(요청 때).
-   * **노드 클릭 = 선택**(옆 패널에 정보 + 닿는 선만 강조) — 중심은 그대로. [중심으로]·검색·지도의 [관계망에서 보기]만 중심을 옮긴다.
-   * 색은 서버 상대강도 값의 표현(범례 기준 = graph.ts `TONE_CUTS`), 선은 서버가 선언한 관계 종류뿐.
+   * 관계망 서브탭 — plan/UI.md §5.7 · §21.2(2026-09-28 대표님 "리스트 말고 섹터 안에 종목 아이콘과 관계도").
+   * 원천 = `ui.sector_graph.v1`(시장마다 한 주제 — 전 종목의 섹터 안 자리·상대강도·비중·배치를 서버가 한 번에 계산).
+   * 캔버스 한 장에 섹터 블록(국장 묶음 · 미장 묶음) → 분야 원 → 종목 원(로고/이니셜). **클릭 = 선택**(카드) — 카메라는
+   * [전체]·[선택으로]·[그림에서 보기]·검색만 옮긴다. 색·자리·표식은 서버 값의 표현이다.
    */
-  import { demandTopics, desk, requestRelations } from '../../data/client.svelte';
-  import type { AtlasMarket, SectorTreeData } from '../../data/atlas';
-  import { describeError, type AtlasTopicId, type RelationsOutcome } from '../../data/protocol';
+  import { demandTopics, desk } from '../../data/client.svelte';
+  import type { AtlasMarket, SectorGraphData } from '../../data/atlas';
+  import type { AtlasTopicId } from '../../data/protocol';
   import { analysisPath } from '../../nav';
   import { router } from '../../router.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Term from '../../widgets/Term.svelte';
-  import GraphCanvas from './GraphCanvas.svelte';
-  import NodePanel from './NodePanel.svelte';
+  import { buildWorld, findNodes, type ColorBasis, type Scope } from './constellation';
+  import { pctText, TONE_LEGEND, tone } from './graph';
+  import GraphView from './GraphView.svelte';
+  import { viewport } from './narrow.svelte';
   import { atlasSelection } from './selection.svelte';
-  import { focusNode, instrumentGraph, pctText, rsAt, sectorGraph, sectorNode, TONE_LEGEND, tone, type Focus, type GNode, type Scope } from './graph';
-  import { search } from './view';
 
   const WORD: Record<AtlasMarket, string> = { KR: '국장', US: '미장' };
   const SCOPES: { id: Scope; label: string }[] = [
@@ -29,106 +27,78 @@
     { id: 'KR', label: '국장' },
     { id: 'US', label: '미장' },
   ];
+  const BASES: { id: ColorBasis; label: string }[] = [
+    { id: 'sector', label: '섹터 대비' },
+    { id: 'field', label: '분야 대비' },
+  ];
 
-  // 섹터 계층(양 시장 한 문서) + 검색용으로 보고 있는 시장의 지도(이미 받았으면 캐시).
-  const mapTopic = $derived<AtlasTopicId>(atlasSelection.market === 'KR' ? 'atlasMapKr' : 'atlasMapUs');
-  $effect(() => demandTopics('atlas-graph', ['atlasSectors', mapTopic]));
-  const treeState = $derived(desk.atlasSectors);
-  const tree = $derived<SectorTreeData | null>(treeState.env?.data ?? null);
-  const map = $derived((atlasSelection.market === 'KR' ? desk.atlasMapKr : desk.atlasMapUs).env?.data ?? null);
-
-  const view = $derived(atlasSelection.graph);
-  const window = $derived(atlasSelection.window);
   const scope = $derived(atlasSelection.scope);
-  /** 중심이 없으면 선언 순서 첫 섹터(서버 순서 — 순위가 아니다). */
-  const focus = $derived<Focus | null>(view.focus ?? (tree && tree.sectors.length ? { kind: 'sector', id: tree.sectors[0].id } : null));
+  const window = $derived(atlasSelection.window);
+  const basis = $derived(atlasSelection.basis);
+  const topics = $derived<AtlasTopicId[]>(scope === 'KR' ? ['atlasGraphKr'] : scope === 'US' ? ['atlasGraphUs'] : ['atlasGraphKr', 'atlasGraphUs']);
+  $effect(() => demandTopics('atlas-graph', topics));
 
-  // 종목 중심 = relations 2단계 한 번.
-  let relResult = $state<{ key: string; outcome: RelationsOutcome | 'pending' } | null>(null);
-  let attempt = $state(0);
-  $effect(() => {
-    const f = focus;
-    void attempt;
-    if (!f || f.kind !== 'instrument') {
-      relResult = null;
-      return;
-    }
-    const key = `${f.market}:${f.code}`;
-    let live = true;
-    relResult = { key, outcome: 'pending' };
-    requestRelations({ market: f.market, code: f.code, depth: 2 }).then((outcome) => {
-      if (live) relResult = { key, outcome };
-    });
-    return () => {
-      live = false;
-    };
-  });
-  const focusRel = $derived(relResult && relResult.outcome !== 'pending' && relResult.outcome.kind === 'ready' ? relResult.outcome.env.data : null);
-
-  const graph = $derived.by(() => {
-    if (!focus) return null;
-    if (focus.kind === 'sector') return tree ? sectorGraph(tree, focus.id, scope, window) : null;
-    return focusRel ? instrumentGraph(focusRel, window, tree) : null;
-  });
-  const selected = $derived(view.selected);
+  const krState = $derived(desk.atlasGraphKr);
+  const usState = $derived(desk.atlasGraphUs);
+  const kr = $derived<SectorGraphData | null>(scope === 'US' ? null : (krState.env?.data ?? null));
+  const us = $derived<SectorGraphData | null>(scope === 'KR' ? null : (usState.env?.data ?? null));
+  const waiting = $derived((scope !== 'US' && !kr) || (scope !== 'KR' && !us));
+  const failed = $derived(scope !== 'US' && !kr && krState.kind === 'error' ? krState : scope !== 'KR' && !us && usState.kind === 'error' ? usState : null);
+  const world = $derived(buildWorld(kr, us, scope, viewport.aspect));
 
   let query = $state('');
-
-  function centerOn(f: Focus): void {
-    atlasSelection.centerOn(f);
-  }
+  const hits = $derived(query.trim() ? findNodes(world, query, 12) : []);
 
   function open(market: AtlasMarket, code: string): void {
     router.navigate(analysisPath(market, code));
-  }
-
-  function openNode(n: GNode): void {
-    if (n.kind === 'instrument' && n.market && n.code) open(n.market, n.code);
   }
 
   function quick(market: AtlasMarket, code: string, el: HTMLElement): void {
     overlays.open('drawer', { type: 'symbol', market, code }, { returnFocus: el });
   }
 
-  function keydown(e: KeyboardEvent): void {
-    if (e.key === 'Escape' && selected !== null) atlasSelection.selectNode(null);
+  /** 시장 요약 한 줄 — 서버 값만(섹터 순위 1·마지막 = 서버 `rank`). */
+  function summary(doc: SectorGraphData) {
+    const w = doc.windows.find((x) => x.window === window) ?? null;
+    const ranked = doc.sectors.map((s) => ({ s, g: s.rs.find((r) => r.window === window) ?? null })).filter((x) => x.g?.rank !== null && x.g?.rank !== undefined);
+    const best = ranked.find((x) => x.g?.rank === 1) ?? null;
+    const worst = ranked.find((x) => x.g !== null && x.g.rank === x.g.of && (x.g.of ?? 0) > 1) ?? null;
+    const marked = doc.rows.filter((r) => (r.marks?.[window === 60 ? 1 : 0] ?? 0) !== 0).length;
+    return { w, best, worst, marked };
   }
 
-  function sectorRs(s: SectorTreeData['sectors'][number], market: AtlasMarket) {
-    const part = s.markets.find((m) => m.market === market);
-    return part ? { part, rs: rsAt(part.rs, window) } : null;
-  }
-
-  const focusLabel = $derived.by(() => {
-    if (!focus) return '';
-    if (focus.kind === 'sector') return `${tree?.sectors.find((s) => s.id === focus.id)?.name ?? focus.id} 섹터 계층`;
-    return `${focusRel?.center.name ?? focus.code} 중심`;
+  const sectorOrder = $derived.by(() => {
+    const d = kr ?? us;
+    return d ? d.sectors.map((s) => s.id) : [];
   });
+
+  function sectorChip(id: string, doc: SectorGraphData | null) {
+    const s = doc?.sectors.find((x) => x.id === id);
+    return s ? { name: s.name, g: s.rs.find((r) => r.window === window) ?? null, count: s.count } : null;
+  }
+
+  const sameIssuer = $derived(world.nodeEdges.filter((e) => e.kind === 'SAME_ISSUER').length);
+  const kinds = $derived((kr ?? us)?.edge_kinds ?? []);
 </script>
 
-<svelte:window onkeydown={keydown} />
-
 <div class="graph-tab">
-  {#if !tree}
-    {#if treeState.kind === 'error'}
-      <ErrorState error={treeState.error} retryAt={treeState.retryAt} pending={false} />
-    {:else}
-      <div class="sk"><SkLines lines={8} /></div>
-    {/if}
+  {#if waiting && failed}
+    <ErrorState error={failed.error} retryAt={failed.retryAt} pending={false} />
+  {:else if waiting}
+    <div class="sk"><SkLines lines={8} /></div>
   {:else}
-    <!-- 요약(맨 위) -->
+    <!-- 요약(맨 위): 시장별 기준일 · 기준 종목 · 가장 강한/약한 섹터 · 규모 -->
     <div class="lead">
-      <p>
-        선언 매핑 {tree.taxonomy.version ?? '—'} · <Term domain="reviewState" code={tree.taxonomy.review?.state ?? null} empty="매핑 없음" />
-        {#if tree.taxonomy.blank_reason}<span class="muted"> — {tree.taxonomy.blank_reason}</span>{/if}
-      </p>
-      {#each tree.markets as m (m.market)}
-        {@const w = rsAt(m.windows, window)}
-        <p class="dim" use:tip={m.benchmark.blank_reason ?? w?.blank_reason ?? null}>
-          {WORD[m.market]} · 기준일 {m.as_of ?? '없음'} · 시장 = {m.benchmark.name ?? m.benchmark.instrument_id ?? '없음'} {window}세션 <span class="tnum">{pctText(w?.market_return_pct ?? null) ?? '—'}</span>
-          · 분야 소속 {m.counts.in_fields.toLocaleString('ko-KR')} / {m.counts.instruments.toLocaleString('ko-KR')}종목 · 기준일 종가 {m.counts.with_bars.toLocaleString('ko-KR')}
-          · 분류 없음 {m.counts.unassigned.toLocaleString('ko-KR')}
-        </p>
+      {#each [kr, us].filter((d): d is SectorGraphData => d !== null) as doc (doc.market)}
+        {@const s = summary(doc)}
+          <p>
+            <b>{WORD[doc.market]}</b>
+            <span class="dim">기준일 {doc.as_of ?? '없음'}</span>
+            · {doc.benchmark?.name ?? doc.benchmark?.instrument_id ?? '시장'} {window}세션 <span class="tnum tone-{tone(s.w?.market_return_pct ?? null)}" use:tip={s.w?.blank_reason ?? null}>{pctText(s.w?.market_return_pct ?? null) ?? '—'}</span>
+            {#if s.best?.g}· 강한 섹터 {s.best.s.name} <span class="tnum tone-{tone(s.best.g.vs_market_pct)}">{pctText(s.best.g.vs_market_pct, '%p') ?? '—'}</span>{/if}
+            {#if s.worst?.g}· 약한 섹터 {s.worst.s.name} <span class="tnum tone-{tone(s.worst.g.vs_market_pct)}">{pctText(s.worst.g.vs_market_pct, '%p') ?? '—'}</span>{/if}
+            <span class="dim">· 분야 {doc.counts.fields} · 종목 {doc.counts.in_fields.toLocaleString('ko-KR')}{doc.counts.unassigned ? ` (분류 없음 ${doc.counts.unassigned.toLocaleString('ko-KR')} 제외)` : ''} · 섹터 안 선도·후행 {s.marked.toLocaleString('ko-KR')}</span>
+          </p>
       {/each}
     </div>
 
@@ -139,173 +109,92 @@
         {/each}
       </div>
       <div class="seg" role="group" aria-label="상대강도 창">
-        {#each tree.windows as w (w)}
+        {#each [20, 60] as w (w)}
           <button type="button" aria-pressed={window === w} onclick={() => (atlasSelection.window = w)}>{w}세션</button>
         {/each}
       </div>
-      <label class="search">
-        <span class="k">{WORD[atlasSelection.market]} 종목 찾기</span>
-        <input type="search" placeholder="이름 또는 코드" bind:value={query} autocomplete="off" />
-      </label>
-      <div class="seg" role="group" aria-label="찾기 시장">
-        {#each ['KR', 'US'] as const as m (m)}
-          <button type="button" aria-pressed={atlasSelection.market === m} onclick={() => (atlasSelection.market = m)}>{WORD[m]}</button>
+      <div class="seg" role="group" aria-label="색 기준">
+        {#each BASES as b (b.id)}
+          <button type="button" aria-pressed={basis === b.id} onclick={() => (atlasSelection.basis = b.id)}>{b.label}</button>
         {/each}
       </div>
+      <button type="button" class="toggle" aria-pressed={atlasSelection.showSpans} onclick={() => (atlasSelection.showSpans = !atlasSelection.showSpans)}>여러 섹터 걸친 종목 선</button>
+      <label class="search">
+        <span class="sr">종목 찾기</span>
+        <input type="search" placeholder="종목 찾기(이름·코드, 두 시장)" bind:value={query} autocomplete="off" />
+      </label>
     </div>
-    {#if query.trim() && map}
+    {#if hits.length || query.trim()}
       <ul class="hits">
-        {#each search(map, query, 12) as i (map.nodes[i].code)}
-          <li><button type="button" onclick={() => { centerOn({ kind: 'instrument', market: map.market, code: map.nodes[i].code }); query = ''; }}>{map.nodes[i].name} <span class="mono">{map.nodes[i].code}</span></button></li>
+        {#each hits as i (i)}
+          {@const n = world.nodes[i]}
+          <li>
+            <button type="button" onclick={() => { atlasSelection.lookAt({ kind: 'node', market: n.market, code: n.row.code }); query = ''; }}>
+              {n.row.name} <span class="mono">{n.row.code}</span> <span class="dim">{WORD[n.market]} · {world.fields[n.field].name}</span>
+            </button>
+          </li>
         {:else}
-          <li class="muted">이 시장 명부에 없음</li>
+          <li class="muted">그림에 없음(분류 없는 종목·다른 시장 범위)</li>
         {/each}
       </ul>
     {/if}
 
-    <!-- 섹터 띠: 선언 순서, 시장별 섹터 vs 시장 -->
+    <!-- 섹터 띠: 선언 순서, 시장별 섹터 vs 시장(서버 값). 누르면 선택(카드), 두 번 누르면 그 섹터로 이동. -->
     <div class="strip" role="group" aria-label="섹터">
-      {#each tree.sectors as s (s.id)}
-        {@const kr = sectorRs(s, 'KR')}
-        {@const us = sectorRs(s, 'US')}
+      {#each sectorOrder as id (id)}
+        {@const a = scope !== 'US' ? sectorChip(id, kr) : null}
+        {@const b = scope !== 'KR' ? sectorChip(id, us) : null}
+        {@const name = a?.name ?? b?.name ?? id}
         <button
           type="button"
           class="chip"
-          class:on={focus?.kind === 'sector' && focus.id === s.id}
-          class:sel={selected === sectorNode(s.id)}
-          onclick={() => atlasSelection.selectNode(sectorNode(s.id))}
-          ondblclick={() => centerOn({ kind: 'sector', id: s.id })}
+          class:sel={atlasSelection.sel?.kind === 'block' && atlasSelection.sel.sector === id}
+          onclick={() => (atlasSelection.sel = atlasSelection.sel?.kind === 'block' && atlasSelection.sel.sector === id ? null : { kind: 'block', sector: id })}
+          ondblclick={() => atlasSelection.lookAt({ kind: 'block', sector: id })}
         >
-          <span class="name">{s.name}</span>
-          {#if scope !== 'US'}<span class="v tone-{tone(kr?.rs?.vs_market_pct ?? null)}" use:tip={kr?.rs?.blank_reason ?? null}>국 {pctText(kr?.rs?.vs_market_pct ?? null, '%p') ?? '—'}</span>{/if}
-          {#if scope !== 'KR'}<span class="v tone-{tone(us?.rs?.vs_market_pct ?? null)}" use:tip={us?.rs?.blank_reason ?? null}>미 {pctText(us?.rs?.vs_market_pct ?? null, '%p') ?? '—'}</span>{/if}
+          <span class="name">{name}</span>
+          {#if a}<span class="v tone-{tone(a.g?.vs_market_pct ?? null)}" use:tip={a.g?.blank_reason ?? null}>국 {pctText(a.g?.vs_market_pct ?? null, '%p') ?? '—'}</span>{/if}
+          {#if b}<span class="v tone-{tone(b.g?.vs_market_pct ?? null)}" use:tip={b.g?.blank_reason ?? null}>미 {pctText(b.g?.vs_market_pct ?? null, '%p') ?? '—'}</span>{/if}
         </button>
       {/each}
     </div>
-    {#if tree.sectors_blank_reason}<p class="muted">{tree.sectors_blank_reason}</p>{/if}
 
-    <div class="grid">
-      <figure class="fig">
-        <figcaption class="cap">
-          <b>{focusLabel}</b>
-          {#if focus?.kind === 'instrument' && focusRel?.path.sector}
-            {@const sid = focusRel.path.sector.id}
-            · <button type="button" class="link" onclick={() => centerOn({ kind: 'sector', id: sid })}>{focusRel.path.sector.name} 섹터 계층으로</button>
-          {/if}
-        </figcaption>
-        {#if focus?.kind === 'instrument' && relResult && relResult.outcome !== 'pending' && relResult.outcome.kind === 'error'}
-          <ErrorState error={relResult.outcome.error} retryAt={null} pending={false} onretry={() => (attempt += 1)} />
-          <p class="muted">{describeError(relResult.outcome.error)}</p>
-        {:else if !graph}
-          <div class="sk"><SkLines lines={8} /></div>
-        {:else}
-          <!-- 중심 노드 자체의 선택은 강조하지 않는다(그림 전체가 그 노드의 관계라서) — 다른 노드를 고를 때만 흐림. -->
-          <GraphCanvas
-            {graph}
-            selected={focus && selected === focusNode(focus) ? null : selected}
-            label="{focusLabel} — 옆 패널과 같은 내용"
-            onselect={(id) => atlasSelection.selectNode(id)}
-            onopen={openNode}
-          />
-          <div class="legend" aria-label="색 범례">
-            <span class="k">색 = {focus?.kind === 'sector' ? '분야 vs 섹터 · 종목 vs 분야' : '분야 vs 섹터 · 종목 vs 분야 · 섹터 vs 시장'}({window}세션, 서버 값)</span>
-            {#each TONE_LEGEND as t (t.tone)}
-              <span class="sw"><i class="dot tone-{t.tone}"></i>{t.label}</span>
-            {/each}
-            <span class="sw"><i class="line dashed"></i>대응 분야 · 섹터 ETF(점선)</span>
-          </div>
-          <p class="muted">점을 누르면 옆에 정보가 나옵니다(중심은 그대로) · [중심으로]로만 중심이 바뀝니다 · 종목 더블클릭 = 종목분석 · Esc = 선택 해제. 선은 관계가 있다는 뜻뿐, 굵기·거리는 세기가 아닙니다.</p>
-          {#if graph.hidden.fields.length}
-            <details class="more">
-              <summary>그림에 싣지 않은 분야 {graph.hidden.fields.length}개(시총 합 순)</summary>
-              <ul class="plain">
-                {#each graph.hidden.fields as f (f.id)}
-                  {@const r = rsAt(f.rs, window)}
-                  <li><button type="button" class="link" onclick={() => atlasSelection.selectNode(`F:${f.id}`)}>{f.name}</button> <span class="dim">{WORD[f.market]} · {f.count}종목 · vs 섹터 {pctText(r?.vs_sector_pct ?? null, '%p') ?? '—'}</span></li>
-                {/each}
-              </ul>
-            </details>
-          {/if}
-          {#if graph.hidden.externalEdges.length}
-            <details class="more">
-              <summary>다른 섹터의 대응 분야 {graph.hidden.externalEdges.length}개</summary>
-              <ul class="plain">
-                {#each graph.hidden.externalEdges as e (e.field + e.other)}
-                  {@const other = tree.fields.find((f) => f.id === e.other)}
-                  <li>{tree.fields.find((f) => f.id === e.field)?.name ?? e.field} ↔ <button type="button" class="link" onclick={() => atlasSelection.selectNode(`F:${e.other}`)}>{other?.name ?? e.other}</button> <span class="dim">({other?.sector ? (tree.sectors.find((s) => s.id === other.sector)?.name ?? other.sector) : '섹터 없음'}) — {e.basis}</span></li>
-                {/each}
-              </ul>
-            </details>
-          {/if}
-        {/if}
-      </figure>
+    <GraphView
+      {world}
+      fitKey={scope}
+      {window}
+      {basis}
+      showSpans={atlasSelection.showSpans}
+      bind:selected={atlasSelection.sel}
+      focus={atlasSelection.focus}
+      label="관계망 — 섹터 안 분야와 종목, 국장·미장 대응"
+      onopen={open}
+      onquick={quick}
+    />
 
-      <NodePanel
-        {tree}
-        {graph}
-        {selected}
-        {focusRel}
-        {window}
-        oncenter={centerOn}
-        onselect={(id) => atlasSelection.selectNode(id)}
-        onopen={open}
-        onquick={quick}
-      />
+    <div class="legend" aria-label="범례">
+      <span>크기 = 시총(시장별 척도)</span>
+      <span>색 = {basis === 'field' ? '분야' : '섹터'} 대비 {window}세션</span>
+      {#each TONE_LEGEND as t (t.tone)}
+        <span class="sw"><i class="dot tone-{t.tone}"></i>{t.label}</span>
+      {/each}
+      <span class="sw"><i class="line dashed"></i>국장↔미장 대응 분야(<Term domain="reviewState" code={(kr ?? us)?.taxonomy_review ?? null} />)</span>
+      <span class="sw"><i class="line"></i>동일 발행사 {sameIssuer}쌍</span>
+      <span class="sw"><i class="ring"></i>다른 섹터에도 걸침</span>
+      <span class="sw">▲▼ 섹터 안 상위·하위 10%</span>
     </div>
-
-    <section class="kinds">
-      <p class="k">관계선 종류와 출처(서버 선언)</p>
-      <ul class="plain">
-        {#each tree.edge_kinds as k (k.kind)}
-          <li>
-            <Term domain="edgeKind" code={k.kind} /> — {k.source}
-            {#each k.markets as m (m.market)}
-              <span class="dim" use:tip={m.blank_reason}> · {WORD[m.market]} <Term domain="edgeStatus" code={m.status} /></span>
-            {/each}
-          </li>
-        {/each}
-      </ul>
-      {#if tree.defects.length}
-        <p class="muted">선언 매핑 중 명부에 없는 분야 {tree.defects.length}개: {tree.defects.map((d) => d.key).join(' · ')}</p>
-      {/if}
-      {#each tree.gaps.filter((g) => g.field === 'business_relations' || g.field === 'theme_exposure') as g (g.field)}
-        <ContractGap field={g.field === 'business_relations' ? '사업 관계' : '테마 노출'} reason={g.reason} compact />
-      {/each}
-    </section>
-
-    <details class="more">
-      <summary>봇 능력 SECTOR_RS.MAP(21세션, 러너 바인딩 전)</summary>
-      {#each tree.markets as m (m.market)}
-        {@const srm = m.sector_rs_map}
-        <p class="k">{WORD[m.market]} · 축 {srm.axis} · 기준일 {srm.as_of ?? '없음'} · 시작 {srm.base_date ?? '—'} · 종목 {srm.members} · <span use:tip={srm.runtime_binding_reason}>{srm.runtime_binding === 'NOT_BOUND' ? '러너 미연결' : srm.runtime_binding}</span></p>
-        {#if srm.rows.length === 0}
-          <p class="muted">{srm.blank_reason ?? '행 없음'}</p>
-        {:else}
-          <table class="srm">
-            <thead><tr><th>순위</th><th>업종</th><th>수익률</th><th>vs 시장</th><th>종목</th><th>표식</th></tr></thead>
-            <tbody>
-              {#each srm.rows as r (r.sector)}
-                <tr>
-                  <td class="tnum">{r.rank}/{r.n_sectors}</td>
-                  <td>{r.name ?? r.sector}</td>
-                  <td class="tnum">{pctText(r.cap_weighted_return_pct) ?? '—'}</td>
-                  <td class="tnum tone-{tone(r.rs_pct)}">{pctText(r.rs_pct, '%p') ?? '—'}</td>
-                  <td class="tnum">{r.member_count}</td>
-                  <td>{r.is_leading ? '선도' : r.is_lagging ? '부진' : ''}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        {/if}
-      {/each}
-    </details>
+    <p class="muted kinds">
+      선은 관계가 있다는 뜻뿐 — 굵기·거리는 세기가 아닙니다.
+      {#each kinds.filter((k) => k.markets.every((m) => m.status === 'NO_PRODUCER')) as k, i (k.kind)}{i === 0 ? ' 생산자 없음: ' : ' · '}<Term domain="edgeKind" code={k.kind} />{/each}
+      {#if (kr ?? us)?.logos.status === 'MISSING'} · 로고 저장소 없음 — 이름 첫 글자로 표시{/if}
+    </p>
   {/if}
 </div>
 
 <style>
   .graph-tab {
     display: grid;
-    gap: var(--sp-16);
+    gap: var(--sp-12, 12px);
     min-width: 0;
   }
 
@@ -313,18 +202,14 @@
     display: grid;
     gap: 2px;
     font-size: var(--fs-14);
-  }
-
-  .lead p:first-child {
-    font-size: var(--fs-15);
     color: var(--ink);
   }
 
   .controls {
     display: flex;
     flex-wrap: wrap;
-    gap: 12px;
-    align-items: end;
+    gap: 8px 12px;
+    align-items: center;
   }
 
   .seg {
@@ -332,27 +217,31 @@
     gap: 2px;
   }
 
-  .seg button {
+  .seg button,
+  .toggle {
+    min-height: 32px;
     padding: 4px 10px;
     border: 1px solid var(--line2);
     border-radius: var(--r-chip);
     color: var(--ink2);
   }
 
-  .seg button[aria-pressed='true'] {
+  .seg button[aria-pressed='true'],
+  .toggle[aria-pressed='true'] {
     color: var(--ink);
     border-color: var(--ink2);
     font-weight: 600;
   }
 
   .search {
-    display: grid;
-    gap: 4px;
-    min-width: 220px;
+    flex: 1 1 200px;
+    min-width: 0;
+    max-width: 320px;
   }
 
   .search input {
-    height: 32px;
+    width: 100%;
+    height: 34px;
     padding: 0 10px;
     border: 1px solid var(--line2);
     border-radius: var(--r-chip);
@@ -360,8 +249,15 @@
     color: var(--ink);
   }
 
-  .hits,
-  .plain {
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .hits {
     list-style: none;
     padding: 0;
     margin: 0;
@@ -371,9 +267,11 @@
 
   .hits button {
     text-align: left;
+    min-height: 32px;
     padding: 3px 6px;
     border-radius: var(--r-chip);
     color: var(--ink);
+    overflow-wrap: anywhere;
   }
 
   .hits button:hover {
@@ -390,19 +288,16 @@
     display: inline-flex;
     gap: 6px;
     align-items: baseline;
+    min-height: 32px;
     padding: 4px 10px;
     border: 1px solid var(--line);
     border-radius: var(--r-chip);
     color: var(--ink2);
   }
 
-  .chip.on {
-    border-color: var(--ink2);
-    color: var(--ink);
-  }
-
   .chip.sel {
     border-color: var(--accent);
+    color: var(--ink);
   }
 
   .chip .name {
@@ -414,29 +309,10 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .grid {
-    display: grid;
-    grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
-    gap: var(--sp-16);
-  }
-
-  .fig {
-    margin: 0;
-    display: grid;
-    gap: 6px;
-    align-content: start;
-    min-width: 0;
-  }
-
-  .cap {
-    font-size: var(--fs-14);
-    color: var(--ink2);
-  }
-
   .legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 6px 12px;
     font-size: var(--fs-12);
     color: var(--ink2);
     align-items: center;
@@ -453,7 +329,6 @@
     width: 10px;
     height: 10px;
     border-radius: 50%;
-    background: var(--ink3);
   }
 
   .dot.tone-up3 {
@@ -461,7 +336,7 @@
   }
 
   .dot.tone-up2 {
-    background: color-mix(in srgb, var(--up) 65%, transparent);
+    background: color-mix(in srgb, var(--up) 60%, transparent);
   }
 
   .dot.tone-up1 {
@@ -473,7 +348,7 @@
   }
 
   .dot.tone-down2 {
-    background: color-mix(in srgb, var(--down) 65%, transparent);
+    background: color-mix(in srgb, var(--down) 60%, transparent);
   }
 
   .dot.tone-down3 {
@@ -481,70 +356,30 @@
   }
 
   .dot.tone-none {
-    background: none;
-    border: 1px dashed var(--ink3);
+    background: var(--line2);
+  }
+
+  .line {
+    display: inline-block;
+    width: 18px;
+    border-top: 1px solid var(--ink2);
   }
 
   .line.dashed {
+    border-top-style: dashed;
+    border-top-color: var(--ink3);
+  }
+
+  .ring {
     display: inline-block;
-    width: 18px;
-    border-top: 1px dashed var(--ink3);
-  }
-
-  .tone-up3,
-  .tone-up2 {
-    color: var(--up);
-  }
-
-  .tone-down3,
-  .tone-down2 {
-    color: var(--down);
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1px dashed var(--ink2);
   }
 
   .kinds {
-    display: grid;
-    gap: 4px;
-    font-size: var(--fs-13);
-    border-top: 1px solid var(--line);
-    padding-top: 8px;
-  }
-
-  .more summary {
-    cursor: pointer;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
-  .srm {
-    border-collapse: collapse;
-    font-size: var(--fs-13);
-    margin: 4px 0 10px;
-  }
-
-  .srm th,
-  .srm td {
-    padding: 2px 8px;
-    border-bottom: 1px solid var(--line);
-    text-align: right;
-  }
-
-  .srm th:nth-child(2),
-  .srm td:nth-child(2),
-  .srm td:last-child {
-    text-align: left;
-  }
-
-  .link {
-    color: var(--ink);
-    text-decoration: underline;
-    text-decoration-color: var(--line2);
-    text-underline-offset: 2px;
-    padding: 0;
-  }
-
-  .k {
-    font-size: var(--fs-12);
-    color: var(--ink3);
+    margin-top: -4px;
   }
 
   .muted {
@@ -566,13 +401,65 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .tone-up3,
+  .tone-up2 {
+    color: var(--up);
+  }
+
+  .tone-down3,
+  .tone-down2 {
+    color: var(--down);
+  }
+
   .sk {
     padding: 8px 0;
   }
 
-  @media (max-width: 1100px) {
-    .grid {
-      grid-template-columns: minmax(0, 1fr);
+  @media (pointer: coarse), (max-width: 760px) {
+    .seg button,
+    .toggle,
+    .chip,
+    .hits button {
+      min-height: 40px;
+    }
+
+    .search input {
+      height: 40px;
+    }
+
+    /* 폰: 섹터 띠는 그림 아래 두 칸 격자(이름 한 줄 · 값 한 줄) — 첫 화면에 그림이 보이게. */
+    .strip {
+      order: 10;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px;
+    }
+
+    .chip {
+      display: grid;
+      grid-template-columns: auto auto;
+      justify-content: start;
+      gap: 0 6px;
+      padding: 4px 8px;
+    }
+
+    .chip .name {
+      grid-column: 1 / -1;
+      font-size: var(--fs-13);
+    }
+
+    .lead p {
+      font-size: var(--fs-13);
+    }
+
+    .legend,
+    .kinds {
+      order: 11;
+    }
+
+    .search {
+      max-width: none;
+      flex-basis: 100%;
     }
   }
 </style>

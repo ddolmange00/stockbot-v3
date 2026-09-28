@@ -1,163 +1,137 @@
 /**
- * 관계망 v2(plan/UI.md §21.1) — 생산자 골든(`rust/stock-host/tests/fixtures/atlas/golden`, surface_atlas.rs)을 같은 가드로 읽고
- * 대표님 2026-09-27 요구를 확인한다: 노드를 누르면 **선택**(정보 + 닿는 선 강조)이지 중심 이동이 아니다 · 섹터 → 분야 → 종목 ·
- * 국장↔미장 대응 분야 · 여러 섹터에 걸친 종목 · 상대강도는 서버 값 그대로(색은 그 값의 표현).
+ * 관계망 그래프(§21.2) — Rust 골든(`surface_atlas.rs` 합성 저장소)을 가드로 읽고, 화면 논리가 서버 값만 쓰는지 본다:
+ * 세계 좌표 = 서버 상대 좌표의 합(블록 배치만 화면), 선 = 서버가 준 관계, 선택 ≠ 카메라, 색 = 고른 창·기준의 서버 %p.
  */
 import { describe, expect, it } from 'vitest';
-import { parseFieldMembers, parseRelationshipGraph, parseSectorTree, type RelationshipGraphData, type SectorTreeData } from '../../data/atlas';
-import { atlasEnvelope, fixtureField, fixtureRelations } from '../../fixtures/index';
-import {
-  center,
-  fieldNode,
-  fundNode,
-  highlight,
-  instNode,
-  instrumentGraph,
-  neighbours,
-  pctText,
-  sectorGraph,
-  sectorNode,
-  select,
-  tone,
-  type GraphView,
-} from './graph';
+import { parseRelationshipGraph, parseSectorGraph, type SectorGraphData } from '../../data/atlas';
+import { atlasEnvelope, fixtureRelations } from '../../fixtures/index';
+import { buildWorld, fieldStandouts, findNodes, lit, monogram, nodeTone, nodeValue, toKey, toSel } from './constellation';
+import { tone } from './graph';
+import { mcapText } from './view';
 
-function tree(): SectorTreeData {
-  return parseSectorTree(structuredClone(atlasEnvelope('atlasSectors'))).data;
-}
+const kr = parseSectorGraph(atlasEnvelope('atlasGraphKr')).data;
+const us = parseSectorGraph(atlasEnvelope('atlasGraphUs')).data;
 
-function rel(market: 'KR' | 'US', code: string, depth: 1 | 2): RelationshipGraphData {
-  return parseRelationshipGraph(structuredClone(fixtureRelations({ market, code, depth }))).data;
-}
+const node = (world: ReturnType<typeof buildWorld>, market: 'KR' | 'US', code: string) => {
+  const i = world.byKey.get(`${market}:${code}`);
+  if (i === undefined) throw new Error(`no ${market}:${code}`);
+  return i;
+};
 
-describe('선택 ≠ 중심(대표님 2026-09-27)', () => {
-  const start: GraphView = { focus: { kind: 'instrument', market: 'KR', code: '005930' }, selected: null };
-
-  it('노드 클릭은 선택만 바꾸고 중심은 그대로다', () => {
-    const next = select(start, instNode('KR', '000660'));
-    expect(next.focus).toEqual(start.focus);
-    expect(next.selected).toBe('I:KR:000660');
-    // 다른 노드를 눌러도 중심은 그대로.
-    const again = select(next, fieldNode('KR:ELEC'));
-    expect(again.focus).toEqual(start.focus);
-    expect(again.selected).toBe('F:KR:ELEC');
-    // 같은 노드를 다시 누르면 선택만 풀린다.
-    expect(select(again, fieldNode('KR:ELEC'))).toEqual({ focus: start.focus, selected: null });
+describe('가드 — 그래프·카드 골든', () => {
+  it('두 시장 그래프 골든이 계약(열 순서 · 번호 범위 · https 근거)을 통과한다', () => {
+    const both: SectorGraphData[] = [kr, us];
+    for (const d of both) {
+      expect(d.status).toBe('READY');
+      expect(d.rows.length).toBe(d.counts.in_fields);
+      for (const r of d.rows) expect(d.fields[r.field]).toBeTruthy();
+    }
+    expect(us.mcap_unit).toBe('USD_1M');
+    expect(mcapText(us.rows.find((r) => r.code === 'NVDA')?.mcap ?? null, us.mcap_unit)).toBe('$4.2T');
   });
 
-  it('[중심으로]만 중심을 옮기고, 새 중심 노드를 선택한다', () => {
-    const moved = center(select(start, instNode('KR', '000660')), { kind: 'sector', id: 'TECH' });
-    expect(moved).toEqual({ focus: { kind: 'sector', id: 'TECH' }, selected: sectorNode('TECH') });
+  it('relations 1단계 골든에 카드 필드(섹터 안 자리 · 비중 · 동일 발행사)가 실린다', () => {
+    const samsung = parseRelationshipGraph(fixtureRelations({ market: 'KR', code: '005930', depth: 1 })).data;
+    expect(samsung.standing.map((s) => s.window)).toEqual([20, 60]);
+    expect(samsung.standing[0].rank).not.toBeNull();
+    expect(samsung.weights?.field_bp).toBe(kr.rows.find((r) => r.code === '005930')?.w_field_bp);
+    // 1단 분석이 없는 합성 저장소 — 52주 위치·판정은 비고 사유가 있다(0 으로 채우지 않는다).
+    expect(samsung.position52?.pct).toBeNull();
+    expect(samsung.position52?.blank_reason).toBeTruthy();
+    const kb = parseRelationshipGraph(fixtureRelations({ market: 'KR', code: '105560', depth: 1 })).data;
+    expect(kb.issuers.map((i) => `${i.market}:${i.code}`)).toEqual(['US:KB']);
+    expect(kb.issuers[0].evidence_url?.startsWith('https://www.sec.gov/')).toBe(true);
   });
 });
 
-describe('섹터 중심 — 섹터 → 국장·미장 분야 → 선두, 대응 분야 점선', () => {
-  it('정보기술: 국장 분야와 미장 분야가 한 그림, 선언 대응선만 점선으로', () => {
-    const t = tree();
-    const g = sectorGraph(t, 'TECH', 'both', 20);
-    const ids = g.nodes.map((n) => n.id);
-    expect(ids).toContain(sectorNode('TECH'));
-    expect(ids).toContain(fieldNode('KR:ELEC'));
-    expect(ids).toContain(fieldNode('US:Technology|Semiconductors'));
-    const cross = g.edges.filter((e) => e.kind === 'CROSS_MARKET_FIELD');
-    expect(cross.map((e) => [e.a, e.b])).toEqual([
-      [fieldNode('KR:ELEC'), fieldNode('US:Technology|Semiconductors')],
-      [fieldNode('KR:ELEC'), fieldNode('US:Technology|Computer Manufacturing')],
-    ]);
-    expect(cross.every((e) => e.dashed && e.basis === '반도체·전자 기기')).toBe(true);
-    // 선두 = 서버가 준 순서(시총 순, 시총 없는 042700 은 선두 아님).
-    const leaders = g.edges.filter((e) => e.kind === 'IN_FIELD' && e.a === fieldNode('KR:ELEC')).map((e) => e.b);
-    expect(leaders).toEqual([instNode('KR', '005930'), instNode('KR', '000660'), instNode('KR', '247540')]);
+describe('세계 — 섹터 블록 → 국장·미장 묶음 → 분야 → 종목', () => {
+  const world = buildWorld(kr, us, 'both');
+
+  it('같은 섹터는 한 블록: 국장 묶음 왼쪽 · 미장 묶음 오른쪽, 종목은 제 분야 원 안', () => {
+    const tech = world.blocks[world.blockBySector.get('TECH') ?? -1];
+    expect(tech.clusters.map((c) => world.clusters[c].market)).toEqual(['KR', 'US']);
+    const [a, b] = tech.clusters.map((c) => world.clusters[c]);
+    expect(a.x + a.r).toBeLessThan(b.x - b.r);
+    for (const n of world.nodes) {
+      const f = world.fields[n.field];
+      expect(Math.hypot(n.x - f.x, n.y - f.y) + n.r).toBeLessThanOrEqual(f.r + 0.03);
+    }
+    // 서버가 싣지 않은 분류 없음 종목은 그림에도 없다.
+    expect(world.byKey.has('KR:088980')).toBe(false);
   });
 
-  it('색은 서버 값 그대로 — 분야 = 분야 vs 섹터, 선두 = 종목 vs 분야, 값이 없으면 회색 + 사유', () => {
-    const t = tree();
-    const g = sectorGraph(t, 'TECH', 'both', 20);
-    const elec = t.fields.find((f) => f.id === 'KR:ELEC')!;
-    const samsung = g.nodes.find((n) => n.id === instNode('KR', '005930'))!;
-    expect(samsung.value).toBe(elec.leaders[0].rs.find((r) => r.window === 20)!.vs_field_pct);
-    const semis = g.nodes.find((n) => n.id === fieldNode('US:Technology|Semiconductors'))!;
-    expect(semis.value).toBeNull();
-    expect(semis.valueBlank).toContain('< 3');
-    expect(tone(semis.value)).toBe('none');
+  it('선은 서버가 준 관계뿐 — 대응 분야 · 동일 발행사 · 연계 · 다른 섹터 걸침', () => {
+    const pair = world.fieldEdges.map((e) => `${world.fields[e.a].id}|${world.fields[e.b].id}`);
+    expect(pair).toContain('KR:ELEC|US:Technology|Semiconductors');
+    const issuer = world.nodeEdges.find((e) => e.kind === 'SAME_ISSUER');
+    expect(issuer && world.nodes[issuer.a].row.code).toBe('105560');
+    expect(issuer && world.nodes[issuer.b].row.code).toBe('KB');
+    // 현대차·기아 = 운송장비·부품(산업재) + TIGER 200 경기소비재 편입 — 행이 걸친 섹터를 싣고, 그 섹터 블록이 그림에 있을 때만 선이 된다
+    // (합성 저장소에는 경기소비재 분야가 없어 선은 없다 — 카드가 이름으로 보인다).
+    expect(world.nodes[node(world, 'KR', '005380')].row.spans).toEqual(['DISCRETIONARY']);
+    expect(world.nodes[node(world, 'KR', '000270')].row.spans).toEqual(['DISCRETIONARY']);
+    expect(world.blockBySector.has('DISCRETIONARY')).toBe(false);
+    expect(world.spanEdges).toEqual([]);
   });
 
-  it('시장 범위 = 국장만이면 미장 분야와 대응선을 그리지 않는다', () => {
-    const g = sectorGraph(tree(), 'TECH', 'KR', 60);
-    expect(g.nodes.some((n) => n.market === 'US')).toBe(false);
-    expect(g.edges.some((e) => e.kind === 'CROSS_MARKET_FIELD')).toBe(false);
-  });
-
-  it('분야를 고르면 그 분야에 닿는 선과 이웃만 강조된다(다른 미장 분야는 흐림)', () => {
-    const g = sectorGraph(tree(), 'TECH', 'both', 20);
-    const lit = highlight(g, fieldNode('KR:ELEC'))!;
-    expect(lit.nodes.has(sectorNode('TECH'))).toBe(true);
-    expect(lit.nodes.has(fieldNode('US:Technology|Semiconductors'))).toBe(true);
-    expect(lit.nodes.has(instNode('KR', '000660'))).toBe(true);
-    expect(lit.nodes.has(fieldNode('US:Technology|Computer Software: Prepackaged Software'))).toBe(false);
-    expect(highlight(g, null)).toBeNull();
-    // 옆 패널 "그림에서 이어진 것" = 같은 이웃, 관계 종류와 함께.
-    const kinds = neighbours(g, fieldNode('KR:ELEC')).map((x) => x.edge.kind);
-    expect(new Set(kinds)).toEqual(new Set(['IN_SECTOR', 'IN_FIELD', 'CROSS_MARKET_FIELD']));
+  it('국장만 보면 미장 종목과 국장↔미장 선이 없다', () => {
+    const only = buildWorld(kr, us, 'KR');
+    expect(only.nodes.every((n) => n.market === 'KR')).toBe(true);
+    expect(only.fieldEdges).toEqual([]);
+    expect(only.nodeEdges.filter((e) => e.kind === 'SAME_ISSUER')).toEqual([]);
   });
 });
 
-describe('종목 중심 — 경로 · 동료 · 섹터 ETF · 다른 시장 대응 분야', () => {
-  it('삼성전자: 섹터 → 분야 → 동료, 섹터 ETF 점선, 미장 대응 분야와 그 선두', () => {
-    const r = rel('KR', '005930', 2);
-    const g = instrumentGraph(r, 20, tree());
-    const me = g.nodes.find((n) => n.id === instNode('KR', '005930'))!;
-    expect(me.center).toBe(true);
-    expect(g.edges.some((e) => e.kind === 'IN_SECTOR' && e.a === sectorNode('TECH') && e.b === fieldNode('KR:ELEC'))).toBe(true);
-    expect(g.edges.filter((e) => e.kind === 'CROSS_MARKET_FIELD').map((e) => e.b)).toEqual([
-      fieldNode('US:Technology|Semiconductors'),
-      fieldNode('US:Technology|Computer Manufacturing'),
-    ]);
-    expect(g.nodes.some((n) => n.id === instNode('US', 'NVDA'))).toBe(true);
-    const etf = g.edges.find((e) => e.kind === 'SECTOR_ETF')!;
-    expect(etf).toMatchObject({ a: fundNode('KR', '139260'), b: me.id, dashed: true });
-    // 섹터 ETF 를 고르면 중심 종목이 강조된다(선택일 뿐 중심 이동 아님).
-    expect(highlight(g, fundNode('KR', '139260'))!.nodes.has(me.id)).toBe(true);
+describe('선택 ≠ 카메라(대표님 2026-09-27)', () => {
+  const world = buildWorld(kr, us, 'both');
+
+  it('종목 선택은 그 분야 · 대응 분야 · 동일 발행사 상대만 진하게 한다', () => {
+    const samsung = node(world, 'KR', '005930');
+    const l = lit(world, { kind: 'node', index: samsung });
+    expect(l?.nodes.has(node(world, 'KR', '000660'))).toBe(true);
+    expect(l?.nodes.has(node(world, 'US', 'MSFT'))).toBe(false);
+    const semis = world.fieldByKey.get('US:US:Technology|Semiconductors') ?? -1;
+    expect(l?.fields.has(semis)).toBe(true);
+    const kb = lit(world, { kind: 'node', index: node(world, 'KR', '105560') });
+    expect(kb?.nodes.has(node(world, 'US', 'KB'))).toBe(true);
+    expect(lit(world, null)).toBeNull();
   });
 
-  it('여러 섹터에 걸친 종목 — 현대차: 운송장비·부품(산업재) + TIGER 200 경기소비재', () => {
-    const r = rel('KR', '005380', 1);
-    expect(r.sectors_spanned).toEqual(['INDUSTRIALS', 'DISCRETIONARY']);
-    expect(r.memberships.map((m) => [m.kind, m.sector])).toEqual([
-      ['FIELD', 'INDUSTRIALS'],
-      ['SECTOR_ETF', 'DISCRETIONARY'],
-    ]);
-    // 1단계는 동료를 싣지 않는다 — 사유와 함께.
-    expect(r.field_peers.leaders).toEqual([]);
-    expect(r.field_peers.blank_reason).toContain('depth=2');
-  });
-
-  it('선택 정보의 원천 — 상대강도·분야 안 자리는 서버 값, 없으면 사유', () => {
-    const r = rel('KR', '005930', 2);
-    const w20 = r.rs!.windows.find((w) => w.window === 20)!;
-    expect(w20.rank_in_field).toEqual({ rank: 3, of: 4 });
-    expect(pctText(w20.vs_field_pct, '%p')).toMatch(/^\+/);
-    const unclassified = rel('KR', '088980', 1);
-    expect(unclassified.path.field).toBeNull();
-    expect(unclassified.path.field_blank_reason).toBeTruthy();
+  it('선택은 이름으로 남는다 — 시장 범위를 바꿔 세계를 다시 만들어도 같은 종목', () => {
+    const key = toKey(world, { kind: 'node', index: node(world, 'KR', '005930') });
+    const krOnly = buildWorld(kr, us, 'KR');
+    const sel = toSel(krOnly, key);
+    expect(sel && sel.kind === 'node' && krOnly.nodes[sel.index].row.code).toBe('005930');
+    expect(toSel(buildWorld(kr, us, 'US'), key)).toBeNull();
   });
 });
 
-describe('가드 — 골든', () => {
-  it('섹터 계층 · 분야 구성 골든이 계약을 통과한다', () => {
-    const t = tree();
-    expect(t.taxonomy.review?.state).toBe('PROPOSED');
-    expect(t.edge_kinds.find((k) => k.kind === 'SUPPLY_CHAIN')!.markets.every((m) => m.status === 'NO_PRODUCER')).toBe(true);
-    const page = parseFieldMembers(structuredClone(fixtureField({ market: 'KR', id: 'KR:ELEC', offset: 0, limit: 30 }))).data;
-    expect(page.members.map((m) => m.code)).toEqual(['005930', '000660', '247540', '042700']);
-    expect(page.members.filter((m) => m.leader).map((m) => m.code)).toEqual(['005930', '000660', '247540']);
+describe('색 · 강한/약한 · 찾기 — 서버 값의 표현', () => {
+  const world = buildWorld(kr, us, 'both');
+
+  it('색 = 고른 창·기준의 서버 %p, 값이 없으면 none(0 으로 칠하지 않음)', () => {
+    const row = kr.rows.find((r) => r.code === '005930');
+    if (!row) throw new Error('no row');
+    expect(nodeValue(row, 20, 'sector')).toBe(row.vs_sector[0]);
+    expect(nodeValue(row, 60, 'field')).toBe(row.vs_field[1]);
+    const kb = kr.rows.find((r) => r.code === '105560');
+    if (!kb) throw new Error('no kb');
+    expect(nodeTone(kb, 20, 'sector')).toBe('none');
+    expect(tone(0)).toBe('up1');
   });
 
-  it('톤 — 부호·크기 3단, 값 없음은 none(0 으로 칠하지 않음)', () => {
-    expect(tone(null)).toBe('none');
-    expect(tone(0.4)).toBe('up1');
-    expect(tone(-3)).toBe('down2');
-    expect(tone(7)).toBe('up3');
-    expect(pctText(null)).toBeNull();
+  it('분야 선두 = 서버 leaders 수만큼 앞(시총 순), 강한 = 서버 값 큰 순', () => {
+    const elec = world.fieldByKey.get('KR:KR:ELEC') ?? -1;
+    const s = fieldStandouts(world, elec, 20, 'field');
+    expect(s.leaders.map((i) => world.nodes[i].row.code)).toEqual(['005930', '000660', '247540']);
+    const values = s.strong.map((i) => world.nodes[i].row.vs_field[0] ?? 0);
+    expect([...values].sort((a, b) => b - a)).toEqual(values);
+  });
+
+  it('찾기는 코드가 같은 종목을 먼저, 두 시장에서', () => {
+    expect(world.nodes[findNodes(world, 'nvda')[0]].row.code).toBe('NVDA');
+    expect(findNodes(world, '삼성').map((i) => world.nodes[i].row.code)).toContain('005930');
+    expect(monogram('KR', { code: '005930', name: '삼성전자' })).toBe('삼');
+    expect(monogram('US', { code: 'NVDA', name: 'NVIDIA' })).toBe('NV');
   });
 });

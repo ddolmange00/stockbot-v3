@@ -61,7 +61,7 @@ describe('연결 강조(#13) — 골든', () => {
 
 describe('가드 — 골든', () => {
   it('네 모델과 관계망 골든이 계약을 통과한다', () => {
-    expect(map('atlasMapUs').nodes).toHaveLength(7);
+    expect(map('atlasMapUs').nodes).toHaveLength(8);
     expect(parseKnowledge(structuredClone(atlasEnvelope('atlasKnowledge'))).data.items).toHaveLength(2);
     const lib = parseReportLibrary(structuredClone(atlasEnvelope('atlasLibrary'))).data;
     expect(lib.inbox.pending).toBe(1);

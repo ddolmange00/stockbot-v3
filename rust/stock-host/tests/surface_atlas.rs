@@ -1355,7 +1355,40 @@ fn measure_a_real_repository() {
     let Some(root) = std::env::var_os("STOCK_ATLAS_REAL_ROOT").map(PathBuf::from) else {
         return;
     };
+    // This process's working set (Windows `tasklist`, KB) — where the memory goes, step by step.
+    let ws = |step: &str| {
+        let pid = std::process::id().to_string();
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        let kb: String = out
+            .rsplit(",\"")
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        println!("working set {step}: {kb} KB");
+    };
+    ws("start");
     let names = names(&root);
+    ws("after names");
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    for market in ["KR", "US"] {
+        let started = std::time::Instant::now();
+        let snap = stock_analysis::read::UniverseCache::global()
+            .snapshot(&lake, market)
+            .unwrap();
+        println!(
+            "stage-1 snapshot {market}: {} instruments in {:?}",
+            snap.as_ref().map_or(0, |s| s.len()),
+            started.elapsed()
+        );
+        ws(&format!("after stage-1 snapshot {market}"));
+    }
     let mut atlas = Atlas::new(&root);
     // The wall clock: which lake rows are knowable is decided against it.
     let now_us = i64::try_from(
@@ -1369,6 +1402,7 @@ fn measure_a_real_repository() {
     let started = std::time::Instant::now();
     let out = atlas.tick(now_us, &read, &names);
     let elapsed = started.elapsed();
+    ws("after first atlas tick (tree + graph facts + models)");
     for (name, output) in [
         ("map_kr", &out.map_kr),
         ("map_us", &out.map_us),
@@ -1398,6 +1432,7 @@ fn measure_a_real_repository() {
             built.elapsed(),
         );
     }
+    ws("after publishing every atlas model (br + gzip)");
     // The graph facts alone (standing, weights, spans, layout) over the built tree.
     let index = atlas.index();
     let started = std::time::Instant::now();

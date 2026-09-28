@@ -34,6 +34,7 @@ import type {
   RelationsRequest,
   ReportLibraryEnvelope,
   SectorTreeEnvelope,
+  SectorGraphEnvelope,
 } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
@@ -83,6 +84,9 @@ export const TOPICS = {
   atlasLibrary: { path: '/api/v1/atlas/library', schema: SCHEMA.reportLibrary, ws: 'atlas_library' },
   /** §21.1 관계망 — 두 시장 섹터 → 분야 계층·상대강도 한 문서(실데이터 원문 358KB · br 29KB). */
   atlasSectors: { path: '/api/v1/atlas/sectors', schema: SCHEMA.sectorTree, ws: 'atlas_sectors' },
+  /** §21.2 관계망 그래프 — 시장마다 한 문서(실데이터 원문 국장 311KB · 미장 847KB, br 89·228KB). */
+  atlasGraphKr: { path: '/api/v1/atlas/graph?market=KR', schema: SCHEMA.sectorGraph, ws: 'atlas_graph_kr' },
+  atlasGraphUs: { path: '/api/v1/atlas/graph?market=US', schema: SCHEMA.sectorGraph, ws: 'atlas_graph_us' },
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
 
 /** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
@@ -102,7 +106,7 @@ export const STAGE6_TOPICS = ['account', 'systemData', 'systemLogs'] as const;
 export type Stage6TopicId = (typeof STAGE6_TOPICS)[number];
 
 /** §21 지도·자료실 주제 — 지도·자료실 페이지(와 P-13)가 열려 있는 동안만 받는다(지도는 보고 있는 시장 하나만). */
-export const ATLAS_TOPICS = ['atlasMapKr', 'atlasMapUs', 'atlasKnowledge', 'atlasLibrary', 'atlasSectors'] as const;
+export const ATLAS_TOPICS = ['atlasMapKr', 'atlasMapUs', 'atlasKnowledge', 'atlasLibrary', 'atlasSectors', 'atlasGraphKr', 'atlasGraphUs'] as const;
 export type AtlasTopicId = (typeof ATLAS_TOPICS)[number];
 
 /** 요구가 있을 때만 받는 주제(셸 주제는 늘 받는다). */
@@ -160,6 +164,8 @@ export interface TopicEnvelopes {
   atlasKnowledge: KnowledgeEnvelope;
   atlasLibrary: ReportLibraryEnvelope;
   atlasSectors: SectorTreeEnvelope;
+  atlasGraphKr: SectorGraphEnvelope;
+  atlasGraphUs: SectorGraphEnvelope;
 }
 
 export type FetchErrorKind = 'network' | 'timeout' | 'http' | 'not_found' | 'contract' | 'parse' | 'worker';
@@ -336,6 +342,8 @@ export type FromWorker =
   | { t: 'atlasKnowledge'; state: TopicWire<KnowledgeEnvelope> }
   | { t: 'atlasLibrary'; state: TopicWire<ReportLibraryEnvelope> }
   | { t: 'atlasSectors'; state: TopicWire<SectorTreeEnvelope> }
+  | { t: 'atlasGraphKr'; state: TopicWire<SectorGraphEnvelope> }
+  | { t: 'atlasGraphUs'; state: TopicWire<SectorGraphEnvelope> }
   | { t: 'dictionary'; state: TopicWire<DictionaryMeta> }
   | { t: 'ws'; state: WsState }
   | { t: 'search'; id: number; outcome: SearchOutcome }

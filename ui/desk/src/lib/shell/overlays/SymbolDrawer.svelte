@@ -7,6 +7,7 @@
   import { demandTopics, desk, lookupSymbol, type LookupResult } from '../../data/client.svelte';
   import { currentError, describeError } from '../../data/protocol';
   import { analysisPath } from '../../nav';
+  import { atlasSelection } from '../../pages/atlas/selection.svelte';
   import { discoverState } from '../../pages/discover/state.svelte';
   import { COMPARE_MAX, rowKey } from '../../pages/discover/view';
   import { router } from '../../router.svelte';
@@ -84,6 +85,8 @@
 
   function openGraph() {
     overlays.close(entry.id, false);
+    // 관계망이 이 종목을 선택하고 그 분야로 카메라를 옮긴다(§21.2).
+    if (market === 'KR' || market === 'US') atlasSelection.pick(market, code);
     router.navigate('/atlas/graph');
   }
 </script>

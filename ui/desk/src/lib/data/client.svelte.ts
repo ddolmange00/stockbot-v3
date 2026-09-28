@@ -3,7 +3,7 @@
  * 여기서는 값을 만들지 않는다. 받은 봉투를 그대로 두고, 화면은 그 필드만 그린다.
  */
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
-import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorTreeEnvelope } from './atlas';
+import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorGraphEnvelope, SectorTreeEnvelope } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
 import type {
   AutomationEnvelope,
@@ -86,6 +86,8 @@ class DeskData {
   atlasKnowledge = $state.raw<TopicState<KnowledgeEnvelope>>(IDLE);
   atlasLibrary = $state.raw<TopicState<ReportLibraryEnvelope>>(IDLE);
   atlasSectors = $state.raw<TopicState<SectorTreeEnvelope>>(IDLE);
+  atlasGraphKr = $state.raw<TopicState<SectorGraphEnvelope>>(IDLE);
+  atlasGraphUs = $state.raw<TopicState<SectorGraphEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -210,6 +212,12 @@ function handle(message: FromWorker): void {
     case 'atlasSectors':
       desk.atlasSectors = mergeTopic(desk.atlasSectors, message.state);
       break;
+    case 'atlasGraphKr':
+      desk.atlasGraphKr = mergeTopic(desk.atlasGraphKr, message.state);
+      break;
+    case 'atlasGraphUs':
+      desk.atlasGraphUs = mergeTopic(desk.atlasGraphUs, message.state);
+      break;
     case 'relations': {
       const resolve = relationsWaiters.get(message.id);
       if (resolve) {
@@ -328,6 +336,8 @@ function workerFailed(reason: string): void {
   desk.atlasKnowledge = { kind: 'error', env: desk.atlasKnowledge.env, error, at, retryAt: null };
   desk.atlasLibrary = { kind: 'error', env: desk.atlasLibrary.env, error, at, retryAt: null };
   desk.atlasSectors = { kind: 'error', env: desk.atlasSectors.env, error, at, retryAt: null };
+  desk.atlasGraphKr = { kind: 'error', env: desk.atlasGraphKr.env, error, at, retryAt: null };
+  desk.atlasGraphUs = { kind: 'error', env: desk.atlasGraphUs.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });

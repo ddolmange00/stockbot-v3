@@ -94,6 +94,7 @@ export function mcapText(value: number | null, unit: string): string | null {
     if (value >= 10_000) return `${(value / 10_000).toLocaleString('ko-KR', { maximumFractionDigits: 1 })}조원`;
     return `${value.toLocaleString('ko-KR')}억원`;
   }
+  if (unit === 'USD_1M') return mcapText(value * 1e6, 'USD');
   if (unit === 'USD') {
     if (value >= 1e12) return `$${(value / 1e12).toLocaleString('en-US', { maximumFractionDigits: 2 })}T`;
     if (value >= 1e9) return `$${(value / 1e9).toLocaleString('en-US', { maximumFractionDigits: 1 })}B`;

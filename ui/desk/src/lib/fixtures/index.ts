@@ -55,6 +55,11 @@ import atlasRelationsUsNvda from '../../../../../rust/stock-host/tests/fixtures/
 import atlasLibrary from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/report_library.json';
 import atlasRelationsKr005380 from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_kr_005380.json';
 import atlasSectorTree from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/sector_tree.json';
+import atlasGraphKr from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/sector_graph_kr.json';
+import atlasGraphUs from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/sector_graph_us.json';
+import atlasRelationsKr005930d1 from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_kr_005930_d1.json';
+import atlasRelationsUsNvdaD1 from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_us_nvda_d1.json';
+import atlasRelationsKr105560 from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/relations_kr_105560.json';
 import atlasFieldKrElec from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/field_kr_elec.json';
 import atlasFieldUsSemis from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/field_us_semis.json';
 import type { FieldRequest, RelationsRequest } from '../data/atlas';
@@ -180,6 +185,8 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
     case 'atlasKnowledge':
     case 'atlasLibrary':
     case 'atlasSectors':
+    case 'atlasGraphKr':
+    case 'atlasGraphUs':
       return atlasEnvelope(id);
     default: {
       const brief = GOLDEN_BRIEF[id];
@@ -347,12 +354,14 @@ function stage6Envelope(id: keyof typeof GOLDEN_STAGE6) {
  * §21 골든(`rust/stock-host/tests/fixtures/atlas/golden/` — `surface_atlas.rs` 가 합성 저장소·레이크·배포 설정을 읽어 만든
  * `data`·`files`). 저장소 경로는 `<repo>` 로 바뀌어 있다. 두 변형이 같은 골든을 쓴다.
  */
-const GOLDEN_ATLAS: Record<'atlasMapKr' | 'atlasMapUs' | 'atlasKnowledge' | 'atlasLibrary' | 'atlasSectors', { schema: string; golden: Golden; id: string }> = {
+const GOLDEN_ATLAS: Record<'atlasMapKr' | 'atlasMapUs' | 'atlasKnowledge' | 'atlasLibrary' | 'atlasSectors' | 'atlasGraphKr' | 'atlasGraphUs', { schema: string; golden: Golden; id: string }> = {
   atlasMapKr: { schema: 'ui.market_map.v1', golden: atlasMapKr as Golden, id: 'f1a0c3e5b7d92a01' },
   atlasMapUs: { schema: 'ui.market_map.v1', golden: atlasMapUs as Golden, id: 'f1a0c3e5b7d92a02' },
   atlasKnowledge: { schema: 'ui.knowledge.v1', golden: atlasKnowledge as Golden, id: 'f1a0c3e5b7d92a03' },
   atlasLibrary: { schema: 'ui.report_library.v1', golden: atlasLibrary as Golden, id: 'f1a0c3e5b7d92a04' },
   atlasSectors: { schema: 'ui.sector_tree.v1', golden: atlasSectorTree as Golden, id: 'f1a0c3e5b7d92a05' },
+  atlasGraphKr: { schema: 'ui.sector_graph.v1', golden: atlasGraphKr as Golden, id: 'f1a0c3e5b7d92a06' },
+  atlasGraphUs: { schema: 'ui.sector_graph.v1', golden: atlasGraphUs as Golden, id: 'f1a0c3e5b7d92a07' },
 };
 
 /** 지도 골든이 평가된 시각(`surface_atlas.rs` `NOW_US`). */
@@ -370,6 +379,9 @@ export function fixtureRelations(req: RelationsRequest): unknown {
   if (req.market === 'US' && req.code.toUpperCase() === 'NVDA' && req.depth === 2) return wrap(atlasRelationsUsNvda as Golden, 'f1a0c3e5b7d92b02');
   if (req.market === 'KR' && req.code === '088980' && req.depth === 1) return wrap(atlasRelationsKr088980 as Golden, 'f1a0c3e5b7d92b03');
   if (req.market === 'KR' && req.code === '005380' && req.depth === 1) return wrap(atlasRelationsKr005380 as Golden, 'f1a0c3e5b7d92b04');
+  if (req.market === 'KR' && req.code === '005930' && req.depth === 1) return wrap(atlasRelationsKr005930d1 as Golden, 'f1a0c3e5b7d92b05');
+  if (req.market === 'US' && req.code.toUpperCase() === 'NVDA' && req.depth === 1) return wrap(atlasRelationsUsNvdaD1 as Golden, 'f1a0c3e5b7d92b06');
+  if (req.market === 'KR' && req.code === '105560' && req.depth === 1) return wrap(atlasRelationsKr105560 as Golden, 'f1a0c3e5b7d92b07');
   return null;
 }
 

@@ -974,6 +974,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CROSS_MARKET_FIELD: '국장·미장 대응 분야',
     SECTOR_ETF: '같은 섹터 ETF',
     LINKED: '연계 자산',
+    SAME_ISSUER: '동일 발행사(국장↔미장)',
     SUPPLY_CHAIN: '공급망',
     CUSTOMER: '주요 고객',
     THEME: '같은 테마',

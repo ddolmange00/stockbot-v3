@@ -22,6 +22,7 @@ import {
   parseRelationshipGraph,
   parseReportLibrary,
   parseSectorTree,
+  parseSectorGraph,
   relationsPath,
   type FieldRequest,
   type RelationsRequest,
@@ -132,6 +133,8 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   atlasKnowledge: parseKnowledge,
   atlasLibrary: parseReportLibrary,
   atlasSectors: parseSectorTree,
+  atlasGraphKr: parseSectorGraph,
+  atlasGraphUs: parseSectorGraph,
 };
 
 /** 지금 페이지가 요구하는 주제(§15 브리핑 · §16 러너 원천). */
