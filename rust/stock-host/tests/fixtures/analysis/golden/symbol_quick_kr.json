@@ -487,7 +487,7 @@
       "status": "MISSING"
     },
     {
-      "blank_reason": "국장 섹터 ETF 편입 관측 없음(kr_sector_etf_holdings.json — sector_etf_holdings 작업 미가동)",
+      "blank_reason": "국장 섹터 ETF 편입 자료 없음(섹터 ETF 편입 수집 작업이 아직 돌지 않음)",
       "name": "kr_sector_etf_holdings",
       "path": "data/state/kr_sector_etf_holdings.json",
       "status": "MISSING"

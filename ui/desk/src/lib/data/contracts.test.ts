@@ -141,7 +141,7 @@ describe('ui.safety.v1', () => {
     expect(a.market_session).toMatchObject({ kr_phase: 'REGULAR', us_phase: 'DAY', status: 'LIVE' });
     const b = parseSafety(raw('b', 'safety')).data.market_session;
     expect(b).toMatchObject({ kr_phase: null, us_phase: null, status: 'STALE' });
-    expect(b?.blank_reason).toContain('낡음');
+    expect(b?.blank_reason).toContain('갱신 없음');
   });
 
   it('§14 가 적은 키(경보 as_of · market_session · 최상위 blank_reason · runner.blank_reason)가 빠지면 거부', () => {

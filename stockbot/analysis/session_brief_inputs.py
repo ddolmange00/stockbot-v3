@@ -828,7 +828,7 @@ def read_runner(market: str, need: Need, roots: Roots, now_ns: int, window_start
             notes.append(f"{db} 없음 — 러너 미가동")
             continue
         except (sqlite3.Error, RuntimeError) as exc:
-            return InputRead(name, label, role, "UNREADABLE", source, reason=f"runtime.sqlite 읽기 실패 — {exc}"[:300])
+            return InputRead(name, label, role, "UNREADABLE", source, reason=f"러너 기록을 읽지 못함 — {exc}"[:300])
         counted = True
         candidates = [r for r in rows["candidates"] if r["instrument_id"] in ours and r["created_at_ns"] <= now_ns]
         open_ = [r for r in candidates if r["state"] != "CLOSED"]
@@ -878,7 +878,9 @@ def _runner_rows(db: Path) -> dict[str, list[dict[str, Any]]]:
         conn.execute("PRAGMA query_only = 1")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != RUNTIME_SCHEMA_VERSION:
-            raise RuntimeError(f"세대 {version} ≠ 읽을 수 있는 {RUNTIME_SCHEMA_VERSION}")
+            raise RuntimeError(
+                f"러너 기록 판본 {version}을 이 브리핑 작업은 읽지 못함(읽는 판본 {RUNTIME_SCHEMA_VERSION}) — 브리핑 작업 갱신 필요"
+            )
         conn.execute("BEGIN")
         candidates = [
             {"instrument_id": r[0], "state": r[1], "terminal_reason": r[2], "created_at_ns": r[3],

@@ -252,8 +252,9 @@ impl<'a> View<'a> {
     /// Why a section-sourced value is absent when the export itself is.
     fn no_export(&self) -> String {
         format!(
-            "표면 스냅샷 {} — {}",
-            self.ctx.freshness.level, self.ctx.freshness_text
+            "화면 데이터 {} — {}",
+            super::models::level_word(self.ctx.freshness.level),
+            self.ctx.freshness_text
         )
     }
 
@@ -1758,12 +1759,12 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
     files.push(file(
         view.importer(),
         SourceId::KrOwnershipEvents,
-        "KR 지분 공시 산출물 없음 — ingest_ownership --market KR 미실행",
+        "KR 지분 공시 없음 — 지분 공시 수집 작업(국장)이 아직 돌지 않음",
     ));
     files.push(file(
         view.importer(),
         SourceId::UsOwnershipEvents,
-        "US 지분 공시 산출물 없음 — ingest_ownership --market US 미실행",
+        "US 지분 공시 없음 — 지분 공시 수집 작업(미장)이 아직 돌지 않음",
     ));
     let mut sources = json!({
         "watchlist_disclosures": disclosures_state,
@@ -2235,7 +2236,7 @@ fn ownership_markets(view: &View<'_>) -> Vec<OwnershipMarket> {
             Outcome::Loaded(file) => file,
             Outcome::Missing => {
                 let (block, state) = blank(format!(
-                    "지분 공시 산출물 없음 — ingest_ownership --market {market} 미실행"
+                    "지분 공시 없음 — 지분 공시 수집 작업({market})이 아직 돌지 않음"
                 ));
                 return OwnershipMarket {
                     market,

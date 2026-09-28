@@ -186,7 +186,7 @@ export function deriveCaution(
     items.push({
       key: 'snapshot:none',
       kind: 'snapshot',
-      title: '표면 스냅샷 정보 없음',
+      title: '화면 데이터 상태 모름',
       detail: data.blank_reason,
       severity: null,
       since: null,
@@ -196,7 +196,7 @@ export function deriveCaution(
     items.push({
       key: `snapshot:${snap.status ?? 'null'}`,
       kind: 'snapshot',
-      title: `표면 스냅샷 ${snap.status ?? '상태 미상'}`,
+      title: `화면 데이터 ${snap.status ? say('status', snap.status, snap.status) : '상태 미상'}`,
       detail: snap.blank_reason ?? (snap.as_of ? `as-of ${kstStamp(snap.as_of)}` : null),
       severity: null,
       since: snap.as_of,
@@ -206,7 +206,7 @@ export function deriveCaution(
   const unknown = unknownItems(data);
   items.push(...unknown);
   // 최상위 사유는 표면 스냅샷 낡음(위 스냅샷 항목과 같은 문장)이나 값 미상 항목이 설명한다 — 그 밖의 사유면 한 건.
-  const staleOnly = snap !== null && snap.status === 'STALE' && data.blank_reason === `표면 스냅샷 낡음 — ${snap.blank_reason}`;
+  const staleOnly = snap !== null && snap.status === 'STALE' && data.blank_reason === `화면 데이터 낡음 — ${snap.blank_reason}`;
   if (data.blank_reason !== null && !staleOnly && unknown.length === 0) {
     items.push({
       key: 'safety:blank',

@@ -453,7 +453,7 @@ fn safety_projects_the_status_block_faithfully() {
     assert_eq!(later["kill"]["reason"], Value::Null);
     assert_eq!(later["surface_snapshot"]["status"], "STALE");
     assert!(
-        reason(later).starts_with("표면 스냅샷 낡음 — "),
+        reason(later).starts_with("화면 데이터 낡음 — "),
         "S3: top-level reason"
     );
     assert_eq!(later["market_session"]["status"], "STALE");
@@ -662,11 +662,13 @@ fn s2_3_a_stale_market_session_is_not_attached() {
     assert_eq!(session["status"], "STALE");
     assert_eq!(session["kr_phase"], Value::Null);
     assert_eq!(session["as_of"], "2026-09-23T02:59:50.000000Z");
-    assert!(reason(session).starts_with("quote_poll 세션 2026-09-23 11:59:50 KST 이후 갱신 없음"));
+    assert!(
+        reason(session).starts_with("시세 수집 세션 값이 2026-09-23 11:59:50 KST 이후 갱신 없음")
+    );
     let kospi = item(&strip, "KOSPI");
     assert_eq!(kospi["status"], "LIVE");
     assert_eq!(kospi["session"], Value::Null);
-    assert!(reason(kospi).contains("market_session STALE"));
+    assert!(reason(kospi).contains("장 구분 낡음"));
 }
 
 /// S2-4: the dictionary is columnar; `name_ko` only where it adds a name.

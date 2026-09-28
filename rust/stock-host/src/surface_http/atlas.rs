@@ -316,7 +316,7 @@ fn kr_graph(
         "KR 종목 마스터 캐시 없음(kis_sector_master.json — 스캔/앱 최초 기동 후 생성)";
     let names_missing = "KR 업종명 캐시 없음(kis_sector_names.json) — 업종은 코드로만 보임";
     let values_missing = "KR 밸류 마스터 없음(kis_value_master.json) — KR 시총 전부 비어 있음";
-    let holdings_missing = "국장 섹터 ETF 편입 관측 없음(kr_sector_etf_holdings.json — sector_etf_holdings 작업 미가동)";
+    let holdings_missing = "국장 섹터 ETF 편입 자료 없음(섹터 ETF 편입 수집 작업이 아직 돌지 않음)";
     let mut defects = Vec::new();
     let mut nodes = Vec::new();
     let mut sector_index: BTreeMap<String, usize> = BTreeMap::new();

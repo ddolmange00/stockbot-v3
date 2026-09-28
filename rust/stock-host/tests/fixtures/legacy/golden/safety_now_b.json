@@ -13,7 +13,7 @@
       {
         "as_of": "2026-09-23T03:00:00.250000Z",
         "code": "DATA_STALE",
-        "detail": "마지막 export 2026-09-23 12:00:00 KST — 화면의 값은 전부 그 시점의 기록이다(실시간 아님). (아직 켜지지 않은 축 1개: open_gap_forecast)",
+        "detail": "마지막 반영 2026-09-23 12:00:00 KST — 그 뒤 값은 아직 들어오지 않음(실시간 아님). (아직 켜지지 않은 항목 1개)",
         "id": "f9ac51a96d279f37",
         "onset": "2026-09-23T03:05:00.250000Z",
         "onset_basis": "PRODUCER",
@@ -56,7 +56,7 @@
         "severity": "info"
       }
     ],
-    "blank_reason": "표면 스냅샷 낡음 — 마지막 export 2026-09-23 12:00:00 KST — 화면의 값은 전부 그 시점의 기록이다(실시간 아님). (아직 켜지지 않은 축 1개: open_gap_forecast)",
+    "blank_reason": "화면 데이터 낡음 — 마지막 반영 2026-09-23 12:00:00 KST — 그 뒤 값은 아직 들어오지 않음(실시간 아님). (아직 켜지지 않은 항목 1개)",
     "entry": {
       "blank_reason": null,
       "paused": false,
@@ -71,7 +71,7 @@
     },
     "market_session": {
       "as_of": "2026-09-23T02:59:50.000000Z",
-      "blank_reason": "quote_poll 세션 2026-09-23 11:59:50 KST 이후 갱신 없음 — 낡음(5분 기준 초과 · 워커 갱신 멈춤)",
+      "blank_reason": "시세 수집 세션 값이 2026-09-23 11:59:50 KST 이후 갱신 없음 — 5분 넘게 멈춤(시세 수집 작업 확인)",
       "kr_phase": null,
       "status": "STALE",
       "us_phase": null
@@ -126,13 +126,13 @@
     "surface_snapshot": {
       "age_sec": 161999.8,
       "as_of": "2026-09-23T03:00:00.250000Z",
-      "blank_reason": "마지막 export 2026-09-23 12:00:00 KST — 화면의 값은 전부 그 시점의 기록이다(실시간 아님). (아직 켜지지 않은 축 1개: open_gap_forecast)",
+      "blank_reason": "마지막 반영 2026-09-23 12:00:00 KST — 그 뒤 값은 아직 들어오지 않음(실시간 아님). (아직 켜지지 않은 항목 1개)",
       "status": "STALE"
     }
   },
   "files": [
     {
-      "blank_reason": "마지막 export 2026-09-23 12:00:00 KST — 화면의 값은 전부 그 시점의 기록이다(실시간 아님). (아직 켜지지 않은 축 1개: open_gap_forecast)",
+      "blank_reason": "마지막 반영 2026-09-23 12:00:00 KST — 그 뒤 값은 아직 들어오지 않음(실시간 아님). (아직 켜지지 않은 항목 1개)",
       "name": "surface_snapshot",
       "path": "data/observe/surface_snapshot.json",
       "status": "STALE"
@@ -180,7 +180,7 @@
       "status": "OK"
     },
     {
-      "blank_reason": "quote_poll 세션 2026-09-23 11:59:50 KST 이후 갱신 없음 — 낡음(5분 기준 초과 · 워커 갱신 멈춤)",
+      "blank_reason": "시세 수집 세션 값이 2026-09-23 11:59:50 KST 이후 갱신 없음 — 5분 넘게 멈춤(시세 수집 작업 확인)",
       "name": "quote_poll",
       "path": "data/state/quote_poll.json",
       "status": "STALE"

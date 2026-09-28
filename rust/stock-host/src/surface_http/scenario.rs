@@ -603,11 +603,11 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
     let gaps = vec![
         gap(
             "last_price",
-            "러너는 마지막 확정 15분봉 종가(진입 판정 TF)로 돌파 신선도·도달 가능성을 잰다 — 여기는 lake 에 분봉이 없어 마지막 완료 일봉 종가로 쟀다",
+            "러너는 마지막 확정 15분봉 종가(진입 판정 TF)로 돌파 신선도·도달 가능성을 잰다 — 여기는 저장된 분봉이 없어 마지막 완료 일봉 종가로 쟀다",
         ),
         gap(
             "family",
-            "Family(F02 돌파 지속) 판정은 최신 확정 60분봉 종가가 돌파 레벨 위인지로 한다 — lake 에 60분봉이 없어 판정하지 않음(진입 가능 Family 는 entry_rules.eligible_families)",
+            "Family(F02 돌파 지속) 판정은 최신 확정 60분봉 종가가 돌파 레벨 위인지로 한다 — 저장된 60분봉이 없어 판정하지 않음",
         ),
         gap(
             "session_activity",

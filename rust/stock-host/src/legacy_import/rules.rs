@@ -826,7 +826,7 @@ pub fn market_session(
             "STALE",
             as_of,
             format!(
-                "quote_poll 세션 {written} 이후 갱신 없음 — 낡음(5분 기준 초과 · 워커 갱신 멈춤)"
+                "시세 수집 세션 값이 {written} 이후 갱신 없음 — 5분 넘게 멈춤(시세 수집 작업 확인)"
             ),
         );
     }
@@ -1369,7 +1369,7 @@ mod tests {
         assert_eq!(
             stale.blank_reason.as_deref(),
             Some(
-                "quote_poll 세션 2026-09-23 11:50:00 KST 이후 갱신 없음 — 낡음(5분 기준 초과 · 워커 갱신 멈춤)"
+                "시세 수집 세션 값이 2026-09-23 11:50:00 KST 이후 갱신 없음 — 5분 넘게 멈춤(시세 수집 작업 확인)"
             )
         );
         assert!(!stale.fresh());

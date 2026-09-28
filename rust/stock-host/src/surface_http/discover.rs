@@ -270,7 +270,7 @@ impl DiscoverFiles {
     }
 }
 
-const CORE_MISSING: &str = "core 스크린 산출 없음 — core_screen 작업(scripts/ops/data_jobs/core_screen.py)이 아직 이 시장 파일을 쓰지 않음";
+const CORE_MISSING: &str = "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음";
 const EDGE_MISSING: &str = "태그 edge 리포트 없음 — tag_edge 작업(scripts/ops/data_jobs/tag_edge.py)이 아직 이 시장 리포트를 쓰지 않음";
 const US_EDGE_MISSING: &str = "미장 태그 edge 미생산 — 판정 코드(tag_verdict)가 국장 규칙(마감 15:30 · KR 왕복비용 · 원화 거래대금 · 국장 하위시장 스냅샷)에 묶여 있어 미장 비용·마감 규약이 정해질 때까지 만들지 않음";
 

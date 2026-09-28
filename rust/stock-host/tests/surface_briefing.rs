@@ -981,7 +981,7 @@ fn every_block_is_honest_when_the_export_is_missing() {
     let repo = LegacyRepo::empty("s1-missing");
     let importer = imported_at(&repo, now_a());
     let built = build(&importer, now_a());
-    let export_reason = "표면 스냅샷 OFFLINE — 표면 스냅샷 없음(정상 — 봇 export 전).";
+    let export_reason = "화면 데이터 없음 — 표면 스냅샷 없음(정상 — 봇 export 전).";
     for state in [
         &built.briefing.data["header"]["state"],
         &built.briefing.data["gap_forecast"]["state"],
@@ -1287,7 +1287,7 @@ fn alert_occurrences_keep_their_id_while_present_and_restart_after_clearing() {
         .clone();
     assert_eq!(
         alert["detail"],
-        "마지막 export 2026-09-23 12:01:45 KST — 화면의 값은 전부 그 시점의 기록이다(실시간 아님). (아직 켜지지 않은 축 1개: open_gap_forecast)"
+        "마지막 반영 2026-09-23 12:01:45 KST — 그 뒤 값은 아직 들어오지 않음(실시간 아님). (아직 켜지지 않은 항목 1개)"
     );
     drop(stale);
     repo.write(

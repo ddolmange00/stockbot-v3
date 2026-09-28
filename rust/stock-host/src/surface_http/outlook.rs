@@ -902,9 +902,12 @@ fn acc_block(core: AccCore<'_>, facts: &mut Facts, files: &mut Vec<SourceFile>) 
         (Some(dir), Ok(None)) => (
             None,
             Some(format!(
-                "꿀종목 입력 스냅샷(acc_inputs.v1) 없음 — {} 에 {} 스냅샷이 아직 없음(생산자 ingest_acc_inputs 미실행) · ①~③ 판정 불가, 러너도 등급을 게시하지 않음",
-                dir.display(),
-                market.code()
+                "꿀종목 입력 자료 없음 — {} 입력 수집 작업이 아직 돌지 않음(폴더 {}) · ①~③ 판정 불가, 러너도 등급을 게시하지 않음",
+                market.code(),
+                dir.file_name().map_or_else(
+                    || dir.display().to_string(),
+                    |n| n.to_string_lossy().into_owned()
+                )
             )),
         ),
     };
@@ -1700,7 +1703,7 @@ pub fn outlook(
     let as_of = as_of.as_deref();
     let stale_reason = match (fresh, last_date, expected) {
         (Some(false), Some(last), Some(expected)) => Some(format!(
-            "lake 마지막 완료 일봉 {last} — 직전 거래일 {expected} 봉이 아직 없음(lake 적재 지연)"
+            "마지막 완료 일봉 {last} — 직전 거래일 {expected} 봉이 아직 없음(일봉 적재 지연)"
         )),
         (None, None, _) => Some("lake 에 이 종목의 완료 일봉이 없음".to_string()),
         (None, _, None) => Some("달력이 직전 거래일을 모름 — 신선도 판정 없음".to_string()),

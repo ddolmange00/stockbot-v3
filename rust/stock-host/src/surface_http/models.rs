@@ -258,6 +258,20 @@ fn producer_onset(
     }
 }
 
+/// A freshness/health level in words (`STALE` → 낡음) — the reasons shown on the desk carry no
+/// status codes; an unknown code stays as it is.
+pub fn level_word(level: &str) -> &str {
+    match level {
+        "LIVE" | "OK" | "FRESH" => "정상",
+        "STALE" => "낡음",
+        "MISSING" | "OFFLINE" => "없음",
+        "CORRUPT" => "손상",
+        "UNREADABLE" => "읽지 못함",
+        "PARTIAL" => "일부만",
+        other => other,
+    }
+}
+
 /// `sha256("{code}|{onset}")[:16]`.
 pub fn alert_id(code: &str, onset: &str) -> String {
     hex::encode(Sha256::digest(format!("{code}|{onset}").as_bytes()))[..16].to_string()
@@ -271,16 +285,15 @@ pub fn published_freshness(freshness: &Freshness) -> String {
     };
     let mut text = match freshness.level {
         "STALE" if freshness.age_minutes.is_some() => {
-            format!("마지막 export {at} — 화면의 값은 전부 그 시점의 기록이다(실시간 아님).")
+            format!("마지막 반영 {at} — 그 뒤 값은 아직 들어오지 않음(실시간 아님).")
         }
-        "LIVE" => format!("마지막 export {at} — 전 구획 정상 관측."),
+        "LIVE" => format!("마지막 반영 {at} — 전 구획 정상."),
         _ => return freshness.reason.clone(),
     };
     if !freshness.unsupported_sections.is_empty() {
         text.push_str(&format!(
-            " (아직 켜지지 않은 축 {}개: {})",
-            freshness.unsupported_sections.len(),
-            freshness.unsupported_sections.join(", ")
+            " (아직 켜지지 않은 항목 {}개)",
+            freshness.unsupported_sections.len()
         ));
     }
     text
@@ -406,7 +419,7 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
     let system = |key: &str| live.and_then(|digest| digest.field("system", key));
     let mut top_reasons = Vec::new();
     if freshness.level == "STALE" {
-        top_reasons.push(format!("표면 스냅샷 낡음 — {}", ctx.freshness_text));
+        top_reasons.push(format!("화면 데이터 낡음 — {}", ctx.freshness_text));
     }
 
     let capability = system("order_capability").and_then(Value::as_object);
@@ -808,8 +821,9 @@ impl Strip<'_> {
     fn no_snapshot(&self) -> Option<String> {
         self.digest.is_none().then(|| {
             format!(
-                "표면 스냅샷 {} — {}",
-                self.freshness.level, self.freshness_text
+                "화면 데이터 {} — {}",
+                level_word(self.freshness.level),
+                self.freshness_text
             )
         })
     }
@@ -818,8 +832,8 @@ impl Strip<'_> {
     fn attach_session(&self, item: &mut Item, us: bool) {
         if !self.session.fresh() {
             item.reasons.push(format!(
-                "세션 값 없음 — market_session {}{}",
-                self.session.status,
+                "세션 값 없음 — 장 구분 {}{}",
+                level_word(&self.session.status),
                 self.session
                     .blank_reason
                     .as_ref()
@@ -852,7 +866,7 @@ impl Strip<'_> {
             Class::Live(section) => {
                 let mut stale: Vec<String> = Vec::new();
                 if self.freshness.level == "STALE" {
-                    stale.push(format!("표면 스냅샷 낡음 — {}", self.freshness_text));
+                    stale.push(format!("화면 데이터 낡음 — {}", self.freshness_text));
                 }
                 if self
                     .section_field("section_health", section)
@@ -1322,12 +1336,12 @@ pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
             file(
                 importer,
                 SourceId::KospiIndexHistory,
-                "지수 캐시 없음(warmup_regime_index 미실행)",
+                "지수 이력 없음(지수 이력 준비 작업이 아직 돌지 않음)",
             ),
             file(
                 importer,
                 SourceId::KosdaqIndexHistory,
-                "지수 캐시 없음(warmup_regime_index 미실행)",
+                "지수 이력 없음(지수 이력 준비 작업이 아직 돌지 않음)",
             ),
             SourceFile::of(
                 &vix_state,

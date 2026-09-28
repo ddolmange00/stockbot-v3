@@ -59,10 +59,10 @@ const GROUPS: [&str; 7] = [
 pub const US_FLOWS_REASON: &str = "미장 투자자 유형별 순매수 공개 원천 없음 — 거래소·FINRA 가 외국인·기관·개인 구분 매매를 공표하지 않음(13F 는 분기 보유 잔고·45일 지연 — 흐름 아님). FINRA 장외 공매도 거래량은 별도 축(us_short_volume)";
 const US_INVESTOR_REASON: &str = "외국인·기관 — 미장은 투자자 유형별 순매수 공개 원천 없음(거래소·FINRA 미공표) · 공매도 거래량(FINRA)은 수급·가격 탭";
 const KR_INVESTOR_MISSING: &str =
-    "외국인·기관 — 종목 수급 파일 없음(investor_flow 작업이 이 종목을 아직 쓰지 않음)";
+    "외국인·기관 — 종목 수급 자료 없음(수급 수집 작업이 이 종목을 아직 받지 않음)";
 const KR_MARKET_MISSING: &str =
-    "국장 시장 투자자 수급 파일 없음(investor_flow 작업 --phase close 미가동)";
-const FINRA_MISSING: &str = "FINRA 공매도 거래량 파일 없음(investor_flow 작업 --market US 미가동)";
+    "국장 시장 투자자 수급 자료 없음(장 마감 수급 수집 작업이 아직 돌지 않음)";
+const FINRA_MISSING: &str = "FINRA 공매도 거래량 자료 없음(미장 공매도 수집 작업이 아직 돌지 않음)";
 const DICTIONARY_MISSING: &str =
     "종목명 사전 없음(symbol_dictionary 작업 미가동) — 두 검색 마스터만";
 const SCORES_MISSING: &str = "저장 파일 없음(analysis_scores 작업이 이 종목을 아직 쓰지 않음)";

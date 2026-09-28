@@ -94,7 +94,7 @@ pub fn file(book: &AccInputBook, market: &str, now_us: i64) -> SourceFile {
             mtime: None,
             status: SourceStatus::Missing,
             blank_reason: Some(format!(
-                "꿀종목 입력 스냅샷 없음 — ingest_acc_inputs --market {market} 미실행"
+                "꿀종목 입력 자료 없음 — 꿀종목 입력 수집 작업({market})이 아직 돌지 않음"
             )),
         },
     }
