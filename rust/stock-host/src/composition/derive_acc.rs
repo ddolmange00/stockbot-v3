@@ -699,7 +699,11 @@ fn latest_bar_key(bars: &BarStore, instrument: &str, now: i64) -> Option<(i64, u
 /// ④ over the instrument's completed daily bars knowable at `now`, and the
 /// latest bar's quality. A store warmed past `now` (its latest bar not yet
 /// knowable) or a bar of a quality no decision reads judges nothing.
-fn chart_of(bars: &BarStore, instrument: &str, now: i64) -> Result<(accumulate::Reading, Quality)> {
+pub(crate) fn chart_of(
+    bars: &BarStore,
+    instrument: &str,
+    now: i64,
+) -> Result<(accumulate::Reading, Quality)> {
     let unknown = |why: String| {
         accumulate::Reading::new(accumulate::Verdict::Unknown).note(
             accumulate::Verdict::Unknown,
@@ -1138,7 +1142,11 @@ fn axis_datum(
 
 /// The nearest open day strictly after (`forward`) or before `date`; `None`
 /// when a day on the way is unknown or none lies within [`AXIS_SCAN_DAYS`].
-fn walk(calendar: &dyn MarketCalendar, date: NaiveDate, forward: bool) -> Option<NaiveDate> {
+pub(crate) fn walk(
+    calendar: &dyn MarketCalendar,
+    date: NaiveDate,
+    forward: bool,
+) -> Option<NaiveDate> {
     let mut cursor = date;
     for _ in 0..AXIS_SCAN_DAYS {
         cursor = if forward {

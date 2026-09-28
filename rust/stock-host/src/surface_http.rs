@@ -50,6 +50,7 @@ pub mod hub;
 pub mod market_context;
 pub mod materializer;
 pub mod models;
+pub mod outlook;
 pub mod refdata;
 pub mod runtime;
 pub mod scenario;

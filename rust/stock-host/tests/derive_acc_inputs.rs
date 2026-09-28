@@ -906,3 +906,112 @@ fn the_tranche_schedule_is_due_once_per_trading_week() {
     let (flag, _, quality) = due(&mut world, kst(2027, 1, 4, 9, 0));
     assert_eq!((flag, quality), (None, Quality::Missing));
 }
+
+// ── ui.instrument_outlook.v1 reads what the runner publishes ─────────────────
+
+/// Golden (`plan/UI.md` §19.2): the desk's 종목 종합 전망 grades an instrument
+/// from the same bar store and snapshot with the runner's own functions, so
+/// for every instrument — graded B from its bars, invalidated by a block,
+/// breached, undecided, unlisted — its conditions, grade, counts, decision
+/// date and thesis are exactly the `HIDDEN_GEM.GRADE` and
+/// `THESIS.INVALIDATION` facts the runner derives at the same instant.
+#[test]
+fn the_outlook_reads_the_grade_and_thesis_the_runner_publishes() {
+    use stock_host::surface_http::outlook::{AccCore, acc_value};
+
+    let produced = kst(2026, 9, 25, 20, 0);
+    let mut world = World::new();
+    world
+        .derivation
+        .insert_acc_snapshot(AccSnapshot::parse(&thesis_snapshot(produced)).expect("parses"));
+    let snapshot =
+        std::sync::Arc::new(AccSnapshot::parse(&thesis_snapshot(produced)).expect("parses"));
+    let mut closes: Vec<i64> = (0..220).map(|i| 5_000 + 20 * i).collect();
+    for k in 0..80_i64 {
+        let (leg, into) = (k / 10, k % 10);
+        closes.push(if leg % 2 == 0 {
+            10_000 + 200 * into
+        } else {
+            12_000 - 200 * into
+        });
+    }
+    world.fill_kr("000004", &closes);
+    world.fill_kr("000003", &closes[..120]);
+    let monday = kst(2026, 9, 28, 8, 50);
+    let calendar = world.calendar(MarketId::Kr);
+    let mut graded = Vec::new();
+    for (k, instrument) in ["000001", "000003", "000004", "000005", "999999"]
+        .into_iter()
+        .enumerate()
+    {
+        let at = monday + i64::try_from(k).expect("small") * MINUTE;
+        let facts = world.view(MarketId::Kr, instrument, at);
+        let grade = of(&facts, "kr-grade", instrument)
+            .expect(instrument)
+            .clone();
+        let thesis = of(&facts, "kr-thesis", instrument)
+            .expect(instrument)
+            .clone();
+        let acc = acc_value(AccCore {
+            store: &world.bars,
+            calendar: calendar.as_ref(),
+            market: MarketId::Kr,
+            instrument,
+            benchmark: None,
+            acc_dir: None,
+            snapshot: Ok(Some(std::sync::Arc::clone(&snapshot))),
+            package: Value::Null,
+            now_ns: at,
+        });
+        let gem = &acc["hidden_gem"];
+        let conditions = gem["conditions"].as_array().expect("four conditions");
+        for (row, code) in
+            conditions
+                .iter()
+                .zip([COND_QUALITY, COND_NEGLECT, COND_CATALYST, COND_CHART])
+        {
+            assert_eq!(
+                row["verdict"],
+                grade.codes[code].as_str(),
+                "{instrument} {code}"
+            );
+        }
+        assert_eq!(
+            gem["grade"].as_str(),
+            grade.codes.get(HIDDEN_GEM_GRADE_CODE).map(String::as_str),
+            "{instrument}"
+        );
+        assert_eq!(
+            gem["at_least_three"],
+            match grade.codes[AT_LEAST_THREE].as_str() {
+                "TRUE" => json!(true),
+                "FALSE" => json!(false),
+                _ => Value::Null,
+            },
+            "{instrument}"
+        );
+        assert_eq!(
+            Fixed::new(gem["met"].as_i64().expect("met"), 0).unwrap(),
+            grade.values[CONDITIONS_MET]
+        );
+        assert_eq!(
+            Fixed::new(gem["unknown"].as_i64().expect("unknown"), 0).unwrap(),
+            grade.values[CONDITIONS_UNKNOWN]
+        );
+        assert_eq!(gem["decision_date"], grade.codes[DECISION_DATE].as_str());
+        assert_eq!(gem["snapshot"]["id"], grade.codes[INPUT_SNAPSHOT].as_str());
+        assert_eq!(
+            acc["thesis"]["reason"],
+            thesis.codes[THESIS_REASON].as_str()
+        );
+        assert_eq!(
+            acc["thesis"]["invalidated"].as_bool(),
+            thesis.flags.get(THESIS_INVALIDATION_FLAG).copied(),
+            "{instrument}"
+        );
+        graded.push((instrument, gem["grade"].clone()));
+    }
+    // The cases are the ones the runner goldens above decide.
+    assert_eq!(graded[2], ("000004", json!("B")));
+    assert_eq!(graded[4], ("999999", Value::Null));
+}

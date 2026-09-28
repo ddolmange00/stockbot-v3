@@ -104,6 +104,59 @@ pub struct Trend {
 /// bars, oldest first); `Err` = fewer bars, a scale that cannot be shared, or
 /// a degenerate window (module doc).
 pub fn trend_template(d1: &[Bar]) -> Result<Trend, String> {
+    trend_facts(d1).map(|facts| facts.trend)
+}
+
+/// What [`trend_template`] measured, beside its verdicts: the sums it
+/// compared, at one price scale, so a reader can show the numbers the verdict
+/// rests on without computing its own. `sma*()` are the sums divided out —
+/// for display; the verdicts are the exact integer comparisons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrendFacts {
+    pub trend: Trend,
+    /// The price scale every raw value below is at.
+    pub scale: u8,
+    /// Σ of the latest 50 / 150 / 200 closes.
+    pub sum50: i128,
+    pub sum150: i128,
+    pub sum200: i128,
+    /// Σ of the 200 closes ending [`SLOW_TREND_WINDOW`] bars earlier.
+    pub sum200_prev: i128,
+    /// Highest high and lowest low of the [`LOOKBACK`] window (52 weeks).
+    pub high: i128,
+    pub low: i128,
+    /// The latest close.
+    pub close: i128,
+}
+
+impl TrendFacts {
+    fn mean(&self, sum: i128, n: usize) -> f64 {
+        sum as f64 / n as f64 / 10f64.powi(i32::from(self.scale))
+    }
+    /// SMA50 (display).
+    pub fn sma50(&self) -> f64 {
+        self.mean(self.sum50, MA_FAST)
+    }
+    /// SMA150 (display).
+    pub fn sma150(&self) -> f64 {
+        self.mean(self.sum150, MA_MID)
+    }
+    /// SMA200 (display).
+    pub fn sma200(&self) -> f64 {
+        self.mean(self.sum200, MA_SLOW)
+    }
+    /// SMA200 [`SLOW_TREND_WINDOW`] bars earlier (display).
+    pub fn sma200_prev(&self) -> f64 {
+        self.mean(self.sum200_prev, MA_SLOW)
+    }
+    /// A raw price of this scale as a decimal number (display).
+    pub fn price(&self, raw: i128) -> f64 {
+        raw as f64 / 10f64.powi(i32::from(self.scale))
+    }
+}
+
+/// [`trend_template`] with the values it compared.
+pub fn trend_facts(d1: &[Bar]) -> Result<TrendFacts, String> {
     if d1.len() < LOOKBACK {
         return Err(format!("완료 일봉 {}개 — {LOOKBACK}개 필요", d1.len()));
     }
@@ -140,12 +193,23 @@ pub fn trend_template(d1: &[Bar]) -> Result<Trend, String> {
         return Err("52주 고저가 퇴화(저가 ≤ 0 또는 고가 ≤ 저가) — 판정하지 않음".to_string());
     }
     let close = closes[n - 1];
-    Ok(Trend {
+    let trend = Trend {
         // Σ50/50 > Σ150/150 ⟺ 3·Σ50 > Σ150; Σ150/150 > Σ200/200 ⟺ 4·Σ150 > 3·Σ200.
         aligned: Verdict::of(3 * s50 > s150 && 4 * s150 > 3 * s200),
         rising: Verdict::of(s200 > s200_prev),
         // (high − close)/high ≤ 25/100 ⟺ 100·(high − close) ≤ 25·high.
         near_high: Verdict::of(100 * (high - close) <= HIGH_WITHIN_PCT * high),
+    };
+    Ok(TrendFacts {
+        trend,
+        scale,
+        sum50: s50,
+        sum150: s150,
+        sum200: s200,
+        sum200_prev: s200_prev,
+        high,
+        low,
+        close,
     })
 }
 

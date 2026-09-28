@@ -1448,6 +1448,27 @@ impl ShadowConfig {
         self.calendars.get(market.code()).cloned()
     }
 
+    /// The instrument `market`'s `BENCHMARK.MA50_MA200` is read from, when the
+    /// deployment names one (`runner.derivations.benchmarks`).
+    pub fn benchmark(&self, market: MarketId) -> Option<&str> {
+        self.derivations
+            .benchmarks
+            .iter()
+            .find(|(held, _)| *held == market)
+            .map(|(_, id)| id.as_str())
+    }
+
+    /// The `acc_inputs.v1` snapshot directory the runner's `HIDDEN_GEM.GRADE`
+    /// reads, when named (`runner.derivations.acc_inputs`).
+    pub fn acc_inputs_dir(&self) -> Option<&Path> {
+        self.derivations.acc_inputs.as_deref()
+    }
+
+    /// The lake root the runner's feeds and backfills read.
+    pub fn lake_root(&self) -> &Path {
+        &self.lake_root
+    }
+
     fn calendar(&self, market: MarketId) -> Result<Arc<dyn MarketCalendar + Send + Sync>> {
         self.calendars
             .get(market.code())

@@ -1292,7 +1292,7 @@ fn publish(
 
 /// Every completed bar the store holds on `timeframe` for `instrument`,
 /// oldest first; empty when it holds none.
-pub(super) fn held_bars<'s>(
+pub(crate) fn held_bars<'s>(
     bars: &'s BarStore,
     instrument: &str,
     timeframe: Timeframe,

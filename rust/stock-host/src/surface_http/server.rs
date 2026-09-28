@@ -165,6 +165,7 @@ pub fn router(state: AppState) -> Router {
         .merge(super::analysis::routes())
         .merge(super::analysis_request::routes())
         .merge(super::scenario::routes())
+        .merge(super::outlook::routes())
         .merge(super::candidate_detail::routes())
         .merge(super::command::routes())
         .fallback(fallback)

@@ -164,7 +164,10 @@ static ACTIVE: Mutex<Option<Verified>> = Mutex::new(None);
 
 /// The runtime's active set, read through a read-only connection and verified
 /// as `store::load_active` verifies it. `Err` = why there is none to read.
-fn active_set(config: &RuntimeConfig, now_ns: i64) -> Result<(Arc<ActiveSet>, String), String> {
+pub(super) fn active_set(
+    config: &RuntimeConfig,
+    now_ns: i64,
+) -> Result<(Arc<ActiveSet>, String), String> {
     let Some(dir) = config.state_dirs.first() else {
         return Err("러너 배포(--runtime-state) 미지정 — 러너 패키지를 읽을 곳이 없음".into());
     };
@@ -216,7 +219,7 @@ fn active_set(config: &RuntimeConfig, now_ns: i64) -> Result<(Arc<ActiveSet>, St
 /// whose scenario pin has a producer — the packages the runner discovers and
 /// builds scenarios for (`discovery.rs`, "Packages"). A retired member is not
 /// one: it takes no new work.
-fn scenario_packages(
+pub(super) fn scenario_packages(
     set: &ActiveSet,
 ) -> Vec<(&str, &NormalizedStrategyIr, DiscoveryRule, RuntimeState)> {
     set.members
@@ -237,22 +240,30 @@ fn scenario_packages(
 
 // ── the bars ─────────────────────────────────────────────────────────────────
 
-/// The instrument's completed `D1` and `W1` history as the runner's bar store
-/// holds it, and the calendar.
-struct History {
-    d1: Vec<Bar>,
-    w1: Vec<Bar>,
-    calendar: Arc<dyn MarketCalendar + Send + Sync>,
-    config: String,
+/// The instruments' completed history as the runner's bar store holds it,
+/// the calendar and the deployment it was read under.
+pub(super) struct History {
+    pub(super) store: BarStore,
+    pub(super) calendar: Arc<dyn MarketCalendar + Send + Sync>,
+    pub(super) config: String,
 }
 
-fn history(
-    config: &RuntimeConfig,
-    set: &ActiveSet,
-    market: MarketId,
-    instrument: &str,
-    now_ns: i64,
-) -> Result<History, String> {
+impl History {
+    /// One instrument's completed bars of `timeframe`, oldest first.
+    pub(super) fn lane(&self, instrument: &str, timeframe: Timeframe) -> Vec<Bar> {
+        let n = self.store.completed_len(instrument, timeframe);
+        if n == 0 {
+            return Vec::new();
+        }
+        self.store
+            .bars(instrument, timeframe, n)
+            .map(<[Bar]>::to_vec)
+            .unwrap_or_default()
+    }
+}
+
+/// The deployment (`--shadow-config`) the history is read under.
+pub(super) fn shadow_config(config: &RuntimeConfig) -> Result<(ShadowConfig, String), String> {
     let Some(path) = config.shadow_configs.first() else {
         return Err(
             "배포 설정(--shadow-config) 미지정 — 일봉 이력·거래일 달력을 읽을 곳이 없음".into(),
@@ -261,10 +272,36 @@ fn history(
     let bytes = std::fs::read(path).map_err(|error| format!("배포 설정 읽기 실패 — {error}"))?;
     let shadow = ShadowConfig::load(path, &stock_runtime::config::digest(&bytes))
         .map_err(|error| format!("배포 설정 거부 — {error}"))?;
+    Ok((shadow, path.display().to_string()))
+}
+
+/// The runner's boot backfill (`LakeDailyBackfill` over the deployment's
+/// `daily_history`) for `instruments`, into a bar store sized as the runner
+/// sizes it, through the market-local date of `now_ns`.
+pub(super) fn history(
+    config: &RuntimeConfig,
+    set: &ActiveSet,
+    market: MarketId,
+    instruments: BTreeSet<String>,
+    now_ns: i64,
+) -> Result<History, String> {
+    let (shadow, config_path) = shadow_config(config)?;
+    history_with(&shadow, config_path, set, market, instruments, now_ns)
+}
+
+/// [`history`] under a deployment already read.
+pub(super) fn history_with(
+    shadow: &ShadowConfig,
+    config_path: String,
+    set: &ActiveSet,
+    market: MarketId,
+    instruments: BTreeSet<String>,
+    now_ns: i64,
+) -> Result<History, String> {
     let today = local_datetime(now_ns, market_tz(market)).date_naive();
     let reader = |to| {
         shadow
-            .daily_history_reader(market, BTreeSet::from([instrument.to_string()]), to)
+            .daily_history_reader(market, instruments.clone(), to)
             .map_err(|error| error.to_string())
     };
     let Some(first) = reader(today)? else {
@@ -274,13 +311,18 @@ fn history(
         ));
     };
     let calendar = Arc::clone(&first.calendar);
-    let mut store = BarStore::from_capabilities(&stock_strategy::registry::capability::builtin())
-        .with_calendar(Arc::clone(&calendar))?;
-    for (timeframe, depth) in lane_depths(set) {
-        if store.capacity(timeframe).is_none_or(|held| held < depth) {
-            store = store.with_capacity(timeframe, depth)?;
+    let sized = || -> Result<BarStore, String> {
+        let mut store =
+            BarStore::from_capabilities(&stock_strategy::registry::capability::builtin())
+                .with_calendar(Arc::clone(&calendar))?;
+        for (timeframe, depth) in lane_depths(set) {
+            if store.capacity(timeframe).is_none_or(|held| held < depth) {
+                store = store.with_capacity(timeframe, depth)?;
+            }
         }
-    }
+        Ok(store)
+    };
+    let mut store = sized()?;
     let until = now_ns;
     if let Err(error) = first.backfill.backfill(&mut store, until) {
         // The month of today may have no committed generation yet (its first
@@ -291,33 +333,16 @@ fn history(
             return Err(error.to_string());
         };
         let retry = reader(before)?.ok_or_else(|| error.to_string())?;
-        store = BarStore::from_capabilities(&stock_strategy::registry::capability::builtin())
-            .with_calendar(Arc::clone(&calendar))?;
-        for (timeframe, depth) in lane_depths(set) {
-            if store.capacity(timeframe).is_none_or(|held| held < depth) {
-                store = store.with_capacity(timeframe, depth)?;
-            }
-        }
+        store = sized()?;
         retry
             .backfill
             .backfill(&mut store, until)
             .map_err(|second| format!("{error}; 지난달까지로 다시 읽어도 실패 — {second}"))?;
     }
-    let held = |timeframe| {
-        let n = store.completed_len(instrument, timeframe);
-        if n == 0 {
-            return Vec::new();
-        }
-        store
-            .bars(instrument, timeframe, n)
-            .map(<[Bar]>::to_vec)
-            .unwrap_or_default()
-    };
     Ok(History {
-        d1: held(Timeframe::D1),
-        w1: held(Timeframe::W1),
+        store,
         calendar,
-        config: path.display().to_string(),
+        config: config_path,
     })
 }
 
@@ -332,6 +357,121 @@ pub fn read(
     now_ns: i64,
 ) -> Answer {
     let mut files = Vec::new();
+    let identity = identity(config, names, market, instrument);
+    let head = |status: &str, code: &str, reason: String| {
+        let mut head = identity.clone();
+        head.insert("status".into(), json!(status));
+        head.insert("verdict".into(), json!({"code": code, "reason": reason}));
+        Value::Object(head)
+    };
+    let (set, dir) = match active_set(config, now_ns) {
+        Ok(found) => found,
+        Err(reason) => {
+            files.push(file(
+                "runtime_db",
+                "runtime.sqlite",
+                SourceStatus::Missing,
+                Some(reason.clone()),
+            ));
+            return Ok((head("NOT_READY", "PACKAGE_UNAVAILABLE", reason), files));
+        }
+    };
+    files.push(file("runtime_db", &dir, SourceStatus::Ok, None));
+    if scenario_packages(&set).is_empty() {
+        let reason =
+            "활성 패키지 중 발견 규칙과 시나리오 생산자를 둘 다 가진 것이 없음".to_string();
+        return Ok((head("NOT_READY", "NO_SCENARIO_PACKAGE", reason), files));
+    }
+    let history = match history(
+        config,
+        &set,
+        market,
+        BTreeSet::from([instrument.to_string()]),
+        now_ns,
+    ) {
+        Ok(history) => history,
+        Err(reason) => {
+            files.push(file(
+                "lake_d1",
+                "data/lake/canonical",
+                SourceStatus::Unreadable,
+                Some(reason.clone()),
+            ));
+            return Ok((head("NOT_READY", "HISTORY_UNREADABLE", reason), files));
+        }
+    };
+    files.push(file(
+        "shadow_config",
+        &history.config,
+        SourceStatus::Ok,
+        None,
+    ));
+    let d1 = history.lane(instrument, Timeframe::D1);
+    let w1 = history.lane(instrument, Timeframe::W1);
+    let data = answer_over(
+        &identity,
+        &set,
+        market,
+        &d1,
+        &w1,
+        history.calendar.as_ref(),
+        now_ns,
+    );
+    Ok((data, files))
+}
+
+/// `ui.scenario_request.v1` `data` over bars already read: the first
+/// scenario package of `set` evaluated on `d1`/`w1` ([`evaluate`]), with the
+/// identity and the package. The route and `ui.instrument_outlook.v1` both
+/// answer through here, so the two never differ for the same bars.
+pub(super) fn answer_over(
+    identity: &serde_json::Map<String, Value>,
+    set: &ActiveSet,
+    market: MarketId,
+    d1: &[Bar],
+    w1: &[Bar],
+    calendar: &dyn MarketCalendar,
+    now_ns: i64,
+) -> Value {
+    let packages = scenario_packages(set);
+    let Some((strategy_id, ir, rule, state)) = packages.first().copied() else {
+        let mut head = identity.clone();
+        head.insert("status".into(), json!("NOT_READY"));
+        head.insert(
+            "verdict".into(),
+            json!({"code": "NO_SCENARIO_PACKAGE",
+                   "reason": "활성 패키지 중 발견 규칙과 시나리오 생산자를 둘 다 가진 것이 없음"}),
+        );
+        return Value::Object(head);
+    };
+    let mut data = evaluate(&Evaluation {
+        market,
+        ir,
+        d1,
+        w1,
+        calendar,
+        now_ns,
+    });
+    if let Value::Object(map) = &mut data {
+        for (key, value) in identity {
+            map.insert(key.clone(), value.clone());
+        }
+        map.insert(
+            "package".into(),
+            package_value(set, strategy_id, ir, rule, state, packages.len() - 1),
+        );
+    }
+    data
+}
+
+/// What every answer about one instrument states first: who it is, that
+/// nothing was changed, and whether the runner watches it.
+pub(super) fn identity(
+    config: &RuntimeConfig,
+    names: &super::briefing::NameIndex,
+    market: MarketId,
+    instrument: &str,
+) -> serde_json::Map<String, Value> {
     let (name, name_blank_reason) = match names.resolve(Some(market.code()), instrument) {
         Ok((name, _)) => (Value::String(name), Value::Null),
         Err(reason) => (Value::Null, Value::String(reason)),
@@ -350,89 +490,40 @@ pub fn read(
     } else {
         (Value::Bool(true), Value::Null)
     };
-    let head = |status: &str, code: &str, reason: String| {
-        json!({
-            "market": market.code(),
-            "instrument": instrument,
-            "name": name,
-            "name_blank_reason": name_blank_reason,
-            "read_only": read_only(),
-            "runner": {"tracked": tracked, "tracked_blank_reason": tracked_reason},
-            "status": status,
-            "verdict": {"code": code, "reason": reason},
-        })
+    let Value::Object(map) = json!({
+        "market": market.code(),
+        "instrument": instrument,
+        "name": name,
+        "name_blank_reason": name_blank_reason,
+        "read_only": read_only(),
+        "runner": {"tracked": tracked, "tracked_blank_reason": tracked_reason},
+    }) else {
+        unreachable!("an object literal")
     };
-    let (set, dir) = match active_set(config, now_ns) {
-        Ok(found) => found,
-        Err(reason) => {
-            files.push(file(
-                "runtime_db",
-                "runtime.sqlite",
-                SourceStatus::Missing,
-                Some(reason.clone()),
-            ));
-            return Ok((head("NOT_READY", "PACKAGE_UNAVAILABLE", reason), files));
-        }
-    };
-    files.push(file("runtime_db", &dir, SourceStatus::Ok, None));
-    let packages = scenario_packages(&set);
-    let Some((strategy_id, ir, rule, state)) = packages.first().copied() else {
-        let reason =
-            "활성 패키지 중 발견 규칙과 시나리오 생산자를 둘 다 가진 것이 없음".to_string();
-        return Ok((head("NOT_READY", "NO_SCENARIO_PACKAGE", reason), files));
-    };
-    let history = match history(config, &set, market, instrument, now_ns) {
-        Ok(history) => history,
-        Err(reason) => {
-            files.push(file(
-                "lake_d1",
-                "data/lake/canonical",
-                SourceStatus::Unreadable,
-                Some(reason.clone()),
-            ));
-            return Ok((head("NOT_READY", "HISTORY_UNREADABLE", reason), files));
-        }
-    };
-    files.push(file(
-        "shadow_config",
-        &history.config,
-        SourceStatus::Ok,
-        None,
-    ));
-    let mut data = evaluate(&Evaluation {
-        market,
-        ir,
-        d1: &history.d1,
-        w1: &history.w1,
-        calendar: history.calendar.as_ref(),
-        now_ns,
-    });
-    if let Value::Object(map) = &mut data {
-        let Value::Object(head) = head("", "", String::new()) else {
-            unreachable!("head is an object")
-        };
-        for (key, value) in head {
-            if !matches!(key.as_str(), "status" | "verdict") {
-                map.insert(key, value);
-            }
-        }
-        map.insert(
-            "package".into(),
-            json!({
-                "strategy_id": strategy_id,
-                "version": ir.identity.version,
-                "runtime_state": runtime_state_code(state),
-                "active_revision": set.revision,
-                "discovery_rule": rule.id(),
-                "scenario_factory": ScenarioFactory::of(ir).map(ScenarioFactory::pin).ok(),
-                "others": packages.len() - 1,
-            }),
-        );
-    }
-    Ok((data, files))
+    map
 }
 
-fn file(
+/// `package` of an answer: the scenario package evaluated.
+pub(super) fn package_value(
+    set: &ActiveSet,
+    strategy_id: &str,
+    ir: &NormalizedStrategyIr,
+    rule: DiscoveryRule,
+    state: RuntimeState,
+    others: usize,
+) -> Value {
+    json!({
+        "strategy_id": strategy_id,
+        "version": ir.identity.version,
+        "runtime_state": runtime_state_code(state),
+        "active_revision": set.revision,
+        "discovery_rule": rule.id(),
+        "scenario_factory": ScenarioFactory::of(ir).map(ScenarioFactory::pin).ok(),
+        "others": others,
+    })
+}
+
+pub(super) fn file(
     name: &'static str,
     path: &str,
     status: SourceStatus,
@@ -449,7 +540,7 @@ fn file(
 
 /// What this answer did not do — stated on every answer, so no reader takes
 /// the evaluation for a bot decision.
-fn read_only() -> Value {
+pub(super) fn read_only() -> Value {
     json!({
         "analysis_only": true,
         "bot_candidate": false,
