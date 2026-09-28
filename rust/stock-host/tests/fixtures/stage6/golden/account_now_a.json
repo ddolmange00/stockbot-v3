@@ -714,7 +714,7 @@
     },
     "row_defects": [
       {
-        "key": "zz_stray.json",
+        "key": "",
         "reason": "order_id 없음 — 원장 행이 아님",
         "table": "toss_orders"
       }
@@ -724,37 +724,37 @@
     {
       "blank_reason": null,
       "name": "toss_snapshot",
-      "path": "data/state/external_broker_snapshot.json",
+      "path": "data/state/toss_account.sqlite#snapshot_latest",
       "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "toss_orders",
-      "path": "data/state/toss_orders",
+      "path": "data/state/toss_account.sqlite#orders",
       "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "toss_capital_samples",
-      "path": "data/learning/capital_samples",
+      "path": "data/state/toss_account.sqlite#capital_samples",
       "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "toss_capital_flows",
-      "path": "data/learning",
+      "path": "data/state/toss_account.sqlite#capital_flows",
       "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "toss_pnl_samples",
-      "path": "data/learning/toss_pnl_samples",
+      "path": "data/state/toss_account.sqlite#pnl_samples",
       "status": "OK"
     },
     {
       "blank_reason": null,
       "name": "toss_entry_reviews",
-      "path": "data/state/toss_entry_reviews",
+      "path": "data/state/toss_account.sqlite#entry_reviews",
       "status": "OK"
     }
   ]

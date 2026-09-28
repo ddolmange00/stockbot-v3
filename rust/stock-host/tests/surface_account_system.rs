@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 use stock_host::legacy_import::Importer;
 use stock_host::surface_http::account_toss::{
-    self, Dec, Order, TossReader, annotate_fifo, order_stamp,
+    self, Dec, Order, STORE_REL, TossReader, annotate_fifo, order_stamp,
 };
 use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::envelope::SourceFile;
@@ -455,7 +455,24 @@ fn toss_repo() -> Temp {
         "data/learning/capital_flows-2026-09-25.jsonl",
         &format!("{}\n{{broken\n{}\n", flow(1, "100000"), flow(2, "150000")),
     );
+    to_store(&repo);
+    // A row the store holds that is not an order row: a defect, not a fill.
+    let conn = rusqlite::Connection::open(repo.path().join(STORE_REL)).unwrap();
+    conn.execute(
+        "INSERT INTO orders (order_id, sort_stamp, doc, written_at_us) VALUES ('', '', ?1, 0)",
+        [r#"{"order_id":"","note":"not an order"}"#],
+    )
+    .unwrap();
     repo
+}
+
+/// The legacy files written above → the account store the page reads, through
+/// the same migration the deployment runs (every accepted document hashed
+/// equal on the way in).
+fn to_store(repo: &Temp) {
+    let report =
+        stock_broker_view::migrate::migrate(repo.path(), &repo.path().join(STORE_REL)).unwrap();
+    assert!(report.equal, "{report:?}");
 }
 
 fn account_at(repo: &Temp, now: &str) -> ModelOutput {
@@ -524,37 +541,80 @@ fn each_market_has_its_own_curve() {
             .as_array()
             .unwrap()
             .iter()
-            .map(|p| (p["date"].as_str().unwrap().to_string(), p["value"].clone(), p["basis"].clone()))
+            .map(|p| {
+                (
+                    p["date"].as_str().unwrap().to_string(),
+                    p["value"].clone(),
+                    p["basis"].clone(),
+                )
+            })
             .collect()
     };
     assert_eq!(
         values(kr),
         vec![
-            ("2026-09-22".into(), json!("2000000"), json!("MARKET_SAMPLE")),
+            (
+                "2026-09-22".into(),
+                json!("2000000"),
+                json!("MARKET_SAMPLE")
+            ),
             ("2026-09-23".into(), Value::Null, json!("NOT_RECORDED")),
             ("2026-09-24".into(), json!("1400000"), json!("CASH_ONLY")),
-            ("2026-09-25".into(), json!("2173500"), json!("LIVE_SNAPSHOT")),
+            (
+                "2026-09-25".into(),
+                json!("2173500"),
+                json!("LIVE_SNAPSHOT")
+            ),
         ]
     );
     assert_eq!(kr["currency"], "KRW");
-    assert_eq!(kr["points"][2]["change"], "-600000", "from the previous valued day");
+    assert_eq!(
+        kr["points"][2]["change"], "-600000",
+        "from the previous valued day"
+    );
     assert_eq!(kr["points"][1]["change"], Value::Null);
-    assert!(kr["points"][1]["blank_reason"].as_str().unwrap().contains("국장 보유 평가액이 없음"));
-    assert_eq!(kr["stats"]["start"], json!({"date": "2026-09-22", "value": "2000000"}));
-    assert_eq!(kr["stats"]["high"], json!({"date": "2026-09-25", "value": "2173500"}));
-    assert_eq!(kr["stats"]["low"], json!({"date": "2026-09-24", "value": "1400000"}));
+    assert!(
+        kr["points"][1]["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("국장 보유 평가액이 없음")
+    );
+    assert_eq!(
+        kr["stats"]["start"],
+        json!({"date": "2026-09-22", "value": "2000000"})
+    );
+    assert_eq!(
+        kr["stats"]["high"],
+        json!({"date": "2026-09-25", "value": "2173500"})
+    );
+    assert_eq!(
+        kr["stats"]["low"],
+        json!({"date": "2026-09-24", "value": "1400000"})
+    );
     assert_eq!(kr["stats"]["change"], "173500");
     assert_eq!(kr["stats"]["change_pct"], "0.08675");
     // US: the recorded day without cash is a gap with the producer's reason; only the live day has a value.
     assert_eq!(us["currency"], "USD");
     assert_eq!(us["points"][0]["value"], Value::Null);
-    assert!(us["points"][0]["blank_reason"].as_str().unwrap().contains("USD 예수금 판독 실패"));
-    assert_eq!(us["points"][2]["basis"], "NOT_RECORDED", "US positions that day, value not written");
+    assert!(
+        us["points"][0]["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("USD 예수금 판독 실패")
+    );
+    assert_eq!(
+        us["points"][2]["basis"], "NOT_RECORDED",
+        "US positions that day, value not written"
+    );
     assert_eq!(us["points"][3]["value"], "1112.95");
     assert_eq!(us["stats"]["count"], 1);
     assert_eq!(us["stats"]["change"], "0");
     assert!(
-        output.data["gaps"].as_array().unwrap().iter().all(|g| g["field"] != "per_market_curve"),
+        output.data["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["field"] != "per_market_curve"),
         "no gap while a market has a valued day"
     );
     // The converted curve carries its own changes and statistics.
@@ -672,9 +732,40 @@ fn a_stale_or_absent_snapshot_says_so() {
     let mut doc = snapshot();
     doc["positions"][1]["ownership"] = json!("BOT_SHADOW");
     broken.json("data/state/external_broker_snapshot.json", &doc);
+    to_store(&broken);
     let output = account_at(&broken, NOW_A);
     assert_eq!(output.data["broker"]["status"], "BROKEN");
     assert_eq!(output.data["markets"]["KR"]["holdings"], Value::Null);
+
+    // A store without a snapshot row yet is NOT_WIRED, its tables read as empty.
+    let fresh = Temp::new("toss-fresh");
+    drop(stock_broker_view::store::Store::open(&fresh.path().join(STORE_REL)).unwrap());
+    let output = account_at(&fresh, NOW_A);
+    assert_eq!(output.data["broker"]["status"], "NOT_WIRED");
+    assert_eq!(output.data["fills"], json!([]));
+    assert_eq!(output.data["fills_blank_reason"], Value::Null);
+    assert_eq!(output.files[0].status.code(), "MISSING");
+    assert_eq!(output.files[1].status.code(), "OK");
+}
+
+/// The page follows the store: a commit by the writer is read on the next
+/// poll (`PRAGMA data_version`), nothing else is re-read.
+#[test]
+fn a_commit_is_read_on_the_next_poll() {
+    let repo = toss_repo();
+    let mut reader = TossReader::new(repo.path());
+    reader.poll();
+    let before = account_toss::account(&reader, &NameIndex::default(), micros(NOW_A));
+    let mut store = stock_broker_view::store::Store::open(&repo.path().join(STORE_REL)).unwrap();
+    let mut row = orders()[0].clone();
+    row["order_id"] = json!("o9");
+    row["filled_at"] = json!("2026-09-25T14:30:00+09:00");
+    store.upsert_orders(&[row], micros(NOW_A)).unwrap();
+    reader.poll();
+    let after = account_toss::account(&reader, &NameIndex::default(), micros(NOW_A));
+    assert_eq!(before.data["fills_total_count"], 9);
+    assert_eq!(after.data["fills_total_count"], 10);
+    assert_eq!(after.data["fills"][0]["order_id"], "o9");
 }
 
 // ── the system page ─────────────────────────────────────────────────────────

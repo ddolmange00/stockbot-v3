@@ -1,5 +1,5 @@
-//! Read-only file caches for the stage-6 read models (`account_toss`,
-//! `system_ext`): a file, or every matching file of a directory, re-read
+//! Read-only file caches for the stage-6 read models (`system_ext` and the
+//! other file readers): a file, or every matching file of a directory, re-read
 //! only when its `(length, mtime)` changed — the legacy importer's rule
 //! ([`crate::legacy_import`] "Re-import on change only"), kept apart from its
 //! fixed [`crate::legacy_import::SourceId`] table so the health model's source

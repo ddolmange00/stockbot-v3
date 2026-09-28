@@ -626,7 +626,7 @@ pub struct Materializer {
     root: PathBuf,
     /// The latest core screens and tag-edge reports (§17).
     discover_files: DiscoverFiles,
-    /// The Toss account files (plan/UI.md §20).
+    /// The Toss account store (plan/UI.md §20, `data/state/toss_account.sqlite`).
     toss: TossReader,
     /// The system page's lake, log and state files (§20).
     system: SystemReader,
@@ -827,8 +827,9 @@ impl Materializer {
             }
         }
         built.push((Model::RuntimeSystem, runtime::system(&runtime_read)));
-        // Stage 6 (plan/UI.md §20): the Toss account and the system page's
-        // data and log models, each file re-read only when it changed.
+        // Stage 6 (plan/UI.md §20): the Toss account (its store re-read when a
+        // commit moved it) and the system page's data and log models (each
+        // file re-read only when it changed).
         self.toss.poll();
         built.push((
             Model::Account,

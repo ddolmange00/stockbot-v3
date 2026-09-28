@@ -2453,6 +2453,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "stock-analysis",
+ "stock-broker-view",
  "stock-data",
  "stock-domain",
  "stock-execution",

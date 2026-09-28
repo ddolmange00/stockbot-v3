@@ -55,6 +55,9 @@ stock-execution = { path = "../stock-execution" }
 stock-position = { path = "../stock-position" }
 # Stage-1 analysis of every instrument (plan/UI.md §19): the overview reads its lake rows.
 stock-analysis = { path = "../stock-analysis" }
+# The Toss account store the account page reads (plan/UI.md §20) — the store
+# reader only: without `net` the crate has no HTTP client and no credential loader.
+stock-broker-view = { path = "../stock-broker-view", default-features = false }
 chrono = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

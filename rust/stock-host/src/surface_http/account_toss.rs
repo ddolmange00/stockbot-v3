@@ -1,19 +1,25 @@
 //! `ui.account.v1` — the real broker account (Toss), read only (`plan/UI.md`
 //! §5.5 · §20): "브로커에 실제로 무엇이 있나".
 //!
-//! Source kind `LEGACY_IMPORT`: the files the credential-isolated Toss poller
-//! (`scripts/ops/toss_position_poller.py`) and its keyless consumer
-//! (`scripts/ops/toss_snapshot_consumer.py`) already write — never an env
-//! file, never a broker call, never a write:
+//! Source: the Toss account store `data/state/toss_account.sqlite`
+//! (`stock_broker_view::store`, schema `toss_account.v1`), written by the one
+//! Rust service that reads the account (`stock-broker-view`, supervised by
+//! `stockctl`) — never an env file, never a broker call, never a write. The
+//! store is opened read-only and re-read only when `PRAGMA data_version` moves
+//! (another connection committed):
 //!
-//! | file | producer | read for |
+//! | table | producer step | read for |
 //! |---|---|---|
-//! | `data/state/external_broker_snapshot.json` | poller (`sync_positions.TossPositionSync`) | holdings · cash · Toss's KRW overview |
-//! | `data/state/toss_orders/*.json` | poller (`upsert_toss_orders`) | fills · realized P&L (FIFO) |
-//! | `data/state/toss_entry_reviews/*.json` | consumer (`apply_position_events`) | the frozen entry review of each holding |
-//! | `data/learning/capital_samples/*.json` | consumer (`write_capital_snapshot`) | the KRW-converted NAV curve (display only) |
-//! | `data/learning/toss_pnl_samples/*.json` | consumer (`write_daily_pnl_sample`) | each market's own NAV curve (its currency) |
-//! | `data/learning/capital_flows[-<date>].jsonl` | consumer (`record_capital_flow`) | deposit / withdrawal events |
+//! | `snapshot_latest` | the sync (`external_broker_snapshot.v1`) | holdings · cash · Toss's KRW overview |
+//! | `orders` | the order-history read (`toss_order.v1`) | fills · realized P&L (FIFO) |
+//! | `entry_reviews` | the follow-up (`toss_entry_review.v1`) | the frozen entry review of each holding |
+//! | `capital_samples` | the follow-up (`capital_snapshot.v1`) | the KRW-converted NAV curve (display only) |
+//! | `pnl_samples` | the follow-up (`toss_pnl_sample.v1`) | each market's own NAV curve (its currency) |
+//! | `capital_flows` | the follow-up (`capital_flow.v1`) | deposit / withdrawal events |
+//!
+//! Each row carries the document the retired Python poller/consumer pair wrote
+//! as one JSON file (`stock-broker-view migrate` moved their history in,
+//! counted and hashed), so every rule below reads exactly what it read before.
 //!
 //! # Rules
 //!
@@ -38,34 +44,24 @@
 //!   the raw account number never reaches these files.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, NaiveDate};
 use serde_json::{Map, Value, json};
+use stock_broker_view::store::{AccountRead, Reader, StoreError, Table};
 
 use crate::legacy_import::py::{fromisoformat_utc, rfc3339_micros};
 use crate::legacy_import::{Outcome, SourceStatus};
 
 use super::briefing::NameIndex;
-use super::filecache::{CachedDir, CachedFile};
+use super::envelope::SourceFile;
 use super::models::ModelOutput;
 use super::runtime::local_date;
 
 /// `ui.account.v1`.
 pub const ACCOUNT: &str = "ui.account.v1";
-/// The redacted snapshot (`external_broker_snapshot_path`).
-pub const SNAPSHOT_REL: &str = "data/state/external_broker_snapshot.json";
-/// One file per Toss order (`toss_orders_dir`).
-pub const ORDERS_REL: &str = "data/state/toss_orders";
-/// Frozen entry reviews (`toss_entry_reviews_dir`).
-pub const REVIEWS_REL: &str = "data/state/toss_entry_reviews";
-/// Daily capital snapshots (`capital_samples_dir`).
-pub const CAPITAL_REL: &str = "data/learning/capital_samples";
-/// Daily Toss samples (`toss_pnl_samples_dir`) — each market's cash, and since
-/// `market_values` its own holdings value, per KST day.
-pub const PNL_SAMPLES_REL: &str = "data/learning/toss_pnl_samples";
-/// The directory of the capital-flow ledger partitions (`capital_flow_log_path`).
-pub const FLOWS_REL: &str = "data/learning";
+/// The Toss account store (below the repository root).
+pub const STORE_REL: &str = stock_broker_view::store::DB_REL;
 /// The producer's freshness SLA (`EXTERNAL_BROKER_STALE_AFTER_SECONDS`).
 pub const STALE_AFTER_SEC: i64 = 300;
 /// Fill rows published (latest first).
@@ -514,68 +510,168 @@ fn sell(lots: &mut Vec<Lot>, qty: Dec, price: Dec, commission: Dec, tax: Dec) ->
 
 // ── the reader ──────────────────────────────────────────────────────────────
 
-fn parse_value(bytes: &[u8]) -> Result<Value, String> {
-    serde_json::from_slice(bytes).map_err(|error| error.to_string())
-}
-
-/// `capital_flows[-<date>].jsonl`: every `capital_flow.v1` row; a line that
-/// does not parse is skipped (`_load_capital_flow_rows`).
-fn parse_flow_rows(bytes: &[u8]) -> Result<Vec<Value>, String> {
-    let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-    Ok(text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|row| {
-            row.is_object()
-                && row.get("schema_version").and_then(Value::as_str) == Some("capital_flow.v1")
-        })
-        .collect())
-}
-
-fn is_json(name: &str) -> bool {
-    name.to_ascii_lowercase().ends_with(".json")
-}
-
-fn is_flow_partition(name: &str) -> bool {
-    name == "capital_flows.jsonl"
-        || (name.starts_with("capital_flows-") && name.ends_with(".jsonl"))
-}
-
-/// The Toss files, each re-read only when it changed.
+/// The Toss account store, re-read only when another connection committed.
 #[derive(Debug)]
 pub struct TossReader {
-    snapshot: CachedFile<Value>,
-    orders: CachedDir<Value>,
-    reviews: CachedDir<Value>,
-    capital: CachedDir<Value>,
-    pnl: CachedDir<Value>,
-    flows: CachedDir<Vec<Value>>,
+    path: PathBuf,
+    reader: Option<Reader>,
+    version: Option<i64>,
+    /// The last read: `Missing` (no store yet), `Unreadable` (with the
+    /// reason) or everything the page reads.
+    pub state: Outcome<AccountRead>,
 }
+
+/// One table of the store.
+#[derive(Clone, Copy, Debug)]
+enum Part {
+    Snapshot,
+    Orders,
+    Reviews,
+    Capital,
+    Pnl,
+    Flows,
+}
+
+impl Part {
+    const fn table(self) -> &'static str {
+        match self {
+            Part::Snapshot => "snapshot_latest",
+            Part::Orders => "orders",
+            Part::Reviews => "entry_reviews",
+            Part::Capital => "capital_samples",
+            Part::Pnl => "pnl_samples",
+            Part::Flows => "capital_flows",
+        }
+    }
+}
+
+const EMPTY: &[(String, Value)] = &[];
 
 impl TossReader {
     /// A reader over the repository at `root`. Nothing is read until [`TossReader::poll`].
     pub fn new(root: &Path) -> TossReader {
         TossReader {
-            snapshot: CachedFile::new(root, SNAPSHOT_REL),
-            orders: CachedDir::new(root, ORDERS_REL),
-            reviews: CachedDir::new(root, REVIEWS_REL),
-            capital: CachedDir::new(root, CAPITAL_REL),
-            pnl: CachedDir::new(root, PNL_SAMPLES_REL),
-            flows: CachedDir::new(root, FLOWS_REL),
+            path: root.join(STORE_REL),
+            reader: None,
+            version: None,
+            state: Outcome::Missing,
         }
     }
 
-    /// Re-reads what changed.
+    /// Re-reads the store when it changed (or appeared, or went away).
     pub fn poll(&mut self) {
-        self.snapshot.poll(parse_value);
-        self.orders.poll(is_json, parse_value);
-        self.reviews.poll(is_json, parse_value);
-        self.capital.poll(is_json, parse_value);
-        self.pnl.poll(is_json, parse_value);
-        self.flows.poll(is_flow_partition, parse_flow_rows);
+        if !self.path.is_file() {
+            self.reader = None;
+            self.version = None;
+            self.state = Outcome::Missing;
+            return;
+        }
+        if self.reader.is_none() {
+            match Reader::open(&self.path) {
+                Ok(Some(reader)) => self.reader = Some(reader),
+                Ok(None) => {
+                    self.state = Outcome::Missing;
+                    return;
+                }
+                Err(error) => {
+                    self.state = Outcome::Unreadable(error.to_string());
+                    return;
+                }
+            }
+        }
+        let Some(reader) = self.reader.as_mut() else {
+            return;
+        };
+        let version = match reader.data_version() {
+            Ok(version) => version,
+            Err(error) => {
+                self.reader = None;
+                self.version = None;
+                self.state = Outcome::Unreadable(error.to_string());
+                return;
+            }
+        };
+        if self.version == Some(version) && matches!(self.state, Outcome::Loaded(_)) {
+            return;
+        }
+        match reader.read() {
+            Ok(read) => {
+                self.version = Some(version);
+                self.state = Outcome::Loaded(read);
+            }
+            // A writer holding the lock past the busy timeout is contention:
+            // the previous read stays and the next tick retries.
+            Err(StoreError::Sql(error))
+                if is_busy(&error) && matches!(self.state, Outcome::Loaded(_)) => {}
+            Err(error) => {
+                self.version = None;
+                self.state = Outcome::Unreadable(error.to_string());
+            }
+        }
     }
+
+    /// The latest snapshot: `Missing` also when the store has none yet.
+    fn snapshot(&self) -> Outcome<&Value> {
+        match &self.state {
+            Outcome::Missing => Outcome::Missing,
+            Outcome::Unreadable(reason) => Outcome::Unreadable(reason.clone()),
+            Outcome::Loaded(read) => match &read.snapshot {
+                Some((doc, _)) => Outcome::Loaded(doc),
+                None => Outcome::Missing,
+            },
+        }
+    }
+
+    fn part(&self, part: Part) -> Option<&Table> {
+        let read = self.state.loaded()?;
+        match part {
+            Part::Orders => Some(&read.orders),
+            Part::Reviews => Some(&read.reviews),
+            Part::Capital => Some(&read.capital),
+            Part::Pnl => Some(&read.pnl),
+            Part::Flows => Some(&read.flows),
+            Part::Snapshot => None,
+        }
+    }
+
+    fn rows(&self, part: Part) -> &[(String, Value)] {
+        self.part(part).map_or(EMPTY, |table| table.rows.as_slice())
+    }
+
+    /// The `source.files[]` entry of one table; `missing` says what an absent
+    /// store (or, for the snapshot, an absent row) means.
+    fn source_file(&self, name: &'static str, part: Part, missing: &str) -> SourceFile {
+        let path = format!("{STORE_REL}#{}", part.table());
+        let (status, blank_reason, written) = match (&self.state, part) {
+            (Outcome::Missing, _) => (SourceStatus::Missing, Some(missing.to_string()), None),
+            (Outcome::Unreadable(reason), _) => {
+                (SourceStatus::Unreadable, Some(reason.clone()), None)
+            }
+            (Outcome::Loaded(read), Part::Snapshot) => match &read.snapshot {
+                Some((_, at)) => (SourceStatus::Ok, None, Some(*at)),
+                None => (SourceStatus::Missing, Some(missing.to_string()), None),
+            },
+            (Outcome::Loaded(_), part) => (
+                SourceStatus::Ok,
+                None,
+                self.part(part).and_then(|table| table.written_us),
+            ),
+        };
+        SourceFile {
+            name,
+            path,
+            mtime: written.and_then(rfc3339_micros),
+            status,
+            blank_reason,
+        }
+    }
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
 }
 
 // ── the model ───────────────────────────────────────────────────────────────
@@ -1016,10 +1112,13 @@ fn market_curve(
             let row = if let Some(block) = recorded {
                 let value = Dec::of(block.get("nav"));
                 let reason = value.is_none().then(|| {
-                    block.get("blank_reason").and_then(Value::as_str).map_or_else(
-                        || format!("{word} 평가액 없음 — 사유 미제공"),
-                        str::to_string,
-                    )
+                    block
+                        .get("blank_reason")
+                        .and_then(Value::as_str)
+                        .map_or_else(
+                            || format!("{word} 평가액 없음 — 사유 미제공"),
+                            str::to_string,
+                        )
                 });
                 CurveRow {
                     date,
@@ -1030,11 +1129,10 @@ fn market_curve(
             } else {
                 match sample.get("markets").and_then(Value::as_array) {
                     Some(markets) if !markets.iter().any(|m| m.as_str() == Some(market)) => {
-                        let value =
-                            Dec::of(sample.get("cash").and_then(|cash| cash.get(cash_key)));
-                        let reason = value
-                            .is_none()
-                            .then(|| format!("이 날 {currency} 예수금 기록 없음 — 0 으로 보지 않음"));
+                        let value = Dec::of(sample.get("cash").and_then(|cash| cash.get(cash_key)));
+                        let reason = value.is_none().then(|| {
+                            format!("이 날 {currency} 예수금 기록 없음 — 0 으로 보지 않음")
+                        });
                         CurveRow {
                             date,
                             value,
@@ -1281,14 +1379,16 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     let mut defects: Vec<Value> = Vec::new();
 
     // Snapshot.
-    let checked: Result<Snapshot<'_>, (&'static str, String)> = match &reader.snapshot.outcome {
+    let checked: Result<Snapshot<'_>, (&'static str, String)> = match reader.snapshot() {
         Outcome::Missing => Err((
             "NOT_WIRED",
-            "토스 계좌 스냅샷이 아직 발행되지 않음 — 토스 폴러가 돌지 않았음".to_string(),
+            "토스 계좌 스냅샷이 아직 발행되지 않음 — 토스 계좌 서비스(stock-broker-view)가 돌지 않았음"
+                .to_string(),
         )),
-        Outcome::Unreadable(reason) => {
-            Err(("BROKEN", format!("토스 계좌 스냅샷을 읽지 못함 — {reason}")))
-        }
+        Outcome::Unreadable(reason) => Err((
+            "BROKEN",
+            format!("토스 계좌 스냅샷을 읽지 못함 — {reason}"),
+        )),
         Outcome::Loaded(doc) => check_snapshot(doc)
             .map_err(|why| ("BROKEN", format!("토스 계좌 스냅샷 계약 불일치 — {why}"))),
     };
@@ -1297,9 +1397,11 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
         Ok(_) => "LIVE",
         Err((status, _)) => status,
     };
-    let mut snapshot_file = reader
-        .snapshot
-        .source_file("toss_snapshot", "토스 폴러가 아직 스냅샷을 쓰지 않음");
+    let mut snapshot_file = reader.source_file(
+        "toss_snapshot",
+        Part::Snapshot,
+        "토스 계좌 서비스(stock-broker-view)가 아직 스냅샷을 쓰지 않음",
+    );
     let broker = match &checked {
         Ok(snapshot) => {
             let observed = at_us(snapshot.observed_us);
@@ -1341,20 +1443,21 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     files.push(snapshot_file);
 
     // Orders → FIFO.
-    let orders_file = reader.orders.source_file(
+    let orders_file = reader.source_file(
         "toss_orders",
-        "토스 주문 원장 폴더 없음 — 체결 0건으로 보지 않음",
+        Part::Orders,
+        "토스 계좌 저장소 없음 — 체결 0건으로 보지 않음",
     );
     let orders_reason: Option<String> = match orders_file.status {
         SourceStatus::Missing => {
-            Some("토스 주문 원장 폴더가 없음 — 체결·실현 손익을 모름".to_string())
+            Some("토스 계좌 저장소가 없어 주문 원장을 모름 — 체결·실현 손익을 모름".to_string())
         }
         SourceStatus::Unreadable => orders_file.blank_reason.clone(),
         _ => None,
     };
     files.push(orders_file);
     let mut orders: Vec<Order> = Vec::new();
-    for (name, row) in reader.orders.loaded() {
+    for (name, row) in reader.rows(Part::Orders) {
         match row.get("order_id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
             Some(id) if row.is_object() => orders.push(Order {
                 order_id: id.to_string(),
@@ -1428,9 +1531,10 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
         .collect();
 
     // Combined (display only).
-    let capital_file = reader.capital.source_file(
+    let capital_file = reader.source_file(
         "toss_capital_samples",
-        "자본 스냅샷 폴더 없음 — 토스 후속 소비자가 아직 쓰지 않음",
+        Part::Capital,
+        "토스 계좌 저장소 없음 — 자본 스냅샷을 아직 쓰지 않음",
     );
     let capital_reason = match capital_file.status {
         SourceStatus::Ok => None,
@@ -1438,8 +1542,8 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     };
     files.push(capital_file);
     let mut samples: Vec<&Value> = reader
-        .capital
-        .loaded()
+        .rows(Part::Capital)
+        .iter()
         .map(|(_, v)| v)
         .filter(|v| v.get("kst_date").and_then(Value::as_str).is_some())
         .collect();
@@ -1489,28 +1593,28 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     });
 
     // Curve + flows.
-    let flows_file = reader
-        .flows
-        .source_file("toss_capital_flows", "학습 폴더 없음");
+    let flows_file = reader.source_file(
+        "toss_capital_flows",
+        Part::Flows,
+        "토스 계좌 저장소 없음 — 입금·출금 원장 없음",
+    );
     files.push(flows_file);
     let mut latest_flow: BTreeMap<String, &Value> = BTreeMap::new();
-    for (_, rows) in reader.flows.loaded() {
-        for row in rows {
-            let key = row
-                .get("flow_key")
-                .and_then(Value::as_str)
-                .filter(|k| !k.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    format!("{}->{}", text_of(row, "from_date"), text_of(row, "to_date"))
-                });
-            let revision = row.get("revision").and_then(Value::as_i64).unwrap_or(1);
-            let keep = latest_flow.get(&key).is_none_or(|kept| {
-                revision >= kept.get("revision").and_then(Value::as_i64).unwrap_or(1)
+    for (_, row) in reader.rows(Part::Flows) {
+        let key = row
+            .get("flow_key")
+            .and_then(Value::as_str)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!("{}->{}", text_of(row, "from_date"), text_of(row, "to_date"))
             });
-            if keep {
-                latest_flow.insert(key, row);
-            }
+        let revision = row.get("revision").and_then(Value::as_i64).unwrap_or(1);
+        let keep = latest_flow.get(&key).is_none_or(|kept| {
+            revision >= kept.get("revision").and_then(Value::as_i64).unwrap_or(1)
+        });
+        if keep {
+            latest_flow.insert(key, row);
         }
     }
     let mut flows: Vec<&Value> = latest_flow.into_values().collect();
@@ -1520,14 +1624,15 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
             .cmp(&b.get("to_date").and_then(Value::as_str))
     });
     // Each market's own curve (its currency) from the daily Toss samples.
-    let pnl_file = reader.pnl.source_file(
+    let pnl_file = reader.source_file(
         "toss_pnl_samples",
-        "토스 일별 표본 폴더 없음 — 시장별 곡선 없음",
+        Part::Pnl,
+        "토스 계좌 저장소 없음 — 시장별 곡선 없음",
     );
     files.push(pnl_file);
     let mut pnl_samples: Vec<&Value> = reader
-        .pnl
-        .loaded()
+        .rows(Part::Pnl)
+        .iter()
         .map(|(_, v)| v)
         .filter(|v| v.get("kst_date").and_then(Value::as_str).is_some())
         .collect();
@@ -1554,9 +1659,7 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
             market_curve(market, currency, &pnl_samples, live),
         );
     }
-    let per_market_empty = market_curves
-        .values()
-        .all(|curve| curve["stats"].is_null());
+    let per_market_empty = market_curves.values().all(|curve| curve["stats"].is_null());
 
     // The KRW-converted curve (display only): the capital samples as written.
     let converted: Vec<CurveRow> = samples
@@ -1626,9 +1729,11 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     });
 
     // Plan (frozen entry reviews).
-    let reviews_file = reader
-        .reviews
-        .source_file("toss_entry_reviews", "진입 검토 폴더 없음");
+    let reviews_file = reader.source_file(
+        "toss_entry_reviews",
+        Part::Reviews,
+        "토스 계좌 저장소 없음 — 진입 검토 없음",
+    );
     let reviews_reason = match reviews_file.status {
         SourceStatus::Missing => Some("진입 검토 기록이 없음".to_string()),
         SourceStatus::Unreadable => reviews_file.blank_reason.clone(),
@@ -1636,8 +1741,8 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     };
     files.push(reviews_file);
     let reviews: Vec<Value> = reader
-        .reviews
-        .loaded()
+        .rows(Part::Reviews)
+        .iter()
         .map(|(_, review)| {
             let mut row = Map::new();
             for key in REVIEW_FIELDS {
