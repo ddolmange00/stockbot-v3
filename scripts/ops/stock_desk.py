@@ -1180,6 +1180,9 @@ def main(argv: list[str] | None = None) -> int:
                         "러너는 건드리지 않음). --ensure 를 함의한다")
     p.add_argument("--boot", action="store_true",
                    help="로그온 자동 기동: 데스크 보장 + 마지막 토글이 ON(진입 개방)이었으면 러너까지")
+    p.add_argument("--toss-only", action="store_true",
+                   help="토스 조회 폴러·스냅샷 소비자만 보장 기동(대시보드 9101 없음) — 새 Rust 데스크(9120)의 "
+                        "계좌 페이지가 읽는 실계좌 스냅샷·손익 표본 생산자만 남긴다(2026-09-28 대표님: 구 데스크 퇴역)")
     p.add_argument("--stop", action="store_true",
                    help="대시보드 서버·분석 워커·토스 폴러를 안전 신원 식별로 내린다(러너 무접촉 — "
                         "커맨더센터 '대시보드 끄기' 위임 경로)")
@@ -1187,6 +1190,10 @@ def main(argv: list[str] | None = None) -> int:
     port = _port()
     if args.stop:
         return stop(port)
+    if args.toss_only:
+        _ensure_toss_poller()
+        _ensure_toss_consumer()
+        return 0
     if args.boot:
         return boot(port)
     # 하위호환: 구 호출부의 `--no-runner` 는 기본값과 같은 뜻이라 무시한다. 두 플래그가 함께
