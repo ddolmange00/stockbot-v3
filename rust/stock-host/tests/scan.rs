@@ -3598,6 +3598,7 @@ impl Desk {
             session_revision: String::new(),
             semantic_config_hash: String::new(),
             clock_healthy: true,
+            tape: None,
             capabilities: self
                 .facts
                 .iter()

@@ -564,6 +564,7 @@ fn view(market: MarketId, instrument: &str, at_ns: i64, facts: Vec<NormalizedFac
         session_revision: String::new(),
         semantic_config_hash: String::new(),
         clock_healthy: true,
+        tape: None,
         capabilities: BTreeMap::new(),
         facts: facts
             .into_iter()
@@ -1860,7 +1861,9 @@ fn artifact(name: &str, facts: &[NormalizedFact]) -> PathBuf {
 /// The loop a runner drives — drain, observe, derive, publish, drain again —
 /// over prints admitted to common truth: the derived facts are drained into
 /// views like any other and served once their route has proven itself
-/// (fault-profile hysteresis 2); the loop converges; and two runs over the
+/// (fault-profile hysteresis 2); every admitted print is summed, the first
+/// too, which its `S1` route did not serve yet (`TruthView::tape`: the
+/// lanes' bars hold it); the loop converges; and two runs over the
 /// same inputs yield the same derived facts and the same views. The first
 /// run's derived facts are left in `wpc/derive_e2e.jsonl` (target tmp) and the
 /// second run is judged against that file.
@@ -1909,11 +1912,19 @@ fn the_derived_facts_run_through_common_truth() {
     };
     let (published, fingerprints, served) = run();
     // Daily facts of the latest backfilled day, and one activity per
-    // admitted print whose S1 fact was served (the first is not).
-    assert_eq!(on(&published, "kr-session").len(), 3);
+    // admitted print — the first print's too, though its S1 fact was not
+    // served (2026-09-29: the session volume missed it, 90 000 here).
+    let volumes: Vec<Fixed> = on(&published, "kr-session")
+        .iter()
+        .map(|fact| fact.values[derived::SESSION_VOLUME])
+        .collect();
+    assert_eq!(
+        volumes,
+        [10_000, 30_000, 60_000, 100_000].map(|volume| fixed(volume, 0))
+    );
     assert_eq!(on(&published, "kr-atr").len(), 1);
     let activity = &served.facts[&CapabilityId(derived::SESSION_ACTIVITY.to_string())];
-    assert_eq!(activity.values[derived::SESSION_VOLUME], fixed(90_000, 0));
+    assert_eq!(activity.values[derived::SESSION_VOLUME], fixed(100_000, 0));
     assert_eq!(
         served.capabilities[&CapabilityId(derived::SESSION_ACTIVITY.to_string())].quality,
         Quality::Healthy

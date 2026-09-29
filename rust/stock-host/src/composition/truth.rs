@@ -106,6 +106,16 @@ pub struct TruthView {
     pub clock_healthy: bool,
     pub capabilities: BTreeMap<CapabilityId, RuntimeCapability>,
     pub facts: BTreeMap<CapabilityId, NormalizedFact>,
+    /// The bar lanes' tape fact (the market's `OHLCV.S1` or `OHLCV.M1`,
+    /// [`RuntimeComposition::lane_source`]) this view was drained for,
+    /// whether or not its lane serves it yet: what the tape's roll-ups read
+    /// — the bar lanes take every drained tape fact, and so do the session
+    /// totals (`derive.rs`) — never a decision, which reads `facts`. `None`
+    /// on every other view. 2026-09-29: the first two minutes of every KR
+    /// instrument's tape (`KIS_REST` hysteresis 3), the 09:00 minute among
+    /// them, reached the bar lanes and never the session volume.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tape: Option<NormalizedFact>,
 }
 
 impl TruthView {
@@ -1034,6 +1044,12 @@ impl RuntimeComposition {
             };
             self.derive_bars(&fact, now)?;
             self.derive_weekly(&fact, now)?;
+            // The lanes' tape: its view carries the fact, served or not
+            // ([`TruthView::tape`]).
+            let tape = self
+                .bar_lanes
+                .as_ref()
+                .is_some_and(|lanes| lanes.routes.contains_key(&fact.route));
             let binding = self.binding(&fact.route)?.clone();
             let key = self.ensure_lane(&fact.route, &fact.instrument)?;
             let lane = self
@@ -1136,8 +1152,11 @@ impl RuntimeComposition {
                 let count = lane.observations.entry(fact.provider.clone()).or_default();
                 *count = count.saturating_add(1);
             }
+            let tape = tape.then(|| fact.clone());
             lane.samples.insert(fact.provider.clone(), fact);
-            views.push(self.view(market, &instrument, seq, now.unix_ns)?);
+            let mut view = self.view(market, &instrument, seq, now.unix_ns)?;
+            view.tape = tape;
+            views.push(view);
         }
         Ok(views)
     }
@@ -1311,6 +1330,7 @@ impl RuntimeComposition {
             clock_healthy: self.clock_healthy,
             capabilities: BTreeMap::new(),
             facts: BTreeMap::new(),
+            tape: None,
         };
         for binding in self
             .boot

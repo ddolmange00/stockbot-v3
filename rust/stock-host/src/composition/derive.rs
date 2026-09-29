@@ -76,9 +76,11 @@
 //! ## Session activity
 //!
 //! One regular-session accumulator per instrument (`intraday::SessionAccumulator`,
-//! C3), fed the `S1` bars the views serve, in tape order — or, when the bar
-//! lanes take the minute tape (`RuntimeComposition::lane_source` = `M1`), its
-//! `OHLCV.M1` bars instead: one tape per instrument for the lanes and the
+//! C3), fed the `S1` bars of the tape the bar lanes take, in tape order — or,
+//! when the bar lanes take the minute tape (`RuntimeComposition::lane_source`
+//! = `M1`), its `OHLCV.M1` bars instead — each from the view drained for it,
+//! which carries it whether or not its route serves it yet
+//! (`TruthView::tape`): one tape per instrument for the lanes and the
 //! session totals alike, so a socket slot that moves counts nothing twice. A correction of the
 //! latest bar — the only `S1` correction a view can carry, since common truth
 //! keeps the latest sample — replaces it. At each admitted bar the fact is
@@ -114,8 +116,11 @@
 //! * Quality: the worst of the session's admitted bars. Its totals are
 //!   `DEGRADED` when they miss bars: the session opened before the tape this
 //!   derivation reads began ([`Derivation::new`]'s `tape_from_ns`), or a bar
-//!   it served could not be read. A bar the view never served (a route still
-//!   proving itself, a lane in recovery) never reaches the derivation at all.
+//!   it took could not be read. A tape bar its route does not serve yet (a
+//!   route still proving itself) is summed like any other, as the lanes'
+//!   bars hold it: without it the totals claim a session they miss bars of
+//!   (2026-09-29: every KR instrument's first two minutes, the 09:00 minute
+//!   among them).
 //! * Sessions are the boot calendar's, in the market's own zone (KR
 //!   `Asia/Seoul`, US `America/New_York` with its daylight saving): nothing
 //!   here states an offset.
@@ -824,7 +829,14 @@ impl Derivation {
             Timeframe::M1 => MINUTES,
             _ => PRINTS,
         };
-        let Some(print) = view.facts.get(&CapabilityId(capability.to_string())) else {
+        // The tape fact the view was drained for, served or not (`truth.rs`
+        // `TruthView::tape`): the session totals take every bar the lanes
+        // take. A view drained for anything else carries the served sample.
+        let Some(print) = view
+            .tape
+            .as_ref()
+            .or_else(|| view.facts.get(&CapabilityId(capability.to_string())))
+        else {
             return Ok(());
         };
         if !matches!(print.quality, Quality::Healthy | Quality::Degraded) {

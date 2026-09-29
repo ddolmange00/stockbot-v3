@@ -352,6 +352,7 @@ fn view(market: MarketId, instrument: &str, at_ns: i64) -> TruthView {
         session_revision: String::new(),
         semantic_config_hash: String::new(),
         clock_healthy: true,
+        tape: None,
         capabilities: BTreeMap::new(),
         facts: BTreeMap::new(),
     }

@@ -886,6 +886,7 @@ impl Harness {
             session_revision: "session-v1".to_owned(),
             semantic_config_hash: "config".to_owned(),
             clock_healthy: true,
+            tape: None,
             capabilities,
             facts,
         };
@@ -3508,6 +3509,7 @@ fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
         session_revision: "session-v1".to_owned(),
         semantic_config_hash: "config".to_owned(),
         clock_healthy: true,
+        tape: None,
         capabilities: BTreeMap::new(),
         facts: BTreeMap::new(),
     };
