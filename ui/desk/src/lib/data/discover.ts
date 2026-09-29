@@ -206,6 +206,12 @@ export interface ScanRow {
   current_price: number | null;
   current_price_asof: string | null;
   current_price_stale: boolean | null;
+  /** 현재가의 원천 — EXPORT_MARK(국장 스캔 내보내기의 시세) · RUNNER_MARK(러너 기준가) · LAST_DAILY_CLOSE(lake 직전 완료 일봉 종가). 옛 응답은 null. */
+  current_price_basis: 'EXPORT_MARK' | 'RUNNER_MARK' | 'LAST_DAILY_CLOSE' | null;
+  /** LAST_DAILY_CLOSE 의 거래일(시각 없음). */
+  current_price_date: string | null;
+  /** 미장 — 아틀라스 산업 이름(없으면 null). */
+  industry: string | null;
   reference_price: { value: number | null; basis: 'SCAN_PRICE' | 'CAPTURE_PRICE'; as_of: string | null };
   /** 목록의 변화율(§17.1) — 서버가 (현재가 − 기준가) / 기준가 를 % 로. 없는(이전) 응답은 null. */
   change: { pct: number | null; basis: string; blank_reason: string | null } | null;
@@ -262,6 +268,10 @@ function parseScanRow(value: unknown, path: string): ScanRow {
     current_price: numOrNull(has(o, 'current_price', path), `${path}.current_price`),
     current_price_asof: timeOrNull(has(o, 'current_price_asof', path), `${path}.current_price_asof`),
     current_price_stale: boolOrNull(has(o, 'current_price_stale', path), `${path}.current_price_stale`),
+    current_price_basis:
+      opt(o, 'current_price_basis') === null ? null : oneOf(opt(o, 'current_price_basis'), `${path}.current_price_basis`, ['EXPORT_MARK', 'RUNNER_MARK', 'LAST_DAILY_CLOSE'] as const),
+    current_price_date: dateOrNull(opt(o, 'current_price_date') ?? null, `${path}.current_price_date`),
+    industry: strOrNull(opt(o, 'industry') ?? null, `${path}.industry`),
     reference_price: {
       value: numOrNull(has(ref, 'value', `${path}.reference_price`), `${path}.reference_price.value`),
       basis: oneOf(has(ref, 'basis', `${path}.reference_price`), `${path}.reference_price.basis`, ['SCAN_PRICE', 'CAPTURE_PRICE'] as const),

@@ -120,7 +120,7 @@ describe('러너가 판독하지 못하는 제어 기록(감사 2 #3)', () => {
 
   it('자동매매 Z1: 판독 불가는 "열림"이 아니라 차단으로 그린다(서버 state 그대로)', () => {
     // The Rust golden redacts the run's wall-clock trading date as `<today>` (surface_command.rs scrub).
-    const golden = JSON.parse(JSON.stringify(autoKrUnreadable).replace('"<today>"', '"2026-09-27"'));
+    const golden = JSON.parse(JSON.stringify(autoKrUnreadable).replaceAll('"<today>"', '"2026-09-27"'));
     const env = parseRuntimeAuto(envelope('ui.runtime_auto.v1', golden));
     expect(env.data.control?.state).toBe('UNREADABLE');
     expect(env.data.control?.revision).toBeNull();

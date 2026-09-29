@@ -67,6 +67,17 @@
   function maxCount(counts: { count: number }[]): number {
     return Math.max(1, ...counts.map((c) => c.count));
   }
+
+  /** Z6 날짜별 줄 — 최근 7일. */
+  const NO_TRADE_DAYS = 7;
+  /** Z6 종목별 마지막 판정 — 처음 12종목, [더 보기]로 12씩. */
+  const LATEST_STEP = 12;
+  let latestLimit = $state(LATEST_STEP);
+
+  /** 그날 수가 많은 사유 둘(0 은 빼고) — 서버 수를 고르기만 한다. */
+  function topReasons(reasons: { reason: NoTradeReason; count: number }[]): { reason: NoTradeReason; count: number }[] {
+    return reasons.filter((r) => r.count > 0).sort((a, b) => b.count - a.count).slice(0, 2);
+  }
 </script>
 
 <div class="desk" data-market={market}>
@@ -174,6 +185,18 @@
               </ul>
             {:else}
               <p class="blank">레인 — {d.candidates_blank_reason ?? '사유 미제공'}</p>
+            {/if}
+            {#if d.funnel}
+              {@const f = d.funnel}
+              <p class="side-title" use:tip={f.rule}>깔때기 — 지금 열린 후보에서 오늘 주문·체결까지</p>
+              <ol class="funnel" aria-label="후보 깔때기">
+                {#each f.stages as s (s.stage)}
+                  <li use:tip={s.blank_reason ?? (s.basis === 'TODAY' ? `시장 현지 ${f.date ?? '오늘'}` : '지금 열린 것')}>
+                    <span class="f-n tnum" class:muted={s.count === null}>{s.count ?? '—'}</span>
+                    <span class="f-name"><Term domain="runnerFunnel" code={s.stage} /></span>
+                  </li>
+                {/each}
+              </ol>
             {/if}
           </Section>
         </div>
@@ -292,6 +315,33 @@
               </ul>
               {#if nt.date !== null}
                 <button type="button" class="link" onclick={(e) => overlays.open('drawer', { type: 'runtimeNoTrade', market, reason: null }, { returnFocus: e.currentTarget })}>그날 미진입 전부 →</button>
+              {/if}
+              {#if nt.by_date.length > 1}
+                <p class="side-title">날짜별 — 기록 · 후보 · 많은 사유</p>
+                <ul class="days">
+                  {#each nt.by_date.slice(0, NO_TRADE_DAYS) as day (day.date)}
+                    <li>
+                      <span class="tnum">{day.date.slice(5)}</span>
+                      <span class="tnum">{day.total}건 · {day.candidates}종목</span>
+                      <span class="what">{#each topReasons(day.reasons) as r, j (r.reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={r.reason} /> {r.count}{/each}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if nt.by_candidate.length}
+                <p class="side-title">종목별 마지막 판정 — {nt.by_candidate_total}종목{nt.window_days ? ` · 최근 ${nt.window_days}일` : ''}</p>
+                <ul class="latest">
+                  {#each nt.by_candidate.slice(0, latestLimit) as r (r.candidate_id)}
+                    <li>
+                      <button type="button" class="link nm" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>
+                      <span class="what">{#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each}</span>
+                      <span class="sub tnum">{r.decided_at ? kstStamp(r.decided_at, now.minute) : '—'} · 판정 {r.verdicts}회{#if r.open && r.state} · 지금 <Term domain="candidateState" code={r.state} />{#if r.entry_state}({say('entryState', r.entry_state)}){/if}{:else if !r.open} · 종결{/if}</span>
+                    </li>
+                  {/each}
+                </ul>
+                {#if nt.by_candidate.length > latestLimit}
+                  <button type="button" class="chip more" onclick={() => (latestLimit += LATEST_STEP)}>더 보기 · {nt.by_candidate.length - latestLimit}종목 남음</button>
+                {/if}
               {/if}
             {:else}
               <p class="blank">미진입 — {d.candidates_blank_reason ?? '사유 미제공'}</p>
@@ -908,5 +958,73 @@
   .defects {
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .funnel {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    padding: 0;
+    margin: 6px 0 0;
+    list-style: none;
+  }
+
+  .funnel li {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .f-n {
+    font: 600 var(--fs-15) / 1.2 var(--f-mono);
+    color: var(--ink);
+  }
+
+  .f-n.muted {
+    color: var(--ink3);
+  }
+
+  .f-name {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .days,
+  .latest {
+    display: grid;
+    gap: 2px;
+    padding: 0;
+    margin: 6px 0 0;
+    list-style: none;
+    font-size: var(--fs-13);
+  }
+
+  .days li {
+    display: grid;
+    grid-template-columns: 5ch 12ch minmax(0, 1fr);
+    gap: 8px;
+    padding: 4px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .days .what,
+  .latest .what {
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .latest li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    padding: 6px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .latest .sub {
+    flex-basis: 100%;
   }
 </style>

@@ -67,9 +67,14 @@ export type InstrumentRequest =
   | { kind: 'bot'; market: RuntimeMarket; symbol: string }
   | { kind: 'quick'; market: RuntimeMarket; symbol: string };
 
-/** 차트 시간틀 — 일봉 · 5분봉 · 1분봉(분봉은 lake 적재 뒤에만 봉이 있다). */
-export const CHART_TFS = ['D1', 'M5', 'M1'] as const;
+/** 차트 시간틀 — 일봉 · 주봉 · 월봉(서버가 완료 일봉을 묶음) · 5분봉 · 1분봉(분봉은 lake 적재 뒤에만 봉이 있다). 버튼 순서도 이 순서. */
+export const CHART_TFS = ['D1', 'W1', 'MN1', 'M5', 'M1'] as const;
 export type ChartTf = (typeof CHART_TFS)[number];
+
+/** 분봉 시간틀인가(장외 세션·실시간 분봉·세션 규칙이 있는 쪽). */
+export function isIntradayTf(tf: string): boolean {
+  return tf === 'M5' || tf === 'M1';
+}
 
 export function instrumentPath(req: InstrumentRequest): string {
   const q = new URLSearchParams({ market: req.market, symbol: req.symbol });
@@ -79,8 +84,8 @@ export function instrumentPath(req: InstrumentRequest): string {
       return `/api/v1/instrument?${q}`;
     case 'chart':
       if (req.tf && req.tf !== 'D1') q.set('tf', req.tf);
-      // 분봉 = 수집기 캐시의 장외 세션(프리·애프터·주간거래)까지(서버 `ext=1`). 일봉은 늘 정규장.
-      if (req.tf && req.tf !== 'D1' && req.ext) q.set('ext', '1');
+      // 분봉 = 수집기 캐시의 장외 세션(프리·애프터·주간거래)까지(서버 `ext=1`). 일·주·월봉은 늘 정규장.
+      if (req.tf && isIntradayTf(req.tf) && req.ext) q.set('ext', '1');
       return `/api/v1/instrument/chart?${q}`;
     case 'bot':
       return `/api/v1/runtime/instrument?${q}`;
@@ -832,8 +837,14 @@ export interface ChartData {
   row_ts: number[] | null;
   /** 분봉 행마다 원천(LAKE · LIVE). */
   row_sources: string[] | null;
-  /** 마지막 분봉이 아직 형성 중인가. */
+  /** 마지막 봉이 아직 형성 중인가(분봉 · 기간이 끝나지 않은 주봉·월봉). */
   forming_last: boolean;
+  /** 주봉·월봉의 묶기 규칙(서버 문장) — 일봉·분봉은 null. */
+  rollup_rule: string | null;
+  /** 주봉·월봉 행마다 묶인 세션 수 — 일봉·분봉은 null. */
+  bar_sessions: number[] | null;
+  /** 주봉·월봉 행마다 그 기간의 마지막 거래일 — 일봉·분봉은 null. */
+  bar_last_trade_date: string[] | null;
   /** 서버가 적은 세션 규칙 한 줄(출처 메모). */
   session_rule: string | null;
   /** 차트 경로의 겹침 값 — P-01 미니 차트·옛 서버면 null. */
@@ -919,6 +930,9 @@ function parseChartBase(o: Obj, path: string): ChartData {
       row_ts: opt(o, 'row_ts') === null ? null : list(opt(o, 'row_ts'), `${path}.row_ts`, (v, p) => num(v, p)),
       row_sources: opt(o, 'row_sources') === null ? null : list(opt(o, 'row_sources'), `${path}.row_sources`, (v, p) => str(v, p)),
       forming_last: opt(o, 'forming_last') === true,
+      rollup_rule: strOrNull(opt(o, 'rollup_rule'), `${path}.rollup_rule`),
+      bar_sessions: opt(o, 'bar_sessions') === null ? null : list(opt(o, 'bar_sessions'), `${path}.bar_sessions`, (v, p) => num(v, p)),
+      bar_last_trade_date: opt(o, 'bar_last_trade_date') === null ? null : list(opt(o, 'bar_last_trade_date'), `${path}.bar_last_trade_date`, (v, p) => date(v, p)),
       session_rule: strOrNull(opt(o, 'session_rule'), `${path}.session_rule`),
       overlays: null,
     };

@@ -566,13 +566,68 @@ export interface Lanes {
   closed_total: number;
 }
 
+/** 후보마다 창 안의 마지막 미진입 판정(서버가 후보별로 묶음). */
+export interface NoTradeLatest extends NoTradeRow {
+  /** 창 안에서 이 후보가 받은 미진입 판정 수. */
+  verdicts: number;
+  first_decided_at: string | null;
+  /** 후보가 아직 열려 있나 — 열려 있으면 지금 상태·진입 상태. */
+  open: boolean;
+  state: CandidateState | null;
+  entry_state: EntryStateCode | null;
+}
+
 export interface NoTradeBlock {
   dates: { date: string; total: number }[];
   date: string | null;
   counts: { reason: NoTradeReason; count: number }[];
   total: number;
   recent: NoTradeRow[];
+  /** 날짜마다 기록 수 · 후보 수 · 사유별 수(새 날짜 먼저) — 옛 서버는 빈 목록. */
+  by_date: { date: string; total: number; candidates: number; reasons: { reason: NoTradeReason; count: number }[] }[];
+  /** 후보별 마지막 판정(최근 판정 먼저) — 옛 서버는 빈 목록. */
+  by_candidate: NoTradeLatest[];
+  by_candidate_total: number;
+  window_days: number | null;
   blank_reason: string | null;
+}
+
+export const FUNNEL_STAGES = ['CANDIDATES', 'SCENARIO_READY', 'ARMED', 'TRIGGERED', 'ORDERS_WAITING', 'ORDERS_TODAY', 'FILLS_TODAY'] as const;
+export type FunnelStage = (typeof FUNNEL_STAGES)[number];
+
+/** 후보 깔때기(§16) — 단계마다 수와 기준(OPEN_NOW 지금 열린 것 · TODAY 시장 현지 오늘). 사실이 없으면 수 null + 사유. */
+export interface Funnel {
+  date: string | null;
+  stages: { stage: FunnelStage; count: number | null; basis: 'OPEN_NOW' | 'TODAY'; blank_reason: string | null }[];
+  rule: string;
+}
+
+function parseFunnel(value: unknown, path: string): Funnel | null {
+  return nullableObj(value, path, (o, p) => ({
+    date: dateOrNull(has(o, 'date', p), `${p}.date`),
+    stages: list(has(o, 'stages', p), `${p}.stages`, (s, sp) => {
+      const so = obj(s, sp);
+      return {
+        stage: oneOf(has(so, 'stage', sp), `${sp}.stage`, FUNNEL_STAGES),
+        count: numOrNull(has(so, 'count', sp), `${sp}.count`),
+        basis: oneOf(has(so, 'basis', sp), `${sp}.basis`, ['OPEN_NOW', 'TODAY'] as const),
+        blank_reason: strOrNull(has(so, 'blank_reason', sp), `${sp}.blank_reason`),
+      };
+    }),
+    rule: str(has(o, 'rule', p), `${p}.rule`),
+  }));
+}
+
+function parseNoTradeLatest(value: unknown, path: string): NoTradeLatest {
+  const o = obj(value, path);
+  return {
+    ...parseNoTradeRow(o, path),
+    verdicts: num(has(o, 'verdicts', path), `${path}.verdicts`),
+    first_decided_at: timeOrNull(has(o, 'first_decided_at', path), `${path}.first_decided_at`),
+    open: has(o, 'open', path) === true,
+    state: oneOfOrNull(has(o, 'state', path), `${path}.state`, CANDIDATE_STATES),
+    entry_state: oneOfOrNull(has(o, 'entry_state', path), `${path}.entry_state`, ENTRY_STATES),
+  };
 }
 
 export interface TapeRun {
@@ -597,6 +652,8 @@ export interface RuntimeAutoData {
   no_trade: NoTradeBlock | null;
   candidates_blank_reason: string | null;
   unattributed: { count: number; instruments: string[] };
+  /** 후보 깔때기 — 옛 서버는 null. */
+  funnel: Funnel | null;
   positions: PositionRow[] | null;
   /** 이 시장 계좌의 평가 NAV(러너 표시 평가). */
   valuation: AccountValuation | null;
@@ -661,6 +718,24 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
     }),
     total: num(has(n, 'total', p), `${p}.total`),
     recent: lenientList(has(n, 'recent', p), `${p}.recent`, parseNoTradeRow, defects, looseId('candidate_id')),
+    by_date:
+      opt(n, 'by_date') === null
+        ? []
+        : list(opt(n, 'by_date'), `${p}.by_date`, (d, dp) => {
+            const dO = obj(d, dp);
+            return {
+              date: date(has(dO, 'date', dp), `${dp}.date`),
+              total: num(has(dO, 'total', dp), `${dp}.total`),
+              candidates: num(has(dO, 'candidates', dp), `${dp}.candidates`),
+              reasons: list(has(dO, 'reasons', dp), `${dp}.reasons`, (c, cp) => {
+                const co = obj(c, cp);
+                return { reason: oneOf(has(co, 'reason', cp), `${cp}.reason`, NO_TRADE_REASONS), count: num(has(co, 'count', cp), `${cp}.count`) };
+              }),
+            };
+          }),
+    by_candidate: opt(n, 'by_candidate') === null ? [] : lenientList(opt(n, 'by_candidate'), `${p}.by_candidate`, parseNoTradeLatest, defects, looseId('candidate_id')),
+    by_candidate_total: numOrNull(opt(n, 'by_candidate_total'), `${p}.by_candidate_total`) ?? 0,
+    window_days: numOrNull(opt(n, 'window_days'), `${p}.window_days`),
     blank_reason: blankReasonRequired(n, p),
   }));
   const unattributed = obj(has(o, 'unattributed', path), `${path}.unattributed`);
@@ -679,6 +754,7 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
       count: num(has(unattributed, 'count', `${path}.unattributed`), `${path}.unattributed.count`),
       instruments: strList(has(unattributed, 'instruments', `${path}.unattributed`), `${path}.unattributed.instruments`),
     },
+    funnel: parseFunnel(opt(o, 'funnel'), `${path}.funnel`),
     positions: rowsOrNull(o, 'positions', path, parsePositionRow, defects, cuts, 'position_id'),
     valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
     closed_positions: numOrNull(has(o, 'closed_positions', path), `${path}.closed_positions`),

@@ -93,9 +93,13 @@
     return `기준가 = ${what}${ref.as_of ? ` · ${kstStamp(ref.as_of, now.minute)}` : ''}`;
   }
 
+  const BASIS_WORD: Record<string, string> = { EXPORT_MARK: '스캔 내보내기 시세', RUNNER_MARK: '러너 기준가', LAST_DAILY_CLOSE: '직전 완료 일봉 종가' };
+
   function curTip(row: ScanRow): string | null {
     if (row.current_price === null) return row.blank_reason ?? '현재가 없음';
-    return row.current_price_asof ? `현재가 기준 ${kstStamp(row.current_price_asof, now.minute)}` : null;
+    const basis = row.current_price_basis ? BASIS_WORD[row.current_price_basis] : null;
+    const when = row.current_price_asof ? kstStamp(row.current_price_asof, now.minute) : row.current_price_date;
+    return [basis, when].filter(Boolean).join(' · ') || null;
   }
 </script>
 

@@ -7,7 +7,7 @@
    * 서버를 다시 묻는다(묶기는 서버 일). 분봉은 장외 세션(프리·애프터·주간거래)을 넣을지 고르고, 그 구간은 배경을 칠한다.
    * 미장은 TradingView 위젯을 보조 차트로 볼 수 있다(자체 데이터 — 출처 줄에 명시).
    */
-  import type { ChartEnvelope, ChartTf } from '../../data/instrument';
+  import { CHART_TFS, isIntradayTf, type ChartEnvelope, type ChartTf } from '../../data/instrument';
   import { desk } from '../../data/client.svelte';
   import { SESSION_LABEL, type Session } from '../../data/live';
   import type { FetchError } from '../../data/protocol';
@@ -106,7 +106,16 @@
   const VENUE_LABEL: Record<string, string> = { J: 'KRX', UN: '통합(KRX+NXT)', NX: 'NXT', NAS: '나스닥', NYS: 'NYSE', AMS: 'AMEX', BAQ: '주간거래', BAY: '주간거래', BAA: '주간거래' };
   const TIER_LABEL: Record<string, string> = { WS: '실시간 소켓', REST: 'REST 2초', NONE: '대기' };
   const ov = $derived(data?.overlays ?? null);
-  const shownTfs = $derived((data?.timeframes ?? []).filter((t) => t.tf === 'D1' || t.tf === 'M5' || t.tf === 'M1'));
+  const shownTfs = $derived(
+    (data?.timeframes ?? [])
+      .filter((t) => (CHART_TFS as readonly string[]).includes(t.tf))
+      .sort((a, b) => CHART_TFS.indexOf(a.tf as ChartTf) - CHART_TFS.indexOf(b.tf as ChartTf)),
+  );
+  const intraday = $derived(data ? isIntradayTf(data.tf) : false);
+  /** 이동평균 창의 단위(범례) — 봉 한 개가 무엇인지. */
+  const MA_UNIT: Record<string, string> = { D1: '일', W1: '주', MN1: '개월', M5: '봉', M1: '봉' };
+  /** TradingView 위젯 간격. */
+  const TV_INTERVAL: Record<string, string> = { D1: 'D', W1: 'W', MN1: 'M', M5: '5', M1: '1' };
 
   const TOGGLES: { key: keyof OverlayShow; label: string }[] = [
     { key: 'ma', label: '이동평균' },
@@ -143,7 +152,13 @@
   const sourceLines = $derived(
     data
       ? [
-          data.tf === 'D1' ? `lake 완료 일봉 ${data.bar_count}봉` : `lake·수집기 캐시 ${data.tf} 봉 ${data.bar_count}개`,
+          data.tf === 'D1'
+            ? `lake 완료 일봉 ${data.bar_count}봉`
+            : data.rollup_rule
+              ? `lake 완료 일봉을 묶은 ${TF_LABEL[data.tf] ?? data.tf} ${data.bar_count}개`
+              : `lake·수집기 캐시 ${TF_LABEL[data.tf] ?? data.tf} ${data.bar_count}개`,
+          data.rollup_rule,
+          data.forming_last && data.rollup_rule ? `마지막 봉은 기간이 끝나지 않음(${data.bar_sessions?.at(-1) ?? '—'}세션까지)` : null,
           view && view.appended ? `실시간 덧붙임 ${view.appended}봉(수집기 캐시)` : null,
           data.session_rule,
           data.last_trade_date ? `마지막 거래일 ${data.last_trade_date}` : null,
@@ -166,14 +181,14 @@
             class="tf"
             class:on={t.tf === tf}
             aria-pressed={t.tf === tf}
-            use:tip={t.tf !== 'D1' && !t.available ? t.blank_reason : null}
+            use:tip={!t.available ? t.blank_reason : null}
             onclick={() => ontf?.(t.tf as ChartTf)}
           >
             {TF_LABEL[t.tf] ?? t.tf}
           </button>
         {/each}
       </div>
-      {#if data.tf !== 'D1' && !tvMode}
+      {#if intraday && !tvMode}
         <button type="button" class="tf" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(수집기가 이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
       {/if}
       {#if data.market === 'US'}
@@ -214,7 +229,7 @@
       <p class="live dim">실시간 보기 불가 — {desk.liveError.message}</p>
     {/if}
     {#if tvMode}
-      <TradingViewChart symbol={data.symbol} listing={live?.listing ?? null} interval={data.tf === 'D1' ? 'D' : data.tf === 'M5' ? '5' : '1'} {height} />
+      <TradingViewChart symbol={data.symbol} listing={live?.listing ?? null} interval={TV_INTERVAL[data.tf] ?? 'D'} {height} />
     {:else if view && view.bars.length}
       <CandleChart
         bars={view.bars}
@@ -235,7 +250,7 @@
       />
       <p class="legend">
         {#if show.ma && ov}
-          {#each ov.ma as m (m.window)}<span class="lg"><i style:background={MA_COLORS[m.window] ?? 'var(--ink2)'}></i>{m.window}일</span>{/each}
+          {#each ov.ma as m (m.window)}<span class="lg"><i style:background={MA_COLORS[m.window] ?? 'var(--ink2)'}></i>{m.window}{MA_UNIT[data.tf] ?? '봉'}</span>{/each}
         {/if}
         {#if show.bollinger}<span class="lg"><i class="dash"></i>볼린저 20·2σ</span>{/if}
         {#if show.profile && ov?.volume_profile}<span class="lg"><i class="box"></i>매물대 최근 {ov.volume_profile.bars_used}봉</span>{/if}

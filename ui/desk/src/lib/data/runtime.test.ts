@@ -188,6 +188,24 @@ describe('화면 계산 — 표기와 배치만', () => {
     expect(s.filter((x) => x.terminal)).toHaveLength(6);
   });
 
+  it('미진입 = 후보별 마지막 판정 · 날짜별 사유 수, 깔때기 = 서버 단계·기준 그대로(2026-09-29)', () => {
+    const d = parseRuntimeAuto(raw('runtimeAutoKr')).data;
+    const nt = d.no_trade;
+    if (!nt) throw new Error('no_trade');
+    expect(nt.by_candidate.map((r) => [r.symbol, r.reasons, r.verdicts, r.open, r.state])).toEqual([['005930', ['ENTRY_NOT_TRIGGERED'], 1, true, 'SCENARIO_READY']]);
+    expect(nt.by_date[0].reasons.filter((r) => r.count > 0)).toEqual([{ reason: 'ENTRY_NOT_TRIGGERED', count: 1 }]);
+    expect(nt.window_days).toBe(32);
+    expect(d.funnel?.stages.map((s) => [s.stage, s.basis])).toEqual([
+      ['CANDIDATES', 'OPEN_NOW'],
+      ['SCENARIO_READY', 'OPEN_NOW'],
+      ['ARMED', 'OPEN_NOW'],
+      ['TRIGGERED', 'OPEN_NOW'],
+      ['ORDERS_WAITING', 'OPEN_NOW'],
+      ['ORDERS_TODAY', 'TODAY'],
+      ['FILLS_TODAY', 'TODAY'],
+    ]);
+  });
+
   it('가격 사다리 = 포지션이 가진 가격만, 위치는 최소·최대 사이 비율', () => {
     const p = parseRuntimeAuto(raw('runtimeAutoKr')).data.positions?.[0];
     if (!p) throw new Error('position');

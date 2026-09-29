@@ -73,6 +73,7 @@ export type Domain =
   | 'rejection'
   | 'gate'
   | 'funnelStage'
+  | 'runnerFunnel'
   | 'thesisState'
   | 'invalidationCode'
   | 'watchAction'
@@ -1065,6 +1066,16 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     VOLUME_MONEY_SURGE: '거래대금 급증',
     CLOSE_STRONG: '강한 종가',
     FUND_QUALITY_STRONG: '재무 품질 강함',
+  },
+  // §16 러너 후보 깔때기(ui.runtime_auto.v1 funnel.stages[].stage) — 2026-09-29.
+  runnerFunnel: {
+    CANDIDATES: '열린 후보',
+    SCENARIO_READY: '시나리오 준비',
+    ARMED: '진입 조건 대기 이후',
+    TRIGGERED: '진입 신호 이후',
+    ORDERS_WAITING: '주문 대기',
+    ORDERS_TODAY: '오늘 주문',
+    FILLS_TODAY: '오늘 체결',
   },
   funnelStage: {
     UNIVERSE: '유니버스',
