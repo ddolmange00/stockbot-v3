@@ -277,7 +277,7 @@ pub fn main_for(kind: ServiceKind) -> ExitCode {
             );
             // A composition refusal carries the kernels' own host-authored
             // diagnostic (`detail`); the code alone names no stage.
-            if matches!(error, HostError::Composition(_)) {
+            if matches!(error, HostError::Composition(_) | HostError::Lifecycle(_)) {
                 eprintln!(
                     "{}",
                     serde_json::json!({
@@ -421,6 +421,10 @@ fn detail(error: &HostError) -> String {
     match error {
         HostError::Contract(reason) => (*reason).to_owned(),
         HostError::Composition(message) => message.clone(),
+        // The lifecycle kernel's refusals are its own sentences about its own state (a
+        // transition, a field of its own record); 2026-09-29 three boots died on the bare
+        // code with nothing to tell them apart.
+        HostError::Lifecycle(error) => error.to_string(),
         other => code(other).to_owned(),
     }
 }
