@@ -6,10 +6,10 @@
 //!
 //! Facts enter exactly as an adapter's would (`enqueue` + `drain`), and every
 //! drained view feeds a `BarStore` that reads its `D1`/`W1` lanes against the
-//! boot calendar (`calendar_handle`) — the path the scan reads. A route's first
-//! fact is never served (fault-profile hysteresis 2, `tests/scan.rs`), so the
-//! comparisons below start at each route's second bar and count the first
-//! through the capability's observations.
+//! boot calendar (`calendar_handle`) — the path the scan reads. A derived
+//! route is served from its first clean bar (`truth.rs` `derived_lane_profile`;
+//! the provider's fault-profile hysteresis 2 is its source route's), so the
+//! comparisons below start at each route's first bar.
 //!
 //! What this file proves:
 //!
@@ -490,17 +490,17 @@ fn the_derived_bars_are_the_offline_resample_of_the_tape() {
     );
     assert_eq!(quarters.len(), 4);
 
-    // The first bar of each route is not served (hysteresis 2); every other
-    // one reached the store exactly as the offline kernel builds it.
+    // A derived route is served from its first bar: every one reached the
+    // store exactly as the offline kernel builds it…
     assert_eq!(
-        world.bars.bars(INSTRUMENT, Timeframe::M15, 3),
-        Ok(&quarters[1..])
+        world.bars.bars(INSTRUMENT, Timeframe::M15, 4),
+        Ok(&quarters[..])
     );
     assert_eq!(
-        world.bars.bars(INSTRUMENT, Timeframe::M1, 15),
-        Ok(&minutes[1..])
+        world.bars.bars(INSTRUMENT, Timeframe::M1, 16),
+        Ok(&minutes[..])
     );
-    // …and the first one was emitted all the same: common truth counted it.
+    // …and common truth counted each.
     let last = world.views.last().expect("views").clone();
     assert_eq!(observations(&last, "OHLCV.M15"), 4);
     assert_eq!(observations(&last, "OHLCV.M1"), 16);
@@ -785,10 +785,11 @@ fn daily_and_weekly_bars_appear_only_after_the_session_close() {
         }
     }
     let daily = world.seen("OHLCV.D1");
-    // 06-01's bar was the route's first (not served); every later day but the
-    // last (still forming) is here, at its completion, never 06-03.
+    // Every day but the last (still forming) is here, at its completion,
+    // never 06-03 — 06-01's too: a derived route is served from its first
+    // bar.
     let ends: Vec<i64> = daily.keys().map(|(end, _)| *end).collect();
-    let expected: Vec<i64> = days[1..days.len() - 1]
+    let expected: Vec<i64> = days[..days.len() - 1]
         .iter()
         .map(|day| close(day))
         .collect();
@@ -804,11 +805,11 @@ fn daily_and_weekly_bars_appear_only_after_the_session_close() {
     assert_eq!(tuesday.available_at_ns, kst("2026-06-04", 9, 0, 6));
     let held = world
         .bars
-        .bars(INSTRUMENT, Timeframe::D1, 8)
-        .expect("eight days");
+        .bars(INSTRUMENT, Timeframe::D1, 9)
+        .expect("nine days");
     assert_eq!(
         held[0].ts_ns(),
-        kst("2026-06-02", 9, 0, 0),
+        kst("2026-06-01", 9, 0, 0),
         "stored at the open"
     );
 
@@ -956,7 +957,7 @@ fn an_unreadable_source_bar_faults_the_derived_routes() {
     ];
     for (label, breaks, refusal) in cases {
         let mut world = World::new(&[Timeframe::M1, Timeframe::M15]);
-        // Warm both derived routes past their first (unserved) bar.
+        // Warm both derived routes: each served from its first bar.
         for fact in tape(2) {
             world.feed(fact);
         }
@@ -1137,7 +1138,7 @@ fn a_session_close_releases_the_last_second_and_closes_the_day() {
     assert_eq!(quarter.ingested_at_ns, close_applied("2026-06-01"));
     assert_eq!(quarter.revision, 0);
 
-    // Day two: the daily route's second bar is served, at the close.
+    // Day two: the daily bar is served at the close.
     session_day(&mut world, "2026-06-02", 1);
     let day_end = kst("2026-06-02", 15, 30, 0);
     assert!(!world.seen("OHLCV.D1").contains_key(&(day_end, 0)));
@@ -1375,8 +1376,8 @@ const KR_HOURS: [(u32, u32, u32); 6] = [
 ];
 
 /// A KR day for the `H1` lane: a print in [09:00, 10:00), [10:00, 11:00) and
-/// [11:00, 12:00) — each after the first closing the hour before it, so the
-/// route's first (unserved) bar is behind — then three in [15:00, 16:00): at
+/// [11:00, 12:00) — each after the first closing the hour before it — then
+/// three in [15:00, 16:00): at
 /// 15:05:00, at 15:19:59, the continuous session's last second, and at
 /// 15:25:00 in the closing auction. `RegularOnly` keeps the auction print out
 /// of every bar; as the tape it is, it witnesses time and cuts nothing.
@@ -1448,10 +1449,19 @@ fn a_kr_hour_running_past_the_close_is_cut_at_the_close() {
     let hours = world.seen("OHLCV.H1");
     assert_eq!(
         hours.keys().copied().collect::<Vec<_>>(),
-        vec![(kst(day, 11, 0, 0), 0), (kst(day, 12, 0, 0), 0), (close, 0)],
-        "[09:00, 10:00) was the route's first bar; two on the grid, then the cut"
+        vec![
+            (kst(day, 10, 0, 0), 0),
+            (kst(day, 11, 0, 0), 0),
+            (kst(day, 12, 0, 0), 0),
+            (close, 0)
+        ],
+        "three on the grid — [09:00, 10:00), the route's first, served — then the cut"
     );
-    for key in [(kst(day, 11, 0, 0), 0), (kst(day, 12, 0, 0), 0)] {
+    for key in [
+        (kst(day, 10, 0, 0), 0),
+        (kst(day, 11, 0, 0), 0),
+        (kst(day, 12, 0, 0), 0),
+    ] {
         assert!(hours[&key].flags.is_empty(), "{key:?} ends on its own grid");
     }
     let cut = &hours[&(close, 0)];
@@ -1579,10 +1589,14 @@ fn a_us_hour_running_past_the_close_is_cut_at_the_close() {
         assert!(stored.provenance.session_truncated, "{day}");
         closes.push(close);
     }
-    // Every other hour of both days ends on its own grid, unflagged — two a
-    // day, after the route's first (unserved) one.
+    // Every other hour of both days ends on its own grid, unflagged — three
+    // on 06-02 (the route's first, [09:30, 10:30), served), two on 11-27.
     let hours = world.seen("OHLCV.H1");
-    assert_eq!(hours.len(), 6, "two on the grid and one cut, each day");
+    assert_eq!(
+        hours.len(),
+        7,
+        "three and two on the grid, one cut each day"
+    );
     for ((end, _), fact) in hours {
         assert_eq!(fact.flags.is_empty(), !closes.contains(&end), "{end}");
     }
@@ -1615,6 +1629,7 @@ fn an_hour_the_policy_can_still_fill_is_not_cut() {
     assert_eq!(
         hours.keys().copied().collect::<Vec<_>>(),
         vec![
+            (kst(day, 10, 0, 0), 0),
             (kst(day, 11, 0, 0), 0),
             (kst(day, 12, 0, 0), 0),
             (kst(day, 16, 0, 0), 0)
@@ -1743,8 +1758,9 @@ fn the_minute_tape_rolls_into_m15_closing_on_its_last_minute() {
             .keys()
             .map(|(occurred, _)| *occurred)
             .collect::<Vec<_>>(),
-        [open + 30 * MINUTE, open + 45 * MINUTE],
-        "the third quarter closed on its own last minute (the route's first          fact is counted, not served: hysteresis 2)"
+        [open + 15 * MINUTE, open + 30 * MINUTE, open + 45 * MINUTE],
+        "the third quarter closed on its own last minute (a derived route is served from its \
+         first fact)"
     );
     let last = world.views.last().expect("views").clone();
     assert_eq!(observations(&last, "OHLCV.M15"), 3);
@@ -1789,7 +1805,7 @@ fn the_minute_tape_rolls_into_m15_closing_on_its_last_minute() {
     for (index, quarter) in quarters.values().enumerate() {
         assert_eq!(
             bar_of(quarter, quarter.occurred_at_ns - 15 * MINUTE),
-            offline[index + 1]
+            offline[index]
         );
     }
 }

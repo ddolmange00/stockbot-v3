@@ -346,7 +346,14 @@ impl RuntimeComposition {
     /// declared timeframe. A lane that refuses a source is a row-scoped fault
     /// on each derived route it leaves uncorrected (`PARTIAL_BATCH` for a
     /// correction past the lane's window or a day the calendar does not know,
-    /// `MALFORMED` otherwise), never a silent skip.
+    /// `MALFORMED` otherwise), never a silent skip. A derived route's lane is
+    /// served from its first clean bar on (and after a fault, from the next
+    /// clean one), as a derived fact's is ([`derived_lane_profile`]): the
+    /// provider's clean streak is the source route's to prove, and a streak
+    /// counted in derived bars is counted in hours — 2026-09-29, `KIS_WS`
+    /// hysteresis 3: no KR `OHLCV.H1` was served before 12:00 (its third bar),
+    /// and one late print resetting the streak held a US `H1` from being
+    /// served all session.
     ///
     /// `timeframes` is the caller's — the bar capabilities the active packages
     /// declare; nothing else is derived, and a composition that never calls
@@ -491,6 +498,7 @@ impl RuntimeComposition {
                 "no {source_bars} binding to derive bars from"
             )));
         }
+        self.derived_profile = Some(derived_lane_profile(&self.boot.profile)?);
         self.bar_lanes = Some(DerivedBars {
             spec,
             sources: MarketId::ALL
@@ -720,8 +728,18 @@ impl RuntimeComposition {
         let key = (route.to_string(), instrument.to_string());
         if !self.truth.lanes.contains_key(&key) {
             let binding = self.binding(route)?;
-            let profile = match (&self.derived_facts, &self.derived_profile) {
-                (Some(routes), Some(derived)) if routes.contains_key(route) => derived.clone(),
+            // A derived fact's route and a derived bar lane's are served from
+            // their first clean fact ([`derived_lane_profile`]).
+            let derived = self
+                .derived_facts
+                .as_ref()
+                .is_some_and(|routes| routes.contains_key(route))
+                || self
+                    .bar_lanes
+                    .as_ref()
+                    .is_some_and(|lanes| lanes.derived.contains(route));
+            let profile = match &self.derived_profile {
+                Some(profile) if derived => profile.clone(),
                 _ => self.boot.profile.clone(),
             };
             let health = Orchestrator::new(
@@ -1738,7 +1756,8 @@ fn contract(reason: impl Into<String>) -> CompositionError {
 }
 
 /// The profile a derived route's lane is built with
-/// ([`RuntimeComposition::with_derived_facts`]): every provider's declared
+/// ([`RuntimeComposition::with_derived_facts`], and the bar lanes' routes,
+/// [`RuntimeComposition::with_bar_lanes_by_market`]): every provider's declared
 /// fault outcomes and resync rule unchanged, and one clean fact to be served
 /// (`hysteresis_n` 1). A derived route has no transport of its own to prove:
 /// its facts are computed from inputs that were served by lanes that proved
