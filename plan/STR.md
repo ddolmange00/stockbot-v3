@@ -26,6 +26,12 @@
   - 40 D: 사다리 leg 는 `OrderKind::Limit` + 유효 창(트리거 밴드·시간) 밖이면 회수(`STRATEGY.md` §14 호가 기반 지정가), 미체결 leg 는 `PENDING/UNKNOWN` 원장.
   - 70: net-R 분모 = 진입 시점 planned loss 로 단일화(재앵커는 별도 지표).
 - [ ] STR-14 `[100·C]` 잔여: US 사이징도 `final_size_multiplier` 경유 · ACCUMULATE 는 별도 계약(§7-2 매수 계획, grade×regime 2축만) · rr 축 `min_rr_swing` 3.0 뒤라 거의 미발화. market_band·loss_streak 는 STR-22.
+- [ ] STR-23 `[100·C]` ACCUMULATE(꿀종목) 실가동 막힘 4건 — **대표님 결정 대기**(2026-09-29 실측: `ACC_HIDDEN_GEM` 배포 revision 1 ACTIVE 이나 후보 0; acc_inputs 첫 생산 KR 2,638·US 135, 스냅샷 평가 KR 241종목 전부 C·A 0, US 확정 0).
+  - ① 발견 규칙 없음: 패키지에 `discovery.policy_ref` 부재 → 후보 미생성. 안 (가) 매일 acc_inputs 수집 뒤 전 종목 등급, A = 후보·B = 관찰 (나) SWING 승격만. **추천 (가)** — §7-2 편입 자격이 "A 또는 승격" 두 경로.
+  - ② 필수 입력 `PROMOTION.SWING_TO_ACCUMULATE` 생산자 없음 → 항상 NOT_READY. 안 (가) 승격 입력을 A 직접 경로에서는 선택 입력으로 (나) 승격 생산자 먼저(§7-3: TP1 +1R ∧ HIDDEN_GEM ≥ 3 ∧ 시장 방향 게이트). **추천 (가) 먼저, (나)는 SWING 체결이 생긴 뒤.**
+  - ③ W1 200봉 요구 vs 이력 약 69주(2025-06~). 안 (가) 패키지 요구를 §3-2 ④(완료 일봉: SMA50/150/200·252일 고가·8주 박스)에 맞춤 (나) 주봉 4년 백필. **추천 (가)** — W1 200 요구의 출처는 코드 재확인 필요.
+  - ④ 조건 ② 소외의 "외국인·기관 합산 보유율" 원천 없음 → A 등급 원천 불가. 안 (가) "최근 6개월 리포트 0건 ∧ 외국인 보유율 하위 절반"으로 규칙 변경(STRATEGY §3-2 개정, 승인 필요) (나) 기관 보유율 원천 확보 (다) 유지. **추천 (가)**; US 는 13F(최대 45일 지연) 검토.
+  - 결정 뒤: ①②③ 코드·패키지 수정 → Shadow 에서 KR A 등급 수·후보·트랜치 계획 실측 보고. 실거래 여부는 별도 결정.
   - 30 C: `CapitalPolicy` 에서 SWING = `RISK_BASED`, ACCUMULATE = `TARGET_WEIGHT`(12 tranche 균등, `STRATEGY.md` §7-2) 로 선언.
   - 40 D: runtime 이 `CapitalRequest` 인스턴스 생성 — 곱수 5축(§5-3)은 SWING 만, ACCUMULATE 는 grade×regime 2축.
 - [ ] STR-16 `[100·C]` 잔여: US `trading_days_held` 미주입(보유 상한 US 미발화) · §7-3 승격 조건 입력이 `ManageContext` 에 없어 60일 초과 시 기본 청산 · `decide_scenario_verdict` 큐 상태 전이 미소비.
