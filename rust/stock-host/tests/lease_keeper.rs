@@ -91,7 +91,15 @@ impl Temp {
 }
 impl Drop for Temp {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        // A dropped service stops its keeper without joining it, and on Windows
+        // the keeper's connection keeps `runtime.sqlite` open until its thread
+        // ends: retry briefly instead of leaving the directory behind.
+        for _ in 0..40 {
+            if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
