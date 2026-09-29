@@ -932,8 +932,11 @@ impl Collector {
                 include_nxt: false,
                 ..HotConfig::kr()
             },
+            // No `R` day-market feed: no prints inside the session window (see
+            // `HotConfig::include_day_market`).
             MarketId::Us => HotConfig {
                 include_quote: self.options.quotes,
+                include_day_market: false,
                 ..HotConfig::us(self.options.us_venues.clone())
             },
         }

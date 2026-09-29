@@ -150,6 +150,13 @@ pub struct HotConfig {
     /// KR instrument's liveness is not observable from KRX alone, but they are
     /// **not** merged into a KRX bar (see [`crate::pipeline`]).
     pub include_nxt: bool,
+    /// Also hold a US instrument's `R` day-market trade feed (`R<venue><symbol>`).
+    ///
+    /// The day market trades while the US regular session is closed, so inside the
+    /// collector's session window it carries no prints; the runner's collector turns it off
+    /// and a US instrument costs one feed less (owner decision 2026-09-29: 13 → 20 instruments
+    /// with the book on). The desk's day-market view reads it through the live view instead.
+    pub include_day_market: bool,
     /// Also hold the book: `H0STASP0` (KRX, ten levels) or `HDFSASP0` (US, level 1).
     pub include_quote: bool,
     /// Venue per US instrument, keyed by the **provider ticker**. A US
@@ -175,6 +182,7 @@ impl HotConfig {
         HotConfig {
             market: MarketId::Kr,
             include_nxt: true,
+            include_day_market: false,
             include_quote: false,
             us_venues: BTreeMap::new(),
             provider_id: PROVIDER_ID.to_string(),
@@ -190,6 +198,7 @@ impl HotConfig {
         HotConfig {
             market: MarketId::Us,
             include_nxt: false,
+            include_day_market: true,
             include_quote: false,
             us_venues,
             provider_id: PROVIDER_ID.to_string(),
@@ -328,10 +337,13 @@ impl HotConfig {
                     }
                 })?;
                 let realtime_key = format!("D{}{code}", venue.realtime_code());
-                let mut out = vec![
-                    Subscription::new(TR_OVERSEAS_TRADE, &realtime_key)?,
-                    Subscription::new(TR_OVERSEAS_TRADE, format!("R{}{code}", venue.day_code()))?,
-                ];
+                let mut out = vec![Subscription::new(TR_OVERSEAS_TRADE, &realtime_key)?];
+                if self.include_day_market {
+                    out.push(Subscription::new(
+                        TR_OVERSEAS_TRADE,
+                        format!("R{}{code}", venue.day_code()),
+                    )?);
+                }
                 if self.include_quote {
                     out.push(Subscription::new(TR_OVERSEAS_QUOTE, &realtime_key)?);
                 }

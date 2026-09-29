@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use stock_domain::instrument::InstrumentId;
 use stock_feed::alloc::{Demand, DemandReason, KIS_WS_SUBSCRIPTION_CAP_DEFAULT};
 use stock_stream::hot::{
-    HotConfig, HotSet, TR_KRX_QUOTE, TR_KRX_TRADE, TR_NXT_TRADE, TR_OVERSEAS_TRADE, UsVenue,
+    HotConfig, HotSet, TR_KRX_QUOTE, TR_KRX_TRADE, TR_NXT_TRADE, TR_OVERSEAS_QUOTE,
+    TR_OVERSEAS_TRADE, UsVenue,
 };
 use stock_stream::session::Subscription;
 
@@ -854,4 +855,36 @@ fn urgency_picks_the_nearest_triggers_and_hysteresis_limits_the_swaps() {
         (fifo_held[0].as_str(), fifo_held[19].as_str()),
         ("000100", "000119")
     );
+}
+
+/// The runner's collector: no `R` day-market feed, the book on — two feeds per US instrument,
+/// so the default cap holds twenty (with `R` it held thirteen, 2026-09-28 23:15 WBD·ZS refused).
+#[test]
+fn us_without_the_day_market_is_the_regular_feed_and_its_book() {
+    let config = HotConfig {
+        include_quote: true,
+        include_day_market: false,
+        ..HotConfig::us(
+            (0..25)
+                .map(|index| (format!("SYM{index:03}"), UsVenue::Nas))
+                .collect(),
+        )
+    };
+    let mut hot =
+        HotSet::new(config, KIS_WS_SUBSCRIPTION_CAP_DEFAULT, 0).expect("allocator builds");
+    let demands: Vec<_> = (0..25)
+        .map(|index| {
+            demand(
+                &format!("SYM{index:03}"),
+                DemandReason::OpenPosition,
+                SECOND,
+            )
+        })
+        .collect();
+    let update = hot.apply(&demands, SECOND).expect("allocation succeeds");
+    let feeds = feeds(&update.targets);
+    assert_eq!(feeds.len(), 40);
+    assert!(feeds.iter().all(|f| !f.contains(":RBAQ")), "{feeds:?}");
+    assert!(feeds.contains(&format!("{TR_OVERSEAS_TRADE}:DNASSYM000")));
+    assert!(feeds.contains(&format!("{TR_OVERSEAS_QUOTE}:DNASSYM000")));
 }
