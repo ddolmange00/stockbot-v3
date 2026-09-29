@@ -61,6 +61,7 @@
 //! approximated with a sleep.
 
 use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -509,6 +510,64 @@ pub struct WriterConnection {
     token: u64,
     writer: WriterId,
     policy: LeasePolicy,
+    /// Shared with every [`LeaseKeeper`] of this connection (`RenewalTurn`).
+    turn: Arc<RenewalTurn>,
+}
+
+/// Turn-taking on the write lock between a [`WriterConnection`] and its own
+/// [`LeaseKeeper`]s, inside one process.
+///
+/// SQLite's write lock is not fair. A keeper whose `BEGIN IMMEDIATE` finds it
+/// taken sleeps in the busy handler (up to 100 ms a retry) and only wins if the
+/// lock happens to be free at the instant it wakes. A writer that runs write
+/// transactions back to back — a reconcile burst, a catch-up — frees it for
+/// microseconds between a `COMMIT` and its next `BEGIN`, so the keeper can miss
+/// every gap for longer than the self-fence (three heartbeats) and the service
+/// fences a lease nobody else could have touched (`LEASE_HEALTH_FAILED`).
+///
+/// A keeper that wants the lock raises `RenewalTurn::wanted` before its
+/// `BEGIN IMMEDIATE`; the writer's next write waits for that renewal to end
+/// (commit, refusal or busy timeout) before taking the lock again. The writer
+/// never waits inside a transaction it holds, and never longer than its busy
+/// timeout. Nothing about who may renew changes: the keeper's renewal is the
+/// same fenced check under the same lock (`renew_locked`).
+#[derive(Debug, Default)]
+struct RenewalTurn {
+    /// Keepers of this connection currently trying to renew.
+    wanted: Mutex<u32>,
+    released: Condvar,
+}
+
+impl RenewalTurn {
+    /// Announces a renewal until the returned guard is dropped.
+    fn want(&self) -> RenewalWanted<'_> {
+        *self.wanted.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        RenewalWanted(self)
+    }
+
+    /// Waits, at most `limit`, until no keeper of this connection is trying to
+    /// renew. Called by the writer before it takes the write lock.
+    fn yield_to_renewal(&self, limit: Duration) {
+        let wanted = self.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        if *wanted == 0 {
+            return;
+        }
+        let _ = self
+            .released
+            .wait_timeout_while(wanted, limit, |wanted| *wanted > 0);
+    }
+}
+
+/// A keeper's renewal in progress (`RenewalTurn::want`).
+struct RenewalWanted<'a>(&'a RenewalTurn);
+
+impl Drop for RenewalWanted<'_> {
+    fn drop(&mut self) {
+        let mut wanted = self.0.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        *wanted = wanted.saturating_sub(1);
+        drop(wanted);
+        self.0.released.notify_all();
+    }
 }
 
 impl WriterConnection {
@@ -542,12 +601,16 @@ impl WriterConnection {
     /// The token is re-read *inside* the transaction, so a takeover cannot slip
     /// between the check and the write. If the closure returns `Err`, or the
     /// token has moved, the transaction is rolled back and nothing is persisted.
+    ///
+    /// A renewal this connection's keeper is attempting goes first
+    /// (`RenewalTurn`): back-to-back writes cannot starve the heartbeat.
     pub fn write_transaction<T>(
         &mut self,
         f: impl FnOnce(&Transaction<'_>) -> Result<T, DomainError>,
     ) -> Result<T, DomainError> {
         let writer = self.writer;
         let token = self.token;
+        self.yield_to_keeper();
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -610,6 +673,7 @@ impl WriterConnection {
     /// A `now_ns` before the stored heartbeat is [`DomainError::SystemClock`],
     /// never a renewal.
     pub fn renew_lease_at(&self, now_ns: i64) -> Result<(), DomainError> {
+        self.yield_to_keeper();
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let outcome = self.renew_locked(now_ns);
         if outcome.is_err() {
@@ -625,6 +689,13 @@ impl WriterConnection {
         renew_locked(&self.conn, self.writer, self.token, self.policy, now_ns)
     }
 
+    /// Before taking the write lock: lets a renewal one of this connection's
+    /// keepers is attempting finish first, for at most the busy timeout.
+    fn yield_to_keeper(&self) {
+        self.turn
+            .yield_to_renewal(Duration::from_millis(self.policy.busy_timeout_ms()));
+    }
+
     /// A second connection to this database that renews *this* lease — same
     /// role, process and token — and nothing else ([`LeaseKeeper`]).
     ///
@@ -632,6 +703,10 @@ impl WriterConnection {
     /// write-side step (a boot, a heavy tick) no longer ages a lease the
     /// process still holds. It confers no authority: a keeper cannot claim,
     /// cannot revive a lapsed row and cannot renew a successor's.
+    ///
+    /// Its renewals take precedence over this connection's next write
+    /// (`RenewalTurn`); a transaction already open is never interrupted, so
+    /// one write transaction still delays a renewal by its whole length.
     pub fn keeper(&self) -> Result<LeaseKeeper, DomainError> {
         let path = self
             .conn
@@ -647,6 +722,7 @@ impl WriterConnection {
             writer: self.writer,
             token: self.token,
             policy: self.policy,
+            turn: Arc::clone(&self.turn),
         })
     }
 
@@ -670,6 +746,7 @@ pub struct LeaseKeeper {
     writer: WriterId,
     token: u64,
     policy: LeasePolicy,
+    turn: Arc<RenewalTurn>,
 }
 
 impl LeaseKeeper {
@@ -679,7 +756,12 @@ impl LeaseKeeper {
     }
 
     /// Refreshes the heartbeat to `now_ns` if the lease is still ours and live.
+    ///
+    /// While it tries, the writer it keeps holds back its next write
+    /// (`RenewalTurn`), so the lock is this renewal's as soon as the writer's
+    /// current transaction ends.
     pub fn renew_at(&self, now_ns: i64) -> Result<(), DomainError> {
+        let _wanted = self.turn.want();
         self.conn.execute_batch("BEGIN IMMEDIATE")?;
         let outcome = renew_locked(&self.conn, self.writer, self.token, self.policy, now_ns);
         if outcome.is_err() {
@@ -927,6 +1009,7 @@ pub fn open_with_wal_repairing(
         token,
         writer,
         policy,
+        turn: Arc::new(RenewalTurn::default()),
     })
 }
 
