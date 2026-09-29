@@ -76,6 +76,20 @@
 //!    registry the runner persists — so a restart decides what the
 //!    uninterrupted runner decided, and a boot that holds a live detection no
 //!    runner signalled (a first boot, a runner that was down) signals it now.
+//!    **A restated daily feed** (step 2) holds a month of daily facts the
+//!    boot publishes through the ticks, at most one tick's budget at a time:
+//!    until it has delivered every fact that was due at the boot's instant,
+//!    common truth lacks what the boot itself knows (the daily lane serves
+//!    nothing while only the month's older, stale bars are in), so no tick
+//!    decides — no decision input, no scan step, no planner batch
+//!    ([`TickReport::catching_up`]); inputs, management and the commit run as
+//!    at any tick. The first tick that decides then takes, besides the boot's
+//!    views above, the view at its instant of every instrument whose views
+//!    reached no decision while the feed caught up, an open candidate's
+//!    included. 2026-09-29: every boot restated both daily feeds (KR 47,690
+//!    facts, US 2,678, 1,024 a tick) and the first tick decided the restored
+//!    US candidates on views without `OHLCV.D1`/`W1` — a `DATA_NOT_READY`
+//!    row at each boot, `ENTRY_NOT_TRIGGERED` two seconds later.
 //!
 //! The daily facts a boot derives are served at once: a derived route's lane
 //! is proven by its first clean fact (`truth.rs` `with_derived_facts`), not by
@@ -116,7 +130,8 @@
 //! 6. The decision inputs due now ([`DecisionInputs`]) are applied to the
 //!    scan, then `scan.on_timer` and `scan.on_views` — over the tick's views
 //!    and, at the first tick that decides after a boot, the boot's ("Boot"
-//!    step 6).
+//!    step 6). Skipped, like step 7, while a restated daily feed still
+//!    holds facts due at the boot ("Boot" step 6).
 //! 7. One planner batch per account over the scan's triggers, its
 //!    `frame_budget` the outbox room less the frames steps 4 and 5 produced;
 //!    the directives are applied to the scan, and each granted plan opens its
@@ -933,6 +948,10 @@ pub struct TickReport {
     /// The boot's views decided on with the tick's own (module doc, "Boot"
     /// step 6); 0 at every tick but the first that decides.
     pub boot_views: usize,
+    /// A restated daily feed still held facts due at the boot's instant after
+    /// this tick's inputs: the tick decided nothing (module doc, "Boot" step
+    /// 6).
+    pub catching_up: bool,
     /// Bars the bar store refused (a capacity nobody declared and a daily bar
     /// without its calendar are not counted).
     pub bar_refusals: usize,
@@ -990,6 +1009,7 @@ impl TickReport {
             derived: 0,
             views: 0,
             boot_views: 0,
+            catching_up: false,
             bar_refusals: 0,
             scan_outputs: 0,
             no_trades: 0,
@@ -1457,6 +1477,15 @@ pub struct Runner {
     /// The daily feeds this boot took from their first fact, by source name,
     /// with their routes (module doc, "Boot" step 2: a restated history).
     restated_daily: BTreeMap<String, String>,
+    /// The boot's instant (unix).
+    boot_ns: i64,
+    /// The restated daily feeds that may still hold facts due at the boot:
+    /// no tick decides until none does (module doc, "Boot" step 6).
+    catch_up: BTreeSet<String>,
+    /// Instruments whose views reached no decision while a restated feed
+    /// caught up: the first tick that decides takes their views at its
+    /// instant (module doc, "Boot" step 6).
+    withheld: BTreeSet<String>,
     /// A commit failed and the scan and management have not been restored
     /// from the file since: the next tick restores them before anything else.
     resync_due: bool,
@@ -2143,6 +2172,9 @@ impl Runner {
             tail_partitions: BTreeSet::new(),
             exits_first: false,
             boot_views_due: true,
+            boot_ns: now.unix_ns,
+            catch_up: restated.keys().cloned().collect(),
+            withheld: BTreeSet::new(),
             restated_daily: restated,
             resync_due: false,
             last_carry,
@@ -2727,6 +2759,10 @@ impl Runner {
         };
         report.inputs = applied.len();
         report.views = views.len();
+        let catching_up = self.catching_up()?;
+        report.catching_up = catching_up;
+        // The tick takes decisions: not exits first, not catching up.
+        let decides = !exits_first && !catching_up;
         let mut gathered = Gathered::default();
 
         // ④ one read of every account, and the execution events.
@@ -2738,10 +2774,14 @@ impl Runner {
         self.manage_step(host, &views, &reads, at, &mut gathered, &mut report)?;
 
         // ⑥ decision inputs and the scan — the boot's views with the tick's
-        // own at the first tick that decides (module doc, "Boot" step 6).
+        // own at the first tick that decides (module doc, "Boot" step 6);
+        // nothing while a restated daily feed still catches up.
         let mut decisions = None;
         let mut drafts = Vec::new();
-        if !exits_first {
+        if catching_up {
+            self.withheld
+                .extend(views.iter().map(|view| view.instrument.clone()));
+        } else if !exits_first {
             let boot_views = if self.boot_views_due {
                 self.boot_views(&views, now.unix_ns)?
             } else {
@@ -2851,7 +2891,7 @@ impl Runner {
                     self.committed(tick_seq, &receipt, &candidates, &positions);
                     self.execution_cursor = execution_cursor;
                     self.pending_steps.clear();
-                    if !exits_first {
+                    if decides {
                         self.pending = None;
                     }
                     let unrecorded = std::mem::take(&mut self.unrecorded);
@@ -2873,7 +2913,7 @@ impl Runner {
                     report.receipt = Some(receipt);
                 }
                 Err(error) => {
-                    self.defer(step, decisions, exits_first);
+                    self.defer(step, decisions, !decides);
                     let restored = self.resync(host);
                     match error {
                         HostError::Contract(reason) => {
@@ -2887,8 +2927,9 @@ impl Runner {
         }
         // The boot's views were decided on and nothing refused what they
         // decided: a refused commit restored the scan, so they are due again.
-        if !exits_first && report.refused.is_none() {
+        if decides && report.refused.is_none() {
             self.boot_views_due = false;
+            self.withheld.clear();
         }
 
         // ⑨ sessions over: seal and register trials.
@@ -3252,18 +3293,20 @@ impl Runner {
     /// The boot's views (module doc, "Boot" step 6): common truth's view at
     /// `at_ns` of every instrument a view has shown since the boot — the
     /// journal replay's and the daily warmup's included — that the tick's own
-    /// views do not carry and that has no open candidate, in id order
+    /// views do not carry and that has no open candidate, or whose views were
+    /// withheld while a restated daily feed caught up, in id order
     /// (`delivery_seq` 0: none of them is a delivery).
     fn boot_views(&self, drained: &[TruthView], at_ns: i64) -> Result<Vec<TruthView>> {
         let carried: BTreeSet<&str> = drained.iter().map(|v| v.instrument.as_str()).collect();
         let mut views = Vec::new();
         for (instrument, market) in &self.markets {
             if carried.contains(instrument.as_str())
-                || !self
-                    .scan
-                    .candidates()
-                    .open_for_instrument(instrument)
-                    .is_empty()
+                || (!self.withheld.contains(instrument)
+                    && !self
+                        .scan
+                        .candidates()
+                        .open_for_instrument(instrument)
+                        .is_empty())
             {
                 continue;
             }
@@ -3274,6 +3317,55 @@ impl Runner {
             );
         }
         Ok(views)
+    }
+
+    /// Whether a restated daily feed still holds a fact due at the boot's
+    /// instant — its next input, or one the queue handed back — after the
+    /// tick's inputs (module doc, "Boot" step 6). A feed found without one
+    /// is caught up for good: what it holds beyond the boot's instant is
+    /// delivered as any feed's is.
+    fn catching_up(&mut self) -> Result<bool> {
+        if self.catch_up.is_empty() {
+            return Ok(false);
+        }
+        let boot = Time {
+            monotonic_ns: self.boot_ns,
+            unix_ns: self.boot_ns,
+        };
+        let routes: BTreeSet<&str> = self
+            .catch_up
+            .iter()
+            .filter_map(|name| self.restated_daily.get(name).map(String::as_str))
+            .collect();
+        if self
+            .backlog
+            .iter()
+            .any(|fact| routes.contains(fact.route.as_str()))
+        {
+            return Ok(true);
+        }
+        let mut caught_up = Vec::new();
+        for name in &self.catch_up {
+            let Some(slot) = self.sources.get_mut(name) else {
+                caught_up.push(name.clone());
+                continue;
+            };
+            // Taken as the drain takes a head: held until it is applied.
+            if slot.head.is_none() {
+                slot.head = slot.source.next(boot).map_err(composition)?;
+            }
+            let due = slot
+                .head
+                .as_ref()
+                .is_some_and(|input| input_instant(input, boot) <= self.boot_ns);
+            if !due {
+                caught_up.push(name.clone());
+            }
+        }
+        for name in caught_up {
+            self.catch_up.remove(&name);
+        }
+        Ok(!self.catch_up.is_empty())
     }
 
     /// One capital view and the open lots of every account: the one snapshot
@@ -4207,7 +4299,8 @@ impl Runner {
                 .collect(),
             execution_cursor,
             backlog: self.backlog.iter().cloned().collect(),
-            pending: if self.exits_first {
+            // Deferred decision inputs wait for a tick that decides.
+            pending: if self.exits_first || !self.catch_up.is_empty() {
                 self.pending.clone()
             } else {
                 None
@@ -4330,15 +4423,16 @@ impl Runner {
     /// A tick no commit took (module doc, "Refusals"): common truth applied
     /// its inputs, so their `STEP` waits for the next commit; the decision
     /// inputs it applied wait for the next tick that is not exits first, and
-    /// the next tick is.
+    /// the next tick is. A tick that decided nothing (`undecided`: exits
+    /// first, or catching up) leaves what was deferred before it waiting.
     fn defer(
         &mut self,
         step: Option<serde_json::Value>,
         decisions: Option<InjectedWire>,
-        exits_first: bool,
+        undecided: bool,
     ) {
         self.pending_steps.extend(step);
-        if !exits_first {
+        if !undecided {
             self.pending = decisions.filter(|decisions| !decisions.is_empty());
         }
         self.exits_first = true;

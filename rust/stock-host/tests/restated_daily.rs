@@ -40,8 +40,10 @@
 #[path = "support/world.rs"]
 mod world;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use chrono::{Datelike, NaiveDate};
 use serde_json::json;
@@ -55,15 +57,18 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Money};
 use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterId};
 use stock_domain::time::Clock as Freshness;
+use stock_domain::time::Pit4;
 use stock_execution::{AccountKey, FeeSchedule};
 use stock_host::composition::derive::{ATR_14, BREAKOUT};
 use stock_host::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use stock_host::composition::runner::{
-    DAILY_PROBE_NS, DailyFeed, Derivations, NoDecisionInputs, NoQuotes, PinnedBoot, Runner,
-    RunnerAccount, RunnerConfig, TickBudget, TickReport, TrialProvenance,
+    DAILY_PROBE_NS, DailyFeed, DecisionInputs, Derivations, Injected, NoDecisionInputs, NoQuotes,
+    PinnedBoot, Runner, RunnerAccount, RunnerConfig, TickBudget, TickReport, TrialProvenance,
 };
+use stock_host::composition::scan::ScanRuntime;
 use stock_host::composition::{
-    BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput, session_revision,
+    BarStore, BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput, TruthView,
+    session_revision,
 };
 use stock_host::packages::{self, Member};
 use stock_host::service::{Clock, HostService, Result as HostResult, Time};
@@ -609,6 +614,42 @@ impl Rig {
         self.tick_at(at + NS)
     }
 
+    /// Boots a runner now in a new process with `inputs` as its decision
+    /// inputs, without ticking it; returns the boot's instant.
+    fn reboot_with(
+        &mut self,
+        lake: &Path,
+        history: &History,
+        inputs: Box<dyn DecisionInputs>,
+    ) -> i64 {
+        let at = wall() + self.ahead_ns;
+        drop(self.runner.take());
+        drop(self.runtime.take());
+        self.open_runtime(at);
+        let mut config = config(lake, history, self.tape_from_ns);
+        config.inputs = inputs;
+        let runtime = self.runtime.as_mut().expect("runtime");
+        self.runner = Some(Runner::boot(runtime, config, time(at)).expect("the runner boots"));
+        at
+    }
+
+    /// Ticks the running runner at `at` with a budget of `inputs`.
+    fn tick_with(&mut self, at: i64, inputs: usize) -> TickReport {
+        self.clock.0 = time(at);
+        let runtime = self.runtime.as_mut().expect("runtime");
+        let runner = self.runner.as_mut().expect("runner");
+        let report = runner
+            .tick(runtime, &mut self.clock, TickBudget { inputs })
+            .unwrap_or_else(|error| panic!("the tick failed: {error:?}"));
+        assert!(
+            report.refused.is_none() && report.refusals.is_empty(),
+            "{:?} {:?}",
+            report.refused,
+            report.refusals
+        );
+        report
+    }
+
     /// Ticks the running runner a daily probe interval later: the feed reads
     /// the partition's newest generation.
     fn tick_after_probe(&mut self) -> TickReport {
@@ -769,4 +810,110 @@ fn a_restart_after_the_lake_restated_the_history_holds_it() {
     rig.boot_and_tick(&lake.0, &history);
     assert_eq!(rig.runner().restated_daily(), [FEED.to_string()]);
     assert_eq!(rig.held(), fresh.held());
+}
+
+/// Every call of the decision inputs: per view, its instrument and the
+/// instant of the `OHLCV.D1` fact it carries.
+type Calls = Rc<RefCell<Vec<Vec<(String, Option<i64>)>>>>;
+
+/// Decision inputs that decide nothing and record what they were handed.
+struct Recorder(Calls);
+
+impl DecisionInputs for Recorder {
+    fn on_views(
+        &mut self,
+        views: &[TruthView],
+        _bars: &BarStore,
+        _scan: &ScanRuntime,
+        _at: Pit4,
+    ) -> HostResult<Injected> {
+        let daily = CapabilityId("OHLCV.D1".into());
+        self.0.borrow_mut().push(
+            views
+                .iter()
+                .map(|view| {
+                    (
+                        view.instrument.clone(),
+                        view.facts.get(&daily).map(|fact| fact.occurred_at_ns),
+                    )
+                })
+                .collect(),
+        );
+        Ok(Injected::default())
+    }
+}
+
+/// A restated daily feed delivers its facts through the ticks, one budget
+/// at a time; until it has delivered every fact due at the boot no tick
+/// decides — the decision inputs are not called and no boot view is taken —
+/// and the first tick that decides hands them the latest daily bar
+/// (2026-09-29: each boot decided the restored US candidates on views
+/// without `OHLCV.D1`, a `DATA_NOT_READY` row at every restart).
+#[test]
+fn a_restated_boot_decides_nothing_until_its_feed_caught_up() {
+    let lake = Temp::new();
+    let history = History::new(wall());
+    commit_months(
+        &lake.0,
+        "us-daily",
+        &history,
+        false,
+        Some(history.ingested_evening()),
+    );
+    let mut rig = Rig::new();
+    rig.boot_and_tick(&lake.0, &history);
+    commit_months(&lake.0, "us-daily-backfill", &history, true, None);
+    rig.tick_after_probe();
+
+    let calls: Calls = Rc::default();
+    let booted = rig.reboot_with(&lake.0, &history, Box::new(Recorder(Rc::clone(&calls))));
+    assert_eq!(rig.runner().restated_daily(), [FEED.to_string()]);
+
+    // One fact a tick: every tick but the last of the feed's facts decides
+    // nothing.
+    let mut catching_up = 0;
+    let mut at = booted;
+    let decided = loop {
+        at += NS;
+        let tick = rig.tick_with(at, 1);
+        if !tick.catching_up {
+            break tick;
+        }
+        catching_up += 1;
+        assert_eq!(tick.inputs, 1, "a tick's budget of the feed's facts");
+        assert_eq!(tick.boot_views, 0, "no boot view while catching up");
+        assert!(
+            calls.borrow().is_empty(),
+            "a decision while the restated feed held facts due at the boot"
+        );
+    };
+    assert!(catching_up > 0, "the month is more than one tick's budget");
+    assert_eq!(
+        decided.inputs, 1,
+        "the tick that decides applied the last fact"
+    );
+    assert!(decided.boot_views > 0, "the boot's views are decided");
+    assert_eq!(
+        calls.borrow().len(),
+        1,
+        "one decision: the tick that caught up"
+    );
+    // Nothing of the boot was left to apply.
+    let after = rig.tick_with(at + NS, 1);
+    assert_eq!(after.inputs, 0, "the feed had caught up when it decided");
+    assert!(!after.catching_up);
+
+    // What was decided is what common truth holds once every fact is in.
+    let held = rig.held().latest_daily;
+    let calls = calls.borrow();
+    let daily: Vec<Option<i64>> = calls[0]
+        .iter()
+        .filter(|(instrument, _)| instrument == INSTRUMENT)
+        .map(|(_, daily)| *daily)
+        .collect();
+    assert!(!daily.is_empty(), "{INSTRUMENT} is decided: {calls:?}");
+    assert!(
+        daily.iter().all(|at| *at == held),
+        "every view decided carries the daily bar truth holds ({held:?}): {daily:?}"
+    );
 }
