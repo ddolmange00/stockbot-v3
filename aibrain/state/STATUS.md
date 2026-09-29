@@ -5,9 +5,9 @@
 
 ## 커서
 
-현재: **[2026-09-29 11시 KST — 재부팅 뒤 러너 SERVING(빌드 bc5cadc9: 준비 증거 시각 역행 수정·거부 사유 원문 출력) · 대표님 결정 ⓗⓙⓚⓛⓜⓝⓞ 반영 · 구 JSON → lake 이관·삭제 완료]**
-가동: 2026-09-29 10:38 재부팅 → 기동 실패 5회(① 데스크 사본이 새 stockctl 키 거부 ② 준비 증거 100 ns 시각 역행 = LIFECYCLE_REFUSED ③ 부팅 중 데스크 부하로 execd lease 갱신 실패) → 수정·데스크 내린 채 기동 11:00 SERVING, 데스크 복귀 뒤 5분 fence 0 · 메모리 여유 12.6/31 GB · w32time 미동기(Local CMOS, 관리자 resync 필요) · 데스크 stock-surface CPU 약 0.4코어·1.1 GB 상시(원인 미조사).
-다음: ① 데스크 서버 상시 CPU·메모리 원인 ② execd 부팅 중 lease 갱신 굶김(긴 쓰기 트랜잭션) 근본 수정 ③ w32time 동기(관리자) ④ 미장 M30/H1 MISSING(shadow_replay.rs) ⑤ execd RECOVERING 지속 의미 ⑥ 오늘 밤 미장 20종목 실측 ⑦ 두 번째 KIS 앱키 설정 ⑧ 데스크 공백 항목 ⑨ 분봉 보존 기한.
+현재: **[2026-09-29 14시 KST — 러너 SERVING(098b722e: 파생봉 즉시 제공·일봉 신선도 수신 시각·execd lease keeper 조기 시작) · 데스크 새 exe(25334bf1: 대기 부하 1/9·주/월봉·깔때기) · KR 판단 정상(후보 90·시나리오 88·ARMED 11, 트리거 0 = 거래대금 하한)]**
+가동: 2026-09-29 13:58 재배포 SERVING, 데스크 가동 중 기동 성공 · 13:24~13:58 KR 일봉 미제공 구간(수정 배포로 복구) · 데스크 사본만 25334bf1, 러너 번들·자산 매니페스트는 마감 뒤 재배포 예정.
+다음: ① 마감 뒤 러너 재배포(surface·매니페스트) ② 오늘 밤 미장 20종목: M30/H1 제공·호가·트리거 실측 ③ ACC 결정(discovery 규칙·PROMOTION 생산자·W1 이력) ④ 분봉 첫 열기 3 s(종목 단위 lake 판독기)·legacy surface_snapshot 520 MB ⑤ 재부팅 시 일봉 재작성 5만 건 재적용 낭비 ⑥ 두 번째 KIS 앱키 ⑦ 데스크 공백 항목 잔여.
 결정 대기: ⓘ 2번째 KIS 시세 앱키 발급(대표님, 설정은 리드) · 확정(09-29): 재시작 예산 10분 반환·감시기 6시간 2회(Shadow만) · 미장 R 제외 · 송신함 확인 행 7일 · SEC UA = 대표님 이메일 · 장외 세션 스캔 미반영 · 지평 임계 10점 유지 · 로고 현행 · ⓐ IN→check 매핑(W6 판단분) 검토 · superseded 대체 check ⓑ PressureGate 임계·예산(IN-0044) ⓒ L13 capsule 축(RNG 없는 run 의 seed 등) ⓓ R7 커널 롤백 전체 아티팩트 요구 ⓕ 마일스톤 교차 검수 시점 ⓖ 디스크(`C:\pt` 70GB·GPT target 27GB·Temp·Downloads, 대표님 직접). 확정(09-26): Shadow 자본 KR 20,000,000 KRW·US 15,000 USD(scale 4)·`quote_max_age_ns` 30 s · execd 신원 = 자격증명 보유 시만. 확정(09-27): 봉인 대신 러너 관리자 실행 · Shadow execd 대사 = 가상 장부 · 분석 요청 POST 는 접속 사용자 확인 없음(리드 판단) · 대량 데이터 JSON 저장 금지(전역 PRINCIPLES §1).
 
 ## backlog 요약
