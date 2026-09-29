@@ -388,6 +388,7 @@ observation_max_age_ns = 60000000000
 
 [supervisor]
 restart_limit = 10
+restart_reset_after_ms = 600000
 
 [broker_view]
 env_file = {toss_env}
@@ -670,6 +671,7 @@ fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_r
         generated.commands
     );
     assert_eq!(config.restart_limit, 10);
+    assert_eq!(config.restart_reset_after_ms, 600_000);
     let collector = config.collector.expect("the collector is supervised");
     assert!(has(&collector.args, "--market", "KR,US"));
     assert!(has(

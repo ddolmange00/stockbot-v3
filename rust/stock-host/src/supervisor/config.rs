@@ -51,6 +51,10 @@ const fn default_stop_timeout_ms() -> u64 {
 const fn default_restart_limit() -> u32 {
     1
 }
+/// `0`: a child's restart budget is never given back (the budget counts a lifetime).
+const fn default_restart_reset_after_ms() -> u64 {
+    0
+}
 /// Longer than `stock_domain::sqlite::LEASE_TTL_NS` (30.000s) on purpose.
 ///
 /// A child that crashed did not release its SQLite writer lease, and
@@ -108,6 +112,12 @@ pub struct Config {
     /// Restarts allowed per child before the supervisor fails.
     #[serde(default = "default_restart_limit")]
     pub restart_limit: u32,
+    /// A restarted child that has then run this long without exiting has its restart budget
+    /// given back (`0` = never). `restart_limit` then bounds restarts that come in a burst, not
+    /// a lifetime: the 2026-09-28 platform spent ten execd restarts over one night and stayed
+    /// `FAILED` until someone restarted it (owner decision 2026-09-29, Shadow: ten minutes).
+    #[serde(default = "default_restart_reset_after_ms")]
+    pub restart_reset_after_ms: u64,
     /// Delay between observing a child exit and restarting it. Must outlast the
     /// writer lease TTL, or a crashed child cannot reclaim its own database.
     #[serde(default = "default_restart_backoff_ms")]
@@ -193,6 +203,7 @@ impl Default for Config {
             start_timeout_ms: default_start_timeout_ms(),
             stop_timeout_ms: default_stop_timeout_ms(),
             restart_limit: default_restart_limit(),
+            restart_reset_after_ms: default_restart_reset_after_ms(),
             restart_backoff_ms: default_restart_backoff_ms(),
             legacy_scan_interval_ms: default_legacy_scan_interval_ms(),
             legacy_process_images: default_process_images(),

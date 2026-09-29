@@ -384,6 +384,10 @@ pub struct SupervisorDecl {
     /// Absent = `stockctl`'s own default (1).
     #[serde(default)]
     pub restart_limit: Option<u32>,
+    /// A child running this long after a restart gets its restart budget back. Absent =
+    /// `stockctl`'s default (never).
+    #[serde(default)]
+    pub restart_reset_after_ms: Option<u64>,
     /// Upper bound on the whole boot order (runtime serving + execution handshake). Absent =
     /// `stockctl`'s default (30 s) — too short once the runner backfills the full KR board.
     #[serde(default)]
@@ -1281,6 +1285,8 @@ struct StockctlToml {
     #[serde(skip_serializing_if = "Option::is_none")]
     restart_limit: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    restart_reset_after_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     start_timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop_timeout_ms: Option<u64>,
@@ -1413,6 +1419,7 @@ fn stockctl_files(
         execd_args,
         surface_args: vec!["--deployment".to_owned(), text(deployment)],
         restart_limit: operator.supervisor.restart_limit,
+        restart_reset_after_ms: operator.supervisor.restart_reset_after_ms,
         start_timeout_ms: operator.supervisor.start_timeout_ms,
         stop_timeout_ms: operator.supervisor.stop_timeout_ms,
         health_stale_after_ms: operator.supervisor.health_stale_after_ms,

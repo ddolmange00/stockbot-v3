@@ -991,9 +991,34 @@ impl Supervisor {
         }
         let limit = self.config.restart_limit;
         let backoff = Duration::from_millis(self.config.restart_backoff_ms);
+        let reset_after_ns = i64::try_from(self.config.restart_reset_after_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000_000);
+        let now = now_ns()?;
         let mut restart = Vec::new();
         for (index, service) in self.services.iter_mut().enumerate() {
-            if service.running.is_some() || service.exhausted {
+            if service.exhausted {
+                continue;
+            }
+            if service.running.is_some() {
+                // Running `restart_reset_after_ms` since its last start: the budget comes back.
+                if reset_after_ns > 0
+                    && service.restarts > 0
+                    && service
+                        .started_at_ns
+                        .is_some_and(|at| now.saturating_sub(at) >= reset_after_ns)
+                {
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "STOCKCTL_RESTART_BUDGET_RESET",
+                            "service": service.child.code(),
+                            "restarts": service.restarts,
+                            "running_ms": now.saturating_sub(service.started_at_ns.unwrap_or(now)) / 1_000_000,
+                        })
+                    );
+                    service.restarts = 0;
+                }
                 continue;
             }
             match service.restart_at {
