@@ -652,7 +652,8 @@ fn change(current: Value, reference: Value) -> Value {
     let pct = match (current, reference) {
         (Some(current), Some(reference)) if reference > 0.0 => {
             let pct = (current / reference - 1.0) * 100.0;
-            pct.is_finite().then(|| (pct * 100.0).round() / 100.0)
+            // `+ 0.0`: a change that rounds to zero is 0, never a signed -0.
+            pct.is_finite().then(|| (pct * 100.0).round() / 100.0 + 0.0)
         }
         _ => None,
     };

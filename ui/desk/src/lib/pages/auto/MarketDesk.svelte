@@ -335,7 +335,7 @@
                     <li>
                       <button type="button" class="link nm" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>
                       <span class="what">{#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each}</span>
-                      <span class="sub tnum">{r.decided_at ? kstStamp(r.decided_at, now.minute) : '—'} · 판정 {r.verdicts}회{#if r.open && r.state} · 지금 <Term domain="candidateState" code={r.state} />{#if r.entry_state}({say('entryState', r.entry_state)}){/if}{:else if !r.open} · 종결{/if}</span>
+                      <span class="sub tnum">{r.decided_at ? kstStamp(r.decided_at, now.minute) : '—'} · 판정 {r.verdicts}회{#if r.open && r.state}{' · 지금 '}<Term domain="candidateState" code={r.state} />{#if r.entry_state}({say('entryState', r.entry_state)}){/if}{:else if !r.open}{' · 종결'}{/if}</span>
                     </li>
                   {/each}
                 </ul>
@@ -748,6 +748,15 @@
 
   .tbl .num {
     text-align: right;
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+
+  /* 좁은 폭(폰 390px)에서 칸이 글자 단위로 쪼개지지 않게 — 표만 자기 상자 안에서 가로로 민다(페이지는 밀리지 않음). */
+  @media (max-width: 720px) {
+    .tbl {
+      min-width: 640px;
+    }
   }
 
   .row:hover td,
