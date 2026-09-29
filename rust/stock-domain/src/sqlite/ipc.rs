@@ -526,6 +526,26 @@ pub fn acknowledge_peer(
     Ok(())
 }
 
+/// Deletes at most `limit` outbox frames the peer acknowledged before `acked_before_ns`, oldest
+/// first, and returns how many. An acknowledged frame is never sent again and nothing reads its
+/// bytes after the connection's first checkpoint read (a restart re-reads the ones that remain:
+/// strictly rising, not contiguous); the unacknowledged tail is never touched. Semantic
+/// de-duplication lives in `idempotency_keys`, not here.
+pub fn prune_acknowledged(
+    tx: &Transaction<'_>,
+    acked_before_ns: i64,
+    limit: u32,
+) -> Result<usize, DomainError> {
+    timestamp(acked_before_ns)?;
+    Ok(tx.execute(
+        "DELETE FROM ipc_outbox WHERE (channel, session_id, seq) IN (
+            SELECT channel, session_id, seq FROM ipc_outbox
+            WHERE acked_at_ns IS NOT NULL AND acked_at_ns < ?1
+            ORDER BY acked_at_ns, channel, session_id, seq LIMIT ?2)",
+        params![acked_before_ns, limit],
+    )?)
+}
+
 /// Commit receive/consumer-ACK progress alongside the domain effect. Outbound
 /// watermarks must match storage: only enqueue/acknowledge_peer may advance them.
 /// Missing sessions and every watermark regression are errors.

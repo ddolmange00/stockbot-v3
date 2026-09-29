@@ -23,6 +23,12 @@ mod valuation;
 
 const CHANNEL: ipc::Channel = ipc::Channel::Execution;
 const SCOPE: &str = "stock-host.reconcile.v1";
+/// How long an acknowledged outbox frame is kept (owner decision 2026-09-29: seven days).
+const OUTBOX_ACKED_RETENTION_NS: i64 = 7 * 86_400 * 1_000_000_000;
+/// How often, once caught up, acknowledged frames past retention are pruned.
+const OUTBOX_PRUNE_INTERVAL_NS: i64 = 3_600 * 1_000_000_000;
+/// Frames deleted per prune transaction.
+const OUTBOX_PRUNE_CHUNK: u32 = 2_000;
 /// Bound outstanding execution memory and durable admission independently of
 /// telemetry. Historical ACK evidence is retained by the existing store.
 const MAX_UNACKED: u64 = 64;
@@ -37,6 +43,8 @@ const FEE_BASIS_SPLIT_GENERATION: i64 = 7;
 
 pub(super) struct DurableExecution {
     writer: WriterConnection,
+    /// When (unix ns) acknowledged outbox frames were last pruned; `0` = not yet this process.
+    last_prune_ns: i64,
     session: Session<Execution>,
     kind: ServiceKind,
     /// The committed decision tape of each open run this process has added
@@ -170,6 +178,7 @@ impl DurableExecution {
         )?)?;
         let mut host = Self {
             writer,
+            last_prune_ns: 0,
             session,
             kind,
             tapes: BTreeMap::new(),
@@ -260,6 +269,29 @@ impl DurableExecution {
             ipc::acknowledge_peer(tx, CHANNEL, staged.session_id(), seq, now.unix_ns)
         })?;
         self.session = staged;
+        self.prune_outbox(now)
+    }
+
+    /// Owner decision 2026-09-29: acknowledged outbox frames are kept
+    /// [`OUTBOX_ACKED_RETENTION_NS`] and then deleted (the table grew ~920 rows a minute and its
+    /// size was the 09-28 execd restart loop's root). At most one short chunk per call, at most
+    /// once per [`OUTBOX_PRUNE_INTERVAL_NS`] once caught up, so no write transaction grows long
+    /// enough to starve the lease keeper.
+    fn prune_outbox(&mut self, now: Time) -> Result<()> {
+        if now.unix_ns - self.last_prune_ns < OUTBOX_PRUNE_INTERVAL_NS {
+            return Ok(());
+        }
+        let cutoff = now.unix_ns - OUTBOX_ACKED_RETENTION_NS;
+        if cutoff <= 0 {
+            return Ok(());
+        }
+        let deleted = self
+            .writer
+            .write_transaction(|tx| ipc::prune_acknowledged(tx, cutoff, OUTBOX_PRUNE_CHUNK))?;
+        // A full chunk means more are due: the next acknowledgement takes the next chunk.
+        if deleted < OUTBOX_PRUNE_CHUNK as usize {
+            self.last_prune_ns = now.unix_ns;
+        }
         Ok(())
     }
 

@@ -1077,3 +1077,81 @@ fn restart_validates_actual_bytes_even_for_retained_acknowledged_audit_rows() {
         }
     }
 }
+
+/// Owner decision 2026-09-29: acknowledged frames past retention are deleted, oldest first and
+/// at most `limit` at a time; the unacknowledged tail is never touched and a restart still
+/// validates what remains (acknowledged rows rise strictly, they need not be contiguous).
+#[test]
+fn pruning_deletes_only_acknowledged_frames_past_the_cutoff() {
+    for writer in WRITERS {
+        let scratch = Scratch::new();
+        let mut db = scratch.open(writer);
+        let channel = Channel::Execution;
+        initialize(&mut db, channel);
+        db.write_transaction(|tx| {
+            for seq in 1..=5 {
+                ipc::enqueue(
+                    tx,
+                    channel,
+                    ID,
+                    seq,
+                    &encoded(channel, seq, &[seq as u8]),
+                    2,
+                )?;
+            }
+            ipc::acknowledge_peer(tx, channel, ID, 3, 10)?;
+            ipc::acknowledge_peer(tx, channel, ID, 4, 100)
+        })
+        .unwrap();
+        let seqs = |db: &WriterConnection| {
+            db.read(|c| {
+                let mut stmt = c.prepare("SELECT seq FROM ipc_outbox ORDER BY seq")?;
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows
+                    .iter()
+                    .map(|b| ipc::decode_sequence(b).unwrap())
+                    .collect::<Vec<_>>())
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            db.write_transaction(|tx| ipc::prune_acknowledged(tx, 50, 2))
+                .unwrap(),
+            2
+        );
+        assert_eq!(seqs(&db), [3, 4, 5]);
+        assert_eq!(
+            db.write_transaction(|tx| ipc::prune_acknowledged(tx, 50, 2))
+                .unwrap(),
+            1
+        );
+        assert_eq!(seqs(&db), [4, 5]);
+        drop(db);
+        let mut db = scratch.open(writer);
+        assert_eq!(state(&db, channel).peer_last_acked(), 4);
+        assert_eq!(
+            pending(&db, channel)
+                .iter()
+                .map(|r| r.seq)
+                .collect::<Vec<_>>(),
+            [5]
+        );
+        assert_eq!(
+            db.write_transaction(|tx| ipc::prune_acknowledged(tx, 1_000, 2_000))
+                .unwrap(),
+            1
+        );
+        assert_eq!(seqs(&db), [5]);
+        drop(db);
+        let db = scratch.open(writer);
+        assert_eq!(
+            pending(&db, channel)
+                .iter()
+                .map(|r| r.seq)
+                .collect::<Vec<_>>(),
+            [5]
+        );
+    }
+}
