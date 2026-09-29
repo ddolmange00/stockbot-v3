@@ -433,3 +433,23 @@ def test_env_file_value_drops_a_trailing_comment(tmp_path):
     )
     got = read_env_file(env, ["A", "B", "C", "D", "E"])
     assert got == {"A": "abc123", "B": "q # kept", "C": "tok#en", "D": "x", "E": "plain"}
+
+
+def test_sec_client_waits_and_retries_a_throttled_answer():
+    # 2026-09-29: 20 of the US ownership listings failed "SEC HTTP 429" while other SEC jobs ran.
+    import httpx
+
+    from stockbot_io.providers.us.sec_client import SecClient
+
+    answers = iter([429, 429, 200])
+    waits: list[float] = []
+
+    def handler(request):
+        status = next(answers)
+        headers = {"Retry-After": "5"} if status == 429 and not waits else {}
+        return httpx.Response(status, headers=headers, content=b"{}")
+
+    client = SecClient("t t@example.com", httpx.Client(transport=httpx.MockTransport(handler)),
+                       sleep=waits.append, min_interval_s=0.0)
+    assert client.get_bytes("https://data.sec.gov/x") == b"{}"
+    assert waits == [5.0, 2.0] and client.calls == 3
