@@ -399,6 +399,36 @@ impl BootStages {
     }
 }
 
+/// The host's open timeline on stderr, one `HOST_OPEN_STAGE` line per stage
+/// of the deployment load and cutover (`host_cutover`) and of
+/// `HostService::open_keeping_lease` (`host_claim` … `host_open`) as it
+/// completes, with the service named since both write one log. Observation
+/// only: the 2026-09-29 boots spent up to ~45 s before the runner's first
+/// stage with nothing saying where.
+struct HostOpenStages {
+    service: ServiceKind,
+    last: Instant,
+}
+impl HostOpenStages {
+    fn new(service: ServiceKind) -> Self {
+        Self {
+            service,
+            last: Instant::now(),
+        }
+    }
+    fn mark(&mut self, stage: &str) {
+        let now = Instant::now();
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "HOST_OPEN_STAGE", "service": self.service, "stage": stage,
+                "stage_ms": now.duration_since(self.last).as_millis(),
+            })
+        );
+        self.last = now;
+    }
+}
+
 /// Secret-free refusal code. Only `Contract` carries a host-authored literal.
 fn code(error: &HostError) -> &'static str {
     match error {
@@ -540,6 +570,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     };
     let mut clock = OsClock(origin);
     let now = clock.sample()?;
+    let mut open_stages = HostOpenStages::new(kind);
     let deployment = Deployment::load(
         &options.directory,
         &options.authority_root,
@@ -551,20 +582,24 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // residue or an unflat legacy book refuses the boot instead of latching the Python fence
     // out from under a running old runner. Already cut over = the marker matches = no-op.
     deployment.cutover(now.unix_ns)?;
-    let mut host = HostService::open(
+    open_stages.mark("host_cutover");
+    // The lease heartbeat runs on its own thread from the instant the lease is
+    // claimed, on this process's monotonic frame: the open's own integrity and
+    // recovery reads, the runner's boot and a heavy tick hold this loop for
+    // seconds, and a lease renewed only between two loop steps aged past the
+    // self-fence while the process still held it (`LEASE_HEALTH_FAILED` at the
+    // first real cutover, 2026-09-27; after the 2026-09-29 reboot the open
+    // alone was long enough, so the keeper no longer waits for it to return).
+    let mut host = HostService::open_keeping_lease(
         &options.directory,
         kind,
         &options.session,
         now,
         LeasePolicy::DEFAULT,
         IPC_TIMEOUT_NS,
+        OsClock(origin),
+        &mut |stage| open_stages.mark(stage),
     )?;
-    // The lease heartbeat runs on its own thread from here on, on this
-    // process's monotonic frame: the runner's boot and a heavy tick hold this
-    // loop for seconds, and a lease renewed only between two loop steps aged
-    // past the self-fence while the process still held it (`LEASE_HEALTH_FAILED`
-    // at the first real cutover, 2026-09-27).
-    host.keep_lease(OsClock(origin))?;
     host.select_release(deployment.compatibility())?;
     // A failing first sample is NOT a startup failure: an absent execd, a shrinking disk or a
     // rollback whose procedure is unproven must leave the service running, read-only and not

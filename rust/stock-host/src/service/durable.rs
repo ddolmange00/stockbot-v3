@@ -74,12 +74,22 @@ pub(super) struct DurableExecution {
 }
 
 impl DurableExecution {
+    /// Opens `kind`'s file and claims its writer lease at `now`.
+    ///
+    /// `claimed` runs the moment the lease is held, before anything else this
+    /// open does — the integrity read over the whole file, the IPC checkpoint,
+    /// the recovery of every recorded intent. Those grow with the file (~600 MB
+    /// on 2026-09-29) and must run under a heartbeat already going
+    /// (`HostService::open_keeping_lease`). `trace` names each stage as it
+    /// completes.
     pub fn open(
         directory: &Path,
         kind: ServiceKind,
         id: &str,
         now: Time,
         policy: LeasePolicy,
+        claimed: &mut dyn FnMut(&WriterConnection) -> Result<()>,
+        trace: &mut dyn FnMut(&str),
     ) -> Result<(Self, bool)> {
         let (filename, ddl, version) = match kind {
             ServiceKind::Runtime => (
@@ -160,6 +170,8 @@ impl DurableExecution {
             policy,
             &mut repair,
         )?;
+        claimed(&writer)?;
+        trace("host_claim");
         writer.read(|conn| {
             let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
             if check != "ok" {
@@ -167,6 +179,7 @@ impl DurableExecution {
             }
             Ok(())
         })?;
+        trace("host_integrity");
         let state = writer.write_transaction(|tx| ipc::initialize(tx, CHANNEL, id, now.unix_ns))?;
         let session = Session::restore(SessionCheckpoint::new(
             Channel::Execution,
@@ -190,6 +203,7 @@ impl DurableExecution {
         if host.counts()?.1 > MAX_UNACKED {
             return Err(HostError::Contract("recovered outbox exceeds host bound"));
         }
+        trace("host_recover");
         Ok((host, dirty))
     }
 

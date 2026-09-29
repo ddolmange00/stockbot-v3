@@ -62,6 +62,14 @@ pub trait Clock {
     fn sample(&mut self) -> Result<Time>;
 }
 
+/// The keeper clock of a service opened without a keeper: there is none.
+enum NoKeeper {}
+impl Clock for NoKeeper {
+    fn sample(&mut self) -> Result<Time> {
+        match *self {}
+    }
+}
+
 /// What this process knows about the operating system's wall clock right now
 /// (`plan/OPS.md` OPS-17 "clock health", `IN-0014` P0-6).
 ///
@@ -364,6 +372,11 @@ impl HostService {
     /// driven by `crate::local::main_for`) performs the cutover, then supplies
     /// `select_release` and `observe_host`. Without those two, host-owned readiness stays
     /// NotMet forever, by design.
+    ///
+    /// No lease keeper runs: the loop renews the lease itself between host calls
+    /// (the deterministic drivers), or [`HostService::keep_lease`] starts one
+    /// after this returns. A process whose open can take seconds uses
+    /// [`HostService::open_keeping_lease`].
     pub fn open(
         directory: &Path,
         kind: ServiceKind,
@@ -371,6 +384,72 @@ impl HostService {
         now: Time,
         policy: LeasePolicy,
         timeout_ns: i64,
+    ) -> Result<Self> {
+        Self::open_inner::<NoKeeper>(
+            directory,
+            kind,
+            session_id,
+            now,
+            policy,
+            timeout_ns,
+            None,
+            &mut |_| {},
+        )
+    }
+
+    /// [`HostService::open`] with the lease heartbeat on its own thread from
+    /// the instant the lease is claimed (`lease_keeper.rs`), not from after
+    /// `open` returns.
+    ///
+    /// Everything `open` does once it holds the lease — an integrity read over
+    /// the whole file, twice, and the recovery of every recorded intent — grows
+    /// with the file (~600 MB each on 2026-09-29, where the same integrity read
+    /// took 1.6–5.6 s a sample in a running loop). A keeper started after
+    /// `open` returned renewed first one interval later, judged from the
+    /// claim: past ~10 s of open, a loop step before that renewal saw a lease
+    /// three heartbeats old (`LEASE_HEALTH_FAILED`, `HOST_WRITER_FENCED`);
+    /// past ~25 s, the renewal itself found the lease lapsed. The boots after that day's reboot, with
+    /// a cold file cache and the desk reading beside them, spent up to ~45 s
+    /// before the runner's first stage. Here the keeper exists before the
+    /// first of those reads, so their length costs latency and never
+    /// authority. The fencing rules are [`HostService::keep_lease`]'s.
+    ///
+    /// `clock` must sample the monotonic frame `now` was taken on. `trace`
+    /// names each open stage as it completes (`host_claim`, `host_integrity`,
+    /// `host_recover`, `host_verify`, `host_open`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_keeping_lease(
+        directory: &Path,
+        kind: ServiceKind,
+        session_id: &str,
+        now: Time,
+        policy: LeasePolicy,
+        timeout_ns: i64,
+        clock: impl Clock + Send + 'static,
+        trace: &mut dyn FnMut(&str),
+    ) -> Result<Self> {
+        Self::open_inner(
+            directory,
+            kind,
+            session_id,
+            now,
+            policy,
+            timeout_ns,
+            Some(clock),
+            trace,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_inner<C: Clock + Send + 'static>(
+        directory: &Path,
+        kind: ServiceKind,
+        session_id: &str,
+        now: Time,
+        policy: LeasePolicy,
+        timeout_ns: i64,
+        keeper_clock: Option<C>,
+        trace: &mut dyn FnMut(&str),
     ) -> Result<Self> {
         if kind == ServiceKind::Surface || now.monotonic_ns < 0 || now.unix_ns < 0 {
             return Err(HostError::Contract("invalid service or clock"));
@@ -386,11 +465,35 @@ impl HostService {
             .open(directory.join(format!("{}.lock", kind.code())))?;
         lock.try_lock()
             .map_err(|_| HostError::Contract("service directory is already owned"))?;
-        let (durable, dirty_restart) =
-            DurableExecution::open(directory, kind, session_id, now, policy)?;
+        // The keeper starts inside the open, the moment the lease is held. The
+        // lease was claimed at `now`, so `now` is both its anchor and its last
+        // renewal. Should the open fail after the claim, dropping the handle
+        // stops it and the lease lapses, as it does for any failed boot.
+        let mut keeper_clock = keeper_clock;
+        let mut keeper = None;
+        let (durable, dirty_restart) = DurableExecution::open(
+            directory,
+            kind,
+            session_id,
+            now,
+            policy,
+            &mut |writer| {
+                if let Some(clock) = keeper_clock.take() {
+                    keeper = Some(lease_keeper::KeeperHandle::spawn(
+                        writer.keeper()?,
+                        clock,
+                        now,
+                        now.monotonic_ns,
+                    )?);
+                }
+                Ok(())
+            },
+            trace,
+        )?;
         // SCHEMA_MIGRATION_DONE must rest on an executed schema/integrity read, not on the
         // fact that a file opened. This is the read; `observe_host` repeats it per sample.
         durable.verify_storage()?;
+        trace("host_verify");
         let mut host = Self {
             directory: directory.to_path_buf(),
             _process_lock: lock,
@@ -420,7 +523,7 @@ impl HostService {
             clock_sync_policy: None,
             clock_sync_fault: None,
             last_heartbeat_mono: now.monotonic_ns,
-            keeper: None,
+            keeper,
             peer_seen_mono: None,
             connection_open: false,
             fenced: false,
@@ -438,6 +541,7 @@ impl HostService {
         };
         host.refresh_counts()?;
         host.observe(Vec::new(), now)?;
+        trace("host_open");
         Ok(host)
     }
 

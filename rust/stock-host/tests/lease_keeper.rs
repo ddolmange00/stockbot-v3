@@ -225,3 +225,84 @@ fn a_fenced_writer_stops_renewing_its_lease() {
         "fencing does not release the lease"
     );
 }
+
+/// The open's own reads run after the lease is claimed and grow with the file:
+/// after the 2026-09-29 reboot, the integrity read over a ~600 MB file and the
+/// intent recovery took long enough that a keeper started once `open` returned
+/// met a lease three heartbeats old at the first loop step
+/// (`LEASE_HEALTH_FAILED`, `HOST_WRITER_FENCED`). `open_keeping_lease` renews
+/// from the claim: an open that stalls past the self-fence at any of its stages
+/// leaves a writer that still holds its lease, unfenced, and the row moved
+/// while the open was busy.
+#[test]
+fn an_open_that_stalls_after_the_claim_keeps_its_lease() {
+    let stall = Duration::from_millis(1_000);
+    for stalled in [
+        "host_claim",
+        "host_integrity",
+        "host_recover",
+        "host_verify",
+    ] {
+        let dir = Temp::new();
+        let mut clock = RealClock::new();
+        stock_host::safety::select_rust(&dir.0, &dir.0).unwrap();
+        let claimed = clock.sample().unwrap();
+        let mut seen = Vec::new();
+        let mut host = HostService::open_keeping_lease(
+            &dir.0,
+            K::Runtime,
+            "test-session",
+            claimed,
+            policy(),
+            80,
+            clock.clone(),
+            &mut |stage| {
+                seen.push(stage.to_owned());
+                if stage == stalled {
+                    std::thread::sleep(stall);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            seen,
+            [
+                "host_claim",
+                "host_integrity",
+                "host_recover",
+                "host_verify",
+                "host_open"
+            ]
+        );
+        let renewed = heartbeat(&dir.db()) - claimed.unix_ns;
+        assert!(
+            renewed >= 500_000_000,
+            "stalled at {stalled}: the row moved only {renewed} ns past the claim"
+        );
+        assert!(
+            tick(&mut host, &mut clock),
+            "stalled at {stalled}: {:?}",
+            host.snapshot()
+        );
+        let snapshot = host.snapshot();
+        assert!(!snapshot.fenced && snapshot.fault.is_none(), "{snapshot:?}");
+        // The keeper is the one already running; a second is refused.
+        assert!(host.keep_lease(clock.clone()).is_err());
+    }
+}
+
+/// The same stall with the keeper started only after `open` returned — the
+/// sequence of 2026-09-29 — fences the writer at its first loop step, so the
+/// golden above cannot pass by accident.
+#[test]
+fn a_keeper_started_after_a_stalled_open_is_too_late() {
+    let dir = Temp::new();
+    let mut clock = RealClock::new();
+    let mut host = dir.open(&mut clock, false);
+    std::thread::sleep(Duration::from_millis(1_000));
+    host.keep_lease(clock.clone()).unwrap();
+    assert!(!tick(&mut host, &mut clock));
+    let snapshot = host.snapshot();
+    assert!(snapshot.fenced);
+    assert_eq!(snapshot.fault, Some("LEASE_HEALTH_FAILED"));
+}
