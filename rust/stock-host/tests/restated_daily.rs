@@ -917,3 +917,110 @@ fn a_restated_boot_decides_nothing_until_its_feed_caught_up() {
         "every view decided carries the daily bar truth holds ({held:?}): {daily:?}"
     );
 }
+
+/// The NYSE sessions from `at_ns`'s New York date on, oldest first:
+/// `(date, regular open, session completion)`.
+fn sessions_from(at_ns: i64, n: usize) -> Vec<(NaiveDate, i64, i64)> {
+    let boot = boot_inputs();
+    let calendar = boot.calendar_handle(MarketId::Us);
+    let mut cursor = local_datetime(at_ns, market_tz(MarketId::Us)).date_naive();
+    let mut days = Vec::with_capacity(n);
+    while days.len() < n {
+        if let Some(interval) =
+            session_interval(Timeframe::D1, calendar.as_ref(), cursor).expect("a known day")
+        {
+            days.push((cursor, interval.start_ns, interval.end_ns));
+        }
+        cursor = cursor.succ_opt().expect("a day after");
+    }
+    days
+}
+
+/// A restated feed drained well after the lake handed it over still proves
+/// its provider (`truth.rs` `drain`: the verdict is judged at the fact's
+/// ingest). 2026-09-29: the lake restated the KR month at 09:11 KST and the
+/// 13:21 boot drained it from 13:23 on — by then the bar before the last
+/// (09-23) had aged past `kr-d1`'s 35,100 s of session time and only the last
+/// (09-28) was fresh, so `LAKE_D1` (hysteresis 2) never proved a streak and
+/// every KR candidate read `OHLCV.D1=MISSING` from the first deciding tick
+/// until the next daily bar.
+///
+/// In miniature, US: the history ends on session `D`; the restating
+/// generation commits an hour before the open of the next session `S`, when
+/// the bars of `D` and of the session before it are both within 35,100 s;
+/// the runner reboots four hours into `S`, when the bar before `D`'s is past
+/// it (23,400 s of `D` and 14,400 s of `S`). The first tick that decides
+/// hands the decision inputs `AAPL`'s bar of `D`, and `OHLCV.D1` is
+/// `Healthy` then and an hour later.
+#[test]
+fn a_restated_feed_drained_mid_session_serves_the_daily_bar() {
+    const FULL: i64 = 23_400 * NS;
+    // The first pair of full sessions `(D, S)` whose `D` ends after now:
+    // every instant of the run is ahead of the wall clock.
+    let days = sessions_from(wall(), 20);
+    let (d, s) = days
+        .windows(2)
+        .map(|pair| (pair[0], pair[1]))
+        .find(|(d, s)| d.2 - d.1 == FULL && s.2 - s.1 == FULL && d.2 > wall() + 10 * MINUTE)
+        .expect("two full sessions ahead");
+    let history = History::new(s.1);
+    assert_eq!(history.to(), d.0, "the history ends on D");
+    assert_eq!(history.last_close(), d.2);
+
+    let lake = Temp::new();
+    commit_months(
+        &lake.0,
+        "us-daily",
+        &history,
+        false,
+        Some(history.ingested_evening()),
+    );
+    let mut rig = Rig::new();
+    // The first runner boots the evening of D and holds the month.
+    rig.ahead_ns = history.ingested_evening() + 10 * MINUTE - wall();
+    rig.boot_and_tick(&lake.0, &history);
+
+    // The lake restates every month an hour before S opens.
+    commit_months(
+        &lake.0,
+        "us-daily-backfill",
+        &history,
+        true,
+        Some(s.1 - HOUR),
+    );
+
+    // The runner reboots four hours into S and catches the feed up, one
+    // fact a tick: the tick that decides applies the month's last fact
+    // (`SPY`'s bar of D) and takes `AAPL`'s view at its instant.
+    let calls: Calls = Rc::default();
+    rig.ahead_ns = s.1 + 4 * HOUR - wall();
+    let booted = rig.reboot_with(&lake.0, &history, Box::new(Recorder(Rc::clone(&calls))));
+    assert_eq!(rig.runner().restated_daily(), [FEED.to_string()]);
+    let mut at = booted;
+    loop {
+        at += NS;
+        if !rig.tick_with(at, 1).catching_up {
+            break;
+        }
+    }
+
+    let decided: Vec<Option<i64>> = calls.borrow()[0]
+        .iter()
+        .filter(|(instrument, _)| instrument == INSTRUMENT)
+        .map(|(_, daily)| *daily)
+        .collect();
+    assert_eq!(
+        decided,
+        [Some(d.2)],
+        "the first tick that decides carries the bar of D"
+    );
+    let held = rig.held();
+    assert_eq!(held.truth["OHLCV.D1"].0.as_deref(), Some("Healthy"));
+    assert_eq!(held.latest_daily, Some(d.2));
+
+    // Not for one tick: an hour later common truth still serves it.
+    rig.tick_with(at + HOUR, BUDGET);
+    let later = rig.held();
+    assert_eq!(later.truth["OHLCV.D1"].0.as_deref(), Some("Healthy"));
+    assert_eq!(later.latest_daily, Some(d.2));
+}

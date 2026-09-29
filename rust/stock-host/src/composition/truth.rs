@@ -1077,11 +1077,23 @@ impl RuntimeComposition {
                     continue;
                 }
             }
+            // The provider's verdict is judged at the instant the provider
+            // handed the fact over (its ingest clock), not at the instant the
+            // runner drained it: a backlog the runner delivers late — a
+            // restated daily feed catching up over the ticks after a boot —
+            // is not a stale provider. 2026-09-29, the 13:21 KST boot: the
+            // KR month the lake restated at 09:11 was drained from 13:23 on,
+            // when the 09-23 bar had aged past `kr-d1`'s 35,100 s and only
+            // the 09-28 bar was still fresh, so `LAKE_D1` (hysteresis 2)
+            // never proved a streak and no KR `OHLCV.D1` was served until the
+            // next daily bar; at 09:11 both were fresh. The view still judges
+            // the served fact's age at the decision instant, and the sweep
+            // charges a sample stale at `now` at the next tick.
             let fresh = within_freshness(
                 self.boot.calendar(binding.market),
                 &binding,
                 fact.clock_ns(binding.freshness_clock),
-                now.unix_ns,
+                now.unix_ns.min(fact.ingested_at_ns),
             );
             if lane.pressure_after.is_none_or(|after| seq >= after) {
                 // A DEGRADED datum is a well-formed observation "usable but
