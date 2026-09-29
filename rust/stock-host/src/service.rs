@@ -1350,6 +1350,14 @@ impl HostService {
 
     fn observe(&mut self, observations: Vec<ConditionStatement>, now: Time) -> Result<()> {
         let mut evidence = ReadyEvidence::new(self.fsm.kind());
+        // The host's own statements below may restate a condition a producer stated in this
+        // batch (StateRecovered). Producers stamp the wall reading, the host its monotonic
+        // projection; when the OS slews the wall clock ahead of the projection (2026-09-29, the
+        // time service unsynchronised after a reboot: 100 ns) the host's restatement read as
+        // older and the evidence refused it — four boots failed on it. The host stamps no
+        // earlier than the newest accepted producer statement (never later than `now`, which
+        // every accepted statement is at or before).
+        let mut produced_through = i64::MIN;
         for observation in observations {
             if matches!(
                 observation.condition(),
@@ -1375,14 +1383,22 @@ impl HostService {
                 }
                 continue;
             }
+            produced_through = produced_through.max(observation.observed_at_ns());
             evidence.record(observation)?;
         }
+        let host_at = {
+            let projected = self.host_instant(now);
+            Time {
+                unix_ns: projected.unix_ns.max(produced_through),
+                ..projected
+            }
+        };
         if self.fsm.kind() == ServiceKind::Runtime {
             evidence.record(statement(
                 ReadyCondition::SchemaMigrationDone,
                 self.host_verified(now),
                 "user_version+quick_check read; host inventory, compatibility, health required",
-                self.host_instant(now),
+                host_at,
             )?)?;
             // Empty local domain state is fully recovered by reading it; existing
             // positions/orders require the runner's assertion that it rebuilt
@@ -1392,28 +1408,28 @@ impl HostService {
                     ReadyCondition::StateRecovered,
                     true,
                     STATE_RECOVERED_BY_RUNNER,
-                    self.host_instant(now),
+                    host_at,
                 )?)?;
             } else if self.durable.empty_domain()? {
                 evidence.record(statement(
                     ReadyCondition::StateRecovered,
                     true,
                     "empty domain; durable IPC checkpoint restored",
-                    self.host_instant(now),
+                    host_at,
                 )?)?;
             }
             evidence.record(statement(
                 ReadyCondition::ExecdHandshake,
                 self.durable.connected(),
                 "execution session health",
-                self.host_instant(now),
+                host_at,
             )?)?;
             if !self.durable.connected() {
                 evidence.record(statement(
                     ReadyCondition::CommonTruthHealth,
                     false,
                     "execd unavailable",
-                    self.host_instant(now),
+                    host_at,
                 )?)?;
             }
         }
