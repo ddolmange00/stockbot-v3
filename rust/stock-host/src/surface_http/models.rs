@@ -1466,11 +1466,14 @@ pub struct HealthFacts<'a> {
 /// cutover (the Rust authority marker) nothing writes them any more, so their
 /// absence is the retired bot's, not a missing input: the health model lists
 /// them apart (`retired_sources`) instead of among the sources. The safety model
-/// still reads them as before.
-pub const RETIRED_WITH_RUST_AUTHORITY: [&str; 5] = [
+/// still reads them as before. `quote_poll` is the legacy quote worker's
+/// session file: it stopped with the cutover (last written 2026-09-27 15:25
+/// KST), so listing it as a `STALE` live source misled (2026-09-29).
+pub const RETIRED_WITH_RUST_AUTHORITY: [&str; 6] = [
     "kill_switch",
     "control_requests",
     "runner_pid",
+    "quote_poll",
     "kr_trade_events",
     "us_trade_events",
 ];

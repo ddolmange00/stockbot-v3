@@ -342,6 +342,8 @@ fn legacy() -> LegacyRepo {
 struct Built {
     kr: ModelOutput,
     us: ModelOutput,
+    /// `us` with the importer's extras (a lake close and atlas groups for AAPL).
+    us_with_extras: ModelOutput,
     watchlist: ModelOutput,
     screener: ModelOutput,
 }
@@ -357,9 +359,28 @@ fn build(repo: &LegacyRepo, config: &RuntimeConfig) -> Built {
     let read = RuntimeRead::poll(config, now_a());
     let mut files = DiscoverFiles::default();
     files.refresh(repo.root());
+    let extras = discover::ScanExtras {
+        us_close: [(
+            "AAPL".to_string(),
+            ("240.00".to_string(), "2026-09-22".to_string()),
+        )]
+        .into_iter()
+        .collect(),
+        us_close_blank: None,
+        us_groups: [(
+            "AAPL".to_string(),
+            (
+                Some("Technology".to_string()),
+                Some("Consumer Electronics".to_string()),
+            ),
+        )]
+        .into_iter()
+        .collect(),
+    };
     Built {
         kr: discover::discover(&view, &full, &read, &files, "KR"),
         us: discover::discover(&view, &full, &read, &files, "US"),
+        us_with_extras: discover::discover_with(&view, &full, &read, &files, "US", &extras),
         watchlist: discover::watchlist(&view, &read),
         screener: discover::screener(&view, &files),
     }
@@ -491,14 +512,38 @@ fn golden_discover_models_join_the_scan_with_the_runner() {
 
     // US at the same depth: the runner join, the core screen's newest file.
     assert_eq!(row(&us["rows"], "AAPL")["runner"][0]["state"], "DISCOVERED");
+    // Without a runner mark or a lake close there is no current price, and
+    // the row says why.
     assert!(row(&us["rows"], "AAPL")["current_price"].is_null());
+    assert!(row(&us["rows"], "AAPL")["current_price_basis"].is_null());
     assert!(
         us["gaps"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|g| g["field"] == "current_price")
+            .any(|g| g["field"] == "live_quote")
     );
+    // With the lake's last completed close (what the importer gathers): the
+    // price, its basis and trade date, and the change against the capture
+    // price; the atlas industry when the file has none.
+    let with = &built.us_with_extras.data;
+    let aapl = row(&with["rows"], "AAPL");
+    assert_eq!(aapl["current_price"], json!(240.0));
+    assert_eq!(aapl["current_price_basis"], "LAST_DAILY_CLOSE");
+    assert_eq!(aapl["current_price_date"], "2026-09-22");
+    assert!(
+        aapl["current_price_asof"].is_null(),
+        "a daily close has no instant"
+    );
+    assert_eq!(aapl["industry"], "Consumer Electronics");
+    let capture = aapl["reference_price"]["value"].as_f64();
+    match capture {
+        Some(capture) => {
+            let pct = aapl["change"]["pct"].as_f64().unwrap();
+            assert!((pct - ((240.0 / capture - 1.0) * 100.0 * 100.0).round() / 100.0).abs() < 1e-9);
+        }
+        None => assert!(aapl["change"]["pct"].is_null()),
+    }
     assert!(us["funnel"]["conversion"].is_null());
     assert_eq!(us["core"]["status"], "PRESENT");
     assert_eq!(

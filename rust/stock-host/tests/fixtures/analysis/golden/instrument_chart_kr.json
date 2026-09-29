@@ -193,13 +193,13 @@
         "tf": "M1"
       },
       {
-        "available": false,
-        "blank_reason": "주봉 — 조회 모델 v1 은 일봉·분봉만(표면은 봉을 묶지 않음)",
+        "available": true,
+        "blank_reason": null,
         "tf": "W1"
       },
       {
-        "available": false,
-        "blank_reason": "월봉 — 조회 모델 v1 은 일봉·분봉만(표면은 봉을 묶지 않음)",
+        "available": true,
+        "blank_reason": null,
         "tf": "MN1"
       }
     ],

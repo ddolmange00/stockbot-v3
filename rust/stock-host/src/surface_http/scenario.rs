@@ -476,7 +476,7 @@ pub(super) fn identity(
         Ok((name, _)) => (Value::String(name), Value::Null),
         Err(reason) => (Value::Null, Value::String(reason)),
     };
-    let universe = InstrumentMap::load(&config.shadow_configs);
+    let universe = InstrumentMap::load_cached(&config.shadow_configs);
     let (tracked, tracked_reason) = if config.shadow_configs.is_empty() {
         (
             Value::Null,

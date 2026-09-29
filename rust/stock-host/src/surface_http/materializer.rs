@@ -30,7 +30,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
@@ -40,7 +40,7 @@ use super::account_toss::{self, TossReader};
 use super::atlas::{self, Atlas, AtlasIndex};
 use super::briefing::{self, AiDate, NameIndex, View};
 use super::discover::{self, DiscoverFiles};
-use super::envelope::{Effort, Published, SourceFile, stable_key};
+use super::envelope::{Effort, Published, SourceFile, canonical_json, content_id_of, stable_key};
 use super::hub::Hub;
 use super::market_context::{self, LakeFeatures};
 use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
@@ -118,7 +118,31 @@ struct Slot {
     schema: &'static str,
     kind: &'static str,
     published: RwLock<Arc<Published>>,
+    /// When the importer last published it (µs; 0 = not yet).
+    published_at_us: AtomicI64,
 }
+
+/// A model republished within this long of its previous snapshot is live
+/// ([`Effort::Live`]).
+pub const LIVE_WINDOW_US: i64 = 60_000_000;
+/// The importer's interval while nobody reads the desk ([`Store::idle`]):
+/// the files are polled and the models rebuilt this often instead of every
+/// `--poll-ms`; the first request or WebSocket after a quiet spell wakes it.
+pub const IDLE_POLL: Duration = Duration::from_secs(5);
+/// No request and no WebSocket client for this long = idle.
+pub const IDLE_AFTER_US: i64 = 30_000_000;
+/// The export models that read neither the runner nor a per-tick fact —
+/// the calendar, the event radar and the screener (together ~50 ms a build,
+/// 2026-09-29). They are rebuilt when an input the importer watches changed
+/// (an export file, a master, a semantic overlay) and otherwise every
+/// [`STEADY_EVERY_US`] (their clock rules — a stale export, a KST date — and
+/// the screener's unpolled files are then at most that late).
+const STEADY_MODELS: [Model; 3] = [Model::Calendar, Model::EventRadar, Model::Screener];
+/// The longest a steady model goes without a rebuild.
+pub const STEADY_EVERY_US: i64 = 10_000_000;
+/// How often the US scan names' last daily closes are looked up again (the
+/// lake commits daily bars once a session).
+pub const US_CLOSES_EVERY_US: i64 = 60_000_000;
 
 /// Which read model (the order of `Store::models`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -416,6 +440,10 @@ pub struct Store {
     /// The semantic overlays of the last tick (plan/UI.md §24) — the
     /// instrument page joins them at request time.
     semantic: RwLock<Arc<SemanticOverlay>>,
+    /// When a request last reached the server (µs, [`Store::touch`]).
+    last_request_us: AtomicI64,
+    /// Wakes the importer out of its wait: a request after a quiet spell, stop.
+    wake: (Mutex<bool>, Condvar),
 }
 
 fn read<T>(slot: &RwLock<Arc<T>>) -> Arc<T> {
@@ -446,6 +474,7 @@ impl Store {
                             String::new(),
                             Effort::Dynamic,
                         ))),
+                        published_at_us: AtomicI64::new(0),
                     }
                 })
                 .collect(),
@@ -471,7 +500,51 @@ impl Store {
             runtime,
             atlas: RwLock::new(Atlas::new(Path::new("")).index()),
             semantic: RwLock::new(Arc::new(SemanticOverlay::default())),
+            last_request_us: AtomicI64::new(0),
+            wake: (Mutex::new(false), Condvar::new()),
         }
+    }
+
+    /// A request reached the server at `now_us`; the first one after a quiet
+    /// spell ([`IDLE_AFTER_US`]) wakes the importer, so the next snapshot is
+    /// built now rather than at the end of the idle interval.
+    pub fn touch(&self, now_us: i64) {
+        let before = self.last_request_us.swap(now_us, Ordering::AcqRel);
+        if now_us.saturating_sub(before) >= IDLE_AFTER_US {
+            self.wake();
+        }
+    }
+
+    /// Wakes the importer out of its wait (a request after a quiet spell, stop).
+    pub fn wake(&self) {
+        let (flag, signal) = &self.wake;
+        *flag.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        signal.notify_all();
+    }
+
+    /// Waits `interval` or until [`Store::wake`], whichever is first.
+    fn wait(&self, interval: Duration) {
+        let (flag, signal) = &self.wake;
+        let deadline = std::time::Instant::now() + interval;
+        let mut woken = flag.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*woken {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            woken = signal
+                .wait_timeout(woken, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *woken = false;
+    }
+
+    /// Nobody reads the desk: no WebSocket client and no request for
+    /// [`IDLE_AFTER_US`].
+    pub fn idle(&self, clients: usize, now_us: i64) -> bool {
+        clients == 0
+            && now_us.saturating_sub(self.last_request_us.load(Ordering::Acquire)) >= IDLE_AFTER_US
     }
 
     /// The semantic overlays the last tick read (plan/UI.md §24).
@@ -579,11 +652,13 @@ impl Store {
     }
 
     /// `importer{alive, last_tick_at}`: alive while the thread runs and has
-    /// finished a tick within three poll intervals (at least 5 s).
+    /// finished a tick within three intervals — of the idle interval
+    /// ([`IDLE_POLL`]) when that is longer than the poll: a request that
+    /// ends a quiet spell asks before the importer it just woke has ticked.
     pub fn importer_status(&self, now_us: i64) -> (bool, Option<i64>) {
         let (running, last_tick_us) = self.status.read();
-        let window_us = i64::try_from((self.poll * 3).max(Duration::from_secs(5)).as_micros())
-            .unwrap_or(i64::MAX);
+        let window_us =
+            i64::try_from((self.poll.max(IDLE_POLL) * 3).as_micros()).unwrap_or(i64::MAX);
         let last = (last_tick_us > 0).then_some(last_tick_us);
         let alive = running && last.is_some_and(|at| now_us - at <= window_us);
         (alive, last)
@@ -623,6 +698,17 @@ pub struct Materializer {
     onsets: OnsetMemory,
     atlas: Atlas,
     first: bool,
+    /// The steady export models ([`STEADY_MODELS`]): when they were last
+    /// built, and each one's `source.files` of that build.
+    steady: (i64, String, Vec<(Model, Vec<SourceFile>)>),
+    /// The US scan names' last completed daily closes (the lake's month
+    /// index) — gathered at most every [`US_CLOSES_EVERY_US`] or when the
+    /// scan's names change: `(when, names, closes)`.
+    us_closes: (
+        i64,
+        Vec<String>,
+        std::collections::BTreeMap<String, (String, String)>,
+    ),
     /// The repository root (the §17 files the importer does not poll).
     root: PathBuf,
     /// The latest core screens and tag-edge reports (§17).
@@ -655,6 +741,8 @@ impl Materializer {
             onsets: OnsetMemory::new(),
             atlas: Atlas::new(root),
             first: true,
+            steady: (0, String::new(), Vec::new()),
+            us_closes: (0, Vec::new(), std::collections::BTreeMap::new()),
             root: root.to_path_buf(),
             discover_files: DiscoverFiles::default(),
             toss: TossReader::new(root),
@@ -671,21 +759,37 @@ impl Materializer {
     }
 
     /// Publishes `output` as `model` when its stable content changed; returns
-    /// the new id.
+    /// the new id. The model is serialized once for its key and its body. A
+    /// model that was last published less than [`LIVE_WINDOW_US`] ago is live
+    /// (runner facts, marks): its snapshot is compressed only when a client
+    /// asks for it ([`Effort::Live`]); a model that rarely changes is
+    /// compressed now, at the high quality, as before.
     fn publish(&self, model: Model, output: &ModelOutput, now_us: i64) -> Option<String> {
         let slot = self.store.slot(model);
-        let key = stable_key(&output.data, &output.files, output.volatile);
+        let data_json = canonical_json(&output.data);
+        let key = if output.volatile.is_empty() {
+            content_id_of(&data_json, &output.files)
+        } else {
+            stable_key(&output.data, &output.files, output.volatile)
+        };
         if read(&slot.published).stable_key == key {
             return None;
         }
-        let published = Published::build_kind(
+        let last = slot.published_at_us.swap(now_us, Ordering::AcqRel);
+        let live = last > 0 && now_us.saturating_sub(last) < LIVE_WINDOW_US;
+        let published = Published::build_prepared(
             slot.kind,
             slot.schema,
             &output.data,
+            data_json,
             &output.files,
             now_us,
             key,
-            Effort::Published,
+            if live {
+                Effort::Live
+            } else {
+                Effort::Published
+            },
         );
         let id = published.snapshot_id.clone();
         write(&slot.published, published);
@@ -734,7 +838,8 @@ impl Materializer {
         // The semantic overlays (plan/UI.md §24): re-read when a file changed,
         // joined onto the event radar and the calendar, and kept for the
         // instrument page's request-time join.
-        if self.semantic.poll() {
+        let semantic_changed = self.semantic.poll();
+        if semantic_changed {
             *self
                 .store
                 .semantic
@@ -742,6 +847,27 @@ impl Materializer {
                 .unwrap_or_else(PoisonError::into_inner) = self.semantic.overlay();
         }
         let semantic = self.semantic.overlay();
+        let steady_age = now_us.saturating_sub(self.steady.0);
+        let files_key = self.discover_files.fingerprint();
+        let steady_due = self.first
+            || changed.any()
+            || masters_changed
+            || semantic_changed
+            || files_key != self.steady.1
+            || !(0..STEADY_EVERY_US).contains(&steady_age);
+        // A steady model not due keeps its snapshot; only its files stand in
+        // (the health model's per-source rows read every model's files).
+        let steady_kept = |model: Model| ModelOutput {
+            data: Value::Null,
+            files: self
+                .steady
+                .2
+                .iter()
+                .find(|(known, _)| *known == model)
+                .map(|(_, files)| files.clone())
+                .unwrap_or_default(),
+            volatile: &[],
+        };
         let (mut built, onsets, ai) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
             let view = View::new(&ctx, &self.names).with_semantic(&semantic);
@@ -750,8 +876,22 @@ impl Materializer {
                 (Model::IndexStrip, models::index_strip(&ctx)),
                 (Model::Briefing, briefing::briefing(&view)),
                 (Model::SectorFlow, briefing::sector_flow(&view)),
-                (Model::Calendar, briefing::calendar(&view)),
-                (Model::EventRadar, briefing::event_radar(&view)),
+                (
+                    Model::Calendar,
+                    if steady_due {
+                        briefing::calendar(&view)
+                    } else {
+                        steady_kept(Model::Calendar)
+                    },
+                ),
+                (
+                    Model::EventRadar,
+                    if steady_due {
+                        briefing::event_radar(&view)
+                    } else {
+                        steady_kept(Model::EventRadar)
+                    },
+                ),
                 (Model::Automation, briefing::automation(&view)),
                 (
                     Model::CandidatesTop5,
@@ -760,6 +900,49 @@ impl Materializer {
                 (Model::CandidatesFull, briefing::candidates(&view, None)),
                 (Model::SessionReports, briefing::report_index(&view)),
             ];
+            // The US scan names' facts the candidate file lacks (§17,
+            // 2026-09-29): the lake's last completed close, the atlas groups.
+            let us_names = discover::us_scan_symbols(&view);
+            let closes_age = now_us.saturating_sub(self.us_closes.0);
+            let closes_every = if self.us_closes.2.len() < us_names.len() {
+                STEADY_EVERY_US
+            } else {
+                US_CLOSES_EVERY_US
+            };
+            if us_names != self.us_closes.1 || !(0..closes_every).contains(&closes_age) {
+                let closes =
+                    super::analysis::chart::last_closes(self.store.instrument(), "US", &us_names);
+                self.us_closes = (now_us, us_names.clone(), closes);
+            }
+            let atlas_now = self.atlas.index();
+            let group_name = |groups: &[atlas::Group], index: usize| {
+                groups
+                    .get(index)
+                    .filter(|g| g.name_status == "OK")
+                    .and_then(|g| g.name.clone())
+            };
+            let us_groups = us_names
+                .iter()
+                .filter_map(|symbol| {
+                    let graph = &atlas_now.us;
+                    let node = graph.nodes.get(*graph.by_code.get(symbol)?)?;
+                    Some((
+                        symbol.clone(),
+                        (
+                            group_name(&graph.sectors, node.sector),
+                            node.industry.and_then(|i| group_name(&graph.industries, i)),
+                        ),
+                    ))
+                })
+                .collect();
+            let extras = discover::ScanExtras {
+                us_close: self.us_closes.2.clone(),
+                us_close_blank: Some(
+                    "러너 기준가 없음 · lake 일봉 색인 준비 중이거나 이 종목의 완료 일봉 없음"
+                        .to_string(),
+                ),
+                us_groups,
+            };
             // §17: the scan head and funnel of `view=full` are reused.
             let stage4: Vec<(Model, ModelOutput)> = match built
                 .iter()
@@ -772,12 +955,23 @@ impl Materializer {
                     ),
                     (
                         Model::DiscoverUs,
-                        discover::discover(&view, full, &runtime_read, &self.discover_files, "US"),
+                        discover::discover_with(
+                            &view,
+                            full,
+                            &runtime_read,
+                            &self.discover_files,
+                            "US",
+                            &extras,
+                        ),
                     ),
                     (Model::Watchlist, discover::watchlist(&view, &runtime_read)),
                     (
                         Model::Screener,
-                        discover::screener(&view, &self.discover_files),
+                        if steady_due {
+                            discover::screener(&view, &self.discover_files)
+                        } else {
+                            steady_kept(Model::Screener)
+                        },
                     ),
                 ],
                 None => Vec::new(),
@@ -786,6 +980,17 @@ impl Materializer {
             (built, ctx.memory.clone(), briefing::ai_date(&view))
         };
         self.onsets = onsets;
+        if steady_due {
+            self.steady = (
+                now_us,
+                files_key,
+                built
+                    .iter()
+                    .filter(|(model, _)| STEADY_MODELS.contains(model))
+                    .map(|(model, output)| (*model, output.files.clone()))
+                    .collect(),
+            );
+        }
         if let Some((_, flow)) = built
             .iter_mut()
             .find(|(model, _)| *model == Model::SectorFlow)
@@ -863,6 +1068,9 @@ impl Materializer {
             }
         }
         for (model, output) in &built {
+            if !steady_due && STEADY_MODELS.contains(model) {
+                continue;
+            }
             if let Some(id) = self.publish(*model, output, now_us) {
                 report.invalidated.push((model.identity().0, id));
             }
@@ -967,13 +1175,16 @@ impl Materializer {
             .name("surface-importer".to_string())
             .spawn(move || {
                 let _running = RunningGuard(&store.status);
-                let slice = Duration::from_millis(50).min(poll);
                 while !stop.load(Ordering::Relaxed) {
-                    let mut waited = Duration::ZERO;
-                    while waited < poll && !stop.load(Ordering::Relaxed) {
-                        thread::sleep(slice);
-                        waited += slice;
-                    }
+                    // Nobody reading: the idle interval; a request or a
+                    // WebSocket client brings the poll interval back, and
+                    // stop wakes the wait at once (no sleep slices).
+                    let interval = if store.idle(self.hub.stats().clients, now_us()) {
+                        poll.max(IDLE_POLL)
+                    } else {
+                        poll
+                    };
+                    store.wait(interval);
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }

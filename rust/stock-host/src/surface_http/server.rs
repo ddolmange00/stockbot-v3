@@ -123,6 +123,7 @@ pub struct AppState {
 
 /// The router.
 pub fn router(state: AppState) -> Router {
+    let reading = state.clone();
     Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/safety", get(safety))
@@ -175,8 +176,19 @@ pub fn router(state: AppState) -> Router {
         .merge(super::candidate_detail::routes())
         .merge(super::command::routes())
         .fallback(fallback)
+        .layer(middleware::from_fn_with_state(reading, note_request))
         .layer(middleware::from_fn(loopback_host))
         .with_state(state)
+}
+
+/// Every request tells the importer someone is reading ([`Store::touch`]):
+/// the importer keeps its poll interval while the desk is read and slows to
+/// its idle interval when nobody has asked for a while.
+///
+/// [`Store::touch`]: super::materializer::Store::touch
+async fn note_request(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    state.store.touch(now_us());
+    next.run(request).await
 }
 
 pub(super) fn json_error(status: StatusCode, code: &str, message: &str) -> Response {
@@ -295,7 +307,12 @@ pub(super) fn respond(published: &Published, headers: &HeaderMap) -> Response {
         *response.status_mut() = StatusCode::NOT_MODIFIED;
         response
     } else {
-        let (body, coding) = pick(&published.body, &published.encoded, headers);
+        // A client that accepts no coding never makes a live snapshot compress.
+        let (body, coding) = if accepted_codings(headers).is_empty() {
+            (&published.body, None)
+        } else {
+            pick(&published.body, published.encoded(), headers)
+        };
         let mut response = Response::new(Body::from(body.clone()));
         let headers = response.headers_mut();
         headers.insert(

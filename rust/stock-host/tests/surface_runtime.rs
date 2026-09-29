@@ -826,7 +826,55 @@ fn golden_runner_models_for_both_markets() {
             ]
         );
         assert_eq!(data["no_trade"]["counts"].as_array().unwrap().len(), 9);
+        // 2026-09-29: the latest verdict per candidate and the reason mix per
+        // date (each market's fixture has one record, on one date).
+        let by_candidate = data["no_trade"]["by_candidate"].as_array().unwrap();
+        assert_eq!(by_candidate.len(), 1, "{market}");
+        assert_eq!(data["no_trade"]["by_candidate_total"], 1);
+        assert_eq!(by_candidate[0]["verdicts"], 1);
+        assert_eq!(by_candidate[0]["open"], true, "the candidate is still open");
+        assert_eq!(by_candidate[0]["state"], "SCENARIO_READY");
+        let by_date = data["no_trade"]["by_date"].as_array().unwrap();
+        assert_eq!(by_date.len(), 1);
+        assert_eq!(by_date[0]["total"], 1);
+        assert_eq!(by_date[0]["candidates"], 1);
+        let reason = if market == "KR" {
+            "ENTRY_NOT_TRIGGERED"
+        } else {
+            "DATA_NOT_READY"
+        };
+        let counted: Vec<&Value> = by_date[0]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["count"] != 0)
+            .collect();
+        assert_eq!(counted, vec![&json!({"reason": reason, "count": 1})]);
+        // The funnel: stage names in order, each with its basis; a later
+        // stage never counts more open candidates than an earlier one.
+        let stages = data["funnel"]["stages"].as_array().unwrap();
+        let names: Vec<&str> = stages.iter().map(|s| s["stage"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            [
+                "CANDIDATES",
+                "SCENARIO_READY",
+                "ARMED",
+                "TRIGGERED",
+                "ORDERS_WAITING",
+                "ORDERS_TODAY",
+                "FILLS_TODAY"
+            ]
+        );
+        let open: Vec<i64> = stages[..4].iter().map(|s| s["count"].as_i64().unwrap()).collect();
+        assert!(open.windows(2).all(|w| w[0] >= w[1]), "{open:?}");
+        assert_eq!(stages[0]["basis"], "OPEN_NOW");
+        assert_eq!(stages[6]["basis"], "TODAY");
     }
+    assert_eq!(
+        kr.data["funnel"]["stages"][6]["count"], 1,
+        "the KR BUY filled today"
+    );
     assert_eq!(kr.data["account"]["currency"], "KRW");
     assert_eq!(us.data["account"]["currency"], "USD");
     assert_eq!(us.data["account"]["opening"], "15000.00");

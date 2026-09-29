@@ -152,8 +152,8 @@
         "reason": "core 스크린 2층(DART 정본 재무 심화) 병합 미구현 — 1층 순서 그대로"
       },
       {
-        "field": "current_price",
-        "reason": "미장 후보 파일에 현재가 없음 — 스캔 때 가격(capture_price)만. 러너가 추적하는 종목은 runner[].current 에 러너 기준가"
+        "field": "live_quote",
+        "reason": "미장 후보 파일에 실시간 시세 없음 — 현재가는 러너가 추적하는 종목이면 러너 기준가, 아니면 lake 의 직전 완료 일봉 종가(current_price_basis·current_price_date)"
       },
       {
         "field": "scenario_match",
@@ -167,7 +167,7 @@
     "market": "US",
     "rows": [
       {
-        "blank_reason": "미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "blank_reason": "러너 기준가 없음 · lake 에 이 종목의 완료 일봉 없음 · 미장 후보 파일에 시나리오 정합 결과·논지 상태 없음",
         "board": null,
         "candidate_id": null,
         "candidate_origin": null,
@@ -181,6 +181,8 @@
         },
         "current_price": null,
         "current_price_asof": null,
+        "current_price_basis": null,
+        "current_price_date": null,
         "current_price_stale": null,
         "display_rank": null,
         "do_not_chase_above": null,
@@ -193,6 +195,7 @@
           "basis": "UNMEASURED_PRIOR",
           "grade": "B"
         },
+        "industry": null,
         "invalidation": [],
         "key_levels": null,
         "level_distance_atr": null,
@@ -254,7 +257,7 @@
         "watchlisted": true
       },
       {
-        "blank_reason": "종목명 사전에 NVDA 없음 · 미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "blank_reason": "종목명 사전에 NVDA 없음 · 러너 기준가 없음 · lake 에 이 종목의 완료 일봉 없음 · 미장 후보 파일에 시나리오 정합 결과·논지 상태 없음",
         "board": null,
         "candidate_id": null,
         "candidate_origin": null,
@@ -268,6 +271,8 @@
         },
         "current_price": null,
         "current_price_asof": null,
+        "current_price_basis": null,
+        "current_price_date": null,
         "current_price_stale": null,
         "display_rank": null,
         "do_not_chase_above": null,
@@ -280,6 +285,7 @@
           "basis": "UNMEASURED_PRIOR",
           "grade": "B"
         },
+        "industry": null,
         "invalidation": [],
         "key_levels": null,
         "level_distance_atr": null,
@@ -312,7 +318,7 @@
         "watchlisted": false
       },
       {
-        "blank_reason": "미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "blank_reason": "러너 기준가 없음 · lake 에 이 종목의 완료 일봉 없음 · 미장 후보 파일에 시나리오 정합 결과·논지 상태 없음",
         "board": null,
         "candidate_id": null,
         "candidate_origin": null,
@@ -326,11 +332,14 @@
         },
         "current_price": null,
         "current_price_asof": null,
+        "current_price_basis": null,
+        "current_price_date": null,
         "current_price_stale": null,
         "display_rank": null,
         "do_not_chase_above": null,
         "entry_strategy": null,
         "grade": null,
+        "industry": null,
         "invalidation": [],
         "key_levels": null,
         "level_distance_atr": null,
@@ -363,7 +372,7 @@
         "watchlisted": false
       },
       {
-        "blank_reason": "미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "blank_reason": "러너 기준가 없음 · lake 에 이 종목의 완료 일봉 없음 · 미장 후보 파일에 시나리오 정합 결과·논지 상태 없음",
         "board": null,
         "candidate_id": null,
         "candidate_origin": null,
@@ -377,11 +386,14 @@
         },
         "current_price": null,
         "current_price_asof": null,
+        "current_price_basis": null,
+        "current_price_date": null,
         "current_price_stale": null,
         "display_rank": null,
         "do_not_chase_above": null,
         "entry_strategy": null,
         "grade": null,
+        "industry": null,
         "invalidation": [],
         "key_levels": null,
         "level_distance_atr": null,
@@ -414,7 +426,7 @@
         "watchlisted": false
       },
       {
-        "blank_reason": "미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "blank_reason": "러너 기준가 없음 · lake 에 이 종목의 완료 일봉 없음 · 미장 후보 파일에 시나리오 정합 결과·논지 상태 없음",
         "board": null,
         "candidate_id": null,
         "candidate_origin": null,
@@ -428,11 +440,14 @@
         },
         "current_price": null,
         "current_price_asof": null,
+        "current_price_basis": null,
+        "current_price_date": null,
         "current_price_stale": null,
         "display_rank": null,
         "do_not_chase_above": null,
         "entry_strategy": null,
         "grade": null,
+        "industry": null,
         "invalidation": [],
         "key_levels": null,
         "level_distance_atr": null,
@@ -465,7 +480,7 @@
         "watchlisted": false
       },
       {
-        "blank_reason": "종목명 사전에 WBD 없음 · 미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만",
+        "blank_reason": "종목명 사전에 WBD 없음 · 러너 기준가 없음 · lake 에 이 종목의 완료 일봉 없음 · 미장 후보 파일에 시나리오 정합 결과·논지 상태 없음",
         "board": null,
         "candidate_id": null,
         "candidate_origin": null,
@@ -479,11 +494,14 @@
         },
         "current_price": null,
         "current_price_asof": null,
+        "current_price_basis": null,
+        "current_price_date": null,
         "current_price_stale": null,
         "display_rank": null,
         "do_not_chase_above": null,
         "entry_strategy": null,
         "grade": null,
+        "industry": null,
         "invalidation": [],
         "key_levels": null,
         "level_distance_atr": null,

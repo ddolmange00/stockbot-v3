@@ -186,6 +186,8 @@
         },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_basis": "EXPORT_MARK",
+        "current_price_date": null,
         "current_price_stale": false,
         "display_rank": 1,
         "do_not_chase_above": 73500.0,
@@ -201,6 +203,7 @@
           "basis": "UNMEASURED_PRIOR",
           "grade": "B"
         },
+        "industry": null,
         "invalidation": [
           "trigger_level_break_intraday",
           "rvol_collapse"
@@ -314,6 +317,8 @@
         },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_basis": "EXPORT_MARK",
+        "current_price_date": null,
         "current_price_stale": false,
         "display_rank": 2,
         "do_not_chase_above": null,
@@ -329,6 +334,7 @@
           "basis": "UNMEASURED_PRIOR",
           "grade": "B"
         },
+        "industry": null,
         "invalidation": [],
         "key_levels": {
           "prior_close": null,
@@ -413,6 +419,8 @@
         },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_basis": "EXPORT_MARK",
+        "current_price_date": null,
         "current_price_stale": false,
         "display_rank": 3,
         "do_not_chase_above": null,
@@ -428,6 +436,7 @@
           "basis": "UNMEASURED_PRIOR",
           "grade": "B"
         },
+        "industry": null,
         "invalidation": [],
         "key_levels": {
           "prior_close": null,
@@ -483,6 +492,8 @@
         },
         "current_price": null,
         "current_price_asof": null,
+        "current_price_basis": null,
+        "current_price_date": null,
         "current_price_stale": null,
         "display_rank": 4,
         "do_not_chase_above": null,
@@ -498,6 +509,7 @@
           "basis": "UNMEASURED_PRIOR",
           "grade": "B"
         },
+        "industry": null,
         "invalidation": [],
         "key_levels": {
           "prior_close": null,
@@ -553,11 +565,14 @@
         },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_basis": "EXPORT_MARK",
+        "current_price_date": null,
         "current_price_stale": false,
         "display_rank": 5,
         "do_not_chase_above": null,
         "entry_strategy": "SWING_PULLBACK",
         "grade": null,
+        "industry": null,
         "invalidation": [],
         "key_levels": {
           "prior_close": null,
@@ -613,6 +628,8 @@
         },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_basis": "EXPORT_MARK",
+        "current_price_date": null,
         "current_price_stale": false,
         "display_rank": 6,
         "do_not_chase_above": null,
@@ -628,6 +645,7 @@
           "basis": "UNMEASURED_PRIOR",
           "grade": "B"
         },
+        "industry": null,
         "invalidation": [],
         "key_levels": {
           "prior_close": null,
@@ -683,6 +701,8 @@
         },
         "current_price": 70500.0,
         "current_price_asof": "2026-09-23T02:59:40.000000Z",
+        "current_price_basis": "EXPORT_MARK",
+        "current_price_date": null,
         "current_price_stale": false,
         "display_rank": 7,
         "do_not_chase_above": null,
@@ -698,6 +718,7 @@
           "basis": "UNMEASURED_PRIOR",
           "grade": "B"
         },
+        "industry": null,
         "invalidation": [],
         "key_levels": {
           "prior_close": null,

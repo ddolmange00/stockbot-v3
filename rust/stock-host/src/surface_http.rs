@@ -30,10 +30,13 @@
 //!   [`outlook`]): one explanation request row in
 //!   `data/state/outlook_summaries.sqlite`, the same checks.
 //!   No provider, broker or network call exists here.
-//! * **Materialised.** A dedicated thread polls the files (default 1 s),
-//!   re-imports only changed ones, rebuilds the read models and publishes a
-//!   new snapshot — compressed once, br and gzip — only when content changed;
-//!   requests serve those bytes. The one exception is a session-report body
+//! * **Materialised.** A dedicated thread polls the files (default 1 s; every
+//!   5 s while no request and no WebSocket client came for 30 s — the first
+//!   one wakes it), re-imports only changed ones, rebuilds the read models and
+//!   publishes a new snapshot only when content changed; requests serve those
+//!   bytes. A snapshot of a rarely changing model is compressed once (br and
+//!   gzip) when published; one of a model republished every few seconds (the
+//!   runner's live facts) is compressed on its first request only. The one exception is a session-report body
 //!   (6–10 MB files): the importer builds the latest of each kind when the
 //!   index changes, any other is read when requested, off the async threads,
 //!   and the last eight bodies are kept.
@@ -220,6 +223,8 @@ pub struct Running {
     server: tokio::task::JoinHandle<std::io::Result<()>>,
     stop: Arc<AtomicBool>,
     importer: Option<JoinHandle<()>>,
+    /// Woken on stop, so the importer does not finish its wait first.
+    store: Arc<materializer::Store>,
 }
 
 /// Binds, imports once, then serves. The first import finishes before the
@@ -275,7 +280,7 @@ pub async fn start_with_commands(
     let live = live::LiveHub::new(config.runtime.state_dirs.first().cloned(), Arc::clone(&hub));
     live.spawn(Arc::clone(&stop))?;
     let app = server::router(AppState {
-        store,
+        store: Arc::clone(&store),
         analysis_requests,
         live,
         hub: Arc::clone(&hub),
@@ -306,6 +311,7 @@ pub async fn start_with_commands(
         server,
         stop,
         importer: Some(importer),
+        store,
     })
 }
 
@@ -325,6 +331,7 @@ impl Running {
             .await
             .map_err(|error| ServeError::Io(std::io::Error::other(error.to_string())))?;
         self.stop.store(true, Ordering::Relaxed);
+        self.store.wake();
         if let Some(importer) = self.importer.take() {
             tokio::task::spawn_blocking(move || importer.join())
                 .await
@@ -338,6 +345,7 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.store.wake();
         self.hub.close();
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());

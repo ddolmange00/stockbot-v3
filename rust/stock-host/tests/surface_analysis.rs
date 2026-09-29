@@ -844,6 +844,87 @@ fn missing_foreign_or_corrupt_sources_say_why() {
 
 /// Warms both markets' month index to completion (a background warmer a
 /// read started may hold a month for a moment — wait for it).
+/// The intraday cache keeps a partition thinned to the instruments asked for
+/// (2026-09-29): another instrument of the same partition is read from the
+/// partition again — never answered "no rows" from the first one's cut — and
+/// the first is still answered after it.
+#[test]
+fn the_intraday_cache_answers_every_instrument_of_a_partition() {
+    let repo = legacy_repo::LegacyRepo::empty("analysis-intraday-thin");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let minute = |symbol: &str, m: u32, close: i64| {
+        let mut row = kr_row(symbol, "2026-09-28", close, 10);
+        row.ts_ns = local("2026-09-28", 9, m, 9);
+        row.open = close;
+        row.high = close;
+        row.low = close;
+        row
+    };
+    commit(
+        &lake,
+        "market=KR/tf=M1/date=2026-09-28",
+        vec![
+            minute("005930", 0, 284_500),
+            minute("000660", 0, 150_000),
+            minute("000660", 1, 151_000),
+        ],
+    );
+    let reads = analysis::InstrumentReads::new(root);
+    let hynix = analysis::instrument(Some("KR"), Some("000660")).unwrap();
+    for (inst, rows) in [(kr_samsung(), 1), (hynix, 2), (kr_samsung(), 1)] {
+        let (data, _) = chart::read_tf(&reads, &inst, chart::Tf::M1, 100, false).unwrap();
+        assert_eq!(
+            data["rows"].as_array().map_or(0, Vec::len),
+            rows,
+            "{}",
+            inst.symbol
+        );
+    }
+    assert_eq!(reads.intraday().rows(), 3, "only the two instruments' rows are kept");
+}
+
+/// `W1`/`MN1` are the completed daily bars rolled up (2026-09-29): the
+/// fixture's four KR sessions — Thu 08-27, Fri 08-28, Mon 09-01, Tue 09-02 —
+/// are two ISO weeks and two months; each bar takes the first open, the
+/// extremes, the last close and the summed volume and turnover, and says how
+/// many sessions it holds and its last trade date.
+#[test]
+fn weekly_and_monthly_bars_roll_up_the_daily_bars() {
+    let fx = fixture("analysis-rollup");
+    let root = fx.repo.root();
+    let reads = analysis::InstrumentReads::new(root);
+    warm(&reads, root);
+    let expected_rows = json!([
+        ["2026-08-27", "269500", "273500", "268500", "272500", 2200, "597000000", "HEALTHY"],
+        ["2026-09-01", "274500", "277500", "273500", "276500", 2600, "716650000", "HEALTHY"],
+    ]);
+    for tf in [chart::Tf::W1, chart::Tf::MN1] {
+        let (data, files) = chart::read_tf(&reads, &kr_samsung(), tf, 731, false).unwrap();
+        assert_eq!(data["tf"], tf.code());
+        assert_eq!(data["basis"], "DAILY_BARS_ROLLED_UP");
+        assert_eq!(data["completeness"], "COMPLETE");
+        assert_eq!(data["rows"], expected_rows, "{}", tf.code());
+        assert_eq!(data["bar_sessions"], json!([2, 2]));
+        assert_eq!(
+            data["bar_last_trade_date"],
+            json!(["2026-08-28", "2026-09-02"])
+        );
+        assert_eq!(data["last_trade_date"], "2026-09-02");
+        assert_eq!(data["total_count"], 2);
+        // The week of 09-01 is over by the test's clock; September 2026 is
+        // over from October on (the monthly bar forms until then).
+        if tf == chart::Tf::W1 {
+            assert_eq!(data["forming_last"], false);
+        } else {
+            assert!(data["forming_last"].is_boolean());
+        }
+        assert!(data["rollup_rule"].as_str().is_some());
+        assert_eq!(files[0].name, "lake_bars_d1");
+    }
+}
+
 fn warm(reads: &analysis::InstrumentReads, root: &Path) {
     let lake = chart::lake_root(root);
     for _ in 0..200 {
@@ -1141,6 +1222,9 @@ fn intraday_merges_the_live_cache_by_session() {
     .map(|mut bar| {
         bar.ts_ns += shift;
         bar.received_ns += shift;
+        // The shifted bar's trade date is the shifted day (the fixture only
+        // passed on 2026-09-28 itself while this stayed the literal date).
+        bar.trade_date = today.clone();
         bar
     })
     .collect();
@@ -1333,11 +1417,19 @@ async fn the_server_serves_instrument_models() {
         assert_eq!(body["schema"], "ui.symbol_quick.v1");
         assert_eq!(body["source"]["kind"], "COMPOSITE");
     }
+    // Weekly and monthly bars are the completed daily bars rolled up.
+    let (status, body) = get(addr, "/api/v1/instrument/chart?market=KR&symbol=005930&tf=W1").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["tf"], "W1");
+    assert_eq!(body["data"]["basis"], "DAILY_BARS_ROLLED_UP");
+    let (status, body) = get(addr, "/api/v1/instrument/chart?market=KR&symbol=005930&tf=MN1").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["data"]["tf"], "MN1");
     for refused in [
         "/api/v1/instrument?market=JP&symbol=7203",
         "/api/v1/instrument?market=KR&symbol=..%2Fsecret",
         "/api/v1/instrument?market=KR&symbol=005930&section=everything",
-        "/api/v1/instrument/chart?market=KR&symbol=005930&tf=W1",
+        "/api/v1/instrument/chart?market=KR&symbol=005930&tf=H4",
         "/api/v1/instrument/chart?market=KR&symbol=005930&limit=0",
         "/api/v1/runtime/instrument?market=KR",
     ] {

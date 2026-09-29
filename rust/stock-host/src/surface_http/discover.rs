@@ -253,6 +253,31 @@ impl DiscoverFiles {
         let _unlisted = acc.refresh(wall_ns());
     }
 
+    /// What the last [`DiscoverFiles::refresh`] holds, as a comparable key:
+    /// each latest file read (path, length, mtime) and the snapshots the
+    /// hidden-gem book holds — a different key = something the screener
+    /// reads moved.
+    pub fn fingerprint(&self) -> String {
+        let mut out = String::new();
+        for latest in [&self.kr_core, &self.us_core, &self.kr_edge, &self.us_edge] {
+            out.push_str(&format!("{:?}|{}|", latest.key, latest.status.code()));
+        }
+        if let Some(book) = &self.acc {
+            for market in [
+                stock_domain::market::MarketId::Kr,
+                stock_domain::market::MarketId::Us,
+            ] {
+                let held = book.held(market);
+                out.push_str(&format!(
+                    "{}:{:p}|",
+                    held.len(),
+                    held.last().map_or(std::ptr::null(), std::sync::Arc::as_ptr)
+                ));
+            }
+        }
+        out
+    }
+
     fn core(&self, market: &str) -> &Latest {
         if market == "US" {
             &self.us_core
@@ -736,6 +761,10 @@ fn kr_row(
         "current_price": number(row.get("current_price")),
         "current_price_asof": current_price_asof,
         "current_price_stale": row.get("current_price_stale").filter(|v| v.is_boolean()),
+        // The scan export's own mark of the name (KR).
+        "current_price_basis": if row.get("current_price").is_none_or(Value::is_null) { Value::Null } else { json!("EXPORT_MARK") },
+        "current_price_date": null,
+        "industry": null,
         "reference_price": {
             "value": number(row.get("scan_price")),
             "basis": "SCAN_PRICE",
@@ -759,16 +788,111 @@ fn kr_row(
     })
 }
 
+/// Facts about the US scan names that the candidate file does not carry,
+/// gathered by the importer from sources the desk already reads (plan/UI.md
+/// §17, 2026-09-29): the last completed daily close in the lake and the
+/// atlas sector/industry of the ticker.
+#[derive(Clone, Debug, Default)]
+pub struct ScanExtras {
+    /// `symbol → (close decimal, trade date)` — the lake's last completed daily bar.
+    pub us_close: BTreeMap<String, (String, String)>,
+    /// Why `us_close` holds nothing for a symbol (one reason for all).
+    pub us_close_blank: Option<String>,
+    /// `symbol → (sector, industry)` names from the atlas (the US member graph).
+    pub us_groups: BTreeMap<String, (Option<String>, Option<String>)>,
+}
+
+/// The runner's published mark of a US ticker (any deployment naming it),
+/// when it has one: `(price, as_of, stale)`.
+fn us_runner_mark(read: &RuntimeRead, symbol: &str) -> Option<(f64, Value, bool)> {
+    for id in read.instruments.ids_of("US", symbol) {
+        for facts in read.deployments.iter().filter_map(|d| d.facts.as_ref()) {
+            let mark = Display::of(Some(facts), read.now_ns()).mark(&id);
+            let price = mark
+                .get("price")
+                .and_then(Value::as_str)
+                .and_then(|p| p.parse::<f64>().ok());
+            if let Some(price) = price {
+                let stale = mark.get("stale").and_then(Value::as_bool).unwrap_or(true);
+                return Some((
+                    price,
+                    mark.get("as_of").cloned().unwrap_or(Value::Null),
+                    stale,
+                ));
+            }
+        }
+    }
+    None
+}
+
 fn us_row(
     view: &View<'_>,
     row: &Map<String, Value>,
     runner: Option<&RunnerIndex<'_>>,
     watch: Option<&BTreeMap<String, bool>>,
+    read: &RuntimeRead,
+    extras: &ScanExtras,
 ) -> Value {
     let mut reasons = Reasons::default();
     let symbol = row.get("symbol").and_then(Value::as_str);
     let (name, name_reason) = view.name(Some("US"), symbol, None);
     reasons.extend(name_reason);
+    // The current price: the runner's mark when it tracks the ticker, else the
+    // lake's last completed daily close — each labelled by its basis.
+    let (current, current_asof, current_stale, current_basis, current_date) = match symbol {
+        Some(s) => match us_runner_mark(read, s) {
+            Some((price, as_of, stale)) => (
+                json!(price),
+                as_of,
+                json!(stale),
+                json!("RUNNER_MARK"),
+                Value::Null,
+            ),
+            None => match extras.us_close.get(s) {
+                Some((close, day)) => (
+                    close.parse::<f64>().map_or(Value::Null, |c| json!(c)),
+                    Value::Null,
+                    Value::Null,
+                    json!("LAST_DAILY_CLOSE"),
+                    json!(day),
+                ),
+                None => {
+                    reasons.push(extras.us_close_blank.clone().unwrap_or_else(|| {
+                        "러너 기준가 없음 · lake 에 이 종목의 완료 일봉 없음".to_string()
+                    }));
+                    (
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                    )
+                }
+            },
+        },
+        None => (
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ),
+    };
+    reasons.push("미장 후보 파일에 시나리오 정합 결과·논지 상태 없음");
+    let groups = symbol.and_then(|s| extras.us_groups.get(s));
+    let sector = row
+        .get("sector")
+        .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        .cloned()
+        .or_else(|| {
+            groups
+                .and_then(|(sector, _)| sector.clone())
+                .map(Value::String)
+        })
+        .unwrap_or(Value::Null);
+    let industry = groups
+        .and_then(|(_, industry)| industry.clone())
+        .map_or(Value::Null, Value::String);
     let grade = row
         .get("candidate_grade")
         .and_then(Value::as_object)
@@ -791,14 +915,15 @@ fn us_row(
             })
         });
     let evidence = row.get("candidate_evidence").and_then(Value::as_object);
-    reasons.push("미장 후보 파일에 현재가·시나리오 정합 결과·논지 상태 없음 — 스캔 때 가격만");
+    let capture = number(row.get("capture_price"));
     json!({
         "display_rank": evidence.and_then(|e| e.get("display_rank")),
         "rank": row.get("rank"),
         "symbol": symbol,
         "name": name,
         "market": "US",
-        "sector": row.get("sector"),
+        "sector": sector,
+        "industry": industry,
         "board": null,
         "grade": grade,
         "scores": {
@@ -816,15 +941,17 @@ fn us_row(
         "sector_rs_flag": null,
         "key_levels": levels,
         "do_not_chase_above": null,
-        "current_price": null,
-        "current_price_asof": null,
-        "current_price_stale": null,
+        "current_price": current,
+        "current_price_asof": current_asof,
+        "current_price_stale": current_stale,
+        "current_price_basis": current_basis,
+        "current_price_date": current_date,
         "reference_price": {
-            "value": number(row.get("capture_price")),
+            "value": capture,
             "basis": "CAPTURE_PRICE",
             "as_of": null,
         },
-        "change": change(Value::Null, number(row.get("capture_price"))),
+        "change": change(current.clone(), capture),
         "level_distance_atr": null,
         "thesis": null,
         "invalidation": [],
@@ -845,6 +972,8 @@ fn scan_rows(
     view: &View<'_>,
     market: &str,
     runner: Option<&RunnerIndex<'_>>,
+    read: &RuntimeRead,
+    extras: &ScanExtras,
 ) -> Option<Vec<Value>> {
     let watch = watched(view);
     if market == "KR" {
@@ -866,7 +995,7 @@ fn scan_rows(
             parsed
                 .rows
                 .iter()
-                .map(|row| us_row(view, row, runner, watch.as_ref()))
+                .map(|row| us_row(view, row, runner, watch.as_ref(), read, extras))
                 .collect(),
         )
     }
@@ -1032,8 +1161,8 @@ fn discover_gaps(market: &str) -> Vec<Value> {
         ));
     } else {
         gaps.push(gap(
-            "current_price",
-            "미장 후보 파일에 현재가 없음 — 스캔 때 가격(capture_price)만. 러너가 추적하는 종목은 runner[].current 에 러너 기준가",
+            "live_quote",
+            "미장 후보 파일에 실시간 시세 없음 — 현재가는 러너가 추적하는 종목이면 러너 기준가, 아니면 lake 의 직전 완료 일봉 종가(current_price_basis·current_price_date)",
         ));
         gaps.push(gap(
             "scenario_match",
@@ -1057,6 +1186,40 @@ pub fn discover(
     files: &DiscoverFiles,
     market: &str,
 ) -> ModelOutput {
+    discover_with(view, full, read, files, market, &ScanExtras::default())
+}
+
+/// The US scan symbols of this tick's candidate file (what [`ScanExtras`]
+/// is gathered for).
+pub fn us_scan_symbols(view: &View<'_>) -> Vec<String> {
+    view.importer()
+        .sources
+        .us_candidates
+        .outcome
+        .loaded()
+        .map(|parsed| {
+            parsed
+                .rows
+                .iter()
+                .filter_map(|row| {
+                    row.get("symbol")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// [`discover`] with the facts the importer gathered about the US scan names.
+pub fn discover_with(
+    view: &View<'_>,
+    full: &ModelOutput,
+    read: &RuntimeRead,
+    files: &DiscoverFiles,
+    market: &str,
+    extras: &ScanExtras,
+) -> ModelOutput {
     let names = view.names();
     let base = &full.data["markets"][market];
     let runner = runner_index(read, market);
@@ -1065,7 +1228,7 @@ pub fn discover(
     let rows = if base.get("scan").is_none_or(Value::is_null) {
         None
     } else {
-        scan_rows(view, market, runner.as_ref())
+        scan_rows(view, market, runner.as_ref(), read, extras)
     };
     let scan_symbols: Vec<String> = rows
         .iter()

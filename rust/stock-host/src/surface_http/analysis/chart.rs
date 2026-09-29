@@ -14,8 +14,10 @@
 //! session's regular open; its day is the market-local date of that label.
 //! Of several revisions of one day the highest is taken (a correction is a
 //! new revision). Prices and turnover are decimal strings at the row's own
-//! scale — nothing is rounded, rescaled or rolled up: weekly, monthly and
-//! intraday are declared unavailable in `timeframes[]` with their reason.
+//! scale — nothing is rounded or rescaled. Weekly (`W1`) and monthly (`MN1`)
+//! bars are those same completed daily bars rolled up per ISO week / month
+//! ([`ROLLUP_RULE`]; each bar says how many sessions it holds and its last
+//! trade date, and a period that has not ended is `forming_last`).
 //!
 //! # The month index ([`D1Index`])
 //!
@@ -154,6 +156,10 @@ pub enum Tf {
     M5,
     /// One-minute bars.
     M1,
+    /// Weekly bars rolled up from the completed daily bars ([`ROLLUP_RULE`]).
+    W1,
+    /// Monthly bars rolled up from the completed daily bars.
+    MN1,
 }
 
 impl Tf {
@@ -163,23 +169,33 @@ impl Tf {
             Tf::D1 => "D1",
             Tf::M5 => "M5",
             Tf::M1 => "M1",
+            Tf::W1 => "W1",
+            Tf::MN1 => "MN1",
         }
     }
 }
 
-/// `tf` of a request: `D1` (default), `M5` or `M1` (`422` otherwise — the
-/// others are declared in `timeframes[]`).
+/// `tf` of a request: `D1` (default), `W1`, `MN1`, `M5` or `M1` (`422`
+/// otherwise).
 pub fn check_tf(tf: Option<&str>) -> Result<Tf, Refused> {
     match tf {
         None | Some("D1") => Ok(Tf::D1),
+        Some("W1") => Ok(Tf::W1),
+        Some("MN1") => Ok(Tf::MN1),
         Some("M5") => Ok(Tf::M5),
         Some("M1") => Ok(Tf::M1),
         Some(other) => Err(Refused::Invalid(
             "INVALID_TF",
-            format!("tf {other} — 이 조회 모델은 D1·M5·M1 만(나머지는 timeframes 에 사유)"),
+            format!("tf {other} — 이 조회 모델은 D1·W1·MN1·M5·M1 만"),
         )),
     }
 }
+
+/// How weekly and monthly bars are made (`rollup_rule` of a `W1`/`MN1` answer).
+pub const ROLLUP_RULE: &str = "완료 일봉을 묶음 — 주봉 = 같은 ISO 주(월요일 시작, 시장 현지 거래일), 월봉 = 같은 달. \
+시가 = 첫 세션 시가, 고가 = 최고, 저가 = 최저, 종가 = 마지막 세션 종가, 거래량·거래대금 = 합(거래대금 없는 세션이 있으면 없음), \
+품질 = 첫 비정상 세션 품질. 봉 날짜 = 그 기간의 첫 거래일, bar_last_trade_date = 마지막 거래일, bar_sessions = 묶인 세션 수. \
+기간이 아직 끝나지 않은 마지막 봉은 forming_last";
 
 /// `limit` of a request: 1..=[`MAX_BARS`], default [`DEFAULT_BARS`].
 pub fn parse_limit(limit: Option<&str>) -> Result<usize, Refused> {
@@ -203,7 +219,10 @@ struct Row {
     low: i64,
     close: i64,
     volume: i64,
-    turnover: Option<i64>,
+    /// Turnover at the price scale; [`NO_TURNOVER`] when the row has none
+    /// (a sentinel instead of `Option<i64>`: 72 bytes a row, not 80 — the
+    /// month index holds every daily bar of both markets).
+    turnover_raw: i64,
     available_ns: i64,
     revision: u32,
     scale: u8,
@@ -211,7 +230,18 @@ struct Row {
     quality: u16,
 }
 
-/// One month partition at one generation, verified and decoded.
+/// [`Row::turnover_raw`] of a row without turnover (a turnover is never negative).
+const NO_TURNOVER: i64 = i64::MIN;
+
+impl Row {
+    fn turnover(&self) -> Option<i64> {
+        (self.turnover_raw != NO_TURNOVER).then_some(self.turnover_raw)
+    }
+}
+
+/// One month partition at one generation, verified and decoded: every
+/// instrument's rows in one contiguous slice (time order, one row per bar
+/// label — the highest revision), found through `index`.
 #[derive(Debug)]
 struct Month {
     generation: u64,
@@ -219,12 +249,22 @@ struct Month {
     id_schemes: Vec<String>,
     quarantined: Vec<String>,
     qualities: Vec<String>,
-    rows: HashMap<String, Vec<Row>>,
+    /// `instrument → (start, len)` in `rows`.
+    index: HashMap<Box<str>, (u32, u32)>,
+    rows: Box<[Row]>,
 }
 
 impl Month {
     fn row_count(&self) -> usize {
-        self.rows.values().map(Vec::len).sum()
+        self.rows.len()
+    }
+
+    /// The rows of `symbol` (empty when the partition has none).
+    fn of(&self, symbol: &str) -> &[Row] {
+        self.index.get(symbol).map_or(&[], |&(start, len)| {
+            let start = start as usize;
+            &self.rows[start..start + len as usize]
+        })
     }
 }
 
@@ -233,7 +273,9 @@ fn decode(market: &str, month: &str, lake: &Path) -> Result<Option<Month>, Strin
 }
 
 /// Verifies and decodes one committed partition (`partition` below the bars
-/// dataset), refusing a generation of more than `max_rows` rows.
+/// dataset), refusing a generation of more than `max_rows` rows. Of several
+/// revisions of one instrument's bar label the highest is kept (what every
+/// answer takes of them), so the month holds one row per bar.
 fn decode_partition(lake: &Path, partition: &str, max_rows: u64) -> Result<Option<Month>, String> {
     let Some(committed) =
         read_committed_bars_within(lake, partition, max_rows).map_err(|e| e.to_string())?
@@ -241,7 +283,9 @@ fn decode_partition(lake: &Path, partition: &str, max_rows: u64) -> Result<Optio
         return Ok(None);
     };
     let mut qualities: Vec<String> = Vec::new();
-    let mut rows: HashMap<String, Vec<Row>> = HashMap::new();
+    let mut ids: HashMap<String, u32> = HashMap::new();
+    let mut names: Vec<Box<str>> = Vec::new();
+    let mut keyed: Vec<(u32, Row)> = Vec::with_capacity(committed.rows.len());
     for bar in committed.rows {
         let quality = match qualities.iter().position(|q| *q == bar.quality) {
             Some(i) => i,
@@ -250,20 +294,60 @@ fn decode_partition(lake: &Path, partition: &str, max_rows: u64) -> Result<Optio
                 qualities.len() - 1
             }
         };
-        rows.entry(bar.instrument_id).or_default().push(Row {
-            ts_ns: bar.ts_ns,
-            open: bar.open,
-            high: bar.high,
-            low: bar.low,
-            close: bar.close,
-            volume: bar.volume,
-            turnover: bar.turnover,
-            available_ns: bar.pit_available_at_ns,
-            revision: bar.revision,
-            scale: bar.price_scale,
-            quality: u16::try_from(quality).unwrap_or(u16::MAX),
-        });
+        let id = match ids.get(&bar.instrument_id) {
+            Some(id) => *id,
+            None => {
+                let id = u32::try_from(names.len()).unwrap_or(u32::MAX);
+                names.push(bar.instrument_id.clone().into_boxed_str());
+                ids.insert(bar.instrument_id, id);
+                id
+            }
+        };
+        keyed.push((
+            id,
+            Row {
+                ts_ns: bar.ts_ns,
+                open: bar.open,
+                high: bar.high,
+                low: bar.low,
+                close: bar.close,
+                volume: bar.volume,
+                turnover_raw: bar.turnover.unwrap_or(NO_TURNOVER),
+                available_ns: bar.pit_available_at_ns,
+                revision: bar.revision,
+                scale: bar.price_scale,
+                quality: u16::try_from(quality).unwrap_or(u16::MAX),
+            },
+        ));
     }
+    drop(ids);
+    // Instrument, then time, the highest revision first — then one row per label.
+    keyed.sort_unstable_by(|(a, ra), (b, rb)| {
+        a.cmp(b)
+            .then(ra.ts_ns.cmp(&rb.ts_ns))
+            .then(rb.revision.cmp(&ra.revision))
+    });
+    keyed.dedup_by(|(b, rb), (a, ra)| a == b && ra.ts_ns == rb.ts_ns);
+    let mut index: HashMap<Box<str>, (u32, u32)> = HashMap::with_capacity(names.len());
+    let mut rows: Vec<Row> = Vec::with_capacity(keyed.len());
+    let mut at = 0usize;
+    while at < keyed.len() {
+        let id = keyed[at].0;
+        let start = rows.len();
+        while at < keyed.len() && keyed[at].0 == id {
+            rows.push(keyed[at].1);
+            at += 1;
+        }
+        let len = rows.len() - start;
+        if let (Some(name), Ok(start), Ok(len)) = (
+            names.get(id as usize),
+            u32::try_from(start),
+            u32::try_from(len),
+        ) {
+            index.insert(name.clone(), (start, len));
+        }
+    }
+    drop(keyed);
     let id_schemes = committed
         .source_revisions
         .iter()
@@ -276,7 +360,8 @@ fn decode_partition(lake: &Path, partition: &str, max_rows: u64) -> Result<Optio
         id_schemes,
         quarantined: committed.quarantined,
         qualities,
-        rows,
+        index,
+        rows: rows.into_boxed_slice(),
     }))
 }
 
@@ -315,7 +400,7 @@ impl D1Index {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .map(|m| m.rows.values().map(Vec::len).sum::<usize>())
+            .map(|m| m.rows.len())
             .sum()
     }
 
@@ -447,13 +532,15 @@ impl D1Index {
     }
 
     /// The months a request for `symbol` uses, newest first, stopping once
-    /// they hold [`MAX_BARS`] bars of it.
+    /// they hold `stop_at` daily bars of it ([`MAX_BARS`] for daily answers,
+    /// every month for the weekly and monthly roll-ups).
     fn find(
         &self,
         lake: &Path,
         market: &'static str,
         symbol: &str,
         listing: &[(String, Option<u64>)],
+        stop_at: usize,
     ) -> Found {
         let mut found = Found {
             months: Vec::new(),
@@ -491,12 +578,12 @@ impl D1Index {
             };
             match held {
                 Some(held) => {
-                    bars += held.rows.get(symbol).map_or(0, Vec::len);
+                    bars += held.of(symbol).len();
                     found
                         .unread
                         .extend(held.quarantined.iter().map(|q| format!("{month}: {q}")));
                     found.months.push((month.clone(), held));
-                    if bars >= MAX_BARS {
+                    if bars >= stop_at {
                         break;
                     }
                 }
@@ -551,18 +638,69 @@ pub fn lake_root(root: &Path) -> PathBuf {
 
 /// Committed intraday partitions a request reads at most (newest first).
 const INTRADAY_PARTITIONS: usize = 20;
-/// Rows the intraday cache holds at most (≈ 64 B a row) — the oldest
-/// partitions are dropped first.
-const INTRADAY_CACHE_ROWS: usize = 1_500_000;
+/// Instruments the intraday cache keeps rows of (the most recently asked).
+const INTRADAY_SYMBOLS: usize = 64;
+/// Partitions the intraday cache keeps (both markets, `M1` and `M5`).
+const INTRADAY_CACHE_PARTS: usize = 4 * INTRADAY_PARTITIONS + 8;
 /// A generation holding more rows than this is refused before it is decoded.
 const INTRADAY_MAX_PARTITION_ROWS: u64 = 5_000_000;
 
-/// Decoded intraday partitions, shared by requests (keyed by the partition
-/// path below the dataset and the generation `CURRENT` names — a moved
-/// generation is decoded again). Bounded by [`INTRADAY_CACHE_ROWS`].
+impl Month {
+    /// The same partition holding only `symbols`' rows.
+    fn thin(&self, symbols: &[Box<str>]) -> Month {
+        let mut index = HashMap::with_capacity(symbols.len());
+        let mut rows: Vec<Row> = Vec::new();
+        for symbol in symbols {
+            let of = self.of(symbol);
+            if of.is_empty() {
+                continue;
+            }
+            if let (Ok(start), Ok(len)) = (u32::try_from(rows.len()), u32::try_from(of.len())) {
+                index.insert(symbol.clone(), (start, len));
+                rows.extend_from_slice(of);
+            }
+        }
+        Month {
+            generation: self.generation,
+            schema: self.schema.clone(),
+            id_schemes: self.id_schemes.clone(),
+            quarantined: self.quarantined.clone(),
+            qualities: self.qualities.clone(),
+            index,
+            rows: rows.into_boxed_slice(),
+        }
+    }
+}
+
+/// One cached intraday partition: its rows of the instruments `covered`
+/// names (an instrument covered without rows has none in the partition).
+#[derive(Debug)]
+struct Thin {
+    month: Arc<Month>,
+    covered: HashSet<Box<str>>,
+    /// When it was stored (eviction order).
+    stamp: u64,
+}
+
+#[derive(Debug, Default)]
+struct IntradayHeld {
+    parts: HashMap<String, Thin>,
+    /// The instruments asked for, the most recent last (at most [`INTRADAY_SYMBOLS`]).
+    recent: std::collections::VecDeque<Box<str>>,
+    clock: u64,
+}
+
+/// Intraday partitions, shared by requests, keyed by the partition path below
+/// the dataset and the generation `CURRENT` names (a moved generation is
+/// decoded again). A KR minute partition holds about a million rows of every
+/// instrument, so a partition is kept **thinned** to the instruments asked
+/// for lately ([`INTRADAY_SYMBOLS`]): a second chart of an instrument — or
+/// its other timeframe — is answered from memory, and memory stays a few MB
+/// instead of whole partitions (2026-09-29: the whole-partition cache held
+/// about one KR day, so every M5 answer decoded ten partitions again, ~3 s).
 #[derive(Debug, Default)]
 pub struct IntradayCache {
-    held: Mutex<Vec<(String, Arc<Month>)>>,
+    held: Mutex<IntradayHeld>,
 }
 
 impl IntradayCache {
@@ -571,29 +709,61 @@ impl IntradayCache {
         lake: &Path,
         partition: &str,
         generation: u64,
+        symbol: &str,
     ) -> Result<Option<Arc<Month>>, String> {
-        {
-            let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some((_, month)) = held
-                .iter()
-                .find(|(p, m)| p == partition && m.generation == generation)
-            {
-                return Ok(Some(Arc::clone(month)));
+        let wanted: Vec<Box<str>> = {
+            let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(at) = held.recent.iter().position(|s| &**s == symbol) {
+                let known = held.recent.remove(at);
+                held.recent.extend(known);
+            } else {
+                held.recent.push_back(symbol.into());
+                while held.recent.len() > INTRADAY_SYMBOLS {
+                    held.recent.pop_front();
+                }
             }
-        }
-        let Some(month) = decode_partition(lake, partition, INTRADAY_MAX_PARTITION_ROWS)? else {
+            if let Some(thin) = held.parts.get(partition)
+                && thin.month.generation == generation
+                && thin.covered.contains(symbol)
+            {
+                return Ok(Some(Arc::clone(&thin.month)));
+            }
+            held.recent.iter().cloned().collect()
+        };
+        let Some(full) = decode_partition(lake, partition, INTRADAY_MAX_PARTITION_ROWS)? else {
             return Ok(None);
         };
-        let month = Arc::new(month);
+        let month = Arc::new(full.thin(&wanted));
+        drop(full);
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|(p, _)| p != partition);
-        held.push((partition.to_string(), Arc::clone(&month)));
-        let mut total: usize = held.iter().map(|(_, m)| m.row_count()).sum();
-        while total > INTRADAY_CACHE_ROWS && held.len() > 1 {
-            let (_, dropped) = held.remove(0);
-            total -= dropped.row_count();
+        held.clock += 1;
+        let stamp = held.clock;
+        held.parts.insert(
+            partition.to_string(),
+            Thin {
+                month: Arc::clone(&month),
+                covered: wanted.into_iter().collect(),
+                stamp,
+            },
+        );
+        while held.parts.len() > INTRADAY_CACHE_PARTS {
+            let Some(oldest) = held
+                .parts
+                .iter()
+                .min_by_key(|(_, thin)| thin.stamp)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            held.parts.remove(&oldest);
         }
         Ok(Some(month))
+    }
+
+    /// Rows held (diagnostics and tests).
+    pub fn rows(&self) -> usize {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.parts.values().map(|thin| thin.month.row_count()).sum()
     }
 }
 
@@ -678,8 +848,9 @@ fn timeframes(lake: &Path, market: &str, live: bool) -> Value {
         {"tf": "D1", "available": true, "blank_reason": null},
         intraday(Tf::M5),
         intraday(Tf::M1),
-        {"tf": "W1", "available": false, "blank_reason": "주봉 — 조회 모델 v1 은 일봉·분봉만(표면은 봉을 묶지 않음)"},
-        {"tf": "MN1", "available": false, "blank_reason": "월봉 — 조회 모델 v1 은 일봉·분봉만(표면은 봉을 묶지 않음)"},
+        // Rolled up from the same completed daily bars (`ROLLUP_RULE`).
+        {"tf": "W1", "available": true, "blank_reason": null},
+        {"tf": "MN1", "available": true, "blank_reason": null},
     ])
 }
 
@@ -801,7 +972,10 @@ fn overlays(series: &[Row], from: usize, labels: &[String], tf: Tf) -> Value {
         "volume_profile": volume_profile(series, labels, from, scale),
         "swings": swings(series, from, labels, scale),
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
-            json!({"blank_reason": "분봉 — 52주 범위는 일봉에서"})
+            json!({"blank_reason": match tf {
+                Tf::W1 | Tf::MN1 => "주봉·월봉 — 52주 범위는 일봉에서",
+                _ => "분봉 — 52주 범위는 일봉에서",
+            }})
         },
         "blank_reason": null,
     })
@@ -990,7 +1164,7 @@ fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value
 /// `ui.instrument_chart.v1` of the daily bars without overlays (the P-01
 /// drawer's mini chart).
 pub fn read(reads: &InstrumentReads, inst: &Instrument, limit: usize) -> Answer {
-    read_d1(reads, inst, limit, false)
+    read_daily(reads, inst, Tf::D1, limit, false)
 }
 
 /// `ui.instrument_chart.v1` for a request's `tf`, overlays included (the
@@ -1004,7 +1178,7 @@ pub fn read_tf(
     ext: bool,
 ) -> Answer {
     match tf {
-        Tf::D1 => read_d1(reads, inst, limit, true),
+        Tf::D1 | Tf::W1 | Tf::MN1 => read_daily(reads, inst, tf, limit, true),
         Tf::M1 | Tf::M5 => read_intraday(reads, inst, tf, limit, ext),
     }
 }
@@ -1069,7 +1243,11 @@ fn five_minute(bars: impl Iterator<Item = Minute>) -> Vec<Minute> {
                 acc.row.low = acc.row.low.min(bar.row.low);
                 acc.row.close = bar.row.close;
                 acc.row.volume += bar.row.volume;
-                acc.row.turnover = acc.row.turnover.zip(bar.row.turnover).map(|(a, b)| a + b);
+                acc.row.turnover_raw = acc
+                    .row
+                    .turnover()
+                    .zip(bar.row.turnover())
+                    .map_or(NO_TURNOVER, |(a, b)| a + b);
                 acc.row.available_ns = acc.row.available_ns.max(bar.row.available_ns);
                 acc.row.revision = acc.row.revision.max(bar.row.revision);
                 if acc.quality == "HEALTHY" && bar.quality != "HEALTHY" {
@@ -1142,13 +1320,16 @@ fn read_intraday(
     let mut by_ts: BTreeMap<i64, Minute> = BTreeMap::new();
     for (day, parts) in listing.iter().take(INTRADAY_PARTITIONS) {
         for (partition, generation) in parts {
-            match reads.intraday().get_or_load(&lake, partition, *generation) {
+            match reads
+                .intraday()
+                .get_or_load(&lake, partition, *generation, &inst.symbol)
+            {
                 Ok(Some(month)) => {
                     if !schemas.contains(&month.schema) {
                         schemas.push(month.schema.clone());
                     }
                     unread.extend(month.quarantined.iter().map(|q| format!("{day}: {q}")));
-                    for row in month.rows.get(&inst.symbol).into_iter().flatten() {
+                    for row in month.of(&inst.symbol) {
                         match by_ts.get(&row.ts_ns) {
                             Some(kept) if kept.row.revision >= row.revision => {}
                             _ => {
@@ -1206,7 +1387,7 @@ fn read_intraday(
                     low: b.low,
                     close: b.close,
                     volume: b.volume,
-                    turnover: None,
+                    turnover_raw: NO_TURNOVER,
                     available_ns: b.received_ns,
                     revision: 0,
                     scale: b.price_scale,
@@ -1255,7 +1436,7 @@ fn read_intraday(
             decimal(r.low, scale),
             decimal(r.close, scale),
             r.volume,
-            r.turnover.map(|t| decimal(t, scale)),
+            r.turnover().map(|t| decimal(t, scale)),
             m.quality
         ]));
     }
@@ -1340,12 +1521,124 @@ fn read_intraday(
     ))
 }
 
-fn read_d1(
+/// The last completed daily bar of each of `symbols` in `market`, from the
+/// month index: `symbol → (close as a decimal string, its trade date)`. A
+/// symbol whose newest months are not warm yet, or that has no bar, is left
+/// out (the caller says why). At most [`SYNC_MONTHS`] cold month is decoded
+/// per symbol, as a chart request would.
+pub fn last_closes(
+    reads: &InstrumentReads,
+    market: &str,
+    symbols: &[String],
+) -> BTreeMap<String, (String, String)> {
+    let lake = lake_root(reads.root());
+    let market = market_key(market);
+    let Ok(listing) = scan(&lake, market) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for symbol in symbols {
+        let found = reads.index().find(&lake, market, symbol, &listing, 1);
+        if !found.pending.is_empty() || !found.unread.is_empty() {
+            // A newer month is not decoded (or not readable): no "last" close.
+            continue;
+        }
+        let last = found
+            .months
+            .iter()
+            .flat_map(|(_, month)| month.of(symbol).iter())
+            .max_by(|a, b| a.ts_ns.cmp(&b.ts_ns).then(a.revision.cmp(&b.revision)));
+        if let Some(row) = last
+            && let Some(day) = local_date(market, row.ts_ns)
+        {
+            out.insert(
+                symbol.clone(),
+                (decimal(row.close, i64::from(row.scale)), day),
+            );
+        }
+    }
+    out
+}
+
+/// One served daily-grain bar: its label date, its row and its quality, and
+/// for a roll-up the sessions it holds and its last trade date.
+#[derive(Clone, Debug)]
+struct DayBar {
+    day: String,
+    row: Row,
+    quality: String,
+    sessions: u32,
+    last_day: String,
+}
+
+/// The period a trade date belongs to: the ISO week (`W1`) or the month (`MN1`).
+fn period_key(day: &str, tf: Tf) -> Option<String> {
+    let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    match tf {
+        Tf::W1 => {
+            let week = chrono::Datelike::iso_week(&date);
+            Some(format!("{}-W{:02}", week.year(), week.week()))
+        }
+        Tf::MN1 => Some(day.get(..7)?.to_string()),
+        _ => Some(day.to_string()),
+    }
+}
+
+/// Rolls completed daily bars (oldest first) up into weekly or monthly bars
+/// ([`ROLLUP_RULE`]). A bar whose price scale differs from the period's
+/// first starts a new bar rather than mixing scales.
+fn roll_up(days: Vec<DayBar>, tf: Tf) -> Vec<DayBar> {
+    let mut out: Vec<DayBar> = Vec::new();
+    let mut current: Option<String> = None;
+    for bar in days {
+        let key = period_key(&bar.day, tf);
+        match out.last_mut() {
+            Some(acc) if key.is_some() && key == current && acc.row.scale == bar.row.scale => {
+                acc.row.high = acc.row.high.max(bar.row.high);
+                acc.row.low = acc.row.low.min(bar.row.low);
+                acc.row.close = bar.row.close;
+                acc.row.volume = acc.row.volume.saturating_add(bar.row.volume);
+                acc.row.turnover_raw = acc
+                    .row
+                    .turnover()
+                    .zip(bar.row.turnover())
+                    .map_or(NO_TURNOVER, |(a, b)| a.saturating_add(b));
+                acc.row.available_ns = acc.row.available_ns.max(bar.row.available_ns);
+                acc.row.revision = acc.row.revision.max(bar.row.revision);
+                if acc.quality == "HEALTHY" && bar.quality != "HEALTHY" {
+                    acc.quality = bar.quality;
+                }
+                acc.sessions += 1;
+                acc.last_day = bar.day;
+            }
+            _ => {
+                current = key;
+                out.push(bar);
+            }
+        }
+    }
+    out
+}
+
+/// `D1` (completed daily bars) or their `W1`/`MN1` roll-up.
+fn read_daily(
     reads: &InstrumentReads,
     inst: &Instrument,
+    tf: Tf,
     limit: usize,
     with_overlays: bool,
 ) -> Answer {
+    let rolled = matches!(tf, Tf::W1 | Tf::MN1);
+    let basis = if rolled {
+        "DAILY_BARS_ROLLED_UP"
+    } else {
+        "COMPLETED_DAILY_BAR"
+    };
+    let as_of_blank = match tf {
+        Tf::W1 => "주봉 — 거래일만(시각 없음) · 완료 일봉을 묶음",
+        Tf::MN1 => "월봉 — 거래일만(시각 없음) · 완료 일봉을 묶음",
+        _ => "일봉 — 거래일만(시각 없음)",
+    };
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
     let path = format!("{LAKE_ROOT}/{}", prefix(market, "D1"));
@@ -1356,16 +1649,22 @@ fn read_d1(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let reason = "lake 에 이 시장 일봉 파티션 없음".to_string();
             let mut data = json!({
-                "market": inst.market, "symbol": inst.symbol, "tf": "D1",
-                "basis": "COMPLETED_DAILY_BAR",
+                "market": inst.market, "symbol": inst.symbol, "tf": tf.code(),
+                "basis": basis,
                 "columns": COLUMNS, "rows": null, "rows_blank_reason": reason,
                 "completeness": "COMPLETE", "pending_months": [], "completeness_blank_reason": null,
                 "bar_count": 0, "total_count": null, "last_trade_date": null,
-                "as_of": null, "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
+                "as_of": null, "as_of_blank_reason": as_of_blank,
                 "received_at": null,
                 "months_read": [], "unread": [], "schema_versions": [], "id_schemes": [],
                 "timeframes": timeframes,
             });
+            if rolled {
+                data["rollup_rule"] = json!(ROLLUP_RULE);
+                data["bar_sessions"] = json!([]);
+                data["bar_last_trade_date"] = json!([]);
+                data["forming_last"] = json!(false);
+            }
             if with_overlays {
                 data["overlays"] = Value::Null;
             }
@@ -1386,7 +1685,10 @@ fn read_d1(
             )));
         }
     };
-    let found = reads.index().find(&lake, market, &inst.symbol, &listing);
+    let stop_at = if rolled { usize::MAX } else { MAX_BARS };
+    let found = reads
+        .index()
+        .find(&lake, market, &inst.symbol, &listing, stop_at);
     if !found.pending.is_empty() {
         reads.index().spawn_warm(lake.clone(), market);
     }
@@ -1404,7 +1706,7 @@ fn read_d1(
                 id_schemes.push(scheme.clone());
             }
         }
-        for row in month.rows.get(&inst.symbol).into_iter().flatten() {
+        for row in month.of(&inst.symbol) {
             match by_ts.get(&row.ts_ns) {
                 Some((kept, _)) if kept.revision >= row.revision => {}
                 _ => {
@@ -1413,36 +1715,46 @@ fn read_d1(
             }
         }
     }
-    let total_seen = by_ts.len();
+    let days_seen = by_ts.len();
     let mut unread = found.unread;
     // Every assembled bar (the overlays' warm-up), then the served tail.
-    let mut all: Vec<(String, Row, &Month)> = Vec::with_capacity(total_seen);
+    let mut all: Vec<DayBar> = Vec::with_capacity(days_seen);
     for (row, month) in by_ts.into_values() {
         match local_date(market, row.ts_ns) {
-            Some(day) => all.push((day, row, month)),
+            Some(day) => all.push(DayBar {
+                last_day: day.clone(),
+                day,
+                row,
+                quality: month
+                    .qualities
+                    .get(usize::from(row.quality))
+                    .cloned()
+                    .unwrap_or_default(),
+                sessions: 1,
+            }),
             None => unread.push(format!("거래일을 정할 수 없는 봉 {}", row.ts_ns)),
         }
     }
+    if rolled {
+        all = roll_up(all, tf);
+    }
+    let total_seen = all.len();
     let from = all.len().saturating_sub(limit);
     let days = &all[from..];
     let rows: Vec<Value> = days
         .iter()
-        .map(|(day, r, month)| {
+        .map(|bar| {
+            let r = &bar.row;
             let scale = i64::from(r.scale);
-            let quality = month
-                .qualities
-                .get(usize::from(r.quality))
-                .cloned()
-                .unwrap_or_default();
             json!([
-                day,
+                bar.day,
                 decimal(r.open, scale),
                 decimal(r.high, scale),
                 decimal(r.low, scale),
                 decimal(r.close, scale),
                 r.volume,
-                r.turnover.map(|t| decimal(t, scale)),
-                quality
+                r.turnover().map(|t| decimal(t, scale)),
+                bar.quality
             ])
         })
         .collect();
@@ -1475,7 +1787,7 @@ fn read_d1(
     } else {
         Some("일봉 적재 전".to_string())
     };
-    let received = days.iter().map(|(_, r, _)| r.available_ns).max();
+    let received = days.iter().map(|bar| bar.row.available_ns).max();
     let (status, reason) = if !unread.is_empty() {
         (
             SourceStatus::Unreadable,
@@ -1491,8 +1803,8 @@ fn read_d1(
     let mut data = json!({
         "market": inst.market,
         "symbol": inst.symbol,
-        "tf": "D1",
-        "basis": "COMPLETED_DAILY_BAR",
+        "tf": tf.code(),
+        "basis": basis,
         "columns": COLUMNS,
         "rows": if completeness == "NOT_READY" { Value::Null } else { Value::Array(rows.clone()) },
         "rows_blank_reason": rows_blank,
@@ -1501,9 +1813,9 @@ fn read_d1(
         "completeness_blank_reason": completeness_reason,
         "bar_count": days.len(),
         "total_count": total_seen,
-        "last_trade_date": days.last().map(|(d, _, _)| d.clone()),
+        "last_trade_date": days.last().map(|bar| bar.last_day.clone()),
         "as_of": null,
-        "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
+        "as_of_blank_reason": as_of_blank,
         "received_at": received.and_then(|ns| rfc3339_micros(ns.div_euclid(1_000))),
         "months_read": months_read,
         "unread": unread,
@@ -1511,13 +1823,36 @@ fn read_d1(
         "id_schemes": id_schemes,
         "timeframes": timeframes,
     });
+    if rolled {
+        // The last bar's period is still open when today (market-local) is in it.
+        let now_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_nanos()).ok())
+            .unwrap_or(0);
+        let forming = match (days.last(), local_date(market, now_ns)) {
+            (Some(bar), Some(today)) => {
+                period_key(&bar.day, tf).is_some()
+                    && period_key(&bar.day, tf) == period_key(&today, tf)
+            }
+            _ => false,
+        };
+        data["rollup_rule"] = json!(ROLLUP_RULE);
+        data["bar_sessions"] = json!(days.iter().map(|bar| bar.sessions).collect::<Vec<_>>());
+        data["bar_last_trade_date"] = json!(
+            days.iter()
+                .map(|bar| bar.last_day.as_str())
+                .collect::<Vec<_>>()
+        );
+        data["forming_last"] = json!(forming && !days.is_empty());
+    }
     if with_overlays {
         data["overlays"] = if rows.is_empty() || completeness == "NOT_READY" {
             Value::Null
         } else {
-            let plain: Vec<Row> = all.iter().map(|(_, r, _)| *r).collect();
-            let labels: Vec<String> = days.iter().map(|(d, _, _)| d.clone()).collect();
-            overlays(&plain, from, &labels, Tf::D1)
+            let plain: Vec<Row> = all.iter().map(|bar| bar.row).collect();
+            let labels: Vec<String> = days.iter().map(|bar| bar.day.clone()).collect();
+            overlays(&plain, from, &labels, tf)
         };
     }
     Ok((

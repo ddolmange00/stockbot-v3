@@ -231,7 +231,7 @@ impl RuntimeRead {
         let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
         RuntimeRead {
             config: config.clone(),
-            instruments: InstrumentMap::load(&config.shadow_configs),
+            instruments: InstrumentMap::load_cached(&config.shadow_configs),
             deployments: config
                 .state_dirs
                 .iter()
@@ -930,13 +930,206 @@ fn no_trade_json(read: &RuntimeRead, market: &str, names: &NameIndex) -> Value {
         .take(RECENT_NO_TRADE)
         .map(|r| no_trade_row(r, &read.instruments, names))
         .collect();
+    // Per date: the records, the candidates they name and every reason's
+    // count (a record with two reasons counts under both), newest first —
+    // the reason mix over time, not only the latest day's.
+    let by_date: Vec<Value> = by_date
+        .iter()
+        .rev()
+        .take(NO_TRADE_DATES)
+        .map(|(date, list)| {
+            let candidates: BTreeSet<&str> = list.iter().map(|r| r.candidate_id.as_str()).collect();
+            let reasons: Vec<Value> = NO_TRADE_REASONS
+                .iter()
+                .map(|reason| {
+                    json!({
+                        "reason": reason,
+                        "count": list.iter().filter(|r| r.reasons.iter().any(|x| x == reason)).count(),
+                    })
+                })
+                .collect();
+            json!({"date": date, "total": list.len(), "candidates": candidates.len(), "reasons": reasons})
+        })
+        .collect();
+    // Per candidate: its latest verdict in the window (the record the runner
+    // wrote last for it), how many verdicts it got and when the first was —
+    // "why is this name not bought" without paging the newest records.
+    let mut latest_of: BTreeMap<&str, (&NoTrade, usize, i64)> = BTreeMap::new();
+    for record in &records {
+        let entry = latest_of.entry(record.candidate_id.as_str()).or_insert((
+            record,
+            0,
+            record.decided_at_ns,
+        ));
+        entry.1 += 1;
+        entry.2 = entry.2.min(record.decided_at_ns);
+        if record.decided_at_ns > entry.0.decided_at_ns {
+            entry.0 = record;
+        }
+    }
+    let mut per_candidate: Vec<(&NoTrade, usize, i64)> = latest_of.into_values().collect();
+    per_candidate.sort_by(|a, b| {
+        b.0.decided_at_ns
+            .cmp(&a.0.decided_at_ns)
+            .then_with(|| a.0.candidate_id.cmp(&b.0.candidate_id))
+    });
+    let open_state: BTreeMap<&str, (&'static str, Option<&'static str>)> =
+        market_candidates(read, market, true)
+            .into_iter()
+            .map(|(c, _)| {
+                (
+                    c.record.id.as_str(),
+                    (c.record.state.code(), c.record.entry.map(|e| e.code())),
+                )
+            })
+            .collect();
+    let by_candidate_total = per_candidate.len();
+    let by_candidate: Vec<Value> = per_candidate
+        .iter()
+        .take(LIST_CAP)
+        .map(|(record, count, first)| {
+            let mut row = no_trade_row(record, &read.instruments, names);
+            if let Value::Object(map) = &mut row {
+                map.insert("verdicts".into(), json!(count));
+                map.insert("first_decided_at".into(), at_value(Some(*first)));
+                let open = open_state.get(record.candidate_id.as_str());
+                map.insert("open".into(), json!(open.is_some()));
+                map.insert("state".into(), json!(open.map(|(state, _)| *state)));
+                map.insert(
+                    "entry_state".into(),
+                    json!(open.and_then(|(_, entry)| *entry)),
+                );
+            }
+            row
+        })
+        .collect();
     json!({
         "dates": dates,
         "date": latest.map(|(date, _)| date.clone()),
         "counts": counts,
         "total": latest.map_or(0, |(_, list)| list.len()),
         "recent": recent,
+        "by_date": by_date,
+        "by_candidate": by_candidate,
+        "by_candidate_total": by_candidate_total,
+        "window_days": read::NO_TRADE_WINDOW_NS / 86_400_000_000_000,
         "blank_reason": latest.is_none().then_some("최근 23일 미진입 기록 없음"),
+    })
+}
+
+/// The candidate funnel of `market` as far as the runner states it
+/// (plan/UI.md §16, 2026-09-29): the open candidates at each stage now
+/// (a candidate at a later stage counts at every earlier one), the orders
+/// waiting in the runtime now, and today's (market-local date) orders and
+/// fills of the market account. Each stage names its basis; a stage the
+/// runner has no fact for says why instead of a zero.
+fn funnel_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
+    let market = scope.market;
+    let open = market_candidates(read, market, true);
+    let entry_rank = |c: &Candidate| {
+        c.record
+            .entry
+            .and_then(|e| ENTRY_STATES.iter().position(|k| *k == e.code()))
+    };
+    let at_least = |min: usize| {
+        open.iter()
+            .filter(|(c, _)| {
+                c.record.state.code() == "SCENARIO_READY" && entry_rank(c).is_some_and(|r| r >= min)
+            })
+            .count()
+    };
+    let ready = open
+        .iter()
+        .filter(|(c, _)| c.record.state.code() == "SCENARIO_READY")
+        .count();
+    let stage = |key: &str, count: Option<usize>, basis: &str, reason: Option<String>| json!({"stage": key, "count": count, "basis": basis, "blank_reason": reason});
+    let today = local_date(market, read.now_ns());
+    let account = scope.account_id();
+    let home = scope.home(read);
+    let runtime_facts = home.and_then(|d| d.facts.as_ref());
+    let exec = home.and_then(|d| d.exec.as_ref());
+    let no_account = || {
+        scope
+            .account_reason
+            .clone()
+            .unwrap_or_else(|| "이 시장 계좌 없음".to_string())
+    };
+    let waiting_orders = match (account, runtime_facts) {
+        (Some(account), Some(facts)) => Some(
+            facts
+                .pending_buys
+                .iter()
+                .filter(|(a, _)| a == account)
+                .count()
+                + facts
+                    .open_orders
+                    .iter()
+                    .filter(|(a, _)| a == account)
+                    .count(),
+        ),
+        _ => None,
+    };
+    let is_today = |ns: Option<i64>| {
+        ns.and_then(|ns| local_date(market, ns))
+            .is_some_and(|d| Some(&d) == today.as_ref())
+    };
+    let orders_today = match (account, exec) {
+        (Some(account), Some(exec)) => Some(
+            exec.orders
+                .iter()
+                .filter(|(a, row)| {
+                    a == account
+                        && is_today(
+                            row.get("submitted_at")
+                                .and_then(Value::as_str)
+                                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                                .and_then(|t| t.timestamp_nanos_opt()),
+                        )
+                })
+                .count(),
+        ),
+        _ => None,
+    };
+    let fills_today = match (account, exec) {
+        (Some(account), Some(exec)) => Some(
+            exec.fills
+                .iter()
+                .filter(|f| f.account_id == account && is_today(Some(f.occurred_at_ns)))
+                .count(),
+        ),
+        _ => None,
+    };
+    let candidates_reason = candidate_blank(read);
+    let candidate_stage = |key: &str, count: usize| {
+        stage(
+            key,
+            candidates_reason.is_none().then_some(count),
+            "OPEN_NOW",
+            candidates_reason.clone(),
+        )
+    };
+    let account_stage = |key: &str, count: Option<usize>, basis: &str, db: &str| {
+        let reason = count.is_none().then(|| {
+            if account.is_none() {
+                no_account()
+            } else {
+                format!("{db} 를 읽지 못함")
+            }
+        });
+        stage(key, count, basis, reason)
+    };
+    json!({
+        "date": today,
+        "stages": [
+            candidate_stage("CANDIDATES", open.len()),
+            candidate_stage("SCENARIO_READY", ready),
+            candidate_stage("ARMED", at_least(1)),
+            candidate_stage("TRIGGERED", at_least(2)),
+            account_stage("ORDERS_WAITING", waiting_orders, "OPEN_NOW", read::RUNTIME_DB),
+            account_stage("ORDERS_TODAY", orders_today, "TODAY", read::EXECUTION_DB),
+            account_stage("FILLS_TODAY", fills_today, "TODAY", read::EXECUTION_DB),
+        ],
+        "rule": "열린 후보는 지금 상태(뒤 단계에 있는 후보는 앞 단계에도 센다 · 진입 조건 대기 이후 = 진입 조건 대기·진입 신호·주문 대기·보유 중, 진입 신호 이후 = 진입 신호·주문 대기·보유 중) · 주문 대기 = 러너의 매수 대기·열린 주문 · 오늘 주문·체결 = 시장 현지 날짜의 이 시장 계좌 주문(제출 시각)·체결",
     })
 }
 
@@ -1138,6 +1331,7 @@ pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput 
         }
     }
     data.insert("unattributed".into(), unattributed_json(read));
+    data.insert("funnel".into(), funnel_json(read, &scope));
 
     // Positions, today and the tape are the market account's.
     match (
@@ -1927,7 +2121,7 @@ pub(crate) struct Opened {
 }
 
 pub(crate) fn open_all(config: &RuntimeConfig) -> Opened {
-    let instruments = InstrumentMap::load(&config.shadow_configs);
+    let instruments = InstrumentMap::load_cached(&config.shadow_configs);
     let mut files = Vec::new();
     for (path, status, reason) in &instruments.files {
         files.push(SourceFile {

@@ -299,6 +299,35 @@ impl InstrumentMap {
         out
     }
 
+    /// [`InstrumentMap::load`], parsed again only when a file's length or
+    /// modification time moved (the deployment's `shadow_config.v1` is
+    /// ~0.5 MB and changes on a redeploy, not every poll).
+    pub fn load_cached(paths: &[PathBuf]) -> InstrumentMap {
+        type Key = Vec<(PathBuf, Option<(u64, std::time::SystemTime)>)>;
+        static CACHE: std::sync::Mutex<Option<(Key, InstrumentMap)>> = std::sync::Mutex::new(None);
+        let key: Key = paths
+            .iter()
+            .map(|path| {
+                let meta = std::fs::metadata(path)
+                    .ok()
+                    .and_then(|m| Some((m.len(), m.modified().ok()?)));
+                (path.clone(), meta)
+            })
+            .collect();
+        let mut cache = CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((known, map)) = cache.as_ref()
+            && *known == key
+            && key.iter().all(|(_, meta)| meta.is_some())
+        {
+            return map.clone();
+        }
+        let map = InstrumentMap::load(paths);
+        *cache = Some((key, map.clone()));
+        map
+    }
+
     /// The market of `instrument_id`, when the deployment names it.
     pub fn market(&self, instrument_id: &str) -> Option<&str> {
         self.map
@@ -1304,10 +1333,17 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
                 r.get(0)
             })
             .optional()?;
-        facts.journal_at_ns =
-            tx.query_row("SELECT max(recorded_at_ns) FROM runner_journal", [], |r| {
-                r.get(0)
-            })?;
+        // The newest entry by its primary key (the journal only appends —
+        // `runner_journal_appends_only`): one index step. `max(recorded_at_ns)`
+        // has no index and scanned every entry's JSON — 0.1–0.8 s of read
+        // transaction on every poll (2026-09-29, 20 k entries).
+        facts.journal_at_ns = tx
+            .query_row(
+                "SELECT recorded_at_ns FROM runner_journal ORDER BY journal_seq DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
     }
     {
         let mut stmt = tx.prepare(

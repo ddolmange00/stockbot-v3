@@ -1426,8 +1426,8 @@ fn measure_a_real_repository() {
             "{name}: rows {} · body {} B · br {} B · gzip {} B · at cap {} · serialize+compress {:?}",
             output.data["rows"].as_array().map_or(0, Vec::len),
             published.body.len(),
-            published.encoded.br.as_ref().map_or(0, |b| b.len()),
-            published.encoded.gzip.as_ref().map_or(0, |b| b.len()),
+            published.encoded().br.as_ref().map_or(0, |b| b.len()),
+            published.encoded().gzip.as_ref().map_or(0, |b| b.len()),
             published.body.len() >= MAX_BODY_BYTES - 4096,
             built.elapsed(),
         );

@@ -296,17 +296,31 @@ pub fn snapshot_id(canonical: &str) -> String {
     hex::encode(digest)[..16].to_string()
 }
 
-fn content(data: &Value, files: &[SourceFile]) -> Value {
-    serde_json::json!({
-        "data": data,
-        "files": files.iter().map(SourceFile::hashed).collect::<Vec<_>>(),
-    })
+/// The canonical JSON of `{"data": …, "files": […]}` from the data's own
+/// canonical JSON (`data` sorts before `files`, so the object is the two
+/// canonical texts joined — the data is serialized once, not per hash).
+fn content_canonical(data_json: &str, files: &[SourceFile]) -> String {
+    let files_json = canonical_json(&Value::Array(
+        files.iter().map(SourceFile::hashed).collect::<Vec<_>>(),
+    ));
+    let mut out = String::with_capacity(data_json.len() + files_json.len() + 20);
+    out.push_str("{\"data\":");
+    out.push_str(data_json);
+    out.push_str(",\"files\":");
+    out.push_str(&files_json);
+    out.push('}');
+    out
 }
 
 /// §14 `snapshot_id`: the content hash of `data` and each file's
 /// name/path/status/blank_reason (not its mtime).
 pub fn content_id(data: &Value, files: &[SourceFile]) -> String {
-    snapshot_id(&canonical_json(&content(data, files)))
+    content_id_of(&canonical_json(data), files)
+}
+
+/// [`content_id`] of a data value already serialized by [`canonical_json`].
+pub fn content_id_of(data_json: &str, files: &[SourceFile]) -> String {
+    snapshot_id(&content_canonical(data_json, files))
 }
 
 /// The hash a model publishes on: [`content_id`] with every JSON pointer in
@@ -327,10 +341,19 @@ pub fn stable_key(data: &Value, files: &[SourceFile], volatile: &[&str]) -> Stri
 /// How much effort a body's compression gets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effort {
-    /// Built once, served many times (published snapshots, static assets).
+    /// Built once, served many times (published snapshots, static assets):
+    /// compressed when built, at the high quality.
     Published,
-    /// Built for one request (search results, health).
+    /// Built for one request (search results, health): the fast quality,
+    /// compressed when a client that accepts it first asks.
     Dynamic,
+    /// A published snapshot of a model that is being replaced every few
+    /// seconds (live runner facts, marks): the fast quality, compressed only
+    /// if and when a client asks for it — a snapshot nobody reads before the
+    /// next one replaces it costs no compression at all (measured
+    /// 2026-09-29: eager quality-10 brotli of the ~1.2 MB of such snapshots
+    /// every tick was most of the desk's 0.4 core).
+    Live,
 }
 
 /// The compressed variants of one body.
@@ -352,7 +375,7 @@ impl Encoded {
         let smaller = |bytes: Vec<u8>| (bytes.len() < body.len()).then(|| Bytes::from(bytes));
         let quality = match effort {
             Effort::Published => BROTLI_QUALITY_PUBLISHED,
-            Effort::Dynamic => BROTLI_QUALITY_DYNAMIC,
+            Effort::Dynamic | Effort::Live => BROTLI_QUALITY_DYNAMIC,
         };
         let br = {
             let mut writer = brotli::CompressorWriter::new(
@@ -367,7 +390,7 @@ impl Encoded {
         let gzip = {
             let level = match effort {
                 Effort::Published => flate2::Compression::best(),
-                Effort::Dynamic => flate2::Compression::default(),
+                Effort::Dynamic | Effort::Live => flate2::Compression::default(),
             };
             let mut encoder =
                 flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 3), level);
@@ -394,13 +417,26 @@ pub struct Published {
     pub generated_at: String,
     /// The serialized envelope (identity encoding).
     pub body: Bytes,
-    /// Its compressed variants.
-    pub encoded: Encoded,
+    /// Its compressed variants — made when built ([`Effort::Published`]) or
+    /// on the first request that accepts them, then kept with the snapshot.
+    encoded: std::sync::OnceLock<Encoded>,
+    effort: Effort,
     /// [`stable_key`]: a new snapshot is published only when this changes.
     pub stable_key: String,
 }
 
 impl Published {
+    /// The compressed variants (compressed now if this is the first ask).
+    pub fn encoded(&self) -> &Encoded {
+        self.encoded
+            .get_or_init(|| Encoded::of(&self.body, self.effort))
+    }
+
+    /// Whether the compressed variants exist yet (diagnostics and tests).
+    pub fn is_compressed(&self) -> bool {
+        self.encoded.get().is_some()
+    }
+
     /// Serializes (and compresses) one envelope; a `data` that would make it
     /// larger than [`MAX_BODY_BYTES`] is served [`fit`] (its id is the hash of
     /// the served data).
@@ -434,6 +470,32 @@ impl Published {
         stable_key: String,
         effort: Effort,
     ) -> Published {
+        Published::build_prepared(
+            kind,
+            schema,
+            data,
+            canonical_json(data),
+            files,
+            generated_at_us,
+            stable_key,
+            effort,
+        )
+    }
+
+    /// [`Published::build_kind`] with `data` already serialized by
+    /// [`canonical_json`] (`data_json` — the importer serializes a model once
+    /// for its key and its body).
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_prepared(
+        kind: &'static str,
+        schema: &'static str,
+        data: &Value,
+        data_json: String,
+        files: &[SourceFile],
+        generated_at_us: i64,
+        stable_key: String,
+        effort: Effort,
+    ) -> Published {
         let generated_at = rfc3339_micros(generated_at_us).unwrap_or_default();
         let source = canonical_json(&serde_json::json!({
             "kind": kind,
@@ -454,27 +516,30 @@ impl Published {
             body.push('}');
             body
         };
-        let mut data_json = canonical_json(data);
+        let mut data_json = data_json;
         // A snapshot id is always 16 hex digits.
         let overhead = envelope("0000000000000000", "").len();
-        let fitted = (overhead + data_json.len() > MAX_BODY_BYTES).then(|| {
+        if overhead + data_json.len() > MAX_BODY_BYTES {
             let mut served = data.clone();
             fit(&mut served, MAX_BODY_BYTES.saturating_sub(overhead));
             data_json = canonical_json(&served);
-            served
-        });
-        let data = fitted.as_ref().unwrap_or(data);
-        let snapshot_id = content_id(data, files);
+        }
+        let snapshot_id = content_id_of(&data_json, files);
         let body = envelope(&snapshot_id, &data_json);
-        let encoded = Encoded::of(body.as_bytes(), effort);
-        Published {
+        let published = Published {
             schema,
             snapshot_id,
             generated_at,
             body: Bytes::from(body),
-            encoded,
+            encoded: std::sync::OnceLock::new(),
+            effort,
             stable_key,
+        };
+        if effort == Effort::Published {
+            // Built once, served many times: compressed now, off the request.
+            let _ = published.encoded();
         }
+        published
     }
 }
 
@@ -630,6 +695,44 @@ mod tests {
         // Nothing left to cut: it says so.
         let mut text = json!({"text": "x".repeat(100)});
         assert!(!fit(&mut text, 10));
+    }
+
+    /// The id from the data's canonical text is the id of the whole content
+    /// object (the key the importer compares and the `ETag` agree).
+    #[test]
+    fn the_content_id_from_serialized_data_is_the_same_id() {
+        let data = json!({"b": [1, {"z": null, "a": "가"}], "a": true});
+        let files = [entry(SourceStatus::Stale, None, Some("old"))];
+        assert_eq!(
+            content_id_of(&canonical_json(&data), &files),
+            snapshot_id(&canonical_json(&content(&data, &files)))
+        );
+        assert_eq!(
+            content_id(&data, &files),
+            content_id_of(&canonical_json(&data), &files)
+        );
+    }
+
+    fn content(data: &Value, files: &[SourceFile]) -> Value {
+        json!({"data": data, "files": files.iter().map(SourceFile::hashed).collect::<Vec<_>>()})
+    }
+
+    /// A live snapshot is compressed on the first ask only, and the bytes
+    /// are the body's; a published one is compressed when built.
+    #[test]
+    fn a_live_snapshot_is_compressed_when_first_asked() {
+        let data =
+            json!({"rows": (0..200).map(|n| json!({"n": n, "t": "가나다"})).collect::<Vec<_>>()});
+        let live = Published::build("x", &data, &[], 0, String::new(), Effort::Live);
+        assert!(!live.is_compressed());
+        let br = live.encoded().br.clone().unwrap();
+        assert!(live.is_compressed());
+        let mut unpacked = Vec::new();
+        brotli::BrotliDecompress(&mut &br[..], &mut unpacked).unwrap();
+        assert_eq!(unpacked, live.body.to_vec());
+        let published = Published::build("x", &data, &[], 0, String::new(), Effort::Published);
+        assert!(published.is_compressed());
+        assert_eq!(published.snapshot_id, live.snapshot_id);
     }
 
     #[test]
