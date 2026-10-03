@@ -584,8 +584,8 @@ mod tests {
 
     #[test]
     fn an_old_source_is_stale_and_an_undated_one_too() {
-        assert_eq!(freshness(Some("2026-10-01"), "2026-10-05").1, true);
-        assert_eq!(freshness(Some("2026-10-02"), "2026-10-05").1, false);
-        assert_eq!(freshness(None, "2026-10-05").1, true);
+        assert!(freshness(Some("2026-10-01"), "2026-10-05").1);
+        assert!(!freshness(Some("2026-10-02"), "2026-10-05").1);
+        assert!(freshness(None, "2026-10-05").1);
     }
 }

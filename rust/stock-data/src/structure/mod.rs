@@ -52,11 +52,11 @@ pub use swings::{
     ConfirmedSwing, Swing, SwingKind, SwingParams, contraction_depths, detect_confirmed_swings,
     detect_swings, nearest_swing_levels, reversal_threshold,
 };
-pub use zones::{
-    ReactionDirection, Zone, ZoneParams, ZonePivot, ZoneReaction, ZoneSet, ZoneSource, ZoneState,
-    build_zones,
-};
 pub use trendline::{
     TRENDLINE_LEVEL_ABSENT, TRENDLINE_LEVEL_PRESENT, TRENDLINE_LEVEL_TAGS, TrendlineFit,
     TrendlineParams, TrendlineResult, TrendlineSide, compute_trendlines,
+};
+pub use zones::{
+    ReactionDirection, Zone, ZoneParams, ZonePivot, ZoneReaction, ZoneSet, ZoneSource, ZoneState,
+    build_zones,
 };

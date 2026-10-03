@@ -58,6 +58,14 @@ use super::reports::{self, Catalog, HeadCache};
 use super::surface::Section;
 use super::{FileMeta, Outcome};
 
+/// One cache-backed section: key, file, projection, and whether it is minute-keyed.
+type CacheSection = (
+    &'static str,
+    &'static str,
+    fn(&JsonRead, i64) -> Value,
+    bool,
+);
+
 /// The `source` the envelope stamps on a projected section without one of its own.
 pub const DEFAULT_SOURCE: &str = "stock_host::legacy_import::desk_projection";
 
@@ -384,7 +392,7 @@ impl Projector {
 
         // ── one cache each ──
         let minute = now_us.div_euclid(MINUTE_US);
-        let caches: [(&'static str, &str, fn(&JsonRead, i64) -> Value, bool); 5] = [
+        let caches: [CacheSection; 5] = [
             (
                 "kr_market_news",
                 "kr_market_news.json",

@@ -1650,7 +1650,12 @@ mod tests {
             ExitClass::Human
         );
         // §7-1 ⑤: the adverse-filing exit is a protective strategy exit, not a price stop.
-        let adverse = classify(Some("ADVERSE_DISCLOSURE"), &["TAKE_PROFIT_1"], first, raised);
+        let adverse = classify(
+            Some("ADVERSE_DISCLOSURE"),
+            &["TAKE_PROFIT_1"],
+            first,
+            raised,
+        );
         assert_eq!(adverse, ExitClass::AdverseDisclosure);
         assert_eq!(adverse.code(), "ADVERSE_DISCLOSURE");
         assert_eq!(adverse.family(), "STOP");
