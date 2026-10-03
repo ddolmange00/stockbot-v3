@@ -53,6 +53,8 @@ _RETIRED_PATHS = (
     "scripts/sync_toss_positions.py",
     # Discord surface (retired 2026-09-16); the operator surfaces are the desk and Telegram.
     "stockbot/surface/discord",
+    # KIS WebSocket chart stream: the collector is the Rust stock-stream (stockctl [collector]).
+    "stockbot/market_data/bars/kis_live_chart_stream.py",
 )
 # Of the retired paths, the trading-authority packages must also stay named in RETIRED_MODULES.
 _FENCED_RETIRED_ROOTS = ("stockbot/app/", "stockbot/execution/")

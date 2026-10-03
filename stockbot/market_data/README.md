@@ -21,7 +21,6 @@
 | `gates/data_quality_gate.py` | `check_quality` · `QualityResult` | STALE / CORRUPT 시세 탐지 | `app` |
 | `us_gates.py` | `check_us_bars_quality` · `check_us_liquidity` | 미장 펀넬 게이트(룩어헤드 컷·봉 무결성·유동성) | `strategies` |
 | **봉 집계·리샘플·피드** | | | |
-| `bars/kis_live_chart_stream.py` | `KisLiveChartStream` · `parse_kis_trade_frame` · `resolve_live_targets` | KIS KR/US 실시간 체결 프레임의 검증·정규화 경계(WebSocket) | `scripts` |
 | `bars/live_chart_bars.py` | `LiveChartBook` · `TradeTick` · `LiveMinuteBar` · `project_live_series_freshness` | 시장 중립 실시간 1분봉 집계(현지 시각·정규장·순서·중복 정합) | `surface` |
 | `bars/resample.py` | `resample_minute_bars` | 1분봉 → 60m/240m 상위 intraday TF | tests |
 | `feed/replay_feed.py` | `ReplayFeed` · `ReplayTick` · `NullIndicatorFeed` | 결정론적 리플레이 / null 피드(라이브 루프의 seam 구현체) | `app` |
@@ -58,7 +57,6 @@
 ## 알려진 한계
 
 - `bars/resample.py` 는 KIS 가 1h/4h 네이티브 봉을 주지 않아 1분봉에서 합성한다 — 상위 TF 는 분봉 커버리지에 종속.
-- `bars/kis_live_chart_stream.py` 의 현재 확인된 소비자는 `scripts` 와 테스트뿐이다(러너 상시 배선 여부 `미확인`).
 - `factor_momentum.py` 가 커널 SSOT 다. 같은 이름의 `../strategies/signals/factors/factor_momentum.py` 는 경로 호환 재수출 셔틀이다.
 
 ## 관련 문서
