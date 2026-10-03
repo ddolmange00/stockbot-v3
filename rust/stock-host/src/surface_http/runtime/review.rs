@@ -132,6 +132,11 @@ fn review_gaps() -> Vec<Value> {
             "shadow_divergence",
             "IMP-80 §12 차이 원장이 러너 DB 에 게시되지 않음",
         ),
+        (
+            "R2",
+            "tag_edge",
+            "러너 후보 태그 edge 는 분석 lake tag_edge_stats(stock-analysis tag-edge)에 있고 발굴 › 검색식 탭이 읽는다 — 복기 화면 카드(두 층 표)는 아직 없음(MEA-5)",
+        ),
     ];
     let legacy_items = [
         ("R1", "eod_review", "/api/eod_review"),
@@ -142,7 +147,6 @@ fn review_gaps() -> Vec<Value> {
             "/api/candidate_grade_forward",
         ),
         ("R2", "direction_grade", "/api/direction_grade"),
-        ("R2", "tag_edge", "/api/tag_edge"),
         ("R2", "event_window_cohort", "/api/event_window_cohort"),
         ("R2", "setup_tables", "/api/shadow_perf"),
         ("R2", "llm_comparison", "/api/cohort"),

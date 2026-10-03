@@ -616,7 +616,10 @@ fn the_symbol_master_dataset_is_registered() {
             "edge_stats",
             // CLEAN-5: the core screen head and its ranked rows (per-date JSON until 2026-10-04).
             "core_screen",
-            "core_screen_rows"
+            "core_screen_rows",
+            // MEA-5 / STR-25: the Rust-runner tag edge (legacy per-date JSON reports retired).
+            "tag_edge_obs",
+            "tag_edge_stats"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

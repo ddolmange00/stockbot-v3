@@ -76,14 +76,15 @@ use crate::analysis_schema::{
     FILING_DIGESTS_V1, FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1, FUNDAMENTAL_PERIODS_DATASET,
     FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2, INSTRUMENT_REFERENCE_DATASET,
     INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2, KNOWLEDGE_EVENTS_DATASET,
-    KNOWLEDGE_EVENTS_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1, analysis_artifacts_schema_v1,
+    KNOWLEDGE_EVENTS_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1, TAG_EDGE_OBS_DATASET,
+    TAG_EDGE_OBS_V1, TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1, analysis_artifacts_schema_v1,
     analysis_deep_schema_v1, analysis_evaluations_schema_v1, analysis_scores_schema_v1,
     analysis_universe_schema_v1, analysis_universe_schema_v2, analysis_universe_schema_v3,
     chart_latest_schema_v1, chart_series_schema_v1, core_screen_rows_schema_v1,
     core_screen_schema_v1, edge_events_schema_v1, edge_stats_schema_v1, filing_digests_schema_v1,
     filing_documents_schema_v1, fundamental_periods_schema_v1, fundamental_periods_schema_v2,
     instrument_reference_schema_v1, instrument_reference_schema_v2, knowledge_events_schema_v1,
-    provider_cache_schema_v1,
+    provider_cache_schema_v1, tag_edge_obs_schema_v1, tag_edge_stats_schema_v1,
 };
 use crate::error::LakeError;
 
@@ -121,7 +122,7 @@ pub const QUOTES_V1: &str = "quotes.v1";
 pub const QUOTES_V2: &str = "quotes.v2";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 29] = [
+pub const KNOWN: [(&str, &[&str]); 31] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // The REST minute tape: the `bars` columns, one writer (the collector),
     // kept apart from `bars/…/tf=M1` whose writer is the provider backfill.
@@ -175,6 +176,10 @@ pub const KNOWN: [(&str, &[&str]); 29] = [
     // CLEAN-5: the core screen documents (per-date JSON files until 2026-10-04).
     (CORE_SCREEN_DATASET, &[CORE_SCREEN_V1]),
     (CORE_SCREEN_ROWS_DATASET, &[CORE_SCREEN_ROWS_V1]),
+    // MEA-5 / STR-25: the Rust-runner tag edge (`stock-analysis` `tag_edge`), which replaced the
+    // legacy `KR_tag_verdict_<date>.json` / `KR_edge_<date>.json` reports.
+    (TAG_EDGE_OBS_DATASET, &[TAG_EDGE_OBS_V1]),
+    (TAG_EDGE_STATS_DATASET, &[TAG_EDGE_STATS_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -320,6 +325,8 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (EDGE_STATS_DATASET, EDGE_STATS_V1) => Ok(edge_stats_schema_v1()),
         (CORE_SCREEN_DATASET, CORE_SCREEN_V1) => Ok(core_screen_schema_v1()),
         (CORE_SCREEN_ROWS_DATASET, CORE_SCREEN_ROWS_V1) => Ok(core_screen_rows_schema_v1()),
+        (TAG_EDGE_OBS_DATASET, TAG_EDGE_OBS_V1) => Ok(tag_edge_obs_schema_v1()),
+        (TAG_EDGE_STATS_DATASET, TAG_EDGE_STATS_V1) => Ok(tag_edge_stats_schema_v1()),
         _ => Err(LakeError::UnknownSchemaVersion {
             dataset: dataset.to_string(),
             schema_version: schema_version.to_string(),

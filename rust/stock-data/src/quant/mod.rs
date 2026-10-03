@@ -12,7 +12,10 @@
 //!   size multiplier (arithmetic only: it applies the budget, it does not
 //!   decide to trade);
 //! * [`trade_attribution`], [`limit_reaper`], [`candidate_grade`] — the rest of
-//!   the package.
+//!   the package;
+//! * [`multiple_testing`], [`stratified`] — the binomial tail, BH/BHY q-values
+//!   and the exact stratified 2×2 test of the tag-edge measurement
+//!   (`stockbot/learning/{multiple_testing,stratified_test}.py`).
 //!
 //! Float discipline (`plan/impl/IMP-CODE-RULES.md` §3): statistics, ratios,
 //! rates and probabilities are `f64`; anything that is a price stays an
@@ -20,11 +23,13 @@
 
 pub mod candidate_grade;
 pub mod limit_reaper;
+pub mod multiple_testing;
 pub mod numeric;
 pub mod risk_metrics;
 pub mod risk_sizer;
 pub mod setup_geometry;
 pub mod slippage;
+pub mod stratified;
 pub mod trade_attribution;
 
 pub use numeric::{check_returns, erf, fmean, fsum, norm_ppf, stdev};

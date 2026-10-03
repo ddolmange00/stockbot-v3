@@ -1,31 +1,34 @@
 #!/usr/bin/env python3
-"""태그 edge 리포트 — EOD 판정 슬롯의 태그·edge 층만 떼어 낸 독립 작업.
+"""태그 edge — 러너가 발견한 후보의 태그별 forward 적중(국장·미장 각각). Python 은 실행만 한다.
 
-    python scripts/ops/data_jobs/tag_edge.py --market KR [--date YYYY-MM-DD] [--bars-archive PATH]
+    python scripts/ops/data_jobs/tag_edge.py --market KR|US [--data-root data]
+        [--runtime-state C:/stock/state ...] [--compute-bin C:\\stock\\bin\\stock-analysis.exe]
 
-국장: 분석 워커 16:00 슬롯이 `scripts/run_eod_verdict.py` 안에서 부르던 것과 **같은 호출**
-(`stockbot.learning.measurement.reject_tracker.tag_verdict.main`) — 최근 후보 파일 30개
-(`observe/candidates/KR_*.json`, 이름순) · 봉 = 로컬 봉 아카이브(SQLite, 같은 기본 경로) · 순비용 KR 왕복비용 →
-`learning/verdict_reports/KR_tag_verdict_<날짜>.json` + `KR_edge_<날짜>.json`(데스크 §17 `tag_edge`). 판정
-규칙·FDR·룩어헤드 게이트(장 시작 전 스캔만 · 끝난 세션만 · 아카이브 as-of 밖은 PENDING)는 그 모듈 그대로다.
-reject 판정(`KR_eod_*`)은 이 작업의 몫이 아니다.
+계산 = Rust ``stock-analysis tag-edge`` (`rust/stock-analysis/src/tag_edge.rs`, 측정 전용·매매 권한 0):
 
-⚠️ 입력 = legacy 스캔 후보 파일의 ``engine_votes`` 태그. 전환 뒤 legacy 스캔이 멈추면 새 코호트가 없다 —
-리포트는 마지막 후보까지의 판정으로 남는다(러너 후보 기록에는 태그 목록이 없다: 백엔드 계약 공백).
+* 입력 = 러너 상태 폴더의 ``runtime.sqlite`` 세대 15 ``candidate_tag``(읽기 전용) — 후보마다 그 종목
+  스크린이 결정한 태그(추세 템플릿·리더십·엔진 태그·검색식·후보 유형·등급 축·Family,
+  `stock_strategy::candidate_tags`) + lake ``bars/market=<M>/tf=D1``(그 시각에 알 수 있던 봉만).
+* 판정 = 스크린 계산 시각 뒤 처음 여는 세션의 고가 vs 그 앞 세션 종가, 왕복비용(국장 = 레거시 측정
+  size-aware 비용, 미장 = 러너 미장 비용표) 뺀 상승 ≥ 5% 면 적중. 세션 미도래는 PENDING(실패로 세지
+  않음) · 봉 결손·가격 단절은 UNKNOWN. 두 층 = 태그별 적중률 lift(이항 p) · 세션 층화 정확 검정(MH 위험차),
+  둘 다 BHY FDR 0.10.
+* 출력 = 분석 lake ``tag_edge_obs`` · ``tag_edge_stats``(``market=<M>``) — 데스크 발굴 › 검색식 탭
+  "태그 적중 한 줄"이 읽는다. 2026-10-04 까지의 ``learning/verdict_reports/KR_tag_verdict_<날짜>.json`` ·
+  ``KR_edge_<날짜>.json``(legacy 스캔 ``engine_votes`` 기준, 국장 전용)은 이 작업이 더 쓰지 않는다.
 
-미장(``--market US``)은 **만들지 않는다**: `tag_verdict` 가 국장 규칙에 묶여 있다 —
-세션 마감 판정이 15:30(`_KR_SESSION_CLOSE`, 미장은 16:00 ET) · 순비용이 KR 왕복비용
-(`DEFAULT_ROUND_TRIP_PCT`)·원화 거래대금 · forward 스냅샷이 국장 하위시장(`KR_SUBMARKETS`)뿐이다. 미장 후보
-파일에는 ``engine_votes`` 가 있지만, 미장 비용·마감·아카이브 날짜 규약을 정하지 않고 돌리면 "측정"이 아니라
-다른 시장의 규칙으로 잰 숫자가 된다. 종료 1 + 사유(데스크 사유 줄 그대로 남는다).
+``--runtime-state`` 는 여러 번 줄 수 있다(기본 = 배포 상태 폴더 ``C:/stock/state``). 계산기 실행 파일이 없으면
+(리드 배포 전) 원천 실패로 끝낸다 — 숫자를 만들지 않는다.
 
-권장 일정: 국장 16:30 KST(장마감·아카이브 수집 뒤, 분석 워커 슬롯 16:00 의 대체).
+권장 일정: 국장 19:00 KST(18:30 일봉 적재 뒤) · 미장 07:30 KST(미장 일봉 적재 뒤).
 """
 
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -33,19 +36,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _refdata as rd
 
 JOB = "tag_edge"
-LOOKBACK_FILES = 30  # scripts/run_eod_verdict.py::_TAG_LOOKBACK_FILES 와 같은 값
-US_REFUSAL = (
-    "미장 태그 edge 미생산 — tag_verdict 가 국장 규칙(마감 15:30 · KR 왕복비용 · 원화 거래대금 · 국장 하위시장 "
-    "스냅샷)에 묶여 있어 미장 후보를 재면 다른 시장 규칙의 숫자가 된다. 미장 비용·마감·아카이브 날짜 규약이 정해져야 함"
-)
+DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
+DEFAULT_RUNTIME_STATE = "C:/stock/state"
+#: stock-analysis exit codes → job exit codes (0 done · 1 usage · 2 input · 3 lake commit).
+EXIT_OF = {0: rd.EXIT_OK, 1: rd.EXIT_USAGE, 2: rd.EXIT_SOURCE, 3: rd.EXIT_WRITE}
+TIMEOUT_SECONDS = 1800
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="태그 edge 리포트(국장)")
+    parser = argparse.ArgumentParser(description="태그 edge(러너 후보 태그 · 국장·미장)")
     parser.add_argument("--market", required=True, choices=("KR", "US"))
     parser.add_argument("--data-root", default=str(rd.default_data_root()))
-    parser.add_argument("--date", default=None, help="리포트 날짜 YYYY-MM-DD(기본 = 그 시장 오늘)")
-    parser.add_argument("--bars-archive", default=None, help="로컬 봉 아카이브(기본 = run_eod_verdict 와 같은 경로)")
+    parser.add_argument(
+        "--runtime-state", action="append", default=None,
+        help=f"러너 상태 폴더(runtime.sqlite 를 읽기 전용으로 연다, 여러 번 가능 · 기본 {DEFAULT_RUNTIME_STATE})",
+    )
+    parser.add_argument("--compute-bin", default=DEFAULT_COMPUTE_BIN, help="stock-analysis 실행 파일")
     return parser
 
 
@@ -54,29 +60,27 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     data_root = Path(args.data_root)
     moment = now or datetime.now(UTC)
     log = rd.JobLog(data_root, JOB, args.market, moment)
-    if args.market == "US":
-        log(US_REFUSAL)
-        return rd.EXIT_USAGE
-    from stockbot.learning.measurement.reject_tracker.tag_verdict import main as tag_verdict_main
-    from stockbot.markets.kr.sources.archive_daily_source import DEFAULT_ARCHIVE_DB
-
-    date_str = args.date or rd.local_date("KR", moment)
-    candidates = sorted((data_root / "observe" / "candidates").glob("KR_*.json"))[-LOOKBACK_FILES:]
-    if not candidates:
-        log("후보 파일 없음 — 태그 층 건너뜀")
+    binary = Path(args.compute_bin)
+    if not binary.is_file():
+        log(f"계산기 없음: {binary} — stock-analysis tag-edge 가 배포되기 전에는 측정하지 않는다")
         return rd.EXIT_SOURCE
-    out_dir = data_root / "learning" / "verdict_reports"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    rc = tag_verdict_main([
-        "--candidates-file", *[str(path) for path in candidates],
-        "--bars-archive", args.bars_archive or str(DEFAULT_ARCHIVE_DB),
-        "--market", "KR",
-        "--out", str(out_dir / f"KR_tag_verdict_{date_str}.json"),
-        "--edge-out", str(out_dir / f"KR_edge_{date_str}.json"),
-        "--log-json",
-    ])
-    log(f"tag_verdict rc={rc} 후보 파일 {len(candidates)}({candidates[0].name}…{candidates[-1].name})")
-    return rd.EXIT_OK if rc == 0 else rd.EXIT_SOURCE
+    states = args.runtime_state or [DEFAULT_RUNTIME_STATE]
+    command = [str(binary), "tag-edge", "--market", args.market, "--data-root", str(data_root)]
+    for state in states:
+        command += ["--runtime-state", str(state)]
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=False, timeout=TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        log(f"stock-analysis tag-edge 시간 초과({TIMEOUT_SECONDS}s)")
+        return rd.EXIT_SOURCE
+    for line in (proc.stdout + proc.stderr).splitlines():
+        log(line)
+    log(f"stock-analysis tag-edge exit={proc.returncode} ({time.monotonic() - started:.1f}s)")
+    return EXIT_OF.get(proc.returncode, rd.EXIT_SOURCE)
 
 
 if __name__ == "__main__":

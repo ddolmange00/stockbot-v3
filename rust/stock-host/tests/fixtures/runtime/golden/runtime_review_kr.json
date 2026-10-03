@@ -458,6 +458,11 @@
         "zone": "R2"
       },
       {
+        "field": "tag_edge",
+        "reason": "러너 후보 태그 edge 는 분석 lake tag_edge_stats(stock-analysis tag-edge)에 있고 발굴 › 검색식 탭이 읽는다 — 복기 화면 카드(두 층 표)는 아직 없음(MEA-5)",
+        "zone": "R2"
+      },
+      {
         "field": "eod_review",
         "reason": "legacy `/api/eod_review` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R1"
@@ -475,11 +480,6 @@
       {
         "field": "direction_grade",
         "reason": "legacy `/api/direction_grade` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
-        "zone": "R2"
-      },
-      {
-        "field": "tag_edge",
-        "reason": "legacy `/api/tag_edge` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {

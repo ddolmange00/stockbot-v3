@@ -44,6 +44,7 @@ pub mod read;
 pub mod scores;
 pub mod staging;
 pub mod table;
+pub mod tag_edge;
 pub mod time;
 pub mod valuation_inputs;
 

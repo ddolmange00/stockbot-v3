@@ -1292,7 +1292,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 
 `market` 은 `KR`·`US` 만(그 밖 422). 선별·정렬 규칙은 아래에 적힌 것만 서버가 하고, 화면은 순서를 바꾸지 않는다(면 필터는 거르기만 한다).
 
-전용 읽기(임포터가 폴링하지 않는 파일 — 이름의 날짜가 가장 늦은 파일, 길이·mtime 이 바뀔 때만 통째로 읽고 바로 닫아 파싱, 실패는 기억하지 않고 다음 틱 재시도): 국장·미장 core 스크린 = 분석 lake `data/lake/analysis` `core_screen` + `core_screen_rows`(시장별 최신 등재일, 최신 머리 파티션의 `CURRENT` 가 바뀔 때만 다시 읽음 — 2026-10-04 까지 `data/observe/core_screen/KR_<날짜>.json` · `data/us/observe/core_screen/US_<날짜>.json`) · 태그 edge 리포트 `data/learning/verdict_reports/<시장>_edge_<날짜>.json` 의 `tag_edges`.
+전용 읽기(임포터가 폴링하지 않는 파일 — 이름의 날짜가 가장 늦은 파일, 길이·mtime 이 바뀔 때만 통째로 읽고 바로 닫아 파싱, 실패는 기억하지 않고 다음 틱 재시도): 국장·미장 core 스크린 = 분석 lake `data/lake/analysis` `core_screen` + `core_screen_rows`(시장별 최신 등재일, 최신 머리 파티션의 `CURRENT` 가 바뀔 때만 다시 읽음 — 2026-10-04 까지 `data/observe/core_screen/KR_<날짜>.json` · `data/us/observe/core_screen/US_<날짜>.json`) · 태그 edge = 분석 lake `tag_edge_stats/market=<M>`(`stock-analysis tag-edge` — 머리 행 + STRATIFIED 층, `CURRENT` 가 바뀔 때만 다시 읽음; 2026-10-04 까지 `data/learning/verdict_reports/<시장>_edge_<날짜>.json` 의 `tag_edges`).
 
 모델별 필드(원천 구획.키):
 
@@ -1312,7 +1312,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
   - `gaps` = `classification_change`(분류 변경·삭제 — Rust 쓰기 경로 없음: §22 운영 명령 어휘는 제동·해제뿐이고 관심종목 쓰기 `set_classification`·`remove_registration` 은 legacy Python 에만). 60일 미니 차트는 2026-09-27 배선 — 상세 칸이 고른 행 하나만 §19 `ui.symbol_quick.v1`(일봉 달 색인 최근 60봉 + 러너 레벨)을 지연 요청한다(목록 행마다 받지 않음 · §11 예산), `mini_chart` 공백 항목은 뺐다.
 - `ui.screener.v1` — `markets{KR|US:{receipts, receipts_blank_reason, tag_edge, tag_edge_blank_reason, factor_screen, factor_screen_blank_reason}}`.
   - `receipts`(국장 `candidates.screener_receipts`) = `status · scanned_count · death_tag_count · unknown_tags[] · scan_file · trading_date · created_at · rows[{screener, hit_count, died_count, top_death_gate, top_death_count, death_gates[{gate, count}]}] · blank_reason`. 미장 = `null` + "미장 스캔에는 검색식 영수증 생산자 없음".
-  - `tag_edge` = `tag_edges` 머리(`label · fdr_method · fdr_level · n_tags · n_tags_in_fdr_family · n_significant`) + `significant[≤10]{tag, family, n_days, treat_n, pooled_treat_rate, pooled_control_rate, edge, q_value}` + `file · report_date` — 유의 행만(검증 본문 = 복기·검증 R2). `significant` 는 생산자의 스크리닝 플래그다(증명된 edge 아님 — 화면 문구).
+  - `tag_edge` = 머리(`label · fdr_method · fdr_level · n_tags · n_tags_in_fdr_family · n_significant · blank_reason`) + `significant[≤10]{tag, family, n_days, treat_n, pooled_treat_rate, pooled_control_rate, edge, q_value}` + `file · report_date` — 유의 행만(검증 본문 = 복기·검증 R2). 2026-10-04 부터 원천 = 러너 후보 태그 측정(`tag_edge_stats` 의 STRATIFIED 층, 국장·미장 모두), `file` = lake 파티션 경로, `report_date` = 측정 as-of 날짜. `significant` 는 생산자의 스크리닝 플래그다(증명된 edge 아님 — 화면 문구).
   - `factor_screen` = core 스크린 머리(`market · trading_date · generated_at · universe_count · ranked_count · top_n · weights{} · design_weight_covered · missing_design_axes[] · realized_axis_exposure{} · exclusion_top[≤5]{reason, count} · exclusion_reason_count`) + `rows[≤50]`(D4 행 + `axis_percentiles{} · market_cap_usd`) + `file · blank_reason`.
   - `hidden_gem`(2026-09-27 · 생산자 작업 P7, 보강) = 꿀종목(STRATEGY §3-2) 입력 스냅샷 `acc_inputs.v1`(생산자 `python -m stockbot_io.jobs.ingest_acc_inputs --market KR|US` → `data/state/acc_inputs/<M>/`) 과 **Rust 커널**(`stock_strategy::accumulate`)의 4조건 판정 — 러너가 `HIDDEN_GEM.GRADE` 로 게시하는 것과 같은 판정이다(화면은 판정하지 않는다). `snapshot{id, as_of_date, produced_at, instruments} · decision_date`(= max(그 시장 오늘, as_of + 1일), as_of 가 직전 거래일) `· sources[{source_id, status, detail}] · unsupported{입력: 사유}`(그 시장에 원천이 없는 입력과 어떤 원천이 있어야 하는가) `· counts{instruments, grades{A,B,C}, undecided, met_any, conditions{quality|neglect|catalyst|chart:{MET,NOT_MET,UNKNOWN}}} · rows[≤200]{code, name, grade|null, met, unknown, conditions{…:{verdict, notes[]}}}`(조건 하나 이상 충족, 충족 수 많은 순) `· rows_total · open_rulings[{part, ruling}]`(대표님 결정 전까지 모든 해석이 같은 답일 때만 판정하는 항목 8개 — ④ 차트 기준이 없어 A·B 는 나오지 않는다) `· refused_files[]`. 스냅샷이 없으면 `null` + `hidden_gem_blank_reason`. 원천 파일 = `source.files` `acc_inputs_kr|us`. 화면 = 검색식·태그 서브탭 맨 아래 "〈시장〉 꿀종목 4조건" 절(판정 코드는 사전 `gemVerdict`).
 
@@ -2059,7 +2059,7 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 | `investor_flow.py --market US` | FINRA Reg SHO CNMS 일별 공매도 거래량(무키 공개 파일) — **수급 아님 · 별도 축** | `us/observe/finra_short_volume/US_<거래일>.json`(`finra_short_volume.v1` — 종목 · 합계 · 스크리너 섹터 합) | 18:40 ET |
 | `analysis_scores.py` | 분석 정본마다 legacy 와 **같은 함수·인자**(`build_horizon_decision_scores` · `classify_investment_sleeves`, 기준 = `pit_cutoff`, context 없음) | `observe/company_analysis_scores/<M>_<S>.json`(`company_analysis_scores.v1` — 입력 `analysis_id`·파일 sha256 · 공식 판본) | 30분마다(바뀐 정본만) |
 | `core_screen.py --market KR` · `--market US` | 기존 `scripts/run_core_screen.py`(국장 — 부르는 슬롯이 없었다) · SEC facts 완주 뒤 `run_us_core_screen.py`(분석 워커 슬롯 순서) | 분석 lake `core_screen` + `core_screen_rows`(2026-10-04 까지 `observe/core_screen/KR_<날짜>.json` · `us/observe/core_screen/US_<날짜>.json`) | 국장 18:40 KST · 미장 20:00 ET |
-| `tag_edge.py --market KR` | EOD 슬롯의 태그·edge 층(`tag_verdict.main`, 같은 인자) | `learning/verdict_reports/KR_tag_verdict_<날짜>.json` · `KR_edge_<날짜>.json` | 16:30 KST |
+| `tag_edge.py --market KR\|US` | Rust `stock-analysis tag-edge` 실행만(러너 후보 태그 `candidate_tag` × lake D1 — 2026-10-04 까지는 legacy `tag_verdict.main` 국장 전용) | 분석 lake `tag_edge_obs`·`tag_edge_stats`(`market=<M>`) | 국장 19:00 KST(18:30 일봉 적재 뒤) · 미장 일봉 적재 뒤 — 작업 등록 변경은 리드 |
 | `open_gap_series.py --phase capture` · `--phase label` | 개장 전 입력 원값(Yahoo chart meta — `night_market.fetch_yahoo_quotes`) · 목표 = lake KOSPI 완료 일봉 | `learning/open_gap/KR_features.jsonl` · `learning/open_gap/KR_series.json`(`open_gap_series.v1`, `model: null`) | capture 08:40 KST · label 19:00 KST |
 
 표면 배선(읽기 전용 · 통째로 읽고 닫은 뒤 파싱 · `surface_http/refdata.rs`):
@@ -2074,7 +2074,7 @@ POST 규칙(하나라도 어기면 쓰기·전달 0):
 남은 공백(생산자 없음 · 원천 없음 — lead 로):
 
 - **미장 투자자 유형별 수급**: 공개 원천이 없다(거래소·FINRA 미공표, 13F 는 분기·지연 보유 잔고). FINRA 장외 공매도 거래량만 별도 축.
-- **미장 태그 edge**: `tag_verdict` 가 국장 규칙(마감 15:30 `_KR_SESSION_CLOSE` · KR 왕복비용 · 원화 거래대금 · 국장 하위시장 스냅샷)에 묶여 있다 — 미장 비용·마감·아카이브 날짜 규약이 정해져야 한다(작업은 `--market US` 를 사유와 함께 거부). 국장 edge 도 입력이 legacy 스캔 후보 파일의 `engine_votes` 라 전환 뒤 새 코호트가 없다(러너 후보 기록에 태그 목록 없음).
+- **태그 edge(2026-10-04 해소)**: 러너 후보 기록이 태그를 갖게 됐고(`runtime.sqlite` 세대 15 `candidate_tag`) 측정은 Rust `stock-analysis tag-edge` 가 국장·미장 각각 그 시장 세션(lake D1 세션 라벨)·비용(국장 = legacy 측정비용, 미장 = 러너 미장 비용표)으로 한다. 배포 전에 발견된 후보는 태그가 없다(`SESSION_PASSED`).
 - **core 스크린 가격 입력**: 국장 = lake KR D1(`kr_lake_daily`, 2026-10-04 CLEAN-5 — 그 전 `market_ohlcv_history` 백필 CLI 는 퇴역, `--refresh-prices` 는 받기만 하고 무시), 미장 = lake US D1(`us_lake_daily`, CLEAN-1) · `nasdaq_screener.json`(`us_market_daily`).
 - **시가 갭 모델**: 검증된 모델 없음(`open_gap_forecast` 계약은 테스트만 부름). 이 작업은 표본을 쌓기만 한다(개장 전 캡처 60 완료 세션 ≈ 3개월). 특성 정의·walk-forward 검증은 모델 명세의 몫. HYNX 원천 심볼 미정. 데스크 `open_gap_forecast` 구획은 legacy export 그대로.
 - **연계 자산("연계")**: 등록부 1건이 1차 근거 없음으로 비활성. 명세는 활성 조건(https 근거 · 확인 시각 · `ACTIVE`)만 정하고 근거 수집기를 정의하지 않는다 — 활성화는 사람의 근거 등록. `refresh_linked_ideas` 는 `series={}` 로 불러 활성 행이 생겨도 괴리 값이 비는 결함이 있다(legacy 데스크 갱신).

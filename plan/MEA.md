@@ -25,6 +25,7 @@
 - [ ] MEA-2 `[R]` 강등·loose 사유 디스크 영속.
 - [ ] MEA-3 `[R]` 슬리피지 분해 영속(체결 모델 3 arm 과 함께 — `STRATEGY.md` §11).
 - [ ] MEA-5 `[R]` tag_edge 데스크 카드.
+  - 1차 구현(2026-10-04, `wk/tag-edge-rust`, 측정 전용): 러너가 발견한 후보마다 그 종목 스크린의 태그를 `runtime.sqlite` 세대 15 `candidate_tag`(`candidate_tags.v1`, 표시 발행기 1분 주기, `screened_at_ns` ≥ 발견 시각, 발견 세션이 지났으면 `SESSION_PASSED`)에 기록 → `stock-analysis tag-edge --market KR|US`(규칙 `tag-edge.2026-10-04.1`): forward = 스크린 시각 뒤 처음 여는 세션의 고가 vs 그 앞 세션 종가, 왕복비용(국장 = legacy size-aware 측정비용 그대로 · 미장 = 러너 미장 비용표) 뺀 ≥5 % = 적중, 미도래 = PENDING, 봉 결손·가격 단절 = UNKNOWN. 두 층(VERDICT 이항 lift · STRATIFIED 세션 층화 정확 검정, 둘 다 BHY 0.10)이 legacy `tag_verdict`·`tag_edge_report` 와 bit 단위 parity. 출력 = 분석 lake `tag_edge_obs`·`tag_edge_stats`(`market=<M>`), 데스크 = 발굴 › 검색식 "태그 적중 한 줄"(§17 `tag_edge` 같은 형상, 미장 포함). 실데이터(읽기 전용, 2026-10-04): 배포 러너 기록 세대 10 → 태그 행 0(NOT_READY) — 세대 15 배포 뒤 쌓인다. 미완: 복기·검증 카드(두 층 표), 기존 후보(배포 전 발견분)는 SESSION_PASSED 라 태그 없음.
 - [ ] MEA-6 `[R]` 잔여: narrative_coverage 분자·정산기·COUNTER_TREND registry 등록.
 - [ ] MEA-7 `[R]` DK-16 이벤트 창 forward 성과 비교(조정은 측정 후).
 - [ ] MEA-8 `[R]` DK-17 국면 판정 정산기(+5/+21 세션)·US SPY 축.

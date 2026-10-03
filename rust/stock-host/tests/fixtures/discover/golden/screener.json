@@ -182,7 +182,7 @@
           "blank_reason": null,
           "fdr_level": 0.1,
           "fdr_method": "bhy",
-          "file": "data/learning/verdict_reports/KR_edge_2026-09-22.json",
+          "file": "data/lake/analysis/tag_edge_stats/market=KR",
           "label": "per-stock tag edge (day-stratified, FDR-controlled)",
           "n_significant": 1,
           "n_tags": 99,
@@ -292,7 +292,7 @@
         "receipts": null,
         "receipts_blank_reason": "미장 스캔에는 검색식 영수증 생산자 없음 — 미장은 팩터 스크린 절",
         "tag_edge": null,
-        "tag_edge_blank_reason": "미장 태그 edge 미생산 — 판정 코드(tag_verdict)가 국장 규칙(마감 15:30 · KR 왕복비용 · 원화 거래대금 · 국장 하위시장 스냅샷)에 묶여 있어 미장 비용·마감 규약이 정해질 때까지 만들지 않음"
+        "tag_edge_blank_reason": "태그 edge 측정 없음 — tag_edge 작업(stock-analysis tag-edge)이 이 시장을 아직 계산하지 않음"
       }
     }
   },
@@ -318,13 +318,13 @@
     {
       "blank_reason": null,
       "name": "tag_edge_kr",
-      "path": "data/learning/verdict_reports/KR_edge_2026-09-22.json",
+      "path": "data/lake/analysis/tag_edge_stats/market=KR",
       "status": "OK"
     },
     {
-      "blank_reason": "미장 태그 edge 미생산 — 판정 코드(tag_verdict)가 국장 규칙(마감 15:30 · KR 왕복비용 · 원화 거래대금 · 국장 하위시장 스냅샷)에 묶여 있어 미장 비용·마감 규약이 정해질 때까지 만들지 않음",
+      "blank_reason": "태그 edge 측정 없음 — tag_edge 작업(stock-analysis tag-edge)이 이 시장을 아직 계산하지 않음",
       "name": "tag_edge_us",
-      "path": "data/learning/verdict_reports",
+      "path": "data/lake/analysis/tag_edge_stats/market=US",
       "status": "MISSING"
     },
     {

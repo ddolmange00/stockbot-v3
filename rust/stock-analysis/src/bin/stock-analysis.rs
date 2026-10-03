@@ -9,6 +9,11 @@
 //! stock-analysis edge    --market KR|US --data-root <data> [--months N] [--threads N]
 //!                        (MEA-16 edge events + market summaries → edge_events / edge_stats; every
 //!                        month of D1 unless --months; display/research only)
+//! stock-analysis tag-edge --market KR|US --data-root <data> --runtime-state <dir> [--runtime-state <dir>]
+//!                        [--as-of-ns N] [--json <file>]
+//!                        (MEA-5: the Rust runner's candidate tags (runtime.sqlite generation 15, read
+//!                        only) against the forward session on the canonical D1 bars → tag_edge_obs /
+//!                        tag_edge_stats; measurement only)
 //! stock-analysis adjust-breaks --market KR|US --data-root <data> [--months N] [--as-of YYYY-MM-DD]
 //!                        [--symbol-provider kis] [--list N] [--json <file>]
 //!                        (DAT-13, read only: of the stored D1 breaks, how many the corporate_actions
@@ -67,6 +72,10 @@ struct Args {
     json_out: Option<PathBuf>,
     /// `adjust-breaks`: symbol-master naming of the D1 symbols.
     symbol_provider: String,
+    /// `tag-edge`: the runner state directories whose `runtime.sqlite` is read (read-only).
+    runtime_states: Vec<PathBuf>,
+    /// `tag-edge`: the run's as-of instant (UTC ns; default now).
+    as_of_ns: Option<i64>,
 }
 
 impl Args {
@@ -80,11 +89,13 @@ impl Args {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: stock-analysis <ingest|compute|run|show|stats|edge|adjust-breaks|convert-deep|verify-deep|\
+        "usage: stock-analysis <ingest|compute|run|show|stats|edge|tag-edge|adjust-breaks|convert-deep|verify-deep|\
          convert-filings|verify-filings|convert-scores|verify-scores> --market KR|US --data-root <dir> \
          [--staging <file>] [--months N] [--threads N] [--symbol S] [--lake-root <dir>]\n       \
          stock-analysis adjust-breaks --market KR|US --data-root <dir> [--months N] [--as-of YYYY-MM-DD] \
          [--symbol-provider kis] [--list N] [--json <file>]\n       \
+         stock-analysis tag-edge --market KR|US --data-root <dir> --runtime-state <dir> \
+         [--as-of-ns N] [--json <file>] [--lake-root <dir>]\n       \
          stock-analysis <convert-cache|verify-cache|convert-charts|verify-charts> --data-root <dir> \
          [--lake-root <dir>]"
     );
@@ -108,6 +119,8 @@ fn parse() -> Option<Args> {
         list: 20,
         json_out: None,
         symbol_provider: "kis".to_string(),
+        runtime_states: Vec::new(),
+        as_of_ns: None,
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -126,6 +139,8 @@ fn parse() -> Option<Args> {
             "--list" => args.list = value.parse().ok()?,
             "--json" => args.json_out = Some(PathBuf::from(value)),
             "--symbol-provider" => args.symbol_provider = value,
+            "--runtime-state" => args.runtime_states.push(PathBuf::from(value)),
+            "--as-of-ns" => args.as_of_ns = Some(value.parse().ok()?),
             _ => return None,
         }
     }
@@ -460,6 +475,112 @@ fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
         let text = serde_json::to_string_pretty(&report).map_err(|e| (2, e.to_string()))?;
         std::fs::write(path, text).map_err(|e| (3, format!("{}: {e}", path.display())))?;
         log(&format!("  wrote {}", path.display()));
+    }
+    Ok(())
+}
+
+/// MEA-5: the tag edge of the Rust runner's candidates (measurement only).
+fn tag_edge_market(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::tag_edge;
+    let market = args.market.as_str();
+    let started = Instant::now();
+    let canonical = args.data_root.join(CANONICAL_LAKE);
+    let computed_at_ns = now_ns();
+    let as_of_ns = args.as_of_ns.unwrap_or(computed_at_ns);
+    let run = tag_edge::run_market(
+        &canonical,
+        &args.runtime_states,
+        market,
+        as_of_ns,
+        computed_at_ns,
+    )
+    .map_err(|e| (2, format!("tag edge: {e}")))?;
+    for source in &run.sources {
+        log(&format!(
+            "tag-edge {market} runtime {} status={} generation={:?} rows={}{}",
+            source.path,
+            source.status,
+            source.generation,
+            source.rows,
+            source
+                .reason
+                .as_ref()
+                .map(|r| format!(" — {r}"))
+                .unwrap_or_default()
+        ));
+    }
+    let head = run.head();
+    log(&format!(
+        "tag-edge {market} as-of {} lake last session {} sessions={} tag rows={} outcomes={} unknown={} ({:.2}s)",
+        head["as_of_date"].as_str().unwrap_or("?"),
+        head["lake_last_session"].as_str().unwrap_or("-"),
+        run.sessions,
+        head["tag_rows"],
+        head["outcomes"],
+        head["unknown_reasons"],
+        started.elapsed().as_secs_f64()
+    ));
+    if let Some(reason) = &run.blank_reason {
+        log(&format!("tag-edge {market} blank: {reason}"));
+    }
+    if let Some(edges) = &run.edges {
+        log(&format!(
+            "tag-edge {market} STRATIFIED: tags={} in FDR family={} significant={}",
+            edges.n_tags, edges.n_tags_in_fdr_family, edges.n_significant
+        ));
+        for row in edges.rows.iter().filter(|r| r.treat_n > 0) {
+            log(&format!(
+                "  {:<40} {:<16} treat_n={:>4} days={:>3} informative={:>3} edge={} q={} {}",
+                row.tag,
+                row.family,
+                row.treat_n,
+                row.n_days,
+                row.n_informative,
+                row.edge
+                    .map_or_else(|| "-".to_string(), |v| format!("{v:.4}")),
+                row.q_value
+                    .map_or_else(|| "-".to_string(), |v| format!("{v:.4}")),
+                if row.significant { "SIGNIFICANT" } else { "" }
+            ));
+        }
+    }
+    if let Some(verdict) = &run.verdict {
+        log(&format!(
+            "tag-edge {market} VERDICT: known={} unknown={} hits={} rate={:?} tags={}",
+            verdict.known,
+            verdict.unknown,
+            verdict.overall_hits,
+            verdict.overall_hit_rate,
+            verdict.per_tag.len()
+        ));
+    }
+    if let Some(path) = &args.json_out {
+        let doc = serde_json::json!({
+            "head": head,
+            "verdict": run.verdict,
+            "stratified": run.edges,
+        });
+        std::fs::write(
+            path,
+            serde_json::to_vec_pretty(&doc).map_err(|e| (3, e.to_string()))?,
+        )
+        .map_err(|e| (3, format!("{}: {e}", path.display())))?;
+        log(&format!("tag-edge {market} json → {}", path.display()));
+    }
+    let lake = args.lake();
+    let reports = tag_edge::commit_run(&lake, &run).map_err(|e| (3, format!("commit: {e}")))?;
+    for report in reports {
+        log(&format!(
+            "  {} {} generation {} {}",
+            report.dataset,
+            report.partition,
+            report.generation,
+            if report.written {
+                "written"
+            } else {
+                "unchanged"
+            }
+        ));
     }
     Ok(())
 }
@@ -927,6 +1048,7 @@ fn main() -> ExitCode {
         "show" => show(&args),
         "stats" => stats(&args),
         "edge" => edge_market(&args),
+        "tag-edge" => tag_edge_market(&args),
         "adjust-breaks" => adjust_breaks(&args),
         "convert-deep" => convert_deep(&args),
         "verify-deep" => verify_deep(&args),

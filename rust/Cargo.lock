@@ -2357,6 +2357,7 @@ dependencies = [
  "stock-data",
  "stock-domain",
  "stock-lake",
+ "stock-strategy",
  "stock-symbol",
  "thiserror",
  "windows-sys 0.61.2",

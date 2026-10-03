@@ -335,27 +335,79 @@ fn legacy() -> LegacyRepo {
         "realized_axis_exposure": {"price_yield": 0.4, "quality_non_price": 0.35, "momentum": 0.25}
     });
     stock_analysis::core_screen::put(&lake, &us_core.to_string(), 1).expect("store the US screen");
-    let verdicts = repo.root().join(discover::VERDICT_DIR);
-    std::fs::create_dir_all(&verdicts).unwrap();
-    std::fs::write(
-        verdicts.join("KR_edge_2026-09-22.json"),
-        serde_json::to_vec(&json!({
-            "label": "KR_tag_verdict_edge_suite",
-            "tag_edges": {
-                "label": "per-stock tag edge (day-stratified, FDR-controlled)", "fdr_method": "bhy", "fdr_level": 0.1,
-                "n_tags": 99, "n_tags_in_fdr_family": 55, "n_significant": 1,
-                "rows": [
-                    {"tag": "VOLUME_MONEY_SURGE_DETECTED", "family": "breakout_volume", "n_days": 8, "treat_n": 53,
-                     "pooled_treat_rate": 0.528, "pooled_control_rate": 0.266, "edge": 0.259, "q_value": 0.03, "significant": true},
-                    {"tag": "GAPDOWN_RECLAIM_DETECTED", "family": "breakout_volume", "n_days": 8, "treat_n": 1,
-                     "pooled_treat_rate": 1.0, "pooled_control_rate": 0.29, "edge": 0.73, "q_value": null, "significant": false}
-                ]
-            }
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    std::fs::write(verdicts.join("KR_eod_2026-09-22.json"), b"{}").unwrap();
+    // The KR tag edge as `stock-analysis tag-edge` commits it (one significant row of two).
+    let edge_row = |tag: &str,
+                    n_days: usize,
+                    treat_n: u64,
+                    treat: f64,
+                    control: f64,
+                    edge: f64,
+                    q: Option<f64>,
+                    sig: bool| {
+        stock_analysis::tag_edge::EdgeRow {
+            tag: tag.into(),
+            family: "breakout_volume".into(),
+            n_days,
+            n_informative: n_days,
+            treat_n,
+            treat_hits: 0,
+            control_n: 0,
+            control_hits: 0,
+            pooled_treat_rate: Some(treat),
+            pooled_control_rate: Some(control),
+            edge: Some(edge),
+            odds_ratio_mh: None,
+            p_value: q,
+            q_value: q,
+            significant: sig,
+            all_days_zero_treatment: false,
+        }
+    };
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 9, 22).unwrap();
+    let run = stock_analysis::tag_edge::MarketRun {
+        market: "KR".into(),
+        as_of_ns: 1_790_074_800_000_000_000,
+        as_of_day: stock_analysis::time::date32(day),
+        computed_at_ns: 1,
+        sources: Vec::new(),
+        cost: "test".into(),
+        observations: Vec::new(),
+        verdict: None,
+        edges: Some(stock_analysis::tag_edge::EdgeReport {
+            label: stock_analysis::tag_edge::EDGE_LABEL,
+            fdr_method: "bhy",
+            fdr_level: 0.1,
+            n_tags: 99,
+            n_tags_in_fdr_family: 55,
+            n_significant: 1,
+            rows: vec![
+                edge_row(
+                    "VOLUME_MONEY_SURGE_DETECTED",
+                    8,
+                    53,
+                    0.528,
+                    0.266,
+                    0.259,
+                    Some(0.03),
+                    true,
+                ),
+                edge_row(
+                    "GAPDOWN_RECLAIM_DETECTED",
+                    8,
+                    1,
+                    1.0,
+                    0.29,
+                    0.73,
+                    None,
+                    false,
+                ),
+            ],
+        }),
+        lake_last_day: None,
+        sessions: 0,
+        blank_reason: None,
+    };
+    stock_analysis::tag_edge::commit_run(&lake, &run).expect("store the KR tag edge");
     repo
 }
 

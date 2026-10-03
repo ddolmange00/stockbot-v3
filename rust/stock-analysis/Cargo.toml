@@ -24,6 +24,8 @@ stock-lake = { path = "../stock-lake" }
 # The symbol master maps a corporate action's canonical id to the raw tickers the D1 lanes carry:
 # DAT-13 `adjust-breaks` (read-only measurement) and `price_basis` (the consumer switch).
 stock-symbol = { path = "../stock-symbol" }
+# `tag_edge` (MEA-5): the runner's candidate tag record and the tag registry it measures.
+stock-strategy = { path = "../stock-strategy" }
 arrow = { workspace = true }
 serde = { workspace = true }
 # `float_roundtrip`: a deep analysis laid over stage 1 keeps its numbers bit for bit (the default

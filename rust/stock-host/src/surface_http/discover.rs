@@ -38,7 +38,7 @@
 //! candidates are the runner's own discovery (the `runner` block).
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
@@ -76,8 +76,8 @@ pub const EXCLUSION_ROWS: usize = 5;
 
 /// The analysis lake the core screens live in, repository-relative.
 pub const CORE_LAKE: &str = "data/lake/analysis";
-/// Tag-edge verdict reports (`/api/tag_edge`), repository-relative.
-pub const VERDICT_DIR: &str = "data/learning/verdict_reports";
+/// The tag-edge stats dataset of the analysis lake (`stock-analysis tag-edge`).
+pub const TAG_EDGE_DATASET: &str = "tag_edge_stats";
 
 // ── files the importer does not poll ────────────────────────────────────────
 
@@ -135,80 +135,6 @@ impl Latest {
         }
     }
 
-    /// Re-reads the newest `<prefix>YYYY-MM-DD.json` of `dir` when its name,
-    /// length or mtime changed; `summarize` reduces the parsed document.
-    fn refresh(
-        &mut self,
-        root: &Path,
-        dir: &str,
-        prefix: &str,
-        summarize: fn(&Value) -> Result<Value, String>,
-    ) {
-        let entries = match std::fs::read_dir(root.join(dir)) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return self.set_missing(dir, None);
-            }
-            Err(error) => {
-                self.path = dir.to_string();
-                self.status = SourceStatus::Unreadable;
-                self.reason = Some(format!("디렉터리 읽기 실패 — {error}"));
-                self.summary = None;
-                self.key = None;
-                return;
-            }
-        };
-        // The date in the name orders the files (`KR_2026-09-25.json`).
-        let latest = entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| {
-                name.strip_prefix(prefix)
-                    .and_then(|rest| rest.strip_suffix(".json"))
-                    .is_some_and(|date| {
-                        normalized_date(Some(&json!(date))).as_deref() == Some(date)
-                    })
-            })
-            .max();
-        let Some(file) = latest else {
-            return self.set_missing(dir, None);
-        };
-        let relative = format!("{dir}/{file}");
-        let full: PathBuf = root.join(dir).join(&file);
-        let meta = match std::fs::metadata(&full) {
-            Ok(meta) => FileMeta::of(&meta),
-            Err(_) => return self.set_missing(dir, None),
-        };
-        if self.key.as_ref() == Some(&(relative.clone(), meta)) {
-            return;
-        }
-        self.path = relative.clone();
-        // Read whole and close before parsing (a held handle blocks the
-        // producer's replace on Windows — §15 D11 correction).
-        let parsed = std::fs::read(&full)
-            .map_err(|error| format!("읽기 실패 — {error}"))
-            .and_then(|bytes| {
-                serde_json::from_slice::<Value>(&bytes)
-                    .map_err(|error| format!("JSON 아님 — {error}"))
-            })
-            .and_then(|document| summarize(&document));
-        match parsed {
-            Ok(summary) => {
-                self.status = SourceStatus::Ok;
-                self.reason = None;
-                self.summary = Some(summary);
-                self.key = Some((relative, meta));
-            }
-            Err(reason) => {
-                // A failed read is not kept: the next tick tries again.
-                self.status = SourceStatus::Unreadable;
-                self.reason = Some(reason);
-                self.summary = None;
-                self.key = None;
-            }
-        }
-    }
-
     /// Re-reads the newest stored core screen of `market` from the analysis lake under `root`
     /// when the newest head partition's `CURRENT` (its path, length or mtime) changed.
     fn refresh_core(&mut self, root: &Path, market: &str) {
@@ -261,6 +187,56 @@ impl Latest {
         }
     }
 
+    /// Re-reads the stored tag edge of `market` from the analysis lake under
+    /// `root` when the stats partition's `CURRENT` (its length or mtime)
+    /// changed.
+    fn refresh_tag_edge(&mut self, root: &Path, market: &str) {
+        let lake = root.join(CORE_LAKE);
+        let dir = format!("{CORE_LAKE}/{TAG_EDGE_DATASET}/market={market}");
+        match stock_analysis::tag_edge::current_generation(&lake, market) {
+            Ok(Some(_)) => {}
+            Ok(None) => return self.set_missing(&dir, None),
+            Err(error) => {
+                self.path = dir;
+                self.status = SourceStatus::Unreadable;
+                self.reason = Some(format!("lake 읽기 실패 — {error}"));
+                self.summary = None;
+                self.key = None;
+                return;
+            }
+        }
+        let current = lake
+            .join(TAG_EDGE_DATASET)
+            .join(format!("market={market}"))
+            .join("CURRENT");
+        let meta = match std::fs::metadata(&current) {
+            Ok(meta) => FileMeta::of(&meta),
+            Err(_) => return self.set_missing(&dir, None),
+        };
+        if self.key.as_ref() == Some(&(dir.clone(), meta)) {
+            return;
+        }
+        self.path = dir.clone();
+        let parsed = stock_analysis::tag_edge::read_run(&lake, market)
+            .map_err(|error| format!("lake 읽기 실패 — {error}"))
+            .and_then(|run| run.ok_or_else(|| "머리 행 없음".to_string()))
+            .map(|run| tag_edge_summary(&run));
+        match parsed {
+            Ok(summary) => {
+                self.status = SourceStatus::Ok;
+                self.reason = None;
+                self.summary = Some(summary);
+                self.key = Some((dir, meta));
+            }
+            Err(reason) => {
+                self.status = SourceStatus::Unreadable;
+                self.reason = Some(reason);
+                self.summary = None;
+                self.key = None;
+            }
+        }
+    }
+
     fn set_missing(&mut self, dir: &str, reason: Option<String>) {
         self.path = dir.to_string();
         self.status = SourceStatus::Missing;
@@ -277,9 +253,9 @@ pub struct DiscoverFiles {
     pub kr_core: Latest,
     /// US core screen (analysis lake `core_screen/market=US`).
     pub us_core: Latest,
-    /// KR tag-edge report (`KR_edge_<date>.json`).
+    /// KR tag edge (analysis lake `tag_edge_stats/market=KR`).
     pub kr_edge: Latest,
-    /// US tag-edge report (`US_edge_<date>.json`).
+    /// US tag edge (analysis lake `tag_edge_stats/market=US`).
     pub us_edge: Latest,
     /// The HIDDEN_GEM input snapshots (`hidden_gem.rs`), opened at the first
     /// refresh.
@@ -291,8 +267,8 @@ impl Default for DiscoverFiles {
         DiscoverFiles {
             kr_core: Latest::new("core_screen_kr", "data/lake/analysis/core_screen/market=KR"),
             us_core: Latest::new("core_screen_us", "data/lake/analysis/core_screen/market=US"),
-            kr_edge: Latest::new("tag_edge_kr", VERDICT_DIR),
-            us_edge: Latest::new("tag_edge_us", VERDICT_DIR),
+            kr_edge: Latest::new("tag_edge_kr", "data/lake/analysis/tag_edge_stats/market=KR"),
+            us_edge: Latest::new("tag_edge_us", "data/lake/analysis/tag_edge_stats/market=US"),
             acc: None,
         }
     }
@@ -303,10 +279,8 @@ impl DiscoverFiles {
     pub fn refresh(&mut self, root: &Path) {
         self.kr_core.refresh_core(root, "KR");
         self.us_core.refresh_core(root, "US");
-        self.kr_edge
-            .refresh(root, VERDICT_DIR, "KR_edge_", edge_summary);
-        self.us_edge
-            .refresh(root, VERDICT_DIR, "US_edge_", edge_summary);
+        self.kr_edge.refresh_tag_edge(root, "KR");
+        self.us_edge.refresh_tag_edge(root, "US");
         let acc = self
             .acc
             .get_or_insert_with(|| super::hidden_gem::book(root));
@@ -359,16 +333,12 @@ impl DiscoverFiles {
 
 const CORE_MISSING: &str =
     "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음";
-const EDGE_MISSING: &str = "태그 edge 리포트 없음 — tag_edge 작업(scripts/ops/data_jobs/tag_edge.py)이 아직 이 시장 리포트를 쓰지 않음";
-const US_EDGE_MISSING: &str = "미장 태그 edge 미생산 — 판정 코드(tag_verdict)가 국장 규칙(마감 15:30 · KR 왕복비용 · 원화 거래대금 · 국장 하위시장 스냅샷)에 묶여 있어 미장 비용·마감 규약이 정해질 때까지 만들지 않음";
+const EDGE_MISSING: &str =
+    "태그 edge 측정 없음 — tag_edge 작업(stock-analysis tag-edge)이 이 시장을 아직 계산하지 않음";
 
-/// Why a market's tag-edge report is absent (the US one is refused by design).
-fn edge_missing(market: &str) -> &'static str {
-    if market == "US" {
-        US_EDGE_MISSING
-    } else {
-        EDGE_MISSING
-    }
+/// Why a market's tag edge is absent.
+fn edge_missing(_market: &str) -> &'static str {
+    EDGE_MISSING
 }
 
 /// `core_screen.v1` reduced to the head and its first [`FACTOR_ROWS`] rows in
@@ -433,18 +403,15 @@ fn core_summary(document: &Value) -> Result<Value, String> {
     }))
 }
 
-/// A tag-edge report's `tag_edges` head and its significant rows.
-fn edge_summary(document: &Value) -> Result<Value, String> {
-    let edges = document
-        .get("tag_edges")
-        .and_then(Value::as_object)
-        .ok_or("tag_edges 구획 없음")?;
-    let significant: Vec<Value> = edges
-        .get("rows")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
+/// The stored tag edge of one market (`stock_analysis::tag_edge`): the head's
+/// counts and the STRATIFIED layer's significant rows, in the producer's rank
+/// order (significant first, then the MH risk difference) — the shape the
+/// legacy `tag_edges` summary had, plus the run's as-of date.
+fn tag_edge_summary(run: &stock_analysis::tag_edge::StoredRun) -> Value {
+    let head = &run.head;
+    let significant: Vec<Value> = run
+        .edges
+        .iter()
         .filter(|row| row.get("significant").and_then(Value::as_bool) == Some(true))
         .take(TAG_ROWS)
         .map(|row| {
@@ -460,26 +427,17 @@ fn edge_summary(document: &Value) -> Result<Value, String> {
             })
         })
         .collect();
-    Ok(json!({
-        "label": edges.get("label"),
-        "fdr_method": edges.get("fdr_method"),
-        "fdr_level": edges.get("fdr_level"),
-        "n_tags": edges.get("n_tags"),
-        "n_tags_in_fdr_family": edges.get("n_tags_in_fdr_family"),
-        "n_significant": edges.get("n_significant"),
+    json!({
+        "label": head.get("edge_label"),
+        "fdr_method": head.get("fdr_method"),
+        "fdr_level": head.get("fdr_level"),
+        "n_tags": head.get("n_tags"),
+        "n_tags_in_fdr_family": head.get("n_tags_in_fdr_family"),
+        "n_significant": head.get("n_significant"),
         "significant": significant,
-        "blank_reason": edges.get("blank_reason"),
-    }))
-}
-
-/// The date in a `<prefix>YYYY-MM-DD.json` path.
-fn file_date(path: &str) -> Value {
-    path.rsplit('/')
-        .next()
-        .and_then(|name| name.strip_suffix(".json"))
-        .and_then(|stem| stem.rsplit('_').next())
-        .and_then(|date| normalized_date(Some(&json!(date))))
-        .map_or(Value::Null, Value::String)
+        "blank_reason": head.get("blank_reason"),
+        "report_date": head.get("as_of_date"),
+    })
 }
 
 // ── shared pieces ───────────────────────────────────────────────────────────
@@ -1495,7 +1453,6 @@ fn edge_block(files: &DiscoverFiles, market: &str) -> (Value, Value) {
         Some(summary) => {
             let mut out = summary.as_object().cloned().unwrap_or_default();
             out.insert("file".into(), json!(latest.path));
-            out.insert("report_date".into(), file_date(&latest.path));
             (Value::Object(out), Value::Null)
         }
     }

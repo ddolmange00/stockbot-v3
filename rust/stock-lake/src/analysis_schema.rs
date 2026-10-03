@@ -30,6 +30,8 @@
 //! | `edge_stats` | `edge_stats.v1` | scope · kind · side · condition (replaced per run) | `market=<M>` |
 //! | `core_screen` | `core_screen.v1` | trading date (replaced when screened again) | `market=<M>/date=<YYYY-MM-DD>` |
 //! | `core_screen_rows` | `core_screen_rows.v1` | rank (the partition replaced whole per screen) | `market=<M>/date=<YYYY-MM-DD>` |
+//! | `tag_edge_obs` | `tag_edge_obs.v1` | candidate (replaced per run) | `market=<M>` |
+//! | `tag_edge_stats` | `tag_edge_stats.v1` | layer · rank (replaced per run; `HEAD` row = the run) | `market=<M>` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -122,6 +124,14 @@ pub const CORE_SCREEN_V1: &str = "core_screen.v1";
 pub const CORE_SCREEN_ROWS_DATASET: &str = "core_screen_rows";
 /// First contract of [`CORE_SCREEN_ROWS_DATASET`].
 pub const CORE_SCREEN_ROWS_V1: &str = "core_screen_rows.v1";
+/// Dataset: one Rust-runner candidate's tags and forward outcome (`stock-analysis` `tag_edge`).
+pub const TAG_EDGE_OBS_DATASET: &str = "tag_edge_obs";
+/// Version of [`TAG_EDGE_OBS_DATASET`].
+pub const TAG_EDGE_OBS_V1: &str = "tag_edge_obs.v1";
+/// Dataset: the per-tag edge of one market's run, with the run's head row.
+pub const TAG_EDGE_STATS_DATASET: &str = "tag_edge_stats";
+/// Version of [`TAG_EDGE_STATS_DATASET`].
+pub const TAG_EDGE_STATS_V1: &str = "tag_edge_stats.v1";
 
 /// Text columns of a reference row (all nullable).
 pub const REFERENCE_TEXT_COLUMNS: [&str; 9] = [
@@ -857,5 +867,78 @@ pub fn core_screen_rows_schema_v1() -> Schema {
         utf8("total_equity_asof", true),
         utf8("shares_asof", true),
         utf8("document_sha256", false),
+    ])
+}
+
+/// `tag_edge_obs.v1` — one Rust-runner candidate's `candidate_tag` row (`runtime.sqlite`
+/// generation 15) and its forward outcome: the first session opening at or after the screen
+/// instant (`anchor_at_ns`), against the close of the session before it. `outcome` is `HIT` /
+/// `MISS` (net of the market's round trip), `UNKNOWN` (a bar missing, invalid or across a
+/// price break — `reason`), `PENDING` (no such session knowable yet) or `UNTAGGED` (the row has
+/// no tags — `tag_status`). Partition `market=<M>`, replaced per run.
+pub fn tag_edge_obs_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        utf8("rule", false),
+        utf8("candidate_id", false),
+        utf8("instrument_id", false),
+        utf8("strategy_id", false),
+        utf8("tag_status", false),
+        utf8("tag_rule", false),
+        Field::new("decided_at_ns", DataType::Int64, false),
+        Field::new("anchor_at_ns", DataType::Int64, false),
+        utf8("outcome", false),
+        utf8("reason", true),
+        Field::new("forward_date", DataType::Date32, true),
+        Field::new("reference_date", DataType::Date32, true),
+        f64n("reference_close"),
+        f64n("forward_high"),
+        f64n("upside_pct"),
+        f64n("cost_pct"),
+        f64n("net_upside_pct"),
+        list("tags", DataType::Utf8),
+        list("undecided", DataType::Utf8),
+        Field::new("computed_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `tag_edge_stats.v1` — one market's tag-edge run. `layer = HEAD` (one row, `rank` 0) carries
+/// the run as `head_json` (sources, counts, rules, caveats, the blank reason); `VERDICT` rows are
+/// the per-tag hit-rate lift with a one-sided binomial p (`n`, `hits`, `hit_rate`, `lift`);
+/// `STRATIFIED` rows the per-registered-tag day-stratified exact test (`n_days` … `odds_ratio_mh`,
+/// `edge` = the Mantel–Haenszel risk difference). `p_value` / `q_value` (BHY across the layer's
+/// testable tags) / `significant` belong to both layers; `rank` is the layer's order.
+pub fn tag_edge_stats_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        utf8("rule", false),
+        utf8("layer", false),
+        Field::new("rank", DataType::Int32, false),
+        utf8("tag", true),
+        utf8("family", true),
+        Field::new("n", DataType::Int32, true),
+        Field::new("hits", DataType::Int32, true),
+        f64n("hit_rate"),
+        f64n("lift"),
+        Field::new("n_days", DataType::Int32, true),
+        Field::new("n_informative", DataType::Int32, true),
+        Field::new("treat_n", DataType::Int32, true),
+        Field::new("treat_hits", DataType::Int32, true),
+        Field::new("control_n", DataType::Int32, true),
+        Field::new("control_hits", DataType::Int32, true),
+        f64n("pooled_treat_rate"),
+        f64n("pooled_control_rate"),
+        f64n("edge"),
+        f64n("odds_ratio_mh"),
+        f64n("p_value"),
+        f64n("q_value"),
+        Field::new("significant", DataType::Boolean, true),
+        Field::new("all_days_zero_treatment", DataType::Boolean, true),
+        utf8("fdr_method", false),
+        f64n("fdr_level"),
+        utf8("head_json", true),
+        Field::new("computed_at_ns", DataType::Int64, false),
     ])
 }
