@@ -32,6 +32,7 @@
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request |
 //! | `GET /api/v1/runtime/review?market=KR\|US` | `ui.runtime_review.v1` (plan/UI.md §18), read on request |
+//! | `GET /api/v1/runtime/holding-events?market=KR\|US` | `ui.runtime_holding_events.v1` — the runner's holdings joined with the collected event caches (STR-9), read on request ([`super::runtime::holding_events`]) |
 //! | `GET /api/v1/runtime/review/attribution?market=KR\|US\|ALL&period=TODAY\|WEEK\|MONTH\|ALL` | `ui.runtime_review_attribution.v1` (plan/UI.md §18.1), read on request |
 //! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/runtime/instrument?market=&symbol=` | plan/UI.md §19 종목분석, read on request ([`super::analysis`]) |
 //! | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` (plan/UI.md §21) |
@@ -152,6 +153,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/screener", get(screener_model))
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
         .route("/api/v1/runtime/review", get(runtime_review))
+        .route(
+            "/api/v1/runtime/holding-events",
+            get(runtime_holding_events),
+        )
         .route(
             "/api/v1/runtime/review/attribution",
             get(runtime_review_attribution),
@@ -814,6 +819,24 @@ async fn runtime_read(
     schema: &'static str,
     read: RuntimeReader,
 ) -> Response {
+    runtime_read_with(state, query, headers, schema, move |store, pairs, now| {
+        read(store.runtime_config(), &store.names(), pairs, now)
+    })
+    .await
+}
+
+/// [`runtime_read`] for a read that needs more of the store than the deployments and the name
+/// index (the repository root of the collector's caches).
+async fn runtime_read_with<F>(
+    state: AppState,
+    query: QueryPairs,
+    headers: HeaderMap,
+    schema: &'static str,
+    read: F,
+) -> Response
+where
+    F: FnOnce(&Store, &[(String, String)], i64) -> runtime::Answer + Send + 'static,
+{
     let pairs = match query_pairs(query) {
         Ok(pairs) => pairs,
         Err(refusal) => return refusal.response(),
@@ -821,7 +844,7 @@ async fn runtime_read(
     let store = Arc::clone(&state.store);
     let task = tokio::task::spawn_blocking(move || {
         let now = now_us();
-        read(store.runtime_config(), &store.names(), &pairs, now).map(|(data, files)| {
+        read(&store, &pairs, now).map(|(data, files)| {
             Published::build_kind(
                 runtime::SOURCE_KIND,
                 schema,
@@ -953,6 +976,31 @@ async fn runtime_portfolio(
         runtime::review::RUNTIME_PORTFOLIO,
         |config, names, pairs, now| {
             runtime::review::portfolio(config, names, last(pairs, "market"), now)
+        },
+    )
+    .await
+}
+
+/// `ui.runtime_holding_events.v1` — the runner's holdings joined with the collected event
+/// caches under the repository's `data/state` ([`runtime::holding_events`]).
+async fn runtime_holding_events(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read_with(
+        state,
+        query,
+        headers,
+        runtime::holding_events::RUNTIME_HOLDING_EVENTS,
+        |store, pairs, now| {
+            runtime::holding_events::holding_events(
+                store.runtime_config(),
+                &store.names(),
+                store.instrument().root(),
+                last(pairs, "market"),
+                now,
+            )
         },
     )
     .await

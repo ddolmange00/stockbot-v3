@@ -6,6 +6,7 @@
 //! | `ui.runtime_auto.v1` | `/api/v1/runtime/auto?market=` | every importer tick, per market |
 //! | `ui.runtime_account.v1` | `/api/v1/runtime/account?market=` | every tick, per market |
 //! | `ui.runtime_health.v1` | `/api/v1/runtime/system` | every tick |
+//! | `ui.runtime_holding_events.v1` | `/api/v1/runtime/holding-events?market=` | request time ([`holding_events`]) |
 //! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
 //!
 //! Nothing here computes a price, a P&L, a score or a verdict: the current
@@ -18,6 +19,7 @@
 
 pub mod attribution;
 pub mod display;
+pub mod holding_events;
 pub mod read;
 pub mod review;
 

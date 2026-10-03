@@ -1346,5 +1346,18 @@ async fn the_server_serves_runner_models_as_runtime_source() {
     assert_eq!(body["schema"], "ui.runtime_no_trade.v1");
     assert_eq!(body["data"]["date"], Value::Null);
     assert_eq!(body["data"]["blank_reason"], "최근 23일 미진입 기록 없음");
+    // Holding events: the fixture's heartbeat is world time, years before the wall clock — the
+    // runner is not serving, so the holdings are unknown, not empty.
+    let (status, body) = get(addr, "/api/v1/runtime/holding-events?market=KR").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["schema"], "ui.runtime_holding_events.v1");
+    assert_eq!(body["source"]["kind"], "RUNTIME");
+    assert_eq!(
+        body["data"]["holdings_source"]["status"],
+        "RUNTIME_NOT_SERVING"
+    );
+    assert_eq!(body["data"]["holdings"], Value::Null);
+    let (status, _) = get(addr, "/api/v1/runtime/holding-events?market=JP").await;
+    assert_eq!(status, 422);
     running.stop().await.unwrap();
 }

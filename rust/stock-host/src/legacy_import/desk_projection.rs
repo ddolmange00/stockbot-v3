@@ -21,6 +21,10 @@
 //! | `kr_index_live`, `kr_night_live`, `tokenized_markets`, `external_position_consensus` | their observation (the collected axis value) |
 //! | `producer_roots`, `section_health` | the job's resolved roots and every published section |
 //!
+//! [`holdings`] is the one projection here that is not a desk section: the runner's own holdings
+//! joined with the event caches (`ui.runtime_holding_events.v1`, built on request by
+//! `surface_http::runtime::holding_events`, because the holdings are the runner adapter's read).
+//!
 //! Each section carries the legacy export's envelope (`health`/`source`/`as_of`/`error_code`)
 //! with this module as the default `source`; a section without a time of its own is dated by the
 //! store's heartbeat downstream ([`super::desk_sections`]), as before.
@@ -36,6 +40,7 @@
 
 pub mod figures;
 pub mod files;
+pub mod holdings;
 pub mod macro_release;
 pub mod pyv;
 

@@ -16,7 +16,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -24,7 +24,11 @@ from html import unescape
 from pathlib import Path
 
 from stockbot.analysis.desk_source_health_store import DeskSourceHealthStore
-from stockbot.analysis.holding_events import refresh_holding_events
+from stockbot.analysis.holding_events import (
+    HeldTargets,
+    read_held_kr_symbols,
+    refresh_holding_events,
+)
 from stockbot.analysis.linked_ideas import build_linked_ideas
 from stockbot.analysis.public_figure_digest import (
     REACTION_ELIGIBLE_DAYS,
@@ -131,9 +135,9 @@ _SOURCE_CADENCE_SECONDS = {
     # 관심종목 뉴스는 종목당 기사 회전이라 시장 피드보다 느려도 된다(콜 예산 보호).
     "watchlist_news": 15 * 60,
     "kr_earnings": 5 * 60,
-    # STR-9 보유 종목 이벤트 캘린더 — 하루 1회로 충분한 사실(실적 예정일·관리/정지 지정·재평가
-    # 기한)만 담는다. 장중 상태 변화(거래정지 발생)는 스캔 hard 필터가 실시간으로 본다.
-    "holding_events": 24 * 60 * 60,
+    # STR-9 보유 종목 이벤트 — 수집 축(KIS 종목상태, 보유 KR 종목당 1콜). 보유는 Rust 러너 장부라
+    # 장중에 바뀐다: 새 보유가 다음 날까지 '미수집'으로 남지 않게 1시간마다 다시 묻는다.
+    "holding_events": 60 * 60,
     # 사전 공표 일정이라 장중 변화 없음(월간 HTML 1콜 + 연간 XLSX 주 1회 = 하루 최대 2콜).
     "kr_macro_calendar": 24 * 60 * 60,
     "kr_market_context": 60,
@@ -1269,13 +1273,17 @@ def refresh_desk_market_data(
     market_context_refresh: MarketContextRefresh | None = None,
     only_sources: Iterable[str] | None = None,
     force_sources: Iterable[str] = (),
-    ledger_partition_dir: str | Path | None = None,
+    runtime_deployments: Sequence[tuple[Path, Sequence[Path]]] = (),
 ) -> MarketDataRefreshReceipt:
     """Refresh every shared surface input and return per-axis failures.
 
     Provider functions already implement durable same-day caches.  Calling this coordinator on each
     surface cycle is therefore cheap after the first successful refresh and removes caller-specific
     scheduling semantics.
+
+    ``runtime_deployments`` = the Rust Shadow runner's ``(state dir, shadow configs)``: the held KR
+    symbols are read from it (read-only, at most once per call and only when an axis that needs
+    them is due) as the collection targets of ``holding_events`` and the head of ``kr_earnings``.
     """
     cutoff = now or utc_now()
     root = Path(state_dir)
@@ -1292,6 +1300,12 @@ def refresh_desk_market_data(
         raise ValueError(f"unknown desk refresh sources: {sorted(unknown)}")
     if selected is not None and not forced.issubset(selected):
         raise ValueError("force_sources must be included in only_sources")
+    held: list[HeldTargets] = []
+
+    def held_targets() -> HeldTargets:
+        if not held:
+            held.append(read_held_kr_symbols(runtime_deployments))
+        return held[0]
 
     def isolate(name: str, call: Callable[[], object]) -> object | None:
         if selected is not None and name not in selected:
@@ -1372,7 +1386,8 @@ def refresh_desk_market_data(
         "kr_earnings",
         lambda: refresh_kr_earnings_calendar(
             settings.get("DART_API_KEY", "") or None,
-            symbols,
+            # The runner's holdings first: the holding-event join needs their dates.
+            _unique_symbols([*held_targets().symbols, *symbols]),
             root,
             now=cutoff,
         ),
@@ -1385,7 +1400,7 @@ def refresh_desk_market_data(
             settings,
             root,
             now=cutoff,
-            ledger_partition_dir=ledger_partition_dir,
+            targets=held_targets(),
         ),
     )
     isolate(

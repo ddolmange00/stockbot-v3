@@ -113,6 +113,47 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     )
 
 
+def test_the_runners_holdings_are_read_once_and_head_both_kr_targets(monkeypatch, tmp_path) -> None:
+    """STR-9: the held KR symbols (Rust runner, read-only) are the holding_events targets and the
+    head of the earnings batch; read once per call, never from the legacy ledger."""
+    from stockbot.analysis.holding_events import HeldTargets
+
+    subject = _subject()
+    now = datetime(2026, 10, 5, 0, 10, tzinfo=UTC)
+    _stub_every_axis(monkeypatch, subject)
+    deployments = ((tmp_path / "rt", (tmp_path / "shadow_config.json",)),)
+    reads: list[tuple] = []
+    held = HeldTargets("OK", ("035720",))
+
+    def read(given):
+        reads.append(tuple(given))
+        return held
+
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(subject, "read_held_kr_symbols", read)
+    monkeypatch.setattr(
+        subject, "refresh_kr_earnings_calendar",
+        lambda key, symbols, state_dir, **kwargs: seen.setdefault("earnings", tuple(symbols)),
+    )
+    monkeypatch.setattr(
+        subject, "refresh_holding_events",
+        lambda settings, root, **kwargs: seen.setdefault("targets", kwargs["targets"])
+        and {"status": "OK", "row_count": 1},
+    )
+    receipt = subject.refresh_desk_market_data(
+        Settings({"DART_API_KEY": "dart"}, "test"),
+        state_dir=tmp_path,
+        earnings_symbols=["005930", "035720"],
+        now=now,
+        market_context_refresh=lambda _cutoff: None,
+        runtime_deployments=deployments,
+    )
+    assert "holding_events" not in receipt.failures
+    assert reads == [deployments]
+    assert seen["earnings"] == ("035720", "005930")
+    assert seen["targets"] is held
+
+
 def test_startup_selection_forces_only_requested_sources_inside_normal_cadence(
     monkeypatch, tmp_path,
 ) -> None:

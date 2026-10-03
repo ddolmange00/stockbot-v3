@@ -3,13 +3,18 @@
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\desk_sections.py
         [--env-file env\\trade.env] [--no-market-data] [--no-network]
+        [--runtime-state <dir> --shadow-config <file> ...]
 
 What one run does (collection only — the Rust desk projects the screen sections itself,
 ``stock-host`` ``legacy_import::desk_projection``):
 
 1. ``refresh_desk_market_data`` — unchanged: every desk market-data axis whose cadence lease is
    due (``desk_source_health.sqlite3``) writes its durable file/store under ``data/state``; a
-   failed axis is recorded there and never stops step 2.
+   failed axis is recorded there and never stops step 2. With ``--runtime-state``/``--shadow-config``
+   the Rust Shadow runner's held KR symbols (``runtime.sqlite`` opened read-only) are the collection
+   targets of ``holding_events`` (KIS stock status) and the head of ``kr_earnings``; without them
+   ``holding_events`` records NOT_CONFIGURED (the Rust holding-event join then shows the held
+   symbols as not collected).
 2. ``run_desk_collect`` — fetches the network axes whose TTL is due (during their market's
    session at the axis TTL, 60-900 s; outside it every 30 minutes) and publishes them, the job's
    own facts (mode, order-gate verdict, resolved roots) and the XKRX holiday table as
@@ -33,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (
     EXIT_OK,
     EXIT_PROVIDER,
+    EXIT_USAGE,
     JobLog,
     add_common_arguments,
     enter_cwd,
@@ -56,12 +62,32 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="do not fetch the network axes; their last stored observation is kept",
     )
+    parser.add_argument(
+        "--runtime-state",
+        action="append",
+        default=[],
+        help="Rust runner state directory (runtime.sqlite, read-only) — paired in order with "
+        "--shadow-config",
+    )
+    parser.add_argument(
+        "--shadow-config",
+        action="append",
+        default=[],
+        help="that deployment's shadow_config.v1 (instrument -> KR code)",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if len(args.runtime_state) != len(args.shadow_config):
+        print("--runtime-state and --shadow-config must be given in pairs", file=sys.stderr)
+        return EXIT_USAGE
     enter_cwd(args.cwd)
+    deployments = tuple(
+        (Path(state), (Path(config),))
+        for state, config in zip(args.runtime_state, args.shadow_config, strict=True)
+    )
 
     from stockbot.analysis.refresh_desk_market_data import refresh_desk_market_data
     from stockbot.markets.kr.sources.kr_earnings_calendar import symbols_from_latest_candidates
@@ -82,7 +108,7 @@ def main(argv: list[str] | None = None) -> int:
                 earnings_symbols=symbols_from_latest_candidates(
                     candidates_dir(resolve_observe_dir(settings))
                 ),
-                ledger_partition_dir=None,
+                runtime_deployments=deployments,
             )
             log(
                 f"[{JOB}] market data attempted={list(receipt.attempted)} "
