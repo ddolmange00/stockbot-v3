@@ -104,7 +104,6 @@
     show = {},
     sessions = null,
     times = null,
-    timezone = null,
     formingLast = false,
     formingVolumeUnknown = false,
     resetKey = null,
@@ -235,7 +234,10 @@
     return out;
   }
 
-  const zone = $derived(times && times.length ? (timezone ?? 'UTC') : 'UTC');
+  // 표시 시각은 데스크 기준 한국시간(KST) — 미장 분봉도 22:30·05:00 처럼 KST 로 읽힌다(대표님 2026-10-04).
+  // `timezone`(시장 현지)은 세션 경계·거래일 판정용으로만 쓰고, 축·툴팁 글자는 KST 고정.
+  const DISPLAY_ZONE = 'Asia/Seoul';
+  const zone = $derived(times && times.length ? DISPLAY_ZONE : 'UTC');
   const dayFmt = $derived(new Intl.DateTimeFormat('ko-KR', { timeZone: zone, month: '2-digit', day: '2-digit' }));
   const minuteFmt = $derived(new Intl.DateTimeFormat('ko-KR', { timeZone: zone, hour: '2-digit', minute: '2-digit', hour12: false }));
 

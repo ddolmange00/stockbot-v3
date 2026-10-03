@@ -13,7 +13,7 @@
     const settings = {
       symbol,
       interval,
-      timezone: 'America/New_York',
+      timezone: 'Asia/Seoul', // 데스크 표시 기준 KST(대표님 2026-10-04) — 미장도 한국시간으로
       theme: 'dark',
       style: '1',
       locale: 'kr',
