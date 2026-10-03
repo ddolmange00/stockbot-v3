@@ -41,6 +41,7 @@ from stockbot.markets.us.sources.kis_us_symbol_master import (
     KisUsSymbolName,
     load_kis_us_symbol_names,
 )
+from stockbot.shared.contracts import etp_universe
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 
 logger = logging.getLogger(__name__)
@@ -344,5 +345,58 @@ def refresh_us_universe_master(
             for item in universe.symbols
         ],
     }
+    write_json(master_path, document)
+    return document
+
+
+US_ETP_FILTER_REVISION = "nasdaqtrader_etf_flag.v1"
+
+
+def refresh_us_etp_master(
+    master_path: Path,
+    *,
+    cache_dir: Path | None = None,
+    http_get: Callable[[str], str] = _http_get,
+    today_yyyymmdd: str | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """Write the US exchange-traded-product master (``etp_universe.v1``) and return it.
+
+    The symbol master needs ids for products too (SEC N-PORT fund→holding edges, the sector-ETF
+    flow layer, Sampoq / market-trackers nodes name SPY · QQQ · IVV), but the scan universe is
+    common stock by contract — so products go to this separate document, which only
+    ``stock-migrate symbols bootstrap`` reads (id + ``CLASSIFIED`` record) and no scan does.
+
+    Same listing files, same parse and the same structural cuts as the stock universe (test issues,
+    special-security descriptors, dot/``$`` suffixes), with the ETF cut inverted: ``ETF = Y`` rows
+    only. The directory's ``ETF`` column does not split funds from notes, so every row is class
+    ``ETP`` — no name-based guess. Shares the stock master's same-day file cache (no extra download).
+    """
+    stamp = now.astimezone(UTC) if now is not None else datetime.now(UTC)
+    universe = load_nasdaq_universe(
+        UsUniverseParams(exclude_etf=False),
+        cache_dir=cache_dir,
+        http_get=http_get,
+        today_yyyymmdd=today_yyyymmdd,
+    )
+    products = [item for item in universe.symbols if item.is_etf]
+    counts = {**universe.counts, "etp_kept": len(products)}
+    document = etp_universe.build_document(
+        market="US",
+        source="nasdaqtrader_symbol_directory",
+        source_date=today_yyyymmdd or stamp.strftime("%Y%m%d"),
+        filter_revision=US_ETP_FILTER_REVISION,
+        fetched_at=stamp,
+        counts=counts,
+        rows=(
+            {
+                "symbol": item.symbol,
+                "name": item.security_name,
+                "exchange": item.exchange,
+                "instrument_class": "ETP",
+            }
+            for item in products
+        ),
+    )
     write_json(master_path, document)
     return document

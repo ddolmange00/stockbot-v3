@@ -49,6 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use stock_domain::market::MarketId;
 
+use crate::class::{CLASS_NAMESPACE, InstrumentClass};
 use crate::error::SymbolError;
 use crate::event::{Alias, EventKind, ListingEvent, RecordKind};
 use crate::id::CanonicalId;
@@ -401,6 +402,51 @@ impl SymbolMaster {
         found
     }
 
+    /// Classes `provider_id` stated for `instrument` at `at_ns`, sorted.
+    ///
+    /// A list for the same reason [`SymbolMaster::issuer_instruments`] is one:
+    /// exactly one class is the answer, none means the class is **unstated**
+    /// (never "probably a stock"), and two at one instant is a contradiction the
+    /// caller reports rather than a winner it picks.
+    pub fn instrument_classes(
+        &self,
+        provider_id: &str,
+        instrument: &CanonicalId,
+        at_ns: i64,
+    ) -> Vec<InstrumentClass> {
+        let mut found: Vec<InstrumentClass> = self
+            .listings_of(instrument)
+            .into_iter()
+            .filter(|listing| listing.provider_id == provider_id && listing.is_valid_at(at_ns))
+            .filter_map(|listing| listing.alias.class())
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    /// Instruments `provider_id` stated to be of `class` at `at_ns`, sorted.
+    ///
+    /// The enumeration a scan over the master starts from: a stock scan asks
+    /// for [`InstrumentClass::Stock`] and so never meets an exchange-traded
+    /// product, nor an id whose class nobody stated.
+    pub fn instruments_of_class(
+        &self,
+        provider_id: &str,
+        class: InstrumentClass,
+        at_ns: i64,
+    ) -> Vec<CanonicalId> {
+        let mut found: Vec<CanonicalId> = self
+            .alias_windows(provider_id, class.code())
+            .filter(|listing| listing.alias.namespace() == CLASS_NAMESPACE)
+            .filter(|listing| listing.is_valid_at(at_ns))
+            .map(|listing| listing.instrument.clone())
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
     /// The symbol `instrument` was printed as, on `venue`, at `at_ns`.
     ///
     /// The reverse direction of [`Resolver::resolve`]: a HOT subscription is
@@ -535,11 +581,12 @@ enum Supersede {
 }
 
 /// Every kind that opens or reopens a window, for report vocabulary.
-pub const OPENING_KINDS: [EventKind; 4] = [
+pub const OPENING_KINDS: [EventKind; 5] = [
     EventKind::Listed,
     EventKind::VenueAdded,
     EventKind::Relisted,
     EventKind::IssuerMapped,
+    EventKind::Classified,
 ];
 
 fn record_key(listing: &Listing) -> RecordKey {

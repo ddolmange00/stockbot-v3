@@ -247,3 +247,41 @@ def test_same_day_legacy_master_without_korean_enrichment_is_rebuilt(tmp_path):
 
     assert rebuilt["korean_names"]["status"] == "OBSERVED"
     assert next(row for row in rebuilt["symbols"] if row["symbol"] == "AAPL")["name_ko"] == "애플"
+
+
+# ── 상장지수상품 마스터(symbol master 의 ETP 입력, 스캔 유니버스와 별개) ─────────────────
+
+
+def test_etp_master_is_the_products_the_stock_universe_drops(tmp_path):
+    """같은 목록 파일에서 ETF=Y 만 — 스캔 유니버스(보통주)와 한 심볼도 겹치지 않는다."""
+    from datetime import UTC, datetime
+
+    from stockbot.markets.us.sources.nasdaq_universe import (
+        refresh_us_etp_master,
+        refresh_us_universe_master,
+    )
+
+    now = datetime(2026, 7, 13, 12, 0, tzinfo=UTC)
+    stocks = refresh_us_universe_master(
+        tmp_path / "us_universe_master.json", cache_dir=tmp_path / "cache", http_get=_fake_http,
+        korean_name_loader=lambda: {}, today_yyyymmdd="20260713", now=now,
+    )
+
+    def boom(url):
+        raise AssertionError("same-day listing files are shared with the stock master")
+
+    etps = refresh_us_etp_master(
+        tmp_path / "us_etp_master.json", cache_dir=tmp_path / "cache", http_get=boom,
+        today_yyyymmdd="20260713", now=now,
+    )
+    assert etps["schema_version"] == "etp_universe.v1"
+    assert etps["market"] == "US"
+    assert etps["source_date"] == "20260713"
+    assert etps["symbols"] == [
+        {"symbol": "GLD", "name": "SPDR Gold Shares", "exchange": "ARCA", "instrument_class": "ETP"},
+        {"symbol": "SPY", "name": "SPDR S&P 500 ETF", "exchange": "NASDAQ", "instrument_class": "ETP"},
+    ]
+    assert etps["counts"]["etp_kept"] == 2
+    scan = {row["symbol"] for row in stocks["symbols"]}
+    assert "SPY" not in scan and "GLD" not in scan
+    assert not scan & {row["symbol"] for row in etps["symbols"]}

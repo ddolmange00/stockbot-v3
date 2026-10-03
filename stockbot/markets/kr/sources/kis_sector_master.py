@@ -120,8 +120,10 @@ import io
 import zipfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
+from stockbot.shared.contracts import etp_universe
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 from stockbot.shared.utils.logging import get_logger
 from stockbot.shared.utils.time_utils import market_trading_date, utc_now_iso
@@ -1051,6 +1053,64 @@ def load_or_build_taxonomy(
             len(taxonomy.unresolved_sector_codes), list(taxonomy.unresolved_sector_codes),
         )
     return taxonomy
+
+
+#: KIS 마스터 그룹코드 → ``etp_universe.v1`` 종류. 나머지 그룹(리츠·펀드·인수권 …)은 싣지 않고 센다.
+KR_ETP_GROUP_CLASSES: dict[str, str] = {"EF": "ETF", "EN": "ETN"}
+KR_ETP_FILTER_REVISION = "kis_group_ef_en.v1"
+
+
+def refresh_kr_etp_master(
+    master_path: str | Path,
+    *,
+    asof: str,
+    now: datetime,
+    get_bytes: Callable[[str], bytes] = _default_get_bytes,
+    markets: Iterable[str] = ("KOSPI", "KOSDAQ"),
+) -> dict:
+    """KR 상장지수상품 마스터(``etp_universe.v1``) — KIS 마스터 그룹 ``EF``(ETF)·``EN``(ETN) 전부.
+
+    스캔 유니버스(``kis_sector_master.json``)는 주식(``ST``)만이 계약이라 그대로 두고, symbol master 가 ETF·ETN 에도
+    영구 id 를 주도록 별도 문서를 쓴다(``stock-migrate symbols bootstrap`` 만 읽는다). 같은 무인증 zip·같은
+    바이트 레이아웃(:func:`parse_master_names`)이고, 두 보드가 **모두** 성공해야 쓴다 — 한 보드만 새 것이면
+    as-of 가 어긋난 목록을 오늘 것으로 내게 된다(실패는 예외, 호출자는 직전 파일 유지).
+    코드는 마스터 표기 그대로(ETF ``069500``·``0000D0``, ETN ``Q500023``). 두 보드에 같은 코드면 첫 보드.
+    """
+    if now.tzinfo is None:
+        raise ValueError("now 는 시간대가 있어야 한다")
+    rows: dict[str, dict[str, str]] = {}
+    groups: dict[str, int] = {}
+    for board in markets:
+        url = MASTER_URLS.get(board)
+        if url is None:
+            raise KisMasterParseError(f"unknown master market {board!r} (expect KOSPI/KOSDAQ)")
+        for code, (name, group) in parse_master_names(unzip_master(get_bytes(url)), board).items():
+            groups[group or "?"] = groups.get(group or "?", 0) + 1
+            klass = KR_ETP_GROUP_CLASSES.get(group)
+            if klass is None or code in rows:
+                continue
+            rows[code] = {"symbol": code, "name": name, "exchange": board, "instrument_class": klass}
+    if not rows:
+        raise KisMasterParseError("KIS 마스터에 EF/EN 행이 하나도 없다 — 빈 목록을 신선한 것으로 내지 않는다")
+    kept: dict[str, int] = {}
+    for row in rows.values():
+        kept[row["instrument_class"]] = kept.get(row["instrument_class"], 0) + 1
+    document = etp_universe.build_document(
+        market="KR",
+        source="kis_master_mst",
+        source_date=asof,
+        filter_revision=KR_ETP_FILTER_REVISION,
+        fetched_at=now.astimezone(UTC),
+        counts={
+            "raw": sum(groups.values()),
+            **{f"group_{group}": count for group, count in sorted(groups.items())},
+            **{f"kept_{klass}": count for klass, count in sorted(kept.items())},
+            "kept": len(rows),
+        },
+        rows=rows.values(),
+    )
+    write_json(master_path, document)
+    return document
 
 
 __all__ = [

@@ -106,6 +106,7 @@ macro_rules! symbol_enum {
 }
 
 pub mod arrow_io;
+pub mod class;
 pub mod error;
 pub mod event;
 pub mod id;
@@ -113,6 +114,7 @@ pub mod master;
 pub mod resolver;
 pub mod venue;
 
+pub use class::{CLASS_NAMESPACE, InstrumentClass};
 pub use error::SymbolError;
 pub use event::{Alias, EventKind, ListingEvent, ListingEventWire, NewListingEvent, RecordKind};
 pub use id::CanonicalId;

@@ -1028,6 +1028,14 @@
           "pattern": "pub fn mint"
         },
         {
+          "file": "src/class.rs",
+          "pattern": "pub enum InstrumentClass"
+        },
+        {
+          "file": "src/master.rs",
+          "pattern": "pub fn instruments_of_class"
+        },
+        {
           "file": "src/resolver.rs",
           "pattern": "pub trait Resolver"
         },

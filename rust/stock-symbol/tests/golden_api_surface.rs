@@ -84,6 +84,9 @@ fn the_public_function_surface_is_pinned() {
                 "load_committed",
             ],
         ),
+        // The instrument-class vocabulary: a stock scan asks `is_stock` of a
+        // stated class only.
+        ("class.rs", vec!["is_stock"]),
         ("error.rs", vec!["code", "field"]),
         (
             "event.rs",
@@ -95,6 +98,7 @@ fn the_public_function_surface_is_pinned() {
                 "namespace",
                 "value",
                 "venue",
+                "class",
                 "from_wire",
                 "new",
                 "event_id",
@@ -155,6 +159,8 @@ fn the_public_function_surface_is_pinned() {
                 "records",
                 "listings_of",
                 "issuer_instruments",
+                "instrument_classes",
+                "instruments_of_class",
                 "venue_symbol_at",
             ],
         ),

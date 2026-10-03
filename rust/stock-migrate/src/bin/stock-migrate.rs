@@ -5,8 +5,9 @@
 //! stock-migrate bars      --observe-root <dir> --lake-root <dir> --out <dir>
 //!                         [--market KR|US] [--since YYYY-MM-DD] [--limit N] [--apply]
 //!                         [--symbol-master <lake-root>] [--symbol-provider <id>] [--supersede]
-//! stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir>
-//!                         [--provider <id>] [--lake-root <dir> --apply --approval-file <file>]
+//! stock-migrate symbols bootstrap --from <universe.json | etp_universe.json> --market KR|US
+//!                         --out <dir> [--provider <id>]
+//!                         [--lake-root <dir> --apply --approval-file <file>]
 //! stock-migrate symbols listing-dates --from <listing_dates.json> --market KR --lake-root <dir>
 //!                         --out <dir> [--provider <id>] [--apply --approval-file <file>]
 //! stock-migrate retention --observe-root <dir> --out <dir>
@@ -38,8 +39,9 @@ stock-migrate — data/observe JSON retirement tools (S8 E-4b)
   stock-migrate bars      --observe-root <dir> --lake-root <dir> --out <dir>
                           [--market KR|US] [--since YYYY-MM-DD] [--limit N] [--apply]
                           [--symbol-master <lake-root>] [--symbol-provider <id>] [--supersede]
-  stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir>
-                          [--provider <id>] [--lake-root <dir> --apply --approval-file <file>]
+  stock-migrate symbols bootstrap --from <universe.json | etp_universe.json> --market KR|US
+                          --out <dir> [--provider <id>]
+                          [--lake-root <dir> --apply --approval-file <file>]
   stock-migrate symbols listing-dates --from <listing_dates.json> --market KR
                           --lake-root <dir> --out <dir> [--provider <id>]
                           [--apply --approval-file <file>]
@@ -419,6 +421,8 @@ fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
         provider = %report.provider_id,
         period = %report.period,
         minted = report.minted,
+        classified = report.classified.len(),
+        already_classified = report.already_classified,
         skipped = report.skipped_count,
         generation = report.generation,
         report = %written.display(),

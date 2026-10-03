@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use stock_domain::market::MarketId;
+use stock_symbol::class::InstrumentClass;
 use stock_symbol::event::{Alias, EventKind, ListingEvent, NewListingEvent};
 use stock_symbol::id::CanonicalId;
 use stock_symbol::master::SymbolMaster;
@@ -103,6 +104,29 @@ impl Draft {
             occurred_at_ns: from,
             ingested_at_ns: None,
             source_revision: "dart-1",
+            supersedes: None,
+        }
+    }
+
+    /// A `CLASSIFIED` draft opening at `from`.
+    pub fn class(
+        event_id: &'static str,
+        instrument: &CanonicalId,
+        class: InstrumentClass,
+        from: i64,
+    ) -> Draft {
+        Draft {
+            event_id,
+            revision: 0,
+            kind: EventKind::Classified,
+            instrument: instrument.clone(),
+            provider_id: PROVIDER,
+            alias: Alias::Class { class },
+            valid_from_ns: from,
+            valid_to_ns: None,
+            occurred_at_ns: from,
+            ingested_at_ns: None,
+            source_revision: "universe-1",
             supersedes: None,
         }
     }

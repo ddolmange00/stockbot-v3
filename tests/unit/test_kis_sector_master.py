@@ -781,3 +781,62 @@ def test_value_snapshot_is_not_written_from_a_partial_market_refresh(tmp_path):
 
     assert taxonomy is not None and taxonomy.asof == "20260803"
     assert load_value_master_cache(tmp_path / "value.json") is None
+
+
+# ── 상장지수상품 마스터(symbol master 의 ETF·ETN 입력) ──────────────────────────── #
+
+
+def test_kr_etp_master_is_the_ef_en_rows_the_stock_cache_leaves_out(tmp_path):
+    """ETF(EF)·ETN(EN)은 별도 문서로 — 주식(ST) 캐시 계약은 그대로, 두 문서는 겹치지 않는다."""
+    import json
+    from datetime import UTC, datetime
+
+    from stockbot.markets.kr.sources.kis_sector_master import MASTER_URLS, refresh_kr_etp_master
+
+    etn = _record("KOSPI", "Q500023", "신한 콩 선물 ETN(H)", "EN", "0000", "0000", "0000")
+    kospi = _kospi_master() + etn + b"\n"
+    zips = {
+        MASTER_URLS["KOSPI"]: _zipped(kospi, "kospi_code.mst"),
+        MASTER_URLS["KOSDAQ"]: _zipped(_kosdaq_master(), "kosdaq_code.mst"),
+    }
+    path = tmp_path / "kr_etp_master.json"
+    now = datetime(2026, 10, 3, 22, 40, tzinfo=UTC)
+    document = refresh_kr_etp_master(path, asof="20261004", now=now, get_bytes=zips.__getitem__)
+
+    assert json.loads(path.read_text(encoding="utf-8")) == document
+    assert document["schema_version"] == "etp_universe.v1"
+    assert document["market"] == "KR"
+    assert document["source_date"] == "20261004"
+    assert document["fetched_at_utc"] == "2026-10-03T22:40:00+00:00"
+    assert document["symbols"] == [
+        {"symbol": "069500", "name": "KODEX 200", "exchange": "KOSPI", "instrument_class": "ETF"},
+        {
+            "symbol": "Q500023",
+            "name": "신한 콩 선물 ETN(H)",
+            "exchange": "KOSPI",
+            "instrument_class": "ETN",
+        },
+    ]
+    assert document["counts"]["group_ST"] == 8
+    assert document["counts"]["kept"] == 2
+    # 스캔·업종 캐시는 여전히 주식만 — 같은 zip 에서 ETF·ETN 을 읽지 않는다.
+    stocks = parse_master_mst(kospi, "KOSPI")
+    assert not {row["symbol"] for row in document["symbols"]} & set(stocks)
+
+
+def test_kr_etp_master_refuses_an_empty_product_list(tmp_path):
+    """EF·EN 이 하나도 없으면(빈 응답·레이아웃 이동) 빈 목록을 오늘 것으로 쓰지 않는다."""
+    from datetime import UTC, datetime
+
+    from stockbot.markets.kr.sources.kis_sector_master import MASTER_URLS, refresh_kr_etp_master
+
+    only_stocks = {MASTER_URLS["KOSDAQ"]: _zipped(_kosdaq_master(), "kosdaq_code.mst")}
+    with pytest.raises(KisMasterParseError):
+        refresh_kr_etp_master(
+            tmp_path / "kr_etp_master.json",
+            asof="20261004",
+            now=datetime(2026, 10, 3, tzinfo=UTC),
+            get_bytes=only_stocks.__getitem__,
+            markets=("KOSDAQ",),
+        )
+    assert not (tmp_path / "kr_etp_master.json").exists()

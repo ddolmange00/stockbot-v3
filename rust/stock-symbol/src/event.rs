@@ -22,6 +22,12 @@
 //! venue alias that resolves to several instruments at one instant is a
 //! contradiction in the master.
 //!
+//! The instrument's kind ([`InstrumentClass`]) is the third family for the same
+//! reason: a time-boxed statement about one id, from a named source, with its
+//! own revision. It is [`Alias::Class`] — namespace
+//! [`CLASS_NAMESPACE`](crate::class::CLASS_NAMESPACE), alias = the class code —
+//! and the resolver never answers a ticker query with it.
+//!
 //! # Validation
 //!
 //! [`ListingEvent::new`] is the only constructor, serde routes through it
@@ -35,6 +41,7 @@
 use serde::{Deserialize, Serialize};
 use stock_domain::time::Pit4;
 
+use crate::class::{CLASS_NAMESPACE, InstrumentClass};
 use crate::error::SymbolError;
 use crate::id::CanonicalId;
 use crate::venue::{IssuerScheme, Venue};
@@ -63,6 +70,10 @@ symbol_enum! {
         IssuerMapped => "ISSUER_MAPPED",
         /// An issuer identifier stopped applying to an instrument.
         IssuerUnmapped => "ISSUER_UNMAPPED",
+        /// A source stated what kind of security the instrument is.
+        Classified => "CLASSIFIED",
+        /// A class statement stopped applying; the window closes.
+        Declassified => "DECLASSIFIED",
     }
 }
 
@@ -76,6 +87,7 @@ impl EventKind {
     pub const fn record_kind(self) -> Option<RecordKind> {
         match self {
             EventKind::IssuerMapped | EventKind::IssuerUnmapped => Some(RecordKind::Issuer),
+            EventKind::Classified | EventKind::Declassified => Some(RecordKind::Class),
             EventKind::Listed
             | EventKind::Renamed
             | EventKind::VenueAdded
@@ -109,6 +121,7 @@ impl EventKind {
                 | EventKind::Delisted
                 | EventKind::Extinguished
                 | EventKind::IssuerUnmapped
+                | EventKind::Declassified
         )
     }
 }
@@ -120,6 +133,8 @@ symbol_enum! {
         Listing => "LISTING",
         /// `(issuer scheme, issuer code)` — a filer identity.
         Issuer => "ISSUER",
+        /// `(INSTRUMENT_CLASS, class code)` — what kind of security it is.
+        Class => "CLASS",
     }
 }
 
@@ -140,6 +155,11 @@ pub enum Alias {
         /// The code exactly as the registry publishes it.
         issuer_code: String,
     },
+    /// The kind of security the instrument is.
+    Class {
+        /// The stated class.
+        class: InstrumentClass,
+    },
 }
 
 impl Alias {
@@ -148,6 +168,7 @@ impl Alias {
         match self {
             Alias::Venue { .. } => RecordKind::Listing,
             Alias::Issuer { .. } => RecordKind::Issuer,
+            Alias::Class { .. } => RecordKind::Class,
         }
     }
 
@@ -157,6 +178,7 @@ impl Alias {
         match self {
             Alias::Venue { venue, .. } => venue.code(),
             Alias::Issuer { scheme, .. } => scheme.code(),
+            Alias::Class { .. } => CLASS_NAMESPACE,
         }
     }
 
@@ -167,6 +189,7 @@ impl Alias {
                 provider_symbol, ..
             } => provider_symbol,
             Alias::Issuer { issuer_code, .. } => issuer_code,
+            Alias::Class { class } => class.code(),
         }
     }
 
@@ -174,7 +197,15 @@ impl Alias {
     pub const fn venue(&self) -> Option<Venue> {
         match self {
             Alias::Venue { venue, .. } => Some(*venue),
-            Alias::Issuer { .. } => None,
+            Alias::Issuer { .. } | Alias::Class { .. } => None,
+        }
+    }
+
+    /// Stated class, when this is a class record.
+    pub const fn class(&self) -> Option<InstrumentClass> {
+        match self {
+            Alias::Class { class } => Some(*class),
+            Alias::Venue { .. } | Alias::Issuer { .. } => None,
         }
     }
 
@@ -207,6 +238,24 @@ impl Alias {
                 })?,
                 issuer_code: value.to_string(),
             }),
+            RecordKind::Class => {
+                if namespace != CLASS_NAMESPACE {
+                    return Err(SymbolError::field(
+                        "namespace",
+                        format!(
+                            "{namespace:?} is not {CLASS_NAMESPACE:?}; a class record has one namespace"
+                        ),
+                    ));
+                }
+                Ok(Alias::Class {
+                    class: InstrumentClass::from_code(value).map_err(|_| {
+                        SymbolError::field(
+                            "alias",
+                            format!("{value:?} is not a known instrument class"),
+                        )
+                    })?,
+                })
+            }
         }
     }
 }

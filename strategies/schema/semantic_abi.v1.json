@@ -777,11 +777,14 @@
         "EXTINGUISHED",
         "MAPPING_CORRECTED",
         "ISSUER_MAPPED",
-        "ISSUER_UNMAPPED"
+        "ISSUER_UNMAPPED",
+        "CLASSIFIED",
+        "DECLASSIFIED"
       ],
       "record_kind_values": [
         "LISTING",
-        "ISSUER"
+        "ISSUER",
+        "CLASS"
       ],
       "venue_values": [
         "KRX",
@@ -796,6 +799,13 @@
         "DART_CORP_CODE",
         "SEC_CIK"
       ],
+      "class_namespace": "INSTRUMENT_CLASS",
+      "instrument_class_values": [
+        "STOCK",
+        "ETF",
+        "ETN",
+        "ETP"
+      ],
       "resolution_values": [
         "RESOLVED",
         "AMBIGUOUS",
@@ -806,7 +816,7 @@
         "canonical"
       ],
       "partition": "lake/canonical/symbol_master/market={market}/period={YYYY}",
-      "notes": "append-only 이벤트 원장(IN-0018 \"symbol master/instrument_id 변경·상장·상폐·venue 이동 = revisioned event\"). 한 행 = \"provider 가 [valid_from_ns, valid_to_ns) 동안 instrument_id 를 namespace 안에서 alias 로 불렀다\". namespace = record_kind LISTING 이면 venue 코드, ISSUER 면 issuer scheme(발행인은 거래 가능 증권이 아니므로 id 구성요소가 아니라 별도 alias). market 열은 **없다** — 시장은 instrument_id 의 네임스페이스이고 두 번 적으면 서로 모순될 수 있다. nullable 2개뿐이고 둘 다 진짜 부재다: valid_to_ns NULL = 아직 유효, supersedes NULL = 정정 아님. 발급은 SymbolMaster 만(시장별 단조·재사용 금지), 파서는 미지 심볼에 id 를 지어내지 않고 UNKNOWN/AMBIGUOUS 판정으로 접는다(GPT-PROPOSAL-0003 §1 allocation rule). 구현 = rust/stock-symbol(생성자는 stock-domain arrow_schema::symbol_master_schema, dataset 등록은 stock-lake schema::SYMBOL_MASTER_V1). IMPLEMENTED 승격 = stock-domain abi::contract_items() 에 이 id 를 등록하는 별도 커밋(8c 소유) 이후."
+      "notes": "append-only 이벤트 원장(IN-0018 \"symbol master/instrument_id 변경·상장·상폐·venue 이동 = revisioned event\"). 한 행 = \"provider 가 [valid_from_ns, valid_to_ns) 동안 instrument_id 를 namespace 안에서 alias 로 불렀다\". namespace = record_kind LISTING 이면 venue 코드, ISSUER 면 issuer scheme(발행인은 거래 가능 증권이 아니므로 id 구성요소가 아니라 별도 alias). market 열은 **없다** — 시장은 instrument_id 의 네임스페이스이고 두 번 적으면 서로 모순될 수 있다. nullable 2개뿐이고 둘 다 진짜 부재다: valid_to_ns NULL = 아직 유효, supersedes NULL = 정정 아님. 발급은 SymbolMaster 만(시장별 단조·재사용 금지), 파서는 미지 심볼에 id 를 지어내지 않고 UNKNOWN/AMBIGUOUS 판정으로 접는다(GPT-PROPOSAL-0003 §1 allocation rule). 구현 = rust/stock-symbol(생성자는 stock-domain arrow_schema::symbol_master_schema, dataset 등록은 stock-lake schema::SYMBOL_MASTER_V1). IMPLEMENTED 승격 = stock-domain abi::contract_items() 에 이 id 를 등록하는 별도 커밋(8c 소유) 이후. 종류(SYM-2, 2026-10-03): ETF/ETN/ETP 가 주식과 한 원장에 들어오므로 id 마다 종류를 세 번째 레코드 군으로 적는다 — record_kind CLASS · namespace INSTRUMENT_CLASS · alias = 종류 코드(STOCK/ETF/ETN/ETP) · kind CLASSIFIED(열기)/DECLASSIFIED(닫기, valid_to_ns 필수) · 정정은 MAPPING_CORRECTED. 열 추가가 아니라 행 군이라 스키마는 v1 그대로이고, 종류도 출처·revision·창을 갖는 사실이다. resolver 는 CLASS 행으로 티커 질의에 답하지 않는다. 종류 행이 없는 id = 미기재(UNSTATED) — 주식으로 간주 금지. STOCK 만 주식 스캔 대상이고 US 는 NASDAQ 디렉터리 ETF 플래그가 펀드/노트를 나누지 않아 ETP 로 적는다. 이 코드 이전 빌드는 CLASS 행을 모르는 코드로 거부한다(조용한 오독 대신 시끄러운 실패) — 원장에 CLASS 행을 커밋하기 전에 읽는 쪽 빌드가 먼저 배포돼야 한다."
     },
     {
       "id": "lake.layout",

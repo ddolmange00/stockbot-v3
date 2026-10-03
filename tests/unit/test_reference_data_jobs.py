@@ -242,6 +242,34 @@ def test_the_dictionary_names_etfs_and_never_invents_a_name(tmp_path: Path) -> N
     assert "TSLL" in doc["markets"]["US"]["rows"]
 
 
+def test_the_masters_step_writes_the_product_documents_beside_the_scan_universe(
+    tmp_path: Path,
+) -> None:
+    """ETF·ETN·ETP 는 ``etp_universe.v1`` 두 문서로 — symbol master 입력. 스캔 유니버스 문서에는 없다."""
+    nasdaq = (
+        "Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares\n"
+        "AAPL|Apple Inc. - Common Stock|Q|N|N|100|N|N\n"
+        "QQQ|Invesco QQQ Trust, Series 1|Q|N|N|100|Y|N\n"
+        "File Creation Time: 0927202608:46|||||||\n"
+    )
+    other = (
+        "ACT Symbol|Security Name|Exchange|CQS Symbol|ETF|Round Lot Size|Test Issue|NASDAQ Symbol\n"
+        "SPY|SPDR S&P 500 ETF Trust|P|SPY|Y|100|N|SPY\n"
+        "File Creation Time: 0927202608:46||||||\n"
+    )
+    deps = _dictionary_deps(datetime(2026, 9, 27, tzinfo=UTC))
+    deps.nasdaq_get = lambda url: nasdaq if "nasdaqlisted" in url else other
+    symbol_dictionary.main(["--data-root", str(tmp_path)], deps=deps)
+
+    state = tmp_path / "state"
+    kr = json.loads((state / "kr_etp_master.json").read_text(encoding="utf-8"))
+    assert [(r["symbol"], r["instrument_class"]) for r in kr["symbols"]] == [("069500", "ETF")]
+    us = json.loads((state / "us_etp_master.json").read_text(encoding="utf-8"))
+    assert [(r["symbol"], r["exchange"]) for r in us["symbols"]] == [("QQQ", "NASDAQ"), ("SPY", "ARCA")]
+    scan = json.loads((state / "us_universe_master.json").read_text(encoding="utf-8"))
+    assert [r["symbol"] for r in scan["symbols"]] == ["AAPL"]
+
+
 # ── 섹터 ETF 편입 ───────────────────────────────────────────────────────────
 
 

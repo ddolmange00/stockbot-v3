@@ -20,7 +20,10 @@
 2. **미장** — KIS 공개 해외 마스터 `nas/nys/ams mst.cod.zip`(무인증)에서 주식(2)과 **ETP(3)** 의
    한글명·영문명을 싣는다. 같은 다운로드로 검색 유니버스 마스터(`us_universe_master.json`, NASDAQ 심볼
    디렉터리 · 보통주)를 **같은 함수**(`refresh_us_universe_master`)로 갱신한다.
-3. **덮음 확인** — Toss 계좌(보유 + 주문 원장)와 러너 미장 유니버스(`stockbot_io/universe`)의 모든 종목이
+3. **상장지수상품 마스터** — 같은 다운로드로 ``etp_universe.v1`` 두 문서(``kr_etp_master.json`` = KIS 그룹 EF·EN,
+   ``us_etp_master.json`` = NASDAQ 디렉터리 ETF=Y)를 쓴다. symbol master 가 ETF·ETN 에 영구 id 와 종류를 주는
+   입력(``stock-migrate symbols bootstrap``)이고, 스캔 유니버스(보통주 문서)는 그대로다 — 스캔은 이 문서를 읽지 않는다.
+4. **덮음 확인** — Toss 계좌(보유 + 주문 원장)와 러너 미장 유니버스(`stockbot_io/universe`)의 모든 종목이
    사전(또는 두 마스터)에 있는지 보고, 없는 것은 `coverage.unresolved[]` 에 이유와 함께 적는다(이름을
    짓지 않는다).
 
@@ -193,6 +196,36 @@ def _refresh_us_legacy(
     log(f"미장 검색 마스터 {len(document.get('symbols') or [])} 종목 ({document.get('source_date')})")
 
 
+def _refresh_etp_master(
+    market: str, deps: Deps, data_root: Path, now: datetime, log: Callable[[str], None]
+) -> None:
+    """``etp_universe.v1`` — symbol master 의 ETF·ETN 입력(스캔 유니버스와 별개 문서)."""
+    state = data_root / "state"
+    if market == "KR":
+        from stockbot.markets.kr.sources.kis_sector_master import refresh_kr_etp_master
+
+        document = refresh_kr_etp_master(
+            state / "kr_etp_master.json",
+            asof=rd.local_date("KR", now).replace("-", ""),
+            now=now,
+            get_bytes=deps.get_bytes,
+        )
+    else:
+        from stockbot.markets.us.sources.nasdaq_universe import refresh_us_etp_master
+
+        kwargs: dict[str, Any] = {}
+        if deps.nasdaq_get is not None:
+            kwargs["http_get"] = deps.nasdaq_get
+        document = refresh_us_etp_master(
+            state / "us_etp_master.json",
+            cache_dir=data_root / "us" / "observe" / "universe",
+            today_yyyymmdd=rd.local_date("US", now).replace("-", ""),
+            now=now,
+            **kwargs,
+        )
+    log(f"{market} 상장지수상품 마스터 {len(document['symbols'])} 종목 {document['counts']}")
+
+
 def _master_codes(data_root: Path) -> dict[str, set[str]]:
     """두 검색 마스터의 코드(사전 밖이어도 이름이 이미 있는 종목)."""
     out: dict[str, set[str]] = {"KR": set(), "US": set()}
@@ -248,7 +281,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--markets", default="KR,US")
     parser.add_argument("--data-root", default=str(rd.default_data_root()))
     parser.add_argument("--env-file", default=None, help="KIS_QUOTE_* 이름만 읽는다(업종명 스윕용)")
-    parser.add_argument("--no-legacy-caches", action="store_true", help="검색·업종·밸류 마스터 갱신 생략")
+    parser.add_argument(
+        "--no-legacy-caches", action="store_true", help="검색·업종·밸류·상장지수상품 마스터 갱신 생략"
+    )
     return parser
 
 
@@ -299,6 +334,11 @@ def main(argv: list[str] | None = None, *, deps: Deps | None = None) -> int:
             except Exception as exc:
                 partial = True
                 log(f"{market} 검색·업종 마스터 갱신 실패({type(exc).__name__}: {str(exc)[:160]})")
+            try:
+                _refresh_etp_master(market, deps, data_root, now, log)
+            except Exception as exc:
+                partial = True
+                log(f"{market} 상장지수상품 마스터 갱신 실패 — 직전 파일 유지({type(exc).__name__}: {str(exc)[:160]})")
 
     document = {
         "schema": SCHEMA,

@@ -312,7 +312,8 @@ fn an_applied_ledger_lets_the_bars_converter_write_canonical_ids() {
     let periods = symbols::committed_periods(ledger.path(), MarketId::Kr).expect("periods");
     assert_eq!(periods, vec!["2026".to_string()]);
     let reloaded = symbols::load_master(ledger.path(), MarketId::Kr).expect("loads");
-    assert_eq!(reloaded.events().len(), 3);
+    // Three ids, each a `LISTED` window plus its `CLASSIFIED` record.
+    assert_eq!(reloaded.events().len(), 6);
 
     // Two legacy files: one the ledger knows, one it does not.
     let bars_after_snapshot = [
@@ -550,7 +551,8 @@ fn a_later_bootstrap_carries_the_counter_forward_and_reuses_nothing() {
     let periods = symbols::committed_periods(ledger.path(), MarketId::Kr).expect("periods");
     assert_eq!(periods, vec!["2026".to_string(), "2027".to_string()]);
     let reloaded = symbols::load_master(ledger.path(), MarketId::Kr).expect("loads");
-    assert_eq!(reloaded.events().len(), 4);
+    // Four ids, each a `LISTED` window plus its `CLASSIFIED` record.
+    assert_eq!(reloaded.events().len(), 8);
     assert_eq!(
         reloaded
             .highest_issued(MarketId::Kr)
@@ -559,10 +561,11 @@ fn a_later_bootstrap_carries_the_counter_forward_and_reuses_nothing() {
     );
     let ids: Vec<String> = reloaded
         .records()
+        .filter(|record| record.venue().is_some())
         .map(|record| record.instrument().as_str().to_string())
         .collect();
     let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
-    assert_eq!(unique.len(), ids.len(), "one live record per id");
+    assert_eq!(unique.len(), ids.len(), "one live listing record per id");
 }
 
 /// Re-running the **same** period is idempotent: nothing new is minted and the
@@ -597,5 +600,9 @@ fn re_running_the_same_period_mints_nothing() {
         "identical bytes and lineage return the committed generation"
     );
     let reloaded = symbols::load_master(ledger.path(), MarketId::Kr).expect("loads");
-    assert_eq!(reloaded.events().len(), 3);
+    assert_eq!(
+        reloaded.events().len(),
+        6,
+        "three listings and their three classes"
+    );
 }
