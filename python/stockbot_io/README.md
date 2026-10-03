@@ -47,6 +47,22 @@ jobs/collect_listing_dates.py  상장일 one-shot CLI(문서만 씀 — ledger �
 normalize/events.py          events.v1 행 부품 + 병합(재관측 · payload 가 바뀌면 다음 revision · 퇴행 유지)
 jobs/ingest_kr_events.py     이벤트 one-shot CLI(dart_ds005 · kis_ksd · kis_vi → market=KR · kis_us_rights → market=US, lake/canonical/events/market=<M>/period=<해>)
 providers/kis_events.py      KIS 사건형 관측(DAT-24) — VI 현황 FHPST01390000(KR) · 해외 권리종합 HHDFS78330900(US) → events.v1, 행 원문 그대로
+providers/public_http.py     오픈 원천 공통 전송(간격·재시도·쿼리 키 없는 오류·Last-Modified·스트리밍 다운로드)
+providers/open_data.py       오픈 원천 공통 — 수집 결과(Collected)·판정 대기(Pending)·시각 라벨·수 표기
+providers/us/market_trackers.py  LuxAlgo market-trackers-data(CC0) 일별 덤프 → events·features(DAT-24 US ①)
+providers/us/cftc_cot.py     CFTC COT legacy futures-only(공개 Socrata) → MKT:US features
+providers/us/sec_fsds.py     SEC Financial Statement (and Notes) Data Sets → fundamentals.v1(as-filed, accepted 순간)
+providers/us/sec_nport.py    SEC N-PORT Data Sets → relations.v1(ETF→구성) + us_nport 보유 집계 features
+providers/us/finra_short_interest.py  FINRA 공매도 잔고(월 2회) → us_shint features
+providers/us/cboe_history.py Cboe 지수 히스토리·P/C 아카이브 CSV → MKT:US features
+providers/us/av_estimates.py Alpha Vantage EARNINGS_ESTIMATES → events(스냅샷 revision 이력, 기존 예산 원장 주입)
+providers/us/relations_sources.py  Hoberg-Phillips TNIC-3·VTNIC 10% · Sampoq 10-K 공급망 → relations.v1
+providers/kr/datagokr.py     data.go.kr 게이트웨이 응답(JSON·XML·오류 봉투·서비스키 정규화)
+providers/kr/kofia_stats.py  금융투자협회 종합통계(15094809) 신용공여·증시자금 → MKT:KR features
+providers/kr/ksd_lending.py  예탁결제원 증권대차(15157426) 순위·종목별 이력 → kr_slb_rank·kr_slb features
+normalize/relations.py       relations.v1 행 부품 + 병합(재관측 · 내용이 바뀌면 다음 revision)
+jobs/ingest_open_data.py     오픈 원천 one-shot CLI(--source, events·features·fundamentals·relations)
+jobs/_open_commit.py         오픈 원천 job 의 파티션 커밋(읽기 → 병합 → CAS → gc, 행의 _rev = 파티션 계보)
 ```
 
 ## 실행
@@ -214,6 +230,7 @@ KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_symbol_fea
 | `kr_est` | `HHKST668300C0` 종목마다, 스냅샷(`ts_ns` = `available_at_ns` = 수신). 블록 `output1~4` 의 수치 칸 = `o<n>_<칸>`(객체) · `o<n>_r<행 2자리>_<칸>`(목록). 매일 받으면 그날 추정치 판본의 이력(첫 수신이 서는 계약과 충돌 없음 — 순간이 다르다) | 원천이 과거 판본을 주지 않는다 |
 | `kr_pgm_stk` · `kr_trdvol` | `FHPPG04650201`(output) · `FHKST03010800`(output2) 종목마다, 이력형 — `ts_ns` = 그 날짜 개장, 정규장 완료 + 3시간 전 수신 행·개장일 아닌 날짜 행 = 쓰지 않음(사유), 기본 최근 5거래일 재수집 | `kis_observe` 와 같은 확정 규칙 |
 | `us_rank_*` · `us_ind` | 순위 5종(`HHDFS76290000` 상승·하락 · `76270000` 거래량급증 · `76320010` 거래대금 · `76300000` 신고·신저 · `76260000` 급등락) × NAS·NYS·AMS, 변형 이름이 칸 앞에(`up_`·`down_`…) + 목록 위치 `pos` · 업종 `HHDFS76370100` 목록 → `76370000` 소속, `us_ind__icod` = 업종 코드(수로 옮기면 표기가 바뀌는 코드는 사유만). 판정 = 그 거래소 venue. `MINX`=9(120분)·`VOL_RANG`=0 은 고정값이고 마감 뒤 응답의 뜻은 실호출 전 | 스냅샷형은 매일 쌓아 이력을 만든다 |
+| `us_rank_newhl` `OPSQ2001` | 2026-10-03(토) 6조합 전부 거절(같은 실행의 `MINX=9` 순위는 통과, 파라미터 = 공식 예제와 같음). 뉴욕 날짜가 거래일이고 그날 정규장 마감 뒤일 때만 부른다(아니면 사유) · 그래도 첫 호출이 `OPSQ2001` 이면 실행당 한 번 `GUBN2=0` → `MINX=0` 시험, 통과한 변형으로 나머지를 받고 칸 앞에 표지(`high_g0_`·`high_m0_`) · 모두 거절이면 그 실행 신고·신저만 중단. 거절 문구에 KIS `msg1`(80자) | 같은 코드가 여러 원인을 덮는다 — 원인 가설을 실행 기록으로 가른다, 뜻이 다른 값을 같은 이름에 섞지 않는다 |
 | 없는 값 | 빈 칸 = MISSING 행, 어느 종목에서도 수가 오지 않은 칸 = 싣지 않음(사유), 2^53 넘는 정수 = DEGRADED | 0 으로 메우지 않는다 |
 | 예산 | 0.15초 간격 · `--max-calls`(기본 3,000) · 러너 창 거부 · 처음 5종목 연속 실패면 그 묶음 중단 | 러너와 같은 시세 키 |
 | 병합 | 같은 키 같은 값 = 재관측, 다른 값 = 충돌 줄(첫 수신 유지) · 스냅샷은 종목 → feature → 순간 정렬 | 추가만 허용 · row-group 통계로 종목 조회 |
@@ -238,6 +255,42 @@ KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_events 
 | 키 | DART = `--api-key-env`(`DART_` 이름만) · KIS = `KIS_QUOTE_*` + 러너 창 거부·0.15초 간격(`kis_obs` 와 같다) | |
 | VI (`kis_vi`) | `FHPST01390000` 영업일마다(앞 `--back-days` 일의 평일, 기본 7 — 재수집 = 재관측) 전 종목, `tr_cont` 연속조회 · `event_kind=VI_TRIGGER` · `source_event_id` = `<TR>:<(날짜 + 행 원문) sha256 앞 32자>`(같은 행이라도 다른 날 = 다른 사건) · 종목 칸 후보 `mksc_shrn_iscd`·`stck_shrn_iscd`·`shrn_iscd`(실호출 전) · 시각 = 첫 수신(EXACT), 발동 시각은 payload 원문 칸 | 원천이 발동 시각 칸 이름·고유 번호를 확인해 주지 않았다 |
 | 해외 권리 (`kis_us_rights`) | `HHDFS78330900` 유니버스 종목마다(`--universe`, 기본 패키지 US 135) `NCOD=US` · 뉴욕 날짜 앞 `--back-days` ~ 뒤 `--ahead-days` · `event_kind=CORPORATE_RIGHT` · 판정 = 유니버스의 거래소 venue · `market=US` 파티션 · 처음 5종목 연속 실패면 중단 | 기준일·지급일은 미래일 수 있어 payload 원문 칸 |
+
+## 오픈·무료 원천 (DAT-24 후반, 관측 전용 · 가중 0)
+
+```bash
+python -m stockbot_io.jobs.ingest_open_data --source <원천> --canonical-root data/lake/canonical \
+  --features-root data/lake/features --symbol-master data/lake/canonical --state-dir data/state \
+  [--dry-run | --commit] [원천 인자]
+# 예약 작업 = scripts/ops/data_jobs/open_data.py --phase <phase> (아래 표의 슬롯은 제안 — 등록은 운영자)
+```
+
+| 원천(``--source``) | 저장 | ``available_at`` | 이력 모양 | 키·신청 |
+|---|---|---|---|---|
+| ``luxalgo_mt`` (CC0 덤프) | events ``INSIDER_TRANSACTION``·``INSTITUTIONAL_HOLDING``·``CONGRESS_TRADE``·``FED_COMMUNICATION``(GLOBAL)·``FDA_APPLICATION``·``CLINICAL_TRIAL``·``GOV_CONTRACT_AWARD``·``GOV_GRANT_AWARD``·``LOBBYING_FILING`` · features ``us_shvol``·``us_wiki`` · ``MKT:US`` ``cot_*`` | 델타 파일 마지막 커밋 + 15분(수신 이하), 못 얻으면 수신 | 수집일 델타 — 최근 3일 재수집(재관측·정정 revision) | 없음 |
+| ``cftc_cot`` | ``MKT:US`` ``cot_<계약>_<칸>`` | Socrata ``:updated_at``(없으면 수신) | 이력(보고일) — 최근 4주 | 없음 |
+| ``sec_fsds`` | fundamentals ``sec_fsds`` | ``sub.accepted``(미 동부 → UTC, EXACT) | 분기 데이터셋 — 정정판 다른 값 = revision | ``SEC_USER_AGENT`` |
+| ``sec_nport`` | relations ``sec_nport``(ETF→구성) · features ``us_nport`` | zip ``Last-Modified``(없으면 수신) | 분기 데이터셋 | ``SEC_USER_AGENT`` |
+| ``finra_shint`` | features ``us_shint`` | 수신 | 결제일(월 2회) — 최근 45일 | 없음(``FINRA_API_CLIENT_*`` 있으면 토큰) |
+| ``cboe`` | ``MKT:US`` ``cboe_<지수>_*``·``cboe_pc_<파일>_*`` | 수신 | 이력 CSV — 기본 최근 10일만 행, ``--backfill`` 전 구간 | 없음 |
+| ``av_estimates`` | events ``EARNINGS_ESTIMATE_SNAPSHOT`` | 수신 | 스냅샷 — 내용이 바뀌면 다음 revision | ``ALPHA_VANTAGE_API_KEY`` + 기존 예산 원장(래퍼) |
+| ``hp_tnic3``·``hp_vtnic10`` | relations | zip ``Last-Modified``(없으면 수신) | 연 단위 — 기본 마지막 해, ``--min-year`` | 없음(gvkey 판정은 ``--gvkey-map`` 운영자 크로스워크) |
+| ``sampoq_sc`` (CC BY 4.0) | relations | max(``collected_at``, 스냅샷 ``Last-Modified``) | 월 스냅샷 | 없음 |
+| ``kofia`` | ``MKT:KR`` ``kofia_credit_*``·``kofia_funds_*`` | 수신 | 이력(기준일) — 최근 7일 평일, ``--backfill`` | data.go.kr 서비스키 + 15094809 활용신청(자동승인) |
+| ``ksd_slb`` | features ``kr_slb_rank``·``kr_slb`` | 수신 | 순위 스냅샷(기준일) + 종목별 이력 | data.go.kr 서비스키 + 15157426 활용신청(자동승인) · ``--krx-isin`` = ``KRX_OPENAPI_KEY`` |
+
+| 항목 | 규칙 | 이유 |
+|---|---|---|
+| 판단 권한 | 0 — 분류·점수·추천 없음, 원문 칸 그대로(이름만 feature 칸 규칙으로) | 관측 먼저, 판단은 검증·승격 뒤 |
+| 판정 | 수집 시작 순간 한 번, 판정 못 한 종목 = 행 없음 + manifest ``unresolved_symbols``(상한 500줄 + 건수). 관계 간선은 노드가 미판정이어도 남는다(원천 식별자 이름공간 노드) | id 를 지어내지 않는다 · 이름 붙은 상대는 상장 여부와 무관한 자료 |
+| 결측 | 빈 칸 = MISSING 행 · 0 = 값 · 원천이 "기본값 0" 이라 밝힌 칸의 0 = DEGRADED · 값 없는 재무 사실 = 행 아님 | 0 과 결측을 섞지 않는다 |
+| 병합 | events = 같은 원천 식별 같은 payload 재관측, 다르면 revision · relations = 같은 논리 간선 같은 내용 재관측, 다르면 revision · fundamentals = 같은 논리 사실 같은 값 재관측, 나중 제출의 다른 값 = revision(앞선 공개가 뒤늦게 오면 사유만) · features = 첫 수신 | 커밋된 행은 고치지 않는다 |
+| 대량 | 관계 간선은 해(파티션)마다 청크로 커밋 · 같은 릴리스 재실행은 generation 계보(``stockcore.lake_generation_lineage``)만 보고 행을 읽지 않는다(``--force-merge`` 로 다시 병합) · N-PORT 조인은 SQLite 임시 파일 · zip 은 ``<state>/open_data/<원천>/`` 캐시 → 끝나면 지움 | 수십만~수백만 행을 dict 로 들지 않는다 |
+| 키 | 환경변수 **이름**만, 값은 오류·계보·manifest 에 없다(쿼리 키 원천은 호스트·경로만 문구) | |
+
+``relations.v1`` = 새 canonical 데이터셋(``rust/stock-domain`` ``relations_schema``·``validate_relation_row``·
+``relations_partition`` = ``lake/canonical/relations/source=<원천>/period=<YYYY>``, ``arrow.relations`` 계약 항목). 이 바인딩과
+``lake_generation_lineage`` 는 stock-py 재설치 뒤에야 설치본 ``stockcore`` 에 생긴다.
 
 ## symbol master 상장일 revision (DAT-24 선행)
 

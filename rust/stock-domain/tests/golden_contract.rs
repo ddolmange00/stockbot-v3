@@ -21,9 +21,9 @@ use stock_domain::quality::Quality;
 use stock_domain::scenario::ScenarioRevisionKind;
 use stock_domain::schema_status::SchemaStatus;
 
-/// The 46 ids `semantic_abi.v1.json` must carry as IMPLEMENTED
+/// The 47 ids `semantic_abi.v1.json` must carry as IMPLEMENTED
 /// (spec §8-1, §9-2.9, §10-1).
-const EXPECTED_IDS: [&str; 46] = [
+const EXPECTED_IDS: [&str; 47] = [
     "abi.v1",
     "arrow.bars",
     "arrow.candidates",
@@ -32,6 +32,7 @@ const EXPECTED_IDS: [&str; 46] = [
     "arrow.events",
     "arrow.features",
     "arrow.fundamentals",
+    "arrow.relations",
     "arrow.symbol_master",
     "candidate.fsm",
     "candidate.identity",

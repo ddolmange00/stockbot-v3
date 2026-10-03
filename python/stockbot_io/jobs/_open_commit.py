@@ -1,0 +1,246 @@
+"""오픈 데이터 수집 job 의 커밋 경로 — 파티션 하나 = 읽기 → 병합 → CAS 커밋 → gc (DAT-24).
+
+데이터셋마다 병합 규칙만 다르고(이벤트 = 같은 원천 식별의 payload 비교 · 간선 = 내용 비교 · 재무 = 논리 사실의 값 비교 ·
+feature = 첫 수신), 읽기·커밋·gc·계보는 같다. 행 dict 의 ``_rev`` 키(그 행을 만든 응답의 계보 한 줄)는 여기서 떼어
+파티션 계보로만 옮긴다 — 한 파티션의 generation 계보 = 기존 계보 + 이번에 그 파티션 행을 만든 응답들.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import stockcore
+
+from ..manifest import gc_grace_ns_of, run_partition_gc
+from ..normalize.events import merge_events
+from ..normalize.relations import merge_relations
+from .ingest_market_context import MAX_CONFLICT_LINES, merge_rows
+
+REV_KEY = "_rev"
+
+
+@dataclass
+class PartitionOutcome:
+    dataset: str
+    partition: str
+    rows: int
+    added: list[dict[str, Any]] = field(default_factory=list)
+    generation: int | None = None
+    notes: list[str] = field(default_factory=list)
+    gc: dict[str, Any] | None = None
+    revisions: list[str] = field(default_factory=list)
+
+
+def split_lineage(rows: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], set[str]]:
+    """행에서 ``_rev`` 를 떼어 (행, 계보) — lake 행 계약에 없는 키는 커밋되지 않는다."""
+    out: list[dict[str, Any]] = []
+    lineage: set[str] = set()
+    for row in rows:
+        clean = dict(row)
+        rev = clean.pop(REV_KEY, None)
+        if rev:
+            lineage.add(str(rev))
+        out.append(clean)
+    return out, lineage
+
+
+# ── 병합 규칙 ───────────────────────────────────────────────────────────────
+
+
+def merge_event_rows(existing, rows):
+    merged = merge_events(existing, rows)
+    notes = []
+    if merged.reobserved:
+        notes.append(f"재관측 {merged.reobserved}건 — 같은 payload, 첫 수신 유지")
+    if merged.revised:
+        notes.append(f"정정 revision {len(merged.revised)}건")
+    return merged.snapshot, merged.added, notes
+
+
+def merge_relation_rows(existing, rows):
+    merged = merge_relations(existing, rows)
+    notes = []
+    if merged.reobserved:
+        notes.append(f"재관측 간선 {merged.reobserved}건 — 같은 내용, 첫 수신 유지")
+    if merged.revised:
+        notes.append(f"재진술 revision {merged.revised}건(가중치·attrs·판정 노드가 바뀜)")
+    return merged.snapshot, merged.added, notes
+
+
+FUNDAMENTALS_LOGICAL = (
+    "instrument_id",
+    "source_id",
+    "metric_id",
+    "fiscal_start",
+    "fiscal_end",
+    "fiscal_kind",
+    "unit",
+)
+FUNDAMENTALS_VALUE = ("value_raw", "value_scale", "currency")
+
+
+def fundamentals_fact_id(row: Mapping[str, Any]) -> str:
+    """불변 행 id = 논리 사실 + 제출 + revision 의 해시(`dart_fundamentals.fact_id` 와 같은 모양)."""
+    identity = {key: row[key] for key in FUNDAMENTALS_LOGICAL}
+    for key in ("source_filing_id", "source_metric_id", "source_revision", "revision"):
+        identity[key] = row[key]
+    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return f"{row['source_id']}:fact:{hashlib.sha256(encoded.encode('utf-8')).hexdigest()}"
+
+
+def merge_fundamental_rows(existing, rows):
+    """as-filed 이력: 같은 논리 사실의 같은 값 = 재관측(첫 제출 유지), 다른 값 = 다음 revision(나중 제출이 정정).
+
+    이미 더 늦게 공개된 revision 이 있는데 더 이른 제출이 뒤늦게 오면(오래된 분기를 나중에 채움) 쓰지 않고 사유만 —
+    revision 순서가 공개 순서와 어긋나면 PIT 재생이 정정 전 값을 정정 뒤 값으로 읽는다.
+    """
+    merged = [dict(row) for row in existing]
+    latest: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in merged:
+        key = tuple(row[c] for c in FUNDAMENTALS_LOGICAL)
+        if key not in latest or row["revision"] > latest[key]["revision"]:
+            latest[key] = row
+    added: list[dict[str, Any]] = []
+    reobserved = revised = held = 0
+    ordered = sorted(
+        rows,
+        key=lambda r: (r["available_at_ns"] or 0, r["available_date"] or "", r["source_filing_id"]),
+    )
+    for source in ordered:
+        key = tuple(source[c] for c in FUNDAMENTALS_LOGICAL)
+        previous = latest.get(key)
+        row = dict(source)
+        if previous is not None:
+            if all(previous[c] == row[c] for c in FUNDAMENTALS_VALUE):
+                reobserved += 1
+                continue
+            if (row["available_at_ns"] or 0) < (previous["available_at_ns"] or 0):
+                held += 1
+                continue
+            row["revision"] = int(previous["revision"]) + 1
+            row["supersedes"] = previous["fact_id"]
+            revised += 1
+        row["fact_id"] = fundamentals_fact_id(row)
+        merged.append(row)
+        added.append(row)
+        latest[key] = row
+    merged.sort(
+        key=lambda r: (
+            r["instrument_id"],
+            r["fiscal_end"],
+            r["metric_id"],
+            r["revision"],
+            r["fact_id"],
+        )
+    )
+    notes = []
+    if reobserved:
+        notes.append(f"재관측 사실 {reobserved}건 — 같은 값, 첫 제출 유지")
+    if revised:
+        notes.append(f"as-filed 정정 revision {revised}건(나중 제출의 다른 값)")
+    if held:
+        notes.append(f"더 이른 제출이 뒤늦게 옴 {held}건 — revision 순서를 지키려 쓰지 않음")
+    return merged, added, notes
+
+
+def merge_feature_rows(existing, rows):
+    snapshot, added, reobserved, conflicts = merge_rows(existing, rows)
+    snapshot.sort(key=lambda r: (r["instrument_id"], r["feature_id"], int(r["ts_ns"])))
+    notes = []
+    if reobserved:
+        notes.append(f"재관측 {reobserved}행 — 같은 값, 첫 수신 유지")
+    notes.extend(conflicts[:MAX_CONFLICT_LINES])
+    if len(conflicts) > MAX_CONFLICT_LINES:
+        notes.append(f"충돌 {len(conflicts) - MAX_CONFLICT_LINES}행 더 — 첫 수신 유지")
+    return snapshot, added, notes
+
+
+MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
+    "events": merge_event_rows,
+    "relations": merge_relation_rows,
+    "fundamentals": merge_fundamental_rows,
+    "features": merge_feature_rows,
+}
+
+
+# ── 파티션 하나 ─────────────────────────────────────────────────────────────
+
+
+def commit_partition(
+    lake_root: Path,
+    dataset: str,
+    partition: str,
+    rows: list[dict[str, Any]],
+    *,
+    writer_id: str,
+    dry_run: bool,
+    gc_args: Any,
+    now_ns: Callable[[], int],
+    label: str,
+) -> PartitionOutcome:
+    """읽기 → 병합 → (dry-run 이 아니면) 커밋 → gc. lake 쪽 실패는 ``RuntimeError``/``ValueError``/``OSError``."""
+    clean, lineage = split_lineage(rows)
+    outcome = PartitionOutcome(dataset, partition, len(clean), revisions=sorted(lineage))
+    current = stockcore.lake_current_generation(str(lake_root), dataset, partition)
+    existing: list[dict[str, Any]] = []
+    committed_revisions: list[str] = []
+    if current is not None:
+        if dataset == "features":
+            read = stockcore.lake_read_features(str(lake_root), partition)
+        else:
+            read = stockcore.lake_read_rows(str(lake_root), dataset, partition)
+        if read["quarantined"] or read["generation"] != current:
+            raise RuntimeError(
+                f"{partition}: 격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다"
+            )
+        existing = read["rows"]
+        committed_revisions = list(read["source_revisions"])
+    snapshot, added, notes = MERGES[dataset](existing, clean)
+    outcome.added = added
+    outcome.notes = notes
+    if dry_run or not added:
+        return outcome
+    common = {
+        "writer_id": writer_id,
+        "source_revisions": sorted(lineage | set(committed_revisions)),
+        "expected_prev": current or 0,
+    }
+    if dataset == "features":
+        result = stockcore.lake_commit_features(str(lake_root), partition, snapshot, **common)
+    else:
+        result = stockcore.lake_commit_rows(str(lake_root), dataset, partition, snapshot, **common)
+    outcome.generation = int(result["generation"])
+    if not getattr(gc_args, "no_gc", False):
+        outcome.gc = run_partition_gc(
+            lake_root,
+            dataset,
+            partition,
+            label=label,
+            grace_ns=gc_grace_ns_of(gc_args.gc_grace_hours),
+            now_ns=now_ns(),
+            pin_registry=Path(gc_args.pin_registry) if gc_args.pin_registry else None,
+            pin_evidence=Path(gc_args.pin_evidence) if gc_args.pin_evidence else None,
+            pin_binding_sha256=gc_args.pin_binding_sha256,
+            pin_authority_db=Path(gc_args.pin_authority_db) if gc_args.pin_authority_db else None,
+        )
+    return outcome
+
+
+__all__ = [
+    "FUNDAMENTALS_LOGICAL",
+    "MERGES",
+    "REV_KEY",
+    "PartitionOutcome",
+    "commit_partition",
+    "fundamentals_fact_id",
+    "merge_event_rows",
+    "merge_feature_rows",
+    "merge_fundamental_rows",
+    "merge_relation_rows",
+    "split_lineage",
+]

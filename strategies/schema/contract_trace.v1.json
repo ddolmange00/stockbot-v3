@@ -1128,6 +1128,39 @@
         "golden_canonical",
         "golden_arrow_lake"
       ]
+    },
+    {
+      "id": "arrow.relations",
+      "source": "ARCH",
+      "section": "§2-c",
+      "quote": "`relation`(CUSTOMER·SUPPLIER·PARTNER·COMPETITOR·STAKE·OTHER)",
+      "status": "IMPLEMENTED",
+      "symbols": [
+        {
+          "file": "src/arrow_schema.rs",
+          "pattern": "pub fn relations_schema"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub fn validate_relation_row"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub fn validate_relations_batch"
+        },
+        {
+          "file": "src/canonical.rs",
+          "pattern": "pub enum RelationKind"
+        },
+        {
+          "file": "src/lake.rs",
+          "pattern": "pub fn relations_partition"
+        }
+      ],
+      "tests": [
+        "golden_relations",
+        "golden_arrow_lake"
+      ]
     }
   ]
 }

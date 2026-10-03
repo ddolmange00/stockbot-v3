@@ -1,0 +1,379 @@
+"""DAT-24 US 공시·관계 원천(관측 전용) — SEC FSDS(as-filed 재무) · SEC N-PORT(보유) · Hoberg-Phillips TNIC/VTNIC · Sampoq 공급망.
+
+오프라인 모의 zip·CSV(칸 = SEC readme · HP readme · Sampoq 데이터 카드 표기). 보는 것:
+① FSDS: ``accepted`` 를 미 동부로 읽은 정확한 가용 시각 · 자기 기간 사실만 · 연결 실체·표준 태그·차원 없음 · 정정판의 다른 값 =
+  revision(원래 값 보존) · 같은 값 = 재관측 ② N-PORT: 같은 (시리즈, 보고일)의 정정판만 · 판정된 펀드의 보유 = STAKE 간선 ·
+  발행 종목 집계 · 가용 = 데이터셋 Last-Modified ③ HP: 마지막 해만(기본) · 자기 줄 버림 · 크로스워크로만 판정 · 같은 릴리스
+  재실행 = 행을 읽지 않는 재관측 · VTNIC 상위 K ④ Sampoq: 제출자 관점 방향 · 미해석 상대는 이름 노드 · DEGRADED.
+``relations.v1`` 바인딩(``stockcore.relations_partition``)이 없는 stockcore 는 건너뛴다(통합 때 stock-py 재설치).
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
+import httpx
+import pytest
+
+from ._open_data_harness import (
+    Router,
+    generation,
+    manifests,
+    ns,
+    require_relations_binding,
+    rows,
+    run,
+    tsv,
+    zip_bytes,
+)
+from ._open_data_harness import resolver as resolver
+
+pytestmark = pytest.mark.usefixtures("resolver")
+NY = ZoneInfo("America/New_York")
+RUN = ns(datetime(2026, 10, 6, 3, 0, tzinfo=UTC))
+SEC_ENV = {"SEC_USER_AGENT": "stockbot-test ops@example.invalid"}
+TICKERS = {
+    "0": {"cik_str": 320193, "ticker": "AAPL", "title": "Apple Inc."},
+    "1": {"cik_str": 1045810, "ticker": "NVDA", "title": "NVIDIA"},
+    "2": {"cik_str": 999, "ticker": "ZZZQ", "title": "Unknown"},
+}
+
+
+@pytest.fixture(autouse=True)
+def _binding():
+    require_relations_binding()
+
+
+# ── SEC FSDS ─────────────────────────────────────────────────────────────
+
+SUB_HEADER = ["adsh", "cik", "name", "form", "period", "fy", "fp", "filed", "accepted", "prevrpt"]
+NUM_HEADER = [
+    "adsh",
+    "tag",
+    "version",
+    "coreg",
+    "ddate",
+    "qtrs",
+    "uom",
+    "segments",
+    "value",
+    "footnote",
+]
+ORIGINAL = "0000320193-26-000010"
+AMENDED = "0000320193-26-000020"
+
+
+def fsds_zip(*, amended: bool) -> bytes:
+    subs = [
+        [ORIGINAL, "320193", "Apple Inc.", "10-Q", "20260630", "2026", "Q3", "20260801", "2026-08-01 16:05:12.0", "1"],
+        ["0001045810-26-000001", "1045810", "NVIDIA", "8-K", "20260630", "2026", "Q2", "20260801", "2026-08-01 08:00:00.0", "0"],
+    ]  # fmt: skip
+    nums = [
+        [ORIGINAL, "Revenues", "us-gaap/2025", "", "20260630", "1", "USD", "", "94036000000.0000", ""],
+        [ORIGINAL, "Revenues", "us-gaap/2025", "", "20250630", "1", "USD", "", "85000000000.0000", ""],
+        [ORIGINAL, "Revenues", "us-gaap/2025", "", "20260630", "3", "USD", "", "290000000000.0000", ""],
+        [ORIGINAL, "Assets", "us-gaap/2025", "", "20260630", "0", "USD", "", "350000000000.0000", ""],
+        [ORIGINAL, "EarningsPerShareBasic", "us-gaap/2025", "", "20260630", "1", "USD/shares", "", "1.4000", ""],
+        [ORIGINAL, "Revenues", "us-gaap/2025", "AppleSub", "20260630", "1", "USD", "", "1.0000", ""],
+        [ORIGINAL, "CustomThing", ORIGINAL, "", "20260630", "1", "USD", "", "5.0000", ""],
+        [ORIGINAL, "Revenues", "us-gaap/2025", "", "20260630", "1", "USD", "BusinessSegments=Services;", "2.0000", ""],
+        [ORIGINAL, "GrossProfit", "us-gaap/2025", "", "20260630", "1", "USD", "", "", ""],
+    ]  # fmt: skip
+    if amended:
+        subs.append([AMENDED, "320193", "Apple Inc.", "10-Q/A", "20260630", "2026", "Q3", "20260910", "2026-09-10 08:00:00.0", "0"])  # fmt: skip
+        nums += [
+            [AMENDED, "Revenues", "us-gaap/2025", "", "20260630", "1", "USD", "", "94100000000.0000", ""],
+            [AMENDED, "Assets", "us-gaap/2025", "", "20260630", "0", "USD", "", "350000000000.0000", ""],
+        ]  # fmt: skip
+    return zip_bytes({"sub.txt": tsv(SUB_HEADER, subs), "num.txt": tsv(NUM_HEADER, nums)})
+
+
+def fsds_router(*, amended: bool) -> Router:
+    return Router({
+        "www.sec.gov/files/company_tickers.json": TICKERS,
+        "www.sec.gov/files/dera/data/financial-statement-data-sets/2026q3.zip": fsds_zip(amended=amended),
+    })  # fmt: skip
+
+
+def test_fsds_keeps_as_filed_values_with_the_acceptance_instant(tmp_path):
+    args = ("--source", "sec_fsds", "--period", "2026q3")
+    assert run(tmp_path, fsds_router(amended=False), *args, now=RUN, environ=SEC_ENV) == 0
+    facts = rows(tmp_path, "fundamentals", "market=US/period=2026")
+    by_metric = {(f["metric_id"], f["revision"]): f for f in facts}
+    assert set(by_metric) == {
+        ("us-gaap:Revenues", 0),
+        ("us-gaap:Assets", 0),
+        ("us-gaap:EarningsPerShareBasic", 0),
+    }
+    revenue = by_metric[("us-gaap:Revenues", 0)]
+    accepted = ns(datetime(2026, 8, 1, 16, 5, 12, tzinfo=NY))  # 16:05:12 EDT = 20:05:12Z
+    assert revenue["available_at_ns"] == accepted and revenue["availability_policy"] == "EXACT"
+    assert (revenue["value_raw"], revenue["value_scale"], revenue["unit"], revenue["currency"]) == (
+        94036000000,
+        0,
+        "USD",
+        "USD",
+    )
+    assert (revenue["fiscal_kind"], revenue["fiscal_start"], revenue["fiscal_end"]) == (
+        "Q",
+        None,
+        "2026-06-30",
+    )
+    assert (revenue["source_filing_id"], revenue["source_form"], revenue["source_fp"]) == (
+        ORIGINAL,
+        "10-Q",
+        "Q3",
+    )
+    assert by_metric[("us-gaap:Assets", 0)]["fiscal_kind"] == "Q"  # 시점 사실 = 제출 fp(Q3)
+    eps = by_metric[("us-gaap:EarningsPerShareBasic", 0)]
+    assert (eps["value_raw"], eps["value_scale"], eps["currency"]) == (14, 1, None)
+    lines = [line for m in manifests(tmp_path) for line in m["skipped"]]
+    for label in ("공동 등록인 사실 1건", "회사 고유 태그 1건", "차원(세그먼트) 사실 1건", "비교 기간 1건",
+                  "fundamentals 에 없는 기간(9개월 등) 1건", "값·기간 없음 1건", "정기 보고서"):  # fmt: skip
+        assert any(label in line for line in lines), label
+    assert not list((tmp_path / "state" / "open_data" / "sec_fsds").glob("*.zip"))  # 캐시 정리
+
+    # 같은 데이터셋 재실행 = 재관측(새 generation 없음).
+    assert run(tmp_path, fsds_router(amended=False), *args, now=RUN + 60, environ=SEC_ENV) == 0
+    assert generation(tmp_path, "fundamentals", "market=US/period=2026") == 1
+    # 정정판(10-Q/A)의 다른 매출 = revision 1(원래 값 남음), 같은 자산 = 재관측.
+    assert run(tmp_path, fsds_router(amended=True), *args, now=RUN + 120, environ=SEC_ENV) == 0
+    facts = rows(tmp_path, "fundamentals", "market=US/period=2026")
+    revenues = sorted(
+        (f["revision"], f["value_raw"], f["source_filing_id"])
+        for f in facts
+        if f["metric_id"] == "us-gaap:Revenues"
+    )
+    assert revenues == [(0, 94036000000, ORIGINAL), (1, 94100000000, AMENDED)]
+    assert sum(f["metric_id"] == "us-gaap:Assets" for f in facts) == 1
+
+
+def test_fsds_needs_the_sec_user_agent(tmp_path, capsys):
+    assert (
+        run(
+            tmp_path,
+            fsds_router(amended=False),
+            "--source",
+            "sec_fsds",
+            "--period",
+            "2026q3",
+            now=RUN,
+        )
+        == 2
+    )
+    assert "User-Agent" in capsys.readouterr().err
+
+
+# ── SEC N-PORT ───────────────────────────────────────────────────────────
+
+LOSER, WINNER, MUTUAL = "0000000001-26-000001", "0000000001-26-000002", "0000000002-26-000001"
+HOLD_HEADER = ["ACCESSION_NUMBER", "HOLDING_ID", "ISSUER_NAME", "ISSUER_LEI", "ISSUER_TITLE", "ISSUER_CUSIP",
+               "BALANCE", "UNIT", "CURRENCY_CODE", "CURRENCY_VALUE", "PERCENTAGE", "PAYOFF_PROFILE", "ASSET_CAT",
+               "ISSUER_TYPE", "INVESTMENT_COUNTRY"]  # fmt: skip
+
+
+def nport_zip() -> bytes:
+    return zip_bytes({
+        "SUBMISSION.tsv": tsv(
+            ["ACCESSION_NUMBER", "FILING_DATE", "SUB_TYPE", "REPORT_ENDING_PERIOD", "REPORT_DATE", "IS_LAST_FILING"],
+            [[LOSER, "2026-08-20", "NPORT-P", "2026-12-31", "2026-06-30", "N"],
+             [WINNER, "2026-08-25", "NPORT-P/A", "2026-12-31", "2026-06-30", "N"],
+             [MUTUAL, "2026-08-21", "NPORT-P", "2026-12-31", "2026-06-30", "N"]],
+        ),
+        "REGISTRANT.tsv": tsv(["ACCESSION_NUMBER", "CIK", "REGISTRANT_NAME"],
+                              [[LOSER, "1", "SPDR Trust"], [WINNER, "1", "SPDR Trust"], [MUTUAL, "2", "Vanguard"]]),
+        "FUND_REPORTED_INFO.tsv": tsv(
+            ["ACCESSION_NUMBER", "SERIES_NAME", "SERIES_ID", "NET_ASSETS"],
+            [[LOSER, "SPDR S&P 500", "S000002277", "1"], [WINNER, "SPDR S&P 500", "S000002277", "1"],
+             [MUTUAL, "500 Index", "S000009999", "1"]],
+        ),
+        "FUND_REPORTED_HOLDING.tsv": tsv(HOLD_HEADER, [
+            [LOSER, "1", "Apple Inc", "", "Common", "037833100", "1000", "NS", "USD", "230000", "7.0", "Long", "EC", "CORP", "US"],
+            [WINNER, "11", "Apple Inc", "", "Common", "037833100", "1100", "NS", "USD", "253000", "7.1", "Long", "EC", "CORP", "US"],
+            [WINNER, "12", "US Treasury", "", "Note", "912828XX0", "1000000", "PA", "USD", "990000", "30.0", "Long", "DBT", "UST", "US"],
+            [MUTUAL, "21", "Apple Inc", "", "Common", "037833100", "500", "NS", "USD", "115000", "0.5", "Long", "EC", "CORP", "US"],
+        ]),
+        "IDENTIFIERS.tsv": tsv(["HOLDING_ID", "IDENTIFIERS_ID", "IDENTIFIER_ISIN", "IDENTIFIER_TICKER"],
+                               [["1", "1", "US0378331005", "AAPL"], ["11", "2", "US0378331005", "AAPL"],
+                                ["21", "3", "US0378331005", "aapl "]]),
+    })  # fmt: skip
+
+
+def test_nport_edges_for_resolved_funds_and_issuer_aggregates(tmp_path):
+    lm = "Wed, 30 Sep 2026 12:00:00 GMT"
+    router = Router({
+        "www.sec.gov/files/company_tickers_mf.json": {
+            "fields": ["cik", "seriesId", "classId", "symbol"],
+            "data": [[1, "S000002277", "C000006098", "SPY"], [2, "S000009999", "C000000001", "VFIAX"]],
+        },
+        "www.sec.gov/files/dera/data/form-n-port-data-sets/2026q3_nport.zip":
+            httpx.Response(200, content=nport_zip(), headers={"Last-Modified": lm}),
+    })  # fmt: skip
+    assert (
+        run(
+            tmp_path,
+            router,
+            "--source",
+            "sec_nport",
+            "--period",
+            "2026q3",
+            now=RUN,
+            environ=SEC_ENV,
+        )
+        == 0
+    )
+    published = ns(datetime(2026, 9, 30, 12, 0, tzinfo=UTC))
+    edges = rows(tmp_path, "relations", "source=sec_nport/period=2026")
+    got = {e["source_edge_id"]: e for e in edges}
+    assert set(got) == {f"{WINNER}:11", f"{WINNER}:12"}  # 정정판만 · 판정된 펀드(SPY)만
+    apple = got[f"{WINNER}:11"]
+    assert (apple["relation_kind"], apple["src_node"], apple["src_instrument_id"]) == (
+        "STAKE",
+        "nport_series:S000002277",
+        "US-000000018",
+    )
+    assert (apple["dst_node"], apple["dst_instrument_id"]) == ("cusip:037833100", "US-000000015")
+    assert (apple["weight_raw"], apple["weight_scale"], apple["period"]) == (71, 1, "2026-06-30")
+    assert apple["available_at_ns"] == published
+    treasury = got[f"{WINNER}:12"]
+    assert (treasury["dst_node"], treasury["dst_instrument_id"]) == ("cusip:912828XX0", None)
+    agg = {
+        r["feature_id"]: r
+        for r in rows(
+            tmp_path, "features", "market=US/scope=INSTRUMENT/set=us_nport/period=2026-06"
+        )
+    }
+    assert agg["us_nport__fund_holders"]["value_raw"] == 2  # SPY 정정판 + VFIAX(앞선 제출은 빠짐)
+    assert agg["us_nport__balance_shares_sum"]["value_raw"] == 1600
+    assert agg["us_nport__value_sum"]["value_raw"] == 368000
+    assert agg["us_nport__value_sum"]["ts_ns"] == ns(datetime(2026, 6, 30, 16, 0, tzinfo=NY))
+    lines = [line for m in manifests(tmp_path) for line in m["skipped"]]
+    assert any("앞선 제출 1건" in line for line in lines)
+    assert not list((tmp_path / "state" / "open_data" / "sec_nport").iterdir())  # zip·SQLite 정리
+
+
+# ── Hoberg-Phillips ──────────────────────────────────────────────────────
+
+TNIC = (
+    "year\tgvkey1\tgvkey2\tscore\n2022\t001690\t012141\t0.0812\n2023\t001690\t012141\t0.0900\n"
+    "2023\t012141\t001690\t0.0900\n2023\t001690\t001690\t1.0\n2023\t001690\t099999\t0.0100\n"
+)
+LM = "Tue, 01 Sep 2026 00:00:00 GMT"
+
+
+def hp_router(name: str, text: str) -> Router:
+    host = {
+        "tnic3_data.zip": "hobergphillips.tuck.dartmouth.edu/idata/tnic3_data.zip",
+        "VertNetwork_10gran.zip": "faculty.marshall.usc.edu/Gerard-Hoberg/FresardHobergPhillipsDataSite/idata/VertNetwork_10gran.zip",
+    }[name]  # fmt: skip
+    return Router(
+        {
+            host: httpx.Response(
+                200, content=zip_bytes({"data.txt": text}), headers={"Last-Modified": LM}
+            )
+        }
+    )
+
+
+def test_tnic3_latest_year_crosswalk_and_known_release(tmp_path):
+    crosswalk = tmp_path / "gvkey.csv"
+    crosswalk.write_text("gvkey,ticker\n1690,AAPL\n12141,MSFT\n", encoding="utf-8")
+    args = ("--source", "hp_tnic3", "--gvkey-map", str(crosswalk))
+    assert run(tmp_path, hp_router("tnic3_data.zip", TNIC), *args, now=RUN) == 0
+    assert (
+        generation(tmp_path, "relations", "source=hp_tnic3/period=2022") is None
+    )  # 기본 = 마지막 해만
+    edges = {
+        e["source_edge_id"]: e for e in rows(tmp_path, "relations", "source=hp_tnic3/period=2023")
+    }
+    assert set(edges) == {
+        "2023:001690:012141",
+        "2023:012141:001690",
+        "2023:001690:099999",
+    }  # 자기 줄 없음
+    first = edges["2023:001690:012141"]
+    assert (first["relation_kind"], first["source_relation_kind"]) == ("COMPETITOR", "TNIC3")
+    assert (first["src_instrument_id"], first["dst_instrument_id"]) == (
+        "US-000000015",
+        "US-000000017",
+    )
+    assert (first["weight_raw"], first["weight_scale"]) == (9, 2)
+    assert edges["2023:001690:099999"]["dst_instrument_id"] is None
+    assert first["available_at_ns"] == ns(datetime(2026, 9, 1, tzinfo=UTC))
+    # 같은 릴리스 재실행 = 계보만 보고 재관측(행을 읽지 않는다).
+    assert run(tmp_path, hp_router("tnic3_data.zip", TNIC), *args, now=RUN + 60) == 0
+    assert generation(tmp_path, "relations", "source=hp_tnic3/period=2023") == 1
+    assert any("같은 릴리스" in line for m in manifests(tmp_path) for line in m["skipped"])
+    # 모든 해: --min-year.
+    assert (
+        run(tmp_path, hp_router("tnic3_data.zip", TNIC), *args, "--min-year", "2022", now=RUN + 120)
+        == 0
+    )
+    assert generation(tmp_path, "relations", "source=hp_tnic3/period=2022") == 1
+
+
+def test_vtnic_is_directional_other_and_cut_to_the_top_k(tmp_path):
+    text = "gvkey1 gvkey2 vertscore year\n1690 12141 0.5 2021\n1690 99999 0.9 2021\n12141 1690 0.2 2021\n"
+    assert run(tmp_path, hp_router("VertNetwork_10gran.zip", text), "--source", "hp_vtnic10", "--top-k", "1",
+               now=RUN) == 0  # fmt: skip
+    edges = {
+        e["source_edge_id"]: e for e in rows(tmp_path, "relations", "source=hp_vtnic10/period=2021")
+    }
+    assert set(edges) == {"2021:001690:099999", "2021:012141:001690"}
+    edge = edges["2021:001690:099999"]
+    assert (edge["relation_kind"], edge["source_relation_kind"]) == (
+        "OTHER",
+        "VTNIC_UPSTREAM_POTENTIAL",
+    )
+    assert edge["src_instrument_id"] is None  # 크로스워크 없음 = 미판정 노드(간선은 남는다)
+    assert any("상위 1 간선만" in line for m in manifests(tmp_path) for line in m["skipped"])
+
+
+# ── Sampoq ───────────────────────────────────────────────────────────────
+
+SAMPOQ_CSV = (
+    "source_ticker,source_cik,source_name,relation_type,related_name,related_ticker,filing_date,filing_accession,collected_at\n"
+    "AAPL,0000320193,Apple Inc.,supplier,Hon Hai Precision,2317,2025-10-31,0000320193-25-000079,2026-08-15T10:00:00Z\n"
+    "NVDA,0001045810,NVIDIA,customer,Microsoft,MSFT,2026-02-25,0001045810-26-000010,2026-08-20T10:00:00Z\n"
+    ",0000000123,Private Co,customer,Someone,,2026-01-15,0000000123-26-000001,2026-09-02T10:00:00Z\n"
+    "AAPL,0000320193,Apple Inc.,partner,X,,2025-10-31,0000320193-25-000079,2026-08-15T10:00:00Z\n"
+)  # fmt: skip
+
+
+def test_sampoq_supply_chain_edges(tmp_path):
+    router = Router({
+        "huggingface.co/api/datasets/SAMPOQ/supply-chain-10k": {"siblings": [
+            {"rfilename": "README.md"}, {"rfilename": "sampoq-supply-chain-2026-07-31.csv"},
+            {"rfilename": "sampoq-supply-chain-2026-08-31.csv"}]},
+        "huggingface.co/datasets/SAMPOQ/supply-chain-10k/resolve/main/sampoq-supply-chain-2026-08-31.csv":
+            httpx.Response(200, content=SAMPOQ_CSV.encode(), headers={"Last-Modified": "Mon, 31 Aug 2026 00:00:00 GMT"}),
+    })  # fmt: skip
+    assert run(tmp_path, router, "--source", "sampoq_sc", now=RUN) == 0
+    old = rows(tmp_path, "relations", "source=sampoq_sc/period=2025")
+    assert len(old) == 1
+    hon_hai = old[0]
+    assert (hon_hai["relation_kind"], hon_hai["src_node"], hon_hai["src_instrument_id"]) == (
+        "SUPPLIER",
+        "cik:0000320193",
+        "US-000000015",
+    )
+    assert (hon_hai["dst_node"], hon_hai["dst_instrument_id"], hon_hai["quality"]) == (
+        "sampoq_ticker:2317",
+        None,
+        "DEGRADED",
+    )
+    assert hon_hai["available_at_ns"] == ns(datetime(2026, 8, 31, tzinfo=UTC))
+    assert "Sampoq" in json.loads(hon_hai["attrs_json"])["attribution"]
+    new = {e["src_node"]: e for e in rows(tmp_path, "relations", "source=sampoq_sc/period=2026")}
+    nvda = new["cik:0001045810"]
+    assert (nvda["relation_kind"], nvda["dst_instrument_id"]) == ("CUSTOMER", "US-000000017")
+    private = new["cik:0000000123"]
+    assert private["src_instrument_id"] is None and private["dst_node"] == "name:Someone"
+    assert private["available_at_ns"] == ns(
+        datetime(2026, 9, 2, 10, 0, tzinfo=UTC)
+    )  # collected_at 가 더 늦다
+    assert any(
+        "필수 칸" in line and "1개" in line for m in manifests(tmp_path) for line in m["skipped"]
+    )

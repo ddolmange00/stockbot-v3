@@ -39,6 +39,10 @@ _JOB_IMPORTS = {
     "market_context": ("stockbot_io.jobs.ingest_market_context",),
     "kr_events": ("stockbot_io.jobs.ingest_kr_events",),
     "symbol_features": ("stockbot_io.jobs.ingest_symbol_features",),
+    "open_data": (
+        "stockbot_io.jobs.ingest_open_data",
+        "stockbot.markets.us.sources.alpha_vantage",
+    ),
     "owner_requests": (),
     "data_completeness": (),
     "analysis_requests": ("stockbot.shared.paths",),
@@ -414,6 +418,74 @@ def test_symbol_features_hands_the_collector_only_the_quote_names(in_process, ph
     assert ("--universe" in argv) == universe and argv[-1] == "--commit"
     assert sorted(environ) == ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL",
                                "KIS_QUOTE_ENV"]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("phase", "env_values", "expected_names", "expected_flags"),
+    [
+        ("us_trackers", None, [], []),
+        ("us_cboe", None, [], []),
+        ("kr_kofia", {"CUSTOMS_API_KEY": "portal", "KIS_APP_KEY": "main", "TOSS_KEY": "t"},
+         ["CUSTOMS_API_KEY"], ["--api-key-env", "CUSTOMS_API_KEY"]),
+        ("kr_ksd_slb", {"DATA_GO_KR_API_KEY": "portal", "CUSTOMS_API_KEY": "old", "KRX_OPENAPI_KEY": "k"},
+         ["CUSTOMS_API_KEY", "DATA_GO_KR_API_KEY", "KRX_OPENAPI_KEY"],
+         ["--api-key-env", "DATA_GO_KR_API_KEY", "--krx-isin"]),
+        ("us_fsds", {"SEC_USER_AGENT": "ops x@example.invalid", "KIS_ACCOUNT_NO": "1"},
+         ["SEC_USER_AGENT"], ["--period", "2026q2"]),
+    ],
+)
+def test_open_data_hands_each_source_only_its_names(in_process, phase, env_values, expected_names, expected_flags):
+    module = _load("open_data")
+    argv = ["--phase", phase, "--cwd", str(in_process), "--state-dir", str(in_process / "state")]
+    if env_values is not None:
+        argv += ["--env-file", str(_env_file(in_process / "trade.env", env_values))]
+    if phase == "us_fsds":
+        argv += ["--period", "2026q2"]
+    calls: list = []
+    assert module.main(argv, collector=_collector(calls)) == 0
+    [(collector_argv, environ)] = calls
+    assert collector_argv[:2] == ["--source", module.PHASES[phase][0][0]]
+    assert collector_argv[collector_argv.index("--canonical-root") + 1] == "data/lake/canonical"
+    assert collector_argv[collector_argv.index("--features-root") + 1] == "data/lake/features"
+    assert collector_argv[-1] == "--commit"
+    for flag in expected_flags:
+        assert flag in collector_argv
+    assert sorted(environ) == expected_names
+
+
+def test_open_data_av_phase_orders_holdings_first_and_uses_the_existing_ledger(in_process):
+    module = _load("open_data")
+    state, us_state = in_process / "state", in_process / "us_state"
+    state.mkdir()
+    us_state.mkdir()
+    (state / "external_broker_snapshot.json").write_text(
+        json.dumps({"positions": [{"symbol": "MSFT", "market": "US"}, {"symbol": "005930", "market": "KR"}]}),
+        encoding="utf-8",
+    )
+    env = _env_file(in_process / "trade.env", {"ALPHA_VANTAGE_API_KEY": "av-secret"})
+    seen: list = []
+
+    def collector(argv, *, environ, ledger):
+        seen.append((list(argv), dict(environ), ledger))
+        allowed, _ = ledger.reserve("EARNINGS_ESTIMATES")
+        ledger.settle("EARNINGS_ESTIMATES", "OK")
+        assert allowed
+        return 0
+
+    code = module.main(
+        ["--phase", "us_av_est", "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(state), "--us-state-dir", str(us_state), "--av-daily-cap", "3"],
+        collector=collector,
+    )  # fmt: skip
+    assert code == 0
+    [(argv, environ, _ledger)] = seen
+    symbols = argv[argv.index("--symbols") + 1].split(",")
+    assert symbols[0] == "MSFT" and "005930" not in symbols and "AAPL" in symbols  # 보유 → … → 유니버스
+    assert sorted(environ) == ["ALPHA_VANTAGE_API_KEY"]
+    budget = json.loads((us_state / "alpha_vantage_budget.json").read_text(encoding="utf-8"))
+    assert budget["used"] == 1 and budget["cap"] == 3
+    assert budget["calls"][-1] == {**budget["calls"][-1], "function": "EARNINGS_ESTIMATES", "outcome": "OK"}
+    assert "av-secret" not in json.dumps(budget)
 
 
 def test_kr_events_logs_why_the_collector_failed(in_process):

@@ -4,7 +4,8 @@
 use arrow::datatypes::{DataType, Schema};
 use stock_domain::arrow_schema::{
     Timeframe, bars_schema, bars_schema_v2, candidates_schema, corporate_actions_schema,
-    decisions_schema, events_schema, features_schema, fundamentals_schema, symbol_master_schema,
+    decisions_schema, events_schema, features_schema, fundamentals_schema, relations_schema,
+    symbol_master_schema,
 };
 use stock_domain::error::DomainError;
 use stock_domain::lake;
@@ -333,6 +334,40 @@ fn corporate_actions_schema_snapshot() {
     );
 }
 
+/// Relationship edges (DAT-24). The weight is an exact decimal pair like every
+/// canonical number, the projection carries its digest, and the two instrument
+/// columns are nullable because an unresolved counterparty is still an edge.
+#[test]
+fn relations_schema_snapshot() {
+    assert_eq!(
+        snapshot(&relations_schema()),
+        vec![
+            ("edge_id".into(), DataType::Utf8, false),
+            ("source_id".into(), DataType::Utf8, false),
+            ("source_edge_id".into(), DataType::Utf8, false),
+            ("relation_kind".into(), DataType::Utf8, false),
+            ("source_relation_kind".into(), DataType::Utf8, true),
+            ("src_node".into(), DataType::Utf8, false),
+            ("src_instrument_id".into(), DataType::Utf8, true),
+            ("dst_node".into(), DataType::Utf8, false),
+            ("dst_instrument_id".into(), DataType::Utf8, true),
+            ("period".into(), DataType::Utf8, false),
+            ("weight_raw".into(), DataType::Int64, true),
+            ("weight_scale".into(), DataType::UInt8, true),
+            ("occurred_at_ns".into(), DataType::Int64, true),
+            ("available_at_ns".into(), DataType::Int64, true),
+            ("available_date".into(), DataType::Date32, true),
+            ("availability_policy".into(), DataType::Utf8, false),
+            ("ingested_at_ns".into(), DataType::Int64, false),
+            ("revision".into(), DataType::UInt32, false),
+            ("supersedes".into(), DataType::Utf8, true),
+            ("attrs_json".into(), DataType::Utf8, false),
+            ("attrs_sha256".into(), DataType::FixedSizeBinary(32), false),
+            ("quality".into(), DataType::Utf8, false),
+        ]
+    );
+}
+
 /// `decision_at` is stamped by the consumer that makes a decision. A source row
 /// that carried one would let `ingested_at` be copied into it and turn our
 /// receipt time into "when we decided", which is exactly the leak PIT replay
@@ -343,6 +378,7 @@ fn canonical_source_schemas_have_no_decision_clock() {
         fundamentals_schema(),
         events_schema(),
         corporate_actions_schema(),
+        relations_schema(),
     ] {
         for column in ["decision_at", "decision_at_ns", "pit_decision_at_ns"] {
             assert!(
@@ -350,7 +386,7 @@ fn canonical_source_schemas_have_no_decision_clock() {
                 "{column} must not be a canonical source column"
             );
         }
-        // Every one of the three carries the same availability triple.
+        // Every one of them carries the same availability triple.
         assert!(
             schema
                 .field_with_name("available_at_ns")
@@ -381,6 +417,7 @@ fn canonical_source_schemas_hold_no_floats() {
         fundamentals_schema(),
         events_schema(),
         corporate_actions_schema(),
+        relations_schema(),
     ] {
         for field in schema.fields() {
             assert!(

@@ -20,6 +20,7 @@
 //! | `fundamentals` | `fundamentals.v1` | [`fundamentals_schema`] |
 //! | `events` | `events.v1` | [`events_schema`] |
 //! | `corporate_actions` | `corporate_actions.v1` | [`corporate_actions_schema`] |
+//! | `relations` | `relations.v1` | [`relations_schema`] |
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
 //! | `instrument_reference` | `instrument_reference.v2` | additive original share kind and separate equity/share dates |
@@ -54,7 +55,8 @@ use arrow::array::{RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use stock_domain::arrow_schema::{
     Timeframe, bars_schema, bars_schema_v2, candidates_schema, corporate_actions_schema,
-    decisions_schema, events_schema, features_schema, fundamentals_schema, symbol_master_schema,
+    decisions_schema, events_schema, features_schema, fundamentals_schema, relations_schema,
+    symbol_master_schema,
 };
 use stock_domain::canonical;
 use stock_domain::feature_rows;
@@ -104,12 +106,14 @@ pub const FUNDAMENTALS_V1: &str = "fundamentals.v1";
 pub const EVENTS_V1: &str = "events.v1";
 /// Corporate actions (layers 1 and 2), first contract (S8 E-5c).
 pub const CORPORATE_ACTIONS_V1: &str = "corporate_actions.v1";
+/// Company relationship edges, first contract (DAT-24).
+pub const RELATIONS_V1: &str = "relations.v1";
 /// End-of-second top of book of the HOT stream, first contract
 /// (`stock_stream::quotes`).
 pub const QUOTES_V1: &str = "quotes.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 26] = [
+pub const KNOWN: [(&str, &[&str]); 27] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // The REST minute tape: the `bars` columns, one writer (the collector),
     // kept apart from `bars/…/tf=M1` whose writer is the provider backfill.
@@ -125,6 +129,7 @@ pub const KNOWN: [(&str, &[&str]); 26] = [
         canonical::CORPORATE_ACTIONS_DATASET,
         &[CORPORATE_ACTIONS_V1],
     ),
+    (canonical::RELATIONS_DATASET, &[RELATIONS_V1]),
     ("quotes", &[QUOTES_V1]),
     (
         INSTRUMENT_REFERENCE_DATASET,
@@ -248,6 +253,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (canonical::CORPORATE_ACTIONS_DATASET, CORPORATE_ACTIONS_V1) => {
             Ok(corporate_actions_schema())
         }
+        (canonical::RELATIONS_DATASET, RELATIONS_V1) => Ok(relations_schema()),
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
             Ok(instrument_reference_schema_v1())
@@ -321,6 +327,8 @@ pub fn validate_rows(
             canonical::validate_corporate_actions_batches(batches)
                 .and_then(|()| canonical::validate_partition(dataset, partition, batches))
         }
+        canonical::RELATIONS_DATASET => canonical::validate_relations_batches(batches)
+            .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         FEATURES_DATASET => feature_rows::validate_features_batches(batches)
             .and_then(|()| feature_rows::validate_features_partition(partition, batches)),
         _ => return Ok(()),
@@ -329,7 +337,10 @@ pub fn validate_rows(
 
     checked?;
     if dataset == canonical::EVENTS_DATASET {
-        validate_event_payloads(batches)?;
+        validate_canonical_json(batches, "events", "payload_json")?;
+    }
+    if dataset == canonical::RELATIONS_DATASET {
+        validate_canonical_json(batches, "relations", "attrs_json")?;
     }
     Ok(())
 }
@@ -349,7 +360,8 @@ pub(crate) fn domain_err(dataset: &str, err: stock_domain::error::DomainError) -
     }
 }
 
-/// `payload_json` must be a JSON **object** in canonical compact form.
+/// An events `payload_json` (and a relations `attrs_json`) must be a JSON
+/// **object** in canonical compact form.
 ///
 /// `stock_domain` proves the digest matches the bytes; that makes the payload
 /// tamper-evident but says nothing about what the bytes *are*. A payload that is
@@ -359,44 +371,47 @@ pub(crate) fn domain_err(dataset: &str, err: stock_domain::error::DomainError) -
 /// canonical form is `serde_json`'s compact serialization of the parsed value,
 /// and the check is here because `serde_json` is this crate's dependency, not
 /// the contract crate's.
-fn validate_event_payloads(batches: &[RecordBatch]) -> Result<(), LakeError> {
+fn validate_canonical_json(
+    batches: &[RecordBatch],
+    dataset: &str,
+    name: &str,
+) -> Result<(), LakeError> {
     let mut index = 0;
     for batch in batches {
-        let column =
-            batch
-                .column_by_name("payload_json")
-                .ok_or_else(|| LakeError::InvalidArgument {
-                    field: "events.payload_json".to_string(),
-                    reason: "column is missing".to_string(),
-                })?;
+        let column = batch
+            .column_by_name(name)
+            .ok_or_else(|| LakeError::InvalidArgument {
+                field: format!("{dataset}.{name}"),
+                reason: "column is missing".to_string(),
+            })?;
         let payloads = column
             .as_any()
             .downcast_ref::<StringArray>()
             .ok_or_else(|| LakeError::InvalidArgument {
-                field: "events.payload_json".to_string(),
+                field: format!("{dataset}.{name}"),
                 reason: "column is not Utf8".to_string(),
             })?;
         for row in 0..batch.num_rows() {
             let payload = payloads.value(row);
             let parsed: serde_json::Value =
                 serde_json::from_str(payload).map_err(|err| LakeError::InvalidArgument {
-                    field: format!("events.rows[{index}].payload_json"),
+                    field: format!("{dataset}.rows[{index}].{name}"),
                     reason: format!("is not JSON: {err}"),
                 })?;
             if !parsed.is_object() {
                 return Err(LakeError::InvalidArgument {
-                    field: format!("events.rows[{index}].payload_json"),
+                    field: format!("{dataset}.rows[{index}].{name}"),
                     reason: "canonical payload projection must be a JSON object".to_string(),
                 });
             }
             let canonical =
                 serde_json::to_string(&parsed).map_err(|err| LakeError::InvalidArgument {
-                    field: format!("events.rows[{index}].payload_json"),
+                    field: format!("{dataset}.rows[{index}].{name}"),
                     reason: format!("cannot be re-serialized: {err}"),
                 })?;
             if canonical != payload {
                 return Err(LakeError::InvalidArgument {
-                    field: format!("events.rows[{index}].payload_json"),
+                    field: format!("{dataset}.rows[{index}].{name}"),
                     reason: format!(
                         "is not the canonical compact serialization of its own content \
                          (expected {canonical:?}) — whitespace or key order that only this \

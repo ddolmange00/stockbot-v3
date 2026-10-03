@@ -14,8 +14,9 @@
   ``fp16`` = ``sha256("<app_key>:<app_secret>")`` 앞 16자, 잠금 = 같은 경로 + ``.lock``(바이트 0 배타).
 
 재시도: 초당 한도(EGW00201)·게이트웨이 5xx 는 짧은 backoff 뒤 다시, 토큰 만료(EGW00121·EGW00123)는
-강제 재발급 한 번 뒤 다시. 그 밖의 거부는 :class:`~stockbot_io.providers.base.ProviderError`
-(메시지 = TR · HTTP · ``msg_cd`` 만 — 본문을 옮기지 않는다).
+강제 재발급 한 번 뒤 다시. 그 밖의 거부는 :class:`KisRejected`(:class:`~stockbot_io.providers.base.ProviderError`)
+(메시지 = TR · HTTP · ``msg_cd`` · 서버 안내문 ``msg1`` 앞 80자(제어 문자 제거) — 본문 나머지는 옮기지 않는다. ``msg1`` 은
+KIS 가 거절 사유로 주는 고정 문구라 키·토큰이 들어 있지 않다; ``OPSQ2001`` 처럼 같은 코드가 여러 원인을 덮을 때 진단에 쓴다).
 """
 
 from __future__ import annotations
@@ -129,6 +130,20 @@ def token_cache_path(cache_dir: Path, credentials: QuoteCredentials) -> Path:
     return cache_dir / f"kis_token.{credentials.env}.{credentials.fingerprint}.json"
 
 
+class KisRejected(ProviderError):
+    """KIS 가 응답 본문으로 거절했다(``rt_cd`` ≠ 0). 호출자가 코드로 분기할 수 있게 ``msg_cd``·``msg1`` 을 싣는다."""
+
+    def __init__(self, message: str, *, msg_cd: str, msg1: str) -> None:
+        super().__init__(message)
+        self.msg_cd = msg_cd
+        self.msg1 = msg1
+
+
+def _msg1_of(body: Mapping[str, Any] | None) -> str:
+    text = str((body or {}).get("msg1") or "").strip()
+    return "".join(ch for ch in text if ch.isprintable())[:80]
+
+
 class KisQuoteClient:
     """시세 TR GET 한 가지만 하는 클라이언트."""
 
@@ -178,6 +193,7 @@ class KisQuoteClient:
             raise ProviderError(f"시세 TR 이 아니다: {tr_id}")
         force = False
         last = f"{tr_id}: 시도 없음"
+        rejected: tuple[str, str] | None = None
         for attempt in range(MAX_RETRIES + 1):
             token = self._access_token(force=force)
             force = False
@@ -200,6 +216,7 @@ class KisQuoteClient:
                 )
             except httpx.HTTPError as exc:
                 last = f"{tr_id}: 전송 실패 ({type(exc).__name__})"
+                rejected = None
                 if attempt < MAX_RETRIES:
                     self._backoff(attempt)
                 continue
@@ -208,7 +225,12 @@ class KisQuoteClient:
             if response.status_code == 200 and body is not None and body.get("rt_cd") == "0":
                 more = response.headers.get("tr_cont", "").strip() in MORE_PAGES
                 return body, more
-            last = f"{tr_id}: HTTP {response.status_code} rt_cd={body.get('rt_cd') if body else None} msg_cd={msg_cd or '-'}"
+            msg1 = _msg1_of(body)
+            last = (
+                f"{tr_id}: HTTP {response.status_code} rt_cd={body.get('rt_cd') if body else None} "
+                f"msg_cd={msg_cd or '-'}" + (f" msg1={msg1!r}" if msg1 else "")
+            )
+            rejected = (msg_cd, msg1) if body is not None else None
             if attempt == MAX_RETRIES:
                 break
             if msg_cd in TOKEN_EXPIRED_CODES:
@@ -217,6 +239,8 @@ class KisQuoteClient:
                 self._backoff(attempt)
             else:
                 break
+        if rejected is not None:
+            raise KisRejected(last, msg_cd=rejected[0], msg1=rejected[1])
         raise ProviderError(last)
 
     # ── token ──────────────────────────────────────────────────────────────
@@ -438,6 +462,7 @@ __all__ = [
     "PROD_URLS",
     "QUOTE_TR_IDS",
     "KisQuoteClient",
+    "KisRejected",
     "QuoteCredentials",
     "token_cache_path",
 ]

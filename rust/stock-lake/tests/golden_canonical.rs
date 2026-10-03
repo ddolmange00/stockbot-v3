@@ -416,6 +416,7 @@ fn the_three_datasets_resolve_to_their_arrow_contracts() {
         ("fundamentals", schema::FUNDAMENTALS_V1, 25),
         ("events", schema::EVENTS_V1, 16),
         ("corporate_actions", schema::CORPORATE_ACTIONS_V1, 30),
+        ("relations", schema::RELATIONS_V1, 22),
     ] {
         let resolved = schema::expected_schema(dataset, version).expect("registered dataset");
         assert_eq!(resolved.fields().len(), columns, "{dataset}");

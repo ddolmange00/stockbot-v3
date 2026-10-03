@@ -348,6 +348,56 @@ pub fn corporate_actions_schema() -> Schema {
     ])
 }
 
+/// Company relationship edges from published sources — disclosed customers and
+/// suppliers, text-based competitor networks, vertical-relatedness networks,
+/// fund holdings (`plan/DAT.md` DAT-24 → DAT-19~21 sources, `ARCHITECTURE.md`
+/// §2-c `relation`). Observation only: no consumer weights an edge before the
+/// promotion gate.
+///
+/// An edge is a **claim a source published about a pair of nodes for a period**,
+/// not a fact about the economy: `relation_kind` is the closed six-way vocabulary
+/// of the profile contract (`CUSTOMER|SUPPLIER|PARTNER|COMPETITOR|STAKE|OTHER`,
+/// direction from `src` to `dst`) and `source_relation_kind` keeps the source's
+/// own token verbatim. A node is the source's own identifier, namespaced
+/// (`gvkey:001690`, `cik:0000320193`, `nport_series:S000002277`,
+/// `name:Hon Hai Precision`), and `*_instrument_id` is the symbol-master id only
+/// when the master resolved it — an unresolved node keeps its edge, because a
+/// named counterparty is data even without a listing.
+///
+/// `weight_raw` + `weight_scale` is the source's own number (a similarity score,
+/// a share of net assets) as an exact decimal, never a float; `attrs_json` is
+/// the normalized projection of the remaining source fields (accession, names,
+/// filing dates) and `attrs_sha256` its digest. The availability triple is the
+/// same as every canonical source dataset: when the source (or its release)
+/// became public, never when the relationship began.
+pub fn relations_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("edge_id", DataType::Utf8, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_edge_id", DataType::Utf8, false),
+        Field::new("relation_kind", DataType::Utf8, false),
+        Field::new("source_relation_kind", DataType::Utf8, true),
+        Field::new("src_node", DataType::Utf8, false),
+        // NULL = the symbol master did not resolve the node (yet).
+        Field::new("src_instrument_id", DataType::Utf8, true),
+        Field::new("dst_node", DataType::Utf8, false),
+        Field::new("dst_instrument_id", DataType::Utf8, true),
+        Field::new("period", DataType::Utf8, false),
+        Field::new("weight_raw", DataType::Int64, true),
+        Field::new("weight_scale", DataType::UInt8, true),
+        Field::new("occurred_at_ns", DataType::Int64, true),
+        Field::new("available_at_ns", DataType::Int64, true),
+        Field::new("available_date", DataType::Date32, true),
+        Field::new("availability_policy", DataType::Utf8, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+        Field::new("attrs_json", DataType::Utf8, false),
+        Field::new("attrs_sha256", DataType::FixedSizeBinary(32), false),
+        Field::new("quality", DataType::Utf8, false),
+    ])
+}
+
 /// Durable decision transitions (`ARCHITECTURE.md` §8 event sourcing).
 ///
 /// `ordering_seq` is the causal engine sequence; the four `pit_*` columns keep

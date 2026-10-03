@@ -734,6 +734,33 @@ fn lake_current_generation(
     py.detach(|| layout::read_current(&dir)).map_err(lake_err)
 }
 
+/// 현재 generation 의 manifest 만 — `{"generation", "rows", "source_revisions", "committed_at_ns"}`,
+/// 커밋된 것이 없으면 `None`. 행을 읽지 않는다(DAT-24 대량 원천: 같은 릴리스를 다시 받았는지 계보로 먼저 보고,
+/// 바뀐 것이 없으면 수십만 행을 dict 로 읽지 않는다). 검증은 manifest 자기 digest 까지 — 파일 checksum 은
+/// 행을 읽는 `lake_read_rows` 가 본다.
+#[pyfunction]
+fn lake_generation_lineage(
+    py: Python<'_>,
+    root: &str,
+    dataset: &str,
+    partition: &str,
+) -> PyResult<Option<Py<PyDict>>> {
+    let root_path = Path::new(root);
+    let dir = layout::partition_dir(root_path, dataset, partition).map_err(lake_err)?;
+    let Some(generation) = py.detach(|| layout::read_current(&dir)).map_err(lake_err)? else {
+        return Ok(None);
+    };
+    let manifest = py
+        .detach(|| stock_lake::reader::read_manifest_at(root_path, dataset, partition, generation))
+        .map_err(lake_err)?;
+    let out = PyDict::new(py);
+    out.set_item("generation", generation)?;
+    out.set_item("rows", manifest.total_rows())?;
+    out.set_item("source_revisions", manifest.source_revisions().to_vec())?;
+    out.set_item("committed_at_ns", manifest.committed_at_ns())?;
+    Ok(Some(out.unbind()))
+}
+
 /// 재기동 후 `CURRENT` 가 도달할 수 없게 된 것을 지운다.
 ///
 /// `stale_lock_after_ns` 보다 젊은 `_lock` 이 살아 있으면 지우지 않고 `RuntimeError`
@@ -1174,7 +1201,7 @@ fn symbol_resolve(
 
 // ── canonical source 데이터셋 (S8 E-5c) ────────────────────────────────────
 
-/// `fundamentals`·`events`·`corporate_actions` 결속: dataset → (schema 버전, 파티션 안 유일 키).
+/// `fundamentals`·`events`·`corporate_actions`·`relations` 결속: dataset → (schema 버전, 파티션 안 유일 키).
 ///
 /// bars 가 전용 함수를 유지하는 이유와 같은 이유로 이 셋은 **일반 함수**다 — 봉은 가격 기하라는
 /// 고유 규칙이 있어 `stock_data::bar::Bar` 를 경유해야 하지만, 이 셋의 규칙은 전부
@@ -1183,7 +1210,7 @@ fn symbol_resolve(
 /// 키가 행 id 하나인 것은 계약이다: `fact_id`·`event_id`·`action_row_id` 는 "source 신원 +
 /// revision" 으로 만들어진 **불변 행 식별자**라 정정판(revision+1)은 다른 행이고, 논리 신원으로
 /// 키를 잡으면 정정이 원본을 덮어쓴다.
-const CANONICAL_DATASETS: [(&str, &str, &str); 3] = [
+const CANONICAL_DATASETS: [(&str, &str, &str); 4] = [
     (
         domain_canonical::FUNDAMENTALS_DATASET,
         lake_schema::FUNDAMENTALS_V1,
@@ -1198,6 +1225,11 @@ const CANONICAL_DATASETS: [(&str, &str, &str); 3] = [
         domain_canonical::CORPORATE_ACTIONS_DATASET,
         lake_schema::CORPORATE_ACTIONS_V1,
         "action_row_id",
+    ),
+    (
+        domain_canonical::RELATIONS_DATASET,
+        lake_schema::RELATIONS_V1,
+        "edge_id",
     ),
 ];
 
@@ -1581,6 +1613,11 @@ fn canonical_partition(dataset: &str, date_iso: &str, market: Option<&str>) -> P
             })?;
             domain_lake::corporate_actions_partition(market_id, date_iso).map_err(arg_err)?
         }
+        domain_canonical::RELATIONS_DATASET => {
+            return Err(PyValueError::new_err(
+                "relations 파티션은 시장·날짜가 아니라 source·period 다 — relations_partition 을 쓴다",
+            ));
+        }
         other => {
             canonical_binding(other)?;
             unreachable!("canonical_binding accepted an unhandled dataset")
@@ -1831,6 +1868,16 @@ fn market_features_partition(market: &str, ts_ns: &Bound<'_, PyAny>) -> PyResult
     layout::from_domain_partition(domain_lake::FEATURES_DATASET, &domain_path).map_err(lake_err)
 }
 
+/// `relations.v1` 파티션(dataset 아래 상대 경로) — `source=<source_id>/period=<period 의 해>`
+/// (DAT-24). `period` = 그 간선의 원천 기간(`YYYY`·`YYYY-MM`·`YYYY-MM-DD`), 절삭은 Rust 가 한다.
+#[pyfunction]
+#[pyo3(signature = (source_id, period))]
+fn relations_partition(source_id: &str, period: &str) -> PyResult<String> {
+    let domain_path = domain_lake::relations_partition(source_id, period).map_err(arg_err)?;
+    layout::from_domain_partition(domain_canonical::RELATIONS_DATASET, &domain_path)
+        .map_err(lake_err)
+}
+
 /// 종목 범위 feature 파티션(dataset 아래 상대 경로) — 한 묶음(set)·`ts_ns` 의 UTC 달
 /// (`market=KR/scope=INSTRUMENT/set=kr_est/period=2026-10`, DAT-24). 행의 `feature_id` 는
 /// `<set>__<이름>` 이어야 그 파티션에 커밋된다(`stock_domain::feature_rows::validate_features_partition`).
@@ -1917,9 +1964,11 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(canonical_partition, m)?)?;
     m.add_function(wrap_pyfunction!(market_features_partition, m)?)?;
     m.add_function(wrap_pyfunction!(instrument_features_partition, m)?)?;
+    m.add_function(wrap_pyfunction!(relations_partition, m)?)?;
     m.add_function(wrap_pyfunction!(lake_commit_features, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_features, m)?)?;
     m.add_function(wrap_pyfunction!(lake_current_generation, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_generation_lineage, m)?)?;
     m.add_function(wrap_pyfunction!(lake_recover, m)?)?;
     m.add_function(wrap_pyfunction!(lake_gc, m)?)?;
     m.add_function(wrap_pyfunction!(lake_pins, m)?)?;

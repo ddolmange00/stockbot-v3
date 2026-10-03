@@ -1,5 +1,5 @@
 //! Canonical source datasets — `fundamentals.v1`, `events.v1`,
-//! `corporate_actions.v1` (`ARCHITECTURE.md` §6, `STRATEGY.md` §9,
+//! `corporate_actions.v1`, `relations.v1` (`ARCHITECTURE.md` §6, `STRATEGY.md` §9,
 //! `plan/impl/IMP-50-DATA.md` §2/§13/§14/§15, GPT-PROPOSAL-0004 §1~§6).
 //!
 //! [`crate::arrow_schema`] owns the column layout; this module owns the rules a
@@ -45,7 +45,9 @@ use arrow::array::{
 use arrow::datatypes::{ArrowPrimitiveType, Schema};
 use sha2::{Digest, Sha256};
 
-use crate::arrow_schema::{corporate_actions_schema, events_schema, fundamentals_schema};
+use crate::arrow_schema::{
+    corporate_actions_schema, events_schema, fundamentals_schema, relations_schema,
+};
 use crate::error::DomainError;
 use crate::market::MarketId;
 use crate::numeric::MAX_SCALE;
@@ -57,6 +59,8 @@ pub const FUNDAMENTALS_DATASET: &str = "fundamentals";
 pub const EVENTS_DATASET: &str = "events";
 /// Dataset name of `corporate_actions.v1`.
 pub const CORPORATE_ACTIONS_DATASET: &str = "corporate_actions";
+/// Dataset name of `relations.v1` (company relationship edges, DAT-24).
+pub const RELATIONS_DATASET: &str = "relations";
 
 /// Nanoseconds in one day. Used only to recognise a fabricated midnight and to
 /// place a nanosecond instant on the UTC calendar.
@@ -164,6 +168,31 @@ code_enum! {
         /// Spin-off to the holders (KR 인적분할). A spin-off into a wholly owned
         /// subsidiary (물적분할) changes no holder's position and is not one.
         Spinoff => "SPINOFF",
+    }
+}
+
+code_enum! {
+    /// Canonical kind of a relationship edge — the six of the instrument
+    /// profile's `relation` column (`ARCHITECTURE.md` §2-c), read from `src`
+    /// towards `dst`.
+    ///
+    /// Closed on purpose: the source's own label (`customer`, `TNIC3`,
+    /// `VTNIC_UPSTREAM`, `N-PORT holding`) stays verbatim in
+    /// `source_relation_kind`, and a kind that maps to none of these is `OTHER`
+    /// with that token — never a seventh label invented at the adapter.
+    pub enum RelationKind {
+        /// `dst` buys from `src` (`src` sells to `dst`).
+        Customer => "CUSTOMER",
+        /// `dst` sells to `src` (`src` buys from `dst`).
+        Supplier => "SUPPLIER",
+        /// Declared partnership, joint venture, licence.
+        Partner => "PARTNER",
+        /// Product-market rival.
+        Competitor => "COMPETITOR",
+        /// `src` holds a stake in `dst` (a fund holding, an equity investment).
+        Stake => "STAKE",
+        /// Any other published relationship, labelled by `source_relation_kind`.
+        Other => "OTHER",
     }
 }
 
@@ -477,6 +506,55 @@ pub struct CorporateActionRow<'a> {
     pub revision: u32,
     /// Prior `action_row_id`.
     pub supersedes: Option<&'a str>,
+    /// [`Quality`] code.
+    pub quality: &'a str,
+}
+
+/// One relationship edge (`relations.v1`, DAT-24).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationRow<'a> {
+    /// Immutable edge/revision identity.
+    pub edge_id: &'a str,
+    /// Provider id (`[a-z0-9_]+`, also the partition's `source=` segment).
+    pub source_id: &'a str,
+    /// Provider-stable edge identity within the source.
+    pub source_edge_id: &'a str,
+    /// [`RelationKind`] code.
+    pub relation_kind: &'a str,
+    /// Provider-native relation label, verbatim.
+    pub source_relation_kind: Option<&'a str>,
+    /// Namespaced source node id of the edge's origin (`<ns>:<id>`).
+    pub src_node: &'a str,
+    /// Symbol-master id of `src_node`, when resolved.
+    pub src_instrument_id: Option<&'a str>,
+    /// Namespaced source node id of the edge's target.
+    pub dst_node: &'a str,
+    /// Symbol-master id of `dst_node`, when resolved.
+    pub dst_instrument_id: Option<&'a str>,
+    /// The period the source states the edge for (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`).
+    pub period: &'a str,
+    /// Exact scaled source number (score, share of assets).
+    pub weight_raw: Option<i64>,
+    /// Decimal scale of `weight_raw`.
+    pub weight_scale: Option<u8>,
+    /// Underlying filing/occurrence instant, if exact.
+    pub occurred_at_ns: Option<i64>,
+    /// Exact public availability (source or release publication).
+    pub available_at_ns: Option<i64>,
+    /// Public date when time precision is absent.
+    pub available_date: Option<i32>,
+    /// [`AvailabilityPolicy`] code.
+    pub availability_policy: &'a str,
+    /// Adapter receipt time.
+    pub ingested_at_ns: i64,
+    /// Edge revision.
+    pub revision: u32,
+    /// Prior `edge_id`.
+    pub supersedes: Option<&'a str>,
+    /// Canonical stable JSON projection of the remaining source fields.
+    pub attrs_json: &'a str,
+    /// SHA-256 of the canonical UTF-8 attrs bytes.
+    pub attrs_sha256: &'a [u8],
     /// [`Quality`] code.
     pub quality: &'a str,
 }
@@ -1333,6 +1411,152 @@ fn validate_action_dates(
     ))
 }
 
+// ── relations ──────────────────────────────────────────────────────────────
+
+/// `<ns>:<id>` — a lowercase namespace (`[a-z0-9_]+`) naming the source's own
+/// identifier system, then a non-blank identifier. The namespace is what keeps
+/// `gvkey:001690` and `cik:001690` from being one node.
+fn require_node(field: &str, value: &str) -> Result<(), DomainError> {
+    require_text(field, value)?;
+    let Some((namespace, id)) = value.split_once(':') else {
+        return Err(invalid(
+            field,
+            format!("{value:?} is not <namespace>:<id> — a bare identifier names no system"),
+        ));
+    };
+    if !crate::lake::is_feature_set(namespace) {
+        return Err(invalid(
+            field,
+            format!("namespace {namespace:?} is not [a-z0-9]+(_[a-z0-9]+)*"),
+        ));
+    }
+    if id.trim().is_empty() || id.chars().any(char::is_control) {
+        return Err(invalid(
+            field,
+            format!("{value:?} has a blank identifier or a control character"),
+        ));
+    }
+    Ok(())
+}
+
+/// `YYYY`, `YYYY-MM` or `YYYY-MM-DD` — the period a source states an edge for.
+/// Returns its year, which is the partition's `period=` segment.
+pub fn relation_period_year(value: &str) -> Result<i32, DomainError> {
+    let bad = || {
+        invalid(
+            "period",
+            format!("{value:?} is not YYYY, YYYY-MM or YYYY-MM-DD"),
+        )
+    };
+    let year_text = value.get(..4).ok_or_else(bad)?;
+    if !year_text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let year: i32 = year_text.parse().map_err(|_| bad())?;
+    match value.len() {
+        4 => {}
+        7 => {
+            if value.as_bytes()[4] != b'-' {
+                return Err(bad());
+            }
+            let month: u32 = value
+                .get(5..7)
+                .filter(|m| m.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|m| m.parse().ok())
+                .ok_or_else(bad)?;
+            if !(1..=12).contains(&month) {
+                return Err(bad());
+            }
+        }
+        10 => {
+            date32_from_iso(value).map_err(|_| bad())?;
+        }
+        _ => return Err(bad()),
+    }
+    Ok(year)
+}
+
+/// Validates one `relations.v1` row.
+///
+/// The rules are the canonical ones (availability triple, append-only lineage,
+/// exact numbers, digest of the projection) plus three of its own: the kind is
+/// one of the six, a node names its identifier system, and an instrument id is
+/// a symbol-master id or absent — a raw ticker in that column would be a node
+/// that silently joins nothing.
+pub fn validate_relation_row(row: &RelationRow<'_>) -> Result<(), DomainError> {
+    require_text("edge_id", row.edge_id)?;
+    require_text("source_id", row.source_id)?;
+    if !crate::lake::is_feature_set(row.source_id) {
+        return Err(invalid(
+            "source_id",
+            format!(
+                "{:?} is not [a-z0-9]+(_[a-z0-9]+)* — it is the partition's source= segment",
+                row.source_id
+            ),
+        ));
+    }
+    require_text("source_edge_id", row.source_edge_id)?;
+    RelationKind::from_code(row.relation_kind).map_err(|_| {
+        invalid(
+            "relation_kind",
+            format!(
+                "unknown relation kind {:?} (one of {}) — the source's own label belongs in \
+                 source_relation_kind",
+                row.relation_kind,
+                codes(&RelationKind::ALL.map(RelationKind::code))
+            ),
+        )
+    })?;
+    require_optional_text("source_relation_kind", row.source_relation_kind)?;
+    require_node("src_node", row.src_node)?;
+    require_node("dst_node", row.dst_node)?;
+    if let Some(id) = row.src_instrument_id {
+        require_instrument_id("src_instrument_id", id)?;
+    }
+    if let Some(id) = row.dst_instrument_id {
+        require_instrument_id("dst_instrument_id", id)?;
+    }
+    relation_period_year(row.period)?;
+    validate_scaled_value(
+        "weight_raw",
+        "weight_scale",
+        row.weight_raw,
+        row.weight_scale,
+    )?;
+    require_text("attrs_json", row.attrs_json)?;
+    require_quality("quality", row.quality)?;
+
+    let digest = Sha256::digest(row.attrs_json.as_bytes());
+    if row.attrs_sha256 != digest.as_slice() {
+        return Err(invalid(
+            "attrs_sha256",
+            format!(
+                "does not hash attrs_json: recorded {}, computed {}",
+                hex::encode(row.attrs_sha256),
+                hex::encode(digest)
+            ),
+        ));
+    }
+
+    // A date-only availability is a market's own date; an edge names a market
+    // only through a resolved node.
+    let market = row
+        .src_instrument_id
+        .or(row.dst_instrument_id)
+        .map(market_id_of)
+        .transpose()?;
+    validate_availability(&Availability {
+        occurred_at_ns: row.occurred_at_ns,
+        occurred_field: "occurred_at_ns",
+        available_at_ns: row.available_at_ns,
+        available_date: row.available_date,
+        availability_policy: row.availability_policy,
+        ingested_at_ns: row.ingested_at_ns,
+        market,
+    })?;
+    validate_revision(row.edge_id, row.revision, row.supersedes)
+}
+
 // ── batch validation ───────────────────────────────────────────────────────
 
 pub(crate) fn column<'a, T: 'static>(
@@ -1653,6 +1877,91 @@ impl<'a> CorporateActionColumns<'a> {
     }
 }
 
+/// Column handles of one `relations.v1` batch.
+struct RelationColumns<'a> {
+    edge_id: &'a StringArray,
+    source_id: &'a StringArray,
+    source_edge_id: &'a StringArray,
+    relation_kind: &'a StringArray,
+    source_relation_kind: &'a StringArray,
+    src_node: &'a StringArray,
+    src_instrument_id: &'a StringArray,
+    dst_node: &'a StringArray,
+    dst_instrument_id: &'a StringArray,
+    period: &'a StringArray,
+    weight_raw: &'a Int64Array,
+    weight_scale: &'a UInt8Array,
+    occurred_at_ns: &'a Int64Array,
+    available_at_ns: &'a Int64Array,
+    available_date: &'a Date32Array,
+    availability_policy: &'a StringArray,
+    ingested_at_ns: &'a Int64Array,
+    revision: &'a UInt32Array,
+    supersedes: &'a StringArray,
+    attrs_json: &'a StringArray,
+    attrs_sha256: &'a FixedSizeBinaryArray,
+    quality: &'a StringArray,
+}
+
+impl<'a> RelationColumns<'a> {
+    fn new(batch: &'a RecordBatch) -> Result<Self, DomainError> {
+        Ok(RelationColumns {
+            edge_id: column(batch, "edge_id")?,
+            source_id: column(batch, "source_id")?,
+            source_edge_id: column(batch, "source_edge_id")?,
+            relation_kind: column(batch, "relation_kind")?,
+            source_relation_kind: column(batch, "source_relation_kind")?,
+            src_node: column(batch, "src_node")?,
+            src_instrument_id: column(batch, "src_instrument_id")?,
+            dst_node: column(batch, "dst_node")?,
+            dst_instrument_id: column(batch, "dst_instrument_id")?,
+            period: column(batch, "period")?,
+            weight_raw: column(batch, "weight_raw")?,
+            weight_scale: column(batch, "weight_scale")?,
+            occurred_at_ns: column(batch, "occurred_at_ns")?,
+            available_at_ns: column(batch, "available_at_ns")?,
+            available_date: column(batch, "available_date")?,
+            availability_policy: column(batch, "availability_policy")?,
+            ingested_at_ns: column(batch, "ingested_at_ns")?,
+            revision: column(batch, "revision")?,
+            supersedes: column(batch, "supersedes")?,
+            attrs_json: column(batch, "attrs_json")?,
+            attrs_sha256: column(batch, "attrs_sha256")?,
+            quality: column(batch, "quality")?,
+        })
+    }
+
+    fn row(&self, index: usize) -> Result<RelationRow<'a>, DomainError> {
+        if self.attrs_sha256.is_null(index) {
+            return Err(invalid("attrs_sha256", "NULL in a non-nullable column"));
+        }
+        Ok(RelationRow {
+            edge_id: text(self.edge_id, index, "edge_id")?,
+            source_id: text(self.source_id, index, "source_id")?,
+            source_edge_id: text(self.source_edge_id, index, "source_edge_id")?,
+            relation_kind: text(self.relation_kind, index, "relation_kind")?,
+            source_relation_kind: opt_text(self.source_relation_kind, index),
+            src_node: text(self.src_node, index, "src_node")?,
+            src_instrument_id: opt_text(self.src_instrument_id, index),
+            dst_node: text(self.dst_node, index, "dst_node")?,
+            dst_instrument_id: opt_text(self.dst_instrument_id, index),
+            period: text(self.period, index, "period")?,
+            weight_raw: opt_number(self.weight_raw, index),
+            weight_scale: opt_number(self.weight_scale, index),
+            occurred_at_ns: opt_number(self.occurred_at_ns, index),
+            available_at_ns: opt_number(self.available_at_ns, index),
+            available_date: opt_number(self.available_date, index),
+            availability_policy: text(self.availability_policy, index, "availability_policy")?,
+            ingested_at_ns: number(self.ingested_at_ns, index, "ingested_at_ns")?,
+            revision: number(self.revision, index, "revision")?,
+            supersedes: opt_text(self.supersedes, index),
+            attrs_json: text(self.attrs_json, index, "attrs_json")?,
+            attrs_sha256: self.attrs_sha256.value(index),
+            quality: text(self.quality, index, "quality")?,
+        })
+    }
+}
+
 // ── cross-row rules ────────────────────────────────────────────────────────
 
 /// Length-framed join, so that two different field lists can never produce the
@@ -1693,6 +2002,13 @@ fn event_logical_key(row: &EventRow<'_>) -> String {
 /// One layer of one corporate action.
 fn corporate_action_logical_key(row: &CorporateActionRow<'_>) -> String {
     logical_key(&[row.action_id, row.record_kind])
+}
+
+/// One edge as its source identifies it, without the revision: a source that
+/// re-states the edge (a new score, a newly resolved node) appends a revision
+/// of the same logical edge.
+fn relation_logical_key(row: &RelationRow<'_>) -> String {
+    logical_key(&[row.source_id, row.source_edge_id, row.relation_kind])
 }
 
 /// Append-only lineage across the rows of one commit request.
@@ -1946,6 +2262,35 @@ pub fn validate_corporate_actions_batches(batches: &[RecordBatch]) -> Result<(),
     lineage.resolve("action_row_id")
 }
 
+/// Validates every row of a `relations.v1` batch.
+pub fn validate_relations_batch(batch: &RecordBatch) -> Result<(), DomainError> {
+    validate_relations_batches(std::slice::from_ref(batch))
+}
+
+/// Validates every row of every `relations.v1` batch of one commit request,
+/// plus one row per (logical edge, revision) and in-request lineage.
+pub fn validate_relations_batches(batches: &[RecordBatch]) -> Result<(), DomainError> {
+    let mut lineage = Lineage::new();
+    let mut index = 0;
+    for batch in batches {
+        let columns = RelationColumns::new(batch)?;
+        for position in 0..batch.num_rows() {
+            let row = columns.row(position).map_err(|err| at_row(index, err))?;
+            validate_relation_row(&row).map_err(|err| at_row(index, err))?;
+            lineage.observe(
+                index,
+                row.edge_id,
+                relation_logical_key(&row),
+                row.revision,
+                row.supersedes,
+                true,
+            )?;
+            index += 1;
+        }
+    }
+    lineage.resolve("edge_id")
+}
+
 // ── lineage across generations ─────────────────────────────────────────────
 
 /// A row of a commit request whose `supersedes` names a row the request does
@@ -1970,12 +2315,12 @@ pub struct ExternalSupersedes {
 /// One row's lineage: its id, logical fact, revision and `supersedes`.
 type LineageRow = (String, String, u32, Option<String>);
 
-/// Whether rows of `dataset` carry `supersedes` lineage — the three
-/// canonical source datasets.
+/// Whether rows of `dataset` carry `supersedes` lineage — the canonical
+/// source datasets.
 pub fn has_supersedes_lineage(dataset: &str) -> bool {
     matches!(
         dataset,
-        FUNDAMENTALS_DATASET | EVENTS_DATASET | CORPORATE_ACTIONS_DATASET
+        FUNDAMENTALS_DATASET | EVENTS_DATASET | CORPORATE_ACTIONS_DATASET | RELATIONS_DATASET
     )
 }
 
@@ -2018,6 +2363,19 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
                     out.push((
                         row.action_row_id.to_owned(),
                         corporate_action_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            RELATIONS_DATASET => {
+                let columns = RelationColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.edge_id.to_owned(),
+                        relation_logical_key(&row),
                         row.revision,
                         row.supersedes.map(str::to_owned),
                     ));
@@ -2281,6 +2639,30 @@ pub fn validate_partition(
                     index += 1;
                 }
             }
+            RELATIONS_DATASET => {
+                let columns = RelationColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    let year =
+                        relation_period_year(row.period).map_err(|err| at_row(index, err))?;
+                    let expected = crate::lake::relations_partition_segment(row.source_id, year)
+                        .map_err(|err| at_row(index, err))?;
+                    if partition != expected {
+                        return Err(at_row(
+                            index,
+                            invalid(
+                                "period",
+                                format!(
+                                    "row belongs in partition {expected:?} (source = {}, period \
+                                     = {}) but the commit addresses {partition:?}",
+                                    row.source_id, row.period
+                                ),
+                            ),
+                        ));
+                    }
+                    index += 1;
+                }
+            }
             other => {
                 return Err(invalid(
                     "dataset",
@@ -2477,6 +2859,43 @@ pub fn corporate_actions_batch(
     ];
     let encoded = batch(corporate_actions_schema(), columns)?;
     validate_corporate_actions_batch(&encoded)?;
+    Ok(encoded)
+}
+
+/// Validates `rows` and encodes them as one `relations.v1` batch.
+pub fn relations_batch(rows: &[RelationRow<'_>]) -> Result<RecordBatch, DomainError> {
+    require_rows(rows.len())?;
+    for (index, row) in rows.iter().enumerate() {
+        validate_relation_row(row).map_err(|err| at_row(index, err))?;
+    }
+    let digests = FixedSizeBinaryArray::try_from_iter(rows.iter().map(|row| row.attrs_sha256))
+        .map_err(|err| invalid("attrs_sha256", err.to_string()))?;
+    let columns: Vec<ArrayRef> = vec![
+        utf8(rows.iter().map(|row| row.edge_id)),
+        utf8(rows.iter().map(|row| row.source_id)),
+        utf8(rows.iter().map(|row| row.source_edge_id)),
+        utf8(rows.iter().map(|row| row.relation_kind)),
+        opt_utf8(rows.iter().map(|row| row.source_relation_kind)),
+        utf8(rows.iter().map(|row| row.src_node)),
+        opt_utf8(rows.iter().map(|row| row.src_instrument_id)),
+        utf8(rows.iter().map(|row| row.dst_node)),
+        opt_utf8(rows.iter().map(|row| row.dst_instrument_id)),
+        utf8(rows.iter().map(|row| row.period)),
+        opt_i64(rows.iter().map(|row| row.weight_raw)),
+        opt_u8(rows.iter().map(|row| row.weight_scale)),
+        opt_i64(rows.iter().map(|row| row.occurred_at_ns)),
+        opt_i64(rows.iter().map(|row| row.available_at_ns)),
+        opt_date32(rows.iter().map(|row| row.available_date)),
+        utf8(rows.iter().map(|row| row.availability_policy)),
+        i64(rows.iter().map(|row| row.ingested_at_ns)),
+        u32(rows.iter().map(|row| row.revision)),
+        opt_utf8(rows.iter().map(|row| row.supersedes)),
+        utf8(rows.iter().map(|row| row.attrs_json)),
+        Arc::new(digests),
+        utf8(rows.iter().map(|row| row.quality)),
+    ];
+    let encoded = batch(relations_schema(), columns)?;
+    validate_relations_batch(&encoded)?;
     Ok(encoded)
 }
 

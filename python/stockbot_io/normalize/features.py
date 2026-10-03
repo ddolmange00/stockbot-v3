@@ -72,6 +72,47 @@ def feature_row(
     }
 
 
+def instrument_feature_row(
+    instrument_id: str,
+    feature_id: str,
+    ts_ns: int,
+    available_at_ns: int,
+    *,
+    kind: str,
+    value: float | None = None,
+    raw: int | None = None,
+    scale: int | None = None,
+    sample_n: int | None = 1,
+    quality: str | None = None,
+    version: str = FEATURE_VERSION,
+) -> dict[str, Any]:
+    """종목 범위(``scope=INSTRUMENT``) `features.v1` 행 — `feature_row` 와 같은 표기, ``instrument_id`` = 영구 id.
+
+    ``feature_id`` 는 ``<묶음>__<칸>`` 이어야 그 묶음 파티션에 커밋된다(`stock_domain::lake::feature_set_of`)."""
+    row = feature_row(
+        "KR",
+        feature_id,
+        ts_ns,
+        available_at_ns,
+        kind=kind,
+        value=value,
+        raw=raw,
+        scale=scale,
+        sample_n=sample_n,
+        quality=quality,
+        version=version,
+    )
+    row["instrument_id"] = instrument_id
+    return row
+
+
+def market_feature_row(
+    market: str, feature_id: str, ts_ns: int, available_at_ns: int, **kw
+) -> dict[str, Any]:
+    """시장 범위 행(``MKT:<M>``) — `feature_row` 의 이름 있는 별칭(오픈 데이터 수집기 표기)."""
+    return feature_row(market, feature_id, ts_ns, available_at_ns, **kw)
+
+
 def finite_of(text: Any, what: str) -> Decimal:
     """원문 수 → 유한 `Decimal`. `NaN`·`Infinity` 문자열도 값이 아니다."""
     value = decimal_of("" if text is None else str(text), what)
@@ -97,4 +138,6 @@ __all__ = [
     "count_of",
     "feature_row",
     "finite_of",
+    "instrument_feature_row",
+    "market_feature_row",
 ]

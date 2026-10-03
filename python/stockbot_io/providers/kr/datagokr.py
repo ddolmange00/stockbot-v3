@@ -1,0 +1,115 @@
+"""공공데이터포털(data.go.kr) 게이트웨이 응답 읽기 — KOFIA 종합통계 · KSD 증권대차 수집기 공통(DAT-24 KR ④⑤).
+
+* 키 = 포털 **서비스키 하나**(사용자 단위 — 서비스마다 활용신청이 승인돼야 그 서비스에 통한다). 환경변수 **이름**으로만
+  받고(``--api-key-env``, 기본 ``DATA_GO_KR_API_KEY``), 포털이 주는 "인코딩" 형태(``%2B``…)면 한 번 풀어 디코딩 형태로
+  통일한다(전송층이 다시 인코딩하므로 그대로 쓰면 ``%252B`` = 미등록 키로 튕긴다 — 레거시 `customs_trade.normalize_service_key`
+  와 같은 규칙, 이 패키지는 ``stockbot`` 을 import 하지 않아 같은 두 줄을 여기 둔다).
+* 응답: JSON(``resultType=json``)이면 ``response.header.resultCode``·``body.items.item``, XML 이면 같은 이름의 요소. 게이트웨이
+  오류 봉투(``OpenAPI_ServiceResponse/cmmMsgHeader`` 의 ``returnAuthMsg``·``errMsg``)·``resultCode`` ≠ 00 은
+  :class:`~stockbot_io.providers.base.ProviderError`(코드만 — 키는 문구에 없다). ``items`` 가 비면 빈 목록(그날 자료 없음)이고
+  오류가 아니다 — 0 행을 정상 값으로 바꾸지 않고 호출자가 사유를 남긴다.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import xml.etree.ElementTree as ET
+from collections.abc import Mapping
+from typing import Any
+from urllib.parse import unquote
+
+from ..base import ProviderError
+from ..public_http import Fetched, PublicHttp
+
+OK_CODES = frozenset({"00", "0", "000", "INFO-000"})
+#: 게이트웨이 오류 코드 → 행동할 수 있는 사유.
+HINTS = {
+    "SERVICE_KEY_IS_NOT_REGISTERED_ERROR": "서비스키 미등록 — 이 데이터셋의 활용신청 승인 전이거나 키 문자열이 다르다",
+    "SERVICE_ACCESS_DENIED_ERROR": "서비스 접근 거부 — 활용신청 상태(승인·일시중지) 확인",
+    "PERMISSION_DENIED": "권한 없음 — 활용신청 확인",
+    "LIMITED_NUMBER_OF_SERVICE_REQUESTS_EXCEEDS_ERROR": "일일 트래픽 한도 초과",
+    "NO_OPENAPI_SERVICE_ERROR": "오픈API 서비스 없음(경로 확인)",
+}
+
+
+def normalize_service_key(raw: str) -> str:
+    token = raw.strip()
+    return unquote(token) if re.search(r"%[0-9A-Fa-f]{2}", token) else token
+
+
+def _local(tag: str) -> str:
+    return tag.rpartition("}")[2]
+
+
+def _xml_items(root: ET.Element) -> tuple[str | None, str | None, list[dict[str, str]], int | None]:
+    code = message = None
+    items: list[dict[str, str]] = []
+    total = None
+    for element in root.iter():
+        name = _local(element.tag)
+        text = (element.text or "").strip()
+        if name in ("resultCode",) and code is None:
+            code = text
+        elif name in ("resultMsg",) and message is None:
+            message = text
+        elif name == "returnAuthMsg" and text:
+            # 게이트웨이의 구체 코드(SERVICE_KEY_IS_NOT_REGISTERED_ERROR 등)가 일반 문구(errMsg)보다 우선.
+            code, message = text, text
+        elif name == "errMsg" and text and (code is None or code in OK_CODES):
+            code, message = text, text
+        elif name == "totalCount" and text.isdigit():
+            total = int(text)
+        elif name == "item":
+            items.append({_local(child.tag): (child.text or "").strip() for child in element})
+    return code, message, items, total
+
+
+def parse(fetched: Fetched, where: str) -> tuple[list[dict[str, Any]], int | None]:
+    """응답 → (item 목록, totalCount). 오류 봉투 = ProviderError."""
+    body = fetched.body or b""
+    text = body.decode("utf-8", errors="replace").strip()
+    if text.startswith("{"):
+        try:
+            doc = json.loads(text, parse_float=str)
+        except ValueError:
+            raise ProviderError(f"{where}: JSON 해석 실패") from None
+        response = doc.get("response", doc) if isinstance(doc, Mapping) else {}
+        header = response.get("header", {}) if isinstance(response, Mapping) else {}
+        code = str(
+            header.get("resultCode", doc.get("resultCode", ""))
+            if isinstance(header, Mapping)
+            else ""
+        )
+        if code and code not in OK_CODES:
+            raise ProviderError(f"{where}: resultCode={code} {HINTS.get(code, '')}".strip())
+        payload = response.get("body", {}) if isinstance(response, Mapping) else {}
+        items = payload.get("items") if isinstance(payload, Mapping) else None
+        if isinstance(items, Mapping):
+            items = items.get("item")
+        if isinstance(items, Mapping):
+            items = [items]
+        rows = [dict(i) for i in items or [] if isinstance(i, Mapping)]
+        total = payload.get("totalCount") if isinstance(payload, Mapping) else None
+        return rows, int(total) if str(total or "").isdigit() else None
+    if text.startswith("<"):
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError:
+            raise ProviderError(f"{where}: XML 해석 실패") from None
+        code, _message, items, total = _xml_items(root)
+        if code and code not in OK_CODES:
+            raise ProviderError(f"{where}: {code} {HINTS.get(code, '')}".strip())
+        return items, total
+    raise ProviderError(f"{where}: JSON·XML 이 아닌 응답")
+
+
+def call(
+    http: PublicHttp, url: str, service_key: str, params: Mapping[str, str], where: str
+) -> tuple[Fetched, list[dict[str, Any]], int | None]:
+    fetched = http.get(url, params={"serviceKey": service_key, "resultType": "json", **params})
+    rows, total = parse(fetched, where)
+    return fetched, rows, total
+
+
+__all__ = ["HINTS", "OK_CODES", "call", "normalize_service_key", "parse"]

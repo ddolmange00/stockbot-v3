@@ -23,6 +23,14 @@
 * 순위의 순서: ``pos`` = 응답 목록 안의 위치(1부터) — 순위 응답이 말하는 유일한 것을 그대로 남긴다.
 * 업종 소속: ``us_ind__icod`` = 업종 코드(분류 번호, 수가 아니다 — 같은 순간 행으로 소속을 남기는 표기). 코드가 숫자가
   아니거나 앞자리가 0 이면(수로 옮기면 표기가 바뀐다) 그 업종은 사유만.
+* 신고·신저(``us_rank_newhl``, ``HHDFS76300000``): 2026-10-03(토) 실행에서 6조합 전부 ``OPSQ2001``(입력 오류) — 같은 실행의
+  ``MINX=9`` 순위(거래량급증·급등락)는 통과했고, 우리 파라미터는 공식 예제(``examples_llm/overseas_stock/new_highlow``:
+  EXCD·MINX·VOL_RANG·GUBN·GUBN2·KEYB·AUTH)와 칸·값이 같다. 가설 = ① 뉴욕 세션 밖(비거래일·장 마감 전) 호출 ② 이 TR 에서만
+  ``MINX=9`` 불가 ③ ``GUBN2=1``(돌파유지) 불가. 처리: ①은 호출 전에 거른다(뉴욕 날짜가 거래일이고 그날 정규장 마감 뒤일 때만 —
+  예약 슬롯 07:00 KST 화~토 = 전날 18:00 ET 와 맞는다). 그래도 첫 호출이 ``OPSQ2001`` 이면 실행당 한 번만 ``GUBN2=0`` →
+  ``MINX=0`` 으로 바꿔 본다(:data:`NEWHL_FALLBACKS`). 통과한 변형이 있으면 그 실행의 나머지를 그 변형으로 받고 칸 앞에 변형
+  표지를 붙인다(``high_g0_…`` = 일시돌파 · ``high_m0_…`` = 1분전) — 뜻이 다른 값을 같은 이름에 섞지 않는다. 모두 거절이면
+  그 실행의 신고·신저를 멈추고 사유(``msg1`` 포함)를 남긴다.
 
 호출 예산: ``max_calls`` 로 실행당 상한(넘으면 남은 종목·목록을 부르지 않고 사유), 간격·초당 한도 재시도·토큰은
 :class:`~stockbot_io.providers.kis.KisQuoteClient`. 처음 5번 연속 실패면 그 묶음을 멈춘다(키·권한 문제를 수천 번 묻지 않게).
@@ -39,7 +47,7 @@ from typing import Any
 from ..normalize.bars import NormalizeError, session_close_ns, session_open_ns
 from ..normalize.features import FEATURE_VERSION
 from .base import CallBudget, ProviderError, as_text, payload_sha256
-from .kis import KisQuoteClient
+from .kis import KisQuoteClient, KisRejected
 from .kis_observe import (
     BLANKS,
     SETTLE_MARGIN,
@@ -98,6 +106,12 @@ RANKINGS: dict[str, tuple[str, str, tuple[tuple[str, dict[str, str]], ...]]] = {
         (("surge", {"MINX": "9", "GUBN": "1"}), ("plunge", {"MINX": "9", "GUBN": "0"})),
     ),
 }
+NEWHL_SET = "us_rank_newhl"
+#: ``OPSQ2001`` 가설 사다리(실행당 한 번, 첫 거절 자리에서) — (표지, 바꾸는 칸).
+NEWHL_FALLBACKS: tuple[tuple[str, dict[str, str]], ...] = (
+    ("g0", {"GUBN2": "0"}),
+    ("m0", {"MINX": "0"}),
+)
 KR_SETS = ("kr_est", "kr_pgm_stk", "kr_trdvol")
 US_SETS = (*RANKINGS, "us_ind")
 SETS = (*KR_SETS, *US_SETS)
@@ -303,7 +317,81 @@ class SymbolObserver:
         return True
 
     # ── US 목록 ────────────────────────────────────────────────────────────
+    def _get(self, report: SetReport, path: str, tr_id: str, params: Mapping[str, str], what: str):
+        """`_call` 과 같지만 거절을 삼키지 않는다(호출자가 ``msg_cd`` 로 분기한다)."""
+        if not self._budget.take():
+            report.skipped.append(
+                f"{report.name}: 호출 예산 {self._budget.limit}회 소진 — {what} 부터 미수집"
+            )
+            raise _Exhausted
+        report.calls += 1
+        body = self._client.get(path, tr_id, params)
+        report.revisions.append(f"kis:{tr_id}:{what}:{payload_sha256(body)[:16]}")
+        return body
+
+    def _newhl(self, report: SetReport) -> None:
+        path, tr_id, variants = RANKINGS[report.name]
+        reason = us_session_reason(int(self._now_ns()))
+        if reason is not None:
+            report.skipped.append(f"{report.name}: {reason} — 호출 안 함(OPSQ2001 가설 ①)")
+            return
+        override: dict[str, str] = {}
+        tag = ""
+        probed = False
+        for excd in US_EXCHANGES:
+            for variant, extra in variants:
+                params = {
+                    "EXCD": excd,
+                    "VOL_RANG": "0",
+                    "AUTH": "",
+                    "KEYB": "",
+                    **extra,
+                    **override,
+                }
+                what = f"{excd}:{variant}" + (f"/{tag}" if tag else "")
+                try:
+                    body = self._get(report, path, tr_id, params, what)
+                except KisRejected as exc:
+                    if exc.msg_cd != "OPSQ2001" or probed:
+                        report.skipped.append(f"{report.name}: {what} 실패 — {exc}")
+                        continue
+                    probed = True
+                    report.skipped.append(f"{report.name}: {what} 기본 파라미터 거절 — {exc}")
+                    found = None
+                    for label, change in NEWHL_FALLBACKS:
+                        trial = {**params, **change}
+                        try:
+                            body = self._get(
+                                report, path, tr_id, trial, f"{excd}:{variant}/{label}"
+                            )
+                        except ProviderError as retry_exc:
+                            report.skipped.append(
+                                f"{report.name}: 가설 {label} {change} 도 거절 — {retry_exc}"
+                            )
+                            continue
+                        found = (label, change, body)
+                        break
+                    if found is None:
+                        report.skipped.append(
+                            f"{report.name}: OPSQ2001 — 공식 예제 파라미터·GUBN2=0·MINX=0 모두 거절 → 세션 데이터 없음"
+                            " 가설(①), 이번 실행 신고·신저 중단"
+                        )
+                        return
+                    tag, override, body = found
+                    report.skipped.append(
+                        f"{report.name}: 변형 {tag} {override} 통과 — 이번 실행 나머지를 그 변형으로(칸 앞 '<변형>_{tag}_')"
+                    )
+                except ProviderError as exc:
+                    report.skipped.append(f"{report.name}: {what} 실패 — {exc}")
+                    continue
+                received = int(self._now_ns())
+                prefix = f"{variant}_{tag}_" if tag else f"{variant}_"
+                self._members(report, body, excd, received, prefix=prefix)
+
     def _ranking(self, report: SetReport) -> None:
+        if report.name == NEWHL_SET:
+            self._newhl(report)
+            return
         path, tr_id, variants = RANKINGS[report.name]
         for excd in US_EXCHANGES:
             for variant, extra in variants:
@@ -384,6 +472,22 @@ class _Exhausted(Exception):
     """호출 예산 소진 — 묶음을 거기서 끝낸다(사유는 이미 남겼다)."""
 
 
+def us_session_reason(at_ns: int) -> str | None:
+    """신고·신저를 물어도 되는 순간인가 — 뉴욕 날짜가 거래일이고 그날 정규장 마감 뒤면 None, 아니면 사유."""
+    from datetime import datetime
+
+    from .kis_observe import ZONES
+
+    day = datetime.fromtimestamp(at_ns / 1_000_000_000, ZONES["US"]).date()
+    try:
+        closes = session_close_ns("US", day.isoformat())
+    except NormalizeError:
+        return f"뉴욕 날짜 {day} 는 거래일이 아니다"
+    if at_ns < closes:
+        return f"뉴욕 {day} 정규장 마감 전"
+    return None
+
+
 def _rows(body: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]:
     block = body.get(key)
     if isinstance(block, Mapping):
@@ -459,6 +563,8 @@ __all__ = [
     "DEFAULT_HISTORY_SESSIONS",
     "DEFAULT_MAX_CALLS",
     "KR_SETS",
+    "NEWHL_FALLBACKS",
+    "NEWHL_SET",
     "PROVIDER_ID",
     "PROVIDER_VERSION",
     "RANKINGS",
@@ -472,5 +578,6 @@ __all__ = [
     "SymbolObserver",
     "expand_sets",
     "feature_rows",
+    "us_session_reason",
     "value_cells",
 ]

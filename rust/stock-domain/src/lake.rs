@@ -25,7 +25,7 @@ use crate::market::MarketId;
 
 /// Untransformed provider payloads.
 pub const LAKE_RAW: &str = "lake/raw";
-/// Canonical Parquet: `bars`, `fundamentals`, `events`, `corporate_actions`.
+/// Canonical Parquet: `bars`, `fundamentals`, `events`, `corporate_actions`, `relations`.
 pub const LAKE_CANONICAL: &str = "lake/canonical";
 /// Computed feature tables.
 pub const LAKE_FEATURES: &str = "lake/features";
@@ -326,6 +326,47 @@ pub fn corporate_actions_partition(
         "{LAKE_CANONICAL}/{}/{}",
         crate::canonical::CORPORATE_ACTIONS_DATASET,
         canonical_partition_segment(market.code(), &period.label)
+    ))
+}
+
+/// `source=<source_id>/period=<YYYY>` — the two segments of a `relations.v1`
+/// partition, shared by the writer ([`relations_partition`]) and the row
+/// validator ([`crate::canonical::validate_partition`]).
+///
+/// Source before period, unlike the market-keyed canonical datasets: relation
+/// sources arrive as whole releases on unrelated clocks (an annual similarity
+/// network of a few hundred thousand pairs, a weekly supply-chain mirror, a
+/// quarterly fund-holdings set), and one shared `year` directory would make each
+/// release rewrite every other source's edges and race them on the CAS. Many of
+/// the nodes resolve to no listing, so the market is not an axis an edge has.
+pub fn relations_partition_segment(source_id: &str, year: i32) -> Result<String, DomainError> {
+    if !is_feature_set(source_id) {
+        return Err(DomainError::InvalidField {
+            field: "source_id".to_string(),
+            reason: format!("{source_id:?} is not [a-z0-9]+(_[a-z0-9]+)*"),
+        });
+    }
+    if !(0..=9999).contains(&year) {
+        return Err(DomainError::InvalidField {
+            field: "period".to_string(),
+            reason: format!("year {year} has no four-digit label"),
+        });
+    }
+    Ok(format!("source={source_id}/period={year:04}"))
+}
+
+/// Partition directory of one source's relationship edges for the year of the
+/// edge's own `period` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`).
+///
+/// ```text
+/// lake/canonical/relations/source=hp_tnic3/period=2023
+/// ```
+pub fn relations_partition(source_id: &str, period: &str) -> Result<String, DomainError> {
+    let year = crate::canonical::relation_period_year(period)?;
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::RELATIONS_DATASET,
+        relations_partition_segment(source_id, year)?
     ))
 }
 
