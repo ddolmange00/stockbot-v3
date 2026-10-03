@@ -132,10 +132,37 @@ pub fn read_partition(
             dataset: dataset.to_string(),
             partition: partition.to_string(),
         })?;
-    let manifest = read_committed_manifest(&partition_dir, dataset, partition, generation)?;
+    read_at(&partition_dir, dataset, partition, generation, verify)
+}
+
+/// Reads one **earlier** generation of a partition, as it was committed —
+/// for lineage questions about what a generation added (DAT-13: which rows
+/// came from the migration). The files are verified exactly as
+/// [`read_partition`] verifies the current ones; a generation whose files were
+/// already collected comes back with every file quarantined as missing, not as
+/// an empty success.
+pub fn read_generation(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    generation: u64,
+    verify: Verify,
+) -> Result<ReadOutcome, LakeError> {
+    let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    read_at(&partition_dir, dataset, partition, generation, verify)
+}
+
+fn read_at(
+    partition_dir: &Path,
+    dataset: &str,
+    partition: &str,
+    generation: u64,
+    verify: Verify,
+) -> Result<ReadOutcome, LakeError> {
+    let manifest = read_committed_manifest(partition_dir, dataset, partition, generation)?;
     let contract = schema::expected_schema(manifest.dataset(), manifest.schema_version())?;
 
-    let generation_dir = layout::generation_dir(&partition_dir, generation);
+    let generation_dir = layout::generation_dir(partition_dir, generation);
     let mut batches = Vec::new();
     let mut quarantined = Vec::new();
 

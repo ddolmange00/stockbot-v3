@@ -1309,7 +1309,10 @@
         "RIGHTS",
         "MERGER",
         "RENAME",
-        "DELIST"
+        "DELIST",
+        "BONUS_ISSUE",
+        "CAPITAL_REDUCTION",
+        "SPINOFF"
       ],
       "availability_policy_values": [
         "EXACT",
@@ -1317,7 +1320,7 @@
       ],
       "partition": "lake/canonical/corporate_actions/market={market}/period={ex/effective YYYY}",
       "schema_version": "corporate_actions.v1",
-      "notes": "STRATEGY §2 4분리 중 1층(raw market event)·2층(adjustment factor)만 이 데이터셋이고 record_kind 가 둘을 가른다 — 한 파티션에 같이 두어 factor 가 자기 조건과 떨어지지 않게 한다. 3층(전략 가격 정책)·4층(계좌 현금·수량 변동)은 열이 아니다. 비율·계수는 정확 정수 쌍(유리수)이고 분할 계수는 ratio 의 정확한 함수(수량 = 주식비, 가격 = 그 역수). RAW_EVENT 는 factor 열·derived_from_action_id 전부 NULL, ADJUSTMENT_FACTOR 는 부모(action_id)와 factor_policy_version 필수. 현금배당 계수는 정책·기준가가 정본에 없으므로 생성 금지 (UNKNOWN-DIVIDEND-FACTOR-POLICY). 공시보다 앞선 ex_date 는 지우지 않고 DEGRADED/CONFLICTED 증거로만 보존한다. 생성자·행 검증·골든은 실재한다(rust/stock-domain/src/arrow_schema.rs · src/canonical.rs · tests/golden_canonical.rs · tests/golden_arrow_lake.rs, dataset 등록 = rust/stock-lake src/schema.rs). contract_items 등록 = 8c 소유 abi.rs 승격 커밋 뒤 IMPLEMENTED."
+      "notes": "STRATEGY §2 4분리 중 1층(raw market event)·2층(adjustment factor)만 이 데이터셋이고 record_kind 가 둘을 가른다 — 한 파티션에 같이 두어 factor 가 자기 조건과 떨어지지 않게 한다. 3층(전략 가격 정책)·4층(계좌 현금·수량 변동)은 열이 아니다. 비율·계수는 정확 정수 쌍(유리수)이고 분할 계수는 ratio 의 정확한 함수(수량 = 주식비, 가격 = 그 역수). RAW_EVENT 는 factor 열·derived_from_action_id 전부 NULL, ADJUSTMENT_FACTOR 는 부모(action_id)와 factor_policy_version 필수. 현금배당 계수는 정책·기준가가 정본에 없으므로 생성 금지 (UNKNOWN-DIVIDEND-FACTOR-POLICY). DAT-13(2026-10-03) 어휘 확장: BONUS_ISSUE(무상증자·주식배당)·CAPITAL_REDUCTION(무상감자)·SPINOFF(인적분할). ratio 의 뜻은 종류마다 고정 — 주식수 종류(SPLIT·REVERSE_SPLIT·BONUS_ISSUE·CAPITAL_REDUCTION·RIGHTS)는 발행사 단위 '이후 주식수 : 이전 주식수'(거래소 기준가가 따르는 수, 주주 1주당 배정과 다를 수 있음), SPINOFF 는 존속회사가 남기는 가치 비율(≤1), MERGER 는 소멸회사 주식 전환비율. BONUS_ISSUE·CAPITAL_REDUCTION 계수 행은 가격 = ratio 의 정확한 역수, 수량 계수는 계좌 계층 값이라 묶지 않음 · SPINOFF 계수 행은 가격 = ratio, 수량 계수 금지 · 방향 검사(BONUS_ISSUE >1, CAPITAL_REDUCTION <1, SPINOFF ≤1). 3층 가격 정책(원가/수정 뷰·PIT as-of 해석·원천 대조)은 rust/stock-data src/adjust 가 소유하고 이 데이터셋의 열이 아니다. 공시보다 앞선 ex_date 는 지우지 않고 DEGRADED/CONFLICTED 증거로만 보존한다. 생성자·행 검증·골든은 실재한다(rust/stock-domain/src/arrow_schema.rs · src/canonical.rs · tests/golden_canonical.rs · tests/golden_arrow_lake.rs, dataset 등록 = rust/stock-lake src/schema.rs). contract_items 등록 = 8c 소유 abi.rs 승격 커밋 뒤 IMPLEMENTED."
     },
     {
       "id": "provider_authority.kr_corporate_action",

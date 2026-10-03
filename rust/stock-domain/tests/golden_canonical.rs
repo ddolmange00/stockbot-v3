@@ -17,6 +17,7 @@ use stock_domain::canonical::{
     EventRow, FiscalKind, FundamentalsRow, corporate_actions_batch, date32_from_iso, date32_to_iso,
     date32_year, events_batch, fundamentals_batch, validate_corporate_action_row,
     validate_event_row, validate_events_batch, validate_fundamentals_row, validate_partition,
+    visit_corporate_action_rows,
 };
 use stock_domain::error::DomainError;
 
@@ -208,7 +209,10 @@ fn canonical_codes_are_pinned() {
             "RIGHTS",
             "MERGER",
             "RENAME",
-            "DELIST"
+            "DELIST",
+            "BONUS_ISSUE",
+            "CAPITAL_REDUCTION",
+            "SPINOFF"
         ]
     );
 }
@@ -600,11 +604,11 @@ fn corporate_action_vocabulary_is_closed() {
     row.record_kind = "FACTOR";
     refused(validate_corporate_action_row(&row), "record_kind");
 
-    // SPINOFF is a real corporate action that the frozen list does not name.
-    // Refusing it is the point: an adapter inventing a canonical label is how
-    // one action ends up with two names.
+    // A tender offer is a real corporate action that the closed list does not
+    // name. Refusing it is the point: an adapter inventing a canonical label is
+    // how one action ends up with two names.
     let mut row = action_row(&value);
-    row.action_kind = "SPINOFF";
+    row.action_kind = "TENDER_OFFER";
     refused(validate_corporate_action_row(&row), "action_kind");
 
     let mut row = action_row(&value);
@@ -746,6 +750,141 @@ fn cash_dividend_factor_rows_are_refused_until_the_policy_is_frozen() {
     row.cash_amount_raw = Some(1_250);
     row.currency = Some("USD");
     refused(validate_corporate_action_row(&row), "cash_amount_scale");
+}
+
+/// DAT-13 kinds. KR 코나아이 무상증자 (DART 20260914000031): 14,563,291 common
+/// shares before, 7,079,265 new — issuer ratio 21,642,556 / 14,563,291, while a
+/// holder is entitled to 0.5 per share (treasury shares get none). The price
+/// factor follows the issuer ratio exactly; the quantity factor is the account
+/// layer's number and is not pinned to it.
+#[test]
+fn bonus_issue_and_reduction_factors_follow_the_issuer_ratio() {
+    let raw_value = split_raw();
+    let factor_value = split_factor();
+    let (after, before) = (21_642_556_i64, 14_563_291_i64);
+
+    let mut raw = action_row(&raw_value);
+    raw.action_kind = "BONUS_ISSUE";
+    raw.ratio_num = Some(after);
+    raw.ratio_den = Some(before);
+    validate_corporate_action_row(&raw).expect("bonus issue RAW_EVENT");
+
+    // A date-only notice (the KSD schedule before its ratio is read) is a fact too.
+    let mut row = raw.clone();
+    row.ratio_num = None;
+    row.ratio_den = None;
+    validate_corporate_action_row(&row).expect("a bonus issue may arrive without its ratio");
+
+    // Direction: a bonus issue adds shares.
+    let mut row = raw.clone();
+    row.ratio_num = Some(before);
+    row.ratio_den = Some(after);
+    refused(validate_corporate_action_row(&row), "ratio_num");
+
+    let mut factor = action_row(&factor_value);
+    factor.action_kind = "BONUS_ISSUE";
+    factor.ratio_num = Some(after);
+    factor.ratio_den = Some(before);
+    factor.factor_price_num = Some(before);
+    factor.factor_price_den = Some(after);
+    factor.factor_qty_num = Some(3);
+    factor.factor_qty_den = Some(2);
+    validate_corporate_action_row(&factor)
+        .expect("price = reciprocal of the issuer ratio, quantity = holder entitlement");
+
+    let mut row = factor.clone();
+    row.factor_price_num = Some(2);
+    row.factor_price_den = Some(3);
+    refused(validate_corporate_action_row(&row), "factor_price_num");
+
+    let mut row = factor.clone();
+    row.ratio_num = None;
+    row.ratio_den = None;
+    refused(validate_corporate_action_row(&row), "ratio_num");
+
+    // KR STX 감자 (DART 20260916000539): 170,546,312 → 1,483,953 shares.
+    let mut raw = action_row(&raw_value);
+    raw.action_kind = "CAPITAL_REDUCTION";
+    raw.ratio_num = Some(1_483_953);
+    raw.ratio_den = Some(170_546_312);
+    validate_corporate_action_row(&raw).expect("reduction RAW_EVENT");
+    let mut row = raw.clone();
+    row.ratio_num = Some(170_546_312);
+    row.ratio_den = Some(1_483_953);
+    refused(validate_corporate_action_row(&row), "ratio_num");
+
+    let mut factor = action_row(&factor_value);
+    factor.action_kind = "CAPITAL_REDUCTION";
+    factor.ratio_num = Some(1_483_953);
+    factor.ratio_den = Some(170_546_312);
+    factor.factor_price_num = Some(170_546_312);
+    factor.factor_price_den = Some(1_483_953);
+    factor.factor_qty_num = None;
+    factor.factor_qty_den = None;
+    validate_corporate_action_row(&factor).expect("reduction factor");
+}
+
+#[test]
+fn spinoff_factor_is_the_retained_value_and_moves_no_quantity() {
+    let raw_value = split_raw();
+    let factor_value = split_factor();
+
+    let mut raw = action_row(&raw_value);
+    raw.action_kind = "SPINOFF";
+    raw.ratio_num = Some(6);
+    raw.ratio_den = Some(10);
+    validate_corporate_action_row(&raw).expect("spin-off RAW_EVENT");
+    let mut row = raw.clone();
+    row.ratio_num = Some(11);
+    refused(validate_corporate_action_row(&row), "ratio_num");
+
+    let mut factor = action_row(&factor_value);
+    factor.action_kind = "SPINOFF";
+    factor.ratio_num = Some(6);
+    factor.ratio_den = Some(10);
+    factor.factor_price_num = Some(3);
+    factor.factor_price_den = Some(5);
+    factor.factor_qty_num = None;
+    factor.factor_qty_den = None;
+    validate_corporate_action_row(&factor).expect("price factor = retained ratio");
+
+    let mut row = factor.clone();
+    row.factor_price_num = Some(5);
+    row.factor_price_den = Some(3);
+    refused(validate_corporate_action_row(&row), "factor_price_num");
+
+    let mut row = factor.clone();
+    row.factor_qty_num = Some(1);
+    row.factor_qty_den = Some(1);
+    refused(validate_corporate_action_row(&row), "factor_qty_num");
+}
+
+/// The read side hands back exactly the rows that were committed, validated.
+#[test]
+fn committed_corporate_action_rows_read_back_in_order() {
+    let raw_value = split_raw();
+    let factor_value = split_factor();
+    let batch = corporate_actions_batch(&[action_row(&raw_value), action_row(&factor_value)])
+        .expect("batch");
+    let mut seen = Vec::new();
+    visit_corporate_action_rows(&batch, |row| {
+        seen.push((row.action_row_id.to_string(), row.record_kind.to_string()));
+        Ok(())
+    })
+    .expect("read back");
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "ca-row:fictional-split:r0:raw".to_string(),
+                "RAW_EVENT".to_string()
+            ),
+            (
+                "ca-row:fictional-split:r0:factor".to_string(),
+                "ADJUSTMENT_FACTOR".to_string()
+            ),
+        ]
+    );
 }
 
 /// An ex-date before the announcement is a source surprise, not a schema error:

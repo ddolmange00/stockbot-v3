@@ -18,6 +18,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod adjust;
 pub mod bar;
 pub mod breadth;
 pub mod calendar;

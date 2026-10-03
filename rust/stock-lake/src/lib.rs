@@ -59,6 +59,7 @@ pub mod compaction;
 pub mod error;
 pub mod layout;
 pub mod manifest;
+pub mod price_basis;
 pub mod reader;
 pub mod recover;
 pub mod schema;
@@ -74,5 +75,7 @@ pub use compaction::{
 pub use error::LakeError;
 pub use layout::PartitionLock;
 pub use manifest::{FileEntry, GenerationManifest, ManifestDraft};
-pub use reader::{Quarantine, QuarantineReason, ReadOutcome, Verify, read_partition};
+pub use reader::{
+    Quarantine, QuarantineReason, ReadOutcome, Verify, read_generation, read_partition,
+};
 pub use recover::{RecoveryReport, recover};

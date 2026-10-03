@@ -1,0 +1,606 @@
+//! Layer 3 — the strategy price policy: which price basis a consumer reads,
+//! and the series that results.
+//!
+//! A consumer names its basis ([`PriceBasis`]); nothing chooses it implicitly.
+//! [`adjust_series`] then puts every bar of one instrument on that basis:
+//!
+//! * a **raw** bar (an exchange print: KRX/KIS ingest) is the price as traded;
+//! * a **migrated** bar ([`BarBasis::AdjustedThrough`]) was already adjusted by
+//!   the legacy provider for every action up to its series' last date `M`;
+//! * an **unknown** bar cannot be placed on any basis and is cut out.
+//!
+//! With `L` the view's last bar date, bar `i` (date `d`) is multiplied by
+//!
+//! ```text
+//! m = Π{factor : d < ex ≤ L, knowable at as_of}        (BackAdjusted; 1 for Raw)
+//!   / Π{factor : d < ex ≤ M, anywhere in the ledger}   (migrated bars; 1 for raw)
+//! ```
+//!
+//! The numerator applies only what the view could know (**PIT**: a factor
+//! counts from its `available_at`, not from its ex-date). The denominator undoes
+//! what the provider already baked in; undoing removes information, so it may
+//! use every ledger row. A provider adjustment the ledger does not hold cancels
+//! out whenever `M ≤ L`; when `M > L` (a view older than the migration) it
+//! cannot be undone and the series reports [`AdjustedSeries::lookahead_risk`].
+//!
+//! Prices are rescaled by [`PricePolicy::extra_scale`] decimals and rounded
+//! half to even; volume is divided by the same multiplier (turnover-preserving
+//! — the traded value of a session does not change when its price basis does);
+//! `turnover` is left as reported.
+//!
+//! Every place the basis still changes without a factor is a [`SeriesCut`]:
+//! an action whose factor is conflicted, missing or unsupported, an unknown
+//! basis, and any remaining close ratio no session can produce (the MEA-16
+//! rule, `edge::segments::is_series_break`). [`AdjustedSeries::segments`] turns
+//! those into the segments the edge statistics and RS layers read — a break
+//! that a factor explains is no longer a cut.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use stock_domain::canonical::CorporateActionKind;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{MAX_SCALE, Price};
+
+use crate::adjust::action::{AsOf, RawAction};
+use crate::adjust::ratio::Ratio;
+use crate::adjust::resolve::{
+    CumClose, RESOLVE_RULE, ResolveConfig, ResolvedAction, resolve_actions,
+};
+use crate::bar::Bar;
+use crate::edge::events::CensorReason;
+use crate::edge::segments::{Segment, is_series_break};
+use crate::error::KernelError;
+
+/// Version of the price policy (bump on any change of the rules above).
+pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-03.1";
+/// Decimals a view adds to the bars' own scale.
+pub const DEFAULT_EXTRA_SCALE: u8 = 4;
+
+const DAY_NS: i64 = 86_400_000_000_000;
+
+/// The basis a consumer asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PriceBasis {
+    /// Prices as traded (migrated bars un-adjusted).
+    Raw,
+    /// Back-adjusted onto the basis of the view's last bar.
+    BackAdjusted,
+}
+
+impl PriceBasis {
+    /// Stable code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            PriceBasis::Raw => "RAW",
+            PriceBasis::BackAdjusted => "BACK_ADJUSTED",
+        }
+    }
+}
+
+/// Layer 3 — the price policy a consumer pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PricePolicy {
+    /// Basis.
+    pub basis: PriceBasis,
+    /// Decimals added to the bars' scale.
+    pub extra_scale: u8,
+}
+
+impl PricePolicy {
+    /// Back-adjusted onto the last bar, [`DEFAULT_EXTRA_SCALE`] extra decimals.
+    pub const fn back_adjusted() -> PricePolicy {
+        PricePolicy {
+            basis: PriceBasis::BackAdjusted,
+            extra_scale: DEFAULT_EXTRA_SCALE,
+        }
+    }
+
+    /// As traded.
+    pub const fn raw() -> PricePolicy {
+        PricePolicy {
+            basis: PriceBasis::Raw,
+            extra_scale: DEFAULT_EXTRA_SCALE,
+        }
+    }
+}
+
+/// What a stored bar's prices mean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BarBasis {
+    /// Exchange print.
+    Raw,
+    /// Adjusted by its provider for every action with ex-date `≤` this date.
+    AdjustedThrough(i32),
+    /// Not known — the bar is cut out.
+    Unknown,
+}
+
+/// One stored bar of one instrument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeriesBar {
+    /// Session date (market-local, `Date32`).
+    pub date: i32,
+    /// The stored bar.
+    pub bar: Bar,
+    /// What its prices mean.
+    pub basis: BarBasis,
+}
+
+/// Per-bar basis from each bar's source: the generation lineage says which
+/// sources are migrated provider history (`Some(true)`), which are raw prints
+/// (`Some(false)`), and which it cannot tell (`None` → [`BarBasis::Unknown`]).
+/// A migrated source is adjusted through its own last bar date in this series.
+pub fn assign_basis(
+    dates: &[i32],
+    sources: &[&str],
+    migrated: &dyn Fn(&str) -> Option<bool>,
+) -> Vec<BarBasis> {
+    let mut through: BTreeMap<&str, i32> = BTreeMap::new();
+    for (date, source) in dates.iter().zip(sources) {
+        if migrated(source) == Some(true) {
+            let slot = through.entry(source).or_insert(*date);
+            *slot = (*slot).max(*date);
+        }
+    }
+    sources
+        .iter()
+        .map(|source| match migrated(source) {
+            Some(true) => BarBasis::AdjustedThrough(through[source]),
+            Some(false) => BarBasis::Raw,
+            None => BarBasis::Unknown,
+        })
+        .collect()
+}
+
+/// One bar of the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdjustedBar {
+    /// Session date.
+    pub date: i32,
+    /// Prices at [`AdjustedSeries::scale`].
+    pub bar: Bar,
+    /// The multiplier applied to the stored prices.
+    pub multiplier: Ratio,
+}
+
+/// Why a series is cut between bar `index − 1` and bar `index`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CutReason {
+    /// A bar on either side has no known price basis.
+    UnknownBasis,
+    /// An action changes the basis here and has no usable factor.
+    ActionWithoutFactor {
+        /// Its kind.
+        kind: CorporateActionKind,
+        /// Its ex-date.
+        ex_date: i32,
+        /// Resolution status code.
+        status: String,
+    },
+    /// A close ratio no session can produce remains after adjustment.
+    UnexplainedBreak,
+}
+
+/// One cut.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeriesCut {
+    /// The first bar after the cut.
+    pub index: usize,
+    /// Why.
+    pub reason: CutReason,
+}
+
+/// One instrument's series on one price basis, as of one instant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdjustedSeries {
+    /// [`PRICE_POLICY_RULE`].
+    pub rule: String,
+    /// [`RESOLVE_RULE`].
+    pub resolve_rule: String,
+    /// The policy applied.
+    pub policy: PricePolicy,
+    /// Market (the break rule is per market).
+    pub market: MarketId,
+    /// Price scale of every bar.
+    pub scale: u8,
+    /// Bars, oldest first.
+    pub bars: Vec<AdjustedBar>,
+    /// Actions resolved as of the view.
+    pub actions: Vec<ResolvedAction>,
+    /// Indices into `actions` whose factor moved at least one bar.
+    pub applied: Vec<usize>,
+    /// Cuts, ascending, one per index.
+    pub cuts: Vec<SeriesCut>,
+    /// Indices into `actions` with no effective date to place them by whose
+    /// anchor (record date) lies in the bars' range or up to the match window
+    /// past it — the view cannot say whether they re-base it.
+    pub unplaced: Vec<usize>,
+    /// Some bar is migrated history adjusted past the view's last date: a
+    /// provider adjustment for an action the ledger does not hold would still
+    /// be in it.
+    pub lookahead_risk: bool,
+    /// Migrated bars' volumes are assumed to share their prices' basis (the
+    /// legacy chart's volume adjustment is not verified).
+    pub migrated_volume_unverified: bool,
+    /// Digest of the policy, the rules and every factor the view used — the
+    /// lineage a feature or decision built on this series records.
+    pub factor_revision: String,
+}
+
+impl AdjustedSeries {
+    /// The bars as kernel bars.
+    pub fn kernel_bars(&self) -> Vec<Bar> {
+        self.bars.iter().map(|bar| bar.bar).collect()
+    }
+
+    /// Segments of the view: cut at every [`SeriesCut`] (as a price break) and
+    /// at calendar gaps longer than `gap_days` — the same segmentation as
+    /// `edge::segments::series_segments`, with factor-explained breaks no
+    /// longer cutting.
+    pub fn segments(&self, gap_days: i64) -> Vec<Segment> {
+        let mut out = Vec::new();
+        if self.bars.is_empty() {
+            return out;
+        }
+        let mut cut_at = self.cuts.iter().map(|cut| cut.index).peekable();
+        let mut start = 0usize;
+        for i in 1..self.bars.len() {
+            while cut_at.peek().is_some_and(|index| *index < i) {
+                cut_at.next();
+            }
+            let reason = if cut_at.peek() == Some(&i) {
+                Some(CensorReason::PriceBreak)
+            } else if self.bars[i]
+                .bar
+                .ts_ns()
+                .saturating_sub(self.bars[i - 1].bar.ts_ns())
+                > gap_days.saturating_mul(DAY_NS)
+            {
+                Some(CensorReason::CalendarGap)
+            } else {
+                None
+            };
+            if let Some(tail) = reason {
+                out.push(Segment {
+                    start,
+                    end: i,
+                    tail,
+                });
+                start = i;
+            }
+        }
+        out.push(Segment {
+            start,
+            end: self.bars.len(),
+            tail: CensorReason::SeriesEnd,
+        });
+        out
+    }
+}
+
+/// The view of one instrument's `bars` (oldest first, strictly ascending
+/// dates, already limited to what `as_of` may read) on `policy`'s basis,
+/// using the layer-1 `rows` of that instrument.
+///
+/// `sessions` = the market's sorted session dates **from the exchange
+/// calendar**, reaching past the record dates in play (the KR ex-rights day is
+/// the session before the record date; on the ex-day itself the record date is
+/// still in the future, so the bar dates alone cannot place it — the factor
+/// would be `MISSING` exactly on the day it matters). The calendar is a
+/// published schedule, not a lookahead. Rows of other instruments are ignored.
+#[allow(clippy::too_many_arguments)]
+pub fn adjust_series(
+    instrument_id: &str,
+    market: MarketId,
+    bars: &[SeriesBar],
+    rows: &[RawAction],
+    as_of: &AsOf,
+    sessions: &[i32],
+    policy: &PricePolicy,
+    config: &ResolveConfig,
+) -> Result<AdjustedSeries, KernelError> {
+    for i in 1..bars.len() {
+        if bars[i].date <= bars[i - 1].date {
+            return Err(KernelError::UnorderedBars(i));
+        }
+    }
+    let rows: Vec<RawAction> = rows
+        .iter()
+        .filter(|row| row.instrument_id == instrument_id)
+        .cloned()
+        .collect();
+    let cum_close = |_: &str, ex: i32| -> Option<CumClose> {
+        let index = bars.partition_point(|bar| bar.date < ex).checked_sub(1)?;
+        let bar = bars[index];
+        (bar.basis == BarBasis::Raw).then(|| CumClose {
+            date: bar.date,
+            raw: bar.bar.close().raw(),
+            scale: bar.bar.price_scale(),
+        })
+    };
+    let actions = resolve_actions(&rows, as_of, sessions, &cum_close, config)?;
+    let ledger = resolve_actions(&rows, &AsOf::LEDGER, sessions, &cum_close, config)?;
+
+    let mut series = AdjustedSeries {
+        rule: PRICE_POLICY_RULE.to_string(),
+        resolve_rule: RESOLVE_RULE.to_string(),
+        policy: *policy,
+        market,
+        scale: 0,
+        bars: Vec::with_capacity(bars.len()),
+        actions,
+        applied: Vec::new(),
+        cuts: Vec::new(),
+        unplaced: Vec::new(),
+        lookahead_risk: false,
+        migrated_volume_unverified: false,
+        factor_revision: String::new(),
+    };
+    let (Some(first), Some(last)) = (bars.first(), bars.last()) else {
+        series.factor_revision = factor_revision(&series, &[]);
+        return Ok(series);
+    };
+    let (first_date, last_date) = (first.date, last.date);
+
+    let top = bars
+        .iter()
+        .map(|bar| bar.bar.price_scale())
+        .max()
+        .unwrap_or(0);
+    let scale = top
+        .checked_add(policy.extra_scale)
+        .filter(|scale| *scale <= MAX_SCALE)
+        .ok_or_else(|| KernelError::InvalidParameter {
+            name: "extra_scale",
+            reason: format!(
+                "scale {top} + {} exceeds the fixed-point limit {MAX_SCALE}",
+                policy.extra_scale
+            ),
+        })?;
+    series.scale = scale;
+
+    let product =
+        |set: &[ResolvedAction], after: i32, through: i32| -> Result<Ratio, KernelError> {
+            let mut acc = Ratio::ONE;
+            for action in set {
+                if let (Some(factor), Some(ex)) = (action.price_factor, action.ex_date)
+                    && action.status.has_factor()
+                    && after < ex
+                    && ex <= through
+                {
+                    acc = acc.checked_mul(factor)?;
+                }
+            }
+            Ok(acc)
+        };
+
+    let mut cuts: BTreeMap<usize, CutReason> = BTreeMap::new();
+    for (i, stored) in bars.iter().enumerate() {
+        let target = match policy.basis {
+            PriceBasis::BackAdjusted => product(&series.actions, stored.date, last_date)?,
+            PriceBasis::Raw => Ratio::ONE,
+        };
+        let baked = match stored.basis {
+            BarBasis::AdjustedThrough(through) => {
+                series.migrated_volume_unverified = true;
+                if through > last_date {
+                    series.lookahead_risk = true;
+                }
+                product(&ledger, stored.date, through)?
+            }
+            BarBasis::Raw => Ratio::ONE,
+            BarBasis::Unknown => {
+                if i > 0 {
+                    cuts.entry(i).or_insert(CutReason::UnknownBasis);
+                }
+                if i + 1 < bars.len() {
+                    cuts.entry(i + 1).or_insert(CutReason::UnknownBasis);
+                }
+                Ratio::ONE
+            }
+        };
+        let multiplier = target.checked_div(baked)?;
+        series.bars.push(AdjustedBar {
+            date: stored.date,
+            bar: rebase(&stored.bar, multiplier, scale)?,
+            multiplier,
+        });
+    }
+
+    // Actions that change the basis without a factor, where the view spans
+    // them: the as-of ones, and ledger ones a migrated bar would need undone.
+    let index_of = |ex: i32| bars.partition_point(|bar| bar.date < ex);
+    let mut needs_cut = |action: &ResolvedAction| {
+        if let Some(ex) = action.ex_date
+            && action.status.breaks_basis()
+            && first_date < ex
+            && ex <= last_date
+        {
+            cuts.entry(index_of(ex))
+                .or_insert(CutReason::ActionWithoutFactor {
+                    kind: action.kind,
+                    ex_date: ex,
+                    status: action.status.code().to_string(),
+                });
+        }
+    };
+    for action in &series.actions {
+        needs_cut(action);
+    }
+    // Only the ledger actions a migrated bar actually spans enter the view (and
+    // its lineage): a ledger row that touches no stored bar must not change an
+    // as-of view's revision when it arrives.
+    let mut ledger_used: Vec<ResolvedAction> = Vec::new();
+    for action in &ledger {
+        let undone_by_a_migrated_bar = action.ex_date.is_some_and(|ex| {
+            bars.iter().any(|bar| {
+                matches!(bar.basis, BarBasis::AdjustedThrough(through)
+                    if bar.date < ex && ex <= through)
+            })
+        });
+        if undone_by_a_migrated_bar {
+            needs_cut(action);
+            if action.status.breaks_basis() && action.ex_date.is_some_and(|ex| ex > last_date) {
+                series.lookahead_risk = true;
+            }
+            ledger_used.push(action.clone());
+        }
+    }
+
+    // An action without an effective date is placed by its record date, which
+    // can trail the ex-date it implies: one anchored up to a match window past
+    // the last bar may still re-base bars inside the view.
+    let reach = last_date.saturating_add(config.match_window_days);
+    for (index, action) in series.actions.iter().enumerate() {
+        match action.ex_date {
+            Some(ex) if action.status.has_factor() && first_date < ex && ex <= last_date => {
+                series.applied.push(index);
+            }
+            None if action.status.breaks_basis()
+                && action
+                    .anchor()
+                    .is_none_or(|anchor| first_date <= anchor && anchor <= reach) =>
+            {
+                series.unplaced.push(index);
+            }
+            _ => {}
+        }
+    }
+
+    let kr = market == MarketId::Kr;
+    for i in 1..series.bars.len() {
+        let prev = series.bars[i - 1].bar.close().raw();
+        let ratio = if prev > 0 {
+            series.bars[i].bar.close().raw() as f64 / prev as f64
+        } else {
+            f64::NAN
+        };
+        if is_series_break(kr, ratio) {
+            cuts.entry(i).or_insert(CutReason::UnexplainedBreak);
+        }
+    }
+    series.cuts = cuts
+        .into_iter()
+        .filter(|(index, _)| *index > 0)
+        .map(|(index, reason)| SeriesCut { index, reason })
+        .collect();
+    series.factor_revision = factor_revision(&series, &ledger_used);
+    Ok(series)
+}
+
+/// `bar` × `multiplier` at `scale`; volume ÷ `multiplier`.
+fn rebase(bar: &Bar, multiplier: Ratio, scale: u8) -> Result<Bar, KernelError> {
+    let from = bar.price_scale();
+    let price = |p: Price| -> Result<Price, KernelError> {
+        Ok(Price::new(multiplier.apply(p.raw(), from, scale)?, scale)?)
+    };
+    let volume = multiplier.recip().apply(bar.volume(), 0, 0)?;
+    Bar::with_turnover(
+        bar.ts_ns(),
+        price(bar.open())?,
+        price(bar.high())?,
+        price(bar.low())?,
+        price(bar.close())?,
+        volume,
+        bar.turnover(),
+    )
+}
+
+fn factor_revision(series: &AdjustedSeries, ledger: &[ResolvedAction]) -> String {
+    let mut hasher = Sha256::new();
+    let mut line = |text: String| {
+        hasher.update(text.len().to_le_bytes());
+        hasher.update(text.as_bytes());
+    };
+    line(PRICE_POLICY_RULE.to_string());
+    line(RESOLVE_RULE.to_string());
+    line(format!(
+        "{}:{}:{}",
+        series.policy.basis.code(),
+        series.policy.extra_scale,
+        series.market.code()
+    ));
+    for (tag, set) in [("asof", series.actions.as_slice()), ("ledger", ledger)] {
+        for action in set {
+            line(format!(
+                "{tag}|{}|{}|{:?}|{}|{}|{:?}",
+                action.instrument_id,
+                action.kind.code(),
+                action.ex_date,
+                action
+                    .price_factor
+                    .map_or_else(|| "-".to_string(), |factor| factor.to_string()),
+                action.status.code(),
+                action.rows,
+            ));
+        }
+    }
+    format!("adj1:{}", &hex::encode(hasher.finalize())[..32])
+}
+
+/// Where a stored series breaks and what the view made of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BreakReport {
+    /// Indices `i` whose stored close ratio to `i − 1` no session can produce.
+    pub stored_breaks: Vec<usize>,
+    /// Stored breaks that the view no longer cuts (a factor explains them).
+    pub explained: Vec<usize>,
+    /// Stored breaks the view still cuts, with its reason.
+    pub remaining: Vec<(usize, CutReason)>,
+    /// View cuts at indices the stored series did not break at (a wrong factor
+    /// would show up here first).
+    pub introduced: Vec<(usize, CutReason)>,
+    /// Indices where the stored basis changes (migrated ↔ raw).
+    pub seams: Vec<usize>,
+}
+
+/// Compares the stored series with its view.
+pub fn explain_breaks(bars: &[SeriesBar], view: &AdjustedSeries) -> BreakReport {
+    let kr = view.market == MarketId::Kr;
+    let top = bars
+        .iter()
+        .map(|bar| bar.bar.price_scale())
+        .max()
+        .unwrap_or(0);
+    let close = |bar: &SeriesBar| -> f64 {
+        bar.bar.close().raw() as f64 * 10f64.powi(i32::from(top - bar.bar.price_scale()))
+    };
+    let mut report = BreakReport::default();
+    let cut_at: BTreeMap<usize, &CutReason> = view
+        .cuts
+        .iter()
+        .map(|cut| (cut.index, &cut.reason))
+        .collect();
+    for i in 1..bars.len() {
+        let prev = close(&bars[i - 1]);
+        let ratio = if prev > 0.0 {
+            close(&bars[i]) / prev
+        } else {
+            f64::NAN
+        };
+        let stored_break = is_series_break(kr, ratio);
+        let kind = |basis: BarBasis| match basis {
+            BarBasis::Raw => 0,
+            BarBasis::AdjustedThrough(_) => 1,
+            BarBasis::Unknown => 2,
+        };
+        if kind(bars[i].basis) != kind(bars[i - 1].basis) {
+            report.seams.push(i);
+        }
+        match (stored_break, cut_at.get(&i)) {
+            (true, None) => {
+                report.stored_breaks.push(i);
+                report.explained.push(i);
+            }
+            (true, Some(reason)) => {
+                report.stored_breaks.push(i);
+                report.remaining.push((i, (*reason).clone()));
+            }
+            (false, Some(reason)) => report.introduced.push((i, (*reason).clone())),
+            (false, None) => {}
+        }
+    }
+    report
+}

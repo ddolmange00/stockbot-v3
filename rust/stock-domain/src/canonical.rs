@@ -121,15 +121,35 @@ code_enum! {
     /// **not** closed upstream. This build closes it: a provider kind that maps
     /// to none of these is refused, because the alternative — inventing a
     /// canonical label at the adapter — is how one action ends up with two
-    /// names. Extending the vocabulary is a deliberate edit here.
+    /// names. Extending the vocabulary is a deliberate edit here (DAT-13
+    /// 2026-10-03 added the last three: KR 무상증자·감자·인적분할 change the
+    /// exchange reference price by a rule that is neither a split nor a
+    /// dividend, and folding them into `SPLIT` would lose which rule applies).
+    ///
+    /// What `ratio_num / ratio_den` states depends on the kind, and is fixed
+    /// here so every source spells it the same way:
+    ///
+    /// * share-count kinds (`SPLIT`, `REVERSE_SPLIT`, `BONUS_ISSUE`,
+    ///   `CAPITAL_REDUCTION`, `RIGHTS`) — **shares outstanding of the class
+    ///   after : before**, issuer level. For a split this equals the per-share
+    ///   ratio; for a bonus issue or a reduction it can differ from one
+    ///   holder's entitlement (treasury shares get no bonus shares, a reduction
+    ///   can cancel one holder's shares outright), and the exchange reference
+    ///   price follows the issuer count, not the entitlement;
+    /// * `SPINOFF` — the fraction of value the continuing company keeps
+    ///   (the KRX reference price of the re-listing), `≤ 1`;
+    /// * `MERGER` — the conversion ratio of the absorbed company's shares.
     pub enum CorporateActionKind {
-        /// Share split.
+        /// Share split (par-value split, US forward split).
         Split => "SPLIT",
-        /// Reverse split / consolidation.
+        /// Reverse split / consolidation (par-value consolidation).
         ReverseSplit => "REVERSE_SPLIT",
-        /// Cash or stock dividend.
+        /// Cash dividend. A dividend paid in shares changes the share count and
+        /// is a `BONUS_ISSUE`.
         Dividend => "DIVIDEND",
-        /// Rights issue.
+        /// Rights issue to existing holders (a third-party placement or public
+        /// offering moves no reference price and is not a corporate action of
+        /// the holders).
         Rights => "RIGHTS",
         /// Merger.
         Merger => "MERGER",
@@ -137,6 +157,13 @@ code_enum! {
         Rename => "RENAME",
         /// Delisting.
         Delist => "DELIST",
+        /// Bonus issue / stock dividend (KR 무상증자): new shares for no payment.
+        BonusIssue => "BONUS_ISSUE",
+        /// Capital reduction without payment (KR 무상감자).
+        CapitalReduction => "CAPITAL_REDUCTION",
+        /// Spin-off to the holders (KR 인적분할). A spin-off into a wholly owned
+        /// subsidiary (물적분할) changes no holder's position and is not one.
+        Spinoff => "SPINOFF",
     }
 }
 
@@ -983,6 +1010,7 @@ pub fn validate_corporate_action_row(row: &CorporateActionRow<'_>) -> Result<(),
     }
 
     validate_ratio(row)?;
+    validate_ratio_direction(row, action_kind)?;
     validate_cash(row)?;
     validate_layers(row, record_kind, action_kind)?;
     validate_action_dates(row, quality)?;
@@ -1156,8 +1184,92 @@ fn validate_layers(
                     ));
                 }
             }
+            if matches!(
+                action_kind,
+                CorporateActionKind::BonusIssue | CorporateActionKind::CapitalReduction
+            ) {
+                // The issuer share count moves the reference price, so the price
+                // factor is its exact reciprocal. The quantity factor is left
+                // free on purpose: one holder's entitlement can differ from the
+                // issuer ratio (treasury shares, a cancellation of one holder's
+                // shares), and that number belongs to the account layer.
+                let (Some(num), Some(den)) = (row.ratio_num, row.ratio_den) else {
+                    return Err(invalid(
+                        "ratio_num",
+                        "a bonus-issue/capital-reduction ADJUSTMENT_FACTOR must carry the issuer \
+                         share ratio it is the reciprocal of",
+                    ));
+                };
+                if let Some((price_num, price_den)) = price_factor
+                    && !same_ratio(price_num, price_den, den, num)
+                {
+                    return Err(invalid(
+                        "factor_price_num",
+                        format!(
+                            "price factor {price_num}/{price_den} is not the reciprocal of the \
+                             issuer share ratio {num}/{den}"
+                        ),
+                    ));
+                }
+            }
+            if action_kind == CorporateActionKind::Spinoff {
+                let (Some(num), Some(den)) = (row.ratio_num, row.ratio_den) else {
+                    return Err(invalid(
+                        "ratio_num",
+                        "a spin-off ADJUSTMENT_FACTOR must carry the retained-value ratio it \
+                         states",
+                    ));
+                };
+                if let Some((price_num, price_den)) = price_factor
+                    && !same_ratio(price_num, price_den, num, den)
+                {
+                    return Err(invalid(
+                        "factor_price_num",
+                        format!(
+                            "price factor {price_num}/{price_den} is not the retained-value \
+                             ratio {num}/{den}"
+                        ),
+                    ));
+                }
+                if qty_factor.is_some() {
+                    return Err(invalid(
+                        "factor_qty_num",
+                        "a spin-off leaves every holder's share count unchanged; the new \
+                         company's shares are an account mutation, not a quantity factor",
+                    ));
+                }
+            }
             Ok(())
         }
+    }
+}
+
+/// The direction a kind's ratio must have (see [`CorporateActionKind`]):
+/// a bonus issue adds shares, a reduction removes them, a spin-off keeps at
+/// most all of the value. A ratio on the wrong side of one is a different
+/// action under the wrong name.
+fn validate_ratio_direction(
+    row: &CorporateActionRow<'_>,
+    action_kind: CorporateActionKind,
+) -> Result<(), DomainError> {
+    let (Some(num), Some(den)) = (row.ratio_num, row.ratio_den) else {
+        return Ok(());
+    };
+    let (num, den) = (i128::from(num), i128::from(den));
+    let refused = match action_kind {
+        CorporateActionKind::BonusIssue => {
+            (num <= den).then_some("a BONUS_ISSUE adds shares: shares after : before must exceed 1")
+        }
+        CorporateActionKind::CapitalReduction => (num >= den)
+            .then_some("a CAPITAL_REDUCTION removes shares: shares after : before must be below 1"),
+        CorporateActionKind::Spinoff => (num > den).then_some(
+            "a SPINOFF ratio is the value the continuing company keeps and cannot exceed 1",
+        ),
+        _ => None,
+    };
+    match refused {
+        Some(reason) => Err(invalid("ratio_num", reason)),
+        None => Ok(()),
     }
 }
 
@@ -1782,6 +1894,27 @@ pub fn validate_events_batches(batches: &[RecordBatch]) -> Result<(), DomainErro
         }
     }
     lineage.resolve("event_id")
+}
+
+/// Hands every row of a committed `corporate_actions.v1` batch to `visit`, in
+/// batch order, after the same per-row validation a commit runs.
+///
+/// The reader side of the dataset (DAT-13 price-adjustment chain): a consumer
+/// gets the borrowed [`CorporateActionRow`] and converts what it needs, so the
+/// column handles and the row rules stay in this module. A row that no longer
+/// validates (a file written by a build with different rules) is an error,
+/// never a silently skipped action.
+pub fn visit_corporate_action_rows(
+    batch: &RecordBatch,
+    mut visit: impl FnMut(&CorporateActionRow<'_>) -> Result<(), DomainError>,
+) -> Result<(), DomainError> {
+    let columns = CorporateActionColumns::new(batch)?;
+    for position in 0..batch.num_rows() {
+        let row = columns.row(position).map_err(|err| at_row(position, err))?;
+        validate_corporate_action_row(&row).map_err(|err| at_row(position, err))?;
+        visit(&row)?;
+    }
+    Ok(())
 }
 
 /// Validates every row of a `corporate_actions.v1` batch.
