@@ -25,11 +25,18 @@
 //! resistance zone list with history (birth, confirmation delay, touches,
 //! ACTIVE/BROKEN/FLIPPED) for the chart and the read models (STR-24).
 
+//! [`market_structure`] and [`fvg`] are the observe-only market-structure
+//! evidence of DAT-25 (BOS/CHoCH, order blocks, fair-value gaps incl. completed
+//! higher-timeframe periods, equal highs/lows, liquidity sweeps, non-backpaint
+//! trendline breaks), attached to the zones in a separate list.
+
 pub mod breakout;
 pub mod breakout_geometry;
 pub mod cluster;
+pub mod fvg;
 pub mod key_levels;
 pub mod level_map;
+pub mod market_structure;
 pub mod swings;
 pub mod trendline;
 pub mod zones;

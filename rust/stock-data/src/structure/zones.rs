@@ -79,9 +79,12 @@
 //!
 //! # Extension point (DAT-25)
 //!
-//! Order blocks, fair-value gaps, liquidity sweeps and BOS/CHoCH are future
-//! [`ZoneSource`] variants (the enum is `#[non_exhaustive]`); a producer must
-//! carry its own `confirmed_at` and stay observe-only until MEA-16 measures it.
+//! Order blocks, fair-value gaps, liquidity sweeps, equal highs/lows and
+//! BOS/CHoCH are [`ZoneSource`] variants produced by
+//! [`market_structure`](crate::structure::market_structure), each with its own
+//! confirmation bar. They are observe-only until MEA-16 measures them: they
+//! are attached in a separate evidence list and never change a zone built
+//! here (box, state, sources, families, strength or ranking).
 
 use serde::{Deserialize, Serialize};
 use stock_domain::numeric::{Fixed, Price};
@@ -175,8 +178,12 @@ impl ZoneParams {
 
 /// Where a zone's evidence came from.
 ///
-/// `#[non_exhaustive]`: DAT-25 market-structure sources (order block, FVG,
-/// sweep, BOS/CHoCH) are added here, each with its own confirmation time.
+/// `#[non_exhaustive]`. [`build_zones`] produces only the swing and
+/// `KeyLevels` sources. The DAT-25 market-structure sources (BOS/CHoCH,
+/// sweep, equal highs/lows, order block, fair-value gap) are attached by
+/// [`structure_zone_evidence`](crate::structure::market_structure::structure_zone_evidence)
+/// into a **separate** list — observe-only, they never enter a zone's
+/// `sources`, `families`, `strength` or ranking.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ZoneSource {
@@ -186,15 +193,37 @@ pub enum ZoneSource {
     SwingHigh,
     /// An as-of `KeyLevels` coordinate inside the tolerance band.
     Level(LevelSource),
+    /// A break of structure through a pivot at the zone (DAT-25).
+    Bos,
+    /// A change of character through a pivot at the zone (DAT-25).
+    Choch,
+    /// A liquidity sweep of a pivot at the zone (DAT-25).
+    LiquiditySweep,
+    /// Equal highs at the zone (DAT-25).
+    EqualHighs,
+    /// Equal lows at the zone (DAT-25).
+    EqualLows,
+    /// A live order block overlapping the zone (DAT-25).
+    OrderBlock,
+    /// A live fair-value gap overlapping the zone (DAT-25).
+    FairValueGap,
 }
 
 impl ZoneSource {
-    /// Wire name (`swing_low`, `swing_high`, or the `KeyLevels` field name).
+    /// Wire name (`swing_low`, `swing_high`, the `KeyLevels` field name, or
+    /// the structure source's name).
     pub const fn name(self) -> &'static str {
         match self {
             ZoneSource::SwingLow => "swing_low",
             ZoneSource::SwingHigh => "swing_high",
             ZoneSource::Level(source) => source.name(),
+            ZoneSource::Bos => "bos",
+            ZoneSource::Choch => "choch",
+            ZoneSource::LiquiditySweep => "liquidity_sweep",
+            ZoneSource::EqualHighs => "equal_highs",
+            ZoneSource::EqualLows => "equal_lows",
+            ZoneSource::OrderBlock => "order_block",
+            ZoneSource::FairValueGap => "fair_value_gap",
         }
     }
 
@@ -203,6 +232,11 @@ impl ZoneSource {
         match self {
             ZoneSource::SwingLow | ZoneSource::SwingHigh => "swing",
             ZoneSource::Level(source) => source.family().label(),
+            ZoneSource::Bos | ZoneSource::Choch => "structure_break",
+            ZoneSource::LiquiditySweep => "sweep",
+            ZoneSource::EqualHighs | ZoneSource::EqualLows => "equal_level",
+            ZoneSource::OrderBlock => "order_block",
+            ZoneSource::FairValueGap => "fair_value_gap",
         }
     }
 }

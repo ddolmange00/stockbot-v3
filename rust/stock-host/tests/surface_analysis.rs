@@ -1787,6 +1787,98 @@ fn chart_zones_keep_the_swing_lines_as_their_edges() {
     assert!(zones["resistances"].as_array().unwrap().len() <= 3);
 }
 
+/// The observe-only structure overlay (DAT-25) on the same triangle wave:
+/// every peak prints the same high 111 000 and every trough the same low
+/// 98 500, and no close ever gets beyond them — equal highs (peaks 20/60/100)
+/// and equal lows (troughs 40/80), no break, no sweep, and no order block.
+/// The equal levels attach to the zones in a separate evidence list; the
+/// zones' own sources stay the swing pivots and key levels.
+#[test]
+fn chart_structure_is_observe_only_evidence_beside_the_zones() {
+    let repo = legacy_repo::LegacyRepo::empty("analysis-structure");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let mut rows = kr_series("005930", 120, usize::MAX);
+    for (i, (label, row)) in rows.iter_mut().enumerate() {
+        let phase = i64::try_from(i % 40).unwrap();
+        let close = 100_000 + if phase < 20 { phase } else { 40 - phase } * 500;
+        *row = kr_row("005930", label, close, 1_000);
+    }
+    install_series(&lake, rows);
+    let reads = analysis::InstrumentReads::new(root);
+    warm(&reads, root);
+
+    let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 731, false).unwrap();
+    let o = &data["overlays"];
+    let s = &o["structure"];
+    assert!(
+        s["rule_version"]
+            .as_str()
+            .unwrap()
+            .starts_with("market-structure."),
+        "{s:#}"
+    );
+    assert_eq!(s["role"], "OBSERVE_ONLY");
+    assert!(s["blank_reason"].is_null(), "{s:#}");
+    assert_eq!(s["higher_tf"], "W1");
+    assert!(
+        o["rules"]["structure"]
+            .as_str()
+            .unwrap()
+            .contains("관측 전용")
+    );
+    assert_eq!(s["breaks"], json!([]));
+    assert_eq!(s["sweeps"], json!([]));
+    assert_eq!(s["order_blocks"], json!([]));
+    let equal = s["equal_levels"].as_array().unwrap();
+    let of = |t: &str| -> Vec<&Value> { equal.iter().filter(|e| e["type"] == t).collect() };
+    assert_eq!(of("EQH").len(), 2, "{s:#}");
+    assert_eq!(of("EQL").len(), 1, "{s:#}");
+    for e in of("EQH") {
+        assert_eq!((&e["lo"], &e["hi"]), (&json!("111000"), &json!("111000")));
+        assert!(e["taken_at"].is_null());
+    }
+    assert_eq!(of("EQL")[0]["lo"], "98500");
+
+    let zones = &o["zones"];
+    let evidence = s["zone_evidence"].as_array().unwrap();
+    let sources_of = |zone: &Value| -> Vec<String> {
+        evidence
+            .iter()
+            .find(|e| e["zone_id"] == zone["id"])
+            .map(|e| {
+                e["sources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let support = &zones["supports"][0];
+    let resistance = &zones["resistances"][0];
+    assert!(
+        sources_of(support).contains(&"equal_lows".to_string()),
+        "{s:#}"
+    );
+    assert!(
+        sources_of(resistance).contains(&"equal_highs".to_string()),
+        "{s:#}"
+    );
+    for zone in [support, resistance] {
+        assert!(
+            zone["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| !v.as_str().unwrap().starts_with("equal_")),
+            "the zone's own sources are untouched: {zone:#}"
+        );
+    }
+}
+
 /// Intraday reads the day partitions of `tf=M5` (bucketed or not): no
 /// partition is 200 with rows null and "분봉 적재 전"; a committed one is
 /// served with the market-local day and minute, and marks M5 available.

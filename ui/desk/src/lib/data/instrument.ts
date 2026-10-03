@@ -13,6 +13,7 @@ import { parseCompanyMacroReview, type CompanyMacroReview } from './companyMacro
 import { parseResearchHistory, RESEARCH_HISTORY_SCHEMA, type ResearchHistoryEnvelope } from './researchHistory';
 import { parseEventRow, parseInvestorFlowRow, type EventRow, type InvestorFlowRow } from './briefing';
 import { parseMark, parseWeek52, type MarkBlock, type Week52 } from './valuation';
+import { parseMarketStructure, type MarketStructure } from './structure';
 import { parseZoneList, type ZoneList } from './zones';
 import {
   blankReasonRequired,
@@ -754,6 +755,8 @@ export interface ChartOverlays {
   } | null;
   /** 지지·저항 존 목록(STR-24) — 옛 서버면 null. */
   zones: ZoneList | null;
+  /** 시장구조 증거(DAT-25, 관측 전용) — 옛 서버면 null. */
+  structure: MarketStructure | null;
   blank_reason: string | null;
 }
 
@@ -839,6 +842,7 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
       blank_reason: strOrNull(opt(r, 'blank_reason'), `${p}.blank_reason`),
     })),
     zones: parseZoneList(opt(o, 'zones'), `${path}.zones`),
+    structure: parseMarketStructure(opt(o, 'structure'), `${path}.structure`),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
   };
 }

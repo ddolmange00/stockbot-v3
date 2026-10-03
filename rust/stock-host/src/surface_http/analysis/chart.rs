@@ -78,8 +78,13 @@
 //! producer's rule), the support/resistance zone list built on those same
 //! pivots (`stock_data::structure::zones` — boxes with birth, confirmation,
 //! touches and ACTIVE/BROKEN/FLIPPED, the nearest three per side; [`zones_value`]
-//! is the one wire form, shared with the scenario read model), and the 52-week
-//! range with the last close's position
+//! is the one wire form, shared with the scenario read model), the
+//! observe-only market-structure evidence (`structure` — DAT-25
+//! `stock_data::structure::market_structure`: BOS/CHoCH, liquidity sweeps,
+//! non-backpaint trendline breaks, equal highs/lows, live order blocks and
+//! fair-value gaps incl. completed ISO weeks on a daily chart, and which of
+//! them sit at which zone, in a list beside the zones — never inside them),
+//! and the 52-week range with the last close's position
 //! (daily only). A value a window cannot yet give is `null`; an overlay that
 //! cannot be computed says why. They are chart geometry for the desk, not a
 //! signal, score or verdict. The P-01 drawer's mini chart ([`read`]) carries
@@ -96,8 +101,12 @@ use sha2::{Digest, Sha256};
 use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_data::indicators::{bollinger_bands, sma, wilder_atr};
+use stock_data::structure::fvg::{Bias, GapFrame};
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels};
 use stock_data::structure::level_map::ZoneRole;
+use stock_data::structure::market_structure::{
+    BlockState, STRUCTURE_RULE, build_market_structure, structure_zone_evidence,
+};
 use stock_data::structure::zones::{ZONE_RULE, Zone, ZoneSet, build_zones};
 use stock_data::structure::{SwingKind, SwingParams, detect_swings, nearest_swing_levels};
 use stock_domain::market::MarketId;
@@ -865,7 +874,7 @@ fn timeframes(lake: &Path, market: &str, live: bool) -> Value {
 // ── overlays (`chart-overlays` rule) ─────────────────────────────────────────
 
 /// The overlay rule version (bump on any change of a formula or window).
-pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-03.completed.1";
+pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-03.completed.2";
 /// Moving-average windows (bars).
 const MA_WINDOWS: [usize; 4] = [5, 20, 60, 120];
 /// Bollinger window and width (population standard deviations).
@@ -882,6 +891,9 @@ const RANGE_WINDOW: usize = 252;
 /// Filter before calculating, then align each point back to the displayed
 /// candles. Incomplete candles anywhere in the input (not only the tail) are
 /// excluded, and their displayed overlay points are null.
+///
+/// `week_keys` (daily charts: one ISO-week key per series row) feeds the
+/// structure overlay's completed-week gaps; they are filtered with the rows.
 fn completed_overlays(
     series: &[Row],
     complete: &[bool],
@@ -889,6 +901,7 @@ fn completed_overlays(
     labels: &[String],
     tf: Tf,
     completion_source: &str,
+    week_keys: Option<&[i64]>,
 ) -> Value {
     assert_eq!(series.len(), complete.len());
     assert_eq!(series.len() - from, labels.len());
@@ -897,13 +910,19 @@ fn completed_overlays(
         .zip(complete)
         .filter_map(|(row, done)| done.then_some(*row))
         .collect();
+    let kept_weeks: Option<Vec<i64>> = week_keys.filter(|k| k.len() == series.len()).map(|keys| {
+        keys.iter()
+            .zip(complete)
+            .filter_map(|(key, done)| done.then_some(*key))
+            .collect()
+    });
     let kept_from = complete[..from].iter().filter(|done| **done).count();
     let kept_labels: Vec<String> = labels
         .iter()
         .zip(&complete[from..])
         .filter_map(|(label, done)| done.then_some(label.clone()))
         .collect();
-    let mut value = overlays(&kept, kept_from, &kept_labels, tf);
+    let mut value = overlays(&kept, kept_from, &kept_labels, tf, kept_weeks.as_deref());
     let align = |values: &mut Value| {
         if let Some(points) = values.as_array() {
             assert_eq!(points.len(), kept_labels.len());
@@ -1011,13 +1030,20 @@ fn pct(value: f64) -> Value {
 /// Overlays over `series` (every bar assembled, oldest first); the served
 /// bars are `series[from..]`, and every array is aligned with them. Each
 /// point uses only bars up to and including its own (no look-ahead).
-fn overlays(series: &[Row], from: usize, labels: &[String], tf: Tf) -> Value {
+fn overlays(
+    series: &[Row],
+    from: usize,
+    labels: &[String],
+    tf: Tf,
+    week_keys: Option<&[i64]>,
+) -> Value {
     let rule = json!({
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
         "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "zones": ZONES_RULE_TEXT,
+        "structure": STRUCTURE_RULE_TEXT,
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
     });
@@ -1084,6 +1110,7 @@ fn overlays(series: &[Row], from: usize, labels: &[String], tf: Tf) -> Value {
             }
         })
         .collect();
+    let (zones_overlay, zone_set) = zones(series, from, labels, scale, tf);
     json!({
         "rule_version": OVERLAY_RULE,
         "rules": rule,
@@ -1092,7 +1119,8 @@ fn overlays(series: &[Row], from: usize, labels: &[String], tf: Tf) -> Value {
         "change_pct": change,
         "volume_profile": volume_profile(series, labels, from, scale),
         "swings": swings(series, from, labels, scale),
-        "zones": zones(series, from, labels, scale, tf),
+        "zones": zones_overlay,
+        "structure": structure(series, from, labels, scale, zone_set.as_ref(), week_keys),
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {
                 Tf::W1 | Tf::MN1 => "주봉·월봉 — 252세션 범위는 일봉에서",
@@ -1345,12 +1373,23 @@ pub fn zones_value(set: &ZoneSet, visible_from: usize, label: &dyn Fn(usize) -> 
 /// zone born before the served window keeps its history). Daily charts attach
 /// the as-of key levels the scenario uses minus the weekly and detector ones
 /// (this reader has no exchange calendar to roll completed weeks, and no
-/// detection); other timeframes carry the swing evidence only.
-fn zones(series: &[Row], from: usize, labels: &[String], scale: u8, tf: Tf) -> Value {
+/// detection); other timeframes carry the swing evidence only. The zone set
+/// itself is returned beside its wire form for the structure overlay's
+/// zone evidence.
+fn zones(
+    series: &[Row],
+    from: usize,
+    labels: &[String],
+    scale: u8,
+    tf: Tf,
+) -> (Value, Option<ZoneSet>) {
     let bars = match kernel_bars(series, scale) {
         Ok(bars) => bars,
         Err(why) => {
-            return json!({"rule_version": ZONE_RULE, "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}")});
+            return (
+                json!({"rule_version": ZONE_RULE, "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}")}),
+                None,
+            );
         }
     };
     let key = if tf == Tf::D1 {
@@ -1379,12 +1418,233 @@ fn zones(series: &[Row], from: usize, labels: &[String], scale: u8, tf: Tf) -> V
             } else {
                 "SWINGS_ONLY"
             });
-            value
+            (value, Some(set))
         }
-        Err(why) => {
-            json!({"rule_version": ZONE_RULE, "blank_reason": format!("존 계산 불가 — {why}")})
+        Err(why) => (
+            json!({"rule_version": ZONE_RULE, "blank_reason": format!("존 계산 불가 — {why}")}),
+            None,
+        ),
+    }
+}
+
+/// The `structure` overlay rule in words (the desk shows it as the source note).
+pub const STRUCTURE_RULE_TEXT: &str = "시장구조 증거(stock_data::structure::market_structure, LuxAlgo 공개 정의를 참고한 독립 구현, \
+    CC BY-NC-SA 4.0 개인 사용) — 관측 전용, 매매 판단·순위·손절 입력 아님. 피벗 두 깊이: 스윙 = 존과 같은 확정 지그재그, \
+    내부 = 좌우 5봉 프랙털(5봉 뒤 확정). 확정된 피벗을 그 뒤 봉 종가가 넘으면 돌파 — 추세와 같은 쪽 BOS, 반대쪽 CHoCH(첫 돌파는 BOS). \
+    오더블록 = 돌파를 만든 움직임의 시작점(피벗~돌파 사이 최저 저가/최고 고가)에서 거슬러 올라간 마지막 반대색 봉의 고저, 돌파 봉에 확정, \
+    다시 닿으면 재방문, 먼 쪽 끝을 종가로 관통하면 무효. FVG = 세 봉 갭(1봉 고가 < 3봉 저가 또는 반대, 폭 ≥ 0.1 ATR), 3봉에 확정, \
+    다시 들어오면 접촉·끝까지 꼬리로 메우면 채움·먼 쪽 끝 종가 관통이면 무효. 일봉 차트는 완료된 주봉(다음 주 첫 봉이 나온 뒤)으로도 FVG — \
+    진행 중인 주봉은 쓰지 않음. 동일 고점·저점 = 좌우 3봉 프랙털 연속 두 피벗이 0.1 ATR 안이고 사이에 더 높은(낮은) 봉이 없을 때. \
+    유동성 스윕 = 살아 있는 스윙 고점(저점)을 꼬리로 넘고 종가는 되돌아온 봉. 추세선 돌파 = 직전 봉까지로 맞춘 추세선(지지·저항 존과 같은 추세선 규칙)의 \
+    그 봉 위치를 종가가 넘음 — 지난 선을 다시 그리지 않음. 존 근거 = 위 증거가 존 상자 ±0.25 ATR 안이면 별도 목록으로(존 순위·강도는 그대로)";
+/// Order blocks / gaps listed per direction (per frame for gaps), latest first.
+const STRUCTURE_BOXES_PER_SIDE: usize = 3;
+/// Equal highs/lows listed, latest first.
+const STRUCTURE_EQUAL_LEVELS: usize = 10;
+
+/// The `structure` overlay (DAT-25, observe-only) over the completed series:
+/// events on the served bars, the latest live order blocks and gaps, the
+/// latest equal highs/lows, and which structure items sit at which zone.
+/// `week_keys` (daily charts) adds gaps of completed ISO weeks.
+fn structure(
+    series: &[Row],
+    from: usize,
+    labels: &[String],
+    scale: u8,
+    zone_set: Option<&ZoneSet>,
+    week_keys: Option<&[i64]>,
+) -> Value {
+    let blank = |why: String| json!({"rule_version": STRUCTURE_RULE, "role": "OBSERVE_ONLY", "blank_reason": why});
+    let bars = match kernel_bars(series, scale) {
+        Ok(bars) => bars,
+        Err(why) => return blank(format!("봉을 커널 입력으로 옮길 수 없음 — {why}")),
+    };
+    let ms = match build_market_structure(&bars, week_keys, from, None) {
+        Ok(ms) => ms,
+        Err(why) => return blank(format!("시장구조 계산 불가 — {why}")),
+    };
+    let label = |i: usize| label_at(labels, from, i);
+    let px = |p: Price| decimal(p.raw(), i64::from(scale));
+    let breaks: Vec<Value> = ms
+        .breaks
+        .iter()
+        .filter(|b| b.idx >= from)
+        .map(|b| {
+            json!({
+                "type": b.kind.code(),
+                "depth": b.depth.code(),
+                "direction": b.direction.code(),
+                "level": px(b.level),
+                "pivot_at": label(b.pivot_idx),
+                "pivot_confirmed_at": label(b.pivot_confirmed_idx),
+                "at": label(b.idx),
+            })
+        })
+        .collect();
+    let sweeps: Vec<Value> = ms
+        .sweeps
+        .iter()
+        .filter(|s| s.idx >= from)
+        .map(|s| {
+            json!({
+                "direction": s.direction.code(),
+                "level": px(s.level),
+                "pivot_at": label(s.pivot_idx),
+                "pivot_confirmed_at": label(s.pivot_confirmed_idx),
+                "at": label(s.idx),
+                "extreme": px(s.extreme),
+                "levels_swept": s.levels_swept,
+            })
+        })
+        .collect();
+    let trendline_breaks: Vec<Value> = ms
+        .trendline_breaks
+        .iter()
+        .map(|t| {
+            json!({
+                "direction": t.direction.code(),
+                "level": px(t.level),
+                "at": label(t.idx),
+                "slope": stat(t.slope, scale),
+                "touches": t.touches,
+            })
+        })
+        .collect();
+    let mut equal: Vec<_> = ms
+        .equal_levels
+        .iter()
+        .filter(|e| e.confirmed_idx >= from || e.taken_idx.is_none())
+        .collect();
+    equal.sort_by_key(|e| std::cmp::Reverse(e.confirmed_idx));
+    let equal_levels: Vec<Value> = equal
+        .iter()
+        .take(STRUCTURE_EQUAL_LEVELS)
+        .map(|e| {
+            json!({
+                "type": if e.kind == SwingKind::High { "EQH" } else { "EQL" },
+                "lo": px(e.lo),
+                "hi": px(e.hi),
+                "first_at": label(e.first_idx),
+                "second_at": label(e.second_idx),
+                "confirmed_at": label(e.confirmed_idx),
+                "taken_at": e.taken_idx.map_or(Value::Null, label),
+            })
+        })
+        .collect();
+    let latest = |mut idx: Vec<usize>, confirmed: &dyn Fn(usize) -> usize| {
+        idx.sort_by(|a, b| confirmed(*b).cmp(&confirmed(*a)).then(b.cmp(a)));
+        idx.truncate(STRUCTURE_BOXES_PER_SIDE);
+        idx
+    };
+    let mut blocks: Vec<usize> = Vec::new();
+    for direction in [Bias::Bull, Bias::Bear] {
+        let live: Vec<usize> = (0..ms.order_blocks.len())
+            .filter(|&i| {
+                let b = &ms.order_blocks[i];
+                b.direction == direction && b.state() != BlockState::Invalidated
+            })
+            .collect();
+        blocks.extend(latest(live, &|i| ms.order_blocks[i].confirmed_idx));
+    }
+    blocks.sort_unstable();
+    let order_blocks: Vec<Value> = blocks
+        .iter()
+        .map(|&i| {
+            let b = &ms.order_blocks[i];
+            json!({
+                "id": format!("ob{i}"),
+                "direction": b.direction.code(),
+                "depth": b.depth.code(),
+                "cause": b.cause.code(),
+                "state": b.state().code(),
+                "lo": px(b.lo),
+                "hi": px(b.hi),
+                "created_at": label(b.idx),
+                "confirmed_at": label(b.confirmed_idx),
+                "age_bars": ms.as_of_idx.map(|k| k.saturating_sub(b.idx)),
+                "mitigated_at": b.mitigated_idx.map_or(Value::Null, label),
+            })
+        })
+        .collect();
+    let mut gaps: Vec<usize> = Vec::new();
+    for frame in [GapFrame::Chart, GapFrame::Higher] {
+        for direction in [Bias::Bull, Bias::Bear] {
+            let live: Vec<usize> = (0..ms.fair_value_gaps.len())
+                .filter(|&i| {
+                    let g = &ms.fair_value_gaps[i];
+                    g.frame == frame && g.direction == direction && g.state().is_live()
+                })
+                .collect();
+            gaps.extend(latest(live, &|i| ms.fair_value_gaps[i].confirmed_idx));
         }
     }
+    gaps.sort_unstable();
+    let fair_value_gaps: Vec<Value> = gaps
+        .iter()
+        .map(|&i| {
+            let g = &ms.fair_value_gaps[i];
+            json!({
+                "id": format!("fvg{i}"),
+                "direction": g.direction.code(),
+                "frame": if g.frame == GapFrame::Higher { "W1" } else { "CHART" },
+                "state": g.state().code(),
+                "lo": px(g.lo),
+                "hi": px(g.hi),
+                "created_at": label(g.created_idx),
+                "confirmed_at": label(g.confirmed_idx),
+                "age_bars": ms.as_of_idx.map(|k| k.saturating_sub(g.created_idx)),
+                "touched_at": g.touched_idx.map_or(Value::Null, label),
+            })
+        })
+        .collect();
+    let (zone_evidence, evidence_blank) =
+        match zone_set.map(|set| structure_zone_evidence(set, &ms)) {
+            Some(Ok(list)) => (
+                list.iter()
+                    .map(|e| {
+                        json!({
+                            "zone_id": format!("z{}", e.ordinal),
+                            "sources": e.sources.iter().map(|s| s.name()).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+                Value::Null,
+            ),
+            Some(Err(why)) => (Vec::new(), json!(format!("존 근거 대조 불가 — {why}"))),
+            None => (Vec::new(), json!("존 목록 없음")),
+        };
+    json!({
+        "rule_version": STRUCTURE_RULE,
+        "role": "OBSERVE_ONLY",
+        "as_of": ms.as_of_idx.map_or(Value::Null, label),
+        "params": {
+            "internal_len": ms.params.internal_len,
+            "equal_len": ms.params.equal_len,
+            "equal_atr": ms.params.equal_atr,
+            "fvg_min_atr": ms.params.fvg_min_atr,
+        },
+        "higher_tf": if ms.higher_tf { json!("W1") } else { Value::Null },
+        "higher_tf_blank_reason": if ms.higher_tf { Value::Null } else { json!("완료 주봉 FVG 는 일봉 차트에서만") },
+        "breaks": breaks,
+        "sweeps": sweeps,
+        "trendline_breaks": trendline_breaks,
+        "equal_levels": equal_levels,
+        "order_blocks": order_blocks,
+        "fair_value_gaps": fair_value_gaps,
+        "zone_evidence": zone_evidence,
+        "zone_evidence_blank_reason": evidence_blank,
+        "counts": {
+            "breaks": ms.breaks.len(),
+            "sweeps": ms.sweeps.len(),
+            "trendline_breaks": ms.trendline_breaks.len(),
+            "equal_levels": ms.equal_levels.len(),
+            "order_blocks": ms.order_blocks.len(),
+            "order_blocks_live": ms.order_blocks.iter().filter(|b| b.state() != BlockState::Invalidated).count(),
+            "fair_value_gaps": ms.fair_value_gaps.len(),
+            "fair_value_gaps_live": ms.fair_value_gaps.iter().filter(|g| g.state().is_live()).count(),
+        },
+        "blank_reason": null,
+    })
 }
 
 fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
@@ -1762,6 +2022,7 @@ fn read_intraday(
             } else {
                 "LAKE_COMMIT_OR_LIVE_COMPLETE_FLAG"
             },
+            None,
         )
     };
     let timeframes = timeframes(&lake, market, cache_file.status == SourceStatus::Ok);
@@ -1875,6 +2136,14 @@ fn period_key(day: &str, tf: Tf) -> Option<String> {
         Tf::MN1 => Some(day.get(..7)?.to_string()),
         _ => Some(day.to_string()),
     }
+}
+
+/// A trade date's ISO week as one ordered number (`iso_year × 100 + week`) —
+/// non-decreasing over chronological dates.
+fn iso_week_key(day: &str) -> Option<i64> {
+    let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
+    let week = chrono::Datelike::iso_week(&date);
+    Some(i64::from(week.year()) * 100 + i64::from(week.week()))
 }
 
 fn period_is_completed(day: &str, tf: Tf, current_period: Option<&str>) -> bool {
@@ -2157,6 +2426,14 @@ fn read_daily(
         } else {
             let plain: Vec<Row> = all.iter().map(|bar| bar.row).collect();
             let labels: Vec<String> = days.iter().map(|bar| bar.day.clone()).collect();
+            // Daily bars carry their ISO week (the market-local trade date's)
+            // for the structure overlay's completed-week gaps; one date that
+            // does not parse drops them rather than mis-grouping a week.
+            let weeks: Option<Vec<i64>> = if tf == Tf::D1 {
+                all.iter().map(|bar| iso_week_key(&bar.day)).collect()
+            } else {
+                None
+            };
             completed_overlays(
                 &plain,
                 &complete,
@@ -2168,6 +2445,7 @@ fn read_daily(
                 } else {
                     "DAILY_LAKE_COMMIT"
                 },
+                weeks.as_deref(),
             )
         };
     }
@@ -2211,14 +2489,14 @@ mod completion_tests {
         let mut complete = vec![true; rows.len()];
         complete[64] = false;
         complete[131] = false;
-        let before = completed_overlays(&rows, &complete, 0, &labels, Tf::M1, "fixture");
+        let before = completed_overlays(&rows, &complete, 0, &labels, Tf::M1, "fixture", None);
         let mut poisoned = rows.clone();
         for i in [64, 131] {
             poisoned[i].high = 90_000_000;
             poisoned[i].close = 90_000_000;
             poisoned[i].volume = 900_000_000;
         }
-        let after = completed_overlays(&poisoned, &complete, 0, &labels, Tf::M1, "fixture");
+        let after = completed_overlays(&poisoned, &complete, 0, &labels, Tf::M1, "fixture", None);
         for key in [
             "ma",
             "bollinger",
@@ -2226,6 +2504,7 @@ mod completion_tests {
             "volume_profile",
             "swings",
             "zones",
+            "structure",
         ] {
             assert_eq!(before[key], after[key], "{key}");
         }
@@ -2247,7 +2526,15 @@ mod completion_tests {
         // completed close, and pivots keep original display labels.
         assert_eq!(before["change_pct"][65], json!(0.19));
         assert_eq!(before["volume_profile"]["to"], "bar-130");
-        let tail = completed_overlays(&rows, &complete, 130, &labels[130..], Tf::M1, "fixture");
+        let tail = completed_overlays(
+            &rows,
+            &complete,
+            130,
+            &labels[130..],
+            Tf::M1,
+            "fixture",
+            None,
+        );
         assert_eq!(tail["ma"][0]["values"].as_array().unwrap().len(), 2);
         assert_eq!(tail["ma"][0]["last"], before["ma"][0]["last"]);
         assert!(tail["ma"][0]["values"][1].is_null());
@@ -2258,6 +2545,7 @@ mod completion_tests {
             &labels,
             Tf::M1,
             "fixture",
+            None,
         );
         assert_eq!(unavailable["input_basis"]["status"], "NOT_READY");
         assert!(unavailable["blank_reason"].is_string());

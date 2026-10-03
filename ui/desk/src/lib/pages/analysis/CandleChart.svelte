@@ -24,6 +24,12 @@
     /** 지지·저항 존 상자(서버 `overlays.zones`). */
     zones?: boolean;
     range?: boolean;
+    /** 시장구조 표식(BOS/CHoCH·스윕·추세선 돌파) + 동일 고저 — 서버 `overlays.structure`, 관측 전용. */
+    structure?: boolean;
+    /** 살아 있는 오더블록 상자(서버 `overlays.structure.order_blocks`). */
+    orderBlocks?: boolean;
+    /** 살아 있는 FVG 상자(서버 `overlays.structure.fair_value_gaps`). */
+    fvg?: boolean;
   }
 
   /** 이동평균 창별 선 색(범례와 같은 값). */
@@ -36,6 +42,7 @@
    * 한국 관례 색(상승 빨강 · 하락 파랑), 마지막 종가 점선 + 축 태그, 서버 레벨 선 + 이름표, 거래량 막대, 공시 핀.
    * 겹침(이동평균 · 볼린저 · 매물대 · 지지·저항 존 상자 · 옛 스윙 지지/저항 선 · 52주 고저)은 서버 `overlays` 값만 그린다 — 화면이 지표·존을 계산하지 않는다.
    * 존 상자 = 생성 봉부터 현재(이탈이면 이탈 봉)까지, 진하기 = 서버 강도, 위에 올리면 근거(출처·접촉·생성·확정·마지막 반응).
+   * 시장구조(관측 전용, 기본 꺼짐) = BOS/CHoCH·스윕·추세선 돌파 표식, 오더블록·FVG·동일 고저 무채색 상자 — 서버 `overlays.structure` 그대로.
    * 장외 세션(프리·애프터·주간거래) 봉 구간은 배경을 칠한다(서버 `sessions` 값). 마지막 봉이 형성 중이면 속을 비운다.
    * 실시간: 같은 종목·시간틀(`resetKey`)에서 마지막 봉만 바뀌거나 한 봉이 붙으면 `series.update` 로 그 봉만 고친다(보던 확대 범위 유지).
    * 상호작용(interactive) — 휠·드래그·핀치·두 번 누르기(처음 범위)는 라이브러리, 봉 위 = 판독줄·툴팁, 기간 단추 = 보이는 봉 수.
@@ -68,6 +75,7 @@
   import { SESSION_LABEL, type Session } from '../../data/live';
   import { PERIOD_LABEL, clampWindow, decimals, periodSpan, periodsFor, type Period } from './chart';
   import { SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
+  import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
   import { zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
 
@@ -126,11 +134,17 @@
   let markers: ISeriesMarkersPluginApi<Time> | null = null;
   const bands = new SessionBands();
   const zoneLayer = new ZoneBoxes();
+  /** 시장구조 상자(오더블록·FVG·동일 고저) — 무채색, 존 상자와 같은 부품. */
+  const structLayer = new ZoneBoxes();
   const profile = new VolumeProfile();
   let palette: ReturnType<typeof colors> | null = null;
   /** 지금 그린 존 상자(호버 판정용). */
   let zoneList: ZoneDraw[] = [];
   let hoverZone = $state<ZoneDraw | null>(null);
+  /** 지금 그린 구조 상자(호버 판정용). */
+  let structList: StructureBox[] = [];
+  let hoverStruct = $state<StructureBox | null>(null);
+  const structureOn = $derived(!!(show.structure || show.orderBlocks || show.fvg));
 
   const digits = $derived(Math.min(decimals(bars), Math.abs(Number(bars.at(-1)?.close ?? 0)) >= 1 ? 2 : 4));
   const fmt = $derived(new Intl.NumberFormat('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
@@ -364,6 +378,25 @@
       `10px ${c.mono}`,
       interactive,
     );
+    // 시장구조 상자 — 무채색(관측 전용): 오더블록 = 실선 테두리, FVG·동일 고저 = 점선. 방향은 이름표 화살표로.
+    structList = overlays ? structureBoxes(overlays.structure, bars, { events: show.structure, orderBlocks: show.orderBlocks, fvg: show.fvg }) : [];
+    hoverStruct = null;
+    structLayer.set(
+      structList.map((b) => ({
+        from: b.from,
+        to: b.to,
+        open: b.open,
+        lo: b.lo,
+        hi: b.hi,
+        fill: b.kind === 'eq' ? 'rgba(0,0,0,0)' : alpha(c.ink2, b.kind === 'ob' ? 0.08 : 0.05),
+        edge: alpha(c.ink2, b.kind === 'ob' ? 0.45 : 0.35),
+        dashed: b.dashed,
+        label: b.label,
+        ink: alpha(c.ink2, 0.8),
+      })),
+      `10px ${c.mono}`,
+      interactive,
+    );
     // 수평선 — 스윙 지지·저항(옛 단일 선), 52주 고저, 서버 레벨.
     for (const l of priceLines) candles.removePriceLine(l);
     priceLines = [];
@@ -420,6 +453,19 @@
         );
       }
     }
+    // 시장구조 표식(관측 전용) — 상승 쪽 봉 아래 ▲, 하락 쪽 봉 위 ▼, 스윙 깊이 BOS/CHoCH 는 크게.
+    if (show.structure && overlays?.structure) {
+      for (const m of structureMarks(overlays.structure, bars)) {
+        out.push({
+          time: t[m.index],
+          position: m.above ? 'aboveBar' : 'belowBar',
+          shape: m.above ? 'arrowDown' : 'arrowUp',
+          color: m.strong ? c.ink : c.ink3,
+          size: m.strong ? 0.8 : 0.5,
+          text: m.text,
+        });
+      }
+    }
     out.sort((a, b) => (held.times.indexOf(a.time) - held.times.indexOf(b.time)));
     if (!markers) markers = createSeriesMarkers(candles, out);
     else markers.setMarkers(out);
@@ -443,6 +489,7 @@
     if (!param.point || param.logical === undefined || param.logical === null) {
       hover = null;
       hoverZone = null;
+      hoverStruct = null;
       if (hoverLevel !== null) {
         hoverLevel = null;
         onlevel?.(null);
@@ -452,10 +499,14 @@
     const i = Math.round(param.logical);
     hover = i >= 0 && i < bars.length ? i : null;
     pointerX = param.point.x;
-    if (zoneList.length && candles) {
+    if ((zoneList.length || structList.length) && candles) {
       const p = candles.coordinateToPrice(param.point.y);
-      hoverZone = p === null ? null : zoneAt(zoneList, i, p);
-    } else hoverZone = null;
+      hoverZone = p === null || !zoneList.length ? null : zoneAt(zoneList, i, p);
+      hoverStruct = p === null || !structList.length ? null : structureAt(structList, i, p);
+    } else {
+      hoverZone = null;
+      hoverStruct = null;
+    }
     if (onlevel && candles) {
       const y = param.point.y;
       const near = levels.find((l) => {
@@ -535,6 +586,7 @@
     });
     candles.attachPrimitive(bands);
     candles.attachPrimitive(zoneLayer);
+    candles.attachPrimitive(structLayer);
     candles.attachPrimitive(profile);
     volume = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: interactive ? 0.84 : 0.86, bottom: 0 }, visible: false });
@@ -568,7 +620,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, marks, show.ma, show.bollinger, show.profile, show.swings, show.zones, show.range];
+    void [overlays, levels, marks, show.ma, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg];
     applyOverlays();
     applyMarkers();
   });
@@ -650,7 +702,12 @@
         <span>거래량 {volumeText}</span>
         {#if hoverZone}
           <span class="zone">
-            {#each zoneLines(hoverZone) as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
+            {#each [...zoneLines(hoverZone), ...(structureOn ? zoneEvidenceLines(overlays?.structure, hoverZone.zone.id) : [])] as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
+          </span>
+        {/if}
+        {#if hoverStruct}
+          <span class="zone">
+            {#each structureLines(hoverStruct) as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
           </span>
         {/if}
       </div>

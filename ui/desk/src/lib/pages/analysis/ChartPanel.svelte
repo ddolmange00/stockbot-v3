@@ -124,6 +124,9 @@
     { key: 'zones', label: '지지·저항 존' },
     { key: 'swings', label: '스윙 선' },
     { key: 'range', label: '252세션 고저' },
+    { key: 'structure', label: '구조 표식' },
+    { key: 'orderBlocks', label: '오더블록' },
+    { key: 'fvg', label: 'FVG' },
   ];
 
   function unavailable(key: keyof OverlayShow): string | null {
@@ -144,6 +147,16 @@
       }
       case 'range':
         return ov.range_52w && ov.range_52w.high !== null ? null : (ov.range_52w?.blank_reason ?? '252세션 범위 없음');
+      case 'structure':
+      case 'orderBlocks':
+      case 'fvg': {
+        const s = ov.structure;
+        if (!s) return '이 응답에 시장구조 없음(옛 서버)';
+        if (s.blank_reason) return s.blank_reason;
+        if (key === 'orderBlocks') return s.order_blocks.length ? null : '살아 있는 오더블록 없음';
+        if (key === 'fvg') return s.fair_value_gaps.length ? null : '살아 있는 FVG 없음';
+        return s.breaks.length || s.sweeps.length || s.trendline_breaks.length || s.equal_levels.length ? null : '보이는 구간에 구조 표식 없음';
+      }
     }
   }
 
@@ -154,6 +167,9 @@
     swings: overlayPrefs.swings && !unavailable('swings'),
     zones: overlayPrefs.zones && !unavailable('zones'),
     range: overlayPrefs.range && !unavailable('range'),
+    structure: overlayPrefs.structure && !unavailable('structure'),
+    orderBlocks: overlayPrefs.orderBlocks && !unavailable('orderBlocks'),
+    fvg: overlayPrefs.fvg && !unavailable('fvg'),
   });
 
   const sourceLines = $derived(
@@ -175,6 +191,9 @@
           ov?.rule_version ? `겹침 규칙 ${ov.rule_version}` : null,
           ov?.zones?.rule_version
             ? `존 규칙 ${ov.zones.rule_version} · 존 ${ov.zones.counts?.zones ?? '—'}개 중 위·아래 각 ${ov.zones.per_side ?? '—'}개${ov.zones.as_of ? ` · ${ov.zones.as_of} 마감 기준` : ''}`
+            : null,
+          ov?.structure?.rule_version && (show.structure || show.orderBlocks || show.fvg)
+            ? `구조 규칙 ${ov.structure.rule_version} · 관측 전용(매매 판단 입력 아님)${ov.structure.higher_tf ? ` · 완료 ${ov.structure.higher_tf === 'W1' ? '주봉' : ov.structure.higher_tf} FVG 포함` : ''}`
             : null,
           typeof ov?.input_basis?.completed_count === 'number'
             ? `지표 계산: 완료봉 ${ov.input_basis.completed_count}개 · 진행/미완료봉 제외 ${Array.isArray(ov.input_basis.excluded) ? ov.input_basis.excluded.length : '—'}개`
@@ -272,6 +291,8 @@
         {#if show.profile && ov?.volume_profile}<span class="lg"><i class="box"></i>매물대 최근 {ov.volume_profile.bars_used}봉</span>{/if}
         {#if show.zones && ov?.zones}<span class="lg"><i class="zsup"></i>지지 존 <i class="zres"></i>저항 존 · 진할수록 근거 많음 · 점선 = 이탈·역할 전환</span>{/if}
         {#if show.swings}<span class="lg"><i class="sup"></i>지지 <i class="res"></i>저항 · ▲▼ 확정 스윙</span>{/if}
+        {#if show.structure}<span class="lg">▲▼ BOS·CHoCH(큰 글자 = 스윙, 작은 글자 = 내부) · 스윕 · 추세선 돌파 · 점선 EQH/EQL</span>{/if}
+        {#if show.orderBlocks || show.fvg}<span class="lg"><i class="box"></i>{[show.orderBlocks ? '오더블록 실선' : null, show.fvg ? 'FVG 점선' : null].filter(Boolean).join(' · ')} · ↑ 상승 ↓ 하락</span>{/if}
         {#if marks.length}<span class="lg">▼ 공시 접수일</span>{/if}
         {#if hasExtended}<span class="lg"><i class="ext"></i>장외 세션(프리·애프터·주간거래 — 수집기 캐시, 러너 판단 제외)</span>{/if}
         {#if view?.formingLast}<span class="lg"><i class="forming"></i>형성 중인 봉</span>{/if}
