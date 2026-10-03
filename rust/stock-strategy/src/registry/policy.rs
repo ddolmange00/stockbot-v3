@@ -701,6 +701,17 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   python: stockbot/entry/tranche_plan.py:70 MAX_TRANCHES = 3
         //   tier A.
         leaf("SWING_3_TRANCHE_V1", PolicyKind::Tranche, Tier::A),
+        // Swing starter and ladder: a starter of one third of the 1R-sized
+        // shares now, the main entry at the trigger on what the starter left
+        // of 1R, and at most two planned legs below on support (descending
+        // price, non-increasing size, one plan stop, total 1R).
+        //   canon:  STRATEGY.md §5-2 (스타터 + 사다리) - §6 (2·3차 예약금 CONDITIONAL_CLAIM)
+        //   python: stockbot/entry/loose_entry.py:111 decide_loose_entry, :252
+        //           build_loose_tranche_plan; stockbot/scenario/trade_plan.py:1200
+        //           place_dynamic_ladder
+        //   rust:   stock_strategy::swing_ladder (kernel), stock-host composition/plan.rs (planner)
+        //   tier A.
+        leaf("SWING_STARTER_LADDER_V1", PolicyKind::Tranche, Tier::A),
         // Accumulation plan: target amount split into twelve equal tranches.
         //   canon:  STRATEGY.md:280 (12 tranches = target / 12, equal) - STRATEGY.md:279
         //   python: stockbot/portfolio/core_rebalance.py:159 TRANCHE_DAYS = 12

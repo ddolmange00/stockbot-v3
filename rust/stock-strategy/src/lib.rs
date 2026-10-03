@@ -69,6 +69,7 @@ pub mod policy_params;
 pub mod registry;
 pub mod resolve;
 pub mod schema;
+pub mod swing_ladder;
 pub mod typecheck;
 pub mod units;
 

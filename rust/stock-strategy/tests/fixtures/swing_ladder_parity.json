@@ -1,0 +1,550 @@
+{
+ "source": "gen_swing_ladder_parity.py over stockbot/ (place_dynamic_ladder, build_loose_tranche_plan, decide_loose_entry)",
+ "placements": [
+  {
+   "name": "structure_both",
+   "anchor": 10000,
+   "structures_below": [
+    9800,
+    9500,
+    9100
+   ],
+   "atr": 400,
+   "impulse": null,
+   "legacy": {
+    "leg1": 9800.0,
+    "leg1_source": "structure",
+    "leg2": 9600.0,
+    "leg2_source": "atr",
+    "leg3": null,
+    "invalidation": null
+   }
+  },
+  {
+   "name": "structure_shallow_leg2_atr",
+   "anchor": 10000,
+   "structures_below": [
+    9900,
+    9200
+   ],
+   "atr": 400,
+   "impulse": null,
+   "legacy": {
+    "leg1": 9900.0,
+    "leg1_source": "structure",
+    "leg2": 9600.0,
+    "leg2_source": "atr",
+    "leg3": null,
+    "invalidation": null
+   }
+  },
+  {
+   "name": "struct1_below_atr_floor",
+   "anchor": 10000,
+   "structures_below": [
+    9700,
+    9300
+   ],
+   "atr": 400,
+   "impulse": null,
+   "legacy": {
+    "leg1": 9800.0,
+    "leg1_source": "atr",
+    "leg2": 9600.0,
+    "leg2_source": "atr",
+    "leg3": null,
+    "invalidation": null
+   }
+  },
+  {
+   "name": "single_structure",
+   "anchor": 10000,
+   "structures_below": [
+    9850
+   ],
+   "atr": 400,
+   "impulse": null,
+   "legacy": {
+    "leg1": 9850.0,
+    "leg1_source": "structure",
+    "leg2": 9600.0,
+    "leg2_source": "atr",
+    "leg3": null,
+    "invalidation": null
+   }
+  },
+  {
+   "name": "no_structure_no_impulse",
+   "anchor": 10000,
+   "structures_below": [],
+   "atr": 400,
+   "impulse": null,
+   "legacy": null
+  },
+  {
+   "name": "no_structure_impulse",
+   "anchor": 10000,
+   "structures_below": [],
+   "atr": 400,
+   "impulse": [
+    10400,
+    9000
+   ],
+   "legacy": {
+    "leg1": 9800.0,
+    "leg1_source": "atr",
+    "leg2": 9574.0,
+    "leg2_source": "retrace_band",
+    "leg3": null,
+    "invalidation": 9462.0
+   }
+  },
+  {
+   "name": "impulse_deepens_leg2",
+   "anchor": 10000,
+   "structures_below": [
+    9850,
+    9700
+   ],
+   "atr": 400,
+   "impulse": [
+    10500,
+    8000
+   ],
+   "legacy": {
+    "leg1": 9850.0,
+    "leg1_source": "structure",
+    "leg2": 9025.0,
+    "leg2_source": "retrace_band",
+    "leg3": null,
+    "invalidation": 8825.0
+   }
+  },
+  {
+   "name": "impulse_invalidation_above_leg2",
+   "anchor": 10000,
+   "structures_below": [
+    9850,
+    9700
+   ],
+   "atr": 400,
+   "impulse": [
+    10100,
+    9900
+   ],
+   "legacy": null
+  },
+  {
+   "name": "gap_too_small",
+   "anchor": 10000,
+   "structures_below": [
+    9950,
+    9920
+   ],
+   "atr": 400,
+   "impulse": null,
+   "legacy": null
+  },
+  {
+   "name": "leg3_structure",
+   "anchor": 10000,
+   "structures_below": [
+    9850,
+    9600,
+    9450
+   ],
+   "atr": 400,
+   "impulse": null,
+   "legacy": {
+    "leg1": 9850.0,
+    "leg1_source": "structure",
+    "leg2": 9600.0,
+    "leg2_source": "structure",
+    "leg3": 9450.0,
+    "invalidation": null
+   }
+  },
+  {
+   "name": "leg3_too_deep",
+   "anchor": 10000,
+   "structures_below": [
+    9850,
+    9600,
+    9300
+   ],
+   "atr": 400,
+   "impulse": null,
+   "legacy": {
+    "leg1": 9850.0,
+    "leg1_source": "structure",
+    "leg2": 9600.0,
+    "leg2_source": "structure",
+    "leg3": null,
+    "invalidation": null
+   }
+  },
+  {
+   "name": "leg3_with_impulse",
+   "anchor": 50000,
+   "structures_below": [
+    49000,
+    47500,
+    46200
+   ],
+   "atr": 1500,
+   "impulse": [
+    52000,
+    44000
+   ],
+   "legacy": {
+    "leg1": 49250.0,
+    "leg1_source": "atr",
+    "leg2": 47280.0,
+    "leg2_source": "retrace_band",
+    "leg3": null,
+    "invalidation": 46640.0
+   }
+  },
+  {
+   "name": "above_anchor_ignored",
+   "anchor": 10000,
+   "structures_below": [
+    10200,
+    9800,
+    9500
+   ],
+   "atr": 400,
+   "impulse": null,
+   "legacy": {
+    "leg1": 9800.0,
+    "leg1_source": "structure",
+    "leg2": 9600.0,
+    "leg2_source": "atr",
+    "leg3": null,
+    "invalidation": null
+   }
+  },
+  {
+   "name": "duplicates_kept",
+   "anchor": 10000,
+   "structures_below": [
+    9800,
+    9800,
+    9500
+   ],
+   "atr": 400,
+   "impulse": null,
+   "legacy": null
+  },
+  {
+   "name": "no_atr",
+   "anchor": 10000,
+   "structures_below": [
+    9800,
+    9500
+   ],
+   "atr": null,
+   "impulse": null,
+   "legacy": null
+  },
+  {
+   "name": "zero_atr",
+   "anchor": 10000,
+   "structures_below": [
+    9800,
+    9500
+   ],
+   "atr": 0,
+   "impulse": null,
+   "legacy": null
+  },
+  {
+   "name": "odd_atr_fraction",
+   "anchor": 71500,
+   "structures_below": [
+    70100,
+    69000,
+    68200
+   ],
+   "atr": 1337,
+   "impulse": null,
+   "legacy": {
+    "leg1": 70831.5,
+    "leg1_source": "atr",
+    "leg2": 70163.0,
+    "leg2_source": "atr",
+    "leg3": null,
+    "invalidation": null
+   }
+  },
+  {
+   "name": "large_cap",
+   "anchor": 512000,
+   "structures_below": [
+    505000,
+    498000,
+    490000
+   ],
+   "atr": 9000,
+   "impulse": null,
+   "legacy": {
+    "leg1": 507500.0,
+    "leg1_source": "atr",
+    "leg2": 503000.0,
+    "leg2_source": "atr",
+    "leg3": null,
+    "invalidation": null
+   }
+  }
+ ],
+ "splits": [
+  {
+   "planned": 1,
+   "legacy": [
+    1
+   ]
+  },
+  {
+   "planned": 2,
+   "legacy": [
+    1,
+    1
+   ]
+  },
+  {
+   "planned": 3,
+   "legacy": [
+    1,
+    1,
+    1
+   ]
+  },
+  {
+   "planned": 4,
+   "legacy": [
+    2,
+    2
+   ]
+  },
+  {
+   "planned": 5,
+   "legacy": [
+    2,
+    2,
+    1
+   ]
+  },
+  {
+   "planned": 6,
+   "legacy": [
+    2,
+    2,
+    2
+   ]
+  },
+  {
+   "planned": 7,
+   "legacy": [
+    3,
+    3,
+    1
+   ]
+  },
+  {
+   "planned": 10,
+   "legacy": [
+    4,
+    4,
+    2
+   ]
+  },
+  {
+   "planned": 11,
+   "legacy": [
+    4,
+    4,
+    3
+   ]
+  },
+  {
+   "planned": 13,
+   "legacy": [
+    5,
+    5,
+    3
+   ]
+  },
+  {
+   "planned": 40,
+   "legacy": [
+    14,
+    14,
+    12
+   ]
+  },
+  {
+   "planned": 41,
+   "legacy": [
+    14,
+    14,
+    13
+   ]
+  },
+  {
+   "planned": 100,
+   "legacy": [
+    34,
+    34,
+    32
+   ]
+  },
+  {
+   "planned": 101,
+   "legacy": [
+    34,
+    34,
+    33
+   ]
+  },
+  {
+   "planned": 999,
+   "legacy": [
+    333,
+    333,
+    333
+   ]
+  }
+ ],
+ "decisions": [
+  {
+   "name": "a_breakout_inside_band",
+   "grade": "A",
+   "extension": 0,
+   "price": 9800,
+   "anchor": 10000,
+   "side": "below",
+   "band_bp": 300,
+   "legacy": {
+    "loose": true,
+    "reason": "loose_immediate"
+   }
+  },
+  {
+   "name": "a_breakout_at_band_edge",
+   "grade": "A",
+   "extension": 0,
+   "price": 9700,
+   "anchor": 10000,
+   "side": "below",
+   "band_bp": 300,
+   "legacy": {
+    "loose": true,
+    "reason": "loose_immediate"
+   }
+  },
+  {
+   "name": "a_breakout_outside_band",
+   "grade": "A",
+   "extension": 0,
+   "price": 9699,
+   "anchor": 10000,
+   "side": "below",
+   "band_bp": 300,
+   "legacy": {
+    "loose": false,
+    "reason": "outside_proximity_band"
+   }
+  },
+  {
+   "name": "a_breakout_crossed",
+   "grade": "A",
+   "extension": 0,
+   "price": 10000,
+   "anchor": 10000,
+   "side": "below",
+   "band_bp": 300,
+   "legacy": {
+    "loose": false,
+    "reason": "already_crossed_anchor"
+   }
+  },
+  {
+   "name": "a_extended",
+   "grade": "A",
+   "extension": -1,
+   "price": 9900,
+   "anchor": 10000,
+   "side": "below",
+   "band_bp": 300,
+   "legacy": {
+    "loose": false,
+    "reason": "extended"
+   }
+  },
+  {
+   "name": "b_breakout_inside_band",
+   "grade": "B",
+   "extension": 0,
+   "price": 9800,
+   "anchor": 10000,
+   "side": "below",
+   "band_bp": 300,
+   "legacy": {
+    "loose": true,
+    "reason": "loose_immediate"
+   }
+  },
+  {
+   "name": "c_breakout_inside_band",
+   "grade": "C",
+   "extension": 0,
+   "price": 9800,
+   "anchor": 10000,
+   "side": "below",
+   "band_bp": 300,
+   "legacy": {
+    "loose": false,
+    "reason": "grade_ineligible:C"
+   }
+  },
+  {
+   "name": "a_pullback_above",
+   "grade": "A",
+   "extension": 0,
+   "price": 10080,
+   "anchor": 10000,
+   "side": "above",
+   "band_bp": 100,
+   "legacy": {
+    "loose": true,
+    "reason": "loose_immediate"
+   }
+  },
+  {
+   "name": "a_pullback_below_anchor",
+   "grade": "A",
+   "extension": 0,
+   "price": 9990,
+   "anchor": 10000,
+   "side": "above",
+   "band_bp": 100,
+   "legacy": {
+    "loose": false,
+    "reason": "thesis_invalidated_below_anchor"
+   }
+  },
+  {
+   "name": "a_pullback_far",
+   "grade": "A",
+   "extension": 0,
+   "price": 10200,
+   "anchor": 10000,
+   "side": "above",
+   "band_bp": 100,
+   "legacy": {
+    "loose": false,
+    "reason": "outside_proximity_band"
+   }
+  }
+ ]
+}

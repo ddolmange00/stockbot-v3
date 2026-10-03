@@ -572,6 +572,7 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             ("SWING_3_TRANCHE_V1", "TRANCHE", "1.0.0", "A"),
             ("SWING_PM_V1", "POSITION", "1.0.0", "A"),
             ("SWING_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "A"),
+            ("SWING_STARTER_LADDER_V1", "TRANCHE", "1.0.0", "A"),
         ]
     );
     // No id is registered twice under different kinds, and the free function

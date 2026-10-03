@@ -1,0 +1,532 @@
+//! `STRATEGY.md` §5-2 스타터 + 사다리 — the pure geometry and quantity kernel
+//! of a SWING starter-and-ladder plan (`SWING_STARTER_LADDER_V1`).
+//!
+//! Three questions, three functions, no clock, no I/O and no `f64`:
+//!
+//! | function | question | Python baseline (parity: `tests/fixtures/gen_swing_ladder_parity.py`) |
+//! |---|---|---|
+//! | [`decide_starter`] | may a waiting candidate take its starter now? | `stockbot/entry/loose_entry.py` `decide_loose_entry` |
+//! | [`place_ladder`] | where do the planned legs below an anchor go? | `stockbot/scenario/trade_plan.py` `place_dynamic_ladder` |
+//! | [`plan_starter_ladder`] | how many shares does the starter and each leg take? | `stockbot/entry/loose_entry.py` `build_loose_tranche_plan` |
+//!
+//! [`main_leg_qty`] sizes the main entry (leg 1) against what the starter left
+//! of the frozen 1R.
+//!
+//! # The plan (`STRATEGY.md` §5-2)
+//!
+//! ```text
+//! leg 0  STARTER  now, at the starter limit             q0 = ceil(Q / 3)            Q = 1R-sized shares at the starter limit
+//! leg 1  MAIN     the scenario trigger, chase-capped    sized at trigger time by what the starter left of 1R
+//! leg 2  LADDER   placement leg 1, resting LIMIT        q2 = min(q0, Q − q0)
+//! leg 3  LADDER   placement leg 2, resting LIMIT        q3 = min(q2, Q − q0 − q2)
+//! ```
+//!
+//! One plan-level stop under every leg, prices of the ladder strictly
+//! descending below the starter, quantities non-increasing (`q0 ≥ q2 ≥ q3`),
+//! at most [`MAX_TRANCHES`] tranches on the descending ladder (starter and two
+//! legs). The worst case of the starter plus every ladder leg filled is
+//! `Σ qᵢ (pᵢ − stop) ≤ Q (L0 − stop) ≤ 1R`, because every leg is priced below
+//! the starter. The main entry is the other branch of the same remainder: it
+//! is sized against the 1R left after everything already committed, so the
+//! breakout and the pullback can never both spend the same budget
+//! (`stock-position` sizes every add against the frozen 1R).
+//!
+//! # Leg coordinates — a supports list in, legs out
+//!
+//! [`place_ladder`] takes the **list of support levels below the anchor** and
+//! nothing else about structure: today the host fills it from the key levels
+//! (`stock_data::structure::build_structures_below`), and a multi-zone
+//! contract can replace that list without touching this kernel. Per the canon
+//! (§5-2 "사다리 leg 좌표는 픽스가 아니라 종목마다 구조·변동성 조건부"):
+//!
+//! ```text
+//! leg1 = max(nearest support below the anchor, anchor − 0.5 ATR)
+//! leg2 = max(2nd support, anchor − 1.0 ATR), deepened to the impulse's 59 % retrace when one is given
+//! leg3 = 3rd support, only when it is within anchor − 1.5 ATR, below leg2 and above the invalidation
+//! invalidation = swing_hi − 0.67 × (swing_hi − swing_lo)   (an impulse only)
+//! no support and no impulse → no ladder (ATR alone never invents a leg)
+//! leg1 − leg2 < 0.25 ATR    → no ladder (the second leg would copy the first)
+//! ```
+//!
+//! Every ATR offset is exact: levels are carried as `raw × PPM` integers
+//! ([`Level`]) and only a planned leg is floored onto the market's tick grid,
+//! downward — the buy-limit direction.
+//!
+//! # Where this differs from Python (`STRATEGY.md` wins)
+//!
+//! * **Grade.** The canon's starter row reads "후보 등급 A"; the legacy loose
+//!   entry admits conviction grade A **and B**. [`decide_starter`] admits A
+//!   only, and an unknown grade is no starter (`GRADE_UNKNOWN`), never a pass.
+//! * **Source.** The canon adds "HIDDEN_GEM 또는 SWING_QUALITY/SEPA/MEGA
+//!   검색식"; the legacy function has no source axis. An unknown source is no
+//!   starter (`SOURCE_UNKNOWN`).
+//! * **Leg prices.** The legacy loose plan put its later tranches on the raw
+//!   structure list (`structures_below`) with no volatility floor; the canon
+//!   names `place_dynamic_ladder` as the leg coordinate rule, so the legs here
+//!   are [`place_ladder`]'s. Its first two legs become leg 2 and leg 3 (the
+//!   starter is the first of the [`MAX_TRANCHES`]); a leg at or below the plan
+//!   stop is not placed.
+
+use serde::Serialize;
+use stock_data::tick::round_to_market_tick;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Price, RoundMode};
+
+/// Parts per million: every ratio of the geometry, and the scale a [`Level`]
+/// carries over a raw price.
+pub const PPM: i128 = 1_000_000;
+
+/// Basis points in one.
+const BP: i128 = 10_000;
+
+/// Tranches on the descending ladder: the starter and two planned legs
+/// (`STRATEGY.md` §5-2 `MAX_TRANCHES=3`; `stockbot/entry/tranche_plan.py:70`).
+pub const MAX_TRANCHES: usize = 3;
+
+/// The starter takes this share of the planned shares: one third
+/// (`STRATEGY.md` §5-2 "계획 1R 의 1/3"; legacy `first_tranche_fraction`).
+pub const STARTER_DENOMINATOR: i64 = 3;
+
+/// A price level as `raw × PPM` at the price's scale — exact for any ATR or
+/// retrace offset of a raw price.
+pub type Level = i128;
+
+/// The ladder geometry's constants, in ppm. [`LadderGeometry::V1`] is the
+/// adopted set; every number cites its Python constant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct LadderGeometry {
+    /// leg1's ATR floor: `anchor − k1 × ATR` (`_LADDER_K1_ATR = 0.5`).
+    pub k1_ppm: i128,
+    /// leg2's ATR floor (`_LADDER_K2_ATR = 1.0`).
+    pub k2_ppm: i128,
+    /// leg3's depth limit (`_LADDER_K3_ATR = 1.5`).
+    pub k3_ppm: i128,
+    /// The narrowest leg1 − leg2 gap, in ATR (`_LADDER_MIN_GAP_ATR = 0.25`).
+    pub min_gap_ppm: i128,
+    /// The impulse's median retrace that deepens leg2 (`_LADDER_RETRACE_MID = 0.59`).
+    pub retrace_mid_ppm: i128,
+    /// The impulse retrace that invalidates the setup (`_LADDER_RETRACE_INVALID = 0.67`).
+    pub retrace_invalid_ppm: i128,
+}
+
+impl LadderGeometry {
+    /// `stockbot/scenario/trade_plan.py:974-993`.
+    pub const V1: LadderGeometry = LadderGeometry {
+        k1_ppm: 500_000,
+        k2_ppm: 1_000_000,
+        k3_ppm: 1_500_000,
+        min_gap_ppm: 250_000,
+        retrace_mid_ppm: 590_000,
+        retrace_invalid_ppm: 670_000,
+    };
+}
+
+/// What fixed a leg's price.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LegSource {
+    /// A support level from the list.
+    Structure,
+    /// The ATR floor below the anchor.
+    Atr,
+    /// The impulse's median retrace.
+    RetraceBand,
+}
+
+impl LegSource {
+    /// The legacy provenance label (`LadderPlacement.leg{1,2}_source`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            LegSource::Structure => "structure",
+            LegSource::Atr => "atr",
+            LegSource::RetraceBand => "retrace_band",
+        }
+    }
+}
+
+/// [`place_ladder`]'s answer: up to three levels below the anchor, as exact
+/// [`Level`]s, strictly descending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Placement {
+    /// The first (shallowest) leg.
+    pub leg1: Level,
+    pub leg1_source: LegSource,
+    /// The second leg.
+    pub leg2: Level,
+    pub leg2_source: LegSource,
+    /// A third leg — structure only.
+    pub leg3: Option<Level>,
+    /// The impulse retrace below which the setup is void, when an impulse was
+    /// given.
+    pub invalidation: Option<Level>,
+}
+
+/// Places the ladder below `anchor` (module doc, "Leg coordinates"):
+/// `place_dynamic_ladder` in exact integers. `anchor`, `supports_below`,
+/// `atr` and `impulse` (`(swing_hi, swing_lo)`) are raw prices of one scale.
+/// `None` is the legacy honest-None: no anchor, no ATR, no basis for a leg,
+/// legs out of order, an invalidation at or above leg2, or a gap below the
+/// minimum.
+pub fn place_ladder(
+    anchor: i128,
+    supports_below: &[i128],
+    atr: Option<i128>,
+    impulse: Option<(i128, i128)>,
+    geometry: &LadderGeometry,
+) -> Option<Placement> {
+    if anchor <= 0 {
+        return None;
+    }
+    let atr = atr.filter(|atr| *atr > 0)?;
+    let a = anchor * PPM;
+    // Supports strictly below the anchor, nearest first. Duplicates are kept,
+    // as the legacy `sorted(...)` keeps them: the caller dedups its list.
+    let mut below: Vec<Level> = supports_below
+        .iter()
+        .copied()
+        .filter(|level| *level > 0 && *level < anchor)
+        .map(|level| level * PPM)
+        .collect();
+    below.sort_unstable_by(|left, right| right.cmp(left));
+    if below.is_empty() && impulse.is_none() {
+        return None;
+    }
+
+    let floor1 = a - geometry.k1_ppm * atr;
+    let (leg1, leg1_source) = match below.first() {
+        Some(&level) if level >= floor1 => (level, LegSource::Structure),
+        _ => (floor1, LegSource::Atr),
+    };
+
+    let mut retrace_band = None;
+    let mut invalidation = None;
+    if let Some((swing_hi, swing_lo)) = impulse
+        && swing_hi > 0
+        && swing_lo > 0
+        && swing_hi > swing_lo
+    {
+        let span = swing_hi - swing_lo;
+        retrace_band = Some(swing_hi * PPM - geometry.retrace_mid_ppm * span);
+        invalidation = Some(swing_hi * PPM - geometry.retrace_invalid_ppm * span);
+    }
+
+    // leg2: structure (when not deeper than the ATR floor) else the ATR floor,
+    // then deepened — never raised — to the retrace band
+    // (`trade_plan.resolve_leg2`).
+    let floor2 = a - geometry.k2_ppm * atr;
+    let (mut leg2, mut leg2_source) = match below.get(1) {
+        Some(&level) if level >= floor2 => (level, LegSource::Structure),
+        _ => (floor2, LegSource::Atr),
+    };
+    if let Some(band) = retrace_band
+        && band < leg2
+    {
+        leg2 = band;
+        leg2_source = LegSource::RetraceBand;
+    }
+
+    if !(leg1 > leg2 && leg2 > 0) {
+        return None;
+    }
+    if let Some(level) = invalidation
+        && !(0 < level && level < leg2)
+    {
+        return None;
+    }
+    if leg1 - leg2 < geometry.min_gap_ppm * atr {
+        return None;
+    }
+
+    let leg3 = below.get(2).copied().filter(|&level| {
+        level >= a - geometry.k3_ppm * atr
+            && leg2 > level
+            && level > 0
+            && invalidation.is_none_or(|invalid| invalid < level)
+    });
+
+    Some(Placement {
+        leg1,
+        leg1_source,
+        leg2,
+        leg2_source,
+        leg3,
+        invalidation,
+    })
+}
+
+/// The side from which the thesis expects price to reach its anchor
+/// (`loose_entry.ApproachSide`): from below for a breakout or a reclaim, from
+/// above for a pullback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ApproachSide {
+    Below,
+    Above,
+}
+
+/// The §3-3 candidate grade the starter row reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum StarterGrade {
+    A,
+    B,
+    C,
+}
+
+/// What [`decide_starter`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StarterFacts {
+    /// The candidate's §3-3 grade at the instant; `None` = no producer or not
+    /// decided.
+    pub grade: Option<StarterGrade>,
+    /// Whether the candidate's source is one the starter row names
+    /// (HIDDEN_GEM, SWING_QUALITY, SEPA, MEGA); `None` = not known.
+    pub source_eligible: Option<bool>,
+    /// The conviction extension axis (`-1` extended / chasing, else not): the
+    /// legacy overheat input; `None` when the host has no producer, which
+    /// the band check below then carries alone.
+    pub extended: Option<bool>,
+    /// The observed price (raw).
+    pub price: i128,
+    /// The scenario anchor — the trigger of a breakout (raw).
+    pub anchor: i128,
+    pub approach: ApproachSide,
+    /// The proximity band, in basis points of the anchor — the archetype's
+    /// own chase band, never a new constant (`loose_entry.band_pct_map`).
+    pub band_bp: u32,
+}
+
+/// [`decide_starter`]'s verdict: eligible, or the first fact that is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct StarterDecision {
+    pub eligible: bool,
+    /// `STARTER_IMMEDIATE` or the refusal, in the order the checks run:
+    /// `GRADE_UNKNOWN`, `GRADE_INELIGIBLE`, `SOURCE_UNKNOWN`,
+    /// `SOURCE_INELIGIBLE`, `EXTENDED`, `NON_POSITIVE_LEVELS`,
+    /// `ALREADY_CROSSED_ANCHOR`, `THESIS_INVALIDATED_BELOW_ANCHOR`,
+    /// `OUTSIDE_PROXIMITY_BAND`.
+    pub reason: &'static str,
+}
+
+impl StarterDecision {
+    const fn no(reason: &'static str) -> StarterDecision {
+        StarterDecision {
+            eligible: false,
+            reason,
+        }
+    }
+}
+
+/// Whether a waiting candidate takes its starter now (`STRATEGY.md` §5-2
+/// 스타터 row; `decide_loose_entry` with the canon's grade and source axes —
+/// module doc, "Where this differs").
+pub fn decide_starter(facts: &StarterFacts) -> StarterDecision {
+    match facts.grade {
+        None => return StarterDecision::no("GRADE_UNKNOWN"),
+        Some(StarterGrade::A) => {}
+        Some(_) => return StarterDecision::no("GRADE_INELIGIBLE"),
+    }
+    match facts.source_eligible {
+        None => return StarterDecision::no("SOURCE_UNKNOWN"),
+        Some(false) => return StarterDecision::no("SOURCE_INELIGIBLE"),
+        Some(true) => {}
+    }
+    if facts.extended == Some(true) {
+        return StarterDecision::no("EXTENDED");
+    }
+    if facts.price <= 0 || facts.anchor <= 0 || facts.band_bp == 0 {
+        return StarterDecision::no("NON_POSITIVE_LEVELS");
+    }
+    match facts.approach {
+        ApproachSide::Below if facts.price >= facts.anchor => {
+            return StarterDecision::no("ALREADY_CROSSED_ANCHOR");
+        }
+        ApproachSide::Above if facts.price < facts.anchor => {
+            return StarterDecision::no("THESIS_INVALIDATED_BELOW_ANCHOR");
+        }
+        _ => {}
+    }
+    // |price − anchor| / anchor > band  ⇔  |price − anchor| × 10 000 > band × anchor
+    if (facts.price - facts.anchor).abs() * BP > i128::from(facts.band_bp) * facts.anchor {
+        return StarterDecision::no("OUTSIDE_PROXIMITY_BAND");
+    }
+    StarterDecision {
+        eligible: true,
+        reason: "STARTER_IMMEDIATE",
+    }
+}
+
+/// The starter and the ladder legs' quantities out of `planned` shares
+/// (`build_loose_tranche_plan`): `q0 = max(1, ceil(Q/3))`, then each later
+/// tranche the smaller of the one before and what is left. With
+/// `q0 = ceil(Q/3)` two later tranches always place the rest. Empty for
+/// `planned < 1`.
+pub fn split_quantities(planned: i64) -> Vec<i64> {
+    if planned < 1 {
+        return Vec::new();
+    }
+    let first = ((planned + STARTER_DENOMINATOR - 1) / STARTER_DENOMINATOR).max(1);
+    let mut quantities = vec![first];
+    let mut remaining = planned - first;
+    while remaining > 0 && quantities.len() < MAX_TRANCHES {
+        let next = remaining.min(*quantities.last().unwrap_or(&first));
+        quantities.push(next);
+        remaining -= next;
+    }
+    quantities
+}
+
+/// One planned ladder leg.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct PlannedLeg {
+    /// The resting LIMIT price, on the tick grid.
+    pub price: Price,
+    pub qty: i64,
+    pub source: LegSource,
+}
+
+/// [`plan_starter_ladder`]'s plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StarterLadder {
+    /// Shares of the starter (leg 0).
+    pub starter_qty: i64,
+    /// Leg 2 and leg 3, strictly descending, quantities non-increasing.
+    pub legs: Vec<PlannedLeg>,
+    /// The placement the legs were taken from.
+    pub placement: Placement,
+    /// `Σ qᵢ (pᵢ − stop)` over the starter and the legs, raw money at the
+    /// price scale: the plan's worst case before the main entry.
+    pub ladder_risk: i128,
+}
+
+/// Why no starter ladder forms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LadderRefusal {
+    /// The starter limit is not above the stop, or a price is not positive.
+    Geometry,
+    /// Fewer than one share planned.
+    NoShares,
+    /// [`place_ladder`] places nothing below the starter.
+    NoLadderStructure,
+    /// Placed legs do not cover the planned shares above the stop, below the
+    /// starter, strictly descending on the tick grid.
+    LegsUnplaceable,
+    /// A leg cannot be put on the tick grid.
+    Tick,
+}
+
+impl LadderRefusal {
+    pub const fn code(self) -> &'static str {
+        match self {
+            LadderRefusal::Geometry => "LADDER_GEOMETRY",
+            LadderRefusal::NoShares => "LADDER_NO_SHARES",
+            LadderRefusal::NoLadderStructure => "NO_LADDER_STRUCTURE",
+            LadderRefusal::LegsUnplaceable => "LADDER_LEGS_UNPLACEABLE",
+            LadderRefusal::Tick => "LADDER_TICK",
+        }
+    }
+}
+
+/// What [`plan_starter_ladder`] reads; prices at one scale.
+#[derive(Clone, Copy, Debug)]
+pub struct StarterLadderInput<'a> {
+    pub market: MarketId,
+    /// The starter's limit, on the tick grid — the ladder's anchor.
+    pub starter_limit: Price,
+    /// The plan stop under every leg.
+    pub stop: Price,
+    /// `Q`: the shares the whole 1R buys at the starter limit, after every
+    /// cap the planner applies.
+    pub planned_qty: i64,
+    /// Support levels below the starter (raw, any order).
+    pub supports_below: &'a [i128],
+    /// Daily ATR (raw), when known.
+    pub atr: Option<i128>,
+    /// `(swing_hi, swing_lo)` of the impulse, when one is known.
+    pub impulse: Option<(i128, i128)>,
+    pub geometry: LadderGeometry,
+}
+
+/// The starter's quantity and the planned legs (module doc, "The plan").
+pub fn plan_starter_ladder(input: &StarterLadderInput<'_>) -> Result<StarterLadder, LadderRefusal> {
+    let limit = i128::from(input.starter_limit.raw());
+    let stop = i128::from(input.stop.raw());
+    let scale = input.starter_limit.scale();
+    if input.stop.scale() != scale || stop <= 0 || limit <= stop {
+        return Err(LadderRefusal::Geometry);
+    }
+    let quantities = split_quantities(input.planned_qty);
+    let Some(&starter_qty) = quantities.first() else {
+        return Err(LadderRefusal::NoShares);
+    };
+    let placement = place_ladder(
+        limit,
+        input.supports_below,
+        input.atr,
+        input.impulse,
+        &input.geometry,
+    )
+    .ok_or(LadderRefusal::NoLadderStructure)?;
+
+    let mut legs = Vec::with_capacity(quantities.len() - 1);
+    let mut previous = limit;
+    let candidates = [
+        (placement.leg1, placement.leg1_source),
+        (placement.leg2, placement.leg2_source),
+    ];
+    let mut candidate = candidates.iter();
+    for &qty in &quantities[1..] {
+        let leg = loop {
+            let Some(&(level, source)) = candidate.next() else {
+                return Err(LadderRefusal::LegsUnplaceable);
+            };
+            let raw = level.div_euclid(PPM);
+            if raw <= stop {
+                continue;
+            }
+            let raw = i64::try_from(raw).map_err(|_| LadderRefusal::Tick)?;
+            let price = Price::new(raw, scale).map_err(|_| LadderRefusal::Tick)?;
+            let price = round_to_market_tick(input.market, price, RoundMode::Down)
+                .map_err(|_| LadderRefusal::Tick)?;
+            let price_raw = i128::from(price.raw());
+            if stop < price_raw && price_raw < previous {
+                break PlannedLeg { price, qty, source };
+            }
+        };
+        previous = i128::from(leg.price.raw());
+        legs.push(leg);
+    }
+
+    let mut ladder_risk = i128::from(starter_qty) * (limit - stop);
+    for leg in &legs {
+        ladder_risk += i128::from(leg.qty) * (i128::from(leg.price.raw()) - stop);
+    }
+    Ok(StarterLadder {
+        starter_qty,
+        legs,
+        placement,
+        ladder_risk,
+    })
+}
+
+/// The main entry's (leg 1) planned shares: what the 1R left after
+/// `committed_risk` buys at `limit` above `stop`, within `notional_room` of
+/// the notional cap (raw money). Zero when nothing is left.
+pub fn main_leg_qty(
+    budget_1r: i128,
+    committed_risk: i128,
+    limit: i128,
+    stop: i128,
+    notional_room: i128,
+) -> i64 {
+    if limit <= stop || limit <= 0 {
+        return 0;
+    }
+    let headroom = budget_1r - committed_risk;
+    if headroom <= 0 || notional_room <= 0 {
+        return 0;
+    }
+    let by_risk = headroom / (limit - stop);
+    let by_cap = notional_room / limit;
+    i64::try_from(by_risk.min(by_cap)).unwrap_or(i64::MAX).max(0)
+}
