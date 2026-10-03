@@ -391,54 +391,89 @@ pub fn run(
         format!("{SOURCE_ID}@{}", universe.source_revision),
         stock_symbol::id_scheme_marker("canonical"),
     ];
-    // A generation is the whole ledger **of its own partition**, so the commit
-    // carries that period's committed events plus this run's new ones — not the
-    // other periods, which have their own partitions and their own generations.
-    let mut for_period: Vec<ListingEvent> =
-        committed.get(&universe.period).cloned().unwrap_or_default();
-    for_period.extend(minted_events.iter().cloned());
-    // Three CAS positions, the same three the bars converter uses:
-    //   nothing committed          -> 0, the first generation;
-    //   nothing new to add         -> CURRENT - 1, the lake's retry path, which
-    //                                 verifies the committed bytes and returns
-    //                                 the *existing* generation instead of
-    //                                 publishing an identical one;
-    //   new events                 -> CURRENT, publish the next generation.
-    let expected_prev =
-        match arrow_io::current_generation(lake_root, options.market, &universe.period)
-            .map_err(|err| MigrateError::invalid("symbol-master", err.to_string()))?
-        {
-            None => 0,
-            Some(0) => {
-                return Err(MigrateError::invalid(
-                    "symbol-master",
-                    "CURRENT holds generation 0, which no commit writes",
-                ));
-            }
-            Some(current) if minted_events.is_empty() => current - 1,
-            Some(current) => current,
-        };
-    let manifest = arrow_io::commit(&CommitLedger {
-        root: lake_root,
-        market: options.market,
-        period: &universe.period,
-        events: &for_period,
-        writer_id: crate::TOOL_ID,
-        source_revisions: &revisions,
-        expected_prev,
-    })
-    .map_err(|err| MigrateError::invalid("commit", err.to_string()))?;
+    let generation = commit_period(
+        lake_root,
+        options.market,
+        &universe.period,
+        committed
+            .get(&universe.period)
+            .map_or(&[][..], Vec::as_slice),
+        &minted_events,
+        &revisions,
+    )?;
     tracing::warn!(
         approval = %approval.line,
         market = options.market.code(),
         period = %universe.period,
-        generation = manifest.generation(),
+        generation,
         minted = report.minted,
         "symbol master bootstrapped"
     );
-    report.generation = Some(manifest.generation());
+    report.generation = Some(generation);
     report.lake_root = Some(lake_root.display().to_string());
     Ok((report, master))
+}
+
+/// Commits one ledger partition: its committed events plus `new_events`.
+///
+/// A generation is the whole ledger **of its own partition**, so the commit
+/// carries that period's committed events plus this run's new ones — not the
+/// other periods, which have their own partitions and their own generations.
+/// The lineage is the committed generation's plus `revisions` (a no-op retry
+/// keeps the committed lineage), so the snapshot still names every source its
+/// rows came from.
+///
+/// Three CAS positions, the same three the bars converter uses:
+/// nothing committed -> 0, the first generation; nothing new to add ->
+/// CURRENT - 1, the lake's retry path, which verifies the committed bytes and
+/// returns the *existing* generation instead of publishing an identical one;
+/// new events -> CURRENT, publish the next generation.
+fn commit_period(
+    lake_root: &Path,
+    market: MarketId,
+    period: &str,
+    committed: &[ListingEvent],
+    new_events: &[ListingEvent],
+    revisions: &[String],
+) -> Result<u64, MigrateError> {
+    let current = arrow_io::current_generation(lake_root, market, period)
+        .map_err(|err| MigrateError::invalid("symbol-master", err.to_string()))?;
+    let expected_prev = match current {
+        None => 0,
+        Some(0) => {
+            return Err(MigrateError::invalid(
+                "symbol-master",
+                "CURRENT holds generation 0, which no commit writes",
+            ));
+        }
+        Some(current) if new_events.is_empty() => current - 1,
+        Some(current) => current,
+    };
+    let mut lineage: BTreeSet<String> = BTreeSet::new();
+    if current.is_some() {
+        let read = arrow_io::read(lake_root, market, period)
+            .map_err(|err| MigrateError::invalid("symbol-master", err.to_string()))?;
+        lineage.extend(read.source_revisions);
+    }
+    // Nothing new = the retry path, which compares the lineage exactly: it has to
+    // be the committed one, not this run's.
+    if !new_events.is_empty() || current.is_none() {
+        lineage.extend(revisions.iter().cloned());
+    }
+    let lineage: Vec<String> = lineage.into_iter().collect();
+    let mut for_period: Vec<ListingEvent> = committed.to_vec();
+    for_period.extend(new_events.iter().cloned());
+    let manifest = arrow_io::commit(&CommitLedger {
+        root: lake_root,
+        market,
+        period,
+        events: &for_period,
+        writer_id: crate::TOOL_ID,
+        source_revisions: &lineage,
+        expected_prev,
+    })
+    .map_err(|err| MigrateError::invalid("commit", err.to_string()))?;
+    Ok(manifest.generation())
 }
 
 /// Every committed period of this market, keyed by period.
@@ -683,4 +718,424 @@ fn rfc3339_ns(raw: &str) -> Result<i64, MigrateError> {
         .ok_or_else(|| {
             MigrateError::invalid("fetched_at_utc", format!("{raw:?} leaves the ns range"))
         })
+}
+
+// ── listing dates: the revision the bootstrap left open ─────────────────────
+
+/// Contract name of the listing-date document a collector writes
+/// (`python/stockbot_io/jobs/collect_listing_dates.py`).
+pub const LISTING_DATES_SCHEMA: &str = "symbol_listing_dates.v1";
+/// Contract name of the `symbols listing-dates` report.
+pub const LISTING_DATES_REPORT_SCHEMA: &str = "symbols_listing_dates_report.v1";
+/// File name of that report.
+pub const LISTING_DATES_REPORT_FILE: &str = "symbols_listing_dates_report.v1.json";
+
+/// `symbol_listing_dates.v1` — one source's listing date per ticker, as fetched.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListingDatesDoc {
+    schema_version: String,
+    market: String,
+    /// Upstream source identity (`krx_openapi:isu_base_info`, `kis:CTPF1002R`).
+    source_id: String,
+    /// Upstream revision: what was fetched, content-addressed by the collector.
+    source_revision: String,
+    /// When the document's responses were received.
+    fetched_at_utc: String,
+    rows: Vec<ListingDateRow>,
+    /// What the collector could not turn into a row, with the reason. Carried
+    /// into the report, never acted on.
+    #[serde(default)]
+    skipped: Vec<serde_json::Value>,
+    /// Per-response provenance of the collector. The document's own
+    /// `source_revision` content-addresses the rows and is what the ledger
+    /// records; this list is accepted for the audit trail and not copied into
+    /// the generation lineage (thousands of per-symbol entries for the KIS source).
+    #[serde(default)]
+    #[allow(dead_code)]
+    source_revisions: Vec<String>,
+}
+
+/// One ticker's listing date.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListingDateRow {
+    /// Provider ticker exactly as the master's alias spells it.
+    symbol: String,
+    /// Venue code (`KRX`) or a universe spelling `Venue::from_universe_code` takes.
+    venue: String,
+    /// `YYYY-MM-DD`, local date of the venue.
+    listing_date: String,
+}
+
+/// One correction this run would install (or installed).
+#[derive(Clone, Debug, Serialize)]
+pub struct ListingCorrection {
+    /// Canonical id whose window is reopened earlier.
+    pub instrument_id: String,
+    /// Venue of the alias.
+    pub venue: String,
+    /// Provider ticker.
+    pub symbol: String,
+    /// The listing date the source states.
+    pub listing_date: String,
+    /// Window start before the correction (the bootstrap snapshot instant).
+    pub previous_valid_from_ns: i64,
+    /// Window start after it (00:00 local of the listing date).
+    pub valid_from_ns: i64,
+    /// Event being superseded.
+    pub supersedes: String,
+    /// The `MAPPING_CORRECTED` event id.
+    pub event_id: String,
+}
+
+/// Outcome of one `symbols listing-dates` run.
+#[derive(Clone, Debug, Serialize)]
+pub struct ListingDatesReport {
+    /// [`LISTING_DATES_REPORT_SCHEMA`].
+    pub schema_version: &'static str,
+    /// Document that was read.
+    pub source: String,
+    /// The document's `source_id`.
+    pub source_id: String,
+    /// The document's `source_revision`.
+    pub source_revision: String,
+    /// Market.
+    pub market: String,
+    /// Provider the aliases are registered under.
+    pub provider_id: String,
+    /// Ledger partition the corrections go to (UTC year of `fetched_at_utc`).
+    pub period: String,
+    /// False only when `--apply` was given.
+    pub dry_run: bool,
+    /// Corrections, in symbol order.
+    pub corrections: Vec<ListingCorrection>,
+    /// Rows that produced no correction, with the reason.
+    pub skipped: Vec<SkippedEntry>,
+    /// Tickers whose window already opens at or before the stated date (a
+    /// rerun after `--apply` lands here, not in `corrections`).
+    pub already_open: u64,
+    /// What the collector itself skipped (copied from the document).
+    pub source_skipped: Vec<serde_json::Value>,
+    /// Committed generation; `None` on a dry run or when there was nothing to add.
+    pub generation: Option<u64>,
+}
+
+/// What to revise and whether to write.
+#[derive(Clone, Debug)]
+pub struct ListingDatesOptions {
+    /// The `symbol_listing_dates.v1` document.
+    pub from: PathBuf,
+    /// Market the document is about; must match the document.
+    pub market: MarketId,
+    /// Provider the aliases are registered under.
+    pub provider_id: String,
+    /// Lake root holding the committed ledger (required: the master is the input).
+    pub lake_root: PathBuf,
+    /// `false` = dry run (the default).
+    pub apply: bool,
+}
+
+/// UTC offset of the KR venue's calendar date.
+const KST_OFFSET_S: i32 = 9 * 3_600;
+
+/// Reopens each bootstrapped window at the security's real listing date.
+///
+/// The bootstrap opened every window at the snapshot instant because the
+/// universe file has no listing date, so a filing or a bar dated before the
+/// snapshot resolves `UNKNOWN` (2026-10-03: every DS005 filing of 10-01/10-02).
+/// This writes, per ticker, one `MAPPING_CORRECTED` event that supersedes the
+/// open window and installs the same `(instrument, venue, ticker)` from 00:00
+/// local of the listing date — the revision the event model exists for. No id
+/// is minted and no window moves to another instrument.
+///
+/// **KR only.** A KRX short code is the security's own code for its whole life
+/// (it is the middle of the ISIN), and both KRX boards are one venue in the
+/// master, so the ticker the security trades under today is the one it listed
+/// under. A US ticker is not: symbols are renamed and reused (FB → META), and
+/// back-dating today's ticker to the issuer's listing date would resolve a
+/// different security's past prints to this id. Without a ticker-history source
+/// a US run is refused.
+///
+/// A row is skipped — with the reason, never guessed — when: the ticker does
+/// not resolve to exactly one open window at the document instant; another
+/// window of the same alias or another window of the same instrument on that
+/// venue lies inside the gap; the date is after the document instant; or the
+/// window already opens at or before it (`already_open`, which is how a rerun
+/// is idempotent).
+pub fn revise_listing_dates(
+    options: &ListingDatesOptions,
+    approval: Option<&ApprovalToken>,
+) -> Result<ListingDatesReport, MigrateError> {
+    if options.market != MarketId::Kr {
+        return Err(MigrateError::invalid(
+            "market",
+            format!(
+                "{} listing dates are refused: a ticker can be renamed or reused there, and \
+                 back-dating today's ticker to the listing date needs a ticker-history source \
+                 this tool does not have",
+                options.market.code()
+            ),
+        ));
+    }
+    let text = crate::read_text(&options.from)?;
+    let doc: ListingDatesDoc =
+        serde_json::from_str(&text).map_err(|err| MigrateError::json(&options.from, err))?;
+    if doc.schema_version != LISTING_DATES_SCHEMA {
+        return Err(MigrateError::invalid(
+            "from",
+            format!(
+                "schema_version is {:?}, expected {LISTING_DATES_SCHEMA:?}",
+                doc.schema_version
+            ),
+        ));
+    }
+    if doc.market != options.market.code() {
+        return Err(MigrateError::invalid(
+            "market",
+            format!(
+                "the document is about {}, the run about {}",
+                doc.market,
+                options.market.code()
+            ),
+        ));
+    }
+    for (field, value) in [
+        ("source_id", &doc.source_id),
+        ("source_revision", &doc.source_revision),
+    ] {
+        if value.trim().is_empty() || value.trim() != value {
+            return Err(MigrateError::invalid(field, "is blank or padded"));
+        }
+    }
+    let fetched_at_ns = rfc3339_ns(&doc.fetched_at_utc)?;
+    let period = DateTime::from_timestamp_nanos(fetched_at_ns)
+        .format("%Y")
+        .to_string();
+
+    let master = load_master(&options.lake_root, options.market)?;
+    let committed = load_committed(&BootstrapOptions {
+        from: options.from.clone(),
+        market: options.market,
+        provider_id: options.provider_id.clone(),
+        lake_root: Some(options.lake_root.clone()),
+        apply: false,
+    })?;
+
+    let mut rows = doc.rows.clone();
+    rows.sort_by(|left, right| left.symbol.cmp(&right.symbol));
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut corrections = Vec::new();
+    let mut events = Vec::new();
+    let mut skipped = Vec::new();
+    let mut already_open = 0_u64;
+    for row in rows {
+        let skip = |reason: String| SkippedEntry {
+            symbol: row.symbol.clone(),
+            reason,
+        };
+        if !seen.insert(row.symbol.clone()) {
+            skipped.push(skip("the document names this ticker twice".to_string()));
+            continue;
+        }
+        let venue = match Venue::from_universe_code(&row.venue) {
+            Ok(venue) if venue.market() == options.market => venue,
+            Ok(venue) => {
+                skipped.push(skip(format!(
+                    "venue {} is not a {} venue",
+                    venue.code(),
+                    options.market.code()
+                )));
+                continue;
+            }
+            Err(err) => {
+                skipped.push(skip(err.to_string()));
+                continue;
+            }
+        };
+        let start_ns = match local_midnight_ns(&row.listing_date, KST_OFFSET_S) {
+            Ok(ns) => ns,
+            Err(reason) => {
+                skipped.push(skip(reason));
+                continue;
+            }
+        };
+        if start_ns > fetched_at_ns {
+            skipped.push(skip(format!(
+                "listing date {} is after the document instant {}",
+                row.listing_date, doc.fetched_at_utc
+            )));
+            continue;
+        }
+        let query = ResolveQuery::at_venue(&options.provider_id, venue, &row.symbol, fetched_at_ns);
+        let listing = match master.resolve(&query) {
+            Resolution::Resolved { listing, .. } => listing,
+            other => {
+                skipped.push(skip(other.reason(&query)));
+                continue;
+            }
+        };
+        if listing.valid_to_ns().is_some() {
+            skipped.push(skip(format!(
+                "the window {} is closed; only an open listing is reopened earlier",
+                listing.event_id()
+            )));
+            continue;
+        }
+        if listing.valid_from_ns() <= start_ns {
+            already_open += 1;
+            continue;
+        }
+        let (gap_start, gap_end) = (start_ns, listing.valid_from_ns());
+        let overlaps =
+            |from: i64, to: Option<i64>| from < gap_end && to.is_none_or(|to| to > gap_start);
+        let alias_clash = master.records().find(|other| {
+            other.event_id() != listing.event_id()
+                && other.provider_id() == options.provider_id
+                && other.symbol() == row.symbol
+                && other.alias().namespace() == venue.code()
+                && overlaps(other.valid_from_ns(), other.valid_to_ns())
+        });
+        if let Some(other) = alias_clash {
+            skipped.push(skip(format!(
+                "{} already maps {}/{} to {} inside the gap; the listing date cannot reopen \
+                 over it",
+                other.event_id(),
+                venue.code(),
+                row.symbol,
+                other.instrument()
+            )));
+            continue;
+        }
+        let instrument_clash = master
+            .listings_of(listing.instrument())
+            .into_iter()
+            .find(|other| {
+                other.event_id() != listing.event_id()
+                    && other.provider_id() == options.provider_id
+                    && other.venue() == Some(venue)
+                    && overlaps(other.valid_from_ns(), other.valid_to_ns())
+            });
+        if let Some(other) = instrument_clash {
+            skipped.push(skip(format!(
+                "{} printed under {} inside the gap ({}); a rename history is not reopened from \
+                 a listing date",
+                listing.instrument(),
+                other.symbol(),
+                other.event_id()
+            )));
+            continue;
+        }
+        let event_id = format!(
+            "listing-date:{}:{}:{}",
+            options.market.code(),
+            doc.source_revision,
+            row.symbol
+        );
+        let event = ListingEvent::new(NewListingEvent {
+            event_id: event_id.clone(),
+            revision: listing.revision() + 1,
+            kind: EventKind::MappingCorrected,
+            instrument: listing.instrument().clone(),
+            provider_id: options.provider_id.clone(),
+            alias: listing.alias().clone(),
+            valid_from_ns: start_ns,
+            valid_to_ns: None,
+            source_id: doc.source_id.clone(),
+            source_revision: doc.source_revision.clone(),
+            occurred_at_ns: start_ns,
+            available_at_ns: fetched_at_ns,
+            ingested_at_ns: fetched_at_ns,
+            supersedes: Some(listing.event_id().to_string()),
+        })
+        .map_err(|err| MigrateError::invalid("event", err.to_string()))?;
+        corrections.push(ListingCorrection {
+            instrument_id: listing.instrument().as_str().to_string(),
+            venue: venue.code().to_string(),
+            symbol: row.symbol.clone(),
+            listing_date: row.listing_date.clone(),
+            previous_valid_from_ns: listing.valid_from_ns(),
+            valid_from_ns: start_ns,
+            supersedes: listing.event_id().to_string(),
+            event_id,
+        });
+        events.push(event);
+    }
+    skipped.sort_by(|left, right| left.symbol.cmp(&right.symbol));
+
+    // The corrected ledger has to replay before anything is written: the same
+    // check every later reader runs.
+    let mut all: Vec<ListingEvent> = master.events().to_vec();
+    all.extend(events.iter().cloned());
+    SymbolMaster::replay(all)
+        .map_err(|err| MigrateError::invalid("symbol-master", err.to_string()))?;
+
+    let mut report = ListingDatesReport {
+        schema_version: LISTING_DATES_REPORT_SCHEMA,
+        source: options.from.display().to_string(),
+        source_id: doc.source_id.clone(),
+        source_revision: doc.source_revision.clone(),
+        market: options.market.code().to_string(),
+        provider_id: options.provider_id.clone(),
+        period: period.clone(),
+        dry_run: !options.apply,
+        corrections,
+        skipped,
+        already_open,
+        source_skipped: doc.skipped.clone(),
+        generation: None,
+    };
+    if !options.apply || events.is_empty() {
+        return Ok(report);
+    }
+    let approval = approval.ok_or_else(|| MigrateError::ApprovalRefused {
+        reason: "revising the symbol master needs --approval-file <path>".to_string(),
+    })?;
+    let revisions = vec![
+        format!("{}@{}", doc.source_id, doc.source_revision),
+        stock_symbol::id_scheme_marker("canonical"),
+    ];
+    let generation = commit_period(
+        &options.lake_root,
+        options.market,
+        &period,
+        committed.get(&period).map_or(&[][..], Vec::as_slice),
+        &events,
+        &revisions,
+    )?;
+    tracing::warn!(
+        approval = %approval.line,
+        market = options.market.code(),
+        period = %period,
+        generation,
+        corrected = events.len(),
+        "symbol master listing dates revised"
+    );
+    report.generation = Some(generation);
+    Ok(report)
+}
+
+/// Writes the listing-date report into `out_dir`.
+pub fn write_listing_dates_report(
+    report: &ListingDatesReport,
+    out_dir: &Path,
+) -> Result<PathBuf, MigrateError> {
+    crate::write_report(out_dir, LISTING_DATES_REPORT_FILE, report)
+}
+
+/// `YYYY-MM-DD` → 00:00 at `offset_s` east of UTC, in UTC nanoseconds.
+///
+/// Midnight, not the session open: a listing date says the security exists on
+/// that day, and a filing received before 09:00 on it is still about it. This
+/// is a validity window, not an availability clock — nothing is claimed to have
+/// been knowable at that instant (the event's `available_at_ns` is the fetch).
+fn local_midnight_ns(date: &str, offset_s: i32) -> Result<i64, String> {
+    let day = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .map_err(|err| format!("listing date {date:?} is not YYYY-MM-DD ({err})"))?;
+    let midnight = day
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| format!("listing date {date:?} has no midnight"))?;
+    let utc = midnight.and_utc().timestamp() - i64::from(offset_s);
+    utc.checked_mul(1_000_000_000)
+        .ok_or_else(|| format!("listing date {date:?} leaves the ns range"))
 }

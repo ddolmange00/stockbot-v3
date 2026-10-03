@@ -53,8 +53,9 @@ FORBIDDEN_QUOTE_VARS = (
     "KIS_QUOTE_ACNT_PRDT_CD",
 )
 QUOTE_TR_PREFIXES = ("FH", "HH")
-#: 접두가 시세 꼴이 아닌 조회 TR — 국내 휴장일 조회(개장일 ``opnd_yn``) 하나.
-QUOTE_TR_IDS = frozenset({"CTCA0903R"})
+#: 접두가 시세 꼴이 아닌 조회 TR — 국내 휴장일 조회(개장일 ``opnd_yn``) · 국내 주식기본조회(상장일, ``CTPF1002R``).
+#: 둘 다 ``/quotations/`` 경로의 GET 조회이고 계좌·주문 칸이 없다.
+QUOTE_TR_IDS = frozenset({"CTCA0903R", "CTPF1002R"})
 QUOTE_PATH_MARKERS = ("/quotations/", "/ranking/", "/ksdinfo/")
 #: 응답 헤더 ``tr_cont`` 가 이 값이면 다음 쪽이 있다(다음 요청은 헤더 ``tr_cont: N``) — KIS 공식 예제의 연속조회.
 MORE_PAGES = frozenset({"M", "F"})

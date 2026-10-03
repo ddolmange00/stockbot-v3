@@ -40,6 +40,8 @@ manifest.py                  ingest_job.v1 job manifest (atomic write) + 커밋 
 providers/kr/dart_major_reports.py  OpenDART DS005 주요사항보고서 36종 → events.v1(DAT-24, 관측 전용 · STR-26 입력)
 providers/kr/kis_ksd_schedule.py    KIS 예탁원정보 일정 12종(HHKDB669100C0~669111C0) → events.v1(DAT-24, 관측 전용)
 providers/symbols.py         provider 심볼 → symbol master 영구 id 한 건 판정(이벤트 수집기 공통)
+providers/kr/listing_dates.py  KR 상장일(KRX 종목기본정보 · KIS CTPF1002R) → symbol_listing_dates.v1 문서(symbol master 상장일 revision 입력)
+jobs/collect_listing_dates.py  상장일 one-shot CLI(문서만 씀 — ledger 반영은 stock-migrate symbols listing-dates --apply)
 normalize/events.py          events.v1 행 부품 + 병합(재관측 · payload 가 바뀌면 다음 revision · 퇴행 유지)
 jobs/ingest_kr_events.py     KR 이벤트 one-shot CLI(dart_ds005 · kis_ksd → lake/canonical/events/market=KR/period=<해>)
 ```
@@ -208,6 +210,27 @@ KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_events 
 | 연속조회 | 예탁원은 응답 헤더 `tr_cont`(M·F = 다음 쪽)로 쪽을 넘긴다(`KisQuoteClient.get_page`, 다음 쪽 요청만 헤더 `tr_cont: N`). 50쪽 상한·`--max-calls` 예산 넘으면 사유 | 잘린 목록을 전부로 보이지 않게 |
 | 병합 | 같은 원천 식별의 최신 revision 과 payload 같음 = 재관측, 다름 = 다음 revision(`supersedes`), DS005 세부가 있던 사건에 세부 없는 응답 = 유지(퇴행) | 커밋된 행은 고치지 않는다(append-only) |
 | 키 | DART = `--api-key-env`(`DART_` 이름만) · KIS = `KIS_QUOTE_*` + 러너 창 거부·0.15초 간격(`kis_obs` 와 같다) | |
+
+## symbol master 상장일 revision (DAT-24 선행)
+
+```bash
+KRX_OPENAPI_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.collect_listing_dates --provider krx \
+  --out data/state/symbol_master/listing_dates.KR.krx.json [--bas-dd YYYYMMDD]
+KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.collect_listing_dates --provider kis \
+  --universe data/state/kis_sector_master.json --token-cache-dir data/state \
+  --out data/state/symbol_master/listing_dates.KR.kis.json
+rust/target/release/stock-migrate symbols listing-dates --from <문서> --market KR \
+  --lake-root data/lake/canonical --out <보고 폴더> [--apply --approval-file <owner 승인 파일>]
+```
+
+| 항목 | 규칙 | 이유 |
+|---|---|---|
+| 왜 | 부트스트랩(2026-10-03)은 유니버스 스냅샷 순간에 창을 열었다(파일에 상장일 없음) → 그 전 시각의 공시·봉은 `UNKNOWN`(10-01·10-02 DS005 접수분 전부). resolver 는 사건 시각으로 묻는 계약이라 "지금 상장 + 같은 티커"로 바꾸지 않는다 | 이름이 바뀐·재사용된 티커의 과거 사건이 오늘의 주인에게 붙는다 |
+| 반영 | `stock-migrate symbols listing-dates` — 티커마다 `MAPPING_CORRECTED`(같은 id·venue·티커, `valid_from` = 상장일 00:00 KST, `supersedes` = 부트스트랩 사건). id 를 새로 만들지 않는다. 기본 dry-run(보고서), `--apply` = owner 승인 파일 | ledger 는 추가만 — 정정은 새 사건(`stock-symbol` event model) |
+| KR 만 | KRX 단축코드는 그 증권의 평생 코드(ISIN 가운데), 두 보드가 master 에서 한 venue(`KRX`). US 는 거부 — 티커가 바뀌고 재사용돼(FB→META) 상장일까지 거슬러 열면 다른 증권의 과거가 이 id 로 간다(티커 이력 원천 없음) | |
+| 건너뜀 | 판정 안 됨 · 같은 티커/같은 증권의 다른 창이 사이에 있음 · 상장일이 문서 시각 뒤 · 이미 그 날 이전부터 열림(재실행 = `already_open`) → 보고서 `skipped`·종료코드 1 | 지어내지 않는다 |
+| 원천 | `krx` = 기준일 하나에 두 보드(2호출, 1차 원천, 서비스 이용 신청 필요, 보드 이전 종목은 이전일) · `kis` = 종목마다 `CTPF1002R`(≈2,700호출 · 0.15초 · 러너 창 밖), 보드 이전(폐지 뒤 7일 안 다른 보드 상장)은 앞 보드 상장일. **응답 칸 이름은 실호출 전**(`LIST_DD`·`ISU_SRT_CD` · `scts_mket_lstg_dt`·`kosdaq_mket_lstg_dt` = 명세 표기) | |
+| 문서 | `symbol_listing_dates.v1` = `schema_version·market·source_id·source_revision(수신일:행 sha16 — 같은 상장일 집합 = 같은 revision)·fetched_at_utc·rows[{symbol,venue,listing_date}]·skipped·source_revisions`, 원자 교체 | Rust 쪽 `deny_unknown_fields` |
 
 ## 상태 파일 생산자 — 지분 공시 · 꿀종목 입력 (2026-09-27)
 

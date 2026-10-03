@@ -7,6 +7,8 @@
 //!                         [--symbol-master <lake-root>] [--symbol-provider <id>] [--supersede]
 //! stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir>
 //!                         [--provider <id>] [--lake-root <dir> --apply --approval-file <file>]
+//! stock-migrate symbols listing-dates --from <listing_dates.json> --market KR --lake-root <dir>
+//!                         --out <dir> [--provider <id>] [--apply --approval-file <file>]
 //! stock-migrate retention --observe-root <dir> --out <dir>
 //!                         [--archive-root <dir>] [--dart-ttl-days N] [--tmp-age-days N]
 //!                         [--as-of <RFC3339>] [--apply --approval-file <file>]
@@ -38,13 +40,16 @@ stock-migrate — data/observe JSON retirement tools (S8 E-4b)
                           [--symbol-master <lake-root>] [--symbol-provider <id>] [--supersede]
   stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir>
                           [--provider <id>] [--lake-root <dir> --apply --approval-file <file>]
+  stock-migrate symbols listing-dates --from <listing_dates.json> --market KR
+                          --lake-root <dir> --out <dir> [--provider <id>]
+                          [--apply --approval-file <file>]
   stock-migrate retention --observe-root <dir> --out <dir> [--archive-root <dir>]
                           [--dart-ttl-days N] [--tmp-age-days N] [--as-of <RFC3339>]
                           [--apply --approval-file <file>]
   stock-migrate retention --resume <journal> --approval-file <file>
 
 Dry run is the default. --apply writes; `retention --apply` and
-`symbols bootstrap --apply` also need an owner approval file containing exactly
+`symbols bootstrap|listing-dates --apply` also need an owner approval file containing exactly
 `APPROVED-BY-OWNER <YYYY-MM-DD>`. Retention additionally runs a read-only
 preflight over the whole plan first and journals every candidate so an
 interrupted run can be finished with --resume.
@@ -366,16 +371,17 @@ fn run_retention(args: &Args) -> Result<ExitCode, MigrateError> {
 fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
     match args.subcommand.as_deref() {
         Some("bootstrap") => {}
+        Some("listing-dates") => return run_listing_dates(args),
         Some(other) => {
             return Err(MigrateError::invalid(
                 "subcommand",
-                format!("{other:?} is not a `symbols` subcommand (bootstrap)"),
+                format!("{other:?} is not a `symbols` subcommand (bootstrap, listing-dates)"),
             ));
         }
         None => {
             return Err(MigrateError::invalid(
                 "subcommand",
-                "`symbols` needs a subcommand: bootstrap",
+                "`symbols` needs a subcommand: bootstrap, listing-dates",
             ));
         }
     }
@@ -427,6 +433,61 @@ fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
         tracing::warn!(
             skipped = report.skipped_count,
             "some universe rows got no canonical id; see the report"
+        );
+        Ok(ExitCode::from(1))
+    }
+}
+
+/// `symbols listing-dates` — a `symbol_listing_dates.v1` document reopens each
+/// bootstrapped KR window at the security's listing date (`MAPPING_CORRECTED`).
+///
+/// Dry run by default (report only). `--apply` writes the corrections into the
+/// ledger and needs the owner approval file, like `bootstrap --apply`.
+fn run_listing_dates(args: &Args) -> Result<ExitCode, MigrateError> {
+    args.reject_unknown(&[
+        "from",
+        "market",
+        "out",
+        "provider",
+        "lake-root",
+        "apply",
+        "dry-run",
+        "approval-file",
+    ])?;
+    let options = symbols::ListingDatesOptions {
+        from: args.path("from")?,
+        market: MarketId::from_code(args.required("market")?)?,
+        provider_id: args
+            .value("provider")?
+            .unwrap_or(symbols::DEFAULT_PROVIDER_ID)
+            .to_string(),
+        lake_root: args.path("lake-root")?,
+        apply: apply_requested(args)?,
+    };
+    let out = args.path("out")?;
+    let approval = if options.apply {
+        Some(read_approval_arg(args)?)
+    } else {
+        None
+    };
+    let report = symbols::revise_listing_dates(&options, approval.as_ref())?;
+    let written = symbols::write_listing_dates_report(&report, &out)?;
+    tracing::info!(
+        dry_run = report.dry_run,
+        market = %report.market,
+        corrections = report.corrections.len(),
+        already_open = report.already_open,
+        skipped = report.skipped.len(),
+        generation = report.generation,
+        report = %written.display(),
+        "symbol master listing dates"
+    );
+    if report.skipped.is_empty() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        tracing::warn!(
+            skipped = report.skipped.len(),
+            "some listing dates were not applied; see the report"
         );
         Ok(ExitCode::from(1))
     }
