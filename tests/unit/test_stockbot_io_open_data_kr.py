@@ -199,3 +199,28 @@ def test_nodata_result_is_an_empty_answer_not_an_error(body):
                       received_ns=0, sha256="0" * 64, size=len(body),
                       last_modified_ns=None, headers={}, body=body)
     assert datagokr.parse(fetched, "ksd:getSlbStockRank") == ([], 0)
+
+
+def test_ksd_quota_429_stops_the_history_and_keeps_the_rank(tmp_path):
+    # 2026-10-04: 이력 99종목 뒤 228종목이 전부 429 — 종목마다 4번씩 다시 불러 그날 한도를 계속 태웠다.
+    def rank(request):
+        return httpx.Response(200, text=(
+            "<response><header><resultCode>00</resultCode></header><body><items>"
+            "<item><rnum>1</rnum><isin>KR7005930003</isin><shotnIsin>005930</shotnIsin><slbTrRemQty>1000</slbTrRemQty></item>"
+            "<item><rnum>2</rnum><isin>KR7000660001</isin><shotnIsin>000660</shotnIsin><slbTrRemQty>500</slbTrRemQty></item>"
+            "</items></body></response>"
+        ))  # fmt: skip
+
+    router = Router({
+        "apis.data.go.kr/B552481/SlbSvc/getSlbStockRank": rank,
+        "apis.data.go.kr/B552481/SlbSvc/getSlbDealingByIsin": httpx.Response(429, text="LIMITED"),
+    })  # fmt: skip
+    assert (
+        run(tmp_path, router, "--source", "ksd_slb", "--days", "1", now=RUN, environ=KEY_ENV) == 0
+    )
+    history_calls = [c for c in router.calls if "getSlbDealingByIsin" in str(c)]
+    assert len(history_calls) == 4  # 첫 종목 1 + 재시도 3, 둘째 종목은 부르지 않는다
+    rank_rows = rows(tmp_path, "features", "market=KR/scope=INSTRUMENT/set=kr_slb_rank/period=2026-10")
+    assert {r["instrument_id"] for r in rank_rows} == {"KR-000000335", "KR-000000044"}
+    lines = [line for m in manifests(tmp_path) for line in m["skipped"]]
+    assert any("일일 트래픽 한도" in line and "남은 ISIN 2개 미수집" in line for line in lines)

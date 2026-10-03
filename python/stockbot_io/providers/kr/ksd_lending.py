@@ -108,6 +108,7 @@ class KsdLendingSource:
         self._all = all_isins
         self._max_calls = max_calls
         self._now_ns = now_ns
+        self._quota_hit = False
 
     def collect(self) -> Collected:
         out = Collected(SOURCE_ID, "KR")
@@ -119,7 +120,9 @@ class KsdLendingSource:
                 if day.weekday() >= 5:
                     continue
                 self._rank_day(out, day, seen_isins)
-        if "kr_slb" in self._sets:
+                if self._quota_hit:
+                    break
+        if "kr_slb" in self._sets and not self._quota_hit:
             targets = set(self._isins) | set(seen_isins)
             if self._all:
                 targets |= set(self._isin_map)
@@ -134,13 +137,18 @@ class KsdLendingSource:
             if self._http.calls >= self._max_calls:
                 out.note(f"ksd_slb: 호출 상한 {self._max_calls} — {day} 순위 {name} 부터 미수집")
                 return
-            fetched, rows, _total = datagokr.call(
-                self._http,
-                BASE + "getSlbStockRank",
-                self._key,
-                {"stdDt": day.strftime("%Y%m%d"), "rankTpcd": code},
-                "ksd:getSlbStockRank",
-            )
+            try:
+                fetched, rows, _total = datagokr.call(
+                    self._http,
+                    BASE + "getSlbStockRank",
+                    self._key,
+                    {"stdDt": day.strftime("%Y%m%d"), "rankTpcd": code},
+                    "ksd:getSlbStockRank",
+                )
+            except datagokr.QuotaExhausted as exc:
+                self._quota_hit = True
+                out.note(f"ksd_slb: {exc} — {day} 순위 {name} 부터·종목별 이력 미수집")
+                break
             revision = f"{SOURCE_ID}:rank:{day}:{code}:{fetched.sha256[:16]}"
             if not rows:
                 out.note(f"ksd_slb {day} 순위 {name}: 행 없음(휴장·미게시)")
@@ -219,6 +227,9 @@ class KsdLendingSource:
                     {"isin": isin},
                     "ksd:getSlbDealingByIsin",
                 )
+            except datagokr.QuotaExhausted as exc:
+                out.note(f"ksd_slb: {exc} — 남은 ISIN {len(isins) - index}개 미수집")
+                return
             except ProviderError as exc:
                 failures += 1
                 out.note(f"ksd_slb: {isin} 실패 — {exc}")

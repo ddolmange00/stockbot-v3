@@ -120,6 +120,14 @@ DATASETS = {
 DENIED = (401, 403)
 
 
+class QuotaExhausted(ProviderError):
+    """재시도(``Retry-After``·지수 대기) 뒤에도 HTTP 429 — 이 키의 그날 트래픽 한도가 찬 것으로 본다.
+
+    2026-10-04 KSD 첫 정상 실행: 종목별 이력 99번째 뒤로 228종목이 전부 429 였고, 수집기는 종목마다 4번씩 다시
+    불러 한도를 계속 태웠다. 호출자는 이걸 받으면 그 원천의 남은 호출을 멈추고 남은 수를 사유로 남긴다.
+    """
+
+
 def dataset_of(url: str) -> str | None:
     label = url_label(url)
     return next((number for prefix, number in DATASETS.items() if label.startswith(prefix)), None)
@@ -128,9 +136,16 @@ def dataset_of(url: str) -> str | None:
 def call(
     http: PublicHttp, url: str, service_key: str, params: Mapping[str, str], where: str
 ) -> tuple[Fetched, list[dict[str, Any]], int | None]:
-    fetched = http.get(
-        url, params={"serviceKey": service_key, "resultType": "json", **params}, allow=DENIED
-    )
+    try:
+        fetched = http.get(
+            url, params={"serviceKey": service_key, "resultType": "json", **params}, allow=DENIED
+        )
+    except ProviderError as exc:
+        if str(exc).endswith("HTTP 429"):
+            raise QuotaExhausted(
+                f"{where}: HTTP 429 — 재시도 뒤에도 거부(일일 트래픽 한도) — 다음 실행이 이어 받는다"
+            ) from None
+        raise
     if fetched.status in DENIED:
         number = dataset_of(url)
         raise ProviderError(
@@ -146,6 +161,7 @@ __all__ = [
     "DENIED",
     "HINTS",
     "OK_CODES",
+    "QuotaExhausted",
     "call",
     "dataset_of",
     "normalize_service_key",
