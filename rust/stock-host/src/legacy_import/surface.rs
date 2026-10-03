@@ -1356,6 +1356,30 @@ pub fn parse(bytes: &[u8]) -> Result<SurfaceDigest, String> {
     serde_json::from_slice(bytes).map_err(|error| error.to_string())
 }
 
+/// Parses one section's JSON (a row of the desk section store, `desk_sections.v1`) with the
+/// same per-section rules as the same key of a whole export, so a store-fed digest equals the
+/// export-fed one section for section.
+pub fn parse_section(name: &str, bytes: &[u8]) -> Result<Section, String> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let section = SectionSeed(spec(name))
+        .deserialize(&mut deserializer)
+        .map_err(|error| error.to_string())?;
+    deserializer.end().map_err(|error| error.to_string())?;
+    Ok(section)
+}
+
+/// Sets a section's `as_of` where the export's envelope would have: the head field, and the
+/// kept field when the section keeps `as_of` (`_section_as_of`'s cutoff fallback — the desk
+/// section store leaves it out and the reader dates the section by the store's
+/// `generated_at_utc`).
+pub fn fill_as_of(name: &str, section: &mut Section, value: Value) {
+    let spec = spec(name);
+    if spec.all_fields || matches!(spec.take("as_of"), Some(Whole)) {
+        section.fields.insert("as_of".to_string(), value.clone());
+    }
+    section.as_of = Some(value);
+}
+
 /// Parses a document keeping only the listed top-level keys (the rest is
 /// validated and skipped). `None` when the document is not an object.
 pub fn parse_picked(

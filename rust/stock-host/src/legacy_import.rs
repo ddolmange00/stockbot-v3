@@ -33,13 +33,17 @@
 //!
 //! The projection rules ported from Python live in [`rules`] (dashboard
 //! readers) and [`universe`] (search); [`surface`] is the typed digest of the
-//! large `surface_snapshot.json`. Outside the export (plan/UI.md §15) come
+//! large `surface_snapshot.json`. Since 2026-10-04 the same digest is built from
+//! the desk section store `data/observe/desk_sections.sqlite` when it exists
+//! ([`desk_sections`] — one row per export section, rewritten only on change);
+//! the legacy export file is read only while the store is absent. Outside the export (plan/UI.md §15) come
 //! today's trade-event partitions ([`ledger`]), the US shadow book and the
 //! latest US candidate file ([`us_state`]) and the session-report store
 //! ([`reports`]). The ownership filings of each market ([`ownership`]) come
 //! from the Rust-era producer `stockbot_io.jobs.ingest_ownership`, read the
 //! same way.
 
+pub mod desk_sections;
 pub mod ledger;
 pub mod ownership;
 pub mod py;
@@ -56,6 +60,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use self::desk_sections::DeskState;
 use self::ledger::TradeEvents;
 use self::surface::SurfaceDigest;
 use self::universe::UniverseItem;
@@ -99,7 +104,8 @@ pub const US_CANDIDATES_DIR: &str = "data/us/observe/candidates";
 /// repository root the dashboard runs from).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SourceId {
-    /// `surface_snapshot_path()` — the runner's export (`SurfaceReader`).
+    /// `surface_snapshot_path()` — the runner's export (`SurfaceReader`), or the
+    /// desk section store that replaced it ([`desk_sections::REL_PATH`]) when present.
     SurfaceSnapshot,
     /// `<state>/kill_switch.json` (`_control_state`).
     KillSwitch,
@@ -687,6 +693,8 @@ pub struct Importer {
     /// The same for the US ledger.
     pub us_last_partition: Result<Option<String>, String>,
     report_heads: reports::HeadCache,
+    /// What the last import of the desk section store established.
+    desk: DeskState,
 }
 
 impl Importer {
@@ -721,6 +729,7 @@ impl Importer {
             kr_last_partition: Ok(None),
             us_last_partition: Ok(None),
             report_heads: reports::HeadCache::default(),
+            desk: DeskState::default(),
         }
     }
 
@@ -755,7 +764,7 @@ impl Importer {
         };
         note(
             SourceId::SurfaceSnapshot,
-            sources.surface.poll_file(&root, surface::parse),
+            poll_surface(&mut sources.surface, &root, &mut self.desk),
         );
         note(
             SourceId::KillSwitch,
@@ -896,6 +905,77 @@ impl Importer {
             SourceId::MarketBriefs => FileState::of(&s.market_briefs),
             SourceId::KrOwnershipEvents => FileState::of(&s.kr_ownership),
             SourceId::UsOwnershipEvents => FileState::of(&s.us_ownership),
+        }
+    }
+}
+
+/// The export digest: from the desk section store when it exists, else from the
+/// legacy `surface_snapshot.json` (the store's absence is the only switch — a
+/// store that exists but cannot be read is `UNREADABLE`, never the old file).
+fn poll_surface(slot: &mut Slot<SurfaceDigest>, root: &Path, desk: &mut DeskState) -> bool {
+    let store = root.join(desk_sections::REL_PATH);
+    let use_store = !matches!(
+        std::fs::metadata(&store),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    );
+    if use_store {
+        if slot.rel != desk_sections::REL_PATH {
+            slot.retarget(desk_sections::REL_PATH.to_string());
+            *desk = DeskState::default();
+        }
+        poll_desk_store(slot, &store, desk)
+    } else {
+        let legacy = SourceId::SurfaceSnapshot.rel_path();
+        if slot.rel != legacy {
+            slot.retarget(legacy.to_string());
+            *desk = DeskState::default();
+        }
+        slot.poll_file(root, surface::parse)
+    }
+}
+
+/// Stats the store and imports the rows written since the last import
+/// ([`desk_sections::import`]). A writer holding the lock is contention
+/// ([`Slot::contended`]: the previous import stays).
+fn poll_desk_store(slot: &mut Slot<SurfaceDigest>, path: &Path, desk: &mut DeskState) -> bool {
+    let meta = match slot.stat(path) {
+        Ok(meta) => meta,
+        Err(changed) => return changed,
+    };
+    let started = Instant::now();
+    let previous = std::mem::replace(&mut slot.outcome, Outcome::Missing);
+    let was_loaded = matches!(previous, Outcome::Loaded(_));
+    let mut digest = match previous {
+        Outcome::Loaded(digest) => digest,
+        other => {
+            slot.outcome = other;
+            *desk = DeskState::default();
+            SurfaceDigest::default()
+        }
+    };
+    match desk_sections::import(path, desk, &mut digest) {
+        Ok(changed) => {
+            slot.seen = Some(meta);
+            slot.transient = 0;
+            if changed || !was_loaded {
+                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                slot.settle(Outcome::Loaded(digest), Some(meta), Some(elapsed));
+                true
+            } else {
+                slot.outcome = Outcome::Loaded(digest);
+                slot.meta = Some(meta);
+                false
+            }
+        }
+        Err(desk_sections::ImportError::Busy(reason)) => {
+            if was_loaded {
+                slot.outcome = Outcome::Loaded(digest);
+            }
+            slot.contended(&io::Error::other(reason))
+        }
+        Err(desk_sections::ImportError::Unreadable(reason)) => {
+            *desk = DeskState::default();
+            slot.fail(reason)
         }
     }
 }
