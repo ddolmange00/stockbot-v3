@@ -541,6 +541,7 @@ fn gc_dict(py: Python<'_>, report: &GcReport) -> PyResult<Py<PyDict>> {
     out.set_item("collected", report.collected.clone())?;
     out.set_item("retained_in_grace", report.retained_in_grace.clone())?;
     out.set_item("retained_pinned", report.retained_pinned.clone())?;
+    out.set_item("retained_lineage", report.retained_lineage.clone())?;
     out.set_item("skipped_uncommitted", report.skipped_uncommitted.clone())?;
     out.set_item("skipped_corrupt", report.skipped_corrupt.clone())?;
     out.set_item("collected_quarantine", report.collected_quarantine.clone())?;
@@ -1020,8 +1021,9 @@ fn canonical_pin_root(root: &str) -> PyResult<String> {
 /// (실측 16.9×, `docs/research/2026-09-21-lake-partition-bench/`). 이 함수는 그 잔류를 지우는
 /// 유일한 지점이다.
 ///
-/// 수거 조건 네 가지는 전부 `stock_lake::compaction::gc` 가 소유한다: `CURRENT` 가 아니고,
-/// `CURRENT` 보다 오래됐고, `committed_at_ns + grace_ns` 가 과거이며, `pinned` 에 없다.
+/// 수거 조건 다섯 가지는 전부 `stock_lake::compaction::gc` 가 소유한다: `CURRENT` 가 아니고,
+/// `CURRENT` 보다 오래됐고, `committed_at_ns + grace_ns` 가 과거이며, `pinned` 에 없고,
+/// 가격 기준 계보(이관 세대와 그 직전 세대)가 읽지 않는다.
 /// 여기서 다시 판정하지 않는다.
 ///
 /// * `grace_ns` — 세대가 밀려난 뒤 남아 있는 시간. reader-safety 바닥은
@@ -1042,8 +1044,9 @@ fn canonical_pin_root(root: &str) -> PyResult<String> {
 /// * `now_ns` — grace 창을 재는 시계. 호출자가 준다(이 층이 시계를 숨기지 않는다).
 ///
 /// 반환은 `GcReport` + 검증된 `pinned`·`pin_binding_sha256`다. 수거되지 않은 이유는
-/// (`retained_in_grace`·`retained_pinned`·`skipped_uncommitted`·`skipped_corrupt`) — 읽을 수
-/// 없는 manifest 는 나이를 알 수 없으니 지우지 않고 드러내고, `CURRENT` 앞선 것은 recover 의
+/// (`retained_in_grace`·`retained_pinned`·`retained_lineage`·`skipped_uncommitted`·
+/// `skipped_corrupt`) — 가격 기준 계보가 읽는 세대(이관 세대와 그 직전 세대,
+/// `stock_lake::price_basis`)는 유예·pin 과 무관하게 남고, 읽을 수 없는 manifest 는 나이를 알 수 없으니 지우지 않고 드러내고, `CURRENT` 앞선 것은 recover 의
 /// 소관이라 gc 가 손대지 않는다.
 ///
 /// 파티션 락은 `gc` 가 직접 잡는다(owner `"gc"`). 살아 있는 writer 가 쥐고 있으면

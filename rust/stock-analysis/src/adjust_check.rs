@@ -474,8 +474,11 @@ pub fn load_actions(root: &Path, market: MarketId) -> Result<Vec<RawAction>> {
 }
 
 /// Migrated-history sources of the loaded D1 months: the union of every
-/// month's migration lineage. `unreadable` lists months whose migration
-/// generation could not be read (their non-migrated sources become unknown).
+/// month's migration lineage (the sources its migration generations
+/// introduced — raw rows a migration generation carried stay raw). `unreadable`
+/// lists months whose lineage could not be read — a migration generation, the
+/// generation before one, or a legacy entry no readable migration generation
+/// introduced (their non-migrated sources become unknown).
 pub fn migrated_sources(
     root: &Path,
     market: MarketId,

@@ -4,9 +4,9 @@ Pinned:
 
 * ledger bars go in only **before** a symbol's first lake row of another source, as
   ``yfinance_adjusted_history`` at 1/10,000 USD, ``DEGRADED``, received at the file's ``fetched_at``;
-* a month whose partition holds KIS exchange prints is skipped whole (a migration generation would
-  relabel them as migrated history);
-* the committed generation adds exactly one ``legacy-chart-series:`` lineage line (+ the id scheme);
+* a month whose partition holds KIS exchange prints is migrated too: the prints are carried unchanged
+  (the lake's lineage reader counts as migrated only the sources a migration generation introduced);
+* each committed generation adds exactly one ``legacy-chart-series:`` lineage line (+ the id scheme);
 * a dry run writes nothing, a re-run adds nothing, the JSON files are untouched;
 * the breadth ledger becomes ``us_breadth_*`` features at method 1.0.0.
 """
@@ -67,16 +67,21 @@ def test_ledger_history_goes_in_front_of_the_lake_rows_once(tmp_path, capsys) ->
         _ledger(state, "20240903", {"AAA": [100.0, 101.0, 99.0, 100.5, 1.0]}),
     ]
     before = _digest(files)
-    # KEEP already has a migrated chart-series row on 2016-09-07; September 2024 has KIS prints.
+    # KEEP already has a migrated chart-series row on 2016-09-07; September 2024 has KIS prints (ZZZ,
+    # and AAA from 2024-09-04 — AAA's 2024-09-03 ledger bar is in front of it, so it goes in).
     seed_us_d1(lake, {"KEEP": {date(2016, 9, 7): 5.5}}, pit_ns=FETCHED_NS, source="kis_us_daily_history",
                covered=())
-    seed_us_d1(lake, {"ZZZ": {date(2024, 9, 3): 50.0}}, pit_ns=FETCHED_NS)
+    seed_us_d1(lake, {"ZZZ": {date(2024, 9, 3): 50.0}, "AAA": {date(2024, 9, 4): 101.0}}, pit_ns=FETCHED_NS)
+    kis_before = {(r["instrument_id"], r["ts_ns"]): r for r in _rows(lake, "2024-09-03")}
+    sept_partition = "market=US/tf=D1/period=2024-09"
+    sept_lineage_before = set(stockcore.lake_generation_lineage(str(lake), "bars", sept_partition)["source_revisions"])
     argv = ["--lake-root", str(lake), "--us-state-dir", str(state), "--part", "ohlcv"]
 
     assert migrate.main(argv) == 0  # dry run
     assert len(_rows(lake, "2016-09-06")) == 1
     out = capsys.readouterr().out
-    assert "2016-09 dry-run 새 행 3" in out and "2024-09 건너뜀" in out
+    assert "2016-09 dry-run 새 행 3" in out and "2024-09 dry-run 새 행 1" in out
+    assert "건너뜀" not in out
 
     assert migrate.main([*argv, "--commit", "--no-gc"]) == 0
     rows = {(r["instrument_id"], r["ts_ns"]): r for r in _rows(lake, "2016-09-06")}
@@ -92,7 +97,15 @@ def test_ledger_history_goes_in_front_of_the_lake_rows_once(tmp_path, capsys) ->
     added = [e for e in lineage["source_revisions"] if not e.startswith("test:")]
     assert len([e for e in added if e.startswith("legacy-chart-series:us_market_ohlcv_history:2016-09:")]) == 1
     assert all(e.startswith(("legacy-chart-series:", "id-scheme:")) for e in added)
-    assert {r["source_id"] for r in _rows(lake, "2024-09-03")} == {"kis_overseas_dailyprice"}
+    # September 2024: AAA's ledger bar in front of its first KIS print, the KIS rows carried unchanged.
+    september = {(r["instrument_id"], r["ts_ns"]): r for r in _rows(lake, "2024-09-03")}
+    assert {k: september[k] for k in kis_before} == kis_before
+    added_sept = [r for k, r in september.items() if k not in kis_before]
+    assert [(r["instrument_id"], r["source_id"], r["close"]) for r in added_sept] == [
+        ("AAA", "yfinance_adjusted_history", 1_005_000)]
+    sept_lineage = stockcore.lake_generation_lineage(str(lake), "bars", sept_partition)["source_revisions"]
+    sept_added = sorted(set(sept_lineage) - sept_lineage_before)
+    assert len(sept_added) == 1 and sept_added[0].startswith("legacy-chart-series:us_market_ohlcv_history:2024-09:")
 
     generation = lineage["generation"]
     assert migrate.main([*argv, "--commit", "--no-gc"]) == 0

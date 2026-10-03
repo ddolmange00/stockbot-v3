@@ -11,7 +11,7 @@
 //! ([`TieBreak`]) rather than implied by row order, and the output row order is
 //! fixed: **a key keeps the position of its first row.**
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -91,6 +91,11 @@ pub struct GcReport {
     pub retained_in_grace: Vec<u64>,
     /// Generations kept because the caller pinned them for replay.
     pub retained_pinned: Vec<u64>,
+    /// Generations kept because the partition's price-basis lineage reads
+    /// them: a migration generation and the one before it
+    /// ([`crate::price_basis::lineage_generations`]). Grace and pins do not
+    /// matter for these.
+    pub retained_lineage: Vec<u64>,
     /// Generations ahead of `CURRENT`; recovery owns those, not gc.
     pub skipped_uncommitted: Vec<u64>,
     /// Generations whose manifest could not be read. Reported and stepped over
@@ -348,11 +353,15 @@ fn index_u32(value: usize, total: usize) -> Result<u32, LakeError> {
 
 /// Deletes generations that nothing can reach any more.
 ///
-/// A generation is collected only when all four hold: it is not `CURRENT`, it is
-/// older than `CURRENT`, its `committed_at_ns + grace_ns` is in the past, and it
-/// is not in `pinned`. The manifest is renamed to `.json.tombstone` **before**
-/// the data is deleted, so a crash in the middle leaves a manifest that no
-/// reader follows rather than a manifest pointing at deleted files.
+/// A generation is collected only when all five hold: it is not `CURRENT`, it is
+/// older than `CURRENT`, its `committed_at_ns + grace_ns` is in the past, it is
+/// not in `pinned`, and the price-basis lineage does not read it (it is neither
+/// a migration generation nor the generation just before one —
+/// [`crate::price_basis::lineage_generations`]; without them a migrated
+/// history's rows could no longer be told from raw prints). The manifest is
+/// renamed to `.json.tombstone` **before** the data is deleted, so a crash in
+/// the middle leaves a manifest that no reader follows rather than a manifest
+/// pointing at deleted files.
 pub fn gc(request: &GcRequest<'_>) -> Result<GcReport, LakeError> {
     gc_with(request, MaintenanceFailPoint::None)
 }
@@ -524,6 +533,30 @@ fn tombstone_unreachable(
         .collect();
     generations.sort_unstable();
 
+    // Every committed generation's manifest, read once: the lineage needs them
+    // all (pinned or not) and the grace check below reuses them.
+    let mut manifests: BTreeMap<u64, Option<GenerationManifest>> = BTreeMap::new();
+    for &generation in &generations {
+        if current.is_some_and(|current| generation <= current) {
+            let manifest_path = layout::manifest_path(partition_dir, generation);
+            manifests.insert(
+                generation,
+                crate::manifest::read_manifest(&manifest_path).ok(),
+            );
+        }
+    }
+    let lineage = crate::price_basis::lineage_generations(
+        &manifests
+            .iter()
+            .map(|(generation, manifest)| {
+                (
+                    *generation,
+                    manifest.as_ref().map(|m| m.source_revisions().to_vec()),
+                )
+            })
+            .collect(),
+    );
+
     let mut tombstoned = Vec::new();
     for generation in generations {
         if current == Some(generation) {
@@ -537,13 +570,17 @@ fn tombstone_unreachable(
             report.retained_pinned.push(generation);
             continue;
         }
+        if lineage.contains(&generation) {
+            report.retained_lineage.push(generation);
+            continue;
+        }
 
         let manifest_path = layout::manifest_path(partition_dir, generation);
-        let manifest = match crate::manifest::read_manifest(&manifest_path) {
-            Ok(manifest) => manifest,
+        let manifest = match manifests.remove(&generation).flatten() {
+            Some(manifest) => manifest,
             // A manifest this build cannot read has no readable age, so its data
             // cannot be shown to be unreachable. Reported and stepped over.
-            Err(_) => {
+            None => {
                 report.skipped_corrupt.push(generation);
                 continue;
             }

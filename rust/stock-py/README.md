@@ -111,8 +111,9 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
   `BEGIN IMMEDIATE` 안에 두고, 같은 잠금을 쓰는 `record_trial` 은 기다렸다가 그 뒤에 커밋한다
   (`plan/OPS.md` OPS-17 — 운영자 수동 정지를 전제하지 않는다).
 - `lake_gc` 의 reader-safety 바닥은 `stock_lake::DEFAULT_MIN_GRACE_NS`(60s) **고정**이고 호출자가
-  낮출 수 없다 — 그 아래 `grace_ns` 는 `ValueError`. 세대 수거 조건 네 가지(`CURRENT` 아님 ·
-  `CURRENT` 보다 오래됨 · grace 경과 · `pinned` 아님)와 tombstone-then-delete 순서는 전부
+  낮출 수 없다 — 그 아래 `grace_ns` 는 `ValueError`. 세대 수거 조건 다섯 가지(`CURRENT` 아님 ·
+  `CURRENT` 보다 오래됨 · grace 경과 · `pinned` 아님 · 가격 기준 계보가 읽지 않음 — 이관 세대와
+  그 직전 세대는 `retained_lineage`)와 tombstone-then-delete 순서는 전부
   `stock_lake::compaction::gc` 소유이고, 파티션 락도 그쪽이 owner `"gc"` 로 직접 잡는다(살아 있는
   writer 가 쥐고 있으면 `RuntimeError`). 읽을 수 없는 manifest 는 나이를 알 수 없으므로 지우지
   않고 `skipped_corrupt` 로 드러난다.
@@ -140,7 +141,7 @@ STR-25 S6: 수집 job 의 계산부. 파이썬은 원천 호출·원문 파싱(`
 | `bars_coverage_marker` · `bars_listed_scope` · `bars_status_marker` · `bars_coverage_of` · `bars_id_scheme_of` | 계보 표지·해석 |
 | `bars_snapshot(root, market, tf, date_iso, rows, revisions, current, *, day_ts, id_scheme, coverage, statuses, extra_markers)` | `ingest_bars.snapshot_for_commit` — 커밋된 세대를 Rust 가 직접 읽는다 |
 | `bars_turnover_ranking` · `bars_instruments` · `bars_last_ts_of_other_sources` · `bars_bar_sources` | 백필 파티션 스캔(`backfill_minute_bars`·`backfill_us_daily`) |
-| `bars_first_ts_of_other_sources` · `bars_sources` | 일자별 JSON 원장 이관(`scripts/ops/migrate_us_ledgers.py` — 원장 이력은 다른 원천의 첫 봉 앞에만, 원가 행이 있는 달은 건너뜀) |
+| `bars_first_ts_of_other_sources` · `bars_sources` | 일자별 JSON 원장 이관(`scripts/ops/migrate_us_ledgers.py` — 원장 이력은 다른 원천의 첫 봉 앞에만; 원가 행이 있는 달도 이관한다 — 이관 세대가 실어 나른 원가 행은 계보가 원가로 읽는다, `stock_lake::price_basis`) · `bars_sources` = 한 파티션의 원천 목록(일반 읽기) |
 | `events_merge(existing, incoming, *, regress)` · `features_merge` · `immutable_events_merge` · `fundamentals_merge` (`src/merge_io.rs`) | `normalize/events.py` `merge_events` · `ingest_market_context.merge_rows`(+ `_open_commit`·`ingest_symbol_features`) · `ingest_events.merge_rows` · `ingest_fundamentals.merge_rows` — `stock_data::rows_merge`(CLEAN-4), 대조 = `rust/stock-data/tests/golden_rows_merge.rs` · `tests/unit/test_rows_merge_parity.py` |
 | `bars_day_states(root, market, days, *, expected, benchmark)` · `bars_held_bars(root, market, tf, date_iso)` (`src/merge_io.rs`) | `scripts/ops/ingest_daily.py` `day_states` · `scripts/ops/backfill_krx_board.py` 파티션 판독 — 월 파티션을 Rust 가 읽는다(`golden_day_states.rs`) |
 | `bars_daily_panel(root, market, start, end, *, symbols, known_at_ns)` (`src/panel_io.rs`) | `stockbot/markets/us/sources/us_lake_daily.py` — D1 구간을 알려진 시각의 최고 revision 으로 열 단위 반환(+ 세션별 종목 수·수집 표지), 월 파티션은 Rust 가 읽는다 |

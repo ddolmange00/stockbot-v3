@@ -275,8 +275,11 @@ fn ticker_windows(
 /// What the `D1` partitions' lineage says about migrated history, for the bar
 /// basis of a lane with rows: the union of the partitions' migrated
 /// `source_id`s (`stock_lake::price_basis::MigrationLineage`) — the migrated
-/// sources are the legacy chart series' own ids, never an ingest's — and
-/// "cannot tell" when a migration generation could not be read.
+/// sources are the ones a migration generation introduced, the legacy chart
+/// series' own ids, never an ingest's it carried — and "cannot tell" when part
+/// of a partition's lineage could not be read. The lineage of a partition at a
+/// committed generation never changes (gc keeps the generations it reads), so
+/// a read cached by that generation stays valid.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BasisLineage {
     migrated: BTreeSet<String>,

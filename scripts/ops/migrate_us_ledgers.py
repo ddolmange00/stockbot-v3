@@ -18,15 +18,14 @@ exchange prints (atlas backfill, ~2024-08 →) and the migrated chart series (``
 * a symbol's ledger bar is written only **before** that symbol's first lake row of any other source
   (``stockcore.bars_first_ts_of_other_sources``) — ledger history in front, the lake's own rows
   after, never interleaved;
-* a month whose committed partition holds a row of a source that is not migrated history (the KIS
-  prints, ``kis_overseas_dailyprice``) is **skipped whole**: a migration generation is read by
-  ``stock_lake::price_basis::migration_lineage`` as "every row of this generation is migrated
-  (adjusted) history", which would relabel those raw rows. Months before the atlas window are empty
-  or hold only ``kis_us_daily_history``, which is migrated history already;
 * each committed month is a migration generation: its new lineage is exactly one
   ``legacy-chart-series:us_market_ohlcv_history:<YYYY-MM>:<sha16 of the month's ledger files>``
-  (plus ``id-scheme:raw`` for a new partition), so the lake's price-basis reader classifies these
-  rows as provider-adjusted history, as it does the chart series ``stock-migrate`` imported.
+  (plus ``id-scheme:raw`` for a new partition), so the lake's price-basis reader
+  (``stock_lake::price_basis::migration_lineage``) classifies these rows as provider-adjusted
+  history, as it does the chart series ``stock-migrate`` imported. A month that already holds raw
+  rows (the KIS prints ``kis_overseas_dailyprice``, ``tiingo_eod``) is migrated like any other: the
+  generation carries those rows unchanged, and the reader counts as migrated only the sources a
+  migration generation **introduced** (absent from the generation before it), so they stay raw.
 
 Row: ``ts_ns`` = the session's regular open (XNYS), ``pit_available_at_ns`` = the file's
 ``fetched_at`` (the instant the adjusted value was received — and its adjustment basis), prices =
@@ -80,8 +79,6 @@ MARKET = "US"
 TIMEFRAME = "D1"
 WRITER_ID = "scripts.ops.migrate_us_ledgers"
 MIGRATED_SOURCE = "yfinance_adjusted_history"
-#: Rows of these sources are migrated history already; any other source in a month = skip it.
-MIGRATED_SOURCES = frozenset({MIGRATED_SOURCE, "kis_us_daily_history"})
 LEGACY_PREFIX = "legacy-chart-series:"
 LINEAGE_LABEL = "us_market_ohlcv_history"
 PRICE_SCALE = 4
@@ -246,11 +243,6 @@ def migrate_ohlcv(args: argparse.Namespace, log: Callable[[str], None]) -> int:
     for month in months:
         files = by_month[month]
         date_iso = f"{month}-15"
-        sources = set(stockcore.bars_sources(str(lake_root), MARKET, TIMEFRAME, date_iso))
-        raw = sorted(sources - MIGRATED_SOURCES)
-        if raw:
-            log(f"[ohlcv] {month} 건너뜀 — 파티션에 이관분이 아닌 원천 {raw} 의 행이 있다(이관 세대가 그 행까지 이관분으로 읽힌다)")
-            continue
         plan = plan_month(month, files, first_other)
         if not plan.rows:
             log(f"[ohlcv] {month} 넣을 행 없음 {plan.counts}")
