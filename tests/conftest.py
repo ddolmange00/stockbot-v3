@@ -11,14 +11,37 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import socket
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
+
+_SESSION_STATE_DIR: str | None = None
+
+
+def pytest_configure(config):
+    """세션 기본 ``DATA_STATE_DIR`` = 빈 임시 루트(테스트 모듈 수집 **전**).
+
+    실사고(2026-10-04): 이 호스트의 실 ``data/state`` 에는 Rust 컷오버 표지(``rust-authority.v1``)가
+    있다. ``legacy_retirement`` 울타리는 env 가 없으면 그 실 루트를 읽고, 한 번 본 표지를 프로세스
+    끝까지 고정한다 — 그래서 저장소에서 돌린 전수 pytest 에서 ``TraderEnvGuard``·시나리오 큐·코어
+    장부 테스트 168건이 실 운영 상태 때문에 거부됐다(작업 사본에서는 통과). 수집 중 import 가 이미
+    판독하므로 fixture 로는 늦다. 테스트마다 ``monkeypatch.setenv`` 로 바꾸는 것은 그대로 우선한다.
+    """
+    global _SESSION_STATE_DIR
+    _SESSION_STATE_DIR = tempfile.mkdtemp(prefix="sb-test-state-")
+    os.environ["DATA_STATE_DIR"] = _SESSION_STATE_DIR
+
+
+def pytest_unconfigure(config):
+    if _SESSION_STATE_DIR:
+        shutil.rmtree(_SESSION_STATE_DIR, ignore_errors=True)
 
 
 @pytest.fixture(autouse=True)
