@@ -138,6 +138,9 @@ def test_desk_sections_publishes_under_rust_authority_without_the_legacy_export(
                 "except SystemExit as exc:",
                 "    code = exc.code",
                 "assert 'stockbot.surface.surface_export' not in sys.modules",
+                # v2: the job collects only — the Python projection is the Rust desk's now.
+                "assert 'stockbot.surface.desk_sections.readers' not in sys.modules",
+                "assert 'stockbot.surface.desk_sections.reference' not in sys.modules",
                 "sys.exit(code)",
             ]),
         ],
@@ -150,12 +153,16 @@ def test_desk_sections_publishes_under_rust_authority_without_the_legacy_export(
     store = tmp_path / "data" / "observe" / "desk_sections.sqlite"
     with sqlite3.connect(store) as conn:
         meta = dict(conn.execute("SELECT key, value FROM meta"))
-        system = json.loads(
-            conn.execute("SELECT payload FROM section WHERE name = 'system'").fetchone()[0]
+        facts = json.loads(
+            conn.execute("SELECT payload FROM observation WHERE name = 'job_facts'").fetchone()[0]
         )
-    assert meta["schema"] == "desk_sections.v1"
+        projected = conn.execute("SELECT COUNT(*) FROM section").fetchone()[0]
+    conn.close()
+    assert meta["schema"] == "desk_sections.v2"
     assert meta["surface_schema"] == "surface_snapshot.v1"
-    assert system["order_capability"] == {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"}
+    # The job collects; the Rust desk projects (no section row is written by a run).
+    assert projected == 0
+    assert facts["order_capability"] == {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"}
     # The session-report archive belongs to the brief producer; this job does not write it.
     assert not (tmp_path / "data" / "state" / "market_briefs").exists()
     log = next((tmp_path / "data" / "state" / "logs" / "desk_sections").glob("*.log"))

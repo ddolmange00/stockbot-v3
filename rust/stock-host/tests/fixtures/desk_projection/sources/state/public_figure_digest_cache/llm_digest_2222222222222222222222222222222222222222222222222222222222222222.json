@@ -1,0 +1,11 @@
+{
+  "schema_version": "public_figure_llm_digest.v1",
+  "post_id": "2222222222222222222222222222222222222222222222222222222222222222",
+  "prompt_revision": "public_figure_digest.v0",
+  "model": "m",
+  "created_at_utc": "2026-09-21T19:00:00Z",
+  "status": "PRODUCED",
+  "digest": {
+    "summary": "x"
+  }
+}

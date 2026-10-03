@@ -1,0 +1,33 @@
+{
+  "schema_version": "public_figure_llm_digest.v1",
+  "post_id": "b945455fb196924806899cd33607fd8b888546d4940e2c486544efd9b9d2f401",
+  "source_doc_fingerprint": "00f887db611f40aa",
+  "model": "gemma4:12b",
+  "prompt_revision": "public_figure_digest.v1",
+  "created_at_utc": "2026-09-29T20:35:04.447238+00:00",
+  "status": "PRODUCED",
+  "digest": {
+    "summary": "연방예금보험공사(FDIC)와 연방준비위원회(Federal Reserve Board)가 15개 은행 기관의 2025년 회생 계획(resolution plans)에 대한 피드백 서한을 발표했습니다. 해당 기관들은 제출된 계획에서 어떠한 결함이나 미비점도 발견하지 못했으며, 특정 기관의 과거 결함 사항이 해결되었음을 확인했습니다.",
+    "key_points": [
+      {
+        "topic": "금융 안정",
+        "point": "FDIC와 연준은 2025년 10월에 제출된 15개 은행 조직의 회생 계획(living wills)에 대한 공동 검토를 수행했습니다."
+      },
+      {
+        "topic": "금융 안정",
+        "point": "검토 대상이 된 15개 은행 조직은 모두 2500억 달러 이상의 자산을 보유하고 있는 기관들입니다."
+      },
+      {
+        "topic": "금융 안정",
+        "point": "당국은 이번 회생 계획 제출물에서 어떠한 결함이나 미비점(shortcomings or deficiencies)도 식별하지 않았습니다."
+      },
+      {
+        "topic": "기타",
+        "point": "2021년 BNP 파리바(BNP Paribas) 회생 계획에서 이전에 식별되었던 결함 사항이 성공적으로 해결되었음을 확인했습니다."
+      }
+    ],
+    "stance": "중립",
+    "stance_evidence": "기관들이 제출된 회생 계획에서 '어떠한 결함이나 미비점도 식별하지 않았다(did not identify any shortcomings or deficiencies)'고 명시하였으며, 특정 기관의 결함이 '성공적으로 해결되었다(satisfactorily addressed)'고 기술하고 있습니다."
+  },
+  "reject_reason": null
+}

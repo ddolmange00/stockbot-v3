@@ -1,0 +1,37 @@
+{
+  "schema_version": "public_figure_llm_digest.v1",
+  "post_id": "e6c0b71262f0347a1927b6f47030b72c06e27ddef154defd5a6c0692efdfeb19",
+  "source_doc_fingerprint": "6c1e6292855a7b51",
+  "model": "gemma4:12b",
+  "prompt_revision": "public_figure_digest.v1",
+  "created_at_utc": "2026-09-10T20:05:27.819259+00:00",
+  "status": "PRODUCED",
+  "digest": {
+    "summary": "연방준비위원회(Fed)를 포함한 주요 금융 규제 기관들이 지역 은행(community banks)의 규제 부담을 완화하기 위한 임시 최종 규칙을 발표했습니다. 이 규칙은 특정 자산 규모를 충족하는 저위험 소규모 금융기관에 대해 현장 검사 주기를 12개월에서 18개월로 연장하는 내용을 담고 있습니다.",
+    "key_points": [
+      {
+        "topic": "금융 안정",
+        "point": "연방 규제 기관들은 특정 소규모 비복잡 금융기관(small non-complex firms)에 대해 18개월 현장 검사 주기를 적용할 수 있는 자산 임계치를 기존 30억 달러에서 60억 달러로 상향 조정했습니다."
+      },
+      {
+        "topic": "금융 안정",
+        "point": "검사 주기 연장은 저위험 기관들이 소모하는 시간과 자원 등의 규제 부담을 적절히 줄이기 위한 조치입니다."
+      },
+      {
+        "topic": "금융 안정",
+        "point": "18개월 연장 검사 주기를 적용받기 위해 해당 기관들은 법에 따라 '관리가 잘 되고 자본이 충분한(well managed and well capitalized)' 상태여야 한다는 특정 요건을 충족해야 합니다."
+      },
+      {
+        "topic": "금융 안정",
+        "point": "검사 주기가 연장되더라도 규제 기관들은 예정된 검사 사이의 기간 동안 오프사이트 모니터링(offsite monitoring)을 지속하는 현재의 감독 관행을 유지합니다."
+      },
+      {
+        "topic": "기타",
+        "point": "해당 규칙은 미국 내 외국 은행의 지점 및 대리점(U.S. branches and agencies of foreign banks)에 대한 현장 검사 주기 규정에도 병행된 변경 사항을 포함합니다."
+      }
+    ],
+    "stance": "중립",
+    "stance_evidence": "본 문서는 정책의 목적이 '저위험 기관에 대한 규제 부담 완화'에 있음을 명시하고 있으나, 이는 특정 금융 기관의 규제 환경 변화를 다루는 행정적 조치이며 통화 정책의 완화나 긴축과 같은 거시경제적 톤을 직접적으로 드러내는 내용이 아닙니다."
+  },
+  "reject_reason": null
+}

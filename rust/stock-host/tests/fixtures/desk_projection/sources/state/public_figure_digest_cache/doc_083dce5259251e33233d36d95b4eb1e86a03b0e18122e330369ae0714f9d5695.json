@@ -1,0 +1,16 @@
+{
+  "schema_version": "public_figure_doc.v2",
+  "post_id": "083dce5259251e33233d36d95b4eb1e86a03b0e18122e330369ae0714f9d5695",
+  "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260916a.htm",
+  "followed_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260916a1.htm",
+  "followup_resolution": "UNIQUE_CANDIDATE",
+  "followup_candidate_count": 1,
+  "status": "FETCHED",
+  "reject_reason": null,
+  "fetched_at_utc": "2026-09-16T18:06:03.473144+00:00",
+  "text": "﻿\r\n\r\n\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n Federal Reserve Board - Implementation Note issued September 16, 2026\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n\r\n \r\n\r\n\r\n Skip to main content\nAn off",
+  "text_sha256": "3ab972c596a4b8fe831a91b164dbf4a93bd32660ca33dca618732b6fea7fea68",
+  "raw_bytes": 79160,
+  "text_total_chars": 11200,
+  "text_truncated": false
+}

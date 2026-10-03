@@ -1,0 +1,304 @@
+{
+  "schema_version": "us_market_brief.v2",
+  "kst_date": "2026-10-03",
+  "fetched_at_utc": "2026-10-02T15:00:20.943593+00:00",
+  "quotes": [
+    {
+      "symbol": "SPY",
+      "label": "S&P500(SPY)",
+      "current": 771.02,
+      "prev_close": 763.99,
+      "change_pct": 0.9202,
+      "ts_epoch": 1790953177
+    },
+    {
+      "symbol": "DIA",
+      "label": "다우(DIA)",
+      "current": 511.18,
+      "prev_close": 508.62,
+      "change_pct": 0.5033,
+      "ts_epoch": 1790953176
+    },
+    {
+      "symbol": "QQQ",
+      "label": "나스닥100(QQQ)",
+      "current": 751.92,
+      "prev_close": 742.03,
+      "change_pct": 1.3328,
+      "ts_epoch": 1790953177
+    },
+    {
+      "symbol": "BAD",
+      "current": "12.5",
+      "change_pct": "nan",
+      "ts_epoch": true
+    }
+  ],
+  "sectors": [
+    {
+      "symbol": "XLK",
+      "label": "기술",
+      "change_pct": 1.4408
+    },
+    {
+      "symbol": "XLB",
+      "label": "소재",
+      "change_pct": 1.3597
+    },
+    {
+      "symbol": "XLY",
+      "label": "경기소비",
+      "change_pct": 1.2591
+    },
+    {
+      "symbol": "XLI",
+      "label": "산업재",
+      "change_pct": 0.8895
+    },
+    {
+      "symbol": "XLU",
+      "label": "유틸리티",
+      "change_pct": 0.8569
+    },
+    {
+      "symbol": "XLRE",
+      "label": "리츠",
+      "change_pct": 0.7866
+    },
+    {
+      "symbol": "XLC",
+      "label": "커뮤니케이션",
+      "change_pct": 0.7277
+    },
+    {
+      "symbol": "XLF",
+      "label": "금융",
+      "change_pct": 0.1684
+    },
+    {
+      "symbol": "XLP",
+      "label": "필수소비",
+      "change_pct": -0.0249
+    },
+    {
+      "symbol": "XLV",
+      "label": "헬스케어",
+      "change_pct": -0.1564
+    },
+    {
+      "symbol": "XLE",
+      "label": "에너지",
+      "change_pct": -0.2711
+    }
+  ],
+  "earnings": [
+    {
+      "date": "2026-10-15",
+      "symbol": "AA",
+      "hour": "amc",
+      "quarter": 3,
+      "year": 2026,
+      "eps_estimate": 1.495,
+      "revenue_estimate": 3914939360.0,
+      "eps_prior_year_actual": -0.02,
+      "eps_prior_year_period": "2025-09-30",
+      "eps_yoy_status": "TURN_TO_PROFIT",
+      "eps_yoy_delta": 1.5150000000000001,
+      "eps_yoy_pct": null,
+      "eps_yoy_reason": null
+    },
+    {
+      "date": "2026-10-15",
+      "symbol": "AAL",
+      "hour": null,
+      "quarter": 3,
+      "year": 2026,
+      "eps_estimate": -0.3376,
+      "revenue_estimate": 16317775130.0,
+      "eps_prior_year_actual": -0.17,
+      "eps_prior_year_period": "2025-09-30",
+      "eps_yoy_status": "LOSS_WIDENING",
+      "eps_yoy_delta": -0.1676,
+      "eps_yoy_pct": null,
+      "eps_yoy_reason": null
+    },
+    {
+      "date": "2026-10-15",
+      "symbol": "AIMUF",
+      "hour": null,
+      "quarter": 2,
+      "year": 2026,
+      "eps_estimate": null,
+      "revenue_estimate": null,
+      "eps_prior_year_actual": null,
+      "eps_prior_year_period": null,
+      "eps_yoy_status": "UNAVAILABLE",
+      "eps_yoy_delta": null,
+      "eps_yoy_pct": null,
+      "eps_yoy_reason": "EPS_ESTIMATE_MISSING"
+    },
+    {
+      "date": "2026-10-15",
+      "symbol": "ALK",
+      "hour": null,
+      "quarter": 3,
+      "year": 2026,
+      "eps_estimate": 0.523,
+      "revenue_estimate": 4354601870.0,
+      "eps_prior_year_actual": 1.05,
+      "eps_prior_year_period": "2025-09-30",
+      "eps_yoy_status": "PROFIT_DECLINE",
+      "eps_yoy_delta": -0.527,
+      "eps_yoy_pct": -50.19047619047618,
+      "eps_yoy_reason": null
+    },
+    {
+      "date": "2026-10-20",
+      "symbol": "ZZZ",
+      "quarter": true,
+      "year": 2026.0
+    }
+  ],
+  "econ_calendar": [
+    {
+      "event_id": "US:BEA:PCE:2026-11-25",
+      "date": "2026-11-25",
+      "name": "PCE",
+      "actual": null,
+      "estimate": null,
+      "survey_consensus": null,
+      "model_nowcast": 0.2675,
+      "previous": null,
+      "previous_initial": null,
+      "previous_revised": null,
+      "unit": null,
+      "importance": null,
+      "scheduled_at_utc": "2026-11-25T13:30:00Z",
+      "released_at_utc": null,
+      "source_url": "https://www.bea.gov/news/schedule",
+      "quality": "OFFICIAL_SCHEDULE",
+      "source_status": "LIVE_OK"
+    },
+    {
+      "event_id": "US:BLS:NFP:2026-12-04",
+      "date": "2026-12-04",
+      "name": "NFP",
+      "actual": null,
+      "estimate": null,
+      "survey_consensus": null,
+      "model_nowcast": null,
+      "previous": null,
+      "previous_initial": null,
+      "previous_revised": null,
+      "unit": null,
+      "importance": null,
+      "scheduled_at_utc": "2026-12-04T13:30:00Z",
+      "released_at_utc": null,
+      "source_url": "https://www.bls.gov/schedule/news_release/",
+      "quality": "OFFICIAL_SCHEDULE",
+      "source_status": "LIVE_OK"
+    },
+    {
+      "event_id": "US:BLS:CPI:2026-12-10",
+      "date": "2026-12-10",
+      "name": "CPI",
+      "actual": null,
+      "estimate": null,
+      "survey_consensus": null,
+      "model_nowcast": null,
+      "previous": null,
+      "previous_initial": null,
+      "previous_revised": null,
+      "unit": null,
+      "importance": null,
+      "scheduled_at_utc": "2026-12-10T13:30:00Z",
+      "released_at_utc": null,
+      "source_url": "https://www.bls.gov/schedule/news_release/",
+      "quality": "OFFICIAL_SCHEDULE",
+      "source_status": "LIVE_OK"
+    },
+    {
+      "event_id": "US:BLS:PPI:2026-12-15",
+      "date": "2026-12-15",
+      "name": "PPI",
+      "actual": null,
+      "estimate": null,
+      "survey_consensus": null,
+      "model_nowcast": null,
+      "previous": null,
+      "previous_initial": null,
+      "previous_revised": null,
+      "unit": null,
+      "importance": null,
+      "scheduled_at_utc": "2026-12-15T13:30:00Z",
+      "released_at_utc": null,
+      "source_url": "https://www.bls.gov/schedule/news_release/",
+      "quality": "OFFICIAL_SCHEDULE",
+      "source_status": "LIVE_OK"
+    },
+    {
+      "event_id": "US:BEA:GDP:2026-12-23",
+      "date": "2026-12-23",
+      "name": "GDP",
+      "actual": null,
+      "estimate": null,
+      "survey_consensus": null,
+      "model_nowcast": null,
+      "previous": null,
+      "previous_initial": null,
+      "previous_revised": null,
+      "unit": null,
+      "importance": null,
+      "scheduled_at_utc": "2026-12-23T13:30:00Z",
+      "released_at_utc": null,
+      "source_url": "https://www.bea.gov/news/schedule",
+      "quality": "OFFICIAL_SCHEDULE",
+      "source_status": "LIVE_OK"
+    },
+    {
+      "event_id": "US:BEA:PCE:2026-12-23",
+      "date": "2026-12-23",
+      "name": "PCE",
+      "actual": null,
+      "estimate": null,
+      "survey_consensus": null,
+      "model_nowcast": null,
+      "previous": null,
+      "previous_initial": null,
+      "previous_revised": null,
+      "unit": null,
+      "importance": null,
+      "scheduled_at_utc": "2026-12-23T13:30:00Z",
+      "released_at_utc": null,
+      "source_url": "https://www.bea.gov/news/schedule",
+      "quality": "OFFICIAL_SCHEDULE",
+      "source_status": "LIVE_OK"
+    },
+    {
+      "date": "2026-10-10",
+      "name": "X",
+      "source_url": "ftp://bad"
+    }
+  ],
+  "news": [
+    {
+      "headline": "합성 뉴스 1 — 연준 발언 이후 국채 금리 하락",
+      "source": "Fixture Wire",
+      "ts_epoch": 1790950959,
+      "url": "https://example.com/news/1",
+      "summary": "합성 요약"
+    },
+    {
+      "headline": "합성 뉴스 2",
+      "source": "",
+      "ts_epoch": null,
+      "url": "javascript:alert(1)",
+      "summary": ""
+    },
+    {
+      "headline": "",
+      "source": "x"
+    },
+    "junk"
+  ]
+}

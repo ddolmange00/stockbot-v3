@@ -1,0 +1,49 @@
+{
+  "schema_version": "public_figure_reaction.v1",
+  "post_id": "a82247fcd4c4116b149773b65d8e573278963db7f1b12c394a8959eb328e753d",
+  "published_at_utc": "2026-09-24T18:30:00Z",
+  "policy_version": "figure-reaction.v1",
+  "intraday": {
+    "status": "OBSERVED",
+    "captured_at_utc": "2026-09-24T19:19:00Z",
+    "axes": {
+      "US2Y": {
+        "label_ko": "미국 2년물",
+        "points": {
+          "5": 0.0077,
+          "30": 0.0154
+        },
+        "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+        "baseline_close": 101.66796875,
+        "baseline_bar_end_epoch": 1790274600,
+        "point_bar_end_epochs": {
+          "5": 1790274900,
+          "30": 1790276400
+        }
+      },
+      "DXY": {
+        "label_ko": "달러지수",
+        "points": {
+          "5": 0.0227,
+          "30": 0.0089
+        },
+        "basis": "달러지수 %변화",
+        "baseline_close": 101.2760009765625,
+        "baseline_bar_end_epoch": 1790274600,
+        "point_bar_end_epochs": {
+          "5": 1790274900,
+          "30": 1790276400
+        }
+      }
+    },
+    "gaps": {},
+    "windows_min": [
+      5,
+      30
+    ],
+    "attempts": 0
+  },
+  "kr_next_session": {
+    "status": "NOT_APPLICABLE"
+  }
+}

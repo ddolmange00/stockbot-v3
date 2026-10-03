@@ -1,0 +1,16 @@
+{
+  "schema_version": "public_figure_doc.v2",
+  "post_id": "bb8d7b31a46f0b221dc42617cc6a6ac8656f0ed42037d15d7022f56a4316c06d",
+  "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/bcreg20260930a.htm",
+  "followed_url": null,
+  "followup_resolution": "NO_VALID_CANDIDATE",
+  "followup_candidate_count": 0,
+  "status": "FETCHED",
+  "reject_reason": null,
+  "fetched_at_utc": "2026-09-30T13:35:05.357538+00:00",
+  "text": "﻿\r\n\r\n\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n Federal Reserve Board - Federal Reserve Board finalizes changes to enhance the transparency and public accountability of its stress test a",
+  "text_sha256": "42336be7ae5d0a30409db52e203e3db7ba8a817152f702963fc25c63f8ac6356",
+  "raw_bytes": 87878,
+  "text_total_chars": 12655,
+  "text_truncated": false
+}

@@ -1,0 +1,16 @@
+{
+  "schema_version": "public_figure_doc.v2",
+  "post_id": "3ed8646c8668a7d417f259cbb4c87813f02d49578eef81a004e3b0550ad0992c",
+  "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/bcreg20261002a.htm",
+  "followed_url": null,
+  "followup_resolution": "NO_VALID_CANDIDATE",
+  "followup_candidate_count": 0,
+  "status": "FETCHED",
+  "reject_reason": null,
+  "fetched_at_utc": "2026-10-02T20:35:04.739662+00:00",
+  "text": "﻿\r\n\r\n\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n Federal Reserve Board - Federal Reserve Board announces it will extend, until November 4, the comment period on its proposal to modernize ",
+  "text_sha256": "f25ac431232e0875cd014b9a36dab66e9895612b1c855605757d2b385686ee37",
+  "raw_bytes": 83279,
+  "text_total_chars": 9678,
+  "text_truncated": false
+}

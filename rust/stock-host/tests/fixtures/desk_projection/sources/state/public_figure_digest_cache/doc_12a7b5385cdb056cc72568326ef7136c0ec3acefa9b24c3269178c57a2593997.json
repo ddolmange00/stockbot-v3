@@ -1,0 +1,16 @@
+{
+  "schema_version": "public_figure_doc.v2",
+  "post_id": "12a7b5385cdb056cc72568326ef7136c0ec3acefa9b24c3269178c57a2593997",
+  "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260825a.htm",
+  "followed_url": null,
+  "followup_resolution": "NO_VALID_CANDIDATE",
+  "followup_candidate_count": 0,
+  "status": "FETCHED",
+  "reject_reason": null,
+  "fetched_at_utc": "2026-08-27T04:43:57.547079+00:00",
+  "text": "﻿\r\n\r\n\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n Federal Reserve Board - Minutes of the Board's discount rate meetings on July 20 and July 29, 2026\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n\r\n",
+  "text_sha256": "5b6372e0242fb7b3c4ee05d1f241c612cefa8a547b91a28fc7975b616f239711",
+  "raw_bytes": 82761,
+  "text_total_chars": 9390,
+  "text_truncated": false
+}

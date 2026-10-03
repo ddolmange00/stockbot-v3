@@ -1,0 +1,29 @@
+{
+  "schema_version": "public_figure_llm_digest.v1",
+  "post_id": "3ed8646c8668a7d417f259cbb4c87813f02d49578eef81a004e3b0550ad0992c",
+  "source_doc_fingerprint": "f25ac431232e0875",
+  "model": "gemma4:12b",
+  "prompt_revision": "public_figure_digest.v1",
+  "created_at_utc": "2026-10-02T20:35:04.739662+00:00",
+  "status": "PRODUCED",
+  "digest": {
+    "summary": "연방준비위원회(Federal Reserve Board)는 은행의 '내부자(insiders)'에 대한 신용 대출을 규제하는 'Regulation O' 현대화 제안에 대한 의견 수렴 기간을 11월 4일까지 연장한다고 발표했습니다. 이번 연장은 이해관계자들이 관련 사안을 분석하고 의견을 준비할 수 있는 충분한 시간을 제공하기 위해 결정되었습니다.",
+    "key_points": [
+      {
+        "topic": "기타",
+        "point": "연방준비위원회는 Regulation O 현대화 제안에 대한 의견 수렴 기간을 11월 4일까지 연장함."
+      },
+      {
+        "topic": "기타",
+        "point": "Regulation O는 은행 임원, 이사회 구성원, 주요 주주 등 은행의 대출 결정에 영향을 미칠 수 있는 '내부자'에 대한 신용 대여를 규제하는 규칙임."
+      },
+      {
+        "topic": "기타",
+        "point": "당초 의견 제출 마감일은 10월 5일이었으나, 이해관계자들에게 추가적인 분석 및 준비 시간을 제공하기 위해 연장됨."
+      }
+    ],
+    "stance": "중립",
+    "stance_evidence": "해당 문서는 규정 현대화 제안에 대한 의견 수렴 기간을 연장한다는 행정적 절차를 안내하는 보도자료로, 통화 정책이나 경제 전망에 대한 긍정적/부정적 견해를 포함하고 있지 않음."
+  },
+  "reject_reason": null
+}

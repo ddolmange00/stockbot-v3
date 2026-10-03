@@ -1,0 +1,26 @@
+{
+  "schema_version": "public_figure_reaction.v1",
+  "post_id": "3333333333333333333333333333333333333333333333333333333333333333",
+  "intraday": {
+    "status": "OBSERVED",
+    "axes": {
+      "US2Y": {
+        "points": {
+          "5": 0.01,
+          "30": 0.0
+        }
+      },
+      "DXY": {
+        "points": {
+          "5": "0.02",
+          "30": "-0.05"
+        }
+      }
+    }
+  },
+  "kr_next_session": {
+    "status": "",
+    "rows": null,
+    "reason": "대기"
+  }
+}

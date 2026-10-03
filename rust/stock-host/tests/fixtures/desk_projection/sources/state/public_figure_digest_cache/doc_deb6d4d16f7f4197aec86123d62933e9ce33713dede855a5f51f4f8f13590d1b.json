@@ -1,0 +1,16 @@
+{
+  "schema_version": "public_figure_doc.v2",
+  "post_id": "deb6d4d16f7f4197aec86123d62933e9ce33713dede855a5f51f4f8f13590d1b",
+  "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/bcreg20260911a.htm",
+  "followed_url": null,
+  "followup_resolution": "NO_VALID_CANDIDATE",
+  "followup_candidate_count": 0,
+  "status": "FETCHED",
+  "reject_reason": null,
+  "fetched_at_utc": "2026-09-11T14:05:03.038413+00:00",
+  "text": "﻿\r\n\r\n\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n Federal Reserve Board - Agencies seek comment on proposed third-party risk management guidance and issue statement on community bank engag",
+  "text_sha256": "804fed2dec9984ba48f1da98b249359e5afe5d3371956b37e5559e3b1756b5f0",
+  "raw_bytes": 86722,
+  "text_total_chars": 11357,
+  "text_truncated": false
+}

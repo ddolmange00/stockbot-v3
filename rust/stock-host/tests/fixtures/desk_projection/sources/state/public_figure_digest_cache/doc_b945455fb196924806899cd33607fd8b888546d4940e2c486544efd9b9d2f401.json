@@ -1,0 +1,16 @@
+{
+  "schema_version": "public_figure_doc.v2",
+  "post_id": "b945455fb196924806899cd33607fd8b888546d4940e2c486544efd9b9d2f401",
+  "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/bcreg20260929a.htm",
+  "followed_url": null,
+  "followup_resolution": "NO_VALID_CANDIDATE",
+  "followup_candidate_count": 0,
+  "status": "FETCHED",
+  "reject_reason": null,
+  "fetched_at_utc": "2026-09-29T20:35:04.447238+00:00",
+  "text": "﻿\r\n\r\n\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n Federal Reserve Board - Agencies publish resolution plan feedback letters for 15 banking organizations\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n ",
+  "text_sha256": "00f887db611f40aa130e1e789bc489ab2fe31d2ebe911ef9e5f70d52be0c350d",
+  "raw_bytes": 84489,
+  "text_total_chars": 10143,
+  "text_truncated": false
+}

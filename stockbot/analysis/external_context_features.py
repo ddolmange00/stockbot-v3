@@ -98,13 +98,18 @@ from stockbot.shared.paths import (
     market_ohlcv_cache_dir,
     signal_scorecard_path,
     us_market_ohlcv_cache_dir,
-    watchlist_path,
 )
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 from stockbot.shared.utils.logging import get_logger
 from stockbot.shared.utils.text_hygiene import injection_reason
 from stockbot.shared.utils.time_utils import is_expired, market_trading_date
-from stockbot.shared.watchlist import WatchlistCurationStore, WatchlistStoreError
+from stockbot.shared.watchlist import (  # noqa: F401 — the US roots are re-exported
+    UsContextRoots,
+    WatchlistCurationStore,
+    WatchlistStoreError,
+    read_us_watchlist_symbols,
+    us_context_roots,
+)
 from stockbot.strategies.signals.flow_signals.supply_flow import (
     InvestorFlowDay,
     SupplyFlowParams,
@@ -884,52 +889,15 @@ def load_policy(path: str | Path | None = None) -> dict[str, Any]:
     return load_external_context_policy(path or external_context_policy_path())
 
 
-@dataclass(frozen=True)
-class UsContextRoots:
-    """US 4계층 루트 중 이 층이 읽는 둘(state·observe). 판독 전용 · 쓰기 없음."""
-
-    state_dir: Path
-    observe_dir: Path
-
-
-def us_context_roots(state_dir: str | Path | None) -> UsContextRoots | None:
-    """KR state 루트 **옆**의 US 루트(``<data>/us/{state,observe}``). 루트가 없으면 ``None``.
-
-    왜 파생인가: 이 함수의 호출자(표면 export)는 KR state 루트만 주입받고 US env 키를 보지 않는다.
-    저장소 규약상 US 4계층은 KR 4계층과 같은 data 루트 아래 ``us/`` 에 있고
-    (``us_trade/paths.py``: ``data/us/state`` ↔ ``trade/shared/paths.py``: ``data/state``), 워커의
-    :func:`scripts.ops.stock_analysis_worker.worker_us_dirs` 도 오버라이드 환경에서 정확히 이
-    파생(``kr_state.parent / "us" / "state"``)을 쓴다 — 같은 규약을 한 번 더 적는 대신 그 규약을
-    따르고, 두 상수의 관계가 어긋나면 테스트가 red 다(계약 락).
-    tmp 루트(테스트)에서는 파생 경로가 존재하지 않아 US 소스가 정직 skip 되므로 hermetic 하다.
-    """
-    if state_dir is None:
-        return None
-    base = Path(state_dir).parent
-    return UsContextRoots(state_dir=base / "us" / "state", observe_dir=base / "us" / "observe")
+# ``UsContextRoots``·``us_context_roots``·``read_us_watchlist_symbols`` 는 2026-10-03
+# ``stockbot.shared.watchlist`` 로 이동했다(데스크 수집 작업이 이 모듈 그래프를 끌지 않게) —
+# 이 모듈의 이름은 그대로 재수출된다(상단 import).
 
 
 US_SYMBOL_SOURCES = ("US_WATCHLIST", "US_CANDIDATES", "US_SHADOW_BOOK")
 # US shadow book 문서의 허용 스키마(생산자 = stockbot/execution/us_shadow_book.py::persist).
 # v2 가 현행이고 v1 은 구 원장 파일 호환 — 그 밖은 CONTRACT_VIOLATION 이다.
 US_SHADOW_BOOK_SCHEMAS = frozenset({"us_shadow_book.v1", "us_shadow_book.v2"})
-
-
-def read_us_watchlist_symbols(roots: UsContextRoots) -> tuple[list[str], str | None]:
-    """US 관심종목 원장의 active 심볼. 판독기는 KR/US 공용 SSOT 를 그대로 쓴다.
-
-    ``WatchlistCurationStore`` 는 KR·US 가 같은 파일 스키마를 공유하도록 만든 판독층이고
-    (``trade/shared/watchlist.py`` 모듈 도크스트링), 워커의 시세 폴도 US 워치를 이 판독기로 읽는다
-    — 스키마 해석을 여기서 다시 쓰지 않는다.
-    """
-    path = watchlist_path(roots.state_dir)
-    if not path.exists():
-        return [], "NOT_PRESENT: US 관심종목 원장 파일이 없다"
-    try:
-        store = WatchlistCurationStore(path)
-        return list(store.active_symbols(store.load())), None
-    except WatchlistStoreError as exc:
-        return [], f"UNREADABLE: {type(exc).__name__}: {str(exc)[:120]}"
 
 
 def _us_candidate_symbols(roots: UsContextRoots, *, now: datetime) -> tuple[list[str], str | None]:

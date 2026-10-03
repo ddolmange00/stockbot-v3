@@ -1,0 +1,1425 @@
+{
+  "frozen": {
+    "positions": {
+      "rows": [
+        {
+          "trade_id": "t1",
+          "symbol": "005930"
+        },
+        {
+          "trade_id": "t2",
+          "symbol": "000660"
+        },
+        "junk"
+      ],
+      "book_source": "shadow_book",
+      "blank_reason": null,
+      "error": null,
+      "health": "LIVE",
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-23T03:00:00.250000+00:00",
+      "error_code": null
+    },
+    "auto": {
+      "status": "LIVE",
+      "count": 5,
+      "lanes": {
+        "REQUESTED": {
+          "status": "SUPPORTED",
+          "items": [],
+          "missing_capability": null
+        },
+        "WATCHING": {
+          "status": "SUPPORTED",
+          "items": [
+            {
+              "request_id": "w0",
+              "symbol": "005930",
+              "state": "WATCHING"
+            },
+            {
+              "request_id": "w1",
+              "symbol": "000660",
+              "state": "WATCHING"
+            }
+          ],
+          "missing_capability": null
+        },
+        "READY": {
+          "status": "SUPPORTED",
+          "items": [
+            {
+              "request_id": "r1",
+              "symbol": "000100",
+              "state": "READY"
+            }
+          ],
+          "missing_capability": null
+        },
+        "ENTERED": {
+          "status": "SUPPORTED",
+          "items": [
+            {
+              "request_id": "e1",
+              "symbol": "035720",
+              "state": "ENTERED"
+            }
+          ],
+          "missing_capability": null
+        },
+        "EXPIRED": {
+          "status": "SUPPORTED",
+          "items": [
+            {
+              "request_id": "x1",
+              "symbol": "293490",
+              "state": "EXPIRED"
+            }
+          ],
+          "missing_capability": null
+        },
+        "INVALIDATED": {
+          "status": "UNSUPPORTED",
+          "items": [],
+          "missing_capability": "INVALIDATION_FEED"
+        }
+      },
+      "details": {
+        "w0": {
+          "large": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19
+          ]
+        }
+      },
+      "blank_reason": null,
+      "error": null,
+      "health": "LIVE",
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-23T03:00:00.250000+00:00",
+      "error_code": null
+    },
+    "watchlist": {
+      "rows": [
+        {
+          "symbol": "005930",
+          "current_price": 70000,
+          "current_price_stale": true
+        },
+        {
+          "symbol": "000660",
+          "current_price": 180000,
+          "current_price_stale": false
+        },
+        "not a row"
+      ],
+      "blank_reason": null,
+      "error": null,
+      "health": "LIVE",
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-23T03:00:00.250000+00:00",
+      "error_code": null
+    },
+    "candidates": {
+      "latest_file": "KR_INTRADAY_2026-09-23.json",
+      "created_at_utc": "2026-09-23T01:40:00+00:00",
+      "count": 7,
+      "top": [
+        {
+          "rank": 7,
+          "display_rank": 3,
+          "selection_rank": 7,
+          "candidate_origin": "universe",
+          "symbol": "000100",
+          "context_score": 71.5,
+          "intraday_potential_score": 42.9,
+          "swing_context_score": 64.35,
+          "scan_strategy": "PULLBACK_TREND",
+          "scan_strategies": [
+            "PULLBACK_TREND"
+          ],
+          "entry_strategy": "SWING_PULLBACK",
+          "candidate_types": [
+            "SWING_TREND"
+          ],
+          "style": "SWING",
+          "board": "KOSPI",
+          "sector_rs_flag": null,
+          "scenario_template_id": null,
+          "situation": null,
+          "target_policy": null,
+          "approach_facts": {},
+          "candidate_grade": {
+            "grade": "B",
+            "axes_hit": [
+              "LEADERSHIP",
+              "SCREENER_HIT"
+            ],
+            "axes_missing": [
+              "SUPPORT_CONFLUENCE"
+            ],
+            "basis": "UNMEASURED_PRIOR",
+            "measurement_contract": {
+              "metric": "rank_ic_spearman",
+              "horizon_days": 21
+            }
+          },
+          "key_levels": {
+            "support": 7150.0,
+            "resistance": 8580.0
+          },
+          "candidate_id": "cand-000100",
+          "scan_run_id": "kr-run-1",
+          "scenario_match_status": "VALID",
+          "scan_price": 70000.0,
+          "scan_price_as_of": "2026-09-23T01:38:00+00:00",
+          "current_price": 70500.0,
+          "current_price_asof": "2026-09-23T02:59:40+00:00",
+          "current_price_age_min": 0.3,
+          "current_price_stale": false
+        }
+      ],
+      "items": [
+        {
+          "rank": 7,
+          "display_rank": 3,
+          "selection_rank": 7,
+          "candidate_origin": "universe",
+          "symbol": "000100",
+          "context_score": 71.5,
+          "intraday_potential_score": 42.9,
+          "swing_context_score": 64.35,
+          "scan_strategy": "PULLBACK_TREND",
+          "scan_strategies": [
+            "PULLBACK_TREND"
+          ],
+          "entry_strategy": "SWING_PULLBACK",
+          "candidate_types": [
+            "SWING_TREND"
+          ],
+          "style": "SWING",
+          "board": "KOSPI",
+          "sector_rs_flag": null,
+          "scenario_template_id": null,
+          "situation": null,
+          "target_policy": null,
+          "approach_facts": {},
+          "candidate_grade": {
+            "grade": "B",
+            "axes_hit": [
+              "LEADERSHIP",
+              "SCREENER_HIT"
+            ],
+            "axes_missing": [
+              "SUPPORT_CONFLUENCE"
+            ],
+            "basis": "UNMEASURED_PRIOR",
+            "measurement_contract": {
+              "metric": "rank_ic_spearman",
+              "horizon_days": 21
+            }
+          },
+          "key_levels": {
+            "support": 7150.0,
+            "resistance": 8580.0
+          },
+          "candidate_id": "cand-000100",
+          "scan_run_id": "kr-run-1",
+          "scenario_match_status": "VALID",
+          "scan_price": 70000.0,
+          "scan_price_as_of": "2026-09-23T01:38:00+00:00",
+          "current_price": 70500.0,
+          "current_price_asof": "2026-09-23T02:59:40+00:00",
+          "current_price_age_min": 0.3,
+          "current_price_stale": false
+        },
+        {
+          "rank": 1,
+          "display_rank": 1,
+          "selection_rank": 1,
+          "candidate_origin": "universe",
+          "symbol": "005930",
+          "context_score": 88.2,
+          "intraday_potential_score": 52.92,
+          "swing_context_score": 79.38,
+          "scan_strategy": "PULLBACK_TREND",
+          "scan_strategies": [
+            "PULLBACK_TREND"
+          ],
+          "entry_strategy": "SWING_PULLBACK",
+          "candidate_types": [
+            "SWING_TREND"
+          ],
+          "style": "SWING",
+          "board": "KOSPI",
+          "sector_rs_flag": "LEADING",
+          "scenario_template_id": null,
+          "situation": null,
+          "target_policy": null,
+          "approach_facts": {},
+          "candidate_grade": {
+            "grade": "B",
+            "axes_hit": [
+              "LEADERSHIP",
+              "SCREENER_HIT"
+            ],
+            "axes_missing": [
+              "SUPPORT_CONFLUENCE"
+            ],
+            "basis": "UNMEASURED_PRIOR",
+            "measurement_contract": {
+              "metric": "rank_ic_spearman",
+              "horizon_days": 21
+            }
+          },
+          "key_levels": {
+            "support": 8820.0,
+            "resistance": 10584.0
+          },
+          "candidate_id": "cand-005930",
+          "scan_run_id": "kr-run-1",
+          "scenario_match_status": "VALID",
+          "scan_price": 70000.0,
+          "scan_price_as_of": "2026-09-23T01:38:00+00:00",
+          "current_price": 70500.0,
+          "current_price_asof": "2026-09-23T02:59:40+00:00",
+          "current_price_age_min": 0.3,
+          "current_price_stale": false
+        },
+        {
+          "rank": 4,
+          "display_rank": 2,
+          "selection_rank": 4,
+          "candidate_origin": "universe",
+          "symbol": "000660",
+          "context_score": 80.1,
+          "intraday_potential_score": 48.06,
+          "swing_context_score": 72.09,
+          "scan_strategy": "PULLBACK_TREND",
+          "scan_strategies": [
+            "PULLBACK_TREND"
+          ],
+          "entry_strategy": "SWING_PULLBACK",
+          "candidate_types": [
+            "SWING_TREND"
+          ],
+          "style": "SWING",
+          "board": "KOSPI",
+          "sector_rs_flag": null,
+          "scenario_template_id": null,
+          "situation": null,
+          "target_policy": null,
+          "approach_facts": {},
+          "candidate_grade": {
+            "grade": "B",
+            "axes_hit": [
+              "LEADERSHIP",
+              "SCREENER_HIT"
+            ],
+            "axes_missing": [
+              "SUPPORT_CONFLUENCE"
+            ],
+            "basis": "UNMEASURED_PRIOR",
+            "measurement_contract": {
+              "metric": "rank_ic_spearman",
+              "horizon_days": 21
+            }
+          },
+          "key_levels": {
+            "support": 8009.999999999999,
+            "resistance": 9612.0
+          },
+          "candidate_id": "cand-000660",
+          "scan_run_id": "kr-run-1",
+          "scenario_match_status": "UNSUPPORTED",
+          "scan_price": 70000.0,
+          "scan_price_as_of": "2026-09-23T01:38:00+00:00",
+          "current_price": 70500.0,
+          "current_price_asof": "2026-09-23T02:59:40+00:00",
+          "current_price_age_min": 0.3,
+          "current_price_stale": false
+        },
+        {
+          "rank": 9,
+          "display_rank": 5,
+          "selection_rank": 9,
+          "candidate_origin": "universe",
+          "symbol": "035720",
+          "context_score": 66.0,
+          "intraday_potential_score": 39.6,
+          "swing_context_score": 59.4,
+          "scan_strategy": "PULLBACK_TREND",
+          "scan_strategies": [
+            "PULLBACK_TREND"
+          ],
+          "entry_strategy": "SWING_PULLBACK",
+          "candidate_types": [
+            "SWING_TREND"
+          ],
+          "style": "SWING",
+          "board": "KOSDAQ",
+          "sector_rs_flag": null,
+          "scenario_template_id": null,
+          "situation": null,
+          "target_policy": null,
+          "approach_facts": {},
+          "candidate_grade": "등급 블록 없음(구 파일)",
+          "key_levels": {
+            "support": 6600.0,
+            "resistance": 7920.0
+          },
+          "candidate_id": "cand-035720",
+          "scan_run_id": "kr-run-1",
+          "scenario_match_status": "VALID",
+          "scan_price": 70000.0,
+          "scan_price_as_of": "2026-09-23T01:38:00+00:00",
+          "current_price": 70500.0,
+          "current_price_asof": "2026-09-23T02:59:40+00:00",
+          "current_price_age_min": 0.3,
+          "current_price_stale": false
+        },
+        {
+          "rank": 8,
+          "display_rank": 4,
+          "selection_rank": 8,
+          "candidate_origin": "universe",
+          "symbol": "123456",
+          "context_score": 69.9,
+          "intraday_potential_score": 41.94,
+          "swing_context_score": 62.91,
+          "scan_strategy": "PULLBACK_TREND",
+          "scan_strategies": [
+            "PULLBACK_TREND"
+          ],
+          "entry_strategy": "SWING_PULLBACK",
+          "candidate_types": [
+            "SWING_TREND"
+          ],
+          "style": "SWING",
+          "board": "KOSPI",
+          "sector_rs_flag": null,
+          "scenario_template_id": null,
+          "situation": null,
+          "target_policy": null,
+          "approach_facts": {},
+          "candidate_grade": {
+            "grade": "B",
+            "axes_hit": [
+              "LEADERSHIP",
+              "SCREENER_HIT"
+            ],
+            "axes_missing": [
+              "SUPPORT_CONFLUENCE"
+            ],
+            "basis": "UNMEASURED_PRIOR",
+            "measurement_contract": {
+              "metric": "rank_ic_spearman",
+              "horizon_days": 21
+            }
+          },
+          "key_levels": {
+            "support": 6990.000000000001,
+            "resistance": 8388.0
+          },
+          "candidate_id": "cand-123456",
+          "scan_run_id": "kr-run-1",
+          "scenario_match_status": "VALID",
+          "scan_price": 70000.0,
+          "scan_price_as_of": "2026-09-23T01:38:00+00:00",
+          "current_price": null,
+          "current_price_asof": null,
+          "current_price_age_min": 0.3,
+          "current_price_stale": null
+        },
+        {
+          "rank": 12,
+          "display_rank": 6,
+          "selection_rank": 12,
+          "candidate_origin": "universe",
+          "symbol": "293490",
+          "context_score": 61.3,
+          "intraday_potential_score": 36.78,
+          "swing_context_score": 55.17,
+          "scan_strategy": "PULLBACK_TREND",
+          "scan_strategies": [
+            "PULLBACK_TREND"
+          ],
+          "entry_strategy": "SWING_PULLBACK",
+          "candidate_types": [
+            "SWING_TREND"
+          ],
+          "style": "SWING",
+          "board": "KOSDAQ",
+          "sector_rs_flag": "LAGGING",
+          "scenario_template_id": null,
+          "situation": null,
+          "target_policy": null,
+          "approach_facts": {},
+          "candidate_grade": {
+            "grade": "B",
+            "axes_hit": [
+              "LEADERSHIP",
+              "SCREENER_HIT"
+            ],
+            "axes_missing": [
+              "SUPPORT_CONFLUENCE"
+            ],
+            "basis": "UNMEASURED_PRIOR",
+            "measurement_contract": {
+              "metric": "rank_ic_spearman",
+              "horizon_days": 21
+            }
+          },
+          "key_levels": {
+            "support": 6130.0,
+            "resistance": 7356.0
+          },
+          "candidate_id": "cand-293490",
+          "scan_run_id": "kr-run-1",
+          "scenario_match_status": "VALID",
+          "scan_price": 70000.0,
+          "scan_price_as_of": "2026-09-23T01:38:00+00:00",
+          "current_price": 70500.0,
+          "current_price_asof": "2026-09-23T02:59:40+00:00",
+          "current_price_age_min": 0.3,
+          "current_price_stale": false
+        },
+        {
+          "rank": 15,
+          "display_rank": 7,
+          "selection_rank": 15,
+          "candidate_origin": "universe",
+          "symbol": "005935",
+          "context_score": 58.0,
+          "intraday_potential_score": 34.8,
+          "swing_context_score": 52.2,
+          "scan_strategy": "PULLBACK_TREND",
+          "scan_strategies": [
+            "PULLBACK_TREND"
+          ],
+          "entry_strategy": "SWING_PULLBACK",
+          "candidate_types": [
+            "SWING_TREND"
+          ],
+          "style": "SWING",
+          "board": "KOSPI",
+          "sector_rs_flag": null,
+          "scenario_template_id": null,
+          "situation": null,
+          "target_policy": null,
+          "approach_facts": {},
+          "candidate_grade": {
+            "grade": "B",
+            "axes_hit": [
+              "LEADERSHIP",
+              "SCREENER_HIT"
+            ],
+            "axes_missing": [
+              "SUPPORT_CONFLUENCE"
+            ],
+            "basis": "UNMEASURED_PRIOR",
+            "measurement_contract": {
+              "metric": "rank_ic_spearman",
+              "horizon_days": 21
+            }
+          },
+          "key_levels": {
+            "support": 5800.0,
+            "resistance": 6960.0
+          },
+          "candidate_id": "cand-005935",
+          "scan_run_id": "kr-run-1",
+          "scenario_match_status": "VALID",
+          "scan_price": 70000.0,
+          "scan_price_as_of": "2026-09-23T01:38:00+00:00",
+          "current_price": 70500.0,
+          "current_price_asof": "2026-09-23T02:59:40+00:00",
+          "current_price_age_min": 0.3,
+          "current_price_stale": false
+        }
+      ],
+      "trading_date": "2026-09-23",
+      "scan_mode": "INTRADAY",
+      "expires_at": "2026-09-23T07:00:00+00:00",
+      "age_minutes": 80.0,
+      "freshness": "fresh",
+      "top_score": 88.2,
+      "data_quality": {
+        "status": "OK",
+        "provider": "kis",
+        "stale_symbol_count": 0
+      },
+      "provenance": {
+        "git_sha": "synthetic",
+        "generator": "scan_orchestrator",
+        "run_id": "kr-run-1"
+      },
+      "scan_run_evidence": {
+        "schema_version": "scan_run_evidence.v1",
+        "scan_run_id": "kr-run-1",
+        "market": "KR",
+        "scan_profile": "kr_intraday_v1",
+        "pit_cutoff": "2026-09-23T01:39:00+00:00",
+        "started_at": "2026-09-23T01:38:00+00:00",
+        "completed_at": "2026-09-23T01:39:50+00:00",
+        "generator_revision": "git:synthetic",
+        "universe_count": 2470,
+        "filtered_count": 812,
+        "scout_count": 240,
+        "candidate_count": 7,
+        "providers": [],
+        "rejects": []
+      },
+      "scan_evidence_status": "VALID",
+      "scan_evidence_error": null,
+      "market_context": {
+        "asof_session": "2026-09-22",
+        "computed_at_utc": "2026-09-23T01:39:00+00:00",
+        "data_sources": {
+          "investor_flow": "kis_market_investor(FHPTJ04040000)"
+        },
+        "kospi": {
+          "kr_flow_state": "FOREIGN_BUY",
+          "flow_asof_session": "2026-09-22",
+          "flow_source": "kis",
+          "flow": {
+            "foreign_net_z20": 1.25,
+            "inst_net_z20": -0.4,
+            "foreign_cum5_krw": 61529.0,
+            "foreign_cum20_krw": 153239.0
+          }
+        },
+        "kosdaq": {
+          "kr_flow_state": "MIXED",
+          "flow_asof_session": "2026-09-22",
+          "flow_source": "kis",
+          "flow": {
+            "foreign_net_z20": -0.3,
+            "inst_net_z20": 0.2,
+            "foreign_cum5_krw": -26437.0,
+            "foreign_cum20_krw": 113523.0
+          }
+        }
+      },
+      "news_digest": [],
+      "blank_reason": null,
+      "error": null,
+      "health": "LIVE",
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-23T01:40:00+00:00",
+      "error_code": null
+    },
+    "sector_rs": {
+      "sectors": [
+        {
+          "sector": "반도체",
+          "rs_pct": 92.0,
+          "cap_weighted_return_pct": 2.1,
+          "market_return_pct": 0.4,
+          "rank": 1,
+          "member_count": 38,
+          "is_leading": true,
+          "is_lagging": false
+        },
+        {
+          "sector": "2차전지",
+          "rs_pct": 12.0,
+          "cap_weighted_return_pct": -1.8,
+          "market_return_pct": 0.4,
+          "rank": 25,
+          "member_count": 21,
+          "is_leading": false,
+          "is_lagging": true
+        }
+      ],
+      "market": "KR",
+      "ref_date": "2026-09-22",
+      "asof": "2026-09-22T07:10:00+00:00",
+      "age_minutes": 1190.0,
+      "freshness": "fresh",
+      "blank_reason": null,
+      "error": null,
+      "health": "LIVE",
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-22T07:10:00+00:00",
+      "error_code": null
+    },
+    "sector_flow": {
+      "status": "VALID",
+      "sectors": [
+        {
+          "sector": "반도체",
+          "sector_code": "0013",
+          "foreign_net": 152300.0,
+          "institution_net": -21000.0,
+          "total_net": 131300.0,
+          "symbol_count": 38,
+          "covered_count": 38,
+          "coverage": 1.0
+        },
+        {
+          "sector": "2차전지",
+          "sector_code": "0021",
+          "foreign_net": -8000.0,
+          "institution_net": 1200.0,
+          "total_net": -6800.0,
+          "symbol_count": 21,
+          "covered_count": 21,
+          "coverage": 1.0
+        }
+      ],
+      "market": "KR",
+      "data_date": "2026-09-19",
+      "asof": "2026-09-19T08:00:00+00:00",
+      "source_unit": "KIS_TR_PBMN",
+      "universe_count": 2470,
+      "covered_count": 2470,
+      "age_minutes": 5580.3,
+      "freshness": "stale",
+      "blank_reason": null,
+      "error": null,
+      "health": "STALE",
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-19T08:00:00+00:00",
+      "error_code": null
+    },
+    "market_flow_analysis": {
+      "schema": "market_flow_analysis.v1",
+      "status": "SOURCE_DATE_MISMATCH",
+      "data_date": null,
+      "price_date": "2026-09-22",
+      "flow_date": "2026-09-19",
+      "source_unit": "KIS_TR_PBMN",
+      "rows": [],
+      "highlights": [],
+      "headline": null,
+      "blank_reason": "섹터 가격은 2026-09-22, 투자자 수급은 2026-09-19 기준이라 같은 세션의 강세·괴리로 해석하지 않습니다.",
+      "authority": "CONTEXT_ONLY",
+      "health": "PARTIAL",
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-23T03:00:00.250000+00:00",
+      "error_code": "SECTION_SOURCE_DATE_MISMATCH"
+    },
+    "intake_funnel": {
+      "candidates": 7,
+      "scenario_attempts": 7,
+      "converted": 3,
+      "skipped_total": 4,
+      "intake_rate": 0.4286,
+      "skipped_by_reason": {
+        "NO_TEMPLATE": 3,
+        "EXPIRED": 1
+      },
+      "entry2_by_source": {},
+      "intake_by_playbook": {},
+      "trading_date": "2026-09-23",
+      "scan_profile": "kr_intraday_v1",
+      "asof": "2026-09-23T01:41:00+00:00",
+      "age_minutes": 79.0,
+      "freshness": "fresh",
+      "blank_reason": null,
+      "error": null,
+      "health": "LIVE",
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-23T01:41:00+00:00",
+      "error_code": null
+    },
+    "watchlist_disclosures": {
+      "schema": "watchlist_disclosures.v1",
+      "status": "OBSERVED",
+      "as_of": "2026-09-23T02:55:00+00:00",
+      "poll_interval_seconds": 300,
+      "recent_24h_count": 4,
+      "new_in_this_poll": 1,
+      "document_fetches": 2,
+      "watchlist_coverage": {
+        "KR": 3,
+        "US": 1
+      },
+      "source_status": {
+        "OpenDART": "OK",
+        "SEC": "OK"
+      },
+      "rows": [
+        {
+          "event_id": "DART:20260923000111",
+          "source": "OpenDART",
+          "market": "KR",
+          "symbol": "005930",
+          "name": "삼성전자",
+          "company_name": null,
+          "receipt_no": "20260923000111",
+          "title": "주요사항보고서(자기주식취득결정)",
+          "filed_date": "2026-09-23",
+          "accepted_at": null,
+          "filer_name": null,
+          "form_type": null,
+          "form_label": "주요사항보고서",
+          "category": "BUYBACK",
+          "category_label": "자사주",
+          "risk_level": "LOW",
+          "importance": "HIGH",
+          "summary_line": "자사주 취득 결정 — 템플릿 문장",
+          "why_it_matters": "주주환원 — 템플릿 문장",
+          "filing_items": null,
+          "source_url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000111",
+          "first_seen_at_utc": "2026-09-23T01:05:00+00:00",
+          "document_status": "PARSED",
+          "source_doc_fingerprint": "fp111",
+          "findings": [
+            {
+              "finding_id": "f1",
+              "category": "AMOUNT",
+              "importance": "HIGH",
+              "text": "취득 예정 금액 3조원",
+              "evidence_basis": "DOCUMENT",
+              "source_locator": "표 2"
+            }
+          ],
+          "retention_status": null,
+          "data_issue": null,
+          "llm_status": "PRODUCED",
+          "llm_digest": {
+            "summary": "삼성전자가 3조원 규모 자사주 취득을 결정했다(원문 실독).",
+            "keywords": [
+              "자사주",
+              "3조원"
+            ],
+            "model": "gemma3:12b",
+            "prompt_revision": "filing_digest.v1",
+            "source_doc_fingerprint": "fp111",
+            "created_at": "2026-09-23T01:20:00+00:00",
+            "cited_finding_ids": [
+              "f1"
+            ]
+          }
+        },
+        {
+          "event_id": "DART:20260923000222",
+          "source": "OpenDART",
+          "market": "KR",
+          "symbol": "000660",
+          "name": "SK하이닉스",
+          "company_name": null,
+          "receipt_no": "20260923000222",
+          "title": "유상증자결정",
+          "filed_date": "2026-09-23",
+          "accepted_at": null,
+          "filer_name": null,
+          "form_type": null,
+          "form_label": "주요사항보고서",
+          "category": "DILUTION",
+          "category_label": "증자",
+          "risk_level": "HIGH",
+          "importance": "CRITICAL",
+          "summary_line": "유상증자 — 템플릿",
+          "why_it_matters": "희석 — 템플릿",
+          "filing_items": null,
+          "source_url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923000222",
+          "first_seen_at_utc": "2026-09-23T02:10:00+00:00",
+          "document_status": "NOT_FETCHED",
+          "source_doc_fingerprint": null,
+          "findings": [],
+          "retention_status": null,
+          "data_issue": null,
+          "llm_status": "NOT_READY",
+          "llm_digest": null
+        },
+        {
+          "event_id": "SEC:AAPL:0000320193-26-000100",
+          "source": "SEC",
+          "market": "US",
+          "symbol": "AAPL",
+          "name": null,
+          "company_name": "Apple Inc.",
+          "receipt_no": null,
+          "title": "8-K Current report",
+          "filed_date": "2026-09-23",
+          "accepted_at": "2026-09-22T20:05:00+00:00",
+          "filer_name": null,
+          "form_type": "8-K",
+          "form_label": "수시공시",
+          "category": "OTHER",
+          "category_label": "기타",
+          "risk_level": "MEDIUM",
+          "importance": "MEDIUM",
+          "summary_line": null,
+          "why_it_matters": null,
+          "filing_items": null,
+          "source_url": "https://www.sec.gov/ix?doc=/x.htm",
+          "first_seen_at_utc": "2026-09-22T20:10:00+00:00",
+          "document_status": "PARSED",
+          "source_doc_fingerprint": null,
+          "findings": [],
+          "retention_status": null,
+          "data_issue": null,
+          "llm_status": "PENDING",
+          "llm_digest": null
+        },
+        {
+          "event_id": "DART:20260922000333",
+          "source": "OpenDART",
+          "market": "KR",
+          "symbol": "035720",
+          "name": "카카오",
+          "company_name": null,
+          "receipt_no": "20260922000333",
+          "title": "기업설명회(IR)개최",
+          "filed_date": "2026-09-22",
+          "accepted_at": null,
+          "filer_name": null,
+          "form_type": null,
+          "form_label": "공정공시",
+          "category": "IR",
+          "category_label": "IR",
+          "risk_level": "LOW",
+          "importance": "INFO",
+          "summary_line": null,
+          "why_it_matters": null,
+          "filing_items": null,
+          "source_url": "http://dart.example/insecure",
+          "first_seen_at_utc": "2026-09-22T06:00:00+00:00",
+          "document_status": "PARSED",
+          "source_doc_fingerprint": null,
+          "findings": [],
+          "retention_status": null,
+          "data_issue": null,
+          "llm_status": "PENDING",
+          "llm_digest": null
+        },
+        {
+          "event_id": "DART:20260922000444",
+          "source": "OpenDART",
+          "market": "KR",
+          "symbol": "000100",
+          "name": "유한양행",
+          "company_name": null,
+          "receipt_no": "20260922000444",
+          "title": "단일판매ㆍ공급계약체결",
+          "filed_date": "2026-09-22",
+          "accepted_at": null,
+          "filer_name": null,
+          "form_type": null,
+          "form_label": "주요사항보고서",
+          "category": "CONTRACT",
+          "category_label": "수주",
+          "risk_level": "LOW",
+          "importance": "HIGH",
+          "summary_line": null,
+          "why_it_matters": null,
+          "filing_items": null,
+          "source_url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260922000444",
+          "first_seen_at_utc": "2026-09-22T07:00:00+00:00",
+          "document_status": "PARSED",
+          "source_doc_fingerprint": null,
+          "findings": [],
+          "retention_status": null,
+          "data_issue": null,
+          "llm_status": "PENDING",
+          "llm_digest": null
+        }
+      ],
+      "error": null,
+      "blank_reason": null,
+      "health": "LIVE",
+      "source": "stockbot.surface.surface_export",
+      "error_code": null
+    },
+    "external_context_features": {
+      "schema": "external_context_features.v1",
+      "status": "OBSERVED",
+      "as_of": "2026-09-23T02:59:00+00:00",
+      "policy_version": "ctx.v3",
+      "authority": "SHADOW_DECISION",
+      "durable_status": "WRITTEN",
+      "rows": [
+        {
+          "symbol": "005930",
+          "market": "KR",
+          "aggregate_score": 71.0,
+          "coverage": 0.8,
+          "quality_status": "USABLE",
+          "judgment_status": "APPLIED",
+          "judged_delta": 2.0,
+          "judgment_reason": null,
+          "groups": {
+            "flow": {
+              "score": 71.0
+            }
+          }
+        },
+        {
+          "symbol": "000660",
+          "market": "KR",
+          "aggregate_score": 38.0,
+          "coverage": 0.8,
+          "quality_status": "USABLE",
+          "judgment_status": "ABSTAINED",
+          "judged_delta": null,
+          "judgment_reason": null,
+          "groups": {
+            "flow": {
+              "score": 38.0
+            }
+          }
+        },
+        {
+          "symbol": "035720",
+          "market": "KR",
+          "aggregate_score": 52.0,
+          "coverage": 0.8,
+          "quality_status": "INSUFFICIENT_COVERAGE",
+          "judgment_status": "PENDING",
+          "judged_delta": null,
+          "judgment_reason": null,
+          "groups": {
+            "flow": {
+              "score": 52.0
+            }
+          }
+        },
+        {
+          "symbol": "AAPL",
+          "market": "US",
+          "aggregate_score": 64.0,
+          "coverage": 0.8,
+          "quality_status": "USABLE",
+          "judgment_status": "APPLIED",
+          "judged_delta": -1.0,
+          "judgment_reason": null,
+          "groups": {
+            "flow": {
+              "score": 64.0
+            }
+          }
+        },
+        {
+          "symbol": "MSFT",
+          "market": "US",
+          "aggregate_score": 49.0,
+          "coverage": 0.8,
+          "quality_status": "INSUFFICIENT_COVERAGE",
+          "judgment_status": "PENDING",
+          "judged_delta": null,
+          "judgment_reason": null,
+          "groups": {
+            "flow": {
+              "score": 49.0
+            }
+          }
+        },
+        {
+          "symbol": "293490",
+          "market": "KR",
+          "aggregate_score": 21.5,
+          "coverage": 0.8,
+          "quality_status": "USABLE",
+          "judgment_status": "APPLIED",
+          "judged_delta": 1.0,
+          "judgment_reason": null,
+          "groups": {
+            "flow": {
+              "score": 21.5
+            }
+          }
+        },
+        {
+          "symbol": "000100",
+          "market": "KR",
+          "aggregate_score": 80.5,
+          "coverage": 0.8,
+          "quality_status": "USABLE",
+          "judgment_status": "PENDING",
+          "judged_delta": null,
+          "judgment_reason": null,
+          "groups": {
+            "flow": {
+              "score": 80.5
+            }
+          }
+        },
+        {
+          "symbol": "999999",
+          "market": "KR",
+          "aggregate_score": 55.0,
+          "coverage": 0.8,
+          "quality_status": "INSUFFICIENT_COVERAGE",
+          "judgment_status": "PENDING",
+          "judged_delta": null,
+          "judgment_reason": null,
+          "groups": {
+            "flow": {
+              "score": 55.0
+            }
+          }
+        },
+        {
+          "symbol": "005935",
+          "market": "KR",
+          "aggregate_score": null,
+          "coverage": 0.8,
+          "quality_status": "NO_DATA",
+          "judgment_status": "PENDING",
+          "judged_delta": null,
+          "judgment_reason": null,
+          "groups": {
+            "flow": {
+              "score": null
+            }
+          }
+        }
+      ],
+      "blank_reason": null,
+      "error": null,
+      "health": "LIVE",
+      "source": "stockbot.surface.surface_export",
+      "error_code": null
+    },
+    "benchmark_race": {
+      "series": [
+        {
+          "key": "kospi",
+          "name": "KOSPI",
+          "basis": "KR_CLOSE"
+        },
+        {
+          "key": "spx",
+          "name": "S&P500",
+          "basis": "US_CLOSE_USD_UNCONVERTED"
+        },
+        {
+          "key": "",
+          "basis": "US_CLOSE_USD_UNCONVERTED"
+        }
+      ],
+      "health": "LIVE",
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-23T03:00:00.250000+00:00",
+      "blank_reason": null,
+      "error_code": null
+    },
+    "interpretation": {
+      "market_thesis": "반도체 주도 속 외국인 순매수 지속.",
+      "us_impact_on_kr": "미 기술주 강세가 국내 반도체에 우호적.",
+      "news_notes": [
+        {
+          "headline": "Fed holds rates, signals patience",
+          "why_matters": "금리 동결로 위험자산 부담 완화",
+          "kr_impact": "원화 강세 요인"
+        }
+      ],
+      "kr_news_notes": [
+        {
+          "title": "코스피, 외국인 매수에 2650선 회복",
+          "implication": "외국인 수급 개선 신호"
+        }
+      ],
+      "caveats": "야간선물 세션 종료로 개장 전 신호 제한.",
+      "ownership_summary": "삼성전자 임원 매수 1건.",
+      "flow_summary": "외국인 5일 누적 순매수.",
+      "external_products_summary": "토큰화 삼성전자 perp 가 현물 대비 소폭 프리미엄.",
+      "model": "gemma3:12b",
+      "generated_at_utc": "2026-09-22T23:30:00+00:00",
+      "kst_date": "2026-09-23",
+      "blank_reason": null,
+      "health": "LIVE",
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-23T03:00:00.250000+00:00",
+      "error_code": null
+    }
+  },
+  "observations": {
+    "us_futures": {
+      "rows": [
+        {
+          "symbol": "ES=F",
+          "label": "S&P500 선물",
+          "current": 5020.25,
+          "prev_close": 5010.0,
+          "change_pct": 0.2,
+          "market_time_utc": "2026-09-23T02:57:00+00:00"
+        }
+      ],
+      "fetched_at_utc": "2026-09-23T02:58:00+00:00",
+      "source": "yahoo",
+      "blank_reason": null
+    },
+    "us_realtime": {
+      "index_live": {
+        "rows": [
+          {
+            "symbol": "SPY",
+            "label": "S&P500 (SPY)",
+            "current": 501.2,
+            "prev_close": 500.1,
+            "change": 1.1,
+            "change_pct": 0.22,
+            "market": "US"
+          },
+          {
+            "symbol": "QQQ",
+            "label": "NASDAQ100 (QQQ)",
+            "current": 430,
+            "prev_close": 431.5,
+            "change": -1.5,
+            "change_pct": -0.35,
+            "market": "US"
+          }
+        ],
+        "fetched_at_utc": "2026-09-23T02:59:00+00:00",
+        "source": "kis",
+        "market": "US",
+        "blank_reason": null
+      },
+      "sectors_live": {
+        "rows": [
+          {
+            "symbol": "XLK",
+            "label": "기술",
+            "current": 230.5,
+            "prev_close": 228.9,
+            "change": 1.6,
+            "change_pct": 0.7,
+            "market": "US"
+          },
+          {
+            "symbol": "XLE",
+            "label": "에너지",
+            "current": 88.1,
+            "prev_close": 89.0,
+            "change": -0.9,
+            "change_pct": -1.01,
+            "market": "US"
+          }
+        ],
+        "fetched_at_utc": "2026-09-23T02:59:00+00:00",
+        "source": "kis",
+        "blank_reason": null
+      }
+    },
+    "kr_index_live": {
+      "index": {
+        "rows": [
+          {
+            "code": "0001",
+            "name": "종합",
+            "current": 2650.5,
+            "change": 10.25,
+            "change_pct": 0.39,
+            "suspect": false,
+            "suspect_reason": null,
+            "plausibility_note": null
+          },
+          {
+            "code": "2001",
+            "name": "KOSPI200",
+            "current": 351.1,
+            "change": 1.5,
+            "change_pct": 0.43,
+            "suspect": false
+          }
+        ],
+        "fetched_at_utc": "2026-09-23T02:59:30+00:00",
+        "source": "kis",
+        "blank_reason": null
+      },
+      "kosdaq": {
+        "rows": [
+          {
+            "code": "",
+            "name": "코스닥 종합",
+            "current": 812.34,
+            "change": -310.2,
+            "change_pct": -38.2,
+            "suspect": true,
+            "suspect_reason": "등락률 -38.2% — 지수 일봉 캐시(812.0)와 불일치",
+            "plausibility_note": null
+          }
+        ],
+        "fetched_at_utc": "2026-09-23T02:59:31+00:00",
+        "source": "kis",
+        "blank_reason": null
+      },
+      "sectors": {
+        "rows": [
+          {
+            "code": "0005",
+            "name": "음식료",
+            "change_pct": -1.08
+          }
+        ],
+        "fetched_at_utc": "2026-09-23T02:59:32+00:00"
+      },
+      "source": "stockbot.surface.surface_export",
+      "as_of": "2026-09-23T03:00:00.250000+00:00",
+      "blank_reason": null
+    },
+    "kr_night_live": {
+      "schema": "kr_night_live.v1",
+      "status": "OBSERVED",
+      "tokenized": [
+        {
+          "symbol": "005930",
+          "perp_krw": 71000.0
+        }
+      ],
+      "gdr": [],
+      "night_futures": {
+        "contract_code": "A01612",
+        "contract_name": "F 202612",
+        "price": 351.2,
+        "base_price": 350.0,
+        "change": 1.2,
+        "change_pct": 0.34,
+        "change_basis": "기준가 대비",
+        "last_trade_date": "20261210",
+        "session_state": "CLOSED",
+        "observed_at_utc": "2026-09-23T02:58:00+00:00"
+      },
+      "index_perp": null,
+      "fear_greed": {
+        "score": 55.5,
+        "label": "중립",
+        "available_count": 3,
+        "component_count": 5,
+        "components": [
+          {
+            "key": "vix",
+            "score": 78.9
+          }
+        ],
+        "blank_reason": null
+      },
+      "usdkrw": 1350.5,
+      "usdkrw_blank_reason": null,
+      "source": "binance+hyperliquid+yahoo+kis",
+      "fetched_at_utc": "2026-09-23T02:58:10+00:00",
+      "as_of": "2026-09-23T02:58:10+00:00",
+      "blank_reason": null
+    },
+    "tokenized_markets": {
+      "schema": "tokenized_markets.v1",
+      "status": "OBSERVED",
+      "as_of": "2026-09-23T02:58:30+00:00",
+      "source": "Bybit public market API",
+      "rows": [
+        {
+          "source_type": "BYBIT_TRADFI_PERP",
+          "symbol": "SAMSUNGUSDT",
+          "display_name": "Samsung perp",
+          "product_kind": "EQUITY_PERPETUAL",
+          "shareholder_rights": false,
+          "underlying_market": "KR",
+          "last_price": 52.1,
+          "mark_price": 52.0,
+          "underlying_equivalent_price": 70600.0,
+          "change_24h_pct": 0.8,
+          "quote_coin": "USDT",
+          "status": "OBSERVED",
+          "fetched_at_utc": "2026-09-23T02:58:30+00:00",
+          "disclaimer": "주주권 없음"
+        },
+        {
+          "source_type": "BYBIT_TRADFI_PERP",
+          "symbol": "AAPLUSDT",
+          "display_name": "Apple perp",
+          "product_kind": "EQUITY_PERPETUAL",
+          "underlying_market": "US",
+          "last_price": 231.0,
+          "status": "OBSERVED",
+          "fetched_at_utc": "2026-09-23T02:58:30+00:00"
+        },
+        {
+          "source_type": "BYBIT_XSTOCK_SPOT",
+          "symbol": "AAPLXUSDT",
+          "display_name": "Apple xStock",
+          "product_kind": "BACKED_EQUITY_TOKEN_SPOT",
+          "underlying_market": "US",
+          "last_price": 230.8,
+          "status": "OBSERVED",
+          "fetched_at_utc": "2026-09-23T02:58:30+00:00",
+          "disclaimer": "담보 토큰"
+        }
+      ],
+      "counts": {
+        "BYBIT_XSTOCK_SPOT": 1,
+        "BYBIT_TRADFI_PERP": 2
+      },
+      "errors": [],
+      "blank_reason": null
+    },
+    "external_position_consensus": {
+      "schema": "external_position_consensus.v1",
+      "status": "OBSERVED",
+      "as_of": "2026-09-23T02:57:00+00:00",
+      "source": "Hyperliquid public leaderboard + xyz clearinghouseState",
+      "source_type": "HL_HIP3_PERP",
+      "rows": [
+        {
+          "symbol": "AAPL",
+          "status": "OBSERVED",
+          "wallet_count": 4,
+          "net_side": "LONG",
+          "top_positions": [
+            {
+              "wallet": "0xabc",
+              "size": 10
+            }
+          ],
+          "recent_trades": [
+            {
+              "side": "BUY"
+            }
+          ],
+          "disclaimer": "주식 연동 perp 포지션 프록시",
+          "blank_reason": null
+        }
+      ],
+      "registered_symbols": [
+        "AAPL",
+        "005930"
+      ],
+      "unmapped_symbols": [
+        "005930"
+      ],
+      "attempted_wallets": 20,
+      "successful_wallets": 18,
+      "errors": [],
+      "blank_reason": null,
+      "disclaimer": "주식 연동 perp 포지션 프록시이며 원주 주주 거래가 아닙니다."
+    },
+    "job_facts": {
+      "schema": "desk_job_facts.v1",
+      "mode": "shadow",
+      "env": "prod",
+      "order_capability": {
+        "status": "DISABLED",
+        "reason": "SHADOW_READ_ONLY"
+      },
+      "state_dir_resolved": "{state_dir}",
+      "observe_dir_resolved": "{observe_dir}",
+      "ledger_dir_resolved": "{ledger_dir}",
+      "cwd": "{root}",
+      "state_dir_exists": true,
+      "entrypoint": "desk_sections.py"
+    }
+  }
+}

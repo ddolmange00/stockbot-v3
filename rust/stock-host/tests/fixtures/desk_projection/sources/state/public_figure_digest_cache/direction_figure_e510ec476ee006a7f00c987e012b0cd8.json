@@ -1,0 +1,21 @@
+{
+  "schema_version": "semantic_direction.v1",
+  "basis_label": "AI 분류 — 매매 판단 아님",
+  "input_fingerprint": "6631a4c286d96a3a",
+  "input_basis": "TITLE+EXCERPT",
+  "created_at_utc": "2026-09-27T05:35:09.319312+00:00",
+  "status": "UNDECIDED",
+  "label": null,
+  "confidence": 0.2865,
+  "probabilities": {
+    "dovish": 0.0853,
+    "hawkish": 0.0124,
+    "neutral": 0.1755,
+    "mixed": 0.4292,
+    "not_applicable": 0.2974
+  },
+  "threshold": 0.7,
+  "model": "laya:multilingual",
+  "reason": "확신도 0.29 < 기준 0.70 — 판단 보류",
+  "label_ko": "판단 보류"
+}

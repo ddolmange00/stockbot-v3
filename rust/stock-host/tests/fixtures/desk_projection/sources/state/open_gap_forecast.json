@@ -1,0 +1,30 @@
+{
+  "schema": "open_gap_forecast.v1",
+  "status": "OBSERVED",
+  "as_of": "2026-09-22T23:30:00+00:00",
+  "authority": "TRADE",
+  "forecast_pct": 0.42,
+  "interval_low": -0.3,
+  "interval_high": "1.1",
+  "prob_gap_up": 0.61,
+  "inputs_used": {
+    "es": {
+      "return_pct": 0.5,
+      "age_s": 30,
+      "quality": "OK",
+      "weight": 0.4,
+      "junk": 1
+    },
+    "bad": 3
+  },
+  "excluded_inputs": {
+    "vix": "STALE",
+    "x": 2
+  },
+  "training_end_session": "2026-09-19",
+  "n_train": 240,
+  "walk_forward_mae": 0.31,
+  "direction_hit_rate": 0.58,
+  "model_version": "ogf.v1",
+  "blank_reason": null
+}

@@ -1,0 +1,102 @@
+{
+  "schema_version": "public_figure_reaction.v1",
+  "post_id": "12a7b5385cdb056cc72568326ef7136c0ec3acefa9b24c3269178c57a2593997",
+  "published_at_utc": "2026-08-25T18:00:00Z",
+  "policy_version": "figure-reaction.v1",
+  "intraday": {
+    "status": "OBSERVED",
+    "captured_at_utc": "2026-08-27T04:46:22Z",
+    "axes": {
+      "US2Y": {
+        "label_ko": "미국 2년물",
+        "points": {
+          "5": -0.0,
+          "30": -0.0076
+        },
+        "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+        "baseline_close": 103.0078125,
+        "baseline_bar_end_epoch": 1787680800,
+        "point_bar_end_epochs": {
+          "5": 1787681100,
+          "30": 1787682600
+        }
+      },
+      "DXY": {
+        "label_ko": "달러지수",
+        "points": {
+          "5": 0.0111,
+          "30": -0.001
+        },
+        "basis": "달러지수 %변화",
+        "baseline_close": 98.9209976196289,
+        "baseline_bar_end_epoch": 1787680800,
+        "point_bar_end_epochs": {
+          "5": 1787681100,
+          "30": 1787682600
+        }
+      },
+      "NQ": {
+        "label_ko": "나스닥",
+        "points": {
+          "5": -0.0778,
+          "30": -0.024
+        },
+        "basis": "나스닥100 선물 %변화",
+        "baseline_close": 29226.75,
+        "baseline_bar_end_epoch": 1787680800,
+        "point_bar_end_epochs": {
+          "5": 1787681100,
+          "30": 1787682600
+        }
+      },
+      "USDKRW": {
+        "label_ko": "원/달러",
+        "points": {
+          "5": -0.0043,
+          "30": -0.0072
+        },
+        "basis": "원/달러 환율 %변화(상승=원화 약세)",
+        "baseline_close": 1382.9300537109375,
+        "baseline_bar_end_epoch": 1787680800,
+        "point_bar_end_epochs": {
+          "5": 1787681100,
+          "30": 1787682600
+        }
+      }
+    },
+    "gaps": {},
+    "windows_min": [
+      5,
+      30
+    ],
+    "attempts": 0
+  },
+  "kr_next_session": {
+    "status": "OBSERVED",
+    "captured_at_utc": "2026-08-27T04:46:22Z",
+    "rows": [
+      {
+        "symbol": "005930.KS",
+        "name": "삼성전자",
+        "data_date": "2026-08-26",
+        "prior_date": "2026-08-25",
+        "prior_close": 257000.0,
+        "close": 261500.0,
+        "change_pct": 1.751
+      },
+      {
+        "symbol": "000660.KS",
+        "name": "SK하이닉스",
+        "data_date": "2026-08-26",
+        "prior_date": "2026-08-25",
+        "prior_close": 1678000.0,
+        "close": 1688000.0,
+        "change_pct": 0.5959
+      }
+    ],
+    "reason": null,
+    "basis": "발표 후 첫 완결 KRX 정규장 종가 vs 직전 정규장 종가",
+    "final": true,
+    "attempts": 0
+  }
+}

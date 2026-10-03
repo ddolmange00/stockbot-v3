@@ -1,0 +1,25 @@
+{
+  "schema_version": "public_figure_llm_digest.v1",
+  "post_id": "c9745e9d2c7152f852f84f0387b549d6375c831dc6b09fc29188a70340a9086c",
+  "source_doc_fingerprint": "2cbc9f5c12613449",
+  "model": "gemma4:12b",
+  "prompt_revision": "public_figure_digest.v1",
+  "created_at_utc": "2026-09-16T18:11:25.224152+00:00",
+  "status": "PRODUCED",
+  "digest": {
+    "summary": "이 문서는 2026년 9월 15-16일 FOMC 회의에서 발표된 경제 전망을 요약한 보도자료입니다. 연방준비위원회(Federal Reserve Board)와 연방공개시장위원회(FOMC) 참여자들이 예측한 경제 지표에 대한 표와 차트가 포함되어 있음을 알립니다.",
+    "key_points": [
+      {
+        "topic": "기타",
+        "point": "2026년 9월 16일 오후 2시(EDT)에 9월 15-16일 FOMC 회의의 경제 전망을 발표함."
+      },
+      {
+        "topic": "기타",
+        "point": "첨부된 표와 차트는 FOMC 참여자들이 회의와 병행하여 작성한 경제 전망을 요약함."
+      }
+    ],
+    "stance": "판단 불가",
+    "stance_evidence": "제공된 원문은 경제 전망 수치나 구체적인 정책 방향을 포함하지 않은 채, 발표된 자료의 존재와 매체 문의처만을 안내하는 보도자료의 도입부이므로 정책적 성향을 판단할 수 없음."
+  },
+  "reject_reason": null
+}

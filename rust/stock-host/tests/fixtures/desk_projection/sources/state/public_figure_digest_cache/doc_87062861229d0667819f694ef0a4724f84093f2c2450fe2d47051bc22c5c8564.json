@@ -1,0 +1,16 @@
+{
+  "schema_version": "public_figure_doc.v2",
+  "post_id": "87062861229d0667819f694ef0a4724f84093f2c2450fe2d47051bc22c5c8564",
+  "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260819a.htm",
+  "followed_url": "https://www.federalreserve.gov/monetarypolicy/fomcminutes20260729.htm",
+  "followup_resolution": "UNIQUE_CANDIDATE",
+  "followup_candidate_count": 1,
+  "status": "FETCHED",
+  "reject_reason": null,
+  "fetched_at_utc": "2026-08-27T04:43:58.050680+00:00",
+  "text": "﻿\r\n\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n The Fed - Monetary Policy: \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n\r\n \r\n \r\n \r\n Skip to main content\nAn official website of the United State",
+  "text_sha256": "045a489e47986bc692484e78950136e13dc42b25e56a2d1595d8560f60fb1b37",
+  "raw_bytes": 120417,
+  "text_total_chars": 48290,
+  "text_truncated": true
+}

@@ -8,15 +8,10 @@ import os
 import re
 import sqlite3
 import sys
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from stockbot.analysis.external_context_features import (
-    read_us_watchlist_symbols,
-    us_context_roots,
-)
 from stockbot.analysis.macro_interpretation import (
     interpret_macro_release,
     usable_consensus,
@@ -62,6 +57,9 @@ from stockbot.shared.utils.time_utils import (
     utc_now,
 )
 from stockbot.surface.desk_sections.common import _finite
+from stockbot.surface.desk_sections.live_axes import (  # noqa: F401 — moved (collection input)
+    _ownership_registration_rows,
+)
 
 log = get_logger(__name__)
 
@@ -453,61 +451,13 @@ def build_briefing_session_section(
     }
 
 
-def _ownership_registration_rows(
-    kr_rows: Sequence[dict[str, Any]],
-    state_dir: Path,
-    *,
-    kr_error: object = None,
-) -> tuple[list[dict[str, Any]], str | None]:
-    """KR 표면 + US 활성 관심종목을 ownership 관측 등록집합으로 합친다.
-
-    US 원장은 공용 ``WatchlistCurationStore`` 판독 경로를 재사용한다. 파일 부재는 아직 US 관심종목이
-    없는 정상 상태지만, 손상은 빈 등록집합으로 숨기지 않고 호출자가 ``PARTIAL`` 로 각인할 오류다.
-    """
-    rows: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for source in kr_rows:
-        if not isinstance(source, dict):
-            continue
-        symbol = str(source.get("symbol") or "").strip().upper()
-        if not symbol:
-            continue
-        market = str(source.get("market") or "KR").strip().upper()
-        identity = (market, symbol)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        rows.append({**source, "symbol": symbol, "market": market})
-
-    roots = us_context_roots(state_dir)
-    if roots is None:  # ``state_dir`` 가 필수인 현재 호출에서는 방어 분기다.
-        return rows, None
-    symbols, note = read_us_watchlist_symbols(roots)
-    for symbol in sorted(symbols):
-        normalized = str(symbol or "").strip().upper()
-        identity = ("US", normalized)
-        if not normalized or identity in seen:
-            continue
-        seen.add(identity)
-        rows.append({
-            "symbol": normalized,
-            "name": normalized,
-            "market": "US",
-            "registration_source": "US_WATCHLIST",
-        })
-    errors = [str(kr_error)[:300]] if kr_error else []
-    if note and note.startswith("UNREADABLE:"):
-        errors.append(f"US 워치리스트 손상: {note}"[:300])
-    error = " | ".join(errors)[:300] or None
-    return rows, error
-
-
-def _read_kr_macro_calendar(state_dir: Path) -> dict[str, Any]:
+def _read_kr_macro_calendar(state_dir: Path, now: datetime | None = None) -> dict[str, Any]:
     """W4-P0b KR 경제지표 발표 캘린더(mods.go.kr 일 캐시) 소축 투영 — 표시 전용·출처표시 동봉.
-    캐시 부재 = 수집 OFF(KOGL 유형 미확인) 사유가 그대로 나간다(발표 없음으로 위장 금지)."""
+    캐시 부재 = 수집 OFF(KOGL 유형 미확인) 사유가 그대로 나간다(발표 없음으로 위장 금지).
+    ``now`` = 45일 창의 기준 시각(``None`` = 벽시계)."""
     from stockbot.markets.kr.sources.kr_macro_calendar import load_kr_macro_upcoming
 
-    return load_kr_macro_upcoming(state_dir, days=45, limit=12)
+    return load_kr_macro_upcoming(state_dir, now=now, days=45, limit=12)
 
 
 def _read_kr_earnings(state_dir: Path) -> dict[str, Any]:
@@ -1157,6 +1107,7 @@ def _figure_digest_projection(cache_dir: Path, post_id: str) -> dict[str, Any]:
 
 def _figure_reaction_projection(
     cache_dir: Path, post_id: str, category: object, published_at_utc: object,
+    now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """확인 자산 반응 관측 + 결정적 우호/부담 판정(read-time — 정책 갱신이 즉시 반영)."""
     axes, _want_kr = watch_axis_plan(category)
@@ -1175,7 +1126,7 @@ def _figure_reaction_projection(
         # 검수 S3-1: 수집 자격 창(60일) 밖 post 를 "관측 대기"로 표기하면 영원한 거짓 대기다.
         published = _parse_utc_instant(published_at_utc)
         if published is not None and (
-            datetime.now(UTC) - published
+            (now or datetime.now(UTC)) - published
         ) > timedelta(days=REACTION_ELIGIBLE_DAYS):
             return {
                 "confirmation": "NOT_COLLECTED",
@@ -1188,7 +1139,7 @@ def _figure_reaction_projection(
     return interpret_post_reactions(category, record)
 
 
-def _read_public_figure_posts(state_dir: Path) -> dict[str, Any]:
+def _read_public_figure_posts(state_dir: Path, now: datetime | None = None) -> dict[str, Any]:
     path = state_dir / PUBLIC_FIGURE_STORE_FILENAME
     if not path.exists():
         return {
@@ -1226,7 +1177,7 @@ def _read_public_figure_posts(state_dir: Path) -> dict[str, Any]:
                 original_digest = _figure_digest_projection(cache_dir, post_id)
                 reaction_reading = _figure_reaction_projection(
                     cache_dir, post_id, interpretation.get("category"),
-                    source.get("published_at_utc"),
+                    source.get("published_at_utc"), now,
                 )
             rows.append({
                 "post_id": post_id,

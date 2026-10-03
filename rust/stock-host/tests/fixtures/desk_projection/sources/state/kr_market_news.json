@@ -1,0 +1,31 @@
+{
+  "schema": "kr_market_news.v1",
+  "status": "OK",
+  "generated_at_utc": "2026-09-23T02:54:03.120845+00:00",
+  "source": "Naver News Search API",
+  "failed_topics": [
+    "FX",
+    3
+  ],
+  "rows": [
+    {
+      "market": "KR",
+      "topic": "KOSPI",
+      "title": "합성 국장 뉴스 1",
+      "url": "https://example.com/kr/1",
+      "published_at": "2026-09-23T11:44:00+09:00",
+      "source": "Naver News Search",
+      "extra": 1
+    },
+    {
+      "market": "KR",
+      "topic": "FX",
+      "title": "합성 국장 뉴스 2",
+      "url": null,
+      "published_at": null
+    },
+    {
+      "title": 5
+    }
+  ]
+}

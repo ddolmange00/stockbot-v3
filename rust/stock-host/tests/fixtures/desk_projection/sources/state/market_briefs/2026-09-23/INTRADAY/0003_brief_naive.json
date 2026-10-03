@@ -1,0 +1,653 @@
+{
+  "schema_version": "market_brief.v1",
+  "briefing_id": "brief_naive",
+  "kind": "INTRADAY",
+  "market": "KR",
+  "session_date": "2026-09-23",
+  "sequence": 3,
+  "data_cutoff": "2026-09-23T02:45:00",
+  "source_snapshot_ids": [
+    "surface:synthetic",
+    "candidate:kr-run-1"
+  ],
+  "previous_brief_id": "brief_20260923_intraday_1",
+  "supersedes_brief_id": "brief_20260923_intraday_1",
+  "sections": [
+    {
+      "name": "breadth",
+      "health": "VALID",
+      "facts": [
+        {
+          "label": "market_context",
+          "value": {
+            "asof_session": "2026-09-22",
+            "advance_ratio": 0.54
+          },
+          "source_snapshot_id": "surface:synthetic"
+        }
+      ],
+      "missing_capabilities": []
+    },
+    {
+      "name": "scenario_changes",
+      "health": "VALID",
+      "facts": [
+        {
+          "label": "scenario_transition_events",
+          "value": [
+            {
+              "n": 0,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 1,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 2,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 3,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 4,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 5,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 6,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 7,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 8,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 9,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 10,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 11,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 12,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 13,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 14,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 15,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 16,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 17,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 18,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 19,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 20,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 21,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 22,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 23,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 24,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 25,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 26,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 27,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 28,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 29,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 30,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 31,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 32,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 33,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 34,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 35,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 36,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 37,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 38,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 39,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 40,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 41,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 42,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 43,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 44,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 45,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 46,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 47,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 48,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 49,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 50,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 51,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 52,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 53,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 54,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 55,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 56,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 57,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 58,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 59,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 60,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 61,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 62,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 63,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 64,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 65,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 66,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 67,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 68,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 69,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 70,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 71,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 72,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 73,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 74,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 75,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 76,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 77,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 78,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 79,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 80,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 81,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 82,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 83,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 84,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 85,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 86,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 87,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 88,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 89,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 90,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 91,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 92,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 93,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 94,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 95,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 96,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 97,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 98,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 99,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 100,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 101,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 102,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 103,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 104,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 105,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 106,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 107,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 108,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 109,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 110,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 111,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 112,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 113,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 114,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 115,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 116,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 117,
+              "symbol": "005930",
+              "event": "ARMED"
+            },
+            {
+              "n": 118,
+              "symbol": "000660",
+              "event": "ARMED"
+            },
+            {
+              "n": 119,
+              "symbol": "005930",
+              "event": "ARMED"
+            }
+          ],
+          "source_snapshot_id": "candidate:kr-run-1"
+        }
+      ],
+      "missing_capabilities": []
+    },
+    {
+      "name": "flows",
+      "health": "UNSUPPORTED",
+      "facts": [],
+      "missing_capabilities": [
+        "KR_INVESTOR_FLOW_INTRADAY"
+      ]
+    }
+  ]
+}

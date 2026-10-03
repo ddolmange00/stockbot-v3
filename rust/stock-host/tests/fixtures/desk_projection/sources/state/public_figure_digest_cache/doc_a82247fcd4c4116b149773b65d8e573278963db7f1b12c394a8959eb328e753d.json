@@ -1,0 +1,16 @@
+{
+  "schema_version": "public_figure_doc.v2",
+  "post_id": "a82247fcd4c4116b149773b65d8e573278963db7f1b12c394a8959eb328e753d",
+  "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/bcreg20260924a.htm",
+  "followed_url": null,
+  "followup_resolution": "NO_VALID_CANDIDATE",
+  "followup_candidate_count": 0,
+  "status": "FETCHED",
+  "reject_reason": null,
+  "fetched_at_utc": "2026-09-24T18:39:32.751349+00:00",
+  "text": "﻿\r\n\r\n\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n Federal Reserve Board - Federal Reserve Board requests public comment on two proposals related to establishing a regulatory framework for ",
+  "text_sha256": "6b0ac0be99c905891f1e035ec0e2883176debb63e4a025601d7e559eb4ea61ab",
+  "raw_bytes": 85580,
+  "text_total_chars": 10823,
+  "text_truncated": false
+}

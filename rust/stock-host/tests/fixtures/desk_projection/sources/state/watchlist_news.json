@@ -1,0 +1,85 @@
+{
+  "schema": "watchlist_news.v1",
+  "status": "OK",
+  "generated_at_utc": "2026-09-23T02:54:03.120845+00:00",
+  "source": "Naver News Search API + Finnhub company-news",
+  "symbol_count": 3,
+  "failed_symbols": 0,
+  "rows": [
+    {
+      "symbol": "005930",
+      "name": "삼성전자",
+      "market": "KR",
+      "status": "OK",
+      "error": null,
+      "fetched_at_utc": "2026-09-23T02:30:03+00:00",
+      "last_attempt_at_utc": "x",
+      "items": [
+        {
+          "title": "합성 기사 0",
+          "url": "https://example.com/w/0",
+          "published_at": "2026-09-23T10:00:00+09:00",
+          "source": "Naver",
+          "x": 1
+        },
+        {
+          "title": "합성 기사 1",
+          "url": "https://example.com/w/1",
+          "published_at": "2026-09-23T10:00:00+09:00",
+          "source": "Naver",
+          "x": 1
+        },
+        {
+          "title": "합성 기사 2",
+          "url": "https://example.com/w/2",
+          "published_at": "2026-09-23T10:00:00+09:00",
+          "source": "Naver",
+          "x": 1
+        },
+        {
+          "title": "합성 기사 3",
+          "url": "https://example.com/w/3",
+          "published_at": "2026-09-23T10:00:00+09:00",
+          "source": "Naver",
+          "x": 1
+        },
+        {
+          "title": "합성 기사 4",
+          "url": "https://example.com/w/4",
+          "published_at": "2026-09-23T10:00:00+09:00",
+          "source": "Naver",
+          "x": 1
+        },
+        {
+          "title": "합성 기사 5",
+          "url": "https://example.com/w/5",
+          "published_at": "2026-09-23T10:00:00+09:00",
+          "source": "Naver",
+          "x": 1
+        },
+        {
+          "title": "합성 기사 6",
+          "url": "https://example.com/w/6",
+          "published_at": "2026-09-23T10:00:00+09:00",
+          "source": "Naver",
+          "x": 1
+        },
+        {
+          "title": null
+        }
+      ]
+    },
+    {
+      "symbol": "AAPL",
+      "name": "Apple",
+      "market": "US",
+      "items": [],
+      "status": "ERROR",
+      "error": "429",
+      "fetched_at_utc": null
+    },
+    {
+      "symbol": 7
+    }
+  ]
+}

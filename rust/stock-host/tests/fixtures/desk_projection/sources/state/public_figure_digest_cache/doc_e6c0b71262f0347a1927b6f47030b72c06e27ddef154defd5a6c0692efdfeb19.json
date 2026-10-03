@@ -1,0 +1,16 @@
+{
+  "schema_version": "public_figure_doc.v2",
+  "post_id": "e6c0b71262f0347a1927b6f47030b72c06e27ddef154defd5a6c0692efdfeb19",
+  "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/bcreg20260910a.htm",
+  "followed_url": null,
+  "followup_resolution": "NO_VALID_CANDIDATE",
+  "followup_candidate_count": 0,
+  "status": "FETCHED",
+  "reject_reason": null,
+  "fetched_at_utc": "2026-09-10T20:05:08.948724+00:00",
+  "text": "﻿\r\n\r\n\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n Federal Reserve Board - Agencies reduce regulatory burden for community banks, increase eligibility for 18-month exam cycle\r\n \r\n \r\n \r\n \r\n ",
+  "text_sha256": "6c1e6292855a7b517a83ca6977eba86be963b087bdbeff15802efcff97896dfe",
+  "raw_bytes": 85092,
+  "text_total_chars": 10648,
+  "text_truncated": false
+}

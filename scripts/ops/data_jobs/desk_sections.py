@@ -1,24 +1,25 @@
 #!/usr/bin/env python3
-"""Desk market data + desk sections — one run (replaces ``surface_refresh``).
+"""Desk market data + desk observations — one run (the desk's Python collector).
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\desk_sections.py
         [--env-file env\\trade.env] [--no-market-data] [--no-network]
 
-What one run does:
+What one run does (collection only — the Rust desk projects the screen sections itself,
+``stock-host`` ``legacy_import::desk_projection``):
 
 1. ``refresh_desk_market_data`` — unchanged: every desk market-data axis whose cadence lease is
-   due (``desk_source_health.sqlite3``), so a run every two minutes calls a provider only when
-   its own cadence is due; a failed axis is recorded there and never stops step 2.
-2. ``run_desk_sections`` — recomputes the sections the Rust desk reads whose producer is alive
-   and rewrites only the rows that changed in ``data/observe/desk_sections.sqlite``
-   (``stockbot/surface/desk_sections``). Network axes are fetched only when their TTL is due —
-   during their market's session at the axis TTL (60-900 s), outside it every 30 minutes.
+   due (``desk_source_health.sqlite3``) writes its durable file/store under ``data/state``; a
+   failed axis is recorded there and never stops step 2.
+2. ``run_desk_collect`` — fetches the network axes whose TTL is due (during their market's
+   session at the axis TTL, 60-900 s; outside it every 30 minutes) and publishes them, the job's
+   own facts (mode, order-gate verdict, resolved roots) and the XKRX holiday table as
+   ``observation`` rows of ``data/observe/desk_sections.sqlite`` (``desk_sections.v2``), rewriting
+   only the rows that changed, and moves the store's heartbeat.
 
-What it no longer does: rebuild the 143 MB ``surface_snapshot.json`` and its desk projection
-(46 sections, most read by no one since the legacy dashboard retired). The sections whose
-producer is retired are seeded once from that last export (``desk_sections_seed.py``).
+The sections whose producer is retired are seeded once from the last legacy export
+(``desk_sections_seed.py``).
 
-Exit: 0 = published, or a run is already in progress · 2 = the section build failed (the
+Exit: 0 = published, or a run is already in progress · 2 = the collection failed (the
 market-data axes' own failures are only logged — the desk shows them per source) · 5 = fenced.
 """
 from __future__ import annotations
@@ -48,7 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-market-data",
         action="store_true",
-        help="skip step 1 (re-project the sections from what is already on disk)",
+        help="skip step 1 (publish only the observations; the durable files stay as they are)",
     )
     parser.add_argument(
         "--no-network",
@@ -65,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     from stockbot.analysis.refresh_desk_market_data import refresh_desk_market_data
     from stockbot.markets.kr.sources.kr_earnings_calendar import symbols_from_latest_candidates
     from stockbot.shared.paths import candidates_dir, resolve_observe_dir, resolve_state_dir
-    from stockbot.surface.desk_sections.build import run_desk_sections
+    from stockbot.surface.desk_sections.build import run_desk_collect
     from stockbot.surface.desk_sections.store import DeskSectionStore, desk_sections_path
 
     settings, missing = producer_settings(args.env_file)
@@ -89,11 +90,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         store = DeskSectionStore(desk_sections_path(resolve_observe_dir(settings)))
         try:
-            published = run_desk_sections(
+            published = run_desk_collect(
                 settings, store=store, allow_network=not args.no_network
             )
         except Exception as exc:
-            log(f"[{JOB}] section build failed — {type(exc).__name__}")
+            log(f"[{JOB}] collection failed — {type(exc).__name__}")
             return EXIT_PROVIDER
         log(
             f"[{JOB}] revision={published.revision} changed={list(published.changed)} "

@@ -474,3 +474,44 @@ def prune(
                 continue
         output[symbol] = record
     return output
+
+
+# ── US 관심종목 원장 위치·판독(2026-10-03 이동: ``analysis.external_context_features`` → 여기) ──
+# 데스크 수집 작업(``surface/desk_sections``)이 고래 추적 등록집합을 만들 때 쓰는데, 원래 집은
+# 2,800줄짜리 외부 컨텍스트 분석 모듈이라 수집 작업이 그 그래프 전체를 끌고 왔다. 판독 규칙은
+# 이 모듈의 ``WatchlistCurationStore`` 그대로이고, 원래 이름은 그 모듈이 재수출한다.
+
+
+@dataclass(frozen=True)
+class UsContextRoots:
+    """US 4계층 루트 중 이 층이 읽는 둘(state·observe). 판독 전용 · 쓰기 없음."""
+
+    state_dir: Path
+    observe_dir: Path
+
+
+def us_context_roots(state_dir: str | Path | None) -> UsContextRoots | None:
+    """KR state 루트 **옆**의 US 루트(``<data>/us/{state,observe}``). 루트가 없으면 ``None``.
+
+    저장소 규약상 US 4계층은 KR 4계층과 같은 data 루트 아래 ``us/`` 에 있다
+    (``data/us/state`` ↔ ``data/state``). tmp 루트(테스트)에서는 파생 경로가 존재하지 않아 US
+    소스가 정직 skip 되므로 hermetic 하다.
+    """
+    if state_dir is None:
+        return None
+    base = Path(state_dir).parent
+    return UsContextRoots(state_dir=base / "us" / "state", observe_dir=base / "us" / "observe")
+
+
+def read_us_watchlist_symbols(roots: UsContextRoots) -> tuple[list[str], str | None]:
+    """US 관심종목 원장의 active 심볼. 판독기는 KR/US 공용 :class:`WatchlistCurationStore`."""
+    from stockbot.shared.paths import watchlist_path
+
+    path = watchlist_path(roots.state_dir)
+    if not path.exists():
+        return [], "NOT_PRESENT: US 관심종목 원장 파일이 없다"
+    try:
+        store = WatchlistCurationStore(path)
+        return list(store.active_symbols(store.load())), None
+    except WatchlistStoreError as exc:
+        return [], f"UNREADABLE: {type(exc).__name__}: {str(exc)[:120]}"

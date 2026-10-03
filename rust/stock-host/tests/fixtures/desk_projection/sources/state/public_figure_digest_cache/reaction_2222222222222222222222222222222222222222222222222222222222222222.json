@@ -1,0 +1,19 @@
+{
+  "schema_version": "public_figure_reaction.v1",
+  "post_id": "2222222222222222222222222222222222222222222222222222222222222222",
+  "intraday": {
+    "status": "UNAVAILABLE_SOURCE",
+    "reason": "yahoo 응답 없음",
+    "axes": {
+      "US2Y": {
+        "points": {
+          "30": null
+        }
+      }
+    },
+    "gaps": {
+      "DXY": "NO_BAR"
+    },
+    "captured_at_utc": "2026-09-21T19:00:00Z"
+  }
+}

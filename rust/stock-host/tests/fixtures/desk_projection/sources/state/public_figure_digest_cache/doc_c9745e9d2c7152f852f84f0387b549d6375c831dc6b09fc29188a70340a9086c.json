@@ -1,0 +1,16 @@
+{
+  "schema_version": "public_figure_doc.v2",
+  "post_id": "c9745e9d2c7152f852f84f0387b549d6375c831dc6b09fc29188a70340a9086c",
+  "source_url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260916b.htm",
+  "followed_url": null,
+  "followup_resolution": "NO_VALID_CANDIDATE",
+  "followup_candidate_count": 0,
+  "status": "FETCHED",
+  "reject_reason": null,
+  "fetched_at_utc": "2026-09-16T18:11:23.191606+00:00",
+  "text": "﻿\r\n\r\n\r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n \r\n Federal Reserve Board - Federal Reserve Board and Federal Open Market Committee release economic projections from the September 15-16 FOMC",
+  "text_sha256": "2cbc9f5c1261344957fd916b51a365cbbe88ca8c1b65da64f2280a7173f66d7d",
+  "raw_bytes": 82419,
+  "text_total_chars": 9244,
+  "text_truncated": false
+}

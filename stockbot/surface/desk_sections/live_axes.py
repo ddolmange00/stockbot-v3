@@ -32,6 +32,7 @@ from stockbot.shared.utils.time_utils import (
     utc_now,
     utc_now_iso,
 )
+from stockbot.shared.watchlist import read_us_watchlist_symbols, us_context_roots
 from stockbot.surface.desk_sections.common import _finite
 
 log = get_logger(__name__)
@@ -921,3 +922,55 @@ def _stock_whale_live(
     if use_cache:
         _stock_whale_cache.update(at_mono=now_mono, symbols=symbols, section=section)
     return section
+
+
+# ── the registration set of the consensus axis (moved from ``readers``: a collection input) ──
+
+
+def _ownership_registration_rows(
+    kr_rows: Sequence[dict[str, Any]],
+    state_dir: Path,
+    *,
+    kr_error: object = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """KR 표면 + US 활성 관심종목을 ownership 관측 등록집합으로 합친다.
+
+    US 원장은 공용 ``WatchlistCurationStore`` 판독 경로를 재사용한다. 파일 부재는 아직 US 관심종목이
+    없는 정상 상태지만, 손상은 빈 등록집합으로 숨기지 않고 호출자가 ``PARTIAL`` 로 각인할 오류다.
+    """
+    rows: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for source in kr_rows:
+        if not isinstance(source, dict):
+            continue
+        symbol = str(source.get("symbol") or "").strip().upper()
+        if not symbol:
+            continue
+        market = str(source.get("market") or "KR").strip().upper()
+        identity = (market, symbol)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        rows.append({**source, "symbol": symbol, "market": market})
+
+    roots = us_context_roots(state_dir)
+    if roots is None:  # ``state_dir`` 가 필수인 현재 호출에서는 방어 분기다.
+        return rows, None
+    symbols, note = read_us_watchlist_symbols(roots)
+    for symbol in sorted(symbols):
+        normalized = str(symbol or "").strip().upper()
+        identity = ("US", normalized)
+        if not normalized or identity in seen:
+            continue
+        seen.add(identity)
+        rows.append({
+            "symbol": normalized,
+            "name": normalized,
+            "market": "US",
+            "registration_source": "US_WATCHLIST",
+        })
+    errors = [str(kr_error)[:300]] if kr_error else []
+    if note and note.startswith("UNREADABLE:"):
+        errors.append(f"US 워치리스트 손상: {note}"[:300])
+    error = " | ".join(errors)[:300] or None
+    return rows, error

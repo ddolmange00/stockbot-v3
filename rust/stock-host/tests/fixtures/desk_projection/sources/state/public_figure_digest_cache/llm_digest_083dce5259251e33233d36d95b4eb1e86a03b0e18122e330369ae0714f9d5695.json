@@ -1,0 +1,11 @@
+{
+  "schema_version": "public_figure_llm_digest.v1",
+  "post_id": "083dce5259251e33233d36d95b4eb1e86a03b0e18122e330369ae0714f9d5695",
+  "source_doc_fingerprint": "3ab972c596a4b8fe",
+  "model": "gemma4:12b",
+  "prompt_revision": "public_figure_digest.v1",
+  "created_at_utc": "2026-09-16T18:06:04.483613+00:00",
+  "status": "REJECTED",
+  "digest": null,
+  "reject_reason": "다이제스트 폐기(요약) — 문서가 모델에게 지시하는 문구가 산출물에 섞였습니다('위 설정')"
+}

@@ -1,0 +1,65 @@
+{
+  "kst_date": "2026-10-03",
+  "generated_at_utc": "2026-10-02T15:00:54.535765+00:00",
+  "source": "DART pattern-backcast (L3) + statutory fallback (L4) — L1 KIND/L2 IR 미배선",
+  "rows": [
+    {
+      "symbol": "252990",
+      "date": "2026-11-11",
+      "basis": "pattern",
+      "estimated": true,
+      "n_samples": 12,
+      "deadline": "2026-11-14"
+    },
+    {
+      "symbol": "149950",
+      "date": "2026-11-11",
+      "basis": "pattern",
+      "estimated": true,
+      "n_samples": 11,
+      "deadline": "2026-11-14"
+    },
+    {
+      "symbol": "046890",
+      "date": "2026-11-11",
+      "basis": "pattern",
+      "estimated": true,
+      "n_samples": 17,
+      "deadline": "2026-11-14"
+    },
+    {
+      "symbol": "005690",
+      "date": "2026-11-12",
+      "basis": "pattern",
+      "estimated": true,
+      "n_samples": 7,
+      "deadline": "2026-11-14"
+    },
+    {
+      "symbol": "103590",
+      "date": "2026-11-13",
+      "basis": "pattern",
+      "estimated": true,
+      "n_samples": 6,
+      "deadline": "2026-11-14"
+    },
+    {
+      "symbol": "080220",
+      "date": "2026-11-13",
+      "basis": "pattern",
+      "estimated": true,
+      "n_samples": 6,
+      "deadline": "2026-11-14"
+    },
+    {
+      "symbol": "005930",
+      "date": "2026-10-28",
+      "basis": "statutory",
+      "estimated": false,
+      "n_samples": null,
+      "deadline": "2026-11-14",
+      "extra": "dropped"
+    },
+    "not a row"
+  ]
+}

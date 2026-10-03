@@ -105,7 +105,7 @@ def seed_from_snapshot(snapshot_path: Path, store: DeskSectionStore) -> PublishR
     if isinstance(sections.get("auto"), dict):
         sections["auto"] = _slim_auto(sections["auto"])
     return store.publish(
-        sections,
+        sections=sections,
         generated_at_utc=generated,
         surface_schema=SURFACE_SNAPSHOT_SCHEMA,
         origin=ORIGIN_LEGACY_FROZEN,
