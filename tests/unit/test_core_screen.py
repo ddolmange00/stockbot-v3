@@ -127,16 +127,6 @@ def test_scan_ranking_never_imports_the_core_screen():
     )
 
 
-def test_core_screen_never_imports_the_order_path():
-    """스크린은 표시 산출물이라 주문·리스크·러너를 구조적으로 만지지 않는다."""
-    modules = _imports_of(_REPO_ROOT / "stockbot" / "strategies" / "ranking" / "core_screen.py")
-    forbidden = [
-        m for m in modules
-        if m.startswith(("stockbot.execution", "stockbot.risk", "stockbot.app.runtime", "stockbot.app.runner"))
-    ]
-    assert not forbidden, f"core 스크린이 주문 경로를 import 했다: {forbidden}"
-
-
 # ══════════════════════════════════════════════════════════════════════════════════════
 # 12-7 모멘텀 — 날짜 앵커
 # ══════════════════════════════════════════════════════════════════════════════════════
@@ -479,3 +469,13 @@ def test_fiscal_vintage_counts_summarise_the_cross_section():
     snapshot = _build(rows)
 
     assert snapshot.fiscal_vintage_counts == {"2026Q1": 24, "2025FY": 6}
+
+
+def test_core_screen_never_imports_the_order_path():
+    """스크린은 표시 산출물이라 주문·리스크·러너를 구조적으로 만지지 않는다."""
+    modules = _imports_of(_REPO_ROOT / "stockbot" / "strategies" / "ranking" / "core_screen.py")
+    forbidden = [
+        m for m in modules
+        if m.startswith(("stockbot.execution", "stockbot.risk", "stockbot.app.runtime", "stockbot.app.runner"))
+    ]
+    assert not forbidden, f"core 스크린이 주문 경로를 import 했다: {forbidden}"

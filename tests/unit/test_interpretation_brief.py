@@ -242,23 +242,6 @@ def test_generator_exception_fail_soft(tmp_path):
     assert not (tmp_path / INTERPRETATION_FILENAME).exists()
 
 
-def test_surface_export_projects_interpretation(tmp_path):
-    from stockbot.surface import surface_export
-    (tmp_path / "interpretation_brief.json").write_text(json.dumps({
-        "market_thesis": "해석A", "us_impact_on_kr": "함의B",
-        "news_notes": [{"headline": "h", "why_matters": "w", "kr_impact": "k", "extra": "DROP"}],
-        "kr_news_notes": [{"title": "t", "implication": "i"}],
-        "caveats": "c", "model": "qwen2.5:7b", "generated_at_utc": "x", "kst_date": "2026-07-19",
-    }, ensure_ascii=False), encoding="utf-8")
-    sec = surface_export._read_interpretation(tmp_path)
-    assert sec["market_thesis"] == "해석A" and sec["news_notes"][0]["kr_impact"] == "k"
-    assert "extra" not in json.dumps(sec)
-    assert sec["blank_reason"] is None
-    # 부재 = honest blank
-    blank = surface_export._read_interpretation(tmp_path / "none")
-    assert blank["market_thesis"] is None and blank["blank_reason"]
-
-
 def test_kr_notes_bind_symbol_and_severity(tmp_path):
     obs = _write_snap(tmp_path, _snapshot())
 

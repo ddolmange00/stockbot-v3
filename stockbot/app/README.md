@@ -1,6 +1,6 @@
 # stockbot/app — 남은 Python 조립 모듈
 
-트레이드 러너·루프·US 러너·KR 스캔 러너는 Rust 서비스(`stockctl` 아래 `stock-runtime`·`stock-execd`·`stock-surface`·`stock-stream`, `rust/stock-host`)로 대체돼 삭제됐다(STR-25 S1). 여기 남은 것은 표면 export·측정·US 표시 스캔이 읽는 모듈이고, 주문·진입 권한은 없다.
+트레이드 러너·루프·US 러너·KR 스캔 러너는 Rust 서비스(`stockctl` 아래 `stock-runtime`·`stock-execd`·`stock-surface`·`stock-stream`, `rust/stock-host`)로 대체돼 삭제됐다(STR-25 S1). 구 데스크 export 가 읽던 shadow 수명주기·제어 요청·하트비트·관측 스탬프 모듈도 그 export 와 함께 삭제됐다(STR-25 S3). 여기 남은 것은 측정·US 표시 스캔이 읽는 모듈이고, 주문·진입 권한은 없다.
 
 ## 1. 진입점
 
@@ -12,13 +12,12 @@
 
 | 파일 | 역할 |
 |---|---|
-| `shadow_lifecycle.py` | 구 KR shadow 장부 판독·측정 경로(표면 export 가 읽음). 쓰기·판정 함수는 `legacy_retirement` 울타리(FENCED) |
-| `control_requests.py` · `runtime_manifest.py` · `heartbeat.py` · `availability.py` · `run_mode.py` | 표면 export 가 읽는 legacy 상태 판독(컷오버 뒤 정직 공백) |
-| `idle_policy.py` · `event_window_stamp.py` · `external_context_stamp.py` | 세션 달력·관측 스탬프 헬퍼 |
+| `idle_policy.py` | 세션 인지 시계(`kr_session_open`·`us_session_open`) — 데스크 수집기가 축 TTL 판단에 쓴다 |
+| `run_mode.py` | 모드 파티션 방화벽(`RunMode`·`resolve_partition`) — `scripts/run_retention.py` 가 구 원장 파티션을 찾는 데 쓴다 |
 
 ## 3. `scan/`
 
-`scan_orchestrator.py`(`run_scan()` 펀넬 — 측정 리플레이가 사용) · `provider_bundle.py`(provider 조립) · `scan_profile_resolver.py` · `candidate_writer.py`(candidate.v1). 구 KR 라이브 스캔의 provider 조립 `live_providers.py` 는 삭제됐다(STR-25 1-D2) — 데스크 수집 빌더는 `markets/kr/sources/desk_collectors.py`, 시세 클라이언트는 `kis_quote_feed.build_quote_client`.
+`scan_orchestrator.py`(`run_scan()` 펀넬 — 측정 리플레이가 사용) · `candidate_writer.py`(candidate.v1). 구 KR 라이브 스캔의 provider 조립 `live_providers.py` 는 삭제됐다(STR-25 1-D2) — 데스크 수집 빌더는 `markets/kr/sources/desk_collectors.py`, 시세 클라이언트는 `kis_quote_feed.build_quote_client`.
 
 ## 4. 계약
 

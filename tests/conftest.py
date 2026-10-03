@@ -501,45 +501,6 @@ def _guard_live_ollama_calls():
 
 
 # ---------------------------------------------------------------------------
-# KR trading-day calendar isolation (hermetic order-loop integration tests)
-# ---------------------------------------------------------------------------
-
-# Modules that exercise KrTradingCalendar's OWN fetch/query path against a stub client
-# (they assert ``client.calls`` and real open/closed verdicts), so they MUST keep the real
-# ``_fetch_window``. Every other module gets the hermetic no-op below.
-_CALENDAR_FETCH_TEST_MODULES = frozenset({"test_holiday_calendar"})
-
-
-@pytest.fixture(autouse=True)
-def _hermetic_kr_trading_calendar(request, monkeypatch):
-    """Stop ``KrTradingCalendar`` from calling the KIS holiday endpoint in tests.
-
-    ``build_order_runtime`` unconditionally wires a live ``KrTradingCalendar`` onto the order
-    runtime, and the assess phase calls ``is_open_day`` every tick. The KIS holiday TR (CTCA0903R)
-    is never mocked in the order-loop integration tests, so that call 404s through the httpx
-    ``MockTransport`` and the calendar falls back to honest-``None`` — coupling every one of those
-    tests to the real wall clock (the fail memo keys off ``utc_now``) and emitting a warning on each
-    test. That made the entry path date/network-dependent and let environment failures mask real
-    regressions.
-
-    This neutralises the single network chokepoint (``_fetch_window``) so ``is_open_day`` /
-    ``open_days_between`` return ``None`` deterministically — **byte-identical to the production
-    honest-None fallback** (an empty ``_open_by_date`` is exactly what the 404 path already leaves)
-    — with no network and no clock dependence. Production code is untouched; only the test-time
-    fetch is stubbed. Modules that test the calendar's own fetch are excluded.
-    """
-    if request.module.__name__.rsplit(".", 1)[-1] in _CALENDAR_FETCH_TEST_MODULES:
-        return
-    from stockbot.shared.kis import holiday_calendar as _holiday_calendar
-
-    monkeypatch.setattr(
-        _holiday_calendar.KrTradingCalendar,
-        "_fetch_window",
-        lambda self, base_yyyymmdd: None,
-    )
-
-
-# ---------------------------------------------------------------------------
 # Sample candidate fixture (matches data/observe/candidates/sample_US_PREMARKET_*.json)
 # ---------------------------------------------------------------------------
 

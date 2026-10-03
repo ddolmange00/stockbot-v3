@@ -16,13 +16,10 @@ pyramid_count < pyramid_max_adds. add_qty = max(1, floor(직전 leg x ratio)).
 """
 from __future__ import annotations
 
-import json
 import math
-from datetime import UTC, datetime
 
 import pytest
 
-from stockbot.app.runtime.shadow_lifecycle import ShadowBook, make_position_key
 from stockbot.position.models import (
     ManageContext,
     ManageParams,
@@ -33,15 +30,8 @@ from stockbot.position.models import (
 )
 from stockbot.position.position_manager import PositionManager
 from stockbot.position.stop_manager import pyramid_new_stop
-from stockbot.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from stockbot.shared.contracts.feed_models import PriceSnapshot
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
-from ._shadow_keys import _pos as _shadow_pos
 
 _RUN = "run-s0d-m4"
 _SYM = "005930"
@@ -458,129 +448,6 @@ def test_giveback_preempts_pyramid_at_same_tick():
     pos = _tp1_locked_pos(qty_open=60, current_stop=90.0, high_water_price=120.0)
     res = PositionManager(_params()).manage(pos, _tick(105.0))
     assert res.action is PositionAction.FULL_EXIT and res.reason == "giveback"
-
-
-# --------------------------------------------------------------------------- #
-# shadow 집행 (ShadowBook.consider_manage)
-# --------------------------------------------------------------------------- #
-
-_TS = "2026-06-26T01:00:00+00:00"
-_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
-_RUN_ID = "counterfactual-20260626010000-ab12"
-
-
-def _cand(symbol: str = "005930") -> CandidateItem:
-    return CandidateItem(
-        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("SWING_BREAKOUT",),
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=90000.0),
-        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
-        market_cap_krw=5.0e11,
-        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=90000.0,
-    )
-
-
-def _snap(price: float, symbol: str = "005930") -> PriceSnapshot:
-    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price)
-
-
-def _book(tmp_path, **kw) -> ShadowBook:
-    kw.setdefault("apply_slippage", False)  # 관측가 그대로 = 결정론
-    kw.setdefault("manage_params", _params())
-    return ShadowBook(tmp_path, run_id=_RUN_ID, **kw)
-
-
-def _events(tmp_path) -> list[dict]:
-    from stockbot.learning.exit_attribution import trade_event_partition_paths
-    out: list[dict] = []
-    for path in trade_event_partition_paths(tmp_path):
-        out += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    return out
-
-
-def test_shadow_executes_pyramid_add(tmp_path):
-    book = _book(tmp_path)
-    # 진입 72000, stop 70000 -> R = 2000. TP1 74000, TP2 76000, tp1_fraction 0.4.
-    assert book.consider_entry(_cand(), _snap(72000.0), would_trigger=True, now=_NOW) is True
-    # tick 1: 74000 = TP1 -> 부분익절 + breakeven 상향 -> TP1_LOCKED. high_water 74000.
-    book.consider_manage(_SYM, _snap(74000.0), now=_NOW)
-    pos_tp1 = _shadow_pos(book, _SYM).position
-    assert pos_tp1.state is PositionState.TP1_LOCKED
-    q0 = pos_tp1.qty_open  # TP1 후 잔량
-    pos0 = pos_tp1
-    # tick 2: 75000 = 신고가(>74000)·MFE=(75000-72000)/2000=1.5R>=1.0·TP2(76000) 미도달 -> ADD.
-    book.consider_manage(_SYM, _snap(75000.0), now=_NOW)
-    pos1 = _shadow_pos(book, _SYM).position
-    assert pos1.pyramid_count == 1
-    assert pos1.qty_added_total == pos1.last_add_qty > 0
-    assert pos1.qty_open == q0 + pos1.qty_added_total
-    assert pos1.qty_initial == 50  # 원 진입 수량 동결(TP1 부분익절·add 에도 불변)
-    assert pos1.total_1r_frozen == 50 * (72000.0 - 70000.0)  # 첫 add 시 원 진입 파생값 동결
-    # 총-1R 불변: 신규 qty x (신규평단 - 신규스탑) <= 최초 1R.
-    total_1r = pos1.total_1r_krw
-    assert pos1.qty_open * (pos1.entry_price - pos1.current_stop) <= total_1r + 1e-6
-    assert pos1.current_stop >= pos0.current_stop  # raise-only
-    # add leg 이 FILL(불타기 1급 메타 is_pyramid)로 emit — M1 #12t: 구 ad-hoc "pyramid" 키 → "is_pyramid".
-    fills = [e for e in _events(tmp_path)
-             if e["event_type"] == "FILL" and e.get("payload", {}).get("is_pyramid") is True]
-    assert len(fills) == 1
-    assert fills[0]["payload"]["pyramid_count"] == 1
-
-
-def test_shadow_pyramid_gross_cap_blocks_add(tmp_path):
-    # gross exposure cap 을 극단으로 낮춰 add notional 이 초과 -> no-ADD(포지션 무변경). equity 기반 게이트는
-    # nominal equity 필요 -> sizing_params 주입으로 활성(_entry_risk_gate_blocked). ATR sizer 진입경로를
-    # 우회하려 이미-보유 포지션을 직접 book 에 주입하고 add 만 gate 로 차단됨을 격리한다.
-    from stockbot.app.runtime.shadow_lifecycle import ShadowPosition
-    from stockbot.shared.quant.risk_sizer import SizingParams
-    book = ShadowBook(
-        tmp_path, run_id=_RUN_ID, apply_slippage=False, manage_params=_params(),
-        sizing_params=SizingParams(), max_gross_exposure_pct=0.0001,
-    )
-    pos = Position(
-        run_id=_RUN_ID, symbol=_SYM, entry_price=72000.0, initial_stop=72000.0 - 2000.0,
-        per_share_risk=2000.0, qty_initial=30, qty_open=30, current_stop=72000.0,
-        high_water_price=74000.0, state=PositionState.TP1_LOCKED, strategy_id="S04_swing_breakout",
-    )
-    book.positions[make_position_key(_SYM, "S04_swing_breakout")] = ShadowPosition(
-        position=pos, trade_id="t1", entry_decision_ts=_TS)
-    book.consider_manage(_SYM, _snap(75000.0), now=_NOW)  # ADD 후보이나 gross cap(0.0001%) 초과
-    pos1 = _shadow_pos(book, _SYM).position
-    assert pos1.pyramid_count == 0  # cap 초과로 add 안 됨
-    assert pos1.qty_open == 30
-
-
-def test_shadow_pyramid_persist_roundtrip(tmp_path):
-    book = _book(tmp_path)
-    book.consider_entry(_cand(), _snap(72000.0), would_trigger=True, now=_NOW)
-    book.consider_manage(_SYM, _snap(74000.0), now=_NOW)  # TP1 -> TP1_LOCKED
-    book.consider_manage(_SYM, _snap(75000.0), now=_NOW)  # ADD
-    pos1 = _shadow_pos(book, _SYM).position
-    assert pos1.pyramid_count == 1
-    # 재시작: 같은 log_dir 로 새 ShadowBook -> _restore 가 shadow_book.json 복원.
-    book2 = _book(tmp_path)
-    restored = _shadow_pos(book2, _SYM).position
-    assert restored.pyramid_count == pos1.pyramid_count
-    assert restored.qty_added_total == pos1.qty_added_total
-    assert restored.last_add_qty == pos1.last_add_qty
-    assert restored.total_1r_frozen == pos1.total_1r_frozen
-    assert restored.qty_open == pos1.qty_open
-    assert restored.entry_price == pos1.entry_price
-    assert restored.current_stop == pos1.current_stop
-
-
-def test_deserialize_old_book_without_pyramid_fields_graceful(tmp_path):
-    # 구 파일(피라미딩 키 부재) -> 0/None 폴백 = 비피라미딩 포지션과 동일.
-    d = {
-        "run_id": _RUN, "symbol": _SYM, "entry_price": 100.0, "initial_stop": 90.0,
-        "per_share_risk": 10.0, "qty_initial": 100, "qty_open": 100, "current_stop": 90.0,
-        "high_water_price": 100.0, "state": "initial_risk", "strategy_id": "S04_swing_breakout",
-    }
-    pos = ShadowBook._deserialize_position(d)
-    assert pos.qty_added_total == 0 and pos.pyramid_count == 0 and pos.last_add_qty == 0
-    assert pos.total_1r_frozen is None
 
 
 # --------------------------------------------------------------------------- #

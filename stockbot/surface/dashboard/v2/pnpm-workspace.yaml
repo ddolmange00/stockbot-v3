@@ -1,4 +1,0 @@
-allowBuilds:
-  # 사용 통계 전송 postinstall 스크립트 — 실행하지 않는다(false).
-  # 값이 플레이스홀더 문자열이면 pnpm 이 ERR_PNPM_IGNORED_BUILDS 로 모든 스크립트 실행을 막는다.
-  '@vaadin/vaadin-usage-statistics': false

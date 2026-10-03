@@ -51,45 +51,22 @@ def test_durable_cutover_cannot_fallback_when_environment_selects_python(marker,
 
 
 def test_cutover_latch_survives_the_selector_being_removed(tmp_path):
-    """A writer built before cutover refuses after it, and removing the selector cannot revive it."""
+    """Once Rust is selected, removing the selector cannot revive legacy authority (either boundary)."""
     result = run('''
 import os
-from pathlib import Path
-from stockbot.risk.kill_switch import KillSwitch
-from stockbot.shared.legacy_retirement import LegacyAuthorityRetired, require_legacy_authority
-kill = KillSwitch(Path("kill_switch.json"))
+from stockbot.shared.legacy_retirement import (
+    LegacyAuthorityRetired, require_legacy_authority, require_legacy_authority_for_protective_write,
+)
+require_legacy_authority()  # python-legacy: still allowed before the cutover
 os.environ["STOCKBOT_TRADING_AUTHORITY"] = "rust"
-for check in (lambda: kill.activate("fixture"), require_legacy_authority):
+for check in (require_legacy_authority, require_legacy_authority_for_protective_write):
     try: check()
     except LegacyAuthorityRetired: pass
     else: raise AssertionError("cached authority revived")
     os.environ.pop("STOCKBOT_TRADING_AUTHORITY", None)
-assert not Path("kill_switch.json").exists()
 ''', tmp_path, mode="python-legacy")
     assert result.returncode == 0, result.stderr
-
-
-def test_cached_kill_and_position_writer_refuse_before_io(tmp_path):
-    result = run('''
-import os
-from pathlib import Path
-from stockbot.risk.kill_switch import KillSwitch, read_active
-from stockbot.position.position_store import RuntimeStateStore, RuntimeState
-from stockbot.shared.legacy_retirement import LegacyAuthorityRetired, read_legacy_kill
-path = Path("kill_switch.json")
-kill = KillSwitch(path)
-store = RuntimeStateStore(Path.cwd())
-os.environ["STOCKBOT_TRADING_AUTHORITY"] = "rust"
-for action in (kill.deactivate, lambda: kill.activate("fixture"),
-               lambda: read_active(path), lambda: store.save(RuntimeState.empty())):
-    try: action()
-    except LegacyAuthorityRetired: pass
-    else: raise AssertionError("old authority still active")
-view = read_legacy_kill(path)
-assert view.legacy_only and not view.runtime_authority
-assert not path.exists() and not store.path.exists()
-''', tmp_path, mode="python-legacy")
-    assert result.returncode == 0, result.stderr
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_settings_cannot_select_rust_then_restore_python(tmp_path):
@@ -110,11 +87,7 @@ def test_allowed_data_research_and_legacy_compatibility_imports(tmp_path):
 import stockbot.shared.quant.risk_metrics
 import stockbot.market_data.bar_integrity
 import stockbot.shared.kis.client
-import stockbot.position.position_store
-import stockbot.risk.kill_switch
-from stockbot.shared.legacy_retirement import read_legacy_kill
-from pathlib import Path
-assert read_legacy_kill(Path("missing.json")).runtime_authority is False
+import stockbot.shared.utils.env_loader
 ''', tmp_path)
     assert result.returncode == 0, result.stderr
 
@@ -215,16 +188,8 @@ def test_unreadable_root_raises_a_probe_error_and_the_protective_path_retries_on
 #: entry carries the reason it may still write after the Rust cutover.
 NON_AUTHORITY_WRITERS = {
     "stockbot.portfolio.equity_curve": "측정 자본곡선 producer — 주문·포지션 권위 아님",
-    "stockbot.portfolio.external_position_annotations": "대표님 수동 주석(표시 전용)",
-    "stockbot.portfolio.manual_positions": "대표님 수동 선언 보유(advisory 표시 전용)",
-    "stockbot.portfolio.portfolio_admission_jobs": "데스크→워커 편입 job 큐(표면 계층)",
-    "stockbot.portfolio.regime_plan_runner": "국면 플랜·판정 원장(연구 산출·발주 없음)",
     "stockbot.portfolio.toss_account_ledger": "Toss read-only 폴러 원장(KEEP 표면)",
-    "stockbot.portfolio.us_portfolio": "USD 리서치 목표·편입 job(발주 없음)",
-    "stockbot.app.runtime.availability": "세션 분모 가용성 체크포인트(측정 축)",
-    "stockbot.app.runtime.heartbeat": "러너 생사 하트비트(표시·관제 축)",
     "stockbot.app.runtime.run_mode": "파티션 sentinel(모드 방화벽 — 매매 결정 아님)",
-    "stockbot.app.runtime.runtime_manifest": "레거시 러너 매니페스트 — Rust 컷오버가 읽는 증거원",
     "stockbot.app.scan.candidate_writer": "candidate.v1 관측 산출(매수 신호 아님 — security.md 계약)",
     "stockbot.app.scan.scan_orchestrator": "스캔 펀넬 배선(관측 산출)",
 }

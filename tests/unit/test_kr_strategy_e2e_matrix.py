@@ -1,19 +1,14 @@
 """KR strategy contract seams plus producer-backed runtime regression evidence."""
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from stockbot.app.runtime.shadow_lifecycle import ShadowBook
-from stockbot.app.scan.candidate_writer import _to_candidate_item
 from stockbot.entry.activation.models import ActivationResult, ActivationState
 from stockbot.entry.entry_decider import EntryDecider, TriggerIntent
-from stockbot.learning.measurement.shadow_trade_summary import load_shadow_closed_trades
 from stockbot.markets.kr.signals.dart_disclosure import DisclosureAssessment
 from stockbot.risk.models import RiskResult
-from stockbot.shared.contracts.feed_models import PriceSnapshot
 from stockbot.shared.contracts.scanner_models import (
     BarData,
     ClassifiedCandidate,
@@ -22,7 +17,7 @@ from stockbot.shared.contracts.scanner_models import (
     SpecialistVote,
 )
 from stockbot.shared.contracts.strategy_catalog import STRATEGY_CATALOG
-from stockbot.shared.quant.risk_sizer import SizingParams, SizingResult
+from stockbot.shared.quant.risk_sizer import SizingResult
 from stockbot.strategies.ranking.candidate_ranker import rank
 from stockbot.strategies.signals.enrich.fundamentals import disclosure_vote, fundamentals_vote
 from stockbot.strategies.signals.enrich.momentum import rs_rating_vote
@@ -50,55 +45,6 @@ from tests.unit.test_wyckoff_spring import _range_bars
 
 _NOW = datetime(2026, 7, 21, 1, 0, tzinfo=UTC)
 _RUN = "counterfactual-20260721010000-e2e1"
-
-
-def _grant_vote(playbook: str, trigger_tag: str | None) -> SpecialistVote:
-    votes = [trigger_tag] if trigger_tag else []
-    levels = {
-        "support": 95.0,
-        "resistance": 100.0,
-        "prior_high": 100.0,
-        "orb_high": 100.0,
-        "orb_low": 95.0,
-        "vwap": 100.0,
-    }
-    if playbook == "VALUE_PULLBACK_BUY":
-        votes = [
-            "CRR_RECLAIM_CONFIRMED",
-            "FUND_QUALITY_STRONG",
-            "DISCLOSURE_CLEAR",
-            "RS_LEADER",
-        ]
-    elif playbook == "EVENT_CONTINUATION":
-        votes = ["GAP_UP_CONTINUATION_DETECTED", "NEWS_VELOCITY_SURGE"]
-        levels["catalyst_age_sec"] = 60.0
-    return SpecialistVote(
-        engine_name=f"contract_probe:{playbook}",
-        family_scores={},
-        votes=votes,
-        key_levels=levels,
-        activation_conditions=[],
-        risk_flags=[],
-        allowed_playbooks=[],
-    )
-
-
-def _ranked(row, idx: int):
-    playbook = row.playbooks[0]
-    bar = BarData(
-        symbol=f"{idx + 1:06d}", trading_date="2026-07-21",
-        open=99.0, high=101.0, low=94.0, close=100.0, volume=1_000_000,
-        market_cap_krw=1e12, avg_volume_20=100_000.0, atr_14=2.0, rvol=10.0,
-        prior_high=100.0, prior_low=94.0, vwap=100.0,
-    )
-    scout = ScoutResult(
-        symbol=bar.symbol, bar=bar, scout_score=80.0,
-        rvol_score=80.0, level_proximity_score=80.0,
-    )
-    candidate_type = "SWING_SETUP"
-    classified = ClassifiedCandidate(scout=scout, candidate_types=[candidate_type])
-    trigger = row.grant_trigger_tags[0] if row.grant_trigger_tags else None
-    return rank([ScoredCandidate(classified, [_grant_vote(playbook, trigger)])])[0]
 
 
 def _classified_with_history(
@@ -185,51 +131,6 @@ def test_real_detector_adapters_produce_each_strategy_grant(row):
     votes = _actual_producer_votes(row.playbooks[0])
     [ranked] = rank([ScoredCandidate(classified, votes)])
     assert row.playbooks[0] in ranked.allowed_playbooks
-
-
-def test_pullback_strategy_ladder_keeps_identity_through_both_legs_and_close(tmp_path):
-    row = next(r for r in STRATEGY_CATALOG if r.strategy_id == "S03s_pullback_swing")
-    candidate, _ = _to_candidate_item(_ranked(row, 5))
-    assert candidate is not None
-    candidate = replace(
-        candidate,
-        key_levels=replace(
-            candidate.key_levels,
-            support=94.0,
-            support_zone_lo=94.0,
-            support_zone_hi=95.0,
-        ),
-        scenario_target=110.0,
-    )
-    log_dir = tmp_path / "counterfactual"
-    book = ShadowBook(
-        log_dir,
-        run_id=_RUN,
-        sizing_params=SizingParams(),
-        max_stop_pct_swing=0.49,
-        min_rr_swing=0.1,
-        dynamic_placement_enabled=False,
-    )
-    assert book.consider_plan_entry(
-        candidate,
-        PriceSnapshot(candidate.symbol, _NOW.isoformat(), 100.0),
-        now=_NOW,
-        atr=2.0,
-        setup_playbook="SWING_PULLBACK_BUY",
-    )
-    book.consider_plan(
-        candidate.symbol, PriceSnapshot(candidate.symbol, _NOW.isoformat(), 95.0), None, now=_NOW
-    )
-    book.consider_plan(
-        candidate.symbol, PriceSnapshot(candidate.symbol, _NOW.isoformat(), 94.0), None, now=_NOW
-    )
-    book.consider_manage(
-        candidate.symbol,
-        PriceSnapshot(candidate.symbol, (_NOW + timedelta(minutes=1)).isoformat(), 80.0),
-        now=_NOW + timedelta(minutes=1),
-    )
-    [closed] = load_shadow_closed_trades(log_dir)
-    assert closed.entry.strategy_id == row.strategy_id
 
 
 # STR-3(2026-09-15): S02_vwap_reclaim 관통 테스트는 그 셋업과 함께 삭제됐다 — "실 producer →

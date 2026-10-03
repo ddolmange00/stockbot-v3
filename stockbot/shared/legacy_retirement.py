@@ -15,7 +15,6 @@ import os
 import sys
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
 from pathlib import Path
 
 from stockbot.shared import paths
@@ -72,21 +71,27 @@ RETIRED_MODULES = frozenset({
     "stockbot.execution.us_shadow_book",
     "stockbot.portfolio.core_rebalance",
     "stockbot.portfolio.us_core_rebalance",
-})
-
-# Modules that carry both read-only accessors (dashboard export, measurement, research)
-# and write/decision boundaries. They stay importable; every writing or deciding function
-# in them calls :func:`require_legacy_authority` (or the protective variant) itself, which
-# ``tests/unit/test_legacy_retirement.py`` proves by AST scan. Listed so the two halves of
-# the boundary are one inventory, not a convention.
-FENCED_MODULES = frozenset({
+    # STR-25 S3/S7: the fenced writers the legacy dashboard export (surface_export) kept
+    # importable are deleted with it; their names move here so a revived file is refused.
+    # The execution package itself is gone (its last module was the shadow broker), so its
+    # parents are refused too — an import of any retired submodule stops at the package.
+    "stockbot.execution",
+    "stockbot.execution.brokers",
     "stockbot.app.runtime.shadow_lifecycle",
-    "stockbot.position.position_manager",
     "stockbot.position.position_store",
     "stockbot.risk.risk_engine",
     "stockbot.risk.kill_switch",
     "stockbot.risk.trading_arm",
     "stockbot.portfolio.us_cash_ledger",
+})
+
+# Modules that carry both read-only accessors (measurement, research) and write/decision
+# boundaries. They stay importable; every writing or deciding function in them calls
+# :func:`require_legacy_authority` (or the protective variant) itself, which
+# ``tests/unit/test_legacy_retirement.py`` proves by AST scan. Listed so the two halves of
+# the boundary are one inventory, not a convention.
+FENCED_MODULES = frozenset({
+    "stockbot.position.position_manager",
     "stockbot.scenario.scenario_queue",
     "stockbot.scenario.scenario_intake",
     "stockbot.scenario.thesis_store",
@@ -207,40 +212,3 @@ def install_import_guard() -> None:
     """Installed by stockbot itself; process launches cannot forget the guard."""
     if not any(isinstance(finder, _RetiredImportGuard) for finder in sys.meta_path):
         sys.meta_path.insert(0, _RetiredImportGuard())
-
-
-@dataclass(frozen=True)
-class LegacyKillSnapshot:
-    """Archive/display compatibility only. Never a Rust kill decision."""
-
-    active: bool
-    legacy_only: bool = True
-    runtime_authority: bool = False
-
-
-def read_legacy_kill(path: Path, *, now=None) -> LegacyKillSnapshot:
-    """Explicit legacy reader; does not load or mutate the Rust state/kill."""
-    from stockbot.shared.contracts.operator_control import kill_active_from_state
-    from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state
-
-    raw = read_json_state(path)
-    return LegacyKillSnapshot(kill_active_from_state(
-        raw, file_exists=raw is not JsonStateRead.MISSING, now=now,
-    ))
-
-
-def read_legacy_pause(path: Path) -> LegacyKillSnapshot:
-    """Display-only mirror of ``kill_switch.read_pause_active`` without the authority gate.
-
-    Same fail-safe reading (missing = not paused; unreadable/damaged = paused) so a
-    dashboard shows the legacy control as the legacy runner saw it, never as a Rust fact.
-    """
-    from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state
-
-    state = read_json_state(path)
-    if state is JsonStateRead.MISSING:
-        return LegacyKillSnapshot(False)
-    if state is JsonStateRead.UNREADABLE or not isinstance(state, dict):
-        return LegacyKillSnapshot(True)
-    active = state.get("active")
-    return LegacyKillSnapshot(active if isinstance(active, bool) else True)

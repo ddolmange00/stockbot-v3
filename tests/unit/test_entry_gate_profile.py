@@ -6,9 +6,7 @@ from __future__ import annotations
 
 from stockbot.entry.entry_decider import TriggerIntent
 from stockbot.entry.watch.watcher import Watcher
-from stockbot.risk.models import HardBlockCode, PortfolioState, RiskContext
 from stockbot.risk.portfolio_gates import rr_too_low
-from stockbot.risk.risk_engine import RiskEngine
 from stockbot.shared.contracts.candidate_schema import CandidateItem, EngineFamilyScores, KeyLevels
 from stockbot.shared.contracts.feed_models import PriceSnapshot
 from stockbot.strategies.entry_gate import (
@@ -104,62 +102,6 @@ def test_rr_too_low_enforce_false_exempt():
     assert not rr_too_low(
         10_000.0, 9_500.0, 10_800.0, min_rr=3.0, enforce=False
     )
-
-
-def _risk_ctx(*, strategy_id=None, style="SWING", target=10_320.0):
-    # entry 10000 stop 9800 R=200 target 10320 → rr 1.6 < DAY 2.0
-    return RiskContext(
-        symbol="005930",
-        proposed_price=10_000.0,
-        proposed_stop_loss=9_800.0,
-        proposed_qty=10,
-        current_spread_pct=0.1,
-        volume_ratio=1.5,
-        candidate_risk_flags=(),
-        rsi_14=None,
-        is_mtf_aligned=True,
-        sector_score=70.0,
-        style=style,
-        proposed_target=target,
-        strategy_id=strategy_id,
-    )
-
-
-def _portfolio():
-    return PortfolioState(
-        kill_switch_active=False,
-        daily_pnl_pct=0.0,
-        open_symbols=frozenset(),
-        account_equity=10_000_000.0,
-        data_quality_status="OK",
-    )
-
-
-def test_risk_engine_breakout_strategy_exempts_min_rr():
-    engine = RiskEngine()
-    # 낮은 RR + S04 돌파 전략 → RR_TOO_LOW 면제.
-    r = engine.evaluate(
-        _risk_ctx(strategy_id="S04_swing_breakout", style="SWING", target=10_320.0),
-        _portfolio(),
-    )
-    assert r.hard_block != HardBlockCode.RR_TOO_LOW
-
-
-def test_risk_engine_pullback_strategy_still_blocks_min_rr():
-    engine = RiskEngine()
-    # 낮은 RR + S03s 눌림 → 여전히 RR_TOO_LOW.
-    r = engine.evaluate(
-        _risk_ctx(strategy_id="S03s_pullback_swing", style="SWING", target=10_500.0),
-        _portfolio(),
-    )
-    # rr = (10500-10000)/(10000-9800) = 2.5 < swing min 3.0
-    assert r.hard_block == HardBlockCode.RR_TOO_LOW
-
-
-def test_risk_engine_no_strategy_id_still_blocks_min_rr_conservative():
-    engine = RiskEngine()
-    r = engine.evaluate(_risk_ctx(strategy_id=None, style="SWING", target=10_320.0), _portfolio())
-    assert r.hard_block == HardBlockCode.RR_TOO_LOW
 
 
 def _breakout_cand(*, scenario_target, scenario_stop, trigger=100.0) -> CandidateItem:

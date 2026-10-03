@@ -4,3 +4,5 @@ tests/fixtures/aaii_sentiment_past_results_2026_09_05.html -text
 rust/stock-host/tests/fixtures/analysis/sources/company_analysis/*.json -text
 # DAT-24c 옛 events 배치 lake fixture — stock-lake 가 CURRENT·manifest 바이트를 읽는다(EOL 정규화 금지).
 tests/fixtures/events_legacy_layout/lake/** -text
+# 공급망 교차언어 fixture — Python 생산자의 정규 바이트(LF 한 줄 끝)와 바이트 비교한다(tests/unit/test_supply_chain_interop.py).
+tests/fixtures/supply_chain.json -text

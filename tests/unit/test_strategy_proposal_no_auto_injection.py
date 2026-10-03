@@ -22,25 +22,24 @@ _SCAN_ROOTS = ("stockbot", "scripts")
 # 그 순간 "왜 이 모듈이 제안을 읽는가"를 사람이 답하게 된다(조용한 배선 차단).
 _ALLOWED_CONSUMERS = {
     "stockbot/analysis/strategy_extraction.py",
-    "stockbot/analysis/strategy_proposal_store.py",
     "stockbot/analysis/broker_report_intake.py",
     "stockbot/strategies/catalog_match.py",
     # KN-2(2026-08-05): 제안을 **참고 지식**(STRATEGY_NOTE)으로 재사용한다. 읽기 전용이며 카탈로그·
     # 엔진에는 손대지 않는다 — 지식은 advisor 프롬프트의 자료일 뿐 실행 경로가 아니다
     # (그 경계는 tests/unit/test_knowledge_injection_guards.py 가 따로 강제한다).
     "stockbot/analysis/knowledge_base.py",
-    "stockbot/surface/dashboard/app.py",
+    # 제안 목록 판독·owner 결정 저장소(strategy_proposal_store)와 그 화면(구 데스크 9101)은 STR-25 에서
+    # 함께 삭제됐다 — 제안을 읽거나 상태를 바꾸는 표면이 지금은 없다.
 }
 
 # 주문·리스크·러너 경로 — 제안이 여기 닿으면 "제안이 매매를 움직인다"가 된다.
 _ORDER_PATH_PREFIXES = (
-    "stockbot/execute/", "stockbot/risk/", "stockbot/infra/runtime/", "stockbot/app/runner.py",
-    "stockbot/app/scan/scan_runner.py", "stockbot/entry/", "stockbot/position/",
+    "stockbot/execution/", "stockbot/risk/", "stockbot/app/runtime/", "stockbot/app/scan/",
+    "stockbot/entry/", "stockbot/position/", "stockbot/scenario/",
 )
 
 _PROPOSAL_MODULES = (
     "stockbot.shared.contracts.strategy_proposal",
-    "stockbot.analysis.strategy_proposal_store",
     "stockbot.analysis.strategy_extraction",
 )
 
@@ -52,7 +51,9 @@ def _python_files() -> list[Path]:
         if base.is_dir():
             files.extend(
                 path for path in base.rglob("*.py")
-                if ".claude" not in path.parts and "__pycache__" not in path.parts
+                # relative parts only: a worktree checkout lives under ``.claude/worktrees/``
+                if ".claude" not in path.relative_to(_REPO).parts
+                and "__pycache__" not in path.parts
             )
     return files
 
@@ -107,7 +108,6 @@ def test_proposal_writers_only_write_proposal_records():
         "strategy_proposal_path", "broker_report_path", "kis_sector_master_cache_path",
     }
     for rel in ("stockbot/analysis/strategy_extraction.py",
-                "stockbot/analysis/strategy_proposal_store.py",
                 "stockbot/analysis/broker_report_intake.py"):
         tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"), filename=rel)
         for node in ast.walk(tree):
@@ -144,9 +144,7 @@ def test_catalog_source_files_are_never_written_by_the_proposal_path():
     """엔진·검색식·playbook 정의 파일 이름이 제안 경로의 write 문자열에 등장하지 않는다."""
     catalog_files = ("engine_registry", "screeners.py", "strategy_spec")
     for rel in ("stockbot/analysis/strategy_extraction.py",
-                "stockbot/analysis/strategy_proposal_store.py",
-                "stockbot/strategies/catalog_match.py",
-                "stockbot/surface/dashboard/app.py"):
+                "stockbot/strategies/catalog_match.py"):
         source = (_REPO / rel).read_text(encoding="utf-8")
         for marker in catalog_files:
             for line in source.splitlines():

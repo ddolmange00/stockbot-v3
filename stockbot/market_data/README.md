@@ -21,9 +21,6 @@
 | `gates/data_quality_gate.py` | `check_quality` · `QualityResult` | STALE / CORRUPT 시세 탐지 | `app` |
 | `us_gates.py` | `check_us_bars_quality` · `check_us_liquidity` | 미장 펀넬 게이트(룩어헤드 컷·봉 무결성·유동성) | `strategies` |
 | **봉 집계·리샘플·피드** | | | |
-| `bars/live_chart_bars.py` | `LiveChartBook` · `TradeTick` · `LiveMinuteBar` · `project_live_series_freshness` | 시장 중립 실시간 1분봉 집계(현지 시각·정규장·순서·중복 정합) | `surface` |
-| `bars/resample.py` | `resample_minute_bars` | 1분봉 → 60m/240m 상위 intraday TF | tests |
-| `feed/replay_feed.py` | `ReplayFeed` · `ReplayTick` · `NullIndicatorFeed` | 결정론적 리플레이 / null 피드(라이브 루프의 seam 구현체) | `app` |
 | **지표** | | | |
 | `indicators/daily_indicators.py` | `wilder_atr` · `avg_volume` · `wilder_rsi` · `simple_moving_average` · `bollinger_bands` | 일봉 위 순수 지표 수학(무IO) | `markets`, `position`, `strategies`, `structure` |
 | **시장 상태·횡단면** | | | |
@@ -52,12 +49,12 @@
 
 ## 테스트
 
-`tests/unit/` — `test_bar_integrity.py`, `test_data_quality_gate.py`, `test_us_gates.py`, `test_live_chart_bars.py`, `test_resample.py`, `test_daily_indicators.py`, `test_quant_market_regime.py`, `test_market_breadth.py`, `test_breadth_internals.py`, `test_sector_rs.py`, `test_factor_momentum.py`, `test_event_windows.py`, `test_historical_replay.py`
+`tests/unit/` — `test_bar_integrity.py`, `test_data_quality_gate.py`, `test_us_gates.py`, `test_daily_indicators.py`, `test_quant_market_regime.py`, `test_market_breadth.py`, `test_breadth_internals.py`, `test_sector_rs.py`, `test_factor_momentum.py`, `test_event_windows.py`, `test_historical_replay.py`
 
 ## 알려진 한계
 
-- `bars/resample.py` 는 KIS 가 1h/4h 네이티브 봉을 주지 않아 1분봉에서 합성한다 — 상위 TF 는 분봉 커버리지에 종속.
-- `factor_momentum.py` 가 커널 SSOT 다. 같은 이름의 `../strategies/signals/factors/factor_momentum.py` 는 경로 호환 재수출 셔틀이다.
+- 1분봉 → 상위 TF 리샘플·실시간 1분봉 집계·리플레이 피드(`bars/`·`feed/`)는 Rust(`stock-data` `resample.rs`·`stock-stream`)가 정본이라 Python 사본은 STR-25 에서 삭제됐다.
+- `factor_momentum.py` 가 커널 SSOT 다(구 재수출 셔틀 `../strategies/signals/factors/factor_momentum.py` 는 STR-25 삭제).
 
 ## 관련 문서
 

@@ -6,13 +6,10 @@ exit_reason 어휘 등록 검증. 전부 tmp_path — shared/ 무접촉.
 """
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from stockbot.app.runtime.shadow_lifecycle import ShadowBook
-from stockbot.learning.exit_attribution import trade_event_partition_paths
 from stockbot.learning.exit_attribution.exit_reason_map import map_exit_reason
 from stockbot.markets.kr.signals.dart_disclosure import (
     DisclosureRecord,
@@ -25,20 +22,9 @@ from stockbot.position.news_invalidation import (
     evaluate_news_invalidation,
     positive_catalyst_severity,
 )
-from stockbot.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from stockbot.shared.contracts.feed_models import PriceSnapshot
 from stockbot.shared.contracts.trade_journal import ExitReason, ExitTier
 
-from ._shadow_keys import _has_pos, _jk, _pos
-
-_TS = "2026-07-07T01:00:00+00:00"
 _NOW = datetime(2026, 7, 7, 1, 0, 0, tzinfo=UTC)
-_RUN_ID = "counterfactual-20260707010000-ab12"
-_RUN_ID_2 = "counterfactual-20260707020000-cd34"
 _TODAY = "20260707"
 
 
@@ -46,9 +32,6 @@ def _assessment(*report_names: str):
     """실 분류기(assess_recent_disclosures)를 통과시킨 fixture — 분류 계약과 드리프트 없는 입력."""
     recs = [DisclosureRecord(report_nm=nm, rcept_dt=_TODAY) for nm in report_names]
     return assess_recent_disclosures(recs, as_of=_TODAY)
-
-
-# ==================== 순수 평가기 (tri-state honest) ====================
 
 
 # ==================== A2 positive_catalyst_severity 추출 ====================
@@ -237,117 +220,6 @@ def test_monitor_invalid_interval_rejected():
 
 def test_default_interval_is_300s():
     assert DEFAULT_NEWS_CHECK_INTERVAL_SEC == 300.0
-
-
-# ==================== ShadowBook 집행 (FULL_EXIT·pending·재시작) ====================
-
-_BOOK_FILE = "shadow_book.json"
-
-
-def _cand(symbol: str = "005930") -> CandidateItem:
-    return CandidateItem(
-        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("SWING_BREAKOUT",),
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
-        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
-        market_cap_krw=5.0e11,
-        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
-    )
-
-
-def _snap(symbol: str = "005930", *, price: float = 72000.0) -> PriceSnapshot:
-    return PriceSnapshot(symbol=symbol, ts_iso=_TS, price=price)
-
-
-def _entered(tmp_path, **book_kwargs) -> ShadowBook:
-    book = ShadowBook(tmp_path, run_id=_RUN_ID, **book_kwargs)
-    assert book.consider_entry(_cand(), _snap(), would_trigger=True, now=_NOW) is True
-    return book
-
-
-def _events(tmp_path) -> list[dict]:
-    out: list[dict] = []
-    for path in trade_event_partition_paths(tmp_path):
-        out += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    return out
-
-
-def test_shadow_full_exit_on_malaise_disclosure(tmp_path):
-    """악재 공시(priced 틱) → 즉시 FULL_EXIT: NEWS_INVALIDATION·관측가 체결·categories 기록·book 제거."""
-    book = _entered(tmp_path)
-    book.consider_news_invalidation(
-        "005930", _snap(price=71500.0), _assessment("상장폐지 결정"), now=_NOW
-    )
-    assert not _has_pos(book, "005930")
-    events = _events(tmp_path)
-    exit_signals = [e for e in events if e["event_type"] == "EXIT_SIGNAL"]
-    closed = [e for e in events if e["event_type"] == "TRADE_CLOSED"]
-    assert len(exit_signals) == 1 and len(closed) == 1
-    assert exit_signals[0]["payload"]["exit_reason"] == ExitReason.NEWS_INVALIDATION.value
-    assert exit_signals[0]["payload"]["news_categories"] == ["delisting"]
-    assert closed[0]["payload"]["exit_reason"] == ExitReason.NEWS_INVALIDATION.value
-    # 영속 book 도 비워짐(좀비 재생성 금지)
-    assert json.loads((tmp_path / _BOOK_FILE).read_text(encoding="utf-8"))["positions"] == {}
-
-
-def test_shadow_no_exit_on_clean_or_no_data(tmp_path):
-    """no_data(None)·clean(악재 없음) → 절대 발동 안 함(포지션 유지·청산 이벤트 0)."""
-    book = _entered(tmp_path)
-    book.consider_news_invalidation("005930", _snap(), None, now=_NOW)
-    book.consider_news_invalidation("005930", _snap(), _assessment(), now=_NOW)
-    book.consider_news_invalidation("005930", _snap(), _assessment("자기주식취득결정"), now=_NOW)
-    assert _has_pos(book, "005930")
-    assert [e for e in _events(tmp_path) if e["event_type"] == "EXIT_SIGNAL"] == []
-
-
-def test_shadow_noop_when_symbol_not_held(tmp_path):
-    book = ShadowBook(tmp_path, run_id=_RUN_ID)
-    book.consider_news_invalidation("999999", _snap("999999"), _assessment("상장폐지 결정"), now=_NOW)
-    assert _events(tmp_path) == []
-
-
-def test_shadow_disabled_params_never_fire(tmp_path):
-    book = _entered(tmp_path, news_invalidation_params=NewsInvalidationParams(enabled=False))
-    book.consider_news_invalidation("005930", _snap(), _assessment("상장폐지 결정"), now=_NOW)
-    assert _has_pos(book, "005930")
-
-
-def test_shadow_unpriced_verdict_pends_then_flushes(tmp_path):
-    """unpriced 틱 발동 → 청산 집행 불가 = pending 마커(durable), 다음 priced 패스가 flush."""
-    book = _entered(tmp_path)
-    book.consider_news_invalidation("005930", None, _assessment("횡령ㆍ배임 혐의발생"), now=_NOW)
-    assert _has_pos(book, "005930")  # unpriced — 아직 집행 안 함
-    assert _pos(book, "005930").news_exit_pending == ("embezzlement",)
-    # 다음 priced 패스: 신규 assessment 없어도(간격 미도래 None) pending 이 flush
-    book.consider_news_invalidation("005930", _snap(price=70500.0), None, now=_NOW)
-    assert not _has_pos(book, "005930")
-    closed = [e for e in _events(tmp_path) if e["event_type"] == "TRADE_CLOSED"]
-    assert len(closed) == 1
-    assert closed[0]["payload"]["exit_reason"] == ExitReason.NEWS_INVALIDATION.value
-
-
-def test_shadow_pending_survives_restart(tmp_path):
-    """pending 마커 재시작 생존(악재는 사라지지 않음) — 복원 후 첫 priced 패스가 flush."""
-    book1 = _entered(tmp_path)
-    book1.consider_news_invalidation("005930", None, _assessment("감자결정"), now=_NOW)
-    assert _pos(book1, "005930").news_exit_pending == ("capital_reduction",)
-    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)  # 재시작 복원
-    assert _pos(book2, "005930").news_exit_pending == ("capital_reduction",)
-    book2.consider_news_invalidation("005930", _snap(price=69000.0), None, now=_NOW)
-    assert not _has_pos(book2, "005930")
-
-
-def test_shadow_legacy_book_without_field_restores_none(tmp_path):
-    """구 book(news_exit_pending 키 부재) 복원 = None(하위호환)."""
-    _entered(tmp_path)
-    path = tmp_path / _BOOK_FILE
-    data = json.loads(path.read_text(encoding="utf-8"))
-    del data["positions"][_jk("005930")]["news_exit_pending"]
-    path.write_text(json.dumps(data), encoding="utf-8")
-    book2 = ShadowBook(tmp_path, run_id=_RUN_ID_2)
-    assert _pos(book2, "005930").news_exit_pending is None
 
 
 # ==================== exit_reason 어휘 ====================

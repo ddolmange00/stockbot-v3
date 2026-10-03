@@ -6,12 +6,6 @@ from dataclasses import replace
 
 import pytest
 
-from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
-from stockbot.analysis.company_decision_packet import build_company_decision_packet
-from stockbot.analysis.company_research_advisor import (
-    _deduplicate_financial_flows,
-    build_company_research_facts,
-)
 from stockbot.analysis.financial_comparison import build_financial_comparison
 from stockbot.markets.us.sources.sec_edgar_client import (
     normalize_sec_financials,
@@ -167,36 +161,6 @@ def test_mutated_source_or_derived_receipts_are_rejected(change):
         proof["fiscal_quarter"] = None
     with pytest.raises(CompanyAnalysisContractError):
         FinancialFlowReceipt.from_dict(proof)
-
-
-def test_immutable_lake_model_and_packet_use_one_receipt_without_touching_old_analysis(tmp_path):
-    original = _dimension_analysis()
-    current = flow_case("capex-ytd")
-    store = CompanyAnalysisStore(tmp_path / "observe")
-    store.save(original)
-    old = store.load_text("US", "FIX", analysis_id=original.analysis_id)
-    store.save(current)
-    restored = store.load("US", "FIX", analysis_id=current.analysis_id)
-    assert restored == current
-    facts = build_company_research_facts(restored)
-    # A large receipt may already have been compacted by the real bounded producer.
-    for row in facts["financial_periods"]:
-        if "comparison_input_index" in row:
-            index = row.pop("comparison_input_index")
-            source = facts["financial_comparison"]["input_receipts"][index]
-            row.update(source["values"])
-            row.update(deepcopy({key: source[key] for key in ("flow_receipt_source", "flow_periods", "flow_derivations")}))
-    compacted = _deduplicate_financial_flows(facts)
-    assert compacted is not None
-    compact_facts = {**facts, "financial_periods": compacted}
-    for candidate in (facts, compact_facts):
-        packet = build_company_decision_packet(restored, company_facts=candidate)
-        assert packet["position_llm_view"]["facts"]["financial_periods"][0]["flow_receipt_source"]["sha256"]
-    raw_row = next(row for row in facts["financial_periods"] if row["fiscal_quarter"] == 2)
-    raw_row["flow_periods"]["operating_cash_flow"]["basis"] = "YTD_CUMULATIVE"
-    with pytest.raises(ValueError, match="duration metadata"):
-        build_company_decision_packet(restored, company_facts=facts)
-    assert store.load_text("US", "FIX", analysis_id=original.analysis_id) == old
 
 
 def test_valuation_does_not_reintroduce_a_rejected_annual_cash_interest_ratio():

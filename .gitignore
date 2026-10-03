@@ -11,7 +11,7 @@ build/
 .venv/
 venv/
 
-# 데스크 v2 프런트(stockbot/surface/dashboard/v2) — 산출물은 templates/v2_desk.html 로 커밋, 소스 의존성·픽스처는 제외
+# 퇴역한 구 데스크 v2 프런트·네이티브 셸(STR-25 삭제) — 로컬에 남은 빌드·의존성 폴더가 다시 추적되지 않게 유지
 stockbot/surface/dashboard/v2/node_modules/
 stockbot/surface/dashboard/v2/fixtures/
 

@@ -203,42 +203,6 @@ def test_reprocess_preview_and_archive_failure_cannot_publish_changed_analysis(t
     assert store.load_text("KR", "005930") == old_text
 
 
-def test_reprocessing_receipt_reaches_views_and_blocks_past_candidate_consistency(tmp_path):
-    from stockbot.analysis.analyze_symbol import build_full_analysis_view, build_quick_analysis_view
-    from stockbot.analysis.evaluate_scenarios_jobs import build_analysis_evaluation_document
-    from stockbot.analysis.nominate_candidate import (
-        check_analysis_candidate_consistency,
-        project_pinned_analysis,
-    )
-
-    raw = _long_series(sessions=80)
-    parent = _produce(tmp_path, raw, with_chart=True, price_as_of=_PIT)
-    parent_text = CompanyAnalysisStore(tmp_path).load_text("KR", "005930")
-    corrected, child = with_completed_daily_basis(parent, raw, reprocessed_at="2026-07-30T00:01:00Z")
-    receipt = corrected.reprocessing.to_dict()
-    quick = build_quick_analysis_view(corrected).to_dict()
-    full = build_full_analysis_view(corrected).to_dict()
-    assert quick["reprocessing"] == full["reprocessing"] == receipt
-    assert "reprocessing" not in build_quick_analysis_view(parent).to_dict()
-    assert "reprocessing" not in build_full_analysis_view(parent).to_dict()
-    document = build_analysis_evaluation_document(corrected,
-        candidate_bar_revision=child.bar_set_id, load_bar_set=lambda _: child)
-    assert document["quick"]["reprocessing"] == receipt
-    frozen = project_pinned_analysis(document)
-    assert frozen["quick"]["reprocessing"] == receipt
-    past = check_analysis_candidate_consistency(frozen,
-        candidate_bar_revision=child.bar_set_id, candidate_asof=_PIT)
-    assert not past.ok and past.code == "ANALYSIS_REPROCESSED_AFTER_CANDIDATE"
-    for cutoff in ("2026-07-30T00:01:00Z", "2026-07-30T00:02:00Z"):
-        assert check_analysis_candidate_consistency(frozen,
-            candidate_bar_revision=child.bar_set_id, candidate_asof=cutoff).ok
-    document["quick"]["reprocessing"]["reprocessed_at"] = "2026-07-30T00:00:00Z"
-    document["quick"]["market_snapshot"]["daily_basis"]["included_count"] = 0
-    assert frozen["quick"]["reprocessing"] == receipt
-    assert frozen["quick"]["market_snapshot"]["daily_basis"]["included_count"] > 0
-    assert CompanyAnalysisStore(tmp_path).load_text("KR", "005930") == parent_text
-
-
 def test_unknown_calendar_keeps_quote_and_parent_but_removes_bar_dependent_outputs(tmp_path):
     raw = _long_series()
     original = _produce(tmp_path, raw, with_chart=True)

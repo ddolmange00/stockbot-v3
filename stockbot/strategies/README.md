@@ -24,7 +24,7 @@
 
 그 밖에 `signal_contract.py`(`Signal` — 엔진 출력 공통 형상), `catalog_match.py`(외부 전략 제안 ↔ 카탈로그 대조), `classify/candidate_type_classifier.py`(`classify` — 라우팅 입력).
 
-| US 6종 | `us_scan.py`(`run_us_scan`), `us_scout.py`, `us_core_screen.py`, `us_intraday.py`, `us_catalog.py`, `us_candidate_writer.py` | 미장 스캔·스카우트·스크린·장중 증거·후보 파일 |
+| US 5종 | `us_scan.py`(`run_us_scan`), `us_scout.py`, `us_core_screen.py`, `us_intraday.py`, `us_candidate_writer.py` | 미장 스캔·스카우트·스크린·장중 증거·후보 파일 |
 
 ## ranking/ — 점수 통합·랭킹 (10)
 

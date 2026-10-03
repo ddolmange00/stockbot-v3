@@ -7,12 +7,10 @@ reader 가 legacy 단일 + 날짜파티션 전부를 span-glob 해 cross-day(swi
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 from stockbot.learning.exit_attribution import (
     TRADE_EVENTS_GLOB,
     TRADE_EVENTS_LOG,
@@ -22,12 +20,6 @@ from stockbot.learning.exit_attribution import (
     trade_event_partition_paths,
     trade_events_filename,
 )
-from stockbot.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from stockbot.shared.contracts.feed_models import PriceSnapshot
 from stockbot.shared.contracts.trade_journal import (
     ClosedOutcome,
     EntrySnapshot,
@@ -42,8 +34,6 @@ from stockbot.shared.contracts.trade_journal import (
 )
 from stockbot.shared.paths import shadow_comparison_book_dir
 from stockbot.shared.quant.trade_attribution import PnlAttribution
-
-from ._shadow_keys import _has_pos
 
 # ----------------------------------------------------------------------------- event fixtures
 
@@ -234,52 +224,3 @@ def test_round_trip_partition_writer_to_span_reader(tmp_path: Path):
     events, _ = read_trade_events_span(tmp_path)
     trades = build_closed_trades(events)
     assert [t.status for t in trades] == [TradeStatus.CLOSED]
-
-
-# ----------------------------------------------------------------------------- sink wiring (order-path 인접)
-
-
-# ----------------------------------------------------------------------------- ShadowBook D4 x D7 E2E
-
-
-_RUN1 = "counterfactual-20260629010000-aa11"
-_RUN2 = "counterfactual-20260630010000-bb22"
-
-
-def _cand(symbol: str = "005930") -> CandidateItem:
-    return CandidateItem(
-        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("SWING_BREAKOUT",),
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
-        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
-        market_cap_krw=5.0e11,
-        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
-    )
-
-
-def test_shadowbook_cross_restart_cross_day_partition_pairs(tmp_path: Path):
-    """D4 x D7: day-1 run 진입(trade_events-day1) → 재시작 day-2 run 청산(trade_events-day2) →
-    span reader 가 두 파티션을 합쳐 ENTRY(run1)↔CLOSE(run2) 페어링 → CLOSED(swing/overnight orphan 차단)."""
-    # day-1: 진입(stop 70000, entry 72000) → shadow_book.json 영속 + trade_events-2026-06-29.jsonl
-    book1 = ShadowBook(tmp_path, run_id=_RUN1, session_date="2026-06-29")
-    now1 = datetime(2026, 6, 29, 1, 0, 0, tzinfo=UTC)
-    assert book1.consider_entry(_cand(), PriceSnapshot(symbol="005930", ts_iso=now1.isoformat(), price=72000.0), would_trigger=True, now=now1)
-    assert (tmp_path / "trade_events-2026-06-29.jsonl").exists()
-
-    # day-2: 새 run 이 book 복원(이전 trade_id 보존) → 가격 급락(stop 이탈) → 완전청산 TRADE_CLOSED
-    book2 = ShadowBook(tmp_path, run_id=_RUN2, session_date="2026-06-30")
-    assert _has_pos(book2, "005930")  # D7 복원
-    now2 = datetime(2026, 6, 30, 5, 0, 0, tzinfo=UTC)
-    book2.consider_manage("005930", PriceSnapshot(symbol="005930", ts_iso=now2.isoformat(), price=69000.0), now=now2)
-    assert not _has_pos(book2, "005930")  # 완전청산
-    assert (tmp_path / "trade_events-2026-06-30.jsonl").exists()
-
-    # span reader: 두 날짜 파티션 합쳐 1 CLOSED trade.
-    events, malformed = read_trade_events_span(tmp_path)
-    assert malformed == 0
-    trades = build_closed_trades(events)
-    assert len(trades) == 1
-    assert trades[0].status is TradeStatus.CLOSED
-    assert trades[0].entry.setup_archetype == "SWING_BREAKOUT"

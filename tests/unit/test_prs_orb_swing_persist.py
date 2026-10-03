@@ -1,7 +1,6 @@
 """P-RS-day-b: ORB Position 영속 + ManageContext 주입 · 분봉 스윙 필드 계약."""
 from __future__ import annotations
 
-from stockbot.entry.assembly.position_factory import build_position
 from stockbot.position.intraday_reeval import reeval_intraday_structure
 from stockbot.position.models import (
     ManageContext,
@@ -11,83 +10,7 @@ from stockbot.position.models import (
     PositionState,
 )
 from stockbot.position.position_manager import PositionManager
-from stockbot.position.position_store import (
-    OpenBuyIntent,
-    _open_buy_from_dict,
-    _position_from_dict,
-    _position_to_dict,
-)
 from stockbot.position.rescenario import decide_rescenario, select_rescenario_snapshot
-from stockbot.shared.contracts.entry_decision_schema import (
-    SCHEMA_VERSION,
-    EntryAction,
-    EntryDecision,
-)
-from tests.unit.test_loop_helpers import _decision, _fill
-
-
-def test_position_orb_roundtrip_store():
-    pos = Position(
-        run_id="t", symbol="005930",
-        entry_price=100.0, initial_stop=95.0, per_share_risk=5.0,
-        qty_initial=10, qty_open=10, current_stop=95.0,
-        high_water_price=100.0, state=PositionState.INITIAL_RISK,
-        style_at_entry="SWING",
-        orb_low=98.0, orb_high=102.0,
-    )
-    d = _position_to_dict(pos)
-    assert d["orb_low"] == 98.0
-    assert d["orb_high"] == 102.0
-    back = _position_from_dict(d)
-    assert back.orb_low == 98.0
-    assert back.orb_high == 102.0
-    # 구 파일 부재
-    del d["orb_low"]
-    del d["orb_high"]
-    old = _position_from_dict(d)
-    assert old.orb_low is None and old.orb_high is None
-
-
-def test_open_buy_intent_orb_roundtrip():
-    intent = OpenBuyIntent(
-        order_id="o1", symbol="005930", qty=10, stop_loss=95.0,
-        run_id="t", created_at_utc="2026-07-15T00:00:00+00:00",
-        orb_low=97.5, orb_high=101.0,
-    )
-    d = intent.to_dict()
-    back = _open_buy_from_dict(d)
-    assert back.orb_low == 97.5
-    assert back.orb_high == 101.0
-
-
-def test_build_position_stamps_orb_from_decision():
-    dec = _decision(strategy_id="S04_swing_breakout")
-    # EntryDecision is frozen — rebuild with orb
-    dec = EntryDecision(
-        schema_version=SCHEMA_VERSION,
-        run_id=dec.run_id,
-        decided_at_utc=dec.decided_at_utc,
-        trading_date=dec.trading_date,
-        symbol=dec.symbol,
-        action=EntryAction.ENTER_NOW,
-        reason=dec.reason,
-        qty=dec.qty,
-        entry_price=dec.entry_price,
-        stop_loss=dec.stop_loss,
-        limit_price=None,
-        per_share_risk=dec.per_share_risk,
-        risk_amount_krw=dec.risk_amount_krw,
-        risk_score=0.0,
-        rr_checked=False,
-        hard_block=None,
-        strategy_id="S04_swing_breakout",
-        orb_low=99.0,
-        orb_high=103.0,
-    )
-    res = build_position(_fill(), dec)
-    assert res.position is not None
-    assert res.position.orb_low == 99.0
-    assert res.position.orb_high == 103.0
 
 
 def test_manage_intraday_axis_uses_position_orb_as_structure():

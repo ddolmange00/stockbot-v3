@@ -336,7 +336,9 @@ def test_every_schema_json_ollama_call_disables_thinking() -> None:
     막는다(사고 토큰이 ``num_predict`` 예약을 먹으면 ``content=""`` 로 200 이 온다).
     """
     calls = _schema_json_ollama_calls()
-    assert len(calls) >= 8  # 스캐너가 조용히 0건으로 죽지 않는다
+    # 스캐너가 조용히 0건으로 죽지 않는다. 구 데스크 전용 조언기(desk_trader_advisor·position_advisor·
+    # company_research_advisor) 삭제(STR-25)로 호출부가 8곳 → 5곳.
+    assert len(calls) >= 5
     missing = [
         f"{path}:{line}" for path, line, keys in calls
         if not (isinstance(keys.get("think"), ast.Constant) and keys["think"].value is False)

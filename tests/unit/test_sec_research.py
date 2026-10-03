@@ -143,27 +143,6 @@ def test_segment_component_reports_source_failure_and_covers_successful_document
     assert broken.health == "BROKEN" and broken.coverage == 0 and broken.records == ()
 
 
-def test_research_projection_and_budget_tightening_keep_the_source_evidence():
-    from stockbot.analysis.company_research_advisor import (
-        _project_us_research,
-        _tighten_optional_section,
-    )
-
-    [row] = extract_segment_records(_document(_fact()), _filing())
-    projected = _project_us_research({"components": [{"key": "segment_facts", "records": [row.to_dict()]}]})
-    assert projected["components"][0]["records"][0]["xbrl_evidence"] == row.xbrl_evidence.to_dict()
-    tightened = _tighten_optional_section("official_us_research", projected)
-    assert tightened["components"][0]["records"][0]["xbrl_evidence"] == row.xbrl_evidence.to_dict()
-
-    full = {"components": [{"key": "segment_facts", "records": [row.to_dict()] * 8}]}
-    projected = _project_us_research(full)
-    tightened = _tighten_optional_section("official_us_research", projected)
-    assert tightened["components"][0]["records_coverage"]["total_rows"] == 8
-    assert tightened["components"][0]["records_coverage"]["omitted_rows"] == 7
-    projected["components"][0]["records"][0]["xbrl_evidence"]["decoded_value"] = 1
-    assert full["components"][0]["records"][0]["xbrl_evidence"]["decoded_value"] == row.xbrl_evidence.decoded_value
-
-
 @pytest.mark.parametrize("change", ["amount", "unit", "namespace", "period", "period_start"])
 def test_source_evidence_rejects_inconsistent_display_or_context(change):
     [row] = extract_segment_records(_document(_fact()), _filing())
@@ -201,30 +180,6 @@ def test_registry_versions_keep_their_own_lexical_rules(version, format_name, te
     assert (reason is None) == (expected is not None)
 
 
-def _dimension_analysis():
-    from stockbot.shared.contracts.company_analysis import (
-        CompanyAnalysis,
-        CompanyIdentity,
-    )
-    from stockbot.shared.contracts.instrument_evidence import (
-        EvidenceHealth,
-        InstrumentEvidence,
-        SourceEvidence,
-    )
-    from stockbot.shared.contracts.us_research import UsResearchComponent, UsResearchSnapshot
-
-    [row] = extract_segment_records(_document(_fact()), _filing())
-    cutoff = "2026-05-02T00:00:00Z"
-    component = UsResearchComponent(key="segment_facts", label="fixture dimensions", source="SEC inline XBRL",
-        cadence="quarterly", health="LIVE", as_of=cutoff, revision="component-v2", records=(row,))
-    snapshot = UsResearchSnapshot(observed_at=cutoff, source_revision="snapshot-v2", components=(component,))
-    evidence = InstrumentEvidence(evidence_set_id="fixture-evidence", symbol="FIX", market="US", pit_cutoff=cutoff,
-        sections=(SourceEvidence(source="fixture", section="us_research", revision=snapshot.source_revision,
-            member_revisions=(component.revision,), as_of=cutoff, health=EvidenceHealth.LIVE),))
-    return CompanyAnalysis(analysis_id="analysis-dimension-fixture", revision="fixture-v2", pit_cutoff=cutoff,
-        evidence=evidence, identity=CompanyIdentity(symbol="FIX", market="US", name="fixture"), us_research=snapshot)
-
-
 @pytest.mark.parametrize(("change", "reason"), [
     ("namespace", "UNVERIFIED_XBRL_TAG_NAMESPACE"),
     ("mixed_period", "MIXED_PERIOD_CONTEXT"),
@@ -259,3 +214,27 @@ def test_source_revision_changes_with_acceptance_metadata_even_when_body_is_iden
     second = build_segment_component(source, cik=1, pit_cutoff="2026-05-02T00:00:00Z", fetch_bytes=lambda _url: _document(_fact()))
     assert first.records[0].xbrl_evidence.document_sha256 == second.records[0].xbrl_evidence.document_sha256
     assert first.revision != second.revision
+
+
+def _dimension_analysis():
+    from stockbot.shared.contracts.company_analysis import (
+        CompanyAnalysis,
+        CompanyIdentity,
+    )
+    from stockbot.shared.contracts.instrument_evidence import (
+        EvidenceHealth,
+        InstrumentEvidence,
+        SourceEvidence,
+    )
+    from stockbot.shared.contracts.us_research import UsResearchComponent, UsResearchSnapshot
+
+    [row] = extract_segment_records(_document(_fact()), _filing())
+    cutoff = "2026-05-02T00:00:00Z"
+    component = UsResearchComponent(key="segment_facts", label="fixture dimensions", source="SEC inline XBRL",
+        cadence="quarterly", health="LIVE", as_of=cutoff, revision="component-v2", records=(row,))
+    snapshot = UsResearchSnapshot(observed_at=cutoff, source_revision="snapshot-v2", components=(component,))
+    evidence = InstrumentEvidence(evidence_set_id="fixture-evidence", symbol="FIX", market="US", pit_cutoff=cutoff,
+        sections=(SourceEvidence(source="fixture", section="us_research", revision=snapshot.source_revision,
+            member_revisions=(component.revision,), as_of=cutoff, health=EvidenceHealth.LIVE),))
+    return CompanyAnalysis(analysis_id="analysis-dimension-fixture", revision="fixture-v2", pit_cutoff=cutoff,
+        evidence=evidence, identity=CompanyIdentity(symbol="FIX", market="US", name="fixture"), us_research=snapshot)

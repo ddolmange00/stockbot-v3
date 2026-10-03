@@ -42,38 +42,6 @@ open_gap_series = _load("open_gap_series")
 tag_edge = _load("tag_edge")
 
 
-# ── 지평 점수 · 슬리브 ──────────────────────────────────────────────────────
-
-
-def test_stored_scores_equal_the_legacy_on_request_projection(tmp_path: Path) -> None:
-    from stockbot.analysis.analyze_symbol import build_full_analysis_view
-    from stockbot.shared.contracts.company_analysis import parse_company_analysis
-    from tests.unit._analysis_lake import store_raw_analysis
-
-    fixture = json.loads((_FIXTURE_ANALYSES / "KR_005930.json").read_text(encoding="utf-8"))
-    store_raw_analysis(tmp_path / "observe", "KR", "005930", fixture)
-    now = datetime(2026, 9, 27, tzinfo=UTC)
-    assert analysis_scores.main(["--data-root", str(tmp_path), "--markets", "KR"], now=now) == 0
-    from stockbot.shared.analysis_lake import score_documents
-    from stockbot.shared.paths import analysis_lake_dir
-
-    lake = analysis_lake_dir(tmp_path / "observe")
-    stored = json.loads(score_documents(lake, "KR")["005930"])
-    legacy = build_full_analysis_view(parse_company_analysis(fixture)).to_dict()
-    assert json.loads(json.dumps(legacy["horizon_decision_scores"])) == stored["horizon_decision_scores"]
-    assert json.loads(json.dumps(legacy["investment_sleeves"])) == stored["investment_sleeves"]
-    assert legacy["financial_comparison"] == stored["financial_comparison"]
-    assert stored["financial_comparison_revision"] == analysis_scores.financial_comparison_revision()
-    assert stored["analysis"]["analysis_id"] == legacy["analysis_id"]
-    # 같은 정본·같은 공식 판본이면 다시 쓰지 않는다(멱등 — lake 세대가 늘지 않는다).
-    partitions = lake / "analysis_scores" / "market=KR"
-    before = sorted(p.read_text() for p in partitions.glob("bucket=*/CURRENT"))
-    later = datetime(2026, 9, 28, tzinfo=UTC)
-    assert analysis_scores.main(["--data-root", str(tmp_path), "--markets", "KR"], now=later) == 0
-    assert sorted(p.read_text() for p in partitions.glob("bucket=*/CURRENT")) == before
-    assert not (tmp_path / "observe" / "company_analysis_scores").exists()
-
-
 # ── 투자자 수급 ─────────────────────────────────────────────────────────────
 
 def test_score_regeneration_preserves_both_receipts_and_the_original_analysis(tmp_path: Path) -> None:

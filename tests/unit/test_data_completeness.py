@@ -15,7 +15,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 from stockbot.learning.measurement.data_completeness import (
     BASELINE_CALENDAR,
@@ -28,7 +27,6 @@ from stockbot.learning.measurement.data_completeness import (
     REASON_ABSENT_PRODUCER,
     REASON_PARTIAL_FILL,
     REASON_STALE,
-    SCHEMA_VERSION,
     STATUS_GAP,
     _is_filled,
     build_data_completeness,
@@ -36,10 +34,6 @@ from stockbot.learning.measurement.data_completeness import (
     format_completeness_summary,
 )
 from stockbot.market_data.data_requirements import score_axis_id
-from stockbot.shared.paths import data_completeness_dir
-from stockbot.shared.utils.atomic_json import write_json
-from stockbot.surface.dashboard.app import create_app
-from stockbot.surface.dashboard.plan_reader import PlanReader
 
 _DATES = ("2026-09-14", "2026-09-15")
 #: 창(_DATES)의 마지막 날이 **달력상 최신 완료 세션**이 되는 시각 = 2026-09-15 16:00 KST.
@@ -424,106 +418,3 @@ def test_format_summary_lists_every_gap_reason(dirs) -> None:
     assert REASON_STALE in text                     # 창 전체가 달력보다 뒤처졌다
     assert "scan.market_cap" in text                # 결손 축 id 를 숨기지 않는다
     assert str(report["summary"]["gaps"]) in text
-
-
-# ── 표면 ─────────────────────────────────────────────────────────────────────────────────
-@pytest.fixture
-def client(tmp_path):
-    state_dir = tmp_path / "state"
-    log_dir = tmp_path / "logs"
-    state_dir.mkdir()
-    log_dir.mkdir()
-    learning_dir = tmp_path / "learning"
-    learning_dir.mkdir()
-    app = create_app(state_dir, log_dir, learning_dir=learning_dir)
-    return TestClient(app), learning_dir
-
-
-def _report_doc(*, sessions: list[str], gaps: int) -> dict:
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "market": "KR",
-        "generated_at_utc": datetime.now(UTC).isoformat(),
-        "window": {"sessions_observed": sessions},
-        "summary": {"gaps": gaps},
-    }
-
-
-def test_api_data_completeness_is_offline_without_a_report(client) -> None:
-    api, _learning = client
-    res = api.get("/api/data_completeness")
-    assert res.status_code == 200
-    body = res.json()
-    assert body["status"] == "OFFLINE"
-    assert body["schema_version"] == SCHEMA_VERSION
-    assert body["blank_reason"]
-
-
-def test_api_data_completeness_serves_the_latest_report(client) -> None:
-    api, learning = client
-    root = data_completeness_dir(learning)
-    today = calendar_latest_completed_session("KR", datetime.now(UTC))
-    write_json(root / "KR_2026-09-14.json", _report_doc(sessions=[today], gaps=9))
-    write_json(root / "KR_2026-09-15.json", _report_doc(sessions=[today], gaps=7))
-    body = api.get("/api/data_completeness").json()
-    assert body["status"] == "LIVE"
-    assert body["summary"]["gaps"] == 7
-    assert body["available"] == ["2026-09-14", "2026-09-15"]
-    assert body["sessions_observed"] == [today]
-    assert body["report_age_sec"] is not None and body["report_age_sec"] >= 0
-
-    dated = api.get("/api/data_completeness", params={"date": "2026-09-14"}).json()
-    assert dated["summary"]["gaps"] == 9
-    assert api.get("/api/data_completeness", params={"date": "nope"}).status_code == 400
-    assert api.get("/api/data_completeness", params={"market": "JP"}).status_code == 400
-    assert api.get("/api/data_completeness", params={"date": "2020-01-01"}).status_code == 404
-
-
-def test_api_data_completeness_reports_stale_when_the_window_lags_the_calendar(client) -> None:
-    api, learning = client
-    write_json(
-        data_completeness_dir(learning) / "KR_2020-01-02.json",
-        _report_doc(sessions=["2020-01-02"], gaps=5),
-    )
-    body = api.get("/api/data_completeness").json()
-    assert body["status"] == "STALE"
-    assert body["blank_reason"] and "오래됐" in body["blank_reason"]
-    assert body["calendar_latest_session"] > "2020-01-02"
-
-
-def test_plan_reader_attaches_data_gaps_only_when_the_kr_report_exists(tmp_path) -> None:
-    repo_root = Path(__file__).resolve().parents[2]
-    learning = tmp_path / "learning"
-    learning.mkdir()
-    root = data_completeness_dir(learning)
-
-    before = PlanReader(repo_root, learning_dir=learning).report()
-    bp2 = next(bp for bp in before["big_picture"] if "DAT-0" in bp["related_ids"])
-    assert "data_gaps" not in bp2["progress"]
-
-    # US 리포트가 **더 늦은 날짜**로 있어도 계획 페이지는 KR 만 읽는다(두 시장은 별 리포트다).
-    write_json(root / "US_2026-09-20.json", {
-        "schema_version": SCHEMA_VERSION, "market": "US",
-        "summary": {"total_axes": 63, "gaps": 49, "actionable": 26, "by_reason": {}},
-    })
-    write_json(root / "KR_2026-09-15.json", {
-        "schema_version": SCHEMA_VERSION,
-        "market": "KR",
-        "generated_at_utc": "2026-09-15T00:00:00+00:00",
-        "window": {"sessions_observed": ["2026-09-15"]},
-        "summary": {
-            "total_axes": 96, "gaps": 79, "actionable": 54,
-            "by_reason": {REASON_ABSENT_DATA: 19},
-        },
-    })
-    after = PlanReader(repo_root, learning_dir=learning).report()
-    bp2 = next(bp for bp in after["big_picture"] if "DAT-0" in bp["related_ids"])
-    gaps = bp2["progress"]["data_gaps"]
-    assert gaps["market"] == "KR"
-    assert gaps["gaps"] == 79
-    assert gaps["actionable"] == 54
-    assert gaps["sessions_observed"] == ["2026-09-15"]
-    assert gaps["source"] == "KR_2026-09-15.json"
-    # 다른 BP 에는 붙지 않는다(보조 필드는 데이터 완결 BP 전용)
-    others = [bp for bp in after["big_picture"] if "DAT-0" not in bp["related_ids"]]
-    assert others and all("data_gaps" not in bp["progress"] for bp in others)

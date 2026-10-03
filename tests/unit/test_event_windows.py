@@ -17,14 +17,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from stockbot.app.runtime.event_window_stamp import (
-    LEDGER_LIVE,
-    LEDGER_MISSING,
-    LEDGER_UNREADABLE,
-    MACRO_LEDGER_CACHE,
-    event_window_entry_stamp,
-)
-from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 from stockbot.learning.measurement.reject_tracker import signal_unit_registry as reg
 from stockbot.market_data.event_windows import (
     EVENT_WINDOW_TAGS,
@@ -40,10 +32,6 @@ from stockbot.market_data.event_windows import (
     active_event_windows,
     event_window_tag,
 )
-from stockbot.market_data.macro_release_store import MACRO_RELEASE_STORE_FILENAME, MacroReleaseStore
-
-from ._shadow_keys import _pos
-from .test_shadow_lifecycle import _NOW, _RUN_ID, _cand, _events, _snap
 
 # ── 픽스처 ───────────────────────────────────────────────────────────────────────────────
 # 2026-09 은 국장 캘린더가 실재하는 달이다(둘째 목요일 = 9/10 = 선물옵션 동시만기 월).
@@ -339,138 +327,3 @@ def test_event_window_tags_stay_out_of_the_per_stock_measurement_family():
     default_tags = inspect.signature(tag_edge_report.measure_tag_edges).parameters["tags"].default
     assert default_tags is reg.PER_STOCK_TAGS
     assert not (set(default_tags) & set(EVENT_WINDOW_TAGS))
-
-
-# ── ⓒ 스탬프 판독: 원장 상태 3상 · 항상 발행 ────────────────────────────────────────────
-
-
-def _write_ledger(state_root, rows) -> None:
-    state_root.mkdir(parents=True, exist_ok=True)
-    store = MacroReleaseStore(state_root / MACRO_RELEASE_STORE_FILENAME)
-    store.capture(
-        [{**row, "schema": "macro_release.v1"} for row in rows],
-        [
-            {
-                "event_id": row["event_id"],
-                "captured_at_utc": "2026-09-01T00:00:00+00:00",
-                "source_type": "FACT",
-                "raw_sha256": "a" * 64,
-            }
-            for row in rows
-        ],
-    )
-
-
-@pytest.fixture(autouse=True)
-def _isolate_ledger_cache():
-    MACRO_LEDGER_CACHE.clear()
-    yield
-    MACRO_LEDGER_CACHE.clear()
-
-
-def test_stamp_is_emitted_even_without_a_ledger_and_says_why(tmp_path):
-    """원장 부재 = 스탬프 생략이 아니다 — 창 밖 진입이 곧 측정의 **대조군**이라 항상 남는다."""
-    stamp = event_window_entry_stamp(tmp_path, market=MARKET_KR, now=_SEP_EXPIRY_NOON)
-
-    assert stamp is not None
-    assert stamp["macro_ledger_status"] == LEDGER_MISSING
-    assert stamp["blank_reason"] == "거시 발표 PIT 원장이 아직 없습니다(수집기 미가동)."
-    assert stamp["decision_weight"] == 0.0
-    assert stamp["applied_to_entry"] is False
-    assert stamp["analysis_unit"] == "DAY_LEVEL"
-    # 원장이 없어도 규칙 창(동시만기)은 계산된다 — 규칙은 원장에 의존하지 않는다.
-    assert stamp["would_block"] == [KIND_KR_QUAD_WITCHING]
-    assert stamp["tags"] == ["EVENT_WINDOW_KR_QUAD_WITCHING"]
-
-
-def test_stamp_reads_the_release_ledger(tmp_path):
-    _write_ledger(tmp_path, [_row("FOMC", "2026-09-16T18:00:00+00:00")])
-
-    stamp = event_window_entry_stamp(
-        tmp_path, market=MARKET_KR, now=datetime(2026, 9, 17, 0, 30, tzinfo=UTC),
-    )
-
-    assert stamp["macro_ledger_status"] == LEDGER_LIVE
-    assert stamp["blank_reason"] is None
-    assert stamp["would_block"] == ["US_FOMC"]
-    assert stamp["windows"][0]["source"] == "LEDGER:US:TEST:FOMC:2026-09-16"
-    assert stamp["window_count"] == 1
-
-
-def test_corrupt_ledger_is_unreadable_not_empty(tmp_path):
-    """손상 원장을 "발표 없음"으로 접으면 이벤트 근처 진입이 조용히 창 밖으로 기록된다."""
-    (tmp_path / MACRO_RELEASE_STORE_FILENAME).write_bytes(b"not a sqlite file at all")
-
-    stamp = event_window_entry_stamp(tmp_path, market=MARKET_KR, now=_SEP_EXPIRY_NOON)
-
-    assert stamp["macro_ledger_status"] == LEDGER_UNREADABLE
-    assert "판독 실패" in str(stamp["blank_reason"])
-
-
-def test_ledger_reads_are_cached_by_mtime(tmp_path):
-    _write_ledger(tmp_path, [_row("FOMC", "2026-09-16T18:00:00+00:00")])
-    event_window_entry_stamp(tmp_path, market=MARKET_KR, now=_SEP_EXPIRY_NOON)
-    key = str(tmp_path / MACRO_RELEASE_STORE_FILENAME)
-    assert key in MACRO_LEDGER_CACHE
-
-    # 캐시된 행은 재판독 없이 재사용되지만 **창 판정은 시각마다 다시** 한다(창은 시각 함수).
-    cached = MACRO_LEDGER_CACHE[key]
-    later = event_window_entry_stamp(
-        tmp_path, market=MARKET_KR, now=datetime(2026, 9, 16, 15, 30, tzinfo=UTC),
-    )
-    assert MACRO_LEDGER_CACHE[key] is cached
-    assert later["would_block"] == ["US_FOMC"]
-
-
-# ── ⓓ 행동 불변(뮤테이션 락) — order 진입 경로 ─────────────────────────────────────────
-
-
-# ── ⓔ 행동 불변(뮤테이션 락) — shadow 진입 경로 ────────────────────────────────────────
-
-
-def _shadow_book(tmp_path, case: str, *, stamp):
-    log_dir = tmp_path / case / "counterfactual"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    return ShadowBook(log_dir, run_id=_RUN_ID, event_window_stamp=stamp), log_dir
-
-
-def _shadow_entry_meta(log_dir) -> dict:
-    snapshots = [e for e in _events(log_dir) if e["event_type"] == "ENTRY_SNAPSHOT"]
-    assert len(snapshots) == 1
-    return snapshots[0]["payload"]["feature_snapshot"].get("entry_meta") or {}
-
-
-def _shadow_entry(log_dir_case, tmp_path, *, stamp):
-    book, log_dir = _shadow_book(tmp_path, log_dir_case, stamp=stamp)
-    assert book.consider_entry(_cand(), _snap(price=72000.0), would_trigger=True, now=_NOW)
-    return _pos(book).position, log_dir
-
-
-def test_shadow_entry_records_the_event_window_without_changing_behaviour(tmp_path):
-    """shadow(오늘 실제 진입을 만드는 경로)도 같은 계약 — 기록은 남고 체결은 그대로."""
-    active = {
-        "schema": "event_window_stamp.v1",
-        "market": MARKET_KR,
-        "would_block": [KIND_KR_QUAD_WITCHING],
-        "tags": ["EVENT_WINDOW_KR_QUAD_WITCHING"],
-    }
-    stamped, stamped_dir = _shadow_entry("stamped", tmp_path, stamp=lambda: active)
-    inert, inert_dir = _shadow_entry("inert", tmp_path, stamp=None)
-
-    assert _shadow_entry_meta(stamped_dir)["event_window"] == active
-    # 미주입(구 book) = 키 자체가 없다 — 빈 dict 를 날조하지 않는다.
-    assert "event_window" not in _shadow_entry_meta(inert_dir)
-    assert (stamped.qty_open, stamped.entry_price, stamped.initial_stop) == (
-        inert.qty_open, inert.entry_price, inert.initial_stop,
-    )
-
-
-def test_shadow_stamp_producer_failure_never_cancels_the_entry(tmp_path):
-    """관측물 산출 실패가 반사실 진입을 취소하면 그 자체가 거동 변경이다(fail-soft)."""
-    def _boom() -> dict[str, object]:
-        raise RuntimeError("stamp producer exploded")
-
-    position, log_dir = _shadow_entry("boom", tmp_path, stamp=_boom)
-
-    assert position.qty_open > 0
-    assert "event_window" not in _shadow_entry_meta(log_dir)

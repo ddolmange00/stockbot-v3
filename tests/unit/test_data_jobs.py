@@ -131,52 +131,6 @@ def test_every_job_loads_under_rust_authority_without_a_retired_module(job, tmp_
     assert result.returncode == 0, result.stderr[-2000:]
 
 
-def test_desk_sections_publishes_under_rust_authority_without_the_legacy_export(tmp_path):
-    """The desk job writes the section store, never the 143 MB legacy export, and its process
-    never imports ``surface_export`` (the graph the 2-minute job used to drag in)."""
-    result = subprocess.run(
-        [
-            sys.executable, "-c",
-            "\n".join([
-                "import runpy, sys",
-                f"sys.argv = ['desk_sections.py', '--cwd', {str(tmp_path)!r}, '--env-file', "
-                f"{str(tmp_path / 'absent.env')!r}, '--no-market-data', '--no-network']",
-                "try:",
-                f"    runpy.run_path({str(_JOBS / 'desk_sections.py')!r}, run_name='__main__')",
-                "except SystemExit as exc:",
-                "    code = exc.code",
-                "assert 'stockbot.surface.surface_export' not in sys.modules",
-                # v2: the job collects only — the Python projection is the Rust desk's now.
-                "assert 'stockbot.surface.desk_sections.readers' not in sys.modules",
-                "assert 'stockbot.surface.desk_sections.reference' not in sys.modules",
-                "sys.exit(code)",
-            ]),
-        ],
-        cwd=tmp_path, env=_rust_env(tmp_path), capture_output=True, text=True, timeout=300,
-    )
-    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
-    assert not (tmp_path / "data" / "observe" / "surface_snapshot.json").exists()
-    import sqlite3
-
-    store = tmp_path / "data" / "observe" / "desk_sections.sqlite"
-    with sqlite3.connect(store) as conn:
-        meta = dict(conn.execute("SELECT key, value FROM meta"))
-        facts = json.loads(
-            conn.execute("SELECT payload FROM observation WHERE name = 'job_facts'").fetchone()[0]
-        )
-        projected = conn.execute("SELECT COUNT(*) FROM section").fetchone()[0]
-    conn.close()
-    assert meta["schema"] == "desk_sections.v2"
-    assert meta["surface_schema"] == "surface_snapshot.v1"
-    # The job collects; the Rust desk projects (no section row is written by a run).
-    assert projected == 0
-    assert facts["order_capability"] == {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"}
-    # The session-report archive belongs to the brief producer; this job does not write it.
-    assert not (tmp_path / "data" / "state" / "market_briefs").exists()
-    log = next((tmp_path / "data" / "state" / "logs" / "desk_sections").glob("*.log"))
-    assert "done exit=0" in log.read_text(encoding="utf-8")
-
-
 def test_surface_refresh_is_retired_and_writes_nothing(tmp_path):
     result = subprocess.run(
         [
@@ -1077,3 +1031,48 @@ def test_analysis_requests_watch_mode_takes_a_request_that_arrives_while_polling
     assert clock["t"] >= 10                          # it kept watching until the window ended
     assert _worker(module, state)[2] == _us(_NOW) + 10_000_000
 
+
+def test_desk_sections_publishes_under_rust_authority_without_the_legacy_export(tmp_path):
+    """The desk job writes the section store, never the 143 MB legacy export, and its process
+    never imports ``surface_export`` (the graph the 2-minute job used to drag in)."""
+    result = subprocess.run(
+        [
+            sys.executable, "-c",
+            "\n".join([
+                "import runpy, sys",
+                f"sys.argv = ['desk_sections.py', '--cwd', {str(tmp_path)!r}, '--env-file', "
+                f"{str(tmp_path / 'absent.env')!r}, '--no-market-data', '--no-network']",
+                "try:",
+                f"    runpy.run_path({str(_JOBS / 'desk_sections.py')!r}, run_name='__main__')",
+                "except SystemExit as exc:",
+                "    code = exc.code",
+                "assert 'stockbot.surface.surface_export' not in sys.modules",
+                # v2: the job collects only — the Python projection is the Rust desk's now.
+                "assert 'stockbot.surface.desk_sections.readers' not in sys.modules",
+                "assert 'stockbot.surface.desk_sections.reference' not in sys.modules",
+                "sys.exit(code)",
+            ]),
+        ],
+        cwd=tmp_path, env=_rust_env(tmp_path), capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    assert not (tmp_path / "data" / "observe" / "surface_snapshot.json").exists()
+    import sqlite3
+
+    store = tmp_path / "data" / "observe" / "desk_sections.sqlite"
+    with sqlite3.connect(store) as conn:
+        meta = dict(conn.execute("SELECT key, value FROM meta"))
+        facts = json.loads(
+            conn.execute("SELECT payload FROM observation WHERE name = 'job_facts'").fetchone()[0]
+        )
+        projected = conn.execute("SELECT COUNT(*) FROM section").fetchone()[0]
+    conn.close()
+    assert meta["schema"] == "desk_sections.v2"
+    assert meta["surface_schema"] == "surface_snapshot.v1"
+    # The job collects; the Rust desk projects (no section row is written by a run).
+    assert projected == 0
+    assert facts["order_capability"] == {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"}
+    # The session-report archive belongs to the brief producer; this job does not write it.
+    assert not (tmp_path / "data" / "state" / "market_briefs").exists()
+    log = next((tmp_path / "data" / "state" / "logs" / "desk_sections").glob("*.log"))
+    assert "done exit=0" in log.read_text(encoding="utf-8")

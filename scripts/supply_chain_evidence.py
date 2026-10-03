@@ -26,7 +26,7 @@ DIRECTORY = "data/observe/supply-chain"
 LOCKS = {
     "cargo": "rust/Cargo.lock",
     "python": "uv.lock",
-    "pnpm": "stockbot/surface/dashboard/v2/pnpm-lock.yaml",
+    "pnpm": "ui/desk/pnpm-lock.yaml",
 }
 VERIFIED = "VERIFIED"
 NOT_VERIFIED = "NOT_VERIFIED"

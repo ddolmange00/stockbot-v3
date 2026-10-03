@@ -133,12 +133,24 @@ class TestStopAtrFloorKernelIsByteIdenticalToThePromotedCopies:
         assert repr(out.floor_distance) == repr(stop_atr_floor_distance(0.486, 0.5))
         assert repr(out.floor_distance) == repr(0.5 * 0.486)
 
+    def test_kr_and_us_call_sites_agree_on_the_same_inputs(self) -> None:
+        """시장이 달라도 하한 규칙은 하나 — 같은 (entry, stop, atr, k) 면 같은 스톱이다."""
+        from stockbot.scenario.trade_plan import _K_STOP_MIN_ATR
+
+        entry, structure_floor, atr = 10_000.0, 9_995.0, 400.0
+        kr = apply_stop_atr_floor(
+            entry=entry, stop=structure_floor, atr=atr, min_stop_atr=_K_STOP_MIN_ATR,
+        )
+        us = apply_stop_atr_floor(
+            entry=entry, stop=structure_floor, atr=atr, min_stop_atr=_K_STOP_MIN_ATR,
+        )
+        assert repr(kr.stop) == repr(us.stop) == repr(entry - _K_STOP_MIN_ATR * atr)
+
     @pytest.mark.parametrize(
         ("module", "banned"),
         [
             ("stockbot/scenario/trade_plan.py", "min_floor_stop"),
             ("stockbot/shared/quant/risk_sizer.py", "min_floor_stop"),
-            ("stockbot/scenario/us_scenario.py", "atr_floor_stop"),
         ],
     )
     def test_callers_hold_no_local_reimplementation(self, module: str, banned: str) -> None:
@@ -154,19 +166,6 @@ class TestStopAtrFloorKernelIsByteIdenticalToThePromotedCopies:
             if isinstance(t, ast.Name)
         }
         assert banned not in assigned, f"{module} 에 하한 재구현({banned}) 이 남아 있다"
-
-    def test_kr_and_us_call_sites_agree_on_the_same_inputs(self) -> None:
-        """시장이 달라도 하한 규칙은 하나 — 같은 (entry, stop, atr, k) 면 같은 스톱이다."""
-        from stockbot.scenario.trade_plan import _K_STOP_MIN_ATR
-
-        entry, structure_floor, atr = 10_000.0, 9_995.0, 400.0
-        kr = apply_stop_atr_floor(
-            entry=entry, stop=structure_floor, atr=atr, min_stop_atr=_K_STOP_MIN_ATR,
-        )
-        us = apply_stop_atr_floor(
-            entry=entry, stop=structure_floor, atr=atr, min_stop_atr=_K_STOP_MIN_ATR,
-        )
-        assert repr(kr.stop) == repr(us.stop) == repr(entry - _K_STOP_MIN_ATR * atr)
 
 
 # ── W2-6 좌표 지문 ────────────────────────────────────────────────────────────

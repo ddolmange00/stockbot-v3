@@ -15,20 +15,10 @@ from stockbot.analysis.nominate_candidate import (
     mark_evaluation_entered,
     nominate_candidate,
 )
-from stockbot.app.runtime.control_requests import (
-    ControlAction,
-    ControlRequest,
-    validate_arm_against_evaluations,
-)
-from stockbot.scenario.scenario_intake import _record_from_hypothesis
 from stockbot.scenario.scenario_queue import (
-    ScenarioQueueStore,
     ScenarioState,
     ScenarioTransition,
 )
-from stockbot.shared.contracts.candidate_schema import parse_candidate_item
-from stockbot.shared.contracts.scenario_match import parse_scenario_match_set
-from stockbot.surface.surface_intake import consume_scenario_evaluation_requests
 
 NOW = datetime(2026, 7, 30, 1, 0, tzinfo=UTC)
 
@@ -124,49 +114,6 @@ def test_nomination_is_durable_typed_evaluation_request_not_order(tmp_path):
     assert request.invalidation_predicates == ("support_lost",)
     assert not hasattr(request, "order_type")
     assert ScenarioEvaluationStore(tmp_path).load("evaluation-1") == request
-
-
-def test_arm_validator_requires_exact_ready_evaluation_revision(tmp_path):
-    evaluation = nominate_candidate(
-        tmp_path, candidate=_candidate(), analysis=_analysis(),
-        scenario_id="scenario-1", expected_analysis_revision="analysis.rev1",
-        actor="desk", now=NOW, request_id="evaluation-1",
-    )
-    store = ScenarioEvaluationStore(tmp_path)
-    store.transition(
-        evaluation.request_id, EvaluationRequestState.WATCHING,
-        at=(NOW + timedelta(minutes=1)).isoformat(), reason="queue attached",
-        evidence_revision=evaluation.scenario_revision,
-    )
-    store.transition(
-        evaluation.request_id, EvaluationRequestState.READY,
-        at=(NOW + timedelta(minutes=2)).isoformat(), reason="activation confirmed",
-        evidence_revision=evaluation.scenario_revision,
-    )
-    arm = ControlRequest.new(
-        action=ControlAction.ARM_ENTRY_COHORT, requested_by="desk", reason="승인",
-        request_id="arm-1", requested_at_utc=NOW.isoformat(),
-        payload={"scan_run_id": "scan-1", "scenario_ids": ["scenario-1"],
-                 "scenario_revisions": {"scenario-1": evaluation.scenario_revision},
-                 "evidence_revision": "match-1",
-                 "expires_at": (NOW + timedelta(hours=1)).isoformat()},
-    )
-
-    assert validate_arm_against_evaluations(
-        tmp_path, arm, now_utc=(NOW + timedelta(minutes=3)).isoformat(),
-    ) == (True, "exact READY scenario cohort verified")
-    wrong = replace(arm, payload={**arm.payload, "evidence_revision": "match-wrong"})
-    assert validate_arm_against_evaluations(
-        tmp_path, wrong, now_utc=(NOW + timedelta(minutes=3)).isoformat(),
-    )[0] is False
-    too_long = replace(arm, payload={
-        **arm.payload, "expires_at": (NOW + timedelta(hours=5)).isoformat(),
-    })
-    valid, detail = validate_arm_against_evaluations(
-        tmp_path, too_long, now_utc=(NOW + timedelta(minutes=3)).isoformat(),
-    )
-    assert valid is False
-    assert "exceeds evaluation validity" in detail
 
 
 def test_nomination_rejects_analysis_revision_race(tmp_path):
@@ -392,57 +339,6 @@ def test_same_request_id_is_idempotent_and_transition_requires_evidence(tmp_path
             reason="gate passed",
             evidence_revision="",
         )
-
-
-def test_intake_attaches_request_to_exact_queue_revision_then_marks_ready(tmp_path):
-    request = nominate_candidate(
-        tmp_path, candidate=_candidate(), analysis=_analysis(), scenario_id="scenario-1",
-        expected_analysis_revision="analysis.rev1", actor="desk", now=NOW,
-        request_id="evaluation-1",
-    )
-    raw_candidate = {
-        "symbol": "005930", "rank": 1, "context_score": 80.0,
-        "intraday_potential_score": 70.0, "swing_context_score": 60.0,
-        "candidate_types": ["SWING_BREAKOUT"], "engine_family_scores": {},
-        "allowed_playbooks": ["SWING_BREAKOUT"], "key_levels": {},
-        "activation_required": [], "risk_flags": [], "engine_votes": [],
-    }
-    item = parse_candidate_item(raw_candidate)
-    hypothesis = parse_scenario_match_set(_candidate()["scenario_match_set"]).outcomes[0]
-    record, reason, _ = _record_from_hypothesis(
-        item, hypothesis, scan_profile="PREMARKET", trading_date="2026-07-30",
-        risk_budget_krw=None, account_equity=None,
-    )
-    assert reason is None and record is not None
-    record = replace(record, match_set_id="match-1")
-    queue = ScenarioQueueStore(tmp_path / "scenario_queue.json")
-    queue.enqueue(record, data_quality="OK", now=NOW)
-
-    assert consume_scenario_evaluation_requests(tmp_path, now=NOW) == 1
-    watching = ScenarioEvaluationStore(tmp_path).load(request.request_id)
-    assert watching is not None and watching.state is EvaluationRequestState.WATCHING
-    queue.mark_triggered("scenario-1", at=(NOW + timedelta(minutes=1)).isoformat())
-    assert consume_scenario_evaluation_requests(
-        tmp_path, now=NOW + timedelta(minutes=1)
-    ) == 1
-    ready = ScenarioEvaluationStore(tmp_path).load(request.request_id)
-    assert ready is not None and ready.state is EvaluationRequestState.READY
-    assert ready.timeline[-1].evidence_revision.startswith("scenario_queue:")
-
-
-def test_intake_expires_from_pinned_valid_until_without_queue_inference(tmp_path):
-    request = nominate_candidate(
-        tmp_path, candidate=_candidate(), analysis=_analysis(), scenario_id="scenario-1",
-        expected_analysis_revision="analysis.rev1", actor="desk", now=NOW,
-        request_id="evaluation-1",
-    )
-
-    assert consume_scenario_evaluation_requests(
-        tmp_path, now=NOW + timedelta(hours=5)
-    ) == 1
-    expired = ScenarioEvaluationStore(tmp_path).load(request.request_id)
-    assert expired is not None and expired.state is EvaluationRequestState.EXPIRED
-    assert expired.timeline[-1].evidence_revision == "scenario.rev1"
 
 
 def test_queue_invalidation_event_closes_matching_evaluation_with_exact_reason(tmp_path):

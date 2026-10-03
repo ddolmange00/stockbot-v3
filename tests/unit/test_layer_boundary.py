@@ -50,6 +50,12 @@ def _imported_modules(py: Path) -> list[str]:
     return mods
 
 
+def test_boundary_scan_not_vacuous():
+    # Guard against a silent no-op: a wrong root would make rglob empty → the scan would trivially
+    # pass. Pin that the base layer actually contains sources to inspect.
+    assert _SHARED_ROOT.is_dir() and any(_SHARED_ROOT.rglob("*.py")), "no stockbot/shared/*.py found"
+
+
 def test_shared_never_imports_core():
     offenders = {}
     for py in _SHARED_ROOT.rglob("*.py"):
@@ -61,9 +67,3 @@ def test_shared_never_imports_core():
         f"stockbot/shared is the BASE layer — it must not import CORE packages "
         f"({', '.join(_CORE_PREFIXES)}): {offenders}"
     )
-
-
-def test_boundary_scan_not_vacuous():
-    # Guard against a silent no-op: a wrong root would make rglob empty → the scan would trivially
-    # pass. Pin that the base layer actually contains sources to inspect.
-    assert _SHARED_ROOT.is_dir() and any(_SHARED_ROOT.rglob("*.py")), "no stockbot/shared/*.py found"

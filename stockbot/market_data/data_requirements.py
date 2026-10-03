@@ -60,7 +60,7 @@ SOURCES: frozenset[str] = frozenset({
 FRESH_COMPLETED_SESSION = "completed_session_exact"
 #: 완료된 분봉만(``get_completed_bars``) — 진행 중 봉은 쓰지 않는다.
 FRESH_COMPLETED_MINUTE = "completed_minute_bar"
-#: 러너 틱 스냅샷 나이 상한(``shadow_lifecycle`` ``_max_snapshot_age_sec``).
+#: 러너 틱 스냅샷 나이 상한(구 shadow 러너 ``_max_snapshot_age_sec`` 규칙 — 그 러너는 STR-25 삭제).
 FRESH_TICK_SNAPSHOT = "tick_snapshot_age"
 #: 하루 1회 산출(스캔 슬롯·EOD 배치).
 FRESH_DAILY_ONCE = "daily_once"
@@ -610,7 +610,7 @@ _SCENARIO: tuple[DataAxis, ...] = (
     DataAxis(
         "scenario.rr", STAGE_SCENARIO,
         "stockbot.scenario.trade_plan:resolve_target_policy",
-        ("stockbot.risk.risk_engine:RiskEngine._chk_min_rr",),
+        ("stockbot.risk.portfolio_gates:rr_too_low",),
         FRESH_COMPLETED_SESSION, SOURCE_DERIVED, "both",
         Evidence(EV_MATCH_OUTCOME, ("rr",)),
     ),
@@ -624,7 +624,7 @@ _SCENARIO: tuple[DataAxis, ...] = (
     DataAxis(
         "scenario.ladder_legs", STAGE_SCENARIO,
         "stockbot.entry.tranche_plan:build_tranche_plan",
-        ("stockbot.app.runtime.shadow_lifecycle:ShadowBook",),
+        ("stockbot.scenario.scenario_queue:ScenarioRecord",),
         FRESH_COMPLETED_SESSION, SOURCE_DERIVED, "KR",
         Evidence(EV_CANDIDATE_FIELD, ("ladder_leg1", "ladder_leg2")),
     ),
@@ -638,7 +638,7 @@ _SCENARIO: tuple[DataAxis, ...] = (
     DataAxis(
         "scenario.match_set", STAGE_SCENARIO,
         "stockbot.strategies.matrix:resolve_entry_strategy",
-        ("stockbot.surface.dashboard.surface_reader:SurfaceReader.state",),
+        ("stockbot.analysis.company_candidate_review:review_candidate_source",),
         FRESH_COMPLETED_SESSION, SOURCE_DERIVED, "both",
         Evidence(EV_CANDIDATE_FIELD, ("scenario_match_set.match_set_id",)),
     ),
@@ -664,11 +664,13 @@ _ENTRY: tuple[DataAxis, ...] = (
     ),
     DataAxis(
         "entry.spread_bps", STAGE_ENTRY,
-        "stockbot.markets.kr.sources.kis_order_book_provider:KisOrderBookProvider.get_order_book",
+        None,
         ("stockbot.entry.activation.conditions:SpreadOk",),
         FRESH_TICK_SNAPSHOT, SOURCE_KIS, "KR",
         Evidence(EV_NONE),
-        "호가 스프레드는 틱 시점 값이라 후보 파일·거래 원장 어디에도 각인 자리가 없다.",
+        "호가 스프레드는 틱 시점 값이라 후보 파일·거래 원장 어디에도 각인 자리가 없다. Python 생산자(구 KR "
+        "스캔 호가 enrich ``kis_order_book_provider``)는 STR-25 에서 삭제됐다 — 러너의 진입 스프레드 원천은 "
+        "Rust stock-stream 최우선 호가(quotes.v1)다.",
     ),
     DataAxis(
         "entry.level_respect_anchor", STAGE_ENTRY,
@@ -694,7 +696,7 @@ _ENTRY: tuple[DataAxis, ...] = (
     DataAxis(
         "entry.risk_flags", STAGE_ENTRY,
         "stockbot.strategies.ranking.candidate_ranker:rank",
-        ("stockbot.risk.risk_engine:RiskEngine.evaluate",),
+        ("stockbot.risk.portfolio_gates:risk_flag_blocked",),
         FRESH_COMPLETED_SESSION, SOURCE_DERIVED, "both",
         Evidence(EV_CANDIDATE_FIELD, ("risk_flags",)),
         always_present=True,
@@ -710,9 +712,10 @@ _MANAGE_SPECS: tuple[tuple[str, str | None, str, str, Evidence, str], ...] = (
      FRESH_TICK_SNAPSHOT, SOURCE_KIS,
      Evidence(EV_MANAGE_PAYLOAD, ("snapshot_age_sec",)),
      "payload 는 나이만 싣고 data_ok 판정 자체는 각인하지 않는다(나이 존재 = 판정 재료 존재)."),
-    ("bars_held", "stockbot.app.runtime.shadow_lifecycle:ShadowBook",
+    ("bars_held", None,
      FRESH_COMPLETED_SESSION, SOURCE_DERIVED, Evidence(EV_NONE),
-     "MANAGE_DECISION payload 에 관리 입력축 각인 자리가 없다(symbol·decision·priced·age 뿐)."),
+     "MANAGE_DECISION payload 에 관리 입력축 각인 자리가 없다(symbol·decision·priced·age 뿐). Python 생산자"
+     "(구 shadow 러너 ``ShadowBook``)는 STR-25 에서 삭제 — 러너 host 가 거래 세션 수로 산출한다."),
     ("trading_days_held", "stockbot.markets.kr.calendar.kr_calendar:trading_days_between",
      FRESH_COMPLETED_SESSION, SOURCE_DERIVED, Evidence(EV_NONE), "동상(각인 자리 부재)."),
     ("rvol", "stockbot.market_data.indicators.daily_indicators:avg_volume",
@@ -727,11 +730,13 @@ _MANAGE_SPECS: tuple[tuple[str, str | None, str, str, Evidence, str], ...] = (
      FRESH_TICK_SNAPSHOT, SOURCE_KIS, Evidence(EV_NONE), "동상(각인 자리 부재)."),
     ("regime_state", "stockbot.market_data.market_regime:compute_trend_state",
      FRESH_COMPLETED_SESSION, SOURCE_KIS, Evidence(EV_NONE), "동상(각인 자리 부재)."),
-    ("anticipatory_below_streak", "stockbot.position.anticipatory_exit:evaluate_anticipatory_exit",
-     FRESH_TICK_SNAPSHOT, SOURCE_DERIVED, Evidence(EV_NONE), "동상(각인 자리 부재)."),
-    ("anticipatory_confirm_polls", "stockbot.position.anticipatory_exit:AnticipatoryParams",
+    ("anticipatory_below_streak", None,
+     FRESH_TICK_SNAPSHOT, SOURCE_DERIVED, Evidence(EV_NONE),
+     "동상(각인 자리 부재). 생산자(구 러너 선제 손절 ``anticipatory_exit``)는 STR-25 에서 삭제됐다."),
+    ("anticipatory_confirm_polls", None,
      FRESH_FROZEN_AT_ENTRY, SOURCE_DERIVED, Evidence(EV_NONE),
-     "설정 상수(파라미터) — 관측 아티팩트 각인 대상이 아니다."),
+     "설정 상수(파라미터) — 관측 아티팩트 각인 대상이 아니다. 생산자(구 ``anticipatory_exit``)는 "
+     "STR-25 에서 삭제됐다."),
     ("pattern_snapshot", "stockbot.position.pattern_reeval:reeval_patterns",
      FRESH_COMPLETED_SESSION, SOURCE_DERIVED, Evidence(EV_NONE), "동상(각인 자리 부재)."),
     ("orb_low", "stockbot.strategies.signals.specialists.intraday_signals:compute_orb",

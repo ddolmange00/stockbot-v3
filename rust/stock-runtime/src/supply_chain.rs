@@ -17,11 +17,7 @@ mod scanner;
 
 const SCHEMA: &str = "stockbot.supply-chain.v1";
 const ECOSYSTEMS: [&str; 3] = ["cargo", "python", "pnpm"];
-const LOCKS: [&str; 3] = [
-    "rust/Cargo.lock",
-    "uv.lock",
-    "stockbot/surface/dashboard/v2/pnpm-lock.yaml",
-];
+const LOCKS: [&str; 3] = ["rust/Cargo.lock", "uv.lock", "ui/desk/pnpm-lock.yaml"];
 
 /// Required evidence is complete, unavailable, or blocks promotion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

@@ -29,7 +29,6 @@ Candidate(스캔 산출) ─▶ thesis_classifier(논리 메타) ─▶ trade_pl
 | `thesis_store.py` | `WatchlistStore` · `ThesisRecord` · `ThesisState` | 멀티데이 워치리스트 thesis 의 durable 원장(스캐너 side) | `app`, `surface`, `learning` |
 | `thesis_tracker.py` | `update_thesis_tracking` · `build_thesis_text` | "어제의 논지"를 오늘 상태로 전이시키는 순수 상태기계 | `app` |
 | `watchlist.py` | `evaluate_auto_registration` · `evaluate_removal` · `WatchlistPolicy` | 감시 대상 큐레이션 SSOT(자동 등재·해제 판정) | `app`, `surface`, `learning`, `analysis`, `scripts` |
-| `us_scenario.py` | `build_us_scenario` · `UsScenario` · `UsShadowSizing` · `plan_cost_r` | 미장 후보 → 사다리 진입 계획(limit-only·구조 손절·1R) | `app`, `execution`, `analysis` |
 
 ## 계약·불변식
 

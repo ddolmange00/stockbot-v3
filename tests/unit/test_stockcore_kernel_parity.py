@@ -35,7 +35,6 @@ except ImportError as exc:  # pragma: no cover - 설치 실패는 통과가 아�
     )
 
 from stockbot.market_data.bar_integrity import daily_series_integrity as py_daily_integrity
-from stockbot.market_data.bars.resample import resample_minute_bars
 from stockbot.market_data.indicators.daily_indicators import (
     avg_volume as py_avg_volume,
 )
@@ -93,17 +92,6 @@ from stockbot.markets.us.calendar.us_calendar import (
     us_market_holidays as py_us_holidays,
 )
 from stockbot.markets.us.calendar.us_session import us_session_phase as py_us_phase
-from stockbot.markets.us.us_cost_model import UsCostModel
-from stockbot.markets.us.us_cost_model import realized_costs_usd as py_us_costs
-from stockbot.markets.us.us_tick import (
-    is_us_tick_aligned as py_us_aligned,
-)
-from stockbot.markets.us.us_tick import (
-    round_to_us_tick as py_us_round,
-)
-from stockbot.markets.us.us_tick import (
-    us_tick_size as py_us_tick,
-)
 from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.quant._numeric import _norm_ppf as py_norm_ppf
 from stockbot.shared.quant.candidate_grade import (
@@ -348,23 +336,6 @@ def test_kr_tick_parity() -> None:
             )
 
 
-def test_us_tick_parity() -> None:
-    """US 가격은 scale 4($0.0001 격자)로 표현한다 — 그보다 굵은 scale 은 Rust 가 거부한다."""
-    rnd = random.Random(SEED)
-    raws = [1, 9_999, 10_000, 10_001, 1_500_300, 1_500_349]
-    raws += [rnd.randint(1, 5_000_000) for _ in range(N_RANDOM)]
-    for raw in raws:
-        price = raw / 10_000
-        rs_tick, rs_scale = stockcore.tick_size("US", (raw, 4))
-        assert rs_scale == 4
-        assert rs_tick == round(py_us_tick(price) * 10_000)
-        assert stockcore.is_tick_aligned("US", (raw, 4)) is py_us_aligned(price)
-        for mode, direction in (("DOWN", "down"), ("UP", "up"), ("NEAREST", "nearest")):
-            rounded, scale = stockcore.round_to_market_tick("US", (raw, 4), mode)
-            assert scale == 4
-            assert rounded == round(py_us_round(price, direction) * 10_000)
-
-
 # ── cost ────────────────────────────────────────────────────────────────────
 
 
@@ -388,27 +359,6 @@ def test_kr_cost_parity() -> None:
         commission, tax = py_kr_costs(float(entry), float(exit_), qty, model)
         assert close_to(costs["commission"][0] / 10 ** costs["commission"][1], commission)
         assert close_to(costs["tax"][0] / 10 ** costs["tax"][1], tax)
-
-
-def test_us_cost_parity() -> None:
-    model = UsCostModel()
-    rnd = random.Random(SEED)
-    for _ in range(N_RANDOM):
-        raw = rnd.randint(100, 2_000_000)  # scale 2 → $1.00 ~ $20,000.00
-        price = raw / 100
-        for market_entry in (True, False):
-            assert close_to(
-                stockcore.us_cost_round_trip_pct((raw, 2), market_entry, True),
-                model.round_trip_pct(price=price, market_entry=market_entry, market_exit=True),
-            )
-        entry_raw = rnd.randint(100, 500_000)
-        exit_raw = rnd.randint(100, 500_000)
-        qty = rnd.randint(1, 200_000)  # TAF cap($9.79) 양쪽을 다 지나가도록 넓게
-        costs = stockcore.realized_costs_us((entry_raw, 2), (exit_raw, 2), qty)
-        commission, sec_fee, taf = py_us_costs(entry_raw / 100, exit_raw / 100, qty, model)
-        for key, want in (("commission", commission), ("sec_fee", sec_fee), ("taf", taf)):
-            got_raw, got_scale = costs[key]
-            assert close_to(got_raw / 10**got_scale, want), f"{key}: {got_raw}e-{got_scale} != {want}"
 
 
 # ── resample ────────────────────────────────────────────────────────────────
@@ -519,25 +469,6 @@ def test_resample_session_policy_selects_and_counts() -> None:
     # 미지 정책은 근사하지 않고 거부한다.
     with pytest.raises(ValueError):
         resample_rust(rs_bars, "M5", "EXPLICIT")
-
-
-def test_resample_parity() -> None:
-    rnd = random.Random(SEED)
-    for _ in range(N_RANDOM):
-        count = rnd.randint(1, 400)
-        py_bars, rs_bars = make_minutes(rnd, count)
-        for target_tf, minutes in (("M5", 5), ("M15", 15), ("M30", 30), ("H1", 60)):
-            expected = resample_minute_bars(py_bars, minutes)
-            actual = resample_bars(rs_bars, target_tf)
-            assert len(actual) == len(expected), f"{target_tf}: 버킷 수 불일치"
-            for got, want in zip(actual, expected, strict=True):
-                assert got["ts_ns"] == int(want.timestamp.timestamp()) * 1_000_000_000
-                assert got["open"] == want.open
-                assert got["high"] == want.high
-                assert got["low"] == want.low
-                assert got["close"] == want.close
-                assert got["volume"] == want.volume
-                assert got["period_minutes"] == want.period_minutes
 
 
 # ── structure ───────────────────────────────────────────────────────────────

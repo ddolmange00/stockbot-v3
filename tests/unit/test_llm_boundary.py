@@ -37,7 +37,7 @@ _JUDGEMENT_ROOTS: tuple[Path, ...] = (
     _REPO_ROOT / "stockbot" / "scenario",
     _REPO_ROOT / "stockbot" / "position",
     _REPO_ROOT / "stockbot" / "risk",
-    _REPO_ROOT / "stockbot" / "execution",
+    # stockbot/execution 은 삭제됐다(STR-25 — 집행은 Rust stock-execd).
     _REPO_ROOT / "stockbot" / "shared" / "quant",
 )
 
@@ -126,26 +126,20 @@ def test_the_only_ollama_client_import_lives_in_the_llm_module() -> None:
 
 
 def test_candidate_selection_surface_has_no_llm_narration() -> None:
-    """후보 선정 표면(discord brief·dashboard reader)에 LLM 서술 생산자가 없다.
+    """후보 선정 표면에 LLM 서술 생산자가 없다.
 
     금지 판정 근거 = "선정" — 어떤 종목을 볼지 말하는 화면의 자연어는 사실상 추천이 된다.
-    결정론 서술 고도화는 S6 소관이며 그때까지 ``llm_summary`` 는 None 으로 정직 표기된다.
+    구 discord brief·구 데스크(9101) 리더는 삭제됐다(STR-18·STR-25). 남은 Python 표면
+    (``stockbot/surface`` — 데스크 수집기·owner 요청·telegram sink)도 LLM 을 부르지 않는다.
     """
-    roots = (
-        _REPO_ROOT / "stockbot" / "surface" / "discord",
-        _REPO_ROOT / "stockbot" / "surface" / "dashboard",
-    )
+    root = _REPO_ROOT / "stockbot" / "surface"
+    files = sorted(root.rglob("*.py"))
+    assert files, "stockbot/surface 스캔 대상이 없다(스캔 vacuous)"
     offenders: dict[str, list[str]] = {}
-    for root in roots:
-        for py in root.rglob("*_reader.py"):
-            hits = _llm_hits(py)
-            if hits:
-                offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
-        if root.name == "discord":
-            for py in root.rglob("*.py"):
-                hits = _llm_hits(py)
-                if hits:
-                    offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
+    for py in files:
+        hits = _llm_hits(py)
+        if hits:
+            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert offenders == {}, offenders
 
 

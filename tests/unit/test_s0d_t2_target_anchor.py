@@ -225,38 +225,6 @@ def test_env_tp1_anchor_bad_value_fails_loud_at_construction():
 
 # ------------------------------------------------------------------ ShadowBook persist 라운드트립
 
-def test_shadow_position_serialize_roundtrip_target():
-    """D7 왕복: target_at_entry 가 serialize→deserialize 로 보존된다."""
-    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
-
-    pos = _pos(target_at_entry=105.0)
-    d = ShadowBook._serialize_position(pos)
-    assert d["target_at_entry"] == 105.0
-    back = ShadowBook._deserialize_position(d)
-    assert back.target_at_entry == 105.0
-
-
-def test_shadow_position_deserialize_old_file_graceful_none():
-    """구 파일(키 부재) → target_at_entry None 폴백(graceful·r_multiple 폴백)."""
-    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
-
-    pos = _pos(target_at_entry=105.0)
-    d = ShadowBook._serialize_position(pos)
-    d.pop("target_at_entry")  # 배포 前 구 파일 시뮬
-    back = ShadowBook._deserialize_position(d)
-    assert back.target_at_entry is None
-
-
-def test_shadow_position_deserialize_corrupt_target_fails_loud():
-    """손상값(음수/비유한)은 Position.__post_init__ 재검이 raise (D7 corrupt fail-loud 정합)."""
-    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
-
-    pos = _pos(target_at_entry=105.0)
-    d = ShadowBook._serialize_position(pos)
-    d["target_at_entry"] = -1.0
-    with pytest.raises(PositionError):
-        ShadowBook._deserialize_position(d)
-
 
 def test_manage_replace_preserves_target_at_entry():
     """manage 결과 적용(replace)이 target_at_entry 를 보존 — 다음 틱 동일 구조 목표 재사용(동결값 유지)."""

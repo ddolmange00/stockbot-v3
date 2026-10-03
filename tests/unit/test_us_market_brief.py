@@ -77,34 +77,6 @@ def test_refresh_total_failure_keeps_old_cache(tmp_path, monkeypatch):
     assert got is not None and got["kst_date"] == "2026-07-19"
 
 
-def test_surface_export_projects_us_market(tmp_path):
-    from stockbot.surface import surface_export
-    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
-        "kst_date": "2026-07-19", "fetched_at_utc": "2026-07-19T01:00:00+00:00",
-        "quotes": [{"symbol": "SPY", "label": "S&P500(SPY)", "current": 560.0,
-                    "prev_close": 550.0, "change_pct": 1.82,
-                    "ts_epoch": 1789000000, "extra": "DROP"}],
-        "news": [{"headline": "Fed holds rates", "source": "Reuters", "ts_epoch": 1789000000}],
-        "earnings": [{
-            "date": "2026-07-24", "symbol": "AAPL", "hour": "amc",
-            "quarter": 3, "year": 2026, "eps_estimate": 1.7,
-            "eps_prior_year_actual": 1.4, "eps_prior_year_period": "2025-06-30",
-            "eps_yoy_status": "PROFIT_GROWTH", "eps_yoy_delta": 0.3,
-            "eps_yoy_pct": 21.428, "eps_yoy_reason": None,
-        }],
-    }))
-    sec = surface_export._read_us_market(tmp_path)
-    assert sec["quotes"][0]["change_pct"] == 1.82
-    assert sec["quotes"][0]["ts_epoch"] == 1789000000
-    assert sec["market_data_at_utc"] == "2026-09-10T00:26:40+00:00"
-    assert sec["news"][0]["headline"] == "Fed holds rates"
-    assert sec["earnings"][0]["quarter"] == 3
-    assert sec["earnings"][0]["eps_prior_year_actual"] == 1.4
-    assert sec["earnings"][0]["eps_yoy_status"] == "PROFIT_GROWTH"
-    assert sec["kst_date"] == "2026-07-19" and sec["blank_reason"] is None
-    assert "extra" not in json.dumps(sec)  # 화이트리스트 외 드롭
-
-
 def test_upcoming_earnings_joins_only_exact_prior_fiscal_quarter() -> None:
     class Client:
         def __init__(self) -> None:
@@ -163,36 +135,7 @@ def test_upcoming_earnings_missing_identity_and_daily_limit_stay_honest() -> Non
     assert client.calls == ["FIRST"]
 
 
-def test_surface_export_us_market_absent_is_honest_blank(tmp_path):
-    from stockbot.surface import surface_export
-    sec = surface_export._read_us_market(tmp_path)
-    assert sec["quotes"] == [] and sec["news"] == [] and sec["blank_reason"]
-
-
 # ── DevStatusReader ────────────────────────────────────────────────────────────
-def test_dev_reader_formats_process_elapsed_time_instead_of_epoch() -> None:
-    from stockbot.surface.dashboard.dev_reader import _format_uptime
-
-    assert _format_uptime(1_000.0, now_epoch=4_661.0) == "01:01:01"
-    assert _format_uptime(1_000.0, now_epoch=91_061.0) == "1-01:01:01"
-
-
-def test_dev_reader_status_and_tail(tmp_path):
-    from stockbot.surface.dashboard.dev_reader import DevStatusReader
-    (tmp_path / ".run").mkdir()
-    (tmp_path / "logs").mkdir()
-    (tmp_path / ".run" / "trade_runner.pid").write_text("999999999")  # 존재하지 않는 PID
-    (tmp_path / "logs" / "trade_runner.log").write_text(
-        "\n".join(f"line-{i}" for i in range(300)) + "\nappkey=SECRETVALUE123\n"
-    )
-    r = DevStatusReader(tmp_path)
-    st = r.status()
-    row = next(p for p in st["processes"] if p["name"] == "trade_runner")
-    assert row["pid"] == 999999999 and row["alive"] is False  # 죽은 PID = 정직 정지 표시
-    tail = r.log_tail("trade_runner", 100)
-    assert tail["error"] is None and len(tail["lines"]) == 100
-    assert tail["lines"][-1].startswith("appkey=") and "SECRETVALUE123" not in tail["lines"][-1]  # 마스킹
-    assert r.log_tail("../etc/passwd", 10)["error"]  # 화이트리스트 외 거부
 
 
 def test_old_schema_cache_refetches_same_day(tmp_path, monkeypatch):
@@ -203,22 +146,6 @@ def test_old_schema_cache_refetches_same_day(tmp_path, monkeypatch):
         "kst_date": "2026-07-19", "fetched_at_utc": "x", "quotes": [], "news": []}))
     got = refresh_us_market_brief("k", tmp_path, now=_NOW)
     assert got is not None and len(got["sectors"]) == 11 and len(calls) == 16
-
-
-def test_surface_export_projects_sectors_and_news_links(tmp_path):
-    from stockbot.surface import surface_export
-    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
-        "kst_date": "2026-07-19", "fetched_at_utc": "x", "quotes": [],
-        "sectors": [{"symbol": "XLK", "label": "기술", "change_pct": -2.1}],
-        "news": [{"headline": "h", "source": "s", "ts_epoch": 1,
-                  "url": "https://ok.com/a", "summary": "why it matters"},
-                 {"headline": "bad", "source": "s", "ts_epoch": 1,
-                  "url": "javascript:alert(1)"}],
-    }))
-    sec = surface_export._read_us_market(tmp_path)
-    assert sec["sectors"][0]["label"] == "기술"
-    assert sec["news"][0]["url"] == "https://ok.com/a" and sec["news"][0]["summary"]
-    assert sec["news"][1]["url"] is None  # 비-http 스킴 차단(표시층 주입 방어)
 
 
 # ── R5: FRED 경제지표 캘린더 + 이벤트일 로더 ─────────────────────────────────────────────
@@ -434,21 +361,3 @@ def test_foreign_supplemental_rows_do_not_arm_the_event_gate(tmp_path, monkeypat
     )
 
     assert read_us_event_soon(tmp_path, now=_NOW) is False
-
-
-def test_export_projects_econ_calendar(tmp_path):
-    from stockbot.surface import surface_export
-    (tmp_path / US_MARKET_BRIEF_FILENAME).write_text(json.dumps({
-        "kst_date": "2026-07-19", "quotes": [], "news": [], "sectors": [], "earnings": [],
-        "econ_calendar": [{"date": "2026-07-20", "name": "CPI", "actual": 2.7,
-                           "estimate": 2.8, "previous": 2.9, "unit": "%",
-                           "source_url": "https://example.test/release", "extra": "DROP"}]}))
-    sec = surface_export._read_us_market(tmp_path)
-    assert sec["econ_calendar"] == [{
-        "event_id": None, "date": "2026-07-20", "name": "CPI", "actual": 2.7,
-        "estimate": 2.8, "survey_consensus": 2.8, "model_nowcast": None,
-        "previous": 2.9, "previous_initial": None, "previous_revised": None,
-        "unit": "%", "importance": None, "scheduled_at_utc": None,
-        "released_at_utc": None, "quality": None, "source_status": None,
-        "source_url": "https://example.test/release",
-    }]

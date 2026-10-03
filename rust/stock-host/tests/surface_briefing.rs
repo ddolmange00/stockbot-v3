@@ -4,8 +4,9 @@
 //! unknown, damaged, stale and empty inputs, the top-5 rule, the two-date
 //! comparisons, the report cap, the facts page and the alert occurrence ids.
 //!
-//! `python_expected.json` `stage1` is produced by `gen_python_expected.py`
-//! calling the real Python readers on the same `sources/`. Goldens live in
+//! `python_expected.json` `stage1` was produced by `gen_python_expected.py`
+//! calling the real Python readers on the same `sources/` (both generators are
+//! frozen since the Python dashboard was deleted, STR-25). Goldens live in
 //! `tests/fixtures/legacy/golden/`; set `STOCK_HOST_UPDATE_GOLDEN=1` to
 //! rewrite them, then review the diff by eye.
 

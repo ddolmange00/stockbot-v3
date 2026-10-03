@@ -29,7 +29,6 @@ from stockbot.position.position_manager import PositionManager
 from stockbot.shared.contracts.trade_journal import ExitReason, ExitTier
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
-from ._shadow_keys import _pos as _shadow_pos
 
 _RUN = "run-s0d-m9"
 _SYM = "005930"
@@ -183,95 +182,3 @@ def test_existing_branches_intact_with_new_fields():
     # 이익 중 hold: arm_r=0.35(M-U9) 로 BE arming 임계 = entry+0.35*R = 103.5. 원 의도(BE 미도달
     # 소폭이익 → 순수 hold)를 보존하려 임계 미만 103.0(+0.3R)로 조정(105 는 이제 breakeven_armed).
     assert pm.manage(_pos(), _tick(103.0)).reason == "hold"                        # 이익 중 hold(BE 미도달)
-
-
-# --------------------------------------------------------------------------- shadow 배선(1회 한정·영속)
-def _shadow_book(tmp_path, *, enabled: bool):
-    import json  # noqa: F401
-    from datetime import UTC, datetime
-
-    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
-    from stockbot.shared.utils.time_utils import market_trading_date
-
-    return ShadowBook(
-        tmp_path, run_id="counterfactual-20260707-m9",
-        session_date=market_trading_date("KR", datetime(2026, 7, 7, 5, 0, tzinfo=UTC)), max_stop_pct_swing=0.49,
-        manage_params=ManageParams(risk_cut_enabled=enabled),
-    )
-
-
-def _shadow_cand(symbol: str = "005930"):
-    # SWING_BREAKOUT 셋업 = risk_cut 축 오버라이드 없음 → book 의 글로벌 manage_params(risk_cut_enabled)이
-    # 적용된다. ⚠️ manage 오버라이드가 있는 전략(S04 등)은 그 spec.manage(risk_cut off 기본)가 우선 —
-    # env RISK_CUT_ENABLED 는 글로벌/비오버라이드 경로에만 파급(off-by-default 정합·보고 잔여위험).
-    from stockbot.shared.contracts.candidate_schema import (
-        CandidateItem,
-        EngineFamilyScores,
-        KeyLevels,
-    )
-    return CandidateItem(
-        symbol=symbol, rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("SWING_BREAKOUT",),
-        key_levels=KeyLevels(orb_high=72000.0, orb_low=68000.0, support=68000.0, resistance=90000.0),
-        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
-        market_cap_krw=5.0e11,
-        scenario_entry=72000.0, scenario_stop=68000.0, scenario_target=90000.0,
-    )
-
-
-def _shadow_snap(price: float, symbol: str = "005930"):
-    from stockbot.shared.contracts.feed_models import PriceSnapshot
-    return PriceSnapshot(symbol=symbol, ts_iso="2026-07-07T05:00:00+00:00", price=price)
-
-
-def test_shadow_applies_risk_cut_once(tmp_path):
-    # entry 72000 / stop 68000 → R 4000. trigger 0.6 → 침투 임계 = 72000-0.6*4000 = 69600.
-    # price 69600(> stop 68000 = stop_hit 아님) → 절반 축소·risk_cut_done=True → 재발동 안 함.
-    from datetime import UTC, datetime
-    now = datetime(2026, 7, 7, 5, 0, tzinfo=UTC)
-    book = _shadow_book(tmp_path, enabled=True)
-    assert book.consider_entry(_shadow_cand(), _shadow_snap(72000.0), would_trigger=True, now=now)
-    qty0 = _shadow_pos(book, "005930").position.qty_open
-    book.consider_manage("005930", _shadow_snap(69600.0), now=now)
-    sp = _shadow_pos(book, "005930")
-    assert sp.position.qty_open < qty0                 # 절반 축소
-    assert sp.position.risk_cut_done is True           # 1회 실행 플래그
-    assert sp.position.current_stop == 68000.0         # stop 불변
-    # 다음 틱(같은 침투)엔 재발동 안 함 → qty 불변.
-    qty_after = sp.position.qty_open
-    book.consider_manage("005930", _shadow_snap(69600.0), now=now)
-    assert _shadow_pos(book, "005930").position.qty_open == qty_after
-
-
-def test_shadow_off_no_risk_cut(tmp_path):
-    # 기본 OFF: 침투해도 축소 0(byte-불변).
-    from datetime import UTC, datetime
-    now = datetime(2026, 7, 7, 5, 0, tzinfo=UTC)
-    book = _shadow_book(tmp_path, enabled=False)
-    assert book.consider_entry(_shadow_cand(), _shadow_snap(72000.0), would_trigger=True, now=now)
-    qty0 = _shadow_pos(book, "005930").position.qty_open
-    book.consider_manage("005930", _shadow_snap(69600.0), now=now)
-    assert _shadow_pos(book, "005930").position.qty_open == qty0
-    assert _shadow_pos(book, "005930").position.risk_cut_done is False
-
-
-def test_shadow_risk_cut_persist_roundtrip(tmp_path):
-    # risk_cut_done True 가 D7 영속·복원(라운드트립 graceful).
-    from datetime import UTC, datetime
-
-    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
-    from stockbot.shared.utils.time_utils import market_trading_date
-    now = datetime(2026, 7, 7, 5, 0, tzinfo=UTC)
-    book = _shadow_book(tmp_path, enabled=True)
-    assert book.consider_entry(_shadow_cand(), _shadow_snap(72000.0), would_trigger=True, now=now)
-    book.consider_manage("005930", _shadow_snap(69600.0), now=now)
-    assert _shadow_pos(book, "005930").position.risk_cut_done is True
-    # 재로드(새 인스턴스가 counterfactual book 복원).
-    book2 = ShadowBook(
-        tmp_path, run_id="counterfactual-20260707-m9",
-        session_date=market_trading_date("KR", now), max_stop_pct_swing=0.49,
-        manage_params=ManageParams(risk_cut_enabled=True),
-    )
-    assert _shadow_pos(book2, "005930").position.risk_cut_done is True  # 영속 보존

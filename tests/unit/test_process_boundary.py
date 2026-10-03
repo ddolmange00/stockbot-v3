@@ -3,14 +3,16 @@
 Static AST guards (no import side effects):
   - trade core never imports an operator surface except the in-process Telegram sink, and never the
     retired discord surface (resurrection guard);
-  - dashboard and Telegram sink never import the order path (execution, risk, app.runtime and the
-    deleted runner / scan runner names), directly or transitively beyond the recorded baseline;
+  - the desk collector (``stockbot/surface/desk_sections`` + ``owner_requests``, run by the data jobs
+    for the Rust desk) and the Telegram sink never import the order path (execution, risk, the runtime
+    loops and the deleted runner / scan runner names), directly or transitively;
   - no surface or order/position graph imports a Toss adapter (the only Toss-key process is the Rust
     stock-broker-view);
-  - the dashboard may only delegate runner control in the two recorded launcher argv forms and never
-    signals processes or opens a shell;
-  - STR-25 S1: the Python runner, loops, order paths, analysis worker, desk launcher, Toss pair and
-    discord surface stay deleted, and the authority modules among them stay in RETIRED_MODULES."""
+  - those surfaces never signal processes or open a shell;
+  - STR-25: the Python runner, loops, order paths, analysis worker, desk launcher, Toss pair, discord
+    surface, the legacy dashboard (9101) with its surface export and native shell, and the fenced
+    legacy writers it kept alive stay deleted, and the authority modules among them stay in
+    RETIRED_MODULES."""
 from __future__ import annotations
 
 import ast
@@ -19,11 +21,13 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TRADE_CORE_ROOT = _REPO_ROOT / "stockbot"
 _DISCORD_SURFACE_ROOT = _REPO_ROOT / "stockbot" / "surface" / "discord"
-_DASHBOARD_ROOT = _REPO_ROOT / "stockbot" / "surface" / "dashboard"
+_DESK_COLLECTOR_ROOT = _REPO_ROOT / "stockbot" / "surface" / "desk_sections"
+_OWNER_REQUESTS = _REPO_ROOT / "stockbot" / "surface" / "owner_requests.py"
 _TELEGRAM_SINK_ROOT = _REPO_ROOT / "stockbot" / "surface" / "telegram"
-# STR-25 S1: Python process entry points and order paths replaced by the Rust services (stockctl
-# children) are deleted. A file that comes back here is a second trading/launch authority, so it fails
-# test_retired_python_entry_points_stay_deleted (Rust supervisor markers catch a running one).
+# STR-25: Python process entry points, order paths and the legacy desk replaced by the Rust services
+# (stockctl children, stock-surface on 9120) are deleted. A file that comes back here is a second
+# trading/launch/desk authority, so it fails test_retired_python_entry_points_stay_deleted (Rust
+# supervisor markers catch a running one).
 _RETIRED_PATHS = (
     "stockbot/app/runner.py",
     "stockbot/app/runtime/order_loop.py",
@@ -33,20 +37,33 @@ _RETIRED_PATHS = (
     "stockbot/app/runtime/supervisor.py",
     "stockbot/app/runtime/runtime_watchdog.py",
     "stockbot/app/runtime/shadow_approval.py",
+    "stockbot/app/runtime/control_requests.py",
+    "stockbot/app/runtime/shadow_lifecycle.py",
     "stockbot/app/us_shadow_runner.py",
     "stockbot/app/us_order_runner.py",
     "stockbot/app/us_shadow_approval.py",
     "stockbot/app/scan/scan_runner.py",
     "stockbot/app/scan/scan_orchestration.py",
     "stockbot/app/scan/live_providers.py",
-    "stockbot/execution/brokers/kis_order_client.py",
-    "stockbot/execution/us_kis_order_client.py",
-    "stockbot/execution/order_state_machine.py",
-    "stockbot/execution/us_shadow_book.py",
+    "stockbot/execution",
+    "stockbot/position/position_store.py",
+    "stockbot/risk/risk_engine.py",
+    "stockbot/risk/kill_switch.py",
+    "stockbot/risk/trading_arm.py",
+    "stockbot/portfolio/core_rebalance.py",
+    "stockbot/portfolio/us_core_rebalance.py",
+    "stockbot/portfolio/us_cash_ledger.py",
     "scripts/restart_bot.py",
     "scripts/restart_bot.sh",
     "scripts/ops/stock_desk.py",
     "scripts/ops/stock_analysis_worker.py",
+    # Legacy dashboard (9101) — the desk is the Rust stock-surface (9120, ui/desk); its export,
+    # snapshot rebuild script, scenario-request worker and native shell went with it.
+    "stockbot/surface/dashboard",
+    "stockbot/surface/surface_export.py",
+    "scripts/refresh_stock_desk.py",
+    "scripts/evaluate_scenarios.py",
+    "desktop",
     # Toss: the only Toss-key process is the Rust stock-broker-view (ARCHITECTURE §2).
     "stockbot/integrations/toss",
     "scripts/ops/toss_position_poller.py",
@@ -68,17 +85,20 @@ _RETIRED_PATHS = (
     "stockbot/markets/kr/sources/dart_piotroski_provider.py",
     "stockbot/markets/kr/market_context/kospi_regime_feed.py",
 )
-# Of the retired paths, the trading-authority packages must also stay named in RETIRED_MODULES.
-_FENCED_RETIRED_ROOTS = ("stockbot/app/", "stockbot/execution/")
+# Of the retired paths, the trading-authority modules must also stay named in RETIRED_MODULES.
+_FENCED_RETIRED_ROOTS = (
+    "stockbot/app/",
+    "stockbot/execution/",
+    "stockbot/position/",
+    "stockbot/risk/",
+    "stockbot/portfolio/",
+)
 
-# order-path package prefixes the keyless surface must never import (execution + risk, incl.
-# ``stockbot.risk.kill_switch``). A surface import of any of these would breach the no-order-capability floor.
-# The runtime loops / runner / scan entry-point + orchestration are included too: they transitively pull
-# the whole order graph (and the runner holds the KIS-keyed env), so a surface import of any of them would
-# smuggle order/KIS-scan capability past the two direct prefixes (§3-J latent-coupling guard). W5-I2 split
-# scan_runner into a thin CLI (scan_runner) + the live/measurement scan assembly (scan_orchestration): the
-# KIS-scan capability now lives in scan_orchestration, so it must be forbidden here too (scan_profile_resolver
-# is pure enum mapping — no KIS/order capability — so it is deliberately NOT listed).
+# order-path package prefixes a keyless surface must never import (execution + risk, incl. the
+# retired ``stockbot.risk.kill_switch``), plus the runtime loops / runner / scan entry points that
+# transitively pulled the whole order graph (§3-J latent-coupling guard). ``stockbot.app.runtime.
+# idle_policy`` is the one pure session-clock helper under ``app.runtime`` the desk collector reads
+# (no loop, no store, no KIS key) — it is the only allowed name under that prefix.
 _ORDER_PATH_PREFIXES = (
     "stockbot.execution",
     "stockbot.risk",
@@ -87,14 +107,29 @@ _ORDER_PATH_PREFIXES = (
     "stockbot.app.scan.scan_runner",
     "stockbot.app.scan.scan_orchestration",
 )
+_ALLOWED_UNDER_ORDER_PATH = frozenset({"stockbot.app.runtime.idle_policy"})
 
-# Desk(웹)는 read projection 이라 order-path 위에 스캔 실행·시나리오 큐 mutation 도 금지한다.
+# The desk collector is a read projection producer: on top of the order path it must not run a
+# scan, touch the scenario queue or reach the legacy position/portfolio graphs.
 _DESK_FORBIDDEN_PREFIXES = (
     *_ORDER_PATH_PREFIXES,
     "stockbot.app.scan",
-    "stockbot.scenario.scenario_queue",
+    "stockbot.scenario",
+    "stockbot.position",
+    "stockbot.portfolio",
+    "stockbot.entry",
 )
 _TOSS_CAPABILITY_PREFIX = "stockbot.integrations.toss"
+
+
+def _forbidden(module: str, prefixes: tuple[str, ...]) -> bool:
+    if module in _ALLOWED_UNDER_ORDER_PATH:
+        return False
+    return any(module == p or module.startswith(p + ".") for p in prefixes)
+
+
+def _desk_collector_files() -> list[Path]:
+    return [*sorted(_DESK_COLLECTOR_ROOT.rglob("*.py")), _OWNER_REQUESTS]
 
 
 def _is_type_checking_if(node: ast.AST) -> bool:
@@ -145,17 +180,14 @@ def test_trade_core_never_imports_discord_surface():
     )
 
 
-def test_dashboard_holds_no_order_capability():
-    """O-8: read-only 대시보드는 order-path 를 절대 import 하지 않는다(export 직독 + shared/learn 만)."""
+def test_desk_collector_holds_no_order_capability():
+    """The desk data job's producers import neither the order path nor a scan/queue/position graph."""
     offenders = {}
-    for py in _DASHBOARD_ROOT.rglob("*.py"):
-        hits = [m for m in _imported_modules(py)
-                if any(m == p or m.startswith(p + ".") for p in _ORDER_PATH_PREFIXES)]
+    for py in _desk_collector_files():
+        hits = [m for m in _imported_modules(py) if _forbidden(m, _DESK_FORBIDDEN_PREFIXES)]
         if hits:
             offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
-    assert not offenders, (
-        f"read-only dashboard must not import the order path: {offenders}"
-    )
+    assert not offenders, f"the desk collector must not import the order path: {offenders}"
 
 
 def test_telegram_sink_holds_no_runtime_order_capability():
@@ -163,7 +195,7 @@ def test_telegram_sink_holds_no_runtime_order_capability():
     offenders = {}
     for py in _TELEGRAM_SINK_ROOT.rglob("*.py"):
         hits = [m for m in _imported_modules(py, runtime_only=True)
-                if any(m == p or m.startswith(p + ".") for p in _ORDER_PATH_PREFIXES)]
+                if _forbidden(m, _ORDER_PATH_PREFIXES)]
         if hits:
             offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, (
@@ -174,15 +206,14 @@ def test_telegram_sink_holds_no_runtime_order_capability():
 def test_operator_surfaces_hold_no_toss_credential_or_client_capability():
     """Surfaces consume the redacted snapshot contract, never the credentialed adapter."""
     offenders = {}
-    for root in (_DASHBOARD_ROOT, _TELEGRAM_SINK_ROOT):
-        for py in root.rglob("*.py"):
-            hits = [
-                module for module in _imported_modules(py, runtime_only=True)
-                if module == _TOSS_CAPABILITY_PREFIX
-                or module.startswith(_TOSS_CAPABILITY_PREFIX + ".")
-            ]
-            if hits:
-                offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
+    for py in [*_desk_collector_files(), *_TELEGRAM_SINK_ROOT.rglob("*.py")]:
+        hits = [
+            module for module in _imported_modules(py, runtime_only=True)
+            if module == _TOSS_CAPABILITY_PREFIX
+            or module.startswith(_TOSS_CAPABILITY_PREFIX + ".")
+        ]
+        if hits:
+            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, f"operator surfaces must read only the redacted Toss snapshot: {offenders}"
 
 
@@ -190,7 +221,6 @@ def test_order_and_position_management_graphs_cannot_import_toss_adapter():
     """A manual external snapshot can never become bot-owned through a reverse import."""
     offenders = {}
     for root in (
-        _REPO_ROOT / "stockbot" / "execution",
         _REPO_ROOT / "stockbot" / "risk",
         _REPO_ROOT / "stockbot" / "position",
         _REPO_ROOT / "stockbot" / "entry",
@@ -205,87 +235,6 @@ def test_order_and_position_management_graphs_cannot_import_toss_adapter():
             if hits:
                 offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, f"execution graph must not import the Toss adapter: {offenders}"
-
-
-def _module_string_constants(tree: ast.Module) -> dict[str, str]:
-    """모듈 최상단의 ``NAME = "문자열"`` 상수 맵(argv 원소를 상수로 뽑아둔 코드를 해석하기 위함)."""
-    return {
-        target.id: node.value.value
-        for node in tree.body
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
-        for target in node.targets
-        if isinstance(target, ast.Name) and isinstance(node.value.value, str)
-    }
-
-
-def _string_list_literals(tree: ast.Module) -> list[list[str]]:
-    """소스 안의 "문자열 리스트 리터럴"(argv 후보). 원소가 모듈 문자열 상수 참조여도 해석한다.
-
-    해석 불가 원소(변수·f-string 등)는 ``<unresolved>`` 로 남긴다 — 리스트를 통째로 버리면 가드가
-    조용히 vacuous 해지므로, 남겨서 아래 토큰 검사·argv 일치 검사에 그대로 걸리게 한다."""
-    constants = _module_string_constants(tree)
-    out: list[list[str]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.List) or not node.elts:
-            continue
-        texts: list[str] = []
-        for element in node.elts:
-            if isinstance(element, ast.Constant) and isinstance(element.value, str):
-                texts.append(element.value)
-            elif isinstance(element, ast.Name) and element.id in constants:
-                texts.append(constants[element.id])
-            else:
-                texts.append("<unresolved>")
-        if any(text != "<unresolved>" for text in texts):
-            out.append(texts)
-    return out
-
-
-def test_dashboard_controls_the_runner_only_through_the_official_launcher():
-    """데스크 자동매매 토글(``POST /api/control/bot``, owner 2026-08-03)의 프로세스 조작 형태.
-
-    대시보드는 이제 러너를 **켜고 끌 수 있다**. 그 능력이 안전하려면 형태가 정확해야 한다 —
-    수명 소유자는 여전히 공식 런처 하나이고 대시보드는 그것을 부르기만 해야 한다.
-
-      ① 러너 모듈 직접 spawn 금지(``trade.infra.*``·``scan_runner``·``launchctl`` 을 실행하는 argv
-         리터럴 0). PID 원장·중복 spawn 거부·즉사 감지·graceful 종료는 전부 런처 소유다.
-      ② 런처 호출 argv 는 정확히 둘(``start`` / ``stop trade_runner``)뿐이다. 특히 정지는 **데몬
-         이름을 지정**해야 한다 — 인자 없는 ``stop``/``sweep``/``--force`` 는 discord 표면까지
-         죽이거나 무인 세션을 살상한다(대시보드 권한 밖).
-      ③ 대시보드는 프로세스에 직접 시그널을 보내지 않는다(그 가드는
-         ``test_web_desk_cannot_signal_processes_or_run_a_shell`` 가 별도로 강제).
-    """
-    allowed_launcher_argvs = [
-        ["python", "scripts/restart_bot.py", "start"],
-        ["python", "scripts/restart_bot.py", "stop", "trade_runner"],
-    ]
-    literals: dict[str, list[list[str]]] = {}
-    for py in _DASHBOARD_ROOT.rglob("*.py"):
-        found = _string_list_literals(ast.parse(py.read_text(encoding="utf-8"), filename=str(py)))
-        if found:
-            literals[py.relative_to(_REPO_ROOT).as_posix()] = found
-
-    direct_runner = {
-        path: [argv for argv in argvs
-               if any("stockbot.app." in text or "scan_runner" in text or "launchctl" in text
-                      for text in argv)]
-        for path, argvs in literals.items()
-    }
-    direct_runner = {path: hits for path, hits in direct_runner.items() if hits}
-    assert not direct_runner, (
-        f"dashboard must never spawn the runner directly — delegate to the launcher: {direct_runner}"
-    )
-
-    delegations = [argv for argvs in literals.values() for argv in argvs
-                   if any("restart_bot" in text for text in argv)]
-    assert delegations, "guard drift: the dashboard no longer delegates to scripts/restart_bot.py"
-    unexpected = [argv for argv in delegations if argv not in allowed_launcher_argvs]
-    assert not unexpected, (
-        f"dashboard may only call the launcher as start / stop trade_runner: {unexpected}"
-    )
-    assert sorted(map(tuple, delegations)) == sorted(map(tuple, allowed_launcher_argvs)), (
-        f"both launcher argvs (start · stop trade_runner) must stay wired: {delegations}"
-    )
 
 
 def test_trade_core_imports_no_operator_surface_except_the_telegram_sink():
@@ -307,48 +256,19 @@ def test_trade_core_imports_no_operator_surface_except_the_telegram_sink():
     assert not offenders, f"trade core must not import an operator surface process: {offenders}"
 
 
-def test_web_desk_reads_one_snapshot_through_a_single_reader_owner():
-    """구 ``surface/desk/state.py`` 단일 reader 가드의 웹 이관판.
+def test_surfaces_cannot_signal_processes_or_run_a_shell():
+    """Keyless surfaces never send a real signal, open a shell, exec or spawn.
 
-    표면 스냅샷 판독 경로가 둘로 갈라지면 화면마다 다른 진실이 생긴다(§7-8③ SSOT). 대시보드 안에서
-    ``SurfaceReader`` 를 소유하는 파일은 라우트 조립 지점 하나여야 하고, 스캔 실행·시나리오 큐
-    mutation 은 어느 파일에서도 import 되지 않는다.
-    """
-    offenders = {}
-    reader_owners = []
-    for py in _DASHBOARD_ROOT.rglob("*.py"):
-        modules = _imported_modules(py)
-        hits = [
-            module for module in modules
-            if any(
-                module == prefix or module.startswith(prefix + ".")
-                for prefix in _DESK_FORBIDDEN_PREFIXES
-            )
-        ]
-        if hits:
-            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
-        if "stockbot.surface.dashboard.surface_reader" in modules:
-            reader_owners.append(py.relative_to(_REPO_ROOT).as_posix())
-    assert not offenders, f"web desk must project, not run scans or mutate the queue: {offenders}"
-    assert reader_owners == ["stockbot/surface/dashboard/app.py"]
-
-
-def test_web_desk_cannot_signal_processes_or_run_a_shell():
-    """구 ``surface/desk`` process-control 가드의 웹 이관판.
-
-    대시보드는 운영 페이지 때문에 ``git`` 같은 조회 명령을 띄우지만, **프로세스에 실제 시그널을
-    보내거나 셸을 여는 능력**은 가지면 안 된다. 생사 확인은 공통 read-only
-    ``process_probe`` 에 위임하고, 진짜 시그널·``os.system``·``exec``/``spawn``·``import signal`` 은 금지.
+    ``os.kill(pid, 0)`` (a liveness probe) is the only ``os.kill`` form allowed; real signals,
+    ``os.system``/``exec*``/``spawn*``/``popen*`` and ``import signal`` are refused.
     """
     forbidden_os_calls = {"killpg", "system", "abort", "fork", "forkpty"}
     offenders: dict[str, list[str]] = {}
-    liveness_probes = 0
-    for py in _DASHBOARD_ROOT.rglob("*.py"):
+    scanned = 0
+    for py in [*_desk_collector_files(), *_TELEGRAM_SINK_ROOT.rglob("*.py")]:
+        scanned += 1
         tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
         hits: list[str] = []
-        modules = _imported_modules(py)
-        if "stockbot.shared.utils.process_probe" in modules:
-            liveness_probes += 1
         if any(module == "signal" for module in _imported_modules(py)):
             hits.append("import signal")
         for node in ast.walk(tree):
@@ -362,20 +282,16 @@ def test_web_desk_cannot_signal_processes_or_run_a_shell():
                 hits.append(f"os.{attr}")
             elif attr == "kill":
                 signal_arg = node.args[1] if len(node.args) > 1 else None
-                if (
+                if not (
                     isinstance(signal_arg, ast.Constant)
                     and signal_arg.value == 0
                     and not isinstance(signal_arg.value, bool)
                 ):
-                    liveness_probes += 1
-                else:
                     hits.append("os.kill with a real signal")
         if hits:
             offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
-    assert not offenders, f"web desk must not signal or shell out: {offenders}"
-    assert liveness_probes >= 1, (
-        "guard drift: expected a dashboard reader to use the cross-platform process_probe"
-    )
+    assert not offenders, f"surfaces must not signal or shell out: {offenders}"
+    assert scanned >= 3, "guard drift: the surface scan found almost no files"
 
 
 def test_type_checking_exclusion_is_not_vacuous(tmp_path):
@@ -405,7 +321,10 @@ def test_boundary_scans_are_not_vacuous():
     # guard against a silent no-op: a wrong root would make rglob empty → the boundary tests would
     # trivially pass. Pin that all roots actually contain sources to inspect.
     assert _TRADE_CORE_ROOT.is_dir() and any(_TRADE_CORE_ROOT.rglob("*.py")), "no stockbot/*.py found"
-    assert _DASHBOARD_ROOT.is_dir() and any(_DASHBOARD_ROOT.rglob("*.py")), "no dashboard/*.py found"
+    assert _DESK_COLLECTOR_ROOT.is_dir() and any(_DESK_COLLECTOR_ROOT.rglob("*.py")), (
+        "no stockbot/surface/desk_sections/*.py found"
+    )
+    assert _OWNER_REQUESTS.is_file(), "stockbot/surface/owner_requests.py moved — update the guard"
     assert _TELEGRAM_SINK_ROOT.is_dir() and any(_TELEGRAM_SINK_ROOT.rglob("*.py")), (
         "no stockbot/surface/telegram/*.py found"
     )
@@ -415,18 +334,18 @@ def test_boundary_scans_are_not_vacuous():
 
 
 def test_retired_python_entry_points_stay_deleted():
-    """STR-25 S1: deleted entry points/order paths do not come back, and the import fence still names them.
+    """STR-25: deleted entry points/order paths/desk do not come back, and the import fence names them.
 
-    Every retired ``stockbot`` module in the inventory must also be in ``RETIRED_MODULES`` so that a
+    Every retired authority module in the inventory must also be in ``RETIRED_MODULES`` so that a
     revived file is refused at import after the Rust cutover (the file check alone would only fail CI).
     """
     from stockbot.shared.legacy_retirement import RETIRED_MODULES
 
     revived = [rel for rel in _RETIRED_PATHS if (_REPO_ROOT / rel).exists()]
-    assert not revived, f"retired Python entry points/order paths are back: {revived}"
+    assert not revived, f"retired Python entry points/order paths/desk are back: {revived}"
     unfenced = [
         rel for rel in _RETIRED_PATHS
-        if rel.startswith(_FENCED_RETIRED_ROOTS)
+        if rel.endswith(".py") and rel.startswith(_FENCED_RETIRED_ROOTS)
         and rel.removesuffix(".py").replace("/", ".") not in RETIRED_MODULES
     ]
     assert not unfenced, f"retired modules missing from RETIRED_MODULES: {unfenced}"
@@ -481,46 +400,24 @@ def _chain(module: str, parent: dict[str, str]) -> str:
     return " → ".join(reversed(hops))
 
 
-# 전이 폐포에서 **이미** order-path 에 닿는 표면 파일들(실측 baseline · KP-3d 이전부터 존재).
-# 근본 원인 = ``stockbot/surface/dashboard/shadow_perf_reader`` 가 ``stockbot.surface.surface_export`` 를 import 하고 그것이
-# 스캔·shadow 수명주기 그래프를 통째로 끌어온다(HEAD 커밋 기준 이미 그렇다). 직접 import 가드는
-# 이것을 못 보고 통과시킨다 — 그래서 여기 **명시적으로 적어** 부채를 보이게 하고, 목록이 **늘어나면**
-# red 로 만든다(새 파일이 order-path 능력을 얻는 것을 막는 것이 이 가드의 실효다).
-# 해소는 표면 reader 가 export producer 대신 산출 파일만 읽도록 바꾸는 별도 작업 소관이다.
-_KNOWN_TRANSITIVE_ORDER_REACH = {
-    "stockbot/surface/dashboard/app.py",
-    "stockbot/surface/dashboard/portfolio_reader.py",
-    "stockbot/surface/dashboard/shadow_perf_reader.py",
-}
-
-
-def test_keyless_surfaces_gain_no_new_transitive_order_capability():
-    """표면의 **전이** order-path 도달 파일 집합이 늘어나지 않는다(baseline 회귀 락).
+def test_keyless_surfaces_gain_no_transitive_order_capability():
+    """표면의 **전이** order-path 도달은 0 이다.
 
     직접 import 가드(위)를 통과하고도 중간 모듈을 거쳐 실행/리스크 그래프에 닿으면 무주문 능력
-    floor 는 이름뿐이다. 기존 breach 는 :data:`_KNOWN_TRANSITIVE_ORDER_REACH` 에 적어 두고(부채를
-    숨기지 않는다), **새로 늘어난 파일만** 실패시킨다. 실패 메시지는 어떤 사슬로 닿았는지 그대로 보여준다.
+    floor 는 이름뿐이다. 구 대시보드(9101)가 surface_export 를 거쳐 shadow 수명주기 그래프에 닿던
+    부채(baseline 3파일)는 그 표면과 함께 삭제됐다 — 이제 예외 없이 0 이어야 한다.
     """
     reached: dict[str, list[str]] = {}
-    for root, forbidden in (
-        (_TELEGRAM_SINK_ROOT, _ORDER_PATH_PREFIXES),
-        (_DASHBOARD_ROOT, _DESK_FORBIDDEN_PREFIXES),
+    for files, forbidden in (
+        (list(_TELEGRAM_SINK_ROOT.rglob("*.py")), _ORDER_PATH_PREFIXES),
+        (_desk_collector_files(), _DESK_FORBIDDEN_PREFIXES),
     ):
-        for py in root.rglob("*.py"):
+        for py in files:
             modules, parent = _transitive_modules(py)
-            hits = [
-                _chain(module, parent) for module in sorted(modules)
-                if any(module == p or module.startswith(p + ".") for p in forbidden)
-            ]
+            hits = [_chain(module, parent) for module in sorted(modules) if _forbidden(module, forbidden)]
             if hits:
                 reached[py.relative_to(_REPO_ROOT).as_posix()] = hits
-    new = {path: chains for path, chains in reached.items()
-           if path not in _KNOWN_TRANSITIVE_ORDER_REACH}
-    assert not new, f"표면 파일이 새로 전이 order-path 능력을 얻었다: {new}"
-    stale = _KNOWN_TRANSITIVE_ORDER_REACH - set(reached)
-    assert not stale, (
-        f"baseline 이 낡았다 — 이 파일들은 더 이상 order-path 에 닿지 않는다(목록에서 제거): {stale}"
-    )
+    assert not reached, f"표면 파일이 전이 order-path 능력을 얻었다: {reached}"
 
 
 def test_the_core_book_contract_holds_no_transitive_order_capability():
@@ -534,19 +431,21 @@ def test_the_core_book_contract_holds_no_transitive_order_capability():
     )
     hits = [
         _chain(module, parent) for module in sorted(modules)
-        if any(module == p or module.startswith(p + ".") for p in _ORDER_PATH_PREFIXES)
+        if _forbidden(module, _ORDER_PATH_PREFIXES)
     ]
     assert not hits, f"core_book 계약이 order-path 에 닿았다: {hits}"
     assert modules, "BFS 가 아무 모듈도 못 따라갔다(스캔이 vacuous)"
 
 
-def test_transitive_scan_is_not_vacuous():
-    """가드 자기 검증: shadow 수명주기에서 출발하면 order-path 가 **당연히** 잡혀야 한다(BFS 가 죽으면 red)."""
-    reachable, _parent = _transitive_modules(
-        _REPO_ROOT / "stockbot" / "app" / "runtime" / "shadow_lifecycle.py"
-    )
-    assert any(
-        module.startswith("stockbot.execution") or module.startswith("stockbot.risk")
-        for module in reachable
-    ), "BFS 가 프로젝트-내 모듈을 하나도 못 따라갔다(스캔이 vacuous)"
-    assert len(reachable) > 20
+def test_transitive_scan_is_not_vacuous(tmp_path):
+    """가드 자기 검증: 합성 진입점이 끌어온 프로젝트 모듈의 전이 import 까지 BFS 가 따라가야 한다.
+
+    ``core_book`` 은 ``stockbot.shared.paths`` 를 import 한다 — 진입점이 직접 부르지 않은 그 모듈이
+    잡히지 않으면 BFS 가 죽은 것이고, 위 두 전이 가드는 조용히 통과한다.
+    """
+    entry = tmp_path / "entry.py"
+    entry.write_text("import stockbot.shared.contracts.core_book\n", encoding="utf-8")
+    reachable, parent = _transitive_modules(entry)
+    assert "stockbot.shared.contracts.core_book" in reachable
+    assert "stockbot.shared.paths" in reachable, "BFS 가 두 번째 단계를 따라가지 못했다(스캔이 vacuous)"
+    assert _chain("stockbot.shared.paths", parent).startswith("stockbot.shared.contracts.core_book")

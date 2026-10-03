@@ -191,20 +191,3 @@ def test_us_producer_tags_are_registered_in_the_same_momentum_family():
     for tag in US_FACTOR_TAGS:
         assert tag in reg.PER_STOCK_TAGS
         assert reg.TAG_FAMILY[tag] == reg.TAG_FAMILY[TAG_RS_LEADER] == "momentum"
-
-
-def test_us_producer_measurement_contract_equals_the_kr_frozen_contract():
-    """US 등록 계약 = KR 이 데이터와 함께 동결한 계약 그대로(사후 지표 갈아타기 차단).
-
-    primary = +21 거래일 · NEXT_OPEN_TO_CLOSE · rank-IC(Spearman) · 월 12관측 · |t| >= 2 ·
-    대조군 = 같은 스캔의 태그 없는 후보. 두 시장이 다른 지표를 쓰면 비교 근거가 사라진다.
-    """
-    from stockbot.learning.measurement.candidate_grade_forward import CONTROL_SAME_SCAN_PEERS
-    from stockbot.markets.us.sources.us_factor_provider import (
-        US_COUNTER_TREND_CONTROL,
-        US_COUNTER_TREND_MEASUREMENT_CONTRACT,
-    )
-    from stockbot.shared.contracts.candidate_schema import GradeMeasurementContract
-
-    assert GradeMeasurementContract() == US_COUNTER_TREND_MEASUREMENT_CONTRACT
-    assert US_COUNTER_TREND_CONTROL == CONTROL_SAME_SCAN_PEERS

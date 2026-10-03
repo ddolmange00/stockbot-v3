@@ -12,19 +12,13 @@ import json
 from datetime import date, timedelta
 
 import pytest
-from fastapi.testclient import TestClient
 
 from stockbot.learning import us_core_screen_forward as fwd
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
-from stockbot.shared.contracts import core_screen as cs
 from stockbot.shared.contracts.core_screen import save_core_screen_snapshot
 from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.paths import us_core_screen_forward_path
-from stockbot.shared.us_paths import US_DATA_LEARNING_DIR, US_DATA_OBSERVE_DIR
 from stockbot.strategies.us_core_screen import UsScreenInput, build_us_core_screen
-from stockbot.surface.dashboard import us_core_screen_reader as reader_mod
-from stockbot.surface.dashboard.app import create_app
-from stockbot.surface.dashboard.us_core_screen_reader import UsCoreScreenReader
 
 _TRADING_DATE = "2026-08-21"
 _GENERATED = "2026-08-23T00:00:00+00:00"
@@ -348,119 +342,3 @@ def test_settlement_exposes_symbol_drops_without_fabricating_returns(tmp_path):
         fwd.DROP_CORPORATE_ACTION: 1,
         fwd.DROP_NO_NEXT_OPEN: 1,
     }
-
-
-# ── ③ 판독기 ────────────────────────────────────────────────────────────────────────
-
-def test_reader_reports_missing_snapshot_without_faking_an_empty_table(tmp_path):
-    state = UsCoreScreenReader(tmp_path / "observe", tmp_path / "learning").state()
-    assert state["available"] is False
-    assert state["status"] == cs.CORE_SCREEN_MISSING
-    assert state["rows"] == [] and state["blank_reason"]
-    assert state["forward"]["available"] is False
-
-
-def test_reader_reports_unreadable_snapshot_distinctly(tmp_path):
-    observe = tmp_path / "observe"
-    (observe / "core_screen").mkdir(parents=True)
-    (observe / "core_screen" / f"US_{_TRADING_DATE}.json").write_text(
-        "{broken", encoding="utf-8"
-    )
-    state = UsCoreScreenReader(observe, tmp_path / "learning").state()
-    assert state["available"] is False
-    assert state["status"] == cs.CORE_SCREEN_UNREADABLE
-    assert state["blank_reason"]
-
-
-def test_reader_projects_rows_axes_and_forward_registration(tmp_path):
-    observe, learning = tmp_path / "observe", tmp_path / "learning"
-    snapshot = _snapshot()
-    snap_path = save_core_screen_snapshot(snapshot, observe_dir=observe)
-    fwd.register_us_core_screen_forward(
-        snapshot, learning_dir=learning, snapshot_file=snap_path,
-        generated_at_utc=_GENERATED,
-    )
-    state = UsCoreScreenReader(observe, learning, display_rows=5).state()
-    assert state["available"] is True and state["market"] == cs.MARKET_US
-    assert state["trading_date"] == _TRADING_DATE
-    assert state["ranked_count"] == 60 and len(state["rows"]) == 5
-    row = state["rows"][0]
-    assert row["rank"] == 1 and row["exchange"] == "NASDAQ"
-    assert set(row["axis_values"]) == set(cs.US_ALL_AXES)
-    assert set(row["family_scores"]) == set(cs.US_ALL_FAMILIES)
-    assert row["market_cap_usd"] == 1e10
-    assert row["median_dollar_volume_usd"] == 25e6
-    assert row["total_equity_asof"] == "20260630"
-    assert row["shares_asof"] == "20260630"
-    assert state["design_weight_covered"] == 0.9
-    assert state["effective_axis_exposure"][cs.EXPOSURE_QUALITY_NON_PRICE] > 0.38
-    assert set(state["realized_axis_exposure"]) == set(cs.ALL_EXPOSURES)
-    assert state["family_row_counts"] == {"value": 60, "quality": 60, "momentum": 60}
-    forward = state["forward"]
-    assert forward["available"] is True
-    assert forward["settlement_implemented"] is True
-    assert forward["measured_cell_count"] == 0
-    assert forward["pending_cell_count"] == 3
-    assert forward["monthly_observation_count"] == 0
-    assert forward["registration"]["screen_date"] == _TRADING_DATE
-    assert forward["primary_horizon_days"] == 21
-
-
-def test_reader_is_read_only_and_creates_no_files(tmp_path):
-    observe, learning = tmp_path / "observe", tmp_path / "learning"
-    before = sorted(p.name for p in tmp_path.iterdir())
-    UsCoreScreenReader(observe, learning).state()
-    assert sorted(p.name for p in tmp_path.iterdir()) == before
-
-
-# ── ④ 드리프트 잠금 + 라우트 ─────────────────────────────────────────────────────────
-
-def test_dashboard_mirrors_match_the_producer_constants():
-    assert reader_mod.US_FORWARD_SCHEMA == fwd.US_CORE_SCREEN_FORWARD_SCHEMA
-    assert reader_mod.PRIMARY_HORIZON_DAYS == fwd.PRIMARY_HORIZON_DAYS
-    assert reader_mod.REQUIRED_MONTHLY_OBSERVATIONS == fwd.REQUIRED_MONTHLY_OBSERVATIONS
-    assert reader_mod.DEFAULT_US_OBSERVE_DIR == US_DATA_OBSERVE_DIR
-    assert reader_mod.DEFAULT_US_LEARNING_DIR == US_DATA_LEARNING_DIR
-
-
-def test_api_us_screen_serves_the_snapshot(tmp_path):
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    observe = tmp_path / "us" / "observe"
-    learning = tmp_path / "us" / "learning"
-    snapshot = _snapshot()
-    snap_path = save_core_screen_snapshot(snapshot, observe_dir=observe)
-    fwd.register_us_core_screen_forward(
-        snapshot, learning_dir=learning, snapshot_file=snap_path,
-        generated_at_utc=_GENERATED,
-    )
-    app = create_app(
-        state_dir, tmp_path / "ledger",
-        us_observe_dir=observe, us_learning_dir=learning,
-        observe_dir=tmp_path / "observe", learning_dir=tmp_path / "learning",
-    )
-    with TestClient(app) as client:
-        response = client.get("/api/us/screen")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["available"] is True
-    assert body["market"] == "US"
-    assert body["rows"][0]["symbol"] == snapshot.rows[0].symbol
-    assert body["forward"]["settlement_implemented"] is True
-
-
-def test_api_us_screen_is_honest_when_nothing_has_been_produced(tmp_path):
-    state_dir = tmp_path / "state"
-    state_dir.mkdir()
-    app = create_app(
-        state_dir, tmp_path / "ledger",
-        us_observe_dir=tmp_path / "us" / "observe",
-        us_learning_dir=tmp_path / "us" / "learning",
-        observe_dir=tmp_path / "observe", learning_dir=tmp_path / "learning",
-    )
-    with TestClient(app) as client:
-        response = client.get("/api/us/screen")
-    body = response.json()
-    assert response.status_code == 200
-    assert body["available"] is False and body["rows"] == []
-    assert body["blank_reason"]

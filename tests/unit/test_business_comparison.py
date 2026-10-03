@@ -9,12 +9,9 @@ from stockbot.analysis.business_comparison import (
     build_business_comparison,
     valid_business_comparison,
 )
-from stockbot.analysis.company_decision_packet import build_company_decision_packet
-from stockbot.analysis.company_macro_context import build_company_macro_context
-from stockbot.analysis.company_research_advisor import build_company_research_facts
 from stockbot.markets.us.sources.sec_research import extract_segment_records
 from stockbot.shared.contracts.us_research import UsResearchRecord
-from tests.unit.test_company_macro_context import _company, _inputs
+from tests.unit.test_company_macro_context import _company
 from tests.unit.test_sec_research import _document, _fact, _filing
 
 
@@ -134,104 +131,3 @@ def test_rehashed_arithmetic_and_qname_tampering_are_rejected_without_models_or_
         else:
             bad['source_inputs']['component']['records'][0]['xbrl_evidence']['qname_resolution']['concept'] = '{urn:invented}Revenue'
         assert not valid_business_comparison(bad)
-
-
-def test_actual_macro_research_and_packet_keep_business_evidence_without_granting_candidate_rights(tmp_path):
-    analysis = _analysis(_rows())
-    inputs = _inputs(tmp_path)
-    review = build_company_macro_context(analysis, inputs)
-    result = review['company_inputs']['business_comparison']
-    assert result['rows'][0]['yoy_pct'] == 20
-    assert review['candidate_status'] == 'NOT_EVALUATED_STRATEGY_JOIN_REQUIRED'
-    assert review['company_effect_status'] == 'NOT_EVALUATED_EXPOSURES_REQUIRED'
-    facts = build_company_research_facts(analysis, context={'macro_inputs': inputs})
-    packet = build_company_decision_packet(analysis, context={'macro_inputs': inputs}, company_facts=facts)
-    assert packet['macro_review']['company_inputs']['business_comparison'] == result
-    tampered = copy.deepcopy(facts)
-    table = tampered['company_macro_context']['company_inputs']['business_comparison']['rows']
-    table['rows'][0][table['columns'].index('yoy_pct')] = 900
-    with pytest.raises(ValueError, match='immutable company'):
-        build_company_decision_packet(analysis, context={'macro_inputs': inputs}, company_facts=tampered)
-
-
-def test_research_generation_cache_and_original_archive_keep_actual_business_inputs(tmp_path):
-    import json
-
-    from stockbot.analysis.analysis_artifact_history import captured_artifact_history
-    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
-    from stockbot.analysis.company_research_advisor import (
-        cached_company_macro_review,
-        generate_company_research_advice,
-    )
-    from tests.unit.test_company_macro_context import _research_output, _retained_inputs
-
-    analysis = _analysis(_rows())
-    state = tmp_path / 'state'
-    store = CompanyAnalysisStore(tmp_path / 'observe')
-    store.save(analysis)
-    inputs = _retained_inputs(state)
-    pin = store.publication_pin(analysis, macro_inputs=inputs, macro_path=state/'macro_releases.sqlite3')
-    args = {'state_dir': state, 'knowledge_root': tmp_path/'knowledge', 'publication_source': pin,
-            'context': {'macro_inputs': inputs, 'macro_publication_source_requirement': pin.macro_requirement()},
-            'generate_fn': _research_output}
-    advice, hit = generate_company_research_advice(analysis, **args)
-    assert not hit
-    comparison = advice['macro_review']['company_inputs']['business_comparison']
-    assert comparison['rows'][0]['yoy_pct'] == 20
-    assert cached_company_macro_review(advice) == (advice['macro_review'], 'CAPTURED_RESEARCH_INPUT')
-    rows = captured_artifact_history(state, 'US', analysis.identity.symbol, kind='COMPANY_RESEARCH')
-    assert json.loads(rows[0]['document'])['macro_review']['company_inputs']['business_comparison'] == comparison
-    repeat, hit = generate_company_research_advice(analysis, **args)
-    assert hit and repeat == advice
-
-
-def test_forty_retained_records_fit_without_truncating_comparisons_or_original_packet(tmp_path):
-    import json
-
-    from stockbot.analysis.business_comparison import _hash
-    from stockbot.analysis.company_macro_context import project_company_macro_context
-
-    records = [row for i in range(20) for row in _rows(namespace=f'urn:business:{i}')]
-    analysis = _analysis(records)
-    inputs = _inputs(tmp_path)
-    original = build_company_macro_context(analysis, inputs)
-    projected = project_company_macro_context(original)
-    facts = build_company_research_facts(analysis, context={'macro_inputs': inputs})
-    assert len(json.dumps(facts, ensure_ascii=False, separators=(',', ':')).encode()) <= 48_000
-    assert facts['company_macro_context'] == projected
-    compact = projected['company_inputs']['business_comparison']
-    full = original['company_inputs']['business_comparison']
-
-    def unpack(table):
-        if isinstance(table, list):
-            return table
-        return [{**table.get('constants', {}), **dict(zip(table['columns'], row, strict=True))} for row in table['rows']]
-
-    source_records = unpack(compact['source_records'])
-    source_documents = unpack(compact['source_documents'])
-    assert len(source_records) == len(records) == len(compact['dispositions']['rows']) == 40
-    assert len(unpack(compact['rows'])) == len(full['rows']) == 20
-    for retained, raw in zip(source_records, full['source_inputs']['component']['records'], strict=True):
-        assert retained['record_id'] == raw['record_id'] and retained['record_sha256'] == _hash(raw)
-        document = source_documents[retained['source_document_index']]
-        assert document['source_url'] == raw['source_url']
-        assert document['document_sha256'] == raw['xbrl_evidence']['document_sha256']
-    for encoded, raw in zip(unpack(compact['rows']), full['rows'], strict=True):
-        domain = compact['domains'][encoded.pop('domain_index')]
-        encoded['domain'] = {**compact['domain_bases'][domain['base_index']], 'dimensions': domain['dimensions']}
-        for key in ('current', 'prior'):
-            encoded[f'{key}_record_ids'] = [source_records[i]['record_id'] for i in encoded.pop(f'{key}_record_indices')]
-        encoded.update(selection=compact['selection'], comparison=compact['comparison'])
-        assert encoded == raw
-    assert projected['prompt_projection']['source_block_sha256'] == _hash(original)
-    assert all('reaction_source_receipt' in factor for factor in original['factors'])
-    assert all('reaction_source_receipt' not in factor for factor in projected['factors'])
-    packet = build_company_decision_packet(analysis, context={'macro_inputs': inputs}, company_facts=facts)
-    assert packet['macro_review'] == original
-    # Ref tampering must fail even with unchanged comparable numeric values.
-    for field in ('source_records', 'source_documents'):
-        forged = copy.deepcopy(facts)
-        table = forged['company_macro_context']['company_inputs']['business_comparison'][field]
-        table['rows'][0][0] = 'forged-reference'
-        with pytest.raises(ValueError, match='immutable company'):
-            build_company_decision_packet(analysis, context={'macro_inputs': inputs}, company_facts=forged)

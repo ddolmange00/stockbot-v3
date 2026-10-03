@@ -77,7 +77,7 @@ sdist = {{ hash = "sha256:{'b' * 64}" }}
     (root / ".venv/Scripts").mkdir(parents=True, exist_ok=True)
     write(root, ".venv/Lib/site-packages/py_dep-2.0.0.dist-info/METADATA",
           "Name: py-dep\nVersion: 2.0.0\nLicense-Expression: MIT\n")
-    ui = "stockbot/surface/dashboard/v2"
+    ui = "ui/desk"
     integrity = "sha512-" + b64encode(b"c" * 64).decode()
     write(root, sc.LOCKS["pnpm"], f'''lockfileVersion: '9.0'
 importers:
@@ -178,7 +178,7 @@ def test_malformed_scanner_is_unverified(tmp_path, ecosystem, raw):
 @pytest.mark.parametrize("path, license_text", [
     ("registry/dep/Cargo.toml", 'license="MIT"'),
     (".venv/Lib/site-packages/py_dep-2.0.0.dist-info/METADATA", "License-Expression: MIT"),
-    ("stockbot/surface/dashboard/v2/node_modules/@scope/dep/package.json", ',"license":"MIT"'),
+    ("ui/desk/node_modules/@scope/dep/package.json", ',"license":"MIT"'),
 ])
 def test_third_party_missing_license_is_unverified(tmp_path, path, license_text):
     inputs = make_inputs(tmp_path)

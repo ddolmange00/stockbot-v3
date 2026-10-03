@@ -75,7 +75,6 @@ from stockbot.strategies.strategy_spec import (
     resolve_stop_source_level,
     resolve_strategy,
     select_primary_playbook,
-    setup_playbook_for_strategy,
 )
 
 
@@ -521,25 +520,6 @@ class TestW28InvalidationBaselineHasOneOwner:
             entry_anchor=rec.entry1, daily_atr=rec.candidate_view.atr_at_scan,
         )
 
-    def test_ladder_path_baseline_equals_the_record_for_every_coexisting_setup(self) -> None:
-        """사다리/plan 경로: 복합키가 가리킨 셋업으로 판정 → 레코드 기준선과 **동일**."""
-        from stockbot.app.runtime.shadow_lifecycle import setup_candidate_map
-        from stockbot.position.keys import make_position_key
-
-        records, runtime = self._coexisting()
-        cmap = setup_candidate_map([runtime])
-        for rec in records:
-            spec = resolve_strategy(rec.playbook)
-            assert spec is not None
-            cand = cmap[make_position_key(rec.symbol, spec.strategy_id)]
-            setup_pb = setup_playbook_for_strategy(cand, spec.strategy_id)
-            assert setup_pb == rec.playbook
-            assert setup_structure_ref(
-                setup_pb, cand.key_levels,
-                entry_anchor=setup_entry_anchor(cand, setup_pb),
-                daily_atr=cand.atr_at_scan,
-            ) == self._record_ref(rec)
-
     def test_restoring_the_rederivation_reintroduces_the_split(self) -> None:
         """뮤테이션 참조: 구 재유도(primary 재선택 + 스칼라 앵커)는 형제 셋업에서 기준선이 갈린다."""
         records, runtime = self._coexisting()
@@ -614,22 +594,6 @@ class TestW28InvalidationBaselineHasOneOwner:
         assert verdict.reason == REASON_NO_STRUCTURE_REF
         assert report.invalidated is False
 
-    def test_every_runtime_caller_declares_the_owning_setup(self) -> None:
-        """배선 락(§3-O 소비자 전수): 남은 호출부가 **자기 축의 셋업**을 명시 전달한다."""
-        import inspect
-
-        from stockbot.app.runtime import shadow_lifecycle
-
-        expected = (
-            (shadow_lifecycle.ShadowBook.consider_plan_key, "setup_playbook=_setup_pb"),
-        )
-        for fn, needle in expected:
-            src = inspect.getsource(fn)
-            assert "evaluate_candidate_invalidation(" in src, fn.__qualname__
-            assert needle in src, f"{fn.__qualname__} must pass {needle}"
-            # 재유도 폴백이 호출부로 되돌아오는 것도 차단(무효화 입력 한정).
-            assert "setup_playbook=select_primary_playbook" not in src, fn.__qualname__
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # W2-8 잔여 — 무효화 **어휘(토큰)** 축도 1축
@@ -650,21 +614,6 @@ class TestW28ResidualTokenAxisHasOneOwner:
 
     def _coexisting(self):
         return self._MAKER()._coexisting()
-
-    def test_tokens_come_from_the_setups_own_hypothesis_for_every_coexisting_setup(self) -> None:
-        """사다리/plan 경로(미투영 후보 뷰)에서도 어휘 == 그 셋업 레코드의 어휘."""
-        from stockbot.app.runtime.shadow_lifecycle import setup_candidate_map
-        from stockbot.position.keys import make_position_key
-
-        records, runtime = self._coexisting()
-        assert len({r.invalidation for r in records}) == 2, "형제 셋업 어휘가 달라야 의미 있는 락"
-        cmap = setup_candidate_map([runtime])
-        for rec in records:
-            spec = resolve_strategy(rec.playbook)
-            assert spec is not None
-            cand = cmap[make_position_key(rec.symbol, spec.strategy_id)]
-            setup_pb = setup_playbook_for_strategy(cand, spec.strategy_id)
-            assert setup_invalidation_tokens(cand, setup_pb) == tuple(rec.invalidation)
 
     def test_restoring_the_scalar_copy_reintroduces_the_split(self) -> None:
         """뮤테이션 참조: 구 사본(후보 스칼라)을 되살리면 형제 셋업에서 어휘가 갈린다."""

@@ -7,21 +7,12 @@ boot fail-loud ④진입 veto conjunct 가 양 루프 소스에 존재(parity �
 """
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime
-
 import pytest
 
-from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 from stockbot.entry.watch.watcher import _PLAYBOOK_SPEC
-from stockbot.learning.exit_attribution import trade_event_partition_paths
 from stockbot.shared.contracts.candidate_schema import (
     PLAYBOOKS,
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
 )
-from stockbot.shared.contracts.feed_models import PriceSnapshot
 from stockbot.strategies.strategy_spec import (
     STRATEGY_REGISTRY,
     StrategySpec,
@@ -32,7 +23,6 @@ from stockbot.strategies.strategy_spec import (
 )
 
 # 로컬 _pos(strategy_id) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
-from ._shadow_keys import _pos as _shadow_pos
 
 
 # ----------------------------------------------------------------- 레지스트리 계약
@@ -159,98 +149,6 @@ def test_select_primary_playbook_branch_table():
     ) == "SWING_PULLBACK_BUY"
 
 
-# ----------------------------------------------------------------- 양 루프 veto 핀 (parity)
-
-
-# ----------------------------------------------------------------- shadow 스탬프·영속
-_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
-_RUN_ID = "counterfactual-20260626010000-strat"
-
-
-def _cand(playbook: str = "SWING_BREAKOUT") -> CandidateItem:
-    return CandidateItem(
-        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=(playbook,),
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
-        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
-        market_cap_krw=5.0e11,
-        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
-    )
-
-
-def test_shadow_entry_stamps_strategy_id_and_persists(tmp_path):
-    book = ShadowBook(tmp_path, run_id=_RUN_ID)
-    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
-    assert book.consider_entry(_cand("SWING_BREAKOUT"), snap, would_trigger=True, now=_NOW)
-    pos = _shadow_pos(book, "005930").position
-    assert pos.strategy_id == "S04_swing_breakout"
-    # ENTRY_SNAPSHOT provenance 에도 스탬프
-    events = []
-    for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
-    assert snap_ev["payload"]["feature_snapshot"]["strategy_id"] == "S04_swing_breakout"
-    # D7 왕복: 새 book 복원 후에도 strategy_id 보존
-    restored = ShadowBook(tmp_path, run_id=_RUN_ID)
-    assert _shadow_pos(restored, "005930").position.strategy_id == "S04_swing_breakout"
-
-
-def _cand_multi(style: str | None) -> CandidateItem:
-    # 복수 setup: EVENT_CONTINUATION 이 [0]이나 SWING_BREAKOUT 를 함께 보유·style 로 primary 결정.
-    return CandidateItem(
-        symbol="006040", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("EVENT_CONTINUATION", "SWING_BREAKOUT"),
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0, prior_high=90000.0),
-        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
-        market_cap_krw=5.0e11, style=style,
-        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
-    )
-
-
-def test_shadow_entry_swing_multi_playbook_stamps_swing_strategy(tmp_path):
-    # F2(§9.2): style=SWING → 동결 primary=SWING_BREAKOUT → strategy_id=S04([0]=S08 오스탬프 해소).
-    book = ShadowBook(tmp_path, run_id=_RUN_ID)
-    snap = PriceSnapshot(symbol="006040", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
-    assert book.consider_entry(_cand_multi("SWING"), snap, would_trigger=True, now=_NOW)
-    pos = _shadow_pos(book, "006040").position
-    assert pos.strategy_id == "S04_swing_breakout"
-    events = []
-    for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
-    # setup_archetype·feature_snapshot.strategy_id 둘 다 동결 primary 기준
-    assert snap_ev["payload"]["setup_archetype"] == "SWING_BREAKOUT"
-    assert snap_ev["payload"]["feature_snapshot"]["strategy_id"] == "S04_swing_breakout"
-
-
-def test_shadow_entry_multi_playbook_without_style_keeps_zeroth(tmp_path):
-    # style 미상 → 현행 [0]=EVENT_CONTINUATION(S08) 불변(byte-identical 대조).
-    book = ShadowBook(tmp_path, run_id=_RUN_ID)
-    snap = PriceSnapshot(symbol="006040", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
-    assert book.consider_entry(_cand_multi(None), snap, would_trigger=True, now=_NOW)
-    assert _shadow_pos(book, "006040").position.strategy_id == "S08_event_continuation"
-
-
-def test_entry_snapshot_provenance_falls_back_to_zeroth_when_primary_absent(tmp_path):
-    # D7 하위호환(§9.2): 구 레코드(primary_playbook 키 부재)는 allowed_playbooks[0]로 fallback.
-    from stockbot.position.models import Position, PositionState
-
-    book = ShadowBook(tmp_path, run_id=_RUN_ID)
-    pos = Position(
-        run_id=_RUN_ID, symbol="006040", entry_price=72000.0, initial_stop=70000.0,
-        per_share_risk=2000.0, qty_initial=10, qty_open=10, current_stop=70000.0,
-        high_water_price=72000.0, state=PositionState.INITIAL_RISK,
-        strategy_id="S08_event_continuation",
-    )
-    old_prov = {"symbol": "006040", "allowed_playbooks": ["EVENT_CONTINUATION", "SWING_BREAKOUT"]}
-    snap = book._build_entry_snapshot(old_prov, pos, trade_id="t1", ts="2026-06-26T01:00:00+00:00")
-    assert snap.setup_archetype == "EVENT_CONTINUATION"  # 키 부재 → [0] fallback
-
-
 # ----------------------------------------------------------------- P4 전략별 관리 차등 훅
 def test_manage_params_resolve_per_strategy(monkeypatch):
     from stockbot.position.models import ManageContext, Position, PositionState
@@ -287,24 +185,6 @@ def test_manage_params_resolve_per_strategy(monkeypatch):
     unknown = pm.manage(_pos("S00_unknown"), ctx)
     assert unknown.action.value == base.action.value
     assert unknown.exit_qty == base.exit_qty
-
-
-def test_live_store_roundtrips_strategy_id():
-    # S2-1(안전검수): 라이브 재시작이 전략별 manage 라벨을 잃으면 무음으로 글로벌 전환 → 왕복 핀.
-    from stockbot.position.models import Position, PositionState
-    from stockbot.position.position_store import _position_from_dict, _position_to_dict
-
-    pos = Position(
-        run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
-        per_share_risk=1_000.0, qty_initial=10, qty_open=10, current_stop=9_000.0,
-        high_water_price=10_000.0, state=PositionState.INITIAL_RISK,
-        strategy_id="S04_swing_breakout",
-    )
-    assert _position_from_dict(_position_to_dict(pos)).strategy_id == "S04_swing_breakout"
-    # 구파일(키 부재) 하위호환 = None
-    d = _position_to_dict(pos)
-    d.pop("strategy_id")
-    assert _position_from_dict(d).strategy_id is None
 
 
 # ----------------------------------------------------------------- S0D-D0: 구조 스톱 훅

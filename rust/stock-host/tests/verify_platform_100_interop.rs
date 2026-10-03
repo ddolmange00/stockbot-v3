@@ -49,10 +49,7 @@ impl Fixture {
             ),
             ("rust/Cargo.lock", "version = 4\n"),
             ("uv.lock", "version = 1\n"),
-            (
-                "stockbot/surface/dashboard/v2/pnpm-lock.yaml",
-                "lockfileVersion: '9.0'\n",
-            ),
+            ("ui/desk/pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
             (
                 "strategies/schema/semantic_abi.v1.json",
                 "{\"schema_version\":\"semantic_abi.v1\"}\n",

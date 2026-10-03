@@ -6,7 +6,6 @@ BarProvider seam을 fake로 주입 → 네트워크 0, 휴장에도 전 펀넬 �
 from __future__ import annotations
 
 from datetime import UTC
-from datetime import datetime as DateTime
 from pathlib import Path
 
 import pytest
@@ -23,7 +22,6 @@ from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.contracts.scanner_models import BarData
 from stockbot.shared.utils.atomic_json import read_json
 from stockbot.strategies.signals.flow_signals.supply_flow import InvestorFlowDay
-from stockbot.surface.surface_export import build_candidates_section
 
 TDATE = "2026-06-01"
 NOW_ISO = "2026-06-01T08:30:00+09:00"  # 장전 스캔 시각(forward window 기준점)
@@ -251,45 +249,6 @@ def test_scan_keeps_candidate_when_display_chart_persistence_fails(tmp_path: Pat
         "reason_code": "CHART_SERIES_PERSIST_FAILED",
         "count": 1,
     }]
-
-
-def test_automation_off_scan_to_surface_keeps_every_scenario_identity(tmp_path: Path):
-    """스캔 → candidate 파일 → surface candidates 섹션까지 identity 무손실.
-
-    2026-08-01 curses Desk 은퇴 전에는 이 단언이 `surface.desk.contracts` 투영을 거쳤다. 웹 데스크는
-    surface 섹션을 그대로 읽으므로(=/api/surface) 그 섹션 자체를 소비자 계약으로 검사한다.
-    """
-    rep = run_scan(
-        FakeProvider({"005930": _bar("005930")}),
-        "KR",
-        "INTRADAY",
-        TDATE,
-        tmp_path,
-        run_id="scan-desk-closed-loop",
-        scan_profile="intraday",
-        now_iso="2026-07-30T00:00:00+00:00",
-    )
-    doc = read_json(rep.path)
-    section = build_candidates_section(
-        doc,
-        rep.path.name,
-        now=DateTime(2026, 7, 30, tzinfo=UTC),
-    )
-
-    assert section["scan_evidence_status"] == "VALID"
-    assert section["scan_run_evidence"]["scan_run_id"] == "scan-desk-closed-loop"
-    assert len(section["items"]) == 1
-    candidate = section["items"][0]
-    assert candidate["evidence_status"] == "VALID"
-    assert candidate["candidate_id"] == "scan-desk-closed-loop:005930"
-    assert candidate["scan_run_id"] == "scan-desk-closed-loop"
-    assert candidate["scenario_match_status"] == "VALID"
-    outcomes = candidate["scenario_match_set"]["outcomes"]
-    assert len(outcomes) == len(doc["candidates"][0]["allowed_playbooks"])
-    assert {item["scenario_id"] for item in outcomes} == {
-        item["scenario_id"]
-        for item in doc["candidates"][0]["scenario_match_set"]["outcomes"]
-    }
 
 
 def test_same_scan_replay_preserves_evidence_identity_and_reject_receipts(tmp_path: Path):
@@ -1180,45 +1139,6 @@ def test_no_rs_rating_provider_omits_rs_votes(tmp_path: Path):
 
 
 # === residual/dynamic factor momentum + market breadth enrichment (V2 port, 측정후가중) ===
-
-
-class _FakeFactorMomentumProvider:
-    """ResidualMomentumProvider + DynamicMomentumProvider seam (테스트용)."""
-
-    def __init__(self, residual=None, dynamic=None):
-        self._r = residual or {}
-        self._d = dynamic or {}
-
-    def get_residual_momentum(self, symbol):
-        return self._r.get(symbol)
-
-    def get_dynamic_momentum(self, symbol):
-        return self._d.get(symbol)
-
-
-def test_factor_momentum_provider_threads_tags(tmp_path: Path):
-    """residual/dynamic 모멘텀 provider 주입 → scout 통과분에 factor 태그 부착(production 배선 검증)."""
-    from stockbot.strategies.signals.factors.factor_momentum import (
-        DynamicMomentumSignal,
-        ResidualMomentumSignal,
-    )
-    provider = FakeProvider({"005930": _bar("005930")})
-    res = ResidualMomentumSignal(
-        symbol="005930", residual_mom=0.1, avg_beta=1.0, n_days=200, rating=95,
-        is_leader=True, is_laggard=False,
-    )
-    dyn = DynamicMomentumSignal(
-        symbol="005930", raw_mom=0.2, realized_vol=0.3, vol_scale=0.4, dynamic_mom=0.08,
-        rating=5, is_leader=False, is_laggard=True,
-    )
-    fp = _FakeFactorMomentumProvider(residual={"005930": res}, dynamic={"005930": dyn})
-    rep = run_scan(
-        provider, "KR", "PREMARKET", TDATE, tmp_path,
-        residual_momentum_provider=fp, dynamic_momentum_provider=fp,
-    )
-    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
-    assert "RESIDUAL_MOMENTUM_LEADER" in votes
-    assert "DYNAMIC_MOMENTUM_LAGGARD" in votes
 
 
 def test_no_factor_momentum_provider_omits_tags(tmp_path: Path):
@@ -2318,7 +2238,7 @@ def test_scenario_basis_distribution_empty():
 
 def test_build_news_digest_cached_only_and_tag_filtered():
     from dataclasses import dataclass, field
-    from datetime import UTC, datetime
+    from datetime import datetime
 
     from stockbot.app.scan.scan_orchestrator import _ScanNewsCache, build_news_digest
     from stockbot.strategies.signals.event.news_velocity import NewsArticleRow

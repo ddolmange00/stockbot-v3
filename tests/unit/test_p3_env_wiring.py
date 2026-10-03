@@ -18,7 +18,6 @@ from stockbot.markets.kr.sources.krx_universe import (
     UniverseParams,
 )
 from stockbot.position.models import ManageParams
-from stockbot.risk.risk_engine import RiskEngine, RiskParams
 from stockbot.shared.quant.risk_sizer import SizingParams
 
 
@@ -40,23 +39,6 @@ def test_manage_params_rejects_invalid(kwargs):
 def test_sizing_params_rejects_invalid(kwargs):
     with pytest.raises(ValueError):
         SizingParams(**kwargs)
-
-
-@pytest.mark.parametrize("kwargs", [
-    {"spread_max_pct": 0.0}, {"daily_loss_limit_pct": -2.0}, {"min_rr_ratio": 0.0},
-    {"cumulative_drawdown_limit_pct": math.nan},
-    {"penalty_rsi_overbought": -1.0}, {"liquidation_buffer_pct": -0.1},
-    {"rsi_overbought": math.inf},
-])
-def test_risk_params_rejects_invalid(kwargs):
-    with pytest.raises(ValueError):
-        RiskParams(**kwargs)
-
-
-def test_risk_params_zero_buffer_and_penalty_allowed():
-    # liquidation_buffer / penalty / sector_score_weak 는 0 허용(끄기 유효).
-    rp = RiskParams(liquidation_buffer_pct=0.0, penalty_risk_flag=0.0, sector_score_weak=0.0)
-    assert rp.liquidation_buffer_pct == 0.0
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -82,17 +64,3 @@ def test_activation_orb_tol_zero_allowed():
 def test_universe_params_rejects_invalid(kwargs):
     with pytest.raises(ValueError):
         UniverseParams(**kwargs)
-
-
-# --------------------------------------------------------------------------- #
-# ③ load 헬퍼 라운드트립 + 기본값
-# --------------------------------------------------------------------------- #
-
-
-# --------------------------------------------------------------------------- #
-# ④ daily-loss 임계 단일소스 — _compute_mtm가 인자로 받은 값으로 breach 판정
-# --------------------------------------------------------------------------- #
-def test_risk_engine_exposes_params_single_source():
-    eng = RiskEngine(RiskParams(daily_loss_limit_pct=3.5, cumulative_drawdown_limit_pct=12.0))
-    assert eng.params.daily_loss_limit_pct == 3.5
-    assert eng.params.cumulative_drawdown_limit_pct == 12.0

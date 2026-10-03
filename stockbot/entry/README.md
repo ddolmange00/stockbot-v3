@@ -1,7 +1,11 @@
 # stockbot/entry — 진입 판정
 
 시나리오 큐에 올라온 후보를 **활성화 → 감시 → 확인 → 등급 → 밴드/사다리 → 결정**으로 좁혀 `EntryDecision` 한 건을 만든다.
-입력 = 시나리오 + 가격 틱 + 활성화 컨텍스트 · 출력 = `EntryDecision`(+ 사이징 바인딩) → `stockbot/risk` 판정 뒤 `stockbot/execution`.
+입력 = 시나리오 + 가격 틱 + 활성화 컨텍스트 · 출력 = `EntryDecision`(+ 사이징 바인딩).
+
+진입 판정의 정본은 Rust(`stock-strategy`·`stock-host` 러너)이고, 이 패키지는 그 이관 전 Python 판정 커널이다.
+표의 소비자 칸에 남은 `app.runtime` 루프·`stockbot/execution` 은 STR-25 S1·S3 에서 삭제됐다 — 지금 이 패키지를
+부르는 것은 측정·분석 재현 경로(`scenario` 큐·평가 job)뿐이고 매매 권한은 없다.
 
 ## 1. 활성화 (`activation/`)
 
@@ -21,7 +25,6 @@
 | `watch/watcher.py` | `Watcher`(후보+`PriceSnapshot` → `WatchResult`)·`resolve_chase_cap_pct()`·`atr_normalized_cap()` | `app.runtime` 양 루프 |
 | `watch/models.py` | `WatchResult`·`Archetype` | entry·scenario·app |
 | `watch/entry_confirm.py` | `evaluate_entry_confirm()`·`EntryConfirmParams`·`ViResumeTracker` | `observe_loop`·`order_loop` |
-| `watch/engine_lens.py` | `lenses_for()`·`lens_labels()` | 표면 표시용 |
 
 ## 3. 밴드·사다리·등급
 
@@ -33,25 +36,21 @@
 | `loose_entry.py` | `decide_loose_entry()`·`build_entry_geometry()`·`build_loose_tranche_plan()` | `app.runtime` |
 | `retest.py` | `break_observed()`·`retest_confirmed()`·`break_failed()` | `app`·`scenario` |
 | `wait_better.py` | `evaluate_wait_better()`·`policy_for_family()` | entry·strategies·scenario |
-| `wait_features.py` | `build_wait_features()`·`ideal_entry_level()` | `app.runtime` |
 | `conviction.py` | `grade_entry()`(**6축** → A/B/C + 리스크 배수) | app·analysis·learning |
-| `us_entry_band.py` | US 밴드 상태기계 — `decide_band_advance()`·`evaluate_wait_better()`·`UsBandTransitionRecord` | `app.us_shadow_runner`·`execution` |
 
 ## 4. 결정·조립
 
 | 파일 | 진입점 | 소비자 |
 |---|---|---|
 | `entry_decider.py` | `EntryDecider`(활성화+트리거+`RiskResult`+사이징 → `EntryDecision`)·`decide_external_context_entry()`·`evaluate_exit_with_external_context()` | `app.runtime` 양 루프 |
-| `assembly/position_factory.py` | `build_position()`(체결 → `Position`) | `order_loop` |
-| `assembly/signals_assembler.py` | `assemble_signals()` | `app.runtime` |
 
 ## 5. 계약·불변식
 
 - **주문 능력 0**: 이 패키지는 브로커 클라이언트를 만들지도 부르지도 않는다. 발주는 `stockbot/execution` 한 곳.
 - **리스크 초크포인트 우선**: `EntryDecider` 는 이미 판정된 `RiskResult` 를 입력으로 받는다. hard block 을 자체 판단으로 우회하지 않는다.
-- **순수 판정 층**: `band_advance`·`entry_band`·`tranche_plan`·`wait_better`·`retest`·`us_entry_band` 는 I/O 없는 순수 함수(docstring `pure / trade-inert`).
+- **순수 판정 층**: `band_advance`·`entry_band`·`tranche_plan`·`wait_better`·`retest` 는 I/O 없는 순수 함수(docstring `pure / trade-inert`).
 - **경로 비의존**: `stockbot.shared.paths` 를 import 하지 않는다 — 파일 경로는 전부 호출자(`app`)가 주입한다.
-- **US 규약**: 미장 전용 판정은 `us_*` 접두 모듈에 두고 KR 모듈과 섞지 않는다(`us_entry_band.py`).
+- **US 규약**: 미장 전용 판정은 `us_*` 접두 모듈에 두고 KR 모듈과 섞지 않는다.
 - `EntryDecision.action` = ENTER_NOW / ENTER_SMALL / ENTER_LIMIT_PULLBACK / WATCH_TRIGGER / QUEUE_PULLBACK / REJECT / BLOCK.
 - **스타터 라벨(STR-4)**: `ENTER_SMALL` = 계획 1R 의 1/3 만 담그는 스타터 트랜치(`STRATEGY.md` §5-2 leg 0).
   판정 입력은 사이저가 찍은 `SizingResult.capped_by == entry_decider.STARTER_CAPPED_BY`("loose_first_tranche")

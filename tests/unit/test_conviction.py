@@ -16,8 +16,6 @@ from stockbot.shared.contracts.candidate_schema import (
     KeyLevels,
 )
 
-from ._shadow_keys import _pos
-
 
 def _cand(
     *,
@@ -155,31 +153,6 @@ def test_env_tunable_thresholds():
 
 
 # ----------------------------------------------------------------- shadow parity·측정 축
-def test_shadow_entry_scales_qty_by_risk_multiplier(tmp_path):
-    # legacy nominal 경로: budget 100k·psr 2000 → full 50주, mult 0.5 → 25주(예산에만 곱·stop 불변)
-    import json
-    from datetime import UTC, datetime
-
-    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
-    from stockbot.learning.exit_attribution import trade_event_partition_paths
-    from stockbot.shared.contracts.feed_models import PriceSnapshot
-
-    now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
-    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
-    meta = {"grade": "C", "score": 0, "risk_multiplier": 0.5,
-            "inputs": {"playbook_tier": 0, "rvol": 0, "extension": 0}}
-    book = ShadowBook(tmp_path, run_id="counterfactual-20260626010000-conv")
-    assert book.consider_entry(
-        _cand(), snap, would_trigger=True, now=now, risk_multiplier=0.5, conviction=meta,
-    )
-    pos = _pos(book, "005930").position
-    assert pos.qty_initial == 25 and pos.initial_stop == 70000.0  # stop 기하 불변
-    events = []
-    for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
-    conv = snap_ev["payload"]["feature_snapshot"]["conviction"]
-    assert conv["grade"] == "C" and conv["risk_multiplier"] == 0.5
 
 
 def test_grade_cohort_axis_composite_key():
@@ -266,81 +239,6 @@ def test_env_loader_key_names():
         "SIZING_MULT_CLAMP_LO": 0.3, "SIZING_MULT_CLAMP_HI": 1.8,
     }))
     assert (xp.vol_target_annual_pct, xp.regime_mult_bear_breakout, xp.chain_clamp_hi) == (10.0, 0.7, 1.8)
-
-
-def test_shadow_sizer_path_scales_qty_by_multiplier(tmp_path):
-    # sizer 경로(2.6-④)에서도 배수가 qty에만: mult 0.5 → risk 100k→50k → qty 반감·stop 동일.
-    from datetime import UTC, datetime
-
-    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
-    from stockbot.shared.contracts.feed_models import PriceSnapshot
-    from stockbot.shared.quant.risk_sizer import SizingParams
-    from stockbot.shared.utils.time_utils import market_trading_date
-
-    now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
-    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
-
-    def _book(sub):
-        return ShadowBook(
-            tmp_path / sub, run_id="counterfactual-20260626010000-szr",
-            sizing_params=SizingParams(), session_date=market_trading_date("KR", now),
-        )
-
-    # P0-4: micro tier(2.5xATR) 라 atr=1000 이면 stop 3.47% > DAY 3% 상한에 걸려 진입 REJECT.
-    # 이 테스트는 sizing 배수만 검증(손절폭 게이트와 무관) → atr=800(stop 2.78% < 3%)으로 상한 회피.
-    full = _book("full")
-    assert full.consider_entry(_cand(), snap, would_trigger=True, now=now, atr=800.0)
-    half = _book("half")
-    assert half.consider_entry(
-        _cand(), snap, would_trigger=True, now=now, atr=800.0, risk_multiplier=0.5,
-    )
-    fp, hp = _pos(full, "005930").position, _pos(half, "005930").position
-    assert fp.initial_stop == hp.initial_stop  # stop 기하 불변
-    assert 0 < hp.qty_initial < fp.qty_initial  # 예산만 축소
-
-
-# ----------------------------------------------------------------- S0D-D0: 구조 스톱 shadow 통합
-def test_shadow_orb_uses_structure_stop_from_orb_low(tmp_path):
-    # ORB 후보(orb_low=70000·진입 72000·ATR 300) → 구조 스톱: min(70000-0.4*300, 72000-0.3*300)
-    # = min(69880, 71910) = 69880. sizer-injected ShadowBook 이 structure_stop 을 실제로 씀.
-    import json
-    from datetime import UTC, datetime
-
-    from stockbot.app.runtime.shadow_lifecycle import ShadowBook
-    from stockbot.learning.exit_attribution import trade_event_partition_paths
-    from stockbot.shared.contracts.feed_models import PriceSnapshot
-    from stockbot.shared.quant.risk_sizer import SizingParams
-    from stockbot.shared.utils.time_utils import market_trading_date
-
-    now = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
-    cand = CandidateItem(
-        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("SWING_BREAKOUT",),
-        key_levels=KeyLevels(orb_high=72000.0, orb_low=70000.0),
-        activation_required=("rvol_confirm",), risk_flags=(), engine_votes=(),
-        market_cap_krw=5.0e11,
-        scenario_entry=72000.0, scenario_stop=68000.0, scenario_target=80000.0,
-    )
-    snap = PriceSnapshot(symbol="005930", ts_iso="2026-06-26T01:00:00+00:00", price=72000.0)
-    book = ShadowBook(
-        tmp_path, run_id="counterfactual-20260626010000-struct",
-        sizing_params=SizingParams(), session_date=market_trading_date("KR", now),
-    )
-    # observe 가 resolve_stop_source_level 로 계산해 넘기는 값 = orb_low = 70000.
-    assert book.consider_entry(
-        cand, snap, would_trigger=True, now=now, atr=300.0, structure_stop=70000.0,
-    )
-    pos = _pos(book, "005930").position
-    # 진입은 slippage 없음(apply_slippage 기본 off) → 72000. stop = 69880(구조 기준·scenario_stop 아님).
-    assert pos.initial_stop == 69_880.0
-    # provenance 측정축
-    events = []
-    for path in trade_event_partition_paths(tmp_path):
-        events += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    snap_ev = next(e for e in events if e["event_type"] == "ENTRY_SNAPSHOT")
-    assert snap_ev["payload"]["feature_snapshot"]["stop_basis"] == "structure"
 
 
 # I5 과열도(RSI)·레짐·vol-targeting 사이징 배수는 STR-14 로 ``shared/quant/risk_sizer.

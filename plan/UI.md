@@ -945,6 +945,11 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 - `desk_v108_live.html`(1.35MB)와 생성기 `build_v108.py`
 - FastAPI 대시보드 라우트 — 페이지별 이관 완료 시점에 해당 라우트부터
 - `/desk`(desk.html)는 7페이지가 모두 예산을 통과할 때까지 롤백용으로 유지
+- (2026-10-03 STR-25) 9101 은 2026-09-28 운영 퇴역 뒤 코드까지 삭제했다 — `stockbot/surface/dashboard/`(FastAPI `app.py`·판독 모듈 29개·`desk.html` 등 템플릿 5개·`/v2` — 계획 화면 `stockbotplan.html` 만 `docs/research/2026-09-16-plan-v2/` 로 이동)·
+  `surface_export.py`·네이티브 셸 `desktop/`. 라우트별 대체/은퇴 근거는 STR-25 S3 보고에 있다. Rust 데스크에 없는 쓰기 기능
+  (관심종목 편집·리포트 업로드·수동 보유 저장·전략 제안 결정·LLM 리서치/포지션 조언 요청)은 §22 운영 명령 어휘 밖이라 이식하지
+  않았다(계약 공백 — 화면은 이미 사유를 표시). 동결 골든: `rust/stock-host/tests/fixtures/legacy/python_expected.json`·`sources/`·
+  `desk_projection/expected.json`(생성기는 동결 표시).
 
 ## 13 구현 순서 · 편성 · 승인 요청
 

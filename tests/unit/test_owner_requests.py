@@ -14,22 +14,17 @@
 """
 from __future__ import annotations
 
-import copy
 import importlib.util
 import json
-import shutil
-import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 
 from stockbot.shared.paths import krx_short_balance_ledger_dir, owner_requests_path
 from stockbot.shared.utils.atomic_json import write_json
 from stockbot.shared.utils.env_loader import Settings
-from stockbot.surface.dashboard.app import create_app
 from stockbot.surface.owner_requests import (
     MAX_RETAINED,
     SEVERITY_ACTION,
@@ -44,7 +39,6 @@ from stockbot.surface.owner_requests import (
 _REPO = Path(__file__).resolve().parents[2]
 _WORKER = _REPO / "scripts/ops/data_jobs/_worker_slots.py"
 _JOB = _REPO / "scripts/ops/data_jobs/owner_requests.py"
-_HTML = (_REPO / "stockbot/surface/dashboard/templates/desk.html").read_text(encoding="utf-8")
 #: 2026-09-04 12:00 UTC = 9/4(금) 21:00 KST.
 _NOW = datetime(2026, 9, 4, 12, 0, tzinfo=UTC)
 
@@ -315,158 +309,6 @@ def test_a_producer_that_raises_leaves_its_open_request_untouched(monkeypatch, t
     rows = {row["request_id"]: row for row in
             json.loads(owner_requests_path(observe).read_text(encoding="utf-8"))["requests"]}
     assert rows["KRX_MDC_SHORT_BALANCE_RECOLLECT"]["resolved_utc"] is None
-
-
-# --------------------------------------------------------------------------- #
-# ④ API
-# --------------------------------------------------------------------------- #
-@pytest.fixture
-def client(tmp_path):
-    state, logs, observe = tmp_path / "state", tmp_path / "logs", tmp_path / "observe"
-    for path in (state, logs, observe):
-        path.mkdir()
-    api = TestClient(create_app(
-        state, logs, surface_snapshot_path=observe / "surface_snapshot.json", observe_dir=observe,
-    ))
-    return api, observe
-
-
-def test_api_reports_absent_and_then_projects_the_open_requests(client) -> None:
-    api, observe = client
-    empty = api.get("/api/owner_requests")
-    assert empty.status_code == 200 and empty.json()["status"] == "MISSING"
-    assert empty.json()["blank_reason"]
-
-    record_owner_requests(
-        [_request("K1")], evaluated_kinds=["K1"], observe_dir=observe, now="2026-09-04T00:00:00+00:00",
-    )
-    live = api.get("/api/owner_requests").json()
-    assert live["status"] == "OK" and live["open_count"] == 1 and live["attention_count"] == 1
-    row = live["requests"][0]
-    assert row["title"] == "K1 제목" and row["how_to"] == ["첫 단계", "둘째 단계"]
-    assert row["since_utc"] == "2026-09-04T00:00:00+00:00"
-
-
-# --------------------------------------------------------------------------- #
-# ⑤ 데스크 렌더(node 런타임 + 뮤테이션)
-# --------------------------------------------------------------------------- #
-def _fn(name: str) -> str:
-    start = _HTML.index(f"\nfunction {name}(")
-    return _HTML[start : _HTML.index("\nfunction ", start + 1)]
-
-
-def _var(name: str) -> str:
-    start = _HTML.index(f"\nvar {name}=")
-    return _HTML[start + 1 : _HTML.index("\n", start + 1)] + "\n"
-
-
-_STUBS = r"""
-function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,function(c){
-  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
-function fmtKstStamp(v){return v==null||v===''?'시각 미확인':String(v);}
-function cardT(tier,title,asof,body){return '<div class="card">'+esc(title)+'|'+esc(asof)+'|'+body+'</div>';}
-"""
-
-
-def _render(tmp_path: Path, fns: list[str], case: str, *, extra: str = "") -> str:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node 부재 — 데스크 요청 카드 런타임 검증 미실행")
-    source = tmp_path / "owner_request_case.js"
-    source.write_text(_STUBS + extra + "".join(_fn(name) for name in fns) + "\n" + case, encoding="utf-8")
-    proc = subprocess.run([node, str(source)], capture_output=True, text=True, encoding="utf-8")
-    assert proc.returncode == 0, f"요청 카드 런타임 실패:\n{proc.stderr}"
-    return proc.stdout
-
-
-def _view(tmp_path: Path) -> dict[str, Any]:
-    record_owner_requests(
-        [_request("K1", severity=SEVERITY_ACTION), _request("K2", severity=SEVERITY_URGENT)],
-        evaluated_kinds=["K1", "K2"], observe_dir=tmp_path, now="2026-09-04T00:00:00+00:00",
-    )
-    return project_owner_requests(load_owner_requests(tmp_path))
-
-
-def test_desk_card_renders_the_reason_and_every_step_from_the_real_projection(tmp_path) -> None:
-    view = _view(tmp_path)
-    out = _render(
-        tmp_path, ["ownerRequestCard"],
-        f"process.stdout.write(ownerRequestCard({json.dumps(view, ensure_ascii=False)}));",
-        extra=_var("OWNREQ_SEV_KO"),
-    )
-    assert "대기 2건" in out and "K2 제목" in out and "긴급" in out
-    assert "첫 단계" in out and "둘째 단계" in out                  # 절차를 접지 않는다
-    assert "출처 tests" in out
-
-    # 뮤테이션: 절차 키를 바꾸면 단계가 사라져야 한다(다른 키에서 주워 오는 폴백 0).
-    mutated = copy.deepcopy(view)
-    mutated["requests"][0]["steps"] = mutated["requests"][0].pop("how_to")
-    out2 = _render(
-        tmp_path, ["ownerRequestCard"],
-        f"process.stdout.write(ownerRequestCard({json.dumps(mutated, ensure_ascii=False)}));",
-        extra=_var("OWNREQ_SEV_KO"),
-    )
-    assert "둘째 단계" in out2 and out2.count("첫 단계") < out.count("첫 단계")
-
-
-def test_desk_card_states_the_reason_when_there_is_nothing_to_do(tmp_path) -> None:
-    view = project_owner_requests(load_owner_requests(tmp_path))   # MISSING
-    out = _render(
-        tmp_path, ["ownerRequestCard"],
-        f"process.stdout.write(ownerRequestCard({json.dumps(view, ensure_ascii=False)}));",
-        extra=_var("OWNREQ_SEV_KO"),
-    )
-    assert "대기 0건" in out and "분석 워커 요청 슬롯 미가동" in out
-
-
-def test_desk_card_refuses_to_read_an_unknown_payload_as_zero_requests(tmp_path) -> None:
-    """라우트 부재(404 본문)·구버전 응답을 "요청 없음"으로 둔갑시키지 않는다(§3-O② 조용한 폴백)."""
-    out = _render(
-        tmp_path, ["ownerRequestCard"],
-        'process.stdout.write(ownerRequestCard({detail:"Not Found"}));',
-        extra=_var("OWNREQ_SEV_KO"),
-    )
-    assert "응답 형상 미상" in out and "요청 없음" not in out
-
-
-def test_header_badge_counts_only_attention_requests_and_links_to_the_system_view(tmp_path) -> None:
-    view = _view(tmp_path)
-    out = _render(
-        tmp_path, ["ownerRequestBadgeHtml"],
-        f"process.stdout.write(ownerRequestBadgeHtml({json.dumps(view, ensure_ascii=False)}));",
-    )
-    # W13-C3: 요청 목록 자리는 시스템 화면 최상단 하나뿐 — 배지는 그곳으로 간다(지도 화면 카드 이관).
-    assert "요청 2" in out and "nav('system')" in out and "badge err" in out   # URGENT → err 톤
-
-    info_only = copy.deepcopy(view)
-    info_only["attention_count"] = 0
-    quiet = _render(
-        tmp_path, ["ownerRequestBadgeHtml"],
-        f"process.stdout.write(ownerRequestBadgeHtml({json.dumps(info_only, ensure_ascii=False)}));",
-    )
-    assert quiet == ""                                       # 할 일이 없으면 배지도 없다
-
-    broken = _render(
-        tmp_path, ["ownerRequestBadgeHtml"],
-        'process.stdout.write(ownerRequestBadgeHtml({status:"UNREADABLE",blank_reason:"손상"}));',
-    )
-    assert "요청 원장 손상" in broken
-
-    unreachable = _render(
-        tmp_path, ["ownerRequestBadgeHtml"],
-        'process.stdout.write(ownerRequestBadgeHtml({status:"UNREACHABLE",attention_count:0,'
-        'requests:[],blank_reason:"HTTP 404"}));',
-    )
-    assert "요청 채널 오류" in unreachable          # 조회 실패를 "요청 0건"으로 숨기지 않는다
-
-
-def test_desk_boots_and_polls_the_owner_request_channel() -> None:
-    """생산자만 만들고 화면이 안 부르는 결함(§3-O)의 회귀 락 — 부팅·15초 폴 양쪽에 배선."""
-    assert _HTML.count("loadOwnerRequests()") >= 3           # boot · 폴 · 시스템 화면 첫 진입
-    assert "ownerRequestBadgeHtml(_OWNREQ)" in _HTML         # 헤더가 실제로 배지를 붙인다
-    assert "ownerRequestCard(_OWNREQ)" in _HTML              # 시스템 화면이 실제로 카드를 붙인다
-    fetch_body = _HTML[_HTML.index("function loadOwnerRequests("):]
-    assert "if(!r.ok) throw" in fetch_body[: fetch_body.index(chr(10) + "function ")]
 
 
 # --------------------------------------------------------------------------- #

@@ -3,18 +3,11 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from copy import deepcopy
 from dataclasses import replace
 
 import pytest
 
-from stockbot.analysis.analyze_symbol import build_full_analysis_view, build_quick_analysis_view
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore, document_text
-from stockbot.analysis.company_decision_packet import build_company_decision_packet
-from stockbot.analysis.company_research_advisor import (
-    _deduplicate_financial_flows,
-    build_company_research_facts,
-)
 from stockbot.analysis.nominate_candidate import check_analysis_candidate_consistency
 from stockbot.analysis.restore_sec_dimension_contexts import (
     restore_sec_dimension_contexts,
@@ -23,7 +16,6 @@ from stockbot.analysis.restore_sec_dimension_contexts import (
 from stockbot.markets.us.sources.sec_document_cache import SecDocumentCache, read_pinned_document
 from stockbot.shared.contracts.company_analysis import (
     CompanyAnalysisContractError,
-    parse_company_analysis,
 )
 from tests.unit.test_data_jobs import in_process as in_process
 from tests.unit.test_nominate_candidate import NOW, _analysis
@@ -47,33 +39,6 @@ def _parent():
     raw["evidence"]["sections"].append({"source": "fixture", "section": "disclosures", "revision": "fixture-filing",
         "as_of": filing.accepted_at, "health": "LIVE"})
     return raw
-
-
-def test_pinned_context_restore_produces_distinct_durable_child_and_preserves_parent(tmp_path):
-    raw = _parent()
-    parent_text = json.dumps(raw, ensure_ascii=False)
-    before = deepcopy(raw)
-    child = restore_sec_dimension_contexts(parent_text, fetch_bytes=lambda url: _document(_fact()), reprocessed_at=RESTORED_AT)
-    assert raw == before
-    proof = child.us_research.components[0].records[0].xbrl_evidence
-    assert (proof.period_start, proof.period_end, proof.period_kind) == ("2026-01-01", "2026-03-31", "DURATION")
-    assert child.analysis_id != raw["analysis_id"] and child.pit_cutoff == raw["pit_cutoff"]
-    assert child.reprocessing.parent_analysis_id == raw["analysis_id"]
-    assert child.reprocessing.parent_document_sha256 == hashlib.sha256(parent_text.encode()).hexdigest()
-    assert child.reprocessing.basis_revision == child.us_research.source_revision
-    assert child.reprocessing.schema_version == "analysis_reprocessing.v2"
-    assert parse_company_analysis(child.to_dict()) == child
-    for builder in (build_quick_analysis_view, build_full_analysis_view):
-        assert builder(child).to_dict()["reprocessing"] == child.reprocessing.to_dict()
-    store = CompanyAnalysisStore(tmp_path / "observe")
-    # The legacy invalid parent is retained verbatim by the lake; typed reads report it.
-    from stockbot.shared.analysis_lake import deep_put
-    deep_put(store.lake_dir, "US", [parent_text], writer="fixture-legacy-context")
-    store.save(child)
-    assert store.load("US", "FIX") == child
-    assert store.load_text("US", "FIX", analysis_id=raw["analysis_id"]) == parent_text
-    with pytest.raises(CompanyAnalysisContractError):
-        store.load("US", "FIX", analysis_id=raw["analysis_id"])
 
 
 @pytest.mark.parametrize("damage", ["body", "value", "unit", "context", "record", "partial_period", "metadata", "future", "basis"])
@@ -181,31 +146,6 @@ def test_conditional_store_refuses_a_competing_parent_instead_of_overwriting_its
         store.save_restoration_if_current(child)
     assert store.load_text("US", "FIX") == before == document_text(competitor)
     assert store.load_text("US", "FIX", analysis_id=child.analysis_id) is None
-
-
-def test_exact_financial_flow_references_preserve_zero_missing_and_position_values():
-    from tests.unit.test_company_research_advisor import _analysis as company_fixture
-
-    base = company_fixture()
-    financial = replace(base.financial_periods[0], operating_cash_flow=0., free_cash_flow=None)
-    company = replace(base, financial_periods=(financial,))
-    facts = build_company_research_facts(company)
-    original = build_company_decision_packet(company, company_facts=facts)
-    referenced = deepcopy(facts)
-    referenced["financial_periods"] = _deduplicate_financial_flows(referenced)
-    assert referenced["financial_periods"][0]["comparison_input_index"] == 0
-    packet = build_company_decision_packet(company, company_facts=referenced)
-    assert packet["position_llm_view"] == original["position_llm_view"]
-    inputs = packet["company_facts"]["financial_comparison"]["input_receipts"]
-    assert inputs[0]["values"]["operating_cash_flow"] == 0 and inputs[0]["values"]["free_cash_flow"] is None
-    for index in (True, 99):
-        referenced["financial_periods"][0]["comparison_input_index"] = index
-        with pytest.raises(ValueError, match="complete immutable input"):
-            build_company_decision_packet(company, company_facts=referenced)
-    referenced["financial_periods"][0]["comparison_input_index"] = 0
-    referenced["financial_periods"][0]["revenue"] = 0
-    with pytest.raises(ValueError, match="replacement flow values"):
-        build_company_decision_packet(company, company_facts=referenced)
 
 
 def test_existing_company_job_restoration_mode_uses_no_analysis_or_provider_runner(in_process):

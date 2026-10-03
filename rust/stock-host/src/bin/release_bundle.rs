@@ -18,7 +18,7 @@
 //! | `rust.toolchain` | `rust/rust-toolchain.toml` `[toolchain] channel` |
 //! | `rust.cargo_lock_sha256` | `rust/Cargo.lock` |
 //! | `python.uv_lock_sha256` | `uv.lock` |
-//! | `ui.pnpm_lock_sha256` | `stockbot/surface/dashboard/v2/pnpm-lock.yaml` |
+//! | `ui.pnpm_lock_sha256` | `ui/desk/pnpm-lock.yaml` |
 //! | `schemas.semantic_abi_sha256` | `strategies/schema/semantic_abi.v1.json` |
 //! | `schemas.strategy_package_schema_sha256` | `strategies/schema/strategy_package.v1.json` |
 //! | `schemas.proto_sha256` | every tracked `*.proto` ([`PROTO_SET`]) |
@@ -164,10 +164,7 @@ const TOOLCHAIN: &str = "rust/rust-toolchain.toml";
 /// Repository-derived axes: (manifest field, path).
 const CARGO_LOCK: (&str, &str) = ("rust.cargo_lock_sha256", "rust/Cargo.lock");
 const UV_LOCK: (&str, &str) = ("python.uv_lock_sha256", "uv.lock");
-const PNPM_LOCK: (&str, &str) = (
-    "ui.pnpm_lock_sha256",
-    "stockbot/surface/dashboard/v2/pnpm-lock.yaml",
-);
+const PNPM_LOCK: (&str, &str) = ("ui.pnpm_lock_sha256", "ui/desk/pnpm-lock.yaml");
 const SEMANTIC_ABI: (&str, &str) = (
     "schemas.semantic_abi_sha256",
     "strategies/schema/semantic_abi.v1.json",

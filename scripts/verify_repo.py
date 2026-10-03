@@ -92,8 +92,8 @@ TIMEOUT_DOC = 600.0
 TIMEOUT_AUDIT = 900.0
 TIMEOUT_RELEASE = 900.0
 
-# 단계 5 대상 = 데스크 v2 프런트엔드(`package.json` scripts: check = svelte-check, build = vite).
-UI_DIR = "stockbot/surface/dashboard/v2"
+# 단계 5 대상 = Rust 데스크 프런트엔드(ui/desk)(`package.json` scripts: check = svelte-check, build = vite).
+UI_DIR = "ui/desk"
 
 # 단계 4 대상 = 계약 ↔ 구현 대조 테스트(DEVELOPMENT.md §2 블록).
 CONFORMANCE_TESTS = (

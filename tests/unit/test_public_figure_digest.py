@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from stockbot.analysis.public_figure_digest import (
     PostReactionConfig,
     collect_post_reactions,
-    digest_cache_dir,
     doc_cache_path,
     fetch_post_document,
     interpret_post_reactions,
@@ -20,11 +19,6 @@ from stockbot.analysis.public_figure_digest import (
     reaction_cache_path,
     watch_axis_plan,
 )
-from stockbot.analysis.public_figure_store import (
-    PUBLIC_FIGURE_STORE_FILENAME,
-    PublicFigureStore,
-)
-from stockbot.surface.surface_export import _read_public_figure_posts
 
 _POST_ID = "b" * 64
 _RELEASE = datetime(2026, 8, 20, 18, 0, 0, tzinfo=UTC)
@@ -498,126 +492,3 @@ def test_interpret_post_reactions_verdicts() -> None:
     pending = interpret_post_reactions("MONETARY_POLICY", None)
     assert pending["confirmation"] == "PENDING"
     assert interpret_post_reactions("SUPERVISION_ENFORCEMENT", None) is None
-
-
-# ── surface 결합 ───────────────────────────────────────────────────────────────
-
-def test_surface_attaches_digest_and_reaction_reading(tmp_path) -> None:
-    store = PublicFigureStore(tmp_path / PUBLIC_FIGURE_STORE_FILENAME)
-    store.capture([{
-        "post_id": _POST_ID,
-        "person_id": "FEDERAL_RESERVE_BOARD",
-        "display_name": "Federal Reserve",
-        "platform": "RSS",
-        "verification": "DOMAIN_OWNED",
-        "published_at_utc": "2026-08-20T18:00:00Z",
-        "collected_at_utc": "2026-08-20T18:05:00Z",
-        "source_url": "https://www.federalreserve.gov/monetary1.htm",
-        "raw_title": "Minutes of the Federal Open Market Committee",
-        "raw_excerpt": "excerpt",
-        "raw_sha256": "a" * 64,
-        "mapped_symbols": [],
-        "interpretation": None,
-    }])
-    cache_dir = digest_cache_dir(tmp_path)
-    produce_public_figure_digest(
-        post_id=_POST_ID, title="FOMC minutes", document_text="Participants noted...",
-        cache_dir=cache_dir, chat_fn=lambda *a: _valid_llm_body(),
-    )
-    calls: list[str] = []
-    collect_post_reactions(
-        [(_post(), "MONETARY_POLICY")],
-        datetime(2026, 8, 24, 0, 0, 0, tzinfo=UTC),
-        cache_dir, PostReactionConfig(fetch_json=_fake_fetch(calls)),
-    )
-
-    section = _read_public_figure_posts(tmp_path)
-    row = section["rows"][0]
-    assert row["original_digest"]["status"] == "PRODUCED"
-    assert row["original_digest"]["authority"] == "CONTEXT_ONLY"
-    assert row["original_digest"]["key_points"][0]["topic"] == "물가"
-    reading = row["reaction_reading"]
-    assert reading["confirmation"] == "MIXED"  # US2Y +1% · DXY -1% (합성 봉)
-    assert any(r["axis"] == "USDKRW" for r in reading["axis_rows"])
-    assert reading["kr_next_session"]["rows"][0]["change_pct"] == 2.0
-
-
-def _capture_minimal_post(tmp_path, post_id: str, *, published: str) -> None:
-    store = PublicFigureStore(tmp_path / PUBLIC_FIGURE_STORE_FILENAME)
-    store.capture([{
-        "post_id": post_id,
-        "person_id": "FEDERAL_RESERVE_BOARD",
-        "display_name": "Federal Reserve",
-        "platform": "RSS",
-        "verification": "DOMAIN_OWNED",
-        "published_at_utc": published,
-        "collected_at_utc": published,
-        "source_url": "https://www.federalreserve.gov/monetary9.htm",
-        "raw_title": "Minutes of the Federal Open Market Committee",
-        "raw_excerpt": "excerpt",
-        "raw_sha256": "e" * 64,
-        "mapped_symbols": [],
-        "interpretation": None,
-    }])
-
-
-def test_surface_reports_doc_rejection_instead_of_eternal_pending(tmp_path) -> None:
-    """검수 S2-3: 원문 수집의 결정적 실패를 '대기'로 위장하지 않는다."""
-    _capture_minimal_post(tmp_path, _POST_ID, published="2026-08-20T18:00:00Z")
-    cache_dir = digest_cache_dir(tmp_path)
-    record = fetch_post_document(
-        _post(source_url="http://insecure.example.com/doc"), cache_dir=cache_dir,
-        allowed_hosts=frozenset({"www.federalreserve.gov"}),
-        fetch_text=lambda url: (_ for _ in ()).throw(AssertionError("must not fetch")),
-    )
-    assert record is not None and record["status"] == "REJECTED"
-    row = _read_public_figure_posts(tmp_path)["rows"][0]
-    assert row["original_digest"]["status"] == "DOC_REJECTED"
-    assert "원문 수집 불가" in row["original_digest"]["reason"]
-
-
-def test_surface_marks_stale_prompt_revision_instead_of_current(tmp_path, monkeypatch) -> None:
-    """검수 S2-5: 구 계약(프롬프트/원문)으로 만든 다이제스트를 현재 산출처럼 내보내지 않는다."""
-    _capture_minimal_post(tmp_path, _POST_ID, published="2026-08-20T18:00:00Z")
-    cache_dir = digest_cache_dir(tmp_path)
-    produce_public_figure_digest(
-        post_id=_POST_ID, title="t", document_text="doc body",
-        cache_dir=cache_dir, chat_fn=lambda *a: _valid_llm_body(),
-    )
-    # The reader moved to ``desk_sections.readers`` (2026-10-04); the export re-imports it.
-    import stockbot.surface.desk_sections.readers as desk_readers
-
-    monkeypatch.setattr(
-        desk_readers, "PUBLIC_FIGURE_DIGEST_PROMPT_REVISION", "public_figure_digest.v99"
-    )
-    row = _read_public_figure_posts(tmp_path)["rows"][0]
-    assert row["original_digest"]["status"] == "STALE_IDENTITY"
-
-
-def test_surface_marks_out_of_window_posts_as_not_collected(tmp_path) -> None:
-    """검수 S3-1: 관측 창(60일) 밖 post 를 '관측 대기'로 영구 표기하지 않는다."""
-    _capture_minimal_post(tmp_path, _POST_ID, published="2024-01-05T18:00:00Z")
-    row = _read_public_figure_posts(tmp_path)["rows"][0]
-    assert row["reaction_reading"]["confirmation"] == "NOT_COLLECTED"
-
-
-def test_surface_marks_missing_digest_as_pending(tmp_path) -> None:
-    store = PublicFigureStore(tmp_path / PUBLIC_FIGURE_STORE_FILENAME)
-    store.capture([{
-        "post_id": "c" * 64,
-        "person_id": "FEDERAL_RESERVE_BOARD",
-        "display_name": "Federal Reserve",
-        "platform": "RSS",
-        "verification": "DOMAIN_OWNED",
-        "published_at_utc": "2026-08-20T18:00:00Z",
-        "collected_at_utc": "2026-08-20T18:05:00Z",
-        "source_url": "https://www.federalreserve.gov/monetary2.htm",
-        "raw_title": "FOMC statement",
-        "raw_excerpt": "excerpt",
-        "raw_sha256": "d" * 64,
-        "mapped_symbols": [],
-        "interpretation": None,
-    }])
-    row = _read_public_figure_posts(tmp_path)["rows"][0]
-    assert row["original_digest"]["status"] == "PENDING"
-    assert row["reaction_reading"]["confirmation"] == "PENDING"

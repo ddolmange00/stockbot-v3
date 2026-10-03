@@ -17,28 +17,24 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 
 | 파일 | 용도 | 실행 시점 |
 |---|---|---|
-| `run_eod_cohort.py` | 청산 원장 → setup 코호트 net-R 리포트 | 워커 03:00 KST · launchd |
-| `run_eod_verdict.py` | reject 코호트 forward verdict + 태그 엣지 | 워커 16:00 KST · launchd |
-| `run_eod_review.py` | 장마감 로컬 LLM 매매 회고 브리핑 | 워커 16:10 KST |
-| `run_daily_digest.py` | 당일 shadow 청산 다이제스트 | 워커 16:20 KST · launchd |
-| `run_eod_improvement.py` | 누적 PREMARKET 후보로 improvement loop | 워커 16:40 KST(subprocess) · launchd |
 | `run_retention.py` | 날짜파티션 retention(기본 dry-run) + reject parquet 롤업 | 워커 슬롯 · launchd 03:30 |
 | `run_eod_sector_flow.py` | 전 유니버스 투자자 순매수 업종 합산 | 워커 슬롯(`desk-sector-flow`) |
 | `run_us_core_screen.py` | US 횡단면 스크린 + forward 등록·정산 | 워커 슬롯(`desk-us-core-screen`) |
 | `run_core_screen.py` | KR core 스크린 1층 + forward 측정 | 수동 |
 | `run_core_screen_deep.py` | KR core 스크린 2층(DART 정본) + 분석 트리거 | 수동 |
 | `run_core_screen_daily.sh` | 위 4단계(일봉 백필 → 마스터 → 1층 → 2층) 순차 파이프 | launchd 평일 16:25 |
-| `run_calibration_report.py` | 주간 캘리브레이션 리포트 | 수동 |
 | `run_weekly_review.py` | STR-8 주간 회고(손실 4분류·규칙 준수율·가설 스코어보드·강제 의제) | 러너 일요일 10:00 슬롯이 정규 · 이 래퍼는 수동 재산출(`--date` 과거 재산출은 자본·보유이벤트·관심종목 절이 as-of 미지원이라 산출물에 `as_of_mismatch: true` 각인) |
+
+구 Python 러너 원장(`trade_events`·reject·KR 스캔 후보)만 읽던 EOD 배치(`run_eod_cohort`·`run_eod_verdict`·
+`run_eod_review`·`run_daily_digest`·`run_eod_improvement`·`run_calibration_report`·`replay_candidates`·
+`report_gate_funnel`)와 구 데스크(9101) 전용 도구(`evaluate_scenarios`·`run_stock_lab`·`refresh_stock_desk`)는
+컷오버 뒤 입력 생산자가 없어 STR-25 에서 삭제됐다. 매매 복기·측정은 Rust 러너 원장(`/api/v1/runtime/review`)이다.
 
 ## 분석·요청 처리
 
 | 파일 | 용도 | 실행 시점 |
 |---|---|---|
-| `analyze_stock.py` | 종목 1건 durable 분석(KR/US) 생성 | 워커가 자식으로 반복 호출 · 수동 |
-| `evaluate_scenarios.py` | 저장된 `EVALUATE_SCENARIOS` 요청 1건 처리 | 워커(in-process 스레드) · 수동 |
-| `run_stock_lab.py` | 영속된 LAB 요청 1건을 전용 워커 프로세스에서 실행 | 수동 |
-| `refresh_stock_desk.py` | 자격증명 없이 데스크 표면 스냅샷 재생성 | 수동 |
+| `analyze_stock.py` | 종목 1건 durable 분석(KR/US) 생성 | `scripts/ops/data_jobs/company_analysis.py`·`analysis_requests.py` 가 부름 · 수동 |
 
 ## 데이터 수집·백필
 
@@ -54,8 +50,6 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 
 | 파일 | 용도 | 실행 시점 |
 |---|---|---|
-| `replay_candidates.py` | 저장된 후보를 현재 HEAD 코드로 재실행(오프라인) | 수동 |
-| `report_gate_funnel.py` | 진입 게이트 유지율 r + 필요 엣지 증가분 표 | 수동 |
 | `measure_kr_liquidity_floor.py` | KR 유동성 하한 재교정 실측(네트워크 0) | 수동 |
 | `audit_env_contract.py` | env 선언 키가 실제 파싱되는지 감사(값 미출력) | 수동 |
 
@@ -102,7 +96,7 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 
 ## launchd 정의 (`scripts/launchd/`)
 
-`.digest` · `.discord.verdict`(`run_eod_verdict.py`) · `.trader.cohort` · `.trader.improvement` · `.trader.retention` — macOS 절대경로 정의만 남아 있고 Windows 운영에는 예약이 없다. **launchd 활성화는 대표님 명시 승인 사항이다.**
+`.trader.retention`(`run_retention.py`) 하나 — macOS 절대경로 정의만 남아 있고 Windows 운영에는 예약이 없다. **launchd 활성화는 대표님 명시 승인 사항이다.**
 
 ## 계약·불변식
 

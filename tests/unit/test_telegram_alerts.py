@@ -11,7 +11,6 @@ import threading
 import httpx
 import pytest
 
-from stockbot.surface.notify import make_alert_sink
 from stockbot.surface.telegram.notifier import (
     BackgroundNotifier,
     DeliveryOutcome,
@@ -24,68 +23,6 @@ _CHAT = "999"
 
 def _ok_transport() -> httpx.MockTransport:
     return httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True}))
-
-
-# --------------------------------------------------------------------------- #
-# make_alert_sink (P1-1) — durable log + Telegram fan-out, fail-soft
-# --------------------------------------------------------------------------- #
-def _durable_body(tmp_path, stem: str = "alerts") -> str:
-    # D4: 알림은 날짜파티션(alerts-<date>.jsonl)에 자기-라우팅 → span 으로 전 파티션 읽기.
-    from stockbot.shared.utils.log_partition import dated_log_partition_paths
-    return "".join(p.read_text(encoding="utf-8") for p in dated_log_partition_paths(tmp_path, stem))
-
-
-def test_alert_sink_writes_durable_and_fans_out(tmp_path):
-    sent: list[str] = []
-    log_path = tmp_path / "alerts.jsonl"
-    alert = make_alert_sink(durable_log=log_path, notify=lambda m: sent.append(m) or True)
-    alert("naked surplus 005930")
-    assert sent == ["naked surplus 005930"]
-    body = _durable_body(tmp_path)
-    assert "naked surplus 005930" in body
-    assert "at_utc" in body
-
-
-def test_alert_sink_notify_failure_is_swallowed(tmp_path):
-    # a raising notifier must NEVER propagate into the loop — and the durable write already happened.
-    log_path = tmp_path / "alerts.jsonl"
-
-    def _boom(_m):
-        raise RuntimeError("telegram down")
-
-    alert = make_alert_sink(durable_log=log_path, notify=_boom)
-    alert("daily loss breached")  # must not raise
-    assert "daily loss breached" in _durable_body(tmp_path)  # durable survived
-
-
-def test_alert_sink_durable_failure_still_notifies(tmp_path):
-    # durable append fails (parent is a FILE → mkdir raises OSError) but the fan-out still fires
-    # (durability is best-effort; the CRITICAL log + Telegram are the floor).
-    blocker = tmp_path / "blocked"
-    blocker.write_text("x", encoding="utf-8")
-    sent: list[str] = []
-    alert = make_alert_sink(durable_log=blocker / "alerts.jsonl", notify=lambda m: sent.append(m) or True)
-    alert("equity stale")  # must not raise
-    assert sent == ["equity stale"]
-
-
-def test_alert_sink_no_notify_and_no_log_just_logs(tmp_path):
-    # both optional: a pure CRITICAL-log sink (no token, no durable path) must not crash.
-    make_alert_sink()("kill switch resting buy")  # must not raise
-
-
-def test_alert_sink_with_real_notifier_send(tmp_path):
-    # end-to-end with a TelegramNotifier (MockTransport) — the sink calls notifier.send.
-    captured: list[httpx.Request] = []
-
-    def _capture(req):
-        captured.append(req)
-        return httpx.Response(200, json={"ok": True})
-
-    n = TelegramNotifier(_TOKEN, _CHAT, transport=httpx.MockTransport(_capture))
-    alert = make_alert_sink(durable_log=tmp_path / "a.jsonl", notify=n.send)
-    alert("CUMULATIVE DRAWDOWN limit breached")
-    assert len(captured) == 1
 
 
 # --------------------------------------------------------------------------- #

@@ -11,10 +11,6 @@ import pytest
 
 from stockbot.market_data.factor_momentum import ResidualMomentumParams
 from stockbot.markets.us.sources import us_factor_provider as ufp
-from stockbot.shared.contracts.candidate_schema import (
-    CONTROL_SAME_SCAN_PEERS,
-    GradeMeasurementContract,
-)
 from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
 
@@ -108,27 +104,6 @@ def test_tags_are_the_kernel_objects_not_copies():
         TAG_RESIDUAL_MOMENTUM_LEADER, TAG_RESIDUAL_MOMENTUM_LAGGARD,
         TAG_COUNTER_TREND_LEADER, TAG_COUNTER_TREND_LAGGARD,
     }
-
-
-def test_measurement_contract_is_the_frozen_kr_contract():
-    """측정 계약 = KR 이 후보 파일에 동결한 것 그대로(+21d NEXT_OPEN_TO_CLOSE rank-IC·월 12관측·|t|>=2)."""
-    contract = ufp.US_COUNTER_TREND_MEASUREMENT_CONTRACT
-    assert contract == GradeMeasurementContract()
-    assert contract.metric == "rank_ic_spearman"
-    assert contract.horizon_days == 21
-    assert contract.basis == "NEXT_OPEN_TO_CLOSE"
-    assert contract.observation_unit == "MONTH"
-    assert contract.min_observations == 12
-    assert contract.min_abs_t == 2.0
-    # 대조군 = 같은 스캔의 태그 없는 또래(시장 지수 대비가 아니다). 커널 상수 **같은 객체**이고,
-    # KR 정산기(``candidate_grade_forward``)도 그것을 re-export 한다 = 라벨 이원화 0.
-    from stockbot.learning.measurement.candidate_grade_forward import (
-        CONTROL_SAME_SCAN_PEERS as kr_control,
-    )
-
-    assert ufp.US_COUNTER_TREND_CONTROL is CONTROL_SAME_SCAN_PEERS
-    assert kr_control is CONTROL_SAME_SCAN_PEERS
-    assert ufp.US_FACTOR_PRIOR_BASIS == "UNMEASURED_PRIOR"
 
 
 # ── 2. 정렬 규약: 위치가 아니라 날짜 (KR 구현과 동치) ─────────────────────────────────────────

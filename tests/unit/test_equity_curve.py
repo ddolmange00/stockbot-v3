@@ -516,17 +516,6 @@ def test_a_position_without_a_symbol_blocks_the_row(tmp_path):
 # 4. 경로·파일명 SSOT
 # ══════════════════════════════════════════════════════════════════════════════════════
 
-def test_shadow_book_filename_is_one_value_across_writer_and_readers():
-    """paths(경로 SSOT) ↔ writer(shadow_lifecycle) ↔ 소비자 3곳이 같은 파일을 가리키는지 lock."""
-    from stockbot.app.runtime.shadow_lifecycle import _BOOK_FILENAME as writer_name
-    from stockbot.shared.paths import SHADOW_BOOK_FILENAME as path_name
-    from stockbot.surface.dashboard.shadow_perf_reader import (
-        _SHADOW_BOOK_FILENAME as dashboard_name,
-    )
-    from stockbot.surface.surface_export import SHADOW_BOOK_FILENAME as export_name
-
-    assert writer_name == path_name == export_name == dashboard_name == "shadow_book.json"
-
 
 def test_equity_curve_paths_are_mode_partitioned_and_traversal_safe(tmp_path):
     from stockbot.shared.paths import equity_curve_dir, equity_curve_path

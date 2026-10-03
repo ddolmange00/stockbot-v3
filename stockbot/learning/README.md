@@ -8,28 +8,26 @@
 | 파일 | 진입점 | 소비자 |
 |---|---|---|
 | `exit_attribution/journal_writer.py` | `TradeJournalWriter`·`trade_events_filename()` | learning |
-| `trade_journal_sink.py` | `TradeJournalSink`(fill/manage/exit 가산 관측 — STR-19 `reason_code`/`reason_facts` 각인 포함) | `app.runtime.order_loop` |
 | `exit_attribution/closed_trade_builder.py` | `build_closed_trades_with_diagnostics()` | learning·portfolio |
 | `exit_attribution/exit_reason_map.py` | `map_exit_reason()` — `position_manager` reason 문자열 → `ExitReason`/tier(STR-19 로 `reverse_signal` 행 추가: 구 매핑 부재로 UNKNOWN 으로 새던 실발화 청산 수리) | learning |
 | `exit_attribution/cohort_report.py` | `build_cohort_report()`·`read_trade_events_span()` | scripts(EOD)·surface |
 | `exit_attribution/retention.py` | `plan_partition_dir()`·`RetentionPolicy` | `scripts/run_retention.py` |
-| `deny_ledger.py` | `DenyLedger`·`build_deny_record()`·`read_deny_ledger_health()` | app·surface |
-| `us_entry_deny.py` · `us_trade_journal.py` | `UsEntryDenyLedger` · `UsTradeJournalWriter` | `app.us_shadow_runner` |
-| `gate_funnel.py` | `record_entry_funnel()`·`GateFunnelLedger` | `app.runtime` |
 | `trade_journal_cohort.py` | `build_cohort_stats()`·`prior_write_gate()` | learning |
 
 ## 2. 통계 프리미티브 (순수)
 
-라벨링 `backtest.py`·`triple_barrier.py`·`multi_horizon.py` · 검정 `cross_validation.py`(walk-forward·purged CPCV)·`multiple_testing.py`(BH/BHY FDR)·`overfitting.py`(DSR·PBO)·`information_coefficient.py`(rank-IC·ICIR)·`stratified_test.py` · 등급 `direction_grade.py`(월말 횡단면 시장중립 커널)·`us_stock_direction_grade.py` · 운영 `improvement_governance.py`·`run_experiment.py`·`signal_scorecard_store.py`·`us_core_screen_forward.py`.
+라벨링 `backtest.py`·`triple_barrier.py`·`multi_horizon.py` · 검정 `multiple_testing.py`(BH/BHY FDR)·`overfitting.py`(DSR·PBO)·`information_coefficient.py`(rank-IC·ICIR)·`stratified_test.py` · 운영 `us_core_screen_forward.py`.
+
+구 러너 원장·구 데스크(9101) 전용이던 등급 정산(`direction_grade`·`us_stock_direction_grade`)·개선 거버넌스·LAB 실험·신호 스코어카드·교차검증·deny 원장·US 저널은 STR-25 에서 삭제됐다.
 
 ## 3. 측정 (`measurement/`)
 
 | 묶음 | 파일 |
 |---|---|
-| 리플레이 | `historical_replay.py` · `full_chain_replay.py` · `manage_resim.py` · `manage_resim_replay.py` · `archive_bar_source.py` |
-| forward 정산 | `core_screen_forward.py` · `candidate_grade_forward.py` · `market_direction_forward.py` · `stock_direction_grade.py` · `event_window_cohort.py` · `thesis_cohort.py` |
-| 성과·승격 | `shadow_trade_summary.py` · `promotion_metrics.py` · `promotion_report.py` · `calibration_report.py` · `entry_selection_report.py` |
-| 세션·관측 | `live_session_audit.py` · `observation_history.py` · `eod_review_brief.py` · `factor_snapshot.py` · `first5m_volume.py` · `dynamic_threshold.py` · `reject_rollup.py` |
+| 리플레이 | `historical_replay.py` · `archive_bar_source.py` |
+| forward 정산 | `core_screen_forward.py` |
+| 성과 | `shadow_trade_summary.py` |
+| 세션·관측 | `factor_snapshot.py` · `first5m_volume.py` · `dynamic_threshold.py` · `reject_rollup.py` |
 | 회고 | `weekly_review.py`(STR-8 · `refresh_weekly_review()`·`classify_losses()`·`format_weekly_review_message()`) |
 
 
@@ -48,23 +46,21 @@
 - **look-ahead 차단**: `historical_replay.HistoricalBarProvider` 는 as-of 게이트를 걸고 `triple_barrier` 는 first-touch 순서를 지킨다.
 - **net 기준**: 비용이 미배선이면 `net=None` 으로 남기고 0 으로 강등하지 않는다.
 - **오염 fail-closed**: `reject_tracker/loader.py` 는 오염 코호트를 통과시키지 않는다.
-- **다중검정 통제**: 태그 엣지는 FDR 로 보정하고 승격은 DSR·PBO 를 통과해야 한다(`improvement_loop`). 표본·임계는 결과를 보기 전에 고정하며 부족하면 `INSUFFICIENT`(`promotion_report`).
+- **다중검정 통제**: 태그 엣지는 FDR 로 보정하고 승격은 DSR·PBO 를 통과해야 한다(`improvement_loop`). 표본·임계는 결과를 보기 전에 고정하며 부족하면 `INSUFFICIENT` 다.
 - **US 규약**: 미장 측정은 `us_*` 모듈로 분리한다.
 
 ## 5. 상태 파일·원장 (`stockbot/shared/paths.py`)
 
-원장·리포트 = `entry_deny_log_path()` · `gate_funnel_log_path()` · `verdict_reports_dir()` · `improvement_dir()` · `regime_plan_dir()` · `shadow_comparison_book_dir()` · `weekly_review_dir()`(STR-8 주 1파일).
+원장·리포트 = `entry_deny_log_path()` · `verdict_reports_dir()` · `improvement_dir()` · `weekly_review_dir()`(STR-8 주 1파일).
 forward 정산 = `candidate_grade_forward_path()` · `core_screen_forward_path()` · `us_core_screen_forward_path()` · `stock_direction_grade_ledger_path()`/`_report_path()` · `us_stock_direction_grade_ledger_path()`/`_report_path()`.
 입력 캐시 = `candidates_dir()` · `market_ohlcv_cache_dir()` · `us_market_ohlcv_cache_dir()` · `index_history_cache_path()` · `market_internals_history_path()`. 계층 = `../../ARCHITECTURE.md` §6.
 
 ## 6. 테스트
 
-`tests/unit/` — 저널·거부 `test_cohort_report.py`·`test_deny_ledger.py`·`test_gate_funnel.py`·`test_us_entry_deny.py` · 거부 코호트 `test_reject_tracker.py`·`test_reject_verdict_runner.py`·`test_tag_verdict.py`·`test_tag_edge_report.py`·`test_tag_day_stratified.py`·`test_improvement_loop.py`·`test_backtest_overfitting_runner.py` · 승격·성과 `test_promotion_metrics.py`·`test_promotion_report.py`·`test_calibration_report.py`·`test_shadow_trade_summary.py` · forward `test_core_screen_forward.py`·`test_candidate_grade_forward.py`·`test_market_direction_forward.py`·`test_event_window_cohort.py`·`test_thesis_cohort.py` · 세션 `test_live_session_audit.py`·`test_observation_history.py`·`test_run_experiment.py` · 회고 `test_weekly_review.py`.
+`tests/unit/` — 저널 `test_cohort_report.py`·`test_trade_events_partition.py` · 거부 코호트 `test_reject_tracker.py`·`test_reject_verdict_runner.py`·`test_tag_verdict.py`·`test_tag_edge_report.py`·`test_tag_day_stratified.py`·`test_improvement_loop.py`·`test_backtest_overfitting_runner.py` · 성과 `test_shadow_trade_summary.py` · forward `test_core_screen_forward.py` · 회고 `test_weekly_review.py`.
 
 ## 7. 알려진 한계 (코드 주석에서 확인된 것만)
 
-- `trade_journal_sink.py:27` — 비용이 미배선이면 net 이 항상 None 이라 `build_cohort_stats` 가 전부 ineligible 로 필터한다.
-- `measurement/entry_selection_report.py:31` — 양측 **gross-R 만** 비교(`net_available=False`).
 - `reject_tracker/verdict.py:65`·`verdict_runner.py:536` — 분봉 probe 실패/미배선이면 EOD-only DEGRADED 또는 UNKNOWN.
 - `reject_tracker/signal_unit_registry.py:222` — 이벤트 창 안/밖 net R 비교의 ②측정 축은 **미배선**.
 - `measurement/weekly_review.py` — 규칙 위반 판정은 원장만으로 재현되는 두 축(1R 예산 초과·스탑

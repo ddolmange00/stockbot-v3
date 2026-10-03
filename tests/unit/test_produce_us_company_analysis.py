@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from stockbot.analysis.analyze_symbol import build_full_analysis_view
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
 from stockbot.analysis.produce_company_analysis import CompanyAnalysisRequest
@@ -789,39 +788,6 @@ class _FakeFinnhubClient:
         assert symbol == "AAPL"
         assert raise_on_error is True
         return self._earnings[:limit]
-
-
-def test_us_producer_wires_finnhub_news_business_consensus(tmp_path) -> None:
-    analysis = _produce(
-        tmp_path, _FakeUsQuoteClient(),
-        sec_client=_sec_client(tmp_path), finnhub_client=_FakeFinnhubClient(),
-    )
-    # 뉴스: PIT 이전 1건만(미래 발행분은 버린다) · 종목별 실값.
-    assert _section(analysis, "news").health is EvidenceHealth.LIVE
-    assert [n.title for n in analysis.news] == ["Apple beats"]
-    assert analysis.news[0].source == "Reuters"
-    # 사업: 프로필 메타 1건.
-    assert _section(analysis, "business").health is EvidenceHealth.LIVE
-    assert "Technology" in analysis.business_facts[0].text
-    # 컨센서스: 의견 집계(opinions 없이 recommendations) · 목표가 통계는 비어 있다(무료 부재).
-    consensus = analysis.consensus
-    assert _section(analysis, "consensus").health is EvidenceHealth.LIVE
-    assert consensus is not None and consensus.opinions == ()
-    assert [r.period for r in consensus.recommendations] == ["2026-07-01", "2026-06-01"]
-    assert consensus.recommendations[0].buy == 24
-    assert consensus.target_price_avg is None
-    assert analysis.upcoming_earnings is not None
-    assert analysis.upcoming_earnings.event_date == "2026-08-06"
-    assert analysis.upcoming_earnings.hour == "amc"
-    assert analysis.upcoming_earnings.eps_estimate == pytest.approx(1.42)
-    assert _section(analysis, "earnings_event").source == "finnhub_earnings_calendar"
-    # 저장→재적재 roundtrip(계약이 opinions 없는 컨센서스를 직렬화·역직렬화한다).
-    reloaded = CompanyAnalysisStore(tmp_path).load("US", "AAPL")
-    assert reloaded.consensus.recommendations[0].strong_buy == 13
-    assert reloaded.upcoming_earnings == analysis.upcoming_earnings
-    assert build_full_analysis_view(reloaded).to_dict()["upcoming_earnings"][
-        "event_date"
-    ] == "2026-08-06"
 
 
 def test_us_producer_does_not_backdate_current_earnings_calendar(tmp_path) -> None:

@@ -240,24 +240,6 @@ def test_first_party_python_hash_is_the_captured_pyproject_digest(tmp_path, sour
     assert evidence.summarize(artifact, inputs.store)["status"] == evidence.NOT_VERIFIED
 
 
-def test_pnpm_v9_multiple_documents_merge_all_packages_and_bind_raw_lock(tmp_path):
-    inputs = make_inputs(tmp_path)
-    path = tmp_path / evidence.LOCKS["pnpm"]
-    original = path.read_bytes()
-    manager = original.replace(b"@scope/dep", b"@scope/manager")
-    path.write_bytes(b"---\n" + manager + b"---\n" + original)
-    module = tmp_path / "stockbot/surface/dashboard/v2/node_modules/@scope/manager/package.json"
-    module.parent.mkdir(parents=True)
-    module.write_text('{"name":"@scope/manager","version":"3.0.0","license":"MIT"}')
-    result = inputs.produce()
-    assert result["summary"] == {"status": evidence.VERIFIED, "component_count": 5,
-                                 "vulnerability_count": 0}
-    inv = evidence.read_json(inputs.store.get(inputs.artifact(result)["inventories"]["pnpm"]))
-    assert {p["name"] for p in inv["components"]} == {"@scope/dep", "@scope/manager"}
-    assert inputs.store.get(inv["lock"]) == path.read_bytes()
-    assert inv["lock"] == hashlib.sha256(path.read_bytes()).hexdigest()
-
-
 @pytest.mark.parametrize("conflict", [False, True])
 def test_pnpm_v9_repeated_package_identity_cannot_hide_conflicting_resolution(tmp_path, conflict):
     inputs = make_inputs(tmp_path)
@@ -276,3 +258,21 @@ def test_an_unverified_scan_that_named_no_advisory_is_not_run():
     report = {"status": evidence.NOT_VERIFIED,
               "severity_counts": dict.fromkeys(evidence.SEVERITIES, 0), "total": 0}
     assert evidence.scan_gate(report) == "NOT_RUN"
+
+
+def test_pnpm_v9_multiple_documents_merge_all_packages_and_bind_raw_lock(tmp_path):
+    inputs = make_inputs(tmp_path)
+    path = tmp_path / evidence.LOCKS["pnpm"]
+    original = path.read_bytes()
+    manager = original.replace(b"@scope/dep", b"@scope/manager")
+    path.write_bytes(b"---\n" + manager + b"---\n" + original)
+    module = tmp_path / "ui/desk/node_modules/@scope/manager/package.json"
+    module.parent.mkdir(parents=True)
+    module.write_text('{"name":"@scope/manager","version":"3.0.0","license":"MIT"}')
+    result = inputs.produce()
+    assert result["summary"] == {"status": evidence.VERIFIED, "component_count": 5,
+                                 "vulnerability_count": 0}
+    inv = evidence.read_json(inputs.store.get(inputs.artifact(result)["inventories"]["pnpm"]))
+    assert {p["name"] for p in inv["components"]} == {"@scope/dep", "@scope/manager"}
+    assert inputs.store.get(inv["lock"]) == path.read_bytes()
+    assert inv["lock"] == hashlib.sha256(path.read_bytes()).hexdigest()

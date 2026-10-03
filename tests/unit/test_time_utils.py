@@ -261,30 +261,3 @@ def test_is_expired_naive_now_does_not_raise():
 def test_is_expired_default_now_returns_bool():
     # default (now=None -> utc_now) branch: a long-past expiry is always expired, no wall-clock flake.
     assert is_expired("2000-01-01T00:00:00+00:00") is True
-
-
-# --- CompositeTradingDayCalendar (SH-10 B1: KIS 모름 → XKRX 폴백 합성) ------------------------
-
-
-def test_composite_calendar_primary_verdict_wins():
-    from stockbot.shared.kis.holiday_calendar import CompositeTradingDayCalendar
-    c = CompositeTradingDayCalendar(_StubCalendar(False), _StubCalendar(True))
-    assert c.is_open_day("20260527") is False  # 1차 확정(휴장)이 2차를 가린다
-
-
-def test_composite_calendar_unknown_falls_to_secondary():
-    from stockbot.shared.kis.holiday_calendar import CompositeTradingDayCalendar
-    c = CompositeTradingDayCalendar(_StubCalendar(None), _StubCalendar(False))
-    assert c.is_open_day("20260527") is False  # 1차 모름 → 2차 확정 휴장
-
-
-def test_composite_calendar_exception_degrades_to_unknown():
-    from stockbot.shared.kis.holiday_calendar import CompositeTradingDayCalendar
-
-    class _Boom:
-        def is_open_day(self, d):
-            raise RuntimeError("calendar down")
-
-    assert CompositeTradingDayCalendar(_Boom(), _StubCalendar(True)).is_open_day("20260527") is True
-    assert CompositeTradingDayCalendar(_Boom(), _StubCalendar(None)).is_open_day("20260527") is None
-    assert CompositeTradingDayCalendar(None, None).is_open_day("20260527") is None

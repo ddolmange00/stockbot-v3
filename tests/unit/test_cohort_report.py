@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 from pathlib import Path
 
@@ -32,7 +31,6 @@ from stockbot.shared.contracts.trade_journal import (
     TradeSide,
     make_event_id,
 )
-from stockbot.shared.paths import shadow_comparison_book_dir
 from stockbot.shared.quant.trade_attribution import PnlAttribution
 
 # ----------------------------------------------------------------------------- event fixtures
@@ -513,87 +511,3 @@ def test_cohort_report_warns_when_multiple_policy_trials_are_mixed():
 
     assert rep["llm_comparison"]["policy_trial_ids"] == ["trial-a", "trial-b"]
     assert "MULTIPLE_POLICY_TRIALS_MIXED" in rep["llm_comparison"]["warnings"]
-
-
-# ----------------------------------------------------------------------------- launchd 래퍼 (script)
-
-_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "run_eod_cohort.py"
-
-
-def _load_script():
-    spec = importlib.util.spec_from_file_location("run_eod_cohort", _SCRIPT)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def test_script_writes_report_for_counterfactual(tmp_path: Path):
-    mod = _load_script()
-    log_root = tmp_path / "logs"
-    log_dir = log_root / "counterfactual"
-    log_dir.mkdir(parents=True)
-    writer = TradeJournalWriter(log_dir)
-    for ev in _closed_trade_events("a1", "SWING_BREAKOUT", 2.0):
-        writer.emit(ev)
-
-    rc = mod.main([
-        "--mode", "counterfactual",
-        "--date", "2026-06-29",
-        "--log-root", str(log_root),
-        "--state-root", str(tmp_path / "state"),
-    ])
-    assert rc == 0
-    out = log_dir / "cohort_report_2026-06-29.json"
-    assert out.exists()
-    report = json.loads(out.read_text(encoding="utf-8"))
-    assert report["mode"] == "counterfactual"
-    assert report["summary"]["eligible_trades"] == 1
-    assert report["cohorts"][0]["setup_archetype"] == "SWING_BREAKOUT"
-
-
-def test_script_reads_comparison_arm_when_operational_journal_is_empty(tmp_path: Path):
-    mod = _load_script()
-    log_root = tmp_path / "logs"
-    log_dir = log_root / "counterfactual"
-    arm_dir = shadow_comparison_book_dir(log_dir, "DETERMINISTIC_BASELINE")
-    writer = TradeJournalWriter(arm_dir)
-    writer.emit(_entry_ev_strat(
-        "baseline-only", strategy_id="S04_swing_breakout",
-        llm_selection={"cohort": "DETERMINISTIC_BASELINE"},
-    ))
-    writer.emit(_closed_ev("baseline-only", 1.0))
-
-    rc = mod.main([
-        "--mode", "counterfactual",
-        "--date", "2026-06-29",
-        "--log-root", str(log_root),
-        "--state-root", str(tmp_path / "state"),
-    ])
-
-    assert rc == 0
-    report = json.loads(
-        (log_dir / "cohort_report_2026-06-29.json").read_text(encoding="utf-8")
-    )
-    assert report["summary"]["eligible_trades"] == 1
-    assert report["llm_comparison"]["coverage"]["DETERMINISTIC_BASELINE"] == 1
-
-
-def test_script_noop_when_no_trade_events(tmp_path: Path):
-    mod = _load_script()
-    log_root = tmp_path / "logs"
-    rc = mod.main([
-        "--mode", "counterfactual",
-        "--date", "2026-06-29",
-        "--log-root", str(log_root),
-        "--state-root", str(tmp_path / "state"),
-    ])
-    assert rc == 0
-    # no-op: 리포트 미생성.
-    assert not (log_root / "counterfactual" / "cohort_report_2026-06-29.json").exists()
-
-
-def test_script_invalid_mode_returns_2(tmp_path: Path):
-    mod = _load_script()
-    rc = mod.main(["--mode", "bogus", "--log-root", str(tmp_path / "logs")])
-    assert rc == 2

@@ -17,6 +17,8 @@ from stockbot.shared.contracts.strategy_catalog import (
     derive_playbook_order,
     derive_playbooks,
     derive_ranker_granted_playbooks,
+    derive_reconstructable_playbooks,
+    derive_unreconstructable_playbooks,
 )
 from stockbot.strategies.engine_registry import ENGINE_REGISTRY
 from stockbot.strategies.ranking.candidate_ranker import _RANKER_GRANTED_PLAYBOOKS
@@ -219,3 +221,11 @@ def test_grant_trigger_tag_uniqueness_guard() -> None:
     # mutating the real catalog (the guard runs at import; here we assert the row-level shape guard).
     with pytest.raises(ValueError, match="grant_trigger_tags requires exactly one playbook"):
         StrategyCatalogRow("S00_multi", ("A", "B"), "engine", grant_trigger_tags=("T",))
+
+
+def test_reconstructable_partition_matches_engine_producer() -> None:
+    """RECONSTRUCTABLE == engine-producer playbooks; UNRECONSTRUCTABLE == ranker-producer playbooks
+    (single-tag encoding <-> engine; composite <-> ranker). Keeps the producer vocabulary consistent
+    from the reconstruction perspective (moved from the deleted grant-reconstruction test, STR-25)."""
+    assert derive_reconstructable_playbooks() == derive_engine_producer_playbooks()
+    assert derive_unreconstructable_playbooks() == derive_ranker_granted_playbooks()

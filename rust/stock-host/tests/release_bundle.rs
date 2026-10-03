@@ -51,7 +51,7 @@ impl Fixture {
             write(&repo.join("uv.lock"), b"version = 1\n");
         }
         write(
-            &repo.join("stockbot/surface/dashboard/v2/pnpm-lock.yaml"),
+            &repo.join("ui/desk/pnpm-lock.yaml"),
             b"lockfileVersion: '9.0'\n",
         );
         write(
@@ -265,11 +265,7 @@ fn lock_axes_are_the_raw_file_digests_the_supply_chain_compares() {
     for (axis, pointer, relative) in [
         ("cargo", "/rust/cargo_lock_sha256", "rust/Cargo.lock"),
         ("python", "/python/uv_lock_sha256", "uv.lock"),
-        (
-            "pnpm",
-            "/ui/pnpm_lock_sha256",
-            "stockbot/surface/dashboard/v2/pnpm-lock.yaml",
-        ),
+        ("pnpm", "/ui/pnpm_lock_sha256", "ui/desk/pnpm-lock.yaml"),
     ] {
         assert_eq!(
             manifest.pointer(pointer).unwrap().as_str().unwrap(),

@@ -676,18 +676,6 @@ class TestScanRunEvidence:
         second.pop("scan_run_id")
         assert first == second
 
-    def test_desk_reader_serves_the_funnel_the_scan_produced(self, tmp_path):
-        """생산자→소비자 결선: 스캔이 각인한 수치를 데스크 리더가 그대로 낸다(키 계약 실검증)."""
-        from stockbot.surface.dashboard.us_observe_reader import UsObserveReader
-
-        universe = _universe(("MOMO", "NASDAQ", False), ("FLAT", "NYSE", False))
-        summary = _run(universe, _bulk({"MOMO": _uptrend(), "FLAT": _flat()}), output_dir=tmp_path)
-        state = UsObserveReader(tmp_path).state(now=_NOW)
-
-        assert state["scan_evidence_status"] == "VALID"
-        assert state["scan_run_evidence"] == summary.scan_run_evidence.to_dict()
-        assert state["scan_run_evidence"]["candidate_count"] == state["count"]
-
     def test_aborted_scan_stamps_no_evidence(self, tmp_path):
         summary = _run(NasdaqUniverse(symbols=(), counts={}), _bulk({}), output_dir=tmp_path)
         assert summary.scan_run_evidence is None  # 파일 자체가 없으므로 근거도 없다

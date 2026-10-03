@@ -3,14 +3,15 @@
 # - Create .venv
 # - Install dependencies
 # - Scaffold data/env dirs
-# - Create STOCK DESK desktop + Start Menu shortcuts
-# - Smoke: import + stock_desk --ensure
+# - Smoke: import
+#
+# The desk is the Rust stock-surface (127.0.0.1:9120, C:\stock\bin\desk-serve.cmd) and the runner
+# is stockctl; neither is installed here. The legacy Python desk (9101) and its native shell
+# (desktop/) were retired 2026-09-28 and deleted (STR-25).
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File .\Setup-Windows.ps1
 param(
-    [switch]$SkipDesktopShortcut,
-    [switch]$SkipExeBuild,
     [switch]$SkipDataWarmup,
     [switch]$SkipSmoke
 )
@@ -168,49 +169,6 @@ if (-not (Test-Path $TradeEnv)) {
     Write-Host "  env/trade.env already exists (left untouched)"
 }
 
-Write-Step "Windows icon (.ico)"
-try {
-    & $VenvPython (Join-Path $Root "desktop\icon_build\make_ico.py")
-} catch {
-    Write-Host "  icon skip: $_"
-}
-
-if (-not $SkipExeBuild) {
-    Write-Step "STOCK DESK EXE"
-    & (Join-Path $Root "desktop\Build-StockDesk.ps1") -Clean
-    if ($LASTEXITCODE -ne 0) { throw "EXE build failed ($LASTEXITCODE)" }
-}
-
-if (-not $SkipDesktopShortcut) {
-    Write-Step "STOCK DESK shortcuts"
-    $Exe = Join-Path $Root "desktop\dist\STOCK-DESK.exe"
-    $PythonW = Join-Path $Root ".venv\Scripts\pythonw.exe"
-    $DesktopScript = Join-Path $Root "desktop\stock_desk_windows.py"
-    $Target = if (Test-Path $Exe) { $Exe } else { $PythonW }
-    $TargetArgs = if (Test-Path $Exe) { "" } else { '"' + $DesktopScript + '"' }
-    if (-not (Test-Path $Target)) {
-        throw "missing desktop launcher: $Target"
-    }
-    $Wsh = New-Object -ComObject WScript.Shell
-    $Desktop = [Environment]::GetFolderPath("Desktop")
-    $StartMenu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
-    foreach ($dir in @($Desktop, $StartMenu)) {
-        $lnkPath = Join-Path $dir "STOCK DESK.lnk"
-        $sc = $Wsh.CreateShortcut($lnkPath)
-        $sc.TargetPath = $Target
-        $sc.Arguments = $TargetArgs
-        $sc.WorkingDirectory = $Root
-        $sc.WindowStyle = 7
-        $sc.Description = "STOCK DESK research surface (runner OFF on launch)"
-        $iconIco = Join-Path $Root "desktop\icon_build\AppIcon.ico"
-        if (Test-Path $iconIco) {
-            $sc.IconLocation = $iconIco
-        }
-        $sc.Save()
-        Write-Host "  shortcut: $lnkPath"
-    }
-}
-
 if (-not $SkipDataWarmup) {
     Write-Step "research data warmup (read-only market data)"
     foreach ($market in @("KOSPI", "KOSDAQ")) {
@@ -222,26 +180,15 @@ if (-not $SkipDataWarmup) {
 }
 
 if (-not $SkipSmoke) {
-    Write-Step "smoke (import + ensure)"
-    & $VenvPython -c "import dashboard.app; import trade.shared.utils.process_probe; print('imports OK')"
-    $ensureOut = & $VenvPython (Join-Path $Root "scripts\ops\stock_desk.py") --ensure 2>&1
-    Write-Host ($ensureOut | Out-String)
-    try {
-        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:9101/desk" -UseBasicParsing -TimeoutSec 15
-        Write-Host "  /desk HTTP $($resp.StatusCode)"
-    } catch {
-        Write-Host "  /desk probe: $_" -ForegroundColor Yellow
-    }
+    Write-Step "smoke (import)"
+    & $VenvPython -c "import stockbot.shared.utils.env_loader; import stockbot.shared.legacy_retirement; print('imports OK')"
+    if ($LASTEXITCODE -ne 0) { throw "import smoke failed ($LASTEXITCODE)" }
 }
 
 Write-Host ""
 Write-Host "========================================" -ForegroundColor Green
-Write-Host "DONE. How to launch:" -ForegroundColor Green
-Write-Host "  1) Double-click Desktop shortcut: STOCK DESK"
-Write-Host "  2) Or desktop\dist\STOCK-DESK.exe"
-Write-Host "  3) Or desktop\StockDesk.bat"
-Write-Host ""
-Write-Host "Auto-trade does NOT start with the app."
-Write-Host "Turn it ON from the desk UI when needed."
+Write-Host "DONE." -ForegroundColor Green
+Write-Host "  Desk  = Rust stock-surface on 127.0.0.1:9120 (C:\stock\bin\desk-serve.cmd)"
+Write-Host "  Runner = stockctl (C:\stock\bin\runner-start.cmd); it does NOT start with this setup."
 Write-Host "Fill env\trade.env for live quotes / analysis keys."
 Write-Host "========================================" -ForegroundColor Green

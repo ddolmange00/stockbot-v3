@@ -260,39 +260,3 @@ def test_corrupt_ledger_is_not_silently_treated_as_a_value(tmp_path: Path):
     # 스키마가 다른 파일도 값으로 인정하지 않는다.
     path.write_text(json.dumps({"schema": "other.v9", "value_krw": 1.0}), encoding="utf-8")
     assert universe.load_kr_liquidity_floor(settings).value_krw == universe.KR_MIN_TURNOVER_KRW
-
-
-# ── ⑧ L1-1 잣대 공존 창: 재교정 직후 같은 프로세스가 새 값을 본다 ────────────────────
-def _floor_cache_reset() -> None:
-    universe.reset_liquidity_floor_cache()
-
-
-# ── ⑩ L1-4 정책 계보: 적용 임계가 지문에 편입된다 ─────────────────────────────────
-def test_applied_liquidity_policy_splits_the_config_fingerprint(tmp_path: Path):
-    from stockbot.shared.utils.policy_lineage import public_config_hash
-
-    _floor_cache_reset()
-    settings = _isolated(tmp_path)
-    cache_dir = market_ohlcv_cache_dir(tmp_path / "state")
-    for day in range(1, 21):
-        _write_cache_day(
-            cache_dir, f"202608{day:02d}",
-            {f"{i:06d}": (1.0e9 + i * 1.0e7, _BIG_CAP) for i in range(600)},
-        )
-    universe.refresh_kr_liquidity_floor(settings, now_iso=_NOW)
-    applied = universe.applied_liquidity_policy(settings)
-    assert applied["liquidity_floor_basis"] == universe.FLOOR_BASIS_QUANTILE
-    assert applied["max_participation_pct"] == 1.0
-
-    env_only = public_config_hash(settings)
-    with_policy = public_config_hash(settings, applied)
-    assert env_only != with_policy  # 원장값이 지문에 실제로 들어간다
-
-    # 하한만 달라져도 코호트가 갈린다(같은 env·다른 잣대 = 다른 코호트).
-    shifted = dict(applied)
-    shifted["liquidity_floor_krw"] = float(applied["liquidity_floor_krw"]) + 1.0
-    assert public_config_hash(settings, shifted) != with_policy
-    # 참여율 상한도 같은 축.
-    tighter = dict(applied)
-    tighter["max_participation_pct"] = 0.5
-    assert public_config_hash(settings, tighter) != with_policy

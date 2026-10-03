@@ -45,45 +45,10 @@ def test_fiscal_quarter_requires_an_integer(quarter):
         replace(period(2026, 1, 100), fiscal_quarter=quarter)
 
 
-def test_complete_bundle_survives_lake_and_prompt_selection_without_changing_old_revision(tmp_path):
-    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
-    from stockbot.analysis.company_decision_packet import build_company_decision_packet
-    from stockbot.analysis.company_research_advisor import build_company_research_facts
-    from tests.unit.test_company_research_advisor import _analysis
-
-    base = _analysis()
-    rows = history()
-    sections = tuple(replace(source, member_revisions=tuple(dict.fromkeys(
-        (*source.member_revisions, *(row.source_revision for row in rows)))))
-        if source.section == "fundamentals" else source for source in base.evidence.sections)
-    analysis = replace(base, analysis_id="analysis-financial-integration",
-        financial_periods=rows, evidence=replace(base.evidence, sections=sections))
-    store = CompanyAnalysisStore(tmp_path / "data" / "observe")
-    store.save(base)
-    original_text = store.load_text("KR", "005930", analysis_id=base.analysis_id)
-    store.save(analysis)
-    restored = store.load("KR", "005930", analysis_id=analysis.analysis_id)
-    assert restored == analysis
-    facts = build_company_research_facts(restored)
-    assert len(facts["financial_periods"]) == 5  # Annual + latest four quarters, not all six inputs.
-    assert len(facts["financial_comparison"]["input_receipts"]) == 6
-    assert facts["financial_periods"][1]["fiscal_quarter"] == 2
-    packet = build_company_decision_packet(restored, company_facts=facts)
-    comparison = packet["position_llm_view"]["facts"]["financial_comparison"]
-    assert comparison["groups"][0]["ttm"]["revenue"]["value"] == 1600
-    assert comparison["status_basis"] == "TTM_ARITHMETIC_COMPLETENESS_ONLY"
-    assert facts["financial_comparison"]["source_evidence"][0]["health"] == "LIVE"
-    selected = packet["position_llm_view"]["facts"]["financial_periods"]
-    assert [row["period_type"] for row in selected] == ["ANNUAL", "QUARTERLY"]
-    assert selected[1]["fiscal_year"] == 2026 and selected[1]["fiscal_quarter"] == 2
-    assert selected[1]["cash_flow_basis"] == "YTD_CUMULATIVE"
-    assert store.load_text("KR", "005930", analysis_id=base.analysis_id) == original_text
-
-
 def test_dart_producer_cash_receipt_round_trips_through_analysis_lake(tmp_path):
     from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
     from stockbot.markets.kr.analysis.dart_analysis_loaders import build_dart_fundamentals_load
-    from tests.unit.test_company_research_advisor import _analysis
+    from tests.unit.test_company_analysis import _analysis_with_contract_finding as _analysis
     from tests.unit.test_dart_analysis_loaders import _request
     from tests.unit.test_dart_company_fundamentals import _quarterly_report
 

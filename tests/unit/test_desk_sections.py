@@ -17,7 +17,6 @@ Contracts under test:
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
@@ -343,33 +342,3 @@ def test_axis_due_follows_the_axis_ttl_and_the_session():
     night = NETWORK_AXES["kr_night_live"]
     assert axis_due(night, (saturday - timedelta(seconds=91)).isoformat(), saturday)
     assert not axis_due(night, (kr_session - timedelta(minutes=10)).isoformat(), kr_session)
-
-
-# ------------------------------------------------------------------ the parity reference
-
-
-def test_the_python_projection_still_gives_the_frozen_golden(tmp_path):
-    spec = importlib.util.spec_from_file_location("gen_expected", GOLDEN / "gen_expected.py")
-    generator = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(generator)
-    from stockbot.surface.desk_sections.reference import project_desk_sections
-
-    golden = json.loads((GOLDEN / "expected.json").read_text(encoding="utf-8"))
-    store = json.loads((GOLDEN / "sources" / "store.json").read_text(encoding="utf-8"))
-    observations = {**store["observations"], "kr_calendar": golden["kr_calendar"]}
-    full = generator.build_state(tmp_path / "full")
-    empty = tmp_path / "empty" / "data" / "state"
-    empty.mkdir(parents=True)
-    for name, case in golden["cases"].items():
-        with_store = case["with_store"]
-        sections = project_desk_sections(
-            state_dir=full if case["state"] == "full" else empty,
-            frozen=store["frozen"] if with_store else {},
-            observations=observations if with_store else {},
-            now=datetime.fromisoformat(case["now"]),
-        )
-        # The brief store's error paths are the platform's (``str(Path.relative_to)``).
-        for section in (sections, case["sections"]):
-            for error in section["market_briefs"].get("errors") or []:
-                error["file"] = error["file"].replace("\\", "/")
-        assert json.loads(json.dumps(sections, ensure_ascii=False)) == case["sections"], name

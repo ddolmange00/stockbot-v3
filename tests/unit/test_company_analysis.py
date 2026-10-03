@@ -929,6 +929,28 @@ def _analysis_with_research_axes() -> CompanyAnalysis:
     )
 
 
+def _analysis_with_contract_finding() -> CompanyAnalysis:
+    """Research axes + one parsed disclosure with a HIGH contract finding (shared fixture).
+
+    Moved here from the deleted research-advisor test (STR-25) — the artifact-history and
+    financial-comparison tests still build their analysis with it.
+    """
+    base = _analysis_with_research_axes()
+    disclosure = replace(
+        base.disclosures[0],
+        document_status="PARSED",
+        analysis_lenses=("유동성", "계약의 금액과 해지권"),
+        findings=(FilingFinding(
+            finding_id="F-000123-research01",
+            category="contract",
+            importance="HIGH",
+            text="회사는 장기 공급계약을 체결했고 해지권 조건을 공시했다.",
+            evidence_basis="BODY",
+        ),),
+    )
+    return replace(base, disclosures=(disclosure,))
+
+
 def test_research_axes_survive_a_serialization_roundtrip() -> None:
     analysis = _analysis_with_research_axes()
 

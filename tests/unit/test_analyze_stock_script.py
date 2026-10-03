@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-import json
 import zipfile
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -27,26 +26,17 @@ from stockbot.analysis.analyze_symbol_jobs import (
 from stockbot.analysis.build_chart_series import build_chart_series
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
-from stockbot.analysis.daily_analysis_basis import completed_daily_series
 from stockbot.analysis.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR
 from stockbot.analysis.produce_company_analysis import (
     CompanyAnalysisRequest,
     SectionUnavailable,
     produce_company_analysis,
 )
-from stockbot.markets.kr.sources.kis_sector_master import (
-    MasterRow,
-    save_master_cache,
-    save_sector_names_cache,
-)
-from stockbot.shared.contracts.company_analysis import SupplySnapshot, compute_technicals
 from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
-from stockbot.shared.paths import kis_sector_master_cache_path, kis_sector_names_cache_path
 from stockbot.shared.utils.env_loader import Settings
 from tests.unit.test_produce_company_analysis import _IdentityLoader
 from tests.unit.test_produce_kr_company_analysis import (
-    _business_document_zip,
     _dart_get_json,
     _FakeQuoteClient,
 )
@@ -208,103 +198,6 @@ def test_analyze_us_once_keeps_benchmark_none_when_history_unavailable(
 
     assert receipt["status"] == "SUCCEEDED"
     assert captured["benchmark_label"] is None and captured["benchmark_closes"] is None
-
-
-def test_analyze_once_persists_analysis_and_refreshes_surface_without_extra_network(tmp_path) -> None:
-    observe = tmp_path / "observe"
-    settings = Settings(
-        {
-            "DART_API_KEY": "secret",
-            "DATA_OBSERVE_DIR": str(observe),
-            "DATA_STATE_DIR": str(tmp_path / "state"),
-            "DATA_LEDGER_DIR": str(tmp_path / "ledger"),
-            "TRADE_MODE": "shadow",
-            "KIS_ENV": "prod",
-            "SCAN_MARKET": "KR",
-        },
-        "test",
-    )
-    get_bytes_calls: list[str] = []
-    state_dir = tmp_path / "state"
-    save_master_cache(
-        kis_sector_master_cache_path(state_dir),
-        {"KOSPI": {"005930": MasterRow(
-            code="005930", name="삼성전자", group_code="ST",
-            sector_large="0027", sector_mid="0013", sector_small="0013",
-        )}},
-        fetched_at_utc="2026-07-30T00:20:00+00:00",
-        asof="20260730",
-    )
-    save_sector_names_cache(
-        kis_sector_names_cache_path(state_dir),
-        {"0013": "전기·전자"},
-        fetched_at_utc="2026-07-30T00:25:00+00:00",
-        asof="20260730",
-    )
-
-    def get_bytes(url: str, params: dict[str, str]) -> bytes:
-        get_bytes_calls.append(url)
-        if url.endswith("corpCode.xml"):
-            return _corp_zip()
-        if url.endswith("document.xml"):
-            return _business_document_zip(params["rcept_no"])
-        raise AssertionError(url)
-
-    def get_json(url: str, params: dict[str, str]) -> dict:
-        if url.endswith("list.json") and params.get("pblntf_detail_ty") == "A001":
-            return {
-                "status": "000",
-                "list": [{
-                    "report_nm": "사업보고서 (2025.12)",
-                    "rcept_no": "20260331000123",
-                    "rcept_dt": "20260331",
-                    "pblntf_detail_ty": "A001",
-                }],
-            }
-        return _dart_get_json(url, params)
-
-    receipt = analyze_once(
-        settings,
-        symbol="005930",
-        fallback_name="삼성전자",
-        quote_client=_FakeQuoteClient(),
-        dart_get_bytes=get_bytes,
-        dart_get_json=get_json,
-        now=datetime(2026, 7, 30, 1, 0, tzinfo=UTC),
-    )
-
-    assert receipt["status"] == "SUCCEEDED"
-    assert receipt["symbol"] == "005930"
-    assert receipt["corp_code"] == "00126380"
-    assert receipt["order_calls"] == 0
-    # corp-code 1회 + 사업보고서 본문 1회 + 최근 일반공시 본문 1회. 일반공시를 표제만
-    # 나열하지 않고 분석하는 현재 계약의 bounded 추가 호출이다.
-    assert get_bytes_calls == [
-        "https://opendart.fss.or.kr/api/corpCode.xml",
-        "https://opendart.fss.or.kr/api/document.xml",
-        "https://opendart.fss.or.kr/api/document.xml",
-    ]
-    # 2026-10-04: the legacy surface projection is retired (the Rust desk reads the durable
-    # store directly) — the analysis is checked where it is persisted, and nothing is projected.
-    assert not Path(receipt["surface_snapshot"]).exists()
-    from stockbot.analysis.analyze_symbol import build_full_analysis_view
-
-    stored = CompanyAnalysisStore(tmp_path / "observe").load("KR", "005930")
-    assert stored.analysis_id == receipt["analysis_id"]
-    assert stored.evidence.evidence_set_id == receipt["evidence_set_id"]
-    durable = build_full_analysis_view(stored).to_dict()
-    assert durable["identity"]["sector"] == "전기·전자"
-    supply = durable["supply_snapshot"]
-    assert supply["source_unit"] == "KIS_TR_PBMN"
-    assert supply["foreign_net_buy"] == 500751.0
-    business_facts = durable["business_facts"]
-    assert [item["receipt_no"] for item in business_facts] == [
-        "20260331000123", "20260331000123",
-    ]
-    disclosures = durable["disclosures"]
-    assert disclosures[0]["receipt_no"] == "20260729000123"
-    assert disclosures[0]["document_status"] == "PARSED"
-    assert "secret" not in json.dumps(receipt).lower()
 
 
 def test_analyze_once_wires_kr_short_provider_into_company_producer(
@@ -764,133 +657,6 @@ def test_run_job_once_projects_surface_only_for_non_premarket_failure(
     assert failed is not None
     assert failed.status is AnalyzeSymbolJobStatus.FAILED
     assert len(calls) == expected_projections
-
-
-def test_candidate_pinned_job_reuses_archived_bar_without_kis_client(tmp_path) -> None:
-    observe = tmp_path / "observe"
-    state = tmp_path / "state"
-    settings = Settings(
-        {
-            "DART_API_KEY": "secret",
-            "DATA_OBSERVE_DIR": str(observe),
-            "DATA_STATE_DIR": str(state),
-            "DATA_LEDGER_DIR": str(tmp_path / "ledger"),
-            "TRADE_MODE": "shadow",
-            "KIS_ENV": "prod",
-            "SCAN_MARKET": "KR",
-        },
-        "test",
-    )
-    series = _long_series(as_of="2026-07-29T06:28:00+00:00")
-    ChartSeriesStore(observe).save(series)
-    pin = CandidateAnalysisPin(
-        candidate_id="scan-1:005930",
-        scan_run_id="scan-1",
-        candidate_pit_cutoff="2026-07-29T06:29:00+00:00",
-        bar_revision=series.bar_set_id,
-        current_price=71800.0,
-        current_price_asof="2026-07-29T06:30:00+00:00",
-        market_cap_krw=400_000_000_000_000.0,
-        supply_snapshot=SupplySnapshot(
-            data_date="2026-07-29",
-            observed_at="2026-07-29T06:30:00+00:00",
-            source_unit="KIS_TR_PBMN",
-            source_revision="candidate-supply:scan1",
-            foreign_net_buy=500751.0,
-            institution_net_buy=468826.0,
-        ),
-    )
-    job = submit_analyze_symbol(
-        state,
-        symbol="005930",
-        fallback_name="삼성전자",
-        actor="stock_desk",
-        request_id="analysis-job-candidate-pin",
-        requested_at="2026-07-29T06:31:00+00:00",
-        candidate_pin=pin,
-    )
-
-    result = run_job_once(
-        settings,
-        request_id=job.request_id,
-        quote_client=None,
-        dart_get_bytes=lambda _url, _params: _corp_zip(),
-        dart_get_json=_dart_get_json,
-        now=datetime(2026, 7, 29, 6, 34, tzinfo=UTC),
-    )
-
-    analysis = CompanyAnalysisStore(observe).load("KR", "005930")
-    assert result.status is AnalyzeSymbolJobStatus.SUCCEEDED
-    assert analysis is not None and analysis.market_snapshot is not None
-    completed, basis = completed_daily_series(series)
-    assert analysis.market_snapshot.bar_revision == completed.bar_set_id
-    assert analysis.market_snapshot.daily_basis == basis
-    assert analysis.market_snapshot.price == 71800.0
-    assert analysis.identity.market_cap_krw == 400_000_000_000_000.0
-    assert "market_cap_krw" not in analysis.missing_capabilities
-    assert analysis.supply_snapshot == pin.supply_snapshot
-    assert "ownership" not in analysis.missing_capabilities
-    assert next(
-        item.health.value for item in analysis.evidence.sections
-        if item.section == "price_bars"
-    ) == "LIVE"
-    # The pinned series is the technicals' input — the same derivation as the KIS path.
-    expected = compute_technicals(completed, analysis.market_snapshot)
-    assert expected is not None and expected.rsi14 is not None and expected.bb_mid is not None
-    assert analysis.technicals is not None
-    assert analysis.technicals.bar_revision == completed.bar_set_id
-    assert analysis.technicals.rsi14 == expected.rsi14
-    assert analysis.technicals.bb_mid == expected.bb_mid
-    assert analysis.technicals.bar_count == len(completed.bars)
-    assert analysis.derived_metrics.drawdown.window_end_date == basis.completed_through
-    assert analysis.derived_metrics.bar_revision == completed.bar_set_id
-    assert ChartSeriesStore(observe).load("KR", "005930", "1d") == series
-    assert ChartSeriesStore(observe).load_by_id(completed.bar_set_id) == completed
-    assert AnalyzeSymbolJobStore(state).load(job.request_id).candidate_pin == pin
-    source = analysis.market_snapshot.candidate_source
-    from stockbot.analysis.analyze_symbol import build_quick_analysis_view
-    from stockbot.analysis.company_research_advisor import build_company_research_facts
-    facts = build_company_research_facts(analysis)
-    assert facts["analysis_lineage"]["candidate_source"] == source.to_dict()
-    assert build_quick_analysis_view(analysis).to_dict()["market_snapshot"]["candidate_source"] == source.to_dict()
-    assert source.candidate_id == pin.candidate_id and source.scan_run_id == pin.scan_run_id
-    assert source.candidate_pit_cutoff == pin.candidate_pit_cutoff
-    assert source.interpretation == "LATER_RESEARCH_FROM_CANDIDATE_INPUTS"
-    assert source.schema_version == "candidate_analysis_source.v2"
-    assert json.loads(source.input_document) == pin.to_dict()
-    from stockbot.analysis.build_instrument_workspace import build_instrument_workspace_section
-    from stockbot.surface.surface_export import _workspace_candidate_input_charts
-    item = {"symbol": analysis.identity.symbol, "market": analysis.identity.market,
-            "analysis_id": analysis.analysis_id, "revision": analysis.revision,
-            "evidence_set_id": analysis.evidence.evidence_set_id,
-            "quick": build_quick_analysis_view(analysis).to_dict()}
-    archived, archive_errors = _workspace_candidate_input_charts(observe, [item])
-    assert archive_errors == [] and {bar.bar_set_id for bar in archived} == {series.bar_set_id, completed.bar_set_id}
-    workspace = build_instrument_workspace_section(
-        analysis_items=[item], chart_items=[{"symbol": bar.symbol, "market": bar.market, "bar_set_id": bar.bar_set_id} for bar in archived],
-        chart_series=archived, candidate_rows=[{"symbol": analysis.identity.symbol, "candidate_id": pin.candidate_id,
-            "scan_run_id": pin.scan_run_id, "bar_revision": pin.bar_revision, "scan_price_as_of": pin.candidate_pit_cutoff}],
-        watchlist_rows=[], scenario_rows=[], position_rows=[],
-    )["items"][0]
-    assert workspace["candidate_ref"] is None  # original bar is not the completed research bar
-    assert workspace["candidate_input_ref"]["archive_membership"] == "VERIFIED"
-    assert workspace["candidate_input_ref"]["display_candidate_status"] == "MATCHED_ORIGIN_IDENTITY"
-    assert workspace["candidate_input_ref"]["source_bar_revision"] == pin.bar_revision
-    assert workspace["candidate_input_ref"]["analysis_bar_revision"] == completed.bar_set_id
-    incomplete = analysis.market_snapshot.to_dict()
-    incomplete["candidate_source"].pop("interpretation")
-    with pytest.raises(ValueError, match="receipt is incomplete"):
-        type(analysis.market_snapshot).from_dict(incomplete)
-    with pytest.raises(ValueError, match="requires a completed daily basis"):
-        replace(analysis.market_snapshot, daily_basis=None)
-    receipt = next(item for item in analysis.evidence.sections if item.section == "price_bars")
-    assert {source.input_revision, source.candidate_id, source.scan_run_id, basis.revision,
-            series.bar_set_id, completed.bar_set_id} <= set(receipt.member_revisions)
-    with pytest.raises(ValueError, match="candidate analysis source"):
-        replace(analysis, evidence=replace(analysis.evidence, sections=tuple(
-            replace(item, member_revisions=tuple(rev for rev in item.member_revisions if rev != source.input_revision))
-            if item.section == "price_bars" else item for item in analysis.evidence.sections
-        )))
 
 
 def test_candidate_forming_bar_cannot_change_indicators_or_completed_drawdown(tmp_path):

@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from stockbot.analysis.desk_trader_advisor import build_trader_fact_sheet
 from stockbot.markets.us.sources.vix_term_structure import (
     MAX_FETCHES_PER_DAY,
     STATE_BACKWARDATION,
@@ -197,60 +196,3 @@ def test_facts_projection_marks_a_stale_observation_instead_of_showing_it_as_cur
 
     absent = project_for_facts(None)
     assert absent["status"] == "UNAVAILABLE" and absent["blank_reason"]
-
-
-def _snapshot(observe_dir=None) -> dict:
-    snapshot = {
-        "schema_version": "surface_snapshot.v1",
-        "generated_at_utc": "2026-09-05T02:00:00+00:00",
-        "system": {"status": "LIVE"},
-        "candidates": {"status": "VALID", "items": []},
-        "scenarios": {"watching": [], "entered": []},
-        "trading_scenario_views": {"status": "VALID", "items": []},
-    }
-    if observe_dir is not None:
-        snapshot["producer_roots"] = {"observe_dir_resolved": str(observe_dir)}
-    return snapshot
-
-
-def test_fact_sheet_carries_the_axis_from_the_durable_file(tmp_path) -> None:
-    VixTermStructureProvider(yahoo_fetch=lambda symbols: _rows(), observe_dir=tmp_path).collect(
-        now=_NOW
-    )
-
-    axis = build_trader_fact_sheet(_snapshot(tmp_path)).facts["market"]["vix_term_structure"]
-
-    assert axis["term_state"] == STATE_CONTANGO and axis["vix"] == 14.53
-    assert axis["analysis_unit"] == "DAY_LEVEL" and axis["decision_weight"] == 0.0
-    assert "가중 0" in axis["note"]
-
-
-def test_fact_sheet_states_the_reason_when_the_axis_cannot_be_read(tmp_path) -> None:
-    # ① 루트 각인이 없으면 기본 경로로 물러서지 않고 그 사실을 낸다(SC-0 오염 재발 방지).
-    without_root = build_trader_fact_sheet(_snapshot()).facts["market"]["vix_term_structure"]
-    assert without_root["status"] == "UNAVAILABLE"
-    assert "producer_roots" in without_root["blank_reason"]
-
-    # ② 루트는 있으나 수집이 아직 안 돌았으면 "파일 없음"을 사유로 낸다(조용한 빈칸 금지).
-    not_collected = build_trader_fact_sheet(_snapshot(tmp_path)).facts["market"]
-    assert not_collected["vix_term_structure"]["status"] == "UNAVAILABLE"
-    assert "수집 슬롯" in not_collected["vix_term_structure"]["blank_reason"]
-
-    # ③ 손상된 파일은 빈 값이 아니라 판독 실패로 보고한다.
-    (tmp_path / "vix_term_structure.json").write_text("{not json", encoding="utf-8")
-    broken = build_trader_fact_sheet(_snapshot(tmp_path)).facts["market"]["vix_term_structure"]
-    assert broken["status"] == "BROKEN" and "판독 실패" in broken["blank_reason"]
-
-
-def test_axis_keeps_its_verdict_and_reason_at_the_tightest_prompt_rung(tmp_path) -> None:
-    """예산 사다리 최대 조임(섹션당 3필드)에서도 판정·근거·사유가 남는다 — 키 순서 계약 락."""
-    from stockbot.analysis.desk_trader_advisor import _MAX_FIXED_LEVEL, _FixedContextCache
-
-    VixTermStructureProvider(yahoo_fetch=lambda symbols: _rows(), observe_dir=tmp_path).collect(
-        now=_NOW
-    )
-    facts = _FixedContextCache(_snapshot(tmp_path)).facts(_MAX_FIXED_LEVEL)
-
-    axis = facts["market"]["vix_term_structure"]
-    assert list(axis) == ["term_state", "vix_vix3m", "blank_reason"]
-    assert axis["term_state"] == STATE_CONTANGO

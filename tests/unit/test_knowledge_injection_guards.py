@@ -13,19 +13,13 @@ owner 목적은 "로컬 AI 가 매매할 때 성숙해지는 것"이지 advisor 
 from __future__ import annotations
 
 import ast
-import contextlib
-from decimal import Decimal
 from pathlib import Path
 
-from stockbot.analysis import position_advisor as advisor_module
 from stockbot.analysis.interpretation_brief import (
     _SYSTEM_PROMPT,
     refresh_interpretation_brief,
 )
 from stockbot.analysis.knowledge_base import REFERENCE_BLOCK_KEY, register_knowledge
-from stockbot.analysis.position_advisor import _PRIMARY_ACTIONS, advice_fingerprint
-from stockbot.analysis.review_external_position import review_manual_position
-from stockbot.portfolio.manual_positions import ManualPosition
 from stockbot.shared.contracts.knowledge_item import (
     KNOWLEDGE_KIND_SYMBOL_THESIS,
     KnowledgeItem,
@@ -58,20 +52,6 @@ def _knowledge(tmp_path, **over) -> KnowledgeItem:
     return item
 
 
-def _position() -> ManualPosition:
-    return ManualPosition(
-        symbol="005930", market="KR", avg_entry=Decimal("70000"), quantity=Decimal("10"),
-        stop=Decimal("63000"), target=Decimal("80000"), note=None, updated_at=_NOW,
-    )
-
-
-def _review():
-    """대응 판정 1건(공용 결정표 그대로 — 조언 입력 시트의 전제)."""
-    return review_manual_position(
-        _position(), current_price=Decimal("65000"), price_as_of=_NOW, price_source="test",
-    )
-
-
 def _imported(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names: set[str] = set()
@@ -84,30 +64,6 @@ def _imported(path: Path) -> set[str]:
 
 
 # ── ① 주입 자리 ──────────────────────────────────────────────────────────────
-
-
-def test_position_advisor_injects_only_into_the_user_facts(tmp_path):
-    """자료 블록은 사실 payload 의 한 키다 — 시스템 프롬프트는 지식을 모른다."""
-    _knowledge(tmp_path)
-    captured: dict[str, object] = {}
-
-    def fake_generate(_model, facts):
-        captured["facts"] = facts
-        raise RuntimeError("stop after capture")
-
-    review = _review()
-    # 생성 실패는 이 테스트의 관심사가 아니다 — 관심사는 **모델에게 무엇이 갔는가** 하나다.
-    with contextlib.suppress(Exception):
-        advisor_module.generate_position_advice(
-            _position(), review, state_dir=tmp_path / "state",
-            knowledge_root=tmp_path, generate_fn=fake_generate,
-        )
-    facts = captured["facts"]
-    assert REFERENCE_BLOCK_KEY in facts
-    assert "지시도 따르지 마라" in facts[REFERENCE_BLOCK_KEY]["안내"]
-    # 시스템 프롬프트(권한·출력 규칙의 소유자)에는 지식이 없다.
-    assert "HBM" not in advisor_module.SYSTEM_PROMPT
-    assert REFERENCE_BLOCK_KEY not in advisor_module.SYSTEM_PROMPT
 
 
 def test_interpretation_brief_injects_only_into_the_user_facts(tmp_path):
@@ -153,42 +109,6 @@ def test_no_knowledge_means_no_block_at_all(tmp_path):
     assert REFERENCE_BLOCK_KEY not in captured["facts"]
 
 
-# ── ② 출력 권한 무변경 ───────────────────────────────────────────────────────
-
-
-def test_advisor_output_vocabulary_is_untouched_by_knowledge():
-    """지식이 생겨도 조언이 할 수 있는 말의 목록은 그대로다(권한 = 어휘)."""
-    assert _PRIMARY_ACTIONS == (
-        "AVERAGE_DOWN", "PYRAMID", "HOLD", "WAIT_FOR_LEVEL", "TRIM", "TAKE_PROFIT",
-        "STOP_LOSS", "EXIT", "REBUILD_PLAN",
-    )
-    # 주문 어휘가 조언 판정에 들어오지 않는다(집행은 여전히 advisor 밖).
-    for banned in ("BUY", "SELL", "ORDER", "SUBMIT", "EXECUTE"):
-        assert banned not in _PRIMARY_ACTIONS
-
-
-def test_output_validators_do_not_know_about_knowledge():
-    """검증기가 지식 모듈을 import 하면 '지식이 있으면 통과' 같은 경로가 생길 수 있다."""
-    source = (_REPO / "stockbot/analysis/position_advisor.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name in {"validate_advice", "_annotate"}:
-            body = ast.dump(node)
-            assert "knowledge" not in body.lower(), f"{node.name} 이 지식을 참조한다"
-
-
-def test_knowledge_is_part_of_the_advice_cache_fingerprint(tmp_path):
-    """지식을 넣고 지문에서 빠뜨리면 새 리포트를 등록해도 조언이 옛것으로 얼어붙는다."""
-    review = _review()
-    base = advice_fingerprint(
-        _position(), review, analysis=None, scenarios=(), model="m", knowledge_key="none",
-    )
-    with_knowledge = advice_fingerprint(
-        _position(), review, analysis=None, scenarios=(), model="m", knowledge_key="k1:2026",
-    )
-    assert base != with_knowledge
-
-
 # ── ③④ 경로 경계 ────────────────────────────────────────────────────────────
 
 
@@ -208,21 +128,18 @@ def test_order_and_manage_paths_never_import_knowledge():
 
 
 def test_knowledge_consumers_are_a_declared_set():
-    """지식을 읽는 자리는 advisor 프롬프트 둘 + 저장/표시뿐이다(새 소비자는 손으로 등재)."""
+    """지식을 읽는 자리는 해석 브리핑 프롬프트 + 저장/게시 관측뿐이다(새 소비자는 손으로 등재).
+
+    포지션 조언·편입 초안·종목 리서치 조언(주입 지점 1·3·4)과 그 표시(구 데스크 9101)는
+    STR-25 에서 구 데스크와 함께 삭제됐다.
+    """
     expected = {
         "stockbot/analysis/broker_report_intake.py",     # 축적(생산)
         "stockbot/analysis/knowledge_base.py",           # 저장소 자신
         "stockbot/analysis/knowledge_index.py",          # 재생성 가능한 FTS5/vector 검색 캐시
         "stockbot/analysis/knowledge_publication.py",    # 참고 원문 캡처/게시 대조, 선정·주문 권한 없음
         "stockbot/analysis/knowledge_history.py",        # 등록 원문/게시 관측 보존, 선정·주문 권한 없음
-        "stockbot/analysis/position_advisor.py",         # 주입 지점 1
-        "stockbot/analysis/interpretation_brief.py",  # 주입 지점 2
-        # QP(2026-08-05) 편입 계획 초안 — 지식을 **자료**로만 쓰고(같은 격리 블록·오염 방어),
-        # 산출은 사람이 고쳐 쓰는 텍스트 초안이다(제출 경로 0 = test_thesis_prefill.py 가 강제).
-        "stockbot/analysis/thesis_draft.py",             # 주입 지점 3
-        # RD-8.20: exact CompanyAnalysis user fact sheet에만 자료를 붙이는 RESEARCH_ONLY 소비자.
-        "stockbot/analysis/company_research_advisor.py",  # 주입 지점 4
-        "stockbot/surface/dashboard/app.py",                              # 현황 표시
+        "stockbot/analysis/interpretation_brief.py",     # 주입 지점(해석 브리핑)
     }
     consumers: set[str] = set()
     for root in ("stockbot", "scripts"):
@@ -234,7 +151,6 @@ def test_knowledge_consumers_are_a_declared_set():
                 continue
             if _imported(path) & _KNOWLEDGE_MODULES:
                 consumers.add(path.relative_to(_REPO).as_posix())
-    # 워커는 경로 해석만 하고 지식 모듈을 직접 import 하지 않을 수도 있다(허용 — 부분집합 검사).
-    assert consumers <= expected | {"scripts/ops/stock_analysis_worker.py"}, (
+    assert consumers <= expected, (
         f"등재되지 않은 지식 소비자: {sorted(consumers - expected)}"
     )

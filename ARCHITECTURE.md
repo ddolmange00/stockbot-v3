@@ -57,7 +57,7 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 |---|---|---|
 | `stock-runtime.exe` (Rust) | Session Engine · DATA/SCANNER/POSITION 루프 · capital/safety · 우선순위 스케줄러 · event bus · replay hook · 관측 | `OrderIntent` 만 생성, 주문 능력 0 |
 | `stock-execd.exe` (Rust) | **broker credential 단독 소유** · submit/cancel/replace · idempotency · reconcile · partial fill · 집행 안전 재검증 | 메모리보다 권한 격리가 목적이라 별도 프로세스 |
-| `stock-surface.exe` (Rust/Axum) | HUMAN read model/API · Svelte 자산 서빙 · Arrow WS 델타 · `HumanCommand` durable intake | 현행 FastAPI 대시보드·`surface_export` JSON 스냅샷 리더는 퇴역(S8 F) |
+| `stock-surface.exe` (Rust/Axum) | HUMAN read model/API · Svelte 자산 서빙 · Arrow WS 델타 · `HumanCommand` durable intake | 구 FastAPI 대시보드(9101)·`surface_export` JSON 스냅샷은 퇴역·삭제(STR-25) — Python 은 `desk_sections` 수집 작업만 |
 | Python job (one-shot) | provider ingestion·ETL·enrichment·연구·semantic 해석 | `spawn → 필요한 provider 만 load → Arrow/Parquet 출력 → manifest → exit`. 장기 daemon 없음 |
 | `stock-broker-view.exe` (Rust) | 토스 read-only 조회·동기화 | 토스 키 단독 보유 |
 
@@ -96,7 +96,7 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 
 ### 2-c. 데스크 v2 — 시장 맵 캔버스 [목표 — 대표님 2026-09-19, PLAN S6]
 
-**현행(1단계 구현)**: `stockbot/surface/dashboard/v2/`(Svelte 5 + TS + deck.gl + Motion, pnpm) → 단일 HTML 번들 `templates/v2_desk.html` 을 `/v2` 가 다른 템플릿과 같은 방식(`HTMLResponse`, 정적 파일 서버 없음)으로 서빙 [목표: 자산 서빙·Arrow WS = `stock-surface`(Rust/Axum), 소스는 `ui/desk/` 로 이동 — §2 목표 프로세스 모델, S8 F]. 데이터 = `/api/v2/map`(`market_map.v1`, `market_map_reader.py`: KR 섹터·시총 + US 거래소 멤버십, 없는 축은 `null`+`MISSING`). 레이아웃은 클라이언트 동기 1회(8,897 노드 25ms 실측), 시맨틱 줌 = 섹터 원 → 시총순 해바라기 배치, 라벨 예산 ≤220. 아래 표의 Parquet·DuckDB-WASM·Arrow WS·예측 밴드·오프라인 레이아웃은 2단계 이후.
+**현행**: 지도는 Rust 데스크(`ui/desk/` Svelte 5 + TS, `stock-surface` 가 서빙)의 지도·자료실 페이지(`/api/v1/atlas/*`)다. 구 FastAPI `/v2`(`stockbot/surface/dashboard/v2/` 단일 HTML 번들 + `/api/v2/map` `market_map_reader.py`)는 그 페이지가 흡수한 뒤(`plan/UI.md` 단계 7) 구 데스크(9101)와 함께 삭제됐다(STR-25). 아래 표의 Parquet·DuckDB-WASM·Arrow WS·예측 밴드·오프라인 레이아웃은 목표다.
 
 **목적**: "화려함이 아니라 체계적인 정보 탐색 … 실시간 데이터를 렉·끊김 없이". 원칙 = 사용자 결정 → 필요한 정보 → 최소 위젯(Brain `06`). 모션은 **선택·전환·값 변화** 세 가지에만 붙고 장식 모션은 없다.
 
@@ -143,11 +143,11 @@ stockbot/
   market_data/   시장 무관 봉·품질 게이트·피처   structure/  레벨맵·지지저항   markets/{kr,us}/  소스·검색식·비용·달력·세션·틱
   strategies/    엔진 레지스트리·탐지 엔진·매트릭스·랭킹·등급
   scenario/      시나리오 템플릿·trade_plan·매처·큐·인테이크·무효화·rescue
-  entry/ · position/ · risk/     활성화·watcher·사다리 · 관리·스탑·피라미딩 · 엔진·kill·allocator
-  execution/ · portfolio/        주문표·OSM·reconcile·shadow 체결 · 원장·core book·자본곡선
-  learning/ · analysis/          저널·귀속·측정·리플레이 · 종목분석·데스크 생산자·LLM 어드바이저
-  surface/{dashboard,telegram}   export·요청 마커·알림 sink·무키 표면
-  app/           표면 export·측정이 읽는 legacy 판독(shadow_lifecycle 등)·US 표시 스캔(us_scan_runner)
+  entry/ · position/ · risk/     활성화·watcher·사다리 · 관리·스탑·피라미딩 · 판정 입력 모델·포트폴리오 게이트(이관 전 커널, 매매 권한 0)
+  portfolio/                     자본곡선(측정)·토스 계좌 원장 판독
+  learning/ · analysis/          저널·귀속·측정·리플레이 · 종목분석·데스크 생산자·LLM 해석
+  surface/{desk_sections,telegram}  데스크 수집기(Rust 데스크가 읽는 관측 저장소)·owner 요청 원장·알림 sink
+  app/           US 표시 스캔(us_scan_runner)·측정 재현 스캔 조립·세션 시계
 rust/{stock-domain,stock-py}   [S8 A 현행] 계약 crate(타입·enum·FSM 전이표·Arrow 스키마·lake 파티션·SQLite DDL+lease·Protobuf IPC·ABI/fingerprint/package hash, 40 항목 + 정본 문장 추적행렬 `strategies/schema/contract_trace.v1.json`) + PyO3 바인딩 `stockcore` — `rust/README.md`
 strategies/schema/             [S8 A 현행] semantic_abi.v1.json(계약 52 = IMPLEMENTED 40 + 목표 12) · strategy_package.v1.json(strategy.toml JSON Schema 2020-12)
   ▲ data/{state,ledger,learning,observe,inbox}  경로 SSOT = stockbot/shared/paths.py
@@ -159,7 +159,7 @@ Cargo.toml · rust/            Rust workspace(§2-b 도구 확정)
 python/stockbot_io/           providers · semantic · integrations (provider ETL·LLM 해석·Toss thin)
 python/stockbot_research/     experiments · statistics · reports (DuckDB + Polars + stockcore)
 strategies/{schema,packages}  strategy.toml 원본 + 컴파일 산출물(`STRATEGY.md` §3-5)
-ui/desk/                      Svelte 5 데스크(현행 `stockbot/surface/dashboard/v2` 이동)
+ui/desk/                      Svelte 5 데스크(구 `stockbot/surface/dashboard/v2` 흡수 — 구 경로 삭제)
 data/{lake,state,decisions,outcomes,strategy_registry,knowledge,archive}   §6 목표 레이아웃
 tests/
 ```
@@ -178,17 +178,17 @@ tests/
 | `scenario` | SCANNER | template·matcher·queue·intake·trade_plan·invalidation·rescenario·rescue → Rust · 자연어 thesis 저장/해석 → HUMAN/Python(Rust 는 구조화된 `ThesisImpact` 만 수신) |
 | `entry` | SCANNER→POSITION | activation·conditions·conviction·bands·retest·loose_entry·tranche·wait·watch·confirm → Rust(정의는 Package, 충족 시점·상태는 runtime 소유) |
 | `risk` | POSITION/SAFETY | HARD_GATE·stale·capital availability·concentration·liquidity·account validity·kill·trading arm → Rust · 권한이 제거된 daily-loss auto-stop·DD/loss-streak 곱수·market-band throttle 은 차단에서 빼고 표시·측정만(STR-22) |
-| `execution` | EXECUTION | order_state_machine·reconcile·ownership·fill·churn·broker·shadow → Rust `stock-execd`(broker write authority 유일) |
+| `execution` | EXECUTION | order_state_machine·reconcile·ownership·fill·churn·broker·shadow → Rust `stock-execd`(broker write authority 유일) · Python 패키지 삭제 완료(STR-25) |
 | `position` | POSITION | position_manager·stop·TP·chandelier·time_stop·dynamic_manage·rescenario·pattern_reeval·trail_defer → Rust. 계약 = `이전 상태 + 이벤트 + 알 수 있던 데이터 → 다음 상태 + action intent + reason` · 뉴스 무효화 = Python semantic 이 evidence/confidence/ThesisImpact, Rust 결정론 정책이 HOLD/ADD/REDUCE/EXIT(LLM 직접 authority 0) |
 | `portfolio` | POSITION/CAPITAL | capital accounting·rebalance·cash ledger·regime plan·core book → Rust(KR/US `CapitalAccount` 완전 독립) · 외부 annotation·리포트 helper → Python |
 | `learning` | VALIDATION | backtest 실행·full-chain replay·manage resim·fill simulator·공유자본 시뮬·path metrics → Rust · cross-validation·multiple-testing·IC·overfitting·cohort·calibration·승격 리포트 → Python(DuckDB + Polars + stockcore) |
 | `analysis` | HUMAN/SEMANTIC | company·filing·news·macro·public-figure·knowledge·advisor·narrative·brief → Python 유지(출력 = facts/evidence/confidence/counter-case/thesis-impact/explanation, action authority 0) · `quote_poll` → DATA WS 대체 후 삭제 · `nominate_candidate` 류 후보 선정은 제거/설명 전용 |
-| `surface` | HUMAN | `surface_export` + 대량 JSON 스냅샷 리더 퇴역 → `stock-surface`(Axum) → Arrow WS 델타 → Svelte Web Worker → UI 상태 · `HumanCommand` durable-before-action · Discord/Telegram = Python event sink(core import 0) |
+| `surface` | HUMAN | 구 FastAPI 데스크(9101)·`surface_export`·요청 마커 삭제 완료(STR-25) → `stock-surface`(Axum) → Arrow WS 델타 → Svelte Web Worker → UI 상태 · `HumanCommand` durable-before-action · 남은 Python = `desk_sections` 수집 작업·owner 요청·Telegram event sink(core import 0) |
 | `integrations/toss` | DATA/HUMAN | 삭제 — Rust `stock-broker-view` 로 이관(STR-25 S1) |
-| `app` | orchestration | runner·observe·order·orchestrator·scheduler·scan runner·supervisor·US 러너 → Rust `stock-runtime` 대체·삭제 완료(STR-25 S1) · 남은 `shadow_lifecycle`·`scan_orchestrator`·`us_scan_runner` 는 S2~S4 |
+| `app` | orchestration | runner·observe·order·orchestrator·scheduler·scan runner·supervisor·US 러너 → Rust `stock-runtime` 대체·삭제 완료(STR-25 S1) · `shadow_lifecycle`·제어 요청·하트비트는 구 데스크 export 와 함께 삭제(S3) · 남은 `scan_orchestrator`·`us_scan_runner` 는 S4 |
 
-- surface ↛ execution·risk·app.runtime·(삭제된) runner·scan_runner·scan_orchestration(무주문 능력). 삭제된 진입점·주문 경로가 되살아나면 `test_retired_python_entry_points_stay_deleted` 가 실패한다.
-- 표면→코어 = 요청 마커 파일만(`stockbot.surface.surface_requests`). 코어→표면 = export 스냅샷만(`stockbot.surface.surface_export`).
+- surface(데스크 수집기·Telegram sink) ↛ execution·risk·app.runtime(세션 시계 `idle_policy` 제외)·(삭제된) runner·scan_runner·scan_orchestration(무주문 능력, 직접·전이 모두). 삭제된 진입점·주문 경로·구 데스크가 되살아나면 `test_retired_python_entry_points_stay_deleted` 가 실패한다.
+- 데스크(Rust `stock-surface`)는 원천 저장소를 읽기 전용으로 직독하고, 운영 명령은 `/api/v1/commands` durable intake 로만 들어간다. Python 요청 마커(`surface_requests`)·export 스냅샷(`surface_export`) 경로는 삭제됐다(STR-25).
 - `stockbot.surface.telegram` 은 프로세스가 아니라 코어가 주입받는 알림 sink(durable-before-notify).
 - `data/inbox/` 는 owner 가 넣은 원본(리포트 PDF)이라 봇이 지우지 않는다(처리 후 `processed/` 이동만).
 - Single Writer [목표 — 현행은 패키지 경계만]: authoritative state 는 owner 하나만 쓴다. Candidate = Registry · Scenario = `scenario` 큐 · Capital = `portfolio` · Position = `position` store · Order/fill = `execution` 원장 · Human = Human Decision Ledger · Validation = `learning`. 다른 모듈은 event/intent 로 요청한다. 모든 변경은 actor·source·시각·revision 을 보존하고 UNKNOWN/MISSING/STALE 을 정상값으로 위장하지 않는다(datum 품질 어휘 = `STRATEGY.md` §9 6종, provider 불일치 = `CONFLICTED`).

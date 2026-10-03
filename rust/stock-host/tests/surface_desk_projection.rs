@@ -1,5 +1,5 @@
 //! The Rust desk projection (`legacy_import::desk_projection`) against the Python projection it
-//! replaces (`stockbot.surface.desk_sections.reference`), frozen in
+//! replaced (`stockbot.surface.desk_sections.reference`, deleted in STR-25), frozen in
 //! `tests/fixtures/desk_projection/expected.json` by `gen_expected.py` on the inputs in
 //! `tests/fixtures/desk_projection/sources/`.
 //!

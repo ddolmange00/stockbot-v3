@@ -2,9 +2,10 @@
 //! goldens, the adopted review findings (S1/S2/S3) and hostile inputs
 //! (missing, corrupt, stale, empty).
 //!
-//! `tests/fixtures/legacy/python_expected.json` is produced by
-//! `gen_python_expected.py`, which calls the real Python dashboard functions on
+//! `tests/fixtures/legacy/python_expected.json` was produced by
+//! `gen_python_expected.py`, which called the real Python dashboard functions on
 //! the same synthetic `sources/`; the Rust ports must give the same answers.
+//! The Python dashboard is deleted (STR-25), so that file is a frozen golden.
 //! Goldens live in `tests/fixtures/legacy/golden/`; set
 //! `STOCK_HOST_UPDATE_GOLDEN=1` to rewrite them, then review the diff by eye.
 

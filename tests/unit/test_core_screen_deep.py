@@ -397,6 +397,13 @@ def test_scan_ranking_never_imports_the_deep_screen():
     assert not offenders, f"단타 스캔 랭킹이 core 스크린(1층/2층)을 import 했다: {offenders}"
 
 
+def test_deep_params_reject_incoherent_weights():
+    with pytest.raises(ValueError):
+        DeepScreenParams(weights={csd.DEEP_FAMILY_VALUE: 1.0})
+    with pytest.raises(ValueError):
+        DeepScreenParams(min_families=0)
+
+
 def test_deep_collector_and_trigger_never_import_the_order_path():
     for relative in (
         Path("stockbot") / "markets" / "kr" / "sources" / "dart_deep_financials.py",
@@ -412,10 +419,3 @@ def test_deep_collector_and_trigger_never_import_the_order_path():
             ))
         ]
         assert not forbidden, f"{relative} 가 주문 경로를 import 했다: {forbidden}"
-
-
-def test_deep_params_reject_incoherent_weights():
-    with pytest.raises(ValueError):
-        DeepScreenParams(weights={csd.DEEP_FAMILY_VALUE: 1.0})
-    with pytest.raises(ValueError):
-        DeepScreenParams(min_families=0)

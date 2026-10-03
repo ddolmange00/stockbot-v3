@@ -5,28 +5,18 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from stockbot.app.runtime.shadow_lifecycle import DEFAULT_SHADOW_RISK_BUDGET_KRW, ShadowBook
 from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
     PositionAction,
-    PositionError,
     PositionState,
 )
 from stockbot.position.position_manager import PositionManager
-from stockbot.shared.contracts.candidate_schema import (
-    CandidateItem,
-    EngineFamilyScores,
-    KeyLevels,
-)
-from stockbot.shared.contracts.feed_models import PriceSnapshot
 from stockbot.shared.quant.risk_sizer import (
     SizeMultInputs,
     SizeMultParams,
@@ -387,17 +377,6 @@ def test_holding_limit_calendar_unknown_is_recorded_and_warned_once(caplog):
     assert "holding_limit_calendar_unknown" in [r.getMessage() for r in caplog.records]
 
 
-def test_entry_trading_date_survives_position_round_trip(tmp_path):
-    from stockbot.position.position_store import RuntimeState, RuntimeStateStore
-
-    store = RuntimeStateStore(tmp_path)
-    store.save(RuntimeState(
-        positions={"005930|S04_swing_breakout": _pos()}, declared_external=frozenset()
-    ))
-    restored = next(iter(store.load().positions.values()))
-    assert restored.entry_trading_date == "2026-06-01"
-
-
 def test_trading_days_held_resolver_is_honest_about_unknowns():
     from stockbot.position.time_stop import resolve_trading_days_held
 
@@ -405,175 +384,3 @@ def test_trading_days_held_resolver_is_honest_about_unknowns():
     assert resolve_trading_days_held(None, "2026-09-15") is None        # 진입 거래일 미스탬프
     assert resolve_trading_days_held("2026-09-01", None) is None        # 오늘 거래일 미상
     assert resolve_trading_days_held("2026-09-15", "2026-09-01") is None  # 시계 역행 = 결함
-
-
-# ======================================================================================
-# STR-4 — 피라미딩 커밋 前 미체결 사다리 leg 전량 회수 (shadow)
-# ======================================================================================
-_NOW = datetime(2026, 6, 26, 1, 0, 0, tzinfo=UTC)
-
-
-def _shadow_candidate() -> CandidateItem:
-    return CandidateItem(
-        symbol="005930", rank=1, context_score=80.0, intraday_potential_score=70.0,
-        swing_context_score=60.0, candidate_types=("SWING_BREAKOUT",),
-        engine_family_scores=EngineFamilyScores(liquidity=90.0),
-        allowed_playbooks=("SWING_BREAKOUT",),
-        key_levels=KeyLevels(orb_high=72000.0, support=70000.0, resistance=80000.0),
-        activation_required=(), risk_flags=(), engine_votes=(),
-        market_cap_krw=5.0e11,
-        scenario_entry=72000.0, scenario_stop=70000.0, scenario_target=80000.0,
-    )
-
-
-def _shadow_snapshot(price: float = 72000.0) -> PriceSnapshot:
-    return PriceSnapshot(symbol="005930", ts_iso=_NOW.isoformat(), price=price)
-
-
-def test_shadow_pyramid_add_reaps_unfilled_ladder_legs_first(tmp_path):
-    """피라미딩이 커밋되는 순간 그 포지션의 미체결 사다리 leg·resting limit 은 0이어야 한다.
-
-    근거(`STRATEGY.md` §7-1): 하단 rung 잔여 리스크와 상단 추가 리스크가 동시에 커밋되면 계획 총
-    리스크가 1R 을 넘는다 — 계획 리스크는 포지션당 단일 원장으로 예약한다.
-    """
-    book = ShadowBook(tmp_path, run_id="counterfactual-20260626010000-ab12",
-                      risk_budget_krw=DEFAULT_SHADOW_RISK_BUDGET_KRW)
-    assert book.consider_entry(_shadow_candidate(), _shadow_snapshot(), would_trigger=True, now=_NOW)
-    key = next(iter(book.positions))
-    # 미체결 사다리 leg(plans) + resting limit(pending_limits) 이 동시에 살아 있는 상태를 만든다.
-    book.plans[key] = SimpleNamespace(plan=SimpleNamespace(pending_legs=lambda: ()))
-    book.pending_limits[key] = SimpleNamespace(limit_price=70000.0, qty=1)
-
-    book._apply_pyramid_add(key, 1, price=73000.0, now=_NOW)
-
-    assert key not in book.plans, "피라미딩 커밋 후 미체결 사다리 leg 가 남았다(총 리스크 > 1R)"
-    assert key not in book.pending_limits, "피라미딩 커밋 후 resting limit 이 남았다"
-    assert book.positions[key].position.pyramid_count == 1  # add 는 실제로 적용됐다
-
-
-def test_shadow_pyramid_add_rejected_by_gate_does_not_reap_the_plan(tmp_path):
-    """게이트에 막힌 add 는 계획을 취소하지 않는다(무근거 계획 파괴 금지)."""
-    book = ShadowBook(tmp_path, run_id="counterfactual-20260626010000-ab12",
-                      risk_budget_krw=DEFAULT_SHADOW_RISK_BUDGET_KRW)
-    assert book.consider_entry(_shadow_candidate(), _shadow_snapshot(), would_trigger=True, now=_NOW)
-    key = next(iter(book.positions))
-    book.plans[key] = SimpleNamespace(plan=SimpleNamespace(pending_legs=lambda: ()))
-    # 평단이 현 스톱 아래로 내려가는 add = Position 계약(psr > 0) 위반 → skip. 회수도 일어나지 않는다.
-    book._apply_pyramid_add(key, 50, price=1.0, now=_NOW)
-    assert key in book.plans
-    assert book.positions[key].position.pyramid_count == 0
-
-
-def test_shadow_pyramid_commit_failure_leaves_no_ghost_fill_and_keeps_the_plan(tmp_path, monkeypatch):
-    """포지션 커밋(replace)이 실패하면 FILL 도 없고 계획 회수도 없다(원자성).
-
-    구 순서(회수 → FILL emit → replace)에서는 replace 가 PositionError 를 내면 원장에 유령 FILL 이
-    박히고 사다리 계획은 사라진 채 포지션만 옛 상태로 남았다 — 코호트 R 분모가 실체 없는 수량을
-    본다.
-    """
-    from stockbot.app.runtime import shadow_lifecycle as _sl
-
-    book = ShadowBook(tmp_path, run_id="counterfactual-20260626010000-ab12",
-                      risk_budget_krw=DEFAULT_SHADOW_RISK_BUDGET_KRW)
-    assert book.consider_entry(_shadow_candidate(), _shadow_snapshot(), would_trigger=True, now=_NOW)
-    key = next(iter(book.positions))
-    plan = SimpleNamespace(plan=SimpleNamespace(pending_legs=lambda: ()))
-    limit = SimpleNamespace(limit_price=70000.0, qty=1)
-    book.plans[key] = plan
-    book.pending_limits[key] = limit
-    before = book.positions[key].position
-
-    emitted: list[object] = []
-    monkeypatch.setattr(book, "_emit", emitted.append)
-
-    def _boom(*_a, **_k):
-        raise PositionError("contract violation")
-
-    monkeypatch.setattr(_sl, "replace", _boom)
-    book._apply_pyramid_add(key, 1, price=73000.0, now=_NOW)
-
-    assert emitted == []                       # 유령 FILL/STOP_MOVED 없음
-    assert book.plans[key] is plan              # 계획 보존
-    assert book.pending_limits[key] is limit
-    assert book.positions[key].position is before  # 포지션 무변
-
-
-# ======================================================================================
-# 적응형 관리 입력 — 관리 틱이 ManageContext 축을 실제로 채우는가 (대표님 강조)
-# ======================================================================================
-#: R6 §4-4 "ManageContext 14축 생산자" 표의 caller-computed 축 전수.
-#: 이 집합이 줄어들면(= 어떤 축이 None 으로 굳으면) 관리 판정이 "시장 상황·공시 변화"를 못 본다.
-_CALLER_COMPUTED_AXES = (
-    "rvol", "rsi", "regime_state", "vwap", "day_high", "day_low",
-    "pattern_snapshot", "live_swing_low", "positive_catalyst_severity", "sector_strength",
-    "news_velocity_surge", "news_catalyst_age_sec",
-    "interpretation_catalyst_severity", "interpretation_add_caution",
-    "bars_held", "trading_days_held", "anticipatory_below_streak",
-)
-
-
-def _pattern_snapshot():
-    """일봉 패턴 축의 최소 실형상(패턴 0건 = 재시나리오 inert · 축은 '주입됨'으로 관측된다)."""
-    from stockbot.position.pattern_reeval import PatternReevalSnapshot
-
-    return PatternReevalSnapshot(
-        hits=(), primary=None, bearish_risk=False, primary_support=None,
-        primary_resistance=None, primary_target=None,
-        n_bullish_evaluated=0, n_bullish_alive=0,
-    )
-
-
-def test_manage_tick_forwards_every_caller_computed_axis(tmp_path, monkeypatch):
-    """관리 틱이 받은 전 축이 ``ManageContext`` 에 실제로 실린다(None 으로 굳는 축 0).
-
-    결정면을 넓히는 축(rvol·rsi·vwap·day_high/low·레짐·패턴·스윙저·촉매·섹터·공시·해석)이
-    decider 까지 배선돼야 "시장 상황이나 공시가 수집되면서 변화를 준다"가 성립한다. 배선이 끊기면
-    decider 는 정직하게 미발화하므로(None-계약) **조용히** 둔감해진다 — 그래서 기계로 잠근다.
-    """
-    captured: dict[str, ManageContext] = {}
-    real_manage = PositionManager.manage
-
-    def _spy(self, position, ctx):
-        captured["ctx"] = ctx
-        return real_manage(self, position, ctx)
-
-    monkeypatch.setattr(PositionManager, "manage", _spy)
-
-    book = ShadowBook(tmp_path, run_id="counterfactual-20260626010000-ab12",
-                      risk_budget_krw=DEFAULT_SHADOW_RISK_BUDGET_KRW)
-    assert book.consider_entry(_shadow_candidate(), _shadow_snapshot(), would_trigger=True, now=_NOW)
-    key = next(iter(book.positions))
-    snap = PriceSnapshot(
-        symbol="005930", ts_iso=_NOW.isoformat(), price=72500.0,
-        vwap=72100.0, day_high=72800.0, day_low=71500.0,
-    )
-    book.consider_manage_key(
-        key, snap, now=_NOW,
-        rvol=2.4, rsi=61.0, regime_state="bull",
-        pattern_snapshot=_pattern_snapshot(), live_swing_low=71400.0,
-        positive_catalyst_severity=20.0, sector_strength=0.6,
-        news_velocity_surge=True, news_catalyst_age_sec=1800.0,
-        interpretation_catalyst_severity=0.4, interpretation_add_caution=True,
-    )
-    ctx = captured["ctx"]
-    # bars_held 는 이 틱 관측으로 0(진입일), trading_days_held 는 진입 거래일 스탬프 기준 0.
-    inert = [
-        axis for axis in _CALLER_COMPUTED_AXES
-        if axis not in ("anticipatory_below_streak",) and getattr(ctx, axis) is None
-    ]
-    assert inert == [], f"관리 틱에서 None 으로 들어간 축: {inert}"
-    assert ctx.rvol == 2.4 and ctx.rsi == 61.0 and ctx.regime_state == "bull"
-    assert ctx.vwap == 72100.0 and ctx.day_high == 72800.0 and ctx.day_low == 71500.0
-    assert ctx.live_swing_low == 71400.0 and ctx.sector_strength == 0.6
-    assert ctx.positive_catalyst_severity == 20.0 and ctx.news_velocity_surge is True
-    assert ctx.interpretation_catalyst_severity == 0.4 and ctx.interpretation_add_caution is True
-    assert ctx.bars_held == 0 and ctx.trading_days_held == 0
-
-
-def test_entry_trading_date_is_stamped_by_the_shadow_open(tmp_path):
-    """STR-16 기준점: 반사실 진입도 진입 거래일을 각인한다(재기동 후 보유 지평 유지)."""
-    book = ShadowBook(tmp_path, run_id="counterfactual-20260626010000-ab12",
-                      risk_budget_krw=DEFAULT_SHADOW_RISK_BUDGET_KRW)
-    assert book.consider_entry(_shadow_candidate(), _shadow_snapshot(), would_trigger=True, now=_NOW)
-    pos = next(iter(book.positions.values())).position
-    assert pos.entry_trading_date == "2026-06-26"  # _NOW = 2026-06-26 10:00 KST

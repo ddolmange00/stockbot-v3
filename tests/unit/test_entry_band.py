@@ -17,7 +17,6 @@ from stockbot.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from stockbot.surface.surface_export import _scenario_view
 
 _PULLBACK_PB = "SWING_PULLBACK_BUY"
 
@@ -143,58 +142,6 @@ def test_entry1_best_above_entry1_rejected():
             entry1=100.0, stop=90.0, candidate_view=_view(),
             entry1_best=105.0,
         )
-
-
-def test_surface_export_shows_band_fields():
-    rec = ScenarioRecord(
-        symbol="005930", playbook="SWING_PULLBACK_BUY",
-        archetype=Archetype.PULLBACK,
-        entry1=100.0, stop=90.0, candidate_view=_view(),
-        entry2=95.0, entry1_best=98.0, entry2_best=93.0,
-        plan_qty_leg1=5, plan_risk_krw=500.0,
-        scenario_id="s1",
-    )
-    # f20578d: _scenario_view 가 심볼→라이브가 marks 를 필수 인자로 받음(current_price 원천).
-    # 이 테스트는 밴드 필드만 검증 → 빈 marks(current_price=None)로 호출.
-    view = _scenario_view(rec, {})
-    assert view["entry1_best"] == 98.0
-    assert view["entry1_worst"] == 100.0
-    assert view["entry2_best"] == 93.0
-    assert view["entry2_worst"] == 95.0
-    assert view["plan_qty_leg1"] == 5
-    assert view["plan_risk_krw"] == 500.0
-
-
-def test_surface_export_requires_plan_sizing_fields():
-    """ScenarioRecord 계약이 깨지면 plan_*를 None으로 조용히 삼키지 않고 fail-loud한다."""
-    rec = ScenarioRecord(
-        symbol="005930", playbook="SWING_PULLBACK_BUY",
-        archetype=Archetype.PULLBACK,
-        entry1=100.0, stop=90.0, candidate_view=_view(), scenario_id="s1",
-    )
-
-    class _LegacyWithoutPlanFields:
-        def __getattr__(self, name):
-            if name in {"plan_qty_leg1", "plan_qty_leg2", "plan_risk_krw"}:
-                raise AttributeError(name)
-            return getattr(rec, name)
-
-    with pytest.raises(AttributeError, match="plan_qty_leg1"):
-        _scenario_view(_LegacyWithoutPlanFields(), {})
-
-
-def test_surface_export_legacy_point_band():
-    """구 레코드 best 부재 → 표시는 점 구간(best=worst=entry1)."""
-    rec = ScenarioRecord(
-        symbol="005930", playbook="SWING_PULLBACK_BUY",
-        archetype=Archetype.PULLBACK,
-        entry1=100.0, stop=90.0, candidate_view=_view(),
-    )
-    # f20578d: marks 필수 인자(위 참조) — 밴드 필드만 검증하므로 빈 marks.
-    view = _scenario_view(rec, {})
-    assert view["entry1_best"] == 100.0
-    assert view["entry1_worst"] == 100.0
-    assert view["entry2_best"] is None
 
 
 # ── intake ───────────────────────────────────────────────────────────────────
