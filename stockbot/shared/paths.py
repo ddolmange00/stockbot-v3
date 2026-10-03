@@ -57,7 +57,6 @@ __all__ = [
     "EXTERNAL_BROKER_SNAPSHOT_FILENAME",
     "EXTERNAL_BROKER_SYNC_RECEIPTS_DIRNAME",
     "EXTERNAL_CONTEXT_BUNDLES_FILENAME",
-    "EXTERNAL_CONTEXT_POLICY_FILENAME",
     "EXTERNAL_POSITION_ANNOTATIONS_FILENAME",
     "FACTOR_SNAPSHOTS_DIRNAME",
     "FIRST5M_VOLUME_DIRNAME",
@@ -168,7 +167,6 @@ __all__ = [
     "external_broker_sync_event_receipts_dir",
     "external_broker_sync_receipts_dir",
     "external_context_bundles_path",
-    "external_context_policy_path",
     "external_position_annotations_path",
     "factor_snapshots_dir",
     "first5m_volume_dir",
@@ -335,7 +333,6 @@ MANUAL_POSITIONS_FILENAME = "manual_positions.json"
 EXTERNAL_CONTEXT_BUNDLES_FILENAME = "external_context_bundles.json"
 # 위 번들이 따르는 정책 계약(가중·필수 그룹·최소 커버리지·authority). config/ 소속 = 사람이 승인해
 # 커밋하는 파일이며 봇은 읽기만 한다.
-EXTERNAL_CONTEXT_POLICY_FILENAME = "external_context_policy.json"
 # 보유 종목 1건에 대한 로컬 LLM 조언 캐시(symbol 파일 1개·입력 지문이 같으면 재호출 0).
 # 조언은 ADVISORY_ONLY 이고 주문 경로가 읽지 않는다 — 표시·기록 전용 산출물이라 state 계층에 둔다.
 POSITION_ADVICE_DIRNAME = "position_advice"
@@ -650,15 +647,6 @@ def external_broker_sync_event_receipts_dir(ledger_dir: str | Path | None = None
 
 def external_broker_sync_attempt_receipts_dir(ledger_dir: str | Path | None = None) -> Path:
     return external_broker_sync_receipts_dir(ledger_dir) / "attempts"
-
-
-def external_context_policy_path() -> Path:
-    """버전관리된 외부 컨텍스트 정책 파일(``config/external_context_policy.json``).
-
-    ``config/`` 는 env 로 옮기지 않는다 — 정책은 실행 환경이 아니라 **커밋된 계약**이고, 번들 identity
-    (``policy_version``)와 스코어카드 표본이 이 파일 하나에 묶여 있어야 세션 간 비교가 성립한다.
-    """
-    return _REPO_ROOT / CONFIG_DIRNAME / EXTERNAL_CONTEXT_POLICY_FILENAME
 
 
 def external_context_bundles_path(state_dir: str | Path | None = None) -> Path:

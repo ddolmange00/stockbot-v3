@@ -1791,9 +1791,6 @@ class ScenarioQueueStore:
         now: datetime,
         invalidation_fn: Callable[[ScenarioRecord], bool] | None = None,
         force_at_edge: bool = True,
-        wait_features_fn: Callable[[ScenarioRecord], dict | None] | None = None,
-        wait_family_fn: Callable[[ScenarioRecord], str | None] | None = None,
-        wait_enabled: bool = False,
         use_scenario_invalidation: bool = False,
         use_entry_gate_profile: bool = False,
         transition_sink: Callable[[Sequence[BandTransitionRecord]], None] | None = None,
@@ -1801,17 +1798,18 @@ class ScenarioQueueStore:
     ) -> list[ScenarioTransition]:
         """EB-2/EB-3/EB-4 Band 상태기계 1-pass. ``mark_fn(symbol)`` → 관측가(None=전진 없음).
 
-        WATCH/APPROACH → IN_BAND · edge FORCE / loose_fill → TRIGGERED · ABORT.
+        WATCH/APPROACH → IN_BAND · edge FORCE → TRIGGERED · ABORT.
         **발주 0**(이 패스는 상태·관측만 쓴다). 단 "shadow 전용"은 아니다 — observe·order 두 루프가
         같은 ``ScenarioQueueReloader.advance`` 를 통해 이것을 돌리고(``ENTRY_BAND_ADVANCE_ENABLED``
         기본 True), 이 패스의 ABORT 는 레코드를 evict 해 order_loop 의 진입 후보 모집단에서 지우며
         TRIGGERED 는 ``demote_immediate_for_retest`` 의 강등 해제 신호로 소비된다(구 "live-inert"
         주석은 사실이 아니어서 2026-09-05 정정).
 
-        EB-3: ``wait_enabled=True`` → WaitBetter 가중합.
+        EB-3 WaitBetter(구간 안 대기/느슨 체결)는 Rust ``stock_strategy::wait_better`` 로 이관되고
+        Python 경로는 STR-25 (C)에서 삭제됐다 — 구간 안은 대기만 한다.
         EB-4: ``use_scenario_invalidation=True`` → ``evaluate_scenario_invalidation`` 배선
         (invalidation_fn 우선). ``use_entry_gate_profile=True`` → playbook EntryGateProfile 로
-        force_at_edge·wait_policy 해석(wait_family_fn 오버라이드 가능).
+        force_at_edge 해석.
 
         DK-18 S2-①: ``transition_sink`` 를 주면 이 패스가 낸 전이 전체를
         :class:`BandTransitionRecord`(사유·마크·좌표·쿨다운)로 만들어 **락 밖에서 1회** 넘긴다 —
@@ -1901,61 +1899,15 @@ class ScenarioQueueStore:
                         ))
                     changed = True
                     continue  # terminal evict
-                wait_features = None
-                wait_policy = None
                 edge = force_at_edge
-                gate = None
                 if use_entry_gate_profile:
                     from stockbot.strategies.entry_gate import resolve_entry_gate
 
-                    gate = resolve_entry_gate(playbook=rec.playbook, style=rec.style)
-                    edge = gate.force_at_edge
-                # EB-7: WaitBetter 피처/정책
-                # - policy: IN_BAND 에서만 (WAIT vs LOOSE 판정)
-                # - features_fn: WATCH/APPROACH 도 호출 → rvol_peak·entered_at 세션 추적
-                #   (반환 dict 는 IN_BAND 에서만 소비; 그 전은 reloader 상태 사이드이펙트)
-                if wait_enabled and rec.state is ScenarioState.IN_BAND:
-                    if use_entry_gate_profile and gate is not None:
-                        wait_policy = gate.wait_policy()
-                        if wait_family_fn is not None:
-                            from stockbot.entry.wait_better import policy_for_family
-
-                            try:
-                                fam = wait_family_fn(rec)
-                            except Exception:
-                                fam = None
-                            if fam is not None:
-                                wait_policy = policy_for_family(fam)
-                                if not gate.wait_better_enabled:
-                                    from dataclasses import replace as _rep
-
-                                    wait_policy = _rep(wait_policy, enabled=False)
-                    else:
-                        from stockbot.entry.wait_better import policy_for_family
-
-                        fam = None
-                        if wait_family_fn is not None:
-                            try:
-                                fam = wait_family_fn(rec)
-                            except Exception:
-                                fam = None
-                        wait_policy = policy_for_family(fam)
-                    if wait_features_fn is not None:
-                        try:
-                            wait_features = wait_features_fn(rec)
-                        except Exception:
-                            wait_features = None
-                elif wait_enabled and wait_features_fn is not None and rec.state in (
-                    ScenarioState.WATCH, ScenarioState.APPROACH,
-                ):
-                    with contextlib.suppress(Exception):
-                        wait_features_fn(rec)  # peak/entered_at only
+                    edge = resolve_entry_gate(playbook=rec.playbook, style=rec.style).force_at_edge
                 new_state, reason = _band_advance(
                     rec, mark,
                     invalidation_hit=inv,
                     force_at_edge=edge,
-                    wait_features=wait_features,
-                    wait_policy=wait_policy,
                     phase_guard=guard,
                     watcher_params=watcher_params,
                 )
@@ -2644,8 +2596,6 @@ def _band_advance(
     *,
     invalidation_hit: bool = False,
     force_at_edge: bool = True,
-    wait_features: dict | None = None,
-    wait_policy: object | None = None,
     phase_guard: SetupPhaseGuard | None = None,
     watcher_params: object | None = None,
 ) -> tuple[ScenarioState | None, str | None]:
@@ -2680,8 +2630,6 @@ def _band_advance(
         plan_stop=rec.stop,
         invalidation_hit=invalidation_hit,
         force_at_edge=force_at_edge,
-        wait_features=wait_features,
-        wait_policy=wait_policy,
         phase_guard=guard,
         entry_zone=zone,
     )

@@ -1,4 +1,4 @@
-"""장중 미시구조 enrichment (분봉 ORB/VWAP·체결강도·호가 OBI) → SpecialistVote 태그.
+"""장중 미시구조 enrichment (분봉 ORB/VWAP·체결강도) → SpecialistVote 태그.
 
 signal_enrichment 패키지 분할(2026-06-14): god-file → 도메인 서브모듈. 동작·API 불변.
 """
@@ -15,12 +15,6 @@ from stockbot.shared.contracts.scanner_models import SpecialistVote
 from stockbot.strategies.signals.flow_signals.execution_strength import (
     ExecutionStrengthParams,
     compute_execution_strength,
-)
-from stockbot.strategies.signals.flow_signals.order_book_imbalance import (
-    ObiParams,
-    ObiSignal,
-    OrderBookSnapshot,
-    compute_obi,
 )
 from stockbot.strategies.signals.specialists.intraday_signals import (
     IntradayParams,
@@ -61,6 +55,9 @@ TAG_EXEC_STRONG_BUY = "EXEC_STRONG_BUY"
 TAG_EXEC_STRONG_SELL = "EXEC_STRONG_SELL"
 
 
+# 호가 OBI 태그 어휘 — 생산자(구 스캔 ``enrich_obi`` + ``order_book_imbalance.compute_obi``)는 STR-25 (C)
+# (2026-10-03)에서 삭제됐다. 정본 = Rust ``stock_data::order_book``(+ 수집기 ``quotes.v2`` 상위 5단 잔량 합).
+# 어휘는 구 후보 파일·원장의 ``engine_votes`` 를 측정 등록부(``signal_unit_registry``)가 읽으므로 남긴다.
 TAG_OBI_BID_HEAVY = "OBI_BID_HEAVY"
 
 
@@ -352,64 +349,3 @@ def enrich_intraday(
     if mv is not None:
         out.append(mv)
     return out
-
-
-@runtime_checkable
-class OrderBookProvider(Protocol):
-    """종목별 당일 호가 잔량 스냅샷(OrderBookSnapshot) seam. 라이브=KisOrderBookProvider('J' 호가).
-
-    capabilities는 ScanProfile 게이팅용(order_book advertise). get_order_book은 한 시점의 상위
-    호가 잔량(bid/ask sizes)을 반환 — 단일 스냅샷(분봉처럼 시계열 페이지네이션 없음). 조회불가/
-    손상/transient 실패는 None(OBI는 soft 태그라 fail-soft, 한 종목 실패가 스캔 중단 안 함)."""
-
-    name: str
-    capabilities: frozenset[str]
-
-    def get_order_book(self, symbol: str) -> OrderBookSnapshot | None:
-        ...
-
-
-def obi_vote(signal: ObiSignal | None) -> SpecialistVote | None:
-    """OBI 신호 → SpecialistVote 태그. bid-heavy→OBI_BID_HEAVY, ask-heavy→OBI_ASK_HEAVY,
-    중립(|OBI|<threshold)/None → None(omit, data-honest). family_scores 비움 = 랭킹 무영향
-    (가중 배선은 prior-first로 예정). bid-heavy·ask-heavy는 상호배타(단일 OBI 부호라 동시 불가, compute_obi
-    임계 보장)."""
-    if signal is None:
-        return None
-    votes: list[str] = []
-    if signal.is_bid_heavy:
-        votes.append(TAG_OBI_BID_HEAVY)
-    if signal.is_ask_heavy:
-        votes.append(TAG_OBI_ASK_HEAVY)
-    if not votes:
-        return None
-    return SpecialistVote(
-        engine_name="order_book_imbalance",
-        family_scores={},
-        votes=votes,
-        key_levels={},
-        activation_conditions=[],
-        risk_flags=[],
-        allowed_playbooks=[],
-    )
-
-
-def enrich_obi(
-    symbol: str,
-    *,
-    order_book_provider: OrderBookProvider | None = None,
-    params: ObiParams | None = None,
-) -> list[SpecialistVote]:
-    """scout 통과 종목 1개에 호가 큐 임밸런스(OBI) soft 태그를 부착.
-
-    provider 미주입 → omit(data-honest). 스냅샷 None(조회불가/손상)/중립 → omit. family_scores
-    비어 랭킹 무영향. 호출은 scout 통과분(상위)에만 = universe 규모 호가 fetch 회피(per-symbol
-    1콜, enrich_intraday와 동형 — 단 OBI는 페이지네이션 없는 단일 스냅샷이라 더 가볍다).
-    """
-    if order_book_provider is None:
-        return []
-    snapshot = order_book_provider.get_order_book(symbol)  # 1콜만(fetch 1회)
-    if snapshot is None:
-        return []
-    v = obi_vote(compute_obi(snapshot, params))
-    return [v] if v is not None else []

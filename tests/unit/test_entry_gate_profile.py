@@ -37,7 +37,7 @@ def test_breakout_specs_open_upside():
 
 def test_pullback_family_is_fixed_target():
     # STR-3(2026-09-15): RECLAIM 아키타입 셋업(S02)이 삭제돼 playbook→GATE_RECLAIM 경로는
-    # 없어졌다(프로파일 자체는 wait_family 문자열 매퍼에 남는다 — 구 원장 라벨 판독용).
+    # 없어졌다(GATE_RECLAIM 프로파일 자체는 남는다; 구 wait_family 문자열 매퍼는 WaitBetter 이관(STR-25 (C))과 함께 삭제).
     for pb in (
         "SWING_PULLBACK_BUY",
         "VALUE_PULLBACK_BUY",

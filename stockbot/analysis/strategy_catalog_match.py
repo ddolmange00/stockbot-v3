@@ -201,11 +201,6 @@ CONCEPTS: tuple[Concept, ...] = (
         ("모멘텀 추격", "추격 매수", "급등 추격", "momentum chase"),
         ("intraday_signals",),
     ),
-    Concept(
-        "order_book", "호가·체결 미시구조",
-        ("호가", "매수벽", "체결강도", "order book", "imbalance"),
-        ("order_book_imbalance",),
-    ),
 )
 
 

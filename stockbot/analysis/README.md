@@ -12,15 +12,15 @@ LLM 해석(세션 브리핑·전망 해설·공시/뉴스 다이제스트)을 �
 - 출력: `CompanyAnalysis`·`ChartSeries` 정본(분석 lake), 세션 브리핑·전망 해설·해석 브리핑, 데스크 수집 원천
 - 소비자: `scripts/ops/data_jobs/*`(company_analysis·analysis_requests·analysis_universe·market_brief·outlook_summaries·desk_sections 등) · `scripts/analyze_stock.py` · Rust 데스크(파일·lake 직독)
 
-## 모듈 (52)
+## 모듈 (50)
 
 - **분석 정본·요청 (11)**: `produce_company_analysis.py`(섹션 조립 진입점), `build_company_analysis.py`, `company_analysis_store.py`(`CompanyAnalysisStore` — 분석 lake `analysis_deep.v1`, revision 누적), `analyze_symbol_jobs.py`(`submit_analyze_symbol` — 요청·영수증), `daily_analysis_basis.py`, `daily_history_reuse.py`, `refill_company_technicals.py`·`restore_sec_dimension_contexts.py`(정본 보정 자식 revision), `universe_inputs.py`(전 종목 1단 분석 입력), `horizon_scoring.py`, `metric_evaluations.py`
 - **리서치 축 (6)**: `company_macro_context.py`, `company_candidate_review.py`, `business_comparison.py`, `financial_comparison.py`, `macro_economic_reading.py`, `macro_labor_context.py`
 - **차트 (2)**: `build_chart_series.py`, `chart_series_store.py` (시세 폴 루프 `quote_poll.py` 는 STR-25 S3 에서 삭제 — 현재가는 Rust `stock-stream` `quotes.v1`, 미장 표시 세션 판정은 `markets/us/calendar/us_session.expected_us_display_session`)
 - **공시·리포트·지식 (11)**: `filing_digest.py`(`produce_filing_digest`), `filing_intelligence.py`(`build_filing_findings`·`deterministic_filing_gate`), `broker_report_intake.py`(PDF 인박스 — 네트워크 0), `discover_broker_reports.py`, `news_analysis_loaders.py`, `knowledge_base.py`(`register_knowledge`·`search_knowledge`), `knowledge_index.py`(임베딩 하이브리드 랭크), `knowledge_history.py`, `knowledge_publication.py`, `analysis_artifact_history.py`, `strategy_extraction.py`·`strategy_catalog_match.py`(추출 후보 ↔ 카탈로그 키 대조, 구 `strategies/catalog_match.py`)
-- **브리핑·매크로·해석 (10)**: `session_brief.py`·`session_brief_inputs.py`(세션 브리핑 `session_brief.v1`), `outlook_summary.py`(전망 해설), `interpretation_brief.py`, `macro_interpretation.py`, `us_market_brief.py`, `us_research_bundle.py`, `refresh_desk_market_data.py`(데스크 시장 데이터 축 새로고침), `external_context_policy.py`, `llm_runtime.py`·`llm_prompt_budget.py`(로컬 LLM 런타임·토큰 예산)
+- **브리핑·매크로·해석 (9)**: `session_brief.py`·`session_brief_inputs.py`(세션 브리핑 `session_brief.v1`), `outlook_summary.py`(전망 해설), `interpretation_brief.py`, `macro_interpretation.py`, `us_market_brief.py`, `us_research_bundle.py`, `refresh_desk_market_data.py`(데스크 시장 데이터 축 새로고침), `llm_runtime.py`·`llm_prompt_budget.py`(로컬 LLM 런타임·토큰 예산)
 - **데스크 원천 (3)**: `desk_source_health_store.py`, `holding_events.py`(STR-9 수집 축 — KR 보유 종목 KIS 상태만 수집, 보유×이벤트 결합은 Rust `/api/v1/runtime/holding-events`), `linked_ideas.py`
-- **요청 트리거·판단 특징 (2)**: `core_screen_analysis_trigger.py`(`plan_analysis_triggers`), `decision_feature_bundle.py` (구 러너용 후보 지명·시나리오 평가 요청·Shadow 평가 준비 `nominate_candidate`·`evaluate_scenarios_jobs`·`prepare_shadow_evaluations` 는 소비자가 사라져 STR-25 S3 에서 삭제)
+- **요청 트리거 (1)**: `core_screen_analysis_trigger.py`(`plan_analysis_triggers`) (외부 컨텍스트 판단 특징 `decision_feature_bundle.py`·정책 `external_context_policy.py` 는 Rust `stock_strategy::external_context` 로 이관·삭제(STR-25 (C)); 구 러너용 후보 지명·시나리오 평가 요청·Shadow 평가 준비 `nominate_candidate`·`evaluate_scenarios_jobs`·`prepare_shadow_evaluations` 는 소비자가 사라져 STR-25 S3 에서 삭제)
 - **외부 포지션·소유 구조 (5)**: `stock_whale_positions.py`, `tokenized_markets.py`, `public_figure_digest.py`, `public_figure_feed.py`, `public_figure_store.py`
 
 구 데스크(9101)·그 export 전용이던 분석 뷰 빌더·어드바이저(`analyze_symbol`·`analysis_context`·`company_decision_packet`·
@@ -64,7 +64,7 @@ LLM 해석(세션 브리핑·전망 해설·공시/뉴스 다이제스트)을 �
 
 ## 상태 파일 (`../shared/paths.py`)
 
-`analysis_lake_dir()` · `chart_series_dir()` · `analysis_jobs_dir()` · `scenario_evaluations_dir()`·`scenario_evaluation_jobs_dir()` · `broker_reports_dir()` + `inbox_reports_dir()`/`inbox_reports_processed_dir()` · `knowledge_dir()`·`knowledge_index_path()` · `strategy_proposals_dir()` · `external_context_policy_path()`
+`analysis_lake_dir()` · `chart_series_dir()` · `analysis_jobs_dir()` · `scenario_evaluations_dir()`·`scenario_evaluation_jobs_dir()` · `broker_reports_dir()` + `inbox_reports_dir()`/`inbox_reports_processed_dir()` · `knowledge_dir()`·`knowledge_index_path()` · `strategy_proposals_dir()`
 
 ## 테스트
 

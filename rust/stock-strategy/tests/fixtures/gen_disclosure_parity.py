@@ -11,7 +11,8 @@ re-implemented here:
 * ``classify_disclosure`` — stockbot/markets/kr/signals/dart_disclosure.py
   (default ``DartSeverityParams``: block -70, warn -40, max_age_days 90)
 * ``assess_recent_disclosures`` — the same module, with ``as_of``
-* ``evaluate_news_invalidation`` — stockbot/position/news_invalidation.py, with
+* ``evaluate_news_invalidation`` — the legacy stockbot/position/news_invalidation.py (deleted in
+  STR-25 (C); its verdict is frozen verbatim in ``news_invalidation_reference.py``), with
   the legacy default exit list (nine categories) and with the seven of
   ``STRATEGY.md`` §7-1 ⑤ (``malaise_categories`` narrowed, everything else
   default)
@@ -31,15 +32,17 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
 sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(HERE))
+
+from news_invalidation_reference import (  # noqa: E402
+    NewsInvalidationParams,
+    evaluate_news_invalidation,
+)
 
 from stockbot.markets.kr.signals.dart_disclosure import (  # noqa: E402
     DisclosureRecord,
     assess_recent_disclosures,
     classify_disclosure,
-)
-from stockbot.position.news_invalidation import (  # noqa: E402
-    NewsInvalidationParams,
-    evaluate_news_invalidation,
 )
 
 TITLES = HERE / "disclosure_parity_titles.json"

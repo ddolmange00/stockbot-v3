@@ -28,6 +28,8 @@
 
 ## 3. 밴드·사다리·등급
 
+EB-3 WaitBetter(구간 안 대기/느슨 체결 가중합, 구 `wait_better.py`)는 Rust `stock_strategy::wait_better` 로 이관되고 STR-25 (C)(2026-10-03)에서 삭제됐다 — 레거시 밴드 판정(`band_advance`·`scenario_queue.advance_band`)은 구간 안에서 대기만 한다. 외부 컨텍스트 진입/청산 판정(구 `entry_decider.decide_external_context_entry`)도 Rust `stock_strategy::external_context` 로 이관·삭제.
+
 | 파일 | 진입점 | 소비자 |
 |---|---|---|
 | `band_advance.py` | `decide_band_advance()`·`evaluate_setup_phase_guard()`·`resolve_entry_zone()` | `scenario` |
@@ -35,7 +37,6 @@
 | `tranche_plan.py` | `build_tranche_plan()`·`TranchePlan`·`solve_ladder_base()`·`plan_reap_targets()` | `scenario`·`app` |
 | `loose_entry.py` | `decide_loose_entry()`·`build_entry_geometry()`·`build_loose_tranche_plan()` | `app.runtime` |
 | `retest.py` | `break_observed()`·`retest_confirmed()`·`break_failed()` | `app`·`scenario` |
-| `wait_better.py` | `evaluate_wait_better()`·`policy_for_family()` | entry·strategies·scenario |
 | `conviction.py` | `grade_entry()`(**6축** → A/B/C + 리스크 배수) | app·analysis·learning |
 
 ## 4. 결정·조립
@@ -48,7 +49,7 @@
 
 - **주문 능력 0**: 이 패키지는 브로커 클라이언트를 만들지도 부르지도 않는다. 발주는 `stockbot/execution` 한 곳.
 - **리스크 초크포인트 우선**: `EntryDecider` 는 이미 판정된 `RiskResult` 를 입력으로 받는다. hard block 을 자체 판단으로 우회하지 않는다.
-- **순수 판정 층**: `band_advance`·`entry_band`·`tranche_plan`·`wait_better`·`retest` 는 I/O 없는 순수 함수(docstring `pure / trade-inert`).
+- **순수 판정 층**: `band_advance`·`entry_band`·`tranche_plan`·`retest` 는 I/O 없는 순수 함수(docstring `pure / trade-inert`).
 - **경로 비의존**: `stockbot.shared.paths` 를 import 하지 않는다 — 파일 경로는 전부 호출자(`app`)가 주입한다.
 - **US 규약**: 미장 전용 판정은 `us_*` 접두 모듈에 두고 KR 모듈과 섞지 않는다.
 - `EntryDecision.action` = ENTER_NOW / ENTER_SMALL / ENTER_LIMIT_PULLBACK / WATCH_TRIGGER / QUEUE_PULLBACK / REJECT / BLOCK.
@@ -71,7 +72,7 @@
 
 ## 7. 테스트
 
-`tests/unit/` — `test_activation_engine.py`·`test_activation_conditions.py`·`test_activation_policy.py`·`test_watcher.py`·`test_entry_confirm.py`·`test_entry_decider.py`·`test_entry_band.py`·`test_band_advance.py`·`test_tranche_plan.py`·`test_loose_entry.py`·`test_retest.py`·`test_wait_better.py`·`test_wait_features.py`·`test_conviction.py`·`test_entry_authority_firewall.py`.
+`tests/unit/` — `test_activation_engine.py`·`test_activation_conditions.py`·`test_activation_policy.py`·`test_watcher.py`·`test_entry_confirm.py`·`test_entry_decider.py`·`test_entry_band.py`·`test_band_advance.py`·`test_tranche_plan.py`·`test_loose_entry.py`·`test_retest.py`·`test_wait_features.py`·`test_conviction.py`·`test_entry_authority_firewall.py`.
 
 ## 8. 알려진 한계 (코드 주석에서 확인된 것만)
 

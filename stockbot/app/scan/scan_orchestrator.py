@@ -134,7 +134,6 @@ from stockbot.strategies.signals.enrich import (
     IntradayBarsProvider,
     MarketBreadthProvider,
     NewsVelocityProvider,
-    OrderBookProvider,
     ResidualMomentumProvider,
     RsRatingProvider,
     SectorRsProvider,
@@ -312,7 +311,6 @@ def run_scan(
     news_now: datetime | None = None,
     intraday_provider: IntradayBarsProvider | None = None,
     intraday_top_n: int | None = None,
-    order_book_provider: OrderBookProvider | None = None,
     sector_rs_provider: SectorRsProvider | None = None,
     rs_rating_provider: RsRatingProvider | None = None,
     fundamentals_provider: FundamentalsProvider | None = None,
@@ -365,11 +363,8 @@ def run_scan(
     engine_votes로 부착(family_scores 비움 → 랭킹 무영향). INTRADAY_HOT profile에서
     KIS 분봉 provider 주입(scan_runner). 미주입 시 omit(behavior 불변).
 
-    order_book_provider("OFI" gate, T4/AB-0002): 주입 시 scout 통과분에 호가 큐 임밸런스(OBI) soft
-    태그를 engine_votes로 부착(family_scores 비움 → 랭킹 무영향). INTRADAY_HOT
-    profile에서 KIS 호가 provider 주입(scan_runner) — intraday 미시구조라 장전/장후엔 무의미.
-    per-symbol 1콜(단일 스냅샷, 분봉 페이지네이션 없음) → intraday와 같은 top-N cap을 공유. 미주입
-    시 omit(behavior 불변).
+    (호가 OBI enrich ``order_book_provider`` 는 STR-25 (C)에서 삭제 — 정본 = Rust
+    ``stock_data::order_book``.)
 
     breadth_build(W6-e, ``CachedBreadthBuild``): 보드별 시장 내부지표 조립 결과를 **명시 주입**
     하는 seam. 미주입이면 같은 프로세스의 폴백 데몬이 이미 만들어 둔 warm build 를 집는다
@@ -500,15 +495,13 @@ def run_scan(
     # drop a written candidate's enrichment. Note the WRITER may backfill past quarantined
     # candidates (written set can reach rank > top_n), so the caller passes intraday_top_n with a
     # margin above writer top_n to cover that (scan_runner._INTRADAY_FETCH_MARGIN).
-    # Both the minute-bar fetch and the order-book snapshot are per-symbol KIS calls, so the same
-    # top-N cap gates both (the order book is 1 call/symbol — cheaper than minute pagination — but
-    # still skips the long quota-reject tail). One cap set covers both intraday families.
+    # The minute-bar fetch is a per-symbol KIS call, so the top-N cap gates it (and the other
+    # per-symbol enrichers below).
     intraday_symbols: set[str] | None = None
     if (
         intraday_provider is not None
         or supply_provider is not None
         or short_provider is not None
-        or order_book_provider is not None
         or broker_provider is not None
         or foreign_member_provider is not None
     ) and (intraday_top_n is not None):
@@ -590,7 +583,6 @@ def run_scan(
                     short=short_provider,
                     news=news_for_enrich,
                     intraday=intraday_provider,
-                    order_book=order_book_provider,
                     broker=broker_provider,
                     foreign_member=foreign_member_provider,
                     sector_rs=sector_rs_provider,

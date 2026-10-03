@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from stockbot.entry.wait_better import FAMILY_OPEN, FAMILY_RECLAIM, FAMILY_SUPPORT
 from stockbot.scenario.invalidation import (
     evaluate_scenario_invalidation,
 )
@@ -21,7 +20,6 @@ from stockbot.shared.contracts.candidate_schema import (
 from stockbot.strategies.entry_gate import (
     GATE_FIXED_TARGET,
     GATE_OPEN_UPSIDE,
-    GATE_RECLAIM,
     GATE_SCALP,
     resolve_entry_gate,
 )
@@ -59,13 +57,10 @@ def _rec(**over) -> ScenarioRecord:
 
 
 # ── EntryGateProfile family 차등 (≥3) ─────────────────────────────────────────
-def test_three_family_profiles_differ_on_wait_and_band():
+def test_three_family_profiles_differ_on_band():
     open_g = GATE_OPEN_UPSIDE
     support_g = GATE_FIXED_TARGET
     scalp_g = GATE_SCALP
-    assert open_g.wait_family == FAMILY_OPEN
-    assert support_g.wait_family == FAMILY_SUPPORT
-    assert scalp_g.wait_better_enabled is False
     assert open_g.band_atr_frac > 0.0
     assert support_g.band_atr_frac > open_g.band_atr_frac
     assert scalp_g.band_atr_frac == 0.0
@@ -73,27 +68,10 @@ def test_three_family_profiles_differ_on_wait_and_band():
     assert open_g.force_at_edge is True
 
 
-def test_reclaim_wait_family_maps_to_reclaim_gate():
-    """STR-3(2026-09-15): RECLAIM 셋업(S02)은 삭제됐다 — playbook 경로는 사라졌고, 구 원장·
-    템플릿 family 문자열로 들어오는 판독 경로만 남는다(그 매퍼가 여전히 RECLAIM 프로파일을 준다)."""
-    from stockbot.strategies.entry_gate import profile_for_wait_family
-
-    g = profile_for_wait_family(FAMILY_RECLAIM)
-    assert g == GATE_RECLAIM
-    assert g.wait_family == FAMILY_RECLAIM
-    assert g.enforce_min_rr is True
-
-
 def test_breakout_still_open_upside_with_eb4_fields():
     g = resolve_entry_gate(playbook="SWING_BREAKOUT")
     assert g == GATE_OPEN_UPSIDE
-    assert g.wait_better_enabled is True
     assert g.enforce_min_rr is False
-
-
-def test_wait_policy_respects_enabled_flag():
-    assert GATE_OPEN_UPSIDE.wait_policy().enabled is True
-    assert GATE_SCALP.wait_policy().enabled is False
 
 
 # ── scenario invalidation evaluator ───────────────────────────────────────────
@@ -154,18 +132,14 @@ def test_advance_band_token_invalidation_above_stop(tmp_path):
 
 def test_advance_band_entry_gate_profile_force_and_wait(tmp_path):
     store = ScenarioQueueStore(tmp_path / "q.json")
-    # pullback playbook → GATE_FIXED_TARGET wait_family SUPPORT
+    # pullback playbook → GATE_FIXED_TARGET; inside the band the legacy FSM only waits (the EB-3
+    # WaitBetter loose fill moved to Rust stock_strategy::wait_better, STR-25 (C)).
     store.enqueue(_rec(playbook="SWING_PULLBACK_BUY"), now=_NOW)
     store.advance_band(lambda _s: 97.0, now=_NOW)
-    # wait with features that trigger wait_better
-    from stockbot.entry.wait_better import WB_LEVEL_GAP
-
     trs = store.advance_band(
         lambda _s: 97.0,
         now=_NOW + timedelta(seconds=1),
-        wait_enabled=True,
         use_entry_gate_profile=True,
-        wait_features_fn=lambda _r: {WB_LEVEL_GAP: 1.0},
     )
     assert trs == []
     assert store.active_records()[0].state is ScenarioState.IN_BAND

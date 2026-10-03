@@ -646,7 +646,7 @@ class ManageContext:
     # 공급계약+20/무상증자+10). exit_forecast 가 catalyst_bias(≥0 only·ADD 쪽으로만)로 소비 —
     # thesis_invalidation(≤0)의 양성 거울. **decider fetch 0**: caller(shadow/order/observe 관리 패스)가
     # 이미 폴링한 NewsDisclosureMonitor.check() 결과를 넘긴다(추가 콜 0). None=미배선/호재 없음 → 무기여
-    # (byte-identical). 음성 공시(worst)는 별경로 news_invalidation 이 소비 — 여긴 호재만.
+    # (byte-identical). 음성 공시(worst)는 별경로(악재 공시 청산 = Rust stock-strategy disclosure) — 여긴 호재만.
     positive_catalyst_severity: float | None = None
     # 슬라이스 A(2026-07-18·상황인지 컨텍스트): 종목 섹터의 **상대 RS 강도** 정규화값 ∈ [-1,1]
     # (강섹터 +1·약섹터 -1·중앙 0). exit_forecast 가 sector_bias(±·eff 만·action_ok 불변)로 소비 —

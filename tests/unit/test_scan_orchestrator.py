@@ -975,57 +975,6 @@ def test_plan_projection_does_not_change_entry_sizer_result(tmp_path: Path):
     assert after == before
 
 
-# -- order-book imbalance (OBI) provider threading ("OFI" gate, T4/AB-0002) -------
-
-class _FakeOrderBookProvider:
-    """OrderBookProvider seam 구현(테스트용). symbol→호가 잔량 스냅샷."""
-
-    name = "fake_order_book"
-    capabilities = frozenset({"order_book"})
-
-    def __init__(self, snapshots_by_symbol) -> None:
-        self._s = snapshots_by_symbol
-
-    def get_order_book(self, symbol: str):
-        return self._s.get(symbol)
-
-
-def _bid_heavy_snapshot():
-    from stockbot.strategies.signals.flow_signals.order_book_imbalance import OrderBookSnapshot
-    return OrderBookSnapshot(bid_sizes=[100, 90, 80, 70, 60], ask_sizes=[10, 9, 8, 7, 6])
-
-
-def test_order_book_provider_threads_obi_tag_to_candidate(tmp_path: Path):
-    """order_book_provider 주입 → scout 통과분에 OBI_BID_HEAVY 태그 부착(engine_votes)."""
-    provider = FakeProvider({"005930": _bar("005930")})
-    ob = _FakeOrderBookProvider({"005930": _bid_heavy_snapshot()})
-    rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path,
-                   order_book_provider=ob)
-    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
-    assert "OBI_BID_HEAVY" in votes
-
-
-def test_no_order_book_provider_omits_obi_tags(tmp_path: Path):
-    """provider 미주입 → OBI_ 태그 없음(data-honest omit, behavior 불변)."""
-    provider = FakeProvider({"005930": _bar("005930")})
-    rep = run_scan(provider, "KR", "INTRADAY", TDATE, tmp_path)
-    votes = read_json(rep.path)["candidates"][0]["engine_votes"]
-    assert not any(v.startswith("OBI_") for v in votes)
-
-
-def test_order_book_enrichment_does_not_change_rank_score(tmp_path: Path):
-    """OBI 태그는 family_scores 비움 → context_score(랭킹) 불변."""
-    bars = {"005930": _bar("005930")}
-    rep0 = run_scan(FakeProvider(dict(bars)), "KR", "INTRADAY", TDATE, tmp_path / "a")
-    ob = _FakeOrderBookProvider({"005930": _bid_heavy_snapshot()})
-    rep1 = run_scan(FakeProvider(dict(bars)), "KR", "INTRADAY", TDATE, tmp_path / "b",
-                    order_book_provider=ob)
-    c0 = read_json(rep0.path)["candidates"][0]
-    c1 = read_json(rep1.path)["candidates"][0]
-    assert c0["context_score"] == c1["context_score"]
-    assert "OBI_BID_HEAVY" in c1["engine_votes"]  # tag attached, ranking unchanged
-
-
 class _FakeFundamentalsProvider:
     """FundamentalsProvider seam 구현(테스트용). symbol→KIS 재무 묶음."""
 

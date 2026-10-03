@@ -12,7 +12,6 @@ from stockbot.entry.band_advance import (
     mark_in_entry_zone,
     resolve_entry_zone,
 )
-from stockbot.entry.wait_better import WaitBetterPolicy
 from stockbot.scenario.scenario_queue import (
     Archetype,
     ScenarioQueueStore,
@@ -28,8 +27,6 @@ from stockbot.shared.contracts.candidate_schema import (
 
 _NOW = datetime(2026, 7, 15, 1, 0, 0, tzinfo=UTC)
 S = ScenarioState
-#: 지표 전무(전 축 결측 = score 0) → thr 0.5 미만 → 항상 loose_fill (EB-3 규약).
-_LOOSE_ALWAYS = WaitBetterPolicy(family="X", signal_ids=(), weights=(), thr=0.5)
 
 
 def _view(symbol: str = "005930") -> CandidateItem:
@@ -333,7 +330,6 @@ def test_s10a_breakout_never_triggers_below_its_trigger_level(tmp_path):
             lambda _s, m=mark: m,
             now=_NOW + timedelta(seconds=i + 1),
             use_scenario_invalidation=True,
-            wait_enabled=True,
             use_entry_gate_profile=True,
         )
     # 구 기하에서는 [enter_band, loose_fill, invalidation] 3전이가 났다.
@@ -346,37 +342,22 @@ def test_s10a_breakout_never_triggers_below_its_trigger_level(tmp_path):
 
 
 def test_s10a_breakout_enters_band_only_at_or_above_trigger(tmp_path):
-    """트리거 상회 = 진입 구간 도달. chase cap(3%) 안에서 loose_fill 로 TRIGGERED."""
+    """트리거 상회 = 진입 구간 도달. chase cap(3%) 안은 대기 — EB-3 느슨 체결(loose_fill)은
+    WaitBetter 와 함께 Rust ``stock_strategy::wait_better`` 로 이관됐다(STR-25 (C))."""
     store = _s10a_store(tmp_path)
     store.enqueue(_s10a_rec(), now=_NOW)
     trs = store.advance_band(
         lambda _s: _S10A_ENTRY1, now=_NOW + timedelta(seconds=1),
-        use_scenario_invalidation=True, wait_enabled=True, use_entry_gate_profile=True,
+        use_scenario_invalidation=True, use_entry_gate_profile=True,
     )
     assert [(t.to_state, t.reason) for t in trs] == [(S.IN_BAND, "enter_band")]
     trs2 = store.advance_band(
         lambda _s: _S10A_ENTRY1 * 1.01, now=_NOW + timedelta(seconds=2),
-        use_scenario_invalidation=True, wait_enabled=True, use_entry_gate_profile=True,
+        use_scenario_invalidation=True, use_entry_gate_profile=True,
     )
-    assert [(t.to_state, t.reason) for t in trs2] == [(S.TRIGGERED, "loose_fill")]
+    assert trs2 == []
     (rec,) = store.active_records()
-    assert rec.first_touch_at == (_NOW + timedelta(seconds=2)).isoformat()
-
-
-def test_s10a_loose_fill_below_trigger_is_impossible_for_upward_setups(tmp_path):
-    """EB-3 증명: 기하가 고쳐지면 레벨 아래 ``loose_fill`` 발화가 구조적으로 0."""
-    for archetype in (Archetype.BREAKOUT, Archetype.RECLAIM):
-        store = _s10a_store(tmp_path / archetype.value)
-        store.enqueue(_s10a_rec(archetype), now=_NOW)
-        fired = []
-        # 스톱 바로 위 ~ 트리거 바로 아래를 촘촘히 훑는다(구 기하에선 전 구간이 "진입 구간").
-        for i in range(40):
-            mark = _S10A_STOP + (i + 1) * (_S10A_ENTRY1 - _S10A_STOP) / 41.0
-            fired += store.advance_band(
-                lambda _s, m=mark: m, now=_NOW + timedelta(seconds=i + 1),
-                wait_enabled=True, use_entry_gate_profile=True,
-            )
-        assert fired == [], f"{archetype.value}: {fired}"
+    assert rec.state is S.IN_BAND
 
 
 def test_s10a_upward_force_is_capped_at_the_chase_band(tmp_path):
@@ -384,7 +365,7 @@ def test_s10a_upward_force_is_capped_at_the_chase_band(tmp_path):
     store = _s10a_store(tmp_path)
     store.enqueue(_s10a_rec(), now=_NOW)
     store.advance_band(lambda _s: _S10A_ENTRY1, now=_NOW + timedelta(seconds=1))
-    # cap 안(+1%)에서는 FORCE 가 아니다(wait_policy 미주입 → NONE 유지).
+    # cap 안(+1%)에서는 FORCE 가 아니다(구간 안 = 대기).
     assert store.advance_band(
         lambda _s: _S10A_ENTRY1 * 1.01, now=_NOW + timedelta(seconds=2)
     ) == []
@@ -488,10 +469,11 @@ def test_s10a_legacy_geometry_still_reproduces_the_self_contradiction():
     assert (a1, r1) == (BandAction.ENTER_BAND, "enter_band")  # 6,410 = 트리거 아래인데 밴드 진입
     in_band = evaluate_setup_phase_guard(archetype="breakout", current_state="IN_BAND")
     a2, r2 = decide_band_advance(
-        current_state="IN_BAND", mark=_S10A_MARKS[1], phase_guard=in_band,
-        wait_policy=_LOOSE_ALWAYS, **coords,
+        current_state="IN_BAND", mark=_S10A_MARKS[1], phase_guard=in_band, **coords,
     )
-    assert (a2, r2) == (BandAction.LOOSE_FILL, "loose_fill")  # 6,360 = 2.6% 아래에서 격발
+    # 6,360(2.6% 아래)의 구 LOOSE_FILL 격발은 WaitBetter 이관(STR-25 (C))으로 레거시 판정에서
+    # 사라졌다 — 구간 안은 대기다. 밴드 진입(①)과 post-touch 무효화(③)의 모순은 그대로 남는다.
+    assert (a2, r2) == (BandAction.NONE, None)
     # 같은 마크가 TRIGGERED(post-touch) 에서는 즉시 무효 — 진입 조건과 무효 조건이 겹친다.
     post = evaluate_setup_phase_guard(archetype="breakout", current_state="TRIGGERED")
     report = evaluate_invalidation(

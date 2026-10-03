@@ -24,11 +24,12 @@
 
 ## 3. 재판정·선제 청산
 
+악재 공시 즉시 청산(구 `news_invalidation.py`)은 Rust `stock-strategy` `disclosure::exit_trigger`(STR-26)가 소유한다 — Python 원본은 STR-25 (C)에서 삭제.
+
 | 파일 | 진입점 | 역할 |
 |---|---|---|
 | `exit_forecast.py` | `compute_exit_forecast()`·`ForecastLean`·`ExitForecastParams` | 다요인 exit 성향(순수) |
 | `pattern_reeval.py` | `reeval_patterns()`·`PatternHit` | 보유 중 차트패턴 재판정 |
-| `news_invalidation.py` | `evaluate_news_invalidation()`·`NewsDisclosureMonitor` | 악재 공시 즉시 청산 트리거 |
 | `dynamic_manage.py` | `should_reverse_signal_exit()`·`modulate_tp_ladder()` | 역신호·동적 TP |
 | `conviction_modulate.py` | `modulate_levers()`·`structure_lo_raise_candidate()` | conviction 기반 승자측 레버 변조 |
 
@@ -60,7 +61,7 @@
 
 ## 6. 테스트
 
-`tests/unit/` — `test_position_manager.py`·`test_stop_manager.py`·`test_time_stop.py`·`test_trail_defer.py`·`test_exit_forecast.py`·`test_news_invalidation.py`·`test_rescenario.py`(`pattern_reeval`).
+`tests/unit/` — `test_position_manager.py`·`test_stop_manager.py`·`test_time_stop.py`·`test_trail_defer.py`·`test_exit_forecast.py`·`test_rescenario.py`(`pattern_reeval`).
 
 ## 7. 알려진 한계 (코드 주석에서 확인된 것만)
 

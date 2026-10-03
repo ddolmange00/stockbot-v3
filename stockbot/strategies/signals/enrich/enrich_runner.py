@@ -32,7 +32,6 @@ from stockbot.strategies.signals.enrich import (
     FundamentalsProvider,
     IntradayBarsProvider,
     NewsVelocityProvider,
-    OrderBookProvider,
     ResidualMomentumProvider,
     RsRatingProvider,
     SectorRsProvider,
@@ -46,7 +45,6 @@ from stockbot.strategies.signals.enrich import (
     enrich_fundamentals,
     enrich_intraday,
     enrich_news,
-    enrich_obi,
     enrich_rs_rating,
     enrich_sector,
     enrich_supply_short,
@@ -75,7 +73,6 @@ class EnrichContext:
     short: ShortInterestProvider | None = None
     news: NewsVelocityProvider | None = None
     intraday: IntradayBarsProvider | None = None
-    order_book: OrderBookProvider | None = None
     broker: BrokerFlowProvider | None = None
     foreign_member: ForeignMemberProvider | None = None
     sector_rs: SectorRsProvider | None = None
@@ -98,9 +95,6 @@ ENRICH_RUNNERS: tuple[tuple[str, bool, Callable[[EnrichContext], list[Specialist
         if (c.news is not None and c.news_now is not None) else [])),
     ("intraday_signals", True, lambda c: (
         enrich_intraday(c.symbol, intraday_provider=c.intraday) if c.intraday is not None else [])),
-    ("order_book_imbalance", True, lambda c: (
-        enrich_obi(c.symbol, order_book_provider=c.order_book)
-        if c.order_book is not None else [])),
     ("broker_flow", True, lambda c: (
         enrich_broker_flow(c.symbol, broker_provider=c.broker) if c.broker is not None else [])),
     ("foreign_member", True, lambda c: (

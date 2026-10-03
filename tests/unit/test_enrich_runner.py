@@ -24,7 +24,6 @@ _FN_TO_TOGGLE = {
     "enrich_supply_short": "supply_short",
     "enrich_news": "news_velocity",
     "enrich_intraday": "intraday_signals",
-    "enrich_obi": "order_book_imbalance",
     "enrich_broker_flow": "broker_flow",
     "enrich_foreign_member": "foreign_member",
     "enrich_sector": "sector_rs",
@@ -48,7 +47,7 @@ def _ctx(**over) -> EnrichContext:
     base = {
         "symbol": "005930", "trading_date": "20260605", "news_now": datetime(2026, 6, 5, 9, 0),
         "intraday_eligible": True, "supply": "P", "short": "P", "news": "P", "intraday": "P",
-        "order_book": "P", "broker": "P", "foreign_member": "P", "sector_rs": "P", "rs_rating": "P",
+        "broker": "P", "foreign_member": "P", "sector_rs": "P", "rs_rating": "P",
         "residual_momentum": "P", "dynamic_momentum": "P", "fundamentals": "P", "disclosure": "P",
         "credit": "P",
     }
@@ -60,7 +59,7 @@ def test_all_enabled_runs_every_enricher_in_table_order(monkeypatch) -> None:
     _patch_all(monkeypatch)
     votes: list = []
     run_enrichers(votes, _ctx(), None)
-    assert votes == _TABLE_ORDER  # all 12, in declared order
+    assert votes == _TABLE_ORDER  # all 11, in declared order
 
 
 def test_toggle_disables_named_enrichers(monkeypatch) -> None:
@@ -76,7 +75,6 @@ def test_expensive_provider_cap_gates_intraday_and_krx_families(monkeypatch) -> 
     assert capped == {
         "supply_short",
         "intraday_signals",
-        "order_book_imbalance",
         "broker_flow",
         "foreign_member",
     }

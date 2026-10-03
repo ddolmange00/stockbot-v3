@@ -325,11 +325,13 @@ _SCAN: tuple[DataAxis, ...] = (
     ),
     DataAxis(
         "scan.order_book_imbalance", STAGE_SCAN,
-        "stockbot.strategies.signals.flow_signals.order_book_imbalance:compute_obi",
+        None,
         ("stockbot.strategies.ranking.approach_router:classify_approach",),
         FRESH_TICK_SNAPSHOT, SOURCE_KIS, "KR",
         Evidence(EV_VOTE_PREFIX, ("OBI_",)),
-        "|OBI| 임계 초과(BID/ASK_HEAVY)만 태그 → 채움률 = 임밸런스 발생률.",
+        "|OBI| 임계 초과(BID/ASK_HEAVY)만 태그 → 채움률 = 임밸런스 발생률. 생산자(구 스캔 OBI enrich·"
+        "``compute_obi``)는 STR-25 (C)에서 삭제 — 정본 = Rust ``stock_data::order_book``(수집기 ``quotes.v2`` "
+        "상위 5단 잔량 합). 과거 후보의 ``OBI_*`` 태그만 남는다.",
     ),
     DataAxis(
         "scan.execution_strength", STAGE_SCAN,

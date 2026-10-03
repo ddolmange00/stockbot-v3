@@ -390,7 +390,6 @@ from stockbot.strategies.signals.enrich import (  # noqa: E402
     IntradayBarsProvider,
     MarketBreadthProvider,
     NewsVelocityProvider,
-    OrderBookProvider,
     ResidualMomentumProvider,
     RsRatingProvider,
     SectorRsProvider,
@@ -402,7 +401,7 @@ from stockbot.strategies.signals.enrich import (  # noqa: E402
 @_pytest.mark.parametrize("proto", [
     SupplyFlowProvider, ShortInterestProvider, NewsVelocityProvider, IntradayBarsProvider,
     SectorRsProvider, FundamentalsProvider, DisclosureProvider, RsRatingProvider,
-    OrderBookProvider, CreditBalanceProvider, BrokerFlowProvider, ForeignMemberProvider,
+    CreditBalanceProvider, BrokerFlowProvider, ForeignMemberProvider,
     ResidualMomentumProvider, DynamicMomentumProvider, MarketBreadthProvider,
 ])
 def test_provider_protocols_are_runtime_checkable(proto):

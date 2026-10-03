@@ -68,7 +68,7 @@
 - **specialists/adapters/ (5)** — `_helpers`, `breakout_volume`, `chart_patterns`, `cohort`, `reversion`: 디텍터를 엔진 레지스트리 규약으로 감싸는 `*_engine` 어댑터
 - **specialists/_util.py** — `bars_finite_valid`·`sma` 공용 헬퍼
 - **enrich/ (6)** — `enrich_runner.py`(`run_enrichers`) + `flow`, `fundamentals`, `intraday`, `momentum`, `news`: 상위 후보에만 붙이는 vote 층
-- **flow_signals/ (8)** — `supply_flow`(투자자 수급), `broker_flow`, `foreign_member_trend`, `credit_balance`, `short_interest`, `order_book_imbalance`, `execution_strength`, `close_strength`
+- **flow_signals/ (7)** — `supply_flow`(투자자 수급), `broker_flow`, `foreign_member_trend`, `credit_balance`, `short_interest`, `execution_strength`, `close_strength` (호가 OBI `order_book_imbalance` 는 Rust `stock_data::order_book` + 수집기 `quotes.v2` 깊이로 이관, STR-25 (C) 삭제)
 - **fundamentals/ (2)** — `piotroski.py`(F-Score), `sue_pead.py`(어닝 서프라이즈)
 - **factors/ (2)** — `rs_rating.py`(`compute_rs_ratings`), `factor_momentum.py`(재수출 셔틀 — 실체는 `../market_data/factor_momentum.py`)
 - **event/ (1)** — `news_velocity.py`(`compute_news_velocity`)

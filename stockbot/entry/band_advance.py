@@ -336,8 +336,6 @@ def decide_band_advance(
     plan_stop: float,
     invalidation_hit: bool = False,
     force_at_edge: bool = True,
-    wait_features: dict | None = None,
-    wait_policy: object | None = None,
     phase_guard: SetupPhaseGuard | None = None,
     entry_zone: EntryZone | None = None,
 ) -> tuple[BandAction, str | None]:
@@ -347,13 +345,13 @@ def decide_band_advance(
       1. invalidation_hit 또는 (국면 가드 통과한) mark ≤ plan_stop → ABORT (FORCE보다 앞)
       2. IN_BAND ∧ mark ≥ 구간 상한 ∧ force_at_edge → FORCE (WAIT 점수 무관 · D1 — 밴드 경유 후 이탈만)
       3. WATCH/APPROACH ∧ 구간 안(미 edge) → ENTER_BAND
-      4. IN_BAND ∧ 구간 안 ∧ wait_policy:
-           wait_better → NONE · loose_fill → LOOSE_FILL (EB-3)
-         wait_policy None → NONE (하위호환·대기)
-      5. 그 외 → NONE
+      4. 그 외(IN_BAND 구간 안 포함) → NONE (대기)
+
+    EB-3 WaitBetter(구간 안 대기 vs 느슨 체결 가중합)는 Rust ``stock_strategy::wait_better`` 로
+    이관되고 Python 원본은 STR-25 (C)(2026-10-03)에서 삭제됐다 — 이 레거시 판정은 구간 안에서
+    대기만 한다(``LOOSE_FILL`` 을 내지 않는다).
 
     ``current_state`` 는 문자열(ScenarioState.value) — 이 모듈은 queue import 0.
-    ``wait_policy`` = WaitBetterPolicy | None (타입 object 로 순환 import 회피).
     ``phase_guard`` = :func:`evaluate_setup_phase_guard` 결과. 미주입(None) = 기존 거동(스톱 하회 항상
     ABORT) — 레코드를 가진 호출부는 반드시 주입한다(DK-18 S3 모듈 docstring 참조).
     ``entry_zone`` = :func:`resolve_entry_zone` 결과(S10-a). **미주입(None) = 하방 터치 기하 폴백**
@@ -402,17 +400,6 @@ def decide_band_advance(
     # 3) enter band
     if in_zone and st in ("WATCH", "APPROACH"):
         return BandAction.ENTER_BAND, "enter_band"
-
-    # 4) IN_BAND: EB-3 WaitBetter 가중합 (policy 없으면 하위호환 stay)
-    if st == "IN_BAND" and in_zone:
-        if wait_policy is not None:
-            from stockbot.entry.wait_better import evaluate_wait_better
-
-            res = evaluate_wait_better(wait_features, wait_policy)  # type: ignore[arg-type]
-            if res.wait_better:
-                return BandAction.NONE, "wait_better"
-            return BandAction.LOOSE_FILL, "loose_fill"
-        return BandAction.NONE, None
 
     return BandAction.NONE, None
 
