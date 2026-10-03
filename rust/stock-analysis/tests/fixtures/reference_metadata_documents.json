@@ -1,0 +1,782 @@
+{
+  "schema": "reference_metadata_documents.v1",
+  "producer": "actual Python SEC normalize/status/export -> Rust SQLite read/Parquet/compute/read",
+  "documents": [
+    {
+      "analysis_id": "universe:US:2027-04-30:1:SOURCE_WAVG",
+      "business_facts": [],
+      "derived_metrics": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "bar_revision": "lake_d1:US:SOURCE_WAVG:2025-06-02:2027-04-30:8cb655b595254b1f",
+        "blank_reasons": [
+          [
+            "preferred_spread",
+            "우선주 괴리는 심층 분석(요청 시)에서 채움"
+          ],
+          [
+            "market_cap",
+            "시가총액 원천(KRX 일별·밸류 마스터·스크리너)에 값 없음"
+          ]
+        ],
+        "drawdown": {
+          "drawdown_from_close_pct": 0.0,
+          "drawdown_from_high_pct": 1.9607843137254901,
+          "lookback_bars": 500,
+          "peak_close": 100.0,
+          "peak_close_date": "2027-04-30",
+          "peak_high": 102.0,
+          "peak_high_date": "2027-04-30",
+          "peak_scope": "LOOKBACK_WINDOW",
+          "price": 100.0,
+          "window_end_date": "2027-04-30",
+          "window_start_date": "2025-06-02"
+        },
+        "market_cap": null,
+        "preferred_spread": null,
+        "source_revision": "derived:universe:US:2027-04-30:1"
+      },
+      "disclosures": [],
+      "evidence": {
+        "evidence_set_id": "evidence:universe:US:2027-04-30:1:SOURCE_WAVG",
+        "market": "US",
+        "pit_cutoff": "2027-04-30T21:30:00Z",
+        "schema_version": "instrument_evidence.v1",
+        "sections": [
+          {
+            "blank_reason": "참조 원천(업종 마스터·명부)에 이 종목 없음 — 가격만 lake 에 있음",
+            "health": "EMPTY",
+            "section": "identity",
+            "source": "instrument_reference"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "lake_d1:US:SOURCE_WAVG:2025-06-02:2027-04-30:8cb655b595254b1f"
+            ],
+            "revision": "lake_d1:US:SOURCE_WAVG:2025-06-02:2027-04-30:8cb655b595254b1f",
+            "section": "price_bars",
+            "source": "lake_canonical_d1"
+          },
+          {
+            "blank_reason": "SEC CIK 없음 — 재무 없음",
+            "health": "EMPTY",
+            "member_revisions": [
+              "valuation_inputs:8fd2474426752bfe112fcae30d1006aabf43bc14b863aeb91126ccc44f68da2f"
+            ],
+            "section": "fundamentals",
+            "source": "fundamental_periods"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "derived:universe:US:2027-04-30:1"
+            ],
+            "revision": "derived:universe:US:2027-04-30:1",
+            "section": "derived_metrics",
+            "source": "derived_from_pinned_bars"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "business",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "disclosures",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "news",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "ownership",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "consensus",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short_flow",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "governance",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "earnings_event",
+            "source": "analysis_universe"
+          }
+        ],
+        "symbol": "SOURCE_WAVG"
+      },
+      "financial_periods": [],
+      "identity": {
+        "address": null,
+        "ceo_name": null,
+        "corp_class": null,
+        "corp_code": null,
+        "established_date": null,
+        "fiscal_month": null,
+        "homepage_url": null,
+        "industry": null,
+        "industry_code": null,
+        "ir_url": null,
+        "market": "US",
+        "market_cap_krw": null,
+        "market_cap_usd": null,
+        "name": "SOURCE_WAVG",
+        "name_local": null,
+        "sector": null,
+        "symbol": "SOURCE_WAVG"
+      },
+      "market_snapshot": {
+        "bar_revision": "lake_d1:US:SOURCE_WAVG:2025-06-02:2027-04-30:8cb655b595254b1f",
+        "intraday_bar_revisions": {},
+        "price": 100.0,
+        "price_as_of": "2027-04-30T21:30:00Z",
+        "price_currency": "USD",
+        "price_session": "CLOSED",
+        "price_source": "lake_d1:krx_openapi",
+        "price_status": "CLOSE",
+        "session_close_at": "2027-04-30T20:00:00Z",
+        "session_date": "2027-04-30"
+      },
+      "missing_capabilities": [
+        "business",
+        "disclosures",
+        "news",
+        "ownership",
+        "short",
+        "consensus",
+        "investor_flow",
+        "short_flow",
+        "governance",
+        "credit_balance",
+        "earnings_event",
+        "market_cap_usd",
+        "sector",
+        "piotroski_requires_two_annual_reports"
+      ],
+      "news": [],
+      "piotroski": null,
+      "pit_cutoff": "2027-04-30T21:30:00Z",
+      "revision": "company_analysis:analysis_universe.v1",
+      "schema_version": "company_analysis.v1",
+      "short_interest": null,
+      "stage1": {
+        "as_of_date": "2027-04-30",
+        "computed_at": "2027-05-01T00:00:00Z",
+        "generation": 1,
+        "market": "US",
+        "rule_version": "analysis-universe.2026-10-02.3",
+        "source": "lake analysis_universe.v1"
+      },
+      "supply_snapshot": null,
+      "technicals": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "atr14": 4.0,
+        "bar_count": 500,
+        "bar_revision": "lake_d1:US:SOURCE_WAVG:2025-06-02:2027-04-30:8cb655b595254b1f",
+        "bars_first_date": "2025-06-02",
+        "bb_lower": 100.0,
+        "bb_mid": 100.0,
+        "bb_upper": 100.0,
+        "beta": null,
+        "beta_benchmark": null,
+        "beta_sample": null,
+        "beta_window_days": null,
+        "blank_reason": "매물대·Value Area 는 심층 분석(요청 시)에서 채움 — 1단은 계산하지 않음",
+        "high_252": 102.0,
+        "low_252": 98.0,
+        "price": 100.0,
+        "prior_high": 102.0,
+        "prior_low": 98.0,
+        "realized_vol_annual_pct": null,
+        "residual_vol_annual_pct": null,
+        "rsi14": 50.0,
+        "series_break_date": null,
+        "series_break_ratio": null,
+        "sma120": 100.0,
+        "sma20": 100.0,
+        "sma240": 100.0,
+        "sma5": 100.0,
+        "sma60": 100.0,
+        "supply_bucket": null,
+        "supply_zone_hi": null,
+        "supply_zone_lo": null,
+        "supply_zone_strength": null,
+        "swing_resistance": null,
+        "swing_support": null,
+        "vp_poc": null,
+        "vp_vah": null,
+        "vp_val": null,
+        "week52_position_pct": 50.0
+      },
+      "valuation": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "blank_reason": "재무 없음 — PER 산출 불가",
+        "bps": 40.0,
+        "bps_source": "self",
+        "eps": null,
+        "fundamentals_revision": "valuation_inputs:8fd2474426752bfe112fcae30d1006aabf43bc14b863aeb91126ccc44f68da2f",
+        "input_receipt": {
+          "receipt": {
+            "instrument_id": "SOURCE_WAVG",
+            "market": "US",
+            "metrics": {
+              "bps": {
+                "inputs": [
+                  {
+                    "availability": "SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_at_ns": 1809115200000000000,
+                    "currency": "USD",
+                    "field": "book_equity",
+                    "field_as_of": "2025-06-30",
+                    "field_as_of_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "ingested_at_ns": 1809115200000000000,
+                    "instrument_id": "SOURCE_WAVG",
+                    "kind": "REFERENCE_COLUMN",
+                    "lake_revision": 1,
+                    "market": "US",
+                    "quality": "HEALTHY",
+                    "row_as_of": "2027-04-30",
+                    "shares_basis": null,
+                    "shares_basis_state": null,
+                    "source_id": "sec_companyfacts_book",
+                    "source_revision": "sec_companyfacts_book:2027-04-30:444ee28addf5e865e3f4e38f",
+                    "value": 400.0
+                  },
+                  {
+                    "availability": "SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_at_ns": 1809115200000000000,
+                    "currency": "USD",
+                    "field": "listed_shares",
+                    "field_as_of": "2025-09-30",
+                    "field_as_of_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "ingested_at_ns": 1809115200000000000,
+                    "instrument_id": "SOURCE_WAVG",
+                    "kind": "REFERENCE_COLUMN",
+                    "lake_revision": 1,
+                    "market": "US",
+                    "quality": "HEALTHY",
+                    "row_as_of": "2027-04-30",
+                    "shares_basis": "SEC_DILUTED_WAVG",
+                    "shares_basis_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "source_id": "sec_companyfacts_book",
+                    "source_revision": "sec_companyfacts_book:2027-04-30:444ee28addf5e865e3f4e38f",
+                    "value": 10.0
+                  }
+                ],
+                "method": "BOOK_EQUITY_OVER_REFERENCE_SHARES",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 40.0
+              },
+              "eps": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "연간 EPS 입력 없음",
+                "state": "NOT_READY",
+                "value": null
+              },
+              "pbr": {
+                "inputs": [
+                  {
+                    "availability": "SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_at_ns": 1809115200000000000,
+                    "currency": "USD",
+                    "field": "book_equity",
+                    "field_as_of": "2025-06-30",
+                    "field_as_of_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "ingested_at_ns": 1809115200000000000,
+                    "instrument_id": "SOURCE_WAVG",
+                    "kind": "REFERENCE_COLUMN",
+                    "lake_revision": 1,
+                    "market": "US",
+                    "quality": "HEALTHY",
+                    "row_as_of": "2027-04-30",
+                    "shares_basis": null,
+                    "shares_basis_state": null,
+                    "source_id": "sec_companyfacts_book",
+                    "source_revision": "sec_companyfacts_book:2027-04-30:444ee28addf5e865e3f4e38f",
+                    "value": 400.0
+                  },
+                  {
+                    "availability": "SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_at_ns": 1809115200000000000,
+                    "currency": "USD",
+                    "field": "listed_shares",
+                    "field_as_of": "2025-09-30",
+                    "field_as_of_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "ingested_at_ns": 1809115200000000000,
+                    "instrument_id": "SOURCE_WAVG",
+                    "kind": "REFERENCE_COLUMN",
+                    "lake_revision": 1,
+                    "market": "US",
+                    "quality": "HEALTHY",
+                    "row_as_of": "2027-04-30",
+                    "shares_basis": "SEC_DILUTED_WAVG",
+                    "shares_basis_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "source_id": "sec_companyfacts_book",
+                    "source_revision": "sec_companyfacts_book:2027-04-30:444ee28addf5e865e3f4e38f",
+                    "value": 10.0
+                  }
+                ],
+                "method": "PRICE_OVER_BOOK_PER_SHARE",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 2.5
+              },
+              "per": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "재무 없음 — PER 산출 불가",
+                "state": "NOT_READY",
+                "value": null
+              }
+            },
+            "quote": {
+              "available_at_ns": 1809120600000000000,
+              "bar_revision": "lake_d1:US:SOURCE_WAVG:2025-06-02:2027-04-30:8cb655b595254b1f",
+              "currency": "USD",
+              "date": "2027-04-30",
+              "kind": "COMPLETED_D1",
+              "price": 100.0
+            },
+            "rule_version": "valuation-inputs.v1.native_periods",
+            "schema": "valuation_input_receipt.v1"
+          },
+          "sha256": "8fd2474426752bfe112fcae30d1006aabf43bc14b863aeb91126ccc44f68da2f",
+          "source_utf8": "{\"instrument_id\":\"SOURCE_WAVG\",\"market\":\"US\",\"metrics\":{\"bps\":{\"inputs\":[{\"availability\":\"SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_at_ns\":1809115200000000000,\"currency\":\"USD\",\"field\":\"book_equity\",\"field_as_of\":\"2025-06-30\",\"field_as_of_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"ingested_at_ns\":1809115200000000000,\"instrument_id\":\"SOURCE_WAVG\",\"kind\":\"REFERENCE_COLUMN\",\"lake_revision\":1,\"market\":\"US\",\"quality\":\"HEALTHY\",\"row_as_of\":\"2027-04-30\",\"shares_basis\":null,\"shares_basis_state\":null,\"source_id\":\"sec_companyfacts_book\",\"source_revision\":\"sec_companyfacts_book:2027-04-30:444ee28addf5e865e3f4e38f\",\"value\":400.0},{\"availability\":\"SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_at_ns\":1809115200000000000,\"currency\":\"USD\",\"field\":\"listed_shares\",\"field_as_of\":\"2025-09-30\",\"field_as_of_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"ingested_at_ns\":1809115200000000000,\"instrument_id\":\"SOURCE_WAVG\",\"kind\":\"REFERENCE_COLUMN\",\"lake_revision\":1,\"market\":\"US\",\"quality\":\"HEALTHY\",\"row_as_of\":\"2027-04-30\",\"shares_basis\":\"SEC_DILUTED_WAVG\",\"shares_basis_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"source_id\":\"sec_companyfacts_book\",\"source_revision\":\"sec_companyfacts_book:2027-04-30:444ee28addf5e865e3f4e38f\",\"value\":10.0}],\"method\":\"BOOK_EQUITY_OVER_REFERENCE_SHARES\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":40.0},\"eps\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"연간 EPS 입력 없음\",\"state\":\"NOT_READY\",\"value\":null},\"pbr\":{\"inputs\":[{\"availability\":\"SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_at_ns\":1809115200000000000,\"currency\":\"USD\",\"field\":\"book_equity\",\"field_as_of\":\"2025-06-30\",\"field_as_of_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"ingested_at_ns\":1809115200000000000,\"instrument_id\":\"SOURCE_WAVG\",\"kind\":\"REFERENCE_COLUMN\",\"lake_revision\":1,\"market\":\"US\",\"quality\":\"HEALTHY\",\"row_as_of\":\"2027-04-30\",\"shares_basis\":null,\"shares_basis_state\":null,\"source_id\":\"sec_companyfacts_book\",\"source_revision\":\"sec_companyfacts_book:2027-04-30:444ee28addf5e865e3f4e38f\",\"value\":400.0},{\"availability\":\"SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_at_ns\":1809115200000000000,\"currency\":\"USD\",\"field\":\"listed_shares\",\"field_as_of\":\"2025-09-30\",\"field_as_of_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"ingested_at_ns\":1809115200000000000,\"instrument_id\":\"SOURCE_WAVG\",\"kind\":\"REFERENCE_COLUMN\",\"lake_revision\":1,\"market\":\"US\",\"quality\":\"HEALTHY\",\"row_as_of\":\"2027-04-30\",\"shares_basis\":\"SEC_DILUTED_WAVG\",\"shares_basis_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"source_id\":\"sec_companyfacts_book\",\"source_revision\":\"sec_companyfacts_book:2027-04-30:444ee28addf5e865e3f4e38f\",\"value\":10.0}],\"method\":\"PRICE_OVER_BOOK_PER_SHARE\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":2.5},\"per\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"재무 없음 — PER 산출 불가\",\"state\":\"NOT_READY\",\"value\":null}},\"quote\":{\"available_at_ns\":1809120600000000000,\"bar_revision\":\"lake_d1:US:SOURCE_WAVG:2025-06-02:2027-04-30:8cb655b595254b1f\",\"currency\":\"USD\",\"date\":\"2027-04-30\",\"kind\":\"COMPLETED_D1\",\"price\":100.0},\"rule_version\":\"valuation-inputs.v1.native_periods\",\"schema\":\"valuation_input_receipt.v1\"}"
+        },
+        "interest_coverage": null,
+        "kis_reference_pbr": null,
+        "net_debt": null,
+        "pbr": 2.5,
+        "pbr_basis": "주가 ÷ (SEC 최신 자기자본 ÷ 주식수) — sec_companyfacts_book 2027-04-30",
+        "pbr_reference_deviation_pct": null,
+        "pbr_reference_mismatch": null,
+        "pbr_source": "self",
+        "per": null,
+        "per_basis": null,
+        "price": 100.0,
+        "price_revision": "lake_d1:US:SOURCE_WAVG:2025-06-02:2027-04-30:8cb655b595254b1f",
+        "shares_basis": "SEC_DILUTED_WAVG",
+        "shares_outstanding": 10.0
+      }
+    },
+    {
+      "analysis_id": "universe:US:2027-04-30:1:SOURCE_COMMON",
+      "business_facts": [],
+      "derived_metrics": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "bar_revision": "lake_d1:US:SOURCE_COMMON:2025-06-02:2027-04-30:8cb655b595254b1f",
+        "blank_reasons": [
+          [
+            "preferred_spread",
+            "우선주 괴리는 심층 분석(요청 시)에서 채움"
+          ],
+          [
+            "market_cap",
+            "시가총액 원천(KRX 일별·밸류 마스터·스크리너)에 값 없음"
+          ]
+        ],
+        "drawdown": {
+          "drawdown_from_close_pct": 0.0,
+          "drawdown_from_high_pct": 1.9607843137254901,
+          "lookback_bars": 500,
+          "peak_close": 100.0,
+          "peak_close_date": "2027-04-30",
+          "peak_high": 102.0,
+          "peak_high_date": "2027-04-30",
+          "peak_scope": "LOOKBACK_WINDOW",
+          "price": 100.0,
+          "window_end_date": "2027-04-30",
+          "window_start_date": "2025-06-02"
+        },
+        "market_cap": null,
+        "preferred_spread": null,
+        "source_revision": "derived:universe:US:2027-04-30:1"
+      },
+      "disclosures": [],
+      "evidence": {
+        "evidence_set_id": "evidence:universe:US:2027-04-30:1:SOURCE_COMMON",
+        "market": "US",
+        "pit_cutoff": "2027-04-30T21:30:00Z",
+        "schema_version": "instrument_evidence.v1",
+        "sections": [
+          {
+            "blank_reason": "참조 원천(업종 마스터·명부)에 이 종목 없음 — 가격만 lake 에 있음",
+            "health": "EMPTY",
+            "section": "identity",
+            "source": "instrument_reference"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "lake_d1:US:SOURCE_COMMON:2025-06-02:2027-04-30:8cb655b595254b1f"
+            ],
+            "revision": "lake_d1:US:SOURCE_COMMON:2025-06-02:2027-04-30:8cb655b595254b1f",
+            "section": "price_bars",
+            "source": "lake_canonical_d1"
+          },
+          {
+            "blank_reason": "SEC CIK 없음 — 재무 없음",
+            "health": "EMPTY",
+            "member_revisions": [
+              "valuation_inputs:29f3e38f637a044e2642972ea6cf44e10e50b564c4cf44117942aad15019f8af"
+            ],
+            "section": "fundamentals",
+            "source": "fundamental_periods"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "derived:universe:US:2027-04-30:1"
+            ],
+            "revision": "derived:universe:US:2027-04-30:1",
+            "section": "derived_metrics",
+            "source": "derived_from_pinned_bars"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "business",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "disclosures",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "news",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "ownership",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "consensus",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short_flow",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "governance",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "earnings_event",
+            "source": "analysis_universe"
+          }
+        ],
+        "symbol": "SOURCE_COMMON"
+      },
+      "financial_periods": [],
+      "identity": {
+        "address": null,
+        "ceo_name": null,
+        "corp_class": null,
+        "corp_code": null,
+        "established_date": null,
+        "fiscal_month": null,
+        "homepage_url": null,
+        "industry": null,
+        "industry_code": null,
+        "ir_url": null,
+        "market": "US",
+        "market_cap_krw": null,
+        "market_cap_usd": null,
+        "name": "SOURCE_COMMON",
+        "name_local": null,
+        "sector": null,
+        "symbol": "SOURCE_COMMON"
+      },
+      "market_snapshot": {
+        "bar_revision": "lake_d1:US:SOURCE_COMMON:2025-06-02:2027-04-30:8cb655b595254b1f",
+        "intraday_bar_revisions": {},
+        "price": 100.0,
+        "price_as_of": "2027-04-30T21:30:00Z",
+        "price_currency": "USD",
+        "price_session": "CLOSED",
+        "price_source": "lake_d1:krx_openapi",
+        "price_status": "CLOSE",
+        "session_close_at": "2027-04-30T20:00:00Z",
+        "session_date": "2027-04-30"
+      },
+      "missing_capabilities": [
+        "business",
+        "disclosures",
+        "news",
+        "ownership",
+        "short",
+        "consensus",
+        "investor_flow",
+        "short_flow",
+        "governance",
+        "credit_balance",
+        "earnings_event",
+        "market_cap_usd",
+        "sector",
+        "piotroski_requires_two_annual_reports"
+      ],
+      "news": [],
+      "piotroski": null,
+      "pit_cutoff": "2027-04-30T21:30:00Z",
+      "revision": "company_analysis:analysis_universe.v1",
+      "schema_version": "company_analysis.v1",
+      "short_interest": null,
+      "stage1": {
+        "as_of_date": "2027-04-30",
+        "computed_at": "2027-05-01T00:00:00Z",
+        "generation": 1,
+        "market": "US",
+        "rule_version": "analysis-universe.2026-10-02.3",
+        "source": "lake analysis_universe.v1"
+      },
+      "supply_snapshot": null,
+      "technicals": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "atr14": 4.0,
+        "bar_count": 500,
+        "bar_revision": "lake_d1:US:SOURCE_COMMON:2025-06-02:2027-04-30:8cb655b595254b1f",
+        "bars_first_date": "2025-06-02",
+        "bb_lower": 100.0,
+        "bb_mid": 100.0,
+        "bb_upper": 100.0,
+        "beta": null,
+        "beta_benchmark": null,
+        "beta_sample": null,
+        "beta_window_days": null,
+        "blank_reason": "매물대·Value Area 는 심층 분석(요청 시)에서 채움 — 1단은 계산하지 않음",
+        "high_252": 102.0,
+        "low_252": 98.0,
+        "price": 100.0,
+        "prior_high": 102.0,
+        "prior_low": 98.0,
+        "realized_vol_annual_pct": null,
+        "residual_vol_annual_pct": null,
+        "rsi14": 50.0,
+        "series_break_date": null,
+        "series_break_ratio": null,
+        "sma120": 100.0,
+        "sma20": 100.0,
+        "sma240": 100.0,
+        "sma5": 100.0,
+        "sma60": 100.0,
+        "supply_bucket": null,
+        "supply_zone_hi": null,
+        "supply_zone_lo": null,
+        "supply_zone_strength": null,
+        "swing_resistance": null,
+        "swing_support": null,
+        "vp_poc": null,
+        "vp_vah": null,
+        "vp_val": null,
+        "week52_position_pct": 50.0
+      },
+      "valuation": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "blank_reason": "재무 없음 — PER 산출 불가",
+        "bps": 40.0,
+        "bps_source": "self",
+        "eps": null,
+        "fundamentals_revision": "valuation_inputs:29f3e38f637a044e2642972ea6cf44e10e50b564c4cf44117942aad15019f8af",
+        "input_receipt": {
+          "receipt": {
+            "instrument_id": "SOURCE_COMMON",
+            "market": "US",
+            "metrics": {
+              "bps": {
+                "inputs": [
+                  {
+                    "availability": "SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_at_ns": 1809115200000000000,
+                    "currency": "USD",
+                    "field": "book_equity",
+                    "field_as_of": "2025-06-30",
+                    "field_as_of_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "ingested_at_ns": 1809115200000000000,
+                    "instrument_id": "SOURCE_COMMON",
+                    "kind": "REFERENCE_COLUMN",
+                    "lake_revision": 1,
+                    "market": "US",
+                    "quality": "HEALTHY",
+                    "row_as_of": "2027-04-30",
+                    "shares_basis": null,
+                    "shares_basis_state": null,
+                    "source_id": "sec_companyfacts_book",
+                    "source_revision": "sec_companyfacts_book:2027-04-30:ac37e59e03fe5ca52edae1d4",
+                    "value": 400.0
+                  },
+                  {
+                    "availability": "SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_at_ns": 1809115200000000000,
+                    "currency": "USD",
+                    "field": "listed_shares",
+                    "field_as_of": "2025-09-30",
+                    "field_as_of_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "ingested_at_ns": 1809115200000000000,
+                    "instrument_id": "SOURCE_COMMON",
+                    "kind": "REFERENCE_COLUMN",
+                    "lake_revision": 1,
+                    "market": "US",
+                    "quality": "HEALTHY",
+                    "row_as_of": "2027-04-30",
+                    "shares_basis": "SEC_COMMON_OUTSTANDING",
+                    "shares_basis_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "source_id": "sec_companyfacts_book",
+                    "source_revision": "sec_companyfacts_book:2027-04-30:ac37e59e03fe5ca52edae1d4",
+                    "value": 10.0
+                  }
+                ],
+                "method": "BOOK_EQUITY_OVER_REFERENCE_SHARES",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 40.0
+              },
+              "eps": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "연간 EPS 입력 없음",
+                "state": "NOT_READY",
+                "value": null
+              },
+              "pbr": {
+                "inputs": [
+                  {
+                    "availability": "SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_at_ns": 1809115200000000000,
+                    "currency": "USD",
+                    "field": "book_equity",
+                    "field_as_of": "2025-06-30",
+                    "field_as_of_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "ingested_at_ns": 1809115200000000000,
+                    "instrument_id": "SOURCE_COMMON",
+                    "kind": "REFERENCE_COLUMN",
+                    "lake_revision": 1,
+                    "market": "US",
+                    "quality": "HEALTHY",
+                    "row_as_of": "2027-04-30",
+                    "shares_basis": null,
+                    "shares_basis_state": null,
+                    "source_id": "sec_companyfacts_book",
+                    "source_revision": "sec_companyfacts_book:2027-04-30:ac37e59e03fe5ca52edae1d4",
+                    "value": 400.0
+                  },
+                  {
+                    "availability": "SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_at_ns": 1809115200000000000,
+                    "currency": "USD",
+                    "field": "listed_shares",
+                    "field_as_of": "2025-09-30",
+                    "field_as_of_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "ingested_at_ns": 1809115200000000000,
+                    "instrument_id": "SOURCE_COMMON",
+                    "kind": "REFERENCE_COLUMN",
+                    "lake_revision": 1,
+                    "market": "US",
+                    "quality": "HEALTHY",
+                    "row_as_of": "2027-04-30",
+                    "shares_basis": "SEC_COMMON_OUTSTANDING",
+                    "shares_basis_state": "SOURCE_REPORTED_REFERENCE_V2",
+                    "source_id": "sec_companyfacts_book",
+                    "source_revision": "sec_companyfacts_book:2027-04-30:ac37e59e03fe5ca52edae1d4",
+                    "value": 10.0
+                  }
+                ],
+                "method": "PRICE_OVER_BOOK_PER_SHARE",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 2.5
+              },
+              "per": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "재무 없음 — PER 산출 불가",
+                "state": "NOT_READY",
+                "value": null
+              }
+            },
+            "quote": {
+              "available_at_ns": 1809120600000000000,
+              "bar_revision": "lake_d1:US:SOURCE_COMMON:2025-06-02:2027-04-30:8cb655b595254b1f",
+              "currency": "USD",
+              "date": "2027-04-30",
+              "kind": "COMPLETED_D1",
+              "price": 100.0
+            },
+            "rule_version": "valuation-inputs.v1.native_periods",
+            "schema": "valuation_input_receipt.v1"
+          },
+          "sha256": "29f3e38f637a044e2642972ea6cf44e10e50b564c4cf44117942aad15019f8af",
+          "source_utf8": "{\"instrument_id\":\"SOURCE_COMMON\",\"market\":\"US\",\"metrics\":{\"bps\":{\"inputs\":[{\"availability\":\"SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_at_ns\":1809115200000000000,\"currency\":\"USD\",\"field\":\"book_equity\",\"field_as_of\":\"2025-06-30\",\"field_as_of_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"ingested_at_ns\":1809115200000000000,\"instrument_id\":\"SOURCE_COMMON\",\"kind\":\"REFERENCE_COLUMN\",\"lake_revision\":1,\"market\":\"US\",\"quality\":\"HEALTHY\",\"row_as_of\":\"2027-04-30\",\"shares_basis\":null,\"shares_basis_state\":null,\"source_id\":\"sec_companyfacts_book\",\"source_revision\":\"sec_companyfacts_book:2027-04-30:ac37e59e03fe5ca52edae1d4\",\"value\":400.0},{\"availability\":\"SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_at_ns\":1809115200000000000,\"currency\":\"USD\",\"field\":\"listed_shares\",\"field_as_of\":\"2025-09-30\",\"field_as_of_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"ingested_at_ns\":1809115200000000000,\"instrument_id\":\"SOURCE_COMMON\",\"kind\":\"REFERENCE_COLUMN\",\"lake_revision\":1,\"market\":\"US\",\"quality\":\"HEALTHY\",\"row_as_of\":\"2027-04-30\",\"shares_basis\":\"SEC_COMMON_OUTSTANDING\",\"shares_basis_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"source_id\":\"sec_companyfacts_book\",\"source_revision\":\"sec_companyfacts_book:2027-04-30:ac37e59e03fe5ca52edae1d4\",\"value\":10.0}],\"method\":\"BOOK_EQUITY_OVER_REFERENCE_SHARES\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":40.0},\"eps\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"연간 EPS 입력 없음\",\"state\":\"NOT_READY\",\"value\":null},\"pbr\":{\"inputs\":[{\"availability\":\"SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_at_ns\":1809115200000000000,\"currency\":\"USD\",\"field\":\"book_equity\",\"field_as_of\":\"2025-06-30\",\"field_as_of_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"ingested_at_ns\":1809115200000000000,\"instrument_id\":\"SOURCE_COMMON\",\"kind\":\"REFERENCE_COLUMN\",\"lake_revision\":1,\"market\":\"US\",\"quality\":\"HEALTHY\",\"row_as_of\":\"2027-04-30\",\"shares_basis\":null,\"shares_basis_state\":null,\"source_id\":\"sec_companyfacts_book\",\"source_revision\":\"sec_companyfacts_book:2027-04-30:ac37e59e03fe5ca52edae1d4\",\"value\":400.0},{\"availability\":\"SOURCE_CLOCK_ONLY_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_at_ns\":1809115200000000000,\"currency\":\"USD\",\"field\":\"listed_shares\",\"field_as_of\":\"2025-09-30\",\"field_as_of_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"ingested_at_ns\":1809115200000000000,\"instrument_id\":\"SOURCE_COMMON\",\"kind\":\"REFERENCE_COLUMN\",\"lake_revision\":1,\"market\":\"US\",\"quality\":\"HEALTHY\",\"row_as_of\":\"2027-04-30\",\"shares_basis\":\"SEC_COMMON_OUTSTANDING\",\"shares_basis_state\":\"SOURCE_REPORTED_REFERENCE_V2\",\"source_id\":\"sec_companyfacts_book\",\"source_revision\":\"sec_companyfacts_book:2027-04-30:ac37e59e03fe5ca52edae1d4\",\"value\":10.0}],\"method\":\"PRICE_OVER_BOOK_PER_SHARE\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":2.5},\"per\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"재무 없음 — PER 산출 불가\",\"state\":\"NOT_READY\",\"value\":null}},\"quote\":{\"available_at_ns\":1809120600000000000,\"bar_revision\":\"lake_d1:US:SOURCE_COMMON:2025-06-02:2027-04-30:8cb655b595254b1f\",\"currency\":\"USD\",\"date\":\"2027-04-30\",\"kind\":\"COMPLETED_D1\",\"price\":100.0},\"rule_version\":\"valuation-inputs.v1.native_periods\",\"schema\":\"valuation_input_receipt.v1\"}"
+        },
+        "interest_coverage": null,
+        "kis_reference_pbr": null,
+        "net_debt": null,
+        "pbr": 2.5,
+        "pbr_basis": "주가 ÷ (SEC 최신 자기자본 ÷ 주식수) — sec_companyfacts_book 2027-04-30",
+        "pbr_reference_deviation_pct": null,
+        "pbr_reference_mismatch": null,
+        "pbr_source": "self",
+        "per": null,
+        "per_basis": null,
+        "price": 100.0,
+        "price_revision": "lake_d1:US:SOURCE_COMMON:2025-06-02:2027-04-30:8cb655b595254b1f",
+        "shares_basis": "SEC_COMMON_OUTSTANDING",
+        "shares_outstanding": 10.0
+      }
+    }
+  ]
+}

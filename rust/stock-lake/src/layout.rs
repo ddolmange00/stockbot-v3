@@ -436,16 +436,32 @@ impl PartitionLock {
         writer_id: &str,
         wait: Duration,
     ) -> Result<PartitionLock, LakeError> {
+        Self::acquire_with(partition_dir, writer_id, wait, Self::try_acquire)
+    }
+
+    fn acquire_with(
+        partition_dir: &Path,
+        writer_id: &str,
+        wait: Duration,
+        mut try_acquire: impl FnMut(&Path, &str) -> Result<Option<PartitionLock>, LakeError>,
+    ) -> Result<PartitionLock, LakeError> {
         create_dir_all(partition_dir)?;
         let path = partition_dir.join(LOCK_FILE);
         let deadline = Instant::now() + wait;
         loop {
-            match Self::try_acquire(&path, writer_id) {
+            let transient_error = match try_acquire(&path, writer_id) {
                 Ok(Some(lock)) => return Ok(lock),
-                Ok(None) => {}
+                Ok(None) => None,
+                // Native lock-name creation can briefly be refused during a Windows
+                // handle handover. Retry only here, within the existing deadline;
+                // never reinterpret an exhausted IO error as a stale lock to break.
+                Err(err) if transient_lock_creation(&err) => Some(err),
                 Err(err) => return Err(err),
-            }
+            };
             if Instant::now() >= deadline {
+                if let Some(err) = transient_error {
+                    return Err(err);
+                }
                 return Err(LakeError::PartitionLocked {
                     holder: Self::holder(partition_dir)?
                         .unwrap_or_else(|| "<lock disappeared>".to_string()),
@@ -611,6 +627,12 @@ impl PartitionLock {
     }
 }
 
+fn transient_lock_creation(error: &LakeError) -> bool {
+    cfg!(windows)
+        && matches!(error, LakeError::Io { source, .. }
+            if matches!(source.raw_os_error(), Some(5 | 32 | 33)))
+}
+
 /// Counter that keeps two fences minted in the same clock tick distinct.
 static FENCE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -744,5 +766,79 @@ impl PartitionLock {
     /// True when this lock guards `partition_dir`.
     pub fn guards(&self, partition_dir: &Path) -> bool {
         self.path == partition_dir.join(LOCK_FILE)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod native_creation_tests {
+    use super::*;
+
+    struct OwnedTemp(PathBuf);
+    impl OwnedTemp {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "stock-lake-lock-creation-{}-{}",
+                std::process::id(),
+                now_ns().unwrap()
+            ));
+            fs::create_dir_all(&root).unwrap();
+            Self(root)
+        }
+    }
+    impl Drop for OwnedTemp {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn transient_native_creation_refusal_can_still_acquire_a_real_fenced_lock() {
+        let temp = OwnedTemp::new();
+        for code in [5, 32, 33] {
+            let dir = temp.0.join(code.to_string());
+            let mut refuse_once = true;
+            let guard = PartitionLock::acquire_with(
+                &dir,
+                "native-handover",
+                Duration::from_secs(1),
+                |path, writer| {
+                    if std::mem::take(&mut refuse_once) {
+                        return Err(LakeError::io(path, std::io::Error::from_raw_os_error(code)));
+                    }
+                    PartitionLock::try_acquire(path, writer)
+                },
+            )
+            .unwrap();
+            guard.verify().unwrap();
+            assert!(guard.guards(&dir));
+            assert!(matches!(
+                PartitionLock::acquire(&dir, "other", Duration::ZERO),
+                Err(LakeError::PartitionLocked { .. })
+            ));
+            drop(guard);
+            assert!(!dir.join(LOCK_FILE).exists());
+        }
+    }
+
+    #[test]
+    fn exhausted_native_io_is_not_recovery_permission_and_keeps_the_existing_lock() {
+        let temp = OwnedTemp::new();
+        fs::write(temp.0.join(LOCK_FILE), b"existing owner evidence").unwrap();
+        for code in [5, 32, 33, 6] {
+            let error = PartitionLock::acquire_with(
+                &temp.0,
+                "refused",
+                Duration::from_millis(15),
+                |path, _| Err(LakeError::io(path, std::io::Error::from_raw_os_error(code))),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&error, LakeError::Io { source, .. } if source.raw_os_error() == Some(code))
+            );
+            assert_eq!(
+                fs::read(temp.0.join(LOCK_FILE)).unwrap(),
+                b"existing owner evidence"
+            );
+        }
     }
 }

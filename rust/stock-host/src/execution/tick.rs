@@ -152,6 +152,10 @@ pub struct TickCommit {
     pub issued_seq: u64,
     /// What the runner journaled this tick, in order (`runner_journal`).
     pub journal: Vec<serde_json::Value>,
+    /// Changed common-truth rows, atomic with this tick's journal. Absent
+    /// preserves the byte identity of ticks authored before this projection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub truth_checkpoint: Option<crate::composition::TruthCheckpointDelta>,
     /// Candidate records the tick changed.
     pub candidates: Vec<CandidateCommit>,
     /// The latest Family per instrument decided this tick.

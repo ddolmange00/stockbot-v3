@@ -1199,7 +1199,18 @@ impl Collector {
         control: &mut mpsc::Receiver<Control>,
     ) -> Result<Served, StreamError> {
         let market = window.market;
-        let spec = SessionSpec::resolve(market, &window.date_iso(), true, window.early_close)?;
+        let calendar: &dyn MarketCalendar = match market {
+            MarketId::Kr => &self.kr,
+            MarketId::Us => &self.us,
+        };
+        let hours = calendar
+            .session_hours(window.date)
+            .map_err(|error| StreamError::Config {
+                field: "session hours",
+                reason: error.to_string(),
+            })?;
+        let spec = SessionSpec::resolve(market, &window.date_iso(), true, window.early_close)?
+            .with_session_hours(hours)?;
         tracing::info!(market = market.code(), date = %spec.date_iso(), "session window opened");
         // The flag that subscribes the book is the one that persists it, for
         // either market's book (KRX `H0STASP0`, US `HDFSASP0`).

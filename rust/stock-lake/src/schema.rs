@@ -22,8 +22,12 @@
 //! | `corporate_actions` | `corporate_actions.v1` | [`corporate_actions_schema`] |
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
+//! | `instrument_reference` | `instrument_reference.v2` | additive original share kind and separate equity/share dates |
 //! | `fundamental_periods` | `fundamental_periods.v1` | [`crate::analysis_schema`] |
+//! | `fundamental_periods` | `fundamental_periods.v2` | additive original receipt columns |
 //! | `analysis_universe` | `analysis_universe.v1` | [`crate::analysis_schema`] |
+//! | `analysis_universe` | `analysis_universe.v2` | additive per-metric valuation inputs and actual BPS shares |
+//! | `analysis_universe` | `analysis_universe.v3` | additive original annual pair pins and component exclusions |
 //! | `analysis_evaluations` | `analysis_evaluations.v1` | [`crate::analysis_schema`] |
 //! | `analysis_deep` | `analysis_deep.v1` | [`crate::analysis_schema`] |
 //! | `filing_documents` | `filing_documents.v1` | [`crate::analysis_schema`] |
@@ -32,6 +36,7 @@
 //! | `chart_series` | `chart_series.v1` | [`crate::analysis_schema`] |
 //! | `chart_latest` | `chart_latest.v1` | [`crate::analysis_schema`] |
 //! | `analysis_scores` | `analysis_scores.v1` | [`crate::analysis_schema`] |
+//! | `analysis_artifacts` | `analysis_artifacts.v1` | [`crate::analysis_schema`] |
 //!
 //! Adding a version here is the deliberate act that makes a migration readable;
 //! it is not something a writer can do by writing a new string into a manifest.
@@ -56,16 +61,21 @@ use stock_domain::feature_rows;
 use stock_domain::lake::FEATURES_DATASET;
 
 use crate::analysis_schema::{
-    ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1, ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1,
-    ANALYSIS_SCORES_DATASET, ANALYSIS_SCORES_V1, ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1,
+    ANALYSIS_ARTIFACTS_DATASET, ANALYSIS_ARTIFACTS_V1, ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1,
+    ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1, ANALYSIS_SCORES_DATASET,
+    ANALYSIS_SCORES_HISTORY_DATASET, ANALYSIS_SCORES_HISTORY_V1, ANALYSIS_SCORES_V1,
+    ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1, ANALYSIS_UNIVERSE_V2, ANALYSIS_UNIVERSE_V3,
     CHART_LATEST_DATASET, CHART_LATEST_V1, CHART_SERIES_DATASET, CHART_SERIES_V1,
     FILING_DIGESTS_DATASET, FILING_DIGESTS_V1, FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1,
-    FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1, INSTRUMENT_REFERENCE_DATASET,
-    INSTRUMENT_REFERENCE_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1, analysis_deep_schema_v1,
-    analysis_evaluations_schema_v1, analysis_scores_schema_v1, analysis_universe_schema_v1,
-    chart_latest_schema_v1, chart_series_schema_v1, filing_digests_schema_v1,
-    filing_documents_schema_v1, fundamental_periods_schema_v1, instrument_reference_schema_v1,
-    provider_cache_schema_v1,
+    FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2,
+    INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2,
+    KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1, PROVIDER_CACHE_DATASET, PROVIDER_CACHE_V1,
+    analysis_artifacts_schema_v1, analysis_deep_schema_v1, analysis_evaluations_schema_v1,
+    analysis_scores_schema_v1, analysis_universe_schema_v1, analysis_universe_schema_v2,
+    analysis_universe_schema_v3, chart_latest_schema_v1, chart_series_schema_v1,
+    filing_digests_schema_v1, filing_documents_schema_v1, fundamental_periods_schema_v1,
+    fundamental_periods_schema_v2, instrument_reference_schema_v1, instrument_reference_schema_v2,
+    knowledge_events_schema_v1, provider_cache_schema_v1,
 };
 use crate::error::LakeError;
 
@@ -98,7 +108,7 @@ pub const CORPORATE_ACTIONS_V1: &str = "corporate_actions.v1";
 pub const QUOTES_V1: &str = "quotes.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 21] = [
+pub const KNOWN: [(&str, &[&str]); 24] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // The REST minute tape: the `bars` columns, one writer (the collector),
     // kept apart from `bars/…/tf=M1` whose writer is the provider backfill.
@@ -115,9 +125,22 @@ pub const KNOWN: [(&str, &[&str]); 21] = [
         &[CORPORATE_ACTIONS_V1],
     ),
     ("quotes", &[QUOTES_V1]),
-    (INSTRUMENT_REFERENCE_DATASET, &[INSTRUMENT_REFERENCE_V1]),
-    (FUNDAMENTAL_PERIODS_DATASET, &[FUNDAMENTAL_PERIODS_V1]),
-    (ANALYSIS_UNIVERSE_DATASET, &[ANALYSIS_UNIVERSE_V1]),
+    (
+        INSTRUMENT_REFERENCE_DATASET,
+        &[INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2],
+    ),
+    (
+        FUNDAMENTAL_PERIODS_DATASET,
+        &[FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2],
+    ),
+    (
+        ANALYSIS_UNIVERSE_DATASET,
+        &[
+            ANALYSIS_UNIVERSE_V1,
+            ANALYSIS_UNIVERSE_V2,
+            ANALYSIS_UNIVERSE_V3,
+        ],
+    ),
     (ANALYSIS_EVALUATIONS_DATASET, &[ANALYSIS_EVALUATIONS_V1]),
     (ANALYSIS_DEEP_DATASET, &[ANALYSIS_DEEP_V1]),
     (FILING_DOCUMENTS_DATASET, &[FILING_DOCUMENTS_V1]),
@@ -126,6 +149,12 @@ pub const KNOWN: [(&str, &[&str]); 21] = [
     (CHART_SERIES_DATASET, &[CHART_SERIES_V1]),
     (CHART_LATEST_DATASET, &[CHART_LATEST_V1]),
     (ANALYSIS_SCORES_DATASET, &[ANALYSIS_SCORES_V1]),
+    (
+        ANALYSIS_SCORES_HISTORY_DATASET,
+        &[ANALYSIS_SCORES_HISTORY_V1],
+    ),
+    (ANALYSIS_ARTIFACTS_DATASET, &[ANALYSIS_ARTIFACTS_V1]),
+    (KNOWLEDGE_EVENTS_DATASET, &[KNOWLEDGE_EVENTS_V1]),
 ];
 
 /// Dataset of the collector's REST minute tape (`stock_stream::tape`).
@@ -219,10 +248,18 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
             Ok(instrument_reference_schema_v1())
         }
+        (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V2) => {
+            Ok(instrument_reference_schema_v2())
+        }
         (FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1) => {
             Ok(fundamental_periods_schema_v1())
         }
+        (FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V2) => {
+            Ok(fundamental_periods_schema_v2())
+        }
         (ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V1) => Ok(analysis_universe_schema_v1()),
+        (ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V2) => Ok(analysis_universe_schema_v2()),
+        (ANALYSIS_UNIVERSE_DATASET, ANALYSIS_UNIVERSE_V3) => Ok(analysis_universe_schema_v3()),
         (ANALYSIS_DEEP_DATASET, ANALYSIS_DEEP_V1) => Ok(analysis_deep_schema_v1()),
         (FILING_DOCUMENTS_DATASET, FILING_DOCUMENTS_V1) => Ok(filing_documents_schema_v1()),
         (FILING_DIGESTS_DATASET, FILING_DIGESTS_V1) => Ok(filing_digests_schema_v1()),
@@ -230,6 +267,11 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (CHART_SERIES_DATASET, CHART_SERIES_V1) => Ok(chart_series_schema_v1()),
         (CHART_LATEST_DATASET, CHART_LATEST_V1) => Ok(chart_latest_schema_v1()),
         (ANALYSIS_SCORES_DATASET, ANALYSIS_SCORES_V1) => Ok(analysis_scores_schema_v1()),
+        (ANALYSIS_ARTIFACTS_DATASET, ANALYSIS_ARTIFACTS_V1) => Ok(analysis_artifacts_schema_v1()),
+        (KNOWLEDGE_EVENTS_DATASET, KNOWLEDGE_EVENTS_V1) => Ok(knowledge_events_schema_v1()),
+        (ANALYSIS_SCORES_HISTORY_DATASET, ANALYSIS_SCORES_HISTORY_V1) => {
+            Ok(analysis_scores_schema_v1())
+        }
         (ANALYSIS_EVALUATIONS_DATASET, ANALYSIS_EVALUATIONS_V1) => {
             Ok(analysis_evaluations_schema_v1())
         }

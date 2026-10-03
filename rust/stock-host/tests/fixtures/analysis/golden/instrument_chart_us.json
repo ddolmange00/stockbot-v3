@@ -51,6 +51,21 @@
         0.86,
         -0.31
       ],
+      "input_basis": {
+        "analysis_link": "NOT_LINKED",
+        "completed_count": 3,
+        "completed_sha256": "fbb7c3aa2423429a431a2c4553a4c13be7241f11ea46c1393e9a35ab5e3502f2",
+        "completed_start_ns": "1788355800000000000",
+        "completed_through": "2026-09-02",
+        "completion_source": "DAILY_LAKE_COMMIT",
+        "excluded": [],
+        "input_count": 3,
+        "input_sha256": "fbb7c3aa2423429a431a2c4553a4c13be7241f11ea46c1393e9a35ab5e3502f2",
+        "role": "INDEPENDENT_CHART_GEOMETRY",
+        "schema_version": "chart_overlay_basis.v1",
+        "status": "READY",
+        "visible_completed_count": 3
+      },
       "ma": [
         {
           "close_vs_pct": null,
@@ -94,14 +109,14 @@
         }
       ],
       "range_52w": {
-        "blank_reason": "일봉 3세션 — 52주 범위는 252세션 필요"
+        "blank_reason": "완료 일봉 3세션 — 252세션 범위는 252세션 필요"
       },
-      "rule_version": "chart-overlays.2026-09-27.1",
+      "rule_version": "chart-overlays.2026-10-01.completed.1",
       "rules": {
         "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
-        "range_52w": "최근 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 일봉만",
+        "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)"
       },
@@ -120,6 +135,11 @@
     },
     "pending_months": [],
     "received_at": "2026-09-02T20:30:00.000000Z",
+    "row_complete": [
+      true,
+      true,
+      true
+    ],
     "rows": [
       [
         "2026-08-31",

@@ -997,7 +997,9 @@ fn the_declared_paths_match_the_committed_generations() {
             (6, 7),
             (7, 8),
             (8, 9),
-            (9, sqlite::RUNTIME_SCHEMA_VERSION)
+            (9, 10),
+            (10, 11),
+            (11, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1011,7 +1013,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (1, 2),
             (2, 3),
             (3, 4),
-            (4, sqlite::EXECUTION_SCHEMA_VERSION)
+            (4, 5),
+            (5, sqlite::EXECUTION_SCHEMA_VERSION)
         ]
     );
 
@@ -1562,7 +1565,7 @@ fn execution_generation_4_to_5_carries_every_row() {
             report.steps_applied,
             report.rows_rewritten
         ),
-        (4, sqlite::EXECUTION_SCHEMA_VERSION, 1, 0)
+        (4, sqlite::EXECUTION_SCHEMA_VERSION, 2, 0)
     );
     assert_eq!(
         user_version(scratch.path()),
@@ -1813,11 +1816,11 @@ fn crash_between_migration_and_repair_cannot_skip_the_repair() {
 }
 
 /// A file that starts further back still repairs at the one step that needs it:
-/// 5 → 6 → 7 → 8 → 9 → 10 offers the repair every step, and only the 6 → 7 call
+/// 5 → 6 → 7 → 8 → 9 → 10 → 11 → 12 offers the repair every step, and only the 6 → 7 call
 /// finds anything to restate.
 ///
 /// The whole path is one transaction, so the file stays generation 5 until all
-/// five steps and the repair commit together.
+/// all steps and the repair commit together.
 #[test]
 fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
     let scratch = Scratch::new("repair-from-5");
@@ -1853,13 +1856,15 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (6, 7),
             (7, 8),
             (8, 9),
-            (9, sqlite::RUNTIME_SCHEMA_VERSION)
+            (9, 10),
+            (10, 11),
+            (11, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5, 5, 5, 5, 5],
+        vec![5, 5, 5, 5, 5, 5, 5],
         "nothing is published until the whole path commits"
     );
 
@@ -1870,4 +1875,33 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
         (REPAIRED_CASH, OPEN_FEE_BASIS, CUMULATIVE_FEE, 4)
     );
     assert_eq!(count(&conn, "open_positions"), 1, "rows crossed intact");
+}
+
+#[test]
+fn common_truth_migration_preserves_the_journal_and_invents_no_observations() {
+    let scratch = Scratch::new("truth-checkpoint-11-12");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).unwrap();
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 11).unwrap();
+    conn.execute(
+        "INSERT INTO runner_journal(recorded_at_ns,recorded_json) VALUES (?1,?2)",
+        (now_ns(), "{\"legacy\":true}"),
+    )
+    .unwrap();
+    assert!(columns(&conn, "truth_checkpoint_header").is_empty());
+    migrate::migrate(
+        &mut conn,
+        DbKind::Runtime,
+        11,
+        sqlite::RUNTIME_SCHEMA_VERSION,
+    )
+    .unwrap();
+    assert_eq!(user_version(scratch.path()), sqlite::RUNTIME_SCHEMA_VERSION);
+    assert_eq!(count(&conn, "truth_checkpoint_header"), 0);
+    assert_eq!(count(&conn, "truth_checkpoint_lane"), 0);
+    let recorded: String = conn
+        .query_row("SELECT recorded_json FROM runner_journal", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(recorded, "{\"legacy\":true}");
+    assert_eq!(count(&conn, "open_positions"), 1);
 }

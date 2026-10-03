@@ -833,7 +833,7 @@ impl Strip<'_> {
         if !self.session.fresh() {
             item.reasons.push(format!(
                 "세션 값 없음 — 장 구분 {}{}",
-                level_word(&self.session.status),
+                level_word(self.session.status),
                 self.session
                     .blank_reason
                     .as_ref()

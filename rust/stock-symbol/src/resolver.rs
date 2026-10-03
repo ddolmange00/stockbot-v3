@@ -153,6 +153,12 @@ impl Resolution {
 /// ledger, and so "no resolver configured" stays an explicit `Option` instead
 /// of a hidden identity mapping.
 pub trait Resolver: core::fmt::Debug + Send + Sync {
+    /// Exact immutable event ledger that determines this resolver's answers.
+    /// A resolver without replayable provenance cannot resume saved stream state.
+    fn checkpoint_ledger(&self) -> Option<&[crate::event::ListingEvent]> {
+        None
+    }
+
     /// `(provider, venue, symbol, instant) -> instrument`.
     fn resolve(&self, query: &ResolveQuery<'_>) -> Resolution;
 

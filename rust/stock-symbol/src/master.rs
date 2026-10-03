@@ -465,6 +465,10 @@ impl SymbolMaster {
 }
 
 impl Resolver for SymbolMaster {
+    fn checkpoint_ledger(&self) -> Option<&[ListingEvent]> {
+        Some(&self.events)
+    }
+
     fn resolve(&self, query: &ResolveQuery<'_>) -> Resolution {
         let live: Vec<&Listing> = self
             .alias_windows(query.provider_id, query.symbol)

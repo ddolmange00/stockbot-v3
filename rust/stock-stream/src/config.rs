@@ -41,7 +41,7 @@ use std::fmt;
 use std::path::Path;
 
 use chrono::{NaiveDate, TimeZone};
-use stock_data::calendar::session::market_tz;
+use stock_data::calendar::session::{SessionHours, market_tz};
 use stock_domain::market::MarketId;
 
 use crate::error::StreamError;
@@ -520,6 +520,7 @@ pub struct SessionSpec {
     midnight_ns: i64,
     is_trading_day: bool,
     early_close: bool,
+    hours: SessionHours,
 }
 
 impl SessionSpec {
@@ -565,7 +566,23 @@ impl SessionSpec {
             midnight_ns,
             is_trading_day,
             early_close,
+            hours: SessionHours::standard(market, early_close),
         })
+    }
+
+    /// Binds the validated dated hours from the calendar that selected this session.
+    pub fn with_session_hours(mut self, hours: SessionHours) -> Result<Self, StreamError> {
+        hours.validate().map_err(|error| StreamError::Config {
+            field: "session hours",
+            reason: error.to_string(),
+        })?;
+        self.hours = hours;
+        Ok(self)
+    }
+
+    /// Calendar boundaries used by aggregation and REST backfill alike.
+    pub const fn hours(&self) -> SessionHours {
+        self.hours
     }
 
     /// Market the session belongs to.

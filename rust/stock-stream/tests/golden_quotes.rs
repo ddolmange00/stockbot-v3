@@ -99,6 +99,108 @@ fn book(symbol: &str, second: i64, bid: (i64, i64), ask: (i64, i64)) -> String {
     book_line(symbol, &hhmmss(second), &[bid], &[ask])
 }
 
+fn us_book(second: i64) -> String {
+    use stock_provider::kis::fields::OVERSEAS_QUOTE_FIELDS;
+    let mut fields = vec!["0".to_string(); OVERSEAS_QUOTE_FIELDS.len()];
+    let mut set = |name: &str, value: &str| {
+        fields[index_of(&OVERSEAS_QUOTE_FIELDS, name)] = value.to_string();
+    };
+    set("symb", "AAPL");
+    set("zdiv", "4");
+    set("xymd", "20260921");
+    set("xhms", &hhmmss(second));
+    set("kymd", "20260921");
+    set("khms", "223010");
+    set("bvol", "1200");
+    set("avol", "900");
+    set("pbid1", "193.4500");
+    set("vbid1", "300");
+    set("pask1", "193.4700");
+    set("vask1", "200");
+    format!("0|HDFSASP0|1|{}", fields.join("^"))
+}
+
+#[test]
+fn a_book_from_another_market_never_becomes_the_latest_quote() {
+    let us = SessionSpec::resolve(MarketId::Us, SESSION_DATE, true, false).unwrap();
+    let received = us.midnight_ns() + (OPEN_OFFSET_S + 10) * SECOND + 50 * MS;
+    for (market, line, id) in [
+        (MarketId::Kr, us_book(10), "AAPL"),
+        (
+            MarketId::Us,
+            book("005930", 10, (70_000, 5), (70_010, 6)),
+            "005930",
+        ),
+    ] {
+        for persist_quotes in [false, true] {
+            let target = SessionSpec::resolve(market, SESSION_DATE, true, false).unwrap();
+            let mut config = PipelineConfig::for_session(target);
+            config.persist_quotes = persist_quotes;
+            let mut pipeline = Pipeline::new(config).unwrap();
+            feed(&mut pipeline, &line, received);
+            let id = stock_domain::instrument::InstrumentId::new(id).unwrap();
+            assert!(
+                pipeline.latest_quote(&id).is_none(),
+                "foreign book is not a {market:?} fact"
+            );
+            assert_eq!(pipeline.counters().market_mismatch, 1);
+            assert_eq!(pipeline.counters().quotes, 0);
+            assert!(
+                pipeline
+                    .take_ready_quotes(received, true)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(pipeline.checkpoint(received).is_ok());
+        }
+    }
+}
+
+#[test]
+fn checkpointed_us_books_keep_open_closed_and_late_seconds() {
+    let us = SessionSpec::resolve(MarketId::Us, SESSION_DATE, true, false).unwrap();
+    let mut config = PipelineConfig::for_session(us.clone());
+    config.persist_quotes = true;
+    let at_us = |second| us.midnight_ns() + (OPEN_OFFSET_S + second) * SECOND;
+    let mut original = Pipeline::new(config.clone()).unwrap();
+    for second in [10, 11] {
+        feed(&mut original, &us_book(second), at_us(second) + 50 * MS);
+    }
+    let capture = at_us(11) + 50 * MS;
+    let saved = original.checkpoint(capture).unwrap();
+    let mut bad = serde_json::to_value(&saved).unwrap();
+    bad["quote_seconds"]["open"][0]["quality"] = serde_json::json!("STALE");
+    let bad: stock_stream::pipeline::PipelineCheckpoint = serde_json::from_value(bad).unwrap();
+    assert!(
+        Pipeline::restore_checkpoint(&bad, config.clone(), capture).is_err(),
+        "book second cannot fabricate stale quality independently of its original receipt"
+    );
+    let saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    let mut resumed = Pipeline::restore_checkpoint(&saved, config.clone(), capture).unwrap();
+    assert_eq!(
+        resumed.take_ready_quotes(capture, true).unwrap(),
+        original.take_ready_quotes(capture, true).unwrap()
+    );
+    for second in [10, 12] {
+        // A changed past book bypasses content dedup and must still be late.
+        let line = us_book(second).replace("193.4700", "193.4800");
+        let now = at_us(12) + 50 * MS;
+        assert_eq!(
+            resumed.on_frame(&line, now).unwrap(),
+            original.on_frame(&line, now).unwrap()
+        );
+    }
+    assert_eq!(original.counters().quotes_late, 1);
+    assert_eq!(
+        resumed.checkpoint(at_us(12) + 50 * MS).unwrap(),
+        original.checkpoint(at_us(12) + 50 * MS).unwrap()
+    );
+    assert_eq!(
+        resumed.take_ready_quotes(at_us(15), true).unwrap(),
+        original.take_ready_quotes(at_us(15), true).unwrap()
+    );
+}
+
 /// Feeds one book frame received at `received_ns`; it must be accepted.
 fn feed(pipeline: &mut Pipeline, line: &str, received_ns: i64) {
     let outcome = pipeline
@@ -573,8 +675,6 @@ fn without_persist_quotes_no_book_is_held() {
 /// named in the generation's provenance.
 #[test]
 fn a_us_level_one_book_is_a_quotes_row_at_its_own_scale() {
-    use stock_provider::kis::fields::OVERSEAS_QUOTE_FIELDS;
-
     let root = TempRoot::new("quotes-us-level-one");
     let us = SessionSpec::resolve(MarketId::Us, SESSION_DATE, true, false).expect("US session");
     let mut pipeline = Pipeline::new(PipelineConfig {
@@ -585,23 +685,7 @@ fn a_us_level_one_book_is_a_quotes_row_at_its_own_scale() {
     .expect("pipeline builds");
     let at_us =
         |seconds_past_open: i64| us.midnight_ns() + (OPEN_OFFSET_S + seconds_past_open) * SECOND;
-    let mut fields = vec!["0".to_string(); OVERSEAS_QUOTE_FIELDS.len()];
-    let mut set = |name: &str, value: &str| {
-        fields[index_of(&OVERSEAS_QUOTE_FIELDS, name)] = value.to_string();
-    };
-    set("symb", "AAPL");
-    set("zdiv", "4");
-    set("xymd", "20260921");
-    set("xhms", &hhmmss(10));
-    set("kymd", "20260921");
-    set("khms", "223010");
-    set("bvol", "1200");
-    set("avol", "900");
-    set("pbid1", "193.4500");
-    set("vbid1", "300");
-    set("pask1", "193.4700");
-    set("vask1", "200");
-    let line = format!("0|HDFSASP0|1|{}", fields.join("^"));
+    let line = us_book(10);
     let received = at_us(10) + 50 * MS;
     feed(&mut pipeline, &line, received);
 

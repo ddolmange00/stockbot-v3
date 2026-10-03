@@ -57,6 +57,18 @@ pub const CHART_LATEST_V1: &str = "chart_latest.v1";
 pub const ANALYSIS_SCORES_DATASET: &str = "analysis_scores";
 /// First contract of [`ANALYSIS_SCORES_DATASET`].
 pub const ANALYSIS_SCORES_V1: &str = "analysis_scores.v1";
+/// Immutable previous/current score receipts, keyed by instrument and document digest.
+pub const ANALYSIS_SCORES_HISTORY_DATASET: &str = "analysis_scores_history";
+/// Same physical columns as scores, with append-only receipt identity.
+pub const ANALYSIS_SCORES_HISTORY_V1: &str = "analysis_scores_history.v1";
+/// Original research and decision-packet documents, appended before latest-cache publication.
+pub const ANALYSIS_ARTIFACTS_DATASET: &str = "analysis_artifacts";
+/// First archive contract; capture clock is never backdated to a document's cutoff.
+pub const ANALYSIS_ARTIFACTS_V1: &str = "analysis_artifacts.v1";
+/// Cooperating knowledge publisher observations, preserving every attempted revision.
+pub const KNOWLEDGE_EVENTS_DATASET: &str = "knowledge_events";
+/// Original summary bytes and separate preparation/publication observations.
+pub const KNOWLEDGE_EVENTS_V1: &str = "knowledge_events.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -65,14 +77,22 @@ pub const ANALYSIS_DEEP_V1: &str = "analysis_deep.v1";
 pub const INSTRUMENT_REFERENCE_DATASET: &str = "instrument_reference";
 /// First contract of [`INSTRUMENT_REFERENCE_DATASET`].
 pub const INSTRUMENT_REFERENCE_V1: &str = "instrument_reference.v1";
+/// Original reported share kind and independent equity/share dates, additive.
+pub const INSTRUMENT_REFERENCE_V2: &str = "instrument_reference.v2";
 /// Normalized financial periods, one row per instrument, period and source revision.
 pub const FUNDAMENTAL_PERIODS_DATASET: &str = "fundamental_periods";
 /// First contract of [`FUNDAMENTAL_PERIODS_DATASET`].
 pub const FUNDAMENTAL_PERIODS_V1: &str = "fundamental_periods.v1";
+/// Financial periods retaining the selected source receipts (additive).
+pub const FUNDAMENTAL_PERIODS_V2: &str = "fundamental_periods.v2";
 /// Stage-1 analysis of every instrument of a market, one row per instrument and as-of date.
 pub const ANALYSIS_UNIVERSE_DATASET: &str = "analysis_universe";
 /// First contract of [`ANALYSIS_UNIVERSE_DATASET`].
 pub const ANALYSIS_UNIVERSE_V1: &str = "analysis_universe.v1";
+/// Stage-1 rows with the actual valuation input receipt (additive).
+pub const ANALYSIS_UNIVERSE_V2: &str = "analysis_universe.v2";
+/// Additive original annual-pair pins and component exclusions.
+pub const ANALYSIS_UNIVERSE_V3: &str = "analysis_universe.v3";
 /// Metric verdicts (sector percentile · own history), one row per instrument, date and metric.
 pub const ANALYSIS_EVALUATIONS_DATASET: &str = "analysis_evaluations";
 /// First contract of [`ANALYSIS_EVALUATIONS_DATASET`].
@@ -191,6 +211,21 @@ pub fn instrument_reference_schema_v1() -> Schema {
     Schema::new(fields)
 }
 
+/// Original valuation metadata; absent historical values stay null.
+pub fn instrument_reference_schema_v2() -> Schema {
+    let mut fields: Vec<Field> = instrument_reference_schema_v1()
+        .fields()
+        .iter()
+        .map(|f| f.as_ref().clone())
+        .collect();
+    fields.extend([
+        utf8("shares_basis", true),
+        Field::new("shares_as_of", DataType::Date32, true),
+        Field::new("equity_as_of", DataType::Date32, true),
+    ]);
+    Schema::new(fields)
+}
+
 /// `fundamental_periods.v1`.
 ///
 /// `available_date` is the filing (receipt) date — a DART receipt date or the SEC first-filed
@@ -221,6 +256,22 @@ pub fn fundamental_periods_schema_v1() -> Schema {
         utf8("quality", false),
         Field::new("revision", DataType::UInt32, false),
     ]);
+    Schema::new(fields)
+}
+
+/// Numeric computation stays columnar. These compressed UTF-8 columns preserve the exact
+/// canonical selected-input receipts, including exclusions, without per-instrument files.
+/// NULL means no receipt was supplied, including historical v1 rows; it is not verification.
+pub fn fundamental_periods_schema_v2() -> Schema {
+    let mut fields = fundamental_periods_schema_v1().fields().to_vec();
+    for name in [
+        "flow_receipt",
+        "flow_receipt_sha256",
+        "cash_flow_derivation",
+        "cash_flow_derivation_sha256",
+    ] {
+        fields.push(std::sync::Arc::new(utf8(name, true)));
+    }
     Schema::new(fields)
 }
 
@@ -340,6 +391,35 @@ pub fn analysis_universe_schema_v1() -> Schema {
     Schema::new(fields)
 }
 
+/// Additive valuation provenance. Numeric columns remain the computation/read path; the
+/// compact source receipt captures the actual period/reference inputs and exclusions.
+pub fn analysis_universe_schema_v2() -> Schema {
+    let mut fields = analysis_universe_schema_v1().fields().to_vec();
+    fields.push(std::sync::Arc::new(utf8("valuation_input_receipt", true)));
+    fields.push(std::sync::Arc::new(utf8("valuation_input_sha256", true)));
+    fields.push(std::sync::Arc::new(f64n("valuation_bps_shares")));
+    fields.push(std::sync::Arc::new(utf8(
+        "valuation_bps_shares_basis",
+        true,
+    )));
+    Schema::new(fields)
+}
+
+/// Per-component annual account evidence; old v1/v2 generations remain unchanged.
+pub fn analysis_universe_schema_v3() -> Schema {
+    let mut fields = analysis_universe_schema_v2().fields().to_vec();
+    for name in [
+        "piotroski_current_fundamentals_revision",
+        "piotroski_prior_fundamentals_revision",
+        "piotroski_rule_version",
+        "piotroski_period_basis",
+        "piotroski_component_reasons",
+    ] {
+        fields.push(std::sync::Arc::new(utf8(name, true)));
+    }
+    Schema::new(fields)
+}
+
 /// `analysis_deep.v1` — a deep `company_analysis.v1` document (disclosure digests, news,
 /// flows, consensus, governance, …) as the producer wrote it, one row per instrument and
 /// `analysis_id`, partition `market=<M>/bucket=<NN>` (32 symbol buckets, so one save rewrites a
@@ -432,6 +512,39 @@ pub fn analysis_scores_schema_v1() -> Schema {
         utf8("document_sha256", false),
         utf8("source_path", false),
         Field::new("written_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// Immutable original bytes, partitioned by source-cutoff month and existing symbol bucket.
+pub fn analysis_artifacts_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        utf8("kind", false),
+        utf8("document_sha256", false),
+        utf8("source_analysis_id", false),
+        utf8("source_revision", false),
+        utf8("source_pit_cutoff", false),
+        utf8("capture_mode", false),
+        utf8("document", false),
+        utf8("writer", false),
+        Field::new("archived_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// Local publisher observations, not upstream publication or commit-visibility receipts.
+/// Partitioned by kind and 256 identity buckets; no individual revision JSON sidecars.
+pub fn knowledge_events_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("item_id", false),
+        utf8("kind", false),
+        utf8("event_id", false),
+        utf8("phase", false),
+        utf8("document_sha256", false),
+        utf8("declared_registered_at", false),
+        utf8("document", false),
+        utf8("writer", false),
+        Field::new("observed_at_ns", DataType::Int64, false),
     ])
 }
 

@@ -1,9 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use stock_data::calendar::{MarketCalendar, TradingDaySet, UsRuleCalendar};
+use stock_data::calendar::{MarketCalendar, SessionHours, TradingDaySet, UsRuleCalendar};
 use stock_domain::market::MarketId;
 use stock_provider::orchestrator::{fault_profile::FaultProfile, registry::ProviderRegistry};
 use stock_runtime::config::{RuntimeConfigSnapshot, digest};
@@ -15,6 +15,7 @@ use super::{CompositionError, Result};
 pub fn session_revision() -> String {
     let mut bytes = Vec::new();
     for part in [
+        include_bytes!("../../../stock-data/src/calendar/mod.rs").as_slice(),
         include_bytes!("../../../stock-data/src/calendar/session.rs").as_slice(),
         include_bytes!("../../../stock-data/src/calendar/trading_days.rs").as_slice(),
         include_bytes!("../../../stock-data/src/calendar/us_rules.rs").as_slice(),
@@ -32,6 +33,8 @@ pub struct KrCalendarInput {
     pub start: NaiveDate,
     pub end: NaiveDate,
     pub open_days: BTreeSet<NaiveDate>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_hours: BTreeMap<NaiveDate, SessionHours>,
 }
 
 /// The US session table an operator states, as the KR one is stated: the
@@ -174,7 +177,8 @@ impl BootInputs {
             doc.calendar.kr.open_days,
             (doc.calendar.kr.start, doc.calendar.kr.end),
             &doc.calendar.kr.revision,
-        )?;
+        )?
+        .with_session_hours(doc.calendar.kr.session_hours)?;
         let us = UsCalendar::from_input(&doc.calendar.us_revision, doc.calendar.us)?;
         Ok(Self {
             config: doc.runtime,

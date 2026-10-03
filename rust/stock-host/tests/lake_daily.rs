@@ -185,6 +185,7 @@ fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
     let profile = json!({"provider": rows});
     let calendar = CalendarInput {
         kr: KrCalendarInput {
+            session_hours: Default::default(),
             revision: "kr-lake-daily-fixture-v1".into(),
             start: date(KR_FIRST),
             end: date(KR_LAST),

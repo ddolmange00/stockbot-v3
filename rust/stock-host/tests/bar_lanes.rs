@@ -60,7 +60,8 @@ use stock_domain::quality::Quality;
 use stock_domain::time::Clock;
 use stock_host::composition::{
     Admission, BarRejected, BarStore, BootDocument, BootInputs, CalendarInput, KrCalendarInput,
-    RecordedInput, RuntimeComposition, RuntimeInput, TruthView, session_revision,
+    RecordedInput, RollupCheckpoint, RuntimeComposition, RuntimeInput, StreamCheckpoint, TruthView,
+    session_revision,
 };
 use stock_host::service::Time;
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
@@ -200,6 +201,7 @@ fn document_with(routes: &[(&str, &str, i64)], m15_provider: &str) -> BootDocume
     let profile = json!({"provider": rows});
     let calendar = CalendarInput {
         kr: KrCalendarInput {
+            session_hours: Default::default(),
             revision: "kr-lanes-fixture-v1".into(),
             start: date("2026-05-01"),
             end: date("2027-01-27"),
@@ -448,6 +450,7 @@ fn offline(tape: &[NormalizedFact], target: Timeframe) -> Vec<Bar> {
         target_tf: target,
         session_policy: SessionPolicy::RegularOnly,
         session: SessionContext {
+            hours: None,
             market: MarketId::Kr,
             is_trading_day: true,
             early_close: false,
@@ -1785,6 +1788,7 @@ fn the_minute_tape_rolls_into_m15_closing_on_its_last_minute() {
         target_tf: Timeframe::M15,
         session_policy: SessionPolicy::RegularOnly,
         session: SessionContext {
+            hours: None,
             market: MarketId::Kr,
             is_trading_day: true,
             early_close: false,
@@ -1845,4 +1849,572 @@ fn a_revised_minute_revises_its_quarter_and_the_declaration_is_checked() {
             "{timeframes:?} from {source:?}"
         );
     }
+}
+
+fn restore_rollups_and_truth(
+    original: &RuntimeComposition,
+    mut fresh: RuntimeComposition,
+) -> RuntimeComposition {
+    let rollups = original.rollup_checkpoint().expect("drained roll-ups");
+    let bytes = serde_json::to_vec(&rollups).expect("serialized roll-ups");
+    let rollups: RollupCheckpoint = serde_json::from_slice(&bytes).expect("typed roll-ups");
+    let truth = original.truth_checkpoint_delta().expect("truth projection");
+    fresh
+        .tick(time(rollups.captured_at_ns()))
+        .expect("capture clock");
+    fresh
+        .restore_rollup_checkpoint(&rollups)
+        .expect("validated roll-ups");
+    fresh
+        .restore_lane_checkpoints(truth.lanes(), truth.delivery_watermark())
+        .expect("validated truth");
+    fresh
+}
+
+#[test]
+fn actual_frame_pipeline_rollup_and_truth_resume_together_after_every_representative_cut() {
+    let doc = document_with(&ROUTES, PROVIDER);
+    let frame = |second: u32, price: i64, size: i64| RuntimeInput::Frame {
+        route: "kr-bars".into(),
+        provider: ProviderId::new(PROVIDER).unwrap(),
+        line: trade_frame((9, second / 60, second % 60), price, size, size),
+    };
+    let at = |second| kst("2026-06-02", 9, 0, 0) + i64::from(second) * NS + DELIVERY;
+    let correction = |original: &mut World, resumed: &mut World| {
+        let late = frame(59, 70_100, 3);
+        let now = at(61) + NS / 2;
+        assert_eq!(
+            view_hashes(&resumed.apply(late.clone(), now)),
+            view_hashes(&original.apply(late, now))
+        );
+        let state = serde_json::to_value(original.truth.stream_checkpoint().unwrap()).unwrap();
+        assert!(
+            state["pipelines"][0]["state"]["aggregators"][0]["state"]["closed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|bar| bar["revision"] == json!(1)),
+            "real in-grace S1 revision"
+        );
+    };
+    for cut in [1, 2, 3, 31, 60, 62] {
+        let mut original = World::over(&doc, &[Timeframe::M1], SessionPolicy::RegularOnly);
+        for second in 0..cut {
+            original.apply(frame(second, 70_000 + i64::from(second), 5), at(second));
+        }
+        let stream = original.truth.stream_checkpoint().unwrap();
+        let stream: StreamCheckpoint =
+            serde_json::from_slice(&serde_json::to_vec(&stream).unwrap()).unwrap();
+        let mut resumed = World::over(&doc, &[Timeframe::M1], SessionPolicy::RegularOnly);
+        resumed.truth = restore_rollups_and_truth(&original.truth, resumed.truth);
+        resumed.truth.restore_stream_checkpoint(&stream).unwrap();
+        // Retransmission must remain a stream duplicate after restoration.
+        let duplicate = frame(cut - 1, 70_000 + i64::from(cut - 1), 5);
+        assert_eq!(
+            view_hashes(&resumed.apply(duplicate.clone(), at(cut - 1) + NS / 10)),
+            view_hashes(&original.apply(duplicate, at(cut - 1) + NS / 10))
+        );
+        if cut == 62 {
+            correction(&mut original, &mut resumed);
+        }
+        for second in cut..65 {
+            let next = frame(second, 70_000 + i64::from(second), 5);
+            assert_eq!(
+                view_hashes(&resumed.apply(next.clone(), at(second))),
+                view_hashes(&original.apply(next, at(second))),
+                "cut {cut}, second {second}"
+            );
+            if second == 61 {
+                correction(&mut original, &mut resumed);
+            }
+        }
+        assert_eq!(
+            resumed.truth.stream_checkpoint().unwrap(),
+            original.truth.stream_checkpoint().unwrap()
+        );
+        assert_eq!(
+            resumed.truth.rollup_checkpoint().unwrap(),
+            original.truth.rollup_checkpoint().unwrap()
+        );
+    }
+}
+
+#[test]
+fn composition_stream_restore_rejects_corrupt_routes_dates_and_partial_batches() {
+    let doc = document_with(&ROUTES, PROVIDER);
+    let mut original = World::over(&doc, &[Timeframe::M1], SessionPolicy::RegularOnly);
+    let now = kst("2026-06-02", 9, 0, 0) + DELIVERY;
+    original.apply(
+        RuntimeInput::Frame {
+            route: "kr-bars".into(),
+            provider: ProviderId::new(PROVIDER).unwrap(),
+            line: trade_frame((9, 0, 0), 70_000, 5, 5),
+        },
+        now,
+    );
+    let saved = original.truth.stream_checkpoint().unwrap();
+    let value = serde_json::to_value(&saved).unwrap();
+    let mut cases = Vec::new();
+    let mut bad = value.clone();
+    bad["pipelines"][0]["route"] = json!("kr-d1");
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["pipelines"][0]["provider"] = json!("foreign");
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["pipelines"][0]["date"] = json!("2026-06-03");
+    cases.push(bad);
+    let mut bad = value.clone();
+    let row = bad["pipelines"][0].clone();
+    bad["pipelines"].as_array_mut().unwrap().push(row);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["pipelines"][0]["state"]["captured_at_ns"] = json!(now + 1);
+    cases.push(bad);
+    for value in cases {
+        let bad: StreamCheckpoint = serde_json::from_value(value).unwrap();
+        let mut fresh = World::over(&doc, &[Timeframe::M1], SessionPolicy::RegularOnly).truth;
+        fresh.tick(time(now)).unwrap();
+        let before = fresh.stream_checkpoint().unwrap();
+        assert!(fresh.restore_stream_checkpoint(&bad).is_err());
+        assert_eq!(
+            fresh.stream_checkpoint().unwrap(),
+            before,
+            "invalid later row installs no partial pipeline"
+        );
+        fresh.restore_stream_checkpoint(&saved).unwrap();
+        assert_eq!(fresh.stream_checkpoint().unwrap(), saved);
+        assert!(
+            fresh.restore_stream_checkpoint(&saved).is_err(),
+            "active streams are never overwritten"
+        );
+        assert!(
+            fresh
+                .with_bar_lanes(&[Timeframe::M1], SessionPolicy::RegularOnly)
+                .is_err(),
+            "restored streams freeze declarations"
+        );
+    }
+    let mut future = World::over(&doc, &[Timeframe::M1], SessionPolicy::RegularOnly).truth;
+    assert!(future.restore_stream_checkpoint(&saved).is_err());
+}
+
+fn view_hashes(views: &[TruthView]) -> Vec<String> {
+    views
+        .iter()
+        .map(|view| view.semantic_fingerprint().expect("truth hash"))
+        .collect()
+}
+
+/// Every cut of a real tape includes forming and (eventually) finalized
+/// members. The next facts and a late correction must emit the same revisions.
+#[test]
+fn checkpointed_rollups_keep_forming_members_and_correction_revisions() {
+    let tfs = [Timeframe::M1, Timeframe::M15, Timeframe::H1];
+    let facts = tape(3);
+    for cut in 1..facts.len() {
+        let mut world = World::new(&tfs);
+        for fact in &facts[..cut] {
+            world.feed(fact.clone());
+        }
+        let fresh = declared(&tfs);
+        let restored = restore_rollups_and_truth(&world.truth, fresh);
+        let mut restarted = World::new(&tfs);
+        restarted.truth = restored;
+        let mut tail = facts[cut..].to_vec();
+        let mut corrected = facts[facts.len() - 2].clone();
+        corrected.revision = 1;
+        corrected.values.insert("high".into(), price(2_000));
+        corrected.available_at_ns = facts.last().expect("witness").ingested_at_ns + NS;
+        corrected.ingested_at_ns = corrected.available_at_ns;
+        tail.push(corrected);
+        for fact in tail {
+            let expected = world.feed(fact.clone());
+            let actual = restarted.feed(fact);
+            assert_eq!(view_hashes(&actual), view_hashes(&expected), "cut {cut}");
+        }
+        assert_eq!(
+            restarted.truth.rollup_checkpoint().expect("snapshot"),
+            world.truth.rollup_checkpoint().expect("snapshot"),
+            "cut {cut}"
+        );
+        assert!(
+            world
+                .seen("OHLCV.M15")
+                .keys()
+                .any(|(_, revision)| *revision == 1)
+        );
+    }
+}
+
+#[test]
+fn checkpointed_minute_tape_preserves_a_completed_quarters_revision() {
+    let mut world = minute_world();
+    let open = kst("2026-06-02", 9, 0, 0);
+    for k in 0..15_i64 {
+        world.feed(m1(
+            open + k * MINUTE,
+            [1_000, 1_002, 999, 1_001],
+            10,
+            3 * NS,
+        ));
+    }
+    let mut restarted = minute_world();
+    restarted.truth = restore_rollups_and_truth(&world.truth, restarted.truth);
+    let mut correction = m1(open + 14 * MINUTE, [1_000, 1_010, 999, 1_008], 12, 70 * NS);
+    correction.revision = 1;
+    let expected = world.feed(correction.clone());
+    let actual = restarted.feed(correction);
+    assert_eq!(view_hashes(&actual), view_hashes(&expected));
+    assert!(
+        restarted
+            .seen("OHLCV.M15")
+            .contains_key(&(open + 15 * MINUTE, 1))
+    );
+}
+
+/// A bad later row must not leave the earlier row installed. Geometry,
+/// duplicates, capture clocks, declarations and source identity are checked.
+#[test]
+fn malformed_rollup_checkpoint_is_rejected_atomically() {
+    let tfs = [Timeframe::M1, Timeframe::M15];
+    let mut world = World::new(&tfs);
+    for fact in tape(2) {
+        let mut second = fact.clone();
+        second.instrument = "KRX:000660".into();
+        world.feed_at(vec![fact, second.clone()], second.ingested_at_ns);
+    }
+    let saved = world.truth.rollup_checkpoint().expect("saved");
+    let value = serde_json::to_value(&saved).expect("value");
+    let mut bad_cases = Vec::new();
+    let mut bad = value.clone();
+    bad["bars"][1]["state"]["minute"]["forming"]["end_ns"] = json!(1);
+    bad_cases.push(bad);
+    let mut bad = value.clone();
+    bad["bars"][1]["provider"] = json!("SEC");
+    bad_cases.push(bad);
+    let mut bad = value.clone();
+    let member = bad["bars"][1]["state"]["minute"]["forming"]["members"][0].clone();
+    bad["bars"][1]["state"]["minute"]["forming"]["members"]
+        .as_array_mut()
+        .expect("members")
+        .push(member);
+    bad_cases.push(bad);
+    let mut bad = value.clone();
+    bad["bars"][1] = bad["bars"][0].clone();
+    bad_cases.push(bad);
+    let mut bad = value.clone();
+    bad["bars"][1]["state"]["minute"]["forming"]["members"][0]["provenance"]["ingested_at_ns"] =
+        json!(saved.captured_at_ns() + NS);
+    bad_cases.push(bad);
+    let mut bad = value.clone();
+    bad["layout_hash"] = json!("0".repeat(64));
+    bad_cases.push(bad);
+    let mut bad = value.clone();
+    bad["bars"][1]["state"]["minute"]["horizon"] = serde_json::Value::Null;
+    bad_cases.push(bad);
+    let mut bad = value.clone();
+    assert!(
+        bad["bars"][1]["state"]["minute"]["finalized"][0]["emitted"]["bar"]["volume"].is_number()
+    );
+    bad["bars"][1]["state"]["minute"]["finalized"][0]["emitted"]["bar"]["volume"] = json!(999);
+    bad_cases.push(bad);
+    for bad in bad_cases {
+        let bad: RollupCheckpoint = serde_json::from_value(bad).expect("typed corruption");
+        let mut fresh = declared(&tfs);
+        fresh.tick(time(saved.captured_at_ns())).expect("clock");
+        let before = fresh.rollup_checkpoint().expect("before");
+        assert!(fresh.restore_rollup_checkpoint(&bad).is_err());
+        assert_eq!(fresh.rollup_checkpoint().expect("after"), before);
+        fresh
+            .restore_rollup_checkpoint(&saved)
+            .expect("valid batch still restores");
+        assert!(
+            fresh.restore_rollup_checkpoint(&saved).is_err(),
+            "cannot replace live roll-ups"
+        );
+    }
+    let mut wrong = declared(&[Timeframe::M15]);
+    wrong.tick(time(saved.captured_at_ns())).expect("clock");
+    assert!(wrong.restore_rollup_checkpoint(&saved).is_err());
+    let mut future = declared(&tfs);
+    assert!(future.restore_rollup_checkpoint(&saved).is_err());
+}
+
+#[test]
+fn checkpointed_cut_hour_keeps_close_idempotency_and_late_revision() {
+    let mut world = cut_day();
+    let mut restarted = World::new(&[Timeframe::H1]);
+    restarted.truth = restore_rollups_and_truth(&world.truth, restarted.truth);
+    let again = close_applied("2026-06-02") + 5 * NS;
+    let expected = world.apply(session_close("2026-06-02"), again);
+    let actual = restarted.apply(session_close("2026-06-02"), again);
+    assert!(expected.is_empty());
+    assert_eq!(view_hashes(&actual), view_hashes(&expected));
+    let mut correction = kr_hours("2026-06-02", 80_000)
+        .into_iter()
+        .nth(4)
+        .expect("last second");
+    correction.revision = 2;
+    correction.values.insert("high".into(), price(80_080));
+    correction.available_at_ns = again + NS;
+    correction.ingested_at_ns = correction.available_at_ns;
+    let expected = world.feed(correction.clone());
+    let actual = restarted.feed(correction);
+    assert_eq!(view_hashes(&actual), view_hashes(&expected));
+    let hour = &restarted.seen("OHLCV.H1")[&(kst("2026-06-02", 15, 30, 0), 2)];
+    assert_eq!(hour.flags, cut_flag());
+    assert_eq!(
+        restarted.truth.rollup_checkpoint().expect("snapshot"),
+        world.truth.rollup_checkpoint().expect("snapshot")
+    );
+}
+
+#[test]
+fn checkpointed_daily_weekly_chain_keeps_a_partial_week_across_a_holiday() {
+    let tfs = [Timeframe::D1, Timeframe::W1];
+    let mut world = World::new(&tfs);
+    for day in ["2026-06-01", "2026-06-02"] {
+        world.feed(s1(kst(day, 9, 0, 5), 100, 102, 99, 101, 10));
+        world.feed(s1(kst(day, 15, 19, 59), 101, 104, 100, 103, 20));
+        world.apply(session_close(day), close_applied(day));
+    }
+    let mut restarted = World::new(&tfs);
+    restarted.truth = restore_rollups_and_truth(&world.truth, restarted.truth);
+    for day in ["2026-06-04", "2026-06-05", "2026-06-08"] {
+        for fact in [
+            s1(kst(day, 9, 0, 5), 104, 106, 103, 105, 10),
+            s1(kst(day, 15, 19, 59), 105, 107, 104, 106, 20),
+        ] {
+            let expected = world.feed(fact.clone());
+            let actual = restarted.feed(fact);
+            assert_eq!(view_hashes(&actual), view_hashes(&expected));
+        }
+        let expected = world.apply(session_close(day), close_applied(day));
+        let actual = restarted.apply(session_close(day), close_applied(day));
+        assert_eq!(view_hashes(&actual), view_hashes(&expected));
+    }
+    let weeks = restarted.seen("OHLCV.W1");
+    let week = &weeks[&(kst("2026-06-05", 15, 30, 0), 0)];
+    assert_eq!(
+        week.values["volume"],
+        price(120),
+        "four trading days, not five"
+    );
+    assert_eq!(
+        restarted.truth.rollup_checkpoint().expect("snapshot"),
+        world.truth.rollup_checkpoint().expect("snapshot")
+    );
+}
+
+#[test]
+fn checkpointed_provider_daily_week_preserves_its_members_and_revisions() {
+    let fresh = || {
+        composition(&document_with(&ROUTES, PROVIDER))
+            .with_weekly_from_daily()
+            .expect("weekly")
+    };
+    let send = |runtime: &mut RuntimeComposition, fact: NormalizedFact| {
+        let now = time(fact.ingested_at_ns);
+        assert!(matches!(
+            runtime.enqueue(fact, now).expect("queued"),
+            Admission::Queued
+        ));
+        runtime.drain(now).expect("drained")
+    };
+    let daily = |day: &str| {
+        let mut fact = s1(kst(day, 9, 0, 0), 100, 104, 99, 103, 30);
+        fact.route = "kr-d1".into();
+        fact.occurred_at_ns = kst(day, 15, 30, 0);
+        fact.available_at_ns = fact.occurred_at_ns + NS;
+        fact.ingested_at_ns = fact.available_at_ns;
+        fact
+    };
+    let mut original = fresh();
+    for day in ["2026-06-01", "2026-06-02", "2026-06-04"] {
+        send(&mut original, daily(day));
+    }
+    let mut restarted = restore_rollups_and_truth(&original, fresh());
+    let friday = daily("2026-06-05");
+    assert_eq!(
+        view_hashes(&send(&mut restarted, friday.clone())),
+        view_hashes(&send(&mut original, friday.clone()))
+    );
+    // Restore again with a finalized week, then revise a member whose own
+    // event is older than common truth's latest daily sample.
+    restarted = restore_rollups_and_truth(&original, fresh());
+    let mut correction = daily("2026-06-04");
+    correction.revision = 1;
+    correction.values.insert("high".into(), price(110));
+    correction.available_at_ns = friday.ingested_at_ns + NS;
+    correction.ingested_at_ns = correction.available_at_ns;
+    let expected = send(&mut original, correction.clone());
+    let actual = send(&mut restarted, correction);
+    assert_eq!(view_hashes(&actual), view_hashes(&expected));
+    assert!(
+        actual
+            .iter()
+            .any(|view| view.facts.values().any(|fact| fact.route == "kr-w1"
+                && fact.revision == 1
+                && fact.values["high"] == price(110)))
+    );
+    assert_eq!(
+        restarted.rollup_checkpoint().expect("snapshot"),
+        original.rollup_checkpoint().expect("snapshot")
+    );
+}
+
+/// Overflow leaves a real finalized interval without an emission. Restoring
+/// that fault memory must retain the members so a corrected volume can recover.
+#[test]
+fn checkpointed_failed_aggregate_keeps_members_for_a_real_correction() {
+    let tfs = [Timeframe::M1, Timeframe::M15];
+    let mut world = World::new(&tfs);
+    let open = kst("2026-06-02", 9, 0, 0);
+    world.feed(s1(open, 100, 102, 99, 101, i64::MAX / 2 + 1));
+    world.feed(s1(open + NS, 101, 104, 100, 103, i64::MAX / 2 + 1));
+    world.feed(s1(open + MINUTE, 103, 105, 102, 104, 1));
+    assert!(
+        world.seen("OHLCV.M1").is_empty(),
+        "overflow has no made-up bar"
+    );
+    let mut restarted = World::new(&tfs);
+    restarted.truth = restore_rollups_and_truth(&world.truth, restarted.truth);
+    let mut corrected = s1(open + NS, 101, 104, 100, 103, 0);
+    corrected.revision = 1;
+    corrected.available_at_ns = open + MINUTE + 2 * NS;
+    corrected.ingested_at_ns = corrected.available_at_ns;
+    let expected = world.feed(corrected.clone());
+    let actual = restarted.feed(corrected);
+    assert_eq!(view_hashes(&actual), view_hashes(&expected));
+    assert_eq!(
+        restarted.truth.rollup_checkpoint().expect("snapshot"),
+        world.truth.rollup_checkpoint().expect("snapshot")
+    );
+    let saved = serde_json::to_value(restarted.truth.rollup_checkpoint().expect("snapshot"))
+        .expect("value");
+    assert!(
+        saved["bars"][0]["state"]["minute"]["finalized"][0]["emitted"].is_object(),
+        "the corrected members now produce a real aggregate"
+    );
+}
+
+#[test]
+fn checkpointed_us_cut_hour_uses_the_calendar_in_both_dst_and_early_close() {
+    let doc = document_with(&US_ROUTES, PROVIDER);
+    for (day, offset, last, completion) in [
+        ("2026-06-02", EDT, (15, 59, 59), (16, 0, 0)),
+        ("2026-11-27", EST, (12, 59, 59), (13, 0, 0)),
+    ] {
+        let fresh = || World::over(&doc, &[Timeframe::H1], SessionPolicy::RegularOnly);
+        let mut original = fresh();
+        let tape = hour_tape(day, &[(9, 35, 0), last], offset, 150_000);
+        original.play(tape.clone());
+        let close = at(day, completion, offset);
+        let input = RuntimeInput::SessionClose {
+            market: MarketId::Us,
+            session_close_ns: close,
+        };
+        original.apply(input.clone(), close + 2 * NS);
+        let mut restarted = fresh();
+        restarted.truth = restore_rollups_and_truth(&original.truth, restarted.truth);
+        assert!(restarted.apply(input, close + 3 * NS).is_empty());
+        // Keep both clocks identical before comparing the next receipt.
+        original.apply(
+            RuntimeInput::SessionClose {
+                market: MarketId::Us,
+                session_close_ns: close,
+            },
+            close + 3 * NS,
+        );
+        let mut revised = tape.last().expect("last second").clone();
+        revised.revision = 1;
+        revised.values.insert("high".into(), price(160_000));
+        revised.available_at_ns = close + 4 * NS;
+        revised.ingested_at_ns = revised.available_at_ns;
+        let expected = original.feed(revised.clone());
+        let actual = restarted.feed(revised);
+        assert_eq!(view_hashes(&actual), view_hashes(&expected), "{day}");
+        let fact = &restarted.seen("OHLCV.H1")[&(close, 1)];
+        assert_eq!(fact.flags, cut_flag());
+        assert_eq!(
+            restarted.truth.rollup_checkpoint().expect("snapshot"),
+            original.truth.rollup_checkpoint().expect("snapshot"),
+            "{day}"
+        );
+    }
+}
+
+#[test]
+fn frame_pipeline_uses_the_boot_calendars_dated_open_and_completion() {
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    let day = "2026-06-02";
+    let mut doc = document_with(&ROUTES, PROVIDER);
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    hours.open_auction = LocalMinute::new(9, 30).unwrap();
+    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    hours.close_auction = LocalMinute::new(16, 20).unwrap();
+    hours.after_hours = LocalMinute::new(16, 30).unwrap();
+    hours.session_complete = LocalMinute::new(16, 30).unwrap();
+    doc.calendar.kr.session_hours.insert(date(day), hours);
+    doc.runtime.calendar_hash = digest(&serde_json::to_vec(&doc.calendar).unwrap());
+    let frame = |hms, size| RuntimeInput::Frame {
+        route: "kr-bars".into(),
+        provider: ProviderId::new(PROVIDER).unwrap(),
+        line: trade_frame(hms, 70_000, size, size),
+    };
+    let mut opening = World::over(
+        &doc,
+        &[Timeframe::H1, Timeframe::D1],
+        SessionPolicy::RegularOnly,
+    );
+    for second in 0..3 {
+        opening.apply(
+            frame((9, 30, second), 5),
+            kst(day, 9, 30, second) + DELIVERY,
+        );
+    }
+    assert!(
+        opening.seen("OHLCV.S1").is_empty(),
+        "opening auction is not regular trading"
+    );
+    for second in 0..3 {
+        opening.apply(
+            frame((10, 0, second), 5),
+            kst(day, 10, 0, second) + DELIVERY,
+        );
+    }
+    assert!(
+        !opening.seen("OHLCV.S1").is_empty(),
+        "actual open admits prints"
+    );
+    let mut closing = World::over(
+        &doc,
+        &[Timeframe::H1, Timeframe::D1],
+        SessionPolicy::RegularOnly,
+    );
+    for second in [58, 59] {
+        closing.apply(
+            frame((16, 19, second), 6),
+            kst(day, 16, 19, second) + DELIVERY,
+        );
+    }
+    let end = kst(day, 16, 30, 0);
+    closing.apply(
+        RuntimeInput::SessionClose {
+            market: MarketId::Kr,
+            session_close_ns: end,
+        },
+        end + 2 * NS,
+    );
+    let days = closing.seen("OHLCV.D1");
+    let daily = &days[&(end, 0)];
+    assert_eq!(daily.values["volume"], price(12));
+    let bar = closing
+        .bars
+        .latest_completed(STREAMED, Timeframe::D1)
+        .unwrap();
+    assert_eq!(bar.bar.ts_ns(), kst(day, 10, 0, 0));
+    let hour = &closing.seen("OHLCV.H1")[&(end, 0)];
+    assert_eq!(hour.flags, cut_flag());
 }

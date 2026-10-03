@@ -61,6 +61,74 @@ fn nyse() -> UsRuleCalendar {
     UsRuleCalendar::nyse("nyse-rule7.2+adhoc@2026-09-20").expect("published closures are civil")
 }
 
+#[test]
+fn dated_late_session_controls_phase_and_finality_without_changing_other_days() {
+    use stock_data::calendar::SessionHours;
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    // Injected late-open/late-close fixture, not a claim about this civil date.
+    hours.open_auction = LocalMinute::new(9, 50).unwrap();
+    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    hours.close_auction = LocalMinute::new(16, 20).unwrap();
+    hours.session_complete = LocalMinute::new(16, 30).unwrap();
+    hours.after_hours = LocalMinute::new(16, 40).unwrap();
+    let date = day(2026, 9, 22);
+    let cal = kr_september_2026()
+        .with_session_hours(std::collections::BTreeMap::from([(date, hours)]))
+        .unwrap();
+    assert_eq!(
+        cal.session_state(kst_ns(2026, 9, 22, 9, 59)).unwrap(),
+        SessionState::OpenAuction
+    );
+    assert_eq!(
+        cal.session_state(kst_ns(2026, 9, 22, 10, 0)).unwrap(),
+        SessionState::Regular
+    );
+    assert_eq!(
+        cal.session_state(kst_ns(2026, 9, 22, 15, 45)).unwrap(),
+        SessionState::Regular
+    );
+    assert_eq!(
+        cal.latest_completed_session(kst_ns(2026, 9, 22, 16, 29))
+            .unwrap(),
+        Some(day(2026, 9, 21))
+    );
+    assert_eq!(
+        cal.latest_completed_session(kst_ns(2026, 9, 22, 16, 30))
+            .unwrap(),
+        Some(date)
+    );
+    assert_eq!(
+        cal.session_hours(day(2026, 9, 23)).unwrap(),
+        SessionHours::standard(MarketId::Kr, false)
+    );
+}
+
+#[test]
+fn dated_hours_refuse_closed_unknown_and_incoherent_dates() {
+    use stock_data::calendar::SessionHours;
+    let standard = SessionHours::standard(MarketId::Kr, false);
+    for date in [day(2026, 9, 24), day(2027, 1, 2)] {
+        assert!(
+            kr_september_2026()
+                .with_session_hours(std::collections::BTreeMap::from([(date, standard)]),)
+                .is_err()
+        );
+    }
+    let mut invalid = standard;
+    invalid.regular_open = LocalMinute::new(16, 0).unwrap();
+    assert!(
+        kr_september_2026()
+            .with_session_hours(std::collections::BTreeMap::from([(
+                day(2026, 9, 22),
+                invalid
+            )]),)
+            .is_err()
+    );
+    let mut invalid = standard;
+    invalid.session_complete = LocalMinute::new(15, 19).unwrap();
+    assert!(invalid.validate().is_err());
+}
+
 /// KR session table measured from the Python XKRX calendar on 2026-09-20:
 /// `kr_is_open_day` for every date in 2026-09-14..2026-09-30 answered
 /// `True` for the weekdays below and `False` for 09-19/20 (weekend),

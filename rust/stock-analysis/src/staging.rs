@@ -1,5 +1,5 @@
 //! The input rows of the analysis lake: the collector's SQLite staging file and their Arrow
-//! form (`instrument_reference.v1`, `fundamental_periods.v1`).
+//! form (`instrument_reference.v1/v2`, `fundamental_periods.v1/v2`).
 //!
 //! The staging file (`<data>/state/analysis_universe/<M>.sqlite`) is the collector's working
 //! state — what it gathered and normalized on its last run (tables `reference_rows`,
@@ -13,9 +13,12 @@ use arrow::array::{
     UInt32Array,
 };
 use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use stock_lake::analysis_schema::{
     PERIOD_NUMBER_COLUMNS, REFERENCE_NUMBER_COLUMNS, REFERENCE_TEXT_COLUMNS,
-    fundamental_periods_schema_v1, instrument_reference_schema_v1,
+    fundamental_periods_schema_v1, fundamental_periods_schema_v2, instrument_reference_schema_v1,
+    instrument_reference_schema_v2,
 };
 
 use crate::error::{Result, invalid};
@@ -24,7 +27,7 @@ use crate::table::{
 };
 use crate::time::parse_date;
 
-/// One `instrument_reference.v1` row.
+/// One `instrument_reference.v1/v2` row; legacy metadata is unknown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReferenceRow {
     /// Raw venue ticker (`005930`, `AAPL`).
@@ -41,6 +44,12 @@ pub struct ReferenceRow {
     pub texts: Vec<Option<String>>,
     /// [`REFERENCE_NUMBER_COLUMNS`], in order.
     pub numbers: Vec<Option<f64>>,
+    /// Original reported share kind, never inferred from the source name.
+    pub shares_basis: Option<String>,
+    /// Original share reporting date, separate from reference observation date.
+    pub shares_as_of: Option<i32>,
+    /// Original equity reporting date, separate from share and observation dates.
+    pub equity_as_of: Option<i32>,
     /// When the source published / was received, when known.
     pub available_at_ns: Option<i64>,
     /// When this system took the row.
@@ -52,6 +61,23 @@ pub struct ReferenceRow {
 }
 
 impl ReferenceRow {
+    /// Whether the original valuation metadata requires additive v2 storage.
+    pub fn has_valuation_metadata(&self) -> bool {
+        self.shares_basis.is_some() || self.shares_as_of.is_some() || self.equity_as_of.is_some()
+    }
+
+    /// Share kinds must be declared by the source; unknown kinds are not normalized.
+    pub fn validate_valuation_metadata(&self) -> Result<()> {
+        if self.shares_basis.as_deref().is_some_and(|basis| {
+            !matches!(
+                basis,
+                "COMMON_LISTED" | "SEC_DILUTED_WAVG" | "SEC_COMMON_OUTSTANDING"
+            )
+        }) {
+            return Err(invalid("reference unknown shares_basis"));
+        }
+        Ok(())
+    }
     /// Text column `name`.
     pub fn text(&self, name: &str) -> Option<&str> {
         REFERENCE_TEXT_COLUMNS
@@ -86,12 +112,15 @@ impl ReferenceRow {
             && self.source_revision == other.source_revision
             && self.texts == other.texts
             && self.numbers == other.numbers
+            && self.shares_basis == other.shares_basis
+            && self.shares_as_of == other.shares_as_of
+            && self.equity_as_of == other.equity_as_of
             && self.available_at_ns == other.available_at_ns
             && self.quality == other.quality
     }
 }
 
-/// One `fundamental_periods.v1` row.
+/// One financial-period row, optionally retaining the v2 original receipts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PeriodRow {
     /// Raw venue ticker.
@@ -116,6 +145,10 @@ pub struct PeriodRow {
     pub income_basis: Option<String>,
     /// Period basis of the cash-flow accounts.
     pub cash_flow_basis: Option<String>,
+    /// Exact selected SEC account inputs; absent on legacy rows.
+    pub flow_receipt: Option<PeriodReceipt>,
+    /// Exact KR cumulative inputs used in quarterly differences.
+    pub cash_flow_derivation: Option<PeriodReceipt>,
     /// Share of the core metrics present.
     pub coverage: f64,
     /// Fields filled by a proxy.
@@ -137,6 +170,174 @@ pub struct PeriodRow {
 }
 
 impl PeriodRow {
+    /// Whether this row needs the additive receipt schema.
+    pub fn has_receipts(&self) -> bool {
+        self.flow_receipt.is_some() || self.cash_flow_derivation.is_some()
+    }
+
+    /// Per-account durations for a derived ratio. Legacy rows retain their former semantics;
+    /// an original receipt, when present, must positively establish equal completed periods.
+    pub fn same_flow_duration(&self, names: &[&str]) -> bool {
+        let Some(receipt) = &self.flow_receipt else {
+            return true;
+        };
+        let expected = if self.period_type == "ANNUAL" {
+            "ANNUAL"
+        } else {
+            "QUARTER_3M"
+        };
+        let mut duration = None;
+        for name in names {
+            let field = &receipt.value()["fields"][*name];
+            let (Some(basis), Some(start), Some(end)) = (
+                field["basis"].as_str(),
+                field["start"].as_str(),
+                field["end"].as_str(),
+            ) else {
+                return false;
+            };
+            if basis != expected || field["value"].as_f64().is_none_or(|v| !v.is_finite()) {
+                return false;
+            }
+            let current = (basis, start, end);
+            if duration.is_some_and(|held| held != current) {
+                return false;
+            }
+            duration = Some(current);
+        }
+        duration.is_some()
+    }
+
+    /// Source receipt integrity and its association with this period. This is not proof of
+    /// provider authenticity or a reconstruction of historical system availability.
+    pub fn validate_receipts(&self) -> Result<()> {
+        // Old v1 generations may already name a newer normalization revision while having
+        // dropped its receipt. Keep them readable as unverified, never fabricate the proof.
+        if let Some(receipt) = &self.flow_receipt {
+            let value = receipt.value();
+            if !value["fields"].is_object() || !value["derived_fields"].is_object() {
+                return Err(invalid("SEC receipt fields missing"));
+            }
+            let quarter = self.fiscal_quarter.map_or(Value::Null, Value::from);
+            let cik = value["cik"]
+                .as_u64()
+                .ok_or_else(|| invalid("SEC receipt CIK missing"))?;
+            let slot = self
+                .fiscal_quarter
+                .map_or_else(|| "FY".to_string(), |q| format!("Q{q}"));
+            if value["fiscal_year"] != self.fiscal_year
+                || value["fiscal_quarter"] != quarter
+                || value["currency"] != self.currency
+                || value["unit"] != self.unit
+                || self.statement_scope != "CONSOLIDATED"
+                || !self
+                    .source_revision
+                    .starts_with(&format!("sec:{cik}:{}:{slot}:", self.fiscal_year))
+                || !self
+                    .source_revision
+                    .ends_with(&format!(":flow_v2={}", receipt.sha256()))
+            {
+                return Err(invalid("SEC receipt identity differs from period"));
+            }
+            for name in [
+                "revenue",
+                "operating_profit",
+                "net_income",
+                "operating_cash_flow",
+                "eps",
+                "interest_paid",
+            ] {
+                if value["fields"][name].get("value").is_none() {
+                    return Err(invalid(format!("SEC receipt {name} missing")));
+                }
+                check_receipt_number(self.number(name), &value["fields"][name]["value"], name)?;
+            }
+            for name in [
+                "free_cash_flow",
+                "interest_coverage",
+                "gross_margin_pct",
+                "revenue_yoy_pct",
+                "operating_profit_yoy_pct",
+                "net_income_yoy_pct",
+            ] {
+                if value["derived_fields"][name].get("value").is_none() {
+                    return Err(invalid(format!("SEC receipt derived {name} missing")));
+                }
+                check_receipt_number(
+                    self.number(name),
+                    &value["derived_fields"][name]["value"],
+                    name,
+                )?;
+            }
+        }
+        if let Some(receipt) = &self.cash_flow_derivation {
+            let value = receipt.value();
+            let inputs = value["inputs"]
+                .as_array()
+                .ok_or_else(|| invalid("cash flow inputs missing"))?;
+            if !(1..=2).contains(&inputs.len()) {
+                return Err(invalid("cash flow input count invalid"));
+            }
+            let current = &inputs[0];
+            if self.period_type != "QUARTERLY"
+                || self.cash_flow_basis.as_deref() != Some("QUARTER_3M")
+                || current["period"] != self.period
+                || current["fiscal_year"] != self.fiscal_year
+                || current["fiscal_quarter"] != self.fiscal_quarter.map_or(Value::Null, Value::from)
+                || current["statement_scope"] != self.statement_scope
+                || current["currency"] != self.currency
+                || current["unit"] != self.unit
+                || current["income_basis"].as_str()
+                    != Some(self.income_basis.as_deref().unwrap_or(""))
+                || self.source_revision != format!("cashflow_v2_{}", &receipt.sha256()[..24])
+            {
+                return Err(invalid("cash flow receipt identity differs from period"));
+            }
+            check_receipt_number(
+                self.number("operating_profit"),
+                &current["operating_profit"],
+                "operating_profit",
+            )?;
+            let quarter = current["fiscal_quarter"]
+                .as_i64()
+                .ok_or_else(|| invalid("cash flow quarter missing"))?;
+            if !(1..=4).contains(&quarter) || current["cash_flow_basis"] != "YTD_CUMULATIVE" {
+                return Err(invalid("cash flow input basis invalid"));
+            }
+            if inputs.len() == 1 {
+                if quarter != 1 || value["method"] != "Q1_IDENTITY" {
+                    return Err(invalid("cash flow identity requires Q1"));
+                }
+            } else {
+                let prior = &inputs[1];
+                if value["method"] != "YTD_DIFFERENCE"
+                    || self.statement_scope == "UNKNOWN"
+                    || prior["fiscal_quarter"].as_i64() != Some(quarter - 1)
+                    || prior["cash_flow_basis"] != "YTD_CUMULATIVE"
+                    || ["fiscal_year", "statement_scope", "currency", "unit"]
+                        .iter()
+                        .any(|key| prior[*key] != current[*key])
+                {
+                    return Err(invalid("cash flow difference inputs incompatible"));
+                }
+            }
+            for name in ["operating_cash_flow", "free_cash_flow", "interest_paid"] {
+                let c = receipt_number(&current[name], name)?;
+                let p = if inputs.len() == 1 {
+                    Some(0.0)
+                } else {
+                    receipt_number(&inputs[1][name], name)?
+                };
+                let derived = c.zip(p).map(|(c, p)| c - p).filter(|v| v.is_finite());
+                if self.number(name) != derived {
+                    return Err(invalid(format!(
+                        "cash flow difference {name} differs from original inputs"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
     /// Number column `name`.
     pub fn number(&self, name: &str) -> Option<f64> {
         PERIOD_NUMBER_COLUMNS
@@ -163,6 +364,91 @@ impl PeriodRow {
     }
 }
 
+/// An immutable original canonical receipt. Hash exact bytes, never reserialize floats to
+/// identify Python inputs. Parsed value is only used to verify and expose those inputs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeriodReceipt {
+    source: String,
+    sha256: String,
+    value: Value,
+}
+
+impl PeriodReceipt {
+    /// Validate the original bytes, hash, schema and source-clock declaration.
+    pub fn from_source(source: String, sha256: String, name: &str) -> Result<Self> {
+        if hex::encode(Sha256::digest(source.as_bytes())) != sha256 {
+            return Err(invalid(format!("{name} original receipt hash mismatch")));
+        }
+        let value: Value =
+            serde_json::from_str(&source).map_err(|e| invalid(format!("{name}: {e}")))?;
+        let supported = match name {
+            "flow_receipt" => {
+                value["schema"] == "financial_flow_receipt.v1"
+                    && value["rule_version"] == "sec-financial-flow.v2.exact_duration"
+                    && value["publication_clock"] == "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY"
+            }
+            "cash_flow_derivation" => {
+                value["schema"] == "financial_cash_flow_derivation.v1"
+                    && value["rule_version"] == "quarterly-cash-flow.v2.scope_basis"
+                    && value["input_publication_clocks"] == "NOT_RECONSTRUCTED_FROM_ANALYSIS_CUTOFF"
+            }
+            _ => false,
+        };
+        if !supported {
+            return Err(invalid(format!("{name} unsupported receipt contract")));
+        }
+        Ok(Self {
+            source,
+            sha256,
+            value,
+        })
+    }
+    /// Unmodified source bytes.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+    /// SHA256 of unmodified source bytes.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+    /// The original source object.
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+}
+
+fn receipt_number(value: &Value, name: &str) -> Result<Option<f64>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    value
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .map(Some)
+        .ok_or_else(|| invalid(format!("receipt {name} must be finite or null")))
+}
+
+fn check_receipt_number(number: Option<f64>, value: &Value, name: &str) -> Result<()> {
+    if number != receipt_number(value, name)? {
+        return Err(invalid(format!(
+            "period {name} differs from original receipt"
+        )));
+    }
+    Ok(())
+}
+
+fn receipt_pair(
+    source: Option<String>,
+    sha256: Option<String>,
+    name: &str,
+) -> Result<Option<PeriodReceipt>> {
+    match (source, sha256) {
+        (None, None) => Ok(None),
+        (Some(source), Some(sha256)) => PeriodReceipt::from_source(source, sha256, name).map(Some),
+        _ => Err(invalid(format!("{name} requires source and hash together"))),
+    }
+}
+
 // ── SQLite staging ──────────────────────────────────────────────────────────
 
 fn opt_day(text: Option<String>, what: &str) -> Result<Option<i32>> {
@@ -176,9 +462,22 @@ pub fn read_staging(path: &Path, market: &str) -> Result<(Vec<ReferenceRow>, Vec
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut references = Vec::new();
     {
+        let columns = conn
+            .prepare("PRAGMA table_info(reference_rows)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let metadata_select = ["shares_basis", "shares_as_of", "equity_as_of"]
+            .map(|name| {
+                if columns.iter().any(|c| c == name) {
+                    name.to_string()
+                } else {
+                    format!("NULL AS {name}")
+                }
+            })
+            .join(", ");
         let select = format!(
             "SELECT instrument_id, as_of_date, source_id, source_revision, {}, {}, \
-             available_at_ns, ingested_at_ns, quality FROM reference_rows WHERE market = ?1 \
+             available_at_ns, ingested_at_ns, quality, {metadata_select} FROM reference_rows WHERE market = ?1 \
              ORDER BY instrument_id, as_of_date, source_id",
             REFERENCE_TEXT_COLUMNS.join(", "),
             REFERENCE_NUMBER_COLUMNS.join(", ")
@@ -210,6 +509,9 @@ pub fn read_staging(path: &Path, market: &str) -> Result<(Vec<ReferenceRow>, Vec
                 source_revision: row.get(3)?,
                 texts: t,
                 numbers: n,
+                shares_basis: row.get(7 + texts + numbers)?,
+                shares_as_of: opt_day(row.get(8 + texts + numbers)?, "shares_as_of")?,
+                equity_as_of: opt_day(row.get(9 + texts + numbers)?, "equity_as_of")?,
                 available_at_ns: row.get(4 + texts + numbers)?,
                 ingested_at_ns: row.get(5 + texts + numbers)?,
                 quality: row.get(6 + texts + numbers)?,
@@ -219,11 +521,33 @@ pub fn read_staging(path: &Path, market: &str) -> Result<(Vec<ReferenceRow>, Vec
     }
     let mut periods = Vec::new();
     {
+        // Historical staging is accepted read-only: missing receipt columns are unknown.
+        let names = conn
+            .prepare("PRAGMA table_info(period_rows)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let receipt_columns = [
+            "flow_receipt",
+            "flow_receipt_sha256",
+            "cash_flow_derivation",
+            "cash_flow_derivation_sha256",
+        ];
+        let extra = receipt_columns
+            .iter()
+            .map(|name| {
+                if names.iter().any(|n| n == name) {
+                    *name
+                } else {
+                    "NULL"
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
         let select = format!(
             "SELECT instrument_id, period, period_type, fiscal_year, fiscal_quarter, \
              statement_scope, currency, unit, income_basis, cash_flow_basis, coverage, \
              proxy_fields, {}, source_id, source_revision, available_date, ingested_at_ns, \
-             quality FROM period_rows WHERE market = ?1 ORDER BY instrument_id, period, \
+             quality, {extra} FROM period_rows WHERE market = ?1 ORDER BY instrument_id, period, \
              source_revision",
             PERIOD_NUMBER_COLUMNS.join(", ")
         );
@@ -238,7 +562,7 @@ pub fn read_staging(path: &Path, market: &str) -> Result<(Vec<ReferenceRow>, Vec
             }
             let proxies: Option<String> = row.get(11)?;
             let available: Option<String> = row.get(14 + numbers)?;
-            periods.push(PeriodRow {
+            let period = PeriodRow {
                 market: market.to_string(),
                 period: row.get(1)?,
                 period_type: row.get(2)?,
@@ -249,6 +573,16 @@ pub fn read_staging(path: &Path, market: &str) -> Result<(Vec<ReferenceRow>, Vec
                 unit: row.get(7)?,
                 income_basis: row.get(8)?,
                 cash_flow_basis: row.get(9)?,
+                flow_receipt: receipt_pair(
+                    row.get(17 + numbers)?,
+                    row.get(18 + numbers)?,
+                    "flow_receipt",
+                )?,
+                cash_flow_derivation: receipt_pair(
+                    row.get(19 + numbers)?,
+                    row.get(20 + numbers)?,
+                    "cash_flow_derivation",
+                )?,
                 coverage: row.get(10)?,
                 proxy_fields: proxies
                     .unwrap_or_default()
@@ -264,7 +598,9 @@ pub fn read_staging(path: &Path, market: &str) -> Result<(Vec<ReferenceRow>, Vec
                 quality: row.get(16 + numbers)?,
                 revision: 0,
                 instrument_id,
-            });
+            };
+            period.validate_receipts()?;
+            periods.push(period);
         }
     }
     Ok((references, periods))
@@ -272,11 +608,17 @@ pub fn read_staging(path: &Path, market: &str) -> Result<(Vec<ReferenceRow>, Vec
 
 // ── Arrow ───────────────────────────────────────────────────────────────────
 
-/// `instrument_reference.v1` batch of `rows`.
+/// v1 for legacy-only rows, v2 when original valuation metadata is present.
 pub fn reference_batch(rows: &[ReferenceRow]) -> Result<RecordBatch> {
-    let table = Table::new(instrument_reference_schema_v1());
+    let v2 = rows.iter().any(ReferenceRow::has_valuation_metadata);
+    let table = Table::new(if v2 {
+        instrument_reference_schema_v2()
+    } else {
+        instrument_reference_schema_v1()
+    });
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
+        row.validate_valuation_metadata()?;
         let mut cells = table.row();
         table.set(
             &mut cells,
@@ -297,6 +639,15 @@ pub fn reference_batch(rows: &[ReferenceRow]) -> Result<RecordBatch> {
         for (name, value) in REFERENCE_NUMBER_COLUMNS.iter().zip(&row.numbers) {
             table.set(&mut cells, name, Cell::opt_f64(*value))?;
         }
+        if v2 {
+            table.set(
+                &mut cells,
+                "shares_basis",
+                Cell::opt_str(row.shares_basis.clone()),
+            )?;
+            table.set(&mut cells, "shares_as_of", Cell::opt_date(row.shares_as_of))?;
+            table.set(&mut cells, "equity_as_of", Cell::opt_date(row.equity_as_of))?;
+        }
         table.set(
             &mut cells,
             "available_at_ns",
@@ -310,8 +661,23 @@ pub fn reference_batch(rows: &[ReferenceRow]) -> Result<RecordBatch> {
     table.batch(&out)
 }
 
-/// Rows of an `instrument_reference.v1` batch.
+/// Rows of an `instrument_reference.v1/v2` batch.
 pub fn reference_rows(batch: &RecordBatch) -> Result<Vec<ReferenceRow>> {
+    let basis = if batch.schema().index_of("shares_basis").is_ok() {
+        Some(column::<StringArray>(batch, "shares_basis")?)
+    } else {
+        None
+    };
+    let shares_date = if batch.schema().index_of("shares_as_of").is_ok() {
+        Some(column::<Date32Array>(batch, "shares_as_of")?)
+    } else {
+        None
+    };
+    let equity_date = if batch.schema().index_of("equity_as_of").is_ok() {
+        Some(column::<Date32Array>(batch, "equity_as_of")?)
+    } else {
+        None
+    };
     let ids = column::<StringArray>(batch, "instrument_id")?;
     let markets = column::<StringArray>(batch, "market")?;
     let dates = column::<Date32Array>(batch, "as_of_date")?;
@@ -329,31 +695,44 @@ pub fn reference_rows(batch: &RecordBatch) -> Result<Vec<ReferenceRow>> {
     let ingested = column::<Int64Array>(batch, "ingested_at_ns")?;
     let quality = column::<StringArray>(batch, "quality")?;
     let revision = column::<UInt32Array>(batch, "revision")?;
-    Ok((0..batch.num_rows())
-        .map(|i| ReferenceRow {
-            instrument_id: ids.value(i).to_string(),
-            market: markets.value(i).to_string(),
-            as_of_date: dates.value(i),
-            source_id: sources.value(i).to_string(),
-            source_revision: revisions.value(i).to_string(),
-            texts: texts
-                .iter()
-                .map(|a| opt_str(a, i).map(str::to_string))
-                .collect(),
-            numbers: numbers.iter().map(|a| opt_f64(a, i)).collect(),
-            available_at_ns: opt_i64(available, i),
-            ingested_at_ns: ingested.value(i),
-            quality: quality.value(i).to_string(),
-            revision: u32_at(revision, i),
+    (0..batch.num_rows())
+        .map(|i| {
+            let row = ReferenceRow {
+                instrument_id: ids.value(i).to_string(),
+                market: markets.value(i).to_string(),
+                as_of_date: dates.value(i),
+                source_id: sources.value(i).to_string(),
+                source_revision: revisions.value(i).to_string(),
+                texts: texts
+                    .iter()
+                    .map(|a| opt_str(a, i).map(str::to_string))
+                    .collect(),
+                numbers: numbers.iter().map(|a| opt_f64(a, i)).collect(),
+                shares_basis: basis.and_then(|a| opt_str(a, i)).map(str::to_string),
+                shares_as_of: shares_date.and_then(|a| opt_date(a, i)),
+                equity_as_of: equity_date.and_then(|a| opt_date(a, i)),
+                available_at_ns: opt_i64(available, i),
+                ingested_at_ns: ingested.value(i),
+                quality: quality.value(i).to_string(),
+                revision: u32_at(revision, i),
+            };
+            row.validate_valuation_metadata()?;
+            Ok(row)
         })
-        .collect())
+        .collect()
 }
 
-/// `fundamental_periods.v1` batch of `rows`.
+/// v1 for legacy-only rows; additive v2 when at least one selected-input receipt exists.
 pub fn period_batch(rows: &[PeriodRow]) -> Result<RecordBatch> {
-    let table = Table::new(fundamental_periods_schema_v1());
+    let v2 = rows.iter().any(PeriodRow::has_receipts);
+    let table = Table::new(if v2 {
+        fundamental_periods_schema_v2()
+    } else {
+        fundamental_periods_schema_v1()
+    });
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
+        row.validate_receipts()?;
         let mut cells = table.row();
         let s = |v: &str| Cell::Str(v.to_string());
         table.set(&mut cells, "instrument_id", s(&row.instrument_id))?;
@@ -398,13 +777,49 @@ pub fn period_batch(rows: &[PeriodRow]) -> Result<RecordBatch> {
         table.set(&mut cells, "ingested_at_ns", Cell::I64(row.ingested_at_ns))?;
         table.set(&mut cells, "quality", s(&row.quality))?;
         table.set(&mut cells, "revision", Cell::U32(row.revision))?;
+        if v2 {
+            for (name, receipt) in [
+                ("flow_receipt", &row.flow_receipt),
+                ("cash_flow_derivation", &row.cash_flow_derivation),
+            ] {
+                table.set(
+                    &mut cells,
+                    name,
+                    Cell::opt_str(receipt.as_ref().map(|r| r.source().to_string())),
+                )?;
+                table.set(
+                    &mut cells,
+                    &format!("{name}_sha256"),
+                    Cell::opt_str(receipt.as_ref().map(|r| r.sha256().to_string())),
+                )?;
+            }
+        }
         out.push(cells);
     }
     table.batch(&out)
 }
 
-/// Rows of a `fundamental_periods.v1` batch.
+/// Rows of a v1 or v2 batch. Original v1 proof absence remains unknown.
 pub fn period_rows(batch: &RecordBatch) -> Result<Vec<PeriodRow>> {
+    let optional_text = |name: &str| -> Result<Option<&StringArray>> {
+        if batch.schema().index_of(name).is_ok() {
+            column::<StringArray>(batch, name).map(Some)
+        } else {
+            Ok(None)
+        }
+    };
+    let flow = optional_text("flow_receipt")?;
+    let flow_sha = optional_text("flow_receipt_sha256")?;
+    let cash = optional_text("cash_flow_derivation")?;
+    let cash_sha = optional_text("cash_flow_derivation_sha256")?;
+    let receipt =
+        |source: Option<&StringArray>, sha: Option<&StringArray>, i: usize, name: &str| {
+            receipt_pair(
+                source.and_then(|a| opt_str(a, i)).map(str::to_string),
+                sha.and_then(|a| opt_str(a, i)).map(str::to_string),
+                name,
+            )
+        };
     let text = |name: &str| column::<StringArray>(batch, name);
     let ids = text("instrument_id")?;
     let markets = text("market")?;
@@ -429,28 +844,34 @@ pub fn period_rows(batch: &RecordBatch) -> Result<Vec<PeriodRow>> {
     let ingested = column::<Int64Array>(batch, "ingested_at_ns")?;
     let quality = text("quality")?;
     let revision = column::<UInt32Array>(batch, "revision")?;
-    Ok((0..batch.num_rows())
-        .map(|i| PeriodRow {
-            instrument_id: ids.value(i).to_string(),
-            market: markets.value(i).to_string(),
-            period: period.value(i).to_string(),
-            period_type: period_type.value(i).to_string(),
-            fiscal_year: years.value(i),
-            fiscal_quarter: opt_i32(quarters, i),
-            statement_scope: scope.value(i).to_string(),
-            currency: currency.value(i).to_string(),
-            unit: unit.value(i),
-            income_basis: opt_str(income_basis, i).map(str::to_string),
-            cash_flow_basis: opt_str(cash_basis, i).map(str::to_string),
-            coverage: coverage.value(i),
-            proxy_fields: str_list(proxies, i),
-            numbers: numbers.iter().map(|a| opt_f64(a, i)).collect(),
-            source_id: source_id.value(i).to_string(),
-            source_revision: source_revision.value(i).to_string(),
-            available_date: opt_date(available, i),
-            ingested_at_ns: ingested.value(i),
-            quality: quality.value(i).to_string(),
-            revision: u32_at(revision, i),
+    (0..batch.num_rows())
+        .map(|i| {
+            let row = PeriodRow {
+                instrument_id: ids.value(i).to_string(),
+                market: markets.value(i).to_string(),
+                period: period.value(i).to_string(),
+                period_type: period_type.value(i).to_string(),
+                fiscal_year: years.value(i),
+                fiscal_quarter: opt_i32(quarters, i),
+                statement_scope: scope.value(i).to_string(),
+                currency: currency.value(i).to_string(),
+                unit: unit.value(i),
+                income_basis: opt_str(income_basis, i).map(str::to_string),
+                cash_flow_basis: opt_str(cash_basis, i).map(str::to_string),
+                flow_receipt: receipt(flow, flow_sha, i, "flow_receipt")?,
+                cash_flow_derivation: receipt(cash, cash_sha, i, "cash_flow_derivation")?,
+                coverage: coverage.value(i),
+                proxy_fields: str_list(proxies, i),
+                numbers: numbers.iter().map(|a| opt_f64(a, i)).collect(),
+                source_id: source_id.value(i).to_string(),
+                source_revision: source_revision.value(i).to_string(),
+                available_date: opt_date(available, i),
+                ingested_at_ns: ingested.value(i),
+                quality: quality.value(i).to_string(),
+                revision: u32_at(revision, i),
+            };
+            row.validate_receipts()?;
+            Ok(row)
         })
-        .collect())
+        .collect()
 }

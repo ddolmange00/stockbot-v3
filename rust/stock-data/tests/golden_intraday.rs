@@ -141,6 +141,35 @@ fn minutes(fraction: SessionFraction) -> (i64, i64) {
     (fraction.elapsed_ns(), fraction.length_ns())
 }
 
+#[test]
+fn delayed_open_uses_shorter_session_in_volume_pace_and_excludes_pre_open() {
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    hours.open_auction = LocalMinute::new(9, 50).unwrap();
+    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    let cal = kr()
+        .with_session_hours(std::collections::BTreeMap::from([(
+            date("2026-09-22"),
+            hours,
+        )]))
+        .unwrap();
+    let mut acc = kr_s1();
+    assert_eq!(
+        acc.push(&traded(kst("2026-09-22", 9, 59, 0), 10_000, 999), &cal)
+            .unwrap(),
+        Excluded
+    );
+    assert_eq!(
+        acc.push(&traded(kst("2026-09-22", 10, 0, 0), 10_000, 100), &cal)
+            .unwrap(),
+        Admitted
+    );
+    let fraction =
+        session_elapsed_fraction(&cal, MarketId::Kr, kst("2026-09-22", 12, 45, 0)).unwrap();
+    assert_eq!(minutes(fraction), (165 * NS_PER_MIN, 330 * NS_PER_MIN));
+    assert_eq!(fraction.session_start_ns(), kst("2026-09-22", 10, 0, 0));
+}
+
 // ── 1. Python parity ────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
@@ -972,4 +1001,289 @@ fn band_pairs_must_be_positive_and_ordered() {
     let flat = RvolBands::new(fx(12, 1), fx(12, 1)).unwrap();
     assert_eq!(rvol_band(fx(12_000, 4), &flat), Some(RvolBand::Confirmed));
     assert_eq!(rvol_band(fx(11_999, 4), &flat), Some(RvolBand::Weak));
+}
+
+// ── durable session accumulation ────────────────────────────────────────────
+
+fn checkpoint_tape(
+    market: MarketId,
+    tf: Timeframe,
+    calendar: &dyn stock_data::calendar::MarketCalendar,
+    bars: &[Bar],
+) {
+    use stock_data::intraday::SessionAccumulatorCheckpoint;
+    for cut in 0..=bars.len() {
+        let mut original = SessionAccumulator::new(market, tf).unwrap();
+        for row in &bars[..cut] {
+            original.push(row, calendar).unwrap();
+        }
+        let capture = if cut == 0 {
+            bars[0].ts_ns() - NS_PER_SEC
+        } else {
+            bars[cut - 1].ts_ns() + NS_PER_SEC
+        };
+        let before = original.clone();
+        let saved = original.checkpoint(capture, calendar).unwrap();
+        assert_eq!(original, before, "capture changed the owner at cut {cut}");
+        assert_eq!(saved.captured_at_ns(), capture);
+        assert_eq!(saved.last_ts_ns(), bars[..cut].last().map(Bar::ts_ns));
+        let wire = serde_json::to_vec(&saved).unwrap();
+        let decoded: SessionAccumulatorCheckpoint = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(decoded, saved);
+        let mut restored = SessionAccumulator::restore_checkpoint(
+            &decoded,
+            market,
+            tf,
+            calendar,
+            capture + NS_PER_MIN,
+        )
+        .unwrap();
+        assert_eq!(original, restored, "state at cut {cut}");
+        for row in &bars[cut..] {
+            assert_eq!(
+                original.push(row, calendar),
+                restored.push(row, calendar),
+                "next admission at cut {cut}"
+            );
+            assert_eq!(original, restored, "next state at cut {cut}");
+        }
+    }
+}
+
+#[test]
+fn session_checkpoint_replays_all_cuts_across_closed_days_and_missing_turnover() {
+    let rows = [
+        traded(kst("2026-09-20", 12, 0, 0), 100, 900), // initially closed
+        traded(kst("2026-09-21", 8, 50, 0), 100, 800), // empty new session
+        traded(kst("2026-09-21", 9, 0, 0), 100, 10),
+        bar(kst("2026-09-21", 9, 1, 0), 100, 20, None),
+        traded(kst("2026-09-21", 15, 19, 0), 100, 30),
+        traded(kst("2026-09-21", 15, 20, 0), 100, 700), // closing auction
+        traded(kst("2026-09-24", 12, 0, 0), 100, 600),  // held old session
+        traded(kst("2026-09-25", 12, 0, 0), 100, 500),
+        traded(kst("2026-09-28", 8, 0, 0), 100, 400),
+        traded(kst("2026-09-28", 9, 0, 0), 100, 40),
+    ];
+    for tf in [Timeframe::S1, Timeframe::M1] {
+        checkpoint_tape(MarketId::Kr, tf, &kr(), &rows);
+    }
+    let mut held = kr_s1();
+    for row in &rows[..8] {
+        held.push(row, &kr()).unwrap();
+    }
+    assert_eq!(held.session_volume(), Some(fx(60, 0)));
+    assert_eq!(held.session_turnover(), None);
+    assert_eq!(held.admitted(), 3);
+    assert_eq!(held.excluded(), 4); // opening/closing auctions and 2 holidays
+}
+
+#[test]
+fn session_checkpoint_pins_delayed_open_and_early_close_dst_sessions() {
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    hours.open_auction = LocalMinute::new(9, 50).unwrap();
+    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    let delayed = kr()
+        .with_session_hours(std::collections::BTreeMap::from([(
+            date("2026-09-22"),
+            hours,
+        )]))
+        .unwrap();
+    checkpoint_tape(
+        MarketId::Kr,
+        Timeframe::M1,
+        &delayed,
+        &[
+            traded(kst("2026-09-22", 9, 59, 0), 100, 900),
+            traded(kst("2026-09-22", 10, 0, 0), 100, 10),
+            traded(kst("2026-09-22", 15, 20, 0), 100, 800),
+        ],
+    );
+    checkpoint_tape(
+        MarketId::Us,
+        Timeframe::S1,
+        &nyse(),
+        &[
+            traded(et("2026-03-06", 9, 30, 0), 100, 10),
+            traded(et("2026-03-09", 9, 29, 0), 100, 900),
+            traded(et("2026-03-09", 9, 30, 0), 100, 20),
+            traded(et("2026-11-27", 9, 30, 0), 100, 30),
+            traded(et("2026-11-27", 12, 59, 59), 100, 40),
+            traded(et("2026-11-27", 13, 0, 0), 100, 800),
+            traded(et("2026-11-30", 9, 30, 0), 100, 50),
+        ],
+    );
+}
+
+#[test]
+fn session_checkpoint_rejects_same_revision_changed_phase_table_even_on_closed_day() {
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    let original = kr();
+    let mut owner = kr_s1();
+    owner
+        .push(&traded(kst("2026-09-23", 15, 15, 0), 100, 10), &original)
+        .unwrap();
+    // Moving the cached day must not discard the held session's phase pin.
+    owner
+        .push(&traded(kst("2026-09-24", 12, 0, 0), 100, 900), &original)
+        .unwrap();
+    let capture = kst("2026-09-24", 12, 1, 0);
+    let saved = owner.checkpoint(capture, &original).unwrap();
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    hours.close_auction = LocalMinute::new(15, 10).unwrap();
+    let changed = kr()
+        .with_session_hours(std::collections::BTreeMap::from([(
+            date("2026-09-23"),
+            hours,
+        )]))
+        .unwrap();
+    // Open and daily completion are identical; the changed admission policy
+    // is detectable only if actual phase hours, not just the interval, survive.
+    assert!(owner.checkpoint(capture, &changed).is_err());
+    assert!(
+        SessionAccumulator::restore_checkpoint(
+            &saved,
+            MarketId::Kr,
+            Timeframe::S1,
+            &changed,
+            capture,
+        )
+        .is_err()
+    );
+    assert_eq!(owner.session_volume(), Some(fx(10, 0)));
+    assert_eq!(
+        SessionAccumulator::restore_checkpoint(
+            &saved,
+            MarketId::Kr,
+            Timeframe::S1,
+            &original,
+            capture,
+        )
+        .unwrap(),
+        owner
+    );
+}
+
+#[test]
+fn session_checkpoint_refuses_corrupt_units_clocks_calendar_and_counters() {
+    use serde_json::json;
+    use stock_data::intraday::SessionAccumulatorCheckpoint;
+    let cal = kr();
+    let mut owner = kr_s1();
+    for row in [
+        traded(kst("2026-09-21", 8, 50, 0), 100, 900),
+        traded(kst("2026-09-21", 9, 0, 0), 100, 10),
+        traded(kst("2026-09-21", 15, 20, 0), 100, 800),
+    ] {
+        owner.push(&row, &cal).unwrap();
+    }
+    let capture = kst("2026-09-21", 15, 20, 1);
+    let saved = owner.checkpoint(capture, &cal).unwrap();
+    let original = serde_json::to_value(&saved).unwrap();
+    for (path, replacement) in [
+        ("/schema", json!("session_accumulator.v9")),
+        ("/calendar_revision", json!("changed")),
+        ("/admitted_states", json!([])),
+        ("/captured_at_ns", json!(capture + 1)),
+        ("/last_ts_ns", json!(capture + 1)),
+        ("/last_ts_ns", json!(null)),
+        ("/offered", json!(0)),
+        ("/offered", json!(1)),
+        ("/day/date", json!("2026-09-22")),
+        ("/day/session/end_ns", json!(capture)),
+        ("/session/day/session", json!(null)),
+        ("/session/price_scale", json!(19)),
+        ("/session/volume/raw", json!(-1)),
+        ("/session/volume/scale", json!(1)),
+        ("/session/turnover/raw", json!(-1)),
+        ("/session/turnover/scale", json!(1)),
+        ("/session/admitted", json!(0)),
+        ("/session/admitted", json!(4)),
+        ("/excluded", json!(0)),
+    ] {
+        let mut malformed = original.clone();
+        *malformed.pointer_mut(path).unwrap() = replacement;
+        let decoded: SessionAccumulatorCheckpoint = serde_json::from_value(malformed).unwrap();
+        assert!(
+            SessionAccumulator::restore_checkpoint(
+                &decoded,
+                MarketId::Kr,
+                Timeframe::S1,
+                &cal,
+                capture,
+            )
+            .is_err(),
+            "accepted mutation {path}"
+        );
+    }
+    assert!(
+        SessionAccumulator::restore_checkpoint(&saved, MarketId::Us, Timeframe::S1, &cal, capture)
+            .is_err()
+    );
+    assert!(
+        SessionAccumulator::restore_checkpoint(&saved, MarketId::Kr, Timeframe::M1, &cal, capture)
+            .is_err()
+    );
+    assert!(
+        SessionAccumulator::restore_checkpoint(
+            &saved,
+            MarketId::Kr,
+            Timeframe::S1,
+            &nyse(),
+            capture
+        )
+        .is_err()
+    );
+    assert!(owner.checkpoint(capture - 2 * NS_PER_SEC, &cal).is_err());
+    assert_eq!(owner.checkpoint(capture, &cal).unwrap(), saved);
+    for path in [
+        "",
+        "/day",
+        "/session",
+        "/session/day",
+        "/session/day/session",
+    ] {
+        let mut malformed = original.clone();
+        malformed
+            .pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("extra".into(), json!(0));
+        assert!(serde_json::from_value::<SessionAccumulatorCheckpoint>(malformed).is_err());
+    }
+}
+
+#[test]
+fn session_checkpoint_preserves_order_and_overflow_refusals_without_repair() {
+    let cal = kr();
+    let mut original = kr_s1();
+    let first = bar(kst("2026-09-21", 9, 0, 0), 1, i64::MAX, None);
+    original.push(&first, &cal).unwrap();
+    let capture = first.ts_ns() + NS_PER_SEC;
+    let saved = original.checkpoint(capture, &cal).unwrap();
+    let mut restored =
+        SessionAccumulator::restore_checkpoint(&saved, MarketId::Kr, Timeframe::S1, &cal, capture)
+            .unwrap();
+    for bad in [
+        first,
+        traded(capture, 1, 1),
+        traded(kst("2026-10-01", 9, 0, 0), 1, 1),
+    ] {
+        assert_eq!(original.push(&bad, &cal), restored.push(&bad, &cal));
+        assert_eq!(original, restored);
+        assert_eq!(restored.checkpoint(capture, &cal).unwrap(), saved);
+    }
+    assert_eq!(restored.session_turnover(), None);
+}
+
+#[test]
+fn session_checkpoint_preserves_actual_input_api_without_inventing_grid_alignment() {
+    // push accepts increasing starts, including non-grid research inputs.
+    // A checkpoint must not reject a state the original API can produce.
+    let rows = [
+        traded(kst("2026-09-21", 9, 0, 0) + 42, 100, 10),
+        traded(kst("2026-09-21", 9, 0, 1) + 13, 100, 20),
+    ];
+    checkpoint_tape(MarketId::Kr, Timeframe::M1, &kr(), &rows);
 }

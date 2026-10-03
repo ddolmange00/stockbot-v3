@@ -146,6 +146,7 @@ fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
     let profile = json!({"provider": rows});
     let calendar = CalendarInput {
         kr: KrCalendarInput {
+            session_hours: Default::default(),
             revision: "kr-acc-inputs-fixture-v1".into(),
             start: date("2025-01-02"),
             end: date("2026-12-31"),
@@ -841,6 +842,185 @@ fn the_chart_is_judged_from_the_instruments_completed_daily_bars() {
     assert_eq!(graded.codes[COND_CATALYST], "MET");
     assert_eq!(graded.codes[HIDDEN_GEM_GRADE_CODE], "B");
     assert_eq!(graded.quality, Quality::Healthy);
+    let mut latest_grade = graded.clone();
+
+    // The last 252 of these 300 bars are chart inputs. A correction to
+    // quality outside them must not taint the grade; inside them it must.
+    for (bad, offset) in [(0, 1), (60, 2)] {
+        let held = world
+            .bars
+            .completed("000004", Timeframe::D1)
+            .nth(bad)
+            .expect("historical bar");
+        let known = monday + offset * MINUTE;
+        let correction = NormalizedFact {
+            provider: ProviderId::new(KRX).expect("provider"),
+            route: "kr-d1".into(),
+            instrument: "000004".into(),
+            market: MarketId::Kr,
+            occurred_at_ns: held.provenance.occurred_at_ns,
+            available_at_ns: known,
+            ingested_at_ns: known,
+            revision: 1,
+            quality: Quality::Degraded,
+            values: BTreeMap::from([
+                ("open".into(), held.bar.open()),
+                ("high".into(), held.bar.high()),
+                ("low".into(), held.bar.low()),
+                ("close".into(), held.bar.close()),
+                (
+                    "volume".into(),
+                    Fixed::new(held.bar.volume(), 0).expect("volume"),
+                ),
+            ]),
+            codes: BTreeMap::new(),
+            flags: BTreeMap::new(),
+        };
+        world
+            .bars
+            .admit(&CapabilityId("OHLCV.D1".into()), &correction, known)
+            .expect("quality correction");
+        let facts = world.view(MarketId::Kr, "000004", known);
+        let changed = of(&facts, "kr-grade", "000004");
+        if bad == 0 {
+            assert!(
+                changed.is_none(),
+                "an unused bar does not change grade quality"
+            );
+        } else {
+            let changed = changed.expect("chart dependency quality changed");
+            assert_eq!(changed.quality, Quality::Degraded);
+            let input_key = stock_host::composition::derive::BAR_INPUT_DIGEST;
+            assert_ne!(changed.codes[input_key], graded.codes[input_key]);
+            let mut expected = graded.codes.clone();
+            expected.insert(input_key.into(), changed.codes[input_key].clone());
+            assert_eq!(changed.codes, expected);
+            assert_eq!(changed.values, graded.values);
+            assert_eq!(changed.available_at_ns, known);
+            assert_eq!(changed.revision, graded.revision + 1);
+            latest_grade = changed.clone();
+        }
+    }
+
+    // A used row with identical numbers and quality is still a new source
+    // revision. A stable grade must retain it in evidence, once.
+    let held = world
+        .bars
+        .completed("000004", Timeframe::D1)
+        .nth(241)
+        .unwrap();
+    let known = monday + 2 * MINUTE + 30 * NS;
+    let mut correction = NormalizedFact {
+        provider: ProviderId::new(KRX).unwrap(),
+        route: "kr-d1".into(),
+        instrument: "000004".into(),
+        market: MarketId::Kr,
+        occurred_at_ns: held.provenance.occurred_at_ns,
+        available_at_ns: known,
+        ingested_at_ns: known,
+        revision: 1,
+        quality: held.provenance.quality,
+        values: BTreeMap::from([
+            ("open".into(), held.bar.open()),
+            ("high".into(), held.bar.high()),
+            ("low".into(), held.bar.low()),
+            ("close".into(), held.bar.close()),
+            ("volume".into(), Fixed::new(held.bar.volume(), 0).unwrap()),
+        ]),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    };
+    world
+        .bars
+        .admit(&CapabilityId("OHLCV.D1".into()), &correction, known)
+        .unwrap();
+    let facts = world.view(MarketId::Kr, "000004", known);
+    let same_grade = of(&facts, "kr-grade", "000004").expect("input lineage changed");
+    assert_eq!(same_grade.values, latest_grade.values);
+    assert_eq!(same_grade.quality, latest_grade.quality);
+    assert_eq!(
+        same_grade.codes[HIDDEN_GEM_GRADE_CODE],
+        latest_grade.codes[HIDDEN_GEM_GRADE_CODE]
+    );
+    assert_eq!(same_grade.available_at_ns, known);
+    assert_eq!(same_grade.revision, latest_grade.revision + 1);
+    assert_ne!(
+        same_grade.codes[stock_host::composition::derive::BAR_INPUT_DIGEST],
+        latest_grade.codes[stock_host::composition::derive::BAR_INPUT_DIGEST]
+    );
+    correction.ingested_at_ns += NS;
+    world
+        .bars
+        .admit(
+            &CapabilityId("OHLCV.D1".into()),
+            &correction,
+            correction.ingested_at_ns,
+        )
+        .unwrap();
+    assert!(
+        of(
+            &world.view(MarketId::Kr, "000004", correction.ingested_at_ns),
+            "kr-grade",
+            "000004"
+        )
+        .is_none()
+    );
+
+    // A price correction inside the chart window, with an unchanged latest
+    // day, must regrade ④ and carry when that correction became knowable.
+    let held = world
+        .bars
+        .completed("000004", Timeframe::D1)
+        .nth(240)
+        .expect("old day");
+    let old_end = held.provenance.occurred_at_ns;
+    let known = monday + 3 * MINUTE;
+    let correction = NormalizedFact {
+        provider: ProviderId::new(KRX).expect("provider"),
+        route: "kr-d1".into(),
+        instrument: "000004".into(),
+        market: MarketId::Kr,
+        occurred_at_ns: old_end,
+        available_at_ns: known,
+        ingested_at_ns: known,
+        revision: 1,
+        quality: Quality::Healthy,
+        values: BTreeMap::from([
+            (
+                "open".into(),
+                stock_domain::numeric::Fixed::new(1_000_000, 0).unwrap(),
+            ),
+            (
+                "high".into(),
+                stock_domain::numeric::Fixed::new(1_000_000, 0).unwrap(),
+            ),
+            (
+                "low".into(),
+                stock_domain::numeric::Fixed::new(1_000_000, 0).unwrap(),
+            ),
+            (
+                "close".into(),
+                stock_domain::numeric::Fixed::new(1_000_000, 0).unwrap(),
+            ),
+            (
+                "volume".into(),
+                stock_domain::numeric::Fixed::new(1_000, 0).unwrap(),
+            ),
+        ]),
+        codes: BTreeMap::new(),
+        flags: BTreeMap::new(),
+    };
+    world
+        .bars
+        .admit(&CapabilityId("OHLCV.D1".into()), &correction, known)
+        .expect("correction");
+    let changed = world.view(MarketId::Kr, "000004", known);
+    let regraded = of(&changed, "kr-grade", "000004").expect("regraded");
+    assert_eq!(regraded.codes[COND_CHART], "NOT_MET");
+    assert_eq!(regraded.available_at_ns, known);
+    // The quality correction, unchanged input revision and price correction
+    // are distinct knowable changes to the published grade.
+    assert_eq!(regraded.revision, same_grade.revision + 1);
 
     let facts = world.view(MarketId::Kr, "000005", monday + MINUTE);
     let bare = of(&facts, "kr-grade", "000005").expect("a fact");

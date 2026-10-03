@@ -155,6 +155,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::error::KernelError;
@@ -173,6 +174,8 @@ use stock_strategy::registry::capability::{CapabilityId, CapabilityRegistry, OHL
 use stock_stream::facts::NormalizedFact;
 
 use super::TruthView;
+
+pub(super) mod checkpoint;
 
 /// Finalized intervals a derived lane keeps correctable besides the forming
 /// one (module doc, "Derived lanes").
@@ -219,7 +222,8 @@ pub const fn interval_ns(tf: Timeframe) -> Option<i64> {
 }
 
 /// Provenance of one stored bar, carried through from the fact unchanged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BarProvenance {
     /// Interval end (the fact's event clock). For a bar cut at a session
     /// close, the close — earlier than the grid's own end.
@@ -243,6 +247,16 @@ pub struct BarProvenance {
 /// value names above. Written only when true — a bar that ends on its own
 /// grid carries no flag, so its fact is unchanged.
 const SESSION_TRUNCATED: &str = "session_truncated";
+
+/// Clocks and worst datum quality of a non-empty, explicitly selected bar window.
+/// This aggregates the existing whole-bar quality; it does not assert that an
+/// unspecified field of a degraded bar is healthy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarInputWindow {
+    pub available_at_ns: i64,
+    pub ingested_at_ns: i64,
+    pub quality: Quality,
+}
 
 /// One completed bar with its provenance.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -455,13 +469,17 @@ impl WarmupState {
 
 /// One instrument/timeframe series.
 ///
-/// `bars` and `meta` are two views of one list and are only ever mutated
+/// `bars`, `meta` and `origins` are aligned views of one list, only mutated
 /// together by the three methods below, which is what lets [`BarStore::bars`]
 /// hand a kernel a contiguous `&[Bar]` without copying or rebuilding it.
 #[derive(Debug, Default)]
 struct Lane {
     bars: Vec<Bar>,
     meta: Vec<BarProvenance>,
+    /// Identity of each admitted fact; no duplicate fact bodies or hex strings.
+    origins: Vec<[u8; 32]>,
+    /// Changes only when admitted history changes, including an older correction.
+    generation: u64,
 }
 
 impl Lane {
@@ -471,14 +489,16 @@ impl Lane {
             .binary_search_by_key(&end_ns, |m| m.occurred_at_ns)
     }
 
-    fn insert(&mut self, at: usize, bar: Bar, meta: BarProvenance) {
+    fn insert(&mut self, at: usize, bar: Bar, meta: BarProvenance, origin: [u8; 32]) {
         self.bars.insert(at, bar);
         self.meta.insert(at, meta);
+        self.origins.insert(at, origin);
     }
 
-    fn replace(&mut self, at: usize, bar: Bar, meta: BarProvenance) {
+    fn replace(&mut self, at: usize, bar: Bar, meta: BarProvenance, origin: [u8; 32]) {
         self.bars[at] = bar;
         self.meta[at] = meta;
+        self.origins[at] = origin;
     }
 
     fn trim_front(&mut self, capacity: usize) {
@@ -486,6 +506,7 @@ impl Lane {
             let excess = self.bars.len() - capacity;
             self.bars.drain(..excess);
             self.meta.drain(..excess);
+            self.origins.drain(..excess);
         }
     }
 }
@@ -697,6 +718,10 @@ impl BarStore {
             .or_default()
             .entry(timeframe.code())
             .or_default();
+        let next_generation = lane
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| BarRejected::Malformed("bar lane generation overflows".into()))?;
         let outcome = match lane.position(end_ns) {
             Ok(at) => {
                 let held = lane.meta[at];
@@ -708,7 +733,10 @@ impl BarStore {
                 if fact.revision == held.revision {
                     // A published revision is closed; a decision may already
                     // have read it. Identical values are a retransmit.
-                    if lane.bars[at] == bar {
+                    if lane.bars[at] == bar
+                        && held.quality == meta.quality
+                        && held.session_truncated == meta.session_truncated
+                    {
                         return Ok(Admitted::Duplicate);
                     }
                     return Err(BarRejected::RevisionConflict {
@@ -716,7 +744,7 @@ impl BarStore {
                         revision: fact.revision,
                     });
                 }
-                lane.replace(at, bar, meta);
+                lane.replace(at, bar, meta, super::identity::fact_digest(fact));
                 Admitted::Revised {
                     from: held.revision,
                     to: fact.revision,
@@ -729,11 +757,12 @@ impl BarStore {
                         capacity,
                     });
                 }
-                lane.insert(at, bar, meta);
+                lane.insert(at, bar, meta, super::identity::fact_digest(fact));
                 lane.trim_front(capacity);
                 Admitted::Appended
             }
         };
+        lane.generation = next_generation;
         if let Admitted::Revised { from, to } = outcome {
             // Bounded by the widest lane: a correction log is evidence, not a
             // second unbounded history.
@@ -817,6 +846,78 @@ impl BarStore {
             bar: lane.bars.last()?,
             provenance: *lane.meta.last()?,
         })
+    }
+
+    /// In-memory dependency version; duplicate/superseded facts do not advance it.
+    /// Rebuilt from admitted history on boot, never a durable datum revision.
+    pub fn generation(&self, instrument: &str, timeframe: Timeframe) -> u64 {
+        self.lane(instrument, timeframe)
+            .map_or(0, |lane| lane.generation)
+    }
+
+    /// Maximum (available, ingested) clocks of the last `count` input bars.
+    /// An older revision can be the newest knowledge even when the tail is unchanged.
+    pub fn input_clocks(
+        &self,
+        instrument: &str,
+        timeframe: Timeframe,
+        count: usize,
+    ) -> Option<(i64, i64)> {
+        let len = self.completed_len(instrument, timeframe);
+        self.input_window(instrument, timeframe, len.saturating_sub(count)..len)
+            .map(|window| (window.available_at_ns, window.ingested_at_ns))
+    }
+
+    /// Input metadata for `range` in the oldest-first lane. An absent lane,
+    /// empty window or out-of-bounds range has no metadata, never Healthy/0.
+    /// Callers choose the actual computation window, including an ATR's seed
+    /// history or a volume baseline that excludes today's completed bar.
+    pub fn input_window(
+        &self,
+        instrument: &str,
+        timeframe: Timeframe,
+        range: std::ops::Range<usize>,
+    ) -> Option<BarInputWindow> {
+        let lane = self.lane(instrument, timeframe)?;
+        let meta = lane.meta.get(range)?;
+        let (first, rest) = meta.split_first()?;
+        Some(rest.iter().fold(
+            BarInputWindow {
+                available_at_ns: first.available_at_ns,
+                ingested_at_ns: first.ingested_at_ns,
+                quality: first.quality,
+            },
+            |window, bar| BarInputWindow {
+                available_at_ns: window.available_at_ns.max(bar.available_at_ns),
+                ingested_at_ns: window.ingested_at_ns.max(bar.ingested_at_ns),
+                quality: worse_of(window.quality, bar.quality),
+            },
+        ))
+    }
+
+    /// Ordered identity of the admitted whole facts in the actual read window.
+    /// Includes source/route, event, revision, availability, quality and all
+    /// supplied datum fields; receipt time is not a correction. Absent, empty
+    /// and out-of-bounds windows have no digest. Call only when a computation
+    /// is due, not on every unchanged tick or `input_clocks` query.
+    ///
+    /// This is whole-bar lineage, not a claim of field-level quality or of an
+    /// adjustment/source version the input fact never supplied.
+    pub fn input_digest(
+        &self,
+        instrument: &str,
+        timeframe: Timeframe,
+        range: std::ops::Range<usize>,
+    ) -> Option<[u8; 32]> {
+        let lane = self.lane(instrument, timeframe)?;
+        let origins = lane.origins.get(range)?;
+        if origins.is_empty() {
+            return None;
+        }
+        Some(super::identity::input_digest(
+            timeframe.code(),
+            origins.iter().copied(),
+        ))
     }
 
     /// Every completed bar of a lane with its provenance, oldest first; empty
@@ -1030,7 +1131,8 @@ fn bar_values(bar: &Bar) -> Result<BTreeMap<String, Fixed>, BarRejected> {
 
 /// A completed bar with its provenance, owned: what a derived lane holds as a
 /// member and emits as a result.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct HeldBar {
     /// The bar, labelled at its interval start.
     pub(super) bar: Bar,
@@ -1226,6 +1328,10 @@ impl LaneSpec {
     /// The declared timeframes, narrowest first.
     pub(super) fn declared(&self) -> &[Timeframe] {
         &self.declared
+    }
+
+    pub(super) fn policy_key(&self) -> Vec<String> {
+        checkpoint::policy_key(self.policy)
     }
 
     /// Is `timeframe` emitted as a fact?
@@ -1495,7 +1601,7 @@ struct Witness {
 }
 
 /// One derived timeframe of one instrument (module doc, "Derived lanes").
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct DerivedLane {
     source: Timeframe,
     target: Timeframe,
@@ -1510,7 +1616,7 @@ struct DerivedLane {
 }
 
 /// One interval of a derived lane.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Interval {
     /// Grid start, the derived bar's label.
     start_ns: i64,

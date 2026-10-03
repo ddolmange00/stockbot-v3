@@ -34,7 +34,7 @@ use stock_data::calendar::session::{LocalMinute, local_datetime, market_tz};
 use stock_domain::market::MarketId;
 
 use crate::error::StreamError;
-use crate::live::session::{DisplaySession, session_of_minute};
+use crate::live::session::{DisplaySession, session_of_minute_with_hours};
 use crate::tape::{
     KR_BOOK_PATH, KR_BOOK_TR, KR_MINUTE_PATH, KR_MINUTE_TR, MINUTE_SETTLE_NS, QuoteApi,
     US_BOOK_PATH, US_BOOK_TR, US_MINUTE_PATH, US_MINUTE_TR, decimal_at,
@@ -233,6 +233,25 @@ pub fn bars_from_rows(
     received_ns: i64,
     early_close: impl Fn(NaiveDate) -> bool,
 ) -> Vec<LiveBar> {
+    bars_from_rows_with_hours(market, symbol, venue, keep, rows, received_ns, |date| {
+        Some(stock_data::calendar::SessionHours::standard(
+            market,
+            early_close(date),
+        ))
+    })
+}
+
+/// Dated-calendar variant. Rows without known hours are not labelled with guessed sessions.
+#[allow(clippy::too_many_arguments)]
+pub fn bars_from_rows_with_hours(
+    market: MarketId,
+    symbol: &str,
+    venue: &str,
+    keep: &[DisplaySession],
+    rows: &[MinuteRow],
+    received_ns: i64,
+    hours_on: impl Fn(NaiveDate) -> Option<stock_data::calendar::SessionHours>,
+) -> Vec<LiveBar> {
     let mut by_ts: std::collections::BTreeMap<i64, MinuteRow> = std::collections::BTreeMap::new();
     for row in rows {
         by_ts.entry(row.ts_ns).or_insert(*row);
@@ -243,8 +262,10 @@ pub fn bars_from_rows(
     };
     let mut out = Vec::new();
     for (ts, row) in &by_ts {
-        let Some(session) = session_of_minute(market, row.minute, early_close(row.trade_date))
-        else {
+        let Some(hours) = hours_on(row.trade_date) else {
+            continue;
+        };
+        let Some(session) = session_of_minute_with_hours(market, row.minute, hours) else {
             continue;
         };
         if !keep.contains(&session) || row.volume <= 0 {

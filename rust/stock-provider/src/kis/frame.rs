@@ -315,6 +315,29 @@ pub struct StreamPit {
 }
 
 impl StreamPit {
+    /// Rebuilds saved stream clocks without manufacturing a decision clock.
+    pub(crate) fn restore_saved(
+        occurred_at_ns: i64,
+        available_at_ns: i64,
+        ingested_at_ns: i64,
+        captured_at_ns: i64,
+    ) -> Result<Self, ProviderError> {
+        if occurred_at_ns < 0
+            || occurred_at_ns > ingested_at_ns
+            || available_at_ns != ingested_at_ns
+            || ingested_at_ns > captured_at_ns
+        {
+            return Err(ProviderError::InvalidQuoteCheckpoint {
+                reason: "stream clocks violate receipt or capture boundary".into(),
+            });
+        }
+        Ok(Self {
+            occurred_at_ns,
+            available_at_ns,
+            ingested_at_ns,
+        })
+    }
+
     /// A stream datum becomes knowable when it reaches us, so
     /// `available_at == ingested_at`.
     fn stream(occurred_at_ns: i64, ingested_at_ns: i64) -> StreamPit {

@@ -18,6 +18,19 @@
         "note": null,
         "value": null
       },
+      "macro_review": {
+        "blank_reason": "이 종목의 연구 캐시가 아직 없습니다",
+        "decision_packet_id": null,
+        "generated_at_utc": null,
+        "macro_review": null,
+        "matches_current_deep_analysis": null,
+        "research_basis_receipt": null,
+        "schema": "ui.company_macro_review.v1",
+        "source_analysis_id": null,
+        "source_analysis_revision": null,
+        "source_pit_cutoff": null,
+        "status": "NOT_GENERATED"
+      },
       "upcoming_earnings": {
         "as_of": null,
         "blank_reason": "분석 정본에 값 없음 — 이 축의 근거 구획도 없음",
@@ -63,6 +76,12 @@
       "name": "company_analysis",
       "path": "data/lake/analysis/analysis_deep/market=KR/bucket=00",
       "status": "OK"
+    },
+    {
+      "blank_reason": "이 종목의 연구 캐시가 아직 없습니다",
+      "name": "company_research_advice",
+      "path": "data/state/company_research_advice/KR_005930.json",
+      "status": "MISSING"
     }
   ]
 }

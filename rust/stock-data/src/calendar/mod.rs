@@ -34,14 +34,14 @@ pub mod session;
 pub mod trading_days;
 pub mod us_rules;
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
 use stock_domain::market::MarketId;
 
 use crate::error::KernelError;
 
 pub use session::{
-    KR_SCHEDULE, KrSessionPhase, LocalMinute, SessionSchedule, SessionState,
+    KR_SCHEDULE, KrSessionPhase, LocalMinute, SessionHours, SessionSchedule, SessionState,
     US_EARLY_CLOSE_SCHEDULE, US_SCHEDULE, UsSessionPhase, is_in_local_window, kr_session_phase,
     local_datetime, local_minute, market_tz, session_complete_minute, session_state_at,
     us_session_phase,
@@ -99,6 +99,20 @@ impl core::fmt::Display for CalendarRevision {
 pub trait MarketCalendar: TradingDayVerdict {
     /// Which market this calendar describes.
     fn market(&self) -> MarketId;
+
+    /// Dated hours, including special opens/closes. Unknown dates are errors.
+    /// Rule calendars retain the canonical schedules; injected tables may override them.
+    fn session_hours(&self, date: NaiveDate) -> Result<SessionHours, KernelError> {
+        self.is_open_day(date)
+            .ok_or_else(|| KernelError::CalendarUnknown(date.to_string()))?;
+        let noon = market_tz(self.market())
+            .from_local_datetime(&date.and_hms_opt(12, 0, 0).ok_or(KernelError::Overflow)?)
+            .single()
+            .and_then(|at| at.timestamp_nanos_opt())
+            .ok_or(KernelError::Overflow)?;
+        let early = self.trading_day(noon)?.is_some_and(|day| day.early_close);
+        Ok(SessionHours::standard(self.market(), early))
+    }
 
     /// Session live at `at_utc_ns`.
     ///

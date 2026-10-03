@@ -1,0 +1,1219 @@
+[
+  {
+    "case": "cpi",
+    "event_id": "US:BLS:CPI:2026-08-12",
+    "item": {
+      "release_reading": {
+        "status": "OBSERVED",
+        "released_at_utc": "2026-08-12T12:30:00Z",
+        "numbers": {
+          "actual": 0.2,
+          "unit": "%"
+        },
+        "economic_reading": {
+          "schema": "macro_economic_reading.v1",
+          "rule_version": "macro-economic.v1.official_current_series",
+          "authority": "EXPLANATION_ONLY",
+          "trade_weight": 0,
+          "event_id": "US:BLS:CPI:2026-08-12",
+          "pit_cutoff": "2026-08-12T12:32:00Z",
+          "status": "OBSERVED_FACTOR",
+          "reason": null,
+          "definition": {
+            "series_id": "CUSR0000SA0",
+            "calculation": "MOM_PERCENT",
+            "unit": "%",
+            "dimension": "CONSUMER_PRICES",
+            "label": "소비자물가 월간 변화율",
+            "definition_url": "https://www.bls.gov/opub/hom/cpi/concepts.htm"
+          },
+          "observation": {
+            "value": 0.2,
+            "unit": "%",
+            "data_period": "2026-07",
+            "state": "PRICES_INCREASED",
+            "text": "가격은 상승했습니다; 상승률이 낮아져도 가격 하락을 뜻하지 않습니다",
+            "previous_current_series": 0.4,
+            "previous_period": "2026-06",
+            "change_from_previous": -0.2,
+            "pace": "LOWER",
+            "previous_unavailable_reason": null
+          },
+          "source_receipt": {
+            "schema": "macro_actual_receipt.v1",
+            "captured_at_utc": "2026-08-12T12:31:00Z",
+            "source_type": "FACT",
+            "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "values": {
+              "event_id": "US:BLS:CPI:2026-08-12",
+              "kind": "CPI",
+              "country": "US",
+              "actual": 0.2,
+              "unit": "%",
+              "data_period": "2026-07",
+              "released_at_utc": "2026-08-12T12:30:00Z",
+              "actual_source": "BLS_PUBLIC_DATA_API",
+              "actual_series_id": "CUSR0000SA0",
+              "actual_calculation": "MOM_PERCENT",
+              "actual_basis": "CURRENT_OFFICIAL_SERIES",
+              "actual_previous_current_series": 0.4,
+              "actual_previous_period": "2026-06"
+            }
+          },
+          "hypotheses": [
+            {
+              "title": "물가 압력 완화·수요 유지 경로",
+              "condition": "물가 상승률 둔화가 구성항목에서 확인되고 성장·고용·소비 수요가 유지될 때 검토",
+              "opposite_case": "수요 악화가 물가를 낮추는 경우에는 기업 이익 감소가 할인율·조달비용 효과를 상쇄할 수 있습니다",
+              "market_checks": [
+                "정책 기대·명목/실질금리·달러 반응을 별도 확인",
+                "관측 창 완료·교란·이론과 실제 반응의 불일치 대조"
+              ],
+              "company_checks": [
+                "기업별 수요·가격전가·수입 원가·통화/헤지 노출",
+                "현금흐름·변동금리 부채·조달비용",
+                "최근 실적·가격 부담·상대강도·정산 수급·유동성·실제 전략 조건"
+              ]
+            }
+          ],
+          "other_factors": {
+            "growth": "UNKNOWN",
+            "inflation": "UNKNOWN",
+            "employment": "UNKNOWN"
+          },
+          "company_link_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+          "limits": [
+            "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+            "현재 공식 시계열의 수집 시점 값이며 최초 발표값·독립 원문 재검증은 아닙니다.",
+            "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+          ]
+        },
+        "facts": [],
+        "reactions": []
+      }
+    }
+  },
+  {
+    "case": "payroll_growth",
+    "event_id": "US:BLS:NFP:2026-08-12",
+    "item": {
+      "release_reading": {
+        "status": "OBSERVED",
+        "released_at_utc": "2026-08-12T12:30:00Z",
+        "numbers": {
+          "actual": 50.0,
+          "unit": "천명"
+        },
+        "economic_reading": {
+          "schema": "macro_economic_reading.v1",
+          "rule_version": "macro-economic.v1.official_current_series",
+          "authority": "EXPLANATION_ONLY",
+          "trade_weight": 0,
+          "event_id": "US:BLS:NFP:2026-08-12",
+          "pit_cutoff": "2026-08-12T12:32:00Z",
+          "status": "OBSERVED_FACTOR",
+          "reason": null,
+          "definition": {
+            "series_id": "CES0000000001",
+            "calculation": "MOM_CHANGE",
+            "unit": "천명",
+            "dimension": "PAYROLL_EMPLOYMENT",
+            "label": "비농업 급여 일자리 월간 증감",
+            "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+          },
+          "observation": {
+            "value": 50.0,
+            "unit": "천명",
+            "data_period": "2026-07",
+            "state": "EMPLOYMENT_INCREASED",
+            "text": "급여 일자리는 증가했습니다; 증가폭은 직전 달보다 작지만 일자리 감소를 뜻하지 않습니다",
+            "previous_current_series": 200.0,
+            "previous_period": "2026-06",
+            "change_from_previous": -150.0,
+            "pace": "LOWER",
+            "previous_unavailable_reason": null
+          },
+          "source_receipt": {
+            "schema": "macro_actual_receipt.v1",
+            "captured_at_utc": "2026-08-12T12:31:00Z",
+            "source_type": "FACT",
+            "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "values": {
+              "event_id": "US:BLS:NFP:2026-08-12",
+              "kind": "NFP",
+              "country": "US",
+              "actual": 50.0,
+              "unit": "천명",
+              "data_period": "2026-07",
+              "released_at_utc": "2026-08-12T12:30:00Z",
+              "actual_source": "BLS_PUBLIC_DATA_API",
+              "actual_series_id": "CES0000000001",
+              "actual_calculation": "MOM_CHANGE",
+              "actual_basis": "CURRENT_OFFICIAL_SERIES",
+              "actual_previous_current_series": 200.0,
+              "actual_previous_period": "2026-06"
+            },
+            "labor_components": {
+              "basis": "CURRENT_OFFICIAL_SERIES",
+              "components": [
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "UNEMPLOYMENT_RATE",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "LNS14000000",
+                  "survey": "CPS",
+                  "unit": "%"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "PARTICIPATION_RATE",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "LNS11300000",
+                  "survey": "CPS",
+                  "unit": "%"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "HOURLY_EARNINGS",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "CES0500000003",
+                  "survey": "CES",
+                  "unit": "USD/시간"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "WEEKLY_HOURS",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "CES0500000002",
+                  "survey": "CES",
+                  "unit": "시간"
+                }
+              ],
+              "data_period": "2026-07",
+              "schema": "macro_labor_inputs.v1",
+              "seasonal_adjustment": "SA",
+              "source": "BLS_PUBLIC_DATA_API"
+            }
+          },
+          "hypotheses": [
+            {
+              "title": "고용수요 약화·금리 하락 경로",
+              "condition": "고용 감소·증가폭 둔화가 실업률·참가율·임금·다른 수요 자료에서도 확인될 때 검토",
+              "opposite_case": "참가율·노동공급 변화나 정정으로 다른 결론이 나올 수 있으며 금리 하락만으로 기업 이익 개선을 확정하지 않습니다",
+              "market_checks": [
+                "금리 방향 대리와 실제 수익률·신용여건을 구분",
+                "위험자산 반응·동시 발표·다음 거래일 반응 대조"
+              ],
+              "company_checks": [
+                "고객 수요와 최근 실적·이익 추정",
+                "운전자본·차입 만기·현금흐름",
+                "가격 부담·상대강도·정산 수급·유동성·실제 전략 조건"
+              ]
+            }
+          ],
+          "other_factors": {
+            "growth": "UNKNOWN",
+            "inflation": "UNKNOWN",
+            "employment": "UNKNOWN"
+          },
+          "company_link_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+          "limits": [
+            "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+            "현재 공식 시계열의 수집 시점 값이며 최초 발표값·독립 원문 재검증은 아닙니다.",
+            "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+          ],
+          "labor_context": {
+            "schema": "macro_labor_context.v1",
+            "rule_version": "macro-labor.v1.current_series",
+            "authority": "EXPLANATION_ONLY",
+            "trade_weight": 0,
+            "status": "NOT_READY",
+            "data_period": "2026-07",
+            "captured_at_utc": "2026-08-12T12:31:00Z",
+            "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "coverage": {
+              "observed_levels": 0,
+              "required_levels": 4
+            },
+            "components": [
+              {
+                "metric": "UNEMPLOYMENT_RATE",
+                "definition": {
+                  "series_id": "LNS14000000",
+                  "unit": "%",
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CPS",
+                  "label": "실업률",
+                  "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+                },
+                "status": "NOT_READY",
+                "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                "observation": null
+              },
+              {
+                "metric": "PARTICIPATION_RATE",
+                "definition": {
+                  "series_id": "LNS11300000",
+                  "unit": "%",
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CPS",
+                  "label": "경제활동참가율",
+                  "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+                },
+                "status": "NOT_READY",
+                "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                "observation": null
+              },
+              {
+                "metric": "HOURLY_EARNINGS",
+                "definition": {
+                  "series_id": "CES0500000003",
+                  "unit": "USD/시간",
+                  "change_unit": "%",
+                  "change_calculation": "MOM_PERCENT",
+                  "survey": "CES",
+                  "label": "민간 전체 근로자 평균 시간당 보수",
+                  "definition_url": "https://fred.stlouisfed.org/series/CES0500000003"
+                },
+                "status": "NOT_READY",
+                "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                "observation": null
+              },
+              {
+                "metric": "WEEKLY_HOURS",
+                "definition": {
+                  "series_id": "CES0500000002",
+                  "unit": "시간",
+                  "change_unit": "시간",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CES",
+                  "label": "민간 전체 근로자 평균 주당 노동시간",
+                  "definition_url": "https://fred.stlouisfed.org/series/AWHAETP"
+                },
+                "status": "NOT_READY",
+                "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                "observation": null
+              }
+            ],
+            "observation_notes": [],
+            "limits": [
+              "급여 일자리는 사업체조사(CES), 실업률·참가율은 가구조사(CPS)이며 모집단·정의가 다릅니다.",
+              "실업률 하락은 참가율·노동공급 변화와 함께 확인해야 하며 고용수요 개선을 단독 확정하지 않습니다.",
+              "평균 시간당 보수는 명목 평균이며 근로자·산업 구성 변화의 영향이 있습니다. 개인 임금·실질 구매력 개선은 별도 확인해야 합니다.",
+              "주당 노동시간 평균은 산업 구성·유급 시간 등의 영향을 받습니다. 지표의 동행만으로 원인·통화정책·기업 순효과를 확정하지 않습니다.",
+              "현재 공식 시계열의 같은 수집 판본이며 최초 발표값·정정 전 값·독립 원문 재검증은 아닙니다."
+            ],
+            "regime_status": "NOT_DETERMINED",
+            "company_effect_status": "NOT_EVALUATED"
+          }
+        },
+        "facts": [],
+        "reactions": []
+      }
+    }
+  },
+  {
+    "case": "payroll_zero",
+    "event_id": "US:BLS:NFP:2026-08-12",
+    "item": {
+      "release_reading": {
+        "status": "OBSERVED",
+        "released_at_utc": "2026-08-12T12:30:00Z",
+        "numbers": {
+          "actual": 0.0,
+          "unit": "천명"
+        },
+        "economic_reading": {
+          "schema": "macro_economic_reading.v1",
+          "rule_version": "macro-economic.v1.official_current_series",
+          "authority": "EXPLANATION_ONLY",
+          "trade_weight": 0,
+          "event_id": "US:BLS:NFP:2026-08-12",
+          "pit_cutoff": "2026-08-12T12:32:00Z",
+          "status": "OBSERVED_FACTOR",
+          "reason": null,
+          "definition": {
+            "series_id": "CES0000000001",
+            "calculation": "MOM_CHANGE",
+            "unit": "천명",
+            "dimension": "PAYROLL_EMPLOYMENT",
+            "label": "비농업 급여 일자리 월간 증감",
+            "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+          },
+          "observation": {
+            "value": 0.0,
+            "unit": "천명",
+            "data_period": "2026-07",
+            "state": "EMPLOYMENT_UNCHANGED",
+            "text": "급여 일자리 순증감은 0입니다",
+            "previous_current_series": 200.0,
+            "previous_period": "2026-06",
+            "change_from_previous": -200.0,
+            "pace": "LOWER",
+            "previous_unavailable_reason": null
+          },
+          "source_receipt": {
+            "schema": "macro_actual_receipt.v1",
+            "captured_at_utc": "2026-08-12T12:31:00Z",
+            "source_type": "FACT",
+            "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "values": {
+              "event_id": "US:BLS:NFP:2026-08-12",
+              "kind": "NFP",
+              "country": "US",
+              "actual": 0.0,
+              "unit": "천명",
+              "data_period": "2026-07",
+              "released_at_utc": "2026-08-12T12:30:00Z",
+              "actual_source": "BLS_PUBLIC_DATA_API",
+              "actual_series_id": "CES0000000001",
+              "actual_calculation": "MOM_CHANGE",
+              "actual_basis": "CURRENT_OFFICIAL_SERIES",
+              "actual_previous_current_series": 200.0,
+              "actual_previous_period": "2026-06"
+            },
+            "labor_components": {
+              "basis": "CURRENT_OFFICIAL_SERIES",
+              "components": [
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "UNEMPLOYMENT_RATE",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "LNS14000000",
+                  "survey": "CPS",
+                  "unit": "%"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "PARTICIPATION_RATE",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "LNS11300000",
+                  "survey": "CPS",
+                  "unit": "%"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "HOURLY_EARNINGS",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "CES0500000003",
+                  "survey": "CES",
+                  "unit": "USD/시간"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "WEEKLY_HOURS",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "CES0500000002",
+                  "survey": "CES",
+                  "unit": "시간"
+                }
+              ],
+              "data_period": "2026-07",
+              "schema": "macro_labor_inputs.v1",
+              "seasonal_adjustment": "SA",
+              "source": "BLS_PUBLIC_DATA_API"
+            }
+          },
+          "hypotheses": [
+            {
+              "title": "고용수요 약화·금리 하락 경로",
+              "condition": "고용 감소·증가폭 둔화가 실업률·참가율·임금·다른 수요 자료에서도 확인될 때 검토",
+              "opposite_case": "참가율·노동공급 변화나 정정으로 다른 결론이 나올 수 있으며 금리 하락만으로 기업 이익 개선을 확정하지 않습니다",
+              "market_checks": [
+                "금리 방향 대리와 실제 수익률·신용여건을 구분",
+                "위험자산 반응·동시 발표·다음 거래일 반응 대조"
+              ],
+              "company_checks": [
+                "고객 수요와 최근 실적·이익 추정",
+                "운전자본·차입 만기·현금흐름",
+                "가격 부담·상대강도·정산 수급·유동성·실제 전략 조건"
+              ]
+            }
+          ],
+          "other_factors": {
+            "growth": "UNKNOWN",
+            "inflation": "UNKNOWN",
+            "employment": "UNKNOWN"
+          },
+          "company_link_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+          "limits": [
+            "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+            "현재 공식 시계열의 수집 시점 값이며 최초 발표값·독립 원문 재검증은 아닙니다.",
+            "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+          ],
+          "labor_context": {
+            "schema": "macro_labor_context.v1",
+            "rule_version": "macro-labor.v1.current_series",
+            "authority": "EXPLANATION_ONLY",
+            "trade_weight": 0,
+            "status": "NOT_READY",
+            "data_period": "2026-07",
+            "captured_at_utc": "2026-08-12T12:31:00Z",
+            "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "coverage": {
+              "observed_levels": 0,
+              "required_levels": 4
+            },
+            "components": [
+              {
+                "metric": "UNEMPLOYMENT_RATE",
+                "definition": {
+                  "series_id": "LNS14000000",
+                  "unit": "%",
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CPS",
+                  "label": "실업률",
+                  "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+                },
+                "status": "NOT_READY",
+                "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                "observation": null
+              },
+              {
+                "metric": "PARTICIPATION_RATE",
+                "definition": {
+                  "series_id": "LNS11300000",
+                  "unit": "%",
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CPS",
+                  "label": "경제활동참가율",
+                  "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+                },
+                "status": "NOT_READY",
+                "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                "observation": null
+              },
+              {
+                "metric": "HOURLY_EARNINGS",
+                "definition": {
+                  "series_id": "CES0500000003",
+                  "unit": "USD/시간",
+                  "change_unit": "%",
+                  "change_calculation": "MOM_PERCENT",
+                  "survey": "CES",
+                  "label": "민간 전체 근로자 평균 시간당 보수",
+                  "definition_url": "https://fred.stlouisfed.org/series/CES0500000003"
+                },
+                "status": "NOT_READY",
+                "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                "observation": null
+              },
+              {
+                "metric": "WEEKLY_HOURS",
+                "definition": {
+                  "series_id": "CES0500000002",
+                  "unit": "시간",
+                  "change_unit": "시간",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CES",
+                  "label": "민간 전체 근로자 평균 주당 노동시간",
+                  "definition_url": "https://fred.stlouisfed.org/series/AWHAETP"
+                },
+                "status": "NOT_READY",
+                "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                "observation": null
+              }
+            ],
+            "observation_notes": [],
+            "limits": [
+              "급여 일자리는 사업체조사(CES), 실업률·참가율은 가구조사(CPS)이며 모집단·정의가 다릅니다.",
+              "실업률 하락은 참가율·노동공급 변화와 함께 확인해야 하며 고용수요 개선을 단독 확정하지 않습니다.",
+              "평균 시간당 보수는 명목 평균이며 근로자·산업 구성 변화의 영향이 있습니다. 개인 임금·실질 구매력 개선은 별도 확인해야 합니다.",
+              "주당 노동시간 평균은 산업 구성·유급 시간 등의 영향을 받습니다. 지표의 동행만으로 원인·통화정책·기업 순효과를 확정하지 않습니다.",
+              "현재 공식 시계열의 같은 수집 판본이며 최초 발표값·정정 전 값·독립 원문 재검증은 아닙니다."
+            ],
+            "regime_status": "NOT_DETERMINED",
+            "company_effect_status": "NOT_EVALUATED"
+          }
+        },
+        "facts": [],
+        "reactions": []
+      }
+    }
+  },
+  {
+    "case": "missing_receipt",
+    "event_id": "US:BLS:CPI:2026-08-12",
+    "item": {
+      "release_reading": {
+        "status": "OBSERVED",
+        "released_at_utc": "2026-08-12T12:30:00Z",
+        "numbers": {
+          "actual": 0.2,
+          "unit": "%"
+        },
+        "economic_reading": {
+          "schema": "macro_economic_reading.v1",
+          "rule_version": "macro-economic.v1.official_current_series",
+          "authority": "EXPLANATION_ONLY",
+          "trade_weight": 0,
+          "event_id": "US:BLS:CPI:2026-08-12",
+          "pit_cutoff": "2026-08-12T12:32:00Z",
+          "status": "NOT_READY",
+          "reason": "현재 실제값과 함께 수집된 원천 판본·시각 근거가 없습니다",
+          "definition": {
+            "series_id": "CUSR0000SA0",
+            "calculation": "MOM_PERCENT",
+            "unit": "%",
+            "dimension": "CONSUMER_PRICES",
+            "label": "소비자물가 월간 변화율",
+            "definition_url": "https://www.bls.gov/opub/hom/cpi/concepts.htm"
+          },
+          "observation": null,
+          "source_receipt": null,
+          "hypotheses": [],
+          "other_factors": {
+            "growth": "UNKNOWN",
+            "inflation": "UNKNOWN",
+            "employment": "UNKNOWN"
+          },
+          "company_link_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+          "limits": [
+            "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+            "현재 공식 시계열의 수집 시점 값이며 최초 발표값·독립 원문 재검증은 아닙니다.",
+            "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+          ]
+        },
+        "facts": [],
+        "reactions": []
+      }
+    }
+  },
+  {
+    "case": "labor_full",
+    "event_id": "US:BLS:NFP:2026-08-12",
+    "item": {
+      "release_reading": {
+        "status": "OBSERVED",
+        "released_at_utc": "2026-08-12T12:30:00Z",
+        "numbers": {
+          "actual": 50.0,
+          "unit": "천명"
+        },
+        "economic_reading": {
+          "schema": "macro_economic_reading.v1",
+          "rule_version": "macro-economic.v1.official_current_series",
+          "authority": "EXPLANATION_ONLY",
+          "trade_weight": 0,
+          "event_id": "US:BLS:NFP:2026-08-12",
+          "pit_cutoff": "2026-08-12T12:32:00Z",
+          "status": "OBSERVED_FACTOR",
+          "reason": null,
+          "definition": {
+            "series_id": "CES0000000001",
+            "calculation": "MOM_CHANGE",
+            "unit": "천명",
+            "dimension": "PAYROLL_EMPLOYMENT",
+            "label": "비농업 급여 일자리 월간 증감",
+            "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+          },
+          "observation": {
+            "value": 50.0,
+            "unit": "천명",
+            "data_period": "2026-07",
+            "state": "EMPLOYMENT_INCREASED",
+            "text": "급여 일자리는 증가했습니다; 증가폭은 직전 달보다 작지만 일자리 감소를 뜻하지 않습니다",
+            "previous_current_series": 200.0,
+            "previous_period": "2026-06",
+            "change_from_previous": -150.0,
+            "pace": "LOWER",
+            "previous_unavailable_reason": null
+          },
+          "source_receipt": {
+            "schema": "macro_actual_receipt.v1",
+            "captured_at_utc": "2026-08-12T12:31:00Z",
+            "source_type": "FACT",
+            "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "values": {
+              "event_id": "US:BLS:NFP:2026-08-12",
+              "kind": "NFP",
+              "country": "US",
+              "actual": 50.0,
+              "unit": "천명",
+              "data_period": "2026-07",
+              "released_at_utc": "2026-08-12T12:30:00Z",
+              "actual_source": "BLS_PUBLIC_DATA_API",
+              "actual_series_id": "CES0000000001",
+              "actual_calculation": "MOM_CHANGE",
+              "actual_basis": "CURRENT_OFFICIAL_SERIES",
+              "actual_previous_current_series": 200.0,
+              "actual_previous_period": "2026-06"
+            },
+            "labor_components": {
+              "basis": "CURRENT_OFFICIAL_SERIES",
+              "components": [
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": 4.1
+                  },
+                  "metric": "UNEMPLOYMENT_RATE",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": 4.3
+                  },
+                  "series_id": "LNS14000000",
+                  "survey": "CPS",
+                  "unit": "%"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": 62.4
+                  },
+                  "metric": "PARTICIPATION_RATE",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": 62.5
+                  },
+                  "series_id": "LNS11300000",
+                  "survey": "CPS",
+                  "unit": "%"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": 32.16
+                  },
+                  "metric": "HOURLY_EARNINGS",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": 32.0
+                  },
+                  "series_id": "CES0500000003",
+                  "survey": "CES",
+                  "unit": "USD/시간"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": 34.0
+                  },
+                  "metric": "WEEKLY_HOURS",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": 34.5
+                  },
+                  "series_id": "CES0500000002",
+                  "survey": "CES",
+                  "unit": "시간"
+                }
+              ],
+              "data_period": "2026-07",
+              "schema": "macro_labor_inputs.v1",
+              "seasonal_adjustment": "SA",
+              "source": "BLS_PUBLIC_DATA_API"
+            }
+          },
+          "hypotheses": [
+            {
+              "title": "고용수요 약화·금리 하락 경로",
+              "condition": "고용 감소·증가폭 둔화가 실업률·참가율·임금·다른 수요 자료에서도 확인될 때 검토",
+              "opposite_case": "참가율·노동공급 변화나 정정으로 다른 결론이 나올 수 있으며 금리 하락만으로 기업 이익 개선을 확정하지 않습니다",
+              "market_checks": [
+                "금리 방향 대리와 실제 수익률·신용여건을 구분",
+                "위험자산 반응·동시 발표·다음 거래일 반응 대조"
+              ],
+              "company_checks": [
+                "고객 수요와 최근 실적·이익 추정",
+                "운전자본·차입 만기·현금흐름",
+                "가격 부담·상대강도·정산 수급·유동성·실제 전략 조건"
+              ]
+            }
+          ],
+          "other_factors": {
+            "growth": "UNKNOWN",
+            "inflation": "UNKNOWN",
+            "employment": "UNKNOWN"
+          },
+          "company_link_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+          "limits": [
+            "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+            "현재 공식 시계열의 수집 시점 값이며 최초 발표값·독립 원문 재검증은 아닙니다.",
+            "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+          ],
+          "labor_context": {
+            "schema": "macro_labor_context.v1",
+            "rule_version": "macro-labor.v1.current_series",
+            "authority": "EXPLANATION_ONLY",
+            "trade_weight": 0,
+            "status": "COMPLETE_LEVELS",
+            "data_period": "2026-07",
+            "captured_at_utc": "2026-08-12T12:31:00Z",
+            "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "coverage": {
+              "observed_levels": 4,
+              "required_levels": 4
+            },
+            "components": [
+              {
+                "metric": "UNEMPLOYMENT_RATE",
+                "definition": {
+                  "series_id": "LNS14000000",
+                  "unit": "%",
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CPS",
+                  "label": "실업률",
+                  "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+                },
+                "status": "OBSERVED_LEVEL",
+                "reason": null,
+                "observation": {
+                  "value": 4.1,
+                  "unit": "%",
+                  "data_period": "2026-07",
+                  "previous_value": 4.3,
+                  "previous_period": "2026-06",
+                  "change": -0.2,
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "direction": "DOWN",
+                  "change_unavailable_reason": null
+                }
+              },
+              {
+                "metric": "PARTICIPATION_RATE",
+                "definition": {
+                  "series_id": "LNS11300000",
+                  "unit": "%",
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CPS",
+                  "label": "경제활동참가율",
+                  "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+                },
+                "status": "OBSERVED_LEVEL",
+                "reason": null,
+                "observation": {
+                  "value": 62.4,
+                  "unit": "%",
+                  "data_period": "2026-07",
+                  "previous_value": 62.5,
+                  "previous_period": "2026-06",
+                  "change": -0.1,
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "direction": "DOWN",
+                  "change_unavailable_reason": null
+                }
+              },
+              {
+                "metric": "HOURLY_EARNINGS",
+                "definition": {
+                  "series_id": "CES0500000003",
+                  "unit": "USD/시간",
+                  "change_unit": "%",
+                  "change_calculation": "MOM_PERCENT",
+                  "survey": "CES",
+                  "label": "민간 전체 근로자 평균 시간당 보수",
+                  "definition_url": "https://fred.stlouisfed.org/series/CES0500000003"
+                },
+                "status": "OBSERVED_LEVEL",
+                "reason": null,
+                "observation": {
+                  "value": 32.16,
+                  "unit": "USD/시간",
+                  "data_period": "2026-07",
+                  "previous_value": 32.0,
+                  "previous_period": "2026-06",
+                  "change": 0.5,
+                  "change_unit": "%",
+                  "change_calculation": "MOM_PERCENT",
+                  "direction": "UP",
+                  "change_unavailable_reason": null
+                }
+              },
+              {
+                "metric": "WEEKLY_HOURS",
+                "definition": {
+                  "series_id": "CES0500000002",
+                  "unit": "시간",
+                  "change_unit": "시간",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CES",
+                  "label": "민간 전체 근로자 평균 주당 노동시간",
+                  "definition_url": "https://fred.stlouisfed.org/series/AWHAETP"
+                },
+                "status": "OBSERVED_LEVEL",
+                "reason": null,
+                "observation": {
+                  "value": 34.0,
+                  "unit": "시간",
+                  "data_period": "2026-07",
+                  "previous_value": 34.5,
+                  "previous_period": "2026-06",
+                  "change": -0.5,
+                  "change_unit": "시간",
+                  "change_calculation": "DIFFERENCE",
+                  "direction": "DOWN",
+                  "change_unavailable_reason": null
+                }
+              }
+            ],
+            "observation_notes": [
+              {
+                "code": "UNEMPLOYMENT_DOWN_PARTICIPATION_DOWN",
+                "text": "실업률과 참가율이 함께 하락했습니다. 노동공급·분모 변화를 구분하기 전 고용수요 개선을 확정하지 않습니다."
+              },
+              {
+                "code": "AVERAGE_EARNINGS_UP_HOURS_DOWN",
+                "text": "평균 시간당 보수 상승과 평균 주당 노동시간 감소가 함께 관측됐습니다. 구성 변화·물가·총 노동소득을 확인하기 전 구매력 개선을 확정하지 않습니다."
+              }
+            ],
+            "limits": [
+              "급여 일자리는 사업체조사(CES), 실업률·참가율은 가구조사(CPS)이며 모집단·정의가 다릅니다.",
+              "실업률 하락은 참가율·노동공급 변화와 함께 확인해야 하며 고용수요 개선을 단독 확정하지 않습니다.",
+              "평균 시간당 보수는 명목 평균이며 근로자·산업 구성 변화의 영향이 있습니다. 개인 임금·실질 구매력 개선은 별도 확인해야 합니다.",
+              "주당 노동시간 평균은 산업 구성·유급 시간 등의 영향을 받습니다. 지표의 동행만으로 원인·통화정책·기업 순효과를 확정하지 않습니다.",
+              "현재 공식 시계열의 같은 수집 판본이며 최초 발표값·정정 전 값·독립 원문 재검증은 아닙니다."
+            ],
+            "regime_status": "NOT_DETERMINED",
+            "company_effect_status": "NOT_EVALUATED"
+          }
+        },
+        "facts": [],
+        "reactions": []
+      }
+    }
+  },
+  {
+    "case": "labor_partial_zero",
+    "event_id": "US:BLS:NFP:2026-08-12",
+    "item": {
+      "release_reading": {
+        "status": "OBSERVED",
+        "released_at_utc": "2026-08-12T12:30:00Z",
+        "numbers": {
+          "actual": 50.0,
+          "unit": "천명"
+        },
+        "economic_reading": {
+          "schema": "macro_economic_reading.v1",
+          "rule_version": "macro-economic.v1.official_current_series",
+          "authority": "EXPLANATION_ONLY",
+          "trade_weight": 0,
+          "event_id": "US:BLS:NFP:2026-08-12",
+          "pit_cutoff": "2026-08-12T12:32:00Z",
+          "status": "OBSERVED_FACTOR",
+          "reason": null,
+          "definition": {
+            "series_id": "CES0000000001",
+            "calculation": "MOM_CHANGE",
+            "unit": "천명",
+            "dimension": "PAYROLL_EMPLOYMENT",
+            "label": "비농업 급여 일자리 월간 증감",
+            "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+          },
+          "observation": {
+            "value": 50.0,
+            "unit": "천명",
+            "data_period": "2026-07",
+            "state": "EMPLOYMENT_INCREASED",
+            "text": "급여 일자리는 증가했습니다; 증가폭은 직전 달보다 작지만 일자리 감소를 뜻하지 않습니다",
+            "previous_current_series": 200.0,
+            "previous_period": "2026-06",
+            "change_from_previous": -150.0,
+            "pace": "LOWER",
+            "previous_unavailable_reason": null
+          },
+          "source_receipt": {
+            "schema": "macro_actual_receipt.v1",
+            "captured_at_utc": "2026-08-12T12:31:00Z",
+            "source_type": "FACT",
+            "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "values": {
+              "event_id": "US:BLS:NFP:2026-08-12",
+              "kind": "NFP",
+              "country": "US",
+              "actual": 50.0,
+              "unit": "천명",
+              "data_period": "2026-07",
+              "released_at_utc": "2026-08-12T12:30:00Z",
+              "actual_source": "BLS_PUBLIC_DATA_API",
+              "actual_series_id": "CES0000000001",
+              "actual_calculation": "MOM_CHANGE",
+              "actual_basis": "CURRENT_OFFICIAL_SERIES",
+              "actual_previous_current_series": 200.0,
+              "actual_previous_period": "2026-06"
+            },
+            "labor_components": {
+              "basis": "CURRENT_OFFICIAL_SERIES",
+              "components": [
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "UNEMPLOYMENT_RATE",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "LNS14000000",
+                  "survey": "CPS",
+                  "unit": "%"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": 62.4
+                  },
+                  "metric": "PARTICIPATION_RATE",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": 62.5
+                  },
+                  "series_id": "LNS11300000",
+                  "survey": "CPS",
+                  "unit": "%"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": 32.16
+                  },
+                  "metric": "HOURLY_EARNINGS",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": 0.0
+                  },
+                  "series_id": "CES0500000003",
+                  "survey": "CES",
+                  "unit": "USD/시간"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": 0.0
+                  },
+                  "metric": "WEEKLY_HOURS",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": 0.0
+                  },
+                  "series_id": "CES0500000002",
+                  "survey": "CES",
+                  "unit": "시간"
+                }
+              ],
+              "data_period": "2026-07",
+              "schema": "macro_labor_inputs.v1",
+              "seasonal_adjustment": "SA",
+              "source": "BLS_PUBLIC_DATA_API"
+            }
+          },
+          "hypotheses": [
+            {
+              "title": "고용수요 약화·금리 하락 경로",
+              "condition": "고용 감소·증가폭 둔화가 실업률·참가율·임금·다른 수요 자료에서도 확인될 때 검토",
+              "opposite_case": "참가율·노동공급 변화나 정정으로 다른 결론이 나올 수 있으며 금리 하락만으로 기업 이익 개선을 확정하지 않습니다",
+              "market_checks": [
+                "금리 방향 대리와 실제 수익률·신용여건을 구분",
+                "위험자산 반응·동시 발표·다음 거래일 반응 대조"
+              ],
+              "company_checks": [
+                "고객 수요와 최근 실적·이익 추정",
+                "운전자본·차입 만기·현금흐름",
+                "가격 부담·상대강도·정산 수급·유동성·실제 전략 조건"
+              ]
+            }
+          ],
+          "other_factors": {
+            "growth": "UNKNOWN",
+            "inflation": "UNKNOWN",
+            "employment": "UNKNOWN"
+          },
+          "company_link_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+          "limits": [
+            "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+            "현재 공식 시계열의 수집 시점 값이며 최초 발표값·독립 원문 재검증은 아닙니다.",
+            "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+          ],
+          "labor_context": {
+            "schema": "macro_labor_context.v1",
+            "rule_version": "macro-labor.v1.current_series",
+            "authority": "EXPLANATION_ONLY",
+            "trade_weight": 0,
+            "status": "PARTIAL",
+            "data_period": "2026-07",
+            "captured_at_utc": "2026-08-12T12:31:00Z",
+            "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "coverage": {
+              "observed_levels": 3,
+              "required_levels": 4
+            },
+            "components": [
+              {
+                "metric": "UNEMPLOYMENT_RATE",
+                "definition": {
+                  "series_id": "LNS14000000",
+                  "unit": "%",
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CPS",
+                  "label": "실업률",
+                  "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+                },
+                "status": "NOT_READY",
+                "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                "observation": null
+              },
+              {
+                "metric": "PARTICIPATION_RATE",
+                "definition": {
+                  "series_id": "LNS11300000",
+                  "unit": "%",
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CPS",
+                  "label": "경제활동참가율",
+                  "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm"
+                },
+                "status": "OBSERVED_LEVEL",
+                "reason": null,
+                "observation": {
+                  "value": 62.4,
+                  "unit": "%",
+                  "data_period": "2026-07",
+                  "previous_value": 62.5,
+                  "previous_period": "2026-06",
+                  "change": -0.1,
+                  "change_unit": "%p",
+                  "change_calculation": "DIFFERENCE",
+                  "direction": "DOWN",
+                  "change_unavailable_reason": null
+                }
+              },
+              {
+                "metric": "HOURLY_EARNINGS",
+                "definition": {
+                  "series_id": "CES0500000003",
+                  "unit": "USD/시간",
+                  "change_unit": "%",
+                  "change_calculation": "MOM_PERCENT",
+                  "survey": "CES",
+                  "label": "민간 전체 근로자 평균 시간당 보수",
+                  "definition_url": "https://fred.stlouisfed.org/series/CES0500000003"
+                },
+                "status": "OBSERVED_LEVEL",
+                "reason": null,
+                "observation": {
+                  "value": 32.16,
+                  "unit": "USD/시간",
+                  "data_period": "2026-07",
+                  "previous_value": 0.0,
+                  "previous_period": "2026-06",
+                  "change": null,
+                  "change_unit": "%",
+                  "change_calculation": "MOM_PERCENT",
+                  "direction": "UNKNOWN",
+                  "change_unavailable_reason": "직전 월 보수가 0이어서 월간 변화율을 계산할 수 없습니다"
+                }
+              },
+              {
+                "metric": "WEEKLY_HOURS",
+                "definition": {
+                  "series_id": "CES0500000002",
+                  "unit": "시간",
+                  "change_unit": "시간",
+                  "change_calculation": "DIFFERENCE",
+                  "survey": "CES",
+                  "label": "민간 전체 근로자 평균 주당 노동시간",
+                  "definition_url": "https://fred.stlouisfed.org/series/AWHAETP"
+                },
+                "status": "OBSERVED_LEVEL",
+                "reason": null,
+                "observation": {
+                  "value": 0.0,
+                  "unit": "시간",
+                  "data_period": "2026-07",
+                  "previous_value": 0.0,
+                  "previous_period": "2026-06",
+                  "change": 0.0,
+                  "change_unit": "시간",
+                  "change_calculation": "DIFFERENCE",
+                  "direction": "UNCHANGED",
+                  "change_unavailable_reason": null
+                }
+              }
+            ],
+            "observation_notes": [],
+            "limits": [
+              "급여 일자리는 사업체조사(CES), 실업률·참가율은 가구조사(CPS)이며 모집단·정의가 다릅니다.",
+              "실업률 하락은 참가율·노동공급 변화와 함께 확인해야 하며 고용수요 개선을 단독 확정하지 않습니다.",
+              "평균 시간당 보수는 명목 평균이며 근로자·산업 구성 변화의 영향이 있습니다. 개인 임금·실질 구매력 개선은 별도 확인해야 합니다.",
+              "주당 노동시간 평균은 산업 구성·유급 시간 등의 영향을 받습니다. 지표의 동행만으로 원인·통화정책·기업 순효과를 확정하지 않습니다.",
+              "현재 공식 시계열의 같은 수집 판본이며 최초 발표값·정정 전 값·독립 원문 재검증은 아닙니다."
+            ],
+            "regime_status": "NOT_DETERMINED",
+            "company_effect_status": "NOT_EVALUATED"
+          }
+        },
+        "facts": [],
+        "reactions": []
+      }
+    }
+  }
+]

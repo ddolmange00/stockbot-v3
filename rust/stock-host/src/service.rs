@@ -1268,6 +1268,12 @@ impl HostService {
         self.durable.runner_state()
     }
 
+    /// Validated durable common-truth projection. Engine reconstruction is
+    /// separate; a stored projection alone is not a readiness assertion.
+    pub fn truth_checkpoint(&self) -> Result<Option<crate::composition::StoredTruthCheckpoint>> {
+        self.durable.truth_checkpoint()
+    }
+
     /// The runner journal from `from_recorded_at_ns` on, after `after_seq`,
     /// at most `limit` (`1..=1024`) entries in journal order — what a
     /// restarted runner replays into common truth. Read-only; never fences.

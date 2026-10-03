@@ -8,6 +8,7 @@ pub mod derive_acc;
 pub mod discovery;
 mod dispatch;
 pub mod hot_set;
+mod identity;
 mod input;
 pub mod lake_daily;
 pub mod lake_tail;
@@ -20,8 +21,8 @@ mod source;
 mod truth;
 pub mod valuation;
 pub use bars::{
-    Admitted, BarProvenance, BarRejected, BarStore, BarsUnavailable, CompletedBar, RevisionRecord,
-    WarmupState, bar_timeframe, interval_ns,
+    Admitted, BarInputWindow, BarProvenance, BarRejected, BarStore, BarsUnavailable, CompletedBar,
+    RevisionRecord, WarmupState, bar_timeframe, interval_ns,
 };
 pub use boot::{
     BootDocument, BootInputs, CalendarInput, KrCalendarInput, UsCalendarInput, session_revision,
@@ -37,7 +38,10 @@ pub use source::{
     SourceProvenance, UniverseScope, drain_source,
 };
 pub use truth::DerivedRoute;
-pub use truth::{Admission, CommonTruth, CoveredSession, RuntimeComposition, TruthView};
+pub use truth::{
+    Admission, CommonTruth, CoveredSession, RollupCheckpoint, RuntimeComposition,
+    StoredTruthCheckpoint, StreamCheckpoint, TruthCheckpointDelta, TruthLaneCheckpoint, TruthView,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CompositionError {

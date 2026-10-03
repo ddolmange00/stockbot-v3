@@ -176,6 +176,7 @@ fn boot_document(anchor_ns: i64) -> BootDocument {
     let day = local_datetime(anchor_ns, market_tz(MarketId::Kr)).date_naive();
     let calendar = CalendarInput {
         kr: KrCalendarInput {
+            session_hours: Default::default(),
             revision: "kr-replay-fixture-v1".into(),
             start: day - chrono::Duration::days(1),
             end: day + chrono::Duration::days(1),

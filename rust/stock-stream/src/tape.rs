@@ -376,21 +376,11 @@ pub fn parse_us_minutes(
 /// Regular open and close of the session, Unix ns.
 pub fn regular_hours(session: &SessionSpec) -> (i64, i64) {
     let midnight = session.midnight_ns();
-    match session.market() {
-        MarketId::Kr => (
-            midnight + 9 * 3600 * SECOND_NS,
-            midnight + (15 * 60 + 30) * MINUTE_NS,
-        ),
-        MarketId::Us => (
-            midnight + (9 * 60 + 30) * MINUTE_NS,
-            midnight
-                + if session.early_close() {
-                    13 * 60
-                } else {
-                    16 * 60
-                } * MINUTE_NS,
-        ),
-    }
+    let hours = session.hours();
+    (
+        midnight + i64::from(hours.regular_open.minutes_since_midnight()) * MINUTE_NS,
+        midnight + i64::from(hours.session_complete.minutes_since_midnight()) * MINUTE_NS,
+    )
 }
 
 fn book_side(price: Option<i64>, size: Option<i64>) -> (Option<i64>, Option<i64>) {

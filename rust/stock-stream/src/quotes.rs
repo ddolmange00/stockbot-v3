@@ -114,6 +114,9 @@ use crate::config::SessionSpec;
 use crate::error::StreamError;
 use crate::pipeline::{BARS_DATASET, SOURCE_ID, check_id_scheme, id_scheme_of};
 
+mod checkpoint;
+pub(crate) use checkpoint::QuoteSecondsCheckpoint;
+
 /// Dataset the end-of-second books are committed to.
 pub const QUOTES_DATASET: &str = "quotes";
 /// Commit key: one row per instrument per second, `+1` per appended correction.
@@ -143,7 +146,8 @@ pub fn quotes_partition(
 /// A row type rather than an Arrow batch for the reason [`crate::pipeline::BarRow`]
 /// is one: the writer merges committed rows with the session's, and a keyed map
 /// of rows is what makes a generation a snapshot.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuoteRow {
     /// Instrument identity, in the pipeline's id scheme.
     pub instrument_id: String,

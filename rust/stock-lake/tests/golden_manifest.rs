@@ -483,6 +483,42 @@ fn schema_versions_resolve_to_arrow_schemas() {
         schema::compare_fields(&expected, &resolved, dataset).expect("same fields");
     }
 
+    for (dataset, added) in [
+        ("fundamental_periods", 4),
+        ("analysis_universe", 4),
+        ("instrument_reference", 3),
+    ] {
+        let versions = schema::KNOWN
+            .iter()
+            .find(|(name, _)| *name == dataset)
+            .expect("catalog")
+            .1;
+        let mut expected_versions = vec![format!("{dataset}.v1"), format!("{dataset}.v2")];
+        if dataset == "analysis_universe" {
+            expected_versions.push(format!("{dataset}.v3"));
+        }
+        assert_eq!(versions, expected_versions);
+        let v1 = schema::expected_schema(dataset, versions[0]).expect("legacy");
+        let v2 = schema::expected_schema(dataset, versions[1]).expect("current");
+        assert_eq!(&v2.fields()[..v1.fields().len()], v1.fields().as_ref());
+        assert_eq!(v2.fields().len(), v1.fields().len() + added);
+        assert!(
+            v2.fields()[v1.fields().len()..]
+                .iter()
+                .all(|f| f.is_nullable())
+        );
+        if dataset == "analysis_universe" {
+            let v3 = schema::expected_schema(dataset, versions[2]).expect("account-period schema");
+            assert_eq!(&v3.fields()[..v2.fields().len()], v2.fields().as_ref());
+            assert_eq!(v3.fields().len(), v2.fields().len() + 5);
+            assert!(
+                v3.fields()[v2.fields().len()..]
+                    .iter()
+                    .all(|f| f.is_nullable())
+            );
+        }
+    }
+
     // The bar identity column of IMP-50-DATA.md §8 is part of the contract.
     let bars = schema::expected_schema("bars", schema::BARS_V1).expect("bars.v1");
     let revision = bars.field_with_name("revision").expect("revision column");
@@ -569,7 +605,10 @@ fn the_symbol_master_dataset_is_registered() {
             "provider_cache",
             "chart_series",
             "chart_latest",
-            "analysis_scores"
+            "analysis_scores",
+            "analysis_scores_history",
+            "analysis_artifacts",
+            "knowledge_events"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

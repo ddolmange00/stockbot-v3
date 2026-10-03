@@ -1,0 +1,4287 @@
+{
+  "producer": "actual Python SEC -> SQLite -> Rust Parquet compute/read; aligned/cfo mismatch/genuine zero/partial legacy synthetic cases",
+  "documents": [
+    {
+      "analysis_id": "universe:US:2027-04-30:2:PIO0",
+      "business_facts": [],
+      "derived_metrics": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "bar_revision": "lake_d1:US:PIO0:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "blank_reasons": [
+          [
+            "preferred_spread",
+            "우선주 괴리는 심층 분석(요청 시)에서 채움"
+          ],
+          [
+            "market_cap",
+            "시가총액 원천(KRX 일별·밸류 마스터·스크리너)에 값 없음"
+          ]
+        ],
+        "drawdown": {
+          "drawdown_from_close_pct": 0.0,
+          "drawdown_from_high_pct": 1.9607843137254901,
+          "lookback_bars": 500,
+          "peak_close": 10000.0,
+          "peak_close_date": "2027-04-30",
+          "peak_high": 10200.0,
+          "peak_high_date": "2027-04-30",
+          "peak_scope": "LOOKBACK_WINDOW",
+          "price": 10000.0,
+          "window_end_date": "2027-04-30",
+          "window_start_date": "2025-06-02"
+        },
+        "market_cap": null,
+        "preferred_spread": null,
+        "source_revision": "derived:universe:US:2027-04-30:2"
+      },
+      "disclosures": [],
+      "evidence": {
+        "evidence_set_id": "evidence:universe:US:2027-04-30:2:PIO0",
+        "market": "US",
+        "pit_cutoff": "2027-04-30T21:30:00Z",
+        "schema_version": "instrument_evidence.v1",
+        "sections": [
+          {
+            "blank_reason": "참조 원천(업종 마스터·명부)에 이 종목 없음 — 가격만 lake 에 있음",
+            "health": "EMPTY",
+            "section": "identity",
+            "source": "instrument_reference"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "lake_d1:US:PIO0:2025-06-02:2027-04-30:5a1b0b5170cd9b37"
+            ],
+            "revision": "lake_d1:US:PIO0:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+            "section": "price_bars",
+            "source": "lake_canonical_d1"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "periods:43aef779dc0d4993",
+              "sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+              "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+              "valuation_inputs:20a6f3d26680937499f90d1ca5b10d39e88c32396edf200ac77d23eac0193221"
+            ],
+            "revision": "periods:43aef779dc0d4993",
+            "section": "fundamentals",
+            "source": "sec_companyfacts"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "derived:universe:US:2027-04-30:2"
+            ],
+            "revision": "derived:universe:US:2027-04-30:2",
+            "section": "derived_metrics",
+            "source": "derived_from_pinned_bars"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "business",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "disclosures",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "news",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "ownership",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "consensus",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short_flow",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "governance",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "earnings_event",
+            "source": "analysis_universe"
+          }
+        ],
+        "symbol": "PIO0"
+      },
+      "financial_periods": [
+        {
+          "available_date": "2026-02-15",
+          "bonds_payable": null,
+          "capital_stock": 100000000000.0,
+          "cash_and_equivalents": 60000000000.0,
+          "cash_flow_basis": "ANNUAL",
+          "coverage": 1.0,
+          "currency": "USD",
+          "current_ratio_pct": 150.0,
+          "debt_ratio_pct": 96.42857142857143,
+          "eps": 6.5,
+          "fiscal_quarter": null,
+          "fiscal_year": 2025,
+          "flow_receipt": {
+            "cik": 320193,
+            "currency": "USD",
+            "derived_fields": {
+              "free_cash_flow": {
+                "input_fields": [
+                  "operating_cash_flow",
+                  "capital_expenditure"
+                ],
+                "method": "OCF_MINUS_ABSOLUTE_CAPEX",
+                "reason": null,
+                "value": 130000000000.0
+              },
+              "gross_margin_pct": {
+                "input_fields": [
+                  "gross_profit",
+                  "revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_GROSS_MARGIN",
+                "reason": null,
+                "value": 45.0
+              },
+              "interest_coverage": {
+                "input_fields": [
+                  "operating_profit",
+                  "interest_paid"
+                ],
+                "method": "OPERATING_PROFIT_OVER_CASH_INTEREST_PAID_PROXY",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "net_income_yoy_pct": {
+                "input_fields": [
+                  "net_income",
+                  "prior_year_fields/net_income"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 33.33333333333333
+              },
+              "operating_profit_yoy_pct": {
+                "input_fields": [
+                  "operating_profit",
+                  "prior_year_fields/operating_profit"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 35.0
+              },
+              "revenue_yoy_pct": {
+                "input_fields": [
+                  "revenue",
+                  "prior_year_fields/revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 30.434782608695656
+              }
+            },
+            "fields": {
+              "capital_expenditure": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "PaymentsToAcquirePropertyPlantAndEquipment",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 20000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 20000000000.0
+              },
+              "eps": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "EarningsPerShareDiluted",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD/shares",
+                    "val": 6.5
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 6.5
+              },
+              "gross_profit": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "GrossProfit",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 270000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 270000000000.0
+              },
+              "interest_paid": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 120000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 120000000000.0
+              },
+              "operating_cash_flow": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetCashProvidedByUsedInOperatingActivities",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 150000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 150000000000.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 135000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 135000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "RevenueFromContractWithCustomerExcludingAssessedTax",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 600000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 600000000000.0
+              }
+            },
+            "fiscal_quarter": null,
+            "fiscal_year": 2025,
+            "prior_year_fields": {
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 90000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 90000000000.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 100000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 100000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "Revenues",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 460000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 460000000000.0
+              }
+            },
+            "publication_clock": "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY",
+            "rule_version": "sec-financial-flow.v2.exact_duration",
+            "schema": "financial_flow_receipt.v1",
+            "unit": 1
+          },
+          "free_cash_flow": 130000000000.0,
+          "gross_margin_pct": 45.0,
+          "income_basis": "ANNUAL",
+          "interest_coverage": null,
+          "interest_paid": null,
+          "long_term_borrowings": 90000000000.0,
+          "net_debt": 30000000000.0,
+          "net_income": 120000000000.0,
+          "net_income_yoy_pct": 33.33333333333333,
+          "operating_cash_flow": 150000000000.0,
+          "operating_profit": 135000000000.0,
+          "operating_profit_yoy_pct": 35.0,
+          "period": "2025 FY",
+          "period_type": "ANNUAL",
+          "proxy_fields": [],
+          "revenue": 600000000000.0,
+          "revenue_yoy_pct": 30.434782608695656,
+          "roa_pct": 11.428571428571429,
+          "short_term_borrowings": null,
+          "short_term_financial_assets": null,
+          "source_id": "sec_companyfacts",
+          "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+          "statement_scope": "CONSOLIDATED",
+          "total_assets": 1100000000000.0,
+          "total_equity": 560000000000.0,
+          "total_liabilities": 540000000000.0,
+          "unit": 1
+        },
+        {
+          "available_date": "2025-02-15",
+          "bonds_payable": null,
+          "capital_stock": 100000000000.0,
+          "cash_and_equivalents": null,
+          "cash_flow_basis": "ANNUAL",
+          "coverage": 0.7647058823529411,
+          "currency": "USD",
+          "current_ratio_pct": 140.0,
+          "debt_ratio_pct": 100.0,
+          "eps": 5.0,
+          "fiscal_quarter": null,
+          "fiscal_year": 2024,
+          "flow_receipt": {
+            "cik": 320193,
+            "currency": "USD",
+            "derived_fields": {
+              "free_cash_flow": {
+                "input_fields": [
+                  "operating_cash_flow",
+                  "capital_expenditure"
+                ],
+                "method": "OCF_MINUS_ABSOLUTE_CAPEX",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "gross_margin_pct": {
+                "input_fields": [
+                  "gross_profit",
+                  "revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_GROSS_MARGIN",
+                "reason": null,
+                "value": 40.0
+              },
+              "interest_coverage": {
+                "input_fields": [
+                  "operating_profit",
+                  "interest_paid"
+                ],
+                "method": "OPERATING_PROFIT_OVER_CASH_INTEREST_PAID_PROXY",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "net_income_yoy_pct": {
+                "input_fields": [
+                  "net_income",
+                  "prior_year_fields/net_income"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "operating_profit_yoy_pct": {
+                "input_fields": [
+                  "operating_profit",
+                  "prior_year_fields/operating_profit"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "revenue_yoy_pct": {
+                "input_fields": [
+                  "revenue",
+                  "prior_year_fields/revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": "INPUT_MISSING",
+                "value": null
+              }
+            },
+            "fields": {
+              "capital_expenditure": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "eps": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "EarningsPerShareDiluted",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD/shares",
+                    "val": 5.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 5.0
+              },
+              "gross_profit": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "GrossProfit",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 184000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 184000000000.0
+              },
+              "interest_paid": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 90000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 90000000000.0
+              },
+              "operating_cash_flow": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetCashProvidedByUsedInOperatingActivities",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 140000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 140000000000.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 100000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 100000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "Revenues",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 460000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 460000000000.0
+              }
+            },
+            "fiscal_quarter": null,
+            "fiscal_year": 2024,
+            "prior_year_fields": {
+              "net_income": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "operating_profit": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "revenue": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              }
+            },
+            "publication_clock": "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY",
+            "rule_version": "sec-financial-flow.v2.exact_duration",
+            "schema": "financial_flow_receipt.v1",
+            "unit": 1
+          },
+          "free_cash_flow": null,
+          "gross_margin_pct": 40.0,
+          "income_basis": "ANNUAL",
+          "interest_coverage": null,
+          "interest_paid": null,
+          "long_term_borrowings": null,
+          "net_debt": null,
+          "net_income": 90000000000.0,
+          "net_income_yoy_pct": null,
+          "operating_cash_flow": 140000000000.0,
+          "operating_profit": 100000000000.0,
+          "operating_profit_yoy_pct": null,
+          "period": "2024 FY",
+          "period_type": "ANNUAL",
+          "proxy_fields": [],
+          "revenue": 460000000000.0,
+          "revenue_yoy_pct": null,
+          "roa_pct": 9.230769230769232,
+          "short_term_borrowings": null,
+          "short_term_financial_assets": null,
+          "source_id": "sec_companyfacts",
+          "source_revision": "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+          "statement_scope": "CONSOLIDATED",
+          "total_assets": 1000000000000.0,
+          "total_equity": 500000000000.0,
+          "total_liabilities": 500000000000.0,
+          "unit": 1
+        }
+      ],
+      "identity": {
+        "address": null,
+        "ceo_name": null,
+        "corp_class": null,
+        "corp_code": null,
+        "established_date": null,
+        "fiscal_month": null,
+        "homepage_url": null,
+        "industry": null,
+        "industry_code": null,
+        "ir_url": null,
+        "market": "US",
+        "market_cap_krw": null,
+        "market_cap_usd": null,
+        "name": "PIO0",
+        "name_local": null,
+        "sector": null,
+        "symbol": "PIO0"
+      },
+      "market_snapshot": {
+        "bar_revision": "lake_d1:US:PIO0:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "intraday_bar_revisions": {},
+        "price": 10000.0,
+        "price_as_of": "2027-04-30T21:30:00Z",
+        "price_currency": "USD",
+        "price_session": "CLOSED",
+        "price_source": "lake_d1:krx_openapi",
+        "price_status": "CLOSE",
+        "session_close_at": "2027-04-30T20:00:00Z",
+        "session_date": "2027-04-30"
+      },
+      "missing_capabilities": [
+        "business",
+        "disclosures",
+        "news",
+        "ownership",
+        "short",
+        "consensus",
+        "investor_flow",
+        "short_flow",
+        "governance",
+        "credit_balance",
+        "earnings_event",
+        "market_cap_usd",
+        "sector"
+      ],
+      "news": [],
+      "piotroski": {
+        "cfo_proxy_used": false,
+        "component_reasons": [],
+        "components": [
+          [
+            "ni_positive",
+            true
+          ],
+          [
+            "cfo_positive",
+            true
+          ],
+          [
+            "roa_increase",
+            true
+          ],
+          [
+            "cfo_gt_ni",
+            true
+          ],
+          [
+            "leverage_decrease",
+            true
+          ],
+          [
+            "current_ratio_increase",
+            true
+          ],
+          [
+            "no_new_issuance",
+            true
+          ],
+          [
+            "gross_margin_increase",
+            true
+          ],
+          [
+            "asset_turnover_increase",
+            true
+          ]
+        ],
+        "coverage": 9,
+        "current_period": "2025 FY",
+        "f_score": 9,
+        "fundamentals_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+        "missing_components": [],
+        "period_basis": "REPORTED_ACCOUNT_DURATIONS",
+        "prior_fundamentals_revision": "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+        "prior_period": "2024 FY",
+        "rule_version": "piotroski.v2.account_duration",
+        "source": "analysis_universe_annual_pair"
+      },
+      "pit_cutoff": "2027-04-30T21:30:00Z",
+      "revision": "company_analysis:analysis_universe.v1",
+      "schema_version": "company_analysis.v1",
+      "short_interest": null,
+      "stage1": {
+        "as_of_date": "2027-04-30",
+        "computed_at": "2027-05-01T00:00:00Z",
+        "generation": 2,
+        "market": "US",
+        "rule_version": "analysis-universe.2026-10-02.4",
+        "source": "lake analysis_universe.v3"
+      },
+      "supply_snapshot": null,
+      "technicals": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "atr14": 400.0,
+        "bar_count": 500,
+        "bar_revision": "lake_d1:US:PIO0:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "bars_first_date": "2025-06-02",
+        "bb_lower": 10000.0,
+        "bb_mid": 10000.0,
+        "bb_upper": 10000.0,
+        "beta": null,
+        "beta_benchmark": null,
+        "beta_sample": null,
+        "beta_window_days": null,
+        "blank_reason": "매물대·Value Area 는 심층 분석(요청 시)에서 채움 — 1단은 계산하지 않음",
+        "high_252": 10200.0,
+        "low_252": 9800.0,
+        "price": 10000.0,
+        "prior_high": 10200.0,
+        "prior_low": 9800.0,
+        "realized_vol_annual_pct": null,
+        "residual_vol_annual_pct": null,
+        "rsi14": 50.0,
+        "series_break_date": null,
+        "series_break_ratio": null,
+        "sma120": 10000.0,
+        "sma20": 10000.0,
+        "sma240": 10000.0,
+        "sma5": 10000.0,
+        "sma60": 10000.0,
+        "supply_bucket": null,
+        "supply_zone_hi": null,
+        "supply_zone_lo": null,
+        "supply_zone_strength": null,
+        "swing_resistance": null,
+        "swing_support": null,
+        "vp_poc": null,
+        "vp_vah": null,
+        "vp_val": null,
+        "week52_position_pct": 50.0
+      },
+      "valuation": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "blank_reason": "재무 없음 — PBR 산출 불가",
+        "bps": null,
+        "bps_source": null,
+        "eps": 6.5,
+        "fundamentals_revision": "valuation_inputs:20a6f3d26680937499f90d1ca5b10d39e88c32396edf200ac77d23eac0193221",
+        "input_receipt": {
+          "receipt": {
+            "instrument_id": "PIO0",
+            "market": "US",
+            "metrics": {
+              "bps": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "유효한 자본·주식수·통화 또는 산술 범위 확인 필요",
+                "state": "NOT_READY",
+                "value": null
+              },
+              "eps": {
+                "inputs": [
+                  {
+                    "availability": "FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_date": "2026-02-15",
+                    "currency": "USD",
+                    "field": "eps",
+                    "fiscal_quarter": null,
+                    "fiscal_year": 2025,
+                    "flow_period": {
+                      "basis": "ANNUAL",
+                      "end": "2025-12-31",
+                      "method": "DIRECT_ANNUAL",
+                      "reason": null,
+                      "start": "2025-01-01"
+                    },
+                    "flow_receipt_sha256": "eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+                    "ingested_at_ns": 2,
+                    "instrument_id": "PIO0",
+                    "kind": "FINANCIAL_COLUMN",
+                    "lake_revision": 0,
+                    "market": "US",
+                    "period": "2025 FY",
+                    "period_type": "ANNUAL",
+                    "quality": "HEALTHY",
+                    "source_id": "sec_companyfacts",
+                    "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+                    "statement_scope": "CONSOLIDATED",
+                    "unit": 1,
+                    "value": 6.5
+                  }
+                ],
+                "method": "ANNUAL_EPS",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 6.5
+              },
+              "pbr": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "재무 없음 — PBR 산출 불가",
+                "state": "NOT_READY",
+                "value": null
+              },
+              "per": {
+                "inputs": [
+                  {
+                    "availability": "FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_date": "2026-02-15",
+                    "currency": "USD",
+                    "field": "eps",
+                    "fiscal_quarter": null,
+                    "fiscal_year": 2025,
+                    "flow_period": {
+                      "basis": "ANNUAL",
+                      "end": "2025-12-31",
+                      "method": "DIRECT_ANNUAL",
+                      "reason": null,
+                      "start": "2025-01-01"
+                    },
+                    "flow_receipt_sha256": "eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+                    "ingested_at_ns": 2,
+                    "instrument_id": "PIO0",
+                    "kind": "FINANCIAL_COLUMN",
+                    "lake_revision": 0,
+                    "market": "US",
+                    "period": "2025 FY",
+                    "period_type": "ANNUAL",
+                    "quality": "HEALTHY",
+                    "source_id": "sec_companyfacts",
+                    "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+                    "statement_scope": "CONSOLIDATED",
+                    "unit": 1,
+                    "value": 6.5
+                  }
+                ],
+                "method": "PRICE_OVER_ANNUAL_EPS",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 1538.4615384615386
+              }
+            },
+            "quote": {
+              "available_at_ns": 1809120600000000000,
+              "bar_revision": "lake_d1:US:PIO0:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+              "currency": "USD",
+              "date": "2027-04-30",
+              "kind": "COMPLETED_D1",
+              "price": 10000.0
+            },
+            "rule_version": "valuation-inputs.v1.native_periods",
+            "schema": "valuation_input_receipt.v1"
+          },
+          "sha256": "20a6f3d26680937499f90d1ca5b10d39e88c32396edf200ac77d23eac0193221",
+          "source_utf8": "{\"instrument_id\":\"PIO0\",\"market\":\"US\",\"metrics\":{\"bps\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"유효한 자본·주식수·통화 또는 산술 범위 확인 필요\",\"state\":\"NOT_READY\",\"value\":null},\"eps\":{\"inputs\":[{\"availability\":\"FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_date\":\"2026-02-15\",\"currency\":\"USD\",\"field\":\"eps\",\"fiscal_quarter\":null,\"fiscal_year\":2025,\"flow_period\":{\"basis\":\"ANNUAL\",\"end\":\"2025-12-31\",\"method\":\"DIRECT_ANNUAL\",\"reason\":null,\"start\":\"2025-01-01\"},\"flow_receipt_sha256\":\"eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e\",\"ingested_at_ns\":2,\"instrument_id\":\"PIO0\",\"kind\":\"FINANCIAL_COLUMN\",\"lake_revision\":0,\"market\":\"US\",\"period\":\"2025 FY\",\"period_type\":\"ANNUAL\",\"quality\":\"HEALTHY\",\"source_id\":\"sec_companyfacts\",\"source_revision\":\"sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e\",\"statement_scope\":\"CONSOLIDATED\",\"unit\":1,\"value\":6.5}],\"method\":\"ANNUAL_EPS\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":6.5},\"pbr\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"재무 없음 — PBR 산출 불가\",\"state\":\"NOT_READY\",\"value\":null},\"per\":{\"inputs\":[{\"availability\":\"FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_date\":\"2026-02-15\",\"currency\":\"USD\",\"field\":\"eps\",\"fiscal_quarter\":null,\"fiscal_year\":2025,\"flow_period\":{\"basis\":\"ANNUAL\",\"end\":\"2025-12-31\",\"method\":\"DIRECT_ANNUAL\",\"reason\":null,\"start\":\"2025-01-01\"},\"flow_receipt_sha256\":\"eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e\",\"ingested_at_ns\":2,\"instrument_id\":\"PIO0\",\"kind\":\"FINANCIAL_COLUMN\",\"lake_revision\":0,\"market\":\"US\",\"period\":\"2025 FY\",\"period_type\":\"ANNUAL\",\"quality\":\"HEALTHY\",\"source_id\":\"sec_companyfacts\",\"source_revision\":\"sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e\",\"statement_scope\":\"CONSOLIDATED\",\"unit\":1,\"value\":6.5}],\"method\":\"PRICE_OVER_ANNUAL_EPS\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":1538.4615384615386}},\"quote\":{\"available_at_ns\":1809120600000000000,\"bar_revision\":\"lake_d1:US:PIO0:2025-06-02:2027-04-30:5a1b0b5170cd9b37\",\"currency\":\"USD\",\"date\":\"2027-04-30\",\"kind\":\"COMPLETED_D1\",\"price\":10000.0},\"rule_version\":\"valuation-inputs.v1.native_periods\",\"schema\":\"valuation_input_receipt.v1\"}"
+        },
+        "interest_coverage": null,
+        "kis_reference_pbr": null,
+        "net_debt": null,
+        "pbr": null,
+        "pbr_basis": null,
+        "pbr_reference_deviation_pct": null,
+        "pbr_reference_mismatch": null,
+        "pbr_source": null,
+        "per": 1538.4615384615386,
+        "per_basis": "주가 ÷ 2025 FY EPS",
+        "price": 10000.0,
+        "price_revision": "lake_d1:US:PIO0:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "shares_basis": null,
+        "shares_outstanding": null
+      }
+    },
+    {
+      "analysis_id": "universe:US:2027-04-30:2:PIO1",
+      "business_facts": [],
+      "derived_metrics": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "bar_revision": "lake_d1:US:PIO1:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "blank_reasons": [
+          [
+            "preferred_spread",
+            "우선주 괴리는 심층 분석(요청 시)에서 채움"
+          ],
+          [
+            "market_cap",
+            "시가총액 원천(KRX 일별·밸류 마스터·스크리너)에 값 없음"
+          ]
+        ],
+        "drawdown": {
+          "drawdown_from_close_pct": 0.0,
+          "drawdown_from_high_pct": 1.9607843137254901,
+          "lookback_bars": 500,
+          "peak_close": 10000.0,
+          "peak_close_date": "2027-04-30",
+          "peak_high": 10200.0,
+          "peak_high_date": "2027-04-30",
+          "peak_scope": "LOOKBACK_WINDOW",
+          "price": 10000.0,
+          "window_end_date": "2027-04-30",
+          "window_start_date": "2025-06-02"
+        },
+        "market_cap": null,
+        "preferred_spread": null,
+        "source_revision": "derived:universe:US:2027-04-30:2"
+      },
+      "disclosures": [],
+      "evidence": {
+        "evidence_set_id": "evidence:universe:US:2027-04-30:2:PIO1",
+        "market": "US",
+        "pit_cutoff": "2027-04-30T21:30:00Z",
+        "schema_version": "instrument_evidence.v1",
+        "sections": [
+          {
+            "blank_reason": "참조 원천(업종 마스터·명부)에 이 종목 없음 — 가격만 lake 에 있음",
+            "health": "EMPTY",
+            "section": "identity",
+            "source": "instrument_reference"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "lake_d1:US:PIO1:2025-06-02:2027-04-30:5a1b0b5170cd9b37"
+            ],
+            "revision": "lake_d1:US:PIO1:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+            "section": "price_bars",
+            "source": "lake_canonical_d1"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "periods:1aed48c20f0b4008",
+              "sec:320193:2025:FY:filed=2026-02-15:flow_v2=a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795",
+              "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+              "valuation_inputs:95e91de1abbcab1320430fb1ed95e9de1e850f173ecc991eabbfae8a1b5c0d02"
+            ],
+            "revision": "periods:1aed48c20f0b4008",
+            "section": "fundamentals",
+            "source": "sec_companyfacts"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "derived:universe:US:2027-04-30:2"
+            ],
+            "revision": "derived:universe:US:2027-04-30:2",
+            "section": "derived_metrics",
+            "source": "derived_from_pinned_bars"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "business",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "disclosures",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "news",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "ownership",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "consensus",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short_flow",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "governance",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "earnings_event",
+            "source": "analysis_universe"
+          }
+        ],
+        "symbol": "PIO1"
+      },
+      "financial_periods": [
+        {
+          "available_date": "2026-02-15",
+          "bonds_payable": null,
+          "capital_stock": 100000000000.0,
+          "cash_and_equivalents": 60000000000.0,
+          "cash_flow_basis": "ANNUAL",
+          "coverage": 0.9411764705882353,
+          "currency": "USD",
+          "current_ratio_pct": 150.0,
+          "debt_ratio_pct": 96.42857142857143,
+          "eps": 6.5,
+          "fiscal_quarter": null,
+          "fiscal_year": 2025,
+          "flow_receipt": {
+            "cik": 320193,
+            "currency": "USD",
+            "derived_fields": {
+              "free_cash_flow": {
+                "input_fields": [
+                  "operating_cash_flow",
+                  "capital_expenditure"
+                ],
+                "method": "OCF_MINUS_ABSOLUTE_CAPEX",
+                "reason": "FLOW_DURATION_MISMATCH",
+                "value": null
+              },
+              "gross_margin_pct": {
+                "input_fields": [
+                  "gross_profit",
+                  "revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_GROSS_MARGIN",
+                "reason": null,
+                "value": 45.0
+              },
+              "interest_coverage": {
+                "input_fields": [
+                  "operating_profit",
+                  "interest_paid"
+                ],
+                "method": "OPERATING_PROFIT_OVER_CASH_INTEREST_PAID_PROXY",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "net_income_yoy_pct": {
+                "input_fields": [
+                  "net_income",
+                  "prior_year_fields/net_income"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 33.33333333333333
+              },
+              "operating_profit_yoy_pct": {
+                "input_fields": [
+                  "operating_profit",
+                  "prior_year_fields/operating_profit"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 35.0
+              },
+              "revenue_yoy_pct": {
+                "input_fields": [
+                  "revenue",
+                  "prior_year_fields/revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 30.434782608695656
+              }
+            },
+            "fields": {
+              "capital_expenditure": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "PaymentsToAcquirePropertyPlantAndEquipment",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 20000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 20000000000.0
+              },
+              "eps": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "EarningsPerShareDiluted",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD/shares",
+                    "val": 6.5
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 6.5
+              },
+              "gross_profit": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "GrossProfit",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 270000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 270000000000.0
+              },
+              "interest_paid": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 120000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 120000000000.0
+              },
+              "operating_cash_flow": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetCashProvidedByUsedInOperatingActivities",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-12-30",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 150000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-12-30",
+                "value": 150000000000.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 135000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 135000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "RevenueFromContractWithCustomerExcludingAssessedTax",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 600000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 600000000000.0
+              }
+            },
+            "fiscal_quarter": null,
+            "fiscal_year": 2025,
+            "prior_year_fields": {
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 90000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 90000000000.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 100000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 100000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "Revenues",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 460000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 460000000000.0
+              }
+            },
+            "publication_clock": "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY",
+            "rule_version": "sec-financial-flow.v2.exact_duration",
+            "schema": "financial_flow_receipt.v1",
+            "unit": 1
+          },
+          "free_cash_flow": null,
+          "gross_margin_pct": 45.0,
+          "income_basis": "ANNUAL",
+          "interest_coverage": null,
+          "interest_paid": null,
+          "long_term_borrowings": 90000000000.0,
+          "net_debt": 30000000000.0,
+          "net_income": 120000000000.0,
+          "net_income_yoy_pct": 33.33333333333333,
+          "operating_cash_flow": 150000000000.0,
+          "operating_profit": 135000000000.0,
+          "operating_profit_yoy_pct": 35.0,
+          "period": "2025 FY",
+          "period_type": "ANNUAL",
+          "proxy_fields": [],
+          "revenue": 600000000000.0,
+          "revenue_yoy_pct": 30.434782608695656,
+          "roa_pct": 11.428571428571429,
+          "short_term_borrowings": null,
+          "short_term_financial_assets": null,
+          "source_id": "sec_companyfacts",
+          "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795",
+          "statement_scope": "CONSOLIDATED",
+          "total_assets": 1100000000000.0,
+          "total_equity": 560000000000.0,
+          "total_liabilities": 540000000000.0,
+          "unit": 1
+        },
+        {
+          "available_date": "2025-02-15",
+          "bonds_payable": null,
+          "capital_stock": 100000000000.0,
+          "cash_and_equivalents": null,
+          "cash_flow_basis": "ANNUAL",
+          "coverage": 0.7647058823529411,
+          "currency": "USD",
+          "current_ratio_pct": 140.0,
+          "debt_ratio_pct": 100.0,
+          "eps": 5.0,
+          "fiscal_quarter": null,
+          "fiscal_year": 2024,
+          "flow_receipt": {
+            "cik": 320193,
+            "currency": "USD",
+            "derived_fields": {
+              "free_cash_flow": {
+                "input_fields": [
+                  "operating_cash_flow",
+                  "capital_expenditure"
+                ],
+                "method": "OCF_MINUS_ABSOLUTE_CAPEX",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "gross_margin_pct": {
+                "input_fields": [
+                  "gross_profit",
+                  "revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_GROSS_MARGIN",
+                "reason": null,
+                "value": 40.0
+              },
+              "interest_coverage": {
+                "input_fields": [
+                  "operating_profit",
+                  "interest_paid"
+                ],
+                "method": "OPERATING_PROFIT_OVER_CASH_INTEREST_PAID_PROXY",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "net_income_yoy_pct": {
+                "input_fields": [
+                  "net_income",
+                  "prior_year_fields/net_income"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "operating_profit_yoy_pct": {
+                "input_fields": [
+                  "operating_profit",
+                  "prior_year_fields/operating_profit"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "revenue_yoy_pct": {
+                "input_fields": [
+                  "revenue",
+                  "prior_year_fields/revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": "INPUT_MISSING",
+                "value": null
+              }
+            },
+            "fields": {
+              "capital_expenditure": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "eps": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "EarningsPerShareDiluted",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD/shares",
+                    "val": 5.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 5.0
+              },
+              "gross_profit": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "GrossProfit",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 184000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 184000000000.0
+              },
+              "interest_paid": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 90000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 90000000000.0
+              },
+              "operating_cash_flow": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetCashProvidedByUsedInOperatingActivities",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 140000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 140000000000.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 100000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 100000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "Revenues",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 460000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 460000000000.0
+              }
+            },
+            "fiscal_quarter": null,
+            "fiscal_year": 2024,
+            "prior_year_fields": {
+              "net_income": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "operating_profit": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "revenue": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              }
+            },
+            "publication_clock": "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY",
+            "rule_version": "sec-financial-flow.v2.exact_duration",
+            "schema": "financial_flow_receipt.v1",
+            "unit": 1
+          },
+          "free_cash_flow": null,
+          "gross_margin_pct": 40.0,
+          "income_basis": "ANNUAL",
+          "interest_coverage": null,
+          "interest_paid": null,
+          "long_term_borrowings": null,
+          "net_debt": null,
+          "net_income": 90000000000.0,
+          "net_income_yoy_pct": null,
+          "operating_cash_flow": 140000000000.0,
+          "operating_profit": 100000000000.0,
+          "operating_profit_yoy_pct": null,
+          "period": "2024 FY",
+          "period_type": "ANNUAL",
+          "proxy_fields": [],
+          "revenue": 460000000000.0,
+          "revenue_yoy_pct": null,
+          "roa_pct": 9.230769230769232,
+          "short_term_borrowings": null,
+          "short_term_financial_assets": null,
+          "source_id": "sec_companyfacts",
+          "source_revision": "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+          "statement_scope": "CONSOLIDATED",
+          "total_assets": 1000000000000.0,
+          "total_equity": 500000000000.0,
+          "total_liabilities": 500000000000.0,
+          "unit": 1
+        }
+      ],
+      "identity": {
+        "address": null,
+        "ceo_name": null,
+        "corp_class": null,
+        "corp_code": null,
+        "established_date": null,
+        "fiscal_month": null,
+        "homepage_url": null,
+        "industry": null,
+        "industry_code": null,
+        "ir_url": null,
+        "market": "US",
+        "market_cap_krw": null,
+        "market_cap_usd": null,
+        "name": "PIO1",
+        "name_local": null,
+        "sector": null,
+        "symbol": "PIO1"
+      },
+      "market_snapshot": {
+        "bar_revision": "lake_d1:US:PIO1:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "intraday_bar_revisions": {},
+        "price": 10000.0,
+        "price_as_of": "2027-04-30T21:30:00Z",
+        "price_currency": "USD",
+        "price_session": "CLOSED",
+        "price_source": "lake_d1:krx_openapi",
+        "price_status": "CLOSE",
+        "session_close_at": "2027-04-30T20:00:00Z",
+        "session_date": "2027-04-30"
+      },
+      "missing_capabilities": [
+        "business",
+        "disclosures",
+        "news",
+        "ownership",
+        "short",
+        "consensus",
+        "investor_flow",
+        "short_flow",
+        "governance",
+        "credit_balance",
+        "earnings_event",
+        "market_cap_usd",
+        "sector"
+      ],
+      "news": [],
+      "piotroski": {
+        "cfo_proxy_used": false,
+        "component_reasons": [
+          [
+            "cfo_gt_ni",
+            "CFO_NET_INCOME_ANNUAL_PERIOD_MISMATCH"
+          ]
+        ],
+        "components": [
+          [
+            "ni_positive",
+            true
+          ],
+          [
+            "cfo_positive",
+            true
+          ],
+          [
+            "roa_increase",
+            true
+          ],
+          [
+            "cfo_gt_ni",
+            false
+          ],
+          [
+            "leverage_decrease",
+            true
+          ],
+          [
+            "current_ratio_increase",
+            true
+          ],
+          [
+            "no_new_issuance",
+            true
+          ],
+          [
+            "gross_margin_increase",
+            true
+          ],
+          [
+            "asset_turnover_increase",
+            true
+          ]
+        ],
+        "coverage": 8,
+        "current_period": "2025 FY",
+        "f_score": 8,
+        "fundamentals_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795",
+        "missing_components": [
+          "cfo_gt_ni"
+        ],
+        "period_basis": "REPORTED_ACCOUNT_DURATIONS",
+        "prior_fundamentals_revision": "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+        "prior_period": "2024 FY",
+        "rule_version": "piotroski.v2.account_duration",
+        "source": "analysis_universe_annual_pair"
+      },
+      "pit_cutoff": "2027-04-30T21:30:00Z",
+      "revision": "company_analysis:analysis_universe.v1",
+      "schema_version": "company_analysis.v1",
+      "short_interest": null,
+      "stage1": {
+        "as_of_date": "2027-04-30",
+        "computed_at": "2027-05-01T00:00:00Z",
+        "generation": 2,
+        "market": "US",
+        "rule_version": "analysis-universe.2026-10-02.4",
+        "source": "lake analysis_universe.v3"
+      },
+      "supply_snapshot": null,
+      "technicals": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "atr14": 400.0,
+        "bar_count": 500,
+        "bar_revision": "lake_d1:US:PIO1:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "bars_first_date": "2025-06-02",
+        "bb_lower": 10000.0,
+        "bb_mid": 10000.0,
+        "bb_upper": 10000.0,
+        "beta": null,
+        "beta_benchmark": null,
+        "beta_sample": null,
+        "beta_window_days": null,
+        "blank_reason": "매물대·Value Area 는 심층 분석(요청 시)에서 채움 — 1단은 계산하지 않음",
+        "high_252": 10200.0,
+        "low_252": 9800.0,
+        "price": 10000.0,
+        "prior_high": 10200.0,
+        "prior_low": 9800.0,
+        "realized_vol_annual_pct": null,
+        "residual_vol_annual_pct": null,
+        "rsi14": 50.0,
+        "series_break_date": null,
+        "series_break_ratio": null,
+        "sma120": 10000.0,
+        "sma20": 10000.0,
+        "sma240": 10000.0,
+        "sma5": 10000.0,
+        "sma60": 10000.0,
+        "supply_bucket": null,
+        "supply_zone_hi": null,
+        "supply_zone_lo": null,
+        "supply_zone_strength": null,
+        "swing_resistance": null,
+        "swing_support": null,
+        "vp_poc": null,
+        "vp_vah": null,
+        "vp_val": null,
+        "week52_position_pct": 50.0
+      },
+      "valuation": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "blank_reason": "재무 없음 — PBR 산출 불가",
+        "bps": null,
+        "bps_source": null,
+        "eps": 6.5,
+        "fundamentals_revision": "valuation_inputs:95e91de1abbcab1320430fb1ed95e9de1e850f173ecc991eabbfae8a1b5c0d02",
+        "input_receipt": {
+          "receipt": {
+            "instrument_id": "PIO1",
+            "market": "US",
+            "metrics": {
+              "bps": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "유효한 자본·주식수·통화 또는 산술 범위 확인 필요",
+                "state": "NOT_READY",
+                "value": null
+              },
+              "eps": {
+                "inputs": [
+                  {
+                    "availability": "FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_date": "2026-02-15",
+                    "currency": "USD",
+                    "field": "eps",
+                    "fiscal_quarter": null,
+                    "fiscal_year": 2025,
+                    "flow_period": {
+                      "basis": "ANNUAL",
+                      "end": "2025-12-31",
+                      "method": "DIRECT_ANNUAL",
+                      "reason": null,
+                      "start": "2025-01-01"
+                    },
+                    "flow_receipt_sha256": "a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795",
+                    "ingested_at_ns": 2,
+                    "instrument_id": "PIO1",
+                    "kind": "FINANCIAL_COLUMN",
+                    "lake_revision": 0,
+                    "market": "US",
+                    "period": "2025 FY",
+                    "period_type": "ANNUAL",
+                    "quality": "HEALTHY",
+                    "source_id": "sec_companyfacts",
+                    "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795",
+                    "statement_scope": "CONSOLIDATED",
+                    "unit": 1,
+                    "value": 6.5
+                  }
+                ],
+                "method": "ANNUAL_EPS",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 6.5
+              },
+              "pbr": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "재무 없음 — PBR 산출 불가",
+                "state": "NOT_READY",
+                "value": null
+              },
+              "per": {
+                "inputs": [
+                  {
+                    "availability": "FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_date": "2026-02-15",
+                    "currency": "USD",
+                    "field": "eps",
+                    "fiscal_quarter": null,
+                    "fiscal_year": 2025,
+                    "flow_period": {
+                      "basis": "ANNUAL",
+                      "end": "2025-12-31",
+                      "method": "DIRECT_ANNUAL",
+                      "reason": null,
+                      "start": "2025-01-01"
+                    },
+                    "flow_receipt_sha256": "a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795",
+                    "ingested_at_ns": 2,
+                    "instrument_id": "PIO1",
+                    "kind": "FINANCIAL_COLUMN",
+                    "lake_revision": 0,
+                    "market": "US",
+                    "period": "2025 FY",
+                    "period_type": "ANNUAL",
+                    "quality": "HEALTHY",
+                    "source_id": "sec_companyfacts",
+                    "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795",
+                    "statement_scope": "CONSOLIDATED",
+                    "unit": 1,
+                    "value": 6.5
+                  }
+                ],
+                "method": "PRICE_OVER_ANNUAL_EPS",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 1538.4615384615386
+              }
+            },
+            "quote": {
+              "available_at_ns": 1809120600000000000,
+              "bar_revision": "lake_d1:US:PIO1:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+              "currency": "USD",
+              "date": "2027-04-30",
+              "kind": "COMPLETED_D1",
+              "price": 10000.0
+            },
+            "rule_version": "valuation-inputs.v1.native_periods",
+            "schema": "valuation_input_receipt.v1"
+          },
+          "sha256": "95e91de1abbcab1320430fb1ed95e9de1e850f173ecc991eabbfae8a1b5c0d02",
+          "source_utf8": "{\"instrument_id\":\"PIO1\",\"market\":\"US\",\"metrics\":{\"bps\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"유효한 자본·주식수·통화 또는 산술 범위 확인 필요\",\"state\":\"NOT_READY\",\"value\":null},\"eps\":{\"inputs\":[{\"availability\":\"FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_date\":\"2026-02-15\",\"currency\":\"USD\",\"field\":\"eps\",\"fiscal_quarter\":null,\"fiscal_year\":2025,\"flow_period\":{\"basis\":\"ANNUAL\",\"end\":\"2025-12-31\",\"method\":\"DIRECT_ANNUAL\",\"reason\":null,\"start\":\"2025-01-01\"},\"flow_receipt_sha256\":\"a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795\",\"ingested_at_ns\":2,\"instrument_id\":\"PIO1\",\"kind\":\"FINANCIAL_COLUMN\",\"lake_revision\":0,\"market\":\"US\",\"period\":\"2025 FY\",\"period_type\":\"ANNUAL\",\"quality\":\"HEALTHY\",\"source_id\":\"sec_companyfacts\",\"source_revision\":\"sec:320193:2025:FY:filed=2026-02-15:flow_v2=a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795\",\"statement_scope\":\"CONSOLIDATED\",\"unit\":1,\"value\":6.5}],\"method\":\"ANNUAL_EPS\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":6.5},\"pbr\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"재무 없음 — PBR 산출 불가\",\"state\":\"NOT_READY\",\"value\":null},\"per\":{\"inputs\":[{\"availability\":\"FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_date\":\"2026-02-15\",\"currency\":\"USD\",\"field\":\"eps\",\"fiscal_quarter\":null,\"fiscal_year\":2025,\"flow_period\":{\"basis\":\"ANNUAL\",\"end\":\"2025-12-31\",\"method\":\"DIRECT_ANNUAL\",\"reason\":null,\"start\":\"2025-01-01\"},\"flow_receipt_sha256\":\"a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795\",\"ingested_at_ns\":2,\"instrument_id\":\"PIO1\",\"kind\":\"FINANCIAL_COLUMN\",\"lake_revision\":0,\"market\":\"US\",\"period\":\"2025 FY\",\"period_type\":\"ANNUAL\",\"quality\":\"HEALTHY\",\"source_id\":\"sec_companyfacts\",\"source_revision\":\"sec:320193:2025:FY:filed=2026-02-15:flow_v2=a8eaa41687e4e5d840bd9a9c70f8acfd236e50f20d60bf5423a79452d1d43795\",\"statement_scope\":\"CONSOLIDATED\",\"unit\":1,\"value\":6.5}],\"method\":\"PRICE_OVER_ANNUAL_EPS\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":1538.4615384615386}},\"quote\":{\"available_at_ns\":1809120600000000000,\"bar_revision\":\"lake_d1:US:PIO1:2025-06-02:2027-04-30:5a1b0b5170cd9b37\",\"currency\":\"USD\",\"date\":\"2027-04-30\",\"kind\":\"COMPLETED_D1\",\"price\":10000.0},\"rule_version\":\"valuation-inputs.v1.native_periods\",\"schema\":\"valuation_input_receipt.v1\"}"
+        },
+        "interest_coverage": null,
+        "kis_reference_pbr": null,
+        "net_debt": null,
+        "pbr": null,
+        "pbr_basis": null,
+        "pbr_reference_deviation_pct": null,
+        "pbr_reference_mismatch": null,
+        "pbr_source": null,
+        "per": 1538.4615384615386,
+        "per_basis": "주가 ÷ 2025 FY EPS",
+        "price": 10000.0,
+        "price_revision": "lake_d1:US:PIO1:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "shares_basis": null,
+        "shares_outstanding": null
+      }
+    },
+    {
+      "analysis_id": "universe:US:2027-04-30:2:PIO7",
+      "business_facts": [],
+      "derived_metrics": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "bar_revision": "lake_d1:US:PIO7:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "blank_reasons": [
+          [
+            "preferred_spread",
+            "우선주 괴리는 심층 분석(요청 시)에서 채움"
+          ],
+          [
+            "market_cap",
+            "시가총액 원천(KRX 일별·밸류 마스터·스크리너)에 값 없음"
+          ]
+        ],
+        "drawdown": {
+          "drawdown_from_close_pct": 0.0,
+          "drawdown_from_high_pct": 1.9607843137254901,
+          "lookback_bars": 500,
+          "peak_close": 10000.0,
+          "peak_close_date": "2027-04-30",
+          "peak_high": 10200.0,
+          "peak_high_date": "2027-04-30",
+          "peak_scope": "LOOKBACK_WINDOW",
+          "price": 10000.0,
+          "window_end_date": "2027-04-30",
+          "window_start_date": "2025-06-02"
+        },
+        "market_cap": null,
+        "preferred_spread": null,
+        "source_revision": "derived:universe:US:2027-04-30:2"
+      },
+      "disclosures": [],
+      "evidence": {
+        "evidence_set_id": "evidence:universe:US:2027-04-30:2:PIO7",
+        "market": "US",
+        "pit_cutoff": "2027-04-30T21:30:00Z",
+        "schema_version": "instrument_evidence.v1",
+        "sections": [
+          {
+            "blank_reason": "참조 원천(업종 마스터·명부)에 이 종목 없음 — 가격만 lake 에 있음",
+            "health": "EMPTY",
+            "section": "identity",
+            "source": "instrument_reference"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "lake_d1:US:PIO7:2025-06-02:2027-04-30:5a1b0b5170cd9b37"
+            ],
+            "revision": "lake_d1:US:PIO7:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+            "section": "price_bars",
+            "source": "lake_canonical_d1"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "periods:2d79b820984914af",
+              "sec:320193:2025:FY:filed=2026-02-15:flow_v2=96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2",
+              "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+              "valuation_inputs:66411ac825bba330580ed1e1c0eb1b7f2ea7f5505060822fea6e08c0895eaec6"
+            ],
+            "revision": "periods:2d79b820984914af",
+            "section": "fundamentals",
+            "source": "sec_companyfacts"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "derived:universe:US:2027-04-30:2"
+            ],
+            "revision": "derived:universe:US:2027-04-30:2",
+            "section": "derived_metrics",
+            "source": "derived_from_pinned_bars"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "business",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "disclosures",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "news",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "ownership",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "consensus",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short_flow",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "governance",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "earnings_event",
+            "source": "analysis_universe"
+          }
+        ],
+        "symbol": "PIO7"
+      },
+      "financial_periods": [
+        {
+          "available_date": "2026-02-15",
+          "bonds_payable": null,
+          "capital_stock": 100000000000.0,
+          "cash_and_equivalents": 60000000000.0,
+          "cash_flow_basis": "ANNUAL",
+          "coverage": 1.0,
+          "currency": "USD",
+          "current_ratio_pct": 150.0,
+          "debt_ratio_pct": 96.42857142857143,
+          "eps": 6.5,
+          "fiscal_quarter": null,
+          "fiscal_year": 2025,
+          "flow_receipt": {
+            "cik": 320193,
+            "currency": "USD",
+            "derived_fields": {
+              "free_cash_flow": {
+                "input_fields": [
+                  "operating_cash_flow",
+                  "capital_expenditure"
+                ],
+                "method": "OCF_MINUS_ABSOLUTE_CAPEX",
+                "reason": null,
+                "value": -20000000000.0
+              },
+              "gross_margin_pct": {
+                "input_fields": [
+                  "gross_profit",
+                  "revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_GROSS_MARGIN",
+                "reason": null,
+                "value": 45.0
+              },
+              "interest_coverage": {
+                "input_fields": [
+                  "operating_profit",
+                  "interest_paid"
+                ],
+                "method": "OPERATING_PROFIT_OVER_CASH_INTEREST_PAID_PROXY",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "net_income_yoy_pct": {
+                "input_fields": [
+                  "net_income",
+                  "prior_year_fields/net_income"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 33.33333333333333
+              },
+              "operating_profit_yoy_pct": {
+                "input_fields": [
+                  "operating_profit",
+                  "prior_year_fields/operating_profit"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 35.0
+              },
+              "revenue_yoy_pct": {
+                "input_fields": [
+                  "revenue",
+                  "prior_year_fields/revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 30.434782608695656
+              }
+            },
+            "fields": {
+              "capital_expenditure": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "PaymentsToAcquirePropertyPlantAndEquipment",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 20000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 20000000000.0
+              },
+              "eps": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "EarningsPerShareDiluted",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD/shares",
+                    "val": 6.5
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 6.5
+              },
+              "gross_profit": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "GrossProfit",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 270000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 270000000000.0
+              },
+              "interest_paid": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 120000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 120000000000.0
+              },
+              "operating_cash_flow": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetCashProvidedByUsedInOperatingActivities",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 0.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 0.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 135000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 135000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "RevenueFromContractWithCustomerExcludingAssessedTax",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 600000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 600000000000.0
+              }
+            },
+            "fiscal_quarter": null,
+            "fiscal_year": 2025,
+            "prior_year_fields": {
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 90000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 90000000000.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 100000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 100000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "Revenues",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 460000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 460000000000.0
+              }
+            },
+            "publication_clock": "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY",
+            "rule_version": "sec-financial-flow.v2.exact_duration",
+            "schema": "financial_flow_receipt.v1",
+            "unit": 1
+          },
+          "free_cash_flow": -20000000000.0,
+          "gross_margin_pct": 45.0,
+          "income_basis": "ANNUAL",
+          "interest_coverage": null,
+          "interest_paid": null,
+          "long_term_borrowings": 90000000000.0,
+          "net_debt": 30000000000.0,
+          "net_income": 120000000000.0,
+          "net_income_yoy_pct": 33.33333333333333,
+          "operating_cash_flow": 0.0,
+          "operating_profit": 135000000000.0,
+          "operating_profit_yoy_pct": 35.0,
+          "period": "2025 FY",
+          "period_type": "ANNUAL",
+          "proxy_fields": [],
+          "revenue": 600000000000.0,
+          "revenue_yoy_pct": 30.434782608695656,
+          "roa_pct": 11.428571428571429,
+          "short_term_borrowings": null,
+          "short_term_financial_assets": null,
+          "source_id": "sec_companyfacts",
+          "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2",
+          "statement_scope": "CONSOLIDATED",
+          "total_assets": 1100000000000.0,
+          "total_equity": 560000000000.0,
+          "total_liabilities": 540000000000.0,
+          "unit": 1
+        },
+        {
+          "available_date": "2025-02-15",
+          "bonds_payable": null,
+          "capital_stock": 100000000000.0,
+          "cash_and_equivalents": null,
+          "cash_flow_basis": "ANNUAL",
+          "coverage": 0.7647058823529411,
+          "currency": "USD",
+          "current_ratio_pct": 140.0,
+          "debt_ratio_pct": 100.0,
+          "eps": 5.0,
+          "fiscal_quarter": null,
+          "fiscal_year": 2024,
+          "flow_receipt": {
+            "cik": 320193,
+            "currency": "USD",
+            "derived_fields": {
+              "free_cash_flow": {
+                "input_fields": [
+                  "operating_cash_flow",
+                  "capital_expenditure"
+                ],
+                "method": "OCF_MINUS_ABSOLUTE_CAPEX",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "gross_margin_pct": {
+                "input_fields": [
+                  "gross_profit",
+                  "revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_GROSS_MARGIN",
+                "reason": null,
+                "value": 40.0
+              },
+              "interest_coverage": {
+                "input_fields": [
+                  "operating_profit",
+                  "interest_paid"
+                ],
+                "method": "OPERATING_PROFIT_OVER_CASH_INTEREST_PAID_PROXY",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "net_income_yoy_pct": {
+                "input_fields": [
+                  "net_income",
+                  "prior_year_fields/net_income"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "operating_profit_yoy_pct": {
+                "input_fields": [
+                  "operating_profit",
+                  "prior_year_fields/operating_profit"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "revenue_yoy_pct": {
+                "input_fields": [
+                  "revenue",
+                  "prior_year_fields/revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": "INPUT_MISSING",
+                "value": null
+              }
+            },
+            "fields": {
+              "capital_expenditure": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "eps": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "EarningsPerShareDiluted",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD/shares",
+                    "val": 5.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 5.0
+              },
+              "gross_profit": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "GrossProfit",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 184000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 184000000000.0
+              },
+              "interest_paid": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 90000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 90000000000.0
+              },
+              "operating_cash_flow": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetCashProvidedByUsedInOperatingActivities",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 140000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 140000000000.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 100000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 100000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "Revenues",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 460000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 460000000000.0
+              }
+            },
+            "fiscal_quarter": null,
+            "fiscal_year": 2024,
+            "prior_year_fields": {
+              "net_income": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "operating_profit": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "revenue": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              }
+            },
+            "publication_clock": "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY",
+            "rule_version": "sec-financial-flow.v2.exact_duration",
+            "schema": "financial_flow_receipt.v1",
+            "unit": 1
+          },
+          "free_cash_flow": null,
+          "gross_margin_pct": 40.0,
+          "income_basis": "ANNUAL",
+          "interest_coverage": null,
+          "interest_paid": null,
+          "long_term_borrowings": null,
+          "net_debt": null,
+          "net_income": 90000000000.0,
+          "net_income_yoy_pct": null,
+          "operating_cash_flow": 140000000000.0,
+          "operating_profit": 100000000000.0,
+          "operating_profit_yoy_pct": null,
+          "period": "2024 FY",
+          "period_type": "ANNUAL",
+          "proxy_fields": [],
+          "revenue": 460000000000.0,
+          "revenue_yoy_pct": null,
+          "roa_pct": 9.230769230769232,
+          "short_term_borrowings": null,
+          "short_term_financial_assets": null,
+          "source_id": "sec_companyfacts",
+          "source_revision": "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+          "statement_scope": "CONSOLIDATED",
+          "total_assets": 1000000000000.0,
+          "total_equity": 500000000000.0,
+          "total_liabilities": 500000000000.0,
+          "unit": 1
+        }
+      ],
+      "identity": {
+        "address": null,
+        "ceo_name": null,
+        "corp_class": null,
+        "corp_code": null,
+        "established_date": null,
+        "fiscal_month": null,
+        "homepage_url": null,
+        "industry": null,
+        "industry_code": null,
+        "ir_url": null,
+        "market": "US",
+        "market_cap_krw": null,
+        "market_cap_usd": null,
+        "name": "PIO7",
+        "name_local": null,
+        "sector": null,
+        "symbol": "PIO7"
+      },
+      "market_snapshot": {
+        "bar_revision": "lake_d1:US:PIO7:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "intraday_bar_revisions": {},
+        "price": 10000.0,
+        "price_as_of": "2027-04-30T21:30:00Z",
+        "price_currency": "USD",
+        "price_session": "CLOSED",
+        "price_source": "lake_d1:krx_openapi",
+        "price_status": "CLOSE",
+        "session_close_at": "2027-04-30T20:00:00Z",
+        "session_date": "2027-04-30"
+      },
+      "missing_capabilities": [
+        "business",
+        "disclosures",
+        "news",
+        "ownership",
+        "short",
+        "consensus",
+        "investor_flow",
+        "short_flow",
+        "governance",
+        "credit_balance",
+        "earnings_event",
+        "market_cap_usd",
+        "sector"
+      ],
+      "news": [],
+      "piotroski": {
+        "cfo_proxy_used": false,
+        "component_reasons": [],
+        "components": [
+          [
+            "ni_positive",
+            true
+          ],
+          [
+            "cfo_positive",
+            false
+          ],
+          [
+            "roa_increase",
+            true
+          ],
+          [
+            "cfo_gt_ni",
+            false
+          ],
+          [
+            "leverage_decrease",
+            true
+          ],
+          [
+            "current_ratio_increase",
+            true
+          ],
+          [
+            "no_new_issuance",
+            true
+          ],
+          [
+            "gross_margin_increase",
+            true
+          ],
+          [
+            "asset_turnover_increase",
+            true
+          ]
+        ],
+        "coverage": 9,
+        "current_period": "2025 FY",
+        "f_score": 7,
+        "fundamentals_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2",
+        "missing_components": [],
+        "period_basis": "REPORTED_ACCOUNT_DURATIONS",
+        "prior_fundamentals_revision": "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+        "prior_period": "2024 FY",
+        "rule_version": "piotroski.v2.account_duration",
+        "source": "analysis_universe_annual_pair"
+      },
+      "pit_cutoff": "2027-04-30T21:30:00Z",
+      "revision": "company_analysis:analysis_universe.v1",
+      "schema_version": "company_analysis.v1",
+      "short_interest": null,
+      "stage1": {
+        "as_of_date": "2027-04-30",
+        "computed_at": "2027-05-01T00:00:00Z",
+        "generation": 2,
+        "market": "US",
+        "rule_version": "analysis-universe.2026-10-02.4",
+        "source": "lake analysis_universe.v3"
+      },
+      "supply_snapshot": null,
+      "technicals": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "atr14": 400.0,
+        "bar_count": 500,
+        "bar_revision": "lake_d1:US:PIO7:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "bars_first_date": "2025-06-02",
+        "bb_lower": 10000.0,
+        "bb_mid": 10000.0,
+        "bb_upper": 10000.0,
+        "beta": null,
+        "beta_benchmark": null,
+        "beta_sample": null,
+        "beta_window_days": null,
+        "blank_reason": "매물대·Value Area 는 심층 분석(요청 시)에서 채움 — 1단은 계산하지 않음",
+        "high_252": 10200.0,
+        "low_252": 9800.0,
+        "price": 10000.0,
+        "prior_high": 10200.0,
+        "prior_low": 9800.0,
+        "realized_vol_annual_pct": null,
+        "residual_vol_annual_pct": null,
+        "rsi14": 50.0,
+        "series_break_date": null,
+        "series_break_ratio": null,
+        "sma120": 10000.0,
+        "sma20": 10000.0,
+        "sma240": 10000.0,
+        "sma5": 10000.0,
+        "sma60": 10000.0,
+        "supply_bucket": null,
+        "supply_zone_hi": null,
+        "supply_zone_lo": null,
+        "supply_zone_strength": null,
+        "swing_resistance": null,
+        "swing_support": null,
+        "vp_poc": null,
+        "vp_vah": null,
+        "vp_val": null,
+        "week52_position_pct": 50.0
+      },
+      "valuation": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "blank_reason": "재무 없음 — PBR 산출 불가",
+        "bps": null,
+        "bps_source": null,
+        "eps": 6.5,
+        "fundamentals_revision": "valuation_inputs:66411ac825bba330580ed1e1c0eb1b7f2ea7f5505060822fea6e08c0895eaec6",
+        "input_receipt": {
+          "receipt": {
+            "instrument_id": "PIO7",
+            "market": "US",
+            "metrics": {
+              "bps": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "유효한 자본·주식수·통화 또는 산술 범위 확인 필요",
+                "state": "NOT_READY",
+                "value": null
+              },
+              "eps": {
+                "inputs": [
+                  {
+                    "availability": "FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_date": "2026-02-15",
+                    "currency": "USD",
+                    "field": "eps",
+                    "fiscal_quarter": null,
+                    "fiscal_year": 2025,
+                    "flow_period": {
+                      "basis": "ANNUAL",
+                      "end": "2025-12-31",
+                      "method": "DIRECT_ANNUAL",
+                      "reason": null,
+                      "start": "2025-01-01"
+                    },
+                    "flow_receipt_sha256": "96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2",
+                    "ingested_at_ns": 2,
+                    "instrument_id": "PIO7",
+                    "kind": "FINANCIAL_COLUMN",
+                    "lake_revision": 0,
+                    "market": "US",
+                    "period": "2025 FY",
+                    "period_type": "ANNUAL",
+                    "quality": "HEALTHY",
+                    "source_id": "sec_companyfacts",
+                    "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2",
+                    "statement_scope": "CONSOLIDATED",
+                    "unit": 1,
+                    "value": 6.5
+                  }
+                ],
+                "method": "ANNUAL_EPS",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 6.5
+              },
+              "pbr": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "재무 없음 — PBR 산출 불가",
+                "state": "NOT_READY",
+                "value": null
+              },
+              "per": {
+                "inputs": [
+                  {
+                    "availability": "FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_date": "2026-02-15",
+                    "currency": "USD",
+                    "field": "eps",
+                    "fiscal_quarter": null,
+                    "fiscal_year": 2025,
+                    "flow_period": {
+                      "basis": "ANNUAL",
+                      "end": "2025-12-31",
+                      "method": "DIRECT_ANNUAL",
+                      "reason": null,
+                      "start": "2025-01-01"
+                    },
+                    "flow_receipt_sha256": "96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2",
+                    "ingested_at_ns": 2,
+                    "instrument_id": "PIO7",
+                    "kind": "FINANCIAL_COLUMN",
+                    "lake_revision": 0,
+                    "market": "US",
+                    "period": "2025 FY",
+                    "period_type": "ANNUAL",
+                    "quality": "HEALTHY",
+                    "source_id": "sec_companyfacts",
+                    "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2",
+                    "statement_scope": "CONSOLIDATED",
+                    "unit": 1,
+                    "value": 6.5
+                  }
+                ],
+                "method": "PRICE_OVER_ANNUAL_EPS",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 1538.4615384615386
+              }
+            },
+            "quote": {
+              "available_at_ns": 1809120600000000000,
+              "bar_revision": "lake_d1:US:PIO7:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+              "currency": "USD",
+              "date": "2027-04-30",
+              "kind": "COMPLETED_D1",
+              "price": 10000.0
+            },
+            "rule_version": "valuation-inputs.v1.native_periods",
+            "schema": "valuation_input_receipt.v1"
+          },
+          "sha256": "66411ac825bba330580ed1e1c0eb1b7f2ea7f5505060822fea6e08c0895eaec6",
+          "source_utf8": "{\"instrument_id\":\"PIO7\",\"market\":\"US\",\"metrics\":{\"bps\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"유효한 자본·주식수·통화 또는 산술 범위 확인 필요\",\"state\":\"NOT_READY\",\"value\":null},\"eps\":{\"inputs\":[{\"availability\":\"FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_date\":\"2026-02-15\",\"currency\":\"USD\",\"field\":\"eps\",\"fiscal_quarter\":null,\"fiscal_year\":2025,\"flow_period\":{\"basis\":\"ANNUAL\",\"end\":\"2025-12-31\",\"method\":\"DIRECT_ANNUAL\",\"reason\":null,\"start\":\"2025-01-01\"},\"flow_receipt_sha256\":\"96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2\",\"ingested_at_ns\":2,\"instrument_id\":\"PIO7\",\"kind\":\"FINANCIAL_COLUMN\",\"lake_revision\":0,\"market\":\"US\",\"period\":\"2025 FY\",\"period_type\":\"ANNUAL\",\"quality\":\"HEALTHY\",\"source_id\":\"sec_companyfacts\",\"source_revision\":\"sec:320193:2025:FY:filed=2026-02-15:flow_v2=96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2\",\"statement_scope\":\"CONSOLIDATED\",\"unit\":1,\"value\":6.5}],\"method\":\"ANNUAL_EPS\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":6.5},\"pbr\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"재무 없음 — PBR 산출 불가\",\"state\":\"NOT_READY\",\"value\":null},\"per\":{\"inputs\":[{\"availability\":\"FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_date\":\"2026-02-15\",\"currency\":\"USD\",\"field\":\"eps\",\"fiscal_quarter\":null,\"fiscal_year\":2025,\"flow_period\":{\"basis\":\"ANNUAL\",\"end\":\"2025-12-31\",\"method\":\"DIRECT_ANNUAL\",\"reason\":null,\"start\":\"2025-01-01\"},\"flow_receipt_sha256\":\"96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2\",\"ingested_at_ns\":2,\"instrument_id\":\"PIO7\",\"kind\":\"FINANCIAL_COLUMN\",\"lake_revision\":0,\"market\":\"US\",\"period\":\"2025 FY\",\"period_type\":\"ANNUAL\",\"quality\":\"HEALTHY\",\"source_id\":\"sec_companyfacts\",\"source_revision\":\"sec:320193:2025:FY:filed=2026-02-15:flow_v2=96bc442b00d63cfa9cc4e6f72ced65de474f3a73c5463cc5ffb44728ebebb7b2\",\"statement_scope\":\"CONSOLIDATED\",\"unit\":1,\"value\":6.5}],\"method\":\"PRICE_OVER_ANNUAL_EPS\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":1538.4615384615386}},\"quote\":{\"available_at_ns\":1809120600000000000,\"bar_revision\":\"lake_d1:US:PIO7:2025-06-02:2027-04-30:5a1b0b5170cd9b37\",\"currency\":\"USD\",\"date\":\"2027-04-30\",\"kind\":\"COMPLETED_D1\",\"price\":10000.0},\"rule_version\":\"valuation-inputs.v1.native_periods\",\"schema\":\"valuation_input_receipt.v1\"}"
+        },
+        "interest_coverage": null,
+        "kis_reference_pbr": null,
+        "net_debt": null,
+        "pbr": null,
+        "pbr_basis": null,
+        "pbr_reference_deviation_pct": null,
+        "pbr_reference_mismatch": null,
+        "pbr_source": null,
+        "per": 1538.4615384615386,
+        "per_basis": "주가 ÷ 2025 FY EPS",
+        "price": 10000.0,
+        "price_revision": "lake_d1:US:PIO7:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "shares_basis": null,
+        "shares_outstanding": null
+      }
+    },
+    {
+      "analysis_id": "universe:US:2027-04-30:2:PIO9",
+      "business_facts": [],
+      "derived_metrics": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "bar_revision": "lake_d1:US:PIO9:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "blank_reasons": [
+          [
+            "preferred_spread",
+            "우선주 괴리는 심층 분석(요청 시)에서 채움"
+          ],
+          [
+            "market_cap",
+            "시가총액 원천(KRX 일별·밸류 마스터·스크리너)에 값 없음"
+          ]
+        ],
+        "drawdown": {
+          "drawdown_from_close_pct": 0.0,
+          "drawdown_from_high_pct": 1.9607843137254901,
+          "lookback_bars": 500,
+          "peak_close": 10000.0,
+          "peak_close_date": "2027-04-30",
+          "peak_high": 10200.0,
+          "peak_high_date": "2027-04-30",
+          "peak_scope": "LOOKBACK_WINDOW",
+          "price": 10000.0,
+          "window_end_date": "2027-04-30",
+          "window_start_date": "2025-06-02"
+        },
+        "market_cap": null,
+        "preferred_spread": null,
+        "source_revision": "derived:universe:US:2027-04-30:2"
+      },
+      "disclosures": [],
+      "evidence": {
+        "evidence_set_id": "evidence:universe:US:2027-04-30:2:PIO9",
+        "market": "US",
+        "pit_cutoff": "2027-04-30T21:30:00Z",
+        "schema_version": "instrument_evidence.v1",
+        "sections": [
+          {
+            "blank_reason": "참조 원천(업종 마스터·명부)에 이 종목 없음 — 가격만 lake 에 있음",
+            "health": "EMPTY",
+            "section": "identity",
+            "source": "instrument_reference"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "lake_d1:US:PIO9:2025-06-02:2027-04-30:5a1b0b5170cd9b37"
+            ],
+            "revision": "lake_d1:US:PIO9:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+            "section": "price_bars",
+            "source": "lake_canonical_d1"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "periods:43aef779dc0d4993",
+              "sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+              "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+              "valuation_inputs:c6068aae4db361bc0ef45f746e163d5ceadc83988a8dad5f7cd14fb8b79c0f0f"
+            ],
+            "revision": "periods:43aef779dc0d4993",
+            "section": "fundamentals",
+            "source": "sec_companyfacts"
+          },
+          {
+            "as_of": "2027-04-30T21:30:00Z",
+            "health": "LIVE",
+            "member_revisions": [
+              "derived:universe:US:2027-04-30:2"
+            ],
+            "revision": "derived:universe:US:2027-04-30:2",
+            "section": "derived_metrics",
+            "source": "derived_from_pinned_bars"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "business",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "disclosures",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "news",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "ownership",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "consensus",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "short_flow",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "governance",
+            "source": "analysis_universe"
+          },
+          {
+            "blank_reason": "1단(전 종목 일괄) 범위 밖 — 이 종목의 심층 분석을 요청하면 채움(공시·뉴스·수급·컨센서스·지배구조)",
+            "health": "UNSUPPORTED",
+            "section": "earnings_event",
+            "source": "analysis_universe"
+          }
+        ],
+        "symbol": "PIO9"
+      },
+      "financial_periods": [
+        {
+          "available_date": "2026-02-15",
+          "bonds_payable": null,
+          "capital_stock": 100000000000.0,
+          "cash_and_equivalents": 60000000000.0,
+          "cash_flow_basis": "ANNUAL",
+          "coverage": 1.0,
+          "currency": "USD",
+          "current_ratio_pct": 150.0,
+          "debt_ratio_pct": 96.42857142857143,
+          "eps": 6.5,
+          "fiscal_quarter": null,
+          "fiscal_year": 2025,
+          "flow_receipt": {
+            "cik": 320193,
+            "currency": "USD",
+            "derived_fields": {
+              "free_cash_flow": {
+                "input_fields": [
+                  "operating_cash_flow",
+                  "capital_expenditure"
+                ],
+                "method": "OCF_MINUS_ABSOLUTE_CAPEX",
+                "reason": null,
+                "value": 130000000000.0
+              },
+              "gross_margin_pct": {
+                "input_fields": [
+                  "gross_profit",
+                  "revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_GROSS_MARGIN",
+                "reason": null,
+                "value": 45.0
+              },
+              "interest_coverage": {
+                "input_fields": [
+                  "operating_profit",
+                  "interest_paid"
+                ],
+                "method": "OPERATING_PROFIT_OVER_CASH_INTEREST_PAID_PROXY",
+                "reason": "INPUT_MISSING",
+                "value": null
+              },
+              "net_income_yoy_pct": {
+                "input_fields": [
+                  "net_income",
+                  "prior_year_fields/net_income"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 33.33333333333333
+              },
+              "operating_profit_yoy_pct": {
+                "input_fields": [
+                  "operating_profit",
+                  "prior_year_fields/operating_profit"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 35.0
+              },
+              "revenue_yoy_pct": {
+                "input_fields": [
+                  "revenue",
+                  "prior_year_fields/revenue"
+                ],
+                "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                "reason": null,
+                "value": 30.434782608695656
+              }
+            },
+            "fields": {
+              "capital_expenditure": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "PaymentsToAcquirePropertyPlantAndEquipment",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 20000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 20000000000.0
+              },
+              "eps": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "EarningsPerShareDiluted",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD/shares",
+                    "val": 6.5
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 6.5
+              },
+              "gross_profit": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "GrossProfit",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 270000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 270000000000.0
+              },
+              "interest_paid": {
+                "basis": null,
+                "end": null,
+                "excluded_predecessor": null,
+                "inputs": [],
+                "method": "INPUT_MISSING",
+                "reason": "INPUT_MISSING",
+                "start": null,
+                "value": null
+              },
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 120000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 120000000000.0
+              },
+              "operating_cash_flow": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetCashProvidedByUsedInOperatingActivities",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 150000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 150000000000.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 135000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 135000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2025-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "RevenueFromContractWithCustomerExcludingAssessedTax",
+                    "end": "2025-12-31",
+                    "filed": "2026-02-15",
+                    "first_filed": "2026-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2025-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 600000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2025-01-01",
+                "value": 600000000000.0
+              }
+            },
+            "fiscal_quarter": null,
+            "fiscal_year": 2025,
+            "prior_year_fields": {
+              "net_income": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "NetIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 90000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 90000000000.0
+              },
+              "operating_profit": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "OperatingIncomeLoss",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 100000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 100000000000.0
+              },
+              "revenue": {
+                "basis": "ANNUAL",
+                "end": "2024-12-31",
+                "excluded_predecessor": null,
+                "inputs": [
+                  {
+                    "accn": null,
+                    "amended": false,
+                    "concept": "Revenues",
+                    "end": "2024-12-31",
+                    "filed": "2025-02-15",
+                    "first_filed": "2025-02-15",
+                    "form": "10-Q",
+                    "fp": null,
+                    "frame": null,
+                    "fy": null,
+                    "start": "2024-01-01",
+                    "taxonomy": "us-gaap",
+                    "unit": "USD",
+                    "val": 460000000000.0
+                  }
+                ],
+                "method": "DIRECT_ANNUAL",
+                "reason": null,
+                "start": "2024-01-01",
+                "value": 460000000000.0
+              }
+            },
+            "publication_clock": "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY",
+            "rule_version": "sec-financial-flow.v2.exact_duration",
+            "schema": "financial_flow_receipt.v1",
+            "unit": 1
+          },
+          "free_cash_flow": 130000000000.0,
+          "gross_margin_pct": 45.0,
+          "income_basis": "ANNUAL",
+          "interest_coverage": null,
+          "interest_paid": null,
+          "long_term_borrowings": 90000000000.0,
+          "net_debt": 30000000000.0,
+          "net_income": 120000000000.0,
+          "net_income_yoy_pct": 33.33333333333333,
+          "operating_cash_flow": 150000000000.0,
+          "operating_profit": 135000000000.0,
+          "operating_profit_yoy_pct": 35.0,
+          "period": "2025 FY",
+          "period_type": "ANNUAL",
+          "proxy_fields": [],
+          "revenue": 600000000000.0,
+          "revenue_yoy_pct": 30.434782608695656,
+          "roa_pct": 11.428571428571429,
+          "short_term_borrowings": null,
+          "short_term_financial_assets": null,
+          "source_id": "sec_companyfacts",
+          "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+          "statement_scope": "CONSOLIDATED",
+          "total_assets": 1100000000000.0,
+          "total_equity": 560000000000.0,
+          "total_liabilities": 540000000000.0,
+          "unit": 1
+        },
+        {
+          "available_date": "2025-02-15",
+          "bonds_payable": null,
+          "capital_stock": 100000000000.0,
+          "cash_and_equivalents": null,
+          "cash_flow_basis": "ANNUAL",
+          "coverage": 0.7647058823529411,
+          "currency": "USD",
+          "current_ratio_pct": 140.0,
+          "debt_ratio_pct": 100.0,
+          "eps": 5.0,
+          "fiscal_quarter": null,
+          "fiscal_year": 2024,
+          "free_cash_flow": null,
+          "gross_margin_pct": 40.0,
+          "income_basis": "ANNUAL",
+          "interest_coverage": null,
+          "interest_paid": null,
+          "long_term_borrowings": null,
+          "net_debt": null,
+          "net_income": 90000000000.0,
+          "net_income_yoy_pct": null,
+          "operating_cash_flow": 140000000000.0,
+          "operating_profit": 100000000000.0,
+          "operating_profit_yoy_pct": null,
+          "period": "2024 FY",
+          "period_type": "ANNUAL",
+          "proxy_fields": [],
+          "revenue": 460000000000.0,
+          "revenue_yoy_pct": null,
+          "roa_pct": 9.230769230769232,
+          "short_term_borrowings": null,
+          "short_term_financial_assets": null,
+          "source_id": "sec_companyfacts",
+          "source_revision": "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+          "statement_scope": "CONSOLIDATED",
+          "total_assets": 1000000000000.0,
+          "total_equity": 500000000000.0,
+          "total_liabilities": 500000000000.0,
+          "unit": 1
+        }
+      ],
+      "identity": {
+        "address": null,
+        "ceo_name": null,
+        "corp_class": null,
+        "corp_code": null,
+        "established_date": null,
+        "fiscal_month": null,
+        "homepage_url": null,
+        "industry": null,
+        "industry_code": null,
+        "ir_url": null,
+        "market": "US",
+        "market_cap_krw": null,
+        "market_cap_usd": null,
+        "name": "PIO9",
+        "name_local": null,
+        "sector": null,
+        "symbol": "PIO9"
+      },
+      "market_snapshot": {
+        "bar_revision": "lake_d1:US:PIO9:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "intraday_bar_revisions": {},
+        "price": 10000.0,
+        "price_as_of": "2027-04-30T21:30:00Z",
+        "price_currency": "USD",
+        "price_session": "CLOSED",
+        "price_source": "lake_d1:krx_openapi",
+        "price_status": "CLOSE",
+        "session_close_at": "2027-04-30T20:00:00Z",
+        "session_date": "2027-04-30"
+      },
+      "missing_capabilities": [
+        "business",
+        "disclosures",
+        "news",
+        "ownership",
+        "short",
+        "consensus",
+        "investor_flow",
+        "short_flow",
+        "governance",
+        "credit_balance",
+        "earnings_event",
+        "market_cap_usd",
+        "sector"
+      ],
+      "news": [],
+      "piotroski": {
+        "cfo_proxy_used": false,
+        "component_reasons": [
+          [
+            "roa_increase",
+            "ROA_NET_INCOME_ANNUAL_PERIOD_MISMATCH"
+          ],
+          [
+            "gross_margin_increase",
+            "GROSS_MARGIN_ANNUAL_PERIOD_MISMATCH"
+          ],
+          [
+            "asset_turnover_increase",
+            "REVENUE_ANNUAL_PERIOD_MISMATCH"
+          ]
+        ],
+        "components": [
+          [
+            "ni_positive",
+            true
+          ],
+          [
+            "cfo_positive",
+            true
+          ],
+          [
+            "roa_increase",
+            false
+          ],
+          [
+            "cfo_gt_ni",
+            true
+          ],
+          [
+            "leverage_decrease",
+            true
+          ],
+          [
+            "current_ratio_increase",
+            true
+          ],
+          [
+            "no_new_issuance",
+            true
+          ],
+          [
+            "gross_margin_increase",
+            false
+          ],
+          [
+            "asset_turnover_increase",
+            false
+          ]
+        ],
+        "coverage": 6,
+        "current_period": "2025 FY",
+        "f_score": 6,
+        "fundamentals_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+        "missing_components": [
+          "roa_increase",
+          "gross_margin_increase",
+          "asset_turnover_increase"
+        ],
+        "period_basis": "PARTIAL_ACCOUNT_DURATIONS",
+        "prior_fundamentals_revision": "sec:320193:2024:FY:filed=2025-02-15:flow_v2=4410477fdf15874602c3ef46eda6f768aae4aa1893a7406d6600bb0532aea26c",
+        "prior_period": "2024 FY",
+        "rule_version": "piotroski.v2.account_duration",
+        "source": "analysis_universe_annual_pair"
+      },
+      "pit_cutoff": "2027-04-30T21:30:00Z",
+      "revision": "company_analysis:analysis_universe.v1",
+      "schema_version": "company_analysis.v1",
+      "short_interest": null,
+      "stage1": {
+        "as_of_date": "2027-04-30",
+        "computed_at": "2027-05-01T00:00:00Z",
+        "generation": 2,
+        "market": "US",
+        "rule_version": "analysis-universe.2026-10-02.4",
+        "source": "lake analysis_universe.v3"
+      },
+      "supply_snapshot": null,
+      "technicals": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "atr14": 400.0,
+        "bar_count": 500,
+        "bar_revision": "lake_d1:US:PIO9:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "bars_first_date": "2025-06-02",
+        "bb_lower": 10000.0,
+        "bb_mid": 10000.0,
+        "bb_upper": 10000.0,
+        "beta": null,
+        "beta_benchmark": null,
+        "beta_sample": null,
+        "beta_window_days": null,
+        "blank_reason": "매물대·Value Area 는 심층 분석(요청 시)에서 채움 — 1단은 계산하지 않음",
+        "high_252": 10200.0,
+        "low_252": 9800.0,
+        "price": 10000.0,
+        "prior_high": 10200.0,
+        "prior_low": 9800.0,
+        "realized_vol_annual_pct": null,
+        "residual_vol_annual_pct": null,
+        "rsi14": 50.0,
+        "series_break_date": null,
+        "series_break_ratio": null,
+        "sma120": 10000.0,
+        "sma20": 10000.0,
+        "sma240": 10000.0,
+        "sma5": 10000.0,
+        "sma60": 10000.0,
+        "supply_bucket": null,
+        "supply_zone_hi": null,
+        "supply_zone_lo": null,
+        "supply_zone_strength": null,
+        "swing_resistance": null,
+        "swing_support": null,
+        "vp_poc": null,
+        "vp_vah": null,
+        "vp_val": null,
+        "week52_position_pct": 50.0
+      },
+      "valuation": {
+        "as_of": "2027-04-30T21:30:00Z",
+        "blank_reason": "재무 없음 — PBR 산출 불가",
+        "bps": null,
+        "bps_source": null,
+        "eps": 6.5,
+        "fundamentals_revision": "valuation_inputs:c6068aae4db361bc0ef45f746e163d5ceadc83988a8dad5f7cd14fb8b79c0f0f",
+        "input_receipt": {
+          "receipt": {
+            "instrument_id": "PIO9",
+            "market": "US",
+            "metrics": {
+              "bps": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "유효한 자본·주식수·통화 또는 산술 범위 확인 필요",
+                "state": "NOT_READY",
+                "value": null
+              },
+              "eps": {
+                "inputs": [
+                  {
+                    "availability": "FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_date": "2026-02-15",
+                    "currency": "USD",
+                    "field": "eps",
+                    "fiscal_quarter": null,
+                    "fiscal_year": 2025,
+                    "flow_period": {
+                      "basis": "ANNUAL",
+                      "end": "2025-12-31",
+                      "method": "DIRECT_ANNUAL",
+                      "reason": null,
+                      "start": "2025-01-01"
+                    },
+                    "flow_receipt_sha256": "eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+                    "ingested_at_ns": 2,
+                    "instrument_id": "PIO9",
+                    "kind": "FINANCIAL_COLUMN",
+                    "lake_revision": 0,
+                    "market": "US",
+                    "period": "2025 FY",
+                    "period_type": "ANNUAL",
+                    "quality": "HEALTHY",
+                    "source_id": "sec_companyfacts",
+                    "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+                    "statement_scope": "CONSOLIDATED",
+                    "unit": 1,
+                    "value": 6.5
+                  }
+                ],
+                "method": "ANNUAL_EPS",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 6.5
+              },
+              "pbr": {
+                "inputs": [],
+                "method": "NO_USABLE_INPUT",
+                "reason": "재무 없음 — PBR 산출 불가",
+                "state": "NOT_READY",
+                "value": null
+              },
+              "per": {
+                "inputs": [
+                  {
+                    "availability": "FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF",
+                    "available_date": "2026-02-15",
+                    "currency": "USD",
+                    "field": "eps",
+                    "fiscal_quarter": null,
+                    "fiscal_year": 2025,
+                    "flow_period": {
+                      "basis": "ANNUAL",
+                      "end": "2025-12-31",
+                      "method": "DIRECT_ANNUAL",
+                      "reason": null,
+                      "start": "2025-01-01"
+                    },
+                    "flow_receipt_sha256": "eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+                    "ingested_at_ns": 2,
+                    "instrument_id": "PIO9",
+                    "kind": "FINANCIAL_COLUMN",
+                    "lake_revision": 0,
+                    "market": "US",
+                    "period": "2025 FY",
+                    "period_type": "ANNUAL",
+                    "quality": "HEALTHY",
+                    "source_id": "sec_companyfacts",
+                    "source_revision": "sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e",
+                    "statement_scope": "CONSOLIDATED",
+                    "unit": 1,
+                    "value": 6.5
+                  }
+                ],
+                "method": "PRICE_OVER_ANNUAL_EPS",
+                "reason": null,
+                "state": "OBSERVED",
+                "value": 1538.4615384615386
+              }
+            },
+            "quote": {
+              "available_at_ns": 1809120600000000000,
+              "bar_revision": "lake_d1:US:PIO9:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+              "currency": "USD",
+              "date": "2027-04-30",
+              "kind": "COMPLETED_D1",
+              "price": 10000.0
+            },
+            "rule_version": "valuation-inputs.v1.native_periods",
+            "schema": "valuation_input_receipt.v1"
+          },
+          "sha256": "c6068aae4db361bc0ef45f746e163d5ceadc83988a8dad5f7cd14fb8b79c0f0f",
+          "source_utf8": "{\"instrument_id\":\"PIO9\",\"market\":\"US\",\"metrics\":{\"bps\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"유효한 자본·주식수·통화 또는 산술 범위 확인 필요\",\"state\":\"NOT_READY\",\"value\":null},\"eps\":{\"inputs\":[{\"availability\":\"FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_date\":\"2026-02-15\",\"currency\":\"USD\",\"field\":\"eps\",\"fiscal_quarter\":null,\"fiscal_year\":2025,\"flow_period\":{\"basis\":\"ANNUAL\",\"end\":\"2025-12-31\",\"method\":\"DIRECT_ANNUAL\",\"reason\":null,\"start\":\"2025-01-01\"},\"flow_receipt_sha256\":\"eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e\",\"ingested_at_ns\":2,\"instrument_id\":\"PIO9\",\"kind\":\"FINANCIAL_COLUMN\",\"lake_revision\":0,\"market\":\"US\",\"period\":\"2025 FY\",\"period_type\":\"ANNUAL\",\"quality\":\"HEALTHY\",\"source_id\":\"sec_companyfacts\",\"source_revision\":\"sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e\",\"statement_scope\":\"CONSOLIDATED\",\"unit\":1,\"value\":6.5}],\"method\":\"ANNUAL_EPS\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":6.5},\"pbr\":{\"inputs\":[],\"method\":\"NO_USABLE_INPUT\",\"reason\":\"재무 없음 — PBR 산출 불가\",\"state\":\"NOT_READY\",\"value\":null},\"per\":{\"inputs\":[{\"availability\":\"FILING_DATE_NOT_HISTORICAL_SYSTEM_PROOF\",\"available_date\":\"2026-02-15\",\"currency\":\"USD\",\"field\":\"eps\",\"fiscal_quarter\":null,\"fiscal_year\":2025,\"flow_period\":{\"basis\":\"ANNUAL\",\"end\":\"2025-12-31\",\"method\":\"DIRECT_ANNUAL\",\"reason\":null,\"start\":\"2025-01-01\"},\"flow_receipt_sha256\":\"eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e\",\"ingested_at_ns\":2,\"instrument_id\":\"PIO9\",\"kind\":\"FINANCIAL_COLUMN\",\"lake_revision\":0,\"market\":\"US\",\"period\":\"2025 FY\",\"period_type\":\"ANNUAL\",\"quality\":\"HEALTHY\",\"source_id\":\"sec_companyfacts\",\"source_revision\":\"sec:320193:2025:FY:filed=2026-02-15:flow_v2=eb0242bf55ad17d5d95d3c2affa3fa6c6b4281bb8967fbd0f06827a5f0d7aa8e\",\"statement_scope\":\"CONSOLIDATED\",\"unit\":1,\"value\":6.5}],\"method\":\"PRICE_OVER_ANNUAL_EPS\",\"reason\":null,\"state\":\"OBSERVED\",\"value\":1538.4615384615386}},\"quote\":{\"available_at_ns\":1809120600000000000,\"bar_revision\":\"lake_d1:US:PIO9:2025-06-02:2027-04-30:5a1b0b5170cd9b37\",\"currency\":\"USD\",\"date\":\"2027-04-30\",\"kind\":\"COMPLETED_D1\",\"price\":10000.0},\"rule_version\":\"valuation-inputs.v1.native_periods\",\"schema\":\"valuation_input_receipt.v1\"}"
+        },
+        "interest_coverage": null,
+        "kis_reference_pbr": null,
+        "net_debt": null,
+        "pbr": null,
+        "pbr_basis": null,
+        "pbr_reference_deviation_pct": null,
+        "pbr_reference_mismatch": null,
+        "pbr_source": null,
+        "per": 1538.4615384615386,
+        "per_basis": "주가 ÷ 2025 FY EPS",
+        "price": 10000.0,
+        "price_revision": "lake_d1:US:PIO9:2025-06-02:2027-04-30:5a1b0b5170cd9b37",
+        "shares_basis": null,
+        "shares_outstanding": null
+      }
+    }
+  ]
+}

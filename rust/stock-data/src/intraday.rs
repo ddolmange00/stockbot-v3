@@ -46,9 +46,12 @@ use stock_domain::numeric::{Fixed, Money, Qty};
 
 use crate::bar::Bar;
 use crate::calendar::MarketCalendar;
-use crate::calendar::session::{local_datetime, local_minute, market_tz, session_state_at};
+use crate::calendar::session::{local_datetime, local_minute, market_tz};
 use crate::error::KernelError;
 use crate::resample::{SessionInterval, SessionPolicy, session_interval};
+
+mod checkpoint;
+pub use checkpoint::SessionAccumulatorCheckpoint;
 
 /// Basis points per unit (`10 000 bp = 100 %`).
 const BP_PER_UNIT: i64 = 10_000;
@@ -91,7 +94,7 @@ struct DayFacts {
     date: NaiveDate,
     /// The date's session; `None` on a closed day.
     session: Option<SessionInterval>,
-    early_close: bool,
+    hours: crate::calendar::SessionHours,
 }
 
 impl DayFacts {
@@ -99,20 +102,11 @@ impl DayFacts {
     /// know is [`KernelError::CalendarUnknown`], never a closed day.
     fn read(calendar: &dyn MarketCalendar, date: NaiveDate) -> Result<DayFacts, KernelError> {
         let session = session_interval(Timeframe::D1, calendar, date)?;
-        let early_close = match session {
-            None => false,
-            Some(interval) => calendar
-                .trading_day(interval.start_ns)?
-                .map(|day| day.early_close)
-                .ok_or_else(|| KernelError::InvalidParameter {
-                    name: "calendar",
-                    reason: format!("{date} has a session but no trading day"),
-                })?,
-        };
+        let hours = calendar.session_hours(date)?;
         Ok(DayFacts {
             date,
             session,
-            early_close,
+            hours,
         })
     }
 }
@@ -121,6 +115,10 @@ impl DayFacts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SessionTotals {
     interval: SessionInterval,
+    /// Original phase table, retained even when later closed-day bars move
+    /// the cached day forward. Checkpoint capture must not rebind old totals
+    /// to changed continuous-matching hours under the same interval.
+    hours: crate::calendar::SessionHours,
     /// Price scale of the session's bars; a bar's turnover shares it
     /// (`bars.v1` has no turnover scale column).
     price_scale: u8,
@@ -131,9 +129,14 @@ struct SessionTotals {
 }
 
 impl SessionTotals {
-    fn open(interval: SessionInterval, price_scale: u8) -> Result<SessionTotals, KernelError> {
+    fn open(
+        interval: SessionInterval,
+        hours: crate::calendar::SessionHours,
+        price_scale: u8,
+    ) -> Result<SessionTotals, KernelError> {
         Ok(SessionTotals {
             interval,
+            hours,
             price_scale,
             volume: Fixed::new(0, 0)?,
             turnover: Some(Fixed::new(0, price_scale)?),
@@ -263,7 +266,10 @@ impl SessionAccumulator {
             Some(interval) => {
                 let (held, excluded) = match self.session {
                     Some(held) if held.interval == interval => (held, self.excluded),
-                    _ => (SessionTotals::open(interval, bar.price_scale())?, 0),
+                    _ => (
+                        SessionTotals::open(interval, day.hours, bar.price_scale())?,
+                        0,
+                    ),
                 };
                 if bar.price_scale() != held.price_scale {
                     return Err(KernelError::MixedScale {
@@ -271,12 +277,7 @@ impl SessionAccumulator {
                         right: bar.price_scale(),
                     });
                 }
-                let state = session_state_at(
-                    self.market,
-                    local_minute(bar.ts_ns(), tz),
-                    true,
-                    day.early_close,
-                );
+                let state = day.hours.state_at(local_minute(bar.ts_ns(), tz));
                 let inside = interval.start_ns <= bar.ts_ns() && bar.ts_ns() < interval.end_ns;
                 if SessionPolicy::RegularOnly.admits(state) && inside {
                     (Some(held.admit(bar)?), excluded, SessionAdmission::Admitted)

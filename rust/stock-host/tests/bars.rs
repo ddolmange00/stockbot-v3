@@ -59,6 +59,75 @@ fn warm_store() -> BarStore {
         .expect("M1 has no derived minimum to undercut")
 }
 
+/// The read-set identity keeps the admitted fact's source metadata and stays
+/// aligned with the bounded bar window when its front is trimmed. Empty or
+/// invalid windows have no identity, and receipt-only duplicates keep it.
+#[test]
+fn input_identity_follows_admitted_revisions_and_the_retained_window() {
+    let mut bounded = BarStore::from_capabilities(&builtin())
+        .with_capacity(Timeframe::M1, 3)
+        .unwrap();
+    let mut reference = warm_store();
+    for (index, open, high, low, close, volume) in five_rows() {
+        let fact = bar_fact(index, open, high, low, close, volume);
+        bounded.admit(&m1(), &fact, decision(index)).unwrap();
+        if index >= 2 {
+            reference.admit(&m1(), &fact, decision(index)).unwrap();
+        }
+    }
+    let window = |store: &BarStore| store.input_digest(INSTRUMENT, Timeframe::M1, 0..3).unwrap();
+    let first = window(&bounded);
+    assert_eq!(
+        first,
+        window(&reference),
+        "trimming retains the corresponding fact identities"
+    );
+    for range in [0..0, 0..4, 4..5] {
+        assert!(
+            bounded
+                .input_digest(INSTRUMENT, Timeframe::M1, range)
+                .is_none()
+        );
+    }
+    let (index, open, high, low, close, volume) = five_rows()[4];
+    let mut corrected = bar_fact(index, open, high, low, close, volume);
+    corrected.revision = 1;
+    corrected
+        .codes
+        .insert("source_revision".into(), "fixture-v2".into());
+    let prefix = bounded
+        .input_digest(INSTRUMENT, Timeframe::M1, 0..2)
+        .unwrap();
+    bounded.admit(&m1(), &corrected, decision(index)).unwrap();
+    assert_ne!(
+        window(&bounded),
+        first,
+        "unchanged numbers retain their new input identity"
+    );
+    assert_eq!(
+        bounded
+            .input_digest(INSTRUMENT, Timeframe::M1, 0..2)
+            .unwrap(),
+        prefix
+    );
+    let corrected_digest = window(&bounded);
+    corrected.ingested_at_ns += MINUTE;
+    assert_eq!(
+        bounded
+            .admit(&m1(), &corrected, corrected.ingested_at_ns)
+            .unwrap(),
+        Admitted::Duplicate
+    );
+    assert_eq!(window(&bounded), corrected_digest);
+    let mut superseded = corrected.clone();
+    superseded.revision = 0;
+    assert!(matches!(
+        bounded.admit(&m1(), &superseded, superseded.ingested_at_ns),
+        Ok(Admitted::Superseded { stored: 1 })
+    ));
+    assert_eq!(window(&bounded), corrected_digest);
+}
+
 /// The bar the fixture's row `index` describes, labelled at its interval start.
 fn fixture_bar(index: i64, open: i64, high: i64, low: i64, close: i64, volume: i64) -> Bar {
     Bar::new(
@@ -287,6 +356,27 @@ fn revision_correction_is_deterministic_and_audited() {
         Ok(Admitted::Duplicate)
     );
     assert_eq!(store.revisions().len(), 1, "neither is a new correction");
+
+    // Quality is part of the immutable datum, even if OHLCV is identical.
+    let generation = store.generation(INSTRUMENT, Timeframe::M1);
+    let mut quality_conflict = corrected.clone();
+    quality_conflict.quality = Quality::Degraded;
+    assert_eq!(
+        store.admit(&m1(), &quality_conflict, decision(4)),
+        Err(BarRejected::RevisionConflict {
+            occurred_at_ns: corrected.occurred_at_ns,
+            revision: 1,
+        })
+    );
+    assert_eq!(store.generation(INSTRUMENT, Timeframe::M1), generation);
+    assert_eq!(
+        store
+            .latest_completed(INSTRUMENT, Timeframe::M1)
+            .expect("held bar")
+            .provenance
+            .quality,
+        Quality::Healthy
+    );
 
     // A different bar under a revision already published is refused, never an
     // overwrite of what a decision may already have read.

@@ -43,7 +43,7 @@ use std::time::Duration;
 use chrono::{Days, NaiveDate};
 use serde::Serialize;
 use stock_data::calendar::session::{local_datetime, local_minute, market_tz};
-use stock_data::calendar::{TradingDaySet, UsRuleCalendar};
+use stock_data::calendar::{MarketCalendar, SessionHours, TradingDaySet, UsRuleCalendar};
 use stock_domain::market::MarketId;
 use tokio::sync::{mpsc, watch};
 
@@ -51,12 +51,12 @@ use crate::error::StreamError;
 use crate::hot::UsVenue;
 use crate::live::demand::{UiDemandDocument, UiWatch, ui_demand_path};
 use crate::live::fetch::{
-    LiveBar, MinuteRow, PAGE_ROWS, QuoteFacts, bars_from_rows, kr_anchor_before, kr_book,
-    kr_book_facts, kr_chart_facts, kr_day_page, kr_latest, kr_rows, local_hms, us_book,
+    LiveBar, MinuteRow, PAGE_ROWS, QuoteFacts, bars_from_rows_with_hours, kr_anchor_before,
+    kr_book, kr_book_facts, kr_chart_facts, kr_day_page, kr_latest, kr_rows, local_hms, us_book,
     us_book_facts, us_cursor_before, us_page, us_rows,
 };
 use crate::live::session::{
-    DisplaySession, US_DAY_OPEN, kr_division, session_of_minute, us_exchange,
+    DisplaySession, US_DAY_OPEN, kr_division, session_of_minute_with_hours, us_exchange,
 };
 use crate::live::store::{LiveQuote, LiveStore, QuoteSource, Tier, WatchRow, WatchState};
 use crate::tape::QuoteApi;
@@ -110,6 +110,27 @@ pub struct LiveCalendars {
 }
 
 impl LiveCalendars {
+    /// Dated boundaries from the injected calendar; unknown covered dates stay unknown.
+    /// A watch without a calendar retains its existing display-only standard schedule.
+    pub fn hours(&self, market: MarketId, date: NaiveDate) -> Option<SessionHours> {
+        let calendar: Option<&dyn MarketCalendar> = match market {
+            MarketId::Kr => self
+                .kr
+                .as_ref()
+                .map(|calendar| calendar as &dyn MarketCalendar),
+            MarketId::Us => self
+                .us
+                .as_ref()
+                .map(|calendar| calendar as &dyn MarketCalendar),
+        };
+        match calendar {
+            Some(calendar) if calendar.is_open_day(date) == Some(true) => {
+                calendar.session_hours(date).ok()
+            }
+            Some(_) => None,
+            None => Some(SessionHours::standard(market, false)),
+        }
+    }
     /// `Some(Some(early))` trading, `Some(None)` closed, `None` unknown.
     fn verdict(&self, market: MarketId, date: NaiveDate) -> Option<Option<bool>> {
         let calendar: &dyn stock_data::calendar::MarketCalendar = match market {
@@ -166,7 +187,8 @@ impl LiveCalendars {
             return (None, trade_date);
         }
         (
-            session_of_minute(market, minute, self.early_close(market, trade_date)),
+            self.hours(market, trade_date)
+                .and_then(|hours| session_of_minute_with_hours(market, minute, hours)),
             trade_date,
         )
     }
@@ -1358,14 +1380,14 @@ fn feed_bars(
 ) -> Vec<LiveBar> {
     let feed = &w.feeds[f];
     let market = w.market;
-    let mut bars = bars_from_rows(
+    let mut bars = bars_from_rows_with_hours(
         market,
         &w.symbol,
         &feed.venue,
         feed.keep,
         rows,
         received_ns,
-        |date| calendars.early_close(market, date),
+        |date| calendars.hours(market, date),
     );
     if !feed.wanted.is_empty() {
         let wanted: BTreeSet<String> = feed

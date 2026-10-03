@@ -35,6 +35,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use super::Instrument;
 use crate::legacy_import::SourceStatus;
@@ -154,7 +155,14 @@ pub fn load(root: &Path, inst: &Instrument) -> Result<(Stored, SourceFile), Refu
     };
     let mtime = rfc3339_micros(deep.imported_at_ns / 1_000);
     let stored = match stock_analysis::deep::parse(&deep.text) {
-        Ok(doc) => check(doc, inst),
+        Ok(mut doc) => {
+            // Overwrite any same-named producer field: this receipt is the bytes actually read.
+            doc.insert(
+                "_source_document_sha256".into(),
+                json!(hex::encode(Sha256::digest(deep.text.as_bytes()))),
+            );
+            check(doc, inst)
+        }
         Err(reason) => Stored::Unreadable(reason),
     };
     let (status, reason) = match &stored {
@@ -400,6 +408,92 @@ pub fn disclosure_items_joined(
         })
         .collect();
     newest_first(rows)
+}
+
+/// Carry the pinned producer assessment after joining explanations. The surface does not
+/// classify evidence, and an older explanation cannot override a corrected assessment.
+pub fn disclosure_items_assessed(
+    doc: &Doc<'_>,
+    inst: &Instrument,
+    name: &Value,
+    semantic: Option<&SemanticOverlay>,
+    horizon: &Value,
+) -> Vec<Value> {
+    let mut items = disclosure_items_joined(doc, inst, name, semantic);
+    let projection = &horizon["filing_surface"];
+    if projection["schema_version"] != "filing_surface.v1" {
+        return items;
+    }
+    let basis = horizon
+        .get("analysis_id")
+        .or_else(|| doc.get("analysis_id"));
+    if projection.get("analysis_id").is_none() || projection.get("analysis_id") != basis {
+        return items;
+    }
+    let Some(assessments) = projection["items"].as_array() else {
+        return items;
+    };
+    for item in &mut items {
+        let original = doc
+            .get("disclosures")
+            .and_then(Value::as_array)
+            .and_then(|rows| {
+                rows.iter().find(|row| {
+                    row["receipt_no"].as_str().is_some_and(|receipt| {
+                        item["id"] == format!("DISC:{}:{receipt}", inst.market)
+                    })
+                })
+            });
+        let Some(original) = original else { continue };
+        let matches: Vec<&Value> = assessments
+            .iter()
+            .filter(|row| {
+                row["receipt_no"] == original["receipt_no"]
+                    && row["source_revision"].is_string()
+                    && row["source_revision"] == original["source_revision"]
+            })
+            .collect();
+        let [assessment] = matches.as_slice() else {
+            continue;
+        };
+        fn roster(value: &Value) -> Option<Vec<&str>> {
+            value
+                .as_array()?
+                .iter()
+                .map(|row| row["finding_id"].as_str())
+                .collect()
+        }
+        // A score over another evidence roster must not annotate this document.
+        if roster(&assessment["findings"]).is_none()
+            || roster(&assessment["findings"]) != roster(&original["findings"])
+        {
+            continue;
+        }
+        item["classification"]["risk_level"] = assessment["risk_level"].clone();
+        item["classification"]["original_risk_level"] = assessment["original_risk_level"].clone();
+        let interp = &mut item["interpretation"];
+        interp["key_changes"] = assessment["findings"].clone();
+        interp["assessment_revision"] = projection["assessment_revision"].clone();
+        interp["summary_status"] = assessment["summary_status"].clone();
+        // Separate semantic summaries lack a matching evidence/policy receipt. Preserve their
+        // source files, but do not present their prior risk explanation as the revised one.
+        interp["direction_risk"] = Value::Null;
+        interp["meaning"] = match assessment["summary"].as_object() {
+            Some(digest) if assessment["summary_status"] == "CURRENT" => json!({
+                "text": digest.get("summary"), "keywords": digest.get("keywords"),
+                "cited_finding_ids": digest.get("cited_finding_ids"), "model": digest.get("model"),
+                "generated_at": time_value(digest.get("created_at")),
+                "prompt_revision": digest.get("prompt_revision"), "basis": "DOCUMENT",
+            }),
+            _ => Value::Null,
+        };
+        interp["blank_reason"] = json!(if interp["meaning"].is_null() {
+            "공시 사실 재판정 반영 · 현재 사실·해석 기준에 맞는 설명 재생성 대기"
+        } else {
+            "공시 사실 재판정 반영 · 방향 설명의 원문·판본 연결 미확인"
+        });
+    }
+    items
 }
 
 fn disclosure_item(
@@ -655,6 +749,104 @@ fn computed_gaps(extras: &InstrumentExtras) -> Vec<Value> {
     }
 }
 
+/// One projection of the pinned analysis flow for both summary and flow tabs. A newer
+/// side-file is a separate observation and cannot replace the facts of this analysis.
+fn analysis_flow(
+    doc: &Doc<'_>,
+    inst: &Instrument,
+    extras: &InstrumentExtras,
+) -> (Value, Value, Option<String>) {
+    let Some(series) = doc.get("investor_flow").filter(|_| inst.market == "KR") else {
+        return (
+            extras.investor_latest.clone(),
+            extras.investor_daily.clone(),
+            extras.investor_reason.clone(),
+        );
+    };
+    let refused = |reason: &str| (Value::Null, Value::Null, Some(reason.to_owned()));
+    let Some(source) = series.as_object() else {
+        return refused("분석 정본의 일별 수급 형식 오류");
+    };
+    let revision = source.get("source_revision").and_then(Value::as_str);
+    let pinned = doc.evidence.get("investor_flow").is_some_and(|e| {
+        matches!(
+            e.get("health").and_then(Value::as_str),
+            Some("LIVE" | "STALE")
+        ) && revision.is_some_and(|revision| {
+            e.get("revision").and_then(Value::as_str) == Some(revision)
+                || e.get("member_revisions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|members| members.iter().any(|r| r.as_str() == Some(revision)))
+        })
+    });
+    if !pinned {
+        return refused("분석 수급의 원천 판본이 사용 가능한 근거에 연결되지 않음");
+    }
+    let time = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .and_then(fromisoformat_utc)
+            .filter(|(_, aware)| *aware)
+            .map(|(time, _)| time)
+    };
+    let (Some(as_of), Some(cutoff)) = (time(source.get("as_of")), time(doc.get("pit_cutoff")))
+    else {
+        return refused("분석 수급의 기준 시각을 확인할 수 없음");
+    };
+    if as_of > cutoff {
+        return refused("수급 가용 시각이 분석 기준 이후임");
+    }
+    let Some(local_day) = kst_date(as_of) else {
+        return refused("분석 수급의 거래일 기준을 확인할 수 없음");
+    };
+    let Some(rows) = source.get("rows").and_then(Value::as_array) else {
+        return refused("분석 정본의 일별 수급 행 없음");
+    };
+    let mut selected = Vec::new();
+    let mut previous: Option<&str> = None;
+    for row in rows {
+        let Some(date) = row.get("date").and_then(Value::as_str) else {
+            return refused("분석 수급 행의 날짜 미확인");
+        };
+        if normalized_date(row.get("date")).as_deref() != Some(date)
+            || chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err()
+            || previous.is_some_and(|prev| date <= prev)
+        {
+            return refused("분석 수급 행의 날짜·순서·중복 오류");
+        }
+        previous = Some(date);
+        // Legacy series have no same-day settlement/finality receipt. Do not promote the
+        // current civil day's estimate to settled flow just because it appears in the array.
+        if date < local_day.as_str() {
+            selected.push(refdata::flow_row(
+                row.as_object().expect("date belongs to an object"),
+            ));
+        }
+    }
+    let Some(last) = selected.last() else {
+        return refused("분석 기준에 완료된 일별 수급 없음 — 당일 정산 확인 자료 필요");
+    };
+    let mut head = source.clone();
+    head.remove("rows");
+    head.insert("analysis_id".into(), doc.text("analysis_id"));
+    head.insert("analysis_basis".into(), json!("DEEP_ANALYSIS"));
+    head.insert(
+        "projection_revision".into(),
+        json!("analysis_settled_flow.v1"),
+    );
+    head.insert("through_session".into(), last["date"].clone());
+    let mut latest = head.clone();
+    latest.extend(last.as_object().expect("validated flow row").clone());
+    let count = selected.len();
+    let start = count.saturating_sub(30);
+    head.insert(
+        "rows".into(),
+        Value::Array(selected.into_iter().skip(start).collect()),
+    );
+    head.insert("rows_total_count".into(), json!(count));
+    (Value::Object(latest), Value::Object(head), None)
+}
+
 fn overview_body(
     doc: &Doc<'_>,
     inst: &Instrument,
@@ -662,7 +854,8 @@ fn overview_body(
     extras: &InstrumentExtras,
     semantic: Option<&SemanticOverlay>,
 ) -> Value {
-    let disclosures = disclosure_items_joined(doc, inst, name, semantic);
+    let (investor_latest, _, investor_reason) = analysis_flow(doc, inst, extras);
+    let disclosures = disclosure_items_assessed(doc, inst, name, semantic, &extras.horizon);
     let marks: Vec<Value> = disclosures
         .iter()
         .map(|item| {
@@ -725,11 +918,10 @@ fn overview_body(
         s.get("foreign_net_buy_krw").is_none_or(Value::is_null)
             && s.get("institution_net_buy_krw").is_none_or(Value::is_null)
     });
-    if flow_null && extras.investor_latest.is_null() {
+    if flow_null && investor_latest.is_null() {
         gaps.push(gap(
             "investor_today",
-            extras
-                .investor_reason
+            investor_reason
                 .as_deref()
                 .unwrap_or("외국인·기관 — 종목 수급 값 없음"),
         ));
@@ -740,7 +932,7 @@ fn overview_body(
         "metric_evaluations": extras.metric_evaluations,
         "consensus": doc.block("consensus", "consensus"),
         "upcoming_earnings": doc.block("upcoming_earnings", "earnings_event"),
-        "investor_latest": extras.investor_latest,
+        "investor_latest": investor_latest,
         "investor_estimate": extras.investor_estimate,
         "snapshot": doc.block("market_snapshot", "price_bars"),
         "valuation": doc.block("valuation", "fundamentals"),
@@ -847,13 +1039,14 @@ pub fn body_joined(
     match section {
         Section::Overview => overview_body(doc, inst, name, extras, semantic),
         Section::Financials => json!({
+            "comparison": super::financials::comparison_block(doc, extras),
             "periods": doc.block("financial_periods", "fundamentals"),
             "valuation": doc.block("valuation", "fundamentals"),
             "piotroski": doc.block("piotroski", "fundamentals"),
             "business_facts": doc.block("business_facts", "business"),
         }),
         Section::News => {
-            let disclosures = disclosure_items_joined(doc, inst, name, semantic);
+            let disclosures = disclosure_items_assessed(doc, inst, name, semantic, &extras.horizon);
             let news = news_items_joined(doc, inst, name, semantic);
             let mut d = doc.block("disclosures", "disclosures");
             let mut n = doc.block("news", "news");
@@ -866,22 +1059,43 @@ pub fn body_joined(
             }
             json!({"disclosures": d, "news": n})
         }
-        Section::Flow => json!({
-            "supply_snapshot": doc.block("supply_snapshot", "ownership"),
-            "investor_flow": doc.block("investor_flow", "investor_flow"),
-            "short_interest": doc.block("short_interest", "short"),
-            "short_flow": doc.block("short_flow", "short_flow"),
-            "credit_balance": doc.block("credit_balance", "credit_balance"),
-            "institutional_ownership": doc.block("institutional_ownership", "institutional_ownership"),
-            "governance": doc.block("governance", "governance"),
-            "investor_daily": extras.investor_daily,
-            "investor_estimate": extras.investor_estimate,
-            "investor_blank_reason": if extras.investor_daily.is_null() {
-                json!(extras.investor_reason)
-            } else {
-                Value::Null
-            },
-        }),
+        Section::Flow => {
+            let (_, daily, reason) = analysis_flow(doc, inst, extras);
+            let mut flow = doc.block("investor_flow", "investor_flow");
+            if inst.market == "KR" && doc.get("investor_flow").is_some() {
+                if let Some(through) = daily.get("through_session").and_then(Value::as_str) {
+                    if let Some(rows) = flow["value"]["rows"].as_array_mut() {
+                        rows.retain(|row| {
+                            row.get("date")
+                                .and_then(Value::as_str)
+                                .is_some_and(|date| date <= through)
+                        });
+                    }
+                    flow["note"] = json!(
+                        "이 분석의 기준 이전 거래일 자료 — 당일 정산 확인이 없는 행은 별도 관찰"
+                    );
+                } else {
+                    flow["value"] = Value::Null;
+                    flow["blank_reason"] = json!(reason);
+                }
+            }
+            json!({
+                "supply_snapshot": doc.block("supply_snapshot", "ownership"),
+                "investor_flow": flow,
+                "short_interest": doc.block("short_interest", "short"),
+                "short_flow": doc.block("short_flow", "short_flow"),
+                "credit_balance": doc.block("credit_balance", "credit_balance"),
+                "institutional_ownership": doc.block("institutional_ownership", "institutional_ownership"),
+                "governance": doc.block("governance", "governance"),
+                "investor_daily": daily,
+                "investor_estimate": extras.investor_estimate,
+                "investor_blank_reason": if daily.is_null() {
+                    json!(reason)
+                } else {
+                    Value::Null
+                },
+            })
+        }
         Section::Consensus => json!({
             "consensus": doc.block("consensus", "consensus"),
             "upcoming_earnings": doc.block("upcoming_earnings", "earnings_event"),
@@ -942,7 +1156,23 @@ fn stage1_layer(root: &Path, inst: &Instrument) -> (Option<Stage1>, Option<Sourc
                 inst.market,
                 snapshot.date
             );
-            let doc = snapshot.document(&inst.symbol);
+            let doc = match snapshot.document(&inst.symbol) {
+                Ok(doc) => doc,
+                Err(error) => {
+                    return (
+                        None,
+                        Some(SourceFile {
+                            name: "analysis_universe",
+                            path,
+                            mtime: None,
+                            status: SourceStatus::Unreadable,
+                            blank_reason: Some(format!(
+                                "이 종목의 1단 분석 근거를 지금 읽을 수 없음 — {error}"
+                            )),
+                        }),
+                    );
+                }
+            };
             let file = SourceFile {
                 name: "analysis_universe",
                 path,
@@ -989,8 +1219,24 @@ fn read_with(
     let (stored, file) = load(root, inst)?;
     let (name, name_reason) = dictionary_name(names, inst);
     let mut files = vec![file];
+    // Capture the unlayered deep document before merging newer stage-1 observations.
+    let macro_review = if section == Section::Consensus {
+        let (value, source) = super::company_macro::read(root, inst, &stored);
+        files.push(source);
+        Some(value)
+    } else {
+        None
+    };
     let (stage1, stage1_file) = stage1_layer(root, inst);
+    let stage1_error = stage1_file
+        .as_ref()
+        .filter(|f| matches!(f.status, SourceStatus::Unreadable))
+        .and_then(|f| f.blank_reason.clone());
     files.extend(stage1_file);
+    let stored = match (stored, stage1_error) {
+        (Stored::Missing, Some(error)) => Stored::Unreadable(error),
+        (stored, _) => stored,
+    };
     // The deep analysis over stage 1 (price/financial groups from the newer layer, deep sections
     // from the deep document), stage 1 alone, or the deep document alone.
     let layered: Option<Map<String, Value>> = match (&stored, &stage1) {
@@ -1004,25 +1250,28 @@ fn read_with(
         Some(doc) => Stored::Loaded(doc),
         None => stored,
     };
-    let (analysis, identity, body_value, blank) = match &stored {
+    let (analysis, identity, mut body_value, blank) = match &stored {
         Stored::Loaded(map) => {
             let doc = Doc::new(map);
             let extras = match section {
-                Section::Overview | Section::Flow => {
+                Section::Overview | Section::News | Section::Flow | Section::Financials => {
                     // `revision` names the producer version; the analysis itself is `analysis_id`.
                     let analysis_id = map.get("analysis_id").and_then(Value::as_str);
                     let mut extras = refdata::instrument_extras(
                         root,
                         inst,
                         analysis_id,
-                        section == Section::Overview,
+                        matches!(
+                            section,
+                            Section::Overview | Section::News | Section::Financials
+                        ),
                     );
                     // The stage-1 layer renames the analysis `<deep>+universe:…`; the scores
                     // producer computes from the deep analysis alone and never writes that id,
                     // so the gate above hides the scores of nearly every layered instrument.
                     // The scores are the deep analysis' own: read them on its id and say so
                     // (`analysis_basis`), with their own as-of (`pit_cutoff`).
-                    if section == Section::Overview
+                    if matches!(section, Section::Overview | Section::News)
                         && extras.horizon.is_null()
                         && let Some(deep) = map
                             .get("stage1")
@@ -1057,7 +1306,9 @@ fn read_with(
                 }
                 _ => InstrumentExtras::default(),
             };
-            files.extend(extras.files.iter().cloned());
+            if section != Section::News || extras.horizon["filing_surface"].is_object() {
+                files.extend(extras.files.iter().cloned());
+            }
             (
                 meta_json(&doc),
                 identity_json(&doc),
@@ -1078,6 +1329,9 @@ fn read_with(
             json!(format!("종목분석 정본을 읽을 수 없음 — {reason}")),
         ),
     };
+    if let (Some(review), Some(body)) = (macro_review, body_value.as_object_mut()) {
+        body.insert("macro_review".into(), review);
+    }
     Ok((
         json!({
             "market": inst.market,

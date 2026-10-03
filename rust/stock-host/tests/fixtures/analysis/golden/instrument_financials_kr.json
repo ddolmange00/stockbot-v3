@@ -29,6 +29,437 @@
           }
         ]
       },
+      "comparison": {
+        "as_of": "2026-09-22T23:17:48.285539Z",
+        "blank_reason": null,
+        "evidence_section": "fundamentals",
+        "health": "LIVE",
+        "note": "동일 분석 원입력의 연구 계산. 계산 충족은 원공시 독립 검증·매매 자격을 뜻하지 않습니다",
+        "value": {
+          "analysis_id": "analysis_4af408efd5ce955cf9ab5781",
+          "authority": "RESEARCH_ONLY_NOT_EXECUTION",
+          "evidence_set_id": "evidence_d629c61ecfdce373dbf2876d",
+          "groups": [
+            {
+              "anchor": {
+                "fiscal_quarter": 2,
+                "fiscal_year": 2026
+              },
+              "currency": "KRW",
+              "output_unit": 1,
+              "quarters": [
+                {
+                  "fiscal_quarter": 3,
+                  "fiscal_year": 2025,
+                  "metrics": {
+                    "free_cash_flow": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "interest_paid": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "net_income": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "operating_cash_flow": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "operating_profit": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "revenue": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    }
+                  }
+                },
+                {
+                  "fiscal_quarter": 4,
+                  "fiscal_year": 2025,
+                  "metrics": {
+                    "free_cash_flow": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "Q4_QUARTER_INPUTS_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "interest_paid": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "Q4_QUARTER_INPUTS_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "net_income": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "Q4_QUARTER_INPUTS_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "operating_cash_flow": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "Q4_QUARTER_INPUTS_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "operating_profit": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "Q4_QUARTER_INPUTS_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "revenue": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "Q4_QUARTER_INPUTS_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    }
+                  }
+                },
+                {
+                  "fiscal_quarter": 1,
+                  "fiscal_year": 2026,
+                  "metrics": {
+                    "free_cash_flow": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "interest_paid": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "net_income": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "operating_cash_flow": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "operating_profit": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "revenue": {
+                      "inputs": [],
+                      "method": null,
+                      "reason": "FISCAL_QUARTER_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    }
+                  }
+                },
+                {
+                  "fiscal_quarter": 2,
+                  "fiscal_year": 2026,
+                  "metrics": {
+                    "free_cash_flow": {
+                      "inputs": [
+                        {
+                          "coefficient": 1,
+                          "period_index": 3
+                        }
+                      ],
+                      "method": null,
+                      "reason": "INPUT_FIELD_MISSING",
+                      "status": "NOT_READY",
+                      "value": null
+                    },
+                    "interest_paid": {
+                      "inputs": [
+                        {
+                          "coefficient": 1,
+                          "period_index": 3
+                        }
+                      ],
+                      "method": "DECLARED_QUARTER",
+                      "reason": null,
+                      "status": "READY",
+                      "value": 92445000000.0
+                    },
+                    "net_income": {
+                      "inputs": [
+                        {
+                          "coefficient": 1,
+                          "period_index": 3
+                        }
+                      ],
+                      "method": "DECLARED_QUARTER",
+                      "reason": null,
+                      "status": "READY",
+                      "value": 71624461000000.0
+                    },
+                    "operating_cash_flow": {
+                      "inputs": [
+                        {
+                          "coefficient": 1,
+                          "period_index": 3
+                        }
+                      ],
+                      "method": "DECLARED_QUARTER",
+                      "reason": null,
+                      "status": "READY",
+                      "value": 105081086000000.0
+                    },
+                    "operating_profit": {
+                      "inputs": [
+                        {
+                          "coefficient": 1,
+                          "period_index": 3
+                        }
+                      ],
+                      "method": "DECLARED_QUARTER",
+                      "reason": null,
+                      "status": "READY",
+                      "value": 89492412000000.0
+                    },
+                    "revenue": {
+                      "inputs": [
+                        {
+                          "coefficient": 1,
+                          "period_index": 3
+                        }
+                      ],
+                      "method": "DECLARED_QUARTER",
+                      "reason": null,
+                      "status": "READY",
+                      "value": 171499470000000.0
+                    }
+                  }
+                }
+              ],
+              "ratios": {
+                "cash_conversion": {
+                  "inputs": [],
+                  "method": null,
+                  "reason": "COMPARABLE_TTM_INPUTS_MISSING",
+                  "status": "NOT_READY",
+                  "value": null
+                },
+                "free_cash_flow_margin_pct": {
+                  "inputs": [],
+                  "method": null,
+                  "reason": "COMPARABLE_TTM_INPUTS_MISSING",
+                  "status": "NOT_READY",
+                  "value": null
+                },
+                "operating_margin_pct": {
+                  "inputs": [],
+                  "method": null,
+                  "reason": "COMPARABLE_TTM_INPUTS_MISSING",
+                  "status": "NOT_READY",
+                  "value": null
+                }
+              },
+              "statement_scope": "CONSOLIDATED",
+              "ttm": {
+                "free_cash_flow": {
+                  "method": null,
+                  "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                  "status": "NOT_READY",
+                  "value": null
+                },
+                "interest_paid": {
+                  "method": null,
+                  "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                  "status": "NOT_READY",
+                  "value": null
+                },
+                "net_income": {
+                  "method": null,
+                  "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                  "status": "NOT_READY",
+                  "value": null
+                },
+                "operating_cash_flow": {
+                  "method": null,
+                  "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                  "status": "NOT_READY",
+                  "value": null
+                },
+                "operating_profit": {
+                  "method": null,
+                  "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                  "status": "NOT_READY",
+                  "value": null
+                },
+                "revenue": {
+                  "method": null,
+                  "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                  "status": "NOT_READY",
+                  "value": null
+                }
+              },
+              "ttm_input_basis": "SAME_NAMED_METRIC_IN_ALL_FOUR_QUARTERS"
+            }
+          ],
+          "input_receipts": [
+            {
+              "cash_flow_basis": "ANNUAL",
+              "currency": "KRW",
+              "fiscal_quarter": null,
+              "fiscal_year": 2025,
+              "income_basis": "ANNUAL",
+              "path": "/financial_periods/0",
+              "period": "2025FY",
+              "period_index": 0,
+              "proxy_fields": [],
+              "source_revision": "dart:20260310002820:11011:CONSOLIDATED",
+              "statement_scope": "CONSOLIDATED",
+              "unit": 1,
+              "values": {
+                "free_cash_flow": null,
+                "interest_paid": 469730000000.0,
+                "net_income": 45206805000000.0,
+                "operating_cash_flow": 85315148000000.0,
+                "operating_profit": 43601051000000.0,
+                "revenue": 333605938000000.0
+              }
+            },
+            {
+              "cash_flow_basis": "ANNUAL",
+              "currency": "KRW",
+              "fiscal_quarter": null,
+              "fiscal_year": 2024,
+              "income_basis": "ANNUAL",
+              "path": "/financial_periods/1",
+              "period": "2024FY",
+              "period_index": 1,
+              "proxy_fields": [],
+              "source_revision": "dart:20250311001085:11011:CONSOLIDATED",
+              "statement_scope": "CONSOLIDATED",
+              "unit": 1,
+              "values": {
+                "free_cash_flow": null,
+                "interest_paid": 675049000000.0,
+                "net_income": 34451351000000.0,
+                "operating_cash_flow": 72982621000000.0,
+                "operating_profit": 32725961000000.0,
+                "revenue": 300870903000000.0
+              }
+            },
+            {
+              "cash_flow_basis": "ANNUAL",
+              "currency": "KRW",
+              "fiscal_quarter": null,
+              "fiscal_year": 2023,
+              "income_basis": "ANNUAL",
+              "path": "/financial_periods/2",
+              "period": "2023FY",
+              "period_index": 2,
+              "proxy_fields": [],
+              "source_revision": "dart:20240312000736:11011:CONSOLIDATED",
+              "statement_scope": "CONSOLIDATED",
+              "unit": 1,
+              "values": {
+                "free_cash_flow": null,
+                "interest_paid": 844691000000.0,
+                "net_income": 15487100000000.0,
+                "operating_cash_flow": 44137427000000.0,
+                "operating_profit": 6566976000000.0,
+                "revenue": 258935494000000.0
+              }
+            },
+            {
+              "cash_flow_basis": "QUARTER_3M",
+              "currency": "KRW",
+              "fiscal_quarter": 2,
+              "fiscal_year": 2026,
+              "income_basis": "QUARTER_3M",
+              "path": "/financial_periods/3",
+              "period": "2026 반기",
+              "period_index": 3,
+              "proxy_fields": [],
+              "source_revision": "dart:20260814003699:11012:CONSOLIDATED",
+              "statement_scope": "CONSOLIDATED",
+              "unit": 1,
+              "values": {
+                "free_cash_flow": null,
+                "interest_paid": 92445000000.0,
+                "net_income": 71624461000000.0,
+                "operating_cash_flow": 105081086000000.0,
+                "operating_profit": 89492412000000.0,
+                "revenue": 171499470000000.0
+              }
+            }
+          ],
+          "limits": [
+            "INPUT_PUBLICATION_CLOCKS_NOT_RECONSTRUCTED",
+            "NO_FX_CONVERSION",
+            "SCOPES_AND_CURRENCIES_NOT_MERGED",
+            "NO_EPS_BALANCE_OR_RATIO_SUM",
+            "NO_VALUATION_OR_STRATEGY_WEIGHT_CHANGE"
+          ],
+          "pit_cutoff": "2026-09-22T23:17:48.285539+00:00",
+          "rule_version": "financial-comparison.v1.fiscal_flow_receipts",
+          "schema": "financial_comparison.v1",
+          "source_evidence": [
+            {
+              "as_of": "2026-09-22T23:17:48.285539+00:00",
+              "health": "LIVE",
+              "member_revisions": [
+                "dart:20260310002820:11011:CONSOLIDATED",
+                "dart:20250311001085:11011:CONSOLIDATED",
+                "dart:20240312000736:11011:CONSOLIDATED",
+                "dart:20260814003699:11012:CONSOLIDATED",
+                "dart:20260515002181:11013:CONSOLIDATED",
+                "dart:20251114002447:11014:CONSOLIDATED",
+                "dart:20250814003156:11012:CONSOLIDATED",
+                "dart:20250515001922:11013:CONSOLIDATED",
+                "dart:20241114002642:11014:CONSOLIDATED",
+                "dart:20240814003284:11012:CONSOLIDATED",
+                "dart:20240516001421:11013:CONSOLIDATED"
+              ],
+              "revision": "dart_financial_manifest_39b5bc12d2eb119e5fcba1fa"
+            }
+          ],
+          "status": "NOT_READY",
+          "status_basis": "TTM_ARITHMETIC_COMPLETENESS_ONLY"
+        }
+      },
       "periods": {
         "as_of": "2026-09-22T23:17:48.285539Z",
         "blank_reason": null,
@@ -303,6 +734,18 @@
       "blank_reason": null,
       "name": "company_analysis",
       "path": "data/lake/analysis/analysis_deep/market=KR/bucket=00",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "company_analysis_scores",
+      "path": "data/lake/analysis/analysis_scores/market=KR/bucket=00",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "investor_flow",
+      "path": "data/observe/investor_flow/KR/005930.json",
       "status": "OK"
     }
   ]

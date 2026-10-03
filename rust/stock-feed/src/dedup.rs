@@ -598,6 +598,11 @@ impl DedupStore {
         self.id_scheme
     }
 
+    /// Latest actual dedup or sweep receipt; reading it never expires a slot.
+    pub const fn clock_ns(&self) -> Option<i64> {
+        self.clock
+    }
+
     /// Per-class TTL table in nanoseconds (`0` = forever).
     pub fn ttl_by_class(&self) -> &BTreeMap<String, i64> {
         &self.ttl_by_class

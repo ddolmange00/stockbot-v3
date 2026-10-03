@@ -15,6 +15,9 @@ use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnaps
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 
+#[path = "support/world.rs"]
+mod world;
+
 const NS: i64 = 1_000_000_000;
 fn instant(s: &str) -> i64 {
     DateTime::parse_from_rfc3339(s)
@@ -51,6 +54,7 @@ fn document(mode: Mode) -> BootDocument {
     let profile = json!({"provider":{"KIS_WS":row,"KIS_REST":row,"SEC_EDGAR":row,"US_FEED":row}});
     let calendar = CalendarInput {
         kr: KrCalendarInput {
+            session_hours: Default::default(),
             revision: "kr-fixture-v1".into(),
             start: "2026-01-01".parse().unwrap(),
             end: "2026-12-31".parse().unwrap(),
@@ -205,6 +209,496 @@ fn quality(rt: &RuntimeComposition, id: &str, t: i64) -> Quality {
         .unwrap()
         .capabilities[&CapabilityId(id.into())]
         .quality
+}
+
+fn saved_lanes(rt: &RuntimeComposition) -> Vec<TruthLaneCheckpoint> {
+    ["kr-bars", "kr-sector"]
+        .into_iter()
+        .filter_map(|route| rt.lane_checkpoint(route, "KRX:005930").unwrap())
+        .collect()
+}
+
+fn truth_hash(rt: &RuntimeComposition, t: i64) -> String {
+    rt.view(Market::Kr, "KRX:005930", 0, start() + t)
+        .unwrap()
+        .semantic_fingerprint()
+        .unwrap()
+}
+
+#[test]
+fn lane_checkpoint_resumes_observation_fault_reconnect_and_conflict_phases() {
+    for phase in 0..7 {
+        let mut uninterrupted = runtime();
+        send(&mut uninterrupted, fact("kr-bars", "KIS_WS", 1, 100), 1);
+        send(&mut uninterrupted, fact("kr-sector", "SEC_EDGAR", 1, 10), 1);
+        if phase > 0 {
+            send(&mut uninterrupted, fact("kr-bars", "KIS_WS", 2, 101), 2);
+            send(&mut uninterrupted, fact("kr-sector", "SEC_EDGAR", 2, 11), 2);
+        }
+        match phase {
+            2 => uninterrupted
+                .provider_fault(&provider("KIS_WS"), FaultKind::Timeout, now(3))
+                .unwrap(),
+            3 => uninterrupted
+                .reconnect(&provider("KIS_WS"), now(3))
+                .unwrap(),
+            4 => {
+                uninterrupted
+                    .reconnect(&provider("KIS_WS"), now(3))
+                    .unwrap();
+                uninterrupted
+                    .resync_complete(&provider("KIS_WS"), now(4))
+                    .unwrap();
+                send(&mut uninterrupted, fact("kr-bars", "KIS_WS", 5, 102), 5);
+            }
+            5 => {
+                send(&mut uninterrupted, fact("kr-bars", "KIS_REST", 3, 100), 3);
+                send(&mut uninterrupted, fact("kr-bars", "KIS_WS", 3, 101), 3);
+            }
+            6 => uninterrupted.tick(now(11 * NS)).unwrap(),
+            _ => {}
+        }
+        let captured = uninterrupted.clock();
+        let rows: Vec<TruthLaneCheckpoint> =
+            serde_json::from_slice(&serde_json::to_vec(&saved_lanes(&uninterrupted)).unwrap())
+                .unwrap();
+        let mut restored =
+            RuntimeComposition::new(boot(&document(Mode::LiveDryRun)), captured).unwrap();
+        restored
+            .restore_lane_checkpoints(&rows, uninterrupted.checkpoint_delivery_watermark())
+            .unwrap();
+        assert_eq!(saved_lanes(&restored), rows, "phase {phase}");
+        let offset = captured.unix_ns - start();
+        assert_eq!(
+            truth_hash(&restored, offset),
+            truth_hash(&uninterrupted, offset),
+            "phase {phase}"
+        );
+        for increment in 1..=3 {
+            let t = offset + increment;
+            let f = fact("kr-bars", "KIS_WS", t, 103 + increment);
+            send(&mut uninterrupted, f.clone(), t);
+            send(&mut restored, f, t);
+            assert_eq!(
+                truth_hash(&restored, t),
+                truth_hash(&uninterrupted, t),
+                "phase {phase}, next {increment}"
+            );
+        }
+    }
+}
+
+#[test]
+fn malformed_lane_batch_cannot_partially_restore_observations() {
+    let mut source = runtime();
+    for t in 1..=2 {
+        send(&mut source, fact("kr-bars", "KIS_WS", t, 100), t);
+        send(&mut source, fact("kr-sector", "SEC_EDGAR", t, 10), t);
+    }
+    let good = serde_json::to_value(saved_lanes(&source)).unwrap();
+    for kind in 0..5 {
+        let mut bad = good.clone();
+        match kind {
+            0 => {
+                let duplicate = bad[0].clone();
+                bad.as_array_mut().unwrap().push(duplicate);
+            }
+            1 => bad[1]["semantic_config_hash"] = json!("a".repeat(64)),
+            2 => bad[1]["samples"][0]["instrument"] = json!("KRX:FOREIGN"),
+            3 => bad[1]["observations"]["KIS_WS"] = json!(100),
+            4 => bad[1]["samples"][0]["ingested_at_ns"] = json!(start() + 100),
+            _ => unreachable!(),
+        }
+        let rows: Vec<TruthLaneCheckpoint> = serde_json::from_value(bad).unwrap();
+        let mut destination =
+            RuntimeComposition::new(boot(&document(Mode::LiveDryRun)), now(2)).unwrap();
+        let before = truth_hash(&destination, 2);
+        assert!(
+            destination
+                .restore_lane_checkpoints(&rows, source.checkpoint_delivery_watermark())
+                .is_err(),
+            "kind {kind}"
+        );
+        assert_eq!(truth_hash(&destination, 2), before);
+        assert_eq!(destination.checkpoint_delivery_watermark(), 1);
+        assert!(saved_lanes(&destination).is_empty());
+    }
+}
+
+#[test]
+fn delta_acknowledgement_keeps_new_faults_and_only_writes_changed_lanes() {
+    let mut rt = runtime();
+    send(&mut rt, fact("kr-bars", "KIS_WS", 1, 100), 1);
+    send(&mut rt, fact("kr-sector", "SEC_EDGAR", 1, 10), 1);
+    let first = rt.truth_checkpoint_delta().unwrap();
+    assert_eq!(first.lanes().len(), 2);
+    rt.provider_fault(&provider("KIS_WS"), FaultKind::Timeout, now(1))
+        .unwrap();
+    rt.acknowledge_truth_checkpoint(&first).unwrap();
+    let fault = rt.truth_checkpoint_delta().unwrap();
+    assert_eq!(fault.lanes().len(), 1);
+    assert_eq!(fault.lanes()[0].route(), "kr-bars");
+    rt.acknowledge_truth_checkpoint(&fault).unwrap();
+    assert!(rt.truth_checkpoint_delta().unwrap().lanes().is_empty());
+    send(&mut rt, fact("kr-bars", "KIS_WS", 2, 101), 2);
+    rt.acknowledge_truth_checkpoint(&first).unwrap();
+    assert_eq!(rt.truth_checkpoint_delta().unwrap().lanes().len(), 1);
+    let current = rt.truth_checkpoint_delta().unwrap();
+    rt.acknowledge_truth_checkpoint(&current).unwrap();
+    send(&mut rt, fact("kr-bars", "KIS_WS", 2, 101), 3);
+    assert!(
+        rt.truth_checkpoint_delta().unwrap().lanes().is_empty(),
+        "duplicate is not a new observation"
+    );
+}
+
+#[test]
+fn future_coverage_is_projected_at_receipt_and_does_not_invent_a_provider_lane() {
+    let mut rt = runtime();
+    let mark = CoveredSession {
+        instrument: "KRX:005930".into(),
+        occurred_at_ns: start() + 1,
+        available_at_ns: start() + 2,
+        ingested_at_ns: start() + 5,
+    };
+    rt.cover("kr-bars", std::slice::from_ref(&mark)).unwrap();
+    assert!(rt.truth_checkpoint_delta().unwrap().lanes().is_empty());
+    rt.tick(now(4)).unwrap();
+    assert!(rt.truth_checkpoint_delta().unwrap().lanes().is_empty());
+    rt.tick(now(5)).unwrap();
+    let delta = rt.truth_checkpoint_delta().unwrap();
+    assert_eq!(delta.lanes().len(), 1);
+    let rows = delta.lanes().to_vec();
+    let mut restored = RuntimeComposition::new(boot(&document(Mode::LiveDryRun)), now(5)).unwrap();
+    restored.restore_lane_checkpoints(&rows, 1).unwrap();
+    assert_eq!(saved_lanes(&restored), rows);
+    assert_eq!(quality(&restored, "OHLCV.S1", 5), Quality::Missing);
+    assert!(
+        restored
+            .with_derived_facts(&[])
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("before the first input")
+    );
+    rt.acknowledge_truth_checkpoint(&delta).unwrap();
+    rt.cover("kr-bars", &[mark]).unwrap();
+    assert!(rt.truth_checkpoint_delta().unwrap().lanes().is_empty());
+}
+
+fn projection_tick(rt: &RuntimeComposition, seq: u64) -> stock_host::execution::TickCommit {
+    stock_host::execution::TickCommit {
+        tick_seq: seq,
+        journal: vec![json!({"checkpoint_fixture":seq})],
+        truth_checkpoint: Some(rt.truth_checkpoint_delta().unwrap()),
+        ..Default::default()
+    }
+}
+
+fn projection_document() -> BootDocument {
+    let mut doc = document(Mode::LiveDryRun);
+    doc.calendar.kr.start = "2023-01-01".parse().unwrap();
+    doc.calendar.kr.end = "2023-12-31".parse().unwrap();
+    doc.calendar.kr.open_days =
+        BTreeSet::from(["2023-11-14".parse().unwrap(), "2023-11-15".parse().unwrap()]);
+    doc.runtime.calendar_hash = digest(&serde_json::to_vec(&doc.calendar).unwrap());
+    doc
+}
+
+fn projection_runtime(world: &world::World) -> RuntimeComposition {
+    RuntimeComposition::new(boot(&projection_document()), world.now()).unwrap()
+}
+
+fn projection_send(
+    world: &mut world::World,
+    rt: &mut RuntimeComposition,
+    route: &str,
+    source: &str,
+    price: i64,
+) -> NormalizedFact {
+    let at = world.tick();
+    let mut f = fact(route, source, 0, price);
+    f.occurred_at_ns = at.unix_ns;
+    f.available_at_ns = at.unix_ns;
+    f.ingested_at_ns = at.unix_ns;
+    assert!(matches!(
+        rt.enqueue(f.clone(), at).unwrap(),
+        Admission::Queued
+    ));
+    rt.drain(at).unwrap();
+    f
+}
+
+fn projection_hash(rt: &RuntimeComposition, at: Time) -> String {
+    rt.view(Market::Kr, "KRX:005930", 0, at.unix_ns)
+        .unwrap()
+        .semantic_fingerprint()
+        .unwrap()
+}
+
+#[test]
+fn durable_projection_updates_only_changed_rows_and_restores_the_next_observation() {
+    use stock_host::execution::CrashPoint;
+    use stock_runtime::lifecycle::ServiceKind;
+    let mut world = world::World::new();
+    assert!(world.runtime().truth_checkpoint().unwrap().is_none());
+    let mut rt = projection_runtime(&world);
+    for t in 1..=2 {
+        projection_send(&mut world, &mut rt, "kr-bars", "KIS_WS", 100 + t);
+        projection_send(&mut world, &mut rt, "kr-sector", "SEC_EDGAR", 10 + t);
+    }
+    let first = projection_tick(&rt, 1);
+    let at = world.now();
+    world
+        .runtime()
+        .commit_tick(first.clone(), Mode::Shadow, at, CrashPoint::None)
+        .unwrap();
+    rt.acknowledge_truth_checkpoint(first.truth_checkpoint.as_ref().unwrap())
+        .unwrap();
+    projection_send(&mut world, &mut rt, "kr-bars", "KIS_WS", 105);
+    let second = projection_tick(&rt, 2);
+    assert_eq!(second.truth_checkpoint.as_ref().unwrap().lanes().len(), 1);
+    let at = world.now();
+    let receipt = world
+        .runtime()
+        .commit_tick(second.clone(), Mode::Shadow, at, CrashPoint::None)
+        .unwrap();
+    let stored = world.runtime().truth_checkpoint().unwrap().unwrap();
+    assert_eq!(stored.journal_seq, *receipt.journal_seqs.last().unwrap());
+    assert_eq!(
+        stored.lanes,
+        saved_lanes(&rt)
+            .into_iter()
+            .map(|row| {
+                // Untouched rows keep their original capture, as an incremental store must.
+                if row.route() == "kr-sector" {
+                    first.truth_checkpoint.as_ref().unwrap().lanes()[1].clone()
+                } else {
+                    row
+                }
+            })
+            .collect::<Vec<_>>()
+    );
+    let unchanged: i64 = world
+        .db(ServiceKind::Runtime)
+        .query_row(
+            "SELECT tick_seq FROM truth_checkpoint_lane WHERE route='kr-sector'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(unchanged, 1);
+    world.restart_runtime();
+    assert_eq!(world.runtime().truth_checkpoint().unwrap().unwrap(), stored);
+    let mut restored = projection_runtime(&world);
+    restored.restore_truth_projection(&stored).unwrap();
+    assert_eq!(
+        projection_hash(&restored, world.now()),
+        projection_hash(&rt, world.now())
+    );
+    for t in 4..=6 {
+        let f = projection_send(&mut world, &mut rt, "kr-bars", "KIS_WS", 100 + t);
+        restored.enqueue(f, world.now()).unwrap();
+        restored.drain(world.now()).unwrap();
+        assert_eq!(
+            projection_hash(&restored, world.now()),
+            projection_hash(&rt, world.now())
+        );
+    }
+}
+
+#[test]
+fn checkpoint_and_journal_rollback_and_retry_as_one_tick() {
+    use stock_host::execution::CrashPoint;
+    let mut world = world::World::new();
+    let mut rt = projection_runtime(&world);
+    projection_send(&mut world, &mut rt, "kr-bars", "KIS_WS", 100);
+    let tick = projection_tick(&rt, 1);
+    let at = world.now();
+    assert!(
+        world
+            .runtime()
+            .commit_tick(tick.clone(), Mode::Shadow, at, CrashPoint::BeforeCommit)
+            .is_err()
+    );
+    world.restart_runtime();
+    assert!(world.runtime().truth_checkpoint().unwrap().is_none());
+    assert!(
+        world
+            .runtime()
+            .runner_journal(0, 0, 1024)
+            .unwrap()
+            .is_empty()
+    );
+    let at = world.now();
+    assert!(
+        world
+            .runtime()
+            .commit_tick(tick.clone(), Mode::Shadow, at, CrashPoint::AfterCommit)
+            .is_err()
+    );
+    world.restart_runtime();
+    let before = world.runtime().truth_checkpoint().unwrap().unwrap();
+    let at = world.now();
+    let replayed = world
+        .runtime()
+        .commit_tick(tick, Mode::Shadow, at, CrashPoint::None)
+        .unwrap();
+    assert!(replayed.replayed);
+    assert_eq!(world.runtime().truth_checkpoint().unwrap().unwrap(), before);
+    assert_eq!(world.runtime().runner_journal(0, 0, 1024).unwrap().len(), 1);
+}
+
+#[test]
+fn malformed_checkpoint_is_a_read_only_refusal_and_corrupt_storage_is_not_truth() {
+    use stock_host::execution::CrashPoint;
+    use stock_runtime::lifecycle::ServiceKind;
+    for corruption in 0..3 {
+        let mut world = world::World::new();
+        let mut rt = projection_runtime(&world);
+        projection_send(&mut world, &mut rt, "kr-bars", "KIS_WS", 100);
+        let good = projection_tick(&rt, 1);
+        let mut bad = good.clone();
+        let mut json = serde_json::to_value(bad.truth_checkpoint.take().unwrap()).unwrap();
+        json["captured_at_ns"] = json!(start() + 100);
+        bad.truth_checkpoint = Some(serde_json::from_value(json).unwrap());
+        let at = world.now();
+        assert!(
+            world
+                .runtime()
+                .commit_tick(bad, Mode::Shadow, at, CrashPoint::None)
+                .is_err()
+        );
+        assert!(
+            world
+                .runtime()
+                .runner_journal(0, 0, 1024)
+                .unwrap()
+                .is_empty()
+        );
+        world
+            .runtime()
+            .commit_tick(good, Mode::Shadow, at, CrashPoint::None)
+            .unwrap();
+        let conn = world.db(ServiceKind::Runtime);
+        match corruption {
+            0 => conn
+                .execute(
+                    "UPDATE truth_checkpoint_lane SET checkpoint_digest=?1",
+                    ["a".repeat(64)],
+                )
+                .unwrap(),
+            1 => conn
+                .execute("DELETE FROM truth_checkpoint_lane", [])
+                .unwrap(),
+            2 => conn
+                .execute("UPDATE truth_checkpoint_header SET lane_count=99", [])
+                .unwrap(),
+            _ => unreachable!(),
+        };
+        assert!(
+            world.runtime().truth_checkpoint().is_err(),
+            "corruption {corruption}"
+        );
+    }
+}
+
+#[test]
+fn checkpoint_keeps_the_latched_clock_protection() {
+    use stock_host::execution::CrashPoint;
+    let mut world = world::World::new();
+    let mut rt = projection_runtime(&world);
+    projection_send(&mut world, &mut rt, "kr-bars", "KIS_WS", 100);
+    let at = world.tick();
+    assert!(
+        rt.tick(Time {
+            unix_ns: at.unix_ns,
+            monotonic_ns: at.monotonic_ns + 100 * NS
+        })
+        .is_err()
+    );
+    world
+        .runtime()
+        .commit_tick(projection_tick(&rt, 1), Mode::Shadow, at, CrashPoint::None)
+        .unwrap();
+    let saved = world.runtime().truth_checkpoint().unwrap().unwrap();
+    let mut restored = projection_runtime(&world);
+    restored.restore_truth_projection(&saved).unwrap();
+    assert!(!restored.clock_healthy());
+    assert!(restored.tick(world.tick()).is_err());
+    assert!(!restored.clock_healthy());
+}
+
+#[test]
+fn checkpoint_preserves_backpressure_until_an_actual_later_delivery_recovers_it() {
+    let mut doc = document(Mode::LiveDryRun);
+    doc.runtime.queue_capacity = 1;
+    let mut rt = RuntimeComposition::new(boot(&doc), now(0)).unwrap();
+    for t in 1..=2 {
+        send(&mut rt, fact("kr-bars", "KIS_WS", t, 100), t);
+    }
+    rt.enqueue(fact("kr-bars", "KIS_WS", 3, 101), now(3))
+        .unwrap();
+    let rejected = rt
+        .enqueue(fact("kr-bars", "KIS_WS", 4, 102), now(4))
+        .unwrap();
+    assert!(matches!(rejected, Admission::Backpressured(_)));
+    assert!(
+        rt.truth_checkpoint_delta().is_err(),
+        "an undrained queue is not a checkpoint"
+    );
+    rt.drain(now(4)).unwrap();
+    let rows = saved_lanes(&rt);
+    let mut restored = RuntimeComposition::new(boot(&doc), now(4)).unwrap();
+    restored
+        .restore_lane_checkpoints(&rows, rt.checkpoint_delivery_watermark())
+        .unwrap();
+    assert_eq!(truth_hash(&restored, 4), truth_hash(&rt, 4));
+    assert_ne!(quality(&restored, "OHLCV.S1", 4), Quality::Healthy);
+    for t in 5..=7 {
+        let f = fact("kr-bars", "KIS_WS", t, 100 + t);
+        send(&mut rt, f.clone(), t);
+        send(&mut restored, f, t);
+        assert_eq!(truth_hash(&restored, t), truth_hash(&rt, t));
+    }
+    assert_eq!(quality(&restored, "OHLCV.S1", 7), Quality::Healthy);
+}
+
+#[test]
+fn changing_checkpoint_configuration_starts_a_new_projection_epoch() {
+    use stock_host::execution::CrashPoint;
+    let mut world = world::World::new();
+    let mut rt = projection_runtime(&world);
+    projection_send(&mut world, &mut rt, "kr-bars", "KIS_WS", 100);
+    projection_send(&mut world, &mut rt, "kr-sector", "SEC_EDGAR", 10);
+    let first = projection_tick(&rt, 1);
+    let at = world.now();
+    world
+        .runtime()
+        .commit_tick(first.clone(), Mode::Shadow, at, CrashPoint::None)
+        .unwrap();
+    let mut doc = projection_document();
+    doc.runtime.clock_tolerance_ns = 2 * NS;
+    let mut changed = RuntimeComposition::new(boot(&doc), world.now()).unwrap();
+    projection_send(&mut world, &mut changed, "kr-bars", "KIS_WS", 101);
+    let tick = stock_host::execution::TickCommit {
+        tick_seq: 2,
+        journal: vec![json!({"new_configuration":true})],
+        truth_checkpoint: Some(changed.truth_checkpoint_delta().unwrap()),
+        ..Default::default()
+    };
+    let at = world.tick();
+    world
+        .runtime()
+        .commit_tick(tick, Mode::Shadow, at, CrashPoint::None)
+        .unwrap();
+    let stored = world.runtime().truth_checkpoint().unwrap().unwrap();
+    assert_eq!(stored.lanes.len(), 1);
+    assert_eq!(stored.lanes[0].route(), "kr-bars");
+    let mut fresh = projection_runtime(&world);
+    assert!(fresh.restore_truth_projection(&stored).is_err());
+    assert!(saved_lanes(&fresh).is_empty());
+    assert_eq!(fresh.checkpoint_delivery_watermark(), 1);
 }
 
 #[test]

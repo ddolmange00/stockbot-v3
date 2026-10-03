@@ -420,13 +420,14 @@ account_seq = 1
         path
     }
 
-    /// Runs the generator a day after the lake was committed.
+    /// Runs after the committed fixture, on its own market day. Advancing a
+    /// whole day asks for history the fixture never produced (and fails at a month edge).
     fn init(
         &self,
         us_universe: &Path,
         calendar_start: NaiveDate,
     ) -> Result<Generated, DeployError> {
-        self.init_at(us_universe, calendar_start, wall_ns() + 86_400 * NS)
+        self.init_at(us_universe, calendar_start, wall_ns() + NS)
     }
 
     /// Runs the generator at `at`.
@@ -493,7 +494,7 @@ fn has(list: &[String], flag: &str, value: &str) -> bool {
 #[test]
 fn one_operator_file_renders_a_kr_and_us_deployment_every_loader_takes_and_the_runner_boots_on() {
     let world = World::new();
-    let at = wall_ns() + 86_400 * NS;
+    let at = wall_ns() + NS;
     let generated = world
         .init_at(&world.us_universe, world.start, at)
         .unwrap_or_else(|error| panic!("deploy init: {error}"));
@@ -849,6 +850,40 @@ fn boot_json_of(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).expect("boot json")
 }
 
+#[test]
+fn deploy_round_trips_dated_session_hours_into_host_and_collector_boot() {
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    let world = World::new();
+    let mut document = read_json(&world.calendar);
+    let date = document["kr"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Future injected session: no historical lake row is relabelled by this fixture.
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    document["kr_session_hours"] = json!({date.clone(): hours});
+    std::fs::write(&world.calendar, serde_json::to_vec(&document).unwrap()).unwrap();
+    let generated = world
+        .init_at(&world.us_universe, world.start, wall_ns() + NS)
+        .unwrap();
+    let bytes = std::fs::read(world.out().join(deploy::BOOT_FILE)).unwrap();
+    let boot = BootInputs::load(&bytes, &generated.boot_sha256).unwrap();
+    let (kr, _) = stock_stream::schedule::calendars_from_boot(&bytes).unwrap();
+    let parsed = NaiveDate::parse_from_str(&date, "%Y-%m-%d").unwrap();
+    assert_eq!(kr.session_hours(parsed).unwrap(), hours);
+    assert_eq!(
+        boot.calendar_handle(MarketId::Kr)
+            .session_hours(parsed)
+            .unwrap(),
+        hours
+    );
+}
+
 /// The tiered tape: an operator file that states `OHLCV.M1` on the REST
 /// minute tape's provider — and the lanes and the session activity on it —
 /// binds `OHLCV.M1` in every market, adds a minute tail next to the prints'
@@ -857,7 +892,7 @@ fn boot_json_of(bytes: &[u8]) -> Value {
 #[test]
 fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
     let world = World::new();
-    let at = wall_ns() + 86_400 * NS;
+    let at = wall_ns() + NS;
     let path = world.operator(&world.us_universe, world.start);
     let mut text = std::fs::read_to_string(&path).expect("operator");
     // Two additions only: the minute tape's capability and its provider.

@@ -70,6 +70,7 @@ fn rules() -> SessionRules {
     SessionRules {
         policy: SessionPolicy::RegularOnly,
         session: SessionContext {
+            hours: None,
             market: MarketId::Kr,
             is_trading_day: true,
             early_close: false,

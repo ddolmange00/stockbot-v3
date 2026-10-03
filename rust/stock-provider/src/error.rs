@@ -14,6 +14,22 @@ use thiserror::Error;
 /// Failure of a provider-plane kernel. Never substituted by a default value.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ProviderError {
+    /// A saved book cannot be reconstructed under the active quote contract.
+    #[error("invalid quote checkpoint: {reason}")]
+    InvalidQuoteCheckpoint { reason: String },
+    /// Tick aggregation memory could not be validated at the capture boundary.
+    #[error("invalid aggregation checkpoint: {reason}")]
+    InvalidAggregationCheckpoint { reason: String },
+    /// A saved health state cannot be resumed under the current contract.
+    #[error("invalid provider health checkpoint: {reason}")]
+    InvalidHealthCheckpoint { reason: String },
+    /// The dated session boundaries cannot classify a coherent trading session.
+    #[error("invalid session hours: {reason}")]
+    InvalidSessionHours {
+        /// The calendar contract that was violated.
+        reason: String,
+    },
+
     /// A `stock-domain` contract violation surfaced through this crate.
     #[error(transparent)]
     Domain(#[from] DomainError),

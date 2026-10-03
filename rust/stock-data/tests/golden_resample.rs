@@ -77,10 +77,56 @@ fn flat_bar(ts_ns: i64, price: i64, volume: i64) -> Bar {
 
 fn kr_session() -> SessionContext {
     SessionContext {
+        hours: None,
         market: MarketId::Kr,
         is_trading_day: true,
         early_close: false,
     }
+}
+
+#[test]
+fn dated_session_anchors_fixed_daily_and_weekly_bars_at_the_actual_open() {
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    let date = NaiveDate::from_ymd_opt(2026, 9, 22).unwrap();
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    hours.open_auction = LocalMinute::new(9, 50).unwrap();
+    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    let cal = TradingDaySet::kr(
+        BTreeSet::from([date]),
+        (
+            NaiveDate::from_ymd_opt(2026, 9, 21).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 9, 27).unwrap(),
+        ),
+        "dated-hours-fixture",
+    )
+    .unwrap()
+    .with_session_hours(std::collections::BTreeMap::from([(date, hours)]))
+    .unwrap();
+    for tf in [Timeframe::D1, Timeframe::W1] {
+        let interval = session_interval(tf, &cal, date).unwrap().unwrap();
+        assert_eq!(interval.start_ns, ts(DAY_A, 10, 0, 0));
+        assert_eq!(interval.end_ns, ts(DAY_A, 15, 30, 0));
+    }
+    let spec = ResampleSpec::for_trading_day(
+        Timeframe::M1,
+        Timeframe::M15,
+        SessionPolicy::RegularOnly,
+        &cal,
+        ts(DAY_A, 10, 0, 0),
+    )
+    .unwrap();
+    let tape = [
+        flat_bar(ts(DAY_A, 9, 59, 0), 999, 999),
+        flat_bar(ts(DAY_A, 10, 0, 0), 100, 10),
+        flat_bar(ts(DAY_A, 10, 14, 0), 110, 20),
+        flat_bar(ts(DAY_A, 10, 15, 0), 120, 30),
+    ];
+    let result = resample_until(&tape, &spec, ts(DAY_A, 10, 30, 0)).unwrap();
+    assert_eq!(result.excluded_by_policy(), 1);
+    assert_eq!(result.bars().len(), 2);
+    assert_eq!(result.bars()[0].ts_ns(), ts(DAY_A, 10, 0, 0));
+    assert_eq!(result.bars()[0].volume(), 30);
+    assert_eq!(result.bars()[1].volume(), 30);
 }
 
 /// KR spec: M1 -> `target`, 09:00 session anchor, left-closed, start-labelled,
@@ -416,6 +462,7 @@ fn session_anchor_and_tz_are_inputs_not_constants() {
     let us_ts = |hour: i64, minute: i64| ts_in(DAY_A, hour, minute, 0, EDT_NS);
     let spec = ResampleSpec {
         session: SessionContext {
+            hours: None,
             market: MarketId::Us,
             is_trading_day: true,
             early_close: false,
@@ -655,6 +702,7 @@ fn us_early_close_moves_the_regular_boundary() {
     ];
     let spec = |early_close: bool, policy: SessionPolicy| ResampleSpec {
         session: SessionContext {
+            hours: None,
             market: MarketId::Us,
             is_trading_day: true,
             early_close,
@@ -698,6 +746,7 @@ fn a_non_trading_day_admits_nothing_and_says_so() {
     let bars = kr_boundary_tape();
     let spec = ResampleSpec {
         session: SessionContext {
+            hours: None,
             is_trading_day: false,
             ..kr_session()
         },
@@ -830,6 +879,7 @@ fn grid_offsets_must_agree_with_the_market_tables() {
     // refused at the first bar on the other side (2026-11-01 02:00 ET).
     let us_spec = ResampleSpec {
         session: SessionContext {
+            hours: None,
             market: MarketId::Us,
             is_trading_day: true,
             early_close: false,
@@ -1307,6 +1357,10 @@ fn a_trading_day_spec_reads_every_calendar_fact() {
     assert_eq!(
         spec.session,
         SessionContext {
+            hours: Some(stock_data::calendar::SessionHours::standard(
+                MarketId::Kr,
+                false
+            )),
             market: MarketId::Kr,
             is_trading_day: true,
             early_close: false,

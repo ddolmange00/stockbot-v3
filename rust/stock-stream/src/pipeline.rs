@@ -134,6 +134,10 @@ use crate::error::StreamError;
 use crate::quotes::{Observed, QuoteCommitUnit, QuoteRow, QuoteSeconds, quote_commit_units};
 use crate::session::Subscription;
 
+mod checkpoint;
+pub use checkpoint::PipelineCheckpoint;
+pub(crate) use checkpoint::checkpoint_identity;
+
 /// Dataset the 1-second bars are committed to.
 pub const BARS_DATASET: &str = "bars";
 /// Commit key: the bar identity of `IMP-50-DATA.md` §8 that lives in the row.
@@ -230,6 +234,7 @@ impl PipelineConfig {
         let rules = SessionRules {
             policy: SessionPolicy::RegularOnly,
             session: SessionContext {
+                hours: Some(session.hours()),
                 market: session.market(),
                 is_trading_day: session.is_trading_day(),
                 early_close: session.early_close(),
@@ -265,7 +270,8 @@ impl PipelineConfig {
 }
 
 /// What the pipeline has seen. Every field is a fact, not an estimate.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PipelineCounters {
     /// Lines handed to [`Pipeline::on_frame`].
     pub frames: u64,
@@ -662,7 +668,8 @@ struct InstrumentAggregator {
 /// price (`crate::live`), never a bar: the session policy that keeps an
 /// auction or extended-hours print out of the `S1` bars does not apply to
 /// "what did it last trade at".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LastPrint {
     /// Price, raw.
     pub price: i64,
@@ -696,6 +703,17 @@ pub struct Pipeline {
 impl Pipeline {
     /// Builds a pipeline over a session.
     pub fn new(config: PipelineConfig) -> Result<Pipeline, StreamError> {
+        let context = config.rules.session;
+        if context.market != config.session.market()
+            || context.is_trading_day != config.session.is_trading_day()
+            || context.early_close != config.session.early_close()
+            || context.hours() != config.session.hours()
+        {
+            return Err(StreamError::Config {
+                field: "session rules",
+                reason: "aggregation and backfill session boundaries disagree".into(),
+            });
+        }
         let ttl_by_class = BTreeMap::from([
             (TRADE_TR_ID.to_string(), config.dedup_ttl_ns),
             (NXT_TRADE_TR_ID.to_string(), config.dedup_ttl_ns),
@@ -1081,6 +1099,9 @@ impl Pipeline {
                 Ok(0)
             }
             KisRecord::Quote(frame) => {
+                if !self.market_matches(frame.market(), frame.instrument_id()) {
+                    return Ok(0);
+                }
                 let quote = normalize(
                     frame.as_ref(),
                     &self.krx_venue,

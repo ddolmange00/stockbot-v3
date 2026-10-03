@@ -131,6 +131,180 @@ fn make_healthy(orchestrator: &mut Orchestrator, id: &str, from_ns: i64) {
     assert_eq!(fsm.state(), Quality::Healthy);
 }
 
+/// Capturing every meaningful FSM phase preserves both canonical quality and
+/// the recovery axis. A Healthy label during resync must not lose its gate.
+#[test]
+fn health_checkpoint_resumes_the_actual_fsm_phase_and_next_observation() {
+    let profile = default_profile().unwrap();
+    for phase in 0..10 {
+        let make = || {
+            ProviderHealthFsm::new(provider(PROVIDER_KIS_WS), &profile, FRESHNESS_SLA_NS).unwrap()
+        };
+        let mut original = make();
+        for i in 1..=phase.min(3) {
+            original
+                .on_success(&profile, true, true, i64::from(i) * NS)
+                .unwrap();
+        }
+        if phase == 4 {
+            original
+                .on_fault(&profile, FaultKind::PartialBatch, 4 * NS)
+                .unwrap();
+        }
+        if (5..=8).contains(&phase) {
+            original.on_gap_detected(4 * NS).unwrap();
+        }
+        if (6..=8).contains(&phase) {
+            original.on_resync_started(5 * NS).unwrap();
+        }
+        if (7..=8).contains(&phase) {
+            original.on_resync_complete(6 * NS).unwrap();
+        }
+        if phase == 8 {
+            original.on_success(&profile, true, true, 7 * NS).unwrap();
+        }
+        if phase == 9 {
+            original
+                .on_fault(&profile, FaultKind::FallbackConflict, 4 * NS)
+                .unwrap();
+        }
+        let bytes = serde_json::to_vec(&original.checkpoint(10 * NS).unwrap()).unwrap();
+        let saved = serde_json::from_slice(&bytes).unwrap();
+        let mut resumed = make();
+        resumed.restore_checkpoint(&saved, 10 * NS).unwrap();
+        assert_eq!(resumed, original, "phase {phase}");
+        for i in 11..=14 {
+            let at = i * NS;
+            assert_eq!(
+                resumed.on_success(&profile, true, true, at).unwrap(),
+                original.on_success(&profile, true, true, at).unwrap()
+            );
+            assert_eq!(resumed, original, "phase {phase} next {i}");
+        }
+    }
+}
+
+#[test]
+fn health_checkpoint_keeps_comparison_latches_and_never_resets_live_budgets() {
+    let mut source = orchestrator();
+    make_healthy(&mut source, PROVIDER_KIS_WS, NS);
+    make_healthy(&mut source, PROVIDER_KIS_REST, NS);
+    source
+        .record_comparison("QUOTE.KRX.L2", ComparisonOutcome::MaterialConflict)
+        .unwrap();
+    source
+        .record_comparison("FUNDAMENTALS.EPS_TTM", ComparisonOutcome::Malformed)
+        .unwrap();
+    let bytes = serde_json::to_vec(&source.health_checkpoint(5 * NS).unwrap()).unwrap();
+    let saved = serde_json::from_slice(&bytes).unwrap();
+    let mut recovered = orchestrator();
+    recovered.restore_health_checkpoint(&saved, 6 * NS).unwrap();
+    for route in [
+        "QUOTE.KRX.L2",
+        "POSITION.BROKER_TRUTH",
+        "FUNDAMENTALS.EPS_TTM",
+    ] {
+        assert_eq!(
+            recovered.capability_status(route).unwrap(),
+            source.capability_status(route).unwrap()
+        );
+    }
+    assert_eq!(recovered.health_checkpoint(5 * NS).unwrap(), saved);
+    // Health restore is idempotent and does not reopen an outstanding slot.
+    let held = recovered
+        .ledger_mut()
+        .try_acquire(&provider(PROVIDER_KIS_REST), REQUIRED, 6 * NS)
+        .unwrap();
+    recovered.restore_health_checkpoint(&saved, 6 * NS).unwrap();
+    assert!(
+        recovered
+            .ledger_mut()
+            .try_acquire(&provider(PROVIDER_KIS_REST), REQUIRED, 6 * NS)
+            .is_err()
+    );
+    recovered.ledger_mut().release(&held).unwrap();
+}
+
+/// Decode is not validation: corrupt/partial/provider-mismatched projections
+/// cannot become live state, and an error after an earlier provider validates
+/// still leaves all health and comparison latches untouched.
+#[test]
+fn invalid_health_checkpoint_does_not_partially_replace_truth() {
+    use stock_provider::orchestrator::checkpoint::HealthCheckpoint;
+    let mut source = orchestrator();
+    for id in [
+        PROVIDER_KIS_WS,
+        PROVIDER_KIS_REST,
+        PROVIDER_SEC_EDGAR,
+        PROVIDER_FINNHUB,
+    ] {
+        make_healthy(&mut source, id, NS);
+    }
+    let good = source.health_checkpoint(5 * NS).unwrap();
+    let value = serde_json::to_value(&good).unwrap();
+    let mut mutations = Vec::new();
+    let mut bad = value.clone();
+    bad["schema"] = "unknown".into();
+    mutations.push(bad);
+    let mut bad = value.clone();
+    bad["configuration"] = "0".repeat(64).into();
+    mutations.push(bad);
+    let mut bad = value.clone();
+    bad["captured_at_ns"] = (7 * NS).into();
+    mutations.push(bad);
+    let mut bad = value.clone();
+    bad["providers"].as_array_mut().unwrap().pop();
+    mutations.push(bad);
+    let mut bad = value.clone();
+    bad["providers"][1] = bad["providers"][0].clone();
+    mutations.push(bad);
+    let mut bad = value.clone();
+    bad["providers"][1]["watermark_ns"] = (8 * NS).into();
+    mutations.push(bad);
+    let mut bad = value.clone();
+    bad["providers"][1]["last_good_at_ns"] = (4 * NS).into();
+    mutations.push(bad);
+    let mut bad = value.clone();
+    bad["providers"][1]["last_good_at_ns"] = serde_json::Value::Null;
+    mutations.push(bad);
+    let mut bad = value.clone();
+    bad["providers"][1]["state"] = "STALE".into();
+    mutations.push(bad);
+    let mut bad = value.clone();
+    bad["providers"][1]["freshness_sla_ns"] = 1.into();
+    mutations.push(bad);
+    let mut bad = value.clone();
+    bad["conflicted"] = serde_json::json!(["UNKNOWN.ROUTE"]);
+    mutations.push(bad);
+    for bad in mutations {
+        let saved: HealthCheckpoint = serde_json::from_value(bad).unwrap();
+        let mut destination = orchestrator();
+        let before = destination.health_checkpoint(5 * NS).unwrap();
+        assert!(matches!(
+            destination.restore_health_checkpoint(&saved, 6 * NS),
+            Err(ProviderError::InvalidHealthCheckpoint { .. })
+        ));
+        assert_eq!(destination.health_checkpoint(5 * NS).unwrap(), before);
+    }
+    let mut destination = orchestrator();
+    destination
+        .restore_health_checkpoint(&good, 6 * NS)
+        .unwrap();
+    destination
+        .health_mut(&provider(PROVIDER_KIS_WS))
+        .unwrap()
+        .on_fault(&default_profile().unwrap(), FaultKind::PartialBatch, 6 * NS)
+        .unwrap();
+    let faulted = destination.health_checkpoint(6 * NS).unwrap();
+    assert!(
+        destination
+            .restore_health_checkpoint(&good, 7 * NS)
+            .is_err(),
+        "a previous healthy capture cannot clear a new fault"
+    );
+    assert_eq!(destination.health_checkpoint(6 * NS).unwrap(), faulted);
+}
+
 // --- registry --------------------------------------------------------------
 
 #[test]

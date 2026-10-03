@@ -2267,56 +2267,13 @@ fn sole_identifier(capability: &CapabilityId) -> bool {
 /// `fact:<route>:<instrument>:<occurred_at_ns>:<revision>:<sha256>` over
 /// every field `NormalizedFact::same_datum` compares (module doc).
 pub(crate) fn fact_event_id(fact: &NormalizedFact) -> Result<EventId, RuntimeError> {
-    // Destructured so that a field added to the fact fails to compile here
-    // instead of silently leaving the identity.
-    let NormalizedFact {
-        provider,
-        route,
-        instrument,
-        market,
-        occurred_at_ns,
-        available_at_ns,
-        ingested_at_ns: _,
-        revision,
-        quality,
-        values,
-        codes,
-        flags,
-    } = fact;
-    let mut datum = String::new();
-    let mut field = |name: &str, value: &str| {
-        datum.push_str(name);
-        datum.push('=');
-        datum.push_str(&value.len().to_string());
-        datum.push(':');
-        datum.push_str(value);
-        datum.push('\n');
-    };
-    field("provider", provider.as_str());
-    field("route", route);
-    field("instrument", instrument);
-    field("market", market.code());
-    field("occurred_at_ns", &occurred_at_ns.to_string());
-    field("available_at_ns", &available_at_ns.to_string());
-    field("revision", &revision.to_string());
-    field("quality", quality.code());
-    for (name, value) in values {
-        field(
-            "value",
-            &format!("{}:{name}={}/{}", name.len(), value.raw(), value.scale()),
-        );
-    }
-    // After `values`, one line per entry: nothing is added for a fact that
-    // carries neither map, so its id is the one it always had.
-    for (name, code) in codes {
-        field("code", &format!("{}:{name}={code}", name.len()));
-    }
-    for (name, flag) in flags {
-        field("flag", &format!("{}:{name}={flag}", name.len()));
-    }
     EventId::new(format!(
-        "fact:{route}:{instrument}:{occurred_at_ns}:{revision}:{}",
-        digest(datum.as_bytes())
+        "fact:{}:{}:{}:{}:{}",
+        fact.route,
+        fact.instrument,
+        fact.occurred_at_ns,
+        fact.revision,
+        hex::encode(super::identity::fact_digest(fact))
     ))
 }
 

@@ -266,6 +266,7 @@ fn boot_document_with(mode: ExecutionMode, us: Option<BTreeSet<NaiveDate>>) -> B
     let profile = json!({"provider": rows});
     let calendar = CalendarInput {
         kr: KrCalendarInput {
+            session_hours: Default::default(),
             revision: "kr-shadow-config-v1".into(),
             start: date("2022-01-01"),
             end: date("2026-12-31"),

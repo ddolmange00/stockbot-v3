@@ -1,4 +1,4 @@
-//! Staged inputs → analysis lake generations (`instrument_reference.v1`, `fundamental_periods.v1`).
+//! Staged inputs → analysis lake generations (`instrument_reference.v1/v2`, `fundamental_periods.v1/v2`).
 //!
 //! A lake generation is a snapshot, so each commit carries the partition's committed rows plus
 //! what the staging adds. A staged row whose key is already committed with the same values
@@ -12,8 +12,8 @@ use std::path::Path;
 use arrow::array::RecordBatch;
 use sha2::{Digest, Sha256};
 use stock_lake::analysis_schema::{
-    FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1, INSTRUMENT_REFERENCE_DATASET,
-    INSTRUMENT_REFERENCE_V1,
+    FUNDAMENTAL_PERIODS_DATASET, FUNDAMENTAL_PERIODS_V1, FUNDAMENTAL_PERIODS_V2,
+    INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2,
 };
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::layout;
@@ -238,12 +238,17 @@ pub fn ingest_reference(
             let mut snapshot = merged.rows;
             snapshot.sort_by_key(|r| (r.key(), r.revision));
             let digest = content_digest(snapshot.iter().map(|r| r.source_revision.as_str()));
+            let version = if snapshot.iter().any(ReferenceRow::has_valuation_metadata) {
+                INSTRUMENT_REFERENCE_V2
+            } else {
+                INSTRUMENT_REFERENCE_V1
+            };
             let batch = reference_batch(&snapshot)?;
             report.generation = Some(commit(
                 root,
                 INSTRUMENT_REFERENCE_DATASET,
                 &partition,
-                INSTRUMENT_REFERENCE_V1,
+                version,
                 &["instrument_id", "as_of_date", "source_id", "revision"],
                 batch,
                 generation.unwrap_or(0),
@@ -305,7 +310,11 @@ pub fn ingest_periods(root: &Path, market: &str, staged: &[PeriodRow]) -> Result
             root,
             FUNDAMENTAL_PERIODS_DATASET,
             &partition,
-            FUNDAMENTAL_PERIODS_V1,
+            if snapshot.iter().any(PeriodRow::has_receipts) {
+                FUNDAMENTAL_PERIODS_V2
+            } else {
+                FUNDAMENTAL_PERIODS_V1
+            },
             &["instrument_id", "period", "source_revision", "revision"],
             batch,
             generation.unwrap_or(0),

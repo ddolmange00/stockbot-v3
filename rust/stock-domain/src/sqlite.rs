@@ -153,6 +153,9 @@ pub const REGISTRY_DDL: &str = include_str!("../migrations/registry.sql");
 /// Transport checkpoint and outbox schema shared by both IPC peers.
 pub const IPC_DDL: &str = include_str!("../migrations/ipc.sql");
 
+/// Covering range index for bounded acknowledged-frame retention, shared by IPC peers.
+pub const IPC_RETENTION_DDL: &str = include_str!("../migrations/ipc_retention.sql");
+
 /// Durable semantic execution journal shared by the two single-writer peers.
 pub const EXECUTION_CHAIN_DDL: &str = include_str!("../migrations/execution_chain.sql");
 /// Runtime capital and lot-consumer persistence.
@@ -174,6 +177,8 @@ pub const LIFECYCLE_DDL: &str = include_str!("../migrations/lifecycle.sql");
 /// runner's own lots, scenarios, instruments and accounts. Part of
 /// [`RUNTIME_DDL`].
 pub const VALUATION_DDL: &str = include_str!("../migrations/valuation.sql");
+/// Incremental runner common-truth projection, committed with its journal.
+pub const TRUTH_CHECKPOINT_DDL: &str = include_str!("../migrations/truth_checkpoint.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
@@ -187,6 +192,8 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/research.sql"),
     include_str!("../migrations/lifecycle.sql"),
     include_str!("../migrations/valuation.sql"),
+    include_str!("../migrations/ipc_retention.sql"),
+    include_str!("../migrations/truth_checkpoint.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -244,7 +251,10 @@ pub const RUNTIME_DDL: &str = concat!(
 /// column is added with its `'UNKNOWN'` default, which no generation-9 row can
 /// contradict because generation 9 had no heartbeat writer. Nothing on the
 /// decision side reads either table.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 10;
+/// Generation 11 adds [`IPC_RETENTION_DDL`] without changing frame or ACK semantics.
+/// Generation 12 adds the common-truth checkpoint projection. It starts
+/// empty; migration invents no market observations or readiness.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 12;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(
@@ -252,6 +262,7 @@ pub const EXECUTION_DDL: &str = concat!(
     include_str!("../migrations/ipc.sql"),
     include_str!("../migrations/execution_chain.sql"),
     include_str!("../migrations/execd_execution.sql"),
+    include_str!("../migrations/ipc_retention.sql"),
 );
 /// Schema generation of [`EXECUTION_DDL`].
 ///
@@ -272,7 +283,8 @@ pub const EXECUTION_DDL: &str = concat!(
 /// is also why [`migrate::EXECUTION_MIGRATIONS`] stops pointing its 3 → 4 step at
 /// this constant and uses a frozen generation-4 copy instead: a step must produce
 /// the generation it names.
-pub const EXECUTION_SCHEMA_VERSION: i64 = 5;
+/// Generation 6 adds [`IPC_RETENTION_DDL`] without changing frame or ACK semantics.
+pub const EXECUTION_SCHEMA_VERSION: i64 = 6;
 
 /// DDL for `human.sqlite`.
 pub const HUMAN_CONTROL_DDL: &str = include_str!("../migrations/human_control.sql");

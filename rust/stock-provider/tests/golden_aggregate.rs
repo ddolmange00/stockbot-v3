@@ -22,7 +22,7 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_provider::aggregate::{
-    BarEvent, BarStatus, LiveBar, SessionRules, TickAggregator, Trade,
+    AggregationCheckpoint, BarEvent, BarStatus, LiveBar, SessionRules, TickAggregator, Trade,
 };
 use stock_provider::error::ProviderError;
 use stock_provider::kis::frame::{KRX_PRICE_SCALE, KisRecord, SessionClock, parse_frame};
@@ -45,11 +45,58 @@ fn rules() -> SessionRules {
     SessionRules {
         policy: SessionPolicy::RegularOnly,
         session: SessionContext {
+            hours: None,
             market: MarketId::Kr,
             is_trading_day: true,
             early_close: false,
         },
     }
+}
+
+#[test]
+fn live_aggregation_uses_dated_hours_and_refuses_the_standard_open() {
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    hours.open_auction = LocalMinute::new(9, 50).unwrap();
+    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    let mut rules = rules();
+    rules.session.hours = Some(hours);
+    let mut aggregator =
+        TickAggregator::new(Timeframe::S1, GRACE_NS, FEED_SLA_NS, 0, rules).unwrap();
+    let early = aggregator
+        .push(&synthetic(70_000, 10, OPEN_NS), OPEN_NS)
+        .unwrap();
+    assert!(
+        early
+            .iter()
+            .any(|event| matches!(event, BarEvent::OutsideSession { .. }))
+    );
+    let actual = SESSION_MIDNIGHT_NS + 36_000 * NS;
+    let admitted = aggregator
+        .push(&synthetic(70_010, 5, actual), actual)
+        .unwrap();
+    assert!(
+        !admitted
+            .iter()
+            .any(|event| matches!(event, BarEvent::OutsideSession { .. }))
+    );
+    assert_eq!(
+        aggregator.rules().session_state_at_ns(actual),
+        SessionState::Regular
+    );
+}
+
+#[test]
+fn live_aggregation_refuses_invalid_dated_hours_before_any_print() {
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    hours.regular_open = LocalMinute::new(16, 0).unwrap();
+    let mut rules = rules();
+    rules.session.hours = Some(hours);
+    assert!(matches!(
+        TickAggregator::new(Timeframe::S1, GRACE_NS, FEED_SLA_NS, 0, rules),
+        Err(ProviderError::InvalidSessionHours { .. })
+    ));
 }
 
 fn s1() -> TickAggregator {
@@ -103,6 +150,373 @@ fn synthetic(price: i64, size: i64, occurred_at_ns: i64) -> Trade {
         occurred_at_ns,
     )
     .expect("positive price and size")
+}
+
+fn resume_aggregator(
+    saved: &AggregationCheckpoint,
+    tf: Timeframe,
+    feed_sla: i64,
+    at: i64,
+) -> TickAggregator {
+    TickAggregator::restore_checkpoint(saved, tf, GRACE_NS, feed_sla, KRX_PRICE_SCALE, rules(), at)
+        .unwrap()
+}
+
+#[test]
+fn immutable_live_bar_decoding_keeps_traded_no_trade_missing_and_revision_contracts() {
+    let mut aggregator = s1();
+    aggregator
+        .push(&synthetic(70_000, 5, OPEN_NS), OPEN_NS)
+        .unwrap();
+    for second in 1..=2 {
+        aggregator
+            .heartbeat(OPEN_NS + second * NS, OPEN_NS + second * NS)
+            .unwrap();
+    }
+    let mut events = aggregator.close_until(OPEN_NS + 2 * NS).unwrap();
+    events.extend(aggregator.close_until(OPEN_NS + 3 * NS).unwrap());
+    events.extend(
+        aggregator
+            .push(
+                &synthetic(70_010, 2, OPEN_NS + 100),
+                OPEN_NS + 2 * NS + NS / 2,
+            )
+            .unwrap(),
+    );
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| match event {
+                BarEvent::Finalized(bar) | BarEvent::Revised(bar) => bar.status(),
+                _ => panic!("emitted bar"),
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            BarStatus::Traded,
+            BarStatus::NoTrade,
+            BarStatus::Missing,
+            BarStatus::Traded
+        ]
+    );
+    for event in events {
+        let bar = match event {
+            BarEvent::Finalized(bar) | BarEvent::Revised(bar) => *bar,
+            _ => panic!("emitted bar"),
+        };
+        let decoded: LiveBar = serde_json::from_slice(&serde_json::to_vec(&bar).unwrap()).unwrap();
+        assert_eq!(decoded, bar);
+        let mut bad = serde_json::to_value(&bar).unwrap();
+        bad["interval_end_ns"] = serde_json::json!(bar.interval_end_ns() + 1);
+        assert!(serde_json::from_value::<LiveBar>(bad).is_err());
+        let mut bad = serde_json::to_value(&bar).unwrap();
+        match bar.status() {
+            BarStatus::Traded => bad["high"]["raw"] = serde_json::json!(1),
+            BarStatus::NoTrade => bad["coverage_gap"] = serde_json::json!(true),
+            BarStatus::Missing => bad["volume"] = serde_json::json!({"raw":0,"scale":0}),
+        }
+        assert!(serde_json::from_value::<LiveBar>(bad).is_err());
+    }
+}
+
+#[test]
+fn checkpointed_tick_aggregation_keeps_forming_late_and_expired_intervals() {
+    for (tf, width, feed_sla) in [
+        (Timeframe::S1, NS, FEED_SLA_NS),
+        (Timeframe::M1, 60 * NS, 60 * NS),
+    ] {
+        let mut original =
+            TickAggregator::new(tf, GRACE_NS, feed_sla, KRX_PRICE_SCALE, rules()).unwrap();
+        original
+            .push(&synthetic(70_000, 10, OPEN_NS + NS / 5), OPEN_NS + NS / 4)
+            .unwrap();
+        let capture = OPEN_NS + NS / 3;
+        let saved = original.checkpoint(capture).unwrap();
+        let saved: AggregationCheckpoint =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut restored = resume_aggregator(&saved, tf, feed_sla, capture);
+        let next = synthetic(70_010, 5, OPEN_NS + width + NS / 5);
+        let now = OPEN_NS + width + NS / 4;
+        assert_eq!(restored.push(&next, now), original.push(&next, now));
+        let saved = original.checkpoint(now).unwrap();
+        restored = resume_aggregator(&saved, tf, feed_sla, now);
+        let late = synthetic(69_990, 3, OPEN_NS + NS / 2);
+        let now = OPEN_NS + width + NS / 2;
+        let expected = original.push(&late, now).unwrap();
+        assert!(
+            expected
+                .iter()
+                .any(|event| matches!(event, BarEvent::Revised(bar) if bar.revision() == 1))
+        );
+        assert_eq!(restored.push(&late, now).unwrap(), expected);
+        let saved = original.checkpoint(now).unwrap();
+        restored = resume_aggregator(&saved, tf, feed_sla, now);
+        let expired = OPEN_NS + width + GRACE_NS + NS;
+        assert_eq!(restored.push(&late, expired), original.push(&late, expired));
+        assert_eq!(
+            restored.checkpoint(expired).unwrap(),
+            original.checkpoint(expired).unwrap()
+        );
+    }
+}
+
+#[test]
+fn checkpointed_coverage_distinguishes_no_trade_missing_and_outage() {
+    for phase in 0..5 {
+        let mut original = s1();
+        if phase > 0 {
+            original
+                .start_session(InstrumentId::new("005930").unwrap(), MarketId::Kr, OPEN_NS)
+                .unwrap();
+        }
+        if phase > 1 {
+            original.heartbeat(OPEN_NS, OPEN_NS).unwrap();
+        }
+        let capture = OPEN_NS + 3 * NS;
+        if phase == 2 {
+            original.heartbeat(OPEN_NS + NS, OPEN_NS + NS).unwrap();
+            let bars = original.close_until(OPEN_NS + NS).unwrap();
+            assert_eq!(statuses(&bars), vec![BarStatus::NoTrade]);
+        }
+        if phase == 3 {
+            let bars = original.close_until(capture).unwrap();
+            assert!(
+                statuses(&bars)
+                    .iter()
+                    .all(|status| *status == BarStatus::Missing)
+            );
+        }
+        if phase == 4 {
+            let bars = original
+                .push(&synthetic(70_000, 10, capture), capture)
+                .unwrap();
+            assert!(
+                bars.iter()
+                    .any(|event| matches!(event, BarEvent::Finalized(bar) if bar.coverage_gap()))
+            );
+        }
+        let saved = original.checkpoint(capture).unwrap();
+        let mut restored = resume_aggregator(&saved, Timeframe::S1, FEED_SLA_NS, capture);
+        assert_eq!(
+            restored.push(&synthetic(70_010, 5, capture + NS / 2), capture + NS / 2),
+            original.push(&synthetic(70_010, 5, capture + NS / 2), capture + NS / 2)
+        );
+        restored.heartbeat(capture + NS, capture + NS).unwrap();
+        original.heartbeat(capture + NS, capture + NS).unwrap();
+        assert_eq!(
+            restored.close_until(capture + NS),
+            original.close_until(capture + NS)
+        );
+        assert_eq!(
+            restored.checkpoint(capture + NS).unwrap(),
+            original.checkpoint(capture + NS).unwrap()
+        );
+    }
+}
+
+#[test]
+fn corrupt_aggregation_checkpoint_cannot_construct_false_coverage_or_a_future_bar() {
+    let mut original = s1();
+    original
+        .push(&synthetic(70_000, 10, OPEN_NS + NS / 5), OPEN_NS + NS / 4)
+        .unwrap();
+    let capture = OPEN_NS + NS + NS / 4;
+    original
+        .push(&synthetic(70_010, 5, OPEN_NS + NS + NS / 5), capture)
+        .unwrap();
+    let saved = original.checkpoint(capture).unwrap();
+    let value = serde_json::to_value(&saved).unwrap();
+    let mut cases = Vec::new();
+    let mut bad = value.clone();
+    bad["current"]["high"]["raw"] = serde_json::json!(1);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["closed"][0]["observed"] = serde_json::json!(false);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["closed"][0]["start_ns"] = serde_json::json!(OPEN_NS + 1);
+    cases.push(bad);
+    let mut bad = value.clone();
+    let row = bad["closed"][0].clone();
+    bad["closed"].as_array_mut().unwrap().push(row);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["ingest_watermark_ns"] = serde_json::json!(capture + NS);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["outages"] = serde_json::json!([[OPEN_NS, capture + NS]]);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["instrument"] = serde_json::json!(["005930", "US"]);
+    cases.push(bad);
+    for value in cases {
+        let bad: AggregationCheckpoint = serde_json::from_value(value).unwrap();
+        assert!(matches!(
+            TickAggregator::restore_checkpoint(
+                &bad,
+                Timeframe::S1,
+                GRACE_NS,
+                FEED_SLA_NS,
+                KRX_PRICE_SCALE,
+                rules(),
+                capture
+            ),
+            Err(ProviderError::InvalidAggregationCheckpoint { .. })
+        ));
+    }
+    assert!(
+        TickAggregator::restore_checkpoint(
+            &saved,
+            Timeframe::M1,
+            GRACE_NS,
+            FEED_SLA_NS,
+            KRX_PRICE_SCALE,
+            rules(),
+            capture
+        )
+        .is_err()
+    );
+    assert!(
+        TickAggregator::restore_checkpoint(
+            &saved,
+            Timeframe::S1,
+            GRACE_NS,
+            FEED_SLA_NS + 1,
+            KRX_PRICE_SCALE,
+            rules(),
+            capture
+        )
+        .is_err()
+    );
+    assert!(
+        TickAggregator::restore_checkpoint(
+            &saved,
+            Timeframe::S1,
+            GRACE_NS,
+            FEED_SLA_NS,
+            KRX_PRICE_SCALE,
+            rules(),
+            capture - 1
+        )
+        .is_err()
+    );
+    assert_eq!(original.checkpoint(capture).unwrap(), saved);
+}
+
+#[test]
+fn a_wrong_market_print_never_binds_or_advances_aggregation() {
+    for initially_bound in [false, true] {
+        let mut original = s1();
+        if initially_bound {
+            original
+                .push(&synthetic(70_000, 10, OPEN_NS), OPEN_NS)
+                .unwrap();
+        }
+        let before = original.checkpoint(OPEN_NS).unwrap();
+        let wrong = Trade::new(
+            InstrumentId::new("005930").unwrap(),
+            MarketId::Us,
+            won(70_010),
+            won(5),
+            OPEN_NS + NS,
+        )
+        .unwrap();
+        assert!(matches!(
+            original.push(&wrong, OPEN_NS + NS),
+            Err(ProviderError::InstrumentMismatch { .. })
+        ));
+        assert_eq!(original.checkpoint(OPEN_NS).unwrap(), before);
+    }
+}
+
+#[test]
+fn aggregation_checkpoint_cannot_promote_unobserved_intervals_to_no_trade() {
+    let mut original = s1();
+    original
+        .start_session(InstrumentId::new("005930").unwrap(), MarketId::Kr, OPEN_NS)
+        .unwrap();
+    original.heartbeat(OPEN_NS, OPEN_NS).unwrap();
+    let capture = OPEN_NS + NS;
+    assert_eq!(
+        statuses(&original.close_until(capture).unwrap()),
+        vec![BarStatus::Missing]
+    );
+    let saved = original.checkpoint(capture).unwrap();
+    let mut bad = serde_json::to_value(&saved).unwrap();
+    bad["closed"][0]["observed"] = serde_json::json!(true);
+    let bad: AggregationCheckpoint = serde_json::from_value(bad).unwrap();
+    assert!(matches!(
+        TickAggregator::restore_checkpoint(
+            &bad,
+            Timeframe::S1,
+            GRACE_NS,
+            FEED_SLA_NS,
+            KRX_PRICE_SCALE,
+            rules(),
+            capture
+        ),
+        Err(ProviderError::InvalidAggregationCheckpoint { .. })
+    ));
+    let restored = resume_aggregator(&saved, Timeframe::S1, FEED_SLA_NS, capture);
+    assert_eq!(restored.checkpoint(capture).unwrap(), saved);
+}
+
+#[test]
+fn aggregation_checkpoint_pins_us_session_and_distinct_price_and_size_units() {
+    let mut us_rules = rules();
+    us_rules.session.market = MarketId::Us;
+    // 09:30 EDT on the fixture date, from the fixture's KST midnight.
+    let open = SESSION_MIDNIGHT_NS + 81_000 * NS;
+    let print = |raw, shares, at| {
+        Trade::new(
+            InstrumentId::new("AAPL").unwrap(),
+            MarketId::Us,
+            Fixed::new(raw, 2).unwrap(),
+            Fixed::new(shares, 0).unwrap(),
+            at,
+        )
+        .unwrap()
+    };
+    let mut original =
+        TickAggregator::new(Timeframe::S1, GRACE_NS, FEED_SLA_NS, 2, us_rules).unwrap();
+    original.push(&print(15_000, 10, open), open).unwrap();
+    original
+        .push(&print(15_010, 5, open + NS), open + NS)
+        .unwrap();
+    let saved = original.checkpoint(open + NS).unwrap();
+    let mut restored = TickAggregator::restore_checkpoint(
+        &saved,
+        Timeframe::S1,
+        GRACE_NS,
+        FEED_SLA_NS,
+        2,
+        us_rules,
+        open + NS,
+    )
+    .unwrap();
+    let late = print(14_990, 3, open + NS / 2);
+    let expected = original.push(&late, open + NS + NS / 2).unwrap();
+    let actual = restored.push(&late, open + NS + NS / 2).unwrap();
+    assert_eq!(actual, expected);
+    let revised = match &actual[0] {
+        BarEvent::Revised(bar) => bar,
+        _ => panic!("revised"),
+    };
+    assert_eq!(revised.volume().unwrap().scale(), 0);
+    assert_eq!(revised.turnover().unwrap().scale(), 2);
+    let mut different = us_rules;
+    different.session.early_close = true;
+    assert!(matches!(
+        TickAggregator::restore_checkpoint(
+            &saved,
+            Timeframe::S1,
+            GRACE_NS,
+            FEED_SLA_NS,
+            2,
+            different,
+            open + NS
+        ),
+        Err(ProviderError::InvalidAggregationCheckpoint { .. })
+    ));
 }
 
 fn finalized(event: &BarEvent) -> &LiveBar {
@@ -572,6 +986,7 @@ fn turnover_on_a_decimal_priced_venue_uses_the_price_scale() {
     let us_rules = SessionRules {
         policy: SessionPolicy::RegularOnly,
         session: SessionContext {
+            hours: None,
             market: MarketId::Us,
             is_trading_day: true,
             early_close: false,

@@ -165,7 +165,8 @@ pub enum Transition {
 /// Internal phase, kept apart from staleness so that going quiet does not erase
 /// what is known about the sequence. Every variant carries its own baseline, so
 /// "healthy but no sequence applied" is not representable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 enum Phase {
     /// No baseline yet.
     Init,
@@ -220,7 +221,163 @@ pub struct SeqTracker {
     clock: Option<i64>,
 }
 
+/// Sequence proof at a capture boundary. Deserialization does not construct
+/// a tracker; [`SeqTracker::restore_checkpoint`] validates the entire state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SequenceCheckpoint {
+    schema: String,
+    captured_at_ns: i64,
+    stale_after_ns: i64,
+    max_buffered: usize,
+    phase: Phase,
+    buffer: Vec<u64>,
+    snapshot_rev: Option<u64>,
+    last_event_ns: Option<i64>,
+    watch_since_ns: Option<i64>,
+    stale_since_ns: Option<i64>,
+    healthy_intervals: u64,
+    clock: Option<i64>,
+}
+
+impl SequenceCheckpoint {
+    /// Receipt boundary used when this proof was captured.
+    pub const fn captured_at_ns(&self) -> i64 {
+        self.captured_at_ns
+    }
+
+    fn validate(&self) -> Result<(), FeedError> {
+        let invalid = |why: &str| FeedError::SequenceCheckpointCorrupt(why.into());
+        if self.schema != "feed_sequence.v1"
+            || self.captured_at_ns < 0
+            || self.stale_after_ns <= 0
+            || self.max_buffered == 0
+            || self.buffer.len() > self.max_buffered
+            || self.buffer.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(invalid(
+                "invalid schema, configuration or buffered sequence",
+            ));
+        }
+        let stamps = [self.last_event_ns, self.watch_since_ns, self.stale_since_ns];
+        if self
+            .clock
+            .is_some_and(|clock| clock < 0 || clock > self.captured_at_ns)
+            || stamps
+                .into_iter()
+                .flatten()
+                .any(|at| at < 0 || self.clock.is_none_or(|clock| at > clock))
+            || self.clock.is_some() != self.watch_since_ns.is_some()
+            || self
+                .last_event_ns
+                .is_some_and(|event| self.watch_since_ns.is_none_or(|watch| event < watch))
+        {
+            return Err(invalid("invalid clock or activity memory"));
+        }
+        if let Some(stale) = self.stale_since_ns {
+            let deadline = self
+                .last_event_ns
+                .or(self.watch_since_ns)
+                .and_then(|reference| reference.checked_add(self.stale_after_ns));
+            if deadline != Some(stale) || self.healthy_intervals != 0 {
+                return Err(invalid("stale proof differs from silence deadline"));
+            }
+        }
+        if !matches!(self.phase, Phase::Init) && self.last_event_ns.is_none() {
+            return Err(invalid("sequence phase lacks an actual activity"));
+        }
+        if !matches!(self.phase, Phase::Healthy { .. }) && self.healthy_intervals != 0 {
+            return Err(invalid("nonhealthy phase has a clean run"));
+        }
+        match self.phase {
+            Phase::Init
+                if self.snapshot_rev.is_some()
+                    || self.last_event_ns.is_some()
+                    || !self.buffer.is_empty() =>
+            {
+                Err(invalid("initial phase has sequence proof"))
+            }
+            Phase::Healthy { last_seq }
+                if !self.buffer.is_empty() || self.healthy_intervals > last_seq =>
+            {
+                Err(invalid(
+                    "healthy phase has buffered deltas or impossible clean count",
+                ))
+            }
+            Phase::Gap {
+                baseline,
+                expected,
+                received,
+            } if baseline.checked_add(1) != Some(expected)
+                || received <= expected
+                || self.buffer.iter().any(|seq| *seq <= baseline) =>
+            {
+                Err(invalid("invalid gap proof"))
+            }
+            Phase::Conflicted {
+                last,
+                received,
+                count,
+            } if received >= last || count == 0 => Err(invalid("invalid backward-sequence proof")),
+            Phase::Resync { snapshot_rev, .. } if snapshot_rev != self.snapshot_rev => {
+                Err(invalid("resync revision differs from snapshot proof"))
+            }
+            // NoSeq retains its baseline and buffer: absence of numbering
+            // cannot erase the gap that preceded it.
+            _ => Ok(()),
+        }
+    }
+}
+
 impl SeqTracker {
+    /// Captures without treating capture time as feed activity.
+    pub fn checkpoint(&self, captured_at_ns: i64) -> Result<SequenceCheckpoint, FeedError> {
+        let saved = SequenceCheckpoint {
+            schema: "feed_sequence.v1".into(),
+            captured_at_ns,
+            stale_after_ns: self.stale_after_ns,
+            max_buffered: self.max_buffered,
+            phase: self.phase,
+            buffer: self.buffer.iter().copied().collect(),
+            snapshot_rev: self.snapshot_rev,
+            last_event_ns: self.last_event_ns,
+            watch_since_ns: self.watch_since_ns,
+            stale_since_ns: self.stale_since_ns,
+            healthy_intervals: self.healthy_intervals,
+            clock: self.clock,
+        };
+        saved.validate()?;
+        Ok(saved)
+    }
+
+    /// Builds a tracker only under the caller's active configuration. The next
+    /// real event/tick judges silence; restoring is not a successful delta.
+    pub fn restore_checkpoint(
+        saved: &SequenceCheckpoint,
+        stale_after_ns: i64,
+        max_buffered: usize,
+        now_ns: i64,
+    ) -> Result<Self, FeedError> {
+        let mut restored = Self::new(stale_after_ns, max_buffered)?;
+        saved.validate()?;
+        if saved.stale_after_ns != stale_after_ns
+            || saved.max_buffered != max_buffered
+            || now_ns < saved.captured_at_ns
+        {
+            return Err(FeedError::SequenceCheckpointCorrupt(
+                "configuration or capture boundary differs".into(),
+            ));
+        }
+        restored.phase = saved.phase;
+        restored.buffer = saved.buffer.iter().copied().collect();
+        restored.snapshot_rev = saved.snapshot_rev;
+        restored.last_event_ns = saved.last_event_ns;
+        restored.watch_since_ns = saved.watch_since_ns;
+        restored.stale_since_ns = saved.stale_since_ns;
+        restored.healthy_intervals = saved.healthy_intervals;
+        restored.clock = saved.clock;
+        Ok(restored)
+    }
     /// Builds a tracker that calls the feed stale after `stale_after_ns` of
     /// silence and holds at most `max_buffered` out-of-order deltas
     /// ([`MAX_BUFFERED_DELTAS`] is the usual value).
@@ -257,6 +414,11 @@ impl SeqTracker {
     /// Cap on out-of-order deltas held while a gap is open.
     pub const fn max_buffered(&self) -> usize {
         self.max_buffered
+    }
+
+    /// Latest real tracker event/tick, used to validate a containing checkpoint.
+    pub const fn clock_ns(&self) -> Option<i64> {
+        self.clock
     }
 
     /// Current state. Staleness overlays the sequence phase and carries it, so

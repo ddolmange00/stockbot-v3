@@ -104,6 +104,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     let (bot_data, bot_files) = bot::read(store.runtime_config(), &names, inst, now_us)?;
     let (name, name_reason) = overview::dictionary_name(&names, inst);
     let (rel, rel_reason, atlas_files) = related(&store.atlas(), inst);
+    let mut assessment_files = Vec::new();
 
     let (header, lead, recent, analysis_blank) = match &stored {
         Stored::Loaded(map) => {
@@ -116,7 +117,22 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
                     .unwrap_or(Value::Null)
             };
             let snapshot = doc.block("market_snapshot", "price_bars");
-            let disclosures = overview::disclosure_items_joined(&doc, inst, &name, Some(&semantic));
+            let extras = crate::surface_http::refdata::instrument_extras(
+                store.instrument().root(),
+                inst,
+                map.get("analysis_id").and_then(Value::as_str),
+                true,
+            );
+            if extras.horizon["filing_surface"].is_object() {
+                assessment_files.extend(extras.files.iter().cloned());
+            }
+            let disclosures = overview::disclosure_items_assessed(
+                &doc,
+                inst,
+                &name,
+                Some(&semantic),
+                &extras.horizon,
+            );
             let news = overview::news_items_joined(&doc, inst, &name, Some(&semantic));
             let lead = disclosures
                 .iter()
@@ -201,6 +217,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     files.extend(chart_files);
     files.extend(bot_files);
     files.extend(atlas_files);
+    files.extend(assessment_files);
     files.extend(semantic.files(&[&semantic.disclosures, &semantic.news]));
     Ok((
         json!({

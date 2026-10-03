@@ -280,7 +280,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use stock_data::calendar::session::KR_SESSION_COMPLETE;
 use stock_data::calendar::{
     MarketCalendar, SessionState, local_datetime, local_minute, market_tz, trading_days_between,
 };
@@ -1748,7 +1747,7 @@ impl ManageRuntime {
                     &mut lot,
                     Cause::ProtectionDeadline,
                     &what,
-                    |work, lot| clock_step(work, lot, gates, session, now),
+                    |work, lot| clock_step(work, lot, gates, session, now, calendar),
                 );
                 work.put(lot);
                 result?;
@@ -1803,10 +1802,12 @@ impl ManageRuntime {
     /// protective sell registered as `REDUCE`. An expired or already handled
     /// command changes nothing; a held one is judged again on the next call.
     /// A command the lot's books refuse freezes the lot, and the call answers.
+    #[allow(clippy::too_many_arguments)]
     pub fn on_protect(
         &mut self,
         request: &ProtectRequest,
         session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
         gates: &ManageGates,
         seq: &mut u64,
         at: Pit4,
@@ -1825,7 +1826,8 @@ impl ManageRuntime {
             let mut lot = work.take(&request.position_id)?;
             let cause = protect_cause(request, &lot);
             let result = contained(work, &mut lot, cause, &what, |work, lot| {
-                protect_step(work, lot, request, session, gates, at)
+                same_market(calendar, lot.market())?;
+                protect_step(work, lot, request, session, gates, at, calendar)
             });
             work.put(lot);
             result
@@ -2058,14 +2060,22 @@ fn manage_window(market: MarketId, session: Option<SessionState>) -> bool {
 }
 
 /// Whether an order can match: KR continuous matching and the closing auction
-/// until it ends at 15:30 (`KR_SESSION_COMPLETE`) — between 15:30 and 15:40
-/// the manage window is open but nothing matches — and US `REGULAR`.
-fn matching_window(market: MarketId, session: Option<SessionState>, now_ns: i64) -> bool {
+/// until its dated completion — the remaining close-auction manage window
+/// does not match orders — and US `REGULAR`.
+fn matching_window(
+    market: MarketId,
+    session: Option<SessionState>,
+    now_ns: i64,
+    calendar: &dyn MarketCalendar,
+) -> bool {
     match (market, session) {
         (MarketId::Kr, Some(SessionState::Regular))
         | (MarketId::Us, Some(SessionState::Regular)) => true,
         (MarketId::Kr, Some(SessionState::CloseAuction)) => {
-            local_minute(now_ns, market_tz(market)) < KR_SESSION_COMPLETE
+            let date = local_datetime(now_ns, market_tz(market)).date_naive();
+            calendar
+                .session_hours(date)
+                .is_ok_and(|hours| local_minute(now_ns, market_tz(market)) < hours.session_complete)
         }
         _ => false,
     }
@@ -2330,10 +2340,11 @@ impl Judge {
         lot: &ManagedLot,
         session: Option<SessionState>,
         now_ns: i64,
+        calendar: &dyn MarketCalendar,
     ) -> Judge {
         Judge {
             session_ok: manage_window(lot.market(), session),
-            matching_ok: matching_window(lot.market(), session, now_ns),
+            matching_ok: matching_window(lot.market(), session, now_ns, calendar),
             halted: session == Some(SessionState::Halted),
             draining: gates.draining,
             instrument: account
@@ -2979,9 +2990,10 @@ fn clock_step(
     gates: &ManageGates,
     session: Option<SessionState>,
     now: i64,
+    calendar: &dyn MarketCalendar,
 ) -> Result<(), ManageError> {
     let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now);
+    let judge = Judge::new(gates, account, lot, session, now, calendar);
     fallback(work, lot, &judge, account, now)
 }
 
@@ -4218,7 +4230,7 @@ fn bar_step(
     lot.memory.last_bar_end_ns = Some(end);
     let now = input.at.decision_at_ns();
     let account = gates_of(input.gates, lot)?;
-    let judge = Judge::new(input.gates, account, lot, view.session, now);
+    let judge = Judge::new(input.gates, account, lot, view.session, now, input.calendar);
     if lot.memory.contradicted {
         hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
         return Ok(());
@@ -4418,7 +4430,7 @@ fn mark_step(
     }
     let now = at.decision_at_ns();
     let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, mark.session, now);
+    let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
     if lot.memory.contradicted {
         hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
         return Ok(());
@@ -4591,6 +4603,7 @@ fn protect_cause(request: &ProtectRequest, lot: &ManagedLot) -> Cause {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn protect_step(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -4598,6 +4611,7 @@ fn protect_step(
     session: Option<SessionState>,
     gates: &ManageGates,
     at: Pit4,
+    calendar: &dyn MarketCalendar,
 ) -> Result<(), ManageError> {
     let now = at.decision_at_ns();
     if now > request.expires_at_ns
@@ -4610,7 +4624,7 @@ fn protect_step(
         return Ok(());
     }
     let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, session, now);
+    let judge = Judge::new(gates, account, lot, session, now, calendar);
     let cause = protect_cause(request, lot);
     let full = cause == Cause::HumanProtect;
     if lot.memory.contradicted {
@@ -4736,10 +4750,51 @@ mod tests {
         assert!(!manage_window(MarketId::Kr, None), "an unknown session");
     }
 
+    #[test]
+    fn dated_late_closing_auction_remains_matchable_until_its_actual_completion() {
+        use stock_data::calendar::{LocalMinute, SessionHours, TradingDaySet};
+        let date = NaiveDate::from_ymd_opt(2026, 9, 21).unwrap();
+        let mut hours = SessionHours::standard(MarketId::Kr, false);
+        hours.close_auction = LocalMinute::new(16, 20).unwrap();
+        hours.session_complete = LocalMinute::new(16, 30).unwrap();
+        hours.after_hours = LocalMinute::new(16, 40).unwrap();
+        let calendar = TradingDaySet::kr(BTreeSet::from([date]), (date, date), "fixture")
+            .unwrap()
+            .with_session_hours(BTreeMap::from([(date, hours)]))
+            .unwrap();
+        let ns = |hms| {
+            chrono::DateTime::parse_from_rfc3339(&format!("2026-09-21T{hms}+09:00"))
+                .unwrap()
+                .timestamp_nanos_opt()
+                .unwrap()
+        };
+        assert!(matching_window(
+            MarketId::Kr,
+            Some(SessionState::CloseAuction),
+            ns("16:29:59"),
+            &calendar
+        ));
+        assert!(!matching_window(
+            MarketId::Kr,
+            Some(SessionState::CloseAuction),
+            ns("16:30:00"),
+            &calendar
+        ));
+    }
+
     /// KR orders match through the closing auction until 15:30; the manage
     /// window runs to 15:40. US: the regular session.
     #[test]
     fn matching_ends_with_the_kr_closing_auction() {
+        let date = NaiveDate::from_ymd_opt(2026, 9, 21).unwrap();
+        let calendar = stock_data::calendar::TradingDaySet::kr(
+            BTreeSet::from([date]),
+            (date, date),
+            "fixture",
+        )
+        .unwrap();
+        let matching_window =
+            |market, session, now| super::matching_window(market, session, now, &calendar);
         let kst = |hms: &str| {
             chrono::DateTime::parse_from_rfc3339(&format!("2026-09-21T{hms}+09:00"))
                 .expect("instant")

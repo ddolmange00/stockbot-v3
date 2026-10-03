@@ -1,0 +1,4811 @@
+{
+  "analysis_document": {
+    "analysis_id": "analysis-dimension-fixture",
+    "business_facts": [],
+    "consensus": null,
+    "credit_balance": null,
+    "derived_metrics": null,
+    "disclosures": [],
+    "evidence": {
+      "evidence_set_id": "fixture-evidence",
+      "market": "US",
+      "pit_cutoff": "2026-08-12T13:11:00Z",
+      "schema_version": "instrument_evidence.v1",
+      "sections": [
+        {
+          "as_of": "2026-05-02T00:00:00Z",
+          "health": "LIVE",
+          "member_revisions": [
+            "component-v2"
+          ],
+          "revision": "snapshot-v2",
+          "section": "us_research",
+          "source": "fixture"
+        }
+      ],
+      "symbol": "FIX"
+    },
+    "financial_periods": [],
+    "governance": null,
+    "identity": {
+      "address": null,
+      "ceo_name": null,
+      "corp_class": null,
+      "corp_code": null,
+      "established_date": null,
+      "fiscal_month": null,
+      "homepage_url": null,
+      "industry": null,
+      "industry_code": null,
+      "ir_url": null,
+      "market": "US",
+      "market_cap_krw": null,
+      "market_cap_usd": null,
+      "name": "fixture",
+      "sector": null,
+      "symbol": "FIX"
+    },
+    "institutional_ownership": null,
+    "investor_flow": null,
+    "market_snapshot": null,
+    "missing_capabilities": [],
+    "news": [],
+    "piotroski": null,
+    "pit_cutoff": "2026-08-12T13:11:00Z",
+    "revision": "fixture-v2",
+    "schema_version": "company_analysis.v1",
+    "short_flow": null,
+    "short_interest": null,
+    "supply_snapshot": null,
+    "technicals": null,
+    "upcoming_earnings": null,
+    "us_research": {
+      "components": [
+        {
+          "as_of": "2026-05-02T00:00:00Z",
+          "blank_reason": null,
+          "cadence": "quarterly",
+          "coverage": null,
+          "health": "LIVE",
+          "key": "segment_facts",
+          "label": "fixture dimensions",
+          "records": [
+            {
+              "kind": "XBRL_DIMENSION_FACT",
+              "metrics": [
+                {
+                  "key": "concept",
+                  "label": "XBRL 계정",
+                  "value": "us-gaap:Revenue"
+                },
+                {
+                  "key": "axis",
+                  "label": "구분 축",
+                  "value": "test:GeographyAxis, test:ProductAxis"
+                },
+                {
+                  "key": "period_start",
+                  "label": "기간 시작",
+                  "value": "2026-01-01"
+                },
+                {
+                  "key": "value",
+                  "label": "보고 값",
+                  "unit": "USD",
+                  "value": 120.0
+                },
+                {
+                  "key": "form",
+                  "label": "양식",
+                  "value": "10-Q"
+                }
+              ],
+              "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+              "period": "2026-03-31",
+              "record_id": "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5",
+              "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+              "title": "country:US / test:WidgetMember",
+              "xbrl_evidence": {
+                "accepted_at": "2026-05-01T12:00:00+00:00",
+                "accession_number": "0000000001-26-000001",
+                "concept": "us-gaap:Revenue",
+                "context_id": "C1",
+                "decimals": null,
+                "decoded_value": 120.0,
+                "dimensions": [
+                  {
+                    "axis": "test:GeographyAxis",
+                    "member": "country:US"
+                  },
+                  {
+                    "axis": "test:ProductAxis",
+                    "member": "test:WidgetMember"
+                  }
+                ],
+                "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+                "document_sha256": "e1a335262199443e6f8fb46d60309b7d6856b10125dc44ed34f1eabdfa80e0d1",
+                "entity_identifier": "0000000001",
+                "entity_scheme": "http://www.sec.gov/CIK",
+                "exclusion_reason": null,
+                "extractor_revision": "sec-dimension.v2.units_and_context",
+                "fact_id": "current",
+                "format": null,
+                "locator": "line:10|column:24",
+                "period_end": "2026-03-31",
+                "period_kind": "DURATION",
+                "period_start": "2026-01-01",
+                "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+                "qname_resolution": {
+                  "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                  "bindings": {
+                    "country": "urn:fixture:country",
+                    "test": "urn:fixture:products",
+                    "us-gaap": "urn:fixture:gaap"
+                  },
+                  "concept": "{urn:fixture:gaap}Revenue",
+                  "dimensions": [
+                    {
+                      "axis": "{urn:fixture:products}GeographyAxis",
+                      "member": "{urn:fixture:country}US"
+                    },
+                    {
+                      "axis": "{urn:fixture:products}ProductAxis",
+                      "member": "{urn:fixture:products}WidgetMember"
+                    }
+                  ],
+                  "schema": "xbrl_source_qnames.v1"
+                },
+                "raw_text": "120",
+                "scale": "0",
+                "schema": "xbrl_dimension_evidence.v1",
+                "sign": "",
+                "unit_measures": [
+                  "{http://www.xbrl.org/2003/iso4217}USD"
+                ],
+                "unit_ref": "currency",
+                "value_status": "OBSERVED"
+              }
+            },
+            {
+              "kind": "XBRL_DIMENSION_FACT",
+              "metrics": [
+                {
+                  "key": "concept",
+                  "label": "XBRL 계정",
+                  "value": "us-gaap:Revenue"
+                },
+                {
+                  "key": "axis",
+                  "label": "구분 축",
+                  "value": "test:GeographyAxis, test:ProductAxis"
+                },
+                {
+                  "key": "period_start",
+                  "label": "기간 시작",
+                  "value": "2025-01-01"
+                },
+                {
+                  "key": "value",
+                  "label": "보고 값",
+                  "unit": "USD",
+                  "value": 100.0
+                },
+                {
+                  "key": "form",
+                  "label": "양식",
+                  "value": "10-Q"
+                }
+              ],
+              "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+              "period": "2025-03-31",
+              "record_id": "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423",
+              "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+              "title": "country:US / test:WidgetMember",
+              "xbrl_evidence": {
+                "accepted_at": "2026-05-01T12:00:00+00:00",
+                "accession_number": "0000000001-26-000001",
+                "concept": "us-gaap:Revenue",
+                "context_id": "C2",
+                "decimals": null,
+                "decoded_value": 100.0,
+                "dimensions": [
+                  {
+                    "axis": "test:GeographyAxis",
+                    "member": "country:US"
+                  },
+                  {
+                    "axis": "test:ProductAxis",
+                    "member": "test:WidgetMember"
+                  }
+                ],
+                "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+                "document_sha256": "e1a335262199443e6f8fb46d60309b7d6856b10125dc44ed34f1eabdfa80e0d1",
+                "entity_identifier": "0000000001",
+                "entity_scheme": "http://www.sec.gov/CIK",
+                "exclusion_reason": null,
+                "extractor_revision": "sec-dimension.v2.units_and_context",
+                "fact_id": "prior",
+                "format": null,
+                "locator": "line:15|column:24",
+                "period_end": "2025-03-31",
+                "period_kind": "DURATION",
+                "period_start": "2025-01-01",
+                "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+                "qname_resolution": {
+                  "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                  "bindings": {
+                    "country": "urn:fixture:country",
+                    "test": "urn:fixture:products",
+                    "us-gaap": "urn:fixture:gaap"
+                  },
+                  "concept": "{urn:fixture:gaap}Revenue",
+                  "dimensions": [
+                    {
+                      "axis": "{urn:fixture:products}GeographyAxis",
+                      "member": "{urn:fixture:country}US"
+                    },
+                    {
+                      "axis": "{urn:fixture:products}ProductAxis",
+                      "member": "{urn:fixture:products}WidgetMember"
+                    }
+                  ],
+                  "schema": "xbrl_source_qnames.v1"
+                },
+                "raw_text": "100",
+                "scale": "0",
+                "schema": "xbrl_dimension_evidence.v1",
+                "sign": "",
+                "unit_measures": [
+                  "{http://www.xbrl.org/2003/iso4217}USD"
+                ],
+                "unit_ref": "currency",
+                "value_status": "OBSERVED"
+              }
+            }
+          ],
+          "revision": "component-v2",
+          "source": "SEC inline XBRL"
+        }
+      ],
+      "observed_at": "2026-05-02T00:00:00Z",
+      "source_revision": "snapshot-v2"
+    },
+    "valuation": null
+  },
+  "comparison": {
+    "authority": "EXPLANATION_ONLY",
+    "coverage": {
+      "comparable_domains": 1,
+      "comparison_domains": 1,
+      "component_document_processing_coverage": null,
+      "excluded_records": 0,
+      "source_records": 2
+    },
+    "dispositions": [
+      {
+        "reason": null,
+        "record_id": "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5",
+        "record_sha256": "9a57ed2f7e960f0d5e36478c2999c3120fde8230617b15f8b02af8f38390f2af",
+        "status": "RETAINED_COMPARISON_DOMAIN"
+      },
+      {
+        "reason": null,
+        "record_id": "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423",
+        "record_sha256": "8b8683a8cab5e9740a848df69201aabbe2b91a2f27e0f4c9d386fbf00170c779",
+        "status": "RETAINED_COMPARISON_DOMAIN"
+      }
+    ],
+    "limits": [
+      "자료는 원 분석에 보존된 사업 구성 값입니다. 전체/최신 기업 노출 커버리지가 아닙니다.",
+      "지역 매출·보고 통화는 원가/결제 통화·환헤지·최종 고객 수요·기업 순효과의 증명이 아닙니다.",
+      "SEC 접수 시각은 원자료의 시스템 수신/당시 가용 시각 영수증이 아닙니다.",
+      "다른 사업/기간/단위/차원을 합산해 비중·사업모델 비교군·전략 자격을 만들지 않습니다."
+    ],
+    "reason": null,
+    "rows": [
+      {
+        "change": 20.0,
+        "comparison": "YOY_SAME_CALENDAR_BOUNDARIES_LEAP_DAY_CLAMP",
+        "current_interval": [
+          "2026-01-01",
+          "2026-03-31"
+        ],
+        "current_record_ids": [
+          "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5"
+        ],
+        "current_value": 120.0,
+        "domain": {
+          "calendar_boundaries": [
+            "01-01",
+            "03-31"
+          ],
+          "concept": "{urn:fixture:gaap}Revenue",
+          "dimensions": [
+            {
+              "axis": "{urn:fixture:products}GeographyAxis",
+              "member": "{urn:fixture:country}US"
+            },
+            {
+              "axis": "{urn:fixture:products}ProductAxis",
+              "member": "{urn:fixture:products}WidgetMember"
+            }
+          ],
+          "entity_identifier": "1",
+          "entity_scheme": "http://www.sec.gov/CIK",
+          "period_kind": "DURATION",
+          "unit_measures": [
+            "{http://www.xbrl.org/2003/iso4217}USD"
+          ]
+        },
+        "prior_interval": [
+          "2025-01-01",
+          "2025-03-31"
+        ],
+        "prior_record_ids": [
+          "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423"
+        ],
+        "prior_value": 100.0,
+        "reason": null,
+        "selection": "LATEST_RETAINED_PERIOD_PER_EXACT_DOMAIN_NOT_COMPANY_LATEST",
+        "status": "COMPARABLE_REPORTED_VALUES",
+        "yoy_blank_reason": null,
+        "yoy_pct": 20.0
+      }
+    ],
+    "rule_version": "business-dimensions.v1.exact_yoy",
+    "schema": "company_business_comparison.v1",
+    "source_input_sha256": "8d2ae3fe9a72216c48a8b89d78b2351af5a49ec8f8b5ffa50a99481c0e3ce75f",
+    "source_inputs": {
+      "analysis_document_sha256": "8334e7314934c7919a01268096c2f2d54b722b7bffd1125ac4fe5e034aad0fe8",
+      "analysis_id": "analysis-dimension-fixture",
+      "analysis_revision": "fixture-v2",
+      "component": {
+        "as_of": "2026-05-02T00:00:00Z",
+        "blank_reason": null,
+        "cadence": "quarterly",
+        "coverage": null,
+        "health": "LIVE",
+        "key": "segment_facts",
+        "label": "fixture dimensions",
+        "records": [
+          {
+            "kind": "XBRL_DIMENSION_FACT",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:Revenue"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "test:GeographyAxis, test:ProductAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2026-01-01"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "unit": "USD",
+                "value": 120.0
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "period": "2026-03-31",
+            "record_id": "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+            "title": "country:US / test:WidgetMember",
+            "xbrl_evidence": {
+              "accepted_at": "2026-05-01T12:00:00+00:00",
+              "accession_number": "0000000001-26-000001",
+              "concept": "us-gaap:Revenue",
+              "context_id": "C1",
+              "decimals": null,
+              "decoded_value": 120.0,
+              "dimensions": [
+                {
+                  "axis": "test:GeographyAxis",
+                  "member": "country:US"
+                },
+                {
+                  "axis": "test:ProductAxis",
+                  "member": "test:WidgetMember"
+                }
+              ],
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "e1a335262199443e6f8fb46d60309b7d6856b10125dc44ed34f1eabdfa80e0d1",
+              "entity_identifier": "0000000001",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "exclusion_reason": null,
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "fact_id": "current",
+              "format": null,
+              "locator": "line:10|column:24",
+              "period_end": "2026-03-31",
+              "period_kind": "DURATION",
+              "period_start": "2026-01-01",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "qname_resolution": {
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "country": "urn:fixture:country",
+                  "test": "urn:fixture:products",
+                  "us-gaap": "urn:fixture:gaap"
+                },
+                "concept": "{urn:fixture:gaap}Revenue",
+                "dimensions": [
+                  {
+                    "axis": "{urn:fixture:products}GeographyAxis",
+                    "member": "{urn:fixture:country}US"
+                  },
+                  {
+                    "axis": "{urn:fixture:products}ProductAxis",
+                    "member": "{urn:fixture:products}WidgetMember"
+                  }
+                ],
+                "schema": "xbrl_source_qnames.v1"
+              },
+              "raw_text": "120",
+              "scale": "0",
+              "schema": "xbrl_dimension_evidence.v1",
+              "sign": "",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "unit_ref": "currency",
+              "value_status": "OBSERVED"
+            }
+          },
+          {
+            "kind": "XBRL_DIMENSION_FACT",
+            "metrics": [
+              {
+                "key": "concept",
+                "label": "XBRL 계정",
+                "value": "us-gaap:Revenue"
+              },
+              {
+                "key": "axis",
+                "label": "구분 축",
+                "value": "test:GeographyAxis, test:ProductAxis"
+              },
+              {
+                "key": "period_start",
+                "label": "기간 시작",
+                "value": "2025-01-01"
+              },
+              {
+                "key": "value",
+                "label": "보고 값",
+                "unit": "USD",
+                "value": 100.0
+              },
+              {
+                "key": "form",
+                "label": "양식",
+                "value": "10-Q"
+              }
+            ],
+            "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+            "period": "2025-03-31",
+            "record_id": "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423",
+            "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+            "title": "country:US / test:WidgetMember",
+            "xbrl_evidence": {
+              "accepted_at": "2026-05-01T12:00:00+00:00",
+              "accession_number": "0000000001-26-000001",
+              "concept": "us-gaap:Revenue",
+              "context_id": "C2",
+              "decimals": null,
+              "decoded_value": 100.0,
+              "dimensions": [
+                {
+                  "axis": "test:GeographyAxis",
+                  "member": "country:US"
+                },
+                {
+                  "axis": "test:ProductAxis",
+                  "member": "test:WidgetMember"
+                }
+              ],
+              "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+              "document_sha256": "e1a335262199443e6f8fb46d60309b7d6856b10125dc44ed34f1eabdfa80e0d1",
+              "entity_identifier": "0000000001",
+              "entity_scheme": "http://www.sec.gov/CIK",
+              "exclusion_reason": null,
+              "extractor_revision": "sec-dimension.v2.units_and_context",
+              "fact_id": "prior",
+              "format": null,
+              "locator": "line:15|column:24",
+              "period_end": "2025-03-31",
+              "period_kind": "DURATION",
+              "period_start": "2025-01-01",
+              "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+              "qname_resolution": {
+                "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                "bindings": {
+                  "country": "urn:fixture:country",
+                  "test": "urn:fixture:products",
+                  "us-gaap": "urn:fixture:gaap"
+                },
+                "concept": "{urn:fixture:gaap}Revenue",
+                "dimensions": [
+                  {
+                    "axis": "{urn:fixture:products}GeographyAxis",
+                    "member": "{urn:fixture:country}US"
+                  },
+                  {
+                    "axis": "{urn:fixture:products}ProductAxis",
+                    "member": "{urn:fixture:products}WidgetMember"
+                  }
+                ],
+                "schema": "xbrl_source_qnames.v1"
+              },
+              "raw_text": "100",
+              "scale": "0",
+              "schema": "xbrl_dimension_evidence.v1",
+              "sign": "",
+              "unit_measures": [
+                "{http://www.xbrl.org/2003/iso4217}USD"
+              ],
+              "unit_ref": "currency",
+              "value_status": "OBSERVED"
+            }
+          }
+        ],
+        "revision": "component-v2",
+        "source": "SEC inline XBRL"
+      },
+      "evidence_set_id": "fixture-evidence",
+      "pit_cutoff": "2026-08-12T13:11:00Z",
+      "snapshot": {
+        "observed_at": "2026-05-02T00:00:00Z",
+        "source_revision": "snapshot-v2"
+      },
+      "subject": {
+        "address": null,
+        "ceo_name": null,
+        "corp_class": null,
+        "corp_code": null,
+        "established_date": null,
+        "fiscal_month": null,
+        "homepage_url": null,
+        "industry": null,
+        "industry_code": null,
+        "ir_url": null,
+        "market": "US",
+        "market_cap_krw": null,
+        "market_cap_usd": null,
+        "name": "fixture",
+        "sector": null,
+        "symbol": "FIX"
+      }
+    },
+    "status": "PARTIAL_REPORTED_COMPARISONS",
+    "trade_weight": 0
+  },
+  "inline_document_text": "<html xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\"\n        xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n        xmlns:iso4217=\"http://www.xbrl.org/2003/iso4217\"\n        xmlns:ixt=\"http://www.xbrl.org/inlineXBRL/transformation/2022-02-16\">\n        <body xmlns:us-gaap=\"urn:fixture:gaap\" xmlns:test=\"urn:fixture:products\" xmlns:country=\"urn:fixture:country\"><xbrli:unit id=\"currency\"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit><xbrli:context id=\"C1\">\n        <xbrli:entity><xbrli:identifier scheme=\"http://www.sec.gov/CIK\">0000000001</xbrli:identifier></xbrli:entity>\n        <xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period>\n        <xbrli:scenario><xbrldi:explicitMember dimension=\"test:GeographyAxis\">country:US</xbrldi:explicitMember>\n        <xbrldi:explicitMember dimension=\"test:ProductAxis\">test:WidgetMember</xbrldi:explicitMember></xbrli:scenario>\n        </xbrli:context><ix:nonFraction name=\"us-gaap:Revenue\" contextRef=\"C1\" unitRef=\"currency\" id=\"current\">120</ix:nonFraction><xbrli:context id=\"C2\">\n        <xbrli:entity><xbrli:identifier scheme=\"http://www.sec.gov/CIK\">0000000001</xbrli:identifier></xbrli:entity>\n        <xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-03-31</xbrli:endDate></xbrli:period>\n        <xbrli:scenario><xbrldi:explicitMember dimension=\"test:GeographyAxis\">country:US</xbrldi:explicitMember>\n        <xbrldi:explicitMember dimension=\"test:ProductAxis\">test:WidgetMember</xbrldi:explicitMember></xbrli:scenario>\n        </xbrli:context><ix:nonFraction name=\"us-gaap:Revenue\" contextRef=\"C2\" unitRef=\"currency\" id=\"prior\">100</ix:nonFraction></body></html>",
+  "provenance": "ISOLATED_INLINE_XBRL_PRODUCER_TYPED_COMPANY_NATIVE_PUBLICATION_PIN_MACRO_RESEARCH_WITH_MOCKED_LLM_NOT_OPERATIONAL_OR_ECONOMIC_PROOF",
+  "research_document": {
+    "bear_case": [
+      "경쟁우위의 지속성을 입증할 자료가 없다.",
+      "촉매가 가격에 반영됐을 수 있다."
+    ],
+    "catalysts": [
+      "다음 실적과 계약 이행 공시"
+    ],
+    "cited_finding_ids": [],
+    "conviction": 3,
+    "data_gaps": [
+      "경제적 해자 근거",
+      "시장 기대치 시계열"
+    ],
+    "decision_packet_id": "CDP-6cd3eb8b1936978341ce2e82",
+    "elapsed_sec": 0.03,
+    "eligible_for_live": false,
+    "execution_authority": "RESEARCH_ONLY",
+    "executive_summary": [
+      "공식 수집 지표와 기록된 시장 반응을 대조했다."
+    ],
+    "fact_sheet": {
+      "analysis_lineage": {
+        "analysis_id": "analysis-dimension-fixture",
+        "evidence_set_id": "fixture-evidence",
+        "pit_cutoff": "2026-08-12T13:11:00Z",
+        "revision": "fixture-v2"
+      },
+      "authority": {
+        "may_create_scenario": false,
+        "may_override_risk_gate": false,
+        "may_place_order": false,
+        "mode": "RESEARCH_ONLY"
+      },
+      "business_facts": [],
+      "company_macro_context": {
+        "analysis_id": "analysis-dimension-fixture",
+        "authority": "EXPLANATION_ONLY",
+        "candidate_status": "NOT_EVALUATED_STRATEGY_JOIN_REQUIRED",
+        "company_document_sha256": "8334e7314934c7919a01268096c2f2d54b722b7bffd1125ac4fe5e034aad0fe8",
+        "company_effect_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+        "company_inputs": {
+          "business_comparison": {
+            "authority": "EXPLANATION_ONLY",
+            "coverage": {
+              "comparable_domains": 1,
+              "comparison_domains": 1,
+              "component_document_processing_coverage": null,
+              "excluded_records": 0,
+              "source_records": 2
+            },
+            "dispositions": [
+              {
+                "reason": null,
+                "record_id": "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5",
+                "record_sha256": "9a57ed2f7e960f0d5e36478c2999c3120fde8230617b15f8b02af8f38390f2af",
+                "status": "RETAINED_COMPARISON_DOMAIN"
+              },
+              {
+                "reason": null,
+                "record_id": "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423",
+                "record_sha256": "8b8683a8cab5e9740a848df69201aabbe2b91a2f27e0f4c9d386fbf00170c779",
+                "status": "RETAINED_COMPARISON_DOMAIN"
+              }
+            ],
+            "limits": [
+              "자료는 원 분석에 보존된 사업 구성 값입니다. 전체/최신 기업 노출 커버리지가 아닙니다.",
+              "지역 매출·보고 통화는 원가/결제 통화·환헤지·최종 고객 수요·기업 순효과의 증명이 아닙니다.",
+              "SEC 접수 시각은 원자료의 시스템 수신/당시 가용 시각 영수증이 아닙니다.",
+              "다른 사업/기간/단위/차원을 합산해 비중·사업모델 비교군·전략 자격을 만들지 않습니다."
+            ],
+            "reason": null,
+            "rows": [
+              {
+                "change": 20.0,
+                "comparison": "YOY_SAME_CALENDAR_BOUNDARIES_LEAP_DAY_CLAMP",
+                "current_interval": [
+                  "2026-01-01",
+                  "2026-03-31"
+                ],
+                "current_record_ids": [
+                  "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5"
+                ],
+                "current_value": 120.0,
+                "domain": {
+                  "calendar_boundaries": [
+                    "01-01",
+                    "03-31"
+                  ],
+                  "concept": "{urn:fixture:gaap}Revenue",
+                  "dimensions": [
+                    {
+                      "axis": "{urn:fixture:products}GeographyAxis",
+                      "member": "{urn:fixture:country}US"
+                    },
+                    {
+                      "axis": "{urn:fixture:products}ProductAxis",
+                      "member": "{urn:fixture:products}WidgetMember"
+                    }
+                  ],
+                  "entity_identifier": "1",
+                  "entity_scheme": "http://www.sec.gov/CIK",
+                  "period_kind": "DURATION",
+                  "unit_measures": [
+                    "{http://www.xbrl.org/2003/iso4217}USD"
+                  ]
+                },
+                "prior_interval": [
+                  "2025-01-01",
+                  "2025-03-31"
+                ],
+                "prior_record_ids": [
+                  "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423"
+                ],
+                "prior_value": 100.0,
+                "reason": null,
+                "selection": "LATEST_RETAINED_PERIOD_PER_EXACT_DOMAIN_NOT_COMPANY_LATEST",
+                "status": "COMPARABLE_REPORTED_VALUES",
+                "yoy_blank_reason": null,
+                "yoy_pct": 20.0
+              }
+            ],
+            "rule_version": "business-dimensions.v1.exact_yoy",
+            "schema": "company_business_comparison.v1",
+            "source_input_sha256": "8d2ae3fe9a72216c48a8b89d78b2351af5a49ec8f8b5ffa50a99481c0e3ce75f",
+            "source_inputs": {
+              "analysis_document_sha256": "8334e7314934c7919a01268096c2f2d54b722b7bffd1125ac4fe5e034aad0fe8",
+              "analysis_id": "analysis-dimension-fixture",
+              "analysis_revision": "fixture-v2",
+              "component": {
+                "as_of": "2026-05-02T00:00:00Z",
+                "blank_reason": null,
+                "cadence": "quarterly",
+                "coverage": null,
+                "health": "LIVE",
+                "key": "segment_facts",
+                "label": "fixture dimensions",
+                "records": [
+                  {
+                    "kind": "XBRL_DIMENSION_FACT",
+                    "metrics": [
+                      {
+                        "key": "concept",
+                        "label": "XBRL 계정",
+                        "value": "us-gaap:Revenue"
+                      },
+                      {
+                        "key": "axis",
+                        "label": "구분 축",
+                        "value": "test:GeographyAxis, test:ProductAxis"
+                      },
+                      {
+                        "key": "period_start",
+                        "label": "기간 시작",
+                        "value": "2026-01-01"
+                      },
+                      {
+                        "key": "value",
+                        "label": "보고 값",
+                        "unit": "USD",
+                        "value": 120.0
+                      },
+                      {
+                        "key": "form",
+                        "label": "양식",
+                        "value": "10-Q"
+                      }
+                    ],
+                    "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+                    "period": "2026-03-31",
+                    "record_id": "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5",
+                    "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+                    "title": "country:US / test:WidgetMember",
+                    "xbrl_evidence": {
+                      "accepted_at": "2026-05-01T12:00:00+00:00",
+                      "accession_number": "0000000001-26-000001",
+                      "concept": "us-gaap:Revenue",
+                      "context_id": "C1",
+                      "decimals": null,
+                      "decoded_value": 120.0,
+                      "dimensions": [
+                        {
+                          "axis": "test:GeographyAxis",
+                          "member": "country:US"
+                        },
+                        {
+                          "axis": "test:ProductAxis",
+                          "member": "test:WidgetMember"
+                        }
+                      ],
+                      "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+                      "document_sha256": "e1a335262199443e6f8fb46d60309b7d6856b10125dc44ed34f1eabdfa80e0d1",
+                      "entity_identifier": "0000000001",
+                      "entity_scheme": "http://www.sec.gov/CIK",
+                      "exclusion_reason": null,
+                      "extractor_revision": "sec-dimension.v2.units_and_context",
+                      "fact_id": "current",
+                      "format": null,
+                      "locator": "line:10|column:24",
+                      "period_end": "2026-03-31",
+                      "period_kind": "DURATION",
+                      "period_start": "2026-01-01",
+                      "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+                      "qname_resolution": {
+                        "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                        "bindings": {
+                          "country": "urn:fixture:country",
+                          "test": "urn:fixture:products",
+                          "us-gaap": "urn:fixture:gaap"
+                        },
+                        "concept": "{urn:fixture:gaap}Revenue",
+                        "dimensions": [
+                          {
+                            "axis": "{urn:fixture:products}GeographyAxis",
+                            "member": "{urn:fixture:country}US"
+                          },
+                          {
+                            "axis": "{urn:fixture:products}ProductAxis",
+                            "member": "{urn:fixture:products}WidgetMember"
+                          }
+                        ],
+                        "schema": "xbrl_source_qnames.v1"
+                      },
+                      "raw_text": "120",
+                      "scale": "0",
+                      "schema": "xbrl_dimension_evidence.v1",
+                      "sign": "",
+                      "unit_measures": [
+                        "{http://www.xbrl.org/2003/iso4217}USD"
+                      ],
+                      "unit_ref": "currency",
+                      "value_status": "OBSERVED"
+                    }
+                  },
+                  {
+                    "kind": "XBRL_DIMENSION_FACT",
+                    "metrics": [
+                      {
+                        "key": "concept",
+                        "label": "XBRL 계정",
+                        "value": "us-gaap:Revenue"
+                      },
+                      {
+                        "key": "axis",
+                        "label": "구분 축",
+                        "value": "test:GeographyAxis, test:ProductAxis"
+                      },
+                      {
+                        "key": "period_start",
+                        "label": "기간 시작",
+                        "value": "2025-01-01"
+                      },
+                      {
+                        "key": "value",
+                        "label": "보고 값",
+                        "unit": "USD",
+                        "value": 100.0
+                      },
+                      {
+                        "key": "form",
+                        "label": "양식",
+                        "value": "10-Q"
+                      }
+                    ],
+                    "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+                    "period": "2025-03-31",
+                    "record_id": "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423",
+                    "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+                    "title": "country:US / test:WidgetMember",
+                    "xbrl_evidence": {
+                      "accepted_at": "2026-05-01T12:00:00+00:00",
+                      "accession_number": "0000000001-26-000001",
+                      "concept": "us-gaap:Revenue",
+                      "context_id": "C2",
+                      "decimals": null,
+                      "decoded_value": 100.0,
+                      "dimensions": [
+                        {
+                          "axis": "test:GeographyAxis",
+                          "member": "country:US"
+                        },
+                        {
+                          "axis": "test:ProductAxis",
+                          "member": "test:WidgetMember"
+                        }
+                      ],
+                      "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+                      "document_sha256": "e1a335262199443e6f8fb46d60309b7d6856b10125dc44ed34f1eabdfa80e0d1",
+                      "entity_identifier": "0000000001",
+                      "entity_scheme": "http://www.sec.gov/CIK",
+                      "exclusion_reason": null,
+                      "extractor_revision": "sec-dimension.v2.units_and_context",
+                      "fact_id": "prior",
+                      "format": null,
+                      "locator": "line:15|column:24",
+                      "period_end": "2025-03-31",
+                      "period_kind": "DURATION",
+                      "period_start": "2025-01-01",
+                      "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+                      "qname_resolution": {
+                        "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                        "bindings": {
+                          "country": "urn:fixture:country",
+                          "test": "urn:fixture:products",
+                          "us-gaap": "urn:fixture:gaap"
+                        },
+                        "concept": "{urn:fixture:gaap}Revenue",
+                        "dimensions": [
+                          {
+                            "axis": "{urn:fixture:products}GeographyAxis",
+                            "member": "{urn:fixture:country}US"
+                          },
+                          {
+                            "axis": "{urn:fixture:products}ProductAxis",
+                            "member": "{urn:fixture:products}WidgetMember"
+                          }
+                        ],
+                        "schema": "xbrl_source_qnames.v1"
+                      },
+                      "raw_text": "100",
+                      "scale": "0",
+                      "schema": "xbrl_dimension_evidence.v1",
+                      "sign": "",
+                      "unit_measures": [
+                        "{http://www.xbrl.org/2003/iso4217}USD"
+                      ],
+                      "unit_ref": "currency",
+                      "value_status": "OBSERVED"
+                    }
+                  }
+                ],
+                "revision": "component-v2",
+                "source": "SEC inline XBRL"
+              },
+              "evidence_set_id": "fixture-evidence",
+              "pit_cutoff": "2026-08-12T13:11:00Z",
+              "snapshot": {
+                "observed_at": "2026-05-02T00:00:00Z",
+                "source_revision": "snapshot-v2"
+              },
+              "subject": {
+                "address": null,
+                "ceo_name": null,
+                "corp_class": null,
+                "corp_code": null,
+                "established_date": null,
+                "fiscal_month": null,
+                "homepage_url": null,
+                "industry": null,
+                "industry_code": null,
+                "ir_url": null,
+                "market": "US",
+                "market_cap_krw": null,
+                "market_cap_usd": null,
+                "name": "fixture",
+                "sector": null,
+                "symbol": "FIX"
+              }
+            },
+            "status": "PARTIAL_REPORTED_COMPARISONS",
+            "trade_weight": 0
+          },
+          "business_fact_count": 0,
+          "business_source_path": "/business_facts",
+          "dimension_fact_count": 2,
+          "dimension_source_path": "/us_research/components/segment_facts",
+          "exposure_effect_status": "NOT_EVALUATED_CURRENCY_HEDGE_CUSTOMERS_FINANCING_REQUIRED",
+          "financial_comparison_path": "/company_facts/financial_comparison",
+          "financial_comparison_sha256": "cbe67a066b31a41432904f1b755e01475810c49313dfd24d63e5ad59c5bf1bcc",
+          "financial_comparison_status": "NOT_READY",
+          "price_and_strategy_status": "NOT_EVALUATED_NO_NEW_ELIGIBILITY",
+          "verified_quantity_count": 2
+        },
+        "conditional_paths": [
+          {
+            "basis_event_ids": [
+              "US:BLS:CPI:2026-08-12",
+              "US:BLS:NFP:2026-08-12"
+            ],
+            "favorable_if_confirmed": "기업 수요가 유지되고 실제 자금조달/통화 노출이 맞으면 할인율·조달비용 경로를 검토",
+            "key": "INFLATION_SOFTENING_DEMAND_HELD",
+            "observed_conditions": {
+              "basis_not_expired": true,
+              "inflation_pace_lower": true,
+              "payroll_increased": true,
+              "same_month": true,
+              "yield_direction_proxy_negative": true
+            },
+            "opposite_case": "고용 증가만으로 소비·GDP·기업 주문 유지를 확정할 수 없고 신용 악화·가격 부담이 상쇄할 수 있음",
+            "status": "PARTIAL_SUPPORT",
+            "still_required": [
+              "GDP·소비·주문 구성",
+              "실제 금리·신용·DXY/USDKRW 대조",
+              "기업별 매출/원가 통화·헤지·변동금리/만기·현금흐름·이익 변화",
+              "가격 부담·상대강도·정산 수급·유동성·전략 자격·무효화/만료"
+            ],
+            "title": "물가 압력 완화·수요 유지 조건"
+          },
+          {
+            "basis_event_ids": [
+              "US:BLS:CPI:2026-08-12",
+              "US:BLS:NFP:2026-08-12"
+            ],
+            "favorable_if_confirmed": "조달비용 개선 가능성과 함께 기업 수요/이익 감소를 대조",
+            "key": "INFLATION_SOFTENING_DEMAND_WEAK",
+            "observed_conditions": {
+              "basis_not_expired": true,
+              "inflation_pace_lower": true,
+              "payroll_decreased": false,
+              "same_month": true,
+              "yield_direction_proxy_negative": true
+            },
+            "opposite_case": "공급 정상화·노동공급·CES/CPS 구성/정정이 다른 해석을 만들며 금리 하락을 매수 근거로 단정하지 않음",
+            "status": "CONTRADICTED_INPUTS",
+            "still_required": [
+              "GDP·소비·주문 구성",
+              "실제 금리·신용·DXY/USDKRW 대조",
+              "기업별 매출/원가 통화·헤지·변동금리/만기·현금흐름·이익 변화",
+              "가격 부담·상대강도·정산 수급·유동성·전략 자격·무효화/만료"
+            ],
+            "title": "물가 압력 완화·수요 약화 조건"
+          }
+        ],
+        "coverage": {
+          "excluded_details_omitted": 0,
+          "excluded_details_shown": 0,
+          "excluded_events": 0,
+          "excluded_reason_counts": {},
+          "input_events": 2,
+          "selected_events": 2,
+          "selection": "latest_release_per_kind_no_invalid_latest_fallback"
+        },
+        "evidence_set_id": "fixture-evidence",
+        "excluded_events": [],
+        "factors": [
+          {
+            "condition_validity": "NO_DECLARED_EXPIRY",
+            "economic_reading": {
+              "authority": "EXPLANATION_ONLY",
+              "company_link_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+              "definition": {
+                "calculation": "MOM_PERCENT",
+                "definition_url": "https://www.bls.gov/opub/hom/cpi/concepts.htm",
+                "dimension": "CONSUMER_PRICES",
+                "label": "소비자물가 월간 변화율",
+                "series_id": "CUSR0000SA0",
+                "unit": "%"
+              },
+              "event_id": "US:BLS:CPI:2026-08-12",
+              "hypotheses": [
+                {
+                  "company_checks": [
+                    "기업별 수요·가격전가·수입 원가·통화/헤지 노출",
+                    "현금흐름·변동금리 부채·조달비용",
+                    "최근 실적·가격 부담·상대강도·정산 수급·유동성·실제 전략 조건"
+                  ],
+                  "condition": "물가 상승률 둔화가 구성항목에서 확인되고 성장·고용·소비 수요가 유지될 때 검토",
+                  "market_checks": [
+                    "정책 기대·명목/실질금리·달러 반응을 별도 확인",
+                    "관측 창 완료·교란·이론과 실제 반응의 불일치 대조"
+                  ],
+                  "opposite_case": "수요 악화가 물가를 낮추는 경우에는 기업 이익 감소가 할인율·조달비용 효과를 상쇄할 수 있습니다",
+                  "title": "물가 압력 완화·수요 유지 경로"
+                }
+              ],
+              "limits": [
+                "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+                "현재 공식 시계열의 수집 시점 값이며 최초 발표값·독립 원문 재검증은 아닙니다.",
+                "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+              ],
+              "observation": {
+                "change_from_previous": -0.2,
+                "data_period": "2026-07",
+                "pace": "LOWER",
+                "previous_current_series": 0.4,
+                "previous_period": "2026-06",
+                "previous_unavailable_reason": null,
+                "state": "PRICES_INCREASED",
+                "text": "가격은 상승했습니다; 상승률이 낮아져도 가격 하락을 뜻하지 않습니다",
+                "unit": "%",
+                "value": 0.2
+              },
+              "other_factors": {
+                "employment": "UNKNOWN",
+                "growth": "UNKNOWN",
+                "inflation": "UNKNOWN"
+              },
+              "pit_cutoff": "2026-08-12T13:11:00Z",
+              "reason": null,
+              "rule_version": "macro-economic.v1.official_current_series",
+              "schema": "macro_economic_reading.v1",
+              "source_receipt": {
+                "captured_at_utc": "2026-08-12T12:31:00Z",
+                "hash_basis": "STORED_CAPTURE_RECEIPT",
+                "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "schema": "macro_actual_receipt.v1",
+                "source_type": "FACT",
+                "values": {
+                  "actual": 0.2,
+                  "actual_basis": "CURRENT_OFFICIAL_SERIES",
+                  "actual_calculation": "MOM_PERCENT",
+                  "actual_previous_current_series": 0.4,
+                  "actual_previous_period": "2026-06",
+                  "actual_series_id": "CUSR0000SA0",
+                  "actual_source": "BLS_PUBLIC_DATA_API",
+                  "country": "US",
+                  "data_period": "2026-07",
+                  "event_id": "US:BLS:CPI:2026-08-12",
+                  "kind": "CPI",
+                  "released_at_utc": "2026-08-12T12:30:00Z",
+                  "unit": "%"
+                }
+              },
+              "status": "OBSERVED_FACTOR",
+              "trade_weight": 0
+            },
+            "event_id": "US:BLS:CPI:2026-08-12",
+            "event_input_sha256": "ee3c202c43480fec2685205d5cbd71d0e269d9fc21963454b5627bdbc22d47d8",
+            "invalidates_at": null,
+            "kind": "CPI",
+            "reaction": {
+              "confirmation": "CONFIRMED_RISK_ON",
+              "counter_case": "금리 방향 대리·달러와 위험자산의 가격 동행을 대조한 결과이며 발표의 인과관계나 기업 수혜를 입증하지 않습니다.",
+              "raw_transmission": {
+                "BTC": 1.0,
+                "DXY": -1.0,
+                "NQ": 1.0,
+                "US2Y": -1.0
+              },
+              "reaction_validation": {
+                "as_of": "2026-08-12T13:11:00Z",
+                "axes": [
+                  {
+                    "axis": "US2Y",
+                    "baseline_bar_end_epoch": 1786537800,
+                    "baseline_close": 100.0,
+                    "measurement": {
+                      "bar_interval_seconds": 300,
+                      "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+                      "instrument": "ZT=F",
+                      "measurement_kind": "SIGNED_PRICE_RETURN_PROXY",
+                      "sign_multiplier": -1,
+                      "unit": "PERCENT",
+                      "venue": "YAHOO"
+                    },
+                    "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44",
+                    "windows": [
+                      {
+                        "bar_end_epoch": 1786538100,
+                        "endpoint_close": 101.0,
+                        "minutes": 5,
+                        "raw_value": -1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": -1.0
+                      },
+                      {
+                        "bar_end_epoch": 1786539600,
+                        "endpoint_close": 101.0,
+                        "minutes": 30,
+                        "raw_value": -1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": -1.0
+                      }
+                    ]
+                  },
+                  {
+                    "axis": "DXY",
+                    "baseline_bar_end_epoch": 1786537800,
+                    "baseline_close": 100.0,
+                    "measurement": {
+                      "bar_interval_seconds": 300,
+                      "basis": "달러지수 %변화",
+                      "instrument": "DX-Y.NYB",
+                      "measurement_kind": "PRICE_RETURN",
+                      "sign_multiplier": 1,
+                      "unit": "PERCENT",
+                      "venue": "YAHOO"
+                    },
+                    "raw_sha256": "be7bad40b35cd7fc11768f8aaf5d6ce342861d30d6e90577d0500232810b327d",
+                    "windows": [
+                      {
+                        "bar_end_epoch": 1786538100,
+                        "endpoint_close": 99.0,
+                        "minutes": 5,
+                        "raw_value": -1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": -1.0
+                      },
+                      {
+                        "bar_end_epoch": 1786539600,
+                        "endpoint_close": 99.0,
+                        "minutes": 30,
+                        "raw_value": -1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": -1.0
+                      }
+                    ]
+                  },
+                  {
+                    "axis": "NQ",
+                    "baseline_bar_end_epoch": 1786537800,
+                    "baseline_close": 100.0,
+                    "measurement": {
+                      "bar_interval_seconds": 300,
+                      "basis": "나스닥100 선물 %변화",
+                      "instrument": "NQ=F",
+                      "measurement_kind": "PRICE_RETURN",
+                      "sign_multiplier": 1,
+                      "unit": "PERCENT",
+                      "venue": "YAHOO"
+                    },
+                    "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44",
+                    "windows": [
+                      {
+                        "bar_end_epoch": 1786538100,
+                        "endpoint_close": 101.0,
+                        "minutes": 5,
+                        "raw_value": 1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": 1.0
+                      },
+                      {
+                        "bar_end_epoch": 1786539600,
+                        "endpoint_close": 101.0,
+                        "minutes": 30,
+                        "raw_value": 1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": 1.0
+                      }
+                    ]
+                  },
+                  {
+                    "axis": "BTC",
+                    "baseline_bar_end_epoch": 1786537800,
+                    "baseline_close": 100.0,
+                    "measurement": {
+                      "bar_interval_seconds": 300,
+                      "basis": "Binance USD-M 선물 %변화",
+                      "instrument": "BTCUSDT",
+                      "measurement_kind": "PRICE_RETURN",
+                      "sign_multiplier": 1,
+                      "unit": "PERCENT",
+                      "venue": "BINANCE"
+                    },
+                    "raw_sha256": "a6d1d96a5ea6ad978ab6e386a24cdca96a388fcb113812abd1791b0e64ddeae8",
+                    "windows": [
+                      {
+                        "bar_end_epoch": 1786538100,
+                        "endpoint_close": 101.0,
+                        "minutes": 5,
+                        "raw_value": 1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": 1.0
+                      },
+                      {
+                        "bar_end_epoch": 1786539600,
+                        "endpoint_close": 101.0,
+                        "minutes": 30,
+                        "raw_value": 1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": 1.0
+                      }
+                    ]
+                  }
+                ],
+                "missing_axes": [],
+                "producer_policy_version": "macro-reaction.v2.measurement_receipt",
+                "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+                "schema": "macro_reaction_validation.v1",
+                "scope": "RECORDED_RECEIPT",
+                "status": "VERIFIED_RECEIPT",
+                "status_label": "보존된 측정 영수증 대조 완료",
+                "unsupported_axes": [],
+                "verification_limit": "원천 응답 원문의 독립 재검증·사건 인과관계 입증은 포함하지 않음"
+              },
+              "transmission": {
+                "BTC": 1.0,
+                "DXY": -1.0,
+                "NQ": 1.0,
+                "US2Y": -1.0
+              }
+            },
+            "reaction_source_receipt": {
+              "reaction_baselines": {
+                "BTC": {
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "Binance USD-M 선물 %변화",
+                    "instrument": "BTCUSDT",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "BINANCE"
+                  },
+                  "point_bar_end_epochs": {
+                    "30": 1786539600,
+                    "5": 1786538100
+                  },
+                  "point_closes": {
+                    "30": 101.0,
+                    "5": 101.0
+                  },
+                  "raw_sha256": "a6d1d96a5ea6ad978ab6e386a24cdca96a388fcb113812abd1791b0e64ddeae8"
+                },
+                "DXY": {
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "달러지수 %변화",
+                    "instrument": "DX-Y.NYB",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "point_bar_end_epochs": {
+                    "30": 1786539600,
+                    "5": 1786538100
+                  },
+                  "point_closes": {
+                    "30": 99.0,
+                    "5": 99.0
+                  },
+                  "raw_sha256": "be7bad40b35cd7fc11768f8aaf5d6ce342861d30d6e90577d0500232810b327d"
+                },
+                "NQ": {
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "나스닥100 선물 %변화",
+                    "instrument": "NQ=F",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "point_bar_end_epochs": {
+                    "30": 1786539600,
+                    "5": 1786538100
+                  },
+                  "point_closes": {
+                    "30": 101.0,
+                    "5": 101.0
+                  },
+                  "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+                },
+                "US2Y": {
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+                    "instrument": "ZT=F",
+                    "measurement_kind": "SIGNED_PRICE_RETURN_PROXY",
+                    "sign_multiplier": -1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "point_bar_end_epochs": {
+                    "30": 1786539600,
+                    "5": 1786538100
+                  },
+                  "point_closes": {
+                    "30": 101.0,
+                    "5": 101.0
+                  },
+                  "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+                }
+              },
+              "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+              "reaction_policy_version": "macro-reaction.v2.measurement_receipt",
+              "reaction_timeline": {
+                "BTC": {
+                  "30": 1.0,
+                  "5": 1.0
+                },
+                "DXY": {
+                  "30": -1.0,
+                  "5": -1.0
+                },
+                "NQ": {
+                  "30": 1.0,
+                  "5": 1.0
+                },
+                "US2Y": {
+                  "30": -1.0,
+                  "5": -1.0
+                }
+              }
+            },
+            "released_at_utc": "2026-08-12T12:30:00Z"
+          },
+          {
+            "condition_validity": "NO_DECLARED_EXPIRY",
+            "economic_reading": {
+              "authority": "EXPLANATION_ONLY",
+              "company_link_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+              "definition": {
+                "calculation": "MOM_CHANGE",
+                "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm",
+                "dimension": "PAYROLL_EMPLOYMENT",
+                "label": "비농업 급여 일자리 월간 증감",
+                "series_id": "CES0000000001",
+                "unit": "천명"
+              },
+              "event_id": "US:BLS:NFP:2026-08-12",
+              "hypotheses": [
+                {
+                  "company_checks": [
+                    "고객 수요와 최근 실적·이익 추정",
+                    "운전자본·차입 만기·현금흐름",
+                    "가격 부담·상대강도·정산 수급·유동성·실제 전략 조건"
+                  ],
+                  "condition": "고용 감소·증가폭 둔화가 실업률·참가율·임금·다른 수요 자료에서도 확인될 때 검토",
+                  "market_checks": [
+                    "금리 방향 대리와 실제 수익률·신용여건을 구분",
+                    "위험자산 반응·동시 발표·다음 거래일 반응 대조"
+                  ],
+                  "opposite_case": "참가율·노동공급 변화나 정정으로 다른 결론이 나올 수 있으며 금리 하락만으로 기업 이익 개선을 확정하지 않습니다",
+                  "title": "고용수요 약화·금리 하락 경로"
+                }
+              ],
+              "labor_context": {
+                "authority": "EXPLANATION_ONLY",
+                "captured_at_utc": "2026-08-12T12:31:00Z",
+                "company_effect_status": "NOT_EVALUATED",
+                "components": [
+                  {
+                    "definition": {
+                      "change_calculation": "DIFFERENCE",
+                      "change_unit": "%p",
+                      "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm",
+                      "label": "실업률",
+                      "series_id": "LNS14000000",
+                      "survey": "CPS",
+                      "unit": "%"
+                    },
+                    "metric": "UNEMPLOYMENT_RATE",
+                    "observation": null,
+                    "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                    "status": "NOT_READY"
+                  },
+                  {
+                    "definition": {
+                      "change_calculation": "DIFFERENCE",
+                      "change_unit": "%p",
+                      "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm",
+                      "label": "경제활동참가율",
+                      "series_id": "LNS11300000",
+                      "survey": "CPS",
+                      "unit": "%"
+                    },
+                    "metric": "PARTICIPATION_RATE",
+                    "observation": null,
+                    "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                    "status": "NOT_READY"
+                  },
+                  {
+                    "definition": {
+                      "change_calculation": "MOM_PERCENT",
+                      "change_unit": "%",
+                      "definition_url": "https://fred.stlouisfed.org/series/CES0500000003",
+                      "label": "민간 전체 근로자 평균 시간당 보수",
+                      "series_id": "CES0500000003",
+                      "survey": "CES",
+                      "unit": "USD/시간"
+                    },
+                    "metric": "HOURLY_EARNINGS",
+                    "observation": null,
+                    "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                    "status": "NOT_READY"
+                  },
+                  {
+                    "definition": {
+                      "change_calculation": "DIFFERENCE",
+                      "change_unit": "시간",
+                      "definition_url": "https://fred.stlouisfed.org/series/AWHAETP",
+                      "label": "민간 전체 근로자 평균 주당 노동시간",
+                      "series_id": "CES0500000002",
+                      "survey": "CES",
+                      "unit": "시간"
+                    },
+                    "metric": "WEEKLY_HOURS",
+                    "observation": null,
+                    "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                    "status": "NOT_READY"
+                  }
+                ],
+                "coverage": {
+                  "observed_levels": 0,
+                  "required_levels": 4
+                },
+                "data_period": "2026-07",
+                "hash_basis": "STORED_CAPTURE_RECEIPT",
+                "limits": [
+                  "급여 일자리는 사업체조사(CES), 실업률·참가율은 가구조사(CPS)이며 모집단·정의가 다릅니다.",
+                  "실업률 하락은 참가율·노동공급 변화와 함께 확인해야 하며 고용수요 개선을 단독 확정하지 않습니다.",
+                  "평균 시간당 보수는 명목 평균이며 근로자·산업 구성 변화의 영향이 있습니다. 개인 임금·실질 구매력 개선은 별도 확인해야 합니다.",
+                  "주당 노동시간 평균은 산업 구성·유급 시간 등의 영향을 받습니다. 지표의 동행만으로 원인·통화정책·기업 순효과를 확정하지 않습니다.",
+                  "현재 공식 시계열의 같은 수집 판본이며 최초 발표값·정정 전 값·독립 원문 재검증은 아닙니다."
+                ],
+                "observation_notes": [],
+                "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "regime_status": "NOT_DETERMINED",
+                "rule_version": "macro-labor.v1.current_series",
+                "schema": "macro_labor_context.v1",
+                "status": "NOT_READY",
+                "trade_weight": 0
+              },
+              "limits": [
+                "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+                "현재 공식 시계열의 수집 시점 값이며 최초 발표값·독립 원문 재검증은 아닙니다.",
+                "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+              ],
+              "observation": {
+                "change_from_previous": -100.0,
+                "data_period": "2026-07",
+                "pace": "LOWER",
+                "previous_current_series": 200.0,
+                "previous_period": "2026-06",
+                "previous_unavailable_reason": null,
+                "state": "EMPLOYMENT_INCREASED",
+                "text": "급여 일자리는 증가했습니다; 증가폭은 직전 달보다 작지만 일자리 감소를 뜻하지 않습니다",
+                "unit": "천명",
+                "value": 100.0
+              },
+              "other_factors": {
+                "employment": "UNKNOWN",
+                "growth": "UNKNOWN",
+                "inflation": "UNKNOWN"
+              },
+              "pit_cutoff": "2026-08-12T13:11:00Z",
+              "reason": null,
+              "rule_version": "macro-economic.v1.official_current_series",
+              "schema": "macro_economic_reading.v1",
+              "source_receipt": {
+                "captured_at_utc": "2026-08-12T12:31:00Z",
+                "hash_basis": "STORED_CAPTURE_RECEIPT",
+                "labor_components": {
+                  "basis": "CURRENT_OFFICIAL_SERIES",
+                  "components": [
+                    {
+                      "current": {
+                        "period": "2026-07",
+                        "value": null
+                      },
+                      "metric": "UNEMPLOYMENT_RATE",
+                      "previous": {
+                        "period": "2026-06",
+                        "value": null
+                      },
+                      "series_id": "LNS14000000",
+                      "survey": "CPS",
+                      "unit": "%"
+                    },
+                    {
+                      "current": {
+                        "period": "2026-07",
+                        "value": null
+                      },
+                      "metric": "PARTICIPATION_RATE",
+                      "previous": {
+                        "period": "2026-06",
+                        "value": null
+                      },
+                      "series_id": "LNS11300000",
+                      "survey": "CPS",
+                      "unit": "%"
+                    },
+                    {
+                      "current": {
+                        "period": "2026-07",
+                        "value": null
+                      },
+                      "metric": "HOURLY_EARNINGS",
+                      "previous": {
+                        "period": "2026-06",
+                        "value": null
+                      },
+                      "series_id": "CES0500000003",
+                      "survey": "CES",
+                      "unit": "USD/시간"
+                    },
+                    {
+                      "current": {
+                        "period": "2026-07",
+                        "value": null
+                      },
+                      "metric": "WEEKLY_HOURS",
+                      "previous": {
+                        "period": "2026-06",
+                        "value": null
+                      },
+                      "series_id": "CES0500000002",
+                      "survey": "CES",
+                      "unit": "시간"
+                    }
+                  ],
+                  "data_period": "2026-07",
+                  "schema": "macro_labor_inputs.v1",
+                  "seasonal_adjustment": "SA",
+                  "source": "BLS_PUBLIC_DATA_API"
+                },
+                "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "schema": "macro_actual_receipt.v1",
+                "source_type": "FACT",
+                "values": {
+                  "actual": 100.0,
+                  "actual_basis": "CURRENT_OFFICIAL_SERIES",
+                  "actual_calculation": "MOM_CHANGE",
+                  "actual_previous_current_series": 200.0,
+                  "actual_previous_period": "2026-06",
+                  "actual_series_id": "CES0000000001",
+                  "actual_source": "BLS_PUBLIC_DATA_API",
+                  "country": "US",
+                  "data_period": "2026-07",
+                  "event_id": "US:BLS:NFP:2026-08-12",
+                  "kind": "NFP",
+                  "released_at_utc": "2026-08-12T12:30:00Z",
+                  "unit": "천명"
+                }
+              },
+              "status": "OBSERVED_FACTOR",
+              "trade_weight": 0
+            },
+            "event_id": "US:BLS:NFP:2026-08-12",
+            "event_input_sha256": "22bd8f5ea8aac737949f2d4671f085a25657bf3c321cb02523a8bf34f5c34700",
+            "invalidates_at": null,
+            "kind": "NFP",
+            "reaction": {
+              "confirmation": "CONFIRMED_RISK_ON",
+              "counter_case": "금리 방향 대리·달러와 위험자산의 가격 동행을 대조한 결과이며 발표의 인과관계나 기업 수혜를 입증하지 않습니다.",
+              "raw_transmission": {
+                "BTC": 1.0,
+                "DXY": -1.0,
+                "NQ": 1.0,
+                "US2Y": -1.0
+              },
+              "reaction_validation": {
+                "as_of": "2026-08-12T13:11:00Z",
+                "axes": [
+                  {
+                    "axis": "US2Y",
+                    "baseline_bar_end_epoch": 1786537800,
+                    "baseline_close": 100.0,
+                    "measurement": {
+                      "bar_interval_seconds": 300,
+                      "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+                      "instrument": "ZT=F",
+                      "measurement_kind": "SIGNED_PRICE_RETURN_PROXY",
+                      "sign_multiplier": -1,
+                      "unit": "PERCENT",
+                      "venue": "YAHOO"
+                    },
+                    "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44",
+                    "windows": [
+                      {
+                        "bar_end_epoch": 1786538100,
+                        "endpoint_close": 101.0,
+                        "minutes": 5,
+                        "raw_value": -1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": -1.0
+                      },
+                      {
+                        "bar_end_epoch": 1786539600,
+                        "endpoint_close": 101.0,
+                        "minutes": 30,
+                        "raw_value": -1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": -1.0
+                      }
+                    ]
+                  },
+                  {
+                    "axis": "DXY",
+                    "baseline_bar_end_epoch": 1786537800,
+                    "baseline_close": 100.0,
+                    "measurement": {
+                      "bar_interval_seconds": 300,
+                      "basis": "달러지수 %변화",
+                      "instrument": "DX-Y.NYB",
+                      "measurement_kind": "PRICE_RETURN",
+                      "sign_multiplier": 1,
+                      "unit": "PERCENT",
+                      "venue": "YAHOO"
+                    },
+                    "raw_sha256": "be7bad40b35cd7fc11768f8aaf5d6ce342861d30d6e90577d0500232810b327d",
+                    "windows": [
+                      {
+                        "bar_end_epoch": 1786538100,
+                        "endpoint_close": 99.0,
+                        "minutes": 5,
+                        "raw_value": -1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": -1.0
+                      },
+                      {
+                        "bar_end_epoch": 1786539600,
+                        "endpoint_close": 99.0,
+                        "minutes": 30,
+                        "raw_value": -1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": -1.0
+                      }
+                    ]
+                  },
+                  {
+                    "axis": "NQ",
+                    "baseline_bar_end_epoch": 1786537800,
+                    "baseline_close": 100.0,
+                    "measurement": {
+                      "bar_interval_seconds": 300,
+                      "basis": "나스닥100 선물 %변화",
+                      "instrument": "NQ=F",
+                      "measurement_kind": "PRICE_RETURN",
+                      "sign_multiplier": 1,
+                      "unit": "PERCENT",
+                      "venue": "YAHOO"
+                    },
+                    "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44",
+                    "windows": [
+                      {
+                        "bar_end_epoch": 1786538100,
+                        "endpoint_close": 101.0,
+                        "minutes": 5,
+                        "raw_value": 1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": 1.0
+                      },
+                      {
+                        "bar_end_epoch": 1786539600,
+                        "endpoint_close": 101.0,
+                        "minutes": 30,
+                        "raw_value": 1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": 1.0
+                      }
+                    ]
+                  },
+                  {
+                    "axis": "BTC",
+                    "baseline_bar_end_epoch": 1786537800,
+                    "baseline_close": 100.0,
+                    "measurement": {
+                      "bar_interval_seconds": 300,
+                      "basis": "Binance USD-M 선물 %변화",
+                      "instrument": "BTCUSDT",
+                      "measurement_kind": "PRICE_RETURN",
+                      "sign_multiplier": 1,
+                      "unit": "PERCENT",
+                      "venue": "BINANCE"
+                    },
+                    "raw_sha256": "a6d1d96a5ea6ad978ab6e386a24cdca96a388fcb113812abd1791b0e64ddeae8",
+                    "windows": [
+                      {
+                        "bar_end_epoch": 1786538100,
+                        "endpoint_close": 101.0,
+                        "minutes": 5,
+                        "raw_value": 1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": 1.0
+                      },
+                      {
+                        "bar_end_epoch": 1786539600,
+                        "endpoint_close": 101.0,
+                        "minutes": 30,
+                        "raw_value": 1.0,
+                        "reason": null,
+                        "reason_label": null,
+                        "status": "VERIFIED_RECEIPT",
+                        "value": 1.0
+                      }
+                    ]
+                  }
+                ],
+                "missing_axes": [],
+                "producer_policy_version": "macro-reaction.v2.measurement_receipt",
+                "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+                "schema": "macro_reaction_validation.v1",
+                "scope": "RECORDED_RECEIPT",
+                "status": "VERIFIED_RECEIPT",
+                "status_label": "보존된 측정 영수증 대조 완료",
+                "unsupported_axes": [],
+                "verification_limit": "원천 응답 원문의 독립 재검증·사건 인과관계 입증은 포함하지 않음"
+              },
+              "transmission": {
+                "BTC": 1.0,
+                "DXY": -1.0,
+                "NQ": 1.0,
+                "US2Y": -1.0
+              }
+            },
+            "reaction_source_receipt": {
+              "reaction_baselines": {
+                "BTC": {
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "Binance USD-M 선물 %변화",
+                    "instrument": "BTCUSDT",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "BINANCE"
+                  },
+                  "point_bar_end_epochs": {
+                    "30": 1786539600,
+                    "5": 1786538100
+                  },
+                  "point_closes": {
+                    "30": 101.0,
+                    "5": 101.0
+                  },
+                  "raw_sha256": "a6d1d96a5ea6ad978ab6e386a24cdca96a388fcb113812abd1791b0e64ddeae8"
+                },
+                "DXY": {
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "달러지수 %변화",
+                    "instrument": "DX-Y.NYB",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "point_bar_end_epochs": {
+                    "30": 1786539600,
+                    "5": 1786538100
+                  },
+                  "point_closes": {
+                    "30": 99.0,
+                    "5": 99.0
+                  },
+                  "raw_sha256": "be7bad40b35cd7fc11768f8aaf5d6ce342861d30d6e90577d0500232810b327d"
+                },
+                "NQ": {
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "나스닥100 선물 %변화",
+                    "instrument": "NQ=F",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "point_bar_end_epochs": {
+                    "30": 1786539600,
+                    "5": 1786538100
+                  },
+                  "point_closes": {
+                    "30": 101.0,
+                    "5": 101.0
+                  },
+                  "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+                },
+                "US2Y": {
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+                    "instrument": "ZT=F",
+                    "measurement_kind": "SIGNED_PRICE_RETURN_PROXY",
+                    "sign_multiplier": -1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "point_bar_end_epochs": {
+                    "30": 1786539600,
+                    "5": 1786538100
+                  },
+                  "point_closes": {
+                    "30": 101.0,
+                    "5": 101.0
+                  },
+                  "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+                }
+              },
+              "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+              "reaction_policy_version": "macro-reaction.v2.measurement_receipt",
+              "reaction_timeline": {
+                "BTC": {
+                  "30": 1.0,
+                  "5": 1.0
+                },
+                "DXY": {
+                  "30": -1.0,
+                  "5": -1.0
+                },
+                "NQ": {
+                  "30": 1.0,
+                  "5": 1.0
+                },
+                "US2Y": {
+                  "30": -1.0,
+                  "5": -1.0
+                }
+              }
+            },
+            "released_at_utc": "2026-08-12T12:30:00Z"
+          }
+        ],
+        "input_sha256": "a9f5380c03bdd39998bd503185affa45ceb3b7e45f7a1ed024439e58b65aed8b",
+        "limits": [
+          "관측된 지표 조건은 경제 국면·기업 순효과·진입 자격의 확인이 아닙니다.",
+          "US2Y는 기록된 수익률 방향 대리이며 실제 금리 bp·신용·원/달러로 대체하지 않습니다.",
+          "회사 사실은 원 분석 기준시점; 현재 시세나 새 재무를 섞어 당시 조건을 바꾸지 않습니다."
+        ],
+        "pit_cutoff": "2026-08-12T13:11:00Z",
+        "reason": null,
+        "rule_version": "company-macro.v1.pit_conditional_review",
+        "schema": "company_macro_context.v1",
+        "source": "macro_releases.sqlite3",
+        "source_status": "READABLE",
+        "status": "OBSERVED_INPUTS_CONDITIONAL_REVIEW",
+        "subject": {
+          "market": "US",
+          "name": "fixture",
+          "symbol": "FIX"
+        },
+        "trade_weight": 0
+      },
+      "consensus": null,
+      "cross_section_and_market_context": {
+        "candidate_context": null,
+        "company_context": null,
+        "market_context": {},
+        "price_receipt": null,
+        "subject_contract": null
+      },
+      "data_quality": {
+        "missing_capabilities": [],
+        "prompt_omissions": [
+          "raw_price_bars_excluded_use_technicals_instead",
+          "raw_filing_bodies_excluded_use_finding_ids_instead",
+          "filing_metadata_inventory_deduplicated_use_filing_intelligence_coverage_and_selected_findings"
+        ],
+        "sections": [
+          {
+            "as_of": "2026-05-02T00:00:00Z",
+            "blank_reason": null,
+            "coverage": null,
+            "health": "LIVE",
+            "section": "us_research",
+            "source": "fixture"
+          }
+        ]
+      },
+      "derived_metrics": null,
+      "filing_intelligence": {
+        "citation_rule": "본문/구조화 finding 없음 — 공시 제목만으로 판단 금지",
+        "coverage": {
+          "digested_filings": 0,
+          "included_category_counts": {},
+          "included_evidence_basis_counts": {},
+          "included_filings": 0,
+          "included_findings": 0,
+          "included_importance_counts": {},
+          "omitted_by_prompt_budget": 0,
+          "omitted_findings": 0,
+          "selection": "no_substantive_filing_evidence",
+          "status_counts": {},
+          "substantive_filings": 0,
+          "total_filings": 0,
+          "total_findings": 0,
+          "unusable_filings": 0
+        },
+        "deterministic_gate": {
+          "hard_block": false,
+          "max_age_days": 90,
+          "reasons": [],
+          "receipts": [],
+          "stale_reasons": [],
+          "status": "COMPLETE",
+          "unknown_items": []
+        },
+        "status": "NO_FILINGS"
+      },
+      "financial_comparison": {
+        "analysis_id": "analysis-dimension-fixture",
+        "authority": "RESEARCH_ONLY_NOT_EXECUTION",
+        "evidence_set_id": "fixture-evidence",
+        "groups": [],
+        "input_receipts": [],
+        "limits": [
+          "INPUT_PUBLICATION_CLOCKS_NOT_RECONSTRUCTED",
+          "NO_FX_CONVERSION",
+          "SCOPES_AND_CURRENCIES_NOT_MERGED",
+          "NO_EPS_BALANCE_OR_RATIO_SUM",
+          "NO_VALUATION_OR_STRATEGY_WEIGHT_CHANGE"
+        ],
+        "pit_cutoff": "2026-08-12T13:11:00Z",
+        "rule_version": "financial-comparison.v1.fiscal_flow_receipts",
+        "schema": "financial_comparison.v1",
+        "source_evidence": [],
+        "status": "NOT_READY",
+        "status_basis": "TTM_ARITHMETIC_COMPLETENESS_ONLY"
+      },
+      "financial_period_coverage": {
+        "included_annual": 0,
+        "included_quarterly": 0,
+        "included_rows": 0,
+        "omitted_rows": 0,
+        "selection": "latest_3_annual_and_latest_4_quarterly_by_declared_fiscal_period",
+        "total_rows": 0
+      },
+      "financial_periods": [],
+      "horizon_decision_scores": {
+        "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
+        "analysis_id": "analysis-dimension-fixture",
+        "analysis_reprocessing": null,
+        "analysis_revision": "fixture-v2",
+        "authority": "RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION",
+        "cutoffs": {
+          "A": ">=80",
+          "B": "60-79.9",
+          "C": "<60"
+        },
+        "daily_basis": null,
+        "decision_cutoff": null,
+        "filing_projection": {
+          "contract": "company_research_filing_dedup.v1",
+          "explanation_evidence": "filing_intelligence_selected_findings_and_complete_deterministic_gate",
+          "full_assessment_count": 0,
+          "full_filing_count": 0,
+          "full_receipt_location": "full_analysis_view.horizon_decision_scores",
+          "full_receipt_sha256": "e3b043fff1d79e5970692f6536f49fc908eac3d7a09678cb76bb03415a8d6cdb",
+          "omitted_duplicate_fields": [
+            "filing_surface",
+            "filing_assessments"
+          ]
+        },
+        "filing_risk_status": "UNKNOWN",
+        "pit_cutoff": "2026-08-12T13:11:00Z",
+        "price_receipt": {},
+        "schema_version": "horizon_decision_scores.v2",
+        "scores": {
+          "INTRADAY": {
+            "axes": {
+              "event_and_filing_risk": {
+                "evidence": [],
+                "missing": [
+                  "candidate_catalyst_or_filing_evidence",
+                  "filing_risk_assessment"
+                ],
+                "score": null,
+                "weight": 0.2
+              },
+              "liquidity": {
+                "evidence": [],
+                "missing": [
+                  "intraday_trade_value_or_volume"
+                ],
+                "score": null,
+                "weight": 0.3
+              },
+              "price_integrity": {
+                "evidence": [
+                  "session=UNKNOWN"
+                ],
+                "missing": [
+                  "fresh_session_aware_price"
+                ],
+                "score": null,
+                "weight": 0.25
+              },
+              "timing": {
+                "evidence": [],
+                "missing": [
+                  "technicals_and_fresh_price"
+                ],
+                "score": null,
+                "weight": 0.25
+              }
+            },
+            "caps": [],
+            "coverage": 0.0,
+            "eligibility_gates": [
+              "FRESH_SESSION_PRICE_REQUIRED",
+              "INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED",
+              "INTRADAY_TIMING_EVIDENCE_REQUIRED"
+            ],
+            "grade": null,
+            "hard_gates": [],
+            "horizon": "INTRADAY",
+            "minimum_coverage": 0.75,
+            "missing_evidence": [
+              "fresh_session_aware_price",
+              "intraday_trade_value_or_volume",
+              "technicals_and_fresh_price",
+              "candidate_catalyst_or_filing_evidence",
+              "filing_risk_assessment"
+            ],
+            "score": null,
+            "status": "INSUFFICIENT_DATA",
+            "warnings": []
+          },
+          "LONG_TERM": {
+            "axes": {
+              "balance_sheet": {
+                "evidence": [],
+                "missing": [
+                  "debt_current_ratio_or_net_debt"
+                ],
+                "score": null,
+                "weight": 0.2
+              },
+              "business_and_filing_evidence": {
+                "evidence": [],
+                "missing": [
+                  "business_or_filing_evidence"
+                ],
+                "score": null,
+                "weight": 0.1
+              },
+              "capital_allocation": {
+                "evidence": [],
+                "missing": [
+                  "governance_and_capital_events"
+                ],
+                "score": null,
+                "weight": 0.1
+              },
+              "financial_quality": {
+                "evidence": [],
+                "missing": [
+                  "piotroski_fcf_roa_or_cash_conversion"
+                ],
+                "score": null,
+                "weight": 0.25
+              },
+              "growth_durability": {
+                "evidence": [],
+                "missing": [
+                  "annual_growth_rates"
+                ],
+                "score": null,
+                "weight": 0.2
+              },
+              "valuation": {
+                "evidence": [],
+                "missing": [
+                  "positive_per_or_pbr"
+                ],
+                "score": null,
+                "weight": 0.15
+              }
+            },
+            "caps": [],
+            "coverage": 0.0,
+            "eligibility_gates": [],
+            "grade": null,
+            "hard_gates": [],
+            "horizon": "LONG_TERM",
+            "minimum_coverage": 0.6,
+            "missing_evidence": [
+              "piotroski_fcf_roa_or_cash_conversion",
+              "annual_growth_rates",
+              "debt_current_ratio_or_net_debt",
+              "positive_per_or_pbr",
+              "governance_and_capital_events",
+              "business_or_filing_evidence"
+            ],
+            "score": null,
+            "status": "INSUFFICIENT_DATA",
+            "warnings": []
+          },
+          "SWING": {
+            "axes": {
+              "filing_risk_resilience": {
+                "evidence": [
+                  "filing_risk_rank=None"
+                ],
+                "missing": [
+                  "filing_risk_assessment"
+                ],
+                "score": null,
+                "weight": 0.15
+              },
+              "fundamental_catalyst": {
+                "evidence": [],
+                "missing": [
+                  "annual_growth_rates"
+                ],
+                "score": null,
+                "weight": 0.15
+              },
+              "momentum_and_volatility": {
+                "evidence": [],
+                "missing": [
+                  "technicals"
+                ],
+                "score": null,
+                "weight": 0.2
+              },
+              "participation_and_relative_strength": {
+                "evidence": [],
+                "missing": [
+                  "investor_flow",
+                  "sector_relative_strength"
+                ],
+                "score": null,
+                "weight": 0.2
+              },
+              "trend_structure": {
+                "evidence": [],
+                "missing": [
+                  "technicals"
+                ],
+                "score": null,
+                "weight": 0.3
+              }
+            },
+            "caps": [],
+            "coverage": 0.0,
+            "eligibility_gates": [],
+            "grade": null,
+            "hard_gates": [],
+            "horizon": "SWING",
+            "minimum_coverage": 0.6,
+            "missing_evidence": [
+              "technicals",
+              "investor_flow",
+              "sector_relative_strength",
+              "annual_growth_rates",
+              "filing_risk_assessment"
+            ],
+            "score": null,
+            "status": "INSUFFICIENT_DATA",
+            "warnings": []
+          }
+        }
+      },
+      "identity": {
+        "address": null,
+        "ceo_name": null,
+        "corp_class": null,
+        "corp_code": null,
+        "established_date": null,
+        "fiscal_month": null,
+        "homepage_url": null,
+        "industry": null,
+        "industry_code": null,
+        "ir_url": null,
+        "market": "US",
+        "market_cap_krw": null,
+        "market_cap_usd": null,
+        "name": "fixture",
+        "sector": null,
+        "symbol": "FIX"
+      },
+      "investment_sleeves": [
+        {
+          "authority": "WATCH_ONLY",
+          "counter_evidence": [],
+          "missing_capabilities": [
+            "full_piotroski_coverage",
+            "annual_financials",
+            "free_cash_flow"
+          ],
+          "observed_signals": [],
+          "score": 0.0,
+          "short_capability": false,
+          "sleeve": "BUFFETT_CORE",
+          "source_analysis_revision": "fixture-v2",
+          "source_pit_cutoff": "2026-08-12T13:11:00Z",
+          "status": "INSUFFICIENT_DATA"
+        },
+        {
+          "authority": "WATCH_ONLY",
+          "counter_evidence": [],
+          "missing_capabilities": [
+            "annual_revenue_growth",
+            "sma60_price_confirmation",
+            "gross_margin"
+          ],
+          "observed_signals": [],
+          "score": 0.0,
+          "short_capability": false,
+          "sleeve": "ARK_INNOVATION",
+          "source_analysis_revision": "fixture-v2",
+          "source_pit_cutoff": "2026-08-12T13:11:00Z",
+          "status": "INSUFFICIENT_DATA"
+        },
+        {
+          "authority": "WATCH_ONLY",
+          "counter_evidence": [],
+          "missing_capabilities": [
+            "lookback_drawdown",
+            "per_or_pbr",
+            "free_cash_flow"
+          ],
+          "observed_signals": [],
+          "score": 0.0,
+          "short_capability": false,
+          "sleeve": "BURRY_CONTRARIAN",
+          "source_analysis_revision": "fixture-v2",
+          "source_pit_cutoff": "2026-08-12T13:11:00Z",
+          "status": "INSUFFICIENT_DATA"
+        }
+      ],
+      "market_flows": {
+        "credit_balance": null,
+        "investor_flow": null,
+        "short_flow": null,
+        "short_interest": null,
+        "supply_snapshot": null
+      },
+      "market_snapshot": null,
+      "news": [],
+      "official_us_research": {
+        "components": [
+          {
+            "as_of": "2026-05-02T00:00:00Z",
+            "cadence": "quarterly",
+            "health": "LIVE",
+            "key": "segment_facts",
+            "label": "fixture dimensions",
+            "records": [
+              {
+                "kind": "XBRL_DIMENSION_FACT",
+                "metrics": [
+                  {
+                    "key": "concept",
+                    "label": "XBRL 계정",
+                    "value": "us-gaap:Revenue"
+                  },
+                  {
+                    "key": "axis",
+                    "label": "구분 축",
+                    "value": "test:GeographyAxis, test:ProductAxis"
+                  },
+                  {
+                    "key": "period_start",
+                    "label": "기간 시작",
+                    "value": "2026-01-01"
+                  },
+                  {
+                    "key": "value",
+                    "label": "보고 값",
+                    "unit": "USD",
+                    "value": 120.0
+                  },
+                  {
+                    "key": "form",
+                    "label": "양식",
+                    "value": "10-Q"
+                  }
+                ],
+                "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+                "period": "2026-03-31",
+                "record_id": "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5",
+                "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+                "title": "country:US / test:WidgetMember",
+                "xbrl_evidence": {
+                  "accepted_at": "2026-05-01T12:00:00+00:00",
+                  "accession_number": "0000000001-26-000001",
+                  "concept": "us-gaap:Revenue",
+                  "context_id": "C1",
+                  "decimals": null,
+                  "decoded_value": 120.0,
+                  "dimensions": [
+                    {
+                      "axis": "test:GeographyAxis",
+                      "member": "country:US"
+                    },
+                    {
+                      "axis": "test:ProductAxis",
+                      "member": "test:WidgetMember"
+                    }
+                  ],
+                  "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+                  "document_sha256": "e1a335262199443e6f8fb46d60309b7d6856b10125dc44ed34f1eabdfa80e0d1",
+                  "entity_identifier": "0000000001",
+                  "entity_scheme": "http://www.sec.gov/CIK",
+                  "exclusion_reason": null,
+                  "extractor_revision": "sec-dimension.v2.units_and_context",
+                  "fact_id": "current",
+                  "format": null,
+                  "locator": "line:10|column:24",
+                  "period_end": "2026-03-31",
+                  "period_kind": "DURATION",
+                  "period_start": "2026-01-01",
+                  "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+                  "qname_resolution": {
+                    "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                    "bindings": {
+                      "country": "urn:fixture:country",
+                      "test": "urn:fixture:products",
+                      "us-gaap": "urn:fixture:gaap"
+                    },
+                    "concept": "{urn:fixture:gaap}Revenue",
+                    "dimensions": [
+                      {
+                        "axis": "{urn:fixture:products}GeographyAxis",
+                        "member": "{urn:fixture:country}US"
+                      },
+                      {
+                        "axis": "{urn:fixture:products}ProductAxis",
+                        "member": "{urn:fixture:products}WidgetMember"
+                      }
+                    ],
+                    "schema": "xbrl_source_qnames.v1"
+                  },
+                  "raw_text": "120",
+                  "scale": "0",
+                  "schema": "xbrl_dimension_evidence.v1",
+                  "sign": "",
+                  "unit_measures": [
+                    "{http://www.xbrl.org/2003/iso4217}USD"
+                  ],
+                  "unit_ref": "currency",
+                  "value_status": "OBSERVED"
+                }
+              },
+              {
+                "kind": "XBRL_DIMENSION_FACT",
+                "metrics": [
+                  {
+                    "key": "concept",
+                    "label": "XBRL 계정",
+                    "value": "us-gaap:Revenue"
+                  },
+                  {
+                    "key": "axis",
+                    "label": "구분 축",
+                    "value": "test:GeographyAxis, test:ProductAxis"
+                  },
+                  {
+                    "key": "period_start",
+                    "label": "기간 시작",
+                    "value": "2025-01-01"
+                  },
+                  {
+                    "key": "value",
+                    "label": "보고 값",
+                    "unit": "USD",
+                    "value": 100.0
+                  },
+                  {
+                    "key": "form",
+                    "label": "양식",
+                    "value": "10-Q"
+                  }
+                ],
+                "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+                "period": "2025-03-31",
+                "record_id": "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423",
+                "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+                "title": "country:US / test:WidgetMember",
+                "xbrl_evidence": {
+                  "accepted_at": "2026-05-01T12:00:00+00:00",
+                  "accession_number": "0000000001-26-000001",
+                  "concept": "us-gaap:Revenue",
+                  "context_id": "C2",
+                  "decimals": null,
+                  "decoded_value": 100.0,
+                  "dimensions": [
+                    {
+                      "axis": "test:GeographyAxis",
+                      "member": "country:US"
+                    },
+                    {
+                      "axis": "test:ProductAxis",
+                      "member": "test:WidgetMember"
+                    }
+                  ],
+                  "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+                  "document_sha256": "e1a335262199443e6f8fb46d60309b7d6856b10125dc44ed34f1eabdfa80e0d1",
+                  "entity_identifier": "0000000001",
+                  "entity_scheme": "http://www.sec.gov/CIK",
+                  "exclusion_reason": null,
+                  "extractor_revision": "sec-dimension.v2.units_and_context",
+                  "fact_id": "prior",
+                  "format": null,
+                  "locator": "line:15|column:24",
+                  "period_end": "2025-03-31",
+                  "period_kind": "DURATION",
+                  "period_start": "2025-01-01",
+                  "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+                  "qname_resolution": {
+                    "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                    "bindings": {
+                      "country": "urn:fixture:country",
+                      "test": "urn:fixture:products",
+                      "us-gaap": "urn:fixture:gaap"
+                    },
+                    "concept": "{urn:fixture:gaap}Revenue",
+                    "dimensions": [
+                      {
+                        "axis": "{urn:fixture:products}GeographyAxis",
+                        "member": "{urn:fixture:country}US"
+                      },
+                      {
+                        "axis": "{urn:fixture:products}ProductAxis",
+                        "member": "{urn:fixture:products}WidgetMember"
+                      }
+                    ],
+                    "schema": "xbrl_source_qnames.v1"
+                  },
+                  "raw_text": "100",
+                  "scale": "0",
+                  "schema": "xbrl_dimension_evidence.v1",
+                  "sign": "",
+                  "unit_measures": [
+                    "{http://www.xbrl.org/2003/iso4217}USD"
+                  ],
+                  "unit_ref": "currency",
+                  "value_status": "OBSERVED"
+                }
+              }
+            ],
+            "records_coverage": {
+              "included_rows": 2,
+              "omitted_rows": 0,
+              "selection": "first_3_in_canonical_component_order",
+              "total_rows": 2
+            },
+            "revision": "component-v2",
+            "source": "SEC inline XBRL"
+          }
+        ],
+        "observed_at": "2026-05-02T00:00:00Z",
+        "source_revision": "snapshot-v2",
+        "source_snapshot_sha256": "f09341d194b6ad036174a0d609e76191112fecbdd3e80cea6191a59ee13c158b"
+      },
+      "ownership_and_capital": {
+        "governance": null,
+        "institutional_ownership": null
+      },
+      "piotroski": null,
+      "prompt_budget": {
+        "compactions": [],
+        "contract": "company_research_prompt_budget.v1",
+        "final_bytes": 44931,
+        "phase": "knowledge_attached",
+        "projection": "decision_relevant_recent_rows_and_window_sums.v1",
+        "source_bytes": 44694,
+        "target_bytes": 48000
+      },
+      "technicals": null,
+      "valuation": null
+    },
+    "filing_read": [],
+    "generated_at_utc": "2026-10-02T00:58:45.439699+00:00",
+    "generation_notes": [],
+    "headline": "[FIX · fixture] 지표의 원 입력과 반대 조건을 확인한다.",
+    "horizon_decision_scores": {
+      "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
+      "analysis_id": "analysis-dimension-fixture",
+      "analysis_reprocessing": null,
+      "analysis_revision": "fixture-v2",
+      "authority": "RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION",
+      "cutoffs": {
+        "A": ">=80",
+        "B": "60-79.9",
+        "C": "<60"
+      },
+      "daily_basis": null,
+      "decision_cutoff": null,
+      "filing_projection": {
+        "contract": "company_research_filing_dedup.v1",
+        "explanation_evidence": "filing_intelligence_selected_findings_and_complete_deterministic_gate",
+        "full_assessment_count": 0,
+        "full_filing_count": 0,
+        "full_receipt_location": "full_analysis_view.horizon_decision_scores",
+        "full_receipt_sha256": "e3b043fff1d79e5970692f6536f49fc908eac3d7a09678cb76bb03415a8d6cdb",
+        "omitted_duplicate_fields": [
+          "filing_surface",
+          "filing_assessments"
+        ]
+      },
+      "filing_risk_status": "UNKNOWN",
+      "pit_cutoff": "2026-08-12T13:11:00Z",
+      "price_receipt": {},
+      "schema_version": "horizon_decision_scores.v2",
+      "scores": {
+        "INTRADAY": {
+          "axes": {
+            "event_and_filing_risk": {
+              "evidence": [],
+              "missing": [
+                "candidate_catalyst_or_filing_evidence",
+                "filing_risk_assessment"
+              ],
+              "score": null,
+              "weight": 0.2
+            },
+            "liquidity": {
+              "evidence": [],
+              "missing": [
+                "intraday_trade_value_or_volume"
+              ],
+              "score": null,
+              "weight": 0.3
+            },
+            "price_integrity": {
+              "evidence": [
+                "session=UNKNOWN"
+              ],
+              "missing": [
+                "fresh_session_aware_price"
+              ],
+              "score": null,
+              "weight": 0.25
+            },
+            "timing": {
+              "evidence": [],
+              "missing": [
+                "technicals_and_fresh_price"
+              ],
+              "score": null,
+              "weight": 0.25
+            }
+          },
+          "caps": [],
+          "coverage": 0.0,
+          "eligibility_gates": [
+            "FRESH_SESSION_PRICE_REQUIRED",
+            "INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED",
+            "INTRADAY_TIMING_EVIDENCE_REQUIRED"
+          ],
+          "grade": null,
+          "hard_gates": [],
+          "horizon": "INTRADAY",
+          "minimum_coverage": 0.75,
+          "missing_evidence": [
+            "fresh_session_aware_price",
+            "intraday_trade_value_or_volume",
+            "technicals_and_fresh_price",
+            "candidate_catalyst_or_filing_evidence",
+            "filing_risk_assessment"
+          ],
+          "score": null,
+          "status": "INSUFFICIENT_DATA",
+          "warnings": []
+        },
+        "LONG_TERM": {
+          "axes": {
+            "balance_sheet": {
+              "evidence": [],
+              "missing": [
+                "debt_current_ratio_or_net_debt"
+              ],
+              "score": null,
+              "weight": 0.2
+            },
+            "business_and_filing_evidence": {
+              "evidence": [],
+              "missing": [
+                "business_or_filing_evidence"
+              ],
+              "score": null,
+              "weight": 0.1
+            },
+            "capital_allocation": {
+              "evidence": [],
+              "missing": [
+                "governance_and_capital_events"
+              ],
+              "score": null,
+              "weight": 0.1
+            },
+            "financial_quality": {
+              "evidence": [],
+              "missing": [
+                "piotroski_fcf_roa_or_cash_conversion"
+              ],
+              "score": null,
+              "weight": 0.25
+            },
+            "growth_durability": {
+              "evidence": [],
+              "missing": [
+                "annual_growth_rates"
+              ],
+              "score": null,
+              "weight": 0.2
+            },
+            "valuation": {
+              "evidence": [],
+              "missing": [
+                "positive_per_or_pbr"
+              ],
+              "score": null,
+              "weight": 0.15
+            }
+          },
+          "caps": [],
+          "coverage": 0.0,
+          "eligibility_gates": [],
+          "grade": null,
+          "hard_gates": [],
+          "horizon": "LONG_TERM",
+          "minimum_coverage": 0.6,
+          "missing_evidence": [
+            "piotroski_fcf_roa_or_cash_conversion",
+            "annual_growth_rates",
+            "debt_current_ratio_or_net_debt",
+            "positive_per_or_pbr",
+            "governance_and_capital_events",
+            "business_or_filing_evidence"
+          ],
+          "score": null,
+          "status": "INSUFFICIENT_DATA",
+          "warnings": []
+        },
+        "SWING": {
+          "axes": {
+            "filing_risk_resilience": {
+              "evidence": [
+                "filing_risk_rank=None"
+              ],
+              "missing": [
+                "filing_risk_assessment"
+              ],
+              "score": null,
+              "weight": 0.15
+            },
+            "fundamental_catalyst": {
+              "evidence": [],
+              "missing": [
+                "annual_growth_rates"
+              ],
+              "score": null,
+              "weight": 0.15
+            },
+            "momentum_and_volatility": {
+              "evidence": [],
+              "missing": [
+                "technicals"
+              ],
+              "score": null,
+              "weight": 0.2
+            },
+            "participation_and_relative_strength": {
+              "evidence": [],
+              "missing": [
+                "investor_flow",
+                "sector_relative_strength"
+              ],
+              "score": null,
+              "weight": 0.2
+            },
+            "trend_structure": {
+              "evidence": [],
+              "missing": [
+                "technicals"
+              ],
+              "score": null,
+              "weight": 0.3
+            }
+          },
+          "caps": [],
+          "coverage": 0.0,
+          "eligibility_gates": [],
+          "grade": null,
+          "hard_gates": [],
+          "horizon": "SWING",
+          "minimum_coverage": 0.6,
+          "missing_evidence": [
+            "technicals",
+            "investor_flow",
+            "sector_relative_strength",
+            "annual_growth_rates",
+            "filing_risk_assessment"
+          ],
+          "score": null,
+          "status": "INSUFFICIENT_DATA",
+          "warnings": []
+        }
+      }
+    },
+    "investment_thesis": [
+      "잉여현금흐름이 양수다.",
+      "재무 질 프록시가 견조하다."
+    ],
+    "knowledge_fingerprint": "none",
+    "knowledge_input_receipt": {
+      "captured_at_utc": "2026-10-02T00:58:45.327112+00:00",
+      "corpus_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "input_document": {
+        "corpus_items": [],
+        "corpus_manifest": [],
+        "corpus_source_documents": [],
+        "registration_capture": {
+          "as_of_utc": "2026-10-02T00:58:45.327112+00:00",
+          "items": [],
+          "schema": "knowledge_registration_capture.v1",
+          "temporal_evidence": "LOCAL_PUBLISHER_OBSERVATIONS_NOT_UPSTREAM_OR_ARCHIVE_AVAILABILITY"
+        },
+        "retrieval_receipt": {
+          "decisions": [],
+          "index_error_type": null,
+          "ranking_status": "RECENCY",
+          "rankings": [],
+          "request": {
+            "as_of_utc": "2026-10-02T00:58:45.327112Z",
+            "char_budget": 2500,
+            "kinds": [
+              "SYMBOL_THESIS",
+              "SECTOR_VIEW",
+              "STRATEGY_NOTE"
+            ],
+            "limit": 3,
+            "publication_date_policy": "UNZONED_DATE_24H_OFFSET_BOUND.v1",
+            "sector": null,
+            "semantic_query": "FIX fixture 기업 자체 리서치와 기간별 투자 적합성 사업 경쟁우위 성장 현금흐름 재무건전성 밸류에이션 자본배분 공시 리스크 촉매 단타 스윙 중장기",
+            "symbol": "FIX"
+          },
+          "schema": "knowledge_retrieval.v1.current_reference_selection",
+          "selected_item_ids": [],
+          "temporal_evidence": "DECLARED_REGISTRATION_AND_PUBLICATION_DATE_NOT_HISTORICAL_AVAILABILITY",
+          "used_chars": 0
+        },
+        "selected_items": [],
+        "selected_source_documents": []
+      },
+      "input_document_sha256": "5d9325542dfcdb0f925e8eef75e1b3cf03280c5c52c918f37abd09287b9fef5b",
+      "input_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "registration_input_sha256": "04948679b7451e1bf247e36a0ff9b7a2aac39e28a850a63e5865a56e58396d1d",
+      "schema": "company_knowledge_input_receipt.v3",
+      "source_status": "NO_CANONICAL_ITEMS_NOT_A_HEALTH_RECEIPT",
+      "temporal_scope": "CURRENT_REFERENCE_CAPTURE_NOT_HISTORICAL_COMPANY_CUTOFF_AVAILABILITY"
+    },
+    "knowledge_publication_source_requirement": {
+      "input_document_path": "/knowledge_input_receipt/input_document",
+      "schema": "company_knowledge_publication_source.v1",
+      "scope": "CANONICAL_REFERENCE_CORPUS_AND_SELECTED_INPUT_NOT_RETRIEVAL_INDEX_OR_WHOLE_GRAPH",
+      "source_receipt": {
+        "captured_at_utc": "2026-10-02T00:58:45.327112+00:00",
+        "corpus_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "input_document_sha256": "5d9325542dfcdb0f925e8eef75e1b3cf03280c5c52c918f37abd09287b9fef5b",
+        "input_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "registration_input_sha256": "04948679b7451e1bf247e36a0ff9b7a2aac39e28a850a63e5865a56e58396d1d",
+        "schema": "company_knowledge_input_receipt.v3",
+        "source_status": "NO_CANONICAL_ITEMS_NOT_A_HEALTH_RECEIPT",
+        "temporal_scope": "CURRENT_REFERENCE_CAPTURE_NOT_HISTORICAL_COMPANY_CUTOFF_AVAILABILITY"
+      },
+      "status": "REQUIRED_AT_CACHE_WRITE_NOT_A_SUCCESS_OR_AVAILABILITY_RECEIPT"
+    },
+    "llm_prompt_budget": {
+      "available_prompt_tokens": 20528,
+      "contract": "local_llm_prompt_preflight.v4.calibrated_lossless_tabular",
+      "estimated_message_tokens": 10488,
+      "estimated_prompt_tokens": 19591,
+      "estimated_schema_tokens": 1385,
+      "num_ctx": 22528,
+      "raw_estimated_prompt_tokens": 11873,
+      "reserved_output_tokens": 2000,
+      "safe_available_prompt_tokens": 20016,
+      "safety_margin_tokens": 512
+    },
+    "macro_input_receipt": {
+      "input_document": {
+        "events": [
+          {
+            "actual": 0.2,
+            "actual_basis": "CURRENT_OFFICIAL_SERIES",
+            "actual_calculation": "MOM_PERCENT",
+            "actual_first_captured_at_utc": "2026-08-12T12:31:00Z",
+            "actual_previous_current_series": 0.4,
+            "actual_previous_period": "2026-06",
+            "actual_receipt": {
+              "captured_at_utc": "2026-08-12T12:31:00Z",
+              "hash_basis": "STORED_CAPTURE_RECEIPT",
+              "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "schema": "macro_actual_receipt.v1",
+              "source_type": "FACT",
+              "values": {
+                "actual": 0.2,
+                "actual_basis": "CURRENT_OFFICIAL_SERIES",
+                "actual_calculation": "MOM_PERCENT",
+                "actual_previous_current_series": 0.4,
+                "actual_previous_period": "2026-06",
+                "actual_series_id": "CUSR0000SA0",
+                "actual_source": "BLS_PUBLIC_DATA_API",
+                "country": "US",
+                "data_period": "2026-07",
+                "event_id": "US:BLS:CPI:2026-08-12",
+                "kind": "CPI",
+                "released_at_utc": "2026-08-12T12:30:00Z",
+                "unit": "%"
+              }
+            },
+            "actual_series_id": "CUSR0000SA0",
+            "actual_source": "BLS_PUBLIC_DATA_API",
+            "country": "US",
+            "data_period": "2026-07",
+            "event_id": "US:BLS:CPI:2026-08-12",
+            "first_captured_at_utc": "2026-08-12T12:31:00Z",
+            "fold_policy_version": "macro-fold.v2.same_capture_measurements",
+            "kind": "CPI",
+            "previous": 999,
+            "quality": "OFFICIAL_CURRENT_SERIES",
+            "reaction_baselines": {
+              "BTC": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "Binance USD-M 선물 %변화",
+                  "instrument": "BTCUSDT",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "BINANCE"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "a6d1d96a5ea6ad978ab6e386a24cdca96a388fcb113812abd1791b0e64ddeae8"
+              },
+              "DXY": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "달러지수 %변화",
+                  "instrument": "DX-Y.NYB",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 99.0,
+                  "5": 99.0
+                },
+                "raw_sha256": "be7bad40b35cd7fc11768f8aaf5d6ce342861d30d6e90577d0500232810b327d"
+              },
+              "NQ": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "나스닥100 선물 %변화",
+                  "instrument": "NQ=F",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+              },
+              "US2Y": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+                  "instrument": "ZT=F",
+                  "measurement_kind": "SIGNED_PRICE_RETURN_PROXY",
+                  "sign_multiplier": -1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+              }
+            },
+            "reaction_basis": {
+              "BTC": "Binance USD-M 선물 %변화",
+              "DXY": "달러지수 %변화",
+              "NQ": "나스닥100 선물 %변화",
+              "US2Y": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)"
+            },
+            "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+            "reaction_gaps": {},
+            "reaction_policy_version": "macro-reaction.v2.measurement_receipt",
+            "reaction_quality": "T30M_OBSERVED",
+            "reaction_timeline": {
+              "BTC": {
+                "30": 1.0,
+                "5": 1.0
+              },
+              "DXY": {
+                "30": -1.0,
+                "5": -1.0
+              },
+              "NQ": {
+                "30": 1.0,
+                "5": 1.0
+              },
+              "US2Y": {
+                "30": -1.0,
+                "5": -1.0
+              }
+            },
+            "reaction_windows_min": [
+              5,
+              30
+            ],
+            "reactions": {
+              "BTC": 1.0,
+              "DXY": -1.0,
+              "NQ": 1.0,
+              "US2Y": -1.0
+            },
+            "released_at_utc": "2026-08-12T12:30:00Z",
+            "scheduled_at_utc": "2026-08-12T12:30:00Z",
+            "unit": "%"
+          },
+          {
+            "actual": 100.0,
+            "actual_basis": "CURRENT_OFFICIAL_SERIES",
+            "actual_calculation": "MOM_CHANGE",
+            "actual_first_captured_at_utc": "2026-08-12T12:31:00Z",
+            "actual_labor_components": {
+              "basis": "CURRENT_OFFICIAL_SERIES",
+              "components": [
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "UNEMPLOYMENT_RATE",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "LNS14000000",
+                  "survey": "CPS",
+                  "unit": "%"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "PARTICIPATION_RATE",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "LNS11300000",
+                  "survey": "CPS",
+                  "unit": "%"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "HOURLY_EARNINGS",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "CES0500000003",
+                  "survey": "CES",
+                  "unit": "USD/시간"
+                },
+                {
+                  "current": {
+                    "period": "2026-07",
+                    "value": null
+                  },
+                  "metric": "WEEKLY_HOURS",
+                  "previous": {
+                    "period": "2026-06",
+                    "value": null
+                  },
+                  "series_id": "CES0500000002",
+                  "survey": "CES",
+                  "unit": "시간"
+                }
+              ],
+              "data_period": "2026-07",
+              "schema": "macro_labor_inputs.v1",
+              "seasonal_adjustment": "SA",
+              "source": "BLS_PUBLIC_DATA_API"
+            },
+            "actual_previous_current_series": 200.0,
+            "actual_previous_period": "2026-06",
+            "actual_receipt": {
+              "captured_at_utc": "2026-08-12T12:31:00Z",
+              "hash_basis": "STORED_CAPTURE_RECEIPT",
+              "labor_components": {
+                "basis": "CURRENT_OFFICIAL_SERIES",
+                "components": [
+                  {
+                    "current": {
+                      "period": "2026-07",
+                      "value": null
+                    },
+                    "metric": "UNEMPLOYMENT_RATE",
+                    "previous": {
+                      "period": "2026-06",
+                      "value": null
+                    },
+                    "series_id": "LNS14000000",
+                    "survey": "CPS",
+                    "unit": "%"
+                  },
+                  {
+                    "current": {
+                      "period": "2026-07",
+                      "value": null
+                    },
+                    "metric": "PARTICIPATION_RATE",
+                    "previous": {
+                      "period": "2026-06",
+                      "value": null
+                    },
+                    "series_id": "LNS11300000",
+                    "survey": "CPS",
+                    "unit": "%"
+                  },
+                  {
+                    "current": {
+                      "period": "2026-07",
+                      "value": null
+                    },
+                    "metric": "HOURLY_EARNINGS",
+                    "previous": {
+                      "period": "2026-06",
+                      "value": null
+                    },
+                    "series_id": "CES0500000003",
+                    "survey": "CES",
+                    "unit": "USD/시간"
+                  },
+                  {
+                    "current": {
+                      "period": "2026-07",
+                      "value": null
+                    },
+                    "metric": "WEEKLY_HOURS",
+                    "previous": {
+                      "period": "2026-06",
+                      "value": null
+                    },
+                    "series_id": "CES0500000002",
+                    "survey": "CES",
+                    "unit": "시간"
+                  }
+                ],
+                "data_period": "2026-07",
+                "schema": "macro_labor_inputs.v1",
+                "seasonal_adjustment": "SA",
+                "source": "BLS_PUBLIC_DATA_API"
+              },
+              "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "schema": "macro_actual_receipt.v1",
+              "source_type": "FACT",
+              "values": {
+                "actual": 100.0,
+                "actual_basis": "CURRENT_OFFICIAL_SERIES",
+                "actual_calculation": "MOM_CHANGE",
+                "actual_previous_current_series": 200.0,
+                "actual_previous_period": "2026-06",
+                "actual_series_id": "CES0000000001",
+                "actual_source": "BLS_PUBLIC_DATA_API",
+                "country": "US",
+                "data_period": "2026-07",
+                "event_id": "US:BLS:NFP:2026-08-12",
+                "kind": "NFP",
+                "released_at_utc": "2026-08-12T12:30:00Z",
+                "unit": "천명"
+              }
+            },
+            "actual_series_id": "CES0000000001",
+            "actual_source": "BLS_PUBLIC_DATA_API",
+            "country": "US",
+            "data_period": "2026-07",
+            "event_id": "US:BLS:NFP:2026-08-12",
+            "first_captured_at_utc": "2026-08-12T12:31:00Z",
+            "fold_policy_version": "macro-fold.v2.same_capture_measurements",
+            "kind": "NFP",
+            "previous": 999,
+            "quality": "OFFICIAL_CURRENT_SERIES",
+            "reaction_baselines": {
+              "BTC": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "Binance USD-M 선물 %변화",
+                  "instrument": "BTCUSDT",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "BINANCE"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "a6d1d96a5ea6ad978ab6e386a24cdca96a388fcb113812abd1791b0e64ddeae8"
+              },
+              "DXY": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "달러지수 %변화",
+                  "instrument": "DX-Y.NYB",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 99.0,
+                  "5": 99.0
+                },
+                "raw_sha256": "be7bad40b35cd7fc11768f8aaf5d6ce342861d30d6e90577d0500232810b327d"
+              },
+              "NQ": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "나스닥100 선물 %변화",
+                  "instrument": "NQ=F",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+              },
+              "US2Y": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+                  "instrument": "ZT=F",
+                  "measurement_kind": "SIGNED_PRICE_RETURN_PROXY",
+                  "sign_multiplier": -1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+              }
+            },
+            "reaction_basis": {
+              "BTC": "Binance USD-M 선물 %변화",
+              "DXY": "달러지수 %변화",
+              "NQ": "나스닥100 선물 %변화",
+              "US2Y": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)"
+            },
+            "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+            "reaction_gaps": {},
+            "reaction_policy_version": "macro-reaction.v2.measurement_receipt",
+            "reaction_quality": "T30M_OBSERVED",
+            "reaction_timeline": {
+              "BTC": {
+                "30": 1.0,
+                "5": 1.0
+              },
+              "DXY": {
+                "30": -1.0,
+                "5": -1.0
+              },
+              "NQ": {
+                "30": 1.0,
+                "5": 1.0
+              },
+              "US2Y": {
+                "30": -1.0,
+                "5": -1.0
+              }
+            },
+            "reaction_windows_min": [
+              5,
+              30
+            ],
+            "reactions": {
+              "BTC": 1.0,
+              "DXY": -1.0,
+              "NQ": 1.0,
+              "US2Y": -1.0
+            },
+            "released_at_utc": "2026-08-12T12:30:00Z",
+            "scheduled_at_utc": "2026-08-12T12:30:00Z",
+            "unit": "천명"
+          }
+        ],
+        "pit_cutoff": "2026-08-12T13:11:00Z",
+        "reason": null,
+        "schema": "company_macro_inputs.v1",
+        "source": "macro_releases.sqlite3",
+        "status": "READABLE"
+      },
+      "input_document_sha256": "a9f5380c03bdd39998bd503185affa45ceb3b7e45f7a1ed024439e58b65aed8b",
+      "input_sha256": "a9f5380c03bdd39998bd503185affa45ceb3b7e45f7a1ed024439e58b65aed8b",
+      "schema": "company_macro_input_receipt.v1",
+      "status": "CAPTURED_TYPED_FOLD_NOT_RAW_LEDGER_BYTES_OR_COMMIT_AVAILABILITY"
+    },
+    "macro_publication_source_requirement": {
+      "input_document_path": "/macro_input_receipt/input_document",
+      "schema": "company_macro_publication_source.v2",
+      "scope": "MACRO_PIT_INPUT_AND_COOPERATING_SOURCE_STATE_NOT_WHOLE_INPUT_GRAPH",
+      "source_receipt": {
+        "input_document_sha256": "a9f5380c03bdd39998bd503185affa45ceb3b7e45f7a1ed024439e58b65aed8b",
+        "input_sha256": "a9f5380c03bdd39998bd503185affa45ceb3b7e45f7a1ed024439e58b65aed8b",
+        "schema": "company_macro_input_receipt.v1",
+        "status": "CAPTURED_TYPED_FOLD_NOT_RAW_LEDGER_BYTES_OR_COMMIT_AVAILABILITY"
+      },
+      "source_state": {
+        "schema": "macro_source_state.v1",
+        "status": "READABLE"
+      },
+      "status": "REQUIRED_AT_CACHE_WRITE_NOT_A_SUCCESS_OR_AVAILABILITY_RECEIPT"
+    },
+    "macro_review": {
+      "analysis_id": "analysis-dimension-fixture",
+      "authority": "EXPLANATION_ONLY",
+      "candidate_status": "NOT_EVALUATED_STRATEGY_JOIN_REQUIRED",
+      "company_document_sha256": "8334e7314934c7919a01268096c2f2d54b722b7bffd1125ac4fe5e034aad0fe8",
+      "company_effect_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+      "company_inputs": {
+        "business_comparison": {
+          "authority": "EXPLANATION_ONLY",
+          "coverage": {
+            "comparable_domains": 1,
+            "comparison_domains": 1,
+            "component_document_processing_coverage": null,
+            "excluded_records": 0,
+            "source_records": 2
+          },
+          "dispositions": [
+            {
+              "reason": null,
+              "record_id": "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5",
+              "record_sha256": "9a57ed2f7e960f0d5e36478c2999c3120fde8230617b15f8b02af8f38390f2af",
+              "status": "RETAINED_COMPARISON_DOMAIN"
+            },
+            {
+              "reason": null,
+              "record_id": "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423",
+              "record_sha256": "8b8683a8cab5e9740a848df69201aabbe2b91a2f27e0f4c9d386fbf00170c779",
+              "status": "RETAINED_COMPARISON_DOMAIN"
+            }
+          ],
+          "limits": [
+            "자료는 원 분석에 보존된 사업 구성 값입니다. 전체/최신 기업 노출 커버리지가 아닙니다.",
+            "지역 매출·보고 통화는 원가/결제 통화·환헤지·최종 고객 수요·기업 순효과의 증명이 아닙니다.",
+            "SEC 접수 시각은 원자료의 시스템 수신/당시 가용 시각 영수증이 아닙니다.",
+            "다른 사업/기간/단위/차원을 합산해 비중·사업모델 비교군·전략 자격을 만들지 않습니다."
+          ],
+          "reason": null,
+          "rows": [
+            {
+              "change": 20.0,
+              "comparison": "YOY_SAME_CALENDAR_BOUNDARIES_LEAP_DAY_CLAMP",
+              "current_interval": [
+                "2026-01-01",
+                "2026-03-31"
+              ],
+              "current_record_ids": [
+                "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5"
+              ],
+              "current_value": 120.0,
+              "domain": {
+                "calendar_boundaries": [
+                  "01-01",
+                  "03-31"
+                ],
+                "concept": "{urn:fixture:gaap}Revenue",
+                "dimensions": [
+                  {
+                    "axis": "{urn:fixture:products}GeographyAxis",
+                    "member": "{urn:fixture:country}US"
+                  },
+                  {
+                    "axis": "{urn:fixture:products}ProductAxis",
+                    "member": "{urn:fixture:products}WidgetMember"
+                  }
+                ],
+                "entity_identifier": "1",
+                "entity_scheme": "http://www.sec.gov/CIK",
+                "period_kind": "DURATION",
+                "unit_measures": [
+                  "{http://www.xbrl.org/2003/iso4217}USD"
+                ]
+              },
+              "prior_interval": [
+                "2025-01-01",
+                "2025-03-31"
+              ],
+              "prior_record_ids": [
+                "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423"
+              ],
+              "prior_value": 100.0,
+              "reason": null,
+              "selection": "LATEST_RETAINED_PERIOD_PER_EXACT_DOMAIN_NOT_COMPANY_LATEST",
+              "status": "COMPARABLE_REPORTED_VALUES",
+              "yoy_blank_reason": null,
+              "yoy_pct": 20.0
+            }
+          ],
+          "rule_version": "business-dimensions.v1.exact_yoy",
+          "schema": "company_business_comparison.v1",
+          "source_input_sha256": "8d2ae3fe9a72216c48a8b89d78b2351af5a49ec8f8b5ffa50a99481c0e3ce75f",
+          "source_inputs": {
+            "analysis_document_sha256": "8334e7314934c7919a01268096c2f2d54b722b7bffd1125ac4fe5e034aad0fe8",
+            "analysis_id": "analysis-dimension-fixture",
+            "analysis_revision": "fixture-v2",
+            "component": {
+              "as_of": "2026-05-02T00:00:00Z",
+              "blank_reason": null,
+              "cadence": "quarterly",
+              "coverage": null,
+              "health": "LIVE",
+              "key": "segment_facts",
+              "label": "fixture dimensions",
+              "records": [
+                {
+                  "kind": "XBRL_DIMENSION_FACT",
+                  "metrics": [
+                    {
+                      "key": "concept",
+                      "label": "XBRL 계정",
+                      "value": "us-gaap:Revenue"
+                    },
+                    {
+                      "key": "axis",
+                      "label": "구분 축",
+                      "value": "test:GeographyAxis, test:ProductAxis"
+                    },
+                    {
+                      "key": "period_start",
+                      "label": "기간 시작",
+                      "value": "2026-01-01"
+                    },
+                    {
+                      "key": "value",
+                      "label": "보고 값",
+                      "unit": "USD",
+                      "value": 120.0
+                    },
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "10-Q"
+                    }
+                  ],
+                  "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+                  "period": "2026-03-31",
+                  "record_id": "segment:0000000001-26-000001:70ce72dcddf8117e47fd19c5",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+                  "title": "country:US / test:WidgetMember",
+                  "xbrl_evidence": {
+                    "accepted_at": "2026-05-01T12:00:00+00:00",
+                    "accession_number": "0000000001-26-000001",
+                    "concept": "us-gaap:Revenue",
+                    "context_id": "C1",
+                    "decimals": null,
+                    "decoded_value": 120.0,
+                    "dimensions": [
+                      {
+                        "axis": "test:GeographyAxis",
+                        "member": "country:US"
+                      },
+                      {
+                        "axis": "test:ProductAxis",
+                        "member": "test:WidgetMember"
+                      }
+                    ],
+                    "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+                    "document_sha256": "e1a335262199443e6f8fb46d60309b7d6856b10125dc44ed34f1eabdfa80e0d1",
+                    "entity_identifier": "0000000001",
+                    "entity_scheme": "http://www.sec.gov/CIK",
+                    "exclusion_reason": null,
+                    "extractor_revision": "sec-dimension.v2.units_and_context",
+                    "fact_id": "current",
+                    "format": null,
+                    "locator": "line:10|column:24",
+                    "period_end": "2026-03-31",
+                    "period_kind": "DURATION",
+                    "period_start": "2026-01-01",
+                    "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+                    "qname_resolution": {
+                      "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                      "bindings": {
+                        "country": "urn:fixture:country",
+                        "test": "urn:fixture:products",
+                        "us-gaap": "urn:fixture:gaap"
+                      },
+                      "concept": "{urn:fixture:gaap}Revenue",
+                      "dimensions": [
+                        {
+                          "axis": "{urn:fixture:products}GeographyAxis",
+                          "member": "{urn:fixture:country}US"
+                        },
+                        {
+                          "axis": "{urn:fixture:products}ProductAxis",
+                          "member": "{urn:fixture:products}WidgetMember"
+                        }
+                      ],
+                      "schema": "xbrl_source_qnames.v1"
+                    },
+                    "raw_text": "120",
+                    "scale": "0",
+                    "schema": "xbrl_dimension_evidence.v1",
+                    "sign": "",
+                    "unit_measures": [
+                      "{http://www.xbrl.org/2003/iso4217}USD"
+                    ],
+                    "unit_ref": "currency",
+                    "value_status": "OBSERVED"
+                  }
+                },
+                {
+                  "kind": "XBRL_DIMENSION_FACT",
+                  "metrics": [
+                    {
+                      "key": "concept",
+                      "label": "XBRL 계정",
+                      "value": "us-gaap:Revenue"
+                    },
+                    {
+                      "key": "axis",
+                      "label": "구분 축",
+                      "value": "test:GeographyAxis, test:ProductAxis"
+                    },
+                    {
+                      "key": "period_start",
+                      "label": "기간 시작",
+                      "value": "2025-01-01"
+                    },
+                    {
+                      "key": "value",
+                      "label": "보고 값",
+                      "unit": "USD",
+                      "value": 100.0
+                    },
+                    {
+                      "key": "form",
+                      "label": "양식",
+                      "value": "10-Q"
+                    }
+                  ],
+                  "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+                  "period": "2025-03-31",
+                  "record_id": "segment:0000000001-26-000001:207aa3232d254a7bcc2f7423",
+                  "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+                  "title": "country:US / test:WidgetMember",
+                  "xbrl_evidence": {
+                    "accepted_at": "2026-05-01T12:00:00+00:00",
+                    "accession_number": "0000000001-26-000001",
+                    "concept": "us-gaap:Revenue",
+                    "context_id": "C2",
+                    "decimals": null,
+                    "decoded_value": 100.0,
+                    "dimensions": [
+                      {
+                        "axis": "test:GeographyAxis",
+                        "member": "country:US"
+                      },
+                      {
+                        "axis": "test:ProductAxis",
+                        "member": "test:WidgetMember"
+                      }
+                    ],
+                    "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+                    "document_sha256": "e1a335262199443e6f8fb46d60309b7d6856b10125dc44ed34f1eabdfa80e0d1",
+                    "entity_identifier": "0000000001",
+                    "entity_scheme": "http://www.sec.gov/CIK",
+                    "exclusion_reason": null,
+                    "extractor_revision": "sec-dimension.v2.units_and_context",
+                    "fact_id": "prior",
+                    "format": null,
+                    "locator": "line:15|column:24",
+                    "period_end": "2025-03-31",
+                    "period_kind": "DURATION",
+                    "period_start": "2025-01-01",
+                    "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+                    "qname_resolution": {
+                      "basis": "ELEMENT_NAMESPACE_DECLARATIONS",
+                      "bindings": {
+                        "country": "urn:fixture:country",
+                        "test": "urn:fixture:products",
+                        "us-gaap": "urn:fixture:gaap"
+                      },
+                      "concept": "{urn:fixture:gaap}Revenue",
+                      "dimensions": [
+                        {
+                          "axis": "{urn:fixture:products}GeographyAxis",
+                          "member": "{urn:fixture:country}US"
+                        },
+                        {
+                          "axis": "{urn:fixture:products}ProductAxis",
+                          "member": "{urn:fixture:products}WidgetMember"
+                        }
+                      ],
+                      "schema": "xbrl_source_qnames.v1"
+                    },
+                    "raw_text": "100",
+                    "scale": "0",
+                    "schema": "xbrl_dimension_evidence.v1",
+                    "sign": "",
+                    "unit_measures": [
+                      "{http://www.xbrl.org/2003/iso4217}USD"
+                    ],
+                    "unit_ref": "currency",
+                    "value_status": "OBSERVED"
+                  }
+                }
+              ],
+              "revision": "component-v2",
+              "source": "SEC inline XBRL"
+            },
+            "evidence_set_id": "fixture-evidence",
+            "pit_cutoff": "2026-08-12T13:11:00Z",
+            "snapshot": {
+              "observed_at": "2026-05-02T00:00:00Z",
+              "source_revision": "snapshot-v2"
+            },
+            "subject": {
+              "address": null,
+              "ceo_name": null,
+              "corp_class": null,
+              "corp_code": null,
+              "established_date": null,
+              "fiscal_month": null,
+              "homepage_url": null,
+              "industry": null,
+              "industry_code": null,
+              "ir_url": null,
+              "market": "US",
+              "market_cap_krw": null,
+              "market_cap_usd": null,
+              "name": "fixture",
+              "sector": null,
+              "symbol": "FIX"
+            }
+          },
+          "status": "PARTIAL_REPORTED_COMPARISONS",
+          "trade_weight": 0
+        },
+        "business_fact_count": 0,
+        "business_source_path": "/business_facts",
+        "dimension_fact_count": 2,
+        "dimension_source_path": "/us_research/components/segment_facts",
+        "exposure_effect_status": "NOT_EVALUATED_CURRENCY_HEDGE_CUSTOMERS_FINANCING_REQUIRED",
+        "financial_comparison_path": "/company_facts/financial_comparison",
+        "financial_comparison_sha256": "cbe67a066b31a41432904f1b755e01475810c49313dfd24d63e5ad59c5bf1bcc",
+        "financial_comparison_status": "NOT_READY",
+        "price_and_strategy_status": "NOT_EVALUATED_NO_NEW_ELIGIBILITY",
+        "verified_quantity_count": 2
+      },
+      "conditional_paths": [
+        {
+          "basis_event_ids": [
+            "US:BLS:CPI:2026-08-12",
+            "US:BLS:NFP:2026-08-12"
+          ],
+          "favorable_if_confirmed": "기업 수요가 유지되고 실제 자금조달/통화 노출이 맞으면 할인율·조달비용 경로를 검토",
+          "key": "INFLATION_SOFTENING_DEMAND_HELD",
+          "observed_conditions": {
+            "basis_not_expired": true,
+            "inflation_pace_lower": true,
+            "payroll_increased": true,
+            "same_month": true,
+            "yield_direction_proxy_negative": true
+          },
+          "opposite_case": "고용 증가만으로 소비·GDP·기업 주문 유지를 확정할 수 없고 신용 악화·가격 부담이 상쇄할 수 있음",
+          "status": "PARTIAL_SUPPORT",
+          "still_required": [
+            "GDP·소비·주문 구성",
+            "실제 금리·신용·DXY/USDKRW 대조",
+            "기업별 매출/원가 통화·헤지·변동금리/만기·현금흐름·이익 변화",
+            "가격 부담·상대강도·정산 수급·유동성·전략 자격·무효화/만료"
+          ],
+          "title": "물가 압력 완화·수요 유지 조건"
+        },
+        {
+          "basis_event_ids": [
+            "US:BLS:CPI:2026-08-12",
+            "US:BLS:NFP:2026-08-12"
+          ],
+          "favorable_if_confirmed": "조달비용 개선 가능성과 함께 기업 수요/이익 감소를 대조",
+          "key": "INFLATION_SOFTENING_DEMAND_WEAK",
+          "observed_conditions": {
+            "basis_not_expired": true,
+            "inflation_pace_lower": true,
+            "payroll_decreased": false,
+            "same_month": true,
+            "yield_direction_proxy_negative": true
+          },
+          "opposite_case": "공급 정상화·노동공급·CES/CPS 구성/정정이 다른 해석을 만들며 금리 하락을 매수 근거로 단정하지 않음",
+          "status": "CONTRADICTED_INPUTS",
+          "still_required": [
+            "GDP·소비·주문 구성",
+            "실제 금리·신용·DXY/USDKRW 대조",
+            "기업별 매출/원가 통화·헤지·변동금리/만기·현금흐름·이익 변화",
+            "가격 부담·상대강도·정산 수급·유동성·전략 자격·무효화/만료"
+          ],
+          "title": "물가 압력 완화·수요 약화 조건"
+        }
+      ],
+      "coverage": {
+        "excluded_details_omitted": 0,
+        "excluded_details_shown": 0,
+        "excluded_events": 0,
+        "excluded_reason_counts": {},
+        "input_events": 2,
+        "selected_events": 2,
+        "selection": "latest_release_per_kind_no_invalid_latest_fallback"
+      },
+      "evidence_set_id": "fixture-evidence",
+      "excluded_events": [],
+      "factors": [
+        {
+          "condition_validity": "NO_DECLARED_EXPIRY",
+          "economic_reading": {
+            "authority": "EXPLANATION_ONLY",
+            "company_link_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+            "definition": {
+              "calculation": "MOM_PERCENT",
+              "definition_url": "https://www.bls.gov/opub/hom/cpi/concepts.htm",
+              "dimension": "CONSUMER_PRICES",
+              "label": "소비자물가 월간 변화율",
+              "series_id": "CUSR0000SA0",
+              "unit": "%"
+            },
+            "event_id": "US:BLS:CPI:2026-08-12",
+            "hypotheses": [
+              {
+                "company_checks": [
+                  "기업별 수요·가격전가·수입 원가·통화/헤지 노출",
+                  "현금흐름·변동금리 부채·조달비용",
+                  "최근 실적·가격 부담·상대강도·정산 수급·유동성·실제 전략 조건"
+                ],
+                "condition": "물가 상승률 둔화가 구성항목에서 확인되고 성장·고용·소비 수요가 유지될 때 검토",
+                "market_checks": [
+                  "정책 기대·명목/실질금리·달러 반응을 별도 확인",
+                  "관측 창 완료·교란·이론과 실제 반응의 불일치 대조"
+                ],
+                "opposite_case": "수요 악화가 물가를 낮추는 경우에는 기업 이익 감소가 할인율·조달비용 효과를 상쇄할 수 있습니다",
+                "title": "물가 압력 완화·수요 유지 경로"
+              }
+            ],
+            "limits": [
+              "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+              "현재 공식 시계열의 수집 시점 값이며 최초 발표값·독립 원문 재검증은 아닙니다.",
+              "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+            ],
+            "observation": {
+              "change_from_previous": -0.2,
+              "data_period": "2026-07",
+              "pace": "LOWER",
+              "previous_current_series": 0.4,
+              "previous_period": "2026-06",
+              "previous_unavailable_reason": null,
+              "state": "PRICES_INCREASED",
+              "text": "가격은 상승했습니다; 상승률이 낮아져도 가격 하락을 뜻하지 않습니다",
+              "unit": "%",
+              "value": 0.2
+            },
+            "other_factors": {
+              "employment": "UNKNOWN",
+              "growth": "UNKNOWN",
+              "inflation": "UNKNOWN"
+            },
+            "pit_cutoff": "2026-08-12T13:11:00Z",
+            "reason": null,
+            "rule_version": "macro-economic.v1.official_current_series",
+            "schema": "macro_economic_reading.v1",
+            "source_receipt": {
+              "captured_at_utc": "2026-08-12T12:31:00Z",
+              "hash_basis": "STORED_CAPTURE_RECEIPT",
+              "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "schema": "macro_actual_receipt.v1",
+              "source_type": "FACT",
+              "values": {
+                "actual": 0.2,
+                "actual_basis": "CURRENT_OFFICIAL_SERIES",
+                "actual_calculation": "MOM_PERCENT",
+                "actual_previous_current_series": 0.4,
+                "actual_previous_period": "2026-06",
+                "actual_series_id": "CUSR0000SA0",
+                "actual_source": "BLS_PUBLIC_DATA_API",
+                "country": "US",
+                "data_period": "2026-07",
+                "event_id": "US:BLS:CPI:2026-08-12",
+                "kind": "CPI",
+                "released_at_utc": "2026-08-12T12:30:00Z",
+                "unit": "%"
+              }
+            },
+            "status": "OBSERVED_FACTOR",
+            "trade_weight": 0
+          },
+          "event_id": "US:BLS:CPI:2026-08-12",
+          "event_input_sha256": "ee3c202c43480fec2685205d5cbd71d0e269d9fc21963454b5627bdbc22d47d8",
+          "invalidates_at": null,
+          "kind": "CPI",
+          "reaction": {
+            "confirmation": "CONFIRMED_RISK_ON",
+            "counter_case": "금리 방향 대리·달러와 위험자산의 가격 동행을 대조한 결과이며 발표의 인과관계나 기업 수혜를 입증하지 않습니다.",
+            "raw_transmission": {
+              "BTC": 1.0,
+              "DXY": -1.0,
+              "NQ": 1.0,
+              "US2Y": -1.0
+            },
+            "reaction_validation": {
+              "as_of": "2026-08-12T13:11:00Z",
+              "axes": [
+                {
+                  "axis": "US2Y",
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+                    "instrument": "ZT=F",
+                    "measurement_kind": "SIGNED_PRICE_RETURN_PROXY",
+                    "sign_multiplier": -1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44",
+                  "windows": [
+                    {
+                      "bar_end_epoch": 1786538100,
+                      "endpoint_close": 101.0,
+                      "minutes": 5,
+                      "raw_value": -1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": -1.0
+                    },
+                    {
+                      "bar_end_epoch": 1786539600,
+                      "endpoint_close": 101.0,
+                      "minutes": 30,
+                      "raw_value": -1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": -1.0
+                    }
+                  ]
+                },
+                {
+                  "axis": "DXY",
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "달러지수 %변화",
+                    "instrument": "DX-Y.NYB",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "raw_sha256": "be7bad40b35cd7fc11768f8aaf5d6ce342861d30d6e90577d0500232810b327d",
+                  "windows": [
+                    {
+                      "bar_end_epoch": 1786538100,
+                      "endpoint_close": 99.0,
+                      "minutes": 5,
+                      "raw_value": -1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": -1.0
+                    },
+                    {
+                      "bar_end_epoch": 1786539600,
+                      "endpoint_close": 99.0,
+                      "minutes": 30,
+                      "raw_value": -1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": -1.0
+                    }
+                  ]
+                },
+                {
+                  "axis": "NQ",
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "나스닥100 선물 %변화",
+                    "instrument": "NQ=F",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44",
+                  "windows": [
+                    {
+                      "bar_end_epoch": 1786538100,
+                      "endpoint_close": 101.0,
+                      "minutes": 5,
+                      "raw_value": 1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": 1.0
+                    },
+                    {
+                      "bar_end_epoch": 1786539600,
+                      "endpoint_close": 101.0,
+                      "minutes": 30,
+                      "raw_value": 1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": 1.0
+                    }
+                  ]
+                },
+                {
+                  "axis": "BTC",
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "Binance USD-M 선물 %변화",
+                    "instrument": "BTCUSDT",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "BINANCE"
+                  },
+                  "raw_sha256": "a6d1d96a5ea6ad978ab6e386a24cdca96a388fcb113812abd1791b0e64ddeae8",
+                  "windows": [
+                    {
+                      "bar_end_epoch": 1786538100,
+                      "endpoint_close": 101.0,
+                      "minutes": 5,
+                      "raw_value": 1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": 1.0
+                    },
+                    {
+                      "bar_end_epoch": 1786539600,
+                      "endpoint_close": 101.0,
+                      "minutes": 30,
+                      "raw_value": 1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": 1.0
+                    }
+                  ]
+                }
+              ],
+              "missing_axes": [],
+              "producer_policy_version": "macro-reaction.v2.measurement_receipt",
+              "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+              "schema": "macro_reaction_validation.v1",
+              "scope": "RECORDED_RECEIPT",
+              "status": "VERIFIED_RECEIPT",
+              "status_label": "보존된 측정 영수증 대조 완료",
+              "unsupported_axes": [],
+              "verification_limit": "원천 응답 원문의 독립 재검증·사건 인과관계 입증은 포함하지 않음"
+            },
+            "transmission": {
+              "BTC": 1.0,
+              "DXY": -1.0,
+              "NQ": 1.0,
+              "US2Y": -1.0
+            }
+          },
+          "reaction_source_receipt": {
+            "reaction_baselines": {
+              "BTC": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "Binance USD-M 선물 %변화",
+                  "instrument": "BTCUSDT",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "BINANCE"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "a6d1d96a5ea6ad978ab6e386a24cdca96a388fcb113812abd1791b0e64ddeae8"
+              },
+              "DXY": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "달러지수 %변화",
+                  "instrument": "DX-Y.NYB",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 99.0,
+                  "5": 99.0
+                },
+                "raw_sha256": "be7bad40b35cd7fc11768f8aaf5d6ce342861d30d6e90577d0500232810b327d"
+              },
+              "NQ": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "나스닥100 선물 %변화",
+                  "instrument": "NQ=F",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+              },
+              "US2Y": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+                  "instrument": "ZT=F",
+                  "measurement_kind": "SIGNED_PRICE_RETURN_PROXY",
+                  "sign_multiplier": -1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+              }
+            },
+            "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+            "reaction_policy_version": "macro-reaction.v2.measurement_receipt",
+            "reaction_timeline": {
+              "BTC": {
+                "30": 1.0,
+                "5": 1.0
+              },
+              "DXY": {
+                "30": -1.0,
+                "5": -1.0
+              },
+              "NQ": {
+                "30": 1.0,
+                "5": 1.0
+              },
+              "US2Y": {
+                "30": -1.0,
+                "5": -1.0
+              }
+            }
+          },
+          "released_at_utc": "2026-08-12T12:30:00Z"
+        },
+        {
+          "condition_validity": "NO_DECLARED_EXPIRY",
+          "economic_reading": {
+            "authority": "EXPLANATION_ONLY",
+            "company_link_status": "NOT_EVALUATED_EXPOSURES_REQUIRED",
+            "definition": {
+              "calculation": "MOM_CHANGE",
+              "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm",
+              "dimension": "PAYROLL_EMPLOYMENT",
+              "label": "비농업 급여 일자리 월간 증감",
+              "series_id": "CES0000000001",
+              "unit": "천명"
+            },
+            "event_id": "US:BLS:NFP:2026-08-12",
+            "hypotheses": [
+              {
+                "company_checks": [
+                  "고객 수요와 최근 실적·이익 추정",
+                  "운전자본·차입 만기·현금흐름",
+                  "가격 부담·상대강도·정산 수급·유동성·실제 전략 조건"
+                ],
+                "condition": "고용 감소·증가폭 둔화가 실업률·참가율·임금·다른 수요 자료에서도 확인될 때 검토",
+                "market_checks": [
+                  "금리 방향 대리와 실제 수익률·신용여건을 구분",
+                  "위험자산 반응·동시 발표·다음 거래일 반응 대조"
+                ],
+                "opposite_case": "참가율·노동공급 변화나 정정으로 다른 결론이 나올 수 있으며 금리 하락만으로 기업 이익 개선을 확정하지 않습니다",
+                "title": "고용수요 약화·금리 하락 경로"
+              }
+            ],
+            "labor_context": {
+              "authority": "EXPLANATION_ONLY",
+              "captured_at_utc": "2026-08-12T12:31:00Z",
+              "company_effect_status": "NOT_EVALUATED",
+              "components": [
+                {
+                  "definition": {
+                    "change_calculation": "DIFFERENCE",
+                    "change_unit": "%p",
+                    "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm",
+                    "label": "실업률",
+                    "series_id": "LNS14000000",
+                    "survey": "CPS",
+                    "unit": "%"
+                  },
+                  "metric": "UNEMPLOYMENT_RATE",
+                  "observation": null,
+                  "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                  "status": "NOT_READY"
+                },
+                {
+                  "definition": {
+                    "change_calculation": "DIFFERENCE",
+                    "change_unit": "%p",
+                    "definition_url": "https://www.bls.gov/news.release/empsit.tn.htm",
+                    "label": "경제활동참가율",
+                    "series_id": "LNS11300000",
+                    "survey": "CPS",
+                    "unit": "%"
+                  },
+                  "metric": "PARTICIPATION_RATE",
+                  "observation": null,
+                  "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                  "status": "NOT_READY"
+                },
+                {
+                  "definition": {
+                    "change_calculation": "MOM_PERCENT",
+                    "change_unit": "%",
+                    "definition_url": "https://fred.stlouisfed.org/series/CES0500000003",
+                    "label": "민간 전체 근로자 평균 시간당 보수",
+                    "series_id": "CES0500000003",
+                    "survey": "CES",
+                    "unit": "USD/시간"
+                  },
+                  "metric": "HOURLY_EARNINGS",
+                  "observation": null,
+                  "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                  "status": "NOT_READY"
+                },
+                {
+                  "definition": {
+                    "change_calculation": "DIFFERENCE",
+                    "change_unit": "시간",
+                    "definition_url": "https://fred.stlouisfed.org/series/AWHAETP",
+                    "label": "민간 전체 근로자 평균 주당 노동시간",
+                    "series_id": "CES0500000002",
+                    "survey": "CES",
+                    "unit": "시간"
+                  },
+                  "metric": "WEEKLY_HOURS",
+                  "observation": null,
+                  "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
+                  "status": "NOT_READY"
+                }
+              ],
+              "coverage": {
+                "observed_levels": 0,
+                "required_levels": 4
+              },
+              "data_period": "2026-07",
+              "hash_basis": "STORED_CAPTURE_RECEIPT",
+              "limits": [
+                "급여 일자리는 사업체조사(CES), 실업률·참가율은 가구조사(CPS)이며 모집단·정의가 다릅니다.",
+                "실업률 하락은 참가율·노동공급 변화와 함께 확인해야 하며 고용수요 개선을 단독 확정하지 않습니다.",
+                "평균 시간당 보수는 명목 평균이며 근로자·산업 구성 변화의 영향이 있습니다. 개인 임금·실질 구매력 개선은 별도 확인해야 합니다.",
+                "주당 노동시간 평균은 산업 구성·유급 시간 등의 영향을 받습니다. 지표의 동행만으로 원인·통화정책·기업 순효과를 확정하지 않습니다.",
+                "현재 공식 시계열의 같은 수집 판본이며 최초 발표값·정정 전 값·독립 원문 재검증은 아닙니다."
+              ],
+              "observation_notes": [],
+              "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "regime_status": "NOT_DETERMINED",
+              "rule_version": "macro-labor.v1.current_series",
+              "schema": "macro_labor_context.v1",
+              "status": "NOT_READY",
+              "trade_weight": 0
+            },
+            "limits": [
+              "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+              "현재 공식 시계열의 수집 시점 값이며 최초 발표값·독립 원문 재검증은 아닙니다.",
+              "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+            ],
+            "observation": {
+              "change_from_previous": -100.0,
+              "data_period": "2026-07",
+              "pace": "LOWER",
+              "previous_current_series": 200.0,
+              "previous_period": "2026-06",
+              "previous_unavailable_reason": null,
+              "state": "EMPLOYMENT_INCREASED",
+              "text": "급여 일자리는 증가했습니다; 증가폭은 직전 달보다 작지만 일자리 감소를 뜻하지 않습니다",
+              "unit": "천명",
+              "value": 100.0
+            },
+            "other_factors": {
+              "employment": "UNKNOWN",
+              "growth": "UNKNOWN",
+              "inflation": "UNKNOWN"
+            },
+            "pit_cutoff": "2026-08-12T13:11:00Z",
+            "reason": null,
+            "rule_version": "macro-economic.v1.official_current_series",
+            "schema": "macro_economic_reading.v1",
+            "source_receipt": {
+              "captured_at_utc": "2026-08-12T12:31:00Z",
+              "hash_basis": "STORED_CAPTURE_RECEIPT",
+              "labor_components": {
+                "basis": "CURRENT_OFFICIAL_SERIES",
+                "components": [
+                  {
+                    "current": {
+                      "period": "2026-07",
+                      "value": null
+                    },
+                    "metric": "UNEMPLOYMENT_RATE",
+                    "previous": {
+                      "period": "2026-06",
+                      "value": null
+                    },
+                    "series_id": "LNS14000000",
+                    "survey": "CPS",
+                    "unit": "%"
+                  },
+                  {
+                    "current": {
+                      "period": "2026-07",
+                      "value": null
+                    },
+                    "metric": "PARTICIPATION_RATE",
+                    "previous": {
+                      "period": "2026-06",
+                      "value": null
+                    },
+                    "series_id": "LNS11300000",
+                    "survey": "CPS",
+                    "unit": "%"
+                  },
+                  {
+                    "current": {
+                      "period": "2026-07",
+                      "value": null
+                    },
+                    "metric": "HOURLY_EARNINGS",
+                    "previous": {
+                      "period": "2026-06",
+                      "value": null
+                    },
+                    "series_id": "CES0500000003",
+                    "survey": "CES",
+                    "unit": "USD/시간"
+                  },
+                  {
+                    "current": {
+                      "period": "2026-07",
+                      "value": null
+                    },
+                    "metric": "WEEKLY_HOURS",
+                    "previous": {
+                      "period": "2026-06",
+                      "value": null
+                    },
+                    "series_id": "CES0500000002",
+                    "survey": "CES",
+                    "unit": "시간"
+                  }
+                ],
+                "data_period": "2026-07",
+                "schema": "macro_labor_inputs.v1",
+                "seasonal_adjustment": "SA",
+                "source": "BLS_PUBLIC_DATA_API"
+              },
+              "raw_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "schema": "macro_actual_receipt.v1",
+              "source_type": "FACT",
+              "values": {
+                "actual": 100.0,
+                "actual_basis": "CURRENT_OFFICIAL_SERIES",
+                "actual_calculation": "MOM_CHANGE",
+                "actual_previous_current_series": 200.0,
+                "actual_previous_period": "2026-06",
+                "actual_series_id": "CES0000000001",
+                "actual_source": "BLS_PUBLIC_DATA_API",
+                "country": "US",
+                "data_period": "2026-07",
+                "event_id": "US:BLS:NFP:2026-08-12",
+                "kind": "NFP",
+                "released_at_utc": "2026-08-12T12:30:00Z",
+                "unit": "천명"
+              }
+            },
+            "status": "OBSERVED_FACTOR",
+            "trade_weight": 0
+          },
+          "event_id": "US:BLS:NFP:2026-08-12",
+          "event_input_sha256": "22bd8f5ea8aac737949f2d4671f085a25657bf3c321cb02523a8bf34f5c34700",
+          "invalidates_at": null,
+          "kind": "NFP",
+          "reaction": {
+            "confirmation": "CONFIRMED_RISK_ON",
+            "counter_case": "금리 방향 대리·달러와 위험자산의 가격 동행을 대조한 결과이며 발표의 인과관계나 기업 수혜를 입증하지 않습니다.",
+            "raw_transmission": {
+              "BTC": 1.0,
+              "DXY": -1.0,
+              "NQ": 1.0,
+              "US2Y": -1.0
+            },
+            "reaction_validation": {
+              "as_of": "2026-08-12T13:11:00Z",
+              "axes": [
+                {
+                  "axis": "US2Y",
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+                    "instrument": "ZT=F",
+                    "measurement_kind": "SIGNED_PRICE_RETURN_PROXY",
+                    "sign_multiplier": -1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44",
+                  "windows": [
+                    {
+                      "bar_end_epoch": 1786538100,
+                      "endpoint_close": 101.0,
+                      "minutes": 5,
+                      "raw_value": -1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": -1.0
+                    },
+                    {
+                      "bar_end_epoch": 1786539600,
+                      "endpoint_close": 101.0,
+                      "minutes": 30,
+                      "raw_value": -1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": -1.0
+                    }
+                  ]
+                },
+                {
+                  "axis": "DXY",
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "달러지수 %변화",
+                    "instrument": "DX-Y.NYB",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "raw_sha256": "be7bad40b35cd7fc11768f8aaf5d6ce342861d30d6e90577d0500232810b327d",
+                  "windows": [
+                    {
+                      "bar_end_epoch": 1786538100,
+                      "endpoint_close": 99.0,
+                      "minutes": 5,
+                      "raw_value": -1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": -1.0
+                    },
+                    {
+                      "bar_end_epoch": 1786539600,
+                      "endpoint_close": 99.0,
+                      "minutes": 30,
+                      "raw_value": -1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": -1.0
+                    }
+                  ]
+                },
+                {
+                  "axis": "NQ",
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "나스닥100 선물 %변화",
+                    "instrument": "NQ=F",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "YAHOO"
+                  },
+                  "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44",
+                  "windows": [
+                    {
+                      "bar_end_epoch": 1786538100,
+                      "endpoint_close": 101.0,
+                      "minutes": 5,
+                      "raw_value": 1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": 1.0
+                    },
+                    {
+                      "bar_end_epoch": 1786539600,
+                      "endpoint_close": 101.0,
+                      "minutes": 30,
+                      "raw_value": 1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": 1.0
+                    }
+                  ]
+                },
+                {
+                  "axis": "BTC",
+                  "baseline_bar_end_epoch": 1786537800,
+                  "baseline_close": 100.0,
+                  "measurement": {
+                    "bar_interval_seconds": 300,
+                    "basis": "Binance USD-M 선물 %변화",
+                    "instrument": "BTCUSDT",
+                    "measurement_kind": "PRICE_RETURN",
+                    "sign_multiplier": 1,
+                    "unit": "PERCENT",
+                    "venue": "BINANCE"
+                  },
+                  "raw_sha256": "a6d1d96a5ea6ad978ab6e386a24cdca96a388fcb113812abd1791b0e64ddeae8",
+                  "windows": [
+                    {
+                      "bar_end_epoch": 1786538100,
+                      "endpoint_close": 101.0,
+                      "minutes": 5,
+                      "raw_value": 1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": 1.0
+                    },
+                    {
+                      "bar_end_epoch": 1786539600,
+                      "endpoint_close": 101.0,
+                      "minutes": 30,
+                      "raw_value": 1.0,
+                      "reason": null,
+                      "reason_label": null,
+                      "status": "VERIFIED_RECEIPT",
+                      "value": 1.0
+                    }
+                  ]
+                }
+              ],
+              "missing_axes": [],
+              "producer_policy_version": "macro-reaction.v2.measurement_receipt",
+              "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+              "schema": "macro_reaction_validation.v1",
+              "scope": "RECORDED_RECEIPT",
+              "status": "VERIFIED_RECEIPT",
+              "status_label": "보존된 측정 영수증 대조 완료",
+              "unsupported_axes": [],
+              "verification_limit": "원천 응답 원문의 독립 재검증·사건 인과관계 입증은 포함하지 않음"
+            },
+            "transmission": {
+              "BTC": 1.0,
+              "DXY": -1.0,
+              "NQ": 1.0,
+              "US2Y": -1.0
+            }
+          },
+          "reaction_source_receipt": {
+            "reaction_baselines": {
+              "BTC": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "Binance USD-M 선물 %변화",
+                  "instrument": "BTCUSDT",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "BINANCE"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "a6d1d96a5ea6ad978ab6e386a24cdca96a388fcb113812abd1791b0e64ddeae8"
+              },
+              "DXY": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "달러지수 %변화",
+                  "instrument": "DX-Y.NYB",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 99.0,
+                  "5": 99.0
+                },
+                "raw_sha256": "be7bad40b35cd7fc11768f8aaf5d6ce342861d30d6e90577d0500232810b327d"
+              },
+              "NQ": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "나스닥100 선물 %변화",
+                  "instrument": "NQ=F",
+                  "measurement_kind": "PRICE_RETURN",
+                  "sign_multiplier": 1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+              },
+              "US2Y": {
+                "baseline_bar_end_epoch": 1786537800,
+                "baseline_close": 100.0,
+                "measurement": {
+                  "bar_interval_seconds": 300,
+                  "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
+                  "instrument": "ZT=F",
+                  "measurement_kind": "SIGNED_PRICE_RETURN_PROXY",
+                  "sign_multiplier": -1,
+                  "unit": "PERCENT",
+                  "venue": "YAHOO"
+                },
+                "point_bar_end_epochs": {
+                  "30": 1786539600,
+                  "5": 1786538100
+                },
+                "point_closes": {
+                  "30": 101.0,
+                  "5": 101.0
+                },
+                "raw_sha256": "b68b5d25a4c7d0b1fbb902b6d7aa23f9d33df92fb83077d2b0aab7909bd25d44"
+              }
+            },
+            "reaction_captured_at_utc": "2026-08-12T13:10:00Z",
+            "reaction_policy_version": "macro-reaction.v2.measurement_receipt",
+            "reaction_timeline": {
+              "BTC": {
+                "30": 1.0,
+                "5": 1.0
+              },
+              "DXY": {
+                "30": -1.0,
+                "5": -1.0
+              },
+              "NQ": {
+                "30": 1.0,
+                "5": 1.0
+              },
+              "US2Y": {
+                "30": -1.0,
+                "5": -1.0
+              }
+            }
+          },
+          "released_at_utc": "2026-08-12T12:30:00Z"
+        }
+      ],
+      "input_sha256": "a9f5380c03bdd39998bd503185affa45ceb3b7e45f7a1ed024439e58b65aed8b",
+      "limits": [
+        "관측된 지표 조건은 경제 국면·기업 순효과·진입 자격의 확인이 아닙니다.",
+        "US2Y는 기록된 수익률 방향 대리이며 실제 금리 bp·신용·원/달러로 대체하지 않습니다.",
+        "회사 사실은 원 분석 기준시점; 현재 시세나 새 재무를 섞어 당시 조건을 바꾸지 않습니다."
+      ],
+      "pit_cutoff": "2026-08-12T13:11:00Z",
+      "reason": null,
+      "rule_version": "company-macro.v1.pit_conditional_review",
+      "schema": "company_macro_context.v1",
+      "source": "macro_releases.sqlite3",
+      "source_status": "READABLE",
+      "status": "OBSERVED_INPUTS_CONDITIONAL_REVIEW",
+      "subject": {
+        "market": "US",
+        "name": "fixture",
+        "symbol": "FIX"
+      },
+      "trade_weight": 0
+    },
+    "market": "US",
+    "model": "qwen3.5:9b",
+    "monitoring_plan": [
+      "다음 분기 현금흐름",
+      "계약 변경·해지 공시"
+    ],
+    "order_calls": 0,
+    "overall_score": 62.8,
+    "publication_source_requirement": {
+      "analysis_id": "analysis-dimension-fixture",
+      "evidence_set_id": "fixture-evidence",
+      "market": "US",
+      "pit_cutoff": "2026-08-12T13:11:00Z",
+      "retained_document_sha256": "ff63080b8556ec57d97fc55c220c2e6f217e0387987f393785571dc009fe12d9",
+      "revision": "fixture-v2",
+      "schema": "company_analysis_publication_source.v1",
+      "scope": "COMPANY_ANALYSIS_ONLY_NOT_WHOLE_INPUT_GRAPH",
+      "status": "REQUIRED_AT_CACHE_WRITE_NOT_A_SUCCESS_OR_AVAILABILITY_RECEIPT",
+      "symbol": "FIX",
+      "typed_document_sha256": "8334e7314934c7919a01268096c2f2d54b722b7bffd1125ac4fe5e034aad0fe8"
+    },
+    "qualitative_profile_score": 62.8,
+    "research_basis_fingerprint": "eccb09c847a90bb5502df7f6a934db20088d7877af05499b2792477be2bb9a94",
+    "research_basis_receipt": {
+      "analysis_document_sha256": "8334e7314934c7919a01268096c2f2d54b722b7bffd1125ac4fe5e034aad0fe8",
+      "evidence_set_id": "fixture-evidence",
+      "knowledge_fingerprint": "none",
+      "knowledge_input_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "knowledge_registration_sha256": "04948679b7451e1bf247e36a0ff9b7a2aac39e28a850a63e5865a56e58396d1d",
+      "macro_input_sha256": "a9f5380c03bdd39998bd503185affa45ceb3b7e45f7a1ed024439e58b65aed8b",
+      "macro_review_sha256": "01c9b1259d041a22ea1d5f65028ff7fc9e0a35e07a427018c9b8984cd6426cf3",
+      "macro_rule_version": "company-macro.v1.pit_conditional_review",
+      "prompt_revision": "company_research_advisor.v17.65659586",
+      "schema": "company_research_basis.v1",
+      "source_analysis_id": "analysis-dimension-fixture",
+      "source_analysis_revision": "fixture-v2",
+      "source_pit_cutoff": "2026-08-12T13:11:00Z"
+    },
+    "risks": [
+      "계약 이행 불확실성",
+      "가격 모멘텀 약화"
+    ],
+    "schema_version": "company_research_advice.v1",
+    "score_authority": "LLM_QUALITATIVE_PROFILE_NOT_HORIZON_OR_TRADING_SCORE",
+    "scorecard": {
+      "catalyst": 63.0,
+      "growth": 61.0,
+      "momentum_timing": 55.0,
+      "quality": 72.0,
+      "risk_resilience": 68.0,
+      "valuation": 58.0
+    },
+    "source_analysis_id": "analysis-dimension-fixture",
+    "source_analysis_revision": "fixture-v2",
+    "source_fingerprint": "company_research_advisor.v17.65659586|qwen3.5:9b|none|ec6946d595ba061ef8a6ba71dfa97352193ad05ed5261ee2eb8649f786db1249",
+    "source_pit_cutoff": "2026-08-12T13:11:00Z",
+    "stance": "WATCH",
+    "style_views": {
+      "ARK_INNOVATION": {
+        "blockers": [
+          "지속 가능한 경쟁우위 데이터가 없다."
+        ],
+        "rationale": [
+          "현금흐름과 성장 프록시를 함께 확인했다."
+        ],
+        "stance": "MIXED"
+      },
+      "BUFFETT_CORE": {
+        "blockers": [
+          "지속 가능한 경쟁우위 데이터가 없다."
+        ],
+        "rationale": [
+          "현금흐름과 성장 프록시를 함께 확인했다."
+        ],
+        "stance": "MIXED"
+      },
+      "BURRY_CONTRARIAN": {
+        "blockers": [
+          "지속 가능한 경쟁우위 데이터가 없다."
+        ],
+        "rationale": [
+          "현금흐름과 성장 프록시를 함께 확인했다."
+        ],
+        "stance": "MIXED"
+      }
+    },
+    "symbol": "FIX",
+    "time_horizon": "MULTI_HORIZON",
+    "variant_perception": "명시적 기대치 데이터가 없어 시장과의 인식 차이는 아직 확정할 수 없다."
+  },
+  "schema": "company_business_comparison_case.v1"
+}

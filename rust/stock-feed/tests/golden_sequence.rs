@@ -6,12 +6,151 @@
 //! that does not erase the sequence state, and the bounded buffer.
 
 use stock_feed::error::FeedError;
-use stock_feed::sequence::{MAX_BUFFERED_DELTAS, SeqState, SeqTracker, Transition};
+use stock_feed::sequence::{
+    MAX_BUFFERED_DELTAS, SeqState, SeqTracker, SequenceCheckpoint, Transition,
+};
 
 const STALE_AFTER_NS: i64 = 5_000;
 
 fn tracker() -> SeqTracker {
     SeqTracker::new(STALE_AFTER_NS, MAX_BUFFERED_DELTAS).expect("valid tolerance and capacity")
+}
+
+#[test]
+fn checkpointed_sequence_phases_preserve_the_next_actual_transition() {
+    for phase in 0..9 {
+        let mut original = tracker();
+        if phase > 0 {
+            original.on_tick(1_000).unwrap();
+        }
+        if phase > 1 {
+            original.on_snapshot(Some(1), 100, 1_100).unwrap();
+            original.on_delta(Some(101), 1_200).unwrap();
+        }
+        if phase > 2 {
+            original.on_delta(Some(103), 1_300).unwrap();
+        }
+        match phase {
+            4 => {
+                original.on_tick(7_000).unwrap();
+            }
+            5 => {
+                original.drain_buffered();
+            }
+            6 => {
+                original.on_delta(Some(90), 1_400).unwrap();
+            }
+            7 => {
+                original.on_delta(None, 1_400).unwrap();
+            }
+            8 => {
+                original.on_delta(None, 1_400).unwrap();
+                original.on_delta(Some(90), 1_500).unwrap();
+            }
+            _ => {}
+        }
+        let saved = original.checkpoint(8_000).unwrap();
+        let saved: SequenceCheckpoint =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let mut restored =
+            SeqTracker::restore_checkpoint(&saved, STALE_AFTER_NS, MAX_BUFFERED_DELTAS, 8_000)
+                .unwrap();
+        assert_eq!(restored.state(), original.state(), "phase {phase}");
+        assert_eq!(restored.healthy_intervals(), original.healthy_intervals());
+        assert_eq!(restored.on_tick(8_001), original.on_tick(8_001));
+        assert_eq!(
+            restored.on_delta(None, 8_002),
+            original.on_delta(None, 8_002)
+        );
+        assert_eq!(
+            restored.on_delta(Some(104), 8_003),
+            original.on_delta(Some(104), 8_003)
+        );
+        assert_eq!(
+            restored.on_snapshot(Some(2), 102, 8_004),
+            original.on_snapshot(Some(2), 102, 8_004)
+        );
+        assert_eq!(
+            restored.checkpoint(8_004).unwrap(),
+            original.checkpoint(8_004).unwrap()
+        );
+    }
+}
+
+#[test]
+fn sequence_checkpoint_rejects_invalid_proof_and_configuration() {
+    let mut original = synced(100, 1_000);
+    original.on_delta(Some(103), 1_100).unwrap();
+    let saved = original.checkpoint(2_000).unwrap();
+    let value = serde_json::to_value(&saved).unwrap();
+    let mut cases = Vec::new();
+    let mut bad = value.clone();
+    bad["buffer"] = serde_json::json!([103, 103]);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["clock"] = serde_json::json!(3_000);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["phase"]["Gap"]["expected"] = serde_json::json!(105);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["healthy_intervals"] = serde_json::json!(1);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["stale_since_ns"] = serde_json::json!(1_500);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["clock"] = serde_json::Value::Null;
+    cases.push(bad);
+    for value in cases {
+        let bad: SequenceCheckpoint = serde_json::from_value(value).unwrap();
+        assert!(matches!(
+            SeqTracker::restore_checkpoint(&bad, STALE_AFTER_NS, MAX_BUFFERED_DELTAS, 2_000),
+            Err(FeedError::SequenceCheckpointCorrupt(_))
+        ));
+    }
+    assert!(
+        SeqTracker::restore_checkpoint(&saved, STALE_AFTER_NS + 1, MAX_BUFFERED_DELTAS, 2_000)
+            .is_err()
+    );
+    assert!(
+        SeqTracker::restore_checkpoint(&saved, STALE_AFTER_NS, MAX_BUFFERED_DELTAS + 1, 2_000)
+            .is_err()
+    );
+    assert!(
+        SeqTracker::restore_checkpoint(&saved, STALE_AFTER_NS, MAX_BUFFERED_DELTAS, 1_999).is_err()
+    );
+    assert_eq!(original.checkpoint(2_000).unwrap(), saved);
+    let healthy = synced(100, 1_000).checkpoint(2_000).unwrap();
+    let mut bad = serde_json::to_value(&healthy).unwrap();
+    bad["healthy_intervals"] = serde_json::json!(101);
+    let bad: SequenceCheckpoint = serde_json::from_value(bad).unwrap();
+    assert!(
+        SeqTracker::restore_checkpoint(&bad, STALE_AFTER_NS, MAX_BUFFERED_DELTAS, 2_000).is_err()
+    );
+}
+
+#[test]
+fn sequence_checkpoint_keeps_buffer_overflow_and_staleness_without_erasing_a_gap() {
+    let mut original = SeqTracker::new(STALE_AFTER_NS, 1).unwrap();
+    original.on_snapshot(Some(1), 100, 1_000).unwrap();
+    original.on_delta(Some(102), 1_100).unwrap();
+    assert_eq!(
+        original.on_delta(Some(103), 1_200),
+        Err(FeedError::BufferOverflow { capacity: 1 })
+    );
+    original.on_tick(7_000).unwrap();
+    let saved = original.checkpoint(7_000).unwrap();
+    let mut restored = SeqTracker::restore_checkpoint(&saved, STALE_AFTER_NS, 1, 7_000).unwrap();
+    assert_eq!(restored.state(), original.state());
+    assert_eq!(
+        restored.on_snapshot(Some(2), 101, 7_001),
+        original.on_snapshot(Some(2), 101, 7_001)
+    );
+    assert_eq!(
+        restored.checkpoint(7_001).unwrap(),
+        original.checkpoint(7_001).unwrap()
+    );
 }
 
 /// A tracker already synchronised at `last_seq`.

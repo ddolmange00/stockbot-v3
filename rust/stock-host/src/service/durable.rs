@@ -19,6 +19,7 @@ mod research;
 mod runner;
 mod telemetry;
 mod tick;
+mod truth_checkpoint;
 mod valuation;
 
 const CHANNEL: ipc::Channel = ipc::Channel::Execution;

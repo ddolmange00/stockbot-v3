@@ -1,0 +1,221 @@
+{
+  "schema": "reference_metadata_cases.v1",
+  "cases": [
+    {
+      "symbol": "SOURCE_WAVG",
+      "payload": {
+        "cik": 1,
+        "entityName": "SOURCE_WAVG",
+        "facts": {
+          "us-gaap": {
+            "StockholdersEquity": {
+              "units": {
+                "USD": [
+                  {
+                    "end": "2025-06-30",
+                    "val": 400,
+                    "filed": "2025-08-01",
+                    "accn": "0000000001-25-000002"
+                  }
+                ]
+              }
+            },
+            "WeightedAverageNumberOfDilutedSharesOutstanding": {
+              "units": {
+                "shares": [
+                  {
+                    "end": "2025-09-30",
+                    "val": 10,
+                    "filed": "2025-11-01",
+                    "accn": "0000000001-25-000001",
+                    "start": "2025-07-01"
+                  }
+                ]
+              }
+            }
+          },
+          "dei": {}
+        }
+      },
+      "book": {
+        "equity": 400.0,
+        "equity_as_of": "2025-06-30",
+        "shares": 10.0,
+        "shares_basis": "SEC_DILUTED_WAVG",
+        "shares_as_of": "2025-09-30"
+      },
+      "row": {
+        "instrument_id": "SOURCE_WAVG",
+        "market": "US",
+        "as_of_date": "2027-04-30",
+        "source_id": "sec_companyfacts_book",
+        "name": null,
+        "name_local": null,
+        "sector": null,
+        "sector_code": null,
+        "industry": null,
+        "board": null,
+        "issuer_code": null,
+        "currency": "USD",
+        "fiscal_period_end": "20250630",
+        "listed_shares": 10.0,
+        "market_cap": null,
+        "earnings_yield": null,
+        "sales_yield": null,
+        "operating_yield": null,
+        "book_to_price": null,
+        "roe_pct": null,
+        "book_equity": 400.0,
+        "ttm_net_income": null,
+        "ttm_revenue": null,
+        "shares_basis": "SEC_DILUTED_WAVG",
+        "shares_as_of": "2025-09-30",
+        "equity_as_of": "2025-06-30",
+        "source_revision": "sec_companyfacts_book:2027-04-30:444ee28addf5e865e3f4e38f",
+        "available_at_ns": 1809115200000000000,
+        "ingested_at_ns": 1809115200000000000,
+        "quality": "HEALTHY"
+      },
+      "legacy_row": {
+        "instrument_id": "SOURCE_WAVG",
+        "market": "US",
+        "as_of_date": "2027-04-30",
+        "source_id": "sec_companyfacts_book",
+        "name": null,
+        "name_local": null,
+        "sector": null,
+        "sector_code": null,
+        "industry": null,
+        "board": null,
+        "issuer_code": null,
+        "currency": "USD",
+        "fiscal_period_end": "20250630",
+        "listed_shares": 10.0,
+        "market_cap": null,
+        "earnings_yield": null,
+        "sales_yield": null,
+        "operating_yield": null,
+        "book_to_price": null,
+        "roe_pct": null,
+        "book_equity": 400.0,
+        "ttm_net_income": null,
+        "ttm_revenue": null,
+        "shares_basis": null,
+        "shares_as_of": null,
+        "equity_as_of": null,
+        "source_revision": "sec_companyfacts_book:2027-04-30:2f9b460b516577ebcd945a0e",
+        "available_at_ns": 1809115200000000000,
+        "ingested_at_ns": 1809115200000000000,
+        "quality": "HEALTHY"
+      }
+    },
+    {
+      "symbol": "SOURCE_COMMON",
+      "payload": {
+        "cik": 1,
+        "entityName": "SOURCE_COMMON",
+        "facts": {
+          "us-gaap": {
+            "StockholdersEquity": {
+              "units": {
+                "USD": [
+                  {
+                    "end": "2025-06-30",
+                    "val": 400,
+                    "filed": "2025-08-01",
+                    "accn": "0000000001-25-000002"
+                  }
+                ]
+              }
+            }
+          },
+          "dei": {
+            "EntityCommonStockSharesOutstanding": {
+              "units": {
+                "shares": [
+                  {
+                    "end": "2025-09-30",
+                    "val": 10,
+                    "filed": "2025-11-01",
+                    "accn": "0000000001-25-000001"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "book": {
+        "equity": 400.0,
+        "equity_as_of": "2025-06-30",
+        "shares": 10.0,
+        "shares_basis": "SEC_COMMON_OUTSTANDING",
+        "shares_as_of": "2025-09-30"
+      },
+      "row": {
+        "instrument_id": "SOURCE_COMMON",
+        "market": "US",
+        "as_of_date": "2027-04-30",
+        "source_id": "sec_companyfacts_book",
+        "name": null,
+        "name_local": null,
+        "sector": null,
+        "sector_code": null,
+        "industry": null,
+        "board": null,
+        "issuer_code": null,
+        "currency": "USD",
+        "fiscal_period_end": "20250630",
+        "listed_shares": 10.0,
+        "market_cap": null,
+        "earnings_yield": null,
+        "sales_yield": null,
+        "operating_yield": null,
+        "book_to_price": null,
+        "roe_pct": null,
+        "book_equity": 400.0,
+        "ttm_net_income": null,
+        "ttm_revenue": null,
+        "shares_basis": "SEC_COMMON_OUTSTANDING",
+        "shares_as_of": "2025-09-30",
+        "equity_as_of": "2025-06-30",
+        "source_revision": "sec_companyfacts_book:2027-04-30:ac37e59e03fe5ca52edae1d4",
+        "available_at_ns": 1809115200000000000,
+        "ingested_at_ns": 1809115200000000000,
+        "quality": "HEALTHY"
+      },
+      "legacy_row": {
+        "instrument_id": "SOURCE_COMMON",
+        "market": "US",
+        "as_of_date": "2027-04-30",
+        "source_id": "sec_companyfacts_book",
+        "name": null,
+        "name_local": null,
+        "sector": null,
+        "sector_code": null,
+        "industry": null,
+        "board": null,
+        "issuer_code": null,
+        "currency": "USD",
+        "fiscal_period_end": "20250630",
+        "listed_shares": 10.0,
+        "market_cap": null,
+        "earnings_yield": null,
+        "sales_yield": null,
+        "operating_yield": null,
+        "book_to_price": null,
+        "roe_pct": null,
+        "book_equity": 400.0,
+        "ttm_net_income": null,
+        "ttm_revenue": null,
+        "shares_basis": null,
+        "shares_as_of": null,
+        "equity_as_of": null,
+        "source_revision": "sec_companyfacts_book:2027-04-30:2f9b460b516577ebcd945a0e",
+        "available_at_ns": 1809115200000000000,
+        "ingested_at_ns": 1809115200000000000,
+        "quality": "HEALTHY"
+      }
+    }
+  ]
+}

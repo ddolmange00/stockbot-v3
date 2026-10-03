@@ -137,6 +137,7 @@ fn runner_world() -> (World, RuntimeConfig) {
         tick_seq: u64::try_from(now.monotonic_ns).unwrap(),
         issued_seq: seq,
         journal: vec![json!({"tick": 1, "source": "discover-fixture"})],
+        truth_checkpoint: None, // Explicit registry fixture, no common-truth feed delta.
         candidates,
         families: Vec::new(),
         no_trades: Vec::new(),
@@ -425,7 +426,40 @@ fn golden(name: &str, output: &ModelOutput, state: &Path, repo: &Path) -> Value 
         )
     });
     let expected: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(actual, expected, "golden {name} differs");
+    fn first_difference(actual: &Value, expected: &Value, path: &str) -> Option<String> {
+        if actual == expected {
+            return None;
+        }
+        match (actual, expected) {
+            (Value::Object(a), Value::Object(e)) => {
+                let keys: std::collections::BTreeSet<_> = a.keys().chain(e.keys()).collect();
+                for key in keys {
+                    match (a.get(key), e.get(key)) {
+                        (Some(a), Some(e)) => {
+                            if let Some(diff) = first_difference(a, e, &format!("{path}/{key}")) {
+                                return Some(diff);
+                            }
+                        }
+                        (a, e) => {
+                            return Some(format!("{path}/{key}: actual={a:?}, expected={e:?}"));
+                        }
+                    }
+                }
+            }
+            (Value::Array(a), Value::Array(e)) if a.len() == e.len() => {
+                for (i, (a, e)) in a.iter().zip(e).enumerate() {
+                    if let Some(diff) = first_difference(a, e, &format!("{path}/{i}")) {
+                        return Some(diff);
+                    }
+                }
+            }
+            _ => return Some(format!("{path}: actual={actual}, expected={expected}")),
+        }
+        None
+    }
+    if let Some(diff) = first_difference(&actual, &expected, "") {
+        panic!("golden {name} differs at {diff}");
+    }
     actual
 }
 

@@ -23,6 +23,12 @@ use stock_provider::error::ProviderError;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum StreamError {
+    /// Saved stream state disagrees with the active configuration or proof.
+    #[error("invalid pipeline checkpoint: {reason}")]
+    Checkpoint {
+        /// Contract that prevented restoration; no frame or credentials.
+        reason: String,
+    },
     /// A configuration value is outside its contract.
     #[error("config: {field} {reason}")]
     Config {
@@ -191,6 +197,7 @@ impl StreamError {
     /// A short, stable code for logs and counters.
     pub fn code(&self) -> &'static str {
         match self {
+            StreamError::Checkpoint { .. } => "CHECKPOINT",
             StreamError::Config { .. } => "CONFIG",
             StreamError::EnvFile { .. } => "ENV_FILE",
             StreamError::EnvMissing { .. } => "ENV_MISSING",

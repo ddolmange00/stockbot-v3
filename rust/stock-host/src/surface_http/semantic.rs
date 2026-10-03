@@ -811,6 +811,121 @@ pub fn apply_calendar(row: &mut Value, lookup: Lookup<'_>) {
                 "explanation": null,
                 "blank_reason": reading.get("reason"),
             });
+            if let Some(economic) = reading.get("economic_reading") {
+                let supported = economic["schema"] == "macro_economic_reading.v1"
+                    && economic["rule_version"] == "macro-economic.v1.official_current_series"
+                    && economic["authority"] == "EXPLANATION_ONLY"
+                    && economic["trade_weight"].as_u64() == Some(0)
+                    && economic["event_id"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty())
+                    && economic.get("event_id") == row.get("id")
+                    && (economic["status"] == "NOT_READY"
+                        || (economic["status"] == "OBSERVED_FACTOR"
+                            && economic["observation"]["value"].as_f64().is_some()
+                            && economic["observation"].get("unit")
+                                == reading.get("numbers").and_then(|n| n.get("unit"))
+                            && economic["observation"].get("value")
+                                == reading.get("numbers").and_then(|n| n.get("actual"))));
+                block["economic_reading"] = if supported {
+                    let mut view = economic.clone();
+                    if let Some(labor) = economic.get("labor_context") {
+                        let valid = labor["schema"] == "macro_labor_context.v1"
+                            && labor["rule_version"] == "macro-labor.v1.current_series"
+                            && labor["authority"] == "EXPLANATION_ONLY"
+                            && labor["trade_weight"].as_u64() == Some(0)
+                            && labor["regime_status"] == "NOT_DETERMINED"
+                            && labor["company_effect_status"] == "NOT_EVALUATED"
+                            && matches!(
+                                labor["status"].as_str(),
+                                Some("COMPLETE_LEVELS" | "PARTIAL" | "NOT_READY")
+                            )
+                            && labor["hash_basis"] == "STORED_CAPTURE_RECEIPT"
+                            && labor["raw_sha256"].as_str().is_some()
+                            && labor.get("raw_sha256")
+                                == economic["source_receipt"].get("raw_sha256")
+                            && labor["captured_at_utc"].as_str().is_some()
+                            && labor.get("captured_at_utc")
+                                == economic["source_receipt"].get("captured_at_utc")
+                            && labor["data_period"].as_str().is_some()
+                            && labor.get("data_period")
+                                == economic["observation"].get("data_period");
+                        if !valid {
+                            view["labor_context"] = Value::Null;
+                            view["raw_labor_context"] = labor.clone();
+                            view["labor_context_blank_reason"] = json!(
+                                "고용 구성의 판본·권한·기간·수집 근거가 일치하지 않아 표시를 보류합니다"
+                            );
+                        }
+                    }
+                    view
+                } else {
+                    Value::Null
+                };
+                if !supported {
+                    block["raw_economic_reading"] = economic.clone();
+                    block["economic_reading_blank_reason"] = json!(
+                        "경제 해석의 판본·권한·일정·실제값 근거가 일치하지 않아 표시를 보류합니다"
+                    );
+                }
+            }
+            if let Some(validation) = reading.get("reaction_validation") {
+                block["reaction_validation"] = validation.clone();
+                let codes = object(reading, "codes");
+                let numbers = object(reading, "numbers");
+                if validation.get("schema").and_then(Value::as_str)
+                    == Some("macro_reaction_validation.v1")
+                    && codes.and_then(|codes| text(codes, "policy_version"))
+                        == Some("macro-interpretation.v3.reaction_receipt")
+                {
+                    let mut interpretation = codes.cloned().unwrap_or_default();
+                    for key in ["surprise", "revision"] {
+                        interpretation.insert(
+                            key.to_string(),
+                            numbers
+                                .and_then(|n| n.get(key))
+                                .cloned()
+                                .unwrap_or(Value::Null),
+                        );
+                    }
+                    row["interpretation"] = Value::Object(interpretation);
+                    for key in ["actual", "unit"] {
+                        row[key] = numbers
+                            .and_then(|n| n.get(key))
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                    }
+                    row["released_at"] = block["released_at"].clone();
+                    row["previous"] = json!({
+                        "value": numbers.and_then(|n| n.get("previous")),
+                        "initial": numbers.and_then(|n| n.get("previous_initial")),
+                        "revised": numbers.and_then(|n| n.get("previous_revised")),
+                    });
+                    row["expected"] = json!({
+                        "survey_consensus": numbers.and_then(|n| n.get("consensus")),
+                        "consensus_source": numbers.and_then(|n| n.get("consensus_source")),
+                        "consensus_captured_at": numbers.map_or(Value::Null, |n| time_of(n, "consensus_captured_at_utc")),
+                        "model_nowcast": numbers.and_then(|n| n.get("model_nowcast")),
+                        "model_nowcast_source": numbers.and_then(|n| n.get("model_nowcast_source")),
+                        "model_nowcast_as_of": numbers.map_or(Value::Null, |n| time_of(n, "model_nowcast_as_of")),
+                    });
+                    if let Some(reason) =
+                        numbers.and_then(|n| text(n, "model_nowcast_unavailable_reason"))
+                    {
+                        append(&mut block, "blank_reason", reason.to_string());
+                    }
+                } else {
+                    row["interpretation"] = Value::Null;
+                    block["raw_reactions"] = block["reactions"].clone();
+                    block["raw_reaction_validation"] = validation.clone();
+                    block["reactions"] = json!([]);
+                    block["reaction_validation"] = json!({
+                        "status": "UNVERIFIED", "status_label": "측정 판본 미확인",
+                        "verification_limit": "지원되지 않는 측정 근거는 이전 반응값으로 채우지 않음"
+                    });
+                    add.push("반응 측정 판본 미확인 — 이전 판정으로 채우지 않음".to_string());
+                }
+            }
             let wrapper: Map<String, Value> = ["digest", "direction"]
                 .into_iter()
                 .filter_map(|key| Some((key.to_string(), reading.get(key)?.clone())))
@@ -822,7 +937,11 @@ pub fn apply_calendar(row: &mut Value, lookup: Lookup<'_>) {
                         block["summary"] = meaning;
                         block["key_points"] = key_points(&wrapper).unwrap_or(Value::Null);
                     }
-                    None => block["blank_reason"] = json!(digest_reason(&wrapper, "발표 AI 해석")),
+                    None => append(
+                        &mut block,
+                        "blank_reason",
+                        digest_reason(&wrapper, "발표 AI 해석"),
+                    ),
                 }
             }
             if status == Some("BEFORE_RELEASE") || status == Some("OBSERVED") {

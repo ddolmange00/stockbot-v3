@@ -285,7 +285,10 @@ fn show(args: &Args) -> Result<(), (u8, String)> {
     let snapshot = Snapshot::load(&lake, &args.market)
         .map_err(|e| (2, e.to_string()))?
         .ok_or((2, "no analysis_universe partition".to_string()))?;
-    let Some(doc) = snapshot.document(symbol) else {
+    let Some(doc) = snapshot
+        .document(symbol)
+        .map_err(|e| (2, format!("analysis_universe: {e}")))?
+    else {
         return Err((
             2,
             format!("{symbol} not in {} {}", args.market, snapshot.date),

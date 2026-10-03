@@ -333,7 +333,157 @@ pub fn put(
     Ok(report)
 }
 
+/// Exact immutable parent expected by a retrospective or dependent writer.
+pub struct ExpectedParent<'a> {
+    pub analysis_id: &'a str,
+    pub document_sha256: &'a str,
+}
+
+/// Append one child only if the expected parent is still current, under the commit lock.
+/// Exact retries are unchanged; a competing revision refuses the whole append.
+pub fn put_if_current(
+    lake: &Path,
+    market: &str,
+    document: String,
+    writer: &str,
+    expected: &ExpectedParent<'_>,
+    now_ns: i64,
+) -> Result<PutReport> {
+    check_market(market)?;
+    let child = document_row(
+        document,
+        market,
+        None,
+        format!("producer:{writer}"),
+        None,
+        now_ns,
+    )
+    .map_err(invalid)?;
+    if expected.analysis_id.is_empty()
+        || child.analysis_id == expected.analysis_id
+        || expected.document_sha256.len() != 64
+        || !expected
+            .document_sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(invalid(
+            "conditional analysis append requires a distinct exact parent/hash",
+        ));
+    }
+    let partition = deep_partition(market, bucket_of(&child.instrument_id));
+    let child_id = child.analysis_id.clone();
+    let child_sha = child.source_sha256.clone();
+    let symbol = child.instrument_id.clone();
+    let child_cutoff = child.pit_cutoff_ns;
+    let outcome = docstore::append_checked(
+        lake,
+        &DEEP_SPEC,
+        &partition,
+        vec![child],
+        now_ns,
+        |rows| {
+            let parent = rows
+                .iter()
+                .find(|row| same_symbol(row, &symbol) && row.analysis_id == expected.analysis_id)
+                .ok_or_else(|| invalid("ANALYSIS_PARENT_CHANGED: expected parent is absent"))?;
+            if parent.source_sha256 != expected.document_sha256
+                || child_cutoff < parent.pit_cutoff_ns
+            {
+                return Err(invalid(
+                    "ANALYSIS_PARENT_CHANGED: parent hash/cutoff differs",
+                ));
+            }
+            let current = current_row(rows, &symbol).expect("parent exists");
+            if current.analysis_id == child_id && current.source_sha256 == child_sha {
+                return Ok(());
+            }
+            if rows
+                .iter()
+                .any(|row| same_symbol(row, &symbol) && row.analysis_id == child_id)
+            {
+                return Err(invalid(
+                    "ANALYSIS_CHILD_CONFLICT: child ID is already retained with different content or superseded",
+                ));
+            }
+            if current.analysis_id != expected.analysis_id
+                || current.source_sha256 != expected.document_sha256
+            {
+                return Err(invalid(
+                    "ANALYSIS_PARENT_CHANGED: a competing analysis is current",
+                ));
+            }
+            if child_cutoff == current.pit_cutoff_ns && now_ns <= current.imported_at_ns {
+                return Err(invalid(
+                    "conditional child write clock must follow its same-cutoff parent",
+                ));
+            }
+            Ok(())
+        },
+    )?;
+    Ok(PutReport {
+        offered: 1,
+        added: outcome.added,
+        unchanged: outcome.unchanged,
+        partitions: vec![outcome],
+        ..PutReport::default()
+    })
+}
+
 // ── reading ─────────────────────────────────────────────────────────────────
+
+/// Keep an exact current source stable during a short derived-cache publication.
+/// Uses the existing source writer lock, never a lock held over model generation.
+/// The caller must release/drop it after the bounded publication operation.
+pub fn lock_current_source(
+    lake: &Path,
+    market: &str,
+    symbol: &str,
+    expected: &ExpectedParent<'_>,
+) -> Result<layout::PartitionLock> {
+    check_market(market)?;
+    if symbol.is_empty()
+        || expected.analysis_id.is_empty()
+        || expected.document_sha256.len() != 64
+        || !expected
+            .document_sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(invalid("invalid exact current source pin"));
+    }
+    let partition = deep_partition(market, bucket_of(symbol));
+    let dir = layout::partition_dir(lake, DEEP_SPEC.dataset, &partition)?;
+    let lock = docstore::acquire(lake, &DEEP_SPEC, &partition, &dir)?;
+    let (_, rows) = read_bucket(lake, market, bucket_of(symbol))?;
+    let current = current_row(&rows, symbol)
+        .ok_or_else(|| invalid("ANALYSIS_SOURCE_CHANGED: current source is absent"))?;
+    let rebuilt = document_row(
+        current.document.clone(),
+        market,
+        Some(&current.instrument_id),
+        current.source_path.clone(),
+        current.source_mtime_ns,
+        current.imported_at_ns,
+    )
+    .map_err(invalid)?;
+    if &rebuilt != current {
+        return Err(invalid(
+            "current source columns differ from retained document",
+        ));
+    }
+    if current.analysis_id != expected.analysis_id
+        || current.source_sha256 != expected.document_sha256
+    {
+        return Err(invalid(
+            "ANALYSIS_SOURCE_CHANGED: current source ID/hash differs",
+        ));
+    }
+    // Refresh only after verifying the source, so bucket IO cannot consume the
+    // publication operation's lease; heartbeat itself fence-checks both sides.
+    lock.heartbeat(layout::now_ns()?)?;
+    Ok(lock)
+}
 
 /// Committed rows of one bucket.
 pub fn read_bucket(lake: &Path, market: &str, bucket: u32) -> Result<(Option<u64>, Vec<DeepRow>)> {
@@ -353,6 +503,14 @@ pub fn read_rows(lake: &Path, market: &str) -> Result<Vec<DeepRow>> {
 
 fn same_symbol(row: &DeepRow, symbol: &str) -> bool {
     row.instrument_id == symbol || row.instrument_id.eq_ignore_ascii_case(symbol)
+}
+
+/// Exactly the reader's strict newer-than rule: equal clocks retain the first row.
+/// Dependent writers must not choose a different source from get/latest on a batch tie.
+fn current_row<'a>(rows: &'a [DeepRow], symbol: &str) -> Option<&'a DeepRow> {
+    rows.iter()
+        .filter(|row| same_symbol(row, symbol))
+        .reduce(|held, row| if row.newer_than(held) { row } else { held })
 }
 
 /// The current analysis of `symbol` — or, with `analysis_id`, that revision of it.

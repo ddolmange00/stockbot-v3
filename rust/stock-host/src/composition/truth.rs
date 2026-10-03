@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
 use stock_data::intraday::session_elapsed_ns;
 use stock_data::resample::{SessionPolicy, session_interval};
 use stock_domain::time::Clock;
 use stock_domain::{arrow_schema::Timeframe, market::MarketId, quality::Quality};
+use stock_provider::orchestrator::checkpoint::HealthCheckpoint;
 use stock_provider::orchestrator::fault_profile::{
     DamageScope, FaultKind, FaultProfile, ProviderFaultRow,
 };
@@ -26,6 +27,11 @@ use super::bars::{BarLanes, BarRejected, HeldBar, LaneOutput, LaneSpec, WeeklyLa
 use super::{BootInputs, CompositionError, Result};
 use crate::service::{HostError, ReadinessSource, Time};
 
+mod rollup_checkpoint;
+pub use rollup_checkpoint::RollupCheckpoint;
+mod stream_checkpoint;
+pub use stream_checkpoint::StreamCheckpoint;
+
 /// The source capability of every derived bar lane.
 const SOURCE_BARS: &str = "OHLCV.S1";
 /// The provider daily bar the weekly lane rolls up.
@@ -41,7 +47,8 @@ type Key = (String, String); // route, instrument
 /// (`IN-0031` / `IN-0091`): without it the only options are a human flag with
 /// no provenance, or auto-clearing on the next ordinary success, which is
 /// exactly the silent winner-picking the capability contract forbids.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ConflictLatch {
     occurred_at_ns: i64,
     revision: u32,
@@ -71,7 +78,8 @@ pub struct CommonTruth {
 /// is still the instrument's last bar. It carries the three clocks a fact
 /// has, so the capability's age can be measured from it on the binding's
 /// own clock ([`RuntimeComposition::cover`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CoveredSession {
     /// The instrument.
     pub instrument: String,
@@ -81,6 +89,183 @@ pub struct CoveredSession {
     pub available_at_ns: i64,
     /// When we received it.
     pub ingested_at_ns: i64,
+}
+
+/// Per-lane projection for the runtime writer, not a full engine snapshot.
+/// Queues, roll-ups, engine clock and quota ledgers have separate contracts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TruthLaneCheckpoint {
+    schema: String,
+    semantic_config_hash: String,
+    route: String,
+    instrument: String,
+    captured_at_ns: i64,
+    health: Option<HealthCheckpoint>,
+    samples: Vec<NormalizedFact>,
+    pressure_after: Option<u64>,
+    observations: BTreeMap<ProviderId, u32>,
+    conflict: Option<ConflictLatch>,
+    covered: Vec<CoveredSession>,
+}
+
+impl TruthLaneCheckpoint {
+    pub fn route(&self) -> &str {
+        &self.route
+    }
+
+    pub fn instrument(&self) -> &str {
+        &self.instrument
+    }
+
+    pub const fn captured_at_ns(&self) -> i64 {
+        self.captured_at_ns
+    }
+
+    pub fn semantic_config_hash(&self) -> &str {
+        &self.semantic_config_hash
+    }
+
+    pub(crate) fn validate_boundary(&self) -> Result<()> {
+        if self.schema != "truth_lane.v1"
+            || self.route.trim().is_empty()
+            || self.instrument.trim().is_empty()
+            || self.instrument.len() > 256
+            || self.captured_at_ns < 0
+            || (self.health.is_none() && self.covered.is_empty())
+            || self
+                .health
+                .as_ref()
+                .is_some_and(|h| h.captured_at_ns() != self.captured_at_ns)
+            || (self.health.is_none()
+                && (!self.samples.is_empty()
+                    || !self.observations.is_empty()
+                    || self.pressure_after.is_some()
+                    || self.conflict.is_some()))
+        {
+            return Err(contract("invalid common-truth checkpoint lane boundary"));
+        }
+        let mut providers = BTreeSet::new();
+        for sample in &self.samples {
+            sample.validate(self.captured_at_ns).map_err(contract)?;
+            if sample.route != self.route
+                || sample.instrument != self.instrument
+                || !providers.insert(&sample.provider)
+            {
+                return Err(contract(
+                    "foreign or repeated common-truth checkpoint sample",
+                ));
+            }
+        }
+        if self.observations.keys().any(|p| !providers.contains(p))
+            || self
+                .conflict
+                .is_some_and(|c| c.occurred_at_ns < 0 || c.occurred_at_ns > self.captured_at_ns)
+        {
+            return Err(contract("invalid common-truth observation/conflict memory"));
+        }
+        let mut sessions = BTreeSet::new();
+        for mark in &self.covered {
+            if mark.instrument != self.instrument
+                || mark.occurred_at_ns < 0
+                || mark.occurred_at_ns > mark.available_at_ns
+                || mark.available_at_ns > mark.ingested_at_ns
+                || mark.ingested_at_ns > self.captured_at_ns
+                || !sessions.insert(mark.occurred_at_ns)
+            {
+                return Err(contract("invalid common-truth coverage memory"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Changed common-truth lanes at a drained delivery boundary. Stream,
+/// roll-up and derivation engines have separate recovery contracts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TruthCheckpointDelta {
+    schema: String,
+    semantic_config_hash: String,
+    captured_at_ns: i64,
+    delivery_watermark: u64,
+    clock_healthy: bool,
+    lanes: Vec<TruthLaneCheckpoint>,
+}
+
+impl TruthCheckpointDelta {
+    pub fn semantic_config_hash(&self) -> &str {
+        &self.semantic_config_hash
+    }
+
+    pub const fn captured_at_ns(&self) -> i64 {
+        self.captured_at_ns
+    }
+
+    pub const fn delivery_watermark(&self) -> u64 {
+        self.delivery_watermark
+    }
+
+    pub fn lanes(&self) -> &[TruthLaneCheckpoint] {
+        &self.lanes
+    }
+
+    pub(crate) fn header_only(&self) -> Self {
+        Self {
+            schema: self.schema.clone(),
+            semantic_config_hash: self.semantic_config_hash.clone(),
+            captured_at_ns: self.captured_at_ns,
+            delivery_watermark: self.delivery_watermark,
+            clock_healthy: self.clock_healthy,
+            lanes: Vec::new(),
+        }
+    }
+
+    /// Validate identity and batch boundaries before entering a transaction.
+    /// The active composition additionally validates provider policy/state.
+    pub fn validate(&self) -> Result<()> {
+        if self.schema != "truth_delta.v1"
+            || self.captured_at_ns < 0
+            || self.delivery_watermark == 0
+            || self.semantic_config_hash.len() != 64
+            || !self
+                .semantic_config_hash
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(contract("invalid common-truth checkpoint header"));
+        }
+        let mut keys = BTreeSet::new();
+        for lane in &self.lanes {
+            lane.validate_boundary()?;
+            if lane.schema != "truth_lane.v1"
+                || lane.semantic_config_hash != self.semantic_config_hash
+                || lane.captured_at_ns != self.captured_at_ns
+                || lane.route.trim().is_empty()
+                || lane.instrument.trim().is_empty()
+                || lane.instrument.len() > 256
+                || lane
+                    .pressure_after
+                    .is_some_and(|after| after > self.delivery_watermark)
+                || !keys.insert((&lane.route, &lane.instrument))
+            {
+                return Err(contract(
+                    "invalid or duplicate common-truth checkpoint lane",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The durable projection as of one committed tick. Lanes retain their own
+/// last-change capture instants; the header pins the common journal boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredTruthCheckpoint {
+    pub tick_seq: u64,
+    pub journal_seq: u64,
+    pub header: TruthCheckpointDelta,
+    pub lanes: Vec<TruthLaneCheckpoint>,
 }
 
 /// The instant of `clock` among a statement's three clocks.
@@ -313,6 +498,10 @@ pub struct RuntimeComposition {
     /// that only [`RuntimeComposition::enqueue`] calls have followed; `None`
     /// once anything else touched common truth. See `enqueue`.
     swept_for_enqueue: Option<Time>,
+    /// Retained until the corresponding tick actually commits.
+    dirty_lanes: BTreeSet<Key>,
+    /// Coverage is not past proof until its receipt is reached.
+    pending_coverage: BTreeMap<i64, BTreeSet<Key>>,
 }
 
 impl RuntimeComposition {
@@ -334,13 +523,27 @@ impl RuntimeComposition {
             derived_profile: None,
             closed_sessions: BTreeMap::new(),
             swept_for_enqueue: None,
+            dirty_lanes: BTreeSet::new(),
+            pending_coverage: BTreeMap::new(),
         })
     }
 
     /// Whether any input has reached this composition: every declaration
     /// (bar lanes, the weekly lane, derived facts) is made before the first.
     fn started(&self) -> bool {
-        self.next_seq != 1 || !self.truth.lanes.is_empty() || !self.pipelines.is_empty()
+        self.next_seq != 1
+            || !self.truth.lanes.is_empty()
+            || !self.truth.covered.is_empty()
+            || !self.pipelines.is_empty()
+            || !self.closed_sessions.is_empty()
+            || self
+                .bar_lanes
+                .as_ref()
+                .is_some_and(|bars| !bars.lanes.is_empty())
+            || self
+                .weekly
+                .as_ref()
+                .is_some_and(|weekly| !weekly.lanes.is_empty())
     }
 
     /// Declares the bar lanes (`bars.rs`, "Derived lanes"): in every market
@@ -737,39 +940,296 @@ impl RuntimeComposition {
     fn ensure_lane(&mut self, route: &str, instrument: &str) -> Result<Key> {
         let key = (route.to_string(), instrument.to_string());
         if !self.truth.lanes.contains_key(&key) {
-            let binding = self.binding(route)?;
-            // A derived fact's route and a derived bar lane's are served from
-            // their first clean fact ([`derived_lane_profile`]).
-            let derived = self
-                .derived_facts
-                .as_ref()
-                .is_some_and(|routes| routes.contains_key(route))
-                || self
-                    .bar_lanes
-                    .as_ref()
-                    .is_some_and(|lanes| lanes.derived.contains(route));
-            let profile = match &self.derived_profile {
-                Some(profile) if derived => profile.clone(),
-                _ => self.boot.profile.clone(),
-            };
-            let health = Orchestrator::new(
-                self.boot.registry.health_route(route)?,
-                profile,
-                binding.freshness_ns,
-                self.last_time.unix_ns,
-            )?;
-            self.truth.lanes.insert(
-                key.clone(),
-                Lane {
-                    health,
-                    samples: BTreeMap::new(),
-                    pressure_after: None,
-                    observations: BTreeMap::new(),
-                    conflict: None,
-                },
-            );
+            self.truth.lanes.insert(key.clone(), self.make_lane(route)?);
+            self.dirty_lanes.insert(key.clone());
         }
         Ok(key)
+    }
+
+    fn make_lane(&self, route: &str) -> Result<Lane> {
+        let binding = self.binding(route)?;
+        // A derived fact's route and a derived bar lane's are served from
+        // their first clean fact ([`derived_lane_profile`]).
+        let derived = self
+            .derived_facts
+            .as_ref()
+            .is_some_and(|routes| routes.contains_key(route))
+            || self
+                .bar_lanes
+                .as_ref()
+                .is_some_and(|lanes| lanes.derived.contains(route));
+        let profile = match &self.derived_profile {
+            Some(profile) if derived => profile.clone(),
+            _ => self.boot.profile.clone(),
+        };
+        let health = Orchestrator::new(
+            self.boot.registry.health_route(route)?,
+            profile,
+            binding.freshness_ns,
+            self.last_time.unix_ns,
+        )?;
+        Ok(Lane {
+            health,
+            samples: BTreeMap::new(),
+            pressure_after: None,
+            observations: BTreeMap::new(),
+            conflict: None,
+        })
+    }
+
+    /// Capture actual samples, receipt/recovery memory and known no-trade
+    /// statements. Future coverage is not past proof. Absence is `None`.
+    pub fn lane_checkpoint(
+        &self,
+        route: &str,
+        instrument: &str,
+    ) -> Result<Option<TruthLaneCheckpoint>> {
+        if !self.queue.is_empty() {
+            return Err(contract("checkpoint requires a drained delivery queue"));
+        }
+        self.binding(route)?;
+        let key = (route.to_string(), instrument.to_string());
+        let lane = self.truth.lanes.get(&key);
+        let marks = self.truth.covered.get(&key);
+        if lane.is_none() && marks.is_none() {
+            return Ok(None);
+        }
+        let at = self.last_time.unix_ns;
+        let covered = marks
+            .into_iter()
+            .flat_map(|marks| marks.iter())
+            .filter(|(_, (_, ingested))| *ingested <= at)
+            .map(|(occurred, (available, ingested))| CoveredSession {
+                instrument: instrument.into(),
+                occurred_at_ns: *occurred,
+                available_at_ns: *available,
+                ingested_at_ns: *ingested,
+            })
+            .collect::<Vec<_>>();
+        if lane.is_none() && covered.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(TruthLaneCheckpoint {
+            schema: "truth_lane.v1".into(),
+            semantic_config_hash: self.boot.config.semantic_hash()?,
+            route: route.into(),
+            instrument: instrument.into(),
+            captured_at_ns: at,
+            health: lane
+                .map(|lane| lane.health.health_checkpoint(at))
+                .transpose()?,
+            samples: lane
+                .into_iter()
+                .flat_map(|lane| lane.samples.values().cloned())
+                .collect(),
+            pressure_after: lane.and_then(|lane| lane.pressure_after),
+            observations: lane
+                .map(|lane| lane.observations.clone())
+                .unwrap_or_default(),
+            conflict: lane.and_then(|lane| lane.conflict),
+            covered,
+        }))
+    }
+
+    /// Restore into a fresh, already declared composition, in one atomic
+    /// memory replacement. `next_seq` comes from the committed header's
+    /// delivery watermark; no new observation/success/replay is performed.
+    pub fn restore_lane_checkpoints(
+        &mut self,
+        saved: &[TruthLaneCheckpoint],
+        next_seq: u64,
+    ) -> Result<()> {
+        if !self.truth.lanes.is_empty()
+            || !self.truth.covered.is_empty()
+            || !self.queue.is_empty()
+            || self.next_seq != 1
+            || next_seq == 0
+        {
+            return Err(contract(
+                "truth checkpoint restore requires a fresh composition and a valid delivery watermark",
+            ));
+        }
+        let expected = self.boot.config.semantic_hash()?;
+        let mut staged = CommonTruth::default();
+        let mut keys = BTreeSet::new();
+        for row in saved {
+            row.validate_boundary()?;
+            if row.schema != "truth_lane.v1"
+                || row.semantic_config_hash != expected
+                || row.instrument.trim().is_empty()
+                || row.instrument.len() > 256
+                || row.captured_at_ns < 0
+                || row.captured_at_ns > self.last_time.unix_ns
+                || row.pressure_after.is_some_and(|after| after > next_seq)
+            {
+                return Err(contract(
+                    "invalid truth checkpoint identity/configuration/receipt boundary",
+                ));
+            }
+            let key = (row.route.clone(), row.instrument.clone());
+            if !keys.insert(key.clone()) {
+                return Err(contract("truth checkpoint records a lane twice"));
+            }
+            let binding = self.binding(&row.route)?;
+            let mut lane = self.make_lane(&row.route)?;
+            if let Some(health) = &row.health {
+                if health.captured_at_ns() != row.captured_at_ns {
+                    return Err(contract(
+                        "health and truth checkpoint receipt boundaries differ",
+                    ));
+                }
+                lane.health
+                    .restore_health_checkpoint(health, row.captured_at_ns)?;
+            } else if !row.samples.is_empty()
+                || !row.observations.is_empty()
+                || row.pressure_after.is_some()
+                || row.conflict.is_some()
+            {
+                return Err(contract(
+                    "truth checkpoint has observations without their health memory",
+                ));
+            }
+            for sample in &row.samples {
+                sample.validate(row.captured_at_ns).map_err(contract)?;
+                if sample.route != row.route
+                    || sample.instrument != row.instrument
+                    || sample.market != binding.market
+                {
+                    return Err(contract(
+                        "truth checkpoint sample belongs to another lane/market",
+                    ));
+                }
+                lane.health.health(&sample.provider)?;
+                if lane
+                    .samples
+                    .insert(sample.provider.clone(), sample.clone())
+                    .is_some()
+                {
+                    return Err(contract("truth checkpoint repeats a serving provider"));
+                }
+            }
+            for provider in row.observations.keys() {
+                if !lane.samples.contains_key(provider) {
+                    return Err(contract(
+                        "truth checkpoint counts a provider without a sample",
+                    ));
+                }
+            }
+            if let Some(conflict) = row.conflict
+                && (conflict.occurred_at_ns < 0
+                    || conflict.occurred_at_ns > row.captured_at_ns
+                    || lane.health.capability_status(&row.route)?.state != Quality::Conflicted)
+            {
+                return Err(contract(
+                    "truth checkpoint conflict provenance disagrees with its health",
+                ));
+            }
+            let mut marks = BTreeMap::new();
+            for covered in &row.covered {
+                if covered.instrument != row.instrument
+                    || covered.occurred_at_ns < 0
+                    || covered.occurred_at_ns > covered.available_at_ns
+                    || covered.available_at_ns > covered.ingested_at_ns
+                    || covered.ingested_at_ns > row.captured_at_ns
+                    || marks
+                        .insert(
+                            covered.occurred_at_ns,
+                            (covered.available_at_ns, covered.ingested_at_ns),
+                        )
+                        .is_some()
+                {
+                    return Err(contract(
+                        "truth checkpoint coverage is duplicated, foreign or outside its PIT boundary",
+                    ));
+                }
+            }
+            lane.pressure_after = row.pressure_after;
+            lane.observations = row.observations.clone();
+            lane.conflict = row.conflict;
+            if row.health.is_some() {
+                staged.lanes.insert(key.clone(), lane);
+            }
+            if !marks.is_empty() {
+                staged.covered.insert(key, marks);
+            }
+        }
+        self.truth = staged;
+        self.next_seq = next_seq;
+        self.dirty_lanes.clear();
+        Ok(())
+    }
+
+    pub fn truth_checkpoint_delta(&self) -> Result<TruthCheckpointDelta> {
+        if !self.queue.is_empty() {
+            return Err(contract("checkpoint requires a drained delivery queue"));
+        }
+        let mut lanes = Vec::with_capacity(self.dirty_lanes.len());
+        for (route, instrument) in &self.dirty_lanes {
+            if let Some(row) = self.lane_checkpoint(route, instrument)? {
+                lanes.push(row);
+            }
+        }
+        let delta = TruthCheckpointDelta {
+            schema: "truth_delta.v1".into(),
+            semantic_config_hash: self.boot.config.semantic_hash()?,
+            captured_at_ns: self.last_time.unix_ns,
+            delivery_watermark: self.next_seq,
+            clock_healthy: self.clock_healthy,
+            lanes,
+        };
+        delta.validate()?;
+        Ok(delta)
+    }
+
+    /// Restore only common-truth/clock protection into a fresh composition.
+    /// The runner must separately reconstruct stream/roll-up/derivation state.
+    pub fn restore_truth_projection(&mut self, saved: &StoredTruthCheckpoint) -> Result<()> {
+        saved.header.validate()?;
+        if saved.tick_seq == 0
+            || saved.journal_seq == 0
+            || !saved.header.lanes.is_empty()
+            || saved.header.semantic_config_hash != self.boot.config.semantic_hash()?
+            || saved.header.captured_at_ns > self.last_time.unix_ns
+            || saved.lanes.iter().any(|lane| {
+                lane.captured_at_ns > saved.header.captured_at_ns
+                    || lane
+                        .pressure_after
+                        .is_some_and(|after| after > saved.header.delivery_watermark)
+            })
+        {
+            return Err(contract(
+                "invalid stored truth projection boundary/configuration",
+            ));
+        }
+        self.restore_lane_checkpoints(&saved.lanes, saved.header.delivery_watermark)?;
+        self.clock_healthy = saved.header.clock_healthy;
+        Ok(())
+    }
+
+    /// Acknowledge only content the successful tick persisted. A late or
+    /// partial acknowledgement cannot discard newer observations/faults.
+    pub fn acknowledge_truth_checkpoint(&mut self, saved: &TruthCheckpointDelta) -> Result<()> {
+        saved.validate()?;
+        if saved.captured_at_ns != self.last_time.unix_ns
+            || saved.delivery_watermark != self.next_seq
+            || saved.clock_healthy != self.clock_healthy
+            || saved.semantic_config_hash != self.boot.config.semantic_hash()?
+        {
+            return Ok(());
+        }
+        for row in &saved.lanes {
+            let key = (row.route.clone(), row.instrument.clone());
+            if self.dirty_lanes.contains(&key)
+                && self.lane_checkpoint(&row.route, &row.instrument)?.as_ref() == Some(row)
+            {
+                self.dirty_lanes.remove(&key);
+            }
+        }
+        Ok(())
+    }
+
+    pub const fn checkpoint_delivery_watermark(&self) -> u64 {
+        self.next_seq
     }
 
     /// Records sessions a source covered on `route` without a row
@@ -801,16 +1261,24 @@ impl RuntimeComposition {
             }
         }
         for session in sessions {
-            let marks = self
-                .truth
-                .covered
-                .entry((route.to_string(), session.instrument.clone()))
-                .or_default();
+            let key = (route.to_string(), session.instrument.clone());
+            let marks = self.truth.covered.entry(key.clone()).or_default();
             let stated = (session.available_at_ns, session.ingested_at_ns);
+            let before = marks.get(&session.occurred_at_ns).copied();
             marks
                 .entry(session.occurred_at_ns)
                 .and_modify(|held| *held = (*held).min(stated))
                 .or_insert(stated);
+            if before != marks.get(&session.occurred_at_ns).copied() {
+                if session.ingested_at_ns <= self.last_time.unix_ns {
+                    self.dirty_lanes.insert(key);
+                } else {
+                    self.pending_coverage
+                        .entry(session.ingested_at_ns)
+                        .or_default()
+                        .insert(key);
+                }
+            }
         }
         Ok(())
     }
@@ -846,6 +1314,15 @@ impl RuntimeComposition {
             return Err(contract("clock health is latched"));
         }
         self.last_time = now;
+        while self
+            .pending_coverage
+            .first_key_value()
+            .is_some_and(|(at, _)| *at <= now.unix_ns)
+        {
+            if let Some((_, keys)) = self.pending_coverage.pop_first() {
+                self.dirty_lanes.extend(keys);
+            }
+        }
         Ok(())
     }
 
@@ -853,7 +1330,8 @@ impl RuntimeComposition {
     /// its binding's freshness no longer covers at `now` charges its still
     /// healthy provider a `STALE_CACHE` fault. One pass over every lane.
     fn sweep_freshness(&mut self, now: Time) -> Result<()> {
-        for ((route, _), lane) in &mut self.truth.lanes {
+        for (key, lane) in &mut self.truth.lanes {
+            let (route, _) = key;
             let binding = self
                 .boot
                 .config
@@ -870,6 +1348,7 @@ impl RuntimeComposition {
                     now.unix_ns,
                 ) && lane.health.health(provider)?.state() == Quality::Healthy
                 {
+                    self.dirty_lanes.insert(key.clone());
                     lane.health.health_mut(provider)?.on_fault(
                         &self.boot.profile,
                         FaultKind::StaleCache,
@@ -958,6 +1437,7 @@ impl RuntimeComposition {
             .count()
             >= self.boot.config.queue_capacity
         {
+            self.dirty_lanes.insert(key.clone());
             let lane = self
                 .truth
                 .lanes
@@ -1067,6 +1547,7 @@ impl RuntimeComposition {
                     continue;
                 }
                 if new_key == old_key {
+                    self.dirty_lanes.insert(key.clone());
                     lane.health
                         .record_comparison(&fact.route, ComparisonOutcome::MaterialConflict)?;
                     lane.conflict = Some(ConflictLatch {
@@ -1089,6 +1570,7 @@ impl RuntimeComposition {
             // next daily bar; at 09:11 both were fresh. The view still judges
             // the served fact's age at the decision instant, and the sweep
             // charges a sample stale at `now` at the next tick.
+            self.dirty_lanes.insert(key.clone());
             let fresh = within_freshness(
                 self.boot.calendar(binding.market),
                 &binding,
@@ -1307,6 +1789,7 @@ impl RuntimeComposition {
         }
         for (route, kind) in plan.faults {
             let key = self.ensure_lane(&route, instrument)?;
+            self.dirty_lanes.insert(key.clone());
             let lane = self
                 .truth
                 .lanes
@@ -1469,6 +1952,8 @@ impl RuntimeComposition {
         }
         lane.health.clear_conflict(route, now.unix_ns)?;
         lane.conflict = None;
+        self.dirty_lanes
+            .insert((route.to_string(), instrument.to_string()));
         Ok(())
     }
 
@@ -1481,8 +1966,9 @@ impl RuntimeComposition {
     ) -> Result<()> {
         self.tick(now)?;
         self.boot.registry.budget(provider)?;
-        for lane in self.truth.lanes.values_mut() {
+        for (key, lane) in &mut self.truth.lanes {
             if lane.health.registry().budgets().contains_key(provider) {
+                self.dirty_lanes.insert(key.clone());
                 lane.health.health_mut(provider)?.on_fault(
                     &self.boot.profile,
                     fault,
@@ -1497,8 +1983,9 @@ impl RuntimeComposition {
     pub fn reconnect(&mut self, provider: &ProviderId, now: Time) -> Result<()> {
         self.tick(now)?;
         self.boot.registry.budget(provider)?;
-        for lane in self.truth.lanes.values_mut() {
+        for (key, lane) in &mut self.truth.lanes {
             if lane.health.registry().budgets().contains_key(provider) {
+                self.dirty_lanes.insert(key.clone());
                 let health = lane.health.health_mut(provider)?;
                 health.on_gap_detected(now.unix_ns)?;
                 health.on_resync_started(now.unix_ns)?;
@@ -1510,8 +1997,9 @@ impl RuntimeComposition {
     pub fn resync_complete(&mut self, provider: &ProviderId, now: Time) -> Result<()> {
         self.tick(now)?;
         self.boot.registry.budget(provider)?;
-        for lane in self.truth.lanes.values_mut() {
+        for (key, lane) in &mut self.truth.lanes {
             if lane.health.registry().budgets().contains_key(provider) {
+                self.dirty_lanes.insert(key.clone());
                 lane.health
                     .health_mut(provider)?
                     .on_resync_complete(now.unix_ns)?;
@@ -1541,27 +2029,17 @@ impl RuntimeComposition {
         if line.len() > 1_048_576 {
             return Err(contract("frame exceeds bounded adapter limit"));
         }
-        let calendar = self.boot.calendar(binding.market);
-        let day = calendar.trading_day(now.unix_ns)?;
-        let date = local_datetime(now.unix_ns, market_tz(binding.market))
-            .date_naive()
-            .to_string();
+        let local_date = local_datetime(now.unix_ns, market_tz(binding.market)).date_naive();
+        let date = local_date.to_string();
         let key = (route.to_string(), provider.clone());
         if self
             .pipelines
             .get(&key)
             .is_none_or(|(old_date, _)| old_date != &date)
         {
-            let spec = SessionSpec::resolve(
-                binding.market,
-                &date,
-                day.is_some(),
-                day.is_some_and(|d| d.early_close),
-            )?;
-            self.pipelines.insert(
-                key.clone(),
-                (date, Pipeline::new(PipelineConfig::for_session(spec))?),
-            );
+            let config = self.stream_config(binding.market, &date)?;
+            self.pipelines
+                .insert(key.clone(), (date, Pipeline::new(config)?));
         }
         let (_, pipeline) = self
             .pipelines
@@ -1597,8 +2075,10 @@ impl RuntimeComposition {
         {
             // This feed route alone is affected; a different route using the
             // same provider still has its own observations and recovery streak.
-            for ((lane_route, _), lane) in &mut self.truth.lanes {
+            for (key, lane) in &mut self.truth.lanes {
+                let (lane_route, _) = key;
                 if lane_route == route {
+                    self.dirty_lanes.insert(key.clone());
                     lane.health.health_mut(provider)?.on_fault(
                         &self.boot.profile,
                         FaultKind::Malformed,

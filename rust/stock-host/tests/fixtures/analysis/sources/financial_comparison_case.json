@@ -1,0 +1,1457 @@
+{
+  "analysis_document": "{\n  \"schema_version\": \"company_analysis.v1\",\n  \"analysis_id\": \"analysis_financial_comparison_fixture\",\n  \"revision\": \"company_analysis.v1:git:test\",\n  \"pit_cutoff\": \"2026-07-30T00:00:00+00:00\",\n  \"evidence\": {\n    \"schema_version\": \"instrument_evidence.v1\",\n    \"evidence_set_id\": \"ev-005930-20260730\",\n    \"symbol\": \"005930\",\n    \"market\": \"KR\",\n    \"pit_cutoff\": \"2026-07-30T00:00:00+00:00\",\n    \"sections\": [\n      {\n        \"source\": \"kis_fundamentals\",\n        \"section\": \"fundamentals\",\n        \"revision\": \"kis:005930:202512\",\n        \"as_of\": \"2026-03-31T00:00:00+00:00\",\n        \"health\": \"LIVE\",\n        \"coverage\": 1.0,\n        \"member_revisions\": [\n          \"CONSOLIDATED-KRW-2025-None\",\n          \"CONSOLIDATED-KRW-2025-1\",\n          \"CONSOLIDATED-KRW-2025-2\",\n          \"CONSOLIDATED-KRW-2025-3\",\n          \"CONSOLIDATED-KRW-2026-1\",\n          \"CONSOLIDATED-KRW-2026-2\"\n        ]\n      },\n      {\n        \"source\": \"dart_business_report\",\n        \"section\": \"business\",\n        \"revision\": \"dart:rcept:20260331000123\",\n        \"as_of\": \"2026-03-31T00:00:00+00:00\",\n        \"health\": \"LIVE\"\n      },\n      {\n        \"source\": \"dart_disclosures\",\n        \"section\": \"disclosures\",\n        \"revision\": \"dart:disclosures:20260730\",\n        \"as_of\": \"2026-07-30T00:00:00+00:00\",\n        \"health\": \"LIVE\"\n      },\n      {\n        \"source\": \"krx_daily\",\n        \"section\": \"price_supply\",\n        \"revision\": \"krx:005930:2026-07-29\",\n        \"as_of\": \"2026-07-30T00:00:00+00:00\",\n        \"health\": \"LIVE\"\n      },\n      {\n        \"source\": \"news_provider\",\n        \"section\": \"news\",\n        \"revision\": \"news:005930:20260730\",\n        \"as_of\": \"2026-07-30T00:00:00+00:00\",\n        \"health\": \"LIVE\"\n      },\n      {\n        \"source\": \"ownership_provider\",\n        \"section\": \"ownership\",\n        \"health\": \"UNSUPPORTED\",\n        \"blank_reason\": \"ownership provider not loaded\"\n      }\n    ]\n  },\n  \"identity\": {\n    \"symbol\": \"005930\",\n    \"market\": \"KR\",\n    \"name\": \"삼성전자\",\n    \"corp_code\": \"00126380\",\n    \"sector\": \"전기전자\",\n    \"industry\": \"반도체 제조업\",\n    \"market_cap_krw\": 400000000000000.0,\n    \"market_cap_usd\": null,\n    \"industry_code\": null,\n    \"ceo_name\": null,\n    \"corp_class\": null,\n    \"address\": null,\n    \"established_date\": null,\n    \"fiscal_month\": null,\n    \"homepage_url\": null,\n    \"ir_url\": null\n  },\n  \"business_facts\": [\n    {\n      \"text\": \"반도체 및 전자제품 사업을 영위한다.\",\n      \"source_revision\": \"dart:rcept:20260331000123\"\n    }\n  ],\n  \"financial_periods\": [\n    {\n      \"period\": \"2025FY\",\n      \"period_type\": \"ANNUAL\",\n      \"fiscal_year\": 2025,\n      \"fiscal_quarter\": null,\n      \"statement_scope\": \"CONSOLIDATED\",\n      \"currency\": \"KRW\",\n      \"unit\": 1,\n      \"source_revision\": \"CONSOLIDATED-KRW-2025-None\",\n      \"coverage\": 1,\n      \"proxy_fields\": [],\n      \"income_basis\": \"ANNUAL\",\n      \"cash_flow_basis\": \"ANNUAL\",\n      \"revenue\": 1000,\n      \"operating_profit\": 100.0,\n      \"net_income\": 50.0,\n      \"total_assets\": null,\n      \"total_liabilities\": null,\n      \"total_equity\": null,\n      \"capital_stock\": null,\n      \"operating_cash_flow\": 100.0,\n      \"free_cash_flow\": null,\n      \"eps\": null,\n      \"roa_pct\": null,\n      \"debt_ratio_pct\": null,\n      \"current_ratio_pct\": null,\n      \"gross_margin_pct\": null,\n      \"revenue_yoy_pct\": null,\n      \"operating_profit_yoy_pct\": null,\n      \"net_income_yoy_pct\": null,\n      \"cash_and_equivalents\": null,\n      \"short_term_financial_assets\": null,\n      \"short_term_borrowings\": null,\n      \"bonds_payable\": null,\n      \"long_term_borrowings\": null,\n      \"interest_paid\": 10.0,\n      \"interest_coverage\": null,\n      \"net_debt\": null\n    },\n    {\n      \"period\": \"2025Q1\",\n      \"period_type\": \"QUARTERLY\",\n      \"fiscal_year\": 2025,\n      \"fiscal_quarter\": 1,\n      \"statement_scope\": \"CONSOLIDATED\",\n      \"currency\": \"KRW\",\n      \"unit\": 1,\n      \"source_revision\": \"CONSOLIDATED-KRW-2025-1\",\n      \"coverage\": 1,\n      \"proxy_fields\": [],\n      \"income_basis\": \"QUARTER_3M\",\n      \"cash_flow_basis\": \"YTD_CUMULATIVE\",\n      \"revenue\": 100,\n      \"operating_profit\": 10.0,\n      \"net_income\": 5.0,\n      \"total_assets\": null,\n      \"total_liabilities\": null,\n      \"total_equity\": null,\n      \"capital_stock\": null,\n      \"operating_cash_flow\": 10,\n      \"free_cash_flow\": 5.0,\n      \"eps\": null,\n      \"roa_pct\": null,\n      \"debt_ratio_pct\": null,\n      \"current_ratio_pct\": null,\n      \"gross_margin_pct\": null,\n      \"revenue_yoy_pct\": null,\n      \"operating_profit_yoy_pct\": null,\n      \"net_income_yoy_pct\": null,\n      \"cash_and_equivalents\": null,\n      \"short_term_financial_assets\": null,\n      \"short_term_borrowings\": null,\n      \"bonds_payable\": null,\n      \"long_term_borrowings\": null,\n      \"interest_paid\": 1.0,\n      \"interest_coverage\": null,\n      \"net_debt\": null\n    },\n    {\n      \"period\": \"2025Q2\",\n      \"period_type\": \"QUARTERLY\",\n      \"fiscal_year\": 2025,\n      \"fiscal_quarter\": 2,\n      \"statement_scope\": \"CONSOLIDATED\",\n      \"currency\": \"KRW\",\n      \"unit\": 1,\n      \"source_revision\": \"CONSOLIDATED-KRW-2025-2\",\n      \"coverage\": 1,\n      \"proxy_fields\": [],\n      \"income_basis\": \"QUARTER_3M\",\n      \"cash_flow_basis\": \"YTD_CUMULATIVE\",\n      \"revenue\": 200,\n      \"operating_profit\": 20.0,\n      \"net_income\": 10.0,\n      \"total_assets\": null,\n      \"total_liabilities\": null,\n      \"total_equity\": null,\n      \"capital_stock\": null,\n      \"operating_cash_flow\": 30,\n      \"free_cash_flow\": 15.0,\n      \"eps\": null,\n      \"roa_pct\": null,\n      \"debt_ratio_pct\": null,\n      \"current_ratio_pct\": null,\n      \"gross_margin_pct\": null,\n      \"revenue_yoy_pct\": null,\n      \"operating_profit_yoy_pct\": null,\n      \"net_income_yoy_pct\": null,\n      \"cash_and_equivalents\": null,\n      \"short_term_financial_assets\": null,\n      \"short_term_borrowings\": null,\n      \"bonds_payable\": null,\n      \"long_term_borrowings\": null,\n      \"interest_paid\": 3.0,\n      \"interest_coverage\": null,\n      \"net_debt\": null\n    },\n    {\n      \"period\": \"2025Q3\",\n      \"period_type\": \"QUARTERLY\",\n      \"fiscal_year\": 2025,\n      \"fiscal_quarter\": 3,\n      \"statement_scope\": \"CONSOLIDATED\",\n      \"currency\": \"KRW\",\n      \"unit\": 1,\n      \"source_revision\": \"CONSOLIDATED-KRW-2025-3\",\n      \"coverage\": 1,\n      \"proxy_fields\": [],\n      \"income_basis\": \"QUARTER_3M\",\n      \"cash_flow_basis\": \"YTD_CUMULATIVE\",\n      \"revenue\": 300,\n      \"operating_profit\": 30.0,\n      \"net_income\": 15.0,\n      \"total_assets\": null,\n      \"total_liabilities\": null,\n      \"total_equity\": null,\n      \"capital_stock\": null,\n      \"operating_cash_flow\": 60,\n      \"free_cash_flow\": 30.0,\n      \"eps\": null,\n      \"roa_pct\": null,\n      \"debt_ratio_pct\": null,\n      \"current_ratio_pct\": null,\n      \"gross_margin_pct\": null,\n      \"revenue_yoy_pct\": null,\n      \"operating_profit_yoy_pct\": null,\n      \"net_income_yoy_pct\": null,\n      \"cash_and_equivalents\": null,\n      \"short_term_financial_assets\": null,\n      \"short_term_borrowings\": null,\n      \"bonds_payable\": null,\n      \"long_term_borrowings\": null,\n      \"interest_paid\": 6.0,\n      \"interest_coverage\": null,\n      \"net_debt\": null\n    },\n    {\n      \"period\": \"2026Q1\",\n      \"period_type\": \"QUARTERLY\",\n      \"fiscal_year\": 2026,\n      \"fiscal_quarter\": 1,\n      \"statement_scope\": \"CONSOLIDATED\",\n      \"currency\": \"KRW\",\n      \"unit\": 1,\n      \"source_revision\": \"CONSOLIDATED-KRW-2026-1\",\n      \"coverage\": 1,\n      \"proxy_fields\": [],\n      \"income_basis\": \"QUARTER_3M\",\n      \"cash_flow_basis\": \"YTD_CUMULATIVE\",\n      \"revenue\": 400,\n      \"operating_profit\": 40.0,\n      \"net_income\": 20.0,\n      \"total_assets\": null,\n      \"total_liabilities\": null,\n      \"total_equity\": null,\n      \"capital_stock\": null,\n      \"operating_cash_flow\": 40,\n      \"free_cash_flow\": 20.0,\n      \"eps\": null,\n      \"roa_pct\": null,\n      \"debt_ratio_pct\": null,\n      \"current_ratio_pct\": null,\n      \"gross_margin_pct\": null,\n      \"revenue_yoy_pct\": null,\n      \"operating_profit_yoy_pct\": null,\n      \"net_income_yoy_pct\": null,\n      \"cash_and_equivalents\": null,\n      \"short_term_financial_assets\": null,\n      \"short_term_borrowings\": null,\n      \"bonds_payable\": null,\n      \"long_term_borrowings\": null,\n      \"interest_paid\": 4.0,\n      \"interest_coverage\": null,\n      \"net_debt\": null\n    },\n    {\n      \"period\": \"2026Q2\",\n      \"period_type\": \"QUARTERLY\",\n      \"fiscal_year\": 2026,\n      \"fiscal_quarter\": 2,\n      \"statement_scope\": \"CONSOLIDATED\",\n      \"currency\": \"KRW\",\n      \"unit\": 1,\n      \"source_revision\": \"CONSOLIDATED-KRW-2026-2\",\n      \"coverage\": 1,\n      \"proxy_fields\": [],\n      \"income_basis\": \"QUARTER_3M\",\n      \"cash_flow_basis\": \"YTD_CUMULATIVE\",\n      \"revenue\": 500,\n      \"operating_profit\": 50.0,\n      \"net_income\": 25.0,\n      \"total_assets\": null,\n      \"total_liabilities\": null,\n      \"total_equity\": null,\n      \"capital_stock\": null,\n      \"operating_cash_flow\": 90,\n      \"free_cash_flow\": 45.0,\n      \"eps\": null,\n      \"roa_pct\": null,\n      \"debt_ratio_pct\": null,\n      \"current_ratio_pct\": null,\n      \"gross_margin_pct\": null,\n      \"revenue_yoy_pct\": null,\n      \"operating_profit_yoy_pct\": null,\n      \"net_income_yoy_pct\": null,\n      \"cash_and_equivalents\": null,\n      \"short_term_financial_assets\": null,\n      \"short_term_borrowings\": null,\n      \"bonds_payable\": null,\n      \"long_term_borrowings\": null,\n      \"interest_paid\": 4,\n      \"interest_coverage\": null,\n      \"net_debt\": null\n    }\n  ],\n  \"disclosures\": [\n    {\n      \"receipt_no\": \"20260730000123\",\n      \"title\": \"단일판매ㆍ공급계약체결\",\n      \"filed_at\": \"2026-07-30T00:00:00+00:00\",\n      \"risk_level\": \"INFO\",\n      \"source_revision\": \"dart:disclosures:20260730\"\n    }\n  ],\n  \"market_snapshot\": {\n    \"price\": 70100.0,\n    \"price_as_of\": \"2026-07-30T00:00:00+00:00\",\n    \"bar_revision\": \"krx:005930:2026-07-29\",\n    \"foreign_net_buy_krw\": null,\n    \"institution_net_buy_krw\": null,\n    \"intraday_bar_revision\": null,\n    \"intraday_interval\": null,\n    \"intraday_bar_revisions\": {},\n    \"listed_shares\": null,\n    \"shares_basis\": null,\n    \"paid_in_capital_raw\": null,\n    \"face_value\": null,\n    \"reference_pbr\": null,\n    \"price_currency\": null,\n    \"price_session\": null,\n    \"expected_session\": null,\n    \"price_status\": null,\n    \"price_source\": null,\n    \"provider_asof\": null,\n    \"regular_close\": null\n  },\n  \"supply_snapshot\": null,\n  \"short_interest\": null,\n  \"news\": [\n    {\n      \"title\": \"삼성전자 실적 발표\",\n      \"published_at\": \"2026-07-29T23:00:00+00:00\",\n      \"source\": \"연합뉴스\",\n      \"url\": \"https://example.com/news/1\",\n      \"source_revision\": \"news:005930:20260730\"\n    }\n  ],\n  \"valuation\": null,\n  \"technicals\": null,\n  \"consensus\": null,\n  \"investor_flow\": null,\n  \"short_flow\": null,\n  \"derived_metrics\": null,\n  \"piotroski\": null,\n  \"governance\": null,\n  \"credit_balance\": null,\n  \"institutional_ownership\": null,\n  \"upcoming_earnings\": null,\n  \"us_research\": null,\n  \"missing_capabilities\": [\n    \"verified_business_detail\"\n  ]\n}\n",
+  "research_document": {
+    "schema": "company_analysis_scores.v1",
+    "market": "KR",
+    "symbol": "005930",
+    "generated_at_utc": "2026-10-01T00:00:00Z",
+    "analysis": {
+      "analysis_id": "analysis_financial_comparison_fixture",
+      "revision": "company_analysis.v1:git:test",
+      "evidence_set_id": "ev-005930-20260730",
+      "pit_cutoff": "2026-07-30T00:00:00+00:00",
+      "file_sha256": "9807aba23122e790d928063fe72b1ed02cba5d9958b9f59febc613fb8a8e5208"
+    },
+    "decision_cutoff": "2026-07-30T00:00:00+00:00",
+    "formula": {
+      "horizon_decision_scores": "stockbot.analysis.horizon_scoring.build_horizon_decision_scores(analysis, decision_cutoff=pit_cutoff)",
+      "investment_sleeves": "stockbot.strategies.ranking.investment_sleeves.classify_investment_sleeves(analysis, decision_cutoff=pit_cutoff)",
+      "metric_evaluations": "stockbot.analysis.metric_evaluations.evaluate(analysis, peers=같은 시장 저장 정본 전부)",
+      "same_as": "stockbot.analysis.analyze_symbol.build_full_analysis_view — legacy /api/stock/analysis 가 요청 때 계산하던 것과 같은 함수·인자(context 없음)"
+    },
+    "formula_revision": "cc5af2745ef18a9e",
+    "financial_comparison_revision": "340b6211bc96e87fc59eb867ca6376d2f9171f11a39395e384e927c1fc775d33",
+    "financial_comparison": {
+      "schema": "financial_comparison.v1",
+      "rule_version": "financial-comparison.v1.fiscal_flow_receipts",
+      "authority": "RESEARCH_ONLY_NOT_EXECUTION",
+      "analysis_id": "analysis_financial_comparison_fixture",
+      "evidence_set_id": "ev-005930-20260730",
+      "pit_cutoff": "2026-07-30T00:00:00+00:00",
+      "status": "PARTIAL",
+      "status_basis": "TTM_ARITHMETIC_COMPLETENESS_ONLY",
+      "groups": [
+        {
+          "statement_scope": "CONSOLIDATED",
+          "currency": "KRW",
+          "output_unit": 1,
+          "anchor": {
+            "fiscal_year": 2026,
+            "fiscal_quarter": 2
+          },
+          "quarters": [
+            {
+              "fiscal_year": 2025,
+              "fiscal_quarter": 3,
+              "metrics": {
+                "revenue": {
+                  "value": 300.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "DECLARED_QUARTER",
+                  "inputs": [
+                    {
+                      "period_index": 3,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "operating_profit": {
+                  "value": 30.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "DECLARED_QUARTER",
+                  "inputs": [
+                    {
+                      "period_index": 3,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "net_income": {
+                  "value": 15.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "DECLARED_QUARTER",
+                  "inputs": [
+                    {
+                      "period_index": 3,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "operating_cash_flow": {
+                  "value": 30.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "YTD_DIFFERENCE",
+                  "inputs": [
+                    {
+                      "period_index": 3,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 2,
+                      "coefficient": -1
+                    }
+                  ]
+                },
+                "free_cash_flow": {
+                  "value": 15.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "YTD_DIFFERENCE",
+                  "inputs": [
+                    {
+                      "period_index": 3,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 2,
+                      "coefficient": -1
+                    }
+                  ]
+                },
+                "interest_paid": {
+                  "value": 3.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "YTD_DIFFERENCE",
+                  "inputs": [
+                    {
+                      "period_index": 3,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 2,
+                      "coefficient": -1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "fiscal_year": 2025,
+              "fiscal_quarter": 4,
+              "metrics": {
+                "revenue": {
+                  "value": 400.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "ANNUAL_MINUS_FIRST_THREE_QUARTERS",
+                  "inputs": [
+                    {
+                      "period_index": 0,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 1,
+                      "coefficient": -1
+                    },
+                    {
+                      "period_index": 2,
+                      "coefficient": -1
+                    },
+                    {
+                      "period_index": 3,
+                      "coefficient": -1
+                    }
+                  ]
+                },
+                "operating_profit": {
+                  "value": 40.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "ANNUAL_MINUS_FIRST_THREE_QUARTERS",
+                  "inputs": [
+                    {
+                      "period_index": 0,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 1,
+                      "coefficient": -1
+                    },
+                    {
+                      "period_index": 2,
+                      "coefficient": -1
+                    },
+                    {
+                      "period_index": 3,
+                      "coefficient": -1
+                    }
+                  ]
+                },
+                "net_income": {
+                  "value": 20.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "ANNUAL_MINUS_FIRST_THREE_QUARTERS",
+                  "inputs": [
+                    {
+                      "period_index": 0,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 1,
+                      "coefficient": -1
+                    },
+                    {
+                      "period_index": 2,
+                      "coefficient": -1
+                    },
+                    {
+                      "period_index": 3,
+                      "coefficient": -1
+                    }
+                  ]
+                },
+                "operating_cash_flow": {
+                  "value": 40.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "ANNUAL_MINUS_Q3_YTD",
+                  "inputs": [
+                    {
+                      "period_index": 0,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 3,
+                      "coefficient": -1
+                    }
+                  ]
+                },
+                "free_cash_flow": {
+                  "value": null,
+                  "status": "NOT_READY",
+                  "reason": "INPUT_FIELD_MISSING",
+                  "method": null,
+                  "inputs": [
+                    {
+                      "period_index": 0,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 3,
+                      "coefficient": -1
+                    }
+                  ]
+                },
+                "interest_paid": {
+                  "value": 4.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "ANNUAL_MINUS_Q3_YTD",
+                  "inputs": [
+                    {
+                      "period_index": 0,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 3,
+                      "coefficient": -1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "fiscal_year": 2026,
+              "fiscal_quarter": 1,
+              "metrics": {
+                "revenue": {
+                  "value": 400.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "DECLARED_QUARTER",
+                  "inputs": [
+                    {
+                      "period_index": 4,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "operating_profit": {
+                  "value": 40.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "DECLARED_QUARTER",
+                  "inputs": [
+                    {
+                      "period_index": 4,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "net_income": {
+                  "value": 20.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "DECLARED_QUARTER",
+                  "inputs": [
+                    {
+                      "period_index": 4,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "operating_cash_flow": {
+                  "value": 40.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "Q1_YTD_IDENTITY",
+                  "inputs": [
+                    {
+                      "period_index": 4,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "free_cash_flow": {
+                  "value": 20.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "Q1_YTD_IDENTITY",
+                  "inputs": [
+                    {
+                      "period_index": 4,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "interest_paid": {
+                  "value": 4.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "Q1_YTD_IDENTITY",
+                  "inputs": [
+                    {
+                      "period_index": 4,
+                      "coefficient": 1
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "fiscal_year": 2026,
+              "fiscal_quarter": 2,
+              "metrics": {
+                "revenue": {
+                  "value": 500.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "DECLARED_QUARTER",
+                  "inputs": [
+                    {
+                      "period_index": 5,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "operating_profit": {
+                  "value": 50.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "DECLARED_QUARTER",
+                  "inputs": [
+                    {
+                      "period_index": 5,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "net_income": {
+                  "value": 25.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "DECLARED_QUARTER",
+                  "inputs": [
+                    {
+                      "period_index": 5,
+                      "coefficient": 1
+                    }
+                  ]
+                },
+                "operating_cash_flow": {
+                  "value": 50.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "YTD_DIFFERENCE",
+                  "inputs": [
+                    {
+                      "period_index": 5,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 4,
+                      "coefficient": -1
+                    }
+                  ]
+                },
+                "free_cash_flow": {
+                  "value": 25.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "YTD_DIFFERENCE",
+                  "inputs": [
+                    {
+                      "period_index": 5,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 4,
+                      "coefficient": -1
+                    }
+                  ]
+                },
+                "interest_paid": {
+                  "value": 0.0,
+                  "status": "READY",
+                  "reason": null,
+                  "method": "YTD_DIFFERENCE",
+                  "inputs": [
+                    {
+                      "period_index": 5,
+                      "coefficient": 1
+                    },
+                    {
+                      "period_index": 4,
+                      "coefficient": -1
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "ttm": {
+            "revenue": {
+              "value": 1600.0,
+              "status": "READY",
+              "reason": null,
+              "method": "FOUR_CONSECUTIVE_FISCAL_QUARTERS"
+            },
+            "operating_profit": {
+              "value": 160.0,
+              "status": "READY",
+              "reason": null,
+              "method": "FOUR_CONSECUTIVE_FISCAL_QUARTERS"
+            },
+            "net_income": {
+              "value": 80.0,
+              "status": "READY",
+              "reason": null,
+              "method": "FOUR_CONSECUTIVE_FISCAL_QUARTERS"
+            },
+            "operating_cash_flow": {
+              "value": 160.0,
+              "status": "READY",
+              "reason": null,
+              "method": "FOUR_CONSECUTIVE_FISCAL_QUARTERS"
+            },
+            "free_cash_flow": {
+              "value": null,
+              "status": "NOT_READY",
+              "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+              "method": null
+            },
+            "interest_paid": {
+              "value": 11.0,
+              "status": "READY",
+              "reason": null,
+              "method": "FOUR_CONSECUTIVE_FISCAL_QUARTERS"
+            }
+          },
+          "ttm_input_basis": "SAME_NAMED_METRIC_IN_ALL_FOUR_QUARTERS",
+          "ratios": {
+            "cash_conversion": {
+              "value": 2.0,
+              "status": "READY",
+              "reason": null,
+              "numerator": "operating_cash_flow",
+              "denominator": "net_income",
+              "scale": 1,
+              "basis": "SAME_FISCAL_TTM"
+            },
+            "free_cash_flow_margin_pct": {
+              "value": null,
+              "status": "NOT_READY",
+              "reason": "COMPARABLE_TTM_INPUTS_MISSING",
+              "method": null,
+              "inputs": []
+            },
+            "operating_margin_pct": {
+              "value": 10.0,
+              "status": "READY",
+              "reason": null,
+              "numerator": "operating_profit",
+              "denominator": "revenue",
+              "scale": 100,
+              "basis": "SAME_FISCAL_TTM"
+            }
+          }
+        }
+      ],
+      "source_evidence": [
+        {
+          "revision": "kis:005930:202512",
+          "member_revisions": [
+            "CONSOLIDATED-KRW-2025-None",
+            "CONSOLIDATED-KRW-2025-1",
+            "CONSOLIDATED-KRW-2025-2",
+            "CONSOLIDATED-KRW-2025-3",
+            "CONSOLIDATED-KRW-2026-1",
+            "CONSOLIDATED-KRW-2026-2"
+          ],
+          "as_of": "2026-03-31T00:00:00+00:00",
+          "health": "LIVE"
+        }
+      ],
+      "input_receipts": [
+        {
+          "period_index": 0,
+          "path": "/financial_periods/0",
+          "source_revision": "CONSOLIDATED-KRW-2025-None",
+          "period": "2025FY",
+          "fiscal_year": 2025,
+          "fiscal_quarter": null,
+          "statement_scope": "CONSOLIDATED",
+          "currency": "KRW",
+          "unit": 1,
+          "income_basis": "ANNUAL",
+          "cash_flow_basis": "ANNUAL",
+          "proxy_fields": [],
+          "values": {
+            "revenue": 1000,
+            "operating_profit": 100.0,
+            "net_income": 50.0,
+            "operating_cash_flow": 100.0,
+            "free_cash_flow": null,
+            "interest_paid": 10.0
+          }
+        },
+        {
+          "period_index": 1,
+          "path": "/financial_periods/1",
+          "source_revision": "CONSOLIDATED-KRW-2025-1",
+          "period": "2025Q1",
+          "fiscal_year": 2025,
+          "fiscal_quarter": 1,
+          "statement_scope": "CONSOLIDATED",
+          "currency": "KRW",
+          "unit": 1,
+          "income_basis": "QUARTER_3M",
+          "cash_flow_basis": "YTD_CUMULATIVE",
+          "proxy_fields": [],
+          "values": {
+            "revenue": 100,
+            "operating_profit": 10.0,
+            "net_income": 5.0,
+            "operating_cash_flow": 10,
+            "free_cash_flow": 5.0,
+            "interest_paid": 1.0
+          }
+        },
+        {
+          "period_index": 2,
+          "path": "/financial_periods/2",
+          "source_revision": "CONSOLIDATED-KRW-2025-2",
+          "period": "2025Q2",
+          "fiscal_year": 2025,
+          "fiscal_quarter": 2,
+          "statement_scope": "CONSOLIDATED",
+          "currency": "KRW",
+          "unit": 1,
+          "income_basis": "QUARTER_3M",
+          "cash_flow_basis": "YTD_CUMULATIVE",
+          "proxy_fields": [],
+          "values": {
+            "revenue": 200,
+            "operating_profit": 20.0,
+            "net_income": 10.0,
+            "operating_cash_flow": 30,
+            "free_cash_flow": 15.0,
+            "interest_paid": 3.0
+          }
+        },
+        {
+          "period_index": 3,
+          "path": "/financial_periods/3",
+          "source_revision": "CONSOLIDATED-KRW-2025-3",
+          "period": "2025Q3",
+          "fiscal_year": 2025,
+          "fiscal_quarter": 3,
+          "statement_scope": "CONSOLIDATED",
+          "currency": "KRW",
+          "unit": 1,
+          "income_basis": "QUARTER_3M",
+          "cash_flow_basis": "YTD_CUMULATIVE",
+          "proxy_fields": [],
+          "values": {
+            "revenue": 300,
+            "operating_profit": 30.0,
+            "net_income": 15.0,
+            "operating_cash_flow": 60,
+            "free_cash_flow": 30.0,
+            "interest_paid": 6.0
+          }
+        },
+        {
+          "period_index": 4,
+          "path": "/financial_periods/4",
+          "source_revision": "CONSOLIDATED-KRW-2026-1",
+          "period": "2026Q1",
+          "fiscal_year": 2026,
+          "fiscal_quarter": 1,
+          "statement_scope": "CONSOLIDATED",
+          "currency": "KRW",
+          "unit": 1,
+          "income_basis": "QUARTER_3M",
+          "cash_flow_basis": "YTD_CUMULATIVE",
+          "proxy_fields": [],
+          "values": {
+            "revenue": 400,
+            "operating_profit": 40.0,
+            "net_income": 20.0,
+            "operating_cash_flow": 40,
+            "free_cash_flow": 20.0,
+            "interest_paid": 4.0
+          }
+        },
+        {
+          "period_index": 5,
+          "path": "/financial_periods/5",
+          "source_revision": "CONSOLIDATED-KRW-2026-2",
+          "period": "2026Q2",
+          "fiscal_year": 2026,
+          "fiscal_quarter": 2,
+          "statement_scope": "CONSOLIDATED",
+          "currency": "KRW",
+          "unit": 1,
+          "income_basis": "QUARTER_3M",
+          "cash_flow_basis": "YTD_CUMULATIVE",
+          "proxy_fields": [],
+          "values": {
+            "revenue": 500,
+            "operating_profit": 50.0,
+            "net_income": 25.0,
+            "operating_cash_flow": 90,
+            "free_cash_flow": 45.0,
+            "interest_paid": 4
+          }
+        }
+      ],
+      "limits": [
+        "INPUT_PUBLICATION_CLOCKS_NOT_RECONSTRUCTED",
+        "NO_FX_CONVERSION",
+        "SCOPES_AND_CURRENCIES_NOT_MERGED",
+        "NO_EPS_BALANCE_OR_RATIO_SUM",
+        "NO_VALUATION_OR_STRATEGY_WEIGHT_CHANGE"
+      ]
+    },
+    "horizon_decision_scores": {
+      "schema_version": "horizon_decision_scores.v2",
+      "analysis_id": "analysis_financial_comparison_fixture",
+      "analysis_revision": "company_analysis.v1:git:test",
+      "pit_cutoff": "2026-07-30T00:00:00+00:00",
+      "decision_cutoff": "2026-07-30T00:00:00+00:00",
+      "price_receipt": {
+        "value": 70100.0,
+        "as_of": "2026-07-30T00:00:00+00:00",
+        "source": "company_analysis.market_snapshot",
+        "session": null,
+        "expected_session": null,
+        "status": "ANALYSIS_SNAPSHOT",
+        "stale": true
+      },
+      "daily_basis": null,
+      "analysis_reprocessing": null,
+      "filing_assessments": [],
+      "filing_risk_status": "UNKNOWN",
+      "filing_surface": {
+        "schema_version": "filing_surface.v1",
+        "assessment_revision": "filing_semantics.v2",
+        "digest_prompt_revision": "filing_digest.v2:filing_semantics.v2",
+        "analysis_id": "analysis_financial_comparison_fixture",
+        "items": [
+          {
+            "receipt_no": "20260730000123",
+            "source_revision": "dart:disclosures:20260730",
+            "findings": [],
+            "risk_level": null,
+            "original_risk_level": "INFO",
+            "deterministic_block_reasons": [],
+            "summary_status": "NOT_GENERATED",
+            "summary": null
+          }
+        ]
+      },
+      "scores": {
+        "INTRADAY": {
+          "horizon": "INTRADAY",
+          "status": "INSUFFICIENT_DATA",
+          "score": null,
+          "grade": null,
+          "coverage": 0.0,
+          "minimum_coverage": 0.75,
+          "axes": {
+            "price_integrity": {
+              "score": null,
+              "weight": 0.25,
+              "evidence": [
+                "price=70100",
+                "session=UNKNOWN",
+                "source=company_analysis.market_snapshot"
+              ],
+              "missing": [
+                "fresh_session_aware_price"
+              ]
+            },
+            "liquidity": {
+              "score": null,
+              "weight": 0.3,
+              "evidence": [],
+              "missing": [
+                "intraday_trade_value_or_volume"
+              ]
+            },
+            "timing": {
+              "score": null,
+              "weight": 0.25,
+              "evidence": [],
+              "missing": [
+                "technicals_and_fresh_price"
+              ]
+            },
+            "event_and_filing_risk": {
+              "score": null,
+              "weight": 0.2,
+              "evidence": [
+                "filing_risk_rank=None",
+                "news_count=1"
+              ],
+              "missing": [
+                "candidate_catalyst_or_filing_evidence",
+                "filing_risk_assessment"
+              ]
+            }
+          },
+          "hard_gates": [],
+          "eligibility_gates": [
+            "FRESH_SESSION_PRICE_REQUIRED",
+            "INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED",
+            "INTRADAY_TIMING_EVIDENCE_REQUIRED"
+          ],
+          "caps": [],
+          "warnings": [
+            "decision_price_vs_regular_reference_pct=0.00"
+          ],
+          "missing_evidence": [
+            "fresh_session_aware_price",
+            "intraday_trade_value_or_volume",
+            "technicals_and_fresh_price",
+            "candidate_catalyst_or_filing_evidence",
+            "filing_risk_assessment"
+          ]
+        },
+        "SWING": {
+          "horizon": "SWING",
+          "status": "INSUFFICIENT_DATA",
+          "score": null,
+          "grade": null,
+          "coverage": 0.0,
+          "minimum_coverage": 0.6,
+          "axes": {
+            "trend_structure": {
+              "score": null,
+              "weight": 0.3,
+              "evidence": [],
+              "missing": [
+                "technicals"
+              ]
+            },
+            "momentum_and_volatility": {
+              "score": null,
+              "weight": 0.2,
+              "evidence": [],
+              "missing": [
+                "technicals"
+              ]
+            },
+            "participation_and_relative_strength": {
+              "score": null,
+              "weight": 0.2,
+              "evidence": [],
+              "missing": [
+                "investor_flow",
+                "sector_relative_strength"
+              ]
+            },
+            "fundamental_catalyst": {
+              "score": null,
+              "weight": 0.15,
+              "evidence": [],
+              "missing": [
+                "annual_growth_rates"
+              ]
+            },
+            "filing_risk_resilience": {
+              "score": null,
+              "weight": 0.15,
+              "evidence": [
+                "filing_risk_rank=None"
+              ],
+              "missing": [
+                "filing_risk_assessment"
+              ]
+            }
+          },
+          "hard_gates": [],
+          "eligibility_gates": [],
+          "caps": [],
+          "warnings": [],
+          "missing_evidence": [
+            "technicals",
+            "investor_flow",
+            "sector_relative_strength",
+            "annual_growth_rates",
+            "filing_risk_assessment"
+          ]
+        },
+        "LONG_TERM": {
+          "horizon": "LONG_TERM",
+          "status": "INSUFFICIENT_DATA",
+          "score": null,
+          "grade": null,
+          "coverage": 0.35,
+          "minimum_coverage": 0.6,
+          "axes": {
+            "financial_quality": {
+              "score": 90.0,
+              "weight": 0.25,
+              "evidence": [
+                "ocf_to_abs_net_income=2.000"
+              ],
+              "missing": []
+            },
+            "growth_durability": {
+              "score": null,
+              "weight": 0.2,
+              "evidence": [],
+              "missing": [
+                "annual_growth_rates"
+              ]
+            },
+            "balance_sheet": {
+              "score": null,
+              "weight": 0.2,
+              "evidence": [],
+              "missing": [
+                "debt_current_ratio_or_net_debt"
+              ]
+            },
+            "valuation": {
+              "score": null,
+              "weight": 0.15,
+              "evidence": [],
+              "missing": [
+                "positive_per_or_pbr"
+              ]
+            },
+            "capital_allocation": {
+              "score": null,
+              "weight": 0.1,
+              "evidence": [],
+              "missing": [
+                "governance_and_capital_events"
+              ]
+            },
+            "business_and_filing_evidence": {
+              "score": 65.0,
+              "weight": 0.1,
+              "evidence": [
+                "business_facts=1",
+                "disclosures=1",
+                "filing_risk_rank=None"
+              ],
+              "missing": []
+            }
+          },
+          "hard_gates": [],
+          "eligibility_gates": [],
+          "caps": [],
+          "warnings": [],
+          "missing_evidence": [
+            "annual_growth_rates",
+            "debt_current_ratio_or_net_debt",
+            "positive_per_or_pbr",
+            "governance_and_capital_events"
+          ]
+        }
+      },
+      "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
+      "cutoffs": {
+        "A": ">=80",
+        "B": "60-79.9",
+        "C": "<60"
+      },
+      "authority": "RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION"
+    },
+    "investment_sleeves": [
+      {
+        "sleeve": "BUFFETT_CORE",
+        "status": "NO_MATCH",
+        "score": 0.0,
+        "observed_signals": [],
+        "counter_evidence": [],
+        "missing_capabilities": [
+          "full_piotroski_coverage",
+          "free_cash_flow",
+          "return_on_assets",
+          "debt_ratio",
+          "positive_earnings_multiple",
+          "durable_moat_evidence",
+          "capital_allocation_history"
+        ],
+        "source_analysis_revision": "company_analysis.v1:git:test",
+        "source_pit_cutoff": "2026-07-30T00:00:00+00:00",
+        "authority": "WATCH_ONLY",
+        "short_capability": false
+      },
+      {
+        "sleeve": "ARK_INNOVATION",
+        "status": "NO_MATCH",
+        "score": 0.0,
+        "observed_signals": [],
+        "counter_evidence": [],
+        "missing_capabilities": [
+          "annual_revenue_growth",
+          "sma60_price_confirmation",
+          "gross_margin",
+          "rd_intensity",
+          "product_adoption",
+          "tam_and_unit_economics"
+        ],
+        "source_analysis_revision": "company_analysis.v1:git:test",
+        "source_pit_cutoff": "2026-07-30T00:00:00+00:00",
+        "authority": "WATCH_ONLY",
+        "short_capability": false
+      },
+      {
+        "sleeve": "BURRY_CONTRARIAN",
+        "status": "INSUFFICIENT_DATA",
+        "score": 0.0,
+        "observed_signals": [],
+        "counter_evidence": [],
+        "missing_capabilities": [
+          "lookback_drawdown",
+          "per_or_pbr",
+          "free_cash_flow",
+          "piotroski_survival_check"
+        ],
+        "source_analysis_revision": "company_analysis.v1:git:test",
+        "source_pit_cutoff": "2026-07-30T00:00:00+00:00",
+        "authority": "WATCH_ONLY",
+        "short_capability": false
+      }
+    ],
+    "metric_evaluations": {
+      "schema": "metric_evaluations.v1",
+      "rule_version": "metric-eval.2026-09-27.1",
+      "as_of": "2026-07-30T00:00:00Z",
+      "universe": {
+        "market": "KR",
+        "source": "company_analysis 저장 정본",
+        "count": 1
+      },
+      "rules": {
+        "group": "같은 시장 · 같은 identity.sector 의 저장 분석 정본(표본 = 그 지표가 유한수인 종목, 자기 포함)",
+        "percentile": "자기를 뺀 동료 중 (작은 값 수 + 같은 값 수 ÷ 2) ÷ (표본 - 1) × 100 — 중간순위 0~100",
+        "rank_high": "값이 큰 순서의 순위(1 = 최대)",
+        "position": "백분위 ≥ 66.67 → HIGH · ≤ 33.33 → LOW · 그 사이 MIDDLE",
+        "verdict": "HIGHER_IS_FAVORABLE: HIGH=FAVORABLE·LOW=UNFAVORABLE · LOWER_IS_FAVORABLE: 반대 · NONE: null · MIDDLE=NEUTRAL",
+        "self_history": "연간(ANNUAL) 재무 기간 값의 같은 백분위(회계연도 순)",
+        "min_sector_sample": 8,
+        "min_self_sample": 3,
+        "as_of": "판정에 쓴 입력(자기 + 동료 정본 pit_cutoff) 중 가장 늦은 시각",
+        "positive_only": "PER·PBR 은 0 이하 값을 비교에서 뺀다"
+      },
+      "metrics": [
+        {
+          "metric": "per",
+          "unit": "x",
+          "direction": "LOWER_IS_FAVORABLE",
+          "value": null,
+          "period": null,
+          "as_of": null,
+          "status": "NOT_READY",
+          "blank_reason": "분석 정본에 밸류에이션 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "분석 정본에 밸류에이션 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+          }
+        },
+        {
+          "metric": "pbr",
+          "unit": "x",
+          "direction": "LOWER_IS_FAVORABLE",
+          "value": null,
+          "period": null,
+          "as_of": null,
+          "status": "NOT_READY",
+          "blank_reason": "분석 정본에 밸류에이션 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "분석 정본에 밸류에이션 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+          }
+        },
+        {
+          "metric": "roa_pct",
+          "unit": "pct",
+          "direction": "HIGHER_IS_FAVORABLE",
+          "value": null,
+          "period": "2025FY",
+          "as_of": "2026-07-30T00:00:00Z",
+          "status": "NOT_READY",
+          "blank_reason": "최근 연간(2025FY)에 ROA 값 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "최근 연간(2025FY)에 ROA 값 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "최근 연간(2025FY)에 ROA 값 없음"
+          }
+        },
+        {
+          "metric": "operating_margin_pct",
+          "unit": "pct",
+          "direction": "HIGHER_IS_FAVORABLE",
+          "value": 10.0,
+          "period": "2025FY",
+          "as_of": "2026-07-30T00:00:00Z",
+          "status": "READY",
+          "blank_reason": null,
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": 1,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": 1,
+            "min_sample": 3,
+            "periods": [
+              "2025FY"
+            ],
+            "values": [
+              10.0
+            ],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "연간 값 1개 — 최소 3개(최근 연도 포함)"
+          }
+        },
+        {
+          "metric": "gross_margin_pct",
+          "unit": "pct",
+          "direction": "HIGHER_IS_FAVORABLE",
+          "value": null,
+          "period": "2025FY",
+          "as_of": "2026-07-30T00:00:00Z",
+          "status": "NOT_READY",
+          "blank_reason": "최근 연간(2025FY)에 매출총이익률 값 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "최근 연간(2025FY)에 매출총이익률 값 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "최근 연간(2025FY)에 매출총이익률 값 없음"
+          }
+        },
+        {
+          "metric": "revenue_yoy_pct",
+          "unit": "pct",
+          "direction": "HIGHER_IS_FAVORABLE",
+          "value": null,
+          "period": "2025FY",
+          "as_of": "2026-07-30T00:00:00Z",
+          "status": "NOT_READY",
+          "blank_reason": "최근 연간(2025FY)에 매출 증가율 값 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "최근 연간(2025FY)에 매출 증가율 값 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "최근 연간(2025FY)에 매출 증가율 값 없음"
+          }
+        },
+        {
+          "metric": "debt_ratio_pct",
+          "unit": "pct",
+          "direction": "LOWER_IS_FAVORABLE",
+          "value": null,
+          "period": "2025FY",
+          "as_of": "2026-07-30T00:00:00Z",
+          "status": "NOT_READY",
+          "blank_reason": "최근 연간(2025FY)에 부채비율 값 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "최근 연간(2025FY)에 부채비율 값 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "최근 연간(2025FY)에 부채비율 값 없음"
+          }
+        },
+        {
+          "metric": "current_ratio_pct",
+          "unit": "pct",
+          "direction": "HIGHER_IS_FAVORABLE",
+          "value": null,
+          "period": "2025FY",
+          "as_of": "2026-07-30T00:00:00Z",
+          "status": "NOT_READY",
+          "blank_reason": "최근 연간(2025FY)에 유동비율 값 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "최근 연간(2025FY)에 유동비율 값 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "최근 연간(2025FY)에 유동비율 값 없음"
+          }
+        },
+        {
+          "metric": "interest_coverage",
+          "unit": "x",
+          "direction": "HIGHER_IS_FAVORABLE",
+          "value": null,
+          "period": "2025FY",
+          "as_of": "2026-07-30T00:00:00Z",
+          "status": "NOT_READY",
+          "blank_reason": "최근 연간(2025FY)에 이자보상배율 값 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "최근 연간(2025FY)에 이자보상배율 값 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "최근 연간(2025FY)에 이자보상배율 값 없음"
+          }
+        },
+        {
+          "metric": "piotroski_f_score",
+          "unit": "score",
+          "direction": "HIGHER_IS_FAVORABLE",
+          "value": null,
+          "period": null,
+          "as_of": null,
+          "status": "NOT_READY",
+          "blank_reason": "분석 정본에 피오트로스키 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "분석 정본에 피오트로스키 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+          }
+        },
+        {
+          "metric": "drawdown_from_close_pct",
+          "unit": "pct",
+          "direction": "NONE",
+          "value": null,
+          "period": null,
+          "as_of": null,
+          "status": "NOT_READY",
+          "blank_reason": "분석 정본에 고점 대비 낙폭 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "분석 정본에 고점 대비 낙폭 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+          }
+        },
+        {
+          "metric": "market_cap",
+          "unit": "KRW",
+          "direction": "NONE",
+          "value": 400000000000000.0,
+          "period": null,
+          "as_of": "2026-07-30T00:00:00Z",
+          "status": "READY",
+          "blank_reason": null,
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": 1,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+          }
+        },
+        {
+          "metric": "realized_vol_annual_pct",
+          "unit": "pct",
+          "direction": "NONE",
+          "value": null,
+          "period": null,
+          "as_of": null,
+          "status": "NOT_READY",
+          "blank_reason": "분석 정본에 기술지표 없음",
+          "sector": {
+            "status": "NOT_READY",
+            "group_basis": "SECTOR",
+            "group": "전기전자",
+            "sample": null,
+            "min_sample": 8,
+            "percentile": null,
+            "rank_high": null,
+            "median": null,
+            "position": null,
+            "verdict": null,
+            "peer_as_of_min": null,
+            "peer_as_of_max": null,
+            "blank_reason": "분석 정본에 기술지표 없음"
+          },
+          "self_history": {
+            "status": "NOT_READY",
+            "sample": null,
+            "min_sample": 3,
+            "periods": [],
+            "values": [],
+            "percentile": null,
+            "position": null,
+            "verdict": null,
+            "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+          }
+        }
+      ],
+      "digest": "1cac3df4fc3398c9"
+    }
+  }
+}

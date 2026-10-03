@@ -81,6 +81,45 @@ fn analysis_deep_put(
     Ok(out.unbind())
 }
 
+/// Conditional append with an exact immutable parent, checked under the partition commit lock.
+#[pyfunction]
+#[pyo3(signature = (lake_root, market, document, *, writer, parent_analysis_id, parent_document_sha256))]
+fn analysis_deep_put_if_current(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    document: String,
+    writer: &str,
+    parent_analysis_id: &str,
+    parent_document_sha256: &str,
+) -> PyResult<Py<PyDict>> {
+    if writer.is_empty() || writer.contains(['/', '\\']) {
+        return Err(PyValueError::new_err(
+            "conditional analysis writer must be a short name",
+        ));
+    }
+    let now = self::now_ns()?;
+    let report = py
+        .detach(|| {
+            deep::put_if_current(
+                Path::new(lake_root),
+                market,
+                document,
+                writer,
+                &deep::ExpectedParent {
+                    analysis_id: parent_analysis_id,
+                    document_sha256: parent_document_sha256,
+                },
+                now,
+            )
+        })
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    out.set_item("added", report.added)?;
+    out.set_item("unchanged", report.unchanged)?;
+    Ok(out.unbind())
+}
+
 /// `symbol` 의 현재 분석 문서(원문 그대로), `analysis_id` 를 주면 그 revision. 없으면 `None`.
 #[pyfunction]
 #[pyo3(signature = (lake_root, market, symbol, *, analysis_id=None))]
@@ -543,9 +582,133 @@ fn analysis_scores_all(py: Python<'_>, lake_root: &str, market: &str) -> PyResul
     Ok(out.unbind())
 }
 
+/// Immutable score receipts, oldest first. Presence also identifies the archive-safe writer.
+#[pyfunction]
+fn analysis_scores_history(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    symbol: &str,
+) -> PyResult<Vec<String>> {
+    let rows = py
+        .detach(|| stock_analysis::scores::history(Path::new(lake_root), market, symbol))
+        .map_err(analysis_err)?;
+    Ok(rows.into_iter().map(|row| row.document).collect())
+}
+
+/// Original captured research/packet documents; no publication or source-currentness claim.
+#[pyfunction]
+#[pyo3(signature = (lake_root, market, symbol, documents, *, writer))]
+fn analysis_artifacts_put(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    symbol: &str,
+    documents: Vec<(String, String, String)>,
+    writer: &str,
+) -> PyResult<Py<PyDict>> {
+    let now = self::now_ns()?;
+    let rows = documents
+        .into_iter()
+        .map(|(kind, mode, text)| {
+            stock_analysis::artifacts::artifact_row(text, market, symbol, &kind, &mode, writer, now)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(analysis_err)?;
+    let hashes: Vec<_> = rows.iter().map(|row| row.document_sha256.clone()).collect();
+    let reports = py
+        .detach(|| stock_analysis::artifacts::put(Path::new(lake_root), rows, now))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    out.set_item("document_sha256", hashes)?;
+    out.set_item("capture_attempt_ns", now)?;
+    out.set_item("added", reports.iter().map(|r| r.added).sum::<usize>())?;
+    out.set_item(
+        "unchanged",
+        reports.iter().map(|r| r.unchanged).sum::<usize>(),
+    )?;
+    Ok(out.unbind())
+}
+
+/// Captured bytes by first archiver capture clock; no commit/publication visibility claim.
+#[pyfunction]
+#[pyo3(signature = (lake_root, market, symbol, *, kind=None, as_of_ns=None))]
+fn analysis_artifacts_history(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    symbol: &str,
+    kind: Option<&str>,
+    as_of_ns: Option<i64>,
+) -> PyResult<Py<PyList>> {
+    let rows = py
+        .detach(|| {
+            stock_analysis::artifacts::history(Path::new(lake_root), market, symbol, kind, as_of_ns)
+        })
+        .map_err(analysis_err)?;
+    let out = PyList::empty(py);
+    for row in rows {
+        let item = PyDict::new(py);
+        item.set_item("market", row.market)?;
+        item.set_item("symbol", row.instrument_id)?;
+        item.set_item("kind", row.kind)?;
+        item.set_item("document_sha256", row.document_sha256)?;
+        item.set_item("source_analysis_id", row.source_analysis_id)?;
+        item.set_item("source_revision", row.source_revision)?;
+        item.set_item("source_pit_cutoff", row.source_pit_cutoff)?;
+        item.set_item("capture_mode", row.capture_mode)?;
+        item.set_item("document", row.document)?;
+        item.set_item("archived_at_ns", row.archived_at_ns)?;
+        item.set_item("writer", row.writer)?;
+        out.append(item)?;
+    }
+    Ok(out.unbind())
+}
+
+/// Exact-source lock around a short Python cache write; model generation is outside this call.
+#[pyfunction]
+#[pyo3(signature = (lake_root, market, symbol, *, analysis_id, document_sha256, operation))]
+fn analysis_deep_with_current(
+    py: Python<'_>,
+    lake_root: &str,
+    market: &str,
+    symbol: &str,
+    analysis_id: &str,
+    document_sha256: &str,
+    operation: Py<PyAny>,
+) -> PyResult<Py<PyAny>> {
+    let expected = deep::ExpectedParent {
+        analysis_id,
+        document_sha256,
+    };
+    let guard = py
+        .detach(|| deep::lock_current_source(Path::new(lake_root), market, symbol, &expected))
+        .map_err(analysis_err)?;
+    let result = operation.call0(py);
+    let release = py
+        .detach(|| guard.release())
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()));
+    match (result, release) {
+        (Err(error), Err(release_error)) => {
+            release_error.set_cause(py, Some(error));
+            Err(release_error)
+        }
+        (Err(error), Ok(())) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+        (Ok(value), Ok(())) => Ok(value),
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(knowledge_events_capture, m)?)?;
+    m.add_function(wrap_pyfunction!(knowledge_events_put, m)?)?;
+    m.add_function(wrap_pyfunction!(knowledge_events_history, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_deep_with_current, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_artifacts_put, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_artifacts_history, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_scores_put, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_scores_all, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_scores_history, m)?)?;
     m.add_function(wrap_pyfunction!(chart_series_put, m)?)?;
     m.add_function(wrap_pyfunction!(chart_series_get, m)?)?;
     m.add_function(wrap_pyfunction!(chart_latest_all, m)?)?;
@@ -559,7 +722,89 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(provider_cache_get, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_index, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_put, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis_deep_put_if_current, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_get, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_latest, m)?)?;
     Ok(())
+}
+
+/// Compact metadata from one verified read per requested knowledge partition.
+#[pyfunction]
+fn knowledge_events_capture(
+    py: Python<'_>,
+    lake_root: &str,
+    identities: Vec<(String, String)>,
+    as_of_ns: i64,
+) -> PyResult<String> {
+    let captured = py
+        .detach(|| {
+            stock_analysis::knowledge::reference_capture(
+                Path::new(lake_root),
+                &identities,
+                as_of_ns,
+            )
+        })
+        .map_err(analysis_err)?;
+    serde_json::to_string(&captured)
+        .map_err(|_| PyRuntimeError::new_err("knowledge capture serialization failed"))
+}
+
+/// Original knowledge summary bytes and local publisher phase observations.
+#[pyfunction]
+#[pyo3(signature = (lake_root, documents, *, writer))]
+fn knowledge_events_put(
+    py: Python<'_>,
+    lake_root: &str,
+    documents: Vec<(String, String, String)>,
+    writer: &str,
+) -> PyResult<Py<PyDict>> {
+    let now = self::now_ns()?;
+    let rows = documents
+        .into_iter()
+        .map(|(id, phase, text)| stock_analysis::knowledge::event(text, &id, &phase, writer, now))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(analysis_err)?;
+    let reports = py
+        .detach(|| stock_analysis::knowledge::put(Path::new(lake_root), rows, now))
+        .map_err(analysis_err)?;
+    let out = PyDict::new(py);
+    out.set_item("observation_attempt_ns", now)?;
+    out.set_item("added", reports.iter().map(|r| r.added).sum::<usize>())?;
+    out.set_item(
+        "unchanged",
+        reports.iter().map(|r| r.unchanged).sum::<usize>(),
+    )?;
+    Ok(out.unbind())
+}
+
+/// Observations filtered by measured local clock, not declared registration or upstream time.
+#[pyfunction]
+#[pyo3(signature = (lake_root, kind, item_id, *, as_of_ns=None))]
+fn knowledge_events_history(
+    py: Python<'_>,
+    lake_root: &str,
+    kind: &str,
+    item_id: &str,
+    as_of_ns: Option<i64>,
+) -> PyResult<Py<PyList>> {
+    let rows = py
+        .detach(|| {
+            stock_analysis::knowledge::history(Path::new(lake_root), kind, item_id, as_of_ns)
+        })
+        .map_err(analysis_err)?;
+    let out = PyList::empty(py);
+    for row in rows {
+        let item = PyDict::new(py);
+        item.set_item("item_id", row.item_id)?;
+        item.set_item("kind", row.kind)?;
+        item.set_item("event_id", row.event_id)?;
+        item.set_item("phase", row.phase)?;
+        item.set_item("document_sha256", row.document_sha256)?;
+        item.set_item("declared_registered_at", row.declared_registered_at)?;
+        item.set_item("document", row.document)?;
+        item.set_item("writer", row.writer)?;
+        item.set_item("observed_at_ns", row.observed_at_ns)?;
+        out.append(item)?;
+    }
+    Ok(out.unbind())
 }

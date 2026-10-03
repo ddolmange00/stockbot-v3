@@ -28,9 +28,7 @@
 
 use serde::{Deserialize, Serialize};
 use stock_data::calendar::session::{
-    KR_CONTINUOUS_OPEN, KR_NXT_AFTER_CLOSE, KR_NXT_PRE_OPEN, KR_PRE_AUCTION, KR_SESSION_COMPLETE,
-    LocalMinute, US_AFTER_CLOSE, US_EARLY_CLOSE, US_PRE_OPEN, US_REGULAR_CLOSE, US_REGULAR_OPEN,
-    local_minute, market_tz,
+    LocalMinute, SessionHours, US_AFTER_CLOSE, local_minute, market_tz,
 };
 use stock_domain::market::MarketId;
 
@@ -107,29 +105,34 @@ pub fn session_of_minute(
     minute: LocalMinute,
     early_close: bool,
 ) -> Option<DisplaySession> {
+    session_of_minute_with_hours(market, minute, SessionHours::standard(market, early_close))
+}
+
+/// Classifies a display minute with the same dated regular boundaries as ingestion.
+/// KR retains the closing-auction minute; US regular bars end before completion.
+pub fn session_of_minute_with_hours(
+    market: MarketId,
+    minute: LocalMinute,
+    hours: SessionHours,
+) -> Option<DisplaySession> {
     match market {
         MarketId::Kr => {
-            if minute >= KR_NXT_PRE_OPEN && minute < KR_PRE_AUCTION {
+            if minute >= hours.pre_open && minute < hours.open_auction {
                 Some(DisplaySession::Pre)
-            } else if minute >= KR_CONTINUOUS_OPEN && minute <= KR_SESSION_COMPLETE {
+            } else if minute >= hours.regular_open && minute <= hours.session_complete {
                 Some(DisplaySession::Regular)
-            } else if minute > KR_SESSION_COMPLETE && minute < KR_NXT_AFTER_CLOSE {
+            } else if minute > hours.session_complete && minute < hours.closed {
                 Some(DisplaySession::After)
             } else {
                 None
             }
         }
         MarketId::Us => {
-            let close = if early_close {
-                US_EARLY_CLOSE
-            } else {
-                US_REGULAR_CLOSE
-            };
-            if minute >= US_DAY_OPEN || minute < US_PRE_OPEN {
+            if minute >= hours.closed || minute < hours.pre_open {
                 Some(DisplaySession::Day)
-            } else if minute < US_REGULAR_OPEN {
+            } else if minute < hours.regular_open {
                 Some(DisplaySession::Pre)
-            } else if minute < close {
+            } else if minute < hours.session_complete {
                 Some(DisplaySession::Regular)
             } else {
                 // Below US_DAY_OPEN (= US_AFTER_CLOSE) by the first branch.

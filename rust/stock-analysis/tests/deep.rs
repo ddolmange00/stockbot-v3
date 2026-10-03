@@ -66,6 +66,271 @@ fn generations(lake: &Path, partition: &str) -> Vec<String> {
 }
 
 #[test]
+fn derived_publication_locks_the_exact_current_source_and_refuses_superseded_or_forged_pins() {
+    let temp = Temp::new("source-publication");
+    let lake = temp.lake();
+    deep::put(
+        &lake,
+        "KR",
+        vec![doc("KR", "005930", "original", "2026-09-01T00:00:00Z")],
+        "fixture",
+        SECOND,
+    )
+    .unwrap();
+    let original = deep::get(&lake, "KR", "005930", None).unwrap().unwrap();
+    let expected = deep::ExpectedParent {
+        analysis_id: &original.analysis_id,
+        document_sha256: &original.source_sha256,
+    };
+    let lock = deep::lock_current_source(&lake, "KR", "005930", &expected).unwrap();
+    lock.verify().unwrap();
+    lock.release().unwrap();
+    let wrong = deep::ExpectedParent {
+        analysis_id: &original.analysis_id,
+        document_sha256: &"0".repeat(64),
+    };
+    assert!(
+        deep::lock_current_source(&lake, "KR", "005930", &wrong)
+            .unwrap_err()
+            .to_string()
+            .contains("ANALYSIS_SOURCE_CHANGED")
+    );
+    deep::put(
+        &lake,
+        "KR",
+        vec![doc("KR", "005930", "correction", "2026-09-01T00:00:00Z")],
+        "fixture",
+        2 * SECOND,
+    )
+    .unwrap();
+    assert!(
+        deep::lock_current_source(&lake, "KR", "005930", &expected)
+            .unwrap_err()
+            .to_string()
+            .contains("ANALYSIS_SOURCE_CHANGED")
+    );
+    assert!(
+        deep::get(&lake, "KR", "005930", Some("original"))
+            .unwrap()
+            .is_some()
+    );
+    let latest = deep::get(&lake, "KR", "005930", None).unwrap().unwrap();
+    let expected_latest = deep::ExpectedParent {
+        analysis_id: &latest.analysis_id,
+        document_sha256: &latest.source_sha256,
+    };
+    deep::lock_current_source(&lake, "KR", "005930", &expected_latest)
+        .unwrap()
+        .release()
+        .unwrap();
+}
+
+#[test]
+fn derived_publication_refuses_corrupt_source_columns_without_calling_them_a_changed_source() {
+    let temp = Temp::new("source-publication-columns");
+    let lake = temp.lake();
+    deep::put(
+        &lake,
+        "US",
+        vec![doc("US", "NVDA", "original", "2026-09-01T00:00:00Z")],
+        "fixture",
+        SECOND,
+    )
+    .unwrap();
+    let original = deep::get(&lake, "US", "nvda", None).unwrap().unwrap();
+    let expected = deep::ExpectedParent {
+        analysis_id: &original.analysis_id,
+        document_sha256: &original.source_sha256,
+    };
+    deep::lock_current_source(&lake, "US", "nvda", &expected)
+        .unwrap()
+        .release()
+        .unwrap();
+    let mut forged = original.clone();
+    forged.source_sha256 = "0".repeat(64);
+    docstore::upsert(
+        &lake,
+        &deep::DEEP_SPEC,
+        &deep_partition("US", bucket_of("NVDA")),
+        vec![forged],
+        2 * SECOND,
+    )
+    .unwrap();
+    let error = deep::lock_current_source(&lake, "US", "NVDA", &expected)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("columns differ"));
+    assert!(!error.contains("ANALYSIS_SOURCE_CHANGED"));
+}
+
+#[test]
+fn source_publication_and_restoration_choose_the_readers_same_batch_tie() {
+    let temp = Temp::new("source-publication-tie");
+    let lake = temp.lake();
+    let pit = "2026-09-01T00:00:00Z";
+    deep::put(
+        &lake,
+        "KR",
+        vec![
+            doc("KR", "005930", "first", pit),
+            doc("KR", "005930", "second", pit),
+        ],
+        "fixture",
+        SECOND,
+    )
+    .unwrap();
+    let selected = deep::get(&lake, "KR", "005930", None).unwrap().unwrap();
+    let expected = deep::ExpectedParent {
+        analysis_id: &selected.analysis_id,
+        document_sha256: &selected.source_sha256,
+    };
+    let publication = deep::lock_current_source(&lake, "KR", "005930", &expected)
+        .and_then(|lock| lock.release().map_err(Into::into));
+    let restoration = deep::put_if_current(
+        &lake,
+        "KR",
+        doc("KR", "005930", "child", pit),
+        "fixture",
+        &expected,
+        2 * SECOND,
+    );
+    assert!(
+        publication.is_ok() && restoration.is_ok(),
+        "publication={publication:?}, restoration={restoration:?}"
+    );
+    assert_eq!(
+        deep::get(&lake, "KR", "005930", None)
+            .unwrap()
+            .unwrap()
+            .analysis_id,
+        "child"
+    );
+    for id in ["first", "second"] {
+        assert!(
+            deep::get(&lake, "KR", "005930", Some(id))
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn conditional_append_preserves_parent_retries_and_refuses_stale_or_wrong_hash() {
+    let temp = Temp::new("conditional");
+    let lake = temp.lake();
+    let parent = doc("US", "NVDA", "parent", "2026-10-01T12:00:00Z");
+    deep::put(&lake, "US", vec![parent.clone()], "fixture", SECOND).unwrap();
+    let parent_row = deep::get(&lake, "US", "NVDA", None).unwrap().unwrap();
+    let expected = deep::ExpectedParent {
+        analysis_id: "parent",
+        document_sha256: &parent_row.source_sha256,
+    };
+    let child = doc("US", "NVDA", "child", "2026-10-01T12:00:00Z");
+    assert!(
+        deep::put_if_current(&lake, "US", child.clone(), "fixture", &expected, SECOND).is_err()
+    );
+    let wrong_hash = deep::ExpectedParent {
+        analysis_id: "parent",
+        document_sha256: &"0".repeat(64),
+    };
+    assert!(
+        deep::put_if_current(
+            &lake,
+            "US",
+            child.clone(),
+            "fixture",
+            &wrong_hash,
+            2 * SECOND
+        )
+        .is_err()
+    );
+    assert_eq!(
+        deep::put_if_current(&lake, "US", child.clone(), "fixture", &expected, 2 * SECOND)
+            .unwrap()
+            .added,
+        1
+    );
+    assert_eq!(
+        deep::put_if_current(&lake, "US", child.clone(), "fixture", &expected, 3 * SECOND)
+            .unwrap()
+            .unchanged,
+        1
+    );
+    assert_eq!(
+        deep::get(&lake, "US", "NVDA", Some("parent"))
+            .unwrap()
+            .unwrap()
+            .document,
+        parent
+    );
+    deep::put(
+        &lake,
+        "US",
+        vec![doc("US", "NVDA", "newer", "2026-10-01T13:00:00Z")],
+        "fixture",
+        4 * SECOND,
+    )
+    .unwrap();
+    assert!(deep::put_if_current(&lake, "US", child, "fixture", &expected, 5 * SECOND).is_err());
+    assert_eq!(deep::read_rows(&lake, "US").unwrap().len(), 3);
+    assert_eq!(
+        deep::get(&lake, "US", "NVDA", None)
+            .unwrap()
+            .unwrap()
+            .analysis_id,
+        "newer"
+    );
+}
+
+#[test]
+fn two_conditional_writers_cannot_both_publish_from_the_same_parent() {
+    let temp = Temp::new("conditional-race");
+    let lake = temp.lake();
+    deep::put(
+        &lake,
+        "US",
+        vec![doc("US", "NVDA", "parent", "2026-10-01T12:00:00Z")],
+        "fixture",
+        SECOND,
+    )
+    .unwrap();
+    let digest = deep::get(&lake, "US", "NVDA", None)
+        .unwrap()
+        .unwrap()
+        .source_sha256;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let workers: Vec<_> = ["child-a", "child-b"]
+        .into_iter()
+        .map(|id| {
+            let lake = lake.clone();
+            let digest = digest.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                deep::put_if_current(
+                    &lake,
+                    "US",
+                    doc("US", "NVDA", id, "2026-10-01T12:00:00Z"),
+                    "fixture",
+                    &deep::ExpectedParent {
+                        analysis_id: "parent",
+                        document_sha256: &digest,
+                    },
+                    2 * SECOND,
+                )
+            })
+        })
+        .collect();
+    let results: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().unwrap())
+        .collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert_eq!(results.iter().filter(|result| result.is_err()).count(), 1);
+    assert_eq!(deep::read_rows(&lake, "US").unwrap().len(), 2);
+}
+
+#[test]
 fn put_appends_revisions_and_reads_the_newest() {
     let t = Temp::new("put");
     let lake = t.lake();

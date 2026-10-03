@@ -17,16 +17,16 @@
       {
         "blank_reason": null,
         "db": "runtime.sqlite",
-        "expected_generation": 10,
-        "generation": 10,
+        "expected_generation": 12,
+        "generation": 12,
         "state_dir": "<state>",
         "status": "OK"
       },
       {
         "blank_reason": null,
         "db": "execution.sqlite",
-        "expected_generation": 5,
-        "generation": 5,
+        "expected_generation": 6,
+        "generation": 6,
         "state_dir": "<state>",
         "status": "OK"
       },
@@ -85,8 +85,8 @@
         {
           "execution": {
             "blank_reason": null,
-            "expected_generation": 5,
-            "generation": 5,
+            "expected_generation": 6,
+            "generation": 6,
             "status": "OK"
           },
           "markets": [
@@ -95,8 +95,8 @@
           ],
           "runtime": {
             "blank_reason": null,
-            "expected_generation": 10,
-            "generation": 10,
+            "expected_generation": 12,
+            "generation": 12,
             "status": "OK"
           },
           "state_dir": "<state>"

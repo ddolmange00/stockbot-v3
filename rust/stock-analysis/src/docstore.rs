@@ -90,7 +90,12 @@ const STALE_LOCK_AFTER_NS: i64 = 120 * 1_000_000_000;
 /// [`STALE_LOCK_AFTER_NS`]) is broken by the lake's own recovery — which also removes that
 /// writer's half-written output — and the lock is taken again; a live holder is waited for
 /// ([`layout::LOCK_WAIT`]) and then refused.
-fn acquire(lake: &Path, spec: &DocSpec, partition: &str, dir: &Path) -> Result<PartitionLock> {
+pub(crate) fn acquire(
+    lake: &Path,
+    spec: &DocSpec,
+    partition: &str,
+    dir: &Path,
+) -> Result<PartitionLock> {
     match PartitionLock::acquire(dir, WRITER_ID, layout::LOCK_WAIT) {
         Ok(lock) => Ok(lock),
         Err(stock_lake::LakeError::PartitionLocked { .. }) => {
@@ -143,7 +148,19 @@ pub fn append<R: DocRow>(
     incoming: Vec<R>,
     now_ns: i64,
 ) -> Result<AppendOutcome> {
-    write(lake, spec, partition, incoming, now_ns, false)
+    write(lake, spec, partition, incoming, now_ns, false, |_| Ok(()))
+}
+
+/// Validates the committed rows while holding the same partition lock used by the commit.
+pub fn append_checked<R: DocRow>(
+    lake: &Path,
+    spec: &DocSpec,
+    partition: &str,
+    incoming: Vec<R>,
+    now_ns: i64,
+    check: impl FnOnce(&[R]) -> Result<()>,
+) -> Result<AppendOutcome> {
+    write(lake, spec, partition, incoming, now_ns, false, check)
 }
 
 /// Writes `incoming` to `partition` as a cache does: a row whose key is committed with other
@@ -155,7 +172,7 @@ pub fn upsert<R: DocRow>(
     incoming: Vec<R>,
     now_ns: i64,
 ) -> Result<AppendOutcome> {
-    write(lake, spec, partition, incoming, now_ns, true)
+    write(lake, spec, partition, incoming, now_ns, true, |_| Ok(()))
 }
 
 fn write<R: DocRow>(
@@ -165,10 +182,12 @@ fn write<R: DocRow>(
     incoming: Vec<R>,
     now_ns: i64,
     replace: bool,
+    check: impl FnOnce(&[R]) -> Result<()>,
 ) -> Result<AppendOutcome> {
     let dir = layout::partition_dir(lake, spec.dataset, partition)?;
     let lock = acquire(lake, spec, partition, &dir)?;
     let (generation, mut rows) = read::<R>(lake, spec, partition)?;
+    check(&rows)?;
     let mut outcome = AppendOutcome {
         partition: partition.to_string(),
         generation,

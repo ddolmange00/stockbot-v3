@@ -15,15 +15,15 @@
 //! 1차 = 소형 리스트 인터페이스다. 대형 프레임의 Arrow C Data Interface 경로
 //! (`IMP-20-KERNEL.md` §10)는 S8 E 몫이며 여기에 없다.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyBool, PyDict, PyList};
 
 use stock_data::bar::Bar;
-use stock_data::calendar::session::{LocalMinute, kr_session_phase as kr_phase};
+use stock_data::calendar::session::{LocalMinute, SessionHours, kr_session_phase as kr_phase};
 use stock_data::calendar::us_rules::UsRuleCalendar;
 use stock_data::calendar::{
     TradingDaySet, TradingDayVerdict, add_trading_days as kernel_add_trading_days,
@@ -454,6 +454,70 @@ fn session_policy_of(code: &str) -> PyResult<SessionPolicy> {
     }
 }
 
+/// Conversion only: phase/finality invariants remain the Rust calendar's contract.
+fn session_hours_of(spec: &Bound<'_, PyDict>) -> PyResult<SessionHours> {
+    const FIELDS: [&str; 7] = [
+        "pre_open",
+        "open_auction",
+        "regular_open",
+        "close_auction",
+        "after_hours",
+        "closed",
+        "session_complete",
+    ];
+    if spec.len() != FIELDS.len()
+        || spec.keys().iter().any(|key| {
+            key.extract::<String>()
+                .map_or(true, |key| !FIELDS.contains(&key.as_str()))
+        })
+    {
+        return Err(PyValueError::new_err(
+            "session_hours must contain exactly the seven phase/finality fields",
+        ));
+    }
+    let minute = |field: &str| -> PyResult<LocalMinute> {
+        let value = spec.get_item(field)?.ok_or_else(|| {
+            PyValueError::new_err(format!("missing session_hours field: {field}"))
+        })?;
+        if value.is_instance_of::<PyBool>() {
+            return Err(PyValueError::new_err(format!(
+                "session_hours {field} must be an integer minute"
+            )));
+        }
+        let raw: u16 = value.extract()?;
+        if raw >= LocalMinute::MINUTES_PER_DAY {
+            return Err(PyValueError::new_err(format!(
+                "session_hours {field} is outside the civil day"
+            )));
+        }
+        LocalMinute::new((raw / 60) as u8, (raw % 60) as u8).map_err(err)
+    };
+    let hours = SessionHours {
+        pre_open: minute("pre_open")?,
+        open_auction: minute("open_auction")?,
+        regular_open: minute("regular_open")?,
+        close_auction: minute("close_auction")?,
+        after_hours: minute("after_hours")?,
+        closed: minute("closed")?,
+        session_complete: minute("session_complete")?,
+    };
+    hours.validate().map_err(err)?;
+    Ok(hours)
+}
+
+fn dated_hours_of(spec: &Bound<'_, PyDict>) -> PyResult<BTreeMap<NaiveDate, SessionHours>> {
+    let mut hours = BTreeMap::new();
+    if let Some(value) = spec.get_item("session_hours")?
+        && !value.is_none()
+    {
+        for (date, table) in value.cast::<PyDict>()?.iter() {
+            let date: String = date.extract()?;
+            hours.insert(iso_date(&date)?, session_hours_of(table.cast::<PyDict>()?)?);
+        }
+    }
+    Ok(hours)
+}
+
 /// 1분봉 → 상위 TF. **완료 버킷만** 시간순 반환(벽시계 미참조).
 ///
 /// `session_policy` 가 어떤 세션 상태의 봉을 담을지 정하고(`market`·`is_trading_day`·
@@ -474,6 +538,7 @@ fn session_policy_of(code: &str) -> PyResult<SessionPolicy> {
     interval_closed,
     label,
     late_tick_grace_ns,
+    session_hours=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn resample(
@@ -491,6 +556,7 @@ fn resample(
     interval_closed: &str,
     label: &str,
     late_tick_grace_ns: i64,
+    session_hours: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
     let scale = scale_of(price_scale)?;
     let bars = to_bars(bars, scale)?;
@@ -499,6 +565,7 @@ fn resample(
         target_tf: timeframe_of(target_tf)?,
         session_policy: session_policy_of(session_policy)?,
         session: SessionContext {
+            hours: session_hours.map(session_hours_of).transpose()?,
             market: market_of(market)?,
             is_trading_day,
             early_close,
@@ -706,6 +773,13 @@ enum CalendarHandle {
 }
 
 impl CalendarHandle {
+    fn calendar(&self) -> &dyn stock_data::calendar::MarketCalendar {
+        match self {
+            CalendarHandle::Rule(cal) => cal,
+            CalendarHandle::Set(cal) => cal,
+        }
+    }
+
     fn verdict(&self) -> &dyn TradingDayVerdict {
         match self {
             CalendarHandle::Rule(cal) => cal,
@@ -739,10 +813,16 @@ fn dates_of(d: &Bound<'_, PyDict>, key: &str) -> PyResult<BTreeSet<NaiveDate>> {
 fn build_calendar(spec: &Bound<'_, PyDict>) -> PyResult<CalendarHandle> {
     let market = market_of(&need_str(spec, "market")?)?;
     let revision = need_str(spec, "revision")?;
+    let hours = dated_hours_of(spec)?;
     let has_open_days = spec
         .get_item("open_days")?
         .is_some_and(|value| !value.is_none());
     if !has_open_days {
+        if !hours.is_empty() {
+            return Err(PyValueError::new_err(
+                "dated session_hours require an explicit open_days/range calendar",
+            ));
+        }
         if market != MarketId::Us {
             return Err(PyValueError::new_err(
                 "규칙 계산 캘린더는 US 뿐이다 — 그 밖의 시장은 open_days·range 를 주입해야 한다",
@@ -778,8 +858,48 @@ fn build_calendar(spec: &Bound<'_, PyDict>) -> PyResult<CalendarHandle> {
             range,
             &revision,
         )
+        .and_then(|calendar| calendar.with_session_hours(hours))
         .map_err(err)?,
     ))
+}
+
+/// Resolved dated phase/finality boundaries, as local minutes from midnight.
+#[pyfunction]
+fn calendar_session_hours(
+    py: Python<'_>,
+    calendar: &Bound<'_, PyDict>,
+    date: &str,
+) -> PyResult<Py<PyAny>> {
+    let handle = build_calendar(calendar)?;
+    serialized(
+        py,
+        &handle
+            .calendar()
+            .session_hours(iso_date(date)?)
+            .map_err(err)?,
+    )
+}
+
+/// Batch calendar conversion: validate the injected table once, then resolve each date.
+#[pyfunction]
+fn calendar_session_hours_many(
+    py: Python<'_>,
+    calendar: &Bound<'_, PyDict>,
+    dates: Vec<String>,
+) -> PyResult<Py<PyAny>> {
+    let handle = build_calendar(calendar)?;
+    let calendar = handle.calendar();
+    let mut hours = BTreeMap::new();
+    for text in dates {
+        let date = iso_date(&text)?;
+        if calendar.is_open_day(date) != Some(true) {
+            return Err(PyValueError::new_err(format!(
+                "no known trading session on {date}"
+            )));
+        }
+        hours.insert(text, calendar.session_hours(date).map_err(err)?);
+    }
+    serialized(py, &hours)
 }
 
 /// `(start, end]` 구간의 거래일 수. 미상 하루라도 있으면 `None`(부분 집계 금지).
@@ -1201,6 +1321,8 @@ fn daily_series_integrity(
 
 /// 커널 함수를 `stockcore` 모듈에 등록한다.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(calendar_session_hours, m)?)?;
+    m.add_function(wrap_pyfunction!(calendar_session_hours_many, m)?)?;
     m.add_function(wrap_pyfunction!(atr, m)?)?;
     m.add_function(wrap_pyfunction!(avg_volume, m)?)?;
     m.add_function(wrap_pyfunction!(rsi, m)?)?;

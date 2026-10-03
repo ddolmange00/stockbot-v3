@@ -106,9 +106,7 @@ use std::sync::Arc;
 use chrono::{Datelike, Months, NaiveDate, TimeZone};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use stock_data::calendar::{
-    MarketCalendar, SessionState, local_datetime, market_tz, session_complete_minute,
-};
+use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
 use stock_data::regime::{ANNUALIZATION_TRADING_DAYS, realized_vol};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::error::DomainError;
@@ -985,13 +983,16 @@ fn session_close_ns(
             })
     };
     let noon = local(12, 0)?;
-    let Some(day) = calendar
+    let Some(_) = calendar
         .trading_day(noon)
         .map_err(|error| FeedError::Contract(format!("calendar: {error}")))?
     else {
         return Ok(None);
     };
-    let complete = session_complete_minute(market, day.early_close);
+    let complete = calendar
+        .session_hours(date)
+        .map_err(|error| FeedError::Contract(format!("calendar: {error}")))?
+        .session_complete;
     local(u32::from(complete.hour()), u32::from(complete.minute())).map(Some)
 }
 
@@ -1550,4 +1551,40 @@ fn close_session(
         report.markers += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod dated_session_tests {
+    use super::*;
+
+    #[test]
+    fn close_marker_waits_for_the_dated_completion_and_unknown_is_refused() {
+        use stock_data::calendar::{LocalMinute, SessionHours, TradingDaySet};
+        let date = NaiveDate::from_ymd_opt(2026, 9, 21).unwrap();
+        let mut hours = SessionHours::standard(MarketId::Kr, false);
+        hours.close_auction = LocalMinute::new(16, 20).unwrap();
+        hours.session_complete = LocalMinute::new(16, 30).unwrap();
+        hours.after_hours = LocalMinute::new(16, 40).unwrap();
+        let calendar = TradingDaySet::kr(
+            BTreeSet::from([date]),
+            (date, date.succ_opt().unwrap()),
+            "fixture",
+        )
+        .unwrap()
+        .with_session_hours(BTreeMap::from([(date, hours)]))
+        .unwrap();
+        let expected = chrono::DateTime::parse_from_rfc3339("2026-09-21T16:30:00+09:00")
+            .unwrap()
+            .timestamp_nanos_opt()
+            .unwrap();
+        assert_eq!(
+            session_close_ns(&calendar, MarketId::Kr, date).unwrap(),
+            Some(expected)
+        );
+        assert_eq!(
+            session_close_ns(&calendar, MarketId::Kr, date.succ_opt().unwrap()).unwrap(),
+            None
+        );
+        assert!(session_close_ns(&calendar, MarketId::Kr, date.pred_opt().unwrap()).is_err());
+    }
 }

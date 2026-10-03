@@ -161,7 +161,7 @@ fn text(value: Option<&Value>) -> Value {
 }
 
 /// One investor-flow row: the date and each group's net quantity and value.
-fn flow_row(row: &Map<String, Value>) -> Value {
+pub(super) fn flow_row(row: &Map<String, Value>) -> Value {
     let mut out = Map::new();
     out.insert("date".into(), text(row.get("date")));
     for group in GROUPS {
@@ -459,6 +459,12 @@ pub fn read_side(
 /// What the overview and flow tabs add from the side files.
 #[derive(Debug, Default)]
 pub struct InstrumentExtras {
+    /// Research financial calculation, carried only after the instrument reader checks its pins.
+    pub financial_comparison: Value,
+    /// Original deep-analysis document receipt of that calculation.
+    pub financial_comparison_source: Value,
+    /// Independent financial calculation fingerprint (does not change score weights).
+    pub financial_comparison_revision: Value,
     /// `horizon_scores` (overview) or `null`.
     pub horizon: Value,
     /// `sleeves` (overview) or `null`.
@@ -598,7 +604,7 @@ fn score_blocks(
         .get("horizon_decision_scores")
         .and_then(Value::as_object);
     let horizon_value = horizon.map_or(Value::Null, |h| {
-        json!({
+        let mut value = json!({
             "schema_version": text(h.get("schema_version")),
             "authority": text(h.get("authority")),
             "aggregation_rule": text(h.get("aggregation_rule")),
@@ -615,7 +621,13 @@ fn score_blocks(
             "scores": h.get("scores").cloned().unwrap_or(Value::Null),
             "generated_at": time_of(doc.get("generated_at_utc")),
             "formula_revision": text(doc.get("formula_revision")),
-        })
+        });
+        for key in ["filing_risk_status", "filing_assessments", "filing_surface", "daily_basis", "analysis_reprocessing"] {
+            if let Some(field) = h.get(key) {
+                value[key] = field.clone();
+            }
+        }
+        value
     });
     let sleeves = doc
         .get("investment_sleeves")
@@ -808,6 +820,18 @@ pub fn instrument_extras(
     let mut out = InstrumentExtras::default();
     if scores {
         let (doc, file) = read_scores(root, inst);
+        if let Some(stored) = &doc {
+            out.financial_comparison = stored
+                .get("financial_comparison")
+                .cloned()
+                .unwrap_or(Value::Null);
+            out.financial_comparison_source =
+                stored.get("analysis").cloned().unwrap_or(Value::Null);
+            out.financial_comparison_revision = stored
+                .get("financial_comparison_revision")
+                .cloned()
+                .unwrap_or(Value::Null);
+        }
         let (horizon, sleeves, reason) = score_blocks(doc.as_ref(), analysis_id);
         let (metrics, metric_reason) = match &reason {
             // The same analysis gate as the scores: a stored file resting on

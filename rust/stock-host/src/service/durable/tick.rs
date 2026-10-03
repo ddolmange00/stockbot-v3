@@ -246,6 +246,22 @@ impl DurableExecution {
         if let Some(receipt) = self.replayed_tick(tick, mode)? {
             return Ok(receipt);
         }
+        if let Some(checkpoint) = &tick.truth_checkpoint {
+            if tick.journal.is_empty() {
+                return Err(HostError::Contract(
+                    "truth checkpoint requires its tick journal anchor",
+                ));
+            }
+            self.writer.read(|conn| {
+                // Contract refusals are returned outside the writer's transaction.
+                Ok(super::truth_checkpoint::judge(
+                    conn,
+                    checkpoint,
+                    tick.tick_seq,
+                    now.unix_ns,
+                ))
+            })??;
+        }
         let digest = tick_digest(tick, mode)?;
         let mut handoffs = Vec::with_capacity(tick.plans.len());
         for plan in &tick.plans {
@@ -1189,6 +1205,13 @@ fn write_lifecycle(
             u64::try_from(tx.last_insert_rowid())
                 .map_err(|_| chain::invalid("journal number is negative"))?,
         );
+    }
+    if let Some(checkpoint) = &tick.truth_checkpoint {
+        let anchor = journal
+            .last()
+            .copied()
+            .ok_or_else(|| chain::invalid("truth checkpoint lost its journal anchor"))?;
+        super::truth_checkpoint::write(tx, checkpoint, tick.tick_seq, anchor)?;
     }
     // Every UPDATE before any INSERT: a tick that closes epoch N and discovers
     // epoch N + 1 of one identity must retire the open row before the new one

@@ -153,6 +153,10 @@ pub enum FeedError {
     #[error("dedup store snapshot is corrupt: {0}")]
     DedupStoreCorrupt(String),
 
+    /// Sequence checkpoint violates its configuration, clocks or phase proof.
+    #[error("sequence checkpoint is corrupt: {0}")]
+    SequenceCheckpointCorrupt(String),
+
     /// An allocator snapshot could not be parsed or violated its own
     /// invariants. Restoring an empty allocator instead would drop every live
     /// subscription without reporting a single eviction.

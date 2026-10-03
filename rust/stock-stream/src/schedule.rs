@@ -29,10 +29,7 @@
 //! health says why.
 
 use chrono::{Days, NaiveDate, TimeZone};
-use stock_data::calendar::{
-    MarketCalendar, local_datetime, market_tz, session::KR_CONTINUOUS_OPEN, session::LocalMinute,
-    session::US_REGULAR_OPEN, session_complete_minute,
-};
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz, session::LocalMinute};
 use stock_domain::market::MarketId;
 
 use crate::error::StreamError;
@@ -143,11 +140,26 @@ pub fn window_on(
     date: NaiveDate,
     early_close: bool,
 ) -> Result<Window, StreamError> {
-    let open = match market {
-        MarketId::Kr => KR_CONTINUOUS_OPEN,
-        MarketId::Us => US_REGULAR_OPEN,
-    };
-    let complete = session_complete_minute(market, early_close);
+    window_with_hours(
+        market,
+        date,
+        early_close,
+        stock_data::calendar::SessionHours::standard(market, early_close),
+    )
+}
+
+fn window_with_hours(
+    market: MarketId,
+    date: NaiveDate,
+    early_close: bool,
+    hours: stock_data::calendar::SessionHours,
+) -> Result<Window, StreamError> {
+    hours.validate().map_err(|error| StreamError::Config {
+        field: "session hours",
+        reason: error.to_string(),
+    })?;
+    let open = hours.regular_open;
+    let complete = hours.session_complete;
     let lead = i64::from(WINDOW_LEAD_MINUTES) * NS_PER_MINUTE;
     let lag = i64::from(WINDOW_LAG_MINUTES) * NS_PER_MINUTE;
     Ok(Window {
@@ -209,7 +221,13 @@ pub fn plan(now_ns: i64, calendars: &[&dyn MarketCalendar]) -> Result<Plan, Stre
             let Some(early_close) = open else {
                 continue;
             };
-            let window = window_on(market, date, early_close)?;
+            let hours = calendar
+                .session_hours(date)
+                .map_err(|error| StreamError::Config {
+                    field: "session hours",
+                    reason: error.to_string(),
+                })?;
+            let window = window_with_hours(market, date, early_close, hours)?;
             if window.end_ns <= now_ns {
                 continue;
             }
@@ -262,6 +280,8 @@ pub fn calendars_from_boot(
         start: NaiveDate,
         end: NaiveDate,
         open_days: std::collections::BTreeSet<NaiveDate>,
+        #[serde(default)]
+        session_hours: std::collections::BTreeMap<NaiveDate, stock_data::calendar::SessionHours>,
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -288,6 +308,7 @@ pub fn calendars_from_boot(
         (input.kr.start, input.kr.end),
         &input.kr.revision,
     )
+    .and_then(|calendar| calendar.with_session_hours(input.kr.session_hours))
     .map_err(|error| refused(format!("KR table: {error}")))?;
     let us = stock_data::calendar::UsRuleCalendar::nyse(&input.us_revision)
         .map_err(|error| refused(format!("US rules: {error}")))?;
@@ -323,6 +344,49 @@ mod tests {
             .map(date)
             .collect();
         TradingDaySet::kr(open, (date("2026-09-21"), date("2026-09-30")), "test").expect("kr")
+    }
+
+    #[test]
+    fn dated_open_close_selects_the_actual_collector_window() {
+        use stock_data::calendar::SessionHours;
+        let mut hours = SessionHours::standard(MarketId::Kr, false);
+        hours.open_auction = LocalMinute::new(9, 50).unwrap();
+        hours.regular_open = LocalMinute::new(10, 0).unwrap();
+        hours.close_auction = LocalMinute::new(16, 20).unwrap();
+        hours.session_complete = LocalMinute::new(16, 30).unwrap();
+        hours.after_hours = LocalMinute::new(16, 40).unwrap();
+        let cal = kr()
+            .with_session_hours(std::collections::BTreeMap::from([(
+                date("2026-09-23"),
+                hours,
+            )]))
+            .unwrap();
+        let calendars: [&dyn MarketCalendar; 1] = [&cal];
+        let before = plan(kst("2026-09-23 09:30"), &calendars).unwrap();
+        assert!(before.active.is_none());
+        assert_eq!(before.next.unwrap().start_ns, kst("2026-09-23 09:50"));
+        let actual = plan(kst("2026-09-23 16:00"), &calendars)
+            .unwrap()
+            .active
+            .unwrap();
+        assert_eq!(actual.end_ns, kst("2026-09-23 16:40"));
+    }
+
+    #[test]
+    fn collector_boot_preserves_dated_hours() {
+        use stock_data::calendar::SessionHours;
+        let mut hours = SessionHours::standard(MarketId::Kr, false);
+        hours.regular_open = LocalMinute::new(10, 0).unwrap();
+        let boot = serde_json::json!({"calendar": {
+            "kr": {"revision": "fixture", "start": "2026-01-01", "end": "2026-01-05",
+                "open_days": ["2026-01-02", "2026-01-05"], "session_hours": {"2026-01-02": hours}},
+            "us_revision": "fixture"
+        }});
+        let (kr, _) = calendars_from_boot(&serde_json::to_vec(&boot).unwrap()).unwrap();
+        assert_eq!(
+            kr.session_hours(date("2026-01-02")).unwrap().regular_open,
+            LocalMinute::new(10, 0).unwrap()
+        );
     }
 
     #[test]

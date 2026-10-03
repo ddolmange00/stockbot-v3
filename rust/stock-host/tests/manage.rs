@@ -960,7 +960,14 @@ impl Harness {
         let session = self.calendar.session_state(at).ok();
         let batch = self
             .manage
-            .on_protect(request, session, &self.gates, &mut self.seq, pit(at))
+            .on_protect(
+                request,
+                session,
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
             .expect("on_protect");
         self.absorb(&batch);
         batch

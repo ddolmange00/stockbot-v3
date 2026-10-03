@@ -31,6 +31,9 @@ use stock_domain::numeric::Fixed;
 use crate::error::ProviderError;
 use crate::kis::frame::{DEPTH_LEVELS, KisQuoteFrame, OverseasQuoteFrame, RawLevel, StreamPit};
 
+mod checkpoint;
+pub use checkpoint::QuoteCheckpoint;
+
 provider_enum! {
     /// Which side of the book a fact belongs to.
     pub enum Side {

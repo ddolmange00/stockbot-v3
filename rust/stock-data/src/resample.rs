@@ -88,7 +88,7 @@ use crate::bar::{Bar, check_series};
 use crate::calendar::MarketCalendar;
 use crate::calendar::session::{
     KR_CONTINUOUS_OPEN, LocalMinute, SessionState, US_REGULAR_OPEN, local_datetime, local_minute,
-    market_tz, session_complete_minute, session_state_at,
+    market_tz,
 };
 use crate::error::KernelError;
 
@@ -277,6 +277,26 @@ pub struct SessionContext {
     pub is_trading_day: bool,
     /// Does the regular session end early (US 13:00 ET)?
     pub early_close: bool,
+    /// Explicit dated hours from the same calendar that supplies the session verdict.
+    pub hours: Option<crate::calendar::SessionHours>,
+}
+
+impl SessionContext {
+    /// Resolved dated hours, or the canonical schedule when no override is supplied.
+    pub fn hours(self) -> crate::calendar::SessionHours {
+        self.hours.unwrap_or_else(|| {
+            crate::calendar::SessionHours::standard(self.market, self.early_close)
+        })
+    }
+
+    /// Classifies a local minute under this context's calendar verdict and hours.
+    pub fn state_at(self, local: LocalMinute) -> SessionState {
+        if self.is_trading_day {
+            self.hours().state_at(local)
+        } else {
+            SessionState::Closed
+        }
+    }
 }
 
 /// Local minute the regular session opens at, per market's own table.
@@ -369,18 +389,19 @@ impl ResampleSpec {
         let date = local.date_naive();
         let is_trading_day = open_verdict(calendar, date)?;
         let early_close = is_trading_day && early_close_on(calendar, date)?;
+        let hours = calendar.session_hours(date)?;
         let spec = ResampleSpec {
             source_tf,
             target_tf,
             session_policy,
             session: SessionContext {
+                hours: Some(hours),
                 market,
                 is_trading_day,
                 early_close,
             },
-            session_anchor_offset_ns: i64::from(
-                regular_open_minute(market).minutes_since_midnight(),
-            ) * NS_PER_MINUTE,
+            session_anchor_offset_ns: i64::from(hours.regular_open.minutes_since_midnight())
+                * NS_PER_MINUTE,
             tz_offset_ns: i64::from(local.offset().fix().local_minus_utc()) * NS_PER_SECOND,
             interval_closed: IntervalClosed::Left,
             label: BarLabel::Start,
@@ -572,9 +593,9 @@ impl Plan {
         }
         // The grid is anchored on the market's own regular open, so the bucket
         // edges and the session states that filter them come from one table.
+        spec.session.hours().validate()?;
         let market_anchor_ns =
-            i64::from(regular_open_minute(spec.session.market).minutes_since_midnight())
-                * NS_PER_MINUTE;
+            i64::from(spec.session.hours().regular_open.minutes_since_midnight()) * NS_PER_MINUTE;
         if spec.session_anchor_offset_ns != market_anchor_ns {
             return Err(KernelError::InvalidParameter {
                 name: "session_anchor_offset_ns",
@@ -673,12 +694,7 @@ impl Plan {
                 ),
             });
         }
-        Ok(session_state_at(
-            self.session.market,
-            local_minute(ts_ns, self.tz),
-            self.session.is_trading_day,
-            self.session.early_close,
-        ))
+        Ok(self.session.state_at(local_minute(ts_ns, self.tz)))
     }
 
     /// Does the policy admit the bar printed at `ts_ns`?
@@ -947,7 +963,7 @@ pub struct SessionInterval {
     /// bar's [`BarLabel::Start`] stamp, and the instant a lake `D1` row carries.
     pub start_ns: i64,
     /// Session completion of the last trading day
-    /// ([`session_complete_minute`], early close included): the exclusive end,
+    /// (dated calendar hours, early close included): the exclusive end,
     /// and a bar fact's `occurred_at`.
     pub end_ns: i64,
     /// First trading day inside the interval.
@@ -1005,8 +1021,12 @@ pub fn session_interval(
         }
     };
     let market = calendar.market();
-    let start_ns = local_instant(market, first_day, regular_open_minute(market))?;
-    let last_close = session_complete_minute(market, early_close_on(calendar, last_day)?);
+    let start_ns = local_instant(
+        market,
+        first_day,
+        calendar.session_hours(first_day)?.regular_open,
+    )?;
+    let last_close = calendar.session_hours(last_day)?.session_complete;
     let end_ns = local_instant(market, last_day, last_close)?;
     Ok(Some(SessionInterval {
         start_ns,
@@ -1070,7 +1090,7 @@ impl SessionResampleSpec {
 struct DayFacts {
     date: NaiveDate,
     open: bool,
-    early_close: bool,
+    hours: crate::calendar::SessionHours,
     interval: Option<SessionInterval>,
 }
 
@@ -1111,7 +1131,7 @@ pub fn resample_sessions(
                 let facts = DayFacts {
                     date,
                     open,
-                    early_close: open && early_close_on(calendar, date)?,
+                    hours: calendar.session_hours(date)?,
                     interval: if open {
                         session_interval(spec.target_tf, calendar, date)?
                     } else {
@@ -1122,12 +1142,11 @@ pub fn resample_sessions(
                 facts
             }
         };
-        let state = session_state_at(
-            market,
-            local_minute(bar.ts_ns(), tz),
-            facts.open,
-            facts.early_close,
-        );
+        let state = if facts.open {
+            facts.hours.state_at(local_minute(bar.ts_ns(), tz))
+        } else {
+            SessionState::Closed
+        };
         let admitted = spec.session_policy.admits(state);
         let inside = facts
             .interval

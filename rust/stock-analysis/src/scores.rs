@@ -4,7 +4,8 @@
 //! (`data/observe/company_analysis_scores/<M>_<S>.json`).
 //!
 //! One row per instrument (the producer's current document), replaced when written again, in the
-//! same symbol buckets as `analysis_deep` ([`crate::deep::bucket_of`]).
+//! same symbol buckets as `analysis_deep` ([`crate::deep::bucket_of`]). Before replacement,
+//! the old and incoming documents are committed to append-only `analysis_scores_history`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -12,7 +13,8 @@ use std::path::{Path, PathBuf};
 use arrow::array::{Int64Array, RecordBatch, StringArray};
 use serde_json::Value;
 use stock_lake::analysis_schema::{
-    ANALYSIS_SCORES_DATASET, ANALYSIS_SCORES_V1, analysis_scores_schema_v1,
+    ANALYSIS_SCORES_DATASET, ANALYSIS_SCORES_HISTORY_DATASET, ANALYSIS_SCORES_HISTORY_V1,
+    ANALYSIS_SCORES_V1, analysis_scores_schema_v1,
 };
 
 use crate::deep::{bucket_of, check_market, deep_partition};
@@ -26,6 +28,39 @@ pub const SCORES_SPEC: DocSpec = DocSpec {
     version: ANALYSIS_SCORES_V1,
     key_columns: &["instrument_id"],
 };
+
+/// Immutable score receipts use the same columns, keyed by instrument and document digest.
+pub const SCORE_HISTORY_SPEC: DocSpec = DocSpec {
+    dataset: ANALYSIS_SCORES_HISTORY_DATASET,
+    version: ANALYSIS_SCORES_HISTORY_V1,
+    key_columns: &["instrument_id", "document_sha256"],
+};
+
+#[derive(Clone)]
+struct HistoryRow(ScoreRow);
+
+impl DocRow for HistoryRow {
+    fn key(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.0.instrument_id.len(),
+            self.0.instrument_id,
+            self.0.document_sha256
+        )
+    }
+
+    fn order(&self) -> (String, i64) {
+        (self.key(), self.0.written_at_ns)
+    }
+
+    fn batch(rows: &[Self]) -> Result<RecordBatch> {
+        ScoreRow::batch(&rows.iter().map(|row| row.0.clone()).collect::<Vec<_>>())
+    }
+
+    fn rows(batch: &RecordBatch) -> Result<Vec<Self>> {
+        Ok(ScoreRow::rows(batch)?.into_iter().map(Self).collect())
+    }
+}
 
 /// The only document schema this dataset holds.
 pub const DOCUMENT_SCHEMA: &str = "company_analysis_scores.v1";
@@ -174,6 +209,19 @@ pub fn put(
     }
     let mut out = Vec::new();
     for (partition, rows) in grouped {
+        let (_, current) = docstore::read::<ScoreRow>(lake, &SCORES_SPEC, &partition)?;
+        let instruments: std::collections::HashSet<_> =
+            rows.iter().map(|row| row.instrument_id.as_str()).collect();
+        let archive = current
+            .into_iter()
+            .filter(|row| instruments.contains(row.instrument_id.as_str()))
+            .chain(rows.iter().cloned())
+            .map(HistoryRow)
+            .collect();
+        // Archive first: a failed history commit must leave the current score untouched.
+        // Incoming receipts are archived by every writer before publishing; concurrent
+        // cache writers cannot lose each other's receipts through a last-writer replacement.
+        docstore::append(lake, &SCORE_HISTORY_SPEC, &partition, archive, now_ns)?;
         out.push(docstore::upsert(
             lake,
             &SCORES_SPEC,
@@ -183,6 +231,23 @@ pub fn put(
         )?);
     }
     Ok(out)
+}
+
+/// All immutable score receipts for one instrument, including the initial legacy cache row
+/// preserved on its first replacement. Does not manufacture absent historical receipts.
+pub fn history(lake: &Path, market: &str, symbol: &str) -> Result<Vec<ScoreRow>> {
+    check_market(market)?;
+    let partition = deep_partition(market, bucket_of(symbol));
+    let (_, rows) = docstore::read::<HistoryRow>(lake, &SCORE_HISTORY_SPEC, &partition)?;
+    let mut rows: Vec<_> = rows
+        .into_iter()
+        .map(|row| row.0)
+        .filter(|row| row.instrument_id == symbol)
+        .collect();
+    rows.sort_by(|a, b| {
+        (a.written_at_ns, &a.document_sha256).cmp(&(b.written_at_ns, &b.document_sha256))
+    });
+    Ok(rows)
 }
 
 /// The stored document of `symbol`, or `None`.

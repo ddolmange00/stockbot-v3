@@ -427,6 +427,95 @@ pub const fn session_complete_minute(market: MarketId, early_close: bool) -> Loc
     }
 }
 
+/// A dated session table, supplied as calendar data for special exchange hours.
+/// Equal boundaries represent absent phases (the US has no separate auction window).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionHours {
+    pub pre_open: LocalMinute,
+    pub open_auction: LocalMinute,
+    pub regular_open: LocalMinute,
+    pub close_auction: LocalMinute,
+    pub after_hours: LocalMinute,
+    pub closed: LocalMinute,
+    pub session_complete: LocalMinute,
+}
+
+impl SessionHours {
+    /// Existing canonical schedules, unchanged when no dated override is supplied.
+    pub const fn standard(market: MarketId, early_close: bool) -> Self {
+        match market {
+            MarketId::Kr => Self {
+                pre_open: KR_NXT_PRE_OPEN,
+                open_auction: KR_PRE_AUCTION,
+                regular_open: KR_CONTINUOUS_OPEN,
+                close_auction: KR_CONTINUOUS_CLOSE,
+                after_hours: KR_NXT_AFTER_OPEN,
+                closed: KR_NXT_AFTER_CLOSE,
+                session_complete: KR_SESSION_COMPLETE,
+            },
+            MarketId::Us => {
+                let close = session_complete_minute(market, early_close);
+                Self {
+                    pre_open: US_PRE_OPEN,
+                    open_auction: US_REGULAR_OPEN,
+                    regular_open: US_REGULAR_OPEN,
+                    close_auction: close,
+                    after_hours: close,
+                    closed: US_AFTER_CLOSE,
+                    session_complete: close,
+                }
+            }
+        }
+    }
+
+    /// Refuse malformed serialized minutes and incoherent phase/finality boundaries.
+    pub fn validate(self) -> Result<(), KernelError> {
+        let phases = [
+            self.pre_open,
+            self.open_auction,
+            self.regular_open,
+            self.close_auction,
+            self.after_hours,
+            self.closed,
+        ];
+        if phases
+            .iter()
+            .chain([&self.session_complete])
+            .any(|minute| minute.minutes_since_midnight() >= LocalMinute::MINUTES_PER_DAY)
+            || phases.windows(2).any(|pair| pair[0] > pair[1])
+            || self.regular_open >= self.close_auction
+            || self.close_auction > self.session_complete
+            || self.session_complete > self.after_hours
+        {
+            return Err(KernelError::InvalidParameter {
+                name: "session_hours",
+                reason: "invalid minute, phase order or session finality".into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Same half-open phase table as the standard schedules, with dated boundaries.
+    pub fn state_at(self, local: LocalMinute) -> SessionState {
+        let mut state = SessionState::Closed;
+        for (boundary, next) in [
+            (self.pre_open, SessionState::PreOpen),
+            (self.open_auction, SessionState::OpenAuction),
+            (self.regular_open, SessionState::Regular),
+            (self.close_auction, SessionState::CloseAuction),
+            (self.after_hours, SessionState::AfterHours),
+            (self.closed, SessionState::Closed),
+        ] {
+            if local < boundary {
+                break;
+            }
+            state = next;
+        }
+        state
+    }
+}
+
 /// Is `local` inside the half-open window `[start, end)`?
 ///
 /// Port of `market_session.is_in_kr_window`, generalised to any market's local

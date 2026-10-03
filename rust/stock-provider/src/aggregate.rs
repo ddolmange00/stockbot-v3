@@ -37,7 +37,7 @@
 //! Which session states may enter a bar is
 //! [`stock_data::resample::SessionPolicy`], read against
 //! [`stock_data::resample::SessionContext`], and an instant is classified with
-//! [`stock_data::calendar::session::session_state_at`]. Nothing here re-decides
+//! [`stock_data::resample::SessionContext::state_at`]. Nothing here re-decides
 //! what a trading session is — that is the S8 B pure kernel's judgement, and a
 //! second implementation is exactly the live/replay drift IN-0055 forbids. A
 //! print the policy refuses is reported as [`BarEvent::OutsideSession`] and
@@ -50,7 +50,7 @@
 
 use std::collections::BTreeMap;
 
-use stock_data::calendar::session::{SessionState, local_minute, market_tz, session_state_at};
+use stock_data::calendar::session::{SessionState, local_minute, market_tz};
 use stock_data::resample::{SessionContext, SessionPolicy};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::instrument::InstrumentId;
@@ -59,6 +59,10 @@ use stock_domain::numeric::Fixed;
 
 use crate::error::ProviderError;
 use crate::kis::frame::KisTradeFrame;
+
+mod checkpoint;
+pub use checkpoint::AggregationCheckpoint;
+mod live_bar_wire;
 
 const NS_PER_SEC: i64 = 1_000_000_000;
 
@@ -161,12 +165,7 @@ impl SessionRules {
     /// Session state at `ts_ns`, via `stock-data`'s own classifier.
     pub fn session_state_at_ns(&self, ts_ns: i64) -> SessionState {
         let tz = market_tz(self.session.market);
-        session_state_at(
-            self.session.market,
-            local_minute(ts_ns, tz),
-            self.session.is_trading_day,
-            self.session.early_close,
-        )
+        self.session.state_at(local_minute(ts_ns, tz))
     }
 
     /// May a print (or a bar labelled) at `ts_ns` enter a bucket?
@@ -193,7 +192,8 @@ provider_enum! {
 /// Fields are private and [`TickAggregator`] is the only producer, so the
 /// field set always matches [`BarStatus`]: prices exist iff the bar traded,
 /// volume exists iff the feed was observed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "live_bar_wire::LiveBarWire")]
 pub struct LiveBar {
     instrument_id: InstrumentId,
     market: MarketId,
@@ -459,6 +459,13 @@ impl TickAggregator {
         price_scale: u8,
         rules: SessionRules,
     ) -> Result<TickAggregator, ProviderError> {
+        rules
+            .session
+            .hours()
+            .validate()
+            .map_err(|error| ProviderError::InvalidSessionHours {
+                reason: error.to_string(),
+            })?;
         let interval_ns = match tf {
             Timeframe::S1 => NS_PER_SEC,
             Timeframe::M1 => 60 * NS_PER_SEC,
@@ -499,6 +506,11 @@ impl TickAggregator {
             ingest_watermark_ns: None,
             next_close_start_ns: None,
         })
+    }
+
+    /// Initial price unit of this instrument's stream, including empty bars.
+    pub const fn price_scale(&self) -> u8 {
+        self.price_scale
     }
 
     /// Timeframe this aggregator produces.
@@ -712,6 +724,12 @@ impl TickAggregator {
     }
 
     fn bind(&mut self, instrument_id: InstrumentId, market: MarketId) -> Result<(), ProviderError> {
+        if market != self.rules.session.market {
+            return Err(ProviderError::InstrumentMismatch {
+                bound: self.rules.session.market.code().to_string(),
+                received: market.code().to_string(),
+            });
+        }
         match &self.instrument {
             None => {
                 self.instrument = Some((instrument_id, market));

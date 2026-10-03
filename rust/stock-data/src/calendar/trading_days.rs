@@ -18,7 +18,7 @@
 //! is `Unknown` — never folded into "closed". Folding unknown into closed is
 //! what makes a missing bar invisible forever.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Days, NaiveDate};
 use stock_domain::market::MarketId;
@@ -26,7 +26,7 @@ use stock_domain::market::MarketId;
 use crate::error::KernelError;
 
 use super::session::{SessionState, local_datetime, local_minute, market_tz, session_state_at};
-use super::{CalendarRevision, MarketCalendar, TradingDay};
+use super::{CalendarRevision, MarketCalendar, SessionHours, TradingDay};
 
 /// Calendar-day scan ceiling for [`add_trading_days`].
 ///
@@ -148,6 +148,7 @@ pub struct TradingDaySet {
     range_start: NaiveDate,
     range_end: NaiveDate,
     revision: CalendarRevision,
+    session_hours: BTreeMap<NaiveDate, SessionHours>,
 }
 
 impl TradingDaySet {
@@ -188,6 +189,7 @@ impl TradingDaySet {
             range_start,
             range_end,
             revision: CalendarRevision::new(revision),
+            session_hours: BTreeMap::new(),
         })
     }
 
@@ -205,6 +207,24 @@ impl TradingDaySet {
             range,
             revision,
         )
+    }
+
+    /// Installs explicit dated hours, refusing closed or unknown dates and malformed phases.
+    pub fn with_session_hours(
+        mut self,
+        hours: BTreeMap<NaiveDate, SessionHours>,
+    ) -> Result<Self, KernelError> {
+        for (date, supplied) in &hours {
+            if !self.verdict(*date)? {
+                return Err(KernelError::InvalidParameter {
+                    name: "session_hours",
+                    reason: format!("{date} has no trading session"),
+                });
+            }
+            supplied.validate()?;
+        }
+        self.session_hours = hours;
+        Ok(self)
     }
 
     /// Which market this table describes.
@@ -265,10 +285,26 @@ impl MarketCalendar for TradingDaySet {
         self.market
     }
 
+    fn session_hours(&self, date: NaiveDate) -> Result<SessionHours, KernelError> {
+        self.verdict(date)?;
+        Ok(self
+            .session_hours
+            .get(&date)
+            .copied()
+            .unwrap_or_else(|| SessionHours::standard(self.market, self.is_early_close_day(date))))
+    }
+
     fn session_state(&self, at_utc_ns: i64) -> Result<SessionState, KernelError> {
         let tz = market_tz(self.market);
         let date = local_datetime(at_utc_ns, tz).date_naive();
         let is_trading_day = self.verdict(date)?;
+        if let Some(hours) = self.session_hours.get(&date) {
+            return Ok(if is_trading_day {
+                hours.state_at(local_minute(at_utc_ns, tz))
+            } else {
+                SessionState::Closed
+            });
+        }
         Ok(session_state_at(
             self.market,
             local_minute(at_utc_ns, tz),
@@ -301,7 +337,15 @@ impl MarketCalendar for TradingDaySet {
         let today = local_datetime(at_utc_ns, tz).date_naive();
         let local = local_minute(at_utc_ns, tz);
         let today_complete = local
-            >= super::session::session_complete_minute(self.market, self.is_early_close_day(today));
+            >= self.session_hours.get(&today).map_or_else(
+                || {
+                    super::session::session_complete_minute(
+                        self.market,
+                        self.is_early_close_day(today),
+                    )
+                },
+                |hours| hours.session_complete,
+            );
 
         for day in self.open_days.iter().rev() {
             if self.is_open_day(*day) != Some(true) {

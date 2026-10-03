@@ -37,6 +37,81 @@ use stock_stream::tape::QuoteApi;
 const SECOND: i64 = 1_000_000_000;
 const TICK: i64 = SECOND / 4;
 
+#[test]
+fn live_clock_and_historical_minutes_use_the_same_dated_session() {
+    use chrono::NaiveDate;
+    use stock_data::calendar::{LocalMinute, SessionHours, TradingDaySet};
+    use stock_stream::live::fetch::{MinuteRow, bars_from_rows_with_hours};
+    let day = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    hours.open_auction = LocalMinute::new(9, 50).unwrap();
+    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    let cal = TradingDaySet::kr(
+        std::collections::BTreeSet::from([day]),
+        (NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(), day),
+        "fixture",
+    )
+    .unwrap()
+    .with_session_hours(BTreeMap::from([(day, hours)]))
+    .unwrap();
+    let calendars = LiveCalendars {
+        kr: Some(cal),
+        us: None,
+    };
+    assert!(
+        calendars
+            .hours(MarketId::Kr, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())
+            .is_none()
+    );
+    let before = local_ns(MarketId::Kr, "20260102", "095900").unwrap();
+    let open = local_ns(MarketId::Kr, "20260102", "100000").unwrap();
+    assert_eq!(calendars.clock(MarketId::Kr, before).0, None);
+    assert_eq!(
+        calendars.clock(MarketId::Kr, open).0,
+        Some(DisplaySession::Regular)
+    );
+    let unknown = local_ns(MarketId::Kr, "20260105", "100000").unwrap();
+    assert_eq!(calendars.clock(MarketId::Kr, unknown).0, None);
+    let row = |minute, ts_ns| MinuteRow {
+        trade_date: day,
+        ts_ns,
+        minute,
+        open: 100,
+        high: 100,
+        low: 100,
+        close: 100,
+        volume: 1,
+        cumulative: None,
+    };
+    let rows = [
+        row(LocalMinute::new(9, 59).unwrap(), before),
+        row(hours.regular_open, open),
+    ];
+    let bars = bars_from_rows_with_hours(
+        MarketId::Kr,
+        "005930",
+        "J",
+        &[DisplaySession::Regular],
+        &rows,
+        open + 120 * SECOND,
+        |date| calendars.hours(MarketId::Kr, date),
+    );
+    assert_eq!(bars.len(), 1);
+    assert_eq!(bars[0].ts_ns, open);
+    assert!(
+        bars_from_rows_with_hours(
+            MarketId::Kr,
+            "005930",
+            "J",
+            &[DisplaySession::Regular],
+            &rows,
+            open + 120 * SECOND,
+            |_| None
+        )
+        .is_empty()
+    );
+}
+
 type Route = Box<dyn Fn(&str, &BTreeMap<String, String>) -> Option<Value> + Send>;
 
 /// A quote API answering by TR and parameters, advancing its clock 50 ms a

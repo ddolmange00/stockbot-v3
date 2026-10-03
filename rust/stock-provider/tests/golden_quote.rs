@@ -15,8 +15,8 @@ use stock_provider::error::ProviderError;
 use stock_provider::kis::fields::{QUOTE_FIELDS, index_of};
 use stock_provider::kis::frame::{KisQuoteFrame, KisRecord, SessionClock, parse_frame};
 use stock_provider::quote::{
-    CanonicalQuote, Level, QuoteQuality, QuoteQualityKind, SPREAD_BASIS, SPREAD_BPS_SCALE, Side,
-    Venue, normalize,
+    CanonicalQuote, Level, QuoteCheckpoint, QuoteQuality, QuoteQualityKind, SPREAD_BASIS,
+    SPREAD_BPS_SCALE, Side, Venue, normalize,
 };
 
 const SESSION_MIDNIGHT_NS: i64 = 1_789_916_400_000_000_000;
@@ -46,6 +46,60 @@ fn fixture_payload(index: usize) -> Vec<String> {
 
 fn krx() -> Venue {
     Venue::new("KRX").expect("non-blank venue")
+}
+
+#[test]
+fn quote_checkpoint_preserves_actual_unusable_conditions_and_receipt_clocks() {
+    let mut quotes: Vec<_> = books()
+        .iter()
+        .map(|frame| normalize(frame, &krx(), Some(7), 0, INGEST_NS, SLA_NS).unwrap())
+        .collect();
+    quotes.push(normal_quote(INGEST_NS, INGEST_NS));
+    quotes.push(normal_quote(INGEST_NS - 6 * NS, INGEST_NS));
+    for original in quotes {
+        let saved = original.checkpoint(INGEST_NS + NS, SLA_NS).unwrap();
+        let saved: QuoteCheckpoint =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let restored =
+            CanonicalQuote::restore_checkpoint(&saved, SLA_NS, INGEST_NS + 30 * NS).unwrap();
+        assert_eq!(
+            restored, original,
+            "restoration does not become a new receipt"
+        );
+        assert_eq!(restored.spread_bps(), original.spread_bps());
+        assert!(
+            CanonicalQuote::restore_checkpoint(&saved, SLA_NS + 1, INGEST_NS + 30 * NS).is_err()
+        );
+    }
+}
+
+#[test]
+fn quote_checkpoint_rejects_fabricated_quality_ladder_or_receipt() {
+    let original = normal_quote(INGEST_NS - 6 * NS, INGEST_NS);
+    let saved = original.checkpoint(INGEST_NS, SLA_NS).unwrap();
+    let value = serde_json::to_value(&saved).unwrap();
+    let mut cases = Vec::new();
+    let mut bad = value.clone();
+    bad["quality"] = serde_json::json!("NORMAL");
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["available_at_ns"] = serde_json::json!(INGEST_NS - 1);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["ingested_at_ns"] = serde_json::json!(INGEST_NS + 1);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["depth"][0][0]["price"]["raw"] = serde_json::json!(1);
+    cases.push(bad);
+    let mut bad = value;
+    bad["revision"] = serde_json::json!(1);
+    bad["source_seq"] = serde_json::Value::Null;
+    cases.push(bad);
+    for value in cases {
+        let bad: QuoteCheckpoint = serde_json::from_value(value).unwrap();
+        assert!(CanonicalQuote::restore_checkpoint(&bad, SLA_NS, INGEST_NS).is_err());
+    }
+    assert_eq!(original.checkpoint(INGEST_NS, SLA_NS).unwrap(), saved);
 }
 
 fn won(raw: i64) -> Fixed {

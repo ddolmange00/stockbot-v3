@@ -7,6 +7,7 @@
 //! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1\|M5\|M1][&limit=][&ext=0\|1]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` (or intraday `M5` · `M1`) bars of `data/lake/canonical`, intraday merged with the collector's live cache (every session labelled; `ext=1` = extended sessions too), with the drawn overlays ([`chart`]) |
 //! | `GET /api/v1/runtime/instrument?market=&symbol=` | `ui.runtime_instrument.v1` | `RUNTIME` — the Rust Shadow runner's facts for the instrument ([`bot`]) |
 //! | `GET /api/v1/instrument/quick?market=&symbol=` | `ui.symbol_quick.v1` | `COMPOSITE` — the three above, cut to the P-01 drawer ([`quick`]) |
+//! | `GET /api/v1/instrument/research/history?market=&symbol=[&revision=&as_of_ns=&offset=&limit=]` | `ui.company_research_history.v1` | `LEGACY_IMPORT` — original captured research, independent of current inputs ([`research_history`]) |
 //!
 //! Every route is read when requested, off the async threads, and never
 //! writes: the stored analysis is read from the lake's committed generation
@@ -21,11 +22,16 @@
 //! other is `422`. An instrument without a stored analysis, without lake bars
 //! or outside the runner's universe is `200` with the reason, never `404`: the
 //! page must say why a column is empty.
+//! A requested research SHA outside the archive/capture filter is `404`,
+//! unreadable history is `503`; neither falls back to today's cache.
 
 pub mod bot;
 pub mod chart;
+mod company_macro;
+mod financials;
 pub mod overview;
 pub mod quick;
+pub mod research_history;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,6 +56,8 @@ pub const INSTRUMENT_CHART: &str = "ui.instrument_chart.v1";
 pub const RUNTIME_INSTRUMENT: &str = "ui.runtime_instrument.v1";
 /// `ui.symbol_quick.v1`.
 pub const SYMBOL_QUICK: &str = "ui.symbol_quick.v1";
+/// Captured original research, independent of today's analysis.
+pub const COMPANY_RESEARCH_HISTORY: &str = "ui.company_research_history.v1";
 /// `source.kind` of the P-01 model: its files come from the three sources.
 pub const COMPOSITE_KIND: &str = "COMPOSITE";
 
@@ -390,12 +398,36 @@ async fn quick_route(
     .await
 }
 
-/// The four routes, merged into the server's router.
+async fn research_history_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    read_model(
+        state,
+        query,
+        headers,
+        super::envelope::SOURCE_KIND,
+        COMPANY_RESEARCH_HISTORY,
+        |store, pairs, _| {
+            let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
+            let query = research_history::Query::parse(pairs)?;
+            research_history::read(store.instrument().root(), &inst, &query)
+        },
+    )
+    .await
+}
+
+/// Instrument routes, merged into the server's router.
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/instrument", get(overview_route))
         .route("/api/v1/instrument/chart", get(chart_route))
         .route("/api/v1/instrument/quick", get(quick_route))
+        .route(
+            "/api/v1/instrument/research/history",
+            get(research_history_route),
+        )
         .route("/api/v1/runtime/instrument", get(bot_route))
 }
 

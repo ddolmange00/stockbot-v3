@@ -16,7 +16,7 @@
 //! * unknown is never a value: 199 bars, a bar not knowable at the view, and
 //!   a missing benchmark publish nothing, and the 200th bar reaches every
 //!   consumer seen before it;
-//! * a fact is clocked at the benchmark bar and carries its quality; the same
+//! * a fact is clocked at the benchmark bar and carries window quality; the same
 //!   datum is not repeated, a correction is the next revision;
 //! * the benchmark derives nothing for itself, a deployment must name exactly
 //!   the benchmarks its gate routes need, and the ACCUMULATE capability
@@ -140,6 +140,7 @@ fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
     let profile = json!({"provider": rows});
     let calendar = CalendarInput {
         kr: KrCalendarInput {
+            session_hours: Default::default(),
             revision: "kr-acc-fixture-v1".into(),
             start: date(KR_FIRST),
             end: date(KR_LAST),
@@ -437,7 +438,23 @@ fn the_gate_is_the_benchmark_predicate_in_both_markets() {
             assert_eq!(fact.route, side.gate_route);
             assert_eq!(fact.provider, provider(side.provider));
             assert_eq!(fact.values, values, "{}", side.market);
-            assert_eq!(fact.codes, codes, "{}", side.market);
+            let mut semantic_codes = fact.codes.clone();
+            let input_digest = semantic_codes
+                .remove(stock_host::composition::derive::BAR_INPUT_DIGEST)
+                .expect("input lineage");
+            assert_eq!(input_digest.len(), 64);
+            assert!(
+                input_digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            );
+            assert_eq!(
+                semantic_codes
+                    .remove(stock_host::composition::derive::BAR_INPUT_VERSION)
+                    .as_deref(),
+                Some(stock_host::composition::derive::BAR_READ_SET_V1)
+            );
+            assert_eq!(semantic_codes, codes, "{}", side.market);
             assert_eq!(fact.codes[MARKET_DIRECTION_GATE], gate);
             assert!(fact.flags.is_empty());
             assert_eq!(
@@ -618,6 +635,210 @@ fn quality_is_the_benchmark_bars_and_a_correction_is_the_next_revision() {
 }
 
 // ── configuration ────────────────────────────────────────────────────────────
+
+/// A healthy benchmark tail cannot erase a degraded close in SMA200.
+/// A bar outside the 200-day window does not taint this predicate, and a
+/// verified quality correction restores it without changing the numbers.
+#[test]
+fn benchmark_quality_follows_the_two_hundred_day_input_window() {
+    for side in [&KR, &US] {
+        for (bad, expected_quality) in [(9, Quality::Healthy), (10, Quality::Degraded)] {
+            let mut world = World::new();
+            let closes = rising(210);
+            let days = sessions(world.calendar(side.market).as_ref(), closes.len());
+            let mut last = None;
+            for (i, (session, close)) in days.iter().zip(&closes).enumerate() {
+                last = Some(world.admit(
+                    side,
+                    &row(
+                        side,
+                        side.benchmark,
+                        session,
+                        *close,
+                        if i == bad { "DEGRADED" } else { "HEALTHY" },
+                    ),
+                ));
+            }
+            let tail = last.expect("benchmark");
+            let mut derivation = world.derivation();
+            let first = derivation
+                .on_view(
+                    &view(side.market, side.consumer, tail.ingested_at_ns),
+                    &world.bars,
+                )
+                .expect("derived");
+            assert_eq!(first.len(), 1);
+            assert_eq!(
+                first[0].quality, expected_quality,
+                "{} bad {bad}",
+                side.market
+            );
+            assert_eq!(first[0].codes[MARKET_DIRECTION_GATE], PASS);
+            if bad == 10 {
+                let known = tail.ingested_at_ns + MINUTE;
+                let mut corrected = row(side, side.benchmark, &days[bad], closes[bad], "HEALTHY");
+                corrected.revision = 1;
+                corrected.pit_available_at_ns = known;
+                corrected.ingested_at_ns = Some(known);
+                world.admit(side, &corrected);
+                let restored = derivation
+                    .on_view(&view(side.market, side.benchmark, known), &world.bars)
+                    .expect("corrected inputs");
+                assert_eq!(restored.len(), 1);
+                assert_eq!(restored[0].quality, Quality::Healthy);
+                assert_eq!(restored[0].values, first[0].values);
+                assert_eq!(restored[0].revision, 1);
+                assert_eq!(restored[0].available_at_ns, known);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_older_benchmark_correction_updates_the_two_hundred_day_mean() {
+    for side in [&KR, &US] {
+        let mut world = World::new();
+        let closes = rising(200);
+        let facts = world.fill(side, &closes);
+        let tail = facts.last().expect("tail");
+        let mut derivation = world.derivation();
+        let first = derivation
+            .on_view(
+                &view(side.market, side.consumer, tail.ingested_at_ns),
+                &world.bars,
+            )
+            .expect("first reading");
+        let mut correction = facts[100].clone();
+        correction.revision = 1;
+        correction.available_at_ns = tail.ingested_at_ns + MINUTE;
+        correction.ingested_at_ns = correction.available_at_ns + NS;
+        let old_close = correction.values["close"];
+        let new_close = Fixed::new(old_close.raw() + 20_000, old_close.scale()).expect("price");
+        for field in ["open", "high", "low", "close"] {
+            correction.values.insert(field.into(), new_close);
+        }
+        world
+            .bars
+            .admit(
+                &CapabilityId("OHLCV.D1".into()),
+                &correction,
+                correction.ingested_at_ns,
+            )
+            .expect("older correction");
+        // A primed store cannot leak a correction into an earlier decision.
+        let before = derivation
+            .on_view(
+                &view(side.market, side.consumer, tail.ingested_at_ns + NS),
+                &world.bars,
+            )
+            .expect("before receipt");
+        assert!(before.is_empty());
+        let updated = derivation
+            .on_view(
+                &view(side.market, side.benchmark, correction.ingested_at_ns),
+                &world.bars,
+            )
+            .expect("corrected reading");
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].revision, 1);
+        assert_eq!(updated[0].available_at_ns, correction.available_at_ns);
+        assert_ne!(
+            updated[0].values[BENCHMARK_SMA200],
+            first[0].values[BENCHMARK_SMA200]
+        );
+        assert_eq!(
+            updated[0].values[BENCHMARK_SMA50],
+            first[0].values[BENCHMARK_SMA50]
+        );
+    }
+}
+
+/// Both markets retain a corrected benchmark observation when the direction
+/// and all three numbers remain the same. Only the actual 200-day window
+/// contributes; a duplicate cannot cause a new decision-evidence revision.
+#[test]
+fn an_unchanged_benchmark_gate_retains_its_input_revision() {
+    use stock_host::composition::derive::{BAR_INPUT_DIGEST, BAR_INPUT_VERSION, BAR_READ_SET_V1};
+    for side in [&KR, &US] {
+        let mut world = World::new();
+        let closes = rising(210);
+        let facts = world.fill(side, &closes);
+        let tail = facts.last().unwrap();
+        let mut derivation = world.derivation();
+        let first = derivation
+            .on_view(
+                &view(side.market, side.consumer, tail.ingested_at_ns),
+                &world.bars,
+            )
+            .unwrap();
+        let known = tail.ingested_at_ns + MINUTE;
+        let mut corrected = facts[100].clone();
+        corrected.revision = 1;
+        corrected.available_at_ns = known;
+        corrected.ingested_at_ns = known;
+        world
+            .bars
+            .admit(&CapabilityId("OHLCV.D1".into()), &corrected, known)
+            .unwrap();
+        let out = derivation
+            .on_view(&view(side.market, side.benchmark, known), &world.bars)
+            .unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].values, first[0].values);
+        assert_eq!(out[0].quality, first[0].quality);
+        assert_eq!(
+            out[0].codes[MARKET_DIRECTION_GATE],
+            first[0].codes[MARKET_DIRECTION_GATE]
+        );
+        assert_eq!(out[0].available_at_ns, known);
+        assert_eq!(out[0].revision, 1);
+        assert_ne!(
+            out[0].codes[BAR_INPUT_DIGEST],
+            first[0].codes[BAR_INPUT_DIGEST]
+        );
+        assert_eq!(out[0].codes[BAR_INPUT_VERSION], BAR_READ_SET_V1);
+        corrected.ingested_at_ns += MINUTE;
+        world
+            .bars
+            .admit(
+                &CapabilityId("OHLCV.D1".into()),
+                &corrected,
+                corrected.ingested_at_ns,
+            )
+            .unwrap();
+        assert!(
+            derivation
+                .on_view(
+                    &view(side.market, side.benchmark, corrected.ingested_at_ns),
+                    &world.bars
+                )
+                .unwrap()
+                .is_empty()
+        );
+        let mut outside = facts[0].clone();
+        outside.revision = 1;
+        outside.available_at_ns = known + 2 * MINUTE;
+        outside.ingested_at_ns = outside.available_at_ns;
+        world
+            .bars
+            .admit(
+                &CapabilityId("OHLCV.D1".into()),
+                &outside,
+                outside.ingested_at_ns,
+            )
+            .unwrap();
+        assert!(
+            derivation
+                .on_view(
+                    &view(side.market, side.benchmark, outside.ingested_at_ns),
+                    &world.bars
+                )
+                .unwrap()
+                .is_empty(),
+            "outside the benchmark's window"
+        );
+    }
+}
 
 /// Every market deriving the gate names exactly one benchmark, no other market
 /// names one, and an id is never blank.

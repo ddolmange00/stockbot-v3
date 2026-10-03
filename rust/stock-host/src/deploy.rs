@@ -423,6 +423,8 @@ struct CalendarFile {
     us: BTreeSet<NaiveDate>,
     kr_early_closes: BTreeSet<NaiveDate>,
     us_early_closes: BTreeSet<NaiveDate>,
+    #[serde(default)]
+    kr_session_hours: BTreeMap<NaiveDate, stock_data::calendar::SessionHours>,
 }
 
 #[derive(Deserialize)]
@@ -695,6 +697,7 @@ fn calendars(
         )));
     }
     let kr = TradingDaySet::kr(file.kr.clone(), (decl.start, decl.end), &decl.kr_revision)
+        .and_then(|calendar| calendar.with_session_hours(file.kr_session_hours.clone()))
         .map_err(|error| refuse(format!("KR table: {error}")))?;
     let closed_by_kernel: Vec<&NaiveDate> = file
         .kr
@@ -767,6 +770,7 @@ fn calendars(
     }
     let input = CalendarInput {
         kr: KrCalendarInput {
+            session_hours: file.kr_session_hours,
             revision: decl.kr_revision.clone(),
             start: decl.start,
             end: decl.end,

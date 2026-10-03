@@ -455,6 +455,7 @@ fn stage_resample(u: &Universe) -> StageOut {
         // it, so this stage measures the same aggregation it always did.
         session_policy: SessionPolicy::Extended,
         session: SessionContext {
+            hours: None,
             market: MarketId::Kr,
             is_trading_day: true,
             early_close: false,

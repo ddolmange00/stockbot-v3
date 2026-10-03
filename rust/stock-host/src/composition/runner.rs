@@ -33,7 +33,8 @@
 //!    at the boot's instant, as a first boot takes it, and its daily feed —
 //!    also when only the feed's own generation was committed after that
 //!    instant — starts from its first fact: no cursor, no watermark, no warm
-//!    (step 3), the journal's facts of its route not replayed and the
+//!    (step 3); the journal's actual receipts remain replayed at their recorded
+//!    instants, preserving proven provider recovery. The restated route's
 //!    carried backlog's dropped; the feed delivers them all from the first
 //!    tick ([`Runner::restated_daily`]). Without it a restart after the daily
 //!    ingest rewrote a month held none of the month's bars.
@@ -41,6 +42,14 @@
 //!    and the derived facts ([`Derivations`]), the derivation over it
 //!    (`derive.rs`), and the sources: the lake feeds, the tails
 //!    ([`TailFeed`]), the daily feeds ([`DailyFeed`]) and the named ones, each
+//!    daily feed also pinning the preceding month's partition when it exists
+//!    and is not already the active fallback. That source has its own
+//!    provenance and cursor (`daily:HISTORY:<market>:<partition>`); it retains
+//!    the recorded clocks, never manufactures a healthy recovery result, and
+//!    stays pinned while the active feed follows commits and month rollovers.
+//!    All daily sources are caught up to the boot's instant before a tick
+//!    decides, including a first boot; at most two partitions per market are
+//!    opened, not the full backfill range. The sources are each
 //!    skipped past what the newest carry counted (a daily feed's other
 //!    generation spliced at its watermark; a tail handed back, as the journal
 //!    replays, every fact of today it gave). Then it is rebuilt from the
@@ -76,7 +85,7 @@
 //!    registry the runner persists — so a restart decides what the
 //!    uninterrupted runner decided, and a boot that holds a live detection no
 //!    runner signalled (a first boot, a runner that was down) signals it now.
-//!    **A restated daily feed** (step 2) holds a month of daily facts the
+//!    **A boot's daily feeds** (step 2) hold daily facts the
 //!    boot publishes through the ticks, at most one tick's budget at a time:
 //!    until it has delivered every fact that was due at the boot's instant,
 //!    common truth lacks what the boot itself knows (the daily lane serves
@@ -342,7 +351,8 @@ const MINUTES: &str = "OHLCV.M1";
 /// calendar names no trading day within two weeks has no session to run.
 const SESSION_SEARCH_DAYS: u64 = 14;
 
-/// The prefix of a daily feed's source name, `daily:<market>`.
+/// The prefix of the active `daily:<market>` and pinned preceding-month
+/// `daily:HISTORY:<market>:<partition>` sources.
 const DAILY_PREFIX: &str = "daily:";
 
 /// How often a daily feed's partition is probed for a newer generation, on
@@ -455,6 +465,13 @@ pub struct LaneDeclaration {
 /// boot whose journal counted another generation of the feed splices the
 /// same way. The probe reads the lake on the tick's thread: one small file,
 /// and one month's partition when it changed.
+///
+/// At boot the preceding month, if committed and distinct from the active
+/// partition, is also pinned under its own source name and cursor. This
+/// supplies the genuine preceding-session observations across a month
+/// boundary through normal truth admission; it does not reset provider
+/// health or alter freshness. Only the active source is periodically probed.
+/// Both sources drain under the tick budget before new decisions are made.
 ///
 /// Every generation is read for [`DailyFeed::instruments`] only
 /// (`lake_daily.rs`, "The universe"): the month's partition also holds what
@@ -1353,6 +1370,9 @@ struct DailySlot {
     feed: DailyFeed,
     partition: String,
     generation: u64,
+    /// The preceding month's boot source stays pinned; only the active feed
+    /// follows new generations and rolls into the next month.
+    follows: bool,
 }
 
 /// A session of one market.
@@ -1479,10 +1499,10 @@ pub struct Runner {
     restated_daily: BTreeMap<String, String>,
     /// The boot's instant (unix).
     boot_ns: i64,
-    /// The restated daily feeds that may still hold facts due at the boot:
+    /// The daily sources that may still hold facts due at the boot:
     /// no tick decides until none does (module doc, "Boot" step 6).
     catch_up: BTreeSet<String>,
-    /// Instruments whose views reached no decision while a restated feed
+    /// Instruments whose views reached no decision while a daily source
     /// caught up: the first tick that decides takes their views at its
     /// instant (module doc, "Boot" step 6).
     withheld: BTreeSet<String>,
@@ -2007,30 +2027,56 @@ impl Runner {
                 .as_deref()
                 .ok_or(HostError::Contract("a daily feed needs a lake root"))?;
             let (source, daily) = open_daily(root, feed, truth.boot.calendar(feed.market), now)?;
-            // Sessions the generation states NO_TRADE age the D1 capability
-            // like a bar of them would (`lake_daily.rs`, "Coverage").
-            truth
-                .cover(&feed.route, source.covered_sessions())
-                .map_err(composition)?;
-            let name = format!("{DAILY_PREFIX}{}", feed.market.code());
-            // The history was restated, or the feed's own generation was
-            // committed after the instant the history was taken at: under the
-            // commit clock its facts all read as received at that commit, so
-            // neither the journal's cursor nor its watermark says which of
-            // them the journal's runner applied.
-            let committed_at_ns = source.provenance().committed_at_ns;
-            if feed.ingest == IngestClock::GenerationCommit
-                && (restated_markets.contains(feed.market.code())
-                    || (committed_at_ns > backfill_until_ns && committed_at_ns <= now.unix_ns))
-            {
-                restated.insert(name.clone(), feed.route.clone());
-            }
-            insert_source(
-                &mut sources,
-                name,
-                Feed::Pinned(Box::new(source)),
-                Some(daily),
+            let previous = open_daily_previous(
+                root,
+                feed,
+                truth.boot.calendar(feed.market),
+                now,
+                &daily.partition,
             )?;
+            let mut opened = vec![(
+                format!("{DAILY_PREFIX}{}", feed.market.code()),
+                source,
+                daily,
+            )];
+            if let Some((source, daily)) = previous {
+                // HISTORY sorts before KR/US when generation commit clocks
+                // tie: older sessions must precede the current month's.
+                opened.push((
+                    format!(
+                        "{DAILY_PREFIX}HISTORY:{}:{}",
+                        feed.market.code(),
+                        daily.partition
+                    ),
+                    source,
+                    daily,
+                ));
+            }
+            for (name, source, daily) in opened {
+                // Sessions the generation states NO_TRADE age the D1 capability
+                // like a bar of them would (`lake_daily.rs`, "Coverage").
+                truth
+                    .cover(&feed.route, source.covered_sessions())
+                    .map_err(composition)?;
+                // The history was restated, or the feed's own generation was
+                // committed after the instant the history was taken at: under the
+                // commit clock its facts all read as received at that commit, so
+                // neither the journal's cursor nor its watermark says which of
+                // them the journal's runner applied.
+                let committed_at_ns = source.provenance().committed_at_ns;
+                if feed.ingest == IngestClock::GenerationCommit
+                    && (restated_markets.contains(feed.market.code())
+                        || (committed_at_ns > backfill_until_ns && committed_at_ns <= now.unix_ns))
+                {
+                    restated.insert(name.clone(), feed.route.clone());
+                }
+                insert_source(
+                    &mut sources,
+                    name,
+                    Feed::Pinned(Box::new(source)),
+                    Some(daily),
+                )?;
+            }
         }
         for named in std::mem::take(&mut config.sources) {
             if named.name.trim().is_empty()
@@ -2125,6 +2171,11 @@ impl Runner {
                 .unwrap_or(0),
         };
 
+        let catch_up = sources
+            .iter()
+            .filter(|(_, slot)| slot.daily.is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
         let mut runner = Runner {
             accounts,
             release_identity: config.release_identity,
@@ -2173,7 +2224,7 @@ impl Runner {
             exits_first: false,
             boot_views_due: true,
             boot_ns: now.unix_ns,
-            catch_up: restated.keys().cloned().collect(),
+            catch_up,
             withheld: BTreeSet::new(),
             restated_daily: restated,
             resync_due: false,
@@ -2216,13 +2267,16 @@ impl Runner {
             .values()
             .filter_map(|slot| slot.daily.as_ref().map(|daily| daily.feed.route.clone()))
             .collect();
-        // A restated daily feed delivers every fact of its route again
-        // (module doc, "Boot" step 2): none of the journal's is replayed.
+        // A restated source was not warmed from the old cursor. Its recorded
+        // observations remain genuine past inputs: replay them at the recorded
+        // receipt instants before the new generation arrives. Discarding them
+        // also discarded the provider's already proven recovery streak.
         let restated: BTreeSet<String> = self.restated_daily.values().cloned().collect();
         let warmed = |input: &RuntimeInput| {
             matches!(input, RuntimeInput::Fact { fact }
-                if restated.contains(&fact.route)
-                    || (fact.ingested_at_ns < window && daily_routes.contains(&fact.route)))
+                if fact.ingested_at_ns < window
+                    && daily_routes.contains(&fact.route)
+                    && !restated.contains(&fact.route))
         };
         while let Some(last) = page.last().map(|entry| entry.journal_seq) {
             for entry in &page {
@@ -2236,7 +2290,7 @@ impl Runner {
                     continue;
                 };
                 let at = truth_time(now);
-                for journaled in inputs {
+                for journaled in &inputs {
                     if let RuntimeInput::Fact { fact } = &journaled.input
                         && let Some(Slot {
                             source: Feed::Tail(tail),
@@ -2273,7 +2327,8 @@ impl Runner {
                     }
                 }
                 if drained {
-                    self.drain_truth(at, &mut reported)?;
+                    let observed = self.drain_truth(at, &mut reported)?;
+                    self.refresh_daily_inputs(&inputs, &observed.views, at, &mut reported)?;
                 }
             }
             page = host.runner_journal(window, last, JOURNAL_PAGE)?;
@@ -2749,7 +2804,7 @@ impl Runner {
         self.refresh_tails(now, &mut report);
         let applied = self.drain_inputs(now, budget, &mut report)?;
         let drained = !applied.is_empty();
-        let views = if drained {
+        let mut views = if drained {
             let truth = self.drain_truth(truth_time(now), &mut report.refusals)?;
             report.bar_refusals += truth.bar_refusals;
             report.derived = truth.derived;
@@ -2757,6 +2812,13 @@ impl Runner {
         } else {
             Vec::new()
         };
+        if drained {
+            let refreshed =
+                self.refresh_daily_inputs(&applied, &views, truth_time(now), &mut report.refusals)?;
+            report.bar_refusals += refreshed.bar_refusals;
+            report.derived += refreshed.derived;
+            views.extend(refreshed.views);
+        }
         report.inputs = applied.len();
         report.views = views.len();
         let catching_up = self.catching_up()?;
@@ -2961,7 +3023,7 @@ impl Runner {
         let names: Vec<String> = self
             .sources
             .iter()
-            .filter(|(_, slot)| slot.daily.is_some())
+            .filter(|(_, slot)| slot.daily.as_ref().is_some_and(|daily| daily.follows))
             .map(|(name, _)| name.clone())
             .collect();
         for name in names {
@@ -3055,6 +3117,7 @@ impl Runner {
                 feed,
                 partition: target,
                 generation,
+                follows: true,
             },
         )?;
         Ok(Some(provenance))
@@ -3102,6 +3165,103 @@ impl Runner {
         Err(composition(format!(
             "the derivation still yields facts after {DERIVE_ROUNDS} drains"
         )))
+    }
+
+    /// Preserve daily observations in computation history, even when latest
+    /// serving truth ignores an older event. Revisit the affected instruments.
+    /// A re-delivered datum earns no provider observation and emits no raw
+    /// view, but a history restated at boot may become knowable after the
+    /// recorded step that first saw the datum. The canonical derivation's PIT
+    /// and generation checks decide whether there is anything new to publish.
+    /// This is bounded by this step's inputs and also runs during replay.
+    fn refresh_daily_inputs(
+        &mut self,
+        inputs: &[Journaled],
+        observed: &[TruthView],
+        at: Time,
+        refusals: &mut Vec<String>,
+    ) -> Result<Drained> {
+        // Normal views already called on_view through drain_truth. An input
+        // that changed unserved history, or emitted no view, needs this path.
+        let seen: BTreeSet<_> = observed
+            .iter()
+            .map(|view| (view.market.code(), view.instrument.as_str()))
+            .collect();
+        let mut touched = BTreeMap::new();
+        let mut refreshed = Drained::default();
+        let daily = CapabilityId("OHLCV.D1".into());
+        for journaled in inputs {
+            if !matches!(journaled.outcome, Outcome::Applied) {
+                continue;
+            }
+            if let RuntimeInput::Fact { fact } = &journaled.input
+                && self
+                    .composition
+                    .boot
+                    .config
+                    .bindings
+                    .iter()
+                    .any(|binding| binding.route == fact.route && binding.capability == "OHLCV.D1")
+            {
+                // This is history intake, not another provider observation or
+                // an overwrite of latest serving truth. Common truth already
+                // validated/routed the actual input; the store enforces PIT,
+                // quality, revision, capacity and immutable-bar contracts.
+                let changed = match self.bars.admit(&daily, fact, at.unix_ns) {
+                    Ok(super::Admitted::Appended | super::Admitted::Revised { .. }) => true,
+                    Ok(_) => false,
+                    Err(error) => {
+                        if !matches!(
+                            error,
+                            BarRejected::CapacityUnset(_)
+                                | BarRejected::CalendarBoundedTimeframe(_)
+                        ) {
+                            refreshed.bar_refusals += 1;
+                        }
+                        false
+                    }
+                };
+                if changed || !seen.contains(&(fact.market.code(), fact.instrument.as_str())) {
+                    touched.insert((fact.market.code(), fact.instrument.clone()), fact.market);
+                }
+            }
+        }
+        if self.derivation.is_none() {
+            return Ok(refreshed);
+        }
+        let mut facts = Vec::new();
+        for ((_, instrument), market) in touched {
+            let view = self
+                .composition
+                .view(market, &instrument, 0, at.unix_ns)
+                .map_err(composition)?;
+            match self
+                .derivation
+                .as_mut()
+                .expect("derivation checked")
+                .on_view(&view, &self.bars)
+            {
+                Ok(derived) => facts.extend(derived),
+                Err(error) => refusals.push(format!(
+                    "derive.daily_refresh: DERIVATION_REFUSED: {instrument} at {}: {error}",
+                    at.unix_ns,
+                )),
+            }
+        }
+        if facts.is_empty() {
+            return Ok(refreshed);
+        }
+        let count = facts.len();
+        if let Err(error) = self.composition.publish_derived(facts, at) {
+            refusals.push(format!(
+                "derive.daily_refresh: DERIVED_FACTS_REFUSED: {count} facts: {error}",
+            ));
+            return Ok(refreshed);
+        }
+        let mut drained = self.drain_truth(at, refusals)?;
+        drained.bar_refusals += refreshed.bar_refusals;
+        drained.derived += count;
+        Ok(drained)
     }
 
     /// Steps ①–②: the backlog, the sources' due inputs merged on
@@ -3319,7 +3479,7 @@ impl Runner {
         Ok(views)
     }
 
-    /// Whether a restated daily feed still holds a fact due at the boot's
+    /// Whether a daily source still holds a fact due at the boot's
     /// instant — its next input, or one the queue handed back — after the
     /// tick's inputs (module doc, "Boot" step 6). A feed found without one
     /// is caught up for good: what it holds beyond the boot's instant is
@@ -3335,7 +3495,12 @@ impl Runner {
         let routes: BTreeSet<&str> = self
             .catch_up
             .iter()
-            .filter_map(|name| self.restated_daily.get(name).map(String::as_str))
+            .filter_map(|name| {
+                self.sources
+                    .get(name)
+                    .and_then(|slot| slot.daily.as_ref())
+                    .map(|daily| daily.feed.route.as_str())
+            })
             .collect();
         if self
             .backlog
@@ -4041,9 +4206,14 @@ impl Runner {
                 .session_state(now_ns)
                 .ok();
             let mut seq = self.seq;
-            let result = self
-                .manage
-                .on_protect(&request, session, &gates, &mut seq, at);
+            let result = self.manage.on_protect(
+                &request,
+                session,
+                self.composition.boot.calendar(read.key.market()),
+                &gates,
+                &mut seq,
+                at,
+            );
             self.manage_result(
                 "manage.on_protect",
                 result,
@@ -4375,6 +4545,9 @@ impl Runner {
             tick_seq,
             issued_seq: self.seq,
             journal,
+            // Enabled only with complete runner reconstruction of stream,
+            // roll-up and derivation state; legacy replay still owns recovery.
+            truth_checkpoint: None,
             candidates: rows.0,
             families: std::mem::take(&mut gathered.families),
             no_trades: std::mem::take(&mut gathered.no_trades),
@@ -4788,12 +4961,54 @@ fn open_daily(
                 feed: feed.clone(),
                 partition,
                 generation,
+                follows: true,
             },
         ));
     }
     Err(composition(format!(
         "daily feed {}: neither this month's nor last month's partition holds a committed          generation",
         feed.market
+    )))
+}
+
+/// Pin the preceding month alongside the active one at boot. A month can
+/// contain just one completed session; history in BarStore alone cannot
+/// prove the provider's recovery streak in common truth. These are genuine
+/// source facts with their original PIT clocks and generation provenance,
+/// delivered, journaled and resumed through the ordinary bounded drain.
+/// No prior partition is required when absent, and the fallback active
+/// partition must never be opened a second time.
+fn open_daily_previous(
+    root: &Path,
+    feed: &DailyFeed,
+    calendar: &dyn MarketCalendar,
+    now: Time,
+    active_partition: &str,
+) -> Result<Option<(LakeDailySource, DailySlot)>> {
+    let [_, previous] = months_of(feed.market, now.unix_ns)?;
+    let partition = daily_partition(feed.market, previous)?;
+    if partition == active_partition || current_generation(root, &partition)?.is_none() {
+        return Ok(None);
+    }
+    let source = LakeDailySource::open(
+        root,
+        &partition,
+        &feed.route,
+        feed.provider.clone(),
+        feed.ingest,
+        calendar,
+        &feed.instruments,
+    )
+    .map_err(composition)?;
+    let generation = source.provenance().generation;
+    Ok(Some((
+        source,
+        DailySlot {
+            feed: feed.clone(),
+            partition,
+            generation,
+            follows: false,
+        },
     )))
 }
 

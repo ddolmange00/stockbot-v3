@@ -19,7 +19,8 @@ use stock_provider::quote::QuoteQualityKind;
 use stock_stream::auth::ApprovalKey;
 use stock_stream::config::SessionSpec;
 use stock_stream::pipeline::{
-    BARS_DATASET, CommitUnit, FrameOutcome, LakeWriter, Pipeline, PipelineConfig,
+    BARS_DATASET, CommitUnit, FrameOutcome, LakeWriter, Pipeline, PipelineCheckpoint,
+    PipelineConfig,
 };
 use stock_stream::session::{
     ApprovalSource, KisWsSession, SessionConfig, SessionEvent, Subscription,
@@ -43,8 +44,363 @@ fn session() -> SessionSpec {
     SessionSpec::resolve(MarketId::Kr, SESSION_DATE, true, false).expect("KR session resolves")
 }
 
+#[test]
+fn dated_session_rules_match_backfill_and_mismatches_refuse_boot() {
+    use stock_data::calendar::{LocalMinute, SessionHours};
+    let mut hours = SessionHours::standard(MarketId::Kr, false);
+    hours.regular_open = LocalMinute::new(10, 0).unwrap();
+    let session = session().with_session_hours(hours).unwrap();
+    let config = PipelineConfig::for_session(session.clone());
+    let (open, close) = stock_stream::tape::regular_hours(&session);
+    assert_eq!(open, session.midnight_ns() + 36_000 * SECOND);
+    assert_eq!(close, session.midnight_ns() + 55_800 * SECOND);
+    assert!(
+        !config
+            .rules
+            .admits_ns(session.midnight_ns() + 34_200 * SECOND)
+    );
+    assert!(config.rules.admits_ns(open));
+    assert!(Pipeline::new(config).is_ok());
+    let mut mismatched = PipelineConfig::for_session(session);
+    mismatched.rules.session.hours = None;
+    assert!(matches!(
+        Pipeline::new(mismatched),
+        Err(stock_stream::error::StreamError::Config {
+            field: "session rules",
+            ..
+        })
+    ));
+}
+
 fn pipeline() -> Pipeline {
     Pipeline::new(PipelineConfig::for_session(session())).expect("pipeline builds")
+}
+
+fn restored(pipeline: &Pipeline, config: &PipelineConfig, capture: i64) -> Pipeline {
+    let saved = pipeline
+        .checkpoint(capture)
+        .expect("capture actual pipeline");
+    let saved: PipelineCheckpoint =
+        serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    Pipeline::restore_checkpoint(&saved, config.clone(), capture)
+        .expect("validated pipeline restore")
+}
+
+#[test]
+fn pipeline_checkpoint_preserves_cold_idle_and_control_states_and_requires_resolver_proof() {
+    let config = PipelineConfig::for_session(session());
+    for phase in 0..3 {
+        let mut original = Pipeline::new(config.clone()).unwrap();
+        if phase == 1 {
+            original.on_idle(ingest(0)).unwrap();
+        }
+        if phase == 2 {
+            original
+                .on_frame(r#"{"body":{"rt_cd":"1"}}"#, ingest(1))
+                .unwrap();
+        }
+        let capture = ingest(phase);
+        let mut resumed = restored(&original, &config, capture);
+        resumed.on_idle(ingest(40)).unwrap();
+        original.on_idle(ingest(40)).unwrap();
+        assert_eq!(resumed.sequence_state(), original.sequence_state());
+        assert_eq!(
+            resumed.checkpoint(ingest(40)).unwrap(),
+            original.checkpoint(ingest(40)).unwrap()
+        );
+    }
+    #[derive(Debug)]
+    struct Unpinned;
+    impl Resolver for Unpinned {
+        fn resolve(
+            &self,
+            _: &stock_symbol::resolver::ResolveQuery<'_>,
+        ) -> stock_symbol::resolver::Resolution {
+            stock_symbol::resolver::Resolution::Unknown
+        }
+        fn venue_symbol(&self, _: &str, _: SymbolVenue, _: &CanonicalId, _: i64) -> Option<String> {
+            None
+        }
+        fn issuer_instruments(
+            &self,
+            _: &str,
+            _: stock_symbol::venue::IssuerScheme,
+            _: &str,
+            _: i64,
+        ) -> Vec<CanonicalId> {
+            Vec::new()
+        }
+    }
+    let mut unpinned = config;
+    unpinned.resolver = Some(std::sync::Arc::new(Unpinned));
+    let pipeline = Pipeline::new(unpinned).unwrap();
+    assert!(matches!(
+        pipeline.checkpoint(ingest(0)),
+        Err(stock_stream::StreamError::Checkpoint { .. })
+    ));
+}
+
+#[test]
+fn pipeline_checkpoint_preserves_every_trade_book_and_pending_cut() {
+    let mut config = PipelineConfig::for_session(session());
+    config.persist_quotes = true;
+    let tape: Vec<_> = provider_fixture_lines("kis_h0stcnt0_5.txt")
+        .into_iter()
+        .enumerate()
+        .map(|(i, line)| (line, ingest(i as i64)))
+        .chain(
+            provider_fixture_lines("kis_h0stasp0_3.txt")
+                .into_iter()
+                .enumerate()
+                .map(|(i, line)| (line, ingest(10 + i as i64))),
+        )
+        .collect();
+    for cut in 0..=tape.len() {
+        let mut original = Pipeline::new(config.clone()).unwrap();
+        for (line, now) in &tape[..cut] {
+            original.on_frame(line, *now).unwrap();
+        }
+        let capture = if cut == 0 {
+            at(0)
+        } else {
+            tape[cut - 1].1 + 100
+        };
+        let mut resumed = restored(&original, &config, capture);
+        for (line, now) in &tape[cut..] {
+            assert_eq!(
+                resumed.on_frame(line, *now).unwrap(),
+                original.on_frame(line, *now).unwrap(),
+                "cut {cut}"
+            );
+            assert_eq!(resumed.counters(), original.counters());
+            assert_eq!(
+                resumed.checkpoint(*now).unwrap(),
+                original.checkpoint(*now).unwrap()
+            );
+        }
+        original.close_bars_until(at(13), ingest(13)).unwrap();
+        resumed.close_bars_until(at(13), ingest(13)).unwrap();
+        assert_eq!(
+            resumed.take_ready(ingest(13), true).unwrap(),
+            original.take_ready(ingest(13), true).unwrap()
+        );
+        assert_eq!(
+            resumed.take_ready_quotes(ingest(13), true).unwrap(),
+            original.take_ready_quotes(ingest(13), true).unwrap()
+        );
+        assert_eq!(
+            resumed.checkpoint(ingest(13)).unwrap(),
+            original.checkpoint(ingest(13)).unwrap()
+        );
+        let mut drained = restored(&original, &config, ingest(13));
+        let duplicate = &tape.last().unwrap().0;
+        assert_eq!(
+            drained.on_frame(duplicate, ingest(14)).unwrap(),
+            original.on_frame(duplicate, ingest(14)).unwrap()
+        );
+        assert_eq!(drained.counters(), original.counters());
+        assert_eq!(
+            drained.checkpoint(ingest(14)).unwrap(),
+            original.checkpoint(ingest(14)).unwrap()
+        );
+    }
+}
+
+#[test]
+fn pipeline_checkpoint_retains_in_grace_revision_duplicate_and_clock_regression() {
+    let config = PipelineConfig::for_session(session());
+    let mut original = Pipeline::new(config.clone()).unwrap();
+    for second in 0..=1 {
+        original
+            .on_frame(
+                &kr_line("005930", &format!("09300{second}"), 70_000, 10, 10),
+                ingest(second),
+            )
+            .unwrap();
+    }
+    let mut resumed = restored(&original, &config, ingest(1));
+    let late = kr_line("005930", "093000", 69_990, 3, 13);
+    for now in [at(1) + SECOND / 4, at(1) + SECOND / 3, at(1) + SECOND / 5] {
+        assert_eq!(
+            resumed.on_frame(&late, now).unwrap(),
+            original.on_frame(&late, now).unwrap()
+        );
+    }
+    assert_eq!(original.counters().bars_revised, 1);
+    assert_eq!(original.counters().duplicates, 2);
+    assert_eq!(original.counters().clock_regressions, 1);
+    assert_eq!(
+        resumed.take_ready(ingest(2), true).unwrap(),
+        original.take_ready(ingest(2), true).unwrap()
+    );
+    assert_eq!(
+        resumed.checkpoint(ingest(2)).unwrap(),
+        original.checkpoint(ingest(2)).unwrap()
+    );
+    original.on_transport_keepalive(ingest(40)).unwrap();
+    let mut resumed = restored(&original, &config, ingest(40));
+    assert_eq!(
+        resumed.sequence_state(),
+        original.sequence_state(),
+        "capture never refreshes silence"
+    );
+    assert_eq!(
+        resumed.on_frame(&late, ingest(41)).unwrap(),
+        original.on_frame(&late, ingest(41)).unwrap()
+    );
+    assert_eq!(
+        resumed.checkpoint(ingest(41)).unwrap(),
+        original.checkpoint(ingest(41)).unwrap()
+    );
+}
+
+#[test]
+fn pipeline_checkpoint_preserves_us_price_units_and_refuses_different_session_pins() {
+    let session = SessionSpec::resolve(MarketId::Us, SESSION_DATE, true, false).unwrap();
+    let config = PipelineConfig::for_session(session.clone());
+    let open = session.midnight_ns() + OPEN_OFFSET_S * SECOND;
+    let mut original = Pipeline::new(config.clone()).unwrap();
+    for (second, symbol, scale, raw) in [
+        (0, "AAPL", 2, "22501"),
+        (1, "NVDA", 4, "1171234"),
+        (2, "AAPL", 2, "22503"),
+    ] {
+        original
+            .on_frame(
+                &overseas_line(symbol, &format!("09300{second}"), scale, raw, 5),
+                open + second * SECOND + 50_000_000,
+            )
+            .unwrap();
+    }
+    let capture = open + 2 * SECOND + 50_000_000;
+    let mut resumed = restored(&original, &config, capture);
+    let next = overseas_line("NVDA", "093003", 4, "1172345", 7);
+    assert_eq!(
+        resumed
+            .on_frame(&next, open + 3 * SECOND + 50_000_000)
+            .unwrap(),
+        original
+            .on_frame(&next, open + 3 * SECOND + 50_000_000)
+            .unwrap()
+    );
+    assert_eq!(
+        resumed.take_ready(open + 4 * SECOND, true).unwrap(),
+        original.take_ready(open + 4 * SECOND, true).unwrap()
+    );
+    let saved = original.checkpoint(open + 4 * SECOND).unwrap();
+    let changed = PipelineConfig::for_session(
+        SessionSpec::resolve(MarketId::Us, SESSION_DATE, true, true).unwrap(),
+    );
+    assert!(Pipeline::restore_checkpoint(&saved, changed, open + 4 * SECOND).is_err());
+}
+
+#[test]
+fn pipeline_checkpoint_pins_the_actual_canonical_symbol_ledger() {
+    let (master, _) = symbol_master(&[("005930", SymbolVenue::Krx), ("000660", SymbolVenue::Krx)]);
+    let mut config = PipelineConfig::for_session(session());
+    config.persist_quotes = true;
+    config.resolver = Some(std::sync::Arc::new(master.clone()));
+    let mut original = Pipeline::new(config.clone()).unwrap();
+    feed_trades(&mut original);
+    for (index, line) in provider_fixture_lines("kis_h0stasp0_3.txt")
+        .iter()
+        .enumerate()
+    {
+        original.on_frame(line, ingest(10 + index as i64)).unwrap();
+    }
+    let capture = ingest(12);
+    let saved = original.checkpoint(capture).unwrap();
+    let mut replayed = config.clone();
+    replayed.resolver = Some(std::sync::Arc::new(
+        SymbolMaster::replay(master.events().iter().rev().cloned().collect()).unwrap(),
+    ));
+    let mut resumed = Pipeline::restore_checkpoint(&saved, replayed, capture).unwrap();
+    assert_eq!(
+        resumed.take_ready(capture, true).unwrap(),
+        original.take_ready(capture, true).unwrap()
+    );
+    assert_eq!(
+        resumed.take_ready_quotes(capture, true).unwrap(),
+        original.take_ready_quotes(capture, true).unwrap()
+    );
+    assert_eq!(
+        resumed.checkpoint(capture).unwrap(),
+        original.checkpoint(capture).unwrap()
+    );
+    let mut different = master;
+    let id = different
+        .mint(MarketId::Kr, "different listing", "universe-2")
+        .unwrap();
+    different
+        .append(listed("different", &id, SymbolVenue::Krx, "035720"))
+        .unwrap();
+    config.resolver = Some(std::sync::Arc::new(different));
+    assert!(Pipeline::restore_checkpoint(&saved, config, capture).is_err());
+}
+
+#[test]
+fn pipeline_checkpoint_rejects_corrupt_batch_without_changing_the_source() {
+    let mut config = PipelineConfig::for_session(session());
+    config.persist_quotes = true;
+    let mut original = Pipeline::new(config.clone()).unwrap();
+    feed_trades(&mut original);
+    for (i, line) in provider_fixture_lines("kis_h0stasp0_3.txt")
+        .iter()
+        .enumerate()
+    {
+        original.on_frame(line, ingest(10 + i as i64)).unwrap();
+    }
+    let capture = ingest(12);
+    let saved = original.checkpoint(capture).unwrap();
+    let value = serde_json::to_value(&saved).unwrap();
+    let mut cases = Vec::new();
+    let mut bad = value.clone();
+    bad["last_now_ns"] = serde_json::json!(capture - SECOND);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["aggregators"][0]["tr_id"] = serde_json::json!("HDFSCNT0");
+    cases.push(bad);
+    let mut bad = value.clone();
+    let row = bad["aggregators"][0].clone();
+    bad["aggregators"].as_array_mut().unwrap().push(row);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["pending"][0]["observed_at_ns"] = serde_json::json!(capture + SECOND);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["pending_since_ns"] = serde_json::json!(0);
+    cases.push(bad);
+    let mut bad = value.clone();
+    let row = bad["quotes"][0].clone();
+    bad["quotes"].as_array_mut().unwrap().push(row);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["quote_seconds"]["closed_through"] = serde_json::json!([]);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["sequence"]["captured_at_ns"] = serde_json::json!(capture - 1);
+    cases.push(bad);
+    let mut bad = value.clone();
+    bad["counters"]["dedup_slots"] = serde_json::json!(0);
+    cases.push(bad);
+    for value in cases {
+        let bad: PipelineCheckpoint = serde_json::from_value(value).unwrap();
+        assert!(Pipeline::restore_checkpoint(&bad, config.clone(), capture).is_err());
+    }
+    let mut bad = value;
+    bad["pending"][0]["bar"]["high"]["raw"] = serde_json::json!(1);
+    assert!(
+        serde_json::from_value::<PipelineCheckpoint>(bad).is_err(),
+        "immutable bar decoding enforces geometry"
+    );
+    assert!(Pipeline::restore_checkpoint(&saved, config.clone(), capture - 1).is_err());
+    let mut changed = config.clone();
+    changed.quote_sla_ns += 1;
+    assert!(Pipeline::restore_checkpoint(&saved, changed, capture).is_err());
+    let mut changed = config;
+    changed.bucket_count += 1;
+    assert!(Pipeline::restore_checkpoint(&saved, changed, capture).is_err());
+    assert_eq!(original.checkpoint(capture).unwrap(), saved);
 }
 
 /// `HH:MM:SS` on the session date, as an epoch instant.

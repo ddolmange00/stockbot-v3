@@ -61,7 +61,7 @@
 //! minute's `trade_date` is the next day's, so the date and time columns
 //! alone do not order the rows) and `forming_last` (the newest minute is
 //! still forming).
-//! The overlays are computed over the served series as it is. The daily
+//! Forming candles remain visible but do not enter the overlays. The daily
 //! bars stay the regular session's (`ext` is ignored there).
 //!
 //! # Overlays (`overlays`, [`OVERLAY_RULE`])
@@ -88,6 +88,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_data::indicators::{bollinger_bands, sma};
@@ -857,7 +858,7 @@ fn timeframes(lake: &Path, market: &str, live: bool) -> Value {
 // ── overlays (`chart-overlays` rule) ─────────────────────────────────────────
 
 /// The overlay rule version (bump on any change of a formula or window).
-pub const OVERLAY_RULE: &str = "chart-overlays.2026-09-27.1";
+pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-01.completed.1";
 /// Moving-average windows (bars).
 const MA_WINDOWS: [usize; 4] = [5, 20, 60, 120];
 /// Bollinger window and width (population standard deviations).
@@ -867,8 +868,120 @@ const BOLLINGER_STD: f64 = 2.0;
 const PROFILE_LOOKBACK: usize = 120;
 const PROFILE_MIN_BARS: usize = 60;
 const PROFILE_BINS: usize = 24;
-/// The 52-week range window (sessions, daily only).
+/// The 252-session range window (daily only; legacy wire name `range_52w`).
 const RANGE_WINDOW: usize = 252;
+
+/// A receipt for chart geometry, not a company-analysis or runner input pin.
+/// Filter before calculating, then align each point back to the displayed
+/// candles. Incomplete candles anywhere in the input (not only the tail) are
+/// excluded, and their displayed overlay points are null.
+fn completed_overlays(
+    series: &[Row],
+    complete: &[bool],
+    from: usize,
+    labels: &[String],
+    tf: Tf,
+    completion_source: &str,
+) -> Value {
+    assert_eq!(series.len(), complete.len());
+    assert_eq!(series.len() - from, labels.len());
+    let kept: Vec<Row> = series
+        .iter()
+        .zip(complete)
+        .filter_map(|(row, done)| done.then_some(*row))
+        .collect();
+    let kept_from = complete[..from].iter().filter(|done| **done).count();
+    let kept_labels: Vec<String> = labels
+        .iter()
+        .zip(&complete[from..])
+        .filter_map(|(label, done)| done.then_some(label.clone()))
+        .collect();
+    let mut value = overlays(&kept, kept_from, &kept_labels, tf);
+    let align = |values: &mut Value| {
+        if let Some(points) = values.as_array() {
+            assert_eq!(points.len(), kept_labels.len());
+            let mut next = points.iter();
+            let aligned: Vec<Value> = complete[from..]
+                .iter()
+                .map(|done| {
+                    if *done {
+                        next.next().expect("completed point alignment").clone()
+                    } else {
+                        Value::Null
+                    }
+                })
+                .collect();
+            *values = json!(aligned);
+        }
+    };
+    if let Some(ma) = value.get_mut("ma").and_then(Value::as_array_mut) {
+        for item in ma {
+            align(&mut item["values"]);
+        }
+    }
+    if let Some(band) = value.get_mut("bollinger") {
+        for name in ["lower", "mid", "upper"] {
+            align(&mut band[name]);
+        }
+    }
+    if let Some(change) = value.get_mut("change_pct") {
+        align(change);
+    }
+    // Hash the exact numerical geometry inputs and completion decisions in
+    // fixed-width encoding; no large JSON copy and no invented lake generation.
+    let fingerprint = |rows: &[Row], flags: &[bool]| {
+        let mut hash = Sha256::new();
+        hash.update(b"chart_geometry_input.v1\0");
+        hash.update(tf.code().as_bytes());
+        for (r, done) in rows.iter().zip(flags) {
+            for n in [
+                r.ts_ns,
+                r.open,
+                r.high,
+                r.low,
+                r.close,
+                r.volume,
+                r.turnover_raw,
+                r.available_ns,
+            ] {
+                hash.update(n.to_le_bytes());
+            }
+            hash.update(r.revision.to_le_bytes());
+            hash.update([r.scale, u8::from(*done)]);
+        }
+        hex::encode(hash.finalize())
+    };
+    let excluded: Vec<Value> = series
+        .iter()
+        .zip(complete)
+        .enumerate()
+        .filter(|(_, (_, done))| !**done)
+        .map(|(index, (row, _))| {
+            json!({
+                "input_index": index,
+                "start_ns": row.ts_ns.to_string(),
+                "label": label_at(labels, from, index),
+                "reason": "INCOMPLETE_BAR_OR_PERIOD",
+            })
+        })
+        .collect();
+    value["input_basis"] = json!({
+        "schema_version": "chart_overlay_basis.v1",
+        "role": "INDEPENDENT_CHART_GEOMETRY",
+        "analysis_link": "NOT_LINKED",
+        "completion_source": completion_source,
+        "input_sha256": fingerprint(series, complete),
+        "completed_sha256": fingerprint(&kept, &vec![true; kept.len()]),
+        "input_count": series.len(),
+        "completed_count": kept.len(),
+        "visible_completed_count": kept_labels.len(),
+        "completed_through": kept_labels.last(),
+        "completed_start_ns": kept.last().map(|r| r.ts_ns.to_string()),
+        "excluded": excluded,
+        "status": if kept.is_empty() { "NOT_READY" } else { "READY" },
+    });
+    value
+}
 
 /// A statistic rounded two digits past the price scale (a drawn value, not
 /// a price — prices stay decimal strings).
@@ -897,7 +1010,7 @@ fn overlays(series: &[Row], from: usize, labels: &[String], tf: Tf) -> Value {
         "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
-        "range_52w": "최근 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 일봉만",
+        "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
     });
     let Some(first) = series.first() else {
@@ -973,8 +1086,8 @@ fn overlays(series: &[Row], from: usize, labels: &[String], tf: Tf) -> Value {
         "swings": swings(series, from, labels, scale),
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {
-                Tf::W1 | Tf::MN1 => "주봉·월봉 — 52주 범위는 일봉에서",
-                _ => "분봉 — 52주 범위는 일봉에서",
+                Tf::W1 | Tf::MN1 => "주봉·월봉 — 252세션 범위는 일봉에서",
+                _ => "분봉 — 252세션 범위는 일봉에서",
             }})
         },
         "blank_reason": null,
@@ -1123,7 +1236,7 @@ fn swings(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
 fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
     if series.len() < RANGE_WINDOW {
         return json!({
-            "blank_reason": format!("일봉 {}세션 — 52주 범위는 {RANGE_WINDOW}세션 필요", series.len()),
+            "blank_reason": format!("완료 일봉 {}세션 — 252세션 범위는 {RANGE_WINDOW}세션 필요", series.len()),
         });
     }
     let start = series.len() - RANGE_WINDOW;
@@ -1231,14 +1344,23 @@ struct Minute {
 /// bar's close, the summed volume and turnover (no turnover when a bar lacks
 /// it), the highest revision and availability, the first non-`HEALTHY`
 /// quality, the first bar's session and trade date, `LIVE` when any bar is
-/// from the live cache, and is complete only when every bar is.
+/// from the live cache. A completed M5 window needs all five consecutive,
+/// completed M1 slots; one completed minute does not complete the M5 candle.
 fn five_minute(bars: impl Iterator<Item = Minute>) -> Vec<Minute> {
     const WINDOW_NS: i64 = 300_000_000_000;
+    const MINUTE_NS: i64 = 60_000_000_000;
     let mut out: Vec<Minute> = Vec::new();
+    let mut slots: Vec<(usize, i64, bool)> = Vec::new();
     for bar in bars {
         let start = bar.row.ts_ns - bar.row.ts_ns.rem_euclid(WINDOW_NS);
         match out.last_mut() {
             Some(acc) if acc.row.ts_ns == start && acc.row.scale == bar.row.scale => {
+                let slot = slots.last_mut().expect("one slot receipt per M5 window");
+                slot.2 &= bar.row.ts_ns == slot.1 + MINUTE_NS
+                    && acc.session == bar.session
+                    && acc.trade_date == bar.trade_date;
+                slot.0 += 1;
+                slot.1 = bar.row.ts_ns;
                 acc.row.high = acc.row.high.max(bar.row.high);
                 acc.row.low = acc.row.low.min(bar.row.low);
                 acc.row.close = bar.row.close;
@@ -1260,10 +1382,14 @@ fn five_minute(bars: impl Iterator<Item = Minute>) -> Vec<Minute> {
             }
             _ => {
                 let mut first = bar;
+                slots.push((1, first.row.ts_ns, first.row.ts_ns == start));
                 first.row.ts_ns = start;
                 out.push(first);
             }
         }
+    }
+    for (bar, (count, _, continuous)) in out.iter_mut().zip(slots) {
+        bar.complete &= count == 5 && continuous;
     }
     out
 }
@@ -1442,6 +1568,7 @@ fn read_intraday(
     }
     let forming_last = series.last().is_some_and(|m| !m.complete);
     let plain: Vec<Row> = series.iter().map(|m| m.row).collect();
+    let complete: Vec<bool> = series.iter().map(|m| m.complete).collect();
     let rows_blank = if !rows.is_empty() {
         None
     } else if listing.is_empty() && cache_file.status != SourceStatus::Ok {
@@ -1470,7 +1597,18 @@ fn read_intraday(
     let overlays_value = if rows.is_empty() {
         Value::Null
     } else {
-        overlays(&plain, from, &labels, tf)
+        completed_overlays(
+            &plain,
+            &complete,
+            from,
+            &labels,
+            tf,
+            if derive_m5 {
+                "FIVE_CONSECUTIVE_COMPLETED_M1_SLOTS"
+            } else {
+                "LAKE_COMMIT_OR_LIVE_COMPLETE_FLAG"
+            },
+        )
     };
     let timeframes = timeframes(&lake, market, cache_file.status == SourceStatus::Ok);
     Ok((
@@ -1487,6 +1625,7 @@ fn read_intraday(
             "row_sources": sources,
             "row_ts": stamps,
             "forming_last": forming_last,
+            "row_complete": complete[from..],
             "session_rule": SESSION_RULE,
             "extended": {
                 "included": ext,
@@ -1582,6 +1721,12 @@ fn period_key(day: &str, tf: Tf) -> Option<String> {
         Tf::MN1 => Some(day.get(..7)?.to_string()),
         _ => Some(day.to_string()),
     }
+}
+
+fn period_is_completed(day: &str, tf: Tf, current_period: Option<&str>) -> bool {
+    period_key(day, tf)
+        .zip(current_period)
+        .is_some_and(|(period, current)| period.as_str() < current)
 }
 
 /// Rolls completed daily bars (oldest first) up into weekly or monthly bars
@@ -1738,6 +1883,24 @@ fn read_daily(
     if rolled {
         all = roll_up(all, tf);
     }
+    // The current local period is displayed but not treated as a completed
+    // weekly/monthly input. This is conservative at the last session close;
+    // proving that close requires the pinned exchange calendar (not owned by
+    // this independent chart reader). Unknown clock/period is not completed.
+    let today = if rolled {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_nanos()).ok())
+            .and_then(|ns| local_date(market, ns))
+    } else {
+        None
+    };
+    let current_period = today.as_deref().and_then(|day| period_key(day, tf));
+    let complete: Vec<bool> = all
+        .iter()
+        .map(|bar| !rolled || period_is_completed(&bar.day, tf, current_period.as_deref()))
+        .collect();
     let total_seen = all.len();
     let from = all.len().saturating_sub(limit);
     let days = &all[from..];
@@ -1824,19 +1987,6 @@ fn read_daily(
         "timeframes": timeframes,
     });
     if rolled {
-        // The last bar's period is still open when today (market-local) is in it.
-        let now_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_nanos()).ok())
-            .unwrap_or(0);
-        let forming = match (days.last(), local_date(market, now_ns)) {
-            (Some(bar), Some(today)) => {
-                period_key(&bar.day, tf).is_some()
-                    && period_key(&bar.day, tf) == period_key(&today, tf)
-            }
-            _ => false,
-        };
         data["rollup_rule"] = json!(ROLLUP_RULE);
         data["bar_sessions"] = json!(days.iter().map(|bar| bar.sessions).collect::<Vec<_>>());
         data["bar_last_trade_date"] = json!(
@@ -1844,15 +1994,27 @@ fn read_daily(
                 .map(|bar| bar.last_day.as_str())
                 .collect::<Vec<_>>()
         );
-        data["forming_last"] = json!(forming && !days.is_empty());
+        data["forming_last"] = json!(complete.last().is_some_and(|done| !done));
     }
     if with_overlays {
+        data["row_complete"] = json!(&complete[from..]);
         data["overlays"] = if rows.is_empty() || completeness == "NOT_READY" {
             Value::Null
         } else {
             let plain: Vec<Row> = all.iter().map(|bar| bar.row).collect();
             let labels: Vec<String> = days.iter().map(|bar| bar.day.clone()).collect();
-            overlays(&plain, from, &labels, tf)
+            completed_overlays(
+                &plain,
+                &complete,
+                from,
+                &labels,
+                tf,
+                if rolled {
+                    "PERIOD_BEFORE_CURRENT_LOCAL_PERIOD"
+                } else {
+                    "DAILY_LAKE_COMMIT"
+                },
+            )
         };
     }
     Ok((
@@ -1865,4 +2027,122 @@ fn read_daily(
             blank_reason: reason,
         }],
     ))
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+
+    fn row(index: i64) -> Row {
+        let close = 100_000 + index * 100;
+        Row {
+            ts_ns: index * 60_000_000_000,
+            open: close,
+            high: close + 1_000,
+            low: close - 1_000,
+            close,
+            volume: 1_000,
+            turnover_raw: NO_TURNOVER,
+            available_ns: (index + 1) * 60_000_000_000,
+            revision: 1,
+            scale: 0,
+            quality: 0,
+        }
+    }
+
+    #[test]
+    fn incomplete_middle_and_tail_leave_completed_geometry_unchanged() {
+        let rows: Vec<Row> = (0..132).map(row).collect();
+        let labels: Vec<String> = (0..rows.len()).map(|i| format!("bar-{i}")).collect();
+        let mut complete = vec![true; rows.len()];
+        complete[64] = false;
+        complete[131] = false;
+        let before = completed_overlays(&rows, &complete, 0, &labels, Tf::M1, "fixture");
+        let mut poisoned = rows.clone();
+        for i in [64, 131] {
+            poisoned[i].high = 90_000_000;
+            poisoned[i].close = 90_000_000;
+            poisoned[i].volume = 900_000_000;
+        }
+        let after = completed_overlays(&poisoned, &complete, 0, &labels, Tf::M1, "fixture");
+        for key in ["ma", "bollinger", "change_pct", "volume_profile", "swings"] {
+            assert_eq!(before[key], after[key], "{key}");
+        }
+        assert_eq!(before["input_basis"]["completed_count"], 130);
+        assert_eq!(
+            before["input_basis"]["completed_sha256"],
+            after["input_basis"]["completed_sha256"]
+        );
+        assert_ne!(
+            before["input_basis"]["input_sha256"],
+            after["input_basis"]["input_sha256"]
+        );
+        for i in [64, 131] {
+            assert!(before["change_pct"][i].is_null());
+            assert!(before["ma"][0]["values"][i].is_null());
+            assert!(before["bollinger"]["mid"][i].is_null());
+        }
+        // The change after the omitted middle candle uses the previous
+        // completed close, and pivots keep original display labels.
+        assert_eq!(before["change_pct"][65], json!(0.19));
+        assert_eq!(before["volume_profile"]["to"], "bar-130");
+        let tail = completed_overlays(&rows, &complete, 130, &labels[130..], Tf::M1, "fixture");
+        assert_eq!(tail["ma"][0]["values"].as_array().unwrap().len(), 2);
+        assert_eq!(tail["ma"][0]["last"], before["ma"][0]["last"]);
+        assert!(tail["ma"][0]["values"][1].is_null());
+        let unavailable = completed_overlays(
+            &rows,
+            &vec![false; rows.len()],
+            0,
+            &labels,
+            Tf::M1,
+            "fixture",
+        );
+        assert_eq!(unavailable["input_basis"]["status"], "NOT_READY");
+        assert!(unavailable["blank_reason"].is_string());
+        assert!(unavailable.get("ma").is_none());
+    }
+
+    fn minute(index: i64, complete: bool) -> Minute {
+        Minute {
+            row: row(index),
+            trade_date: "2026-10-01".into(),
+            quality: "HEALTHY".into(),
+            session: Some("REGULAR"),
+            source: Source::Live,
+            complete,
+        }
+    }
+
+    #[test]
+    fn m5_needs_five_completed_contiguous_slots() {
+        let group = |indices: &[i64], forming: Option<i64>| {
+            five_minute(indices.iter().map(|i| minute(*i, forming != Some(*i))))
+        };
+        assert!(group(&[0, 1, 2, 3, 4], None)[0].complete);
+        assert!(!group(&[0], None)[0].complete);
+        assert!(!group(&[0, 1, 3, 4], None)[0].complete);
+        assert!(!group(&[0, 1, 2, 3, 4], Some(3))[0].complete);
+        assert!(!group(&[1, 2, 3, 4], None)[0].complete);
+        let mut changed_session: Vec<Minute> = (0..5).map(|i| minute(i, true)).collect();
+        changed_session[3].session = Some("AFTER");
+        assert!(!five_minute(changed_session.into_iter())[0].complete);
+    }
+
+    #[test]
+    fn weekly_monthly_periods_do_not_promote_current_future_or_unknown() {
+        for (tf, previous, current, future) in [
+            (Tf::W1, "2026-09-25", "2026-10-01", "2026-10-05"),
+            (Tf::MN1, "2026-09-30", "2026-10-01", "2026-11-02"),
+            // ISO-year rollover compares the ISO year, not the civil year.
+            (Tf::W1, "2025-12-26", "2026-01-01", "2026-01-05"),
+        ] {
+            let period = period_key(current, tf).unwrap();
+            assert!(period_is_completed(previous, tf, Some(&period)));
+            assert!(!period_is_completed(current, tf, Some(&period)));
+            assert!(!period_is_completed(future, tf, Some(&period)));
+            assert!(!period_is_completed(previous, tf, None));
+            assert!(!period_is_completed("invalid-date", tf, Some(&period)));
+        }
+    }
 }

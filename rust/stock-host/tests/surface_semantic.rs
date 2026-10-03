@@ -32,6 +32,74 @@ use stock_host::surface_http::semantic::{self, SemanticOverlay, SemanticReader};
 const LABEL: &str = "AI 해석 — 매매 판단 아님";
 const CLASSIFIED: &str = "AI 분류 — 매매 판단 아님";
 
+#[test]
+fn economic_reading_is_producer_owned_and_rejects_wrong_event_value_or_authority() {
+    let cases: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures().join("macro_economic_reading_cases.json")).unwrap(),
+    )
+    .unwrap();
+    for case in cases.as_array().unwrap() {
+        let item = case["item"].as_object().unwrap();
+        let mut row = json!({"id": case["event_id"], "blank_reason": null});
+        semantic::apply_calendar(&mut row, semantic::Lookup::Found(item));
+        assert_eq!(
+            row["release_reading"]["economic_reading"],
+            item["release_reading"]["economic_reading"]
+        );
+        if item["release_reading"]["economic_reading"]["labor_context"].is_object() {
+            for change in ["authority", "policy", "hash", "capture", "period", "regime"] {
+                let mut bad = case["item"].clone();
+                let labor = &mut bad["release_reading"]["economic_reading"]["labor_context"];
+                match change {
+                    "authority" => labor["authority"] = json!("LIVE_DECISION"),
+                    "policy" => labor["rule_version"] = json!("future"),
+                    "hash" => labor["raw_sha256"] = json!("other-capture"),
+                    "capture" => labor["captured_at_utc"] = json!("2026-08-12T12:33:00Z"),
+                    "period" => labor["data_period"] = json!("2026-08"),
+                    _ => labor["regime_status"] = json!("RECESSION_CONFIRMED"),
+                }
+                let mut rejected = json!({"id": case["event_id"], "blank_reason": null});
+                semantic::apply_calendar(
+                    &mut rejected,
+                    semantic::Lookup::Found(bad.as_object().unwrap()),
+                );
+                let economic = &rejected["release_reading"]["economic_reading"];
+                assert_eq!(
+                    economic["observation"],
+                    item["release_reading"]["economic_reading"]["observation"]
+                );
+                assert!(economic["labor_context"].is_null(), "{change}");
+                assert!(economic["raw_labor_context"].is_object());
+                assert!(economic["labor_context_blank_reason"].is_string());
+            }
+        }
+        if case["case"] != "missing_receipt" {
+            for change in ["event", "value", "unit", "authority", "policy"] {
+                let mut bad = case["item"].clone();
+                let economic = &mut bad["release_reading"]["economic_reading"];
+                match change {
+                    "event" => economic["event_id"] = json!("different-event"),
+                    "value" => economic["observation"]["value"] = json!(999),
+                    "unit" => economic["observation"]["unit"] = json!("% YoY"),
+                    "authority" => economic["authority"] = json!("LIVE_DECISION"),
+                    _ => economic["rule_version"] = json!("unknown-future-policy"),
+                }
+                let mut rejected = json!({"id": case["event_id"], "blank_reason": null});
+                semantic::apply_calendar(
+                    &mut rejected,
+                    semantic::Lookup::Found(bad.as_object().unwrap()),
+                );
+                assert!(
+                    rejected["release_reading"]["economic_reading"].is_null(),
+                    "{change}"
+                );
+                assert!(rejected["release_reading"]["raw_economic_reading"].is_object());
+                assert!(rejected["release_reading"]["economic_reading_blank_reason"].is_string());
+            }
+        }
+    }
+}
+
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/semantic")
 }
@@ -194,6 +262,71 @@ fn golden_semantic_joins_for_both_markets() {
             &recorded(&data, &files),
         );
     }
+}
+
+#[test]
+fn calendar_carries_measurement_proof_and_keeps_rejected_values_blank() {
+    let repo = repo("sem-reaction-proof");
+    let path = repo.root().join(semantic::CALENDAR_REL);
+    let mut document: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let proof = json!({
+        "schema": "macro_reaction_validation.v1", "scope": "RECORDED_RECEIPT",
+        "status": "PARTIAL", "status_label": "일부 측정 근거만 충족",
+        "verification_limit": "원천 응답 독립 재검증 미포함"
+    });
+    let reading = &mut document["items"]["US:BLS:CPI:2026-09-11"]["release_reading"];
+    reading["reaction_validation"] = proof.clone();
+    reading["codes"] = json!({"policy_version": "macro-interpretation.v3.reaction_receipt",
+                              "confirmation": "REACTION_UNVERIFIED"});
+    reading["numbers"] = json!({"actual": 0.2, "consensus": null, "surprise": null, "revision": 0,
+        "unit": "% MoM", "previous": null, "previous_initial": 0.4, "previous_revised": 0.3,
+        "model_nowcast": null, "model_nowcast_raw": 0.9,
+        "model_nowcast_unavailable_reason": "모델 예측이 발표 뒤에 수집됨"});
+    reading["reactions"] = json!([{
+        "axis": "US2Y", "measurement": {"unit": "PERCENT", "measurement_kind": "SIGNED_PRICE_RETURN_PROXY"},
+        "windows": [{"minutes": 30, "change_pct": null, "raw_value": -7,
+                     "reason": "MEASUREMENT_UNIT_OR_SOURCE_MISMATCH"}]
+    }]);
+    std::fs::write(&path, serde_json::to_string(&document).unwrap()).unwrap();
+    let overlay = overlay(repo.root());
+    let (calendar, _) = briefing_models(&repo, &overlay);
+    let calendar_row = row(&calendar, "US:BLS:CPI:2026-09-11");
+    assert_eq!(
+        calendar_row["interpretation"]["confirmation"],
+        "REACTION_UNVERIFIED"
+    );
+    assert!(calendar_row["interpretation"]["surprise"].is_null());
+    assert_eq!(calendar_row["actual"], 0.2);
+    assert_eq!(calendar_row["unit"], "% MoM");
+    assert_eq!(calendar_row["previous"]["initial"], 0.4);
+    assert_eq!(calendar_row["previous"]["revised"], 0.3);
+    assert!(calendar_row["previous"]["value"].is_null());
+    assert!(calendar_row["expected"]["model_nowcast"].is_null());
+    assert!(calendar_row["expected"]["survey_consensus"].is_null());
+    let reading = &calendar_row["release_reading"];
+    assert_eq!(reading["reaction_validation"], proof);
+    assert!(
+        reading["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("모델 예측이 발표 뒤")
+    );
+    assert_eq!(reading["reactions"][0]["measurement"]["unit"], "PERCENT");
+    assert!(reading["reactions"][0]["windows"][0]["change_pct"].is_null());
+    assert_eq!(reading["reactions"][0]["windows"][0]["raw_value"], -7);
+    document["items"]["US:BLS:CPI:2026-09-11"]["release_reading"]["codes"]["policy_version"] =
+        json!("unsupported-policy");
+    std::fs::write(&path, serde_json::to_string(&document).unwrap()).unwrap();
+    let changed = self::overlay(repo.root());
+    let (calendar, _) = briefing_models(&repo, &changed);
+    let calendar_row = row(&calendar, "US:BLS:CPI:2026-09-11");
+    assert!(calendar_row["interpretation"].is_null());
+    assert_eq!(calendar_row["release_reading"]["reactions"], json!([]));
+    assert_eq!(
+        calendar_row["release_reading"]["raw_reactions"][0]["windows"][0]["raw_value"],
+        -7
+    );
 }
 
 #[test]

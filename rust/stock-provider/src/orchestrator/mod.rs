@@ -37,6 +37,7 @@
 //! considered, so a healthy stand-in cannot hide it.
 
 pub mod budget;
+pub mod checkpoint;
 pub mod fault_profile;
 pub mod health;
 pub mod registry;

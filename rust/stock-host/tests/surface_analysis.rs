@@ -424,6 +424,7 @@ fn fill_runner(world: &mut World) {
         allocations: Vec::new(),
         runs: Vec::new(),
         links: Vec::new(),
+        truth_checkpoint: None,
         positions: vec![PositionCommit {
             position_id: format!("{ACCOUNT_KR}:lot-kr-1"),
             account_id: ACCOUNT_KR.into(),
@@ -480,6 +481,115 @@ fn fixture(tag: &str) -> Fixture {
 
 fn kr_samsung() -> Instrument {
     analysis::instrument(Some("KR"), Some("005930")).unwrap()
+}
+
+#[test]
+fn corrected_filing_assessment_reaches_overview_news_and_quick_without_rewriting_original() {
+    let fx = fixture("filing-assessment");
+    let root = fx.repo.root();
+    let raw = std::fs::read_to_string(sources().join("company_analysis/KR_005930.json")).unwrap();
+    let mut original: Value = serde_json::from_str(&raw).unwrap();
+    original["analysis_id"] = json!("analysis_filing_surface_fixture");
+    original["pit_cutoff"] = json!("2026-09-23T01:17:49+00:00");
+    original["disclosures"] = json!([
+        {"receipt_no":"header", "source_revision":"dart:header:r1", "title":"감사 표 제목",
+         "filed_at":"2026-09-21T00:00:00+09:00", "risk_level":"CRITICAL",
+         "findings":[{"finding_id":"F-header", "category":"going_concern", "importance":"CRITICAL",
+                      "text":"계속기업 관련중요한 불확실성 | 강조사항", "source_locator":"block:4056"}],
+         "llm_digest":{"summary":"과거 계속기업 경고", "model":"fixture", "created_at":"2026-09-21T01:00:00Z"}},
+        {"receipt_no":"actual", "source_revision":"dart:actual:r1", "title":"실제 위험",
+         "filed_at":"2026-09-20T00:00:00+09:00", "risk_level":"CRITICAL",
+         "findings":[{"finding_id":"F-actual", "category":"going_concern", "importance":"CRITICAL",
+                      "text":"실제 계속기업 불확실성 확인", "source_locator":"block:10"}]}
+    ]);
+    store_analysis(root, "KR", original.to_string());
+    let mut score: Value = serde_json::from_str(
+        &std::fs::read_to_string(sources().join("company_analysis_scores/KR_005930.json")).unwrap(),
+    )
+    .unwrap();
+    score["analysis"]["analysis_id"] = original["analysis_id"].clone();
+    let mut projection = json!({
+        "schema_version":"filing_surface.v1", "analysis_id":original["analysis_id"],
+        "assessment_revision":"filing_semantics.v2", "items":[]
+    });
+    for row in original["disclosures"].as_array().unwrap() {
+        let header = row["receipt_no"] == "header";
+        let mut finding = row["findings"][0].clone();
+        finding["confirmation_status"] = json!(if header { "REFERENCE" } else { "CONFIRMED" });
+        finding["risk_level"] = if header {
+            Value::Null
+        } else {
+            json!("CRITICAL")
+        };
+        projection["items"].as_array_mut().unwrap().push(json!({
+            "receipt_no":row["receipt_no"], "source_revision":row["source_revision"],
+            "findings":[finding], "risk_level":if header {Value::Null} else {json!("CRITICAL")},
+            "original_risk_level":"CRITICAL", "summary_status":"STALE_FACTS_OR_POLICY", "summary":null
+        }));
+    }
+    score["horizon_decision_scores"]["filing_surface"] = projection;
+    store_scores(root, "KR", score.to_string());
+    for section in [Section::Overview, Section::News] {
+        let (data, files) = overview::read(root, &fx.names, &kr_samsung(), section).unwrap();
+        let items = if section == Section::Overview {
+            &data["body"]["latest_disclosures"]
+        } else {
+            &data["body"]["disclosures"]["items"]
+        };
+        let header = &items[0];
+        assert!(header["classification"]["risk_level"].is_null(), "{header}");
+        assert_eq!(header["classification"]["original_risk_level"], "CRITICAL");
+        assert_eq!(
+            header["interpretation"]["summary_status"],
+            "STALE_FACTS_OR_POLICY"
+        );
+        assert!(header["interpretation"]["meaning"].is_null());
+        assert_eq!(
+            header["interpretation"]["key_changes"][0]["source_locator"],
+            "block:4056"
+        );
+        assert_eq!(items[1]["classification"]["risk_level"], "CRITICAL");
+        assert!(files.iter().any(|f| f.name == "company_analysis_scores"));
+    }
+    let mut materializer = Materializer::new(
+        root,
+        Arc::new(Hub::default()),
+        ProcessFacts {
+            bind: "127.0.0.1:0".into(),
+            started_at_us: 0,
+            poll: Duration::from_millis(1000),
+            assets: root.join("dist"),
+            runtime: fx.config.clone(),
+        },
+    );
+    materializer.prime();
+    let (drawer, _) = quick::read(&materializer.store(), &kr_samsung(), ANALYSIS_NOW_US).unwrap();
+    assert!(drawer["lead_disclosure"]["classification"]["risk_level"].is_null());
+    assert!(drawer["lead_disclosure"]["interpretation"]["meaning"].is_null());
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let stored = stock_analysis::deep::get(&lake, "KR", "005930", None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&stored.document).unwrap(),
+        original
+    );
+    // Neither another original revision nor another finding roster can borrow the assessment.
+    for field in ["source_revision", "finding_id"] {
+        let mut wrong = score.clone();
+        if field == "source_revision" {
+            wrong["horizon_decision_scores"]["filing_surface"]["items"][0][field] =
+                json!("different");
+        } else {
+            wrong["horizon_decision_scores"]["filing_surface"]["items"][0]["findings"][0][field] =
+                json!("different");
+        }
+        store_scores(root, "KR", wrong.to_string());
+        let (data, _) = overview::read(root, &fx.names, &kr_samsung(), Section::News).unwrap();
+        assert!(
+            data["body"]["disclosures"]["items"][0]["interpretation"]["summary_status"].is_null()
+        );
+    }
 }
 
 fn us_nvda() -> Instrument {
@@ -565,6 +675,201 @@ const SECTIONS: [(Section, &str); 7] = [
     (Section::Relations, "relations"),
     (Section::Evidence, "evidence"),
 ];
+
+#[test]
+fn sec_dimension_producer_evidence_survives_the_deep_lake_and_consensus_read() {
+    let repo = legacy_repo::LegacyRepo::empty("xbrl-dimension");
+    let root = repo.root();
+    let cases: Value = serde_json::from_str(include_str!(
+        "../../../ui/desk/src/lib/data/__fixtures__/xbrl_dimension_cases.json"
+    ))
+    .unwrap();
+    let records: Vec<Value> = cases
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|case| case["name"] != "legacy")
+        .flat_map(|case| case["records"].as_array().unwrap().iter().cloned())
+        .collect();
+    let mut source: Value = serde_json::from_str(
+        &std::fs::read_to_string(sources().join("company_analysis/US_NVDA.json")).unwrap(),
+    )
+    .unwrap();
+    source["us_research"] = json!({
+        "observed_at": "2026-05-02T00:00:00Z",
+        "source_revision": "fixture:python:sec-dimension.v2",
+        "components": [{
+            "key": "segment_facts", "label": "공시 차원 값", "source": "SEC inline XBRL",
+            "cadence": "10-Q / 10-K", "health": "LIVE", "as_of": "2026-05-02T00:00:00Z",
+            "revision": "fixture:sec-segment", "records": records,
+            "blank_reason": null, "coverage": 1.0
+        }]
+    });
+    store_analysis(root, "US", source.to_string());
+    let (result, _) =
+        overview::read(root, &NameIndex::default(), &us_nvda(), Section::Consensus).unwrap();
+    let actual = result["body"]["us_research"]["value"]["components"][0]["records"]
+        .as_array()
+        .unwrap();
+    assert_eq!(actual.len(), records.len());
+    for (row, original) in actual.iter().zip(&records) {
+        assert_eq!(row["metrics"], original["metrics"]);
+        let mut proof = row["xbrl_evidence"].clone();
+        let mut expected = original["xbrl_evidence"].clone();
+        let received_at =
+            chrono::DateTime::parse_from_rfc3339(proof["accepted_at"].as_str().unwrap()).unwrap();
+        let source_at =
+            chrono::DateTime::parse_from_rfc3339(expected["accepted_at"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(received_at, source_at);
+        proof.as_object_mut().unwrap().remove("accepted_at");
+        expected.as_object_mut().unwrap().remove("accepted_at");
+        assert_eq!(proof, expected);
+    }
+    assert_eq!(actual[2]["xbrl_evidence"]["decoded_value"], 0.0);
+    assert_eq!(actual[3]["xbrl_evidence"]["value_status"], "NOT_READY");
+    assert!(actual[3]["xbrl_evidence"]["decoded_value"].is_null());
+}
+
+#[test]
+fn financial_comparison_is_the_producers_exact_receipt_and_rejects_mixed_inputs() {
+    let repo = legacy_repo::LegacyRepo::empty("financial-comparison");
+    let root = repo.root();
+    let source: Value = serde_json::from_str(
+        &std::fs::read_to_string(sources().join("financial_comparison_case.json")).unwrap(),
+    )
+    .unwrap();
+    let raw = source["analysis_document"].as_str().unwrap();
+    let score = &source["research_document"];
+    store_analysis(root, "KR", raw.into());
+    store_scores(root, "KR", score.to_string());
+    let names = NameIndex::default();
+    let (result, files) = overview::read(root, &names, &kr_samsung(), Section::Financials).unwrap();
+    assert_eq!(
+        result["body"]["comparison"]["value"],
+        score["financial_comparison"]
+    );
+    assert_eq!(
+        result["body"]["comparison"]["value"]["groups"][0]["quarters"][3]["metrics"]["interest_paid"]
+            ["value"],
+        0.0
+    );
+    assert!(
+        result["body"]["comparison"]["value"]["groups"][0]["ttm"]["free_cash_flow"]["value"]
+            .is_null()
+    );
+    assert!(
+        files
+            .iter()
+            .any(|file| file.name == "company_analysis_scores")
+    );
+    for change in ["policy", "sha", "analysis", "cutoff", "input", "missing"] {
+        let mut bad = score.clone();
+        match change {
+            "policy" => bad["financial_comparison"]["rule_version"] = json!("future-unknown"),
+            "sha" => bad["analysis"]["file_sha256"] = json!("0".repeat(64)),
+            "analysis" => bad["financial_comparison"]["analysis_id"] = json!("another-analysis"),
+            "cutoff" => bad["financial_comparison"]["pit_cutoff"] = json!("2030-01-01T00:00:00Z"),
+            "input" => {
+                bad["financial_comparison"]["input_receipts"][0]["values"]["revenue"] = json!(0)
+            }
+            _ => {
+                bad.as_object_mut().unwrap().remove("financial_comparison");
+            }
+        }
+        store_scores(root, "KR", bad.to_string());
+        let (rejected, _) =
+            overview::read(root, &names, &kr_samsung(), Section::Financials).unwrap();
+        assert!(
+            rejected["body"]["comparison"]["value"].is_null(),
+            "{change}"
+        );
+        assert!(
+            rejected["body"]["comparison"]["blank_reason"].is_string(),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn golden_financial_comparison_for_both_markets() {
+    let fx = fixture("financial-comparison-golden");
+    for (inst, tag) in [(kr_samsung(), "kr"), (us_nvda(), "us")] {
+        let out = answer_golden(
+            &format!("instrument_financials_{tag}"),
+            overview::read(fx.repo.root(), &fx.names, &inst, Section::Financials),
+            &fx,
+        );
+        assert!(out["data"]["body"]["comparison"]["value"].is_object());
+        assert_eq!(
+            out["data"]["body"]["comparison"]["value"]["status"],
+            "NOT_READY"
+        );
+    }
+}
+
+#[test]
+fn overview_and_flow_use_the_pinned_analysis_rows_even_when_side_source_is_absent() {
+    let fx = fixture("analysis-flow-basis");
+    let root = fx.repo.root();
+    let raw = std::fs::read_to_string(sources().join("company_analysis/KR_005930.json")).unwrap();
+    let mut doc: Value = serde_json::from_str(&raw).unwrap();
+    doc["analysis_id"] = json!("analysis_pinned_flow_basis");
+    doc["pit_cutoff"] = json!("2026-09-23T01:00:00+00:00");
+    doc["evidence"]["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "section": "investor_flow", "source": "FHPTJ04160001", "health": "LIVE",
+        "as_of": "2026-09-23T01:00:00+00:00", "revision": "settled-flow-r1"
+        }));
+    doc["investor_flow"] = json!({
+        "as_of": "2026-09-23T01:00:00+00:00", "source_revision": "settled-flow-r1",
+        "source": "FHPTJ04160001", "decomposed": false, "value_unit": "KIS_TR_PBMN", "qty_unit": "SHARES",
+        "rows": [
+            {"date": "2026-09-21", "foreign_net_qty": 0, "institution_net_qty": null},
+            {"date": "2026-09-22", "foreign_net_qty": 123, "institution_net_qty": 456},
+            {"date": "2026-09-23", "foreign_net_qty": 999999, "institution_net_qty": 999999}
+        ]
+    });
+    store_analysis(root, "KR", doc.to_string());
+    let side = root.join("data/observe/investor_flow/KR/005930.json");
+    assert!(
+        side.is_file(),
+        "the fixture must contain the actual side source"
+    );
+    std::fs::remove_file(side).unwrap();
+    let (overview, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
+    let (flow, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Flow).unwrap();
+    let latest = &overview["body"]["investor_latest"];
+    let daily = &flow["body"]["investor_daily"];
+    assert_eq!(latest["date"], "2026-09-22");
+    assert_eq!(latest["foreign_net_qty"], 123);
+    assert_eq!(latest["institution_net_qty"], 456);
+    assert_eq!(latest["decomposed"], false);
+    assert_eq!(latest["source_revision"], daily["source_revision"]);
+    assert_eq!(daily["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        flow["body"]["investor_flow"]["value"]["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(daily["rows"][0]["foreign_net_qty"], 0);
+    assert!(daily["rows"][0]["institution_net_qty"].is_null());
+    assert_eq!(daily["analysis_basis"], "DEEP_ANALYSIS");
+    assert_eq!(daily["analysis_id"], "analysis_pinned_flow_basis");
+    assert!(
+        !overview["body"]["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["field"] == "investor_today")
+    );
+    // Original in-progress observation remains in the immutable source document.
+    assert_eq!(doc["investor_flow"]["rows"].as_array().unwrap().len(), 3);
+}
 
 #[test]
 fn golden_instrument_models_for_both_markets() {
@@ -768,6 +1073,310 @@ fn golden_instrument_models_for_both_markets() {
     }
 }
 
+#[test]
+fn v18_business_comparisons_flow_through_consensus_with_unchanged_original_bytes() {
+    let fx = fixture("company-business-consensus");
+    let root = fx.repo.root();
+    let case: Value = serde_json::from_str(include_str!(
+        "fixtures/analysis/sources/company_business_surface_case.json"
+    ))
+    .unwrap();
+    let inst = analysis::instrument(Some("US"), Some("FIX")).unwrap();
+    store_analysis(root, "US", case["analysis_document"].to_string());
+    let path = root.join("data/state/company_research_advice/US_FIX.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = serde_json::to_vec(&case["research_document"]).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let (data, files) = overview::read(root, &fx.names, &inst, Section::Consensus).unwrap();
+    let mut expected = case["surface_document"].clone();
+    expected["matches_current_deep_analysis"] = json!(true);
+    assert_eq!(data["body"]["macro_review"], expected);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        files
+            .iter()
+            .find(|f| f.name == "company_research_advice")
+            .unwrap()
+            .status
+            .code(),
+        "OK"
+    );
+    // A stored research row claiming comparable values without the retained arithmetic is withheld.
+    let mut damaged = case["research_document"].clone();
+    damaged["macro_review"]["company_inputs"]["business_comparison"]["rows"][0]["yoy_pct"] =
+        json!(900);
+    std::fs::write(&path, serde_json::to_vec(&damaged).unwrap()).unwrap();
+    let (data, _) = overview::read(root, &fx.names, &inst, Section::Consensus).unwrap();
+    assert_eq!(data["body"]["macro_review"]["status"], "NOT_READY");
+    assert!(
+        data["body"]["macro_review"]
+            .get("business_comparison")
+            .is_none()
+    );
+}
+
+#[test]
+fn company_macro_research_cache_is_read_through_the_consensus_route_and_never_rejoined() {
+    let fx = fixture("company-macro-research");
+    let root = fx.repo.root();
+    let cases: Value = serde_json::from_str(include_str!(
+        "fixtures/analysis/sources/company_macro_research_cases.json"
+    ))
+    .unwrap();
+    let case = &cases["cases"][0];
+    let inst = analysis::instrument(Some("US"), Some("FIX")).unwrap();
+    store_analysis(root, "US", case["analysis_document"].to_string());
+    let path = root.join("data/state/company_research_advice/US_FIX.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = serde_json::to_vec(&case["research_document"]).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let (data, files) = overview::read(root, &fx.names, &inst, Section::Consensus).unwrap();
+    assert_eq!(data["body"]["macro_review"], case["surface_document"]);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let source = files
+        .iter()
+        .find(|f| f.name == "company_research_advice")
+        .unwrap();
+    assert_eq!(source.status.code(), "OK");
+    assert!(source.mtime.is_some());
+    assert!(data["body"]["macro_review"].get("fact_sheet").is_none());
+    let mut damaged = case["research_document"].clone();
+    damaged["fact_sheet"]["identity"]["name"] = json!("tampered");
+    let bytes = serde_json::to_vec(&damaged).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let (data, files) = overview::read(root, &fx.names, &inst, Section::Consensus).unwrap();
+    assert_eq!(data["body"]["macro_review"]["status"], "NOT_READY");
+    assert!(data["body"]["macro_review"]["macro_review"].is_null());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(
+        files
+            .iter()
+            .find(|f| f.name == "company_research_advice")
+            .unwrap()
+            .status
+            .code(),
+        "UNREADABLE"
+    );
+    let (data, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Consensus).unwrap();
+    assert_eq!(data["body"]["macro_review"]["status"], "NOT_GENERATED");
+}
+
+#[test]
+fn research_history_preserves_private_macro_and_reference_inputs_only_in_archive() {
+    use analysis::research_history::{self, Query};
+    use stock_analysis::artifacts;
+    let repo = legacy_repo::LegacyRepo::empty("research-history-private-macro-input");
+    let root = repo.root();
+    let case: Value = serde_json::from_str(include_str!(
+        "fixtures/analysis/sources/company_macro_knowledge_registration_case.json"
+    ))
+    .unwrap();
+    let original = case["research_document"].clone();
+    let lake = root.join("data/lake/analysis");
+    let now = local("2026-10-02", 12, 0, 0);
+    let row = artifacts::artifact_row(
+        original.to_string(),
+        "KR",
+        "005930",
+        "COMPANY_RESEARCH",
+        "GENERATED_BEFORE_PUBLICATION",
+        "fixture",
+        now,
+    )
+    .unwrap();
+    let sha = row.document_sha256.clone();
+    artifacts::put(&lake, vec![row], now).unwrap();
+    let inst = analysis::instrument(Some("KR"), Some("005930")).unwrap();
+    let (data, _) = research_history::read(
+        root,
+        &inst,
+        &Query::parse(&[("revision".into(), sha.clone())]).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        data["selected"]["advice"]
+            .get("macro_input_receipt")
+            .is_none()
+    );
+    let public: Value =
+        serde_json::from_str(data["selected"]["public_document"].as_str().unwrap()).unwrap();
+    assert!(public.get("macro_input_receipt").is_none());
+    assert!(public.get("knowledge_input_receipt").is_none());
+    assert!(
+        !public.to_string().contains("latest_events")
+            && !public.to_string().contains("registration_capture")
+    );
+    assert!(
+        data["selected"]["advice"]
+            .get("knowledge_input_receipt")
+            .is_none()
+    );
+    assert_eq!(
+        data["selected"]["macro_review"]["status"],
+        "CAPTURED_RESEARCH_INPUT"
+    );
+    assert_eq!(
+        data["selected"]["macro_review"]["reference_selection"]["registration"]["unconfirmed_count"],
+        3
+    );
+    let retained = artifacts::history(&lake, "KR", "005930", None, None).unwrap();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].document_sha256, sha);
+    assert_eq!(
+        serde_json::from_str::<Value>(&retained[0].document).unwrap(),
+        original
+    );
+}
+
+fn install_research_history(root: &Path) -> Vec<String> {
+    use stock_analysis::artifacts;
+    let cases: Value = serde_json::from_str(include_str!(
+        "fixtures/analysis/sources/company_macro_research_cases.json"
+    ))
+    .unwrap();
+    let lake = root.join("data/lake/analysis");
+    cases["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, case)| {
+            let now = local("2026-10-02", 12, 0, 0) + i as i64;
+            let row = artifacts::artifact_row(
+                case["research_document"].to_string(),
+                "US",
+                "FIX",
+                "COMPANY_RESEARCH",
+                "GENERATED_BEFORE_PUBLICATION",
+                "fixture",
+                now,
+            )
+            .unwrap();
+            let sha = row.document_sha256.clone();
+            artifacts::put(&lake, vec![row], now).unwrap();
+            sha
+        })
+        .collect()
+}
+
+#[test]
+fn research_history_keeps_pinned_originals_without_current_analysis_and_has_exact_page_counts() {
+    use analysis::research_history::{self, Query};
+    use stock_host::surface_http::envelope::{Effort, Published};
+    let repo = legacy_repo::LegacyRepo::empty("research-history");
+    let root = repo.root();
+    let inst = analysis::instrument(Some("US"), Some("FIX")).unwrap();
+    let hashes = install_research_history(root);
+    let read = |pairs: Vec<(String, String)>| {
+        research_history::read(root, &inst, &Query::parse(&pairs).unwrap()).unwrap()
+    };
+    let (index, index_files) = read(vec![("limit".into(), "1".into())]);
+    assert_eq!(
+        (
+            index["total"].as_u64(),
+            index["shown"].as_u64(),
+            index["remaining"].as_u64()
+        ),
+        (Some(2), Some(1), Some(1))
+    );
+    assert_eq!(index["records"][0]["document_sha256"], hashes[1]);
+    let (page, _) = read(vec![
+        ("limit".into(), "1".into()),
+        ("offset".into(), "1".into()),
+    ]);
+    assert_eq!(page["records"][0]["document_sha256"], hashes[0]);
+    assert!(page["next_offset"].is_null());
+    assert_eq!(page["skipped"], 1);
+    let (before, _) = read(vec![("as_of_ns".into(), "0".into())]);
+    assert_eq!(before["total"], 0);
+    let (selected, selected_files) = read(vec![("revision".into(), hashes[0].clone())]);
+    assert_eq!(selected["selected"]["record"]["document_sha256"], hashes[0]);
+    assert_eq!(
+        selected["selected"]["macro_review"]["status"],
+        "CAPTURED_RESEARCH_INPUT"
+    );
+    assert!(selected["selected"]["macro_review"]["matches_current_deep_analysis"].is_null());
+    for key in ["fact_sheet", "macro_review", "source_fingerprint"] {
+        assert!(selected["selected"]["advice"].get(key).is_none());
+    }
+    let original: Value =
+        serde_json::from_str(selected["selected"]["public_document"].as_str().unwrap()).unwrap();
+    assert_eq!(original, selected["selected"]["advice"]);
+    assert_eq!(selected["as_of_scope"], research_history::CAPTURE_SCOPE);
+    let envelope = |data, files: Vec<_>| {
+        let published = Published::build_kind(
+            "LEGACY_IMPORT",
+            analysis::COMPANY_RESEARCH_HISTORY,
+            &data,
+            &files,
+            local("2026-10-02", 12, 1, 0) / 1000,
+            String::new(),
+            Effort::Dynamic,
+        );
+        serde_json::from_slice::<Value>(&published.body).unwrap()
+    };
+    let (full_index, full_files) = read(vec![]);
+    let (other_selected, other_files) = read(vec![("revision".into(), hashes[1].clone())]);
+    golden(
+        "company_research_history",
+        &json!({"index": envelope(full_index, full_files), "page_one": envelope(index.clone(), index_files),
+            "selected": envelope(selected.clone(), selected_files), "selected_other": envelope(other_selected, other_files)}),
+    );
+    // A damaged current cache and a corrupt DEEP head are independent of the pinned archive.
+    let current = root.join("data/state/company_research_advice/US_FIX.json");
+    std::fs::create_dir_all(current.parent().unwrap()).unwrap();
+    std::fs::write(&current, "{bad current cache").unwrap();
+    let deep = root.join(overview::relative_path(&inst));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("CURRENT"), "bad current head").unwrap();
+    assert_eq!(
+        read(vec![("revision".into(), hashes[0].clone())]).0,
+        selected
+    );
+    assert_eq!(std::fs::read(&current).unwrap(), b"{bad current cache");
+    assert!(matches!(
+        research_history::read(
+            root,
+            &inst,
+            &Query::parse(&[("revision".into(), "0".repeat(64))]).unwrap()
+        ),
+        Err(stock_host::surface_http::runtime::Refused::NotFound(_))
+    ));
+    for (key, value) in [
+        ("limit", "0"),
+        ("limit", "101"),
+        ("as_of_ns", "-1"),
+        ("as_of_ns", "00"),
+        ("as_of_ns", "01790932800000000000"),
+        ("as_of_ns", "9223372036854775808"),
+        ("revision", "latest"),
+        ("offset", "-1"),
+        ("offset", "9007199254740992"),
+    ] {
+        assert!(Query::parse(&[(key.into(), value.into())]).is_err());
+    }
+    let artifact = stock_analysis::artifacts::history(
+        &root.join("data/lake/analysis"),
+        "US",
+        "FIX",
+        None,
+        None,
+    )
+    .unwrap()[0]
+        .clone();
+    let partition = stock_lake::layout::partition_dir(
+        &root.join("data/lake/analysis"),
+        stock_analysis::artifacts::SPEC.dataset,
+        &stock_analysis::artifacts::partition(&artifact).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(partition.join("CURRENT"), "corrupt").unwrap();
+    assert!(matches!(
+        research_history::read(root, &inst, &Query::parse(&[]).unwrap()),
+        Err(stock_host::surface_http::runtime::Refused::Unavailable(_))
+    ));
+}
+
 /// Hostile inputs: an absent analysis, one of another instrument, a lake
 /// month whose file does not verify, no runner configured.
 #[test]
@@ -882,7 +1491,11 @@ fn the_intraday_cache_answers_every_instrument_of_a_partition() {
             inst.symbol
         );
     }
-    assert_eq!(reads.intraday().rows(), 3, "only the two instruments' rows are kept");
+    assert_eq!(
+        reads.intraday().rows(),
+        3,
+        "only the two instruments' rows are kept"
+    );
 }
 
 /// `W1`/`MN1` are the completed daily bars rolled up (2026-09-29): the
@@ -897,8 +1510,26 @@ fn weekly_and_monthly_bars_roll_up_the_daily_bars() {
     let reads = analysis::InstrumentReads::new(root);
     warm(&reads, root);
     let expected_rows = json!([
-        ["2026-08-27", "269500", "273500", "268500", "272500", 2200, "597000000", "HEALTHY"],
-        ["2026-09-01", "274500", "277500", "273500", "276500", 2600, "716650000", "HEALTHY"],
+        [
+            "2026-08-27",
+            "269500",
+            "273500",
+            "268500",
+            "272500",
+            2200,
+            "597000000",
+            "HEALTHY"
+        ],
+        [
+            "2026-09-01",
+            "274500",
+            "277500",
+            "273500",
+            "276500",
+            2600,
+            "716650000",
+            "HEALTHY"
+        ],
     ]);
     for tf in [chart::Tf::W1, chart::Tf::MN1] {
         let (data, files) = chart::read_tf(&reads, &kr_samsung(), tf, 731, false).unwrap();
@@ -1309,6 +1940,44 @@ fn intraday_merges_the_live_cache_by_session() {
     assert_eq!(data["extended"]["live_rows"], 3);
     let n = data["rows"].as_array().unwrap().len();
     assert_eq!(data["overlays"]["change_pct"].as_array().unwrap().len(), n);
+    assert_eq!(data["row_complete"][n - 1], false);
+    assert!(data["overlays"]["change_pct"][n - 1].is_null());
+    let before = data["overlays"].clone();
+    assert_eq!(before["input_basis"]["completed_count"], n - 1);
+    assert_eq!(
+        before["input_basis"]["excluded"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(before["input_basis"]["analysis_link"], "NOT_LINKED");
+    // The forming candle remains visible, but cannot poison any overlay or
+    // the completed numerical input fingerprint (including last/support).
+    let mut poison = bars.last().unwrap().clone();
+    poison.open = 90_000_000;
+    poison.high = 90_000_000;
+    poison.low = 90_000_000;
+    poison.close = 90_000_000;
+    poison.volume = 900_000_000;
+    store.write(None, None, &[poison]).unwrap();
+    let (after, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M1, 100, true).unwrap();
+    assert_eq!(after["rows"][n - 1][5], "90000000");
+    assert_ne!(
+        before["input_basis"]["input_sha256"],
+        after["overlays"]["input_basis"]["input_sha256"]
+    );
+    assert_eq!(
+        before["input_basis"]["completed_sha256"],
+        after["overlays"]["input_basis"]["completed_sha256"]
+    );
+    for key in [
+        "ma",
+        "bollinger",
+        "change_pct",
+        "volume_profile",
+        "swings",
+        "range_52w",
+    ] {
+        assert_eq!(before[key], after["overlays"][key], "{key}");
+    }
     // Five-minute bars keep the session of their first minute.
     let (m5, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::M5, 100, true).unwrap();
     let sessions: Vec<&str> = m5["sessions"]
@@ -1318,6 +1987,10 @@ fn intraday_merges_the_live_cache_by_session() {
         .map(|s| s.as_str().unwrap())
         .collect();
     assert!(sessions.ends_with(&["PRE", "REGULAR", "REGULAR", "AFTER"]));
+    // Every fixture M5 group has fewer than five slots: completed M1 rows
+    // alone do not make completed M5 windows.
+    assert_eq!(m5["overlays"]["input_basis"]["status"], "NOT_READY");
+    assert_eq!(m5["overlays"]["input_basis"]["completed_count"], 0);
     drop(store);
 }
 
@@ -1371,6 +2044,44 @@ async fn the_server_serves_instrument_models() {
     .await
     .unwrap();
     let addr = running.addr;
+    let history_hashes = install_research_history(fx.repo.root());
+    let (status, history) = get(
+        addr,
+        "/api/v1/instrument/research/history?market=US&symbol=FIX",
+    )
+    .await;
+    assert_eq!(status, 200, "{history}");
+    assert_eq!(history["schema"], analysis::COMPANY_RESEARCH_HISTORY);
+    assert_eq!(history["data"]["total"], 2);
+    let (status, pinned) = get(
+        addr,
+        &format!(
+            "/api/v1/instrument/research/history?market=US&symbol=FIX&revision={}",
+            history_hashes[0]
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{pinned}");
+    assert_eq!(
+        pinned["data"]["selected"]["record"]["document_sha256"],
+        history_hashes[0]
+    );
+    assert!(pinned["data"]["selected"]["macro_review"]["matches_current_deep_analysis"].is_null());
+    let (status, _) = get(
+        addr,
+        &format!(
+            "/api/v1/instrument/research/history?market=US&symbol=FIX&revision={}",
+            "0".repeat(64)
+        ),
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, _) = get(
+        addr,
+        "/api/v1/instrument/research/history?market=US&symbol=FIX&limit=101",
+    )
+    .await;
+    assert_eq!(status, 422);
     for (market, symbol) in [("KR", "005930"), ("US", "NVDA")] {
         for section in ["overview", "news", "evidence"] {
             let (status, body) = get(
@@ -1418,11 +2129,19 @@ async fn the_server_serves_instrument_models() {
         assert_eq!(body["source"]["kind"], "COMPOSITE");
     }
     // Weekly and monthly bars are the completed daily bars rolled up.
-    let (status, body) = get(addr, "/api/v1/instrument/chart?market=KR&symbol=005930&tf=W1").await;
+    let (status, body) = get(
+        addr,
+        "/api/v1/instrument/chart?market=KR&symbol=005930&tf=W1",
+    )
+    .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"]["tf"], "W1");
     assert_eq!(body["data"]["basis"], "DAILY_BARS_ROLLED_UP");
-    let (status, body) = get(addr, "/api/v1/instrument/chart?market=KR&symbol=005930&tf=MN1").await;
+    let (status, body) = get(
+        addr,
+        "/api/v1/instrument/chart?market=KR&symbol=005930&tf=MN1",
+    )
+    .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["data"]["tf"], "MN1");
     for refused in [
@@ -1466,6 +2185,9 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
             })
             .collect(),
         numbers: vec![None; REFERENCE_NUMBER_COLUMNS.len()],
+        shares_basis: None,
+        shares_as_of: None,
+        equity_as_of: None,
         available_at_ns: None,
         ingested_at_ns: 1,
         quality: "HEALTHY".into(),
@@ -1571,5 +2293,74 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
         data["body"]["latest_disclosures"]
             .as_array()
             .is_some_and(|d| !d.is_empty())
+    );
+    // A checksum-valid generation with an invalid original receipt is UNREADABLE, not absent.
+    let mut bad = stock_analysis::compute::compute(&inputs).unwrap();
+    let table = stock_analysis::table::Table::new(bad.universe.schema().as_ref().clone());
+    use stock_analysis::table::Cell;
+    let rows: Vec<_> = ["005930", "000660"]
+        .iter()
+        .map(|symbol| {
+            let mut row = table.row();
+            for (name, cell) in [
+                ("instrument_id", Cell::Str((*symbol).into())),
+                ("market", Cell::Str("KR".into())),
+                ("as_of_date", Cell::Date(day)),
+                ("pit_cutoff_ns", Cell::I64(inputs.computed_at_ns)),
+                ("computed_at_ns", Cell::I64(inputs.computed_at_ns)),
+                (
+                    "rule_version",
+                    Cell::Str(stock_analysis::COMPUTE_RULE_VERSION.into()),
+                ),
+                ("bar_count", Cell::I32(0)),
+                ("fundamentals_periods", Cell::I32(0)),
+                ("valuation_input_receipt", Cell::Str("{}".into())),
+                ("valuation_input_sha256", Cell::Str("0".repeat(64))),
+            ] {
+                table.set(&mut row, name, cell).unwrap();
+            }
+            for field in table
+                .schema()
+                .fields()
+                .iter()
+                .filter(|f| f.name().ends_with("_health"))
+            {
+                table
+                    .set(&mut row, field.name(), Cell::Str("EMPTY".into()))
+                    .unwrap();
+            }
+            row
+        })
+        .collect();
+    bad.universe = table.batch(&rows).unwrap();
+    stock_analysis::compute::commit_outputs(&lake, "KR", bad, &[]).unwrap();
+    let (unreadable, files) = overview::read(root, &fx.names, &absent, Section::Overview).unwrap();
+    let source = files
+        .iter()
+        .find(|f| f.name == "analysis_universe")
+        .unwrap();
+    assert_eq!(source.status.code(), "UNREADABLE");
+    assert!(
+        source
+            .blank_reason
+            .as_deref()
+            .is_some_and(|s| s.contains("hash mismatch"))
+    );
+    assert!(
+        unreadable["blank_reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("1단 분석 근거"))
+    );
+    let (retained_deep, files) =
+        overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
+    assert!(
+        retained_deep["body"]["latest_disclosures"]
+            .as_array()
+            .is_some_and(|d| !d.is_empty())
+    );
+    assert!(
+        files
+            .iter()
+            .any(|f| f.name == "analysis_universe" && f.status.code() == "UNREADABLE")
     );
 }

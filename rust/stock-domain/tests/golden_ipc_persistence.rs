@@ -1155,3 +1155,92 @@ fn pruning_deletes_only_acknowledged_frames_past_the_cutoff() {
         );
     }
 }
+
+/// Upgrade each peer from the preceding deployed schema without rewriting evidence.
+/// The retention query must seek its cutoff without scanning or sorting the outbox.
+#[test]
+fn retention_upgrade_preserves_pending_evidence_and_uses_a_bounded_seek() {
+    for writer in WRITERS {
+        let scratch = Scratch::new();
+        // The generation before the retention index: runtime 10 (generation 12's
+        // truth checkpoint follows the index), execution 5.
+        let (previous, version) = match writer {
+            WriterId::StockRuntime => (
+                sqlite::RUNTIME_DDL
+                    .strip_suffix(sqlite::TRUTH_CHECKPOINT_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::IPC_RETENTION_DDL))
+                    .expect("additive index and checkpoint tables"),
+                10,
+            ),
+            WriterId::StockExecd => (
+                sqlite::EXECUTION_DDL
+                    .strip_suffix(sqlite::IPC_RETENTION_DDL)
+                    .expect("additive index"),
+                5,
+            ),
+            _ => unreachable!(),
+        };
+        let mut db = sqlite::open_with_wal(
+            &scratch.0,
+            writer,
+            previous,
+            version,
+            sqlite::durability_for(writer),
+        )
+        .unwrap();
+        initialize(&mut db, Channel::Execution);
+        db.write_transaction(|tx| {
+            for seq in 1..=3 {
+                ipc::enqueue(
+                    tx,
+                    Channel::Execution,
+                    ID,
+                    seq,
+                    &encoded(Channel::Execution, seq, &[seq as u8]),
+                    2,
+                )?;
+            }
+            ipc::acknowledge_peer(tx, Channel::Execution, ID, 2, 10)
+        })
+        .unwrap();
+        let pending_before = pending(&db, Channel::Execution);
+        drop(db);
+        let mut db = scratch.open(writer);
+        assert_eq!(pending(&db, Channel::Execution), pending_before);
+        db.read(|conn| {
+            let mut stmt = conn.prepare(
+                "EXPLAIN QUERY PLAN DELETE FROM ipc_outbox
+                 WHERE (channel, session_id, seq) IN (
+                   SELECT channel, session_id, seq FROM ipc_outbox
+                   WHERE acked_at_ns IS NOT NULL AND acked_at_ns < ?1
+                   ORDER BY acked_at_ns, channel, session_id, seq LIMIT ?2)",
+            )?;
+            let plan = stmt
+                .query_map(params![50, 2], |row| row.get::<_, String>(3))?
+                .collect::<Result<Vec<_>, _>>()?;
+            assert!(
+                plan.iter().any(|line| line.contains("COVERING INDEX")),
+                "{plan:?}"
+            );
+            assert!(
+                !plan
+                    .iter()
+                    .any(|line| line.contains("SCAN ipc_outbox") || line.contains("TEMP B-TREE")),
+                "{plan:?}"
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            db.write_transaction(|tx| ipc::prune_acknowledged(tx, 10, 2))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.write_transaction(|tx| ipc::prune_acknowledged(tx, 11, 1))
+                .unwrap(),
+            1
+        );
+        assert_eq!(pending(&db, Channel::Execution), pending_before);
+    }
+}

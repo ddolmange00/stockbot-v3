@@ -28,7 +28,7 @@ use stock_lake::analysis_schema::{
 use stock_lake::layout;
 
 use crate::compute::select_periods_for;
-use crate::error::Result;
+use crate::error::{Result, invalid};
 use crate::evaluate::{self, METRICS};
 use crate::ingest::{periods_partition, read_committed};
 use crate::staging::{PeriodRow, period_rows};
@@ -321,9 +321,11 @@ impl Snapshot {
     }
 
     /// The instrument's stage-1 analysis as a `company_analysis.v1`-shaped document.
-    pub fn document(&self, symbol: &str) -> Option<Map<String, Value>> {
-        let (batch, i) = self.row(symbol)?;
-        document(batch, i, self, symbol).ok()
+    pub fn document(&self, symbol: &str) -> Result<Option<Map<String, Value>>> {
+        let Some((batch, i)) = self.row(symbol) else {
+            return Ok(None);
+        };
+        document(batch, i, self, symbol).map(Some)
     }
 
     /// The instrument's verdicts as a `metric_evaluations.v1` block.
@@ -467,6 +469,14 @@ fn period_json(row: &PeriodRow) -> Value {
         json!(row.cash_flow_basis.clone().unwrap_or_default()),
     );
     p.insert("source_id".into(), json!(row.source_id));
+    for (name, receipt) in [
+        ("flow_receipt", &row.flow_receipt),
+        ("cash_flow_derivation", &row.cash_flow_derivation),
+    ] {
+        if let Some(receipt) = receipt {
+            p.insert(name.into(), receipt.value().clone());
+        }
+    }
     p.insert(
         "available_date".into(),
         json!(row.available_date.map(date_label)),
@@ -542,6 +552,57 @@ fn document(
 
     let currency = s("price_currency");
     let close = f("close");
+    let valuation_inputs = match (s("valuation_input_receipt"), s("valuation_input_sha256")) {
+        (None, None) => None,
+        (Some(source), Some(sha)) => {
+            let retained = crate::valuation_inputs::decode(
+                &source,
+                &sha,
+                &id,
+                market,
+                &[
+                    ("per", f("per")),
+                    ("pbr", f("pbr")),
+                    ("bps", f("bps")),
+                    ("eps", f("eps")),
+                ],
+            )?;
+            if retained["quote"]["price"].as_f64() != close
+                || retained["quote"]["bar_revision"].as_str() != bar_revision.as_deref()
+                || retained["quote"]["currency"].as_str() != currency.as_deref()
+            {
+                return Err(crate::error::invalid(
+                    "valuation receipt quote differs from native row",
+                ));
+            }
+            if f("bps").is_some() {
+                let shares = &retained["metrics"]["bps"]["inputs"][1];
+                let basis = shares["shares_basis"]
+                    .as_str()
+                    .or_else(|| shares["source_id"].as_str());
+                if shares["field"] != "listed_shares"
+                    || shares["value"].as_f64() != f("valuation_bps_shares")
+                    || basis != s("valuation_bps_shares_basis").as_deref()
+                {
+                    return Err(crate::error::invalid(
+                        "valuation share denominator differs from retained receipt",
+                    ));
+                }
+            } else if f("valuation_bps_shares").is_some()
+                || s("valuation_bps_shares_basis").is_some()
+            {
+                return Err(crate::error::invalid(
+                    "valuation without BPS cannot declare its share denominator",
+                ));
+            }
+            Some(json!({"sha256":sha, "source_utf8":source, "receipt":retained}))
+        }
+        _ => {
+            return Err(crate::error::invalid(
+                "valuation receipt requires original bytes and hash",
+            ));
+        }
+    };
     // The instant the analysed session closed (KR 15:30 KST · US 16:00 ET): the price is that
     // session's close whenever the lake received it, so layers are compared on this instant.
     let session_close_at = column::<Date32Array>(batch, "close_date")
@@ -589,7 +650,11 @@ fn document(
             "blank_reason": "매물대·Value Area 는 심층 분석(요청 시)에서 채움 — 1단은 계산하지 않음",
         })
     });
-    let has_valuation = f("per").is_some() || f("pbr").is_some();
+    let has_valuation = close.is_some()
+        && (f("per").is_some()
+            || f("pbr").is_some()
+            || f("bps").is_some()
+            || valuation_inputs.is_some());
     let valuation = has_valuation.then(|| {
         json!({
             "as_of": price_as_of,
@@ -598,8 +663,9 @@ fn document(
             "fundamentals_revision": s("valuation_fundamentals_revision").or_else(|| s("fundamentals_revision")),
             "eps": f("eps"), "per": f("per"), "pbr": f("pbr"), "bps": f("bps"),
             "per_basis": s("per_basis"), "pbr_basis": s("pbr_basis"),
-            "shares_outstanding": f("listed_shares"),
-            "shares_basis": s("shares_basis"),
+            "shares_outstanding": if valuation_inputs.is_some() { f("valuation_bps_shares") } else { f("listed_shares") },
+            "shares_basis": if valuation_inputs.is_some() { s("valuation_bps_shares_basis") } else { s("shares_basis") },
+            "input_receipt": valuation_inputs,
             "kis_reference_pbr": null, "pbr_reference_deviation_pct": null,
             "pbr_reference_mismatch": null, "net_debt": null, "interest_coverage": null,
             "pbr_source": f("pbr").map(|_| "self"),
@@ -644,7 +710,7 @@ fn document(
             "blank_reasons": blanks,
         })
     });
-    let piotroski = n("piotroski_f_score").map(|score| {
+    let mut piotroski = n("piotroski_f_score").map(|score| {
         // `PiotroskiSnapshot.components` lists all nine; a criterion that could not be evaluated
         // is `false` there and named in `missing_components` (the Python contract's shape).
         let components: Vec<Value> = PIOTROSKI_CRITERIA
@@ -668,6 +734,91 @@ fn document(
             "missing_components": missing,
         })
     });
+    if let Some(rule) = s("piotroski_rule_version") {
+        let Some(Value::Object(pio)) = piotroski.as_mut() else {
+            return Err(invalid("Piotroski rule without score"));
+        };
+        let prior = s("piotroski_prior_fundamentals_revision")
+            .ok_or_else(|| invalid("Piotroski prior pin missing"))?;
+        let current = s("piotroski_current_fundamentals_revision")
+            .ok_or_else(|| invalid("Piotroski current pin missing"))?;
+        let basis =
+            s("piotroski_period_basis").ok_or_else(|| invalid("Piotroski basis missing"))?;
+        let reasons: Vec<(String, String)> = serde_json::from_str(
+            &s("piotroski_component_reasons")
+                .ok_or_else(|| invalid("Piotroski reasons missing"))?,
+        )
+        .map_err(|e| invalid(format!("Piotroski reasons: {e}")))?;
+        let missing: Vec<&str> = PIOTROSKI_CRITERIA
+            .iter()
+            .filter(|name| b(&format!("piotroski_{name}")).is_none())
+            .copied()
+            .collect();
+        let met = PIOTROSKI_CRITERIA
+            .iter()
+            .filter(|name| b(&format!("piotroski_{name}")) == Some(true))
+            .count();
+        let current_row = periods.iter().find(|p| {
+            p["source_revision"] == current
+                && p["period"] == pio["current_period"]
+                && p["period_type"] == "ANNUAL"
+        });
+        let prior_row = periods.iter().find(|p| {
+            p["source_revision"] == prior
+                && p["period"] == pio["prior_period"]
+                && p["period_type"] == "ANNUAL"
+        });
+        let receipt_count = [current_row, prior_row]
+            .iter()
+            .filter(|row| row.is_some_and(|p| !p["flow_receipt"].is_null()))
+            .count();
+        let expected_basis = match receipt_count {
+            2 => "REPORTED_ACCOUNT_DURATIONS",
+            1 => "PARTIAL_ACCOUNT_DURATIONS",
+            _ => "LEGACY_UNVERIFIED_ACCOUNT_PERIODS",
+        };
+        if rule != crate::piotroski::RULE_VERSION
+            || !matches!(
+                basis.as_str(),
+                "REPORTED_ACCOUNT_DURATIONS"
+                    | "PARTIAL_ACCOUNT_DURATIONS"
+                    | "LEGACY_UNVERIFIED_ACCOUNT_PERIODS"
+            )
+            || reasons.len() != missing.len()
+            || reasons
+                .iter()
+                .zip(&missing)
+                .any(|((name, reason), want)| name != want || reason.trim().is_empty())
+            || n("piotroski_f_score") != i32::try_from(met).ok()
+            || n("piotroski_coverage") != i32::try_from(9 - missing.len()).ok()
+            || basis != expected_basis
+            || current_row.is_none()
+            || prior_row.is_none()
+            || !periods
+                .iter()
+                .any(|p| p["source_revision"] == prior && p["period"] == pio["prior_period"])
+            || !periods
+                .iter()
+                .any(|p| p["source_revision"] == current && p["period"] == pio["current_period"])
+        {
+            return Err(invalid("Piotroski account-period evidence mismatch"));
+        }
+        pio.insert("prior_fundamentals_revision".into(), json!(prior));
+        pio.insert("fundamentals_revision".into(), json!(current));
+        pio.insert("rule_version".into(), json!(rule));
+        pio.insert("period_basis".into(), json!(basis));
+        pio.insert("component_reasons".into(), json!(reasons));
+    } else if [
+        "piotroski_current_fundamentals_revision",
+        "piotroski_prior_fundamentals_revision",
+        "piotroski_period_basis",
+        "piotroski_component_reasons",
+    ]
+    .iter()
+    .any(|name| s(name).is_some())
+    {
+        return Err(invalid("Piotroski metadata without rule"));
+    }
     let identity = json!({
         "symbol": id,
         "market": market,
@@ -723,6 +874,28 @@ fn document(
             },
         ),
     ];
+    if let Some(pio) = &piotroski
+        && let Some(prior) = pio["prior_fundamentals_revision"].as_str()
+        && let Some(section) = sections.iter_mut().find(|s| s["section"] == "fundamentals")
+    {
+        section["member_revisions"] = json!([
+            s("fundamentals_revision"),
+            pio["fundamentals_revision"],
+            prior
+        ]);
+    }
+    if valuation_inputs.is_some()
+        && let Some(section) = sections.iter_mut().find(|s| s["section"] == "fundamentals")
+    {
+        let mut members = section["member_revisions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if let Some(revision) = s("valuation_fundamentals_revision") {
+            members.push(json!(revision));
+        }
+        section["member_revisions"] = json!(members);
+    }
     for name in DEEP_SECTIONS {
         if market == "US" && matches!(name, "credit_balance" | "investor_flow") {
             continue;
@@ -782,7 +955,7 @@ fn document(
     doc.insert(
         "stage1".into(),
         json!({
-            "source": "lake analysis_universe.v1",
+            "source": if batch.schema().index_of("piotroski_rule_version").is_ok() { "lake analysis_universe.v3" } else if batch.schema().index_of("valuation_input_receipt").is_ok() { "lake analysis_universe.v2" } else { "lake analysis_universe.v1" },
             "market": market,
             "as_of_date": as_of_date,
             "generation": snap.generations.0,

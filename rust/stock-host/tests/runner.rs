@@ -249,6 +249,7 @@ fn document() -> BootDocument {
     let profile = json!({"provider": rows});
     let calendar = CalendarInput {
         kr: KrCalendarInput {
+            session_hours: Default::default(),
             revision: "kr-runner-fixture-v2".into(),
             start: date("2022-01-01"),
             end: date("2026-12-31"),

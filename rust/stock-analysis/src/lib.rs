@@ -11,10 +11,10 @@
 //!    directory/screener) and fills the rest from bulk sources (KRX Open API daily board, OpenDART
 //!    multi-company main accounts, SEC companyfacts) into a SQLite staging file;
 //! 2. [`ingest`] commits the staged rows to the analysis lake (`instrument_reference.v1`,
-//!    `fundamental_periods.v1`, `stock_lake::analysis_schema`) — same generation/manifest rules as
+//!    `fundamental_periods.v1/v2`, `stock_lake::analysis_schema`) — same generation/manifest rules as
 //!    every lake dataset, restatements appended as new revisions;
 //! 3. [`compute`] reads the D1 bars of the canonical lake plus those two datasets and writes
-//!    `analysis_universe.v1` (one row per instrument) and `analysis_evaluations.v1` (one row per
+//!    `analysis_universe.v3` (one row per instrument) and `analysis_evaluations.v1` (one row per
 //!    instrument and metric) for the latest completed session.
 //!
 //! The indicators are the `stock_data` kernels (the canonical implementations the Python
@@ -22,6 +22,7 @@
 //! (`evaluate`, pinned by a golden generated from the Python module), and [`read`] serves one
 //! instrument's rows to `stock-surface` without re-computing anything.
 
+pub mod artifacts;
 pub mod bars;
 pub mod charts;
 pub mod compute;
@@ -31,6 +32,7 @@ pub mod error;
 pub mod evaluate;
 pub mod filings;
 pub mod ingest;
+pub mod knowledge;
 pub mod piotroski;
 pub mod provider_cache;
 pub mod read;
@@ -38,6 +40,7 @@ pub mod scores;
 pub mod staging;
 pub mod table;
 pub mod time;
+pub mod valuation_inputs;
 
 pub use error::AnalysisError;
 
@@ -48,4 +51,4 @@ pub const CANONICAL_LAKE: &str = "lake/canonical";
 /// Writer identity of every commit this crate makes.
 pub const WRITER_ID: &str = "stock_analysis";
 /// Version of the stage-1 computation rules (series break, valuation bases, sources order).
-pub const COMPUTE_RULE_VERSION: &str = "analysis-universe.2026-09-27.1";
+pub const COMPUTE_RULE_VERSION: &str = "analysis-universe.2026-10-02.4";

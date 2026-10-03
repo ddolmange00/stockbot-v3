@@ -12,7 +12,7 @@
 //! What this file proves:
 //!
 //! * daily features, breakout and zones are the kernels over the store's lanes
-//!   at the latest completed day, clocked at that day, take its quality,
+//!   at the latest completed day, clocked at that day, carry input-window quality,
 //!   are corrected as the next revision and never repeated;
 //! * a breakout stays live through the daily closes of the five trading days
 //!   after its own (holidays skipped) and then reads `false`; the 52-week
@@ -130,6 +130,283 @@ const HISTORY_END: &str = "2025-08-29";
 const SESSION: &str = "2025-09-01";
 const NEXT_SESSION: &str = "2025-09-02";
 
+#[test]
+fn intraday_checkpoint_preserves_correction_publication_and_quiet_remeasurement_at_all_cuts() {
+    use derived::IntradayDerivationCheckpoint;
+    let mut world = session_world();
+    us_history(&mut world.bars);
+    let first = print(FLOW, kst(SESSION, 9, 0), 50_000, 10_000);
+    let mut corrected = first.clone();
+    corrected.revision = 1;
+    corrected.values.insert("volume".into(), fixed(10_001, 0));
+    corrected
+        .values
+        .insert("turnover".into(), fixed(500_050_000, 0));
+    corrected.ingested_at_ns = first.occurred_at_ns + 700_000_000;
+    let mut unchanged = corrected.clone();
+    unchanged.revision = 2;
+    unchanged.ingested_at_ns = first.occurred_at_ns + 900_000_000;
+    let mut unreadable = print(FLOW, kst(SESSION, 9, 16), 50_000, 900);
+    unreadable.values.remove("close");
+    let mut missing_turnover = print(FLOW, kst(SESSION, 9, 17), 50_000, 2_000);
+    missing_turnover.values.remove("turnover");
+    let timeline = vec![
+        printed(&print(FLOW, kst(SESSION, 8, 50), 50_000, 900)),
+        printed(&first),
+        view(
+            MarketId::Kr,
+            FLOW,
+            first.occurred_at_ns + 400_000_000,
+            vec![first.clone()],
+        ),
+        view(
+            MarketId::Kr,
+            FLOW,
+            first.occurred_at_ns + 800_000_000,
+            vec![corrected],
+        ),
+        view(
+            MarketId::Kr,
+            FLOW,
+            first.occurred_at_ns + NS,
+            vec![unchanged],
+        ),
+        printed(&print(OTHER, kst(SESSION, 9, 2), 50_000, 25_000)),
+        view(MarketId::Kr, OTHER, kst(SESSION, 9, 15), vec![]),
+        printed(&unreadable),
+        printed(&missing_turnover),
+        view(MarketId::Kr, OTHER, kst(SESSION, 9, 30), vec![]),
+        printed(&print(FLOW, kst(NEXT_SESSION, 8, 50), 50_000, 800)),
+        printed(&print(FLOW, kst(NEXT_SESSION, 9, 0), 50_000, 30_000)),
+        printed(&print(APPLE, edt(NEXT_SESSION, 9, 30), 23_000, 100)),
+        printed(&print(APPLE, edt(NEXT_SESSION, 9, 31), 23_000, 200)),
+        view(MarketId::Us, APPLE, edt(NEXT_SESSION, 9, 45), vec![]),
+    ];
+    let activity = |facts: Vec<NormalizedFact>| {
+        facts
+            .into_iter()
+            .filter(|fact| fact.route == "kr-session" || fact.route == "us-session")
+            .collect::<Vec<_>>()
+    };
+    for cut in 0..=timeline.len() {
+        let mut original = world.derivation(0);
+        for input in &timeline[..cut] {
+            original.on_view(input, &world.bars).unwrap();
+        }
+        let capture = timeline[..cut]
+            .last()
+            .map_or(kst(SESSION, 8, 49), |input| input.decision_at_ns);
+        let saved = original.intraday_checkpoint(capture).unwrap();
+        let decoded: IntradayDerivationCheckpoint =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(decoded, saved);
+        let mut restored = world.derivation(decoded.tape_from_ns());
+        restored
+            .restore_intraday_checkpoint(&decoded, capture + NS)
+            .unwrap();
+        assert_eq!(restored.intraday_checkpoint(capture).unwrap(), saved);
+        for input in &timeline[cut..] {
+            let expected = activity(original.on_view(input, &world.bars).unwrap());
+            let actual = activity(restored.on_view(input, &world.bars).unwrap());
+            assert_eq!(actual, expected, "session publication after cut {cut}");
+            assert_eq!(
+                restored.intraday_checkpoint(input.decision_at_ns).unwrap(),
+                original.intraday_checkpoint(input.decision_at_ns).unwrap(),
+                "session state after cut {cut}"
+            );
+        }
+    }
+    let mut original = world.derivation(0);
+    let mut seen = Vec::new();
+    for input in &timeline[..5] {
+        seen.push(activity(original.on_view(input, &world.bars).unwrap()));
+    }
+    assert_eq!(seen[1][0].revision, 0);
+    assert!(seen[2].is_empty(), "retransmission published again");
+    assert_eq!(seen[3][0].revision, 1);
+}
+
+#[test]
+fn intraday_checkpoint_preserves_minute_tail_corrections_and_source_selection() {
+    let world = session_world();
+    let mut routes = ROUTES.to_vec();
+    routes.push(("kr-m1", "OHLCV.M1", KIS));
+    let truth = composition(&document(&routes))
+        .with_bar_lanes_from(&[Timeframe::H1], SessionPolicy::RegularOnly, Timeframe::M1)
+        .and_then(|truth| truth.with_weekly_from_daily())
+        .and_then(|truth| truth.with_derived_facts(&DERIVED_CAPABILITIES))
+        .unwrap();
+    let minute = |start: i64, revision: u32, volume: i64| {
+        let mut fact = print(FLOW, start, 50_000, volume);
+        fact.route = "kr-m1".into();
+        fact.revision = revision;
+        fact.occurred_at_ns = start + MINUTE;
+        fact.available_at_ns = fact.occurred_at_ns + 2 * NS + i64::from(revision) * NS;
+        fact.ingested_at_ns = fact.available_at_ns;
+        TruthView {
+            facts: BTreeMap::from([(CapabilityId("OHLCV.M1".into()), fact.clone())]),
+            ..view(MarketId::Kr, FLOW, fact.ingested_at_ns, vec![])
+        }
+    };
+    let timeline = [
+        minute(kst(SESSION, 9, 0), 0, 10_000),
+        minute(kst(SESSION, 9, 0), 1, 11_000),
+        minute(kst(SESSION, 9, 1), 0, 20_000),
+        // The minute was received two seconds after 09:02. This socket
+        // witness must follow that receipt rather than move capture backwards.
+        printed(&print(FLOW, kst(SESSION, 9, 2) + 3 * NS, 50_000, 999_999)),
+        view(MarketId::Kr, FLOW, kst(SESSION, 9, 15), vec![]),
+    ];
+    assert!(
+        timeline
+            .windows(2)
+            .all(|pair| pair[0].decision_at_ns <= pair[1].decision_at_ns)
+    );
+    for cut in 0..=timeline.len() {
+        let mut original = Derivation::new(&truth, &world.bars, 0).unwrap();
+        for input in &timeline[..cut] {
+            original.on_view(input, &world.bars).unwrap();
+        }
+        let capture = timeline[..cut]
+            .last()
+            .map_or(kst(SESSION, 9, 0), |input| input.decision_at_ns);
+        let saved = original.intraday_checkpoint(capture).unwrap();
+        let mut restored = Derivation::new(&truth, &world.bars, 0).unwrap();
+        restored
+            .restore_intraday_checkpoint(&saved, capture)
+            .unwrap();
+        for input in &timeline[cut..] {
+            let own = original.on_view(input, &world.bars).unwrap();
+            let recovered = restored.on_view(input, &world.bars).unwrap();
+            let session = |facts: Vec<NormalizedFact>| {
+                facts
+                    .into_iter()
+                    .filter(|fact| fact.route == "kr-session")
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(session(own), session(recovered), "minute cut {cut}");
+            assert_eq!(
+                original.intraday_checkpoint(input.decision_at_ns).unwrap(),
+                restored.intraday_checkpoint(input.decision_at_ns).unwrap()
+            );
+        }
+        let final_state = original
+            .intraday_checkpoint(timeline.last().unwrap().decision_at_ns)
+            .unwrap();
+        let wire = serde_json::to_value(final_state).unwrap();
+        assert_eq!(
+            wire["instruments"][0]["published"]["values"]["session_volume"]["raw"],
+            json!(31_000)
+        );
+    }
+}
+
+#[test]
+fn intraday_checkpoint_stages_whole_batch_and_refuses_corrupt_or_overwriting_restore() {
+    use derived::IntradayDerivationCheckpoint;
+    let world = session_world();
+    let mut original = world.derivation(0);
+    for id in [FLOW, OTHER] {
+        original
+            .on_view(
+                &printed(&print(id, kst(SESSION, 9, 0), 50_000, 10_000)),
+                &world.bars,
+            )
+            .unwrap();
+        original
+            .on_view(
+                &printed(&print(id, kst(SESSION, 9, 1), 50_000, 20_000)),
+                &world.bars,
+            )
+            .unwrap();
+    }
+    let capture = kst(SESSION, 9, 15);
+    original
+        .on_view(&view(MarketId::Kr, OTHER, capture, vec![]), &world.bars)
+        .unwrap();
+    let saved = original.intraday_checkpoint(capture).unwrap();
+    let wire = serde_json::to_value(&saved).unwrap();
+    let mut recipient = world.derivation(0);
+    let empty = recipient.intraday_checkpoint(capture).unwrap();
+    for (path, replacement) in [
+        ("/schema", json!("intraday_derivation.v9")),
+        ("/configuration_hash", json!("not-the-config")),
+        ("/tape_from_ns", json!(1)),
+        ("/captured_at_ns", json!(capture + NS)),
+        ("/instruments/1/last_print/0", json!(0)),
+        ("/instruments/1/track/base_worst", json!("STALE")),
+        ("/instruments/1/track/base_available", json!(null)),
+        (
+            "/instruments/1/track/tail/provenance/ingested_at_ns",
+            json!(capture + NS),
+        ),
+        (
+            "/instruments/1/track/tail/provenance/session_truncated",
+            json!(true),
+        ),
+        ("/instruments/1/track/tail_hours/regular_open", json!(541)),
+        ("/instruments/1/published_hours/regular_open", json!(541)),
+        ("/instruments/1/track/tail", json!(null)),
+        ("/instruments/1/published/route", json!("wrong-route")),
+        (
+            "/instruments/1/published/values/session_volume/raw",
+            json!(-1),
+        ),
+        (
+            "/instruments/1/published/values/turnover_floor/raw",
+            json!(1),
+        ),
+        (
+            "/instruments/1/published/codes/rvol_band",
+            json!("CONFIRMED"),
+        ),
+        ("/boundaries/0/boundary_ns", json!(capture + NS)),
+    ] {
+        let mut changed = wire.clone();
+        *changed.pointer_mut(path).unwrap() = replacement;
+        let decoded: IntradayDerivationCheckpoint = serde_json::from_value(changed).unwrap();
+        assert!(
+            recipient
+                .restore_intraday_checkpoint(&decoded, capture)
+                .is_err(),
+            "accepted {path}"
+        );
+        assert_eq!(
+            recipient.intraday_checkpoint(capture).unwrap(),
+            empty,
+            "partial mutation on {path}"
+        );
+    }
+    for key in ["instruments", "boundaries"] {
+        let mut changed = wire.clone();
+        let rows = changed[key].as_array_mut().unwrap();
+        rows.push(rows[0].clone());
+        let decoded: IntradayDerivationCheckpoint = serde_json::from_value(changed).unwrap();
+        assert!(
+            recipient
+                .restore_intraday_checkpoint(&decoded, capture)
+                .is_err()
+        );
+        assert_eq!(recipient.intraday_checkpoint(capture).unwrap(), empty);
+    }
+    let mut wrong_config = world.derivation(1);
+    assert!(
+        wrong_config
+            .restore_intraday_checkpoint(&saved, capture)
+            .is_err()
+    );
+    recipient
+        .restore_intraday_checkpoint(&saved, capture)
+        .unwrap();
+    assert_eq!(recipient.intraday_checkpoint(capture).unwrap(), saved);
+    assert!(
+        recipient
+            .restore_intraday_checkpoint(&saved, capture)
+            .is_err()
+    );
+    assert_eq!(recipient.intraday_checkpoint(capture).unwrap(), saved);
+}
+
 // ── time and calendar ───────────────────────────────────────────────────────
 
 fn date(text: &str) -> NaiveDate {
@@ -233,6 +510,7 @@ fn document(routes: &[(&str, &str, &str)]) -> BootDocument {
     let profile = json!({"provider": rows});
     let calendar = CalendarInput {
         kr: KrCalendarInput {
+            session_hours: Default::default(),
             revision: "kr-derive-fixture-v1".into(),
             start: date(KR_FIRST),
             end: date(KR_LAST),
@@ -687,7 +965,7 @@ fn rectangle_world() -> (World, Vec<Row>) {
 
 /// The daily features are the kernels over the store's `D1` lane at the
 /// latest completed day, clocked at that day and ingested at the view; a
-/// correction of the day republishes only what changed, as its next
+/// correction of the day also republishes changed input lineage, as its next
 /// revision; the same day again publishes nothing; a view earlier than the
 /// day's ingest derives nothing daily.
 #[test]
@@ -749,7 +1027,8 @@ fn daily_features_are_the_kernels_over_the_store_lane() {
         .expect("derived");
     assert!(again.is_empty(), "{again:?}");
 
-    // The night's correction: only the volume moved.
+    // Only the volume number moved, but the whole daily fact has a new
+    // revision. Every consumer of that fact retains the corrected input id.
     let night = kst(BREAKOUT_DAY, 22, 0);
     world.until(night);
     let corrected = derivation
@@ -760,19 +1039,109 @@ fn daily_features_are_the_kernels_over_the_store_lane() {
             .iter()
             .map(|fact| fact.route.as_str())
             .collect::<Vec<_>>(),
-        ["kr-avgvol"]
+        ["kr-atr", "kr-avgvol", "kr-breakout", "kr-zones"]
     );
-    assert_eq!(corrected[0].revision, 1);
+    for updated in &corrected {
+        let first = one(&out, &updated.route);
+        assert_eq!(updated.revision, 1);
+        assert_eq!(updated.quality, first.quality);
+        assert_eq!(updated.flags, first.flags);
+        assert_ne!(
+            updated.codes[derived::BAR_INPUT_DIGEST],
+            first.codes[derived::BAR_INPUT_DIGEST]
+        );
+        let mut expected_codes = first.codes.clone();
+        expected_codes.insert(
+            derived::BAR_INPUT_DIGEST.into(),
+            updated.codes[derived::BAR_INPUT_DIGEST].clone(),
+        );
+        assert_eq!(updated.codes, expected_codes);
+        if updated.route != "kr-avgvol" {
+            assert_eq!(
+                updated.values, first.values,
+                "input lineage changes independently of numbers"
+            );
+        }
+    }
+    let average = one(&corrected, "kr-avgvol");
     assert_eq!(
-        corrected[0].values[derived::AVG_VOLUME_20_KEY],
+        average.values[derived::AVG_VOLUME_20_KEY],
         fixed(165_500, 0)
     );
-    assert_eq!(corrected[0].available_at_ns, kst(BREAKOUT_DAY, 21, 0));
+    assert_eq!(average.available_at_ns, kst(BREAKOUT_DAY, 21, 0));
 }
 
-/// A daily fact takes its day's bar's quality — a DEGRADED day (KRX: traded
-/// value missing) degrades what is derived from it, and the zones of the
-/// hours after it — and a HEALTHY day restores it.
+/// Correcting an older input must update the mean even when the latest D1
+/// interval/revision did not change. Its availability is the correction's.
+#[test]
+fn an_older_daily_correction_invalidates_the_dependency_window() {
+    let days = days_ending(HISTORY_END, 25);
+    let mut world = World::new(&rows(FLOW, &days, &flat(25)));
+    let evening = kst(HISTORY_END, 20, 0);
+    world.until(evening);
+    let mut derivation = world.derivation(0);
+    let first = derivation
+        .on_view(&view(MarketId::Kr, FLOW, evening, vec![]), &world.bars)
+        .expect("derived");
+    assert_eq!(
+        one(&first, "kr-avgvol").values[derived::AVG_VOLUME_20_KEY],
+        fixed(1_000_000, 0)
+    );
+    let tail = world
+        .bars
+        .latest_completed(FLOW, Timeframe::D1)
+        .expect("tail")
+        .provenance;
+    let capability = CapabilityId("OHLCV.D1".into());
+    let mut correction = stock_host::composition::lake_daily::daily_fact(
+        &rows(FLOW, &days, &flat(25))[10],
+        world.bars.calendar(MarketId::Kr).expect("calendar"),
+        "kr-d1",
+        provider(KRX),
+        evening + MINUTE,
+    )
+    .expect("fact");
+    correction
+        .values
+        .insert("volume".into(), fixed(3_000_000, 0));
+    correction.revision = 1;
+    correction.available_at_ns = evening + MINUTE;
+    world
+        .bars
+        .admit(&capability, &correction, evening + MINUTE)
+        .expect("admit");
+    assert_eq!(
+        world
+            .bars
+            .latest_completed(FLOW, Timeframe::D1)
+            .expect("tail")
+            .provenance,
+        tail
+    );
+    let corrected = derivation
+        .on_view(
+            &view(MarketId::Kr, FLOW, evening + MINUTE, vec![]),
+            &world.bars,
+        )
+        .expect("derived correction");
+    let average = one(&corrected, "kr-avgvol");
+    assert_eq!(
+        average.values[derived::AVG_VOLUME_20_KEY],
+        fixed(1_100_000, 0)
+    );
+    assert_eq!(average.revision, 1);
+    assert_eq!(average.available_at_ns, evening + MINUTE);
+    let no_change = derivation
+        .on_view(
+            &view(MarketId::Kr, FLOW, evening + 2 * MINUTE, vec![]),
+            &world.bars,
+        )
+        .expect("same inputs");
+    assert!(no_change.is_empty());
+}
+
+/// A healthy tail cannot restore an input still used by the calculation.
+/// A verified higher-revision correction of that input can restore quality.
 #[test]
 fn a_degraded_day_degrades_what_is_derived_from_it() {
     let days = days_ending(HISTORY_END, 21);
@@ -816,9 +1185,200 @@ fn a_degraded_day_degrades_what_is_derived_from_it() {
     let out = derivation
         .on_view(&view(MarketId::Kr, FLOW, healthy_day, vec![]), &world.bars)
         .expect("derived");
+    assert_eq!(qualities(&out).len(), 3);
     assert!(
-        out.iter().all(|fact| fact.quality == Quality::Healthy),
+        out.iter().all(|fact| fact.quality == Quality::Degraded),
         "{out:?}"
+    );
+
+    let corrected_at = healthy_day + MINUTE;
+    rows[19].quality = "HEALTHY".to_string();
+    let mut corrected = stock_host::composition::lake_daily::daily_fact(
+        &rows[19],
+        world.bars.calendar(MarketId::Kr).expect("calendar"),
+        "kr-d1",
+        provider(KRX),
+        corrected_at,
+    )
+    .expect("fact");
+    corrected.revision = 1;
+    corrected.available_at_ns = corrected_at;
+    world
+        .bars
+        .admit(&CapabilityId("OHLCV.D1".into()), &corrected, corrected_at)
+        .expect("quality correction");
+    let restored = derivation
+        .on_view(&view(MarketId::Kr, FLOW, corrected_at, vec![]), &world.bars)
+        .expect("corrected inputs");
+    assert_eq!(restored.len(), 3);
+    assert!(
+        restored.iter().all(|fact| fact.quality == Quality::Healthy),
+        "{restored:?}"
+    );
+    assert!(restored.iter().all(|fact| fact.revision == 1));
+}
+
+/// The mean drops a degraded input after twenty bars. The recursive Wilder
+/// ATR retains the seed history, and the zones inherit that dependency.
+#[test]
+fn volume_quality_recovers_when_the_bad_input_leaves_its_window() {
+    let days = days_ending(HISTORY_END, 41);
+    let mut rows = rows(FLOW, &days, &flat(41));
+    rows[19].quality = "DEGRADED".into();
+    let mut world = World::new(&rows);
+    let mut derivation = world.derivation(0);
+    for (day, expected) in [(38, Quality::Degraded), (39, Quality::Healthy)] {
+        let at_ns = at(days[day], 20, 0, KST);
+        world.until(at_ns);
+        let out = derivation
+            .on_view(&view(MarketId::Kr, FLOW, at_ns, vec![]), &world.bars)
+            .expect("derived");
+        assert_eq!(one(&out, "kr-avgvol").quality, expected);
+        assert_eq!(one(&out, "kr-atr").quality, Quality::Degraded);
+        assert_eq!(one(&out, "kr-zones").quality, Quality::Degraded);
+    }
+}
+
+/// A late correction outside the mean's twenty days must not become its
+/// availability or quality. It remains an input to the recursive ATR.
+#[test]
+fn volume_metadata_excludes_an_old_correction_outside_its_window() {
+    let days = days_ending(HISTORY_END, 25);
+    let rows = rows(FLOW, &days, &flat(25));
+    let mut world = World::new(&rows);
+    let evening = kst(HISTORY_END, 20, 0);
+    world.until(evening);
+    let corrected_at = evening + MINUTE;
+    let mut corrected = stock_host::composition::lake_daily::daily_fact(
+        &rows[0],
+        world.bars.calendar(MarketId::Kr).expect("calendar"),
+        "kr-d1",
+        provider(KRX),
+        corrected_at,
+    )
+    .expect("fact");
+    corrected.revision = 1;
+    corrected.quality = Quality::Degraded;
+    corrected.available_at_ns = corrected_at;
+    world
+        .bars
+        .admit(&CapabilityId("OHLCV.D1".into()), &corrected, corrected_at)
+        .expect("correction");
+    let mut derivation = world.derivation(0);
+    let out = derivation
+        .on_view(&view(MarketId::Kr, FLOW, corrected_at, vec![]), &world.bars)
+        .expect("derived");
+    let mean = one(&out, "kr-avgvol");
+    assert_eq!(mean.quality, Quality::Healthy);
+    assert_eq!(mean.available_at_ns, kst(HISTORY_END, 16, 5));
+    let atr = one(&out, "kr-atr");
+    assert_eq!(atr.quality, Quality::Degraded);
+    assert_eq!(atr.available_at_ns, corrected_at);
+}
+
+/// A used input revision is new knowledge even when its values and every
+/// statistic are identical. Retransmissions and unused-window corrections
+/// produce no additional mean revision; the recursive ATR retains its seed.
+#[test]
+fn an_unchanged_statistic_keeps_its_corrected_input_lineage() {
+    let days = days_ending(HISTORY_END, 25);
+    let rows = rows(FLOW, &days, &flat(25));
+    let mut world = World::new(&rows);
+    let evening = kst(HISTORY_END, 20, 0);
+    world.until(evening);
+    let mut derivation = world.derivation(0);
+    let first = derivation
+        .on_view(&view(MarketId::Kr, FLOW, evening, vec![]), &world.bars)
+        .unwrap();
+    let capability = CapabilityId("OHLCV.D1".into());
+    let known = evening + MINUTE;
+    let mut corrected = stock_host::composition::lake_daily::daily_fact(
+        &rows[10],
+        world.bars.calendar(MarketId::Kr).unwrap(),
+        "kr-d1",
+        provider(KRX),
+        known,
+    )
+    .unwrap();
+    corrected.revision = 1;
+    corrected.available_at_ns = known;
+    world.bars.admit(&capability, &corrected, known).unwrap();
+    assert!(
+        derivation
+            .on_view(&view(MarketId::Kr, FLOW, known - NS, vec![]), &world.bars)
+            .unwrap()
+            .is_empty(),
+        "future input identity is not published"
+    );
+    let revised = derivation
+        .on_view(&view(MarketId::Kr, FLOW, known, vec![]), &world.bars)
+        .unwrap();
+    for route in ["kr-atr", "kr-avgvol"] {
+        let before = one(&first, route);
+        let after = one(&revised, route);
+        assert_eq!(after.values, before.values);
+        assert_eq!(after.quality, before.quality);
+        assert_eq!(after.occurred_at_ns, before.occurred_at_ns);
+        assert_eq!(after.available_at_ns, known);
+        assert_eq!(after.revision, before.revision + 1);
+        assert_ne!(
+            after.codes[derived::BAR_INPUT_DIGEST],
+            before.codes[derived::BAR_INPUT_DIGEST]
+        );
+        assert_eq!(
+            after.codes[derived::BAR_INPUT_VERSION],
+            derived::BAR_READ_SET_V1
+        );
+        assert_eq!(after.codes[derived::BAR_INPUT_DIGEST].len(), 64);
+        assert!(
+            after.codes[derived::BAR_INPUT_DIGEST]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        );
+    }
+    corrected.ingested_at_ns = known + MINUTE;
+    assert_eq!(
+        world
+            .bars
+            .admit(&capability, &corrected, corrected.ingested_at_ns)
+            .unwrap(),
+        stock_host::composition::Admitted::Duplicate
+    );
+    assert!(
+        derivation
+            .on_view(
+                &view(MarketId::Kr, FLOW, known + MINUTE, vec![]),
+                &world.bars
+            )
+            .unwrap()
+            .is_empty()
+    );
+
+    let later = known + 2 * MINUTE;
+    let mut outside = stock_host::composition::lake_daily::daily_fact(
+        &rows[0],
+        world.bars.calendar(MarketId::Kr).unwrap(),
+        "kr-d1",
+        provider(KRX),
+        later,
+    )
+    .unwrap();
+    outside.revision = 1;
+    outside.available_at_ns = later;
+    world.bars.admit(&capability, &outside, later).unwrap();
+    let out = derivation
+        .on_view(&view(MarketId::Kr, FLOW, later, vec![]), &world.bars)
+        .unwrap();
+    assert!(
+        on(&out, "kr-avgvol").is_empty(),
+        "an unused row does not revise the mean's lineage"
+    );
+    let atr = one(&out, "kr-atr");
+    assert_eq!(atr.values, one(&revised, "kr-atr").values);
+    assert_eq!(atr.revision, 2);
+    assert_ne!(
+        atr.codes[derived::BAR_INPUT_DIGEST],
+        one(&revised, "kr-atr").codes[derived::BAR_INPUT_DIGEST]
     );
 }
 
@@ -860,6 +1420,8 @@ fn a_breakout_stays_live_for_five_trading_days_and_then_reads_false() {
                     derived::DETECTED_AT_NS,
                     derived::BREAKOUT_DETECTOR,
                     derived::BREAKOUT_DETECTED,
+                    derived::BAR_INPUT_DIGEST,
+                    derived::BAR_INPUT_VERSION,
                 ]),
                 "{day}"
             );
@@ -874,7 +1436,11 @@ fn a_breakout_stays_live_for_five_trading_days_and_then_reads_false() {
         } else {
             assert_eq!(
                 keys(breakout),
-                BTreeSet::from([derived::BREAKOUT_DETECTED]),
+                BTreeSet::from([
+                    derived::BREAKOUT_DETECTED,
+                    derived::BAR_INPUT_DIGEST,
+                    derived::BAR_INPUT_VERSION
+                ]),
                 "{day}"
             );
             assert!(!breakout.flags[derived::BREAKOUT_DETECTED]);
@@ -935,6 +1501,8 @@ fn the_52_week_detector_waits_for_its_252_bars() {
             derived::DETECTED_AT_NS,
             derived::BREAKOUT_DETECTOR,
             derived::BREAKOUT_DETECTED,
+            derived::BAR_INPUT_DIGEST,
+            derived::BAR_INPUT_VERSION,
         ]),
         "no base: the 52-week detector stamps none"
     );
@@ -945,7 +1513,14 @@ fn the_52_week_detector_waits_for_its_252_bars() {
         .on_view(&view(MarketId::Kr, MOM_SHORT, evening, vec![]), &world.bars)
         .expect("derived");
     let breakout = one(&out, "kr-breakout");
-    assert_eq!(keys(breakout), BTreeSet::from([derived::BREAKOUT_DETECTED]));
+    assert_eq!(
+        keys(breakout),
+        BTreeSet::from([
+            derived::BREAKOUT_DETECTED,
+            derived::BAR_INPUT_DIGEST,
+            derived::BAR_INPUT_VERSION
+        ])
+    );
     assert!(!breakout.flags[derived::BREAKOUT_DETECTED]);
 }
 
@@ -1093,6 +1668,50 @@ fn zones_are_the_nearest_support_below_the_close_and_follow_each_hour() {
     assert_eq!(zones.values[derived::ZONE_LO], zone.lo);
     assert_eq!(zones.values[derived::ZONE_HI], zone.hi);
 
+    // A corrected H1 revision with unchanged prices still changes the
+    // re-anchor's actual input identity; it keeps the daily/prior-week seed.
+    let mut corrected_hour = hour_bar(RECT, hour_end, 9_950);
+    corrected_hour.revision = 1;
+    corrected_hour.available_at_ns = hour_end + MINUTE;
+    corrected_hour.ingested_at_ns = corrected_hour.available_at_ns;
+    let updated = derivation
+        .on_view(
+            &view(
+                MarketId::Kr,
+                RECT,
+                corrected_hour.ingested_at_ns,
+                vec![corrected_hour.clone()],
+            ),
+            &world.bars,
+        )
+        .expect("H1 input correction");
+    let corrected_zone = one(&updated, "kr-zones");
+    assert_eq!(corrected_zone.values, zones.values);
+    assert_eq!(corrected_zone.quality, zones.quality);
+    assert_eq!(corrected_zone.revision, zones.revision + 1);
+    assert_eq!(
+        corrected_zone.available_at_ns,
+        corrected_hour.available_at_ns
+    );
+    assert_ne!(
+        corrected_zone.codes[derived::BAR_INPUT_DIGEST],
+        zones.codes[derived::BAR_INPUT_DIGEST]
+    );
+    assert!(
+        derivation
+            .on_view(
+                &view(
+                    MarketId::Kr,
+                    RECT,
+                    corrected_hour.ingested_at_ns + NS,
+                    vec![corrected_hour]
+                ),
+                &world.bars,
+            )
+            .unwrap()
+            .is_empty()
+    );
+
     // An hour closing under every level: the anchor alone.
     let low_end = kst(AFTER_DAYS[0], 11, 0);
     let out = derivation
@@ -1108,7 +1727,14 @@ fn zones_are_the_nearest_support_below_the_close_and_follow_each_hour() {
         .expect("derived");
     assert_eq!(zone_at(fixed(1_000, 0)), None);
     let zones = one(&out, "kr-zones");
-    assert_eq!(keys(zones), BTreeSet::from([derived::ZONE_ANCHOR]));
+    assert_eq!(
+        keys(zones),
+        BTreeSet::from([
+            derived::ZONE_ANCHOR,
+            derived::BAR_INPUT_DIGEST,
+            derived::BAR_INPUT_VERSION
+        ])
+    );
     assert_eq!(zones.values[derived::ZONE_ANCHOR], fixed(1_000, 0));
 }
 
@@ -1199,6 +1825,84 @@ fn zones_read_the_weeks_before_the_days_own() {
 }
 
 // ── session activity ────────────────────────────────────────────────────────
+
+/// Weekly input quality reaches both daily zones and the next H1 anchor.
+/// A not-yet-delivered correction to an excluded current week is irrelevant;
+/// a correction to a prior week delays only the weekly-dependent zones.
+#[test]
+fn zones_carry_prior_week_quality_without_reading_the_current_week() {
+    let mut series = weekly_wave();
+    series.extend(flat(5));
+    let days = days_ending("2025-05-30", series.len());
+    for (bad, expected) in [(0, Quality::Degraded), (20, Quality::Healthy)] {
+        let mut world = World::new(&rows(WAVE, &days, &series));
+        let evening = kst("2025-05-30", 20, 0);
+        world.until(evening);
+        assert_eq!(world.bars.completed_len(WAVE, Timeframe::W1), 21);
+        let held = world
+            .bars
+            .completed(WAVE, Timeframe::W1)
+            .nth(bad)
+            .expect("week");
+        let known = evening + MINUTE;
+        let correction = NormalizedFact {
+            provider: provider(KRX),
+            route: "kr-w1".into(),
+            instrument: WAVE.into(),
+            market: MarketId::Kr,
+            occurred_at_ns: held.provenance.occurred_at_ns,
+            available_at_ns: known,
+            ingested_at_ns: known,
+            revision: held.provenance.revision + 1,
+            quality: Quality::Degraded,
+            values: BTreeMap::from([
+                ("open".into(), held.bar.open()),
+                ("high".into(), held.bar.high()),
+                ("low".into(), held.bar.low()),
+                ("close".into(), held.bar.close()),
+                ("volume".into(), fixed(held.bar.volume(), 0)),
+            ]),
+            codes: BTreeMap::new(),
+            flags: BTreeMap::new(),
+        };
+        world
+            .bars
+            .admit(&CapabilityId("OHLCV.W1".into()), &correction, known)
+            .expect("weekly correction");
+        let mut derivation = world.derivation(0);
+        let first = derivation
+            .on_view(&view(MarketId::Kr, WAVE, evening, vec![]), &world.bars)
+            .expect("before correction delivery");
+        assert_eq!(one(&first, "kr-atr").quality, Quality::Healthy);
+        assert_eq!(one(&first, "kr-avgvol").quality, Quality::Healthy);
+        if bad == 0 {
+            assert!(first.iter().all(|fact| fact.route != "kr-zones"));
+            let known_facts = derivation
+                .on_view(&view(MarketId::Kr, WAVE, known, vec![]), &world.bars)
+                .expect("prior week becomes knowable");
+            assert_eq!(known_facts.len(), 1);
+            assert_eq!(one(&known_facts, "kr-zones").quality, expected);
+            assert_eq!(one(&known_facts, "kr-zones").available_at_ns, known);
+        } else {
+            let zones = one(&first, "kr-zones");
+            assert_eq!(zones.quality, expected);
+            assert_eq!(zones.available_at_ns, kst("2025-05-30", 16, 5));
+        }
+        let hour_end = kst("2025-06-02", 10, 0);
+        let anchored = derivation
+            .on_view(
+                &view(
+                    MarketId::Kr,
+                    WAVE,
+                    hour_end + NS,
+                    vec![hour_bar(WAVE, hour_end, 50_000)],
+                ),
+                &world.bars,
+            )
+            .expect("hourly anchor");
+        assert_eq!(one(&anchored, "kr-zones").quality, expected);
+    }
+}
 
 /// The session-activity world: 25 flat days for two instruments, 19 and 20
 /// for two more, warmed through the Friday before the session.
@@ -1676,6 +2380,42 @@ fn session_quality_marks_what_the_sums_miss() {
             activity.values.get(derived::SESSION_TURNOVER).copied(),
             turnover
         );
+    }
+}
+
+/// RVOL reads the twenty previous daily volumes, not only today's healthy
+/// prints. The daily mean at yesterday's close and the current-session
+/// denominator use different windows once today's close is in the store.
+#[test]
+fn session_activity_carries_the_quality_of_its_previous_twenty_days() {
+    let days = days_ending(SESSION, 25);
+    let mut rows = rows(FLOW, &days, &flat(25));
+    for (bad, expected) in [
+        (4, Quality::Degraded),
+        (3, Quality::Healthy),
+        (24, Quality::Healthy),
+    ] {
+        rows.iter_mut()
+            .for_each(|row| row.quality = "HEALTHY".into());
+        rows[bad].quality = "DEGRADED".into();
+        let mut world = World::new(&rows);
+        // Prime the store including today's complete bar; the decision is
+        // after its ingest, but the activity still describes the opening print.
+        let after_close = kst(SESSION, 20, 0);
+        world.until(after_close);
+        let mut derivation = world.derivation(0);
+        let first = print(FLOW, kst(SESSION, 9, 0), 50_000, 10_000);
+        let mut print_view = printed(&first);
+        print_view.decision_at_ns = after_close;
+        let out = derivation
+            .on_view(&print_view, &world.bars)
+            .expect("derived");
+        let activity = out
+            .iter()
+            .find(|fact| fact.route == "kr-session" && fact.occurred_at_ns == first.occurred_at_ns)
+            .expect("activity");
+        assert_eq!(activity.quality, expected, "bad row {bad}");
+        assert_eq!(activity.values[derived::TICK_RVOL], fixed(2_000, 4));
     }
 }
 

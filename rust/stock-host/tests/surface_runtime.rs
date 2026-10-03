@@ -575,6 +575,7 @@ fn fixture() -> Fixture {
         tick_seq: 0,
         issued_seq: seq,
         journal: vec![json!({"tick": 1, "source": "fixture"})],
+        truth_checkpoint: None, // Explicit display fixture without a common-truth feed delta.
         candidates,
         families: vec![
             family("KR:005930", Family::F02BreakoutContinuation, t0 + HOUR),
@@ -789,11 +790,11 @@ fn golden_runner_models_for_both_markets() {
         assert_eq!(data["runtime_source"]["kind"], "RUNTIME");
         assert_eq!(
             data["runtime_source"]["deployments"][0]["runtime"]["generation"],
-            10
+            stock_domain::sqlite::RUNTIME_SCHEMA_VERSION
         );
         assert_eq!(
             data["runtime_source"]["deployments"][0]["execution"]["generation"],
-            5
+            stock_domain::sqlite::EXECUTION_SCHEMA_VERSION
         );
         assert!(data["runtime_source"]["as_of"].is_string());
         assert_eq!(data["account"]["account_id"], account);
@@ -853,7 +854,10 @@ fn golden_runner_models_for_both_markets() {
         // The funnel: stage names in order, each with its basis; a later
         // stage never counts more open candidates than an earlier one.
         let stages = data["funnel"]["stages"].as_array().unwrap();
-        let names: Vec<&str> = stages.iter().map(|s| s["stage"].as_str().unwrap()).collect();
+        let names: Vec<&str> = stages
+            .iter()
+            .map(|s| s["stage"].as_str().unwrap())
+            .collect();
         assert_eq!(
             names,
             [
@@ -866,7 +870,10 @@ fn golden_runner_models_for_both_markets() {
                 "FILLS_TODAY"
             ]
         );
-        let open: Vec<i64> = stages[..4].iter().map(|s| s["count"].as_i64().unwrap()).collect();
+        let open: Vec<i64> = stages[..4]
+            .iter()
+            .map(|s| s["count"].as_i64().unwrap())
+            .collect();
         assert!(open.windows(2).all(|w| w[0] >= w[1]), "{open:?}");
         assert_eq!(stages[0]["basis"], "OPEN_NOW");
         assert_eq!(stages[6]["basis"], "TODAY");

@@ -220,6 +220,7 @@ fn piotroski_matches_python() {
                 current_ratio: p["current_ratio"].as_f64(),
                 capital_stock: p["capital_stock"].as_f64(),
                 gross_margin: p["gross_margin"].as_f64(),
+                reported_flows: None,
                 sales: p["sales"].as_f64(),
                 total_assets: p["total_assets"].as_f64(),
                 source_revision: p["source_revision"]

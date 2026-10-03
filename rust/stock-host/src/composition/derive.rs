@@ -35,13 +35,15 @@
 //!
 //! ## Daily facts
 //!
-//! The trigger is the store's latest completed `D1` bar of the instrument —
+//! The trigger is a change to the instrument's admitted `D1`/`W1` history,
+//! including a correction to an older bar while the latest bar stays unchanged —
 //! whatever view carries the instrument, so a history the store took from a
 //! backfill is derived at the first view after a boot (the runner decides on
 //! it at its first deciding tick, `runner.rs` "Boot" step 6, and common truth
 //! serves it from that first fact on), and a daily fact is
-//! computed from the store alone. A view whose instant is earlier than that
-//! bar's ingest (a store warmed past the view) derives nothing daily.
+//! computed from the store alone. A view before any dependency's ingest (a
+//! store warmed past the view) derives nothing daily. Availability is the
+//! maximum of the input clocks, including older corrections.
 //!
 //! * **Breakout.** At each completed day `D` both v1 detectors
 //!   (`D1_BREAKOUT_DETECTORS_V1`: `breakout::momentum_52w`, `breakout::rectangle`)
@@ -70,8 +72,11 @@
 //!   an absent zone reads as missing, never as the previous one. `zone_role`
 //!   is the kernel's own role label, verbatim.
 //!
-//! A daily fact takes its day's bar's quality; the zones of an hour, the worse
-//! of the hour's and the day's.
+//! Quality follows the actual calculation window: Wilder ATR (and structure
+//! that depends on it) retains the whole daily seed/history; mean volume uses
+//! its trailing 20 bars. Zones also carry the completed weeks they read, and
+//! an hourly re-anchor combines that quality with the hour's. A new healthy
+//! tail does not erase a degraded input still used by the calculation.
 //!
 //! ## Session activity
 //!
@@ -121,6 +126,8 @@
 //!   bars hold it: without it the totals claim a session they miss bars of
 //!   (2026-09-29: every KR instrument's first two minutes, the 09:00 minute
 //!   among them).
+//!   The RVOL fact also carries the worst quality of its 20-day baseline;
+//!   healthy prints cannot repair a degraded denominator.
 //! * Sessions are the boot calendar's, in the market's own zone (KR
 //!   `Asia/Seoul`, US `America/New_York` with its daylight saving): nothing
 //!   here states an offset.
@@ -133,7 +140,11 @@
 //! see; `ingested_at_ns` the view's instant, when the host produced it. The
 //! same instant measured again with another datum is the next revision; the
 //! same datum again, or an instant older than the one last published, is not
-//! published.
+//! published. Daily features/structure carry `bar_input_digest` and
+//! `bar_input_version`: a correction of a used whole fact changes this lineage
+//! even when the computed numbers are unchanged. A retransmission and a
+//! correction outside the selected window do not change it. Field-level
+//! lineage/quality and session-tape lineage remain separate contracts.
 //!
 //! # Refusals
 //!
@@ -177,6 +188,9 @@ use super::derive_acc::{
 };
 use super::{CompositionError, Result, RuntimeComposition, TruthView};
 
+mod intraday_checkpoint;
+pub use intraday_checkpoint::IntradayDerivationCheckpoint;
+
 // ── the published vocabulary ────────────────────────────────────────────────
 
 /// Daily ATR(14).
@@ -194,6 +208,12 @@ pub const SESSION_ACTIVITY: &str = "SESSION.ACTIVITY";
 /// `RuntimeComposition::with_derived_facts` (a subset of it, per market).
 pub const DERIVED_CAPABILITIES: [&str; 5] =
     [ATR_14, AVG_VOLUME_20, BREAKOUT, ZONES, SESSION_ACTIVITY];
+
+/// Identity of the actual admitted whole-bar input window, including revisions.
+pub const BAR_INPUT_DIGEST: &str = "bar_input_digest";
+/// Explicit digest framing version; not a provider/price-basis version.
+pub const BAR_INPUT_VERSION: &str = "bar_input_version";
+pub const BAR_READ_SET_V1: &str = "bar_read_set.v1";
 
 /// `FEATURE.atr_14`'s value key (the feature id).
 pub const ATR_14_KEY: &str = "atr_14";
@@ -375,9 +395,11 @@ impl Instrument {
 /// What one completed daily bar gave: the levels an `H1` bar re-anchors.
 #[derive(Clone, Copy, Debug)]
 struct Daily {
-    /// `(occurred, revision)` of the daily bar.
-    key: (i64, u32),
+    /// Dependency versions of the whole daily and weekly lanes, not just their tails.
+    key: (u64, u64),
     provenance: BarProvenance,
+    /// D1 and prior-W1 identities that produced the cached levels.
+    zone_inputs: [u8; 32],
     /// `ATR(14)` and the key levels built with it, when the lane had one.
     levels: Option<(AtrValue, KeyLevels)>,
 }
@@ -907,7 +929,7 @@ impl Derivation {
             return Ok(None);
         };
         let session_start = fraction.session_start_ns();
-        let Some((baseline, baseline_available)) =
+        let Some((baseline, baseline_available, baseline_quality)) =
             volume_baseline(bars, instrument, session_start, now)?
         else {
             return Ok(None);
@@ -933,6 +955,7 @@ impl Derivation {
                 None,
             )
         };
+        quality = worse_of(quality, baseline_quality);
         // Totals that miss bars: printed before the tape began, or unreadable.
         if session_start < self.tape_from_ns || track.hole == Some(session_start) {
             quality = worse_of(quality, Quality::Degraded);
@@ -986,8 +1009,11 @@ impl Derivation {
         let Some(latest) = bars.latest_completed(instrument, Timeframe::D1) else {
             return Ok(());
         };
-        let provenance = latest.provenance;
-        let key = (provenance.occurred_at_ns, provenance.revision);
+        let mut provenance = latest.provenance;
+        let key = (
+            bars.generation(instrument, Timeframe::D1),
+            bars.generation(instrument, Timeframe::W1),
+        );
         if state.daily.is_some_and(|daily| daily.key == key)
             || provenance.ingested_at_ns > view.decision_at_ns
         {
@@ -995,12 +1021,20 @@ impl Derivation {
         }
         let calendar = self.calendar(market)?;
         let lane = held_bars(bars, instrument, Timeframe::D1)?;
-        let clocks = (
-            provenance.occurred_at_ns,
-            provenance.available_at_ns,
-            view.decision_at_ns,
-        );
-        let quality = provenance.quality;
+        let inputs = bars
+            .input_window(instrument, Timeframe::D1, 0..lane.len())
+            .expect("the daily lane has a latest bar");
+        if inputs.ingested_at_ns > view.decision_at_ns {
+            return Ok(());
+        }
+        let available = inputs.available_at_ns;
+        let read_set = bars
+            .input_digest(instrument, Timeframe::D1, 0..lane.len())
+            .expect("the daily lane has a latest bar");
+        let mut zone_inputs = read_set;
+        let mut zones_available = available;
+        let clocks = (provenance.occurred_at_ns, available, view.decision_at_ns);
+        let quality = inputs.quality;
         let atr = wilder_atr(lane, ATR_PERIOD)?;
         if let Some(atr) = atr
             && let Some(fact) = self.fact(
@@ -1012,19 +1046,33 @@ impl Derivation {
                 Datum::default().value(ATR_14_KEY, fixed_from_stat(atr.stat())?),
             )
         {
-            publish(state, ATR_14, fact, out)?;
+            publish(state, ATR_14, with_bar_inputs(fact, read_set), out)?;
         }
-        if let Some(mean) = avg_volume(lane, VOLUME_WINDOW)?
-            && let Some(fact) = self.fact(
+        if let Some(mean) = avg_volume(lane, VOLUME_WINDOW)? {
+            let inputs = bars
+                .input_window(
+                    instrument,
+                    Timeframe::D1,
+                    lane.len() - VOLUME_WINDOW..lane.len(),
+                )
+                .expect("a warm volume mean has its input window");
+            if let Some(fact) = self.fact(
                 AVG_VOLUME_20,
                 instrument,
                 market,
-                clocks,
-                quality,
+                (clocks.0, inputs.available_at_ns, clocks.2),
+                inputs.quality,
                 Datum::default().value(AVG_VOLUME_20_KEY, fixed_from_stat(mean)?),
-            )
-        {
-            publish(state, AVG_VOLUME_20, fact, out)?;
+            ) {
+                let read_set = bars
+                    .input_digest(
+                        instrument,
+                        Timeframe::D1,
+                        lane.len() - VOLUME_WINDOW..lane.len(),
+                    )
+                    .expect("a warm volume mean has its input window");
+                publish(state, AVG_VOLUME_20, with_bar_inputs(fact, read_set), out)?;
+            }
         }
         let today = detections(lane)?;
         if self.route(market, BREAKOUT).is_some() && lane.len() >= BREAKOUT_WARMUP {
@@ -1043,10 +1091,11 @@ impl Derivation {
                 None => Datum::default().flag(BREAKOUT_DETECTED, false),
             };
             if let Some(fact) = self.fact(BREAKOUT, instrument, market, clocks, quality, datum) {
-                publish(state, BREAKOUT, fact, out)?;
+                publish(state, BREAKOUT, with_bar_inputs(fact, read_set), out)?;
             }
         }
         let mut levels = None;
+        let mut zones_quality = quality;
         if self.route(market, ZONES).is_some()
             && let Some(atr) = atr
         {
@@ -1058,6 +1107,19 @@ impl Derivation {
             .ok_or_else(|| contract("a completed daily bar lies in no week"))?;
             let weeks = held_bars(bars, instrument, Timeframe::W1)?;
             let before = weeks.partition_point(|bar| bar.ts_ns() < week.start_ns);
+            if let Some(inputs) = bars.input_window(instrument, Timeframe::W1, 0..before) {
+                if inputs.ingested_at_ns > view.decision_at_ns {
+                    // Daily-only facts above are knowable independently. Do
+                    // not cache these levels until their weekly inputs are.
+                    return Ok(());
+                }
+                zones_available = zones_available.max(inputs.available_at_ns);
+                zones_quality = worse_of(zones_quality, inputs.quality);
+            }
+            let weekly_inputs = bars
+                .input_digest(instrument, Timeframe::W1, 0..before)
+                .unwrap_or_else(|| super::identity::input_digest("W1", []));
+            zone_inputs = super::identity::input_digest("ZONES.D1.W1", [read_set, weekly_inputs]);
             let key_levels = build_key_levels(
                 &KeyLevelInputs {
                     d1: lane,
@@ -1073,16 +1135,20 @@ impl Derivation {
                 market,
                 (&key_levels, atr),
                 latest.bar.close(),
-                clocks,
-                quality,
+                (clocks.0, zones_available, clocks.2),
+                zones_quality,
             )? {
-                publish(state, ZONES, fact, out)?;
+                publish(state, ZONES, with_bar_inputs(fact, zone_inputs), out)?;
             }
             levels = Some((atr, key_levels));
         }
+        provenance.available_at_ns = zones_available;
+        provenance.quality = zones_quality;
+        state.last_hour = None;
         state.daily = Some(Daily {
             key,
             provenance,
+            zone_inputs,
             levels,
         });
         Ok(())
@@ -1132,6 +1198,7 @@ impl Derivation {
         state.last_hour = Some(key);
         let Some(Daily {
             provenance,
+            zone_inputs,
             levels: Some((atr, key_levels)),
             ..
         }) = state.daily
@@ -1171,7 +1238,11 @@ impl Derivation {
             clocks,
             quality,
         )? {
-            publish(state, ZONES, fact, out)?;
+            let read_set = super::identity::input_digest(
+                "ZONES.H1",
+                [zone_inputs, super::identity::fact_digest(hour)],
+            );
+            publish(state, ZONES, with_bar_inputs(fact, read_set), out)?;
         }
         Ok(())
     }
@@ -1258,8 +1329,8 @@ impl Derivation {
 /// doc, "Clocks and revisions"): `Some` with its revision when it is news.
 ///
 /// News is judged on the datum — values, codes, flags, quality — never on its
-/// clocks: the same datum measured again after an input's correction was
-/// knowable at its first publication already, which stands.
+/// receipt clock. Codes include the declared whole-bar input digest: new input
+/// knowledge survives an unchanged computed value without a revision per tick.
 pub(super) fn stamp(
     published: &BTreeMap<&'static str, NormalizedFact>,
     capability: &'static str,
@@ -1286,6 +1357,16 @@ pub(super) fn stamp(
             Ok(Some(fact))
         }
     }
+}
+
+/// Expose input lineage in the same fact and evidence that consumers already
+/// read. No sidecar, alternate score or reconstructed source version.
+pub(super) fn with_bar_inputs(mut fact: NormalizedFact, digest: [u8; 32]) -> NormalizedFact {
+    fact.codes
+        .insert(BAR_INPUT_DIGEST.into(), hex::encode(digest));
+    fact.codes
+        .insert(BAR_INPUT_VERSION.into(), BAR_READ_SET_V1.into());
+    fact
 }
 
 /// Stamps and records `fact`, and hands it out when it is news.
@@ -1319,34 +1400,33 @@ pub(crate) fn held_bars<'s>(
 
 /// The mean volume of the [`VOLUME_WINDOW`] completed daily bars before the
 /// session opening at `session_start_ns`, with the latest availability among
-/// them the store shows; `None` while fewer are held, or when the latest of
+/// them the store shows; `None` while fewer are held, or when any of
 /// them was ingested after `now` (a store warmed past the view).
 fn volume_baseline(
     bars: &BarStore,
     instrument: &str,
     session_start_ns: i64,
     now: i64,
-) -> Result<Option<(Fixed, Option<i64>)>> {
+) -> Result<Option<(Fixed, Option<i64>, Quality)>> {
     let lane = held_bars(bars, instrument, Timeframe::D1)?;
     let before = lane.partition_point(|bar| bar.ts_ns() < session_start_ns);
     if before < VOLUME_WINDOW {
         return Ok(None);
     }
-    // Only the lane's latest bar shows its provenance; when it closes the
-    // window it must be knowable now.
-    let mut available = None;
-    if before == lane.len()
-        && let Some(latest) = bars.latest_completed(instrument, Timeframe::D1)
-    {
-        if latest.provenance.ingested_at_ns > now {
-            return Ok(None);
-        }
-        available = Some(latest.provenance.available_at_ns);
+    let inputs = bars
+        .input_window(instrument, Timeframe::D1, before - VOLUME_WINDOW..before)
+        .expect("the baseline holds twenty previous daily bars");
+    if inputs.ingested_at_ns > now {
+        return Ok(None);
     }
     let Some(mean) = avg_volume(&lane[before - VOLUME_WINDOW..before], VOLUME_WINDOW)? else {
         return Ok(None);
     };
-    Ok(Some((fixed_from_stat(mean)?, available)))
+    Ok(Some((
+        fixed_from_stat(mean)?,
+        Some(inputs.available_at_ns),
+        inputs.quality,
+    )))
 }
 
 /// The breakout `STRUCTURE.BREAKOUT` publishes at a lane's latest completed

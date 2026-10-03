@@ -27,8 +27,9 @@
 //! benchmark's latest bar is not yet knowable at the view's instant (a store
 //! warmed past it), no new fact is published — the consumer's requirement has
 //! no state or an ageing one, and the scan's capability gate holds the package
-//! (`HOLD_NEW_ENTRY`). A fact takes the benchmark bar's quality, so a degraded
-//! or corrupt benchmark day is judged by the same gate.
+//! (`HOLD_NEW_ENTRY`). A fact takes the worst quality of the 200 input bars;
+//! a healthy tail cannot conceal a degraded earlier input. The bar store
+//! refuses corrupt bars instead of admitting them into the calculation.
 //!
 //! The fact is published **per consuming instrument** — the scan reads a
 //! view's own facts — on the market's `BENCHMARK.MA50_MA200` route, clocked at
@@ -71,7 +72,7 @@
 //!   `decision_date`; values `conditions_met`, `conditions_unknown`;
 //! * `hidden_gem_grade` (`A` | `B` | `C`) **only when every open condition
 //!   cannot change it**, the fact then `HEALTHY` or `DEGRADED` (the worst input
-//!   quality, the latest bar's included when ④ was decided). Otherwise the
+//!   quality, the 252-bar chart window's included when ④ was decided). Otherwise the
 //!   fact carries no grade and is `MISSING` — the capability gate blocks on
 //!   it, so yesterday's grade is never left standing while today's inputs
 //!   cannot decide one.
@@ -139,7 +140,7 @@ use stock_stream::facts::NormalizedFact;
 
 use super::acc_inputs::{AccInputBook, AccSnapshot};
 use super::bars::BarStore;
-use super::derive::{held_bars, stamp};
+use super::derive::{held_bars, stamp, with_bar_inputs};
 use super::{CompositionError, Result, TruthView};
 
 /// The §7-2 market-direction gate.
@@ -309,10 +310,11 @@ pub struct BenchmarkGate {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Reading {
-    /// `(occurred, revision)` of the benchmark bar read.
-    key: (i64, u32),
+    /// Latest event clock and dependency version of the benchmark lane.
+    key: (i64, u64),
     available_at_ns: i64,
     quality: Quality,
+    read_set: [u8; 32],
     /// `None` while the lane is short of [`SLOW_WINDOW`].
     direction: Option<MarketDirection>,
 }
@@ -388,18 +390,47 @@ impl BenchmarkGate {
             return Ok((Vec::new(), step));
         };
         let held = self.readings.get(market.code());
-        let reading = match bars.latest_completed(benchmark, Timeframe::D1) {
-            Some(latest)
-                if latest.provenance.ingested_at_ns <= view.decision_at_ns
+        let changed = bars
+            .latest_completed(benchmark, Timeframe::D1)
+            .filter(|latest| {
+                latest.provenance.ingested_at_ns <= view.decision_at_ns
                     && held.is_none_or(|held| {
-                        held.key != (latest.provenance.occurred_at_ns, latest.provenance.revision)
-                    }) =>
-            {
+                        held.key
+                            != (
+                                latest.provenance.occurred_at_ns,
+                                bars.generation(benchmark, Timeframe::D1),
+                            )
+                    })
+            })
+            .and_then(|latest| {
+                // Scan the 200 metadata rows only when benchmark history
+                // changed, never for every unchanged consumer/tape view.
+                let len = bars.completed_len(benchmark, Timeframe::D1);
+                bars.input_window(
+                    benchmark,
+                    Timeframe::D1,
+                    len.saturating_sub(SLOW_WINDOW)..len,
+                )
+                .filter(|inputs| inputs.ingested_at_ns <= view.decision_at_ns)
+                .map(|inputs| (latest, inputs))
+            });
+        let reading = match changed {
+            Some((latest, inputs)) => {
                 let lane = held_bars(bars, benchmark, Timeframe::D1)?;
                 let fresh = Reading {
-                    key: (latest.provenance.occurred_at_ns, latest.provenance.revision),
-                    available_at_ns: latest.provenance.available_at_ns,
-                    quality: latest.provenance.quality,
+                    key: (
+                        latest.provenance.occurred_at_ns,
+                        bars.generation(benchmark, Timeframe::D1),
+                    ),
+                    available_at_ns: inputs.available_at_ns,
+                    quality: inputs.quality,
+                    read_set: bars
+                        .input_digest(
+                            benchmark,
+                            Timeframe::D1,
+                            lane.len().saturating_sub(SLOW_WINDOW)..lane.len(),
+                        )
+                        .expect("a benchmark reading has a non-empty window"),
                     direction: market_direction(lane)?,
                 };
                 step.reading = Some((market.code(), fresh.clone()));
@@ -464,7 +495,11 @@ impl BenchmarkGate {
                 .get(instrument)
                 .map(|consumer| consumer.published.clone())
                 .unwrap_or_default();
-            let news = stamp(&published, BENCHMARK_GATE, fact)?;
+            let news = stamp(
+                &published,
+                BENCHMARK_GATE,
+                with_bar_inputs(fact, reading.read_set),
+            )?;
             if let Some(news) = &news {
                 out.push(news.clone());
             }
@@ -507,9 +542,8 @@ pub struct HiddenGemGrade {
 
 /// `(snapshot id, decision date)`.
 type GradeKey = (String, NaiveDate);
-/// A consumer's reading: the market's key and the `(occurred, revision)` of
-/// the latest daily bar its chart read.
-type ConsumerKey = (GradeKey, Option<(i64, u32)>);
+/// A consumer's reading: the market's key and the chart lane's dependency version.
+type ConsumerKey = (GradeKey, Option<u64>);
 
 #[derive(Clone, Debug)]
 struct GradeConsumer {
@@ -644,7 +678,31 @@ impl HiddenGemGrade {
             let mut news = Vec::new();
             let clocks = (snapshot, view.decision_at_ns, date);
             if let Some(route) = routes.grade {
-                let fact = grade_fact(clocks, &evaluation, bar_quality, instrument, market, route)?;
+                let chart_available = bars
+                    .input_clocks(instrument, Timeframe::D1, accumulate::chart::LOOKBACK)
+                    .filter(|(_, ingested)| *ingested <= view.decision_at_ns)
+                    .map_or(snapshot.produced_at_ns, |(available, _)| available);
+                let fact = grade_fact(
+                    (snapshot, view.decision_at_ns, date, chart_available),
+                    &evaluation,
+                    bar_quality,
+                    instrument,
+                    market,
+                    route,
+                )?;
+                let fact = if evaluation.chart.verdict != accumulate::Verdict::Unknown {
+                    let len = bars.completed_len(instrument, Timeframe::D1);
+                    let digest = bars
+                        .input_digest(
+                            instrument,
+                            Timeframe::D1,
+                            len.saturating_sub(accumulate::chart::LOOKBACK)..len,
+                        )
+                        .ok_or_else(|| contract("a decided chart has no input window"))?;
+                    with_bar_inputs(fact, digest)
+                } else {
+                    fact
+                };
                 if let Some(fact) = stamp(&published, HIDDEN_GEM_GRADE, fact)? {
                     out.push(fact.clone());
                     news.push((HIDDEN_GEM_GRADE, fact));
@@ -688,16 +746,15 @@ impl HiddenGemGrade {
     }
 }
 
-/// `(occurred, revision)` of the instrument's latest completed daily bar
-/// knowable at `now`.
-fn latest_bar_key(bars: &BarStore, instrument: &str, now: i64) -> Option<(i64, u32)> {
-    bars.latest_completed(instrument, Timeframe::D1)
-        .filter(|latest| latest.provenance.ingested_at_ns <= now)
-        .map(|latest| (latest.provenance.occurred_at_ns, latest.provenance.revision))
+/// Dependency version of the chart window knowable at `now`.
+fn latest_bar_key(bars: &BarStore, instrument: &str, now: i64) -> Option<u64> {
+    bars.input_clocks(instrument, Timeframe::D1, accumulate::chart::LOOKBACK)
+        .filter(|(_, ingested)| *ingested <= now)
+        .map(|_| bars.generation(instrument, Timeframe::D1))
 }
 
 /// ④ over the instrument's completed daily bars knowable at `now`, and the
-/// latest bar's quality. A store warmed past `now` (its latest bar not yet
+/// chart window's quality. A store warmed past `now` (its latest bar not yet
 /// knowable) or a bar of a quality no decision reads judges nothing.
 pub(crate) fn chart_of(
     bars: &BarStore,
@@ -714,13 +771,21 @@ pub(crate) fn chart_of(
     let Some(latest) = bars.latest_completed(instrument, Timeframe::D1) else {
         return Ok((unknown("완료 일봉 없음".to_string()), Quality::Missing));
     };
-    if latest.provenance.ingested_at_ns > now {
+    let len = bars.completed_len(instrument, Timeframe::D1);
+    let inputs = bars
+        .input_window(
+            instrument,
+            Timeframe::D1,
+            len.saturating_sub(accumulate::chart::LOOKBACK)..len,
+        )
+        .expect("a chart lane with a latest bar is non-empty");
+    if latest.provenance.ingested_at_ns > now || inputs.ingested_at_ns > now {
         return Ok((
-            unknown("최신 일봉이 이 시각엔 아직 알려지지 않음".to_string()),
+            unknown("차트 입력 일봉이 이 시각엔 아직 알려지지 않음".to_string()),
             Quality::Missing,
         ));
     }
-    let quality = latest.provenance.quality;
+    let quality = inputs.quality;
     if !matches!(quality, Quality::Healthy | Quality::Degraded) {
         return Ok((
             unknown(format!("최신 일봉 품질 {}", quality.code())),
@@ -733,7 +798,7 @@ pub(crate) fn chart_of(
 
 /// One instrument's grade fact (module doc).
 fn grade_fact(
-    (snapshot, now_ns, date): (&Arc<AccSnapshot>, i64, NaiveDate),
+    (snapshot, now_ns, date, chart_available): (&Arc<AccSnapshot>, i64, NaiveDate, i64),
     evaluation: &Evaluation,
     bar_quality: Quality,
     instrument: &str,
@@ -787,7 +852,7 @@ fn grade_fact(
         instrument: instrument.to_string(),
         market,
         occurred_at_ns: snapshot.as_of_ns,
-        available_at_ns: snapshot.produced_at_ns,
+        available_at_ns: snapshot.produced_at_ns.max(chart_available),
         ingested_at_ns: now_ns,
         revision: 0,
         quality,

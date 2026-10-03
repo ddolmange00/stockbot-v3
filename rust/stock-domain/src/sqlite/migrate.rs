@@ -480,7 +480,7 @@ ALTER TABLE runtime_heartbeat
     'STARTING', 'RECOVERING', 'READY', 'DEGRADED', 'DRAINING', 'STOPPED', 'UNKNOWN'));
 ";
 
-/// `runtime.sqlite` generation 1 → 10.
+/// `runtime.sqlite` generation 1 → 12.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
 /// registry tables and lived in a working tree only — `git` has generation 1
@@ -553,9 +553,19 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 10,
         steps: &[super::VALUATION_DDL, RUNTIME_HEARTBEAT_PHASE_9_TO_10],
     },
+    Migration {
+        from: 10,
+        to: 11,
+        steps: &[super::IPC_RETENTION_DDL],
+    },
+    Migration {
+        from: 11,
+        to: 12,
+        steps: &[super::TRUTH_CHECKPOINT_DDL],
+    },
 ];
 
-/// `execution.sqlite` generation 1 → 5.
+/// `execution.sqlite` generation 1 → 6.
 pub const EXECUTION_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 1,
@@ -581,6 +591,11 @@ pub const EXECUTION_MIGRATIONS: &[Migration] = &[
         from: 4,
         to: 5,
         steps: &[super::EXECD_EXECUTION_DDL],
+    },
+    Migration {
+        from: 5,
+        to: 6,
+        steps: &[super::IPC_RETENTION_DDL],
     },
 ];
 
