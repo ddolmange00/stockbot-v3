@@ -1,0 +1,3736 @@
+{
+ "bars_row": [
+  {
+   "instrument_id": "S0",
+   "market": "KR",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "71500",
+    "72000",
+    "71000",
+    "71500"
+   ],
+   "quality": "DEGRADED",
+   "revision": 0,
+   "row": [
+    "S0",
+    "KR",
+    1700000000000000000,
+    71500,
+    72000,
+    71000,
+    71500,
+    0,
+    1000,
+    123456789,
+    1800000000000000000,
+    "DEGRADED",
+    "kis_overseas_dailyprice",
+    0
+   ],
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000000,
+   "turnover": [
+    "int",
+    123456789
+   ],
+   "volume": 1000
+  },
+  {
+   "instrument_id": "S1",
+   "market": "US",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "71500.0",
+    "72000",
+    "71000",
+    "71500.00"
+   ],
+   "quality": "HEALTHY",
+   "revision": 1,
+   "row": [
+    "S1",
+    "US",
+    1700000000000000001,
+    7150000,
+    7200000,
+    7100000,
+    7150000,
+    2,
+    1001,
+    null,
+    1800000000000000000,
+    "HEALTHY",
+    "kis_overseas_dailyprice",
+    1
+   ],
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000001,
+   "turnover": null,
+   "volume": 1001
+  },
+  {
+   "instrument_id": "S2",
+   "market": "KR",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "1.5",
+    "1.75",
+    "1.25",
+    "1.5"
+   ],
+   "quality": "HEALTHY",
+   "revision": 0,
+   "row": [
+    "S2",
+    "KR",
+    1700000000000000002,
+    15000,
+    17500,
+    12500,
+    15000,
+    4,
+    1002,
+    12345678,
+    1800000000000000000,
+    "HEALTHY",
+    "kis_overseas_dailyprice",
+    0
+   ],
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000002,
+   "turnover": [
+    "dec",
+    "1234.5678"
+   ],
+   "volume": 1002
+  },
+  {
+   "instrument_id": "S3",
+   "market": "US",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "0.0001",
+    "0.0002",
+    "0.0001",
+    "0.0002"
+   ],
+   "quality": "DEGRADED",
+   "revision": 1,
+   "row": [
+    "S3",
+    "US",
+    1700000000000000003,
+    1,
+    2,
+    1,
+    2,
+    4,
+    1003,
+    120000,
+    1800000000000000000,
+    "DEGRADED",
+    "kis_overseas_dailyprice",
+    1
+   ],
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000003,
+   "turnover": [
+    "dec",
+    "12"
+   ],
+   "volume": 1003
+  },
+  {
+   "instrument_id": "S4",
+   "market": "KR",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "1E+3",
+    "1.20E+3",
+    "9E+2",
+    "1000"
+   ],
+   "quality": "HEALTHY",
+   "revision": 0,
+   "row": [
+    "S4",
+    "KR",
+    1700000000000000004,
+    1000,
+    1200,
+    900,
+    1000,
+    0,
+    1004,
+    100000,
+    1800000000000000000,
+    "HEALTHY",
+    "kis_overseas_dailyprice",
+    0
+   ],
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000004,
+   "turnover": [
+    "dec",
+    "1E+5"
+   ],
+   "volume": 1004
+  },
+  {
+   "instrument_id": "S5",
+   "market": "US",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "-5",
+    "0",
+    "-5.5",
+    "0"
+   ],
+   "quality": "HEALTHY",
+   "revision": 1,
+   "row": [
+    "S5",
+    "US",
+    1700000000000000005,
+    -50,
+    0,
+    -55,
+    0,
+    1,
+    1005,
+    -1,
+    1800000000000000000,
+    "HEALTHY",
+    "kis_overseas_dailyprice",
+    1
+   ],
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000005,
+   "turnover": [
+    "int",
+    -1
+   ],
+   "volume": 1005
+  },
+  {
+   "instrument_id": "S6",
+   "market": "KR",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "1E-20",
+    "1E-20",
+    "1E-20",
+    "1E-20"
+   ],
+   "quality": "DEGRADED",
+   "revision": 0,
+   "row": [
+    "S6",
+    "KR",
+    1700000000000000006,
+    1,
+    1,
+    1,
+    1,
+    20,
+    1006,
+    null,
+    1800000000000000000,
+    "DEGRADED",
+    "kis_overseas_dailyprice",
+    0
+   ],
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000006,
+   "turnover": null,
+   "volume": 1006
+  },
+  {
+   "instrument_id": "S7",
+   "market": "US",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "0E-3",
+    "0",
+    "0",
+    "0"
+   ],
+   "quality": "HEALTHY",
+   "revision": 1,
+   "row": [
+    "S7",
+    "US",
+    1700000000000000007,
+    0,
+    0,
+    0,
+    0,
+    3,
+    1007,
+    0,
+    1800000000000000000,
+    "HEALTHY",
+    "kis_overseas_dailyprice",
+    1
+   ],
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000007,
+   "turnover": [
+    "dec",
+    "0.000"
+   ],
+   "volume": 1007
+  },
+  {
+   "instrument_id": "S8",
+   "market": "KR",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "123456789.123456",
+    "123456790",
+    "123456789",
+    "123456789.5"
+   ],
+   "quality": "HEALTHY",
+   "revision": 0,
+   "row": [
+    "S8",
+    "KR",
+    1700000000000000008,
+    123456789123456,
+    123456790000000,
+    123456789000000,
+    123456789500000,
+    6,
+    1008,
+    99999999999990000,
+    1800000000000000000,
+    "HEALTHY",
+    "kis_overseas_dailyprice",
+    0
+   ],
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000008,
+   "turnover": [
+    "dec",
+    "99999999999.99"
+   ],
+   "volume": 1008
+  },
+  {
+   "error": {
+    "message": "가격이 유한수가 아니다: NaN",
+    "type": "NormalizeError"
+   },
+   "instrument_id": "S9",
+   "market": "US",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "NaN",
+    "1",
+    "1",
+    "1"
+   ],
+   "quality": "DEGRADED",
+   "revision": 1,
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000009,
+   "turnover": null,
+   "volume": 1009
+  },
+  {
+   "error": {
+    "message": "가격이 유한수가 아니다: Infinity",
+    "type": "NormalizeError"
+   },
+   "instrument_id": "S10",
+   "market": "KR",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "1",
+    "Infinity",
+    "1",
+    "1"
+   ],
+   "quality": "HEALTHY",
+   "revision": 0,
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000010,
+   "turnover": null,
+   "volume": 1010
+  },
+  {
+   "error": {
+    "message": "가격이 유한수가 아니다: -Infinity",
+    "type": "NormalizeError"
+   },
+   "instrument_id": "S11",
+   "market": "US",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "1",
+    "1",
+    "1",
+    "1"
+   ],
+   "quality": "HEALTHY",
+   "revision": 1,
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000011,
+   "turnover": [
+    "dec",
+    "-Infinity"
+   ],
+   "volume": 1011
+  },
+  {
+   "error": {
+    "message": "S12: 가격 누락 ['close']",
+    "type": "NormalizeError"
+   },
+   "instrument_id": "S12",
+   "market": "KR",
+   "pit_available_at_ns": 1800000000000000000,
+   "prices": [
+    "1",
+    "1",
+    "1",
+    null
+   ],
+   "quality": "DEGRADED",
+   "revision": 0,
+   "source_id": "kis_overseas_dailyprice",
+   "ts_ns": 1700000000000000012,
+   "turnover": null,
+   "volume": 1012
+  }
+ ],
+ "markers": {
+  "bar_coverage_of": [
+   {
+    "coverage": [],
+    "entries": [],
+    "statuses": []
+   },
+   {
+    "coverage": [
+     [
+      "D1",
+      "2026-09-01",
+      [
+       [
+        "kis",
+        "LISTED:2:abcdef0123456789"
+       ],
+       [
+        "krx_openapi",
+        "ALL"
+       ]
+      ]
+     ],
+     [
+      "D1",
+      "2026-09-02",
+      [
+       [
+        "krx_openapi",
+        "ALL"
+       ]
+      ]
+     ]
+    ],
+    "entries": [
+     "id-scheme:raw",
+     "coverage:D1:2026-09-02:krx_openapi:ALL",
+     "coverage:D1:2026-09-01:kis:LISTED:2:abcdef0123456789",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "bar-status:D1:2026-09-01:MISSING:005930",
+     "bar-status:D1:2026-09-01:NO_TRADE:005930",
+     "bar-status:D1:2026-09-01:MISSING:005930",
+     "bar-status:D1:2026-09-02:MISSING:A:B",
+     "bar-status:D1:2026-09-02:NO_TRADE:Q",
+     "bar-status:D1:2026-09-02:MISSING:Q",
+     "krx_openapi:2026-09-01:stk_bydd_trd:00ff"
+    ],
+    "statuses": [
+     [
+      "D1",
+      "2026-09-01",
+      "005930",
+      "NO_TRADE"
+     ],
+     [
+      "D1",
+      "2026-09-02",
+      "A:B",
+      "MISSING"
+     ],
+     [
+      "D1",
+      "2026-09-02",
+      "Q",
+      "NO_TRADE"
+     ]
+    ]
+   },
+   {
+    "entries": [
+     "coverage:D1:2026-09-01:krx"
+    ],
+    "error": {
+     "message": "coverage 표지 형식이 틀렸다: 'coverage:D1:2026-09-01:krx'",
+     "type": "NormalizeError"
+    }
+   },
+   {
+    "entries": [
+     "coverage:D1::krx:ALL"
+    ],
+    "error": {
+     "message": "coverage 표지 형식이 틀렸다: 'coverage:D1::krx:ALL'",
+     "type": "NormalizeError"
+    }
+   },
+   {
+    "entries": [
+     "bar-status:D1:2026-09-01:TRADED:X"
+    ],
+    "error": {
+     "message": "bar-status 표지 형식이 틀렸다: 'bar-status:D1:2026-09-01:TRADED:X'",
+     "type": "NormalizeError"
+    }
+   },
+   {
+    "entries": [
+     "bar-status:D1:2026-09-01:NO_TRADE:"
+    ],
+    "error": {
+     "message": "bar-status 표지 형식이 틀렸다: 'bar-status:D1:2026-09-01:NO_TRADE:'",
+     "type": "NormalizeError"
+    }
+   },
+   {
+    "entries": [
+     "bar-status:D1:2026-09-01:NO_TRADE"
+    ],
+    "error": {
+     "message": "bar-status 표지 형식이 틀렸다: 'bar-status:D1:2026-09-01:NO_TRADE'",
+     "type": "NormalizeError"
+    }
+   },
+   {
+    "entries": [
+     "coverage:"
+    ],
+    "error": {
+     "message": "coverage 표지 형식이 틀렸다: 'coverage:'",
+     "type": "NormalizeError"
+    }
+   }
+  ],
+  "bar_status_marker": [
+   {
+    "args": [
+     "D1",
+     "2026-09-01",
+     "005930",
+     "NO_TRADE"
+    ],
+    "marker": "bar-status:D1:2026-09-01:NO_TRADE:005930"
+   },
+   {
+    "args": [
+     "M1",
+     "2026-09-01",
+     "A:B",
+     "MISSING"
+    ],
+    "marker": "bar-status:M1:2026-09-01:MISSING:A:B"
+   },
+   {
+    "args": [
+     "D1",
+     "2026-09-01",
+     "X",
+     "TRADED"
+    ],
+    "error": {
+     "message": "봉 상태 'TRADED' 는 ['MISSING', 'NO_TRADE'] 가 아니다",
+     "type": "NormalizeError"
+    }
+   },
+   {
+    "args": [
+     "D1",
+     "2026-09-01",
+     "X",
+     ""
+    ],
+    "error": {
+     "message": "봉 상태 '' 는 ['MISSING', 'NO_TRADE'] 가 아니다",
+     "type": "NormalizeError"
+    }
+   }
+  ],
+  "coverage_marker": [
+   {
+    "args": [
+     "D1",
+     "2026-09-01",
+     "krx_openapi",
+     "ALL"
+    ],
+    "marker": "coverage:D1:2026-09-01:krx_openapi:ALL"
+   },
+   {
+    "args": [
+     "M1",
+     "2026-09-01",
+     "kis",
+     "LISTED:1:559aead08264d579"
+    ],
+    "marker": "coverage:M1:2026-09-01:kis:LISTED:1:559aead08264d579"
+   }
+  ],
+  "listed_scope": [
+   {
+    "scope": "LISTED:0:e3b0c44298fc1c14",
+    "symbols": []
+   },
+   {
+    "scope": "LISTED:2:23519a43c66b4c34",
+    "symbols": [
+     "B",
+     "A",
+     "A"
+    ]
+   },
+   {
+    "scope": "LISTED:1:ad435572125be5cd",
+    "symbols": [
+     "005930"
+    ]
+   },
+   {
+    "scope": "LISTED:3:57ac0b16cce8f363",
+    "symbols": [
+     "삼성",
+     "a",
+     "Z"
+    ]
+   },
+   {
+    "scope": "LISTED:2:718bb314760d56d8",
+    "symbols": [
+     "x:y",
+     "x"
+    ]
+   }
+  ]
+ },
+ "merge": [
+  {
+   "committed": [],
+   "fetched": [],
+   "merged": {
+    "added_rows": 0,
+    "carried_pit_rows": 0,
+    "revised": [],
+    "rows": []
+   },
+   "name": "empty"
+  },
+  {
+   "committed": [],
+   "fetched": [
+    [
+     "B",
+     "KR",
+     2,
+     10,
+     12,
+     9,
+     11,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "A",
+     "KR",
+     5,
+     1,
+     1,
+     1,
+     1,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "A",
+     "KR",
+     1,
+     3,
+     4,
+     2,
+     3,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "merged": {
+    "added_rows": 3,
+    "carried_pit_rows": 0,
+    "revised": [],
+    "rows": [
+     [
+      "A",
+      "KR",
+      1,
+      3,
+      4,
+      2,
+      3,
+      0,
+      100,
+      null,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "A",
+      "KR",
+      5,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "B",
+      "KR",
+      2,
+      10,
+      12,
+      9,
+      11,
+      0,
+      100,
+      null,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ]
+   },
+   "name": "new_only"
+  },
+  {
+   "committed": [
+    [
+     "A",
+     "KR",
+     1,
+     7150,
+     7200,
+     7100,
+     7150,
+     0,
+     100,
+     715000,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "fetched": [
+    [
+     "A",
+     "KR",
+     1,
+     7150,
+     7200,
+     7100,
+     7150,
+     0,
+     100,
+     715000,
+     2000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "merged": {
+    "added_rows": 0,
+    "carried_pit_rows": 1,
+    "revised": [],
+    "rows": [
+     [
+      "A",
+      "KR",
+      1,
+      7150,
+      7200,
+      7100,
+      7150,
+      0,
+      100,
+      715000,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ]
+   },
+   "name": "reobserved_same_values"
+  },
+  {
+   "committed": [
+    [
+     "A",
+     "KR",
+     1,
+     7150,
+     7200,
+     7100,
+     7150,
+     0,
+     100,
+     715000,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "fetched": [
+    [
+     "A",
+     "KR",
+     1,
+     71500,
+     72000,
+     71000,
+     71500,
+     1,
+     100,
+     7150000,
+     3000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "merged": {
+    "added_rows": 0,
+    "carried_pit_rows": 1,
+    "revised": [],
+    "rows": [
+     [
+      "A",
+      "KR",
+      1,
+      7150,
+      7200,
+      7100,
+      7150,
+      0,
+      100,
+      715000,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ]
+   },
+   "name": "reobserved_other_scale"
+  },
+  {
+   "committed": [
+    [
+     "A",
+     "KR",
+     1,
+     7150,
+     7200,
+     7100,
+     7150,
+     0,
+     100,
+     715000,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "fetched": [
+    [
+     "A",
+     "KR",
+     1,
+     7150,
+     7200,
+     7100,
+     7150,
+     0,
+     100,
+     715000,
+     9,
+     "HEALTHY",
+     "kis_daily",
+     0
+    ]
+   ],
+   "merged": {
+    "added_rows": 0,
+    "carried_pit_rows": 1,
+    "revised": [],
+    "rows": [
+     [
+      "A",
+      "KR",
+      1,
+      7150,
+      7200,
+      7100,
+      7150,
+      0,
+      100,
+      715000,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ]
+   },
+   "name": "reobserved_other_source"
+  },
+  {
+   "committed": [
+    [
+     "A",
+     "KR",
+     1,
+     7150,
+     7200,
+     7100,
+     7150,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "fetched": [
+    [
+     "A",
+     "KR",
+     1,
+     7150,
+     7200,
+     7100,
+     7200,
+     0,
+     100,
+     5,
+     2000,
+     "DEGRADED",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "merged": {
+    "added_rows": 1,
+    "carried_pit_rows": 0,
+    "revised": [
+     "A 1: r0 → r1, close: 7150 → 7200, turnover: None → 5, quality: HEALTHY → DEGRADED"
+    ],
+    "rows": [
+     [
+      "A",
+      "KR",
+      1,
+      7150,
+      7200,
+      7100,
+      7150,
+      0,
+      100,
+      null,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "A",
+      "KR",
+      1,
+      7150,
+      7200,
+      7100,
+      7200,
+      0,
+      100,
+      5,
+      2000,
+      "DEGRADED",
+      "krx_openapi",
+      1
+     ]
+    ]
+   },
+   "name": "correction"
+  },
+  {
+   "committed": [
+    [
+     "F",
+     "KR",
+     7,
+     715050,
+     715100,
+     715000,
+     715050,
+     2,
+     10,
+     5,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "G",
+     "KR",
+     7,
+     5,
+     5,
+     5,
+     5,
+     8,
+     100,
+     0,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "H",
+     "KR",
+     7,
+     12,
+     13,
+     11,
+     12,
+     7,
+     1,
+     0,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "I",
+     "KR",
+     7,
+     -5,
+     1,
+     -5,
+     1,
+     2,
+     0,
+     -1,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "fetched": [
+    [
+     "F",
+     "KR",
+     7,
+     71505001,
+     71510000,
+     71500000,
+     71505001,
+     4,
+     11,
+     500,
+     1001,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "G",
+     "KR",
+     7,
+     6,
+     6,
+     6,
+     6,
+     8,
+     100,
+     0,
+     1001,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "H",
+     "KR",
+     7,
+     1,
+     13,
+     1,
+     12,
+     7,
+     1,
+     0,
+     1001,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "I",
+     "KR",
+     7,
+     -6,
+     1,
+     -6,
+     1,
+     3,
+     0,
+     null,
+     1001,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "merged": {
+    "added_rows": 4,
+    "carried_pit_rows": 0,
+    "revised": [
+     "F 7: r0 → r1, open: 7150.50 → 7150.5001, close: 7150.50 → 7150.5001, volume: 10 → 11",
+     "G 7: r0 → r1, open: 5E-8 → 6E-8, high: 5E-8 → 6E-8, low: 5E-8 → 6E-8, close: 5E-8 → 6E-8",
+     "H 7: r0 → r1, open: 0.0000012 → 1E-7, low: 0.0000011 → 1E-7",
+     "I 7: r0 → r1, open: -0.05 → -0.006, high: 0.01 → 0.001, low: -0.05 → -0.006, close: 0.01 → 0.001, turnover: -0.01 → None"
+    ],
+    "rows": [
+     [
+      "F",
+      "KR",
+      7,
+      715050,
+      715100,
+      715000,
+      715050,
+      2,
+      10,
+      5,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "F",
+      "KR",
+      7,
+      71505001,
+      71510000,
+      71500000,
+      71505001,
+      4,
+      11,
+      500,
+      1001,
+      "HEALTHY",
+      "krx_openapi",
+      1
+     ],
+     [
+      "G",
+      "KR",
+      7,
+      5,
+      5,
+      5,
+      5,
+      8,
+      100,
+      0,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "G",
+      "KR",
+      7,
+      6,
+      6,
+      6,
+      6,
+      8,
+      100,
+      0,
+      1001,
+      "HEALTHY",
+      "krx_openapi",
+      1
+     ],
+     [
+      "H",
+      "KR",
+      7,
+      12,
+      13,
+      11,
+      12,
+      7,
+      1,
+      0,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "H",
+      "KR",
+      7,
+      1,
+      13,
+      1,
+      12,
+      7,
+      1,
+      0,
+      1001,
+      "HEALTHY",
+      "krx_openapi",
+      1
+     ],
+     [
+      "I",
+      "KR",
+      7,
+      -5,
+      1,
+      -5,
+      1,
+      2,
+      0,
+      -1,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "I",
+      "KR",
+      7,
+      -6,
+      1,
+      -6,
+      1,
+      3,
+      0,
+      null,
+      1001,
+      "HEALTHY",
+      "krx_openapi",
+      1
+     ]
+    ]
+   },
+   "name": "correction_decimal_text"
+  },
+  {
+   "committed": [
+    [
+     "A",
+     "KR",
+     1,
+     10,
+     10,
+     10,
+     10,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "A",
+     "KR",
+     1,
+     11,
+     11,
+     11,
+     11,
+     0,
+     100,
+     null,
+     2000,
+     "HEALTHY",
+     "krx_openapi",
+     1
+    ]
+   ],
+   "fetched": [
+    [
+     "A",
+     "KR",
+     1,
+     10,
+     10,
+     10,
+     10,
+     0,
+     100,
+     null,
+     3000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "merged": {
+    "added_rows": 1,
+    "carried_pit_rows": 0,
+    "revised": [
+     "A 1: r1 → r2, open: 11 → 10, high: 11 → 10, low: 11 → 10, close: 11 → 10"
+    ],
+    "rows": [
+     [
+      "A",
+      "KR",
+      1,
+      10,
+      10,
+      10,
+      10,
+      0,
+      100,
+      null,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "A",
+      "KR",
+      1,
+      11,
+      11,
+      11,
+      11,
+      0,
+      100,
+      null,
+      2000,
+      "HEALTHY",
+      "krx_openapi",
+      1
+     ],
+     [
+      "A",
+      "KR",
+      1,
+      10,
+      10,
+      10,
+      10,
+      0,
+      100,
+      null,
+      3000,
+      "HEALTHY",
+      "krx_openapi",
+      2
+     ]
+    ]
+   },
+   "name": "correction_of_latest_revision"
+  },
+  {
+   "committed": [
+    [
+     "B",
+     "KR",
+     1,
+     5,
+     5,
+     5,
+     5,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "A",
+     "KR",
+     2,
+     7,
+     7,
+     7,
+     7,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "C",
+     "KR",
+     3,
+     1,
+     2,
+     1,
+     2,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "fetched": [
+    [
+     "C",
+     "KR",
+     3,
+     1,
+     2,
+     1,
+     2,
+     0,
+     100,
+     null,
+     5,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "B",
+     "KR",
+     1,
+     6,
+     6,
+     6,
+     6,
+     0,
+     100,
+     null,
+     1500,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "A",
+     "KR",
+     2,
+     8,
+     8,
+     8,
+     8,
+     0,
+     100,
+     null,
+     1500,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "A",
+     "KR",
+     1,
+     9,
+     9,
+     9,
+     9,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "A",
+     "KR",
+     3,
+     9,
+     9,
+     9,
+     9,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "other",
+     0
+    ]
+   ],
+   "merged": {
+    "added_rows": 4,
+    "carried_pit_rows": 1,
+    "revised": [
+     "A 2: r0 → r1, open: 7 → 8, high: 7 → 8, low: 7 → 8, close: 7 → 8",
+     "B 1: r0 → r1, open: 5 → 6, high: 5 → 6, low: 5 → 6, close: 5 → 6"
+    ],
+    "rows": [
+     [
+      "A",
+      "KR",
+      1,
+      9,
+      9,
+      9,
+      9,
+      0,
+      100,
+      null,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "A",
+      "KR",
+      2,
+      7,
+      7,
+      7,
+      7,
+      0,
+      100,
+      null,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "A",
+      "KR",
+      2,
+      8,
+      8,
+      8,
+      8,
+      0,
+      100,
+      null,
+      1500,
+      "HEALTHY",
+      "krx_openapi",
+      1
+     ],
+     [
+      "A",
+      "KR",
+      3,
+      9,
+      9,
+      9,
+      9,
+      0,
+      100,
+      null,
+      1000,
+      "HEALTHY",
+      "other",
+      0
+     ],
+     [
+      "B",
+      "KR",
+      1,
+      5,
+      5,
+      5,
+      5,
+      0,
+      100,
+      null,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "B",
+      "KR",
+      1,
+      6,
+      6,
+      6,
+      6,
+      0,
+      100,
+      null,
+      1500,
+      "HEALTHY",
+      "krx_openapi",
+      1
+     ],
+     [
+      "C",
+      "KR",
+      3,
+      1,
+      2,
+      1,
+      2,
+      0,
+      100,
+      null,
+      1000,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ]
+   },
+   "name": "correction_and_new_mixed"
+  },
+  {
+   "committed": [
+    [
+     "A'B",
+     "KR",
+     1,
+     10,
+     10,
+     10,
+     10,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "error": {
+    "message": "rows[0] (\"A'B\", 1) 는 krx_openapi 가 커밋한 봉이고 kis 는 다른 값을 준다 (open: 10 → 11, high: 10 → 11, low: 10 → 11, close: 10 → 11) — 두 원천 중 이긴 쪽을 고르지 않는다",
+    "type": "BarConflictError"
+   },
+   "fetched": [
+    [
+     "A'B",
+     "KR",
+     1,
+     11,
+     11,
+     11,
+     11,
+     0,
+     100,
+     null,
+     5000,
+     "HEALTHY",
+     "kis",
+     0
+    ]
+   ],
+   "name": "other_source_disagrees"
+  },
+  {
+   "committed": [
+    [
+     "A",
+     "KR",
+     1,
+     10,
+     10,
+     10,
+     10,
+     0,
+     100,
+     null,
+     2000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "error": {
+    "message": "rows[0] ('A', 1): 정정의 수신 시각 2000 이 r0 의 2000 보다 늦지 않다 — 알려지기 전의 정정은 없다",
+    "type": "BarConflictError"
+   },
+   "fetched": [
+    [
+     "A",
+     "KR",
+     1,
+     11,
+     11,
+     11,
+     11,
+     0,
+     100,
+     null,
+     2000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "name": "correction_not_later"
+  },
+  {
+   "committed": [
+    [
+     "A",
+     "KR",
+     1,
+     10,
+     10,
+     10,
+     10,
+     0,
+     100,
+     null,
+     2000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "error": {
+    "message": "rows[0] ('A', 1): 정정의 수신 시각 1999 이 r0 의 2000 보다 늦지 않다 — 알려지기 전의 정정은 없다",
+    "type": "BarConflictError"
+   },
+   "fetched": [
+    [
+     "A",
+     "KR",
+     1,
+     11,
+     11,
+     11,
+     11,
+     0,
+     100,
+     null,
+     1999,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "name": "correction_earlier"
+  },
+  {
+   "committed": [],
+   "error": {
+    "message": "rows[1]: 이번 수집 안에 같은 봉이 두 번 있다: ('q\"\\'x', 4)",
+    "type": "BarConflictError"
+   },
+   "fetched": [
+    [
+     "q\"'x",
+     "KR",
+     4,
+     1,
+     1,
+     1,
+     1,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "q\"'x",
+     "KR",
+     4,
+     1,
+     1,
+     1,
+     1,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     1
+    ]
+   ],
+   "name": "twice_in_fetch"
+  },
+  {
+   "committed": [
+    [
+     "삼성",
+     "KR",
+     4,
+     1,
+     1,
+     1,
+     1,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "삼성",
+     "KR",
+     4,
+     2,
+     2,
+     2,
+     2,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "error": {
+    "message": "커밋된 세대에 중복 키가 있다: ('삼성', 4, 0)",
+    "type": "BarConflictError"
+   },
+   "fetched": [],
+   "name": "twice_in_committed"
+  },
+  {
+   "committed": [],
+   "error": {
+    "message": "rows[1]: 이번 수집 안에 같은 봉이 두 번 있다: ('t\\tz\\\\', 4)",
+    "type": "BarConflictError"
+   },
+   "fetched": [
+    [
+     "t\tz\\",
+     "KR",
+     4,
+     1,
+     1,
+     1,
+     1,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "t\tz\\",
+     "KR",
+     4,
+     2,
+     2,
+     2,
+     2,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "name": "twice_in_fetch_tab"
+  },
+  {
+   "committed": [
+    {
+     "dict": {
+      "close": 1,
+      "high": 1,
+      "instrument_id": "A",
+      "low": 1,
+      "market": "KR",
+      "open": 1,
+      "pit_available_at_ns": 1000,
+      "price_scale": 0,
+      "quality": "HEALTHY",
+      "revision": 0,
+      "source_id": "krx_openapi",
+      "ts_ns": 1,
+      "volume": 100,
+      "x": 1
+     }
+    }
+   ],
+   "error": {
+    "message": "커밋된 행[0] 의 열 집합이 bars 계약과 다르다: 누락 ['turnover'] · 잉여 ['x']",
+    "type": "NormalizeError"
+   },
+   "fetched": [],
+   "name": "committed_columns"
+  },
+  {
+   "committed": [],
+   "error": {
+    "message": "rows[1] 의 열 집합이 bars 계약과 다르다: 누락 ['quality'] · 잉여 []",
+    "type": "NormalizeError"
+   },
+   "fetched": [
+    [
+     "A",
+     "KR",
+     1,
+     1,
+     1,
+     1,
+     1,
+     0,
+     100,
+     null,
+     1000,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    {
+     "dict": {
+      "close": 1,
+      "high": 1,
+      "instrument_id": "A",
+      "low": 1,
+      "market": "KR",
+      "open": 1,
+      "pit_available_at_ns": 1000,
+      "price_scale": 0,
+      "revision": 0,
+      "source_id": "krx_openapi",
+      "ts_ns": 2,
+      "turnover": null,
+      "volume": 100
+     }
+    }
+   ],
+   "name": "fetched_columns"
+  }
+ ],
+ "minute": [
+  {
+   "day": "2026-09-01",
+   "market": "KR",
+   "name": "kr_day",
+   "pages": [
+    [
+     {
+      "acml_tr_pbmn": "1,000,000,000",
+      "cntg_vol": "1000",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "153000",
+      "stck_hgpr": "71,500",
+      "stck_lwpr": "71,500",
+      "stck_oprc": "71,500",
+      "stck_prpr": "71,500"
+     },
+     {
+      "acml_tr_pbmn": "928,500,000",
+      "cntg_vol": "100",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "151900",
+      "stck_hgpr": "71500",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71400",
+      "stck_prpr": "71500"
+     },
+     {
+      "acml_tr_pbmn": "921,360,000",
+      "cntg_vol": "0",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "151800",
+      "stck_hgpr": "71400",
+      "stck_lwpr": "71400",
+      "stck_oprc": "71400",
+      "stck_prpr": "71400"
+     },
+     {
+      "acml_tr_pbmn": "921,360,000",
+      "cntg_vol": "100",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "151700",
+      "stck_hgpr": "71400",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71400"
+     },
+     {
+      "acml_tr_pbmn": "914,220,000",
+      "cntg_vol": "100",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "151600",
+      "stck_hgpr": "71400",
+      "stck_lwpr": "71300",
+      "stck_oprc": "abc",
+      "stck_prpr": "71400"
+     },
+     {
+      "acml_tr_pbmn": "907,080,000",
+      "cntg_vol": "50",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "151500",
+      "stck_hgpr": "71400",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71300"
+     },
+     {
+      "acml_tr_pbmn": "903,515,000",
+      "cntg_vol": "10",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "151400",
+      "stck_hgpr": "71200",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71300"
+     },
+     {
+      "acml_tr_pbmn": "902,800,000",
+      "cntg_vol": "10",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "151300",
+      "stck_hgpr": "71300",
+      "stck_lwpr": "0",
+      "stck_oprc": "0",
+      "stck_prpr": "71300"
+     },
+     {
+      "acml_tr_pbmn": "",
+      "cntg_vol": "10",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "151200",
+      "stck_hgpr": "71300",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71300"
+     },
+     {
+      "acml_tr_pbmn": "902,000,000.50",
+      "cntg_vol": "10",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "151100",
+      "stck_hgpr": "71300",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71300"
+     },
+     {
+      "acml_tr_pbmn": "901,287,000.5",
+      "cntg_vol": "10",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "151000",
+      "stck_hgpr": "71300",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71300"
+     },
+     {
+      "acml_tr_pbmn": "900,000,000",
+      "cntg_vol": "2",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "150900",
+      "stck_hgpr": "71301",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300.5",
+      "stck_prpr": "71300.25"
+     },
+     {
+      "acml_tr_pbmn": "899,800,000",
+      "cntg_vol": "1.5",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "150800",
+      "stck_hgpr": "71300",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71300"
+     },
+     {
+      "acml_tr_pbmn": "899,700,000",
+      "cntg_vol": "",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "150700",
+      "stck_hgpr": "71300",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71300"
+     },
+     {
+      "acml_tr_pbmn": "899,600,000",
+      "cntg_vol": "-3",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "150600",
+      "stck_hgpr": "71300",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71300"
+     },
+     {
+      "cntg_vol": "3",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "150500",
+      "stck_hgpr": "71300",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71300"
+     },
+     {
+      "acml_tr_pbmn": "1",
+      "cntg_vol": "3",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "150400",
+      "stck_hgpr": "71300",
+      "stck_lwpr": "71300",
+      "stck_oprc": "71300",
+      "stck_prpr": "71300"
+     },
+     {
+      "acml_tr_pbmn": "210,000",
+      "cntg_vol": "3",
+      "stck_bsop_date": "20260901",
+      "stck_cntg_hour": "090000",
+      "stck_hgpr": "70100",
+      "stck_lwpr": "69900",
+      "stck_oprc": "70000",
+      "stck_prpr": "70000"
+     },
+     {
+      "acml_tr_pbmn": "1",
+      "cntg_vol": "1",
+      "stck_bsop_date": "20260831",
+      "stck_cntg_hour": "153000",
+      "stck_hgpr": "1",
+      "stck_lwpr": "1",
+      "stck_oprc": "1",
+      "stck_prpr": "1"
+     }
+    ]
+   ],
+   "result": {
+    "complete": true,
+    "degraded": 6,
+    "dropped": [
+     "005930 20260901 150600: 0 이하 가격·음수 거래량",
+     "005930 20260901 150700 cntg_vol 가 비어 있다",
+     "005930 20260901 150800 cntg_vol 가 정수가 아니다: '1.5'",
+     "005930 20260901 151300: 0 이하 가격·음수 거래량",
+     "005930 20260901 151400: 봉 기하(low 71300 · high 71200)",
+     "005930 20260901 151600 stck_oprc 가 수치가 아니다: 'abc'"
+    ],
+    "lineage": [
+     "kis_domestic_minute_history:2026-09-01:dailychartprice-minute:005930:20260901:153000:f98853bec77da4ea4cc6df858bdaecdc9e142f2c190333ceece25d42a1c90ab9"
+    ],
+    "rows": [
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      70000,
+      70100,
+      69900,
+      70000,
+      0,
+      3,
+      210000,
+      1800000000000001000,
+      "HEALTHY",
+      "kis_domestic_minute_history",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788242640000000000,
+      71300,
+      71300,
+      71300,
+      71300,
+      0,
+      3,
+      null,
+      1800000000000001000,
+      "DEGRADED",
+      "kis_domestic_minute_history",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788242700000000000,
+      71300,
+      71300,
+      71300,
+      71300,
+      0,
+      3,
+      null,
+      1800000000000001000,
+      "DEGRADED",
+      "kis_domestic_minute_history",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788242940000000000,
+      7130050,
+      7130100,
+      7130000,
+      7130025,
+      2,
+      2,
+      null,
+      1800000000000001000,
+      "DEGRADED",
+      "kis_domestic_minute_history",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788243000000000000,
+      71300,
+      71300,
+      71300,
+      71300,
+      0,
+      10,
+      null,
+      1800000000000001000,
+      "DEGRADED",
+      "kis_domestic_minute_history",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788243060000000000,
+      7130000,
+      7130000,
+      7130000,
+      7130000,
+      2,
+      10,
+      71300000,
+      1800000000000001000,
+      "HEALTHY",
+      "kis_domestic_minute_history",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788243120000000000,
+      71300,
+      71300,
+      71300,
+      71300,
+      0,
+      10,
+      null,
+      1800000000000001000,
+      "DEGRADED",
+      "kis_domestic_minute_history",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788243300000000000,
+      71300,
+      71400,
+      71300,
+      71300,
+      0,
+      50,
+      3565000,
+      1800000000000001000,
+      "HEALTHY",
+      "kis_domestic_minute_history",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788243420000000000,
+      71300,
+      71400,
+      71300,
+      71400,
+      0,
+      100,
+      null,
+      1800000000000001000,
+      "DEGRADED",
+      "kis_domestic_minute_history",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788243540000000000,
+      71400,
+      71500,
+      71300,
+      71500,
+      0,
+      100,
+      7140000,
+      1800000000000001000,
+      "HEALTHY",
+      "kis_domestic_minute_history",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788244200000000000,
+      71500,
+      71500,
+      71500,
+      71500,
+      0,
+      1000,
+      71500000,
+      1800000000000001000,
+      "HEALTHY",
+      "kis_domestic_minute_history",
+      0
+     ]
+    ]
+   },
+   "symbol": "005930"
+  },
+  {
+   "day": "2026-09-01",
+   "market": "US",
+   "name": "us_days",
+   "pages": [
+    [
+     {
+      "eamt": "230100.5",
+      "evol": "1000",
+      "high": "230.20",
+      "last": "230.15",
+      "low": "230.00",
+      "open": "230.10",
+      "xhms": "155900",
+      "xymd": "20260901"
+     },
+     {
+      "eamt": "115000",
+      "evol": "500",
+      "high": "230.20",
+      "last": "230.12",
+      "low": "230.10",
+      "open": "230.15",
+      "xhms": "160000",
+      "xymd": "20260901"
+     },
+     {
+      "eamt": "",
+      "evol": "900",
+      "high": "229.9",
+      "last": "229.8",
+      "low": "229.4",
+      "open": "229.5000",
+      "xhms": "093000",
+      "xymd": "20260901"
+     },
+     {
+      "eamt": "2296.5",
+      "evol": "10",
+      "high": "229.7",
+      "last": "229.65",
+      "low": "229.6",
+      "open": "229.8",
+      "xhms": "093100",
+      "xymd": "20260901"
+     },
+     {
+      "eamt": "5000",
+      "evol": "10",
+      "high": "229.9",
+      "last": "229.65",
+      "low": "229.6",
+      "open": "229.8",
+      "xhms": "093200",
+      "xymd": "20260901"
+     },
+     {
+      "eamt": "0",
+      "evol": "0",
+      "high": "229.9",
+      "last": "229.65",
+      "low": "229.6",
+      "open": "229.8",
+      "xhms": "093300",
+      "xymd": "20260901"
+     },
+     {
+      "eamt": "x",
+      "evol": "10",
+      "high": "229.9",
+      "last": "229.65",
+      "low": "229.6",
+      "open": "229.8",
+      "xhms": "093400",
+      "xymd": "20260901"
+     },
+     {
+      "eamt": "2290",
+      "evol": "10",
+      "high": "229",
+      "last": "229",
+      "low": "229",
+      "open": "229",
+      "xhms": "092900",
+      "xymd": "20260901"
+     },
+     {
+      "eamt": "2280",
+      "evol": "10",
+      "high": "228",
+      "last": "228",
+      "low": "228",
+      "open": "228",
+      "xhms": "155900",
+      "xymd": "20260831"
+     }
+    ]
+   ],
+   "result": {
+    "complete": true,
+    "degraded": 3,
+    "dropped": [
+     "NAS:AAPL 20260901 093100: 봉 기하(low 229.6 · high 229.7)",
+     "NAS:AAPL 20260901 093400 eamt 가 수치가 아니다: 'x'"
+    ],
+    "lineage": [
+     "kis_overseas_minute:2026-09-01:itemchartprice-minute:NAS:AAPL:latest:0eba5245ccadb7a5a62b89ca88056715799e1c7ac21bc3afe735417b261ec8ae"
+    ],
+    "rows": [
+     [
+      "AAPL",
+      "US",
+      1788269400000000000,
+      2295000,
+      2299000,
+      2294000,
+      2298000,
+      4,
+      900,
+      null,
+      1900000000000001000,
+      "DEGRADED",
+      "kis_overseas_minute",
+      0
+     ],
+     [
+      "AAPL",
+      "US",
+      1788269520000000000,
+      22980,
+      22990,
+      22960,
+      22965,
+      2,
+      10,
+      null,
+      1900000000000001000,
+      "DEGRADED",
+      "kis_overseas_minute",
+      0
+     ],
+     [
+      "AAPL",
+      "US",
+      1788292740000000000,
+      23010,
+      23020,
+      23000,
+      23015,
+      2,
+      1000,
+      23010050,
+      1900000000000001000,
+      "DEGRADED",
+      "kis_overseas_minute",
+      0
+     ]
+    ]
+   },
+   "symbol": "AAPL"
+  }
+ ],
+ "snapshot": [
+  {
+   "committed": null,
+   "coverage": "coverage:D1:2026-09-01:krx_openapi:ALL",
+   "current": null,
+   "date": "2026-09-01",
+   "day_ts": 1788220800000000000,
+   "extra_markers": [
+    "coverage:D1:2026-09-01:krx_openapi:ALL",
+    "z-extra"
+   ],
+   "id_scheme": "raw",
+   "market": "KR",
+   "name": "first_generation",
+   "revisions": [
+    "id-scheme:raw",
+    "krx_openapi:2026-09-01:stk_bydd_trd:aa"
+   ],
+   "rows": [
+    [
+     "005930",
+     "KR",
+     1788220800000000000,
+     71000,
+     72000,
+     70000,
+     71500,
+     0,
+     100,
+     1000,
+     1788220800000000010,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "000660",
+     "KR",
+     1788220800000000000,
+     200000,
+     201000,
+     199000,
+     200500,
+     0,
+     100,
+     null,
+     1788220800000000010,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "035420",
+     "KR",
+     1788307200000000000,
+     1,
+     1,
+     1,
+     1,
+     0,
+     100,
+     null,
+     1788307200000000005,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "snapshot": {
+    "added_rows": 3,
+    "carried_pit_rows": 0,
+    "expected_prev": 0,
+    "revised": [],
+    "rows": [
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "bar-status:D1:2026-09-01:MISSING:222222",
+     "bar-status:D1:2026-09-01:NO_TRADE:111111",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa",
+     "z-extra"
+    ]
+   },
+   "statuses": [
+    [
+     "111111",
+     "NO_TRADE"
+    ],
+    [
+     "222222",
+     "MISSING"
+    ]
+   ],
+   "timeframe": "D1"
+  },
+  {
+   "committed": {
+    "generation": 1,
+    "rows": [
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "bar-status:D1:2026-09-02:NO_TRADE:111111"
+    ]
+   },
+   "coverage": "coverage:D1:2026-09-02:krx_openapi:ALL",
+   "current": 1,
+   "date": "2026-09-02",
+   "day_ts": 1788307200000000000,
+   "extra_markers": [],
+   "id_scheme": "raw",
+   "market": "KR",
+   "name": "next_day",
+   "revisions": [
+    "id-scheme:raw",
+    "krx_openapi:2026-09-02:stk_bydd_trd:bb"
+   ],
+   "rows": [
+    [
+     "005930",
+     "KR",
+     1788307200000000000,
+     71500,
+     73000,
+     71000,
+     72500,
+     0,
+     100,
+     2000,
+     1788307200000000020,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "111111",
+     "KR",
+     1788307200000000000,
+     10,
+     11,
+     9,
+     10,
+     0,
+     100,
+     null,
+     1788307200000000020,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "snapshot": {
+    "added_rows": 2,
+    "carried_pit_rows": 0,
+    "expected_prev": 1,
+    "revised": [
+     "111111 1788307200000000000: NO_TRADE → 체결 r0"
+    ],
+    "rows": [
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788307200000000000,
+      71500,
+      73000,
+      71000,
+      72500,
+      0,
+      100,
+      2000,
+      1788307200000000020,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "111111",
+      "KR",
+      1788307200000000000,
+      10,
+      11,
+      9,
+      10,
+      0,
+      100,
+      null,
+      1788307200000000020,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "bar-status:D1:2026-09-02:MISSING:333333",
+     "bar-status:D1:2026-09-02:NO_TRADE:111111",
+     "bar-status:D1:2026-09-02:NO_TRADE:444444",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "coverage:D1:2026-09-02:krx_openapi:ALL",
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa",
+     "krx_openapi:2026-09-02:stk_bydd_trd:bb"
+    ]
+   },
+   "statuses": [
+    [
+     "035420",
+     "MISSING"
+    ],
+    [
+     "111111",
+     "MISSING"
+    ],
+    [
+     "333333",
+     "MISSING"
+    ],
+    [
+     "444444",
+     "NO_TRADE"
+    ]
+   ],
+   "timeframe": "D1"
+  },
+  {
+   "committed": {
+    "generation": 1,
+    "rows": [
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "bar-status:D1:2026-09-02:NO_TRADE:111111"
+    ]
+   },
+   "coverage": "coverage:D1:2026-09-01:krx_openapi:ALL",
+   "current": 1,
+   "date": "2026-09-01",
+   "day_ts": 1788220800000000000,
+   "extra_markers": [],
+   "id_scheme": "raw",
+   "market": "KR",
+   "name": "rerun_idempotent",
+   "revisions": [
+    "id-scheme:raw",
+    "krx_openapi:2026-09-01:stk_bydd_trd:aa"
+   ],
+   "rows": [
+    [
+     "005930",
+     "KR",
+     1788220800000000000,
+     71000,
+     72000,
+     70000,
+     71500,
+     0,
+     100,
+     1000,
+     1788220800000000109,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "000660",
+     "KR",
+     1788220800000000000,
+     200000,
+     201000,
+     199000,
+     200500,
+     0,
+     100,
+     null,
+     1788220800000000109,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "snapshot": {
+    "added_rows": 0,
+    "carried_pit_rows": 2,
+    "expected_prev": 0,
+    "revised": [],
+    "rows": [
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "bar-status:D1:2026-09-02:NO_TRADE:111111",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa"
+    ]
+   },
+   "statuses": [],
+   "timeframe": "D1"
+  },
+  {
+   "committed": {
+    "generation": 1,
+    "rows": [
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "bar-status:D1:2026-09-02:NO_TRADE:111111"
+    ]
+   },
+   "coverage": null,
+   "current": 1,
+   "date": "2026-09-01",
+   "day_ts": 1788220800000000000,
+   "extra_markers": [],
+   "id_scheme": "raw",
+   "market": "KR",
+   "name": "rerun_new_response_only",
+   "revisions": [
+    "id-scheme:raw",
+    "krx_openapi:2026-09-01:stk_bydd_trd:cc"
+   ],
+   "rows": [
+    [
+     "005930",
+     "KR",
+     1788220800000000000,
+     71000,
+     72000,
+     70000,
+     71500,
+     0,
+     100,
+     1000,
+     1788220800000000109,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ],
+    [
+     "000660",
+     "KR",
+     1788220800000000000,
+     200000,
+     201000,
+     199000,
+     200500,
+     0,
+     100,
+     null,
+     1788220800000000109,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "snapshot": {
+    "added_rows": 0,
+    "carried_pit_rows": 2,
+    "expected_prev": null,
+    "revised": [],
+    "rows": [
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "bar-status:D1:2026-09-02:NO_TRADE:111111",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa",
+     "krx_openapi:2026-09-01:stk_bydd_trd:cc"
+    ]
+   },
+   "statuses": [],
+   "timeframe": "D1"
+  },
+  {
+   "committed": {
+    "generation": 1,
+    "rows": [
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "bar-status:D1:2026-09-02:NO_TRADE:111111"
+    ]
+   },
+   "coverage": null,
+   "current": 1,
+   "date": "2026-09-01",
+   "day_ts": 1788220800000000000,
+   "error": {
+    "message": "000660 2026-09-01 는 체결 행이 이미 커밋돼 있는데 원천이 지금 체결 없음이라고 한다 — 가격 없는 revision 은 bars.v1 로 쓸 수 없고 한쪽을 고르지 않는다",
+    "type": "BarConflictError"
+   },
+   "extra_markers": [],
+   "id_scheme": "raw",
+   "market": "KR",
+   "name": "no_trade_on_traded",
+   "revisions": [
+    "id-scheme:raw"
+   ],
+   "rows": [],
+   "statuses": [
+    [
+     "000660",
+     "NO_TRADE"
+    ],
+    [
+     "005930",
+     "NO_TRADE"
+    ]
+   ],
+   "timeframe": "D1"
+  },
+  {
+   "committed": {
+    "generation": 1,
+    "rows": [
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "bar-status:D1:2026-09-02:NO_TRADE:111111"
+    ]
+   },
+   "coverage": null,
+   "current": 1,
+   "date": "2026-09-02",
+   "day_ts": 1788307200000000000,
+   "extra_markers": [
+    "bar-status:D1:2026-09-02:NO_TRADE:111111"
+   ],
+   "id_scheme": "raw",
+   "market": "KR",
+   "name": "correction_and_no_trade_turns_traded",
+   "revisions": [
+    "id-scheme:raw"
+   ],
+   "rows": [
+    [
+     "035420",
+     "KR",
+     1788307200000000000,
+     2,
+     2,
+     2,
+     2,
+     0,
+     100,
+     null,
+     1788307200000000050,
+     "HEALTHY",
+     "krx_openapi",
+     0
+    ]
+   ],
+   "snapshot": {
+    "added_rows": 1,
+    "carried_pit_rows": 0,
+    "expected_prev": 1,
+    "revised": [
+     "035420 1788307200000000000: r0 → r1, open: 1 → 2, high: 1 → 2, low: 1 → 2, close: 1 → 2"
+    ],
+    "rows": [
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      2,
+      2,
+      2,
+      2,
+      0,
+      100,
+      null,
+      1788307200000000050,
+      "HEALTHY",
+      "krx_openapi",
+      1
+     ]
+    ],
+    "source_revisions": [
+     "bar-status:D1:2026-09-02:NO_TRADE:111111",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa"
+    ]
+   },
+   "statuses": [],
+   "timeframe": "D1"
+  },
+  {
+   "committed": {
+    "generation": 1,
+    "rows": [
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "bar-status:D1:2026-09-02:NO_TRADE:111111"
+    ]
+   },
+   "coverage": null,
+   "current": 1,
+   "date": "2026-09-01",
+   "day_ts": 1788220800000000000,
+   "error": {
+    "message": "rows[0] ('005930', 1788220800000000000) 는 krx_openapi 가 커밋한 봉이고 kis 는 다른 값을 준다 (open: 71000 → 1, high: 72000 → 1, low: 70000 → 1, close: 71500 → 1, turnover: 1000 → None) — 두 원천 중 이긴 쪽을 고르지 않는다",
+    "type": "BarConflictError"
+   },
+   "extra_markers": [],
+   "id_scheme": "raw",
+   "market": "KR",
+   "name": "other_source_conflict",
+   "revisions": [
+    "id-scheme:raw"
+   ],
+   "rows": [
+    [
+     "005930",
+     "KR",
+     1788220800000000000,
+     1,
+     1,
+     1,
+     1,
+     0,
+     100,
+     null,
+     1788220800000000999,
+     "HEALTHY",
+     "kis",
+     0
+    ]
+   ],
+   "statuses": [],
+   "timeframe": "D1"
+  },
+  {
+   "committed": {
+    "generation": 1,
+    "rows": [
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "id-scheme:canonical"
+    ]
+   },
+   "coverage": null,
+   "current": 1,
+   "date": "2026-09-01",
+   "day_ts": 1788220800000000000,
+   "error": {
+    "message": "generation 1 은 canonical instrument_id 를 담고 이번 실행은 raw 로 쓴다 — 한 세대가 두 표기를 섞을 수 없다",
+    "type": "RuntimeError"
+   },
+   "extra_markers": [],
+   "id_scheme": "raw",
+   "market": "KR",
+   "name": "id_scheme_mismatch",
+   "revisions": [],
+   "rows": [],
+   "statuses": [],
+   "timeframe": "D1"
+  },
+  {
+   "committed": {
+    "generation": 1,
+    "rows": [
+     [
+      "005930",
+      "KR",
+      1788220800000000000,
+      71000,
+      72000,
+      70000,
+      71500,
+      0,
+      100,
+      1000,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "000660",
+      "KR",
+      1788220800000000000,
+      200000,
+      201000,
+      199000,
+      200500,
+      0,
+      100,
+      null,
+      1788220800000000010,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ],
+     [
+      "035420",
+      "KR",
+      1788307200000000000,
+      1,
+      1,
+      1,
+      1,
+      0,
+      100,
+      null,
+      1788307200000000005,
+      "HEALTHY",
+      "krx_openapi",
+      0
+     ]
+    ],
+    "source_revisions": [
+     "id-scheme:raw",
+     "krx_openapi:2026-09-01:stk_bydd_trd:aa",
+     "coverage:D1:2026-09-01:krx_openapi:ALL",
+     "bar-status:D1:2026-09-02:NO_TRADE:111111"
+    ]
+   },
+   "coverage": null,
+   "current": 0,
+   "date": "2026-09-01",
+   "day_ts": 1788220800000000000,
+   "error": {
+    "message": "CURRENT 가 0 다 — 어떤 커밋도 쓰지 않는 값",
+    "type": "RuntimeError"
+   },
+   "extra_markers": [],
+   "id_scheme": "raw",
+   "market": "KR",
+   "name": "current_zero",
+   "revisions": [],
+   "rows": [],
+   "statuses": [],
+   "timeframe": "D1"
+  }
+ ]
+}

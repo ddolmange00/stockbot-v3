@@ -13,6 +13,8 @@ mod kernel;
 mod lake_io;
 // 분석 lake(`stock-analysis`) 바인딩 — 종목분석 심층 문서 저장소.
 mod analysis_io;
+// 봉 적재 계산(`stock_data::bars_ingest`)·KR 시장 파생(`stock_data::kr_derive`) 바인딩(STR-25 S6).
+mod bars_io;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -501,5 +503,6 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     kernel::register(m)?;
     lake_io::register(m)?;
     analysis_io::register(m)?;
+    bars_io::register(m)?;
     Ok(())
 }

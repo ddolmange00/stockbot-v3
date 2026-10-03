@@ -20,6 +20,7 @@
 
 pub mod adjust;
 pub mod bar;
+pub mod bars_ingest;
 pub mod breadth;
 pub mod calendar;
 pub mod cost;
@@ -31,6 +32,7 @@ pub mod feature_registry;
 pub mod indicators;
 pub mod integrity;
 pub mod intraday;
+pub mod kr_derive;
 pub mod order_book;
 pub mod quality;
 pub mod quant;
