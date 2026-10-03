@@ -22,7 +22,7 @@ Deterministic: re-running on an unchanged ``stockbot/`` rewrites the same bytes.
 FROZEN (STR-25 (C), 2026-10-03): the Python originals this generator called (``decision_feature_bundle``, ``external_context_policy`` and the external-context functions of ``entry_decider``) were
 deleted once their Rust ports landed; the committed ``external_context_parity.json`` is the golden the Rust side is
 checked against and no longer changes. To regenerate, check the revision that ran it out into a
-scratch worktree (``git worktree add <dir> ebb0c16a``) and run it there. This file keeps the
+scratch worktree (``git worktree add <dir> 66fb5049``; the note once named ebb0c16a, a pre-rebase copy of that commit no branch keeps — 66fb5049 re-run 2026-10-04 rewrites the committed bytes) and run it there. This file keeps the
 description of what each value came from; it imports nothing.
 """
 from __future__ import annotations

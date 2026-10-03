@@ -19,7 +19,7 @@ are recorded so the Rust side decides from the same committed state. Determinist
 FROZEN (CLEAN-4, 2026-10-04): the Python code this generator called (``ingest_daily.day_states`` and ``backfill_krx_board.held_bars``)
 now delegates to its Rust port, so re-running it would record Rust against itself; the committed
 ``day_states_parity.json`` is the golden the Rust side is checked against and no longer changes. To regenerate,
-check the revision that ran it out into a scratch worktree (``git worktree add <dir> aa350644``) and
+check the revision that ran it out into a scratch worktree (``git worktree add <dir> 4abb5334``; the note once named aa350644, a pre-rebase copy of that commit no branch keeps — 4abb5334 re-run 2026-10-04 rewrites the committed bytes) and
 run it there. This file keeps the description of what each value came from; it imports nothing.
 """
 from __future__ import annotations

@@ -21,7 +21,7 @@ unchanged tree rewrites the same bytes.
 FROZEN (CLEAN-4, 2026-10-04): the Python code this generator called (``normalize/events.py`` ``merge_events``, ``ingest_market_context.merge_rows``, ``ingest_events.merge_rows`` and ``ingest_fundamentals.merge_rows``)
 now delegates to its Rust port, so re-running it would record Rust against itself; the committed
 ``rows_merge_parity.json`` is the golden the Rust side is checked against and no longer changes. To regenerate,
-check the revision that ran it out into a scratch worktree (``git worktree add <dir> aa350644``) and
+check the revision that ran it out into a scratch worktree (``git worktree add <dir> 4abb5334``; the note once named aa350644, a pre-rebase copy of that commit no branch keeps — 4abb5334 re-run 2026-10-04 rewrites the committed bytes) and
 run it there. This file keeps the description of what each value came from; it imports nothing.
 """
 from __future__ import annotations
