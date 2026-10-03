@@ -30,21 +30,6 @@ from stockbot.shared.contracts.candidate_schema import (
 )
 from stockbot.strategies.us_catalog import US_STRATEGY_SEEDS, match_seed
 
-# ── USD/KRW seam: 단위 테스트에 네트워크 0 ────────────────────────────────────
-# 단일 장부 NAV(S2-B ②)는 실 판독기가 Yahoo ``KRW=X`` 를 때린다(SSOT = night_market). 러너를 태우는 테스트가
-# 그것을 그대로 부르면 네트워크 의존·지연·플래키가 생기므로 모듈 기본 판독기를 고정값으로
-# 바꾼다. 환율 3상(정상·부재·낡음) 분기는 ``fx_quote`` 인자를 **명시 주입**해 검증한다
-# (인자가 이 기본값을 이긴다).
-_TEST_USDKRW = (1350.0, "2026-07-10T18:00:00+00:00")
-
-
-@pytest.fixture(autouse=True)
-def _pin_usdkrw(monkeypatch):
-    from stockbot.app import us_shadow_runner as _usr
-
-    monkeypatch.setattr(_usr, "usdkrw_quote", lambda _now: _TEST_USDKRW)
-
-
 _NOW_ISO = "2026-07-13T14:00:00+00:00"
 _DATE = "2026-07-13"
 
