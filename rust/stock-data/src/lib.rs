@@ -22,6 +22,7 @@ pub mod bar;
 pub mod breadth;
 pub mod calendar;
 pub mod cost;
+pub mod edge;
 pub mod error;
 pub mod event_windows;
 pub mod factor;

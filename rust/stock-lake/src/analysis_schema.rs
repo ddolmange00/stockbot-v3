@@ -26,6 +26,8 @@
 //! | `chart_series` | `chart_series.v1` | bar set id | `bucket=<NNN>` (id hash) |
 //! | `chart_latest` | `chart_latest.v1` | market · symbol · interval (replaced when moved) | `scope=all` |
 //! | `analysis_scores` | `analysis_scores.v1` | instrument (replaced when written again) | `market=<M>/bucket=<NN>` |
+//! | `edge_events` | `edge_events.v1` | instrument · segment · kind · side · condition · anchor · ordinal · event instant (replaced per run) | `market=<M>` |
+//! | `edge_stats` | `edge_stats.v1` | scope · kind · side · condition (replaced per run) | `market=<M>` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -97,6 +99,17 @@ pub const ANALYSIS_UNIVERSE_V3: &str = "analysis_universe.v3";
 pub const ANALYSIS_EVALUATIONS_DATASET: &str = "analysis_evaluations";
 /// First contract of [`ANALYSIS_EVALUATIONS_DATASET`].
 pub const ANALYSIS_EVALUATIONS_V1: &str = "analysis_evaluations.v1";
+
+/// MEA-16 edge events (`stock_data::edge::events`), one row per labelled event of every
+/// instrument of a market — display and research only, never a trading input.
+pub const EDGE_EVENTS_DATASET: &str = "edge_events";
+/// First contract of [`EDGE_EVENTS_DATASET`].
+pub const EDGE_EVENTS_V1: &str = "edge_events.v1";
+/// MEA-16 frequency summaries (`stock_data::edge::stats`) of the market cross-section, one row
+/// per event group.
+pub const EDGE_STATS_DATASET: &str = "edge_stats";
+/// First contract of [`EDGE_STATS_DATASET`].
+pub const EDGE_STATS_V1: &str = "edge_stats.v1";
 
 /// Text columns of a reference row (all nullable).
 pub const REFERENCE_TEXT_COLUMNS: [&str; 9] = [
@@ -651,4 +664,114 @@ pub fn analysis_evaluations_schema_v1() -> Schema {
         utf8("self_verdict", true),
         utf8("self_blank_reason", true),
     ])
+}
+
+/// `edge_events.v1` — one labelled MEA-16 event (`stock_data::edge::events`).
+///
+/// Prices are raw ticks at `price_scale`. `segment` is the instrument's continuous stretch
+/// (`stock_data::edge::segments`); `anchor` indexes the zone / structure list of that segment.
+/// A label that could not be observed to its end is `CENSORED` with `censor_reason` — never a
+/// win or a loss; `resolved_date`/`bars_to_outcome` are absent unless the label resolved.
+pub fn edge_events_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("instrument_id", false),
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        utf8("event_rule", false),
+        utf8("kind", false),
+        utf8("side", false),
+        utf8("condition", false),
+        Field::new("segment", DataType::Int32, false),
+        Field::new("anchor", DataType::Int32, false),
+        Field::new("anchor_confirmed_date", DataType::Date32, false),
+        Field::new("ordinal", DataType::Int32, false),
+        Field::new("event_date", DataType::Date32, false),
+        Field::new("event_ts_ns", DataType::Int64, false),
+        Field::new("window_bars", DataType::Int32, false),
+        utf8("outcome", false),
+        utf8("censor_reason", true),
+        Field::new("resolved_date", DataType::Date32, true),
+        Field::new("bars_to_outcome", DataType::Int32, true),
+        Field::new("reference", DataType::Int64, false),
+        Field::new("target", DataType::Int64, false),
+        Field::new("invalidation", DataType::Int64, true),
+        Field::new("price_scale", DataType::Int32, false),
+        f64n("atr"),
+        f64n("mfe_atr"),
+        f64n("mae_atr"),
+    ])
+}
+
+/// The columns of one `stock_data::edge::stats::Estimate`, under `prefix`.
+fn estimate_fields(prefix: &str) -> Vec<Field> {
+    vec![
+        Field::new(format!("{prefix}n"), DataType::Int32, true),
+        Field::new(format!("{prefix}hits"), DataType::Int32, true),
+        f64n(&format!("{prefix}n_eff")),
+        Field::new(format!("{prefix}clusters"), DataType::Int32, true),
+        f64n(&format!("{prefix}rate")),
+        f64n(&format!("{prefix}ci_lo")),
+        f64n(&format!("{prefix}ci_hi")),
+        utf8(&format!("{prefix}status"), true),
+    ]
+}
+
+/// `edge_stats.v1` — the frequency summary of one MEA-16 event group over a market's
+/// cross-section (`scope = MARKET`).
+///
+/// Every estimate block (`""` = the whole sample, `half1_`, `half2_`, `recent_`) carries the
+/// resolved count, hits, effective sample, cluster count, rate, Wilson 95 % bounds and the
+/// sample-rule status; under `NO_ESTIMATE` the rate and bounds are absent. Per-year blocks are
+/// parallel lists (`year_*`). `params` is the event parameter set as JSON (a few hundred bytes).
+pub fn edge_stats_schema_v1() -> Schema {
+    let mut fields = vec![
+        utf8("market", false),
+        Field::new("as_of_date", DataType::Date32, false),
+        utf8("scope", false),
+        utf8("event_rule", false),
+        utf8("stats_rule", false),
+        utf8("segment_rule", false),
+        utf8("params", false),
+        utf8("kind", false),
+        utf8("side", false),
+        utf8("condition", false),
+        Field::new("instruments", DataType::Int32, false),
+        Field::new("events", DataType::Int32, false),
+        Field::new("fails", DataType::Int32, false),
+        Field::new("timeouts", DataType::Int32, false),
+        Field::new("ambiguous", DataType::Int32, false),
+        Field::new("censored", DataType::Int32, false),
+        Field::new("censored_series_end", DataType::Int32, false),
+        Field::new("censored_price_break", DataType::Int32, false),
+        Field::new("censored_calendar_gap", DataType::Int32, false),
+        Field::new("censored_zero_volume", DataType::Int32, false),
+    ];
+    for prefix in ["", "half1_", "half2_"] {
+        fields.extend(estimate_fields(prefix));
+    }
+    fields.push(Field::new("stable", DataType::Boolean, true));
+    fields.push(list("year_labels", DataType::Utf8));
+    for name in [
+        "year_n",
+        "year_hits",
+        "year_n_eff",
+        "year_clusters",
+        "year_rate",
+        "year_ci_lo",
+        "year_ci_hi",
+    ] {
+        fields.push(list(name, DataType::Float64));
+    }
+    fields.push(list("year_status", DataType::Utf8));
+    fields.push(Field::new("recent_from_date", DataType::Date32, true));
+    fields.extend(estimate_fields("recent_"));
+    for block in ["bars_to_hit", "bars_to_fail", "mfe_atr", "mae_atr"] {
+        for q in ["p25", "p50", "p75"] {
+            fields.push(f64n(&format!("{block}_{q}")));
+        }
+    }
+    fields.push(Field::new("first_date", DataType::Date32, true));
+    fields.push(Field::new("last_date", DataType::Date32, true));
+    fields.push(Field::new("computed_at_ns", DataType::Int64, false));
+    Schema::new(fields)
 }

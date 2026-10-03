@@ -58,14 +58,6 @@ use crate::time::{
 use crate::valuation_inputs;
 use crate::{COMPUTE_RULE_VERSION, WRITER_ID};
 
-/// KRX daily price limit.
-const KR_PRICE_LIMIT: f64 = 0.30;
-/// Float slack of the limit test (prices are integer won, the ratio is exact).
-const RATIO_SLACK: f64 = 1e-9;
-/// US close ratio below which a session is taken as a split.
-const US_BREAK_LOW: f64 = 0.56;
-/// US close ratio above which a session is taken as a reverse split.
-const US_BREAK_HIGH: f64 = 1.79;
 /// Moving-average windows (`company_analysis._MA_WINDOWS`).
 const MA_WINDOWS: [usize; 5] = [5, 20, 60, 120, 240];
 /// 52-week range window in sessions (`company_analysis._RANGE_WINDOW`).
@@ -291,7 +283,8 @@ struct Series {
     sources: Vec<u16>,
 }
 
-fn rescale(bars: &[RawBar]) -> Vec<RawBar> {
+/// Bars at the series' largest scale (the lake may hold one series at two scales).
+pub(crate) fn rescale(bars: &[RawBar]) -> Vec<RawBar> {
     let scale = bars.iter().map(|b| b.scale).max().unwrap_or(0);
     bars.iter()
         .map(|b| {
@@ -313,14 +306,7 @@ fn rescale(bars: &[RawBar]) -> Vec<RawBar> {
 }
 
 fn is_break(market: &str, ratio: f64) -> bool {
-    if !ratio.is_finite() || ratio <= 0.0 {
-        return true;
-    }
-    if market == "KR" {
-        !(1.0 - KR_PRICE_LIMIT - RATIO_SLACK..=1.0 + KR_PRICE_LIMIT + RATIO_SLACK).contains(&ratio)
-    } else {
-        !(US_BREAK_LOW..=US_BREAK_HIGH).contains(&ratio)
-    }
+    stock_data::edge::segments::is_series_break(market == "KR", ratio)
 }
 
 fn cut_series(market: &str, tz: chrono_tz::Tz, raw: &[RawBar]) -> Series {
@@ -2338,7 +2324,7 @@ pub struct CommitReport {
     pub written: bool,
 }
 
-fn commit_one(
+pub(crate) fn commit_one(
     root: &Path,
     dataset: &'static str,
     schema_version: &str,

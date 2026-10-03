@@ -608,7 +608,10 @@ fn the_symbol_master_dataset_is_registered() {
             "analysis_scores",
             "analysis_scores_history",
             "analysis_artifacts",
-            "knowledge_events"
+            "knowledge_events",
+            // MEA-16: display/research-only edge events and summaries.
+            "edge_events",
+            "edge_stats"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

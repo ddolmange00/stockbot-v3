@@ -84,6 +84,11 @@
 //! non-backpaint trendline breaks, equal highs/lows, live order blocks and
 //! fair-value gaps incl. completed ISO weeks on a daily chart, and which of
 //! them sit at which zone, in a list beside the zones — never inside them),
+//! the MEA-16 conditional outcome frequencies (`edge_stats`, daily only —
+//! [`edge`]: this instrument's own history computed on request, the market
+//! cross-section from the committed `edge_stats.v1`, and which event group each
+//! listed zone's next retest falls in; observe-only, a rate never without its
+//! sample size and interval),
 //! and the 52-week range with the last close's position
 //! (daily only). A value a window cannot yet give is `null`; an overlay that
 //! cannot be computed says why. They are chart geometry for the desk, not a
@@ -117,11 +122,14 @@ use stock_stream::live::session::session_at;
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_within};
 
 use super::{Instrument, InstrumentReads};
+
+mod edge;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::read::decimal;
 use crate::surface_http::runtime::{Answer, Refused, local_date};
+use edge::EdgeInput;
 
 /// Bars a request gets by default (about three years of KR sessions — the
 /// legacy chart's 731).
@@ -894,6 +902,9 @@ const RANGE_WINDOW: usize = 252;
 ///
 /// `week_keys` (daily charts: one ISO-week key per series row) feeds the
 /// structure overlay's completed-week gaps; they are filtered with the rows.
+/// `edge` (daily charts: the session dates and the market summaries) feeds the
+/// MEA-16 `edge_stats` overlay; its dates are filtered with the rows too.
+#[allow(clippy::too_many_arguments)]
 fn completed_overlays(
     series: &[Row],
     complete: &[bool],
@@ -902,6 +913,7 @@ fn completed_overlays(
     tf: Tf,
     completion_source: &str,
     week_keys: Option<&[i64]>,
+    edge: Option<&EdgeInput>,
 ) -> Value {
     assert_eq!(series.len(), complete.len());
     assert_eq!(series.len() - from, labels.len());
@@ -916,13 +928,31 @@ fn completed_overlays(
             .filter_map(|(key, done)| done.then_some(*key))
             .collect()
     });
+    let kept_edge: Option<EdgeInput> =
+        edge.filter(|e| e.days.len() == series.len())
+            .map(|e| EdgeInput {
+                days: e
+                    .days
+                    .iter()
+                    .zip(complete)
+                    .filter_map(|(day, done)| done.then_some(*day))
+                    .collect(),
+                ..e.clone()
+            });
     let kept_from = complete[..from].iter().filter(|done| **done).count();
     let kept_labels: Vec<String> = labels
         .iter()
         .zip(&complete[from..])
         .filter_map(|(label, done)| done.then_some(label.clone()))
         .collect();
-    let mut value = overlays(&kept, kept_from, &kept_labels, tf, kept_weeks.as_deref());
+    let mut value = overlays(
+        &kept,
+        kept_from,
+        &kept_labels,
+        tf,
+        kept_weeks.as_deref(),
+        kept_edge.as_ref(),
+    );
     let align = |values: &mut Value| {
         if let Some(points) = values.as_array() {
             assert_eq!(points.len(), kept_labels.len());
@@ -1036,6 +1066,7 @@ fn overlays(
     labels: &[String],
     tf: Tf,
     week_keys: Option<&[i64]>,
+    edge: Option<&EdgeInput>,
 ) -> Value {
     let rule = json!({
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
@@ -1044,6 +1075,7 @@ fn overlays(
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "zones": ZONES_RULE_TEXT,
         "structure": STRUCTURE_RULE_TEXT,
+        "edge_stats": edge::EDGE_RULE_TEXT,
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
     });
@@ -1111,6 +1143,23 @@ fn overlays(
         })
         .collect();
     let (zones_overlay, zone_set) = zones(series, from, labels, scale, tf);
+    let edge_blank = |why: String| {
+        json!({
+            "rule_version": stock_data::edge::stats::EDGE_STATS_RULE,
+            "role": "OBSERVE_ONLY",
+            "blank_reason": why,
+        })
+    };
+    let edge_stats = match (tf, edge) {
+        (Tf::D1, Some(input)) => match kernel_bars(series, scale) {
+            Ok(bars) => edge::edge_overlay(&bars, from, zone_set.as_ref(), input),
+            Err(why) => edge_blank(format!("봉을 커널 입력으로 옮길 수 없음 — {why}")),
+        },
+        (Tf::D1, None) => {
+            edge_blank("거래일을 해석할 수 없는 봉이 있어 사건 날짜를 정할 수 없음".into())
+        }
+        _ => edge_blank("조건부 빈도는 일봉 차트에서만(사건·결과 = 완료 일봉)".into()),
+    };
     json!({
         "rule_version": OVERLAY_RULE,
         "rules": rule,
@@ -1121,6 +1170,7 @@ fn overlays(
         "swings": swings(series, from, labels, scale),
         "zones": zones_overlay,
         "structure": structure(series, from, labels, scale, zone_set.as_ref(), week_keys),
+        "edge_stats": edge_stats,
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {
                 Tf::W1 | Tf::MN1 => "주봉·월봉 — 252세션 범위는 일봉에서",
@@ -2023,6 +2073,7 @@ fn read_intraday(
                 "LAKE_COMMIT_OR_LIVE_COMPLETE_FLAG"
             },
             None,
+            None,
         )
     };
     let timeframes = timeframes(&lake, market, cache_file.status == SourceStatus::Ok);
@@ -2434,6 +2485,29 @@ fn read_daily(
             } else {
                 None
             };
+            // MEA-16: the session dates of the daily bars and the market's committed
+            // summaries (read once per generation); one date that does not parse leaves
+            // the overlay blank rather than mis-dating an event.
+            let edge_input: Option<EdgeInput> = if tf == Tf::D1 {
+                all.iter()
+                    .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
+                    .collect::<Option<Vec<i32>>>()
+                    .map(|days| EdgeInput {
+                        market,
+                        days,
+                        market_stats: stock_analysis::edge::MarketEdgeCache::global()
+                            .get(
+                                &reads
+                                    .root()
+                                    .join("data")
+                                    .join(stock_analysis::ANALYSIS_LAKE),
+                                market,
+                            )
+                            .map_err(|e| e.to_string()),
+                    })
+            } else {
+                None
+            };
             completed_overlays(
                 &plain,
                 &complete,
@@ -2446,6 +2520,7 @@ fn read_daily(
                     "DAILY_LAKE_COMMIT"
                 },
                 weeks.as_deref(),
+                edge_input.as_ref(),
             )
         };
     }
@@ -2489,14 +2564,24 @@ mod completion_tests {
         let mut complete = vec![true; rows.len()];
         complete[64] = false;
         complete[131] = false;
-        let before = completed_overlays(&rows, &complete, 0, &labels, Tf::M1, "fixture", None);
+        let before =
+            completed_overlays(&rows, &complete, 0, &labels, Tf::M1, "fixture", None, None);
         let mut poisoned = rows.clone();
         for i in [64, 131] {
             poisoned[i].high = 90_000_000;
             poisoned[i].close = 90_000_000;
             poisoned[i].volume = 900_000_000;
         }
-        let after = completed_overlays(&poisoned, &complete, 0, &labels, Tf::M1, "fixture", None);
+        let after = completed_overlays(
+            &poisoned,
+            &complete,
+            0,
+            &labels,
+            Tf::M1,
+            "fixture",
+            None,
+            None,
+        );
         for key in [
             "ma",
             "bollinger",
@@ -2534,6 +2619,7 @@ mod completion_tests {
             Tf::M1,
             "fixture",
             None,
+            None,
         );
         assert_eq!(tail["ma"][0]["values"].as_array().unwrap().len(), 2);
         assert_eq!(tail["ma"][0]["last"], before["ma"][0]["last"]);
@@ -2545,6 +2631,7 @@ mod completion_tests {
             &labels,
             Tf::M1,
             "fixture",
+            None,
             None,
         );
         assert_eq!(unavailable["input_basis"]["status"], "NOT_READY");

@@ -6,6 +6,9 @@
 //! stock-analysis run     --market KR|US --data-root <data>      (ingest, then compute)
 //! stock-analysis show    --market KR|US --data-root <data> --symbol <ticker>
 //! stock-analysis stats   --market KR|US --data-root <data>
+//! stock-analysis edge    --market KR|US --data-root <data> [--months N] [--threads N]
+//!                        (MEA-16 edge events + market summaries → edge_events / edge_stats; every
+//!                        month of D1 unless --months; display/research only)
 //! stock-analysis convert-deep --market KR|US --data-root <data>   (observe/company_analysis JSON + the per-market layout → analysis_deep buckets)
 //! stock-analysis verify-deep  --market KR|US --data-root <data>   (old JSON files / per-market rows all in the buckets byte for byte; exit 2 if not)
 //! stock-analysis convert-filings --market KR --data-root <data>   (dart_analysis_cache doc_html_* / llm_digest_* → filing_documents / filing_digests)
@@ -49,6 +52,9 @@ struct Args {
     months: usize,
     symbol: Option<String>,
     lake_root: Option<PathBuf>,
+    /// `--months` as given (the `edge` command reads every month without it).
+    months_given: Option<usize>,
+    threads: usize,
 }
 
 impl Args {
@@ -62,9 +68,9 @@ impl Args {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: stock-analysis <ingest|compute|run|show|stats|convert-deep|verify-deep|\
+        "usage: stock-analysis <ingest|compute|run|show|stats|edge|convert-deep|verify-deep|\
          convert-filings|verify-filings|convert-scores|verify-scores> --market KR|US --data-root <dir> \
-         [--staging <file>] [--months N] [--symbol S] [--lake-root <dir>]\n       \
+         [--staging <file>] [--months N] [--threads N] [--symbol S] [--lake-root <dir>]\n       \
          stock-analysis <convert-cache|verify-cache|convert-charts|verify-charts> --data-root <dir> \
          [--lake-root <dir>]"
     );
@@ -82,6 +88,8 @@ fn parse() -> Option<Args> {
         months: 26,
         symbol: None,
         lake_root: None,
+        months_given: None,
+        threads: 2,
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -89,7 +97,11 @@ fn parse() -> Option<Args> {
             "--market" => args.market = value.to_ascii_uppercase(),
             "--data-root" => args.data_root = PathBuf::from(value),
             "--staging" => args.staging = Some(PathBuf::from(value)),
-            "--months" => args.months = value.parse().ok()?,
+            "--months" => {
+                args.months = value.parse().ok()?;
+                args.months_given = Some(args.months);
+            }
+            "--threads" => args.threads = value.parse().ok().filter(|n: &usize| *n >= 1)?,
             "--symbol" => args.symbol = Some(value),
             "--lake-root" => args.lake_root = Some(PathBuf::from(value)),
             _ => return None,
@@ -271,6 +283,117 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
             report.partition,
             report.generation,
             report.written,
+            started.elapsed().as_secs_f64()
+        ));
+    }
+    Ok(())
+}
+
+/// MEA-16: every instrument's edge events and the market summaries (display/research only).
+fn edge_market(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::edge;
+    let market = args.market.as_str();
+    let started = Instant::now();
+    let canonical = args.data_root.join(CANONICAL_LAKE);
+    let months = args.months_given.unwrap_or(usize::MAX);
+    let bars = load_d1(&canonical, market, months).map_err(|e| (2, format!("bars: {e}")))?;
+    let bar_count: usize = bars.series.values().map(Vec::len).sum();
+    let load_s = started.elapsed().as_secs_f64();
+    log(&format!(
+        "edge {market} bars: months={} rows={} instruments={} kept_bars={} skipped={:?} ({load_s:.2}s)",
+        bars.months.len(),
+        bars.rows,
+        bars.series.len(),
+        bar_count,
+        bars.skipped_months,
+    ));
+    let exclude: std::collections::HashSet<&str> = [lake_benchmark(market)].into_iter().collect();
+    let params = stock_data::edge::events::EdgeParams::default();
+    let t = Instant::now();
+    let run = edge::run_market(market, &bars, &exclude, args.threads, Some(&params))
+        .map_err(|e| (2, e.to_string()))?;
+    let events: usize = run.instruments.iter().map(|(_, e)| e.events.len()).sum();
+    let mut micros = run.instrument_micros.clone();
+    micros.sort_unstable();
+    let pct = |p: f64| {
+        micros
+            .get(((micros.len().saturating_sub(1)) as f64 * p) as usize)
+            .copied()
+            .unwrap_or(0)
+    };
+    log(&format!(
+        "  events={events} instruments={} skipped={} threads={} ({:.2}s) per-instrument µs p50={} p95={} max={}",
+        run.instruments.len(),
+        run.skipped.len(),
+        args.threads,
+        t.elapsed().as_secs_f64(),
+        pct(0.5),
+        pct(0.95),
+        micros.last().copied().unwrap_or(0),
+    ));
+    for (id, why) in run.skipped.iter().take(5) {
+        log(&format!("  skipped {id}: {why}"));
+    }
+    let t = Instant::now();
+    let groups = edge::market_summaries(&run);
+    log(&format!(
+        "  groups={} ({:.2}s)",
+        groups.len(),
+        t.elapsed().as_secs_f64()
+    ));
+    for g in &groups {
+        let o = &g.summary.overall;
+        log(&format!(
+            "    {:<14} {:<4} {:<8} instruments={:>5} events={:>7} n={:>7} hits={:>7} n_eff={:>9.1} rate={} ci=[{}, {}] {} stable={:?}",
+            g.kind.code(),
+            g.side.code(),
+            g.condition.code(),
+            g.instruments,
+            g.summary.events,
+            o.n,
+            o.hits,
+            o.n_eff.unwrap_or(0.0),
+            o.rate.map_or("—".to_string(), |r| format!("{:.3}", r)),
+            o.ci_lo.map_or("—".to_string(), |r| format!("{:.3}", r)),
+            o.ci_hi.map_or("—".to_string(), |r| format!("{:.3}", r)),
+            o.status.code(),
+            g.summary.stable,
+        ));
+    }
+    let Some(as_of) = run.as_of_day else {
+        return Err((2, "no session in the bars".into()));
+    };
+    let t = Instant::now();
+    let events_batch = edge::events_batch(market, &run).map_err(|e| (2, e.to_string()))?;
+    let stats_batch = edge::stats_batch(market, as_of, &groups, &params, now_ns())
+        .map_err(|e| (2, e.to_string()))?;
+    log(&format!(
+        "  batches: events={} stats={} ({:.2}s)",
+        events_batch.num_rows(),
+        stats_batch.num_rows(),
+        t.elapsed().as_secs_f64()
+    ));
+    drop(run);
+    drop(bars);
+    let lineage = vec![format!(
+        "edge-input:bars:market={market}/tf=D1:months={}",
+        if months == usize::MAX {
+            "all".to_string()
+        } else {
+            months.to_string()
+        }
+    )];
+    let t = Instant::now();
+    let reports = edge::commit_market(&args.lake(), market, events_batch, stats_batch, &lineage)
+        .map_err(|e| (3, e.to_string()))?;
+    for report in reports {
+        log(&format!(
+            "  {}/{} generation={} written={} ({:.2}s commit, {:.2}s total)",
+            report.dataset,
+            report.partition,
+            report.generation,
+            report.written,
+            t.elapsed().as_secs_f64(),
             started.elapsed().as_secs_f64()
         ));
     }
@@ -614,6 +737,7 @@ fn main() -> ExitCode {
         "run" => ingest(&args).and_then(|()| compute_market(&args)),
         "show" => show(&args),
         "stats" => stats(&args),
+        "edge" => edge_market(&args),
         "convert-deep" => convert_deep(&args),
         "verify-deep" => verify_deep(&args),
         "convert-filings" => convert_filings(&args),

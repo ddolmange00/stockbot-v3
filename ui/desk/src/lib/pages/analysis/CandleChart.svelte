@@ -78,6 +78,7 @@
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
   import { zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
+  import { edgeZoneLines } from './edge';
 
   let {
     bars,
@@ -702,7 +703,7 @@
         <span>거래량 {volumeText}</span>
         {#if hoverZone}
           <span class="zone">
-            {#each [...zoneLines(hoverZone), ...(structureOn ? zoneEvidenceLines(overlays?.structure, hoverZone.zone.id) : [])] as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
+            {#each [...zoneLines(hoverZone), ...edgeZoneLines(overlays?.edge_stats, hoverZone.zone.id), ...(structureOn ? zoneEvidenceLines(overlays?.structure, hoverZone.zone.id) : [])] as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
           </span>
         {/if}
         {#if hoverStruct}
