@@ -151,6 +151,9 @@ pub struct MarketBreadthSnapshot {
     pub advance_decline_ratio: f64,
     /// Top-N cap share in percent, rounded to 2 decimals; `None` = no usable cap.
     pub top_n_concentration_pct: Option<f64>,
+    /// The same share unrounded — what the label read (a store that keeps only the rounded
+    /// value cannot re-derive the label within `0.005` of the cut).
+    pub top_n_concentration_exact: Option<f64>,
     /// Members counted on A/D.
     pub member_count: usize,
     /// The label.
@@ -246,6 +249,7 @@ pub fn compute_market_breadth(
         unchanged_count: unc,
         advance_decline_ratio: round_py(ad_ratio, 3),
         top_n_concentration_pct: concentration.map(|c| round_py(c, 2)),
+        top_n_concentration_exact: concentration,
         member_count: usable,
         health,
     })

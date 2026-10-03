@@ -198,6 +198,15 @@ _KR: tuple[DataAxis, ...] = (
         lag_sessions=1,
     ),
     DataAxis(
+        "scan.kr_breadth", STAGE_SCAN, _MARKET_CONTEXT, "STOCK Data market_context KR krx",
+        ("stockbot.markets.kr.market_context.market_context_builder:refresh_market_context_cache_fallback",
+         _DESK),
+        FRESH_SESSION, SOURCE_DERIVED, "KR",
+        Evidence(EV_MARKET_FEATURE, ("kr_breadth_all_member_count_close",)), lag_sessions=1,
+        note="lake KR D1 → 시장 폭(kr_breadth_<kospi|kosdaq|all>_*_close) — krx 단계가 수집 뒤 산출"
+        "(전 세션 보드 적재 뒤). 일자별 JSON 원장(market_ohlcv_history)을 대체",
+    ),
+    DataAxis(
         "scan.kr_rates", STAGE_SCAN, _MARKET_CONTEXT, "STOCK Data market_context KR ecos",
         (_DESK, "stockbot_io.derive.kr_fear_greed:derive"), FRESH_SESSION, SOURCE_ECOS, "KR",
         Evidence(EV_MARKET_FEATURE, ("kr_rate_",)), lag_sessions=1,

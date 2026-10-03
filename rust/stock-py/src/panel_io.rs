@@ -346,6 +346,10 @@ fn market_record<'py>(
     record.set_item("unchanged_count", snapshot.unchanged_count)?;
     record.set_item("advance_decline_ratio", snapshot.advance_decline_ratio)?;
     record.set_item("top_n_concentration_pct", snapshot.top_n_concentration_pct)?;
+    record.set_item(
+        "top_n_concentration_exact",
+        snapshot.top_n_concentration_exact,
+    )?;
     record.set_item("member_count", snapshot.member_count)?;
     record.set_item("health", snapshot.health.code())?;
     record.set_item("is_bullish", snapshot.is_bullish())?;
@@ -461,8 +465,10 @@ fn bars_view_panel<'py>(
 ///
 /// Returns `{"rule", "session", "boards": {board: <the kernel's flat record> | None},
 /// "market": {advance_count, decline_count, unchanged_count, advance_decline_ratio,
-/// top_n_concentration_pct, member_count, health, is_bullish, is_bearish} | None,
+/// top_n_concentration_pct, top_n_concentration_exact (unrounded), member_count, health,
+/// is_bullish, is_bearish} | None,
 /// "hhi": {board: float | None}, "symbols_scanned", "symbols_with_anchor_bar", "caps_used",
+/// "caps_used_by_board",
 /// "lanes_cut", "lanes_adjusted", "invalid_bars", "ledger_rows", "membership": {"rows_read",
 /// "members", "board_texts", "board_as_of", "caps_by_source"}, "session_rows", "covered",
 /// "generations", "unknown_yet"}`.
@@ -561,6 +567,11 @@ fn bars_kr_breadth<'py>(
     out.set_item("symbols_scanned", reading.symbols_scanned)?;
     out.set_item("symbols_with_anchor_bar", reading.symbols_with_anchor_bar)?;
     out.set_item("caps_used", reading.caps_used)?;
+    let by_board = PyDict::new(py);
+    for (board, count) in &reading.caps_used_by_board {
+        by_board.set_item(board, count)?;
+    }
+    out.set_item("caps_used_by_board", by_board)?;
     out.set_item("lanes_cut", reading.lanes_cut)?;
     out.set_item("lanes_adjusted", reading.lanes_adjusted)?;
     out.set_item("invalid_bars", reading.invalid_bars)?;

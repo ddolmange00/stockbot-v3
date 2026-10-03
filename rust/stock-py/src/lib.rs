@@ -19,6 +19,8 @@ mod bars_io;
 mod panel_io;
 // 행 병합(events·features·SEC·DART 재무)·일 적재 파티션 판독 바인딩(CLEAN-4).
 mod merge_io;
+// 분석 lake 참조(instrument_reference) — KR 보드 소속·시총 판독과 스테이징 적재(CLEAN-5).
+mod reference_io;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -510,5 +512,6 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     bars_io::register(m)?;
     panel_io::register(m)?;
     merge_io::register(m)?;
+    reference_io::register(m)?;
     Ok(())
 }

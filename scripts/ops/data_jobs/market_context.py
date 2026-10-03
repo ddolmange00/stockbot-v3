@@ -2,8 +2,9 @@
 """Market-context features (DAT-22) — one phase of ``stockbot_io.jobs.ingest_market_context``.
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\market_context.py
-        --phase daily|krx|ecos|preopen|intraday|session|cnn [--env-file env\\trade.env]
-        [--lake-root data\\lake\\features] [--state-dir data\\state] [--dry-run]
+        --phase daily|krx|kr_breadth|ecos|preopen|intraday|session|cnn [--env-file env\\trade.env]
+        [--lake-root data\\lake\\features] [--bars-root data\\lake\\canonical]
+        [--analysis-root data\\lake\\analysis] [--state-dir data\\state] [--dry-run]
 
 The collector itself is ``python/stockbot_io/jobs/ingest_market_context.py`` (it commits to
 ``data/lake/features/features/market=<KR|US>/scope=MARKET``, which ``stock-surface``'s
@@ -13,7 +14,8 @@ registered; this entry is what the Windows tasks call, one phase per task:
 | phase | collector call | when (plan/DAT.md DAT-22 ②) |
 |---|---|---|
 | ``daily`` | ``--provider kis --set daily`` | KR 07:30 KST, trading days |
-| ``krx`` | ``--provider krx --derive kr_fear_greed`` | KR after the KRX daily publication |
+| ``krx`` | ``--provider krx --derive kr_fear_greed``, then the KR market breadth (below) | KR after the KRX daily publication |
+| ``kr_breadth`` | the KR market breadth only (keyless — a catch-up run) | on demand |
 | ``ecos`` | ``--provider ecos --derive kr_fear_greed`` | KR after the ECOS daily publication |
 | ``preopen`` | ``--provider kis --set preopen`` | 08:30-09:00 KST every 5 min |
 | ``intraday`` | ``--provider kis --set intraday --derive kr_fear_greed`` | 09:01-15:40 KST every 5 min |
@@ -31,6 +33,15 @@ not doubled). Every KR phase takes one lock (``market_context-KR``): two commits
 partition would race on its generation (DAT-22 ②). A five-minute phase that finds the lock busy
 skips; a once-a-day phase waits up to ten minutes for it.
 
+The KR market breadth (``krx`` after the collector, or ``kr_breadth`` alone) derives
+``features`` ``MKT:KR`` ``kr_breadth_<kospi|kosdaq|all>_<field>_close`` from the lakes
+(``stockbot.markets.kr.market_context.kr_breadth_daily``: the KR ``D1`` board of ``--bars-root``, the
+boards and caps of ``--analysis-root``) for every recent completed session the board ingest collected and
+the features do not hold yet — the replacement of the per-date JSON ledger
+``data/state/market_ohlcv_history/KR_<date>.json`` the desk used to rebuild breadth from. It runs under the
+same ``market_context-KR`` lock (same month partitions) and whatever the collector returned; the job's
+exit code is the worse of the two (3 = the lake refused the breadth read or commit).
+
 Exit codes are the collector's (0 ok · 2 provider · 3 lake) plus 1 = missing credential file for a
 credentialed phase, 5 = fenced. Special session days (수능 · first trading day of the year) are not
 known to the collector's window (DAT-22 ⑤): leave those days out of the task triggers.
@@ -47,6 +58,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _common import (
     EXIT_OK,
     EXIT_USAGE,
+    EXIT_WRITE,
     JobLog,
     add_common_arguments,
     call_collector,
@@ -97,6 +109,8 @@ PHASES: dict[str, tuple[tuple[str, ...], str, float]] = {
     ),
     "kis_obs_us": (("--provider", "kis_obs", "--set", "overseas_index"), "US", 600.0),
 }
+#: Phases that end with the KR market breadth (``kr_breadth`` = the breadth alone, no collector).
+BREADTH_PHASES = frozenset({"krx", "kr_breadth"})
 #: The collection windows of DAT-22 (KST): pre-open expectations, then the continuous session.
 PREOPEN_WINDOW = (time(8, 30), time(9, 0))
 INTRADAY_WINDOW = (time(9, 1), time(15, 40))
@@ -161,8 +175,12 @@ def collector_argv(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"data_jobs/{JOB}.py", description=__doc__.split("\n")[0])
     add_common_arguments(parser)
-    parser.add_argument("--phase", required=True, choices=[*PHASES, "session"])
+    parser.add_argument("--phase", required=True, choices=[*PHASES, "kr_breadth", "session"])
     parser.add_argument("--lake-root", default="data/lake/features")
+    parser.add_argument("--bars-root", default="data/lake/canonical", help="KR D1 (market breadth)")
+    parser.add_argument(
+        "--analysis-root", default="data/lake/analysis", help="instrument_reference (boards, caps)"
+    )
     parser.add_argument("--state-dir", default="data/state", help="token cache · logs · lock")
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
     parser.add_argument(
@@ -174,7 +192,37 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None, *, now: datetime | None = None, collector=None) -> int:
+def run_breadth(args: argparse.Namespace, log: JobLog, now: datetime | None) -> int:
+    """KR market breadth into ``features`` ``MKT:KR`` (module docstring). Exit 0 or 3 (lake)."""
+    from stockbot.markets.kr.market_context.kr_breadth_daily import collect_kr_breadth
+
+    moment = now or datetime.now(KST)
+    try:
+        summary = collect_kr_breadth(
+            now=moment,
+            bars_root=Path(args.bars_root),
+            analysis_root=Path(args.analysis_root),
+            features_root=Path(args.lake_root),
+            dry_run=args.dry_run,
+        )
+    except (RuntimeError, ValueError, OSError) as exc:
+        log(f"[{JOB}] kr_breadth: lake 실패 {type(exc).__name__}: {str(exc)[:300]}")
+        return EXIT_WRITE
+    log(
+        f"[{JOB}] kr_breadth: session={summary.session} available={summary.available} "
+        f"already={summary.already} computed={summary.computed} rows_added={summary.rows_added} "
+        f"generations={summary.generations} dry_run={args.dry_run} drops={dict(summary.drop_reasons)}"
+    )
+    for note in summary.notes[:20]:
+        log(f"[{JOB}]   {note}")
+    if len(summary.notes) > 20:
+        log(f"[{JOB}]   … {len(summary.notes) - 20} more")
+    return EXIT_OK
+
+
+def main(
+    argv: list[str] | None = None, *, now: datetime | None = None, collector=None, breadth=None
+) -> int:
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
     phase = args.phase
@@ -185,9 +233,12 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, collecto
             JobLog(state_dir, JOB)(f"[{JOB}] session: outside the KR pre-open and session windows")
             return EXIT_OK
         phase = resolved
-    market = PHASES[phase][1]
+    market = PHASES[phase][1] if phase in PHASES else "KR"
+    breadth_run = breadth or run_breadth
 
     def body(log: JobLog) -> int:
+        if phase == "kr_breadth":
+            return breadth_run(args, log, now)
         names = credential_names(phase)
         environ: dict[str, str] = {}
         if names:
@@ -199,7 +250,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, collecto
         run = collector
         if run is None:
             from stockbot_io.jobs.ingest_market_context import main as run
-        return call_collector(
+        code = call_collector(
             log,
             f"[{JOB}] {phase}:",
             run,
@@ -212,10 +263,12 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, collecto
             ),
             environ=environ,
         )
+        if phase in BREADTH_PHASES:
+            code = max(code, breadth_run(args, log, now))
+        return code
 
-    return run_job(
-        f"{JOB}", state_dir, body, lock_name=f"{JOB}-{market}", lock_wait_s=PHASES[phase][2]
-    )
+    wait = PHASES[phase][2] if phase in PHASES else 600.0
+    return run_job(f"{JOB}", state_dir, body, lock_name=f"{JOB}-{market}", lock_wait_s=wait)
 
 
 if __name__ == "__main__":

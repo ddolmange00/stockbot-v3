@@ -264,6 +264,42 @@ def test_market_context_hands_the_collector_only_its_phase_names(
     assert sorted(environ) == expected_names
 
 
+def test_kr_breadth_follows_the_krx_collector_and_runs_alone_keyless(in_process):
+    """The KR market breadth (lake D1 → features MKT:KR, CLEAN-5) runs after the krx collector under
+    the same KR lock whatever the collector returned; ``kr_breadth`` runs it alone with no credential."""
+    module = _load("market_context")
+    state = in_process / "state"
+    env = _env_file(in_process / "trade.env", {"KRX_OPENAPI_KEY": "k"})
+    order: list[str] = []
+
+    def collector(argv, *, environ):
+        order.append("collector")
+        return 2
+
+    def breadth(args, log, now):
+        order.append(f"breadth:{args.bars_root}:{args.analysis_root}:{args.lake_root}")
+        return 0
+
+    code = module.main(
+        ["--phase", "krx", "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(state)],
+        collector=collector, breadth=breadth,
+    )
+    assert code == 2  # the worse of the two
+    assert order == [
+        "collector", "breadth:data/lake/canonical:data/lake/analysis:data/lake/features"
+    ]
+    order.clear()
+    code = module.main(
+        ["--phase", "kr_breadth", "--cwd", str(in_process), "--state-dir", str(state),
+         "--env-file", str(in_process / "absent.env")],
+        collector=collector, breadth=breadth,
+    )
+    assert code == 0 and order == [
+        "breadth:data/lake/canonical:data/lake/analysis:data/lake/features"
+    ]
+
+
 @pytest.mark.parametrize(
     ("kst", "phase"),
     [

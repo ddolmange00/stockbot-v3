@@ -187,13 +187,14 @@ __all__ = [
     "kr_liquidity_floor_path",
     "krx_short_balance_ledger_dir",
     "krx_supply_short_cache_dir",
+    "lake_canonical_dir",
+    "lake_features_dir",
     "live_chart_bars_path",
     "live_session_audit_dir",
     "live_session_audit_path",
     "manual_positions_path",
     "market_briefs_dir",
     "market_context_fallback_path",
-    "market_internals_history_path",
     "market_ohlcv_cache_dir",
     "marks_path",
     "measurement_candidates_dir",
@@ -1549,16 +1550,24 @@ def market_context_fallback_path(state_dir: str | Path | None = None) -> Path:
     return root / MARKET_CONTEXT_FALLBACK_FILENAME
 
 
-# W6-e: 시장 내부지표 일 단위 관측 원장(세션 → 20/50/200일선 위 비율·52주 신고/신저·세션간 A/D·
-# 쏠림 HHI). market_context_fallback 은 **당일 1건**만 들고 덮어쓰므로 방향 측정의 시계열이 되지
-# 못한다 — forward 정산기(learn/measurement/market_direction_forward)가 읽는 축적 원장이 이 파일이다.
-MARKET_INTERNALS_HISTORY_FILENAME = "market_internals_history.json"
+def lake_features_dir(state_dir: str | Path | None = None) -> Path:
+    """lake ``features`` 루트 — ``<data>/state`` 의 형제 ``<data>/lake/features``.
+
+    상태 폴더 이름이 ``state`` 가 아닌 루트(테스트·도구의 개별 폴더)는 자기 안에 ``lake/features`` 를 둔다
+    (:func:`analysis_artifact_lake_dir` 와 같은 규약 — 같은 부모를 쓰는 다른 폴더와 lake 가 섞이지 않게).
+    """
+    base = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    if base.name == "state":
+        return base.parent / "lake" / "features"
+    return base / "lake" / "features"
 
 
-def market_internals_history_path(state_dir: str | Path | None = None) -> Path:
-    """시장 내부지표 일 원장 경로(:func:`market_context_fallback_path` 동형 규약·같은 루트)."""
-    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
-    return root / MARKET_INTERNALS_HISTORY_FILENAME
+def lake_canonical_dir(state_dir: str | Path | None = None) -> Path:
+    """lake ``canonical`` 루트(봉·기업행위·심볼 마스터) — :func:`lake_features_dir` 와 같은 규약."""
+    base = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    if base.name == "state":
+        return base.parent / "lake" / "canonical"
+    return base / "lake" / "canonical"
 
 
 def market_ohlcv_cache_dir(state_dir: str | Path | None = None) -> Path:

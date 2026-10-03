@@ -12,7 +12,9 @@
 ③폴백에 provider 가 없으면 "수급을 조회하지 않았다"는 사유가 남는다(조용한 폴백 금지)
 ④VKOSPI 는 소스 부재를 UNSUPPORTED 로 각인한다(대용 추정 금지)
 ⑤같은 세션에서 **더 빈** 재계산이 기존 파일을 덮지 않는다(두 writer 경합의 강등 방지)
-⑥내부지표 일 원장은 세션 키를 덮지 않는다(측정 전제 보존)
+
+(⑥ 내부지표 일 원장 ``market_internals_history.json`` 은 2026-10-04 퇴역 — 세션별 이력은 lake features
+``MKT:KR`` ``kr_breadth_*_close`` 자체다. 판독 왕복은 ``test_kr_breadth_lake``.)
 """
 from __future__ import annotations
 
@@ -27,19 +29,12 @@ from stockbot.markets.kr.market_context.market_context_builder import (
     VKOSPI_UNSUPPORTED_REASON,
     _filled_axis_count,
     build_market_context,
-    record_market_internals_history,
     refresh_market_context_cache_fallback,
-)
-from stockbot.markets.kr.sources.krx_breadth_provider import (
-    BREADTH_CACHE_SOURCE,
-    BreadthSourceProvenance,
-    CachedBreadthBuild,
 )
 from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.paths import (
     index_history_cache_path,
     market_context_fallback_path,
-    market_internals_history_path,
 )
 
 SESSIONS = [f"202606{d:02d}" for d in range(1, 16)]
@@ -181,44 +176,3 @@ def test_fallback_does_not_downgrade_a_richer_same_session_file(tmp_path):
     assert _filled_axis_count(again) > _filled_axis_count(first)
     on_disk = json.loads(path.read_text(encoding="utf-8"))
     assert on_disk["kospi"]["kr_flow_state"] == "foreign_accum"
-
-
-def _build(session: str = "20260615") -> CachedBreadthBuild:
-    return CachedBreadthBuild(
-        requested_anchor=session,
-        effective_anchor=session,
-        window_sessions=len(SESSIONS),
-        snapshot=None,
-        internals={"KOSPI": _internals(8, 2)},
-        concentration_hhi={"KOSPI": 0.0123},
-        provenance=BreadthSourceProvenance(
-            sources=(BREADTH_CACHE_SOURCE,), asof=session, stale=False
-        ),
-        symbols_scanned=10,
-        symbols_with_anchor_bar=10,
-    )
-
-
-def test_internals_history_is_append_only_per_session(tmp_path):
-    record_market_internals_history(tmp_path, _build())
-    path = market_internals_history_path(tmp_path)
-    first = json.loads(path.read_text(encoding="utf-8"))
-    assert list(first["sessions"]) == ["2026-06-15"]
-    assert first["sessions"]["2026-06-15"]["KOSPI_concentration_hhi"] == 0.0123
-
-    # 같은 세션을 다른 값으로 다시 기록해도 원본이 보존돼야 한다(측정 전제).
-    mutated = _build()
-    object.__setattr__(mutated, "concentration_hhi", {"KOSPI": 0.9})
-    record_market_internals_history(tmp_path, mutated)
-    second = json.loads(path.read_text(encoding="utf-8"))
-    assert second["sessions"]["2026-06-15"]["KOSPI_concentration_hhi"] == 0.0123
-
-
-def test_internals_history_skips_operational_counters(tmp_path):
-    """window_sessions/symbols_seen 같은 커버리지 카운터는 예측 후보가 아니라 원장에 안 들어간다."""
-    record_market_internals_history(tmp_path, _build())
-    row = json.loads(market_internals_history_path(tmp_path).read_text(encoding="utf-8"))
-    keys = set(row["sessions"]["2026-06-15"])
-    assert not any(k.endswith(("_window_sessions", "_symbols_seen", "_member_count")) for k in keys)
-    assert "KOSPI_above_ma5_pct" not in keys  # 화이트리스트 밖 창은 원장 축이 아니다
-    assert "KOSPI_advance_decline_ratio" in keys

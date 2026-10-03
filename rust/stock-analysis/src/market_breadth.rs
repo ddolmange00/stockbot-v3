@@ -342,6 +342,8 @@ pub struct KrBreadth {
     pub symbols_with_anchor_bar: usize,
     /// Of those, members with a usable cap.
     pub caps_used: usize,
+    /// Board → its members with a bar that session and a usable cap (the HHI's sample).
+    pub caps_used_by_board: BTreeMap<String, usize>,
     /// Members whose view has at least one cut inside the axis.
     pub lanes_cut: usize,
     /// Members whose view applied a factor.
@@ -371,6 +373,7 @@ pub fn kr_breadth(
         symbols_scanned: 0,
         symbols_with_anchor_bar: 0,
         caps_used: 0,
+        caps_used_by_board: BTreeMap::new(),
         lanes_cut: 0,
         lanes_adjusted: 0,
         invalid_bars: 0,
@@ -409,6 +412,7 @@ pub fn kr_breadth(
             let cap = membership.caps.get(symbol).map_or(f64::NAN, |c| c.0);
             if cap.is_finite() && cap > 0.0 {
                 out.caps_used += 1;
+                *out.caps_used_by_board.entry(board.to_string()).or_insert(0) += 1;
             }
             members.push(BreadthMember {
                 open: to_f64(bar.open()),
