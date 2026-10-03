@@ -20,7 +20,7 @@ registered; this entry is what the Windows tasks call, one phase per task:
 | ``session`` | ``preopen`` or ``intraday`` by the KST clock, nothing outside both | one 5-minute task |
 | ``cnn`` | ``--provider cnn`` (US fear-greed) | hourly |
 | ``kis_obs_kr`` | ``--provider kis_obs`` program trading · market funds · USD/KRW (observe-only, DAT-24) | KR 19:20 KST, weekdays |
-| ``kis_obs_us`` | ``--provider kis_obs --set overseas_index`` (observe-only, DAT-24) | 07:10 KST Tue-Sat (after the US close, before the KR pre-open) |
+| ``kis_obs_us`` | ``--provider kis_obs --set overseas_index`` (observe-only, DAT-24) | 08:10 KST Tue-Sat (US close + 2h settle margin in both EDT and EST, before the KR pre-open window) |
 
 The collector reads its keys from the environment only; this wrapper loads exactly the names a
 phase needs from ``--env-file`` (``KIS_QUOTE_*`` and the quote namespace's forbidden names so the
