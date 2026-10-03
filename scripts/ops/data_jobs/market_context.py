@@ -19,6 +19,8 @@ registered; this entry is what the Windows tasks call, one phase per task:
 | ``intraday`` | ``--provider kis --set intraday --derive kr_fear_greed`` | 09:01-15:40 KST every 5 min |
 | ``session`` | ``preopen`` or ``intraday`` by the KST clock, nothing outside both | one 5-minute task |
 | ``cnn`` | ``--provider cnn`` (US fear-greed) | hourly |
+| ``kis_obs_kr`` | ``--provider kis_obs`` program trading · market funds · USD/KRW (observe-only, DAT-24) | KR 19:20 KST, weekdays |
+| ``kis_obs_us`` | ``--provider kis_obs --set overseas_index`` (observe-only, DAT-24) | 07:10 KST Tue-Sat (after the US close, before the KR pre-open) |
 
 The collector reads its keys from the environment only; this wrapper loads exactly the names a
 phase needs from ``--env-file`` (``KIS_QUOTE_*`` and the quote namespace's forbidden names so the
@@ -76,6 +78,23 @@ PHASES: dict[str, tuple[tuple[str, ...], str, float]] = {
         0.0,
     ),
     "cnn": (("--provider", "cnn"), "US", 0.0),
+    # Observe-only series the bot did not collect (plan/DAT.md DAT-24) — no decision reads them.
+    # The collector refuses to run inside the KR or US regular-session window (shared quote key).
+    "kis_obs_kr": (
+        (
+            "--provider",
+            "kis_obs",
+            "--set",
+            "program_daily",
+            "--set",
+            "market_funds",
+            "--set",
+            "fx_daily",
+        ),
+        "KR",
+        600.0,
+    ),
+    "kis_obs_us": (("--provider", "kis_obs", "--set", "overseas_index"), "US", 600.0),
 }
 #: The collection windows of DAT-22 (KST): pre-open expectations, then the continuous session.
 PREOPEN_WINDOW = (time(8, 30), time(9, 0))
@@ -102,7 +121,7 @@ def session_phase(now: datetime) -> str | None:
 def credential_names(phase: str) -> tuple[str, ...]:
     """The environment names one phase's provider reads — nothing else is loaded."""
     provider = PHASES[phase][0][1]
-    if provider == "kis":
+    if provider in ("kis", "kis_obs"):
         from stockbot_io.providers.kis import FORBIDDEN_QUOTE_VARS
 
         return (*KIS_QUOTE_NAMES, *FORBIDDEN_QUOTE_VARS)
@@ -132,7 +151,7 @@ def collector_argv(
     argv = [*PHASES[phase][0], "--lake-root", lake_root]
     if history_sessions is not None:
         argv += ["--history-sessions", str(history_sessions)]
-    if PHASES[phase][0][1] == "kis":
+    if PHASES[phase][0][1] in ("kis", "kis_obs"):
         argv += ["--token-cache-dir", state_dir]
     argv.append("--dry-run" if dry_run else "--commit")
     return argv

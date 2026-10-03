@@ -11,6 +11,12 @@
         [--bars-root data/lake/canonical] [--derive kr_fear_greed] --lake-root data/lake/features --commit
     python -m stockbot_io.jobs.ingest_market_context --provider ecos [--history-sessions 725] \\
         [--derive kr_fear_greed] --lake-root data/lake/features --commit
+    python -m stockbot_io.jobs.ingest_market_context --provider kis_obs --set program_daily \\
+        --set market_funds [--set fx_daily] [--set futures_daily --futures-code <code>] \\
+        [--history-sessions 5] [--max-calls 300] --lake-root data/lake/features \\
+        --token-cache-dir data/state --commit
+    python -m stockbot_io.jobs.ingest_market_context --provider kis_obs --set overseas_index \\
+        [--codes .DJI,COMP,SPX] --lake-root data/lake/features --token-cache-dir data/state --commit
 
 Default is dry-run (manifest to stdout, nothing written). Exit 0 = success/dry-run (also when a set
 produced no rows for a stated reason, e.g. a holiday or a closed window); 2 = provider or
@@ -42,6 +48,17 @@ KTB 3y, corporate AA- and BBB- 3y) for the date span covering ``--history-sessio
 run date (default 5, like krx: a late publication is taken by a later run). The key comes from
 ``--api-key-env`` (``BOK_API_KEY``; only ``BOK_*``/``ECOS_*`` names) and only lives in the URL path; no
 row in the span is a provider failure (exit 2).
+
+``--provider kis_obs`` collects observe-only market-scope series from TRs the bot did not use
+(`stockbot_io.providers.kis_observe`, `plan/DAT.md` DAT-24): program trading (daily), market funds,
+index futures, FX (KR sets) or overseas indices (US set) — every numeric response cell under its KIS
+field name, no weight in any decision. One run = one market (the sets' market); the run date is
+that market's local date, and a date is written only once its regular session closed plus a settle
+margin before the response arrived (`kis_observe.SETTLE_MARGIN`). It refuses to run inside either
+market's regular-session window (the runner shares the quote key's per-second budget) unless
+``--allow-market-hours``, paces calls at ``KIS_OBSERVE_MIN_INTERVAL_S`` and stops at ``--max-calls``
+(the remaining series are listed in ``skipped``). A series that fails (unknown code, refused TR)
+is listed and the others go on; all series failing is a provider failure (exit 2).
 
 ``--derive kr_fear_greed`` computes the KOSPI fear-greed rows (`stockbot_io.derive.kr_fear_greed`)
 from the committed ``MKT:KR`` history (the last ``HISTORY_MONTHS`` monthly partitions) plus this
@@ -81,6 +98,7 @@ from ..manifest import (
 )
 from ..normalize.bars import NormalizeError
 from ..normalize.features import NormalizedFeatures
+from ..providers import kis_observe
 from ..providers.base import ProviderError, RawBatch, RawRequest, source_revisions
 from ..providers.kis import KisQuoteClient, QuoteCredentials
 from ..providers.kr.ecos_rates import EcosRatesProvider
@@ -119,8 +137,11 @@ KRX_RETRIES = 2
 KRX_RETRY_S = 2.0
 #: 키 환경변수(기본 이름, 허용 머리) — 다른 비밀(KIS 앱 시크릿 등)을 다른 원천으로 보내지 않게.
 KEY_ENVS = {"krx": ("KRX_OPENAPI_KEY", ("KRX_",)), "ecos": ("BOK_API_KEY", ("BOK_", "ECOS_"))}
+#: kis_obs 호출 간격(초) — 러너와 같은 앱키를 나눠 쓰므로 초당 8건 기록보다 낮게(≈6.7건) 머문다.
+KIS_OBSERVE_MIN_INTERVAL_S = 0.15
 PROVIDER_NAMES = {
     "kis": "kis_quote",
+    "kis_obs": kis_observe.PROVIDER_ID,
     "cnn": "cnn_fear_greed",
     "krx": "krx_openapi",
     "ecos": "bok_ecos",
@@ -131,9 +152,34 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--provider", required=True, choices=["kis", "cnn", "krx", "ecos"])
     parser.add_argument(
-        "--set", dest="sets", action="append", choices=SETS, help="kis 묶음(여러 번 가능)"
+        "--provider", required=True, choices=["kis", "kis_obs", "cnn", "krx", "ecos"]
+    )
+    parser.add_argument(
+        "--set",
+        dest="sets",
+        action="append",
+        choices=[*SETS, *kis_observe.SETS],
+        help=f"kis 묶음 {'·'.join(SETS)} · kis_obs 묶음 {'·'.join(kis_observe.SETS)}(여러 번 가능)",
+    )
+    parser.add_argument(
+        "--codes",
+        default=None,
+        help="kis_obs fx_daily·overseas_index 의 KIS 코드(쉼표, 기본 = 모듈 기본 목록 — 실호출 전 값)",
+    )
+    parser.add_argument(
+        "--futures-code", default=None, help="kis_obs futures_daily 의 선물 종목코드(기본 없음)"
+    )
+    parser.add_argument(
+        "--max-calls",
+        type=int,
+        default=kis_observe.DEFAULT_MAX_CALLS,
+        help="kis_obs 한 실행의 호출 상한(넘으면 남은 계열을 부르지 않는다)",
+    )
+    parser.add_argument(
+        "--allow-market-hours",
+        action="store_true",
+        help="kis_obs 를 KR·US 정규장 창 안에서도 돌린다(휴장일 수동 실행용 — 러너와 키 예산 공유)",
     )
     parser.add_argument("--lake-root", required=True, help="lake features 루트(data/lake/features)")
     parser.add_argument(
@@ -274,13 +320,44 @@ def main(
             # Windows 콘솔(cp949)이 manifest 의 문자 하나 때문에 job 을 죽이지 않게.
             stream.reconfigure(errors="backslashreplace")
     args = build_parser().parse_args(argv)
-    if args.provider == "kis" and not args.sets:
-        print("[ingest_market_context] --provider kis 는 --set 이 필요하다", file=sys.stderr)
+    if args.provider in ("kis", "kis_obs") and not args.sets:
+        print(
+            f"[ingest_market_context] --provider {args.provider} 는 --set 이 필요하다",
+            file=sys.stderr,
+        )
         return EXIT_PROVIDER
-    if args.provider == "kis" and not args.token_cache_dir:
+    allowed_sets = {"kis": SETS, "kis_obs": kis_observe.SETS}.get(args.provider, ())
+    foreign = sorted(set(args.sets or ()) - set(allowed_sets))
+    if args.provider in ("kis", "kis_obs") and foreign:
+        print(
+            f"[ingest_market_context] --provider {args.provider} 의 묶음이 아니다: {', '.join(foreign)}",
+            file=sys.stderr,
+        )
+        return EXIT_PROVIDER
+    if args.provider != "kis_obs" and (args.codes or args.futures_code or args.allow_market_hours):
+        print(
+            "[ingest_market_context] --codes·--futures-code·--allow-market-hours 는 kis_obs 전용이다",
+            file=sys.stderr,
+        )
+        return EXIT_PROVIDER
+    if args.provider == "kis_obs":
+        markets = {kis_observe.SET_MARKET[name] for name in args.sets}
+        if len(markets) != 1:
+            print(
+                "[ingest_market_context] kis_obs 한 실행 = 한 시장 — KR 묶음과 US 묶음을 나눠 돌린다",
+                file=sys.stderr,
+            )
+            return EXIT_PROVIDER
+        if args.derives:
+            print("[ingest_market_context] --derive 는 kis·krx·ecos 전용이다", file=sys.stderr)
+            return EXIT_PROVIDER
+        if args.max_calls < 1:
+            print("[ingest_market_context] --max-calls 는 1 이상이어야 한다", file=sys.stderr)
+            return EXIT_PROVIDER
+    if args.provider in ("kis", "kis_obs") and not args.token_cache_dir:
         # 캐시 없이 돌면 실행마다 발급한다 — 발급 한도(분당 1회)를 레거시 러너와 나눠 쓰지 못한다.
         print(
-            "[ingest_market_context] --provider kis 는 --token-cache-dir 이 필요하다",
+            f"[ingest_market_context] --provider {args.provider} 는 --token-cache-dir 이 필요하다",
             file=sys.stderr,
         )
         return EXIT_PROVIDER
@@ -315,14 +392,19 @@ def main(
         )
         return EXIT_LAKE
     started = now_ns()
-    market = "US" if args.provider == "cnn" else "KR"
-    zone = KST if market == "KR" else UTC
-    date_iso = datetime.fromtimestamp(started / 1_000_000_000, zone).date().isoformat()
+    if args.provider == "kis_obs":
+        market = kis_observe.SET_MARKET[args.sets[0]]
+        date_iso = kis_observe.local_date_iso(market, started)
+    else:
+        market = "US" if args.provider == "cnn" else "KR"
+        zone = KST if market == "KR" else UTC
+        date_iso = datetime.fromtimestamp(started / 1_000_000_000, zone).date().isoformat()
     sets = {"krx": ["options+stocks"], "ecos": ["rates"]}.get(args.provider, args.sets or [])
     timeframe = "+".join([*sets, *(args.derives or [])]) or "cnn"
     provider_name = PROVIDER_NAMES[args.provider]
     version = {
         "kis": KisMarketContextProvider.version,
+        "kis_obs": kis_observe.KisObserveProvider.version,
         "cnn": CnnFearGreedProvider.version,
         "krx": KrxMarketContextProvider.version,
         "ecos": EcosRatesProvider.version,
@@ -416,6 +498,43 @@ def main(
                             " — 다음 실행이 다시 발급한다",
                             file=sys.stderr,
                         )
+            elif args.provider == "kis_obs":
+                window = None if args.allow_market_hours else kis_observe.runner_window(started)
+                if window is not None:
+                    raise ProviderError(window)
+                kis = KisQuoteClient(
+                    QuoteCredentials.from_env(environ),
+                    http_client,
+                    token_cache_dir=Path(args.token_cache_dir),
+                    sleep=sleep,
+                    min_interval_s=KIS_OBSERVE_MIN_INTERVAL_S,
+                )
+                budget = kis_observe.CallBudget(args.max_calls)
+                codes = (
+                    tuple(code.strip() for code in args.codes.split(",") if code.strip())
+                    if args.codes
+                    else None
+                )
+                try:
+                    for feature_set in args.sets:
+                        provider = kis_observe.KisObserveProvider(
+                            kis,
+                            feature_set=feature_set,
+                            budget=budget,
+                            now_ns=now_ns,
+                            history_sessions=args.history_sessions
+                            or kis_observe.DEFAULT_HISTORY_SESSIONS,
+                            codes=codes,
+                            futures_code=args.futures_code,
+                        )
+                        raw = provider.fetch(RawRequest(market, date_iso))
+                        part = provider.normalize_report(raw)
+                        report.rows.extend(part.rows)
+                        report.skipped.extend(part.skipped)
+                        collected(raw, part.rows)
+                finally:
+                    token = {"issued": kis.issued_token, "cache_error": kis.cache_error}
+                    report.skipped.append(f"kis_obs 호출 {budget.used}/{budget.limit}회")
             elif args.provider == "krx":
                 env = os.environ if environ is None else environ
                 krx = KrxMarketContextProvider(env.get(key_env, ""), http_client, now_ns=now_ns)

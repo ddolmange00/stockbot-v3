@@ -13,6 +13,12 @@
   정규장 행이 하나도 없으면 상품 이름·정규장 표기가 바뀐 것일 수 있으므로 오류다(0 이나 일부 상품만의 비율로 접지
   않는다). 목록 밖의 "코스피200 … 옵션" 상품은 세지 않고 사유만 남긴다. 위클리는 없는 날이 있다(2025-05-02 실측 —
   목요일물 행 없음).
+  같은 정규장 행의 미결제약정 ``ACC_OPNINT_QTY``(계약)과 내재변동성 ``IMP_VOLT`` 는 KRX Open API 명세의 필드이고 실호출
+  확인 전이다(1.2.0, `plan/DAT.md` DAT-24 · 관측 전용): ``kr_opt_k200_put_oi`` · ``kr_opt_k200_call_oi`` (QTY, 계약 — 정규장 행만
+  더한다. 야간 행은 같은 종목의 같은 미결제약정을 한 번 더 싣을 수 있어 넣지 않는다) · ``kr_opt_k200_put_call_oi`` (RATIO) ·
+  월물 정규장의 거래량 가중 평균 내재변동성 ``kr_opt_k200m_call_iv_vw`` · ``kr_opt_k200m_put_iv_vw`` (STAT, 원문 단위 그대로 —
+  KRX 표기는 % 로 보이나 미확인, ``sample_n`` = 거래가 있고 값이 있는 종목 수). 필드가 한 행에도 없으면 값 없는(MISSING) 행,
+  일부 행에만 없으면 있는 행만 더한 DEGRADED 행 + 사유 — 0 으로 메우지 않는다. 거래량 풋/콜의 규칙과 오류 판정은 그대로다.
 * 유가증권 — 종목마다 ``MKT_NM``("KOSPI") · ``CMPPREVDD_PRC``(전일 대비, 원). 그 거래일 종가 기준 KOSPI 상승·하락 종목 수
   ``kr_breadth_kospi_adv_close`` · ``kr_breadth_kospi_dec_close`` (QTY — 데스크 시장 폭 표시, 공포·탐욕 산출 2.x 의 폭
   원자료였고 3.0.0 부터는 아래 거래량을 쓴다). 2026-09-23 실측 942행에서 상승 311 · 하락 548 = 같은 날 장 마감 뒤 KIS 업종 현재지수(0001)의
@@ -45,7 +51,8 @@ from .krx_daily import ROWS_KEY, fetch_block
 
 PROVIDER_ID = "krx_openapi"
 #: 1.1.0 = 상승·하락 거래량 feature 추가(2026-09-27, 기존 feature 의 뜻은 그대로).
-PROVIDER_VERSION = "1.1.0"
+#: 1.2.0 = KOSPI200 옵션 미결제약정·월물 내재변동성 feature 추가(2026-10-03 DAT-24, 기존 feature 의 뜻은 그대로).
+PROVIDER_VERSION = "1.2.0"
 MARKET = "KR"
 OPTIONS = "drv/opt_bydd_trd"
 STOCKS = "sto/stk_bydd_trd"
@@ -60,6 +67,15 @@ REGULAR = "(정규)"
 PUT_VOLUME = "kr_opt_k200_put_volume"
 CALL_VOLUME = "kr_opt_k200_call_volume"
 PUT_CALL = "kr_opt_k200_put_call"
+PUT_OI = "kr_opt_k200_put_oi"
+CALL_OI = "kr_opt_k200_call_oi"
+PUT_CALL_OI = "kr_opt_k200_put_call_oi"
+#: 월물 정규장 거래량 가중 평균 내재변동성(옆 → feature id).
+IV_VW = {"CALL": "kr_opt_k200m_call_iv_vw", "PUT": "kr_opt_k200m_put_iv_vw"}
+OI_FIELD = "ACC_OPNINT_QTY"
+IV_FIELD = "IMP_VOLT"
+#: 값이 아닌 표기(KRX 는 값 없는 칸을 빈 문자열이나 "-" 로 준다).
+BLANKS = frozenset({"", "-"})
 ADV_CLOSE = "kr_breadth_kospi_adv_close"
 DEC_CLOSE = "kr_breadth_kospi_dec_close"
 ADV_VOLUME_CLOSE = "kr_breadth_kospi_adv_volume_close"
@@ -157,8 +173,29 @@ def _rows(payload: RawPayload, date_iso: str) -> list[tuple[str, dict[str, Any]]
     return out
 
 
+@dataclass
+class _SideOpenInterest:
+    """한 쪽(CALL·PUT)의 정규장 미결제약정 합 — 값이 있는 행 수와 없는 행 수를 같이 센다."""
+
+    total: int = 0
+    counted: int = 0
+    blank: int = 0
+
+
+@dataclass
+class _SideIv:
+    """한 쪽 월물 정규장의 거래량 × 내재변동성 합(가중 평균 재료)."""
+
+    weighted: Decimal = Decimal(0)
+    volume: int = 0
+    contracts: int = 0
+    blank: int = 0
+
+
 def _options(payload: RawPayload, date_iso: str, report: NormalizedFeatures) -> None:
     volumes = {"PUT": 0, "CALL": 0}
+    oi = {"PUT": _SideOpenInterest(), "CALL": _SideOpenInterest()}
+    iv = {"PUT": _SideIv(), "CALL": _SideIv()}
     regular: dict[str, int] = {}
     listed: set[str] = set()
     unknown: set[str] = set()
@@ -174,8 +211,12 @@ def _options(payload: RawPayload, date_iso: str, report: NormalizedFeatures) -> 
         side = as_text(row.get("RGHT_TP_NM"))
         if side not in volumes:
             raise NormalizeError(f"{where}: RGHT_TP_NM={side!r} (CALL·PUT 가 아니다)")
-        volumes[side] += count_of(row.get("ACC_TRDVOL"), f"{where} ACC_TRDVOL")
+        volume = count_of(row.get("ACC_TRDVOL"), f"{where} ACC_TRDVOL")
+        volumes[side] += volume
         regular[product] = regular.get(product, 0) + 1
+        _open_interest(row, where, oi[side])
+        if product == MONTHLY:
+            _implied_vol(row, where, volume, iv[side])
     bare = sorted(listed - set(regular))
     if MONTHLY not in regular or bare:
         raise NormalizeError(
@@ -202,6 +243,118 @@ def _options(payload: RawPayload, date_iso: str, report: NormalizedFeatures) -> 
     else:
         report.rows.append(feature_row(MARKET, PUT_CALL, at, received, kind="RATIO"))
         report.skipped.append(f"{date_iso}: 콜 거래량 0 — 풋/콜 값 없음(MISSING 행)")
+    _oi_rows(oi, date_iso, at, received, report)
+    _iv_rows(iv, date_iso, at, received, report)
+
+
+def _open_interest(row: dict[str, Any], where: str, side: _SideOpenInterest) -> None:
+    text = as_text(row.get(OI_FIELD))
+    if text in BLANKS:
+        side.blank += 1
+        return
+    side.total += count_of(text, f"{where} {OI_FIELD}")
+    side.counted += 1
+
+
+def _implied_vol(row: dict[str, Any], where: str, volume: int, side: _SideIv) -> None:
+    if volume == 0:
+        return  # 거래 없는 종목의 이론값은 가중 평균의 재료가 아니다(가중치 0)
+    text = as_text(row.get(IV_FIELD))
+    if text in BLANKS:
+        side.blank += 1
+        return
+    value = finite_of(text, f"{where} {IV_FIELD}")
+    if value <= 0:
+        side.blank += 1  # 0 이하 = 산출되지 않은 칸 — 평균에 0 을 섞지 않는다
+        return
+    side.weighted += value * volume
+    side.volume += volume
+    side.contracts += 1
+
+
+def _oi_rows(
+    oi: dict[str, _SideOpenInterest],
+    date_iso: str,
+    at: int,
+    received: int,
+    report: NormalizedFeatures,
+) -> None:
+    present: dict[str, int] = {}
+    for side, feature_id in (("PUT", PUT_OI), ("CALL", CALL_OI)):
+        state = oi[side]
+        if not state.counted:
+            report.rows.append(feature_row(MARKET, feature_id, at, received, kind="QTY"))
+            report.skipped.append(
+                f"{date_iso}: {feature_id} — 정규장 {state.blank}행 모두 {OI_FIELD} 없음(MISSING 행)"
+            )
+            continue
+        quality = "DEGRADED" if state.blank else "HEALTHY"
+        if state.blank:
+            report.skipped.append(
+                f"{date_iso}: {feature_id} — {state.blank}행 {OI_FIELD} 없음, 있는 {state.counted}행만 더함(DEGRADED)"
+            )
+        report.rows.append(
+            feature_row(
+                MARKET,
+                feature_id,
+                at,
+                received,
+                kind="QTY",
+                raw=state.total,
+                scale=0,
+                sample_n=state.counted,
+                quality=quality,
+            )
+        )
+        if not state.blank:
+            present[side] = state.total
+    if "PUT" in present and present.get("CALL"):
+        report.rows.append(
+            feature_row(
+                MARKET,
+                PUT_CALL_OI,
+                at,
+                received,
+                kind="RATIO",
+                value=present["PUT"] / present["CALL"],
+                sample_n=oi["PUT"].counted + oi["CALL"].counted,
+            )
+        )
+    else:
+        report.rows.append(feature_row(MARKET, PUT_CALL_OI, at, received, kind="RATIO"))
+        report.skipped.append(
+            f"{date_iso}: {PUT_CALL_OI} — 풋·콜 미결제약정이 온전하지 않거나 콜 0(MISSING 행)"
+        )
+
+
+def _iv_rows(
+    iv: dict[str, _SideIv], date_iso: str, at: int, received: int, report: NormalizedFeatures
+) -> None:
+    for side, feature_id in IV_VW.items():
+        state = iv[side]
+        if not state.volume:
+            report.rows.append(feature_row(MARKET, feature_id, at, received, kind="STAT"))
+            report.skipped.append(
+                f"{date_iso}: {feature_id} — 거래가 있고 {IV_FIELD} 가 있는 월물 정규장 종목 0(MISSING 행)"
+            )
+            continue
+        quality = "DEGRADED" if state.blank else "HEALTHY"
+        if state.blank:
+            report.skipped.append(
+                f"{date_iso}: {feature_id} — 거래 있는 {state.blank}종목 {IV_FIELD} 없음, 나머지로 평균(DEGRADED)"
+            )
+        report.rows.append(
+            feature_row(
+                MARKET,
+                feature_id,
+                at,
+                received,
+                kind="STAT",
+                value=float(state.weighted / state.volume),
+                sample_n=state.contracts,
+                quality=quality,
+            )
+        )
 
 
 def _kospi_rows(
@@ -280,10 +433,12 @@ def board_quotes(raw: RawBatch) -> list[BoardQuote]:
 __all__ = [
     "ADV_CLOSE",
     "ADV_VOLUME_CLOSE",
+    "CALL_OI",
     "CALL_VOLUME",
     "DEC_CLOSE",
     "DEC_VOLUME_CLOSE",
     "ENDPOINTS",
+    "IV_VW",
     "MONTHLY",
     "OPTIONS",
     "PRICE_FIELDS",
@@ -291,6 +446,8 @@ __all__ = [
     "PROVIDER_ID",
     "PROVIDER_VERSION",
     "PUT_CALL",
+    "PUT_CALL_OI",
+    "PUT_OI",
     "PUT_VOLUME",
     "STOCKS",
     "BoardQuote",

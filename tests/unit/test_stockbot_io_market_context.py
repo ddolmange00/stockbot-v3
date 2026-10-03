@@ -1259,10 +1259,19 @@ def test_job_commits_collected_rows_when_the_derive_fails(tmp_path, capsys, monk
     assert any("derive RuntimeError" in line for line in job_manifests(tmp_path)[-1]["skipped"])
 
 
-def krx_row(prod: str, side: str, name: str, volume: int, day: str = "20260922") -> dict[str, str]:
+def krx_row(
+    prod: str,
+    side: str,
+    name: str,
+    volume: int,
+    day: str = "20260922",
+    *,
+    oi: str = "9,999",
+    iv: str = "99.00",
+) -> dict[str, str]:
     return {
         "BAS_DD": day, "PROD_NM": prod, "RGHT_TP_NM": side, "ISU_NM": name,
-        "ACC_TRDVOL": str(volume), "ISU_CD": "B016A745",
+        "ACC_TRDVOL": str(volume), "ISU_CD": "B016A745", "ACC_OPNINT_QTY": oi, "IMP_VOLT": iv,
     }  # fmt: skip
 
 
@@ -1270,13 +1279,21 @@ def krx_body(day: str = "20260922") -> dict[str, Any]:
     """2026-09-24 실호출 모양을 줄인 옵션 일별 — 정규장 KOSPI200(월물·위클리)만 센다."""
     return {
         "OutBlock_1": [
-            krx_row("코스피200 옵션", "CALL", "코스피200 C 202610   745.0 (정규)", 100, day),
-            krx_row("코스피200 옵션", "PUT", "코스피200 P 202610   745.0 (정규)", 80, day),
             krx_row(
-                "코스피200 위클리(목) 옵션", "CALL", "코스피위클리 C 2609W4 745.0 (정규)", 50, day
+                "코스피200 옵션", "CALL", "코스피200 C 202610   745.0 (정규)", 100, day,
+                oi="1,200", iv="18.50",
             ),
             krx_row(
-                "코스피200 위클리(목) 옵션", "PUT", "코스피위클리 P 2609W4 745.0 (정규)", 70, day
+                "코스피200 옵션", "PUT", "코스피200 P 202610   745.0 (정규)", 80, day,
+                oi="2,400", iv="21.00",
+            ),
+            krx_row(
+                "코스피200 위클리(목) 옵션", "CALL", "코스피위클리 C 2609W4 745.0 (정규)", 50, day,
+                oi="300", iv="25.00",
+            ),
+            krx_row(
+                "코스피200 위클리(목) 옵션", "PUT", "코스피위클리 P 2609W4 745.0 (정규)", 70, day,
+                oi="600", iv="30.00",
             ),
             krx_row("코스피200 옵션", "PUT", "코스피200 P 202610   745.0 (야간)", 999, day),
             krx_row("미니코스피200 옵션", "PUT", "미니코스피 P 202610   752.5 (정규)", 999, day),
@@ -1339,6 +1356,13 @@ def test_krx_counts_regular_kospi200_options_and_close_breadth() -> None:
     assert by_id["kr_opt_k200_put_volume"]["value_raw"] == 150  # 야간·미니·코스닥150 은 세지 않는다
     assert by_id["kr_opt_k200_call_volume"]["value_raw"] == 150
     assert by_id["kr_opt_k200_put_call"]["value"] == pytest.approx(1.0)
+    # 미결제약정 = 정규장 KOSPI200(월물+위클리) 행만 · 내재변동성 = 월물 정규장 거래량 가중(1.2.0).
+    assert by_id["kr_opt_k200_put_oi"]["value_raw"] == 3_000
+    assert by_id["kr_opt_k200_call_oi"]["value_raw"] == 1_500
+    assert by_id["kr_opt_k200_put_call_oi"]["value"] == pytest.approx(2.0)
+    assert by_id["kr_opt_k200m_call_iv_vw"]["value"] == pytest.approx(18.5)
+    assert by_id["kr_opt_k200m_put_iv_vw"]["value"] == pytest.approx(21.0)
+    assert by_id["kr_opt_k200m_put_iv_vw"]["sample_n"] == 1
     # 종가 기준 KOSPI 상승·하락 종목 수 — 보합은 싣지 않고, 전일 대비가 빈 종목은 세지 않고 사유만.
     assert by_id["kr_breadth_kospi_adv_close"]["value_raw"] == 2
     assert by_id["kr_breadth_kospi_dec_close"]["value_raw"] == 3
@@ -1386,6 +1410,39 @@ def test_krx_counts_regular_kospi200_options_and_close_breadth() -> None:
         krx_report(krx_body(), {"OutBlock_1": [stock_row("5", market="KOSDAQ")]})
 
 
+def test_krx_open_interest_and_iv_are_never_zero_filled() -> None:
+    """미결제약정·내재변동성(1.2.0, 실호출 미확인 필드): 없는 칸은 0 이 아니라 MISSING/DEGRADED 와 사유."""
+    monthly = "코스피200 옵션"
+    body = {
+        "OutBlock_1": [
+            krx_row(monthly, "CALL", "코스피200 C 202610 745.0 (정규)", 100, oi="1,000", iv="20.00"),
+            krx_row(monthly, "CALL", "코스피200 C 202610 750.0 (정규)", 300, oi="", iv="24.00"),
+            krx_row(monthly, "CALL", "코스피200 C 202610 755.0 (정규)", 0, oi="50", iv="99.00"),
+            krx_row(monthly, "PUT", "코스피200 P 202610 745.0 (정규)", 40, oi="-", iv="-"),
+            krx_row(monthly, "PUT", "코스피200 P 202610 740.0 (정규)", 60, oi="-", iv="0"),
+        ]
+    }
+    report = krx_report(body)
+    by_id = {row["feature_id"]: row for row in report.rows}
+    call_oi = by_id["kr_opt_k200_call_oi"]
+    assert (call_oi["value_raw"], call_oi["quality"], call_oi["sample_n"]) == (1_050, "DEGRADED", 2)
+    put_oi = by_id["kr_opt_k200_put_oi"]
+    assert (put_oi["value_raw"], put_oi["quality"]) == (None, "MISSING")
+    assert by_id["kr_opt_k200_put_call_oi"]["quality"] == "MISSING"
+    # 가중 평균 = (100×20 + 300×24) ÷ 400 — 거래 없는 종목(99)은 가중치 0 이라 빠진다.
+    call_iv = by_id["kr_opt_k200m_call_iv_vw"]
+    assert call_iv["value"] == pytest.approx(23.0) and call_iv["quality"] == "HEALTHY"
+    assert call_iv["sample_n"] == 2
+    # 풋은 거래 있는 종목의 값이 "-"·0 뿐 — 0 을 평균하지 않고 값 없음.
+    put_iv = by_id["kr_opt_k200m_put_iv_vw"]
+    assert (put_iv["value"], put_iv["quality"]) == (None, "MISSING")
+    assert any("ACC_OPNINT_QTY 없음" in line for line in report.skipped)
+    assert any("kr_opt_k200m_put_iv_vw" in line for line in report.skipped)
+    # 거래량 풋/콜 규칙은 그대로다.
+    assert by_id["kr_opt_k200_put_volume"]["value_raw"] == 100
+    assert by_id["kr_opt_k200_call_volume"]["value_raw"] == 400
+
+
 def krx_job(
     tmp_path: Path,
     krx: Krx,
@@ -1419,9 +1476,11 @@ def test_job_krx_pages_back_one_session_per_request(tmp_path, capsys) -> None:
     assert sorted({r["feature_id"] for r in rows}) == [
         "kr_breadth_kospi_adv_close", "kr_breadth_kospi_adv_volume_close",
         "kr_breadth_kospi_dec_close", "kr_breadth_kospi_dec_volume_close",
-        "kr_opt_k200_call_volume", "kr_opt_k200_put_call", "kr_opt_k200_put_volume",
+        "kr_opt_k200_call_oi", "kr_opt_k200_call_volume", "kr_opt_k200_put_call",
+        "kr_opt_k200_put_call_oi", "kr_opt_k200_put_oi", "kr_opt_k200_put_volume",
+        "kr_opt_k200m_call_iv_vw", "kr_opt_k200m_put_iv_vw",
     ]  # fmt: skip
-    assert len(rows) == 14
+    assert len(rows) == 24
     # --bars-root 없이는 신고가·신저가를 세지 않고 그렇게 말한다.
     assert any("--bars-root 없음" in line for line in job_manifests(tmp_path)[-1]["skipped"])
 

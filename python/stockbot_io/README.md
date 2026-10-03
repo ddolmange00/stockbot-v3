@@ -24,7 +24,8 @@ providers/kis.py             KIS 시세 전용 REST 클라이언트(quote-split 
 providers/kr/krx_daily.py    KRX Open API 일봉(sto/stk_bydd_trd · sto/ksq_bydd_trd)
 providers/kr/kis_market_context.py  KIS 국내 시장 맥락 feature(거래일 판정 · 시장 폭 · 장중 현재값 · 지수·채권 ETF 일봉 · 장전 예상)
 providers/kr/ecos_rates.py   한국은행 ECOS 시장금리 일별(국고채 3년 · 회사채 3년 AA-·BBB-) — 정크본드 금리차 원자료
-providers/kr/krx_market_context.py  KRX Open API 시장 맥락(옵션 일별 → KOSPI200 정규장 풋·콜 · 유가증권 일별 → 종가 기준 KOSPI 상승·하락 종목 수)
+providers/kr/krx_market_context.py  KRX Open API 시장 맥락(옵션 일별 → KOSPI200 정규장 풋·콜 · 미결제약정 · 월물 내재변동성 · 유가증권 일별 → 종가 기준 KOSPI 상승·하락 종목 수)
+providers/kis_observe.py     KIS 관측 전용 시장 범위 계열(DAT-24, 매매 가중 0) — 프로그램매매 종합 일별 · 증시자금 · 지수선물 · 환율(KR) · 해외지수(US), 수치 칸 원문 이름 그대로
 providers/us/cnn_fear_greed.py      CNN Fear & Greed 지수 · 구성 7지표 feature
 providers/us/kis_daily.py    KIS 해외주식 기간별시세 일봉(HHDFS76240000, US D1 · 원가 · 유니버스가 준 거래소)
 universe/                    커밋된 스캔 유니버스(stockbot_universe.v1) — us_legacy_chart_series.v1.json(US 135) · benchmarks.v1.json(시장 방향 기준지수 KR KOSPI · US SPY)
@@ -163,6 +164,8 @@ KIS_QUOTE_APP_KEY=… KIS_QUOTE_APP_SECRET=… KIS_QUOTE_ENV=prod KIS_QUOTE_BASE
 .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
 KRX_OPENAPI_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider krx [--history-sessions 725] [--derive kr_fear_greed] --lake-root data/lake/features --commit
 BOK_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider ecos [--history-sessions 800] [--derive kr_fear_greed] --lake-root data/lake/features --commit
+KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider kis_obs --set program_daily --set market_funds --set fx_daily [--set futures_daily --futures-code <코드>] [--history-sessions 5] [--max-calls 300] --lake-root data/lake/features --token-cache-dir data/state --commit
+KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider kis_obs --set overseas_index [--codes .DJI,COMP,SPX] --lake-root data/lake/features --token-cache-dir data/state --commit
 ```
 
 | 항목 | 규칙 | 이유 |
@@ -179,6 +182,7 @@ BOK_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_conte
 | 병합 | 지금 generation 을 읽어 합친다 — 같은 키 같은 값 = 재관측(버림), 같은 키 다른 값 = 첫 수신 유지 + manifest `skipped`. 추가 0행이면 커밋·새 generation 없음(manifest `committed` false, `rows` = 새로 들어간 행 수) | 한 커밋 = 그 달 전체 스냅샷이고 바인딩은 추가만 허용한다 |
 | 계보 | 파티션 generation 의 `source_revisions` = 기존 계보 ∪ 이번 실행에서 **그 파티션 행을 만든** 응답의 계보(응답 묶음 단위), 실행 전체 계보는 job manifest | 한 해 채움(KRX 725거래일 ≈ 응답 1,500개)의 계보가 모든 달 파티션에, 이어서 5분 커밋마다 따라붙지 않게 |
 | 여러 묶음 | `--set` 여러 개 = 한 프로세스 · 파티션당 한 커밋 — 한 묶음이 실패하면 그 실행 전체가 실패한다 | 묶음끼리 CAS 경쟁하지 않는다. KR 파티션에 쓰는 실행(kis 묶음들 · krx · ecos)끼리는 시각을 겹치지 않게 둔다(겹치면 한쪽 커밋이 generation 경합으로 실패하고, 그 실행 행은 다음 실행이 다시 받는다) |
+| 관측 전용 KIS(`kis_obs`, DAT-24) | 매매 가중 0 — 판단 경로가 읽지 않는다. 묶음 = `program_daily`(FHPPG04600001 코스피·코스닥) · `market_funds`(FHKST649100C0, 금투협 자료·억원) · `futures_daily`(FHKIF03020100, `--futures-code` 필수 — 코드를 추측하지 않는다) · `fx_daily`(FHKST03030100 `X`) = KR · `overseas_index`(FHKST03030100 `N`) = US. 응답 필드 이름이 실호출 전이라 **수치 칸 전부를 원문 필드 이름 그대로**(`<접두>_<필드>`, STAT, 원문 단위) — 날짜·시각·이름·코드·Y/N 칸과 글자 칸은 싣지 않고, 늘 빈 칸은 수인지 몰라 사유만, 빈 칸은 MISSING 행. `ts_ns` = 그 날짜 개장, `available_at_ns` = 수신, 그 날짜 정규장 완료 + 여유(KR 3h · US 2h) 전에 받은 행은 쓰지 않는다. KR·US 정규장 창(평일 KR 08:30~15:45 KST · US 09:25~16:05 ET) 안이면 호출 없이 종료코드 2(`--allow-market-hours` = 휴장일 수동). 호출 간격 0.15초(≈6.7건/초)·`--max-calls` 상한·계열 하나의 실패는 사유만(전부 실패 = 종료코드 2) | 러너와 같은 시세 키의 초당 예산(8건 기록)을 넘지 않게. 이력형 TR 이라 매일 최근 5거래일 재수집이면 늦은 확정·누락이 다음 실행에 채워진다(첫 수신이 서므로 잠정치를 받지 않는 쪽으로 기운다) |
 | 루트 | `--lake-root` 가 `…/lake/features` 가 아니면 종료코드 3 | canonical 루트 아래나 lake 밖에 `features` 가 생기는 것을 막는다 |
 
 ## 상태 파일 생산자 — 지분 공시 · 꿀종목 입력 (2026-09-27)

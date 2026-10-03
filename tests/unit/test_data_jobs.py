@@ -226,6 +226,16 @@ def _collector(calls):
         ("krx", ["--provider", "krx", "--derive", "kr_fear_greed"], ["KRX_OPENAPI_KEY"]),
         ("ecos", ["--provider", "ecos", "--derive", "kr_fear_greed"], ["BOK_API_KEY"]),
         ("cnn", ["--provider", "cnn"], []),
+        (
+            "kis_obs_kr",
+            ["--provider", "kis_obs", "--set", "program_daily", "--set", "market_funds"],
+            ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL", "KIS_QUOTE_ENV"],
+        ),
+        (
+            "kis_obs_us",
+            ["--provider", "kis_obs", "--set", "overseas_index"],
+            ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL", "KIS_QUOTE_ENV"],
+        ),
     ],
 )
 def test_market_context_hands_the_collector_only_its_phase_names(
@@ -249,7 +259,7 @@ def test_market_context_hands_the_collector_only_its_phase_names(
     [(argv, environ)] = calls
     assert argv[: len(expected_argv)] == expected_argv
     assert argv[-1] == "--commit"
-    assert ("--token-cache-dir" in argv) == (phase == "intraday")
+    assert ("--token-cache-dir" in argv) == (phase in ("intraday", "kis_obs_kr", "kis_obs_us"))
     assert sorted(environ) == expected_names
 
 
