@@ -16,17 +16,13 @@ Contract under test:
 """
 from __future__ import annotations
 
-import httpx
 import pytest
 
-from stockbot.app.runtime.live_boot import build_live_runtime, build_quote_stack
-from stockbot.shared.kis.auth import KisAuthError
 from stockbot.shared.kis.config import KisConfigError, from_trader_quote_settings
 from stockbot.shared.utils.env_loader import Settings
 
 PAPER_URL = "https://openapivts.koreainvestment.com:29443"
 PROD_URL = "https://openapi.koreainvestment.com:9443"
-NOW = "2026-06-12T00:00:00+00:00"
 ACCT = "12345678"
 
 QUOTE_KEYS = {
@@ -34,13 +30,6 @@ QUOTE_KEYS = {
     "KIS_QUOTE_BASE_URL": PROD_URL,
     "KIS_QUOTE_APP_KEY": "q" * 36,
     "KIS_QUOTE_APP_SECRET": "x" * 180,
-}
-
-# S4 E2: the ORDER runtime is LIVE-only (prod + ENABLE_TRADING + CONFIRM_LIVE_TRADING).
-# Order-path tests below pass these MAIN overrides; observe/shadow tests keep the paper default.
-_LIVE_MAIN = {
-    "KIS_ENV": "prod", "KIS_BASE_URL": PROD_URL,
-    "ENABLE_TRADING": "true", "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",
 }
 
 
@@ -54,15 +43,6 @@ def _settings(tmp_path, **overrides):
     }
     base.update(overrides)
     return Settings({k: v for k, v in base.items() if v is not None}, "test")
-
-
-def _token_transport():
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/oauth2/tokenP":
-            return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
-        return httpx.Response(404, json={"rt_cd": "1"})  # pragma: no cover
-
-    return httpx.MockTransport(handler)
 
 
 # --------------------------- config builder ---------------------------
@@ -136,175 +116,3 @@ def test_account_vars_in_quote_namespace_fail_closed(tmp_path, forbidden):
         from_trader_quote_settings(_settings(
             tmp_path, **{**QUOTE_KEYS, forbidden: "12345678"},
         ))
-
-
-# --------------------------- quote stack ---------------------------
-
-
-def test_build_quote_stack_none_when_unset(tmp_path):
-    with httpx.Client(transport=_token_transport()) as http:
-        assert build_quote_stack(_settings(tmp_path), http=http) is None
-
-
-def test_build_quote_stack_assembles_own_limiter_and_cache(tmp_path):
-    s = _settings(tmp_path, **QUOTE_KEYS, KIS_QUOTE_CALLS_PER_SEC="10")
-    with httpx.Client(transport=_token_transport()) as http:
-        stack = build_quote_stack(s, http=http)
-    assert stack is not None
-    assert stack.rate_limiter.proactive_cap_enabled  # quote 전용 캡이 주 키와 독립으로 설정됨
-    blob = str(stack.redacted())
-    assert "q" * 36 not in blob
-
-
-def test_build_quote_stack_probe_auth_issues_token(tmp_path):
-    calls = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append(request.url.path)
-        return httpx.Response(200, json={"access_token": "t", "expires_in": 86400})
-
-    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
-        stack = build_quote_stack(_settings(tmp_path, **QUOTE_KEYS), http=http, probe_auth=True)
-    assert stack is not None
-    assert any("token" in p for p in calls)  # 부팅 시점 발급 실증
-
-
-def test_build_quote_stack_probe_auth_failure_raises(tmp_path):
-    """총체 인증 실패는 KisAuthError로 전파 — 호출부(main)가 단일키 폴백을 결정한다."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403, json={"msg_cd": "EGW00133"})
-
-    with httpx.Client(transport=httpx.MockTransport(handler)) as http, pytest.raises(KisAuthError):
-        build_quote_stack(_settings(tmp_path, **QUOTE_KEYS), http=http, probe_auth=True)
-
-
-# --------------------------- observe/order wiring ---------------------------
-
-
-def _live_runtime(tmp_path, settings):
-    http = httpx.Client(transport=_token_transport())
-    return build_live_runtime(settings, now_iso=NOW, nonce="ab12", http=http), http
-
-
-def test_observe_runtime_without_stack_is_single_key(tmp_path):
-    from stockbot.app.runtime.observe_loop import build_observe_runtime
-
-    rt, http = _live_runtime(tmp_path, _settings(tmp_path))
-    with http:
-        obs = build_observe_runtime(rt)
-    assert obs.quote_client is None
-    assert obs.quote_rate_limiter is None
-    assert obs.feed._client is obs.client  # 기존 단일키 동작 그대로
-
-
-def test_observe_runtime_routes_feed_through_quote_client(tmp_path):
-    from stockbot.app.runtime.observe_loop import build_observe_runtime
-
-    s = _settings(tmp_path, **QUOTE_KEYS)
-    rt, http = _live_runtime(tmp_path, s)
-    with http:
-        stack = build_quote_stack(s, http=rt.http)
-        obs = build_observe_runtime(rt, enable_kospi_regime=True, quote_stack=stack)
-    assert obs.quote_client is not None
-    assert obs.quote_client is not obs.client
-    # 스냅샷 피드(콜 볼륨 본체)와 KOSPI 지수 피드 = quote 키
-    assert obs.feed._client is obs.quote_client
-    assert obs.kospi_regime_feed._client is obs.quote_client
-    # 계좌 경로는 주(paper) 키 유지
-    assert obs.client.config.env == "paper"
-    assert obs.quote_client.config.env == "prod"
-    # 카운터/스로틀은 키별 독립
-    assert obs.quote_rate_limiter is stack.rate_limiter
-    assert obs.quote_rate_limiter is not rt.rate_limiter
-
-
-def test_order_runtime_indicators_factory_gets_quote_client(tmp_path):
-    from stockbot.app.runtime.order_loop import build_order_runtime
-
-    s = _settings(tmp_path, **QUOTE_KEYS, **_LIVE_MAIN)
-    rt, http = _live_runtime(tmp_path, s)
-    seen = []
-
-    def factory(client):
-        seen.append(client)
-
-        class _Null:
-            def rvol(self, *a, **k):  # pragma: no cover - shape only
-                return None
-
-            def atr(self, *a, **k):  # pragma: no cover - shape only
-                return None
-
-        return _Null()
-
-    with http:
-        stack = build_quote_stack(s, http=rt.http)
-        ort = build_order_runtime(rt, indicators_factory=factory, quote_stack=stack)
-    assert seen and seen[0] is ort.observe.quote_client
-    # 주문 클라이언트는 여전히 주(prod) 계좌 config로만 구성된다(quote-split 키 불개입).
-    assert ort.observe.client.config.env == "prod"
-
-
-def test_quote_auth_death_degrades_to_none_snapshot_not_crash(tmp_path):
-    """장중 quote 키 인증 사망 = 스냅샷 None(fail-soft)이어야 한다 — 루프 크래시 금지.
-
-    (Codex CRITICAL: transport의 토큰 재발급이 query() 안에서 일어나고 KisDataFeed는
-    KisApiError만 잡으므로, 래퍼가 KisAuthError를 KisApiError로 강등하지 않으면 비필수
-    quote 키의 죽음이 order_tick까지 전파돼 합성스톱 보호 루프를 정지시킨다.)
-    """
-    from stockbot.app.runtime.observe_loop import AuthFailSoftQuoteClient
-    from stockbot.markets.kr.feed.kis_feed import KisDataFeed
-
-    class _DeadAuthClient:
-        class _Cfg:
-            class _Tr:
-                price = "FHKST01010100"
-                orderbook = "FHKST01010200"
-
-            tr_ids = _Tr()
-
-        config = _Cfg()
-
-        def query(self, **kw):
-            raise KisAuthError("token issuance refused (secret revoked)")
-
-    feed = KisDataFeed(AuthFailSoftQuoteClient(_DeadAuthClient()), with_depth=False)
-    assert feed.get_snapshot("005930") is None  # 전파 없이 transient-gap 시멘틱으로 강등
-
-
-def test_order_client_always_uses_main_paper_config(tmp_path):
-    """주문 클라이언트는 quote-split 여부와 무관하게 주(prod) 계좌 config로만 구성된다."""
-    from stockbot.app.runtime.order_loop import build_order_runtime
-
-    s = _settings(tmp_path, **QUOTE_KEYS, **_LIVE_MAIN)
-    rt, http = _live_runtime(tmp_path, s)
-    with http:
-        stack = build_quote_stack(s, http=rt.http)
-        ort = build_order_runtime(rt, quote_stack=stack)
-    assert ort.order_client._config is rt.config  # 주문 경로 = 주 키/계좌, quote config 불개입
-    assert ort.order_client._config.env == "prod"
-
-
-def test_order_runtime_without_stack_factory_gets_main_client(tmp_path):
-    from stockbot.app.runtime.order_loop import build_order_runtime
-
-    s = _settings(tmp_path, **_LIVE_MAIN)
-    rt, http = _live_runtime(tmp_path, s)
-    seen = []
-
-    def factory(client):
-        seen.append(client)
-
-        class _Null:
-            def rvol(self, *a, **k):  # pragma: no cover - shape only
-                return None
-
-            def atr(self, *a, **k):  # pragma: no cover - shape only
-                return None
-
-        return _Null()
-
-    with http:
-        ort = build_order_runtime(rt, indicators_factory=factory)
-    assert seen and seen[0] is ort.observe.client

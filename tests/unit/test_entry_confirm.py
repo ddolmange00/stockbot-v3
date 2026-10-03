@@ -319,18 +319,3 @@ def test_family_partition_covers_all_candidate_types():
 # --------------------------------------------------------------------------- #
 # Drift guard: shadow(observe)==live(order_loop) 는 같은 순수 함수를 호출해야 P0 동형
 # --------------------------------------------------------------------------- #
-def test_both_loops_call_shared_evaluate_entry_confirm():
-    """order_loop(_evaluate_and_submit_entry)와 observe(_dry_run_entry)가 둘 다 공유
-    evaluate_entry_confirm 을 호출해야 shadow==live 판정이 갈리지 않는다. 한쪽이 로직을 포크하면
-    (예: 인라인 재구현) 이 가드가 CI 에서 잡는다."""
-    import inspect
-
-    from stockbot.app.runtime import observe_loop, order_loop
-
-    obs_src = inspect.getsource(observe_loop._dry_run_entry)
-    ord_src = inspect.getsource(order_loop._evaluate_and_submit_entry)
-    assert "evaluate_entry_confirm(" in obs_src
-    assert "evaluate_entry_confirm(" in ord_src
-    # 둘 다 ObserveRuntime 의 params(같은 env 로드)+프로세스-로컬 tracker 를 경유한다(인라인 상수 포크 차단)
-    assert "entry_confirm_params" in obs_src and "vi_tracker" in obs_src
-    assert "entry_confirm_params" in ord_src and "vi_tracker" in ord_src

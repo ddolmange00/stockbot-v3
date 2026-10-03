@@ -1340,18 +1340,6 @@ def test_prompt_states_the_shadow_authority_of_external_context() -> None:
     assert "UNAVAILABLE인 그룹은 중립이 아니라 결손" in desk_trader_advisor.SYSTEM_PROMPT
 
 
-def test_selected_rows_carry_the_exact_identity_the_approval_manifest_requires():
-    """2026-09-08 실사고: scenario_revision 이 계획 행에서 빠져 승인 매니페스트가 계획 전체를 거부했다."""
-    from stockbot.analysis.desk_trader_advisor import _EXACT_IDENTITY_KEYS
-    from stockbot.app.runtime.shadow_approval import ShadowScenarioIdentity
-    assert "scenario_revision" in _EXACT_IDENTITY_KEYS
-    # 승인 계층의 exact identity 필드 집합과 advisor 가 아는 집합이 같아야 한다(드리프트 가드).
-    import dataclasses
-
-    required = {field.name for field in dataclasses.fields(ShadowScenarioIdentity)}
-    assert set(_EXACT_IDENTITY_KEYS) <= required
-
-
 def test_identity_less_rescue_rows_are_not_offered_to_the_llm():
     from stockbot.analysis.desk_trader_advisor import _supported_scenario_rows
     base = {

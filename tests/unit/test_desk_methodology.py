@@ -387,15 +387,11 @@ class TestExternalContextAndSelection:
         assert trader["prompt_revision"] == advisor.PROMPT_REVISION
 
     def test_trader_plan_authority_is_read_from_the_producer_literals(self, doc):
-        """권한 문구는 상수화돼 있지 않다 — 산출물 dict 에서 읽어 오되 두 계층을 구분해 낸다."""
+        """권한 문구는 상수화돼 있지 않다 — 조언 산출물 dict 에서 읽어 온다(선정은 Rust 소유라 없다)."""
         trader = doc["selection"]["trader_plan"]
-        assert trader["authority"] == "SHADOW_ONLY"            # 장전 승인 manifest(결정론 선정)
         assert trader["advice_authority"] == "ADVISORY_ONLY"   # 데스크 수동 조언 산출물
-        assert trader["authority_source_kind"] == "function_local_literal_ast_extracted"
-        assert trader["selection_source"] == "DETERMINISTIC_RULE"
-        assert trader["selection_rule"].startswith("eligible_all_candidate_rank_asc")
-        assert trader["eligible_for_live"] is False
-        assert trader["order_calls"] == 0
+        assert trader["advice_authority_source_kind"] == "function_local_literal_ast_extracted"
+        assert not {"authority", "selection_source", "selection_rule"} & set(trader)
         sheet = trader["fact_sheet_authority"]
         assert sheet["mode"] == "ADVISORY_ONLY"
         assert sheet["may_create_scenario"] is False

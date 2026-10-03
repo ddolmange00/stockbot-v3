@@ -6,8 +6,6 @@
 """
 from __future__ import annotations
 
-import dataclasses
-
 import pytest
 
 from stockbot.shared.contracts.candidate_schema import SLEEVES
@@ -143,35 +141,6 @@ def test_strategy_sleeve_revision_does_not_rotate_when_a_seed_is_added():
     # 미등록·None 은 지문이 없다(추정 금지).
     assert strategy_sleeve_revision("no_such_strategy") is None
     assert strategy_sleeve_revision(None) is None
-
-
-def test_declaration_revision_is_blind_to_geometry_but_tracks_horizon():
-    """A7 핵심 계약: 선언 revision 은 **지평이 재선언될 때만** 바뀐다.
-
-    시드 전 필드 해시(us_shadow_approval.strategy_revision)를 귀속 게이트로 쓰면 stop 버퍼 하나만
-    조정해도 과거 표본이 통째로 UNKNOWN 이 된다 — 실제로 DK-18 S4 의 필드 추가가 시드 3종의
-    strategy_revision 을 전부 바꿨다. 아래는 그 두 값이 서로 다른 것에 반응함을 고정한다.
-    """
-    from stockbot.app.us_shadow_approval import strategy_revision
-
-    tweaked = tuple(
-        dataclasses.replace(seed, stop_buffer_range=seed.stop_buffer_range + 0.01)
-        for seed in US_STRATEGY_SEEDS
-    )
-    # geometry 만 바뀌면: 시드 해시는 전부 달라지지만 선언 revision 은 그대로다.
-    assert all(
-        strategy_revision(a) != strategy_revision(b)
-        for a, b in zip(US_STRATEGY_SEEDS, tweaked, strict=True)
-    )
-    assert sleeve_declaration_revision(tweaked) == US_SLEEVE_DECLARATION_REVISION
-
-    # 지평을 재선언하면 선언 revision 이 바뀐다(성과 리더가 과거 표본을 UNKNOWN 으로 격리하는 신호).
-    redeclared = tuple(
-        dataclasses.replace(seed, sleeve="SWING") if seed.strategy_id == "US-S01_GAP_CONTINUATION"
-        else seed
-        for seed in US_STRATEGY_SEEDS
-    )
-    assert sleeve_declaration_revision(redeclared) != US_SLEEVE_DECLARATION_REVISION
 
 
 def test_declaration_revision_is_order_independent_and_prefixed():

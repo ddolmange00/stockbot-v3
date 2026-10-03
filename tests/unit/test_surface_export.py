@@ -12,7 +12,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
-import threading
 from datetime import UTC, datetime, timedelta
 from time import monotonic as _monotonic
 from zoneinfo import ZoneInfo
@@ -23,8 +22,6 @@ from stockbot.analysis.analyze_symbol_jobs import submit_analyze_symbol
 from stockbot.analysis.build_market_brief import build_market_brief
 from stockbot.analysis.evaluate_scenarios_jobs import submit_scenario_evaluation
 from stockbot.analysis.explain_snapshot import explain_snapshot
-from stockbot.app import runner
-from stockbot.app.runner import _SurfaceExportScheduler
 from stockbot.app.runtime.heartbeat import make_heartbeat_writer
 from stockbot.app.runtime.run_mode import RunMode, resolve_partition
 from stockbot.app.runtime.runtime_manifest import RuntimeIdentity, write_runtime_running
@@ -2276,103 +2273,6 @@ def test_export_dest_override(tmp_path):
     assert out == dest and dest.exists()
 
 
-# ── 러너 export 스레드 fail-soft ──────────────────────────────────────────────────
-def test_scheduler_uses_shared_market_refresh_before_export(tmp_path, monkeypatch):
-    """Runner도 app-only worker와 동일한 pre-refresh 진입점을 사용한다."""
-    from stockbot.analysis import refresh_desk_market_data as refresh_module
-
-    st = _settings(tmp_path)
-    scheduler = _SurfaceExportScheduler(st, stop=threading.Event())
-    calls: list[tuple[str, object]] = []
-
-    def _refresh(actual, **kwargs):
-        calls.append(("refresh", (actual, kwargs)))
-
-    monkeypatch.setattr(refresh_module, "refresh_desk_market_data", _refresh)
-    monkeypatch.setattr(
-        surface_export,
-        "export_surface_snapshot",
-        lambda actual: calls.append(("export", actual)),
-    )
-
-    scheduler._export_once()
-
-    assert calls[0][0] == "refresh"
-    actual, kwargs = calls[0][1]
-    assert actual is st
-    assert kwargs["state_dir"] == tmp_path / "state"
-    assert isinstance(kwargs["now"], datetime)
-    assert calls[1] == ("export", st)
-
-
-def test_scheduler_export_failure_is_swallowed(tmp_path, monkeypatch):
-    st = _settings(tmp_path)
-    scheduler = _SurfaceExportScheduler(st, stop=threading.Event())
-
-    def _boom(_settings):
-        raise ValueError("disk gone")
-
-    monkeypatch.setattr(surface_export, "export_surface_snapshot", _boom)
-    # must NOT raise — a broken export can never crash the trade tick
-    scheduler._export_once()
-    assert scheduler._fail_count == 1
-
-
-def test_scheduler_export_failure_rewarns_every_n(tmp_path, monkeypatch, caplog):
-    """지속 export 실패가 최초 1회 warning 후 영영 소실되지 않는다 — re-intake 와 동일 클래스
-    (`_log_failsoft_failure`): 최초 + 매 _FAILURE_REWARN_EVERY 회마다 warning, 사이는 debug, 성공 시 리셋."""
-    import logging
-
-    st = _settings(tmp_path)
-    scheduler = _SurfaceExportScheduler(st, stop=threading.Event())
-
-    def _boom(_settings):
-        raise ValueError("disk gone")
-
-    monkeypatch.setattr(surface_export, "export_surface_snapshot", _boom)
-    n = runner._FAILURE_REWARN_EVERY
-    levels: list[str] = []
-    with caplog.at_level(logging.DEBUG, logger="stockbot.app.runner"):
-        for _ in range(n + 1):  # n+1 회 연속 실패
-            caplog.clear()
-            scheduler._export_once()
-            rec = [
-                r for r in caplog.records
-                if r.msg in ("surface_export_failed", "surface_export_failed_again")
-            ][-1]
-            levels.append(rec.levelname)
-            assert rec.consecutive_failures == len(levels)
-    assert levels[0] == "WARNING"        # 1회차 = warning
-    assert levels[1] == "DEBUG"          # 2회차 = debug
-    assert levels[n - 1] == "WARNING"    # n회차(= _FAILURE_REWARN_EVERY 배수) = 재승격 warning
-    assert levels[n] == "DEBUG"          # n+1회차 = 다시 debug
-    # 성공 시 카운트 리셋 → 다음 실패는 다시 warning(최초 취급).
-    monkeypatch.setattr(surface_export, "export_surface_snapshot", lambda _s: None)
-    scheduler._export_once()
-    assert scheduler._fail_count == 0
-
-
-def test_scheduler_run_stops_and_exports(tmp_path, monkeypatch):
-    st = _settings(tmp_path, SURFACE_EXPORT_SEC="0.01")
-    stop = threading.Event()
-    scheduler = _SurfaceExportScheduler(st, stop=stop)
-    calls: list[int] = []
-
-    def _count(_settings):
-        calls.append(1)
-
-    monkeypatch.setattr(surface_export, "export_surface_snapshot", _count)
-    t = threading.Thread(target=scheduler.run, daemon=True)
-    t.start()
-    # let it export at least once, then signal stop and join
-    while not calls:
-        pass
-    stop.set()
-    t.join(timeout=2.0)
-    assert not t.is_alive()
-    assert len(calls) >= 1
-
-
 # ── 전략 카드 items 투영 + sector_rs 섹션 (대시보드 전략카드/섹터 우세 슬라이스) ────────────
 
 
@@ -2832,39 +2732,6 @@ def test_summary_row_mutation_breaks_the_unmodifiable_consumer(tmp_path):
             )
     finally:
         surface_export._COMPANY_ANALYSIS_SUMMARY_FULL_KEYS = original
-
-
-def test_us_trader_advisor_reads_the_store_not_the_summary_section(tmp_path):
-    """**수정 불가 소비자 2** — ``us_trader_advisor`` 는 표면 섹션이 아니라 정본 store 를 읽는다.
-
-    그 모듈의 ``analysis_projection``(``_compact`` 입력)은 ``CompanyAnalysis.to_dict()`` 형상이고
-    소스는 ``CompanyAnalysisStore.load('US', symbol)`` 이다(us_trader_advisor.py:566,577,599).
-    따라서 이 슬라이스의 요약행 축소와 **무관**하다 — 그 사실을 실행으로 고정한다.
-    """
-    from stockbot.analysis import us_trader_advisor
-    from tests.unit.test_company_analysis import _analysis
-
-    analysis = _analysis()
-    facts = us_trader_advisor._facts_for(_CandidateStub(), _IdentityStub(), analysis)
-    company = facts["company_analysis"]
-    # 요약행에는 없는 축이 그대로 실린다(= 표면 섹션을 읽지 않는다는 증거).
-    assert company["analysis_id"] == analysis.analysis_id
-    assert {"business_facts", "financial_periods", "valuation", "filing_intelligence"} <= set(company)
-    assert company["projection_receipt"]["full_analysis_id"] == analysis.analysis_id
-
-
-class _CandidateStub:
-    """``_facts_for`` 가 후보에서 읽는 표면(``rank``·``to_dict``)만 가진 최소 스텁."""
-
-    rank = 1
-
-    def to_dict(self):
-        return {"symbol": "005930", "rank": 1, "candidate_evidence": {"symbol": "005930"}}
-
-
-class _IdentityStub:
-    def to_dict(self):
-        return {"scenario_revision": "scenario-rev-1", "symbol": "005930"}
 
 
 def test_us_company_analysis_gets_cap_only_nasdaq_peer_context(tmp_path) -> None:

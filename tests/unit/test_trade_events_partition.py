@@ -22,7 +22,6 @@ from stockbot.learning.exit_attribution import (
     trade_event_partition_paths,
     trade_events_filename,
 )
-from stockbot.learning.trade_journal_sink import TradeJournalSink
 from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
@@ -238,41 +237,6 @@ def test_round_trip_partition_writer_to_span_reader(tmp_path: Path):
 
 
 # ----------------------------------------------------------------------------- sink wiring (order-path 인접)
-
-
-def test_sink_session_date_writes_partition(tmp_path: Path):
-    # TradeJournalSink(session_date=...) 가 writer 로 전달 → 날짜파티션. emit/페어링 로직 무변경(가산).
-    sink = TradeJournalSink(tmp_path, session_date="2026-06-29")
-    sink._writer.emit(_entry_ev("t1", "SWING_BREAKOUT", "2026-06-29T01:00:00Z"))
-    assert (tmp_path / "trade_events-2026-06-29.jsonl").exists()
-
-
-def test_sink_default_legacy_byte_identical(tmp_path: Path):
-    sink = TradeJournalSink(tmp_path)
-    sink._writer.emit(_entry_ev("t1", "SWING_BREAKOUT", "2026-06-29T01:00:00Z"))
-    assert (tmp_path / "trade_events.jsonl").exists()
-    assert not list(tmp_path.glob("trade_events-*.jsonl"))
-
-
-def test_sink_bind_session_date_rotates_partition(tmp_path: Path):
-    # order_tick 가 매 틱 호출하는 bind: 날짜 롤 시 새 파티션으로 회전(cross-midnight)·같은 날짜=no-op.
-    sink = TradeJournalSink(tmp_path)  # None → legacy default
-    sink.bind_session_date("2026-06-29")
-    sink._writer.emit(_entry_ev("t1", "SWING_BREAKOUT", "2026-06-29T05:00:00Z"))
-    # 같은 날짜 재bind = no-op(writer 동일 객체·_seen 보존)
-    same_writer = sink._writer
-    sink.bind_session_date("2026-06-29")
-    assert sink._writer is same_writer
-    # 자정 롤 → 새 파티션 writer
-    sink.bind_session_date("2026-06-30")
-    sink._writer.emit(_closed_ev("t1", 1.0, "2026-06-30T01:00:00Z"))
-    assert (tmp_path / "trade_events-2026-06-29.jsonl").exists()
-    assert (tmp_path / "trade_events-2026-06-30.jsonl").exists()
-    assert not (tmp_path / "trade_events.jsonl").exists()
-    # span reader 가 두 파티션을 합쳐 1 CLOSED(cross-midnight 페어링)
-    events, _ = read_trade_events_span(tmp_path)
-    trades = build_closed_trades(events)
-    assert [t.status for t in trades] == [TradeStatus.CLOSED]
 
 
 # ----------------------------------------------------------------------------- ShadowBook D4 x D7 E2E

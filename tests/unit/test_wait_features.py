@@ -2,9 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
-from stockbot.app.runtime.observe_loop import ScenarioQueueReloader
 from stockbot.entry.band_advance import decide_band_advance
 from stockbot.entry.wait_better import (
     FAMILY_SUPPORT,
@@ -23,16 +21,13 @@ from stockbot.entry.wait_features import (
 )
 from stockbot.scenario.scenario_queue import (
     Archetype,
-    ScenarioQueueStore,
     ScenarioRecord,
-    ScenarioState,
 )
 from stockbot.shared.contracts.candidate_schema import (
     CandidateItem,
     EngineFamilyScores,
     KeyLevels,
 )
-from stockbot.shared.utils.env_loader import Settings
 
 _NOW = datetime(2026, 7, 15, 5, 0, 0, tzinfo=UTC)
 
@@ -139,29 +134,3 @@ def test_decide_band_with_live_features_can_wait():
     assert reason in ("wait_better", "loose_fill")
 
 
-def test_reloader_wait_ctx_wiring(tmp_path: Path):
-    store = ScenarioQueueStore(tmp_path / "q.json")
-    store.enqueue(_rec(), now=_NOW)
-    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, source="test")
-    ledger = ScenarioQueueReloader(settings, store=store)
-
-    def mark_fn(_s: str) -> float:
-        return 97.0
-
-    def ctx_fn(_s: str) -> WaitTickContext:
-        return WaitTickContext(mark=97.0, rvol=2.5, atr=2.0, bid=96.9, ask=97.1)
-
-    # enter band with wait on + features → may stay IN_BAND if score high enough
-    ledger.advance(
-        mark_fn, now=_NOW,
-        band_advance_enabled=True, band_wait_enabled=True, wait_ctx_fn=ctx_fn,
-    )
-    # first tick: WATCH→IN_BAND or FORCE depending; 97 is in zone not edge
-    recs = store.active_records()
-    assert len(recs) == 1
-    assert recs[0].state in (ScenarioState.IN_BAND, ScenarioState.TRIGGERED)
-    # peak/entered_at 세션 상태 키잉
-    assert recs[0].scenario_id in ledger._wait_feature_state
-    st = ledger._wait_feature_state[recs[0].scenario_id]
-    assert isinstance(st, WaitFeatureState)
-    assert st.rvol_peak == 2.5

@@ -185,21 +185,6 @@ def test_deactivate_tolerates_corrupt_non_utf8_state(tmp_path):
     assert read_active(p) is False
 
 
-def test_resolve_kill_switch_path_is_absolute(tmp_path, monkeypatch):
-    # audit 2026-06-10: 상대 DATA_STATE_DIR도 절대경로로 resolve(cwd마다 다른 파일 → fail-OPEN 차단).
-    from stockbot.app.runtime.order_loop import _resolve_kill_switch_path
-    from stockbot.shared.utils.env_loader import Settings
-
-    monkeypatch.chdir(tmp_path)
-    s = Settings({"DATA_STATE_DIR": "data/state"}, "test")
-    p = _resolve_kill_switch_path(s)
-    assert p.is_absolute()
-    assert p == (tmp_path / "data" / "state" / "kill_switch.json")
-    # 명시 override도 절대화
-    s2 = Settings({"KILL_SWITCH_PATH": "rel/ks.json"}, "test")
-    assert _resolve_kill_switch_path(s2).is_absolute()
-
-
 # -- read_pause_active (조작 레이어 B-2, 2026-07-19 — kill read_active 동형 fail-safe) --
 
 def test_read_pause_active_matrix(tmp_path):

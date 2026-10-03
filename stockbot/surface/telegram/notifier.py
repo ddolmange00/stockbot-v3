@@ -1,9 +1,4 @@
-"""Telegram delivery surface for the v3_trader scenario-queue intake result (S6-B2).
-
-Consumes a queue-intake summary (S4-6c1 — replaces the LoadReport file boundary) and pushes a
-human summary to Telegram so the operator sees, per session: how many scenarios are actively
-being watched and for which symbols. The candidate file boundary (accept/reject/skip) is gone —
-the scenario queue is now the entry SSOT (scenario-less candidates are honest-skipped at intake).
+"""Telegram delivery surface — plain-text operator notifications (owner requests, digests).
 
 This module is the TELEGRAM-specific delivery channel; the channel-neutral CRITICAL-alert sink
 (``make_alert_sink``) lives in ``trade.infra.notify`` and takes any ``notify`` callable — this
@@ -28,14 +23,10 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 import httpx
 
 from stockbot.shared.utils.logging import get_logger
-
-if TYPE_CHECKING:  # structural only — avoid a runtime import cycle (main imports this module)
-    from stockbot.app.runtime.main import QueueIntakeSummary
 
 log = get_logger(__name__)
 
@@ -62,13 +53,6 @@ _TIMEOUT_S = 10.0
 
 def _is_placeholder(value: str | None) -> bool:
     return not value or not value.strip() or value.strip().startswith(_PLACEHOLDER_PREFIX)
-
-
-def format_queue_intake(summary: QueueIntakeSummary) -> str:
-    """Build a plain-text summary of a scenario-queue intake pass (no secrets, Telegram-safe)."""
-    syms = ", ".join(summary.symbols)
-    body = f"[V3-trader] 시나리오 큐: 감시 {summary.scenarios}개"
-    return f"{body} [{syms}]" if syms else body
 
 
 class TelegramNotifier:
@@ -126,9 +110,6 @@ class TelegramNotifier:
             return True
         log.error("telegram_send_rejected", extra={"chat_id": self._chat_id, "status": resp.status_code})
         return False
-
-    def notify_queue_intake(self, summary: QueueIntakeSummary) -> bool:
-        return self.send(format_queue_intake(summary))
 
 
 class BackgroundNotifier:

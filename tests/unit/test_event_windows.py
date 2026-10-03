@@ -425,53 +425,6 @@ def test_ledger_reads_are_cached_by_mtime(tmp_path):
 # ── ⓓ 행동 불변(뮤테이션 락) — order 진입 경로 ─────────────────────────────────────────
 
 
-def _order_case(tmp_path, case: str, *, ledger: bool):
-    """창 활성/비활성 두 세계에서 같은 진입을 1회씩 태워 결정·주문을 비교한다."""
-    from stockbot.app.runtime.order_loop import order_tick
-    from tests.unit.test_order_loop_external_context import (
-        _EQUITY,
-        _FRI_MIDDAY,
-        _candidate,
-        _entry_decision,
-        _rt,
-    )
-
-    root = tmp_path / case
-    root.mkdir(parents=True, exist_ok=True)
-    if ledger:
-        # _FRI_MIDDAY = 2026-05-29 14:00 KST. 그 시각을 예정 시각으로 둔 KR 발표 = PRE 창 활성.
-        _write_ledger(
-            root / "state",
-            [_row("CPI", "2026-05-29T05:00:00+00:00", country="KR")],
-        )
-    MACRO_LEDGER_CACHE.clear()
-    runtime, rt, _box = _rt(root)
-    report = order_tick(
-        runtime, rt, {}, candidates=[_candidate()], account_equity=_EQUITY, now=_FRI_MIDDAY,
-    )
-    sub = report.submissions["000660"]
-    assert sub.submitted is True
-    decision = _entry_decision(rt, sub)
-    return decision, rt.observe.osm.get(sub.osm_order_id)
-
-
-def test_order_entry_records_the_event_window_without_changing_behaviour(tmp_path):
-    """⛔ 절대 계약: 창이 활성이어도 action·수량·가격·주문이 **동일**하다(기록만)."""
-    inside, inside_order = _order_case(tmp_path, "inside", ledger=True)
-    outside, outside_order = _order_case(tmp_path, "outside", ledger=False)
-
-    assert inside.entry_meta["event_window"]["would_block"] == ["KR_CPI"]
-    assert inside.entry_meta["event_window"]["windows"][0]["window_kind"] == WINDOW_PRE
-    assert outside.entry_meta["event_window"]["would_block"] == []
-    assert outside.entry_meta["event_window"]["macro_ledger_status"] == LEDGER_MISSING
-
-    for field in ("action", "qty", "entry_price", "limit_price", "stop_loss", "reason"):
-        assert getattr(inside, field) == getattr(outside, field), field
-    assert (inside_order.side, inside_order.order_qty, inside_order.limit_price) == (
-        outside_order.side, outside_order.order_qty, outside_order.limit_price,
-    )
-
-
 # ── ⓔ 행동 불변(뮤테이션 락) — shadow 진입 경로 ────────────────────────────────────────
 
 

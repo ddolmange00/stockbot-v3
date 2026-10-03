@@ -280,18 +280,3 @@ def test_adapter_open_risk_consumes_budget():
     assert "budget_constrained" in cap.reason_codes
 
 
-def test_adapter_base_is_realized_risk_parity_pin():
-    """S2 파리티 pin(safety-audit 2026-07-12): live/shadow 단일-진입 allocator base = **실현** risk
-    (per_share_risk x qty). 사이징 예산(risk_amount_krw = equity x rpt% x mult)을 base 로 넘기면
-    notional-cap binding 포지션에서 realized << budget 이라 live 만 과축소(파리티 위반). 이 테스트는
-    두 소스 코드가 같은 식을 쓰는지 문자열로 pin 한다(회귀 시 여기서 fail-loud)."""
-    import pathlib
-
-    live = pathlib.Path("stockbot/app/runtime/order_loop.py").read_text(encoding="utf-8")
-    shadow = pathlib.Path("stockbot/app/runtime/shadow_lifecycle.py").read_text(encoding="utf-8")
-    # live: 실현 base 정의 + 어댑터에 그 base 전달
-    assert "_realized_risk = sizing.per_share_risk * sizing.qty" in live
-    assert "base_risk_krw=_realized_risk" in live
-    assert "base_risk_krw=sizing.risk_amount_krw" not in live  # 예산-base 회귀 차단
-    # shadow: 동일 실현 식(decision_price - stop = per_share_risk)
-    assert "base_risk = (decision_price - stop) * qty" in shadow

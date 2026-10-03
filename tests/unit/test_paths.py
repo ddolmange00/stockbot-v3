@@ -8,7 +8,6 @@ from stockbot.shared.paths import (
     DATA_STATE_DIR,
     resolve_observe_dir,
     resolve_state_dir,
-    surface_snapshot_path,
 )
 from stockbot.shared.utils.env_loader import Settings
 
@@ -74,23 +73,3 @@ def test_resolve_observe_dir_empty_string_falls_back_to_default():
     assert resolve_observe_dir(settings) != Path("")
 
 
-def test_resolve_observe_dir_three_consumer_parity():
-    """O-1(2026-07-19 §3-K 마감): 표면 스냅샷의 writer(surface_export)·shadow reader(observe main)·
-    live reader(order main) 가 env 오버라이드 하에서 **같은 실파일**을 본다 — 세 소비처 전부 이 단일
-    함수를 배선했는지(is-동일성) + env-오버라이드 배치에서 경로 일치를 확인. 구 결함 = live 만
-    DATA_OBSERVE_DIR 모듈 상수를 읽어 env 오버라이드 시 다른 스냅샷을 소비(위험감소 flow demote 가
-    live 에서만 누락)."""
-    override = Settings({"DATA_OBSERVE_DIR": "/tmp/obs-override"}, "trade.env")
-    expected = surface_snapshot_path(Path("/tmp/obs-override"))
-
-    import stockbot.app.runtime.observe_loop as observe_loop
-    import stockbot.app.runtime.order_loop as order_loop
-    import stockbot.surface.surface_export as surface_export
-
-    # 세 모듈 전부 SSOT 심볼을 실배선(리터럴 재해석 회귀 시 즉시 red).
-    assert surface_export.resolve_observe_dir is resolve_observe_dir
-    assert observe_loop.resolve_observe_dir is resolve_observe_dir
-    assert order_loop.resolve_observe_dir is resolve_observe_dir
-    # env-오버라이드 배치에서 reader 조립식(observe/order main 이 쓰는 그 식)이 writer 목적지와 일치.
-    assert observe_loop._surface_snapshot_file(resolve_observe_dir(override)) == expected
-    assert order_loop._surface_snapshot_file(resolve_observe_dir(override)) == expected

@@ -419,8 +419,7 @@ _SCAN: tuple[DataAxis, ...] = (
     DataAxis(
         "scan.market_regime", STAGE_SCAN,
         "stockbot.market_data.market_regime:compute_trend_state",
-        ("stockbot.app.runtime.observe_loop:observe_once",
-         "stockbot.strategies.signals.route.specialist_runner:run_all_specialists"),
+        ("stockbot.strategies.signals.route.specialist_runner:run_all_specialists",),
         FRESH_COMPLETED_SESSION, SOURCE_KIS, "KR",
         Evidence(EV_VOTE_PREFIX, ("KOSPI_REGIME_",)),
     ),
@@ -611,7 +610,7 @@ _SCENARIO: tuple[DataAxis, ...] = (
     DataAxis(
         "scenario.rr", STAGE_SCENARIO,
         "stockbot.scenario.trade_plan:resolve_target_policy",
-        ("stockbot.app.runtime.order_loop:_evaluate_and_submit_entry",),
+        ("stockbot.risk.risk_engine:RiskEngine._chk_min_rr",),
         FRESH_COMPLETED_SESSION, SOURCE_DERIVED, "both",
         Evidence(EV_MATCH_OUTCOME, ("rr",)),
     ),

@@ -11,25 +11,15 @@ import threading
 import httpx
 import pytest
 
-from stockbot.app.runtime.main import QueueIntakeSummary
 from stockbot.surface.notify import make_alert_sink
 from stockbot.surface.telegram.notifier import (
     BackgroundNotifier,
     DeliveryOutcome,
     TelegramNotifier,
-    format_queue_intake,
 )
 
 _TOKEN = "123456:REAL-SECRET-TOKEN"
 _CHAT = "999"
-
-
-def _summary() -> QueueIntakeSummary:
-    return QueueIntakeSummary(
-        reloaded_at_utc="2026-05-29T01:00:00+00:00",
-        scenarios=2,
-        symbols=("005930", "000660"),
-    )
 
 
 def _ok_transport() -> httpx.MockTransport:
@@ -236,21 +226,6 @@ def test_background_notifier_flush_noop_when_never_started():
 
 
 # --------------------------------------------------------------------------- #
-# format_queue_intake (pure)
-# --------------------------------------------------------------------------- #
-
-def test_format_includes_count_and_symbols():
-    msg = format_queue_intake(_summary())
-    assert "감시 2" in msg
-    assert "005930" in msg and "000660" in msg
-
-
-def test_format_empty_summary():
-    empty = QueueIntakeSummary(reloaded_at_utc="t", scenarios=0, symbols=())
-    assert "감시 0" in format_queue_intake(empty)
-
-
-# --------------------------------------------------------------------------- #
 # disabled paths -- no credentials => graceful no-op
 # --------------------------------------------------------------------------- #
 
@@ -303,18 +278,6 @@ def test_payload_carries_chat_id_and_text():
     assert n.send("payload-test") is True
     assert _CHAT in captured["body"]
     assert "payload-test" in captured["body"]
-
-
-def test_notify_queue_intake_sends_formatted_message():
-    captured = {}
-
-    def _capture(req: httpx.Request) -> httpx.Response:
-        captured["body"] = req.content.decode()
-        return httpx.Response(200, json={"ok": True})
-
-    n = TelegramNotifier(_TOKEN, _CHAT, transport=httpx.MockTransport(_capture))
-    assert n.notify_queue_intake(_summary()) is True
-    assert "005930" in captured["body"]
 
 
 # --------------------------------------------------------------------------- #

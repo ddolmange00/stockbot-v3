@@ -472,22 +472,6 @@ def test_reader_files_do_not_import_the_order_path():
             assert f"from {module}" not in source, f"{name} → {module}"
 
 
-def test_reader_ledger_stems_mirror_the_producer_literals():
-    """값 미러 drift 락 — 파일명이 갈리면 화면이 빈 원장을 읽고도 "사건 0건"이라 말한다."""
-    from stockbot.app.us_shadow_runner import US_SHADOW_BOOK_FILENAME
-    from stockbot.entry.us_entry_band import US_BAND_TRANSITION_STEM
-    from stockbot.learning.deny_ledger import SCHEMA_VERSION as DENY_SCHEMA
-    from stockbot.shared.paths import BAND_TRANSITION_LOG_FILENAME, ENTRY_DENY_LOG_FILENAME
-    from stockbot.surface.dashboard import auto_desk_reader, us_entry_deny_reader
-
-    assert auto_desk_reader._BAND_STEM["KR"] == Path(BAND_TRANSITION_LOG_FILENAME).stem
-    assert auto_desk_reader._BAND_STEM["US"] == US_BAND_TRANSITION_STEM
-    assert Path(ENTRY_DENY_LOG_FILENAME).stem == auto_desk_reader._DENY_STEM
-    assert us_entry_deny_reader._BAND_STEM == US_BAND_TRANSITION_STEM
-    assert us_entry_deny_reader._DENY_SCHEMA == DENY_SCHEMA
-    assert us_entry_deny_reader._BOOK_FILENAME == US_SHADOW_BOOK_FILENAME
-
-
 def test_screen_sections_json_contract_is_serialisable(client):
     """화면이 이 응답을 그대로 파싱한다 — 튜플/집합이 새면 클라이언트가 깨진다."""
     payload = client.get("/api/desk/surface/screens").json()

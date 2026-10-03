@@ -11,10 +11,6 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from stockbot.app.runtime.observe_loop import (
-    ScenarioQueueReloader,
-    make_band_transition_sink,
-)
 from stockbot.scenario.scenario_queue import (
     BAND_TRANSITION_SCHEMA_VERSION,
     Archetype,
@@ -28,9 +24,7 @@ from stockbot.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from stockbot.shared.paths import band_transition_log_path
 from stockbot.shared.quant.setup_geometry import plan_coordinate_fingerprint
-from stockbot.shared.utils.env_loader import Settings
 
 _NOW = datetime(2026, 9, 3, 4, 0, 0, tzinfo=UTC)
 
@@ -218,27 +212,6 @@ def test_non_terminal_transitions_recorded_without_cooldown(tmp_path: Path):
     assert force[0].cooldown_until is None and force[0].mark == 100.0
 
 
-# ── 무전이 틱 · sink 미주입 불변 ──────────────────────────────────────────────
-def test_tick_without_transition_writes_nothing(tmp_path: Path):
-    """전이 0건이면 sink 호출 0 · 원장 파일 생성 0(매 틱 수백 레코드 × 전이 0 이 정상 상태)."""
-    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
-    store.enqueue(_rec(invalidation=()), now=_NOW)
-    calls: list[int] = []
-
-    def _sink(rows):
-        calls.append(len(rows))
-        make_band_transition_sink(tmp_path)(rows)
-
-    store.advance_band(  # 밴드 위(미도달) = 전이 없음
-        lambda _s: 130.0, now=_NOW,
-        use_scenario_invalidation=True, use_entry_gate_profile=True,
-        transition_sink=_sink,
-    )
-    assert calls == []
-    assert list(tmp_path.glob("band_transitions*.jsonl")) == []
-    assert store.active_records()[0].state is ScenarioState.WATCH
-
-
 def test_sink_absent_leaves_behaviour_unchanged(tmp_path: Path):
     """sink 미주입 = 기존 거동(전이·상태·쿨다운 동일)."""
     store_a = ScenarioQueueStore(tmp_path / "a.json", lock_path=tmp_path / "a.lock")
@@ -279,54 +252,3 @@ def test_sink_failure_does_not_break_the_pass(tmp_path: Path):
     assert store.active_records() == []  # 상태 전진은 그대로 커밋됐다
 
 
-# ── 원장 배선(파일 경계) ──────────────────────────────────────────────────────
-def test_reloader_writes_dated_jsonl_ledger(tmp_path: Path):
-    """러너 배선 폐회로: reloader.advance → 일자 파티션 JSONL 에 전이 전수 append.
-
-    ⚠️ 마크는 stop 위로 잡는다 — stop 아래면 advance 앞단의 P-RS-3 pre-entry reeval
-    (``scenario_preentry_abort``)이 먼저 ABORT 시켜 밴드 패스에 레코드가 도달하지 않는다
-    (그 경로는 자체 로그를 이미 가진 별도 producer 이며 이 원장의 소관이 아니다).
-    """
-    ledger_dir = tmp_path / "counterfactual"
-    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
-    store.enqueue(_rec(symbol="005930", invalidation=()), now=_NOW)
-    store.enqueue(_rec(symbol="000660", invalidation=()), now=_NOW)
-    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, source="test")
-    reloader = ScenarioQueueReloader(
-        settings, store=store,
-        band_transition_sink=make_band_transition_sink(ledger_dir),
-    )
-
-    reloader.advance(lambda _s: 97.0, now=_NOW, band_advance_enabled=True)
-
-    # KST 파티션(UTC 04:00 = KST 13:00 당일)
-    path = ledger_dir / "band_transitions-2026-09-03.jsonl"
-    assert path.exists()
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
-    assert {r["symbol"] for r in rows} == {"005930", "000660"}
-    assert {(r["from_state"], r["to_state"], r["reason"]) for r in rows} == {
-        ("APPROACH", "IN_BAND", "enter_band")  # advance_all 이 먼저 APPROACH 라벨을 붙인다
-    }
-    assert all(r["schema_version"] == BAND_TRANSITION_SCHEMA_VERSION for r in rows)
-    assert all(set(r) == _EXPECTED_KEYS for r in rows)
-    # 같은 base 경로 SSOT
-    assert band_transition_log_path(ledger_dir).parent == path.parent
-
-    # 다음 패스(밴드 안 유지 = 전이 0건)는 원장에 한 줄도 더하지 않는다.
-    reloader.advance(
-        lambda _s: 97.0, now=_NOW + timedelta(minutes=1), band_advance_enabled=True,
-    )
-    assert len(path.read_text(encoding="utf-8").splitlines()) == 2
-
-
-def test_reloader_without_sink_writes_no_ledger(tmp_path: Path):
-    """sink 미주입 러너(order_loop 조립 등)는 원장 파일을 만들지 않는다 — 구조화 로그만."""
-    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
-    store.enqueue(_rec(invalidation=()), now=_NOW)
-    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, source="test")
-    reloader = ScenarioQueueReloader(settings, store=store)
-
-    reloader.advance(lambda _s: 97.0, now=_NOW, band_advance_enabled=True)
-
-    assert list(tmp_path.rglob("band_transitions*.jsonl")) == []
-    assert store.active_records()[0].state is ScenarioState.IN_BAND

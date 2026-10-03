@@ -81,17 +81,6 @@ def test_regime_soft_paper_toggle_gone():
         )
 
 
-def test_enable_live_indicators_optin_flag_gone():
-    # 라이브 지표를 "켜는" opt-in 플래그가 사라지고 --no-live-indicators opt-OUT만 남아야 한다.
-    # 소스 전체를 스캔(Codex (f)): 주석/문서에 stale 플래그 문자열이 부활해도 RED.
-    for f in _source_files():
-        assert "--enable-live-indicators" not in f.read_text(encoding="utf-8"), (
-            f"{f}에 폐기된 --enable-live-indicators 플래그 문자열이 남아 있음"
-        )
-    order_loop = (_REPO / "stockbot/app/runtime/order_loop.py").read_text(encoding="utf-8")
-    assert "--no-live-indicators" in order_loop
-
-
 # --------------------------------------------------------------------------- #
 # ④ 실자본 방화벽 불가침 — 주문은 prod ∧ enable_trading ∧ confirm_live 세 게이트 전부일 때만
 #    (S4 E2 two-mode: paper 모의 제출 폐기 → 주문 가능 = live=prod 실계좌 + 이중 플래그)

@@ -7,14 +7,11 @@ boot fail-loud ④진입 veto conjunct 가 양 루프 소스에 존재(parity �
 """
 from __future__ import annotations
 
-import inspect
 import json
 from datetime import UTC, datetime
 
 import pytest
 
-from stockbot.app.runtime import observe_loop as observe_mod
-from stockbot.app.runtime import order_loop as order_mod
 from stockbot.app.runtime.shadow_lifecycle import ShadowBook
 from stockbot.entry.watch.watcher import _PLAYBOOK_SPEC
 from stockbot.learning.exit_attribution import trade_event_partition_paths
@@ -163,17 +160,6 @@ def test_select_primary_playbook_branch_table():
 
 
 # ----------------------------------------------------------------- 양 루프 veto 핀 (parity)
-def test_entry_veto_conjunct_pinned_in_both_loops():
-    order_src = inspect.getsource(order_mod._evaluate_and_submit_entry)
-    observe_src = inspect.getsource(observe_mod._dry_run_entry)
-    assert "strategy_disabled(candidate.allowed_playbooks" in order_src
-    assert "strategy_disabled(candidate.allowed_playbooks" in observe_src
-    assert "_disabled_id is None" in order_src
-    assert "disabled_id is None" in observe_src
-    # 관리/청산 경로는 격리 무게이트(진입만 veto — 강제 청산 아님)
-    for fn_name in ("_manage_position", "_apply_exit_fills"):
-        src = inspect.getsource(getattr(order_mod, fn_name))
-        assert "strategy_disabled" not in src, f"{fn_name} must not gate on strategy isolation"
 
 
 # ----------------------------------------------------------------- shadow 스탬프·영속
@@ -574,7 +560,6 @@ def test_s04_override_arms_breakeven_with_default_arm_r():
     assert r.action.value == "trail"
     assert r.reason == "breakeven_armed"
     assert r.new_stop_loss == 10_000.0  # breakeven
-
 
 
 # ----------------------------------------------------------------- S06 manage/stop_source prior

@@ -103,19 +103,18 @@ def _imported_modules(py: Path, *, runtime_only: bool = False) -> list[str]:
     tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
     mods: list[str] = []
 
-    def _visit(node: ast.AST) -> None:
-        for child in ast.iter_child_nodes(node):
+    def _visit_nodes(nodes) -> None:
+        for child in nodes:
             if runtime_only and _is_type_checking_if(child):
-                for orelse in child.orelse:  # else 분기 = 런타임 — 포함
-                    _visit(orelse)
+                _visit_nodes(child.orelse)  # else 분기 = 런타임 — 포함(그 문장 자체도 import 일 수 있다)
                 continue
             if isinstance(child, ast.Import):
                 mods.extend(a.name for a in child.names)
             elif isinstance(child, ast.ImportFrom) and child.level == 0 and child.module:
                 mods.append(child.module)
-            _visit(child)
+            _visit_nodes(ast.iter_child_nodes(child))
 
-    _visit(tree)
+    _visit_nodes(ast.iter_child_nodes(tree))
     return mods
 
 
@@ -205,13 +204,6 @@ def test_order_and_position_management_graphs_cannot_import_toss_adapter():
             if hits:
                 offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, f"execution graph must not import the Toss adapter: {offenders}"
-    runner = _REPO_ROOT / "stockbot" / "app" / "runner.py"
-    runner_hits = [
-        module for module in _imported_modules(runner, runtime_only=True)
-        if module == _TOSS_CAPABILITY_PREFIX
-        or module.startswith(_TOSS_CAPABILITY_PREFIX + ".")
-    ]
-    assert not runner_hits, f"main runner must not import the isolated Toss adapter: {runner_hits}"
 
 
 def test_toss_adapter_holds_no_order_or_risk_imports():
@@ -698,16 +690,27 @@ def test_web_desk_cannot_signal_processes_or_run_a_shell():
     )
 
 
-def test_type_checking_exclusion_is_not_vacuous():
-    """가드 자기 검증: notifier.py 의 TYPE_CHECKING import 가 실재하고(전체 스캔에는 잡힘),
-    runtime_only 스캔에서만 제외됨 — 제외 로직이 죽으면(전부 제외/전부 포함) 여기서 red."""
-    notifier = _TELEGRAM_SINK_ROOT / "notifier.py"
-    full = _imported_modules(notifier)
-    runtime = _imported_modules(notifier, runtime_only=True)
-    assert any(m.startswith("stockbot.app.runtime") for m in full), (
-        "expected the known TYPE_CHECKING-only import in notifier.py (fixture drift — update this test)"
+def test_type_checking_exclusion_is_not_vacuous(tmp_path):
+    """가드 자기 검증: TYPE_CHECKING 분기의 import 는 전체 스캔에만 잡히고 runtime_only 스캔에서만
+    제외되며, else 분기는 런타임으로 남는다 — 제외 로직이 죽으면(전부 제외/전부 포함) 여기서 red."""
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        "\n".join([
+            "from typing import TYPE_CHECKING",
+            "import stockbot.shared.paths",
+            "if TYPE_CHECKING:",
+            "    from stockbot.execution.order_state_machine import OrderRecord",
+            "else:",
+            "    from stockbot.risk import kill_switch",
+            "",
+        ]),
+        encoding="utf-8",
     )
-    assert not any(m.startswith("stockbot.app.runtime") for m in runtime)
+    full = _imported_modules(sample)
+    runtime = _imported_modules(sample, runtime_only=True)
+    assert "stockbot.execution.order_state_machine" in full
+    assert "stockbot.execution.order_state_machine" not in runtime
+    assert {"stockbot.shared.paths", "stockbot.risk"} <= set(runtime)
 
 
 def test_boundary_scans_are_not_vacuous():
@@ -836,10 +839,12 @@ def test_the_core_book_contract_holds_no_transitive_order_capability():
 
 
 def test_transitive_scan_is_not_vacuous():
-    """가드 자기 검증: 러너에서 출발하면 order-path 가 **당연히** 잡혀야 한다(BFS 가 죽으면 red)."""
-    reachable, _parent = _transitive_modules(_REPO_ROOT / "stockbot" / "app" / "runner.py")
+    """가드 자기 검증: shadow 수명주기에서 출발하면 order-path 가 **당연히** 잡혀야 한다(BFS 가 죽으면 red)."""
+    reachable, _parent = _transitive_modules(
+        _REPO_ROOT / "stockbot" / "app" / "runtime" / "shadow_lifecycle.py"
+    )
     assert any(
-        module.startswith("stockbot.risk") or module.startswith("stockbot.app.runtime")
+        module.startswith("stockbot.execution") or module.startswith("stockbot.risk")
         for module in reachable
     ), "BFS 가 프로젝트-내 모듈을 하나도 못 따라갔다(스캔이 vacuous)"
     assert len(reachable) > 20

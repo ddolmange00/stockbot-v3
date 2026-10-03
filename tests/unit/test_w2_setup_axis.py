@@ -615,18 +615,12 @@ class TestW28InvalidationBaselineHasOneOwner:
         assert report.invalidated is False
 
     def test_every_runtime_caller_declares_the_owning_setup(self) -> None:
-        """배선 락(§3-O 소비자 전수): 4개 호출부가 각자 **자기 축의 셋업**을 명시 전달한다."""
+        """배선 락(§3-O 소비자 전수): 남은 호출부가 **자기 축의 셋업**을 명시 전달한다."""
         import inspect
 
-        from stockbot.app.runtime import observe_loop, order_loop, shadow_lifecycle
+        from stockbot.app.runtime import shadow_lifecycle
 
         expected = (
-            (order_loop._evaluate_and_submit_entry, "setup_playbook=_setup_playbook"),
-            (observe_loop._dry_run_entry, "setup_playbook=_setup_playbook"),
-            (
-                order_loop._tick_ladder,
-                "setup_playbook=setup_playbook_for_strategy(_cand, trig.strategy_id)",
-            ),
             (shadow_lifecycle.ShadowBook.consider_plan_key, "setup_playbook=_setup_pb"),
         )
         for fn, needle in expected:

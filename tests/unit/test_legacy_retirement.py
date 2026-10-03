@@ -227,7 +227,6 @@ NON_AUTHORITY_WRITERS = {
     "stockbot.portfolio.us_portfolio": "USD 리서치 목표·편입 job(발주 없음)",
     "stockbot.app.runtime.availability": "세션 분모 가용성 체크포인트(측정 축)",
     "stockbot.app.runtime.heartbeat": "러너 생사 하트비트(표시·관제 축)",
-    "stockbot.app.runtime.heartbeat_check": "외부 생사 확인기(판독 + 결과 기록)",
     "stockbot.app.runtime.run_mode": "파티션 sentinel(모드 방화벽 — 매매 결정 아님)",
     "stockbot.app.runtime.runtime_manifest": "레거시 러너 매니페스트 — Rust 컷오버가 읽는 증거원",
     "stockbot.app.scan.candidate_writer": "candidate.v1 관측 산출(매수 신호 아님 — security.md 계약)",

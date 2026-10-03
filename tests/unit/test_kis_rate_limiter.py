@@ -403,22 +403,3 @@ def test_f5_total_calls_not_trimmed_by_retention():
     assert lim.total_calls == 2            # total 은 보존
 
 
-def test_f5_order_tick_reports_calls_this_tick():
-    """배선: order_tick 리포트에 틱당 실 콜 필드가 있고 틱 전후 total 차로 계산된다."""
-    import inspect
-
-    from stockbot.app.runtime import order_loop as ol
-
-    assert "kis_calls_this_tick" in [f.name for f in __import__("dataclasses").fields(ol.OrderTickReport)]
-    src = inspect.getsource(ol.order_tick)
-    assert "total_calls" in src, "틱 전후 total 스냅샷 차가 아니면 롤링 창과 혼동된다"
-
-
-def test_f5_observe_reports_calls_this_pass():
-    import dataclasses
-    import inspect
-
-    from stockbot.app.runtime import observe_loop as obs
-
-    assert "kis_calls_this_pass" in [f.name for f in dataclasses.fields(obs.ObserveReport)]
-    assert "total_calls" in inspect.getsource(obs.observe_once)

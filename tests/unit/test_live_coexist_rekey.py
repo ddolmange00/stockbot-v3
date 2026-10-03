@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 
-from stockbot.app.runtime.order_loop import _position_key
 from stockbot.position.keys import make_position_key
 from stockbot.position.models import Position, PositionState
 from stockbot.position.position_store import (
@@ -69,16 +68,6 @@ def _holding(symbol: str, qty: int) -> Holding:
 
 
 # ------------------------- ⓓ 정체성 키 SSOT -------------------------
-
-
-def test_position_key_composite_when_strategy_present():
-    assert _position_key(_pos(strategy_id=_STRAT)) == make_position_key(_SYM, _STRAT)
-    assert _position_key(_pos(strategy_id=_STRAT)) == f"{_SYM}|{_STRAT}"
-
-
-def test_position_key_bare_symbol_when_strategy_none():
-    # 레거시 None(진입 게이트가 신규 None 차단) = bare symbol(evict 아님·관리 지속·shadow 와 갈림).
-    assert _position_key(_pos(strategy_id=None)) == _SYM
 
 
 # ------------------------- ⓐ 복합키 persist/load 무손실 왕복 -------------------------

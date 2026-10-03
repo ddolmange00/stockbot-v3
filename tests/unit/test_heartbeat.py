@@ -1,37 +1,10 @@
-"""trade.infra.runtime.heartbeat + heartbeat_check — liveness heartbeat (P1-2).
-
-검증 좌표(원칙 H): write/read 라운드트립·age 계산(naive→UTC·bad→None)·FAIL-SOFT(쓰기 실패 시 raise X)
-· check_loop 상태머신(ok/stale/stopped/absent/unknown)·에피소드 dedup(같은 at_utc 1회)·복구 재무장.
-shared/ 미접촉(tmp_path만). 네트워크 미접촉(FakeNotifier).
-"""
+"""Liveness heartbeat writer/reader (P1-2): round-trip, age, fail-soft writes and the progress pulse."""
 from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
 
 from stockbot.app.runtime import heartbeat as hb
-from stockbot.app.runtime import heartbeat_check as hc
-from stockbot.shared.utils.atomic_json import write_json
-
-
-class _FakeNotifier:
-    """Duck-typed TelegramNotifier: records sends instead of hitting the network."""
-
-    def __init__(self, ok: bool = True) -> None:
-        self.sent: list[str] = []
-        self._ok = ok
-
-    def send(self, text: str) -> bool:
-        self.sent.append(text)
-        return self._ok
-
-
-def _write_hb(state_root, loop, *, status, at_utc, tick=1, pid=999):
-    write_json(
-        hb.heartbeat_path(state_root, loop),
-        {"loop": loop, "status": status, "tick": tick, "pid": pid, "env": "paper", "at_utc": at_utc},
-    )
-
 
 _NOW = datetime(2026, 6, 12, 5, 0, 0, tzinfo=UTC)
 
@@ -52,7 +25,6 @@ def test_writer_then_read_roundtrip(tmp_path):
 
 
 def test_writer_appends_good_availability_only_for_current_manifest(tmp_path):
-    import json
     import os
 
     from stockbot.app.runtime.availability import AvailabilityInputs, write_availability_inputs
@@ -95,7 +67,6 @@ def test_writer_appends_good_availability_only_for_current_manifest(tmp_path):
 
 
 def test_writer_rejects_availability_inputs_owned_by_previous_boot(tmp_path):
-    import json
     import os
 
     from stockbot.app.runtime.availability import AvailabilityInputs, write_availability_inputs
@@ -165,139 +136,6 @@ def test_writer_fail_soft_does_not_raise(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# heartbeat_check.check_loop — state machine + episode dedup
-# --------------------------------------------------------------------------- #
-def test_check_running_fresh_is_ok_no_alert(tmp_path):
-    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=5)).isoformat())
-    n = _FakeNotifier()
-    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert res.status == "ok"
-    assert res.alerted is False
-    assert n.sent == []
-
-
-def test_check_running_stale_alerts_once(tmp_path):
-    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
-    n = _FakeNotifier()
-    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert res.status == "stale"
-    assert res.alerted is True
-    assert len(n.sent) == 1
-    assert "봇 응답 없음" in n.sent[0]
-    # second run, SAME frozen heartbeat → episode dedup → no second alert
-    res2 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert res2.alerted is False
-    assert len(n.sent) == 1
-
-
-def test_check_stopped_is_silent_and_clears_marker(tmp_path):
-    # first a stale alert writes a marker...
-    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
-    n = _FakeNotifier()
-    hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert hc._marker_path(tmp_path, "order").exists()
-    # ...then a clean stop clears it and never alerts
-    _write_hb(tmp_path, "order", status="stopped", at_utc=_NOW.isoformat())
-    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert res.status == "stopped"
-    assert res.alerted is False
-    assert not hc._marker_path(tmp_path, "order").exists()
-    assert len(n.sent) == 1  # no new send
-
-
-def test_check_recovery_rearms_alert(tmp_path):
-    n = _FakeNotifier()
-    # episode 1: stale at t0 → alert
-    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
-    hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert len(n.sent) == 1
-    # recovery: a fresh stamp clears the marker
-    _write_hb(tmp_path, "order", status="running", at_utc=_NOW.isoformat(), tick=2)
-    hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert not hc._marker_path(tmp_path, "order").exists()
-    # episode 2: a NEW stale stamp (different at_utc) → alerts again (re-armed)
-    later = _NOW + timedelta(seconds=600)
-    _write_hb(tmp_path, "order", status="running", at_utc=(later - timedelta(seconds=400)).isoformat(), tick=3)
-    hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=later, notify=n)
-    assert len(n.sent) == 2
-
-
-def test_check_absent_heartbeat_is_silent(tmp_path):
-    n = _FakeNotifier()
-    res = hc.check_loop(tmp_path, "observe", threshold_sec=180.0, now=_NOW, notify=n)
-    assert res.status == "absent"
-    assert res.alerted is False
-    assert n.sent == []
-
-
-def test_check_unknown_status_no_alert(tmp_path):
-    _write_hb(tmp_path, "order", status="weird", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
-    n = _FakeNotifier()
-    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert res.status == "unknown"
-    assert res.alerted is False
-    assert n.sent == []
-
-
-def test_check_no_notifier_still_marks_episode(tmp_path):
-    # notify=None (disabled creds): still records the episode marker so a later run with creds dedups.
-    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
-    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=None)
-    assert res.alerted is True
-    assert hc._marker_path(tmp_path, "order").exists()
-
-
-def test_check_send_failure_still_writes_marker(tmp_path):
-    # P1-2 (Codex MAJOR): a notifier whose send raises must NOT crash the checker, and the attempt
-    # must be recorded (sent=False) so the next run can RETRY.
-    class _BoomNotifier:
-        def send(self, text):
-            raise RuntimeError("telegram down")
-
-    _write_hb(tmp_path, "order", status="running", at_utc=(_NOW - timedelta(seconds=400)).isoformat())
-    res = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=_BoomNotifier())
-    assert res.alerted is True                       # did not crash
-    marker = hc._marker_path(tmp_path, "order")
-    assert marker.exists()                           # 시도 사실은 기록
-    assert json.loads(marker.read_text(encoding="utf-8"))["sent"] is False
-
-
-def test_failed_send_is_retried_next_run(tmp_path):
-    """Codex 재검수 BLOCKER-4: 전송 실패는 dedup 되면 안 된다 — 죽은 봇은 heartbeat 가 갱신되지
-    않아 frozen 이 그대로라, 실패분을 dedup 하면 **운영자 알림이 영구 0건**이 된다.
-
-    구 계약("send 실패해도 dedup")은 스팸을 막으려던 것이나, 막아야 할 스팸은 *성공 후 반복*이지
-    *미전송 재시도*가 아니다. 첫 run 이 실패하면 다음 run 이 반드시 다시 시도해야 한다.
-    """
-    sends: list[str] = []
-
-    class _FlakyNotifier:
-        """첫 호출 실패(False) → 두 번째 성공(True)."""
-
-        def send(self, text):
-            sends.append(text)
-            return len(sends) > 1
-
-    stale_at = (_NOW - timedelta(seconds=400)).isoformat()
-    _write_hb(tmp_path, "order", status="running", at_utc=stale_at)
-    n = _FlakyNotifier()
-
-    r1 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert r1.alerted is True and len(sends) == 1
-    assert json.loads(hc._marker_path(tmp_path, "order").read_text(encoding="utf-8"))["sent"] is False
-
-    # 봇이 여전히 죽어 있어 heartbeat(frozen)는 그대로 — 재시도되어야 한다.
-    r2 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert len(sends) == 2, "전송 실패분이 dedup 돼 재시도되지 않았다(봇 사망 알림 영구 누락)"
-    assert r2.alerted is True
-    assert json.loads(hc._marker_path(tmp_path, "order").read_text(encoding="utf-8"))["sent"] is True
-
-    # 성공한 뒤에는 같은 에피소드를 반복 전송하지 않는다(스팸 방지는 유지).
-    r3 = hc.check_loop(tmp_path, "order", threshold_sec=180.0, now=_NOW, notify=n)
-    assert len(sends) == 2 and r3.alerted is False
-
-
-# --------------------------------------------------------------------------- #
 # safe_fire — side-channel call-site guard
 # --------------------------------------------------------------------------- #
 def test_safe_fire_calls_then_swallows_and_handles_none():
@@ -348,15 +186,3 @@ def test_progress_pulse_none_heartbeat_is_noop():
 
     pulse = make_progress_pulse(None)
     pulse(1)  # no-op — 크래시 없음(heartbeat 미배선 경로)
-
-
-def test_order_tick_pulses_inside_snapshot_poll(tmp_path):
-    """배선(프로덕션 배치): 스냅샷 폴 루프가 심볼마다 progress 를 호출한다 — 틱이 길어도 심장이 뛴다."""
-    import inspect
-
-    from stockbot.app.runtime import order_loop as ol
-
-    sync_src = inspect.getsource(ol._tick_sync)
-    assert "progress" in sync_src, "_tick_sync 폴 루프에 진행 심장 미배선"
-    protect_src = inspect.getsource(ol._tick_protect)
-    assert "progress" in protect_src, "_tick_protect manage 루프에 진행 심장 미배선"

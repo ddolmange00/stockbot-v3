@@ -15,7 +15,6 @@ import math
 from dataclasses import replace
 from datetime import datetime
 from itertools import pairwise
-from pathlib import Path
 
 import pytest
 
@@ -153,30 +152,6 @@ def test_ladder_refused_when_structures_cannot_hold_remaining_qty():
 def test_starter_fraction_prior_is_one_third():
     """STRATEGY.md §5-2 '계획 1R 의 1/3' — prior 값이 코드 기본값과 같다."""
     assert LooseEntryParams().first_tranche_fraction == pytest.approx(1.0 / 3.0)
-
-
-# ── ⑤ 어휘 드리프트 가드 ────────────────────────────────────────────────────────
-def test_starter_capped_by_matches_producer_literal():
-    """생산자(order_loop 의 loose 1차 사이징)와 소비자(decider)가 같은 문자열을 쓰는가.
-
-    STR-3(2026-09-15): 생산자가 리터럴 대신 이 상수를 **import** 하도록 바뀌었다 — 어휘 갈림의
-    자리가 구조적으로 사라졌다. 소스 대조는 그 배선(상수 사용 2지점)을 그대로 확인한다.
-    import 판정은 AST 로 한다 — 문자열 대조는 import 줄을 괄호로 감싸는 포맷 변경만으로 깨져
-    "배선이 사라졌다"는 거짓 경보를 낸다(실제로 그렇게 한 번 깨졌다).
-    """
-    import ast
-
-    assert STARTER_CAPPED_BY == "loose_first_tranche"
-    src = Path("stockbot/app/runtime/order_loop.py").read_text(encoding="utf-8")
-    imported = {
-        alias.name
-        for node in ast.walk(ast.parse(src))
-        if isinstance(node, ast.ImportFrom) and node.module == "stockbot.entry.entry_decider"
-        for alias in node.names
-    }
-    assert "STARTER_CAPPED_BY" in imported
-    assert src.count("capped_by=STARTER_CAPPED_BY") == 2  # 사다리 경로 + 단일 leg 경로
-    assert f'capped_by="{STARTER_CAPPED_BY}"' not in src  # 리터럴 재선언 0
 
 
 def test_sizing_result_carries_capped_by_through_replace():

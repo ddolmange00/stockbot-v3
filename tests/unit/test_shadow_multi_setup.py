@@ -229,22 +229,6 @@ def test_position_keys_yields_all_composite_keys(tmp_path):
 
 
 # ------------------------------------------------------------------ ⓒ 결정론(PLAYBOOK_ORDER)
-def test_setup_enumeration_deterministic_under_vote_reversal():
-    """불변식 ①: eligible setup 순회 = PLAYBOOK_ORDER canonical — allowed_playbooks 순서 뒤집어도 동일."""
-    from stockbot.app.runtime.observe_loop import _eligible_setup_playbooks
-    forward = _eligible_setup_playbooks(_cand(allowed_playbooks=(_A_PB, _B_PB)))
-    reversed_ = _eligible_setup_playbooks(_cand(allowed_playbooks=(_B_PB, _A_PB)))
-    assert forward == reversed_  # vote/등록 순서 무관 동일 출력(결정론 계약)
-    assert forward == [_A_PB, _B_PB]  # PLAYBOOK_ORDER canonical(SWING_BREAKOUT 앞)
-
-
-def test_setup_enumeration_skips_unregistered_and_dups():
-    """미등록 playbook 은 제외(그 setup 만)·같은 strategy 로 해석되는 playbook 은 한 번만."""
-    from stockbot.app.runtime.observe_loop import _eligible_setup_playbooks
-    out = _eligible_setup_playbooks(
-        _cand(allowed_playbooks=("UNKNOWN_PB", _A_PB, _B_PB))
-    )
-    assert out == [_A_PB, _B_PB]  # UNKNOWN_PB 제외·나머지 canonical 순
 
 
 # ------------------------------------------------------------------ ⓔ persist/restore 왕복

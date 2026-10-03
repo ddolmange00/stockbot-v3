@@ -4,7 +4,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from stockbot.app.runtime.observe_loop import ScenarioQueueReloader
 from stockbot.entry.entry_band import apply_favorable_fill_to_sizing
 from stockbot.scenario.scenario_queue import (
     Archetype,
@@ -17,7 +16,6 @@ from stockbot.shared.contracts.candidate_schema import (
     EngineFamilyScores,
     KeyLevels,
 )
-from stockbot.shared.utils.env_loader import Settings
 
 _NOW = datetime(2026, 7, 15, 4, 0, 0, tzinfo=UTC)
 
@@ -46,37 +44,6 @@ def _rec(**over) -> ScenarioRecord:
     }
     base.update(over)
     return ScenarioRecord(**base)
-
-
-def test_reloader_advance_band_parity_enter_and_force(tmp_path: Path):
-    """observe/order 가 공유하는 reloader.advance + band_advance_enabled."""
-    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
-    store.enqueue(_rec(), now=_NOW)
-    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, source="test")
-    ledger = ScenarioQueueReloader(settings, store=store)
-
-    def marks(price: float):
-        return lambda _s: price
-
-    # enter band
-    ledger.advance(marks(97.0), now=_NOW, band_advance_enabled=True)
-    recs = store.active_records()
-    assert len(recs) == 1 and recs[0].state is ScenarioState.IN_BAND
-
-    # edge FORCE → TRIGGERED
-    ledger.advance(marks(100.0), now=_NOW + timedelta(seconds=1), band_advance_enabled=True)
-    recs = store.active_records()
-    assert len(recs) == 1 and recs[0].state is ScenarioState.TRIGGERED
-
-
-def test_reloader_advance_band_off_is_byte_compat_ttl_only(tmp_path: Path):
-    store = ScenarioQueueStore(tmp_path / "scenario_queue.json")
-    store.enqueue(_rec(), now=_NOW)
-    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, source="test")
-    ledger = ScenarioQueueReloader(settings, store=store)
-    ledger.advance(lambda _s: 97.0, now=_NOW, band_advance_enabled=False)
-    # band SM off → still WATCH (only APPROACH if approach band)
-    assert store.active_records()[0].state is ScenarioState.WATCH
 
 
 def test_apply_favorable_fill_to_sizing_upsizes():

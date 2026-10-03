@@ -196,34 +196,6 @@ def test_params_catalyst_prior_defaults_match_forecast_params():
 # env 배선 경계 (PYRAMID_* — live/shadow SAME env 단일소스)
 # --------------------------------------------------------------------------- #
 
-def test_pyramid_env_keys_wired_in_both_loops():
-    """SAME-env 드리프트 가드 — O-7(2026-07-19) 이후 판: 구 소스-문자열 assert(인라인 빌드 전제)는
-    load_manage_params 공유 로더 이관으로 obsolete. 이제 가드는 ①양 루프가 같은 로더 심볼을 실배선
-    (is-동일성) ②로더가 PYRAMID/CATALYST/SECTOR/VELOCITY/INTERPRETATION env 를 실반영(기능 검증 —
-    문자열 매칭이 아니라 값 관통). 인라인 재발산 자체는 test_env_parity 래칫이 red 로 잡는다."""
-    import stockbot.app.runtime.observe_loop as _ol
-    import stockbot.app.runtime.order_loop as _rl
-    from stockbot.position.models import load_manage_params
-    from stockbot.shared.utils.env_loader import Settings
-
-    assert _rl.load_manage_params is load_manage_params
-    assert _ol.load_manage_params is load_manage_params
-    s = Settings({
-        "PYRAMID_MAX_ADDS": "2", "PYRAMID_SIZE_RATIO": "0.4", "PYRAMID_ARM_R": "1.5",
-        "CATALYST_CONVICTION_ENABLED": "false", "CATALYST_W": "0.11", "CATALYST_CAP": "0.22",
-        "CATALYST_SEVERITY_SCALE": "7.5", "SECTOR_BIAS_W": "0.33", "SECTOR_BIAS_CAP": "0.44",
-        "VELOCITY_CATALYST_SEVERITY": "9.0", "VELOCITY_CATALYST_MAX_AGE_SEC": "1234",
-        "INTERPRETATION_CATALYST_MAX": "3.0", "INTERPRETATION_ADD_VETO_ENABLED": "false",
-    }, "test")
-    mp = load_manage_params(s)
-    assert (mp.pyramid_max_adds, mp.pyramid_size_ratio, mp.pyramid_arm_r) == (2, 0.4, 1.5)
-    assert mp.catalyst_conviction_enabled is False
-    assert (mp.w_catalyst, mp.catalyst_cap, mp.catalyst_severity_scale) == (0.11, 0.22, 7.5)
-    assert (mp.w_sector, mp.sector_cap) == (0.33, 0.44)
-    assert (mp.velocity_catalyst_severity, mp.velocity_catalyst_max_age_sec) == (9.0, 1234.0)
-    assert mp.interpretation_catalyst_max == 3.0
-    assert mp.interpretation_add_veto_enabled is False
-
 
 def test_pyramid_env_roundtrip_and_fail_loud():
     # Settings(get_int/get_float) → ManageParams 주입 라운드트립 + 잘못된 env 는 boot fail-loud.

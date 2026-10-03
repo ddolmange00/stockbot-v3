@@ -10,12 +10,11 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from stockbot.app.runtime.observe_loop import ScenarioQueueReloader
 from stockbot.scenario.scenario_intake import (
     candidate_to_scenario,
     rescue_scenarioless_candidates,
@@ -36,7 +35,6 @@ from stockbot.shared.contracts.candidate_schema import (
 )
 from stockbot.shared.paths import candidates_dir
 from stockbot.shared.utils.atomic_json import write_json
-from stockbot.shared.utils.env_loader import Settings
 
 _NOW = datetime(2026, 7, 17, 4, 0, 0, tzinfo=UTC)
 
@@ -331,77 +329,6 @@ def test_orchestration_top_n_caps_feed_fetch(tmp_path):
     )
     assert summary["attempted"] == 2
     assert len(fetched) == 2  # TOP_N cap = feed 조회 예산 제한
-
-
-# ── 배선: ScenarioQueueReloader.rescue_scenarioless(cadence·enabled·fail-soft) ──────
-def _reloader(tmp_path: Path, *, env=None) -> tuple[ScenarioQueueReloader, ScenarioQueueStore]:
-    store = ScenarioQueueStore(tmp_path / "state" / "q.json")
-    values = {"DATA_STATE_DIR": str(tmp_path / "state"), "DATA_OBSERVE_DIR": str(tmp_path)}
-    values.update(env or {})
-    settings = Settings(values, source="test")
-    return ScenarioQueueReloader(settings, store=store), store
-
-
-def test_reloader_rescue_enqueues_on_first_call(tmp_path):
-    _write_candidate_file(tmp_path, [_no_stop_cand("A")])
-    reloader, store = _reloader(tmp_path)
-    reloader.rescue_scenarioless(
-        lambda s: 94.0, lambda s: 101.0, now=_NOW, trading_date="2026-07-17",
-    )
-    [record] = store.active_records()
-    assert record.symbol == "A"
-    assert record.plan_qty_leg1 is not None and record.plan_risk_krw is not None
-    assert reloader._last_rescue_at == _NOW
-
-
-def test_reloader_rescue_skips_when_plan_budget_cannot_buy_one_share(tmp_path):
-    _write_candidate_file(tmp_path, [_no_stop_cand("A")])
-    reloader, store = _reloader(
-        tmp_path,
-        env={"SHADOW_RISK_BUDGET_KRW": "1", "SIZING_RISK_PER_TRADE_PCT": "0.5"},
-    )
-    reloader.rescue_scenarioless(
-        lambda s: 94.0, lambda s: 101.0, now=_NOW, trading_date="2026-07-17",
-    )
-    assert store.active_records() == []
-
-
-def test_reloader_rescue_cadence_gated(tmp_path):
-    _write_candidate_file(tmp_path, [_no_stop_cand("A")])
-    reloader, _store = _reloader(tmp_path, env={"RESCUE_INTERVAL_SEC": "180"})
-    reloader.rescue_scenarioless(lambda s: 94.0, lambda s: 101.0, now=_NOW, trading_date="2026-07-17")
-    # interval 미도달(+60s) → skip(앵커 불변).
-    reloader.rescue_scenarioless(
-        lambda s: 94.0, lambda s: 101.0, now=_NOW + timedelta(seconds=60), trading_date="2026-07-17",
-    )
-    assert reloader._last_rescue_at == _NOW
-    # interval 도달(+200s) → 실행(앵커 갱신).
-    later = _NOW + timedelta(seconds=200)
-    reloader.rescue_scenarioless(lambda s: 94.0, lambda s: 101.0, now=later, trading_date="2026-07-17")
-    assert reloader._last_rescue_at == later
-
-
-def test_reloader_rescue_disabled_is_noop(tmp_path):
-    _write_candidate_file(tmp_path, [_no_stop_cand("A")])
-    reloader, store = _reloader(tmp_path, env={"RESCUE_ENABLED": "false"})
-    reloader.rescue_scenarioless(lambda s: 94.0, lambda s: 101.0, now=_NOW, trading_date="2026-07-17")
-    assert store.active_records() == []
-    assert reloader._last_rescue_at is None
-
-
-def test_reloader_rescue_feed_exception_failsoft(tmp_path):
-    # gap=no_stop_level 은 fresh intraday_swing_low 가 유일한 복구 근거다 — 그 feed 가 죽으면
-    # 재산출은 실패해야 한다(가비지 좌표 날조 금지). no_support_zone 은 선언 존만으로도 복구되므로
-    # 이 fail-soft 축을 못 잡는다.
-    _write_candidate_file(tmp_path, [_no_stop_cand("A", gap_reason="no_stop_level")])
-    reloader, store = _reloader(tmp_path)
-
-    def _boom(_s):
-        raise RuntimeError("feed down")
-
-    # 예외 전파 없음(틱 생존) — swing 예외 → per-symbol 삼킴 → rescue_failed.
-    reloader.rescue_scenarioless(_boom, lambda s: 101.0, now=_NOW, trading_date="2026-07-17")
-    assert store.active_records() == []
 
 
 def test_entry_unreachable_never_rescued():

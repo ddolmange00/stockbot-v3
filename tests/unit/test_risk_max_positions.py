@@ -75,20 +75,6 @@ def test_check_is_registered_in_chain():
     assert "self._chk_max_positions," in src, "체크가 하드체크 체인에 등록되지 않았다"
 
 
-def test_order_loop_wires_env():
-    """live 경로가 MAX_POSITIONS env 를 실제로 읽는가(reader 없는 죽은 env 재발 차단)."""
-    from stockbot.app.runtime import order_loop as ol
-
-    assert '"MAX_POSITIONS"' in inspect.getsource(ol)
-
-
-def test_observe_loop_wires_env():
-    """shadow 경로도 동일 env 를 읽는가(F-7 파리티 — 규칙이 갈리면 prior 오염)."""
-    from stockbot.app.runtime import observe_loop as obs
-
-    assert '"MAX_POSITIONS"' in inspect.getsource(obs)
-
-
 # ════════════════════ 캡 거동 ════════════════════
 
 

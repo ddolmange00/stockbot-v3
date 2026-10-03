@@ -164,18 +164,6 @@ def test_sleep_is_shortened_to_the_session_boundary():
     assert plan.wait_seconds(active=2.0, idle=DEFAULT_IDLE_TICK_SEC) == pytest.approx(50.0)
 
 
-def test_the_slot_mirror_matches_the_runner_table():
-    """이 파일의 SLOTS 는 러너 표의 거울이다 — 슬롯이 늘면(US 21:00·일요일 회고) wake 시각도 함께 늘어야 한다.
-
-    ⚠️ 마지막 1000 은 일요일 회고 슬롯이다. idle_policy 의 wake 판정은 **평일만** 보므로
-    (``k.weekday() < 5``) 이 값이 주말 절전을 깨우지 않는다 — 회고 슬롯을 여는 것은 스캔
-    스케줄러의 요일 게이트이고 그 스레드는 고정 60초 tick 이라 절전 대상이 아니다.
-    """
-    from stockbot.app import runner
-
-    assert tuple(start for _key, _mode, start, _expiry in runner._SCAN_SLOTS) == SLOTS
-
-
 def test_sleep_is_shortened_to_a_us_scan_slot_start():
     """US 주 스캔 슬롯(21:00) 30초 전 — 절전 대기가 그 경계를 넘기지 않는다."""
     now = _kst(MON, 20, 59, 30)

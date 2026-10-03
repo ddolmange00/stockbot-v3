@@ -371,7 +371,6 @@ def _kr_playbooks() -> dict[str, Any]:
 
 
 def _kr_scan() -> dict[str, Any]:
-    from stockbot.app import runner as runner_mod
     from stockbot.app.scan import scan_runner as scan_runner_mod
     from stockbot.markets.kr.sources import krx_universe as universe
     from stockbot.shared.contracts.candidate_schema import (
@@ -388,14 +387,8 @@ def _kr_scan() -> dict[str, Any]:
     from stockbot.strategies.ranking.screeners import SCREENER_TAGS
     from stockbot.strategies.signals.route import cheap_scout_runner as scout
 
-    live_defaults = sorted(
-        set(_int_defaults(_tree(runner_mod), settings_key="SCAN_TOP_N"))
-        | set(_int_defaults(_tree(scan_runner_mod), settings_key="SCAN_TOP_N"))
-    )
-    measurement_defaults = sorted(
-        set(_measurement_top_n(_tree(runner_mod)))
-        | set(_measurement_top_n(_tree(scan_runner_mod)))
-    )
+    live_defaults = sorted(set(_int_defaults(_tree(scan_runner_mod), settings_key="SCAN_TOP_N")))
+    measurement_defaults = sorted(set(_measurement_top_n(_tree(scan_runner_mod))))
 
     # 적용 유동성 하한(재교정 원장 판독 — 계산·쓰기 0). 원장이 없으면 고정 하한을 사유와 함께
     # 낸다(빈 값 금지). ⚠️ 계층 기본 state 루트를 읽는다: 러너가 ``DATA_STATE_DIR`` 로 루트를
@@ -460,7 +453,7 @@ def _kr_scan() -> dict[str, Any]:
             ClassifierParams(),
         ),
         "top_n": {
-            "source": "stockbot.app.runner · stockbot.app.scan.scan_runner",
+            "source": "stockbot.app.scan.scan_runner",
             "source_kind": "call_default_ast_extracted",
             "note": "모듈 상수가 아니라 호출 기본 인자다 — env SCAN_TOP_N 이 오버라이드한다.",
             "live_defaults": live_defaults,
@@ -659,19 +652,11 @@ def _selection() -> dict[str, Any]:
     # 표면 상수(구성 제안)는 dashboard reader 가 소유한다 — 여기서 값을 복제하지 않고
     # 요청 시 그 모듈을 읽는다(판독 전용 · 기존 선례 = stockbot.learning.measurement.eod_review_brief).
     from stockbot.analysis import desk_trader_advisor as advisor
-
-    # 장전 선정은 2026-09-14 부터 LLM 이 아니라 결정론 승인 계층이 만든다(owner 지시) — 권한 문구도
-    # 그 생산자(``shadow_approval._manifest_body``)의 dict 리터럴에서 읽는다.
-    from stockbot.app.runtime import shadow_approval
     from stockbot.scenario.watchlist import WatchlistPolicy
     from stockbot.shared.watchlist import REGISTRATION_SOURCES
     from stockbot.surface.dashboard import portfolio_reader as pr
 
     advisor_tree = _tree(advisor)
-    manifest_fields = _dict_literal_fields(
-        _tree(shadow_approval), "_manifest_body",
-        ("execution_authority", "eligible_for_live", "order_calls"),
-    )
     sheet_fields = _dict_literal_fields(
         advisor_tree, "_build_trader_fact_sheet",
         ("mode", "may_create_scenario", "may_place_order", "may_bypass_risk_gate"),
@@ -680,15 +665,10 @@ def _selection() -> dict[str, Any]:
         advisor_tree, "generate_trader_advice", ("execution_authority",),
     )
     _plan_authority = {
-        "authority": manifest_fields.get("execution_authority"),
-        "authority_source": "stockbot.app.runtime.shadow_approval"
-        ":_manifest_body (execution_authority=)",
-        "authority_source_kind": "function_local_literal_ast_extracted",
         "advice_authority": advice_fields.get("execution_authority"),
-        "selection_source": shadow_approval.SELECTION_SOURCE_DETERMINISTIC_RULE,
-        "selection_rule": shadow_approval.OPERATIONAL_SELECTION_RULE,
-        "eligible_for_live": manifest_fields.get("eligible_for_live"),
-        "order_calls": manifest_fields.get("order_calls"),
+        "advice_authority_source": "stockbot.analysis.desk_trader_advisor"
+        ":generate_trader_advice (execution_authority=)",
+        "advice_authority_source_kind": "function_local_literal_ast_extracted",
         "fact_sheet_authority": {
             "mode": sheet_fields.get("mode"),
             "may_create_scenario": sheet_fields.get("may_create_scenario"),
@@ -720,17 +700,14 @@ def _selection() -> dict[str, Any]:
             ],
         },
         "trader_plan": {
-            # 장전 섀도 선정 = 결정론 승인 계층, 데스크 수동 조언 = LLM. 두 계층을 한 절에 싣되
-            # 출처를 나눠 적는다(어느 쪽이 진입 승인을 만드는지 화면에서 구분돼야 한다).
-            "source": "stockbot.app.runtime.shadow_approval"
-            " (선정) · stockbot.analysis.desk_trader_advisor (수동 조언)",
+            # 데스크 수동 조언(LLM)만 싣는다 — 진입 선정은 Rust 런타임 소유라 이 계약에 없다.
+            "source": "stockbot.analysis.desk_trader_advisor (수동 조언)",
             "prompt_revision": advisor.PROMPT_REVISION,
             # 판정 어휘 = 수동 조언 LLM 이 후보마다 낼 수 있는 행동(_ACTIONS). 별칭 키를 만들지 않는다.
             "actions": sorted(advisor._ACTIONS),
             "stances": sorted(advisor._STANCES),
             "max_scenarios_per_sheet": advisor._MAX_SCENARIOS,
             # 권한 문구는 상수가 아니라 산출물 dict 리터럴에만 있다 — 소스에서 읽어 그대로 낸다.
-            # 계층이 둘이라 나눠 싣는다: 승인 manifest(SHADOW_ONLY)와 조언 산출물(ADVISORY_ONLY).
             **_plan_authority,
             "private_sources": {
                 "actions": "stockbot.analysis.desk_trader_advisor:_ACTIONS",
