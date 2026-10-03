@@ -1,0 +1,245 @@
+"""DAT-24 — 관측 전용 종목 범위 KIS 계열 → lake ``features`` 종목 파티션(``scope=INSTRUMENT/set=<묶음>``).
+
+오프라인(`httpx.MockTransport`, symbol master 는 `stockcore.symbol_resolve` 를 바꿔 끼운다). 응답 칸 이름은 실호출
+전이라 모의 칸은 지어낸 것이다 — 수집기는 칸을 해석하지 않고 수치 칸을 원문 이름 그대로 옮긴다. 보는 것:
+① 추정실적 = 수신 순간 스냅샷, 다음 날 다시 받으면 새 순간 행(판본 이력) · 블록/행 번호 표기 ② 이력형(프로그램·
+체결량) = 그 날짜 개장 시각, 확정 여유 전·비개장일 행 없음, 빈 칸 = MISSING, 늘 빈 칸 = 싣지 않음 ③ 판정 못 한 종목은
+행 없음 + manifest ④ US 순위 = 거래소 venue 로 판정, 목록 위치 ``pos`` · 업종 소속 ``icod`` ⑤ 묶음마다 자기 파티션,
+재실행 = 재관측 ⑥ 러너 창·시장 혼합·master 없는 커밋 거부, 키가 출력에 없음.
+
+종목 파티션 바인딩(`stockcore.instrument_features_partition`)이 없는 stockcore 에서는 건너뛴다(통합 때 maturin 재설치).
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import stockcore
+from stockbot_io.jobs import ingest_symbol_features as job
+from stockbot_io.providers import kis_symbol_observe as kso
+
+pytestmark = pytest.mark.skipif(
+    not hasattr(stockcore, "instrument_features_partition"),
+    reason="installed stockcore predates the instrument-scope features binding",
+)
+
+KST = timezone(timedelta(hours=9))
+KIS_ENV = {
+    "KIS_QUOTE_APP_KEY": "PSfakeappkey000000000000000000000000",
+    "KIS_QUOTE_APP_SECRET": "fakesecret" * 18,
+    "KIS_QUOTE_ENV": "prod",
+    "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
+}
+KR_IDS = {"005930": "KR-000000335", "000660": "KR-000000044"}
+US_IDS = {("AAPL", "NAS"): "US-000000015", ("IBM", "NYS"): "US-000000020"}
+
+
+def ns(moment: datetime) -> int:
+    return int(moment.timestamp()) * 1_000_000_000
+
+
+#: 2026-10-06(화) 17:00 KST — KR 장 마감 뒤(확정 여유 18:30 전), 두 러너 창 밖.
+RUN = ns(datetime(2026, 10, 6, 17, 0, tzinfo=KST))
+
+
+@pytest.fixture(autouse=True)
+def resolver(monkeypatch):
+    calls: list = []
+
+    def resolve(root, market, symbols, *, provider, at_ns, venue=None):
+        calls.append((market, tuple(symbols), venue, at_ns))
+        out = []
+        for symbol in symbols:
+            found = KR_IDS.get(symbol) if market == "KR" else US_IDS.get((symbol, venue))
+            out.append(
+                {"symbol": symbol, "status": "RESOLVED", "instrument_id": found}
+                if found
+                else {"symbol": symbol, "status": "UNKNOWN", "instrument_id": None}
+            )
+        return out
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    return calls
+
+
+class Kis:
+    """모의 KIS — TR 별 응답. ``estimate`` = 추정실적 값(날마다 바꿔 판본 이력을 본다)."""
+
+    def __init__(self, estimate: str = "100") -> None:
+        self.estimate = estimate
+        self.calls: list[tuple[str, dict[str, str]]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 86_400})
+        tr = request.headers["tr_id"]
+        params = dict(request.url.params)
+        self.calls.append((tr, params))
+        ok = {"rt_cd": "0"}
+        if tr == "HHKST668300C0":
+            if params["SHT_CD"] == "999999":
+                return httpx.Response(200, json={"rt_cd": "1", "msg_cd": "EGW99999"})
+            return httpx.Response(200, json={**ok,
+                "output1": {"sht_cd": params["SHT_CD"], "item_kor_nm": "가상", "capital": "1,000"},
+                "output2": [{"data1": self.estimate, "data2": "", "data3": "-"},
+                            {"data1": "7", "data2": "8", "data3": "-"}],
+                "output4": [{"dt": "202512"}, {"dt": "202612"}],
+            })  # fmt: skip
+        if tr == "FHKST03010800":
+            return httpx.Response(200, json={**ok, "output1": {"x": "1"}, "output2": [
+                {"stck_bsop_date": "20261006", "shnu_cnqn_smtn": "5"},     # 당일: 확정 여유 전
+                {"stck_bsop_date": "20261005", "shnu_cnqn_smtn": "4"},     # 개천절 대체휴일
+                {"stck_bsop_date": "20261003", "shnu_cnqn_smtn": "3"},     # 토요일
+                {"stck_bsop_date": "20261002", "shnu_cnqn_smtn": "2", "seln_cnqn_smtn": ""},
+                {"stck_bsop_date": "20260930", "shnu_cnqn_smtn": "1", "seln_cnqn_smtn": "3"},
+            ]})  # fmt: skip
+        if tr == "FHPPG04650201":
+            return httpx.Response(200, json={**ok, "output": [
+                {"stck_bsop_date": "20261002", "whol_smtn_ntby_qty": "-12", "pgm_nm": "abc"},
+            ]})  # fmt: skip
+        if tr in {tr_id for _path, tr_id, _variants in kso.RANKINGS.values()}:
+            rows = {"NAS": [{"symb": "AAPL", "rate": "3.5"}, {"symb": "ZZZZ", "rate": "1"}],
+                    "NYS": [{"symb": "IBM", "rate": "-2"}], "AMS": []}[params["EXCD"]]  # fmt: skip
+            return httpx.Response(200, json={**ok, "output1": {"nrec": "2"}, "output2": rows})
+        if tr == "HHDFS76370100":
+            codes = {"NAS": [{"icod": "1010"}, {"icod": "0020"}], "NYS": [], "AMS": []}
+            return httpx.Response(200, json={**ok, "output2": codes[params["EXCD"]]})
+        if tr == "HHDFS76370000":
+            return httpx.Response(200, json={**ok, "output2": [{"symb": "AAPL", "last": "190.5"}]})
+        raise AssertionError(f"unexpected TR {tr}")
+
+
+def run(tmp_path: Path, handler: Kis, *argv: str, now: int = RUN) -> int:
+    return job.main(
+        ["--lake-root", str(tmp_path / "lake" / "features"), "--token-cache-dir",
+         str(tmp_path / "state"), "--symbol-master", "master", *argv],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        environ=KIS_ENV, now_ns=lambda: now, sleep=lambda _s: None,
+    )  # fmt: skip
+
+
+def read(tmp_path: Path, partition: str) -> dict[str, Any]:
+    return stockcore.lake_read_features(str(tmp_path / "lake" / "features"), partition)
+
+
+def manifests(tmp_path: Path) -> list[dict[str, Any]]:
+    return [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in sorted((tmp_path / "lake" / "jobs").glob("*.json"))
+    ]
+
+
+KR_ARGS = ("--set", "kr_est", "--set", "kr_trdvol", "--set", "kr_pgm_stk",
+           "--symbols", "005930,000660,123456,999999", "--commit", "--no-gc")  # fmt: skip
+
+
+def test_kr_sets_commit_into_their_own_partitions(tmp_path, capsys, resolver):
+    handler = Kis()
+    assert run(tmp_path, handler, *KR_ARGS) == job.EXIT_OK
+    est = read(tmp_path, "market=KR/scope=INSTRUMENT/set=kr_est/period=2026-10")
+    by = {(r["instrument_id"], r["feature_id"]): r for r in est["rows"]}
+    samsung = "KR-000000335"
+    assert by[(samsung, "kr_est__o2_r00_data1")]["value"] == 100.0
+    # 칸 이름은 행 번호까지라 r00 의 data2 는 어느 종목에서도 비어 있다 = 수인지 몰라 싣지 않음(0 도 아님).
+    assert (samsung, "kr_est__o2_r00_data2") not in by
+    assert by[(samsung, "kr_est__o2_r01_data2")]["value"] == 8.0
+    assert by[(samsung, "kr_est__o1_capital")]["value"] == 1000.0
+    assert by[(samsung, "kr_est__o4_r01_dt")]["value"] == 202612.0  # 결산월 열도 같은 순간에
+    assert not any(f.endswith("data3") for _i, f in by)  # 늘 "-" = 수인지 모른다
+    assert {r["ts_ns"] for r in est["rows"]} == {RUN} and {r["available_at_ns"] for r in est["rows"]} == {RUN}
+    # 이력형: 그 날짜 개장, 확정 여유 전(10-06)·토요일(10-03) 행 없음, 10-02·10-05 만.
+    vol = read(tmp_path, "market=KR/scope=INSTRUMENT/set=kr_trdvol/period=2026-10")
+    days = sorted({datetime.fromtimestamp(r["ts_ns"] / 1e9, KST).isoformat() for r in vol["rows"]})
+    assert days == ["2026-10-02T09:00:00+09:00"]
+    sell = [r for r in vol["rows"] if r["feature_id"] == "kr_trdvol__seln_cnqn_smtn"]
+    assert [r["quality"] for r in sell] == ["MISSING", "MISSING"]  # 빈 칸 = 값 없음, 0 아님
+    # 09-30 개장(00:00 UTC)은 UTC 로 9월 — 그 달 파티션.
+    september = read(tmp_path, "market=KR/scope=INSTRUMENT/set=kr_trdvol/period=2026-09")
+    assert {r["value"] for r in september["rows"] if r["feature_id"].endswith("seln_cnqn_smtn")} == {3.0}
+    pgm = read(tmp_path, "market=KR/scope=INSTRUMENT/set=kr_pgm_stk/period=2026-10")
+    assert {r["feature_id"] for r in pgm["rows"]} == {"kr_pgm_stk__whol_smtn_ntby_qty"}
+    # 판정: 한 번에(종목 목록), 수집 시작 순간.
+    assert [(m, v, at) for m, _s, v, at in resolver] == [("KR", None, RUN)]
+    found = manifests(tmp_path)
+    assert {m["partition"] for m in found} == {
+        f"market=KR/scope=INSTRUMENT/set={s}/period=2026-10" for s in ("kr_est", "kr_trdvol", "kr_pgm_stk")
+    } | {"market=KR/scope=INSTRUMENT/set=kr_trdvol/period=2026-09"
+    }
+    assert "123456:UNKNOWN" in found[0]["unresolved_symbols"]
+    assert any("EGW99999" in line for line in found[0]["skipped"])
+    out = capsys.readouterr()
+    assert KIS_ENV["KIS_QUOTE_APP_SECRET"] not in out.out + out.err
+    assert all(KIS_ENV["KIS_QUOTE_APP_SECRET"] not in json.dumps(m) for m in found)
+
+
+def test_a_rerun_reobserves_and_the_next_day_adds_the_next_estimate_snapshot(tmp_path):
+    assert run(tmp_path, Kis(), *KR_ARGS) == 0
+    est_partition = "market=KR/scope=INSTRUMENT/set=kr_est/period=2026-10"
+    vol_partition = "market=KR/scope=INSTRUMENT/set=kr_trdvol/period=2026-09"
+    first = read(tmp_path, est_partition)
+    # 같은 날 다시 = 이력형은 재관측(새 generation 없음), 스냅샷은 수신 순간이 달라 새 행.
+    assert run(tmp_path, Kis(), *KR_ARGS, now=RUN + 60 * 10**9) == 0
+    assert read(tmp_path, vol_partition)["generation"] == 1
+    later = RUN + 86_400 * 10**9
+    assert run(tmp_path, Kis(estimate="120"), *KR_ARGS, now=later) == 0
+    after = read(tmp_path, est_partition)
+    history = sorted(
+        (r["ts_ns"], r["value"]) for r in after["rows"]
+        if r["instrument_id"] == "KR-000000335" and r["feature_id"] == "kr_est__o2_r00_data1"
+    )  # fmt: skip
+    assert history[0] == (RUN, 100.0) and history[-1] == (later, 120.0)
+    assert len(after["rows"]) > len(first["rows"])
+    instruments = [r["instrument_id"] for r in after["rows"]]
+    assert instruments == sorted(instruments)  # 종목 먼저 정렬(row-group 통계)
+
+
+def test_us_rankings_resolve_by_exchange_and_keep_the_list_position(tmp_path, resolver):
+    handler = Kis()
+    now = ns(datetime(2026, 10, 7, 6, 30, tzinfo=KST))  # US 마감 뒤, KR 장 전
+    assert run(tmp_path, handler, "--set", "us_rank", "--set", "us_ind", "--commit", now=now) == 0
+    updown = read(tmp_path, "market=US/scope=INSTRUMENT/set=us_rank_updown/period=2026-10")
+    rows = {(r["instrument_id"], r["feature_id"]): r["value"] for r in updown["rows"]}
+    assert rows[("US-000000015", "us_rank_updown__up_pos")] == 1.0
+    assert rows[("US-000000015", "us_rank_updown__up_rate")] == 3.5
+    assert rows[("US-000000020", "us_rank_updown__down_rate")] == -2.0
+    # 5종 × (변형 1~2) × 거래소 3 = 순위 호출 24 + 업종 목록 3 + 업종 1(앞자리 0 코드는 건너뜀).
+    trs = [tr for tr, _p in handler.calls]
+    assert sum(tr in {kso.RANKINGS[s][1] for s in kso.RANKINGS} for tr in trs) == 24
+    assert trs.count("HHDFS76370000") == 1
+    ind = read(tmp_path, "market=US/scope=INSTRUMENT/set=us_ind/period=2026-10")
+    assert {(r["feature_id"], r["value"]) for r in ind["rows"]} == {
+        ("us_ind__icod", 1010.0), ("us_ind__last", 190.5),
+    }  # fmt: skip
+    # ZZZZ@NAS 는 master 가 모른다 — 행 없음, venue 별로 한 번씩 판정.
+    assert {v for _m, _s, v, _at in resolver} == {"NAS", "NYS"}
+    found = manifests(tmp_path)
+    assert any("ZZZZ@NAS:UNKNOWN" in m["unresolved_symbols"] for m in found)
+    assert any("'0020'" in line for m in found for line in m["skipped"])
+
+
+def test_refusals(tmp_path, capsys):
+    session = ns(datetime(2026, 10, 6, 10, 0, tzinfo=KST))
+    busy = Kis()
+    assert run(tmp_path, busy, *KR_ARGS, now=session) == job.EXIT_PROVIDER
+    assert busy.calls == [] and "러너와 같은 시세 키" in capsys.readouterr().err
+    assert run(tmp_path, Kis(), "--set", "kr_est", "--set", "us_rank", "--symbols", "005930") == 2
+    assert "한 실행 = 한 시장" in capsys.readouterr().err
+    code = job.main(
+        ["--lake-root", str(tmp_path / "lake" / "features"), "--token-cache-dir", str(tmp_path),
+         "--set", "kr_est", "--symbols", "005930", "--commit"],
+        client=httpx.Client(transport=httpx.MockTransport(Kis())), environ=KIS_ENV,
+        now_ns=lambda: RUN, sleep=lambda _s: None,
+    )  # fmt: skip
+    assert code == job.EXIT_PROVIDER and "--symbol-master" in capsys.readouterr().err
+    assert run(tmp_path, Kis(), "--set", "kr_est") == job.EXIT_PROVIDER  # 종목 목록 없음
+    bad_root = job.main(
+        ["--lake-root", str(tmp_path / "lake" / "canonical"), "--token-cache-dir", str(tmp_path),
+         "--set", "us_rank"],
+        client=httpx.Client(transport=httpx.MockTransport(Kis())), environ=KIS_ENV,
+    )  # fmt: skip
+    assert bad_root == job.EXIT_LAKE

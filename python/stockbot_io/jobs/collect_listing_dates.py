@@ -106,8 +106,10 @@ def main(
                 key = env.get(args.api_key_env, "")
                 if not key:
                     raise ProviderError(f"{args.api_key_env} 가 비었다")
-                dates = [args.bas_dd] if args.bas_dd else weekdays_before(
-                    now_ns(), KRX_LOOKBACK_WEEKDAYS
+                dates = (
+                    [args.bas_dd]
+                    if args.bas_dd
+                    else weekdays_before(now_ns(), KRX_LOOKBACK_WEEKDAYS)
                 )
                 failures: list[str] = []
                 result = None
@@ -131,7 +133,9 @@ def main(
                     universe = json.loads(Path(args.universe).read_text(encoding="utf-8"))
                     symbols = ld.universe_symbols(universe)
                 else:
-                    print("[collect_listing_dates] kis 는 --universe 또는 --symbols", file=sys.stderr)
+                    print(
+                        "[collect_listing_dates] kis 는 --universe 또는 --symbols", file=sys.stderr
+                    )
                     return EXIT_USAGE
                 window = None if args.allow_market_hours else runner_window(now_ns())
                 if window is not None:

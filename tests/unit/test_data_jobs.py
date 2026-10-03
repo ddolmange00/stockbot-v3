@@ -38,6 +38,7 @@ _JOB_IMPORTS = {
     "us_scan": ("stockbot.app.us_scan_runner",),
     "market_context": ("stockbot_io.jobs.ingest_market_context",),
     "kr_events": ("stockbot_io.jobs.ingest_kr_events",),
+    "symbol_features": ("stockbot_io.jobs.ingest_symbol_features",),
     "owner_requests": (),
     "data_completeness": (),
     "analysis_requests": ("stockbot.shared.paths",),
@@ -368,6 +369,34 @@ def test_kr_events_hands_the_collector_only_its_phase_names(
     assert argv[argv.index("--symbol-master") + 1] == "data/lake/canonical"
     assert ("--token-cache-dir" in argv) == token_cache
     assert sorted(environ) == expected_names
+
+
+@pytest.mark.parametrize(
+    ("phase", "sets", "universe"),
+    [("kr_est", ["kr_est"], True), ("kr_flow", ["kr_pgm_stk", "kr_trdvol"], True),
+     ("us_rank", ["us_rank", "us_ind"], False)],
+)
+def test_symbol_features_hands_the_collector_only_the_quote_names(in_process, phase, sets, universe):
+    module = _load("symbol_features")
+    env = _env_file(in_process / "trade.env", {
+        "KIS_APP_KEY": "main", "KIS_ACCOUNT_NO": "1", "KIS_QUOTE_APP_KEY": "q",
+        "KIS_QUOTE_APP_SECRET": "qs", "KIS_QUOTE_ENV": "prod",
+        "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443", "DART_API_KEY": "d",
+    })  # fmt: skip
+    calls: list = []
+    code = module.main(
+        ["--phase", phase, "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(in_process / "state")],
+        collector=_collector(calls),
+    )  # fmt: skip
+    assert code == 0
+    [(argv, environ)] = calls
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "--set"] == sets
+    assert argv[argv.index("--symbol-master") + 1] == "data/lake/canonical"
+    assert argv[argv.index("--lake-root") + 1] == "data/lake/features"
+    assert ("--universe" in argv) == universe and argv[-1] == "--commit"
+    assert sorted(environ) == ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL",
+                               "KIS_QUOTE_ENV"]  # fmt: skip
 
 
 def test_kr_events_logs_why_the_collector_failed(in_process):

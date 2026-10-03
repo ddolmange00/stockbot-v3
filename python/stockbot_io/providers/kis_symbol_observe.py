@@ -1,0 +1,476 @@
+"""KIS 시세 키의 관측 전용 **종목 범위** 계열 → lake ``features`` 종목 파티션(`plan/DAT.md` DAT-24, 매매 가중 0).
+
+시장 범위 묶음(`kis_observe.py`)과 같은 원칙: 응답 필드 이름은 **실호출 전**이라 뜻을 붙이지 않고, 응답 행의 수치 칸을
+전부 원문 필드 이름 그대로 옮긴다(``STAT`` · 원문 단위). 날짜·시각·이름·코드·Y/N 칸과 글자 칸은 싣지 않는다. 빈 칸은
+값 없는(MISSING) 행이지 0 이 아니다. 어떤 행에서도 수가 오지 않은 칸은 수인지 몰라 싣지 않고 사유만 남긴다.
+
+저장: ``features.v1`` · ``instrument_id`` = symbol master 영구 id(수집 시작 순간에 판정 — 원천이 그 순간의 티커로 답한다),
+``feature_id`` = ``<묶음>__<칸>`` → 파티션 ``market=<M>/scope=INSTRUMENT/set=<묶음>/period=<ts_ns 의 UTC 달>``
+(`stock_domain::lake::instrument_features_partition`). 판정 못 한 종목은 행 없음 + 사유.
+
+| 묶음 | 시장 | TR | 모양 | ``ts_ns`` |
+|---|---|---|---|---|
+| ``kr_est`` | KR | ``HHKST668300C0`` 종목추정실적(종목마다) | 스냅샷 — 매일 받아 쌓으면 그날의 추정치 판본 이력이 된다 | 수신 순간 |
+| ``kr_pgm_stk`` | KR | ``FHPPG04650201`` 종목별 프로그램매매 일별(종목마다) | 이력(날짜 행) | 그 날짜 개장 |
+| ``kr_trdvol`` | KR | ``FHKST03010800`` 종목별 일별 매수·매도 체결량(종목마다) | 이력(날짜 행) | 그 날짜 개장 |
+| ``us_rank_updown`` · ``us_rank_volsurge`` · ``us_rank_amount`` · ``us_rank_newhl`` · ``us_rank_fluct`` | US | ``HHDFS76290000`` 상승률·하락률 · ``76270000`` 거래량급증 · ``76320010`` 거래대금 · ``76300000`` 신고·신저가 · ``76260000`` 급등락(거래소 NAS·NYS·AMS 마다) | 순위 스냅샷 | 수신 순간 |
+| ``us_ind`` | US | ``HHDFS76370100`` 업종 목록 → ``HHDFS76370000`` 업종별 종목(거래소·업종마다) | 소속 스냅샷 | 수신 순간 |
+
+* 추정실적의 칸: 블록(``output1``~``output4``)마다 — 목록 블록은 ``o<n>_r<행 번호 2자리>_<칸>``, 객체 블록은 ``o<n>_<칸>``.
+  행 번호는 응답의 순서다(행의 뜻 = 계정·결산월은 같은 응답의 다른 블록이 말한다 — 같은 순간의 행으로 함께 남아 복원
+  가능). 해가 바뀌어 열(``data1``…)의 결산월이 밀리는지는 실호출 전이라 모른다.
+* 이력형은 ``kis_observe`` 와 같은 확정 규칙: 그 날짜 정규장 완료 + 3시간 전에 받은 행은 쓰지 않는다(첫 수신이 서므로).
+* 순위의 순서: ``pos`` = 응답 목록 안의 위치(1부터) — 순위 응답이 말하는 유일한 것을 그대로 남긴다.
+* 업종 소속: ``us_ind__icod`` = 업종 코드(분류 번호, 수가 아니다 — 같은 순간 행으로 소속을 남기는 표기). 코드가 숫자가
+  아니거나 앞자리가 0 이면(수로 옮기면 표기가 바뀐다) 그 업종은 사유만.
+
+호출 예산: ``max_calls`` 로 실행당 상한(넘으면 남은 종목·목록을 부르지 않고 사유), 간격·초당 한도 재시도·토큰은
+:class:`~stockbot_io.providers.kis.KisQuoteClient`. 처음 5번 연속 실패면 그 묶음을 멈춘다(키·권한 문제를 수천 번 묻지 않게).
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Any
+
+from ..normalize.bars import NormalizeError, session_close_ns, session_open_ns
+from ..normalize.features import FEATURE_VERSION
+from .base import CallBudget, ProviderError, as_text, payload_sha256
+from .kis import KisQuoteClient
+from .kis_observe import (
+    BLANKS,
+    SETTLE_MARGIN,
+    _dated_rows,
+    _is_value_field,
+    _number,
+    _value_of,
+)
+
+PROVIDER_ID = "kis_symbol_observe"
+PROVIDER_VERSION = "1.0.0"
+SEPARATOR = "__"
+EST = ("/uapi/domestic-stock/v1/quotations/estimate-perform", "HHKST668300C0")
+PGM_STK = ("/uapi/domestic-stock/v1/quotations/program-trade-by-stock-daily", "FHPPG04650201")
+TRDVOL = ("/uapi/domestic-stock/v1/quotations/inquire-daily-trade-volume", "FHKST03010800")
+IND_LIST = ("/uapi/overseas-price/v1/quotations/industry-price", "HHDFS76370100")
+IND_MEMBERS = ("/uapi/overseas-price/v1/quotations/industry-theme", "HHDFS76370000")
+US_EXCHANGES = ("NAS", "NYS", "AMS")
+#: 거래소 코드 → symbol master venue.
+US_VENUE = {"NAS": "NAS", "NYS": "NYS", "AMS": "AMS"}
+#: 순위 응답의 종목 칸 후보(앞의 것부터 — 실호출 전).
+US_SYMBOL_FIELDS = ("symb", "rsym")
+#: 업종 목록 응답의 업종 코드 칸 후보.
+INDUSTRY_CODE_FIELDS = ("icod",)
+MAX_CONSECUTIVE_FAILURES = 5
+DEFAULT_MAX_CALLS = 3_000
+DEFAULT_HISTORY_SESSIONS = 5
+#: 순위 묶음 — 묶음 → (경로, TR, [(변형 이름, 추가 인자)]).
+RANKINGS: dict[str, tuple[str, str, tuple[tuple[str, dict[str, str]], ...]]] = {
+    "us_rank_updown": (
+        "/uapi/overseas-stock/v1/ranking/updown-rate",
+        "HHDFS76290000",
+        (("up", {"NDAY": "0", "GUBN": "1"}), ("down", {"NDAY": "0", "GUBN": "0"})),
+    ),
+    "us_rank_volsurge": (
+        "/uapi/overseas-stock/v1/ranking/volume-surge",
+        "HHDFS76270000",
+        (("all", {"MINX": "9"}),),
+    ),
+    "us_rank_amount": (
+        "/uapi/overseas-stock/v1/ranking/trade-pbmn",
+        "HHDFS76320010",
+        (("all", {"NDAY": "0", "PRC1": "", "PRC2": ""}),),
+    ),
+    "us_rank_newhl": (
+        "/uapi/overseas-stock/v1/ranking/new-highlow",
+        "HHDFS76300000",
+        (
+            ("high", {"MINX": "9", "GUBN": "1", "GUBN2": "1"}),
+            ("low", {"MINX": "9", "GUBN": "0", "GUBN2": "1"}),
+        ),
+    ),
+    "us_rank_fluct": (
+        "/uapi/overseas-stock/v1/ranking/price-fluct",
+        "HHDFS76260000",
+        (("surge", {"MINX": "9", "GUBN": "1"}), ("plunge", {"MINX": "9", "GUBN": "0"})),
+    ),
+}
+KR_SETS = ("kr_est", "kr_pgm_stk", "kr_trdvol")
+US_SETS = (*RANKINGS, "us_ind")
+SETS = (*KR_SETS, *US_SETS)
+SET_MARKET = {**dict.fromkeys(KR_SETS, "KR"), **dict.fromkeys(US_SETS, "US")}
+#: ``--set`` 묶음 이름 → 실제 묶음(``us_rank`` = 순위 5종).
+SET_GROUPS = {"us_rank": tuple(RANKINGS)}
+
+
+def expand_sets(names: Iterable[str]) -> list[str]:
+    out: list[str] = []
+    for name in names:
+        for item in SET_GROUPS.get(name, (name,)):
+            if item not in SETS:
+                raise ProviderError(
+                    f"모르는 묶음: {item!r} (가능: {', '.join([*SETS, *SET_GROUPS])})"
+                )
+            if item not in out:
+                out.append(item)
+    return out
+
+
+@dataclass
+class Observation:
+    """한 종목·한 순간의 원문 칸들(정규화 전)."""
+
+    symbol: str
+    venue: str | None
+    ts_ns: int
+    received_ns: int
+    cells: dict[str, str]
+
+
+@dataclass
+class SetReport:
+    """한 묶음의 관측 + 부르지 못한 것과 사유."""
+
+    name: str
+    observations: list[Observation] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    revisions: list[str] = field(default_factory=list)
+    calls: int = 0
+
+
+def value_cells(row: Mapping[str, Any]) -> dict[str, str]:
+    """수치 칸(수이거나 빈 칸인 값 필드) — `kis_observe` 와 같은 규칙."""
+    out = {}
+    for name, raw in row.items():
+        if not isinstance(name, str) or not _is_value_field(name):
+            continue
+        text = as_text(raw)
+        if text in BLANKS or _number(text) is not None:
+            out[name] = text
+    return out
+
+
+class SymbolObserver:
+    """묶음별 수집. ``fetch_set`` = 원문 → `Observation` 목록(판정·행 만들기는 job 이 한다)."""
+
+    def __init__(
+        self,
+        client: KisQuoteClient,
+        *,
+        budget: CallBudget,
+        now_ns: Callable[[], int] = time.time_ns,
+        history_sessions: int = DEFAULT_HISTORY_SESSIONS,
+    ) -> None:
+        self._client = client
+        self._budget = budget
+        self._now_ns = now_ns
+        self._history = history_sessions
+
+    # ── 공통 ───────────────────────────────────────────────────────────────
+    def _call(
+        self, report: SetReport, path: str, tr_id: str, params: Mapping[str, str], what: str
+    ) -> dict[str, Any] | None:
+        if not self._budget.take():
+            report.skipped.append(
+                f"{report.name}: 호출 예산 {self._budget.limit}회 소진 — {what} 부터 미수집"
+            )
+            raise _Exhausted
+        report.calls += 1
+        try:
+            body = self._client.get(path, tr_id, params)
+        except ProviderError as exc:
+            report.skipped.append(f"{report.name}: {what} 실패 — {exc}")
+            return None
+        report.revisions.append(f"kis:{tr_id}:{what}:{payload_sha256(body)[:16]}")
+        return body
+
+    def fetch_set(self, name: str, *, date_iso: str, symbols: Sequence[str] = ()) -> SetReport:
+        report = SetReport(name)
+        try:
+            if name == "kr_est":
+                self._per_symbol(report, symbols, self._estimate)
+            elif name in ("kr_pgm_stk", "kr_trdvol"):
+                end = date.fromisoformat(date_iso)
+                start = end - timedelta(days=self._history * 7 // 5 + 7)
+                self._per_symbol(
+                    report, symbols, lambda r, s: self._history_rows(r, s, name, start, end)
+                )
+            elif name in RANKINGS:
+                self._ranking(report)
+            elif name == "us_ind":
+                self._industry(report)
+            else:
+                raise ProviderError(f"모르는 묶음: {name!r}")
+        except _Exhausted:
+            pass
+        return report
+
+    def _per_symbol(
+        self,
+        report: SetReport,
+        symbols: Sequence[str],
+        one: Callable[[SetReport, str], bool],
+    ) -> None:
+        failures = 0
+        for symbol in symbols:
+            if one(report, symbol):
+                failures = 0
+            else:
+                failures += 1
+                if failures >= MAX_CONSECUTIVE_FAILURES and not report.observations:
+                    report.skipped.append(
+                        f"{report.name}: 처음 {failures}종목 연속 실패 — 묶음 중단(키·권한·TR 확인)"
+                    )
+                    return
+
+    # ── KR 종목마다 ────────────────────────────────────────────────────────
+    def _estimate(self, report: SetReport, symbol: str) -> bool:
+        body = self._call(report, *EST, {"SHT_CD": symbol}, symbol)
+        if body is None:
+            return False
+        received = int(self._now_ns())
+        cells: dict[str, str] = {}
+        for block in ("output1", "output2", "output3", "output4"):
+            value = body.get(block)
+            tag = "o" + block.removeprefix("output")
+            if isinstance(value, Mapping):
+                cells.update({f"{tag}_{k}": v for k, v in value_cells(value).items()})
+            elif isinstance(value, list):
+                for index, row in enumerate(value):
+                    if isinstance(row, Mapping):
+                        cells.update(
+                            {f"{tag}_r{index:02d}_{k}": v for k, v in value_cells(row).items()}
+                        )
+        if cells:
+            report.observations.append(Observation(symbol, None, received, received, cells))
+        else:
+            report.skipped.append(f"kr_est: {symbol} 수치 칸 0(추정치 없는 종목)")
+        return True
+
+    def _history_rows(
+        self, report: SetReport, symbol: str, name: str, start: date, end: date
+    ) -> bool:
+        if name == "kr_pgm_stk":
+            path, tr_id = PGM_STK
+            params = {
+                "FID_COND_MRKT_DIV_CODE": "J",
+                "FID_INPUT_ISCD": symbol,
+                "FID_INPUT_DATE_1": end.strftime("%Y%m%d"),
+            }
+            key = "output"
+        else:
+            path, tr_id = TRDVOL
+            params = {
+                "FID_COND_MRKT_DIV_CODE": "J",
+                "FID_INPUT_ISCD": symbol,
+                "FID_PERIOD_DIV_CODE": "D",
+                "FID_INPUT_DATE_1": start.strftime("%Y%m%d"),
+                "FID_INPUT_DATE_2": end.strftime("%Y%m%d"),
+            }
+            key = "output2"
+        body = self._call(report, path, tr_id, params, symbol)
+        if body is None:
+            return False
+        received = int(self._now_ns())
+        unsettled = closed = 0
+        try:
+            dated = _dated_rows(body, key, strict=True, where=f"{tr_id}:{symbol}")
+        except NormalizeError as exc:
+            report.skipped.append(f"{name}: {symbol} 응답 형식 — {exc}")
+            return False
+        for day, row in dated:
+            if not start <= day <= end:
+                continue
+            try:
+                opened = session_open_ns("KR", day.isoformat())
+                closes = session_close_ns("KR", day.isoformat())
+            except NormalizeError:
+                closed += 1
+                continue
+            if closes + SETTLE_MARGIN["KR"] > received:
+                unsettled += 1
+                continue
+            cells = value_cells(row)
+            if cells:
+                report.observations.append(Observation(symbol, None, opened, received, cells))
+        if unsettled:
+            report.skipped.append(f"{name}: {symbol} 확정 여유 전 행 {unsettled}개 — 쓰지 않음")
+        if closed:
+            report.skipped.append(f"{name}: {symbol} 개장일 아닌 날짜 행 {closed}개 — 쓰지 않음")
+        return True
+
+    # ── US 목록 ────────────────────────────────────────────────────────────
+    def _ranking(self, report: SetReport) -> None:
+        path, tr_id, variants = RANKINGS[report.name]
+        for excd in US_EXCHANGES:
+            for variant, extra in variants:
+                params = {"EXCD": excd, "VOL_RANG": "0", "AUTH": "", "KEYB": "", **extra}
+                body = self._call(report, path, tr_id, params, f"{excd}:{variant}")
+                if body is None:
+                    continue
+                received = int(self._now_ns())
+                self._members(report, body, excd, received, prefix=f"{variant}_")
+
+    def _industry(self, report: SetReport) -> None:
+        for excd in US_EXCHANGES:
+            listing = self._call(report, *IND_LIST, {"EXCD": excd, "AUTH": ""}, f"{excd}:list")
+            if listing is None:
+                continue
+            codes: list[str] = []
+            for row in _rows(listing, "output2"):
+                code = next(
+                    (as_text(row.get(n)) for n in INDUSTRY_CODE_FIELDS if as_text(row.get(n))), ""
+                )
+                if code:
+                    codes.append(code)
+            if not codes:
+                report.skipped.append(
+                    f"us_ind: {excd} 업종 목록에 코드 칸({'·'.join(INDUSTRY_CODE_FIELDS)}) 없음"
+                )
+                continue
+            for code in dict.fromkeys(codes):
+                if not code.isdigit() or (len(code) > 1 and code[0] == "0"):
+                    # 수로 옮기면 표기가 달라지는 코드(글자·앞자리 0)는 소속을 쓰지 않는다.
+                    report.skipped.append(
+                        f"us_ind: {excd} 업종 코드 {code!r} 는 수로 옮기면 표기가 바뀐다 — 소속 미기록"
+                    )
+                    continue
+                params = {"EXCD": excd, "ICOD": code, "VOL_RANG": "0", "AUTH": "", "KEYB": ""}
+                body = self._call(report, *IND_MEMBERS, params, f"{excd}:{code}")
+                if body is None:
+                    continue
+                received = int(self._now_ns())
+                self._members(report, body, excd, received, prefix="", extra={"icod": code})
+
+    def _members(
+        self,
+        report: SetReport,
+        body: Mapping[str, Any],
+        excd: str,
+        received: int,
+        *,
+        prefix: str,
+        extra: Mapping[str, str] | None = None,
+    ) -> None:
+        seen: set[str] = set()
+        no_symbol = 0
+        for position, row in enumerate(_rows(body, "output2"), start=1):
+            symbol = next(
+                (as_text(row.get(n)) for n in US_SYMBOL_FIELDS if as_text(row.get(n))), ""
+            )
+            if not symbol:
+                no_symbol += 1
+                continue
+            if symbol in seen:
+                continue
+            seen.add(symbol)
+            cells = {f"{prefix}{k}": v for k, v in value_cells(row).items()}
+            if prefix:
+                cells[f"{prefix}pos"] = str(position)
+            cells.update(extra or {})
+            report.observations.append(
+                Observation(symbol, US_VENUE[excd], received, received, cells)
+            )
+        if no_symbol:
+            report.skipped.append(
+                f"{report.name}: {excd} 종목 칸({'·'.join(US_SYMBOL_FIELDS)}) 없는 행 {no_symbol}개"
+            )
+
+
+class _Exhausted(Exception):
+    """호출 예산 소진 — 묶음을 거기서 끝낸다(사유는 이미 남겼다)."""
+
+
+def _rows(body: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]:
+    block = body.get(key)
+    if isinstance(block, Mapping):
+        return [block] if block else []
+    if isinstance(block, list):
+        return [row for row in block if isinstance(row, Mapping) and row]
+    return []
+
+
+def feature_rows(
+    report: SetReport, resolved: Mapping[tuple[str, str | None], str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """관측 → ``features.v1`` 행(``resolved`` = (심볼, venue) → 영구 id). 반환 = (행, 사유).
+
+    한 묶음에서 어떤 행에서도 수가 오지 않은 칸은 싣지 않는다(수인지 모른다). 같은 (종목, 순간, 칸)이 두 번 오면 첫 값.
+    """
+    numeric: set[str] = set()
+    blank: set[str] = set()
+    for obs in report.observations:
+        for name, text in obs.cells.items():
+            (blank if text in BLANKS else numeric).add(name)
+    reasons: list[str] = []
+    never = sorted(blank - numeric)
+    if never:
+        reasons.append(
+            f"{report.name}: 늘 빈 칸 {len(never)}개({', '.join(never[:8])}) — 수인지 몰라 싣지 않음"
+        )
+    rows: list[dict[str, Any]] = []
+    seen: dict[tuple[str, int, str], str] = {}
+    missing = degraded = 0
+    for obs in report.observations:
+        instrument = resolved.get((obs.symbol, obs.venue))
+        if instrument is None:
+            continue
+        for name in sorted(numeric & obs.cells.keys()):
+            feature_id = f"{report.name}{SEPARATOR}{name}"
+            key = (instrument, obs.ts_ns, feature_id)
+            text = obs.cells[name]
+            if key in seen:
+                if seen[key] != text:
+                    reasons.append(
+                        f"{feature_id} {obs.symbol} @ {obs.ts_ns}: 응답마다 값이 다르다 — 첫 값"
+                    )
+                continue
+            seen[key] = text
+            value, quality = _value_of(text)
+            missing += value is None
+            degraded += quality == "DEGRADED"
+            rows.append(
+                {
+                    "instrument_id": instrument,
+                    "ts_ns": int(obs.ts_ns),
+                    "feature_id": feature_id,
+                    "feature_version": FEATURE_VERSION,
+                    "value_kind": "STAT",
+                    "value": value,
+                    "value_raw": None,
+                    "value_scale": None,
+                    "sample_n": 1 if value is not None else None,
+                    "confidence": None,
+                    "available_at_ns": int(obs.received_ns),
+                    "quality": quality or ("HEALTHY" if value is not None else "MISSING"),
+                }
+            )
+    if missing:
+        reasons.append(f"{report.name}: 빈 칸 {missing}개 — 값 없는(MISSING) 행")
+    if degraded:
+        reasons.append(f"{report.name}: 2^53 넘는 정수 {degraded}개 — DEGRADED")
+    return rows, reasons
+
+
+__all__ = [
+    "DEFAULT_HISTORY_SESSIONS",
+    "DEFAULT_MAX_CALLS",
+    "KR_SETS",
+    "PROVIDER_ID",
+    "PROVIDER_VERSION",
+    "RANKINGS",
+    "SEPARATOR",
+    "SETS",
+    "SET_GROUPS",
+    "SET_MARKET",
+    "US_SETS",
+    "Observation",
+    "SetReport",
+    "SymbolObserver",
+    "expand_sets",
+    "feature_rows",
+    "value_cells",
+]

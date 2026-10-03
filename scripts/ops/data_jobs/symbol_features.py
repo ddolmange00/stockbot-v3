@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Observe-only instrument-scope KIS features (DAT-24) — one phase of
+``stockbot_io.jobs.ingest_symbol_features``.
+
+    C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\symbol_features.py
+        --phase kr_est|kr_flow|us_rank [--env-file env\\trade.env] [--lake-root data\\lake\\features]
+        [--symbol-master data\\lake\\canonical] [--universe data\\state\\kis_sector_master.json]
+        [--state-dir data\\state] [--max-calls N] [--dry-run]
+
+| phase | collector call | proposed slot (registration = operator) |
+|---|---|---|
+| ``kr_est`` | ``--set kr_est`` (HHKST668300C0 종목추정실적, one call per ordinary share ≈ 2,700 · ≈ 7 min) | KR 20:10 KST weekdays — a daily snapshot is the estimate revision history |
+| ``kr_flow`` | ``--set kr_pgm_stk --set kr_trdvol`` (FHPPG04650201 · FHKST03010800, two calls per share ≈ 14 min) | KR 20:30 KST weekdays (after the 18:30 settle margin) |
+| ``us_rank`` | ``--set us_rank --set us_ind`` (5 rankings × NAS/NYS/AMS + industry members) | 07:00 KST Tue-Sat (after the US close + margin, before the KR pre-open window) |
+
+The collector writes ``data/lake/features/features/market=<M>/scope=INSTRUMENT/set=<set>/period=<UTC
+month>`` keyed by the symbol-master id, so nothing is committed for a symbol the master cannot
+resolve. No decision reads these rows (observe-only, trading weight 0). The quote key is the
+runner's: the collector refuses the KR/US regular-session windows and paces at 0.15 s; a phase's
+``--max-calls`` default caps one run (KIS budget ≈ 6.7 calls/s).
+
+Credentials: only ``KIS_QUOTE_*`` (plus the quote namespace's forbidden names so the provider's own
+firewall still fires) are loaded from ``--env-file`` and handed to the collector's ``environ``. Each
+market takes one lock (``symbol_features-<M>``): the KR phases share none of their partitions but
+share the quote budget, so they run one after the other.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _common import EXIT_USAGE, JobLog, add_common_arguments, call_collector, enter_cwd, run_job
+
+JOB = "symbol_features"
+KIS_QUOTE_NAMES = (
+    "KIS_QUOTE_APP_KEY",
+    "KIS_QUOTE_APP_SECRET",
+    "KIS_QUOTE_ENV",
+    "KIS_QUOTE_BASE_URL",
+)
+#: phase -> (sets, market, per-symbol universe needed, default max calls, lock wait seconds)
+PHASES: dict[str, tuple[tuple[str, ...], str, bool, int, float]] = {
+    "kr_est": (("kr_est",), "KR", True, 3_000, 1_800.0),
+    "kr_flow": (("kr_pgm_stk", "kr_trdvol"), "KR", True, 6_000, 1_800.0),
+    "us_rank": (("us_rank", "us_ind"), "US", False, 1_000, 900.0),
+}
+
+
+def credential_names() -> tuple[str, ...]:
+    from stockbot_io.providers.kis import FORBIDDEN_QUOTE_VARS
+
+    return (*KIS_QUOTE_NAMES, *FORBIDDEN_QUOTE_VARS)
+
+
+def load_names(env_file: str | Path, names: tuple[str, ...]) -> dict[str, str]:
+    from stockbot.shared.utils.env_loader import load_env
+
+    settings = load_env(env_file)
+    return {name: settings.get(name) or "" for name in names if name in settings}
+
+
+def collector_argv(
+    phase: str,
+    *,
+    lake_root: str,
+    symbol_master: str,
+    universe: str,
+    state_dir: str,
+    dry_run: bool,
+    max_calls: int | None = None,
+) -> list[str]:
+    sets, _market, per_symbol, default_calls, _wait = PHASES[phase]
+    argv: list[str] = []
+    for name in sets:
+        argv += ["--set", name]
+    argv += ["--lake-root", lake_root, "--symbol-master", symbol_master]
+    argv += ["--token-cache-dir", state_dir, "--max-calls", str(max_calls or default_calls)]
+    if per_symbol:
+        argv += ["--universe", universe]
+    argv.append("--dry-run" if dry_run else "--commit")
+    return argv
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=f"data_jobs/{JOB}.py", description=__doc__.split("\n")[0])
+    add_common_arguments(parser)
+    parser.add_argument("--phase", required=True, choices=sorted(PHASES))
+    parser.add_argument("--lake-root", default="data/lake/features")
+    parser.add_argument("--symbol-master", default="data/lake/canonical")
+    parser.add_argument("--universe", default="data/state/kis_sector_master.json")
+    parser.add_argument("--state-dir", default="data/state", help="token cache · logs · lock")
+    parser.add_argument("--max-calls", type=int, default=None)
+    parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
+    return parser
+
+
+def main(argv: list[str] | None = None, *, collector=None) -> int:
+    args = build_parser().parse_args(argv)
+    enter_cwd(args.cwd)
+    state_dir = Path(args.state_dir)
+    _sets, market, _per_symbol, _calls, wait = PHASES[args.phase]
+
+    def body(log: JobLog) -> int:
+        if not Path(args.env_file).is_file():
+            log(f"[{JOB}] {args.phase}: credential file not found — {args.env_file}")
+            return EXIT_USAGE
+        environ = load_names(args.env_file, credential_names())
+        log(f"[{JOB}] {args.phase}: names loaded {sorted(environ)}")
+        run = collector
+        if run is None:
+            from stockbot_io.jobs.ingest_symbol_features import main as run
+        return call_collector(
+            log,
+            f"[{JOB}] {args.phase}:",
+            run,
+            collector_argv(
+                args.phase,
+                lake_root=args.lake_root,
+                symbol_master=args.symbol_master,
+                universe=args.universe,
+                state_dir=str(state_dir),
+                dry_run=args.dry_run,
+                max_calls=args.max_calls,
+            ),
+            environ=environ,
+        )
+
+    return run_job(JOB, state_dir, body, lock_name=f"{JOB}-{market}", lock_wait_s=wait)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

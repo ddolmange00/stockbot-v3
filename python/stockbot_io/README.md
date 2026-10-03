@@ -26,6 +26,8 @@ providers/kr/kis_market_context.py  KIS 국내 시장 맥락 feature(거래일 �
 providers/kr/ecos_rates.py   한국은행 ECOS 시장금리 일별(국고채 3년 · 회사채 3년 AA-·BBB-) — 정크본드 금리차 원자료
 providers/kr/krx_market_context.py  KRX Open API 시장 맥락(옵션 일별 → KOSPI200 정규장 풋·콜 · 미결제약정 · 월물 내재변동성 · 유가증권 일별 → 종가 기준 KOSPI 상승·하락 종목 수)
 providers/kis_observe.py     KIS 관측 전용 시장 범위 계열(DAT-24, 매매 가중 0) — 프로그램매매 종합 일별 · 증시자금 · 지수선물 · 환율(KR) · 해외지수(US), 수치 칸 원문 이름 그대로
+providers/kis_symbol_observe.py  KIS 관측 전용 종목 범위 계열(DAT-24, 매매 가중 0) — 추정실적 스냅샷 · 종목 프로그램매매 일별 · 일별 체결량 · 해외 순위 5종 · 해외 업종 소속, 수치 칸 원문 이름 그대로
+jobs/ingest_symbol_features.py  종목 범위 feature one-shot CLI(→ lake/features …/scope=INSTRUMENT/set=<묶음>)
 providers/us/cnn_fear_greed.py      CNN Fear & Greed 지수 · 구성 7지표 feature
 providers/us/kis_daily.py    KIS 해외주식 기간별시세 일봉(HHDFS76240000, US D1 · 원가 · 유니버스가 준 거래소)
 universe/                    커밋된 스캔 유니버스(stockbot_universe.v1) — us_legacy_chart_series.v1.json(US 135) · benchmarks.v1.json(시장 방향 기준지수 KR KOSPI · US SPY)
@@ -191,6 +193,29 @@ KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_con
 | 여러 묶음 | `--set` 여러 개 = 한 프로세스 · 파티션당 한 커밋 — 한 묶음이 실패하면 그 실행 전체가 실패한다 | 묶음끼리 CAS 경쟁하지 않는다. KR 파티션에 쓰는 실행(kis 묶음들 · krx · ecos)끼리는 시각을 겹치지 않게 둔다(겹치면 한쪽 커밋이 generation 경합으로 실패하고, 그 실행 행은 다음 실행이 다시 받는다) |
 | 관측 전용 KIS(`kis_obs`, DAT-24) | 매매 가중 0 — 판단 경로가 읽지 않는다. 묶음 = `program_daily`(FHPPG04600001 코스피·코스닥) · `market_funds`(FHKST649100C0, 금투협 자료·억원) · `futures_daily`(FHKIF03020100, `--futures-code` 필수 — 코드를 추측하지 않는다) · `fx_daily`(FHKST03030100 `X`) = KR · `overseas_index`(FHKST03030100 `N`) = US. 응답 필드 이름이 실호출 전이라 **수치 칸 전부를 원문 필드 이름 그대로**(`<접두>_<필드>`, STAT, 원문 단위) — 날짜·시각·이름·코드·Y/N 칸과 글자 칸은 싣지 않고, 늘 빈 칸은 수인지 몰라 사유만, 빈 칸은 MISSING 행. `ts_ns` = 그 날짜 개장, `available_at_ns` = 수신, 그 날짜 정규장 완료 + 여유(KR 3h · US 2h) 전에 받은 행은 쓰지 않는다. KR·US 정규장 창(평일 KR 08:30~15:45 KST · US 09:25~16:05 ET) 안이면 호출 없이 종료코드 2(`--allow-market-hours` = 휴장일 수동). 호출 간격 0.15초(≈6.7건/초)·`--max-calls` 상한·계열 하나의 실패는 사유만(전부 실패 = 종료코드 2) | 러너와 같은 시세 키의 초당 예산(8건 기록)을 넘지 않게. 이력형 TR 이라 매일 최근 5거래일 재수집이면 늦은 확정·누락이 다음 실행에 채워진다(첫 수신이 서므로 잠정치를 받지 않는 쪽으로 기운다) |
 | 루트 | `--lake-root` 가 `…/lake/features` 가 아니면 종료코드 3 | canonical 루트 아래나 lake 밖에 `features` 가 생기는 것을 막는다 |
+
+## 종목 범위 관측 feature (DAT-24, 관측 전용)
+
+```bash
+KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_symbol_features --set kr_est \
+  [--set kr_pgm_stk --set kr_trdvol] --universe data/state/kis_sector_master.json [--symbols 005930,…] \
+  --lake-root data/lake/features --symbol-master data/lake/canonical --token-cache-dir data/state \
+  [--history-sessions 5] [--max-calls 3000] [--dry-run | --commit]
+KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_symbol_features --set us_rank --set us_ind \
+  --lake-root data/lake/features --symbol-master data/lake/canonical --token-cache-dir data/state --commit
+```
+
+| 항목 | 규칙 | 이유 |
+|---|---|---|
+| 저장 | `features.v1` 종목 파티션 `market=<M>/scope=INSTRUMENT/set=<묶음>/period=<ts_ns 의 UTC 달>`(`stockcore.instrument_features_partition`), `feature_id` = `<묶음>__<칸>`, `instrument_id` = symbol master 영구 id. 새 데이터셋을 만들지 않았다 — `features.v1` 이 이미 long 형식(id·순간·feature·kind·값·가용 시각·품질)이고 종목 파티션 규칙만 비어 있었다 | 같은 열 계약 두 벌 금지. 묶음 하나 = 수집기 하나라 서로의 달을 다시 쓰거나 CAS 를 겨루지 않는다 |
+| 단위·출처 | 단위 = 원문 단위(칸 이름이 곧 원문 필드), 출처 = 파티션 generation 계보(`kis:<TR>:<대상>:<응답 sha16>`)와 job manifest | 열을 늘리지 않고 원문 그대로 |
+| 판정 | 수집 시작 순간에 한 번(venue 별 한 번) — 원천이 그 순간의 티커로 답한다. 판정 못 한 종목 = 행 없음 + manifest `unresolved_symbols`. 쓸 행 0 = 종료코드 2 | id 를 지어내지 않는다 |
+| `kr_est` | `HHKST668300C0` 종목마다, 스냅샷(`ts_ns` = `available_at_ns` = 수신). 블록 `output1~4` 의 수치 칸 = `o<n>_<칸>`(객체) · `o<n>_r<행 2자리>_<칸>`(목록). 매일 받으면 그날 추정치 판본의 이력(첫 수신이 서는 계약과 충돌 없음 — 순간이 다르다) | 원천이 과거 판본을 주지 않는다 |
+| `kr_pgm_stk` · `kr_trdvol` | `FHPPG04650201`(output) · `FHKST03010800`(output2) 종목마다, 이력형 — `ts_ns` = 그 날짜 개장, 정규장 완료 + 3시간 전 수신 행·개장일 아닌 날짜 행 = 쓰지 않음(사유), 기본 최근 5거래일 재수집 | `kis_observe` 와 같은 확정 규칙 |
+| `us_rank_*` · `us_ind` | 순위 5종(`HHDFS76290000` 상승·하락 · `76270000` 거래량급증 · `76320010` 거래대금 · `76300000` 신고·신저 · `76260000` 급등락) × NAS·NYS·AMS, 변형 이름이 칸 앞에(`up_`·`down_`…) + 목록 위치 `pos` · 업종 `HHDFS76370100` 목록 → `76370000` 소속, `us_ind__icod` = 업종 코드(수로 옮기면 표기가 바뀌는 코드는 사유만). 판정 = 그 거래소 venue. `MINX`=9(120분)·`VOL_RANG`=0 은 고정값이고 마감 뒤 응답의 뜻은 실호출 전 | 스냅샷형은 매일 쌓아 이력을 만든다 |
+| 없는 값 | 빈 칸 = MISSING 행, 어느 종목에서도 수가 오지 않은 칸 = 싣지 않음(사유), 2^53 넘는 정수 = DEGRADED | 0 으로 메우지 않는다 |
+| 예산 | 0.15초 간격 · `--max-calls`(기본 3,000) · 러너 창 거부 · 처음 5종목 연속 실패면 그 묶음 중단 | 러너와 같은 시세 키 |
+| 병합 | 같은 키 같은 값 = 재관측, 다른 값 = 충돌 줄(첫 수신 유지) · 스냅샷은 종목 → feature → 순간 정렬 | 추가만 허용 · row-group 통계로 종목 조회 |
 
 ## KR 이벤트 — DS005 주요사항보고서 · 예탁원 일정 (DAT-24, 관측 전용)
 
