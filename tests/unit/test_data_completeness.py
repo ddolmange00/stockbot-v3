@@ -1,420 +1,171 @@
-"""DAT-0 채움률 측정기 — 결손 5종을 서로 다른 사실로 낸다(0 강등 금지).
+"""DAT-0 채움률 측정기 — 가동 생산자의 lake·런타임 산출물을 세고, 결손을 서로 다른 사실로 낸다.
 
-커버리지: ① 증거 종류별 계수(후보 필드·중첩 점 경로·key_levels·engine_votes prefix·
-score_breakdown 축·파일 헤더·match_set outcome·MANAGE_DECISION payload) ② 사유 판정
-(absent_producer·absent_imprint·absent_data·partial_fill·stale) ③ **달력 기준 신선도**(관측 파일
-중 최신을 기준선으로 쓰는 자기참조 금지) ④ 프로파일 분리 분모(PREMARKET/INTRADAY/CLOSE 혼합 금지)
-⑤ 결측 값 규율(NaN·빈 문자열 = 결손 · 빈 리스트 = 관측된 결과) ⑥ 표 드리프트 경고 ⑦ payload 형식
-위반은 분모가 아니라 errors ⑧ `/api/data_completeness` OFFLINE/LIVE/STALE ⑨ `plan_reader` 의
-additive `data_gaps`(KR 리포트만·`actionable` 포함).
+커버리지: ① 세션별 계수(전부·일부·없음 → ok·partial_fill·absent_data, 창 끝 결손 = stale) ② ``lag_sessions``
+가 그 축의 창만 앞당긴다 ③ 사건형(periodic) = 창 안 커밋 한 번 ④ 측정 불가(판독 실패·러너 배포 없음)는
+``absent_imprint`` + ``errors`` — 0% 로 강등하지 않고 다른 축을 지우지 않는다 ⑤ 기준선 = 시장 달력 ⑥ 데스크가
+읽는 ``data_completeness.v1`` 축 필드 ⑦ 실 lake(stockcore) 판독기 — 계보 표지·feature 행.
 """
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from stockbot.learning.measurement.data_completeness import (
-    BASELINE_CALENDAR,
     FRESHNESS_FRESH,
     FRESHNESS_NA,
     FRESHNESS_STALE,
-    LEDGER_PROFILE,
     REASON_ABSENT_DATA,
     REASON_ABSENT_IMPRINT,
-    REASON_ABSENT_PRODUCER,
     REASON_PARTIAL_FILL,
-    REASON_STALE,
-    STATUS_GAP,
-    _is_filled,
+    SCHEMA_VERSION,
+    STATUS_OK,
+    StockcoreProbe,
     build_data_completeness,
-    calendar_latest_completed_session,
+    calendar_sessions,
     format_completeness_summary,
 )
-from stockbot.market_data.data_requirements import score_axis_id
+from stockbot.market_data.data_requirements import axes_for
 
-_DATES = ("2026-09-14", "2026-09-15")
-#: 창(_DATES)의 마지막 날이 **달력상 최신 완료 세션**이 되는 시각 = 2026-09-15 16:00 KST.
-_NOW_IN_WINDOW = datetime(2026, 9, 15, 7, 0, tzinfo=UTC)
-#: 창보다 한 달 뒤 — 달력 기준선이 앞서 나가 창 전체가 stale 이 되는 시각.
-_NOW_LONG_AFTER = datetime(2026, 10, 15, 7, 0, tzinfo=UTC)
-
-
-def _candidate(symbol: str, **over) -> dict:
-    """최소 후보 레코드 — 실 후보 파일(candidate.v1)의 축 자리만 재현한다."""
-    row = {
-        "symbol": symbol,
-        "rank": 1,
-        "context_score": 90.0,
-        "capture_price": 5000.0,
-        "capture_volume": 1000,
-        "market_cap_krw": 1.0e11,
-        "atr_at_scan": 100.0,
-        "candidate_types": ["SWING_BREAKOUT"],
-        "activation_required": ["level_respect"],
-        "risk_flags": [],
-        "approach_facts": {"rvol": 2.0},
-        "engine_votes": ["OVERHEAD_SUPPLY_CLEAR", "KOSPI_REGIME_SOFT_WEIGHT"],
-        "key_levels": {"support": 4900.0, "resistance": 5200.0, "weekly_support": 4800.0},
-        "scenario_entry": 5210.0,
-        "scenario_stop": 4890.0,
-        "scenario_template_id": "T01",
-        "invalidation": ["structure_break_intraday"],
-        "do_not_chase_above": 5400.0,
-        "candidate_grade": {"grade": "B"},
-        "scenario_match_set": {
-            "match_set_id": "sms_1",
-            "outcomes": [{"target": 5600.0, "rr": 2.0}],
-        },
-    }
-    row.update(over)
-    return row
+#: 2026-07-10(금) 21:00 KST — 국장 07-10 완료 · 미장(ET 08:00)은 07-09 까지 완료.
+NOW = datetime(2026, 7, 10, 12, 0, tzinfo=UTC)
+KR = calendar_sessions("KR", NOW, 6)
+US = calendar_sessions("US", NOW, 6)
+#: 데스크(`system_ext.rs` `AXIS_FIELDS`)가 읽는 축 필드.
+_AXIS_FIELDS = ("id", "stage", "source", "status", "reason", "fill_rate", "attempted", "filled",
+                "freshness_status", "last_seen_at")
 
 
-def _write_candidates(root: Path, date: str, rows: list[dict], *, profile: str = "PREMARKET"):
-    root.mkdir(parents=True, exist_ok=True)
-    body = {
-        "schema_version": "candidate.v1",
-        "trading_date": date,
-        "market": "KR",
-        # 실 계약의 헤더 형상(``DataQuality.to_dict``) — 축 증거가 ``data_quality.status`` 다.
-        "data_quality": {"status": "OK", "provider": "test", "stale_symbols": []},
-        "candidates": rows,
-    }
-    (root / f"KR_{profile}_{date}.json").write_text(
-        json.dumps(body, ensure_ascii=False), encoding="utf-8"
-    )
+class FakeProbe:
+    """세션 집합으로 고정한 lake·런타임."""
+
+    def __init__(self, days: set[str], *, runner: set[str] | None = None, broken: str = "") -> None:
+        self.days = days
+        self.runner = runner
+        self.broken = broken
+
+    def _check(self, what: str) -> None:
+        if what == self.broken:
+            raise RuntimeError(f"{what} 판독 실패")
+
+    def coverage(self, market, day):
+        self._check("coverage")
+        source = "krx_openapi" if market == "KR" else "kis_overseas_dailyprice"
+        scope = "ALL" if market == "KR" else "LISTED:135:abcdef0123456789"
+        return {(source, scope)} if day in self.days else set()
+
+    def session_rows(self, market, start, end):
+        rows = {d: (6000 if d in self.days else 135) for d in (KR if market == "KR" else US)}
+        rows["2026-03-02"] = 6000  # the atlas has collected a full session within the reference year
+        return rows
+
+    def day_partition(self, market, timeframe, day):
+        return day in self.days
+
+    def market_feature_days(self, market, start, end):
+        ids = ("kr_mkt_kospi", "kr_mkt_kospi_last", "kr_opt_k200_put_call", "kr_rate_ktb",
+               "kr_mkt_fear_greed_kospi_daily", "kr_pgm_x", "kofia_credit_x", "us_breadth_member_count",
+               "us_mkt_fear_greed_cnn", "us_idx_x", "cboe_vix", "cot_x")
+        return {fid: {d for d in self.days if start <= d <= end} for fid in ids}
+
+    def instrument_set_days(self, market, set_name, start, end):
+        return {d for d in self.days if start <= d <= end}
+
+    def events_committed_ns(self, market, source, years):
+        latest = max(self.days) if self.days else None
+        return int(datetime.fromisoformat(f"{latest}T12:00:00+00:00").timestamp()) * 10**9 if latest else None
+
+    def runner_candidate_days(self, market, start, end):
+        return None if self.runner is None else {d for d in self.runner if start <= d <= end}
 
 
-def _write_manage_events(root: Path, date: str, count: int, *, payload_override=None):
-    root.mkdir(parents=True, exist_ok=True)
-    lines = []
-    for i in range(count):
-        payload = {
-            "symbol": "000001",
-            "decision": {"selected_action": "hold"},
-            "priced": True,
-            "snapshot_age_sec": 10.0,
-        } if payload_override is None else payload_override
-        lines.append(json.dumps({
-            "event_id": f"e{i}",
-            "event_type": "MANAGE_DECISION",
-            "trade_id": "t1",
-            "ts": f"{date}T01:00:00+00:00",
-            "payload": payload,
-        }))
-    (root / f"trade_events-{date}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-@pytest.fixture
-def dirs(tmp_path):
-    return tmp_path / "observe" / "candidates", tmp_path / "ledger" / "counterfactual"
-
-
-def _build(cand_dir, ledger_dir, *, now=_NOW_IN_WINDOW, sessions=5, market="KR"):
-    return build_data_completeness(
-        candidates_dir=cand_dir, ledger_partition_dir=ledger_dir,
-        market=market, sessions=sessions, now=now,
-    )
-
-
-def _rows(report: dict) -> dict[str, dict]:
+def _axes(report) -> dict[str, dict]:
     return {row["id"]: row for row in report["axes"]}
 
 
-# ── 값 규율 ──────────────────────────────────────────────────────────────────────────────
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        (None, False),
-        (float("nan"), False),
-        (float("inf"), False),
-        (0.0, True),          # 관측된 0 은 결손이 아니다
-        ("", False),
-        ("  ", False),
-        ("x", True),
-        ([], True),           # "재어 보니 없다" = 관측 결과
-        ({}, True),
-        (False, True),        # bool 은 판정 결과지 결측이 아니다
-    ],
-)
-def test_is_filled_separates_unmeasured_from_measured_zero(value, expected) -> None:
-    assert _is_filled(value) is expected
+def test_every_session_filled_is_ok_and_the_baseline_is_the_market_calendar() -> None:
+    report = build_data_completeness(market="KR", probe=FakeProbe(set(KR), runner=set(KR)), now=NOW)
+    assert report["schema_version"] == SCHEMA_VERSION
+    assert report["window"]["baseline_session"] == "2026-07-10" == KR[-1]
+    assert report["summary"]["gaps"] == 0
+    rows = _axes(report)
+    assert len(rows) == len(axes_for(market="KR"))
+    session = rows["scan.kr_market_session"]
+    assert (session["attempted"], session["filled"], session["freshness_status"]) == (5, 5, FRESHNESS_FRESH)
+    assert session["window"] == KR[-5:]
+    assert all(set(_AXIS_FIELDS) <= row.keys() for row in report["axes"])
+    assert report["requirements"]["axes_without_producer"] == []
 
 
-# ── 달력 기준선 ───────────────────────────────────────────────────────────────────────────
-def test_calendar_baseline_is_the_market_calendar_not_the_newest_file() -> None:
-    """기준선은 시장 캘린더가 소유한다 — 관측 파일 중 최신을 쓰면 자기참조다."""
-    # 2026-09-15(화) 16:00 KST = 마감 뒤 → 당일이 완료 세션.
-    assert calendar_latest_completed_session("KR", _NOW_IN_WINDOW) == "2026-09-15"
-    # 같은 날 09:00 KST(마감 전) → 직전 거래일.
-    before_close = datetime(2026, 9, 15, 0, 0, tzinfo=UTC)
-    assert calendar_latest_completed_session("KR", before_close) == "2026-09-14"
-    # US 는 당일 완료 규칙이 코드에 없어 보수적으로 어제까지만 센다.
-    assert calendar_latest_completed_session("US", _NOW_IN_WINDOW) == "2026-09-14"
-    assert calendar_latest_completed_session("JP", _NOW_IN_WINDOW) is None
+def test_lag_moves_only_that_axis_window() -> None:
+    report = build_data_completeness(market="KR", probe=FakeProbe(set(KR[:-1]), runner=set(KR)), now=NOW)
+    rows = _axes(report)
+    # the daily close is collected the next morning: its window ends one session earlier — still whole
+    assert rows["scan.kr_d1_board"]["window"] == KR[-6:-1] and rows["scan.kr_d1_board"]["status"] == STATUS_OK
+    # the live session print has no lag: today's is missing → partial and stale
+    live = rows["scan.kr_market_session"]
+    assert (live["reason"], live["freshness_status"], live["last_seen_at"]) == (
+        REASON_PARTIAL_FILL, FRESHNESS_STALE, KR[-2])
 
 
-def test_window_behind_the_calendar_makes_every_daily_axis_stale(dirs) -> None:
-    """스캔이 멈춰 창이 달력보다 뒤처지면 100% 채운 축도 fresh 가 아니라 **stale** 이다."""
-    cand_dir, ledger_dir = dirs
-    for date in _DATES:
-        _write_candidates(cand_dir, date, [_candidate("000001")])
-    fresh = _build(cand_dir, ledger_dir, now=_NOW_IN_WINDOW)
-    assert fresh["window"]["baseline_basis"] == BASELINE_CALENDAR
-    assert _rows(fresh)["scan.market_cap"]["reason"] is None
-    assert _rows(fresh)["scan.market_cap"]["freshness_status"] == FRESHNESS_FRESH
-
-    stale = _build(cand_dir, ledger_dir, now=_NOW_LONG_AFTER)
-    row = _rows(stale)["scan.market_cap"]
-    assert row["fill_rate"] == 1.0            # 창 안에서는 다 찼는데
-    assert row["freshness_status"] == FRESHNESS_STALE
-    assert row["reason"] == REASON_STALE      # 그래도 결손이다
-    assert any("달력 최신 완료 세션" in err for err in stale["errors"])
-    assert stale["summary"]["by_reason"][REASON_STALE] >= 1
+def test_nothing_collected_is_absent_data_and_periodic_axes_count_once() -> None:
+    report = build_data_completeness(market="US", probe=FakeProbe(set(), runner=set()), now=NOW)
+    rows = _axes(report)
+    assert rows["scan.us_d1_cross_section"]["reason"] == REASON_ABSENT_DATA
+    assert rows["scan.us_d1_cross_section"]["fill_rate"] == 0.0
+    cot = rows["scan.us_cot"]
+    assert (cot["attempted"], cot["reason"], cot["freshness_status"]) == (1, REASON_ABSENT_DATA, FRESHNESS_NA)
+    ok = _axes(build_data_completeness(market="US", probe=FakeProbe({US[-2]}, runner=set()), now=NOW))
+    assert ok["scan.us_cot"]["status"] == STATUS_OK and ok["scan.us_rights"]["status"] == STATUS_OK
 
 
-# ── 계수·사유 ────────────────────────────────────────────────────────────────────────────
-def test_counts_each_evidence_kind_from_real_shaped_artifacts(dirs) -> None:
-    cand_dir, ledger_dir = dirs
-    for date in _DATES:
-        _write_candidates(cand_dir, date, [_candidate("000001"), _candidate("000002")])
-        _write_manage_events(ledger_dir, date, 3)
-
-    report = _build(cand_dir, ledger_dir)
-    rows = _rows(report)
-
-    # 후보 필드(2종목 x 2일 = 4회 시도, 전부 참)
-    assert rows["scan.market_cap"]["attempted"] == 4
-    assert rows["scan.market_cap"]["fill_rate"] == 1.0
-    # 중첩 점 경로 — 컨테이너 존재가 아니라 **축 값**을 본다
-    assert rows["scan.rvol"]["evidence_keys"] == ["approach_facts.rvol"]
-    assert rows["scan.rvol"]["fill_rate"] == 1.0
-    assert rows["entry.conviction_grade"]["evidence_keys"] == ["candidate_grade.grade"]
-    assert rows["entry.conviction_grade"]["fill_rate"] == 1.0
-    # 파일 헤더는 파일당 1회
-    assert rows["scan.data_quality_verdict"]["attempted"] == 2
-    assert rows["scan.data_quality_verdict"]["fill_rate"] == 1.0
-    # key_levels
-    assert rows["scan.weekly_levels"]["fill_rate"] == 1.0
-    assert rows["scan.ma_levels"]["fill_rate"] == 0.0
-    # engine_votes prefix
-    assert rows["scan.overhead_supply"]["fill_rate"] == 1.0
-    # match_set outcome
-    assert rows["scenario.target_price"]["attempted"] == 4
-    assert rows["scenario.target_price"]["fill_rate"] == 1.0
-    # MANAGE_DECISION payload (3건 x 2일)
-    assert rows["manage.last_price"]["attempted"] == 6
-    assert rows["manage.last_price"]["fill_rate"] == 1.0
-    assert rows["manage.last_price"]["per_profile"] == {
-        LEDGER_PROFILE: {"attempted": 6, "filled": 6, "fill_rate": 1.0}
-    }
-    assert report["window"]["sessions_observed"] == list(_DATES)
-
-
-def test_container_only_evidence_would_hide_a_missing_axis_value(dirs) -> None:
-    """``approach_facts`` 가 있어도 ``rvol`` 이 없으면 **결손**이다(컨테이너 존재 ≠ 축 채움)."""
-    cand_dir, ledger_dir = dirs
-    _write_candidates(cand_dir, _DATES[1], [
-        _candidate("000001"),
-        _candidate("000002", approach_facts={"nearest_level_dist_atr": 0.5}),
-    ])
-    rows = _rows(_build(cand_dir, ledger_dir))
-    assert rows["scan.rvol"]["fill_rate"] == 0.5
-    assert rows["scan.rvol"]["reason"] == REASON_PARTIAL_FILL
-
-
-def test_always_present_axes_are_flagged_so_totals_do_not_overstate(dirs) -> None:
-    """``to_dict`` 가 무조건 직렬화하는 자리는 100% 가 '늘 채워진다'는 뜻이 아니다."""
-    cand_dir, ledger_dir = dirs
-    _write_candidates(cand_dir, _DATES[1], [_candidate("000001")])
-    rows = _rows(_build(cand_dir, ledger_dir))
-    assert rows["entry.risk_flags"]["always_present"] is True
-    assert rows["scan.candidate_types"]["always_present"] is True
-    assert rows["entry.activation_required"]["always_present"] is True
-    assert rows["scan.market_cap"]["always_present"] is False
-    assert "entry.risk_flags" in _build(
-        cand_dir, ledger_dir
-    )["requirements"]["axes_always_present"]
-
-
-def test_reason_vocabulary_distinguishes_four_kinds_of_gap(dirs) -> None:
-    cand_dir, ledger_dir = dirs
-    for date in _DATES:
-        # 한 종목만 ma_support 를 갖는다 → partial_fill
-        _write_candidates(cand_dir, date, [
-            _candidate("000001"),
-            _candidate("000002", key_levels={
-                "support": 4900.0, "resistance": 5200.0,
-                "weekly_support": 4800.0, "ma_support": 4950.0,
-            }),
-        ])
-        _write_manage_events(ledger_dir, date, 1)
-    report = _build(cand_dir, ledger_dir)
-    rows = _rows(report)
-
-    assert rows[score_axis_id("premarket_range")]["reason"] == REASON_ABSENT_PRODUCER
-    assert rows["manage.rvol"]["reason"] == REASON_ABSENT_IMPRINT
-    assert rows["manage.rvol"]["attempted"] == 0  # 0% 가 아니라 '측정 불가'
-    assert rows["scan.fibonacci_levels"]["reason"] == REASON_ABSENT_DATA
-    assert rows["scan.ma_levels"]["reason"] == REASON_PARTIAL_FILL
-    assert rows["scan.ma_levels"]["fill_rate"] == 0.5
-    assert rows["scan.market_cap"]["reason"] is None
-    by_reason = report["summary"]["by_reason"]
-    assert by_reason[REASON_ABSENT_PRODUCER] >= 1
-    assert by_reason[REASON_ABSENT_IMPRINT] >= 1
-    assert report["summary"]["gaps"] == len(report["summary"]["gap_axis_ids"])
-    # actionable = 지금 데이터를 채워 줄일 수 있는 결손만(생산자 구현·각인 신설은 제외)
-    assert report["summary"]["actionable"] == sum(
-        by_reason.get(r, 0) for r in (REASON_ABSENT_DATA, REASON_PARTIAL_FILL, REASON_STALE)
-    )
-
-
-def test_manage_axis_stale_when_the_latest_session_has_no_decisions(dirs) -> None:
-    """이전일은 100%, 최신일은 판정 0건 → 관리 축은 stale(창 안 100% 로 위장되지 않는다)."""
-    cand_dir, ledger_dir = dirs
-    for date in _DATES:
-        _write_candidates(cand_dir, date, [_candidate("000001")])
-    _write_manage_events(ledger_dir, _DATES[0], 4)  # 최신일(_DATES[1]) 은 원장 없음
-    rows = _rows(_build(cand_dir, ledger_dir))
-    row = rows["manage.last_price"]
-    assert row["fill_rate"] == 1.0
-    assert row["last_seen_at"] == _DATES[0]
-    assert row["freshness_status"] == FRESHNESS_STALE
-    assert row["reason"] == REASON_STALE
-
-
-def test_frozen_and_monthly_axes_are_not_judged_stale(dirs) -> None:
-    cand_dir, ledger_dir = dirs
-    _write_candidates(cand_dir, _DATES[1], [_candidate("000001")])
-    rows = _rows(_build(cand_dir, ledger_dir, now=_NOW_LONG_AFTER))
-    assert rows["manage.orb_low"]["freshness_status"] == FRESHNESS_NA
-    assert rows["scan.liquidity_floor"]["freshness_status"] == FRESHNESS_NA
-
-
-# ── 프로파일 분리 분모 ────────────────────────────────────────────────────────────────────
-def test_profiles_are_counted_separately_not_mixed_into_one_denominator(dirs) -> None:
-    """같은 날 PREMARKET+INTRADAY 가 한 분모에 섞이면 분봉 축 채움률이 거짓으로 낮아진다."""
-    cand_dir, ledger_dir = dirs
-    date = _DATES[1]
-    _write_candidates(cand_dir, date, [_candidate("000001"), _candidate("000002")],
-                      profile="PREMARKET")
-    _write_candidates(cand_dir, date, [
-        _candidate("000001", key_levels={"support": 4900.0, "orb_high": 5100.0, "orb_low": 5000.0}),
-        _candidate("000002", key_levels={"support": 4900.0, "orb_high": 5100.0, "orb_low": 5000.0}),
-    ], profile="INTRADAY")
-
-    report = _build(cand_dir, ledger_dir)
-    rows = _rows(report)
-    orb = rows["scan.intraday_orb"]
-    assert report["window"]["profiles_observed"] == ["INTRADAY", "PREMARKET"]
-    # 합산은 파생물이라 절반이지만…
-    assert orb["fill_rate"] == 0.5
-    # …프로파일 분해가 진짜 사실을 낸다: 분봉이 있는 프로파일에서는 100%.
-    assert orb["per_profile"]["INTRADAY"]["fill_rate"] == 1.0
-    assert orb["per_profile"]["PREMARKET"]["fill_rate"] == 0.0
-    # 같은 날 두 파일이 한 날짜 분모로 합쳐진다(파생 per_date).
-    assert orb["per_date"][date] == {"attempted": 4, "filled": 2}
-
-
-# ── 채점 축·드리프트 ─────────────────────────────────────────────────────────────────────
-def test_score_axes_count_only_declared_breakdown_entries(dirs) -> None:
-    cand_dir, ledger_dir = dirs
-    breakdown = {
-        "playbook": "SWING_BREAKOUT",
-        "score": 70.0,
-        "axes": [
-            {"axis": "rvol", "weight": 1.0, "score": 20.0, "state": "scored"},
-            {"axis": "leadership", "weight": 1.0, "score": None, "state": "absent_data"},
-            {"axis": "premarket_range", "weight": 1.0, "score": None,
-             "state": "absent_producer"},
-        ],
-    }
-    _write_candidates(cand_dir, _DATES[1], [
-        _candidate("000001", score_breakdown=breakdown),
-        _candidate("000002"),  # 분해 없음 = 이 축의 관측 기회가 아니다
-    ])
-    rows = _rows(_build(cand_dir, ledger_dir))
-    assert rows[score_axis_id("rvol")]["attempted"] == 1
-    assert rows[score_axis_id("rvol")]["fill_rate"] == 1.0
-    assert rows[score_axis_id("leadership")]["attempted"] == 1
-    assert rows[score_axis_id("leadership")]["fill_rate"] == 0.0
-    assert rows[score_axis_id("leadership")]["reason"] == REASON_ABSENT_DATA
-    # 생산자 부재 축은 분해에 나와도 사유가 absent_producer 로 유지된다
-    assert rows[score_axis_id("premarket_range")]["reason"] == REASON_ABSENT_PRODUCER
-
-
-def test_unregistered_score_axis_is_reported_as_table_drift(dirs) -> None:
-    cand_dir, ledger_dir = dirs
-    _write_candidates(cand_dir, _DATES[1], [_candidate("000001", score_breakdown={
-        "playbook": "SWING_BREAKOUT",
-        "score": 50.0,
-        "axes": [{"axis": "brand_new_axis", "weight": 1.0, "score": 50.0, "state": "scored"}],
-    })])
-    report = _build(cand_dir, ledger_dir)
-    assert report["drift"]["unregistered_score_axes"] == ["brand_new_axis"]
-    assert any("표 드리프트" in err for err in report["errors"])
-
-
-def test_axis_registered_for_another_market_is_not_drift(dirs) -> None:
-    """KR 표에만 없고 US 표에 있는 축을 '미등록'으로 부르면 거짓 경고다(전 표와 대조)."""
-    cand_dir, ledger_dir = dirs
-    _write_candidates(cand_dir, _DATES[1], [_candidate("000001", score_breakdown={
-        "playbook": "SWING_TREND_FOLLOW",
-        "score": 50.0,
-        "axes": [{"axis": "money_surge", "weight": 1.0, "score": 50.0, "state": "scored"}],
-    })])
-    report = _build(cand_dir, ledger_dir)
-    assert report["drift"]["unregistered_score_axes"] == []
-
-
-# ── 정직한 실패 ───────────────────────────────────────────────────────────────────────────
-def test_malformed_manage_payload_is_an_error_not_a_denominator(dirs) -> None:
-    """payload 가 dict 가 아니면 그 이벤트로는 어떤 축도 못 잰다 — 분모를 늘리지 않는다."""
-    cand_dir, ledger_dir = dirs
-    _write_candidates(cand_dir, _DATES[1], [_candidate("000001")])
-    _write_manage_events(ledger_dir, _DATES[1], 2, payload_override="not-a-dict")
-    report = _build(cand_dir, ledger_dir)
-    assert _rows(report)["manage.last_price"]["attempted"] == 0
-    assert any("payload 형식 위반" in err for err in report["errors"])
-
-
-def test_no_candidate_files_is_an_honest_error_not_a_clean_report(dirs) -> None:
-    cand_dir, ledger_dir = dirs
-    cand_dir.mkdir(parents=True)
-    report = _build(cand_dir, ledger_dir)
-    assert report["window"]["sessions_observed"] == []
-    assert any("후보 파일" in err for err in report["errors"])
-    assert report["summary"]["gaps"] == report["summary"]["total_axes"]
-    assert all(row["status"] == STATUS_GAP for row in report["axes"])
-
-
-def test_session_window_keeps_only_the_most_recent_dates(dirs) -> None:
-    cand_dir, ledger_dir = dirs
-    for date in ("2026-09-10", "2026-09-11", "2026-09-14", "2026-09-15"):
-        _write_candidates(cand_dir, date, [_candidate("000001")])
-    report = _build(cand_dir, ledger_dir, sessions=2)
-    assert report["window"]["sessions_observed"] == ["2026-09-14", "2026-09-15"]
-
-
-def test_corrupt_candidate_file_is_recorded_not_swallowed(dirs) -> None:
-    cand_dir, ledger_dir = dirs
-    cand_dir.mkdir(parents=True)
-    (cand_dir / "KR_PREMARKET_2026-09-15.json").write_text("{not json", encoding="utf-8")
-    report = _build(cand_dir, ledger_dir)
-    assert any("판독 실패" in err for err in report["errors"])
-
-
-def test_format_summary_lists_every_gap_reason(dirs) -> None:
-    cand_dir, ledger_dir = dirs
-    for date in _DATES:
-        _write_candidates(cand_dir, date, [_candidate("000001")])
-    report = _build(cand_dir, ledger_dir, now=_NOW_LONG_AFTER)
+def test_unmeasurable_is_absent_imprint_not_zero_and_spares_the_other_axes() -> None:
+    report = build_data_completeness(market="KR", probe=FakeProbe(set(KR), broken="coverage"), now=NOW)
+    rows = _axes(report)
+    assert rows["scan.kr_d1_board"]["reason"] == REASON_ABSENT_IMPRINT
+    assert rows["scan.kr_d1_board"]["fill_rate"] is None
+    assert rows["scenario.kr_runner_discovery"]["reason"] == REASON_ABSENT_IMPRINT  # no deployment given
+    assert rows["scan.kr_m1"]["status"] == STATUS_OK
+    assert any("coverage 판독 실패" in e for e in report["errors"])
+    assert any("러너 배포 인자" in e for e in report["errors"])
     text = format_completeness_summary(report)
-    assert REASON_ABSENT_PRODUCER in text
-    assert REASON_ABSENT_IMPRINT in text
-    assert REASON_STALE in text                     # 창 전체가 달력보다 뒤처졌다
-    assert "scan.market_cap" in text                # 결손 축 id 를 숨기지 않는다
-    assert str(report["summary"]["gaps"]) in text
+    assert "[absent_imprint] 2축" in text
+
+
+# ── 실 lake 판독기 ──────────────────────────────────────────────────────────────────────
+
+
+def test_the_stockcore_probe_reads_lineage_markers_and_feature_rows(tmp_path: Path) -> None:
+    stockcore = pytest.importorskip("stockcore")
+    if not hasattr(stockcore, "bars_daily_panel"):
+        pytest.skip("installed stockcore predates bars_daily_panel")
+    from stockbot_io.jobs import ingest_bars
+    from stockbot_io.normalize.bars import bars_row, coverage_marker, session_open_ns
+    from stockbot_io.normalize.features import feature_row
+
+    lake, features = tmp_path / "canonical", tmp_path / "features"
+    day = "2026-07-09"
+    rows = [bars_row(instrument_id="005930", market="KR", ts_ns=session_open_ns("KR", day),
+                     prices={k: Decimal("70000") for k in ("open", "high", "low", "close")}, volume=1,
+                     turnover=70000, pit_available_at_ns=session_open_ns("KR", day) + 10**13,
+                     quality="HEALTHY", source_id="krx_openapi")]
+    snapshot = ingest_bars.snapshot_for_commit(lake, "KR", "D1", day, rows, ["test"], None,
+                                               extra_markers=[coverage_marker("D1", day, "krx_openapi", "ALL")])
+    stockcore.lake_commit_bars(str(lake), "KR", "D1", day, snapshot.rows, writer_id="t",
+                               source_revisions=snapshot.source_revisions, expected_prev=snapshot.expected_prev)
+    ts = int(datetime(2026, 7, 9, tzinfo=UTC).timestamp()) * 10**9
+    partition = stockcore.market_features_partition("KR", ts)
+    stockcore.lake_commit_features(str(features), partition,
+                                   [feature_row("KR", "kr_mkt_kospi", ts, ts + 10**12, kind="STAT", value=3000.0)],
+                                   writer_id="t", source_revisions=["test"], expected_prev=0)
+    probe = StockcoreProbe(lake, features)
+    assert probe.coverage("KR", day) == {("krx_openapi", "ALL")}
+    assert probe.coverage("KR", "2026-07-08") == set()
+    assert probe.session_rows("KR", "2026-07-01", "2026-07-10") == {day: 1}
+    assert probe.market_feature_days("KR", "2026-07-01", "2026-07-10") == {"kr_mkt_kospi": {day}}
+    assert probe.day_partition("KR", "M1", day) is False
+    assert probe.events_committed_ns("KR", "dart_ds005", [2026]) is None
+    assert probe.runner_candidate_days("KR", day, day) is None
+    assert date.fromisoformat(day) in {date.fromisoformat(d) for d in KR}

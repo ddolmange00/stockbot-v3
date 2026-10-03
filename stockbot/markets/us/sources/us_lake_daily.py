@@ -67,9 +67,9 @@ MIN_ROW_COVERAGE = 0.5
 #: momentum window and the breadth's 253 with room).
 DEFAULT_LOOKBACK_DAYS = 550
 #: Without a ``reference_symbols``, the reference count is the busiest session of at least this many
-#: calendar days before ``end`` (≈ 20 sessions) — a one-session window would measure a sparse day
-#: against itself.
-REFERENCE_LOOKBACK_DAYS = 31
+#: calendar days before ``end`` — a short window would measure a sparse day against itself, and if the
+#: atlas stopped for weeks every day of a month-long window would hold only the runner's symbols.
+REFERENCE_LOOKBACK_DAYS = 365
 
 
 def _iso(yyyymmdd: str) -> str:

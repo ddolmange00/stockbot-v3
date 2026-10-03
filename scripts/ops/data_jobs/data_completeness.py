@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""DAT-0 data-completeness report — one market (the worker's ``desk-eod-batches`` KR/US slots).
+"""DAT-0 data-completeness report — one market.
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\data_completeness.py --market KR|US
+        [--runtime-state C:\\stock\\state --shadow-config C:\\stock\\deploy\\shadow_config.json]
 
-Runs ``scripts/run_data_completeness.py`` (read-only over files already on disk, no network, no
-LLM) and writes ``<learning>/data_completeness/<M>_<KST date>.json``, which ``stock-surface``
-shows on the system data page (``system_ext.rs`` ``COMPLETENESS_REL``). Its inputs are the legacy
-scan candidate files and the legacy counterfactual ledger: after the cutover the report keeps
-measuring them honestly — the KR scan export is retired (see the README "Monday cutover" data-job
-table), so KR candidate-file axes read as missing rather than going stale unseen.
+Runs ``scripts/run_data_completeness.py`` (read-only over the lake and, with the deployment arguments,
+the Rust runner's ``runtime.sqlite``; no network, no LLM) and writes
+``<learning>/data_completeness/<M>_<KST date>.json``, which ``stock-surface`` shows on the system data
+page (``system_ext.rs`` ``COMPLETENESS_REL``). Since 2026-10-04 the axes are the producers that run —
+the scheduled data jobs and the runner (``stockbot.market_data.data_requirements``); the retired legacy
+scan candidate files and legacy trade ledger are no longer measured. Without the deployment arguments
+the runner axes read as "not measurable", not as empty.
 
 Exit: 0 = written (gaps in the data are the report's content, not a failure) · 2 = the report
 failed · 5 = fenced.
@@ -37,6 +39,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_common_arguments(parser, env_file=False)
     parser.add_argument("--market", required=True, choices=("KR", "US"))
     parser.add_argument("--state-dir", default="data/state", help="logs · lock")
+    parser.add_argument("--runtime-state", default=None, help="Rust runner state dir (runtime.sqlite)")
+    parser.add_argument("--shadow-config", action="append", default=[], help="runner shadow_config.v1 (repeatable)")
     return parser
 
 
@@ -56,7 +60,12 @@ def main(argv: list[str] | None = None, *, report=None) -> int:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             run = module.main
-        code = int(run(["--market", args.market]))
+        forwarded = ["--market", args.market]
+        if args.runtime_state:
+            forwarded += ["--runtime-state", args.runtime_state]
+        for config in args.shadow_config:
+            forwarded += ["--shadow-config", config]
+        code = int(run(forwarded))
         log(f"[{JOB}] {args.market} exit={code}")
         return code
 
