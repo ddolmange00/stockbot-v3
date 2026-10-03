@@ -141,7 +141,6 @@ from stockbot.shared.paths import (
     core_rebalance_status_path,
     equity_curve_path,
     index_history_cache_path,
-    shadow_book_path,
 )
 from stockbot.shared.utils.atomic_json import write_json
 from stockbot.shared.utils.logging import get_logger
@@ -1836,49 +1835,10 @@ def _execute_exit_theses(
 # 6. 보유·목표 심볼(§KP ④ 실적일 강제 재평가의 데이터 전제)
 # ══════════════════════════════════════════════════════════════════════════════════════
 
-def held_and_target_symbols(
-    *, mode: str, ledger_dir: str | Path | None, limit: int | None = None
-) -> tuple[str, ...]:
-    """보유(satellite + core) + 목표 종목 코드(중복 제거·우선순위 순). **never raises.**
-
-    쓰이는 곳 = 실적 캘린더 대상 집합(§KP ④ "보유 종목 실적발표일 강제 재평가"의 **데이터 전제**).
-    후보 파일만 대상으로 삼으면 스캔에서 빠진 보유·목표 종목의 실적일을 영원히 모른다 — 정작 재평가가
-    필요한 것은 그 종목들이다.
-
-    순서 = 보유 → 목표(둘 다 심볼 오름차순). 상한이 있는 소비자가 앞에서 자르므로 우선순위가 곧 순서다.
-    """
-    symbols: list[str] = []
-    seen: set[str] = set()
-
-    def _add(symbol: object) -> None:
-        if isinstance(symbol, str) and symbol and symbol not in seen:
-            seen.add(symbol)
-            symbols.append(symbol)
-
-    try:
-        if ledger_dir is not None:
-            book = read_shadow_book_equity(shadow_book_path(Path(ledger_dir) / mode))
-            for symbol in sorted({p[0] for p in book.positions}):
-                _add(symbol)
-    except Exception as exc:      # 보유 판독 실패가 캘린더 갱신을 죽이지 않는다
-        log.debug("held_symbols_shadow_failed", extra={"error": repr(exc)[:160]})
-    try:
-        core = load_core_book(mode=mode, ledger_dir=ledger_dir)
-        if core.book is not None:
-            for holding in core.book.holdings:
-                _add(holding.symbol)
-    except Exception as exc:
-        log.debug("held_symbols_core_failed", extra={"error": repr(exc)[:160]})
-    try:
-        targets = load_target_set(mode=mode, ledger_dir=ledger_dir)
-        if targets.target_set is not None:
-            for target in sorted(targets.target_set.targets, key=lambda t: t.symbol):
-                _add(target.symbol)
-    except Exception as exc:
-        log.debug("held_symbols_targets_failed", extra={"error": repr(exc)[:160]})
-    if limit is not None and limit >= 0:
-        return tuple(symbols[:limit])
-    return tuple(symbols)
+# Moved to ``shared.contracts.legacy_holdings`` (2026-10-03, STR-25 S2); re-exported.
+from stockbot.shared.contracts.legacy_holdings import (  # noqa: E402 — re-exported
+    held_and_target_symbols,
+)
 
 
 @dataclass(frozen=True)

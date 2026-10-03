@@ -24,6 +24,7 @@ from html import unescape
 from pathlib import Path
 
 from stockbot.analysis.desk_source_health_store import DeskSourceHealthStore
+from stockbot.analysis.holding_events import refresh_holding_events
 from stockbot.analysis.linked_ideas import build_linked_ideas
 from stockbot.analysis.public_figure_digest import (
     REACTION_ELIGIBLE_DAYS,
@@ -48,6 +49,12 @@ from stockbot.market_data.macro_release_store import (
 from stockbot.markets.kr.calendar.market_session import KR_SESSION_COMPLETE, KST
 from stockbot.markets.kr.market_context.market_context_builder import (
     refresh_market_context_cache_fallback,
+)
+from stockbot.markets.kr.sources.desk_collectors import (
+    build_board_context_provider,
+    build_kis_master_name_fn,
+    build_krx_regime_bar_source,
+    build_shared_quote_client_or_none,
 )
 from stockbot.markets.kr.sources.kr_earnings_calendar import refresh_kr_earnings_calendar
 from stockbot.markets.kr.sources.kr_macro_calendar import (
@@ -87,48 +94,6 @@ from stockbot.shared.watchlist import WatchlistCurationStore
 
 log = logging.getLogger(__name__)
 
-
-# ── lazily imported collectors ─────────────────────────────────────────────────────────────
-# The KR market-context axis builds its KRX/KIS providers with the scan orchestration helpers
-# (``app.scan.live_providers`` → ``scan_orchestrator``) and the holding-event axis reads the
-# ACCUMULATE review schedule (``portfolio.portfolio_rebalance``). Both graphs are large and both
-# axes run at most daily, so they are imported when the axis runs, not when the desk job starts
-# (``desk_sections`` runs every two minutes). The names stay module attributes (patch seams).
-
-
-def refresh_holding_events(*args, **kwargs):
-    from stockbot.analysis.holding_events import refresh_holding_events as _refresh
-
-    return _refresh(*args, **kwargs)
-
-
-def build_board_context_provider(*args, **kwargs):
-    from stockbot.app.scan.live_providers import build_board_context_provider as _build
-
-    return _build(*args, **kwargs)
-
-
-def build_kis_master_name_fn(*args, **kwargs):
-    from stockbot.app.scan.live_providers import build_kis_master_name_fn as _build
-
-    return _build(*args, **kwargs)
-
-
-def build_krx_regime_bar_source(*args, **kwargs):
-    from stockbot.app.scan.live_providers import build_krx_regime_bar_source as _build
-
-    return _build(*args, **kwargs)
-
-
-def build_shared_quote_client_or_none(settings: Settings):
-    """Account-less KIS quote client or ``None`` (``live_providers._shared_quote_client_or_none``)."""
-    from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
-    from stockbot.shared.kis.config import KisConfigError
-
-    try:
-        return build_quote_client(settings)
-    except KisConfigError:
-        return None
 
 MarketContextRefresh = Callable[[datetime], object]
 

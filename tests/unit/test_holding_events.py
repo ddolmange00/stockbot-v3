@@ -259,3 +259,37 @@ def test_agenda_dedup_keys_on_fields_not_substrings(tmp_path) -> None:
         if row["trading_date"] == "2026-09-15" and row["symbol"] == "005930"
     ]
     assert len(today_rows) == 1
+
+
+def test_a_refresh_under_rust_authority_imports_no_retired_module(tmp_path) -> None:
+    """2026-10-03: the axis failed with ``LegacyAuthorityRetired`` on every run after the cutover
+    (``portfolio.core_rebalance`` is fenced). The ledger readers now live outside the retired
+    portfolio/scan graph, and the payload says the holdings are the legacy ledger's and how old."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[2]
+    script = "\n".join([
+        "import json, sys",
+        "from pathlib import Path",
+        "from stockbot.analysis.holding_events import refresh_holding_events",
+        "from stockbot.shared.utils.env_loader import Settings",
+        f"root = Path({str(tmp_path)!r})",
+        "settings = Settings({'DATA_LEDGER_DIR': str(root / 'ledger')}, 'test')",
+        "result = refresh_holding_events(settings, root / 'state', status_lookup=lambda _s: None)",
+        "doc = json.loads((root / 'state' / 'holding_events.v1.json').read_text(encoding='utf-8'))",
+        "assert result['status'] == 'OK', result",
+        "assert doc['holdings_source'] == {'kind': 'LEGACY_COUNTERFACTUAL_LEDGER',"
+        " 'ledger_files_as_of': None}, doc['holdings_source']",
+        "bad = sorted(m for m in sys.modules if m.startswith(('stockbot.portfolio',"
+        " 'stockbot.position', 'stockbot.app.scan')))",
+        "assert not bad, bad",
+    ])
+    env = {**os.environ, "STOCKBOT_TRADING_AUTHORITY": "rust", "PYTHONPATH": str(repo)}
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=repo, env=env,
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]

@@ -447,104 +447,14 @@ def is_intraday_record(now: datetime) -> bool:
 # 1. ShadowBook 판독 (영속 스칼라 + 현재 보유의 마크)
 # ══════════════════════════════════════════════════════════════════════════════════════
 
-@dataclass(frozen=True)
-class ShadowBookEquityRead:
-    """shadow_book.json 에서 자본곡선 산출에 필요한 것만 뽑은 결과. ``error`` 면 나머지는 무효."""
-
-    realized_net_total_krw: float | None = None
-    # 보유 1건 = (symbol, last_seen_price, entry_price, qty_open). 심볼은 종목별 비중 분해(KP-2b)에만
-    # 쓰이고 미실현 산식에는 들어가지 않는다.
-    positions: tuple[tuple[str, float | None, float, int], ...] = ()
-    unmarked_position_count: int = 0
-    mark_asof: str | None = None
-    error: str | None = None
-
-    @property
-    def marks(self) -> tuple[tuple[float | None, float, int], ...]:
-        """(last_seen_price, entry_price, qty_open) — ``portfolio_gates.unrealized_mark_krw`` 입력
-        계약 그대로. :attr:`positions` 에서 파생하므로 두 목록이 어긋날 수 없다(병렬 배열 금지)."""
-        return tuple((mark, entry, qty) for _symbol, mark, entry, qty in self.positions)
-
-
-def read_shadow_book_equity(book_path: str | Path) -> ShadowBookEquityRead:
-    """ShadowBook 영속 파일 → (실현 net 누적, 보유 마크 목록, book 영속 시각). never raises.
-
-    파싱 불가 포지션이 **하나라도** 있으면 error 다: 그 보유의 가치를 모르는 채 합계를 내면 자본이
-    조용히 과소계상된다(unknown → 0 강등 금지, 원칙 D). 마크(``last_seen_price``)만 없는 것은 다르다 —
-    그건 "가격 미관측"이라는 알려진 상태이고 취득가 평가 + 카운트로 정직하게 표시된다.
-    """
-    path = Path(book_path)
-    raw = read_json_state(path)
-    if raw is JsonStateRead.MISSING:
-        return ShadowBookEquityRead(error=f"shadow_book 부재({path}) — 봇 미가동 또는 첫 진입 전.")
-    if raw is JsonStateRead.UNREADABLE or not isinstance(raw, dict):
-        return ShadowBookEquityRead(error=f"shadow_book 손상/판독 불가({path}).")
-
-    equity = raw.get("equity")
-    realized = _finite(equity.get("realized_net_total_krw")) if isinstance(equity, dict) else None
-    if realized is None:
-        return ShadowBookEquityRead(
-            error="shadow_book equity.realized_net_total_krw 결손 — 실현 누적을 0 으로 가정하지 않는다."
-        )
-
-    positions = raw.get("positions")
-    if positions is not None and not isinstance(positions, dict):
-        return ShadowBookEquityRead(error="shadow_book positions 블록이 JSON object 가 아니다.")
-    parsed_positions: list[tuple[str, float | None, float, int]] = []
-    unmarked = 0
-    for key, record in (positions or {}).items():
-        parsed = _parse_position_mark(record)
-        if parsed is None:
-            return ShadowBookEquityRead(
-                error=f"shadow_book 포지션 레코드 판독 불가(key={key!r}) — 자본 합계를 낼 수 없다."
-            )
-        parsed_positions.append(parsed)
-        if parsed[1] is None:
-            unmarked += 1
-    return ShadowBookEquityRead(
-        realized_net_total_krw=realized,
-        positions=tuple(parsed_positions),
-        unmarked_position_count=unmarked,
-        mark_asof=_file_mtime_utc(path),
-    )
-
-
-def _parse_position_mark(record: Any) -> tuple[str, float | None, float, int] | None:
-    """book 의 포지션 1건 → (심볼, 마크, 진입가, 잔량). 하나라도 유효하지 않으면 None(= 판독 불가).
-
-    필드 이름은 ``shadow_lifecycle._serialize_position`` 산출 계약(``position.symbol``·
-    ``position.entry_price``·``position.qty_open``) + 레코드 레벨 ``last_seen_price``(매 priced 틱
-    갱신·D7 영속). 심볼이 없으면 그 보유가 무엇인지 모르는 것이므로 다른 결손과 같이 판독 불가다.
-    """
-    if not isinstance(record, dict):
-        return None
-    position = record.get("position")
-    if not isinstance(position, dict):
-        return None
-    symbol = position.get("symbol")
-    if not isinstance(symbol, str) or not symbol.strip():
-        return None
-    entry = _finite(position.get("entry_price"))
-    qty = position.get("qty_open")
-    if entry is None or entry <= 0.0:
-        return None
-    if isinstance(qty, bool) or not isinstance(qty, int) or qty < 0:
-        return None
-    last_seen = _finite(record.get("last_seen_price"))
-    return (
-        symbol,
-        last_seen if last_seen is not None and last_seen > 0.0 else None,
-        entry,
-        qty,
-    )
-
-
-def _file_mtime_utc(path: Path) -> str | None:
-    try:
-        return datetime.fromtimestamp(path.stat().st_mtime, tz=UTC).isoformat()
-    except OSError:
-        return None
-
+# The shadow book reader moved to ``shared.contracts.legacy_holdings`` (2026-10-03, STR-25 S2:
+# the desk job's holding-event axis reads it without the equity-curve graph); re-exported.
+from stockbot.shared.contracts.legacy_holdings import (  # noqa: E402,F401 — re-exported
+    ShadowBookEquityRead,
+    _file_mtime_utc,
+    _parse_position_mark,
+    read_shadow_book_equity,
+)
 
 # ══════════════════════════════════════════════════════════════════════════════════════
 # 1-b. 실현 누적 정합 센서 (book 증분 누적기 ↔ 청산 저널 = 진실)

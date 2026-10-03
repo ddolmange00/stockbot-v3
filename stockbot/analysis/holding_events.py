@@ -29,7 +29,11 @@ from pathlib import Path
 from typing import Any
 
 from stockbot.markets.kr.gates.stock_status import StockStatus
-from stockbot.portfolio.portfolio_rebalance import accumulate_review_schedule
+from stockbot.shared.contracts.legacy_holdings import (
+    accumulate_review_schedule,
+    held_and_target_symbols,
+    ledger_files_as_of,
+)
 from stockbot.shared.paths import (
     DATA_LEDGER_DIR,
     holding_events_path,
@@ -168,6 +172,7 @@ def build_holding_events(
     targets: Iterable[Any] = (),
     trading_date: str,
     now_utc: str | None = None,
+    holdings_source: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """보유 종목 이벤트 캘린더 1건(순수 조립 — 파일 쓰기는 호출자).
 
@@ -189,6 +194,8 @@ def build_holding_events(
         "trading_date": trading_date,
         "generated_at_utc": now_utc or utc_now_iso(),
         "symbols": deduped,
+        # Where the held/target set came from and how old it is (``None`` = not stated).
+        "holdings_source": holdings_source,
         "status_symbol_count": len(status_targets),
         "axes": {
             AXIS_EX_DIVIDEND: {
@@ -341,6 +348,12 @@ def refresh_holding_events(
         targets=targets,
         trading_date=trading_date,
         now_utc=moment.astimezone(UTC).isoformat(),
+        holdings_source={
+            "kind": "LEGACY_COUNTERFACTUAL_LEDGER",
+            # The retired Python runner's ledgers: nothing updates them after the Rust cutover,
+            # so their age is part of the fact (a Rust holdings reader is not wired here).
+            "ledger_files_as_of": ledger_files_as_of(mode=mode, ledger_dir=ledger_dir),
+        },
     )
     write_json(holding_events_path(root), events)
     agenda = 0
@@ -363,7 +376,6 @@ def _holdings_and_targets(
     *, ledger_dir: str | Path, mode: str
 ) -> tuple[tuple[str, ...], tuple[Any, ...]]:
     """보유(shadow+core) · 목표 종목과 목표 계약 행. 판독 실패는 빈 값(never raises)."""
-    from stockbot.portfolio.core_rebalance import held_and_target_symbols
     from stockbot.shared.contracts.portfolio_ledger import load_target_set
 
     symbols = held_and_target_symbols(mode=mode, ledger_dir=ledger_dir)
@@ -380,7 +392,7 @@ def _holdings_and_targets(
 def _build_status_lookup(settings: Any) -> StatusLookup | None:
     """KIS 종목상태 provider 조립(자격증명·인증 실패 = None → 두 축 UNAVAILABLE)."""
     try:
-        from stockbot.app.scan.live_providers import build_status_provider
+        from stockbot.markets.kr.sources.desk_collectors import build_status_provider
 
         provider = build_status_provider(settings)
     except Exception as exc:      # 자격증명 부재·인증 실패·import 경계 사고 전부 UNAVAILABLE
