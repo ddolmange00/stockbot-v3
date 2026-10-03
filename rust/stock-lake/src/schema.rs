@@ -22,6 +22,7 @@
 //! | `corporate_actions` | `corporate_actions.v1` | [`corporate_actions_schema`] |
 //! | `relations` | `relations.v1` | [`relations_schema`] |
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
+//! | `quotes` | `quotes.v2` | [`quotes_schema_v2`] — additive top-five depth sums |
 //! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
 //! | `instrument_reference` | `instrument_reference.v2` | additive original share kind and separate equity/share dates |
 //! | `fundamental_periods` | `fundamental_periods.v1` | [`crate::analysis_schema`] |
@@ -111,6 +112,9 @@ pub const RELATIONS_V1: &str = "relations.v1";
 /// End-of-second top of book of the HOT stream, first contract
 /// (`stock_stream::quotes`).
 pub const QUOTES_V1: &str = "quotes.v1";
+/// `quotes.v1` plus the top-five depth sums of each book (STR-25 (C),
+/// 2026-10-03): what the order-book imbalance reads.
+pub const QUOTES_V2: &str = "quotes.v2";
 
 /// Datasets this build can read or write, with every version it understands.
 pub const KNOWN: [(&str, &[&str]); 27] = [
@@ -130,7 +134,7 @@ pub const KNOWN: [(&str, &[&str]); 27] = [
         &[CORPORATE_ACTIONS_V1],
     ),
     (canonical::RELATIONS_DATASET, &[RELATIONS_V1]),
-    ("quotes", &[QUOTES_V1]),
+    ("quotes", &[QUOTES_V1, QUOTES_V2]),
     (
         INSTRUMENT_REFERENCE_DATASET,
         &[INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2],
@@ -210,6 +214,25 @@ pub fn quotes_schema_v1() -> Schema {
     ])
 }
 
+/// `quotes.v2` — [`quotes_schema_v1`] plus two nullable `Int64` columns,
+/// `bid_depth` and `ask_depth`: the sum of the resting sizes of the first five
+/// published levels of each side (a padded slot counts 0), integer counts.
+/// `NULL` in both exactly when the book does not publish five levels (a US
+/// level-one book, the REST top-of-book tape of a market without depth) — an
+/// absent depth is never a 0. The order-book imbalance of a row is
+/// `stock_data::order_book::obi_from_depth` of the two. A `quotes.v1`
+/// generation reads as `NULL` depths.
+pub fn quotes_schema_v2() -> Schema {
+    let mut fields: Vec<Field> = quotes_schema_v1()
+        .fields()
+        .iter()
+        .map(|field| field.as_ref().clone())
+        .collect();
+    fields.push(Field::new("bid_depth", DataType::Int64, true));
+    fields.push(Field::new("ask_depth", DataType::Int64, true));
+    Schema::new(fields)
+}
+
 /// Versions this build understands for `dataset`, or `None` for an unknown
 /// dataset.
 pub fn known_versions(dataset: &str) -> Option<&'static [&'static str]> {
@@ -255,6 +278,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         }
         (canonical::RELATIONS_DATASET, RELATIONS_V1) => Ok(relations_schema()),
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
+        ("quotes", QUOTES_V2) => Ok(quotes_schema_v2()),
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
             Ok(instrument_reference_schema_v1())
         }

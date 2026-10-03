@@ -114,6 +114,8 @@ fn row(
         ingested_at_ns: received_ns,
         source_id: "kis-ws".to_string(),
         revision: 0,
+        bid_depth: None,
+        ask_depth: None,
     }
 }
 

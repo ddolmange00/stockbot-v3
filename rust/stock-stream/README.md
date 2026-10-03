@@ -32,7 +32,7 @@
 | `auth` | `src/auth.rs` | `POST /oauth2/Approval` → `ApprovalKey` |
 | `session` | `src/session.rs` | 소켓·구독 diff·PINGPONG·재접속 사다리·liveness·backpressure 카운터 |
 | `pipeline` | `src/pipeline.rs` | 프레임 → 1초봉 커밋 + 최신 호가, `LakeWriter`(세션 누적 스냅샷 + 세대 CAS) |
-| `quotes` | `src/quotes.rs` | 종목·초당 초 끝 호가 1행(`quotes.v1`), `QuoteWriter`(같은 스냅샷·닫힌 revision 규칙), `read_committed_quotes` |
+| `quotes` | `src/quotes.rs` | 종목·초당 초 끝 호가 1행(`quotes.v2` — 최우선 호가 + 상위 5단 잔량 합 `bid_depth`/`ask_depth`, 2026-10-03), `QuoteWriter`(같은 스냅샷·닫힌 revision 규칙), `read_committed_quotes`(v1·v2 판독) |
 | `hot` | `src/hot.rs` | Demand → 배분 → KIS TR id/key 집합 diff, wire 단위 한도 |
 | `rest` | `src/rest.rs` | REST 시세 TR 클라이언트: GET·`/quotations/`·`FH`/`HH` 만, Python 시세 클라이언트와 같은 토큰 캐시·잠금, 페이서(기본 8콜/초, `EGW00201` 시 절반) |
 | `tape` | `src/tape.rs` | 계층 테이프(§3-1): HOT 전 종목 완료 `M1` 봉 → `bars_rest`, WS 밖 종목의 M15 경계 REST 호가 → `quotes` |
@@ -121,7 +121,7 @@
 - **호가는 opt-in.** `H0STASP0` 는 종목당 wire 1/3 을 쓰므로 `--quotes` 로만 켠다. 켜면 구독과 함께
   **초 끝 호가를 lake 에 남긴다**(아래) — 런타임 러너는 이 프로세스의 메모리가 아니라 lake 를 읽으므로,
   남기지 않은 호가는 러너에게 없는 호가다(planner = 모든 Shadow 진입 `DATA_NOT_READY` "quote absent").
-- **호가 lake = 종목·초당 1행, 그 초의 마지막 호가(`quotes` 데이터셋, `quotes.v1`, `src/quotes.rs`).**
+- **호가 lake = 종목·초당 1행, 그 초의 마지막 호가(`quotes` 데이터셋, `quotes.v2`, `src/quotes.rs`).** v2(STR-25 (C), 2026-10-03)는 v1 열에 그 호가의 상위 5단 잔량 합(`bid_depth`·`ask_depth`, 패딩 슬롯 0, 5단 미공시 = 둘 다 NULL)을 더한다 — 호가 불균형(OBI)은 `stock_data::order_book::obi_from_depth` 로 읽는다(관측 전용·가중 0). v1 세대는 NULL 깊이로 읽히고 다음 커밋이 그 파티션을 v2 로 다시 쓴다.
   행 = 사건 시각(`BSOP_HOUR`)이 그 초에 속하는 호가 중 **마지막으로 받은 것**의 최우선 매수·매도
   (가격 raw + `price_scale`, 잔량 정수). 호가 갱신이 없는 초는 **아무것도 쓰지 않는다**(바뀌지 않은 호가를
   매초 다시 쓰면 아무도 하지 않은 관측을 주장한다) — 조용한 호가는 리더에서 나이만 먹는다. 초는 ① 그 종목의

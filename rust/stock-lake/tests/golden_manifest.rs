@@ -548,7 +548,7 @@ fn schema_versions_resolve_to_arrow_schemas() {
         ("bars", "bars.v3"),
         ("bars", "features.v1"),
         ("bars", "quotes.v1"),
-        ("quotes", "quotes.v2"),
+        ("quotes", "quotes.v3"),
         ("quotes", "bars.v2"),
     ] {
         assert!(
@@ -622,8 +622,17 @@ fn the_symbol_master_dataset_is_registered() {
     // a side the venue did not quote is NULL, never a zero level.
     assert_eq!(
         schema::known_versions("quotes"),
-        Some(["quotes.v1"].as_slice())
+        Some(["quotes.v1", "quotes.v2"].as_slice())
     );
+    // quotes.v2 = quotes.v1 + the two nullable top-five depth sums.
+    let v2 = schema::expected_schema("quotes", schema::QUOTES_V2).expect("quotes.v2");
+    let v1 = schema::expected_schema("quotes", schema::QUOTES_V1).expect("quotes.v1");
+    assert_eq!(v2.fields().len(), v1.fields().len() + 2);
+    for depth in ["bid_depth", "ask_depth"] {
+        let field = v2.field_with_name(depth).expect("depth column");
+        assert!(field.is_nullable());
+        assert_eq!(field.data_type(), &arrow::datatypes::DataType::Int64);
+    }
     let quotes = schema::expected_schema("quotes", schema::QUOTES_V1).expect("quotes.v1");
     for key in ["instrument_id", "ts_ns", "revision"] {
         assert!(

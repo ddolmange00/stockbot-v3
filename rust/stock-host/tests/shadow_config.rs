@@ -399,6 +399,8 @@ fn book() -> QuoteRow {
         ingested_at_ns: day(9, 0, 0) + 50 * MS,
         source_id: "kis-ws".to_string(),
         revision: 0,
+        bid_depth: None,
+        ask_depth: None,
     }
 }
 

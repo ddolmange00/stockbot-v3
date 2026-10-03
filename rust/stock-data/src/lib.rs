@@ -31,6 +31,7 @@ pub mod feature_registry;
 pub mod indicators;
 pub mod integrity;
 pub mod intraday;
+pub mod order_book;
 pub mod quality;
 pub mod quant;
 pub mod regime;

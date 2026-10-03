@@ -70,8 +70,10 @@
 //! runner decides entries on its trigger timeframe's close; so at every
 //! `M15` boundary cycle, for each such instrument, the book is fetched just
 //! before its minutes — the bar that closes the interval and the book it will
-//! be sized on land in the same commit. The row is a `quotes.v1` row like the
-//! socket's, `source_id` [`TAPE_SOURCE_ID`]: `occurred_at_ns` is the book's
+//! be sized on land in the same commit. The row is a `quotes.v2` row like the
+//! socket's, `source_id` [`TAPE_SOURCE_ID`] — the KR book's top-five depth sums
+//! from `bidp_rsqn1..5`/`askp_rsqn1..5` (every one present, else none), the
+//! US level-one book's `NULL`: `occurred_at_ns` is the book's
 //! own last change (`aspr_acpt_hour`), so a quiet book ages at the reader as
 //! it does from the socket; `available`/`ingested` = the response's receipt.
 //! Its condition is the book's (`NORMAL`, `LOCKED`, `CROSSED`, `ONE_SIDED`,
@@ -96,7 +98,7 @@ use crate::config::SessionSpec;
 use crate::error::StreamError;
 use crate::hot::UsVenue;
 use crate::pipeline::{BARS_DATASET, BarRow, CommitUnit};
-use crate::quotes::{QuoteCommitUnit, QuoteRow, quotes_partition};
+use crate::quotes::{DEPTH_SUM_LEVELS, QuoteCommitUnit, QuoteRow, quotes_partition};
 use crate::rest::KisRest;
 
 /// Dataset of the REST minute tape.
@@ -390,11 +392,22 @@ fn book_side(price: Option<i64>, size: Option<i64>) -> (Option<i64>, Option<i64>
     }
 }
 
-/// The top of a book: each side's `(price, size)`, and the prices' scale.
+/// The top of a book: each side's `(price, size)`, the prices' scale and the
+/// top-[`DEPTH_SUM_LEVELS`] depth sums when the book publishes them.
 struct Top {
     bid: (Option<i64>, Option<i64>),
     ask: (Option<i64>, Option<i64>),
     scale: u8,
+    depth: (Option<i64>, Option<i64>),
+}
+
+/// The sum of `{prefix}1..{DEPTH_SUM_LEVELS}` integer sizes of a REST book;
+/// `None` unless every one is present and a non-negative integer.
+fn rest_depth(book: &Value, prefix: &str) -> Option<i64> {
+    (1..=DEPTH_SUM_LEVELS).try_fold(0_i64, |sum, level| {
+        let size = text(book, &format!("{prefix}{level}")).and_then(|raw| decimal_at(&raw, 0))?;
+        (size >= 0).then(|| sum.checked_add(size)).flatten()
+    })
 }
 
 fn book_row(
@@ -402,7 +415,12 @@ fn book_row(
     session: &SessionSpec,
     venue: &str,
     (occurred_at_ns, received_ns): (i64, i64),
-    Top { bid, ask, scale }: Top,
+    Top {
+        bid,
+        ask,
+        scale,
+        depth,
+    }: Top,
 ) -> Result<QuoteRow, StreamError> {
     let quality = match (bid.0, ask.0) {
         (Some(bid), Some(ask)) if bid < ask => QuoteQualityKind::Normal,
@@ -427,12 +445,14 @@ fn book_row(
         ingested_at_ns: received_ns,
         source_id: TAPE_SOURCE_ID.to_string(),
         revision: 0,
+        bid_depth: depth.0,
+        ask_depth: depth.1,
     };
     row.check()?;
     Ok(row)
 }
 
-/// The top of an `FHKST01010200` book as a `quotes.v1` row (module doc, "The
+/// The top of an `FHKST01010200` book as a `quotes.v2` row (module doc, "The
 /// REST book"). `None` when the book names no acceptance time, or one after
 /// its own receipt — its event time would be invented.
 ///
@@ -462,17 +482,27 @@ pub fn parse_kr_book(
     let int = |key: &str| text(book, key).and_then(|raw| decimal_at(&raw, 0));
     let bid = book_side(int("bidp1"), int("bidp_rsqn1"));
     let ask = book_side(int("askp1"), int("askp_rsqn1"));
+    let depth = match (rest_depth(book, "bidp_rsqn"), rest_depth(book, "askp_rsqn")) {
+        (Some(bid), Some(ask)) => (Some(bid), Some(ask)),
+        _ => (None, None),
+    };
     book_row(
         instrument,
         session,
         VENUE_KRX,
         (occurred, received_ns),
-        Top { bid, ask, scale: 0 },
+        Top {
+            bid,
+            ask,
+            scale: 0,
+            depth,
+        },
     )
     .map(Some)
 }
 
-/// The top of an `HHDFS76200100` book as a `quotes.v1` row: `output2`'s
+/// The top of an `HHDFS76200100` book as a `quotes.v2` row (level one: no
+/// depth sums): `output2`'s
 /// `pbid1`/`vbid1`/`pask1`/`vask1`, the exchange-local `output1`
 /// `dymd`/`dhms` (or `output2` `dymd`/`dhms`) as its event time. `None`
 /// without an event time on the session date, or one after its receipt.
@@ -526,6 +556,7 @@ pub fn parse_us_book(
             bid,
             ask,
             scale: US_SCALE,
+            depth: (None, None),
         },
     )
     .map(Some)

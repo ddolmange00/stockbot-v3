@@ -32,9 +32,10 @@
 //!
 //! Committed generations only: `CURRENT`, its manifest and the files it names
 //! (`stock_stream::quotes::read_committed_quotes`, every row checked against
-//! the `quotes.v1` row contract). A partition's `CURRENT` is probed once per
-//! instant asked — every question of one tick reads one generation — and the
-//! partition is decoded again only when that generation moved.
+//! the `quotes.v2` row contract; a `quotes.v1` generation reads with no
+//! depth). A partition's `CURRENT` is probed once per instant asked — every
+//! question of one tick reads one generation — and the partition is decoded
+//! again only when that generation moved.
 //!
 //! # Memory
 //!

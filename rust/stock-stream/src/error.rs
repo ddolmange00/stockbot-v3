@@ -111,7 +111,7 @@ pub enum StreamError {
         reason: String,
     },
 
-    /// A book could not be turned into a `quotes.v1` row, or a committed row
+    /// A book could not be turned into a `quotes.v2` row, or a committed row
     /// breaks that contract.
     #[error("quote row: {reason}")]
     QuoteRow {

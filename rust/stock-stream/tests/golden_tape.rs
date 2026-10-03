@@ -29,7 +29,7 @@ use stock_stream::pipeline::{BARS_DATASET, BarRow, LakeWriter, read_committed_ba
 use stock_stream::rest::RestStats;
 use stock_stream::tape::{
     KR_BOOK_TR, KR_MINUTE_TR, LaneState, QuoteApi, TAPE_DATASET, TAPE_SOURCE_ID, Tape, TapeBatch,
-    TapeTarget, TapeView, US_MINUTE_TR, parse_us_minutes,
+    TapeTarget, TapeView, US_MINUTE_TR, parse_kr_book, parse_us_minutes,
 };
 use tokio::sync::mpsc;
 
@@ -329,6 +329,8 @@ async fn kr_first_contact_pages_to_the_open_then_polls_only_the_new_minutes() {
     );
     assert!(quote.pit_available_at_ns >= at(&session, 9, 15, 2));
     assert_eq!(quote.source_id, TAPE_SOURCE_ID);
+    // Only level one is published here: no depth sums (quotes.v2).
+    assert_eq!((quote.bid_depth, quote.ask_depth), (None, None));
 }
 
 /// A first contact at 12:30 pages the whole morning back to the open (eight
@@ -555,4 +557,36 @@ fn every_supported_demand_is_a_target_and_the_tiers_add_up() {
         (2, 1, 1),
         "only the id with no wire is unfed"
     );
+}
+
+/// `quotes.v2` on the REST tape: an `FHKST01010200` book carries the sums of
+/// `bidp_rsqn1..5`/`askp_rsqn1..5` (the levels the legacy order-book provider
+/// read), and a book missing any of them carries no depth — never a partial
+/// sum.
+#[test]
+fn a_rest_kr_book_carries_its_top_five_depth_or_none() {
+    let session = kr_session();
+    let received = at(&session, 9, 20, 3);
+    let mut book = json!({
+        "askp1": "1011", "bidp1": "1010", "aspr_acpt_hour": "092001",
+        "bidp_rsqn1": "40", "bidp_rsqn2": "1,000", "bidp_rsqn3": "0", "bidp_rsqn4": "7",
+        "bidp_rsqn5": "3", "bidp_rsqn6": "99999",
+        "askp_rsqn1": "30", "askp_rsqn2": "20", "askp_rsqn3": "10", "askp_rsqn4": "0",
+        "askp_rsqn5": "5"
+    });
+    let row = parse_kr_book(
+        &json!({"output1": book.clone()}),
+        "005930",
+        &session,
+        received,
+    )
+    .unwrap()
+    .expect("a book");
+    assert_eq!(row.bid_depth, Some(40 + 1_000 + 7 + 3));
+    assert_eq!(row.ask_depth, Some(30 + 20 + 10 + 5));
+    book.as_object_mut().unwrap().remove("askp_rsqn4");
+    let row = parse_kr_book(&json!({"output1": book}), "005930", &session, received)
+        .unwrap()
+        .expect("a book");
+    assert_eq!((row.bid_depth, row.ask_depth), (None, None));
 }

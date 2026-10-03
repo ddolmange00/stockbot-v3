@@ -1,0 +1,3090 @@
+{
+ "cases": [
+  {
+   "asks": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "bids": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "40.0",
+    "bid_depth": "400.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.8181818181818182"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "bids": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "10.0",
+    "bid_depth": "100.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 1,
+    "obi": "0.8181818181818182"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "bids": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "27.0",
+    "bid_depth": "270.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 3,
+    "obi": "0.8181818181818182"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "bids": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "bids": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "40.0",
+    "bid_depth": "400.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.8181818181818182"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "bids": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "40.0",
+    "bid_depth": "400.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.8181818181818182"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "bids": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "40.0",
+    "bid_depth": "400.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.8181818181818182"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "bids": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "400.0",
+    "bid_depth": "40.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.8181818181818182"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "bids": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "100.0",
+    "bid_depth": "10.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 1,
+    "obi": "-0.8181818181818182"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "bids": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "270.0",
+    "bid_depth": "27.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 3,
+    "obi": "-0.8181818181818182"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "bids": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "bids": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "400.0",
+    "bid_depth": "40.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.8181818181818182"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "bids": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "400.0",
+    "bid_depth": "40.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.8181818181818182"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    100,
+    90,
+    80,
+    70,
+    60
+   ],
+   "bids": [
+    10,
+    9,
+    8,
+    7,
+    6
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "400.0",
+    "bid_depth": "40.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.8181818181818182"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "bids": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "500.0",
+    "bid_depth": "500.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "bids": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "100.0",
+    "bid_depth": "100.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 1,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "bids": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "300.0",
+    "bid_depth": "300.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 3,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "bids": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "bids": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "500.0",
+    "bid_depth": "500.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.0"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "bids": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "500.0",
+    "bid_depth": "500.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "bids": [
+    100,
+    100,
+    100,
+    100,
+    100
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "500.0",
+    "bid_depth": "500.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.0"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    5,
+    4,
+    3,
+    2,
+    1,
+    9999
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    9999
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "15.0",
+    "bid_depth": "15.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    4,
+    3,
+    2,
+    1,
+    9999
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    9999
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "5.0",
+    "bid_depth": "1.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 1,
+    "obi": "-0.6666666666666666"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    4,
+    3,
+    2,
+    1,
+    9999
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    9999
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "12.0",
+    "bid_depth": "6.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 3,
+    "obi": "-0.3333333333333333"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    4,
+    3,
+    2,
+    1,
+    9999
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    9999
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    4,
+    3,
+    2,
+    1,
+    9999
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    9999
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "15.0",
+    "bid_depth": "15.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.0"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    5,
+    4,
+    3,
+    2,
+    1,
+    9999
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    9999
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "15.0",
+    "bid_depth": "15.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    4,
+    3,
+    2,
+    1,
+    9999
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    9999
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "15.0",
+    "bid_depth": "15.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.0"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    10,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    10,
+    0,
+    0
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "0.0",
+    "bid_depth": "10.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 1,
+    "obi": "1.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    10,
+    0,
+    0
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "0.0",
+    "bid_depth": "10.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 3,
+    "obi": "1.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    10,
+    0,
+    0
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    10,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    10,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    10,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 1,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 3,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "1.0",
+    "bid_depth": "1.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 1,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "6.0",
+    "bid_depth": "6.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 3,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "bids": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    35
+   ],
+   "bids": [
+    65,
+    0,
+    0,
+    0,
+    35
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "35.0",
+    "bid_depth": "100.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.48148148148148145"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    35
+   ],
+   "bids": [
+    65,
+    0,
+    0,
+    0,
+    35
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "0.0",
+    "bid_depth": "65.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 1,
+    "obi": "1.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    35
+   ],
+   "bids": [
+    65,
+    0,
+    0,
+    0,
+    35
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "0.0",
+    "bid_depth": "65.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 3,
+    "obi": "1.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    35
+   ],
+   "bids": [
+    65,
+    0,
+    0,
+    0,
+    35
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    35
+   ],
+   "bids": [
+    65,
+    0,
+    0,
+    0,
+    35
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "35.0",
+    "bid_depth": "100.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.48148148148148145"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    35
+   ],
+   "bids": [
+    65,
+    0,
+    0,
+    0,
+    35
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "35.0",
+    "bid_depth": "100.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.48148148148148145"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    0,
+    0,
+    0,
+    0,
+    35
+   ],
+   "bids": [
+    65,
+    0,
+    0,
+    0,
+    35
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "35.0",
+    "bid_depth": "100.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.48148148148148145"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    7,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    13,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "7.0",
+    "bid_depth": "13.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.3"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    7,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    13,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "7.0",
+    "bid_depth": "13.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 1,
+    "obi": "0.3"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    7,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    13,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "7.0",
+    "bid_depth": "13.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 3,
+    "obi": "0.3"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    7,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    13,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    7,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    13,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "7.0",
+    "bid_depth": "13.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.3"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    7,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    13,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "7.0",
+    "bid_depth": "13.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.3"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    7,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    13,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "7.0",
+    "bid_depth": "13.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.3"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    700,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    1300,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "700.0",
+    "bid_depth": "1300.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.3"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    700,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    1300,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "700.0",
+    "bid_depth": "1300.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 1,
+    "obi": "0.3"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    700,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    1300,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "700.0",
+    "bid_depth": "1300.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 3,
+    "obi": "0.3"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    700,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    1300,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    700,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    1300,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "700.0",
+    "bid_depth": "1300.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.3"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    700,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    1300,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "700.0",
+    "bid_depth": "1300.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.3"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    700,
+    0,
+    0,
+    0,
+    0
+   ],
+   "bids": [
+    1300,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "700.0",
+    "bid_depth": "1300.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "0.3"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    3,
+    3,
+    3,
+    3,
+    3
+   ],
+   "bids": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "15.0",
+    "bid_depth": "5.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.5"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    3,
+    3,
+    3,
+    3,
+    3
+   ],
+   "bids": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "3.0",
+    "bid_depth": "1.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 1,
+    "obi": "-0.5"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    3,
+    3,
+    3,
+    3,
+    3
+   ],
+   "bids": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "9.0",
+    "bid_depth": "3.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 3,
+    "obi": "-0.5"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    3,
+    3,
+    3,
+    3,
+    3
+   ],
+   "bids": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    3,
+    3,
+    3,
+    3,
+    3
+   ],
+   "bids": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "15.0",
+    "bid_depth": "5.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.5"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    3,
+    3,
+    3,
+    3,
+    3
+   ],
+   "bids": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "15.0",
+    "bid_depth": "5.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.5"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    3,
+    3,
+    3,
+    3,
+    3
+   ],
+   "bids": [
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "15.0",
+    "bid_depth": "5.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.5"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    987654,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "bids": [
+    123456789,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "987658.0",
+    "bid_depth": "123456803.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.9841269271116856"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    987654,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "bids": [
+    123456789,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "987654.0",
+    "bid_depth": "123456789.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 1,
+    "obi": "0.984126989101474"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    987654,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "bids": [
+    123456789,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "987656.0",
+    "bid_depth": "123456794.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 3,
+    "obi": "0.9841269578514751"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    987654,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "bids": [
+    123456789,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "levels": 10,
+   "signal": {
+    "ask_depth": "987663.0",
+    "bid_depth": "123456843.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 10,
+    "obi": "0.9841268524943961"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    987654,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "bids": [
+    123456789,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "987658.0",
+    "bid_depth": "123456803.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.9841269271116856"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    987654,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "bids": [
+    123456789,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "987658.0",
+    "bid_depth": "123456803.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.9841269271116856"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    987654,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "bids": [
+    123456789,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "987658.0",
+    "bid_depth": "123456803.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": true,
+    "levels_used": 5,
+    "obi": "0.9841269271116856"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    -1,
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    -1,
+    5,
+    5,
+    5
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "5.0",
+    "bid_depth": "5.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 1,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    -1,
+    5,
+    5,
+    5
+   ],
+   "levels": 3,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    -1,
+    5,
+    5,
+    5
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    -1,
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    -1,
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    -1,
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    {
+     "$float": "nan"
+    },
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    {
+     "$float": "nan"
+    },
+    5,
+    5,
+    5
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "5.0",
+    "bid_depth": "5.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 1,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    {
+     "$float": "nan"
+    },
+    5,
+    5,
+    5
+   ],
+   "levels": 3,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    {
+     "$float": "nan"
+    },
+    5,
+    5,
+    5
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    {
+     "$float": "nan"
+    },
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    {
+     "$float": "nan"
+    },
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    {
+     "$float": "nan"
+    },
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    {
+     "$float": "inf"
+    }
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    {
+     "$float": "inf"
+    }
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "5.0",
+    "bid_depth": "5.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 1,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    {
+     "$float": "inf"
+    }
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "15.0",
+    "bid_depth": "15.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 3,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    {
+     "$float": "inf"
+    }
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    {
+     "$float": "inf"
+    }
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    {
+     "$float": "inf"
+    }
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    {
+     "$float": "inf"
+    }
+   ],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5.5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "25.5",
+    "bid_depth": "25.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.009900990099009901"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5.5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "5.0",
+    "bid_depth": "5.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 1,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5.5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "15.0",
+    "bid_depth": "15.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 3,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5.5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5.5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "25.5",
+    "bid_depth": "25.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.009900990099009901"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5.5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "25.5",
+    "bid_depth": "25.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.009900990099009901"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    5,
+    5,
+    5,
+    5,
+    5.5
+   ],
+   "bids": [
+    5,
+    5,
+    5,
+    5,
+    5
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "25.5",
+    "bid_depth": "25.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.009900990099009901"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [
+    3,
+    5,
+    8,
+    9,
+    7,
+    9,
+    3,
+    2,
+    3,
+    8
+   ],
+   "bids": [
+    3,
+    4,
+    1,
+    1,
+    1,
+    5,
+    9,
+    2,
+    6,
+    5
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "32.0",
+    "bid_depth": "10.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.5238095238095238"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    3,
+    5,
+    8,
+    9,
+    7,
+    9,
+    3,
+    2,
+    3,
+    8
+   ],
+   "bids": [
+    3,
+    4,
+    1,
+    1,
+    1,
+    5,
+    9,
+    2,
+    6,
+    5
+   ],
+   "levels": 1,
+   "signal": {
+    "ask_depth": "3.0",
+    "bid_depth": "3.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 1,
+    "obi": "0.0"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    3,
+    5,
+    8,
+    9,
+    7,
+    9,
+    3,
+    2,
+    3,
+    8
+   ],
+   "bids": [
+    3,
+    4,
+    1,
+    1,
+    1,
+    5,
+    9,
+    2,
+    6,
+    5
+   ],
+   "levels": 3,
+   "signal": {
+    "ask_depth": "16.0",
+    "bid_depth": "8.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 3,
+    "obi": "-0.3333333333333333"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    3,
+    5,
+    8,
+    9,
+    7,
+    9,
+    3,
+    2,
+    3,
+    8
+   ],
+   "bids": [
+    3,
+    4,
+    1,
+    1,
+    1,
+    5,
+    9,
+    2,
+    6,
+    5
+   ],
+   "levels": 10,
+   "signal": {
+    "ask_depth": "57.0",
+    "bid_depth": "37.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 10,
+    "obi": "-0.2127659574468085"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    3,
+    5,
+    8,
+    9,
+    7,
+    9,
+    3,
+    2,
+    3,
+    8
+   ],
+   "bids": [
+    3,
+    4,
+    1,
+    1,
+    1,
+    5,
+    9,
+    2,
+    6,
+    5
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "32.0",
+    "bid_depth": "10.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.5238095238095238"
+   },
+   "threshold": "0.4"
+  },
+  {
+   "asks": [
+    3,
+    5,
+    8,
+    9,
+    7,
+    9,
+    3,
+    2,
+    3,
+    8
+   ],
+   "bids": [
+    3,
+    4,
+    1,
+    1,
+    1,
+    5,
+    9,
+    2,
+    6,
+    5
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "32.0",
+    "bid_depth": "10.0",
+    "is_ask_heavy": true,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.5238095238095238"
+   },
+   "threshold": "0.3"
+  },
+  {
+   "asks": [
+    3,
+    5,
+    8,
+    9,
+    7,
+    9,
+    3,
+    2,
+    3,
+    8
+   ],
+   "bids": [
+    3,
+    4,
+    1,
+    1,
+    1,
+    5,
+    9,
+    2,
+    6,
+    5
+   ],
+   "levels": 5,
+   "signal": {
+    "ask_depth": "32.0",
+    "bid_depth": "10.0",
+    "is_ask_heavy": false,
+    "is_bid_heavy": false,
+    "levels_used": 5,
+    "obi": "-0.5238095238095238"
+   },
+   "threshold": "0.9"
+  },
+  {
+   "asks": [],
+   "bids": [],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [],
+   "bids": [],
+   "levels": 1,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [],
+   "bids": [],
+   "levels": 3,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [],
+   "bids": [],
+   "levels": 10,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [],
+   "bids": [],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.4"
+  },
+  {
+   "asks": [],
+   "bids": [],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.3"
+  },
+  {
+   "asks": [],
+   "bids": [],
+   "levels": 5,
+   "signal": null,
+   "threshold": "0.9"
+  }
+ ],
+ "defaults": {
+  "levels": 5,
+  "threshold": "0.3"
+ },
+ "param_errors": [
+  {
+   "error": "levels must be an int in [1, 10] (KIS book is 10-deep)",
+   "name": "levels_zero"
+  },
+  {
+   "error": "levels must be an int in [1, 10] (KIS book is 10-deep)",
+   "name": "levels_eleven"
+  },
+  {
+   "error": "obi_threshold must be finite in (0, 1)",
+   "name": "threshold_zero"
+  },
+  {
+   "error": "obi_threshold must be finite in (0, 1)",
+   "name": "threshold_one"
+  },
+  {
+   "error": "obi_threshold must be finite in (0, 1)",
+   "name": "threshold_nan"
+  }
+ ],
+ "source": "stockbot/strategies/signals/flow_signals/order_book_imbalance.py compute_obi — real calls, CPython 3.12.10"
+}

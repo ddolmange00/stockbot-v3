@@ -1,4 +1,4 @@
-//! Golden: the book's end-of-second rows in the lake (`quotes.v1`,
+//! Golden: the book's end-of-second rows in the lake (`quotes.v2`,
 //! `stock_stream::quotes`).
 //!
 //! Books enter through `Pipeline::on_frame` exactly as the collector hands
@@ -19,7 +19,7 @@
 //!   earlier, and a book for a closed second is late: counted, never written;
 //! * a restart between seconds writes the bytes an uninterrupted run writes,
 //!   and a restart inside a second appends a revision instead of overwriting;
-//! * a row that breaks the `quotes.v1` contract is refused, not written;
+//! * a row that breaks the `quotes.v2` contract is refused, not written;
 //! * without `persist_quotes` nothing is held.
 
 mod common;
@@ -33,7 +33,7 @@ use stock_stream::StreamError;
 use stock_stream::config::SessionSpec;
 use stock_stream::pipeline::{DEFAULT_QUOTE_SLA_NS, FrameOutcome, Pipeline, PipelineConfig};
 use stock_stream::quotes::{
-    QUOTES_V1, QuoteCommitUnit, QuoteRow, QuoteWriter, quotes_partition, read_committed_quotes,
+    QUOTES_V2, QuoteCommitUnit, QuoteRow, QuoteWriter, quotes_partition, read_committed_quotes,
 };
 
 use common::{TempRoot, provider_fixture_lines};
@@ -267,6 +267,9 @@ fn normal_row(second: i64, bid: (i64, i64), ask: (i64, i64), received_ns: i64) -
         ingested_at_ns: received_ns,
         source_id: "kis-ws".to_string(),
         revision: 0,
+        // A one-level book: the other four levels are the venue's zero padding.
+        bid_depth: Some(bid.1),
+        ask_depth: Some(ask.1),
     }
 }
 
@@ -307,7 +310,7 @@ fn a_row_is_the_last_book_of_its_second() {
     assert_eq!(units.len(), 1);
     assert_eq!(units[0].partition, partition("005930"));
     let manifests = commit(&mut writer, &units);
-    assert_eq!(manifests[0].schema_version(), QUOTES_V1);
+    assert_eq!(manifests[0].schema_version(), QUOTES_V2);
     assert_eq!(
         manifests[0].source_revisions(),
         [
@@ -726,6 +729,113 @@ fn a_us_level_one_book_is_a_quotes_row_at_its_own_scale() {
             ingested_at_ns: received,
             source_id: "kis-ws".to_string(),
             revision: 0,
+            // A level-one book publishes no depth.
+            bid_depth: None,
+            ask_depth: None,
         }]
     );
+}
+
+/// `quotes.v2`: a ten-level book's row carries the sums of its first five
+/// levels per side — the sixth level on is not summed — and the order-book
+/// imbalance of the row is the legacy `compute_obi` of those five levels.
+#[test]
+fn a_deep_book_row_carries_its_top_five_depth() {
+    use stock_data::order_book::{ObiParams, compute_obi, obi_from_depth};
+
+    let root = TempRoot::new("quotes-depth");
+    let mut pipeline = pipeline();
+    let mut writer = QuoteWriter::new(root.path(), "golden-quotes");
+    let bids: Vec<(i64, i64)> = (0..10).map(|i| (70_000 - 10 * i, 100 + 10 * i)).collect();
+    let asks: Vec<(i64, i64)> = (0..10).map(|i| (70_010 + 10 * i, 50 + i)).collect();
+    feed(
+        &mut pipeline,
+        &book_line("005930", &hhmmss(20), &bids, &asks),
+        at(20) + 10 * MS,
+    );
+    let units = pipeline.take_ready_quotes(at(22), true).expect("take");
+    commit(&mut writer, &units);
+    let rows = committed(root.path(), "005930");
+    assert_eq!(rows.len(), 1);
+    let (bid, ask) = (rows[0].bid_depth, rows[0].ask_depth);
+    assert_eq!(bid, Some(100 + 110 + 120 + 130 + 140));
+    assert_eq!(ask, Some(50 + 51 + 52 + 53 + 54));
+    let sizes = |side: &[(i64, i64)]| side.iter().map(|l| l.1 as f64).collect::<Vec<_>>();
+    let params = ObiParams::default();
+    assert_eq!(
+        obi_from_depth(bid.unwrap() as f64, ask.unwrap() as f64, params),
+        compute_obi(&sizes(&bids), &sizes(&asks), params)
+    );
+}
+
+/// A partition committed under `quotes.v1` reads with `None` depths, and the
+/// next commit rewrites the whole partition as `quotes.v2` — the old rows keep
+/// `NULL` depths, the new ones carry theirs.
+#[test]
+fn a_quotes_v1_partition_is_read_and_rewritten_as_v2() {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array};
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    use stock_lake::schema::quotes_schema_v1;
+    use stock_stream::quotes::{QUOTES_COMMIT_KEY, QUOTES_DATASET, QUOTES_V1};
+
+    let root = TempRoot::new("quotes-v1-upgrade");
+    let old = normal_row(5, (69_990, 10), (70_010, 20), at(5) + MS);
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec![old.instrument_id.clone()])),
+        Arc::new(StringArray::from(vec![old.market.clone()])),
+        Arc::new(StringArray::from(vec![old.venue.clone()])),
+        Arc::new(Int64Array::from(vec![old.ts_ns])),
+        Arc::new(Int64Array::from(vec![old.occurred_at_ns])),
+        Arc::new(Int64Array::from(vec![old.bid_price])),
+        Arc::new(Int64Array::from(vec![old.bid_size])),
+        Arc::new(Int64Array::from(vec![old.ask_price])),
+        Arc::new(Int64Array::from(vec![old.ask_size])),
+        Arc::new(UInt8Array::from(vec![old.price_scale])),
+        Arc::new(StringArray::from(vec![old.quality.code()])),
+        Arc::new(Int64Array::from(vec![old.pit_available_at_ns])),
+        Arc::new(Int64Array::from(vec![old.ingested_at_ns])),
+        Arc::new(StringArray::from(vec![old.source_id.clone()])),
+        Arc::new(UInt32Array::from(vec![old.revision])),
+    ];
+    let batch = RecordBatch::try_new(Arc::new(quotes_schema_v1()), columns).unwrap();
+    let revisions = vec!["id-scheme:raw".to_string()];
+    commit_partition(&CommitRequest {
+        root: root.path(),
+        dataset: QUOTES_DATASET,
+        partition: &partition("005930"),
+        batches: &[batch],
+        schema_version: QUOTES_V1,
+        key_columns: &QUOTES_COMMIT_KEY,
+        expected_prev: 0,
+        writer_id: "golden-v1",
+        source_revisions: &revisions,
+        heartbeat_rows: None,
+    })
+    .expect("a v1 generation commits");
+    let v1 = committed(root.path(), "005930");
+    assert_eq!(
+        v1,
+        vec![QuoteRow {
+            bid_depth: None,
+            ask_depth: None,
+            ..old.clone()
+        }]
+    );
+
+    let mut pipeline = pipeline();
+    let mut writer = QuoteWriter::new(root.path(), "golden-quotes");
+    feed(
+        &mut pipeline,
+        &book("005930", 30, (70_000, 7), (70_010, 9)),
+        at(30) + MS,
+    );
+    let units = pipeline.take_ready_quotes(at(32), true).unwrap();
+    let manifests = commit(&mut writer, &units);
+    assert_eq!(manifests.last().unwrap().schema_version(), QUOTES_V2);
+    let rows = committed(root.path(), "005930");
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].bid_depth, rows[0].ask_depth), (None, None));
+    assert_eq!((rows[1].bid_depth, rows[1].ask_depth), (Some(7), Some(9)));
 }

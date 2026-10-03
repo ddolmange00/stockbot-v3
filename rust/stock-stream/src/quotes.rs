@@ -1,4 +1,4 @@
-//! End-of-second books in the lake — the `quotes` dataset (`quotes.v1`).
+//! End-of-second books in the lake — the `quotes` dataset (`quotes.v2`).
 //!
 //! ```text
 //!  H0STASP0 ─▶ quote::normalize ─┬─▶ latest book (memory, Pipeline::latest_quote)
@@ -23,7 +23,14 @@
 //! # One row per instrument per second with a book
 //!
 //! The row of second `S` is the top of the **last** book received whose own
-//! event time falls in `S` — the book at the end of that second. A second in
+//! event time falls in `S` — the book at the end of that second — and, since
+//! `quotes.v2` (STR-25 (C), 2026-10-03), the sums of the resting sizes of its
+//! first [`DEPTH_SUM_LEVELS`] levels on each side (`bid_depth`/`ask_depth`, a
+//! padded slot counting 0): the order-book imbalance of that book is
+//! `stock_data::order_book::obi_from_depth` of the two. A book that does not
+//! publish that many levels (a US level-one book) has `NULL` depths, never 0.
+//! A `quotes.v1` generation reads with `NULL` depths and is rewritten as
+//! `quotes.v2` by the next commit to its partition. A second in
 //! which the instrument's book was not published writes nothing: KIS publishes
 //! a book when it changes, and restating it every second would assert
 //! observations nobody made. A quiet book therefore ages in the reader's hands
@@ -103,10 +110,10 @@ use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{Verify, read_manifest_at, read_partition};
-use stock_lake::schema::quotes_schema_v1;
+use stock_lake::schema::quotes_schema_v2;
 // Re-exported: a consumer of a committed generation has to be able to name the
 // version it read without depending on the lake crate itself.
-pub use stock_lake::schema::QUOTES_V1;
+pub use stock_lake::schema::{QUOTES_V1, QUOTES_V2};
 use stock_provider::kis::frame::{OVERSEAS_QUOTE_TR_ID, QUOTE_TR_ID};
 use stock_provider::quote::{CanonicalQuote, Level, QuoteQualityKind};
 
@@ -123,6 +130,11 @@ pub const QUOTES_DATASET: &str = "quotes";
 pub const QUOTES_COMMIT_KEY: [&str; 3] = ["instrument_id", "ts_ns", "revision"];
 
 const SECOND_NS: i64 = 1_000_000_000;
+
+/// Levels per side summed into `bid_depth`/`ask_depth`: the order-book
+/// imbalance's default `K` (`stock_data::order_book::DEFAULT_LEVELS`, the
+/// legacy `ObiParams.levels`).
+pub const DEPTH_SUM_LEVELS: usize = stock_data::order_book::DEFAULT_LEVELS as usize;
 
 /// The partition of `instrument_id`'s book on `market` for the trading date
 /// `date_iso`, below the `quotes` dataset: the bars' `S1` partition of that
@@ -141,7 +153,7 @@ pub fn quotes_partition(
     Ok(layout::from_domain_partition(BARS_DATASET, &domain)?)
 }
 
-/// One committed book row, in the exact column order of `quotes.v1`.
+/// One committed book row, in the exact column order of `quotes.v2`.
 ///
 /// A row type rather than an Arrow batch for the reason [`crate::pipeline::BarRow`]
 /// is one: the writer merges committed rows with the session's, and a keyed map
@@ -179,13 +191,21 @@ pub struct QuoteRow {
     pub source_id: String,
     /// `0` on first close, `+1` per correction appended over a published row.
     pub revision: u32,
+    /// Sum of the first [`DEPTH_SUM_LEVELS`] bid sizes (integer counts);
+    /// `None` when the book does not publish that many levels, or the row was
+    /// read from a `quotes.v1` generation.
+    #[serde(default)]
+    pub bid_depth: Option<i64>,
+    /// The ask side's sum, under the same rule.
+    #[serde(default)]
+    pub ask_depth: Option<i64>,
 }
 
 impl QuoteRow {
     /// The top of one normalized book as a row of `instrument_id` on
     /// `market`, closing the book's own event second.
     ///
-    /// A resting size must be an integer count: `quotes.v1` has no size-scale
+    /// A resting size must be an integer count: `quotes.v2` has no size-scale
     /// column, so a fractional size is refused rather than written at the
     /// wrong magnitude.
     pub fn from_quote(
@@ -215,6 +235,7 @@ impl QuoteRow {
         };
         let (bid_price, bid_size, bid_scale) = side(quote.bid(), "bid")?;
         let (ask_price, ask_size, ask_scale) = side(quote.ask(), "ask")?;
+        let (bid_depth, ask_depth) = depth_sums(instrument_id, quote.depth())?;
         let pit = quote.pit();
         let occurred_at_ns = pit.occurred_at_ns();
         let row = QuoteRow {
@@ -234,6 +255,8 @@ impl QuoteRow {
             ingested_at_ns: pit.ingested_at_ns(),
             source_id: SOURCE_ID.to_string(),
             revision: 0,
+            bid_depth,
+            ask_depth,
         };
         row.check()?;
         Ok(row)
@@ -244,14 +267,15 @@ impl QuoteRow {
         (self.instrument_id.clone(), self.ts_ns, self.revision)
     }
 
-    /// The `quotes.v1` row contract — what a reader may rely on.
+    /// The `quotes.v2` row contract — what a reader may rely on.
     ///
     /// Named identity; `ts_ns` a whole second holding `occurred_at_ns`; the
     /// PIT order `occurred <= available <= ingested`; each side present in both
     /// its columns or absent in both, with a positive price and size;
     /// `price_scale` present exactly when a side is; and a condition the sides
     /// can have (`NORMAL`/`STALE` = `bid < ask`, `LOCKED` = equal, `CROSSED` =
-    /// `bid > ask`, `ONE_SIDED` = one side, `EMPTY` = none). Checked when a row
+    /// `bid > ask`, `ONE_SIDED` = one side, `EMPTY` = none); the two depth sums
+    /// present together or absent together, never negative. Checked when a row
     /// is built, encoded and decoded, so no path writes or reads one that
     /// breaks it.
     pub fn check(&self) -> Result<(), StreamError> {
@@ -315,6 +339,15 @@ impl QuoteRow {
                 ));
             }
         }
+        match (self.bid_depth, self.ask_depth) {
+            (None, None) => {}
+            (Some(bid), Some(ask)) if bid >= 0 && ask >= 0 => {}
+            (bid, ask) => {
+                return refuse(format!(
+                    "depth sums {bid:?} / {ask:?} are present together and non-negative"
+                ));
+            }
+        }
         let consistent = match (self.quality, bid, ask) {
             (QuoteQualityKind::Normal | QuoteQualityKind::Stale, Some(bid), Some(ask)) => bid < ask,
             (QuoteQualityKind::Locked, Some(bid), Some(ask)) => bid == ask,
@@ -338,8 +371,10 @@ impl QuoteRow {
     /// Everything except the two delivery clocks: a restart legitimately
     /// receives the same book at a different instant, and that must not look
     /// like a contradiction — the merge keeps the committed row, so the first
-    /// receipt stands. Destructured so that a column added later fails to
-    /// compile here instead of silently dropping out of the comparison.
+    /// receipt stands. The depth sums are compared where both rows carry them:
+    /// a `quotes.v1` row did not record them, which is not another book.
+    /// Destructured so that a column added later fails to compile here instead
+    /// of silently dropping out of the comparison.
     pub fn same_book(&self, other: &QuoteRow) -> bool {
         let Self {
             instrument_id,
@@ -357,7 +392,10 @@ impl QuoteRow {
             ingested_at_ns: _,
             source_id,
             revision,
+            bid_depth,
+            ask_depth,
         } = self;
+        let depth = |a: &Option<i64>, b: &Option<i64>| a.is_none() || b.is_none() || a == b;
         instrument_id == &other.instrument_id
             && market == &other.market
             && venue == &other.venue
@@ -371,6 +409,8 @@ impl QuoteRow {
             && quality == &other.quality
             && source_id == &other.source_id
             && revision == &other.revision
+            && depth(bid_depth, &other.bid_depth)
+            && depth(ask_depth, &other.ask_depth)
     }
 }
 
@@ -531,7 +571,41 @@ pub(crate) fn quote_commit_units(
         .collect())
 }
 
-/// Builds the `quotes.v1` record batch of `rows`, checking each against the
+/// The sums of the first [`DEPTH_SUM_LEVELS`] resting sizes of each side of a
+/// normalized ladder (best first, a padded slot `None` = 0); `(None, None)`
+/// when the book publishes fewer levels. A fractional size is refused, as for
+/// the top of book.
+fn depth_sums(
+    instrument_id: &str,
+    depth: &[(Option<Level>, Option<Level>)],
+) -> Result<(Option<i64>, Option<i64>), StreamError> {
+    if depth.len() < DEPTH_SUM_LEVELS {
+        return Ok((None, None));
+    }
+    let mut sums = [0_i64; 2];
+    for (bid, ask) in &depth[..DEPTH_SUM_LEVELS] {
+        for (slot, level) in [(0, bid), (1, ask)] {
+            let Some(level) = level else { continue };
+            if level.size().scale() != 0 {
+                return Err(StreamError::QuoteRow {
+                    reason: format!(
+                        "{instrument_id} depth size is at scale {}; a resting size is an \
+                         integer count",
+                        level.size().scale()
+                    ),
+                });
+            }
+            sums[slot] = sums[slot].checked_add(level.size().raw()).ok_or_else(|| {
+                StreamError::QuoteRow {
+                    reason: format!("{instrument_id} depth sum overflows"),
+                }
+            })?;
+        }
+    }
+    Ok((Some(sums[0]), Some(sums[1])))
+}
+
+/// Builds the `quotes.v2` record batch of `rows`, checking each against the
 /// row contract first.
 fn rows_to_batch<'a>(
     rows: impl ExactSizeIterator<Item = &'a QuoteRow>,
@@ -552,6 +626,8 @@ fn rows_to_batch<'a>(
     let mut ingested = Vec::with_capacity(count);
     let mut source = Vec::with_capacity(count);
     let mut revision = Vec::with_capacity(count);
+    let mut bid_depth = Vec::with_capacity(count);
+    let mut ask_depth = Vec::with_capacity(count);
     for row in rows {
         row.check()?;
         instrument.push(row.instrument_id.clone());
@@ -569,6 +645,8 @@ fn rows_to_batch<'a>(
         ingested.push(row.ingested_at_ns);
         source.push(row.source_id.clone());
         revision.push(row.revision);
+        bid_depth.push(row.bid_depth);
+        ask_depth.push(row.ask_depth);
     }
     let columns: Vec<ArrayRef> = vec![
         Arc::new(StringArray::from(instrument)),
@@ -586,8 +664,10 @@ fn rows_to_batch<'a>(
         Arc::new(Int64Array::from(ingested)),
         Arc::new(StringArray::from(source)),
         Arc::new(UInt32Array::from(revision)),
+        Arc::new(Int64Array::from(bid_depth)),
+        Arc::new(Int64Array::from(ask_depth)),
     ];
-    Ok(RecordBatch::try_new(Arc::new(quotes_schema_v1()), columns)?)
+    Ok(RecordBatch::try_new(Arc::new(quotes_schema_v2()), columns)?)
 }
 
 /// Decodes a committed batch back into rows, each checked against the row
@@ -624,6 +704,21 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<QuoteRow>, StreamError> {
     let ingested = column::<Int64Array>(batch, "ingested_at_ns", "Int64")?;
     let source = column::<StringArray>(batch, "source_id", "Utf8")?;
     let revision = column::<UInt32Array>(batch, "revision", "UInt32")?;
+    // `quotes.v1` has no depth columns: its rows read with `None` depths.
+    let depth_column = |name: &str| -> Result<Option<&Int64Array>, StreamError> {
+        match batch.column_by_name(name) {
+            None => Ok(None),
+            Some(column) => column
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .map(Some)
+                .ok_or_else(|| StreamError::QuoteRow {
+                    reason: format!("committed batch column {name:?} is not Int64"),
+                }),
+        }
+    };
+    let bid_depth = depth_column("bid_depth")?;
+    let ask_depth = depth_column("ask_depth")?;
 
     let mut rows = Vec::with_capacity(batch.num_rows());
     for index in 0..batch.num_rows() {
@@ -646,6 +741,8 @@ fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<QuoteRow>, StreamError> {
             ingested_at_ns: ingested.value(index),
             source_id: source.value(index).to_string(),
             revision: revision.value(index),
+            bid_depth: bid_depth.and_then(|column| nullable(column, index)),
+            ask_depth: ask_depth.and_then(|column| nullable(column, index)),
         };
         row.check()?;
         rows.push(row);
@@ -674,7 +771,8 @@ pub struct CommittedQuotes {
 ///
 /// `Ok(None)` means nothing is committed there (no `CURRENT`) — a different
 /// answer from an error and from an empty generation. A generation written
-/// under any version but [`QUOTES_V1`] is refused, and every row is checked
+/// under any version but [`QUOTES_V1`] or [`QUOTES_V2`] is refused (a v1
+/// generation reads with `None` depths), and every row is checked
 /// against the row contract ([`QuoteRow::check`]). Files that did not verify
 /// are reported in `quarantined`, not hidden; whether a partial generation can
 /// be used is the caller's call.
@@ -688,10 +786,11 @@ pub fn read_committed_quotes(
     }
     let outcome = read_partition(root, QUOTES_DATASET, partition, Verify::Sha256)?;
     let manifest = read_manifest_at(root, QUOTES_DATASET, partition, outcome.generation)?;
-    if manifest.schema_version() != QUOTES_V1 {
+    if ![QUOTES_V1, QUOTES_V2].contains(&manifest.schema_version()) {
         return Err(StreamError::QuoteRow {
             reason: format!(
-                "partition {partition} generation {} is {}; this decoder reads {QUOTES_V1}",
+                "partition {partition} generation {} is {}; this decoder reads {QUOTES_V1} \
+                 and {QUOTES_V2}",
                 outcome.generation,
                 manifest.schema_version()
             ),
@@ -843,7 +942,7 @@ impl QuoteWriter {
             dataset: QUOTES_DATASET,
             partition: &unit.partition,
             batches: &batches,
-            schema_version: QUOTES_V1,
+            schema_version: QUOTES_V2,
             key_columns: &QUOTES_COMMIT_KEY,
             expected_prev: state.generation,
             writer_id: &self.writer_id,

@@ -3137,6 +3137,8 @@ fn book_row(second: i64, bid: (i64, i64), ask: (i64, i64)) -> QuoteRow {
         ingested_at_ns: sec(second) + 200_000_000,
         source_id: SOURCE_ID.to_string(),
         revision: 0,
+        bid_depth: None,
+        ask_depth: None,
     }
 }
 
