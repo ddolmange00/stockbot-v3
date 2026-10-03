@@ -97,19 +97,16 @@ pub fn entry_gate(
     if !applies(market) {
         return DisclosureGate::NotApplicable;
     }
-    let Some(book) = book.filter(|book| book.dir().is_some()) else {
-        return DisclosureGate::Unknown {
-            reason: "no acc_inputs.v1 directory is named — the disclosure list is not read"
-                .to_owned(),
-        };
-    };
-    let Some(snapshot) = book.admissible(market, at_ns) else {
-        return DisclosureGate::Unknown {
-            reason: format!(
+    let Some(snapshot) = book.and_then(|book| book.admissible(market, at_ns)) else {
+        let reason = if book.and_then(AccInputBook::dir).is_none() {
+            "no acc_inputs.v1 directory is named — the disclosure list is not read".to_owned()
+        } else {
+            format!(
                 "no {} acc_inputs.v1 snapshot is admissible at {at_ns}",
                 market.code()
-            ),
+            )
         };
+        return DisclosureGate::Unknown { reason };
     };
     let Some(day) = decision_day(calendar, market, at_ns) else {
         return DisclosureGate::Unknown {

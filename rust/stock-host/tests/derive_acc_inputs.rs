@@ -695,10 +695,11 @@ fn the_reader_refuses_what_a_file_is_not() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// A derivation of the grade needs a snapshot directory, and one that does
-/// not derive it must not name one.
+/// A derivation of the grade needs a snapshot directory. One that does not
+/// derive it may still name one: the runner's A11 entry gate and §7-1 ⑤ exit
+/// read the DART list from it whatever is derived (`composition/disclosure.rs`).
 #[test]
-fn the_grade_and_its_directory_are_declared_together() {
+fn the_grade_needs_its_directory_and_the_disclosure_gate_may_name_one_alone() {
     let world = World::new();
     let derivation = || Derivation::new(&world.truth, &world.bars, 0).expect("a derivation");
     assert!(derivation().with_acc_inputs(None).is_err());
@@ -706,8 +707,12 @@ fn the_grade_and_its_directory_are_declared_together() {
     let bars = BarStore::from_capabilities(&builtin())
         .with_calendar(no_grade.calendar_handle(MarketId::Kr))
         .expect("the store");
-    let plain = Derivation::new(&no_grade, &bars, 0).expect("a derivation");
-    assert!(plain.with_acc_inputs(Some(PathBuf::from("x"))).is_err());
+    let plain = || Derivation::new(&no_grade, &bars, 0).expect("a derivation");
+    let named = plain()
+        .with_acc_inputs(Some(PathBuf::from("x")))
+        .expect("the disclosure gate's directory alone");
+    assert_eq!(named.acc_inputs().dir(), Some(Path::new("x")));
+    assert!(plain().with_acc_inputs(None).is_ok());
 }
 
 // ── ④ from bars, the thesis, the tranche schedule (대표님 확정 2026-09-27) ──
