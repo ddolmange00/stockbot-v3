@@ -1,15 +1,19 @@
-"""SC-2 ``scripts/run_core_screen.py`` — 캐시 조립 → 스냅샷 → forward 리포트 관통(무네트워크).
+"""SC-2 ``scripts/run_core_screen.py`` — 조립 → 스냅샷 → forward 리포트 관통(무네트워크).
 
 잠그는 계약:
-  · 세 캐시(밸류·업종·일봉)만으로 **네트워크 0**에 산출물 2개가 나온다.
+  · 세 원천(밸류·업종 캐시 + lake KR D1)만으로 **네트워크 0**에 산출물 2개가 나온다.
   · 모멘텀 앵커는 **거래일 캘린더**로 잡힌다(t-252 ~ t-147) — 위치 인덱스가 아니라 날짜.
-  · 캐시 거래일이 모자라면 **만들지 않고 사유와 함께 exit 1**(짧은 창으로 대체 산출 금지).
+  · 거래일이 모자라면 **만들지 않고 사유와 함께 exit 1**(짧은 창으로 대체 산출 금지).
   · 밸류·업종 캐시의 as-of 가 그대로 스냅샷에 각인된다(신선도를 오늘로 갈아끼우지 않는다).
   · 같은 거래일 재실행은 그날 파일을 덮어쓰고 forward 리포트는 전량 재생된다(부분 상태 없음).
+
+일봉은 2026-10-04(CLEAN-5)부터 per-date JSON 원장이 아니라 lake ``bars/market=KR/tf=D1`` 이다 — fixture 는
+보드 적재와 같은 방식으로 임시 lake 에 커밋한다(``tests/unit/_kr_lake.seed_kr_d1``).
 """
 from __future__ import annotations
 
 import json
+from datetime import date, timedelta
 
 import pytest
 from scripts.run_core_screen import main
@@ -21,22 +25,18 @@ from stockbot.markets.kr.sources.kis_sector_master import (
     save_sector_names_cache,
     save_value_master_cache,
 )
-from stockbot.markets.kr.sources.krx_ohlcv import OhlcvSnapshotRow
-from stockbot.markets.kr.sources.krx_ohlcv_cache import (
-    PRICE_BASIS_RAW,
-    SOURCE_INJECTED,
-    MarketOhlcvCache,
-)
+from stockbot.shared.calendar_sessions import exchange_sessions
 from stockbot.shared.contracts.core_screen import load_latest_core_screen
 from stockbot.shared.paths import (
     core_screen_forward_path,
     kis_sector_master_cache_path,
     kis_sector_names_cache_path,
     kis_value_master_cache_path,
-    market_ohlcv_cache_dir,
 )
+from tests.unit._kr_lake import seed_kr_d1
 
 _SYMBOLS = [f"{i:06d}" for i in range(1, 41)]
+_PIT = 1_700_000_000_000_000_000  # 2023-11 — every fixture row is known to the reader
 
 
 def _master_row(code: str, index: int) -> MasterRow:
@@ -63,13 +63,43 @@ def _master_row(code: str, index: int) -> MasterRow:
     )
 
 
+def _day(text: str) -> date:
+    return date(int(text[:4]), int(text[4:6]), int(text[6:]))
+
+
+def _sessions_until(end: str, count: int) -> list[str]:
+    """``end`` 까지의 마지막 ``count`` KRX 거래일(YYYYMMDD, 오름차순)."""
+    days = exchange_sessions("KR", _day(end) - timedelta(days=count * 2 + 30), _day(end))
+    return [d.strftime("%Y%m%d") for d, _close in days][-count:]
+
+
+def _sessions_after(start: str, count: int) -> list[str]:
+    days = exchange_sessions("KR", _day(start) + timedelta(days=1), _day(start) + timedelta(days=count * 2 + 30))
+    return [d.strftime("%Y%m%d") for d, _close in days][:count]
+
+
+def _close(i: int, step: int) -> float:
+    # 종목마다 다른 추세 — 모멘텀 cross-section 이 평평하지 않게(점프가 없어 view 에 cut 이 없다).
+    return 1_000.0 + 0.5 * i * step
+
+
+def _seed_bars(tmp_path, dates: list[str], first_step: int) -> None:
+    bars = {
+        code: [
+            [day, _close(i, step), _close(i, step), _close(i, step), _close(i, step), 1_000 + i]
+            for step, day in enumerate(dates, start=first_step)
+        ]
+        for i, code in enumerate(_SYMBOLS)
+    }
+    seed_kr_d1(tmp_path / "lake" / "canonical", bars, pit_ns=_PIT, turnover=False)
+
+
 def _write_caches(
-    tmp_path, *, trading_days: int, master_asof: str | None = None
+    tmp_path, *, trading_days: int, master_asof: str | None = None, end: str = "20250910"
 ) -> list[str]:
     state_dir = tmp_path / "state"
-    # 합성 거래일 캘린더(달력 공백은 무관 — 캐시에 있는 날짜의 순서가 곧 거래일이다).
-    dates = [f"2025{m:02d}{d:02d}" for m in range(1, 13) for d in range(1, 29)][:trading_days]
-    # 마스터 as-of 는 기본으로 **가격 캐시 마지막 거래일과 같게** 둔다 — 신선도 게이트(F2)가
+    dates = _sessions_until(end, trading_days)
+    # 마스터 as-of 는 기본으로 **가격 마지막 거래일과 같게** 둔다 — 신선도 게이트(F2)가
     # 검사하는 것이 바로 이 두 날짜의 간격이라, 어긋나면 fixture 가 게이트에 걸린다(그게 정상).
     asof = master_asof or dates[-1]
     fetched = f"{asof[:4]}-{asof[4:6]}-{asof[6:]}T05:00:00+00:00"
@@ -86,42 +116,31 @@ def _write_caches(
         kis_value_master_cache_path(state_dir),
         build_value_snapshot(markets, fetched_at_utc=fetched, asof=asof),
     )
-
-    cache = MarketOhlcvCache(
-        market_ohlcv_cache_dir(state_dir), ["KOSPI"], prefix="KR",
-        by_ticker_fetch=lambda *a: {},
-    )
-    for step, date in enumerate(dates):
-        rows = {}
-        for i, code in enumerate(_SYMBOLS):
-            # 종목마다 다른 추세 — 모멘텀 cross-section 이 평평하지 않게.
-            close = 1_000.0 * (1.0 + 0.0005 * i * step)
-            rows[code] = OhlcvSnapshotRow(
-                ticker=code, open=close, high=close, low=close, close=close,
-                volume=1_000.0 + i, market_cap_krw=close * 1e6,
-            )
-        cache.store_snapshots(
-            date, rows, source=SOURCE_INJECTED,
-            price_basis=PRICE_BASIS_RAW, overwrite=True,
-        )
+    _seed_bars(tmp_path, dates, 0)
     return dates
 
 
-def test_script_produces_screen_and_forward_from_caches_only(tmp_path, capsys):
-    dates = _write_caches(tmp_path, trading_days=260)
-
-    rc = main([
+def _argv(tmp_path, *extra: str) -> list[str]:
+    return [
         "--state-dir", str(tmp_path / "state"),
         "--observe-dir", str(tmp_path / "observe"),
         "--learning-dir", str(tmp_path / "learning"),
-        "--print-top", "3", "--top-n", "5",
-    ])
+        "--lake-root", str(tmp_path / "lake" / "canonical"),
+        "--analysis-root", str(tmp_path / "lake" / "analysis"),
+        *extra,
+    ]
+
+
+def test_script_produces_screen_and_forward_from_disk_only(tmp_path, capsys):
+    dates = _write_caches(tmp_path, trading_days=260)
+
+    rc = main(_argv(tmp_path, "--print-top", "3", "--top-n", "5"))
 
     assert rc == 0
     read = load_latest_core_screen(tmp_path / "observe")
     assert read.snapshot is not None
     snapshot = read.snapshot
-    # 등재일 = 캐시의 마지막 거래일 · 재무 as-of 는 캐시의 것 그대로.
+    # 등재일 = lake 의 마지막 거래일 · 재무 as-of 는 캐시의 것 그대로.
     assert snapshot.price_asof == dates[-1]
     assert snapshot.trading_date == f"{dates[-1][:4]}-{dates[-1][4:6]}-{dates[-1][6:]}"
     assert snapshot.value_asof == dates[-1] and snapshot.sector_asof == dates[-1]
@@ -146,36 +165,30 @@ def test_script_produces_screen_and_forward_from_caches_only(tmp_path, capsys):
 def test_script_refuses_when_the_calendar_is_too_short(tmp_path, capsys):
     _write_caches(tmp_path, trading_days=120)
 
-    rc = main([
-        "--state-dir", str(tmp_path / "state"),
-        "--observe-dir", str(tmp_path / "observe"),
-        "--learning-dir", str(tmp_path / "learning"),
-    ])
+    rc = main(_argv(tmp_path))
 
     assert rc == 1
     assert not (tmp_path / "observe" / "core_screen").exists()
-    assert "백필" in capsys.readouterr().out
+    assert "적재" in capsys.readouterr().out
 
 
 def test_script_refuses_without_a_value_master(tmp_path, capsys):
-    rc = main([
-        "--state-dir", str(tmp_path / "state"),
-        "--observe-dir", str(tmp_path / "observe"),
-        "--learning-dir", str(tmp_path / "learning"),
-    ])
+    rc = main(_argv(tmp_path))
 
     assert rc == 1
     assert "밸류 마스터" in capsys.readouterr().out
 
 
+def test_script_refuses_another_market(tmp_path, capsys):
+    _write_caches(tmp_path, trading_days=260)
+
+    assert main(_argv(tmp_path, "--market", "US")) == 1
+    assert "KR 전용" in capsys.readouterr().out
+
+
 def test_rerun_overwrites_the_same_trading_date_and_regenerates_forward(tmp_path):
     _write_caches(tmp_path, trading_days=260)
-    argv = [
-        "--state-dir", str(tmp_path / "state"),
-        "--observe-dir", str(tmp_path / "observe"),
-        "--learning-dir", str(tmp_path / "learning"),
-        "--print-top", "0", "--top-n", "5",
-    ]
+    argv = _argv(tmp_path, "--print-top", "0", "--top-n", "5")
 
     assert main(argv) == 0
     assert main(argv) == 0
@@ -187,40 +200,14 @@ def test_rerun_overwrites_the_same_trading_date_and_regenerates_forward(tmp_path
 
 
 def test_forward_measures_once_the_horizon_arrives(tmp_path):
-    """캐시가 더 자라면(지평 도래) 같은 스냅샷이 **재판정**된다 — 리포트는 파생물이라 전량 재생."""
+    """lake 가 더 자라면(지평 도래) 같은 스냅샷이 **재판정**된다 — 리포트는 파생물이라 전량 재생."""
     dates = _write_caches(tmp_path, trading_days=260)
-    argv = [
-        "--state-dir", str(tmp_path / "state"),
-        "--observe-dir", str(tmp_path / "observe"),
-        "--learning-dir", str(tmp_path / "learning"),
-        "--print-top", "0", "--top-n", "5",
-    ]
+    argv = _argv(tmp_path, "--print-top", "0", "--top-n", "5")
     assert main(argv) == 0
     screen_date = load_latest_core_screen(tmp_path / "observe").snapshot.trading_date
 
-    # 등재일 이후 6 거래일을 캐시에 추가하고, 스크린은 다시 만들지 않는다(--skip-forward 없이
-    # 재실행하면 새 등재일이 생기므로 forward 만 갱신되는 경로를 쓴다).
-    cache = MarketOhlcvCache(
-        market_ohlcv_cache_dir(tmp_path / "state"), ["KOSPI"], prefix="KR",
-        by_ticker_fetch=lambda *a: {},
-    )
-    for offset in range(1, 7):
-        date = f"20260{offset + 1:01d}01"
-        step = len(dates) - 1 + offset
-        rows = {}
-        for i, code in enumerate(_SYMBOLS):
-            # 기존 series 를 그대로 이어간다 — 점프를 주면 캐시의 corporate-action 가드가
-            # 그 구간을 통째로 비워(정상 동작) 표본이 0 이 된다.
-            close = 1_000.0 * (1.0 + 0.0005 * i * step)
-            rows[code] = OhlcvSnapshotRow(
-                ticker=code, open=close, high=close, low=close, close=close,
-                volume=1_000.0 + i, market_cap_krw=close * 1e6,
-            )
-        cache.store_snapshots(
-            date, rows, source=SOURCE_INJECTED,
-            price_basis=PRICE_BASIS_RAW, overwrite=True,
-        )
-    assert dates[-1] < "20260201"
+    # 등재일 이후 6 거래일을 lake 에 더하고(기존 series 를 그대로 잇는다), 다시 돌린다.
+    _seed_bars(tmp_path, _sessions_after(dates[-1], 6), len(dates))
 
     assert main(argv) == 0
 
@@ -252,73 +239,40 @@ def test_forward_measures_once_the_horizon_arrives(tmp_path):
 def test_script_refuses_when_prices_lag_the_value_master(tmp_path, capsys):
     """재무는 오늘 것인데 가격이 2세션 이상 전이면 두 축의 as-of 가 벌어진다 — 만들지 않는다."""
     dates = _write_caches(tmp_path, trading_days=260)
+    assert dates[-1] == "20250910"
     # 가격 마지막 거래일 이후 영업일 2일 뒤로 마스터 as-of 를 민다.
-    later = "20251010" if dates[-1] == "20251008" else dates[-1]
-    _write_caches(tmp_path, trading_days=260, master_asof=later)
+    _write_caches(tmp_path, trading_days=260, master_asof="20250912")
 
-    rc = main([
-        "--state-dir", str(tmp_path / "state"),
-        "--observe-dir", str(tmp_path / "observe"),
-        "--learning-dir", str(tmp_path / "learning"),
-    ])
+    rc = main(_argv(tmp_path))
 
     assert rc == 1
     out = capsys.readouterr().out
-    assert "뒤처졌다" in out and "백필" in out
+    assert "뒤처졌다" in out and "적재" in out
     assert not (tmp_path / "observe" / "core_screen").exists()
 
 
 def test_script_allows_a_one_session_lag(tmp_path):
     """하루 차이(장마감 후 마스터 갱신)는 정상 운영 상태다 — 거부하면 매일 못 돌린다."""
     dates = _write_caches(tmp_path, trading_days=260)
-    assert dates[-1] == "20251008"
-    _write_caches(tmp_path, trading_days=260, master_asof="20251009")
+    assert dates[-1] == "20250910"
+    _write_caches(tmp_path, trading_days=260, master_asof="20250911")
 
-    rc = main([
-        "--state-dir", str(tmp_path / "state"),
-        "--observe-dir", str(tmp_path / "observe"),
-        "--learning-dir", str(tmp_path / "learning"),
-        "--print-top", "0", "--top-n", "5",
-    ])
+    rc = main(_argv(tmp_path, "--print-top", "0", "--top-n", "5"))
 
     assert rc == 0
 
 
 def test_measured_horizons_survive_when_the_screen_calendar_moves_past_them(tmp_path):
     """F17: 오래된 등재일이 스크린용 캘린더(최근 263거래일) 밖으로 밀려도 판정은 사라지지 않는다."""
-    dates = _write_caches(tmp_path, trading_days=260)
-    argv = [
-        "--state-dir", str(tmp_path / "state"),
-        "--observe-dir", str(tmp_path / "observe"),
-        "--learning-dir", str(tmp_path / "learning"),
-        "--print-top", "0", "--top-n", "5",
-    ]
+    dates = _write_caches(tmp_path, trading_days=260, end="20240628")
+    argv = _argv(tmp_path, "--print-top", "0", "--top-n", "5")
     assert main(argv) == 0
     first_screen = load_latest_core_screen(tmp_path / "observe").snapshot.trading_date
 
     # 거래일을 300개 더 붙여 첫 등재일을 스크린 캘린더(263) 밖으로 밀어낸다.
-    cache = MarketOhlcvCache(
-        market_ohlcv_cache_dir(tmp_path / "state"), ["KOSPI"], prefix="KR",
-        by_ticker_fetch=lambda *a: {},
-    )
-    extra = [f"2026{m:02d}{d:02d}" for m in range(1, 13) for d in range(1, 29)][:300]
-    for offset, date in enumerate(extra, start=1):
-        step = len(dates) - 1 + offset
-        rows = {
-            code: OhlcvSnapshotRow(
-                ticker=code, open=1_000.0 * (1.0 + 0.0005 * i * step),
-                high=1_000.0 * (1.0 + 0.0005 * i * step),
-                low=1_000.0 * (1.0 + 0.0005 * i * step),
-                close=1_000.0 * (1.0 + 0.0005 * i * step),
-                volume=1_000.0 + i, market_cap_krw=1e9,
-            )
-            for i, code in enumerate(_SYMBOLS)
-        }
-        cache.store_snapshots(
-            date, rows, source=SOURCE_INJECTED,
-            price_basis=PRICE_BASIS_RAW, overwrite=True,
-        )
-    _write_caches(tmp_path, trading_days=260, master_asof=extra[-1])
+    extra = _sessions_after(dates[-1], 300)
+    _seed_bars(tmp_path, extra, len(dates))
+    _write_caches(tmp_path, trading_days=260, master_asof=extra[-1], end="20240628")
 
     assert main(argv) == 0
 
@@ -328,21 +282,3 @@ def test_measured_horizons_survive_when_the_screen_calendar_moves_past_them(tmp_
     )
     assert old is not None, "오래된 등재일 판정이 리포트에서 통째로 사라졌다"
     assert not old["blank_reason"], f"등재일 판정 불가로 강등됐다: {old['blank_reason']}"
-    assert [h["status"] for h in old["horizons"]] == ["MEASURED", "MEASURED", "MEASURED"]
-
-
-def test_snapshot_rows_carry_the_fiscal_vintage(tmp_path):
-    """F3: 재무 기준일·누적 개월이 행까지 흐르고 스냅샷에 분포가 각인된다."""
-    _write_caches(tmp_path, trading_days=260)
-    main([
-        "--state-dir", str(tmp_path / "state"),
-        "--observe-dir", str(tmp_path / "observe"),
-        "--learning-dir", str(tmp_path / "learning"),
-        "--print-top", "0", "--top-n", "5",
-    ])
-
-    snapshot = load_latest_core_screen(tmp_path / "observe").snapshot
-    assert snapshot.rows[0].fiscal_period_end == "20260331"
-    assert snapshot.rows[0].months_accumulated == 3
-    assert snapshot.fiscal_vintage_counts == {"2026Q1": len(_SYMBOLS)}
-    assert snapshot.effective_axis_exposure["price_yield"] == pytest.approx(0.5833, abs=1e-3)

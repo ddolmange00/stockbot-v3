@@ -16,7 +16,7 @@ new-low counts ... are dropped"라고 정직하게 적어둔 자리가 바로 �
 (``ca_jump``)은 전부 호출자가 주입한다 — 이 커널은 달력도 corporate-action 임계도 소유하지 않는다.
 
 **조정기준(corporate action) 분업**: 인접 세션 점프 판정의 임계는 시장마다 근거가 다르다(KR = 제도
-가격제한 ±30% ``krx_ohlcv_cache._has_corporate_action_gap`` · US = |log return| ≥ 0.4
+가격제한폭(2015-06-15 전 ±15% · 이후 ±30%, Rust ``stock_data::breadth::kr_limit_jump``) · US = |log return| ≥ 0.4
 ``us_trade.strategy.us_core_screen.has_corporate_action_jump``). 그래서 임계를 여기로 복사하지 않고
 **판정 함수를 주입**받는다(``ca_jump``). 미주입이면 그 가드는 꺼진 채로 계산하고 그 사실을
 ``blank_reasons`` 에 남긴다 — 조용히 "가드가 있는 것처럼" 굴지 않는다.

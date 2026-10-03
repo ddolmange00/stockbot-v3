@@ -10,8 +10,9 @@ Data-sourcing decisions (deliberate, mirror ``build_sector_rs_provider``):
 - **adjusted prices** via ``krx_ohlcv.fetch_ohlcv_history`` (since DK-18 S8-b the default source is
   the local bar archive's adjusted ``bars`` 1d — no KRX login, no pykrx). by_ticker snapshots are
   UNADJUSTED — a 액면분할 (split) makes a 252-day momentum ratio catastrophically wrong. In live
-  scans ``build_rs_rating_provider`` injects ``MarketOhlcvCache.history_fetch`` instead, so this
-  default only fires when that cache is disabled.
+  scans ``build_rs_rating_provider`` injected the per-date ledger's ``history_fetch`` instead (retired
+  2026-10-04; the lake reader with the same seam is ``kr_lake_daily.KrLakeDailyBars``), so this
+  default only fires when no history is injected.
 - **bounded universe**: only the top-N most-liquid names by turnover (default 500) are fetched
   and ranked. RS is a CROSS-SECTION among the liquid pool the scanner actually trades — that's
   the correct benchmark, and it caps the per-symbol fetch count. Universe source =

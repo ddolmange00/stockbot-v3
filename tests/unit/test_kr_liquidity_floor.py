@@ -17,9 +17,10 @@ from pathlib import Path
 import pytest
 
 from stockbot.markets.kr.sources import krx_universe as universe
-from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache
-from stockbot.shared.paths import kr_liquidity_floor_path, market_ohlcv_cache_dir
+from stockbot.markets.kr.sources.kr_lake_daily import KrLakeDailyBars
+from stockbot.shared.paths import kr_liquidity_floor_path
 from stockbot.shared.utils.env_loader import Settings
+from tests.unit._kr_lake import seed_kr_d1, seed_reference
 
 _NOW = "2026-09-06T00:00:00+00:00"
 _BIG_CAP = 200_000_000_000.0  # 2000억 — 시총 게이트(1000억) 통과
@@ -35,19 +36,30 @@ def _isolated(tmp_path: Path, **extra: str) -> Settings:
     return Settings(values, "test")
 
 
-def _write_cache_day(cache_dir: Path, date: str, rows: dict[str, tuple[float, float]]) -> None:
-    """v2 envelope per-date 파일 1개(bars + official)."""
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "version": 2,
-        "source": "KRX_OPENAPI",
-        "price_basis": "raw",
-        "symbol_count": len(rows),
-        "turnover_source": "krx_official_acc_trdval",
-        "bars": {t: [100.0, 110.0, 90.0, 100.0, 1000.0] for t in rows},
-        "official": {t: [turnover, cap] for t, (turnover, cap) in rows.items()},
-    }
-    (cache_dir / f"KR_{date}.json").write_text(json.dumps(payload), encoding="utf-8")
+def _write_cache_day(state_dir: Path, date: str, rows: dict[str, tuple[float, float]]) -> None:
+    """한 세션: 봉 + 그 봉의 공식 체결대금(lake KR D1, ``turnover``) · 그날 KRX 공식 시총
+    (``instrument_reference`` ``krx_openapi_daily``) — ``state_dir`` 형제 lake 에 커밋한다. NaN = 없음."""
+    from stockbot.analysis import universe_inputs as ui
+
+    lake = state_dir.parent / "lake"
+    seed_kr_d1(
+        lake / "canonical",
+        {t: [[date, 100.0, 110.0, 90.0, 100.0, 1000, None if math.isnan(tv) else tv]]
+         for t, (tv, _cap) in rows.items()},
+        pit_ns=1_700_000_000_000_000_000,
+    )
+    refs = [
+        ui.reference_row(symbol=t, market="KR", as_of_date=date, source_id=ui.SRC_KRX_DAILY,
+                         values={"market_cap": cap}, ingested_at_ns=1_700_000_000_000_000_000)
+        for t, (_tv, cap) in rows.items() if not math.isnan(cap)
+    ]
+    if refs:
+        seed_reference(lake / "analysis", state_dir / "staging.sqlite", refs)
+
+
+def _reader(state_dir: Path) -> KrLakeDailyBars:
+    lake = state_dir.parent / "lake"
+    return KrLakeDailyBars(lake / "canonical", analysis_root=lake / "analysis")
 
 
 # ── ① 분위 산출 ────────────────────────────────────────────────────────────────────
@@ -128,26 +140,28 @@ def test_eligible_turnovers_drops_missing_cells_and_sub_cap_names():
 
 
 def test_collect_samples_skips_official_less_days_and_counts_them(tmp_path: Path):
-    cache_dir = market_ohlcv_cache_dir(tmp_path)
+    state = tmp_path / "state"
     rows = {f"{i:06d}": (4.0e9 + i, _BIG_CAP) for i in range(600)}
-    _write_cache_day(cache_dir, "20260901", rows)
-    # 공식 거래대금이 없는 세션(구 v1 잔존·스윕 날짜) — 근사로 대체하지 않고 건너뛴다.
-    _write_cache_day(cache_dir, "20260902", {t: (math.nan, cap) for t, (_tv, cap) in rows.items()})
-    # 부분 결손(횡단면 < 500) — 하한을 그 조각으로 산출하면 오염이다.
-    _write_cache_day(cache_dir, "20260903", dict(list(rows.items())[:10]))
-    cache = MarketOhlcvCache(cache_dir, ("KR",), prefix="KR")
+    _write_cache_day(state, "20260901", rows)
+    # 공식 거래대금이 없는 세션 — 근사로 대체하지 않고 건너뛴다(센다).
+    _write_cache_day(state, "20260902", {t: (math.nan, cap) for t, (_tv, cap) in rows.items()})
+    # 부분 결손(10 종목) — lake 판독기에게는 보드 단면이 아니라(행 수 < 기준의 절반) 세션 축에 아예
+    # 오르지 않는다. JSON 원장 시절에는 세션으로 읽힌 뒤 횡단면 < 500 으로 건너뛰어졌다.
+    _write_cache_day(state, "20260903", dict(list(rows.items())[:10]))
 
-    samples, skipped = universe.collect_liquidity_samples(cache, lookback_days=20)
+    samples, skipped = universe.collect_liquidity_samples(_reader(state), lookback_days=20)
     assert [d for d, _ in samples] == ["20260901"]
-    assert skipped == 2
+    assert skipped == 1
 
 
 def test_official_cross_section_reads_nan_for_absent_cells(tmp_path: Path):
-    cache_dir = market_ohlcv_cache_dir(tmp_path)
-    _write_cache_day(cache_dir, "20260901", {"000001": (1.0e9, _BIG_CAP)})
-    cache = MarketOhlcvCache(cache_dir, ("KR",), prefix="KR")
-    assert cache.official_cross_section("20260901") == {"000001": (1.0e9, _BIG_CAP)}
-    assert cache.official_cross_section("20260902") == {}  # 미캐시 → 빈 맵(날조 없음)
+    state = tmp_path / "state"
+    _write_cache_day(state, "20260901", {"000001": (1.0e9, _BIG_CAP), "000002": (math.nan, math.nan)})
+    cache = _reader(state)
+    cross = cache.official_cross_section("20260901")
+    assert cross["000001"] == (1.0e9, _BIG_CAP)
+    assert all(math.isnan(v) for v in cross["000002"])  # 결손은 NaN — 0 이나 재계산이 아니다
+    assert cache.official_cross_section("20260902") == {}  # 그날 봉 없음 → 빈 맵(날조 없음)
 
 
 # ── ④ 월별 재교정 판정 ─────────────────────────────────────────────────────────────
@@ -215,10 +229,9 @@ def test_config_rejects_typos_loudly(env, match):
 # ── ⑥ 원장 왕복 · 판독 전용 소비자 ─────────────────────────────────────────────────
 def test_refresh_writes_the_ledger_and_load_reads_the_same_value(tmp_path: Path):
     settings = _isolated(tmp_path)
-    cache_dir = market_ohlcv_cache_dir(tmp_path / "state")
     for day in range(1, 21):
         _write_cache_day(
-            cache_dir, f"202608{day:02d}",
+            tmp_path / "state", f"202608{day:02d}",
             {f"{i:06d}": (1.0e9 + i * 1.0e7, _BIG_CAP) for i in range(600)},
         )
     produced = universe.refresh_kr_liquidity_floor(settings, now_iso=_NOW)

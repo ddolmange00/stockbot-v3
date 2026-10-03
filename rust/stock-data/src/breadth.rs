@@ -106,8 +106,8 @@ pub fn log_return_jump(series: &[(NaiveDate, f64)], max_abs_log_return: f64) -> 
 }
 
 /// The KRX daily-limit verdict over a `(session, close)` window — the KR
-/// replacement of the fixed `±31 %` ratio (`krx_ohlcv_cache._has_corporate_action_gap`,
-/// `krx_breadth_provider.kr_corporate_action_jump`).
+/// replacement of the fixed `±31 %` ratio of the retired per-date ledger reader
+/// (`krx_ohlcv_cache._has_corporate_action_gap`, `krx_breadth_provider.kr_corporate_action_jump`).
 ///
 /// `true` when two adjacent positive closes are a move no KRX session on the later
 /// date can produce ([`crate::price_limit::kr_within_limit`]: `±15 %` before

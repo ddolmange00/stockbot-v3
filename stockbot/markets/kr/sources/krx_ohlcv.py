@@ -18,8 +18,8 @@
 
 빈 스냅샷 계약(§D 데이터 정직성): `{}` 는 **캘린더가 확인한 비거래일**에서만 나온다(주말 또는
 XKRX 휴장일 — `trade.shared.kr_calendar`). 그 외에 1·2차 모두 데이터를 못 주면 `{}` 가 아니라
-:class:`KrxDailySourceUnavailable`(code=SOURCE_STALE)을 올린다. 이유: `MarketOhlcvCache` 는 빈
-스냅샷을 '확인된 비거래일'로 **영구 캐시**하므로, 발행 지연 하루를 `{}` 로 받으면 그날이 캘린더에서
+:class:`KrxDailySourceUnavailable`(code=SOURCE_STALE)을 올린다. 이유: (2026-10-04 퇴역한 per-date 원장 `MarketOhlcvCache` 처럼) 빈
+스냅샷을 '확인된 비거래일'로 **영구 캐시**하는 소비자가 있으면, 발행 지연 하루를 `{}` 로 받으면 그날이 캘린더에서
 조용히 사라진다.
 
 장중 partial 봉: Open API 는 발행 후(EOD) 완료봉만 주므로 pykrx 시절의 "오늘 partial 포함" 위험은

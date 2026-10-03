@@ -12,8 +12,8 @@
 필드              소스                                        비고
 ===============  ==========================================  =========================
 market_cap_krw   ``kis_value_master.json`` ``market_cap_100m``  기준가x상장주수 파생(억원x1e8)
-close / volume   ``market_ohlcv_history/KR_<date>.json``       Open API 벌크 · KIS 스윕 write-through
-turnover_krw     같은 파일의 **공식 ACC_TRDVAL**(v2 envelope)  없으면 close x volume 재계산
+close / volume   lake ``bars/market=KR/tf=D1``(그 날짜 봉)      KRX 보드 적재(2026-10-04 까지 JSON 원장)
+turnover_krw     같은 봉의 **공식 ACC_TRDVAL**(``turnover``)   없으면 close x volume 재계산
 shares           **부재 → NaN**                                밸류 스냅샷이 상장주수를 영속하지 않음
 ===============  ==========================================  =========================
 
@@ -169,8 +169,12 @@ def fetch_kis_universe_rows(
       한쪽만 있는 행은 시총 또는 거래대금이 NaN 이라 어차피 predicate 를 통과하지 못한다.
     """
     from stockbot.markets.kr.sources.kis_sector_master import load_value_master_cache
-    from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache
-    from stockbot.shared.paths import kis_value_master_cache_path, market_ohlcv_cache_dir
+    from stockbot.markets.kr.sources.kr_lake_daily import KrLakeDailyBars
+    from stockbot.shared.paths import (
+        analysis_artifact_lake_dir,
+        kis_value_master_cache_path,
+        lake_canonical_dir,
+    )
 
     submarket = _SUBMARKET_ALIASES.get(market.upper())
     if submarket is None:
@@ -188,9 +192,10 @@ def fetch_kis_universe_rows(
         )
         return []
 
-    cache = MarketOhlcvCache(market_ohlcv_cache_dir(state_dir), ("KR",), prefix="KR")
-    # 판독은 캐시 클래스가 소유한다(파일 포맷 재구현 금지). 네트워크 0 — 결측 날짜를 fetch 하지
-    # 않는 read-only 진입점이다.
+    cache = KrLakeDailyBars(
+        lake_canonical_dir(state_dir), analysis_root=analysis_artifact_lake_dir(state_dir)
+    )
+    # 판독은 lake 판독기가 소유한다. 네트워크 0 — 결측 날짜를 fetch 하지 않는 read-only 진입점이다.
     if date not in cache.load_cached_trading_days(end_date=date, since=date):
         log.warning(
             "universe: no cached KR bars for %s — empty universe "
@@ -199,7 +204,6 @@ def fetch_kis_universe_rows(
         )
         return []
 
-    envelope = cache.envelope(date)
     out: list[UniverseRow] = []
     matched_bars = 0
     official_turnover_rows = 0
@@ -249,8 +253,8 @@ def fetch_kis_universe_rows(
             "matched_bar_tickers": matched_bars,
             "official_turnover_rows": official_turnover_rows,
             "bar_turnover_rows": len(out) - official_turnover_rows,
-            "bars_source": envelope.source if envelope is not None else None,
-            "bars_price_basis": envelope.price_basis if envelope is not None else None,
+            "bars_source": "lake:bars/market=KR/tf=D1",
+            "bars_price_basis": "corporate_action_view",
         },
     )
     return out
@@ -492,7 +496,7 @@ def collect_liquidity_samples(
 ) -> tuple[list[tuple[str, list[float]]], int]:
     """최근 완료 거래일의 표본 ``[(날짜, 적격 거래대금 오름차순)]`` 과 **제외한 세션 수**.
 
-    ``cache`` = :class:`trade.observe.providers.krx_ohlcv_cache.MarketOhlcvCache`(판독 전용 ·
+    ``cache`` = :class:`stockbot.markets.kr.sources.kr_lake_daily.KrLakeDailyBars`(판독 전용 ·
     네트워크 0). 공식 거래대금이 없는 세션(구 v1 파일·KIS 스윕 날짜)과 횡단면이
     :data:`KR_LIQUIDITY_MIN_CROSS_SECTION` 미만인 부분 결손 세션은 **건너뛰고 센다** — 조용히
     섞으면 하한이 근사·결손을 물려받는다.
@@ -807,10 +811,11 @@ def refresh_kr_liquidity_floor(
     캐시 부재·판독 실패는 예외로 스캔을 멈추지 않고 고정 폴백을 **사유와 함께** 원장에 적는다
     (빈 파일·조용한 완화 금지). 재산출 조건은 :func:`liquidity_floor_needs_refresh`.
     """
-    from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache
+    from stockbot.markets.kr.sources.kr_lake_daily import KrLakeDailyBars
     from stockbot.shared.paths import (
+        analysis_artifact_lake_dir,
         kr_liquidity_floor_path,
-        market_ohlcv_cache_dir,
+        lake_canonical_dir,
         resolve_state_dir,
     )
     from stockbot.shared.utils.atomic_json import write_json
@@ -829,12 +834,14 @@ def refresh_kr_liquidity_floor(
     handle = (
         cache
         if cache is not None
-        else MarketOhlcvCache(market_ohlcv_cache_dir(state_dir), ("KR",), prefix="KR")
+        else KrLakeDailyBars(
+            lake_canonical_dir(state_dir), analysis_root=analysis_artifact_lake_dir(state_dir)
+        )
     )
     existing = read_liquidity_floor_ledger(state_dir)
     try:
         latest = handle.load_cached_trading_days(limit=1)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         log.warning("liquidity_floor_cache_unreadable", extra={"error": str(exc)})
         latest = []
     if existing is not None and not liquidity_floor_needs_refresh(

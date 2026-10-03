@@ -343,7 +343,7 @@ def test_forward_report_is_rebuilt_with_the_second_layer_column(tmp_path, wired,
                 if start <= d <= end
             )
 
-    monkeypatch.setattr("scripts.run_core_screen_deep.MarketOhlcvCache", _Cache)
+    monkeypatch.setattr("scripts.run_core_screen_deep.KrLakeDailyBars", _Cache)
 
     assert main(_argv(tmp_path, "--top-n", "12", "--no-trigger")) == 0
 

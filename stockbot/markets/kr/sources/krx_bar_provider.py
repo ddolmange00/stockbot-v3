@@ -353,7 +353,7 @@ class KrxBarProvider:
             expected_sessions=sessions,
             latest_completed_session=sessions[-1] if sessions else None,
             # universe 윈도우 bulk 는 **원주가** 스냅샷이다(모듈 docstring 'adjusted' 절 ·
-            # krx_ohlcv_cache._has_corporate_action_gap 이 같은 사실 위에 서 있다).
+            # lake 판독기 kr_lake_daily 의 기업행위 view 가 같은 사실 위에 서 있다).
             price_basis=PRICE_BASIS_RAW,
         )
         return out, integrity

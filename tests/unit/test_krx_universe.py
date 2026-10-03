@@ -2,8 +2,9 @@
 
 **소스 교체(DK-18 S8-a · 2026-09-03)**: 구 소스는 pykrx ``get_market_cap_by_ticker``
 (KRX MDC 로그인 필수)의 한글 컬럼 프레임이었다. owner 결정으로 KRX 를 라이브 경로에서 빼고
-KIS 파생 로컬 소스 2개(밸류 마스터 = 멤버십·시총 · per-date 일봉 캐시 = 종가·거래량)의 조인으로
-바꿨다. 그래서 프레임 파서 테스트가 사라지고 **조인·정직성 계약** 테스트가 그 자리를 대신한다.
+KIS 파생 로컬 소스 2개(밸류 마스터 = 멤버십·시총 · 일봉 = 종가·거래량)의 조인으로 바꿨다. 일봉은
+2026-10-04(CLEAN-5)부터 per-date JSON 원장이 아니라 lake KR D1 이다(fixture = ``tests/unit/_kr_lake``).
+그래서 프레임 파서 테스트가 사라지고 **조인·정직성 계약** 테스트가 그 자리를 대신한다.
 
 분기 테이블(원칙 H): predicate 경계 / 비유한 제외 / 조인 성공 / 마스터 부재 / 봉 결손 /
 submarket 분리 / turnover 계보 / 메모이즈.
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 from pathlib import Path
 
 from stockbot.markets.kr.sources.krx_universe import (
@@ -26,6 +28,7 @@ from stockbot.markets.kr.sources.krx_universe import (
     filter_universe_rows,
     passes_kr_universe,
 )
+from tests.unit._kr_lake import seed_kr_d1
 
 _BIG_MCAP = KR_MIN_MARKET_CAP_KRW * 2
 _BIG_TURNOVER = KR_MIN_TURNOVER_KRW * 2
@@ -98,10 +101,12 @@ def _write_master(state_dir: Path, rows: dict[str, tuple[str, int]]) -> None:
 
 
 def _write_bars(state_dir: Path, date: str, bars: dict[str, list[float]]) -> None:
-    d = state_dir / "market_ohlcv_history"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"KR_{date}.json").write_text(
-        json.dumps({"version": 1, "bars": bars}), encoding="utf-8"
+    """그 날짜의 봉(공식 체결대금 없음)을 ``state_dir`` 형제 lake KR D1 에 커밋한다."""
+    seed_kr_d1(
+        state_dir.parent / "lake" / "canonical",
+        {code: [[date, *values]] for code, values in bars.items()},
+        pit_ns=1_700_000_000_000_000_000,
+        turnover=False,
     )
 
 
@@ -146,7 +151,7 @@ def test_missing_value_master_returns_empty_not_fabricated(tmp_path: Path):
 
 
 def test_missing_bar_snapshot_does_not_substitute_another_date(tmp_path: Path):
-    """날짜 파일이 없으면 빈 결과 — 다른 날짜 봉으로 turnover 를 만들면 조용한 오염이다."""
+    """그 날짜 봉이 없으면 빈 결과 — 다른 날짜 봉으로 turnover 를 만들면 조용한 오염이다."""
     state = tmp_path / "state"
     _write_master(state, {"005930": ("KOSPI", 5_000_000)})
     _write_bars(state, "20260901", {"005930": [69000, 70500, 68800, 70000, 12_000_000]})
@@ -191,8 +196,8 @@ def test_build_universe_fetch_memoizes_per_date_and_submarket(tmp_path: Path):
 
     fetch = build_universe_fetch(state)
     first = fetch(_DATE, "KOSPI")
-    # 캐시 파일을 지워도 같은 인스턴스는 같은 결과를 준다(= 두 번째 디스크 조달이 없었다).
-    (state / "market_ohlcv_history" / f"KR_{_DATE}.json").unlink()
+    # lake 를 지워도 같은 인스턴스는 같은 결과를 준다(= 두 번째 디스크 조달이 없었다).
+    shutil.rmtree(tmp_path / "lake")
     second = fetch(_DATE, "KOSPI")
 
     assert first is second
@@ -206,16 +211,11 @@ def _write_bars_v2(
     state_dir: Path, date: str, bars: dict[str, list[float]],
     official: dict[str, list[float | None]],
 ) -> None:
-    """envelope v2 = 계보 + 공식 거래대금/시총이 함께 있는 per-date 파일."""
-    d = state_dir / "market_ohlcv_history"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / f"KR_{date}.json").write_text(
-        json.dumps({
-            "version": 2, "source": "KRX_OPENAPI", "price_basis": "raw",
-            "symbol_count": len(bars), "turnover_source": "krx_official_acc_trdval",
-            "bars": bars, "official": official,
-        }),
-        encoding="utf-8",
+    """봉 + 그 봉의 공식 체결대금(KRX ``ACC_TRDVAL`` = lake ``turnover``, 없으면 NULL)."""
+    seed_kr_d1(
+        state_dir.parent / "lake" / "canonical",
+        {code: [[date, *values, official.get(code, [None])[0]]] for code, values in bars.items()},
+        pit_ns=1_700_000_000_000_000_000,
     )
 
 
@@ -249,8 +249,8 @@ def test_official_turnover_is_preferred_over_the_close_x_volume_estimate(tmp_pat
     assert hynix.market_cap_krw == 2_000_000 * 100_000_000
 
 
-def test_v1_bar_file_keeps_the_recomputed_turnover_contract(tmp_path: Path):
-    """구 v1 파일에는 공식값이 없다 — 그 사실이 행 계보에 그대로 남는다(회귀 보호)."""
+def test_a_bar_without_traded_value_keeps_the_recomputed_turnover_contract(tmp_path: Path):
+    """원천이 체결대금을 주지 않은 봉 — 그 사실이 행 계보에 그대로 남는다(회귀 보호)."""
     state = tmp_path / "state"
     _write_master(state, {"005930": ("KOSPI", 5_000_000)})
     _write_bars(state, _DATE, {"005930": [69000, 70500, 68800, 70000, 12_000_000]})

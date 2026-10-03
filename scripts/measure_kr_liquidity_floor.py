@@ -6,11 +6,13 @@
 (월별 통과 종목 수·50억이 놓인 분위) **분위 anchor 를 역산**한다 — 코드에 박힌
 ``KR_LIQUIDITY_FLOOR_QUANTILE`` 의 근거가 여기서 재현된다.
 
-데이터원 = per-date 전시장 OHLCV 원장(``data/state/market_ohlcv_history/KR_YYYYMMDD.json``)의
-**공식 체결대금(ACC_TRDVAL)·공식 시총(MKTCAP)**. 라이브 유니버스가 읽는 바로 그 파일이며
-(``krx_universe.fetch_kis_universe_rows`` · ``krx_bar_provider``), 판독은 캐시 클래스가 소유한다
-(포맷 재구현 금지). 공식 거래대금이 없는 세션(구 v1 파일·KIS 스윕 날짜)은 근사로 대체하지 않고
-제외한 뒤 그 수를 보고한다.
+데이터원 = lake KR D1(``data/lake/canonical`` — KRX 보드 봉의 **공식 체결대금 ACC_TRDVAL**)과 분석 lake
+``instrument_reference``(그 날짜 기준 최신 **KRX 공식 시총 MKTCAP**, 없으면 밸류 마스터) —
+:class:`~stockbot.markets.kr.sources.kr_lake_daily.KrLakeDailyBars`. 라이브 유니버스가 읽는 바로 그 판독기다
+(``krx_universe.fetch_kis_universe_rows``). 2026-10-04 까지는 per-date JSON 원장
+(``data/state/market_ohlcv_history/KR_YYYYMMDD.json``)이었다. 공식 거래대금이 없는 세션은 근사로
+대체하지 않고 제외한 뒤 그 수를 보고한다. 시총 참조 행이 그 날짜 이전에 없으면(참조 수집 시작 전) 시총
+적격 코호트가 비고, 그 사실이 표에 그대로 보인다.
 
 이 스크립트는 **원장을 쓰지 않는다**(재교정 원장 writer 는 라이브 스캔의
 ``refresh_kr_liquidity_floor`` 하나뿐이다). 분위·중앙값 산출은 생산 코드의 함수를 그대로 호출해
@@ -31,7 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache
+from stockbot.markets.kr.sources.kr_lake_daily import KrLakeDailyBars
 from stockbot.markets.kr.sources.krx_universe import (
     KR_MEASUREMENT_MIN_TURNOVER_KRW,
     KR_MIN_MARKET_CAP_KRW,
@@ -40,7 +42,6 @@ from stockbot.markets.kr.sources.krx_universe import (
     eligible_turnovers,
     quantile_of_sorted,
 )
-from stockbot.shared.paths import market_ohlcv_cache_dir
 
 _EOK = 100_000_000.0  # 억원
 
@@ -53,13 +54,11 @@ def _quantile_of_value(sorted_values: list[float], x: float) -> float:
 
 
 def _sessions(
-    cache: MarketOhlcvCache, *, since: str | None, until: str | None, min_market_cap: float
+    cache: KrLakeDailyBars, *, since: str | None, until: str | None, min_market_cap: float
 ) -> list[tuple[str, list[float], list[float]]]:
-    """캐시된 세션 → ``(날짜, 전종목 거래대금, 시총적격 거래대금)`` 오름차순 리스트."""
+    """lake 세션 → ``(날짜, 전종목 거래대금, 시총적격 거래대금)`` 오름차순 리스트."""
     out: list[tuple[str, list[float], list[float]]] = []
-    for date in cache.load_cached_trading_days(end_date=until):
-        if since is not None and date < since:
-            continue
+    for date in cache.load_cached_trading_days(end_date=until, since=since):
         cross = cache.official_cross_section(date)
         every = sorted(
             turnover for turnover, _cap in cross.values()
@@ -73,7 +72,8 @@ def _sessions(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state-dir", default=None, help="data/state 루트(기본 = 계층 기본값)")
+    parser.add_argument("--lake-root", default="data/lake/canonical", help="lake canonical (KR D1)")
+    parser.add_argument("--analysis-root", default="data/lake/analysis", help="분석 lake(시총 참조)")
     parser.add_argument("--since", default="20260101", help="시작 거래일 YYYYMMDD")
     parser.add_argument("--until", default=None, help="끝 거래일 YYYYMMDD(기본 = 최신)")
     parser.add_argument("--anchor", default="202601", help="분위 anchor 월 YYYYMM")
@@ -85,16 +85,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    cache = MarketOhlcvCache(market_ohlcv_cache_dir(args.state_dir), ("KR",), prefix="KR")
+    cache = KrLakeDailyBars(args.lake_root, analysis_root=args.analysis_root)
     sessions = _sessions(
         cache, since=args.since, until=args.until, min_market_cap=KR_MIN_MARKET_CAP_KRW
     )
     if not sessions:
-        print("공식 거래대금이 있는 캐시 세션이 없습니다 — 측정 불가", file=sys.stderr)
+        print("공식 거래대금이 있는 lake 세션이 없습니다 — 측정 불가", file=sys.stderr)
         return 1
     print(
         f"# 표본: {len(sessions)}세션 {sessions[0][0]}~{sessions[-1][0]} · "
-        f"소스 {cache.cache_dir} · 공식 ACC_TRDVAL 만"
+        f"소스 {cache.lake_root} · 공식 ACC_TRDVAL 만"
     )
 
     months: dict[str, list[tuple[str, list[float], list[float]]]] = {}

@@ -5,7 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from stockbot.markets.kr.sources.kis_krx_fallback import KisDailyBarBackend
-from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache
 
 
 def _stock_row(date: str, close: int) -> dict[str, str]:
@@ -78,7 +77,6 @@ def test_by_ticker_sweeps_membership_once_and_serves_all_dates(tmp_path: Path) -
     client = _FakeClient()
     backend = KisDailyBarBackend(
         client,
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -92,6 +90,8 @@ def test_by_ticker_sweeps_membership_once_and_serves_all_dates(tmp_path: Path) -
     assert rows17["005930"].market_cap_krw == 250_000_000_000
     stock_calls = [call for call in client.calls if call[0] == "FHKST03010100"]
     assert len(stock_calls) == 2
+    # The per-date JSON ledger is retired (CLEAN-5): the sweep writes no file at all.
+    assert not list(tmp_path.rglob("KR_*.json"))
 
 
 def test_calendar_comes_from_kis_index_and_updates_existing_cache(tmp_path: Path) -> None:
@@ -104,7 +104,6 @@ def test_calendar_comes_from_kis_index_and_updates_existing_cache(tmp_path: Path
     )
     backend = KisDailyBarBackend(
         _FakeClient(),
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=index_path,
         today_yyyymmdd="20260720",
@@ -137,7 +136,6 @@ def test_history_pages_backwards_without_refetching_first_page(tmp_path: Path) -
     client = _PagedClient()
     backend = KisDailyBarBackend(
         client,
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -169,7 +167,6 @@ def test_sweep_uses_raw_prices_and_history_uses_adjusted(tmp_path: Path) -> None
     client = _FakeClient()
     backend = KisDailyBarBackend(
         client,
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -186,13 +183,9 @@ def test_sweep_uses_raw_prices_and_history_uses_adjusted(tmp_path: Path) -> None
     }
     assert history_flags == {"0"}  # history 는 수정주가
 
-    written = json.loads((cache_dir / "KR_20260717.json").read_text(encoding="utf-8"))
-    assert written["price_basis"] == "raw"
-    assert written["source"] == "KIS_SWEEP"
 
-
-def test_history_does_not_sweep_or_write_through(tmp_path: Path) -> None:
-    """history 는 스윕을 유발하지도, per-date 캐시를 쓰지도 않는다(S2 — 호출당 2.2s 의 근본).
+def test_history_does_not_sweep(tmp_path: Path) -> None:
+    """history 는 스윕을 유발하지 않는다(S2 — 호출당 2.2s 의 근본).
 
     구 구현은 호출마다 ``_ensure_sweep`` + date-map 재구축 + 전 날짜 write-through 를 했다
     (실측 2.23s/호출 · 종목 300 = 669s · 파일락 수만 회).
@@ -202,7 +195,6 @@ def test_history_does_not_sweep_or_write_through(tmp_path: Path) -> None:
     client = _FakeClient()
     backend = KisDailyBarBackend(
         client,
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -213,47 +205,6 @@ def test_history_does_not_sweep_or_write_through(tmp_path: Path) -> None:
     assert [bar.date for bar in bars] == ["20260716", "20260717"]
     queried = {c[1]["FID_INPUT_ISCD"] for c in client.calls if c[0] == "FHKST03010100"}
     assert queried == {"005930"}                       # 멤버십 전종목 스윕 없음
-    assert list(cache_dir.glob("KR_*.json")) == []     # per-date write-through 없음
-
-
-def test_sweep_write_through_is_market_cache_compatible(tmp_path: Path) -> None:
-    cache_dir = tmp_path / "market"
-    _membership(cache_dir)
-    backend = KisDailyBarBackend(
-        _FakeClient(),
-        cache_dir=cache_dir,
-        membership_path=cache_dir.parent / "kis_value_master.json",
-        index_cache_path=tmp_path / "kospi.json",
-        today_yyyymmdd="20260720",
-    )
-    backend.by_ticker("20260717", "KR")
-
-    payload = json.loads((cache_dir / "KR_20260717.json").read_text(encoding="utf-8"))
-    assert payload == {
-        "version": 2,
-        "source": "KIS_SWEEP",
-        "price_basis": "raw",
-        "symbol_count": 2,
-        "coverage": 1.0,
-        "membership_as_of": "20260720",
-        "failed_symbol_count": 0,
-        "failed_symbols": [],
-        "non_trading_reason": None,
-        # 스윕은 공식 체결대금을 주지 않는다(hts_avls = 시총뿐) → 소비자가 재계산하고 그 사실이
-        # 파일에 남는다.
-        "turnover_source": "unavailable",
-        "supplemented_symbols": 0,
-        # 계보 승격이 거부된 적이 없으면 None(W3-T1 — 거부 사유는 로그가 아니라 파일에 남는다).
-        "basis_upgrade_refusal": None,
-        "official": {"000660": [None, 250000000000.0], "005930": [None, 250000000000.0]},
-        "bars": {
-            "000660": [101.0, 106.0, 99.0, 103.0, 1000000.0],
-            "005930": [101.0, 106.0, 99.0, 103.0, 1000000.0],
-        },
-    }
-    cache = MarketOhlcvCache(cache_dir, ("KR",))
-    assert cache.warm(["20260717"]) == 0
-    assert cache.history_fetch("20260717", "20260717", "005930")[0].close == 103
 
 
 def test_one_symbol_failure_does_not_restart_or_kill_the_whole_sweep(tmp_path: Path) -> None:
@@ -270,7 +221,6 @@ def test_one_symbol_failure_does_not_restart_or_kill_the_whole_sweep(tmp_path: P
     client = _OneBrokenClient()
     backend = KisDailyBarBackend(
         client,
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -278,7 +228,6 @@ def test_one_symbol_failure_does_not_restart_or_kill_the_whole_sweep(tmp_path: P
 
     assert set(backend.by_ticker("20260717", "KR")) == {"005930"}
     assert len([call for call in client.calls if call[0] == "FHKST03010100"]) == 2
-    assert not (cache_dir / "KR_20260717.json").exists()
 
 
 def test_systemic_failure_stops_sweep_and_writes_no_partial_cache(tmp_path: Path) -> None:
@@ -293,7 +242,6 @@ def test_systemic_failure_stops_sweep_and_writes_no_partial_cache(tmp_path: Path
     client = _BrokenClient()
     backend = KisDailyBarBackend(
         client,
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -305,7 +253,6 @@ def test_systemic_failure_stops_sweep_and_writes_no_partial_cache(tmp_path: Path
     with pytest.raises(RuntimeError, match="systemic failure"):
         backend.by_ticker("20260717", "KR")
     assert len(client.calls) == 2
-    assert not (cache_dir / "KR_20260717.json").exists()
 
 
 def test_missing_market_cap_marks_sweep_incomplete_and_prevents_write(tmp_path: Path) -> None:
@@ -321,14 +268,12 @@ def test_missing_market_cap_marks_sweep_incomplete_and_prevents_write(tmp_path: 
 
     backend = KisDailyBarBackend(
         _MissingCapClient(),
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
     )
 
     assert set(backend.by_ticker("20260717", "KR")) == {"005930"}
-    assert not (cache_dir / "KR_20260717.json").exists()
 
 
 def test_repeated_empty_payloads_trip_systemic_breaker(tmp_path: Path) -> None:
@@ -343,7 +288,6 @@ def test_repeated_empty_payloads_trip_systemic_breaker(tmp_path: Path) -> None:
     client = _EmptyClient()
     backend = KisDailyBarBackend(
         client,
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -355,11 +299,10 @@ def test_repeated_empty_payloads_trip_systemic_breaker(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="systemic failure"):
         backend.by_ticker("20260717", "KR")
     assert len(client.calls) == 2
-    assert not (cache_dir / "KR_20260717.json").exists()
 
 
 # --------------------------------------------------------------------------- #
-# DK-18 S8-a: 멤버십 SSOT 교체 + 부분 허용 write-through
+# DK-18 S8-a: 멤버십 SSOT 교체 + 부분 허용(구 write-through 는 CLEAN-5 에서 원장과 함께 퇴역)
 #
 # 실사고: write-through 가 ``failed == 0`` 일 때만 쓰도록 되어 있어 2,716종목 스윕의 매일 나오는
 # 실패 2건이 캐시 갱신을 **영구 차단**했고, 멤버십을 그 캐시에서 읽던 구조 때문에 유니버스가
@@ -378,7 +321,6 @@ def test_membership_comes_from_value_master_not_from_the_bar_cache(tmp_path: Pat
 
     backend = KisDailyBarBackend(
         _FakeClient(),
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -397,15 +339,14 @@ def test_missing_value_master_fails_loud_instead_of_empty_universe(tmp_path: Pat
     with pytest.raises(RuntimeError, match="value-master membership"):
         KisDailyBarBackend(
             _FakeClient(),
-            cache_dir=cache_dir,
-            membership_path=cache_dir.parent / "kis_value_master.json",
+                membership_path=cache_dir.parent / "kis_value_master.json",
             index_cache_path=tmp_path / "kospi.json",
             today_yyyymmdd="20260720",
         )
 
 
-def test_partial_sweep_still_writes_through_and_records_failures(tmp_path: Path) -> None:
-    """실패 종목이 있어도 커버리지 하한 위면 성공분을 쓴다(구 all-or-nothing 이 동결의 원인)."""
+def test_partial_sweep_serves_the_rest_and_records_failures(tmp_path: Path) -> None:
+    """실패 종목이 있어도 성공분을 낸다(구 all-or-nothing 이 동결의 원인)."""
     codes = tuple(f"{i:06d}" for i in range(1, 41))  # 40종목 → 실패 1건 = coverage 0.975
     cache_dir = tmp_path / "market"
     _membership(cache_dir, codes=codes)
@@ -418,7 +359,6 @@ def test_partial_sweep_still_writes_through_and_records_failures(tmp_path: Path)
 
     backend = KisDailyBarBackend(
         _OneBrokenClient(),
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -428,9 +368,6 @@ def test_partial_sweep_still_writes_through_and_records_failures(tmp_path: Path)
     assert len(rows) == 39                       # 성공분만
     assert "000007" not in rows
 
-    written = json.loads((cache_dir / "KR_20260717.json").read_text(encoding="utf-8"))
-    assert len(written["bars"]) == 39            # 구 구현은 이 파일을 아예 안 썼다
-
     evidence = backend.sweep_evidence()
     assert evidence["membership_source"] == "kis_value_master"
     assert evidence["membership_as_of"] == "20260720"
@@ -438,39 +375,11 @@ def test_partial_sweep_still_writes_through_and_records_failures(tmp_path: Path)
     assert evidence["failed_tickers"] == 1
     assert evidence["failed_sample"] == ["000007"]
     assert 0.97 < float(evidence["sweep_coverage"]) < 0.98
-    # 스윕 응답의 완료 세션 2개(20260716·20260717) — today(20260720)는 계속 제외된다.
-    assert evidence["write_through_dates"] == 2
-    assert (cache_dir / "KR_20260720.json").exists() is False
-
-
-def test_sweep_below_coverage_floor_refuses_to_persist_degenerate_snapshot(tmp_path: Path) -> None:
-    """커버리지 하한 미달(스윕 붕괴)은 쓰지 않는다 — 날짜 파일은 한 번 쓰이면 안 고쳐진다."""
-    codes = tuple(f"{i:06d}" for i in range(1, 41))
-    cache_dir = tmp_path / "market"
-    _membership(cache_dir, codes=codes)
-
-    class _HalfBrokenClient(_FakeClient):
-        def query(self, *, tr_id: str, path: str, params: dict[str, str]) -> dict:
-            if tr_id == "FHKST03010100" and int(params["FID_INPUT_ISCD"]) % 2 == 0:
-                return {"output1": {"hts_avls": "2500"}, "output2": []}
-            return super().query(tr_id=tr_id, path=path, params=params)
-
-    backend = KisDailyBarBackend(
-        _HalfBrokenClient(),
-        cache_dir=cache_dir,
-        membership_path=cache_dir.parent / "kis_value_master.json",
-        index_cache_path=tmp_path / "kospi.json",
-        today_yyyymmdd="20260720",
-        systemic_failure_ratio=1.0,  # 절반 실패로는 중단하지 않는다(커버리지 하한 판정만 본다)
-    )
-
-    backend.by_ticker("20260717", "KR")
-    assert not (cache_dir / "KR_20260717.json").exists()
-    assert backend.sweep_evidence()["write_through_dates"] == 0
+    assert "write_through_dates" not in evidence
 
 
 # --------------------------------------------------------------------------- #
-# DK-18 S8-e(quant-reviewer accepted): 스윕 증폭 억제 · 비율 기반 breaker · 선점 우선순위
+# DK-18 S8-e(quant-reviewer accepted): 스윕 증폭 억제 · 비율 기반 breaker
 # --------------------------------------------------------------------------- #
 
 def test_adjacent_symbol_failures_do_not_trip_the_systemic_breaker(tmp_path: Path) -> None:
@@ -494,7 +403,6 @@ def test_adjacent_symbol_failures_do_not_trip_the_systemic_breaker(tmp_path: Pat
 
     backend = KisDailyBarBackend(
         _AdjacentBrokenClient(),
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -522,7 +430,6 @@ def test_failed_sweep_is_not_retried_in_the_same_process(tmp_path: Path) -> None
     client = _BrokenClient()
     backend = KisDailyBarBackend(
         client,
-        cache_dir=cache_dir,
         membership_path=cache_dir.parent / "kis_value_master.json",
         index_cache_path=tmp_path / "kospi.json",
         today_yyyymmdd="20260720",
@@ -540,50 +447,3 @@ def test_failed_sweep_is_not_retried_in_the_same_process(tmp_path: Path) -> None
     assert backend.sweep_evidence()["sweep_error"] is not None
 
 
-def test_write_through_supplements_instead_of_overwriting_a_wider_source(tmp_path: Path) -> None:
-    """이미 있는 날짜(Open API)를 스윕이 덮지 않고 **결손 심볼만 보충**한다.
-
-    스윕 멤버십은 6자리 숫자 코드뿐이라 Open API 에만 있는 REIT·비숫자 코드가 스윕 산출에 없다.
-    덮으면 그 종목들이 그 날짜에서 소멸한다(모집단 비대칭 — quant S2).
-    """
-    cache_dir = tmp_path / "market"
-    _membership(cache_dir, codes=("005930", "000660"))
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    (cache_dir / "KR_20260717.json").write_text(
-        json.dumps({
-            "version": 2,
-            "source": "KRX_OPENAPI",
-            "price_basis": "raw",
-            "symbol_count": 2,
-            "coverage": None,
-            "membership_as_of": None,
-            "failed_symbol_count": 0,
-            "failed_symbols": [],
-            "non_trading_reason": None,
-            "turnover_source": "krx_official_acc_trdval",
-            "supplemented_symbols": 0,
-            "bars": {
-                "005930": [1.0, 1.0, 1.0, 1.0, 5.0],
-                "35320K": [2.0, 2.0, 2.0, 2.0, 7.0],   # 비숫자 코드 — 스윕 멤버십 밖
-            },
-            "official": {"005930": [123.0, 456.0], "35320K": [7.0, 8.0]},
-        }),
-        encoding="utf-8",
-    )
-
-    backend = KisDailyBarBackend(
-        _FakeClient(),
-        cache_dir=cache_dir,
-        membership_path=cache_dir.parent / "kis_value_master.json",
-        index_cache_path=tmp_path / "kospi.json",
-        today_yyyymmdd="20260720",
-    )
-    backend.by_ticker("20260717", "KR")
-
-    payload = json.loads((cache_dir / "KR_20260717.json").read_text(encoding="utf-8"))
-    assert payload["bars"]["35320K"] == [2.0, 2.0, 2.0, 2.0, 7.0]     # 소멸하지 않음
-    assert payload["bars"]["005930"] == [1.0, 1.0, 1.0, 1.0, 5.0]     # 상위 소스 행 보존
-    assert payload["bars"]["000660"] == [101.0, 106.0, 99.0, 103.0, 1000000.0]  # 결손만 보충
-    assert payload["source"] == "KRX_OPENAPI+KIS_SWEEP"
-    assert payload["supplemented_symbols"] == 1
-    assert payload["official"]["005930"] == [123.0, 456.0]            # 공식값 보존

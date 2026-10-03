@@ -114,7 +114,7 @@ DROP_NO_NEXT_OPEN = "no_next_open_bar"
 DROP_CORPORATE_ACTION = "corporate_action_gap_or_no_history"
 DROP_BAD_PRICE = "non_positive_price"
 
-# ``(start, end, symbol) -> 완료봉`` — **인자 순서는 ``MarketOhlcvCache.history_fetch`` 와 동일**하다
+# ``(start, end, symbol) -> 완료봉`` — **인자 순서는 ``KrLakeDailyBars.history_fetch`` 와 동일**하다
 # (RS/factor 가 이미 쓰는 주입 계약). 세 인자가 전부 str 이라 순서가 어긋나도 타입으로는 안 잡히고
 # "이력 없음"으로 조용히 강등되므로(실제로 한 번 그랬다), 어댑터를 두지 않고 **기존 계약에 맞춘다**.
 # 라이브 = 그 메서드 그대로 주입(corporate action 구간은 빈 시퀀스), 테스트 = fixture 주입.
@@ -842,7 +842,7 @@ def save_forward_report(
 
 
 class TradingCalendarSource(Protocol):
-    """일봉 캐시가 제공해야 하는 최소 능력(``MarketOhlcvCache`` 가 이미 만족한다).
+    """일봉 원천이 제공해야 하는 최소 능력(``kr_lake_daily.KrLakeDailyBars`` 가 이미 만족한다).
 
     Protocol 로 두는 이유: 이 모듈이 provider 구현을 직접 import 하면 측정 계층이 수집 계층에
     묶인다. 테스트는 같은 두 메서드만 가진 fixture 를 넣는다.

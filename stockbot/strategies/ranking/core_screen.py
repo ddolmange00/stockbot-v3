@@ -320,8 +320,8 @@ def intermediate_momentum(
     봉이 그 앵커에서 ``tolerance`` 거래일 이상 밀리면(``start_deadline``·``end_floor``) **계산을
     거부**한다(가까운 아무 봉으로 대체하지 않는다).
 
-    가격은 미수정(unadjusted) 벌크 캐시라 corporate action 이 낀 구간은 애초에 호출자
-    (``MarketOhlcvCache.history_fetch``)가 통째로 비워 보낸다 — 이 함수는 그 빈 시퀀스를 None 으로
+    가격은 lake 일봉의 기업행위 view 라 설명 못 하는 단절(cut)이 낀 구간은 애초에 호출자
+    (``KrLakeDailyBars.history_fetch``)가 통째로 비워 보낸다 — 이 함수는 그 빈 시퀀스를 None 으로
     돌려주며, 분할 보정 흉내를 내지 않는다.
     """
     if len(bars) < min_bars:

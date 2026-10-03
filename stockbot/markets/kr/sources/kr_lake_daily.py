@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import math
 import time
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -54,6 +55,9 @@ DEFAULT_LOOKBACK_DAYS = 550
 #: Without ``reference_symbols``, the reference count is the busiest session of at least this many
 #: calendar days before ``end``.
 REFERENCE_LOOKBACK_DAYS = 365
+#: A ``limit`` the default span does not fill doubles the span up to this many calendar days (the
+#: KRX board history starts 2010-01-04).
+MAX_LOOKBACK_DAYS = 9_000
 
 
 def _iso(yyyymmdd: str) -> str:
@@ -95,10 +99,14 @@ class KrLakeDailyBars:
         self._coverage = min_row_coverage
         self._today = today
         self._sessions_cache: dict[tuple[str, str], list[str]] = {}
-        #: The warmed window ``(start, end)`` and its lanes: symbol → (bars, cut days, turnovers).
+        #: The warmed window ``(start, end)`` and its lanes: symbol → (days, bars, cut days, turnovers).
         self._window: tuple[str, str] | None = None
-        self._lanes: dict[str, tuple[tuple[DailyBar, ...], frozenset[str], tuple[float, ...]]] = {}
+        self._lanes: dict[str, tuple[list[str], tuple[DailyBar, ...], frozenset[str], tuple[float, ...]]] = {}
         self._caps: dict[str, dict[str, float]] = {}
+        #: The span of the last :meth:`load_cached_trading_days` answer — the first bar read warms it
+        #: whole (a caller that asked for the sessions reads inside them; one panel read, not one per
+        #: request).
+        self._scan_span: tuple[str, str] | None = None
         self.lanes_adjusted = 0
 
     @property
@@ -124,18 +132,35 @@ class KrLakeDailyBars:
 
         Available = collected (a ``coverage:D1`` marker) and a board cross-section (bars ≥
         :data:`MIN_ROW_COVERAGE` × reference). Without ``since`` the scan reaches back
-        :data:`DEFAULT_LOOKBACK_DAYS` calendar days, or far enough to hold ``limit`` sessions.
+        :data:`DEFAULT_LOOKBACK_DAYS` calendar days, doubling (up to :data:`MAX_LOOKBACK_DAYS`) until it
+        holds ``limit`` sessions.
         """
-        import stockcore  # the PyO3 lake reader — absent means the reader cannot run, not "empty"
-
         end = end_date or self._end_default()
         if since is not None:
-            start = since
+            available = self._available(since, end)
         else:
             span = DEFAULT_LOOKBACK_DAYS
             if limit is not None:
                 span = max(span, int(limit * 1.6) + 30)
-            start = _shift(end, -span)
+            while True:
+                available = self._available(_shift(end, -span), end)
+                if limit is None or len(available) >= limit or span >= MAX_LOOKBACK_DAYS:
+                    break
+                span = min(span * 2, MAX_LOOKBACK_DAYS)
+        if limit is not None:
+            available = available[-limit:] if limit > 0 else []
+        if available:
+            span_days = (available[0], available[-1])
+            if self._scan_span is not None:
+                span_days = (
+                    min(span_days[0], self._scan_span[0]), max(span_days[1], self._scan_span[1])
+                )
+            self._scan_span = span_days
+        return list(available)
+
+    def _available(self, start: str, end: str) -> list[str]:
+        import stockcore  # the PyO3 lake reader — absent means the reader cannot run, not "empty"
+
         if start > end:
             return []
         key = (start, end)
@@ -155,10 +180,7 @@ class KrLakeDailyBars:
                 day for day, count in rows.items()
                 if day >= start and day in covered and count >= floor
             )
-        available = self._sessions_cache[key]
-        if limit is not None:
-            available = available[-limit:] if limit > 0 else []
-        return list(available)
+        return self._sessions_cache[key]
 
     def warm(self, start: str, end: str, symbols: Iterable[str] | None = None) -> None:
         """Read ``[start, end]`` (``YYYYMMDD``) once for ``symbols`` (every instrument when ``None``).
@@ -176,7 +198,7 @@ class KrLakeDailyBars:
             known_at_ns=self._known_at_ns,
             symbols=list(dict.fromkeys(symbols)) if symbols is not None else None,
         )
-        lanes: dict[str, tuple[tuple[DailyBar, ...], frozenset[str], tuple[float, ...]]] = {}
+        lanes: dict[str, tuple[list[str], tuple[DailyBar, ...], frozenset[str], tuple[float, ...]]] = {}
         for symbol, cols in panel["bars"].items():
             bars: list[DailyBar] = []
             turnovers: list[float] = []
@@ -188,14 +210,19 @@ class KrLakeDailyBars:
                     continue
                 bars.append(DailyBar(date=day, open=o, high=h, low=low, close=c, volume=float(v)))
                 turnovers.append(math.nan if t is None else float(t))
-            lanes[symbol] = (tuple(bars), frozenset(cols["cuts"]), tuple(turnovers))
+            lanes[symbol] = (
+                [bar.date for bar in bars], tuple(bars), frozenset(cols["cuts"]), tuple(turnovers)
+            )
         self._lanes = lanes
         self._window = (start, end)
         self.lanes_adjusted = int(panel["lanes_adjusted"])
 
     def _ensure(self, start: str, end: str) -> None:
-        if self._window is None or start < self._window[0] or end > self._window[1]:
-            self.warm(start, end)
+        if self._window is not None and self._window[0] <= start and end <= self._window[1]:
+            return
+        if self._scan_span is not None:
+            start, end = min(start, self._scan_span[0]), max(end, self._scan_span[1])
+        self.warm(start, end)
 
     def history_fetch(self, start: str, end: str, ticker: str) -> tuple[DailyBar, ...]:
         """``ticker``'s completed bars in ``[start, end]`` oldest first — ``()`` when the window crosses
@@ -204,11 +231,11 @@ class KrLakeDailyBars:
         lane = self._lanes.get(ticker)
         if lane is None:
             return ()
-        bars, cuts, _turnovers = lane
-        window = [bar for bar in bars if start <= bar.date <= end]
-        if any(bar.date in cuts for bar in window[1:]):
+        days, bars, cuts, _turnovers = lane
+        lo, hi = bisect_left(days, start), bisect_right(days, end)
+        if cuts and any(day in cuts for day in days[lo + 1:hi]):
             return ()
-        return tuple(window)
+        return bars[lo:hi]
 
     def _caps_on(self, day: str) -> dict[str, float]:
         if self._analysis is None:
@@ -228,10 +255,9 @@ class KrLakeDailyBars:
         turnover = math.nan
         lane = self._lanes.get(ticker)
         if lane is not None:
-            for bar, value in zip(lane[0], lane[2], strict=True):
-                if bar.date == day:
-                    turnover = value
-                    break
+            at = bisect_left(lane[0], day)
+            if at < len(lane[0]) and lane[0][at] == day:
+                turnover = lane[3][at]
         return turnover, self._caps_on(day).get(ticker, math.nan)
 
     def official_cross_section(self, day: str) -> dict[str, tuple[float, float]]:
@@ -239,11 +265,10 @@ class KrLakeDailyBars:
         self._ensure(day, day)
         caps = self._caps_on(day)
         out: dict[str, tuple[float, float]] = {}
-        for ticker, (bars, _cuts, turnovers) in self._lanes.items():
-            for bar, value in zip(bars, turnovers, strict=True):
-                if bar.date == day:
-                    out[ticker] = (value, caps.get(ticker, math.nan))
-                    break
+        for ticker, (days, _bars, _cuts, turnovers) in self._lanes.items():
+            at = bisect_left(days, day)
+            if at < len(days) and days[at] == day:
+                out[ticker] = (turnovers[at], caps.get(ticker, math.nan))
         return out
 
     def reference(self, day: str) -> dict[str, Any]:
@@ -261,6 +286,7 @@ class KrLakeDailyBars:
 __all__ = [
     "DEFAULT_LOOKBACK_DAYS",
     "MARKET",
+    "MAX_LOOKBACK_DAYS",
     "MIN_ROW_COVERAGE",
     "REFERENCE_LOOKBACK_DAYS",
     "KrLakeDailyBars",

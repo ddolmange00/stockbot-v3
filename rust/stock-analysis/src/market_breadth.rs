@@ -230,7 +230,8 @@ pub fn view_lane(
 pub struct Membership {
     /// Board → its members (raw tickers).
     pub boards: BTreeMap<String, BTreeSet<String>>,
-    /// Member → `(cap, source, as-of Date32)`.
+    /// Instrument → `(cap, source, as-of Date32)` — every instrument a cap source names as of the
+    /// cap date, member of a measured board or not.
     pub caps: HashMap<String, (f64, String, i32)>,
     /// Reference rows read.
     pub rows_read: usize,
@@ -296,9 +297,13 @@ pub fn kr_membership(rows: &[ReferenceRow], membership_at: i32, cap_at: i32) -> 
         .iter()
         .map(|source| (*source, latest_by_instrument(rows, source, cap_at)))
         .collect();
-    let members: Vec<String> = out.members().into_iter().map(str::to_string).collect();
-    for member in members {
-        let member = member.as_str();
+    // Every instrument a cap source names, member or not (a reader of one day's caps — the KR daily
+    // reader's official cross-section — needs them without a board).
+    let named: BTreeSet<&str> = by_source
+        .iter()
+        .flat_map(|(_, latest)| latest.keys().copied())
+        .collect();
+    for member in named {
         for (source, latest) in &by_source {
             if let Some(row) = latest.get(member)
                 && let Some(cap) = row.number("market_cap")

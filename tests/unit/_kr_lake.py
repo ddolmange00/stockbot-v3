@@ -42,6 +42,12 @@ def iso(day: str) -> str:
     return f"{day[:4]}-{day[4:6]}-{day[6:]}"
 
 
+def _px(value: float | Decimal) -> Decimal:
+    """A price as the exact decimal it is written with, to 4 places (whole won stays whole)."""
+    d = value if isinstance(value, Decimal) else Decimal(repr(round(float(value), 4)))
+    return d.quantize(Decimal(1)) if d == d.to_integral_value() else d.normalize()
+
+
 def open_ns(day: str) -> int:
     """09:00 KST of ``YYYYMMDD`` (the regular open) — computed, not looked up: the parity fixture's
     sessions are weekdays, and one of them (2026-06-03, a local election) is no XKRX session."""
@@ -56,10 +62,12 @@ def seed_kr_d1(
     covered: Iterable[str] | None = None,
     turnover: bool = True,
 ) -> None:
-    """Commit ``{symbol: [[YYYYMMDD, o, h, l, c, v], ...]}`` (whole won) into KR ``D1``.
+    """Commit ``{symbol: [[YYYYMMDD, o, h, l, c, v(, traded value)], ...]}`` into KR ``D1`` (prices to 4
+    decimals).
 
     ``covered`` = the sessions (``YYYYMMDD``) that get a board ``coverage:`` marker (default: every session
-    with a row). ``turnover`` = store ``close × volume`` as the traded value (else NULL).
+    with a row). ``turnover`` = store ``close × volume`` as the traded value (else NULL) when a row does
+    not state its own (a 7th element; ``None`` = NULL).
     """
     by_day: dict[str, list[tuple[str, list]]] = {}
     for symbol, rows in bars.items():
@@ -75,20 +83,24 @@ def seed_kr_d1(
         markers = []
         for day in group:
             for symbol, row in sorted(by_day[day]):
-                _, o, h, low, c, v = row
+                _, o, h, low, c, v = row[:6]
+                explicit = len(row) > 6
                 rows_out.append(
                     bars_row(
                         instrument_id=symbol,
                         market="KR",
                         ts_ns=open_ns(day),
                         prices={
-                            "open": Decimal(int(o)),
-                            "high": Decimal(int(h)),
-                            "low": Decimal(int(low)),
-                            "close": Decimal(int(c)),
+                            "open": _px(o),
+                            "high": _px(h),
+                            "low": _px(low),
+                            "close": _px(c),
                         },
                         volume=int(v),
-                        turnover=int(c) * int(v) if turnover else None,
+                        turnover=(
+                            (None if row[6] is None else _px(row[6])) if explicit
+                            else (_px(_px(c) * int(v)) if turnover else None)
+                        ),
                         pit_available_at_ns=pit_ns,
                         quality="HEALTHY",
                         source_id=KRX_SOURCE,
@@ -98,16 +110,19 @@ def seed_kr_d1(
                 markers.append(coverage_marker("D1", iso(day), KRX_SOURCE, COVERAGE_SCOPE_ALL))
         partition = ingest_bars.bars_partition("KR", "D1", iso(group[0]))
         current = stockcore.lake_current_generation(str(lake_root), "bars", partition)
-        snapshot = ingest_bars.snapshot_for_commit(
-            lake_root, "KR", "D1", iso(group[-1]), rows_out, [f"test:{KRX_SOURCE}:{group[0]}"],
-            current, extra_markers=markers,
+        # ``ingest_bars.snapshot_for_commit`` without its calendar lookup: fixture days are not all
+        # XKRX sessions (the breadth parity fixture's 2026-06-03; synthetic weekend days).
+        snapshot = stockcore.bars_snapshot(
+            str(lake_root), "KR", "D1", iso(group[-1]), rows_out,
+            [f"test:{KRX_SOURCE}:{group[0]}"], current, day_ts=open_ns(group[-1]),
+            id_scheme=ingest_bars.ID_SCHEME_RAW, coverage=None, statuses=[], extra_markers=markers,
         )
-        if snapshot.expected_prev is None:
+        if snapshot["expected_prev"] is None:
             continue
         stockcore.lake_commit_bars(
-            str(lake_root), "KR", "D1", iso(group[-1]), snapshot.rows,
-            writer_id="tests.kr_lake", source_revisions=snapshot.source_revisions,
-            expected_prev=snapshot.expected_prev,
+            str(lake_root), "KR", "D1", iso(group[-1]), snapshot["rows"],
+            writer_id="tests.kr_lake", source_revisions=snapshot["source_revisions"],
+            expected_prev=snapshot["expected_prev"],
         )
 
 
@@ -142,6 +157,13 @@ def seed_kr_reference(
                 values={"market_cap": float(spec["official_cap"]), "board": spec["board"]},
                 ingested_at_ns=ingested_at_ns,
             ))
+    seed_reference(analysis_root, staging, rows)
+
+
+def seed_reference(analysis_root: Path, staging: Path, rows: list[dict[str, Any]]) -> None:
+    """Stage ``instrument_reference`` rows (``universe_inputs.reference_row`` dicts) and commit them."""
+    from stockbot.analysis import universe_inputs as ui
+
     conn = ui.open_staging(staging)
     try:
         ui.replace_reference_rows(conn, "KR", rows)

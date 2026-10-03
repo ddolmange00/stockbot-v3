@@ -52,7 +52,7 @@ class _Prices:
         self.calls: list[tuple[str, str, str]] = []
 
     def lookup(self, start: str, end: str, symbol: str):
-        """인자 순서는 ``MarketOhlcvCache.history_fetch`` 와 동일해야 한다(주입 계약)."""
+        """인자 순서는 ``KrLakeDailyBars.history_fetch`` 와 동일해야 한다(주입 계약)."""
         self.calls.append((symbol, start, end))
         rows = self._table.get(symbol)
         if rows is None:

@@ -4,17 +4,22 @@
 두 가지를 한 번에 한다.
 
 1. **스크린 생성**: 밸류 마스터(``data/state/kis_value_master.json``) + 업종 분류
-   (``kis_sector_master.json``) + 일봉 캐시(``market_ohlcv_history/``)를 조립해 그날의
-   :class:`CoreScreenSnapshot` 을 ``data/observe/core_screen/`` 에 쓴다.
+   (``kis_sector_master.json``) + lake 일봉(``data/lake/canonical`` ``bars/market=KR/tf=D1`` — 2026-10-04 까지는
+   per-date JSON 원장 ``market_ohlcv_history/``)을 조립해 그날의 :class:`CoreScreenSnapshot` 을
+   ``data/observe/core_screen/`` 에 쓴다.
 2. **forward 갱신**: 지금까지 쌓인 전 스냅샷을 다시 판정해
    ``data/learning/core_screen_forward.json`` 을 통째로 다시 쓴다(파생물이라 부분 상태 없음).
 
 ## 네트워크 0 · 자격증명 0
 
-세 소스가 **전부 디스크 캐시**다. KIS 마스터 재다운로드(``load_or_build_taxonomy``)나 KRX 로그인
-(``krx_ohlcv_cache`` 백필 CLI)은 이 스크립트가 하지 않는다 — 캐시가 낡았으면 그 as-of 를 그대로
-스냅샷에 각인해 화면이 낡음을 보게 한다(신선도를 오늘 날짜로 갈아끼우지 않는다). 캐시를 채우는
-것은 러너(업종·밸류)와 백필 CLI(일봉)의 몫이다.
+세 소스가 **전부 디스크**다. KIS 마스터 재다운로드(``load_or_build_taxonomy``)나 KRX 호출은 이 스크립트가
+하지 않는다 — 원천이 낡았으면 그 as-of 를 그대로 스냅샷에 각인해 화면이 낡음을 보게 한다(신선도를 오늘
+날짜로 갈아끼우지 않는다). 채우는 것은 ``symbol_dictionary`` 작업(업종·밸류)과 KRX 보드 일봉 적재(작업
+``STOCK Ingest D1 KR evening`` · ``scripts/ops/ingest_daily.py``)의 몫이다.
+
+일봉 = :class:`~stockbot.markets.kr.sources.kr_lake_daily.KrLakeDailyBars` — 종목마다 기업행위 view(원장이
+아는 인자로 수정, 설명 못 하는 단절 = cut). 창이 cut 을 가로지르면 그 종목은 그 창에서 빠진다(구 원장 판독의
+고정 ±31% 갭 omit 을 대체 — 날짜별 가격제한폭 ±15/±30%, 인자가 있는 분할은 수정되어 남는다).
 
 ## 등재일은 항상 "최신 완료 거래일"이다 (look-ahead 차단)
 
@@ -51,8 +56,7 @@ from stockbot.markets.kr.sources.kis_sector_master import (  # noqa: E402
     load_sector_names_cache,
     load_value_master_cache,
 )
-from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache  # noqa: E402
-from stockbot.markets.kr.sources.krx_rs_provider import _submarkets  # noqa: E402
+from stockbot.markets.kr.sources.kr_lake_daily import KrLakeDailyBars  # noqa: E402
 from stockbot.shared.contracts.core_screen import (  # noqa: E402
     CoreScreenRow,
     CoreScreenSnapshot,
@@ -65,7 +69,6 @@ from stockbot.shared.paths import (  # noqa: E402
     kis_sector_master_cache_path,
     kis_sector_names_cache_path,
     kis_value_master_cache_path,
-    market_ohlcv_cache_dir,
 )
 from stockbot.strategies.ranking.core_screen import (  # noqa: E402
     CoreScreenParams,
@@ -131,7 +134,7 @@ def _build_inputs(
     *,
     value_snapshot: KisValueSnapshot,
     taxonomy,
-    cache: MarketOhlcvCache,
+    cache: KrLakeDailyBars,
     calendar: list[str],
     params: CoreScreenParams,
 ) -> tuple[list[ScreenInput], tuple[str, str]]:
@@ -234,6 +237,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--state-dir", default=DATA_STATE_DIR)
     p.add_argument("--observe-dir", default=DATA_OBSERVE_DIR)
     p.add_argument("--learning-dir", default=DATA_LEARNING_DIR)
+    p.add_argument("--lake-root", default="data/lake/canonical", help="lake canonical (KR D1)")
+    p.add_argument("--analysis-root", default="data/lake/analysis", help="analysis lake (caps)")
     p.add_argument("--market", default=_MARKET, help="candidate-schema market (기본 KR)")
     p.add_argument("--top-n", type=int, default=CoreScreenParams().top_n)
     p.add_argument("--print-top", type=int, default=20, help="표준출력에 찍을 상위 개수")
@@ -265,17 +270,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    cache = MarketOhlcvCache(
-        market_ohlcv_cache_dir(args.state_dir), _submarkets(args.market), prefix=args.market
-    )
+    if args.market != _MARKET:
+        print(f"이 스크린은 KR 전용이다(--market {args.market!r}) — 미장은 scripts/run_us_core_screen.py")
+        return 1
+    cache = KrLakeDailyBars(args.lake_root, analysis_root=args.analysis_root)
     calendar = cache.load_cached_trading_days(
         limit=params.required_trading_days + _CALENDAR_MARGIN_DAYS
     )
     if len(calendar) < params.required_trading_days:
         print(
-            f"일봉 캐시 거래일 {len(calendar)}일 < 필요 {params.required_trading_days}일 "
-            "(12-7 모멘텀 앵커 불가) — 백필 후 재실행. "
-            "python -m stockbot.markets.kr.sources.krx_ohlcv_cache --env-file env/trade.env"
+            f"lake KR 일봉 거래일 {len(calendar)}일 < 필요 {params.required_trading_days}일 "
+            "(12-7 모멘텀 앵커 불가) — KRX 보드 적재(scripts/ops/backfill_krx_board.py · "
+            "scripts/ops/ingest_daily.py) 뒤 재실행."
         )
         return 1
 
@@ -286,8 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"가격 캐시 마지막 거래일 {calendar[-1]} 이 밸류 마스터 기준일 {value_snapshot.asof} 보다 "
             f"영업일 {lag}일 뒤처졌다(허용 {_MAX_PRICE_LAG_SESSIONS - 1}일) — 스크린을 만들지 않는다. "
-            "일봉 백필 후 재실행: "
-            "python -m stockbot.markets.kr.sources.krx_ohlcv_cache --env-file env/trade.env"
+            "KRX 보드 일봉 적재(STOCK Ingest D1 KR evening) 뒤 재실행."
         )
         return 1
 

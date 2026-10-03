@@ -322,7 +322,6 @@ def build_forward_source(
     from stockbot.shared.paths import (
         index_history_cache_path,
         kis_value_master_cache_path,
-        market_ohlcv_cache_dir,
         resolve_state_dir,
     )
     from stockbot.shared.utils.env_loader import TraderEnvGuard
@@ -337,7 +336,6 @@ def build_forward_source(
         # 얼어붙는 자기참조 구조라 2026-08-28 에 동결됐다).
         backend = KisDailyBarBackend(
             client,
-            cache_dir=market_ohlcv_cache_dir(state_dir),
             index_cache_path=index_history_cache_path("KOSPI", state_dir),
             membership_path=kis_value_master_cache_path(state_dir),
             today_yyyymmdd=today_yyyymmdd,

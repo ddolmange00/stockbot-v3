@@ -68,8 +68,7 @@ from stockbot.markets.kr.sources.dart_deep_financials import (  # noqa: E402
     DeepBudgetExhausted,
     DeepFinancials,
 )
-from stockbot.markets.kr.sources.krx_ohlcv_cache import MarketOhlcvCache  # noqa: E402
-from stockbot.markets.kr.sources.krx_rs_provider import _submarkets  # noqa: E402
+from stockbot.markets.kr.sources.kr_lake_daily import KrLakeDailyBars  # noqa: E402
 from stockbot.shared.contracts.core_screen import (  # noqa: E402
     CORE_SCREEN_PRESENT,
     CoreScreenSnapshot,
@@ -93,7 +92,6 @@ from stockbot.shared.paths import (  # noqa: E402
     DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
     core_screen_snapshot_path,
-    market_ohlcv_cache_dir,
 )
 from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env  # noqa: E402
 from stockbot.strategies.ranking.core_screen import (  # noqa: E402
@@ -156,6 +154,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--observe-dir", default=DATA_OBSERVE_DIR)
     p.add_argument("--learning-dir", default=DATA_LEARNING_DIR)
     p.add_argument("--ledger-dir", default=DATA_LEDGER_DIR)
+    p.add_argument("--lake-root", default="data/lake/canonical", help="lake canonical (KR D1)")
     p.add_argument("--ledger-mode", default="counterfactual")
     p.add_argument("--trading-date", default=None, help="특정 1층 등재일(기본 = 최신)")
     p.add_argument("--top-n", type=int, default=100, help="2층 대상 = 1층 상위 N")
@@ -367,12 +366,10 @@ def main(argv: list[str] | None = None) -> int:
         print("forward 측정 생략(--skip-forward)")
         return 0
 
-    cache = MarketOhlcvCache(
-        market_ohlcv_cache_dir(args.state_dir), _submarkets(_MARKET), prefix=_MARKET
-    )
+    cache = KrLakeDailyBars(args.lake_root)
     calendar = cache.load_cached_trading_days(limit=_CALENDAR_LOOKBACK_DAYS)
     if not calendar:
-        print("일봉 캐시가 비어 forward 재생을 건너뜁니다(2층 스냅샷은 이미 저장됨).")
+        print("lake KR 일봉이 비어 forward 재생을 건너뜁니다(2층 스냅샷은 이미 저장됨).")
         return 0
     rebuild = rebuild_forward_report(
         cache=cache,

@@ -195,7 +195,6 @@ __all__ = [
     "manual_positions_path",
     "market_briefs_dir",
     "market_context_fallback_path",
-    "market_ohlcv_cache_dir",
     "marks_path",
     "measurement_candidates_dir",
     "measurement_factor_snapshots_dir",
@@ -455,8 +454,9 @@ DASHBOARD_CACHE_DIRNAME = "dashboard_cache"      # 대시보드 런타임 캐시
 CORE_SCREEN_DIRNAME = "core_screen"              # SC-2 횡단면 core 편입 후보 스크린(per-date 스냅샷)
 CORE_SCREEN_DEEP_DIRNAME = "core_screen_deep"    # SC-3 2층 DART 정본 재무 심화(per-date 스냅샷)
 US_SEC_FACTS_DIRNAME = "sec_facts"               # US-1 SEC companyfacts 정규화 compact 캐시(심볼당 1파일)
-MARKET_OHLCV_CACHE_DIRNAME = "market_ohlcv_history"  # per-date 전시장 OHLCV 캐시(RS/factor 백엔드)
-# L1 유동성 하한 재교정 원장(SH-2.7 델타). per-date OHLCV 캐시(위)의 거래대금 분포에서 산출한
+# (``market_ohlcv_history`` = 2026-10-04 퇴역한 per-date 전시장 OHLCV JSON 원장 — 일봉은 lake KR D1,
+# :func:`lake_canonical_dir`. 디렉터리 이름은 데이터 정리 결정 전까지 남은 파일을 가리킬 때만 쓴다.)
+# L1 유동성 하한 재교정 원장(SH-2.7 델타). lake KR D1 의 공식 거래대금 분포에서 산출한
 # **적용 하한 1건**과 그 계보(표본일·분위·원값·클램프·사유)를 담는다 — 스캔이 쓰고 데스크가 읽는다.
 KR_LIQUIDITY_FLOOR_FILENAME = "kr_liquidity_floor.json"
 KRX_SUPPLY_SHORT_CACHE_DIRNAME = "krx_supply_short"  # per-date·per-symbol KRX 일별 수급 캐시
@@ -1227,8 +1227,8 @@ def candidate_grade_forward_path(learning_dir: str | Path | None = None) -> Path
 def stock_direction_grade_ledger_path(learning_dir: str | Path | None = None) -> Path:
     """W6-b 월말 횡단면 등급 **등록 원장**(``data/learning/stock_direction_grade_observations.jsonl``).
 
-    append-only 인 이유: 등급은 그 관측일의 일봉으로 산출되는데 per-date 일봉 캐시는 보존 창이
-    있어(:func:`market_ohlcv_cache_dir`) 오래된 날짜가 사라질 수 있다. 리포트만 두면 그때 이미
+    append-only 인 이유: 등급은 그 관측일의 일봉으로 산출되는데 일봉 원천(당시 per-date 일봉 캐시,
+    2026-10-04 부터 lake)은 보존 창이 있어 오래된 날짜가 사라질 수 있다. 리포트만 두면 그때 이미
     측정된 관측이 조용히 증발한다(``core_screen_forward`` F17 과 같은 계열의 사고). 한 줄 = 한
     관측일 전체(부분 관측이 생기지 않는다).
     """
@@ -1568,17 +1568,6 @@ def lake_canonical_dir(state_dir: str | Path | None = None) -> Path:
     if base.name == "state":
         return base.parent / "lake" / "canonical"
     return base / "lake" / "canonical"
-
-
-def market_ohlcv_cache_dir(state_dir: str | Path | None = None) -> Path:
-    """per-date 전시장 OHLCV 스냅샷 캐시 디렉터리(RS/factor per-symbol history 백엔드).
-
-    날짜별 파일(``{market}_{YYYYMMDD}.json`` = {ticker: [o,h,l,c,v]}) — 완료 거래일당 1 벌크
-    fetch 를 1회화(증분·재기동 복구). index_history_cache_path 동형(지수→전시장 확장). warmup 은
-    별도 CLI(bulk backfill), 런타임 스캔은 신규 날짜만 증분. ``state_dir`` 미지정 시 기본.
-    """
-    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
-    return root / MARKET_OHLCV_CACHE_DIRNAME
 
 
 def kr_liquidity_floor_path(state_dir: str | Path | None = None) -> Path:

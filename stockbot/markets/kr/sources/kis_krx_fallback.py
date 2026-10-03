@@ -10,7 +10,8 @@ KRX 계정이 CD007 로 잠겨 해제가 불가하므로 pykrx/MDC 는 라이브
   구 구현은 ``data/state/market_ohlcv_history/KR_*.json`` 중 **최신 파일**을 멤버십으로 읽었는데,
   그 파일을 쓰는 write-through 가 all-or-nothing 이라 종목 실패 1건에 갱신이 영구히 막혀
   20260828 에 동결됐다(신규상장 누락·폐지 잔존이 coverage 1.0 · ``data_quality=OK`` 로 위장).
-  멤버십 SSOT 를 마스터로 옮겨 그 순환을 끊고, write-through 는 아래처럼 부분 허용으로 바꿨다.
+  멤버십 SSOT 를 마스터로 옮겨 그 순환을 끊었다. 2026-10-04(CLEAN-5)부터 그 per-date JSON 원장 자체가
+  퇴역했다 — 스윕은 메모리의 date-map 만 채우고 파일에 쓰지 않는다(전시장 일봉 = lake KR D1).
 * **일봉**: ``inquire-daily-itemchartprice``(종목당 1콜 스윕 + 과거 페이징).
 * **거래일 캘린더**: ``inquire-daily-indexchartprice``(KOSPI ``0001``) + 로컬 지수 캐시.
 
@@ -19,11 +20,9 @@ KRX 계정이 CD007 로 잠겨 해제가 불가하므로 pykrx/MDC 는 라이브
 — KIS 공식 open-trading-api 명세)가 **"0:수정주가 1:원주가"** 로 확정했다(일자별시세
 ``FHKST01010400`` 의 의미와 **반대**이니 혼동 금지).
 
-* **전시장 스윕 → per-date 캐시**: ``"1"``(**원주가**). 그 캐시의 계약이 미수정
-  (:mod:`trade.observe.providers.krx_ohlcv_cache` · Open API/아카이브 writer 와 같은 축)이기
-  때문이다. 구 구현은 여기서 ``"0"``(수정주가)을 받아 미수정 계약 파일에 계보 없이 써서, 한 종목의
-  시계열이 writer 경계에서 조용히 기준을 갈아타게 만들었다(±31% CA 가드는 큰 분할만 잡고
-  배당락·소규모 권리락은 통과 → 틀린 수익률이 RS/factor 랭킹 채널로).
+* **전시장 스윕(``by_ticker``)**: ``"1"``(**원주가**) — 날짜별 스냅샷의 계약이 미수정(KRX 보드와 같은
+  축)이기 때문이다. 구 구현은 여기서 ``"0"``(수정주가)을 받아 미수정 계약 파일에 계보 없이 써서, 한
+  종목의 시계열이 writer 경계에서 조용히 기준을 갈아타게 만들었다.
 * **per-symbol ``history()``**: ``"0"``(**수정주가**). ``KrxBarProvider.get_daily_history``·
   ``fetch_ohlcv_history`` 의 계약이 수정주가다(분할이 섞이면 252일 모멘텀·베타가 통째로 틀린다).
 
@@ -39,11 +38,6 @@ from stockbot.markets.kr.feed.kis_daily_records import parse_daily_bars
 from stockbot.markets.kr.market_context.kis_index_records import parse_index_daily_bars
 from stockbot.markets.kr.market_context.krx_index_history import load_cache, save_cache
 from stockbot.markets.kr.sources.krx_ohlcv import OhlcvSnapshotRow
-from stockbot.markets.kr.sources.krx_ohlcv_cache import (
-    PRICE_BASIS_RAW,
-    SOURCE_KIS_SWEEP,
-    MarketOhlcvCache,
-)
 from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.kis.client import KisReadOnlyClient
 from stockbot.shared.utils.logging import get_logger
@@ -57,13 +51,7 @@ _HTS_AVLS_KRW_UNIT = 100_000_000.0  # KIS hts_avls: 억원
 
 # FID_ORG_ADJ_PRC (FHKST03010100 전용 의미 — 모듈 docstring 의 SSOT 인용 참조).
 _ADJ_ADJUSTED = "0"  # 수정주가 — per-symbol history 계약
-_ADJ_RAW = "1"       # 원주가 — per-date 전시장 캐시 계약
-
-# write-through 최소 커버리지 = (성공 종목 수 / 멤버십 종목 수). 구 구현은 ``failed == 0`` 만
-# 허용해 2,716종목 중 매일 나오는 실패 2건이 **캐시 갱신 자체를 영구 차단**했다(멤버십 동결의
-# 근본원인). 부분 허용으로 바꾸되 하한을 둔다 — 스윕이 통째로 무너진 날의 degenerate 스냅샷을
-# 완료 세션으로 영속하면 그 날짜 파일은 absent-check 때문에 다시 고쳐지지 않는다.
-_WRITE_THROUGH_MIN_COVERAGE = 0.95
+_ADJ_RAW = "1"       # 원주가 — 날짜별 전시장 스냅샷 계약
 
 # systemic breaker — 스윕을 조기 중단할 **실패 비율** 기준(quant-reviewer S2).
 #
@@ -95,20 +83,16 @@ class KisDailyBarBackend:
         self,
         client: KisReadOnlyClient,
         *,
-        cache_dir: str | Path,
         index_cache_path: str | Path,
         membership_path: str | Path,
         today_yyyymmdd: str,
         sweep_lookback_days: int = 180,
         systemic_min_attempts: int = _SYSTEMIC_MIN_ATTEMPTS,
         systemic_failure_ratio: float = _SYSTEMIC_FAILURE_RATIO,
-        min_write_coverage: float = _WRITE_THROUGH_MIN_COVERAGE,
     ) -> None:
         self._client = client
-        self._cache_dir = Path(cache_dir)
         self._index_cache_path = Path(index_cache_path)
         self._membership_path = Path(membership_path)
-        self._min_write_coverage = min_write_coverage
         self._today = today_yyyymmdd
         self._sweep_start = (
             datetime.strptime(today_yyyymmdd, "%Y%m%d") - timedelta(days=sweep_lookback_days)
@@ -131,11 +115,8 @@ class KisDailyBarBackend:
         self._sweep_complete = False
         self._sweep_coverage = 0.0
         self._failed_tickers: tuple[str, ...] = ()
-        self._written_dates: tuple[str, ...] = ()
-        self._sweep_dates: set[str] = set()
         # 이 프로세스에서 스윕이 한 번 무너졌다는 사실(재시도 억제 — quant-reviewer S2).
         self._sweep_error: str | None = None
-        self._disk_cache = MarketOhlcvCache(self._cache_dir, ("KR",), prefix="KR")
 
     @property
     def membership_as_of(self) -> str:
@@ -167,7 +148,6 @@ class KisDailyBarBackend:
             "sweep_coverage": round(self._sweep_coverage, 6),
             "failed_tickers": len(self._failed_tickers),
             "failed_sample": list(self._failed_tickers[:10]),
-            "write_through_dates": len(self._written_dates),
             "sweep_error": self._sweep_error,
         }
 
@@ -182,9 +162,7 @@ class KisDailyBarBackend:
         ⚠️ **모집단 규칙(문서화 · quant-reviewer S2)**: 여기서 남기는 것은 **6자리 숫자 코드**뿐
         이다(``len(c) == 6 and c.isdigit()``). KIS 일봉 TR 이 국내 주식 단축코드만 받기 때문인데,
         그 결과 이 스윕의 모집단은 KRX Open API 전시장 스냅샷보다 **좁다**(실측: Open API 에만 있는
-        REIT 46 · 비숫자 코드 79). 그래서 write-through 는 이미 있는 날짜를 덮지 않고 결손 심볼만
-        보충한다(:meth:`MarketOhlcvCache.store_snapshots` 선점 우선순위) — 덮으면 그 종목들이
-        그 날짜에서 소멸한다.
+        REIT 46 · 비숫자 코드 79). 전시장 일봉의 정본은 이 스윕이 아니라 lake KR D1(KRX 보드 전체)이다.
         """
         from stockbot.markets.kr.sources.kis_sector_master import load_value_master_cache
 
@@ -257,39 +235,6 @@ class KisDailyBarBackend:
                 )
         self._by_date = by_date
 
-    def _write_through(self) -> None:
-        """수집한 완료 세션을 per-date 캐시에 반영한다(성공분 기록 · 실패는 evidence 로).
-
-        구 구현은 ``sweep_complete``(=실패 0)일 때만 썼다. 2,716종목 스윕에서 실패 0 은 사실상
-        일어나지 않으므로 캐시가 20260828 에 멈췄고, 멤버십을 그 캐시에서 읽던 구조 때문에
-        유니버스까지 함께 동결됐다. 이제는 **커버리지 하한**(:data:`_WRITE_THROUGH_MIN_COVERAGE`)
-        만 넘으면 성공분을 쓴다. 하한 미달(스윕 붕괴)은 쓰지 않는다 — 날짜 파일은 absent-check
-        때문에 한 번 쓰이면 다시 고쳐지지 않아서, degenerate 스냅샷은 영구 오염이 된다.
-
-        오늘(``self._today``)은 진행 중 봉일 수 있어 계속 제외한다(완료봉 계약).
-
-        계보(S8-e): 소스=``KIS_SWEEP``·기준=원주가·커버리지·멤버십 as-of·**실패 종목 전량**을
-        envelope 에 각인한다. 이미 있는 날짜는 캐시가 덮지 않고 결손 심볼만 보충한다.
-        """
-        written = set(self._written_dates)
-        for date in sorted(self._sweep_dates):
-            if date >= self._today:
-                continue
-            rows = self._by_date.get(date, {})
-            if not rows:
-                continue
-            if self._disk_cache.store_snapshots(
-                date,
-                rows,
-                source=SOURCE_KIS_SWEEP,
-                price_basis=PRICE_BASIS_RAW,
-                coverage=self._sweep_coverage,
-                membership_as_of=self._membership_as_of,
-                failed_symbols=self._failed_tickers,
-            ):
-                written.add(date)
-        self._written_dates = tuple(sorted(written))
-
     def _ensure_sweep(self) -> None:
         """멤버십 전종목 1회 스윕(원주가). 같은 프로세스에서 한 번 무너지면 재시도하지 않는다.
 
@@ -335,9 +280,6 @@ class KisDailyBarBackend:
         self._failed_tickers = tuple(failed_tickers)
         self._sweep_complete = failed == 0
         self._sweep_coverage = (requested - failed) / requested if requested else 0.0
-        write_ok = self._sweep_coverage >= self._min_write_coverage
-        self._sweep_dates = set(self._by_date) if write_ok else set()
-        self._write_through()
         self._swept = True
         if failed:
             log.warning(
@@ -346,9 +288,7 @@ class KisDailyBarBackend:
                     "failed": failed,
                     "requested_tickers": requested,
                     "coverage": round(self._sweep_coverage, 6),
-                    "write_through": write_ok,
                     "failed_sample": failed_tickers[:10],
-                    "reason": None if write_ok else "SWEEP_COVERAGE_BELOW_FLOOR",
                 },
             )
         log.info("kis_daily_sweep_complete", extra=self.sweep_evidence())
