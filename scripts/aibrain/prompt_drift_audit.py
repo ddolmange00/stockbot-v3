@@ -20,10 +20,14 @@ import re
 import sys
 from pathlib import Path
 
-# repo top-level dirs whose paths we treat as real file references
+# repo top-level dirs whose paths we treat as real file references. The current layout's dirs
+# (``plan``·``rust``·``python``·``ui``·``strategies``·``research``·``config``) are listed too: after the
+# 2026-09-26 instruction consolidation the prompts' remaining cross-references point mostly at
+# ``plan/*.md`` and Rust sources, which a list of the pre-Rust dirs alone never saw (2026-10-04).
 _TOP_DIRS = (
     "engine", "common", "v3_discord", "v3_trader", "shared", "scripts", "docs", "tests", "web", "dashboard",
     "aibrain", ".claude", "trade", "us_trade", "surface", "stockbot", "out_discord", "out_telegram",
+    "plan", "rust", "python", "ui", "strategies", "research", "config",
 )
 # a path token = <top-dir>/<rest>. The regex always STARTS at a top-dir, so the leading char is part
 # of the path (e.g. the dot of ``.claude``) — only TRAILING markup is stripped, never leading.
@@ -40,7 +44,10 @@ _TRAILING = "`).,;:'\"」』）·"  # noqa: RUF001
 # FILES, e.g. the crypto BLOG_TEMPLATE_GUIDE bug) while skipping dir refs, prose dependency-diagram
 # enumerations (``v3_discord/v3_trader/shared``), ellipsis patterns (``v3_trader/.../indicator``),
 # and example-filename placeholders (``shared/verdict_reports/KR_...``) — near-zero false positives.
-_EXTS = (".md", ".py", ".js", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".txt", ".plist", ".sh")
+_EXTS = (
+    ".md", ".py", ".js", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".txt", ".plist", ".sh",
+    ".rs", ".svelte", ".ts", ".ps1", ".cmd",
+)
 
 
 def _normalize(token: str) -> str | None:
