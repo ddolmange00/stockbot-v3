@@ -76,7 +76,14 @@ _RETIRED_PATHS = (
     "scripts/restart_bot.sh",
     "scripts/ops/stock_desk.py",
     "scripts/ops/stock_analysis_worker.py",
+    # Toss: the only Toss-key process is the Rust stock-broker-view (ARCHITECTURE §2).
+    "stockbot/integrations/toss",
+    "scripts/ops/toss_position_poller.py",
+    "scripts/ops/toss_snapshot_consumer.py",
+    "scripts/sync_toss_positions.py",
 )
+# Of the retired paths, the trading-authority packages must also stay named in RETIRED_MODULES.
+_FENCED_RETIRED_ROOTS = ("stockbot/app/", "stockbot/execution/")
 
 # order-path package prefixes the keyless surface must never import (execution + risk, incl.
 # ``stockbot.risk.kill_switch``). A surface import of any of these would breach the no-order-capability floor.
@@ -224,33 +231,6 @@ def test_order_and_position_management_graphs_cannot_import_toss_adapter():
             if hits:
                 offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
     assert not offenders, f"execution graph must not import the Toss adapter: {offenders}"
-
-
-def test_toss_adapter_holds_no_order_or_risk_imports():
-    toss_root = _REPO_ROOT / "stockbot" / "integrations" / "toss"
-    offenders = {}
-    for py in toss_root.rglob("*.py"):
-        hits = [
-            module for module in _imported_modules(py, runtime_only=True)
-            if module == "stockbot.execution" or module.startswith("stockbot.execution.")
-            or module == "stockbot.risk" or module.startswith("stockbot.risk.")
-        ]
-        if hits:
-            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
-    assert not offenders, f"Toss read adapter must contain no order/risk dependency: {offenders}"
-
-
-def test_toss_sync_script_is_a_separate_process_without_runtime_or_surface_imports():
-    script = _REPO_ROOT / "scripts" / "sync_toss_positions.py"
-    forbidden = (
-        "stockbot.execution", "stockbot.risk", "stockbot.app.runner", "stockbot.app.runtime",
-        "stockbot.surface",
-    )
-    hits = [
-        module for module in _imported_modules(script, runtime_only=True)
-        if any(module == prefix or module.startswith(prefix + ".") for prefix in forbidden)
-    ]
-    assert not hits, f"isolated Toss sync script imported forbidden capability: {hits}"
 
 
 def _module_string_constants(tree: ast.Module) -> dict[str, str]:
@@ -475,7 +455,7 @@ def test_retired_python_entry_points_stay_deleted():
     assert not revived, f"retired Python entry points/order paths are back: {revived}"
     unfenced = [
         rel for rel in _RETIRED_PATHS
-        if rel.startswith("stockbot/")
+        if rel.startswith(_FENCED_RETIRED_ROOTS)
         and rel.removesuffix(".py").replace("/", ".") not in RETIRED_MODULES
     ]
     assert not unfenced, f"retired modules missing from RETIRED_MODULES: {unfenced}"
@@ -599,82 +579,3 @@ def test_transitive_scan_is_not_vacuous():
         for module in reachable
     ), "BFS 가 프로젝트-내 모듈을 하나도 못 따라갔다(스캔이 vacuous)"
     assert len(reachable) > 20
-
-
-# ── 토스 프로세스 분리(GPT-AUTO-CHECK-0011 P1 · ARCHITECTURE §2 목표 프로세스 모델) ──────────
-# 자격증명을 가진 폴러가 표면 writer(``scripts.refresh_stock_desk`` → ``surface_export``)를 import
-# 하면 매매 객체 그래프 전체(실측 375 프로젝트 모듈 · ``stockbot.execution``·``stockbot.risk`` 포함)가
-# 브로커 키를 쥔 한 프로세스에 올라온다. 후속(원장·자본·표면)은 무키 소비자가 소유하고, 둘은
-# durable 마커(``data/state/toss_followup_requests``)로만 이어진다.
-_TOSS_POLLER = _REPO_ROOT / "scripts" / "ops" / "toss_position_poller.py"
-_TOSS_CONSUMER = _REPO_ROOT / "scripts" / "ops" / "toss_snapshot_consumer.py"
-_TOSS_POLLER_FORBIDDEN = (
-    *_ORDER_PATH_PREFIXES,
-    "stockbot.app",
-    "stockbot.surface.surface_export",
-    "stockbot.surface.dashboard",
-    "stockbot.surface.discord",
-    "stockbot.surface.telegram",
-    "stockbot.strategies",
-    "stockbot.scenario",
-    "stockbot.entry",
-    "stockbot.position",
-    "stockbot.learning",
-    "stockbot.structure",
-    "scripts.refresh_stock_desk",
-)
-# 폴러가 써도 되는 유일한 표면 모듈 = 요청 마커 프리미티브(파일 write/consume 계약 하나, 폐포 5).
-# 표면 로직·주문 능력이 없고 러너·대시보드가 같이 쓰는 SSOT 라 복제하지 않는다.
-_TOSS_POLLER_ALLOWED_SURFACE = {"stockbot.surface.surface_requests"}
-# 분리 후 실측(2026-09-23): 폴러 30 · 소비자 372. 폴러 쪽만 상한을 건다 — 소비자는 표면 writer 를
-# 소유하는 쪽이라 무거운 것이 정상이고, 그 무거움이 키 없는 프로세스에 있는 것이 이 분리의 목적이다.
-_TOSS_POLLER_MODULE_CEILING = 60
-
-
-def test_toss_poller_is_a_thin_credentialed_process():
-    """자격증명 보유 프로세스의 **전이** import 폐포에 매매·표면 그래프가 없다."""
-    modules, parent = _transitive_modules(_TOSS_POLLER)
-    assert modules, "BFS 가 아무 모듈도 못 따라갔다(스캔이 vacuous)"
-    hits = [
-        _chain(module, parent) for module in sorted(modules)
-        if any(module == p or module.startswith(p + ".") for p in _TOSS_POLLER_FORBIDDEN)
-    ]
-    assert not hits, f"토스 폴러가 무거운/주문 그래프에 닿았다: {hits}"
-    surface = {
-        module for module in modules
-        if module == "stockbot.surface" or module.startswith("stockbot.surface.")
-    }
-    assert surface <= _TOSS_POLLER_ALLOWED_SURFACE, (
-        f"토스 폴러가 허용 밖 표면 모듈을 끌어왔다: {sorted(surface - _TOSS_POLLER_ALLOWED_SURFACE)}"
-    )
-    assert len(modules) <= _TOSS_POLLER_MODULE_CEILING, (
-        f"토스 폴러 폐포가 다시 커졌다({len(modules)}) — 후속은 소비자 쪽에 둔다"
-    )
-
-
-def test_toss_follow_up_consumer_holds_no_credential_capability():
-    """무키 소비자는 토스 어댑터·자격증명 로더에 **전이적으로도** 닿지 않는다(스냅샷만 읽는다)."""
-    modules, parent = _transitive_modules(_TOSS_CONSUMER)
-    assert modules, "BFS 가 아무 모듈도 못 따라갔다(스캔이 vacuous)"
-    forbidden = (_TOSS_CAPABILITY_PREFIX, "scripts.sync_toss_positions", "scripts.ops")
-    hits = [
-        _chain(module, parent) for module in sorted(modules)
-        if any(module == p or module.startswith(p + ".") for p in forbidden)
-    ]
-    assert not hits, f"후속 소비자가 자격증명 능력에 닿았다: {hits}"
-
-
-def test_the_two_toss_processes_are_joined_only_by_a_durable_marker():
-    """폴러 ↛ 소비자 · 소비자 ↛ 폴러. 유일한 결합 = 같은 마커 디렉토리 계약."""
-    poller_modules, _ = _transitive_modules(_TOSS_POLLER)
-    consumer_modules, _ = _transitive_modules(_TOSS_CONSUMER)
-    assert "scripts.ops.toss_snapshot_consumer" not in poller_modules
-    assert "scripts.ops.toss_position_poller" not in consumer_modules
-    contract = "stockbot.shared.paths"
-    assert contract in poller_modules and contract in consumer_modules, (
-        "두 프로세스가 같은 경로 SSOT 를 쓰지 않는다(마커 디렉토리 리터럴 복제 위험)"
-    )
-    for path in (_TOSS_POLLER, _TOSS_CONSUMER):
-        assert "toss_followup_requests_dir" in path.read_text(encoding="utf-8"), (
-            f"{path.name} 이 핸드오프 마커 계약을 쓰지 않는다"
-        )
