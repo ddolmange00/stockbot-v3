@@ -1,46 +1,16 @@
-"""Architecture boundary guards (S6): the trade CORE must stay decoupled from the discord SURFACE,
-and the keyless discord surface must hold NO order capability.
+"""Architecture boundary guards: keyless surfaces hold no order capability, retired entry points stay deleted.
 
-Four one-way invariants, static AST guards:
-  - CORE ↛ discord surface → ``test_trade_core_never_imports_discord_surface``. The discord bot runs
-    as a SEPARATE keyless process (``surface.discord.main``); the trade daemon must never import it so
-    it can run headless. (``surface.telegram`` is an in-process alert SINK the core DOES use — telegram
-    is not a separate process, so core→telegram is deliberately NOT part of this boundary.)
-  - discord surface ↛ order path → ``test_discord_surface_holds_no_order_capability``. The keyless
-    surface (no KIS key — SurfaceEnvGuard) must never import the execution/risk modules
-    (``trade.execute`` / ``trade.risk``, incl. ``trade.risk.kill_switch``): it reads shared
-    contracts/measurement and drops request markers, but it structurally cannot place, size, or gate
-    an order.
-  - dashboard ↛ order path → ``test_dashboard_holds_no_order_capability`` (O-8 2026-07-19 — 감사가
-    찾은 가드 사각). read-only 표면은 export 스냅샷 직독 + trade.shared/trade.learn 판독층만 소비.
-  - telegram sink ↛ order path (RUNTIME) → ``test_telegram_sink_holds_no_runtime_order_capability``
-    (O-8). telegram 은 in-process sink 라 코어가 그것을 import 하지만 역방향(sink 가 order-path 를
-    런타임 import)은 금지 — 단 ``if TYPE_CHECKING:`` 블록의 타입 전용 import(순환 회피)는 런타임
-    능력이 아니므로 제외하고 스캔한다.
-
-This replaces the pre-S6 v3_trader↛v3_discord + trader↛thesis-store guards: the scanner and trader
-are now ONE process (trade core), so those cross-process boundaries no longer exist — the meaningful
-boundary is now core ↛ (separate) discord surface. Static scans — no import side effects.
-
-2026-08-01 — curses Desk(``surface/desk/``) 은퇴로 Desk 표면이 웹(dashboard/) 하나가 됐다. desk 전용
-가드 4종은 삭제가 아니라 **웹 기준으로 재조준**했다: 런처의 봇 기동 형태
-(``test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher``) · 코어가 표면을 import 하지
-않음(``test_trade_core_imports_no_operator_surface_except_the_telegram_sink`` — 구 desk 전용 가드의
-일반화) · 스냅샷 reader 단일 소유(``test_web_desk_reads_one_snapshot_through_a_single_reader_owner``) ·
-프로세스 시그널/셸 금지(``test_web_desk_cannot_signal_processes_or_run_a_shell``).
-
-2026-08-03 대표님 지시("앱 켜면 그냥 자동매매 배선 없이 ... 내가 자동매매 앱에서 on 누르면 그제서야
-자동매매 시작")로 러너 수명의 **소유자가 앱 런처에서 데스크 토글로 이관**됐다. 그래서 프로세스
-기동 가드가 두 개다 — 둘 다 "러너는 공식 런처(``scripts/restart_bot.sh``) 위임으로만 산다"는 같은
-불변식을 지킨다:
-  - ``test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher`` — 앱 런처(opt-in
-    ``--with-runner`` 경로)의 기동 형태 + 종료 능력 없음.
-  - ``test_dashboard_controls_the_runner_only_through_the_official_launcher`` — 데스크 토글
-    (``POST /api/control/bot``)의 기동/정지 형태. 러너 모듈 직접 spawn·전체 정지·sweep 금지.
-  - ``test_analysis_worker_watchdog_starts_the_runner_only_via_the_official_launcher`` (W9,
-    2026-09-05) — 분석 워커 러너 워치독 슬롯의 기동 형태. 죽은 러너 재기동 권한은 갖되 종료
-    능력은 0이고, 운영자 상태(kill·진입 스위치)는 읽기 전용이다.
-"""
+Static AST guards (no import side effects):
+  - trade core never imports an operator surface except the in-process Telegram sink, and never the
+    retired discord surface (resurrection guard);
+  - dashboard and Telegram sink never import the order path (execution, risk, app.runtime and the
+    deleted runner / scan runner names), directly or transitively beyond the recorded baseline;
+  - no surface or order/position graph imports a Toss adapter (the only Toss-key process is the Rust
+    stock-broker-view);
+  - the dashboard may only delegate runner control in the two recorded launcher argv forms and never
+    signals processes or opens a shell;
+  - STR-25 S1: the Python runner, loops, order paths, analysis worker, desk launcher, Toss pair and
+    discord surface stay deleted, and the authority modules among them stay in RETIRED_MODULES."""
 from __future__ import annotations
 
 import ast
@@ -81,6 +51,8 @@ _RETIRED_PATHS = (
     "scripts/ops/toss_position_poller.py",
     "scripts/ops/toss_snapshot_consumer.py",
     "scripts/sync_toss_positions.py",
+    # Discord surface (retired 2026-09-16); the operator surfaces are the desk and Telegram.
+    "stockbot/surface/discord",
 )
 # Of the retired paths, the trading-authority packages must also stay named in RETIRED_MODULES.
 _FENCED_RETIRED_ROOTS = ("stockbot/app/", "stockbot/execution/")
@@ -159,18 +131,6 @@ def test_trade_core_never_imports_discord_surface():
     )
 
 
-def test_discord_surface_holds_no_order_capability():
-    offenders = {}
-    for py in _DISCORD_SURFACE_ROOT.rglob("*.py"):
-        hits = [m for m in _imported_modules(py)
-                if any(m == p or m.startswith(p + ".") for p in _ORDER_PATH_PREFIXES)]
-        if hits:
-            offenders[py.relative_to(_REPO_ROOT).as_posix()] = hits
-    assert not offenders, (
-        f"keyless discord surface must not import the order path (stockbot.execution / stockbot.risk): {offenders}"
-    )
-
-
 def test_dashboard_holds_no_order_capability():
     """O-8: read-only 대시보드는 order-path 를 절대 import 하지 않는다(export 직독 + shared/learn 만)."""
     offenders = {}
@@ -200,7 +160,7 @@ def test_telegram_sink_holds_no_runtime_order_capability():
 def test_operator_surfaces_hold_no_toss_credential_or_client_capability():
     """Surfaces consume the redacted snapshot contract, never the credentialed adapter."""
     offenders = {}
-    for root in (_DISCORD_SURFACE_ROOT, _DASHBOARD_ROOT, _TELEGRAM_SINK_ROOT):
+    for root in (_DASHBOARD_ROOT, _TELEGRAM_SINK_ROOT):
         for py in root.rglob("*.py"):
             hits = [
                 module for module in _imported_modules(py, runtime_only=True)
@@ -431,9 +391,6 @@ def test_boundary_scans_are_not_vacuous():
     # guard against a silent no-op: a wrong root would make rglob empty → the boundary tests would
     # trivially pass. Pin that all roots actually contain sources to inspect.
     assert _TRADE_CORE_ROOT.is_dir() and any(_TRADE_CORE_ROOT.rglob("*.py")), "no stockbot/*.py found"
-    assert _DISCORD_SURFACE_ROOT.is_dir() and any(_DISCORD_SURFACE_ROOT.rglob("*.py")), (
-        "no stockbot/surface/discord/*.py found"
-    )
     assert _DASHBOARD_ROOT.is_dir() and any(_DASHBOARD_ROOT.rglob("*.py")), "no dashboard/*.py found"
     assert _TELEGRAM_SINK_ROOT.is_dir() and any(_TELEGRAM_SINK_ROOT.rglob("*.py")), (
         "no stockbot/surface/telegram/*.py found"
@@ -532,7 +489,7 @@ def test_keyless_surfaces_gain_no_new_transitive_order_capability():
     """
     reached: dict[str, list[str]] = {}
     for root, forbidden in (
-        (_DISCORD_SURFACE_ROOT, _ORDER_PATH_PREFIXES),
+        (_TELEGRAM_SINK_ROOT, _ORDER_PATH_PREFIXES),
         (_DASHBOARD_ROOT, _DESK_FORBIDDEN_PREFIXES),
     ):
         for py in root.rglob("*.py"):
