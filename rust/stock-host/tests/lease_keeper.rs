@@ -246,6 +246,7 @@ fn a_fenced_writer_stops_renewing_its_lease() {
 fn an_open_that_stalls_after_the_claim_keeps_its_lease() {
     let stall = Duration::from_millis(1_000);
     for stalled in [
+        "host_migrate",
         "host_claim",
         "host_integrity",
         "host_recover",
@@ -275,6 +276,7 @@ fn an_open_that_stalls_after_the_claim_keeps_its_lease() {
         assert_eq!(
             seen,
             [
+                "host_migrate",
                 "host_claim",
                 "host_integrity",
                 "host_recover",
@@ -297,6 +299,47 @@ fn an_open_that_stalls_after_the_claim_keeps_its_lease() {
         // The keeper is the one already running; a second is refused.
         assert!(host.keep_lease(clock.clone()).is_err());
     }
+}
+
+/// The migration runs before the claim and over a grown file runs long:
+/// `execution.sqlite` 5 → 6 took 28.9 s on a copy of the 2026-10-01 file, and a
+/// lease stamped at the instant the caller sampled before it was past the 30 s
+/// TTL at the keeper's first renewal (`LEASE_HEARTBEAT_FAILED` right after the
+/// open). A migration longer than the whole TTL leaves the writer holding a
+/// lease claimed after it, unfenced.
+#[test]
+fn a_migration_longer_than_the_ttl_claims_after_it_and_keeps_its_lease() {
+    let dir = Temp::new();
+    let mut clock = RealClock::new();
+    stock_host::safety::select_rust(&dir.0, &dir.0).unwrap();
+    let sampled = clock.sample().unwrap();
+    let migration = TTL + Duration::from_millis(500);
+    let mut host = HostService::open_keeping_lease(
+        &dir.0,
+        K::Runtime,
+        "test-session",
+        sampled,
+        policy(),
+        80,
+        clock.clone(),
+        &mut |stage| {
+            if stage == "host_migrate" {
+                std::thread::sleep(migration);
+            }
+        },
+    )
+    .unwrap();
+    let db = dir.db();
+    let claimed_after = heartbeat(&db) - sampled.unix_ns;
+    assert!(
+        claimed_after >= migration.as_nanos() as i64,
+        "the lease was stamped {claimed_after} ns after the caller's instant"
+    );
+    // Past several renewals: the keeper keeps the lease it claimed.
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert!(tick(&mut host, &mut clock), "{:?}", host.snapshot());
+    let snapshot = host.snapshot();
+    assert!(!snapshot.fenced && snapshot.fault.is_none(), "{snapshot:?}");
 }
 
 /// The same stall with the keeper started only after `open` returned — the

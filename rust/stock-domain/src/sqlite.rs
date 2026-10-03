@@ -958,41 +958,8 @@ pub fn open_with_wal_repairing(
     policy: LeasePolicy,
     repair: migrate::MigrationRepair<'_>,
 ) -> Result<WriterConnection, DomainError> {
-    let mut conn = Connection::open(path)?;
-    conn.busy_timeout(Duration::from_millis(policy.busy_timeout_ms()))?;
-
-    // PRAGMA journal_mode returns the resulting mode; a refusal must be loud.
-    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        return Err(DomainError::Sqlite(format!(
-            "journal_mode is '{mode}', expected 'wal' for {path:?}"
-        )));
-    }
-    conn.pragma_update(None, "synchronous", durability.code())?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
-    // `INSERT OR REPLACE` resolves a conflict by deleting the conflicting row,
-    // and SQLite fires that row's delete triggers only under this setting.
-    // Without it every "is immutable" DELETE trigger in the DDL is bypassed by
-    // a REPLACE: an issued sequence reset, a closed candidate revived, a tape
-    // link rewritten. No trigger in the DDL writes, so nothing recurses.
-    conn.pragma_update(None, "recursive_triggers", "ON")?;
-
-    // Before any DDL: a known older generation is migrated in one transaction,
-    // and anything else is refused. Never migrated blind, never rewritten by a
-    // build that does not know what the file holds.
-    //
-    // The migration precedes the lease because the lease row itself is part of
-    // what a generation-1 file has in the wrong shape — see the module header.
-    let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if found != 0 && found != schema_version {
-        migrate::migrate_repairing(
-            &mut conn,
-            DbKind::for_writer(writer),
-            found,
-            schema_version,
-            repair,
-        )?;
-    }
+    let mut conn = connect(path, durability, policy)?;
+    let found = migrate_found(&mut conn, writer, schema_version, repair)?;
 
     // Bootstrap is a migration too. Never publish writer ownership for a
     // partially installed schema (including when a DDL statement fails).
@@ -1023,6 +990,83 @@ pub fn open_with_wal_repairing(
         policy,
         turn: Arc::new(RenewalTurn::default()),
     })
+}
+
+/// Steps 1–2 of the open sequence alone: the file's generation is read and a
+/// known older one migrated in one transaction (with `repair`), anything else
+/// refused — no DDL, no lease. A file already at `schema_version`, or not yet
+/// bootstrapped (`user_version` 0), is left as it is.
+///
+/// For the writer that has to stamp its lease claim *after* a migration:
+/// [`open_with_wal_repairing`] is handed its claim instant before it migrates,
+/// and a migration over a grown file runs for tens of seconds
+/// (`execution.sqlite` 5 → 6 over 2.76 M outbox rows: 28.9 s, rehearsal
+/// 2026-10-03). The lease it then claims is born that much older, and a keeper's
+/// first renewal finds it past the TTL. Migrate with this first, sample the
+/// clock, then open: the open finds nothing left to migrate.
+pub fn migrate_file(
+    path: &Path,
+    writer: WriterId,
+    schema_version: i64,
+    durability: Durability,
+    policy: LeasePolicy,
+    repair: migrate::MigrationRepair<'_>,
+) -> Result<(), DomainError> {
+    let mut conn = connect(path, durability, policy)?;
+    migrate_found(&mut conn, writer, schema_version, repair)?;
+    Ok(())
+}
+
+/// The connection every state-database open starts from.
+fn connect(
+    path: &Path,
+    durability: Durability,
+    policy: LeasePolicy,
+) -> Result<Connection, DomainError> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_millis(policy.busy_timeout_ms()))?;
+
+    // PRAGMA journal_mode returns the resulting mode; a refusal must be loud.
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(DomainError::Sqlite(format!(
+            "journal_mode is '{mode}', expected 'wal' for {path:?}"
+        )));
+    }
+    conn.pragma_update(None, "synchronous", durability.code())?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    // `INSERT OR REPLACE` resolves a conflict by deleting the conflicting row,
+    // and SQLite fires that row's delete triggers only under this setting.
+    // Without it every "is immutable" DELETE trigger in the DDL is bypassed by
+    // a REPLACE: an issued sequence reset, a closed candidate revived, a tape
+    // link rewritten. No trigger in the DDL writes, so nothing recurses.
+    conn.pragma_update(None, "recursive_triggers", "ON")?;
+    Ok(conn)
+}
+
+/// Before any DDL: a known older generation is migrated in one transaction,
+/// and anything else is refused. Never migrated blind, never rewritten by a
+/// build that does not know what the file holds. Returns the generation found.
+///
+/// The migration precedes the lease because the lease row itself is part of
+/// what a generation-1 file has in the wrong shape — see the module header.
+fn migrate_found(
+    conn: &mut Connection,
+    writer: WriterId,
+    schema_version: i64,
+    repair: migrate::MigrationRepair<'_>,
+) -> Result<i64, DomainError> {
+    let found: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if found != 0 && found != schema_version {
+        migrate::migrate_repairing(
+            conn,
+            DbKind::for_writer(writer),
+            found,
+            schema_version,
+            repair,
+        )?;
+    }
+    Ok(found)
 }
 
 /// Claim after schema preparation, inside the same BEGIN IMMEDIATE. Contenders

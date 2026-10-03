@@ -415,8 +415,9 @@ impl HostService {
     /// authority. The fencing rules are [`HostService::keep_lease`]'s.
     ///
     /// `clock` must sample the monotonic frame `now` was taken on. `trace`
-    /// names each open stage as it completes (`host_claim`, `host_integrity`,
-    /// `host_recover`, `host_verify`, `host_open`).
+    /// names each open stage as it completes (`host_migrate`, `host_claim`,
+    /// `host_integrity`, `host_recover`, `host_verify`, `host_open`); the lease is
+    /// claimed at an instant `clock` samples after the migration.
     #[allow(clippy::too_many_arguments)]
     pub fn open_keeping_lease(
         directory: &Path,
@@ -465,11 +466,31 @@ impl HostService {
             .open(directory.join(format!("{}.lock", kind.code())))?;
         lock.try_lock()
             .map_err(|_| HostError::Contract("service directory is already owned"))?;
+        // A schema migration runs before the lease is claimed, and over a grown
+        // file it runs long: `execution.sqlite` 5 → 6 took 28.9 s over 2.76 M
+        // outbox rows (rehearsal on a copy of the 2026-10-01 file). A lease
+        // claimed at the instant sampled before it was born that much older, and
+        // the keeper's first renewal found it past the TTL (`LEASE_HEARTBEAT_FAILED`
+        // right after the open). The migration runs first and the claim takes a
+        // fresh instant from the keeper's clock, the process's own frame. Without
+        // a keeper clock (the deterministic drivers) the caller's instant stands.
+        DurableExecution::migrate(directory, kind, policy)?;
+        trace("host_migrate");
+        let mut keeper_clock = keeper_clock;
+        let now = match keeper_clock.as_mut() {
+            Some(clock) => {
+                let fresh = clock.sample()?;
+                if fresh.monotonic_ns < now.monotonic_ns || fresh.unix_ns < 0 {
+                    return Err(HostError::Contract("invalid service or clock"));
+                }
+                fresh
+            }
+            None => now,
+        };
         // The keeper starts inside the open, the moment the lease is held. The
         // lease was claimed at `now`, so `now` is both its anchor and its last
         // renewal. Should the open fail after the claim, dropping the handle
         // stops it and the lease lapses, as it does for any failed boot.
-        let mut keeper_clock = keeper_clock;
         let mut keeper = None;
         let (durable, dirty_restart) = DurableExecution::open(
             directory,

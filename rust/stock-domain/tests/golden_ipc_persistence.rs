@@ -977,6 +977,69 @@ fn checkpoint_and_replay_reads_respect_one_snapshot_without_committing_callers_w
     }
 }
 
+/// A connection's first checkpoint read walks every retained acknowledged frame
+/// (2,764,608 frames / 916 MB in execd's file on 2026-10-01, 30–41 s on a cold
+/// cache). Taken under a read snapshot it holds no write lock — the lease keeper
+/// beside it commits at once — and the watermark it commits spares the next read,
+/// the one inside the opening write transaction, that walk. Only an acknowledged
+/// frame changed behind the watermark tells the two reads apart: a connection
+/// without it walks every frame again and refuses.
+#[test]
+fn first_checkpoint_walk_under_a_read_snapshot_takes_no_write_lock_and_leaves_its_watermark() {
+    for writer in WRITERS {
+        let scratch = Scratch::new();
+        let mut db = scratch.open(writer);
+        let channel = Channel::Execution;
+        initialize(&mut db, channel);
+        db.write_transaction(|tx| {
+            for seq in 1..=3 {
+                ipc::enqueue(
+                    tx,
+                    channel,
+                    ID,
+                    seq,
+                    &encoded(channel, seq, &[seq as u8]),
+                    2,
+                )?;
+            }
+            ipc::acknowledge_peer(tx, channel, ID, 2, 10)
+        })
+        .unwrap();
+        drop(db);
+        let mut db = scratch.open(writer);
+        let keeper = Connection::open(&scratch.0).unwrap();
+        keeper.busy_timeout(std::time::Duration::ZERO).unwrap();
+        db.read(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            assert_eq!(
+                ipc::load_session(&tx, channel)?.unwrap().peer_last_acked(),
+                2
+            );
+            keeper.execute_batch(
+                "BEGIN IMMEDIATE;
+                 UPDATE writer_lease SET heartbeat_ns = heartbeat_ns + 1;
+                 COMMIT;",
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
+        keeper
+            .execute(
+                "UPDATE ipc_outbox SET frame = ?1 WHERE seq = ?2",
+                params![b"rewritten".to_vec(), ipc::encode_sequence(1).to_vec()],
+            )
+            .unwrap();
+        let state = db
+            .write_transaction(|tx| ipc::initialize(tx, channel, ID, 20))
+            .unwrap();
+        assert_eq!((state.peer_last_acked(), state.last_sent_seq()), (2, 3));
+        drop(db);
+        let db = scratch.open(writer);
+        assert!(db.read(|conn| ipc::load_session(conn, channel)).is_err());
+    }
+}
+
 fn hostile_encoded_frames() -> Vec<Vec<u8>> {
     // Frozen valid v1 execution/1 bytes, independent of the encoder under test.
     let valid = vec![

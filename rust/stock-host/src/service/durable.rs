@@ -92,75 +92,10 @@ impl DurableExecution {
         claimed: &mut dyn FnMut(&WriterConnection) -> Result<()>,
         trace: &mut dyn FnMut(&str),
     ) -> Result<(Self, bool)> {
-        let (filename, ddl, version) = match kind {
-            ServiceKind::Runtime => (
-                "runtime.sqlite",
-                sqlite::RUNTIME_DDL,
-                sqlite::RUNTIME_SCHEMA_VERSION,
-            ),
-            ServiceKind::Execd => (
-                "execution.sqlite",
-                sqlite::EXECUTION_DDL,
-                sqlite::EXECUTION_SCHEMA_VERSION,
-            ),
-            ServiceKind::Surface => return Err(HostError::Contract("unsupported host")),
-        };
-        let path = directory.join(filename);
-        let dirty = if path.exists() {
-            let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .map_err(DomainError::from)?;
-            let has_lease: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='writer_lease')",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(DomainError::from)?;
-            if has_lease {
-                let owner: Option<String> = conn
-                    .query_row(
-                        "SELECT writer FROM writer_lease WHERE lease_id='singleton'",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(DomainError::from)?;
-                if owner
-                    .as_deref()
-                    .is_some_and(|owner| owner != kind.writer_id().code())
-                {
-                    return Err(HostError::Contract("database writer ownership mismatch"));
-                }
-                conn.query_row(
-                    "SELECT pid != 0 FROM writer_lease WHERE lease_id='singleton'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(DomainError::from)?
-                .unwrap_or(false)
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        // A migration can only carry what the old generation stored, and generation 6
-        // stored one fee column for two meanings. The lot journal crosses the step
-        // intact and is the authority for both, so the accounts are restated from it
-        // *inside the migration transaction*: generation 7 and the restated rows commit
-        // together. Anything else — a second transaction after the open, a boot-time
-        // guard on the version found on disk — leaves a window where a crash publishes
-        // the generation without the repair and the next boot sees a current file with
-        // a fee basis the migration guessed (GPT-AUTO-CHECK-0063 P0-2, IN-0023).
-        // `revalue_account` advances the account revision, which is why this is keyed to
-        // the step actually crossed and not run on every open.
-        let mut repair = |tx: &Transaction<'_>, _from: i64, to: i64| {
-            if kind == ServiceKind::Runtime && to == FEE_BASIS_SPLIT_GENERATION {
-                crate::execution::revalue_migrated_accounts(tx)?;
-            }
-            Ok(())
-        };
+        let (path, ddl, version) = Self::file(directory, kind)?;
+        let dirty = Self::prior_lease(&path, kind)?;
+        let mut repair =
+            |tx: &Transaction<'_>, from: i64, to: i64| Self::repair(kind, tx, from, to);
         let mut writer = sqlite::open_with_wal_repairing(
             &path,
             kind.writer_id(),
@@ -181,6 +116,16 @@ impl DurableExecution {
             Ok(())
         })?;
         trace("host_integrity");
+        // A connection's first checkpoint read walks every retained acknowledged
+        // frame (`ipc::load_session`'s watermark is per connection): 2,764,608
+        // frames / 916 MB in execd's file on 2026-10-01. Inside `initialize`'s
+        // write transaction that walk held the write lock the lease keeper
+        // renews under — 29.5 s of `host_recover` at the 09-30 12:4x restart,
+        // 40.6 s at the 10-01 03:05 one, past the 30 s TTL: the restarted execd
+        // fenced itself (`LEASE_HEARTBEAT_FAILED`) and the handshake never came
+        // back. Here, under a read snapshot, it takes no write lock, and the
+        // watermark it leaves makes the transaction below read only the tail.
+        writer.read(|conn| ipc::load_session(conn, CHANNEL).map(|_| ()))?;
         let state = writer.write_transaction(|tx| ipc::initialize(tx, CHANNEL, id, now.unix_ns))?;
         let session = Session::restore(SessionCheckpoint::new(
             Channel::Execution,
@@ -206,6 +151,119 @@ impl DurableExecution {
         }
         trace("host_recover");
         Ok((host, dirty))
+    }
+
+    /// Migrates `kind`'s file to this build's generation, if it is a known
+    /// older one, and does nothing else: no DDL, no lease. The caller runs it
+    /// before it samples the instant it claims the lease at — a migration over
+    /// a grown file takes tens of seconds (`sqlite::migrate_file`). A file that
+    /// does not exist yet is bootstrapped by [`DurableExecution::open`].
+    pub fn migrate(directory: &Path, kind: ServiceKind, policy: LeasePolicy) -> Result<()> {
+        let (path, _, version) = Self::file(directory, kind)?;
+        if !path.exists() {
+            return Ok(());
+        }
+        // The same ownership refusal the open makes, before any step rewrites
+        // the file: a file whose lease names another role is not this role's
+        // to migrate.
+        Self::prior_lease(&path, kind)?;
+        let mut repair =
+            |tx: &Transaction<'_>, from: i64, to: i64| Self::repair(kind, tx, from, to);
+        sqlite::migrate_file(
+            &path,
+            kind.writer_id(),
+            version,
+            sqlite::durability_for(kind.writer_id()),
+            policy,
+            &mut repair,
+        )?;
+        Ok(())
+    }
+
+    fn file(
+        directory: &Path,
+        kind: ServiceKind,
+    ) -> Result<(std::path::PathBuf, &'static str, i64)> {
+        let (filename, ddl, version) = match kind {
+            ServiceKind::Runtime => (
+                "runtime.sqlite",
+                sqlite::RUNTIME_DDL,
+                sqlite::RUNTIME_SCHEMA_VERSION,
+            ),
+            ServiceKind::Execd => (
+                "execution.sqlite",
+                sqlite::EXECUTION_DDL,
+                sqlite::EXECUTION_SCHEMA_VERSION,
+            ),
+            ServiceKind::Surface => return Err(HostError::Contract("unsupported host")),
+        };
+        Ok((directory.join(filename), ddl, version))
+    }
+
+    /// Whether the file's lease row names a live owner (`pid != 0`) — the last
+    /// writer did not release it, so this open is a dirty restart. A row that
+    /// names another role is refused.
+    fn prior_lease(path: &Path, kind: ServiceKind) -> Result<bool> {
+        if !path.exists() {
+            return Ok(false);
+        }
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(DomainError::from)?;
+        let has_lease: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='writer_lease')",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(DomainError::from)?;
+        if !has_lease {
+            return Ok(false);
+        }
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT writer FROM writer_lease WHERE lease_id='singleton'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(DomainError::from)?;
+        if owner
+            .as_deref()
+            .is_some_and(|owner| owner != kind.writer_id().code())
+        {
+            return Err(HostError::Contract("database writer ownership mismatch"));
+        }
+        Ok(conn
+            .query_row(
+                "SELECT pid != 0 FROM writer_lease WHERE lease_id='singleton'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(DomainError::from)?
+            .unwrap_or(false))
+    }
+
+    /// A migration can only carry what the old generation stored, and generation 6
+    /// stored one fee column for two meanings. The lot journal crosses the step
+    /// intact and is the authority for both, so the accounts are restated from it
+    /// *inside the migration transaction*: generation 7 and the restated rows commit
+    /// together. Anything else — a second transaction after the open, a boot-time
+    /// guard on the version found on disk — leaves a window where a crash publishes
+    /// the generation without the repair and the next boot sees a current file with
+    /// a fee basis the migration guessed (GPT-AUTO-CHECK-0063 P0-2, IN-0023).
+    /// `revalue_account` advances the account revision, which is why this is keyed to
+    /// the step actually crossed and not run on every open.
+    fn repair(
+        kind: ServiceKind,
+        tx: &Transaction<'_>,
+        _from: i64,
+        to: i64,
+    ) -> std::result::Result<(), DomainError> {
+        if kind == ServiceKind::Runtime && to == FEE_BASIS_SPLIT_GENERATION {
+            crate::execution::revalue_migrated_accounts(tx)?;
+        }
+        Ok(())
     }
 
     pub fn token(&self) -> u64 {
