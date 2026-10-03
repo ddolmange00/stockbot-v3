@@ -121,7 +121,8 @@
     { key: 'ma', label: '이동평균' },
     { key: 'bollinger', label: '볼린저' },
     { key: 'profile', label: '매물대' },
-    { key: 'swings', label: '지지·저항' },
+    { key: 'zones', label: '지지·저항 존' },
+    { key: 'swings', label: '스윙 선' },
     { key: 'range', label: '252세션 고저' },
   ];
 
@@ -136,6 +137,11 @@
         return ov.volume_profile?.bins ? null : (ov.volume_profile?.blank_reason ?? '매물대 분포 없음');
       case 'swings':
         return ov.swings?.pivots ? null : (ov.swings?.blank_reason ?? '스윙 값 없음');
+      case 'zones': {
+        const z = ov.zones;
+        if (!z) return '이 응답에 존 목록 없음(옛 서버)';
+        return z.supports.length || z.resistances.length || z.broken.length ? null : (z.blank_reason ?? '그릴 존 없음');
+      }
       case 'range':
         return ov.range_52w && ov.range_52w.high !== null ? null : (ov.range_52w?.blank_reason ?? '252세션 범위 없음');
     }
@@ -146,6 +152,7 @@
     bollinger: overlayPrefs.bollinger && !unavailable('bollinger'),
     profile: overlayPrefs.profile && !unavailable('profile'),
     swings: overlayPrefs.swings && !unavailable('swings'),
+    zones: overlayPrefs.zones && !unavailable('zones'),
     range: overlayPrefs.range && !unavailable('range'),
   });
 
@@ -166,6 +173,9 @@
           data.months_read.length ? `읽은 파티션 ${data.months_read.length}개` : null,
           data.schema_versions.length ? `스키마 ${data.schema_versions.join(', ')}` : null,
           ov?.rule_version ? `겹침 규칙 ${ov.rule_version}` : null,
+          ov?.zones?.rule_version
+            ? `존 규칙 ${ov.zones.rule_version} · 존 ${ov.zones.counts?.zones ?? '—'}개 중 위·아래 각 ${ov.zones.per_side ?? '—'}개${ov.zones.as_of ? ` · ${ov.zones.as_of} 마감 기준` : ''}`
+            : null,
           typeof ov?.input_basis?.completed_count === 'number'
             ? `지표 계산: 완료봉 ${ov.input_basis.completed_count}개 · 진행/미완료봉 제외 ${Array.isArray(ov.input_basis.excluded) ? ov.input_basis.excluded.length : '—'}개`
             : null,
@@ -260,6 +270,7 @@
         {/if}
         {#if show.bollinger}<span class="lg"><i class="dash"></i>볼린저 20·2σ</span>{/if}
         {#if show.profile && ov?.volume_profile}<span class="lg"><i class="box"></i>매물대 최근 {ov.volume_profile.bars_used}봉</span>{/if}
+        {#if show.zones && ov?.zones}<span class="lg"><i class="zsup"></i>지지 존 <i class="zres"></i>저항 존 · 진할수록 근거 많음 · 점선 = 이탈·역할 전환</span>{/if}
         {#if show.swings}<span class="lg"><i class="sup"></i>지지 <i class="res"></i>저항 · ▲▼ 확정 스윙</span>{/if}
         {#if marks.length}<span class="lg">▼ 공시 접수일</span>{/if}
         {#if hasExtended}<span class="lg"><i class="ext"></i>장외 세션(프리·애프터·주간거래 — 수집기 캐시, 러너 판단 제외)</span>{/if}
@@ -389,7 +400,22 @@
   }
 
   .lg i.sup {
-    background: var(--ok);
+    background: var(--level-sup, var(--ok));
+  }
+
+  .lg i.zsup,
+  .lg i.zres {
+    width: 12px;
+    height: 8px;
+    opacity: 0.45;
+  }
+
+  .lg i.zsup {
+    background: var(--level-sup, var(--ok));
+  }
+
+  .lg i.zres {
+    background: var(--level-res, var(--crit));
   }
 
   .lg i.ext {
@@ -437,7 +463,7 @@
   }
 
   .lg i.res {
-    background: var(--crit);
+    background: var(--level-res, var(--crit));
   }
 
   .empty {

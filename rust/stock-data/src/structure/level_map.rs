@@ -931,6 +931,21 @@ fn collect(kl: &KeyLevels, params: &LevelMapParams) -> Vec<RawLevel> {
     out
 }
 
+/// Every present `KeyLevels` coordinate with its family, weight and timeframe —
+/// the very collection [`build_level_map`] merges, validated first.
+///
+/// Exposed so another zone builder ([`crate::structure::zones`]) can attach the
+/// same sources without enumerating the `KeyLevels` fields a second time.
+pub fn collect_levels(
+    kl: &KeyLevels,
+    params: Option<&LevelMapParams>,
+) -> Result<Vec<RawLevel>, KernelError> {
+    let resolved = params.copied().unwrap_or_default();
+    resolved.validate()?;
+    kl.validate()?;
+    Ok(collect(kl, &resolved))
+}
+
 /// Zone position relative to `price`, judged on the whole zone.
 ///
 /// A price that is not strictly positive cannot decide anything, so the verdict

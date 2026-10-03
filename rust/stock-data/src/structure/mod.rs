@@ -21,6 +21,10 @@
 //! (prior bars, weekly swings, moving averages, trendlines, detector levels)
 //! and resolves the base low below an entry the way `trade_plan.py` does.
 
+//! [`zones`] turns the same confirmed swing pivots into a ranked support /
+//! resistance zone list with history (birth, confirmation delay, touches,
+//! ACTIVE/BROKEN/FLIPPED) for the chart and the read models (STR-24).
+
 pub mod breakout;
 pub mod breakout_geometry;
 pub mod cluster;
@@ -28,6 +32,7 @@ pub mod key_levels;
 pub mod level_map;
 pub mod swings;
 pub mod trendline;
+pub mod zones;
 
 pub use cluster::cluster_levels;
 pub use level_map::{
@@ -37,8 +42,12 @@ pub use level_map::{
     select_pullback_support_zone, zone_entry_price,
 };
 pub use swings::{
-    Swing, SwingKind, SwingParams, contraction_depths, detect_swings, nearest_swing_levels,
-    reversal_threshold,
+    ConfirmedSwing, Swing, SwingKind, SwingParams, contraction_depths, detect_confirmed_swings,
+    detect_swings, nearest_swing_levels, reversal_threshold,
+};
+pub use zones::{
+    ReactionDirection, Zone, ZoneParams, ZonePivot, ZoneReaction, ZoneSet, ZoneSource, ZoneState,
+    build_zones,
 };
 pub use trendline::{
     TRENDLINE_LEVEL_ABSENT, TRENDLINE_LEVEL_PRESENT, TRENDLINE_LEVEL_TAGS, TrendlineFit,

@@ -123,6 +123,101 @@ export class SessionBands extends Primitive {
   }
 }
 
+/** 그릴 존 상자 — 봉 번호 구간·가격 구간·색(이미 진하기 반영)·이름표. */
+export interface ZoneBoxPaint {
+  from: number;
+  to: number;
+  open: boolean;
+  lo: number;
+  hi: number;
+  fill: string;
+  edge: string;
+  dashed: boolean;
+  label: string;
+  ink: string;
+}
+
+/** 이름표 세로 배치 — 위에서부터 겹치지 않게 아래로 밀고, 칸을 벗어나면 뺀다(글자는 자르지 않는다). 순수 함수. */
+export function stackLabels<T extends { y: number }>(items: readonly T[], gap: number, height: number): T[] {
+  const sorted = [...items].sort((a, b) => a.y - b.y);
+  const out: T[] = [];
+  let floor = -Infinity;
+  for (const item of sorted) {
+    const y = Math.max(item.y, floor + gap);
+    if (y < gap / 2 || y > height - gap / 2) continue;
+    out.push({ ...item, y });
+    floor = y;
+  }
+  return out;
+}
+
+/**
+ * 지지·저항 존 — 생성 봉부터 현재(또는 이탈 봉)까지 가격 구간 사각형 + 위·아래 테두리 + 오른쪽 이름표.
+ * 서버 존을 그 자리에 칠할 뿐이다(값·순위는 받은 그대로).
+ */
+export class ZoneBoxes extends Primitive {
+  private boxes: ZoneBoxPaint[] = [];
+  private font = '10px monospace';
+  private labels = true;
+
+  constructor() {
+    super('bottom');
+  }
+
+  set(boxes: ZoneBoxPaint[], font: string, labels: boolean): void {
+    this.boxes = boxes;
+    this.font = font;
+    this.labels = labels;
+    this.update();
+  }
+
+  protected paint(target: Target): void {
+    const chart = this.chart;
+    const series = this.series;
+    if (!chart || !series || this.boxes.length === 0) return;
+    const ts = chart.timeScale();
+    const half = ts.options().barSpacing / 2;
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      ctx.save();
+      ctx.font = this.font;
+      const names: { y: number; x: number; text: string; ink: string }[] = [];
+      for (const b of this.boxes) {
+        const top = series.priceToCoordinate(b.hi);
+        const bottom = series.priceToCoordinate(b.lo);
+        const a = ts.logicalToCoordinate(b.from as never);
+        const e = ts.logicalToCoordinate(b.to as never);
+        if (top === null || bottom === null || a === null || e === null) continue;
+        const x1 = Math.max(0, a - half);
+        const x2 = b.open ? mediaSize.width : Math.min(mediaSize.width, e + half);
+        if (x2 <= 0 || x1 >= mediaSize.width || x2 <= x1) continue;
+        const y1 = Math.min(top, bottom);
+        const h = Math.max(1, Math.abs(bottom - top));
+        if (y1 > mediaSize.height || y1 + h < 0) continue;
+        ctx.fillStyle = b.fill;
+        ctx.fillRect(x1, y1, x2 - x1, h);
+        ctx.strokeStyle = b.edge;
+        ctx.lineWidth = 1;
+        ctx.setLineDash(b.dashed ? [3, 3] : []);
+        ctx.beginPath();
+        ctx.moveTo(x1, Math.round(y1) + 0.5);
+        ctx.lineTo(x2, Math.round(y1) + 0.5);
+        ctx.moveTo(x1, Math.round(y1 + h) - 0.5);
+        ctx.lineTo(x2, Math.round(y1 + h) - 0.5);
+        ctx.stroke();
+        if (this.labels && b.label) names.push({ y: y1 + h / 2, x: x2, text: b.label, ink: b.ink });
+      }
+      ctx.setLineDash([]);
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'right';
+      for (const n of stackLabels(names, 12, mediaSize.height)) {
+        ctx.fillStyle = n.ink;
+        ctx.fillText(n.text, n.x - 4, n.y);
+      }
+      ctx.restore();
+    });
+  }
+}
+
 export interface ProfileBin {
   lo: number;
   hi: number;

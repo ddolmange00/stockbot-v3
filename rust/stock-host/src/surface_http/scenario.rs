@@ -20,6 +20,7 @@
 //! | `FEATURE.atr_14` | `wilder_atr(D1, 14)`, published through `fixed_from_stat` | the same, the same round trip |
 //! | `STRUCTURE.BREAKOUT` | `derive.rs` (both v1 detectors, the live window of 5 trading days) | [`derive::lane_breakout`] |
 //! | key levels, base low | `discovery.rs` `compose`: `build_key_levels` (the live detection as the detector level, the weeks before the latest day's week), `resolve_base_low` at the entry | the same calls |
+//! | support/resistance zones (`levels.zones`, STR-24) | not read by the runner yet (display/read model only) | `build_zones` over the same completed daily bars with the key levels above as as-of sources — the chart overlay's wire form |
 //! | scenario | `swing_v1` against the candidate record (id, creation instant) | `swing_v1_at` with the detection's session completion as the creation instant — the earliest instant the runner could have discovered it; the runner's own candidate expires from its discovery instant, at or after this one |
 //! | last price | the latest completed `M15` close (`entry.trigger_tf`) | the latest completed `D1` close — the lake holds no intraday bars (`gaps.last_price`) |
 //! | Family | `classify_family_v0` on the latest completed `H1` close | not judged — no `H1` bars (`gaps.family`) |
@@ -49,6 +50,7 @@ use stock_data::structure::breakout::{
 };
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels, resolve_base_low};
 use stock_data::structure::level_map::{LevelZone, ZoneSide, build_level_map};
+use stock_data::structure::zones::{ZONE_RULE, build_zones};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
@@ -64,6 +66,7 @@ use stock_strategy::policy_params::PositionPolicyParams;
 use stock_strategy::registry::policy::DiscoveryRule;
 use stock_strategy::registry::store::{ActiveSet, load_active_rows, runtime_state_code};
 
+use super::analysis::chart;
 use super::analysis::{COMPOSITE_KIND, last, read_model};
 use super::envelope::SourceFile;
 use super::runtime::read::{self, InstrumentMap, decimal};
@@ -712,7 +715,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         )
         .ok()
     });
-    out["levels"] = levels(key_levels.as_ref(), latest.close(), atr, e.d1);
+    out["levels"] = levels(key_levels.as_ref(), latest.close(), atr, e.d1, market);
     let Some(live) = breakout.live else {
         set_verdict(
             &mut out,
@@ -1009,10 +1012,43 @@ fn zone_json(zone: &LevelZone) -> Value {
     })
 }
 
+/// The support/resistance zone list (STR-24) over the completed daily bars,
+/// with the key levels attached as as-of sources — the chart overlay's wire
+/// form ([`chart::zones_value`]), dated by the market-local trade date.
+fn zone_list(key: Option<&KeyLevels>, d1: &[Bar], market: MarketId) -> Value {
+    match build_zones(d1, key, None) {
+        Ok(set) => {
+            let date = |i: usize| {
+                d1.get(i).map_or(Value::Null, |bar| {
+                    json!(local_date_text(market, bar.ts_ns()))
+                })
+            };
+            let mut value = chart::zones_value(&set, 0, &date);
+            value["level_sources"] = json!(if key.is_some() {
+                "D1_ASOF_KEY_LEVELS"
+            } else {
+                "SWINGS_ONLY"
+            });
+            value
+        }
+        Err(error) => {
+            json!({"rule_version": ZONE_RULE, "blank_reason": format!("존 계산 불가 — {error}")})
+        }
+    }
+}
+
 /// The key levels and the confluence zones nearest the price on each side.
-fn levels(key: Option<&KeyLevels>, price: Fixed, atr: Option<AtrValue>, d1: &[Bar]) -> Value {
+fn levels(
+    key: Option<&KeyLevels>,
+    price: Fixed,
+    atr: Option<AtrValue>,
+    d1: &[Bar],
+    market: MarketId,
+) -> Value {
+    let zones = zone_list(key, d1, market);
     let Some(kl) = key else {
         return json!({"key": null, "zones_above": [], "zones_below": [], "zones_at": [],
+            "zones": zones,
             "blank_reason": "핵심 레벨을 만들 수 없음(주봉 달력 또는 레벨 커널)"});
     };
     let opt = |p: Option<Fixed>| p.map(px);
@@ -1049,6 +1085,7 @@ fn levels(key: Option<&KeyLevels>, price: Fixed, atr: Option<AtrValue>, d1: &[Ba
         "zones_above": above.iter().take(ZONES_PER_SIDE).map(zone_json).collect::<Vec<_>>(),
         "zones_below": below.iter().take(ZONES_PER_SIDE).map(zone_json).collect::<Vec<_>>(),
         "zones_at": at_price.iter().map(zone_json).collect::<Vec<_>>(),
+        "zones": zones,
         "blank_reason": null,
     })
 }
@@ -1248,6 +1285,13 @@ mod tests {
         assert_eq!(out["entry_rules"]["trigger_tf"], "M15");
         assert_eq!(out["exits"]["tp1_r"], 1.0);
         assert_eq!(out["sizing"]["risk_budget_bp"], 50);
+        // The zone list rides along: the quiet ±0.5 % base never swings 4 %,
+        // so there is no confirmed pivot and the answer says so.
+        let zones = &out["levels"]["zones"];
+        assert_eq!(zones["rule_version"], ZONE_RULE, "{zones:#}");
+        assert_eq!(zones["supports"], json!([]));
+        assert!(zones["blank_reason"].is_string());
+        assert_eq!(zones["as_of"], "2026-09-25");
     }
 
     /// A breakout that already ran more than 10 % past its trigger is

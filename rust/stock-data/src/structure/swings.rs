@@ -137,6 +137,21 @@ fn threshold_from(close: f64, atr: Option<AtrValue>, params: &SwingParams) -> f6
         .max(params.reversal_atr_mult * (atr.stat() / close))
 }
 
+/// A confirmed pivot together with the bar whose completion confirmed it.
+///
+/// `swing.idx` is where the extreme printed; `confirmed_idx` is the first bar
+/// on which the reversal rule accepted it (always `> swing.idx`). Nothing that
+/// reads `bars[..confirmed_idx]` may know this pivot exists — that gap is the
+/// pivot's confirmation delay, and a consumer that stamps a level with the
+/// pivot bar instead of this one has looked ahead.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConfirmedSwing {
+    /// The pivot itself.
+    pub swing: Swing,
+    /// Index of the confirming bar.
+    pub confirmed_idx: usize,
+}
+
 /// Confirmed HIGH/LOW pivots, oldest first; the unconfirmed active leg is omitted.
 ///
 /// `volumes` is optional and indexed in parallel with `bars`; when absent every
@@ -151,6 +166,23 @@ pub fn detect_swings(
     params: &SwingParams,
     volumes: Option<&[i64]>,
 ) -> Result<Vec<Swing>, KernelError> {
+    Ok(detect_confirmed_swings(bars, params, volumes)?
+        .into_iter()
+        .map(|c| c.swing)
+        .collect())
+}
+
+/// [`detect_swings`] with each pivot's confirming bar.
+///
+/// The detector is a forward fold whose state at bar `i` depends on
+/// `bars[..=i]` only, so the pivots of a prefix `bars[..=k]` are exactly the
+/// pivots of the whole series with `confirmed_idx <= k` — a later bar can
+/// confirm a new pivot but never move or remove an earlier one.
+pub fn detect_confirmed_swings(
+    bars: &[Bar],
+    params: &SwingParams,
+    volumes: Option<&[i64]>,
+) -> Result<Vec<ConfirmedSwing>, KernelError> {
     check_series(bars)?;
     params.validate()?;
     if bars.len() < 2 {
@@ -160,7 +192,7 @@ pub fn detect_swings(
     // result rather than the `InvalidWindow` a zero `atr_period` would raise.
     let atr_prefixes = wilder_atr_prefixes(bars, params.atr_period)?;
 
-    let mut swings: Vec<Swing> = Vec::new();
+    let mut swings: Vec<ConfirmedSwing> = Vec::new();
     let mut direction: Option<Direction> = None;
     let (mut extreme_high, mut extreme_high_index) = (bars[0].high(), 0usize);
     let (mut extreme_low, mut extreme_low_index) = (bars[0].low(), 0usize);
@@ -184,11 +216,15 @@ pub fn detect_swings(
             && close <= to_f64(extreme_high) * (1.0 - threshold)
             && index.saturating_sub(extreme_high_index) >= params.min_leg_bars
         {
-            swings.push(Swing {
-                idx: extreme_high_index,
-                kind: SwingKind::High,
-                price: extreme_high,
-                vol_strength: volumes.and_then(|v| trailing_vol_strength(v, extreme_high_index)),
+            swings.push(ConfirmedSwing {
+                swing: Swing {
+                    idx: extreme_high_index,
+                    kind: SwingKind::High,
+                    price: extreme_high,
+                    vol_strength: volumes
+                        .and_then(|v| trailing_vol_strength(v, extreme_high_index)),
+                },
+                confirmed_idx: index,
             });
             direction = Some(Direction::Down);
             extreme_low = bar.low();
@@ -199,11 +235,14 @@ pub fn detect_swings(
             && close >= to_f64(extreme_low) * (1.0 + threshold)
             && index.saturating_sub(extreme_low_index) >= params.min_leg_bars
         {
-            swings.push(Swing {
-                idx: extreme_low_index,
-                kind: SwingKind::Low,
-                price: extreme_low,
-                vol_strength: volumes.and_then(|v| trailing_vol_strength(v, extreme_low_index)),
+            swings.push(ConfirmedSwing {
+                swing: Swing {
+                    idx: extreme_low_index,
+                    kind: SwingKind::Low,
+                    price: extreme_low,
+                    vol_strength: volumes.and_then(|v| trailing_vol_strength(v, extreme_low_index)),
+                },
+                confirmed_idx: index,
             });
             direction = Some(Direction::Up);
             extreme_high = bar.high();

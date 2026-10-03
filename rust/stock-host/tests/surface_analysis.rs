@@ -1724,6 +1724,69 @@ fn chart_overlays_follow_the_served_bars() {
     );
 }
 
+/// The chart's zone list (STR-24) widens the old single swing lines without
+/// moving them: on a 10 % triangle wave (period 40, lows 98 500 · highs
+/// 111 000) the first support zone's floor is the swing support and the first
+/// resistance zone's ceiling the swing resistance. Every swing low joins one
+/// zone (`[98 500, 99 500]` — wick 1 000 inside 0.25–0.5 × ATR 2 500), touched
+/// four times (bars 0–2, 38–42, 78–82, 118–119; the last run is still going,
+/// so the latest reaction is the exit at bar 83).
+#[test]
+fn chart_zones_keep_the_swing_lines_as_their_edges() {
+    let repo = legacy_repo::LegacyRepo::empty("analysis-zones");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let mut rows = kr_series("005930", 120, usize::MAX);
+    for (i, (label, row)) in rows.iter_mut().enumerate() {
+        let phase = i64::try_from(i % 40).unwrap();
+        let close = 100_000 + if phase < 20 { phase } else { 40 - phase } * 500;
+        *row = kr_row("005930", label, close, 1_000);
+    }
+    let first_day = rows[0].0.clone();
+    install_series(&lake, rows);
+    let reads = analysis::InstrumentReads::new(root);
+    warm(&reads, root);
+
+    let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 731, false).unwrap();
+    let o = &data["overlays"];
+    let zones = &o["zones"];
+    assert!(
+        zones["rule_version"]
+            .as_str()
+            .unwrap()
+            .starts_with("sr-zones.")
+    );
+    assert_eq!(zones["level_sources"], "D1_ASOF_PRIOR_MA_TRENDLINE");
+    assert_eq!(zones["per_side"], 3);
+    let support = &zones["supports"][0];
+    let resistance = &zones["resistances"][0];
+    assert_eq!(support["lo"], o["swings"]["support"], "{zones:#}");
+    assert_eq!(resistance["hi"], o["swings"]["resistance"], "{zones:#}");
+    assert_eq!(support["lo"], "98500");
+    assert_eq!(support["hi"], "99500");
+    assert_eq!(support["state"], "ACTIVE");
+    assert_eq!(support["role"], "SUPPORT");
+    assert_eq!(support["rank"], 1);
+    assert_eq!(support["created_at"], first_day.as_str());
+    assert!(support["confirm_lag_bars"].as_u64().unwrap() >= 3);
+    assert_eq!(support["touches"], 4);
+    assert_eq!(support["last_reaction"]["direction"], "UP");
+    assert_eq!(support["pivots"].as_array().unwrap().len(), 3);
+    assert!(
+        support["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "swing_low")
+    );
+    assert_eq!(resistance["lo"], "110000");
+    assert_eq!(resistance["state"], "ACTIVE");
+    assert_eq!(zones["broken"], json!([]));
+    assert!(zones["supports"].as_array().unwrap().len() <= 3);
+    assert!(zones["resistances"].as_array().unwrap().len() <= 3);
+}
+
 /// Intraday reads the day partitions of `tf=M5` (bucketed or not): no
 /// partition is 200 with rows null and "분봉 적재 전"; a committed one is
 /// served with the market-local day and minute, and marks M5 available.

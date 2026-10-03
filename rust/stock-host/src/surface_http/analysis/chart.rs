@@ -75,7 +75,11 @@
 //! over each bar's low–high, as `overhead_supply` imputes it; 24 display
 //! bins), confirmed swing pivots and the nearest swing support / resistance
 //! (`stock_data::structure::detect_swings`, default parameters — the analysis
-//! producer's rule), and the 52-week range with the last close's position
+//! producer's rule), the support/resistance zone list built on those same
+//! pivots (`stock_data::structure::zones` — boxes with birth, confirmation,
+//! touches and ACTIVE/BROKEN/FLIPPED, the nearest three per side; [`zones_value`]
+//! is the one wire form, shared with the scenario read model), and the 52-week
+//! range with the last close's position
 //! (daily only). A value a window cannot yet give is `null`; an overlay that
 //! cannot be computed says why. They are chart geometry for the desk, not a
 //! signal, score or verdict. The P-01 drawer's mini chart ([`read`]) carries
@@ -91,7 +95,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::{local_datetime, market_tz};
-use stock_data::indicators::{bollinger_bands, sma};
+use stock_data::indicators::{bollinger_bands, sma, wilder_atr};
+use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels};
+use stock_data::structure::level_map::ZoneRole;
+use stock_data::structure::zones::{ZONE_RULE, Zone, ZoneSet, build_zones};
 use stock_data::structure::{SwingKind, SwingParams, detect_swings, nearest_swing_levels};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
@@ -858,7 +865,7 @@ fn timeframes(lake: &Path, market: &str, live: bool) -> Value {
 // ── overlays (`chart-overlays` rule) ─────────────────────────────────────────
 
 /// The overlay rule version (bump on any change of a formula or window).
-pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-01.completed.1";
+pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-03.completed.1";
 /// Moving-average windows (bars).
 const MA_WINDOWS: [usize; 4] = [5, 20, 60, 120];
 /// Bollinger window and width (population standard deviations).
@@ -1010,6 +1017,7 @@ fn overlays(series: &[Row], from: usize, labels: &[String], tf: Tf) -> Value {
         "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
+        "zones": ZONES_RULE_TEXT,
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
     });
@@ -1084,6 +1092,7 @@ fn overlays(series: &[Row], from: usize, labels: &[String], tf: Tf) -> Value {
         "change_pct": change,
         "volume_profile": volume_profile(series, labels, from, scale),
         "swings": swings(series, from, labels, scale),
+        "zones": zones(series, from, labels, scale, tf),
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {
                 Tf::W1 | Tf::MN1 => "주봉·월봉 — 252세션 범위는 일봉에서",
@@ -1231,6 +1240,151 @@ fn swings(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
         "resistance_blank_reason": if resistance.is_none() { json!("마지막 종가 위 확정 스윙 고점 없음") } else { Value::Null },
         "blank_reason": null,
     })
+}
+
+/// The `zones` overlay rule in words (the desk shows it as the source note).
+pub const ZONES_RULE_TEXT: &str = "지지·저항 존(stock_data::structure::zones) — 확정 스윙 저점·고점(스윙 겹침과 같은 규칙)마다 \
+    상자 하나: 저점 존 = [저점, 저점+폭], 고점 존 = [고점−폭, 고점], 폭 = 그 봉의 꼬리를 확정 봉 ATR 0.25~0.5배로 묶음(존끼리 겹치지 않게 자름). \
+    피벗은 확정 봉부터 존재(확정 지연), 0.25 ATR 안의 새 피벗은 기존 존에 합류(상자는 그대로). 상태 = 종가 기준: 반대편 마감 = 이탈(BROKEN), \
+    이탈 뒤 떨어졌다가 다시 닿고 이탈 쪽에 마감 = 역할 전환(FLIPPED), 원래 쪽 마감 = 회복(ACTIVE). 강도 = 근거 갈래 수 + 접촉 횟수(최대 5) — \
+    표시용 가중이지 매매 점수가 아님. 일봉은 마지막 봉 기준 전일 고저·이동평균·추세선 레벨을 0.25 ATR 안이면 근거로 붙임. 위·아래 각 3개, 가까운 순";
+
+/// One zone's wire form. `label(i)` names bar `i` (or `null`).
+fn zone_value(
+    zone: &Zone,
+    rank: usize,
+    as_of: Option<usize>,
+    label: &dyn Fn(usize) -> Value,
+) -> Value {
+    let px = |p: Price| decimal(p.raw(), i64::from(p.scale()));
+    let kind = |k: SwingKind| if k == SwingKind::Low { "LOW" } else { "HIGH" };
+    json!({
+        "id": format!("z{}", zone.ordinal),
+        "rank": rank,
+        "origin": if zone.origin == SwingKind::Low { "SWING_LOW" } else { "SWING_HIGH" },
+        "role": zone.role().map(|role| match role {
+            ZoneRole::Support => "SUPPORT",
+            ZoneRole::Resistance => "RESISTANCE",
+            ZoneRole::Auto => "AUTO",
+        }),
+        "state": zone.state.code(),
+        "lo": px(zone.lo),
+        "hi": px(zone.hi),
+        "created_at": label(zone.created_idx),
+        "confirmed_at": label(zone.confirmed_idx),
+        "confirm_lag_bars": zone.confirmed_idx - zone.created_idx,
+        "age_bars": as_of.map(|i| i.saturating_sub(zone.created_idx)),
+        "state_since": label(zone.state_since_idx),
+        "broken_at": zone.broken_idx.map_or(Value::Null, label),
+        "flips": zone.flips,
+        "touches": zone.touches,
+        "last_reaction": zone.last_reaction.map(|r| json!({"at": label(r.idx), "direction": r.direction.code()})),
+        "sources": zone.sources.iter().map(|s| s.name()).collect::<Vec<_>>(),
+        "families": zone.families,
+        "strength": zone.strength,
+        "pivots": zone.pivots.iter().map(|p| json!({
+            "at": label(p.idx),
+            "kind": kind(p.kind),
+            "price": px(p.price),
+            "confirmed_at": label(p.confirmed_idx),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// A [`ZoneSet`]'s wire form — shared by the chart overlay and the
+/// `ui.scenario_request.v1` / outlook `levels.zones` block.
+///
+/// Supports and resistances are the nearest `per_side` of each (support order
+/// = `hi` descending, the order "the next support below" reads); `broken` are
+/// the most recent `per_side` breaks at or after bar `visible_from` (a break
+/// before the drawn window has nothing to draw). `counts` are the totals
+/// before the cut.
+pub fn zones_value(set: &ZoneSet, visible_from: usize, label: &dyn Fn(usize) -> Value) -> Value {
+    let n = set.params.per_side;
+    let as_of = set.as_of_idx;
+    let supports = set.supports();
+    let resistances = set.resistances();
+    let broken: Vec<&Zone> = set
+        .broken()
+        .into_iter()
+        .filter(|z| z.broken_idx.is_some_and(|i| i >= visible_from))
+        .collect();
+    let list = |zones: &[&Zone]| -> Vec<Value> {
+        zones
+            .iter()
+            .take(n)
+            .enumerate()
+            .map(|(i, z)| zone_value(z, i + 1, as_of, label))
+            .collect()
+    };
+    let blank = if set.zones.is_empty() {
+        json!("확정 스윙이 없어 존 없음")
+    } else {
+        Value::Null
+    };
+    json!({
+        "rule_version": ZONE_RULE,
+        "per_side": n,
+        "as_of": as_of.map_or(Value::Null, label),
+        "as_of_close": set.as_of_close.map(|p| decimal(p.raw(), i64::from(p.scale()))),
+        "atr": set.atr.map(|a| a.stat()),
+        "supports": list(&supports),
+        "resistances": list(&resistances),
+        "broken": list(&broken),
+        "counts": {
+            "zones": set.zones.len(),
+            "supports": supports.len(),
+            "resistances": resistances.len(),
+            "broken": broken.len(),
+        },
+        "blank_reason": blank,
+    })
+}
+
+/// The `zones` overlay over the completed series (every assembled bar, so a
+/// zone born before the served window keeps its history). Daily charts attach
+/// the as-of key levels the scenario uses minus the weekly and detector ones
+/// (this reader has no exchange calendar to roll completed weeks, and no
+/// detection); other timeframes carry the swing evidence only.
+fn zones(series: &[Row], from: usize, labels: &[String], scale: u8, tf: Tf) -> Value {
+    let bars = match kernel_bars(series, scale) {
+        Ok(bars) => bars,
+        Err(why) => {
+            return json!({"rule_version": ZONE_RULE, "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}")});
+        }
+    };
+    let key = if tf == Tf::D1 {
+        bars.last().and_then(|last| {
+            let atr = wilder_atr(&bars, 14).ok().flatten();
+            build_key_levels(
+                &KeyLevelInputs {
+                    d1: &bars,
+                    w1: &[],
+                    price: last.close(),
+                    atr,
+                    detections: &[],
+                },
+                None,
+            )
+            .ok()
+        })
+    } else {
+        None
+    };
+    match build_zones(&bars, key.as_ref(), None) {
+        Ok(set) => {
+            let mut value = zones_value(&set, from, &|i| label_at(labels, from, i));
+            value["level_sources"] = json!(if key.is_some() {
+                "D1_ASOF_PRIOR_MA_TRENDLINE"
+            } else {
+                "SWINGS_ONLY"
+            });
+            value
+        }
+        Err(why) => {
+            json!({"rule_version": ZONE_RULE, "blank_reason": format!("존 계산 불가 — {why}")})
+        }
+    }
 }
 
 fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
@@ -2065,7 +2219,14 @@ mod completion_tests {
             poisoned[i].volume = 900_000_000;
         }
         let after = completed_overlays(&poisoned, &complete, 0, &labels, Tf::M1, "fixture");
-        for key in ["ma", "bollinger", "change_pct", "volume_profile", "swings"] {
+        for key in [
+            "ma",
+            "bollinger",
+            "change_pct",
+            "volume_profile",
+            "swings",
+            "zones",
+        ] {
             assert_eq!(before[key], after[key], "{key}");
         }
         assert_eq!(before["input_basis"]["completed_count"], 130);

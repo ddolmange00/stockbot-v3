@@ -19,7 +19,10 @@
     ma?: boolean;
     bollinger?: boolean;
     profile?: boolean;
+    /** 옛 단일 스윙 지지·저항 선 + 확정 스윙 표시. */
     swings?: boolean;
+    /** 지지·저항 존 상자(서버 `overlays.zones`). */
+    zones?: boolean;
     range?: boolean;
   }
 
@@ -31,7 +34,8 @@
   /**
    * 캔들 차트 — TradingView Lightweight Charts(Apache-2.0, 로고 표시 유지)로 서버 봉을 그대로 그린다(§5.4 A1 · 차트 탭 · P-01 미니 · 후보 미니).
    * 한국 관례 색(상승 빨강 · 하락 파랑), 마지막 종가 점선 + 축 태그, 서버 레벨 선 + 이름표, 거래량 막대, 공시 핀.
-   * 겹침(이동평균 · 볼린저 · 매물대 · 스윙 지지/저항 · 52주 고저)은 서버 `overlays` 값만 그린다 — 화면이 지표를 계산하지 않는다.
+   * 겹침(이동평균 · 볼린저 · 매물대 · 지지·저항 존 상자 · 옛 스윙 지지/저항 선 · 52주 고저)은 서버 `overlays` 값만 그린다 — 화면이 지표·존을 계산하지 않는다.
+   * 존 상자 = 생성 봉부터 현재(이탈이면 이탈 봉)까지, 진하기 = 서버 강도, 위에 올리면 근거(출처·접촉·생성·확정·마지막 반응).
    * 장외 세션(프리·애프터·주간거래) 봉 구간은 배경을 칠한다(서버 `sessions` 값). 마지막 봉이 형성 중이면 속을 비운다.
    * 실시간: 같은 종목·시간틀(`resetKey`)에서 마지막 봉만 바뀌거나 한 봉이 붙으면 `series.update` 로 그 봉만 고친다(보던 확대 범위 유지).
    * 상호작용(interactive) — 휠·드래그·핀치·두 번 누르기(처음 범위)는 라이브러리, 봉 위 = 판독줄·툴팁, 기간 단추 = 보이는 봉 수.
@@ -63,8 +67,9 @@
   import type { Bar, ChartOverlays } from '../../data/instrument';
   import { SESSION_LABEL, type Session } from '../../data/live';
   import { PERIOD_LABEL, clampWindow, decimals, periodSpan, periodsFor, type Period } from './chart';
-  import { SessionBands, VolumeProfile, extendedRuns } from './chartPrimitives';
+  import { SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
   import { priceText } from './view';
+  import { zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
 
   let {
     bars,
@@ -120,8 +125,12 @@
   let priceLines: IPriceLine[] = [];
   let markers: ISeriesMarkersPluginApi<Time> | null = null;
   const bands = new SessionBands();
+  const zoneLayer = new ZoneBoxes();
   const profile = new VolumeProfile();
   let palette: ReturnType<typeof colors> | null = null;
+  /** 지금 그린 존 상자(호버 판정용). */
+  let zoneList: ZoneDraw[] = [];
+  let hoverZone = $state<ZoneDraw | null>(null);
 
   const digits = $derived(Math.min(decimals(bars), Math.abs(Number(bars.at(-1)?.close ?? 0)) >= 1 ? 2 : 4));
   const fmt = $derived(new Intl.NumberFormat('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }));
@@ -148,6 +157,9 @@
       ok: v('--ok', '#34d1a4'),
       warn: v('--warn', '#f5a524'),
       crit: v('--crit', '#ff7a45'),
+      // 지지·저항 색 — 테마가 `--level-sup`/`--level-res` 를 주면 그 값, 없으면 지금까지 지지·저항 선에 쓰던 색.
+      levelSup: v('--level-sup', v('--ok', '#34d1a4')),
+      levelRes: v('--level-res', v('--crit', '#ff7a45')),
       mono: v('--f-mono', 'monospace'),
     };
   }
@@ -328,7 +340,30 @@
     // 매물대.
     const vp = show.profile ? overlays?.volume_profile : null;
     profile.set(vp?.bins ?? [], vp?.poc_index ?? null, c.ink3, c.ink2);
-    // 수평선 — 스윙 지지·저항, 52주 고저, 서버 레벨.
+    // 지지·저항 존 — 서버 존을 상자로: 강도 = 진하기, 이탈 = 흐린 점선(처음 역할의 색), 역할 전환 = 점선 테두리(지금 역할의 색).
+    zoneList = show.zones && overlays ? zoneDraws(overlays.zones, bars) : [];
+    if (hoverZone && !zoneList.some((d) => d.zone.id === hoverZone!.zone.id && d.kind === hoverZone!.kind)) hoverZone = null;
+    zoneLayer.set(
+      zoneList.map((d) => {
+        const base = d.kind === 'support' ? c.levelSup : d.kind === 'resistance' ? c.levelRes : d.zone.origin === 'SWING_LOW' ? c.levelSup : c.levelRes;
+        const broken = d.kind === 'broken';
+        return {
+          from: d.from,
+          to: d.to,
+          open: d.open,
+          lo: d.lo,
+          hi: d.hi,
+          fill: alpha(base, d.alpha),
+          edge: alpha(base, broken ? 0.3 : Math.min(0.85, d.alpha * 3)),
+          dashed: broken || d.zone.state === 'FLIPPED',
+          label: d.label,
+          ink: alpha(base, broken ? 0.55 : 0.9),
+        };
+      }),
+      `10px ${c.mono}`,
+      interactive,
+    );
+    // 수평선 — 스윙 지지·저항(옛 단일 선), 52주 고저, 서버 레벨.
     for (const l of priceLines) candles.removePriceLine(l);
     priceLines = [];
     const line = (price: string | null, color: string, style: LineStyle, title: string) => {
@@ -338,8 +373,8 @@
     };
     const sw = show.swings ? overlays?.swings : null;
     if (sw) {
-      line(sw.support, c.ok, LineStyle.Dashed, `지지 ${sw.support !== null ? priceText(sw.support) : ''}`);
-      line(sw.resistance, c.crit, LineStyle.Dashed, `저항 ${sw.resistance !== null ? priceText(sw.resistance) : ''}`);
+      line(sw.support, c.levelSup, LineStyle.Dashed, `지지 ${sw.support !== null ? priceText(sw.support) : ''}`);
+      line(sw.resistance, c.levelRes, LineStyle.Dashed, `저항 ${sw.resistance !== null ? priceText(sw.resistance) : ''}`);
     }
     const r52 = show.range ? overlays?.range_52w : null;
     if (r52) {
@@ -406,6 +441,7 @@
   function onCrosshair(param: MouseEventParams<Time>) {
     if (!param.point || param.logical === undefined || param.logical === null) {
       hover = null;
+      hoverZone = null;
       if (hoverLevel !== null) {
         hoverLevel = null;
         onlevel?.(null);
@@ -415,6 +451,10 @@
     const i = Math.round(param.logical);
     hover = i >= 0 && i < bars.length ? i : null;
     pointerX = param.point.x;
+    if (zoneList.length && candles) {
+      const p = candles.coordinateToPrice(param.point.y);
+      hoverZone = p === null ? null : zoneAt(zoneList, i, p);
+    } else hoverZone = null;
     if (onlevel && candles) {
       const y = param.point.y;
       const near = levels.find((l) => {
@@ -493,6 +533,7 @@
       lastValueVisible: true,
     });
     candles.attachPrimitive(bands);
+    candles.attachPrimitive(zoneLayer);
     candles.attachPrimitive(profile);
     volume = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: interactive ? 0.84 : 0.86, bottom: 0 }, visible: false });
@@ -526,7 +567,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, marks, show.ma, show.bollinger, show.profile, show.swings, show.range];
+    void [overlays, levels, marks, show.ma, show.bollinger, show.profile, show.swings, show.zones, show.range];
     applyOverlays();
     applyMarkers();
   });
@@ -606,6 +647,11 @@
         <span>저가 {priceText(shown.low)}</span>
         <span>종가 {priceText(shown.close)}{#if overlays} <i class:up={(change ?? 0) > 0} class:down={(change ?? 0) < 0}>{pctText(change)}</i>{/if}</span>
         <span>거래량 {volumeText}</span>
+        {#if hoverZone}
+          <span class="zone">
+            {#each zoneLines(hoverZone) as text, k (k)}<span class:zh={k === 0}>{text}</span>{/each}
+          </span>
+        {/if}
       </div>
     {/if}
   </div>
@@ -730,5 +776,21 @@
   .float i {
     margin-left: 6px;
     font-style: normal;
+  }
+
+  /* 존 근거 — 줄을 자르지 않고 접는다(폰 360px 에서도 칸 안에). */
+  .float .zone {
+    display: grid;
+    gap: 1px;
+    margin-top: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--line2);
+    max-width: min(280px, 62vw);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .float .zh {
+    color: var(--ink);
   }
 </style>

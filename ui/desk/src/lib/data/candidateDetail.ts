@@ -29,6 +29,7 @@ import {
   type Obj,
 } from './guard';
 import type { DiscoverMarket } from './discover';
+import { parseZoneList, type ZoneList } from './zones';
 
 export const DETAIL_SCHEMA = {
   candidate: 'ui.candidate_detail.v1',
@@ -473,6 +474,8 @@ export interface ScenarioRequest {
     zones_above: Zone[];
     zones_below: Zone[];
     zones_at: Zone[];
+    /** 지지·저항 존 목록(STR-24, 차트와 같은 모양) — 옛 서버면 null. */
+    zones: ZoneList | null;
     blank_reason: string | null;
   } | null;
   entry_rules: {
@@ -622,6 +625,7 @@ export function parseScenarioRequest(value: unknown, path: string): ScenarioRequ
       zones_above: list(has(l, 'zones_above', lp), `${lp}.zones_above`, parseZone),
       zones_below: list(has(l, 'zones_below', lp), `${lp}.zones_below`, parseZone),
       zones_at: list(has(l, 'zones_at', lp), `${lp}.zones_at`, parseZone),
+      zones: parseZoneList(opt(l, 'zones'), `${lp}.zones`),
       blank_reason: strOrNull(has(l, 'blank_reason', lp), `${lp}.blank_reason`),
     })),
     entry_rules: nullableObj(opt(o, 'entry_rules') ?? null, `${path}.entry_rules`, (e, ep) => ({
