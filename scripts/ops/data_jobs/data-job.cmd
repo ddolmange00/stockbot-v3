@@ -1,7 +1,7 @@
 @echo off
 rem One desk data job (scripts\ops\data_jobs\<job>.py) - what each Windows task calls.
 rem Copy to C:\stock\bin\data-job.cmd. Usage: data-job.cmd <job> [job arguments]
-rem   e.g. data-job.cmd surface_refresh
+rem   e.g. data-job.cmd desk_sections
 rem        data-job.cmd market_context --phase session
 rem        data-job.cmd company_analysis --market KR --limit 8
 rem        data-job.cmd analysis_requests --watch-seconds 55
