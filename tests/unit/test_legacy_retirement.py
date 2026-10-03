@@ -50,20 +50,21 @@ def test_durable_cutover_cannot_fallback_when_environment_selects_python(marker,
     assert (tmp_path / marker).read_bytes() == b"deliberately not parsed or repaired"
 
 
-def test_cached_order_client_is_fenced_even_after_selector_removed(tmp_path):
+def test_cutover_latch_survives_the_selector_being_removed(tmp_path):
+    """A writer built before cutover refuses after it, and removing the selector cannot revive it."""
     result = run('''
 import os
-from types import SimpleNamespace
-from stockbot.execution.brokers.kis_order_client import KisOrderClient
+from pathlib import Path
+from stockbot.risk.kill_switch import KillSwitch
 from stockbot.shared.legacy_retirement import LegacyAuthorityRetired, require_legacy_authority
-client = object.__new__(KisOrderClient)
-client._config = SimpleNamespace(env="prod", enable_trading=True, confirm_live=True)
+kill = KillSwitch(Path("kill_switch.json"))
 os.environ["STOCKBOT_TRADING_AUTHORITY"] = "rust"
-for check in (client._assert_can_trade, require_legacy_authority):
+for check in (lambda: kill.activate("fixture"), require_legacy_authority):
     try: check()
     except LegacyAuthorityRetired: pass
     else: raise AssertionError("cached authority revived")
     os.environ.pop("STOCKBOT_TRADING_AUTHORITY", None)
+assert not Path("kill_switch.json").exists()
 ''', tmp_path, mode="python-legacy")
     assert result.returncode == 0, result.stderr
 
@@ -109,7 +110,8 @@ def test_allowed_data_research_and_legacy_compatibility_imports(tmp_path):
 import stockbot.shared.quant.risk_metrics
 import stockbot.market_data.bar_integrity
 import stockbot.shared.kis.client
-import stockbot.execution.us_order_query
+import stockbot.position.position_store
+import stockbot.risk.kill_switch
 from stockbot.shared.legacy_retirement import read_legacy_kill
 from pathlib import Path
 assert read_legacy_kill(Path("missing.json")).runtime_authority is False

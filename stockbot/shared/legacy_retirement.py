@@ -37,7 +37,8 @@ _PROBE_TTL_SEC = 1.0
 
 # Executable authority whose *import* is refused after cutover: process entry points,
 # trading loops and broker order clients. Nothing read-only lives in these modules, so
-# no surface, measurement or research path loses an import by their retirement.
+# no surface, measurement or research path loses an import by their retirement. Most of
+# them are deleted from the tree (STR-25 S1); the names stay so a revived file is refused.
 RETIRED_MODULES = frozenset({
     "stockbot.app.runner",
     "stockbot.app.runtime.main",
@@ -51,12 +52,21 @@ RETIRED_MODULES = frozenset({
     "stockbot.app.us_shadow_runner",
     "stockbot.app.runtime.shadow_approval",
     "stockbot.app.us_shadow_approval",
+    "stockbot.execution.brokers.broker_order_client",
+    "stockbot.execution.brokers.broker_order_view",
+    "stockbot.execution.brokers.kis_holding_view",
     "stockbot.execution.brokers.kis_order_client",
     "stockbot.execution.us_kis_order_client",
     "stockbot.execution.brokers.shadow_broker",
     "stockbot.execution.order_sidecar",
     "stockbot.execution.order_reconciler",
+    "stockbot.execution.order_state_machine",
+    "stockbot.execution.position_ownership",
+    "stockbot.execution.us_fill_reconcile",
     "stockbot.execution.us_order_churn",
+    "stockbot.execution.us_order_query",
+    "stockbot.execution.us_order_state",
+    "stockbot.execution.us_shadow_book",
     "stockbot.portfolio.core_rebalance",
     "stockbot.portfolio.us_core_rebalance",
 })
@@ -68,11 +78,6 @@ RETIRED_MODULES = frozenset({
 # the boundary are one inventory, not a convention.
 FENCED_MODULES = frozenset({
     "stockbot.app.runtime.shadow_lifecycle",
-    "stockbot.execution.order_state_machine",
-    "stockbot.execution.us_order_state",
-    "stockbot.execution.position_ownership",
-    "stockbot.execution.us_shadow_book",
-    "stockbot.execution.us_fill_reconcile",
     "stockbot.position.position_manager",
     "stockbot.position.position_store",
     "stockbot.risk.risk_engine",

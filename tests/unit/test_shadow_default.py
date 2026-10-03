@@ -11,7 +11,6 @@
 """
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from stockbot.entry.activation.conditions import build_default_conditions
@@ -79,46 +78,3 @@ def test_regime_soft_paper_toggle_gone():
         assert "REGIME_SOFT_PAPER" not in f.read_text(encoding="utf-8"), (
             f"{f}에 REGIME_SOFT_PAPER 토글이 남아 있음(섀도우는 DEFAULT 거래여야 함)"
         )
-
-
-# --------------------------------------------------------------------------- #
-# ④ 실자본 방화벽 불가침 — 주문은 prod ∧ enable_trading ∧ confirm_live 세 게이트 전부일 때만
-#    (S4 E2 two-mode: paper 모의 제출 폐기 → 주문 가능 = live=prod 실계좌 + 이중 플래그)
-# --------------------------------------------------------------------------- #
-
-def test_order_client_gates_require_prod_enable_confirm():
-    # KisOrderClient._assert_can_trade는 세 조건(env=='prod', enable_trading, confirm_live)을 각각
-    # OrderGateError로 거부해야 한다(불가침·완화 금지). 소스에 세 게이트가 전부 존재하는지 핀.
-    src = (_REPO / "stockbot/execution/brokers/kis_order_client.py").read_text(encoding="utf-8")
-    assert re.search(r"env\s*!=\s*[\"']prod[\"']", src), "주문 클라이언트의 prod 게이트가 사라짐"
-    assert "enable_trading" in src, "주문 클라이언트의 enable_trading 게이트가 사라짐"
-    assert "confirm_live" in src, "주문 클라이언트의 confirm_live 게이트가 사라짐"
-
-
-def test_paper_config_can_never_build_order_client():
-    # 구조적 방화벽(behavioral): from_settings로 만든 paper(shadow) config는 주문 클라이언트를
-    # 절대 만들 수 없다 — 게이트가 env!='prod'에서 fail-closed. shadow 경로는 order-capable 객체 0.
-    import httpx
-
-    from stockbot.execution.brokers.kis_order_client import KisOrderClient, OrderGateError
-    from stockbot.shared.kis.auth import KisTokenManager
-    from stockbot.shared.kis.config import from_settings
-    from stockbot.shared.utils.env_loader import Settings
-
-    paper = from_settings(Settings({
-        "KIS_ENV": "paper",
-        "KIS_BASE_URL": "https://openapivts.koreainvestment.com:29443",
-        "KIS_APP_KEY": "k" * 36, "KIS_APP_SECRET": "s" * 180,
-        "KIS_ACCOUNT_NO": "12345678", "KIS_ACCOUNT_PD": "01",
-        # even with both live flags set, a paper config must NOT be able to trade.
-        "ENABLE_TRADING": "true", "CONFIRM_LIVE_TRADING": "YES_I_UNDERSTAND",
-    }, "test"))
-    assert paper.env == "paper"
-    http = httpx.Client(transport=httpx.MockTransport(
-        lambda r: httpx.Response(200, json={"access_token": "t", "expires_in": 86400})))
-    try:
-        import pytest
-        with pytest.raises(OrderGateError):
-            KisOrderClient(paper, KisTokenManager(paper, http), http)
-    finally:
-        http.close()

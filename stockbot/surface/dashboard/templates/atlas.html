@@ -834,17 +834,16 @@
           <p class="figcap"><b>사다리 수명주기</b> — 굵은 계단이 손절 경로다. 최대 유리 이탈이 <b>arm</b> 수준에 닿으면 손절이 본전으로 올라가고(움직이지도 않은 포지션에 미리 무장하지 않는다), TP1 에서 일부를 덜어내고, TP2 에서 남은 절반을 덜고, 잔량은 고정 폭 추적 손절로 따라간다. 계단은 <b>내려오는 구간이 없다</b>.</p>
         </div>
         <table class="dense">
-          <thead><tr><th>사다리 파라미터</th><th>국장</th><th>미장</th><th>성격</th></tr></thead>
+          <thead><tr><th>사다리 파라미터</th><th>국장</th><th>성격</th></tr></thead>
           <tbody>
-            <tr><td class="k">TP1 도달 거리</td><td><span class="mv" data-mv="manage_ladder.kr.tp1_r" data-mv-fmt="ratio">—</span> R</td><td><span class="mv" data-mv="manage_ladder.us.tp1_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
-            <tr><td class="k">TP1 분할 비율</td><td><span class="mv" data-mv="manage_ladder.kr.tp1_fraction" data-mv-fmt="pct">—</span></td><td><span class="mv" data-mv="manage_ladder.us.tp1_fraction" data-mv-fmt="pct">—</span></td><td><span class="chip prior">prior</span></td></tr>
-            <tr><td class="k">TP2 도달 거리</td><td><span class="mv" data-mv="manage_ladder.kr.tp2_r" data-mv-fmt="ratio">—</span> R</td><td><span class="mv" data-mv="manage_ladder.us.tp2_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
-            <tr><td class="k">TP2 분할 비율</td><td><span class="mv" data-mv="manage_ladder.kr.tp2_fraction" data-mv-fmt="pct">—</span></td><td><span class="mv" data-mv="manage_ladder.us.tp2_fraction" data-mv-fmt="pct">—</span></td><td><span class="chip prior">prior</span></td></tr>
-            <tr><td class="k">본전 무장 임계</td><td><span class="mv" data-mv="manage_ladder.kr.arm_r" data-mv-fmt="ratio">—</span> R</td><td><span class="mv" data-mv="manage_ladder.us.arm_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
-            <tr><td class="k">잔량 추적 폭</td><td><span class="mv" data-mv="manage_ladder.kr.trail_r" data-mv-fmt="ratio">—</span> R</td><td><span class="mv" data-mv="manage_ladder.us.trail_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">TP1 도달 거리</td><td><span class="mv" data-mv="manage_ladder.kr.tp1_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">TP1 분할 비율</td><td><span class="mv" data-mv="manage_ladder.kr.tp1_fraction" data-mv-fmt="pct">—</span></td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">TP2 도달 거리</td><td><span class="mv" data-mv="manage_ladder.kr.tp2_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">TP2 분할 비율</td><td><span class="mv" data-mv="manage_ladder.kr.tp2_fraction" data-mv-fmt="pct">—</span></td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">본전 무장 임계</td><td><span class="mv" data-mv="manage_ladder.kr.arm_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
+            <tr><td class="k">잔량 추적 폭</td><td><span class="mv" data-mv="manage_ladder.kr.trail_r" data-mv-fmt="ratio">—</span> R</td><td><span class="chip prior">prior</span></td></tr>
           </tbody>
         </table>
-        <p class="note">미장 값은 국장 값을 <b>그대로</b> 쓴다. 시세 폴 주기가 미장에서 더 성기다는 제약은 있지만, 그 제약이 만드는 오차는 <b>보수 방향</b>(늦게 익절 · 늦게 이탈)이라 파라미터를 따로 두지 않았다.</p>
         <h3>미장 실사용 셋업</h3>
         <div class="mgrid">
           <div class="figure">

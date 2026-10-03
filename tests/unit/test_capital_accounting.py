@@ -368,40 +368,6 @@ class TestReadUsShadowSide:
         assert (side.gross, side.open_risk, side.unrealized) == (0.0, 0.0, 0.0)
 
 
-class TestUsBookKeyContract:
-    """US writer 가 판독기의 키를 계속 쓰는지 잠근다(KR 계약 테스트의 대칭)."""
-
-    _WRITER_KEYS = (
-        '"pending"', '"positions"', '"realized_net_usd_total"', '"equity"',
-        '"realized_net_usd_today"', '"today_trading_date"',
-    )
-    _POSITION_FIELDS = ("avg_price", "qty", "initial_stop", "last_price", "last_price_phase")
-    _LEG_FIELDS = ("qty", "price", "plan_stop")
-
-    def test_writer_still_emits_every_key_the_reader_consumes(self):
-        from stockbot.execution import us_shadow_book
-
-        source = inspect.getsource(us_shadow_book)
-        missing = [key for key in self._WRITER_KEYS if key not in source]
-        assert not missing, (
-            f"US shadow_book writer 가 더 이상 쓰지 않는 키: {missing} — "
-            "capital_accounting.read_us_shadow_side 를 같이 고쳐라"
-        )
-
-    def test_dataclass_fields_match_the_reader(self):
-        from stockbot.execution.us_shadow_book import UsPendingLeg, UsShadowPosition
-
-        assert set(self._POSITION_FIELDS) <= set(UsShadowPosition.__dataclass_fields__)
-        assert set(self._LEG_FIELDS) <= set(UsPendingLeg.__dataclass_fields__)
-
-    def test_regular_phase_literal_matches_the_session_enum(self):
-        """판독기는 markets 층을 import 하지 않으므로 리터럴을 쓴다 — 두 값을 여기서 대조한다."""
-        from stockbot.markets.us.calendar.us_session import UsSessionPhase
-        from stockbot.portfolio.capital_accounting import _US_REGULAR_PHASE
-
-        assert UsSessionPhase.REGULAR.value == _US_REGULAR_PHASE
-
-
 class TestComposeShadowNav:
     #: US 항은 **손익만** 든다(명목자본은 장부에 하나 — 합산기의 ``nominal_krw``).
     _US = ShadowSideTotals(

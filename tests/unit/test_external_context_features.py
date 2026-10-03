@@ -1337,20 +1337,6 @@ def test_the_us_shadow_book_pin_accepts_both_shipped_schema_versions(tmp_path):
     assert sorted(subject.US_SHADOW_BOOK_SCHEMAS) == ["us_shadow_book.v1", "us_shadow_book.v2"]
 
 
-def test_the_us_shadow_book_pin_matches_the_producer_schema(tmp_path):
-    """계약 락: 생산자가 실제로 쓰는 ``schema_version`` 이 허용 집합 안에 있어야 한다."""
-    import inspect
-
-    from stockbot.execution import us_shadow_book as producer
-
-    source = inspect.getsource(producer.UsShadowBook.persist)
-    written = [
-        version for version in subject.US_SHADOW_BOOK_SCHEMAS if f'"{version}"' in source
-    ]
-
-    assert written == ["us_shadow_book.v2"]
-
-
 def test_us_roots_are_the_repository_us_data_layers(tmp_path):
     """파생 규약 락: KR 기본 루트 옆의 US 루트 = ``stockbot/shared/us_paths.py`` 상수와 정확히 같아야 한다."""
     from stockbot.shared.paths import DATA_STATE_DIR

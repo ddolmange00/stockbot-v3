@@ -400,8 +400,7 @@ class TestExternalContextAndSelection:
 
 
 class TestManageAndUs:
-    def test_manage_ladder_reports_kr_us_parity_as_a_computed_fact(self, doc):
-        from stockbot.execution import us_shadow_book as us
+    def test_manage_ladder_reports_the_kr_defaults_only(self, doc):
         from stockbot.position.models import ManageParams
 
         kr = ManageParams()
@@ -414,16 +413,8 @@ class TestManageAndUs:
         assert block["kr"]["chandelier_mult"] == kr.chandelier_mult == 3.0
         assert (block["kr"]["arm_r"], block["kr"]["lock_r"]) == (0.35, 0.0)
         assert (block["kr"]["giveback_arm_r"], block["kr"]["giveback_frac"]) == (1.0, 0.4)
-        # US 는 같은 PositionManager 에 us_manage_params(kr) 프로파일을 주입한다 — 사다리 값은
-        # 동일하고, US 장부가 집행 못 하는 축만 off 로 갈린다(그 목록이 사실로 실린다).
-        us_profile = us.us_manage_params(kr)
-        assert block["us"]["tp1_r"] == us_profile.tp1_r == kr.tp1_r
-        assert block["us"]["tp2_r"] == kr.tp2_r
-        assert block["us"]["parity_with_kr"] is False
-        # STR-3(단타 폐기)으로 승격 축 자체가 사라져 위임 off 목록은 3종이다.
-        assert block["us"]["diverged_fields"] == [
-            "pyramid_max_adds", "rescenario_enabled", "strategy_remap_enabled",
-        ]
+        # US 관리는 Rust 런타임 소유 — Python 계약은 US 격자를 지어내지 않는다.
+        assert set(block) == {"kr"}
 
     def test_us_scan_thresholds_weights_and_active_seed_count(self, doc):
         from stockbot.strategies import us_scout as us_scout_module

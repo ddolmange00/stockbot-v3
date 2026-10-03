@@ -332,15 +332,12 @@ def test_holding_limit_has_its_own_exit_reason_not_time_stop():
     time-stop = "한 번도 안 움직였다"(정체 ∧ MFE 미달 조건부) · 보유 상한 = "SWING 지평이 만료됐다"
     (무조건 달력 상한). 한 어휘로 접으면 둘의 net-R 을 나눠 볼 수 없다.
     """
-    from stockbot.execution.us_shadow_book import _MANAGE_FULL_EXIT_REASONS
     from stockbot.learning.exit_attribution.exit_reason_map import map_exit_reason
     from stockbot.shared.contracts.trade_journal import ExitReason, ExitTier
 
     cls = map_exit_reason("holding_limit", 90.0, 90.0)
     assert (cls.exit_reason, cls.exit_tier) == (ExitReason.HOLDING_LIMIT, ExitTier.FINAL)
     assert map_exit_reason("time_stop", 90.0, 90.0).exit_reason is ExitReason.TIME_STOP
-    # US 집행 어댑터도 같은 어휘(레인별 사유 분기 금지).
-    assert _MANAGE_FULL_EXIT_REASONS["holding_limit"][0] is ExitReason.HOLDING_LIMIT
 
 
 def test_protective_stop_still_preempts_the_holding_limit():
