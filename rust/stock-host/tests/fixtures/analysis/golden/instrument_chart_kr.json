@@ -119,14 +119,15 @@
       "range_52w": {
         "blank_reason": "완료 일봉 4세션 — 252세션 범위는 252세션 필요"
       },
-      "rule_version": "chart-overlays.2026-10-01.completed.1",
+      "rule_version": "chart-overlays.2026-10-03.completed.1",
       "rules": {
         "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
-        "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)"
+        "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)",
+        "zones": "지지·저항 존(stock_data::structure::zones) — 확정 스윙 저점·고점(스윙 겹침과 같은 규칙)마다 상자 하나: 저점 존 = [저점, 저점+폭], 고점 존 = [고점−폭, 고점], 폭 = 그 봉의 꼬리를 확정 봉 ATR 0.25~0.5배로 묶음(존끼리 겹치지 않게 자름). 피벗은 확정 봉부터 존재(확정 지연), 0.25 ATR 안의 새 피벗은 기존 존에 합류(상자는 그대로). 상태 = 종가 기준: 반대편 마감 = 이탈(BROKEN), 이탈 뒤 떨어졌다가 다시 닿고 이탈 쪽에 마감 = 역할 전환(FLIPPED), 원래 쪽 마감 = 회복(ACTIVE). 강도 = 근거 갈래 수 + 접촉 횟수(최대 5) — 표시용 가중이지 매매 점수가 아님. 일봉은 마지막 봉 기준 전일 고저·이동평균·추세선 레벨을 0.25 ATR 안이면 근거로 붙임. 위·아래 각 3개, 가까운 순"
       },
       "swings": {
         "blank_reason": null,
@@ -139,6 +140,24 @@
       "volume_profile": {
         "bins": null,
         "blank_reason": "봉 4개 — 매물대 분포는 최소 60봉"
+      },
+      "zones": {
+        "as_of": "2026-09-02",
+        "as_of_close": "276500",
+        "atr": null,
+        "blank_reason": "확정 스윙이 없어 존 없음",
+        "broken": [],
+        "counts": {
+          "broken": 0,
+          "resistances": 0,
+          "supports": 0,
+          "zones": 0
+        },
+        "level_sources": "D1_ASOF_PRIOR_MA_TRENDLINE",
+        "per_side": 3,
+        "resistances": [],
+        "rule_version": "sr-zones.2026-10-03.1",
+        "supports": []
       }
     },
     "pending_months": [],

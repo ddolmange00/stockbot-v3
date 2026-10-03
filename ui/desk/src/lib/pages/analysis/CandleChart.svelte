@@ -342,7 +342,8 @@
     profile.set(vp?.bins ?? [], vp?.poc_index ?? null, c.ink3, c.ink2);
     // 지지·저항 존 — 서버 존을 상자로: 강도 = 진하기, 이탈 = 흐린 점선(처음 역할의 색), 역할 전환 = 점선 테두리(지금 역할의 색).
     zoneList = show.zones && overlays ? zoneDraws(overlays.zones, bars) : [];
-    if (hoverZone && !zoneList.some((d) => d.zone.id === hoverZone!.zone.id && d.kind === hoverZone!.kind)) hoverZone = null;
+    // 상자가 새로 그려지면 호버 판독은 다음 포인터 이동에서 다시 정한다(여기서 읽지 않는다 — 효과가 호버마다 다시 돌지 않게).
+    hoverZone = null;
     zoneLayer.set(
       zoneList.map((d) => {
         const base = d.kind === 'support' ? c.levelSup : d.kind === 'resistance' ? c.levelRes : d.zone.origin === 'SWING_LOW' ? c.levelSup : c.levelRes;
