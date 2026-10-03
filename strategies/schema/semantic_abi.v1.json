@@ -256,13 +256,13 @@
         "CAPITAL_PLAN",
         "DATA_VALIDITY"
       ],
-      "notes": "각 revision 은 불변이고 최신 포인터만 가변. 좌표 6축(STRATEGY.md §4) = entry · stop · target · invalidation(가격+어휘) · wait 라벨 · expiry 이며 전부 진입 전에 정해져야 큐에 적재된다. stop/target 은 없을 수 있지만(trail_mode·ACCUMULATE) stop 이 없으면 invalidation 에 PriceStop 아닌 종류가 >=1 필요하다 — price_stop 이 NONE 이어도 무효화는 반드시 있어야 한다. policy_version 은 이 판단이 어느 정책 판본으로 만들어졌는지 고정한다(포지션 귀속의 근거).",
+      "notes": "각 revision 은 불변이고 최신 포인터만 가변. 좌표 6축(STRATEGY.md §4) = entry · stop · target · invalidation(가격+어휘) · wait 라벨 · expiry 이며 전부 진입 전에 정해져야 큐에 적재된다. stop/target 은 없을 수 있지만(trail_mode·ACCUMULATE) stop 이 없으면 invalidation 에 PriceStop 아닌 종류가 >=1 필요하다 — price_stop 이 NONE 이어도 무효화는 반드시 있어야 한다. policy_version 은 이 판단이 어느 정책 판본으로 만들어졌는지 고정한다(포지션 귀속의 근거). structure_floor(선택) = 무효화 축의 가격: stop 이 걸린 셋업 구조 레벨(돌파 = 베이스 지지존 하단, 없으면 돌파 레벨), stop 이 있을 때만·stop 보다 엄격히 위. 진입 포지션이 진입 지정가 아래일 때만 동결해 §7-1 ③.42 역신호·① 연속 관측이 읽는다(구 Python structure_lo). 없으면 직렬화를 생략해 이전 문서와 바이트 동일.",
       "coordinate_fields": [
         "entry",
         "stop",
         "target",
         "wait_label",
-        "expiry_at_ns"
+        "expiry_at_ns", "structure_floor"
       ]
     },
     {

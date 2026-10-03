@@ -1259,6 +1259,7 @@ fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
         && coordinates.stop() == facts.stop_price
         && coordinates.target() == facts.target_price
         && coordinates.expiry_at_ns() == facts.expiry_at_ns
+        && coordinates.structure_floor() == facts.structure_floor
 }
 
 // ── planning ─────────────────────────────────────────────────────────────────

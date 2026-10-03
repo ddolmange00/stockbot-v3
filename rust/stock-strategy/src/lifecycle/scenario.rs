@@ -17,6 +17,7 @@
 //! | `coordinates.target` | `facts.target_price` exactly when the IR declares a target |
 //! | `coordinates.wait_label` | `ir.scenario.coordinates.wait_label`, verbatim |
 //! | `coordinates.expiry_at_ns` | `facts.expiry_at_ns`, after the candidate's creation |
+//! | `coordinates.structure_floor` | `facts.structure_floor`, only beside a stop (`FACT_UNDECLARED` otherwise), strictly above it (`DOMAIN_REFUSED`) |
 //! | `invalidation` | `ir.scenario.invalidation`, verbatim |
 //! | `policy_version` | `ir.scenario.policy_version` |
 //! | `policy_refs` | `ir.scenario.policy_refs`, each as its exact pin `ID@VERSION` |
@@ -71,6 +72,11 @@ pub struct ScenarioFacts {
     pub target_price: Option<Fixed>,
     /// The instant of the IR's `coordinates.expiry` label.
     pub expiry_at_ns: i64,
+    /// The structural level the stop label's price hangs from — the swing
+    /// factory's floor (`SwingProvenance::floor`): the support zone's low or,
+    /// absent one, the breakout level. Only with a stop: the level is the
+    /// stop's own structure.
+    pub structure_floor: Option<Fixed>,
 }
 
 /// Why no scenario was built.
@@ -171,13 +177,21 @@ pub fn on_candidate_ready(
         scenario.coordinates.target.as_deref(),
         facts.target_price,
     )?;
-    let coordinates = ScenarioCoordinates::new(
+    if facts.structure_floor.is_some() && stop.is_none() {
+        return Err(ScenarioRefusal::FactUndeclared {
+            coordinate: "structure_floor",
+        });
+    }
+    let mut coordinates = ScenarioCoordinates::new(
         facts.entry_price,
         stop,
         target,
         scenario.coordinates.wait_label.clone(),
         facts.expiry_at_ns,
     )?;
+    if let Some(floor) = facts.structure_floor {
+        coordinates = coordinates.with_structure_floor(floor)?;
+    }
     let created_at_ns = candidate.created().decision_at_ns();
     if facts.expiry_at_ns <= created_at_ns {
         return Err(ScenarioRefusal::ExpiryNotAfterCreation {

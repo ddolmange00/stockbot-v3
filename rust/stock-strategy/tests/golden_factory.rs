@@ -263,6 +263,11 @@ fn stop_of(inputs: &SwingInputs) -> (i64, i64, FloorSource, bool) {
         .facts
         .stop_price
         .expect("the swing factory always sets a stop");
+    // Whatever the verdict, the scenario's structure level is the floor.
+    assert_eq!(
+        scenario.facts.structure_floor,
+        Some(scenario.provenance.floor)
+    );
     (
         stop.raw(),
         scenario.provenance.floor.raw(),
@@ -364,6 +369,9 @@ fn a_breakout_becomes_facts_that_on_candidate_ready_accepts() {
     assert_eq!(facts.stop_price, Some(px(47_600)));
     assert_eq!(facts.target_price, None);
     assert_eq!(facts.expiry_at_ns, TUE_29_1540_NS);
+    // The stop's structural floor is the scenario's structure level (the
+    // legacy `structure_lo = _structure_stop`, §7-1 ③.42 / ①).
+    assert_eq!(facts.structure_floor, Some(px(48_000)));
 
     let provenance = &scenario.provenance;
     assert_eq!(provenance.factory, ScenarioFactory::SwingV1);
@@ -384,6 +392,7 @@ fn a_breakout_becomes_facts_that_on_candidate_ready_accepts() {
     assert_eq!(coordinates.stop(), Some(px(47_600)));
     assert_eq!(coordinates.target(), None);
     assert_eq!(coordinates.expiry_at_ns(), TUE_29_1540_NS);
+    assert_eq!(coordinates.structure_floor(), Some(px(48_000)));
 
     // Same inputs, same facts; the id is the candidate's alone.
     assert_eq!(

@@ -13,6 +13,7 @@ pub mod derive_reference;
 pub mod disclosure;
 pub mod discovery;
 mod dispatch;
+pub mod forecast_inputs;
 pub mod hot_set;
 mod identity;
 mod input;

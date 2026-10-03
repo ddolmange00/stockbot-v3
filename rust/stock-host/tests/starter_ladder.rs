@@ -51,9 +51,9 @@ use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote, TimeInForce};
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
-    AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, HoldReason,
-    InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark, QuoteState,
-    StarterPlan, VI_RESUME_HOLD_NS, ViState, ViUnknown,
+    AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, ForecastContext,
+    HoldReason, InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark,
+    QuoteState, StarterPlan, VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
 use stock_host::composition::plan::{
     InstrumentFacts, PlanAccount, PlanMarket, PlanPolicy, StarterBatch, StarterDraft, StarterInput,
@@ -620,7 +620,6 @@ impl Lot {
                     plan: &plan,
                     draft,
                     atr: Some(Fixed::new(400, 0).expect("atr")),
-                    entry_structure_lo: None,
                     starter: Some(&starter_plan),
                 },
                 &calendar,
@@ -1667,7 +1666,6 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                 plan: &grant.plan,
                 draft: &grant.draft,
                 atr: Some(Fixed::new(400, 0).expect("atr")),
-                entry_structure_lo: None,
                 starter: Some(&grant.starter),
             },
             &calendar,
@@ -1881,6 +1879,7 @@ fn bar(
             bars,
             &lot.calendar,
             &lot.gates,
+            &ForecastContext::default(),
             &mut lot.seq,
             Pit4::new(end, end, decision, decision).expect("pit4"),
         )

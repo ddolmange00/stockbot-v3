@@ -5,7 +5,10 @@
 //!   Python originals at revision `db8a9920` (`exit_forecast.compute_exit_forecast`,
 //!   `PositionManager._maybe_pyramid`, `PositionManager.manage`), written by
 //!   `scripts/parity/gen_manage_grid_parity.py`. Floats cross as `repr` text and
-//!   are compared bit for bit; prices are whole KRW.
+//!   are compared bit for bit; prices are whole KRW. The lattice cases carry
+//!   the runner's forecast inputs too (regime, ① streak, sector strength): a
+//!   bear market or a lagging sector takes a ⑥.5 add's `ADD` lean away, a
+//!   bear market or a streak turns a ③.42 edge into an exit.
 //! * **reducer** — the add's own books: validation, the claim, the mandatory
 //!   raise on every fill, the order-id attribution across a restart.
 //!
@@ -444,8 +447,13 @@ fn pyramiding_sits_where_the_python_branch_order_put_it() {
                 day_low: None,
                 rsi: float(&input["rsi"]),
                 rvol: float(&input["rvol"]),
-                regime: None,
-                anticipatory_below_streak: None,
+                // The runner's forecast inputs (`stock-host`
+                // `composition/forecast_inputs.rs`, the manage streak).
+                regime: input["regime"]
+                    .as_str()
+                    .and_then(|code| ForecastRegime::from_code(code).ok()),
+                anticipatory_below_streak: int(&input["anticipatory_below_streak"])
+                    .map(|v| u32::try_from(v).expect("streak")),
                 anticipatory_confirm_polls: 3,
                 bars_held: int(&input["bars_held"]).map(|v| u32::try_from(v).expect("bars")),
                 entry_price: float(&input["entry"]).expect("entry"),
@@ -455,7 +463,7 @@ fn pyramiding_sits_where_the_python_branch_order_put_it() {
                 positive_catalyst_severity: None,
                 news_velocity_surge: false,
                 news_catalyst_age_sec: None,
-                sector_strength: None,
+                sector_strength: float(&input["sector_strength"]),
             },
             &ExitForecastParams::canonical(),
         );

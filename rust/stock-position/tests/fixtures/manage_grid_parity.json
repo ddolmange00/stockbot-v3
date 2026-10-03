@@ -14705,6 +14705,7 @@
  "lattice": [
   {
    "input": {
+    "anticipatory_below_streak": null,
     "bars_held": null,
     "current_stop": "1500.0",
     "entry": "1500.0",
@@ -14713,8 +14714,10 @@
     "last_price": "1650.0",
     "qty_initial": 100,
     "qty_open": 60,
+    "regime": null,
     "rsi": "80.0",
     "rvol": "2.5",
+    "sector_strength": null,
     "state": "tp1_locked",
     "structure_lo": null,
     "vwap": "1500.0"
@@ -14732,6 +14735,7 @@
   },
   {
    "input": {
+    "anticipatory_below_streak": null,
     "bars_held": null,
     "current_stop": "1500.0",
     "entry": "1500.0",
@@ -14740,8 +14744,10 @@
     "last_price": "1650.0",
     "qty_initial": 100,
     "qty_open": 60,
+    "regime": null,
     "rsi": "55.0",
     "rvol": "1.0",
+    "sector_strength": null,
     "state": "tp1_locked",
     "structure_lo": null,
     "vwap": "1500.0"
@@ -14759,6 +14765,7 @@
   },
   {
    "input": {
+    "anticipatory_below_streak": null,
     "bars_held": null,
     "current_stop": "1500.0",
     "entry": "1500.0",
@@ -14767,8 +14774,10 @@
     "last_price": "1650.0",
     "qty_initial": 100,
     "qty_open": 60,
+    "regime": null,
     "rsi": "80.0",
     "rvol": "2.5",
+    "sector_strength": null,
     "state": "tp1_locked",
     "structure_lo": null,
     "vwap": "1500.0"
@@ -14786,6 +14795,7 @@
   },
   {
    "input": {
+    "anticipatory_below_streak": null,
     "bars_held": null,
     "current_stop": "1500.0",
     "entry": "1500.0",
@@ -14794,8 +14804,10 @@
     "last_price": "1700.0",
     "qty_initial": 100,
     "qty_open": 60,
+    "regime": null,
     "rsi": "80.0",
     "rvol": "2.5",
+    "sector_strength": null,
     "state": "tp1_locked",
     "structure_lo": null,
     "vwap": "1500.0"
@@ -14813,6 +14825,7 @@
   },
   {
    "input": {
+    "anticipatory_below_streak": null,
     "bars_held": null,
     "current_stop": "1500.0",
     "entry": "1500.0",
@@ -14821,8 +14834,10 @@
     "last_price": "1810.0",
     "qty_initial": 100,
     "qty_open": 30,
+    "regime": null,
     "rsi": "55.0",
     "rvol": "1.0",
+    "sector_strength": null,
     "state": "runner",
     "structure_lo": null,
     "vwap": "1700.0"
@@ -14840,6 +14855,7 @@
   },
   {
    "input": {
+    "anticipatory_below_streak": null,
     "bars_held": null,
     "current_stop": "1500.0",
     "entry": "1500.0",
@@ -14848,8 +14864,10 @@
     "last_price": "1810.0",
     "qty_initial": 100,
     "qty_open": 30,
+    "regime": null,
     "rsi": "80.0",
     "rvol": "2.5",
+    "sector_strength": null,
     "state": "runner",
     "structure_lo": null,
     "vwap": "1700.0"
@@ -14867,6 +14885,7 @@
   },
   {
    "input": {
+    "anticipatory_below_streak": null,
     "bars_held": null,
     "current_stop": "1400.0",
     "entry": "1500.0",
@@ -14875,8 +14894,10 @@
     "last_price": "1600.0",
     "qty_initial": 100,
     "qty_open": 100,
+    "regime": null,
     "rsi": "80.0",
     "rvol": "2.5",
+    "sector_strength": null,
     "state": "initial_risk",
     "structure_lo": null,
     "vwap": "1500.0"
@@ -14894,6 +14915,7 @@
   },
   {
    "input": {
+    "anticipatory_below_streak": null,
     "bars_held": null,
     "current_stop": "1400.0",
     "entry": "1500.0",
@@ -14902,8 +14924,10 @@
     "last_price": "1440.0",
     "qty_initial": 100,
     "qty_open": 100,
+    "regime": null,
     "rsi": "20.0",
     "rvol": "0.3",
+    "sector_strength": null,
     "state": "initial_risk",
     "structure_lo": "1450.0",
     "vwap": "1700.0"
@@ -14921,6 +14945,7 @@
   },
   {
    "input": {
+    "anticipatory_below_streak": null,
     "bars_held": null,
     "current_stop": "1500.0",
     "entry": "1500.0",
@@ -14929,8 +14954,10 @@
     "last_price": "1610.0",
     "qty_initial": 100,
     "qty_open": 60,
+    "regime": null,
     "rsi": "80.0",
     "rvol": "2.5",
+    "sector_strength": null,
     "state": "tp1_locked",
     "structure_lo": null,
     "vwap": "1500.0"
@@ -14944,6 +14971,216 @@
     "n_axes": 3,
     "new_stop": "1500.0",
     "reason": "giveback"
+   }
+  },
+  {
+   "input": {
+    "anticipatory_below_streak": null,
+    "bars_held": null,
+    "current_stop": "1500.0",
+    "entry": "1500.0",
+    "high_water": "1620.0",
+    "initial_stop": "1400.0",
+    "last_price": "1650.0",
+    "qty_initial": 100,
+    "qty_open": 60,
+    "regime": "bull",
+    "rsi": "80.0",
+    "rvol": "2.5",
+    "sector_strength": null,
+    "state": "tp1_locked",
+    "structure_lo": null,
+    "vwap": "1500.0"
+   },
+   "name": "tp1_locked_add_bull",
+   "python": {
+    "action": "add",
+    "add_qty": 50,
+    "exit_qty": 0,
+    "lean": "add",
+    "n_axes": 3,
+    "new_stop": "1500.0",
+    "reason": "pyramid_add"
+   }
+  },
+  {
+   "input": {
+    "anticipatory_below_streak": null,
+    "bars_held": null,
+    "current_stop": "1500.0",
+    "entry": "1500.0",
+    "high_water": "1620.0",
+    "initial_stop": "1400.0",
+    "last_price": "1650.0",
+    "qty_initial": 100,
+    "qty_open": 60,
+    "regime": "bear",
+    "rsi": "80.0",
+    "rvol": "2.5",
+    "sector_strength": null,
+    "state": "tp1_locked",
+    "structure_lo": null,
+    "vwap": "1500.0"
+   },
+   "name": "tp1_locked_add_bear",
+   "python": {
+    "action": "hold",
+    "add_qty": 0,
+    "exit_qty": 0,
+    "lean": "hold",
+    "n_axes": 3,
+    "new_stop": "1500.0",
+    "reason": "hold"
+   }
+  },
+  {
+   "input": {
+    "anticipatory_below_streak": null,
+    "bars_held": null,
+    "current_stop": "1500.0",
+    "entry": "1500.0",
+    "high_water": "1620.0",
+    "initial_stop": "1400.0",
+    "last_price": "1650.0",
+    "qty_initial": 100,
+    "qty_open": 60,
+    "regime": null,
+    "rsi": "80.0",
+    "rvol": "2.5",
+    "sector_strength": "-1.0",
+    "state": "tp1_locked",
+    "structure_lo": null,
+    "vwap": "1500.0"
+   },
+   "name": "tp1_locked_add_lagging_sector",
+   "python": {
+    "action": "hold",
+    "add_qty": 0,
+    "exit_qty": 0,
+    "lean": "hold",
+    "n_axes": 3,
+    "new_stop": "1500.0",
+    "reason": "hold"
+   }
+  },
+  {
+   "input": {
+    "anticipatory_below_streak": null,
+    "bars_held": null,
+    "current_stop": "1400.0",
+    "entry": "1500.0",
+    "high_water": "1520.0",
+    "initial_stop": "1400.0",
+    "last_price": "1440.0",
+    "qty_initial": 100,
+    "qty_open": 100,
+    "regime": null,
+    "rsi": "40.0",
+    "rvol": "1.0",
+    "sector_strength": null,
+    "state": "initial_risk",
+    "structure_lo": "1450.0",
+    "vwap": "1430.0"
+   },
+   "name": "reverse_signal_edge_hold",
+   "python": {
+    "action": "hold",
+    "add_qty": 0,
+    "exit_qty": 0,
+    "lean": "hold",
+    "n_axes": 3,
+    "new_stop": "1400.0",
+    "reason": "hold"
+   }
+  },
+  {
+   "input": {
+    "anticipatory_below_streak": null,
+    "bars_held": null,
+    "current_stop": "1400.0",
+    "entry": "1500.0",
+    "high_water": "1520.0",
+    "initial_stop": "1400.0",
+    "last_price": "1440.0",
+    "qty_initial": 100,
+    "qty_open": 100,
+    "regime": "bear",
+    "rsi": "40.0",
+    "rvol": "1.0",
+    "sector_strength": null,
+    "state": "initial_risk",
+    "structure_lo": "1450.0",
+    "vwap": "1430.0"
+   },
+   "name": "reverse_signal_edge_bear",
+   "python": {
+    "action": "full_exit",
+    "add_qty": 0,
+    "exit_qty": 100,
+    "lean": "exit",
+    "n_axes": 3,
+    "new_stop": "1400.0",
+    "reason": "reverse_signal"
+   }
+  },
+  {
+   "input": {
+    "anticipatory_below_streak": 3,
+    "bars_held": null,
+    "current_stop": "1400.0",
+    "entry": "1500.0",
+    "high_water": "1520.0",
+    "initial_stop": "1400.0",
+    "last_price": "1440.0",
+    "qty_initial": 100,
+    "qty_open": 100,
+    "regime": null,
+    "rsi": "40.0",
+    "rvol": "1.0",
+    "sector_strength": null,
+    "state": "initial_risk",
+    "structure_lo": "1450.0",
+    "vwap": "1430.0"
+   },
+   "name": "reverse_signal_edge_streak",
+   "python": {
+    "action": "full_exit",
+    "add_qty": 0,
+    "exit_qty": 100,
+    "lean": "exit",
+    "n_axes": 3,
+    "new_stop": "1400.0",
+    "reason": "reverse_signal"
+   }
+  },
+  {
+   "input": {
+    "anticipatory_below_streak": null,
+    "bars_held": null,
+    "current_stop": "1400.0",
+    "entry": "1500.0",
+    "high_water": "1520.0",
+    "initial_stop": "1400.0",
+    "last_price": "1440.0",
+    "qty_initial": 100,
+    "qty_open": 100,
+    "regime": "bull",
+    "rsi": "40.0",
+    "rvol": "1.0",
+    "sector_strength": null,
+    "state": "initial_risk",
+    "structure_lo": "1450.0",
+    "vwap": "1430.0"
+   },
+   "name": "reverse_signal_edge_bull",
+   "python": {
+    "action": "hold",
+    "add_qty": 0,
+    "exit_qty": 0,
+    "lean": "hold",
+    "n_axes": 3,
+    "new_stop": "1400.0",
+    "reason": "hold"
    }
   }
  ],

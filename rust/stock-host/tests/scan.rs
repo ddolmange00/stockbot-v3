@@ -822,6 +822,7 @@ fn s04_facts(expiry_at_ns: i64) -> ScenarioFacts {
         stop_price: Some(price(95)),
         target_price: Some(price(120)),
         expiry_at_ns,
+        structure_floor: None,
     }
 }
 
@@ -2284,6 +2285,7 @@ fn the_canonical_acc_steps_and_waits_on_what_nothing_publishes() {
                 stop_price: None,
                 target_price: Some(price(150)),
                 expiry_at_ns: far(ready_at),
+                structure_floor: None,
             },
             pit(ready_at),
         )
@@ -3305,6 +3307,7 @@ fn trigger_facts(expiry_at_ns: i64) -> ScenarioFacts {
         stop_price: Some(price(9_500)),
         target_price: Some(price(12_000)),
         expiry_at_ns,
+        structure_floor: None,
     }
 }
 

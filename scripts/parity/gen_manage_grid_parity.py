@@ -11,7 +11,9 @@ What it observes (nothing here is hand-computed — memory `rust-python-parity-p
 * ``lattice``   — ``PositionManager.manage`` on whole ticks, with the manage params set to the
   ``STRATEGY.md`` §7-1 values the Rust lattice carries (BE arm 0.75R; the lean modulation of levers
   and of the TP ladder off — STRATEGY fixes those numbers; re-scenario and remap off — NOT_READY),
-  to pin where ⑥.5 sits in the branch order and how the forecast feeds it.
+  to pin where ⑥.5 sits in the branch order and how the forecast feeds it — including the inputs
+  the runner feeds it since 2026-10-04 (the market regime, the ① below-structure streak, the sector
+  strength: ``tp1_locked_add_*``, ``reverse_signal_edge_*``).
 
 Every float is written as ``repr`` text; the Rust side parses it with ``str::parse::<f64>`` (correctly
 rounded), so a value crosses the boundary bit for bit.
@@ -312,6 +314,9 @@ def lattice_case(pm: PositionManager, name: str, pos: Position, ctx: ManageConte
             "rsi": f(ctx.rsi),
             "rvol": f(ctx.rvol),
             "bars_held": ctx.bars_held,
+            "regime": ctx.regime_state,
+            "anticipatory_below_streak": ctx.anticipatory_below_streak,
+            "sector_strength": f(ctx.sector_strength),
         },
         "python": {
             "action": r.action.value,
@@ -359,6 +364,31 @@ def lattice_cases() -> list[dict]:
         # Giveback before the add.
         ("giveback_first", position(high_water_price=1700.0, **tp1),
          ManageContext(last_price=1610.0, **strong)),
+        # The runner's forecast inputs (2026-10-04 `wk/forecast-inputs`): the market regime, the
+        # sector strength and the ① below-structure streak move the lean the lattice reads.
+        # ⑥.5: the strong add above (raw 1.4) stays an add in a bull market...
+        ("tp1_locked_add_bull", position(high_water_price=1620.0, **tp1),
+         ManageContext(last_price=1650.0, regime_state="bull", **strong)),
+        # ...and the bear bias (−0.5 → 0.9) takes the ADD lean away: no add.
+        ("tp1_locked_add_bear", position(high_water_price=1620.0, **tp1),
+         ManageContext(last_price=1650.0, regime_state="bear", **strong)),
+        # A lagging sector (−0.3 → 1.1) does the same.
+        ("tp1_locked_add_lagging_sector", position(high_water_price=1620.0, **tp1),
+         ManageContext(last_price=1650.0, sector_strength=-1.0, **strong)),
+        # ③.42 on the edge: above VWAP (+0.5) under the structure (−1.0), RSI 40 (−0.28), RVOL 1.0:
+        # raw −0.78, a HOLD lean on its own...
+        ("reverse_signal_edge_hold", position(structure_lo=1450.0, high_water_price=1520.0),
+         ManageContext(last_price=1440.0, vwap=1430.0, rsi=40.0, rvol=1.0)),
+        # ...an EXIT lean in a bear market (−1.28): the reverse signal fires...
+        ("reverse_signal_edge_bear", position(structure_lo=1450.0, high_water_price=1520.0),
+         ManageContext(last_price=1440.0, vwap=1430.0, rsi=40.0, rvol=1.0, regime_state="bear")),
+        # ...and after three closes under the structure (thesis −1.5) without a regime.
+        ("reverse_signal_edge_streak", position(structure_lo=1450.0, high_water_price=1520.0),
+         ManageContext(last_price=1440.0, vwap=1430.0, rsi=40.0, rvol=1.0,
+                       anticipatory_below_streak=3)),
+        # A bull market (+0.4 → −0.38) keeps it a HOLD.
+        ("reverse_signal_edge_bull", position(structure_lo=1450.0, high_water_price=1520.0),
+         ManageContext(last_price=1440.0, vwap=1430.0, rsi=40.0, rvol=1.0, regime_state="bull")),
     ]
     return [lattice_case(pm, name, pos, ctx) for name, pos, ctx in cases]
 

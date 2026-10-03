@@ -387,10 +387,16 @@ fn september() -> Vec<BarRow> {
 /// A lake holding today's prints (with `extra`), yesterday's and September's
 /// daily bars — written once, read by every runner of a test.
 fn lake_with(extra: &[BarRow]) -> Temp {
-    let lake = Temp::new();
-    let mut writer = LakeWriter::new(lake.0.clone(), "runner-golden");
     let mut prints = today();
     prints.extend_from_slice(extra);
+    lake_of(prints)
+}
+
+/// A lake holding `prints` as today's, yesterday's prints and September's
+/// daily bars.
+fn lake_of(mut prints: Vec<BarRow>) -> Temp {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.0.clone(), "runner-golden");
     prints.sort_by_key(|row| row.ts_ns);
     for (partition, rows) in [
         (PARTITION, prints),
@@ -646,7 +652,14 @@ struct Tape {
 
 impl Tape {
     fn new() -> Tape {
-        let facts: VecDeque<NormalizedFact> = tape_facts().into();
+        Tape::with(Vec::new())
+    }
+
+    /// The tape and `extra` after it.
+    fn with(extra: Vec<NormalizedFact>) -> Tape {
+        let mut facts = tape_facts();
+        facts.extend(extra);
+        let facts: VecDeque<NormalizedFact> = facts.into();
         Tape {
             rows: facts.len(),
             facts,
@@ -726,6 +739,21 @@ fn pit(at: i64) -> Value {
 /// Family at 09:01, the scenario at 09:02, and another instrument's Family at
 /// 09:20:03 (what an exits-first tick must not take).
 fn decisions() -> String {
+    decisions_with(None)
+}
+
+/// [`decisions`], the scenario stating `structure_floor` when given.
+fn decisions_with(structure_floor: Option<i64>) -> String {
+    let mut scenario = json!({
+        "candidate_id": candidate().as_str(), "scenario_id": "scn-005930-1",
+        "entry_price": {"raw": ENTRY, "scale": 0},
+        "stop_price": {"raw": STOP, "scale": 0},
+        "target_price": {"raw": TARGET, "scale": 0},
+        "expiry_at_ns": kst(date("2026-09-29"), 15, 30, 0),
+        "at": pit(day(9, 2, 0))});
+    if let Some(floor) = structure_floor {
+        scenario["structure_floor"] = json!({"raw": floor, "scale": 0});
+    }
     let lines = [
         json!({"due_ns": day(9, 1, 0), "signal": {
             "strategy_id": S04, "instrument_id": INSTRUMENT, "structural_scope": SCOPE,
@@ -733,13 +761,7 @@ fn decisions() -> String {
         json!({"due_ns": day(9, 1, 0), "family": {
             "instrument": INSTRUMENT, "family": "F02_BREAKOUT_CONTINUATION",
             "at": pit(day(9, 1, 0))}}),
-        json!({"due_ns": day(9, 2, 0), "scenario": {
-            "candidate_id": candidate().as_str(), "scenario_id": "scn-005930-1",
-            "entry_price": {"raw": ENTRY, "scale": 0},
-            "stop_price": {"raw": STOP, "scale": 0},
-            "target_price": {"raw": TARGET, "scale": 0},
-            "expiry_at_ns": kst(date("2026-09-29"), 15, 30, 0),
-            "at": pit(day(9, 2, 0))}}),
+        json!({"due_ns": day(9, 2, 0), "scenario": scenario}),
         json!({"due_ns": day(9, 20, 3), "family": {
             "instrument": OTHER, "family": "F02_BREAKOUT_CONTINUATION",
             "at": pit(day(9, 20, 3))}}),
@@ -903,6 +925,9 @@ struct Rig {
     /// The display publisher stepped after every tick that ran, as the
     /// service loop steps it — `None` steps nothing.
     display: Option<DisplayPublisher>,
+    /// The configuration every boot of this rig takes ([`config`] unless a
+    /// test names another).
+    make: fn(&Path, &Rc<RefCell<Vec<i64>>>) -> RunnerConfig,
     dir: Temp,
 }
 
@@ -943,6 +968,7 @@ impl Rig {
             lake: lake.to_path_buf(),
             backfilled: Rc::new(RefCell::new(Vec::new())),
             display: None,
+            make: config,
             dir,
         };
         rig.open_runtime(now);
@@ -983,7 +1009,7 @@ impl Rig {
     }
 
     fn config(&self) -> RunnerConfig {
-        config(&self.lake, &self.backfilled)
+        (self.make)(&self.lake, &self.backfilled)
     }
 
     fn boot_with(&mut self, config: RunnerConfig, at: i64) -> HostResult<()> {
@@ -2264,6 +2290,115 @@ fn a_restarted_runner_commits_what_the_uninterrupted_one_commits() {
         continuous.activity(day(15, 40, 0)),
         "the replay derived the morning's session activity again"
     );
+}
+
+// ── ③.42 역신호 on the runner ───────────────────────────────────────────────
+
+/// The scenario's structural level: between the 10 050 stop and the 10 860
+/// limit, so the lot freezes it.
+const STRUCTURE_FLOOR: i64 = 10_300;
+
+/// Today's prints without the breach: the open, the breakout and one print
+/// under the structure before the 09:30 bar closes.
+fn reverse_prints() -> Vec<BarRow> {
+    vec![
+        print(day(9, 0, 59), 10_000),
+        print(day(9, 1, 59), 10_000),
+        print(day(9, 15, 0), 10_560),
+        print(day(9, 29, 0), 10_200),
+    ]
+}
+
+/// The 09:15–09:30 `M15` bar: down from the breakout to 10 200 — under the
+/// frozen 10 300, above the 10 050 stop, at the bottom of the day's range.
+fn reverse_bar() -> NormalizedFact {
+    let end = day(9, 30, 0);
+    fact(
+        "kr-m15",
+        "KIS_WS",
+        (end, end, end + NS),
+        bar(10_400, 10_420, 10_180, 10_200, 3_000),
+    )
+}
+
+fn reverse_config_with(
+    lake: &Path,
+    until: &Rc<RefCell<Vec<i64>>>,
+    floor: Option<i64>,
+) -> RunnerConfig {
+    let mut config = config(lake, until);
+    config.inputs =
+        Box::new(JsonlDecisionInputs::parse(&decisions_with(floor)).expect("decision lines"));
+    config.sources = vec![NamedSource {
+        name: "tape".into(),
+        source: Box::new(Tape::with(vec![reverse_bar()])),
+    }];
+    config
+}
+
+fn reverse_config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
+    reverse_config_with(lake, until, Some(STRUCTURE_FLOOR))
+}
+
+fn no_floor_config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
+    reverse_config_with(lake, until, None)
+}
+
+/// The morning, broker truth stating the lot's 30 shares, and the tick that
+/// closes the 09:30 bar.
+fn reverse_day(rig: &mut Rig, restarts: Restarts) -> Vec<(&'static str, TickReport)> {
+    let mut reports = morning(rig, restarts);
+    let orders = rig.mirror();
+    rig.reconcile(SHARES, orders, day(9, 29, 30));
+    reports.push(("bar", rig.tick(day(9, 30, 1))));
+    reports
+}
+
+/// `STRATEGY.md` §7-1 ③.42 end to end: the injected scenario states its
+/// structural level, the runner's entry freezes it into the lot's sidecar,
+/// and the 09:30 close under it — above the stop, a loser, the forecast
+/// leaning EXIT on its structure (under the level, the day's low end) and its
+/// dried-up RVOL — sells the lot `REVERSE_SIGNAL`. A runner restarted before
+/// the trigger and after the fill commits the same ticks; the same day on a
+/// scenario that states no level holds.
+#[test]
+fn the_frozen_structure_level_fires_the_reverse_signal_on_the_runner_across_a_restart() {
+    let lake = lake_of(reverse_prints());
+    let mut straight = Rig::new(&lake.0);
+    straight.make = reverse_config;
+    let straight_day = reverse_day(&mut straight, Restarts::None);
+    let exit = admitted(&straight_day).expect("the reverse-signal exit was admitted");
+    assert!(exit.contains(":REVERSE_SIGNAL:"), "{exit}");
+    let sidecars = straight.strings("SELECT sidecar_json FROM position_state");
+    let [sidecar] = sidecars.as_slice() else {
+        panic!("one lot: {sidecars:?}");
+    };
+    let sidecar: Value = serde_json::from_str(sidecar).expect("sidecar");
+    assert_eq!(
+        sidecar["entry_structure_lo"],
+        json!({"raw": STRUCTURE_FLOOR, "scale": 0}),
+        "{sidecar}"
+    );
+
+    let mut restarted = Rig::new(&lake.0);
+    restarted.make = reverse_config;
+    let restarted_day = reverse_day(&mut restarted, Restarts::Twice);
+    let digests = |reports: &[(&str, TickReport)]| -> Vec<(String, Option<String>)> {
+        reports
+            .iter()
+            .map(|(name, report)| (name.to_string(), report.commit_digest.clone()))
+            .collect()
+    };
+    assert_eq!(digests(&restarted_day), digests(&straight_day));
+    assert_eq!(admitted(&restarted_day), Some(exit));
+
+    let mut plain = Rig::new(&lake.0);
+    plain.make = no_floor_config;
+    let plain_day = reverse_day(&mut plain, Restarts::None);
+    assert_eq!(admitted(&plain_day), None, "no level, no reverse signal");
+    let sidecars = plain.strings("SELECT sidecar_json FROM position_state");
+    let sidecar: Value = serde_json::from_str(&sidecars[0]).expect("sidecar");
+    assert!(sidecar["entry_structure_lo"].is_null(), "{sidecar}");
 }
 
 // ── the seal ────────────────────────────────────────────────────────────────

@@ -29,6 +29,7 @@
 //! | reach gate | refused when the entry lies below the last price by more than `min(1.5 ATR × 5 sessions, 30 % of the last price)` ([`entry_unreachable`]) | `trade_plan.py:857-864,898-918`, `scenario_template.py:255-271` |
 //! | stop floor | the verdict of `stock_data::structure::key_levels::resolve_base_low` at the entry: a support zone within 3.0 ATR below it is the base (`base_low`), its low the floor; no zone below the entry (`base_low_absent`) or a deeper one (`base_low_too_deep`) falls back to the declared stop source, the breakout level | `trade_plan.py:169,225-262` |
 //! | stop `base_low` | `floor − 0.4 ATR`, widened to at least `1.0 ATR` below the entry, down to the tick grid, `0 < stop < entry` | `trade_plan.py:88-89,701-726` |
+//! | structure floor | the stop floor itself, as the scenario's `structure_floor` — the level a lot entered on the scenario freezes (§7-1 ③.42 역신호 and the ① 선제손절 streak) | `order_loop.py` `structure_lo=_structure_stop` (the same `resolve_plan_stop_floor` value), `position_factory.py:111` |
 //! | target | none: a breakout runs on the PM trail (template `T01`) | `scenario_template.py:124-127,163`, `trade_plan.py:667` |
 //! | expiry `queue_ttl_5_trading_days` | the creation instant's local time of day on the 5th trading day after its local date | `scenario_queue.py:136,1344-1368` |
 //! | market | one rule for KR and US: the market adapter is the instrument's tick grid (`stock_data::tick`, KRX 호가가격단위 / SEC Rule 612) and its calendar, in its own zone | `ARCHITECTURE.md` §3 |
@@ -580,6 +581,7 @@ pub fn swing_v1_at(
             stop_price: Some(stop),
             target_price: None,
             expiry_at_ns,
+            structure_floor: Some(floor),
         },
         provenance: SwingProvenance {
             factory,

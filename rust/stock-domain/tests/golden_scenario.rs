@@ -292,6 +292,57 @@ fn an_invalid_envelope_cannot_be_deserialized() {
     assert!(serde_json::from_str::<ScenarioEnvelope>(&blank_policy).is_err());
 }
 
+/// The invalidation axis's price, the setup's structural level: optional,
+/// above the stop, absent from the document when absent — so every revision
+/// written before it reads and writes byte for byte as it did — and refused
+/// from a document as from a call.
+#[test]
+fn the_structure_floor_is_an_optional_level_above_the_stop() {
+    let plain = coordinates(Some(68_000), None);
+    assert_eq!(plain.structure_floor(), None);
+    let plain_json = serde_json::to_value(&plain).expect("serializable");
+    assert!(plain_json.get("structure_floor").is_none(), "{plain_json}");
+    let before = serde_json::json!({
+        "entry": serde_json::to_value(price(71_500)).expect("price"),
+        "stop": serde_json::to_value(price(68_000)).expect("price"),
+        "target": null,
+        "wait_label": "AWAIT_RETEST_HOLD",
+        "expiry_at_ns": 1_800_000_000_000_000_000_i64,
+    });
+    assert_eq!(plain_json, before, "the pre-field document");
+    let read: ScenarioCoordinates = serde_json::from_value(before).expect("old document");
+    assert_eq!(read, plain);
+
+    let floored = plain
+        .clone()
+        .with_structure_floor(price(69_000))
+        .expect("above the stop");
+    assert_eq!(floored.structure_floor(), Some(price(69_000)));
+    let json = serde_json::to_value(&floored).expect("serializable");
+    assert_eq!(
+        json["structure_floor"],
+        serde_json::to_value(price(69_000)).expect("price")
+    );
+    let round: ScenarioCoordinates = serde_json::from_value(json.clone()).expect("round trip");
+    assert_eq!(round, floored);
+
+    for refused in [68_000, 67_000, 0] {
+        assert!(
+            plain.clone().with_structure_floor(price(refused)).is_err(),
+            "{refused}"
+        );
+        let mut document = json.clone();
+        document["structure_floor"] = serde_json::to_value(price(refused)).expect("price");
+        assert!(
+            serde_json::from_value::<ScenarioCoordinates>(document).is_err(),
+            "{refused} from a document"
+        );
+    }
+    // Without a stop (ACCUMULATE) a level only has to be a price.
+    let no_stop = coordinates(None, Some(80_000));
+    assert!(no_stop.with_structure_floor(price(60_000)).is_ok());
+}
+
 // ---------------------------------------------------------- revision events
 
 #[test]

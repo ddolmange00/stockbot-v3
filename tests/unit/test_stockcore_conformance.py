@@ -543,8 +543,11 @@ def test_scenario_envelope_declares_coordinates_and_policy_version(
     env = abi_items["scenario.envelope"]
     assert "coordinates" in env["fields"]
     assert "policy_version" in env["fields"]
-    assert env["coordinate_fields"] == ["entry", "stop", "target", "wait_label", "expiry_at_ns"]
-    # 6번째 축 = invalidation(가격 + 어휘), envelope 의 별도 필드다.
+    assert env["coordinate_fields"] == [
+        "entry", "stop", "target", "wait_label", "expiry_at_ns", "structure_floor",
+    ]
+    # 6번째 축 = invalidation(가격 + 어휘), envelope 의 별도 필드다. structure_floor 는 그 가격 쪽
+    # (셋업 구조 레벨, 선택) — 좌표 struct 에 실려 진입 포지션이 동결한다.
     assert "invalidation" in env["fields"]
 
 

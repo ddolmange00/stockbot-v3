@@ -408,7 +408,14 @@ impl SectorRsLookup {
 /// built with; that is preserved.
 pub fn normalize_sector_strength(signal: Option<&SectorRsSignal>) -> Option<f64> {
     let s = signal?;
-    let (n, r) = (s.n_sectors, s.rank);
+    normalize_rank_strength(s.rank, s.n_sectors)
+}
+
+/// [`normalize_sector_strength`] of a sector ranked `rank` of `n_sectors` —
+/// for a reader that kept the rank and the count but not the signal (the
+/// §3-3 grade's `SectorReading::Rated`).
+pub fn normalize_rank_strength(rank: usize, n_sectors: usize) -> Option<f64> {
+    let (n, r) = (n_sectors, rank);
     if n < SectorRsParams::default().min_sectors_for_rank() || r < 1 || r > n {
         return None;
     }

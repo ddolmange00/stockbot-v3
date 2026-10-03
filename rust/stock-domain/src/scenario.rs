@@ -71,7 +71,9 @@ pub struct Invalidation {
 }
 
 /// Five of the six scenario coordinates (`STRATEGY.md:187`); the sixth,
-/// invalidation, is [`ScenarioEnvelope::invalidation`].
+/// invalidation, is [`ScenarioEnvelope::invalidation`] — plus, when the
+/// scenario factory has one, the price of that sixth axis: the setup's
+/// structural level ([`ScenarioCoordinates::structure_floor`]).
 ///
 /// All of them must be decidable *before* entry, which is what makes a scenario
 /// queueable at all. `target` may be absent (trail mode) and `stop` may be
@@ -85,6 +87,10 @@ pub struct ScenarioCoordinates {
     target: Option<Price>,
     wait_label: String,
     expiry_at_ns: i64,
+    /// Absent from the document when absent, so every revision written before
+    /// the field existed reads and writes exactly as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    structure_floor: Option<Price>,
 }
 
 /// Untrusted on-the-wire shape of [`ScenarioCoordinates`].
@@ -96,19 +102,25 @@ struct ScenarioCoordinatesWire {
     target: Option<Price>,
     wait_label: String,
     expiry_at_ns: i64,
+    #[serde(default)]
+    structure_floor: Option<Price>,
 }
 
 impl TryFrom<ScenarioCoordinatesWire> for ScenarioCoordinates {
     type Error = DomainError;
 
     fn try_from(wire: ScenarioCoordinatesWire) -> Result<Self, Self::Error> {
-        ScenarioCoordinates::new(
+        let coordinates = ScenarioCoordinates::new(
             wire.entry,
             wire.stop,
             wire.target,
             wire.wait_label,
             wire.expiry_at_ns,
-        )
+        )?;
+        match wire.structure_floor {
+            None => Ok(coordinates),
+            Some(floor) => coordinates.with_structure_floor(floor),
+        }
     }
 }
 
@@ -160,6 +172,36 @@ impl ScenarioCoordinates {
             target,
             wait_label,
             expiry_at_ns,
+            structure_floor: None,
+        })
+    }
+
+    /// The same coordinates with the setup's structural level: the price the
+    /// stop hangs from (`STRATEGY.md` §4 "stop 소유" — the base low, the ORB
+    /// low, the support zone's low) and the baseline of the structure-break
+    /// invalidation (§4 무효화 어휘, `structure_break_intraday` 기준선 = 셋업
+    /// 구조 레벨). Decided before entry like every coordinate; a position
+    /// opened on the scenario freezes it (§7-1 ③.42 역신호, ① 선제손절).
+    ///
+    /// It is positive and, when the scenario has a stop, strictly above it —
+    /// a structure at or under the stop could never break before the stop
+    /// does. It may sit at or a fraction of a tick above the entry (a breakout
+    /// level rounded down onto the tick grid); whoever freezes it decides
+    /// against the price actually paid.
+    pub fn with_structure_floor(self, floor: Price) -> Result<ScenarioCoordinates, DomainError> {
+        let floor = positive_price("scenario.coordinates.structure_floor", floor)?;
+        if let Some(stop) = self.stop {
+            let scale = stop.scale().max(floor.scale());
+            if stop.normalize_to(scale)?.raw() >= floor.normalize_to(scale)?.raw() {
+                return Err(DomainError::InvalidField {
+                    field: "scenario.coordinates.structure_floor".to_string(),
+                    reason: "must be above the stop".to_string(),
+                });
+            }
+        }
+        Ok(ScenarioCoordinates {
+            structure_floor: Some(floor),
+            ..self
         })
     }
 
@@ -186,6 +228,12 @@ impl ScenarioCoordinates {
     /// When the scenario expires (ns since unix epoch).
     pub const fn expiry_at_ns(&self) -> i64 {
         self.expiry_at_ns
+    }
+
+    /// The setup's structural level ([`ScenarioCoordinates::with_structure_floor`]);
+    /// `None` when the scenario's factory states none.
+    pub const fn structure_floor(&self) -> Option<Price> {
+        self.structure_floor
     }
 }
 

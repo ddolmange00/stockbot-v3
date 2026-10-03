@@ -59,13 +59,14 @@ use stock_execution::{
 use stock_host::composition::manage::DisclosureExit;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
-    HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
-    ManageRuntime, ManageSnapshot, ManagedLot, Mark, ProtectRequest, QuoteState, ViState,
-    ViUnknown,
+    ForecastContext, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError,
+    ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, ManagedLot, Mark, ProtectRequest,
+    QuoteState, ViState, ViUnknown,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
 use stock_host::execution::ExecutionPlan;
+use stock_position::policies::forecast::ForecastRegime;
 use stock_position::{
     FillId, KillState, LadderStage, OrderId, PositionPhase, PositionState, Purpose, Rule, Side,
 };
@@ -372,6 +373,8 @@ struct Harness {
     /// ledger follows the lot's own quantity, as a host that settled every
     /// fill it applied would.
     ledger_pins: BTreeMap<String, i64>,
+    /// The market regime and sector strength every bar decision reads.
+    context: ForecastContext,
 }
 
 impl Harness {
@@ -418,6 +421,7 @@ impl Harness {
             market_age: 0,
             mark_quality: Quality::Healthy,
             ledger_pins: BTreeMap::new(),
+            context: ForecastContext::default(),
         }
     }
 
@@ -475,6 +479,13 @@ impl Harness {
             at + 30 * 24 * 60 * MINUTE,
         )
         .expect("coordinates");
+        // The scenario's structural level, frozen by the lot it opens.
+        let coordinates = match open.structure_lo {
+            Some(level) => coordinates
+                .with_structure_floor(price(level))
+                .expect("structure floor"),
+            None => coordinates,
+        };
         let scenario = ScenarioEnvelope::new(
             scenario_id.clone(),
             1,
@@ -607,7 +618,6 @@ impl Harness {
                 plan: &plan,
                 draft: &draft,
                 atr: open.atr.map(price),
-                entry_structure_lo: open.structure_lo.map(price),
                 starter: None,
             },
             &self.calendar,
@@ -958,6 +968,7 @@ impl Harness {
             &self.bars,
             &self.calendar,
             &self.gates,
+            &self.context,
             &mut self.seq,
             Pit4::new(end, end, decision, decision).expect("pit4"),
         )
@@ -3596,6 +3607,7 @@ fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
             &BarStore::from_capabilities(&capability::builtin()),
             &h.calendar,
             &gates,
+            &ForecastContext::default(),
             &mut h.seq,
             pit(later),
         )
@@ -4225,4 +4237,217 @@ fn an_unknown_or_active_vi_holds_the_add_and_withdraws_a_working_one() {
     h.instrument(INSTRUMENT).vi = ViState::Active;
     let halted = h.clock(h.at(0, "10:16:00"));
     assert_eq!(cancels(&halted), vec![(intent, CancelReason::AddViHalt)]);
+}
+
+// ── the exit forecast's runner inputs (`forecast_inputs.rs`) ────────────────
+
+/// The session's activity of a calm bar: RVOL 1.0 (the volume axis present,
+/// contributing nothing) and the 1,500 VWAP.
+const MILD: Activity = Activity {
+    rvol_bp: 10_000,
+    turnover: 1_500_000,
+    volume: 1_000,
+};
+
+fn mild(day: u32, index: i64, ohlc: [i64; 4]) -> BarSpec {
+    BarSpec {
+        activity: Some(MILD),
+        ..BarSpec::at(day, index, ohlc)
+    }
+}
+
+/// The scenario's structural level is the lot's: frozen at the entry when it
+/// lies below the limit the entry pays (the legacy `structure_lo <
+/// entry_px` guard), kept across a restart, and not frozen at the limit.
+#[test]
+fn the_scenario_structure_floor_is_frozen_below_the_limit_and_survives_a_restart() {
+    let (mut h, lot) = filled(
+        &CANONICAL,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity("FLOOR")
+        },
+    );
+    assert_eq!(
+        h.lot(&lot).memory().entry_structure_lo(),
+        Some(price(1_450))
+    );
+    h.restart();
+    assert_eq!(
+        h.lot(&lot).memory().entry_structure_lo(),
+        Some(price(1_450))
+    );
+
+    let (h, lot) = filled(
+        &CANONICAL,
+        Open {
+            structure_lo: Some(1_500),
+            ..Open::parity("FLOOR_AT_LIMIT")
+        },
+    );
+    assert_eq!(h.lot(&lot).memory().entry_structure_lo(), None);
+    let (h, lot) = filled(&CANONICAL, Open::parity("NO_FLOOR"));
+    assert_eq!(h.lot(&lot).memory().entry_structure_lo(), None);
+}
+
+/// §7-1 ① 연속 관측: the streak the forecast reads is the Python
+/// `evaluate_anticipatory_exit` transition over the closed bars
+/// (`fixtures/forecast_inputs/parity.json`), each decision reading the
+/// streak before its own close — and a restart in the middle continues it.
+#[test]
+fn the_below_structure_streak_follows_the_python_and_survives_a_restart() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/forecast_inputs/parity.json"))
+            .expect("fixture");
+    let cases = fixture["anticipatory"].as_array().expect("cases");
+    assert_eq!(cases.len(), 2);
+    let whole = |value: &serde_json::Value| -> i64 {
+        let text = value.as_str().expect("repr");
+        let parsed: f64 = text.parse().expect("float");
+        #[allow(clippy::cast_possible_truncation)]
+        let raw = parsed as i64;
+        #[allow(clippy::cast_precision_loss)]
+        let back = raw as f64;
+        assert!((back - parsed).abs() < f64::EPSILON, "{text}");
+        raw
+    };
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        let level = whole(&case["structure_lo"]);
+        let (mut h, lot) = filled(
+            &CANONICAL,
+            Open {
+                structure_lo: Some(level),
+                ..Open::parity("STREAK")
+            },
+        );
+        let steps = case["steps"].as_array().expect("steps");
+        for (index, step) in steps.iter().enumerate() {
+            if index == 4 {
+                h.restart();
+            }
+            let before = step["streak_before"].as_u64().expect("before");
+            assert_eq!(
+                u64::from(h.lot(&lot).memory().below_streak()),
+                before,
+                "{name} step {index} before"
+            );
+            let close = whole(&step["price"]);
+            let batch = h.bar(
+                0,
+                i64::try_from(index + 1).expect("index"),
+                [close, close + 5, close - 5, close],
+            );
+            assert!(
+                plans(&batch).is_empty(),
+                "{name} step {index}: {:?}",
+                batch.outputs
+            );
+            assert_eq!(
+                u64::from(h.lot(&lot).memory().below_streak()),
+                step["streak_after"].as_u64().expect("after"),
+                "{name} step {index} after"
+            );
+        }
+    }
+}
+
+/// ③.42 on the edge (`manage_grid_parity.json` `reverse_signal_edge_*`):
+/// above the VWAP and under the frozen 1,450 with a neutral RVOL is a HOLD
+/// lean on its own; the next close reads the streak the first one left
+/// (thesis −1.5 × 1/3) and leans EXIT. The exit is never held by the gates
+/// of new risk (kill, A11, VI), which only an add reads.
+#[test]
+fn a_close_under_the_frozen_structure_feeds_the_next_lean_and_the_exit_ignores_the_entry_gates() {
+    let (mut h, lot) = filled(
+        &CANONICAL,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity("EDGE")
+        },
+    );
+    let under = Activity {
+        rvol_bp: 10_000,
+        turnover: 1_430_000,
+        volume: 1_000,
+    };
+    // Structure: above the 1,430 VWAP +0.5, under the level −1.0, in the
+    // middle of the day's range — −0.5 with a neutral RVOL on two axes: a
+    // HOLD lean, reading no streak yet.
+    let first = h.bar_with(BarSpec {
+        activity: Some(under),
+        ..BarSpec::at(0, 1, [1_446, 1_452, 1_436, 1_445])
+    });
+    assert!(first.outputs.is_empty(), "{:?}", first.outputs);
+    assert_eq!(h.lot(&lot).memory().below_streak(), 1);
+    // Every gate of new risk closed: the account killed, the A11 block, a VI
+    // in force.
+    h.account().new_risk_block = Some("killed".to_owned());
+    h.account()
+        .add_blocks
+        .insert(INSTRUMENT.to_owned(), "DISCLOSURE_BLOCK".to_owned());
+    h.instrument(INSTRUMENT).vi = ViState::Active;
+    // The same structure −0.5, and the streak of one: thesis −0.5, −1.0 — an
+    // EXIT lean on a loser under its structure.
+    let exit = h.bar_with(BarSpec {
+        activity: Some(under),
+        ..BarSpec::at(0, 2, [1_446, 1_450, 1_438, 1_442])
+    });
+    assert_eq!(rung(&exit), Some(Rule::ReverseSignal));
+    assert_eq!(sell(&only_plan(&exit).1), (Purpose::Exit, 100, None));
+}
+
+/// The market regime moves the ⑥.5 conviction gate
+/// (`manage_grid_parity.json` `tp1_locked_add_*`): a calm strong close —
+/// structure +0.8, momentum +0.7, volume 0: 1.5 — adds without a regime and
+/// in a bull market, and not in a bear one (−0.5 → 1.0, a HOLD lean); a
+/// lagging sector alone (−0.3 → 1.2) still adds. In a bull market the add
+/// still waits behind every gate of new risk.
+#[test]
+fn a_bear_market_takes_the_add_lean_away_and_a_bull_one_opens_no_gate() {
+    let close = [1_610, 1_655, 1_605, 1_650];
+    for (regime, sector, adds) in [
+        (None, None, true),
+        (Some(ForecastRegime::Bull), None, true),
+        (Some(ForecastRegime::Bear), None, false),
+        (None, Some(-1.0), true),
+        (Some(ForecastRegime::Bear), Some(-1.0), false),
+    ] {
+        let (mut h, _lot) = pyramid_lot();
+        take_tp1(&mut h);
+        h.context = ForecastContext {
+            regime,
+            sector_strength: sector,
+        };
+        let batch = h.bar_with(mild(0, 2, close));
+        if adds {
+            let (cause, plan) = only_plan(&batch);
+            assert_eq!(cause, Cause::Rule(Rule::Pyramid), "{regime:?} {sector:?}");
+            assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_650), Purpose::Add));
+        } else {
+            assert!(
+                batch.outputs.is_empty(),
+                "{regime:?} {sector:?}: {:?}",
+                batch.outputs
+            );
+        }
+    }
+
+    let (mut h, lot) = pyramid_lot();
+    take_tp1(&mut h);
+    h.context = ForecastContext {
+        regime: Some(ForecastRegime::Bull),
+        sector_strength: Some(1.0),
+    };
+    h.account().new_risk_block = Some("paused".to_owned());
+    let held_add = h.bar_with(mild(0, 2, close));
+    assert!(plans(&held_add).is_empty());
+    assert_eq!(
+        held(&held_add),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::Pyramid),
+            HoldReason::NewRiskBlocked
+        )]
+    );
 }

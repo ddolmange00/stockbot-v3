@@ -49,7 +49,7 @@
 //! |---|---|---|
 //! | [`ManageRuntime::open_entry`] | the committed entry plan and the scan's draft | `open_entry` |
 //! | [`ManageRuntime::on_execution`] | [`ExecutionFact`]s after each lot's applied cursor | fills, cancels, rejections, lost acks, reconciliations — held back while the lot's truth is unknown or its books contradicted |
-//! | [`ManageRuntime::on_bar`] | the view's closed `entry.trigger_tf` bar, the session's activity and completed bars (the exit forecast) | `Clock`, then `MarketData` under the full lattice; `PyramidRequested` for a ⑥.5 add (module doc, "Pyramiding") |
+//! | [`ManageRuntime::on_bar`] | the view's closed `entry.trigger_tf` bar, the session's activity, completed bars and the runner's [`ForecastContext`] (the exit forecast) | `Clock`, then `MarketData` under the full lattice; `PyramidRequested` for a ⑥.5 add (module doc, "Pyramiding") |
 //! | [`ManageRuntime::on_mark`] | one price | `Clock`, then `MarketData` for ③ only, and only on a breach; a working ⑥.5 add at or below the average asked to cancel |
 //! | [`ManageRuntime::on_clock`] | the engine clock | `Clock` for a lot whose `PM_PROTECTION` deadline has passed |
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
@@ -317,15 +317,21 @@
 //! | price | the closed trigger bar's close | – |
 //! | VWAP | `SESSION.ACTIVITY` `session_turnover / session_volume` of the current session | the fact is not `HEALTHY` (a `DEGRADED` total misses bars), another session's, or from after the instant |
 //! | day high/low | the session's completed trigger bars | none completed yet today |
-//! | structure level | the entry-frozen `entry_structure_lo` | the entry froze none — the runner's openings freeze none today (the scenario envelope carries no structure level), so ③.42, which needs the level broken, cannot fire in the runner yet |
+//! | structure level | `entry_structure_lo`, frozen when the lot opens: the scenario's `structure_floor` (the swing factory's stop floor — the support zone's low, else the breakout level; the legacy `structure_lo = _structure_stop`), kept only below the entry's limit (the legacy `< entry_px` guard); persisted in the sidecar | the scenario states none (an injected one without it, one attached before the field existed), or it is at or above the limit |
 //! | RSI | Wilder RSI(14) of the completed daily closes of the 80 calendar days before today (the legacy indicator feed's window) | fewer than 15 closes, or the newest older than 6 days |
 //! | RVOL | `SESSION.ACTIVITY` `tick_rvol` | the fact may not be decided on |
 //! | bars held, entry, R, high water | the lot | – |
-//! | regime, anticipatory streak, positive catalyst, news velocity, sector strength | **no producer in this runtime** | always: each is the Python's "absent = no contribution" |
+//! | regime | [`ForecastContext::regime`]: the KR manage regime over the market benchmark's completed daily bars (`forecast_inputs.rs`, the legacy `KospiRegimeFeed` → `effective_manage_regime`) | US (no defined regime); the benchmark's window short or stale |
+//! | sector strength | [`ForecastContext::sector_strength`]: the §3-3 grade's sector rank, normalised (`forecast_inputs.rs`) | unranked, or no cross-section |
+//! | anticipatory streak | `below_streak` in the sidecar: bar decisions in a row whose close was under the frozen level (§7-1 ① 연속 관측, confirm 3), the decision reading the streak before its own close; counted on actionable bars in the manage window | no frozen level |
+//! | positive catalyst, news velocity | **none** — `STRATEGY.md` §9: DART 촉매 CONFIRMATORY (weight 0 until [U]), 뉴스 CONTEXT_ONLY | always |
 //!
 //! The LLM interpretation channel of the Python is not an input at all
 //! (`AGENTS.md` §3). With fewer than two of structure/momentum/volume the lean
-//! is `HOLD` (the Python's `min_axes_for_action`).
+//! is `HOLD` (the Python's `min_axes_for_action`). The lean only moves
+//! judgements: ③.42 is a discretionary exit judged by the exit gates alone
+//! (never by kill, A11 or VI, which hold new risk), and an `ADD` lean is one
+//! condition of ⑥.5, which still passes every gate of new risk below.
 //!
 //! # Pyramiding (⑥.5, `STRATEGY.md` §7-1 불타기)
 //!
@@ -445,6 +451,7 @@ use stock_stream::facts::NormalizedFact;
 use super::derive::{
     SESSION_ACTIVITY, SESSION_START_NS, SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL,
 };
+pub use super::forecast_inputs::ForecastContext;
 use super::plan::{ADV_PARTICIPATION_BP, entry_intent_id, spread_refusal};
 use super::scan::{EntryIntentDraft, fact_event_id};
 pub use super::vi::{VI_RESUME_HOLD_NS, ViState, ViUnknown};
@@ -969,9 +976,6 @@ pub struct EntryOpening<'a> {
     /// life. `None` switches the chandelier and structure trail legs off; the
     /// fixed-R trail still protects.
     pub atr: Option<Fixed>,
-    /// The entry-frozen structural level the reverse-signal rung (③.42) reads.
-    /// `None` = that rung cannot see a break.
-    pub entry_structure_lo: Option<Price>,
     /// A starter's plan (`STRATEGY.md` §5-2, `SWING_STARTER_LADDER_V1`): the
     /// lot's frozen 1R and its planned main entry and ladder legs. `None` =
     /// a single-leg entry whose 1R is `qty × (limit − stop)`.
@@ -1636,6 +1640,13 @@ pub struct ManageMemory {
     atr_at_entry: Option<Price>,
     target_at_entry: Option<Price>,
     entry_structure_lo: Option<Price>,
+    /// Bar decisions in a row whose close was below `entry_structure_lo`
+    /// (`STRATEGY.md` §7-1 조기청산 ① "연속 3폴", the legacy
+    /// `AnticipatoryState.below_streak`): the exit forecast's thesis input
+    /// (module doc, "Exit forecast"). Absent from the document while zero,
+    /// so every sidecar written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    below_streak: u32,
     last_bar_end_ns: Option<i64>,
     last_mutation_link: Option<String>,
     /// The facts of the breach that armed the protection deadline.
@@ -1691,6 +1702,12 @@ struct LadderMemory {
     exit_wanted: bool,
 }
 
+/// A zero counter is left out of the sidecar document.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 impl ManageMemory {
     /// Whether the lot is a starter lot (`STRATEGY.md` §5-2): its entry is the
     /// starter, its plan the main entry and the ladder legs.
@@ -1737,6 +1754,18 @@ impl ManageMemory {
     /// The scenario's target frozen at the entry.
     pub const fn target_at_entry(&self) -> Option<Price> {
         self.target_at_entry
+    }
+
+    /// The scenario's structural level frozen at the entry — only one below
+    /// the entry's limit (module doc, "Exit forecast").
+    pub const fn entry_structure_lo(&self) -> Option<Price> {
+        self.entry_structure_lo
+    }
+
+    /// Bar decisions in a row whose close was below the frozen structural
+    /// level (§7-1 ① 연속 관측).
+    pub const fn below_streak(&self) -> u32 {
+        self.below_streak
     }
 
     /// The candidate the entry came from.
@@ -2096,14 +2125,17 @@ impl ManageRuntime {
     /// `bars` must hold the view's bar (same interval end and revision); a
     /// view that carries no closed trigger bar, or one the store did not
     /// admit, decides nothing. The exit forecast the lattice reads (③.42, the
-    /// ⑥ defer, ⑥.5) is produced here from the view and `bars` (module doc,
-    /// "Exit forecast").
+    /// ⑥ defer, ⑥.5) is produced here from the view, `bars` and `context` —
+    /// the market regime and the instrument's sector strength the runner
+    /// derived (`forecast_inputs.rs`; module doc, "Exit forecast").
+    #[allow(clippy::too_many_arguments)]
     pub fn on_bar(
         &mut self,
         view: &TruthView,
         bars: &BarStore,
         calendar: &dyn MarketCalendar,
         gates: &ManageGates,
+        context: &ForecastContext,
         seq: &mut u64,
         at: Pit4,
     ) -> Result<ManageBatch, ManageError> {
@@ -2125,6 +2157,7 @@ impl ManageRuntime {
             bars,
             calendar,
             gates,
+            context,
             at,
         };
         let what = format!("BAR at {now}");
@@ -3781,7 +3814,7 @@ fn open_lot(
     for (field, price) in [
         ("stop", Some(stop)),
         ("target", coordinates.target()),
-        ("entry_structure_lo", opening.entry_structure_lo),
+        ("structure_floor", coordinates.structure_floor()),
     ] {
         if price.is_some_and(|price| price.scale() != scale) {
             return Err(ManageError::ScaleMismatch(format!(
@@ -3789,6 +3822,12 @@ fn open_lot(
             )));
         }
     }
+    // The structural level ③.42 and the ① streak read, frozen with the lot:
+    // the scenario's, as the decision knew it — kept only below the price
+    // the entry pays (module doc, "Exit forecast").
+    let entry_structure_lo = coordinates
+        .structure_floor()
+        .filter(|floor| floor.raw() < limit.raw());
     let per_share = limit
         .raw()
         .checked_sub(stop.raw())
@@ -3896,7 +3935,8 @@ fn open_lot(
         entry_date: trading_date(calendar, now),
         atr_at_entry: atr,
         target_at_entry: coordinates.target(),
-        entry_structure_lo: opening.entry_structure_lo,
+        entry_structure_lo,
+        below_streak: 0,
         last_bar_end_ns: None,
         last_mutation_link: None,
         breach_facts: Vec::new(),
@@ -5040,6 +5080,9 @@ const RSI_PERIOD: usize = 14;
 /// calendar days is stale and reads as no RSI
 /// (`kis_indicator_feed` `max_bar_staleness_days`).
 const RSI_MAX_STALENESS_DAYS: i64 = 6;
+/// Observations below the structural level that confirm a break
+/// (`STRATEGY.md` §7-1 조기청산 ① "연속 3폴"; `AnticipatoryParams.confirm_polls`).
+const ANTICIPATORY_CONFIRM_POLLS: u32 = 3;
 
 /// The R a lot is managed in: `avg − anchor`, the anchor being the stop an
 /// add re-anchored it to when that is a real stop of the lot below its cost,
@@ -5083,12 +5126,15 @@ fn session_activity<'v>(
 
 /// The exit forecast of one bar decision (module doc, "Exit forecast"): the
 /// lot's entry geometry and the axes the runtime knows at `now` — completed
-/// bars and facts only.
+/// bars and facts only — with the runner's market regime and sector strength
+/// (`context`).
+#[allow(clippy::too_many_arguments)]
 fn exit_forecast(
     lot: &ManagedLot,
     view: &TruthView,
     bars: &BarStore,
     calendar: &dyn MarketCalendar,
+    context: &ForecastContext,
     tf: Timeframe,
     close: Price,
     now: i64,
@@ -5161,18 +5207,24 @@ fn exit_forecast(
         day_low: range.map(|(_, low)| to_f64(low)),
         rsi,
         rvol,
-        // No producer in the runtime (module doc, "Exit forecast").
-        regime: None,
-        anticipatory_below_streak: None,
-        anticipatory_confirm_polls: 3,
+        regime: context.regime,
+        // The streak of the decisions before this one (the legacy passed the
+        // state before the tick's own observation); none without a level.
+        anticipatory_below_streak: lot
+            .memory
+            .entry_structure_lo
+            .map(|_| lot.memory.below_streak),
+        anticipatory_confirm_polls: ANTICIPATORY_CONFIRM_POLLS,
         bars_held: lot.memory.bars_held(),
         entry_price: to_f64(lot.state.avg_price()),
         per_share_risk: managed_risk(lot).map_or(0.0, to_f64),
         high_water: lot.memory.high_water.map_or(to_f64(close), to_f64),
+        // `STRATEGY.md` §9: DART 촉매 CONFIRMATORY (weight 0 until [U]),
+        // 뉴스 CONTEXT_ONLY — no input (module doc, "Exit forecast").
         positive_catalyst_severity: None,
         news_velocity_surge: false,
         news_catalyst_age_sec: None,
-        sector_strength: None,
+        sector_strength: context.sector_strength,
     };
     let forecast = compute_exit_forecast(&inputs, &ExitForecastParams::canonical());
     Forecast {
@@ -5190,6 +5242,7 @@ struct BarView<'a> {
     bars: &'a BarStore,
     calendar: &'a dyn MarketCalendar,
     gates: &'a ManageGates,
+    context: &'a ForecastContext,
     at: Pit4,
 }
 
@@ -5307,7 +5360,30 @@ fn bar_step(
             });
         }
     }
-    let forecast = exit_forecast(lot, view, input.bars, input.calendar, tf, close, now);
+    let forecast = exit_forecast(
+        lot,
+        view,
+        input.bars,
+        input.calendar,
+        input.context,
+        tf,
+        close,
+        now,
+    );
+    // ① this close against the frozen level, for the next decision's forecast
+    // (the legacy `evaluate_anticipatory_exit` transition): below extends the
+    // streak, at or above resets it. Only a close a decision may read, in the
+    // manage window, counts.
+    if judge.session_ok
+        && actionable(quality)
+        && let Some(level) = lot.memory.entry_structure_lo
+    {
+        lot.memory.below_streak = if close.raw() < level.raw() {
+            lot.memory.below_streak.saturating_add(1)
+        } else {
+            0
+        };
+    }
     // `STRATEGY.md` §7-1 US 관리: the US book runs the grid with ⑥.5 off.
     let pyramid = (lot.market() == MarketId::Kr).then_some(PyramidFacts { prior_high_water });
     let policy = StrategyPolicy::with_facts(

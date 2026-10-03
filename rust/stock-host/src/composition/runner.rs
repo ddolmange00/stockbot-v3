@@ -133,7 +133,10 @@
 //!    open lot with a §7-1 ⑤ adverse DART filing usable since its entry, read
 //!    from the admissible `acc_inputs.v1` snapshot — `disclosure.rs`), then
 //!    `manage.on_bar` (each instrument's
-//!    last view), `on_mark` (every `S1` print of an instrument holding a lot),
+//!    last view, with the exit forecast's `ForecastContext` — the KR manage
+//!    regime over the market benchmark's daily bars, read once per tick, and
+//!    the instrument's §3-3 sector strength; `forecast_inputs.rs`),
+//!    `on_mark` (every `S1` print of an instrument holding a lot),
 //!    `on_clock` (every market, every tick), `on_kill` (every account, every
 //!    tick, with the switch as the capital view states it) and `on_protect`
 //!    (every unresolved human protective handoff, every tick) — before any
@@ -300,6 +303,7 @@ use super::derive_basis::PriceBasisBook;
 use super::derive_grade::GradeBook;
 use super::derive_reference::ReferenceBook;
 use super::disclosure::{self, DisclosureGate};
+use super::forecast_inputs::{ForecastContext, benchmark_regime, sector_strength};
 use super::lake_daily::LakeDailySource;
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::manage::{
@@ -718,7 +722,7 @@ impl DecisionInputs for NoDecisionInputs {
 /// | key | fields |
 /// |---|---|
 /// | `signal` | `strategy_id`, `instrument_id`, `structural_scope`, `horizon`, `at` (Pit4) |
-/// | `scenario` | `candidate_id`, `scenario_id`, `entry_price`, `stop_price`, `target_price` (`{raw, scale}` or null), `expiry_at_ns`, `at` |
+/// | `scenario` | `candidate_id`, `scenario_id`, `entry_price`, `stop_price`, `target_price` (`{raw, scale}` or null), `expiry_at_ns`, optional `structure_floor` (`{raw, scale}`), `at` |
 /// | `family` | `instrument`, `family`, `at` (the scan's `FamilyFact`) |
 /// | `close` | `candidate_id`, `why`, `code` |
 ///
@@ -1273,6 +1277,10 @@ struct ScenarioWire {
     stop_price: Option<Fixed>,
     target_price: Option<Fixed>,
     expiry_at_ns: i64,
+    /// The scenario's structural level; absent from a line or a carry written
+    /// before it existed, and from one whose scenario states none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    structure_floor: Option<Fixed>,
     at: Pit4,
 }
 
@@ -1286,6 +1294,7 @@ impl ScenarioWire {
                 stop_price: self.stop_price,
                 target_price: self.target_price,
                 expiry_at_ns: self.expiry_at_ns,
+                structure_floor: self.structure_floor,
             },
             self.at,
         )
@@ -1324,6 +1333,7 @@ impl InjectedWire {
                     stop_price: facts.stop_price,
                     target_price: facts.target_price,
                     expiry_at_ns: facts.expiry_at_ns,
+                    structure_floor: facts.structure_floor,
                     at: *at,
                 })
                 .collect(),
@@ -4635,7 +4645,6 @@ impl Runner {
                         plan: &plan,
                         draft,
                         atr,
-                        entry_structure_lo: None,
                         starter: None,
                     },
                     self.composition.boot.calendar(market),
@@ -5115,7 +5124,6 @@ impl Runner {
                     plan: &grant.plan,
                     draft: &grant.draft,
                     atr,
-                    entry_structure_lo: None,
                     starter: Some(&grant.starter),
                 },
                 self.composition.boot.calendar(market),
@@ -5234,6 +5242,21 @@ impl Runner {
             );
         }
 
+        // The KR manage regime, read once per tick over the market's benchmark
+        // (`forecast_inputs.rs`; KR only — the US has no defined one).
+        let kr_regime = self
+            .derivation
+            .as_ref()
+            .and_then(|derivation| derivation.benchmark_of(MarketId::Kr))
+            .and_then(|benchmark| {
+                benchmark_regime(
+                    &self.bars,
+                    benchmark,
+                    self.composition.boot.calendar(MarketId::Kr),
+                    now_ns,
+                )
+            })
+            .and_then(|reading| reading.manage_regime());
         for (instrument, view) in last_views(views) {
             if !holding.contains(instrument) {
                 continue;
@@ -5241,12 +5264,19 @@ impl Runner {
             let Some(account) = self.account_of(view.market) else {
                 continue;
             };
+            let context = ForecastContext {
+                regime: (view.market == MarketId::Kr).then_some(kr_regime).flatten(),
+                sector_strength: self
+                    .screen_of(instrument, view.market, now_ns)
+                    .and_then(|screen| sector_strength(&screen.sector)),
+            };
             let mut seq = self.seq;
             let result = self.manage.on_bar(
                 view,
                 &self.bars,
                 self.composition.boot.calendar(view.market),
                 &gates,
+                &context,
                 &mut seq,
                 at,
             );
