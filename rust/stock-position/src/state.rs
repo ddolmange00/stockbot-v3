@@ -2517,8 +2517,11 @@ impl PositionState {
             {
                 continue;
             }
-            let notional =
-                checked_mul_qty_price("position.conditional_claim", rung.planned_qty(), rung.trigger_price())?;
+            let notional = checked_mul_qty_price(
+                "position.conditional_claim",
+                rung.planned_qty(),
+                rung.trigger_price(),
+            )?;
             total = total
                 .checked_add(notional.raw())
                 .ok_or(PositionError::Overflow("position.conditional_claim"))?;

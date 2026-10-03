@@ -528,5 +528,7 @@ pub fn main_leg_qty(
     }
     let by_risk = headroom / (limit - stop);
     let by_cap = notional_room / limit;
-    i64::try_from(by_risk.min(by_cap)).unwrap_or(i64::MAX).max(0)
+    i64::try_from(by_risk.min(by_cap))
+        .unwrap_or(i64::MAX)
+        .max(0)
 }

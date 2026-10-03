@@ -98,7 +98,10 @@ fn quantity_split_reproduces_the_loose_tranche_plan() {
         let ours = split_quantities(planned);
         assert_eq!(ours, legacy, "Q = {planned}");
         assert_eq!(ours.iter().sum::<i64>(), planned, "Q = {planned} conserved");
-        assert!(ours.windows(2).all(|pair| pair[0] >= pair[1]), "non-increasing");
+        assert!(
+            ours.windows(2).all(|pair| pair[0] >= pair[1]),
+            "non-increasing"
+        );
     }
     assert!(split_quantities(0).is_empty());
 }
@@ -159,7 +162,10 @@ fn unknown_grade_or_source_is_no_starter() {
         band_bp: 300,
     };
     assert!(decide_starter(&base).eligible);
-    let no_grade = StarterFacts { grade: None, ..base };
+    let no_grade = StarterFacts {
+        grade: None,
+        ..base
+    };
     assert_eq!(decide_starter(&no_grade).reason, "GRADE_UNKNOWN");
     let no_source = StarterFacts {
         source_eligible: None,

@@ -1,0 +1,202 @@
+# S04 SWING_BREAKOUT — Authoring Weapon Spec (STRATEGY.md §3-5 ① 층).
+#
+# 1.1.0 (2026-10-03, STR-4/25): 1.0.0 과 같은 발견·시나리오·진입 guard·관리 정책에 자본 정책 하나만 바뀐다 —
+#   tranche_policy_ref = SWING_STARTER_LADDER_V1 (STRATEGY.md §5-2 스타터 + 사다리): 대기 중 후보에 스타터 1/3
+#   (ceil(Q/3) 주), 트리거 도달 시 본진입이 1R 잔여를, 그 아래 지지 2·3차 resting LIMIT 가 같은 1R 잔여의
+#   다른 분기를 진다 (rust/stock-strategy/src/swing_ladder.rs · stock-host composition/plan.rs·manage.rs).
+#   1.0.0 은 그대로 남는다(SWING_3_TRANCHE_V1 = 한 leg 가 1R 전부). 활성화 전환은 배포 결정이다.
+#
+# guard 입력의 생산자(S-4b, 2026-09-24): 후보 범위 `level_respect`·`resistance_break`·
+#   `trigger_level_break_intraday` = rust/stock-data/src/structure/breakout_geometry.rs 를 호스트가
+#   후보의 고정 trigger 로 평가 · `tick_rvol`·`rvol_band`·`session_turnover`·`turnover_floor` =
+#   `SESSION.ACTIVITY`(rust/stock-host/src/composition/derive.rs, 커널 rust/stock-data/src/intraday.rs).
+#   legacy `break_of(resistance)`(VM 은 함수 호출 없음) → `resistance_break`, 봉 하나의 `turnover` →
+#   세션 누적 `session_turnover`(legacy X-1 = 장중 누적 거래대금, entry_confirm.py:263-282),
+#   `rvol_confirm` → `rvol_band` 3밴드(legacy SWING_BREAKOUT 의 SOFT_ZONE 보강자 = level_respect,
+#   activation/defaults.py:25 — 같은 식 안에서 AND 로 묶였으므로 의미 동일).
+#
+# 문법 = strategies/schema/strategy_package.v1.json (필수 10절).
+# 값 출처는 줄마다 표기한다. 근거 없는 수치는 넣지 않는다.
+# 이 패키지가 쓰는 두 파생 규칙(정본에 한 줄씩만 있는 수치를 이 패키지 전체에 적용한 것):
+#   (S) max_staleness_ms = 봉 간격 x 1.5, **정규장 시간** 기준 — plan/impl/IMP-30-STRATEGY.md §1 예시
+#       `OHLCV.H1 max_staleness_ms = 5400000`(= 60분 x 1.5)의 비율. 달력 경계 TF 의 봉 간격은 정규장
+#       길이(KR·US 390분): D1 = 1.5 x 390분, W1 = 1.5 x 1,950분. 런타임은 나이를 정규장 시간으로
+#       잰다(주말·휴장·밤은 흐르지 않음) — 진입 trigger TF 만 새 세션 개장 때 다시 시작.
+#   (W) warmup_bars = 이 봉을 읽는 생산자가 요구하는 창(bar store 완료 봉 수, 백필 포함):
+#       D1 252 = 52주 모멘텀 검출기(stockbot/strategies/signals/specialists/momentum.py:30),
+#       W1 20 = 주봉 스윙 최소(stockbot/structure/producers/weekly_levels.py), 장중 TF 1 = 확정봉 하나.
+#       봉이 아닌 capability 는 생산자가 자기 warmup 을 채운 뒤에만 사실을 낸다(warmup 없음).
+# (S)·(W) 는 **이 패키지의 파생값**이고 플랫폼 상수가 아니다 — 대표님 결정, GPT-AUTO-CHECK-0010 §3.
+# capability id 는 rust/stock-strategy/src/registry/capability.rs 에 생산자와 함께 등록된 것만 쓴다.
+
+[identity]
+strategy_id = "S04_SWING_BREAKOUT"   # 표기 = rust/stock-domain/src/package.rs 주석 예시와 동일
+version = "1.1.0"
+
+[data_contract]
+forbidden = ["BROKER_ORDER_WRITE"]   # STRATEGY.md §3-5 Capability Manifest forbidden 예시
+
+[[data_contract.required]]
+capability = "OHLCV.D1"              # STRATEGY.md §3-5 capability 예시 · 등록 = capability.rs OHLCV.<TF>
+timeframe = "D1"
+warmup_bars = 252                    # 규칙 (W): 52주 모멘텀 검출기 창
+max_staleness_ms = 35100000          # 규칙 (S): 정규장 390분 x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.required]]
+capability = "OHLCV.H1"              # STRATEGY.md §3-5 "스윙 = 60분 Primary"
+timeframe = "H1"
+warmup_bars = 1                      # 규칙 (W): Family v0 = 최신 확정 H1 종가
+max_staleness_ms = 5400000           # plan/impl/IMP-30-STRATEGY.md §1 authoring 예시 원본 수치
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.required]]
+capability = "OHLCV.W1"              # STRATEGY.md §3-5 "1D/1W Context" — discovery.context_tf 의 W1 봉
+timeframe = "W1"
+warmup_bars = 20                     # 규칙 (W): 주봉 스윙 최소 20주
+max_staleness_ms = 175500000         # 규칙 (S): 정규장 5 x 390분 x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.required]]
+capability = "OHLCV.M15"             # STRATEGY.md §3-5 "15/30분 Trigger" — discovery.trigger_tf·entry.trigger_tf
+timeframe = "M15"
+warmup_bars = 1                      # 규칙 (W): guard 가 읽는 확정봉 하나
+max_staleness_ms = 1350000           # 규칙 (S): 15분 x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"                    # STRATEGY.md §3-5 "하위 TF 는 봉 마감마다 재계산"
+
+[[data_contract.required]]
+capability = "OHLCV.M30"             # STRATEGY.md §3-5 "15/30분 Trigger" — discovery.trigger_tf
+timeframe = "M30"
+warmup_bars = 1                      # 규칙 (W): 확정봉 하나
+max_staleness_ms = 2700000           # 규칙 (S): 30분 x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"                    # STRATEGY.md §3-5 "하위 TF 는 봉 마감마다 재계산"
+
+[[data_contract.required]]
+capability = "STRUCTURE.ZONES"       # STRATEGY.md §3-5 capability 예시 (지지·저항은 존) · 생산자 = composition/derive.rs (D1·W1 key levels, H1 마감마다 재게시)
+max_staleness_ms = 5400000           # 규칙 (S): H1 재게시 = 60분 x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"                    # STRATEGY.md §3-5 "하위 TF 는 봉 마감마다 재계산"
+
+[[data_contract.required]]
+capability = "SESSION.ACTIVITY"      # STRATEGY.md §5-1 X-1 "발화 틱 RVOL >= 2.0"·"장중 누적 거래대금 >= 하한" · 생산자 = composition/derive.rs
+max_staleness_ms = 1350000           # 규칙 (S): M15 재측정 = 15분 x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"
+
+[[data_contract.required]]
+capability = "STRUCTURE.BREAKOUT"    # 발견·Family·시나리오 좌표의 돌파 검출 · 생산자 = composition/derive.rs (검출기 stock-data structure/breakout.rs)
+max_staleness_ms = 35100000          # 규칙 (S): D1 마감마다 재게시 = 정규장 390분 x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.optional]]
+capability = "SECTOR_RS.MAP"         # STRATEGY.md §3-5 optional 예시 "SECTOR_RS" 의 등록 id · 생산자 = sector_rs.rs:251
+timeframe = "D1"
+warmup_bars = 200                    # 규칙 (W)
+max_staleness_ms = 35100000          # 규칙 (S): 정규장 390분 x 1.5
+authority = "CONFIRMATORY"           # STRATEGY.md §3-5 "확인, 절대 originate 아님" (레지스트리 상한도 CONFIRMATORY)
+trigger = "SCHEDULED"
+
+[data_contract.unknown_policy]
+on_required_missing = "HOLD_NEW_ENTRY"   # 미확인: 행동 어휘 enum 부재. 규칙 근거 = §5-1 "NA(데이터 부재) = 절대 PASS 아님"
+on_optional_missing = "DEGRADE_GRADE"    # 미확인: 행동 어휘 enum 부재. 규칙 근거 = §3-3 등급 스케일러
+
+[discovery]
+discovery_axis = "STRUCTURAL"        # STRATEGY.md §3-5 Discovery 3축
+primary_tf = "H1"                    # STRATEGY.md §3-5 "스윙 = 60분 Primary"
+context_tf = ["D1", "W1"]            # STRATEGY.md §3-5 "1D/1W Context"
+trigger_tf = ["M15", "M30"]          # STRATEGY.md §3-5 "15/30분 Trigger"
+policy_ref = "D1_BREAKOUT_DETECTORS_V1"  # 발견 규칙 = 등록 정책(rust/stock-strategy/src/registry/policy.rs) — 52주 모멘텀·박스 돌파 D1 검출(legacy engine_registry.py:146-216 중 v1 2종)
+
+[scenario]
+horizon = "DAYS"                     # STRATEGY.md §4 큐 TTL = 5 거래일
+policy_version = "1.0.0"
+entry_opportunities = ["breakout_immediate", "retest_queue"]   # 미확인: 라벨 어휘 부재. 규칙 근거 = §5-1 IMMEDIATE / QUEUE 분기
+policy_refs = ["SWING_SCENARIO_FACTORY_V1"]                    # 등록 = rust/stock-strategy/src/registry/policy.rs (Scenario, 1.0.0)
+
+[scenario.coordinates]
+entry = "trigger_level"              # STRATEGY.md §4 "돌파 = 트리거", EntryZone = 트리거~트리거x1.03
+stop = "base_low"                    # STRATEGY.md §4 stop 소유 "돌파 = base_low(멀티TF 최근접 지지존 하단)"
+target = "NONE"                      # legacy T01 = TARGET_TRAIL(scenario_template.py:124-127,163), STRATEGY.md §4 "target 부재 허용(trail_mode)" — 1.0R/3.0R 은 position_policy 의 TP rung
+wait_label = "await_break_accept"    # 미확인: 라벨 어휘 부재. 규칙 근거 = §3-5 transition BREAK -> ACCEPT
+expiry = "queue_ttl_5_trading_days"  # STRATEGY.md §4 TTL = 5 거래일(거래일 캘린더)
+
+# 무효화 3종 = stockbot/strategies/strategy_spec.py S04_swing_breakout `invalidation` 튜플 그대로.
+[[scenario.invalidation]]
+kind = "PRICE_STOP"
+spec = "trigger_level_break_intraday"   # 돌파 트리거 재이탈
+
+[[scenario.invalidation]]
+kind = "PRICE_STOP"
+spec = "structure_break_intraday"       # 베이스 저점 상실 (STRATEGY.md §4 무효화 어휘 기준선)
+
+[[scenario.invalidation]]
+kind = "THESIS"
+spec = "rvol_collapse"                  # 돌파 거래량 소멸 (규칙 근거 = §5-1 RVOL tri-band WEAK = FAIL)
+
+[entry]
+can_arm = "level_respect AND (rvol_band == 'CONFIRMED' OR rvol_band == 'SOFT_ZONE')"   # strategy_spec.py S04 activation_required(level_respect·rvol_confirm), RVOL 3밴드 §5-1
+can_trigger = "resistance_break AND tick_rvol >= 2.0 AND session_turnover >= turnover_floor" # STRATEGY.md §5-1 확인 게이트(X-1·X-3)
+invalidate = "trigger_level_break_intraday"                                     # strategy_spec.py S04 invalidation 1행
+trigger_tf = "M15"                                                              # STRATEGY.md §3-5 Trigger TF
+eligible_families = ["F02_BREAKOUT_CONTINUATION"]                               # STRATEGY.md §3-5 플레이북 <-> Family 표
+
+[capital_policy]
+kind = "RISK_BASED"                                 # STRATEGY.md §5-3 qty = 자본 x risk% / (entry - stop)
+risk_budget_policy_ref = "NAV_RISK_0P5PCT_V1"       # 규칙 = §6 "종목당 리스크(1R) 0.5% NAV" · 등록 = rust/stock-strategy/src/registry/policy.rs
+tranche_policy_ref = "SWING_STARTER_LADDER_V1"      # 규칙 = §5-2 스타터 1/3 + 본진입 + 2·3차 사다리, MAX_TRANCHES = 3, 총 1R · §6 2·3차 예약금 CONDITIONAL_CLAIM · 등록 = rust/stock-strategy/src/registry/policy.rs
+loss_definition_ref = "STRUCTURAL_INVALIDATION_V1"  # 규칙 = §6 "구조 stop - 0.4 ATR" · 등록 = rust/stock-strategy/src/registry/policy.rs
+
+# ---- 아래 4절 = open_policy_section(x-open-until "S8 C"): version + 불투명 본문. runtime 해석 금지 ----
+
+[position_policy]
+version = "1.0.0"
+policy_ref = "SWING_PM_V1"           # 등록 = rust/stock-strategy/src/registry/policy.rs (Position, 1.0.0)
+tp1_r = 1.0                          # STRATEGY.md §3-2b S04 행 "1.0R·25%"
+tp1_fraction = 0.25                  # STRATEGY.md §3-2b S04 행
+tp2_r = 3.0                          # STRATEGY.md §3-2b S04 행 "3.0R·33%"
+tp2_fraction = 0.33                  # STRATEGY.md §3-2b S04 행
+trail_r = 2.0                        # STRATEGY.md §3-2b S04 행 "2.0R(chandelier 3.0)"
+chandelier_atr = 3.0                 # STRATEGY.md §3-2b S04 행
+stop_rule = "RAISE_ONLY"             # STRATEGY.md §7-1 stop 불변식 "올릴 수만 있다"
+breakeven_fallback_mfe_r = 0.75      # STRATEGY.md §7-1 본절 arm 폴백 "MFE >= 0.75R"(0.35R 고정 무장 폐지)
+time_stop_stall_bars = 5             # STRATEGY.md §7-1 time-stop "5봉 정체 AND MFE < 0.5R"
+holding_limit_trading_days = 60      # STRATEGY.md §7-1 보유 상한 "SWING 최대 60거래일"
+
+[exit_policy]
+version = "1.0.0"
+policy_ref = "STRUCTURE_FIRST_V1"    # 등록 = rust/stock-strategy/src/registry/policy.rs (Exit, 1.0.0)
+# STRATEGY.md §7-1 분기 우선순위 1~8 을 그대로 옮긴 순서다.
+priority_order = [
+  "EXITED",
+  "DATA_BAD_HOLD",
+  "STOP_HIT",
+  "GIVEBACK",
+  "REVERSE_SIGNAL",
+  "STRUCT_TRAIL",
+  "BREAKEVEN_ARM",
+  "TP1",
+  "TP2",
+  "TRAIL",
+  "PYRAMID",
+  "RESCENARIO",
+  "HOLDING_LIMIT",
+  "TIME_STOP",
+]
+
+[execution_requirements]
+version = "1.0.0"
+order_types = ["MARKET_AFTER_CONFIRM", "RESTING_LIMIT"]   # STRATEGY.md §5-1 확인 게이트 통과 후 leg0 즉시 · §5-2 leg2·3 resting LIMIT
+chase_cap_pct = 3.0                          # STRATEGY.md §4 추격 금지 "BREAKOUT 3.0%"
+cancel_on_kill = "CANCEL_ALL_RESTING_BUYS"   # ARCHITECTURE.md §5-8 "kill 발동 시 resting BUY 전량 취소"
+# 미확인: partial_fill — 부분 체결 처리 어휘 enum 부재(§5-2 갭 규칙만 문장으로 존재)
+
+[validation_contract]
+version = "1.0.0"
+metric = "NET_R"                     # STRATEGY.md §11 성과는 net 기준
+# 미확인: golden_cases — 사례 id 어휘 부재(§3-5 S7 acceptance 5사례는 문장으로만 존재)

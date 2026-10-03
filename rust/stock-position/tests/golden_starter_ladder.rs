@@ -306,7 +306,10 @@ fn a_filled_leg_shrinks_the_main_so_the_two_branches_never_both_spend_1r() {
 fn a_resting_leg_is_committed_risk_for_the_main() {
     let lot = starter_filled();
     let lot = step(&lot, add(3, 1, "leg2-o")).expect("leg2").next;
-    assert_eq!(lot.total_committed_risk().expect("risk").raw(), 34_000 + 27_200);
+    assert_eq!(
+        lot.total_committed_risk().expect("risk").raw(),
+        34_000 + 27_200
+    );
     let main = step(&lot, add(4, 0, "main-o")).expect("main");
     assert_eq!(add_qty(&main).0, 24);
 }
@@ -314,10 +317,13 @@ fn a_resting_leg_is_committed_risk_for_the_main() {
 #[test]
 fn leg3_unfilled_expiry_releases_only_its_own_remainder() {
     let lot = starter_filled();
-    let lot = apply(&lot, PositionEvent::RungDiscarded {
-        ordering: key(3),
-        tranche_idx: 1,
-    });
+    let lot = apply(
+        &lot,
+        PositionEvent::RungDiscarded {
+            ordering: key(3),
+            tranche_idx: 1,
+        },
+    );
     let lot = step(&lot, add(4, 2, "leg3-o")).expect("leg3 is next").next;
     assert_eq!(lot.reservation().reserved_qty(), shares(32));
     let pending = apply(

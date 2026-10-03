@@ -849,7 +849,10 @@ fn on_add_requested(
 /// No order existed, so nothing is cancelled and nothing is released — the
 /// rung held a conditional claim only. A rung with an order is refused: an
 /// order is withdrawn by a cancel the broker answers, never by this.
-fn on_rung_discarded(state: &PositionState, tranche_idx: usize) -> Result<Mechanical, PositionError> {
+fn on_rung_discarded(
+    state: &PositionState,
+    tranche_idx: usize,
+) -> Result<Mechanical, PositionError> {
     refuse_if_closed(state)?;
     let rung = state.ladder().rung(tranche_idx).ok_or_else(|| {
         PositionError::UnplannedAdd(format!("rung index {tranche_idx} is not in the plan"))

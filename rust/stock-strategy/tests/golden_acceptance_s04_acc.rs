@@ -76,6 +76,11 @@ static S04_CANONICAL: LazyLock<String> = LazyLock::new(|| {
         "../../../strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml"
     ))
 });
+static S04_STARTER_CANONICAL: LazyLock<String> = LazyLock::new(|| {
+    lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.1.0/strategy.toml"
+    ))
+});
 static ACC_CANONICAL: LazyLock<String> = LazyLock::new(|| {
     lf(include_str!(
         "../../../strategies/packages/ACC_HIDDEN_GEM/1.0.0/strategy.toml"
@@ -580,3 +585,77 @@ fn no_compilation_stage_reports_a_lowering_diagnostic() {
         Stage::Lower
     );
 }
+
+/// `S04_SWING_BREAKOUT@1.1.0` is 1.0.0 with one meaning changed: its tranche
+/// policy is `SWING_STARTER_LADDER_V1` (`STRATEGY.md` §5-2 스타터 + 사다리).
+/// Everything else the IR carries — discovery, scenario, guards, position and
+/// exit policy, data contract — is 1.0.0's, so the two packages differ in
+/// identity and capital policy only, and 1.0.0 still compiles to the
+/// `SWING_3_TRANCHE_V1` single leg it always had. Both content addresses are
+/// pinned: an edit to either package moves one.
+#[test]
+fn s04_1_1_0_is_1_0_0_with_the_starter_ladder_tranche_policy() {
+    let old = compile_fixture(&S04_CANONICAL);
+    let new = compile_fixture(&S04_STARTER_CANONICAL);
+    assert_eq!(new.frozen.ir.identity.version, "1.1.0");
+    assert_eq!(old.frozen.ir.identity.version, "1.0.0");
+    let tranche = |package: &CompiledPackage| match &package.frozen.ir.capital_policy {
+        CapitalPolicy::RiskBased {
+            tranche_policy_ref, ..
+        } => tranche_policy_ref.clone(),
+        other => panic!("S04 is RISK_BASED, got {}", other.kind_code()),
+    };
+    assert_eq!(tranche(&old), "SWING_3_TRANCHE_V1");
+    assert_eq!(tranche(&new), "SWING_STARTER_LADDER_V1");
+    assert_ne!(old.package_hash, new.package_hash);
+
+    // The IR with the two axes set back to 1.0.0's is 1.0.0's IR.
+    let mut same = new.frozen.ir.clone();
+    same.identity.version = old.frozen.ir.identity.version.clone();
+    same.capital_policy = old.frozen.ir.capital_policy.clone();
+    let others = |ir: &stock_strategy::ir::NormalizedStrategyIr| {
+        ir.policy_refs
+            .iter()
+            .filter(|(id, _)| {
+                !matches!(
+                    id.as_str(),
+                    "SWING_3_TRANCHE_V1" | "SWING_STARTER_LADDER_V1"
+                )
+            })
+            .map(|(path, pin)| format!("{path}={}@{}", pin.id, pin.version))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(others(&same), others(&old.frozen.ir));
+    same.policy_refs = old.frozen.ir.policy_refs.clone();
+    // The canonical source differs in exactly those two lines.
+    let restated = new
+        .frozen
+        .ir
+        .canonical_source
+        .replace(
+            "tranche_policy_ref = \"SWING_STARTER_LADDER_V1\"",
+            "tranche_policy_ref = \"SWING_3_TRANCHE_V1\"",
+        )
+        .replace(
+            "strategy_id = \"S04_SWING_BREAKOUT\"\nversion = \"1.1.0\"",
+            "strategy_id = \"S04_SWING_BREAKOUT\"\nversion = \"1.0.0\"",
+        );
+    assert_eq!(restated, old.frozen.ir.canonical_source);
+    same.canonical_source = old.frozen.ir.canonical_source.clone();
+    same.source_hash = old.frozen.ir.source_hash.clone();
+    assert_eq!(
+        serde_json::to_value(&same).expect("ir"),
+        serde_json::to_value(&old.frozen.ir).expect("ir")
+    );
+    assert_eq!(
+        old.package_hash, S04_1_0_0_PACKAGE_HASH,
+        "1.0.0 is unchanged"
+    );
+    assert_eq!(new.package_hash, S04_1_1_0_PACKAGE_HASH);
+}
+
+/// The canonical packages' content addresses under [`context`].
+const S04_1_0_0_PACKAGE_HASH: &str =
+    "fd3561994973af6557761c0d5ecbb18f4ceb1c10a13309403375235888c814c0";
+const S04_1_1_0_PACKAGE_HASH: &str =
+    "ef8e420e269ad8376810d32f7c673cc7dc35c4b2349efc501042e92dbb3c4877";
