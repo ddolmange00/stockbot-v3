@@ -613,7 +613,10 @@ fn the_symbol_master_dataset_is_registered() {
             "knowledge_events",
             // MEA-16: display/research-only edge events and summaries.
             "edge_events",
-            "edge_stats"
+            "edge_stats",
+            // CLEAN-5: the core screen head and its ranked rows (per-date JSON until 2026-10-04).
+            "core_screen",
+            "core_screen_rows"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

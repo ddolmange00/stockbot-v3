@@ -26,7 +26,7 @@ from stockbot.markets.kr.sources.kis_sector_master import (
     save_value_master_cache,
 )
 from stockbot.shared.calendar_sessions import exchange_sessions
-from stockbot.shared.contracts.core_screen import load_latest_core_screen
+from stockbot.shared.contracts.core_screen import core_screen_dates, load_latest_core_screen
 from stockbot.shared.paths import (
     core_screen_forward_path,
     kis_sector_master_cache_path,
@@ -168,7 +168,7 @@ def test_script_refuses_when_the_calendar_is_too_short(tmp_path, capsys):
     rc = main(_argv(tmp_path))
 
     assert rc == 1
-    assert not (tmp_path / "observe" / "core_screen").exists()
+    assert core_screen_dates(tmp_path / "observe") == []  # 스크린을 만들지 않았다
     assert "적재" in capsys.readouterr().out
 
 
@@ -193,8 +193,7 @@ def test_rerun_overwrites_the_same_trading_date_and_regenerates_forward(tmp_path
     assert main(argv) == 0
     assert main(argv) == 0
 
-    files = sorted((tmp_path / "observe" / "core_screen").glob("KR_*.json"))
-    assert len(files) == 1  # 같은 거래일은 한 파일
+    assert len(core_screen_dates(tmp_path / "observe")) == 1  # 같은 거래일은 한 스크린
     forward = json.loads(core_screen_forward_path(tmp_path / "learning").read_text("utf-8"))
     assert forward["screen_count"] == 1
 
@@ -248,7 +247,7 @@ def test_script_refuses_when_prices_lag_the_value_master(tmp_path, capsys):
     assert rc == 1
     out = capsys.readouterr().out
     assert "뒤처졌다" in out and "적재" in out
-    assert not (tmp_path / "observe" / "core_screen").exists()
+    assert core_screen_dates(tmp_path / "observe") == []  # 스크린을 만들지 않았다
 
 
 def test_script_allows_a_one_session_lag(tmp_path):

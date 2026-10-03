@@ -74,8 +74,7 @@ from typing import Any, Protocol
 from stockbot.shared.contracts.core_screen import (
     CORE_SCREEN_PRESENT,
     CoreScreenSnapshot,
-    core_screen_snapshot_files,
-    read_core_screen_snapshot,
+    iter_core_screens,
 )
 from stockbot.shared.contracts.core_screen_deep import load_deep_scores_by_date
 from stockbot.shared.contracts.daily_bar import DailyBar
@@ -886,6 +885,7 @@ def rebuild_forward_report(
     market: str = "KR",
     horizons: Sequence[int] = DEFAULT_HORIZONS,
     control_size: int | None = None,
+    analysis_root: str | Path | None = None,
 ) -> ForwardRebuild:
     """디스크의 **전 등재일 스냅샷(1층 + 2층)** 을 다시 읽어 forward 리포트를 통째로 재생한다.
 
@@ -898,12 +898,11 @@ def rebuild_forward_report(
     """
     snapshots: list[CoreScreenSnapshot] = []
     unreadable: list[str] = []
-    for path in core_screen_snapshot_files(observe_dir, market=market):
-        read = read_core_screen_snapshot(path)
+    for read in iter_core_screens(observe_dir, market=market, analysis_root=analysis_root):
         if read.status == CORE_SCREEN_PRESENT and read.snapshot is not None:
             snapshots.append(read.snapshot)
         else:
-            unreadable.append(f"{path.name}({read.status})")
+            unreadable.append(f"{read.path}({read.status})")
 
     forward_calendar = list(calendar)
     if snapshots:

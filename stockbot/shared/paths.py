@@ -147,9 +147,7 @@ __all__ = [
     "core_rebalance_status_path",
     "core_screen_deep_dir",
     "core_screen_deep_snapshot_path",
-    "core_screen_dir",
     "core_screen_forward_path",
-    "core_screen_snapshot_path",
     "dashboard_cache_dir",
     "data_completeness_dir",
     "desk_surface_snapshot_path",
@@ -451,7 +449,9 @@ FIRST5M_VOLUME_DIRNAME = "first5m_volume"        # 첫5분 거래량 원장(RVOL
 # 봇이 대신한다. 파일 1개 = 시장 1개 x 세션 1개(``<market>_<YYYY-MM-DD>.json``, 불변).
 LIVE_SESSION_AUDIT_DIRNAME = "live_session_audit"
 DASHBOARD_CACHE_DIRNAME = "dashboard_cache"      # 대시보드 런타임 캐시(ticker 한글명 등)
-CORE_SCREEN_DIRNAME = "core_screen"              # SC-2 횡단면 core 편입 후보 스크린(per-date 스냅샷)
+# SC-2 core 스크린의 옛 거래일별 JSON 폴더 이름(2026-10-04 퇴역 — 스크린은 분석 lake core_screen ·
+# core_screen_rows, ``stockbot.shared.contracts.core_screen``; 남은 파일 이관 = scripts/ops/migrate_core_screens.py).
+CORE_SCREEN_DIRNAME = "core_screen"
 CORE_SCREEN_DEEP_DIRNAME = "core_screen_deep"    # SC-3 2층 DART 정본 재무 심화(per-date 스냅샷)
 US_SEC_FACTS_DIRNAME = "sec_facts"               # US-1 SEC companyfacts 정규화 compact 캐시(심볼당 1파일)
 # (``market_ohlcv_history`` = 2026-10-04 퇴역한 per-date 전시장 OHLCV JSON 원장 — 일봉은 lake KR D1,
@@ -1162,31 +1162,10 @@ def dashboard_cache_dir(observe_dir: str | Path | None = None) -> Path:
     return _under(observe_dir, DATA_OBSERVE_DIR, DASHBOARD_CACHE_DIRNAME)
 
 
-def core_screen_dir(observe_dir: str | Path | None = None) -> Path:
-    """SC-2 횡단면 core 편입 후보 스크린 디렉토리(``data/observe/core_screen``). 미지정 시 기본.
-
-    per-date 스냅샷(:func:`core_screen_snapshot_path`)이 쌓이는 자리다 — 하루치를 덮어쓰지 않고
-    날짜별로 남기는 이유는 forward 측정(``core_screen_forward``)이 **과거 등재일**을 판정 기준으로
-    쓰기 때문이다(스냅샷을 지우면 그날의 forward 근거가 함께 사라진다).
-    """
-    return _under(observe_dir, DATA_OBSERVE_DIR, CORE_SCREEN_DIRNAME)
-
-
-def core_screen_snapshot_path(
-    observe_dir: str | Path | None = None, *, market: str = "KR", trading_date: str
-) -> Path:
-    """per-date core 스크린 스냅샷 경로(``<observe>/core_screen/<market>_<YYYY-MM-DD>.json``).
-
-    파일명 규약은 candidate/verdict 산출물(``KR_<date>``)과 같다 — 날짜 정렬이 곧 파일 정렬이라
-    최신본 선택이 glob+sort 로 끝난다.
-    """
-    return core_screen_dir(observe_dir) / f"{market}_{trading_date}.json"
-
-
 def core_screen_deep_dir(observe_dir: str | Path | None = None) -> Path:
     """SC-3 2층 심화 스냅샷 디렉토리(``data/observe/core_screen_deep``). 미지정 시 계층 기본.
 
-    1층(:func:`core_screen_dir`)과 **같은 계층에 나란히** 둔다 — 2층은 1층 스냅샷을 덮어쓰지 않고
+    1층(옛 ``core_screen`` 폴더 — 2026-10-04 부터 분석 lake)과 **같은 계층에 나란히** 둔다 — 2층은 1층 스냅샷을 덮어쓰지 않고
     그날의 상위 N 만 DART 정본 재무로 다시 잰 별도 산출물이라, 두 파일을 같은 거래일 키로 짝지어
     읽는다(소비자 = 데스크 카드·forward 측정). 1층 파일이 그대로 남아 있어야 "정본화 전후"가
     화면에서 대조된다.

@@ -73,7 +73,7 @@ from stockbot.shared.contracts.core_screen import (  # noqa: E402
     CORE_SCREEN_PRESENT,
     CoreScreenSnapshot,
     load_latest_core_screen,
-    read_core_screen_snapshot,
+    read_core_screen,
 )
 from stockbot.shared.contracts.core_screen_deep import (  # noqa: E402
     DEEP_AXIS_BOOK_TO_PRICE,
@@ -91,7 +91,6 @@ from stockbot.shared.paths import (  # noqa: E402
     DATA_LEDGER_DIR,
     DATA_OBSERVE_DIR,
     DATA_STATE_DIR,
-    core_screen_snapshot_path,
 )
 from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env  # noqa: E402
 from stockbot.strategies.ranking.core_screen import (  # noqa: E402
@@ -122,13 +121,15 @@ def _hint_from_layer1(
     return int(fiscal_period_end[:4]), int(months_accumulated)
 
 
-def _load_layer1(observe_dir: str, trading_date: str | None) -> CoreScreenSnapshot | None:
+def _load_layer1(
+    observe_dir: str, trading_date: str | None, analysis_root: str | None = None
+) -> CoreScreenSnapshot | None:
     if trading_date:
-        read = read_core_screen_snapshot(
-            core_screen_snapshot_path(observe_dir, market=_MARKET, trading_date=trading_date)
+        read = read_core_screen(
+            _MARKET, trading_date, observe_dir=observe_dir, analysis_root=analysis_root
         )
     else:
-        read = load_latest_core_screen(observe_dir, market=_MARKET)
+        read = load_latest_core_screen(observe_dir, market=_MARKET, analysis_root=analysis_root)
     if read.status != CORE_SCREEN_PRESENT or read.snapshot is None:
         print(
             f"1층 스크린 스냅샷을 읽을 수 없습니다({read.status}) — "
@@ -155,6 +156,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--learning-dir", default=DATA_LEARNING_DIR)
     p.add_argument("--ledger-dir", default=DATA_LEDGER_DIR)
     p.add_argument("--lake-root", default="data/lake/canonical", help="lake canonical (KR D1)")
+    p.add_argument(
+        "--analysis-root", default=None,
+        help="분석 lake(1층 스크린) — 기본 = 관측 폴더의 형제 lake/analysis",
+    )
     p.add_argument("--ledger-mode", default="counterfactual")
     p.add_argument("--trading-date", default=None, help="특정 1층 등재일(기본 = 최신)")
     p.add_argument("--top-n", type=int, default=100, help="2층 대상 = 1층 상위 N")
@@ -189,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
         print("DART_API_KEY 가 없습니다 — 2층 심화는 공식 OpenDART 재무가 필요합니다.")
         return 1
 
-    layer1 = _load_layer1(args.observe_dir, args.trading_date)
+    layer1 = _load_layer1(args.observe_dir, args.trading_date, args.analysis_root)
     if layer1 is None:
         return 1
 
@@ -376,6 +381,7 @@ def main(argv: list[str] | None = None) -> int:
         calendar=calendar,
         generated_at_utc=now.isoformat(),
         observe_dir=args.observe_dir,
+        analysis_root=args.analysis_root,
         learning_dir=args.learning_dir,
         market=_MARKET,
         horizons=DEFAULT_HORIZONS,

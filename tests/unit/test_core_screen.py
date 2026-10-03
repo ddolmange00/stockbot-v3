@@ -22,7 +22,6 @@ import pytest
 
 from stockbot.shared.contracts import core_screen as cs
 from stockbot.shared.contracts.daily_bar import DailyBar
-from stockbot.shared.paths import core_screen_snapshot_path
 from stockbot.strategies.ranking.core_screen import (
     CoreScreenParams,
     ScreenInput,
@@ -345,34 +344,43 @@ def test_contract_rejects_a_percentile_outside_the_range():
         cs.CoreScreenSnapshot.from_dict(payload)
 
 
-def test_save_and_load_latest_round_trips_through_disk(tmp_path):
+def test_save_and_load_latest_round_trips_through_the_lake(tmp_path):
+    """2026-10-04(CLEAN-5): 스냅샷은 분석 lake(core_screen + core_screen_rows)에 산다 — 판독 문서 = to_dict()."""
     snapshot = _build(_universe(30))
-    path = cs.save_core_screen_snapshot(snapshot, observe_dir=tmp_path)
-    assert path == core_screen_snapshot_path(tmp_path, market="KR", trading_date="2026-08-03")
+    where = cs.save_core_screen_snapshot(snapshot, observe_dir=tmp_path)
+    assert where == cs.core_screen_locator(
+        cs.core_screen_lake_root(tmp_path), "KR", "2026-08-03"
+    )
     read = cs.load_latest_core_screen(tmp_path)
     assert read.status == cs.CORE_SCREEN_PRESENT
     assert read.snapshot is not None
-    assert read.snapshot.rows[0].symbol == snapshot.rows[0].symbol
+    assert read.snapshot.to_dict() == snapshot.to_dict()
+    assert cs.core_screen_dates(tmp_path, market="KR") == ["2026-08-03"]
 
 
-def test_missing_and_corrupt_snapshots_are_distinguished(tmp_path):
+def test_missing_and_half_written_screens_are_distinguished(tmp_path):
+    import shutil
+
     missing = cs.load_latest_core_screen(tmp_path)
     assert missing.status == cs.CORE_SCREEN_MISSING
     assert missing.snapshot is None
 
-    target = core_screen_snapshot_path(tmp_path, market="KR", trading_date="2026-08-03")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("{not json", encoding="utf-8")
+    cs.save_core_screen_snapshot(_build(_universe(30)), observe_dir=tmp_path)
+    # 머리는 있는데 랭킹 행 파티션이 없다 = 둘째 커밋이 안 된 스크린 — 빈 스크린으로 읽지 않는다.
+    rows = cs.core_screen_lake_root(tmp_path) / "core_screen_rows" / "market=KR" / "date=2026-08-03"
+    shutil.rmtree(rows)
     corrupt = cs.load_latest_core_screen(tmp_path)
     assert corrupt.status == cs.CORE_SCREEN_UNREADABLE
-    assert "손상" in corrupt.error
+    assert "판독 불가" in corrupt.error
 
 
 def test_contract_violation_reads_as_unreadable_not_empty(tmp_path):
-    """계약을 어긴 파일을 '빈 스크린'으로 강등하면 화면이 '후보 없음'이라고 거짓말한다."""
-    target = core_screen_snapshot_path(tmp_path, market="KR", trading_date="2026-08-03")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps({"schema": "core_screen.v0"}), encoding="utf-8")
+    """계약을 어긴 스크린을 '빈 스크린'으로 강등하면 화면이 '후보 없음'이라고 거짓말한다."""
+    import stockcore
+
+    payload = _build(_universe(30)).to_dict()
+    payload["rows"][0]["family_scores"][cs.FAMILY_VALUE] = 140.0  # lake 는 모양만 본다
+    stockcore.core_screen_put(str(cs.core_screen_lake_root(tmp_path)), json.dumps(payload))
     read = cs.load_latest_core_screen(tmp_path)
     assert read.status == cs.CORE_SCREEN_UNREADABLE
     assert "계약 위반" in read.error

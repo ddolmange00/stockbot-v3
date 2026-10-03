@@ -2,7 +2,7 @@
   "data": {
     "core": {
       "blank_reason": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음",
-      "file": "data/observe/core_screen",
+      "file": "data/lake/analysis/core_screen/market=KR",
       "generated_at": null,
       "rows": null,
       "status": "MISSING",
@@ -1055,7 +1055,7 @@
     {
       "blank_reason": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음",
       "name": "core_screen_kr",
-      "path": "data/observe/core_screen",
+      "path": "data/lake/analysis/core_screen/market=KR",
       "status": "MISSING"
     },
     {

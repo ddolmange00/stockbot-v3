@@ -8,14 +8,16 @@
 
 * 국장 = `scripts/run_core_screen.py`(SC-2) — 밸류 마스터(`state/kis_value_master.json`) × 업종 분류
   (`state/kis_sector_master.json`) × lake 일봉(`lake/canonical` `bars/market=KR/tf=D1`, 작업
-  `STOCK Ingest D1 KR evening` 이 적재) → `observe/core_screen/KR_<날짜>.json` + forward 측정
+  `STOCK Ingest D1 KR evening` 이 적재) → 분석 lake `lake/analysis` `core_screen` + `core_screen_rows`
+  (`market=KR` — 2026-10-04 까지 `observe/core_screen/KR_<날짜>.json`) + forward 측정
   (`learning/core_screen_forward.json`). 밸류·업종 마스터는 `symbol_dictionary` 작업이 같은 함수로 갱신한다.
   일봉이 밸류 기준일보다 뒤처지면 스크립트 자신이 거부한다(F2 신선도 게이트 — 섞지 않는다). 2026-10-04 까지
   있던 ``--refresh-prices``(per-date JSON 원장 `state/market_ohlcv_history/` 백필 CLI)는 원장과 함께 퇴역했다 —
   등록된 작업 인자가 아직 그것을 넘겨도 실패하지 않도록 받기만 하고 "퇴역·무시"를 로그에 남긴다.
 * 미장 = 분석 워커의 두 슬롯 순서 그대로: SEC companyfacts 수집(`python -m stockbot.markets.us.sources.
   sec_facts_store` — 완주해야 exit 0) → 완주한 날에만 `scripts/run_us_core_screen.py`
-  (→ `us/observe/core_screen/US_<날짜>.json`, 일봉 = lake `bars/market=US/tf=D1`). 수집이 예산에 걸려 끝나지 않으면 스크린을 건너뛴다(절반의
+  (→ 분석 lake `core_screen` + `core_screen_rows` `market=US` — 2026-10-04 까지
+  `us/observe/core_screen/US_<날짜>.json`; 일봉 = lake `bars/market=US/tf=D1`). 수집이 예산에 걸려 끝나지 않으면 스크린을 건너뛴다(절반의
   재무로 순위를 세우지 않는 기존 규칙). ``--skip-facts`` = 오늘 수집이 이미 끝났을 때.
 
 네트워크: 국장 스크린 0 · 미장 SEC 공개 XBRL(무키). 주문·계좌 0.
@@ -83,6 +85,7 @@ def run_us(args: argparse.Namespace, data_root: Path, now: datetime, log: Callab
     rc = _script_main("run_us_core_screen")([
         "--state-dir", str(data_root / "state"),
         "--lake-root", str(data_root / "lake" / "canonical"),
+        "--analysis-root", str(data_root / "lake" / "analysis"),
         "--observe-dir", str(us_observe),
         "--learning-dir", str(data_root / "us" / "learning"),
         "--print-top", "0",

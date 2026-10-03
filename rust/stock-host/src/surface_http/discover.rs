@@ -12,10 +12,12 @@
 //!
 //! * `LEGACY_IMPORT` — the Python scan export (`candidates`, `intake_funnel`,
 //!   `watchlist`, `watchlist_news`, `watchlist_disclosures` sections) and
-//!   three files the importer does not poll, read here
-//!   whole and closed at once when their length or mtime changes
-//!   ([`DiscoverFiles`]): the latest core screen of each market and the
-//!   latest tag-edge verdict report of each market.
+//!   the sources the importer does not poll ([`DiscoverFiles`]): the latest
+//!   core screen of each market — the analysis lake's `core_screen` +
+//!   `core_screen_rows` (`stock_analysis::core_screen`, re-read when the
+//!   newest head partition's `CURRENT` changes; per-date JSON files until
+//!   2026-10-04) — and the latest tag-edge verdict report of each market (a
+//!   file read whole and closed at once when its length or mtime changes).
 //! * `RUNTIME` — the Rust runner's open candidates (`candidate_record`), read
 //!   through the §16 adapter ([`super::runtime`]). A scan row names the runner
 //!   candidates of the same market and symbol; the runner's own discovery
@@ -72,11 +74,9 @@ pub const TAG_ROWS: usize = 10;
 /// Exclusion reasons of the factor screen.
 pub const EXCLUSION_ROWS: usize = 5;
 
-/// Directories of the files [`DiscoverFiles`] reads, repository-relative.
-pub const KR_CORE_DIR: &str = "data/observe/core_screen";
-/// US core screen (`/api/us/screen`).
-pub const US_CORE_DIR: &str = "data/us/observe/core_screen";
-/// Tag-edge verdict reports (`/api/tag_edge`).
+/// The analysis lake the core screens live in, repository-relative.
+pub const CORE_LAKE: &str = "data/lake/analysis";
+/// Tag-edge verdict reports (`/api/tag_edge`), repository-relative.
 pub const VERDICT_DIR: &str = "data/learning/verdict_reports";
 
 // ── files the importer does not poll ────────────────────────────────────────
@@ -209,6 +209,58 @@ impl Latest {
         }
     }
 
+    /// Re-reads the newest stored core screen of `market` from the analysis lake under `root`
+    /// when the newest head partition's `CURRENT` (its path, length or mtime) changed.
+    fn refresh_core(&mut self, root: &Path, market: &str) {
+        let lake = root.join(CORE_LAKE);
+        let dir = format!("{CORE_LAKE}/core_screen/market={market}");
+        let newest = match stock_analysis::core_screen::latest_key(&lake, market) {
+            Ok(Some((partition, _generation))) => partition,
+            Ok(None) => return self.set_missing(&dir, None),
+            Err(error) => {
+                self.path = dir;
+                self.status = SourceStatus::Unreadable;
+                self.reason = Some(format!("lake 읽기 실패 — {error}"));
+                self.summary = None;
+                self.key = None;
+                return;
+            }
+        };
+        let relative = format!("{CORE_LAKE}/core_screen/{newest}");
+        let current = lake.join("core_screen").join(&newest).join("CURRENT");
+        let meta = match std::fs::metadata(&current) {
+            Ok(meta) => FileMeta::of(&meta),
+            Err(_) => return self.set_missing(&dir, None),
+        };
+        if self.key.as_ref() == Some(&(relative.clone(), meta)) {
+            return;
+        }
+        self.path = relative.clone();
+        let day = newest
+            .rsplit("date=")
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let parsed = stock_analysis::core_screen::get(&lake, market, &day)
+            .map_err(|error| format!("lake 읽기 실패 — {error}"))
+            .and_then(|doc| doc.ok_or_else(|| "머리 행 없음".to_string()))
+            .and_then(|document| core_summary(&document));
+        match parsed {
+            Ok(summary) => {
+                self.status = SourceStatus::Ok;
+                self.reason = None;
+                self.summary = Some(summary);
+                self.key = Some((relative, meta));
+            }
+            Err(reason) => {
+                self.status = SourceStatus::Unreadable;
+                self.reason = Some(reason);
+                self.summary = None;
+                self.key = None;
+            }
+        }
+    }
+
     fn set_missing(&mut self, dir: &str, reason: Option<String>) {
         self.path = dir.to_string();
         self.status = SourceStatus::Missing;
@@ -221,9 +273,9 @@ impl Latest {
 /// The latest core screen and tag-edge report of each market.
 #[derive(Debug, Clone)]
 pub struct DiscoverFiles {
-    /// KR core screen (`KR_<date>.json`).
+    /// KR core screen (analysis lake `core_screen/market=KR`).
     pub kr_core: Latest,
-    /// US core screen (`US_<date>.json`).
+    /// US core screen (analysis lake `core_screen/market=US`).
     pub us_core: Latest,
     /// KR tag-edge report (`KR_edge_<date>.json`).
     pub kr_edge: Latest,
@@ -237,8 +289,8 @@ pub struct DiscoverFiles {
 impl Default for DiscoverFiles {
     fn default() -> DiscoverFiles {
         DiscoverFiles {
-            kr_core: Latest::new("core_screen_kr", KR_CORE_DIR),
-            us_core: Latest::new("core_screen_us", US_CORE_DIR),
+            kr_core: Latest::new("core_screen_kr", "data/lake/analysis/core_screen/market=KR"),
+            us_core: Latest::new("core_screen_us", "data/lake/analysis/core_screen/market=US"),
             kr_edge: Latest::new("tag_edge_kr", VERDICT_DIR),
             us_edge: Latest::new("tag_edge_us", VERDICT_DIR),
             acc: None,
@@ -249,8 +301,8 @@ impl Default for DiscoverFiles {
 impl DiscoverFiles {
     /// Re-reads what changed under `root`.
     pub fn refresh(&mut self, root: &Path) {
-        self.kr_core.refresh(root, KR_CORE_DIR, "KR_", core_summary);
-        self.us_core.refresh(root, US_CORE_DIR, "US_", core_summary);
+        self.kr_core.refresh_core(root, "KR");
+        self.us_core.refresh_core(root, "US");
         self.kr_edge
             .refresh(root, VERDICT_DIR, "KR_edge_", edge_summary);
         self.us_edge

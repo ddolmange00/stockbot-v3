@@ -6,7 +6,8 @@
 1. **스크린 생성**: SEC compact 재무 캐시(``data/us/observe/sec_facts/``) + NASDAQ screener 캐시
    (섹터·시총 USD) + lake 미장 일봉(``data/lake/canonical`` ``bars/market=US/tf=D1`` — KIS 원가, 아틀라스
    적재. 2026-10-04 전에는 per-date JSON 원장 ``us_market_ohlcv_history``)을 조립해
-   그날의 ``market="US"`` :class:`CoreScreenSnapshot` 을 ``data/us/observe/core_screen/`` 에 쓴다.
+   그날의 ``market="US"`` :class:`CoreScreenSnapshot` 을 분석 lake(``data/lake/analysis`` ``core_screen`` +
+   ``core_screen_rows``, 파티션 ``market=US`` — 2026-10-04 까지 ``data/us/observe/core_screen/US_<date>.json``)에 쓴다.
 2. **forward 등록·정산**: 그 등재일의 예측을 판정 계약과 함께
    ``data/us/learning/us_core_screen_forward.json`` 에 등록하고, 이미 +5/+21/+63 거래일이 도래한
    과거 등재일의 ``NEXT_OPEN_TO_CLOSE`` 를 같은 가격 원장에서 정산한다.
@@ -174,6 +175,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--lake-root", default=str(_REPO / "data" / "lake" / "canonical"),
         help="lake canonical 루트(미장 일봉 bars/market=US/tf=D1)",
+    )
+    p.add_argument(
+        "--analysis-root", default=str(_REPO / "data" / "lake" / "analysis"),
+        help="분석 lake 루트(core 스크린 core_screen · core_screen_rows)",
     )
     p.add_argument("--observe-dir", default=US_DATA_OBSERVE_DIR)
     p.add_argument("--learning-dir", default=US_DATA_LEARNING_DIR)
@@ -361,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
         sector_asof=sector_asof,
         params=params,
     )
-    out_path = save_core_screen_snapshot(snapshot, observe_dir=args.observe_dir)
+    out_path = save_core_screen_snapshot(snapshot, analysis_root=args.analysis_root)
     print(
         f"us core screen {snapshot.trading_date}: 유니버스 {snapshot.universe_count} · "
         f"재무보유 {facts_found} · 랭킹 {snapshot.ranked_count} · "
@@ -429,6 +434,7 @@ def main(argv: list[str] | None = None) -> int:
     settled = settle_us_core_screen_forward(
         learning_dir=args.learning_dir,
         observe_dir=args.observe_dir,
+        analysis_root=args.analysis_root,
         calendar=settlement_calendar,
         available_dates=settlement_days,
         price_lookup=store.bar_series,

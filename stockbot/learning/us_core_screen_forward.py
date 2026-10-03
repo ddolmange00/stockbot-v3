@@ -35,8 +35,9 @@
 
 담는 것 = 등재일별 **예측 등록**(어느 스냅샷을, 어느 계약으로, 상위 N 은 누구였나), 각 지평의
 ``PENDING``/``MEASURED`` 상태, 전 단면 rank-IC·5분위와 상위/중위군 참고 통계다. 담지 **않는** 것 =
-전 단면 점수 사본이다 — 그것은 스냅샷 파일이 이미 갖고 있고, 두 곳에 두면 정산이 어느 쪽을
-믿을지 갈린다. 정산기는 등록부의 ``snapshot_file`` 을 따라가 원본을 읽는다.
+전 단면 점수 사본이다 — 그것은 스냅샷(분석 lake ``core_screen``)이 이미 갖고 있고, 두 곳에 두면 정산이
+어느 쪽을 믿을지 갈린다. 정산기는 등록의 등재일로 lake 의 그날 스냅샷을 읽는다(``snapshot_file`` = 기록
+당시 위치 표기).
 
 ## 정직 규약
 
@@ -65,7 +66,7 @@ from stockbot.shared.contracts.core_screen import (
     FAMILY_MOMENTUM,
     MARKET_US,
     CoreScreenSnapshot,
-    read_core_screen_snapshot,
+    read_core_screen,
 )
 from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.paths import us_core_screen_forward_path
@@ -648,14 +649,6 @@ def _settlement_metadata(
     )
 
 
-def _snapshot_path(snapshot_file: object, observe_dir: str | Path) -> Path:
-    raw = Path(str(snapshot_file or ""))
-    candidates = [raw]
-    if not raw.is_absolute():
-        candidates.append(Path(observe_dir) / "core_screen" / raw.name)
-    return next((candidate for candidate in candidates if candidate.is_file()), candidates[-1])
-
-
 def _pending(days: int, reason: str) -> dict[str, Any]:
     return {
         "horizon_days": days,
@@ -672,8 +665,13 @@ def settle_us_core_screen_forward(
     available_dates: Sequence[str],
     price_lookup: PriceLookup,
     generated_at_utc: str,
+    analysis_root: str | Path | None = None,
 ) -> UsForwardSettlementResult:
     """등록부의 도래한 지평만 정산하고 리포트를 atomic 갱신한다.
+
+    등록 스냅샷은 그 등재일(``screen_date``)의 분석 lake 스크린이다(``analysis_root``, 기본 =
+    :func:`~stockbot.shared.contracts.core_screen.core_screen_lake_root` ``(observe_dir)``) — 등록부의
+    ``snapshot_file`` 은 기록 당시 위치 표기일 뿐 판독 열쇠가 아니다(2026-10-04 전 등록은 옛 파일 경로).
 
     ``calendar`` 는 거래소 정규 세션, ``available_dates`` 는 실제 per-date 원장 파일 목록이다.
     지평 구간의 정규 세션 파일이 하나라도 없으면 값 계산을 시작하지 않는다.
@@ -757,8 +755,13 @@ def settle_us_core_screen_forward(
             updated.append(_pending(days, "정산 준비 중"))
 
         if computable:
-            snapshot_path = _snapshot_path(registration.get("snapshot_file"), observe_dir)
-            snapshot_read = read_core_screen_snapshot(snapshot_path)
+            snapshot_read = read_core_screen(
+                MARKET_US,
+                str(registration.get("screen_date") or ""),
+                observe_dir=observe_dir,
+                analysis_root=analysis_root,
+            )
+            snapshot_path = snapshot_read.path
             snapshot = snapshot_read.snapshot
             invalid_snapshot = (
                 snapshot_read.status != CORE_SCREEN_PRESENT

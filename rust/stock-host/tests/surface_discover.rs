@@ -285,37 +285,56 @@ fn legacy() -> LegacyRepo {
             ]
         });
     });
-    // The US core screen (its first rows), the KR tag-edge report; no KR core screen.
-    let core = repo.root().join(discover::US_CORE_DIR);
-    std::fs::create_dir_all(&core).unwrap();
-    std::fs::write(
-        core.join("US_2026-09-21.json"),
-        b"{\"schema\": \"core_screen.v1\", \"rows\": []}",
-    )
-    .unwrap();
-    std::fs::write(
-        core.join("US_2026-09-22.json"),
-        serde_json::to_vec(&json!({
-            "schema": "core_screen.v1", "market": "US", "trading_date": "2026-09-22",
-            "generated_at_utc": "2026-09-23T01:00:00+00:00", "universe_count": 6177, "ranked_count": 3768, "top_n": 50,
-            "weights": {"value": 0.35, "quality": 0.35, "momentum": 0.2}, "design_weight_covered": 0.9,
-            "missing_design_axes": ["investment_asset_growth_0.10"],
-            "realized_axis_exposure": {"price_yield": 0.4, "quality_non_price": 0.35, "momentum": 0.25},
-            "exclusion_reason_counts": {"sec_facts_missing": 1926, "family_missing:value": 2408, "sector_blank": 185},
-            "rows": [
-                {"symbol": "AAPL", "name": "Apple Inc. - Common Stock", "sector": "Technology", "composite_score": 96.9,
-                 "family_scores": {"value": 95.8, "quality": 99.9, "momentum": 93.8},
-                 "axis_percentiles": {"earnings_yield_ttm": 95.8, "book_to_price": null},
-                 "flags": ["thin_liquidity"], "blank_reasons": ["book_to_price_unavailable"], "market_cap_usd": 3.5e12},
-                {"symbol": "QQQQ1", "name": "Producer Only Co", "sector": "Health Care", "composite_score": 95.1,
-                 "family_scores": {"value": 90.0, "quality": 97.0, "momentum": 91.0},
-                 "axis_percentiles": {}, "flags": [], "blank_reasons": [], "market_cap_usd": null}
-            ],
-            "exclusions": [{"symbol": "X", "reason": "sector_blank"}]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    // The US core screen (its first rows) in the analysis lake, the KR tag-edge report; no KR core
+    // screen. A screen is stored with the producers' writer (`stock_analysis::core_screen::put`).
+    let lake = repo.root().join(discover::CORE_LAKE);
+    let us_row = |symbol: &str,
+                  name: &str,
+                  sector: &str,
+                  score: f64,
+                  families: Value,
+                  axes: Value,
+                  flags: Value,
+                  reasons: Value,
+                  cap: Value| {
+        let values: serde_json::Map<String, Value> = axes
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| (k.clone(), Value::Null))
+            .collect();
+        json!({
+            "symbol": symbol, "name": name, "board": "", "sector": sector, "sector_code": "",
+            "percentile_basis": "SECTOR", "sector_group_size": 40, "composite_score": score,
+            "family_scores": families, "axis_percentiles": axes, "axis_values": values,
+            "market_cap_100m": null, "median_turnover_krw": null, "close": null, "close_date": "",
+            "fiscal_period_end": "", "months_accumulated": null, "flags": flags,
+            "blank_reasons": reasons, "market": "US", "exchange": "NASDAQ", "market_cap_usd": cap
+        })
+    };
+    let us_core = json!({
+        "schema": "core_screen.v1", "market": "US", "trading_date": "2026-09-22",
+        "generated_at_utc": "2026-09-23T01:00:00+00:00", "price_asof": "20260922",
+        "value_asof": "20260922", "sector_asof": "20260922",
+        "momentum_window": ["20250918", "20260325"],
+        "weights": {"value": 0.35, "quality": 0.35, "momentum": 0.2}, "design_weight_covered": 0.9,
+        "effective_axis_exposure": {}, "fiscal_vintage_counts": {},
+        "missing_design_axes": ["investment_asset_growth_0.10"],
+        "universe_count": 6177, "ranked_count": 2, "top_n": 50, "notes": [],
+        "exclusion_reason_counts": {"sec_facts_missing": 1926, "family_missing:value": 2408, "sector_blank": 185},
+        "rows": [
+            us_row("AAPL", "Apple Inc. - Common Stock", "Technology", 96.9,
+                   json!({"value": 95.8, "quality": 99.9, "momentum": 93.8}),
+                   json!({"earnings_yield_ttm": 95.8, "book_to_price": null}),
+                   json!(["thin_liquidity"]), json!(["book_to_price_unavailable"]), json!(3.5e12)),
+            us_row("QQQQ1", "Producer Only Co", "Health Care", 95.1,
+                   json!({"value": 90.0, "quality": 97.0, "momentum": 91.0}), json!({}),
+                   json!([]), json!([]), Value::Null)
+        ],
+        "exclusions": [{"symbol": "X", "name": "", "reasons": ["sector_blank"]}],
+        "realized_axis_exposure": {"price_yield": 0.4, "quality_non_price": 0.35, "momentum": 0.25}
+    });
+    stock_analysis::core_screen::put(&lake, &us_core.to_string(), 1).expect("store the US screen");
     let verdicts = repo.root().join(discover::VERDICT_DIR);
     std::fs::create_dir_all(&verdicts).unwrap();
     std::fs::write(
@@ -541,7 +560,7 @@ fn golden_discover_models_join_the_scan_with_the_runner() {
     assert_eq!(us["core"]["status"], "PRESENT");
     assert_eq!(
         us["core"]["file"],
-        "data/us/observe/core_screen/US_2026-09-22.json"
+        "data/lake/analysis/core_screen/market=US/date=2026-09-22"
     );
     assert_eq!(
         us["core"]["rows"][1]["name"], "Producer Only Co",

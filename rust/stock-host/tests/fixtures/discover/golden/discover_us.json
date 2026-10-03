@@ -2,9 +2,9 @@
   "data": {
     "core": {
       "blank_reason": null,
-      "file": "data/us/observe/core_screen/US_2026-09-22.json",
+      "file": "data/lake/analysis/core_screen/market=US/date=2026-09-22",
       "generated_at": "2026-09-23T01:00:00.000000Z",
-      "ranked_count": 3768,
+      "ranked_count": 2,
       "rows": [
         {
           "blank_reason": null,
@@ -224,7 +224,7 @@
     {
       "blank_reason": null,
       "name": "core_screen_us",
-      "path": "data/us/observe/core_screen/US_2026-09-22.json",
+      "path": "data/lake/analysis/core_screen/market=US/date=2026-09-22",
       "status": "OK"
     },
     {

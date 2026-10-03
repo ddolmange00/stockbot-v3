@@ -21,6 +21,8 @@ mod panel_io;
 mod merge_io;
 // 분석 lake 참조(instrument_reference) — KR 보드 소속·시총 판독과 스테이징 적재(CLEAN-5).
 mod reference_io;
+// 분석 lake 의 core 스크린(core_screen.v1 + core_screen_rows.v1) — 일자별 JSON 파일을 대체(CLEAN-5).
+mod screen_io;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -513,5 +515,6 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     panel_io::register(m)?;
     merge_io::register(m)?;
     reference_io::register(m)?;
+    screen_io::register(m)?;
     Ok(())
 }

@@ -222,13 +222,13 @@
               "reason": "sector_blank"
             }
           ],
-          "file": "data/us/observe/core_screen/US_2026-09-22.json",
+          "file": "data/lake/analysis/core_screen/market=US/date=2026-09-22",
           "generated_at": "2026-09-23T01:00:00.000000Z",
           "market": "US",
           "missing_design_axes": [
             "investment_asset_growth_0.10"
           ],
-          "ranked_count": 3768,
+          "ranked_count": 2,
           "realized_axis_exposure": {
             "momentum": 0.25,
             "price_yield": 0.4,
@@ -330,13 +330,13 @@
     {
       "blank_reason": "장기 편입(core) 스크린 결과 없음 — 스크린 작업이 이 시장을 아직 계산하지 않음",
       "name": "core_screen_kr",
-      "path": "data/observe/core_screen",
+      "path": "data/lake/analysis/core_screen/market=KR",
       "status": "MISSING"
     },
     {
       "blank_reason": null,
       "name": "core_screen_us",
-      "path": "data/us/observe/core_screen/US_2026-09-22.json",
+      "path": "data/lake/analysis/core_screen/market=US/date=2026-09-22",
       "status": "OK"
     },
     {

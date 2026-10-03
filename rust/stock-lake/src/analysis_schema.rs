@@ -28,6 +28,8 @@
 //! | `analysis_scores` | `analysis_scores.v1` | instrument (replaced when written again) | `market=<M>/bucket=<NN>` |
 //! | `edge_events` | `edge_events.v1` | instrument · segment · kind · side · condition · anchor · ordinal · event instant (replaced per run) | `market=<M>` |
 //! | `edge_stats` | `edge_stats.v1` | scope · kind · side · condition (replaced per run) | `market=<M>` |
+//! | `core_screen` | `core_screen.v1` | trading date (replaced when screened again) | `market=<M>/date=<YYYY-MM-DD>` |
+//! | `core_screen_rows` | `core_screen_rows.v1` | rank (the partition replaced whole per screen) | `market=<M>/date=<YYYY-MM-DD>` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -110,6 +112,16 @@ pub const EDGE_EVENTS_V1: &str = "edge_events.v1";
 pub const EDGE_STATS_DATASET: &str = "edge_stats";
 /// First contract of [`EDGE_STATS_DATASET`].
 pub const EDGE_STATS_V1: &str = "edge_stats.v1";
+
+/// The cross-sectional core screen of one market and session (`core_screen.v1` documents of
+/// `scripts/run_core_screen.py` / `run_us_core_screen.py`): one head row per screen.
+pub const CORE_SCREEN_DATASET: &str = "core_screen";
+/// First contract of [`CORE_SCREEN_DATASET`].
+pub const CORE_SCREEN_V1: &str = "core_screen.v1";
+/// The ranked rows of one screen, one row per ranked instrument.
+pub const CORE_SCREEN_ROWS_DATASET: &str = "core_screen_rows";
+/// First contract of [`CORE_SCREEN_ROWS_DATASET`].
+pub const CORE_SCREEN_ROWS_V1: &str = "core_screen_rows.v1";
 
 /// Text columns of a reference row (all nullable).
 pub const REFERENCE_TEXT_COLUMNS: [&str; 9] = [
@@ -774,4 +786,76 @@ pub fn edge_stats_schema_v1() -> Schema {
     fields.push(Field::new("last_date", DataType::Date32, true));
     fields.push(Field::new("computed_at_ns", DataType::Int64, false));
     Schema::new(fields)
+}
+
+/// `core_screen.v1` — the head of one `core_screen.v1` document (one market, one session),
+/// partition `market=<M>/date=<YYYY-MM-DD>` (one row), replaced when the session is screened
+/// again.
+///
+/// The scalars a reader selects on are columns; the small maps and lists the document carries
+/// (`weights`, exposures, vintage counts, notes, the exclusion counts and the exclusions — symbol,
+/// name, reasons) are `head_json` / `exclusions_json` text (a few to tens of KB). The ranked rows
+/// are [`core_screen_rows_schema_v1`]; `document_sha256` (of the producer's document bytes) binds
+/// the two — a head whose rows partition carries another digest is a half-written screen.
+pub fn core_screen_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("trading_date", DataType::Date32, false),
+        utf8("generated_at_utc", false),
+        utf8("price_asof", false),
+        utf8("value_asof", false),
+        utf8("sector_asof", false),
+        utf8("momentum_start", false),
+        utf8("momentum_end", false),
+        Field::new("universe_count", DataType::Int32, false),
+        Field::new("ranked_count", DataType::Int32, false),
+        Field::new("top_n", DataType::Int32, false),
+        utf8("head_json", false),
+        utf8("exclusions_json", false),
+        utf8("document_sha256", false),
+        Field::new("written_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `core_screen_rows.v1` — the ranked rows of one screen, partition
+/// `market=<M>/date=<YYYY-MM-DD>` (replaced whole when the session is screened again).
+///
+/// Every field of a `core_screen.v1` row is a column: the per-family and per-axis maps are
+/// parallel lists (`family_names` / `family_scores`, `axis_names` / `axis_percentiles` /
+/// `axis_values`, in the document's key order). A value the producer left blank is `NULL`; the
+/// market-axis fields a KR row does not carry (`exchange`, `market_cap_usd`, …) are `NULL` too.
+pub fn core_screen_rows_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("trading_date", DataType::Date32, false),
+        Field::new("rank", DataType::Int32, false),
+        utf8("symbol", false),
+        utf8("name", false),
+        utf8("board", false),
+        utf8("sector", false),
+        utf8("sector_code", false),
+        utf8("percentile_basis", false),
+        Field::new("sector_group_size", DataType::Int32, false),
+        Field::new("composite_score", DataType::Float64, false),
+        list("family_names", DataType::Utf8),
+        list("family_scores", DataType::Float64),
+        list("axis_names", DataType::Utf8),
+        list("axis_percentiles", DataType::Float64),
+        list("axis_values", DataType::Float64),
+        Field::new("market_cap_100m", DataType::Int64, true),
+        f64n("median_turnover_krw"),
+        f64n("close"),
+        utf8("close_date", false),
+        utf8("fiscal_period_end", false),
+        Field::new("months_accumulated", DataType::Int32, true),
+        list("flags", DataType::Utf8),
+        list("blank_reasons", DataType::Utf8),
+        utf8("row_market", true),
+        utf8("exchange", true),
+        f64n("market_cap_usd"),
+        f64n("median_dollar_volume_usd"),
+        utf8("total_equity_asof", true),
+        utf8("shares_asof", true),
+        utf8("document_sha256", false),
+    ])
 }

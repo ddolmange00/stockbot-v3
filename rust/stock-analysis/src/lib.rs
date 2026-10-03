@@ -27,6 +27,7 @@ pub mod artifacts;
 pub mod bars;
 pub mod charts;
 pub mod compute;
+pub mod core_screen;
 pub mod deep;
 pub mod docstore;
 pub mod edge;

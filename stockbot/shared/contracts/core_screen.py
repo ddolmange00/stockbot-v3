@@ -31,7 +31,8 @@
 
 ## 시장 2종(US-1 · 2026-08-23 additive 확장)
 
-같은 스냅샷 계약이 **KR 과 US** 를 담는다. 파일은 시장별로 나뉘고(``core_screen/<market>_<date>.json``)
+같은 스냅샷 계약이 **KR 과 US** 를 담는다. 저장은 시장·거래일별이고(2026-10-04 까지 ``core_screen/<market>_<date>.json``,
+이후 분석 lake ``core_screen``/``core_screen_rows`` — §3)
 축·family 이름표만 시장마다 다르다(:func:`axes_for_market`·:func:`families_for_market`) — KR 1층은
 연환산·역산 **프록시**(``quality_proxy``)이고 US 는 SEC companyfacts **TTM 정본**(``quality``)이라,
 같은 이름을 공유하면 "무엇을 잰 값인가"가 화면에서 뭉개지기 때문이다. 행의 시장 축 3필드
@@ -49,8 +50,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from stockbot.shared.paths import core_screen_dir, core_screen_snapshot_path
-from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state, write_json
+from stockbot.shared.paths import DATA_OBSERVE_DIR, analysis_lake_dir
+from stockbot.shared.utils.atomic_json import JsonStateRead, read_json_state
 
 CORE_SCREEN_SCHEMA = "core_screen.v1"
 
@@ -763,16 +764,26 @@ class CoreScreenSnapshot:
 
 
 # ══════════════════════════════════════════════════════════════════════════════════════
-# 3. 영속 (판독은 부재/손상을 구분한다)
+# 3. 영속 — 분석 lake (판독은 부재/손상을 구분한다)
 # ══════════════════════════════════════════════════════════════════════════════════════
+#
+# 2026-10-04(CLEAN-5)부터 스냅샷은 거래일별 JSON 파일(``<observe>/core_screen/<M>_<date>.json``, KR 2.5MB ·
+# US 4.7MB)이 아니라 분석 lake 의 두 데이터셋이다(Rust ``stock_analysis::core_screen``, ``stockcore.core_screen_*``):
+# ``core_screen``(머리 1행/거래일 — 스칼라는 열, 작은 맵·제외 목록은 JSON 텍스트) + ``core_screen_rows``(랭킹 행 —
+# 전 필드가 열, 그 거래일 파티션을 통째로 교체). 두 커밋은 문서 sha256 으로 묶여, 둘째 커밋이 안 된 반쪽
+# 스크린은 UNREADABLE 이다. 판독은 ``to_dict()`` 와 같은 문서를 되돌려 :meth:`CoreScreenSnapshot.from_dict` 를
+# 그대로 탄다. 남은 옛 파일의 이관 = ``scripts/ops/migrate_core_screens.py``(기본 dry-run).
 
 
 @dataclass(frozen=True)
 class CoreScreenRead:
-    """스크린 판독 결과 — 부재(MISSING)와 손상(UNREADABLE)을 절대 섞지 않는다."""
+    """스크린 판독 결과 — 부재(MISSING)와 손상(UNREADABLE)을 절대 섞지 않는다.
+
+    ``path`` = 판독 위치(lake 위치 표기 ``<analysis root>/core_screen market=<M> date=<D>`` 또는 옛 파일 경로).
+    """
 
     status: str
-    path: Path
+    path: Path | str
     snapshot: CoreScreenSnapshot | None = None
     error: str = ""
 
@@ -781,25 +792,124 @@ class CoreScreenRead:
         return self.status == CORE_SCREEN_PRESENT and self.snapshot is not None
 
 
-def save_core_screen_snapshot(
-    snapshot: CoreScreenSnapshot, *, observe_dir: str | Path | None = None
-) -> Path:
-    """스냅샷 atomic write → 실제 기록 경로. 같은 거래일 재실행은 그날 파일을 덮어쓴다.
+def core_screen_lake_root(observe_dir: str | Path | None = None) -> Path:
+    """스크린이 사는 분석 lake 루트. ``<data>/observe`` → ``<data>/lake/analysis`` 이고, 미장 관측 루트
+    ``<data>/us/observe`` 도 **같은** ``<data>/lake/analysis`` 다(시장은 파티션 ``market=<M>`` 이 가른다).
+    그 밖의 관측 폴더(테스트·도구)는 자기 안에 ``lake/analysis`` 를 둔다(:func:`analysis_lake_dir` 규약)."""
+    base = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
+    if base.name == Path(DATA_OBSERVE_DIR).name and base.parent.name == "us":
+        return base.parent.parent / "lake" / "analysis"
+    return analysis_lake_dir(base)
 
-    ``indent=None`` 인 이유: 전 유니버스 2,400여 행 × 축 12개라 들여쓰기가 파일의 32%(실측
-    2.5MB→1.7MB)를 차지한다. 등재일마다 한 파일이 영구히 쌓이므로(forward 측정의 근거) 사람이
-    읽는 편의보다 축적 비용이 크다 — 사람이 볼 자리는 데스크 카드와 스크립트 출력이다.
-    """
-    path = core_screen_snapshot_path(
-        observe_dir, market=snapshot.market, trading_date=snapshot.trading_date
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, snapshot.to_dict(), indent=None)
-    return path
+
+def core_screen_locator(root: str | Path, market: str, trading_date: str) -> str:
+    """한 스크린의 lake 위치 표기(로그·등록부 ``snapshot_file`` 에 남기는 문자열)."""
+    return f"{root}/core_screen market={market} date={trading_date}"
+
+
+def _root(observe_dir: str | Path | None, analysis_root: str | Path | None) -> Path:
+    return Path(analysis_root) if analysis_root is not None else core_screen_lake_root(observe_dir)
+
+
+def save_core_screen_snapshot(
+    snapshot: CoreScreenSnapshot,
+    *,
+    observe_dir: str | Path | None = None,
+    analysis_root: str | Path | None = None,
+) -> str:
+    """스냅샷 → 분석 lake(랭킹 행 파티션 교체 뒤 머리 upsert) → 위치 표기. 같은 거래일 재실행은 그날을 바꾼다."""
+    import json
+
+    import stockcore
+
+    root = _root(observe_dir, analysis_root)
+    stockcore.core_screen_put(str(root), json.dumps(snapshot.to_dict(), ensure_ascii=False))
+    return core_screen_locator(root, snapshot.market, snapshot.trading_date)
+
+
+def read_core_screen(
+    market: str,
+    trading_date: str,
+    *,
+    observe_dir: str | Path | None = None,
+    analysis_root: str | Path | None = None,
+) -> CoreScreenRead:
+    """한 시장·거래일(``YYYY-MM-DD``) 판독. raise 하지 않는다(부재/손상은 status 로 말한다)."""
+    import json
+
+    import stockcore
+
+    root = _root(observe_dir, analysis_root)
+    where = core_screen_locator(root, market, trading_date)
+    try:
+        text = stockcore.core_screen_get(str(root), market, trading_date)
+    except (RuntimeError, ValueError, OSError) as exc:
+        return CoreScreenRead(
+            status=CORE_SCREEN_UNREADABLE, path=where,
+            error=f"core 스크린 판독 불가({where}): {exc}",
+        )
+    if text is None:
+        return CoreScreenRead(status=CORE_SCREEN_MISSING, path=where)
+    try:
+        snapshot = CoreScreenSnapshot.from_dict(json.loads(text))
+    except (CoreScreenError, ValueError) as exc:
+        return CoreScreenRead(
+            status=CORE_SCREEN_UNREADABLE, path=where,
+            error=f"core 스크린 스냅샷 계약 위반({where}): {exc}",
+        )
+    return CoreScreenRead(status=CORE_SCREEN_PRESENT, path=where, snapshot=snapshot)
+
+
+def core_screen_dates(
+    observe_dir: str | Path | None = None,
+    *,
+    market: str = "KR",
+    analysis_root: str | Path | None = None,
+) -> list[str]:
+    """저장된 등재일(``YYYY-MM-DD``, 오름차순). lake 를 읽지 못하면 예외(빈 목록으로 위장하지 않는다)."""
+    import stockcore
+
+    return list(stockcore.core_screen_dates(str(_root(observe_dir, analysis_root)), market))
+
+
+def iter_core_screens(
+    observe_dir: str | Path | None = None,
+    *,
+    market: str = "KR",
+    analysis_root: str | Path | None = None,
+) -> list[CoreScreenRead]:
+    """저장된 전 등재일 판독(오름차순) — 한 날이 손상이어도 나머지는 읽고 그 날은 UNREADABLE 로 남는다."""
+    return [
+        read_core_screen(market, day, observe_dir=observe_dir, analysis_root=analysis_root)
+        for day in core_screen_dates(observe_dir, market=market, analysis_root=analysis_root)
+    ]
+
+
+def load_latest_core_screen(
+    observe_dir: str | Path | None = None,
+    *,
+    market: str = "KR",
+    analysis_root: str | Path | None = None,
+) -> CoreScreenRead:
+    """최신 등재일 스냅샷 판독. 하나도 없으면 MISSING(빈 스냅샷으로 위장하지 않는다)."""
+    root = _root(observe_dir, analysis_root)
+    try:
+        days = core_screen_dates(market=market, analysis_root=root)
+    except (RuntimeError, ValueError, OSError) as exc:
+        return CoreScreenRead(
+            status=CORE_SCREEN_UNREADABLE, path=f"{root}/core_screen market={market}",
+            error=f"core 스크린 목록 판독 불가: {exc}",
+        )
+    if not days:
+        return CoreScreenRead(status=CORE_SCREEN_MISSING, path=f"{root}/core_screen market={market}")
+    return read_core_screen(market, days[-1], analysis_root=root)
 
 
 def read_core_screen_snapshot(path: str | Path) -> CoreScreenRead:
-    """한 파일 판독. 유효 경로에 대해 raise 하지 않는다(부재/손상은 status 로 말한다)."""
+    """**옛 파일**(2026-10-04 전 ``core_screen/<M>_<date>.json``) 한 개 판독 — 이관 도구 전용.
+
+    유효 경로에 대해 raise 하지 않는다(부재/손상은 status 로 말한다).
+    """
     target = Path(path)
     raw = read_json_state(target)
     if raw is JsonStateRead.MISSING:
@@ -817,28 +927,6 @@ def read_core_screen_snapshot(path: str | Path) -> CoreScreenRead:
             error=f"core 스크린 스냅샷 계약 위반({target}): {exc}",
         )
     return CoreScreenRead(status=CORE_SCREEN_PRESENT, path=target, snapshot=snapshot)
-
-
-def core_screen_snapshot_files(
-    observe_dir: str | Path | None = None, *, market: str = "KR"
-) -> list[Path]:
-    """등재일 오름차순 스냅샷 파일 목록(파일명이 곧 날짜라 이름 정렬 = 날짜 정렬)."""
-    directory = core_screen_dir(observe_dir)
-    if not directory.exists():
-        return []
-    return sorted(directory.glob(f"{market}_*.json"))
-
-
-def load_latest_core_screen(
-    observe_dir: str | Path | None = None, *, market: str = "KR"
-) -> CoreScreenRead:
-    """최신 등재일 스냅샷 판독. 디렉터리가 비면 MISSING(빈 스냅샷으로 위장하지 않는다)."""
-    files = core_screen_snapshot_files(observe_dir, market=market)
-    if not files:
-        return CoreScreenRead(
-            status=CORE_SCREEN_MISSING, path=core_screen_dir(observe_dir)
-        )
-    return read_core_screen_snapshot(files[-1])
 
 
 __all__ = [
@@ -894,9 +982,13 @@ __all__ = [
     "CoreScreenRow",
     "CoreScreenSnapshot",
     "axes_for_market",
-    "core_screen_snapshot_files",
+    "core_screen_dates",
+    "core_screen_lake_root",
+    "core_screen_locator",
     "families_for_market",
+    "iter_core_screens",
     "load_latest_core_screen",
+    "read_core_screen",
     "read_core_screen_snapshot",
     "save_core_screen_snapshot",
 ]

@@ -6,7 +6,8 @@
 1. **스크린 생성**: 밸류 마스터(``data/state/kis_value_master.json``) + 업종 분류
    (``kis_sector_master.json``) + lake 일봉(``data/lake/canonical`` ``bars/market=KR/tf=D1`` — 2026-10-04 까지는
    per-date JSON 원장 ``market_ohlcv_history/``)을 조립해 그날의 :class:`CoreScreenSnapshot` 을
-   ``data/observe/core_screen/`` 에 쓴다.
+   분석 lake(``data/lake/analysis`` ``core_screen`` + ``core_screen_rows`` — 2026-10-04 까지는
+   ``data/observe/core_screen/KR_<date>.json``)에 쓴다.
 2. **forward 갱신**: 지금까지 쌓인 전 스냅샷을 다시 판정해
    ``data/learning/core_screen_forward.json`` 을 통째로 다시 쓴다(파생물이라 부분 상태 없음).
 
@@ -313,7 +314,9 @@ def main(argv: list[str] | None = None) -> int:
         sector_asof=taxonomy.asof,
         params=params,
     )
-    out_path = save_core_screen_snapshot(snapshot, observe_dir=args.observe_dir)
+    out_path = save_core_screen_snapshot(
+        snapshot, observe_dir=args.observe_dir, analysis_root=args.analysis_root
+    )
     print(
         f"core screen {snapshot.trading_date}: 유니버스 {snapshot.universe_count} · "
         f"랭킹 {snapshot.ranked_count} · 제외 {len(snapshot.exclusions)} · "
@@ -336,6 +339,7 @@ def main(argv: list[str] | None = None) -> int:
         calendar=calendar,
         generated_at_utc=now.isoformat(),
         observe_dir=args.observe_dir,
+        analysis_root=args.analysis_root,
         learning_dir=args.learning_dir,
         market=args.market,
         horizons=DEFAULT_HORIZONS,
