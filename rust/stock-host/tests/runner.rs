@@ -62,6 +62,7 @@ use stock_host::composition::runner::{
     NamedSource, NoDecisionInputs, NoQuotes, PinnedBoot, QuoteSource, Runner, RunnerAccount,
     RunnerConfig, TailFeed, TickBudget, TickReport, TrialProvenance,
 };
+use stock_host::composition::valuation::DisplayPublisher;
 use stock_host::composition::{
     Admitted, BarStore, BootDocument, CalendarInput, IngestClock, KrCalendarInput, MarketSource,
     RuntimeInput, SourceError, SourceProvenance, session_revision,
@@ -889,6 +890,9 @@ struct Rig {
     lake: PathBuf,
     /// Every instant a boot's daily backfill was asked to reach.
     backfilled: Rc<RefCell<Vec<i64>>>,
+    /// The display publisher stepped after every tick that ran, as the
+    /// service loop steps it — `None` steps nothing.
+    display: Option<DisplayPublisher>,
     dir: Temp,
 }
 
@@ -928,6 +932,7 @@ impl Rig {
             clock: Script(now),
             lake: lake.to_path_buf(),
             backfilled: Rc::new(RefCell::new(Vec::new())),
+            display: None,
             dir,
         };
         rig.open_runtime(now);
@@ -986,7 +991,16 @@ impl Rig {
         self.clock.0 = time(at);
         let runtime = self.runtime.as_mut().expect("runtime");
         let runner = self.runner.as_mut().expect("runner");
-        runner.tick(runtime, &mut self.clock, TickBudget { inputs })
+        let report = runner.tick(runtime, &mut self.clock, TickBudget { inputs });
+        if let (Ok(_), Some(display)) = (&report, self.display.as_mut()) {
+            for line in display.step(runner, runtime, time(at)) {
+                assert!(
+                    !line.contains("not written"),
+                    "a display write failed at {at}: {line}"
+                );
+            }
+        }
+        report
     }
 
     /// One tick of the full budget; every refusal of a producer fails the
@@ -1446,6 +1460,165 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
         Some(&fixed(day(9, 0, 0)))
     );
     assert!(!rig.runtime().snapshot().fenced);
+}
+
+// ── the counterfactual arms change no decision ──────────────────────────────
+
+/// Every row of every table of `file` but the display facts (`runtime_mark`,
+/// `runtime_valuation`, `runtime_heartbeat`, `no_trade_outcome`,
+/// `counterfactual_arm`) and the writer lease, as sorted text: the decision
+/// side's whole durable state.
+fn decision_state(rig: &Rig, file: &str) -> Vec<String> {
+    const DISPLAY: [&str; 5] = [
+        "runtime_mark",
+        "runtime_valuation",
+        "runtime_heartbeat",
+        "no_trade_outcome",
+        "counterfactual_arm",
+    ];
+    let db = rig.db(file);
+    let tables: Vec<String> = {
+        let mut stmt = db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let mut rows = Vec::new();
+    for table in tables {
+        if DISPLAY.contains(&table.as_str())
+            || table.contains("lease")
+            || table.starts_with("sqlite_")
+        {
+            continue;
+        }
+        let mut stmt = db.prepare(&format!("SELECT * FROM [{table}]")).unwrap();
+        let columns = stmt.column_count();
+        let mut out = stmt
+            .query_map([], |r| {
+                (0..columns)
+                    .map(|i| {
+                        r.get::<_, rusqlite::types::Value>(i)
+                            .map(|v| format!("{v:?}"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .unwrap()
+            .map(|row| format!("{table}: {}", row.unwrap().join(" | ")))
+            .collect::<Vec<_>>();
+        rows.append(&mut out);
+    }
+    rows.sort();
+    rows
+}
+
+/// The fixture lake with the daily bars of 09-22 (the fixture day), 09-23 and
+/// 09-24 added to the daily feed's month, each received at 16:05 its day:
+/// 09-22 and 09-24 trade below the lot's stop 10 050, 09-23 opens at 10 100.
+fn lake_with_later_sessions() -> Temp {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.0.clone(), "runner-golden");
+    let later = |session: &str, open: i64, high: i64, low: i64, close: i64| {
+        let session = date(session);
+        BarRow {
+            open,
+            high,
+            low,
+            ..daily_row(session, close, 0, kst(session, 16, 5, 0))
+        }
+    };
+    let mut daily = september();
+    daily.push(later("2026-09-22", 10_000, 10_600, 9_840, 9_900));
+    daily.push(later("2026-09-23", 10_100, 10_200, 10_000, 10_100));
+    daily.push(later("2026-09-24", 10_000, 10_050, 9_500, 9_600));
+    for (partition, rows) in [(PARTITION, today()), (HISTORY, yesterday()), (DAILY, daily)] {
+        writer
+            .commit(&CommitUnit {
+                partition: partition.to_string(),
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("committed generation");
+    }
+    lake
+}
+
+/// `STRATEGY.md` §15 U5 arms are observation only: the same days run with the
+/// display publisher writing the arms and with it not writing them leave
+/// every decision table of both state files identical — candidates, no-trade
+/// rows, tape, journal, intents, orders, fills, lots, positions, capital,
+/// seal and trial — while the arms written are the candidate's three, read
+/// off the runner's own lot and the daily bars of the next two sessions.
+#[test]
+fn the_counterfactual_arms_change_no_decision() {
+    let lake = lake_with_later_sessions();
+    let run = |arms: bool| {
+        let mut rig = Rig::new(&lake.0);
+        rig.display = Some(DisplayPublisher::new(4_242).with_counterfactual_arms(arms));
+        let mut reports = session(&mut rig, Restarts::None);
+        let later = |rig: &mut Rig, at: i64| {
+            rig.tick_with(at, BUDGET)
+                .unwrap_or_else(|error| panic!("the tick at {at} failed: {error:?}"))
+        };
+        reports.push((
+            "next-day",
+            later(&mut rig, kst(date("2026-09-23"), 16, 10, 0)),
+        ));
+        reports.push((
+            "day-after",
+            later(&mut rig, kst(date("2026-09-24"), 16, 10, 0)),
+        ));
+        for (name, report) in &reports {
+            assert!(report.refused.is_none(), "{name} was refused");
+        }
+        let arms_rows = rig.count("SELECT count(*) FROM counterfactual_arm");
+        let state = (
+            decision_state(&rig, "runtime.sqlite"),
+            decision_state(&rig, "execution.sqlite"),
+        );
+        let pass = {
+            let runtime = rig.runtime.as_ref().expect("runtime");
+            let runner = rig.runner.as_ref().expect("runner");
+            runner
+                .counterfactual_arms(runtime, kst(date("2026-09-24"), 16, 11, 0))
+                .expect("the arms pass reads")
+        };
+        (state, arms_rows, pass)
+    };
+    let (with_arms, written_on, after_on) = run(true);
+    let (without_arms, written_off, after_off) = run(false);
+    assert_eq!(written_off, 0, "off writes no arm");
+    assert_eq!(
+        written_on, 3,
+        "on, the candidate's three arms are written: {after_off:?}"
+    );
+    assert!(
+        after_on.rows.is_empty() && after_on.candidates == 0,
+        "a written arm is not labelled again: {after_on:?}"
+    );
+    assert_eq!(
+        after_off.rows.len(),
+        3,
+        "off, the same pass would label the same three arms"
+    );
+    assert!(
+        with_arms
+            .0
+            .iter()
+            .any(|row| row.starts_with("candidate_record:")),
+        "the dump holds the decision tables"
+    );
+    assert_eq!(
+        with_arms.0.len(),
+        without_arms.0.len(),
+        "runtime.sqlite rows ({written_on} arm rows written with the arms on)"
+    );
+    for (on, off) in with_arms.0.iter().zip(&without_arms.0) {
+        assert_eq!(on, off, "runtime.sqlite differs");
+    }
+    assert_eq!(with_arms.1, without_arms.1, "execution.sqlite differs");
 }
 
 // ── A11 공시 하드블록 ─────────────────────────────────────────────────────────

@@ -5,6 +5,23 @@
     "closed_trades": [],
     "closed_trades_total_count": 0,
     "currency": "USD",
+    "entry_arms": {
+      "basis": "NET_OF_FEES_D1_APPROXIMATION",
+      "blank_reason": "기록된 반사실 갈래 없음 — 러너가 결론 낸 후보가 아직 없음(진행 중인 갈래는 기록하지 않음)",
+      "candidates": 0,
+      "fill_rule": "d1_bar_fill.v1",
+      "from_date": null,
+      "generator": "entry_arms_d1.v1",
+      "groups": [],
+      "pm_rule": "swing_lattice_d1.v1",
+      "precision_tier": "BAR_ONLY",
+      "recent": [],
+      "rows": 0,
+      "rule": "entry_arms_summary.v1",
+      "to_date": null,
+      "totals": [],
+      "window_days": 365
+    },
     "gaps": [
       {
         "field": "fill_calibration",

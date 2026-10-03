@@ -2909,6 +2909,267 @@ impl Runner {
         Ok(pass)
     }
 
+    /// One pass of the entry-policy counterfactual arms
+    /// (`counterfactual.rs`, `STRATEGY.md` §15 U5) over the committed
+    /// candidates of the last [`ARMS_WINDOW_NS`](super::counterfactual::ARMS_WINDOW_NS)
+    /// whose first scenario carries a stop and whose arms are not all written,
+    /// oldest first: the runner's own lots and fills, the completed daily bars
+    /// the bar store holds, the package's §7-1 thresholds. Reads only — `&self`
+    /// — and nothing it returns is read back by a decision.
+    ///
+    /// # Errors
+    ///
+    /// The host's reads (the arms written, the fills' instants).
+    pub fn counterfactual_arms(
+        &self,
+        host: &HostService,
+        now_ns: i64,
+    ) -> Result<super::counterfactual::ArmPass> {
+        use super::counterfactual::{
+            ARMS_BATCH, ARMS_WINDOW_NS, ArmLeg, ArmPass, ArmPlan, CandidateArms, LegBasis,
+            RunnerEntry, RunnerLot, label_arms,
+        };
+        let mut pass = ArmPass::default();
+        let since = now_ns.saturating_sub(ARMS_WINDOW_NS);
+        let written = host.counterfactual_arms_written(since)?;
+        let none = BTreeSet::new();
+        let mut due: Vec<&CandidateRecordWire> = self
+            .committed
+            .values()
+            .filter(|record| {
+                let decided = record.created.decision_at_ns();
+                decided >= since
+                    && decided < now_ns
+                    && record
+                        .scenario
+                        .as_ref()
+                        .is_some_and(|s| s.coordinates().stop().is_some())
+                    && written.get(record.id.as_str()).map_or(0, BTreeSet::len) < 3
+            })
+            .collect();
+        due.sort_by(|a, b| {
+            a.created
+                .decision_at_ns()
+                .cmp(&b.created.decision_at_ns())
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
+        due.truncate(ARMS_BATCH);
+        // The newest completed session of each market the pass reads.
+        let mut newest: BTreeMap<&'static str, i64> = BTreeMap::new();
+        for record in &due {
+            let instrument = record.id.instrument_id();
+            if let (Some(market), Some(last)) = (
+                self.display_market(instrument),
+                self.bars.latest_completed(instrument, Timeframe::D1),
+            ) {
+                let at = newest.entry(market.code()).or_insert(i64::MIN);
+                *at = (*at).max(last.bar.ts_ns());
+            }
+        }
+        for record in due {
+            pass.candidates += 1;
+            let instrument = record.id.instrument_id();
+            let strategy = record.id.strategy_id();
+            let Some(market) = self.display_market(instrument) else {
+                *pass.unlabelable.entry("MARKET_UNKNOWN").or_insert(0) += 1;
+                continue;
+            };
+            let Some(account) = self
+                .accounts
+                .iter()
+                .find(|account| account.key.market() == market)
+            else {
+                *pass.unlabelable.entry("NO_ACCOUNT").or_insert(0) += 1;
+                continue;
+            };
+            let fees = &account.policy.fees;
+            let slippage = match fees {
+                FeeSchedule::Kr(model) => model.slippage_rate(),
+                FeeSchedule::Us(model) => model.slippage_rate(),
+            };
+            // The package the candidate was discovered under: its version is in
+            // the candidate's id; the active member is that package only when
+            // its version is the same, else a lot of the candidate names it.
+            let package_version = record.id.strategy_version().to_owned();
+            let member = self
+                .active
+                .members
+                .get(strategy)
+                .filter(|m| m.verified.compiled.frozen.ir.identity.version == package_version);
+            let params = member
+                .and_then(|m| self.manage.swing_params(&m.verified.compiled.package_hash))
+                .or_else(|| {
+                    self.manage
+                        .lots()
+                        .filter(|lot| lot.memory().candidate_id() == &record.id)
+                        .find_map(|lot| self.manage.swing_params(lot.state().pin().package_hash()))
+                });
+            // The planner's notional cap in units of 1R: per-instrument ppm
+            // over the package's risk rate in ppm (20 % ÷ 0.5 % = 40).
+            let notional_cap =
+                member.and_then(|m| match &m.verified.compiled.frozen.ir.capital_policy {
+                    stock_domain::capital::CapitalPolicy::RiskBased {
+                        risk_budget_policy_ref,
+                        ..
+                    } => super::plan::RISK_BUDGETS
+                        .iter()
+                        .find(|(reference, _)| *reference == risk_budget_policy_ref.as_str())
+                        .map(|(_, bp)| {
+                            (
+                                i64::from(account.policy.limits.per_instrument_ppm()),
+                                i64::from(*bp) * 100,
+                            )
+                        }),
+                    _ => None,
+                });
+            let Some(scenario) = record.scenario.as_ref() else {
+                continue;
+            };
+            let plan = if scenario.revision() != stock_strategy::lifecycle::FIRST_SCENARIO_REVISION
+            {
+                Err("SCENARIO_REVISED")
+            } else {
+                let c = scenario.coordinates();
+                c.stop()
+                    .map(|stop| ArmPlan {
+                        entry: c.entry(),
+                        stop,
+                        target: c.target(),
+                    })
+                    .ok_or("NO_STOP")
+            };
+            let Some(ready_at_ns) = record.ready_at_ns else {
+                *pass.unlabelable.entry("NO_SCENARIO_READY").or_insert(0) += 1;
+                continue;
+            };
+            // What the runner did: its lots of the candidate.
+            let lots: Vec<_> = self
+                .manage
+                .lots()
+                .filter(|lot| lot.memory().candidate_id() == &record.id)
+                .collect();
+            let bought = |lot: &&super::manage::ManagedLot| {
+                let fills = lot.state().fills();
+                fills
+                    .ids()
+                    .filter_map(|id| fills.get(id).map(|facts| (id, facts)))
+                    .filter(|(_, facts)| facts.side() == stock_position::Side::Buy)
+                    .map(|(id, facts)| (id.as_str().to_owned(), facts.clone()))
+                    .collect::<Vec<_>>()
+            };
+            let filled: Vec<_> = lots
+                .iter()
+                .map(|lot| (*lot, bought(lot)))
+                .filter(|(_, fills)| !fills.is_empty())
+                .collect();
+            let runner = match filled.as_slice() {
+                [] => {
+                    if lots.iter().any(|lot| lot.state().has_live_buy())
+                        || !record.state.is_terminal()
+                    {
+                        RunnerEntry::Waiting
+                    } else {
+                        match record.terminal.as_ref() {
+                            Some(end) => {
+                                RunnerEntry::NotEntered(end.reason.code().to_owned(), end.at_ns)
+                            }
+                            None => RunnerEntry::Waiting,
+                        }
+                    }
+                }
+                [(lot, fills)] => {
+                    let state = lot.state();
+                    let settled =
+                        record.state.is_terminal()
+                            || (!state.has_live_buy()
+                                && state.ladder().rungs().iter().all(|rung| {
+                                    rung.status() != stock_position::RungStatus::Planned
+                                }));
+                    if !settled {
+                        RunnerEntry::Waiting
+                    } else {
+                        let intents: Vec<String> = fills
+                            .iter()
+                            .filter_map(|(_, facts)| {
+                                facts.order_id().map(|o| o.as_str().to_owned())
+                            })
+                            .collect::<BTreeSet<_>>()
+                            .into_iter()
+                            .collect();
+                        let instants = host.fill_instants(&intents)?;
+                        let mut legs = Vec::with_capacity(fills.len());
+                        let mut starter = Vec::new();
+                        let mut unknown = false;
+                        for (fill_id, facts) in fills {
+                            let Some(at_ns) = instants.get(fill_id).copied() else {
+                                unknown = true;
+                                break;
+                            };
+                            let leg = ArmLeg {
+                                at_ns,
+                                price: facts.price(),
+                                qty: facts.qty().raw(),
+                                basis: LegBasis::RunnerFill,
+                            };
+                            if facts
+                                .order_id()
+                                .is_some_and(|o| o.as_str() == lot.memory().entry_intent())
+                            {
+                                starter.push(leg);
+                            }
+                            legs.push(leg);
+                        }
+                        match (unknown, state.initial_stop()) {
+                            (true, _) => RunnerEntry::Unfollowable("FILL_TIME_UNKNOWN"),
+                            (false, None) => RunnerEntry::Unfollowable("NO_STOP"),
+                            (false, Some(stop)) => RunnerEntry::Filled(RunnerLot {
+                                position_id: lot.position_id().to_owned(),
+                                package_version: state.pin().package_version().to_owned(),
+                                legs,
+                                starter_legs: lot.memory().is_starter().then_some(starter),
+                                stop,
+                                budget_1r: state.initial_risk_1r(),
+                                atr: lot.memory().atr_at_entry(),
+                                target: lot.memory().target_at_entry(),
+                            }),
+                        }
+                    }
+                }
+                _ => RunnerEntry::Unfollowable("MULTIPLE_LOTS"),
+            };
+            let bars: Vec<ForwardBar> = self
+                .bars
+                .completed(instrument, Timeframe::D1)
+                .map(|completed| ForwardBar {
+                    bar: *completed.bar,
+                    available_at_ns: completed.provenance.available_at_ns,
+                })
+                .collect();
+            let written_arms = written.get(record.id.as_str()).unwrap_or(&none);
+            let input = CandidateArms {
+                candidate_id: record.id.as_str(),
+                instrument_id: instrument,
+                strategy_id: strategy,
+                package_version: &package_version,
+                discovery_axis: record.discovery_axis.code(),
+                market,
+                discovered_at_ns: record.created.decision_at_ns(),
+                ready_at_ns,
+                plan,
+                params: params.as_ref(),
+                fees,
+                slippage,
+                notional_cap,
+                bars: &bars,
+                market_newest_ns: newest.get(market.code()).copied(),
+                runner: &runner,
+                written: written_arms,
+            };
+            pass.take(label_arms(&input, now_ns));
+        }
+        Ok(pass)
+    }
+
     // ── one tick ─────────────────────────────────────────────────────────────
 
     /// Runs one tick (module doc, "One tick").

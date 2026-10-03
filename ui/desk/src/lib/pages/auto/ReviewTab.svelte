@@ -22,6 +22,7 @@
   import Term from '../../widgets/Term.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import AttributionDetail from './AttributionDetail.svelte';
+  import EntryArms from './EntryArms.svelte';
   import { gapLabel, gapsIn, shareText } from './ledger';
   import Section from './Section.svelte';
   import { decimalDirection, decimalText, moneyText } from './view';
@@ -229,6 +230,15 @@
     {#if selected}
       <Section id="rv-detail" eyebrow="상세" title={groupName(selected)} meta={selected.market ? { tone: 'muted', text: say('reviewScope', selected.market) } : { tone: 'muted', text: '국장·미장 통합(R·건수만 합산, 금액은 통화별)' }}>
         <AttributionDetail group={selected} trades={tradesOf(a.trades, selected)} />
+      </Section>
+    {/if}
+
+    <!-- U5 진입 반사실 — 시장 하나일 때(서버 entry_arms) -->
+    {#if d && d.entry_arms}
+      {@const ea = d.entry_arms}
+      {@const warn = ea.totals.some((g) => g.comparisons.some((c) => c.verdict.status === 'FIRED' && c.verdict.severity === 'WARN'))}
+      <Section id="rv-arms" eyebrow="반사실" title="즉시 진입 · 현행 규칙 · 스타터만" meta={{ tone: warn ? 'warn' : 'muted', text: ea.rows ? `후보 ${ea.candidates}` : '기록 없음' }}>
+        <EntryArms block={ea} />
       </Section>
     {/if}
 

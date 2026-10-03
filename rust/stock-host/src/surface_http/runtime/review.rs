@@ -993,6 +993,7 @@ pub fn review(
     let opened = open_all(config);
     let mut defects = Vec::new();
     let outcomes = outcomes_json(&opened, market, names, now_us, &mut defects)?;
+    let entry_arms = entry_arms_json(&opened, market, names, now_us, &mut defects)?;
     let found = home(&opened, market)?;
     let home = match found {
         Ok(home) => home,
@@ -1001,7 +1002,8 @@ pub fn review(
                 json!({
                     "market": market, "account_id": null, "currency": null,
                     "closed_trades": null, "closed_trades_total_count": null,
-                    "outcomes": outcomes, "shadow_results": null, "shadow_results_blank_reason": reason,
+                    "outcomes": outcomes, "entry_arms": entry_arms,
+                    "shadow_results": null, "shadow_results_blank_reason": reason,
                     "sessions": null, "trials": null, "performance": null,
                     "gaps": review_gaps(), "row_defects": defects_json(&defects),
                     "blank_reason": reason,
@@ -1092,6 +1094,7 @@ pub fn review(
             "closed_trades": closed,
             "closed_trades_total_count": closed_total,
             "outcomes": outcomes,
+            "entry_arms": entry_arms,
             "shadow_results": shadow,
             "shadow_results_blank_reason": shadow_reason,
             "sessions": sessions,
@@ -1313,6 +1316,150 @@ fn outcomes_json(
         "by_reason": by_reason,
         "recent": recent.iter().take(OUTCOME_RECENT).map(|r| no_trade_row(r, &opened.instruments, names)).collect::<Vec<_>>(),
     }))
+}
+
+/// How far back the entry-arm summary reads (by the candidates' discovery).
+pub const ENTRY_ARMS_WINDOW_NS: i64 = 365 * 24 * 3_600 * 1_000_000_000;
+/// Candidates the entry-arm block lists, newest first.
+pub const ENTRY_ARMS_RECENT: usize = 50;
+
+/// `entry_arms` — the U5 counterfactual arms of `market`'s candidates
+/// discovered in the last [`ENTRY_ARMS_WINDOW_NS`] (`counterfactual_arm`,
+/// `runtime.sqlite` generation 14), summarised by the kernel the runner's
+/// rows are defined in (`composition::counterfactual::summarize`), and the
+/// newest candidates with their three arms. `null` without a deployment.
+fn entry_arms_json(
+    opened: &Opened,
+    market: &str,
+    names: &NameIndex,
+    now_us: i64,
+    defects: &mut Vec<Defect>,
+) -> Result<Value, Refused> {
+    use crate::composition::counterfactual::{ArmKind, ArmRecord, summarize};
+    if !opened.instruments.configured() {
+        return Ok(Value::Null);
+    }
+    let since = now_us
+        .saturating_mul(NANOS_PER_MICRO)
+        .saturating_sub(ENTRY_ARMS_WINDOW_NS);
+    let mut docs: Vec<(String, String, Value)> = Vec::new();
+    for (_, runtime, _) in &opened.deployments {
+        let Some(conn) = runtime else { continue };
+        let mut stmt = conn
+            .prepare(
+                "SELECT candidate_id, arm, arm_json FROM counterfactual_arm \
+                 WHERE market = ?1 AND decided_at_ns >= ?2 ORDER BY decided_at_ns, candidate_id, arm",
+            )
+            .map_err(sql_refused)?;
+        let rows = stmt
+            .query_map(params![market, since], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(sql_refused)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql_refused)?;
+        for (candidate, arm, text) in rows {
+            match serde_json::from_str::<Value>(&text) {
+                Ok(doc) => docs.push((candidate, arm, doc)),
+                Err(error) => defects.push(Defect {
+                    table: "counterfactual_arm",
+                    key: format!("{candidate}/{arm}"),
+                    reason: error.to_string(),
+                }),
+            }
+        }
+    }
+    let mut records = Vec::with_capacity(docs.len());
+    let mut by_candidate: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+    for (candidate, arm, doc) in &docs {
+        match ArmRecord::from_doc(doc) {
+            Some(record) => records.push(record),
+            None => defects.push(Defect {
+                table: "counterfactual_arm",
+                key: format!("{candidate}/{arm}"),
+                reason: "문서에 요약 필드가 없음".to_owned(),
+            }),
+        }
+        by_candidate
+            .entry(candidate.clone())
+            .or_default()
+            .insert(arm.clone(), doc.clone());
+    }
+    let mut summary = summarize(&records);
+    let mut recent: Vec<(i64, &String, &BTreeMap<String, Value>)> = by_candidate
+        .iter()
+        .map(|(candidate, arms)| {
+            let decided = arms
+                .values()
+                .find_map(|doc| doc.get("decided_at_ns").and_then(Value::as_i64))
+                .unwrap_or(0);
+            (decided, candidate, arms)
+        })
+        .collect();
+    recent.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    let recent: Vec<Value> = recent
+        .into_iter()
+        .take(ENTRY_ARMS_RECENT)
+        .map(|(decided, candidate, arms)| {
+            let any = arms.values().next();
+            let instrument = any
+                .and_then(|doc| doc.get("instrument_id"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let symbol = opened.instruments.symbol(instrument);
+            let (name, name_reason) = named(names, Some(market), symbol);
+            let arm = |kind: ArmKind| {
+                arms.get(kind.code()).map(|doc| {
+                    json!({
+                        "status": doc.get("status"),
+                        "reason": doc.get("reason"),
+                        "entry_basis": doc.get("entry_basis"),
+                        "r_net_bp": doc.get("r_net_bp"),
+                        "r_gross_bp": doc.get("r_gross_bp"),
+                        "mfe_r_bp": doc.get("mfe_r_bp"),
+                        "mae_r_bp": doc.get("mae_r_bp"),
+                        "sessions": doc.get("sessions"),
+                        "entry_date": doc.get("entry_date"),
+                        "last_date": doc.get("last_date"),
+                        "package_version": doc.get("package_version"),
+                    })
+                })
+            };
+            json!({
+                "candidate_id": candidate,
+                "instrument_id": instrument,
+                "symbol": symbol,
+                "name": name,
+                "strategy_id": any.and_then(|doc| doc.get("strategy_id")),
+                "decided_at": at_ns(decided),
+                "immediate": arm(ArmKind::Immediate),
+                "active_rule": arm(ArmKind::ActiveRule),
+                "starter_only": arm(ArmKind::StarterOnly),
+                "blank_reason": name_reason,
+            })
+        })
+        .collect();
+    if let Value::Object(map) = &mut summary {
+        map.insert(
+            "window_days".into(),
+            json!(ENTRY_ARMS_WINDOW_NS / (24 * 3_600 * 1_000_000_000)),
+        );
+        map.insert("candidates".into(), json!(by_candidate.len()));
+        map.insert("recent".into(), Value::Array(recent));
+        map.insert(
+            "blank_reason".into(),
+            if docs.is_empty() {
+                json!("기록된 반사실 갈래 없음 — 러너가 결론 낸 후보가 아직 없음(진행 중인 갈래는 기록하지 않음)")
+            } else {
+                Value::Null
+            },
+        );
+    }
+    Ok(summary)
 }
 
 /// The newest `SHADOW_INTENTS` intents of the account with their three arms

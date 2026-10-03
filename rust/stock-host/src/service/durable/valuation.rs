@@ -7,14 +7,19 @@
 //! token as the state it describes, and a fenced process writes none. None of
 //! these tables is read back by a decision.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use rusqlite::params;
 use stock_domain::error::DomainError;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::sqlite::WriterId;
+use stock_execution::OrderEvent;
 use stock_runtime::lifecycle::ServiceState;
 
 use super::DurableExecution;
+use crate::composition::counterfactual::{ARMS_GENERATOR_VERSION, ArmKind, ArmRow};
 use crate::composition::valuation::{NoTradeLabel, ValuationSnapshot};
+use crate::execution::ExecutionUpdate;
 use crate::service::{HostError, Result};
 
 fn invalid(field: &str, reason: impl std::fmt::Display) -> DomainError {
@@ -207,6 +212,124 @@ impl DurableExecution {
                     label.decided_at_ns,
                     label.generator_version,
                     label.labeled_at_ns,
+                    text,
+                ])?;
+            }
+            Ok(written)
+        })?)
+    }
+
+    /// The arms already written per candidate decided at or after
+    /// `since_ns` (`counterfactual_arm`, generation 14). Read-only; never
+    /// fences.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for a non-runtime caller; [`HostError::Domain`]
+    /// for a failed read or an arm code the table's check should have refused.
+    pub fn counterfactual_arms_written(
+        &self,
+        since_ns: i64,
+    ) -> Result<BTreeMap<String, BTreeSet<ArmKind>>> {
+        self.runtime_seam()?;
+        let rows: Vec<(String, String)> = self.writer.read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT candidate_id, arm FROM counterfactual_arm WHERE decided_at_ns >= ?1",
+            )?;
+            let rows = statement
+                .query_map(params![since_ns], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+            Ok(rows)
+        })?;
+        let mut written: BTreeMap<String, BTreeSet<ArmKind>> = BTreeMap::new();
+        for (candidate, arm) in rows {
+            let arm = ArmKind::from_code(&arm)
+                .ok_or_else(|| invalid("counterfactual_arm.arm", format!("unknown arm {arm}")))?;
+            written.entry(candidate).or_default().insert(arm);
+        }
+        Ok(written)
+    }
+
+    /// The instant execd reported each fill of the runtime's intents
+    /// `intent_ids` (`execution_events`, the `Fill` events' `occurred_at_ns`),
+    /// by fill id. Read-only; never fences.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for a non-runtime caller; [`HostError::Domain`]
+    /// for a failed read or an event document that does not parse.
+    pub fn fill_instants(&self, intent_ids: &[String]) -> Result<BTreeMap<String, i64>> {
+        self.runtime_seam()?;
+        let bodies: Vec<String> = self.writer.read(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT event_json FROM execution_events WHERE intent_id = ?1 ORDER BY causal_seq",
+            )?;
+            let mut bodies = Vec::new();
+            for intent in intent_ids {
+                let rows = statement
+                    .query_map(params![intent], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<String>>>()?;
+                bodies.extend(rows);
+            }
+            Ok(bodies)
+        })?;
+        let mut instants = BTreeMap::new();
+        for body in bodies {
+            let update: ExecutionUpdate = serde_json::from_str(&body)
+                .map_err(|e| invalid("execution_events.event_json", e))?;
+            if let OrderEvent::Fill { fill_id, .. } = &update.event {
+                instants
+                    .entry(fill_id.as_str().to_owned())
+                    .or_insert(update.occurred_at_ns);
+            }
+        }
+        Ok(instants)
+    }
+
+    /// Writes each decided arm once: an arm already written is skipped (the
+    /// table refuses a rewrite), and a row not observed strictly after its
+    /// decision is refused before the transaction. Returns how many were
+    /// written.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for a non-runtime caller or a row observed at
+    /// or before its decision; [`HostError::Domain`] for a lost lease or a row
+    /// the table's checks refuse.
+    pub fn record_counterfactual_arms(&mut self, rows: &[ArmRow]) -> Result<usize> {
+        self.runtime_seam()?;
+        let mut prepared = Vec::with_capacity(rows.len());
+        for row in rows {
+            if row.observed_at_ns <= row.decided_at_ns || row.labeled_at_ns < row.observed_at_ns {
+                return Err(HostError::Contract(
+                    "a counterfactual arm is observed and labelled after its decision",
+                ));
+            }
+            let text = serde_json::to_string(&row.doc)
+                .map_err(|e| invalid("counterfactual_arm.arm_json", e))?;
+            prepared.push((row, text));
+        }
+        Ok(self.writer.write_transaction(|tx| {
+            let mut insert = tx.prepare(
+                "INSERT INTO counterfactual_arm
+                   (candidate_id, arm, market, strategy_id, status, decided_at_ns,
+                    observed_at_ns, labeled_at_ns, generator_version, arm_json)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+                  WHERE NOT EXISTS (SELECT 1 FROM counterfactual_arm
+                                     WHERE candidate_id = ?1 AND arm = ?2)",
+            )?;
+            let mut written = 0;
+            for (row, text) in &prepared {
+                written += insert.execute(params![
+                    row.candidate_id,
+                    row.arm.code(),
+                    row.market.code(),
+                    row.strategy_id,
+                    row.status.code(),
+                    row.decided_at_ns,
+                    row.observed_at_ns,
+                    row.labeled_at_ns,
+                    ARMS_GENERATOR_VERSION,
                     text,
                 ])?;
             }

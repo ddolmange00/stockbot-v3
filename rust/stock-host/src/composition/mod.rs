@@ -3,6 +3,7 @@
 pub mod acc_inputs;
 mod bars;
 mod boot;
+pub mod counterfactual;
 pub mod derive;
 pub mod derive_acc;
 pub mod derive_grade;

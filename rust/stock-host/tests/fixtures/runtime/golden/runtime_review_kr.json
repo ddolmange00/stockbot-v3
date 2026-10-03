@@ -48,6 +48,404 @@
     ],
     "closed_trades_total_count": 1,
     "currency": "KRW",
+    "entry_arms": {
+      "basis": "NET_OF_FEES_D1_APPROXIMATION",
+      "blank_reason": null,
+      "candidates": 1,
+      "fill_rule": "d1_bar_fill.v1",
+      "from_date": "2023-11-13",
+      "generator": "entry_arms_d1.v1",
+      "groups": [
+        {
+          "arms": [
+            {
+              "arm": "IMMEDIATE",
+              "by_entry_basis": {
+                "NEXT_SESSION_OPEN": 1
+              },
+              "by_reason": {
+                "PROTECTIVE_STOP": 1
+              },
+              "censored": 0,
+              "closed": 1,
+              "loss_r_sum_bp": -11037,
+              "losses": 1,
+              "not_entered": 0,
+              "r_net": {
+                "max_bp": -11037,
+                "mean_bp": -11037,
+                "median_bp": -11037,
+                "min_bp": -11037,
+                "n": 1,
+                "p25_bp": -11037,
+                "p75_bp": -11037,
+                "sum_bp": -11037
+              },
+              "r_net_basis": "CLOSED_NET_R_AND_NOT_ENTERED_ZERO",
+              "rows": 1,
+              "win_r_sum_bp": 0,
+              "wins": 0
+            },
+            {
+              "arm": "ACTIVE_RULE",
+              "by_entry_basis": {
+                "RUNNER_FILLS": 1
+              },
+              "by_reason": {
+                "HORIZON_EXPIRED": 1
+              },
+              "censored": 0,
+              "closed": 0,
+              "loss_r_sum_bp": 0,
+              "losses": 0,
+              "not_entered": 1,
+              "r_net": {
+                "max_bp": 0,
+                "mean_bp": 0,
+                "median_bp": 0,
+                "min_bp": 0,
+                "n": 1,
+                "p25_bp": 0,
+                "p75_bp": 0,
+                "sum_bp": 0
+              },
+              "r_net_basis": "CLOSED_NET_R_AND_NOT_ENTERED_ZERO",
+              "rows": 1,
+              "win_r_sum_bp": 0,
+              "wins": 0
+            },
+            {
+              "arm": "STARTER_ONLY",
+              "by_entry_basis": {
+                "NEXT_SESSION_OPEN_THIRD": 1
+              },
+              "by_reason": {
+                "PROTECTIVE_STOP": 1
+              },
+              "censored": 0,
+              "closed": 1,
+              "loss_r_sum_bp": -3684,
+              "losses": 1,
+              "not_entered": 0,
+              "r_net": {
+                "max_bp": -3684,
+                "mean_bp": -3684,
+                "median_bp": -3684,
+                "min_bp": -3684,
+                "n": 1,
+                "p25_bp": -3684,
+                "p75_bp": -3684,
+                "sum_bp": -3684
+              },
+              "r_net_basis": "CLOSED_NET_R_AND_NOT_ENTERED_ZERO",
+              "rows": 1,
+              "win_r_sum_bp": 0,
+              "wins": 0
+            }
+          ],
+          "candidates": 1,
+          "comparisons": [
+            {
+              "a": "IMMEDIATE",
+              "a_better": 0,
+              "a_better_r_sum_bp": 0,
+              "b": "ACTIVE_RULE",
+              "b_better": 1,
+              "b_better_r_sum_bp": 11037,
+              "censored_excluded": 0,
+              "net_r_sum_bp": -11037,
+              "pair": "IMMEDIATE_VS_ACTIVE_RULE",
+              "paired": 1,
+              "rate": {
+                "basis": "WILSON_95_ON_N_EFF_TWO_WAY_INSTRUMENT_DATE",
+                "ci_hi": null,
+                "ci_lo": null,
+                "clusters": 1,
+                "hits": 0,
+                "n": 1,
+                "n_eff": 1.0,
+                "rate": null,
+                "status": "NO_ESTIMATE"
+              },
+              "text": "즉시 진입 vs 현행 규칙 — 짝 1건(유효 1.0, 같음 0) · 표본 부족 — 비율 추정 안 함(유효 1.0 < 10) · 대기로 놓친 R +0.00R · 대기로 피한 R +1.10R (수수료·세금·슬리피지 후, 일봉 근사)",
+              "ties": 0,
+              "verdict": {
+                "code": "INSUFFICIENT_SAMPLE",
+                "n_eff": 1.0,
+                "required": 30.0,
+                "severity": "INFO",
+                "status": "INSUFFICIENT_SAMPLE",
+                "text": "판정 보류 — 유효 표본 1.0/30"
+              }
+            },
+            {
+              "a": "STARTER_ONLY",
+              "a_better": 0,
+              "a_better_r_sum_bp": 0,
+              "b": "ACTIVE_RULE",
+              "b_better": 1,
+              "b_better_r_sum_bp": 3684,
+              "censored_excluded": 0,
+              "net_r_sum_bp": -3684,
+              "pair": "STARTER_ONLY_VS_ACTIVE_RULE",
+              "paired": 1,
+              "rate": {
+                "basis": "WILSON_95_ON_N_EFF_TWO_WAY_INSTRUMENT_DATE",
+                "ci_hi": null,
+                "ci_lo": null,
+                "clusters": 1,
+                "hits": 0,
+                "n": 1,
+                "n_eff": 1.0,
+                "rate": null,
+                "status": "NO_ESTIMATE"
+              },
+              "text": "스타터만 vs 현행 규칙 — 짝 1건(유효 1.0, 같음 0) · 표본 부족 — 비율 추정 안 함(유효 1.0 < 10) · 스타터만이 앞선 R 합 +0.00R · 현행 규칙이 앞선 R 합 +0.36R (수수료·세금·슬리피지 후, 일봉 근사)",
+              "ties": 0,
+              "verdict": {
+                "code": "INSUFFICIENT_SAMPLE",
+                "n_eff": 1.0,
+                "required": 30.0,
+                "severity": "INFO",
+                "status": "INSUFFICIENT_SAMPLE",
+                "text": "판정 보류 — 유효 표본 1.0/30"
+              }
+            }
+          ],
+          "discovery_axis": "STRUCTURAL",
+          "key": "KR|S04_SWING_BREAKOUT|STRUCTURAL",
+          "market": "KR",
+          "market_word": "국장",
+          "package_versions": [
+            "1.1.0"
+          ],
+          "strategy_id": "S04_SWING_BREAKOUT"
+        }
+      ],
+      "pm_rule": "swing_lattice_d1.v1",
+      "precision_tier": "BAR_ONLY",
+      "recent": [
+        {
+          "active_rule": {
+            "entry_basis": "RUNNER_FILLS",
+            "entry_date": null,
+            "last_date": null,
+            "mae_r_bp": null,
+            "mfe_r_bp": null,
+            "package_version": "1.1.0",
+            "r_gross_bp": 0,
+            "r_net_bp": 0,
+            "reason": "HORIZON_EXPIRED",
+            "sessions": null,
+            "status": "NOT_ENTERED"
+          },
+          "blank_reason": null,
+          "candidate_id": "S04_SWING_BREAKOUT:KR:005930:arms-1",
+          "decided_at": "2023-11-13T01:00:00.000000Z",
+          "immediate": {
+            "entry_basis": "NEXT_SESSION_OPEN",
+            "entry_date": "2023-11-14",
+            "last_date": "2023-11-15",
+            "mae_r_bp": -11613,
+            "mfe_r_bp": 2903,
+            "package_version": "1.1.0",
+            "r_gross_bp": -10317,
+            "r_net_bp": -11037,
+            "reason": "PROTECTIVE_STOP",
+            "sessions": 2,
+            "status": "CLOSED"
+          },
+          "instrument_id": "KR:005930",
+          "name": "삼성전자",
+          "starter_only": {
+            "entry_basis": "NEXT_SESSION_OPEN_THIRD",
+            "entry_date": "2023-11-14",
+            "last_date": "2023-11-15",
+            "mae_r_bp": -11613,
+            "mfe_r_bp": 2903,
+            "package_version": "1.1.0",
+            "r_gross_bp": -3444,
+            "r_net_bp": -3684,
+            "reason": "PROTECTIVE_STOP",
+            "sessions": 2,
+            "status": "CLOSED"
+          },
+          "strategy_id": "S04_SWING_BREAKOUT",
+          "symbol": "005930"
+        }
+      ],
+      "rows": 3,
+      "rule": "entry_arms_summary.v1",
+      "to_date": "2023-11-13",
+      "totals": [
+        {
+          "arms": [
+            {
+              "arm": "IMMEDIATE",
+              "by_entry_basis": {
+                "NEXT_SESSION_OPEN": 1
+              },
+              "by_reason": {
+                "PROTECTIVE_STOP": 1
+              },
+              "censored": 0,
+              "closed": 1,
+              "loss_r_sum_bp": -11037,
+              "losses": 1,
+              "not_entered": 0,
+              "r_net": {
+                "max_bp": -11037,
+                "mean_bp": -11037,
+                "median_bp": -11037,
+                "min_bp": -11037,
+                "n": 1,
+                "p25_bp": -11037,
+                "p75_bp": -11037,
+                "sum_bp": -11037
+              },
+              "r_net_basis": "CLOSED_NET_R_AND_NOT_ENTERED_ZERO",
+              "rows": 1,
+              "win_r_sum_bp": 0,
+              "wins": 0
+            },
+            {
+              "arm": "ACTIVE_RULE",
+              "by_entry_basis": {
+                "RUNNER_FILLS": 1
+              },
+              "by_reason": {
+                "HORIZON_EXPIRED": 1
+              },
+              "censored": 0,
+              "closed": 0,
+              "loss_r_sum_bp": 0,
+              "losses": 0,
+              "not_entered": 1,
+              "r_net": {
+                "max_bp": 0,
+                "mean_bp": 0,
+                "median_bp": 0,
+                "min_bp": 0,
+                "n": 1,
+                "p25_bp": 0,
+                "p75_bp": 0,
+                "sum_bp": 0
+              },
+              "r_net_basis": "CLOSED_NET_R_AND_NOT_ENTERED_ZERO",
+              "rows": 1,
+              "win_r_sum_bp": 0,
+              "wins": 0
+            },
+            {
+              "arm": "STARTER_ONLY",
+              "by_entry_basis": {
+                "NEXT_SESSION_OPEN_THIRD": 1
+              },
+              "by_reason": {
+                "PROTECTIVE_STOP": 1
+              },
+              "censored": 0,
+              "closed": 1,
+              "loss_r_sum_bp": -3684,
+              "losses": 1,
+              "not_entered": 0,
+              "r_net": {
+                "max_bp": -3684,
+                "mean_bp": -3684,
+                "median_bp": -3684,
+                "min_bp": -3684,
+                "n": 1,
+                "p25_bp": -3684,
+                "p75_bp": -3684,
+                "sum_bp": -3684
+              },
+              "r_net_basis": "CLOSED_NET_R_AND_NOT_ENTERED_ZERO",
+              "rows": 1,
+              "win_r_sum_bp": 0,
+              "wins": 0
+            }
+          ],
+          "candidates": 1,
+          "comparisons": [
+            {
+              "a": "IMMEDIATE",
+              "a_better": 0,
+              "a_better_r_sum_bp": 0,
+              "b": "ACTIVE_RULE",
+              "b_better": 1,
+              "b_better_r_sum_bp": 11037,
+              "censored_excluded": 0,
+              "net_r_sum_bp": -11037,
+              "pair": "IMMEDIATE_VS_ACTIVE_RULE",
+              "paired": 1,
+              "rate": {
+                "basis": "WILSON_95_ON_N_EFF_TWO_WAY_INSTRUMENT_DATE",
+                "ci_hi": null,
+                "ci_lo": null,
+                "clusters": 1,
+                "hits": 0,
+                "n": 1,
+                "n_eff": 1.0,
+                "rate": null,
+                "status": "NO_ESTIMATE"
+              },
+              "text": "즉시 진입 vs 현행 규칙 — 짝 1건(유효 1.0, 같음 0) · 표본 부족 — 비율 추정 안 함(유효 1.0 < 10) · 대기로 놓친 R +0.00R · 대기로 피한 R +1.10R (수수료·세금·슬리피지 후, 일봉 근사)",
+              "ties": 0,
+              "verdict": {
+                "code": "INSUFFICIENT_SAMPLE",
+                "n_eff": 1.0,
+                "required": 30.0,
+                "severity": "INFO",
+                "status": "INSUFFICIENT_SAMPLE",
+                "text": "판정 보류 — 유효 표본 1.0/30"
+              }
+            },
+            {
+              "a": "STARTER_ONLY",
+              "a_better": 0,
+              "a_better_r_sum_bp": 0,
+              "b": "ACTIVE_RULE",
+              "b_better": 1,
+              "b_better_r_sum_bp": 3684,
+              "censored_excluded": 0,
+              "net_r_sum_bp": -3684,
+              "pair": "STARTER_ONLY_VS_ACTIVE_RULE",
+              "paired": 1,
+              "rate": {
+                "basis": "WILSON_95_ON_N_EFF_TWO_WAY_INSTRUMENT_DATE",
+                "ci_hi": null,
+                "ci_lo": null,
+                "clusters": 1,
+                "hits": 0,
+                "n": 1,
+                "n_eff": 1.0,
+                "rate": null,
+                "status": "NO_ESTIMATE"
+              },
+              "text": "스타터만 vs 현행 규칙 — 짝 1건(유효 1.0, 같음 0) · 표본 부족 — 비율 추정 안 함(유효 1.0 < 10) · 스타터만이 앞선 R 합 +0.00R · 현행 규칙이 앞선 R 합 +0.36R (수수료·세금·슬리피지 후, 일봉 근사)",
+              "ties": 0,
+              "verdict": {
+                "code": "INSUFFICIENT_SAMPLE",
+                "n_eff": 1.0,
+                "required": 30.0,
+                "severity": "INFO",
+                "status": "INSUFFICIENT_SAMPLE",
+                "text": "판정 보류 — 유효 표본 1.0/30"
+              }
+            }
+          ],
+          "discovery_axis": null,
+          "key": "KR||",
+          "market": "KR",
+          "market_word": "국장",
+          "package_versions": [
+            "1.1.0"
+          ],
+          "strategy_id": null
+        }
+      ],
+      "window_days": 365
+    },
     "gaps": [
       {
         "field": "fill_calibration",

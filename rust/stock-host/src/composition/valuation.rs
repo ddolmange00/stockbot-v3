@@ -1076,6 +1076,10 @@ pub struct DisplayPublisher {
     phase: Option<stock_runtime::lifecycle::ServiceState>,
     valued_at: Option<i64>,
     labeled_at: Option<i64>,
+    /// The counterfactual arms (`counterfactual.rs`) are written; off, the
+    /// pass is never run.
+    arms: bool,
+    armed_at: Option<i64>,
     faults: BTreeMap<&'static str, String>,
 }
 
@@ -1089,8 +1093,20 @@ impl DisplayPublisher {
             phase: None,
             valued_at: None,
             labeled_at: None,
+            arms: true,
+            armed_at: None,
             faults: BTreeMap::new(),
         }
+    }
+
+    /// The same publisher with the counterfactual arms on or off. They are on
+    /// by default; off, nothing else the publisher writes changes, and no
+    /// decision changes either way (`tests/runner.rs`
+    /// `the_counterfactual_arms_change_no_decision`).
+    #[must_use]
+    pub fn with_counterfactual_arms(mut self, on: bool) -> DisplayPublisher {
+        self.arms = on;
+        self
     }
 
     /// The heartbeat sequence last written (0 = none).
@@ -1100,7 +1116,9 @@ impl DisplayPublisher {
 
     /// One step at `now`: the heartbeat once a second and on every phase
     /// change, the valuation every [`PUBLISH_INTERVAL_NS`], the labels every
-    /// [`LABEL_INTERVAL_NS`]. Returns the log lines this step produced.
+    /// [`LABEL_INTERVAL_NS`], the counterfactual arms every
+    /// [`ARMS_INTERVAL_NS`](super::counterfactual::ARMS_INTERVAL_NS) when on.
+    /// Returns the log lines this step produced.
     pub fn step(
         &mut self,
         runner: &mut super::runner::Runner,
@@ -1155,6 +1173,26 @@ impl DisplayPublisher {
                 }))
             });
             self.settle("labels", outcome, &mut log);
+        }
+        if self.arms && due(self.armed_at, super::counterfactual::ARMS_INTERVAL_NS) {
+            self.armed_at = Some(now.monotonic_ns);
+            let outcome = runner
+                .counterfactual_arms(host, now.unix_ns)
+                .and_then(|pass| {
+                    let written = host.record_counterfactual_arms(&pass.rows)?;
+                    Ok((written > 0).then(|| {
+                        json!({
+                            "event": "COUNTERFACTUAL_ARMS_LABELLED",
+                            "generator": super::counterfactual::ARMS_GENERATOR_VERSION,
+                            "written": written,
+                            "candidates": pass.candidates,
+                            "pending": pass.pending,
+                            "unlabelable": pass.unlabelable,
+                        })
+                        .to_string()
+                    }))
+                });
+            self.settle("arms", outcome, &mut log);
         }
         log
     }

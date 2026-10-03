@@ -65,6 +65,7 @@ import {
 } from './valuation';
 import { parseAttributionData, type AttributionData, type ReviewPeriod, type ReviewScope } from './attribution';
 import { parseHoldingEvents, type HoldingEventsEnvelope } from './holdingEvents';
+import { parseEntryArms, type EntryArmsBlock } from './entryArms';
 
 export const RUNTIME_SCHEMA = {
   auto: 'ui.runtime_auto.v1',
@@ -1763,6 +1764,8 @@ export interface RuntimeReviewData {
   closed_trades: ClosedTrade[] | null;
   closed_trades_total_count: number | null;
   outcomes: OutcomeBlock | null;
+  /** U5 진입 반사실 갈래 요약(서버 `entry_arms_summary.v1`) — 옛 서버·배포 없음이면 null. */
+  entry_arms: EntryArmsBlock | null;
   shadow_results: { rows: ShadowResultRow[]; total_count: number; truncated: boolean } | null;
   shadow_results_blank_reason: string | null;
   sessions: Sessions | null;
@@ -1811,6 +1814,7 @@ export function parseRuntimeReview(raw: unknown): RuntimeReviewEnvelope {
         }),
         recent: lenientList(has(x, 'recent', p), `${p}.recent`, parseNoTradeRow, defects, looseId('candidate_id')),
       })),
+      entry_arms: parseEntryArms(opt(o, 'entry_arms'), `${path}.entry_arms`, defects),
       shadow_results: nullableObj(has(o, 'shadow_results', path), `${path}.shadow_results`, (s, p) => ({
         rows: lenientList(has(s, 'rows', p), `${p}.rows`, parseShadowRow, defects, looseId('intent_id')),
         total_count: num(has(s, 'total_count', p), `${p}.total_count`),

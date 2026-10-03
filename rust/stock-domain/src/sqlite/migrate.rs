@@ -480,7 +480,7 @@ ALTER TABLE runtime_heartbeat
     'STARTING', 'RECOVERING', 'READY', 'DEGRADED', 'DRAINING', 'STOPPED', 'UNKNOWN'));
 ";
 
-/// `runtime.sqlite` generation 1 → 13.
+/// `runtime.sqlite` generation 1 → 14.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
 /// registry tables and lived in a working tree only — `git` has generation 1
@@ -569,6 +569,14 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         from: 12,
         to: 13,
         steps: &[super::RECEIPT_RETENTION_DDL],
+    },
+    // Additive: the counterfactual arm ledger starts empty — no arm is
+    // invented for a candidate decided before the generation existed; the
+    // runner labels what its bar store and lots still hold.
+    Migration {
+        from: 13,
+        to: 14,
+        steps: &[super::COUNTERFACTUAL_DDL],
     },
 ];
 

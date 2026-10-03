@@ -183,6 +183,10 @@ pub const LIFECYCLE_DDL: &str = include_str!("../migrations/lifecycle.sql");
 pub const VALUATION_DDL: &str = include_str!("../migrations/valuation.sql");
 /// Incremental runner common-truth projection, committed with its journal.
 pub const TRUTH_CHECKPOINT_DDL: &str = include_str!("../migrations/truth_checkpoint.sql");
+/// The entry-policy counterfactual arms (`migrations/counterfactual.sql`,
+/// generation 14): an immutable observation ledger the Shadow runner writes
+/// and no decision reads (`STRATEGY.md` §15 U5).
+pub const COUNTERFACTUAL_DDL: &str = include_str!("../migrations/counterfactual.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
@@ -199,6 +203,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/ipc_retention.sql"),
     include_str!("../migrations/truth_checkpoint.sql"),
     include_str!("../migrations/receipt_retention.sql"),
+    include_str!("../migrations/counterfactual.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -262,7 +267,10 @@ pub const RUNTIME_DDL: &str = concat!(
 /// Generation 13 adds [`RECEIPT_RETENTION_DDL`] (an index only): no receipt,
 /// frame or ACK changes meaning, and the migration deletes nothing — the
 /// expired receipts are pruned afterwards in short chunks by their owner.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 13;
+/// Generation 14 adds [`COUNTERFACTUAL_DDL`] (`counterfactual_arm`, the U5
+/// entry-arm observation ledger): additive, empty at migration, and read by
+/// no decision — no existing table changes.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 14;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

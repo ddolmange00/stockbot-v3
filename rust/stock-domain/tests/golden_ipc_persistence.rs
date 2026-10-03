@@ -1226,12 +1226,14 @@ fn retention_upgrade_preserves_pending_evidence_and_uses_a_bounded_seek() {
     for writer in WRITERS {
         let scratch = Scratch::new();
         // The generation before the retention index: runtime 10 (generation 12's
-        // truth checkpoint and generation 13's receipt index follow the index),
-        // execution 5 (generation 7's receipt index follows it).
+        // truth checkpoint, generation 13's receipt index and generation 14's
+        // counterfactual ledger follow the index), execution 5 (generation 7's
+        // receipt index follows it).
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
                 sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::RECEIPT_RETENTION_DDL)
+                    .strip_suffix(sqlite::COUNTERFACTUAL_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::RECEIPT_RETENTION_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::TRUTH_CHECKPOINT_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::IPC_RETENTION_DDL))
                     .expect("additive indexes and checkpoint tables"),
@@ -1322,8 +1324,9 @@ fn receipt_retention_upgrade_keeps_every_receipt_and_uses_a_bounded_seek() {
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
                 sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::RECEIPT_RETENTION_DDL)
-                    .expect("additive index"),
+                    .strip_suffix(sqlite::COUNTERFACTUAL_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::RECEIPT_RETENTION_DDL))
+                    .expect("additive index and ledger"),
                 12,
             ),
             WriterId::StockExecd => (
@@ -1389,7 +1392,7 @@ fn receipt_retention_upgrade_keeps_every_receipt_and_uses_a_bounded_seek() {
             assert_eq!(
                 version,
                 match writer {
-                    WriterId::StockRuntime => 13,
+                    WriterId::StockRuntime => sqlite::RUNTIME_SCHEMA_VERSION,
                     _ => 7,
                 }
             );

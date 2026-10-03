@@ -1522,6 +1522,11 @@ impl ManageMemory {
         self.atr_at_entry
     }
 
+    /// The scenario's target frozen at the entry.
+    pub const fn target_at_entry(&self) -> Option<Price> {
+        self.target_at_entry
+    }
+
     /// The candidate the entry came from.
     pub const fn candidate_id(&self) -> &CandidateId {
         &self.candidate_id
@@ -1793,6 +1798,16 @@ impl ManageRuntime {
     /// Every lot, by position id.
     pub fn lots(&self) -> impl Iterator<Item = &ManagedLot> {
         self.book.lots.values()
+    }
+
+    /// The §7-1 thresholds of the loaded package `package_hash`, when it is a
+    /// `SWING` package — what its lots are managed by (read-only; the
+    /// counterfactual arms run the same lattice, `counterfactual.rs`).
+    pub fn swing_params(&self, package_hash: &str) -> Option<StrategyParams> {
+        match &self.packages.get(package_hash)?.grid {
+            Grid::Swing(params) => Some(**params),
+            Grid::Accumulate => None,
+        }
     }
 
     /// The highest `engine_delivery_seq` this runtime issued; 0 = none.

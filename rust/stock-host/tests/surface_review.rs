@@ -166,6 +166,82 @@ fn shadow_config(dir: &Path) -> PathBuf {
     path
 }
 
+/// `hh:mm` KST of `date`, ns.
+fn kst_at(date: &str, h: u32, m: u32) -> i64 {
+    use chrono::TimeZone;
+    let date = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
+    chrono::FixedOffset::east_opt(9 * 3_600)
+        .unwrap()
+        .from_local_datetime(&date.and_hms_opt(h, m, 0).unwrap())
+        .unwrap()
+        .timestamp_nanos_opt()
+        .unwrap()
+}
+
+/// The three arms of one KR candidate discovered 2023-11-13 10:00 KST
+/// (`composition::counterfactual`): IMMEDIATE enters 11-14 at 10 010 and is
+/// stopped 11-15; the runner never filled (ACTIVE_RULE 0 R); STARTER_ONLY is
+/// a third of IMMEDIATE.
+fn entry_arms() -> Vec<stock_host::composition::counterfactual::ArmRow> {
+    use stock_host::composition::counterfactual::{
+        ArmLabel, ArmPlan, CandidateArms, RunnerEntry, label_arms,
+    };
+    use stock_host::composition::valuation::ForwardBar;
+    let price = |raw: i64| stock_domain::numeric::Price::new(raw, 0).unwrap();
+    let session = |date: &str, o: i64, h: i64, l: i64, c: i64| ForwardBar {
+        bar: stock_data::bar::Bar::new(
+            kst_at(date, 9, 0),
+            price(o),
+            price(h),
+            price(l),
+            price(c),
+            1_000,
+        )
+        .unwrap(),
+        available_at_ns: kst_at(date, 15, 40),
+    };
+    let bars = [
+        session("2023-11-14", 10_000, 10_100, 9_950, 10_050),
+        session("2023-11-15", 9_800, 9_850, 9_650, 9_700),
+    ];
+    let params = stock_position::StrategyParams::canonical().unwrap();
+    let fees =
+        stock_execution::FeeSchedule::Kr(stock_data::cost::KrCostModel::default_2026().unwrap());
+    let runner = RunnerEntry::NotEntered("HORIZON_EXPIRED".into(), kst_at("2023-11-15", 15, 0));
+    let none = std::collections::BTreeSet::new();
+    let discovered = kst_at("2023-11-13", 10, 0);
+    let input = CandidateArms {
+        candidate_id: "S04_SWING_BREAKOUT:KR:005930:arms-1",
+        instrument_id: "KR:005930",
+        strategy_id: "S04_SWING_BREAKOUT",
+        package_version: "1.1.0",
+        discovery_axis: "STRUCTURAL",
+        market: stock_domain::market::MarketId::Kr,
+        discovered_at_ns: discovered,
+        ready_at_ns: discovered,
+        plan: Ok(ArmPlan {
+            entry: price(10_200),
+            stop: price(9_700),
+            target: None,
+        }),
+        params: Some(&params),
+        fees: &fees,
+        slippage: stock_domain::numeric::Fixed::new(5, 4).unwrap(),
+        notional_cap: Some((200_000, 5_000)),
+        bars: &bars,
+        market_newest_ns: None,
+        runner: &runner,
+        written: &none,
+    };
+    label_arms(&input, kst_at("2023-11-15", 16, 0))
+        .into_iter()
+        .map(|(arm, label)| match label {
+            ArmLabel::Labeled(row) => row,
+            other => panic!("{arm:?}: {other:?}"),
+        })
+        .collect()
+}
+
 struct Fixture {
     world: World,
     config: RuntimeConfig,
@@ -232,6 +308,13 @@ fn fixture() -> Fixture {
             applied_cursor: 0,
             expected_row_version: None,
         }],
+    );
+
+    // A KR candidate's U5 arms, labelled by the runner's kernel.
+    let rows = entry_arms();
+    assert_eq!(
+        world.runtime().record_counterfactual_arms(&rows).unwrap(),
+        3
     );
 
     let repo = legacy_repo::LegacyRepo::full("review-names");
@@ -318,6 +401,24 @@ fn golden_portfolio_and_review_for_both_markets() {
         review::review(&fx.config, &fx.names, Some("US"), NOW_US),
         &state,
     );
+
+    // The U5 arms: the KR candidate's three rows, summarised by the runner's
+    // kernel; one pair is no rate (NO_ESTIMATE), said in the sentence. US has
+    // none, said so.
+    let arms = &kr_review["data"]["entry_arms"];
+    assert_eq!(arms["rows"], 3);
+    assert_eq!(arms["candidates"], 1);
+    assert_eq!(arms["recent"][0]["immediate"]["r_net_bp"], -11_037);
+    assert_eq!(arms["recent"][0]["active_rule"]["status"], "NOT_ENTERED");
+    assert_eq!(
+        arms["recent"][0]["name"],
+        kr_review["data"]["closed_trades"][0]["name"]
+    );
+    let pair = &arms["totals"][0]["comparisons"][0];
+    assert_eq!(pair["rate"]["status"], "NO_ESTIMATE");
+    assert!(pair["text"].as_str().unwrap().contains("표본 부족"));
+    assert_eq!(us_review["data"]["entry_arms"]["rows"], 0);
+    assert!(us_review["data"]["entry_arms"]["blank_reason"].is_string());
 
     // The closed trade's outcome is the execution kernel's: 30 × (1,100 −
     // 1,000) less the 50 entry and the 60 exit fee — the account's own

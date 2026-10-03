@@ -87,6 +87,9 @@ export type Domain =
   | 'tag'
   // §18 포트폴리오·복기(단계 5)
   | 'arm'
+  // §18 entry_arms(U5 진입 반사실 갈래)
+  | 'entryArmReason'
+  | 'entryBasis'
   | 'precisionTier'
   | 'economicBook'
   | 'intervention'
@@ -878,6 +881,37 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     IDEAL: '이상(지연·충격 없음)',
     REALISTIC: '현실(대표값)',
     STRESSED: '가혹',
+  },
+  /** U5 갈래의 끝 — 청산 사유(§7-1 규칙) · 미진입 사유 · 중단(censored) 사유. 후보 종결 사유는 원 코드로 온다. */
+  entryArmReason: {
+    PROTECTIVE_STOP: '손절',
+    PROTECTIVE_STOP_GAP: '갭 손절(시가가 손절 아래)',
+    GIVEBACK: '수익 반납 청산',
+    REVERSE_SIGNAL: '역신호 청산',
+    TAKE_PROFIT_1: '1차 익절',
+    TAKE_PROFIT_2: '2차 익절',
+    RUNNER_TRAIL: '추적 손절',
+    HOLDING_LIMIT: '보유 상한',
+    TIME_STOP: '시간 손절',
+    OPEN_AT_OR_BELOW_STOP: '시가가 손절 이하 — 진입 안 함',
+    STOP_TOO_WIDE: '손절 폭 8% 초과 — 진입 안 함',
+    BELOW_ONE_SHARE: '1주 미만 — 진입 안 함',
+    SERIES_GAP: '일봉 끊김(20일 초과) — 중단',
+    DATA_ENDED: '일봉 끝남 — 중단',
+    HORIZON_CAP: '120 세션 보유 — 중단',
+    HORIZON_EXPIRED: '기간 만료 — 러너 미진입',
+    STRUCTURE_LOST: '구조 이탈 — 러너 미진입',
+    EVIDENCE_STALE: '근거 낡음 — 러너 미진입',
+    THESIS_INVALIDATED: '논지 무효 — 러너 미진입',
+    GRADE_DEMOTED: '등급 강등 — 러너 미진입',
+    SUPERSEDED: '다른 후보로 대체 — 러너 미진입',
+  },
+  /** U5 갈래의 진입 출처. */
+  entryBasis: {
+    NEXT_SESSION_OPEN: '다음 세션 시가 1R',
+    NEXT_SESSION_OPEN_THIRD: '다음 세션 시가 1/3R(러너 스타터 없음)',
+    RUNNER_FILLS: '러너 실제 체결',
+    RUNNER_STARTER_FILLS: '러너 스타터 체결만',
   },
   /** IMP-80 §5 체결 근거의 정밀도. */
   precisionTier: {
@@ -1991,6 +2025,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     TIME_STOP_PROTECTIVE: '시간 손절이 하락 피함',
     ENTRY_FILTER_COSTLY: '놓친 기회 큼',
     ENTRY_FILTER_PROTECTIVE: '미진입이 손실 피함',
+    WAITING_COSTLY: '대기가 놓친 R 큼',
+    WAITING_PROTECTIVE: '대기가 피한 R 큼',
+    STARTER_ONLY_FAVORED: '스타터만이 앞섬',
+    ACTIVE_RULE_FAVORED: '현행 규칙이 앞섬',
+    BALANCED: '같음',
   },
   verdictStatus: {
     FIRED: '해당',

@@ -792,6 +792,39 @@ impl HostService {
         self.storage_result(result)
     }
 
+    /// The counterfactual arms already written for candidates decided at or
+    /// after `since_ns`, read-only (`composition::counterfactual`).
+    pub fn counterfactual_arms_written(
+        &self,
+        since_ns: i64,
+    ) -> Result<
+        std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<crate::composition::counterfactual::ArmKind>,
+        >,
+    > {
+        self.durable.counterfactual_arms_written(since_ns)
+    }
+
+    /// The instant execd reported each of `fill_ids` of the runtime's intents
+    /// `intent_ids`, read-only; a fill not found is absent from the map.
+    pub fn fill_instants(
+        &self,
+        intent_ids: &[String],
+    ) -> Result<std::collections::BTreeMap<String, i64>> {
+        self.durable.fill_instants(intent_ids)
+    }
+
+    /// Writes each decided arm once; returns how many were written. No
+    /// decision reads the table (`composition::counterfactual`).
+    pub fn record_counterfactual_arms(
+        &mut self,
+        rows: &[crate::composition::counterfactual::ArmRow],
+    ) -> Result<usize> {
+        let result = self.durable.record_counterfactual_arms(rows);
+        self.storage_result(result)
+    }
+
     /// Replace the current host sample; a failed observation WITHDRAWS earlier
     /// evidence. Callers cannot retain a previous PASS through a failed probe.
     pub fn observe_host(
