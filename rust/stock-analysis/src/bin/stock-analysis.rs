@@ -9,6 +9,10 @@
 //! stock-analysis edge    --market KR|US --data-root <data> [--months N] [--threads N]
 //!                        (MEA-16 edge events + market summaries → edge_events / edge_stats; every
 //!                        month of D1 unless --months; display/research only)
+//! stock-analysis adjust-breaks --market KR|US --data-root <data> [--months N] [--as-of YYYY-MM-DD]
+//!                        [--symbol-provider kis] [--list N] [--json <file>]
+//!                        (DAT-13, read only: of the stored D1 breaks, how many the corporate_actions
+//!                        ledger explains on the back-adjusted basis; every month unless --months)
 //! stock-analysis convert-deep --market KR|US --data-root <data>   (observe/company_analysis JSON + the per-market layout → analysis_deep buckets)
 //! stock-analysis verify-deep  --market KR|US --data-root <data>   (old JSON files / per-market rows all in the buckets byte for byte; exit 2 if not)
 //! stock-analysis convert-filings --market KR --data-root <data>   (dart_analysis_cache doc_html_* / llm_digest_* → filing_documents / filing_digests)
@@ -55,6 +59,14 @@ struct Args {
     /// `--months` as given (the `edge` command reads every month without it).
     months_given: Option<usize>,
     threads: usize,
+    /// `adjust-breaks`: the view's market date (default: today in the market).
+    as_of: Option<String>,
+    /// `adjust-breaks`: samples per kind.
+    list: usize,
+    /// `adjust-breaks`: write the whole measurement as JSON here.
+    json_out: Option<PathBuf>,
+    /// `adjust-breaks`: symbol-master naming of the D1 symbols.
+    symbol_provider: String,
 }
 
 impl Args {
@@ -68,9 +80,11 @@ impl Args {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: stock-analysis <ingest|compute|run|show|stats|edge|convert-deep|verify-deep|\
+        "usage: stock-analysis <ingest|compute|run|show|stats|edge|adjust-breaks|convert-deep|verify-deep|\
          convert-filings|verify-filings|convert-scores|verify-scores> --market KR|US --data-root <dir> \
          [--staging <file>] [--months N] [--threads N] [--symbol S] [--lake-root <dir>]\n       \
+         stock-analysis adjust-breaks --market KR|US --data-root <dir> [--months N] [--as-of YYYY-MM-DD] \
+         [--symbol-provider kis] [--list N] [--json <file>]\n       \
          stock-analysis <convert-cache|verify-cache|convert-charts|verify-charts> --data-root <dir> \
          [--lake-root <dir>]"
     );
@@ -90,6 +104,10 @@ fn parse() -> Option<Args> {
         lake_root: None,
         months_given: None,
         threads: 2,
+        as_of: None,
+        list: 20,
+        json_out: None,
+        symbol_provider: "kis".to_string(),
     };
     while let Some(flag) = it.next() {
         let value = it.next()?;
@@ -104,6 +122,10 @@ fn parse() -> Option<Args> {
             "--threads" => args.threads = value.parse().ok().filter(|n: &usize| *n >= 1)?,
             "--symbol" => args.symbol = Some(value),
             "--lake-root" => args.lake_root = Some(PathBuf::from(value)),
+            "--as-of" => args.as_of = Some(value),
+            "--list" => args.list = value.parse().ok()?,
+            "--json" => args.json_out = Some(PathBuf::from(value)),
+            "--symbol-provider" => args.symbol_provider = value,
             _ => return None,
         }
     }
@@ -285,6 +307,143 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
             report.written,
             started.elapsed().as_secs_f64()
         ));
+    }
+    Ok(())
+}
+
+/// DAT-13: of the stored D1 breaks, how many the corporate-action ledger explains (read only).
+fn adjust_breaks(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::adjust_check::{
+        MeasureInputs, load_actions, master_lookup, measure, migrated_sources,
+    };
+    use stock_data::adjust::{AsOf, ReplayMode, ResolveConfig};
+    use stock_domain::market::MarketId;
+
+    let market = MarketId::from_code(&args.market).map_err(|e| (1, e.to_string()))?;
+    let canonical = args.data_root.join(CANONICAL_LAKE);
+    let started = Instant::now();
+    let months = args.months_given.unwrap_or(usize::MAX);
+    let bars = load_d1(&canonical, &args.market, months).map_err(|e| (2, format!("bars: {e}")))?;
+    let (migrated, unreadable) = migrated_sources(&canonical, market, &bars.months)
+        .map_err(|e| (2, format!("lineage: {e}")))?;
+    let actions = load_actions(&canonical, market).map_err(|e| (2, format!("ledger: {e}")))?;
+    let lookup =
+        master_lookup(&canonical, market, &args.symbol_provider).map_err(|e| (2, e.to_string()))?;
+    let tz = market_tz(&args.market).map_err(|e| (1, e.to_string()))?;
+    let (at_ns, market_date) = match &args.as_of {
+        Some(day) => {
+            let date = stock_analysis::time::parse_date(day).map_err(|e| (1, e.to_string()))?;
+            // The end of that market day: everything published that day, NEXT_SESSION rows of it not yet.
+            let end = stock_analysis::time::day_start_ns(tz, date + 1)
+                .ok_or((1, format!("--as-of {day}: no instant")))?
+                - 1;
+            (end, date)
+        }
+        None => {
+            let now = now_ns();
+            let today = stock_analysis::time::session_date(tz, now)
+                .map(stock_analysis::time::date32)
+                .ok_or((2, "clock: no market date".to_string()))?;
+            (now, today)
+        }
+    };
+    log(&format!(
+        "adjust-breaks {} bars: months={} rows={} instruments={} skipped={:?} · ledger rows={} · \
+         migrated sources={} unreadable lineage={} ({:.2}s)",
+        args.market,
+        bars.months.len(),
+        bars.rows,
+        bars.series.len(),
+        bars.skipped_months,
+        actions.len(),
+        migrated.len(),
+        unreadable.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    for line in &unreadable {
+        log(&format!("  unreadable migration lineage: {line}"));
+    }
+    let migrated_of = |source: &str| -> Option<bool> {
+        if migrated.contains(source) {
+            Some(true)
+        } else if unreadable.is_empty() {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    let t = Instant::now();
+    let report = measure(
+        &bars,
+        &MeasureInputs {
+            market,
+            migrated: &migrated_of,
+            instrument_of: &lookup,
+            actions: &actions,
+            as_of: AsOf {
+                at_ns,
+                market_date,
+                mode: ReplayMode::IdealPit,
+            },
+            config: ResolveConfig::default(),
+            sample_limit: args.list,
+        },
+    )
+    .map_err(|e| (2, e.to_string()))?;
+    let s = &report.stored_breaks;
+    let x = &report.explained;
+    log(&format!(
+        "  as_of={} series={} mapped={} unmapped={} bars={} (not yet available {} · same session {}) sessions={} ({:.2}s)",
+        report.as_of_date,
+        report.series,
+        report.mapped_series,
+        report.unmapped_series,
+        report.bars,
+        report.bars_not_yet_available,
+        report.bars_same_session,
+        report.sessions,
+        t.elapsed().as_secs_f64()
+    ));
+    log(&format!(
+        "  stored breaks {} (raw {} · migrated {} · seam {} · unknown {}) — explained {} ({:.1}%) \
+         (raw {} · migrated {} · seam {} · unknown {})",
+        s.total,
+        s.raw,
+        s.migrated,
+        s.seam,
+        s.unknown,
+        x.total,
+        report.explained_ratio * 100.0,
+        x.raw,
+        x.migrated,
+        x.seam,
+        x.unknown
+    ));
+    log(&format!(
+        "  stored by year {:?} · explained by year {:?}",
+        report.stored_by_year, report.explained_by_year
+    ));
+    log(&format!(
+        "  remaining by reason {:?}",
+        report.remaining_by_reason
+    ));
+    log(&format!(
+        "  introduced cuts {:?}",
+        report.introduced_by_reason
+    ));
+    log(&format!(
+        "  ledger rows={} on mapped series={} · actions {:?} · applied={} unplaced={} lookahead_risk_series={}",
+        report.ledger_rows,
+        report.ledger_rows_on_series,
+        report.actions_by_kind_status,
+        report.applied_actions,
+        report.unplaced_actions,
+        report.lookahead_risk_series
+    ));
+    if let Some(path) = &args.json_out {
+        let text = serde_json::to_string_pretty(&report).map_err(|e| (2, e.to_string()))?;
+        std::fs::write(path, text).map_err(|e| (3, format!("{}: {e}", path.display())))?;
+        log(&format!("  wrote {}", path.display()));
     }
     Ok(())
 }
@@ -738,6 +897,7 @@ fn main() -> ExitCode {
         "show" => show(&args),
         "stats" => stats(&args),
         "edge" => edge_market(&args),
+        "adjust-breaks" => adjust_breaks(&args),
         "convert-deep" => convert_deep(&args),
         "verify-deep" => verify_deep(&args),
         "convert-filings" => convert_filings(&args),

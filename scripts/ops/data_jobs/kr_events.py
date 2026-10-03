@@ -2,15 +2,16 @@
 """KR events (DAT-24, observe-only) — one source of ``stockbot_io.jobs.ingest_kr_events``.
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\kr_events.py
-        --phase dart_ds005|kis_ksd|kis_vi|kis_us_rights [--env-file env\\trade.env] [--lake-root data\\lake\\canonical]
+        --phase dart_ds005|kis_ksd|kis_vi|kis_us_rights|massive_ca [--env-file env\\trade.env] [--lake-root data\\lake\\canonical]
         [--symbol-master data\\lake\\canonical] [--state-dir data\\state] [--days N] [--dry-run]
 
 | phase | collector call | when |
 |---|---|---|
-| ``dart_ds005`` | ``--provider dart_ds005`` (OpenDART 주요사항보고서 36종, 최근 3일 재수집) | KR 19:40 KST weekdays (DART 접수 마감 뒤) |
+| ``dart_ds005`` | ``--provider dart_ds005 --split-filings`` (OpenDART 주요사항보고서 36종 + 거래소공시 주식분할·병합 결정, 최근 3일 재수집) | KR 19:40 KST weekdays (DART 접수 마감 뒤) |
 | ``kis_ksd`` | ``--provider kis_ksd`` (예탁원 일정 12종, -7 ~ +90일) | KR 20:00 KST weekdays (outside both session windows) |
 | ``kis_vi`` | ``--provider kis_vi`` (VI 현황, 최근 7일의 평일 — 재수집 = 재관측) | KR 16:10 KST weekdays (after the KR window, before the US one) |
 | ``kis_us_rights`` | ``--provider kis_us_rights`` (해외 권리종합, 패키지 US 유니버스 135종목 · -7 ~ +90일) | 07:10 KST Tue-Sat (``market=US`` partition, its own lock) |
+| ``massive_ca`` | ``--provider massive_ca`` (Massive 분할·배당 전 종목, 효력일 -7 ~ +90일, 무료 5회/분 — 보통 3~4회) | 07:20 KST Tue-Sat (after ``kis_us_rights``; same ``kr_events-US`` lock) |
 
 The collector writes ``data/lake/canonical/events/market=KR/period=<year>`` and keys every row by the
 symbol-master id, so it commits nothing until the symbol master exists under ``--symbol-master``
@@ -18,8 +19,8 @@ symbol-master id, so it commits nothing until the symbol master exists under ``-
 decision reads these rows (observe-only; STR-26 will consume DS005 once wired).
 
 Credentials: only the names the phase needs are loaded from ``--env-file`` through the existing
-loader (``DART_API_KEY`` · ``KIS_QUOTE_*`` with the quote namespace's forbidden names so the
-provider's own firewall still fires) and handed to the collector's ``environ`` — nothing enters
+loader (``DART_API_KEY`` · ``POLYGON_API_KEY`` · ``KIS_QUOTE_*`` with the quote namespace's forbidden names so
+the provider's own firewall still fires) and handed to the collector's ``environ`` — nothing enters
 ``os.environ`` and no value is printed. Both phases write the same partitions, so they share one
 lock (``kr_events-KR``) and wait for each other.
 """
@@ -40,15 +41,23 @@ KIS_QUOTE_NAMES = (
     "KIS_QUOTE_ENV",
     "KIS_QUOTE_BASE_URL",
 )
-PHASES = ("dart_ds005", "kis_ksd", "kis_vi", "kis_us_rights")
+PHASES = ("dart_ds005", "kis_ksd", "kis_vi", "kis_us_rights", "massive_ca")
 #: phase -> the events partition market (and the lock).
-MARKET = {"dart_ds005": "KR", "kis_ksd": "KR", "kis_vi": "KR", "kis_us_rights": "US"}
+MARKET = {
+    "dart_ds005": "KR",
+    "kis_ksd": "KR",
+    "kis_vi": "KR",
+    "kis_us_rights": "US",
+    "massive_ca": "US",
+}
+#: phase -> the one key name it loads (the kis_* phases load the quote namespace instead).
+KEY_NAME = {"dart_ds005": "DART_API_KEY", "massive_ca": "POLYGON_API_KEY"}
 LOCK_WAIT_S = 900.0
 
 
 def credential_names(phase: str) -> tuple[str, ...]:
-    if phase == "dart_ds005":
-        return ("DART_API_KEY",)
+    if phase in KEY_NAME:
+        return (KEY_NAME[phase],)
     from stockbot_io.providers.kis import FORBIDDEN_QUOTE_VARS
 
     return (*KIS_QUOTE_NAMES, *FORBIDDEN_QUOTE_VARS)
@@ -75,6 +84,9 @@ def collector_argv(
         argv += ["--token-cache-dir", state_dir]
     if days is not None and phase == "dart_ds005":
         argv += ["--days", str(days)]
+    if phase == "dart_ds005":
+        # DAT-13: 액면분할·병합 결정은 DS005 에 없다 — 거래소공시 목록에서(예탁원 액면교체와 교차 확인).
+        argv.append("--split-filings")
     argv.append("--dry-run" if dry_run else "--commit")
     return argv
 

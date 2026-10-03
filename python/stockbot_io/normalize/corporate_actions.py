@@ -19,21 +19,29 @@
 | ``dart_ds005`` 감자결정 | CAPITAL_REDUCTION | 감자전·후 보통주 ``bfcr_tisstk_ostk``·``atcr_tisstk_ostk`` · 감자기준일 ``cr_std`` · 신주상장예정일 ``crsc_nstklstprd``(= 새 기준으로 거래되는 첫 날) |
 | ``dart_ds005`` 유상증자결정 | RIGHTS(``ic_mthn`` 이 주주배정일 때만) | 증자전 보통주 + 신주 — 발행가·기준일은 이 보고서에 없다 |
 | ``dart_ds005`` 회사분할결정 | SPINOFF(``ex_sm_r`` 이 인적분할일 때만) | 비율·날짜 없음(존속 분할비율 칸이 없다) |
-| ``kis_ksd`` 액면교체 | SPLIT / REVERSE_SPLIT | ``inter_bf_face_amt``·``inter_af_face_amt``·``list_dt`` |
-| ``kis_ksd`` 무상증자·유상증자·자본감소 | 같은 종류 | 날짜만: 기준일 ``record_date``·권리락일 ``right_dt``·상장일 ``list_date`` |
+| ``dart_ds005`` ``DART_I:주식분할결정``·``주식병합결정``(거래소공시 목록, 세부 API 없음) | 행 없음 | 비율 칸이 없다 — 예탁원 액면교체 행과의 **교차 확인** 재료(:func:`split_filing_crosscheck`) |
+| ``kis_ksd`` 액면교체 | SPLIT / REVERSE_SPLIT | ``inter_bf_face_amt``·``inter_af_face_amt``·``list_dt`` · 기준일 ``record_date`` |
+| ``kis_ksd`` 무상증자·유상증자·자본감소 | 같은 종류 | 날짜만: 기준일 ``record_date``·권리락일 ``right_dt``·상장일 ``list_date``(자본감소 = ``list_dt``) |
 | ``kis_us_rights`` | DIVIDEND · DELIST | ``ca_title``·``div_lock_dt``(배당락)·``record_dt``·``pay_dt``·``delist_dt`` · 공표 ``anno_dt`` |
-| Massive(``massive_*`` — 수집기 미연결, fixture 전용) | SPLIT / REVERSE_SPLIT · DIVIDEND | ``split_from``·``split_to``·``execution_date`` · ``cash_amount``·``ex_dividend_date`` |
+| ``massive_ca``(``/stocks/v1/splits``·``/stocks/v1/dividends``) | SPLIT / REVERSE_SPLIT · BONUS_ISSUE(``stock_dividend``) · DIVIDEND | ``split_from``·``split_to``·``execution_date``·``adjustment_type`` · ``cash_amount``·``currency``·``ex_dividend_date``·``record_date``·``pay_date`` |
 
-**예탁원(KSD) 응답 칸 이름은 실호출 전이다**(KIS 예제 사본 기준) — 칸이 없으면 행을 만들지 않고 사유로 센다. KSD 의
-배정율·감자율 칸은 단위(배수/퍼센트)를 확인하지 못해 비율로 쓰지 않는다(날짜만); 비율은 DART 가 준다. KSD 에서 온 행은
-칸 의미가 실측 전이라 ``DEGRADED`` 다. KIS 해외 권리의 분할 공지는 비율이 없어 SPLIT 원장 행이 될 수 없다(사유로 센다).
+**예탁원(KSD) 응답 칸**: 이름은 KIS 공식 저장소 ``examples_llm/domestic_stock/ksdinfo_*/chk_ksdinfo_*.py`` 의
+``COLUMN_MAPPING``(2026-10-03 확인 — 무상 ``record_date``·``sht_cd``·``fix_rate``(확정배정율)·``right_dt``(권리락일)·
+``list_date``, 감자 ``reduce_cap_rate``(감자배정율)·``list_dt``, 액면교체 ``inter_bf_face_amt``·``inter_af_face_amt``·
+``list_dt``·``record_date``)과 같다. 그러나 **값의 표기·배정율 단위(배수/퍼센트)는 공식 문서에 없고**(``NUMERIC_COLUMNS = []``)
+lake 에 커밋된 ``kis_ksd`` 행도 0건(2026-10-03 — 수집 job 미실행)이라 실측 전이다. 그래서 배정율·감자율은 비율로 쓰지
+않고(날짜만, 비율은 DART 가 준다) KSD 에서 온 행은 ``DEGRADED`` 다. 칸이 없으면 행을 만들지 않고 사유로 센다. KIS 해외
+권리의 분할 공지는 비율이 없어 SPLIT 원장 행이 될 수 없다(사유로 센다).
 
 시각: 원천 이벤트의 공개 시각을 그대로 잇는다 — DART = 접수일(``NEXT_SESSION``), KSD = 처음 받은 순간(``EXACT``), KIS 해외
-권리 = 공표일 ``anno_dt``(``NEXT_SESSION``). ``ingested_at_ns`` = 그 원천 이벤트를 우리가 받은 시각. 효력일(ex_date)과 알 수
+권리 = 공표일 ``anno_dt``(``NEXT_SESSION``), Massive = 분할은 받은 순간(``EXACT`` — 공표 시각을 주지 않는다), 배당은
+``declaration_date``(``NEXT_SESSION``). ``ingested_at_ns`` = 그 원천 이벤트를 우리가 받은 시각. 효력일(ex_date)과 알 수
 있게 된 날은 다른 칸이다(effective ≠ knowable).
 
 식별: ``action_id`` = ``<source_id>:<source_event_id>:e<이벤트 revision>`` — 원천 이벤트 판본마다 한 행(revision 0). 같은
 원천의 나중 판본·정정 공시는 새 행이고, 읽는 쪽(Rust)이 같은 원천 안에서는 최신을, 원천 사이에서는 일치를 요구한다.
+같은 원천 이벤트를 이 정규화기의 다른 판(:data:`NORMALIZER_VERSION`)이 다르게 읽으면 그 행의 **다음 revision**
+(``supersedes`` = 직전 행)이다 — 커밋된 행은 고치지 않는다(:func:`merge_actions`).
 
 판단 권한 0.
 """
@@ -85,6 +93,12 @@ CORPORATE_ACTION_COLUMNS = (
 )
 
 MASSIVE_SOURCE_ID = "massive_ca"
+#: 이 정규화기의 판 — 같은 원천 이벤트를 다르게 읽게 되는 변경마다 올린다(commit job 이 계보에 남긴다).
+NORMALIZER_VERSION = "ca-normalize.2026-10-03.2"
+#: DART 거래소공시(``pblntf_ty=I``) 목록에서 온 주식분할·병합 결정 — 세부 API 가 없어 비율이 없다.
+DART_SPLIT_FILING_PREFIX = "DART_I:"
+#: 행 사이 비교에서 빼는 칸(행 식별·계보) — 나머지가 같으면 같은 원장 행이다.
+_LINEAGE_COLUMNS = ("action_row_id", "revision", "supersedes")
 #: Int64 한도 — 정확 정수 쌍이 이것을 넘으면 행을 만들지 않는다(근사 금지).
 _INT64_MAX = 2**63 - 1
 _KR_DATE = re.compile(r"^\s*(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*$")
@@ -215,7 +229,9 @@ def partition_date(row: Mapping[str, Any]) -> str:
     for key in ("ex_date", "record_date", "available_date"):
         if row.get(key):
             return str(row[key])
-    return datetime.fromtimestamp(int(row["ingested_at_ns"]) // 1_000_000_000, UTC).date().isoformat()
+    return (
+        datetime.fromtimestamp(int(row["ingested_at_ns"]) // 1_000_000_000, UTC).date().isoformat()
+    )
 
 
 def _event_base(event: Mapping[str, Any]) -> dict[str, Any]:
@@ -226,7 +242,9 @@ def _event_base(event: Mapping[str, Any]) -> dict[str, Any]:
         "source_revision": event["event_id"],
         "ingested_at_ns": int(event["ingested_at_ns"]),
         "available_at_ns": event.get("available_at_ns"),
-        "available_date": event.get("available_date") if event.get("available_at_ns") is None else None,
+        "available_date": event.get("available_date")
+        if event.get("available_at_ns") is None
+        else None,
         "quality": event.get("quality") or "HEALTHY",
     }
 
@@ -234,8 +252,26 @@ def _event_base(event: Mapping[str, Any]) -> dict[str, Any]:
 # ── DART DS005 ─────────────────────────────────────────────────────────────
 
 
+#: 가격 기준을 바꾸지만 이 판이 행으로 만들지 않는 DS005 종류 → 사유(행 없음 = 그 자리 단절은 그대로 남는다).
+_DART_NOT_BUILT = {
+    "pifricDecsn": "유무상증자 — 유상·무상 결합 권리락 산식(발행가 필요)을 이 판이 만들지 않는다",
+    "cmpMgDecsn": "합병 — 존속회사 가격 기준 무변경(피합병 전환은 계좌층·상폐 평가 소유)",
+    "cmpDvmgDecsn": "분할합병 — 존속 분할비율 칸이 없다",
+    "stkExtrDecsn": "주식교환·이전 — 완전자회사 전환은 계좌층·상폐 평가 소유",
+}
+
+
 def _dart(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedActions) -> None:
-    kind = payload.get("type") or event.get("source_event_kind")
+    source_kind = str(event.get("source_event_kind") or "")
+    if source_kind.startswith(DART_SPLIT_FILING_PREFIX):
+        out.skipped[
+            "dart_ds005:주식분할·병합 결정(거래소공시): 비율 칸 없음 — 예탁원 액면교체와 교차 확인만"
+        ] += 1
+        return
+    kind = payload.get("type") or source_kind
+    if kind in _DART_NOT_BUILT:
+        out.skipped[f"dart_ds005:{kind}: {_DART_NOT_BUILT[kind]}"] += 1
+        return
     if kind not in {"fricDecsn", "crDecsn", "piicDecsn", "cmpDvDecsn"}:
         out.skipped[f"dart_ds005:{kind}: 가격 기준을 바꾸는 기업행위 아님"] += 1
         return
@@ -264,7 +300,10 @@ def _dart(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedA
         if "유상" in method:
             out.skipped["dart_ds005:crDecsn: 유상감자 — 환급금 없이는 기준가 산식이 없다"] += 1
             return
-        before, after = parse_count(d.get("bfcr_tisstk_ostk")), parse_count(d.get("atcr_tisstk_ostk"))
+        before, after = (
+            parse_count(d.get("bfcr_tisstk_ostk")),
+            parse_count(d.get("atcr_tisstk_ostk")),
+        )
         if not before or not after or after >= before:
             out.skipped["dart_ds005:crDecsn: 보통주 감자전·후 수 없음/감소 아님"] += 1
             return
@@ -301,7 +340,10 @@ def _ksd(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedAc
     r = payload.get("row") or {}
     base = {**_event_base(event), "quality": "DEGRADED"}  # 칸 의미 실측 전
     if kind == "rev-split":
-        bf, af = parse_decimal(r.get("inter_bf_face_amt")), parse_decimal(r.get("inter_af_face_amt"))
+        bf, af = (
+            parse_decimal(r.get("inter_bf_face_amt")),
+            parse_decimal(r.get("inter_af_face_amt")),
+        )
         if bf is None or af is None or bf == af:
             out.skipped["kis_ksd:rev-split: 변경 전·후 액면 칸 없음/같음"] += 1
             return
@@ -309,16 +351,14 @@ def _ksd(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedAc
             **base,
             action_kind="SPLIT" if bf > af else "REVERSE_SPLIT",
             ex_date=parse_day(r.get("list_dt")),
+            record_date=parse_day(r.get("record_date")),
             ratio=_ratio(bf, af),
         )
     elif kind in {"bonus-issue", "paidin-capin", "cap-dcrs"}:
-        record, right, listing = (
-            parse_day(r.get("record_date")),
-            parse_day(r.get("right_dt")),
-            parse_day(r.get("list_date")),
-        )
+        record, right = parse_day(r.get("record_date")), parse_day(r.get("right_dt"))
         if kind == "cap-dcrs":
-            action_kind, ex = "CAPITAL_REDUCTION", listing
+            # 공식 칸 이름: 자본감소의 상장일은 ``list_dt``(무상·유상은 ``list_date``) — chk_ksdinfo_cap_dcrs.
+            action_kind, ex = "CAPITAL_REDUCTION", parse_day(r.get("list_dt"))
         else:
             action_kind, ex = ("BONUS_ISSUE" if kind == "bonus-issue" else "RIGHTS"), right
         if record is None and ex is None:
@@ -350,9 +390,13 @@ def _kis_us(event: Mapping[str, Any], payload: Mapping[str, Any], out: Normalize
             pay_date=parse_day(r.get("pay_dt")),
         )
     elif title == "상장폐지":
-        row = corporate_action_row(**base, action_kind="DELIST", ex_date=parse_day(r.get("delist_dt")))
+        row = corporate_action_row(
+            **base, action_kind="DELIST", ex_date=parse_day(r.get("delist_dt"))
+        )
     elif any(word in title for word in ("분할", "병합")):
-        out.skipped["kis_us_rights: 분할·병합 공지에 비율이 없다 — SPLIT 원장 행 불가(Massive 필요)"] += 1
+        out.skipped[
+            "kis_us_rights: 분할·병합 공지에 비율이 없다 — SPLIT 원장 행 불가(Massive 필요)"
+        ] += 1
         return
     else:
         out.skipped[f"kis_us_rights:{title or '?'}: 가격 기준 원장 대상 아님"] += 1
@@ -360,13 +404,68 @@ def _kis_us(event: Mapping[str, Any], payload: Mapping[str, Any], out: Normalize
     out.rows.append(row)
 
 
+# ── Massive corporate actions ──────────────────────────────────────────────
+
+
+def _massive_row(
+    kind: str, item: Mapping[str, Any], base: Mapping[str, Any], out: NormalizedActions
+) -> dict[str, Any] | None:
+    """Massive 결과 한 행(``kind`` = ``split`` | ``dividend``) → RAW_EVENT. 쓸 수 없으면 사유를 세고 None."""
+    if kind == "split":
+        before, after = parse_decimal(item.get("split_from")), parse_decimal(item.get("split_to"))
+        ex = parse_day(item.get("execution_date"))
+        if before is None or after is None or before == after or ex is None:
+            out.skipped["massive splits: split_from·split_to·execution_date 없음/같음"] += 1
+            return None
+        adjustment = str(item.get("adjustment_type") or "")
+        if adjustment == "stock_dividend":
+            # 주식으로 준 배당 = 주식수가 늘어난다(BONUS_ISSUE, `CorporateActionKind` 문서). 줄어드는 주식배당은 없다.
+            if after <= before:
+                out.skipped["massive splits: stock_dividend 인데 주식수가 늘지 않는다"] += 1
+                return None
+            action_kind = "BONUS_ISSUE"
+        else:
+            action_kind = "SPLIT" if after > before else "REVERSE_SPLIT"
+        return corporate_action_row(
+            **base, action_kind=action_kind, ex_date=ex, ratio=_ratio(after, before)
+        )
+    if kind == "dividend":
+        amount = parse_decimal(item.get("cash_amount"))
+        currency = str(item.get("currency") or "").upper()
+        cash = _cash(amount) if amount is not None else None
+        if cash is None or not re.fullmatch(r"[A-Z]{3}", currency):
+            out.skipped["massive dividends: cash_amount·currency 없음/정확한 10진 아님"] += 1
+            return None
+        return corporate_action_row(
+            **base,
+            action_kind="DIVIDEND",
+            ex_date=parse_day(item.get("ex_dividend_date")),
+            record_date=parse_day(item.get("record_date")),
+            pay_date=parse_day(item.get("pay_date")),
+            cash=(cash[0], cash[1], currency),
+        )
+    out.skipped[f"massive:{kind or '?'}: 모르는 종류"] += 1
+    return None
+
+
+def _massive(event: Mapping[str, Any], payload: Mapping[str, Any], out: NormalizedActions) -> None:
+    row = _massive_row(
+        str(payload.get("type") or ""), payload.get("row") or {}, _event_base(event), out
+    )
+    if row is not None:
+        out.rows.append(row)
+
+
 def raw_actions_from_events(events: Iterable[Mapping[str, Any]]) -> NormalizedActions:
     """커밋된 `events.v1` 행들 → RAW_EVENT 행들(입력 순서대로, 결정론)."""
     out = NormalizedActions()
-    handlers: dict[str, Callable[[Mapping[str, Any], Mapping[str, Any], NormalizedActions], None]] = {
+    handlers: dict[
+        str, Callable[[Mapping[str, Any], Mapping[str, Any], NormalizedActions], None]
+    ] = {
         "dart_ds005": _dart,
         "kis_ksd": _ksd,
         "kis_us_rights": _kis_us,
+        MASSIVE_SOURCE_ID: _massive,
     }
     for event in events:
         handler = handlers.get(str(event.get("source_id")))
@@ -381,9 +480,6 @@ def raw_actions_from_events(events: Iterable[Mapping[str, Any]]) -> NormalizedAc
     return out
 
 
-# ── Massive corporate actions (fixture 전용 — 수집기 미연결) ────────────────
-
-
 def massive_actions(
     splits: Iterable[Mapping[str, Any]],
     dividends: Iterable[Mapping[str, Any]],
@@ -392,80 +488,207 @@ def massive_actions(
     fetched_at_ns: int,
     source_revision: str,
 ) -> NormalizedActions:
-    """Massive ``/v3/reference/splits`` · ``/v3/reference/dividends`` 결과 행 → RAW_EVENT.
+    """Massive ``/stocks/v1/splits`` · ``/stocks/v1/dividends`` 결과 행 → RAW_EVENT(events.v1 를 거치지 않는 직결 형태).
 
-    분할에는 공표 시각이 없다 → 받은 순간(``EXACT``). 배당은 ``declaration_date`` 가 있으면 그날(``NEXT_SESSION``).
-    ``resolve(ticker)`` = symbol master 영구 id(없으면 행 없음 + 사유).
+    수집기(`providers.us.massive_corporate_actions`)는 원문을 ``events.v1`` 로 남기고 commit job 이 :func:`raw_actions_from_events`
+    로 옮긴다 — 이 함수는 같은 행 규칙(:func:`_massive_row`)을 원문 목록에 바로 적용한다. 분할에는 공표 시각이 없다 → 받은
+    순간(``EXACT``). 배당은 ``declaration_date`` 가 있으면 그날(``NEXT_SESSION``). ``resolve(ticker)`` = symbol master 영구 id
+    (없으면 행 없음 + 사유).
     """
     out = NormalizedActions()
-    for item in splits:
-        ticker = str(item.get("ticker") or "")
-        instrument = resolve(ticker)
-        before, after = parse_decimal(item.get("split_from")), parse_decimal(item.get("split_to"))
-        ex = parse_day(item.get("execution_date"))
-        if instrument is None:
-            out.skipped[f"massive splits: {ticker} 영구 id 없음"] += 1
-            continue
-        if before is None or after is None or before == after or ex is None:
-            out.skipped["massive splits: split_from·split_to·execution_date 없음/같음"] += 1
-            continue
-        out.rows.append(
-            corporate_action_row(
-                action_id=f"{MASSIVE_SOURCE_ID}:split:{item.get('id') or f'{ticker}:{ex}'}",
-                instrument_id=instrument,
-                action_kind="SPLIT" if after > before else "REVERSE_SPLIT",
-                source_id=MASSIVE_SOURCE_ID,
-                source_revision=source_revision,
-                ingested_at_ns=fetched_at_ns,
-                available_at_ns=fetched_at_ns,
-                ex_date=ex,
-                ratio=_ratio(after, before),
-            )
-        )
-    for item in dividends:
-        ticker = str(item.get("ticker") or "")
-        instrument = resolve(ticker)
-        amount = parse_decimal(item.get("cash_amount"))
-        currency = str(item.get("currency") or "").upper()
-        if instrument is None:
-            out.skipped[f"massive dividends: {ticker} 영구 id 없음"] += 1
-            continue
-        cash = _cash(amount) if amount is not None else None
-        if cash is None or not re.fullmatch(r"[A-Z]{3}", currency):
-            out.skipped["massive dividends: cash_amount·currency 없음/정확한 10진 아님"] += 1
-            continue
-        declared = parse_day(item.get("declaration_date"))
-        identity = item.get("id") or f"{ticker}:{item.get('ex_dividend_date')}"
-        out.rows.append(
-            corporate_action_row(
-                action_id=f"{MASSIVE_SOURCE_ID}:dividend:{identity}",
-                instrument_id=instrument,
-                action_kind="DIVIDEND",
-                source_id=MASSIVE_SOURCE_ID,
-                source_revision=source_revision,
-                ingested_at_ns=fetched_at_ns,
-                available_at_ns=None if declared else fetched_at_ns,
-                available_date=declared,
-                ex_date=parse_day(item.get("ex_dividend_date")),
-                record_date=parse_day(item.get("record_date")),
-                pay_date=parse_day(item.get("pay_date")),
-                cash=(cash[0], cash[1], currency),
-            )
-        )
+    for kind, items in (("split", splits), ("dividend", dividends)):
+        for item in items:
+            ticker = str(item.get("ticker") or "")
+            instrument = resolve(ticker)
+            if instrument is None:
+                out.skipped[f"massive {kind}s: {ticker} 영구 id 없음"] += 1
+                continue
+            date_key = "execution_date" if kind == "split" else "ex_dividend_date"
+            identity = item.get("id") or f"{ticker}:{item.get(date_key)}"
+            declared = parse_day(item.get("declaration_date")) if kind == "dividend" else None
+            base = {
+                "action_id": f"{MASSIVE_SOURCE_ID}:{identity}:e0",
+                "instrument_id": instrument,
+                "source_id": MASSIVE_SOURCE_ID,
+                "source_revision": source_revision,
+                "ingested_at_ns": fetched_at_ns,
+                "available_at_ns": None if declared else fetched_at_ns,
+                "available_date": declared,
+                "quality": "HEALTHY",
+            }
+            row = _massive_row(kind, item, base, out)
+            if row is not None:
+                out.rows.append(row)
     for row in out.rows:
         out.counts[row["action_kind"]] += 1
     return out
 
 
+# ── 커밋 전 병합 ───────────────────────────────────────────────────────────
+
+
+def _content(row: Mapping[str, Any]) -> tuple:
+    return tuple(
+        row.get(column) for column in CORPORATE_ACTION_COLUMNS if column not in _LINEAGE_COLUMNS
+    )
+
+
+def logical_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    """`stock_domain::canonical` 의 논리 사실 = (``action_id``, ``record_kind``)."""
+    return str(row["action_id"]), str(row["record_kind"])
+
+
+@dataclass
+class MergedActions:
+    #: 파티션 → 다음 generation 스냅샷(커밋된 행 + 이번 행). 바뀐 파티션만 담는다.
+    snapshots: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: 파티션 → 이번에 덧붙인 행.
+    added: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    unchanged: int = 0
+    #: 정규화기가 같은 원천 이벤트를 다르게 읽어 덧붙인 다음 revision 의 행 id.
+    revised: list[str] = field(default_factory=list)
+    #: 커밋돼 있는데 이번 정규화가 만들지 않은 논리 사실 수(지우지 않는다 — 원장은 덧붙이기만).
+    not_reproduced: int = 0
+
+
+def merge_actions(
+    existing: Mapping[str, Iterable[Mapping[str, Any]]],
+    incoming: Iterable[Mapping[str, Any]],
+    *,
+    partition_of: Callable[[Mapping[str, Any]], str],
+) -> MergedActions:
+    """커밋된 행(파티션 → 행) + 이번 정규화 행 → 바뀐 파티션의 다음 스냅샷.
+
+    * 같은 논리 사실의 최신 revision 과 내용(계보 칸 밖 전부)이 같으면 그대로(재관측).
+    * 다르면 다음 revision(``supersedes`` = 직전 행 id) — **직전 행과 같은 파티션**에 둔다(계보 검사는 파티션 안에서
+      한다). 커밋된 행은 고치지 않는다.
+    * 처음 보는 사실은 ``partition_of(row)`` 의 파티션에 revision 0 으로.
+    """
+    out = MergedActions()
+    committed: dict[str, list[dict[str, Any]]] = {
+        p: [dict(r) for r in rows] for p, rows in existing.items()
+    }
+    latest: dict[tuple[str, str], tuple[str, dict[str, Any]]] = {}
+    for partition, rows in committed.items():
+        for row in rows:
+            key = logical_key(row)
+            held = latest.get(key)
+            if held is None or int(row["revision"]) > int(held[1]["revision"]):
+                latest[key] = (partition, row)
+    seen: set[tuple[str, str]] = set()
+    for candidate in incoming:
+        key = logical_key(candidate)
+        if key in seen:
+            raise ValueError(f"한 정규화에 같은 논리 사실이 두 번: {key}")
+        seen.add(key)
+        held = latest.get(key)
+        if held is None:
+            partition, row = partition_of(candidate), dict(candidate)
+        elif _content(held[1]) == _content(candidate):
+            out.unchanged += 1
+            continue
+        else:
+            partition, previous = held
+            revision = int(previous["revision"]) + 1
+            row = {
+                **candidate,
+                "revision": revision,
+                "supersedes": previous["action_row_id"],
+                "action_row_id": f"{candidate['action_id']}:{candidate['action_kind']}:r{revision}",
+            }
+            out.revised.append(row["action_row_id"])
+        out.added.setdefault(partition, []).append(row)
+        latest[key] = (partition, row)
+    out.not_reproduced = sum(1 for key in latest if key not in seen)
+    for partition, rows in out.added.items():
+        snapshot = committed.get(partition, []) + rows
+        snapshot.sort(
+            key=lambda r: (
+                r["instrument_id"],
+                r["ex_date"] or r["record_date"] or "",
+                r["action_row_id"],
+            )
+        )
+        out.snapshots[partition] = snapshot
+    return out
+
+
+# ── DART 주식분할·병합 공시 ↔ 예탁원 액면교체 교차 확인 ─────────────────────
+
+
+@dataclass
+class SplitCrosscheck:
+    #: DART 공시와 예탁원 액면교체 행이 둘 다 있는 (종목, 공시 접수번호).
+    matched: list[str] = field(default_factory=list)
+    #: DART 공시만 있다(예탁원 행 없음) — 비율이 없어 이 단절은 계수로 설명되지 않는다.
+    dart_only: list[str] = field(default_factory=list)
+    #: 예탁원 액면교체만 있다(공시 목록에 없음 — 공시명 표기 차이일 수 있다).
+    ksd_only: list[str] = field(default_factory=list)
+
+
+def split_filing_crosscheck(
+    events: Iterable[Mapping[str, Any]],
+    actions: Iterable[Mapping[str, Any]],
+    *,
+    window_days: int = 180,
+) -> SplitCrosscheck:
+    """DART 주식분할·병합 결정 공시(접수일 ``d``)와 예탁원 액면교체 행(효력일 ``e``)을 ``d ≤ e ≤ d + window_days`` 로 잇는다.
+
+    판정 칸을 만들지 않는다 — 원장 행의 품질을 올리지도 않는다. 둘 중 한쪽만 있는 것을 manifest 에 보이게 할 뿐이다.
+    """
+    filings = sorted(
+        (str(e["instrument_id"]), str(e["available_date"] or ""), str(e["source_event_id"]))
+        for e in events
+        if str(e.get("source_event_kind") or "").startswith(DART_SPLIT_FILING_PREFIX)
+        and e.get("instrument_id")
+    )
+    ksd = sorted(
+        (str(a["instrument_id"]), str(a["ex_date"]), str(a["action_row_id"]))
+        for a in actions
+        if a.get("source_id") == "kis_ksd"
+        and a.get("action_kind") in {"SPLIT", "REVERSE_SPLIT"}
+        and a.get("ex_date")
+    )
+    out = SplitCrosscheck()
+    used: set[str] = set()
+    for instrument, filed, rcept in filings:
+        if not filed:
+            out.dart_only.append(f"{instrument} {rcept} (접수일 없음)")
+            continue
+        start = date.fromisoformat(filed)
+        hit = next(
+            (
+                row_id
+                for inst, ex, row_id in ksd
+                if inst == instrument and 0 <= (date.fromisoformat(ex) - start).days <= window_days
+            ),
+            None,
+        )
+        if hit is None:
+            out.dart_only.append(f"{instrument} {rcept} 접수 {filed}")
+        else:
+            used.add(hit)
+            out.matched.append(f"{instrument} {rcept}")
+    out.ksd_only = [f"{inst} 효력 {ex}" for inst, ex, row_id in ksd if row_id not in used]
+    return out
+
+
 __all__ = [
     "CORPORATE_ACTION_COLUMNS",
+    "DART_SPLIT_FILING_PREFIX",
     "MASSIVE_SOURCE_ID",
+    "NORMALIZER_VERSION",
+    "MergedActions",
     "NormalizedActions",
+    "SplitCrosscheck",
     "corporate_action_row",
+    "logical_key",
     "massive_actions",
+    "merge_actions",
     "parse_count",
     "parse_day",
     "parse_decimal",
     "partition_date",
     "raw_actions_from_events",
+    "split_filing_crosscheck",
 ]

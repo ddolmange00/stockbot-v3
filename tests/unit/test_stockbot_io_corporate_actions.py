@@ -1,7 +1,8 @@
 """DAT-13 — `events.v1` → `corporate_actions.v1` RAW_EVENT 정규화(`stockbot_io.normalize.corporate_actions`).
 
 입력 payload 는 2026-10-03 lake 에 실제로 커밋된 DART DS005·KIS 해외 권리 행의 모양 그대로다(코나아이 무상증자·STX 감자·
-LIG 제3자배정·보령 물적분할·EIX 배당·ET 상장폐지). KSD 는 실호출 전이라 KIS 예제의 칸 이름으로 만든 행이다.
+LIG 제3자배정·보령 물적분할·EIX 배당·ET 상장폐지). KSD 는 실호출 전이라 KIS 공식 ``chk_ksdinfo_*`` 의 칸 이름으로 만든
+행이다(자본감소 상장일 = ``list_dt``).
 """
 
 from __future__ import annotations
@@ -159,7 +160,7 @@ def test_ksd_rows_carry_dates_only_and_are_degraded():
         "kis_ksd",
         {"type": "bonus-issue", "row": {"record_date": "20261030", "right_dt": "20261029", "fix_rate": "0.5"}},
     )
-    reduction = kis_event("kis_ksd", {"type": "cap-dcrs", "row": {"record_date": "20261006", "list_date": "20261023"}})
+    reduction = kis_event("kis_ksd", {"type": "cap-dcrs", "row": {"record_date": "20261006", "list_dt": "20261023"}})
     blank = kis_event("kis_ksd", {"type": "bonus-issue", "row": {"sht_cd": "005930"}})
     meeting = kis_event("kis_ksd", {"type": "sharehld-meet", "row": {}})
     out = raw_actions_from_events([split, bonus, reduction, blank, meeting])

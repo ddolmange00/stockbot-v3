@@ -22,6 +22,7 @@
 //! (`evaluate`, pinned by a golden generated from the Python module), and [`read`] serves one
 //! instrument's rows to `stock-surface` without re-computing anything.
 
+pub mod adjust_check;
 pub mod artifacts;
 pub mod bars;
 pub mod charts;

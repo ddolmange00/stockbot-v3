@@ -38,6 +38,16 @@
   칸은 고치지 않고 그대로 싣는다(금액·비율의 단위·형식은 DART 개발가이드 표기 — 숫자 변환은 소비자 몫).
 * ``quality`` = 세부 있음·정정 아님 HEALTHY, 그 밖 DEGRADED(정정 보고서는 원 보고서와의 연결을 지어내지 않는다).
 
+선택(DAT-13 기업행위 이력):
+
+* ``endpoints`` — 세부를 부르고 행을 만들 DS005 종류를 이것만으로 좁힌다(과거 백필 = :data:`CORPORATE_ACTION_ENDPOINTS`).
+  범위 밖 종류의 목록 행은 행을 만들지 않고 이름별로 센다 — 세부를 부르지 않은 종류를 ``MISSING`` 사건으로 남기면 나중
+  실행의 온전한 판이 정정 revision 처럼 보인다.
+* ``split_filings`` — 거래소공시 목록(``pblntf_ty=I``)도 읽어 보고서명이 :data:`SPLIT_FILING_TYPES`
+  (``주식분할결정``·``주식병합결정``, 정정 표지 허용)와 **정확히** 같은 행만 사건으로 남긴다(``source_event_kind`` =
+  ``DART_I:<종류>``, 세부 API 없음 → ``NOT_AVAILABLE``·DEGRADED). 액면분할·병합은 DS005 36종에 없다. 이름에 ``주식분할``·
+  ``주식병합`` 이 들어 있지만 표와 다른 행은 이름별 건수로만 남긴다(표기 확인용 — 짐작으로 맞추지 않는다).
+
 판단 권한 0 — 분류·호재/악재 판정·점수 없음.
 """
 
@@ -46,7 +56,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -57,7 +67,7 @@ from ..symbols import resolve_canonical
 from .dart_client import MAX_LIST_DAYS, DartClient, parse_dart_date, yyyymmdd
 
 PROVIDER_ID = "dart_ds005"
-PROVIDER_VERSION = "1.1.0"
+PROVIDER_VERSION = "1.2.0"
 EVENT_KIND = "MAJOR_REPORT"
 LIST_TYPE = "B"
 KST = timezone(timedelta(hours=9))
@@ -139,6 +149,20 @@ NO_DETAIL_TYPES: tuple[str, ...] = (
     "증여결정",
     "채무인수결정",
 )
+#: 가격 기준·주주 지분을 바꾸는 DS005 종류 — 기업행위 이력 백필이 세부를 부르는 범위(DAT-13).
+CORPORATE_ACTION_ENDPOINTS: tuple[str, ...] = (
+    "piicDecsn",
+    "fricDecsn",
+    "pifricDecsn",
+    "crDecsn",
+    "cmpMgDecsn",
+    "cmpDvDecsn",
+    "cmpDvmgDecsn",
+    "stkExtrDecsn",
+)
+#: 거래소공시(``pblntf_ty=I``) 중 액면분할·병합 결정 — 세부 API 가 없다(``source_event_kind`` = ``DART_I:<종류>``).
+SPLIT_FILING_TYPES: tuple[str, ...] = ("주식분할결정", "주식병합결정")
+SPLIT_LIST_TYPE = "I"
 #: 지우는 글자: 공백 · 가운뎃점 변형(· U+00B7, ㆍ U+318D, ‧ U+2027, ・ U+30FB, ∙ U+2219, • U+2022) · 구두점 · 전각 괄호.
 _PUNCT = re.compile(r"[\s·ㆍ‧・∙•.,、()\[\]{}\uff08\uff09\-/]")
 _TAGS = re.compile(r"^(?:\s*\[[^\]]*\])+")
@@ -182,7 +206,11 @@ class ReportClass:
 
     @property
     def source_event_kind(self) -> str:
-        return f"DS005:{self.endpoint}" if self.endpoint else f"DART_B:{self.key}"
+        if self.endpoint:
+            return f"DS005:{self.endpoint}"
+        if self.key in SPLIT_FILING_BY_KEY:
+            return f"DART_I:{self.key}"
+        return f"DART_B:{self.key}"
 
 
 def report_body(report_nm: str) -> tuple[str, list[str]]:
@@ -210,6 +238,20 @@ def classify_report(report_nm: str) -> ReportClass | None:
     if name is not None:
         return ReportClass(None, name, key, correction, attachment, wrapped)
     return None
+
+
+#: 정규화한 종류 → 원문 종류(거래소공시 주식분할·병합 결정).
+SPLIT_FILING_BY_KEY = {_key(name): name for name in SPLIT_FILING_TYPES}
+
+
+def classify_split_filing(report_nm: str) -> ReportClass | None:
+    """거래소공시 보고서명 → 주식분할·병합 결정이면 :class:`ReportClass`(``endpoint`` = None), 아니면 None."""
+    body, tags = report_body(report_nm)
+    key = _key(body)
+    name = SPLIT_FILING_BY_KEY.get(key)
+    if name is None:
+        return None
+    return ReportClass(None, name, key, bool(tags), any("첨부" in tag for tag in tags), False)
 
 
 def report_type(report_nm: str) -> tuple[str, str, bool] | None:
@@ -248,6 +290,10 @@ class NormalizedMajorReports:
     missing_detail: int = 0
     skipped: list[str] = field(default_factory=list)
     source_revisions: list[str] = field(default_factory=list)
+    #: ``endpoints`` 로 좁혔을 때 범위 밖이라 행을 만들지 않은 종류 → 건수.
+    out_of_scope_reports: dict[str, int] = field(default_factory=dict)
+    #: 거래소공시 목록에서 이름에 ``주식분할``·``주식병합`` 이 있으나 :data:`SPLIT_FILING_TYPES` 와 다른 이름 → 건수.
+    split_name_variants: dict[str, int] = field(default_factory=dict)
 
 
 class DartMajorReportsProvider:
@@ -265,15 +311,24 @@ class DartMajorReportsProvider:
         days: int = DEFAULT_DAYS,
         budget: CallBudget | None = None,
         now_ns: Callable[[], int] = time.time_ns,
+        endpoints: Collection[str] | None = None,
+        split_filings: bool = False,
     ) -> None:
         if not 1 <= days <= MAX_DAYS:
             raise ProviderError(f"days 는 1~{MAX_DAYS} 이어야 한다: {days}")
+        known = {endpoint for endpoint, _name in REPORT_TYPES}
+        if endpoints is not None and (not endpoints or set(endpoints) - known):
+            raise ProviderError(
+                f"모르는 DS005 종류: {sorted(set(endpoints) - known) or '(빈 목록)'}"
+            )
         self._client = client
         self.symbol_master = symbol_master
         self.symbol_provider = symbol_provider
         self.days = days
         self.budget = budget or CallBudget(DEFAULT_MAX_CALLS)
         self._now_ns = now_ns
+        self.endpoints = frozenset(endpoints) if endpoints is not None else None
+        self.split_filings = split_filings
         #: 부르지 못한 세부·목록과 사유.
         self.failures: list[str] = []
 
@@ -299,10 +354,14 @@ class DartMajorReportsProvider:
         for start, end in self.windows(request):
             listing = self._list(start, end)
             payloads.append(listing)
+            if self.split_filings:
+                payloads.append(self._split_list(start, end))
             for row in listing.body["list"]:
                 found = classify_report(str(row.get("report_nm") or ""))
                 corp = str(row.get("corp_code") or "").strip()
                 if found is None or found.endpoint is None or not corp:
+                    continue
+                if self.endpoints is not None and found.endpoint not in self.endpoints:
                     continue
                 group = wanted.setdefault((corp, found.endpoint), [start, False, False])
                 group[0] = min(group[0], start)
@@ -339,6 +398,23 @@ class DartMajorReportsProvider:
         body = {"list": rows, "page_revisions": revisions}
         return RawPayload("list:B", params, body, payload_sha256(body), int(self._now_ns()))
 
+    def _split_list(self, start: date, end: date) -> RawPayload:
+        """거래소공시 목록 한 창 — 주식분할·병합 결정 행만 싣는다(나머지 수만 건은 이름에 ``주식분할``·``주식병합`` 이
+        든 것만 이름별 건수로). 계보 = 쪽마다 sha(전체 쪽을 읽었다는 증거)."""
+        rows, revisions = self._client.list_filings(start, end, SPLIT_LIST_TYPE)
+        kept: list[dict[str, Any]] = []
+        variants: dict[str, int] = {}
+        for row in rows:
+            name = str(row.get("report_nm") or "").strip()
+            if classify_split_filing(name) is not None:
+                kept.append(row)
+            elif "주식분할" in name or "주식병합" in name:
+                key = report_body(name)[0]
+                variants[key] = variants.get(key, 0) + 1
+        params = {"bgn_de": yyyymmdd(start), "end_de": yyyymmdd(end), "pblntf_ty": SPLIT_LIST_TYPE}
+        body = {"list": kept, "page_revisions": revisions, "name_variants": variants}
+        return RawPayload("list:I", params, body, payload_sha256(body), int(self._now_ns()))
+
     # ── normalize ──────────────────────────────────────────────────────────
     def normalize(self, raw: RawBatch) -> list[dict[str, Any]]:
         return self.normalize_report(raw).rows
@@ -358,9 +434,30 @@ class DartMajorReportsProvider:
                         key = report_body(name)[0] or "(빈 보고서명)"
                         report.unmapped_reports[key] = report.unmapped_reports.get(key, 0) + 1
                         continue
+                    if self.endpoints is not None and found.endpoint not in self.endpoints:
+                        report.out_of_scope_reports[found.type_ko] = (
+                            report.out_of_scope_reports.get(found.type_ko, 0) + 1
+                        )
+                        continue
                     if found.endpoint is None:
                         report.no_detail_reports[found.type_ko] = (
                             report.no_detail_reports.get(found.type_ko, 0) + 1
+                        )
+                    rcept = str(row.get("rcept_no") or "").strip()
+                    if not re.fullmatch(r"[0-9]{14}", rcept):
+                        raise ValueError(f"DART list: rcept_no 형식이 아니다: {rcept!r}")
+                    listings.setdefault(rcept, (row, found, payload.fetched_at_ns))
+            elif payload.endpoint == "list:I":
+                report.source_revisions.extend(payload.body.get("page_revisions", []))
+                for name, count in (payload.body.get("name_variants") or {}).items():
+                    report.split_name_variants[name] = (
+                        report.split_name_variants.get(name, 0) + count
+                    )
+                for row in payload.body["list"]:
+                    found = classify_split_filing(str(row.get("report_nm") or ""))
+                    if found is None:
+                        raise ValueError(
+                            f"list:I 에 주식분할·병합 결정이 아닌 행: {row.get('report_nm')!r}"
                         )
                     rcept = str(row.get("rcept_no") or "").strip()
                     if not re.fullmatch(r"[0-9]{14}", rcept):
@@ -444,6 +541,16 @@ class DartMajorReportsProvider:
             report.skipped.append(
                 f"DS005 종류로 맞지 않는 주요사항 공시 {sum(report.unmapped_reports.values())}건(이름별 = manifest)"
             )
+        if report.out_of_scope_reports:
+            report.skipped.append(
+                "세부 범위(endpoints) 밖이라 행을 만들지 않은 종류: "
+                + json.dumps(report.out_of_scope_reports, ensure_ascii=False, sort_keys=True)
+            )
+        if report.split_name_variants:
+            report.skipped.append(
+                "거래소공시 중 '주식분할'·'주식병합' 이 들어 있으나 표와 다른 보고서명(행 없음): "
+                + json.dumps(report.split_name_variants, ensure_ascii=False, sort_keys=True)
+            )
         report.unresolved_symbols = sorted(set(report.unresolved_symbols))
         report.source_revisions = sorted(set(report.source_revisions))
         return report
@@ -488,6 +595,7 @@ def endpoints() -> Sequence[str]:
 
 __all__ = [
     "ATTACHMENT_ONLY",
+    "CORPORATE_ACTION_ENDPOINTS",
     "CORRECTION_LOOKBACK_DAYS",
     "DEFAULT_DAYS",
     "DEFAULT_MAX_CALLS",
@@ -500,12 +608,14 @@ __all__ = [
     "PROVIDER_ID",
     "PROVIDER_VERSION",
     "REPORT_TYPES",
+    "SPLIT_FILING_TYPES",
     "SUPERSEDED",
     "CallBudget",
     "DartMajorReportsProvider",
     "NormalizedMajorReports",
     "ReportClass",
     "classify_report",
+    "classify_split_filing",
     "detail_status",
     "endpoints",
     "regresses",

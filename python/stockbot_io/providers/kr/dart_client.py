@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from ..base import ProviderError, payload_sha256
+from ..base import CallBudget, ProviderError, payload_sha256
 
 BASE_URL = "https://opendart.fss.or.kr/api/"
 #: 공시 목록 한 쪽의 최대 행 수(DART 상한).
@@ -66,9 +66,13 @@ class DartClient:
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
         min_interval_s: float = DEFAULT_MIN_INTERVAL_S,
+        budget: CallBudget | None = None,
     ) -> None:
         if not api_key:
             raise ProviderError("DART API key is missing")
+        #: 모든 호출(목록 쪽·세부)이 먼저 가져가는 예산 — 없으면 무제한(일상 수집은 세부만 provider 가 센다).
+        #: 과거 백필은 일 한도 원장(`stockbot_io.backfill_ledger.LedgerBudget`)을 넣는다.
+        self.budget = budget
         self._api_key = api_key
         self._http = http
         self._now_ns = now_ns
@@ -88,6 +92,8 @@ class DartClient:
 
     def get(self, endpoint: str, params: Mapping[str, str]) -> tuple[dict[str, Any], str, int]:
         """``(본문, sha256, 수신 시각 ns)``. ``013`` 은 ``list`` 가 빈 본문으로 돌려준다."""
+        if self.budget is not None and not self.budget.take():
+            raise ProviderError(f"DART {endpoint}: 호출 예산 {self.budget.limit}회 소진")
         self._pace()
         self.calls += 1
         try:

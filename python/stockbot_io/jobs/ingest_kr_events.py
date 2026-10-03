@@ -13,6 +13,8 @@ the provider (``kis_us_rights`` = US).
     python -m stockbot_io.jobs.ingest_kr_events --provider kis_us_rights [--universe <stockbot_universe.v1>] \
         [--back-days 7 --ahead-days 90] --lake-root data/lake/canonical --symbol-master data/lake/canonical \
         --token-cache-dir data/state
+    python -m stockbot_io.jobs.ingest_kr_events --provider massive_ca [--back-days 7 --ahead-days 90] \
+        [--api-key-env POLYGON_API_KEY] --lake-root data/lake/canonical --symbol-master data/lake/canonical
 
 Default is dry-run (manifest per partition to stdout, nothing written). Exit 0 = success/dry-run
 (also a quiet day with no filing), 2 = provider/normalisation failure or nothing resolvable while
@@ -27,9 +29,17 @@ next revision (``supersedes`` = the previous ``event_id``), a DART event whose d
 again is held back (`dart_major_reports.regresses`). Committed rows are never rewritten.
 
 Keys come from the environment variable names only: ``--api-key-env`` (``DART_API_KEY``, only
-``DART_*`` names) for dart_ds005, ``KIS_QUOTE_*`` for the kis_* providers. They share the runner's
-quote key, so they refuse to run inside the KR or US regular-session window unless
-``--allow-market-hours`` and paces at 0.15 s.
+``DART_*`` names) for dart_ds005, (``POLYGON_API_KEY``, only ``POLYGON_*``/``MASSIVE_*`` names) for
+massive_ca, ``KIS_QUOTE_*`` for the kis_* providers. The kis_* providers share the runner's quote key,
+so they refuse to run inside the KR or US regular-session window unless ``--allow-market-hours`` and
+pace at 0.15 s. massive_ca (DAT-13, US splits/dividends of every ticker in one date window) paces at
+the free plan's 5 calls/minute.
+
+``--split-filings`` (dart_ds005) also reads the exchange-filing list (``pblntf_ty=I``) for the stock
+split / consolidation decisions DS005 does not carry (``DART_I:주식분할결정`` events, no detail).
+
+The per-partition merge-and-commit (:func:`commit_partition_events`) is shared with the history
+backfill (`stockbot_io.jobs.backfill_corporate_actions`).
 """
 
 from __future__ import annotations
@@ -41,7 +51,8 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, timedelta, timezone
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +74,7 @@ from ..providers.kis_observe import ZONES, runner_window
 from ..providers.kr import dart_major_reports as dart
 from ..providers.kr import kis_ksd_schedule as ksd
 from ..providers.kr.dart_client import DartClient
+from ..providers.us import massive_corporate_actions as massive
 from ..universe import US_DEFAULT_UNIVERSE, load_universe
 
 DATASET = "events"
@@ -75,8 +87,20 @@ WRITERS = {
     "kis_ksd": "stockbot_io.kis_ksd",
     "kis_vi": "stockbot_io.kis_vi",
     "kis_us_rights": "stockbot_io.kis_us_rights",
+    "massive_ca": "stockbot_io.massive_ca",
 }
-MARKETS = {"dart_ds005": "KR", "kis_ksd": "KR", "kis_vi": "KR", "kis_us_rights": "US"}
+MARKETS = {
+    "dart_ds005": "KR",
+    "kis_ksd": "KR",
+    "kis_vi": "KR",
+    "kis_us_rights": "US",
+    "massive_ca": "US",
+}
+#: provider -> (default key variable, allowed name prefixes).
+KEY_NAMES = {
+    "dart_ds005": ("DART_API_KEY", ("DART_",)),
+    "massive_ca": ("POLYGON_API_KEY", ("POLYGON_", "MASSIVE_")),
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -95,7 +119,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--only", default=None, help="kis_ksd 종류 일부만(쉼표, 예: dividend,sharehld-meet)"
     )
-    parser.add_argument("--api-key-env", default="DART_API_KEY")
+    parser.add_argument(
+        "--api-key-env",
+        default=None,
+        help="키 환경변수 이름(dart_ds005 = DART_API_KEY, massive_ca = POLYGON_API_KEY 기본)",
+    )
+    parser.add_argument(
+        "--split-filings",
+        action="store_true",
+        help="dart_ds005: 거래소공시 목록의 주식분할·병합 결정도 사건으로(DAT-13)",
+    )
     parser.add_argument("--token-cache-dir", default=None, help="kis_* KIS 토큰 캐시(data/state)")
     parser.add_argument(
         "--universe",
@@ -119,6 +152,68 @@ def partition_of(row: dict[str, Any], market: str = "KR") -> str:
         or datetime.fromtimestamp(row["available_at_ns"] / 1_000_000_000, UTC).date().isoformat()
     )
     return stockcore.canonical_partition(DATASET, day, market=market)
+
+
+def group_by_partition(
+    rows: Sequence[dict[str, Any]], market: str
+) -> dict[str, list[dict[str, Any]]]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(partition_of(row, market), []).append(row)
+    return groups
+
+
+@dataclass
+class PartitionCommit:
+    """한 파티션의 병합·커밋 결과. ``generation`` = None 이면 새로 붙일 행이 없었다(재관측뿐)."""
+
+    added: list[dict[str, Any]]
+    generation: int | None
+    notes: list[str] = field(default_factory=list)
+
+
+def commit_partition_events(
+    lake_root: Path,
+    partition: str,
+    rows: Sequence[dict[str, Any]],
+    *,
+    writer_id: str,
+    source_revisions: Sequence[str],
+    regresses: Callable[[Any, Any], bool] = lambda _old, _new: False,
+) -> PartitionCommit:
+    """커밋된 generation 을 읽어 병합(첫 수신 · 정정 = 다음 revision)하고 새 행이 있으면 다음 generation 으로 커밋한다.
+
+    실패 = ``ValueError``(행 규칙) · ``RuntimeError``(격리 파일·CAS) · ``OSError`` — 호출자가 lake 실패로 다룬다.
+    """
+    current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
+    existing: list[dict[str, Any]] = []
+    committed_revisions: list[str] = []
+    if current is not None:
+        outcome = stockcore.lake_read_rows(str(lake_root), DATASET, partition)
+        if outcome["quarantined"] or outcome["generation"] != current:
+            raise RuntimeError("격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다")
+        existing = outcome["rows"]
+        committed_revisions = outcome["source_revisions"]
+    merged = merge_events(existing, rows, regresses=regresses)
+    notes = []
+    if merged.reobserved:
+        notes.append(f"재관측 {merged.reobserved}건 — 같은 payload, 첫 수신 유지")
+    if merged.revised:
+        notes.append(f"정정 revision {len(merged.revised)}건")
+    notes.extend(merged.held[:MAX_CONFLICT_LINES])
+    generation = None
+    if merged.added:
+        result = stockcore.lake_commit_rows(
+            str(lake_root),
+            DATASET,
+            partition,
+            merged.snapshot,
+            writer_id=writer_id,
+            source_revisions=sorted(set(source_revisions) | set(committed_revisions)),
+            expected_prev=current or 0,
+        )
+        generation = int(result["generation"])
+    return PartitionCommit(merged.added, generation, notes)
 
 
 def main(
@@ -147,9 +242,16 @@ def main(
             file=sys.stderr,
         )
         return EXIT_PROVIDER
-    if args.provider == "dart_ds005" and not args.api_key_env.startswith("DART_"):
-        print("[ingest_kr_events] --api-key-env 는 DART_ 로 시작해야 한다", file=sys.stderr)
-        return EXIT_PROVIDER
+    key_env = None
+    if args.provider in KEY_NAMES:
+        default_name, prefixes = KEY_NAMES[args.provider]
+        key_env = args.api_key_env or default_name
+        if not key_env.startswith(prefixes):
+            print(
+                f"[ingest_kr_events] --api-key-env 는 {'·'.join(prefixes)} 로 시작해야 한다",
+                file=sys.stderr,
+            )
+            return EXIT_PROVIDER
     if args.provider.startswith("kis_") and not args.token_cache_dir:
         print(
             f"[ingest_kr_events] {args.provider} 는 --token-cache-dir 이 필요하다", file=sys.stderr
@@ -166,6 +268,7 @@ def main(
         "kis_ksd": ksd.PROVIDER_VERSION,
         "kis_vi": kis_events.PROVIDER_VERSION,
         "kis_us_rights": kis_events.PROVIDER_VERSION,
+        "massive_ca": massive.PROVIDER_VERSION,
     }[args.provider]
     rows: list[dict[str, Any]] = []
     skipped: list[str] = []
@@ -223,14 +326,13 @@ def main(
         try:
             if args.provider == "dart_ds005":
                 source = dart.DartMajorReportsProvider(
-                    DartClient(
-                        env.get(args.api_key_env, ""), http_client, now_ns=now_ns, sleep=sleep
-                    ),
+                    DartClient(env.get(key_env or "", ""), http_client, now_ns=now_ns, sleep=sleep),
                     symbol_master=args.symbol_master,
                     symbol_provider=args.symbol_provider,
                     days=args.days,
                     budget=CallBudget(args.max_calls or dart.DEFAULT_MAX_CALLS),
                     now_ns=now_ns,
+                    split_filings=args.split_filings,
                 )
                 report = source.normalize_report(source.fetch(RawRequest("KR", date_iso)))
                 if report.unmapped_reports:
@@ -249,6 +351,30 @@ def main(
                         + json.dumps(report.unresolved_listing, ensure_ascii=False, sort_keys=True)
                     )
                 skipped.append(f"dart_ds005 세부 호출 {source.budget.used}/{source.budget.limit}회")
+            elif args.provider == "massive_ca":
+                start, end = massive.default_window(
+                    date.fromisoformat(date_iso),
+                    back_days=args.back_days,
+                    ahead_days=args.ahead_days,
+                )
+                source = massive.MassiveCorporateActionsProvider(
+                    massive.MassiveClient(
+                        env.get(key_env or "", ""),
+                        http_client,
+                        budget=CallBudget(args.max_calls or massive.DEFAULT_MAX_CALLS),
+                        now_ns=now_ns,
+                        sleep=sleep,
+                    ),
+                    symbol_master=args.symbol_master,
+                    symbol_provider=args.symbol_provider,
+                    start=start,
+                    end=end,
+                )
+                report = source.normalize_report(source.fetch(RawRequest("US", date_iso)))
+                skipped.append(
+                    f"massive_ca 호출 {source.budget.used}/{source.budget.limit}회 · 행 "
+                    + json.dumps(report.counts, ensure_ascii=False, sort_keys=True)
+                )
             elif args.provider in ("kis_vi", "kis_us_rights"):
                 window = None if args.allow_market_hours else runner_window(started)
                 if window is not None:
@@ -329,9 +455,7 @@ def main(
                 raise ProviderError(
                     f"사건 {len(unresolved)}건을 영구 id 로 판정하지 못했다 — symbol master 확인"
                 )
-            groups: dict[str, list[dict[str, Any]]] = {}
-            for row in rows:
-                groups.setdefault(partition_of(row, market), []).append(row)
+            groups = group_by_partition(rows, market)
         except (ProviderError, ValueError, OverflowError) as exc:
             # ProviderError 문구 = TR·HTTP·msg_cd·DART status 뿐(키·토큰 없음).
             return emit(EXIT_PROVIDER, [], error=f"{type(exc).__name__}: {exc}")
@@ -342,34 +466,14 @@ def main(
             return max(emit(EXIT_OK, part, partition) for partition, part in sorted(groups.items()))
         for partition, part in sorted(groups.items()):
             try:
-                current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-                existing: list[dict[str, Any]] = []
-                committed_revisions: list[str] = []
-                if current is not None:
-                    outcome = stockcore.lake_read_rows(str(lake_root), DATASET, partition)
-                    if outcome["quarantined"] or outcome["generation"] != current:
-                        raise RuntimeError("격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다")
-                    existing = outcome["rows"]
-                    committed_revisions = outcome["source_revisions"]
-                merged = merge_events(existing, part, regresses=regresses)
-                notes = []
-                if merged.reobserved:
-                    notes.append(f"재관측 {merged.reobserved}건 — 같은 payload, 첫 수신 유지")
-                if merged.revised:
-                    notes.append(f"정정 revision {len(merged.revised)}건")
-                notes.extend(merged.held[:MAX_CONFLICT_LINES])
-                generation = None
-                if merged.added:
-                    result = stockcore.lake_commit_rows(
-                        str(lake_root),
-                        DATASET,
-                        partition,
-                        merged.snapshot,
-                        writer_id=WRITERS[args.provider],
-                        source_revisions=sorted(set(revisions) | set(committed_revisions)),
-                        expected_prev=current or 0,
-                    )
-                    generation = int(result["generation"])
+                merged = commit_partition_events(
+                    lake_root,
+                    partition,
+                    part,
+                    writer_id=WRITERS[args.provider],
+                    source_revisions=revisions,
+                    regresses=regresses,
+                )
             except (ValueError, RuntimeError, OSError) as exc:
                 return emit(
                     EXIT_LAKE,
@@ -394,7 +498,12 @@ def main(
                 else None
             )
             code = emit(
-                EXIT_OK, merged.added, partition, generation=generation, gc=gc_report, notes=notes
+                EXIT_OK,
+                merged.added,
+                partition,
+                generation=merged.generation,
+                gc=gc_report,
+                notes=merged.notes,
             )
             if code:
                 return code

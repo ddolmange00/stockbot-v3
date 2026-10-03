@@ -38,6 +38,10 @@ _JOB_IMPORTS = {
     "us_scan": ("stockbot.app.us_scan_runner",),
     "market_context": ("stockbot_io.jobs.ingest_market_context",),
     "kr_events": ("stockbot_io.jobs.ingest_kr_events",),
+    "corporate_actions": (
+        "stockbot_io.jobs.commit_corporate_actions",
+        "stockbot_io.jobs.backfill_corporate_actions",
+    ),
     "symbol_features": ("stockbot_io.jobs.ingest_symbol_features",),
     "open_data": (
         "stockbot_io.jobs.ingest_open_data",
@@ -366,6 +370,7 @@ def test_a_five_minute_kr_phase_skips_while_another_kr_phase_commits(in_process)
             ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL", "KIS_QUOTE_ENV"],
             True,
         ),
+        ("massive_ca", ["POLYGON_API_KEY"], False),
     ],
 )
 def test_kr_events_hands_the_collector_only_its_phase_names(
@@ -376,7 +381,7 @@ def test_kr_events_hands_the_collector_only_its_phase_names(
         "KIS_APP_KEY": "main", "KIS_ACCOUNT_NO": "1", "KIS_QUOTE_APP_KEY": "q",
         "KIS_QUOTE_APP_SECRET": "qs", "KIS_QUOTE_ENV": "prod",
         "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
-        "DART_API_KEY": "d", "KRX_OPENAPI_KEY": "k",
+        "DART_API_KEY": "d", "KRX_OPENAPI_KEY": "k", "POLYGON_API_KEY": "p",
     })  # fmt: skip
     calls: list = []
     code = module.main(
@@ -389,7 +394,67 @@ def test_kr_events_hands_the_collector_only_its_phase_names(
     assert argv[:2] == ["--provider", phase] and argv[-1] == "--commit"
     assert argv[argv.index("--symbol-master") + 1] == "data/lake/canonical"
     assert ("--token-cache-dir" in argv) == token_cache
+    assert ("--split-filings" in argv) == (phase == "dart_ds005")
     assert sorted(environ) == expected_names
+
+
+def test_corporate_actions_commit_needs_no_credential_and_takes_its_own_lock(in_process):
+    """DAT-13: the ledger commit reads only the lake — no env file, no names, its own per-market lock."""
+    module = _load("corporate_actions")
+    calls: list = []
+
+    def run(argv):
+        calls.append(list(argv))
+        return 0
+
+    state = in_process / "state"
+    code = module.main(
+        ["--phase", "commit", "--market", "US", "--cwd", str(in_process),
+         "--env-file", str(in_process / "missing.env"), "--state-dir", str(state)],
+        collector=run,
+    )  # fmt: skip
+    assert code == 0
+    assert calls == [["--market", "US", "--lake-root", "data/lake/canonical", "--commit"]]
+    assert (state / "data_jobs" / "corporate_actions-US.lock").exists()
+    assert module.main(["--phase", "commit", "--cwd", str(in_process)], collector=run) == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "names", "lock"),
+    [
+        ("dart_ds005", ["DART_API_KEY"], "kr_events-KR"),
+        (
+            "kis_ksd",
+            ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL", "KIS_QUOTE_ENV"],
+            "kr_events-KR",
+        ),
+        ("massive_ca", ["POLYGON_API_KEY"], "kr_events-US"),
+    ],
+)
+def test_corporate_actions_backfill_hands_only_its_source_names(in_process, source, names, lock):
+    module = _load("corporate_actions")
+    env = _env_file(in_process / "trade.env", {
+        "KIS_APP_KEY": "main", "KIS_ACCOUNT_NO": "1", "KIS_QUOTE_APP_KEY": "q",
+        "KIS_QUOTE_APP_SECRET": "qs", "KIS_QUOTE_ENV": "prod",
+        "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
+        "DART_API_KEY": "d", "POLYGON_API_KEY": "p",
+    })  # fmt: skip
+    calls: list = []
+    state = in_process / "state"
+    code = module.main(
+        ["--phase", "backfill", "--source", source, "--from", "2023-08-01", "--cwd", str(in_process),
+         "--env-file", str(env), "--state-dir", str(state)],
+        collector=_collector(calls),
+    )  # fmt: skip
+    assert code == 0
+    [(argv, environ)] = calls
+    assert argv[:2] == ["--source", source] and argv[-1] == "--commit"
+    assert argv[argv.index("--ledger") + 1] == str(state / "ca_backfill" / f"{source}.json")
+    assert argv[argv.index("--from") + 1] == "2023-08-01"
+    assert ("--token-cache-dir" in argv) == (source == "kis_ksd")
+    assert sorted(environ) == names
+    # The backfill writes the events partitions the kr_events collectors write: their lock.
+    assert (state / "data_jobs" / f"{lock}.lock").exists()
 
 
 @pytest.mark.parametrize(
