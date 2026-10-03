@@ -14,19 +14,25 @@
   - 40 D: `stock-position` `CapitalAccount{market}` 두 인스턴스, 분모 = 자기 계좌 총액(+외부 유입), kill 은 `state/runtime.sqlite` 계좌별 행(OPS-7).
   - 95 H: Python `portfolio_gates`·`market_band`·합산 NAV 코드 삭제(구 경로 OFF 와 함께).
 - [ ] STR-20 `[100·C]` 본절 구조 우선(§7-1): 구조 본절 사다리 1순위 · 0.75R 폴백 · 0.35R 고정 폐지(`position_manager` ③.5). 설계 승인 2026-09-19, 집행은 S8 D 에서 순서대로.
+  - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - 40 D: PM 정책 = `이전 상태 + 이벤트 + 알 수 있던 데이터 → 다음 상태 + intent + reason`; 본절 후보 = 구조 레벨(멀티TF S/R) 우선, 없으면 0.75R, 0.35R 상수 제거. SL 은 롱 기준 올리기만(불변식).
 - [ ] STR-21 `[100·C]` Candidate Registry 객체(§3-1·§4): `candidate_id = instrument_id:strategy_id@strategy_version:structural_scope:horizon:discovery_epoch`(§3-5:151 identity 6요소, 4차 수정) · `opportunity_reason` · `originating_strategy_id/version` · `scenario_ref` · `horizon` · `revision`(thesis 객체 없음), 상태 `DISCOVERED→OBSERVING→SCENARIO_READY→CLOSED(+terminal_reason 6종, ended_at)`, 후보 파일 = Registry export.
+  - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - 10 A(완료): `CandidateId`·`CandidateState`·`CandidateTerminalReason`·Arrow `candidates` 스키마(discovery_epoch·terminal_reason·ended_at_engine_ns).
   - 30 C: Registry = `stock-strategy` 소유, Scanner Core 는 플러그인 의미론을 하드코딩하지 않음(`STRATEGY.md` §3-5 Family 1:N).
   - 60 F: 후보 파일 export 는 Registry 스냅샷(표시·측정용, 진입 권위 아님 — `.claude/rules/security.md` 후보 계약 유지).
 - [ ] STR-22 `[100·C]` 손실 한도 표시화(§8): A8·A9·A13 차단·`AUTO_KILL_ON_BREACH` 제거, `risk_sizer` dd·loss_streak·market_band 축 삭제(5축), Allocator throttle·heat clip 제거.
+  - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - 40 D: `stock-position` safety = HARD_GATE 17종만 차단(§5-1); daily-loss auto-stop·DD/loss-streak 곱수·market-band throttle 은 관측 축(§8 표시)으로만 남김.
   - 60 F: 데스크가 표시축을 읽는다(차단 아님).
 - [ ] STR-4 `[100·C]` 잔여: leg2/3 집행층 resting LIMIT(`_submit_ladder_leg2` 는 터치 후 MARKET) · 스타터만 체결 시 `total_1r`=1/3R 피라미딩 스톱 과타이트(측정 후) · reader net-R 분모 이원(진입 psr vs 재앵커 psr).
+  - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - 40 D: 사다리 leg 는 `OrderKind::Limit` + 유효 창(트리거 밴드·시간) 밖이면 회수(`STRATEGY.md` §14 호가 기반 지정가), 미체결 leg 는 `PENDING/UNKNOWN` 원장.
   - 70: net-R 분모 = 진입 시점 planned loss 로 단일화(재앵커는 별도 지표).
 - [ ] STR-14 `[100·C]` 잔여: US 사이징도 `final_size_multiplier` 경유 · ACCUMULATE 는 별도 계약(§7-2 매수 계획, grade×regime 2축만) · rr 축 `min_rr_swing` 3.0 뒤라 거의 미발화. market_band·loss_streak 는 STR-22.
+  - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
 - [ ] STR-23 `[100·C]` ACCUMULATE(꿀종목) 실가동 막힘 4건 — **대표님 결정 대기**(2026-09-29 실측: `ACC_HIDDEN_GEM` 배포 revision 1 ACTIVE 이나 후보 0; acc_inputs 첫 생산 KR 2,638·US 135, 스냅샷 평가 KR 241종목 전부 C·A 0, US 확정 0).
+  - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - ① 발견 규칙 없음: 패키지에 `discovery.policy_ref` 부재 → 후보 미생성. 안 (가) 매일 acc_inputs 수집 뒤 전 종목 등급, A = 후보·B = 관찰 (나) SWING 승격만. **추천 (가)** — §7-2 편입 자격이 "A 또는 승격" 두 경로.
   - ② 필수 입력 `PROMOTION.SWING_TO_ACCUMULATE` 생산자 없음 → 항상 NOT_READY. 안 (가) 승격 입력을 A 직접 경로에서는 선택 입력으로 (나) 승격 생산자 먼저(§7-3: TP1 +1R ∧ HIDDEN_GEM ≥ 3 ∧ 시장 방향 게이트). **추천 (가) 먼저, (나)는 SWING 체결이 생긴 뒤.**
   - ③ W1 200봉 요구 vs 이력 약 69주(2025-06~). 안 (가) 패키지 요구를 §3-2 ④(완료 일봉: SMA50/150/200·252일 고가·8주 박스)에 맞춤 (나) 주봉 4년 백필. **추천 (가)** — W1 200 요구의 출처는 코드 재확인 필요.
@@ -35,10 +41,94 @@
   - 30 C: `CapitalPolicy` 에서 SWING = `RISK_BASED`, ACCUMULATE = `TARGET_WEIGHT`(12 tranche 균등, `STRATEGY.md` §7-2) 로 선언.
   - 40 D: runtime 이 `CapitalRequest` 인스턴스 생성 — 곱수 5축(§5-3)은 SWING 만, ACCUMULATE 는 grade×regime 2축.
 - [ ] STR-16 `[100·C]` 잔여: US `trading_days_held` 미주입(보유 상한 US 미발화) · §7-3 승격 조건 입력이 `ManageContext` 에 없어 60일 초과 시 기본 청산 · `decide_scenario_verdict` 큐 상태 전이 미소비.
+  - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - 40 D: `ManageContext` 를 Rust 타입으로(§7-2 논지 영향 축 포함), 세션 달력 기반 `trading_days_held` 는 `stock-data` calendar 커널(20 B).
 - [ ] STR-10 `[100·C]` 잔여: §7-2 "재평가 미처리 시 신규 트랜치 정지" 집행 미배선 — `forced_agenda`(`enforced:false`) 만, 트랜치 경로가 기한을 읽지 않음.
+  - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - 40 D: ACCUMULATE 트랜치 실행 전 재평가 기한 검사 → 미처리면 `WAIT` intent + reason.
 - [ ] STR-19 `[100·C]` 잔여: live 진입 경로가 진입 유형(즉시·leg·지정가)을 운반하지 않아 FILL `reason_code` 미각인(shadow 완료) · 보유 카드 사유 미부착 · `us_order_runner` emit 미각인.
+  - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - 40 D: `OrderIntentV1` 에 진입 유형은 `execution_mode`/`kind` + `entry_decision_id` 로 각인(`ipc_domain`), FILL 이벤트가 `reason_code` 를 원장에 남김.
 - [ ] STR-7 `[R]` 진입 밴드 재교정: BREAKOUT 3.0%·RECLAIM 1.5%·PULLBACK 1.0% prior 를 실측 표본으로(S4 뒤, `STRATEGY.md` §15 [U]).
+  - 2026-10-01 검수 반영 상세: [STR 실행 범위·선행 조건·인수 기준](STR.md#검수-반영--s04-실배선과-교체-연구-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - 70: 표본이 쌓인 뒤 prior 표 "현행값·측정값" 열로 교정(BP-7). 100 전 필수 아님.
+- [ ] STR-24 `[100·C]` **지지·저항 존 엔진**(대표님 2026-10-03 "선으로만, 하나만 표시돼서 아쉽다" · 조사 `docs/research/2026-10-03-open-data/`): 현행 산출 로직(스윙·매물대·주봉 등, 대표님 평가 "내가 쓰는 것과 같다")은 유지하고 **개수와 표현**을 넓힌다. 실측 2026-10-03: 차트 `ui/desk/.../CandleChart.svelte:341-349` 가 지지·저항 각 1개를 점선 가로선으로만 그림 · 백엔드 `surface_http/outlook.rs`·`scenario.rs` 는 `zones_above/below/at` 목록을 이미 생산하나 차트 미소비.
+  - Rust 계약: 존마다 `lo/hi`·`created_at`·`confirmed_at`(피벗 확정 지연 분리)·접촉 횟수·마지막 반응·출처(swing/VP/weekly/AVWAP/OB/FVG/sweep — DAT-25)·TF·상태(ACTIVE/BROKEN/FLIPPED)·`available_at`. 위·아래 각 N개(기본 3) 순위.
+  - 손절·사다리 좌표를 같은 존에서: stop = 진입 존 아래 다음 유효 지지존 하단 − 변동성 여유, leg2/3 = `zones_below` 계획가 → STR-4 사다리 Rust 배선의 입력. **손절 산식 변경은 `STRATEGY.md` 절차·승인 별도**(존 표시·계약은 선행 가능).
+  - UI: 생성 시점부터 현재까지 박스, 강도 = 진하기, 깨진 존 흐리게, 호버 = 근거·통계(MEA-16). UI 는 존을 만들지 않는다(백엔드 투영).
+  - 심볼 화면 조건부 계획(대표님 "대기대기 말고 어느 자리에서 어떤 조건을 기다리는지·근거·손절·1/2/3차"): 존·트리거·무효화·사다리·손익비를 코드 템플릿 문장으로(LLM 0).
+  - 인수: 손계산 fixture(존 병합·확정 지연·돌파/역할 전환) · 미래 봉이 과거 존을 바꾸지 않음 · 화면 박스 = 러너 stop/leg 좌표 동일 값.
+- [ ] STR-25 `[100·C]` **구 Python 판단 코드 Rust 이관 후 제거**(대표님 2026-10-03 "구 파이썬 구현 전부 러스트로 바꿔 넣고 구 코드는 제거"): 2026-10-03 확인 = Rust 러너 미배선이고 구 `stockbot/` 에만 있는 판단 — 스타터 `loose_entry`/`ENTER_SMALL` · `tranche_plan.py`·`trade_plan.place_dynamic_ladder` · OBI(`order_book_imbalance.py`) · `decision_feature_bundle.py` · FINRA short(`markets/us/sources/finra_short.py`) · 수급 job · 공시 블록(STR-26). Rust 러너는 `PLANNED_TRANCHES=1`(한 leg 1R).
+  - 순서: 목록 확정 → 항목별 Rust 구현 + Python 실측 fixture parity(`rust-python-parity` 함정) → 소비자 0 확인 → 삭제(삭제 대상 목록은 대표님 확인 후). `ARCHITECTURE.md` §3 이관 규칙, 미이관 경로 추정 삭제 금지.
+  - 범위(대표님 2026-10-03 "대부분 러스트, 파이썬이 뛰어난 부분만 파이썬 — 유동적으로 판단"): Rust = 판단·계산·투영·상주 경로 전부. Python 유지 = 외부 API 수집·HTML/XBRL 파싱(`markets/*/sources`·`stockbot_io/providers·jobs`), 로컬 LLM semantic, 통계 연구, `exchange_calendars` 달력 export. 수집의 계산부(`normalize/bars.py`·`derive/*`·KIS 시세 REST)는 Rust 로.
+  - 인벤토리(2026-10-03 AST 도달 분석): `stockbot/` ≈600파일·298,764줄(가동 진입점 도달 208,792) · 메모리 최대 = `surface_refresh`(2분 주기, WS 1,536MB, `surface_snapshot.json` 143MB) — `surface_export` 를 끊으면 57모듈·38,711줄이 가동 그래프에서 빠짐.
+  - 단계: S0 parity fixture 동결(생성기가 Python 원본 import → 원본보다 먼저) → S1 죽은 코드 삭제 ≈42,000줄(구 러너·order/observe loop·execution 14파일·분석 워커·stock_desk·discord/telegram·live_chart, Rust 대체 확인분; Toss 코드는 `ARCHITECTURE.md` §2 별도 승인 문구 정리 후) → S2 `surface_refresh` 분해(수집은 Python, 투영은 Rust `stock-surface` 직접) → S3 분석 경로를 legacy 시나리오에서 분리 → S4 US 표시 스캔을 Rust 발굴로(legacy 후보 export 계약 변경 = 승인) → S5 (C) 판단 로직 이식(스타터·사다리·공시 HARD_GATE·decision bundle·호가 불균형) → S6 수집 계산부 Rust → S7 분석 계산 Rust·FastAPI 퇴역(UI 9단계 승인 뒤). 안전 가드(`TraderEnvGuard`·`SurfaceEnvGuard`·`KisQuoteOnlyConfig`)·`legacy_retirement` 울타리는 마지막까지 유지.
+- [ ] STR-26 `[100·C]` **공시 하드블록·악재공시 청산 Rust 배선**(안전 공백, 2026-10-03 확인): `STRATEGY.md` A11 진입 차단·§7-1 ⑤ 악재공시 청산이 Rust `composition/plan.rs` 게이트·manage·`stock-execution` 에 없음(검색 0). 입력 = OpenDART DS005 주요사항보고서·SEC 8-K(DAT-24) + `available_at`(DAT-11, 시각 없으면 다음 세션). 신규 진입 차단이 보호 청산을 막지 않는다. 인수 = 차단·청산 fixture + 시각 없는 공시 룩어헤드 거부.
+
+## 검수 반영 — S04 실배선과 교체 연구 (2026-10-01)
+
+SB-6는 DAT 통합표의 STR-18·20·21·23에 병합한다. 기업 질/가격 부담/매매 자리/자료 충족/실제 자격을 분리하고, 독립 지평의 원점수·제한·근거·미확인을 표시한다. LLM은 근거 있는 설명만 작성한다. 조건부 시나리오·경제환경 후보는 실제 유니버스·완료봉·PIT 기업 노출·정산 수급으로 만들며 반대 근거/가격거리/무효화/만료/후보없음을 운반한다. 분석 요청 완료와 ACC 입력·S04 결정은 별도다. 연구 가중/진입 규칙·임계·사이징을 승격 검증 없이 변경하지 않는다.
+
+원 후보 조건 연결 후속(10-03, DAT-15): 연구 packet/기업 macro 조회는 기존 스캔의 정확한 후보/봉/PIT 입력 문서와 시나리오 생산자 조건을 관찰 영수증으로 보존한다. `SUPPORTED`/`CONDITIONAL_SETUP_OBSERVED`는 현재 entry/activation/capability 판정이 아니며 LLM은 해당 원 조건만 설명한다. 같은 종목의 다른 스캔을 대신 연결하지 않고 보류/거절/만료/미보존을 유지한다. S04/ACC 규칙·선정/사이징/발주 권한·매매 가중은 변경하지 않는다. 기업 노출→실제 후보→현재 패키지 자격의 완전한 대조 및 승격/경제성은 여전히 열린다.
+
+이 절은 기존 STR ID/S8 D의 상세이며 STRATEGY의 규칙을 변경하지 않는다. 데이터 계약은 DAT 상세, 모듈 계약은 S8 상세, 실험 판정은 MEA 상세를 참조한다. owner = Rust strategy/position/host; Python은 provider·연구, UI는 read model 표현이다. 고정 손실/DD/heat/상관 경고를 신규 차단으로 되돌리는 변경은 STR-22 결정과 충돌하므로 포함하지 않는다.
+
+### 1. 현재 경로를 기준선으로 고정 — STR-21 / S8 C·D
+
+- 확인 범위: authored 패키지 S04/ACC 각 1.0.0. 실제 discovery enum은 D1BreakoutDetectorsV1, detector는 momentum52w/rectangle 두 개, family classifier는 F02 또는 UNRESOLVED. legacy US 스캔의 많은 검색식은 표시·관측이며 Rust 진입 경로가 아니다.
+- 작업: package→required capability→producer→feature/family→discovery→candidate→scenario→entry→capital→PM→intent까지 dependency map을 compiled package/read model에서 생성. 코드 존재/registry 등록/호스트 공급/실행 관측을 각각 표시한다. 추적되지 않는 legacy 결과를 거래 입력으로 섞지 않는다.
+- 인수: S04 한 종목의 원천 row부터 주문 의도까지 correlation chain과 핀/시각/탈락 사유를 조회. unsupported family는 UNRESOLVED, 미배선 policy는 NOT_READY/명시 거부. candidate 수를 늘리기 위해 미지원 family를 F02로 자동 승격하지 않는다.
+
+### 2. 스캔·구조·시나리오 정합성 — STR-21·20 / MEA-12
+
+- 현행 보존: momentum52w는 252봉, 이전 고가 근접·이전 30 close CV·이전 20 volume 기준; rectangle은 완료봉·확정 swing·터치/폭/추세/돌파 여유 규칙. 판단 봉을 기준 창에 넣지 않는 causal 경계, 탐지 TTL 및 두 탐지 합성의 현재 선택 규칙을 fixture로 고정한다.
+- 작업: detector policy/version/파라미터/사용된 reference window/봉 revision/trigger/base/선택 이유를 scenario에 연결. 새로운 detector 추가는 S8 Tier B extension, existing primitive 조합은 Tier A package. 알고리즘 수 확장은 `[R]`이며 두 detector의 정본 배선 완료와 분리한다.
+- 구조: `stock-data/structure/key_levels.rs`의 prior-day/weekly swing/MA/trendline/탐지 레벨과 `level_map.rs`의 군집화·출처를 유지. H1은 현재 D1/W1 구조를 완료 H1 close에 anchor하는 경로이므로 실제 H1 swing 구조와 구분한다. `STRUCTURE.SWINGS`·SWING_LOW 소비 입력은 producer/readiness/available_at까지 연결한다.
+- 인수: 미래 봉 추가 전후 이미 확정된 판단 불변, pivot 발생 시각과 confirmation 가용 시각 구분, 동일 tick/bar tape의 동일 레벨/시나리오 hash. nearest support/TooDeep/Absent fallback의 provenance 노출. 동일 고가에서 파생된 여러 레벨을 독립 증거로 과장하지 않는다.
+
+### 3. 진입 입력·guard 의미를 완전 전개 — STR-19·21 / DAT-12
+
+- 현행: `level_respect`는 완료 close가 frozen trigger×1.001 이상인 조건이며 실제 retest/매수 흡수 판정이 아니다. `resistance_break`는 close≥trigger, invalidation은 touch 후 close<trigger×0.995. 이름과 실제 식/단위/시점을 설명에 함께 표시한다.
+- 현행 `tick_rvol`은 틱 직전 burst가 아니라 누적 거래량의 시간 진행률 보정 pace. 이전 20 세션 baseline·elapsed floor 0.05·session cumulative 범위·turnover floor의 고정/KR 기준을 snapshot으로 전개한다. 마감·세션 길이는 DAT 달력 수정과 같은 원천이다.
+- 작업: M15/M30/H1/D1/W1별 필수 입력의 실제 공급을 대조. 각 guard TRUE/FALSE/UNKNOWN, 현재 값·기준값·차이·사용 quote/bar revision·staleness를 backend Decision Memory에 기록. 고빈도 raw snapshot을 매번 JSON으로 쓰지 않고 상태/조건 변화·결정 시점과 bounded 집계를 남긴다.
+- 인수: 장 시작 직후·장중 첫 구독·history gap·조기폐장·낮은/비교불가 volume·호가 stale·trigger touch 후 이탈·candidate TTL 경계 fixture. 입력 결손과 조건 미충족을 구분하고, 거래 0건을 곧바로 버그/전략 무효로 판정하지 않는다. 레벨 재테스트 조건을 도입하려면 새 entry policy/version과 연구 결과가 필요하다.
+
+### 4. 사이징·유동성·사다리 실제 배선 — STR-4·14·22
+
+- 근거: `composition/runner.rs`의 InstrumentFacts에서 adv_turnover/sector가 None, `composition/plan.rs`의 SWING grade/vol/regime/overheat는 1. target NONE이면 RR multiplier도 1. planner는 전체 1R 단일 leg이며 SWING_3_TRANCHE 선언을 여기서 결정하지 않는다.
+- 먼저 정본 대조표: 축별 규칙/현재 producer/현재 fallback/필수 여부/수량 효과/변경 권한을 작성한다. HG grade를 SWING grade로 임의 대체하거나 generic regime을 ACC benchmark 게이트로 치환하지 않는다. 연결할 수 없는 축은 계산식과 결손 사유를 드러내고, required면 거부, optional이면 정본 정책을 따른다.
+- 입력 배선: 계좌별 NAV/현금/예약/기존 lot/pending, 구조 invalidation stop, point-in-time grade/ATR/유동성/sector/승인된 시장 context. ADV는 missing 시 clip 생략+stamp가 현재 정본에 허용되어 있으므로 이를 계약 위반으로 기록하지 않는다. 실제 ADV source/date/통화·단위가 생기면 기존 clipping과 일관되게 연결한다.
+- 사다리: `STRATEGY.md` §14의 starter/leg2/leg3 배분·resting LIMIT·유효창·총 예약·partial/cancel/UNKNOWN을 패키지→CapitalRequest→실행으로 연결. 한 leg만 체결한 lot의 initial planned R와 추가 이후 관측 R를 구분; net-R 성과 분모는 승인된 진입 동결 정의로 통일한다.
+- 인수: 손으로 계산한 NAV/stop/곱수/lot/fee rounding 수량 fixture; KR/US 서로 독립; missing ADV stamp; starter partial+leg cancel/UNKNOWN에서 예약 조기 해제 없음; pending exposure 이중 계산 없음; 총 위험/수량/현금 보존. 기존 spread/quote/kill/진실성 게이트 유지.
+- 연구용 보고: gross planned loss 외 gap·slippage·fee 포함 stressed loss/notional/ADV participation을 표시. 관측 축을 자동 loss 차단으로 바꾸지 않는다. 계산된 0.5% planned risk를 최악 실제 손실 보장으로 표현하지 않는다.
+
+### 5. PM·청산의 producer와 단위 — STR-16·20·19 / S8 D
+
+- 보존할 경로: lot별 policy pin, entry ATR, SL raise-only, protective/discretionary 구분, partial fill·oversell 방지·cancel/deadline·세션 밖 carry, 체결 전 high를 MFE에 섞지 않는 처리. kill의 신규 위험 차단과 보호 exit 분리를 유지한다. 수량 truth 자체가 UNKNOWN/모순이면 무조건 가상 전량매도로 해결하지 않고 reconcile/escalation 계약을 따른다.
+- gap 배선: `manage.on_bar`의 forecast None은 forecast 미공급으로 표시; `STRUCTURE.SWINGS` 입력은 DAT 구조 producer부터 연결. forecast를 안전 보호의 필수 입력으로 새로 만들지 않는다. 피라미딩 reducer 존재와 실제 add signal/예산/체결 producer 연결은 별도 인수다.
+- 단위 대조: 현 time_stop `bars_held`는 host에서 distinct trading sessions 기반이며 M15 봉 5개를 뜻하지 않는다. 세션 누락/휴장/재시작/거래정지를 포함한 trading_days 계산을 명시하고 정본과 비교. ATR entry-fixed와 신규 dynamic ATR policy는 다른 버전으로 실험한다.
+- TP 의미: 현재 TP1 25%, TP2 33%는 발동 시 remaining qty 기준. 100주→TP1 25주→TP2 floor(75×0.33)=24주. 초기 수량 기준으로 바꾸거나 TP/BE 임계를 바꾸는 것은 새 PM 버전 연구이며 조용한 버그 수정으로 처리하지 않는다. 가격=entry인 BE와 수수료 포함 net BE도 구분한다.
+- 인수: 보호 exit와 TP/SL raise 동시 발화의 정책 lattice 우선순위, first/partial fill 전후 MFE/MAE, TP partial→cancel/retry, halt/gap/limit lock의 미체결, 재시작 다음 세션 deadline, pin 교체 금지, 초기/remaining qty 분모 fixture. 신규 risk gate가 가능한 보호를 막는 사례 0, 수량 불명에서 oversell 0.
+
+### 6. 교체해 비교할 연구 묶음 — STR-7 및 S4 `[R]`
+
+공통 선행 = DAT 가격/PIT/품질 정합성, S8 교체 계약, MEA L1/L2/L3. 아래는 연구 후보이며 현재 임계 변경·판단 가중 활성 승인이 아니다. 사전등록된 baseline 대비 단일 축부터 평가하고, 조합은 interaction 가설을 등록한 별도 trial이다.
+
+| 교체 축 | 후보 비교와 질문 | 비교 출력·부작용 |
+|---|---|---|
+| Discovery | 현 momentum52w/rectangle 분리·합성·ablation, 추가 구조 detector | 기회 수/중복/진입 전환/net R/coverage; 특정 detector가 선택을 독점하는지 |
+| RVOL | 선형 pace / 과거 같은 시각 volume profile / 최근 burst | 시간대별 발화·누락·비용 후 결과; 오픈 floor/중도 구독 민감도 |
+| Turnover | 현재 고정 floor / ADV 비율 / 같은 시각 기대 turnover | 유동성·체결률·시장별 단위; 저유동 종목 확대 손실 |
+| S/R | 기존 confluence / TF별 분리 / role flip·accept/retest/fail | bounce·돌파 실패·MAE·stop distance·가용시각; 레벨 중복 제거 |
+| Entry | 현재 close 확인 / retest 확인 / breakout 후 지연 | fill/no-fill·갭·추격·missed opportunity; 비용 증가 |
+| Regime | benchmark gate/context / 기존 5-vote trend / breadth·factor | 국면별 증분 정보·turnover·tail loss; 상관된 vote를 확률로 취급 금지 |
+| PM/Exit | 기존 PM / 구조 trail / fixed vs dynamic ATR / TP·BE·time 규칙 | net R/MFE capture/MAE/holding/TP 기여/재진입 비용/미체결 보호 |
+
+지지저항에 VWAP/anchored VWAP/volume profile/개장 범위/장전 레벨을 추가할 때 거래량·세션·anchor 정의와 최소 입력 품질을 먼저 고정한다. 매물대·호가 흡수·체결 강도는 tick/book 깊이와 통합 volume 품질을 확인한 연구만 등록한다. 과거 레벨로 미래 구간을 설명하는 그림과 실제 당시 사용 가능한 신호를 구분한다.
+
+### 7. ACC 결정과 완전한 관리 경로 — STR-23·10·14·16
+
+- 기존 4결정 선택지는 위 STR-23 그대로이며 승인되지 않았다. 4건 해결만으로 ACC 실가동 완료라고 하지 않는다: discovery 없음/승격 required 부재/W1 warmup/holdings 결손 외에도 현재 planner는 ACCUMULATE_UNMANAGED로 거부하며 ACC 관리·트랜치 orchestration이 필요하다.
+- 결정 뒤 작업 순서: grade field coverage·unknown bounds 검증 → direct-A 또는 promotion별 dependency 분리 → discovery/candidate → ACC scenario → target-weight·grade×benchmark 방향·12 tranche 일정 → 자본 예약/partial/UNKNOWN → 재평가 미처리 신규 tranche WAIT → thesis invalidation/승격/청산 → lot accounting·Shadow E2E.
+- 승격은 기존 SWING TP1/grade/benchmark 정본 조건, lot owner 이전·수량/현금·성과 귀속·핀 migration event를 일관되게 처리한다. 승격 때문에 기존 보호 stop을 넓히는 변경은 허용하지 않는다. 기존 leverage upper/lower bound의 UNKNOWN 처리를 debt=0으로 단순화하지 않는다.
+- 인수: A 직접 경로와 승격 경로의 required 입력을 각각 제거한 거부 fixture; grade C/UNKNOWN 거부; 12 tranche 중 partial/restart/calendar skip/agenda overdue; 승격 동시 이벤트 중복 0; thesis 악화 후 추가매수 0; all pending/lot/account 보존. 모델·패키지 통과, 후보 생성, 가상 체결, 관리 지속을 각각 입증한 뒤에만 ACC Shadow 경로 완료다.

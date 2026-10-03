@@ -110,8 +110,12 @@ reader는 directory glob 전체가 아니라 committed manifest file list만 읽
 
 ## 7. compaction
 
+`fundamental_periods` 원 근거 이행(10-02): v1 schema와 기존 generation은 유지한다. 원 SEC 계정별 flow/KR 현금흐름 차감 receipt가 있는 새 snapshot은 v2를 등록·사용하며, `flow_receipt`/`cash_flow_derivation`의 canonical UTF-8와 각각의 SHA256을 nullable 압축 Parquet 열에 저장한다. 수치 계산 열은 기존대로 유지하며 개별 JSON 파일을 늘리지 않는다. 혼합 snapshot의 과거 v1 행은 원 근거 부재 그대로이며 Rust reader는 두 schema를 읽는다. SQLite는 기존 행을 수정하지 않는 additive 열 추가, native reader는 read-only와 구 열 부재를 지원한다. 새 작성/읽기에서 hash·period 정체성·원 수치를 대조하고 KR 누적 차분을 재생한다. source receipt는 provider 진위나 시스템 available_at의 증명으로 쓰지 않는다.
+
 old generation + deltas -> new generation.
+`analysis_universe` 밸류 입력 이행(10-02): v1 계약/세대는 유지하고 v2는 nullable `valuation_input_receipt`/`valuation_input_sha256`/`valuation_bps_shares`/`valuation_bps_shares_basis` 네 열만 추가한다. 원 receipt는 실제 계산 분기에서 캡처한 원 값/기간/범위/통화/단위/가격·각 source/lake revision과 보류 사유를 압축 Parquet에 저장하며 개별 JSON 자료 저장을 늘리지 않는다. 묶음 `valuation_fundamentals_revision`은 exact source SHA를 가리킨다. reader는 SHA·identity/결과·가격을 검산하고 source UTF-8을 유지해 float 재직렬화로 원 지문을 바꾸지 않는다. old v1의 미보존 input/shares kind/field date를 소급 생성하지 않는다. 새 세대 게시 후에도 이전 manifest/Parquet bytes 유지와 재적재 멱등을 검증했다. 당시 시스템 availability/upstream 진위·전 산식 독립 재생은 별도 미인수다.
 새 generation commit 전 old 삭제 금지.
+`instrument_reference` 원 metadata 이행(10-02): v1 그대로, v2는 nullable shares_basis UTF-8와 shares_as_of/equity_as_of Date32 세 열을 추가한다. 실제 producer에 있는 원 종류/기준일만 저장하며 metadata가 없으면 v1을 유지한다. 새 mixed snapshot의 옛 행은 세 열 null로 유지, 새 원 메타데이터는 same_fact/revision에 포함해 정정으로 append한다. Python source revision도 새 metadata를 포함하되 원 데이터에 없는 세 열 null만 추가한 경우 기존 digest를 유지한다. SQLite additive 이행/구 열 없는 read-only native read와 두 schema catalog/실제 원 bytes 유지·재적재 멱등을 검증했다. 관측 기준일로 원 reporting dates를 대체하지 않는다. source metadata가 있는 양수 BPS는 count/basis를 원 receipt에 묶어 native/typed/UI에서 대조하며 미래 날짜와 손상/부재를 분리한다.
 commit 후 grace period/tombstone 뒤 old delete.
 
 retry가 duplicate row를 만들지 않게 primary key uniqueness 검증.
@@ -318,6 +322,10 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
 - 8,500 universe file-count/RSS benchmark
 - full JSON snapshot new write 0
 - long-lived Python enrichment daemon 0
+
+`analysis_universe.v3` Piotroski 근거 이행(10-02): v1/v2를 그대로 등록·조회하며 v3는 nullable UTF-8 다섯 열(current/prior 원 fundamentals revision, rule_version, period_basis, component_reasons)을 추가한다. 사유는 최대9 쌍의 compact 열이며 수치/nullable criterion 열은 그대로 계산 경로다. 원 계정 receipt의 최소 name/basis/start/end/value만 계산 입력에 투영한다. read는 숫자·coverage·제외 사유와 실제 보존된 annual 원 기간/두 pin·receipt 부재 상태를 대조한다. 손상은 Result 오류, 종목 부재와 구분한다. 기존 v2 manifest/Parquet bytes 유지 인수와 legacy 근거 부재를 보존했다. 신규 독립 JSON 데이터/원장을 만들지 않으며 fixture JSON은 합성 교차 언어 인수용이다. compute `.4`/Piotroski `v2.account_duration`, S04/ACC 가중/권한은 변경하지 않는다.
+
+원 후보 관찰 receipt 후속(10-03, DAT-15): 새 independent ledger 없이 기존 research/packet의 macro_review에 `company_candidate_review.v1`을 보존한다. source_inputs는 typed CompanyAnalysis 전문+whitelist 표면 candidate inputs, canonical SHA와 원 행/시나리오 SHA·모든 원 조건/제외 사유를 포함한다. Python은 원 입력으로 cache를 재생하고 Rust는 동일 전문 hash/ID/시각·원 조건·거리/분모를 검증한 공개 투영만 읽는다. prompt/UI 공개 투영은 원 raw inputs를 SHA/path 참조로 바꾸며 기존 archive 전문을 유지한다. legacy identity-only pin이나 현재 same-symbol 행으로 원 입력을 만들지 않는다. 선언 scan 작성시각은 commit/과거 시스템 가용성 proof가 아니다. 매크로 회사 노출/현재 runtime 자격의 실제 대조와 source publication fence/full CAS는 미완료다.
 
 ## 금지
 
