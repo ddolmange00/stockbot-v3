@@ -1,0 +1,84 @@
+# Stack watchdog (lead, 2026-09-28): the Rust Shadow stack and the desk server were both found dead at 02:37
+# (the runner's console tree killed from outside — stockctl.json left at phase=SERVING, no "stockctl exit" line),
+# and nothing brought them back for 84 minutes. Run every 2 minutes by the task "\STOCK\STOCK Stack watchdog"
+# (non-elevated, hidden). It only RECOVERS an unclean death; it never starts what the operator stopped.
+#   runner: stockctl.json NOT_RUNNING with phase SERVING/STARTING/DRAINING = died without its own stop
+#           -> schtasks /run "STOCK Rust runner" (at most 3 times per 60 minutes, then it only logs)
+#           phase STOPPED (DRAIN/STOP by the operator or the command center) or FAILED (a refused boot) -> left alone
+#           phase FAILED on a used-up restart budget -> restarted after 5 min, at most twice in 6 hours (2026-09-29)
+#           phase FAILED because "the execution handshake was not re-established" after a child restart (the
+#           2026-10-01 03:09 stop) -> the same rule and the same 6-hour budget (lead, 2026-10-05 redeploy), and
+#           both only while C:\stock\deploy\boot.json states mode SHADOW (owner decision 2026-09-29: Shadow only)
+#   desk:   http://127.0.0.1:9120/api/v1/health unreachable -> desk-serve.cmd started headless (not a child of
+#           any interactive session)
+$ErrorActionPreference = 'Continue'
+$log = 'C:\stock\logs\watchdog.log'
+function Log([string]$m) { Add-Content -Path $log -Value ('{0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) -Encoding UTF8 }
+
+# ---- runner ----
+$health = & 'C:\stock\bin\stockctl.exe' health C:/stock/state --config C:/stock/deploy/stockctl.toml 2>&1 | Out-String
+$line = ($health -split "`n" | Where-Object { $_ -match '^stockctl\.json' } | Select-Object -First 1)
+if ($line -and $line -match 'NOT_RUNNING' -and $line -match 'phase=(SERVING|STARTING|DRAINING)') {
+    $since = (Get-Date).AddMinutes(-60)
+    $recent = @()
+    if (Test-Path $log) {
+        $recent = Get-Content $log | Where-Object { $_ -match 'restart runner' } | Where-Object {
+            try { [datetime]::ParseExact($_.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) -ge $since } catch { $false }
+        }
+    }
+    if ($recent.Count -ge 3) {
+        Log "runner dead ($($Matches[1])) but 3 restarts in the last hour - not restarting: $($line.Trim())"
+    } else {
+        Log "restart runner - died unclean: $($line.Trim())"
+        & 'C:\Windows\System32\schtasks.exe' /run /tn 'STOCK Rust runner' | Out-Null
+    }
+}
+# FAILED because a child used up its restart budget (owner decision 2026-09-29, Shadow only): restart
+# once the failure is 5 minutes old, at most twice in 6 hours, then only log. A refused boot (pin
+# mismatch, legacy daemon, ...) carries another fault and is left alone.
+elseif ($line -and $line -match 'NOT_RUNNING' -and $line -match 'phase=FAILED' -and
+        ($line -match 'exited with code .* after \d+ restart\(s\)' -or $line -match 'the execution handshake was not re-established')) {
+    $cause = if ($line -match 'the execution handshake was not re-established') { 'execution handshake not re-established' } else { 'restart budget used up' }
+    $shadow = $false
+    try { $shadow = ((Get-Content 'C:\stock\deploy\boot.json' -Raw) -match '"mode"\s*:\s*"SHADOW"') } catch { $shadow = $false }
+    $age = if ($line -match 'age=(\d+)ms') { [int64]$Matches[1] } else { 0 }
+    if (-not $shadow) {
+        if (-not (Get-Content $log -Tail 1 | Select-String -SimpleMatch 'not a Shadow deployment')) {
+            Log "runner FAILED ($cause) but boot.json is not a Shadow deployment - not a Shadow deployment, left alone: $($line.Trim())"
+        }
+    }
+    elseif ($age -ge 300000) {
+        $since = (Get-Date).AddHours(-6)
+        $recent = @()
+        if (Test-Path $log) {
+            $recent = Get-Content $log | Where-Object { $_ -match 'restart runner - (restart budget|execution handshake)' } | Where-Object {
+                try { [datetime]::ParseExact($_.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) -ge $since } catch { $false }
+            }
+        }
+        if ($recent.Count -ge 2) {
+            if (-not (Get-Content $log -Tail 1 | Select-String -SimpleMatch 'restart budget exhausted twice')) {
+                Log "runner FAILED ($cause) but restarted twice in 6 hours - restart budget exhausted twice, left alone: $($line.Trim())"
+            }
+        } else {
+            Log "restart runner - ${cause}: $($line.Trim())"
+            & 'C:\Windows\System32\schtasks.exe' /run /tn 'STOCK Rust runner' | Out-Null
+        }
+    }
+}
+
+# ---- desk server ----
+$deskUp = $false
+try {
+    $r = Invoke-WebRequest 'http://127.0.0.1:9120/api/v1/health' -UseBasicParsing -TimeoutSec 10
+    $deskUp = ($r.StatusCode -eq 200)
+} catch { $deskUp = $false }
+if (-not $deskUp) {
+    $running = Get-CimInstance Win32_Process -Filter "Name='stock-surface.exe'" |
+        Where-Object { $_.CommandLine -match ' serve ' -and $_.CommandLine -notmatch '--state-dir' }
+    if (-not $running) {
+        Log 'restart desk - 9120 unreachable and no serve process'
+        Start-Process -FilePath 'C:\Windows\System32\conhost.exe' -ArgumentList '--headless', 'cmd.exe', '/c', 'C:\stock\bin\desk-serve.cmd' -WindowStyle Hidden
+    } else {
+        Log "desk 9120 unreachable but serve process alive (pid $($running[0].ProcessId)) - left alone"
+    }
+}

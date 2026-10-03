@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Runner state databases for a redeploy: backup, verify, restore, generation read, cache warm.
+
+    C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\deploy\\state_db.py <command> ...
+
+    backup   --state-dir D --out-dir O --db NAME[=GEN] ... [--quick-check] [--copy-extra]
+    verify   --manifest O\\backup_manifest.json
+    restore  --manifest O\\backup_manifest.json --state-dir D
+    generation --db PATH ...            (read-only open; prints {path: user_version})
+    warm     --db PATH ...              (sequential read of each file; prints MB/s)
+
+``backup`` uses SQLite's online backup API (``sqlite3.Connection.backup``) from a read-only
+source connection, so a reader beside it (the desk) is harmless and the copy is one consistent
+snapshot even in WAL mode. ``NAME=GEN`` refuses the backup unless the source carries that
+``PRAGMA user_version`` (a pre-migration backup must be taken BEFORE the migration). Each copy is
+read back through ``immutable=1`` (no -wal/-shm is created next to it), optionally
+``PRAGMA quick_check``-ed, and its size and SHA-256 are written to ``backup_manifest.json``.
+An existing backup file is never overwritten.
+
+``restore`` puts each backup file back byte for byte: the state file's ``-wal``/``-shm`` belong to
+the generation being thrown away and are removed first; the copy goes through a sibling temporary
+file and ``os.replace``. A process that still holds the database open makes the replace fail
+(Windows sharing violation): stop it first; nothing is forced.
+
+Exit: 0 ok · 1 usage/precondition refused · 2 a check failed · 3 an I/O step failed.
+Prints one JSON document on stdout. Reads no env file and no credential.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+MANIFEST = "backup_manifest.json"
+CHUNK = 8 * 1024 * 1024
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            block = handle.read(CHUNK)
+            if not block:
+                break
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _uri(path: Path, mode: str) -> str:
+    return f"{path.resolve().as_uri()}?{mode}"
+
+
+def user_version(path: Path, *, immutable: bool) -> int:
+    connection = sqlite3.connect(_uri(path, "immutable=1" if immutable else "mode=ro"), uri=True)
+    try:
+        return int(connection.execute("PRAGMA user_version").fetchone()[0])
+    finally:
+        connection.close()
+
+
+def quick_check(path: Path) -> str:
+    connection = sqlite3.connect(_uri(path, "immutable=1"), uri=True)
+    try:
+        rows = connection.execute("PRAGMA quick_check").fetchall()
+    finally:
+        connection.close()
+    return "ok" if rows == [("ok",)] else "; ".join(str(row[0]) for row in rows[:10])
+
+
+def emit(document: dict, code: int) -> int:
+    print(json.dumps(document, indent=2, ensure_ascii=False))
+    return code
+
+
+def cmd_backup(args: argparse.Namespace) -> int:
+    state = Path(args.state_dir)
+    out = Path(args.out_dir)
+    wanted: list[tuple[str, int | None]] = []
+    for item in args.db:
+        name, _, gen = item.partition("=")
+        wanted.append((name, int(gen) if gen else None))
+    out.mkdir(parents=True, exist_ok=True)
+    manifest_path = out / MANIFEST
+    if manifest_path.exists():
+        return emit({"refused": f"{manifest_path} exists; a backup is never overwritten"}, 1)
+    for name, _ in wanted:
+        if (out / name).exists():
+            return emit({"refused": f"{out / name} exists; a backup is never overwritten"}, 1)
+        if not (state / name).is_file():
+            return emit({"refused": f"{state / name} is missing"}, 1)
+    # Generation guard before any byte is copied.
+    generations = {}
+    for name, expected in wanted:
+        found = user_version(state / name, immutable=False)
+        generations[name] = found
+        if expected is not None and found != expected:
+            return emit(
+                {
+                    "refused": f"{name} carries user_version {found}, expected {expected} "
+                    "(a pre-migration backup must be taken before the migration)",
+                    "generations": generations,
+                },
+                1,
+            )
+    entries = []
+    for name, _ in wanted:
+        source = state / name
+        target = out / name
+        started = time.monotonic()
+        src = sqlite3.connect(_uri(source, "mode=ro"), uri=True)
+        dst = sqlite3.connect(str(target))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+            src.close()
+        backup_s = time.monotonic() - started
+        entry = {
+            "name": name,
+            "source": str(source),
+            "source_size": source.stat().st_size,
+            "backup": str(target),
+            "size": target.stat().st_size,
+            "user_version": user_version(target, immutable=True),
+            "backup_seconds": round(backup_s, 1),
+        }
+        if entry["user_version"] != generations[name]:
+            return emit({"failed": f"{name}: backup generation differs from source", "entry": entry}, 2)
+        if args.quick_check:
+            started = time.monotonic()
+            entry["quick_check"] = quick_check(target)
+            entry["quick_check_seconds"] = round(time.monotonic() - started, 1)
+            if entry["quick_check"] != "ok":
+                return emit({"failed": f"{name}: quick_check of the backup failed", "entry": entry}, 2)
+        entry["sha256"] = sha256_of(target)
+        entries.append(entry)
+    extras = []
+    if args.copy_extra:
+        extra_dir = out / "extra"
+        extra_dir.mkdir(exist_ok=True)
+        for path in sorted(state.iterdir()):
+            if not path.is_file():
+                continue
+            if ".sqlite" in path.name or path.suffix == ".lock":
+                continue
+            shutil.copy2(path, extra_dir / path.name)
+            extras.append({"name": path.name, "size": path.stat().st_size})
+    document = {
+        "schema": "stockbot.deploy_state_backup.v1",
+        "state_dir": str(state),
+        "created_at_unix": int(time.time()),
+        "databases": entries,
+        "extra_files": extras,
+    }
+    manifest_path.write_text(json.dumps(document, indent=2, ensure_ascii=False), encoding="utf-8")
+    document["manifest"] = str(manifest_path)
+    return emit(document, 0)
+
+
+def load_manifest(path: Path) -> dict:
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if document.get("schema") != "stockbot.deploy_state_backup.v1":
+        raise ValueError(f"{path} is not a stockbot.deploy_state_backup.v1 manifest")
+    return document
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    manifest = load_manifest(Path(args.manifest))
+    results = []
+    ok = True
+    for entry in manifest["databases"]:
+        backup = Path(entry["backup"])
+        found = sha256_of(backup) if backup.is_file() else None
+        match = found == entry["sha256"]
+        ok &= match
+        results.append({"name": entry["name"], "backup": str(backup), "sha256_match": match})
+    return emit({"verified": ok, "databases": results}, 0 if ok else 2)
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    manifest = load_manifest(Path(args.manifest))
+    state = Path(args.state_dir)
+    results = []
+    for entry in manifest["databases"]:
+        backup = Path(entry["backup"])
+        if not backup.is_file() or sha256_of(backup) != entry["sha256"]:
+            return emit({"failed": f"{backup} is missing or no longer matches its manifest digest"}, 2)
+    for entry in manifest["databases"]:
+        name = entry["name"]
+        target = state / name
+        backup = Path(entry["backup"])
+        if target.is_file() and target.stat().st_size == entry["size"] and sha256_of(target) == entry["sha256"]:
+            for suffix in ("-wal", "-shm"):
+                side = state / f"{name}{suffix}"
+                if side.exists() and side.stat().st_size and suffix == "-wal":
+                    return emit({"failed": f"{side} is not empty beside an unchanged {name}; stop its writer"}, 3)
+            results.append({"name": name, "restored": False, "reason": "already identical"})
+            continue
+        temporary = state / f".{name}.restore-tmp"
+        try:
+            for suffix in ("-wal", "-shm"):
+                side = state / f"{name}{suffix}"
+                if side.exists():
+                    side.unlink()
+            shutil.copyfile(backup, temporary)
+            with temporary.open("rb+") as handle:
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        except OSError as exc:
+            if temporary.exists():
+                temporary.unlink()
+            return emit({"failed": f"{name}: {type(exc).__name__}: {exc}", "done": results}, 3)
+        found = sha256_of(target)
+        if found != entry["sha256"]:
+            return emit({"failed": f"{name}: restored bytes differ from the backup", "done": results}, 2)
+        results.append(
+            {"name": name, "restored": True, "user_version": user_version(target, immutable=False)}
+        )
+    return emit({"restored": results}, 0)
+
+
+def cmd_generation(args: argparse.Namespace) -> int:
+    found = {}
+    for item in args.db:
+        path = Path(item)
+        found[str(path)] = user_version(path, immutable=False) if path.is_file() else None
+    return emit({"generations": found}, 0)
+
+
+def cmd_warm(args: argparse.Namespace) -> int:
+    results = []
+    for item in args.db:
+        path = Path(item)
+        started = time.monotonic()
+        total = 0
+        with path.open("rb") as handle:
+            while True:
+                block = handle.read(CHUNK)
+                if not block:
+                    break
+                total += len(block)
+        seconds = time.monotonic() - started
+        results.append(
+            {
+                "path": str(path),
+                "bytes": total,
+                "seconds": round(seconds, 1),
+                "mb_per_s": round(total / 1e6 / seconds, 1) if seconds else None,
+            }
+        )
+    return emit({"warmed": results}, 0)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="state_db.py", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    backup = sub.add_parser("backup")
+    backup.add_argument("--state-dir", required=True)
+    backup.add_argument("--out-dir", required=True)
+    backup.add_argument("--db", action="append", required=True, help="NAME or NAME=GENERATION")
+    backup.add_argument("--quick-check", action="store_true")
+    backup.add_argument("--copy-extra", action="store_true", help="also copy the small non-SQLite files")
+    verify = sub.add_parser("verify")
+    verify.add_argument("--manifest", required=True)
+    restore = sub.add_parser("restore")
+    restore.add_argument("--manifest", required=True)
+    restore.add_argument("--state-dir", required=True)
+    generation = sub.add_parser("generation")
+    generation.add_argument("--db", action="append", required=True)
+    warm = sub.add_parser("warm")
+    warm.add_argument("--db", action="append", required=True)
+    args = parser.parse_args(argv)
+    try:
+        return {
+            "backup": cmd_backup,
+            "verify": cmd_verify,
+            "restore": cmd_restore,
+            "generation": cmd_generation,
+            "warm": cmd_warm,
+        }[args.command](args)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        return emit({"error": f"{type(exc).__name__}: {exc}"}, 3)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
