@@ -63,6 +63,8 @@ from stockbot.shared.utils.atomic_json import write_json
 from stockbot.shared.utils.env_loader import Settings
 from stockbot.shared.utils.file_lock import try_lock_exclusive
 from stockbot.surface import surface_export
+from stockbot.surface.desk_sections import live_axes as desk_live_axes
+from stockbot.surface.desk_sections import readers as desk_readers
 
 _NOW = datetime(2026, 6, 15, 3, 0, 0, tzinfo=UTC)
 
@@ -71,6 +73,13 @@ _NOW = datetime(2026, 6, 15, 3, 0, 0, tzinfo=UTC)
 _DUMMY_ACCT = "DUMMY-ACCT-00000000"
 _DUMMY_APPKEY = "DUMMY-APPKEY-00000000"
 _DUMMY_APPSEC = "DUMMY-APPSEC-00000000"
+
+
+
+def _patch_now(monkeypatch, clock) -> None:
+    """``utc_now`` of the export and of the desk-section modules it re-imports (moved 2026-10-04)."""
+    for module in (surface_export, desk_live_axes, desk_readers):
+        monkeypatch.setattr(module, "utc_now", clock)
 
 
 def test_surface_generated_at_uses_injected_snapshot_cutoff(tmp_path):
@@ -3524,7 +3533,7 @@ def test_surface_export_skips_brief_on_a_confirmed_non_trading_session(tmp_path,
         "build_surface_snapshot",
         lambda settings, now=None, allow_network_enrichment=True: snap,
     )
-    monkeypatch.setattr(surface_export, "_kr_holiday_calendar_or_none", lambda: calendar)
+    monkeypatch.setattr(desk_readers, "_kr_holiday_calendar_or_none", lambda: calendar)
 
     with caplog.at_level(logging.INFO, logger="stockbot.surface.surface_export"):
         surface_export.export_surface_snapshot(
@@ -3575,7 +3584,7 @@ def test_surface_export_still_publishes_when_the_trading_day_is_not_confirmed_cl
         "build_surface_snapshot",
         lambda settings, now=None, allow_network_enrichment=True: snap,
     )
-    monkeypatch.setattr(surface_export, "_kr_holiday_calendar_or_none", calendar_factory)
+    monkeypatch.setattr(desk_readers, "_kr_holiday_calendar_or_none", calendar_factory)
 
     surface_export.export_surface_snapshot(
         _settings(tmp_path), dest=tmp_path / "observe" / "surface_snapshot.json"
@@ -3602,7 +3611,7 @@ def test_market_briefs_section_marks_a_confirmed_non_trading_session(tmp_path, m
         session_date="2026-08-18",
     )
     monkeypatch.setattr(
-        surface_export,
+        desk_readers,
         "_kr_holiday_calendar_or_none",
         lambda: _FakeKrHolidayCalendar({"20260817": False, "20260818": True}),
     )
@@ -3637,7 +3646,7 @@ def test_market_briefs_section_does_not_fabricate_a_non_trading_flag(
     MarketBriefStore(tmp_path).append(
         _snapshot(), BriefKind.PREMARKET, session_date="2026-08-17",
     )
-    monkeypatch.setattr(surface_export, "_kr_holiday_calendar_or_none", calendar_factory)
+    monkeypatch.setattr(desk_readers, "_kr_holiday_calendar_or_none", calendar_factory)
 
     section = surface_export.build_market_briefs_section(tmp_path, session_date="2026-08-17")
     assert section["non_trading_session"] is False
@@ -3666,9 +3675,9 @@ def test_surface_export_holiday_calendar_is_constructed_once_per_process(monkeyp
         builds["n"] += 1
         return None
 
-    monkeypatch.setattr(surface_export, "xkrx_calendar_or_none", _build)
-    monkeypatch.setattr(surface_export, "_kr_holiday_calendar", None)
-    monkeypatch.setattr(surface_export, "_kr_holiday_calendar_built", False)
+    monkeypatch.setattr(desk_readers, "xkrx_calendar_or_none", _build)
+    monkeypatch.setattr(desk_readers, "_kr_holiday_calendar", None)
+    monkeypatch.setattr(desk_readers, "_kr_holiday_calendar_built", False)
 
     assert surface_export._kr_holiday_calendar_or_none() is None
     assert surface_export._kr_holiday_calendar_or_none() is None
@@ -4851,7 +4860,7 @@ def test_non_enrich_export_repairs_carried_nxt_premarket_zero_index(tmp_path, mo
             "version": 1, "idx_name": market, "bars": bars,
         })
     preopen = datetime(2026, 8, 21, 8, 5, tzinfo=_KST_TZ)
-    monkeypatch.setattr(surface_export, "utc_now", lambda: preopen)
+    _patch_now(monkeypatch, lambda: preopen)
 
     snapshot = surface_export.build_surface_snapshot(
         settings, now=preopen, allow_network_enrichment=False,
@@ -5152,9 +5161,9 @@ def test_off_session_ttl_extends_only_when_the_market_is_closed():
 
 def test_kr_index_live_refetches_each_ttl_during_the_session(tmp_path, monkeypatch):
     """장중 거동 변경 0: 기본 TTL(60s)이 지나면 그대로 다시 조회한다."""
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _KR_OPEN_NOW)
+    _patch_now(monkeypatch, lambda: _KR_OPEN_NOW)
     provider = _kr_provider_stub()
-    monkeypatch.setattr(surface_export, "_kr_index_provider", provider)
+    monkeypatch.setattr(desk_live_axes, "_kr_index_provider", provider)
     monkeypatch.setitem(surface_export._kr_index_cache, "at_mono", None)
     monkeypatch.setitem(surface_export._kr_index_cache, "section", None)
 
@@ -5167,9 +5176,9 @@ def test_kr_index_live_refetches_each_ttl_during_the_session(tmp_path, monkeypat
 
 def test_kr_index_live_holds_last_capture_off_session(tmp_path, monkeypatch):
     """국장 마감 후: TTL 이 지나도 재조회 0 — 마지막 포착값이 그대로 나간다(blank·삭제 아님)."""
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    _patch_now(monkeypatch, lambda: _ALL_CLOSED_NOW)
     provider = _kr_provider_stub()
-    monkeypatch.setattr(surface_export, "_kr_index_provider", provider)
+    monkeypatch.setattr(desk_live_axes, "_kr_index_provider", provider)
     monkeypatch.setitem(surface_export._kr_index_cache, "at_mono", None)
     monkeypatch.setitem(surface_export._kr_index_cache, "section", None)
 
@@ -5187,13 +5196,13 @@ def test_kr_index_live_reconciles_new_completed_bar_inside_off_session_ttl(
     tmp_path, monkeypatch,
 ):
     """일봉 coordinator가 뒤늦게 최신 봉을 붙여도 30분 quote TTL이 전일 화면을 고정하지 않는다."""
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    _patch_now(monkeypatch, lambda: _ALL_CLOSED_NOW)
     zero = _index_snapshot(_quote("0001", "종합", 6852.58, change=0.0, change_pct=0.0))
     zero_kq = _index_snapshot(
         _quote("", "코스닥 종합", 840.89, change=0.0, change_pct=0.0)
     )
     provider = _StubIndexProvider(zero, zero_kq, zero)
-    monkeypatch.setattr(surface_export, "_kr_index_provider", provider)
+    monkeypatch.setattr(desk_live_axes, "_kr_index_provider", provider)
     monkeypatch.setitem(surface_export._kr_index_cache, "at_mono", None)
     monkeypatch.setitem(surface_export._kr_index_cache, "section", None)
     for market, bars in (
@@ -5230,7 +5239,7 @@ def test_kr_index_live_repairs_off_session_all_zero_reset_from_completed_bars(
     tmp_path, monkeypatch,
 ):
     """새벽 KIS 0% 초기화가 전일 장마감 등락률을 덮어쓰지 않는다."""
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    _patch_now(monkeypatch, lambda: _ALL_CLOSED_NOW)
     zero = _index_snapshot(_quote("0001", "종합", 6852.58, change=0.0, change_pct=0.0))
     zero_kq = _index_snapshot(
         _quote("", "코스닥 종합", 840.89, change=0.0, change_pct=0.0)
@@ -5262,7 +5271,7 @@ def test_kr_index_live_uses_completed_daily_bar_off_session_even_if_provider_mov
     tmp_path, monkeypatch,
 ):
     """휴장 중 KIS 비정규 응답은 완료 일봉보다 우선할 수 없다."""
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    _patch_now(monkeypatch, lambda: _ALL_CLOSED_NOW)
     odd = _index_snapshot(_quote("0001", "종합", 6912.95, change=60.37, change_pct=0.88))
     odd_kq = _index_snapshot(
         _quote("", "코스닥 종합", 801.94, change=-38.95, change_pct=-4.63)
@@ -5290,9 +5299,7 @@ def test_kr_index_live_repairs_nxt_premarket_zero_reset_from_completed_bars(
     tmp_path, monkeypatch,
 ):
     """08:00 NXT는 활성 창이지만 KRX 지수는 개장 전이므로 0%를 전일 등락으로 오인하지 않는다."""
-    monkeypatch.setattr(
-        surface_export, "utc_now",
-        lambda: datetime(2026, 8, 21, 8, 5, tzinfo=_KST_TZ),
+    _patch_now(monkeypatch, lambda: datetime(2026, 8, 21, 8, 5, tzinfo=_KST_TZ),
     )
     zero = _index_snapshot(_quote("0001", "종합", 6852.58, change=0.0, change_pct=0.0))
     zero_kq = _index_snapshot(
@@ -5322,7 +5329,7 @@ def test_kr_index_live_repairs_nxt_premarket_zero_reset_from_completed_bars(
 def test_kr_index_live_keeps_same_close_meaningful_sector_capture_on_zero_reset(
     tmp_path, monkeypatch,
 ):
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    _patch_now(monkeypatch, lambda: _ALL_CLOSED_NOW)
     zero = _index_snapshot(_quote("0001", "종합", 6852.58, change=0.0, change_pct=0.0))
     provider = _StubIndexProvider(zero, zero, zero)
     prior_sector = {
@@ -5348,10 +5355,10 @@ def test_kr_index_live_keeps_same_close_meaningful_sector_capture_on_zero_reset(
 
 
 def test_us_realtime_holds_last_capture_when_us_is_closed(tmp_path, monkeypatch):
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    _patch_now(monkeypatch, lambda: _ALL_CLOSED_NOW)
     snap = _us_snapshot(_us_quote("SPY", "S&P500", 748.07, 745.0))
     provider = _StubUsProvider(snap, snap)
-    monkeypatch.setattr(surface_export, "_us_realtime_provider", provider)
+    monkeypatch.setattr(desk_live_axes, "_us_realtime_provider", provider)
     for key in ("index_at_mono", "index", "sectors_at_mono", "sectors"):
         monkeypatch.setitem(surface_export._us_realtime_cache, key, None)
 
@@ -5368,7 +5375,7 @@ def test_us_realtime_holds_last_capture_when_us_is_closed(tmp_path, monkeypatch)
 
 def test_us_futures_keep_polling_during_the_kr_session(monkeypatch):
     """지수선물은 KR 장중(미국 야간)에도 움직인다 — 둘 다 닫힌 국면에서만 절전한다."""
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _KR_OPEN_NOW)
+    _patch_now(monkeypatch, lambda: _KR_OPEN_NOW)
     calls = {"n": 0}
 
     def _fetch():
@@ -5384,7 +5391,7 @@ def test_us_futures_keep_polling_during_the_kr_session(monkeypatch):
     surface_export._us_futures_live(fetch_fn=_fetch)
     assert calls["n"] == 2                                   # 장중 = 기존 TTL 그대로
 
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
+    _patch_now(monkeypatch, lambda: _ALL_CLOSED_NOW)
     surface_export._us_futures_cache["at_mono"] = _monotonic() - 91.0
     surface_export._us_futures_live(fetch_fn=_fetch)
     assert calls["n"] == 2                                   # 주말(CME 휴장) = 재조회 0
@@ -5461,8 +5468,8 @@ def test_night_ttl_phase_is_inverted_against_the_kr_session(tmp_path, monkeypatc
     provider = _StubNightProvider()
 
     # ① 국장 마감(토요일 밤) — TTL 이 지나면 다시 조회한다.
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
-    monkeypatch.setattr(surface_export, "_kr_night_provider", provider)
+    _patch_now(monkeypatch, lambda: _ALL_CLOSED_NOW)
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", provider)
     _reset_night_cache(monkeypatch)
     surface_export._kr_night_live(_settings(tmp_path))
     assert len(provider.calls) == 1
@@ -5471,7 +5478,7 @@ def test_night_ttl_phase_is_inverted_against_the_kr_session(tmp_path, monkeypatc
     assert len(provider.calls) == 2                      # 마감 후 = 갱신 유지
 
     # ② 국장 장중 — 같은 만료 상태여도 재조회하지 않는다(정규장 시세가 정본).
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _KR_OPEN_NOW)
+    _patch_now(monkeypatch, lambda: _KR_OPEN_NOW)
     surface_export._kr_night_cache["at_mono"] = _monotonic() - 91.0
     surface_export._kr_night_live(_settings(tmp_path))
     assert len(provider.calls) == 2
@@ -5480,8 +5487,8 @@ def test_night_ttl_phase_is_inverted_against_the_kr_session(tmp_path, monkeypatc
 def test_night_section_projection_carries_basis_and_components(tmp_path, monkeypatch):
     """섹션 투영이 등락의 **기준가**와 공포탐욕 **재료 전량**을 싣는다(라벨 없는 숫자·블랙박스 금지)."""
     provider = _StubNightProvider()
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
-    monkeypatch.setattr(surface_export, "_kr_night_provider", provider)
+    _patch_now(monkeypatch, lambda: _ALL_CLOSED_NOW)
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", provider)
     _reset_night_cache(monkeypatch)
 
     section = surface_export._kr_night_live(_settings(tmp_path), us_futures_pcts=[0.42, 0.61])
@@ -5511,8 +5518,8 @@ def test_night_section_projection_carries_basis_and_components(tmp_path, monkeyp
 
 def test_night_section_blank_is_honest_without_credentials(tmp_path, monkeypatch):
     """provider 조립이 실패해도 export 는 죽지 않고 **사유가 남는다**(조용한 빈 섹션 금지)."""
-    monkeypatch.setattr(surface_export, "utc_now", lambda: _ALL_CLOSED_NOW)
-    monkeypatch.setattr(surface_export, "_kr_night_provider", None)
+    _patch_now(monkeypatch, lambda: _ALL_CLOSED_NOW)
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", None)
     _reset_night_cache(monkeypatch)
 
     class _Boom:
@@ -5530,7 +5537,7 @@ def test_night_section_blank_is_honest_without_credentials(tmp_path, monkeypatch
 def test_build_surface_snapshot_includes_kr_night_live(tmp_path, monkeypatch):
     """스냅샷 조립이 야간 섹션을 낸다 — 자격증명·네트워크 없는 테스트 환경에서도 키가 산다."""
     provider = _StubNightProvider()
-    monkeypatch.setattr(surface_export, "_kr_night_provider", provider)
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", provider)
     _reset_night_cache(monkeypatch)
 
     snap = surface_export.build_surface_snapshot(_settings(tmp_path), now=_NOW)
@@ -5545,7 +5552,7 @@ def test_dashboard_reader_passes_kr_night_live_through(tmp_path, monkeypatch):
     from stockbot.surface.dashboard.surface_reader import _SECTION_KEYS, SurfaceReader
 
     assert "kr_night_live" in _SECTION_KEYS
-    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", _StubNightProvider())
     _reset_night_cache(monkeypatch)
     surface_export.export_surface_snapshot(_settings(tmp_path), now=_NOW)
 
@@ -5703,7 +5710,7 @@ def test_benchmark_race_blank_is_honest_when_the_provider_breaks(tmp_path, monke
 def test_build_surface_snapshot_includes_benchmark_race(tmp_path, monkeypatch):
     """스냅샷 조립이 레이스 섹션을 낸다 — 자격증명·네트워크 없는 테스트 환경에서도 키가 산다."""
     monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
-    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", _StubNightProvider())
     _reset_race_cache(monkeypatch)
     _reset_night_cache(monkeypatch)
 
@@ -5730,7 +5737,7 @@ def test_dashboard_reader_passes_benchmark_race_through(tmp_path, monkeypatch):
 
     assert "benchmark_race" in _SECTION_KEYS
     monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
-    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", _StubNightProvider())
     _reset_race_cache(monkeypatch)
     _reset_night_cache(monkeypatch)
     surface_export.export_surface_snapshot(_settings(tmp_path), now=_NOW)
@@ -5875,7 +5882,7 @@ def test_macro_kr_blank_is_honest_when_the_provider_breaks(tmp_path, monkeypatch
 def test_build_surface_snapshot_includes_macro_kr(tmp_path, monkeypatch):
     """스냅샷 조립이 매크로 섹션을 낸다 — 키 없는 테스트 환경에서도 키가 살고 상태가 정직하다."""
     monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
-    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", _StubNightProvider())
     _reset_race_cache(monkeypatch)
     _reset_night_cache(monkeypatch)
     _reset_macro_cache(monkeypatch)
@@ -5905,7 +5912,7 @@ def test_dashboard_reader_passes_macro_kr_through(tmp_path, monkeypatch):
 
     assert "macro_kr" in _SECTION_KEYS
     monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
-    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", _StubNightProvider())
     _reset_race_cache(monkeypatch)
     _reset_night_cache(monkeypatch)
     _reset_macro_cache(monkeypatch)
@@ -6101,7 +6108,7 @@ def test_customs_trade_blank_mirrors_the_provider_constants():
 def test_build_surface_snapshot_includes_customs_trade(tmp_path, monkeypatch):
     """스냅샷 조립이 수출입 섹션을 낸다 — 키 없는 환경에서도 키가 살고 상태가 정직하다."""
     monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
-    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", _StubNightProvider())
     _reset_race_cache(monkeypatch)
     _reset_night_cache(monkeypatch)
     _reset_macro_cache(monkeypatch)
@@ -6132,7 +6139,7 @@ def test_dashboard_reader_passes_customs_trade_through(tmp_path, monkeypatch):
 
     assert "customs_trade" in _SECTION_KEYS
     monkeypatch.setattr(surface_export, "_benchmark_race_provider", _StubRaceProvider())
-    monkeypatch.setattr(surface_export, "_kr_night_provider", _StubNightProvider())
+    monkeypatch.setattr(desk_live_axes, "_kr_night_provider", _StubNightProvider())
     _reset_race_cache(monkeypatch)
     _reset_night_cache(monkeypatch)
     _reset_macro_cache(monkeypatch)

@@ -584,10 +584,11 @@ def test_surface_marks_stale_prompt_revision_instead_of_current(tmp_path, monkey
         post_id=_POST_ID, title="t", document_text="doc body",
         cache_dir=cache_dir, chat_fn=lambda *a: _valid_llm_body(),
     )
-    import stockbot.surface.surface_export as surface_export
+    # The reader moved to ``desk_sections.readers`` (2026-10-04); the export re-imports it.
+    import stockbot.surface.desk_sections.readers as desk_readers
 
     monkeypatch.setattr(
-        surface_export, "PUBLIC_FIGURE_DIGEST_PROMPT_REVISION", "public_figure_digest.v99"
+        desk_readers, "PUBLIC_FIGURE_DIGEST_PROMPT_REVISION", "public_figure_digest.v99"
     )
     row = _read_public_figure_posts(tmp_path)["rows"][0]
     assert row["original_digest"]["status"] == "STALE_IDENTITY"
