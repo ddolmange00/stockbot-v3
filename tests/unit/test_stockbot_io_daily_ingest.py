@@ -440,6 +440,13 @@ def test_daily_entry_point_reports_an_unpublished_session_as_a_failure(tmp_path:
     assert set(seen) == {"20260923"}
 
 
+def test_env_file_trailing_comment_is_not_part_of_the_key(tmp_path: Path) -> None:
+    # 2026-10-04: 이 사본이 주석을 떼지 않아 Tiingo 키 뒤에 한글 주석이 붙어 헤더 인코딩에서 죽었다.
+    env_file = tmp_path / "trade.env"
+    env_file.write_text("TIINGO_API_KEY=abc123   # 티잉고 무료 키\n", encoding="utf-8")
+    assert ingest_daily.read_env_file(env_file, ["TIINGO_API_KEY"]) == {"TIINGO_API_KEY": "abc123"}
+
+
 def test_env_file_supplies_only_the_markets_names(tmp_path: Path) -> None:
     env_file = tmp_path / "trade.env"
     env_file.write_text(

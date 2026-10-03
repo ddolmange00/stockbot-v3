@@ -63,6 +63,7 @@ if str(_PYTHON) not in sys.path:
 import httpx  # noqa: E402
 import stockcore  # noqa: E402
 from stockbot_io.jobs import ingest_bars, ingest_benchmarks  # noqa: E402
+from stockbot_io.jobs._state_job import read_env_file as _read_env_file  # noqa: E402
 from stockbot_io.normalize.bars import (  # noqa: E402
     BAR_STATUS_MISSING,
     BAR_STATUS_NO_TRADE,
@@ -159,25 +160,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def read_env_file(path: Path, names: Sequence[str]) -> dict[str, str]:
-    """`KEY=VALUE` 줄에서 `names` 에 있는 이름만. 따옴표 한 겹은 벗긴다. 값은 돌려주기만 한다."""
-    wanted = set(names)
-    found: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
-        text = line.strip()
-        if not text or text.startswith("#") or "=" not in text:
-            continue
-        if text.startswith("export "):
-            text = text[len("export ") :].lstrip()
-        key, _, value = text.partition("=")
-        key = key.strip()
-        if key not in wanted:
-            continue
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-            value = value[1:-1]
-        found[key] = value
-    return found
+# 자격 파일 읽기는 데이터 작업 공통 정본 하나 — 줄 끝 `# 주석`·따옴표 규칙이 여기 사본과 갈라져
+# 키에 주석이 붙어 나갔다(2026-10-04 Tiingo, 09-29 DART 와 같은 결함).
+read_env_file = _read_env_file
 
 
 class _Log:
