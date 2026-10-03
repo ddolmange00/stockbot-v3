@@ -174,15 +174,25 @@ fn a_screen_s_tags_are_what_its_producers_decided() {
         "LEADERSHIP",
         "F02_BREAKOUT_CONTINUATION",
     ] {
-        assert!(tags.present.iter().any(|t| t == present), "{present}: {tags:?}");
+        assert!(
+            tags.present.iter().any(|t| t == present),
+            "{present}: {tags:?}"
+        );
     }
-    for absent in ["TREND_TEMPLATE_FAIL", "CUP_HANDLE_DETECTED", "MOMENTUM_52W_BREAKOUT_DETECTED"] {
+    for absent in [
+        "TREND_TEMPLATE_FAIL",
+        "CUP_HANDLE_DETECTED",
+        "MOMENTUM_52W_BREAKOUT_DETECTED",
+    ] {
         assert!(!tags.present.contains(&absent.to_string()), "{absent}");
         assert!(!tags.undecided.contains(&absent.to_string()), "{absent}");
     }
     // The residual-momentum map is not built and LIMIT_UP_NEAR is an engine's open question.
     for undecided in ["COUNTER_TREND_LEADER", "LIMIT_UP_NEAR"] {
-        assert!(tags.undecided.iter().any(|t| t == undecided), "{undecided}: {tags:?}");
+        assert!(
+            tags.undecided.iter().any(|t| t == undecided),
+            "{undecided}: {tags:?}"
+        );
     }
     // Every emitted tag is a producer's: registered, or a confluence count.
     for tag in tags.present.iter().chain(&tags.undecided) {
@@ -204,7 +214,12 @@ fn the_document_is_the_table_s_json_authority() {
     let tags = screen_tags(&screen(), Some(Family::F02BreakoutContinuation));
     let doc = CandidateTagsDoc::tagged("c", "005930", "KR", "S04_SWING_BREAKOUT", 10, 20, 5, &tags);
     let json = serde_json::to_value(&doc).unwrap();
-    let keys: Vec<&str> = json.as_object().unwrap().keys().map(String::as_str).collect();
+    let keys: Vec<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(
         keys,
         [
@@ -224,17 +239,17 @@ fn the_document_is_the_table_s_json_authority() {
         ]
     );
     assert_eq!(json["status"], "TAGGED");
-    assert_eq!(json["tags"][0]["family"], family_of(json["tags"][0]["tag"].as_str().unwrap()));
+    assert_eq!(
+        json["tags"][0]["family"],
+        family_of(json["tags"][0]["tag"].as_str().unwrap())
+    );
     let back: CandidateTagsDoc = serde_json::from_value(json).unwrap();
     assert_eq!(back, doc);
 
     // The table's CHECK lists exactly these statuses.
     let ddl = include_str!("../../stock-domain/migrations/candidate_tags.sql");
     let codes: Vec<&str> = TagStatus::ALL.iter().map(|s| s.code()).collect();
-    assert!(ddl.contains(&format!(
-        "status IN ('{}')",
-        codes.join("', '")
-    )));
+    assert!(ddl.contains(&format!("status IN ('{}')", codes.join("', '"))));
     let untagged = CandidateTagsDoc::untagged(
         "c",
         "005930",
