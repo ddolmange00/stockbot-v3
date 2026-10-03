@@ -238,6 +238,16 @@ def main(
                         "DS005 로 맞지 않은 보고서명: "
                         + json.dumps(report.unmapped_reports, ensure_ascii=False, sort_keys=True)
                     )
+                if report.no_detail_reports:
+                    skipped.append(
+                        "DS005 세부 API 없는 보고서명(NOT_AVAILABLE): "
+                        + json.dumps(report.no_detail_reports, ensure_ascii=False, sort_keys=True)
+                    )
+                if report.unresolved_listing:
+                    skipped.append(
+                        "symbol master 미판정 종목의 DART 법인구분(Y 유가·K 코스닥·N 코넥스·E 기타)·회사명: "
+                        + json.dumps(report.unresolved_listing, ensure_ascii=False, sort_keys=True)
+                    )
                 skipped.append(f"dart_ds005 세부 호출 {source.budget.used}/{source.budget.limit}회")
             elif args.provider in ("kis_vi", "kis_us_rights"):
                 window = None if args.allow_market_hours else runner_window(started)

@@ -40,6 +40,8 @@ KIS_ENV = {
     "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
 }
 IDS = {"005930": "KR-000000001", "035720": "KR-000000002", "000660": "KR-000000003"}
+#: 세부 매칭 시험의 가상 종목(100001~100006).
+IDS.update({f"10000{n}": f"KR-00000010{n}" for n in range(1, 7)})
 
 
 def ns(moment: datetime) -> int:
@@ -254,6 +256,8 @@ def test_dart_job_commits_reobserves_and_revises(tmp_path, capsys) -> None:
     ]
     assert all(DART_KEY not in json.dumps(m) for m in manifests)
     assert any("DS005 로 맞지 않은 보고서명" in line for m in manifests for line in m["skipped"])
+    # 미판정 종목은 DART 법인구분·회사명과 함께 남는다(상폐·스팩 판정은 사람이).
+    assert any('"999999": "Y 가상"' in line for m in manifests for line in m["skipped"])
 
 
 def test_dart_job_needs_a_symbol_master_and_a_dart_key_name(tmp_path, capsys) -> None:
@@ -267,6 +271,211 @@ def test_dart_job_needs_a_symbol_master_and_a_dart_key_name(tmp_path, capsys) ->
     wrong = run_dart_job(tmp_path, Dart(), "--api-key-env", "KIS_QUOTE_APP_SECRET")
     assert wrong == job.EXIT_PROVIDER
     assert run_dart_job(tmp_path, Dart(listing_rows=[]), "--symbol-master", "m") == job.EXIT_OK
+
+
+# ── DS005 보고서명 정규화 표 · 세부 매칭(2026-10-03 30일 실행의 manifest·lake 에서 본 모양) ───────────────
+
+#: OpenDART 개발가이드 DS005 목록의 API명(띄어쓰기 그대로, 2026-10-03 확인) → endpoint.
+GUIDE_36 = {
+    "자산양수도(기타), 풋백옵션": "astInhtrfEtcPtbkOpt", "부도발생": "dfOcr", "영업정지": "bsnSp",
+    "회생절차 개시신청": "ctrcvsBgrq", "해산사유 발생": "dsRsOcr", "유상증자 결정": "piicDecsn",
+    "무상증자 결정": "fricDecsn", "유무상증자 결정": "pifricDecsn", "감자 결정": "crDecsn",
+    "채권은행 등의 관리절차 개시": "bnkMngtPcbg", "소송 등의 제기": "lwstLg",
+    "해외 증권시장 주권등 상장 결정": "ovLstDecsn", "해외 증권시장 주권등 상장폐지 결정": "ovDlstDecsn",
+    "해외 증권시장 주권등 상장": "ovLst", "해외 증권시장 주권등 상장폐지": "ovDlst",
+    "전환사채권 발행결정": "cvbdIsDecsn", "신주인수권부사채권 발행결정": "bdwtIsDecsn",
+    "교환사채권 발행결정": "exbdIsDecsn", "채권은행 등의 관리절차 중단": "bnkMngtPcsp",
+    "상각형 조건부자본증권 발행결정": "wdCocobdIsDecsn", "자기주식 취득 결정": "tsstkAqDecsn",
+    "자기주식 처분 결정": "tsstkDpDecsn", "자기주식취득 신탁계약 체결 결정": "tsstkAqTrctrCnsDecsn",
+    "자기주식취득 신탁계약 해지 결정": "tsstkAqTrctrCcDecsn", "영업양수 결정": "bsnInhDecsn",
+    "영업양도 결정": "bsnTrfDecsn", "유형자산 양수 결정": "tgastInhDecsn", "유형자산 양도 결정": "tgastTrfDecsn",
+    "타법인 주식 및 출자증권 양수결정": "otcprStkInvscrInhDecsn",
+    "타법인 주식 및 출자증권 양도결정": "otcprStkInvscrTrfDecsn",
+    "주권 관련 사채권 양수 결정": "stkrtbdInhDecsn", "주권 관련 사채권 양도 결정": "stkrtbdTrfDecsn",
+    "회사합병 결정": "cmpMgDecsn", "회사분할 결정": "cmpDvDecsn", "회사분할합병 결정": "cmpDvmgDecsn",
+    "주식교환·이전 결정": "stkExtrDecsn",
+}  # fmt: skip
+
+#: 2026-10-03 실행 manifest 의 "DS005 로 맞지 않은 보고서명" 23종 전부(키 = 목록에서 표지를 뗀 이름) → 기대 분류.
+#: endpoint = DS005 종류(감싸기 없는 맨 이름이라 못 맞췄던 것), "NONE" = 세부 API 없는 종류(NOT_AVAILABLE).
+MANIFEST_UNMAPPED_2026_10_03 = {
+    "감자결정": "crDecsn",
+    "비유동자산처분결정": "NONE",
+    "비유동자산취득결정": "NONE",
+    "영업양도결정": "bsnTrfDecsn",
+    "영업양수결정": "bsnInhDecsn",
+    "유상증자결정": "piicDecsn",
+    "주식교환ㆍ이전결정": "stkExtrDecsn",
+    "주요사항보고서(자기신주인수권부사채만기전취득결정)": "NONE",
+    "주요사항보고서(자기신주인수권부사채매도결정)": "NONE",
+    "주요사항보고서(자기전환사채만기전취득결정)": "NONE",
+    "주요사항보고서(자기전환사채매도결정)": "NONE",
+    "주요사항보고서(자본으로인정되는채무증권발행결정)": "NONE",
+    "주요사항보고서(전환사채매수선택권행사자지정)": "NONE",
+    "주요사항보고서(제3자의전환사채매수선택권행사)": "NONE",
+    "주요사항보고서(풋백옵션등계약체결결정)": "NONE",
+    "증여결정": "NONE",
+    "채무인수결정": "NONE",
+    "타법인주식및출자증권취득결정": "NONE",
+    "타인을위한담보제공결정": "NONE",
+    "타인을위한채무보증결정": "NONE",
+    "해산사유발생": "dsRsOcr",
+    "회사분할결정": "cmpDvDecsn",
+    "회사합병결정": "cmpMgDecsn",
+}
+
+
+def test_guide_36_names_map_with_or_without_the_wrapper_and_spacing() -> None:
+    assert len(GUIDE_36) == 36 and set(GUIDE_36.values()) == set(dart.endpoints())
+    for name, endpoint in GUIDE_36.items():
+        for text in (
+            f"주요사항보고서({name})", f"  [기재정정] 주요사항보고서 ({name}) ", name,
+            f"[첨부정정]{name.replace(' ', '')}", f"주요사항보고서\uff08{name}\uff09",
+        ):  # fmt: skip
+            found = dart.classify_report(text)
+            assert found is not None and found.endpoint == endpoint, text
+            assert found.source_event_kind == f"DS005:{endpoint}"
+    # 가운뎃점 변형(· U+00B7 · ㆍ U+318D · ‧ U+2027 · ・ U+30FB)과 띄어쓰기는 같은 종류.
+    for dot in "·ㆍ‧・":
+        assert dart.report_type(f"주요사항보고서(주식교환{dot}이전 결정)")[0] == "stkExtrDecsn"
+    # 정확히 맞추기 — 부분 문자열·비슷한 뜻은 같은 종류가 아니다.
+    assert dart.classify_report("유무상증자결정").endpoint == "pifricDecsn"
+    assert dart.classify_report("타법인주식및출자증권취득결정").endpoint is None  # 취득 ≠ 양수
+    assert dart.classify_report("합병등종료보고서(합병)") is None
+    assert dart.classify_report("주요사항보고서(유상증자결정의 건)") is None
+
+
+def test_every_unmapped_name_of_the_2026_10_03_run_is_classified() -> None:
+    for name, expected in MANIFEST_UNMAPPED_2026_10_03.items():
+        found = dart.classify_report(name)
+        assert found is not None, name
+        if expected == "NONE":
+            assert found.endpoint is None and dart.report_type(name) is None, name
+            assert found.source_event_kind == f"DART_B:{found.key}"
+        else:
+            assert found.endpoint == expected and found.wrapped is False, name
+    # 표지: 여럿일 수 있고 첨부를 따로 안다. 정정 여부(payload correction)는 표지가 있으면 참.
+    corrected = dart.classify_report("[기재정정][발행조건확정]주요사항보고서(유상증자결정)")
+    assert corrected.correction and not corrected.attachment
+    for tag in ("[첨부정정]", "[첨부추가]"):
+        found = dart.classify_report(f"{tag}주요사항보고서(회사합병결정)")
+        assert found.correction and found.attachment and found.endpoint == "cmpMgDecsn"
+    assert dart.report_body(" [기재정정] 주요사항보고서(감자결정) ") == (
+        "주요사항보고서(감자결정)",
+        ["기재정정"],
+    )
+
+
+class Ds005ByFirstFiling(Dart):
+    """세부 = 최초접수일(``_first``)로 거르고 결정의 최신 본문판 접수번호만 준다(개발가이드 bgn_de/end_de = 최초접수일)."""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        endpoint = request.url.path.rsplit("/", 1)[-1].removesuffix(".json")
+        if endpoint == "list":
+            return super().__call__(request)
+        params = dict(request.url.params)
+        assert params.pop("crtfc_key") == DART_KEY
+        self.calls.append((endpoint, params))
+        rows = [
+            {k: v for k, v in r.items() if k != "_first"}
+            for r in self.details.get(endpoint, [])
+            if r["corp_code"] == params["corp_code"]
+            and params["bgn_de"] <= r["_first"] <= params["end_de"]
+        ]
+        if not rows:
+            return httpx.Response(
+                200, json={"status": "013", "message": "조회된 데이타가 없습니다."}
+            )
+        return httpx.Response(200, json={"status": "000", "list": rows})
+
+
+def filed(rcept: str, name: str, corp: str, code: str, rm: str = "", cls: str = "K") -> dict:
+    return {**listing(rcept, name, code, corp, cls), "rm": rm}
+
+
+CHAINS = [
+    # A: 창 안 원 보고서(이후 정정 있음 = rm 정) + 마지막 기재정정 — 세부는 마지막 판 하나.
+    filed("20260904000072", "주요사항보고서(유상증자결정)", "0000000A", "100001", rm="정"),
+    filed("20260929000138", "[기재정정]주요사항보고서(유상증자결정)", "0000000A", "100001"),
+    # B: 원 보고서가 창(09-03~) 밖(08-01) — 정정판만 목록에 있다.
+    filed("20260921000184", "[기재정정]주요사항보고서(유상증자결정)", "0000000B", "100002"),
+    # C: 첨부정정은 본문판(원 보고서)에 세부가 남는다.
+    filed("20260904000355", "주요사항보고서(회사합병결정)", "0000000C", "100003", rm="정"),
+    filed("20260909000530", "[첨부정정]주요사항보고서(회사합병결정)", "0000000C", "100003"),
+    # D: 첨부정정만 — 이을 본문판이 목록에 없어 세부를 부르지 않는다.
+    filed("20260908000361", "[첨부정정]주요사항보고서(회사합병결정)", "0000000D", "100004"),
+    # E: DS005 세부 API 없는 종류.
+    filed("20260910000001", "주요사항보고서(자기전환사채만기전취득결정)", "0000000E", "100005"),
+    # F: 감싸기 없는 이름, 세부 없음.
+    filed("20260911000002", "유상증자결정", "0000000F", "100006"),
+    # G: 마스터에 없는 종목(법인구분 E).
+    filed("20260912000003", "주요사항보고서(감자결정)", "0000000G", "900100", cls="E"),
+]
+CHAIN_DETAILS = {
+    "piicDecsn": [
+        {"rcept_no": "20260929000138", "corp_code": "0000000A", "_first": "20260904", "nstk_ostk_cnt": "10"},
+        {"rcept_no": "20260921000184", "corp_code": "0000000B", "_first": "20260801", "nstk_ostk_cnt": "20"},
+    ],
+    "cmpMgDecsn": [
+        {"rcept_no": "20260904000355", "corp_code": "0000000C", "_first": "20260904", "mg_rt": "1:0.5"},
+    ],
+}  # fmt: skip
+
+
+def test_detail_matching_follows_first_filing_date_and_latest_body_version() -> None:
+    handler = Ds005ByFirstFiling(listing_rows=CHAINS, details=CHAIN_DETAILS)
+    _source, report = dart_report(handler, days=30)
+    status = {
+        r["source_event_id"]: json.loads(r["payload_json"])["detail_status"] for r in report.rows
+    }
+    assert status == {
+        "20260904000072": "SUPERSEDED", "20260929000138": "PRESENT",
+        "20260921000184": "PRESENT",
+        "20260904000355": "PRESENT", "20260909000530": "ATTACHMENT_ONLY",
+        "20260908000361": "ATTACHMENT_ONLY",
+        "20260910000001": "NOT_AVAILABLE",
+        "20260911000002": "MISSING",
+    }  # fmt: skip
+    by_id = {r["source_event_id"]: r for r in report.rows}
+    # 나중 판의 세부를 앞 판에 붙이지 않는다(미래 정보) · 세부 없거나 정정판이면 DEGRADED.
+    assert json.loads(by_id["20260904000072"]["payload_json"])["detail"] is None
+    assert [r["source_event_id"] for r in report.rows if r["quality"] == "HEALTHY"] == [
+        "20260904000355"
+    ]
+    none = by_id["20260910000001"]
+    assert none["source_event_kind"] == "DART_B:자기전환사채만기전취득결정"
+    assert json.loads(none["payload_json"])["type"] is None
+    assert report.detail_statuses == {
+        "ATTACHMENT_ONLY": 2, "MISSING": 1, "NOT_AVAILABLE": 1, "PRESENT": 3, "SUPERSEDED": 1
+    }  # fmt: skip
+    assert report.missing_detail == 1 and report.unmapped_reports == {}
+    assert report.no_detail_reports == {"자기전환사채만기전취득결정": 1}
+    assert report.unresolved_symbols == ["900100:UNKNOWN"]
+    assert report.unresolved_listing == {"900100": "E 가상"}
+    # 세부 호출: (회사, 종류)마다 한 번, end_de = 요청일, 정정판이 있으면 시작을 앞당긴다 · 첨부정정만(D)·세부 API
+    # 없는 종류(E)는 부르지 않는다.
+    details = [(e, p) for e, p in handler.calls if e != "list"]
+    lookback = (datetime(2026, 9, 3) - timedelta(days=dart.CORRECTION_LOOKBACK_DAYS)).strftime(
+        "%Y%m%d"
+    )
+    assert len(details) == 5
+    assert {(e, p["corp_code"]): (p["bgn_de"], p["end_de"]) for e, p in details} == {
+        ("piicDecsn", "0000000A"): (lookback, "20261002"),
+        ("piicDecsn", "0000000B"): (lookback, "20261002"),
+        ("cmpMgDecsn", "0000000C"): ("20260903", "20261002"),
+        ("piicDecsn", "0000000F"): ("20260903", "20261002"),
+        ("crDecsn", "0000000G"): ("20260903", "20261002"),
+    }  # fmt: skip
+
+
+def test_a_detail_less_answer_never_overwrites_a_present_detail() -> None:
+    def row(status: str) -> dict[str, Any]:
+        return {"payload_json": json.dumps({"detail_status": status})}
+
+    for status in ("MISSING", "SUPERSEDED", "ATTACHMENT_ONLY"):
+        assert dart.regresses(row("PRESENT"), row(status))
+        assert not dart.regresses(row(status), row("PRESENT"))
+    assert not dart.regresses(row("MISSING"), row("SUPERSEDED"))
 
 
 # ── 예탁원 일정 ───────────────────────────────────────────────────────────────
