@@ -8,6 +8,13 @@ The two sources are deliberately separate:
 Neither is total-market exchange volume.  The adapter preserves the original quantities and
 dates; the company-analysis producer owns any cross-source ratio that needs an SEC share-count
 denominator.  Transports are injectable so unit tests never touch the network.
+
+Short interest comes from FINRA's free settlement-date files (DAT-24d), not the Query API: the
+FINRA developer docs make ``Authorization: Bearer`` required on data GET/POST, and the DAT-24c
+collector's first real POST to ``consolidatedShortInterest`` came back HTTP 400.  The public
+partition list (``api.finra.org/partitions/...``, no credentials) names the settlement dates;
+``cdn.finra.org/equity/otcmarket/biweekly/shrt<YYYYMMDD>.csv`` is pipe-delimited with the same
+field names as the API.  A date that is listed but not yet posted (403/404) is skipped.
 """
 from __future__ import annotations
 
@@ -15,14 +22,23 @@ import csv
 import io
 import json
 import math
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
-_SHORT_INTEREST_URL = (
-    "https://api.finra.org/data/group/otcMarket/name/consolidatedShortInterest"
+_SHORT_INTEREST_PARTITIONS_URL = (
+    "https://api.finra.org/partitions/group/otcMarket/name/consolidatedShortInterest"
 )
+_SHORT_INTEREST_FILE_URL = "https://cdn.finra.org/equity/otcmarket/biweekly/shrt{date}.csv"
+#: settlement-date files read per client (newest posted first) — the producer uses the latest
+#: one at or before its PIT cutoff and that row's own previous quantity / change.
+_SHORT_INTEREST_FILES = 2
+#: process-wide copy of posted files for the default transport (one ≈ 2.7 MB; a data-jobs run
+#: analyses many symbols with a new client each).
+_FILE_CACHE: dict[str, str] = {}
+_FILE_CACHE_MAX = 4
 _REGSHO_URL = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol{date}.txt"
 _TIMEOUT_SECONDS = 30.0
 _USER_AGENT = "STOCKBOT research finra-short/1.0"
@@ -166,14 +182,20 @@ def regsho_daily_url(trading_date: str) -> str:
 def parse_consolidated_short_interest(
     text: str, *, symbol: str
 ) -> tuple[FinraShortInterestRow, ...]:
-    """Parse FINRA Query API JSON (or archived CSV) for one symbol."""
+    """Parse FINRA short interest for one symbol: Query API JSON, a comma CSV, or the public
+    pipe-delimited settlement-date file (``shrt<YYYYMMDD>.csv``, same field names)."""
     target = str(symbol or "").strip().upper()
     rows: dict[str, FinraShortInterestRow] = {}
-    source = str(text or "")
+    source = str(text or "").lstrip("\ufeff")
     try:
         decoded = json.loads(source)
     except (json.JSONDecodeError, TypeError):
-        records: object = tuple(csv.DictReader(io.StringIO(source)))
+        header = next((line for line in source.splitlines() if line.strip()), "")
+        delimiter = "|" if "|" in header else ","
+        records: object = tuple(
+            {(k or "").strip(): v for k, v in row.items()}
+            for row in csv.DictReader(io.StringIO(source), delimiter=delimiter, quotechar='"')
+        )
     else:
         records = decoded
     if not isinstance(records, (list, tuple)):
@@ -212,25 +234,67 @@ def _fetch_text(url: str, payload: object | None = None) -> str:
         return response.read().decode("utf-8-sig", "replace")
 
 
+def settlement_dates(text: str) -> tuple[str, ...]:
+    """FINRA public partition list → settlement dates, newest first.  A body without
+    ``availablePartitions`` is a contract break (``ValueError``), not "no dates"."""
+    body = json.loads(text)
+    if not isinstance(body, dict) or not isinstance(body.get("availablePartitions"), list):
+        raise ValueError("FINRA partition list has no availablePartitions")
+    dates = set()
+    for item in body["availablePartitions"]:
+        values = item.get("partitions") if isinstance(item, dict) else None
+        day = _date(values[0], "iso") if isinstance(values, list) and values else None
+        if day is not None:
+            dates.add(day)
+    return tuple(sorted(dates, reverse=True))
+
+
 class FinraShortClient:
     """Fixed-host, read-only FINRA client.  It has no account or trading capability."""
 
-    def __init__(self, *, fetch_fn: FetchFn | None = None) -> None:
+    def __init__(
+        self, *, fetch_fn: FetchFn | None = None, files: int = _SHORT_INTEREST_FILES
+    ) -> None:
         self._fetch = fetch_fn or _fetch_text
+        self._shared_cache = fetch_fn is None
+        self._files = max(1, int(files))
+        self._posted: dict[str, str] | None = None
+
+    def _settlement_file(self, day: str) -> str | None:
+        url = _SHORT_INTEREST_FILE_URL.format(date=day.replace("-", ""))
+        if self._shared_cache and url in _FILE_CACHE:
+            return _FILE_CACHE[url]
+        try:
+            text = self._fetch(url, None)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 404):
+                return None  # listed, not posted yet
+            raise
+        if self._shared_cache:
+            while len(_FILE_CACHE) >= _FILE_CACHE_MAX:
+                _FILE_CACHE.pop(next(iter(_FILE_CACHE)))
+            _FILE_CACHE[url] = text
+        return text
+
+    def _short_interest_files(self) -> dict[str, str]:
+        if self._posted is None:
+            posted: dict[str, str] = {}
+            for day in settlement_dates(self._fetch(_SHORT_INTEREST_PARTITIONS_URL, None)):
+                text = self._settlement_file(day)
+                if text is not None:
+                    posted[day] = text
+                if len(posted) >= self._files:
+                    break
+            self._posted = posted
+        return self._posted
 
     def fetch_short_interest(self, symbol: str) -> tuple[FinraShortInterestRow, ...]:
         target = str(symbol or "").strip().upper()
-        payload = {
-            "compareFilters": [{
-                "compareType": "EQUAL",
-                "fieldName": "symbolCode",
-                "fieldValue": target,
-            }],
-            "limit": 500,
-        }
-        return parse_consolidated_short_interest(
-            self._fetch(_SHORT_INTEREST_URL, payload), symbol=target
-        )
+        rows: dict[str, FinraShortInterestRow] = {}
+        for text in self._short_interest_files().values():
+            for row in parse_consolidated_short_interest(text, symbol=target):
+                rows[row.settlement_date] = row
+        return tuple(rows[key] for key in sorted(rows))
 
     def fetch_regsho(self, symbol: str, trading_date: str) -> tuple[FinraRegShoRow, ...]:
         compact = str(trading_date or "").replace("-", "")
@@ -253,4 +317,5 @@ __all__ = [
     "parse_regsho_daily",
     "parse_regsho_daily_all",
     "regsho_daily_url",
+    "settlement_dates",
 ]

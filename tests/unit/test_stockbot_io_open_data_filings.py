@@ -166,6 +166,100 @@ def test_fsds_needs_the_sec_user_agent(tmp_path, capsys):
     assert "User-Agent" in capsys.readouterr().err
 
 
+FSDS_PAGE = "www.sec.gov/data-research/sec-markets-data/financial-statement-data-sets"
+
+
+def fsds_listing(*quarters: str) -> str:
+    """SEC 데이터셋 페이지 모양(2026-10-03 실독: ``<a href="/files/dera/data/financial-statement-data-sets/2026q2.zip"
+    download>2026 Q2</a>``)."""
+    return "<table>" + "".join(
+        f'<tr><td><a href="/files/dera/data/financial-statement-data-sets/{q}.zip" download>{q}</a></td></tr>'
+        for q in quarters
+    ) + "</table>"
+
+
+def quarter_ledger(tmp_path, source="sec_fsds"):
+    path = tmp_path / "state" / "open_data" / "sec_quarters" / f"{source}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def zip_calls(router: Router) -> list[str]:
+    return [r.url.path.rsplit("/", 1)[1] for r in router.calls if r.url.path.endswith(".zip")]
+
+
+def test_fsds_without_period_takes_published_quarters_and_resumes_from_the_ledger(tmp_path):
+    """2026-10-03 두 번째 실행: 래퍼가 오늘의 앞 분기 ``2026q3`` 을 넘겨 HTTP 404(미게시) = 종료코드 2. 이제 ``--period`` 가
+    없으면 SEC 목록의 최근 게시 분기 + 원장에 없는 앞 분기를 받고, 끝났지만 목록에 없는 분기는 사유 줄이다."""
+    routes = {
+        "www.sec.gov/files/company_tickers.json": TICKERS,
+        FSDS_PAGE: fsds_listing("2025q4", "2026q1", "2026q2"),
+        "www.sec.gov/files/dera/data/financial-statement-data-sets/2026q2.zip": fsds_zip(amended=False),
+    }  # fmt: skip
+    first = Router(dict(routes))  # 2026q1 zip 은 404 — 원장에 남지 않고 다음 실행이 다시
+    args = ("--source", "sec_fsds", "--backfill-quarters", "1")
+    assert run(tmp_path, first, *args, now=RUN, environ=SEC_ENV) == 2
+    assert zip_calls(first) == ["2026q2.zip", "2026q1.zip"]  # 최근 것부터 · 2026q3 는 부르지 않는다
+    assert set(quarter_ledger(tmp_path)["done"]) == {"2026q2"}
+    lines = [line for m in manifests(tmp_path) for line in m["skipped"]]
+    assert any("2026q3 은 분기가 끝났지만 SEC 목록에 아직 없다" in line for line in lines)
+    assert any("대상 2026q1~2026q2 2분기" in line for line in lines)
+    assert rows(tmp_path, "fundamentals", "market=US/period=2026")
+
+    routes["www.sec.gov/files/dera/data/financial-statement-data-sets/2026q1.zip"] = fsds_zip(amended=False)
+    second = Router(dict(routes))
+    assert run(tmp_path, second, *args, now=RUN + 60, environ=SEC_ENV) == 0
+    assert zip_calls(second) == ["2026q1.zip"]
+    assert set(quarter_ledger(tmp_path)["done"]) == {"2026q1", "2026q2"}
+
+    third = Router(dict(routes))
+    before = len(manifests(tmp_path))
+    assert run(tmp_path, third, *args, now=RUN + 120, environ=SEC_ENV) == 0
+    assert zip_calls(third) == []  # 받을 분기 없음 — 목록 페이지만
+    [noop] = manifests(tmp_path)[before:]
+    assert noop["exit_code"] == 0 and any("이번 없음" in line for line in noop["skipped"])
+
+    # 운영자가 분기를 지정한 실행도 원장에(자동 판정이 다시 받지 않게) · dry-run 은 원장을 바꾸지 않는다.
+    routes["www.sec.gov/files/dera/data/financial-statement-data-sets/2025q4.zip"] = fsds_zip(amended=False)
+    assert run(tmp_path, Router(dict(routes)), "--source", "sec_fsds", "--period", "2025q4", now=RUN + 180,
+               environ=SEC_ENV, commit=False) == 0  # fmt: skip
+    assert "2025q4" not in quarter_ledger(tmp_path)["done"]
+    assert run(tmp_path, Router(dict(routes)), "--source", "sec_fsds", "--period", "2025q4", now=RUN + 240,
+               environ=SEC_ENV) == 0  # fmt: skip
+    assert "2025q4" in quarter_ledger(tmp_path)["done"]
+
+
+def test_sec_listing_without_quarter_links_is_a_failure_not_an_empty_list(tmp_path):
+    router = Router({"www.sec.gov/data-research/sec-markets-data/form-n-port-data-sets": "<html>maintenance</html>"})
+    assert run(tmp_path, router, "--source", "sec_nport", now=RUN, environ=SEC_ENV) == 2
+    [manifest] = manifests(tmp_path)
+    assert "zip 링크가 없다" in manifest["error"]
+    assert zip_calls(router) == []
+    assert quarter_ledger(tmp_path, "sec_nport") is None
+
+
+@pytest.mark.parametrize(
+    ("today", "listed", "unpublished", "todo"),
+    [
+        ((2026, 10, 3), ["2026q1", "2026q2"], "2026q3", ["2026q2", "2026q1"]),
+        ((2026, 10, 20), ["2026q2", "2026q3"], None, ["2026q3", "2026q2"]),
+        ((2027, 1, 2), ["2026q2"], "2026q4, 2026q3", ["2026q2"]),
+    ],
+)
+def test_plan_quarters(today, listed, unpublished, todo):
+    from datetime import date
+
+    from stockbot_io.providers.us.sec_quarters import plan_quarters
+
+    plan = plan_quarters(
+        "sec_fsds", listed, set(), today=date(*today), backfill=8, max_per_run=4
+    )
+    assert plan.todo == todo
+    assert any(unpublished in n for n in plan.notes) if unpublished else len(plan.notes) == 1
+    capped = plan_quarters("sec_fsds", listed, set(), today=date(*today), backfill=8, max_per_run=1)
+    assert capped.todo == todo[:1]
+    assert ("다음 실행" in capped.notes[-1]) == (len(todo) > 1)
+
+
 # ── SEC N-PORT ───────────────────────────────────────────────────────────
 
 LOSER, WINNER, MUTUAL = "0000000001-26-000001", "0000000001-26-000002", "0000000002-26-000001"
@@ -175,12 +269,14 @@ HOLD_HEADER = ["ACCESSION_NUMBER", "HOLDING_ID", "ISSUER_NAME", "ISSUER_LEI", "I
 
 
 def nport_zip() -> bytes:
+    # 날짜 = SEC 데이터셋 실표기 ``DD-MON-YYYY``(2026q2 zip 실측). 글자 순서로는 LOSER(30-JUL)가 WINNER(02-AUG)보다 뒤라
+    # 날짜로 읽지 않으면 앞선 제출이 승자가 된다(DAT-24d 전: 보고일을 못 읽어 집계 0).
     return zip_bytes({
         "SUBMISSION.tsv": tsv(
             ["ACCESSION_NUMBER", "FILING_DATE", "SUB_TYPE", "REPORT_ENDING_PERIOD", "REPORT_DATE", "IS_LAST_FILING"],
-            [[LOSER, "2026-08-20", "NPORT-P", "2026-12-31", "2026-06-30", "N"],
-             [WINNER, "2026-08-25", "NPORT-P/A", "2026-12-31", "2026-06-30", "N"],
-             [MUTUAL, "2026-08-21", "NPORT-P", "2026-12-31", "2026-06-30", "N"]],
+            [[LOSER, "30-JUL-2026", "NPORT-P", "31-DEC-2026", "30-JUN-2026", "N"],
+             [WINNER, "02-AUG-2026", "NPORT-P/A", "31-DEC-2026", "30-JUN-2026", "N"],
+             [MUTUAL, "21-AUG-2026", "NPORT-P", "31-DEC-2026", "30-JUN-2026", "N"]],
         ),
         "REGISTRANT.tsv": tsv(["ACCESSION_NUMBER", "CIK", "REGISTRANT_NAME"],
                               [[LOSER, "1", "SPDR Trust"], [WINNER, "1", "SPDR Trust"], [MUTUAL, "2", "Vanguard"]]),
@@ -470,3 +566,80 @@ def test_sampoq_supply_chain_edges(tmp_path):
     assert any(
         "필수 칸" in line and "1개" in line for m in manifests(tmp_path) for line in m["skipped"]
     )
+
+
+SAMPOQ_CSV_2 = (
+    "source_ticker,source_cik,source_name,relation_type,related_name,related_ticker,filing_date,filing_accession,collected_at\n"
+    "AAPL,0000320193,Apple Inc.,supplier,Hon Hai Precision,2317,2025-10-31,0000320193-25-000079,2026-08-15T10:00:00Z\n"
+    "LUCYW,0001787518,Innovative Eyewear,customer,Berkshire,BRK-B,2026-03-02,0001787518-26-000001,2026-08-15T10:00:00Z\n"
+    "AAPL,0000320193,Apple Inc.,customer,Microsoft,MSFT,2026-10-02,0000320193-26-000090,2026-10-05T10:00:00Z\n"
+    "ZZZQ,0000000999,Pink Co,customer,Someone,,2026-01-15,0000000999-26-000001,2026-09-02T10:00:00Z\n"
+)  # fmt: skip
+#: US symbol master bootstrap — 매핑이 이 순간부터 유효(실 master valid_from 2026-10-02 와 같은 모양).
+MASTER_FROM = ns(datetime(2026, 10, 1, tzinfo=UTC))
+MASTER = {"AAPL": "US-000000015", "MSFT": "US-000000017", "LUCY": "US-000000031", "BRK.B": "US-000000881"}
+
+
+def test_sampoq_nodes_by_cik_tickers_at_filing_then_receipt(tmp_path, monkeypatch):
+    """2026-10-03 두 번째 실행 ``unresolved=501`` — 판정 방식이 아니라 대부분 master 밖 티커(OTC·ETP)였다. 그래도 Sampoq 가 준
+    워런트 티커(``LUCYW``)는 그 CIK 의 SEC 티커(``LUCY``)로, 클래스 표기(``BRK-B``)는 master 표기(``BRK.B``)로 판정하고, 과거
+    제출은 제출일에 유효한 매핑이 없어 받은 순간 기준으로(attrs 표기) 판정한다."""
+    import stockcore
+
+    calls: list[tuple[tuple[str, ...], int]] = []
+
+    def resolve(root, market, symbols, *, provider, at_ns, venue=None):
+        calls.append((tuple(symbols), at_ns))
+        return [
+            {"symbol": s, "status": "RESOLVED", "instrument_id": MASTER[s]}
+            if s in MASTER and at_ns >= MASTER_FROM
+            else {"symbol": s, "status": "UNKNOWN", "instrument_id": None}
+            for s in symbols
+        ]
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    router = Router({
+        "huggingface.co/api/datasets/SAMPOQ/supply-chain-10k": {"siblings": [
+            {"rfilename": "sampoq-supply-chain-2026-09-30.csv"}]},
+        "huggingface.co/datasets/SAMPOQ/supply-chain-10k/resolve/main/sampoq-supply-chain-2026-09-30.csv":
+            SAMPOQ_CSV_2,
+        "www.sec.gov/files/company_tickers_exchange.json": {
+            "fields": ["cik", "name", "ticker", "exchange"],
+            "data": [[320193, "Apple Inc.", "AAPL", "Nasdaq"], [1787518, "Innovative Eyewear", "LUCY", "Nasdaq"],
+                     [1787518, "Innovative Eyewear", "LUCYW", "Nasdaq"], [999, "Pink Co", "ZZZQ", "OTC"]]},
+    })  # fmt: skip
+    assert run(tmp_path, router, "--source", "sampoq_sc", now=RUN, environ=SEC_ENV) == 0
+    sent = {r.url.host: r.headers["User-Agent"] for r in router.calls}
+    assert sent["www.sec.gov"] == SEC_ENV["SEC_USER_AGENT"]
+    assert sent["huggingface.co"] != SEC_ENV["SEC_USER_AGENT"]  # 연락처는 SEC 에만
+    edges = {
+        e["source_edge_id"]: e
+        for period in ("2025", "2026")
+        for e in rows(tmp_path, "relations", f"source=sampoq_sc/period={period}")
+    }
+
+    def resolution(edge):
+        attrs = json.loads(edge["attrs_json"])
+        return attrs.get("src_resolution"), attrs.get("dst_resolution")
+
+    hon_hai = edges["0000320193-25-000079:supplier:Hon Hai Precision"]
+    assert hon_hai["src_instrument_id"] == "US-000000015" and hon_hai["dst_instrument_id"] is None
+    assert resolution(hon_hai) == ("AAPL@RECEIPT", None)  # 2025 제출일엔 master 매핑이 없다
+    lucy = edges["0001787518-26-000001:customer:Berkshire"]
+    assert (lucy["src_instrument_id"], lucy["dst_instrument_id"]) == ("US-000000031", "US-000000881")
+    assert lucy["dst_node"] == "sampoq_ticker:BRK-B"  # 노드 이름은 원천 표기 그대로
+    assert resolution(lucy) == ("LUCY@RECEIPT", "BRK.B@RECEIPT")
+    recent = edges["0000320193-26-000090:customer:Microsoft"]
+    assert resolution(recent) == ("AAPL@FILING", "MSFT@FILING")  # 제출일(10-02 정오 ET)에 유효
+    pink = edges["0000000999-26-000001:customer:Someone"]
+    assert pink["src_instrument_id"] is None and pink["quality"] == "DEGRADED"
+    assert all(e["quality"] == "DEGRADED" for e in edges.values())
+    [manifest, *_] = manifests(tmp_path)
+    assert manifest["unresolved_symbols"] == ["ZZZQ:UNKNOWN"]
+    lines = [line for m in manifests(tmp_path) for line in m["skipped"]]
+    assert any("제출자 노드 판정 3/4간선(제출일 기준 1 · 받은 순간 기준 2)" in line for line in lines)
+    assert any("제출자 미판정 1개 · 1간선(OTC 1)" in line for line in lines)
+    assert any("미국 티커 모양이 아닌 간선 1개" in line for line in lines)
+    # 판정 호출 = 제출일마다 한 번 + 받은 순간 한 번(해외 코드 2317 은 묻지 않는다).
+    assert all("2317" not in symbols for symbols, _at in calls)
+    assert len(calls) == 4 + 1

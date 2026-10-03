@@ -5,7 +5,7 @@
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\open_data.py --phase <phase>
         [--env-file env\\trade.env] [--canonical-root data\\lake\\canonical] [--features-root data\\lake\\features]
         [--symbol-master data\\lake\\canonical] [--state-dir data\\state] [--us-state-dir data\\us\\state]
-        [--period 2026q2] [--dry-run]
+        [--period 2026q2 | --backfill-quarters N --max-quarters N] [--dry-run]
 
 | phase | collector | names (required ones marked *) | proposed slot (registration = operator) |
 |---|---|---|---|
@@ -14,8 +14,8 @@
 | ``us_shint`` | ``finra_shint`` FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
 | ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
 | ``us_av_est`` | ``av_estimates`` holdings → candidates → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
-| ``us_fsds`` | ``sec_fsds`` previous calendar quarter (or ``--period``) | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
-| ``us_nport`` | ``sec_nport`` previous calendar quarter (or ``--period``) | ``SEC_USER_AGENT`` * | 12th of Mar/Jun/Sep/Dec 03:30 KST |
+| ``us_fsds`` | ``sec_fsds`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
+| ``us_nport`` | ``sec_nport`` latest quarter on the SEC list + not-yet-received earlier ones (ledger), or ``--period`` | ``SEC_USER_AGENT`` * | 12th of each month 03:30 KST |
 | ``us_relations`` | ``sampoq_sc`` then ``hp_tnic3`` then ``hp_vtnic10`` | ``SEC_USER_AGENT`` (for a ``--gvkey-map`` with CIKs) | 5th of each month 04:00 KST |
 | ``kr_kofia`` | ``kofia`` credit + market funds, last 7 days | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (same portal key, separate 15094809 application) | weekdays 08:05 KST |
 | ``kr_ksd_slb`` | ``ksd_slb`` rank (5 days) + per-ISIN history | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (15157426 application) · ``KRX_OPENAPI_KEY`` | weekdays 19:50 KST |
@@ -32,6 +32,12 @@ free tier 25/day, the same file and lock as the legacy news/put-call cycle). Thi
 so a second run that UTC day calls nothing), and the progress file (``<state>/open_data/av_estimates/progress.json``)
 lets the next run continue with the symbols not fetched within ``--fresh-days``.
 
+SEC quarters (DAT-24d): the 2026-10-03 run handed ``--period 2026q3`` (the quarter before today) three days after the
+quarter ended and both zips were HTTP 404 — not yet published (SEC posted 2025q4/2026q1/2026q2 1-7 weeks after the quarter
+end). Without ``--period`` the collector now reads the SEC data-set page, takes the newest listed quarter plus the earlier
+ones within ``--backfill-quarters`` that ``<state>/open_data/sec_quarters/<source>.json`` does not list as done, at most
+``--max-quarters`` per run, and records an ended-but-unlisted quarter as a skip reason (exit 0).
+
 Credentials: only the names the phase lists reach the collector's ``environ``. Each is read from ``--env-file``
 (existing loader) and, when the file does not carry it, from this process's environment — the existing SEC
 collectors run the same way (``SEC_USER_AGENT`` is a user environment variable on the desk PC, not a ``trade.env``
@@ -46,7 +52,6 @@ import argparse
 import os
 import sys
 from collections.abc import Mapping
-from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -116,13 +121,6 @@ def load_names(
             environ[name] = process_env[name]
             from_process.append(name)
     return environ, sorted(from_file), sorted(from_process)
-
-
-def previous_quarter(today: date) -> str:
-    """오늘이 속한 분기의 바로 앞 분기(``2026q2``) — SEC 분기 데이터셋은 분기가 끝난 뒤 게시된다."""
-    quarter = (today.month - 1) // 3 + 1
-    year, quarter = (today.year, quarter - 1) if quarter > 1 else (today.year - 1, 4)
-    return f"{year}q{quarter}"
 
 
 def priority_symbols(
@@ -201,7 +199,13 @@ def collector_argv(
     if source == "ksd_slb" and environ.get("KRX_OPENAPI_KEY"):
         argv.append("--krx-isin")
     if source in ("sec_fsds", "sec_nport"):
-        argv += ["--period", args.period or previous_quarter(datetime.now(UTC).date())]
+        # 기간 생략 = collector 가 SEC 게시 목록 + 받은 분기 원장으로 정한다(오늘 날짜로 분기를 짐작하지 않는다).
+        if args.period:
+            argv += ["--period", args.period]
+        if args.backfill_quarters is not None:
+            argv += ["--backfill-quarters", str(args.backfill_quarters)]
+        if args.max_quarters is not None:
+            argv += ["--max-quarters", str(args.max_quarters)]
     if source.startswith("hp_") and args.gvkey_map:
         argv += ["--gvkey-map", args.gvkey_map]
     if extra.get("symbols"):
@@ -225,7 +229,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--data-root", default="data")
     parser.add_argument(
-        "--period", default=None, help="us_fsds/us_nport quarter (default: previous quarter)"
+        "--period",
+        default=None,
+        help="us_fsds/us_nport quarter (default: decided by the collector from the SEC list + ledger)",
+    )
+    parser.add_argument(
+        "--backfill-quarters",
+        type=int,
+        default=None,
+        help="us_fsds/us_nport: quarters before the newest listed one (collector default fsds 8 · nport 4)",
+    )
+    parser.add_argument(
+        "--max-quarters",
+        type=int,
+        default=None,
+        help="us_fsds/us_nport: quarters per run (collector default fsds 9 · nport 5 = the whole default range on the first run)",
     )
     parser.add_argument(
         "--gvkey-map", default=None, help="us_relations: gvkey crosswalk CSV (operator supplied)"

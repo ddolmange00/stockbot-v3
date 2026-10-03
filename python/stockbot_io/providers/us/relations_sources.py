@@ -25,7 +25,8 @@ CSV: ``gvkey`` + ``ticker``(선택 ``venue``) 또는 ``cik``)로만 한다(WRDS 
 CSV(파일명 날짜 = 컷). 칸(데이터 카드): ``source_ticker·source_cik·source_name·relation_type(customer|supplier, 제출자 관점)·
 related_name·related_ticker(비면 미해석 — 미국 티커가 아닐 수 있다)·filing_date·filing_accession·collected_at``. → ``customer`` =
 ``CUSTOMER``(제출자가 판다), ``supplier`` = ``SUPPLIER``(제출자가 산다). 가용 시각 = max(``collected_at``, 파일 ``Last-Modified``),
-수신 이하.
+수신 이하. 노드 판정(DAT-24d) = :class:`SampoqSource` — 제출자 = Sampoq 티커 → 그 CIK 의 SEC 티커, 제출일 기준 먼저 · 없으면
+받은 순간 기준(attrs 에 표기).
 """
 
 from __future__ import annotations
@@ -34,16 +35,20 @@ import csv
 import heapq
 import io
 import json
+import re
 import struct
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime
+from datetime import time as dt_time
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from ...normalize.relations import exact_decimal, node, relation_row
 from ..base import ProviderError, as_text
-from ..open_data import Collected, Pending, day_of, iso_instant_ns
+from ..open_data import NY, Collected, day_of, iso_instant_ns
 from ..public_http import PublicHttp, published_ns
 
 HP_SOURCES = {
@@ -64,7 +69,7 @@ SAMPOQ_SOURCE = "sampoq_sc"
 SAMPOQ_API = "https://huggingface.co/api/datasets/SAMPOQ/supply-chain-10k"
 SAMPOQ_FILE = "https://huggingface.co/datasets/SAMPOQ/supply-chain-10k/resolve/main/{name}"
 SAMPOQ_ATTRIBUTION = "Sampoq — https://www.sampoq.com (CC BY 4.0)"
-PROVIDER_VERSION = "1.1.0"
+PROVIDER_VERSION = "1.2.0"
 DEFAULT_TOP_K = 50
 
 
@@ -523,6 +528,43 @@ def read_gvkey_map(path: Path) -> list[dict[str, str]]:
 
 # ── Sampoq ──────────────────────────────────────────────────────────────────
 
+#: 미국 티커 모양(점 표기 클래스 포함) — 해외 거래소 코드(``005930``·``2317``·``RELIANCE``)는 master 에 물어보지 않는다.
+_US_TICKER = re.compile(r"^[A-Z]{1,6}(\.[A-Z]{1,2})?$")
+LISTED_EXCHANGES = frozenset({"NYSE", "NASDAQ", "CBOE"})
+
+
+def us_spelling(ticker: str) -> str:
+    """원천 티커 → symbol master 표기. 클래스 주식 구분자 ``-``·``/``·공백 = ``.``(master 실측: ``BRK.B``·``BF.B`` 만
+    RESOLVED, ``BRK-B``·``BRK/B``·``BRKB`` = UNKNOWN, 2026-10-03)."""
+    return re.sub(r"[-/ ]+", ".", as_text(ticker).upper())
+
+
+def cik_exchange_map(body: Mapping[str, Any]) -> tuple[dict[int, list[str]], dict[str, str]]:
+    """SEC ``company_tickers_exchange.json`` (``{"fields": ["cik","name","ticker","exchange"], "data": [...]}``) →
+    (CIK → 티커 목록(파일 순서), 티커 → 거래소 표기). 모양이 다르면 ProviderError."""
+    fields = body.get("fields") if isinstance(body, Mapping) else None
+    data = body.get("data") if isinstance(body, Mapping) else None
+    if not isinstance(fields, list) or not isinstance(data, list):
+        raise ProviderError("company_tickers_exchange.json 모양이 아니다(fields·data)")
+    try:
+        cik_at, ticker_at = fields.index("cik"), fields.index("ticker")
+    except ValueError:
+        raise ProviderError("company_tickers_exchange.json 에 cik·ticker 칸이 없다") from None
+    exchange_at = fields.index("exchange") if "exchange" in fields else None
+    tickers: dict[int, list[str]] = {}
+    exchanges: dict[str, str] = {}
+    for row in data:
+        if not isinstance(row, list) or len(row) <= max(cik_at, ticker_at):
+            continue
+        cik, ticker = row[cik_at], as_text(row[ticker_at]).upper()
+        if not isinstance(cik, int) or cik <= 0 or not ticker:
+            continue
+        if ticker not in tickers.get(cik, []):
+            tickers.setdefault(cik, []).append(ticker)
+        if exchange_at is not None and len(row) > exchange_at and row[exchange_at]:
+            exchanges[us_spelling(ticker)] = as_text(row[exchange_at])
+    return tickers, exchanges
+
 
 def latest_sampoq_csv(body: Mapping[str, Any]) -> str:
     names = [s.get("rfilename", "") for s in body.get("siblings", []) if isinstance(s, Mapping)]
@@ -534,13 +576,48 @@ def latest_sampoq_csv(body: Mapping[str, Any]) -> str:
     return snapshots[-1]
 
 
+def _filing_instant(day: date) -> int:
+    """제출일의 정오(미 동부) — 그날의 티커 판정 시각(DAT-13b ``massive_corporate_actions._event_instant`` 와 같은 규칙)."""
+    return int(datetime.combine(day, dt_time(12, 0), NY).timestamp()) * 1_000_000_000
+
+
+ResolveAt = Callable[[Iterable[str], int], Mapping[str, str]]
+
+
 class SampoqSource:
-    def __init__(self, http: PublicHttp, *, now_ns: Callable[[], int]) -> None:
+    """Sampoq 스냅샷 → 간선. 노드 판정은 원천이 한다(DAT-24d — 2026-10-03 실측: 첫 실행 16,106간선 중 제출자 노드 13,895 ·
+    상대 노드 3,115 판정, 미판정 제출자 티커 496개 = SEC 거래소 표기 OTC 354 · 목록에 없음 67 · 상장인데 master 밖 68(대부분
+    가상자산·원자재 신탁 ETP)). 그래서 해석률의 한계는 판정 방식이 아니라 우리 US master(KIS 상장 6,178)의 범위다.
+
+    * 제출자 후보 = Sampoq ``source_ticker``(master 표기로) → 그 CIK 의 SEC 티커들(``company_tickers_exchange.json`` 파일 순서 —
+      Sampoq 가 워런트 티커를 준 ``LUCYW``→``LUCY`` 같은 경우). 상대 후보 = ``related_ticker`` 가 미국 티커 모양일 때만.
+    * 판정 시각 = 먼저 **제출일**(정오 ET) — 그날 유효한 매핑. 없으면 **받은 순간**(현재 티커) — US master 이력이 bootstrap
+      (2026-10-02 valid_from)부터라 과거 제출은 모두 여기로 온다(DAT-13b 와 같은 규칙). 어느 쪽인지 attrs
+      ``src_resolution``/``dst_resolution`` = ``<심볼>@FILING|RECEIPT`` 로 남긴다(행은 원천 성격상 이미 ``DEGRADED``).
+    * 판정 못 한 노드는 간선을 그대로 쓰고 노드 id 만 비운다(manifest ``unresolved_symbols``).
+    """
+
+    def __init__(
+        self,
+        http: PublicHttp,
+        *,
+        now_ns: Callable[[], int],
+        resolve_at: ResolveAt | None = None,
+        cik_tickers: Mapping[int, list[str]] | None = None,
+        exchanges: Mapping[str, str] | None = None,
+        notes: Iterable[str] = (),
+    ) -> None:
         self._http = http
         self._now_ns = now_ns
+        self._resolve_at = resolve_at
+        self._cik_tickers = cik_tickers or {}
+        self._exchanges = exchanges or {}
+        self._notes = list(notes)
 
     def collect(self) -> Collected:
         out = Collected(SAMPOQ_SOURCE, "US")
+        for line in self._notes:
+            out.note(line)
         listing = self._http.get(SAMPOQ_API)
         try:
             name = latest_sampoq_csv(json.loads((listing.body or b"").decode("utf-8")))
@@ -564,63 +641,189 @@ class SampoqSource:
         }
         if not required <= {(n or "").strip() for n in reader.fieldnames or []}:
             raise ProviderError(f"Sampoq CSV 칸이 데이터 카드와 다르다: {reader.fieldnames}")
+        edges: list[_SampoqEdge] = []
         bad = 0
         for row in reader:
             clean = {k.strip(): as_text(v) for k, v in row.items() if k}
-            if not _sampoq_row(clean, out, published, fetched.received_ns, revision):
+            edge = self._edge(clean, published, fetched.received_ns)
+            if edge is None:
                 bad += 1
+            else:
+                edges.append(edge)
         if bad:
             out.note(
                 f"sampoq_sc: 필수 칸(관계 종류·CIK·접수번호·날짜·상대 이름)이 빈 행 {bad}개 — 버림"
             )
+        self._resolve(edges, fetched.received_ns, out)
+        out.add("relations", [edge.row(revision) for edge in edges])
         out.calls = self._http.calls
         return out
 
+    def _edge(self, row: Mapping[str, str], published: int, received: int) -> _SampoqEdge | None:
+        relation = row.get("relation_type", "").lower()
+        kind = {"customer": "CUSTOMER", "supplier": "SUPPLIER"}.get(relation)
+        cik = row.get("source_cik", "")
+        filed = day_of(row.get("filing_date"))
+        accession = row.get("filing_accession", "")
+        related = row.get("related_name", "")
+        if kind is None or not cik.isdigit() or filed is None or not accession or not related:
+            return None
+        collected = iso_instant_ns(row.get("collected_at", ""))
+        src_ticker = row.get("source_ticker", "").upper()
+        related_ticker = row.get("related_ticker", "").upper()
+        src = [us_spelling(src_ticker)] if src_ticker else []
+        src += [us_spelling(t) for t in self._cik_tickers.get(int(cik), [])]
+        dst = us_spelling(related_ticker) if related_ticker else ""
+        return _SampoqEdge(
+            source_row=row,
+            kind=kind,
+            relation=relation,
+            cik=int(cik),
+            filed=filed,
+            accession=accession,
+            related=related,
+            related_ticker=related_ticker,
+            available=min(max(published, collected or 0), received),
+            received=received,
+            src_label=src_ticker or f"cik:{int(cik)}",
+            src_candidates=tuple(dict.fromkeys(t for t in src if _US_TICKER.match(t))),
+            dst_candidates=(dst,) if dst and _US_TICKER.match(dst) else (),
+        )
 
-def _sampoq_row(
-    row: Mapping[str, str], out: Collected, published: int, received: int, revision: str
-) -> bool:
-    relation = row.get("relation_type", "").lower()
-    kind = {"customer": "CUSTOMER", "supplier": "SUPPLIER"}.get(relation)
-    cik = row.get("source_cik", "")
-    filed = day_of(row.get("filing_date"))
-    accession = row.get("filing_accession", "")
-    related = row.get("related_name", "")
-    if kind is None or not cik.isdigit() or filed is None or not accession or not related:
-        return False
-    collected = iso_instant_ns(row.get("collected_at", ""))
-    available = min(max(published, collected or 0), received)
-    related_ticker = row.get("related_ticker", "").upper()
-    src_ticker = row.get("source_ticker", "").upper()
-    attrs = {k: v for k, v in row.items() if v}
-    attrs["attribution"] = SAMPOQ_ATTRIBUTION
-    dst = node("sampoq_ticker", related_ticker) if related_ticker else node("name", related)
+    def _resolve(self, edges: list[_SampoqEdge], received: int, out: Collected) -> None:
+        if self._resolve_at is None or not edges:
+            return
+        by_day: dict[date, set[str]] = {}
+        everything: set[str] = set()
+        for edge in edges:
+            symbols = {*edge.src_candidates, *edge.dst_candidates}
+            if symbols:
+                by_day.setdefault(edge.filed, set()).update(symbols)
+                everything |= symbols
+        at_filing = {
+            day: dict(self._resolve_at(sorted(symbols), _filing_instant(day)))
+            for day, symbols in sorted(by_day.items())
+        }
+        at_receipt = dict(self._resolve_at(sorted(everything), received)) if everything else {}
+        counts = {"src_filing": 0, "src_receipt": 0, "dst_filing": 0, "dst_receipt": 0}
+        foreign = 0
+        unresolved_src: dict[str, int] = {}
+        unresolved_dst: set[str] = set()
+        for edge in edges:
+            filing = at_filing.get(edge.filed, {})
+            edge.src = _pick(edge.src_candidates, filing, at_receipt)
+            edge.dst = _pick(edge.dst_candidates, filing, at_receipt)
+            if edge.src:
+                counts["src_filing" if edge.src[2] == "FILING" else "src_receipt"] += 1
+            else:
+                unresolved_src[edge.src_label] = unresolved_src.get(edge.src_label, 0) + 1
+            if edge.dst:
+                counts["dst_filing" if edge.dst[2] == "FILING" else "dst_receipt"] += 1
+            elif edge.dst_candidates:
+                unresolved_dst.add(edge.dst_candidates[0])
+            elif edge.related_ticker:
+                foreign += 1
+        total = len(edges)
+        out.note(
+            f"sampoq_sc: 제출자 노드 판정 {counts['src_filing'] + counts['src_receipt']}/{total}간선"
+            f"(제출일 기준 {counts['src_filing']} · 받은 순간 기준 {counts['src_receipt']}) · 상대 노드 판정 "
+            f"{counts['dst_filing'] + counts['dst_receipt']}(제출일 {counts['dst_filing']} · 받은 순간 "
+            f"{counts['dst_receipt']}) — 받은 순간 기준 = 그 제출일에 유효한 master 매핑이 없어 현재 티커로(attrs 표기)"
+        )
+        if unresolved_src:
+            kinds: dict[str, int] = {}
+            for label in unresolved_src:
+                exchange = self._exchanges.get(us_spelling(label), "")
+                group = (
+                    "목록에 없음"
+                    if not exchange
+                    else "상장(우리 master 밖)"
+                    if exchange.upper() in LISTED_EXCHANGES
+                    else exchange
+                )
+                kinds[group] = kinds.get(group, 0) + 1
+            spread = (
+                " · ".join(f"{k} {v}" for k, v in sorted(kinds.items()))
+                if self._exchanges
+                else "SEC 거래소 표기 없음"
+            )
+            out.note(
+                f"sampoq_sc: 제출자 미판정 {len(unresolved_src)}개 · {sum(unresolved_src.values())}간선({spread}) — "
+                "간선은 노드 id 없이 씀"
+            )
+        if foreign:
+            out.note(
+                f"sampoq_sc: 상대 티커가 미국 티커 모양이 아닌 간선 {foreign}개(해외 코드) — master 에 묻지 않음"
+            )
+        out.unresolved.extend(
+            sorted(
+                {f"{label}:UNKNOWN" for label in unresolved_src}
+                | {f"{t}:UNKNOWN" for t in unresolved_dst}
+            )
+        )
 
-    def make(ids, kind=kind, attrs=attrs, dst=dst, filed=filed, available=available):
+
+def _pick(
+    candidates: tuple[str, ...], filing: Mapping[str, str], receipt: Mapping[str, str]
+) -> tuple[str, str, str] | None:
+    """(영구 id, 쓴 심볼, 기준) — 제출일 기준을 먼저(후보 순서대로), 없으면 받은 순간 기준."""
+    for table, basis in ((filing, "FILING"), (receipt, "RECEIPT")):
+        for symbol in candidates:
+            if symbol in table:
+                return table[symbol], symbol, basis
+    return None
+
+
+@dataclass
+class _SampoqEdge:
+    source_row: Mapping[str, str]
+    kind: str
+    relation: str
+    cik: int
+    filed: date
+    accession: str
+    related: str
+    related_ticker: str
+    available: int
+    received: int
+    src_label: str
+    src_candidates: tuple[str, ...]
+    dst_candidates: tuple[str, ...]
+    src: tuple[str, str, str] | None = None
+    dst: tuple[str, str, str] | None = None
+
+    def row_attrs(self) -> dict[str, Any]:
+        attrs: dict[str, Any] = {k: v for k, v in self.source_row.items() if v}
+        attrs["attribution"] = SAMPOQ_ATTRIBUTION
+        if self.src:
+            attrs["src_resolution"] = f"{self.src[1]}@{self.src[2]}"
+        if self.dst:
+            attrs["dst_resolution"] = f"{self.dst[1]}@{self.dst[2]}"
+        return attrs
+
+    def row(self, revision: str) -> dict[str, Any]:
+        dst = (
+            node("sampoq_ticker", self.related_ticker)
+            if self.related_ticker
+            else node("name", self.related)
+        )
         built = relation_row(
             source_id=SAMPOQ_SOURCE,
-            source_edge_id=f"{accession}:{relation}:{related}",
-            relation_kind=kind,
-            source_relation_kind=relation,
-            src_node=f"cik:{int(cik):010d}",
-            src_instrument_id=ids[0],
+            source_edge_id=f"{self.accession}:{self.relation}:{self.related}",
+            relation_kind=self.kind,
+            source_relation_kind=self.relation,
+            src_node=f"cik:{self.cik:010d}",
+            src_instrument_id=self.src[0] if self.src else None,
             dst_node=dst,
-            dst_instrument_id=ids[1],
-            period=filed.isoformat(),
-            attrs=attrs,
-            ingested_at_ns=received,
-            available_at_ns=available,
+            dst_instrument_id=self.dst[0] if self.dst else None,
+            period=self.filed.isoformat(),
+            attrs=self.row_attrs(),
+            ingested_at_ns=self.received,
+            available_at_ns=self.available,
             quality="DEGRADED",  # 언어 모델 추출 — 감사되지 않았다(원천 데이터 카드)
         )
         built["_rev"] = revision
-        return [built]
-
-    keys = (
-        (src_ticker, None) if src_ticker else None,
-        (related_ticker, None) if related_ticker.isalpha() else None,
-    )
-    out.pending.append(Pending("relations", keys, make, (False, False), f"sampoq:{accession}"))
-    return True
+        return built
 
 
 __all__ = [
@@ -634,10 +837,12 @@ __all__ = [
     "HpTable",
     "SampoqSource",
     "YearEdges",
+    "cik_exchange_map",
     "gvkey_of",
     "hp_columns",
     "hp_member",
     "latest_sampoq_csv",
     "open_member",
     "read_gvkey_map",
+    "us_spelling",
 ]

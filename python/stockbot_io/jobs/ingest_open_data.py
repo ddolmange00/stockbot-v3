@@ -9,8 +9,8 @@
 |---|---|---|
 | ``luxalgo_mt`` | LuxAlgo market-trackers-data daily deltas (Form 3/4/5, 13F, congress, Fed, FDA, trials, contracts, grants, lobbying, Reg SHO short volume, wiki pageviews, COT) | events · features |
 | ``cftc_cot`` | CFTC legacy futures-only COT (public Socrata) | features ``MKT:US`` |
-| ``sec_fsds`` | SEC Financial Statement (and Notes) data sets, as filed | fundamentals |
-| ``sec_nport`` | SEC N-PORT data sets (fund/ETF holdings) | relations · features |
+| ``sec_fsds`` | SEC Financial Statement (and Notes) data sets, as filed (no ``--period``: quarters from the SEC list + ledger) | fundamentals |
+| ``sec_nport`` | SEC N-PORT data sets (fund/ETF holdings; no ``--period``: same quarter rule) | relations · features |
 | ``finra_shint`` | FINRA equity short interest (twice a month, public settlement-date files) | features |
 | ``cboe`` | Cboe index history CSVs (VIX family) + put/call archive | features ``MKT:US`` |
 | ``av_estimates`` | Alpha Vantage EARNINGS_ESTIMATES (needs the budget-ledger adapter → run through data_jobs) | events |
@@ -79,6 +79,7 @@ SEC_SOURCES = ("sec_fsds", "sec_nport")
 #: events 를 쓰는 원천 — 옛 배치 이관 확인 대상.
 EVENT_SOURCES = ("luxalgo_mt", "av_estimates")
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+SEC_TICKERS_EXCHANGE_URL = "https://www.sec.gov/files/company_tickers_exchange.json"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -110,7 +111,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--weeks", type=int, default=None, help="cftc_cot 보고 주 창")
     p.add_argument(
-        "--period", default=None, help="sec_fsds 2026q2 · fsn 2026_08 · sec_nport 2026q2"
+        "--period",
+        default=None,
+        help="sec_fsds 2026q2 · fsn 2026_08 · sec_nport 2026q2 (생략 = SEC 게시 목록 + 받은 분기 원장으로 판정)",
+    )
+    p.add_argument(
+        "--backfill-quarters",
+        type=int,
+        default=None,
+        help="sec_fsds/sec_nport --period 생략 때: 최근 게시 분기 앞으로 몇 분기까지(기본 fsds 8 · nport 4)",
+    )
+    p.add_argument(
+        "--max-quarters",
+        type=int,
+        default=None,
+        help="sec_fsds/sec_nport --period 생략 때: 한 실행에 받는 분기 수(기본 fsds 9 · nport 5 = 첫 실행에 기본 범위 전부)",
     )
     p.add_argument("--dataset", default="fsds", choices=("fsds", "fsn"))
     p.add_argument("--all-tags", action="store_true")
@@ -200,6 +215,7 @@ def build_source(
     ledger: Any,
     client: httpx.Client,
     sleep: Callable[[float], None] = time.sleep,
+    resolver_at: Callable[[Iterable[str], int], dict[str, str]] | None = None,
 ) -> Any:
     cache = Path(args.state_dir) / "open_data" / args.source
     name = args.source
@@ -290,14 +306,38 @@ def build_source(
             now_ns=now_ns,
         )
     if name == "sampoq_sc":
-        from ..providers.us.relations_sources import SampoqSource
+        from ..providers.us.relations_sources import SampoqSource, cik_exchange_map
 
-        return SampoqSource(http, now_ns=now_ns)
+        cik_tickers: dict[int, list[str]] = {}
+        exchanges: dict[str, str] = {}
+        notes: list[str] = []
+        agent = (env.get(args.sec_user_agent_env) or "").strip()
+        if not agent:
+            notes.append(
+                f"sampoq_sc: SEC User-Agent({args.sec_user_agent_env}) 없음 — CIK→티커 보조 판정 없이 Sampoq 티커로만"
+            )
+        else:
+            # SEC 연락처 User-Agent 는 SEC 에만 보낸다(Hugging Face 요청은 기본 User-Agent).
+            sec = PublicHttp(
+                client, user_agent=agent, min_interval_s=0.12, sleep=sleep, now_ns=now_ns
+            )
+            try:
+                cik_tickers, exchanges = cik_exchange_map(_get_json(sec, SEC_TICKERS_EXCHANGE_URL))
+            except ProviderError as exc:
+                notes.append(f"sampoq_sc: SEC 티커 목록 실패({exc}) — CIK→티커 보조 판정 없이")
+        return SampoqSource(
+            http,
+            now_ns=now_ns,
+            resolve_at=resolver_at,
+            cik_tickers=cik_tickers,
+            exchanges=exchanges,
+            notes=notes,
+        )
     if name == "sec_fsds":
         from ..providers.us.sec_fsds import SecFsdsSource, cik_ticker_map
 
         if not args.period:
-            raise ProviderError("sec_fsds: --period 필요(fsds 2026q2 · fsn 2026_08)")
+            raise ProviderError("sec_fsds --dataset fsn: --period 필요(예: 2026_08)")
         ciks = cik_ticker_map(_get_json(http, SEC_TICKERS_URL))
         wanted: dict[str, str | None] | None
         if args.all_filers:
@@ -489,10 +529,111 @@ def main(
         except (events_layout.LayoutPending, OSError, ValueError) as exc:
             print(f"[ingest_open_data] {exc}", file=sys.stderr)
             return EXIT_LAKE
+    run = {"env": env, "roots": roots, "now_ns": now_ns, "sleep": sleep, "ledger": ledger}
+    if args.source in SEC_SOURCES and _quarterly(args):
+        if args.period is None:
+            return _run_quarters(args, client=client, **run)
+        code = _run(args, client=client, **run)
+        if code == EXIT_OK and not args.dry_run and _is_quarter(args.period):
+            # 운영자가 분기를 지정해 받은 것도 원장에 — 자동 판정이 같은 분기를 다시 받지 않게.
+            _quarter_ledger(args, now_ns).mark_done(args.period.lower())
+        return code
+    return _run(args, client=client, **run)
+
+
+def _quarterly(args: argparse.Namespace) -> bool:
+    """SEC 분기 데이터셋(``sec_nport`` · ``sec_fsds --dataset fsds``) — 월별 FSN 은 분기 원장 밖."""
+    return args.source == "sec_nport" or (args.source == "sec_fsds" and args.dataset == "fsds")
+
+
+def _is_quarter(period: str | None) -> bool:
+    from ..providers.us.sec_quarters import parse_quarter
+
+    try:
+        parse_quarter(period or "")
+    except ProviderError:
+        return False
+    return True
+
+
+def _quarter_ledger(args: argparse.Namespace, now_ns: Callable[[], int]) -> Any:
+    from ..providers.us.sec_quarters import QuarterLedger
+
+    return QuarterLedger.for_state(Path(args.state_dir), args.source, now_ns)
+
+
+def _run_quarters(args: argparse.Namespace, *, client: httpx.Client | None, **run: Any) -> int:
+    """``--period`` 없는 SEC 분기 원천 — 게시 목록(데이터셋 페이지)과 받은 분기 원장으로 대상 분기를 정해 하나씩 받는다.
+
+    미게시 분기는 사유 줄이지 실패가 아니다. 받을 분기가 없으면 사유만 담은 manifest(종료코드 0). 분기 하나가 원천 실패(2)면
+    원장에 남기지 않고 다음 분기로, lake 실패(3)면 멈춘다. dry-run 은 원장을 바꾸지 않는다.
+    """
+    from ..providers.us import sec_quarters as sq
+
+    now_ns = run["now_ns"]
+    owned = client is None
+    http_client = client if client is not None else httpx.Client()
+    try:
+        try:
+            http = _http_for(args, run["env"], http_client, run["sleep"], now_ns)
+            page = http.get(sq.LISTING_URLS[args.source], headers={"Accept": "text/html"})
+            published = sq.published_quarters(
+                (page.body or b"").decode("utf-8", errors="replace"), args.source
+            )
+            book = _quarter_ledger(args, now_ns)
+            plan = sq.plan_quarters(
+                args.source,
+                published,
+                book.done,
+                today=_today(int(now_ns()), "US"),
+                backfill=(
+                    sq.DEFAULT_BACKFILL[args.source]
+                    if args.backfill_quarters is None
+                    else args.backfill_quarters
+                ),
+                max_per_run=(
+                    sq.DEFAULT_MAX_PER_RUN[args.source]
+                    if args.max_quarters is None
+                    else args.max_quarters
+                ),
+            )
+        except (ProviderError, OSError) as exc:
+            return _run(args, client=http_client, failure=f"{type(exc).__name__}: {exc}", **run)
+        if not plan.todo:
+            return _run(args, client=http_client, notes=plan.notes, noop=True, **run)
+        worst = EXIT_OK
+        for quarter in plan.todo:
+            one = argparse.Namespace(**{**vars(args), "period": quarter})
+            code = _run(one, client=http_client, notes=plan.notes, **run)
+            if code == EXIT_OK and not args.dry_run:
+                book.mark_done(quarter)
+            worst = max(worst, code)
+            if code == EXIT_LAKE:
+                break
+        return worst
+    finally:
+        if owned:
+            http_client.close()
+
+
+def _run(
+    args: argparse.Namespace,
+    *,
+    client: httpx.Client | None,
+    env: Mapping[str, str],
+    roots: Mapping[str, Path],
+    now_ns: Callable[[], int],
+    sleep: Callable[[float], None],
+    ledger: Any,
+    notes: Sequence[str] = (),
+    noop: bool = False,
+    failure: str | None = None,
+) -> int:
+    """원천 한 번(SEC 분기 원천이면 분기 하나) — 수집 · 판정 · 파티션마다 커밋 · manifest."""
     started = int(now_ns())
     market = "KR" if args.source in ("kofia", "ksd_slb") else "US"
     date_iso = datetime.fromtimestamp(started / 1e9, ZONES[market]).date().isoformat()
-    state = {"skipped": [], "unresolved": [], "revisions": [], "version": "1.0.0"}
+    state = {"skipped": list(notes), "unresolved": [], "revisions": [], "version": "1.0.0"}
 
     def emit(code, dataset="", outcome: PartitionOutcome | None = None, *, error=None):
         root = roots["features" if dataset == "features" else "canonical"]
@@ -557,6 +698,20 @@ def main(
         )
         return {symbol: instrument for (symbol, _venue), instrument in found.items()}
 
+    def resolver_at(tickers: Iterable[str], at_ns: int) -> dict[str, str]:
+        found, _missing = resolve_many(
+            args.symbol_master,
+            market,
+            {(t, None) for t in tickers},
+            provider=args.symbol_provider,
+            at_ns=at_ns,
+        )
+        return {symbol: instrument for (symbol, _venue), instrument in found.items()}
+
+    if failure is not None:
+        return emit(EXIT_PROVIDER, error=failure)
+    if noop:
+        return emit(EXIT_OK)
     owned = client is None
     http_client = client if client is not None else httpx.Client()
     collected: Collected | None = None
@@ -564,7 +719,16 @@ def main(
         try:
             http = _http_for(args, env, http_client, sleep, now_ns)
             source = build_source(
-                args, http, env, now_ns, started, resolver, ledger, http_client, sleep
+                args,
+                http,
+                env,
+                now_ns,
+                started,
+                resolver,
+                ledger,
+                http_client,
+                sleep,
+                resolver_at=resolver_at,
             )
             collected = source.collect()
             state["version"] = getattr(
@@ -575,6 +739,7 @@ def main(
             rows, unresolved, dropped = resolve_pending(
                 collected, args.symbol_master, args.symbol_provider, started
             )
+            unresolved = sorted({*unresolved, *collected.unresolved})
             state["unresolved"] = unresolved
             if dropped:
                 state["skipped"].append(

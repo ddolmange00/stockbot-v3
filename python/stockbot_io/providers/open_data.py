@@ -61,8 +61,18 @@ def iso_instant_ns(text: str) -> int | None:
     return ns_of(moment)
 
 
+_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"), 1
+    )
+}
+_DAY_MON_YEAR = re.compile(r"^(\d{1,2})-([A-Za-z]{3})-(\d{4})$")
+
+
 def day_of(text: Any) -> date | None:
-    """``YYYY-MM-DD``·``YYYYMMDD``·``M/D/YYYY``·``YYYY-MM-DDT…`` → 날짜. 그 밖 = None."""
+    """``YYYY-MM-DD``·``YYYYMMDD``·``M/D/YYYY``·``YYYY-MM-DDT…``·``DD-MON-YYYY``(SEC N-PORT 데이터셋 표기 ``24-APR-2026``,
+    2026q2 zip 실측 — 영문 월 약어를 locale 없이 읽는다) → 날짜. 그 밖 = None."""
     raw = str(text or "").strip()
     if not raw:
         return None
@@ -71,6 +81,13 @@ def day_of(text: Any) -> date | None:
             return datetime.strptime(raw[:size], fmt).date()
         except ValueError:
             pass
+    found = _DAY_MON_YEAR.match(raw)
+    if found:
+        month = _MONTHS.get(found.group(2).upper())
+        try:
+            return date(int(found.group(3)), month, int(found.group(1))) if month else None
+        except ValueError:
+            return None
     try:
         return datetime.strptime(raw, "%m/%d/%Y").date()
     except ValueError:
@@ -142,6 +159,8 @@ class Collected:
     chunks: Iterator[tuple[str, list[dict[str, Any]]]] | None = None
     #: 불렀는데 하나도 받지 못한 실패(사유). 행이 0 이면 job 이 종료코드 2 로 끝낸다 — 사유 줄은 manifest 에 남은 뒤.
     failure: str | None = None
+    #: 원천이 스스로 판정하다 못 한 노드(``<심볼>:<상태>``) — job 이 판정 대기 미판정과 합쳐 manifest 에 싣는다.
+    unresolved: list[str] = field(default_factory=list)
 
     def add(self, dataset: str, rows: Sequence[dict[str, Any]]) -> None:
         if rows:

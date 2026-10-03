@@ -302,20 +302,20 @@ python -m stockbot_io.jobs.ingest_open_data --source <원천> --canonical-root d
 |---|---|---|---|---|
 | ``luxalgo_mt`` (CC0 덤프) | events ``INSIDER_TRANSACTION``·``INSTITUTIONAL_HOLDING``·``CONGRESS_TRADE``·``FED_COMMUNICATION``(GLOBAL)·``FDA_APPLICATION``·``CLINICAL_TRIAL``·``GOV_CONTRACT_AWARD``·``GOV_GRANT_AWARD``·``LOBBYING_FILING`` · features ``us_shvol``·``us_wiki`` · ``MKT:US`` ``cot_*`` | 델타 파일 마지막 커밋 + 15분(수신 이하), 못 얻으면 수신 | 수집일 델타 — 최근 3일 재수집(재관측·정정 revision) | 없음 |
 | ``cftc_cot`` | ``MKT:US`` ``cot_<계약>_<칸>`` | Socrata ``:updated_at``(없으면 수신) | 이력(보고일) — 최근 4주 | 없음 |
-| ``sec_fsds`` | fundamentals ``sec_fsds`` | ``sub.accepted``(미 동부 → UTC, EXACT) | 분기 데이터셋 — 정정판 다른 값 = revision | ``SEC_USER_AGENT`` |
-| ``sec_nport`` | relations ``sec_nport``(ETF→구성) · features ``us_nport`` | zip ``Last-Modified``(없으면 수신) | 분기 데이터셋 | ``SEC_USER_AGENT`` |
+| ``sec_fsds`` | fundamentals ``sec_fsds`` | ``sub.accepted``(미 동부 → UTC, EXACT) | 분기 데이터셋 — 정정판 다른 값 = revision. ``--period`` 생략 = SEC 데이터셋 페이지의 최근 게시 분기 + ``--backfill-quarters``(기본 8) 안의 원장(``<state>/open_data/sec_quarters/sec_fsds.json``)에 없는 분기, 끝났지만 목록에 없는 분기 = 사유(미게시, 종료코드 0) | ``SEC_USER_AGENT`` |
+| ``sec_nport`` | relations ``sec_nport``(ETF→구성) · features ``us_nport`` | zip ``Last-Modified``(없으면 수신) | 분기 데이터셋 — 분기 판정은 ``sec_fsds`` 와 같음(기본 거슬러 4분기). 날짜 칸 = ``DD-MON-YYYY`` | ``SEC_USER_AGENT`` |
 | ``finra_shint`` | features ``us_shint`` | 파일 ``Last-Modified``(FINRA 가 올린 순간, 없으면 수신) | 결제일(월 2회) — 최근 45일. 결제일 = 공개 파티션 목록, 자료 = 공개 파일 ``cdn.finra.org/equity/otcmarket/biweekly/shrt<YYYYMMDD>.csv``(Query API 데이터 GET/POST 는 Bearer 토큰 필수 · ``sortFields`` 는 파티션 칸 EQUAL 필터 필요 — 첫 실행 HTTP 400) | 없음 |
 | ``cboe`` | ``MKT:US`` ``cboe_<지수>_*``·``cboe_pc_<파일>_*`` | 수신 | 이력 CSV — 기본 최근 10일만 행, ``--backfill`` 전 구간 | 없음 |
 | ``av_estimates`` | events ``EARNINGS_ESTIMATE_SNAPSHOT`` | 수신 | 스냅샷 — 내용이 바뀌면 다음 revision. 무료 = 하루 25회(문서) + 응답 본문의 초당 1회 문구(첫 실행) → 호출 2초 간격 · 초당 문구 = 5·20초 쉬고 같은 종목 다시 · 일 한도 문구 = 그 UTC 날 멈춤(기록) · 진행 기록(``<state>/open_data/av_estimates/progress.json``)으로 ``--fresh-days``(기본 7) 안에 받은 종목을 건너뛰어 다음 실행이 이어 감 | ``ALPHA_VANTAGE_API_KEY`` + 기존 예산 원장(래퍼) |
 | ``hp_tnic3``·``hp_vtnic10`` | relations | zip ``Last-Modified``(없으면 수신) | 연 단위 — 기본 마지막 해, ``--min-year``(한 번 읽으며 해마다 임시 파일). 자료 항목 = readme 아닌 가장 큰 표 파일 · VTNIC = Deflate64 → ``inflate64`` | 없음(gvkey 판정은 ``--gvkey-map`` 운영자 크로스워크) |
-| ``sampoq_sc`` (CC BY 4.0) | relations | max(``collected_at``, 스냅샷 ``Last-Modified``) | 월 스냅샷 | 없음 |
+| ``sampoq_sc`` (CC BY 4.0) | relations | max(``collected_at``, 스냅샷 ``Last-Modified``) | 월 스냅샷. 노드 판정 = Sampoq 티커 → 그 CIK 의 SEC 티커(``company_tickers_exchange.json``), 제출일(정오 ET) 기준 먼저 · 없으면 받은 순간 기준(attrs ``src_resolution``·``dst_resolution`` = ``<심볼>@FILING\|RECEIPT``) | 없음(CIK 보조 판정은 ``SEC_USER_AGENT``) |
 | ``kofia`` | ``MKT:KR`` ``kofia_credit_*``·``kofia_funds_*`` | 수신 | 이력(기준일) — 최근 7일 평일, ``--backfill`` | data.go.kr 서비스키 + 15094809 활용신청(자동승인) |
 | ``ksd_slb`` | features ``kr_slb_rank``·``kr_slb`` | 수신 | 순위 스냅샷(기준일) + 종목별 이력 | data.go.kr 서비스키 + 15157426 활용신청(자동승인) · ``--krx-isin`` = ``KRX_OPENAPI_KEY`` |
 
 | 항목 | 규칙 | 이유 |
 |---|---|---|
 | 판단 권한 | 0 — 분류·점수·추천 없음, 원문 칸 그대로(이름만 feature 칸 규칙으로) | 관측 먼저, 판단은 검증·승격 뒤 |
-| 판정 | 수집 시작 순간 한 번, 판정 못 한 종목 = 행 없음 + manifest ``unresolved_symbols``(상한 500줄 + 건수). 관계 간선은 노드가 미판정이어도 남는다(원천 식별자 이름공간 노드) | id 를 지어내지 않는다 · 이름 붙은 상대는 상장 여부와 무관한 자료 |
+| 판정 | 수집 시작 순간 한 번(Sampoq 는 제출일 → 받은 순간), 판정 못 한 종목 = 행 없음 + manifest ``unresolved_symbols``(상한 500줄 + 건수). 관계 간선은 노드가 미판정이어도 남는다(원천 식별자 이름공간 노드) | id 를 지어내지 않는다 · 이름 붙은 상대는 상장 여부와 무관한 자료 |
 | 결측 | 빈 칸 = MISSING 행 · 0 = 값 · 원천이 "기본값 0" 이라 밝힌 칸의 0 = DEGRADED · 값 없는 재무 사실 = 행 아님 | 0 과 결측을 섞지 않는다 |
 | 병합 | events = 같은 원천 식별 같은 payload 재관측, 다르면 revision · relations = 같은 논리 간선 같은 내용 재관측, 다르면 revision · fundamentals = 같은 논리 사실 같은 값 재관측, 나중 제출의 다른 값 = revision(앞선 공개가 뒤늦게 오면 사유만) · features = 첫 수신 | 커밋된 행은 고치지 않는다 |
 | 대량 | 관계 간선은 해(파티션)마다 청크로 커밋 · 같은 릴리스 재실행은 generation 계보(``stockcore.lake_generation_lineage``)만 보고 행을 읽지 않는다(``--force-merge`` 로 다시 병합) · N-PORT 조인은 SQLite 임시 파일 · zip 은 ``<state>/open_data/<원천>/`` 캐시 → 끝나면 지움 | 수십만~수백만 행을 dict 로 들지 않는다 |

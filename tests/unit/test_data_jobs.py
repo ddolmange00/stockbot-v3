@@ -519,6 +519,23 @@ def test_open_data_hands_each_source_only_its_names(in_process, phase, env_value
     assert sorted(environ) == expected_names
 
 
+def test_open_data_sec_phase_leaves_the_quarter_to_the_collector(in_process):
+    """DAT-24d: the wrapper used to pass "the quarter before today" (2026q3 on 2026-10-03 = HTTP 404,
+    not yet published). Without ``--period`` it now passes none; the collector reads the SEC list."""
+    module = _load("open_data")
+    calls: list = []
+    base = ["--phase", "us_nport", "--cwd", str(in_process), "--state-dir", str(in_process / "state")]
+    process = {"SEC_USER_AGENT": "ops x@example.invalid"}
+    assert module.main(base, collector=_collector(calls), process_env=process) == 0
+    assert "--period" not in calls[0][0] and "--backfill-quarters" not in calls[0][0]
+    calls.clear()
+    assert module.main([*base, "--backfill-quarters", "12", "--max-quarters", "3"],
+                       collector=_collector(calls), process_env=process) == 0  # fmt: skip
+    argv = calls[0][0]
+    assert argv[argv.index("--backfill-quarters") + 1] == "12"
+    assert argv[argv.index("--max-quarters") + 1] == "3" and "--period" not in argv
+
+
 def test_open_data_takes_a_name_the_file_lacks_from_the_process_environment(in_process):
     """2026-10-03 첫 실행: ``us_fsds``/``us_nport`` 가 ``names loaded []`` 로 SEC_USER_AGENT 없이 돌았다 — 그 이름은
     ``trade.env`` 줄이 아니라 사용자 환경변수였고(기존 SEC 수집기는 ``os.environ`` + env-file 로 읽는다), 래퍼는 파일만 봤다."""

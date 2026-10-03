@@ -593,20 +593,3 @@ def test_job_refusals(tmp_path, capsys):
                      "--features-root", str(tmp_path / "lake" / "features"), "--state-dir", str(tmp_path),
                      "--commit"]) == 2  # fmt: skip
     assert "--symbol-master" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("today,expected", [((2026, 10, 3), "2026q3"), ((2026, 1, 9), "2025q4")])
-def test_previous_quarter_for_the_wrapper(today, expected):
-    import importlib.util
-    from pathlib import Path
-
-    path = Path(__file__).resolve().parents[2] / "scripts" / "ops" / "data_jobs" / "open_data.py"
-    spec = importlib.util.spec_from_file_location("open_data_job", path)
-    module = importlib.util.module_from_spec(spec)
-    import sys
-
-    sys.path.insert(0, str(path.parent))
-    spec.loader.exec_module(module)
-    from datetime import date
-
-    assert module.previous_quarter(date(*today)) == expected

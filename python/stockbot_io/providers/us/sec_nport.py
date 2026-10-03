@@ -41,7 +41,7 @@ from ..public_http import PublicHttp, published_ns
 from .sec_fsds import read_tsv
 
 SOURCE_ID = "sec_nport"
-PROVIDER_VERSION = "1.0.0"
+PROVIDER_VERSION = "1.1.0"
 URL = "https://www.sec.gov/files/dera/data/form-n-port-data-sets/{period}_nport.zip"
 MF_TICKERS_URL = "https://www.sec.gov/files/company_tickers_mf.json"
 FEATURE_SET = "us_nport"
@@ -156,20 +156,30 @@ class SecNportSource:
             " series_id TEXT, series_name TEXT, cik TEXT, registrant TEXT, net_assets TEXT)"
         )
         rows = {}
+        bad_dates = 0
         for row in read_tsv(archive, "submission.tsv"):
             acc = as_text(row.get("accession_number"))
             if acc:
+                # 원천 날짜 = ``24-APR-2026`` (2026q2 zip 실측) — ISO 로 바꿔 넣는다: 승자 정렬(``ORDER BY filing_date``)이
+                # 글자 순서가 아니라 날짜 순서여야 하고, 보고일을 못 읽으면 그 제출은 승자 후보가 아니다(사유).
+                filed, report = day_of(row.get("filing_date")), day_of(row.get("report_date"))
+                if filed is None or report is None:
+                    bad_dates += 1
                 rows[acc] = [
                     acc,
-                    as_text(row.get("filing_date")),
+                    filed.isoformat() if filed else "",
                     as_text(row.get("sub_type")),
-                    as_text(row.get("report_date")),
+                    report.isoformat() if report else "",
                     "",
                     "",
                     "",
                     "",
                     "",
                 ]
+        if bad_dates:
+            out.note(
+                f"sec_nport: 제출일·보고일을 날짜로 읽지 못한 제출 {bad_dates}건 — 보고일이 없으면 승자에서 빠짐"
+            )
         for row in read_tsv(archive, "registrant.tsv"):
             entry = rows.get(as_text(row.get("accession_number")))
             if entry:
