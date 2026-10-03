@@ -270,15 +270,19 @@ def test_a_not_due_network_axis_keeps_its_stored_observation(tmp_path, monkeypat
     run_desk_sections(settings, store=store, now=NOW, allow_network=True)
     assert sorted(calls) == sorted(NETWORK_AXES)
     calls.clear()
-    # Two minutes later on a Saturday every axis is inside its TTL: nothing is fetched and the
-    # stored observations are published unchanged.
-    receipt = run_desk_sections(settings, store=store, now=NOW + timedelta(minutes=2), allow_network=True)
+    # A minute later on a Saturday every axis is inside its TTL (the night axis, which works
+    # while KR is closed, at 90 s; the others at their 30-minute off-session TTL or longer):
+    # nothing is fetched and the stored observations are published unchanged.
+    receipt = run_desk_sections(settings, store=store, now=NOW + timedelta(minutes=1), allow_network=True)
     assert calls == []
     assert not set(receipt.changed) & {
         "us_market", "kr_index_live", "kr_night_live", "tokenized_markets",
         "external_position_consensus",
     }
     assert store.read_sections()["us_market"]["futures_live"]["source"] == "yahoo"
+    # Two minutes on, only the night axis (90 s) is due again.
+    run_desk_sections(settings, store=store, now=NOW + timedelta(minutes=2), allow_network=True)
+    assert calls == ["kr_night_live"]
 
 
 def test_axis_due_follows_the_axis_ttl_and_the_session():
