@@ -152,11 +152,15 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList = @(), [string
 }
 
 function Get-Sha([string]$Path) {
-    # Read-only. Windows PowerShell 5.1's Get-FileHash resolves paths through `ForEach-Object ProviderPath`,
-    # which -WhatIf skips (the hash came back null and step a aborted under -WhatIf).
-    $WhatIfPreference = $false
+    # Read-only, and computed with .NET directly: Windows PowerShell 5.1's Get-FileHash resolves paths
+    # through ``ForEach-Object ProviderPath``, which -WhatIf skips, so the hash came back null under -WhatIf.
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $stream = [System.IO.File]::OpenRead((Get-Item -LiteralPath $Path).FullName)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try { return ([System.BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+    } finally { $stream.Dispose() }
 }
 
 function Get-TextSha([string]$Text) {
