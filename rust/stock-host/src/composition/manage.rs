@@ -55,6 +55,7 @@
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
 //! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
 //! | [`ManageRuntime::on_disclosure`] | a §7-1 ⑤ adverse DART filing usable since the lot's entry (`disclosure.rs`) | `ExitRequested{PROTECTIVE}` — protective, `AUTO`, cause `ADVERSE_DISCLOSURE` |
+//! | [`ManageRuntime::on_close_confirm`] | in the KR closing-auction window, the instrument's latest print (module doc, "Early exits") | `Clock`, `MarketData` under [`HoldPolicy`], then `ExitRequested{THESIS_INVALIDATED}` — discretionary, cause `CLOSE_CONFIRM_BREAK` |
 //! | [`ManageRuntime::on_main_trigger`] | the scan's trigger of a candidate with an open starter lot ("Starter lots") | `AddRequested` of the lot's `MAIN` rung, `RungDiscarded` of its planned legs |
 //! | [`ManageRuntime::on_candidate_closed`] | a starter lot's candidate closed by the scan | `RungDiscarded` of every planned rung; `ExitRequested{THESIS_INVALIDATED}` when invalidated |
 //!
@@ -333,6 +334,34 @@
 //! (never by kill, A11 or VI, which hold new risk), and an `ADD` lean is one
 //! condition of ⑥.5, which still passes every gate of new risk below.
 //!
+//! # Early exits (`STRATEGY.md` §7-1 조기청산 ① · ③)
+//!
+//! Two of the six early exits live outside the lattice, as they did in the
+//! Python (`order_loop` ran ① after the manage pass; `observe_loop` swept ③
+//! before it), and both judge the structural level frozen at the entry
+//! (`entry_structure_lo`, "Exit forecast"); a lot without one has neither.
+//! Both are discretionary `MARKET` exits of the whole lot
+//! (`ExitRequested{THESIS_INVALIDATED}`) under the discretionary column of the
+//! gates — never held by kill, A11 or VI, which hold new risk only.
+//!
+//! | rule | when | fires | legacy |
+//! |---|---|---|---|
+//! | ① 선제손절 (`ANTICIPATORY_STOP`) | on a bar decision whose lattice sent nothing but a raise or an add | the decision's own close is the [`ANTICIPATORY_CONFIRM_POLLS`]th or later in a row under the level (`below_streak`, counted as above) ∧ the session's `tick_rvol` — decidable — ≥ [`ANTICIPATORY_RVOL_MIN`]; an unknown RVOL holds | `anticipatory_exit.evaluate_anticipatory_exit` (`AnticipatoryParams` 3 · 1.5) |
+//! | ③ 종가확정 이탈 (`CLOSE_CONFIRM_BREAK`) | every tick of the KR closing-auction window — the dated closing call auction up to its completion, 15:20–15:30 on a regular day, while orders match — on the instrument's latest print of the same trading day ([`ManageRuntime::on_close_confirm`]) | `print < level × (1 − 0.5 %)`, the legacy `decide_support_lost` in `f64` | `close_confirm_break.close_confirm_window_due` + `decide_support_lost(…, CloseConfirmParams.break_buffer_pct)` |
+//!
+//! ③ is the legacy's closing judgement on the last continuous-session price
+//! (no trade prints during the KR call auction): its `MARKET` sell goes into
+//! the auction and fills at the close. A lot that holds nothing yet withdraws
+//! its working entry instead — the legacy reaped a pending entry whose frozen
+//! level broke at the close — which no order gate holds. The US has neither a
+//! closing-auction window nor a rule for one in `STRATEGY.md`: ③ is KR only.
+//!
+//! ①'s observation is a closed trigger bar, not the legacy's 5-second KIS
+//! poll: the runner has no polls, and `below_streak` already counts closes for
+//! the forecast. Three `M15` closes confirm in 45 minutes where three polls
+//! confirmed in about 15 seconds — recorded in
+//! `plan/impl/strategy-conformance.md` as the owner's to decide.
+//!
 //! # Pyramiding (⑥.5, `STRATEGY.md` §7-1 불타기)
 //!
 //! The walk proposes an add on a bar whose close is a new high above every
@@ -405,8 +434,8 @@ use stock_data::bar::to_f64;
 use stock_data::calendar::{
     MarketCalendar, SessionState, local_datetime, local_minute, market_tz, trading_days_between,
 };
-use stock_data::indicators::wilder_rsi;
 use stock_data::intraday::session_elapsed_fraction;
+use stock_data::quant::limit_reaper::decide_support_lost;
 use stock_domain::abi::SemanticAbiV1;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateId;
@@ -452,6 +481,7 @@ use super::derive::{
     SESSION_ACTIVITY, SESSION_START_NS, SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL,
 };
 pub use super::forecast_inputs::ForecastContext;
+use super::forecast_inputs::indicator_rsi;
 use super::plan::{ADV_PARTICIPATION_BP, entry_intent_id, spread_refusal};
 use super::scan::{EntryIntentDraft, fact_event_id};
 pub use super::vi::{VI_RESUME_HOLD_NS, ViState, ViUnknown};
@@ -719,6 +749,15 @@ pub enum Cause {
     /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산: an adverse DART filing
     /// usable since the lot's entry (`disclosure.rs`).
     AdverseDisclosure,
+    /// `STRATEGY.md` §7-1 조기청산 ① 선제손절: [`ANTICIPATORY_CONFIRM_POLLS`]
+    /// decisions in a row closed under the frozen structural level, the last
+    /// one on an RVOL of at least [`ANTICIPATORY_RVOL_MIN`] (module doc,
+    /// "Early exits").
+    AnticipatoryStop,
+    /// `STRATEGY.md` §7-1 조기청산 ③ 종가확정 이탈: in the KR closing-auction
+    /// window the last print is under the frozen structural level by more
+    /// than [`CLOSE_CONFIRM_BUFFER_PCT`] (module doc, "Early exits").
+    CloseConfirmBreak,
     /// The lattice as a whole: a hold decided before any rung was evaluated,
     /// or a bar or a mark the lot's books refused.
     Lattice,
@@ -754,6 +793,8 @@ impl Cause {
             Cause::HumanProtect => "HUMAN_PROTECT",
             Cause::HumanReduce => "HUMAN_REDUCE",
             Cause::AdverseDisclosure => "ADVERSE_DISCLOSURE",
+            Cause::AnticipatoryStop => "ANTICIPATORY_STOP",
+            Cause::CloseConfirmBreak => "CLOSE_CONFIRM_BREAK",
             Cause::Lattice => "LATTICE",
             Cause::Reconcile => "RECONCILE",
             Cause::Execution => "EXECUTION",
@@ -772,6 +813,8 @@ impl Cause {
             "HUMAN_PROTECT" => Cause::HumanProtect,
             "HUMAN_REDUCE" => Cause::HumanReduce,
             "ADVERSE_DISCLOSURE" => Cause::AdverseDisclosure,
+            "ANTICIPATORY_STOP" => Cause::AnticipatoryStop,
+            "CLOSE_CONFIRM_BREAK" => Cause::CloseConfirmBreak,
             "LATTICE" => Cause::Lattice,
             "RECONCILE" => Cause::Reconcile,
             "EXECUTION" => Cause::Execution,
@@ -2414,6 +2457,75 @@ impl ManageRuntime {
             );
             work.put(lot);
             result
+        })
+    }
+
+    /// `STRATEGY.md` §7-1 조기청산 ③ 종가확정 이탈 (module doc, "Early
+    /// exits"): in the KR closing-auction window — the dated closing call
+    /// auction up to its completion — every lot of the print's instrument
+    /// whose frozen structural level the print is under by more than
+    /// [`CLOSE_CONFIRM_BUFFER_PCT`] leaves whole under the discretionary
+    /// gates (a lot holding nothing yet withdraws its working entry). Outside
+    /// the window, in the US, or for a print of another trading day, nothing
+    /// is decided. The runner presents the instrument's latest print on every
+    /// tick of the window, so a held exit is judged again. A decision a lot's
+    /// books refuse freezes that lot alone.
+    pub fn on_close_confirm(
+        &mut self,
+        mark: &Mark<'_>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        same_market(calendar, mark.fact.market)?;
+        let now = at.decision_at_ns();
+        if !close_confirm_window(mark.fact.market, mark.session, now, calendar) {
+            return Ok(ManageBatch::default());
+        }
+        // The print must be today's and knowable now: yesterday's last trade is
+        // not this session's close.
+        let tz = market_tz(mark.fact.market);
+        if mark.fact.occurred_at_ns > now
+            || mark.fact.available_at_ns > now
+            || local_datetime(mark.fact.occurred_at_ns, tz).date_naive()
+                != local_datetime(now, tz).date_naive()
+        {
+            return Ok(ManageBatch::default());
+        }
+        let ids: Vec<String> = self
+            .lots_of(mark.fact.market, &mark.fact.instrument)
+            .into_iter()
+            .filter(|id| {
+                self.book.lots.get(id).is_some_and(|lot| {
+                    !lot.state.phase().is_terminal()
+                        && lot.state.phase() != PositionPhase::Exiting
+                        && lot.memory.entry_structure_lo.is_some()
+                })
+            })
+            .collect();
+        if ids.is_empty() {
+            return Ok(ManageBatch::default());
+        }
+        self.instant_check(&ids, now)?;
+        let what = format!("CLOSE_CONFIRM at {now}");
+        self.run(seq, Some(now), |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let result = contained(
+                    work,
+                    &mut lot,
+                    Cause::CloseConfirmBreak,
+                    &what,
+                    |work, lot| close_confirm_step(work, lot, mark, calendar, gates, at),
+                );
+                work.put(lot);
+                result?;
+            }
+            Ok(())
         })
     }
 
@@ -5070,19 +5182,16 @@ fn reconciled_truth(
 
 // ── exit forecast ────────────────────────────────────────────────────────────
 
-/// Completed daily closes the momentum axis reads: the legacy indicator feed
-/// asked KIS for the daily chart of the 80 calendar days before the trading
-/// date (`kis_indicator_feed._FETCH_CALENDAR_DAYS`) and dropped today's bar.
-const RSI_LOOKBACK_DAYS: i64 = 80;
-/// Wilder RSI period of the momentum axis (`kis_indicator_feed` `rsi_period`).
-const RSI_PERIOD: usize = 14;
-/// A daily baseline whose newest completed bar is older than this many
-/// calendar days is stale and reads as no RSI
-/// (`kis_indicator_feed` `max_bar_staleness_days`).
-const RSI_MAX_STALENESS_DAYS: i64 = 6;
 /// Observations below the structural level that confirm a break
 /// (`STRATEGY.md` §7-1 조기청산 ① "연속 3폴"; `AnticipatoryParams.confirm_polls`).
-const ANTICIPATORY_CONFIRM_POLLS: u32 = 3;
+pub const ANTICIPATORY_CONFIRM_POLLS: u32 = 3;
+/// The RVOL at or above which a confirmed break exits (`STRATEGY.md` §7-1
+/// 조기청산 ① "RVOL ≥ 1.5"; `AnticipatoryParams.rvol_min`).
+pub const ANTICIPATORY_RVOL_MIN: f64 = 1.5;
+/// How far below the frozen structural level, in percent of it, a close in
+/// the closing-auction window confirms a break (`STRATEGY.md` §7-1 조기청산 ③
+/// "종가 < 구조 하단×(1−0.5%)"; `CloseConfirmParams.break_buffer_pct`).
+pub const CLOSE_CONFIRM_BUFFER_PCT: f64 = 0.5;
 
 /// The R a lot is managed in: `avg − anchor`, the anchor being the stop an
 /// add re-anchored it to when that is a real stop of the lot below its cost,
@@ -5168,20 +5277,7 @@ fn exit_forecast(
 
     // ② Wilder RSI(14) of the completed daily closes before today, over the
     // legacy feed's 80-calendar-day window; stale history reads as none.
-    let earliest = today - chrono::Duration::days(RSI_LOOKBACK_DAYS);
-    let daily: Vec<(NaiveDate, Price)> = bars
-        .completed(instrument, Timeframe::D1)
-        .filter(|bar| known(bar))
-        .map(|bar| (date_of(bar.bar.ts_ns()), bar.bar.close()))
-        .filter(|(date, _)| *date < today && *date >= earliest)
-        .collect();
-    let rsi = match daily.last() {
-        Some((last, _)) if (today - *last).num_days() <= RSI_MAX_STALENESS_DAYS => {
-            let closes: Vec<Price> = daily.iter().map(|(_, close)| *close).collect();
-            wilder_rsi(&closes, RSI_PERIOD).ok().flatten()
-        }
-        _ => None,
-    };
+    let rsi = indicator_rsi(bars, instrument, market, close.scale(), now);
 
     // ③ RVOL and the session VWAP, from the session's activity fact: the
     // RVOL when the fact may be decided on, the VWAP only from totals that
@@ -5391,6 +5487,43 @@ fn bar_step(
         manage_facts(lot, input.calendar, now, Some(forecast), pyramid)?,
     );
     let fired = policy.evaluate(&lot.state, &market_event(probe_key(), close, swing_low))?;
+    // §7-1 조기청산 ① 선제손절 (module doc, "Early exits"): below every exit,
+    // take-profit and order of the lattice, as the legacy evaluated it only
+    // when the manage pass sent nothing — a raise or an add gives way to it.
+    if judge.session_ok
+        && actionable(quality)
+        && matches!(
+            fired,
+            None | Some(Fired {
+                proposal: Proposal::RaiseStop { .. } | Proposal::Pyramid { .. },
+                ..
+            })
+        )
+        && lot.memory.entry_structure_lo.is_some()
+        && lot.memory.below_streak >= ANTICIPATORY_CONFIRM_POLLS
+        && let Some((activity, activity_quality)) = session_activity(view, input.calendar, now)
+        && actionable(activity_quality)
+        && let Some(rvol) = activity.values.get(TICK_RVOL).map(|rvol| to_f64(*rvol))
+        && rvol.is_finite()
+        && rvol >= ANTICIPATORY_RVOL_MIN
+    {
+        let mut facts = read.clone();
+        facts.push(fact_event_id(activity).map_err(tape_error)?);
+        return early_exit(
+            work,
+            lot,
+            &judge,
+            account,
+            &EarlyExit {
+                cause: Cause::AnticipatoryStop,
+                price: close,
+                swing_low,
+                quality,
+                facts: &facts,
+                source_seq: view.delivery_seq,
+            },
+        );
+    }
     if let Some(Fired {
         proposal: Proposal::Pyramid { qty, limit, .. },
         ..
@@ -7159,6 +7292,182 @@ fn disclosure_step(
     absorb(work, lot, &decision, &transition)
 }
 
+// ── early exits (§7-1 조기청산 ① · ③) ───────────────────────────────────────
+
+/// One §7-1 early exit about to be judged: the rule, the price it read and
+/// the facts behind it.
+struct EarlyExit<'a> {
+    cause: Cause,
+    price: Price,
+    swing_low: Option<Price>,
+    quality: Quality,
+    facts: &'a [EventId],
+    source_seq: u64,
+}
+
+/// A §7-1 early exit (module doc, "Early exits"): the whole lot, a
+/// discretionary `MARKET` sell (`ExitRequested{THESIS_INVALIDATED}`), under
+/// the discretionary column of the gates — never the gates of new risk. Held, the
+/// price still reaches the reducer under [`HoldPolicy`] where an order could
+/// have gone, as a held lattice exit's does. A lot that holds nothing yet only
+/// withdraws its working buys: a cancel adds no risk, so no order gate holds
+/// it.
+fn early_exit(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    judge: &Judge,
+    account: &AccountGates,
+    exit: &EarlyExit<'_>,
+) -> Result<(), ManageError> {
+    let now = judge.now_ns;
+    let cause = exit.cause;
+    let holding = lot.state.qty().raw() > 0;
+    if holding {
+        let held = judge
+            .hold(Action::Discretionary, actionable(exit.quality))
+            .or_else(|| work.sell_working(lot).then_some(HoldReason::ExitWorking));
+        if let Some(reason) = held {
+            hold(work, lot, cause, reason);
+            if judge.matching_ok && (reason != HoldReason::DataNotActionable || arms(exit.quality))
+            {
+                feed_price(
+                    work,
+                    lot,
+                    now,
+                    exit.source_seq,
+                    exit.price,
+                    exit.swing_low,
+                    exit.quality,
+                    exit.facts,
+                    &HoldPolicy,
+                )?;
+            }
+            return Ok(());
+        }
+        let short = ledger_check(work, lot, account, cause) < lot.state.qty().raw();
+        feed_price(
+            work,
+            lot,
+            now,
+            exit.source_seq,
+            exit.price,
+            exit.swing_low,
+            exit.quality,
+            exit.facts,
+            &HoldPolicy,
+        )?;
+        if short {
+            return Ok(());
+        }
+    } else if !judge.matching_ok {
+        hold(work, lot, cause, HoldReason::SessionClosed);
+        return Ok(());
+    }
+    lot.memory.last_hold = None;
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Auto,
+        facts: exit.facts.to_vec(),
+        class: PriorityClass::Position,
+        source_seq: exit.source_seq,
+        at_ns: now,
+        account,
+        context: judge.context(),
+    };
+    let ordering = work.key(
+        PriorityClass::Position,
+        exit.source_seq,
+        format!("{}:{}:{now}", cause.code(), lot.lot_id.as_str()),
+    )?;
+    let transition = reduce(
+        lot,
+        &PositionEvent::ExitRequested {
+            ordering,
+            reason: ExitReason::ThesisInvalidated,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    )?;
+    absorb(work, lot, &decision, &transition)
+}
+
+/// Whether `now` is in the KR closing-auction window §7-1 ③ judges in:
+/// the dated session's closing call auction (15:20 on a regular day) up to
+/// its completion (15:30) — while an order still matches. The US has no such
+/// window in `STRATEGY.md` (module doc, "Early exits").
+fn close_confirm_window(
+    market: MarketId,
+    session: Option<SessionState>,
+    now: i64,
+    calendar: &dyn MarketCalendar,
+) -> bool {
+    market == MarketId::Kr
+        && session == Some(SessionState::CloseAuction)
+        && matching_window(market, session, now, calendar)
+}
+
+/// [`ManageRuntime::on_close_confirm`] for one lot.
+fn close_confirm_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    mark: &Mark<'_>,
+    calendar: &dyn MarketCalendar,
+    gates: &ManageGates,
+    at: Pit4,
+) -> Result<(), ManageError> {
+    if lot.state.phase().is_terminal() || lot.state.phase() == PositionPhase::Exiting {
+        return Ok(());
+    }
+    let package = work.package(lot)?;
+    if !matches!(package.grid, Grid::Swing(_)) {
+        return Ok(());
+    }
+    let Some(level) = lot.memory.entry_structure_lo else {
+        return Ok(());
+    };
+    if mark.price.scale() != level.scale() {
+        return Err(ManageError::ScaleMismatch(format!(
+            "a print of {} is not on its price grid",
+            lot.position_id
+        )));
+    }
+    // The legacy judgement itself (`close_confirm_break.py` reuses
+    // `decide_support_lost`): `price < level × (1 − 0.5 / 100)` in `f64`.
+    let broken = decide_support_lost(Some(level), Some(mark.price), CLOSE_CONFIRM_BUFFER_PCT)
+        .map_err(|_| ManageError::Internal("decide_support_lost refused the §7-1 ③ buffer"))?
+        .should_reap();
+    if !broken {
+        return Ok(());
+    }
+    let now = at.decision_at_ns();
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
+    let cause = Cause::CloseConfirmBreak;
+    if lot.memory.contradicted {
+        hold(work, lot, cause, HoldReason::LotContradiction);
+        return Ok(());
+    }
+    if lot.state.phase() == PositionPhase::UnknownRecovery {
+        hold(work, lot, cause, HoldReason::UnknownRecovery);
+        return Ok(());
+    }
+    let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
+    early_exit(
+        work,
+        lot,
+        &judge,
+        account,
+        &EarlyExit {
+            cause,
+            price: mark.price,
+            swing_low: None,
+            quality: mark.fact.quality,
+            facts: &facts,
+            source_seq: mark.delivery_seq,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7448,10 +7757,16 @@ mod tests {
             Cause::HumanProtect,
             Cause::HumanReduce,
             Cause::AdverseDisclosure,
+            Cause::AnticipatoryStop,
+            Cause::CloseConfirmBreak,
             Cause::Lattice,
             Cause::Reconcile,
             Cause::Execution,
             Cause::Kill,
+            Cause::LadderLeg,
+            Cause::LadderDiscard,
+            Cause::MainEntry,
+            Cause::ThesisInvalidated,
         ]);
         for cause in causes {
             assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);

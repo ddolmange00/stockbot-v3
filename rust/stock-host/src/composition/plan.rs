@@ -94,10 +94,25 @@
 //! ```
 //!
 //! `capital_base` is [`AccountSnapshot::capital_base`]. The chase cap follows
-//! the instrument's Family ([`chase_archetype`]); the grade, volatility,
-//! regime and overheat axes have no producer yet and are neutral, so only
-//! `rr_mult` moves: `(target − limit) / risk` below 1.5 refuses, below 3.0 is
-//! ×0.5, else ×1.0, no target ×1.0. The 20 % cap is the policy's
+//! the instrument's Family ([`chase_archetype`]). `rr_mult`:
+//! `(target − limit) / risk` below 1.5 refuses, below 3.0 is ×0.5, else ×1.0,
+//! no target ×1.0 — exact. The other axes are the legacy chain
+//! (`stock_data::quant::risk_sizer::final_size_multiplier`, the entry's
+//! `SizeMultInputs` in `order_loop`/`observe_loop`) over
+//! [`InstrumentFacts::sizing`], their product rounded to the nearest ppm:
+//!
+//! | axis | input (the runner's, `forecast_inputs.rs`) | rule |
+//! |---|---|---|
+//! | `grade` | **none** — the §3-3 conviction grade is an owner decision (`plan/impl/strategy-conformance.md`) | 1.0 |
+//! | `vol` | the KR benchmark's realized annual volatility (the legacy `KospiRegime.realized_vol_annual_pct`) | `clamp(12 / vol, 0.5, 1.5)` |
+//! | `regime` | the KR benchmark's trend label (`compute_trend_state`, the legacy `classify_kospi_state`) by the Family's archetype | breakout bear 0.6 · sideways 0.8; other bear 0.8 · sideways 0.9 |
+//! | `overheat` | the instrument's daily RSI(14) (the legacy indicator feed) | 1.0 to RSI 70, linear to 0.6 at 85 |
+//!
+//! The US has no defined regime index, so its `vol` and `regime` are 1.0;
+//! each known axis is stamped on the `CAPITAL_DECISION` link. Market band,
+//! drawdown and loss streak are abolished (`STRATEGY.md` §5-3, §8). The ADV
+//! is the legacy 20-session average traded value of the indicator baseline
+//! (`forecast_inputs::indicator_adv`). The 20 % cap is the policy's
 //! `per_instrument_ppm` — the same number arbitration holds the request to.
 //!
 //! The fee budget covers the venue's rounding. The shadow venue charges each
@@ -233,15 +248,19 @@
 //! The starter-and-ladder split for any tranche policy but
 //! [`STARTER_LADDER_POLICIES`] — one leg carries the whole 1R (a
 //! `SWING_STARTER_LADDER_V1` package's starters are [`plan_starters`]', its
-//! main entry and legs the starter lot's, `manage.rs`); grade, volatility,
-//! regime and overheat multipliers until their
-//! producers exist; ordering an ACCUMULATE tranche (sized, then refused
+//! main entry and legs the starter lot's, `manage.rs`); the grade multiplier
+//! (module doc, "Sizing"); the ACCUMULATE tranche's regime multiplier;
+//! ordering an ACCUMULATE tranche (sized, then refused
 //! `ACCUMULATE_UNMANAGED`, above); applying the moves — the runner does, on
 //! the scan's registry.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use stock_data::calendar::SessionState;
+use stock_data::quant::risk_sizer::{
+    Archetype, RegimeState, SizeMultInputs, SizeMultParams, final_size_multiplier,
+};
+use stock_data::regime::TrendState;
 use stock_data::tick::round_to_market_tick;
 use stock_domain::candidate::CandidateId;
 use stock_domain::capital::{CapitalPolicy, CapitalRequest, CapitalRequestBody};
@@ -564,6 +583,108 @@ pub struct InstrumentFacts {
     pub hidden_gem_grade: Option<Grade>,
     /// The A11 disclosure gate at the instant (`disclosure::entry_gate`).
     pub disclosure: DisclosureGate,
+    /// The `STRATEGY.md` §5-3 axes' inputs at the instant (module doc,
+    /// "Sizing"); [`SizingContext::default`] = none known, every such axis
+    /// neutral.
+    pub sizing: SizingContext,
+}
+
+/// An `f64` statistic the planner's facts carry, compared by its bits: the
+/// facts stay `Eq`, and a reading is the reading, `NaN` included.
+#[derive(Clone, Copy, Debug)]
+pub struct Statistic(pub f64);
+
+impl PartialEq for Statistic {
+    fn eq(&self, other: &Statistic) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for Statistic {}
+
+/// What the `STRATEGY.md` §5-3 `regime_mult`, `vol_mult` and `overheat_mult`
+/// read for one entry (module doc, "Sizing") — the legacy entry's
+/// `SizeMultInputs` (`order_loop`/`observe_loop`): the market regime label and
+/// the index's realized volatility of the legacy KOSPI feed, and the
+/// instrument's daily RSI(14) of the legacy indicator feed
+/// (`forecast_inputs.rs`). `None` = not known: that axis is `1.0`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizingContext {
+    /// The §3-4 regime label (`compute_trend_state` of the market's
+    /// benchmark — KR only, as the legacy).
+    pub regime: Option<TrendState>,
+    /// The benchmark's realized annual volatility, percent (KR only).
+    pub realized_vol_annual_pct: Option<Statistic>,
+    /// The instrument's daily Wilder RSI(14) at the instant.
+    pub rsi_14: Option<Statistic>,
+}
+
+/// The §5-3 axes besides `rr_mult` (module doc, "Sizing"): their product in
+/// ppm, to the nearest, and the axes known, for the `CAPITAL_DECISION`
+/// numbers.
+struct ContextAxes {
+    product_ppm: i128,
+    numbers: Vec<(&'static str, i128)>,
+}
+
+/// `final_size_multiplier` (`stock_data::quant::risk_sizer`, the legacy
+/// chain) over what the planner knows besides the reward/risk axis: grade
+/// (no producer — module doc), `vol_mult`, `regime_mult` by the instrument's
+/// archetype and `overheat_mult`; market band, drawdown and loss streak are
+/// abolished (`STRATEGY.md` §5-3, §8) and stay `None`.
+fn context_axes(facts: &InstrumentFacts) -> Result<ContextAxes, PlanError> {
+    let sizing = facts.sizing;
+    let archetype = facts
+        .family
+        .map(|family| match chase_archetype(Some(family)) {
+            ChaseArchetype::Breakout => Archetype::Breakout,
+            ChaseArchetype::Recovery => Archetype::Reclaim,
+            ChaseArchetype::Pullback => Archetype::Pullback,
+        });
+    let regime_state = sizing.regime.map(|state| match state {
+        TrendState::Bull => RegimeState::Bull,
+        TrendState::Sideways => RegimeState::Sideways,
+        TrendState::Bear => RegimeState::Bear,
+    });
+    let (_, axes) = final_size_multiplier(
+        &SizeMultInputs {
+            grade_mult: None,
+            archetype,
+            regime_state,
+            realized_vol_annual_pct: sizing.realized_vol_annual_pct.map(|vol| vol.0),
+            rsi_14: sizing.rsi_14.map(|rsi| rsi.0),
+            rr_ratio: None,
+            market_band_ok: None,
+            cumulative_drawdown_pct: None,
+            loss_streak: None,
+        },
+        &SizeMultParams::default(),
+    )
+    .map_err(internal)?;
+    let ppm = |value: f64| -> Result<i128, PlanError> {
+        let scaled = (value * 1_000_000.0).round();
+        if !scaled.is_finite() || scaled < 0.0 {
+            return Err(internal(format!(
+                "a §5-3 axis of {value} is not a multiplier"
+            )));
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(scaled as i128)
+    };
+    let mut numbers = Vec::new();
+    if sizing.realized_vol_annual_pct.is_some() {
+        numbers.push(("vol_mult", ppm(axes.vol_mult)?));
+    }
+    if regime_state.is_some() && archetype.is_some() {
+        numbers.push(("regime_mult", ppm(axes.regime_mult)?));
+    }
+    if sizing.rsi_14.is_some() {
+        numbers.push(("overheat_mult", ppm(axes.overheat_mult)?));
+    }
+    Ok(ContextAxes {
+        product_ppm: ppm(axes.raw_multiplier)?,
+        numbers,
+    })
 }
 
 /// The tick's market facts, by instrument id.
@@ -808,6 +929,9 @@ struct Sized {
     sector: SectorId,
     budget_1r: i64,
     final_mult_ppm: i64,
+    /// The §5-3 axes besides reward/risk the instant knew, in ppm
+    /// ([`context_axes`]): the `CAPITAL_DECISION` numbers.
+    axes: Vec<(&'static str, i128)>,
     fee_budget: Money,
     requested: Money,
     exposure: Money,
@@ -1624,8 +1748,10 @@ fn size(
             if reward < 3 * risk { RR_HALF_PPM } else { PPM }
         }
     };
-    // Grade, volatility, regime and overheat have no producer: each is 1.0.
-    let final_mult = rr_ppm.clamp(MULT_MIN_PPM, MULT_MAX_PPM);
+    // The §5-3 chain: the reward/risk axis above times the axes the instant
+    // knows (grade has no producer: 1.0), clamped.
+    let context = context_axes(facts)?;
+    let final_mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
     let base = i128::from(base);
     let risk_bp_wide = i128::from(risk_bp);
     let mut qty = base * risk_bp_wide * final_mult / (BP * PPM * risk);
@@ -1690,6 +1816,7 @@ fn size(
         sector,
         budget_1r: i64::try_from(base * risk_bp_wide / BP).map_err(internal)?,
         final_mult_ppm: i64::try_from(final_mult).map_err(internal)?,
+        axes: context.numbers,
         requested: money(notional + i128::from(fee_budget.raw()))?,
         exposure: money(notional)?,
         loss: money(qty * risk)?,
@@ -2599,7 +2726,8 @@ fn size_starter(
             if reward < 3 * risk { RR_HALF_PPM } else { PPM }
         }
     };
-    let final_mult = rr_ppm.clamp(MULT_MIN_PPM, MULT_MAX_PPM);
+    let context = context_axes(facts)?;
+    let final_mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
     let base = i128::from(base);
     let budget = base * i128::from(risk_bp) * final_mult / (BP * PPM);
     let mut planned = budget / risk;
@@ -2721,6 +2849,7 @@ fn size_starter(
             sector,
             budget_1r: i64::try_from(budget).map_err(internal)?,
             final_mult_ppm: i64::try_from(final_mult).map_err(internal)?,
+            axes: context.numbers,
             requested: money(notional + i128::from(fee_budget.raw()))?,
             exposure: money(notional)?,
             loss: money(qty * risk)?,
@@ -2802,6 +2931,9 @@ fn capital_link(
         number("budget_1r", i128::from(sized.budget_1r), money_scale)?,
         number("final_mult", i128::from(sized.final_mult_ppm), 6)?,
     ];
+    for (label, ppm) in &sized.axes {
+        numbers.push(number(label, *ppm, 6)?);
+    }
     numbers.push(match sized.adv_cap_qty {
         Some(cap) => number("adv_cap_qty", i128::from(cap), 0)?,
         None => number("adv_absent", 1, 0)?,

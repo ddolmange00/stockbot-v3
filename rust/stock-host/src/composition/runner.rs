@@ -137,6 +137,8 @@
 //!    regime over the market benchmark's daily bars, read once per tick, and
 //!    the instrument's §3-3 sector strength; `forecast_inputs.rs`),
 //!    `on_mark` (every `S1` print of an instrument holding a lot),
+//!    `on_close_confirm` (in the KR closing-auction window, each KR holding's
+//!    latest print from common truth — `STRATEGY.md` §7-1 ③),
 //!    `on_clock` (every market, every tick), `on_kill` (every account, every
 //!    tick, with the switch as the capital view states it) and `on_protect`
 //!    (every unresolved human protective handoff, every tick) — before any
@@ -276,7 +278,9 @@ use stock_domain::scenario::{Horizon, ScenarioEnvelope};
 use stock_domain::sqlite::research::Recorded;
 use stock_domain::time::Pit4;
 use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote};
-use stock_position::{AccountId, AccountSnapshot, PositionExposure, Purpose, SectorId};
+use stock_position::{
+    AccountId, AccountSnapshot, PositionExposure, PositionPhase, Purpose, SectorId,
+};
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::config::digest;
 use stock_runtime::event::EventId;
@@ -303,7 +307,9 @@ use super::derive_basis::PriceBasisBook;
 use super::derive_grade::GradeBook;
 use super::derive_reference::ReferenceBook;
 use super::disclosure::{self, DisclosureGate};
-use super::forecast_inputs::{ForecastContext, benchmark_regime, sector_strength};
+use super::forecast_inputs::{
+    ForecastContext, benchmark_regime, indicator_adv, indicator_rsi, sector_strength,
+};
 use super::lake_daily::LakeDailySource;
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::manage::{
@@ -313,8 +319,8 @@ use super::manage::{
 };
 use super::plan::{
     CandidateDirective, InstrumentFacts, PlanAccount, PlanInput, PlanMarket, PlanPolicy,
-    SkippedDraft, StarterDraft, StarterInput, UNCLASSIFIED_SECTOR, chase_archetype,
-    entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
+    SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR,
+    chase_archetype, entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
 };
 use super::scan::{
     EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
@@ -4141,6 +4147,63 @@ impl Runner {
         Ok(reads)
     }
 
+    /// The `STRATEGY.md` §5-3 sizing axes' inputs of `instrument` at `now_ns`
+    /// (`plan.rs` "Sizing"): the KR benchmark's regime label and realized
+    /// volatility — the legacy KOSPI feed the entry sized on
+    /// (`forecast_inputs.rs`); the US has no defined regime index, so none —
+    /// and the instrument's daily RSI(14) of the legacy indicator feed.
+    fn sizing_context(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        price_scale: u8,
+        now_ns: i64,
+    ) -> SizingContext {
+        let regime = if market == MarketId::Kr {
+            self.derivation
+                .as_ref()
+                .and_then(|derivation| derivation.benchmark_of(MarketId::Kr))
+                .and_then(|benchmark| {
+                    benchmark_regime(
+                        &self.bars,
+                        benchmark,
+                        self.composition.boot.calendar(MarketId::Kr),
+                        now_ns,
+                    )
+                })
+        } else {
+            None
+        };
+        SizingContext {
+            regime: regime.and_then(|reading| reading.trend),
+            realized_vol_annual_pct: regime
+                .and_then(|reading| reading.realized_vol_annual_pct)
+                .map(Statistic),
+            rsi_14: indicator_rsi(&self.bars, instrument, market, price_scale, now_ns)
+                .map(Statistic),
+        }
+    }
+
+    /// The `STRATEGY.md` §6 participation denominator of `instrument` at
+    /// `now_ns` at money scale `scale` (= its price scale): the legacy
+    /// 20-session average traded value (`forecast_inputs::indicator_adv`),
+    /// floored to the scale — never above it; `None` when it cannot be known
+    /// (not clipped, stamped `adv_absent`).
+    fn adv_turnover(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        scale: u8,
+        now_ns: i64,
+    ) -> Option<Money> {
+        let adv = indicator_adv(&self.bars, instrument, market, scale, now_ns)?;
+        let unit = 10_f64.powi(i32::from(scale));
+        let raw = (adv * unit).floor();
+        #[allow(clippy::cast_possible_truncation)]
+        let raw = (raw.is_finite() && raw > 0.0 && raw < 9.0e18).then_some(raw as i64)?;
+        Money::new(raw, scale).ok()
+    }
+
     fn account_of(&self, market: MarketId) -> Option<String> {
         self.accounts
             .iter()
@@ -4525,7 +4588,12 @@ impl Runner {
                         last_market_event_ns: self.market_events.get(instrument).copied(),
                         quote,
                         vi,
-                        adv_turnover: None,
+                        adv_turnover: self.adv_turnover(
+                            view.market,
+                            instrument,
+                            draft.scenario.coordinates().entry().scale(),
+                            now_ns,
+                        ),
                         sector: None,
                         family: self
                             .families
@@ -4538,6 +4606,12 @@ impl Runner {
                             self.composition.boot.calendar(view.market),
                             view.market,
                             instrument,
+                            now_ns,
+                        ),
+                        sizing: self.sizing_context(
+                            view.market,
+                            instrument,
+                            draft.scenario.coordinates().entry().scale(),
                             now_ns,
                         ),
                     },
@@ -5048,7 +5122,12 @@ impl Runner {
                     last_market_event_ns: self.market_events.get(instrument).copied(),
                     quote,
                     vi,
-                    adv_turnover: None,
+                    adv_turnover: self.adv_turnover(
+                        view.market,
+                        instrument,
+                        scenario.coordinates().entry().scale(),
+                        now_ns,
+                    ),
                     sector: None,
                     family,
                     hidden_gem_grade: decided_grade(view),
@@ -5057,6 +5136,12 @@ impl Runner {
                         self.composition.boot.calendar(view.market),
                         view.market,
                         instrument,
+                        now_ns,
+                    ),
+                    sizing: self.sizing_context(
+                        view.market,
+                        instrument,
+                        scenario.coordinates().entry().scale(),
                         now_ns,
                     ),
                 },
@@ -5332,6 +5417,8 @@ impl Runner {
             );
         }
 
+        self.close_confirm(&gates, at, gathered, report)?;
+
         for read in reads {
             let account = read.key.account_id().to_owned();
             let mut seq = self.seq;
@@ -5405,6 +5492,92 @@ impl Runner {
                 result,
                 seq,
                 &handoff.account_id,
+                at,
+                gathered,
+                report,
+            );
+        }
+        Ok(())
+    }
+
+    /// `STRATEGY.md` §7-1 조기청산 ③ (`manage.rs` "Early exits"): in the KR
+    /// closing-auction window, every KR instrument holding a lot that froze a
+    /// structural level and is not already leaving is shown its latest print —
+    /// common truth's `OHLCV.S1` at the instant, which a restart restores
+    /// with the truth projection — on every tick, so a held exit is judged
+    /// again. Outside the window nothing is read.
+    fn close_confirm(
+        &mut self,
+        gates: &ManageGates,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        let now_ns = at.decision_at_ns();
+        let market = MarketId::Kr;
+        let session = self
+            .composition
+            .boot
+            .calendar(market)
+            .session_state(now_ns)
+            .ok();
+        if session != Some(SessionState::CloseAuction) {
+            return Ok(());
+        }
+        let instruments: BTreeSet<String> = self
+            .manage
+            .lots()
+            .filter(|lot| {
+                lot.account().market() == market
+                    && !lot.state().phase().is_terminal()
+                    && lot.state().phase() != PositionPhase::Exiting
+                    && lot.memory().entry_structure_lo().is_some()
+            })
+            .map(|lot| lot.state().instrument_id().as_str().to_owned())
+            .collect();
+        if instruments.is_empty() {
+            return Ok(());
+        }
+        let Some(account) = self.account_of(market) else {
+            return Ok(());
+        };
+        let prints = CapabilityId(PRINTS.to_owned());
+        for instrument in instruments {
+            let view = self
+                .composition
+                .view(market, &instrument, 0, now_ns)
+                .map_err(composition)?;
+            let Some(fact) = view.facts.get(&prints) else {
+                continue;
+            };
+            let Some(close) = fact.values.get("close") else {
+                continue;
+            };
+            let price = match Price::new(close.raw(), close.scale()) {
+                Ok(price) => price,
+                Err(error) => {
+                    report.refuse("manage.on_close_confirm", "PRICE_REFUSED", &error);
+                    continue;
+                }
+            };
+            let mut seq = self.seq;
+            let result = self.manage.on_close_confirm(
+                &Mark {
+                    fact,
+                    price,
+                    session: view.session,
+                    delivery_seq: view.delivery_seq,
+                },
+                self.composition.boot.calendar(market),
+                gates,
+                &mut seq,
+                at,
+            );
+            self.manage_result(
+                "manage.on_close_confirm",
+                result,
+                seq,
+                &account,
                 at,
                 gathered,
                 report,
@@ -5493,9 +5666,16 @@ impl Runner {
                         market_event_ns: self.market_events.get(&instrument).copied(),
                         quote: quote_state(quote, now_ns, read.policy.quote_max_age_ns),
                         book: quote,
-                        // The planner's own ADV source (`InstrumentFacts::adv_turnover`):
-                        // none yet, so an add is not clipped, as an entry is not.
-                        adv_turnover: None,
+                        // The planner's own ADV source (`InstrumentFacts::adv_turnover`,
+                        // `forecast_inputs::indicator_adv`) at the lot's price scale.
+                        adv_turnover: self
+                            .manage
+                            .lots()
+                            .find(|lot| lot.state().instrument_id().as_str() == instrument)
+                            .map(|lot| lot.state().avg_price().scale())
+                            .and_then(|scale| {
+                                self.adv_turnover(market, &instrument, scale, now_ns)
+                            }),
                         // The collector's polled KRX VI state (`vi.rs`); the US
                         // has none.
                         vi: self.quotes.vi(market, &instrument, now_ns),

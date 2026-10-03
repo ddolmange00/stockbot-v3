@@ -26,6 +26,7 @@ use chrono::NaiveDate;
 use serde_json::Value;
 use stock_data::bar::Bar;
 use stock_data::calendar::TradingDaySet;
+use stock_data::quant::limit_reaper::decide_support_lost;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_host::composition::forecast_inputs::{regime_of, sector_strength};
@@ -128,6 +129,17 @@ fn the_manage_regime_matches_the_legacy_kospi_feed() {
                     python["effective"].as_str(),
                     "{name} manage regime"
                 );
+                // `KospiRegime.realized_vol_annual_pct` — the §5-3
+                // `vol_mult` input — bit for bit.
+                let vol = python["realized_vol_annual_pct"]
+                    .as_str()
+                    .map(|text| text.parse::<f64>().expect("repr"));
+                assert_eq!(
+                    reading.realized_vol_annual_pct.map(f64::to_bits),
+                    vol.map(f64::to_bits),
+                    "{name} realized vol {:?} vs {vol:?}",
+                    reading.realized_vol_annual_pct
+                );
                 if let Some(effective) = python["effective"].as_str() {
                     seen.insert(effective.to_owned());
                 }
@@ -139,6 +151,48 @@ fn the_manage_regime_matches_the_legacy_kospi_feed() {
         seen,
         BTreeSet::from(["bear".to_owned(), "bull".to_owned(), "sideways".to_owned()])
     );
+}
+
+/// §7-1 ③ 종가확정 이탈's judgement is the legacy `decide_support_lost` with
+/// `CloseConfirmParams.break_buffer_pct` 0.5: the runner calls the
+/// `stock-data` port of it, here against the original's answers (including a
+/// decimal level, where the threshold is not a whole price).
+#[test]
+fn the_close_confirm_judgement_is_the_legacy_support_lost_rule() {
+    let fixture: Value = serde_json::from_str(PARITY).expect("fixture");
+    let close = &fixture["close_confirm"];
+    let buffer: f64 = close["break_buffer_pct"]
+        .as_str()
+        .expect("repr")
+        .parse()
+        .expect("float");
+    assert_eq!(
+        buffer.to_bits(),
+        stock_host::composition::manage::CLOSE_CONFIRM_BUFFER_PCT.to_bits()
+    );
+    let cents = |value: &Value| -> Price {
+        let text = value.as_str().expect("repr");
+        let parsed: f64 = text.parse().expect("float");
+        #[allow(clippy::cast_possible_truncation)]
+        let raw = (parsed * 100.0).round() as i64;
+        Price::new(raw, 2).expect("price")
+    };
+    let rows = close["support_lost"].as_array().expect("rows");
+    assert_eq!(rows.len(), 8);
+    for row in rows {
+        let decision = decide_support_lost(
+            Some(cents(&row["support"])),
+            Some(cents(&row["price"])),
+            buffer,
+        )
+        .expect("a valid buffer");
+        assert_eq!(
+            decision.should_reap(),
+            row["should_reap"].as_bool().expect("bool"),
+            "{row}"
+        );
+        assert_eq!(decision.detail(), row["detail"].as_str().expect("detail"));
+    }
 }
 
 #[test]

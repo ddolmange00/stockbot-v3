@@ -13,6 +13,15 @@ What it observes (nothing here is hand-computed — memory `rust-python-parity-p
   whole series, so the Rust side applies the window itself.
 * ``anticipatory`` — ``evaluate_anticipatory_exit`` (§7-1 ① 선제손절) over price paths: the
   ``below_streak`` before and after each observation — the exit forecast's thesis input.
+* ``anticipatory_exit`` — the same function over (price, ``raw_rvol``) paths with the default
+  ``AnticipatoryParams`` (3 polls, RVOL ≥ 1.5): ``should_exit`` and ``reason`` after each
+  observation — the §7-1 ① exit itself.
+* ``close_confirm`` — §7-1 ③ 종가확정 이탈 (``close_confirm_break.py``): ``close_confirm_window_due``
+  at KST instants around 15:20, and ``decide_support_lost(support, price, 0.5)`` (the default
+  ``CloseConfirmParams.break_buffer_pct``) around the ``support × (1 − 0.5 %)`` threshold.
+* ``regime[*].python.realized_vol_annual_pct`` — the same feed's realized volatility (the §5-3
+  ``vol_mult`` input the legacy entry passed as ``kospi_realized_vol_pct``) next to its trend label
+  (the §3-4 ``regime_mult`` input).
 
 Every float is written as ``repr`` text. Prices are integers at scale 2 (index points × 100).
 
@@ -50,6 +59,7 @@ def _load(tree: str, state_dir: str) -> None:
     os.environ.pop("STOCKBOT_TRADING_AUTHORITY", None)
     global KospiRegimeFeed, IndexBar, KrTradingCalendar, effective_manage_regime
     global AnticipatoryParams, AnticipatoryState, evaluate_anticipatory_exit
+    global CloseConfirmParams, close_confirm_window_due, decide_support_lost
     import stockbot  # noqa: PLC0415
     from stockbot.market_data.market_regime import effective_manage_regime  # noqa: PLC0415
     from stockbot.markets.kr.market_context.kis_index_records import IndexBar  # noqa: PLC0415
@@ -61,7 +71,12 @@ def _load(tree: str, state_dir: str) -> None:
         AnticipatoryState,
         evaluate_anticipatory_exit,
     )
+    from stockbot.position.close_confirm_break import (  # noqa: PLC0415
+        CloseConfirmParams,
+        close_confirm_window_due,
+    )
     from stockbot.shared.kis.holiday_calendar import KrTradingCalendar  # noqa: PLC0415
+    from stockbot.shared.quant.limit_reaper import decide_support_lost  # noqa: PLC0415
 
     origin = Path(stockbot.__file__).resolve()
     if Path(tree).resolve() not in origin.parents:
@@ -161,6 +176,7 @@ def regime_case(name: str, today: date, bars: list, known: tuple[date, date]) ->
                 regime.volatility_state,
                 None,
             ),
+            "realized_vol_annual_pct": f(regime.realized_vol_annual_pct),
         }
     return {
         "name": name,
@@ -239,6 +255,88 @@ def anticipatory_cases() -> list[dict]:
     ]
 
 
+def anticipatory_exit_case(
+    name: str, structure_lo: float, path: list[tuple[float, float | None]]
+) -> dict:
+    params = AnticipatoryParams()
+    state = AnticipatoryState()
+    steps = []
+    for price, rvol in path:
+        before = state.below_streak
+        should_exit, state, reason = evaluate_anticipatory_exit(
+            state, price=price, structure_lo=structure_lo, raw_rvol=rvol, params=params,
+        )
+        steps.append({
+            "price": f(price),
+            "rvol": f(rvol),
+            "streak_before": before,
+            "streak_after": state.below_streak,
+            "should_exit": should_exit,
+            "reason": reason,
+        })
+    return {
+        "name": name,
+        "structure_lo": f(structure_lo),
+        "confirm_polls": params.confirm_polls,
+        "rvol_min": f(params.rvol_min),
+        "steps": steps,
+    }
+
+
+def anticipatory_exit_cases() -> list[dict]:
+    return [
+        # Three closes under the level on volume: the third exits.
+        anticipatory_exit_case("sustained_break_on_volume", 1450.0,
+                               [(1445.0, 2.0), (1440.0, 2.0), (1438.0, 2.0)]),
+        # The RVOL gate exactly at 1.5 passes; just under it holds while the streak grows.
+        anticipatory_exit_case("rvol_at_and_under_the_floor", 1450.0,
+                               [(1445.0, 1.0), (1440.0, 1.0), (1438.0, 1.4999), (1437.0, 1.5)]),
+        # An unknown RVOL never exits (the streak still counts).
+        anticipatory_exit_case("rvol_unknown_holds", 1450.0,
+                               [(1445.0, None), (1440.0, None), (1438.0, None), (1430.0, 3.0)]),
+        # A close back at the level resets the streak; the count starts again.
+        anticipatory_exit_case("defended_level_resets", 1450.0,
+                               [(1445.0, 2.0), (1440.0, 2.0), (1450.0, 2.0), (1449.0, 2.0),
+                                (1448.0, 2.0), (1447.0, 2.0)]),
+    ]
+
+
+def close_confirm_cases() -> dict:
+    params = CloseConfirmParams()
+    day = date(2026, 10, 6)
+    instants = []
+    for hms in ("15:19:59", "15:20:00", "15:25:00", "15:29:59", "15:30:00", "15:39:59", "09:00:00"):
+        hh, mm, ss = (int(part) for part in hms.split(":"))
+        now = datetime(day.year, day.month, day.day, hh, mm, ss, tzinfo=KST)
+        instants.append({"kst": hms, "due": close_confirm_window_due(now, params)})
+    support = []
+    for level, price in (
+        (1450.0, 1443.0),       # threshold 1442.75: above
+        (1450.0, 1442.0),       # under it
+        (10000.0, 9950.0),      # threshold exactly 9950: not lost
+        (10000.0, 9949.0),
+        (1450.0, 1450.0),
+        (1450.0, 1500.0),
+        (123.45, 122.82),       # threshold 122.83275: under
+        (123.45, 122.84),
+    ):
+        decision = decide_support_lost(
+            support_level=level, reference_price=price, buffer_pct=params.break_buffer_pct,
+        )
+        support.append({
+            "support": f(level),
+            "price": f(price),
+            "should_reap": decision.should_reap,
+            "detail": decision.detail,
+        })
+    return {
+        "window": params.window.strftime("%H:%M"),
+        "break_buffer_pct": f(params.break_buffer_pct),
+        "instants": instants,
+        "support_lost": support,
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--tree", required=True, help="the stockbot tree of revision 13dc15eb")
@@ -252,6 +350,8 @@ def main() -> int:
         "holidays": sorted(day.isoformat() for day in HOLIDAYS),
         "regime": regime_cases(),
         "anticipatory": anticipatory_cases(),
+        "anticipatory_exit": anticipatory_exit_cases(),
+        "close_confirm": close_confirm_cases(),
     }
     OUT.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True) + "\n"

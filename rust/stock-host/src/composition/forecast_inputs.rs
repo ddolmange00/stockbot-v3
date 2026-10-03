@@ -45,14 +45,20 @@
 //! built is no bias.
 
 use chrono::{Duration, NaiveDate};
-use stock_data::bar::Bar;
+use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
+use stock_data::indicators::wilder_rsi;
+use stock_data::quant::numeric::fsum;
+use stock_data::quant::risk_sizer::average_daily_turnover;
 use stock_data::regime::{
     Board, TrendState, VolatilityState, compute_trend_state, compute_volatility_state,
     effective_manage_regime,
 };
 use stock_data::sector_rs::normalize_rank_strength;
 use stock_domain::arrow_schema::Timeframe;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Price;
+use stock_domain::quality::Quality;
 use stock_position::policies::forecast::ForecastRegime;
 use stock_strategy::candidate_grade::SectorReading;
 
@@ -81,13 +87,59 @@ pub struct ForecastContext {
 }
 
 /// The index regime of one market at one instant: the trend label and the
-/// volatility label, each `None` when its kernel could not decide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// volatility label, each `None` when its kernel could not decide, and the
+/// index's realized volatility.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RegimeReading {
     /// `compute_trend_state` over the window.
     pub trend: Option<TrendState>,
     /// `compute_volatility_state(…, KOSPI)` over the window.
     pub volatility: Option<VolatilityState>,
+    /// [`realized_vol_annual_pct`] of the window's closes — the legacy
+    /// `KospiRegime.realized_vol_annual_pct`, which the entry handed the
+    /// `STRATEGY.md` §5-3 `vol_mult` as `kospi_realized_vol_pct`.
+    pub realized_vol_annual_pct: Option<f64>,
+}
+
+/// `compute_kospi_regime`'s window: the MA and the realized volatility read
+/// the last `20` returns of the last `21` closes.
+pub const REGIME_NUMBERS_WINDOW: usize = 20;
+
+/// Annualised realized volatility, percent, of the last
+/// [`REGIME_NUMBERS_WINDOW`] daily returns of `closes` (oldest first) —
+/// `compute_kospi_regime`'s P3 number, step for step: simple returns
+/// `cur / prev − 1` of the last `21` closes, their sample standard deviation
+/// (`math.fsum` mean, `math.fsum` of squared deviations over `n − 1`), times
+/// `√252 × 100`. `None` with fewer than `21` closes or fewer than two
+/// returns, as the legacy (`window + 1` closes, else no regime at all).
+pub fn realized_vol_annual_pct(closes: &[f64]) -> Option<f64> {
+    if closes.len() < REGIME_NUMBERS_WINDOW + 1 {
+        return None;
+    }
+    let tail = &closes[closes.len() - (REGIME_NUMBERS_WINDOW + 1)..];
+    if tail.iter().any(|close| !close.is_finite() || *close <= 0.0) {
+        return None;
+    }
+    let returns: Vec<f64> = tail
+        .windows(2)
+        .map(|pair| pair[1] / pair[0] - 1.0)
+        .collect();
+    if returns.len() < 2 {
+        return None;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let n = returns.len() as f64;
+    let mean = fsum(&returns) / n;
+    let squares: Vec<f64> = returns
+        .iter()
+        .map(|ret| {
+            let deviation = ret - mean;
+            deviation * deviation
+        })
+        .collect();
+    let variance = fsum(&squares) / (n - 1.0);
+    let vol = variance.sqrt() * 252.0_f64.sqrt() * 100.0;
+    vol.is_finite().then_some(vol)
 }
 
 impl RegimeReading {
@@ -137,7 +189,12 @@ pub fn regime_of(
         .ok()
         .flatten()
         .map(|(state, _)| state);
-    Some(RegimeReading { trend, volatility })
+    let closes: Vec<f64> = window.iter().map(|bar| to_f64(bar.close())).collect();
+    Some(RegimeReading {
+        trend,
+        volatility,
+        realized_vol_annual_pct: realized_vol_annual_pct(&closes),
+    })
 }
 
 /// `_is_stale`: open days strictly between `newest` and `today` beyond the
@@ -180,6 +237,90 @@ pub fn benchmark_regime(
         .map(|bar| (local_datetime(bar.bar.ts_ns(), tz).date_naive(), *bar.bar))
         .collect();
     regime_of(&dated, today, calendar)
+}
+
+/// Completed daily closes the indicator RSI reads: the legacy indicator feed
+/// asked KIS for the daily chart of the 80 calendar days before the trading
+/// date (`kis_indicator_feed._FETCH_CALENDAR_DAYS`) and dropped today's bar.
+pub const RSI_LOOKBACK_DAYS: i64 = 80;
+/// Wilder RSI period (`kis_indicator_feed` `rsi_period`).
+pub const RSI_PERIOD: usize = 14;
+/// A daily baseline whose newest completed bar is older than this many
+/// calendar days is stale and reads as no RSI
+/// (`kis_indicator_feed` `max_bar_staleness_days`).
+pub const RSI_MAX_STALENESS_DAYS: i64 = 6;
+
+/// Sessions the legacy participation ceiling averaged
+/// (`risk_sizer.average_daily_turnover`'s `window`).
+pub const ADV_WINDOW: usize = 20;
+
+/// The legacy indicator feed's daily baseline (`kis_indicator_feed._baseline`)
+/// of `instrument` at `now`: the completed daily bars of the
+/// [`RSI_LOOKBACK_DAYS`] calendar days before today (today's bar never),
+/// knowable at `now`, decidable (`HEALTHY`/`DEGRADED`) and on `price_scale`,
+/// oldest first; `None` when there is none or the newest is older than
+/// [`RSI_MAX_STALENESS_DAYS`] (the feed's stale baseline, which sizes nothing).
+pub fn indicator_baseline(
+    bars: &BarStore,
+    instrument: &str,
+    market: MarketId,
+    price_scale: u8,
+    now: i64,
+) -> Option<Vec<Bar>> {
+    let tz = market_tz(market);
+    let today = local_datetime(now, tz).date_naive();
+    let earliest = today - Duration::days(RSI_LOOKBACK_DAYS);
+    let daily: Vec<(NaiveDate, Bar)> = bars
+        .completed(instrument, Timeframe::D1)
+        .filter(|bar| {
+            bar.provenance.occurred_at_ns <= now
+                && bar.provenance.available_at_ns <= now
+                && matches!(bar.provenance.quality, Quality::Healthy | Quality::Degraded)
+                && bar.bar.price_scale() == price_scale
+        })
+        .map(|bar| (local_datetime(bar.bar.ts_ns(), tz).date_naive(), *bar.bar))
+        .filter(|(date, _)| *date < today && *date >= earliest)
+        .collect();
+    let (last, _) = daily.last()?;
+    if (today - *last).num_days() > RSI_MAX_STALENESS_DAYS {
+        return None;
+    }
+    Some(daily.into_iter().map(|(_, bar)| bar).collect())
+}
+
+/// The legacy indicator feed's daily RSI (`kis_indicator_feed.get_rsi`) of
+/// `instrument` at `now`: Wilder RSI(14) of the closes of its
+/// [`indicator_baseline`]; `None` without one or with fewer than 15 closes.
+/// One reading for the exit forecast's momentum axis and the `STRATEGY.md`
+/// §5-3 `overheat_mult` (the legacy entry's `rt.indicators.get_rsi(symbol)`).
+pub fn indicator_rsi(
+    bars: &BarStore,
+    instrument: &str,
+    market: MarketId,
+    price_scale: u8,
+    now: i64,
+) -> Option<f64> {
+    let baseline = indicator_baseline(bars, instrument, market, price_scale, now)?;
+    let closes: Vec<Price> = baseline.iter().map(Bar::close).collect();
+    wilder_rsi(&closes, RSI_PERIOD).ok().flatten()
+}
+
+/// The `STRATEGY.md` §6 참여율 denominator of `instrument` at `now`: the
+/// [`ADV_WINDOW`]-session average traded value of its [`indicator_baseline`]
+/// (`order_loop._avg_turnover_krw` = `average_daily_turnover(get_completed_bars
+/// (…))` — the reported traded value of a session where the bar carries one,
+/// `close × volume` otherwise), in the instrument's currency; `None` without
+/// a baseline or with fewer than [`ADV_WINDOW`] sessions in it (the legacy
+/// `NaN`: not clipped, stamped `adv_absent`).
+pub fn indicator_adv(
+    bars: &BarStore,
+    instrument: &str,
+    market: MarketId,
+    price_scale: u8,
+    now: i64,
+) -> Option<f64> {
+    let baseline = indicator_baseline(bars, instrument, market, price_scale, now)?;
+    average_daily_turnover(&baseline, ADV_WINDOW).value()
 }
 
 /// The forecast's sector strength of a §3-3 sector reading: the legacy

@@ -34,7 +34,10 @@
 //! lot's class is its last sell's. The `STRATEGY.md` §7-1 ⑤ adverse-filing
 //! exit (`ADVERSE_DISCLOSURE`, a protective `AUTO` exit of the runner) is its
 //! own class in the protective (`STOP`) family — not a price stop, so it stays
-//! out of the "손절 후 반등" follow-up.
+//! out of the "손절 후 반등" follow-up. The §7-1 조기청산 ① 선제손절
+//! (`ANTICIPATORY_STOP`), ③ 종가확정 이탈 (`CLOSE_CONFIRM_BREAK`) and a starter
+//! lot's invalidated scenario (`THESIS_INVALIDATED`, §5-2) are discretionary
+//! structure exits: the `SIGNAL` family beside `REVERSE_SIGNAL`, measured.
 //!
 //! # Path metrics (completed daily bars — `PATH_BASIS`)
 //!
@@ -283,6 +286,9 @@ pub enum ExitClass {
     AdverseDisclosure,
     Giveback,
     ReverseSignal,
+    AnticipatoryStop,
+    CloseConfirmBreak,
+    ThesisInvalidated,
     TakeProfit1,
     TakeProfit2,
     TimeStop,
@@ -293,7 +299,7 @@ pub enum ExitClass {
 
 impl ExitClass {
     /// Every class, in the order the model lists them.
-    pub const ALL: [ExitClass; 15] = [
+    pub const ALL: [ExitClass; 18] = [
         ExitClass::InitialStop,
         ExitClass::RaisedStop,
         ExitClass::BreakevenStop,
@@ -303,6 +309,9 @@ impl ExitClass {
         ExitClass::AdverseDisclosure,
         ExitClass::Giveback,
         ExitClass::ReverseSignal,
+        ExitClass::AnticipatoryStop,
+        ExitClass::CloseConfirmBreak,
+        ExitClass::ThesisInvalidated,
         ExitClass::TakeProfit1,
         ExitClass::TakeProfit2,
         ExitClass::TimeStop,
@@ -323,6 +332,9 @@ impl ExitClass {
             ExitClass::AdverseDisclosure => "ADVERSE_DISCLOSURE",
             ExitClass::Giveback => "GIVEBACK",
             ExitClass::ReverseSignal => "REVERSE_SIGNAL",
+            ExitClass::AnticipatoryStop => "ANTICIPATORY_STOP",
+            ExitClass::CloseConfirmBreak => "CLOSE_CONFIRM_BREAK",
+            ExitClass::ThesisInvalidated => "THESIS_INVALIDATED",
             ExitClass::TakeProfit1 => "TAKE_PROFIT_1",
             ExitClass::TakeProfit2 => "TAKE_PROFIT_2",
             ExitClass::TimeStop => "TIME_STOP",
@@ -343,7 +355,10 @@ impl ExitClass {
             | ExitClass::ProtectionFallback
             | ExitClass::AdverseDisclosure => "STOP",
             ExitClass::Giveback | ExitClass::TakeProfit1 | ExitClass::TakeProfit2 => "PROFIT",
-            ExitClass::ReverseSignal => "SIGNAL",
+            ExitClass::ReverseSignal
+            | ExitClass::AnticipatoryStop
+            | ExitClass::CloseConfirmBreak
+            | ExitClass::ThesisInvalidated => "SIGNAL",
             ExitClass::TimeStop | ExitClass::HoldingLimit => "TIME",
             ExitClass::Human => "HUMAN",
             ExitClass::Unknown => "UNKNOWN",
@@ -406,6 +421,9 @@ pub fn classify(
         Some("ADVERSE_DISCLOSURE") => ExitClass::AdverseDisclosure,
         Some("GIVEBACK") => ExitClass::Giveback,
         Some("REVERSE_SIGNAL") => ExitClass::ReverseSignal,
+        Some("ANTICIPATORY_STOP") => ExitClass::AnticipatoryStop,
+        Some("CLOSE_CONFIRM_BREAK") => ExitClass::CloseConfirmBreak,
+        Some("THESIS_INVALIDATED") => ExitClass::ThesisInvalidated,
         Some("TAKE_PROFIT_1") => ExitClass::TakeProfit1,
         Some("TAKE_PROFIT_2") => ExitClass::TakeProfit2,
         Some("TIME_STOP") => ExitClass::TimeStop,
@@ -1661,6 +1679,21 @@ mod tests {
         assert_eq!(adverse.family(), "STOP");
         assert!(adverse.eligible());
         assert!(!adverse.after_stop());
+        // §7-1 조기청산 ① · ③ and a starter's invalidated scenario: strategy
+        // exits on a structure signal, measured (`STRATEGY.md` §11 excludes
+        // none of them), followed by no price-stop path.
+        for (cause, class) in [
+            ("ANTICIPATORY_STOP", ExitClass::AnticipatoryStop),
+            ("CLOSE_CONFIRM_BREAK", ExitClass::CloseConfirmBreak),
+            ("THESIS_INVALIDATED", ExitClass::ThesisInvalidated),
+        ] {
+            let got = classify(Some(cause), &[], first, raised);
+            assert_eq!(got, class);
+            assert_eq!(got.code(), cause);
+            assert_eq!(got.family(), "SIGNAL");
+            assert!(got.eligible());
+            assert!(!got.after_stop() && !got.after_take() && !got.after_time());
+        }
         assert_eq!(classify(None, &[], first, first), ExitClass::Unknown);
         assert_eq!(
             classify(Some("NEW_RUNG"), &[], first, first),

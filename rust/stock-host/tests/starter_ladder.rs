@@ -56,8 +56,8 @@ use stock_host::composition::manage::{
     QuoteState, StarterPlan, VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
 use stock_host::composition::plan::{
-    InstrumentFacts, PlanAccount, PlanMarket, PlanPolicy, StarterBatch, StarterDraft, StarterInput,
-    plan_starters, starter_draft, starter_intent_id, starter_lot_id,
+    InstrumentFacts, PlanAccount, PlanMarket, PlanPolicy, SizingContext, StarterBatch,
+    StarterDraft, StarterInput, plan_starters, starter_draft, starter_intent_id, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{
@@ -245,6 +245,7 @@ fn facts(at: i64) -> InstrumentFacts {
         disclosure: DisclosureGate::Clear {
             source: "KR/2026-09-18/1/fixture".into(),
         },
+        sizing: SizingContext::default(),
     }
 }
 

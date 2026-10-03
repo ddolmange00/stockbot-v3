@@ -4451,3 +4451,378 @@ fn a_bear_market_takes_the_add_lean_away_and_a_bull_one_opens_no_gate() {
         )]
     );
 }
+
+// ── §7-1 조기청산 ① 선제손절 · ③ 종가확정 이탈 ─────────────────────────────────
+
+/// Reads a fixture float written as `repr` text.
+fn repr(value: &serde_json::Value) -> f64 {
+    value.as_str().expect("repr text").parse().expect("a float")
+}
+
+/// A whole-won price written as `repr` text (`"1445.0"`).
+fn whole_won(value: &serde_json::Value) -> i64 {
+    let parsed = repr(value);
+    #[allow(clippy::cast_possible_truncation)]
+    let raw = parsed as i64;
+    #[allow(clippy::cast_precision_loss)]
+    let back = raw as f64;
+    assert!((back - parsed).abs() < f64::EPSILON, "{parsed} is whole");
+    raw
+}
+
+/// A lot frozen at the 1,450 level whose first bar reached 1,560 (MFE 0.6R):
+/// ③.42 refuses a reverse signal at MFE ≥ 0.5R, the giveback arms at 1R and
+/// the break-even fallback at 0.75R, so below 1,450 the lattice is silent and
+/// what fires is ① alone.
+fn early_exit_lot(tag: &'static str) -> (Harness, Lot) {
+    let (mut h, lot) = filled(
+        &CANONICAL,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity(tag)
+        },
+    );
+    let first = h.bar_with(mild(0, 1, [1_500, 1_560, 1_495, 1_555]));
+    assert!(first.outputs.is_empty(), "{:?}", first.outputs);
+    assert_eq!(h.lot(&lot).memory().below_streak(), 0);
+    (h, lot)
+}
+
+/// One closed bar at `close` carrying `rvol` (none = no activity fact).
+fn under(day: u32, index: i64, close: i64, rvol: Option<f64>) -> BarSpec {
+    BarSpec {
+        activity: rvol.map(|rvol| Activity {
+            // The fixture's RVOLs are exact at four decimals.
+            #[allow(clippy::cast_possible_truncation)]
+            rvol_bp: (rvol * 10_000.0).round() as i64,
+            turnover: 1_450_000,
+            volume: 1_000,
+        }),
+        ..BarSpec::at(day, index, [close, close + 3, close - 3, close])
+    }
+}
+
+/// §7-1 ① 선제손절 against the Python (`fixtures/forecast_inputs/parity.json`
+/// `anticipatory_exit`, `evaluate_anticipatory_exit` at `13dc15eb` with the
+/// default `AnticipatoryParams` 3 · 1.5): three closes in a row under the
+/// level on an RVOL of at least 1.5 sell the whole lot at market,
+/// discretionary; an RVOL under 1.5 or unknown holds while the streak grows;
+/// a close back at the level resets it.
+#[test]
+fn the_anticipatory_stop_follows_the_python_close_by_close() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/forecast_inputs/parity.json"))
+            .expect("fixture");
+    let cases = fixture["anticipatory_exit"].as_array().expect("cases");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let name = case["name"].as_str().expect("name");
+        assert_eq!(case["confirm_polls"], 3, "{name}");
+        assert!(
+            (repr(&case["rvol_min"]) - 1.5).abs() < f64::EPSILON,
+            "{name}"
+        );
+        assert_eq!(whole_won(&case["structure_lo"]), 1_450, "{name}");
+        let (mut h, lot) = early_exit_lot("ANTICIPATORY");
+        let steps = case["steps"].as_array().expect("steps");
+        for (index, step) in steps.iter().enumerate() {
+            let close = whole_won(&step["price"]);
+            let rvol = step["rvol"].as_str().map(|_| repr(&step["rvol"]));
+            let bar = i64::try_from(index + 2).expect("index");
+            let batch = h.bar_with(under(0, bar, close, rvol));
+            assert_eq!(
+                u64::from(h.lot(&lot).memory().below_streak()),
+                step["streak_after"].as_u64().expect("after"),
+                "{name} step {index}"
+            );
+            if step["should_exit"].as_bool().expect("bool") {
+                let (cause, plan) = only_plan(&batch);
+                assert_eq!(cause, Cause::AnticipatoryStop, "{name} step {index}");
+                assert_eq!(sell(&plan), (Purpose::Exit, 100, None), "{name}");
+                assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+                assert_eq!(index + 1, steps.len(), "{name}: the exit is the last step");
+            } else {
+                assert!(
+                    plans(&batch).is_empty(),
+                    "{name} step {index} ({}): {:?}",
+                    step["reason"],
+                    batch.outputs
+                );
+            }
+        }
+        h.assert_tape();
+    }
+}
+
+/// ① is a discretionary exit: the gates of new risk (kill, A11, VI) never
+/// hold it; broker truth that is not fresh does, and the exit goes on the
+/// next close once it is — a held ① sends nothing and moves no stop.
+#[test]
+fn the_anticipatory_stop_ignores_the_entry_gates_and_waits_for_fresh_truth() {
+    let (mut h, lot) = early_exit_lot("ANT_GATES");
+    h.bar_with(under(0, 2, 1_445, Some(2.0)));
+    h.bar_with(under(0, 3, 1_440, Some(2.0)));
+    h.account().new_risk_block = Some("killed".to_owned());
+    h.account()
+        .add_blocks
+        .insert(INSTRUMENT.to_owned(), "DISCLOSURE_BLOCK".to_owned());
+    h.instrument(INSTRUMENT).vi = ViState::Active;
+    h.instrument(INSTRUMENT).truth_fresh = false;
+    let held_exit = h.bar_with(under(0, 4, 1_438, Some(2.0)));
+    assert!(plans(&held_exit).is_empty(), "{:?}", held_exit.outputs);
+    assert_eq!(
+        held(&held_exit),
+        vec![(
+            lot.position_id.clone(),
+            Cause::AnticipatoryStop,
+            HoldReason::TruthNotFresh
+        )]
+    );
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
+    h.instrument(INSTRUMENT).truth_fresh = true;
+    let exit = h.bar_with(under(0, 5, 1_437, Some(2.0)));
+    let (cause, plan) = only_plan(&exit);
+    assert_eq!(cause, Cause::AnticipatoryStop);
+    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+    assert_eq!(
+        intent_of(&plan),
+        format!(
+            "pm:{}:ANTICIPATORY_STOP:{}",
+            lot.lot_id,
+            h.at(0, "09:00:00") + 6 * BAR + NS
+        )
+    );
+}
+
+/// A lot without a frozen structural level has no ① (the legacy's
+/// `no_structure_level`), and the stop still protects it.
+#[test]
+fn no_frozen_level_no_anticipatory_stop() {
+    let (mut h, lot) = filled(&CANONICAL, Open::parity("NO_LEVEL"));
+    h.bar_with(mild(0, 1, [1_500, 1_560, 1_495, 1_555]));
+    for bar in 2..6 {
+        let batch = h.bar_with(under(0, bar, 1_430, Some(3.0)));
+        assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+    }
+    assert_eq!(h.lot(&lot).memory().below_streak(), 0);
+}
+
+impl Harness {
+    /// `on_close_confirm` with a print of `last` that traded at `traded`.
+    fn close_confirm(&mut self, at: i64, last: i64, traded: i64) -> ManageBatch {
+        let fact = fact(
+            "KIS_WS",
+            "kr-s1",
+            INSTRUMENT,
+            (traded, traded),
+            BTreeMap::from([("close".to_owned(), price(last))]),
+            self.mark_quality,
+        );
+        self.delivery += 1;
+        self.refresh(at);
+        let batch = self
+            .manage
+            .on_close_confirm(
+                &Mark {
+                    fact: &fact,
+                    price: price(last),
+                    session: self.calendar.session_state(at).ok(),
+                    delivery_seq: self.delivery,
+                },
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
+            .expect("on_close_confirm");
+        self.absorb(&batch);
+        batch
+    }
+}
+
+/// §7-1 ③ 종가확정 이탈 against the Python (`parity.json` `close_confirm`,
+/// `close_confirm_window_due` + `decide_support_lost(…, 0.5)` at `13dc15eb`):
+/// at 1,450 the threshold is 1,442.75 — a last print of 1,442 in the closing
+/// auction sells the whole lot at market, discretionary, and 1,443 does not.
+/// The window is the closing call auction while orders match: 15:20 opens
+/// it, 15:19:59 is before it; the legacy kept judging after 15:30 on a
+/// counterfactual fill no order could have, which the runner cannot send.
+#[test]
+fn the_close_confirm_break_follows_the_python_in_the_closing_auction() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/forecast_inputs/parity.json"))
+            .expect("fixture");
+    let close = &fixture["close_confirm"];
+    assert_eq!(close["window"], "15:20");
+    assert!((repr(&close["break_buffer_pct"]) - 0.5).abs() < f64::EPSILON);
+    // The judgement at the level the lot froze.
+    let mut judged = 0;
+    for row in close["support_lost"].as_array().expect("rows") {
+        if (repr(&row["support"]) - 1_450.0).abs() > f64::EPSILON {
+            continue;
+        }
+        judged += 1;
+        let last = whole_won(&row["price"]);
+        let (mut h, lot) = filled(
+            &CANONICAL,
+            Open {
+                structure_lo: Some(1_450),
+                ..Open::parity("CLOSE")
+            },
+        );
+        let at = h.at(0, "15:25:00");
+        let traded = h.at(0, "15:19:59");
+        let batch = h.close_confirm(at, last, traded);
+        if row["should_reap"].as_bool().expect("bool") {
+            let (cause, plan) = only_plan(&batch);
+            assert_eq!(cause, Cause::CloseConfirmBreak, "{last}");
+            assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+            assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+            h.assert_tape();
+        } else {
+            assert!(batch.outputs.is_empty(), "{last}: {:?}", batch.outputs);
+        }
+    }
+    assert_eq!(judged, 4);
+    // The window, on a print that is under the threshold.
+    for instant in close["instants"].as_array().expect("instants") {
+        let hms = instant["kst"].as_str().expect("time");
+        let python = instant["due"].as_bool().expect("due");
+        let (mut h, _lot) = filled(
+            &CANONICAL,
+            Open {
+                structure_lo: Some(1_450),
+                ..Open::parity("WINDOW")
+            },
+        );
+        let at = h.at(0, hms);
+        let traded = at.min(h.at(0, "15:19:59"));
+        let batch = h.close_confirm(at, 1_442, traded);
+        let fired = !plans(&batch).is_empty();
+        let matching = hms < "15:30:00";
+        assert_eq!(fired, python && matching, "{hms}");
+    }
+}
+
+/// ③ reads only today's print: yesterday's last trade is not this close.
+/// A held ③ (no fresh truth) is judged again on the next tick of the window,
+/// and the gates of new risk never hold it.
+#[test]
+fn the_close_confirm_break_reads_today_and_retries_while_held() {
+    let (mut h, lot) = filled(
+        &CANONICAL,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity("CLOSE_DAY")
+        },
+    );
+    let yesterday = h.at(0, "15:19:59");
+    let stale = h.close_confirm(h.at(1, "15:25:00"), 1_442, yesterday);
+    assert!(stale.outputs.is_empty(), "{:?}", stale.outputs);
+
+    h.account().new_risk_block = Some("killed".to_owned());
+    h.instrument(INSTRUMENT).vi = ViState::Active;
+    h.instrument(INSTRUMENT).truth_fresh = false;
+    let traded = h.at(1, "15:19:58");
+    let held_exit = h.close_confirm(h.at(1, "15:21:00"), 1_442, traded);
+    assert_eq!(
+        held(&held_exit),
+        vec![(
+            lot.position_id.clone(),
+            Cause::CloseConfirmBreak,
+            HoldReason::TruthNotFresh
+        )]
+    );
+    h.instrument(INSTRUMENT).truth_fresh = true;
+    let exit = h.close_confirm(h.at(1, "15:21:01"), 1_442, traded);
+    let (cause, plan) = only_plan(&exit);
+    assert_eq!(cause, Cause::CloseConfirmBreak);
+    assert_eq!(sell(&plan), (Purpose::Exit, 100, None));
+    // Leaving: the next tick decides nothing more.
+    let again = h.close_confirm(h.at(1, "15:21:02"), 1_442, traded);
+    assert!(again.outputs.is_empty(), "{:?}", again.outputs);
+}
+
+/// A lot whose entry has not filled yet withdraws its working entry when its
+/// frozen level breaks at the close (the legacy reaped such a pending order);
+/// nothing is sold.
+#[test]
+fn a_close_confirm_break_withdraws_an_unfilled_entry() {
+    let mut h = Harness::new(&CANONICAL);
+    let lot = h.open(
+        &CANONICAL,
+        Open {
+            structure_lo: Some(1_450),
+            ..Open::parity("CLOSE_PENDING")
+        },
+    );
+    let submitted = h.at(0, "09:00:02");
+    h.submit(&lot.entry, submitted);
+    let traded = h.at(0, "15:19:59");
+    let batch = h.close_confirm(h.at(0, "15:22:00"), 1_440, traded);
+    assert!(plans(&batch).is_empty(), "{:?}", batch.outputs);
+    assert_eq!(
+        cancels(&batch),
+        vec![(lot.entry.clone(), CancelReason::ExitWithdrawsBuy)]
+    );
+}
+
+/// `STRATEGY.md` §6 참여율's denominator (`forecast_inputs::indicator_adv`,
+/// what the runner hands the planner and a ⑥.5 add): the legacy
+/// `average_daily_turnover` over the last 20 sessions of the indicator
+/// baseline — here `close × volume` (no reported traded value), closes
+/// 1,300…1,490 × 1,000 shares, mean 1,395,000. A baseline whose newest bar
+/// is more than six days old sizes nothing (the legacy stale baseline), and
+/// fewer than 20 sessions is no average.
+#[test]
+fn the_participation_denominator_is_the_legacy_twenty_session_average() {
+    use stock_host::composition::forecast_inputs::{indicator_adv, indicator_rsi};
+    let mut h = Harness::new(&CANONICAL);
+    h.bars = BarStore::from_capabilities(&capability::builtin())
+        .with_calendar(std::sync::Arc::new(history_calendar()))
+        .expect("calendar");
+    rising_history(&mut h, INSTRUMENT);
+    let now = h.at(0, "09:30:00");
+    assert_eq!(
+        indicator_adv(&h.bars, INSTRUMENT, MarketId::Kr, 0, now),
+        Some(1_395_000.0)
+    );
+    assert!(indicator_rsi(&h.bars, INSTRUMENT, MarketId::Kr, 0, now).is_some());
+    let later = kst(day0() + chrono::Duration::days(10), "09:30:00");
+    assert_eq!(
+        indicator_adv(&h.bars, INSTRUMENT, MarketId::Kr, 0, later),
+        None
+    );
+    assert_eq!(
+        indicator_adv(&h.bars, INSTRUMENT, MarketId::Kr, 2, now),
+        None,
+        "another price grid"
+    );
+    assert_eq!(
+        indicator_adv(&h.bars, OTHER, MarketId::Kr, 0, now),
+        None,
+        "no history"
+    );
+}
+
+/// ③ survives a restart: the restored runtime takes the same exit, under the
+/// same intent id.
+#[test]
+fn a_restored_runtime_takes_the_same_close_confirm_exit() {
+    let decide = |restart: bool| {
+        let (mut h, _lot) = filled(
+            &CANONICAL,
+            Open {
+                structure_lo: Some(1_450),
+                ..Open::parity("CLOSE_RESTART")
+            },
+        );
+        if restart {
+            h.restart();
+        }
+        let (at, traded) = (h.at(0, "15:20:00"), h.at(0, "15:19:59"));
+        let batch = h.close_confirm(at, 1_442, traded);
+        intent_of(&only_plan(&batch).1)
+    };
+    assert_eq!(decide(false), decide(true));
+}

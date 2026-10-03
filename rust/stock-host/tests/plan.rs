@@ -17,6 +17,7 @@ use std::sync::LazyLock;
 use chrono::{FixedOffset, TimeZone};
 use stock_data::calendar::{SessionState, local_minute, market_tz, session_state_at};
 use stock_data::cost::{KrCostModel, UsCostModel};
+use stock_data::regime::TrendState;
 use stock_domain::candidate::{CandidateId, CandidateState};
 use stock_domain::capital::CapitalPolicy;
 use stock_domain::discovery::DiscoveryAxis;
@@ -35,8 +36,8 @@ use stock_execution::{AccountKey, FeeSchedule, PreflightQuote, TimeInForce};
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::plan::{
     CandidateDirective, InstrumentFacts, MAX_STOP_WIDTH_BP, PlanAccount, PlanBatch, PlanError,
-    PlanInput, PlanMarket, PlanPolicy, SkippedDraft, UNCLASSIFIED_SECTOR, entry_intent_id,
-    entry_lot_id, plan,
+    PlanInput, PlanMarket, PlanPolicy, SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR,
+    entry_intent_id, entry_lot_id, plan,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::vi::{ViState, ViUnknown};
@@ -396,6 +397,7 @@ fn facts(at: i64) -> InstrumentFacts {
         disclosure: DisclosureGate::Clear {
             source: "KR/2026-09-18/1/fixture".into(),
         },
+        sizing: SizingContext::default(),
     }
 }
 
@@ -688,6 +690,90 @@ fn one_trigger_is_sized_by_hand_and_ordered() {
     let order = numbers(order);
     assert_eq!(order["qty"], (31, 0));
     assert_eq!(order["fee_budget"], (78, 0));
+}
+
+/// `STRATEGY.md` §5-3: the legacy chain's `vol`, `regime` and `overheat`
+/// axes over the instant's [`SizingContext`], times the exact `rr` axis, by
+/// hand on the base geometry (`rr` 0.5, risk 800, 1R 50 000):
+///
+/// ```text
+/// vol 16 %            clamp(12 / 16, 0.5, 1.5)          = 0.75
+/// sideways, F02       breakout sideways                 = 0.8
+/// RSI 77.5            1 − (77.5 − 70) / 15 × (1 − 0.6)  = 0.8
+/// vol × regime        0.6        × rr 0.5 = 0.3   qty = floor(500 000 × 0.3 / 800) = 187 / 10 = 18
+/// vol × regime × rsi  0.48       × rr 0.5 = 0.24 → clamp 0.25   qty = floor(15.625) = 15
+/// bear, F04 (other)   0.8, bull 1.0
+/// ```
+///
+/// Each known axis is stamped on the capital link; an unknown one is not.
+#[test]
+fn the_vol_regime_and_overheat_axes_size_by_hand() {
+    let at = at_default();
+    let sized = |sizing: SizingContext, family: Family| {
+        let mut case = Case::new(at);
+        case.add("KRX:005930", "AXES", BASE_GEOMETRY);
+        let facts = case.facts("KRX:005930");
+        facts.sizing = sizing;
+        facts.family = Some(family);
+        let batch = case.ok();
+        let capital = numbers(capital_links(&batch)[0]);
+        (batch.plans[0].intents[0].qty().raw(), capital)
+    };
+    let vol = Some(Statistic(16.0));
+    let (qty, capital) = sized(
+        SizingContext {
+            regime: Some(TrendState::Sideways),
+            realized_vol_annual_pct: vol,
+            rsi_14: None,
+        },
+        Family::F02BreakoutContinuation,
+    );
+    assert_eq!(qty, 18);
+    assert_eq!(capital["vol_mult"], (750_000, 6));
+    assert_eq!(capital["regime_mult"], (800_000, 6));
+    assert!(!capital.contains_key("overheat_mult"));
+    assert_eq!(capital["final_mult"], (300_000, 6));
+
+    let (qty, capital) = sized(
+        SizingContext {
+            regime: Some(TrendState::Sideways),
+            realized_vol_annual_pct: vol,
+            rsi_14: Some(Statistic(77.5)),
+        },
+        Family::F02BreakoutContinuation,
+    );
+    assert_eq!(qty, 15);
+    assert_eq!(capital["overheat_mult"], (800_000, 6));
+    assert_eq!(capital["final_mult"], (250_000, 6), "clamped at 0.25");
+
+    // `regime_mult` by archetype: a pullback Family in a bear market 0.8, a
+    // bull market none; the pullback chase cap (100 bp) moves the limit, so
+    // only the stamped axis is read here.
+    let (_, capital) = sized(
+        SizingContext {
+            regime: Some(TrendState::Bear),
+            ..SizingContext::default()
+        },
+        Family::F04PullbackContinuation,
+    );
+    assert_eq!(capital["regime_mult"], (800_000, 6));
+    let (_, capital) = sized(
+        SizingContext {
+            regime: Some(TrendState::Bull),
+            ..SizingContext::default()
+        },
+        Family::F02BreakoutContinuation,
+    );
+    assert_eq!(capital["regime_mult"], (1_000_000, 6));
+    assert!(!capital.contains_key("vol_mult"));
+
+    // Nothing known: the base plan, nothing stamped.
+    let (qty, capital) = sized(SizingContext::default(), Family::F02BreakoutContinuation);
+    assert_eq!(qty, 31);
+    assert_eq!(capital["final_mult"], (500_000, 6));
+    for axis in ["vol_mult", "regime_mult", "overheat_mult"] {
+        assert!(!capital.contains_key(axis), "{axis}");
+    }
 }
 
 /// The chase cap follows the Family: breakout 300 bp, recovery 150 bp,
