@@ -136,3 +136,135 @@ pub fn sources(rows: &[ScanRow<'_>]) -> Vec<String> {
     let set: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.source_id).collect();
     set.into_iter().map(str::to_string).collect()
 }
+
+/// One session's state for the daily ingest (`scripts/ops/ingest_daily.py` `day_states`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DayState {
+    /// Stock bars are in the lake that session: a stock row, or a stock-source `coverage:` marker
+    /// (the benchmark's row and marker do not count — a day holding only the benchmark must not skip
+    /// the stock ingest).
+    pub present: bool,
+    /// Instruments to fetch again, sorted: `MISSING` markers without a row, plus — with an explicit
+    /// universe and a present day — members with neither a row nor a `NO_TRADE` marker.
+    pub missing: Vec<String>,
+    /// The benchmark's bar is there.
+    pub bench_present: bool,
+}
+
+/// `day_states` over one partition: `days` = `(date_iso, the session's regular open)`; `expected` =
+/// the explicit universe (US); `bench` = `(instrument_id, (source_id, scope))` of the benchmark.
+pub fn day_states(
+    rows: &[ScanRow<'_>],
+    coverage: &super::markers::BarCoverage,
+    days: &[(String, i64)],
+    expected: Option<&[String]>,
+    bench: Option<(&str, (&str, &str))>,
+) -> Vec<DayState> {
+    let mut traded_by_ts: HashMap<i64, HashSet<&str>> = HashMap::new();
+    for row in rows {
+        traded_by_ts
+            .entry(row.ts_ns)
+            .or_default()
+            .insert(row.instrument_id);
+    }
+    days.iter()
+        .map(|(date_iso, day_ts)| {
+            let mut traded: HashSet<&str> = traded_by_ts.get(day_ts).cloned().unwrap_or_default();
+            let bench_present = bench.is_some_and(|(id, _)| traded.contains(id));
+            if let Some((id, _)) = bench {
+                traded.remove(id);
+            }
+            let stock_cover = coverage
+                .coverage
+                .iter()
+                .filter(|((tf, day), _)| tf == "D1" && day == date_iso)
+                .flat_map(|(_, sources)| sources.iter())
+                .any(|(source, scope)| {
+                    bench.is_none_or(|(_, (bs, bscope))| !(source == bs && scope == bscope))
+                });
+            let present = !traded.is_empty() || stock_cover;
+            let statuses = coverage
+                .statuses
+                .iter()
+                .filter(|((tf, day, _), _)| tf == "D1" && day == date_iso);
+            let mut missing: Vec<String> = statuses
+                .clone()
+                .filter(|((_, _, instrument), status)| {
+                    status == super::markers::BAR_STATUS_MISSING
+                        && !traded.contains(instrument.as_str())
+                })
+                .map(|((_, _, instrument), _)| instrument.clone())
+                .collect();
+            if let (Some(universe), true) = (expected, present) {
+                let no_trade: HashSet<&str> = statuses
+                    .filter(|(_, status)| status == super::markers::BAR_STATUS_NO_TRADE)
+                    .map(|((_, _, instrument), _)| instrument.as_str())
+                    .collect();
+                missing.extend(
+                    universe
+                        .iter()
+                        .filter(|m| !traded.contains(m.as_str()) && !no_trade.contains(m.as_str()))
+                        .cloned(),
+                );
+            }
+            missing.sort();
+            missing.dedup();
+            DayState {
+                present,
+                missing,
+                bench_present,
+            }
+        })
+        .collect()
+}
+
+/// A committed bar's close as `backfill_krx_board.py` reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldBar {
+    /// `close` ticks.
+    pub close: i64,
+    /// `price_scale`.
+    pub price_scale: i64,
+    /// The chosen `revision`.
+    pub revision: i64,
+}
+
+/// One row as [`held_bars`] reads it.
+#[derive(Clone, Copy, Debug)]
+pub struct HeldRow<'a> {
+    /// `instrument_id`.
+    pub instrument_id: &'a str,
+    /// `ts_ns`.
+    pub ts_ns: i64,
+    /// `close`.
+    pub close: i64,
+    /// `price_scale`.
+    pub price_scale: i64,
+    /// `revision`.
+    pub revision: i64,
+}
+
+/// `held_bars`: `ts_ns` → instrument → its highest revision (the first read of equal revisions).
+pub fn held_bars(
+    rows: &[HeldRow<'_>],
+) -> std::collections::BTreeMap<i64, std::collections::BTreeMap<String, HeldBar>> {
+    let mut out: std::collections::BTreeMap<i64, std::collections::BTreeMap<String, HeldBar>> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        let slot = out.entry(row.ts_ns).or_default();
+        if slot
+            .get(row.instrument_id)
+            .is_none_or(|held| row.revision > held.revision)
+        {
+            slot.insert(
+                row.instrument_id.to_string(),
+                HeldBar {
+                    close: row.close,
+                    price_scale: row.price_scale,
+                    revision: row.revision,
+                },
+            );
+        }
+    }
+    out
+}

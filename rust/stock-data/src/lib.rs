@@ -40,6 +40,7 @@ pub mod quant;
 pub mod regime;
 pub mod relative_strength;
 pub mod resample;
+pub mod rows_merge;
 pub mod screen;
 pub mod sector_rs;
 pub mod structure;

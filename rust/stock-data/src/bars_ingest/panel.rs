@@ -147,7 +147,10 @@ impl DailyPanelBuilder {
     /// # Errors
     ///
     /// A malformed marker, or a marker date that is not a date.
-    pub fn add_lineage<S: AsRef<str>>(&mut self, source_revisions: &[S]) -> Result<(), IngestError> {
+    pub fn add_lineage<S: AsRef<str>>(
+        &mut self,
+        source_revisions: &[S],
+    ) -> Result<(), IngestError> {
         let coverage = bar_coverage_of(source_revisions)?;
         for ((timeframe, day_iso), _sources) in &coverage.coverage {
             if timeframe != "D1" {

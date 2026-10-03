@@ -62,9 +62,75 @@ pub fn str_list_repr<S: AsRef<str>>(items: &[S]) -> String {
     format!("[{}]", inner.join(", "))
 }
 
+/// `repr(float)` — CPython's shortest round-trip text (`float_repr_style == 'short'`): fixed
+/// notation while the decimal point position is in `(-4, 16]`, scientific (`1e+16`, `1.5e-05`)
+/// outside it, `.0` added to an integral fixed value, `nan` / `inf` / `-inf`.
+pub fn float_repr(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf" } else { "-inf" }.to_string();
+    }
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    // Rust's `{:e}` is the shortest round-trip digit string too; only the layout differs.
+    let sci = format!("{:e}", value.abs());
+    let (mantissa, exponent) = sci.split_once('e').unwrap_or((sci.as_str(), "0"));
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let decpt = exponent + 1;
+    let body = if decpt <= -4 || decpt > 16 {
+        let (first, rest) = digits.split_at(1);
+        let fraction = if rest.is_empty() {
+            String::new()
+        } else {
+            format!(".{rest}")
+        };
+        let e = decpt - 1;
+        let e_sign = if e < 0 { '-' } else { '+' };
+        format!("{first}{fraction}e{e_sign}{:02}", e.abs())
+    } else if decpt <= 0 {
+        format!("0.{}{digits}", "0".repeat(decpt.unsigned_abs() as usize))
+    } else if decpt as usize >= digits.len() {
+        format!("{digits}{}.0", "0".repeat(decpt as usize - digits.len()))
+    } else {
+        let (int_part, frac_part) = digits.split_at(decpt as usize);
+        format!("{int_part}.{frac_part}")
+    };
+    format!("{sign}{body}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float_repr_is_cpythons() {
+        for (value, text) in [
+            (0.1, "0.1"),
+            (1e16, "1e+16"),
+            (1e15, "1000000000000000.0"),
+            (1.5e-5, "1.5e-05"),
+            (0.0001, "0.0001"),
+            (-0.0, "-0.0"),
+            (0.0, "0.0"),
+            (3.0, "3.0"),
+            (1.5e300, "1.5e+300"),
+            (123456789.123, "123456789.123"),
+            (12345.678901234567, "12345.678901234567"),
+            (2.5e-7, "2.5e-07"),
+            (1e22, "1e+22"),
+            (-12.5, "-12.5"),
+            (f64::NAN, "nan"),
+            (f64::INFINITY, "inf"),
+            (f64::NEG_INFINITY, "-inf"),
+            (5e-324, "5e-324"),
+            (1.7976931348623157e308, "1.7976931348623157e+308"),
+            (100.0, "100.0"),
+        ] {
+            assert_eq!(float_repr(value), text, "{value:?}");
+        }
+    }
 
     #[test]
     fn quotes_and_escapes_like_cpython() {

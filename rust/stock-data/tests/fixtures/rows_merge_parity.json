@@ -1,0 +1,2584 @@
+{
+ "events": [
+  {
+   "added": [
+    "dart_ds005:R2:SPLIT:0"
+   ],
+   "existing": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-02",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":1}",
+     "payload_sha256": "be74b71ee6439de6b7f144f8d37f29b568fa626800d58d6ec74e91a207ce975e",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    }
+   ],
+   "held": [],
+   "incoming": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-02",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 9,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":1}",
+     "payload_sha256": "be74b71ee6439de6b7f144f8d37f29b568fa626800d58d6ec74e91a207ce975e",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 1790000000000000000,
+     "available_date": null,
+     "event_id": "dart_ds005:R2:SPLIT:0",
+     "event_kind": "SPLIT",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": 1790000000000000000,
+     "payload_json": "{\"x\":\"가\"}",
+     "payload_sha256": "9a83216fbfedcf6d0394a74f6e096009bf46de52b097c01477b26faf851cea89",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R2",
+     "source_event_kind": "SPLIT-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    }
+   ],
+   "name": "new_and_reobserved",
+   "policy": "none",
+   "reobserved": 1,
+   "revised": [],
+   "snapshot": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 1790000000000000000,
+     "available_date": null,
+     "event_id": "dart_ds005:R2:SPLIT:0",
+     "event_kind": "SPLIT",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": 1790000000000000000,
+     "payload_json": "{\"x\":\"가\"}",
+     "payload_sha256": "9a83216fbfedcf6d0394a74f6e096009bf46de52b097c01477b26faf851cea89",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R2",
+     "source_event_kind": "SPLIT-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-02",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":1}",
+     "payload_sha256": "be74b71ee6439de6b7f144f8d37f29b568fa626800d58d6ec74e91a207ce975e",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    }
+   ]
+  },
+  {
+   "added": [
+    "kis_ksd:S1:DIVIDEND:2"
+   ],
+   "existing": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-03",
+     "event_id": "kis_ksd:S1:DIVIDEND:1",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":120}",
+     "payload_sha256": "bd95121de74917e92002e2edfd1925dde3b205b2c7c6f938f8821f8d3871dc34",
+     "quality": "HEALTHY",
+     "revision": 1,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": "kis_ksd:S1:DIVIDEND:0"
+    }
+   ],
+   "held": [],
+   "incoming": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-04",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":130}",
+     "payload_sha256": "b68bb28f1d70ad411383a2cc706b39794d2d11e0cbd0ba9a646f8b7ab305f416",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    }
+   ],
+   "name": "revision_from_latest",
+   "policy": "none",
+   "reobserved": 0,
+   "revised": [
+    "kis_ksd:S1:DIVIDEND:2"
+   ],
+   "snapshot": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-03",
+     "event_id": "kis_ksd:S1:DIVIDEND:1",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":120}",
+     "payload_sha256": "bd95121de74917e92002e2edfd1925dde3b205b2c7c6f938f8821f8d3871dc34",
+     "quality": "HEALTHY",
+     "revision": 1,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": "kis_ksd:S1:DIVIDEND:0"
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-04",
+     "event_id": "kis_ksd:S1:DIVIDEND:2",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":130}",
+     "payload_sha256": "b68bb28f1d70ad411383a2cc706b39794d2d11e0cbd0ba9a646f8b7ab305f416",
+     "quality": "HEALTHY",
+     "revision": 2,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": "kis_ksd:S1:DIVIDEND:1"
+    }
+   ]
+  },
+  {
+   "added": [
+    "kis_ksd:S1:DIVIDEND:1",
+    "kis_ksd:S1:DIVIDEND:2"
+   ],
+   "existing": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    }
+   ],
+   "held": [],
+   "incoming": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-05",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":1}",
+     "payload_sha256": "e9f0226231e8c299ddd7cdadbdbb598802820f35d4f79e1cf4ca8534e4a1287f",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-06",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":2}",
+     "payload_sha256": "52c60e5b7dccf7d1fef818a030c655c9f9e5ddb30dc78918df92194fbf0dc17d",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-06",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":2}",
+     "payload_sha256": "52c60e5b7dccf7d1fef818a030c655c9f9e5ddb30dc78918df92194fbf0dc17d",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    }
+   ],
+   "name": "revision_twice_in_one_batch",
+   "policy": "none",
+   "reobserved": 1,
+   "revised": [
+    "kis_ksd:S1:DIVIDEND:1",
+    "kis_ksd:S1:DIVIDEND:2"
+   ],
+   "snapshot": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-05",
+     "event_id": "kis_ksd:S1:DIVIDEND:1",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":1}",
+     "payload_sha256": "e9f0226231e8c299ddd7cdadbdbb598802820f35d4f79e1cf4ca8534e4a1287f",
+     "quality": "HEALTHY",
+     "revision": 1,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": "kis_ksd:S1:DIVIDEND:0"
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-06",
+     "event_id": "kis_ksd:S1:DIVIDEND:2",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":2}",
+     "payload_sha256": "52c60e5b7dccf7d1fef818a030c655c9f9e5ddb30dc78918df92194fbf0dc17d",
+     "quality": "HEALTHY",
+     "revision": 2,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": "kis_ksd:S1:DIVIDEND:1"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "existing": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-02",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":1}",
+     "payload_sha256": "be74b71ee6439de6b7f144f8d37f29b568fa626800d58d6ec74e91a207ce975e",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    }
+   ],
+   "held": [
+    "dart_ds005:R1:RIGHTS:0: 새 응답이 덜 온전하다 — 커밋된 판본 유지"
+   ],
+   "incoming": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-03",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"MISSING\",\"n\":1}",
+     "payload_sha256": "0d93962366902162f92b9e33f5a8027fb6bc3442284328f14afc3d552b153e3c",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    }
+   ],
+   "name": "dart_hold_on_regression",
+   "policy": "dart",
+   "reobserved": 0,
+   "revised": [],
+   "snapshot": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-02",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":1}",
+     "payload_sha256": "be74b71ee6439de6b7f144f8d37f29b568fa626800d58d6ec74e91a207ce975e",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    }
+   ]
+  },
+  {
+   "added": [
+    "dart_ds005:R1:RIGHTS:1"
+   ],
+   "existing": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-02",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":1}",
+     "payload_sha256": "be74b71ee6439de6b7f144f8d37f29b568fa626800d58d6ec74e91a207ce975e",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    }
+   ],
+   "held": [],
+   "incoming": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-03",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":2}",
+     "payload_sha256": "9753e36f11ea2f2eaa7eb97c1c833957a1d094603c570e4b9880085ca48c501c",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    }
+   ],
+   "name": "dart_correction_when_both_present",
+   "policy": "dart",
+   "reobserved": 0,
+   "revised": [
+    "dart_ds005:R1:RIGHTS:1"
+   ],
+   "snapshot": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-02",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":1}",
+     "payload_sha256": "be74b71ee6439de6b7f144f8d37f29b568fa626800d58d6ec74e91a207ce975e",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-03",
+     "event_id": "dart_ds005:R1:RIGHTS:1",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":2}",
+     "payload_sha256": "9753e36f11ea2f2eaa7eb97c1c833957a1d094603c570e4b9880085ca48c501c",
+     "quality": "HEALTHY",
+     "revision": 1,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": "dart_ds005:R1:RIGHTS:0"
+    }
+   ]
+  },
+  {
+   "added": [
+    "dart_ds005:R1:RIGHTS:1"
+   ],
+   "existing": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-02",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":1}",
+     "payload_sha256": "be74b71ee6439de6b7f144f8d37f29b568fa626800d58d6ec74e91a207ce975e",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    }
+   ],
+   "held": [],
+   "incoming": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-03",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"MISSING\",\"n\":1}",
+     "payload_sha256": "0d93962366902162f92b9e33f5a8027fb6bc3442284328f14afc3d552b153e3c",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    }
+   ],
+   "name": "no_policy_takes_the_regression",
+   "policy": "none",
+   "reobserved": 0,
+   "revised": [
+    "dart_ds005:R1:RIGHTS:1"
+   ],
+   "snapshot": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-02",
+     "event_id": "dart_ds005:R1:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"PRESENT\",\"n\":1}",
+     "payload_sha256": "be74b71ee6439de6b7f144f8d37f29b568fa626800d58d6ec74e91a207ce975e",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-03",
+     "event_id": "dart_ds005:R1:RIGHTS:1",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"detail_status\":\"MISSING\",\"n\":1}",
+     "payload_sha256": "0d93962366902162f92b9e33f5a8027fb6bc3442284328f14afc3d552b153e3c",
+     "quality": "HEALTHY",
+     "revision": 1,
+     "source_event_id": "R1",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": "dart_ds005:R1:RIGHTS:0"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "existing": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    }
+   ],
+   "held": [],
+   "incoming": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    }
+   ],
+   "name": "duplicate_latest_first_wins",
+   "policy": "none",
+   "reobserved": 1,
+   "revised": [],
+   "snapshot": [
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    }
+   ]
+  },
+  {
+   "added": [
+    "dart_ds005:Z9:RIGHTS:0",
+    "dart_ds005:A0:RIGHTS:0"
+   ],
+   "existing": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 1790000000000000000,
+     "available_date": null,
+     "event_id": "dart_ds005:R2:SPLIT:0",
+     "event_kind": "SPLIT",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": 1790000000000000000,
+     "payload_json": "{\"x\":\"가\"}",
+     "payload_sha256": "9a83216fbfedcf6d0394a74f6e096009bf46de52b097c01477b26faf851cea89",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R2",
+     "source_event_kind": "SPLIT-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    }
+   ],
+   "held": [],
+   "incoming": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 5,
+     "available_date": null,
+     "event_id": "dart_ds005:Z9:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": 5,
+     "payload_json": "{\"k\":1}",
+     "payload_sha256": "a0da1fce57d0e4f9f0ae4e4cbe040d34dcc046255c6c8d18e97f55aaed0655f0",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "Z9",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-08-30",
+     "event_id": "dart_ds005:A0:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"k\":1}",
+     "payload_sha256": "a0da1fce57d0e4f9f0ae4e4cbe040d34dcc046255c6c8d18e97f55aaed0655f0",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A0",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    }
+   ],
+   "name": "sort_mixed_availability",
+   "policy": "none",
+   "reobserved": 0,
+   "revised": [],
+   "snapshot": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 5,
+     "available_date": null,
+     "event_id": "dart_ds005:Z9:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": 5,
+     "payload_json": "{\"k\":1}",
+     "payload_sha256": "a0da1fce57d0e4f9f0ae4e4cbe040d34dcc046255c6c8d18e97f55aaed0655f0",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "Z9",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 1790000000000000000,
+     "available_date": null,
+     "event_id": "dart_ds005:R2:SPLIT:0",
+     "event_kind": "SPLIT",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": 1790000000000000000,
+     "payload_json": "{\"x\":\"가\"}",
+     "payload_sha256": "9a83216fbfedcf6d0394a74f6e096009bf46de52b097c01477b26faf851cea89",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "R2",
+     "source_event_kind": "SPLIT-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-08-30",
+     "event_id": "dart_ds005:A0:RIGHTS:0",
+     "event_kind": "RIGHTS",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"k\":1}",
+     "payload_sha256": "a0da1fce57d0e4f9f0ae4e4cbe040d34dcc046255c6c8d18e97f55aaed0655f0",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A0",
+     "source_event_kind": "RIGHTS-raw",
+     "source_id": "dart_ds005",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "NEXT_SESSION",
+     "available_at_ns": null,
+     "available_date": "2026-09-01",
+     "event_id": "kis_ksd:S1:DIVIDEND:0",
+     "event_kind": "DIVIDEND",
+     "ingested_at_ns": 1000,
+     "instrument_id": "KR-000001",
+     "occurred_at_ns": null,
+     "payload_json": "{\"amt\":100}",
+     "payload_sha256": "befe81197265d230c3ad21cd42db70f3e95ba4c372551193924eeae46c801056",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "S1",
+     "source_event_kind": "DIVIDEND-raw",
+     "source_id": "kis_ksd",
+     "supersedes": null
+    }
+   ]
+  },
+  {
+   "added": [],
+   "existing": [],
+   "held": [],
+   "incoming": [],
+   "name": "empty",
+   "policy": "none",
+   "reobserved": 0,
+   "revised": [],
+   "snapshot": []
+  }
+ ],
+ "features": [
+  {
+   "added": [
+    {
+     "available_at_ns": 8,
+     "confidence": null,
+     "feature_id": "c",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "MISSING",
+     "sample_n": 1,
+     "ts_ns": 3,
+     "value": null,
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 5,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 0,
+     "value": {
+      "f": "4.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.1",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "0.5"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "b",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:US",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "1.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "0.1"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    }
+   ],
+   "conflicts": [
+    "b @ 2: 첫 수신 7.0 유지 — 새 값 1.0 은 쓰지 않음",
+    "a @ 9: 첫 수신 12345e-2 유지 — 새 값 12346e-2 은 쓰지 않음",
+    "a @ 9: 첫 수신 12345e-2 유지 — 새 값 12345e-None 은 쓰지 않음",
+    "c @ 3: 첫 수신 MISSING 유지 — 새 값 2.0 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 1e+16 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 1.5e-05 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 123456789.123 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 -0.0 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 3.0 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 1.5e+300 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 2.5e-07 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 1e+22 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 0.0001 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 12345.678901234567 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 inf 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 -inf 은 쓰지 않음",
+    "f @ 100: 첫 수신 0.1 유지 — 새 값 nan 은 쓰지 않음"
+   ],
+   "existing": [
+    {
+     "available_at_ns": 7,
+     "confidence": null,
+     "feature_id": "b",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 2,
+     "value": {
+      "f": "1.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 14,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 9,
+     "value": null,
+     "value_kind": "PRICE",
+     "value_raw": 12345,
+     "value_scale": 2
+    },
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "0.5"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 7,
+     "confidence": null,
+     "feature_id": "b",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 2,
+     "value": {
+      "f": "7.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    }
+   ],
+   "incoming": [
+    {
+     "available_at_ns": 99,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "0.5"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 7,
+     "confidence": null,
+     "feature_id": "b",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 2,
+     "value": {
+      "f": "7.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 7,
+     "confidence": null,
+     "feature_id": "b",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 2,
+     "value": {
+      "f": "1.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 14,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 9,
+     "value": null,
+     "value_kind": "PRICE",
+     "value_raw": 12346,
+     "value_scale": 2
+    },
+    {
+     "available_at_ns": 14,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 9,
+     "value": null,
+     "value_kind": "PRICE",
+     "value_raw": 12345,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 8,
+     "confidence": null,
+     "feature_id": "c",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "MISSING",
+     "sample_n": 1,
+     "ts_ns": 3,
+     "value": null,
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 8,
+     "confidence": null,
+     "feature_id": "c",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 3,
+     "value": {
+      "f": "2.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 5,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 0,
+     "value": {
+      "f": "4.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.1",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "0.5"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "b",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:US",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "1.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "0.1"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "1e+16"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "1.5e-05"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "123456789.123"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "-0.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "3.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "1.5e+300"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "2.5e-07"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "1e+22"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "0.0001"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "12345.678901234567"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "inf"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "-inf"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "nan"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    }
+   ],
+   "name": "first_receipt",
+   "reobserved": 2,
+   "snapshot": [
+    {
+     "available_at_ns": 5,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 0,
+     "value": {
+      "f": "4.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "0.5"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.1",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "0.5"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 14,
+     "confidence": null,
+     "feature_id": "a",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 9,
+     "value": null,
+     "value_kind": "PRICE",
+     "value_raw": 12345,
+     "value_scale": 2
+    },
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "b",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:US",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "1.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 7,
+     "confidence": null,
+     "feature_id": "b",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 2,
+     "value": {
+      "f": "1.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 7,
+     "confidence": null,
+     "feature_id": "b",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 2,
+     "value": {
+      "f": "7.0"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 8,
+     "confidence": null,
+     "feature_id": "c",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "MISSING",
+     "sample_n": 1,
+     "ts_ns": 3,
+     "value": null,
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    },
+    {
+     "available_at_ns": 105,
+     "confidence": null,
+     "feature_id": "f",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 100,
+     "value": {
+      "f": "0.1"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    }
+   ]
+  },
+  {
+   "added": [],
+   "conflicts": [],
+   "existing": [],
+   "incoming": [],
+   "name": "empty",
+   "reobserved": 0,
+   "snapshot": []
+  },
+  {
+   "added": [],
+   "conflicts": [
+    "n @ 1: 첫 수신 nan 유지 — 새 값 nan 은 쓰지 않음"
+   ],
+   "existing": [
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "n",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "nan"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    }
+   ],
+   "incoming": [
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "n",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "nan"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    }
+   ],
+   "name": "nan_is_not_equal",
+   "reobserved": 0,
+   "snapshot": [
+    {
+     "available_at_ns": 6,
+     "confidence": null,
+     "feature_id": "n",
+     "feature_version": "1.0.0",
+     "instrument_id": "MKT:KR",
+     "quality": "HEALTHY",
+     "sample_n": 1,
+     "ts_ns": 1,
+     "value": {
+      "f": "nan"
+     },
+     "value_kind": "RATIO",
+     "value_raw": null,
+     "value_scale": null
+    }
+   ]
+  }
+ ],
+ "fundamentals": [
+  {
+   "added": 3,
+   "existing": [
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:99e146b67b2d5d44edec7729b65b98bd79f77fa6b66098b64e56af7ae3fee42d",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:09943742207425188ed818ea51d4184e76ff26807f1ad7d58d90714a0b9665fc",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "op_income",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:op_income",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    }
+   ],
+   "incoming": [
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:99e146b67b2d5d44edec7729b65b98bd79f77fa6b66098b64e56af7ae3fee42d",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 9,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-04-01",
+     "currency": "KRW",
+     "fact_id": "dart:fact:611c769d949c4591720ab56c9b557bf750edcecfc33ad00bdd5a66a1916aeac9",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F2",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r2",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 110,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:69537f5daae269a54882b306eca04fb16ffa6fef5fc68e97509a7067b02a0c55",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "net_income",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:net_income",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "백만원",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-05-01",
+     "currency": "KRW",
+     "fact_id": "dart:fact:125291e2e58de45b03a5e5dc0c42452a1add68054c45ee0576e705e9289ef439",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F3",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r3",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 111,
+     "value_scale": 0
+    }
+   ],
+   "name": "new_correction_and_replay",
+   "snapshot": [
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:69537f5daae269a54882b306eca04fb16ffa6fef5fc68e97509a7067b02a0c55",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "net_income",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:net_income",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "백만원",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:09943742207425188ed818ea51d4184e76ff26807f1ad7d58d90714a0b9665fc",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "op_income",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:op_income",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:99e146b67b2d5d44edec7729b65b98bd79f77fa6b66098b64e56af7ae3fee42d",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-04-01",
+     "currency": "KRW",
+     "fact_id": "dart:fact:14b1719d394ce2220096bebffe88e307b46a9ecc5f9bbc09284a71d707628705",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 1,
+     "source_filing_id": "F2",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r2",
+     "supersedes": "dart:fact:99e146b67b2d5d44edec7729b65b98bd79f77fa6b66098b64e56af7ae3fee42d",
+     "unit": "KRW",
+     "value_raw": 110,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-05-01",
+     "currency": "KRW",
+     "fact_id": "dart:fact:4e109d3353c485064e36ee37d4009f1e8657c26432cba2aa8dc5eea5d2bdb833",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 2,
+     "source_filing_id": "F3",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r3",
+     "supersedes": "dart:fact:14b1719d394ce2220096bebffe88e307b46a9ecc5f9bbc09284a71d707628705",
+     "unit": "KRW",
+     "value_raw": 111,
+     "value_scale": 0
+    }
+   ]
+  },
+  {
+   "error": [
+    "RuntimeError",
+    "immutable DART source revision has conflicting content"
+   ],
+   "existing": [
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:99e146b67b2d5d44edec7729b65b98bd79f77fa6b66098b64e56af7ae3fee42d",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    }
+   ],
+   "incoming": [
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:99e146b67b2d5d44edec7729b65b98bd79f77fa6b66098b64e56af7ae3fee42d",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 999,
+     "value_scale": 0
+    }
+   ],
+   "name": "conflicting_replay"
+  },
+  {
+   "error": [
+    "RuntimeError",
+    "older filing cannot supersede a newer filing"
+   ],
+   "existing": [
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:99e146b67b2d5d44edec7729b65b98bd79f77fa6b66098b64e56af7ae3fee42d",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    }
+   ],
+   "incoming": [
+    {
+     "available_at_ns": null,
+     "available_date": "2026-01-01",
+     "currency": "KRW",
+     "fact_id": "dart:fact:e1bb4177c4742322190c91c1439831114b21059d2f486ad2b1d092bd259f47c0",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F0",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r0",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    }
+   ],
+   "name": "older_filing_refused"
+  },
+  {
+   "added": 1,
+   "existing": [
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:99e146b67b2d5d44edec7729b65b98bd79f77fa6b66098b64e56af7ae3fee42d",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-04-01",
+     "currency": "KRW",
+     "fact_id": "dart:fact:160f15b4afa53b2e2d42bb03b10e898a5d9bd5bd4e68a2c3fdfd4cd264058a82",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 1,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r2",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-04-02",
+     "currency": "KRW",
+     "fact_id": "dart:fact:7d1010a6fef81883401e8ef1b196d59c5958a0fba1510160b5f0a0f590597c05",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 1,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r9",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    }
+   ],
+   "incoming": [
+    {
+     "available_at_ns": null,
+     "available_date": "2026-06-01",
+     "currency": "KRW",
+     "fact_id": "dart:fact:e42161081089298cfdf9d8929f5150531ad243dd5d0f32f0661750fb8d69dc9c",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F4",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r4",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    }
+   ],
+   "name": "history_max_revision_first",
+   "snapshot": [
+    {
+     "available_at_ns": null,
+     "available_date": "2026-03-10",
+     "currency": "KRW",
+     "fact_id": "dart:fact:99e146b67b2d5d44edec7729b65b98bd79f77fa6b66098b64e56af7ae3fee42d",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r1",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-04-01",
+     "currency": "KRW",
+     "fact_id": "dart:fact:160f15b4afa53b2e2d42bb03b10e898a5d9bd5bd4e68a2c3fdfd4cd264058a82",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 1,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r2",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-04-02",
+     "currency": "KRW",
+     "fact_id": "dart:fact:7d1010a6fef81883401e8ef1b196d59c5958a0fba1510160b5f0a0f590597c05",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 1,
+     "source_filing_id": "F1",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r9",
+     "supersedes": null,
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    },
+    {
+     "available_at_ns": null,
+     "available_date": "2026-06-01",
+     "currency": "KRW",
+     "fact_id": "dart:fact:10bc00c1a986a6ca173bcf404db14f66a9898a676bfdbaa09be69ad2daad03bd",
+     "fiscal_end": "2025-12-31",
+     "fiscal_kind": "FY",
+     "fiscal_start": "2025-01-01",
+     "ingested_at_ns": 1,
+     "instrument_id": "KR-000001",
+     "metric_id": "revenue",
+     "quality": "HEALTHY",
+     "revision": 2,
+     "source_filing_id": "F4",
+     "source_id": "dart",
+     "source_metric_id": "ifrs:revenue",
+     "source_revision": "r4",
+     "supersedes": "dart:fact:160f15b4afa53b2e2d42bb03b10e898a5d9bd5bd4e68a2c3fdfd4cd264058a82",
+     "unit": "KRW",
+     "value_raw": 100,
+     "value_scale": 0
+    }
+   ]
+  },
+  {
+   "added": 0,
+   "existing": [],
+   "incoming": [],
+   "name": "empty",
+   "snapshot": []
+  }
+ ],
+ "sec_events": [
+  {
+   "added": 1,
+   "existing": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 5,
+     "available_date": null,
+     "event_id": "sec:B:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 5,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "B",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 5,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 5,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    }
+   ],
+   "incoming": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 5,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 99,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 5,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 2,
+     "available_date": null,
+     "event_id": "sec:C:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 2,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "C",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    }
+   ],
+   "name": "replay_keeps_first_receipt",
+   "snapshot": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 2,
+     "available_date": null,
+     "event_id": "sec:C:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 2,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "C",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 5,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 5,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 5,
+     "available_date": null,
+     "event_id": "sec:B:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 5,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "B",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    }
+   ]
+  },
+  {
+   "error": [
+    "RuntimeError",
+    "immutable SEC event identity has conflicting content"
+   ],
+   "existing": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 1,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 1,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    }
+   ],
+   "incoming": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 1,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 1,
+     "payload_json": "{\"x\":1}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    }
+   ],
+   "name": "conflict_refused"
+  },
+  {
+   "added": 1,
+   "existing": [],
+   "incoming": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 3,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 3,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    },
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 3,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 7,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 3,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    }
+   ],
+   "name": "new_key_twice",
+   "snapshot": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 3,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 3,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    }
+   ]
+  },
+  {
+   "added": 0,
+   "existing": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 1,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 1,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    }
+   ],
+   "incoming": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 1,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 1,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": {
+      "f": "0.0"
+     },
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    }
+   ],
+   "name": "int_equals_float",
+   "snapshot": [
+    {
+     "availability_policy": "EXACT",
+     "available_at_ns": 1,
+     "available_date": null,
+     "event_id": "sec:A:FILING:0",
+     "event_kind": "FILING",
+     "ingested_at_ns": 1,
+     "instrument_id": "US-1",
+     "occurred_at_ns": 1,
+     "payload_json": "{}",
+     "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+     "quality": "HEALTHY",
+     "revision": 0,
+     "source_event_id": "A",
+     "source_event_kind": "8-K",
+     "source_id": "sec",
+     "supersedes": null
+    }
+   ]
+  }
+ ],
+ "value_columns": [
+  "value_kind",
+  "value",
+  "value_raw",
+  "value_scale",
+  "quality"
+ ]
+}

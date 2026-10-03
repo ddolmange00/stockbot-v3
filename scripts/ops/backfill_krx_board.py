@@ -237,6 +237,17 @@ def _close_of(row: Mapping[str, Any]) -> Decimal:
     return Decimal(int(row["close"])).scaleb(-int(row["price_scale"]))
 
 
+def held_bars(rows: Sequence[Mapping[str, Any]]) -> dict[int, dict[str, Mapping[str, Any]]]:
+    """``ts_ns`` → 종목 → 그 봉의 가장 높은 revision 행(같으면 먼저 읽힌 것)."""
+    held_by_ts: dict[int, dict[str, Mapping[str, Any]]] = {}
+    for row in rows:
+        slot = held_by_ts.setdefault(int(row["ts_ns"]), {})
+        known = slot.get(str(row["instrument_id"]))
+        if known is None or int(row["revision"]) > int(known["revision"]):
+            slot[str(row["instrument_id"])] = row
+    return held_by_ts
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -444,12 +455,7 @@ def main(
                 if not todo:
                     log(f"[krx_board_backfill] {partition} 모든 날 보드 표지 있음 — 건너뜀(호출 0)")
                     continue
-                held_by_ts: dict[int, dict[str, Mapping[str, Any]]] = {}
-                for row in committed["rows"]:
-                    slot = held_by_ts.setdefault(int(row["ts_ns"]), {})
-                    known = slot.get(str(row["instrument_id"]))
-                    if known is None or int(row["revision"]) > int(known["revision"]):
-                        slot[str(row["instrument_id"])] = row
+                held_by_ts = held_bars(committed["rows"])
                 rows: list[dict[str, Any]] = []
                 markers: list[str] = []
                 revisions: set[str] = {
