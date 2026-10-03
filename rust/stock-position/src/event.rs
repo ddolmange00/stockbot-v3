@@ -18,7 +18,7 @@ use stock_domain::numeric::{Price, Qty};
 use stock_domain::time::OrderingKey;
 
 use crate::intent::{Purpose, Side};
-use crate::state::{FillId, OrderId, Sleeve};
+use crate::state::{FillId, OrderId, RungId, Sleeve};
 
 code_enum! {
     /// Why an exit was asked for.
@@ -257,6 +257,26 @@ pub enum PositionEvent {
         /// (`IMP-CODE-RULES` §7: stable across a restart).
         order_id: OrderId,
     },
+    /// Someone asked to add to a winner (`STRATEGY.md` §7-1 ⑥.5 피라미딩): a
+    /// pyramid leg no plan could price in advance — it is bought at a new high
+    /// — joins the lot as a rung with its order already sent. New risk, so
+    /// refused under a kill and while a full exit is in force, and validated
+    /// against the lot's own books: in profit, at most three adds, each at
+    /// most half the previous leg, every planned main/ladder rung finished
+    /// first, and a raised stop that stays below the new average. Its fills
+    /// raise the stop to `new_avg − 1R / new_qty`.
+    PyramidRequested {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// The new rung's id; unique in the plan.
+        rung_id: RungId,
+        /// The order's limit (the decision price).
+        limit: Price,
+        /// Shares the order is sent for.
+        qty: Qty,
+        /// Idempotent order id the runtime assigns (`IMP-CODE-RULES` §7).
+        order_id: OrderId,
+    },
     /// A `PLANNED` rung is written off before any order was sent for it
     /// ([`crate::RungStatus::Discarded`]). Nothing is cancelled or released:
     /// the rung held a conditional claim only.
@@ -331,6 +351,7 @@ impl PositionEvent {
             | PositionEvent::Reconciled { ordering, .. }
             | PositionEvent::StopUpdateRequested { ordering, .. }
             | PositionEvent::AddRequested { ordering, .. }
+            | PositionEvent::PyramidRequested { ordering, .. }
             | PositionEvent::RungDiscarded { ordering, .. }
             | PositionEvent::CancelRequested { ordering, .. }
             | PositionEvent::ExitRequested { ordering, .. }
@@ -354,6 +375,7 @@ impl PositionEvent {
             PositionEvent::Reconciled { .. } => "RECONCILED",
             PositionEvent::StopUpdateRequested { .. } => "STOP_UPDATE_REQUESTED",
             PositionEvent::AddRequested { .. } => "ADD_REQUESTED",
+            PositionEvent::PyramidRequested { .. } => "PYRAMID_REQUESTED",
             PositionEvent::RungDiscarded { .. } => "RUNG_DISCARDED",
             PositionEvent::CancelRequested { .. } => "CANCEL_REQUESTED",
             PositionEvent::ExitRequested { .. } => "EXIT_REQUESTED",

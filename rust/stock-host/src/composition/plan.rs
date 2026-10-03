@@ -1672,7 +1672,7 @@ fn size(
 }
 
 /// The spread gate: a quote wider than [`MAX_SPREAD_BP`] of its mid.
-fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
+pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
     let quote = quote?;
     let bid = i128::from(quote.bid().raw());
     let ask = i128::from(quote.ask().raw());

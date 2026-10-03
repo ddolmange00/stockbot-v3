@@ -930,6 +930,9 @@ pub fn simulate(input: &SimInput<'_>) -> SimOutcome {
             target_at_entry: input.target,
             lean: None,
             forecast_axes: 0,
+            // An arm sells and raises; it never adds (⑥.5 off).
+            risk_anchor_stop: None,
+            pyramid: None,
         });
         let Ok(facts) = facts else {
             return SimOutcome::Unfollowable("FACTS_REFUSED");
@@ -946,7 +949,12 @@ pub fn simulate(input: &SimInput<'_>) -> SimOutcome {
             Err(_) => return SimOutcome::Unfollowable("LATTICE_REFUSED"),
         };
         match fired {
-            None => {}
+            // ⑥.5 is off in an arm (its facts carry no `pyramid`).
+            None
+            | Some(Fired {
+                proposal: Proposal::Pyramid { .. },
+                ..
+            }) => {}
             Some(Fired {
                 rule,
                 proposal: Proposal::Exit { .. },

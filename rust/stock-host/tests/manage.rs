@@ -59,15 +59,14 @@ use stock_execution::{
 use stock_host::composition::manage::DisclosureExit;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
-    Forecast, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates,
-    ManageOutput, ManageRuntime, ManageSnapshot, ManagedLot, Mark, ProtectRequest, QuoteState,
+    HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
+    ManageRuntime, ManageSnapshot, ManagedLot, Mark, ProtectRequest, QuoteState,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
 use stock_host::execution::ExecutionPlan;
 use stock_position::{
-    FillId, ForecastLean, KillState, LadderStage, OrderId, PositionPhase, PositionState, Purpose,
-    Rule, Side,
+    FillId, KillState, LadderStage, OrderId, PositionPhase, PositionState, Purpose, Rule, Side,
 };
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::event::EventId;
@@ -316,6 +315,16 @@ impl Open<'_> {
     }
 }
 
+/// The session's activity a bar view carries (`SESSION.ACTIVITY`, what the
+/// exit forecast reads): the RVOL at scale 4 and the session totals whose
+/// quotient is the VWAP.
+#[derive(Clone, Copy)]
+struct Activity {
+    rvol_bp: i64,
+    turnover: i64,
+    volume: i64,
+}
+
 /// One closed M15 bar and what its view carries besides the prices.
 #[derive(Clone, Copy)]
 struct BarSpec {
@@ -323,7 +332,7 @@ struct BarSpec {
     index: i64,
     ohlc: [i64; 4],
     swing_low: Option<i64>,
-    forecast: Option<Forecast>,
+    activity: Option<Activity>,
     quality: Quality,
 }
 
@@ -335,7 +344,7 @@ impl BarSpec {
             index,
             ohlc,
             swing_low: None,
-            forecast: None,
+            activity: None,
             quality: Quality::Healthy,
         }
     }
@@ -396,6 +405,10 @@ impl Harness {
                         add_blocks: BTreeMap::new(),
                         cash_available: None,
                         buy_commission: None,
+                        capital_base: None,
+                        per_instrument_cap_ppm: None,
+                        exposure_by_instrument: BTreeMap::new(),
+                        unquoted_adds: false,
                     },
                 )]),
             },
@@ -579,6 +592,8 @@ impl Harness {
                 truth_fresh: true,
                 market_event_ns: Some(at),
                 quote: QuoteState::Usable,
+                book: None,
+                adv_turnover: None,
             },
         );
         let batch = self.manage.open_entry(
@@ -863,6 +878,41 @@ impl Harness {
         let mut capabilities =
             BTreeMap::from([(m15.clone(), runtime_capability(&m15, spec.quality, end))]);
         let mut facts = BTreeMap::from([(m15, bar)]);
+        if let Some(activity) = spec.activity {
+            let session = CapabilityId("SESSION.ACTIVITY".to_owned());
+            capabilities.insert(
+                session.clone(),
+                runtime_capability(&session, Quality::Healthy, end),
+            );
+            facts.insert(
+                session,
+                fact(
+                    "HOST",
+                    "kr-activity",
+                    INSTRUMENT,
+                    (end, decision),
+                    BTreeMap::from([
+                        (
+                            "tick_rvol".to_owned(),
+                            Fixed::new(activity.rvol_bp, 4).expect("rvol"),
+                        ),
+                        (
+                            "session_turnover".to_owned(),
+                            Fixed::new(activity.turnover, 0).expect("turnover"),
+                        ),
+                        (
+                            "session_volume".to_owned(),
+                            Fixed::new(activity.volume, 0).expect("volume"),
+                        ),
+                        (
+                            "session_start_ns".to_owned(),
+                            Fixed::new(self.at(spec.day, "09:00:00"), 0).expect("start"),
+                        ),
+                    ]),
+                    Quality::Healthy,
+                ),
+            );
+        }
         if let Some(low) = spec.swing_low {
             let swings = CapabilityId("STRUCTURE.SWINGS".to_owned());
             capabilities.insert(
@@ -899,7 +949,6 @@ impl Harness {
         self.refresh(decision);
         self.manage.on_bar(
             &view,
-            spec.forecast,
             &self.bars,
             &self.calendar,
             &self.gates,
@@ -1184,14 +1233,18 @@ fn each_rung_of_the_lattice_fires_through_the_manage_tick() {
     assert_eq!(sell(&only_plan(&batch).1), (Purpose::Exit, 100, None));
 
     // ③.42 an EXIT lean on a loser under its structure — only with the lean.
+    // The forecast: structure (VWAP 1,500 above, under the 1,450 level, the
+    // range's bottom third) −1, volume dried up (RVOL 0.3) −0.5 × 0.5:
+    // −1.25 on two axes, an EXIT lean.
     let reverse = Open {
         structure_lo: Some(1_450),
         ..Open::parity("REV")
     };
     let spec = BarSpec {
-        forecast: Some(Forecast {
-            lean: ForecastLean::Exit,
-            axes: 2,
+        activity: Some(Activity {
+            rvol_bp: 3_000,
+            turnover: 1_500_000,
+            volume: 1_000,
         }),
         ..BarSpec::at(0, 1, [1_460, 1_460, 1_430, 1_440])
     };
@@ -1201,11 +1254,15 @@ fn each_rung_of_the_lattice_fires_through_the_manage_tick() {
     let (batch, ..) = fire(
         reverse,
         BarSpec {
-            forecast: None,
+            activity: None,
             ..spec
         },
     );
-    assert_eq!(rung(&batch), None, "no lean producer, no reverse signal");
+    assert_eq!(
+        rung(&batch),
+        None,
+        "the structure axis alone is a HOLD lean: no reverse signal"
+    );
     assert!(batch.outputs.is_empty());
 
     // ③.43 a confirmed swing low under the mark after 0.5R: 1500 − ⌈1.5⌉.
@@ -3530,7 +3587,6 @@ fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
         .manage
         .on_bar(
             &view,
-            None,
             &BarStore::from_capabilities(&capability::builtin()),
             &h.calendar,
             &gates,
@@ -3683,4 +3739,308 @@ fn a_restored_runtime_takes_the_same_disclosure_exit() {
         continuous.manage.snapshot().expect("a"),
         restarted.manage.snapshot().expect("b")
     );
+}
+
+// ── ⑥.5 pyramiding ──────────────────────────────────────────────────────────
+
+/// The session a strong add reads: VWAP 1,500 (turnover / volume) and an RVOL
+/// of 2.5 — structure +0.5 above the VWAP, volume +0.4.
+const STRONG: Activity = Activity {
+    rvol_bp: 25_000,
+    turnover: 1_500_000,
+    volume: 1_000,
+};
+
+/// A canonical lot whose bar store also holds a strictly rising daily history
+/// before day 0 (Wilder RSI 100 — momentum +1), with every gate an entry
+/// passes open: a 1-won book, 10,000,000 free, the 20 % notional cap of a
+/// 10,000,000 capital base, the lot's 150,000 already committed.
+fn pyramid_lot() -> (Harness, Lot) {
+    let (mut h, lot) = parity();
+    h.bars = BarStore::from_capabilities(&capability::builtin())
+        .with_capacity(Timeframe::M15, 512)
+        .expect("M15 capacity")
+        .with_calendar(std::sync::Arc::new(history_calendar()))
+        .expect("calendar");
+    let d1 = CapabilityId("OHLCV.D1".to_owned());
+    let mut day = day0();
+    let mut days = Vec::new();
+    while days.len() < 30 {
+        day = day.pred_opt().expect("a day before");
+        if day.weekday().number_from_monday() <= 5 {
+            days.push(day);
+        }
+    }
+    days.reverse();
+    for (i, day) in days.into_iter().enumerate() {
+        let close = 1_200 + 10 * i64::try_from(i).expect("index");
+        let at = kst(day, "15:30:00");
+        let bar = fact(
+            "KRX",
+            "kr-d1",
+            INSTRUMENT,
+            (at, at + MINUTE),
+            ohlcv([close - 5, close + 5, close - 10, close]),
+            Quality::Healthy,
+        );
+        h.bars.admit(&d1, &bar, at + MINUTE).expect("daily bar");
+    }
+    let account = h.account();
+    account.cash_available = Some(Money::new(10_000_000, 0).expect("cash"));
+    account.buy_commission = Some(Fixed::new(15, 5).expect("rate"));
+    account.capital_base = Some(Money::new(10_000_000, 0).expect("base"));
+    account.per_instrument_cap_ppm = Some(200_000);
+    account
+        .exposure_by_instrument
+        .insert(INSTRUMENT.to_owned(), Money::new(150_000, 0).expect("held"));
+    h.instrument(INSTRUMENT).book = Some(book(1_649, 1_650));
+    (h, lot)
+}
+
+/// The daily history's calendar: every weekday of 2026-07 … 2026-12.
+fn history_calendar() -> TradingDaySet {
+    let start = NaiveDate::from_ymd_opt(2026, 7, 1).expect("date");
+    let end = NaiveDate::from_ymd_opt(2026, 12, 31).expect("date");
+    let open = start
+        .iter_days()
+        .take_while(|day| *day <= end)
+        .filter(|day| day.weekday().number_from_monday() <= 5)
+        .collect();
+    TradingDaySet::new(
+        MarketId::Kr,
+        open,
+        Default::default(),
+        Default::default(),
+        (start, end),
+        "manage-fixture-v1",
+    )
+    .expect("calendar")
+}
+
+fn book(bid: i64, ask: i64) -> stock_execution::PreflightQuote {
+    stock_execution::PreflightQuote::new(
+        price(bid),
+        price(ask),
+        shares(100),
+        shares(100),
+        0,
+        Quality::Healthy,
+    )
+    .expect("book")
+}
+
+fn strong(day: u32, index: i64, ohlc: [i64; 4]) -> BarSpec {
+    BarSpec {
+        activity: Some(STRONG),
+        ..BarSpec::at(day, index, ohlc)
+    }
+}
+
+/// `(side, qty, limit, purpose)` of a plan's one order.
+fn order_of(plan: &ExecutionPlan) -> (Side, i64, Option<i64>, Purpose) {
+    let intent = &plan.intents[0];
+    (
+        intent.side(),
+        intent.qty().raw(),
+        intent.limit().map(Price::raw),
+        plan.purpose,
+    )
+}
+
+#[test]
+fn a_strong_new_high_after_tp1_adds_half_the_base_and_its_fill_reanchors_r() {
+    let (mut h, lot) = pyramid_lot();
+    take_tp1(&mut h);
+    // Close 1,650 above the 1,605 high, +1.5R; structure +0.8, momentum +0.7,
+    // volume +0.2 on three axes: an ADD lean. Half the 100 bought.
+    let add = h.bar_with(strong(0, 2, [1_610, 1_655, 1_605, 1_650]));
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(rung(&add), Some(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_650), Purpose::Add));
+    let pm = pm_link(&add).expect("the decision is on the tape");
+    for label in ["forecast_score", "forecast_axes", "projected_stop"] {
+        assert!(
+            pm.item.numeric().iter().any(|n| n.label() == label),
+            "{label}"
+        );
+    }
+    let intent = intent_of(&plan);
+    let rung_row = h
+        .state(&lot)
+        .ladder()
+        .by_order(&OrderId::new(intent.clone()).expect("order id"))
+        .map(|(_, rung)| (rung.kind(), rung.status()));
+    assert_eq!(
+        rung_row,
+        Some((
+            stock_position::RungKind::Pyramid,
+            stock_position::RungStatus::Working
+        ))
+    );
+    assert_eq!(h.lot(&lot).memory().risk_anchor(), None);
+
+    let at = h.at(0, "09:45:05");
+    h.submit(&intent, at);
+    h.fill(&intent, "fill-add-1", 50, 1_650, at);
+    // 172,500 for 110 shares: ceil(162,500 / 110) = 1,478 is under the 1,500
+    // break-even stop, which stays — and becomes the R the lot is managed in.
+    assert_eq!(h.state(&lot).qty(), shares(110));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_500)));
+    assert_eq!(h.lot(&lot).memory().risk_anchor(), Some(price(1_500)));
+    h.restart();
+    assert_eq!(h.lot(&lot).memory().risk_anchor(), Some(price(1_500)));
+
+    // The second add halves the first: 25 at 1,700. Average 1,569, R 69 from
+    // the re-anchored stop, MFE 1.9R; TP2 at 1,707 not reached.
+    let second = h.bar_with(strong(0, 3, [1_660, 1_702, 1_655, 1_700]));
+    let (cause, plan) = only_plan(&second);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 25, Some(1_700), Purpose::Add));
+    let intent = intent_of(&plan);
+    let at = h.at(0, "10:00:05");
+    h.submit(&intent, at);
+    h.fill(&intent, "fill-add-2", 25, 1_700, at);
+    // 215,000 for 135: ceil(205,000 / 135) = 1,519 — the add raised the stop,
+    // and the lot's whole risk is the frozen 1R again.
+    assert_eq!(h.state(&lot).stop(), Some(price(1_519)));
+    assert!(h.state(&lot).planned_risk().expect("risk").raw() <= 10_000);
+    assert_eq!(h.lot(&lot).memory().risk_anchor(), Some(price(1_519)));
+    h.assert_tape();
+}
+
+#[test]
+fn every_entry_gate_holds_an_add_and_a_protective_exit_is_never_held_by_them() {
+    let (mut h, _lot) = pyramid_lot();
+    take_tp1(&mut h);
+    let cause = Cause::Rule(Rule::Pyramid);
+    let hold_of = |batch: &ManageBatch| {
+        assert!(plans(batch).is_empty(), "held: {:?}", batch.outputs);
+        held(batch)
+            .into_iter()
+            .map(|(_, c, r)| (c, r))
+            .collect::<Vec<_>>()
+    };
+    // Each bar a new high under TP2 (1,700): closes 1,641, 1,648, …, highs
+    // two above them.
+    let mut close = 1_641;
+    let mut index = 2;
+    let mut next = |h: &mut Harness| {
+        let ohlc = [close - 30, close + 2, close - 35, close];
+        let batch = h.bar_with(strong(0, index, ohlc));
+        close += 7;
+        index += 1;
+        batch
+    };
+
+    // A market 15 minutes old: new risk stops (§8), not exits.
+    h.market_age = 15 * MINUTE;
+    assert_eq!(
+        hold_of(&next(&mut h)),
+        vec![(cause, HoldReason::StaleEscalation)]
+    );
+    h.market_age = 0;
+    // No book: the entry spread gate cannot be judged.
+    h.instrument(INSTRUMENT).book = None;
+    assert_eq!(
+        hold_of(&next(&mut h)),
+        vec![(cause, HoldReason::QuoteUnusable)]
+    );
+    // A spread wider than 50 bp of the mid.
+    h.instrument(INSTRUMENT).book = Some(book(1_600, 1_700));
+    assert_eq!(hold_of(&next(&mut h)), vec![(cause, HoldReason::Liquidity)]);
+    h.instrument(INSTRUMENT).book = Some(book(1_699, 1_700));
+    // The capital base unknown, then the cap already taken by the lot.
+    h.account().capital_base = None;
+    assert_eq!(
+        hold_of(&next(&mut h)),
+        vec![(cause, HoldReason::NotionalCap)]
+    );
+    h.account().capital_base = Some(Money::new(10_000_000, 0).expect("base"));
+    h.account().exposure_by_instrument.insert(
+        INSTRUMENT.to_owned(),
+        Money::new(2_000_000, 0).expect("held"),
+    );
+    assert!(
+        hold_of(&next(&mut h)).is_empty(),
+        "the same hold again records nothing"
+    );
+    h.account()
+        .exposure_by_instrument
+        .insert(INSTRUMENT.to_owned(), Money::new(90_000, 0).expect("held"));
+    // Not the cash for the add and its fee.
+    h.account().cash_available = Some(Money::new(10_000, 0).expect("cash"));
+    assert_eq!(hold_of(&next(&mut h)), vec![(cause, HoldReason::CashShort)]);
+    h.account().cash_available = Some(Money::new(10_000_000, 0).expect("cash"));
+    // The account refuses new risk (kill, pause, clock, drain).
+    h.account().new_risk_block = Some("paused".to_owned());
+    assert_eq!(
+        hold_of(&next(&mut h)),
+        vec![(cause, HoldReason::NewRiskBlocked)]
+    );
+    // The A11 disclosure gate on the instrument (same hold, recorded once).
+    h.account().new_risk_block = None;
+    h.account()
+        .add_blocks
+        .insert(INSTRUMENT.to_owned(), "DISCLOSURE_BLOCK".to_owned());
+    assert!(hold_of(&next(&mut h)).is_empty());
+    h.account().add_blocks.clear();
+
+    // Under every one of them the stop still protects: a breach sells.
+    h.market_age = 15 * MINUTE;
+    h.account().new_risk_block = Some("killed".to_owned());
+    let at = h.at(0, "13:00:00");
+    let breach = h.mark(INSTRUMENT, at, 1_490);
+    let (cause, plan) = only_plan(&breach);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 60, None));
+}
+
+#[test]
+fn one_add_at_a_time_and_a_resting_add_leaves_when_the_lot_stops_being_a_winner() {
+    let (mut h, lot) = pyramid_lot();
+    take_tp1(&mut h);
+    let first = h.bar_with(strong(0, 2, [1_610, 1_655, 1_605, 1_650]));
+    let intent = intent_of(&only_plan(&first).1);
+    let at = h.at(0, "09:45:05");
+    h.submit(&intent, at);
+    h.fill(&intent, "fill-add-1", 50, 1_650, at);
+    // Average 1,569 over the 1,500 stop: the second add, 25 at 1,690, rests.
+    let second = h.bar_with(strong(0, 3, [1_660, 1_695, 1_655, 1_690]));
+    let (_, plan) = only_plan(&second);
+    assert_eq!(order_of(&plan), (Side::Buy, 25, Some(1_690), Purpose::Add));
+    let resting = intent_of(&plan);
+    h.submit(&resting, h.at(0, "10:00:05"));
+    // A new high while it rests: the marker holds a third.
+    let again = h.bar_with(strong(0, 4, [1_690, 1_700, 1_688, 1_698]));
+    assert!(plans(&again).is_empty());
+    assert_eq!(
+        held(&again),
+        vec![(
+            lot.position_id.clone(),
+            Cause::Rule(Rule::Pyramid),
+            HoldReason::AddLive
+        )]
+    );
+    // The price falls under the lot's average, above its stop: the resting
+    // add is withdrawn, the lot is not sold.
+    let fall = h.mark(INSTRUMENT, h.at(0, "10:20:00"), 1_550);
+    assert!(plans(&fall).is_empty(), "{:?}", fall.outputs);
+    assert_eq!(
+        cancels(&fall),
+        vec![(resting, CancelReason::AddOutOfProfit)]
+    );
+}
+
+#[test]
+fn no_add_without_conviction_or_without_a_new_high() {
+    let (mut h, _lot) = pyramid_lot();
+    take_tp1(&mut h);
+    // No session activity: structure (range only) and momentum, raw 1.0 — a
+    // HOLD lean: no add, and nothing held.
+    let hold = h.bar(0, 2, [1_610, 1_655, 1_605, 1_650]);
+    assert!(hold.outputs.is_empty(), "{:?}", hold.outputs);
+    // Strong, but the close is under the 1,655 high already seen.
+    let below = h.bar_with(strong(0, 3, [1_640, 1_652, 1_630, 1_645]));
+    assert!(plans(&below).is_empty() && held(&below).is_empty());
 }

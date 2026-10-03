@@ -49,8 +49,8 @@
 //! |---|---|---|
 //! | [`ManageRuntime::open_entry`] | the committed entry plan and the scan's draft | `open_entry` |
 //! | [`ManageRuntime::on_execution`] | [`ExecutionFact`]s after each lot's applied cursor | fills, cancels, rejections, lost acks, reconciliations — held back while the lot's truth is unknown or its books contradicted |
-//! | [`ManageRuntime::on_bar`] | the view's closed `entry.trigger_tf` bar | `Clock`, then `MarketData` under the full lattice |
-//! | [`ManageRuntime::on_mark`] | one price | `Clock`, then `MarketData` for ③ only, and only on a breach |
+//! | [`ManageRuntime::on_bar`] | the view's closed `entry.trigger_tf` bar, the session's activity and completed bars (the exit forecast) | `Clock`, then `MarketData` under the full lattice; `PyramidRequested` for a ⑥.5 add (module doc, "Pyramiding") |
+//! | [`ManageRuntime::on_mark`] | one price | `Clock`, then `MarketData` for ③ only, and only on a breach; a working ⑥.5 add at or below the average asked to cancel |
 //! | [`ManageRuntime::on_clock`] | the engine clock | `Clock` for a lot whose `PM_PROTECTION` deadline has passed |
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
 //! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
@@ -304,11 +304,67 @@
 //! * A `LOT_CONTRADICTION` is a human's: it is surfaced once, and the lot
 //!   holds every decision until a reconciliation lifts it.
 //!
+//! # Exit forecast
+//!
+//! Each bar decision reads the multi-axis exit forecast
+//! (`stock_position::policies::forecast`, the port of
+//! `exit_forecast.compute_exit_forecast`) — its lean drives ③.42 역신호, the ⑥
+//! defer and the ⑥.5 conviction gate. It is produced here from what the
+//! decision instant knows:
+//!
+//! | input | from | absent when |
+//! |---|---|---|
+//! | price | the closed trigger bar's close | – |
+//! | VWAP | `SESSION.ACTIVITY` `session_turnover / session_volume` of the current session | the fact is not `HEALTHY` (a `DEGRADED` total misses bars), another session's, or from after the instant |
+//! | day high/low | the session's completed trigger bars | none completed yet today |
+//! | structure level | the entry-frozen `entry_structure_lo` | the entry froze none — the runner's openings freeze none today (the scenario envelope carries no structure level), so ③.42, which needs the level broken, cannot fire in the runner yet |
+//! | RSI | Wilder RSI(14) of the completed daily closes of the 80 calendar days before today (the legacy indicator feed's window) | fewer than 15 closes, or the newest older than 6 days |
+//! | RVOL | `SESSION.ACTIVITY` `tick_rvol` | the fact may not be decided on |
+//! | bars held, entry, R, high water | the lot | – |
+//! | regime, anticipatory streak, positive catalyst, news velocity, sector strength | **no producer in this runtime** | always: each is the Python's "absent = no contribution" |
+//!
+//! The LLM interpretation channel of the Python is not an input at all
+//! (`AGENTS.md` §3). With fewer than two of structure/momentum/volume the lean
+//! is `HOLD` (the Python's `min_axes_for_action`).
+//!
+//! # Pyramiding (⑥.5, `STRATEGY.md` §7-1 불타기)
+//!
+//! The walk proposes an add on a bar whose close is a new high above every
+//! earlier mark, at `MFE ≥ 1.0R` measured at that close, on an `ADD` lean
+//! (score ≥ 1.2), with fewer than three adds bought or live, sized
+//! `floor(previous leg × 0.5)` — the first leg's base being every share the
+//! entry and the plan's rungs bought — and only when the stop it brings
+//! (`max(stop, ceil((cost' − 1R)/qty'))`) stays below the new average. KR
+//! only: the US book runs the grid with ⑥.5 off (§7-1 US 관리). The add then
+//! passes, in order: the manage window and actionable data; no sell working
+//! on the instrument; the new-risk gates of every add ([`add_gate`]: kill,
+//! pause, clock, drain, A11, stale truth, a market ≥ 15 min old, an unusable
+//! quote); a top of book and the entry spread gate (50 bp); no add of the lot
+//! still live (the idempotent marker — the rung and its order in the lot's
+//! books, committed with the order in one tick); 1 % of ADV when known and the
+//! per-instrument notional cap (20 % of the capital base, what the instrument
+//! already commits counted); the account's free cash with the fee budget. Only
+//! then is the plan withdrawn — planned main entry and ladder legs written
+//! off, resting ones and a still-working entry asked to cancel; while any is
+//! live the add waits (`PLAN_WITHDRAWING`) — and the add goes out as a `LIMIT`
+//! `BUY` `DAY` at the close, through `PositionEvent::PyramidRequested`: the
+//! reducer validates it again and records the `PYRAMID` rung with its order,
+//! the claim takes the order's shares `HARD_RESERVED`, and every fill of it
+//! raises the stop to `new_avg − 1R/new_qty`. Restart attribution is the
+//! rung's order id, as for every rung.
+//!
+//! A working add whose price falls to or below the lot's average is asked to
+//! cancel on the next mark (`ADD_OUT_OF_PROFIT`); a full exit withdraws it
+//! as every working buy. Once an add's shares arrive, the lot's management R
+//! re-anchors at the stop those fills left (`risk_anchor`, the Python
+//! `_grow_pyramid_position`'s `initial_stop = new_stop`); the reducer's
+//! `initial_stop` — the entry's, which the surfaces and attribution read — is
+//! not moved.
+//!
 //! # Not decided here
 //!
-//! `ACCUMULATE` management and entries (`STRATEGY.md` §7-2); the exit-forecast
-//! lean (③.42, the ⑥ defer) has no producer and arrives only when a caller
-//! injects one; ⑥.5 pyramiding and ⑥.6 re-scenario (not policy rungs);
+//! `ACCUMULATE` management and entries (`STRATEGY.md` §7-2); ⑥.6 re-scenario
+//! (NOT_READY, `stock_position::RESCENARIO_NOT_READY`);
 //! promotion; a correction of a trigger bar already evaluated; reconciling an
 //! order of a starter lot that bought new shares while another of its buy
 //! orders had bought — the broker's average is that order's, not the lot's,
@@ -319,9 +375,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+use stock_data::bar::to_f64;
 use stock_data::calendar::{
     MarketCalendar, SessionState, local_datetime, local_minute, market_tz, trading_days_between,
 };
+use stock_data::indicators::wilder_rsi;
+use stock_data::intraday::session_elapsed_fraction;
 use stock_domain::abi::SemanticAbiV1;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateId;
@@ -334,17 +393,21 @@ use stock_domain::numeric::{Fixed, Money, Price, Qty, RoundMode};
 use stock_domain::quality::Quality;
 use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey, Pit4};
 use stock_execution::{
-    AccountKey, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent, StrategyId,
-    StrategyIntent, TimeInForce,
+    AccountKey, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent, PreflightQuote,
+    StrategyId, StrategyIntent, TimeInForce,
 };
 use stock_position::policies::Fired;
+use stock_position::policies::forecast::{
+    ExitForecastParams, ForecastInputs, compute_exit_forecast,
+};
+use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
     BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState, LadderRung,
     LadderStage, ManageFacts, ManageFactsInput, OrderId, PlannedLadder, PolicyContext,
     PositionError, PositionEvent, PositionIntent, PositionPhase, PositionPolicy, PositionState,
-    PromotionGate, Proposal, Purpose, Ratio, ReasonCode, ReconciledOrder, Reservation,
-    ReservationClass, Rule, RungId, RungKind, RungStatus, Side, Sleeve, StrategyParams,
-    StrategyPolicy, Tp1Anchor, Transition, reduce_position,
+    PromotionGate, Proposal, Purpose, PyramidFacts, Ratio, ReasonCode, ReconciledOrder,
+    Reservation, ReservationClass, Rule, RungId, RungKind, RungStatus, Side, Sleeve,
+    StrategyParams, StrategyPolicy, Tp1Anchor, Transition, reduce_position,
 };
 use stock_provider::orchestrator::health::worse_of;
 use stock_runtime::config::digest;
@@ -359,9 +422,12 @@ use stock_strategy::policy_params::{
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 
-use super::plan::entry_intent_id;
+use super::derive::{
+    SESSION_ACTIVITY, SESSION_START_NS, SESSION_TURNOVER, SESSION_VOLUME, TICK_RVOL,
+};
+use super::plan::{ADV_PARTICIPATION_BP, entry_intent_id, spread_refusal};
 use super::scan::{EntryIntentDraft, fact_event_id};
-use super::{BarStore, TruthView, bar_timeframe};
+use super::{BarStore, CompletedBar, TruthView, bar_timeframe};
 use crate::execution::ExecutionPlan;
 
 // ── constants ────────────────────────────────────────────────────────────────
@@ -408,8 +474,10 @@ pub const MAIN_NO_BUDGET: &str = "MAIN_NO_BUDGET";
 /// The `STRATEGY.md` §7-1 branch order this module and the `stock-position`
 /// lattice implement, highest priority first: ① a closed or exiting lot is
 /// not evaluated, ② unusable data holds, ③–⑧ are `StrategyPolicy`'s walk.
-/// ⑥.5 pyramiding and ⑥.6 re-scenario are not policy rungs and never fire
-/// here. A package whose compiled exit priority is another order is refused
+/// ⑥.5 pyramiding is decided by the walk and sent by this module (module
+/// doc, "Pyramiding"); ⑥.6 re-scenario is NOT_READY and never fires
+/// (`stock_position::RESCENARIO_NOT_READY`). A package whose compiled exit
+/// priority is another order is refused
 /// (`PACKAGE_UNREADABLE`): its lots would be managed by a priority it does not
 /// declare.
 const LATTICE_ORDER: [ExitRung; 14] = [
@@ -508,11 +576,29 @@ pub enum HoldReason {
     /// the tick's earlier buys (durable admission refuses it).
     #[serde(rename = "CASH_SHORT")]
     CashShort,
+    /// ⑥.5: an earlier add of the lot is still live — one add at a time (the
+    /// idempotent marker).
+    #[serde(rename = "ADD_LIVE")]
+    AddLive,
+    /// ⑥.5: the plan's unfilled main entry and ladder legs were asked to
+    /// cancel before the add (`STRATEGY.md` §7-1 "피라미딩 arm 시 미체결
+    /// 사다리 leg 를 먼저 전량 회수"); the add waits for the venue's answer.
+    #[serde(rename = "PLAN_WITHDRAWING")]
+    PlanWithdrawing,
+    /// ⑥.5: the add would take the instrument past the per-instrument notional
+    /// cap (`STRATEGY.md` §6 20 %), or the capital it is measured on is
+    /// unknown.
+    #[serde(rename = "NOTIONAL_CAP")]
+    NotionalCap,
+    /// ⑥.5: the entry liquidity gate refuses — the spread wider than 50 bp of
+    /// the mid, or 1 % of ADV below one share (`plan.rs` gate 5).
+    #[serde(rename = "LIQUIDITY")]
+    Liquidity,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 15] = [
+    pub const ALL: [HoldReason; 19] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -528,6 +614,10 @@ impl HoldReason {
         HoldReason::LotContradiction,
         HoldReason::NewRiskBlocked,
         HoldReason::CashShort,
+        HoldReason::AddLive,
+        HoldReason::PlanWithdrawing,
+        HoldReason::NotionalCap,
+        HoldReason::Liquidity,
     ];
 
     /// Stable contract string.
@@ -548,6 +638,10 @@ impl HoldReason {
             HoldReason::LotContradiction => "LOT_CONTRADICTION",
             HoldReason::NewRiskBlocked => "NEW_RISK_BLOCKED",
             HoldReason::CashShort => "CASH_SHORT",
+            HoldReason::AddLive => "ADD_LIVE",
+            HoldReason::PlanWithdrawing => "PLAN_WITHDRAWING",
+            HoldReason::NotionalCap => "NOTIONAL_CAP",
+            HoldReason::Liquidity => "LIQUIDITY",
         }
     }
 }
@@ -661,6 +755,14 @@ pub enum CancelReason {
     /// so the resting ladder legs below are withdrawn.
     #[serde(rename = "MAIN_WITHDRAWS_LEGS")]
     MainWithdrawsLegs,
+    /// ⑥.5: the plan's resting main entry or ladder legs are withdrawn before
+    /// an add, so the 1R is never committed below and above at once.
+    #[serde(rename = "PYRAMID_WITHDRAWS_PLAN")]
+    PyramidWithdrawsPlan,
+    /// ⑥.5: a working add whose price fell to or below the lot's average —
+    /// `STRATEGY.md` §7-1 "손실 중 추가 구조적 불가" holds while it rests.
+    #[serde(rename = "ADD_OUT_OF_PROFIT")]
+    AddOutOfProfit,
 }
 
 impl CancelReason {
@@ -671,6 +773,8 @@ impl CancelReason {
             CancelReason::ExitWithdrawsBuy => "EXIT_WITHDRAWS_BUY",
             CancelReason::ProtectCancelFirst => "PROTECT_CANCEL_FIRST",
             CancelReason::MainWithdrawsLegs => "MAIN_WITHDRAWS_LEGS",
+            CancelReason::PyramidWithdrawsPlan => "PYRAMID_WITHDRAWS_PLAN",
+            CancelReason::AddOutOfProfit => "ADD_OUT_OF_PROFIT",
         }
     }
 }
@@ -735,6 +839,22 @@ pub struct AccountGates {
     /// The venue's `BUY` commission rate (`FeeSchedule`'s), the fee budget a
     /// planned add reserves; `None` = unknown, no add.
     pub buy_commission: Option<Fixed>,
+    /// `AccountSnapshot::capital_base` — `cash_available + pending + Σ held
+    /// notional` — the denominator of the per-instrument notional cap a
+    /// pyramid add is held to (`plan.rs` "Sizing"); `None` = unknown, no add.
+    pub capital_base: Option<Money>,
+    /// The per-instrument notional cap, ppm of [`AccountGates::capital_base`]
+    /// (`PlanPolicy::limits.per_instrument_ppm`, `STRATEGY.md` §6 20 %);
+    /// `None` = unknown, no add.
+    pub per_instrument_cap_ppm: Option<u32>,
+    /// What each instrument already commits: its open lots' cost plus its live
+    /// buys' reservations (`CapitalView::deployed_by_instrument` +
+    /// `pending_buy_by_instrument`). An instrument not listed commits nothing.
+    pub exposure_by_instrument: BTreeMap<String, Money>,
+    /// The execution mode plans without a book (`ExecutionMode::Replay`,
+    /// `plan.rs` gate 3): a pyramid add without a quote passes the spread gate
+    /// unobserved instead of holding.
+    pub unquoted_adds: bool,
 }
 
 /// One instrument's side of the gates.
@@ -746,6 +866,13 @@ pub struct InstrumentGates {
     pub market_event_ns: Option<i64>,
     /// The quote.
     pub quote: QuoteState,
+    /// The top of book the quote state was judged from, for the entry spread
+    /// gate a pyramid add passes (`plan.rs` gate 5); `None` = no book.
+    pub book: Option<PreflightQuote>,
+    /// Average daily traded value at the account's money scale, for the 1 %
+    /// participation clip (`plan.rs` "Sizing"); `None` = unknown: not
+    /// clipped, as for an entry.
+    pub adv_turnover: Option<Money>,
 }
 
 impl InstrumentGates {
@@ -754,6 +881,8 @@ impl InstrumentGates {
         truth_fresh: false,
         market_event_ns: None,
         quote: QuoteState::Absent,
+        book: None,
+        adv_turnover: None,
     };
 }
 
@@ -878,13 +1007,16 @@ pub struct DisclosureExit {
     pub detail: String,
 }
 
-/// An exit-forecast lean, injected until its producer exists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The exit forecast one bar decision read ([`exit_forecast`]): the lean the
+/// lattice consumes and the numbers a decision that read it records.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Forecast {
     /// The lean.
     pub lean: ForecastLean,
     /// How many forecast axes were present.
     pub axes: u8,
+    /// The effective score the lean was decided from.
+    pub score: f64,
 }
 
 // ── outputs ──────────────────────────────────────────────────────────────────
@@ -1249,6 +1381,8 @@ fn swing_params(declared: &SwingPmParams) -> Result<StrategyParams, PositionErro
         time_stop_min_mfe_r: ppm(declared.time_stop_min_mfe_r_ppm())?,
         trail_defer_danger_r: ppm(declared.trail_defer_danger_r_ppm())?,
         holding_limit_trading_days: declared.holding_limit_trading_days(),
+        // The position grammar declares no pyramid key; §7-1's literals.
+        pyramid: PyramidParams::canonical()?,
     })
 }
 
@@ -1461,6 +1595,12 @@ pub struct ManageMemory {
     /// document from before it is a single-leg lot, which is what it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ladder: Option<LadderMemory>,
+    /// The stop an add's fills re-anchored the lot's management R to
+    /// (⑥.5; the Python `_grow_pyramid_position`'s `initial_stop = new_stop`).
+    /// Absent from the document until a lot first pyramids, so every sidecar
+    /// written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    risk_anchor: Option<Price>,
 }
 
 /// What a starter lot remembers about its plan beside the reducer's rungs.
@@ -1571,6 +1711,12 @@ impl ManageMemory {
     /// "Contradictions").
     pub const fn contradicted(&self) -> bool {
         self.contradicted
+    }
+
+    /// The stop an add re-anchored the lot's management R to, once it
+    /// pyramided (module doc, "Pyramiding").
+    pub const fn risk_anchor(&self) -> Option<Price> {
+        self.risk_anchor
     }
 }
 
@@ -1858,13 +2004,12 @@ impl ManageRuntime {
     ///
     /// `bars` must hold the view's bar (same interval end and revision); a
     /// view that carries no closed trigger bar, or one the store did not
-    /// admit, decides nothing. `forecast` is injected until the exit-forecast
-    /// producer exists: `None` keeps ③.42 inert and never defers ⑥.
-    #[allow(clippy::too_many_arguments)]
+    /// admit, decides nothing. The exit forecast the lattice reads (③.42, the
+    /// ⑥ defer, ⑥.5) is produced here from the view and `bars` (module doc,
+    /// "Exit forecast").
     pub fn on_bar(
         &mut self,
         view: &TruthView,
-        forecast: Option<Forecast>,
         bars: &BarStore,
         calendar: &dyn MarketCalendar,
         gates: &ManageGates,
@@ -1886,7 +2031,6 @@ impl ManageRuntime {
         self.instant_check(&ids, now)?;
         let bar = BarView {
             view,
-            forecast,
             bars,
             calendar,
             gates,
@@ -2618,12 +2762,14 @@ fn note_session(lot: &mut ManagedLot, calendar: &dyn MarketCalendar, at_ns: i64)
     }
 }
 
-/// The lattice's facts for one decision instant.
+/// The lattice's facts for one decision instant. `pyramid` = ⑥.5's facts, on
+/// a bar decision of a lot whose market pyramids; `None` turns the rung off.
 fn manage_facts(
     lot: &ManagedLot,
     calendar: &dyn MarketCalendar,
     now: i64,
     forecast: Option<Forecast>,
+    pyramid: Option<PyramidFacts>,
 ) -> Result<ManageFacts, ManageError> {
     let trading_days_held = match (lot.memory.entry_date, trading_date(calendar, now)) {
         (Some(entry), Some(today)) => trading_days_between(calendar, entry, today)
@@ -2641,6 +2787,8 @@ fn manage_facts(
         target_at_entry: lot.memory.target_at_entry,
         lean: forecast.map(|forecast| forecast.lean),
         forecast_axes: forecast.map_or(0, |forecast| forecast.axes),
+        risk_anchor_stop: lot.memory.risk_anchor,
+        pyramid,
     })?)
 }
 
@@ -2730,7 +2878,9 @@ fn action_of(fired: &Fired) -> Action {
         } => Action::Protective,
         Proposal::Exit { .. } => Action::Discretionary,
         Proposal::Reduce { .. } => Action::Reduce,
-        Proposal::RaiseStop { .. } => Action::Raise,
+        // An add sends no sell and moves no stop until it fills; it is judged
+        // by `pyramid_step` under the new-risk gates, never here.
+        Proposal::RaiseStop { .. } | Proposal::Pyramid { .. } => Action::Raise,
     }
 }
 
@@ -2743,6 +2893,9 @@ struct Judge {
     matching_ok: bool,
     /// The session said `HALTED`.
     halted: bool,
+    /// The session is `REGULAR` — the only one an entry is planned in
+    /// (`plan.rs` gate 3), so the only one a pyramid add goes out in.
+    regular: bool,
     draining: bool,
     instrument: InstrumentGates,
     market: MarketId,
@@ -2762,6 +2915,7 @@ impl Judge {
             session_ok: manage_window(lot.market(), session),
             matching_ok: matching_window(lot.market(), session, now_ns, calendar),
             halted: session == Some(SessionState::Halted),
+            regular: session == Some(SessionState::Regular),
             draining: gates.draining,
             instrument: account
                 .instruments
@@ -3616,6 +3770,7 @@ fn open_lot(
         contradicted: false,
         closed: false,
         ladder: opening.starter.map(|_| LadderMemory::default()),
+        risk_anchor: None,
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -3967,7 +4122,9 @@ fn feed(
         return Ok(());
     }
     let buy = lot.memory.buys.contains_key(&fact.intent_id);
+    let pyramided_before = pyramided(&lot.state);
     translate(work, lot, fact, buy)?;
+    note_risk_anchor(lot, pyramided_before);
     settle(work, lot, fact)
 }
 
@@ -4720,12 +4877,165 @@ fn reconciled_truth(
     }))
 }
 
+// ── exit forecast ────────────────────────────────────────────────────────────
+
+/// Completed daily closes the momentum axis reads: the legacy indicator feed
+/// asked KIS for the daily chart of the 80 calendar days before the trading
+/// date (`kis_indicator_feed._FETCH_CALENDAR_DAYS`) and dropped today's bar.
+const RSI_LOOKBACK_DAYS: i64 = 80;
+/// Wilder RSI period of the momentum axis (`kis_indicator_feed` `rsi_period`).
+const RSI_PERIOD: usize = 14;
+/// A daily baseline whose newest completed bar is older than this many
+/// calendar days is stale and reads as no RSI
+/// (`kis_indicator_feed` `max_bar_staleness_days`).
+const RSI_MAX_STALENESS_DAYS: i64 = 6;
+
+/// The R a lot is managed in: `avg − anchor`, the anchor being the stop an
+/// add re-anchored it to when that is a real stop of the lot below its cost,
+/// else the initial stop (`StrategyPolicy`'s own rule).
+fn managed_risk(lot: &ManagedLot) -> Option<Price> {
+    let initial = lot.state.initial_stop()?;
+    let avg = lot.state.avg_price();
+    let anchor = match lot.memory.risk_anchor {
+        Some(anchor) if anchor.raw() >= initial.raw() && anchor.raw() < avg.raw() => anchor,
+        _ => initial,
+    };
+    let risk = avg.raw().checked_sub(anchor.raw())?;
+    Price::new(risk, avg.scale()).ok()
+}
+
+/// The `SESSION.ACTIVITY` fact a decision at `now` may read: of the current
+/// session, describing an instant at or before `now` and knowable by then.
+fn session_activity<'v>(
+    view: &'v TruthView,
+    calendar: &dyn MarketCalendar,
+    now: i64,
+) -> Option<(&'v NormalizedFact, Quality)> {
+    let capability = CapabilityId(SESSION_ACTIVITY.to_owned());
+    let fact = view.facts.get(&capability)?;
+    if fact.occurred_at_ns > now || fact.available_at_ns > now {
+        return None;
+    }
+    let session = session_elapsed_fraction(calendar, view.market, now)?;
+    let start = fact.values.get(SESSION_START_NS)?;
+    if start.scale() != 0 || start.raw() != session.session_start_ns() {
+        return None;
+    }
+    let quality = worse_of(
+        view.capabilities
+            .get(&capability)
+            .map_or(Quality::Missing, |state| state.quality),
+        fact.quality,
+    );
+    Some((fact, quality))
+}
+
+/// The exit forecast of one bar decision (module doc, "Exit forecast"): the
+/// lot's entry geometry and the axes the runtime knows at `now` — completed
+/// bars and facts only.
+fn exit_forecast(
+    lot: &ManagedLot,
+    view: &TruthView,
+    bars: &BarStore,
+    calendar: &dyn MarketCalendar,
+    tf: Timeframe,
+    close: Price,
+    now: i64,
+) -> Forecast {
+    let market = lot.market();
+    let instrument = lot.instrument();
+    let today = local_datetime(now, market_tz(market)).date_naive();
+    let date_of = |ts_ns: i64| local_datetime(ts_ns, market_tz(market)).date_naive();
+    let known = |bar: &CompletedBar<'_>| {
+        bar.provenance.occurred_at_ns <= now
+            && bar.provenance.available_at_ns <= now
+            && actionable(bar.provenance.quality)
+            && bar.bar.price_scale() == close.scale()
+    };
+
+    // ① the day's range so far: the session's completed trigger bars.
+    let mut range: Option<(Price, Price)> = None;
+    for bar in bars.completed(instrument, tf) {
+        if !known(&bar) || date_of(bar.bar.ts_ns()) != today {
+            continue;
+        }
+        let (high, low) = (bar.bar.high(), bar.bar.low());
+        range = Some(match range {
+            None => (high, low),
+            Some((h, l)) => (
+                if high.raw() > h.raw() { high } else { h },
+                if low.raw() < l.raw() { low } else { l },
+            ),
+        });
+    }
+
+    // ② Wilder RSI(14) of the completed daily closes before today, over the
+    // legacy feed's 80-calendar-day window; stale history reads as none.
+    let earliest = today - chrono::Duration::days(RSI_LOOKBACK_DAYS);
+    let daily: Vec<(NaiveDate, Price)> = bars
+        .completed(instrument, Timeframe::D1)
+        .filter(|bar| known(bar))
+        .map(|bar| (date_of(bar.bar.ts_ns()), bar.bar.close()))
+        .filter(|(date, _)| *date < today && *date >= earliest)
+        .collect();
+    let rsi = match daily.last() {
+        Some((last, _)) if (today - *last).num_days() <= RSI_MAX_STALENESS_DAYS => {
+            let closes: Vec<Price> = daily.iter().map(|(_, close)| *close).collect();
+            wilder_rsi(&closes, RSI_PERIOD).ok().flatten()
+        }
+        _ => None,
+    };
+
+    // ③ RVOL and the session VWAP, from the session's activity fact: the
+    // RVOL when the fact may be decided on, the VWAP only from totals that
+    // miss no bar (a `DEGRADED` total is a VWAP of part of the session).
+    let activity = session_activity(view, calendar, now);
+    let rvol = activity
+        .filter(|(_, quality)| actionable(*quality))
+        .and_then(|(fact, _)| fact.values.get(TICK_RVOL))
+        .map(|rvol| to_f64(*rvol));
+    let vwap = activity
+        .filter(|(_, quality)| *quality == Quality::Healthy)
+        .and_then(|(fact, _)| {
+            let turnover = fact.values.get(SESSION_TURNOVER)?;
+            let volume = fact.values.get(SESSION_VOLUME)?;
+            (volume.raw() > 0).then(|| to_f64(*turnover) / to_f64(*volume))
+        });
+
+    let inputs = ForecastInputs {
+        last_price: to_f64(close),
+        vwap,
+        structure_lo: lot.memory.entry_structure_lo.map(to_f64),
+        day_high: range.map(|(high, _)| to_f64(high)),
+        day_low: range.map(|(_, low)| to_f64(low)),
+        rsi,
+        rvol,
+        // No producer in the runtime (module doc, "Exit forecast").
+        regime: None,
+        anticipatory_below_streak: None,
+        anticipatory_confirm_polls: 3,
+        bars_held: lot.memory.bars_held(),
+        entry_price: to_f64(lot.state.avg_price()),
+        per_share_risk: managed_risk(lot).map_or(0.0, to_f64),
+        high_water: lot.memory.high_water.map_or(to_f64(close), to_f64),
+        positive_catalyst_severity: None,
+        news_velocity_surge: false,
+        news_catalyst_age_sec: None,
+        sector_strength: None,
+    };
+    let forecast = compute_exit_forecast(&inputs, &ExitForecastParams::canonical());
+    Forecast {
+        lean: forecast.lean,
+        axes: forecast.n_axes_present,
+        score: forecast.score,
+    }
+}
+
 // ── bars ─────────────────────────────────────────────────────────────────────
 
 /// One `on_bar` call's inputs.
 struct BarView<'a> {
     view: &'a TruthView,
-    forecast: Option<Forecast>,
     bars: &'a BarStore,
     calendar: &'a dyn MarketCalendar,
     gates: &'a ManageGates,
@@ -4825,6 +5135,8 @@ fn bar_step(
     if let (Some(swings), Some(_)) = (swings, swing_low) {
         read.push(fact_event_id(swings).map_err(tape_error)?);
     }
+    // ⑥.5 judges a new high against every mark before this bar.
+    let prior_high_water = lot.memory.high_water;
     if judge.session_ok {
         note_session(lot, input.calendar, now);
         // Only data a decision may read moves the excursion.
@@ -4844,11 +5156,32 @@ fn bar_step(
             });
         }
     }
+    let forecast = exit_forecast(lot, view, input.bars, input.calendar, tf, close, now);
+    // `STRATEGY.md` §7-1 US 관리: the US book runs the grid with ⑥.5 off.
+    let pyramid = (lot.market() == MarketId::Kr).then_some(PyramidFacts { prior_high_water });
     let policy = StrategyPolicy::with_facts(
         **params,
-        manage_facts(lot, input.calendar, now, input.forecast)?,
+        manage_facts(lot, input.calendar, now, Some(forecast), pyramid)?,
     );
     let fired = policy.evaluate(&lot.state, &market_event(probe_key(), close, swing_low))?;
+    if let Some(Fired {
+        proposal: Proposal::Pyramid { qty, limit, .. },
+        ..
+    }) = fired
+    {
+        let add = PyramidBar {
+            close,
+            swing_low,
+            quality,
+            read: &read,
+            source_seq: view.delivery_seq,
+            now,
+            forecast,
+            qty,
+            limit,
+        };
+        return pyramid_step(work, lot, &judge, account, &add);
+    }
     let Some(fired) = fired else {
         if judge.session_ok {
             lot.memory.last_hold = None;
@@ -5048,7 +5381,8 @@ fn mark_step(
         }
         return Ok(());
     }
-    let policy = StrategyPolicy::with_facts(**params, manage_facts(lot, calendar, now, None)?);
+    let policy =
+        StrategyPolicy::with_facts(**params, manage_facts(lot, calendar, now, None, None)?);
     let fired = policy.evaluate(&lot.state, &market_event(probe_key(), mark.price, None))?;
     if fired.is_none_or(|fired| fired.rule != Rule::ProtectiveStop) {
         // The lattice cannot see this breach (a cost at or below the initial
@@ -5107,6 +5441,24 @@ enum AddPrefix<'d> {
     /// The scan's trigger: its `market facts → candidate → scenario → entry`
     /// prefix, its `ENTRY_PM_INTENT` link the order's parent — the main entry.
     Draft(&'d EntryIntentDraft),
+}
+
+/// Which add [`emit_add`] sends.
+#[derive(Clone, Debug)]
+enum AddRequest {
+    /// A planned rung, by its index in the frozen plan (`AddRequested`): the
+    /// reducer sizes it against what the 1R has left.
+    Planned(usize),
+    /// ⑥.5: a pyramid leg at a new high (`PyramidRequested`), sized by the
+    /// lattice and the entry gates.
+    Pyramid {
+        /// The new rung's id.
+        rung: RungId,
+        /// The limit: the decision price.
+        limit: Price,
+        /// Shares.
+        qty: Qty,
+    },
 }
 
 /// What became of one planned add.
@@ -5181,9 +5533,10 @@ fn emit_add(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     decision: &Decision<'_>,
-    index: usize,
+    request: AddRequest,
     prefix: AddPrefix<'_>,
     intent_id: String,
+    evidence: Vec<NumericObservation>,
 ) -> Result<Added, ManageError> {
     if work.book.intents.contains_key(&intent_id) {
         return Err(ManageError::Internal("an add's intent id repeats"));
@@ -5200,10 +5553,20 @@ fn emit_add(
         decision.source_seq,
         format!("add:{intent_id}"),
     )?;
-    let event = PositionEvent::AddRequested {
-        ordering,
-        tranche_idx: index,
-        order_id: OrderId::new(intent_id.clone())?,
+    let order_id = OrderId::new(intent_id.clone())?;
+    let event = match request {
+        AddRequest::Planned(index) => PositionEvent::AddRequested {
+            ordering,
+            tranche_idx: index,
+            order_id,
+        },
+        AddRequest::Pyramid { rung, limit, qty } => PositionEvent::PyramidRequested {
+            ordering,
+            rung_id: rung,
+            limit,
+            qty,
+            order_id,
+        },
     };
     let context = protection_context(Quality::Healthy)?;
     let transition = match reduce_position(&lot.state, &event, &context, &HoldPolicy) {
@@ -5261,7 +5624,9 @@ fn emit_add(
     let package = work.package(lot)?;
     let (parent, step, fingerprint, pm) = match prefix {
         AddPrefix::Lot => {
-            let (pm, pm_item) = pm_link(work, lot, decision, numeric.clone())?;
+            let mut read = numeric.clone();
+            read.extend(evidence);
+            let (pm, pm_item) = pm_link(work, lot, decision, read)?;
             let mut facts = lot.memory.entry.root_facts.clone();
             for fact in &decision.facts {
                 if !facts.contains(fact) {
@@ -5534,7 +5899,15 @@ fn ladder_step(
         return Ok(());
     }
     let intent_id = leg.id(lot);
-    match emit_add(work, lot, &leg, index, AddPrefix::Lot, intent_id)? {
+    match emit_add(
+        work,
+        lot,
+        &leg,
+        AddRequest::Planned(index),
+        AddPrefix::Lot,
+        intent_id,
+        Vec::new(),
+    )? {
         Added::Sent(_) => lot.memory.last_hold = None,
         Added::Held(reason, detail) => hold_with(work, lot, Cause::LadderLeg, reason, detail),
         Added::NoBudget => {
@@ -5607,9 +5980,10 @@ fn main_step(
         work,
         lot,
         &decision,
-        index,
+        AddRequest::Planned(index),
         AddPrefix::Draft(draft),
         intent_id,
+        Vec::new(),
     )? {
         Added::Sent(intent_id) => {
             lot.memory.last_hold = None;
@@ -5788,7 +6162,13 @@ fn ladder_mark_step(
     gates: &ManageGates,
     at: Pit4,
 ) -> Result<(), ManageError> {
-    if lot.memory.ladder.is_none() || lot.state.phase().is_terminal() {
+    if lot.state.phase().is_terminal() {
+        return Ok(());
+    }
+    if actionable(mark.fact.quality) && mark.price.scale() == lot.state.avg_price().scale() {
+        withdraw_losing_add(work, lot, mark.price)?;
+    }
+    if lot.memory.ladder.is_none() {
         return Ok(());
     }
     let now = at.decision_at_ns();
@@ -5805,6 +6185,405 @@ fn ladder_mark_step(
         &judge,
         account,
     )
+}
+
+// ── ⑥.5 pyramiding ───────────────────────────────────────────────────────────
+
+/// One bar's ⑥.5 proposal and what the decision read.
+struct PyramidBar<'a> {
+    close: Price,
+    swing_low: Option<Price>,
+    quality: Quality,
+    read: &'a [EventId],
+    source_seq: u64,
+    now: i64,
+    forecast: Forecast,
+    qty: Qty,
+    limit: Price,
+}
+
+/// ⑥.5 on one closed bar (module doc, "Pyramiding"): the lattice proposed an
+/// add; it goes out only through the gates an entry passes, after the plan's
+/// unfilled rungs are withdrawn, and as a `LIMIT` `BUY` the reducer records
+/// as a `PYRAMID` rung.
+fn pyramid_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    judge: &Judge,
+    account: &AccountGates,
+    add: &PyramidBar<'_>,
+) -> Result<(), ManageError> {
+    let cause = Cause::Rule(Rule::Pyramid);
+    if !judge.session_ok {
+        hold(work, lot, cause, HoldReason::SessionClosed);
+        return Ok(());
+    }
+    if !actionable(add.quality) {
+        hold(work, lot, cause, HoldReason::DataNotActionable);
+        return Ok(());
+    }
+    // The bar's price reaches the reducer first: the clock, and the mark the
+    // add's in-profit check reads.
+    feed_price(
+        work,
+        lot,
+        add.now,
+        add.source_seq,
+        add.close,
+        add.swing_low,
+        add.quality,
+        add.read,
+        &HoldPolicy,
+    )?;
+    if !matches!(
+        lot.state.phase(),
+        PositionPhase::Open | PositionPhase::Reducing
+    ) {
+        return Ok(());
+    }
+    if let Some((reason, detail)) = pyramid_gate(work, lot, judge, account, add)? {
+        hold_with(work, lot, cause, reason, detail);
+        return Ok(());
+    }
+    let (qty, projected_stop) = match pyramid_size(lot, judge, account, add)? {
+        Ok(sized) => sized,
+        Err((reason, detail)) => {
+            hold_with(work, lot, cause, reason, Some(detail));
+            return Ok(());
+        }
+    };
+    if let Some(detail) = cash_short(work, lot, account, qty, add.limit)? {
+        hold_with(work, lot, cause, HoldReason::CashShort, Some(detail));
+        return Ok(());
+    }
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Auto,
+        facts: add.read.to_vec(),
+        class: PriorityClass::Position,
+        source_seq: add.source_seq,
+        at_ns: add.now,
+        account,
+        context: judge.context(),
+    };
+    // §7-1 "피라미딩 arm 시 미체결 사다리 leg 를 먼저 전량 회수": the plan's
+    // unfilled rungs leave before the add — a planned one written off, a
+    // resting one (and an entry still working) asked to cancel.
+    if withdraw_plan(work, lot, &decision)? {
+        hold(work, lot, cause, HoldReason::PlanWithdrawing);
+        return Ok(());
+    }
+    let rung = RungId::new(format!(
+        "pyramid{}",
+        lot.state
+            .ladder()
+            .rungs()
+            .iter()
+            .filter(|rung| rung.kind() == RungKind::Pyramid)
+            .count()
+            + 1
+    ))?;
+    let evidence = vec![
+        observation("forecast_score", fixed_statistic(add.forecast.score)?)?,
+        observation(
+            "forecast_axes",
+            Fixed::new(i64::from(add.forecast.axes), 0)?,
+        )?,
+        observation("projected_stop", projected_stop)?,
+    ];
+    let intent_id = decision.id(lot);
+    match emit_add(
+        work,
+        lot,
+        &decision,
+        AddRequest::Pyramid {
+            rung,
+            limit: add.limit,
+            qty,
+        },
+        AddPrefix::Lot,
+        intent_id,
+        evidence,
+    )? {
+        Added::Sent(_) => lot.memory.last_hold = None,
+        Added::Held(reason, detail) => hold_with(work, lot, cause, reason, detail),
+        Added::NoBudget => {
+            return Err(ManageError::Internal(
+                "a pyramid add is not sized against the 1R headroom",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The gates a pyramid add stops at before it is sized: a sell working on the
+/// instrument (no buy beside a sell, as the Python's working-order gate), the
+/// new-risk gates every add passes ([`add_gate`]: kill, pause, clock, drain,
+/// A11, stale truth, a market ≥ 15 min old, an unusable quote), the entry's
+/// session (`REGULAR`), quote and spread gates (`plan.rs` gates 3 and 5), and
+/// one add at a time.
+fn pyramid_gate(
+    work: &Work<'_>,
+    lot: &ManagedLot,
+    judge: &Judge,
+    account: &AccountGates,
+    add: &PyramidBar<'_>,
+) -> Result<Option<(HoldReason, Option<String>)>, ManageError> {
+    if work.sell_working(lot) {
+        return Ok(Some((HoldReason::ExitWorking, None)));
+    }
+    if let Some(held) = add_gate(lot, account, judge) {
+        return Ok(Some(held));
+    }
+    if !judge.regular {
+        // The closing auction matches orders, but no entry is planned in it.
+        return Ok(Some((
+            HoldReason::SessionClosed,
+            Some("an add, like an entry, goes out in the REGULAR session only".to_owned()),
+        )));
+    }
+    match judge.instrument.book {
+        None if !account.unquoted_adds => {
+            return Ok(Some((
+                HoldReason::QuoteUnusable,
+                Some("no top of book for the entry spread gate".to_owned()),
+            )));
+        }
+        None => {}
+        Some(book) => {
+            if judge.instrument.quote != QuoteState::Usable {
+                return Ok(Some((HoldReason::QuoteUnusable, None)));
+            }
+            if let Some(condition) = spread_refusal(Some(book)) {
+                return Ok(Some((HoldReason::Liquidity, Some(condition))));
+            }
+        }
+    }
+    let book = lot
+        .state
+        .pyramid_book()
+        .ok_or_else(|| lot.contract("a pyramid proposed for a lot without an entry order"))?;
+    if book.add_live {
+        return Ok(Some((HoldReason::AddLive, None)));
+    }
+    if add.limit.scale() != account.money_scale {
+        return Err(ManageError::ScaleMismatch(format!(
+            "{}: an add's limit is off the account's money scale {}",
+            lot.position_id, account.money_scale
+        )));
+    }
+    Ok(None)
+}
+
+/// A pyramid add's shares and the stop they bring, or the hold that keeps it.
+type Sized = Result<(Qty, Price), (HoldReason, String)>;
+
+/// The lattice's add, held to the entry sizing caps (`plan.rs` "Sizing"):
+/// 1 % of ADV when known (absent: not clipped, as an entry), and the
+/// per-instrument notional cap over what the instrument already commits. A
+/// cut add is judged again by the §7-1 stop rule — its stop below its new
+/// average — and the reducer judges it once more.
+fn pyramid_size(
+    lot: &ManagedLot,
+    judge: &Judge,
+    account: &AccountGates,
+    add: &PyramidBar<'_>,
+) -> Result<Sized, ManageError> {
+    let limit = i128::from(add.limit.raw());
+    let mut qty = i128::from(add.qty.raw());
+    if let Some(adv) = judge.instrument.adv_turnover {
+        let cap = i128::from(adv.raw()) * i128::from(ADV_PARTICIPATION_BP) / i128::from(BP);
+        qty = qty.min(cap / limit);
+        if qty < 1 {
+            return Ok(Err((
+                HoldReason::Liquidity,
+                format!(
+                    "{ADV_PARTICIPATION_BP} bp of ADV {} is {cap}, below one share at {limit}",
+                    adv.raw()
+                ),
+            )));
+        }
+    }
+    let (Some(base), Some(ppm)) = (account.capital_base, account.per_instrument_cap_ppm) else {
+        return Ok(Err((
+            HoldReason::NotionalCap,
+            "the capital base or the per-instrument cap is unknown".to_owned(),
+        )));
+    };
+    let cap = i128::from(base.raw()) * i128::from(ppm) / i128::from(PPM);
+    let held = account
+        .exposure_by_instrument
+        .get(lot.instrument())
+        .map_or(0, |money| i128::from(money.raw()));
+    qty = qty.min((cap - held).max(0) / limit);
+    if qty < 1 {
+        return Ok(Err((
+            HoldReason::NotionalCap,
+            format!(
+                "the notional cap {ppm} ppm of {} is {cap}, {held} held",
+                base.raw()
+            ),
+        )));
+    }
+    // The stop the add brings at the size it goes out at: the reducer's own
+    // `max(stop, ceil((cost' − 1R) / qty'))`, and it must clear the new average.
+    let qty_open = i128::from(lot.state.qty().raw());
+    let new_qty = qty_open + qty;
+    let new_cost = i128::from(lot.state.cost_basis().raw()) + qty * limit;
+    let stop = lot
+        .state
+        .stop()
+        .ok_or_else(|| lot.contract("a SWING lot without a stop"))?;
+    let required = (new_cost - i128::from(lot.state.initial_risk_1r().raw()) + new_qty - 1)
+        .div_euclid(new_qty);
+    let projected = required.max(i128::from(stop.raw()));
+    if new_cost <= i128::from(stop.raw()) * new_qty || projected * new_qty >= new_cost {
+        return Ok(Err((
+            HoldReason::NotionalCap,
+            format!("the capped add of {qty} leaves no stop below the new average"),
+        )));
+    }
+    let qty = i64::try_from(qty).map_err(|_| DomainError::NumericOverflow)?;
+    let projected = i64::try_from(projected).map_err(|_| DomainError::NumericOverflow)?;
+    Ok(Ok((
+        Qty::new(qty, 0)?,
+        Price::new(projected, add.limit.scale())?,
+    )))
+}
+
+/// Whether the account's free cash after the call's earlier buys holds `qty`
+/// at `limit` with its fee budget; `Some` = it does not, and why. Judged
+/// before the plan is withdrawn, so an add the cash cannot pay for withdraws
+/// nothing ([`emit_add`] judges it again).
+fn cash_short(
+    work: &Work<'_>,
+    lot: &ManagedLot,
+    account: &AccountGates,
+    qty: Qty,
+    limit: Price,
+) -> Result<Option<String>, ManageError> {
+    let (Some(cash), Some(rate)) = (account.cash_available, account.buy_commission) else {
+        return Ok(Some("free cash or the fee schedule is unknown".to_owned()));
+    };
+    if cash.scale() != account.money_scale {
+        return Err(ManageError::ScaleMismatch(format!(
+            "{}: the free cash is off the account's money scale {}",
+            lot.position_id, account.money_scale
+        )));
+    }
+    let notional = i128::from(qty.raw()) * i128::from(limit.raw());
+    let amount = notional + buy_fee_budget(notional, i128::from(qty.raw()), rate);
+    let spent = work
+        .cash_spent
+        .get(lot.account.account_id())
+        .copied()
+        .unwrap_or(0);
+    let free = i128::from(cash.raw()) - i128::from(spent);
+    Ok((amount > free)
+        .then(|| format!("the add needs {amount} with {free} free after this call's buys")))
+}
+
+/// Withdraws the plan's unfilled rungs before an add: every `PLANNED` main
+/// entry and ladder leg written off, every resting one and a still-working
+/// entry asked to cancel. `true` = something is still live and the add waits
+/// for the venue's answer.
+fn withdraw_plan(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+) -> Result<bool, ManageError> {
+    let planned = planned(lot, &[RungKind::Main, RungKind::Ladder]);
+    discard_rungs(
+        work,
+        lot,
+        &recaused(decision, Cause::LadderDiscard),
+        &planned,
+    )?;
+    let mut live: Vec<String> = lot
+        .state
+        .ladder()
+        .rungs()
+        .iter()
+        .filter(|rung| matches!(rung.kind(), RungKind::Main | RungKind::Ladder))
+        .filter(|rung| rung.status().is_open())
+        .filter_map(|rung| {
+            rung.order()
+                .map(|order| order.order_id().as_str().to_owned())
+        })
+        .collect();
+    if lot.state.entry_is_live() {
+        live.push(lot.memory.entry.intent_id.clone());
+    }
+    for intent in &live {
+        want_cancel(work, lot, intent, CancelReason::PyramidWithdrawsPlan)?;
+    }
+    Ok(lot.state.pyramid_book().is_some_and(|book| book.plan_live))
+}
+
+/// A working add whose price fell to or below the lot's average is asked to
+/// cancel (`STRATEGY.md` §7-1 "손실 중 추가 구조적 불가" holds while it rests).
+fn withdraw_losing_add(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    price: Price,
+) -> Result<(), ManageError> {
+    if lot.state.phase().is_terminal() || price.raw() > lot.state.avg_price().raw() {
+        return Ok(());
+    }
+    let working: Vec<String> = lot
+        .state
+        .ladder()
+        .rungs()
+        .iter()
+        .filter(|rung| rung.kind() == RungKind::Pyramid && rung.status() == RungStatus::Working)
+        .filter_map(|rung| {
+            rung.order()
+                .map(|order| order.order_id().as_str().to_owned())
+        })
+        .collect();
+    for intent in &working {
+        want_cancel(work, lot, intent, CancelReason::AddOutOfProfit)?;
+    }
+    Ok(())
+}
+
+/// A statistic as a tape number: six decimals, rounded half away from zero.
+fn fixed_statistic(value: f64) -> Result<Fixed, ManageError> {
+    let scaled = (value * 1_000_000.0).round();
+    if !scaled.is_finite() || scaled.abs() >= 9.0e15 {
+        return Err(ManageError::Internal(
+            "a forecast score outside the tape's range",
+        ));
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let raw = scaled as i64;
+    Ok(Fixed::new(raw, 6)?)
+}
+
+/// After a fact moved the lot's books: the shares its adds hold grew, so the
+/// management R re-anchors at the stop those fills left (module doc,
+/// "Pyramiding"; the Python `_grow_pyramid_position`).
+fn note_risk_anchor(lot: &mut ManagedLot, pyramided_before: i64) {
+    let after = pyramided(&lot.state);
+    if after <= pyramided_before {
+        return;
+    }
+    if let Some(stop) = lot.state.stop()
+        && stop.raw() < lot.state.avg_price().raw()
+    {
+        lot.memory.risk_anchor = Some(stop);
+    }
+}
+
+/// Shares the lot's adds have bought.
+fn pyramided(state: &PositionState) -> i64 {
+    state
+        .ladder()
+        .rungs()
+        .iter()
+        .filter(|rung| rung.kind() == RungKind::Pyramid)
+        .map(LadderRung::filled_qty)
+        .sum()
 }
 
 // ── kill and human commands ──────────────────────────────────────────────────
@@ -6199,6 +6978,7 @@ mod tests {
             session_ok: true,
             matching_ok: true,
             halted: false,
+            regular: true,
             draining,
             instrument,
             market: MarketId::Kr,
@@ -6210,6 +6990,8 @@ mod tests {
         truth_fresh: true,
         market_event_ns: Some(100 * ESCALATE_TIER_NS),
         quote: QuoteState::Usable,
+        book: None,
+        adv_turnover: None,
     };
 
     /// Every row of the gate table, protective first: nothing but the session
@@ -6350,9 +7132,13 @@ mod tests {
             let json = serde_json::to_string(&cause).expect("json");
             assert_eq!(json, format!("\"{}\"", cause.code()));
         }
+        assert_eq!(
+            Cause::from_code("PYRAMID").expect("⑥.5 is a rung"),
+            Cause::Rule(Rule::Pyramid)
+        );
         assert!(
-            Cause::from_code("PYRAMID").is_err(),
-            "not a rung of this lattice"
+            Cause::from_code("RESCENARIO").is_err(),
+            "⑥.6 is NOT_READY: not a rung of this lattice"
         );
     }
 

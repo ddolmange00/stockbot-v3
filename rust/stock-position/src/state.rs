@@ -910,6 +910,19 @@ impl LadderRung {
         }
     }
 
+    /// Shares this rung's order has bought so far; 0 before an order exists.
+    pub fn filled_qty(&self) -> i64 {
+        self.order
+            .as_ref()
+            .map_or(0, |order| order.cumulative_filled().raw())
+    }
+
+    /// Whether the rung is, or was, an add: it may still buy (not terminal) or
+    /// it bought something. A rung that ended with nothing bought is not.
+    pub fn counts_as_add(&self) -> bool {
+        !self.status.is_terminal() || self.filled_qty() > 0
+    }
+
     pub(crate) fn with_status(&self, status: RungStatus) -> LadderRung {
         LadderRung {
             status,
@@ -1575,9 +1588,14 @@ impl PlannedLadder {
             ));
         }
 
+        // A pyramid leg counts once it is live or has bought. One that ended
+        // with nothing bought — reaped unfilled, or written off — was never an
+        // add (`STRATEGY.md` §7-1 counts adds, and the Python counted a grown
+        // position), so it neither uses one of the three nor is the "previous
+        // leg" the next one halves.
         let pyramid: Vec<&LadderRung> = rungs
             .iter()
-            .filter(|r| r.kind == RungKind::Pyramid)
+            .filter(|r| r.kind == RungKind::Pyramid && r.counts_as_add())
             .collect();
         if pyramid.len() > MAX_PYRAMID_ADDS {
             return Err(PositionError::invalid_field(
@@ -1661,6 +1679,15 @@ impl PlannedLadder {
         Ok(PlannedLadder { rungs })
     }
 
+    /// The plan with one more rung at its end, through the same geometry gate
+    /// as [`PlannedLadder::new`] — the one way a pyramid leg, which no plan can
+    /// price in advance (it is bought at a new high), joins the lot's books.
+    pub(crate) fn appended(&self, rung: LadderRung) -> Result<PlannedLadder, PositionError> {
+        let mut rungs = self.rungs.clone();
+        rungs.push(rung);
+        PlannedLadder::new(rungs)
+    }
+
     /// Rungs with a live broker order — what a kill has to ask to cancel.
     pub fn open(&self) -> impl Iterator<Item = (usize, &LadderRung)> {
         self.rungs
@@ -1668,6 +1695,26 @@ impl PlannedLadder {
             .enumerate()
             .filter(|(_, r)| r.status == RungStatus::Working)
     }
+}
+
+/// The lot's pyramid bookkeeping ([`PositionState::pyramid_book`]), read off
+/// its orders — nothing here is stored beside them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PyramidBook {
+    /// Shares bought before any add: the entry order's and every planned
+    /// main/ladder rung's fills — the first add's "previous leg".
+    pub base_qty: i64,
+    /// Adds that are live or bought something (`STRATEGY.md` §7-1 "최대 3회").
+    pub adds_taken: u32,
+    /// Shares the latest add that bought anything bought.
+    pub last_add_qty: Option<i64>,
+    /// An add is still live (planned, working or cancel-pending): the
+    /// idempotent marker — no second add while one is out.
+    pub add_live: bool,
+    /// The entry or a planned main/ladder rung is not finished (planned,
+    /// working or cancel-pending): §7-1 withdraws the plan's unfilled rungs
+    /// before an add, so the 1R is not committed twice.
+    pub plan_live: bool,
 }
 
 // ── state ────────────────────────────────────────────────────────────────────
@@ -2296,6 +2343,41 @@ impl PositionState {
                 .rungs()
                 .iter()
                 .any(|rung| rung.status().is_open())
+    }
+
+    /// What `STRATEGY.md` §7-1 불타기 counts on this lot (⑥.5), or `None` for
+    /// a lot opened by its fill, whose original size no order records.
+    pub fn pyramid_book(&self) -> Option<PyramidBook> {
+        let entry = self.entry.as_ref()?;
+        let mut base = entry.order().cumulative_filled().raw();
+        let mut adds_taken: u32 = 0;
+        let mut last_add_qty = None;
+        let mut add_live = false;
+        let mut plan_live = entry.status().is_open();
+        for rung in self.ladder.rungs() {
+            match rung.kind() {
+                RungKind::Ladder | RungKind::Main => {
+                    base = base.saturating_add(rung.filled_qty());
+                    plan_live |= !rung.status().is_terminal();
+                }
+                RungKind::Pyramid => {
+                    if rung.counts_as_add() {
+                        adds_taken = adds_taken.saturating_add(1);
+                    }
+                    if rung.filled_qty() > 0 {
+                        last_add_qty = Some(rung.filled_qty());
+                    }
+                    add_live |= !rung.status().is_terminal();
+                }
+            }
+        }
+        Some(PyramidBook {
+            base_qty: base,
+            adds_taken,
+            last_add_qty,
+            add_live,
+            plan_live,
+        })
     }
 
     /// Lifecycle phase.

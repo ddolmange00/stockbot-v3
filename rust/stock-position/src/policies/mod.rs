@@ -26,22 +26,30 @@
 //! | ④ | TP1 | [`take_profit::tp1_target_price`] | `take_profit.rs` |
 //! | ⑤ | TP2 | [`take_profit::tp_target`] | `take_profit.rs` |
 //! | ⑥ | 트레일 | [`trail::trail_stop`] | `trail.rs` |
+//! | ⑥.5 | 피라미딩 | [`pyramid::propose_pyramid`] | `pyramid.rs` |
+//! | ⑥.6 | 재시나리오 | [`RESCENARIO_NOT_READY`] — never fires | this file |
 //! | ⑦ | 보유 상한 | `holding_limit_trading_days` | this file |
 //! | ⑧ | time-stop | [`time_stop::should_time_stop`] | `time_stop.rs` |
 //!
-//! ⑥.5 피라미딩 and ⑥.6 재시나리오 are **not** policy rungs here, and their
-//! absence changes nothing below them:
+//! ⑥.5 피라미딩 is a rung that **decides** and never sends: it fires
+//! [`Proposal::Pyramid`] (shares, limit, the stop the add brings), which this
+//! policy turns into no transition at all. The runtime takes it to the reducer
+//! as [`crate::PositionEvent::PyramidRequested`], which validates the add
+//! against the lot's books again, records the rung and its
+//! [`crate::OrderProgress`], and on every fill applies the mandatory
+//! `new_stop = new_avg − 1R/new_qty` raise. A policy that emitted the order
+//! intent itself would produce an order with no rung behind it. It is off
+//! unless [`ManageFactsInput::pyramid`] is given (`STRATEGY.md` §7-1 US 관리:
+//! US runs the grid with pyramiding off). It cannot preempt ⑧: the add needs
+//! `MFE ≥ 1.0R`, the time stop `MFE < 0.5R`. It does preempt ⑦ on the bar it
+//! fires, as the Python decider's `ADD` did; the horizon is judged again on
+//! the next bar, which is not a new high of the same price.
 //!
-//! * ⑥.5 is an `ADD`. Taking a planned rung is
-//!   [`crate::PositionEvent::AddRequested`]: the reducer sizes it against the
-//!   frozen 1R, records the [`crate::OrderProgress`] and applies the mandatory
-//!   `new_stop = new_avg − 1R/new_qty` raise. A policy that emitted the order
-//!   intent on its own would produce an order with no rung bookkeeping behind
-//!   it. It cannot preempt ⑧ either: pyramiding arms at `MFE ≥ 1.0R` and the
-//!   time stop requires `MFE < 0.5R`, so the two are disjoint by construction.
-//! * ⑥.6 rewrites the scenario's target and structure level. Neither is a
-//!   [`PositionState`] field — provenance lives in the immutable
-//!   [`stock_domain::package::PositionPin`] — so there is nothing here to move.
+//! ⑥.6 재시나리오 is **NOT_READY**: `STRATEGY.md` names the rung (§7-1 branch
+//! order; §7-1 US 관리 lists it as off for US) and nothing else — no trigger,
+//! no inputs, no threshold, no effect ([`RESCENARIO_NOT_READY`]). The lattice
+//! keeps its place and never fires it, so ⑦ and ⑧ below it behave as if it
+//! were absent.
 //!
 //! # Where the facts come from
 //!
@@ -81,21 +89,34 @@
 
 use stock_data::tick::round_to_market_tick;
 use stock_domain::market::MarketId;
-use stock_domain::numeric::{Price, Qty, RoundMode};
+use stock_domain::numeric::{Money, Price, Qty, RoundMode};
 use stock_domain::quality::Quality;
 
 use crate::error::PositionError;
 use crate::event::PositionEvent;
 use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 use crate::policy::{PolicyContext, PositionPolicy};
-use crate::state::{PositionPhase, PositionState, Sleeve};
+use crate::state::{PositionPhase, PositionState, PyramidBook, Sleeve};
 
 pub mod breakeven;
+pub mod forecast;
 pub mod giveback;
 pub mod protective;
+pub mod pyramid;
 pub mod take_profit;
 pub mod time_stop;
 pub mod trail;
+
+use pyramid::{PyramidInputs, PyramidParams, PyramidVerdict};
+
+/// Why ⑥.6 재시나리오 never fires (module doc). An owner decision, not a
+/// missing producer: the Python rung (`rescenario.decide_rescenario` over a
+/// re-evaluated daily pattern, `pattern_reeval.py`, with a `0.5R` target-raise
+/// arm and a strategy remap) was never written into `STRATEGY.md`, and its
+/// numbers are not invented here.
+pub const RESCENARIO_NOT_READY: &str = "STRATEGY.md §7-1 names ⑥.6 재시나리오 but defines no \
+     trigger, input, threshold or effect (target/structure raise, strategy remap); the legacy \
+     Python rule was never adopted into the spec — NOT_READY until the owner states it";
 
 // ── vocabulary ───────────────────────────────────────────────────────────────
 
@@ -156,6 +177,9 @@ code_enum! {
         TakeProfit2 => "TAKE_PROFIT_2",
         /// ⑥ runner trail raise.
         RunnerTrail => "RUNNER_TRAIL",
+        /// ⑥.5 add to a winner: decided here, sent through the reducer's
+        /// `PyramidRequested`.
+        Pyramid => "PYRAMID",
         /// ⑦ SWING holding horizon expired.
         HoldingLimit => "HOLDING_LIMIT",
         /// ⑧ dead money: stalled and never moved.
@@ -329,6 +353,10 @@ pub struct StrategyParams {
     /// SWING holding horizon in trading days. §7-1 `보유 상한`: `60거래일`.
     /// `0` disables the rung.
     pub holding_limit_trading_days: u32,
+    /// ⑥.5 피라미딩. §7-1 불타기: `MFE ≥ 1.0R` · `최대 3회` · `× 0.5`. Not a
+    /// package key: the position grammar declares none for it, and these are
+    /// `STRATEGY.md`'s literals, like [`crate::state::MAX_PYRAMID_ADDS`].
+    pub pyramid: PyramidParams,
 }
 
 impl StrategyParams {
@@ -361,6 +389,7 @@ impl StrategyParams {
             time_stop_min_mfe_r: Ratio::new(1, 2)?,
             trail_defer_danger_r: Ratio::new(7, 20)?,
             holding_limit_trading_days: 60,
+            pyramid: PyramidParams::canonical()?,
         })
     }
 }
@@ -398,6 +427,23 @@ pub struct ManageFactsInput {
     pub lean: Option<ForecastLean>,
     /// How many forecast axes were present. Meaningless without `lean`.
     pub forecast_axes: u8,
+    /// The stop the lot's R is measured from once an add re-anchored it
+    /// (the Python `_grow_pyramid_position`: `initial_stop = new_stop`,
+    /// `per_share_risk = new_avg − new_stop`). `None` = never pyramided: R is
+    /// `avg − initial_stop`. The reducer's `initial_stop` — the entry's — does
+    /// not move; this is the management R alone.
+    pub risk_anchor_stop: Option<Price>,
+    /// ⑥.5 피라미딩's facts; `None` = the rung is off (US, a counterfactual
+    /// arm).
+    pub pyramid: Option<PyramidFacts>,
+}
+
+/// What ⑥.5 needs beyond the lot's books.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PyramidFacts {
+    /// The highest mark seen **before** this decision — the "new high" is
+    /// judged against it. `None` = nothing seen yet: the lot's average.
+    pub prior_high_water: Option<Price>,
 }
 
 /// Validated [`ManageFactsInput`].
@@ -421,6 +467,11 @@ impl ManageFacts {
             ("manage_facts.atr_at_entry", input.atr_at_entry),
             ("manage_facts.entry_structure_lo", input.entry_structure_lo),
             ("manage_facts.target_at_entry", input.target_at_entry),
+            ("manage_facts.risk_anchor_stop", input.risk_anchor_stop),
+            (
+                "manage_facts.pyramid.prior_high_water",
+                input.pyramid.and_then(|facts| facts.prior_high_water),
+            ),
         ] {
             let Some(price) = value else { continue };
             if price.raw() <= 0 {
@@ -471,6 +522,16 @@ pub enum Proposal {
     Exit {
         /// `PROTECTIVE_EXIT` for a stop hit, `EXIT` for a discretionary one.
         purpose: Purpose,
+    },
+    /// Add to a winner (`P5 ADD`, ⑥.5). No transition here: the runtime
+    /// sends it as `PositionEvent::PyramidRequested`.
+    Pyramid {
+        /// Shares to buy.
+        qty: Qty,
+        /// The order's limit: the decision price.
+        limit: Price,
+        /// The stop the add brings once it fills whole at `limit`.
+        projected_stop: Price,
     },
 }
 
@@ -611,10 +672,21 @@ impl StrategyPolicy {
         let (Some(stop), Some(initial_stop)) = (state.stop(), state.initial_stop()) else {
             return Ok(None);
         };
+        // After an add, R is measured from the stop the add re-anchored —
+        // when that anchor is a real stop of this lot (at or above the initial
+        // one) still below its cost; anything else keeps the entry's R.
+        let anchor = match self.facts.get().risk_anchor_stop {
+            Some(anchor)
+                if anchor.raw() >= initial_stop.raw() && anchor.raw() < state.avg_price().raw() =>
+            {
+                anchor
+            }
+            _ => initial_stop,
+        };
         let risk = state
             .avg_price()
             .raw()
-            .checked_sub(initial_stop.raw())
+            .checked_sub(anchor.raw())
             .ok_or(PositionError::Overflow("policy.per_share_risk"))?;
         if risk <= 0 {
             return Ok(None);
@@ -637,6 +709,9 @@ impl StrategyPolicy {
             swing_low: trail::structure_trail_lo(*structure_low, Some(*last)),
             qty_open: state.qty(),
             sleeve: state.sleeve(),
+            cost_basis: state.cost_basis(),
+            risk_1r: state.initial_risk_1r(),
+            pyramid_book: state.pyramid_book(),
         }))
     }
 
@@ -824,6 +899,13 @@ impl StrategyPolicy {
             }
         }
 
+        // ⑥.5 피라미딩 — below every exit, raise and take-profit above it.
+        if let Some(fired) = self.pyramid(inp)? {
+            return Ok(Some(fired));
+        }
+
+        // ⑥.6 재시나리오 — NOT_READY ([`RESCENARIO_NOT_READY`]): never fires.
+
         // ⑦ 보유 상한 — unconditional horizon expiry, above ⑧ so a stalled lot
         // that is also past its horizon is attributed to the horizon.
         if inp.params.holding_limit_trading_days > 0
@@ -857,6 +939,51 @@ impl StrategyPolicy {
         }
 
         Ok(None)
+    }
+}
+
+impl StrategyPolicy {
+    /// ⑥.5: an add, when the rung is on, the lot is a `SWING` lot opened at
+    /// its entry order and [`pyramid::propose_pyramid`] says so.
+    fn pyramid(&self, inp: &ManageInputs<'_>) -> Result<Option<Fired>, PositionError> {
+        let (Some(facts), Some(book)) = (self.facts.get().pyramid, inp.pyramid_book) else {
+            return Ok(None);
+        };
+        if inp.sleeve != Sleeve::Swing {
+            return Ok(None);
+        }
+        let verdict = pyramid::propose_pyramid(
+            &PyramidInputs {
+                mark: inp.mark,
+                prior_high_water: facts.prior_high_water.unwrap_or(inp.entry),
+                entry: inp.entry,
+                per_share_risk: inp.per_share_risk,
+                current_stop: inp.stop,
+                qty_open: inp.qty_open,
+                cost_basis: inp.cost_basis,
+                risk_1r: inp.risk_1r,
+                base_qty: Qty::new(book.base_qty, 0)?,
+                last_add_qty: book.last_add_qty.map(|qty| Qty::new(qty, 0)).transpose()?,
+                adds_taken: book.adds_taken,
+                lean: self.facts.get().lean,
+            },
+            &self.params.pyramid,
+        )?;
+        Ok(match verdict {
+            PyramidVerdict::Add {
+                qty,
+                limit,
+                projected_stop,
+            } => Some(Fired {
+                rule: Rule::Pyramid,
+                proposal: Proposal::Pyramid {
+                    qty,
+                    limit,
+                    projected_stop,
+                },
+            }),
+            PyramidVerdict::Refused(_) => None,
+        })
     }
 }
 
@@ -934,6 +1061,9 @@ fn apply(
                 reason: ReasonCode::ExitEmitted,
             })
         }
+        // An add is the reducer's to take (`PositionEvent::PyramidRequested`):
+        // the policy decides it and changes nothing.
+        Proposal::Pyramid { .. } => Ok(Transition::quiet(state.clone(), ReasonCode::NoChange)),
         Proposal::Exit { purpose } => {
             let intent = PositionIntent::order(Side::Sell, state.qty(), None, *purpose, None)?;
             let reason = if *purpose == Purpose::ProtectiveExit {
@@ -963,6 +1093,9 @@ struct ManageInputs<'a> {
     swing_low: Option<Price>,
     qty_open: Qty,
     sleeve: Sleeve,
+    cost_basis: Money,
+    risk_1r: Money,
+    pyramid_book: Option<PyramidBook>,
 }
 
 impl ManageInputs<'_> {

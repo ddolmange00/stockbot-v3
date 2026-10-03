@@ -62,8 +62,8 @@ use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 use crate::policy::{PolicyContext, PositionPolicy};
 use crate::safety::{check_invariants, check_policy_scope, check_state_wellformed};
 use crate::state::{
-    ExitOrder, FillId, KillState, LotOrigin, OrderId, OrderProgress, PositionPhase, PositionState,
-    RungKind, RungStatus, Sleeve, ceil_div, checked_mul_qty_price,
+    ExitOrder, FillId, KillState, LadderRung, LotOrigin, OrderId, OrderProgress, PositionPhase,
+    PositionState, RungId, RungKind, RungStatus, Sleeve, ceil_div, checked_mul_qty_price,
 };
 
 /// Applies one event to one position.
@@ -224,6 +224,13 @@ fn apply_mechanical(
             order_id,
             ..
         } => on_add_requested(state, *tranche_idx, order_id),
+        PositionEvent::PyramidRequested {
+            rung_id,
+            limit,
+            qty,
+            order_id,
+            ..
+        } => on_pyramid_requested(state, rung_id, *limit, *qty, order_id),
         PositionEvent::CancelRequested { order_id, .. } => {
             on_cancel_requested(state, order_id, ReapTrigger::PlanInvalidated)
         }
@@ -840,6 +847,188 @@ fn on_add_requested(
         vec![intent],
         ReasonCode::TrancheAdded,
     ))
+}
+
+/// Adds to a winner (`STRATEGY.md` §7-1 ⑥.5 피라미딩): appends a `PYRAMID`
+/// rung with its order already `WORKING`.
+///
+/// The decision is `policies::pyramid::propose_pyramid`'s; this is where the
+/// lot's own books hold it to §7-1 again, whoever asked:
+///
+/// * new risk — refused on a closed, recovering or exiting lot and under a
+///   kill, like every add;
+/// * a `SWING` lot with a stop, opened at its entry order (its base — the
+///   shares bought before any add — is what its orders record);
+/// * `손실 중 추가 구조적 불가` — the mark and the limit above the average;
+/// * the plan withdrawn first — no entry order, main entry or ladder leg still
+///   planned or live, so the frozen 1R is never committed below and above at
+///   once (§7-1 "피라미딩 arm 시 미체결 사다리 leg 를 먼저 전량 회수");
+/// * one add at a time — none still live (the idempotent marker);
+/// * at most three adds, each at most half the previous leg's shares (the
+///   first: half the base);
+/// * the raised stop below the new average if the whole add fills at its
+///   limit — `max(stop, ceil((cost' − 1R) / qty')) × qty' < cost'`.
+///
+/// The claim takes the order's shares `HARD_RESERVED` as a ladder leg's does.
+/// The 1R is not checked here because the add carries its own repair: every
+/// fill of it raises the stop to `new_avg − 1R / new_qty` (`on_fill`).
+fn on_pyramid_requested(
+    state: &PositionState,
+    rung_id: &RungId,
+    limit: Price,
+    qty: Qty,
+    order_id: &OrderId,
+) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    refuse_if_unknown(state)?;
+    if state.kill() == KillState::Engaged {
+        return Err(PositionError::InvariantViolated(
+            Invariant::KillNewRiskBlocked,
+        ));
+    }
+    if state.phase() == PositionPhase::Exiting {
+        return Err(PositionError::InvariantViolated(
+            Invariant::ExitNewRiskBlocked,
+        ));
+    }
+    refuse_known_order_id(state, order_id)?;
+    if state.sleeve() != Sleeve::Swing {
+        return Err(PositionError::invalid_field(
+            "pyramid.sleeve",
+            "only a SWING lot pyramids (STRATEGY.md §7-1)",
+        ));
+    }
+    let stop = state.stop().ok_or_else(|| {
+        PositionError::invalid_field("pyramid.stop", "a pyramid raises a stop the lot must have")
+    })?;
+    whole_shares_positive("pyramid.qty", qty)?;
+    if limit.scale() != state.avg_price().scale() {
+        return Err(PositionError::ScaleMismatch("pyramid.limit"));
+    }
+    let avg = state.avg_price().raw();
+    let in_profit = state.mark().is_some_and(|mark| mark.raw() > avg);
+    if !in_profit || limit.raw() <= avg || state.qty().raw() <= 0 {
+        return Err(PositionError::InvariantViolated(
+            Invariant::PyramidWhileLosing,
+        ));
+    }
+    let book = state.pyramid_book().ok_or_else(|| {
+        PositionError::invalid_field(
+            "pyramid.base",
+            "a lot opened by its fill has no order recording its base",
+        )
+    })?;
+    if book.plan_live {
+        return Err(PositionError::UnplannedAdd(
+            "the plan's entry, main entry and ladder legs are withdrawn before an add".to_owned(),
+        ));
+    }
+    if book.add_live {
+        return Err(PositionError::UnplannedAdd(
+            "an add is still live; one add at a time".to_owned(),
+        ));
+    }
+    if book.adds_taken as usize >= crate::state::MAX_PYRAMID_ADDS {
+        return Err(PositionError::UnplannedAdd(
+            "three adds already (STRATEGY.md §7-1 최대 3회)".to_owned(),
+        ));
+    }
+    let previous = book.last_add_qty.unwrap_or(book.base_qty);
+    if qty
+        .raw()
+        .checked_mul(2)
+        .ok_or(PositionError::Overflow("pyramid.qty"))?
+        > previous
+    {
+        return Err(PositionError::invalid_field(
+            "pyramid.qty",
+            "an add is at most half the previous leg (STRATEGY.md §7-1 × 0.5)",
+        ));
+    }
+    let new_qty = state
+        .qty()
+        .raw()
+        .checked_add(qty.raw())
+        .ok_or(PositionError::Overflow("pyramid.new_qty"))?;
+    let add_cost = checked_mul_qty_price("pyramid.add_cost", qty, limit)?;
+    let new_cost = state
+        .cost_basis()
+        .raw()
+        .checked_add(add_cost.raw())
+        .ok_or(PositionError::Overflow("pyramid.new_cost"))?;
+    let required = ceil_div(
+        new_cost
+            .checked_sub(state.initial_risk_1r().raw())
+            .ok_or(PositionError::Overflow("pyramid.required_stop"))?,
+        new_qty,
+    );
+    let projected = i128::from(required.max(stop.raw()));
+    if projected * i128::from(new_qty) >= i128::from(new_cost) {
+        return Err(PositionError::invalid_field(
+            "pyramid.limit",
+            "the raised stop would not sit below the new average",
+        ));
+    }
+
+    let rung = LadderRung::new(rung_id.clone(), RungKind::Pyramid, limit, qty)?.with_order(
+        OrderProgress::submitted(order_id.clone(), qty)?,
+        RungStatus::Working,
+    );
+    let ladder = state.ladder().appended(rung)?;
+    let reservation = state
+        .reservation()
+        .extended_for_order(qty)?
+        .armed_for_submission()?;
+    let intent = PositionIntent::order(
+        Side::Buy,
+        qty,
+        Some(limit),
+        Purpose::Add,
+        Some(rung_id.clone()),
+    )?;
+    Ok((
+        state.with_ladder(ladder).with_reservation(reservation),
+        vec![intent],
+        ReasonCode::TrancheAdded,
+    ))
+}
+
+/// Refuses a broker order id this lot already knows: a rung's, a reduce
+/// order's or the entry's. One id names one order in one book
+/// (`GPT-AUTO-CHECK-8c-0009` P0-3, IN-0024).
+fn refuse_known_order_id(state: &PositionState, order_id: &OrderId) -> Result<(), PositionError> {
+    if state.ladder().by_order(order_id).is_some() {
+        return Err(PositionError::invalid_field(
+            "add.order_id",
+            "this order id is already attached to a rung",
+        ));
+    }
+    if state.exit_orders().contains_key(order_id) {
+        return Err(PositionError::invalid_field(
+            "add.order_id",
+            "this order id is already registered as a reduce order",
+        ));
+    }
+    if state
+        .entry()
+        .is_some_and(|entry| entry.order_id() == order_id)
+    {
+        return Err(PositionError::invalid_field(
+            "add.order_id",
+            "this order id is already the lot's entry order",
+        ));
+    }
+    Ok(())
+}
+
+fn whole_shares_positive(field: &'static str, qty: Qty) -> Result<(), PositionError> {
+    if qty.scale() != 0 || qty.raw() <= 0 {
+        return Err(PositionError::invalid_field(
+            field,
+            "must be a positive whole number of shares",
+        ));
+    }
+    Ok(())
 }
 
 /// Writes one `PLANNED` rung off before any order was sent for it

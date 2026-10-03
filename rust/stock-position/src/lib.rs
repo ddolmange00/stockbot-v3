@@ -143,13 +143,14 @@ pub use fill::{
 };
 pub use intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 pub use policies::{
-    ForecastLean, LadderStage, ManageFacts, ManageFactsInput, Proposal, Ratio, Rule,
-    StrategyParams, StrategyPolicy, Tp1Anchor, align_limit, align_stop,
+    ForecastLean, LadderStage, ManageFacts, ManageFactsInput, Proposal, PyramidFacts,
+    RESCENARIO_NOT_READY, Ratio, Rule, StrategyParams, StrategyPolicy, Tp1Anchor, align_limit,
+    align_stop,
 };
 pub use policy::{HoldPolicy, PolicyContext, PositionPolicy, PromotionGate};
 pub use reducer::reduce_position;
 pub use state::{
     EntryOpen, EntryOrder, ExitOrder, FillId, KillState, LadderRung, LotOrigin, OrderId,
-    OrderProgress, PlannedLadder, PositionOpen, PositionPhase, PositionState, RungId, RungKind,
-    RungStatus, Sleeve,
+    OrderProgress, PlannedLadder, PositionOpen, PositionPhase, PositionState, PyramidBook, RungId,
+    RungKind, RungStatus, Sleeve,
 };

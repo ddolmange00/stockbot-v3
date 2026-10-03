@@ -273,7 +273,7 @@ use stock_domain::scenario::{Horizon, ScenarioEnvelope};
 use stock_domain::sqlite::research::Recorded;
 use stock_domain::time::Pit4;
 use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote};
-use stock_position::Purpose;
+use stock_position::{AccountId, AccountSnapshot, PositionExposure, Purpose, SectorId};
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::config::digest;
 use stock_runtime::event::EventId;
@@ -309,8 +309,8 @@ use super::manage::{
 };
 use super::plan::{
     CandidateDirective, InstrumentFacts, PlanAccount, PlanInput, PlanMarket, PlanPolicy,
-    SkippedDraft, StarterDraft, StarterInput, chase_archetype, entry_intent_id, plan,
-    plan_starters, plans_starter, starter_draft,
+    SkippedDraft, StarterDraft, StarterInput, UNCLASSIFIED_SECTOR, chase_archetype,
+    entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
 };
 use super::scan::{
     EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
@@ -1711,6 +1711,52 @@ fn last_views(views: &[TruthView]) -> BTreeMap<&str, &TruthView> {
         }
     }
     last
+}
+
+/// `AccountSnapshot::capital_base` of the capital view — `cash_available +
+/// hard_reserved + Σ deployed` — the planner's denominator
+/// (`PlanAccount::from_view`), for a pyramid add's notional cap. `None` when
+/// the view cannot be stated as a snapshot.
+fn capital_base(view: &CapitalView) -> Option<Money> {
+    let mut positions = Vec::with_capacity(view.deployed_by_instrument.len());
+    for (instrument, notional) in &view.deployed_by_instrument {
+        positions.push(
+            PositionExposure::new(
+                InstrumentId::new(instrument.clone()).ok()?,
+                SectorId::new(UNCLASSIFIED_SECTOR).ok()?,
+                *notional,
+            )
+            .ok()?,
+        );
+    }
+    AccountSnapshot::new(
+        AccountId::new(view.account_id.clone()).ok()?,
+        view.account_revision,
+        view.cash_available,
+        view.hard_reserved,
+        positions,
+    )
+    .ok()?
+    .capital_base()
+    .ok()
+}
+
+/// What each instrument already commits: its open lots' cost plus its live
+/// buys' reservations. `None` when the view's figures cannot be summed — the
+/// capital base is then unknown too, and an add holds.
+fn exposure_by_instrument(view: &CapitalView) -> Option<BTreeMap<String, Money>> {
+    let mut exposure: BTreeMap<String, Money> = view.deployed_by_instrument.clone();
+    for (instrument, pending) in &view.pending_buy_by_instrument {
+        let total = match exposure.get(instrument) {
+            None => *pending,
+            Some(held) if held.scale() == pending.scale() => {
+                Money::new(held.raw().checked_add(pending.raw())?, held.scale()).ok()?
+            }
+            Some(_) => return None,
+        };
+        exposure.insert(instrument.clone(), total);
+    }
+    Some(exposure)
 }
 
 fn quote_state(quote: Option<PreflightQuote>, now_ns: i64, max_age_ns: i64) -> QuoteState {
@@ -5085,7 +5131,6 @@ impl Runner {
             let mut seq = self.seq;
             let result = self.manage.on_bar(
                 view,
-                None,
                 &self.bars,
                 self.composition.boot.calendar(view.market),
                 &gates,
@@ -5304,6 +5349,10 @@ impl Runner {
                         truth_fresh: read.view.fresh_instruments.contains(&instrument),
                         market_event_ns: self.market_events.get(&instrument).copied(),
                         quote: quote_state(quote, now_ns, read.policy.quote_max_age_ns),
+                        book: quote,
+                        // The planner's own ADV source (`InstrumentFacts::adv_turnover`):
+                        // none yet, so an add is not clipped, as an entry is not.
+                        adv_turnover: None,
                     },
                 );
             }
@@ -5316,6 +5365,7 @@ impl Runner {
                     read.view.draining
                 )
             });
+            let exposure = exposure_by_instrument(&read.view);
             let buy_commission = match &read.policy.fees {
                 FeeSchedule::Kr(model) => model.commission_rate(),
                 FeeSchedule::Us(model) => model.commission_rate(),
@@ -5340,6 +5390,10 @@ impl Runner {
                     add_blocks,
                     cash_available: Some(read.view.cash_available),
                     buy_commission: Some(buy_commission),
+                    capital_base: exposure.as_ref().and_then(|_| capital_base(&read.view)),
+                    per_instrument_cap_ppm: Some(read.policy.limits.per_instrument_ppm()),
+                    exposure_by_instrument: exposure.unwrap_or_default(),
+                    unquoted_adds: self.mode == ExecutionMode::Replay,
                 },
             );
         }
