@@ -1,4 +1,9 @@
-"""S0D M-1/M-2 — BE 노브(arm_r/lock_r env) + Chandelier-근사 트레일.
+"""S0D M-1/M-2 — BE 노브(arm_r/lock_r env) + Chandelier-근사 트레일의 Python 계약면(models·env).
+
+``stop_manager.trail_stop`` 의 기하(fixed-R·chandelier·구조항 max-결합, raise-only)는 STR-25 정리에서
+Python 원본과 함께 삭제됐다 — 정본 = Rust ``stock-position`` ``policies/trail.rs``(원본 대조값
+``rust/stock-position/tests/fixtures/policy_parity.json``). 이 파일은 남은 Python 계약(``Position``·
+``ManageParams``·env)만 검증한다.
 
 flow/13_strategies/S0D_dynamic_plan/plan/02_dynamic_trading_program.md §4 (M-1·M-2) ·
 research/03 E2 §5-1(BE)·§5-2(Chandelier 22/3x·monotone-up 강제).
@@ -21,7 +26,6 @@ from stockbot.position.models import (
     PositionError,
     PositionState,
 )
-from stockbot.position.stop_manager import trail_stop
 from stockbot.shared.utils.env_loader import Settings
 
 _RUN = "run-m12"
@@ -39,52 +43,6 @@ def _pos(**over) -> Position:
     }
     base.update(over)
     return Position(**base)
-
-
-# ------------------------------------------------------------------ M-2 trail_stop 순수 기하
-
-def test_chandelier_none_is_pure_fixed_r():
-    """atr_entry None 또는 chandelier_mult None → fixed-R 트레일과 byte-identical."""
-    base = trail_stop(90.0, 110.0, 10.0, 1.0)  # high_water 110 - 1R(10) = 100
-    assert base == 100.0
-    assert trail_stop(90.0, 110.0, 10.0, 1.0, atr_entry=None, chandelier_mult=3.0) == base
-    assert trail_stop(90.0, 110.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=None) == base
-
-
-def test_chandelier_tighter_applied():
-    """chandelier 후보(high_water - mult*atr)가 fixed-R 보다 타이트하면 그 값이 채택된다."""
-    # fixed-R candidate = 110 - 10 = 100. chandelier = 110 - 3*2 = 104 (더 타이트/높음) → 104.
-    got = trail_stop(90.0, 110.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=3.0)
-    assert got == 104.0
-
-
-def test_chandelier_looser_never_loosens():
-    """chandelier 후보가 fixed-R 보다 느슨하면(더 낮으면) fixed-R 이 이긴다 — 완화 절대 불가 증명."""
-    # fixed-R = 100. chandelier = 110 - 3*5 = 95 (더 느슨/낮음) → max = 100.
-    got = trail_stop(90.0, 110.0, 10.0, 1.0, atr_entry=5.0, chandelier_mult=3.0)
-    assert got == 100.0
-
-
-@pytest.mark.parametrize("atr_entry", [2.0, 3.5, 8.0, 12.0])
-@pytest.mark.parametrize("mult", [1.5, 3.0, 5.0])
-def test_chandelier_never_below_fixed_r(atr_entry, mult):
-    """전 (atr, mult) 그리드: chandelier-결합 stop >= 순수 fixed-R stop (raise-only 방향 보장)."""
-    fixed = trail_stop(90.0, 130.0, 10.0, 1.0)
-    combined = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=atr_entry, chandelier_mult=mult)
-    assert combined >= fixed
-
-
-@pytest.mark.parametrize("bad_atr", [0.0, -1.0, float("nan"), float("inf")])
-def test_chandelier_bad_atr_fail_open_to_fixed_r(bad_atr):
-    """비유한/<=0 atr_entry = 미평가(fail-open, no raise) — 러너 트레일이 bad ATR 로 죽지 않는다."""
-    base = trail_stop(90.0, 110.0, 10.0, 1.0)
-    assert trail_stop(90.0, 110.0, 10.0, 1.0, atr_entry=bad_atr, chandelier_mult=3.0) == base
-
-
-def test_chandelier_raise_only_clamp():
-    """chandelier 후보가 현 스톱보다 낮으면 현 스톱 유지(raise_only) — falling high-water 무해."""
-    # current_stop 105, high_water 110, chandelier = 104, fixed-R = 100 → max(105, 104, 100) = 105.
-    assert trail_stop(105.0, 110.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=3.0) == 105.0
 
 
 # ------------------------------------------------------------------ Position atr_at_entry 계약
@@ -172,80 +130,6 @@ def test_atr_finite_positive_only_semantics():
     assert math.isfinite(2.0) and 2.0 > 0
     for bad in (0.0, -0.001, float("nan"), float("inf")):
         assert not (math.isfinite(bad) and bad > 0)
-
-
-# ================================================================== M-L3 RUNNER 구조 트레일
-# 확정 higher-low(분봉 완료 스윙 저 = ManageContext.live_swing_low)를 fixed-R·chandelier 와 max-결합.
-# 불변식: max-결합 + raise_only → 절대 완화 불가(더 낮은 스윙 저는 후보<current → 폐기 = higher-low 강제).
-
-def test_structure_trail_tighter_applied():
-    """structure 후보(swing_lo - buffer*atr)가 fixed-R 보다 타이트하면 채택된다."""
-    # fixed-R = 130 - 10 = 120. structure = 126 - 0.3*2 = 125.4 (더 타이트/높음) → 125.4.
-    got = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0,
-                     structure_lo=126.0, structure_buffer_atr_mult=0.3)
-    assert got == 125.4
-
-
-def test_structure_trail_looser_never_loosens():
-    """structure 후보가 fixed-R 보다 느슨하면(더 낮으면) fixed-R 이 이긴다 — 완화 절대 불가."""
-    # fixed-R = 120. structure = 118 - 0.6 = 117.4 (더 낮음) → max = 120.
-    got = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0,
-                     structure_lo=118.0, structure_buffer_atr_mult=0.3)
-    assert got == 120.0
-
-
-def test_structure_trail_none_is_pure_fixed_r():
-    """structure_lo None → structure 항 미평가 = fixed-R 트레일 byte-identical."""
-    base = trail_stop(90.0, 130.0, 10.0, 1.0)
-    assert trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0,
-                      structure_lo=None, structure_buffer_atr_mult=0.3) == base
-
-
-def test_structure_trail_atr_none_not_evaluated():
-    """atr_entry None → ATR-스케일 버퍼 미정의 → structure 항 미평가(byte-identical)."""
-    base = trail_stop(90.0, 130.0, 10.0, 1.0)
-    assert trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=None,
-                      structure_lo=126.0, structure_buffer_atr_mult=0.3) == base
-
-
-def test_structure_trail_zero_buffer_is_exact_swing_low():
-    """buffer_mult 0 → structure 후보 = swing_lo 정확히(버퍼 없음)."""
-    got = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0,
-                     structure_lo=125.0, structure_buffer_atr_mult=0.0)
-    assert got == 125.0
-
-
-@pytest.mark.parametrize("bad_slo", [0.0, -1.0, float("nan"), float("inf")])
-def test_structure_trail_bad_slo_fail_open(bad_slo):
-    """비유한/<=0 structure_lo = 미평가(fail-open) — 러너 트레일이 bad 값으로 죽지 않는다."""
-    base = trail_stop(90.0, 130.0, 10.0, 1.0)
-    assert trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0,
-                      structure_lo=bad_slo, structure_buffer_atr_mult=0.3) == base
-
-
-def test_structure_trail_raise_only_clamp_lower_swing_low_discarded():
-    """★higher-low 강제: 더 낮은 스윙 저(눌림)는 후보<current_stop → 폐기(스탑 유지·완화 불가)."""
-    # current_stop 125.4(직전 higher-low), 새 swing_lo 122 → 후보 121.4 < 125.4 → 유지.
-    assert trail_stop(125.4, 130.0, 10.0, 1.0, atr_entry=2.0,
-                      structure_lo=122.0, structure_buffer_atr_mult=0.3) == 125.4
-
-
-@pytest.mark.parametrize("atr_entry", [2.0, 3.5, 8.0])
-@pytest.mark.parametrize("mult", [0.0, 0.3, 1.0])
-def test_structure_trail_never_below_fixed_r(atr_entry, mult):
-    """전 (atr, buffer_mult) 그리드: structure-결합 stop >= 순수 fixed-R (raise-only 방향 보장)."""
-    fixed = trail_stop(90.0, 130.0, 10.0, 1.0)
-    combined = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=atr_entry,
-                          structure_lo=127.0, structure_buffer_atr_mult=mult)
-    assert combined >= fixed
-
-
-def test_structure_and_chandelier_max_combined():
-    """3항 max-결합: fixed-R·chandelier·structure 중 가장 타이트(높은) 값 채택."""
-    # fixed-R 120 · chandelier 130-3*2=124 · structure 128-0.6=127.4 → 127.4.
-    got = trail_stop(90.0, 130.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=3.0,
-                     structure_lo=128.0, structure_buffer_atr_mult=0.3)
-    assert got == 127.4
 
 
 # ------------------------------------------------------------------ manage() RUNNER 구조 배선

@@ -1,7 +1,7 @@
 # stockbot/position — 보유 관리
 
 보유 관리 계약(`Position`·`ManageContext`·`ManageParams`·`ManageResult`)과 그 순수 정책 커널이다.
-보유 관리의 정본은 Rust(`stock-position` 정책·`stock-host` 러너)이고, 틱 → `ManageResult` 를 내던 Python 결정기 `position_manager.py`(`PositionManager`)는 STR-25 S3(2026-10-03)에서 삭제됐다. Rust 포트가 끝난 정책 커널 `take_profit_manager`·`time_stop`·`trail_defer` 는 가동 진입점 import 폐포 밖이라 STR-25 정리(2026-10-04)에서 삭제됐다 — 정본 = Rust `stock-position` `policies/take_profit.rs`·`time_stop.rs`·`trail.rs`, 원본 대조값 = `rust/stock-position/tests/fixtures/policy_parity.json`(생성기 `scripts/parity/gen_policy_parity.py` 는 `e7229a5d` 에 동결). 남은 정책 모듈도 가동 소비자는 없지만 Rust 미이식 함수를 품고 있어 유지한다: `stop_manager.pyramid_new_stop`(피라미딩 1R 고정 스탑 — Rust 관리 사다리는 ⑥.5 피라미딩을 아직 내지 않는다), `exit_forecast.compute_exit_forecast`(Rust `ForecastLean` 의 생산자 — `stock-host` `composition/manage.rs` "lean has no producer"), `conviction_modulate.modulate_levers`·`dynamic_manage.modulate_tp_ladder`. 매매 권한은 없다. 패키지 루트는 아무것도 재노출하지 않는다 — 하위 모듈을 직접 import 한다.
+보유 관리의 정본은 Rust(`stock-position` 정책·`stock-host` 러너)이고, 틱 → `ManageResult` 를 내던 Python 결정기 `position_manager.py`(`PositionManager`)는 STR-25 S3(2026-10-03)에서 삭제됐다. Rust 포트가 끝난 정책 커널 `take_profit_manager`·`time_stop`·`trail_defer` 는 가동 진입점 import 폐포 밖이라 STR-25 정리(2026-10-04)에서 삭제됐다 — 정본 = Rust `stock-position` `policies/take_profit.rs`·`time_stop.rs`·`trail.rs`, 원본 대조값 = `rust/stock-position/tests/fixtures/policy_parity.json`(생성기 `scripts/parity/gen_policy_parity.py` 는 `e7229a5d` 에 동결). ⑥.5 피라미딩(`stop_manager.pyramid_new_stop`·구 결정기 `_maybe_pyramid`)과 다요인 exit-forecast(`exit_forecast.compute_exit_forecast`)는 Rust 로 이식됐다(2026-10-04) — 정본 = `stock-position` `policies/{forecast,pyramid}.rs`·`PositionEvent::PyramidRequested`, 호스트 생산자 = `stock-host` `composition/manage.rs`("Exit forecast"·"Pyramiding"), 원본 대조값 = `rust/stock-position/tests/fixtures/manage_grid_parity.json`(생성기 `scripts/parity/gen_manage_grid_parity.py`, 원본 리비전 `db8a9920`). `stop_manager.py` 는 삭제됐다. 남은 `conviction_modulate.modulate_levers`·`dynamic_manage.modulate_tp_ladder`(lean 으로 트레일·본절 arm·giveback·time-stop·TP 거리/비율을 변조)는 `STRATEGY.md` §7-1 이 그 값들을 고정 수치로 정하고 변조를 정의하지 않아 Rust 에 **이식하지 않았다** — 대표님 결정(명세 개정 후 이식 또는 폐기) 전까지 보존하며, 두 모듈이 `ForecastLean` 을 import 하므로 `exit_forecast.py` 도 함께 남는다(Rust 이식 완료·가동 소비자 0). 매매 권한은 없다. 패키지 루트는 아무것도 재노출하지 않는다 — 하위 모듈을 직접 import 한다.
 
 `ManageResult.reason` 은 판정 어휘이고 `ManageResult.reason_facts` 는 **그 분기가 실제로 소비한 숫자**
 (스톱 레벨·MFE R·목표가·거래일 수·정체 봉 수…)다(STR-19 — 원장에 문장을 저장하지 않는다).
@@ -16,7 +16,6 @@
 
 | 파일 | 진입점 | 역할 |
 |---|---|---|
-| `stop_manager.py` | `raise_only()`·`breakeven_stop()`·`trail_stop()`·`structure_trail_lo()`·`arm_breakeven_stop()`·`pyramid_new_stop()` | **raise-only 불변식의 단일 집** |
 | `chandelier.py` | `chandelier_stop()`·`chandelier_exit_outcome()`·`tier_atr_mult()` | ATR 트레일(순수·look-ahead 안전 labeler) |
 
 ## 3. 재판정·선제 청산
@@ -25,14 +24,14 @@
 
 | 파일 | 진입점 | 역할 |
 |---|---|---|
-| `exit_forecast.py` | `compute_exit_forecast()`·`ForecastLean`·`ExitForecastParams` | 다요인 exit 성향(순수) |
+| `exit_forecast.py` | `compute_exit_forecast()`·`ForecastLean`·`ExitForecastParams` | 다요인 exit 성향(순수) — Rust 이식 완료, 아래 두 모듈의 import 때문에 보존 |
 | `pattern_reeval.py` | `reeval_patterns()`·`PatternHit` | 보유 중 차트패턴 재판정 |
 | `dynamic_manage.py` | `should_reverse_signal_exit()`·`modulate_tp_ladder()` | 역신호·동적 TP |
 | `conviction_modulate.py` | `modulate_levers()`·`structure_lo_raise_candidate()` | conviction 기반 승자측 레버 변조 |
 
 ## 4. 계약·불변식
 
-- **raise-only**: 롱 스탑은 올릴 수만 있다. 모든 스탑 변경은 `stop_manager.raise_only()` 한 함수를 통과한다. 손실 회피용 스탑 확대는 금지.
+- **raise-only**: 롱 스탑은 올릴 수만 있다. 손실 회피용 스탑 확대는 금지(정본 = Rust `stock-position` `breakeven::raise_only`·reducer 불변식).
 - **주문 능력 0**: 브로커 호출 없음. 청산 발주는 Rust `stock-execd` 뿐이다.
 - **시장 중립**: KR/US 가 같은 decider 를 쓴다 — 시장별 차이는 `ManageParams` 주입과 `ManageContext` 축 유무로만 표현한다.
 - **순수 판정 층**: `exit_forecast`·`pattern_reeval`·`conviction_modulate`·`dynamic_manage`·`chandelier` 는 I/O 0(`pure · trade-inert`).

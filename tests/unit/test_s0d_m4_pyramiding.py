@@ -1,4 +1,8 @@
-"""S0D M-4 피라미딩(불타기, add-to-winner) — shadow-first 구현 테스트.
+"""S0D M-4 피라미딩(불타기, add-to-winner) — 남은 Python 계약면(models·params·env) 테스트.
+
+결정(⑥.5)과 1R 고정 스탑(``stop_manager.pyramid_new_stop``)은 Rust 로 이식되고 Python 원본은 삭제됐다 —
+정본 = Rust ``stock-position`` ``policies/pyramid.rs``·``PositionEvent::PyramidRequested``(원본 대조값
+``rust/stock-position/tests/fixtures/manage_grid_parity.json``).
 
 R = per_share_risk = entry - initial_stop. Fixture: entry 100.0 / initial_stop 90.0 -> R = 10 ->
 total_1R = qty_initial(100) x 10 = 1000. 트리거 = 신고가 갱신 틱 ∧ MFE >= pyramid_arm_r ∧
@@ -25,7 +29,6 @@ from stockbot.position.models import (
     PositionError,
     PositionState,
 )
-from stockbot.position.stop_manager import pyramid_new_stop
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
 
@@ -240,15 +243,6 @@ def _tp1_locked_pos(**over) -> Position:
 # 1R 고정 수학 검증식 (E3 §2-2)
 # --------------------------------------------------------------------------- #
 
-
-
-
-
-def test_pyramid_new_stop_helper_is_raise_only():
-    # 순수 helper: candidate = new_avg - total_1R/new_qty = 103 - 6.667 = 96.33.
-    # current_stop 90 < candidate -> candidate 채택. current_stop 99 > candidate -> raise_only 로 99 유지.
-    assert pyramid_new_stop(103.0, 1000.0, 150, current_stop=90.0) == pytest.approx(103.0 - 1000.0 / 150)
-    assert pyramid_new_stop(103.0, 1000.0, 150, current_stop=99.0) == 99.0  # 현 스탑이 더 높음 -> 유지
 
 
 

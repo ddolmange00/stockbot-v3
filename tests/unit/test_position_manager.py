@@ -1,7 +1,8 @@
-"""Tests for the position models + stop_manager (PositionManager: STR-25 S3, deleted).
+"""Tests for the position models (PositionManager: STR-25 S3, deleted).
 
-``take_profit_manager`` was deleted in the STR-25 sweep; its math is Rust ``stock-position``
-``policies/take_profit.rs`` (``tests/golden_policies.rs``).
+``take_profit_manager`` and ``stop_manager`` were deleted in the STR-25 sweep; their math is Rust
+``stock-position`` ``policies/{take_profit,breakeven,trail,pyramid}.rs`` (``tests/golden_policies.rs``,
+``tests/golden_forecast_pyramid.rs``).
 
 R = per_share_risk = entry - initial_stop. Fixture: entry 70,000 / initial_stop 69,000 ->
 R = 1,000. TP1 (+1R) = 71,000, TP2 (+2R) = 72,000.
@@ -14,12 +15,6 @@ from stockbot.position.models import (
     Position,
     PositionError,
     PositionState,
-)
-from stockbot.position.stop_manager import (
-    breakeven_stop,
-    raise_only,
-    structure_trail_lo,
-    trail_stop,
 )
 
 _RUN = "run-2026-05-29-001"
@@ -39,27 +34,6 @@ def _pos(**over) -> Position:
     return Position(**base)
 
 
-
-
-# --------------------------------------------------------------------------- #
-# raise-only stop invariant (the safety-critical rule)
-# --------------------------------------------------------------------------- #
-
-def test_raise_only_never_lowers():
-    assert raise_only(69_500.0, 69_000.0) == 69_500.0  # candidate lower -> keep current
-    assert raise_only(69_500.0, 70_000.0) == 70_000.0  # candidate higher -> raise
-
-
-def test_breakeven_only_raises():
-    assert breakeven_stop(69_500.0, 70_000.0) == 70_000.0
-    assert breakeven_stop(70_500.0, 70_000.0) == 70_500.0  # already above entry -> unchanged
-
-
-def test_trail_stop_clamps_to_raise_only():
-    # high_water 72,000, trail 1R -> candidate 71,000; current 70,500 -> raises to 71,000
-    assert trail_stop(70_500.0, 72_000.0, _R, 1.0) == 71_000.0
-    # falling high-water cannot drag the stop down
-    assert trail_stop(71_000.0, 71_200.0, _R, 1.0) == 71_000.0
 
 
 def test_position_rejects_lowered_current_stop():
@@ -231,42 +205,3 @@ def test_position_rejects_non_finite_fields():
 
 
 # ── 슬라이스 D: forecast_trace(표시 전용·실소비 attribution) ──────────────────────────────
-
-
-# --------------------------------------------------------------------------- #
-# DK-18 S1 후속 L1 — 구조 트레일도 마크 위에 스톱을 세우지 않는다 (US us_shadow_book 파리티)
-# --------------------------------------------------------------------------- #
-
-def test_structure_trail_lo_refuses_a_swing_low_at_or_above_the_mark():
-    # 마크 아래만 소비. 경계(== 마크)와 마크 위는 거부하고, 마크 미상/비유한은 fail-closed.
-    assert structure_trail_lo(126.0, mark_price=130.0) == 126.0
-    assert structure_trail_lo(126.0, mark_price=126.0) is None
-    assert structure_trail_lo(126.0, mark_price=125.0) is None
-    assert structure_trail_lo(None, mark_price=130.0) is None
-    assert structure_trail_lo(0.0, mark_price=130.0) is None
-    assert structure_trail_lo(126.0, mark_price=None) is None
-    assert structure_trail_lo(126.0, mark_price=float("nan")) is None
-
-
-def test_trail_stop_structure_term_is_skipped_when_not_below_the_mark():
-    """재현: swing_low 126 · buffer 0.3xATR2 → 구조 후보 125.4 가 마크 125.0 **위**였다.
-
-    구 코드는 그 125.4 로 스톱을 올려 다음 틱에 시장가보다 나쁜 가격의 강제청산을 예약했다(본전 arm
-    가드와 같은 기하). 마크를 넘기면 구조항이 미평가되고 fixed-R/샹들리에 트레일만 남는다 —
-    스톱 인하가 아니다(124 는 기존 current_stop 124 유지 = raise-only 불변).
-    """
-    unguarded = trail_stop(124.0, 130.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=3.0,
-                           structure_lo=126.0, structure_buffer_atr_mult=0.3)
-    assert unguarded == 125.4                       # 마크 미인지(구 거동) — 125.0 위
-    guarded = trail_stop(124.0, 130.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=3.0,
-                         structure_lo=126.0, structure_buffer_atr_mult=0.3,
-                         structure_mark_price=125.0)
-    assert guarded == 124.0                         # 샹들리에 124 = 현 스톱 → no-op
-    # 마크가 구조 후보 위면 그대로 소비(무회귀).
-    assert trail_stop(124.0, 130.0, 10.0, 1.0, atr_entry=2.0, chandelier_mult=3.0,
-                      structure_lo=126.0, structure_buffer_atr_mult=0.3,
-                      structure_mark_price=130.0) == 125.4
-
-
-
-

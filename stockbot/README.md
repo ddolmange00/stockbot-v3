@@ -26,7 +26,7 @@ shared(기저) → market_data·structure·markets(데이터·구조·시장) �
 | `scenario/` | 시나리오 템플릿·trade_plan·매처·큐·인테이크·무효화·rescue | 13 | `scenario/scenario_queue.py` · `scenario/trade_plan.py` |
 | `entry/` | 활성화 → 감시(watcher) → 확인 → 밴드·사다리 → 진입 결정 | 18 | `entry/entry_decider.py` · `entry/activation/activation_engine.py` |
 | `risk/` | 진입 판정 입력 모델·포트폴리오 게이트 함수(측정 소비자용) | 3 | `risk/models.py` · `risk/portfolio_gates.py` |
-| `position/` | 보유 관리 계약·Rust 미이식 정책 커널(피라미딩 스탑·exit 성향·레버 변조 — 결정기는 Rust) | 8 | `position/models.py` · `position/stop_manager.py` |
+| `position/` | 보유 관리 계약·Rust 미이식 레버/TP 변조(`STRATEGY.md` 미정의 — 대표님 결정 대기, 결정기는 Rust) | 7 | `position/models.py` · `position/conviction_modulate.py` |
 | `portfolio/` | 자본곡선(측정)·토스 계좌 원장 판독 | 3 | `portfolio/equity_curve.py` · `portfolio/toss_account_ledger.py` |
 | `learning/` | 저널·청산 귀속·forward 측정·코호트·리플레이 | 45 | `learning/exit_attribution/closed_trade_builder.py` · `learning/measurement/` |
 | `analysis/` | 종목 분석 정본·데스크 생산자·LLM 해석 | 62 | `analysis/produce_company_analysis.py` · `analysis/session_brief.py` |

@@ -17,8 +17,9 @@ Run from the repo root:
 
 FROZEN (STR-25 sweep, 2026-10-04): the Python originals this generator called — the
 ``stockbot.position`` manage policies (``take_profit_manager``, ``time_stop`` and ``trail_defer``
-deleted in the STR-25 sweep; ``stop_manager``, ``dynamic_manage``, ``conviction_modulate`` and
-``exit_forecast`` kept for their functions Rust has not ported yet) — are not imported from HEAD any more: they were deleted or may change without the
+deleted in the STR-25 sweep, ``stop_manager`` with the ⑥.5 port — ``gen_manage_grid_parity.py``;
+``dynamic_manage``, ``conviction_modulate`` and ``exit_forecast`` kept while the lever/TP-ladder
+modulation awaits an owner decision) — are not imported from HEAD any more: they were deleted or may change without the
 golden following them, and the committed ``rust/stock-position/tests/fixtures/policy_parity.json``
 is the golden the Rust side is checked against. To regenerate, check revision ``e7229a5d`` (the one
 that wrote the committed bytes; re-run there on 2026-10-04 it rewrites them byte for byte) out into
