@@ -370,6 +370,65 @@ def test_kr_events_hands_the_collector_only_its_phase_names(
     assert sorted(environ) == expected_names
 
 
+def test_kr_events_logs_why_the_collector_failed(in_process):
+    """2026-10-03: the dated log said only ``collector exit=2`` — the reason (every DS005 filing
+    before the symbol master's valid_from was UNKNOWN) reached the scheduler console only."""
+    module = _load("kr_events")
+    env = _env_file(in_process / "trade.env", {"DART_API_KEY": "secret-dart-value"})
+    manifest = {
+        "partition": "", "rows": 0, "committed": False, "generation": None, "exit_code": 2,
+        "unresolved_symbols": [f"{n:06d}:UNKNOWN" for n in range(20)],
+        "skipped": ["dart_ds005 세부 호출 3/3000회", "비상장 1건"],
+        "error": "ProviderError: 사건 20건을 영구 id 로 판정하지 못했다 — symbol master 확인",
+    }  # fmt: skip
+
+    def collector(argv, *, environ):
+        print(json.dumps(manifest, ensure_ascii=False))
+        print("[ingest_kr_events] " + manifest["error"], file=sys.stderr)
+        return 2
+
+    state = in_process / "state"
+    code = module.main(
+        ["--phase", "dart_ds005", "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(state), "--dry-run"],
+        collector=collector,
+    )  # fmt: skip
+    assert code == 2
+    [log] = (state / "logs" / "kr_events").glob("*.log")
+    text = log.read_text(encoding="utf-8")
+    assert "rows=0 committed=False" in text and "unresolved=20 (000000:UNKNOWN" in text
+    assert "skipped: dart_ds005 세부 호출 3/3000회" in text
+    assert "stderr: [ingest_kr_events] ProviderError: 사건 20건" in text
+    assert "collector exit=2" in text and "secret-dart-value" not in text
+
+
+def test_a_commit_line_brings_its_manifest_into_the_log(in_process):
+    module = _load("market_context")
+    state = in_process / "state"
+    written = in_process / "lake" / "jobs" / "job-1.json"
+    written.parent.mkdir(parents=True)
+    written.write_text(
+        json.dumps({"partition": "market=US/scope=MARKET/period=2026-10", "rows": 3,
+                    "committed": True, "generation": 4, "exit_code": 0,
+                    "skipped": ["재관측 7행 — 같은 값, 첫 수신 유지"]}),
+        encoding="utf-8",
+    )  # fmt: skip
+
+    def collector(argv, *, environ):
+        print(f"[ingest_market_context] market=US rows=3 generation=4 exit=0 manifest={written}")
+        return 0
+
+    code = module.main(
+        ["--phase", "cnn", "--cwd", str(in_process), "--state-dir", str(state)],
+        collector=collector,
+    )
+    assert code == 0
+    [log] = (state / "logs" / "market_context").glob("*.log")
+    text = log.read_text(encoding="utf-8")
+    assert "committed=True generation=4 exit=0" in text
+    assert "skipped: 재관측 7행" in text and "done exit=0" in text
+
+
 # ------------------------------------------------------------ company analysis
 
 

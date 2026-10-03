@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _common import EXIT_USAGE, JobLog, add_common_arguments, enter_cwd, run_job
+from _common import EXIT_USAGE, JobLog, add_common_arguments, call_collector, enter_cwd, run_job
 
 JOB = "kr_events"
 KIS_QUOTE_NAMES = (
@@ -101,7 +101,10 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
         run = collector
         if run is None:
             from stockbot_io.jobs.ingest_kr_events import main as run
-        code = run(
+        return call_collector(
+            log,
+            f"[{JOB}] {args.phase}:",
+            run,
             collector_argv(
                 args.phase,
                 lake_root=args.lake_root,
@@ -112,8 +115,6 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
             ),
             environ=environ,
         )
-        log(f"[{JOB}] {args.phase}: collector exit={code}")
-        return int(code)
 
     return run_job(JOB, state_dir, body, lock_name=f"{JOB}-KR", lock_wait_s=LOCK_WAIT_S)
 

@@ -454,13 +454,14 @@ def main(
             print(json.dumps(manifest.to_dict(), ensure_ascii=False, sort_keys=True))
         else:
             try:
-                write_manifest(lake_root, manifest)
+                manifest_file = write_manifest(lake_root, manifest)
             except OSError:
                 print("[ingest_market_context] job manifest write failed", file=sys.stderr)
                 return EXIT_LAKE
+            # manifest= 끝 칸: 예약작업 래퍼가 그 파일을 읽어 행 수·skipped 를 작업 로그에 남긴다.
             print(
                 f"[ingest_market_context] {partition or '-'} rows={len(rows)} "
-                f"generation={generation} exit={code}"
+                f"generation={generation} exit={code} manifest={manifest_file}"
             )
         if error:
             print(f"[ingest_market_context] {error}", file=sys.stderr)

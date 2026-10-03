@@ -176,12 +176,14 @@ def main(
             print(json.dumps(manifest.to_dict(), ensure_ascii=False, sort_keys=True))
         else:
             try:
-                write_manifest(lake_root, manifest)
+                manifest_file = write_manifest(lake_root, manifest)
             except OSError:
                 print("[ingest_kr_events] job manifest write failed", file=sys.stderr)
                 return EXIT_LAKE
+            # manifest= 끝 칸: 예약작업 래퍼가 그 파일을 읽어 행 수·skipped·미판정을 작업 로그에 남긴다.
             print(
-                f"[ingest_kr_events] {partition or '-'} rows={len(written)} generation={generation} exit={code}"
+                f"[ingest_kr_events] {partition or '-'} rows={len(written)} generation={generation} "
+                f"exit={code} manifest={manifest_file}"
             )
         if error:
             print(f"[ingest_kr_events] {error}", file=sys.stderr)

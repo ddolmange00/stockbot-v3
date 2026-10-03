@@ -49,6 +49,7 @@ from _common import (
     EXIT_USAGE,
     JobLog,
     add_common_arguments,
+    call_collector,
     enter_cwd,
     run_job,
 )
@@ -198,7 +199,10 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, collecto
         run = collector
         if run is None:
             from stockbot_io.jobs.ingest_market_context import main as run
-        code = run(
+        return call_collector(
+            log,
+            f"[{JOB}] {phase}:",
+            run,
             collector_argv(
                 phase,
                 lake_root=args.lake_root,
@@ -208,8 +212,6 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, collecto
             ),
             environ=environ,
         )
-        log(f"[{JOB}] {phase}: collector exit={code}")
-        return int(code)
 
     return run_job(
         f"{JOB}", state_dir, body, lock_name=f"{JOB}-{market}", lock_wait_s=PHASES[phase][2]

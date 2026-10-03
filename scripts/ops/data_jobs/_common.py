@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import io
+import json
 import os
 import re
 import sys
@@ -211,6 +213,96 @@ def guarded(job: str, log: JobLog, body: Callable[[JobLog], int]) -> int:
     return code
 
 
+#: Most lines of a collector's output the job log keeps per run (the rest is counted, not dropped
+#: silently). A dry-run manifest carries every unresolved symbol, which can be thousands.
+MAX_COLLECTOR_LINES = 40
+#: ``skipped`` reasons and unresolved symbols shown per manifest line.
+MAX_MANIFEST_ITEMS = 8
+_MANIFEST_PATH = re.compile(r"\bmanifest=(\S+\.json)\s*$")
+
+
+def _manifest_lines(doc: dict) -> list[str]:
+    """One summary line (+ the first reasons) of an ``ingest_job.v1`` manifest."""
+    unresolved = list(doc.get("unresolved_symbols") or [])
+    missing = list(doc.get("missing_symbols") or [])
+    head = (
+        f"manifest partition={doc.get('partition') or '-'} rows={doc.get('rows')} "
+        f"committed={doc.get('committed')} generation={doc.get('generation')} "
+        f"exit={doc.get('exit_code')} degraded={doc.get('degraded_rows', 0)}"
+    )
+    if unresolved:
+        head += f" unresolved={len(unresolved)} ({', '.join(unresolved[:MAX_MANIFEST_ITEMS])})"
+    if missing:
+        head += f" missing={len(missing)} ({', '.join(missing[:MAX_MANIFEST_ITEMS])})"
+    if doc.get("error"):
+        head += f" error={doc['error']}"
+    lines = [head]
+    skipped = list(doc.get("skipped") or [])
+    lines += [f"  skipped: {reason}" for reason in skipped[:MAX_MANIFEST_ITEMS]]
+    if len(skipped) > MAX_MANIFEST_ITEMS:
+        lines.append(f"  skipped: … {len(skipped) - MAX_MANIFEST_ITEMS} more (job manifest)")
+    return lines
+
+
+def collector_summary(stdout: str, stderr: str) -> list[str]:
+    """What a collector printed, reduced to the lines a job log needs: rows · skipped · exit reason.
+
+    A dry-run prints its manifest as one JSON line; a commit prints a ``… manifest=<path>`` line, and
+    the manifest it names is read back (it is the run's own record — rows, unresolved symbols,
+    skipped reasons). Anything else (stderr errors, plain lines) is kept as it was printed. Every line
+    goes through :func:`redact`.
+    """
+    lines: list[str] = []
+    for raw in stdout.splitlines():
+        text = raw.strip()
+        if not text:
+            continue
+        doc = None
+        if text.startswith("{"):
+            with contextlib.suppress(ValueError):
+                doc = json.loads(text)
+        if isinstance(doc, dict):
+            lines += _manifest_lines(doc)
+            continue
+        lines.append(text)
+        found = _MANIFEST_PATH.search(text)
+        if found:
+            try:
+                manifest = json.loads(Path(found.group(1)).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                lines.append(f"  (manifest unreadable: {type(exc).__name__})")
+            else:
+                if isinstance(manifest, dict):
+                    lines += [f"  {line}" for line in _manifest_lines(manifest)]
+    lines += [f"stderr: {raw.strip()}" for raw in stderr.splitlines() if raw.strip()]
+    if len(lines) > MAX_COLLECTOR_LINES:
+        extra = len(lines) - MAX_COLLECTOR_LINES
+        lines = [*lines[:MAX_COLLECTOR_LINES], f"… {extra} more collector lines"]
+    return [redact(line) for line in lines]
+
+
+def call_collector(
+    log: JobLog, prefix: str, run: Callable[..., int], argv: list[str], **kwargs
+) -> int:
+    """Run an in-process collector with its stdout/stderr captured, then log its summary.
+
+    The collector's own output (row counts, skipped reasons, the error that made it exit 2) used to
+    reach only the scheduler's console, so the dated job log said ``collector exit=2`` and nothing
+    else. The summary is logged even when the collector raises (the exception then reaches
+    :func:`guarded` as before).
+    """
+    out, err = io.StringIO(), io.StringIO()
+    code: int | None = None
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = int(run(argv, **kwargs))
+    finally:
+        for line in collector_summary(out.getvalue(), err.getvalue()):
+            log(f"{prefix} {line}")
+        log(f"{prefix} collector exit={code if code is not None else 'raised'}")
+    return code
+
+
 def add_common_arguments(parser: argparse.ArgumentParser, *, env_file: bool = True) -> None:
     parser.add_argument(
         "--cwd",
@@ -272,6 +364,8 @@ __all__ = [
     "JobLog",
     "add_common_arguments",
     "bootstrap_paths",
+    "call_collector",
+    "collector_summary",
     "enter_cwd",
     "guarded",
     "is_trading_name",
