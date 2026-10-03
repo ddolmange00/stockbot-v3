@@ -49,6 +49,10 @@ fn bars_from(closes: &[i64]) -> Vec<Bar> {
 
 fn ramp(out: &mut Vec<i64>, to: i64, step: i64) {
     let mut c = *out.last().unwrap();
+    assert!(
+        step != 0 && (to - c) % step == 0 && (to - c) / step >= 0,
+        "ramp {c} → {to} by {step} never lands"
+    );
     while c != to {
         c += step;
         out.push(c);
@@ -66,7 +70,7 @@ fn ramp(out: &mut Vec<i64>, to: i64, step: i64) {
 /// | 31..=36 | → 960 | LOW 898 @30, confirmed @34 |
 /// | 37..=45 | → 870 | HIGH 961 @37, confirmed @40 (920 ≤ 922.56) |
 /// | 46..=48 | 880, 890, 897 | retest: bar 48 high 898 touches the broken 898 zone, closes 897 |
-/// | 49..=52 | → 850 | |
+/// | 49..=52 | 880 → 850 | |
 /// | 53..=67 | → 1000 | LOW 848 @52, confirmed @56 (890 ≥ 881.92) |
 fn fixture() -> Vec<Bar> {
     let mut c = vec![1000];
@@ -75,7 +79,7 @@ fn fixture() -> Vec<Bar> {
     ramp(&mut c, 900, -10);
     ramp(&mut c, 960, 10);
     ramp(&mut c, 870, -10);
-    c.extend([880, 890, 897]);
+    c.extend([880, 890, 897, 880]);
     ramp(&mut c, 850, -10);
     ramp(&mut c, 1000, 10);
     assert_eq!(c.len(), 68);
