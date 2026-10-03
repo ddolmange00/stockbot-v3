@@ -158,6 +158,18 @@
 //! `DISCLOSURE_UNKNOWN`. It need not exist yet: no snapshot is no grade, and
 //! the package waits `DATA_NOT_READY`.
 //!
+//! # S04 grade references
+//!
+//! `runner.derivations.analysis_lake` — an absolute directory, a key a
+//! document may omit — is the analysis lake (`data/lake/analysis`) whose
+//! `instrument_reference` rows give the S04 grade its sector membership and
+//! market caps (`composition/derive_reference.rs`). Without it the KR liquid
+//! pool's market-cap floor has no input (the KR RS and factor maps are not
+//! built), the `MCAP_CAP` gate and the sector RS axis stay undecided. It need
+//! not exist yet: no row is no reading. `stockctl deploy init` writes the key
+//! only when the operator names `paths.analysis_lake`, so a document without
+//! it is the document an earlier build reads.
+//!
 //! # Validated at load
 //!
 //! Before any database or transport opens: the file's digest; the boot
@@ -500,6 +512,11 @@ struct DerivationsDecl {
     /// "ACCUMULATE inputs").
     #[serde(default)]
     acc_inputs: Option<PathBuf>,
+    /// The analysis lake the S04 grade's sector membership and market caps
+    /// are read from (module doc, "S04 grade references"); a key a document
+    /// may omit — it then names none.
+    #[serde(default)]
+    analysis_lake: Option<PathBuf>,
 }
 
 /// The instrument whose completed `D1` bars a market's
@@ -1250,6 +1267,16 @@ impl ShadowConfig {
             }
             _ => {}
         }
+        if runner
+            .derivations
+            .analysis_lake
+            .as_ref()
+            .is_some_and(|dir| !dir.is_absolute())
+        {
+            return Err(refuse(
+                "shadow config: derivations.analysis_lake must be an absolute path",
+            ));
+        }
         let derivations = Derivations {
             weekly_from_daily: runner.derivations.weekly_from_daily,
             facts,
@@ -1261,6 +1288,7 @@ impl ShadowConfig {
                 .map(|benchmark| (benchmark.market, benchmark.instrument_id))
                 .collect(),
             acc_inputs: runner.derivations.acc_inputs,
+            analysis_lake: runner.derivations.analysis_lake,
         };
         for feed in &mut daily_feeds {
             feed.instruments = daily_universe(&instruments, &derivations.benchmarks, feed.market);

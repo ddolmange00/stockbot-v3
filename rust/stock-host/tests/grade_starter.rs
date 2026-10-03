@@ -22,6 +22,12 @@
 //! | breakout day 19:30 | boot: the backfill, S04@1.1.0 active |
 //! | breakout day 20:00 | the daily feed's three bars of every instrument: the breakout is derived and discovered (`OBSERVING`) |
 //! | next day open + 60 m 30 s | the first hour's `M15` / `M30` / `H1` bars and the prints: the scenario (`WATCH`), the Family, the grade, the starter admitted |
+//!
+//! The grade's sector membership and market caps are the analysis lake's
+//! `instrument_reference` rows of the breakout day, committed by
+//! `stock_analysis::ingest::ingest_reference` and read by the runner
+//! (`runner.derivations.analysis_lake`): four sectors of six members, every
+//! cap above the KR pool's 1,000억 floor.
 
 #[path = "support/world.rs"]
 mod world;
@@ -575,6 +581,79 @@ impl QuoteSource for Book {
     }
 }
 
+/// The sector of member `index`: four sectors of six.
+fn sector_of(index: usize) -> &'static str {
+    ["Tech", "Bank", "Bio", "Auto"][index % 4]
+}
+
+/// The analysis lake below `dir` with the breakout day's reference rows of
+/// every member (module doc), staged two hours after the session closed: KR =
+/// the KIS sector and value masters and the KRX daily board, US = the NASDAQ
+/// screener.
+fn analysis_lake(m: Mkt, dir: &Path) -> PathBuf {
+    use stock_analysis::staging::ReferenceRow;
+    use stock_lake::analysis_schema::{REFERENCE_NUMBER_COLUMNS, REFERENCE_TEXT_COLUMNS};
+    let root = dir.join("analysis");
+    let (_, end) = session(m, date(BREAKOUT_DAY));
+    let staged = end + 2 * HOUR;
+    let as_of = i32::try_from(
+        (date(BREAKOUT_DAY) - NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch")).num_days(),
+    )
+    .expect("days");
+    let row = |instrument: String, source: &str, sector: Option<&str>, cap: Option<f64>| {
+        let mut texts = vec![None; REFERENCE_TEXT_COLUMNS.len()];
+        let mut numbers = vec![None; REFERENCE_NUMBER_COLUMNS.len()];
+        let at =
+            |columns: &[&str], name: &str| columns.iter().position(|c| *c == name).expect("column");
+        texts[at(&REFERENCE_TEXT_COLUMNS, "sector")] = sector.map(str::to_owned);
+        numbers[at(&REFERENCE_NUMBER_COLUMNS, "market_cap")] = cap;
+        ReferenceRow {
+            instrument_id: instrument,
+            market: m.market.code().to_owned(),
+            as_of_date: as_of,
+            source_id: source.to_owned(),
+            source_revision: format!("{source}:{BREAKOUT_DAY}:grade-starter"),
+            texts,
+            numbers,
+            shares_basis: None,
+            shares_as_of: None,
+            equity_as_of: None,
+            available_at_ns: Some(staged),
+            ingested_at_ns: staged,
+            quality: "HEALTHY".to_owned(),
+            revision: 0,
+        }
+    };
+    let mut rows = Vec::new();
+    for index in 0..MEMBERS {
+        let id = m.instrument(index);
+        let cap = 3e11 + index as f64 * 1e10;
+        match m.market {
+            MarketId::Kr => {
+                rows.push(row(
+                    id.clone(),
+                    "kis_sector_master",
+                    Some(sector_of(index)),
+                    None,
+                ));
+                rows.push(row(id.clone(), "kis_value_master", None, Some(cap)));
+                rows.push(row(id, "krx_openapi_daily", None, Some(cap)));
+            }
+            MarketId::Us => {
+                rows.push(row(
+                    id,
+                    "nasdaq_screener",
+                    Some(sector_of(index)),
+                    Some(cap),
+                ));
+            }
+        }
+    }
+    stock_analysis::ingest::ingest_reference(&root, m.market.code(), &rows)
+        .expect("the reference rows are committed");
+    root
+}
+
 /// The KR `acc_inputs.v1` snapshot of the breakout day: the DART list (the
 /// A11 gate's input) of every instrument, complete and empty.
 fn acc_inputs(m: Mkt, dir: &Path) -> Option<PathBuf> {
@@ -647,6 +726,7 @@ fn config(m: Mkt, dir: &Path) -> RunnerConfig {
             tape_from_ns: open - HOUR,
             benchmarks: Vec::new(),
             acc_inputs: acc_inputs(m, &dir.join("acc_inputs")),
+            analysis_lake: Some(analysis_lake(m, dir)),
         },
         release_identity: "release-grade-starter".into(),
         mode: ExecutionMode::Shadow,
@@ -938,6 +1018,15 @@ fn the_starter_fires(m: Mkt) {
     assert_eq!(screen["rs"]["is_leader"], true);
     assert_eq!(screen["dynamic"]["state"], "RATED");
     assert_eq!(screen["residual"]["state"], "NO_MAP");
+    // The sector map (DAT-2): the leader's sector ranked among four, from the
+    // lake's membership and cap snapshots of the breakout day.
+    assert_eq!(screen["sector"]["state"], "RATED", "{screen:#}");
+    assert_eq!(screen["sector"]["sector"], sector_of(0));
+    assert_eq!(screen["sector"]["n_sectors"], 4);
+    assert_eq!(screen["sector"]["members"], MEMBERS);
+    assert!(screen["sector"]["pctile"].is_number(), "{screen:#}");
+    assert_eq!(screen["reference"]["sector_as_of"], BREAKOUT_DAY);
+    assert_eq!(screen["reference"]["market_cap"], 3e11);
     // The engine layer ran on the leader's history: the 52-week breakout and
     // the cup are its base structure, the overhead is clear, both confluence
     // zones are decided.
@@ -977,7 +1066,7 @@ fn the_starter_fires(m: Mkt) {
     }
     assert_eq!(grade["a_reachable"], false);
     // The playbook score: every axis but the residual part of leadership
-    // (a range) and the producer-less sector RS scored; decided above 50.
+    // (a range) scored — the sector RS among them; decided above 50.
     let playbook = &grade["playbook"];
     assert!(
         playbook["range"][0].as_f64().is_some_and(|lo| lo >= 50.0),
@@ -986,7 +1075,6 @@ fn the_starter_fires(m: Mkt) {
     for axis in playbook["axes"].as_array().expect("axes") {
         let expected = match axis["axis"].as_str().expect("axis") {
             "leadership" => "undecided",
-            "sector_rs" => "absent_producer",
             _ => "scored",
         };
         assert_eq!(axis["state"], expected, "{axis}");

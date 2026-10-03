@@ -18,6 +18,7 @@ release_bundle = 'C:/stock/deploy/release-bundle.json'             # written by 
 calendar = 'C:/stock/etc/calendar_2025_2027.json'                  # exchange_calendars export, see [calendar]
 benchmarks = 'C:/Users/ddolm/orca/stockbot-v3/python/stockbot_io/universe/benchmarks.v1.json'
 acc_inputs = 'C:/Users/ddolm/orca/stockbot-v3/data/state/acc_inputs'   # acc_inputs.v1 snapshots (stockbot_io ingest_acc_inputs --out-dir); required with ACC's HIDDEN_GEM.GRADE, may not exist yet
+analysis_lake = 'C:/Users/ddolm/orca/stockbot-v3/data/lake/analysis'   # optional: instrument_reference (data_jobs/analysis_universe.py) = the S04 grade's sector membership and market caps; named → shadow_config runner.derivations.analysis_lake, which only a build with derive_reference.rs parses (the desk's stock-surface copy included)
 collector_env_file = 'C:/stock/env/stream.env'                     # KIS_QUOTE_* only; passed through, never read
 packages = [
   'C:/Users/ddolm/orca/stockbot-v3/strategies/packages/S04_SWING_BREAKOUT/1.0.0/strategy.toml',
@@ -45,7 +46,7 @@ account_id = "KR-SHADOW-1"
 opening_cash = { raw = 20_000_000, scale = 0 }         # 20,000,000 KRW
 fee_schedule = "KR-CASH-2026-01"
 universe = { source = "LAKE_D1" }
-daily_history_from = "2025-06-02"                      # ~325 KR sessions before 2026-09-28 (the D1 store keeps 264)
+daily_history_from = "2025-06-02"                      # ~325 KR sessions before 2026-09-28; with S04 active the D1 store keeps up to 445 KR / 501 US (the grade's 620 / 700-day factor window) — deploy init warns while the history is shorter
 
 [markets.US]
 account_id = "US-SHADOW-1"

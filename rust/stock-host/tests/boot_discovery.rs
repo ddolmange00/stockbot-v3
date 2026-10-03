@@ -430,6 +430,7 @@ fn config(series: &[Row], inputs: Box<dyn DecisionInputs>) -> RunnerConfig {
             tape_from_ns: evening(8, 40, 0),
             benchmarks: Vec::new(),
             acc_inputs: None,
+            analysis_lake: None,
         },
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,

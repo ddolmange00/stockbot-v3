@@ -297,6 +297,7 @@ use stock_stream::pipeline::BARS_DATASET;
 
 use super::derive::Derivation;
 use super::derive_grade::GradeBook;
+use super::derive_reference::ReferenceBook;
 use super::disclosure::{self, DisclosureGate};
 use super::lake_daily::LakeDailySource;
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
@@ -546,6 +547,13 @@ pub struct Derivations {
     /// ([`Derivation::with_acc_inputs`]). Read at boot and again at every
     /// daily probe ([`DAILY_PROBE_NS`]); read only when a fact is derived.
     pub acc_inputs: Option<PathBuf>,
+    /// The analysis lake root (`data/lake/analysis`) whose
+    /// `instrument_reference` rows give the S04 grade its sector membership
+    /// and market caps (`derive_reference.rs`): the KR pool's 1,000억 floor,
+    /// the `MCAP_CAP` gate and the sector RS axis. Read at boot and again at
+    /// every daily probe; `None` reads nothing — those axes stay undecided and
+    /// the KR RS / factor maps unbuilt (`derive_grade.rs`).
+    pub analysis_lake: Option<PathBuf>,
 }
 
 /// What a Shadow trial states that the runtime cannot prove: the deployment's
@@ -1544,9 +1552,11 @@ pub struct Runner {
     /// `instruments[]`), for the display valuation only: `markets` is what the
     /// views said and stays the decision side's one attribution.
     declared_markets: BTreeMap<String, MarketId>,
-    /// The daily screens and RS cross-sections behind the §3-3 grade of an S04
-    /// candidate (`derive_grade.rs`): the starter reads it, the display
-    /// valuation restates it. A cache of the bar store at the instant asked.
+    /// The daily screens, RS and sector cross-sections behind the §3-3 grade
+    /// of an S04 candidate (`derive_grade.rs`), with the reference rows they
+    /// read (`derive_reference.rs`, refreshed at every daily probe): the
+    /// starter reads it, the display valuation restates it. A cache of the bar
+    /// store and the rows at the instant asked.
     grades: GradeBook,
 }
 
@@ -1943,6 +1953,15 @@ impl Runner {
                 bars = bars.with_capacity(timeframe, depth).map_err(composition)?;
             }
         }
+        // The S04 grade's history (`derive_grade.rs` "The history it needs"):
+        // the factor window's sessions, deeper than any package declares.
+        if let Some(depth) = grade_daily_depth(&active, &accounts)
+            && bars.capacity(Timeframe::D1).is_none_or(|held| held < depth)
+        {
+            bars = bars
+                .with_capacity(Timeframe::D1, depth)
+                .map_err(composition)?;
+        }
         let critical = critical_capabilities(&boot, &active, &accounts);
 
         let mut history = Generations::new();
@@ -2250,6 +2269,19 @@ impl Runner {
             .filter(|(_, slot)| slot.daily.is_some())
             .map(|(name, _)| name.clone())
             .collect();
+        // Every reference row on disk now: the journal replay re-grades at its
+        // recorded instants against the rows knowable then
+        // (`derive_reference.rs`). A lake that cannot be read is not a boot
+        // refusal — no row is no sector and no cap, undecided — and the first
+        // tick's probe reads it again and reports why
+        // (`REFERENCE_NOT_READ`).
+        let mut grades = GradeBook::default();
+        if let Some(root) = &config.derivations.analysis_lake {
+            let mut book = ReferenceBook::from_lake(root.clone());
+            let markets: Vec<MarketId> = accounts.iter().map(|a| a.key.market()).collect();
+            let _reported_by_the_first_probe = book.refresh(&markets, now.unix_ns);
+            grades = grades.with_references(book);
+        }
         let mut runner = Runner {
             accounts,
             release_identity: config.release_identity,
@@ -2307,7 +2339,7 @@ impl Runner {
             seal_refused: BTreeSet::new(),
             marks: MarkBook::default(),
             declared_markets: BTreeMap::new(),
-            grades: GradeBook::default(),
+            grades,
         };
         trace("restore");
         runner.warm_daily(earlier, &daily_generations, window)?;
@@ -3133,6 +3165,10 @@ impl Runner {
             && let Err(error) = derivation.refresh_acc_inputs(now.unix_ns)
         {
             report.refuse("acc_inputs", "ACC_INPUTS_NOT_READ", error);
+        }
+        let markets: Vec<MarketId> = self.accounts.iter().map(|a| a.key.market()).collect();
+        if let Err(error) = self.grades.references_mut().refresh(&markets, now.unix_ns) {
+            report.refuse("instrument_reference", "REFERENCE_NOT_READ", error);
         }
         let Some(root) = self.lake_root.clone() else {
             return;
@@ -5835,6 +5871,20 @@ pub(crate) fn lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
         }
     }
     depths.into_values().collect()
+}
+
+/// The `D1` depth the S04 grade reads (`derive_grade::daily_depth`), the
+/// deepest of the accounts' markets, when S04 is active.
+fn grade_daily_depth(active: &ActiveSet, accounts: &[Account]) -> Option<usize> {
+    if !active.members.contains_key(S04_STRATEGY_ID) {
+        return None;
+    }
+    accounts
+        .iter()
+        .map(|account| account.key.market())
+        .filter(|market| super::derive_grade::has_screener_layer(*market))
+        .map(super::derive_grade::daily_depth)
+        .max()
 }
 
 /// Per market: `OHLCV.S1` where the boot binds it — the print a market event

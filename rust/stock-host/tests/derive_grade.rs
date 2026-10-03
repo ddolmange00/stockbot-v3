@@ -1,6 +1,7 @@
-//! `composition::derive_grade`: the daily screen and the KR RS cross-section
-//! behind the §3-3 grade of an S04 candidate, read from a [`BarStore`] at a
-//! decision instant — knowable completed daily bars only.
+//! `composition::derive_grade`: the daily screen, the RS and sector
+//! cross-sections behind the §3-3 grade of an S04 candidate, read from a
+//! [`BarStore`] and the reference rows (`derive_reference.rs`) at a decision
+//! instant — knowable completed daily bars and knowable snapshots only.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -8,14 +9,21 @@ use std::sync::Arc;
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone};
 use stock_data::calendar::{MarketCalendar, TradingDaySet};
 use stock_data::quant::candidate_grade::Grade;
+use stock_data::screen::rs_rating::RsMapMiss;
 use stock_data::screen::trend_template::TrendTemplateGrade;
+use stock_data::sector_rs::{SectorMemberReturn, SectorRsLookup, SectorRsParams};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_host::composition::BarStore;
-use stock_host::composition::derive_grade::GradeBook;
+use stock_host::composition::derive_grade::{GradeBook, KR_MIN_MARKET_CAP_KRW};
+use stock_host::composition::derive_reference::{
+    REFERENCE_ADMISSION_DELAY_NS, ReferenceBook, ReferenceFact, ReferenceSource,
+};
 use stock_provider::orchestrator::registry::ProviderId;
-use stock_strategy::candidate_grade::{FactorReading, RsReading, ZoneReading, grade_candidate};
+use stock_strategy::candidate_grade::{
+    FactorReading, RsReading, SectorReading, ZoneReading, grade_candidate,
+};
 use stock_strategy::registry::capability::{CapabilityId, builtin};
 use stock_strategy::swing_ladder::StarterGrade;
 use stock_stream::facts::NormalizedFact;
@@ -79,6 +87,93 @@ fn member(index: usize) -> String {
     format!("KRX:{index:06}")
 }
 
+/// Member `index`'s sector: four of six members each.
+fn sector_of(index: usize) -> &'static str {
+    ["Tech", "Bank", "Bio", "Auto"][index % 4]
+}
+
+/// Member `index`'s value-master market cap: from 5,000억, the last member
+/// under the pool's 1,000억 floor.
+fn cap_of(index: usize) -> f64 {
+    if index == MEMBERS {
+        KR_MIN_MARKET_CAP_KRW / 2.0
+    } else {
+        5e11 + index as f64 * 1e10
+    }
+}
+
+/// Member `index`'s close of session `i` (`store`).
+fn close_at(index: usize, i: i64) -> i64 {
+    if member(index) == LEADER {
+        10_000 + 60 * i - if i > 260 { 40 * (i - 260) } else { 0 }
+    } else {
+        10_000 + (index as i64 % 10 - 4) * 5 * i + (i % 3) * 7
+    }
+}
+
+/// The local date of a KST instant.
+fn kst_day(at_ns: i64) -> NaiveDate {
+    chrono::DateTime::from_timestamp_nanos(at_ns)
+        .with_timezone(&FixedOffset::east_opt(9 * 3600).expect("KST"))
+        .date_naive()
+}
+
+/// The reference snapshots of session `day`, ingested `at` (knowable
+/// [`REFERENCE_ADMISSION_DELAY_NS`] later): the KIS sector and value masters
+/// and the KRX daily board (1 % above the value master) of every member, and
+/// the NASDAQ screener of the same ids as US instruments.
+fn references(day: NaiveDate, at: i64) -> ReferenceBook {
+    let fact = |source, sector: Option<&str>, cap: Option<f64>| ReferenceFact {
+        source,
+        as_of: day,
+        revision: 0,
+        knowable_ns: at + REFERENCE_ADMISSION_DELAY_NS,
+        sector: sector.map(Arc::from),
+        market_cap: cap,
+    };
+    let mut rows = Vec::new();
+    for index in 1..=MEMBERS {
+        let id = member(index);
+        let (sector, cap) = (sector_of(index), cap_of(index));
+        rows.push((
+            MarketId::Kr,
+            id.clone(),
+            fact(ReferenceSource::KisSectorMaster, Some(sector), None),
+        ));
+        rows.push((
+            MarketId::Kr,
+            id.clone(),
+            fact(ReferenceSource::KisValueMaster, None, Some(cap)),
+        ));
+        rows.push((
+            MarketId::Kr,
+            id.clone(),
+            fact(ReferenceSource::KrxOpenapiDaily, None, Some(cap * 1.01)),
+        ));
+        rows.push((
+            MarketId::Us,
+            id,
+            fact(ReferenceSource::NasdaqScreener, Some(sector), Some(cap)),
+        ));
+    }
+    ReferenceBook::from_rows(rows)
+}
+
+/// The sector map the legacy builds over `members` (id order): each one's
+/// return over the 21 sessions to session 269, weighted by `cap`.
+fn expected_sectors(members: &[usize], cap: impl Fn(usize) -> f64) -> SectorRsLookup {
+    let rows: Vec<SectorMemberReturn> = members
+        .iter()
+        .map(|&index| SectorMemberReturn {
+            symbol: member(index),
+            sector: sector_of(index).into(),
+            market_cap_krw: cap(index),
+            return_pct: (close_at(index, 269) as f64 / close_at(index, 248) as f64 - 1.0) * 100.0,
+        })
+        .collect();
+    SectorRsLookup::new(&rows, SectorRsParams::default())
+}
+
 /// `MEMBERS` instruments over 270 sessions: the leader climbs steadily with a
 /// shallow late dip, the others drift from −20 to +25 won a session.
 fn store() -> (BarStore, Vec<i64>) {
@@ -106,11 +201,7 @@ fn store() -> (BarStore, Vec<i64>) {
         let id = member(index);
         for (i, end) in closes.iter().enumerate() {
             let i = i as i64;
-            let close = if id == LEADER {
-                10_000 + 60 * i - if i > 260 { 40 * (i - 260) } else { 0 }
-            } else {
-                10_000 + (index as i64 % 10 - 4) * 5 * i + (i % 3) * 7
-            };
+            let close = close_at(index, i);
             let volume = 2_000_000 + 100 * index as i64 + if i == 269 { 3_000_000 } else { 0 };
             store
                 .admit(&d1, &fact(&id, *end, close, volume), end + NS)
@@ -125,8 +216,9 @@ fn the_leader_screens_rated_in_its_market_cross_section() {
     let (bars, closes) = store();
     let ids: Vec<String> = (1..=MEMBERS).map(member).collect();
     let universe = || ids.iter().map(String::as_str).collect::<Vec<_>>();
-    let now = closes[269] + 2 * NS;
-    let mut book = GradeBook::default();
+    let now = closes[269] + 2 * NS + REFERENCE_ADMISSION_DELAY_NS;
+    let mut book =
+        GradeBook::default().with_references(references(kst_day(closes[269]), closes[269]));
     let screen = book
         .screen(&bars, LEADER, MarketId::Kr, &universe, None, now)
         .expect("a knowable daily bar");
@@ -139,8 +231,16 @@ fn the_leader_screens_rated_in_its_market_cross_section() {
     let RsReading::Rated { rating, pool } = screen.rs else {
         panic!("rated: {:?}", screen.rs)
     };
-    assert_eq!(pool, MEMBERS);
+    // The last member is under the 1,000억 market-cap floor: not in the pool.
+    assert_eq!(pool, MEMBERS - 1);
     assert!(rating.is_leader && rating.rating == 99, "{rating:?}");
+    assert_eq!(screen.context.market_cap, Some(cap_of(1)));
+    assert_eq!(screen.reference.sector.as_deref(), Some(sector_of(1)));
+    let low = member(MEMBERS);
+    let screen_low = book
+        .screen(&bars, &low, MarketId::Kr, &universe, None, now)
+        .expect("screen");
+    assert_eq!(screen_low.rs, RsReading::Unrated { pool: MEMBERS - 1 });
     // The scan bar: the as-of bar's volume against the 20 before it.
     let base = 2_000_000.0 + 100.0;
     assert_eq!(
@@ -211,8 +311,9 @@ fn a_thin_market_has_no_map_and_us_has_the_same_layer() {
     let (bars, closes) = store();
     let few: Vec<String> = (1..=5).map(member).collect();
     let universe = || few.iter().map(String::as_str).collect::<Vec<_>>();
-    let now = closes[269] + 2 * NS;
-    let mut book = GradeBook::default();
+    let now = closes[269] + 2 * NS + REFERENCE_ADMISSION_DELAY_NS;
+    let refs = || references(kst_day(closes[269]), closes[269]);
+    let mut book = GradeBook::default().with_references(refs());
     let screen = book
         .screen(&bars, LEADER, MarketId::Kr, &universe, None, now)
         .expect("screen");
@@ -231,9 +332,29 @@ fn a_thin_market_has_no_map_and_us_has_the_same_layer() {
     let ids: Vec<String> = (1..=MEMBERS).map(member).collect();
     let all = || ids.iter().map(String::as_str).collect::<Vec<_>>();
     let us = GradeBook::default()
+        .with_references(refs())
         .screen(&bars, LEADER, MarketId::Us, &all, None, now)
         .expect("screen");
     assert!(us.screener_layer);
+    // The US sector map: every liquid member, its own 21-bar return, the
+    // screener's sector and cap.
+    let every: Vec<usize> = (1..=MEMBERS).collect();
+    let expected = expected_sectors(&every, cap_of);
+    let signal = expected.get_sector_rs(LEADER).expect("ranked");
+    let SectorReading::Rated {
+        rank,
+        n_sectors,
+        rs_pct,
+        members,
+        ..
+    } = &us.sector
+    else {
+        panic!("rated: {:?}", us.sector)
+    };
+    assert_eq!(
+        (*rank, *n_sectors, *rs_pct, *members),
+        (signal.rank, signal.n_sectors, signal.rs_pct, MEMBERS)
+    );
     let RsReading::Rated { rating, pool } = us.rs else {
         panic!("rated: {:?}", us.rs)
     };
@@ -248,4 +369,76 @@ fn a_thin_market_has_no_map_and_us_has_the_same_layer() {
             .source_tags
             .contains(&"SCREENER_SEPA_STAGE2".to_owned())
     );
+}
+
+/// The pool's 1,000억 floor and the sector map read snapshots knowable at the
+/// decision: before the reference rows are knowable there is no pool and no
+/// sector map — undecided, never a pool without the floor or a 0 score.
+#[test]
+fn the_pool_floor_and_the_sector_map_wait_for_a_knowable_snapshot() {
+    let (bars, closes) = store();
+    let ids: Vec<String> = (1..=MEMBERS).map(member).collect();
+    let universe = || ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let ingested = closes[269] + 10 * NS;
+    let mut book = GradeBook::default().with_references(references(kst_day(closes[269]), ingested));
+
+    let early = ingested + REFERENCE_ADMISSION_DELAY_NS - NS;
+    let screen = book
+        .screen(&bars, LEADER, MarketId::Kr, &universe, None, early)
+        .expect("screen");
+    assert_eq!(
+        screen.rs,
+        RsReading::NoMap {
+            miss: RsMapMiss::PoolInputMissing
+        }
+    );
+    assert!(matches!(screen.dynamic, FactorReading::NoMap { .. }));
+    assert!(matches!(screen.sector, SectorReading::NoMap { .. }));
+    assert_eq!(screen.context.market_cap, None);
+    assert_eq!(screen.reference.sector_as_of, None);
+    let report = grade_candidate(&screen, Some(screen.close * 1.01), None);
+    assert!(
+        report
+            .playbook
+            .axes
+            .iter()
+            .any(|a| a.why.is_some_and(|w| w.contains("섹터"))),
+        "{:?}",
+        report.playbook.axes
+    );
+
+    // Knowable: the same session, the pool and the sector map built.
+    let known = ingested + REFERENCE_ADMISSION_DELAY_NS;
+    let screen = book
+        .screen(&bars, LEADER, MarketId::Kr, &universe, None, known)
+        .expect("screen");
+    assert!(
+        matches!(screen.rs, RsReading::Rated { .. }),
+        "{:?}",
+        screen.rs
+    );
+    // KR: every classified member with both window ends, weighted by the KRX
+    // daily cap of the as-of session (the value master's only without it).
+    let every: Vec<usize> = (1..=MEMBERS).collect();
+    let expected = expected_sectors(&every, |index| cap_of(index) * 1.01);
+    let signal = expected.get_sector_rs(LEADER).expect("ranked");
+    let SectorReading::Rated {
+        sector,
+        rank,
+        n_sectors,
+        rs_pct,
+        pctile,
+        is_leading,
+        members,
+        ..
+    } = &screen.sector
+    else {
+        panic!("rated: {:?}", screen.sector)
+    };
+    assert_eq!(sector, sector_of(1));
+    assert_eq!(
+        (*rank, *n_sectors, *rs_pct, *is_leading, *members),
+        (signal.rank, 4, signal.rs_pct, signal.is_leading, MEMBERS)
+    );
+    assert_eq!(*pctile, Some((4 - signal.rank) as f64 / 3.0 * 100.0));
 }

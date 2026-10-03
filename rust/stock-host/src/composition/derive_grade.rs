@@ -29,7 +29,21 @@
 //! | `trend_template` · `trend_state` | `stock_data::screen` | `trend_template.py` · `trend_state.py` |
 //! | `engines` | `stock_data::screen::engines` once the history holds [`ENGINE_MIN_BARS`] | the daily specialists + `_tag_confluence_cohorts` |
 //! | `rs` · `residual` · `dynamic` | the market's cross-section below | `KrxRsRatingProvider` · `KrxFactorMomentumProvider` / `UsFactorMomentumProvider` |
-//! | `context` | the as-of traded value; KR floors 50억 / 2조 | `_screener_context` |
+//! | `sector` | the market's sector cross-section below | `build_sector_rs_provider` + `sector_rs_vote` / `_build_sector_rs_pctiles` |
+//! | `context` | the as-of traded value and the KR value master's market cap; KR floors 50억 / 2조 | `_screener_context` |
+//! | `reference` | the sector and cap snapshots read (`derive_reference.rs`) | — |
+//!
+//! # The history it needs ([`daily_depth`])
+//!
+//! The longest window is the factor history: every bar within 620 / 700
+//! calendar days (KR / US). The runner keeps that many `D1` bars per lane when
+//! S04 is active (`runner.rs` boot) — at most the weekdays of the window,
+//! 445 / 501 — so the residual momentum (`lookback 252 + skip 21 + beta 126 +
+//! 2 = 401` sessions after date alignment), its `COUNTER_TREND_LEADER`
+//! partition and the engines' 450-day history read what the legacy read. The
+//! store holds only what the daily backfill reached
+//! (`daily_history.from`): a shorter history leaves those maps unbuilt
+//! (`NoMap`, undecided), never a shorter window.
 //!
 //! # The cross-section (KR and US)
 //!
@@ -37,10 +51,12 @@
 //! whose latest knowable `D1` bar is the as-of session. The liquid pool is
 //! [`TOP_N`] of them:
 //!
-//! * **KR** (`KrxRsRatingProvider._select_top_n_liquid`): as-of traded value
-//!   (the bar's turnover, else `close × volume`) ≥ 50억 (`KR_MIN_TURNOVER_KRW`),
-//!   ranked by it. The legacy's other floor (market cap ≥ 1,000억) has no input
-//!   in the runner and is not applied.
+//! * **KR** (`KrxRsRatingProvider._select_top_n_liquid` over
+//!   `filter_universe_rows`): market cap ≥ 1,000억 (`KR_MIN_MARKET_CAP_KRW`, the
+//!   KIS value master snapshot — a member the snapshot does not list has none)
+//!   and as-of traded value (the bar's turnover, else `close × volume`) ≥ 50억
+//!   (`KR_MIN_TURNOVER_KRW`), ranked by traded value. Without a knowable value
+//!   master snapshot there is no pool — every map is `NoMap`.
 //! * **US** (`UsFactorMomentumProvider` over `us_scan`'s liquidity panel — the
 //!   legacy's only US cross-section): last close ≥ $1 and the 20-session mean of
 //!   `close × volume` ≥ $10M (`check_us_liquidity`), ranked by that mean.
@@ -48,14 +64,36 @@
 //! Over the pool: the RS rating (`rs_ratings`, closes of the last segment
 //! within [`RS_HISTORY_DAYS`]), residual momentum with its down-day partition
 //! (`COUNTER_TREND_LEADER`) date-aligned to the market's benchmark, and dynamic
-//! momentum (closes within 620 / 700 calendar days, KR / US). Recomputed when
-//! the as-of session, the member count or any member lane's generation
-//! changes, at most once per instant and market.
+//! momentum (closes within 620 / 700 calendar days, KR / US).
+//!
+//! # The sector cross-section (`plan/DAT.md` DAT-2)
+//!
+//! Each member is matched to its sector in the membership snapshot, then
+//! `compute_sector_rs_map` aggregates the sectors (cap-weighted
+//! [`SECTOR_RS_HORIZON`]-session returns, minus the market's, ranked; sectors
+//! under three members dropped), members in id order:
+//!
+//! * **KR** (`build_sector_rs_provider`): every member the KIS sector snapshot
+//!   classifies, its return over the window on the market's calendar — a close
+//!   on the as-of session and on the session 21 before it, one continuous
+//!   segment between (MEA-16 cut: the legacy cache dropped a mixed-basis
+//!   series) — weighted by the KRX daily market cap of the as-of session, else
+//!   the value master's.
+//! * **US** (`us_scan` + `build_us_sector_members`): the members passing the
+//!   liquidity panel above, their own 21-bar return, the NASDAQ screener's
+//!   sector and cap.
+//!
+//! Without a knowable membership snapshot, or without any cap snapshot, the
+//! map is not built (`SectorReading::NoMap`, undecided). Recomputed with the
+//! other maps when the as-of session, the member count, any member lane's
+//! generation or the knowable reference rows change, at most once per instant
+//! and market.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use chrono::{DateTime, NaiveDate};
+use chrono::{DateTime, Duration, NaiveDate};
 use stock_data::bar::{Bar, to_f64};
+use stock_data::calendar::MarketCalendar;
 use stock_data::edge::segments::{DEFAULT_GAP_DAYS, series_segments};
 use stock_data::factor::{
     DatedCloses, DynamicMomentumParams, ResidualMomentumParams, SymbolCloses,
@@ -70,13 +108,16 @@ use stock_data::screen::screeners::{
 };
 use stock_data::screen::trend_state::{TrendState, trend_state};
 use stock_data::screen::trend_template::trend_template;
+use stock_data::sector_rs::{SectorMemberReturn, SectorRsLookup, SectorRsParams};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_strategy::candidate_grade::{
-    ENGINE_TAGS, EngineScreen, FactorReading, RsReading, ScreenFacts, ZoneReading,
+    ENGINE_TAGS, EngineScreen, FactorReading, ReferenceReading, RsReading, ScreenFacts,
+    SectorReading, ZoneReading, sector_reading_of,
 };
 
 use super::bars::BarStore;
+use super::derive_reference::{ReferenceBook, ReferenceSource};
 
 /// `history_lookback_days` of the legacy daily history (`live_providers.py`).
 pub const ENGINE_HISTORY_DAYS: i64 = 450;
@@ -97,8 +138,46 @@ pub const KR_MIN_TURNOVER_KRW: f64 = 5e9;
 pub const US_MIN_ADV_USD: f64 = 10e6;
 /// `UsScanConfig.min_price_usd`.
 pub const US_MIN_PRICE_USD: f64 = 1.0;
+/// `KR_MIN_MARKET_CAP_KRW` (`krx_universe.py`, the RS / factor pool's
+/// market-cap floor).
+pub const KR_MIN_MARKET_CAP_KRW: f64 = 100_000_000_000.0;
+/// `SECTOR_RS_HORIZON_SESSIONS_DEFAULT` / `UsScanConfig.sector_rs_horizon_days`.
+pub const SECTOR_RS_HORIZON: usize = 21;
+/// How far back a member's recent bars are read for the liquidity panel and
+/// the sector window, in calendar days (21 sessions and 20 bars fit with a
+/// month of holidays to spare).
+const RECENT_DAYS: i64 = 90;
 
 const DAY_NS: i64 = 86_400_000_000_000;
+
+/// The most weekdays any `dates` consecutive calendar dates hold.
+const fn weekdays_within(dates: i64) -> usize {
+    let rest = dates % 7;
+    (dates / 7 * 5 + if rest > 5 { 5 } else { rest }) as usize
+}
+
+/// Sessions the residual momentum needs after date alignment with the
+/// benchmark (`compute_residual_momentum_value`: lookback 252 + skip 21 +
+/// beta window 126 + 2).
+pub const RESIDUAL_MIN_SESSIONS: usize = 252 + 21 + 126 + 2;
+
+/// The factor history of `market`, calendar days (the grade's longest window).
+pub const fn factor_history_days(market: MarketId) -> i64 {
+    if matches!(market, MarketId::Kr) {
+        FACTOR_HISTORY_DAYS_KR
+    } else {
+        FACTOR_HISTORY_DAYS_US
+    }
+}
+
+/// The completed `D1` bars the grade of `market` reads at most (module doc,
+/// "The history it needs"): every bar within the factor history's calendar
+/// window — its `days + 1` dates hold at most this many sessions. KR 445, US
+/// 501. Covers the engines' [`ENGINE_HISTORY_DAYS`] and the RS
+/// [`RS_HISTORY_DAYS`], both shorter.
+pub const fn daily_depth(market: MarketId) -> usize {
+    weekdays_within(factor_history_days(market) + 1)
+}
 
 /// Whether `market` runs the RS and screener layers: both markets (대표님
 /// 2026-09-26 "US 동일 깊이"; the legacy US had neither).
@@ -221,21 +300,62 @@ fn engine_screen(engines: &DailyEngines, scan: &ScanBar, market: MarketId) -> En
     }
 }
 
-fn context(market: MarketId, last: &Bar) -> ScreenContext {
+fn context(market: MarketId, last: &Bar, market_cap: Option<f64>) -> ScreenContext {
     if is_kr(market) {
         ScreenContext {
             turnover: Some(traded_value(last)),
             turnover_floor: Some(KR_THEME_TURNOVER_FLOOR),
-            market_cap: None,
+            market_cap,
             market_cap_cap: Some(KR_LIMIT_UP_MCAP_CAP),
         }
     } else {
+        // The US money floors are 대표님's to state (KRW thresholds have no
+        // USD value yet): undecided, whatever the cap.
         ScreenContext {
             turnover: Some(traded_value(last)),
             turnover_floor: None,
-            market_cap: None,
+            market_cap,
             market_cap_cap: None,
         }
+    }
+}
+
+/// The sources of `market`'s membership and cap snapshots.
+const fn membership_source(market: MarketId) -> ReferenceSource {
+    if matches!(market, MarketId::Kr) {
+        ReferenceSource::KisSectorMaster
+    } else {
+        ReferenceSource::NasdaqScreener
+    }
+}
+
+const fn cap_source(market: MarketId) -> ReferenceSource {
+    if matches!(market, MarketId::Kr) {
+        ReferenceSource::KisValueMaster
+    } else {
+        ReferenceSource::NasdaqScreener
+    }
+}
+
+/// `instrument`'s membership and cap readings at `now_ns`.
+fn reference_reading(
+    refs: &ReferenceBook,
+    market: MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> ReferenceReading {
+    let read = |source: ReferenceSource| {
+        let as_of = refs.snapshot(source, now_ns);
+        let fact = as_of.and_then(|day| refs.on(source, instrument, day, now_ns));
+        (as_of, fact)
+    };
+    let (sector_as_of, sector) = read(membership_source(market));
+    let (market_cap_as_of, cap) = read(cap_source(market));
+    ReferenceReading {
+        sector: sector.and_then(|fact| fact.sector.as_deref().map(str::to_owned)),
+        sector_as_of,
+        market_cap: cap.and_then(|fact| fact.market_cap),
+        market_cap_as_of,
     }
 }
 
@@ -245,6 +365,17 @@ struct CrossKey {
     members: usize,
     generations: u64,
     benchmark: u64,
+    /// [`ReferenceBook::stamp`] of the market.
+    reference: u64,
+}
+
+/// The sector cross-section of one market and session.
+#[derive(Clone, Debug)]
+struct Sectors {
+    lookup: SectorRsLookup,
+    members: usize,
+    /// Why a member of the universe is not in it.
+    left_out: BTreeMap<String, &'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -258,9 +389,12 @@ struct Cross {
     /// doc): unrated there is undecided, not "no rating".
     rs_cut: BTreeSet<String>,
     factor_cut: BTreeSet<String>,
+    sectors: Result<Sectors, &'static str>,
 }
 
 const WHY_CUT: &str = "가격 단절(분할 추정 — DAT-13 수정계수 없음)로 횡단면 창 이력이 잘림";
+const WHY_NO_CAP_SNAPSHOT: &str =
+    "시총 스냅샷(KIS 밸류 마스터) 없음 — 유동성 풀 시총 1,000억 하한 판정 불가";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ScreenKey {
@@ -270,7 +404,8 @@ struct ScreenKey {
 }
 
 /// The runner's screens and cross-sections (module doc). A cache: every
-/// answer is a function of the bar store at the instant asked.
+/// answer is a function of the bar store and the reference rows at the
+/// instant asked.
 #[derive(Debug, Default)]
 pub struct GradeBook {
     screens: BTreeMap<String, (ScreenKey, ScreenFacts)>,
@@ -278,9 +413,117 @@ pub struct GradeBook {
     cross: BTreeMap<(&'static str, i64), Cross>,
     /// `(market, as-of)` → the key last measured, and the instant it was.
     memo: BTreeMap<(&'static str, i64), (i64, CrossKey)>,
+    /// Sector membership and market caps (`derive_reference.rs`); empty =
+    /// none knowable.
+    references: ReferenceBook,
+}
+
+/// A member's recent knowable bars, oldest first: every one within
+/// [`RECENT_DAYS`] of the as-of session, and never fewer than the last
+/// [`SECTOR_RS_HORIZON`] + 1 (the liquidity panel's 20 and the US window read
+/// the last bars whatever their age, as the legacy did).
+fn recent(bars: &BarStore, instrument: &str, as_of: i64, now_ns: i64) -> Vec<Bar> {
+    let since = as_of.saturating_sub(RECENT_DAYS.saturating_mul(DAY_NS));
+    let mut kept: VecDeque<Bar> = VecDeque::new();
+    for bar in bars
+        .completed(instrument, Timeframe::D1)
+        .filter(|bar| bar.provenance.available_at_ns <= now_ns)
+    {
+        kept.push_back(*bar.bar);
+        while kept.len() > SECTOR_RS_HORIZON + 1 && kept.front().is_some_and(|b| b.ts_ns() < since)
+        {
+            kept.pop_front();
+        }
+    }
+    kept.into()
+}
+
+/// The session `sessions` open days before `day` on `calendar`; `None` when
+/// the calendar does not know a day on the way.
+fn sessions_before(
+    calendar: &dyn MarketCalendar,
+    day: NaiveDate,
+    sessions: usize,
+) -> Option<NaiveDate> {
+    let mut cursor = day;
+    let mut left = sessions;
+    // A year of calendar days is far more than 21 sessions need.
+    for _ in 0..366 {
+        cursor = cursor.checked_sub_signed(Duration::days(1))?;
+        match calendar.is_open_day(cursor) {
+            None => return None,
+            Some(true) => {
+                left -= 1;
+                if left == 0 {
+                    return Some(cursor);
+                }
+            }
+            Some(false) => {}
+        }
+    }
+    None
+}
+
+/// The 21-session return of `recent` (the member's recent bars, the last on
+/// the as-of session), %, or why there is none (module doc, "The sector
+/// cross-section").
+fn window_return(
+    recent: &[Bar],
+    market: MarketId,
+    base: Option<NaiveDate>,
+) -> Result<f64, &'static str> {
+    let start = if is_kr(market) {
+        let base = base.ok_or("창 시작 세션을 달력이 모름")?;
+        recent
+            .iter()
+            .position(|bar| day_of(bar.ts_ns()) == base)
+            .ok_or("창 시작 세션 종가 없음")?
+    } else {
+        if recent.len() < SECTOR_RS_HORIZON + 1 {
+            return Err("완료 일봉 22개 미만");
+        }
+        recent.len() - SECTOR_RS_HORIZON - 1
+    };
+    let window = &recent[start..];
+    if series_segments(window, is_kr(market), DEFAULT_GAP_DAYS).len() != 1 {
+        return Err(WHY_CUT);
+    }
+    let (first, last) = (
+        to_f64(window[0].close()),
+        to_f64(window[window.len() - 1].close()),
+    );
+    if !(first.is_finite() && first > 0.0 && last.is_finite() && last > 0.0) {
+        return Err("창 양 끝 종가가 양수가 아님");
+    }
+    Ok((last / first - 1.0) * 100.0)
+}
+
+/// The US liquidity panel's mean traded value of `recent`, when it passes.
+fn us_liquid(recent: &[Bar]) -> Option<f64> {
+    let last = recent.last()?;
+    let window = &recent[recent.len().saturating_sub(20)..];
+    let adv = py_sum(
+        window
+            .iter()
+            .map(|bar| to_f64(bar.close()) * bar.volume() as f64),
+    ) / window.len() as f64;
+    (to_f64(last.close()) >= US_MIN_PRICE_USD && adv >= US_MIN_ADV_USD && adv.is_finite())
+        .then_some(adv)
 }
 
 impl GradeBook {
+    /// A book that reads sector membership and market caps from `references`.
+    pub fn with_references(mut self, references: ReferenceBook) -> GradeBook {
+        self.references = references;
+        self
+    }
+
+    /// The reference rows this book reads, to be refreshed by the runner's
+    /// probe ([`ReferenceBook::refresh`]).
+    pub fn references_mut(&mut self) -> &mut ReferenceBook {
+        &mut self.references
+    }
+
     /// The screen of `instrument` at `now_ns`; `None` without a knowable
     /// completed daily bar. `universe` lists the market's instruments for the
     /// cross-section — asked only when the section must be measured;
@@ -310,15 +553,13 @@ impl GradeBook {
         {
             return Some(facts.clone());
         }
-        let (rs, residual, dynamic) = match cross {
+        let not_produced = "이 시장에는 횡단면 층이 없음";
+        let (rs, residual, dynamic, sector) = match cross {
             None => (
                 RsReading::NotProduced,
-                FactorReading::NoMap {
-                    why: "이 시장에는 횡단면 층이 없음",
-                },
-                FactorReading::NoMap {
-                    why: "이 시장에는 횡단면 층이 없음",
-                },
+                FactorReading::NoMap { why: not_produced },
+                FactorReading::NoMap { why: not_produced },
+                SectorReading::NoMap { why: not_produced },
             ),
             Some(cross_key) => {
                 let section = self.section(bars, market, cross_key, universe, benchmark, now_ns);
@@ -346,7 +587,25 @@ impl GradeBook {
                     },
                     Err(why) => FactorReading::NoMap { why },
                 };
-                (rs, factor(&section.residual), factor(&section.dynamic))
+                let sector = match &section.sectors {
+                    Err(why) => SectorReading::NoMap { why },
+                    Ok(sectors) => match sectors.lookup.get_sector_rs(instrument) {
+                        Some(signal) => sector_reading_of(signal, sectors.members, !is_kr(market)),
+                        None => SectorReading::Unranked {
+                            why: sectors
+                                .left_out
+                                .get(instrument)
+                                .copied()
+                                .unwrap_or("섹터 구성종목 수가 하한(3) 미만이라 순위 없음"),
+                        },
+                    },
+                };
+                (
+                    rs,
+                    factor(&section.residual),
+                    factor(&section.dynamic),
+                    sector,
+                )
             }
         };
         let segment = last_segment(&lane, market);
@@ -370,6 +629,7 @@ impl GradeBook {
                 .iter()
                 .any(|t| t == "MOMENTUM_52W_BREAKOUT_DETECTED")
         });
+        let reference = reference_reading(&self.references, market, instrument, now_ns);
         let facts = ScreenFacts {
             as_of_bar_ns: as_of,
             close: to_f64(last.close()),
@@ -380,8 +640,10 @@ impl GradeBook {
             rs,
             residual,
             dynamic,
+            sector,
+            context: context(market, &last, reference.market_cap),
+            reference,
             engines,
-            context: context(market, &last),
             screener_layer: has_screener_layer(market),
         };
         self.screens
@@ -389,14 +651,14 @@ impl GradeBook {
         Some(facts)
     }
 
-    /// The members whose latest knowable `D1` bar is `as_of`.
+    /// The members whose latest knowable `D1` bar is `as_of`, in id order.
     fn members<'u>(
         bars: &BarStore,
         as_of: i64,
         universe: &dyn Fn() -> Vec<&'u str>,
         now_ns: i64,
     ) -> Vec<&'u str> {
-        universe()
+        let mut members: Vec<&'u str> = universe()
             .into_iter()
             .filter(|member| {
                 bars.latest_completed(member, Timeframe::D1)
@@ -404,7 +666,10 @@ impl GradeBook {
                         bar.bar.ts_ns() == as_of && bar.provenance.available_at_ns <= now_ns
                     })
             })
-            .collect()
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        members
     }
 
     fn cross_key<'u>(
@@ -434,6 +699,7 @@ impl GradeBook {
                 bars.generation(b, Timeframe::D1)
                     .wrapping_add(bars.completed_len(b, Timeframe::D1) as u64)
             }),
+            reference: self.references.stamp(market, now_ns),
         };
         // Only the latest two sessions of a market are kept.
         self.memo.insert(slot, (now_ns, key));
@@ -455,19 +721,23 @@ impl GradeBook {
         let fresh = self.cross.get(&slot).is_some_and(|held| held.key == key);
         if !fresh {
             let members = Self::members(bars, key.as_of, universe, now_ns);
-            let lanes: BTreeMap<&str, Vec<Bar>> = members
+            // Only each member's recent bars: the liquidity panel and the
+            // sector window read no more, and a whole lane is copied for the
+            // pool alone.
+            let recents: BTreeMap<&str, Vec<Bar>> = members
                 .iter()
-                .map(|member| (*member, knowable(bars, member, now_ns)))
+                .map(|member| (*member, recent(bars, member, key.as_of, now_ns)))
                 .collect();
-            let pool = liquid(&lanes, market);
-            let segments: BTreeMap<&str, &[Bar]> = pool
+            let pool = liquid(&recents, market, &self.references, now_ns);
+            let pool_size = pool.as_ref().map_or(0, Vec::len);
+            let lanes: BTreeMap<&str, Vec<Bar>> = pool
                 .iter()
-                .map(|member| {
-                    (
-                        member.as_str(),
-                        last_segment(&lanes[member.as_str()], market),
-                    )
-                })
+                .flatten()
+                .map(|member| (member.as_str(), knowable(bars, member, now_ns)))
+                .collect();
+            let segments: BTreeMap<&str, &[Bar]> = lanes
+                .iter()
+                .map(|(member, lane)| (*member, last_segment(lane, market)))
                 .collect();
             let closes: BTreeMap<String, Vec<f64>> = segments
                 .iter()
@@ -479,11 +749,7 @@ impl GradeBook {
                     ((*member).to_owned(), series)
                 })
                 .collect();
-            let factor_days = if is_kr(market) {
-                FACTOR_HISTORY_DAYS_KR
-            } else {
-                FACTOR_HISTORY_DAYS_US
-            };
+            let factor_days = factor_history_days(market);
             let factor_series: Vec<(String, Vec<Bar>)> = segments
                 .iter()
                 .map(|(member, seg)| ((*member).to_owned(), within_days(seg, factor_days).to_vec()))
@@ -499,23 +765,35 @@ impl GradeBook {
             };
             let rs_cut = cut_within(RS_HISTORY_DAYS);
             let factor_cut = cut_within(factor_days);
-            let benchmark_lane = benchmark.map(|b| knowable(bars, b, now_ns));
-            let (residual, dynamic) = factor_maps(
-                &factor_series,
-                benchmark_lane.as_deref(),
-                factor_days,
-                pool.len(),
-            );
+            let (ratings, residual, dynamic) = if pool.is_some() {
+                let benchmark_lane = benchmark.map(|b| knowable(bars, b, now_ns));
+                let (residual, dynamic) = factor_maps(
+                    &factor_series,
+                    benchmark_lane.as_deref(),
+                    factor_days,
+                    pool_size,
+                );
+                (rs_ratings(&closes), residual, dynamic)
+            } else {
+                (
+                    Err(RsMapMiss::PoolInputMissing),
+                    Err(WHY_NO_CAP_SNAPSHOT),
+                    Err(WHY_NO_CAP_SNAPSHOT),
+                )
+            };
+            let sectors =
+                sector_section(bars, market, key.as_of, &recents, &self.references, now_ns);
             self.cross.insert(
                 slot,
                 Cross {
                     key,
-                    pool: pool.len(),
-                    ratings: rs_ratings(&closes),
+                    pool: pool_size,
+                    ratings,
                     residual,
                     dynamic,
                     rs_cut,
                     factor_cut,
+                    sectors,
                 },
             );
             prune(&mut self.cross, market.code());
@@ -524,23 +802,33 @@ impl GradeBook {
     }
 }
 
-/// The liquid pool of `lanes` (module doc), most liquid first.
-fn liquid(lanes: &BTreeMap<&str, Vec<Bar>>, market: MarketId) -> Vec<String> {
+/// The liquid pool of the members (module doc), most liquid first; `None`
+/// when the KR market-cap floor has no snapshot to read.
+fn liquid(
+    recents: &BTreeMap<&str, Vec<Bar>>,
+    market: MarketId,
+    refs: &ReferenceBook,
+    now_ns: i64,
+) -> Option<Vec<String>> {
+    let caps = is_kr(market).then(|| refs.snapshot(ReferenceSource::KisValueMaster, now_ns));
+    if caps == Some(None) {
+        return None;
+    }
     let mut ranked: Vec<(String, Option<i128>)> = Vec::new();
-    for (member, lane) in lanes {
-        let Some(last) = lane.last() else { continue };
+    for (member, recent) in recents {
+        let Some(last) = recent.last() else { continue };
         // Rank on a fixed-point copy of the value so ties break by id.
-        let value = if is_kr(market) {
-            let traded = traded_value(last);
-            (traded >= KR_MIN_TURNOVER_KRW).then_some(traded)
-        } else {
-            let window = &lane[lane.len().saturating_sub(20)..];
-            let adv = py_sum(
-                window
-                    .iter()
-                    .map(|bar| to_f64(bar.close()) * bar.volume() as f64),
-            ) / window.len() as f64;
-            (to_f64(last.close()) >= US_MIN_PRICE_USD && adv >= US_MIN_ADV_USD).then_some(adv)
+        let value = match caps {
+            Some(Some(as_of)) => {
+                let cap = refs
+                    .on(ReferenceSource::KisValueMaster, member, as_of, now_ns)
+                    .and_then(|fact| fact.market_cap);
+                let traded = traded_value(last);
+                (cap.is_some_and(|cap| cap >= KR_MIN_MARKET_CAP_KRW)
+                    && traded >= KR_MIN_TURNOVER_KRW)
+                    .then_some(traded)
+            }
+            _ => us_liquid(recent),
         };
         if let Some(v) = value
             && v.is_finite()
@@ -548,13 +836,99 @@ fn liquid(lanes: &BTreeMap<&str, Vec<Bar>>, market: MarketId) -> Vec<String> {
             ranked.push(((*member).to_owned(), Some((v * 100.0) as i128)));
         }
     }
-    liquid_pool(&ranked, TOP_N)
+    Some(liquid_pool(&ranked, TOP_N))
+}
+
+/// The sector cross-section of `market` at the `as_of` session (module doc,
+/// "The sector cross-section").
+fn sector_section(
+    bars: &BarStore,
+    market: MarketId,
+    as_of: i64,
+    recents: &BTreeMap<&str, Vec<Bar>>,
+    refs: &ReferenceBook,
+    now_ns: i64,
+) -> Result<Sectors, &'static str> {
+    let membership = refs
+        .snapshot(membership_source(market), now_ns)
+        .ok_or("섹터 소속 스냅샷 없음(이 시각에 알 수 있는 분류 없음)")?;
+    let anchor = day_of(as_of);
+    let (official, fallback) = if is_kr(market) {
+        (
+            Some(ReferenceSource::KrxOpenapiDaily),
+            refs.snapshot(ReferenceSource::KisValueMaster, now_ns),
+        )
+    } else {
+        (None, refs.snapshot(ReferenceSource::NasdaqScreener, now_ns))
+    };
+    let official_known = official.is_some_and(|source| {
+        recents
+            .keys()
+            .any(|member| refs.on(source, member, anchor, now_ns).is_some())
+    });
+    if !official_known && fallback.is_none() {
+        return Err("시총 스냅샷 없음 — 섹터 가중 불가");
+    }
+    let base = if is_kr(market) {
+        bars.calendar(market)
+            .and_then(|calendar| sessions_before(calendar, anchor, SECTOR_RS_HORIZON))
+    } else {
+        None
+    };
+    if is_kr(market) && base.is_none() {
+        return Err("창 시작 세션을 달력이 모름");
+    }
+    let mut rows: Vec<SectorMemberReturn> = Vec::new();
+    let mut left_out: BTreeMap<String, &'static str> = BTreeMap::new();
+    for (member, recent) in recents {
+        let sector = refs
+            .on(membership_source(market), member, membership, now_ns)
+            .and_then(|fact| fact.sector.as_deref().map(str::to_owned));
+        let Some(sector) = sector else {
+            left_out.insert((*member).to_owned(), "섹터 분류 없음");
+            continue;
+        };
+        if !is_kr(market) && us_liquid(recent).is_none() {
+            left_out.insert((*member).to_owned(), "유동성 패널 미통과");
+            continue;
+        }
+        let ret = match window_return(recent, market, base) {
+            Ok(ret) => ret,
+            Err(why) => {
+                left_out.insert((*member).to_owned(), why);
+                continue;
+            }
+        };
+        let cap = official
+            .and_then(|source| refs.on(source, member, anchor, now_ns))
+            .and_then(|fact| fact.market_cap)
+            .or_else(|| {
+                fallback
+                    .and_then(|day| refs.on(cap_source(market), member, day, now_ns))
+                    .and_then(|fact| fact.market_cap)
+            });
+        let Some(cap) = cap else {
+            left_out.insert((*member).to_owned(), "시총 없음");
+            continue;
+        };
+        rows.push(SectorMemberReturn {
+            symbol: (*member).to_owned(),
+            sector,
+            market_cap_krw: cap,
+            return_pct: ret,
+        });
+    }
+    let members = rows.len();
+    Ok(Sectors {
+        lookup: SectorRsLookup::new(&rows, SectorRsParams::default()),
+        members,
+        left_out,
+    })
 }
 
 /// Residual momentum (with the down-day partition) and dynamic momentum over
 /// the pool, as readings by member.
 type FactorMap = Result<BTreeMap<String, FactorReading>, &'static str>;
-
 fn factor_maps(
     series: &[(String, Vec<Bar>)],
     benchmark: Option<&[Bar]>,
@@ -621,7 +995,7 @@ fn factor_maps(
                     )
                 }) {
                     Ok(map) if map.is_empty() => Err(
-                        "잔차 모멘텀 횡단면 표본 부족(산출 종목 < 20 또는 분산 0 — 이력 401 거래일 필요)",
+                        "잔차 모멘텀 횡단면 표본 부족(산출 종목 < 20 또는 분산 0 — 종목과 기준지수가 함께 가진 완료 일봉 401 거래일 필요)",
                     ),
                     Ok(map) => Ok(map
                         .signals()

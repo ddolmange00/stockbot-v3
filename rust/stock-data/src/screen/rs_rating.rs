@@ -87,6 +87,9 @@ pub enum RsMapMiss {
     TooFewSymbols { scored: usize },
     /// Every score is equal: the percentile would make everyone a leader.
     ZeroDispersion { scored: usize },
+    /// The pool's market-cap floor has no input (the KR value master snapshot
+    /// is not knowable): no pool, so no map — never a pool without the floor.
+    PoolInputMissing,
 }
 
 /// `compute_rs_ratings`: every member with a score, rated against the others.

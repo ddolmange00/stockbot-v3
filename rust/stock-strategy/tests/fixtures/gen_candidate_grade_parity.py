@@ -15,9 +15,13 @@ re-implemented here:
   stockbot/strategies/ranking/screeners.py, all 13 screeners with the numeric
   context (turnover floor, market-cap cap)
 * ``score_playbook`` — stockbot/strategies/ranking/playbook_score.py, with the
-  ``S04_swing_breakout`` axes; ``sector_rs``, which the Rust runner has no
-  producer for, is declared ``absent=True`` (the same exclusion from the
-  denominator)
+  ``S04_swing_breakout`` axes, all eight (``sector_rs`` included since the
+  runner has a sector RS producer, STR-25 2-E), the sector axis fed by
+  ``sector_rs_vote`` (stockbot/strategies/signals/enrich/momentum.py) of a
+  ``SectorRsSignal``
+* ``SectorRsLookup`` — stockbot/market_data/sector_rs.py, read through
+  ``sector_rs_vote`` (KR) and ``us_scan._build_sector_rs_pctiles`` (US) over
+  small cross-sections (the percentile and tag each member carries)
 
 Bars are whole KRW from a seeded integer walk, so every legacy float sum of
 closes is exact. Deterministic: re-running on an unchanged ``stockbot/``
@@ -54,6 +58,14 @@ from stockbot.strategies.signals.specialists.trend_template import (  # noqa: E4
     compute_trend_template,
 )
 from stockbot.strategies.strategy_spec import resolve_strategy  # noqa: E402
+from stockbot.market_data.sector_rs import (  # noqa: E402
+    SectorMemberReturn,
+    SectorRsLookup,
+    SectorRsSignal,
+)
+from stockbot.markets.us.sources.us_sector_provider import UsSectorMap, UsSectorRow  # noqa: E402
+from stockbot.strategies.signals.enrich.momentum import sector_rs_vote  # noqa: E402
+from stockbot.strategies.us_scan import UsScanSummary, _build_sector_rs_pctiles  # noqa: E402
 
 OUT = HERE / "candidate_grade_parity.json"
 
@@ -201,12 +213,27 @@ def screener_cases() -> list[dict]:
     return out
 
 
+# A sector signal per playbook case: (rank, n_sectors, is_leading, is_lagging)
+# as ``compute_sector_rs_map`` flags them (lead / lag cut max(1, round(n*0.33))
+# from three ranked sectors), or ``None`` (the instrument's sector unranked).
+SECTOR_SIGNALS = ((1, 12, True, False), (6, 12, False, False), (12, 12, False, True),
+                  (1, 2, False, False), (1, 1, False, False), None)
+
+
+def sector_signal(choice) -> SectorRsSignal | None:
+    if choice is None:
+        return None
+    rank, n, leading, lagging = choice
+    return SectorRsSignal(sector="S", cap_weighted_return_pct=1.0, market_return_pct=0.5,
+                          rs_pct=0.5, rank=rank, n_sectors=n, member_count=5,
+                          is_leading=leading, is_lagging=lagging)
+
+
 def playbook_cases() -> list[dict]:
-    """``score_playbook`` over the S04 axes with ``sector_rs`` declared absent
-    (the runner has no producer for it)."""
+    """``score_playbook`` over all eight S04 axes; the sector axis reads the
+    ``sector_rs_vote`` of a KR sector signal (its raw percentile and tags)."""
     spec = resolve_strategy("SWING_BREAKOUT")
-    axes = tuple(ScoreAxis(a.name, a.weight, absent=a.name == "sector_rs")
-                 for a in spec.score_axes)
+    axes = tuple(ScoreAxis(a.name, a.weight) for a in spec.score_axes)
     rng = Lcg(5)
     choices = {
         "base": (("VCP_DETECTED",), ("CUP_HANDLE_DETECTED",),
@@ -228,6 +255,7 @@ def playbook_cases() -> list[dict]:
         base, rzone, tt = pick("base"), pick("rzone"), pick("tt")
         rs, residual, dynamic = pick("rating"), pick("rating"), pick("rating")
         rvol, dist, overhead = pick("rvol"), pick("dist"), pick("overhead")
+        sector = SECTOR_SIGNALS[rng.next(len(SECTOR_SIGNALS))]
         votes = set(base)
         if tt is not None:
             votes.add(f"TREND_TEMPLATE_{tt}")
@@ -240,6 +268,10 @@ def playbook_cases() -> list[dict]:
                            ("dynamic_mom_rating", dynamic)):
             if value is not None:
                 raw[key] = float(value)
+        vote = sector_rs_vote(sector_signal(sector))
+        if vote is not None:
+            votes.update(vote.votes)
+            raw.update(vote.raw_factors)
         res = score_playbook(axes, PlaybookScoreInput(
             playbook="SWING_BREAKOUT", archetype=spec.archetype, price=price, atr=atr,
             rvol=rvol, raw_factors=raw, votes=frozenset(votes), key_levels=key_levels,
@@ -249,10 +281,60 @@ def playbook_cases() -> list[dict]:
             "base": list(base), "resistance_zone_count": rzone, "trend_template": tt,
             "rs_rating": rs, "residual_mom_rating": residual, "dynamic_mom_rating": dynamic,
             "rvol": rvol, "overhead": overhead, "price": price, "atr": atr,
+            "sector": None if sector is None else list(sector),
             "trigger": None if dist is None else price + dist * atr,
             "score": res.score,
             "axes": [{"axis": a.axis, "score": a.score, "state": a.state} for a in res.axes],
         })
+    return out
+
+
+SECTOR_UNIVERSES = [
+    # (symbol, sector, market cap, return %): sectors of 3+, one of 2 (dropped),
+    # a member without a cap (left out), an unclassified one (left out).
+    [("A1", "Tech", 3e12, 4.0), ("A2", "Tech", 1e12, 2.0), ("A3", "Tech", 5e11, -1.0),
+     ("B1", "Bank", 2e12, 0.5), ("B2", "Bank", 2e12, 1.5), ("B3", "Bank", 1e12, -0.5),
+     ("C1", "Bio", 4e11, -3.0), ("C2", "Bio", 6e11, -2.0), ("C3", "Bio", 2e11, 1.0),
+     ("D1", "Auto", 9e11, 6.0), ("D2", "Auto", 3e11, 5.0),
+     ("E1", "Chem", None, 2.0), ("E2", "Chem", 1e11, 1.0), ("E3", "Chem", 1e11, 3.0),
+     ("F1", "", 1e12, 9.0)],
+    # Two ranked sectors only: KR still carries a percentile, US none.
+    [("A1", "Tech", 3e12, 4.0), ("A2", "Tech", 1e12, 2.0), ("A3", "Tech", 5e11, -1.0),
+     ("B1", "Bank", 2e12, 0.5), ("B2", "Bank", 2e12, 1.5), ("B3", "Bank", 1e12, -0.5)],
+]
+
+
+def sector_cases() -> list[dict]:
+    """Per member of a small cross-section: the KR ``sector_rs_vote`` (raw
+    percentile, tags) over ``SectorRsLookup`` and the US
+    ``_build_sector_rs_pctiles`` percentile. Members are given in symbol order
+    (the order the runner hands them in); a blank sector or a missing cap is
+    left out before the kernel, as both member builders do."""
+    out = []
+    for universe in SECTOR_UNIVERSES:
+        usable = [SectorMemberReturn(sym, sec, cap, ret) for sym, sec, cap, ret in universe
+                  if sec and cap is not None]
+        lookup = SectorRsLookup(usable)
+        rows = {sym: UsSectorRow(symbol=sym, sector=sec, market_cap_usd=cap, industry="")
+                for sym, sec, cap, _ in universe}
+        us = _build_sector_rs_pctiles(UsSectorMap(rows=rows),
+                                      {sym: ret for sym, _, _, ret in universe}, UsScanSummary())
+        members = []
+        for sym, sec, cap, ret in universe:
+            signal = lookup.get_sector_rs(sym)
+            vote = sector_rs_vote(signal)
+            members.append({
+                "symbol": sym, "sector": sec, "cap": cap, "return_pct": ret,
+                "rank": None if signal is None else signal.rank,
+                "n_sectors": None if signal is None else signal.n_sectors,
+                "is_leading": None if signal is None else signal.is_leading,
+                "rs_pct": None if signal is None else _exact(signal.rs_pct),
+                "kr_pctile": None if vote is None
+                else _exact(vote.raw_factors.get("sector_rs_pctile")),
+                "kr_tags": [] if vote is None else sorted(vote.votes),
+                "us_pctile": _exact(us.get(sym)),
+            })
+        out.append({"members": members})
     return out
 
 
@@ -262,6 +344,7 @@ def main() -> None:
         "rs": rs_case(),
         "screeners": screener_cases(),
         "playbook": playbook_cases(),
+        "sector": sector_cases(),
     }
     OUT.write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n",
                    encoding="utf-8")

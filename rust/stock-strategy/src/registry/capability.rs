@@ -331,7 +331,7 @@ const BUILTIN_FEATURES: [(&str, u32); 13] = [
 /// | `CALENDAR.*` | `calendar/session.rs:410`, `calendar/trading_days.rs:71` |
 /// | `REGIME.*` | `regime.rs:809/885/1146/1230/1305` |
 /// | `BREADTH.INTERNALS` | `breadth.rs:1091` |
-/// | `SECTOR_RS.MAP` | `sector_rs.rs:251` |
+/// | `SECTOR_RS.MAP` | `sector_rs.rs:251`, built for the S04 grade by `stock-host` `composition/derive_grade.rs` (not routed) |
 /// | `FACTOR.*` | `factor.rs:1179/1328/1392` |
 /// | `EVENT.WINDOWS` | `event_windows.rs:984` |
 /// | `QUALITY.BARS` | `quality.rs:309` |
@@ -509,6 +509,10 @@ pub fn builtin() -> CapabilityRegistry {
     // `sector_rs.rs:251` compute_sector_rs_map. `STRATEGY.md:136` shows
     // SECTOR_RS as an `optional[]` example and `STRATEGY.md:67` holds ranking
     // weight at zero until forward significance → ceiling CONFIRMATORY.
+    // Built today by `stock-host` `composition/derive_grade.rs` for the S04
+    // grade's sector RS axis (DAT-2, membership and caps from the analysis
+    // lake's `instrument_reference`, `composition/derive_reference.rs`) — read
+    // by the grade, not published as a fact on a route.
     add(
         "SECTOR_RS.MAP".to_owned(),
         Some(Timeframe::D1),

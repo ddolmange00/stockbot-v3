@@ -795,6 +795,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             tape_from_ns: day(9, 0, 0),
             benchmarks: Vec::new(),
             acc_inputs: Some(acc_inputs(&lake.join("acc_inputs"), &[])),
+            analysis_lake: None,
         },
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,
@@ -1579,7 +1580,7 @@ fn the_runner_values_its_own_book_at_the_mark_and_publishes_it() {
     // engine layer's 253, and one instrument is no cross-section — said so,
     // the open axes undecided, never a fabricated A.
     let grade = &scenario["candidate_grade"];
-    assert_eq!(grade["rule"], "s04_candidate_grade.v2", "{scenario}");
+    assert_eq!(grade["rule"], "s04_candidate_grade.v3", "{scenario}");
     assert_eq!(grade["screen"]["trend_template"], Value::Null);
     assert_eq!(grade["screen"]["rs"]["state"], "NO_MAP");
     assert_eq!(grade["screen"]["engines"], Value::Null);

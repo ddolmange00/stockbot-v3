@@ -113,7 +113,8 @@ use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
 use crate::composition::lake_daily::daily_fact;
 use crate::composition::runner::Runner;
 use crate::composition::{
-    BootDocument, BootInputs, CalendarInput, KrCalendarInput, derive, derive_acc, session_revision,
+    BootDocument, BootInputs, CalendarInput, KrCalendarInput, derive, derive_acc, derive_grade,
+    session_revision,
 };
 use crate::cutover::Deployment;
 use crate::packages::{self, Member};
@@ -255,6 +256,14 @@ pub struct PathsDecl {
     /// (`composition/disclosure.rs`). It may not exist yet.
     #[serde(default)]
     pub acc_inputs: Option<PathBuf>,
+    /// The analysis lake (`<repo>/data/lake/analysis`) whose
+    /// `instrument_reference` rows give the S04 grade its sector membership
+    /// and market caps (`composition/derive_reference.rs`); passed through as
+    /// `runner.derivations.analysis_lake`, and only when named — a shadow
+    /// config without it is the one an earlier build parses. It may not
+    /// exist yet.
+    #[serde(default)]
+    pub analysis_lake: Option<PathBuf>,
     /// The collector's `--env-file`; passed through, never read.
     pub collector_env_file: PathBuf,
     /// The strategy sources to register and activate.
@@ -1215,7 +1224,7 @@ fn shadow_config(
         }
         lanes
     };
-    Ok(json!({
+    let mut document = json!({
         "schema": crate::shadow_config::SHADOW_CONFIG_SCHEMA,
         "boot": {"path": boot_path, "sha256": boot_sha256},
         "lake_root": operator.paths.lake_root,
@@ -1246,7 +1255,13 @@ fn shadow_config(
                        "buckets": INTRADAY_DEFAULT_BUCKETS}
         },
         "venue": venues
-    }))
+    });
+    // Written only when named: a document without it is the one an earlier
+    // build parses (`shadow_config.rs`, "S04 grade references").
+    if let Some(lake) = &operator.paths.analysis_lake {
+        document["runner"]["derivations"]["analysis_lake"] = json!(lake);
+    }
+    Ok(document)
 }
 
 fn host_deployment(operator: &OperatorFile) -> Value {
@@ -1714,6 +1729,7 @@ fn absolute(paths: &PathsDecl) -> Result<()> {
         ("collector_env_file", &paths.collector_env_file),
     ];
     all.extend(paths.acc_inputs.iter().map(|p| ("acc_inputs", p)));
+    all.extend(paths.analysis_lake.iter().map(|p| ("analysis_lake", p)));
     all.extend(paths.packages.iter().map(|p| ("packages", p)));
     for (name, path) in all {
         if !path.is_absolute() {
@@ -1815,6 +1831,9 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
     if operator.markets.is_empty() {
         return Err(refuse("markets names no market"));
     }
+    let graded = packages
+        .iter()
+        .any(|package| package.strategy_id == stock_strategy::candidate_grade::S04_STRATEGY_ID);
     let mut markets: Vec<MarketPlan> = Vec::new();
     for (code, decl) in &operator.markets {
         let market = MarketId::from_code(code)
@@ -1909,6 +1928,45 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
                     "{market} benchmark {id}: {rows} D1 rows in {from}..={to}; the gate stays \
                      unknown (ACC DATA_NOT_READY) until {} are held",
                     derive_acc::SLOW_WINDOW
+                ));
+            }
+        }
+        // The S04 grade's history and references (`derive_grade.rs`): said,
+        // not refused — what is short leaves its maps unbuilt (undecided).
+        if graded {
+            let days = derive_grade::factor_history_days(market);
+            let reach = to - chrono::Duration::days(days);
+            if from > reach {
+                warnings.push(format!(
+                    "{market}: daily_history_from {from} — the S04 grade reads every D1 bar \
+                     within {days} calendar days of the as-of session (from {reach} for {to}; \
+                     residual momentum needs {} sessions, the engines 450 days): those maps \
+                     stay unbuilt or short until the history reaches it (move \
+                     daily_history_from back, with a calendar file that covers it)",
+                    derive_grade::RESIDUAL_MIN_SESSIONS
+                ));
+            }
+            if let Some(id) = &benchmark {
+                let rows = scan.rows.get(id).copied().unwrap_or(0);
+                if rows < derive_grade::RESIDUAL_MIN_SESSIONS {
+                    warnings.push(format!(
+                        "{market} benchmark {id}: {rows} D1 rows in {from}..={to}; the S04 \
+                         grade's residual momentum (COUNTER_TREND_LEADER) needs {} sessions \
+                         aligned with it — unbuilt until then",
+                        derive_grade::RESIDUAL_MIN_SESSIONS
+                    ));
+                }
+            }
+            if operator.paths.analysis_lake.is_none() {
+                warnings.push(format!(
+                    "{market}: paths.analysis_lake names no analysis lake — the S04 grade has no \
+                     sector membership or market cap: the sector RS axis and MCAP_CAP stay \
+                     undecided{}",
+                    if market == MarketId::Kr {
+                        ", and the KR RS / factor pool (market cap ≥ 1,000억) is not built"
+                    } else {
+                        ""
+                    }
                 ));
             }
         }

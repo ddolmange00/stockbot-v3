@@ -6,6 +6,7 @@ mod boot;
 pub mod derive;
 pub mod derive_acc;
 pub mod derive_grade;
+pub mod derive_reference;
 pub mod disclosure;
 pub mod discovery;
 mod dispatch;

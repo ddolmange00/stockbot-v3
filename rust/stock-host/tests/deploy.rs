@@ -96,6 +96,8 @@ struct World {
     us_universe: PathBuf,
     release_bundle: PathBuf,
     legacy: PathBuf,
+    /// `paths.analysis_lake`, when the operator names one.
+    analysis_lake: Option<PathBuf>,
 }
 
 /// Daily rows of `ids` on every open day of `calendar` in `from..=to`, the
@@ -255,6 +257,7 @@ impl World {
             us_universe,
             release_bundle,
             legacy,
+            analysis_lake: None,
             root,
         }
     }
@@ -333,7 +336,7 @@ release_bundle = {bundle}
 calendar = {calendar}
 benchmarks = {benchmarks}
 acc_inputs = {acc_inputs}
-collector_env_file = {env}
+{analysis_lake}collector_env_file = {env}
 packages = [{s04}, {acc}]
 
 [calendar]
@@ -407,6 +410,10 @@ account_seq = 1
             calendar = path_of(&self.calendar),
             benchmarks = path_of(&self.benchmarks),
             acc_inputs = path_of(&self.root.0.join("acc_inputs")),
+            analysis_lake = self
+                .analysis_lake
+                .as_ref()
+                .map_or_else(String::new, |p| format!("analysis_lake = {}\n", path_of(p))),
             env = path_of(&self.root.0.join("stream.env")),
             s04 = path_of(&package("S04_SWING_BREAKOUT")),
             acc = path_of(&package("ACC_HIDDEN_GEM")),
@@ -989,5 +996,57 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
     assert_eq!(
         generated.rehearsal.activated,
         ["S04_SWING_BREAKOUT@1.0.0", "ACC_HIDDEN_GEM@1.0.0"]
+    );
+}
+
+/// `paths.analysis_lake` (the S04 grade's sector membership and market caps,
+/// `composition/derive_reference.rs`) is passed through as
+/// `runner.derivations.analysis_lake` only when named: without it the shadow
+/// config carries no such key — the document an earlier build parses — and
+/// the operator is told what the grade then lacks.
+#[test]
+fn the_analysis_lake_is_passed_through_only_when_named() {
+    let mut world = World::new();
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let shadow = read_json(&world.out().join(deploy::SHADOW_CONFIG_FILE));
+    assert!(
+        shadow["runner"]["derivations"]
+            .get("analysis_lake")
+            .is_none(),
+        "{}",
+        shadow["runner"]["derivations"]
+    );
+    assert!(
+        generated
+            .warnings
+            .iter()
+            .any(|w| w.contains("KR: paths.analysis_lake names no analysis lake")),
+        "{:?}",
+        generated.warnings
+    );
+
+    let lake = world.root.0.join("analysis");
+    world.analysis_lake = Some(lake.clone());
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let path = world.out().join(deploy::SHADOW_CONFIG_FILE);
+    let shadow = read_json(&path);
+    assert_eq!(
+        shadow["runner"]["derivations"]["analysis_lake"],
+        json!(lake),
+        "{}",
+        shadow["runner"]["derivations"]
+    );
+    ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
+    assert!(
+        !generated
+            .warnings
+            .iter()
+            .any(|w| w.contains("paths.analysis_lake")),
+        "{:?}",
+        generated.warnings
     );
 }

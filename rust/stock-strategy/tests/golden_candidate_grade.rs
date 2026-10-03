@@ -16,11 +16,12 @@ use stock_data::screen::screeners::{
 };
 use stock_data::screen::trend_state::{TrendState, trend_state};
 use stock_data::screen::trend_template::{TrendTemplate, TrendTemplateGrade, trend_template};
+use stock_data::sector_rs::{SectorMemberReturn, SectorRsLookup, SectorRsParams, SectorRsSignal};
 use stock_domain::numeric::Price;
 use stock_strategy::accumulate;
 use stock_strategy::candidate_grade::{
-    AxisOutcome, AxisState, EngineScreen, FactorReading, RsReading, ScreenFacts, ZoneReading,
-    grade_candidate,
+    AxisOutcome, AxisState, EngineScreen, FactorReading, ReferenceReading, RsReading, ScreenFacts,
+    SectorReading, ZoneReading, grade_candidate, sector_reading_of,
 };
 use stock_strategy::swing_ladder::StarterGrade;
 
@@ -354,7 +355,22 @@ fn zone(count: usize, at: f64) -> ConfluenceZone {
     }
 }
 
-/// A KR screen: close 10,000, ATR 250, RVOL 2, every engine decided.
+/// A ranked sector carrying `pctile`.
+fn sector_rated(pctile: f64, is_leading: bool) -> SectorReading {
+    SectorReading::Rated {
+        sector: "S".into(),
+        rank: 2,
+        n_sectors: 3,
+        rs_pct: 0.0,
+        pctile: Some(pctile),
+        is_leading,
+        is_lagging: false,
+        members: 9,
+    }
+}
+
+/// A KR screen: close 10,000, ATR 250, RVOL 2, every engine decided, its
+/// sector ranked mid-pack (percentile 50).
 fn screen(tt: TrendTemplateGrade, rs: RsReading, present: &[&str]) -> ScreenFacts {
     ScreenFacts {
         as_of_bar_ns: 0,
@@ -376,6 +392,8 @@ fn screen(tt: TrendTemplateGrade, rs: RsReading, present: &[&str]) -> ScreenFact
         rs,
         residual: factor(Some(50), false),
         dynamic: factor(Some(50), false),
+        sector: sector_rated(50.0, false),
+        reference: ReferenceReading::default(),
         engines: Some(EngineScreen {
             present: present.iter().map(|t| (*t).to_owned()).collect(),
             undecided: Vec::new(),
@@ -398,7 +416,8 @@ fn screen(tt: TrendTemplateGrade, rs: RsReading, present: &[&str]) -> ScreenFact
 }
 
 /// The playbook score of a candidate whose screen holds the fixture's facts
-/// is the legacy `score_playbook` over them (`sector_rs` declared absent).
+/// is the legacy `score_playbook` over them, all eight axes — the sector axis
+/// from the `sector_rs_vote` of the case's KR sector signal.
 #[test]
 fn playbook_score_reproduces_score_playbook() {
     let fixture = fixture();
@@ -433,6 +452,28 @@ fn playbook_score_reproduces_score_playbook() {
         };
         facts.residual = factor(rating("residual_mom_rating"), false);
         facts.dynamic = factor(rating("dynamic_mom_rating"), false);
+        facts.sector = match case["sector"].as_array() {
+            None => SectorReading::Unranked { why: "test" },
+            Some(signal) => {
+                let int = |i: usize| signal[i].as_u64().unwrap() as usize;
+                let flag = |i: usize| signal[i].as_bool().unwrap();
+                sector_reading_of(
+                    &SectorRsSignal {
+                        sector: "S".into(),
+                        cap_weighted_return_pct: 1.0,
+                        market_return_pct: 0.5,
+                        rs_pct: 0.5,
+                        rank: int(0),
+                        n_sectors: int(1),
+                        member_count: 5,
+                        is_leading: flag(2),
+                        is_lagging: flag(3),
+                    },
+                    5,
+                    false,
+                )
+            }
+        };
         let scan = facts.scan.as_mut().unwrap();
         scan.close = case["price"].as_f64().unwrap();
         scan.atr = case["atr"].as_f64().unwrap();
@@ -477,10 +518,10 @@ fn a_sepa_leader_with_a_strong_playbook_is_a_and_a_starter_source() {
         None,
     );
     // base 100 · level strength 100 · distance (2 − 0.4)/2 = 80 · rvol 20 ·
-    // template 100 · leadership mean of 92/50/50 · overhead absent.
+    // template 100 · leadership mean of 92/50/50 · overhead absent · sector 50.
     let leadership = ((92.0 - 1.0) / 98.0 * 100.0 + 2.0 * (49.0 / 98.0 * 100.0)) / 3.0;
-    let mean = (100.0 + 100.0 + 80.0 + 20.0 + 100.0 + leadership) / 6.0;
-    let score = report.playbook.score.expect("six scored axes");
+    let mean = (100.0 + 100.0 + 80.0 + 20.0 + 100.0 + leadership + 50.0) / 7.0;
+    let score = report.playbook.score.expect("seven scored axes");
     assert!((score - mean).abs() <= 0.005, "{score} vs {mean}");
     assert_eq!(report.grade, Grade::A, "{report:#?}");
     // SEPA matched, the support zone holds, the leader is RS, the score passes.
@@ -576,6 +617,7 @@ fn without_a_cross_section_or_engines_the_axes_stay_open() {
     );
     facts.residual = FactorReading::NoMap { why: "test" };
     facts.dynamic = FactorReading::NoMap { why: "test" };
+    facts.sector = SectorReading::NoMap { why: "test" };
     facts.engines = None;
     let report = grade_candidate(&facts, Some(10_000.0), Some(accumulate::Grade::B));
     assert_eq!(report.source_eligible, None);
@@ -589,7 +631,7 @@ fn without_a_cross_section_or_engines_the_axes_stay_open() {
     assert!(open.contains(&GradeAxis::SupportConfluence));
     assert!(open.contains(&GradeAxis::ScreenerHit));
     // Distance 100 · rvol 20 · template 100 measured; base, level strength,
-    // overhead and leadership span a range around it.
+    // overhead, leadership and sector RS span a range around it.
     assert_eq!(report.playbook.scored_axes(), 3);
     assert_eq!(report.playbook.score, Some(73.33));
     let (lo, hi) = report.playbook.range;
@@ -617,4 +659,109 @@ fn an_undecided_money_floor_leaves_its_tags_and_zone_open() {
     assert_eq!(support.outcome, AxisOutcome::Undecided);
     // SEPA still matches on decided tags: the grade is A regardless.
     assert_eq!(report.grade, Grade::A);
+}
+
+// ── sector RS ────────────────────────────────────────────────────────────────
+
+/// What each member reads of a sector cross-section is the legacy's: the KR
+/// `sector_rs_vote` percentile and `SECTOR_LEADING`, the US
+/// `_build_sector_rs_pctiles` percentile — over the same members (a blank
+/// sector or a missing cap left out first), the kernel's rank and RS bit for
+/// bit.
+#[test]
+fn sector_readings_reproduce_the_legacy_votes() {
+    let fixture = fixture();
+    let universes = fixture["sector"].as_array().expect("sector");
+    assert!(!universes.is_empty());
+    for universe in universes {
+        let members = universe["members"].as_array().unwrap();
+        let rows: Vec<SectorMemberReturn> = members
+            .iter()
+            .filter(|m| !m["sector"].as_str().unwrap().is_empty() && m["cap"].is_number())
+            .map(|m| SectorMemberReturn {
+                symbol: m["symbol"].as_str().unwrap().into(),
+                sector: m["sector"].as_str().unwrap().into(),
+                market_cap_krw: m["cap"].as_f64().unwrap(),
+                return_pct: m["return_pct"].as_f64().unwrap(),
+            })
+            .collect();
+        let lookup = SectorRsLookup::new(&rows, SectorRsParams::default());
+        for member in members {
+            let symbol = member["symbol"].as_str().unwrap();
+            let signal = lookup.get_sector_rs(symbol);
+            assert_eq!(
+                signal.map(|s| s.rank as u64),
+                member["rank"].as_u64(),
+                "{member}"
+            );
+            let Some(signal) = signal else {
+                assert!(member["kr_pctile"].is_null() && member["us_pctile"].is_null());
+                continue;
+            };
+            assert_eq!(Some(signal.rs_pct), exact(&member["rs_pct"]), "{member}");
+            for (us, key) in [(false, "kr_pctile"), (true, "us_pctile")] {
+                let SectorReading::Rated {
+                    pctile, is_leading, ..
+                } = sector_reading_of(signal, rows.len(), us)
+                else {
+                    panic!("rated");
+                };
+                assert_eq!(pctile, exact(&member[key]), "{key} {member}");
+                let tagged = member["kr_tags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t == "SECTOR_LEADING");
+                assert_eq!(is_leading, tagged, "{member}");
+            }
+        }
+    }
+}
+
+/// `SCREENER_SECTOR_ROTATION_LEADER` reads `SECTOR_LEADING`: decided by a
+/// built cross-section, open without one.
+#[test]
+fn the_sector_rotation_screener_reads_the_sector_reading() {
+    let verdict = |sector: SectorReading| {
+        let mut facts = screen(TrendTemplateGrade::Pass, rated(92), &[]);
+        facts.sector = sector;
+        grade_candidate(&facts, Some(10_100.0), None)
+            .screeners
+            .into_iter()
+            .find(|r| r.screener == "SCREENER_SECTOR_ROTATION_LEADER")
+            .and_then(|r| r.verdict)
+            .expect("verdict")
+    };
+    assert_eq!(verdict(sector_rated(100.0, true)), ScreenerVerdict::Match);
+    assert!(matches!(
+        verdict(sector_rated(50.0, false)),
+        ScreenerVerdict::DiedAt {
+            gate: "SECTOR_LEADING",
+            ..
+        }
+    ));
+    assert!(matches!(
+        verdict(SectorReading::Unranked { why: "test" }),
+        ScreenerVerdict::DiedAt {
+            gate: "SECTOR_LEADING",
+            ..
+        }
+    ));
+    assert!(matches!(
+        verdict(SectorReading::NoMap { why: "test" }),
+        ScreenerVerdict::Undecided {
+            gate: "SECTOR_LEADING",
+            ..
+        }
+    ));
+    // Unranked is the legacy's decided 0; no map spans the whole axis.
+    let axis = |sector: SectorReading| {
+        let mut facts = screen(TrendTemplateGrade::Pass, rated(92), &[]);
+        facts.sector = sector;
+        grade_candidate(&facts, Some(10_100.0), None).playbook.range
+    };
+    let (lo, hi) = axis(SectorReading::NoMap { why: "test" });
+    assert!(lo < hi, "{lo:?} {hi:?}");
+    let (lo, hi) = axis(SectorReading::Unranked { why: "test" });
+    assert_eq!(lo, hi);
 }

@@ -30,11 +30,25 @@
 //! and the playbook axes: base structure (VCP · cup-and-handle · 52-week tags),
 //! level strength (nearest resistance confluence zone), level distance, RVOL,
 //! trend template, leadership (RS · residual · dynamic ratings), overhead room
-//! (overhead supply bucket). **Sector RS has no producer in the runner** (the
-//! sector membership and market caps the legacy `sector_rs` provider reads are
-//! not among its inputs): it is out of the denominator the way §3-3 has a spec
-//! declare a producer-less axis `absent` — the score is the legacy's over the
-//! other seven axes, not the legacy's eight-axis score.
+//! (overhead supply bucket) and sector RS — all eight the legacy declares.
+//!
+//! # Sector RS (`plan/DAT.md` DAT-2)
+//!
+//! The runner matches each instrument to its sector first and aggregates the
+//! sector's members (`stock_data::sector_rs::compute_sector_rs_map`,
+//! cap-weighted N-session returns, ranked against the market) — the
+//! cross-section is `stock-host` `composition/derive_grade.rs`; what an
+//! instrument reads of it is [`SectorReading`] ([`sector_reading_of`]):
+//!
+//! * ranked: the legacy percentile `(n − rank)/(n − 1) × 100` — KR from two
+//!   ranked sectors (`sector_rs_vote`), US from
+//!   `SectorRsParams::min_sectors_for_rank` (`_build_sector_rs_pctiles`) — and
+//!   `SECTOR_LEADING` when its sector leads;
+//! * built, not ranked (no sector, no return, no cap, a sector below its
+//!   member floor): no percentile and no tag — the legacy axis is then
+//!   `_tag_present(SECTOR_LEADING)` = **0**, a decided value;
+//! * not built (the membership or cap snapshot is not knowable): the axis is
+//!   undecided over `[0, 100]` and `SECTOR_LEADING` unknown — never 0.
 //!
 //! # Decided, legacy-missing, undecided
 //!
@@ -42,8 +56,8 @@
 //! (the legacy kernel's `axes_missing`: the producer ran and had nothing to
 //! measure — e.g. no support zone under the price) or **undecided** (an input
 //! the Rust runner does not have could still make it a hit — a screener gate
-//! on fundamentals, a cross-section that could not be built, the sector RS
-//! axis that could move the playbook score across its cut). Undecided is never
+//! on fundamentals, a cross-section that could not be built, a sector RS
+//! cross-section without its snapshot). Undecided is never
 //! a miss: [`CandidateGradeReport::a_reachable`] says whether the undecided
 //! axes could still make it A, and [`CandidateGradeReport::starter_grade`]
 //! then answers "unknown" to the starter.
@@ -67,12 +81,14 @@ use stock_data::screen::screeners::{
 };
 use stock_data::screen::trend_state::TrendState;
 use stock_data::screen::trend_template::{TrendTemplate, TrendTemplateGrade};
+use stock_data::sector_rs::{SectorRsParams, SectorRsSignal};
 
 use crate::accumulate;
 use crate::swing_ladder::StarterGrade;
 
-/// Identity of this assembly (module doc), carried by every report.
-pub const GRADE_RULE_ID: &str = "s04_candidate_grade.v2";
+/// Identity of this assembly (module doc), carried by every report. v3: the
+/// sector RS axis has a producer (eight axes, as the legacy).
+pub const GRADE_RULE_ID: &str = "s04_candidate_grade.v3";
 /// The legacy playbook the axes are declared for.
 pub const PLAYBOOK_SWING_BREAKOUT: &str = "SWING_BREAKOUT";
 /// The package whose candidates are graded here.
@@ -422,6 +438,79 @@ pub enum ZoneReading {
     Undecided,
 }
 
+/// `SECTOR_LEADING` (`stockbot/strategies/signals/enrich/momentum.py`).
+pub const TAG_SECTOR_LEADING: &str = tags::SECTOR_LEADING;
+
+/// The instrument's sector RS at the screen's as-of session (module doc,
+/// "Sector RS").
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SectorReading {
+    /// Its sector is ranked in the market's cross-section.
+    Rated {
+        sector: String,
+        /// 1 = strongest.
+        rank: usize,
+        /// Ranked sectors.
+        n_sectors: usize,
+        /// The sector's return minus the market's, %.
+        rs_pct: f64,
+        /// The legacy `sector_rs_pctile` (`None` below the market's floor).
+        pctile: Option<f64>,
+        is_leading: bool,
+        is_lagging: bool,
+        /// Members the cross-section was built from.
+        members: usize,
+    },
+    /// The cross-section was built and does not rank this instrument (no
+    /// sector, no window return, no market cap, a sector below its member
+    /// floor): no percentile and no tag — decided.
+    Unranked { why: &'static str },
+    /// No cross-section: an input it needs is not knowable — undecided.
+    NoMap { why: &'static str },
+}
+
+/// [`SectorReading`] of a member whose sector the cross-section ranked
+/// (`signal`), `members` the cross-section's size: the legacy percentile and
+/// tags. KR (`sector_rs_vote`): a percentile from two ranked sectors. US
+/// (`_build_sector_rs_pctiles`): from `min_sectors_for_rank`.
+pub fn sector_reading_of(signal: &SectorRsSignal, members: usize, us: bool) -> SectorReading {
+    let n = signal.n_sectors;
+    let floor = if us {
+        SectorRsParams::default().min_sectors_for_rank()
+    } else {
+        2
+    };
+    let pctile = (n >= floor.max(2) && (1..=n).contains(&signal.rank))
+        .then(|| (n - signal.rank) as f64 / (n - 1) as f64 * 100.0);
+    SectorReading::Rated {
+        sector: signal.sector.clone(),
+        rank: signal.rank,
+        n_sectors: n,
+        rs_pct: signal.rs_pct,
+        pctile,
+        is_leading: signal.is_leading,
+        is_lagging: signal.is_lagging,
+        members,
+    }
+}
+
+/// The reference facts the screen read (`stock-host`
+/// `composition/derive_reference.rs`): the snapshot each came from, so a
+/// missing value says whether the snapshot or the instrument was missing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ReferenceReading {
+    /// The instrument's sector in the membership snapshot.
+    pub sector: Option<String>,
+    /// The membership snapshot's as-of (`None` = no snapshot knowable).
+    pub sector_as_of: Option<chrono::NaiveDate>,
+    /// Market capitalisation (KR: the value master's, which the pool floor and
+    /// `MCAP_CAP` read; US: the screener's).
+    pub market_cap: Option<f64>,
+    /// The cap snapshot's as-of (`None` = no snapshot knowable).
+    pub market_cap_as_of: Option<chrono::NaiveDate>,
+}
+
 /// The tags the daily engine layer can decide (`stock_data::screen::engines`)
 /// that the screeners and the playbook read.
 pub const ENGINE_TAGS: [&str; 15] = [
@@ -487,6 +576,10 @@ pub struct ScreenFacts {
     pub rs: RsReading,
     pub residual: FactorReading,
     pub dynamic: FactorReading,
+    /// The sector RS (module doc, "Sector RS").
+    pub sector: SectorReading,
+    /// The sector membership and market cap read.
+    pub reference: ReferenceReading,
     /// The engine layer; `None` when the history is too short for it
     /// (`stock_data::screen` `ENGINE_MIN_BARS`).
     pub engines: Option<EngineScreen>,
@@ -530,6 +623,13 @@ impl ScreenFacts {
             } => book.decide(TAG_COUNTER_TREND_LEADER, counter_trend_leader),
             FactorReading::Unrated { .. } => book.decide(TAG_COUNTER_TREND_LEADER, false),
             FactorReading::NoMap { .. } => {}
+        }
+        match &self.sector {
+            SectorReading::Rated { is_leading, .. } => {
+                book.decide(TAG_SECTOR_LEADING, *is_leading);
+            }
+            SectorReading::Unranked { .. } => book.decide(TAG_SECTOR_LEADING, false),
+            SectorReading::NoMap { .. } => {}
         }
         if let Some(engines) = &self.engines {
             for tag in ENGINE_TAGS {
@@ -774,6 +874,22 @@ fn playbook_input(screen: &ScreenFacts, trigger: Option<f64>) -> ScoreInput {
                 |(i, _)| AxisValue::Value(i as f64 / 2.0 * 100.0),
             ),
     };
+    // `_score_sector_rs`: the percentile, else `_tag_present(SECTOR_LEADING)`.
+    let sector_rs = match &screen.sector {
+        SectorReading::Rated {
+            pctile: Some(p), ..
+        } if (0.0..=100.0).contains(p) => AxisValue::Value(*p),
+        SectorReading::Rated { is_leading, .. } => {
+            AxisValue::Value(if *is_leading { 100.0 } else { 0.0 })
+        }
+        SectorReading::Unranked { .. } => AxisValue::Value(0.0),
+        SectorReading::NoMap { why } => AxisValue::Range {
+            lo: 0.0,
+            hi: 100.0,
+            may_be_absent: false,
+            why,
+        },
+    };
     ScoreInput {
         base_structure,
         level_strength,
@@ -782,9 +898,7 @@ fn playbook_input(screen: &ScreenFacts, trigger: Option<f64>) -> ScoreInput {
         trend_template,
         leadership,
         overhead_room,
-        sector_rs: AxisValue::AbsentProducer(
-            "섹터 RS 생산자 없음(섹터 소속·시총 입력이 러너에 없음) — 분모 제외",
-        ),
+        sector_rs,
     }
 }
 
