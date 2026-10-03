@@ -50,7 +50,8 @@ use crate::legacy_import::{FileMeta, SourceStatus, is_contention, read_whole};
 pub const CANDIDATE_DETAIL: &str = "ui.candidate_detail.v1";
 /// KR scan files, repository-relative.
 pub const KR_DIR: &str = "data/observe/candidates";
-/// US scan files, repository-relative.
+/// US scan files, repository-relative — retired with the US display scan
+/// (STR-25 S4): the route answers the US with [`super::briefing::US_SCAN_RETIRED`].
 pub const US_DIR: &str = "data/us/observe/candidates";
 
 async fn detail_route(
@@ -89,7 +90,6 @@ struct Parsed {
 }
 
 static KR: Mutex<Option<Arc<Parsed>>> = Mutex::new(None);
-static US: Mutex<Option<Arc<Parsed>>> = Mutex::new(None);
 
 /// The file name the published list names, when it is one of that market's
 /// scan files (`<M>_<MODE>_<date>.json`, no directory part).
@@ -141,6 +141,12 @@ fn parse(path: &str, meta: FileMeta, bytes: &[u8]) -> Result<Parsed, String> {
 
 /// The market's listed scan file, parsed (re-read only when it changed).
 fn scan_file(store: &Store, market: &str) -> Result<Arc<Parsed>, (SourceStatus, String)> {
+    if market != "KR" {
+        return Err((
+            SourceStatus::Missing,
+            super::briefing::US_SCAN_RETIRED.to_string(),
+        ));
+    }
     let name = listed_file(store, market)
         .map_err(|reason| (SourceStatus::Unreadable, reason))?
         .ok_or_else(|| {
@@ -149,10 +155,9 @@ fn scan_file(store: &Store, market: &str) -> Result<Arc<Parsed>, (SourceStatus, 
                 "후보 목록이 가리키는 스캔 파일 없음 — 스캔 후보가 없거나 목록이 아직 만들어지지 않음".to_string(),
             )
         })?;
-    let dir = if market == "KR" { KR_DIR } else { US_DIR };
-    let rel = format!("{dir}/{name}");
+    let rel = format!("{KR_DIR}/{name}");
     let path = store.instrument().root().join(&rel);
-    let slot = if market == "KR" { &KR } else { &US };
+    let slot = &KR;
     let metadata = std::fs::metadata(&path).map_err(|error| {
         (
             SourceStatus::Missing,

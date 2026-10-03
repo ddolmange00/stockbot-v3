@@ -147,7 +147,7 @@ stockbot/
   portfolio/                     자본곡선(측정)·토스 계좌 원장 판독
   learning/ · analysis/          저널·귀속·측정·리플레이 · 종목분석·데스크 생산자·LLM 해석
   surface/{desk_sections,telegram}  데스크 수집기(Rust 데스크가 읽는 관측 저장소)·owner 요청 원장·알림 sink
-  app/           US 표시 스캔(us_scan_runner)·측정 재현 스캔 조립·세션 시계
+  app/           측정 재현 스캔 조립·세션 시계(US 표시 스캔은 S4 삭제 — 미장 후보 = 러너 발굴)
 rust/{stock-domain,stock-py}   [S8 A 현행] 계약 crate(타입·enum·FSM 전이표·Arrow 스키마·lake 파티션·SQLite DDL+lease·Protobuf IPC·ABI/fingerprint/package hash, 40 항목 + 정본 문장 추적행렬 `strategies/schema/contract_trace.v1.json`) + PyO3 바인딩 `stockcore` — `rust/README.md`
 strategies/schema/             [S8 A 현행] semantic_abi.v1.json(계약 52 = IMPLEMENTED 40 + 목표 12) · strategy_package.v1.json(strategy.toml JSON Schema 2020-12)
   ▲ data/{state,ledger,learning,observe,inbox}  경로 SSOT = stockbot/shared/paths.py
@@ -185,7 +185,7 @@ tests/
 | `analysis` | HUMAN/SEMANTIC | company·filing·news·macro·public-figure·knowledge·advisor·narrative·brief → Python 유지(출력 = facts/evidence/confidence/counter-case/thesis-impact/explanation, action authority 0) · `quote_poll`·`nominate_candidate`·`evaluate_scenarios_jobs`·`prepare_shadow_evaluations` 삭제(STR-25 S3, 2026-10-03 — 시세는 Rust `stock-stream`) |
 | `surface` | HUMAN | 구 FastAPI 데스크(9101)·`surface_export`·요청 마커 삭제 완료(STR-25) → `stock-surface`(Axum) → Arrow WS 델타 → Svelte Web Worker → UI 상태 · `HumanCommand` durable-before-action · 남은 Python = `desk_sections` 수집 작업·owner 요청·Telegram event sink(core import 0) |
 | `integrations/toss` | DATA/HUMAN | 삭제 — Rust `stock-broker-view` 로 이관(STR-25 S1) |
-| `app` | orchestration | runner·observe·order·orchestrator·scheduler·scan runner·supervisor·US 러너 → Rust `stock-runtime` 대체·삭제 완료(STR-25 S1) · `shadow_lifecycle`·제어 요청·하트비트는 구 데스크 export 와 함께 삭제(S3) · 남은 `scan_orchestrator`·`us_scan_runner` 는 S4 |
+| `app` | orchestration | runner·observe·order·orchestrator·scheduler·scan runner·supervisor·US 러너 → Rust `stock-runtime` 대체·삭제 완료(STR-25 S1) · `shadow_lifecycle`·제어 요청·하트비트는 구 데스크 export 와 함께 삭제(S3) · `us_scan_runner`(US 표시 스캔)는 S4 삭제(미장 후보 = 러너 발굴, 시장 데이터는 `data_jobs/us_market_daily`) · 남은 `scan_orchestrator` 는 측정 재현(`historical_replay`, 측정 기반 가드) |
 
 - surface(데스크 수집기·Telegram sink) ↛ execution·risk·app.runtime(세션 시계 `idle_policy` 제외)·(삭제된) runner·scan_runner·scan_orchestration(무주문 능력, 직접·전이 모두). 삭제된 진입점·주문 경로·구 데스크가 되살아나면 `test_retired_python_entry_points_stay_deleted` 가 실패한다.
 - 데스크(Rust `stock-surface`)는 원천 저장소를 읽기 전용으로 직독하고, 운영 명령은 `/api/v1/commands` durable intake 로만 들어간다. Python 요청 마커(`surface_requests`)·export 스냅샷(`surface_export`) 경로는 삭제됐다(STR-25).

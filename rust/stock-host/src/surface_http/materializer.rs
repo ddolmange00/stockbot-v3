@@ -140,9 +140,6 @@ pub const IDLE_AFTER_US: i64 = 30_000_000;
 const STEADY_MODELS: [Model; 3] = [Model::Calendar, Model::EventRadar, Model::Screener];
 /// The longest a steady model goes without a rebuild.
 pub const STEADY_EVERY_US: i64 = 10_000_000;
-/// How often the US scan names' last daily closes are looked up again (the
-/// lake commits daily bars once a session).
-pub const US_CLOSES_EVERY_US: i64 = 60_000_000;
 
 /// Which read model (the order of `Store::models`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -701,14 +698,6 @@ pub struct Materializer {
     /// The steady export models ([`STEADY_MODELS`]): when they were last
     /// built, and each one's `source.files` of that build.
     steady: (i64, String, Vec<(Model, Vec<SourceFile>)>),
-    /// The US scan names' last completed daily closes (the lake's month
-    /// index) — gathered at most every [`US_CLOSES_EVERY_US`] or when the
-    /// scan's names change: `(when, names, closes)`.
-    us_closes: (
-        i64,
-        Vec<String>,
-        std::collections::BTreeMap<String, (String, String)>,
-    ),
     /// The repository root (the §17 files the importer does not poll).
     root: PathBuf,
     /// The latest core screens and tag-edge reports (§17).
@@ -742,7 +731,6 @@ impl Materializer {
             atlas: Atlas::new(root),
             first: true,
             steady: (0, String::new(), Vec::new()),
-            us_closes: (0, Vec::new(), std::collections::BTreeMap::new()),
             root: root.to_path_buf(),
             discover_files: DiscoverFiles::default(),
             toss: TossReader::new(root),
@@ -900,49 +888,6 @@ impl Materializer {
                 (Model::CandidatesFull, briefing::candidates(&view, None)),
                 (Model::SessionReports, briefing::report_index(&view)),
             ];
-            // The US scan names' facts the candidate file lacks (§17,
-            // 2026-09-29): the lake's last completed close, the atlas groups.
-            let us_names = discover::us_scan_symbols(&view);
-            let closes_age = now_us.saturating_sub(self.us_closes.0);
-            let closes_every = if self.us_closes.2.len() < us_names.len() {
-                STEADY_EVERY_US
-            } else {
-                US_CLOSES_EVERY_US
-            };
-            if us_names != self.us_closes.1 || !(0..closes_every).contains(&closes_age) {
-                let closes =
-                    super::analysis::chart::last_closes(self.store.instrument(), "US", &us_names);
-                self.us_closes = (now_us, us_names.clone(), closes);
-            }
-            let atlas_now = self.atlas.index();
-            let group_name = |groups: &[atlas::Group], index: usize| {
-                groups
-                    .get(index)
-                    .filter(|g| g.name_status == "OK")
-                    .and_then(|g| g.name.clone())
-            };
-            let us_groups = us_names
-                .iter()
-                .filter_map(|symbol| {
-                    let graph = &atlas_now.us;
-                    let node = graph.nodes.get(*graph.by_code.get(symbol)?)?;
-                    Some((
-                        symbol.clone(),
-                        (
-                            group_name(&graph.sectors, node.sector),
-                            node.industry.and_then(|i| group_name(&graph.industries, i)),
-                        ),
-                    ))
-                })
-                .collect();
-            let extras = discover::ScanExtras {
-                us_close: self.us_closes.2.clone(),
-                us_close_blank: Some(
-                    "러너 기준가 없음 · lake 일봉 색인 준비 중이거나 이 종목의 완료 일봉 없음"
-                        .to_string(),
-                ),
-                us_groups,
-            };
             // §17: the scan head and funnel of `view=full` are reused.
             let stage4: Vec<(Model, ModelOutput)> = match built
                 .iter()
@@ -955,14 +900,7 @@ impl Materializer {
                     ),
                     (
                         Model::DiscoverUs,
-                        discover::discover_with(
-                            &view,
-                            full,
-                            &runtime_read,
-                            &self.discover_files,
-                            "US",
-                            &extras,
-                        ),
+                        discover::discover(&view, full, &runtime_read, &self.discover_files, "US"),
                     ),
                     (Model::Watchlist, discover::watchlist(&view, &runtime_read)),
                     (

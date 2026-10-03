@@ -6,13 +6,12 @@ hands a collector only the names it needs, and repeats nothing it already produc
 """
 from __future__ import annotations
 
-import copy
 import importlib.util
 import json
 import os
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -35,7 +34,7 @@ _JOB_IMPORTS = {
     "desk_sections_seed": ("stockbot.surface.desk_sections.seed",),
     "surface_refresh": (),
     "company_analysis": ("stockbot.analysis.analyze_symbol_jobs", "stockbot.shared.watchlist"),
-    "us_scan": ("stockbot.app.us_scan_runner",),
+    "us_market_daily": ("stockbot.markets.us.sources.us_market_daily",),
     "market_context": ("stockbot_io.jobs.ingest_market_context",),
     "kr_events": ("stockbot_io.jobs.ingest_kr_events",),
     "corporate_actions": (
@@ -56,7 +55,6 @@ _JOB_IMPORTS = {
 #: job -> a loader it runs at call time (analyze_stock / the worker / run_data_completeness)
 _JOB_LOADERS = {
     "company_analysis": "module.load_analyze_stock()",
-    "us_scan": "_common.load_worker_slots()",
     "owner_requests": "_common.load_worker_slots()",
     # the batch job's producer wiring and the scorer it reuses
     "analysis_requests": (
@@ -802,47 +800,41 @@ def test_company_analysis_completed_daily_mode_appends_correction_without_runnin
     assert ChartSeriesStore(observe).load("KR", "005930", "1d").bar_set_id == raw.bar_set_id
 
 
-# ------------------------------------------------------------ US scan
+# ------------------------------------------------------------ US market daily
 
 
-def _us_candidate(path: Path, *, mode: str, trading_date: str) -> None:
-    from tests.conftest import VALID_CANDIDATE_DOC
-
-    doc = copy.deepcopy(VALID_CANDIDATE_DOC)
-    doc.update(
-        scan_mode=mode, trading_date=trading_date, observed_trading_date=trading_date,
-        created_at_utc=f"{trading_date}T15:05:00+00:00",
-        expires_at="2999-01-01T00:00:00+00:00",
-    )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(doc), encoding="utf-8")
-
-
-def test_us_scan_runs_a_due_slot_once_and_marks_it(in_process):
-    module = _load("us_scan")
+def test_us_market_daily_collects_a_missing_session_once(in_process):
+    """The job runs the collection only while the latest completed session is missing from a
+    ledger; once both ledgers hold it the trigger is a no-op (the task may fire every 15 min)."""
+    module = _load("us_market_daily")
     observe, state = in_process / "us_observe", in_process / "us_state"
     env = _env_file(in_process / "trade.env", {
         "US_DATA_OBSERVE_DIR": str(observe), "US_DATA_STATE_DIR": str(state),
-        "DATA_STATE_DIR": str(in_process / "state"), "US_SCAN_INTRADAY_SLOTS": "10:00,11:30,14:00",
+        "DATA_STATE_DIR": str(in_process / "state"),
     })
-    now = datetime(2026, 9, 29, 15, 10, tzinfo=UTC)   # Tue 11:10 ET: slot 10:00 is due
-    artifact = observe / "candidates" / "US_INTRADAY_2026-09-29.json"
-    scans: list = []
+    now = datetime(2026, 9, 29, 22, 30, tzinfo=UTC)   # Tue 18:30 ET: 09-29 is completed
+    runs: list = []
 
-    def scan(settings, *, slot):
-        scans.append(slot)
-        assert "KIS_APP_KEY" not in settings
-        _us_candidate(artifact, mode="INTRADAY", trading_date="2026-09-29")
-        return 0
+    def collect(*, now, history_store, breadth_ledger, **_):
+        runs.append(now)
+        day = date(2026, 9, 29)
+        history_store.cache_dir.mkdir(parents=True, exist_ok=True)
+        (history_store.cache_dir / "US_20260929.json").write_text("{}", encoding="utf-8")
+        breadth_ledger.path.parent.mkdir(parents=True, exist_ok=True)
+        breadth_ledger.path.write_text(
+            json.dumps({"sessions": {"20260929": {"session": "20260929"}}}), encoding="utf-8"
+        )
+        from stockbot.markets.us.sources.us_market_daily import UsMarketDailySummary
+
+        return UsMarketDailySummary(session=day)
 
     argv = ["--cwd", str(in_process), "--env-file", str(env)]
-    assert module.main(argv, scan=scan, now=now) == 0
-    assert scans == ["1000"]
-    assert (state / "scan_markers" / "us_scan.INTRADAY.2026-09-29.1000.done").is_file()
-    assert module.main(argv, scan=scan, now=now + timedelta(minutes=15)) == 0
-    assert scans == ["1000"]                        # produced: not repeated
-    assert module.main(argv, scan=scan, now=datetime(2026, 9, 27, 15, 10, tzinfo=UTC)) == 0
-    assert scans == ["1000"]                        # Sunday: nothing due
+    assert module.main(argv, collect=collect, now=now) == 0
+    assert len(runs) == 1
+    assert module.main(argv, collect=collect, now=now + timedelta(minutes=15)) == 0
+    assert len(runs) == 1                           # collected: not repeated
+    assert module.main([*argv, "--force"], collect=collect, now=now) == 0
+    assert len(runs) == 2                           # --force runs regardless
 
 
 # ------------------------------------------------------------ desk analysis requests

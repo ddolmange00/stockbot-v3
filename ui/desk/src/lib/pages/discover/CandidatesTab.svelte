@@ -4,7 +4,7 @@
    * - 위: 필터 드롭다운 한 줄 + 스캔·깔때기 한 줄(원시 상태 문구는 점 표지 + 툴팁).
    * - 가운데: 후보 목록(순위 · 종목 · 등급+점수 · 기준가 · 현재가 · 변화율)과, PC(≥1100px)는 오른쪽 고정 칸의 정보 카드
    *   (고른 종목 — 처음엔 첫 행), 좁은 화면은 행을 누르면 전체 화면 시트.
-   * - 아래: 러너 발굴(러너의 열린 후보) · 장기 편입 후보(core) — 접힌 한 줄.
+   * - 아래: 러너 발굴(러너의 열린 후보) · 장기 편입 후보(core) — 접힌 한 줄(스캔 목록이 없는 시장은 러너 발굴을 펼친다).
    * 값은 서버 그대로. 없는 값은 사유(표지 툴팁)로.
    */
   import type { DiscoverMarket, ScanRow } from '../../data/discover';
@@ -161,8 +161,9 @@
         <p class="blank">후보 — {d.rows_blank_reason ?? '사유 미제공'}</p>
       {/if}
 
-      <!-- 러너 발굴 · 장기 편입 후보 — 접힌 한 줄씩 -->
-      <details class="more">
+      <!-- 러너 발굴 · 장기 편입 후보 — 접힌 한 줄씩. 스캔 목록이 없는 시장(미장 — 표시 스캔 퇴역, STR-25 S4)은
+           러너 발굴이 그 시장의 후보라 펼친 채로 보인다. -->
+      <details class="more" open={!shown}>
         <summary>
           러너 발굴 — {#if d.runner.rows}{d.runner.rows.length === 0 ? '열린 후보 없음' : `열린 후보 ${d.runner.rows.length}`}{:else}{d.runner.blank_reason ?? d.runner.runtime_source.blank_reason ?? '모름'}{/if}
         </summary>

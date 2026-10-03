@@ -24,7 +24,7 @@
 
 그 밖에 `signal_contract.py`(`Signal` — 엔진 출력 공통 형상), `classify/candidate_type_classifier.py`(`classify` — 라우팅 입력).
 
-| US 5종 | `us_scan.py`(`run_us_scan`), `us_scout.py`, `us_core_screen.py`, `us_intraday.py`, `us_candidate_writer.py` | 미장 스캔·스카우트·스크린·장중 증거·후보 파일 |
+| US 2종 | `us_scout.py`, `us_core_screen.py` | 미장 스카우트 신호·core 스크린(미장 표시 스캔 `us_scan`·장중 증거 `us_intraday`·후보 파일 `us_candidate_writer` 는 STR-25 S4 에서 삭제) |
 
 ## ranking/ — 점수 통합·랭킹 (10)
 
@@ -56,9 +56,7 @@
   ①랭킹 정렬키의 주축(`_selection_scores` — 공통 `context_score` 는 보조) ②등급 5 번째 축
   (`shared/quant/candidate_grade.GRADE_AXIS_PLAYBOOK_SCORE`) ③진입 확신 등급 ⑥축
   (`../entry/conviction.py` → 사이징 `grade_mult`)이 소비한다.
-- US(`us_scan.py`)는 **같은 채점기·같은 축 어휘**를 쓰고 셋업은 `matrix.representative_playbook`
-  으로 고른다. confluence zone 산출기·검색식 층이 없어 대부분의 축이 `absent_data` 이며 그
-  사실이 `score_breakdown` 에 남는다.
+- US 표시 스캔(`us_scan.py`, STR-25 S4 삭제)도 같은 채점기·같은 축 어휘를 썼다.
 - family 8 축 집계(`family_score_aggregator`)는 **삭제**됐다 — 전 엔진이 `family_scores={}` 를
   emit 해 KR 후보 파일의 8 축이 항상 0.0 이었고 소비자가 0 이었다. US 는 `us_scout` 의 실 percentile
   을 계속 `engine_family_scores` 로 싣는다.

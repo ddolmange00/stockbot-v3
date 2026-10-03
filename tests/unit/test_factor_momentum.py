@@ -45,18 +45,15 @@ def test_enrich_factor_momentum_provider_none_is_empty():
 
 
 def test_tag_vocabulary_has_exactly_one_definition_site():
-    """태그 6종의 정의 자리는 커널 **한 곳**. KR enrich 경로·US 어댑터는 그 객체를 re-export 한다."""
+    """태그 6종의 정의 자리는 커널 **한 곳**. KR enrich 경로는 그 객체를 re-export 한다(US 어댑터
+    ``us_factor_provider`` 는 Rust ``derive_grade`` 포트가 대체해 STR-25 S4 에서 삭제)."""
     from stockbot.market_data import factor_momentum as kernel
-    from stockbot.markets.us.sources import us_factor_provider as ufp
     from stockbot.strategies.signals.enrich import momentum as kr_enrich
 
     for name in ("TAG_RESIDUAL_MOMENTUM_LEADER", "TAG_RESIDUAL_MOMENTUM_LAGGARD",
                  "TAG_DYNAMIC_MOMENTUM_LEADER", "TAG_DYNAMIC_MOMENTUM_LAGGARD",
                  "TAG_COUNTER_TREND_LEADER", "TAG_COUNTER_TREND_LAGGARD"):
         assert getattr(kr_enrich, name) is getattr(kernel, name), name
-    for name in ("TAG_RESIDUAL_MOMENTUM_LEADER", "TAG_RESIDUAL_MOMENTUM_LAGGARD",
-                 "TAG_COUNTER_TREND_LEADER", "TAG_COUNTER_TREND_LAGGARD"):
-        assert getattr(ufp, name) is getattr(kernel, name), name
     # 커널 밖에서 이 6 문자열을 **상수로 다시 선언**하지 않는다(사본 재발 차단 = S11-f 가 없앤 그
     # 이원화). AST 로 assignment 의 값만 본다 — ``engine_lens`` 처럼 리터럴을 **dict 키**로 쓰는
     # 표시 레지스트리는 대상이 아니다(그 파일은 50여 태그를 전부 리터럴 키로 두는 별개 규약이고,

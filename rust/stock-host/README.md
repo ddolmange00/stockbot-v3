@@ -358,7 +358,6 @@ client that sees a gap refetches every GET.
 | `quote_poll` | `data/state/quote_poll.json` (`session`, `generated_at_utc` only) | worker session phases → `safety.market_session` | 5 min → `STALE` |
 | `kis_sector_master`, `us_universe_master` | `data/state/kis_sector_master.json`, `us_universe_master.json` | `UniverseReader` (index order, ranking, blank reasons); the §15 name dictionary | — |
 | `us_shadow_book` | `data/us/state/us_shadow_book.json` | `UsEntryDenyReader._book` (pending legs, `band_state` counts), `UsShadowPerfReader._open_rows` (open positions) | — |
-| `us_candidates` | the newest `data/us/observe/candidates/US_*.json` by mtime | `UsObserveReader.state` (file-level `parse_candidate_file` rules and messages, `US_<scan_mode>_<observed date>.json` identity, `is_expired`); the per-item contract is not re-checked | `expires_at` → `expired` |
 | `kr_trade_events`, `us_trade_events` | `data/{,us/}ledger/counterfactual/trade_events-<KST date>.jsonl` (today's partition) | `_iter_jsonl` + `AutoDeskReader._trade_event` (`FILL`/`PARTIAL_FILL`) | — |
 | `market_briefs` | `data/state/market_briefs/**/*.json` | `MarketBriefStore.catalog` / `parse_market_brief` (head rules and messages at index time; section rules when a body is read) | — |
 
@@ -903,7 +902,7 @@ not be imported once the Rust marker existed; that read is now lazy and says
 | `market_context` | lake `features` `MKT:US` (CNN fear-greed) | US | all | hourly at :05 | `data-job.cmd market_context --phase cnn` |
 | `company_analysis` | `data/lake/analysis/analysis_deep/market=KR/*` (`/api/v1/instrument`) | KR | 장전 · 장중 · 장마감 | 06:40, 12:10, 16:10 Mon–Fri | `data-job.cmd company_analysis --market KR --limit 8` |
 | `company_analysis` | `data/lake/analysis/analysis_deep/market=US/*` | US | pre-market · session · after close (ET) | 21:40, 01:30, 05:40 KST while EDT (08:40 / 12:30 / 16:40 ET; +1 h KST from 11-02 EST) | `data-job.cmd company_analysis --market US --limit 8` |
-| `us_scan` | `data/us/observe/candidates/US_*.json` (`us_candidates`, discover US scan block) | US | PRE · INTRADAY slots 10:00/11:30/14:00 ET · CLOSE | every 15 min 21:00–06:45 KST while EDT (08:00–17:45 ET; +1 h from 11-02) — the job runs a pass only when its slot is due and not yet produced | `data-job.cmd us_scan` |
+| `us_market_daily` | `data/us/observe/universe/*` (NASDAQ listing + screener caches), `data/us/state/us_market_ohlcv_history/US_<date>.json`, `data/us/state/us_breadth_daily.json` — inputs of the US core screen and the session briefs | US | after close | once per completed session — the job exits at once when both ledgers hold the latest completed session, so the old 15-minute `us_scan` trigger can be re-pointed unchanged (06:00–06:45 KST is enough) | `data-job.cmd us_market_daily` |
 | `data_completeness` | `data/learning/data_completeness/KR_*.json` (system data page) | KR | 장마감 | 16:50 Mon–Fri | `data-job.cmd data_completeness --market KR` |
 | `data_completeness` | `data/us/learning/data_completeness/US_*.json` | US | pre-market | 22:00 KST Mon–Fri | `data-job.cmd data_completeness --market US` |
 

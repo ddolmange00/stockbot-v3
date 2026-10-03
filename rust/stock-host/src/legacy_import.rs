@@ -40,8 +40,8 @@
 //! collector's observations) and from the sections this crate projects itself
 //! from their sources ([`desk_projection`], STR-25 S2); the legacy export file
 //! is read only while the store is absent. Outside the export (plan/UI.md §15) come
-//! today's trade-event partitions ([`ledger`]), the US shadow book and the
-//! latest US candidate file ([`us_state`]) and the session-report store
+//! today's trade-event partitions ([`ledger`]), the US shadow book
+//! ([`us_state`]) and the session-report store
 //! ([`reports`]). The ownership filings of each market ([`ownership`]) come
 //! from the Rust-era producer `stockbot_io.jobs.ingest_ownership`, read the
 //! same way.
@@ -68,7 +68,7 @@ use self::desk_sections::DeskState;
 use self::ledger::TradeEvents;
 use self::surface::SurfaceDigest;
 use self::universe::UniverseItem;
-use self::us_state::{UsBook, UsCandidates};
+use self::us_state::UsBook;
 
 /// Consecutive transient access denials tolerated before a source reads as
 /// `UNREADABLE`.
@@ -100,8 +100,6 @@ pub fn read_whole(path: &Path) -> io::Result<(FileMeta, Vec<u8>)> {
 pub const KR_LEDGER_DIR: &str = "data/ledger/counterfactual";
 /// `data/us/ledger/counterfactual` — the US ledger (`resolved_us_ledger_dir/mode`).
 pub const US_LEDGER_DIR: &str = "data/us/ledger/counterfactual";
-/// `data/us/observe/candidates` (`us_observe_reader.DEFAULT_US_CANDIDATES_DIR`).
-pub const US_CANDIDATES_DIR: &str = "data/us/observe/candidates";
 
 /// Every legacy file the read models read. Paths are the Python defaults
 /// (`stockbot/shared/paths.py`, `dashboard/app.py` `DEFAULT_*`, relative to the
@@ -140,8 +138,6 @@ pub enum SourceId {
     /// `<us state>/us_shadow_book.json` (`UsEntryDenyReader._book` pending ·
     /// `UsShadowPerfReader._open_rows`).
     UsShadowBook,
-    /// The latest `data/us/observe/candidates/US_*.json` (`UsObserveReader.state`).
-    UsCandidates,
     /// Today's (KST) `trade_events-<date>.jsonl` partition of the KR ledger.
     KrTradeEvents,
     /// Today's (KST) `trade_events-<date>.jsonl` partition of the US ledger.
@@ -156,7 +152,7 @@ pub enum SourceId {
 
 impl SourceId {
     /// Every source, in the order the health model lists them.
-    pub const ALL: [SourceId; 21] = [
+    pub const ALL: [SourceId; 20] = [
         SourceId::SurfaceSnapshot,
         SourceId::KillSwitch,
         SourceId::EntryPause,
@@ -172,7 +168,6 @@ impl SourceId {
         SourceId::KisSectorMaster,
         SourceId::UsUniverseMaster,
         SourceId::UsShadowBook,
-        SourceId::UsCandidates,
         SourceId::KrTradeEvents,
         SourceId::UsTradeEvents,
         SourceId::MarketBriefs,
@@ -198,7 +193,6 @@ impl SourceId {
             SourceId::KisSectorMaster => "kis_sector_master",
             SourceId::UsUniverseMaster => "us_universe_master",
             SourceId::UsShadowBook => "us_shadow_book",
-            SourceId::UsCandidates => "us_candidates",
             SourceId::KrTradeEvents => "kr_trade_events",
             SourceId::UsTradeEvents => "us_trade_events",
             SourceId::MarketBriefs => "market_briefs",
@@ -208,7 +202,7 @@ impl SourceId {
     }
 
     /// Repository-relative path, `/`-separated (`source.files[].path`). For
-    /// the dated partitions and the latest US candidate file this is the
+    /// the dated partitions this is the
     /// pattern; the file actually read is [`FileState::path`].
     pub const fn rel_path(self) -> &'static str {
         match self {
@@ -227,7 +221,6 @@ impl SourceId {
             SourceId::KisSectorMaster => "data/state/kis_sector_master.json",
             SourceId::UsUniverseMaster => "data/state/us_universe_master.json",
             SourceId::UsShadowBook => "data/us/state/us_shadow_book.json",
-            SourceId::UsCandidates => "data/us/observe/candidates/US_*.json",
             SourceId::KrTradeEvents => "data/ledger/counterfactual/trade_events-<KST date>.jsonl",
             SourceId::UsTradeEvents => {
                 "data/us/ledger/counterfactual/trade_events-<KST date>.jsonl"
@@ -650,8 +643,6 @@ pub struct Sources {
     pub us_master: Slot<Vec<UniverseItem>>,
     /// `us_shadow_book.json` counts.
     pub us_book: Slot<UsBook>,
-    /// The latest US candidate file.
-    pub us_candidates: Slot<UsCandidates>,
     /// Today's KR trade-event partition.
     pub kr_trade_events: Slot<TradeEvents>,
     /// Today's US trade-event partition.
@@ -723,7 +714,6 @@ impl Importer {
                 kr_master: Slot::new(SourceId::KisSectorMaster),
                 us_master: Slot::new(SourceId::UsUniverseMaster),
                 us_book: Slot::new(SourceId::UsShadowBook),
-                us_candidates: Slot::new(SourceId::UsCandidates),
                 kr_trade_events: Slot::new(SourceId::KrTradeEvents),
                 us_trade_events: Slot::new(SourceId::UsTradeEvents),
                 market_briefs: Slot::new(SourceId::MarketBriefs),
@@ -822,22 +812,6 @@ impl Importer {
             SourceId::UsShadowBook,
             sources.us_book.poll_file(&root, us_state::parse_us_book),
         );
-        let candidates = &mut sources.us_candidates;
-        let flag = match us_state::latest_candidate_file(&root) {
-            Ok(Some(rel)) => {
-                candidates.retarget(rel);
-                candidates.poll_file(&root, us_state::parse_us_candidates)
-            }
-            Ok(None) => {
-                candidates.retarget(US_CANDIDATES_DIR.to_string());
-                candidates.missing()
-            }
-            Err(reason) => {
-                candidates.retarget(US_CANDIDATES_DIR.to_string());
-                candidates.fail(reason)
-            }
-        };
-        note(SourceId::UsCandidates, flag);
         for (slot, dir, source, last) in [
             (
                 &mut sources.kr_trade_events,
@@ -924,7 +898,6 @@ impl Importer {
             SourceId::KisSectorMaster => FileState::of(&s.kr_master),
             SourceId::UsUniverseMaster => FileState::of(&s.us_master),
             SourceId::UsShadowBook => FileState::of(&s.us_book),
-            SourceId::UsCandidates => FileState::of(&s.us_candidates),
             SourceId::KrTradeEvents => FileState::of(&s.kr_trade_events),
             SourceId::UsTradeEvents => FileState::of(&s.us_trade_events),
             SourceId::MarketBriefs => FileState::of(&s.market_briefs),

@@ -11,8 +11,9 @@
 KR 과의 **의도적 비대칭 2가지**:
 
 1. **네트워크 0** — KR 캐시는 결측 날짜를 스스로 per-date 벌크로 fetch 하지만, 이 store 는
-   스캔이 이미 받은 2y 벌크를 **write-through** 할 뿐이다. fetch 콜러블 자체가 없다(생산자 =
-   ``us_scan.run_us_scan`` 한 곳). 따라서 이 모듈이 US 스캔의 네트워크 예산을 늘리지 않는다.
+   수집기가 이미 받은 2y 벌크를 **write-through** 할 뿐이다. fetch 콜러블 자체가 없다(생산자 =
+   ``us_market_daily.collect_us_market_daily`` 한 곳 — STR-25 S4 전에는 US 스캔). 따라서 이 모듈이
+   수집기의 네트워크 예산을 늘리지 않는다.
 2. **불변 원장** — 이미 있는 날짜 파일은 다시 쓰지 않는다. 첫 실행이 2y 백필을 한 번에 만들고
    그 뒤로는 새 완료 세션 1개씩 증분된다. 재작성이 없으므로 "그때 무엇을 봤나"가 사후에 바뀌지
    않는다(측정의 전제).
@@ -325,7 +326,7 @@ class UsMarketOhlcvStore:
     ) -> bool:
         """한 날짜 파일을 atomic 으로 만든다. 이미 있으면 쓰지 않고 False.
 
-        단일 writer(스캔 러너의 ``.us_scan.lock``) 전제라 per-date lock 파일을 두지 않는다 —
+        단일 writer(일 수집 잡 ``us_market_daily`` 의 ``.us_market_ohlcv.lock``) 전제라 per-date lock 파일을 두지 않는다 —
         KR 캐시는 런타임 스캔과 warmup CLI 두 writer 가 있어 lock 이 필요했지만, 이 store 의
         생산자는 스캔 한 곳이다. 최악의 경합(두 스캔 동시 기동)에서도 결과는 같은 봉을 담은
         파일의 재작성이며, ``write_json`` 의 tmp→replace 로 부분 파일은 보이지 않는다.

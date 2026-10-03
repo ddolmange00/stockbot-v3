@@ -15,7 +15,7 @@
       },
       "US": {
         "runner": 1,
-        "scan": 6
+        "scan": null
       }
     },
     "facets": {

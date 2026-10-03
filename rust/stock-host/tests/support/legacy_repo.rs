@@ -9,20 +9,19 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use stock_host::legacy_import::{KR_LEDGER_DIR, SourceId, US_CANDIDATES_DIR, US_LEDGER_DIR};
+use stock_host::legacy_import::{KR_LEDGER_DIR, SourceId, US_LEDGER_DIR};
 
 /// `tests/fixtures/legacy`.
 pub fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy")
 }
 
-/// The fixture file behind each source; the control requests, the candidate
-/// files, the dated ledgers and the report store are directories.
+/// The fixture file behind each source; the control requests, the dated
+/// ledgers and the report store are directories.
 pub fn fixture_name(source: SourceId) -> &'static str {
     match source {
         SourceId::ControlRequests => "control_requests",
         SourceId::RunnerPid => "trade_runner.pid",
-        SourceId::UsCandidates => "us_candidates",
         SourceId::KrTradeEvents => "kr_trade_events",
         SourceId::UsTradeEvents => "us_trade_events",
         SourceId::MarketBriefs => "market_briefs",
@@ -34,7 +33,6 @@ pub fn fixture_name(source: SourceId) -> &'static str {
 pub fn directory_of(source: SourceId) -> Option<&'static str> {
     match source {
         SourceId::ControlRequests | SourceId::MarketBriefs => Some(source.rel_path()),
-        SourceId::UsCandidates => Some(US_CANDIDATES_DIR),
         SourceId::KrTradeEvents => Some(KR_LEDGER_DIR),
         SourceId::UsTradeEvents => Some(US_LEDGER_DIR),
         _ => None,

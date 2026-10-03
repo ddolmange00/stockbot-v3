@@ -15,14 +15,14 @@ mod legacy_repo;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use legacy_repo::{FixedProcess, LegacyRepo, fixtures, now_a, now_b};
 use serde_json::{Value, json};
 use stock_host::legacy_import::ledger;
 use stock_host::legacy_import::py::{kst_date, parse_iso_text, rfc3339_micros};
 use stock_host::legacy_import::reports::{self, ReadError};
-use stock_host::legacy_import::{Importer, SourceId, US_CANDIDATES_DIR};
+use stock_host::legacy_import::{Importer, SourceId};
 use stock_host::surface_http::briefing::{self, AiDate, NameIndex, View};
 use stock_host::surface_http::envelope::SourceFile;
 use stock_host::surface_http::hub::Hub;
@@ -276,53 +276,6 @@ fn automation_counts_match_the_python_readers() {
         )),
         edge["US_BEFORE"]
     );
-}
-
-#[test]
-fn us_candidates_match_the_python_observe_reader() {
-    let expected = python();
-    let repo = LegacyRepo::full("s1-us-candidates");
-    for (tag, now) in [("A", now_a()), ("B", now_b())] {
-        let built = build(&imported_at(&repo, now), now);
-        let us = &built.full.data["markets"]["US"];
-        let python = &expected["us_observe"][tag];
-        let scan = &us["scan"];
-        for key in [
-            "latest_file",
-            "trading_date",
-            "observed_trading_date",
-            "scan_mode",
-            "count",
-            "expired",
-        ] {
-            assert_eq!(scan[key], python[key], "{tag} {key}");
-        }
-        assert_eq!(
-            scan["created_at"],
-            json!(rfc3339_micros(at(python["created_at_utc"]
-                .as_str()
-                .unwrap())))
-        );
-        let funnel = &us["funnel"];
-        for key in [
-            "universe_count",
-            "filtered_count",
-            "scout_count",
-            "candidate_count",
-        ] {
-            assert_eq!(funnel[key], python["evidence"][key], "{tag} {key}");
-        }
-        let rows: Vec<Value> = us["rows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| {
-                json!({"rank": row["rank"], "symbol": row["symbol"],
-                       "context_score": row["context_score"], "candidate_grade": row["candidate_grade"]})
-            })
-            .collect();
-        assert_eq!(json!(rows), python["items"], "{tag}");
-    }
 }
 
 #[test]
@@ -593,13 +546,8 @@ fn candidate_rows_follow_display_rank_and_the_session_rule() {
             .len(),
         7
     );
-    assert_eq!(
-        built.top5.data["markets"]["US"]["rows"]
-            .as_array()
-            .unwrap()
-            .len(),
-        5
-    );
+    // The US block is empty since STR-25 S4 (the_retired_us_scan_file_is_not_read).
+    assert_eq!(built.top5.data["markets"]["US"]["rows"], json!([]));
     // A scan for an earlier session than the briefing's (D1).
     repo.edit_snapshot(|document| document["candidates"]["trading_date"] = json!("2026-09-21"));
     let built = build(&imported_at(&repo, now_a()), now_a());
@@ -1020,7 +968,7 @@ fn every_block_is_honest_when_the_export_is_missing() {
     );
     assert_eq!(
         built.top5.data["markets"]["US"]["blank_reason"],
-        "US 후보 파일 없음 — 앱 워커의 PRE/AFTER 자동 스캔 대기."
+        briefing::US_SCAN_RETIRED
     );
     assert_eq!(built.index.data["dates"], json!([]));
     assert!(reason(&built.index.data).starts_with("세션 리포트 원장 없음"));
@@ -1032,61 +980,28 @@ fn every_block_is_honest_when_the_export_is_missing() {
     }
 }
 
-fn candidate_file(repo: &LegacyRepo, name: &str, body: &str, modified: SystemTime) {
-    let dir = repo.root().join(US_CANDIDATES_DIR);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(name);
-    std::fs::write(&path, body).unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(modified)
-        .unwrap();
-}
-
+/// STR-25 S4: the US display scan and its candidate file are retired — even a
+/// file left on disk is not read, and the US block says where the market's
+/// candidates are (the runner's discovery).
 #[test]
-fn the_newest_candidate_file_is_read_and_its_identity_checked() {
-    let repo = LegacyRepo::full("s1-us-identity");
-    let fixture =
-        std::fs::read_to_string(fixtures().join("sources/us_candidates/US_CLOSE_2026-09-22.json"))
-            .unwrap();
-    let base = SystemTime::now();
-    candidate_file(&repo, "US_CLOSE_2026-09-22.json", &fixture, base);
-    // Named for another run: the newest by mtime, refused by identity.
-    candidate_file(
-        &repo,
-        "US_PREMARKET_2026-09-23.json",
-        &fixture,
-        base + Duration::from_secs(60),
-    );
+fn the_retired_us_scan_file_is_not_read() {
+    let repo = LegacyRepo::full("s1-us-retired");
+    let dir = repo.root().join("data/us/observe/candidates");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("US_CLOSE_2026-09-22.json"),
+        std::fs::read_to_string(fixtures().join("sources/surface_snapshot.json")).unwrap(),
+    )
+    .unwrap();
     let built = build(&imported_at(&repo, now_a()), now_a());
-    let us = &built.top5.data["markets"]["US"];
-    assert_eq!(us["scan"], Value::Null);
-    assert_eq!(
-        us["blank_reason"],
-        "US 후보 파일 identity 불일치: file=US_PREMARKET_2026-09-23.json payload=US_CLOSE_2026-09-22.json"
-    );
-    let file = built
-        .top5
-        .files
-        .iter()
-        .find(|file| file.name == "us_candidates")
-        .unwrap();
-    assert_eq!(file.status.code(), "UNREADABLE");
-    assert_eq!(
-        file.path,
-        format!("{US_CANDIDATES_DIR}/US_PREMARKET_2026-09-23.json")
-    );
-    // A newer file that is not JSON is damaged, not absent.
-    candidate_file(
-        &repo,
-        "US_CLOSE_2026-09-23.json",
-        "{",
-        base + Duration::from_secs(120),
-    );
-    let built = build(&imported_at(&repo, now_a()), now_a());
-    assert!(reason(&built.top5.data["markets"]["US"]).starts_with("US 후보 파일 손상: "));
+    for output in [&built.top5, &built.full] {
+        let us = &output.data["markets"]["US"];
+        assert_eq!(us["scan"], Value::Null);
+        assert_eq!(us["funnel"], Value::Null);
+        assert_eq!(us["rows"], json!([]));
+        assert_eq!(us["blank_reason"], briefing::US_SCAN_RETIRED);
+        assert!(output.files.iter().all(|file| file.name != "us_candidates"));
+    }
 }
 
 #[test]
@@ -1437,37 +1352,6 @@ fn a_ledger_directory_that_cannot_be_listed_is_not_zero_fills() {
         "{}",
         reason(us)
     );
-}
-
-/// Review S3: the US scan has no producer freshness rule (null and why), and
-/// a candidate file whose evidence is from another run than its provenance
-/// shows no funnel (its rows still show).
-#[test]
-fn the_us_scan_has_no_freshness_and_a_foreign_run_shows_no_funnel() {
-    let repo = LegacyRepo::full("s1-us-funnel");
-    let built = build(&imported_at(&repo, now_a()), now_a());
-    let us = &built.full.data["markets"]["US"];
-    assert_eq!(us["scan"]["freshness"], Value::Null);
-    assert!(reason(&us["scan"]).contains("미장 후보에는 생산자 신선도 규칙 없음"));
-    assert!(us["funnel"]["universe_count"].is_u64());
-    let path = repo
-        .root()
-        .join(US_CANDIDATES_DIR)
-        .join("US_CLOSE_2026-09-22.json");
-    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    file["scan_run_evidence"]["scan_run_id"] = json!("another-run");
-    std::fs::write(&path, file.to_string()).unwrap();
-    let built = build(&imported_at(&repo, now_a()), now_a());
-    let us = &built.full.data["markets"]["US"];
-    assert_eq!(us["funnel"], Value::Null);
-    assert!(
-        reason(us).contains(
-            "US 후보 파일 계약 위반: scan_run_evidence.scan_run_id must match provenance.run_id"
-        ),
-        "{}",
-        reason(us)
-    );
-    assert_eq!(us["rows"].as_array().unwrap().len(), 6);
 }
 
 /// Review S3: a producer row passed through has its times in RFC 3339 UTC; a

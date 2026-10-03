@@ -224,10 +224,7 @@
             "wait_label": null
           }
         ],
-        "scan": {
-          "grade": "B",
-          "rank": 1
-        },
+        "scan": null,
         "scan_strategy": null,
         "symbol": "AAPL"
       },

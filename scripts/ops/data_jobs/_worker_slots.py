@@ -1,13 +1,13 @@
-"""Slot rules the data jobs still need from the retired analysis worker (owner requests, US scan slots).
+"""Slot rules the data jobs still need from the retired analysis worker (owner requests).
 
 Moved verbatim from ``scripts/ops/stock_analysis_worker.py`` when the worker was deleted (STR-25 S1,
-2026-10-03): the owner-request settlement and its three producers (``owner_requests`` job) and the
-US scan slot table plus artifact checks (``us_scan`` job). :func:`_common.load_worker_slots` loads
-this file; nothing here starts a thread, opens a lock or holds a trading credential.
+2026-10-03): the owner-request settlement and its three producers (``owner_requests`` job). The US
+scan slot table and artifact checks went with the ``us_scan`` job (STR-25 S4).
+:func:`_common.load_worker_slots` loads this file; nothing here starts a thread, opens a lock or
+holds a trading credential.
 """
 from __future__ import annotations
 
-import hashlib
 import sys
 import time
 from collections.abc import Callable
@@ -19,18 +19,6 @@ from stockbot.markets.kr.sources.krx_short_balance_inbox import (
     STATE_UNSUPPORTED,
     build_short_balance_provider,
 )
-from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
-from stockbot.markets.us.calendar.us_session import (
-    ET,
-    US_REGULAR_CLOSE,
-    US_REGULAR_OPEN,
-    UsSessionPhase,
-)
-from stockbot.markets.us.us_market_clock import (
-    latest_completed_session as latest_completed_us_session,
-)
-from stockbot.markets.us.us_market_clock import us_phase
-from stockbot.shared.contracts.candidate_schema import CandidateSchemaError, parse_candidate_file
 from stockbot.shared.paths import (
     resolve_desk_ledger_dir,
     resolve_desk_state_dir,
@@ -38,8 +26,7 @@ from stockbot.shared.paths import (
 )
 from stockbot.shared.utils.atomic_json import read_json_or_none
 from stockbot.shared.utils.env_loader import Settings, load_env
-from stockbot.shared.utils.time_utils import is_expired, market_trading_date, utc_now
-from stockbot.strategies.us_candidate_writer import read_observed_trading_date
+from stockbot.shared.utils.time_utils import utc_now
 from stockbot.surface.owner_requests import (
     SEVERITY_ACTION,
     SEVERITY_INFO,
@@ -362,160 +349,3 @@ def _daily_digest_env_file() -> str:
         default = _REPO / "env" / "trade.env"
         return str(default) if default.is_file() else ""
     return str(raw).strip()
-
-
-# U-D DAY 레인 관측 창 — REGULAR 국면 INTRADAY 스캔 슬롯(ET 벽시계 (hour, minute)).
-# **UNMEASURED_PRIOR**: 10:00 은 옛 단일 슬롯(첫 30분 완결)을 그대로 승계했고 11:30/14:00 은 장중
-# 재발화 관측점을 만들기 위한 사전값이지 측정 결과가 아니다. 재교정 근거는 슬롯마다 영속되는
-# ``<US ledger>/observe/us_intraday_evidence-<date>.jsonl``(stockbot/strategies/us_intraday.py) 이며,
-# 표본이 쌓이기 전에는 슬롯도 임계도 바꾸지 않는다.
-_US_INTRADAY_SLOT_PRIOR: tuple[tuple[int, int], ...] = ((10, 0), (11, 30), (14, 0))
-# 슬롯 하한 09:45 = 관측 커널의 최소 완료봉 15개(stockbot/strategies/us_intraday.py:24 · 09:30 시가봉
-# 필수)를 만족할 수 있는 가장 이른 시각. 그 전 슬롯은 구조적으로 evidence 0 이라 허용하지 않는다.
-_US_INTRADAY_SLOT_FLOOR = (US_REGULAR_OPEN.hour, US_REGULAR_OPEN.minute + 15)
-
-
-def _parse_us_intraday_slots(raw: str | None) -> tuple[tuple[int, int], ...]:
-    """``"10:00,11:30,14:00"`` → 정렬·중복제거된 ET 슬롯 튜플. 빈 값/None → prior.
-
-    형식·범위 위반은 ``ValueError``(fail-loud) — 허용 범위는 [09:45, 16:00) ET 다(하한 = 완료봉
-    15개 커널 최소, 상한 = 정규장 종료. 조기폐장일은 그 자리에서 국면이 AFTER 라 자동 배제된다).
-    """
-    if raw is None or str(raw).strip() == "":
-        return _US_INTRADAY_SLOT_PRIOR
-    slots: set[tuple[int, int]] = set()
-    for token in str(raw).split(","):
-        text = token.strip()
-        if not text:
-            continue
-        parts = text.split(":")
-        if len(parts) != 2 or not all(part.isdigit() for part in parts):
-            raise ValueError(f"slot must be HH:MM, got {text!r}")
-        hour, minute = int(parts[0]), int(parts[1])
-        if not (0 <= hour <= 23 and 0 <= minute <= 59):
-            raise ValueError(f"slot out of clock range: {text!r}")
-        if not (
-            _US_INTRADAY_SLOT_FLOOR
-            <= (hour, minute)
-            < (US_REGULAR_CLOSE.hour, US_REGULAR_CLOSE.minute)
-        ):
-            raise ValueError(
-                f"slot {text!r} outside [09:45, 16:00) ET intraday observation window"
-            )
-        slots.add((hour, minute))
-    if not slots:
-        raise ValueError("US_SCAN_INTRADAY_SLOTS has no usable slot")
-    return tuple(sorted(slots))
-
-
-_US_INTRADAY_SLOT_WARNED: set[str] = set()
-
-
-def _us_intraday_slots(settings: Settings) -> tuple[tuple[int, int], ...]:
-    """env ``US_SCAN_INTRADAY_SLOTS`` 해석. 잘못된 값은 **stderr 로 크게 알리고** prior 로 관측을 잇는다.
-
-    이 knob 하나의 오타로 PREMARKET/CLOSE 레인까지 함께 멈추는 것이 관측 공백보다 나쁘다 —
-    조용한 폴백이 아니라 사유를 사람이 읽을 수 있게 찍고(값이 바뀔 때마다 다시 찍는다 — 5분 주기
-    스팸만 억제), 실제로 사용한 슬롯은 evidence 행의 ``slot`` 에 그대로 남는다.
-    """
-    raw = settings.get("US_SCAN_INTRADAY_SLOTS")
-    try:
-        return _parse_us_intraday_slots(raw)
-    except ValueError as exc:
-        if str(raw) not in _US_INTRADAY_SLOT_WARNED:
-            _US_INTRADAY_SLOT_WARNED.add(str(raw))
-            print(
-                f"US_SCAN_INTRADAY_SLOTS invalid ({exc}) — using prior "
-                f"{_US_INTRADAY_SLOT_PRIOR}",
-                file=sys.stderr,
-            )
-        return _US_INTRADAY_SLOT_PRIOR
-
-
-def _latest_passed_us_intraday_slot(
-    et_now: datetime, slots: tuple[tuple[int, int], ...],
-) -> str | None:
-    """이미 지난 슬롯 중 **가장 늦은 것**의 키(``"HHMM"``). 첫 슬롯 전이면 None.
-
-    ``:`` 는 Windows 파일명에 못 들어가므로 마커 파일명에 그대로 쓸 수 있는 ``HHMM`` 으로 낸다.
-    """
-    passed = [slot for slot in slots if (et_now.hour, et_now.minute) >= slot]
-    if not passed:
-        return None
-    hour, minute = max(passed)
-    return f"{hour:02d}{minute:02d}"
-
-
-def _us_auto_scan_slot(now=None, *, calendar=None, slots=None) -> tuple[str, str, str | None] | None:
-    """현재 ET 국면에 필요한 자동 스캔 슬롯(mode, YYYY-MM-DD, slot_key).
-
-    ``slot_key`` 는 INTRADAY 만 값을 갖는다(``"HHMM"`` — 그날 **이미 지난 가장 늦은 슬롯**).
-    PREMARKET/CLOSE 는 국면 자체가 하루 1회라 ``None`` 이다.
-
-    U-D: REGULAR 은 옛 "10:00 ET 이후 하루 1회"에서 **하루 N회**(prior 10:00/11:30/14:00 ET ·
-    env ``US_SCAN_INTRADAY_SLOTS``)로 넓혔다. 갭 지속(S01)·모멘텀(S04)은 장중에 성립/소멸하는
-    셋업인데 관측점이 개장 31분 스냅샷 1장뿐이라 재발화 경로가 구조적으로 0이었다.
-    **슬롯 시각은 UNMEASURED_PRIOR** — 표본(``us_intraday_evidence-<date>.jsonl``)이 쌓이기 전에는
-    최적 시각을 모른다(임계값과 마찬가지로 측정 전 재교정 금지).
-
-    지난 슬롯을 소급해 몰아 돌리지 않고 **가장 늦은 것 하나만** 고른다: 분봉은 항상 "지금까지"라
-    11:30 에 10:00 슬롯을 뒤늦게 돌려도 10:00 의 단면이 아니라 11:30 의 단면이 나온다(같은 관측을
-    두 번 적는 것 = 표본 위조). 러너의 paginated minute fetch 가 09:30 opening bar 까지 회수하므로
-    늦게 기동해도 시가를 추정하지 않는다.
-    """
-    moment = now or utc_now()
-    cal = calendar or UsTradingCalendar()
-    trading_date = market_trading_date("US", moment)
-    yyyymmdd = trading_date.replace("-", "")
-    phase = us_phase(moment, cal)
-    if cal.is_open_day(yyyymmdd) is not True:
-        return None
-    if phase is UsSessionPhase.PRE:
-        return ("PREMARKET", trading_date, None)
-    if phase is UsSessionPhase.REGULAR:
-        slot_key = _latest_passed_us_intraday_slot(
-            moment.astimezone(ET), slots if slots is not None else _US_INTRADAY_SLOT_PRIOR,
-        )
-        if slot_key is not None:
-            return ("INTRADAY", trading_date, slot_key)
-    if phase is UsSessionPhase.AFTER:
-        return ("CLOSE", trading_date, None)
-    if phase is UsSessionPhase.CLOSED:
-        latest = latest_completed_us_session(moment, cal)
-        if latest is not None and latest.isoformat() == trading_date:
-            return ("CLOSE", trading_date, None)  # 20:00 ET 이후 같은 거래일 catch-up
-    return None
-
-
-def _artifact_digest(path: Path) -> str | None:
-    """산출 파일 바이트 다이제스트(부재/판독불가 → None). 슬롯이 새 단면을 얻었는지 판정용."""
-    try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-    except OSError:
-        return None
-
-
-def _valid_us_candidate(
-    path: Path,
-    *,
-    mode: str,
-    trading_date: str,
-    now=None,
-) -> bool:
-    """이 슬롯(모드 × **관측일**)의 산출이 이미 디스크에 있고 아직 유효한가.
-
-    대조 축은 payload ``trading_date`` 가 아니라 **관측일**이다: CLOSE 파일의 ``trading_date`` 는
-    다음 세션(us_candidate_writer.``us_target_session_date``)이라 관측일과 다르고, 그것과 비교하면
-    오늘 만든 CLOSE 산출이 매 사이클 "무효"로 읽혀 스캔이 무한 재실행된다.
-    """
-    try:
-        raw = read_json_or_none(path)
-        parsed = parse_candidate_file(raw)
-    except (OSError, ValueError, TypeError, CandidateSchemaError):
-        return False
-    return (
-        parsed.market == "US"
-        and parsed.scan_mode == mode
-        and read_observed_trading_date(raw) == trading_date
-        and not is_expired(parsed.expires_at, now or utc_now())
-    )

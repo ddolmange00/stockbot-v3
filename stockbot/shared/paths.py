@@ -249,7 +249,6 @@ __all__ = [
     "toss_orders_dir",
     "toss_pnl_samples_dir",
     "toss_refresh_requests_dir",
-    "us_8k_event_index_path",
     "us_breadth_daily_path",
     "us_cik_map_cache_path",
     "us_core_book_path",
@@ -1723,17 +1722,6 @@ def us_cik_map_cache_path(state_dir: str | Path | None = None) -> Path:
     return root / US_CIK_MAP_FILENAME
 
 
-def us_8k_event_index_path(state_dir: str | Path) -> Path:
-    """미장 **8-K 사건 일 색인** 경로(``us_8k_event_index.v1`` — EDGAR 전문검색 파생).
-
-    :func:`us_breadth_daily_path` 와 같은 규약이다(``state_dir`` 필수 — US 데이터 루트 SSOT 는
-    ``us_trade/paths.py`` 이고 KR 기본값으로 폴백하면 미장 관측이 국장 트리에 섞인다).
-    내용은 거래일별 8-K 제출 목록(항목 코드·CIK·티커·수리시각)이며 생산·판독 계약은
-    ``us_trade/observe/providers/us_edgar_fts.py`` 가 소유한다.
-    """
-    return Path(state_dir) / "us_8k_event_index.json"
-
-
 ALPHA_VANTAGE_ARTIFACTS: frozenset[str] = frozenset({
     "budget",           # 일 콜 예산 원장(무료 25 req/day 상한 아래 자체 상한)
     "news_sentiment",   # NEWS_SENTIMENT 시장 전체 피드 파생 관측
@@ -1759,7 +1747,7 @@ def alpha_vantage_state_path(state_dir: str | Path, artifact: str) -> Path:
 def us_sector_etf_holdings_path(state_dir: str | Path) -> Path:
     """미장 **섹터 ETF 보유종목** 관측 경로(``us_sector_etf_holdings.v1`` — SPDR 일간 공시 파생).
 
-    :func:`us_8k_event_index_path` 와 같은 규약(``state_dir`` 필수)이다. 관측 전용 축이라 섹터
+    :func:`us_breadth_daily_path` 와 같은 규약(``state_dir`` 필수)이다. 관측 전용 축이라 섹터
     소속 판정의 현행 SSOT(``us_sector_provider`` NASDAQ 스크리너)를 대체하지 않는다 — 두 소스의
     불일치 계량이 용도이며 생산·판독 계약은
     ``us_trade/observe/providers/spdr_sector_holdings.py`` 가 소유한다.

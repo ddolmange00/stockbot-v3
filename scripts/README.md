@@ -107,4 +107,4 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 
 ## 테스트
 
-`tests/unit/` 중 이 디렉터리의 스크립트를 경로로 여는 파일 — `test_data_jobs.py`·`test_us_scan.py`·`test_owner_requests.py`(`ops/data_jobs/_worker_slots.py`)·`test_prompt_drift_audit.py` 계열.
+`tests/unit/` 중 이 디렉터리의 스크립트를 경로로 여는 파일 — `test_data_jobs.py`·`test_us_market_daily.py`·`test_owner_requests.py`(`ops/data_jobs/_worker_slots.py`)·`test_prompt_drift_audit.py` 계열.

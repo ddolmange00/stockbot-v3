@@ -427,8 +427,8 @@ class TestNoSectorSsotWiring:
         "module_path",
         [
             "stockbot/markets/us/sources/us_sector_provider.py",
-            "stockbot/strategies/us_scan.py",
-            "stockbot/strategies/us_candidate_writer.py",
+            # the screener-cache collector (the retired US scan's side effect, STR-25 S4)
+            "stockbot/markets/us/sources/us_market_daily.py",
         ],
     )
     def test_sector_and_candidate_path_do_not_import_the_provider(

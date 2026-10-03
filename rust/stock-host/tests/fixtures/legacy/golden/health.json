@@ -116,12 +116,6 @@
     },
     {
       "blank_reason": null,
-      "name": "us_candidates",
-      "path": "data/us/observe/candidates/US_CLOSE_2026-09-22.json",
-      "status": "OK"
-    },
-    {
-      "blank_reason": null,
       "name": "kr_trade_events",
       "path": "data/ledger/counterfactual/trade_events-2026-09-23.jsonl",
       "status": "OK"

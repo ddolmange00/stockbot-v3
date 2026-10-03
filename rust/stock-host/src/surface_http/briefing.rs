@@ -66,7 +66,7 @@ use crate::legacy_import::reports::{self, ReadError, ReportEntry};
 use crate::legacy_import::rules::text;
 use crate::legacy_import::surface::{Section, SurfaceDigest};
 use crate::legacy_import::universe::{self, UniverseItem};
-use crate::legacy_import::us_state::{UsBook, UsCandidates};
+use crate::legacy_import::us_state::UsBook;
 use crate::legacy_import::{Importer, Outcome, SourceId, SourceStatus};
 
 /// `ui.briefing.v1`.
@@ -2718,13 +2718,19 @@ const ROW_KEYS: [&str; 15] = [
     "current_price_stale",
 ];
 
+/// Why the US block of `ui.candidate_row.v1` (and the US scan of
+/// `ui.discover.v1`) has no rows: the legacy US display scan and its
+/// candidate file were retired (STR-25 S4); the market's candidates are the
+/// Rust runner's own discovery.
+pub const US_SCAN_RETIRED: &str = "미장 표시 스캔 퇴역(STR-25 S4, 2026-10-03) — 미장 후보는 러너 발굴(시장 후보 페이지의 러너 블록)";
+
 /// `ui.candidate_row.v1` — `limit` = `Some(5)` for `view=top5`, `None` for
-/// `view=full`. KR rows by `display_rank`; US rows in file order from the
-/// latest `US_*.json`.
+/// `view=full`. KR rows by `display_rank`; the US block is empty with
+/// [`US_SCAN_RETIRED`].
 pub fn candidates(view: &View<'_>, limit: Option<usize>) -> ModelOutput {
     let kr = kr_candidates(view, limit);
-    let (us, us_file) = us_candidates(view, limit);
-    let mut files = vec![surface_file(view.ctx), us_file];
+    let us = json!({"scan": null, "funnel": null, "rows": [], "blank_reason": US_SCAN_RETIRED});
+    let mut files = vec![surface_file(view.ctx)];
     files.extend(symbol_files(view.importer()));
     ModelOutput {
         data: json!({
@@ -2855,141 +2861,6 @@ fn kr_row(view: &View<'_>, row: &Map<String, Value>) -> Value {
     }
     out.insert("blank_reason".into(), reasons.value());
     Value::Object(out)
-}
-
-fn us_candidates(view: &View<'_>, limit: Option<usize>) -> (Value, SourceFile) {
-    let importer = view.importer();
-    let now = view.ctx.now_us;
-    let state = importer.file_state(SourceId::UsCandidates);
-    let missing = "US 후보 파일 없음 — 앱 워커의 PRE/AFTER 자동 스캔 대기.";
-    let offline =
-        |reason: String| json!({"scan": null, "funnel": null, "rows": [], "blank_reason": reason});
-    let parsed: &UsCandidates = match &importer.sources.us_candidates.outcome {
-        Outcome::Missing => {
-            return (
-                offline(missing.to_string()),
-                SourceFile::of(&state, None, missing),
-            );
-        }
-        Outcome::Unreadable(reason) => {
-            return (
-                offline(reason.clone()),
-                SourceFile::of(&state, None, missing),
-            );
-        }
-        Outcome::Loaded(parsed) => parsed,
-    };
-    // `UsObserveReader`: the file name must be the payload's identity.
-    let observed = parsed
-        .observed_trading_date
-        .clone()
-        .or_else(|| parsed.trading_date.clone())
-        .unwrap_or_default();
-    let expected = format!(
-        "US_{}_{observed}.json",
-        parsed.scan_mode.as_deref().unwrap_or_default()
-    );
-    let actual = state
-        .path
-        .rsplit('/')
-        .next()
-        .unwrap_or(&state.path)
-        .to_string();
-    if actual != expected {
-        let reason = crate::legacy_import::py::py_clip(
-            &format!("US 후보 파일 identity 불일치: file={actual} payload={expected}"),
-            300,
-        );
-        return (
-            offline(reason.clone()),
-            SourceFile::of(&state, Some((SourceStatus::Unreadable, reason)), missing),
-        );
-    }
-    let mut reasons = Reasons::default();
-    let mut time_reasons = Reasons::default();
-    let created = parsed.created_at_utc.as_ref().map(|text| json!(text));
-    let expired = parsed
-        .expires_at
-        .as_deref()
-        .map(|expires| is_expired(expires, now));
-    if expired == Some(true) {
-        reasons.push("후보 파일 만료(expires_at 경과)");
-    }
-    let scan = json!({
-        "latest_file": actual,
-        "trading_date": parsed.trading_date,
-        "observed_trading_date": observed,
-        "scan_mode": parsed.scan_mode,
-        "created_at": time(created.as_ref(), "created_at_utc", &mut time_reasons),
-        "expires_at": time(parsed.expires_at.as_ref().map(|text| json!(text)).as_ref(), "expires_at", &mut time_reasons),
-        "expired": expired,
-        "freshness": null,
-        "before_session": null,
-        "count": parsed.rows.len(),
-        "health": null,
-        "blank_reason": format!(
-            "미장 후보는 export 구획이 아님(파일 직독 — health 없음) · 미장 후보에는 생산자 신선도 규칙 없음(freshness 판정 없음) · 브리핑 세션 기준일은 국장 세션이라 미장 before_session 판정 없음{}",
-            match time_reasons.value() {
-                Value::String(more) => format!(" · {more}"),
-                _ => String::new(),
-            }
-        ),
-    });
-    let funnel = match &parsed.funnel {
-        Err(refused) => {
-            // The file fails a check Python refuses it for: no funnel from it.
-            reasons.push(refused.clone());
-            Value::Null
-        }
-        Ok(counts) => json!({
-            "universe_count": counts.as_ref().map(|funnel| funnel.universe_count),
-            "filtered_count": counts.as_ref().map(|funnel| funnel.filtered_count),
-            "scout_count": counts.as_ref().map(|funnel| funnel.scout_count),
-            "candidate_count": counts.as_ref().map(|funnel| funnel.candidate_count),
-            "scenario_attempts": null,
-            "converted": null,
-            "skipped_total": null,
-            "skipped_by_reason": null,
-            "intake_rate": null,
-            "blank_reason": if counts.is_some() {
-                "시나리오 전환(적재·건너뜀)은 국장 전용 — 미장 퍼널은 스캔 근거만"
-            } else {
-                "스캔 깔때기 근거 없음(구 파일 — scan_run_evidence 부재) · 시나리오 전환은 국장 전용"
-            },
-        }),
-    };
-    let rows: Vec<Value> = parsed
-        .rows
-        .iter()
-        .take(limit.unwrap_or(usize::MAX))
-        .map(|row| {
-            let mut reasons = Reasons::default();
-            let symbol = row.get("symbol").and_then(Value::as_str);
-            let (name, name_reason) = view.name(Some("US"), symbol, None);
-            reasons.extend(name_reason);
-            reasons.push("미장 후보 행 = rank·symbol·context_score·candidate_grade 만(UsObserveReader 투영) — 표시 순위·전략·보드·섹터·시나리오 매칭·현재가 없음");
-            let mut out = Map::new();
-            for key in ROW_KEYS {
-                let value = match key {
-                    "name" => name.clone(),
-                    "candidate_grade" => row
-                        .get(key)
-                        .filter(|grade| grade.is_object())
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                    "rank" | "symbol" | "context_score" => row.get(key).cloned().unwrap_or(Value::Null),
-                    _ => Value::Null,
-                };
-                out.insert(key.to_string(), value);
-            }
-            out.insert("blank_reason".into(), reasons.value());
-            Value::Object(out)
-        })
-        .collect();
-    (
-        json!({"scan": scan, "funnel": funnel, "rows": rows, "blank_reason": reasons.value()}),
-        SourceFile::of(&state, None, missing),
-    )
 }
 
 // ---------------------------------------------------------- session reports

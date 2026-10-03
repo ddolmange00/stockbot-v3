@@ -100,13 +100,6 @@ CODE_EXPECTED_BARS_UNKNOWN = "EXPECTED_BARS_UNKNOWN"        # 캘린더 없음 �
 CODE_CROSS_TF_INSUFFICIENT_OVERLAP = "CROSS_TF_INSUFFICIENT_OVERLAP"
 CODE_PRICE_BASIS_UNKNOWN = "PRICE_BASIS_UNKNOWN"            # envelope v1(price_basis 필드 부재)
 
-# ``stockbot.strategies.us_intraday`` 의 봉-무결성 거절 사유 3종. 값은 U-D 이후 관측 원장
-# (us_intraday_evidence.jsonl)에 이미 적재된 문자열이라 **그대로** 유지하고, 선언 자리만 여기로
-# 옮긴다(리터럴 사본 잔존 금지 — us_intraday 는 이 상수를 import 해 쓴다).
-CODE_INSUFFICIENT_COMPLETED_BARS = "INSUFFICIENT_COMPLETED_BARS"
-CODE_MISSING_OPENING_BAR = "MISSING_OPENING_BAR"
-CODE_INCOMPLETE_OPENING_RANGE = "INCOMPLETE_OPENING_RANGE"
-
 # ── 조정기준(price basis) 어휘 ────────────────────────────────────────────────────────────────
 # 값 자체가 아니라 **어느 기준으로 찍힌 값인가**를 각인한다. US 원장 envelope v2 와 ChartSeries
 # ``adjusted`` 를 같은 어휘로 읽기 위한 SSOT.
@@ -360,10 +353,7 @@ __all__ = [
     "CODE_CROSS_TF_INSUFFICIENT_OVERLAP",
     "CODE_CROSS_TF_VARYING_DEVIATION",
     "CODE_EXPECTED_BARS_UNKNOWN",
-    "CODE_INCOMPLETE_OPENING_RANGE",
-    "CODE_INSUFFICIENT_COMPLETED_BARS",
     "CODE_INTERIOR_BAR_MISSING",
-    "CODE_MISSING_OPENING_BAR",
     "CODE_PRICE_BASIS_BOUNDARY_CROSSED",
     "CODE_PRICE_BASIS_UNKNOWN",
     "CODE_SERIES_BEHIND_LATEST_SESSION",

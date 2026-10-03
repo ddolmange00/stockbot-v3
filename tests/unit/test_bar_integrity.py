@@ -26,10 +26,7 @@ from stockbot.shared.contracts.bar_integrity import (
     CODE_BAR_AFTER_PIT_CUTOFF,
     CODE_CROSS_TF_CONSTANT_BASIS_DEVIATION,
     CODE_EXPECTED_BARS_UNKNOWN,
-    CODE_INCOMPLETE_OPENING_RANGE,
-    CODE_INSUFFICIENT_COMPLETED_BARS,
     CODE_INTERIOR_BAR_MISSING,
-    CODE_MISSING_OPENING_BAR,
     CODE_PRICE_BASIS_BOUNDARY_CROSSED,
     CODE_SERIES_BEHIND_LATEST_SESSION,
     CODE_SESSION_BARS_MISSING,
@@ -320,21 +317,6 @@ def test_ca_categories_are_the_basis_moving_disclosure_kinds() -> None:
 
 
 # ── us_intraday 사유 코드 = 커널 SSOT(원장 값 호환) ───────────────────────────────────────────
-def test_us_intraday_refusal_codes_come_from_the_kernel_and_keep_their_values() -> None:
-    from stockbot.strategies import us_intraday
-
-    assert us_intraday.CODE_INSUFFICIENT_COMPLETED_BARS == "INSUFFICIENT_COMPLETED_BARS"
-    assert us_intraday.CODE_MISSING_OPENING_BAR == "MISSING_OPENING_BAR"
-    assert us_intraday.CODE_INCOMPLETE_OPENING_RANGE == "INCOMPLETE_OPENING_RANGE"
-    assert (
-        CODE_INSUFFICIENT_COMPLETED_BARS,
-        CODE_MISSING_OPENING_BAR,
-        CODE_INCOMPLETE_OPENING_RANGE,
-    ) == (
-        us_intraday.CODE_INSUFFICIENT_COMPLETED_BARS,
-        us_intraday.CODE_MISSING_OPENING_BAR,
-        us_intraday.CODE_INCOMPLETE_OPENING_RANGE,
-    )
 
 
 # ── T6: US 원장 envelope v1/v2 판독 호환 ──────────────────────────────────────────────────────

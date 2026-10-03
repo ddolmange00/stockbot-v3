@@ -232,8 +232,9 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     let health = get(addr, "/api/v1/health").await.json();
     assert_eq!(health["schema"], "ui.health.v1");
     assert_eq!(health["data"]["bind"], addr.to_string());
-    // 19 legacy files + the two ownership producer files (kr|us_ownership_events).
-    assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 21);
+    // 18 legacy files (the US candidate file went with the US scan, STR-25 S4)
+    // + the two ownership producer files (kr|us_ownership_events).
+    assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 20);
     // 21 through §17/§18 + §20 account · data_health · log_tail + §21 atlas (4)
     // + §21.1 sector tree + §21.2 sector graph (2).
     assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 31);

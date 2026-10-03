@@ -18,9 +18,10 @@
 
 ## 단일 writer
 
-원장의 다른 writer 는 US 스캔 하나뿐이다(``us_scan.run_us_scan`` write-through). 그래서 fetch·
-merge 는 스캔과 같은 ``<state_dir>/.us_scan.lock`` 을 비차단으로 잡는다 — 스캔이 돌고 있으면
-그 자리에서 멈춘다(불변 원장에 두 writer 를 동시에 두지 않는다).
+원장의 다른 writer 는 미장 일 수집 잡 하나뿐이다(``data_jobs/us_market_daily`` write-through —
+STR-25 S4 전에는 US 스캔). 그래서 fetch·merge 는 그 잡과 같은
+``<state_dir>/.us_market_ohlcv.lock``(``us_market_daily.OHLCV_WRITER_LOCK``)을 비차단으로 잡는다 —
+잡이 돌고 있으면 그 자리에서 멈춘다(불변 원장에 두 writer 를 동시에 두지 않는다).
 
 ## 유니버스와 생존편향
 
@@ -54,6 +55,7 @@ from stockbot.markets.us.sources.nasdaq_universe import (  # noqa: E402
     UsUniverseParams,
     load_nasdaq_universe,
 )
+from stockbot.markets.us.sources.us_market_daily import OHLCV_WRITER_LOCK  # noqa: E402
 from stockbot.markets.us.sources.us_ohlcv_backfill import (  # noqa: E402
     DEFAULT_BASIS_TOLERANCE_LOG,
     DEFAULT_BATCH_SIZE,
@@ -138,8 +140,8 @@ def _load_symbols(args, universe_cache: Path) -> tuple[list[BackfillSymbol], dic
 
 
 def _lock(state_dir: Path):
-    """스캔과 같은 단일 writer 잠금. 잡지 못하면 None."""
-    path = state_dir / ".us_scan.lock"
+    """일 수집 잡(``data_jobs/us_market_daily``)과 같은 단일 writer 잠금. 잡지 못하면 None."""
+    path = state_dir / OHLCV_WRITER_LOCK
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("a+")
     if not try_lock_exclusive(handle, nonblocking=True):

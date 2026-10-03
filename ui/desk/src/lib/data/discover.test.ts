@@ -39,11 +39,15 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(kr.rows!.find((r) => r.symbol === '000100')!.runner).toEqual([]);
     expect(kr.runner.runtime_source.status).toBe('READY');
     expect(kr.runner.not_in_scan).toBe(1);
-    expect(us.rows!.find((r) => r.symbol === 'AAPL')!.runner?.[0].state).toBe('DISCOVERED');
+    // 미장 표시 스캔 퇴역(STR-25 S4) — 스캔 행 없이 사유, 후보는 러너 발굴 블록.
+    expect(us.scan).toBeNull();
+    expect(us.rows).toBeNull();
+    expect(us.rows_blank_reason).toContain('러너 발굴');
+    expect(us.runner.rows?.map((c) => c.symbol)).toEqual(['AAPL']);
     expect(us.core.status).toBe('PRESENT');
     expect(kr.core.status).toBe('MISSING');
     expect(kr.core.rows).toBeNull();
-    expect(us.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['live_quote']));
+    expect(us.gaps.map((g) => g.field)).toEqual(expect.arrayContaining(['scan']));
     // P-09 의 60일 일봉·밸류에이션·최근 이벤트는 칸마다 ui.symbol_quick.v1 이 채운다 — 후보 모델은 더 공백으로 선언하지 않는다.
     for (const d of [kr, us]) expect(d.gaps.map((g) => g.field).filter((f) => f.startsWith('compare_'))).toEqual([]);
     expect(kr.row_defects).toEqual([]);
@@ -145,7 +149,6 @@ describe('화면 계산 — 값을 만들지 않는다', () => {
 
   it('목록 칸: 등급+점수 한 칸 · 변화율은 서버 % 그대로(없으면 사유와 "—")', () => {
     const kr = parseDiscover(raw('discoverKr')).data;
-    const us = parseDiscover(raw('discoverUs')).data;
     const r = kr.rows![0];
     expect(gradeScoreText(r)).toBe(`${r.grade?.grade ?? '—'} ${r.scores.context === null ? '—' : r.scores.context.toFixed(1)}`);
     for (const row of kr.rows!) {
@@ -153,11 +156,6 @@ describe('화면 계산 — 값을 만들지 않는다', () => {
       if (row.current_price !== null && row.reference_price.value !== null && row.reference_price.value > 0) {
         expect(row.change!.pct).toBeCloseTo((row.current_price / row.reference_price.value - 1) * 100, 2);
       }
-    }
-    // 미장 후보에는 현재가가 없다 — 0% 가 아니라 null + 사유.
-    for (const row of us.rows!) {
-      expect(row.change!.pct).toBeNull();
-      expect(row.change!.blank_reason).toBeTruthy();
     }
     expect(pctText(null)).toBe('—');
     expect(pctText(7.9231)).toBe('+7.92%');

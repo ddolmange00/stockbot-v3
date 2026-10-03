@@ -395,23 +395,24 @@ describe('ui.automation.v1 · ui.candidate_row.v1', () => {
     expect(parseAutomation(older).data.markets.KR?.lane_status).toBeNull();
   });
 
-  it('후보 top5 = 시장별 5행, 서버 판정(before_session) 그대로 — 미장은 null + 사유', () => {
+  it('후보 top5 = 시장별 5행, 서버 판정(before_session) 그대로 — 미장은 표시 스캔 퇴역 사유만', () => {
     const env = parseCandidates(raw('candidates'));
     const kr = env.data.markets.KR!;
     const us = env.data.markets.US!;
     expect(kr.rows.map((r) => r.display_rank)).toEqual([1, 2, 3, 4, 5]);
     expect(kr.scan?.before_session).toBe(false);
     expect(kr.funnel?.skipped_by_reason).toEqual([['EXPIRED', 1], ['NO_TEMPLATE', 3]]);
-    expect(us.rows.length).toBe(5);
-    expect(us.scan?.before_session).toBeNull();
-    expect(us.scan?.blank_reason).toContain('before_session 판정 없음');
-    expect(us.funnel?.converted).toBeNull();
+    // STR-25 S4: 미장 표시 스캔·후보 파일 퇴역 — 행·스캔·깔때기 없음, 사유는 러너 발굴을 가리킨다.
+    expect(us.rows).toEqual([]);
+    expect(us.scan).toBeNull();
+    expect(us.funnel).toBeNull();
+    expect(us.blank_reason).toContain('러너 발굴');
   });
 
   it('후보 전체(view=full, now_b)도 같은 가드', () => {
     const env = parseCandidates(goldenEnvelope('ui.candidate_row.v1', 'f1a0c3e5b7d90b0b', GOLDEN_NOW.b, candidatesFullB));
     expect(env.data.markets.KR?.rows.length).toBe(7);
-    expect(env.data.markets.US?.rows.length).toBe(6);
+    expect(env.data.markets.US?.rows.length).toBe(0);
     expect(env.source.files.find((f) => f.name === 'surface_snapshot')?.status).toBe('STALE');
   });
 });

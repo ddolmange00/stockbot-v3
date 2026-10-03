@@ -13,8 +13,8 @@
 ## 네트워크 0 · 자격증명 0
 
 세 소스가 **전부 디스크 캐시**다. SEC 수집은 워커 슬롯(``desk-us-facts-bulk`` =
-``python -m us_trade.observe.providers.sec_facts_store``)이, screener 는 미장 스캔이, 일봉 원장은
-미장 스캔의 write-through 가 채운다. 캐시가 낡았으면 그 as-of 를 스냅샷에 각인해 화면이 낡음을
+``python -m us_trade.observe.providers.sec_facts_store``)이, screener 캐시와 일봉 원장은 미장 일 수집
+잡(``scripts/ops/data_jobs/us_market_daily.py`` — STR-25 S4 전에는 미장 스캔)이 채운다. 캐시가 낡았으면 그 as-of 를 스냅샷에 각인해 화면이 낡음을
 보게 한다(신선도를 오늘 날짜로 갈아끼우지 않는다).
 
 ## 등재일 = 최신 **완료** 세션 (look-ahead 차단)

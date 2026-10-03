@@ -36,13 +36,13 @@
 - 삭제(STR-25 1-D2): 구 KR 라이브 스캔 전용 어댑터 `kis_broker_provider`·`kis_credit_provider`·`kis_frgnmem_provider`·`kis_intraday_provider`·`kis_ranking`·`krx_factor_provider`·`krx_sector`·`dart_piotroski_provider`·`market_context/kospi_regime_feed` — 소비자(`app/scan/live_providers`)와 함께. 판단·수학 원본(`strategies/signals/flow_signals/*`·`market_data/factor_momentum`·`market_data/sector_rs`·`kospi_regime`)은 남는다.
 - 삭제(STR-25 S3, 구 데스크 export 와 함께): `scan_profile`(구 스캔 슬롯 정책)·`sources/kis_order_book_provider`(구 스캔 호가 enrich)·`sources/ecos_macro`·`sources/customs_trade`(구 export 의 네트워크 축 — 금리·환율 축은 `stockbot_io` `market_context` 작업이 수집).
 
-## us/ — 42 모듈
+## us/ — 41 모듈
 
 - **루트 (2)**: `us_market_clock.py`, `us_index_history.py` (`us_cost_model`·`us_tick` 은 STR-25 삭제 — Rust `stock-data` 가 정본)
-- **sources/SEC·EDGAR (12)**: `sec_edgar_client`, `sec_submissions`, `sec_company_filing`, `sec_facts_store`, `sec_8k_items`, `sec_form4`, `sec_13f`, `sec_schedule13`, `sec_nport`, `sec_ftd`, `sec_research`, `us_edgar_fts`
+- **sources/SEC·EDGAR (11)**: `sec_edgar_client`, `sec_submissions`, `sec_company_filing`, `sec_facts_store`, `sec_8k_items`, `sec_form4`, `sec_13f`, `sec_schedule13`, `sec_nport`, `sec_ftd`, `sec_research` (8-K 전문검색 색인 `us_edgar_fts` 는 소비자였던 미장 스캔과 함께 STR-25 S4 삭제)
 - **sources/시세·유니버스 (7)**: `nasdaq_universe`, `yf_bar_provider`(`fetch_yf_daily_bars_bulk`), `us_ohlcv_backfill`, `us_ohlcv_history_store`, `kis_us_quote_feed`, `kis_us_realtime`, `kis_us_symbol_master`
 - **sources/매크로·심리 (7)**: `fred_client`, `official_macro_releases`, `macro_reaction_collector`, `polymarket_macro`, `aaii_sentiment`, `vix_term_structure`, `alpha_vantage`
-- **sources/섹터·breadth·팩터 (5)**: `us_sector_provider`, `official_sector_data`, `spdr_sector_holdings`, `us_breadth_provider`, `us_factor_provider`
+- **sources/섹터·breadth·팩터 (5)**: `us_sector_provider`, `official_sector_data`, `spdr_sector_holdings`, `us_breadth_provider`, `us_market_daily`(미장 일 수집 — 상장·스크리너 캐시·OHLCV 원장·시장 폭 원장, STR-25 S4; 잔차 모멘텀 `us_factor_provider` 는 Rust `derive_grade` 포트로 대체돼 삭제)
 - **sources/기타 (2)**: `finnhub_client`, `finra_short`
 - **analysis/ (2)**·**calendar/ (2)**: 위 표 참조
 

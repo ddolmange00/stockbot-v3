@@ -487,17 +487,19 @@ _SCAN: tuple[DataAxis, ...] = (
     DataAxis(
         "scan.us_daily_bars", STAGE_SCAN,
         "stockbot.markets.us.sources.yf_bar_provider:fetch_yf_daily_bars_bulk",
-        ("stockbot.strategies.us_scan:run_us_scan",),
+        ("stockbot.markets.us.sources.us_market_daily:collect_us_market_daily",),
         FRESH_COMPLETED_SESSION, SOURCE_YFINANCE, "US",
-        Evidence(EV_CANDIDATE_FIELD, ("capture_price",)),
+        Evidence(EV_NONE),
+        "미장 표시 스캔과 후보 파일은 STR-25 S4 에서 퇴역 — 일봉은 OHLCV 원장(``us_market_daily``)으로만 "
+        "남고 후보 행 각인(capture_price)은 더 없다.",
     ),
     DataAxis(
         "scan.us_universe", STAGE_SCAN,
         "stockbot.markets.us.sources.nasdaq_universe:load_nasdaq_universe",
-        ("stockbot.strategies.us_scan:run_us_scan",),
+        ("stockbot.markets.us.sources.us_market_daily:collect_us_market_daily",),
         FRESH_DAILY_ONCE, SOURCE_YFINANCE, "US",
         Evidence(EV_NONE),
-        "유니버스 컷은 스캔 내부 소비라 후보별 각인이 없다.",
+        "유니버스는 일 수집(원장·시장 폭)의 모집단이라 후보별 각인이 없다.",
     ),
     DataAxis(
         "scan.us_screener_layer", STAGE_SCAN, None,
@@ -513,7 +515,7 @@ _SCAN: tuple[DataAxis, ...] = (
 _SCORE_SPECS: tuple[tuple[str, str | None, str, str, str, str], ...] = (
     # (axis_name, producer, freshness, source, market, note)
     # market 은 전부 ``both`` 다: 채점기(``score_playbook``)와 전략 레지스트리는 **시장 중립**이고
-    # KR 랭커(``candidate_ranker``)와 US 스캔(``us_scan``) 이 같은 스펙의 같은 축으로 채점한다
+    # KR 랭커(``candidate_ranker``)와 US 스캔(``us_scan`` — STR-25 S4 퇴역) 이 같은 스펙의 같은 축으로 채점했다
     # (실측 2026-09-15 US 후보: level_strength·money_surge·catalyst_freshness·news_velocity·
     # overhead_room 이 score_breakdown 에 실림). 어느 시장에서 그 축이 실제로 차는가는 선언이
     # 아니라 **채움률이 답할 문제**다 — 여기서 미리 KR 전용으로 접으면 US 결손이 안 보인다.

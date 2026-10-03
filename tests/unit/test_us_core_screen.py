@@ -549,19 +549,6 @@ def _imported_modules(path: Path) -> set[str]:
     return mods
 
 
-@pytest.mark.parametrize(
-    "relative",
-    [
-        "stockbot/strategies/us_scan.py",
-        "stockbot/strategies/us_scout.py",
-        "stockbot/strategies/us_candidate_writer.py",
-        "stockbot/app/us_scan_runner.py",
-    ],
-)
-def test_scan_path_never_imports_the_core_screen(relative: str):
-    """forward edge 측정 전 주입 금지(§G) — 진입·후보 경로가 이 모듈을 몰라야 한다."""
-    mods = _imported_modules(_REPO_ROOT / relative)
-    assert not any(m.startswith("stockbot.strategies.us_core_screen") for m in mods), relative
 
 
 def test_core_screen_module_is_pure_and_order_free():
