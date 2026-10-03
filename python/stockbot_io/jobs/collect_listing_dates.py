@@ -36,6 +36,7 @@ from ..providers.base import CallBudget, ProviderError
 from ..providers.kis import KisQuoteClient, QuoteCredentials
 from ..providers.kis_observe import runner_window
 from ..providers.kr import listing_dates as ld
+from ._state_job import read_env_file
 
 EXIT_OK, EXIT_USAGE, EXIT_PROVIDER, EXIT_WRITE = 0, 1, 2, 3
 KST = timezone(timedelta(hours=9))
@@ -50,6 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--provider", required=True, choices=("krx", "kis"))
     parser.add_argument("--market", default="KR", choices=("KR",))
     parser.add_argument("--out", required=True, help="symbol_listing_dates.v1 문서 경로")
+    parser.add_argument("--env-file", help="이 파일에서 provider 에 필요한 이름만 읽는다(py-module.cmd 가 넘김)")
     parser.add_argument("--bas-dd", default=None, help="krx 기준일 YYYYMMDD(기본 = 직전 평일)")
     parser.add_argument("--api-key-env", default="KRX_OPENAPI_KEY")
     parser.add_argument("--universe", default=None, help="kis: kis_sector_master.json")
@@ -91,7 +93,18 @@ def main(
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     args = build_parser().parse_args(argv)
-    env = os.environ if environ is None else environ
+    env: dict[str, str] = dict(os.environ if environ is None else environ)
+    if args.env_file:
+        names = (
+            [args.api_key_env]
+            if args.provider == "krx"
+            else ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_ENV", "KIS_QUOTE_BASE_URL"]
+        )
+        try:
+            env.update(read_env_file(Path(args.env_file), names))
+        except OSError as exc:
+            print(f"[collect_listing_dates] 자격 파일을 읽지 못했다({type(exc).__name__})", file=sys.stderr)
+            return EXIT_USAGE
     if args.max_calls < 1:
         print("[collect_listing_dates] --max-calls 는 1 이상", file=sys.stderr)
         return EXIT_USAGE
