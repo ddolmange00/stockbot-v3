@@ -758,3 +758,47 @@ def test_governance_lane_is_absent_without_a_dart_key(monkeypatch, tmp_path):
         Settings({"DATA_OBSERVE_DIR": str(tmp_path)}, "test"),
         as_of_yyyymmdd=_GOV_SCAN_DATE, scan_yyyymmdd=_GOV_SCAN_DATE,
     ) is None
+
+
+# ── 프로덕션 조립이 KIS TR 을 실제로 호출하는가(구 scan_runner 테스트에서 이관) ──
+
+
+class _StubQuoteClient:
+    """KisReadOnlyClient.query 만 흉내내는 stub(네트워크 0). tr_id 별 payload 를 돌려준다."""
+
+    def __init__(self, payloads: dict[str, object] | None = None) -> None:
+        self._payloads = payloads or {}
+        self.calls: list[tuple[str, dict]] = []
+
+    def query(self, *, tr_id: str, path: str, params: dict) -> object:
+        del path
+        self.calls.append((tr_id, dict(params)))
+        return self._payloads.get(tr_id, {})
+
+
+def test_build_supply_flow_provider_is_kis_only(tmp_path):
+    """프로덕션 빌더가 KIS 단일 provider 를 조립하고, 그 provider 가 KIS TR 을 실제로 호출한다.
+
+    RD-8.9: KRX MDC 폴백을 제거했으므로 조립 결과에 KRX 경로가 남아 있으면 안 된다.
+    """
+    from stockbot.markets.kr.sources.kis_supply_short_providers import (
+        INVESTOR_TR_ID,
+        KisSupplyFlowProvider,
+    )
+
+    client = _StubQuoteClient({
+        INVESTOR_TR_ID: {"output": [
+            {"stck_bsop_date": "20260601", "frgn_ntby_tr_pbmn": "1000",
+             "orgn_ntby_tr_pbmn": "-500"},
+        ]},
+    })
+    settings = Settings({"DATA_STATE_DIR": str(tmp_path)}, "test")
+
+    provider = lp.build_supply_flow_provider(settings, client=client)
+
+    assert isinstance(provider, KisSupplyFlowProvider)
+    rows = provider.get_investor_flows("005930", "2026-06-01")
+    assert [tr for tr, _ in client.calls] == [INVESTOR_TR_ID]   # 유일 소스 = KIS
+    assert [r.foreign_net for r in rows] == [1000.0]
+    peeked = provider.peek_investor_flows("005930", "2026-06-01")
+    assert peeked is not None and peeked[1] == "kis"            # 계보가 KIS 로 남는다

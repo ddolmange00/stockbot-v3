@@ -115,14 +115,6 @@ class TestKrScan:
             assert block[field] == getattr(params, field), field
         assert block["rvol_event_min"] == 5.0
 
-    def test_top_n_defaults_are_read_from_the_runner_sources(self, doc):
-        block = doc["kr_scan"]["top_n"]
-        # 모듈 상수가 아니라 호출 기본 인자다 — 그 사실을 계약이 스스로 밝힌다.
-        assert block["source_kind"] == "call_default_ast_extracted"
-        assert block["live_defaults"] == [60]
-        assert block["measurement_defaults"] == [30]
-        assert block["env_key"] == "SCAN_TOP_N"
-
     def test_engine_counts_are_live_len_not_a_hardcoded_number(self, doc):
         from stockbot.strategies.engine_registry import ENGINE_REGISTRY
 

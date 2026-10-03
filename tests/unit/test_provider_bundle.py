@@ -1,11 +1,7 @@
 """Tests for ScannerProviderBundle (U1) — the splat is safe and complete by construction."""
 from __future__ import annotations
 
-import inspect
-
 from stockbot.app.scan.provider_bundle import ScannerProviderBundle
-from stockbot.app.scan.scan_orchestrator import run_scan
-from stockbot.app.scan.scan_runner import run_scan_once
 
 
 def test_as_run_scan_kwargs_maps_each_field_to_its_provider_kwarg() -> None:
@@ -48,29 +44,3 @@ def test_unset_providers_resolve_to_none() -> None:
     assert all(v is None for v in kwargs.values())
 
 
-def test_bundle_kwargs_are_accepted_by_both_call_targets() -> None:
-    """The splat must never raise TypeError: every kwarg the bundle emits is a real parameter of
-    BOTH run_scan_once and run_scan. And the bundle covers both call targets' FULL provider surface
-    (nothing dropped).
-    """
-    emitted = set(ScannerProviderBundle().as_run_scan_kwargs())
-    once_params = set(inspect.signature(run_scan_once).parameters)
-    scan_params = set(inspect.signature(run_scan).parameters)
-
-    # splat-safe: no unexpected keyword (would be a TypeError at the call site)
-    assert emitted <= once_params, f"not accepted by run_scan_once: {emitted - once_params}"
-    assert emitted <= scan_params, f"not accepted by run_scan: {emitted - scan_params}"
-
-    # complete: the bundle == run_scan_once's entire *_provider surface (no provider left un-bundled)
-    once_providers = {p for p in once_params if p.endswith("_provider")}
-    assert emitted == once_providers, {
-        "missing_from_bundle": once_providers - emitted,
-        "extra_in_bundle": emitted - once_providers,
-    }
-
-    # both call targets expose the same complete provider surface
-    scan_providers = {p for p in scan_params if p.endswith("_provider")}
-    assert emitted == scan_providers, {
-        "missing_from_bundle": scan_providers - emitted,
-        "extra_in_bundle": emitted - scan_providers,
-    }

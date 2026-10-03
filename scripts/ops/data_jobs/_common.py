@@ -321,16 +321,14 @@ def enter_cwd(path: str) -> None:
     os.chdir(path)
 
 
-WORKER_PATH = REPO / "scripts" / "ops" / "stock_analysis_worker.py"
+WORKER_PATH = REPO / "scripts" / "ops" / "data_jobs" / "_worker_slots.py"
 
 
 def load_worker_slots():
-    """The analysis worker module as a library: its slot rules, without its daemon.
+    """The slot rules the jobs kept from the retired analysis worker (``_worker_slots.py``).
 
-    Some producer rules still live only in the worker (the owner-request producers, the US scan
-    slot table). A job calls those functions directly instead of copying them; importing the
-    module starts no thread and opens no lock (``main()`` does that). When the worker file is
-    retired, these functions move here — the jobs' tests fail first if that is forgotten.
+    The owner-request producers and the US scan slot table moved there verbatim when the worker
+    was deleted (STR-25 S1); loading it starts no thread and opens no lock.
     """
     import importlib.util
 

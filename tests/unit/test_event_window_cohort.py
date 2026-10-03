@@ -11,10 +11,8 @@
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -44,8 +42,6 @@ from stockbot.shared.contracts.trade_journal import (
 from stockbot.shared.quant.trade_attribution import PnlAttribution
 from stockbot.surface.dashboard.app import create_app
 
-_REPO = Path(__file__).resolve().parents[2]
-_WORKER = _REPO / "scripts/ops/stock_analysis_worker.py"
 _NOW = datetime(2026, 9, 6, 6, 0, tzinfo=UTC)
 
 
@@ -295,32 +291,5 @@ def test_api_projects_the_real_report(tmp_path) -> None:
 
 
 # ⑥ 워커 슬롯 ───────────────────────────────────────────────────────────────
-def _worker_module():
-    spec = importlib.util.spec_from_file_location("event_window_slot_test", _WORKER)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
 
 
-def test_the_worker_slot_settles_once_a_day_under_the_injected_roots(monkeypatch, tmp_path) -> None:
-    worker = _worker_module()
-    state, observe, ledger = tmp_path / "state", tmp_path / "observe", tmp_path / "ledger"
-    for path in (state, observe, ledger):
-        path.mkdir()
-    monkeypatch.setattr(worker, "worker_dirs", lambda: (state, observe, ledger))
-
-    assert worker._run_event_window_cohort_once(now=_NOW) is True
-    assert (observe / EVENT_WINDOW_COHORT_FILENAME).exists()
-    stamp = json.loads((observe / "event_window_cohort_settle.json").read_text(encoding="utf-8"))
-    assert stamp["verdict"] == VERDICT_UNDETECTABLE
-    # 같은 KST 날짜의 두 번째 호출은 다시 돌지 않는다.
-    assert worker._run_event_window_cohort_once(now=_NOW) is False
-
-
-def test_the_settle_daemon_actually_calls_the_slot() -> None:
-    """배선 유지: 생산자만 만들고 부르지 않는 drift 를 소스에서 잠근다."""
-    source = _WORKER.read_text(encoding="utf-8")
-
-    assert source.count("_run_event_window_cohort_once()") == 1
-    assert "event window cohort settle failed" in source

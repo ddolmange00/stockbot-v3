@@ -18,7 +18,6 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from stockbot.app.scan.scan_orchestration import run_measurement_scan_once
 from stockbot.app.scan.scan_orchestrator import (
     _compute_eod_marks,
     _refresh_watch_marks,
@@ -168,30 +167,6 @@ def test_run_scan_watch_marks_store_refreshes_without_curation(tmp_path: Path):
 
 
 # ── ④run_measurement_scan_once(watch_marks_store=) — 실제 배선 경로 통합 ───────────────
-
-
-def test_measurement_scan_watch_marks_store_end_to_end(tmp_path: Path):
-    store = WatchlistCurationStore(watchlist_path(tmp_path / "state"))
-    records = add_registration({}, "005930", "manual", "owner-pick", on_date=OLD_DATE)
-    store.save(records)
-
-    # WATCH_UNIVERSE(300억/10억)를 통과하는 소형주 bulk — 005930 은 워치 등록 심볼이므로
-    # bulk 에만 있으면 되고, 측정 universe 필터를 통과할 필요는 없다(EOD 마크는 bulk 원본에서 조인).
-    bars = {"005930": _bar("005930", trading_date=NEW_DATE, close=71500.0,
-                            market_cap_krw=200_000_000_000)}
-    run_measurement_scan_once(
-        _FakeProvider(bars),
-        market="KR", trading_date=NEW_DATE, now_iso=NOW_ISO,
-        output_dir=tmp_path / "measurement_candidates", reject_dir=tmp_path / "rej",
-        watch_marks_store=store,
-    )
-    payload = read_json(watch_marks_path(tmp_path))            # observe_dir = output_dir.parent
-    assert payload["marks"]["005930"] == {"close": 71500.0, "trading_date": NEW_DATE}
-
-    # Q6 불변식 재확인: 측정 진입점엔 curation(watchlist_store) 파라미터 자체가 없다.
-    import inspect
-    assert "watchlist_store" not in inspect.signature(run_measurement_scan_once).parameters
-    assert "watch_marks_store" in inspect.signature(run_measurement_scan_once).parameters
 
 
 # ── ⑤실 데이터 재현 — 원본 무접촉(복사본만 조작), 07-20 → 07-21 갱신 실증 ─────────────────

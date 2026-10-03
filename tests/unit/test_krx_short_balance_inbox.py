@@ -270,40 +270,6 @@ def test_freshness_live_stale_unsupported(tmp_path) -> None:
 # ── 소비자 배선 ─────────────────────────────────────────────────────────────────
 
 
-def test_scan_builder_wires_live_ledger_and_omits_stale(tmp_path, caplog) -> None:
-    from stockbot.app.scan.scan_orchestration import _build_short_balance_provider_or_none
-    from stockbot.shared.utils.env_loader import Settings
-
-    state = tmp_path / "state"
-    settings = Settings({"DATA_STATE_DIR": str(state)}, "test")
-
-    # 원장 부재 = 미주입 + 사유
-    with caplog.at_level("WARNING"):
-        assert (
-            _build_short_balance_provider_or_none(settings, market="KR", trading_date="2026-09-04")
-            is None
-        )
-    assert "short_interest_omitted" in caplog.text
-
-    _seed(state, [("20260826", "5.00"), ("20260902", "3.00")])
-    wired = _build_short_balance_provider_or_none(
-        settings, market="KR", trading_date="2026-09-04"
-    )
-    assert wired is not None
-    assert wired.get_short_balances("005930", "20260904")
-
-    # 같은 원장이라도 요청일이 멀어지면(수집 정체) 판단 소비를 끊는다
-    assert (
-        _build_short_balance_provider_or_none(settings, market="KR", trading_date="2026-09-08")
-        is None
-    )
-    # US 스캔은 이 축의 소비자가 아니다
-    assert (
-        _build_short_balance_provider_or_none(settings, market="US", trading_date="2026-09-04")
-        is None
-    )
-
-
 def test_enrich_fires_short_cover_tag_only_with_wired_provider(tmp_path) -> None:
     """LIVE 원장 → SHORT_COVER 발화 · provider 미주입(STALE 로 끊긴 경우) → 무발화."""
     from stockbot.strategies.signals.enrich.flow import TAG_SHORT_COVER, enrich_supply_short

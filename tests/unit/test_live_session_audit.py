@@ -16,8 +16,6 @@
 """
 from __future__ import annotations
 
-import copy
-import importlib.util
 import json
 import shutil
 import subprocess
@@ -39,7 +37,6 @@ from stockbot.learning.measurement.live_session_audit import (
 from stockbot.shared.contracts.bar_integrity import BarIntegrity, BarIntegrityVerdict
 from stockbot.shared.paths import live_session_audit_path
 
-_WORKER = Path(__file__).resolve().parents[2] / "scripts/ops/stock_analysis_worker.py"
 _HTML = (
     Path(__file__).resolve().parents[2] / "stockbot" / "surface" / "dashboard" / "templates" / "desk.html"
 ).read_text(encoding="utf-8")
@@ -646,80 +643,6 @@ def test_audit_kernel_does_not_import_us_trade() -> None:
 # --------------------------------------------------------------------------- #
 # ⑤ 워커 슬롯
 # --------------------------------------------------------------------------- #
-def _worker_module():
-    spec = importlib.util.spec_from_file_location("live_audit_slot_test", _WORKER)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
-
-
-def _wire_worker(worker, monkeypatch, roots: dict[str, Path]) -> None:
-    monkeypatch.setattr(
-        worker, "worker_dirs",
-        lambda: (roots["state"], roots["observe"], roots["ledger"].parent),
-    )
-    monkeypatch.setattr(
-        worker, "_worker_us_roots",
-        lambda: (roots["us_state"], roots["us_observe"], roots["us_state"].parent / "learning"),
-    )
-    monkeypatch.setattr(
-        worker, "worker_us_dirs",
-        lambda: (roots["us_state"], roots["observe"], roots["us_ledger"].parent),
-    )
-
-
-def test_worker_slot_writes_both_markets_and_is_idempotent(tmp_path, monkeypatch) -> None:
-    roots = _roots(tmp_path)
-    _kr_full_pass(roots)
-    worker = _worker_module()
-    _wire_worker(worker, monkeypatch, roots)
-    now = datetime(2026, 9, 7, 7, 0, tzinfo=UTC)  # 16:00 KST 월 · 03:00 ET 월
-    assert worker._run_live_session_audit_once(now=now) is True
-    kr_path = live_session_audit_path(roots["observe"], "KR", _DATE)
-    assert kr_path.is_file()
-    payload = json.loads(kr_path.read_text(encoding="utf-8"))
-    assert payload["market"] == "KR" and payload["session_date"] == _DATE
-    assert payload["summary"][STATUS_PASS] == len(payload["items"])
-    # 같은 세션 재실행은 아무것도 쓰지 않는다.
-    assert worker._run_live_session_audit_once(now=now) is False
-
-
-def test_worker_slot_leaves_no_file_when_the_audit_raises(tmp_path, monkeypatch) -> None:
-    roots = _roots(tmp_path)
-    worker = _worker_module()
-    _wire_worker(worker, monkeypatch, roots)
-    import stockbot.learning.measurement.live_session_audit as kernel
-
-    def _boom(**_kwargs):
-        raise RuntimeError("kernel down")
-
-    monkeypatch.setattr(kernel, "audit_kr_session", _boom)
-    with pytest.raises(RuntimeError):
-        worker._run_live_session_audit_once(now=datetime(2026, 9, 7, 7, 0, tzinfo=UTC))
-    assert not live_session_audit_path(roots["observe"], "KR", _DATE).exists()
-    assert not live_session_audit_path(roots["observe"], "US", "2026-09-06").exists()
-
-
-def test_worker_slot_records_a_holiday_as_non_trading(tmp_path, monkeypatch) -> None:
-    roots = _roots(tmp_path)
-    worker = _worker_module()
-    _wire_worker(worker, monkeypatch, roots)
-    # 2026-09-05 는 토요일 — KR/US 둘 다 휴장.
-    worker._run_live_session_audit_once(now=datetime(2026, 9, 5, 7, 0, tzinfo=UTC))
-    payload = json.loads(
-        live_session_audit_path(roots["observe"], "KR", "2026-09-05").read_text(encoding="utf-8")
-    )
-    assert payload["session_status"] == SESSION_NON_TRADING
-    assert payload["items"] == []
-
-
-def test_eod_daemon_calls_the_slot_in_its_own_try() -> None:
-    source = _WORKER.read_text(encoding="utf-8")
-    loop = source[source.index("def _eod_batches_loop("):]
-    loop = loop[: loop.index("\ndef ", 1)]
-    assert "_run_live_session_audit_once()" in loop
-    assert loop.count("try:") >= 2
 
 
 # --------------------------------------------------------------------------- #
@@ -737,18 +660,6 @@ def _client(tmp_path, roots):
             observe_dir=roots["observe"],
         )
     )
-
-
-def test_route_serves_recent_sessions_newest_first(tmp_path, monkeypatch) -> None:
-    roots = _roots(tmp_path)
-    _kr_full_pass(roots)
-    worker = _worker_module()
-    _wire_worker(worker, monkeypatch, roots)
-    worker._run_live_session_audit_once(now=datetime(2026, 9, 7, 7, 0, tzinfo=UTC))
-    body = _client(tmp_path, roots).get("/api/live_session_audit?market=KR").json()
-    assert body["market"] == "KR"
-    assert body["sessions"][0]["session_date"] == _DATE
-    assert body["blank_reason"] is None
 
 
 def test_route_is_honest_about_missing_and_corrupt_records(tmp_path) -> None:
@@ -815,47 +726,6 @@ def _render(tmp_path: Path, payload: Any, *, market: str = "KR") -> str:
     proc = subprocess.run([node, str(source)], capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, f"카드 런타임 실패:\n{proc.stderr}"
     return proc.stdout
-
-
-def _card_payload(tmp_path, monkeypatch) -> dict:
-    roots = _roots(tmp_path / "roots")
-    _kr_full_pass(roots)
-    worker = _worker_module()
-    _wire_worker(worker, monkeypatch, roots)
-    worker._run_live_session_audit_once(now=datetime(2026, 9, 7, 7, 0, tzinfo=UTC))
-    report = json.loads(
-        live_session_audit_path(roots["observe"], "KR", _DATE).read_text(encoding="utf-8")
-    )
-    return {"market": "KR", "sessions": [report], "blank_reason": None}
-
-
-def test_card_renders_the_real_producer_payload(tmp_path, monkeypatch) -> None:
-    payload = _card_payload(tmp_path, monkeypatch)
-    html = _render(tmp_path, payload)
-    assert "실가동 세션 감사" in html
-    assert _DATE in html
-    assert "정상" in html
-    # 항목 제목·수치·사유가 전부 화면 문자열까지 도달한다.
-    first = payload["sessions"][0]["items"][0]
-    assert first["title"] in html
-    assert first["value"] in html
-    assert first["threshold"] in html
-
-
-def test_card_reads_items_and_status_not_some_other_key(tmp_path, monkeypatch) -> None:
-    """뮤테이션 2건: 카드가 ``items``·``status`` 를 정말 읽는다(다른 키에서 줍지 않는다)."""
-    payload = _card_payload(tmp_path, monkeypatch)
-    first_title = payload["sessions"][0]["items"][0]["title"]
-
-    renamed_items = copy.deepcopy(payload)
-    renamed_items["sessions"][0]["rows"] = renamed_items["sessions"][0].pop("items")
-    assert first_title not in _render(tmp_path, renamed_items)
-
-    renamed_status = copy.deepcopy(payload)
-    for item in renamed_status["sessions"][0]["items"]:
-        item["verdict"] = item.pop("status")
-    html = _render(tmp_path, renamed_status)
-    assert "미상" in html and ">정상<" not in html
 
 
 def test_card_says_why_when_there_is_nothing_and_when_it_is_broken(tmp_path) -> None:

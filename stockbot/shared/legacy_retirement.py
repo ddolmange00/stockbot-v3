@@ -52,6 +52,8 @@ RETIRED_MODULES = frozenset({
     "stockbot.app.us_shadow_runner",
     "stockbot.app.runtime.shadow_approval",
     "stockbot.app.us_shadow_approval",
+    "stockbot.app.scan.scan_runner",
+    "stockbot.app.scan.scan_orchestration",
     "stockbot.execution.brokers.broker_order_client",
     "stockbot.execution.brokers.broker_order_view",
     "stockbot.execution.brokers.kis_holding_view",

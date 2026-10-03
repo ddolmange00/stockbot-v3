@@ -362,25 +362,3 @@ def test_new_tags_grant_no_playbook():
 
 # ── 조립 경계(공매도 거래량 축 배선) ─────────────────────────────────────────────
 
-def test_scan_orchestration_attaches_the_short_sale_axis_without_reviving_the_balance_seam(
-    tmp_path,
-):
-    from stockbot.app.scan import scan_orchestration
-    from stockbot.markets.kr.sources.kis_supply_short_providers import (
-        KisShortSaleVolumeProvider,
-        KisSupplyFlowProvider,
-    )
-    from stockbot.shared.utils.env_loader import Settings
-
-    class _StubQuote:
-        def query(self, *, tr_id, path, params):
-            return {}
-
-    supply = scan_orchestration._build_supply_flow_provider_or_none(
-        Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"), client=_StubQuote()
-    )
-    assert isinstance(supply, KisSupplyFlowProvider)
-    assert isinstance(supply._short_sale, KisShortSaleVolumeProvider)
-    # 공매도 **잔고** seam 은 여전히 부재 — 거래량이 잔고 자리를 차지하지 않는다.
-    assert not hasattr(supply, "get_short_balances")
-    assert not hasattr(supply._short_sale, "get_short_balances")

@@ -568,18 +568,4 @@ class TestConsumerWiringBoundary:
         assert "event_index: Mapping[str, Any] | None = None" in source
         assert "refresh_us_8k_event_index(" not in source   # 수집 호출은 워커 슬롯 소관
 
-    def test_scan_runner_injects_the_durable_index_without_collecting(self) -> None:
-        """러너는 색인을 **디스크에서 읽어 주입만** 한다(스캔 패스의 신규 8-K 콜 0).
 
-        구성 확인은 소스 수준이다 — ``main()`` 은 env·락·유니버스가 필요해 이 단위에서 못 돈다.
-        실행 경로의 값 계약은 ``TestSec8kEventAxis``(스캔) + ``test_free_source_worker_slots``
-        (수집 슬롯) 가 각각 실 파일로 잠근다.
-        """
-        source = Path("stockbot/app/us_scan_runner.py").read_text(encoding="utf-8")
-        assert "event_index=load_us_8k_event_index(state_root)" in source
-        assert "refresh_us_8k_event_index" not in source
-
-    def test_worker_slot_owns_the_collection(self) -> None:
-        source = Path("scripts/ops/stock_analysis_worker.py").read_text(encoding="utf-8")
-        assert "refresh_us_8k_event_index(" in source
-        assert "def _run_us_8k_event_index_once(" in source

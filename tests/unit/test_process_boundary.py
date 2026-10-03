@@ -51,12 +51,32 @@ _TRADE_CORE_ROOT = _REPO_ROOT / "stockbot"
 _DISCORD_SURFACE_ROOT = _REPO_ROOT / "stockbot" / "surface" / "discord"
 _DASHBOARD_ROOT = _REPO_ROOT / "stockbot" / "surface" / "dashboard"
 _TELEGRAM_SINK_ROOT = _REPO_ROOT / "stockbot" / "surface" / "telegram"
-# 2026-08-01: curses Desk(stockbot/surface/desk/) 은퇴 — Desk 표면 = 웹(dashboard/). 구 desk 전용 가드는
-# 스캔 대상이 사라져 vacuous 해지므로 아래에서 dashboard 기준으로 재조준했다(삭제 아님).
-_WEB_DESK_LAUNCHER = _REPO_ROOT / "scripts" / "ops" / "stock_desk.py"
-# W9(2026-09-05): 러너를 되살릴 수 있는 세 번째 경로 = 분석 워커의 워치독 슬롯. 데스크 런처·
-# 대시보드 토글과 같은 불변식으로 잠근다(기동 위임 1곳·종료 능력 0·운영자 상태 읽기 전용).
-_ANALYSIS_WORKER = _REPO_ROOT / "scripts" / "ops" / "stock_analysis_worker.py"
+# STR-25 S1: Python process entry points and order paths replaced by the Rust services (stockctl
+# children) are deleted. A file that comes back here is a second trading/launch authority, so it fails
+# test_retired_python_entry_points_stay_deleted (Rust supervisor markers catch a running one).
+_RETIRED_PATHS = (
+    "stockbot/app/runner.py",
+    "stockbot/app/runtime/order_loop.py",
+    "stockbot/app/runtime/observe_loop.py",
+    "stockbot/app/runtime/main.py",
+    "stockbot/app/runtime/live_boot.py",
+    "stockbot/app/runtime/supervisor.py",
+    "stockbot/app/runtime/runtime_watchdog.py",
+    "stockbot/app/runtime/shadow_approval.py",
+    "stockbot/app/us_shadow_runner.py",
+    "stockbot/app/us_order_runner.py",
+    "stockbot/app/us_shadow_approval.py",
+    "stockbot/app/scan/scan_runner.py",
+    "stockbot/app/scan/scan_orchestration.py",
+    "stockbot/execution/brokers/kis_order_client.py",
+    "stockbot/execution/us_kis_order_client.py",
+    "stockbot/execution/order_state_machine.py",
+    "stockbot/execution/us_shadow_book.py",
+    "scripts/restart_bot.py",
+    "scripts/restart_bot.sh",
+    "scripts/ops/stock_desk.py",
+    "scripts/ops/stock_analysis_worker.py",
+)
 
 # order-path package prefixes the keyless surface must never import (execution + risk, incl.
 # ``stockbot.risk.kill_switch``). A surface import of any of these would breach the no-order-capability floor.
@@ -233,161 +253,6 @@ def test_toss_sync_script_is_a_separate_process_without_runtime_or_surface_impor
     assert not hits, f"isolated Toss sync script imported forbidden capability: {hits}"
 
 
-def _docstrings(tree: ast.AST) -> set[int]:
-    """모듈/클래스/함수 도크스트링 노드 id 집합 — 문자열 스캔에서 제외(설명은 능력이 아니다)."""
-    ids: set[int] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        first = node.body[0] if node.body else None
-        if (
-            isinstance(first, ast.Expr)
-            and isinstance(first.value, ast.Constant)
-            and isinstance(first.value.value, str)
-        ):
-            ids.add(id(first.value))
-    return ids
-
-
-def _spawn_calls(tree: ast.AST) -> list[list[ast.expr]]:
-    """Spawn argv list elements from ``subprocess.{Popen,run,call}`` or ``spawn_detached``.
-
-    Query-only fixed binaries (``/bin/ps`` · ``/usr/bin/pgrep``) are excluded — they cannot
-    start code, so runner tokens in their argv are not spawn capability.
-    ``spawn_detached`` is the cross-platform SSOT used by stock_desk / dashboard on Windows.
-    """
-    query_only = {"/bin/ps", "/usr/bin/pgrep"}
-    spawns: list[list[ast.expr]] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not node.args:
-            continue
-        argv = node.args[0]
-        if not isinstance(argv, ast.List):
-            continue
-        is_subprocess = (
-            isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "subprocess"
-            and node.func.attr in {"Popen", "run", "call"}
-        )
-        is_detached = isinstance(node.func, ast.Name) and node.func.id == "spawn_detached"
-        if not (is_subprocess or is_detached):
-            continue
-        head = argv.elts[0] if argv.elts else None
-        if isinstance(head, ast.Constant) and head.value in query_only:
-            continue
-        spawns.append(list(argv.elts))
-    return spawns
-
-
-def test_web_desk_launcher_starts_the_runner_only_via_the_official_launcher():
-    """canonical Desk 실행 = ``scripts/ops/stock_desk.py``(네이티브 셸이 호출).
-
-    **계약 개정(대표님 2026-08-03)**: 앱 기동(``--ensure``)은 이제 러너를 띄우지 않는다(기본값 =
-    미기동 — 그 배선은 ``tests/unit/test_stock_desk_launcher.py`` 가 고정한다). 구 자동 기동은
-    ``--with-runner`` opt-in 으로만 남았고, **그 경로가 안전한 형태인지**를 여기서 기계 검증한다.
-
-      ① 러너 기동은 공식 런처(``scripts/restart_bot.py``) 위임 **딱 1곳**. 러너 모듈을 직접 spawn
-         하지 않는다 — PID 원장·중복 spawn 거부·즉사 감지가 그 런처에 있어야 이중 기동이 막힌다.
-      ② 신규 진입 기본값 = **잠금**(``_PAUSE_DEFAULT_ACTIVE is True``). opt-in 으로 봇을 켜도
-         자동매매는 운영자가 화면에서 켤 때까지 꺼져 있다.
-      ③ 주문 개방 env·비상정지 스위치·launchd 문자열 무접촉(도크스트링 설명은 제외 — 능력이 아님).
-      ④ 러너 **종료** 능력 없음: 시그널·셸 없음(앱 종료 ≠ 봇 종료 — 정지는 데스크 토글 소관이다).
-      ⑤ read-only 표면 기동은 그대로 유지(``dashboard.app`` drift 감지).
-    """
-    forbidden_imports = (
-        "stockbot.execution", "stockbot.risk", "stockbot.app.runner", "stockbot.app.runtime",
-        "stockbot.app.scan.scan_runner", "stockbot.app.scan.scan_orchestration", "stockbot.integrations.toss",
-    )
-    hits = [
-        module for module in _imported_modules(_WEB_DESK_LAUNCHER, runtime_only=True)
-        if any(module == prefix or module.startswith(prefix + ".") for prefix in forbidden_imports)
-    ]
-    assert not hits, f"web desk launcher imported forbidden capability: {hits}"
-
-    source = _WEB_DESK_LAUNCHER.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    doc_ids = _docstrings(tree)
-    code_literals = [
-        node.value for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids
-    ]
-    module_constants = {
-        target.id: node.value.value
-        for node in tree.body
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
-        for target in node.targets
-        if isinstance(target, ast.Name) and isinstance(node.value.value, str)
-    }
-
-    # ① 러너 기동 = 공식 런처 위임 1곳뿐. 각 spawn argv 를 상수까지 해석해 러너 직접 기동을 배제.
-    def _argv_texts(elements: list[ast.expr]) -> list[str]:
-        texts: list[str] = []
-        for element in elements:
-            if isinstance(element, ast.Constant) and isinstance(element.value, str):
-                texts.append(element.value)
-            elif isinstance(element, ast.Name) and element.id in module_constants:
-                texts.append(module_constants[element.id])
-        return texts
-
-    spawns = [_argv_texts(argv) for argv in _spawn_calls(tree)]
-    assert spawns, "guard drift: no subprocess spawn found in the web desk launcher"
-    direct_runner = [
-        argv for argv in spawns
-        if any("stockbot.app." in text or "scan_runner" in text or "launchctl" in text
-               for text in argv)
-    ]
-    assert not direct_runner, (
-        f"runner must start via scripts/restart_bot.py only, never spawned directly: {direct_runner}"
-    )
-    delegations = [argv for argv in spawns if any("restart_bot" in text for text in argv)]
-    assert len(delegations) == 1, (
-        f"runner startup must have exactly one delegation site: {delegations}"
-    )
-
-    # ② 신규 진입 기본값 = 잠금(True). 이 상수가 False 로 뒤집히면 앱 실행이 곧 자동매매 ON 이 된다.
-    pause_default = [
-        node.value.value
-        for node in tree.body
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
-        for target in node.targets
-        if isinstance(target, ast.Name) and target.id == "_PAUSE_DEFAULT_ACTIVE"
-    ]
-    assert pause_default == [True], (
-        f"app-start default must lock new entries (_PAUSE_DEFAULT_ACTIVE): {pause_default}"
-    )
-
-    # ③ 주문 개방·비상정지·launchd 무접촉(코드 문자열 기준 — 도크스트링 설명은 제외).
-    forbidden_tokens = (
-        "ENABLE_TRADING", "CONFIRM_LIVE_TRADING", "KIS_APP", "KIS_ACCOUNT",
-        "kill_switch", "launchctl", "launchd",
-    )
-    touched = [text for text in code_literals if any(tok in text for tok in forbidden_tokens)]
-    assert not touched, f"web desk launcher must not touch order/kill/launchd surfaces: {touched}"
-
-    # ④ 러너 종료 능력 없음 — 시그널·셸·런처 정지 명령 금지(앱 종료 ≠ 봇 종료).
-    assert "signal" not in _imported_modules(_WEB_DESK_LAUNCHER), "launcher must not import signal"
-    kill_calls = [
-        f"{node.func.value.id}.{node.func.attr}"
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and isinstance(node.func.value, ast.Name)
-        and node.func.attr in {"kill", "killpg", "terminate", "send_signal", "system"}
-    ]
-    assert not kill_calls, f"web desk launcher must not stop processes: {kill_calls}"
-    # ④ 의 대상은 **런처(restart_bot)에 보내는 argv** 다 — 데스크 자체 CLI 의 ``--stop``(대시보드·워커·
-    # 폴러만 내리고 러너 무접촉, 2026-09-05)은 러너 종료 명령이 아니다. 스폰 argv 안의 정지 어휘만 잡는다.
-    stop_words = [
-        text for argv in spawns for text in argv if text in {"--stop", "stop", "sweep", "--force"}
-    ]
-    assert not stop_words, f"web desk launcher must not command the launcher to stop: {stop_words}"
-
-    # ⑤ read-only 표면 기동 유지.
-    assert any("stockbot.surface.dashboard.app" in text for text in code_literals), (
-        "guard drift: the web desk launcher no longer starts stockbot.surface.dashboard.app"
-    )
-
-
 def _module_string_constants(tree: ast.Module) -> dict[str, str]:
     """모듈 최상단의 ``NAME = "문자열"`` 상수 맵(argv 원소를 상수로 뽑아둔 코드를 해석하기 위함)."""
     return {
@@ -467,137 +332,6 @@ def test_dashboard_controls_the_runner_only_through_the_official_launcher():
     assert sorted(map(tuple, delegations)) == sorted(map(tuple, allowed_launcher_argvs)), (
         f"both launcher argvs (start · stop trade_runner) must stay wired: {delegations}"
     )
-
-
-def test_analysis_worker_watchdog_starts_the_runner_only_via_the_official_launcher():
-    """W9 러너 워치독 슬롯(``scripts/ops/stock_analysis_worker.py``)의 프로세스 조작 형태.
-
-    2026-09-05 신설. 워커는 이제 **죽은 러너를 되살릴 수 있다**(가동 요구 창 안에서만). 그 능력이
-    안전하려면 데스크 런처·대시보드 토글과 **같은 형태**여야 한다 — 이 파일은 그 세 번째 기동
-    경로를 같은 불변식으로 잠근다(구 두 가드 = ``test_web_desk_launcher_starts_the_runner_only_via_
-    the_official_launcher`` · ``test_dashboard_controls_the_runner_only_through_the_official_launcher``).
-
-      ① **러너 직접 spawn 금지**: 어떤 argv 리터럴도 ``trade.infra.runner`` 를 실행하지 않는다.
-         (워커는 ``trade.infra.scan_runner``·``us_trade.infra.us_scan_runner`` 같은 read-only 산출
-         프로세스를 정상적으로 띄우므로 이 스캔은 vacuous 하지 않다 — 러너 모듈만 금지다.)
-      ② **위임 1곳**: 워커는 런처 argv 를 직접 조립하지도 않는다. 기동은 데스크 런처의
-         ``delegate_runner_start`` 호출 하나뿐이고, PID 원장·중복 spawn 거부·즉사 감지는 그 아래
-         공식 런처가 소유한다.
-      ③ **종료 능력 0**: ``signal`` 미import · kill/terminate/send_signal/system 호출 0 · argv 정지
-         어휘(stop/sweep/--force/taskkill) 0. 워커는 러너를 죽일 수단이 아예 없다(hung 러너는
-         경보만 낸다).
-      ④ **운영자 상태 무쓰기**: kill/진입 스위치는 **읽기 전용**(fail-safe 리더 2개만 import ·
-         그 파일 핸들로 write/unlink 0 · 진입 기본값 생성기 ``ensure_entry_pause_default`` 미호출).
-         운영자가 끈 봇을 워치독이 켜지 않으려면 그 판단 근거 파일을 워치독이 만들면 안 된다.
-      ⑤ **주문 개방·OS 스케줄러 무접촉**: ENABLE_TRADING 계열·launchctl/launchd·schtasks·crontab
-         문자열 0(도크스트링 설명 제외 — 능력이 아니다).
-      ⑥ **배선 유지**: ``main()`` 이 워치독 슬롯을 실제로 띄운다(생산자만 만들고 안 부르는 drift 차단).
-    """
-    source = _ANALYSIS_WORKER.read_text(encoding="utf-8")
-    tree = ast.parse(source, filename=str(_ANALYSIS_WORKER))
-    doc_ids = _docstrings(tree)
-    code_literals = [
-        node.value for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in doc_ids
-    ]
-    argv_literals = _string_list_literals(tree)
-
-    # ① 러너 모듈 직접 spawn 금지(스캔 러너는 허용 — 정확 일치로 구분).
-    direct_runner = [
-        argv for argv in argv_literals
-        if any(text == "stockbot.app.runner" or "launchctl" in text for text in argv)
-    ]
-    assert not direct_runner, (
-        f"worker must never spawn the runner directly — delegate to the launcher: {direct_runner}"
-    )
-    assert any("stockbot.app.scan.scan_runner" in text for argv in argv_literals for text in argv), (
-        "guard drift: 워커가 자식 프로세스를 하나도 안 띄운다면 이 argv 스캔은 vacuous 하다"
-    )
-
-    # ② 런처 argv 조립 금지 + 위임 호출 1곳.
-    launcher_argv = [argv for argv in argv_literals if any("restart_bot" in text for text in argv)]
-    assert not launcher_argv, (
-        f"worker must not build launcher argv — call stock_desk.delegate_runner_start: {launcher_argv}"
-    )
-    delegations = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and (
-            (isinstance(node.func, ast.Attribute) and node.func.attr == "delegate_runner_start")
-            or (isinstance(node.func, ast.Name) and node.func.id == "delegate_runner_start")
-        )
-    ]
-    assert len(delegations) == 1, (
-        f"runner startup must have exactly one delegation site in the worker: {len(delegations)}"
-    )
-
-    # ③ 종료 능력 0.
-    assert "signal" not in _imported_modules(_ANALYSIS_WORKER), "worker must not import signal"
-    kill_calls = [
-        (node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id)
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute | ast.Name)
-        and (node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id)
-        in {"kill", "killpg", "terminate", "send_signal", "system", "terminate_pid",
-            "stop_one", "stop_all", "sweep_orphans"}
-    ]
-    assert not kill_calls, f"worker must not stop processes: {kill_calls}"
-    stop_words = [
-        text for argv in argv_literals for text in argv
-        if text in {"--stop", "stop", "sweep", "--force", "taskkill", "--kill"}
-    ]
-    assert not stop_words, f"worker must not command a stop: {stop_words}"
-
-    # ④ 운영자 상태(kill·진입 스위치)는 읽기 전용.
-    kill_imports = sorted(
-        alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module == "stockbot.risk.kill_switch"
-        for alias in node.names
-    )
-    assert kill_imports and set(kill_imports) <= {"read_active", "read_pause_active"}, (
-        f"worker may only import the fail-safe READERS of kill/entry-pause: {kill_imports}"
-    )
-    operator_state_writes = [
-        f"{getattr(node.func, 'attr', getattr(node.func, 'id', '?'))}({node.args[0].id})"
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Name)
-        and node.args[0].id in {"kill_file", "pause_file"}
-        and getattr(node.func, "attr", getattr(node.func, "id", ""))
-        in {"write_json", "write_text", "write_bytes", "append_jsonl", "unlink", "link", "open"}
-    ]
-    assert not operator_state_writes, (
-        f"worker must never write the operator's kill / entry-pause files: {operator_state_writes}"
-    )
-    pause_default_writes = [
-        node for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and getattr(node.func, "attr", getattr(node.func, "id", "")) == "ensure_entry_pause_default"
-    ]
-    assert not pause_default_writes, (
-        "worker must not create the entry-pause default — operator intent is read, never authored"
-    )
-
-    # ⑤ 주문 개방 env·OS 스케줄러 무접촉.
-    forbidden_tokens = (
-        "ENABLE_TRADING", "CONFIRM_LIVE_TRADING", "KIS_APP", "KIS_ACCOUNT",
-        "launchctl", "launchd", "schtasks", "crontab", "Register-ScheduledTask",
-    )
-    touched = [text for text in code_literals if any(tok in text for tok in forbidden_tokens)]
-    assert not touched, f"worker must not touch order/OS-scheduler surfaces: {touched}"
-
-    # ⑥ 배선 유지 — main() 이 슬롯을 실제로 띄운다.
-    main_fn = next(
-        (node for node in tree.body
-         if isinstance(node, ast.FunctionDef) and node.name == "main"), None,
-    )
-    assert main_fn is not None, "guard drift: worker main() not found"
-    assert any(
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        and node.func.id == "_start_runner_watchdog"
-        for node in ast.walk(main_fn)
-    ), "guard drift: worker main() no longer starts the runner watchdog slot"
 
 
 def test_trade_core_imports_no_operator_surface_except_the_telegram_sink():
@@ -724,10 +458,27 @@ def test_boundary_scans_are_not_vacuous():
     assert _TELEGRAM_SINK_ROOT.is_dir() and any(_TELEGRAM_SINK_ROOT.rglob("*.py")), (
         "no stockbot/surface/telegram/*.py found"
     )
-    assert _WEB_DESK_LAUNCHER.is_file(), "no scripts/ops/stock_desk.py (web desk launcher) found"
     assert not (_REPO_ROOT / "stockbot" / "surface" / "desk").exists(), (
         "curses Desk was retired 2026-08-01 — a returning stockbot/surface/desk/ needs its own guards"
     )
+
+
+def test_retired_python_entry_points_stay_deleted():
+    """STR-25 S1: deleted entry points/order paths do not come back, and the import fence still names them.
+
+    Every retired ``stockbot`` module in the inventory must also be in ``RETIRED_MODULES`` so that a
+    revived file is refused at import after the Rust cutover (the file check alone would only fail CI).
+    """
+    from stockbot.shared.legacy_retirement import RETIRED_MODULES
+
+    revived = [rel for rel in _RETIRED_PATHS if (_REPO_ROOT / rel).exists()]
+    assert not revived, f"retired Python entry points/order paths are back: {revived}"
+    unfenced = [
+        rel for rel in _RETIRED_PATHS
+        if rel.startswith("stockbot/")
+        and rel.removesuffix(".py").replace("/", ".") not in RETIRED_MODULES
+    ]
+    assert not unfenced, f"retired modules missing from RETIRED_MODULES: {unfenced}"
 
 
 # ── 전이 import 가드(SA-S3-8) ──────────────────────────────────────────────────────────

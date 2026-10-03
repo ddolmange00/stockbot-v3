@@ -126,12 +126,6 @@ main(["--env-file", "must-not-be-read.env"])
 ''', tmp_path)
     assert "Python trading authority retired" in result.stderr
     assert "env file not found" not in result.stderr
-    result = run(f'''
-import runpy
-launcher = runpy.run_path({str(ROOT / 'scripts/restart_bot.py')!r})
-launcher["start_one"]("trade_runner")
-''', tmp_path)
-    assert "Python trading authority retired" in result.stderr
 
 
 # --------------------------------------------------------------- authority-root SSOT (S1-2)
@@ -232,7 +226,6 @@ NON_AUTHORITY_WRITERS = {
     "stockbot.app.runtime.run_mode": "파티션 sentinel(모드 방화벽 — 매매 결정 아님)",
     "stockbot.app.runtime.runtime_manifest": "레거시 러너 매니페스트 — Rust 컷오버가 읽는 증거원",
     "stockbot.app.scan.candidate_writer": "candidate.v1 관측 산출(매수 신호 아님 — security.md 계약)",
-    "stockbot.app.scan.scan_orchestration": "스캔 1회 산출 영속(관측·측정 축)",
     "stockbot.app.scan.scan_orchestrator": "스캔 펀넬 배선(관측 산출)",
 }
 _WRITE_NAMES = frozenset({"write_json", "KisOrderClient", "UsKisOrderClient", "PaperBroker"})

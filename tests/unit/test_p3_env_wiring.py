@@ -13,17 +13,13 @@ import math
 
 import pytest
 
-from stockbot.app.scan.scan_runner import _load_universe_params
 from stockbot.entry.activation.conditions import ActivationParams
 from stockbot.markets.kr.sources.krx_universe import (
-    KR_MEASUREMENT_MIN_MARKET_CAP_KRW,
-    KR_MEASUREMENT_MIN_TURNOVER_KRW,
     UniverseParams,
 )
 from stockbot.position.models import ManageParams
 from stockbot.risk.risk_engine import RiskEngine, RiskParams
 from stockbot.shared.quant.risk_sizer import SizingParams
-from stockbot.shared.utils.env_loader import Settings
 
 
 # --------------------------------------------------------------------------- #
@@ -91,34 +87,6 @@ def test_universe_params_rejects_invalid(kwargs):
 # --------------------------------------------------------------------------- #
 # ③ load 헬퍼 라운드트립 + 기본값
 # --------------------------------------------------------------------------- #
-
-
-def test_load_universe_params_roundtrip():
-    s = Settings({
-        "KR_MIN_MARKET_CAP_KRW": "50000000000",   # 500억
-        "KR_MIN_TURNOVER_KRW": "2000000000",      # 20억
-    }, "test")
-    p = _load_universe_params(s)
-    assert p.min_market_cap == 50_000_000_000.0
-    assert p.min_turnover == 2_000_000_000.0
-    # 가격필터 폐지(owner 2026-07-14): UniverseParams 에 price 필드 없음.
-    assert not hasattr(p, "max_price")
-
-
-def test_load_universe_params_empty_is_defaults(tmp_path):
-    # 유동성 하한 재교정(2026-09-06) 이후 거래대금 하한의 **기본값**은 재교정 원장의 적용값이다.
-    # 원장이 없는 상태(=첫 스캔 전)에서는 고정 상수로 정직 폴백해야 한다 — state 루트를 tmp 로
-    # 격리해야 이 단정이 실 저장소 원장 유무에 흔들리지 않는다(원장이 생기면 값이 바뀌는 것이 정상).
-    p = _load_universe_params(Settings({"DATA_STATE_DIR": str(tmp_path)}, "test"))
-    assert p.min_market_cap == UniverseParams().min_market_cap
-    assert p.min_turnover == UniverseParams().min_turnover
-
-
-def test_watch_universe_references_named_measurement_constants():
-    # P3-4 단일소스: WATCH_UNIVERSE의 측정 하한은 인라인 매직이 아니라 명명 상수.
-    from stockbot.app.scan.scan_runner import WATCH_UNIVERSE
-    assert WATCH_UNIVERSE.min_market_cap == KR_MEASUREMENT_MIN_MARKET_CAP_KRW
-    assert WATCH_UNIVERSE.min_turnover == KR_MEASUREMENT_MIN_TURNOVER_KRW
 
 
 # --------------------------------------------------------------------------- #

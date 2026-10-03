@@ -102,40 +102,6 @@ def _call_name(node: ast.AST) -> str | None:
     return None
 
 
-def _int_defaults(tree: ast.Module, *, settings_key: str) -> list[int]:
-    """``settings.get_int("<key>", N)`` 의 기본값 N 전부(모듈 상수가 아닌 호출 기본 인자)."""
-    found: list[int] = []
-    for node in ast.walk(tree):
-        if _call_name(node) != "get_int" or len(getattr(node, "args", ())) < 2:
-            continue
-        if _const(node.args[0]) != settings_key:
-            continue
-        value = _const(node.args[1])
-        if isinstance(value, int) and not isinstance(value, bool):
-            found.append(value)
-    return found
-
-
-def _measurement_top_n(tree: ast.Module) -> list[int]:
-    """측정 스캔 top_n 기본값 — ``execute_measurement_scan(top_n=N)`` · ``top_n = ... else N``."""
-    found: list[int] = []
-    for node in ast.walk(tree):
-        if _call_name(node) == "execute_measurement_scan":
-            for kw in node.keywords:
-                if kw.arg == "top_n" and isinstance(_const(kw.value), int):
-                    found.append(_const(kw.value))
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id == "top_n"
-            and isinstance(node.value, ast.IfExp)
-            and isinstance(_const(node.value.orelse), int)
-        ):
-            found.append(_const(node.value.orelse))
-    return found
-
-
 def _axis_factory_weight(tree: ast.Module, name: str) -> float | None:
     """``_trend_axis`` 처럼 축 하나를 통째로 만드는 함수의 가중(내부 ``_axis`` 호출이 단일 값일 때)."""
     weights = {
@@ -371,7 +337,6 @@ def _kr_playbooks() -> dict[str, Any]:
 
 
 def _kr_scan() -> dict[str, Any]:
-    from stockbot.app.scan import scan_runner as scan_runner_mod
     from stockbot.markets.kr.sources import krx_universe as universe
     from stockbot.shared.contracts.candidate_schema import (
         ACTIVATION_CONDITIONS,
@@ -386,9 +351,6 @@ def _kr_scan() -> dict[str, Any]:
     from stockbot.strategies.labels import EntryStrategyLabel
     from stockbot.strategies.ranking.screeners import SCREENER_TAGS
     from stockbot.strategies.signals.route import cheap_scout_runner as scout
-
-    live_defaults = sorted(set(_int_defaults(_tree(scan_runner_mod), settings_key="SCAN_TOP_N")))
-    measurement_defaults = sorted(set(_measurement_top_n(_tree(scan_runner_mod))))
 
     # 적용 유동성 하한(재교정 원장 판독 — 계산·쓰기 0). 원장이 없으면 고정 하한을 사유와 함께
     # 낸다(빈 값 금지). ⚠️ 계층 기본 state 루트를 읽는다: 러너가 ``DATA_STATE_DIR`` 로 루트를
@@ -452,14 +414,6 @@ def _kr_scan() -> dict[str, Any]:
             "stockbot.strategies.classify.candidate_type_classifier:ClassifierParams",
             ClassifierParams(),
         ),
-        "top_n": {
-            "source": "stockbot.app.scan.scan_runner",
-            "source_kind": "call_default_ast_extracted",
-            "note": "모듈 상수가 아니라 호출 기본 인자다 — env SCAN_TOP_N 이 오버라이드한다.",
-            "live_defaults": live_defaults,
-            "measurement_defaults": measurement_defaults,
-            "env_key": "SCAN_TOP_N",
-        },
         "engines": {
             "source": "stockbot.strategies.engine_registry:ENGINE_REGISTRY",
             "total": len(ENGINE_REGISTRY),

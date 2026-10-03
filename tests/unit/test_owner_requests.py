@@ -42,7 +42,8 @@ from stockbot.surface.owner_requests import (
 )
 
 _REPO = Path(__file__).resolve().parents[2]
-_WORKER = _REPO / "scripts/ops/stock_analysis_worker.py"
+_WORKER = _REPO / "scripts/ops/data_jobs/_worker_slots.py"
+_JOB = _REPO / "scripts/ops/data_jobs/owner_requests.py"
 _HTML = (_REPO / "stockbot/surface/dashboard/templates/desk.html").read_text(encoding="utf-8")
 #: 2026-09-04 12:00 UTC = 9/4(금) 21:00 KST.
 _NOW = datetime(2026, 9, 4, 12, 0, tzinfo=UTC)
@@ -563,10 +564,10 @@ def test_a_rejected_send_leaves_the_request_unnotified_for_the_next_pass(
 
 
 def test_the_slot_has_no_send_capability_unless_main_assembled_one() -> None:
-    """부팅하지 않은 프로세스(테스트 포함)는 알림 능력이 없다 — 조립은 main() 소유."""
+    """부팅하지 않은 프로세스(테스트 포함)는 알림 능력이 없다 — 조립은 owner_requests 잡 main() 소유."""
     worker = _worker_module()
     source = _WORKER.read_text(encoding="utf-8")
 
     assert worker._owner_request_notifier is None
     assert "notify=_owner_request_notifier," in source
-    assert "_owner_request_notifier = build_owner_request_notifier()" in source
+    assert "worker.build_owner_request_notifier()" in _JOB.read_text(encoding="utf-8")
