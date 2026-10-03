@@ -373,6 +373,11 @@ impl BenchmarkGate {
         self.benchmarks.values().any(|id| id == instrument)
     }
 
+    /// The benchmark instrument named for `market`, when one is.
+    pub fn benchmark_of(&self, market: MarketId) -> Option<&str> {
+        self.benchmarks.get(market.code()).map(String::as_str)
+    }
+
     /// The facts one view derives (module doc), in instrument order, and the
     /// step that records them. `route` is the market's gate route, when it
     /// has one. Changes nothing.

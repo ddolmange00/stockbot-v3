@@ -4382,9 +4382,10 @@ impl Runner {
                 .map(|(id, _)| id.as_str())
                 .collect()
         };
+        let benchmark = derivation.and_then(|d| d.benchmark_of(market));
         let screen = self
             .grades
-            .screen(&self.bars, instrument, market, &universe, now_ns)?;
+            .screen(&self.bars, instrument, market, &universe, benchmark, now_ns)?;
         let trigger = stock_data::bar::to_f64(scenario.coordinates().entry());
         Some(grade_candidate(&screen, Some(trigger), hidden_gem))
     }

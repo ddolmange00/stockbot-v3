@@ -7,52 +7,63 @@
 //! 부재)을 선언하고 채점기 1개가 그것을 읽어 플레이북 점수 0~100 + 근거 분해"
 //! and "결정론 `candidate_grade` 커널: screener hit 수·candidate_types 수·
 //! support_zone_count·섹터 RS + 플레이북 점수 5축 … 점수 ≥ 컷이면 적중, 컷 50.0".
-//! Both are the legacy code the canon cites [코드]:
+//! Both are the legacy code the canon cites \[코드\]:
 //!
 //! * **Playbook score** ([`score_swing_breakout`]) — `score_playbook`
 //!   (`stockbot/strategies/ranking/playbook_score.py`) over the axes the
-//!   `S04_swing_breakout` spec declares (`stockbot/strategies/strategy_spec.py`
-//!   `score_axes`, [`SWING_BREAKOUT_AXES`]): each axis 0–100, weight 1.0,
-//!   available-weight mean over the scored axes, no score below
-//!   [`MIN_SCORED_AXES`] scored axes; the axis values, the 2-decimal rounding
-//!   and every constant are the legacy's.
+//!   `S04_swing_breakout` spec declares ([`SWING_BREAKOUT_AXES`]): each axis
+//!   0–100, weight 1.0, available-weight mean over the scored axes, no score
+//!   below [`MIN_SCORED_AXES`] scored axes.
 //! * **Grade** — `stock_data::quant::candidate_grade::compute_candidate_grade`
-//!   (the port of `stockbot/shared/quant/candidate_grade.py`, prior cuts
-//!   A ≥ 3 hits · B ≥ 2 · playbook 50.0): absolute hit counts, an unmeasured
-//!   axis is never a hit and never a zero.
+//!   (prior cuts A ≥ 3 hits · B ≥ 2 · playbook 50.0).
 //!
-//! # What this runner can measure — and what it cannot
+//! # The producers (`stock_data::screen`)
 //!
-//! An axis whose producer the Rust runner does not have is **missing**, with
-//! its reason ([`MissingAxis`]), never a miss:
+//! | grade axis | producer here | legacy |
+//! |---|---|---|
+//! | `SCREENER_HIT` | all 13 screeners over the tag book ([`ScreenFacts::tags`]) | `compute_screener_cohorts` |
+//! | `CANDIDATE_TYPES` | `screen::confluence::candidate_types` on the scan bar (≥ 3 types) | `candidate_type_classifier.classify` |
+//! | `SUPPORT_CONFLUENCE` | the nearest support confluence zone of every engine's `support` (`screen::engines`) at the scan bar | `candidate_ranker._tag_confluence_cohorts` |
+//! | `LEADERSHIP` | `RS_LEADER` (RS rating) or `COUNTER_TREND_LEADER` (down-day residual momentum, `stock_data::factor`) | `RS_LEADER` · `COUNTER_TREND_LEADER` |
+//! | `PLAYBOOK_SCORE` | [`score_swing_breakout`] | `score_playbook` |
 //!
-//! | grade axis | here |
-//! |---|---|
-//! | `SCREENER_HIT` | a hit when `SEPA_STAGE2`, `MEGA_MULTIDAY` or `SWING_QUALITY` matched; otherwise missing — 10 of the 13 screeners have no producer, so "no match" is not a measured miss |
-//! | `CANDIDATE_TYPES` | missing: the legacy setup classifier (`candidate_types`) has no Rust producer |
-//! | `SUPPORT_CONFLUENCE` | missing: the legacy count clusters the support coordinates of every specialist vote; that vote set has no Rust producer |
-//! | `LEADERSHIP` | a hit when the RS rating is a leader (`RS_LEADER`); otherwise missing — the other leader tag (`COUNTER_TREND_LEADER`, residual momentum) has no producer in the runner |
-//! | `PLAYBOOK_SCORE` | the score below, a hit at ≥ 50.0 |
+//! and the playbook axes: base structure (VCP · cup-and-handle · 52-week tags),
+//! level strength (nearest resistance confluence zone), level distance, RVOL,
+//! trend template, leadership (RS · residual · dynamic ratings), overhead room
+//! (overhead supply bucket). **Sector RS has no producer in the runner** (the
+//! sector membership and market caps the legacy `sector_rs` provider reads are
+//! not among its inputs): it is out of the denominator the way §3-3 has a spec
+//! declare a producer-less axis `absent` — the score is the legacy's over the
+//! other seven axes, not the legacy's eight-axis score.
 //!
-//! A missing axis cannot change a grade that is already A (missing is never a
-//! hit, so the measured hits alone reached the cut). A B or C with missing
-//! axes is a **floor**: [`CandidateGradeReport::a_reachable`] says whether the
-//! missing axes could still make it A, and [`CandidateGradeReport::starter_grade`]
-//! then answers "unknown" to the starter instead of "not A".
+//! # Decided, legacy-missing, undecided
+//!
+//! Each axis is a **hit**, a **miss**, **missing as the legacy would say it**
+//! (the legacy kernel's `axes_missing`: the producer ran and had nothing to
+//! measure — e.g. no support zone under the price) or **undecided** (an input
+//! the Rust runner does not have could still make it a hit — a screener gate
+//! on fundamentals, a cross-section that could not be built, the sector RS
+//! axis that could move the playbook score across its cut). Undecided is never
+//! a miss: [`CandidateGradeReport::a_reachable`] says whether the undecided
+//! axes could still make it A, and [`CandidateGradeReport::starter_grade`]
+//! then answers "unknown" to the starter.
 //!
 //! # The source axis (§5-2 스타터 "HIDDEN_GEM 또는 SWING_QUALITY/SEPA/MEGA 검색식")
 //!
-//! `HIDDEN_GEM` = the §3-2 grade A (the four-condition intersection, §3-1);
-//! the screeners as [`stock_data::screen::screeners`] decides them. Eligible
-//! when any source holds, ineligible only when every one is decided against.
+//! `HIDDEN_GEM` = the §3-2 grade A; the screeners as above. Eligible when any
+//! source holds, ineligible only when every one is decided against.
 
 use serde::Serialize;
 use stock_data::quant::candidate_grade::{
     CandidateGrade, Grade, GradeAxis, GradeCuts, GradeInputs, compute_candidate_grade,
 };
+use stock_data::screen::confluence::{ConfluenceZone, GRADE_TYPES_MIN, ScanBar, candidate_types};
+use stock_data::screen::context::OverheadBucket;
+use stock_data::screen::pyf::py_sum;
 use stock_data::screen::rs_rating::{RsMapMiss, RsRating, TAG_RS_LEADER};
 use stock_data::screen::screeners::{
-    SCREENER_TAGS, STARTER_SCREENERS, ScreenerVerdict, TagBook, evaluate, tags,
+    ALL_SCREENERS, SCREENER_TAGS, STARTER_SCREENERS, ScreenContext, ScreenerVerdict, TagBook,
+    TagState, evaluate_in, tags,
 };
 use stock_data::screen::trend_state::TrendState;
 use stock_data::screen::trend_template::{TrendTemplate, TrendTemplateGrade};
@@ -61,7 +72,7 @@ use crate::accumulate;
 use crate::swing_ladder::StarterGrade;
 
 /// Identity of this assembly (module doc), carried by every report.
-pub const GRADE_RULE_ID: &str = "s04_candidate_grade.v1";
+pub const GRADE_RULE_ID: &str = "s04_candidate_grade.v2";
 /// The legacy playbook the axes are declared for.
 pub const PLAYBOOK_SWING_BREAKOUT: &str = "SWING_BREAKOUT";
 /// The package whose candidates are graded here.
@@ -72,6 +83,8 @@ pub const MIN_SCORED_AXES: usize = 3;
 pub const LEVEL_PROXIMITY_ATR_SPAN: f64 = 2.0;
 /// `RVOL_NORMALIZE_CAP` (`cheap_scout_runner.py:24`).
 pub const RVOL_NORMALIZE_CAP: f64 = 10.0;
+/// `COUNTER_TREND_LEADER` (`stockbot/market_data/factor_momentum.py`).
+pub const TAG_COUNTER_TREND_LEADER: &str = "COUNTER_TREND_LEADER";
 
 // ── the playbook score ──────────────────────────────────────────────────────
 
@@ -101,16 +114,21 @@ pub const SWING_BREAKOUT_AXES: [ScoreAxis; 8] = [
     ScoreAxis::SectorRs,
 ];
 
-/// `AXIS_STATE_*`.
+/// `AXIS_STATE_*`, plus the runner's undecided axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AxisState {
     /// The axis has a score.
     Scored,
-    /// Declared, but this candidate's input is not there (out of the denominator).
+    /// Declared, but this candidate's input is not there — absent in the
+    /// legacy too (out of the denominator).
     AbsentData,
-    /// No producer of the axis exists in this runner (out of the denominator).
+    /// No producer of the axis exists in this runner: out of the denominator,
+    /// as `STRATEGY.md` §3-3 has a spec declare such an axis (`absent`).
     AbsentProducer,
+    /// The runner cannot decide the axis this time: it is out of the measured
+    /// score's denominator and spans [`PlaybookScore::range`].
+    Undecided,
 }
 
 /// One axis of the breakdown.
@@ -129,8 +147,14 @@ pub struct AxisScore {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PlaybookScore {
     pub playbook: &'static str,
-    /// `None` below [`MIN_SCORED_AXES`] scored axes.
+    /// The score over the scored axes; `None` below [`MIN_SCORED_AXES`].
     pub score: Option<f64>,
+    /// The lowest and highest score the undecided axes allow (`None` inside
+    /// when some combination has too few axes); equal to `score` when no axis
+    /// is undecided.
+    pub range: (Option<f64>, Option<f64>),
+    /// Whether some combination of the undecided axes has no score at all.
+    pub range_may_lack_score: bool,
     pub axes: Vec<AxisScore>,
 }
 
@@ -144,137 +168,186 @@ impl PlaybookScore {
     }
 }
 
-/// What [`score_swing_breakout`] reads — facts already measured, in price
-/// units (`f64`, as the legacy scorer reads them).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ScoreInput {
-    /// The completed close the screen is as of (`bar.close`).
-    pub price: Option<f64>,
-    /// Wilder ATR(14) of the same bars (`bar.atr_14`).
-    pub atr: Option<f64>,
-    /// The scenario's trigger level (`trigger_chain` `resistance`).
-    pub trigger: Option<f64>,
-    /// The completed bar's RVOL: its volume over the mean of the 20 before it
-    /// (`krx_bar_provider._build_bar`).
-    pub rvol: Option<f64>,
-    pub trend_template: Option<TrendTemplateGrade>,
-    /// The 52-week breakout detector on the as-of bar: `None` = not evaluable.
-    pub momentum_52w: Option<bool>,
-    /// The RS rating (1–99), when rated.
-    pub rs_rating: Option<u32>,
+/// What one axis is for this candidate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AxisValue {
+    /// A raw 0–100 value (clamped by the scorer).
+    Value(f64),
+    /// Absent as the legacy would have it (out of the denominator).
+    Absent(&'static str),
+    /// No producer in this runner (out of the denominator, module doc).
+    AbsentProducer(&'static str),
+    /// Undecided: the value lies in `[lo, hi]`, or the axis may be absent.
+    Range {
+        lo: f64,
+        hi: f64,
+        may_be_absent: bool,
+        why: &'static str,
+    },
 }
 
-/// Python `round(value, 2)`: correctly rounded on the exact binary value,
-/// which Rust's fixed-precision formatting is too.
+/// What [`score_swing_breakout`] reads — one value per declared axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScoreInput {
+    pub base_structure: AxisValue,
+    pub level_strength: AxisValue,
+    pub level_distance: AxisValue,
+    pub rvol: AxisValue,
+    pub trend_template: AxisValue,
+    pub leadership: AxisValue,
+    pub overhead_room: AxisValue,
+    pub sector_rs: AxisValue,
+}
+
+impl ScoreInput {
+    fn get(&self, axis: ScoreAxis) -> AxisValue {
+        match axis {
+            ScoreAxis::BaseStructure => self.base_structure,
+            ScoreAxis::LevelStrength => self.level_strength,
+            ScoreAxis::LevelDistance => self.level_distance,
+            ScoreAxis::Rvol => self.rvol,
+            ScoreAxis::TrendTemplate => self.trend_template,
+            ScoreAxis::Leadership => self.leadership,
+            ScoreAxis::OverheadRoom => self.overhead_room,
+            ScoreAxis::SectorRs => self.sector_rs,
+        }
+    }
+}
+
+/// Python `round(value, 2)`.
 fn round2(value: f64) -> f64 {
     format!("{value:.2}").parse().unwrap_or(value)
 }
 
-fn axis_raw(axis: ScoreAxis, input: &ScoreInput) -> Result<f64, (AxisState, &'static str)> {
-    let data = |why| (AxisState::AbsentData, why);
-    let producer = |why| (AxisState::AbsentProducer, why);
-    match axis {
-        // `_tag_present(VCP, CUP_HANDLE, MOMENTUM_52W)`.
-        ScoreAxis::BaseStructure => match input.momentum_52w {
-            Some(true) => Ok(100.0),
-            Some(false) => Err(data(
-                "52주 돌파 아님 — VCP·컵핸들 검출기가 러너에 없어 0 점으로 단정할 수 없음",
-            )),
-            None => Err(data("52주 돌파 검출기 판정 불가(완료 일봉 252 미만)")),
-        },
-        ScoreAxis::LevelStrength => Err(producer(
-            "돌파 레벨 confluence(16 디텍터 resistance 좌표 군집) 생산자가 러너에 없음",
-        )),
-        // `_score_level_distance`: max(0, (span − |p − l| / atr) / span) × 100.
-        ScoreAxis::LevelDistance => {
-            let (Some(price), Some(atr), Some(level)) = (input.price, input.atr, input.trigger)
-            else {
-                return Err(data("종가·ATR·트리거 중 결손"));
-            };
-            if !(price.is_finite() && price > 0.0 && atr.is_finite() && atr > 0.0)
-                || !(level.is_finite() && level > 0.0)
-            {
-                return Err(data("종가·ATR·트리거가 양수가 아님"));
-            }
-            let dist_atr = (price - level).abs() / atr;
-            let span = LEVEL_PROXIMITY_ATR_SPAN;
-            Ok(((span - dist_atr) / span).max(0.0) * 100.0)
-        }
-        // `_score_rvol`: min(rvol / cap, 1) × 100.
-        ScoreAxis::Rvol => match input.rvol {
-            Some(rvol) if rvol.is_finite() && rvol > 0.0 => {
-                Ok((rvol / RVOL_NORMALIZE_CAP).min(1.0) * 100.0)
-            }
-            _ => Err(data("완료봉 RVOL 없음(이전 20봉 거래량 기준선 부족)")),
-        },
-        // `_tag_ordinal(FAIL, NEAR, PASS)` → ordinal_score(idx, 3).
-        ScoreAxis::TrendTemplate => match input.trend_template {
-            Some(grade) => Ok(f64::from(grade.ordinal()) / 2.0 * 100.0),
-            None => Err(data("추세 템플릿 판정 불가(완료 일봉 252 미만·퇴화)")),
-        },
-        // `_score_leadership`: available mean of momentum_affine over the
-        // three ratings; only `rs_rating` has a producer.
-        ScoreAxis::Leadership => match input.rs_rating {
-            Some(rating) if (1..=99).contains(&rating) => {
-                Ok((f64::from(rating) - 1.0) / 98.0 * 100.0)
-            }
-            _ => Err(data("RS rating 없음(풀 밖·이력 부족·횡단면 없음)")),
-        },
-        ScoreAxis::OverheadRoom => Err(producer("매물대(overhead_supply) 생산자가 러너에 없음")),
-        ScoreAxis::SectorRs => Err(producer(
-            "SECTOR_RS.MAP 이 러너에 게시되지 않음(섹터 RS 생산자는 데스크 아틀라스에만)",
-        )),
-    }
+/// `score_playbook`'s mean over `values` (each `Some` = scored).
+fn mean_score(values: &[Option<f64>]) -> Option<f64> {
+    let scored: Vec<f64> = values
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 100.0))
+        .collect();
+    (!scored.is_empty() && scored.len() >= MIN_SCORED_AXES)
+        .then(|| round2(scored.iter().fold(0.0, |acc, v| acc + 1.0 * v) / scored.len() as f64))
 }
 
-/// `score_playbook(S04.score_axes, …)` (module doc).
+/// `score_playbook(S04.score_axes, …)` (module doc), with the range the
+/// undecided axes span.
 pub fn score_swing_breakout(input: &ScoreInput) -> PlaybookScore {
     let mut axes = Vec::with_capacity(SWING_BREAKOUT_AXES.len());
-    let (mut num, mut den) = (0.0_f64, 0.0_f64);
+    let mut measured: Vec<Option<f64>> = Vec::new();
+    // Per axis, every value it may take (`None` = absent).
+    let mut options: Vec<Vec<Option<f64>>> = Vec::new();
     for axis in SWING_BREAKOUT_AXES {
-        let weight = 1.0;
-        match axis_raw(axis, input) {
-            Ok(raw) if raw.is_finite() => {
+        match input.get(axis) {
+            AxisValue::Value(raw) if raw.is_finite() => {
                 let value = raw.clamp(0.0, 100.0);
                 axes.push(AxisScore {
                     axis,
-                    weight,
+                    weight: 1.0,
                     score: Some(round2(value)),
                     state: AxisState::Scored,
                     why: None,
                 });
-                num += weight * value;
-                den += weight;
+                measured.push(Some(value));
+                options.push(vec![Some(value)]);
             }
-            Ok(_) => axes.push(AxisScore {
-                axis,
-                weight,
-                score: None,
-                state: AxisState::AbsentData,
-                why: Some("값이 유한하지 않음"),
-            }),
-            Err((state, why)) => axes.push(AxisScore {
-                axis,
-                weight,
-                score: None,
-                state,
-                why: Some(why),
-            }),
+            AxisValue::Value(_) => {
+                axes.push(AxisScore {
+                    axis,
+                    weight: 1.0,
+                    score: None,
+                    state: AxisState::AbsentData,
+                    why: Some("값이 유한하지 않음"),
+                });
+                measured.push(None);
+                options.push(vec![None]);
+            }
+            AxisValue::Absent(why) | AxisValue::AbsentProducer(why) => {
+                axes.push(AxisScore {
+                    axis,
+                    weight: 1.0,
+                    score: None,
+                    state: if matches!(input.get(axis), AxisValue::Absent(_)) {
+                        AxisState::AbsentData
+                    } else {
+                        AxisState::AbsentProducer
+                    },
+                    why: Some(why),
+                });
+                measured.push(None);
+                options.push(vec![None]);
+            }
+            AxisValue::Range {
+                lo,
+                hi,
+                may_be_absent,
+                why,
+            } => {
+                axes.push(AxisScore {
+                    axis,
+                    weight: 1.0,
+                    score: None,
+                    state: AxisState::Undecided,
+                    why: Some(why),
+                });
+                measured.push(None);
+                let mut opts = vec![Some(lo), Some(hi)];
+                if may_be_absent {
+                    opts.push(None);
+                }
+                options.push(opts);
+            }
         }
     }
-    let scored = axes
-        .iter()
-        .filter(|axis| axis.state == AxisState::Scored)
-        .count();
-    let score = (den > 0.0 && scored >= MIN_SCORED_AXES).then(|| round2(num / den));
-    PlaybookScore {
-        playbook: PLAYBOOK_SWING_BREAKOUT,
-        score,
-        axes,
+    // The mean is monotone in each axis value, so the extremes of a range are
+    // at its ends; enumerate them (at most 3^8, in practice a handful).
+    let (mut lo, mut hi): (Option<f64>, Option<f64>) = (None, None);
+    let mut may_lack = false;
+    let mut choice = vec![0usize; options.len()];
+    loop {
+        let values: Vec<Option<f64>> = options
+            .iter()
+            .zip(&choice)
+            .map(|(opts, &c)| opts[c])
+            .collect();
+        match mean_score(&values) {
+            Some(s) => {
+                lo = Some(lo.map_or(s, |l: f64| l.min(s)));
+                hi = Some(hi.map_or(s, |h: f64| h.max(s)));
+            }
+            None => may_lack = true,
+        }
+        let mut k = 0;
+        loop {
+            if k == choice.len() {
+                return PlaybookScore {
+                    playbook: PLAYBOOK_SWING_BREAKOUT,
+                    score: mean_score(&measured),
+                    range: (lo, hi),
+                    range_may_lack_score: may_lack,
+                    axes,
+                };
+            }
+            choice[k] += 1;
+            if choice[k] < options[k].len() {
+                break;
+            }
+            choice[k] = 0;
+            k += 1;
+        }
     }
 }
 
-// ── the screen and the grade ────────────────────────────────────────────────
+/// `momentum_affine`: a 1–99 rating as 0–100.
+pub fn momentum_affine(rating: u32) -> Option<f64> {
+    (1..=99)
+        .contains(&rating)
+        .then(|| (f64::from(rating) - 1.0) / 98.0 * 100.0)
+}
+
+// ── the screen ──────────────────────────────────────────────────────────────
 
 /// The instrument's RS reading at the screen's as-of session.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -288,12 +361,16 @@ pub enum RsReading {
         pool: usize,
     },
     /// The cross-section exists and this instrument is not in it (outside the
-    /// liquid pool or short of 252 bars): by the legacy definition it is no
-    /// leader.
+    /// liquid pool or short of history): by the legacy definition it has no
+    /// rating.
     Unrated { pool: usize },
     /// The cross-section could not rank.
     NoMap { miss: RsMapMiss },
-    /// This market has no RS layer (the legacy US has none).
+    /// The cross-section ranked, and this instrument's history inside its
+    /// window is cut (a price break — DAT-13 has no adjustment yet): the
+    /// legacy, on adjusted closes, would have rated it.
+    Undecided { why: &'static str },
+    /// This market has no RS layer.
     NotProduced,
 }
 
@@ -304,13 +381,90 @@ impl RsReading {
             _ => None,
         }
     }
+}
 
-    /// `RS_LEADER` as a decided tag: `None` without a cross-section.
-    fn leader(&self) -> Option<bool> {
+/// A residual or dynamic momentum reading (`stock_data::factor`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FactorReading {
+    /// Rated in the cross-section.
+    Rated {
+        rating: u32,
+        is_leader: bool,
+        /// Residual momentum only: the down-day partition's leader flag
+        /// (`COUNTER_TREND_LEADER`); `false` when the partition has no rank,
+        /// as the legacy attaches no tag then.
+        counter_trend_leader: bool,
+        /// Whether the down-day partition was ranked.
+        counter_trend_rated: bool,
+        pool: usize,
+    },
+    /// The cross-section exists and this instrument is not in it.
+    Unrated { pool: usize },
+    /// No cross-section (`why`).
+    NoMap { why: &'static str },
+}
+
+impl FactorReading {
+    fn rating(&self) -> Option<u32> {
         match self {
-            RsReading::Rated { rating, .. } => Some(rating.is_leader),
-            RsReading::Unrated { .. } => Some(false),
-            RsReading::NoMap { .. } | RsReading::NotProduced => None,
+            FactorReading::Rated { rating, .. } => Some(*rating),
+            _ => None,
+        }
+    }
+}
+
+/// A confluence zone the engines decided, or could not.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ZoneReading {
+    Decided { zone: Option<ConfluenceZone> },
+    Undecided,
+}
+
+/// The tags the daily engine layer can decide (`stock_data::screen::engines`)
+/// that the screeners and the playbook read.
+pub const ENGINE_TAGS: [&str; 15] = [
+    tags::VCP,
+    "CUP_HANDLE_DETECTED",
+    tags::MOMENTUM_52W,
+    tags::VOLUME_DRYUP_PULLBACK,
+    tags::VOLUME_MONEY_SURGE,
+    tags::REVERSAL_CONFIRMED,
+    "OVERHEAD_SUPPLY_HEAVY",
+    tags::OVERHEAD_SUPPLY_LIGHT,
+    tags::OVERHEAD_SUPPLY_CLEAR,
+    tags::LIMIT_UP_NEAR,
+    tags::LIMIT_UP_MID,
+    tags::LIMIT_UP_FAR,
+    tags::MPL_T1,
+    tags::MPL_T2,
+    tags::MPL_T3,
+];
+
+/// The engine layer's verdicts on one instrument (`stock_data::screen::engines`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EngineScreen {
+    /// [`ENGINE_TAGS`] decided present.
+    pub present: Vec<String>,
+    /// [`ENGINE_TAGS`] the layer could not decide (a market input it lacks).
+    pub undecided: Vec<String>,
+    /// The engines that voted (provenance).
+    pub voted: Vec<&'static str>,
+    /// The nearest support confluence zone at the scan bar.
+    pub support_zone: ZoneReading,
+    /// The nearest resistance confluence zone at the scan bar.
+    pub resistance_zone: ZoneReading,
+}
+
+impl EngineScreen {
+    fn state(&self, tag: &str) -> TagState {
+        if self.present.iter().any(|t| t == tag) {
+            TagState::Present
+        } else if self.undecided.iter().any(|t| t == tag) {
+            TagState::Unknown
+        } else {
+            TagState::Absent
         }
     }
 }
@@ -322,13 +476,23 @@ pub struct ScreenFacts {
     pub as_of_bar_ns: i64,
     /// Its close, in price units.
     pub close: f64,
-    pub atr: Option<f64>,
-    pub rvol: Option<f64>,
+    /// The scan bar (`krx_bar_provider._build_bar`: the last 25 sessions'
+    /// ATR(14), RVOL over the 20 before the last, the prior bar); `None` under
+    /// 25 bars.
+    pub scan: Option<ScanBar>,
     pub trend_template: Option<TrendTemplate>,
     pub trend_state: Option<TrendState>,
+    /// The 52-week detector on the as-of bar: `None` = not evaluable.
     pub momentum_52w: Option<bool>,
     pub rs: RsReading,
-    /// Whether this market has the legacy screener layer (KR only).
+    pub residual: FactorReading,
+    pub dynamic: FactorReading,
+    /// The engine layer; `None` when the history is too short for it
+    /// (`stock_data::screen` `ENGINE_MIN_BARS`).
+    pub engines: Option<EngineScreen>,
+    /// The numbers the two numeric screeners read.
+    pub context: ScreenContext,
+    /// Whether this market runs the screener layer.
     pub screener_layer: bool,
 }
 
@@ -354,21 +518,72 @@ impl ScreenFacts {
                 book.decide(each.tag(), state == each);
             }
         }
-        if let Some(fired) = self.momentum_52w {
+        match self.rs {
+            RsReading::Rated { rating, .. } => book.decide(TAG_RS_LEADER, rating.is_leader),
+            RsReading::Unrated { .. } => book.decide(TAG_RS_LEADER, false),
+            RsReading::NoMap { .. } | RsReading::Undecided { .. } | RsReading::NotProduced => {}
+        }
+        match self.residual {
+            FactorReading::Rated {
+                counter_trend_leader,
+                ..
+            } => book.decide(TAG_COUNTER_TREND_LEADER, counter_trend_leader),
+            FactorReading::Unrated { .. } => book.decide(TAG_COUNTER_TREND_LEADER, false),
+            FactorReading::NoMap { .. } => {}
+        }
+        if let Some(engines) = &self.engines {
+            for tag in ENGINE_TAGS {
+                book.set(tag, engines.state(tag));
+            }
+            match engines.support_zone {
+                ZoneReading::Decided { zone } => {
+                    book.decide(tags::LEVEL_CONFLUENCE_PREFIX, zone.is_some());
+                }
+                ZoneReading::Undecided => {}
+            }
+        } else if let Some(fired) = self.momentum_52w {
             book.decide(tags::MOMENTUM_52W, fired);
         }
-        if let Some(leader) = self.rs.leader() {
-            book.decide(TAG_RS_LEADER, leader);
+        if let Some(scan) = &self.scan
+            && let Some((strong, _, _)) =
+                stock_data::screen::context::close_strength(&ohlcv_of_scan(scan), scan.atr)
+        {
+            book.decide(tags::CLOSE_STRONG, strong);
         }
         book
     }
 }
 
-/// An axis the grade could not measure, and why.
+fn ohlcv_of_scan(scan: &ScanBar) -> stock_data::screen::pyf::Ohlcv {
+    stock_data::screen::pyf::Ohlcv {
+        open: scan.open,
+        high: scan.high,
+        low: scan.low,
+        close: scan.close,
+        volume: 0.0,
+    }
+}
+
+// ── the grade ───────────────────────────────────────────────────────────────
+
+/// How one grade axis came out (module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AxisOutcome {
+    Hit,
+    Miss,
+    /// Missing as the legacy kernel would say it; cannot become a hit.
+    LegacyMissing,
+    /// Undecided: could still be a hit.
+    Undecided,
+}
+
+/// An axis that is not a hit or a miss, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MissingAxis {
     pub axis: GradeAxis,
-    pub why: &'static str,
+    pub outcome: AxisOutcome,
+    pub why: String,
 }
 
 /// One screener's answer.
@@ -390,10 +605,13 @@ pub struct CandidateGradeReport {
     pub grade: Grade,
     pub axes_hit: Vec<GradeAxis>,
     pub axes_missing: Vec<MissingAxis>,
-    /// Not A, and the missing axes could still lift it to A.
+    /// Not A, and the undecided axes could still lift it to A.
     pub a_reachable: bool,
     pub playbook: PlaybookScore,
+    /// The candidate types of the scan bar (`None` = no scan bar).
+    pub candidate_types: Option<Vec<&'static str>>,
     pub screen: ScreenFacts,
+    /// All 13 screeners, in the legacy order.
     pub screeners: Vec<ScreenerReading>,
     /// The decided §3-2 grade, when published.
     pub hidden_gem_grade: Option<&'static str>,
@@ -404,7 +622,7 @@ pub struct CandidateGradeReport {
 }
 
 impl CandidateGradeReport {
-    /// The grade the §5-2 starter reads: A; B or C when the missing axes
+    /// The grade the §5-2 starter reads: A; B or C when the undecided axes
     /// cannot lift it to A; otherwise unknown.
     pub fn starter_grade(&self) -> Option<StarterGrade> {
         match self.grade {
@@ -416,14 +634,159 @@ impl CandidateGradeReport {
     }
 }
 
-const WHY_SCREENER: &str = "검색식 13종 중 SEPA_STAGE2·MEGA_MULTIDAY·SWING_QUALITY 만 판정 가능하고 일치 없음 — 나머지 10종 생산자 없음";
-const WHY_SCREENER_LAYER: &str = "이 시장에는 검색식 층이 없음(레거시 US 와 같음)";
-const WHY_TYPES: &str = "후보 유형 분류기(candidate_types) 생산자가 러너에 없음";
-const WHY_SUPPORT: &str = "지지 confluence(전 디텍터 지지 좌표 군집) 생산자가 러너에 없음";
-const WHY_LEADER_NOT_RS: &str =
-    "RS 리더 아님 — 다른 리더 태그(COUNTER_TREND_LEADER, 잔차 모멘텀) 생산자가 러너에 없음";
-const WHY_LEADER_UNRATED: &str = "RS rating 없음 — 리더십을 잴 횡단면 rating 이 없음";
-const WHY_PLAYBOOK: &str = "플레이북 점수 없음 — 채점된 축이 3 개 미만";
+const WHY_SHORT: &str = "엔진 층 판정 불가(완료 일봉이 엔진 최소 봉 수에 못 미침)";
+
+fn playbook_input(screen: &ScreenFacts, trigger: Option<f64>) -> ScoreInput {
+    let undecided = |why| AxisValue::Range {
+        lo: 0.0,
+        hi: 100.0,
+        may_be_absent: false,
+        why,
+    };
+    // `_tag_present(VCP, CUP_HANDLE, MOMENTUM_52W)`.
+    let base_structure = match &screen.engines {
+        None => undecided(WHY_SHORT),
+        Some(engines) => {
+            let states =
+                [tags::VCP, "CUP_HANDLE_DETECTED", tags::MOMENTUM_52W].map(|t| engines.state(t));
+            if states.contains(&TagState::Present) {
+                AxisValue::Value(100.0)
+            } else if states.contains(&TagState::Unknown) {
+                undecided("베이스 형상 태그 판정 불가")
+            } else {
+                AxisValue::Value(0.0)
+            }
+        }
+    };
+    // `_score_level_strength` (BREAKOUT reads the resistance zone count).
+    let level_strength = match screen.engines.as_ref().map(|e| e.resistance_zone) {
+        None => AxisValue::Range {
+            lo: 100.0,
+            hi: 100.0,
+            may_be_absent: true,
+            why: WHY_SHORT,
+        },
+        Some(ZoneReading::Decided { zone: Some(zone) }) => {
+            AxisValue::Value((zone.count as f64 / 2.0).min(1.0) * 100.0)
+        }
+        Some(ZoneReading::Decided { zone: None }) => {
+            AxisValue::Absent("현재가 위 저항 confluence zone 없음")
+        }
+        Some(ZoneReading::Undecided) => AxisValue::Range {
+            lo: 100.0,
+            hi: 100.0,
+            may_be_absent: true,
+            why: "저항 confluence 판정 불가(시장 입력 결손 엔진)",
+        },
+    };
+    // `_score_level_distance`.
+    let level_distance = match (screen.scan, trigger) {
+        (Some(scan), Some(level))
+            if scan.close.is_finite()
+                && scan.close > 0.0
+                && scan.atr.is_finite()
+                && scan.atr > 0.0
+                && level.is_finite()
+                && level > 0.0 =>
+        {
+            let dist_atr = (scan.close - level).abs() / scan.atr;
+            AxisValue::Value(
+                ((LEVEL_PROXIMITY_ATR_SPAN - dist_atr) / LEVEL_PROXIMITY_ATR_SPAN).max(0.0) * 100.0,
+            )
+        }
+        _ => AxisValue::Absent("스캔 봉·ATR·트리거 중 결손"),
+    };
+    // `_score_rvol`.
+    let rvol = match screen.scan {
+        Some(scan) if scan.rvol.is_finite() && scan.rvol > 0.0 => {
+            AxisValue::Value((scan.rvol / RVOL_NORMALIZE_CAP).min(1.0) * 100.0)
+        }
+        _ => AxisValue::Absent("완료봉 RVOL 없음"),
+    };
+    // `_tag_ordinal(FAIL, NEAR, PASS)`.
+    let trend_template = match screen.trend_template {
+        Some(t) => AxisValue::Value(f64::from(t.grade.ordinal()) / 2.0 * 100.0),
+        None => AxisValue::Absent("추세 템플릿 판정 불가(완료 일봉 252 미만·퇴화)"),
+    };
+    // `_score_leadership`: available mean of the three ratings.
+    let known: Vec<f64> = [
+        screen.rs.rating().map(|r| r.rating),
+        screen.residual.rating(),
+        screen.dynamic.rating(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(momentum_affine)
+    .collect();
+    let open = [
+        matches!(
+            screen.rs,
+            RsReading::NoMap { .. } | RsReading::Undecided { .. }
+        ),
+        matches!(screen.residual, FactorReading::NoMap { .. }),
+        matches!(screen.dynamic, FactorReading::NoMap { .. }),
+    ]
+    .iter()
+    .filter(|b| **b)
+    .count();
+    let leadership = if open == 0 {
+        if known.is_empty() {
+            AxisValue::Absent("횡단면 rating 없음(풀 밖·이력 부족)")
+        } else {
+            AxisValue::Value(py_sum(known.iter().copied()) / known.len() as f64)
+        }
+    } else {
+        // Each unbuilt map's rating is anywhere in 0–100, or absent.
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        for extra in 0..=open {
+            for value in [0.0, 100.0] {
+                let mut v = known.clone();
+                v.extend(std::iter::repeat_n(value, extra));
+                if !v.is_empty() {
+                    let m = py_sum(v.iter().copied()) / v.len() as f64;
+                    lo = lo.min(m);
+                    hi = hi.max(m);
+                }
+            }
+        }
+        AxisValue::Range {
+            lo,
+            hi,
+            may_be_absent: known.is_empty(),
+            why: "횡단면 rating 일부 산출 불가(맵 없음)",
+        }
+    };
+    // `_tag_ordinal(HEAVY, LIGHT, CLEAR)`.
+    let overhead_room = match &screen.engines {
+        None => AxisValue::Range {
+            lo: 0.0,
+            hi: 100.0,
+            may_be_absent: true,
+            why: WHY_SHORT,
+        },
+        Some(engines) => OverheadBucket::ALL
+            .iter()
+            .enumerate()
+            .find(|(_, b)| engines.state(b.tag()) == TagState::Present)
+            .map_or(
+                AxisValue::Absent("매물대 판정 불가(히스토그램 표본 부족)"),
+                |(i, _)| AxisValue::Value(i as f64 / 2.0 * 100.0),
+            ),
+    };
+    ScoreInput {
+        base_structure,
+        level_strength,
+        level_distance,
+        rvol,
+        trend_template,
+        leadership,
+        overhead_room,
+        sector_rs: AxisValue::AbsentProducer(
+            "섹터 RS 생산자 없음(섹터 소속·시총 입력이 러너에 없음) — 분모 제외",
+        ),
+    }
+}
 
 /// Grades one S04 candidate: its instrument's `screen`, the scenario's
 /// `trigger` (price units) and the instrument's decided §3-2 grade.
@@ -432,22 +795,16 @@ pub fn grade_candidate(
     trigger: Option<f64>,
     hidden_gem: Option<accumulate::Grade>,
 ) -> CandidateGradeReport {
-    let playbook = score_swing_breakout(&ScoreInput {
-        price: Some(screen.close),
-        atr: screen.atr,
-        trigger,
-        rvol: screen.rvol,
-        trend_template: screen.trend_template.map(|t| t.grade),
-        momentum_52w: screen.momentum_52w,
-        rs_rating: screen.rs.rating().map(|r| r.rating),
-    });
-
+    let cuts = GradeCuts::default_prior();
+    let playbook = score_swing_breakout(&playbook_input(screen, trigger));
     let book = screen.tags();
-    let screeners: Vec<ScreenerReading> = STARTER_SCREENERS
+
+    // ── SCREENER_HIT ──
+    let screeners: Vec<ScreenerReading> = ALL_SCREENERS
         .iter()
         .map(|spec| {
             if screen.screener_layer {
-                let verdict = evaluate(spec, &book);
+                let verdict = evaluate_in(spec, &book, &screen.context);
                 ScreenerReading {
                     screener: spec.tag,
                     receipt: verdict.death_tag(spec),
@@ -467,70 +824,209 @@ pub fn grade_candidate(
         .filter(|r| r.verdict.as_ref().and_then(ScreenerVerdict::decided) == Some(true))
         .map(|r| r.screener.to_owned())
         .collect();
+    let undecided_screeners: Vec<&str> = screeners
+        .iter()
+        .filter(|r| r.verdict.as_ref().is_some_and(|v| v.decided().is_none()))
+        .map(|r| r.screener)
+        .collect();
+    let screener_hit = if !screen.screener_layer {
+        (
+            AxisOutcome::LegacyMissing,
+            "이 시장에는 검색식 층이 없음".to_owned(),
+        )
+    } else if !matched.is_empty() {
+        (AxisOutcome::Hit, String::new())
+    } else if undecided_screeners.is_empty() {
+        (AxisOutcome::Miss, String::new())
+    } else {
+        (
+            AxisOutcome::Undecided,
+            format!(
+                "검색식 일치 없음, 판정 불가 {}종(입력 결손): {}",
+                undecided_screeners.len(),
+                undecided_screeners.join(",")
+            ),
+        )
+    };
 
-    // The kernel's inputs (module doc table).
-    let leader = screen.rs.rating().is_some_and(|r| r.is_leader);
+    // ── CANDIDATE_TYPES ──
+    let types = screen.scan.as_ref().map(candidate_types);
+    let candidate_types_axis = match &types {
+        Some(t) if t.len() >= GRADE_TYPES_MIN => (AxisOutcome::Hit, String::new()),
+        Some(_) => (AxisOutcome::Miss, String::new()),
+        None => (
+            AxisOutcome::Undecided,
+            "스캔 봉 없음(완료 일봉 25 미만)".to_owned(),
+        ),
+    };
+
+    // ── SUPPORT_CONFLUENCE ──
+    let support = match (&screen.engines, &screen.scan) {
+        (Some(engines), Some(_)) => match engines.support_zone {
+            ZoneReading::Decided { zone: Some(_) } => (AxisOutcome::Hit, String::new()),
+            ZoneReading::Decided { zone: None } => (
+                AxisOutcome::LegacyMissing,
+                "현재가 아래 지지 confluence zone 없음(레거시도 결측)".to_owned(),
+            ),
+            ZoneReading::Undecided => (
+                AxisOutcome::Undecided,
+                "지지 confluence 판정 불가(시장 입력 결손 엔진)".to_owned(),
+            ),
+        },
+        _ => (AxisOutcome::Undecided, WHY_SHORT.to_owned()),
+    };
+
+    // ── LEADERSHIP ──
+    let rs_leader = match screen.rs {
+        RsReading::Rated { rating, .. } => Some(rating.is_leader),
+        // No RS layer: no RS tag, as on the legacy US.
+        RsReading::Unrated { .. } | RsReading::NotProduced => Some(false),
+        RsReading::NoMap { .. } | RsReading::Undecided { .. } => None,
+    };
+    let ct_leader = match screen.residual {
+        FactorReading::Rated {
+            counter_trend_leader,
+            ..
+        } => Some(counter_trend_leader),
+        FactorReading::Unrated { .. } => Some(false),
+        FactorReading::NoMap { .. } => None,
+    };
+    let measured = screen.rs.rating().is_some() || screen.residual.rating().is_some();
+    let leadership = if rs_leader == Some(true) || ct_leader == Some(true) {
+        (AxisOutcome::Hit, String::new())
+    } else if rs_leader.is_none() || ct_leader.is_none() {
+        (
+            AxisOutcome::Undecided,
+            "리더십 횡단면 일부 산출 불가(RS 또는 잔차 모멘텀 맵 없음)".to_owned(),
+        )
+    } else if measured {
+        (AxisOutcome::Miss, String::new())
+    } else {
+        (
+            AxisOutcome::LegacyMissing,
+            "RS·잔차 모멘텀 어느 횡단면에도 없음(유동성 풀 밖·이력 부족)".to_owned(),
+        )
+    };
+
+    // ── PLAYBOOK_SCORE ──
+    let cut = cuts.playbook_cut();
+    let playbook_axis = match playbook.range {
+        (Some(lo), Some(_)) if lo >= cut && !playbook.range_may_lack_score => {
+            (AxisOutcome::Hit, String::new())
+        }
+        (Some(_), Some(hi)) if hi < cut && !playbook.range_may_lack_score => {
+            (AxisOutcome::Miss, String::new())
+        }
+        (None, None) => (
+            AxisOutcome::LegacyMissing,
+            "플레이북 점수 없음 — 채점된 축이 3 개 미만".to_owned(),
+        ),
+        (lo, hi) => (
+            AxisOutcome::Undecided,
+            format!("판정 불가 축이 점수를 컷 {cut} 양쪽에 둘 수 있음(범위 {lo:?}~{hi:?})"),
+        ),
+    };
+
+    let outcomes = [
+        (GradeAxis::ScreenerHit, screener_hit),
+        (GradeAxis::CandidateTypes, candidate_types_axis),
+        (GradeAxis::SupportConfluence, support),
+        (GradeAxis::Leadership, leadership),
+        (GradeAxis::PlaybookScore, playbook_axis),
+    ];
+
+    // The kernel, fed so its hits are exactly the hits above.
+    let hit = |axis: GradeAxis| {
+        outcomes
+            .iter()
+            .any(|(a, (o, _))| *a == axis && *o == AxisOutcome::Hit)
+    };
     let mut votes: Vec<String> = matched.clone();
-    if leader {
-        votes.push(TAG_RS_LEADER.to_owned());
+    let leader_tags = vec![
+        TAG_RS_LEADER.to_owned(),
+        TAG_COUNTER_TREND_LEADER.to_owned(),
+    ];
+    if hit(GradeAxis::Leadership) {
+        if rs_leader == Some(true) {
+            votes.push(TAG_RS_LEADER.to_owned());
+        }
+        if ct_leader == Some(true) {
+            votes.push(TAG_COUNTER_TREND_LEADER.to_owned());
+        }
     }
+    let type_strings: Vec<String> = if hit(GradeAxis::CandidateTypes) {
+        types.iter().flatten().map(|t| (*t).to_owned()).collect()
+    } else {
+        Vec::new()
+    };
+    let support_count = if hit(GradeAxis::SupportConfluence) {
+        match screen.engines.as_ref().map(|e| e.support_zone) {
+            Some(ZoneReading::Decided { zone: Some(z) }) => Some(z.count as i64),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let vocabulary: Vec<String> = SCREENER_TAGS.iter().map(|t| (*t).to_owned()).collect();
-    let leader_tags = vec![TAG_RS_LEADER.to_owned()];
-    let cuts = GradeCuts::default_prior();
     let kernel: CandidateGrade = compute_candidate_grade(
         &GradeInputs {
             votes: &votes,
-            candidate_types: &[],
-            support_zone_count: None,
-            leadership_measured: leader,
-            screener_tags: (!matched.is_empty()).then_some(vocabulary.as_slice()),
+            candidate_types: &type_strings,
+            support_zone_count: support_count,
+            leadership_measured: hit(GradeAxis::Leadership),
+            screener_tags: Some(vocabulary.as_slice()),
             leader_tags: &leader_tags,
-            playbook_score: playbook.score,
+            playbook_score: if hit(GradeAxis::PlaybookScore) {
+                playbook.range.0
+            } else {
+                None
+            },
         },
         &cuts,
     );
-    let axes_missing: Vec<MissingAxis> = [
-        GradeAxis::ScreenerHit,
-        GradeAxis::CandidateTypes,
-        GradeAxis::SupportConfluence,
-        GradeAxis::Leadership,
-        GradeAxis::PlaybookScore,
-    ]
-    .into_iter()
-    .filter(|axis| !kernel.axes_hit.contains(axis))
-    .filter_map(|axis| {
-        let why = match axis {
-            GradeAxis::ScreenerHit if screen.screener_layer => WHY_SCREENER,
-            GradeAxis::ScreenerHit => WHY_SCREENER_LAYER,
-            // Empty types reach the kernel as a miss; with no classifier it
-            // is missing, and since neither is a hit the grade is the same.
-            GradeAxis::CandidateTypes => WHY_TYPES,
-            GradeAxis::SupportConfluence => WHY_SUPPORT,
-            GradeAxis::Leadership if screen.rs.rating().is_some() => WHY_LEADER_NOT_RS,
-            GradeAxis::Leadership => WHY_LEADER_UNRATED,
-            GradeAxis::PlaybookScore if playbook.score.is_none() => WHY_PLAYBOOK,
-            // A measured playbook score under the cut is a miss.
-            GradeAxis::PlaybookScore => return None,
-        };
-        Some(MissingAxis { axis, why })
-    })
-    .collect();
-    let a_reachable =
-        kernel.grade != Grade::A && kernel.axes_hit.len() + axes_missing.len() >= cuts.a_cut();
+    debug_assert!(
+        outcomes
+            .iter()
+            .all(|(a, (o, _))| kernel.axes_hit.contains(a) == (*o == AxisOutcome::Hit)),
+        "kernel hits follow the axis outcomes"
+    );
 
+    let axes_missing: Vec<MissingAxis> = outcomes
+        .iter()
+        .filter(|(_, (o, _))| matches!(o, AxisOutcome::LegacyMissing | AxisOutcome::Undecided))
+        .map(|(axis, (outcome, why))| MissingAxis {
+            axis: *axis,
+            outcome: *outcome,
+            why: why.clone(),
+        })
+        .collect();
+    let undecided = outcomes
+        .iter()
+        .filter(|(_, (o, _))| *o == AxisOutcome::Undecided)
+        .count();
+    let a_reachable = kernel.grade != Grade::A && kernel.axes_hit.len() + undecided >= cuts.a_cut();
+
+    // ── §5-2 source ──
     let hidden_gem_a = hidden_gem.map(|grade| grade == accumulate::Grade::A);
     let mut source_tags = Vec::new();
     if hidden_gem_a == Some(true) {
         source_tags.push("HIDDEN_GEM".to_owned());
     }
-    source_tags.extend(matched);
-    let screeners_against = screen.screener_layer
+    let starter_names: Vec<&str> = STARTER_SCREENERS.iter().map(|s| s.tag).collect();
+    source_tags.extend(
+        matched
+            .iter()
+            .filter(|m| starter_names.contains(&m.as_str()))
+            .cloned(),
+    );
+    let starters_against = screen.screener_layer
         && screeners
             .iter()
+            .filter(|r| starter_names.contains(&r.screener))
             .all(|r| r.verdict.as_ref().and_then(ScreenerVerdict::decided) == Some(false));
     let source_eligible = if !source_tags.is_empty() {
         Some(true)
-    } else if hidden_gem_a == Some(false) && screeners_against {
+    } else if hidden_gem_a == Some(false) && starters_against {
         Some(false)
     } else {
         None
@@ -544,6 +1040,7 @@ pub fn grade_candidate(
         axes_missing,
         a_reachable,
         playbook,
+        candidate_types: types,
         screen: screen.clone(),
         screeners,
         hidden_gem_grade: hidden_gem.map(accumulate::Grade::code),

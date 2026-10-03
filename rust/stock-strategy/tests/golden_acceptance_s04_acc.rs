@@ -586,13 +586,14 @@ fn no_compilation_stage_reports_a_lowering_diagnostic() {
     );
 }
 
-/// `S04_SWING_BREAKOUT@1.1.0` is 1.0.0 with one meaning changed: its tranche
-/// policy is `SWING_STARTER_LADDER_V1` (`STRATEGY.md` §5-2 스타터 + 사다리).
-/// Everything else the IR carries — discovery, scenario, guards, position and
-/// exit policy, data contract — is 1.0.0's, so the two packages differ in
-/// identity and capital policy only, and 1.0.0 still compiles to the
-/// `SWING_3_TRANCHE_V1` single leg it always had. Both content addresses are
-/// pinned: an edit to either package moves one.
+/// `S04_SWING_BREAKOUT@1.1.0` is 1.0.0 with two meanings changed: its tranche
+/// policy is `SWING_STARTER_LADDER_V1` (`STRATEGY.md` §5-2 스타터 + 사다리),
+/// and its data contract declares the starter source it reads,
+/// `HIDDEN_GEM.GRADE`, as an optional CONFIRMATORY input (2026-10-03, STR-25
+/// 2-D). Everything else the IR carries — discovery, scenario, guards,
+/// position and exit policy, the rest of the data contract — is 1.0.0's, and
+/// 1.0.0 still compiles to the `SWING_3_TRANCHE_V1` single leg it always had.
+/// Both content addresses are pinned: an edit to either package moves one.
 #[test]
 fn s04_1_1_0_is_1_0_0_with_the_starter_ladder_tranche_policy() {
     let old = compile_fixture(&S04_CANONICAL);
@@ -609,10 +610,28 @@ fn s04_1_1_0_is_1_0_0_with_the_starter_ladder_tranche_policy() {
     assert_eq!(tranche(&new), "SWING_STARTER_LADDER_V1");
     assert_ne!(old.package_hash, new.package_hash);
 
-    // The IR with the two axes set back to 1.0.0's is 1.0.0's IR.
+    // The one added optional input: the §5-2 starter source.
+    let optional = |package: &CompiledPackage| {
+        package
+            .frozen
+            .ir
+            .data_contract
+            .optional
+            .iter()
+            .map(|r| r.capability.0.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(optional(&old), vec!["SECTOR_RS.MAP".to_owned()]);
+    assert_eq!(
+        optional(&new),
+        vec!["SECTOR_RS.MAP".to_owned(), "HIDDEN_GEM.GRADE".to_owned()]
+    );
+
+    // The IR with the three axes set back to 1.0.0's is 1.0.0's IR.
     let mut same = new.frozen.ir.clone();
     same.identity.version = old.frozen.ir.identity.version.clone();
     same.capital_policy = old.frozen.ir.capital_policy.clone();
+    same.data_contract = old.frozen.ir.data_contract.clone();
     let others = |ir: &stock_strategy::ir::NormalizedStrategyIr| {
         ir.policy_refs
             .iter()
@@ -627,7 +646,7 @@ fn s04_1_1_0_is_1_0_0_with_the_starter_ladder_tranche_policy() {
     };
     assert_eq!(others(&same), others(&old.frozen.ir));
     same.policy_refs = old.frozen.ir.policy_refs.clone();
-    // The canonical source differs in exactly those two lines.
+    // The canonical source differs in exactly those two lines and that block.
     let restated = new
         .frozen
         .ir
@@ -639,6 +658,10 @@ fn s04_1_1_0_is_1_0_0_with_the_starter_ladder_tranche_policy() {
         .replace(
             "strategy_id = \"S04_SWING_BREAKOUT\"\nversion = \"1.1.0\"",
             "strategy_id = \"S04_SWING_BREAKOUT\"\nversion = \"1.0.0\"",
+        )
+        .replace(
+            "[[data_contract.optional]]\nauthority = \"CONFIRMATORY\"\ncapability = \"HIDDEN_GEM.GRADE\"\nmax_staleness_ms = 35100000\ntrigger = \"SCHEDULED\"\n\n",
+            "",
         );
     assert_eq!(restated, old.frozen.ir.canonical_source);
     same.canonical_source = old.frozen.ir.canonical_source.clone();
@@ -658,4 +681,4 @@ fn s04_1_1_0_is_1_0_0_with_the_starter_ladder_tranche_policy() {
 const S04_1_0_0_PACKAGE_HASH: &str =
     "fd3561994973af6557761c0d5ecbb18f4ceb1c10a13309403375235888c814c0";
 const S04_1_1_0_PACKAGE_HASH: &str =
-    "ef8e420e269ad8376810d32f7c673cc7dc35c4b2349efc501042e92dbb3c4877";
+    "27f2db3edc69f59aed9317d013e58e15b22b34b73775d1f9232b7d4c28dc5fc4";

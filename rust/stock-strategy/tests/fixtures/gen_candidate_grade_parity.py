@@ -11,10 +11,13 @@ re-implemented here:
 * ``compute_trend_template`` — stockbot/strategies/signals/specialists/trend_template.py
 * ``compute_trend_state`` — stockbot/strategies/signals/specialists/trend_state.py
 * ``compute_weighted_return`` / ``compute_rs_ratings`` — stockbot/strategies/signals/factors/rs_rating.py
-* ``compute_screener_cohorts(death_receipts=True)`` — stockbot/strategies/ranking/screeners.py
+* ``compute_screener_cohorts(context=…, death_receipts=True)`` —
+  stockbot/strategies/ranking/screeners.py, all 13 screeners with the numeric
+  context (turnover floor, market-cap cap)
 * ``score_playbook`` — stockbot/strategies/ranking/playbook_score.py, with the
-  ``S04_swing_breakout`` axes; an axis the Rust runner has no producer for is
-  declared ``absent=True`` (the same exclusion from the denominator)
+  ``S04_swing_breakout`` axes; ``sector_rs``, which the Rust runner has no
+  producer for, is declared ``absent=True`` (the same exclusion from the
+  denominator)
 
 Bars are whole KRW from a seeded integer walk, so every legacy float sum of
 closes is exact. Deterministic: re-running on an unchanged ``stockbot/``
@@ -37,7 +40,11 @@ from stockbot.strategies.ranking.playbook_score import (  # noqa: E402
     ScoreAxis,
     score_playbook,
 )
-from stockbot.strategies.ranking.screeners import compute_screener_cohorts  # noqa: E402
+from stockbot.strategies.ranking.screeners import (  # noqa: E402
+    SCREENER_TAGS,
+    ScreenerContext,
+    compute_screener_cohorts,
+)
 from stockbot.strategies.signals.factors.rs_rating import (  # noqa: E402
     compute_rs_ratings,
     compute_weighted_return,
@@ -149,13 +156,19 @@ def rs_case() -> dict:
 SCREENER_INPUT_TAGS = [
     "STOCK_TREND_UPTREND", "LEVEL_CONFLUENCE_2", "VOLUME_DRYUP_PULLBACK_DETECTED",
     "FUND_QUALITY_STRONG", "REVERSAL_CANDLE_CONFIRMED", "RS_LEADER", "TREND_TEMPLATE_PASS",
-    "VCP_DETECTED", "MOMENTUM_52W_BREAKOUT_DETECTED", "VOLUME_MONEY_SURGE_DETECTED",
-    "OVERHEAD_SUPPLY_CLEAR", "OVERHEAD_SUPPLY_LIGHT", "LIMIT_UP_FAR", "LIMIT_UP_MID",
+    "TREND_TEMPLATE_NEAR", "VCP_DETECTED", "MOMENTUM_52W_BREAKOUT_DETECTED",
+    "VOLUME_MONEY_SURGE_DETECTED", "OVERHEAD_SUPPLY_CLEAR", "OVERHEAD_SUPPLY_LIGHT",
+    "LIMIT_UP_FAR", "LIMIT_UP_MID", "LIMIT_UP_NEAR", "CLOSE_STRONG", "MPL_T1_DETECTED",
+    "MPL_T2_DETECTED", "MPL_T3_DETECTED", "THEME_CLUSTER_MEMBER", "THEME_LEADER_CANDIDATE",
+    "SUPPLY_FOREIGN_INST_STREAK", "SUPPLY_ACCELERATING", "SHORT_COVER_CANDIDATE",
+    "SUE_EARNINGS_PREMIUM", "SECTOR_LEADING",
 ]
-STARTER = ("SCREENER_SWING_QUALITY", "SCREENER_SEPA_STAGE2", "SCREENER_MEGA_MULTIDAY")
+ALL_SCREENERS = tuple(SCREENER_TAGS)
 
 
 def screener_cases() -> list[dict]:
+    """All 13 screeners with the numeric context (turnover floor 50억, market
+    cap cap 2조 — ``ScreenerThresholds()``)."""
     rng = Lcg(77)
     out = []
     sets = [[], list(SCREENER_INPUT_TAGS), ["TREND_TEMPLATE_PASS", "RS_LEADER"],
@@ -163,63 +176,82 @@ def screener_cases() -> list[dict]:
             ["TREND_TEMPLATE_PASS", "RS_LEADER", "MOMENTUM_52W_BREAKOUT_DETECTED",
              "VOLUME_MONEY_SURGE_DETECTED", "OVERHEAD_SUPPLY_LIGHT", "LIMIT_UP_MID"],
             ["STOCK_TREND_UPTREND", "LEVEL_CONFLUENCE_2", "VOLUME_DRYUP_PULLBACK_DETECTED",
-             "FUND_QUALITY_STRONG", "REVERSAL_CANDLE_CONFIRMED", "RS_LEADER"]]
-    for _ in range(40):
+             "FUND_QUALITY_STRONG", "REVERSAL_CANDLE_CONFIRMED", "RS_LEADER"],
+            ["THEME_CLUSTER_MEMBER", "THEME_LEADER_CANDIDATE"],
+            ["VOLUME_MONEY_SURGE_DETECTED", "CLOSE_STRONG", "OVERHEAD_SUPPLY_CLEAR",
+             "LIMIT_UP_NEAR"]]
+    for _ in range(120):
         sets.append([t for t in SCREENER_INPUT_TAGS if rng.next(3) != 0])
-    for votes in sets:
-        tags = compute_screener_cohorts(votes, death_receipts=True)
+    turnovers = [None, 3e9, 6e9]
+    caps = [0.0, 1e12, 3e12]
+    for k, votes in enumerate(sets):
+        turnover = turnovers[k % 3]
+        cap = caps[(k // 3) % 3]
+        ctx = ScreenerContext(turnover_krw=turnover, market_cap_krw=cap, rvol=1.0, atr_pct=0.02)
+        tags = compute_screener_cohorts(votes, context=ctx, death_receipts=True)
         answers = {}
-        for s in STARTER:
+        for s in ALL_SCREENERS:
             if s in tags:
                 answers[s] = "MATCH"
             else:
                 died = [t for t in tags if t.startswith(s + "_DIED_AT_")]
                 answers[s] = died[0][len(s) + len("_DIED_AT_"):] if died else None
-        out.append({"votes": votes, "answers": answers})
+        out.append({"votes": votes, "turnover": turnover, "market_cap": cap,
+                    "answers": answers})
     return out
 
 
-# Rust-scored axes; the rest are absent producers in the runner.
-RUST_SCORED = ("base_structure", "level_distance", "rvol", "trend_template", "leadership")
-
-
 def playbook_cases() -> list[dict]:
+    """``score_playbook`` over the S04 axes with ``sector_rs`` declared absent
+    (the runner has no producer for it)."""
     spec = resolve_strategy("SWING_BREAKOUT")
-    out = []
-    grid = []
-    for fired, tt, rs, rvol, dist in itertools.product(
-        (True, False, None), ("PASS", "NEAR", "FAIL", None), (99, 80, 50, 1, None),
-        (0.5, 2.0, 15.0, None), (0.0, 0.7, 2.5, None),
-    ):
-        grid.append((fired, tt, rs, rvol, dist))
+    axes = tuple(ScoreAxis(a.name, a.weight, absent=a.name == "sector_rs")
+                 for a in spec.score_axes)
     rng = Lcg(5)
-    picked = [grid[rng.next(len(grid))] for _ in range(120)] + grid[:20]
-    for fired, tt, rs, rvol, dist in picked:
-        votes = set()
-        if fired:
-            votes.add("MOMENTUM_52W_BREAKOUT_DETECTED")
+    choices = {
+        "base": (("VCP_DETECTED",), ("CUP_HANDLE_DETECTED",),
+                 ("MOMENTUM_52W_BREAKOUT_DETECTED",), (), ()),
+        "rzone": (None, 2, 3),
+        "tt": ("PASS", "NEAR", "FAIL", None),
+        "rating": (99, 80, 50, 1, None),
+        "rvol": (0.5, 2.0, 15.0, None),
+        "dist": (0.0, 0.7, 2.5, None),
+        "overhead": ("HEAVY", "LIGHT", "CLEAR", None),
+    }
+
+    def pick(key):
+        values = choices[key]
+        return values[rng.next(len(values))]
+
+    out = []
+    for _ in range(260):
+        base, rzone, tt = pick("base"), pick("rzone"), pick("tt")
+        rs, residual, dynamic = pick("rating"), pick("rating"), pick("rating")
+        rvol, dist, overhead = pick("rvol"), pick("dist"), pick("overhead")
+        votes = set(base)
         if tt is not None:
             votes.add(f"TREND_TEMPLATE_{tt}")
+        if overhead is not None:
+            votes.add(f"OVERHEAD_SUPPLY_{overhead}")
         price, atr = 10_000.0, 250.0
         key_levels = {} if dist is None else {"resistance": price + dist * atr}
-        raw = {} if rs is None else {"rs_rating": float(rs)}
-        scored = set(RUST_SCORED)
-        if fired is not True:
-            scored.discard("base_structure")  # Rust: absent unless the 52w detector fired
-        axes = tuple(ScoreAxis(a.name, a.weight, absent=a.name not in scored)
-                     for a in spec.score_axes)
+        raw = {}
+        for key, value in (("rs_rating", rs), ("residual_mom_rating", residual),
+                           ("dynamic_mom_rating", dynamic)):
+            if value is not None:
+                raw[key] = float(value)
         res = score_playbook(axes, PlaybookScoreInput(
             playbook="SWING_BREAKOUT", archetype=spec.archetype, price=price, atr=atr,
             rvol=rvol, raw_factors=raw, votes=frozenset(votes), key_levels=key_levels,
-            trigger_chain=spec.trigger_chain,
+            trigger_chain=spec.trigger_chain, resistance_zone_count=rzone,
         ))
         out.append({
-            "momentum_52w": fired, "trend_template": tt, "rs_rating": rs, "rvol": rvol,
-            "price": price, "atr": atr,
+            "base": list(base), "resistance_zone_count": rzone, "trend_template": tt,
+            "rs_rating": rs, "residual_mom_rating": residual, "dynamic_mom_rating": dynamic,
+            "rvol": rvol, "overhead": overhead, "price": price, "atr": atr,
             "trigger": None if dist is None else price + dist * atr,
             "score": res.score,
-            "axes": [{"axis": a.axis, "score": a.score,
-                      "scored": a.state == "scored"} for a in res.axes],
+            "axes": [{"axis": a.axis, "score": a.score, "state": a.state} for a in res.axes],
         })
     return out
 

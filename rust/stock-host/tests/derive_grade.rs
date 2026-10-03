@@ -15,7 +15,7 @@ use stock_domain::quality::Quality;
 use stock_host::composition::BarStore;
 use stock_host::composition::derive_grade::GradeBook;
 use stock_provider::orchestrator::registry::ProviderId;
-use stock_strategy::candidate_grade::{RsReading, grade_candidate};
+use stock_strategy::candidate_grade::{FactorReading, RsReading, ZoneReading, grade_candidate};
 use stock_strategy::registry::capability::{CapabilityId, builtin};
 use stock_strategy::swing_ladder::StarterGrade;
 use stock_stream::facts::NormalizedFact;
@@ -111,7 +111,7 @@ fn store() -> (BarStore, Vec<i64>) {
             } else {
                 10_000 + (index as i64 % 10 - 4) * 5 * i + (i % 3) * 7
             };
-            let volume = 10_000 + 100 * index as i64 + if i == 269 { 30_000 } else { 0 };
+            let volume = 2_000_000 + 100 * index as i64 + if i == 269 { 3_000_000 } else { 0 };
             store
                 .admit(&d1, &fact(&id, *end, close, volume), end + NS)
                 .expect("admitted");
@@ -128,7 +128,7 @@ fn the_leader_screens_rated_in_its_market_cross_section() {
     let now = closes[269] + 2 * NS;
     let mut book = GradeBook::default();
     let screen = book
-        .screen(&bars, LEADER, MarketId::Kr, &universe, now)
+        .screen(&bars, LEADER, MarketId::Kr, &universe, None, now)
         .expect("a knowable daily bar");
     assert_eq!(screen.close, (10_000 + 60 * 269 - 40 * 9) as f64);
     assert!(screen.screener_layer);
@@ -141,9 +141,20 @@ fn the_leader_screens_rated_in_its_market_cross_section() {
     };
     assert_eq!(pool, MEMBERS);
     assert!(rating.is_leader && rating.rating == 99, "{rating:?}");
-    // The as-of bar's volume against the 20 before it.
-    let base = 10_000.0 + 100.0;
-    assert_eq!(screen.rvol, Some((base + 30_000.0) / base));
+    // The scan bar: the as-of bar's volume against the 20 before it.
+    let base = 2_000_000.0 + 100.0;
+    assert_eq!(
+        screen.scan.map(|s| s.rvol),
+        Some((base + 3_000_000.0) / base)
+    );
+    // 270 sessions: the engine layer ran; the residual momentum needs ~401
+    // sessions and no benchmark was named, so its map is open, not "unrated".
+    let engines = screen.engines.as_ref().expect("engines");
+    assert!(
+        matches!(engines.support_zone, ZoneReading::Decided { .. }),
+        "{engines:?}"
+    );
+    assert!(matches!(screen.residual, FactorReading::NoMap { .. }));
 
     // SEPA_STAGE2 (template PASS ∧ RS leader) with a strong playbook: A, and
     // a §5-2 source.
@@ -159,7 +170,7 @@ fn the_leader_screens_rated_in_its_market_cross_section() {
 
     // The same instant again is the cached answer.
     assert_eq!(
-        book.screen(&bars, LEADER, MarketId::Kr, &universe, now),
+        book.screen(&bars, LEADER, MarketId::Kr, &universe, None, now),
         Some(screen)
     );
 }
@@ -174,7 +185,7 @@ fn a_bar_not_yet_knowable_is_not_read() {
     // session before it, and every member's latest knowable bar is that one.
     let before = closes[269] - NS;
     let screen = book
-        .screen(&bars, LEADER, MarketId::Kr, &universe, before)
+        .screen(&bars, LEADER, MarketId::Kr, &universe, None, before)
         .expect("earlier bars");
     let last = bars
         .completed(LEADER, stock_domain::arrow_schema::Timeframe::D1)
@@ -190,20 +201,20 @@ fn a_bar_not_yet_knowable_is_not_read() {
     );
     // Nothing knowable at all: no screen.
     assert_eq!(
-        book.screen(&bars, LEADER, MarketId::Kr, &universe, closes[0] - NS),
+        book.screen(&bars, LEADER, MarketId::Kr, &universe, None, closes[0] - NS),
         None
     );
 }
 
 #[test]
-fn a_thin_market_has_no_map_and_us_has_no_layer() {
+fn a_thin_market_has_no_map_and_us_has_the_same_layer() {
     let (bars, closes) = store();
     let few: Vec<String> = (1..=5).map(member).collect();
     let universe = || few.iter().map(String::as_str).collect::<Vec<_>>();
     let now = closes[269] + 2 * NS;
     let mut book = GradeBook::default();
     let screen = book
-        .screen(&bars, LEADER, MarketId::Kr, &universe, now)
+        .screen(&bars, LEADER, MarketId::Kr, &universe, None, now)
         .expect("screen");
     assert!(matches!(screen.rs, RsReading::NoMap { .. }));
     let report = grade_candidate(&screen, Some(screen.close), None);
@@ -214,9 +225,27 @@ fn a_thin_market_has_no_map_and_us_has_no_layer() {
         "the missing axes could lift it"
     );
 
+    // US runs the same RS and screener layer (대표님 2026-09-26 "US 동일
+    // 깊이"); its pool rule is the legacy US liquidity panel (close ≥ $1,
+    // 20-session mean close × volume ≥ $10M), here every member.
+    let ids: Vec<String> = (1..=MEMBERS).map(member).collect();
+    let all = || ids.iter().map(String::as_str).collect::<Vec<_>>();
     let us = GradeBook::default()
-        .screen(&bars, LEADER, MarketId::Us, &universe, now)
+        .screen(&bars, LEADER, MarketId::Us, &all, None, now)
         .expect("screen");
-    assert_eq!(us.rs, RsReading::NotProduced);
-    assert!(!us.screener_layer);
+    assert!(us.screener_layer);
+    let RsReading::Rated { rating, pool } = us.rs else {
+        panic!("rated: {:?}", us.rs)
+    };
+    assert_eq!(pool, MEMBERS);
+    assert!(rating.is_leader);
+    // No KRX price limit: the limit-up tags are undecided, never absent.
+    let engines = us.engines.as_ref().expect("engines");
+    assert!(engines.undecided.iter().any(|t| t == "LIMIT_UP_FAR"));
+    let report = grade_candidate(&us, Some(us.close * 1.01), None);
+    assert!(
+        report
+            .source_tags
+            .contains(&"SCREENER_SEPA_STAGE2".to_owned())
+    );
 }

@@ -656,6 +656,12 @@ impl Derivation {
         self.benchmark.is_benchmark(instrument)
     }
 
+    /// The benchmark named for `market` — the residual momentum's market
+    /// series in the candidate grade's cross-section (`derive_grade.rs`).
+    pub fn benchmark_of(&self, market: MarketId) -> Option<&str> {
+        self.benchmark.benchmark_of(market)
+    }
+
     /// The `acc_inputs.v1` snapshots held.
     pub fn acc_inputs(&self) -> &AccInputBook {
         self.grade.book()

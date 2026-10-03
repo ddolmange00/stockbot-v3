@@ -5,6 +5,8 @@
 #   (ceil(Q/3) 주), 트리거 도달 시 본진입이 1R 잔여를, 그 아래 지지 2·3차 resting LIMIT 가 같은 1R 잔여의
 #   다른 분기를 진다 (rust/stock-strategy/src/swing_ladder.rs · stock-host composition/plan.rs·manage.rs).
 #   1.0.0 은 그대로 남는다(SWING_3_TRANCHE_V1 = 한 leg 가 1R 전부). 활성화 전환은 배포 결정이다.
+#   스타터 소스 축(§5-2 "HIDDEN_GEM 또는 SWING_QUALITY/SEPA/MEGA 검색식")이 읽는 HIDDEN_GEM.GRADE 를
+#   optional 로 선언한다(2026-10-03 STR-25 2-D) — 스타터의 결정 테이프에 오르는 사실을 패키지가 선언한다.
 #
 # guard 입력의 생산자(S-4b, 2026-09-24): 후보 범위 `level_respect`·`resistance_break`·
 #   `trigger_level_break_intraday` = rust/stock-data/src/structure/breakout_geometry.rs 를 호스트가
@@ -100,6 +102,12 @@ timeframe = "D1"
 warmup_bars = 200                    # 규칙 (W)
 max_staleness_ms = 35100000          # 규칙 (S): 정규장 390분 x 1.5
 authority = "CONFIRMATORY"           # STRATEGY.md §3-5 "확인, 절대 originate 아님" (레지스트리 상한도 CONFIRMATORY)
+trigger = "SCHEDULED"
+
+[[data_contract.optional]]
+capability = "HIDDEN_GEM.GRADE"      # STRATEGY.md §5-2 스타터 소스 "HIDDEN_GEM"(§3-2 4조건 등급 A) · 생산자 = composition/derive_acc.rs (2026-10-03 STR-25 2-D)
+max_staleness_ms = 35100000          # 규칙 (S): 일 단위 사실 = D1 과 같은 예산 (ACC_HIDDEN_GEM@1.0.0 과 같은 값)
+authority = "CONFIRMATORY"           # 스타터의 소스 축 확인만 — 후보 발생은 S04 발견 규칙(§3-5 "확인, 절대 originate 아님")
 trigger = "SCHEDULED"
 
 [data_contract.unknown_policy]

@@ -7,15 +7,25 @@
 //! | [`trend_template`] | `stockbot/strategies/signals/specialists/trend_template.py` | `TREND_TEMPLATE_PASS` · `_NEAR` · `_FAIL` |
 //! | [`trend_state`] | `stockbot/strategies/signals/specialists/trend_state.py` | `STOCK_TREND_UPTREND` · `_DOWNTREND` · `_SIDEWAYS` |
 //! | [`rs_rating`] | `stockbot/strategies/signals/factors/rs_rating.py` + the pool rule of `stockbot/markets/kr/sources/krx_rs_provider.py` | `RS_LEADER` · `RS_LAGGARD` |
-//! | [`screeners`] | `stockbot/strategies/ranking/screeners.py` (SWING_QUALITY · SEPA_STAGE2 · MEGA_MULTIDAY) | `SCREENER_*` and the `SCREENER_*_DIED_AT_*` receipts |
+//! | [`screeners`] | `stockbot/strategies/ranking/screeners.py` (all 13 `_SPECS`, numeric gates included) | `SCREENER_*` and the `SCREENER_*_DIED_AT_*` receipts |
+//! | [`engines`] · [`patterns`] | the daily specialists (`specialists/*.py`) through their adapters (`specialists/adapters/*.py`) | `VCP_DETECTED` · `CUP_HANDLE_DETECTED` · `MOMENTUM_52W_BREAKOUT_DETECTED` · `VOLUME_DRYUP_PULLBACK_DETECTED` · `VOLUME_MONEY_SURGE_DETECTED` · `MPL_T*` · … and every engine's `support` / `resistance` |
+//! | [`context`] | `overhead_supply.py` · `markets/kr/signals/limit_up.py` · `flow_signals/close_strength.py` | `OVERHEAD_SUPPLY_*` · `LIMIT_UP_*` · `CLOSE_STRONG` |
+//! | [`confluence`] | `structure/producers/level_confluence.py` · `classify/candidate_type_classifier.py` (+ the scout's level proximity) | `LEVEL_CONFLUENCE_n` · the candidate types |
 //!
-//! Every price comparison of the first two is exact integer arithmetic on the
-//! closes at one scale (the legacy compares float means; the two agree except
-//! on an exact float tie, which the integers decide exactly). The RS rating is
-//! a cross-sectional `f64` statistic and keeps the legacy float arithmetic in
-//! its order. Nothing here reads a clock, a file or the environment: the caller
-//! chooses which bars were knowable.
+//! Every price comparison of the trend template and state is exact integer
+//! arithmetic on the closes at one scale (the legacy compares float means; the
+//! two agree except on an exact float tie, which the integers decide exactly).
+//! The RS rating, the engines and the context tags are float code in the
+//! legacy, and are ported as float code in its order ([`pyf`]: CPython 3.12
+//! `sum()`, the same doubles for the same prices) — parity-pinned bit for bit
+//! (`tests/golden_screen_engines.rs`). Nothing here reads a clock, a file or
+//! the environment: the caller chooses which bars were knowable.
 
+pub mod confluence;
+pub mod context;
+pub mod engines;
+pub mod patterns;
+pub mod pyf;
 pub mod rs_rating;
 pub mod screeners;
 pub mod trend_state;
