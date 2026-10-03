@@ -53,6 +53,7 @@
 
 pub mod abi;
 pub mod accumulate;
+pub mod candidate_grade;
 pub mod capability;
 pub mod disclosure;
 pub mod error;

@@ -35,6 +35,7 @@ pub mod quant;
 pub mod regime;
 pub mod relative_strength;
 pub mod resample;
+pub mod screen;
 pub mod sector_rs;
 pub mod structure;
 pub mod tick;

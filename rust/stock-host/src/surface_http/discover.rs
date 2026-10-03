@@ -21,6 +21,12 @@
 //!   candidates of the same market and symbol; the runner's own discovery
 //!   list is its own block.
 //!
+//! A runner candidate (a scan row's `runner[]` join and the runner block's
+//! rows) carries `candidate_grade`: the §3-3 grade, playbook score, breakdown
+//! and §5-2 sources the runner itself decided and restated on the scenario's
+//! valuation document (`composition/derive_grade.rs`) — projected, never
+//! computed here.
+//!
 //! Nothing here scores, ranks, grades or recommends. Rows keep the producer's
 //! order (KR `display_rank`, US file order), facet counts only count rows,
 //! and a value no producer emits is a `gaps[]` entry with its reason.
@@ -486,6 +492,7 @@ fn runner_join(candidate: &Candidate, display: Display<'_>) -> Value {
         "expiry_at": scenario.and_then(|s| rfc3339_micros(s.coordinates().expiry_at_ns().div_euclid(1_000))),
         "current": display.mark(&candidate.instrument_id),
         "distance": display.distance(record.id.as_str()),
+        "candidate_grade": display.candidate_grade(record.id.as_str()),
     })
 }
 
@@ -1070,7 +1077,14 @@ fn runner_block(
                 .map(|(c, facts)| {
                     let mut row =
                         runtime::candidate_row(c, &read.instruments, Some(&facts.families), names);
-                    display::decorate_candidate(&mut row, Display::of(Some(facts), read.now_ns()));
+                    let shown = Display::of(Some(facts), read.now_ns());
+                    display::decorate_candidate(&mut row, shown);
+                    if let Value::Object(map) = &mut row {
+                        map.insert(
+                            "candidate_grade".into(),
+                            shown.candidate_grade(c.record.id.as_str()),
+                        );
+                    }
                     row
                 })
                 .collect();

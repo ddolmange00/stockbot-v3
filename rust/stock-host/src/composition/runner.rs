@@ -287,6 +287,7 @@ use stock_runtime::trial::{
     TrialSpecDraft, TrialSpecHash,
 };
 use stock_strategy::VerifiedPackage;
+use stock_strategy::candidate_grade::{CandidateGradeReport, S04_STRATEGY_ID, grade_candidate};
 use stock_strategy::lifecycle::{CandidateRecordWire, DiscoverySignal, ScenarioFacts};
 use stock_strategy::registry::capability::{self, CapabilityId, CapabilityRegistry};
 use stock_strategy::registry::store::ActiveSet;
@@ -295,6 +296,7 @@ use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::BARS_DATASET;
 
 use super::derive::Derivation;
+use super::derive_grade::GradeBook;
 use super::disclosure::{self, DisclosureGate};
 use super::lake_daily::LakeDailySource;
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
@@ -1542,6 +1544,10 @@ pub struct Runner {
     /// `instruments[]`), for the display valuation only: `markets` is what the
     /// views said and stays the decision side's one attribution.
     declared_markets: BTreeMap<String, MarketId>,
+    /// The daily screens and RS cross-sections behind the §3-3 grade of an S04
+    /// candidate (`derive_grade.rs`): the starter reads it, the display
+    /// valuation restates it. A cache of the bar store at the instant asked.
+    grades: GradeBook,
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -2301,6 +2307,7 @@ impl Runner {
             seal_refused: BTreeSet::new(),
             marks: MarkBook::default(),
             declared_markets: BTreeMap::new(),
+            grades: GradeBook::default(),
         };
         trace("restore");
         runner.warm_daily(earlier, &daily_generations, window)?;
@@ -2648,6 +2655,33 @@ impl Runner {
             published_at_ns: now_ns,
             ..ValuationSnapshot::default()
         };
+        // The §3-3 grade of every open S04 candidate, restated on its
+        // SCENARIO document (`candidate_grade`) — the same function the
+        // starter asks, at this instant.
+        let graded: Vec<(CandidateId, ScenarioEnvelope)> = self
+            .committed
+            .values()
+            .filter(|record| {
+                !record.state.is_terminal() && record.id.strategy_id() == S04_STRATEGY_ID
+            })
+            .filter_map(|record| Some((record.id.clone(), record.scenario.clone()?)))
+            .collect();
+        let mut grades: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        for (candidate, scenario) in &graded {
+            let hidden_gem = self
+                .markets
+                .get(candidate.instrument_id())
+                .and_then(|market| {
+                    self.composition
+                        .view(*market, candidate.instrument_id(), 0, now_ns)
+                        .ok()
+                })
+                .as_ref()
+                .and_then(decided_grade);
+            if let Some(report) = self.candidate_grade(candidate, scenario, hidden_gem, now_ns) {
+                grades.insert(candidate.as_str().to_owned(), grade_document(&report));
+            }
+        }
         let mut reads = Vec::with_capacity(self.accounts.len());
         for account in &self.accounts {
             reads.push((
@@ -2749,14 +2783,20 @@ impl Runner {
             if let (Some(scenario), Some(market)) =
                 (record.scenario.as_ref(), tracked.get(instrument))
             {
-                snapshot.rows.push(scenario_row(
+                let mut row = scenario_row(
                     record.id.as_str(),
                     instrument,
                     *market,
                     scenario,
                     marks.get(instrument),
                     now_ns,
-                ));
+                );
+                if let (Some(grade), serde_json::Value::Object(doc)) =
+                    (grades.remove(record.id.as_str()), &mut row.doc)
+                {
+                    doc.insert("candidate_grade".into(), grade);
+                }
+                snapshot.rows.push(row);
             }
         }
         for (instrument, market) in &tracked {
@@ -4312,6 +4352,43 @@ impl Runner {
         Ok(())
     }
 
+    /// The §3-3 grade of an S04 candidate at `now_ns` (`derive_grade.rs`,
+    /// `stock_strategy::candidate_grade`), its trigger the scenario's entry
+    /// and `hidden_gem` the instrument's decided §3-2 grade. `None` for any
+    /// other package, an instrument whose market no view has said, or one
+    /// without a knowable completed daily bar. The RS cross-section's universe
+    /// is the instruments the views attributed to the market, benchmarks left
+    /// out.
+    fn candidate_grade(
+        &mut self,
+        candidate: &CandidateId,
+        scenario: &ScenarioEnvelope,
+        hidden_gem: Option<stock_strategy::accumulate::Grade>,
+        now_ns: i64,
+    ) -> Option<CandidateGradeReport> {
+        if candidate.strategy_id() != S04_STRATEGY_ID {
+            return None;
+        }
+        let instrument = candidate.instrument_id();
+        let market = *self.markets.get(instrument)?;
+        let markets = &self.markets;
+        let derivation = self.derivation.as_ref();
+        let universe = || -> Vec<&str> {
+            markets
+                .iter()
+                .filter(|(id, of)| {
+                    **of == market && !derivation.is_some_and(|d| d.is_benchmark(id))
+                })
+                .map(|(id, _)| id.as_str())
+                .collect()
+        };
+        let screen = self
+            .grades
+            .screen(&self.bars, instrument, market, &universe, now_ns)?;
+        let trigger = stock_data::bar::to_f64(scenario.coordinates().entry());
+        Some(grade_candidate(&screen, Some(trigger), hidden_gem))
+    }
+
     /// The starters of one account (`plan::plan_starters`) over the candidates
     /// that wait for their trigger in a package that plans a starter, each on
     /// its instrument's last view of the tick; every granted starter opens its
@@ -4319,12 +4396,16 @@ impl Runner {
     ///
     /// Only an eligible candidate becomes a draft ([`decide_starter`]
     /// pre-judged here so a waiting candidate writes nothing): its grade, its
-    /// source, its price below the trigger within the chase band. **No §3-3
-    /// candidate grade has a producer in this runner** (`STRATEGY.md` §3-3's
-    /// `candidate_grade` kernel has none of its inputs wired), so the grade is
-    /// unknown and no starter is taken until one exists — the trigger keeps its
-    /// single-leg entry. The source axis reads the decided `HIDDEN_GEM.GRADE`:
-    /// A is the HIDDEN_GEM source (§3-1, the four-condition intersection).
+    /// source, its price below the trigger within the chase band. The grade
+    /// and the source are [`Runner::candidate_grade`]'s (`derive_grade.rs`,
+    /// `stock_strategy::candidate_grade`): the §3-3 grade over the axes this
+    /// runner can measure — A only when the measured hits reach the A cut, a
+    /// B or C that the unmeasured axes could still lift to A reads as unknown
+    /// — and the source when the decided `HIDDEN_GEM.GRADE` is A (§3-1, the
+    /// four-condition intersection) or `SEPA_STAGE2` / `MEGA_MULTIDAY` /
+    /// `SWING_QUALITY` matched. A granted starter's read set carries the
+    /// daily bar the grade is as of (and the §3-2 grade when it is the
+    /// source).
     #[allow(clippy::too_many_arguments)]
     fn plan_account_starters(
         &mut self,
@@ -4377,10 +4458,16 @@ impl Runner {
             let Ok(price) = Price::new(close.raw(), close.scale()) else {
                 continue;
             };
-            // No §3-3 candidate grade producer (doc above): unknown.
-            let grade = None;
-            let source_eligible =
-                decided_grade(view).map(|grade| grade == stock_strategy::accumulate::Grade::A);
+            // The §3-3 grade and the §5-2 source axis (doc above).
+            let hidden_gem = decided_grade(view);
+            let graded = self.candidate_grade(&candidate, &scenario, hidden_gem, now_ns);
+            let grade = graded
+                .as_ref()
+                .and_then(CandidateGradeReport::starter_grade);
+            let source_eligible = graded
+                .as_ref()
+                .and_then(|r| r.source_eligible)
+                .or((hidden_gem == Some(stock_strategy::accumulate::Grade::A)).then_some(true));
             let family = self
                 .families
                 .get(instrument)
@@ -4402,6 +4489,24 @@ impl Runner {
                 continue;
             };
             let mut read = vec![print_id];
+            // The grade's evidence on the decision tape: the daily bar the
+            // screen is as of, and the §3-2 grade when it is the source.
+            if let Some(graded) = &graded {
+                let mut evidence = vec![CapabilityId("OHLCV.D1".to_owned())];
+                if graded.source_tags.iter().any(|tag| tag == "HIDDEN_GEM") {
+                    evidence.push(CapabilityId(
+                        super::derive_acc::HIDDEN_GEM_GRADE.to_string(),
+                    ));
+                }
+                for capability in &evidence {
+                    if let Some(fact) = view.facts.get(capability)
+                        && let Ok(id) = fact_event_id(fact)
+                        && !read.contains(&id)
+                    {
+                        read.push(id);
+                    }
+                }
+            }
             let atr = entry_atr(view).and_then(|atr| {
                 if atr.scale() <= price.scale() {
                     atr.normalize_to(price.scale()).ok()
@@ -5949,6 +6054,20 @@ fn warm_history(
         }
     }
     Ok(generations)
+}
+
+/// The `candidate_grade` document of a SCENARIO valuation row: the report
+/// (`stock_strategy::candidate_grade`) and the grade the §5-2 starter reads
+/// from it (`starter_grade`, `null` = unknown).
+fn grade_document(report: &CandidateGradeReport) -> serde_json::Value {
+    let mut doc = serde_json::to_value(report).unwrap_or(serde_json::Value::Null);
+    if let serde_json::Value::Object(map) = &mut doc {
+        map.insert(
+            "starter_grade".into(),
+            serde_json::json!(report.starter_grade()),
+        );
+    }
+    doc
 }
 
 /// The view's decided `HIDDEN_GEM.GRADE` (`derive_acc.rs`): the fact's grade

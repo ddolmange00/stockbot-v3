@@ -649,6 +649,13 @@ impl Derivation {
         Some((atr, levels))
     }
 
+    /// Whether `instrument` is a market's named benchmark — context, not
+    /// universe (`derive_acc.rs`): the candidate grade's RS cross-section
+    /// leaves it out (`derive_grade.rs`).
+    pub fn is_benchmark(&self, instrument: &str) -> bool {
+        self.benchmark.is_benchmark(instrument)
+    }
+
     /// The `acc_inputs.v1` snapshots held.
     pub fn acc_inputs(&self) -> &AccInputBook {
         self.grade.book()

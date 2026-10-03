@@ -104,6 +104,10 @@
         "registration_source": "auto",
         "runner": [
           {
+            "candidate_grade": {
+              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+              "grade": null
+            },
             "candidate_id": "KR:005930:S04@1.0.0:base-1:DAYS:1",
             "current": {
               "age_sec": null,
@@ -188,6 +192,10 @@
         "registration_source": "manual",
         "runner": [
           {
+            "candidate_grade": {
+              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+              "grade": null
+            },
             "candidate_id": "US:AAPL:S04@1.0.0:base-1:DAYS:1",
             "current": {
               "age_sec": null,
@@ -264,6 +272,10 @@
         "registration_source": "auto",
         "runner": [
           {
+            "candidate_grade": {
+              "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+              "grade": null
+            },
             "candidate_id": "KR:000660:S04@1.0.0:base-1:DAYS:1",
             "current": {
               "age_sec": null,

@@ -1574,6 +1574,16 @@ fn the_runner_values_its_own_book_at_the_mark_and_publishes_it() {
     let scenario = row("SCENARIO", candidate().as_str());
     assert_eq!(scenario["entry"]["distance"], "-5");
     assert_eq!(scenario["entry"]["distance_bp"], -5);
+    // The S04 candidate's §3-3 grade (`derive_grade.rs`), restated: 200 daily
+    // bars are short of the template's and the RS score's 252, and one
+    // instrument is no cross-section — said so, never a fabricated A.
+    let grade = &scenario["candidate_grade"];
+    assert_eq!(grade["rule"], "s04_candidate_grade.v1", "{scenario}");
+    assert_eq!(grade["screen"]["trend_template"], Value::Null);
+    assert_eq!(grade["screen"]["rs"]["state"], "NO_MAP");
+    assert_ne!(grade["grade"], "A");
+    assert_eq!(grade["starter_grade"], Value::Null);
+    assert_eq!(grade["source_eligible"], Value::Null);
     let instrument = row("INSTRUMENT", INSTRUMENT);
     assert_eq!(instrument["week52"]["basis"], "COMPLETED_D1");
 

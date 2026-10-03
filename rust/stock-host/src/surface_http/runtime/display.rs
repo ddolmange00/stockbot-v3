@@ -186,6 +186,35 @@ impl<'a> Display<'a> {
         })
     }
 
+    /// `candidate_grade` of a candidate: the §3-3 grade, playbook score,
+    /// breakdown and sources the runner restated on the scenario's valuation
+    /// document (`composition/runner.rs` `grade_document`), with
+    /// `blank_reason` = why it is stale; or a blank with its reason. The
+    /// surface grades nothing itself.
+    pub fn candidate_grade(&self, candidate_id: &str) -> Value {
+        let publication = self.publication_reason();
+        let grade = self
+            .valuation("SCENARIO", candidate_id)
+            .and_then(|doc| doc.get("candidate_grade"));
+        match grade {
+            Some(Value::Object(doc)) => {
+                let mut doc = doc.clone();
+                doc.insert(
+                    "blank_reason".into(),
+                    publication.map_or(Value::Null, Value::String),
+                );
+                Value::Object(doc)
+            }
+            _ => json!({
+                "grade": null,
+                "blank_reason": publication.unwrap_or_else(|| {
+                    "러너가 이 후보의 등급을 게시하지 않음 — S04 후보가 아니거나 시나리오·완료 일봉이 없음"
+                        .to_string()
+                }),
+            }),
+        }
+    }
+
     /// `valuation{market_value, unrealized_gross, close_fee, unrealized_net,
     /// unrealized_net_bp_of_cost, r_multiple_bp, close_fee_basis, mark,
     /// r_blank_reason, blank_reason}` of a position (`<account>:<lot>`).
