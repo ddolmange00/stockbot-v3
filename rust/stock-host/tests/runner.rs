@@ -794,7 +794,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             facts: vec![SESSION_ACTIVITY],
             tape_from_ns: day(9, 0, 0),
             benchmarks: Vec::new(),
-            acc_inputs: None,
+            acc_inputs: Some(acc_inputs(&lake.join("acc_inputs"), &[])),
         },
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,
@@ -805,6 +805,44 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             until: Rc::clone(until),
         })),
     }
+}
+
+/// The `acc_inputs.v1` KR snapshot of 2026-09-21, produced that evening at
+/// 19:40 KST, under `dir`: the DART list (the A11 gate's and the §7-1 ⑤
+/// exit's input, `composition/disclosure.rs`) of `INSTRUMENT` and `OTHER`,
+/// every filing from 2026-06-01 through the 21st — `records`
+/// (`(date, title, filing)`) and nothing else.
+fn acc_inputs(dir: &Path, records: &[(&str, &str, &str)]) -> PathBuf {
+    let produced = kst(date("2026-09-21"), 19, 40, 0);
+    let feed = json!({
+        "status": "PRESENT", "quality": "HEALTHY",
+        "complete_from": "2026-06-01", "complete_through": "2026-09-21",
+        "records": records
+            .iter()
+            .map(|(date, title, filing)| json!({"date": date, "title": title, "filing": filing}))
+            .collect::<Vec<_>>(),
+    });
+    let mut instruments = serde_json::Map::new();
+    for instrument in [INSTRUMENT, OTHER] {
+        instruments.insert(
+            instrument.to_owned(),
+            json!({ "disclosures": feed.clone() }),
+        );
+    }
+    let snapshot = json!({
+        "schema": "acc_inputs.v1", "market": "KR", "as_of_date": "2026-09-21",
+        "as_of_ns": kst(date("2026-09-21"), 15, 30, 0), "produced_at_ns": produced,
+        "producer": {"job": "runner-golden", "version": "1"}, "sources": [],
+        "instruments": instruments,
+    });
+    let folder = dir.join("KR");
+    std::fs::create_dir_all(&folder).expect("acc_inputs folder");
+    std::fs::write(
+        folder.join(format!("2026-09-21.{produced}.acc_inputs.v1.json")),
+        serde_json::to_vec(&snapshot).expect("snapshot bytes"),
+    )
+    .expect("the snapshot is written");
+    dir.to_path_buf()
 }
 
 // ── the two services ────────────────────────────────────────────────────────
@@ -1407,6 +1445,72 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
         Some(&fixed(day(9, 0, 0)))
     );
     assert!(!rig.runtime().snapshot().fenced);
+}
+
+// ── A11 공시 하드블록 ─────────────────────────────────────────────────────────
+
+/// The morning up to the trigger, booted on `acc_inputs`: the tick's report
+/// and every no-trade row naming `code`.
+fn trigger_under(acc_inputs: Option<PathBuf>, code: &str) -> (TickReport, Vec<String>) {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let mut config = rig.config();
+    config.derivations.acc_inputs = acc_inputs;
+    rig.boot_with(config, day(8, 55, 0))
+        .expect("the runner boots");
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
+    let trigger = rig.tick(day(9, 15, 1));
+    let rows = rig.strings(&format!(
+        "SELECT record_json FROM no_trade_record WHERE record_json LIKE '%{code}%'"
+    ));
+    (trigger, rows)
+}
+
+/// `STRATEGY.md` §5-1 A11 through the runner: a block-grade filing of the 90
+/// days before the decision date (2026-09-18 횡령·배임) refuses the trigger
+/// `SAFETY_DENY` — no entry, the row names the filing; with no disclosure list
+/// named, KR new risk is refused `DATA_NOT_READY` (never read as clear). A
+/// warn-grade filing (유상증자) does not block: the normal morning enters.
+#[test]
+fn an_adverse_filing_or_no_disclosure_list_refuses_the_entry() {
+    let blocked_dir = Temp::new();
+    let blocked = acc_inputs(
+        &blocked_dir.0,
+        &[(
+            "2026-09-18",
+            "주요사항보고서(횡령ㆍ배임 혐의발생)",
+            "20260918000321",
+        )],
+    );
+    let (trigger, rows) = trigger_under(Some(blocked), "DISCLOSURE_BLOCK");
+    assert_eq!(trigger.entries, 0, "the block filing refuses the entry");
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("SAFETY_DENY") && row.contains("20260918000321")),
+        "{rows:#?}"
+    );
+
+    let (trigger, rows) = trigger_under(None, "DISCLOSURE_UNKNOWN");
+    assert_eq!(trigger.entries, 0, "no list: not clear");
+    assert!(
+        rows.iter().any(|row| row.contains("DATA_NOT_READY")),
+        "{rows:#?}"
+    );
+
+    let warn_dir = Temp::new();
+    let warn = acc_inputs(
+        &warn_dir.0,
+        &[(
+            "2026-09-21",
+            "주요사항보고서(유상증자결정)",
+            "20260921000654",
+        )],
+    );
+    let (trigger, _) = trigger_under(Some(warn), "DISCLOSURE_");
+    assert_eq!(trigger.entries, 1, "a warn-grade filing does not block");
 }
 
 // ── the display valuation (runtime.sqlite generation 10) ────────────────────

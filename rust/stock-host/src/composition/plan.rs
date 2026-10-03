@@ -53,6 +53,8 @@
 //! | 3 | package: a capital policy other than `RISK_BASED` or `TARGET_WEIGHT` (`UNSUPPORTED_CAPITAL_POLICY`), a risk budget with no rate (`UNSUPPORTED_RISK_BUDGET`), an accumulation plan other than [`ACCUMULATION_PLANS`] (`UNSUPPORTED_ACCUMULATION_PLAN`) | `SAFETY_DENY` |
 //! | 3 | facts: none for the instrument (`MISSING`), another market's (`MARKET_MISMATCH`, `UNSUPPORTED`), scenario prices or ADV off the account's money scale (`SCALE_MISMATCH`, `UNSUPPORTED`), a negative ADV (`CONFLICTED`) | `DATA_NOT_READY` |
 //! | 3 | instrument: session not `REGULAR` or unknown; broker truth not `MATCHED` and valid; held, with a working BUY, or sized earlier in the batch (arbitration may still refuse that one); no price stop (`RISK_BASED` only — ACCUMULATE has none, §7-2) | `SAFETY_DENY` |
+//! | 3 | A11 공시 하드블록 (`disclosure.rs`, every package — `STRATEGY.md` §5-1 applies the HARD_GATE to ACCUMULATE too): a block-grade DART filing in the 90 days before the decision date (`DISCLOSURE_BLOCK`) | `SAFETY_DENY` |
+//! | 3 | A11's input cannot show the window clear — no admissible snapshot, the instrument unlisted, the feed short (`DISCLOSURE_UNKNOWN`; a market without the rule, US, passes) | `DATA_NOT_READY` |
 //! | 3 | market event unseen, from the future, or ≥ 15 min old | `DATA_NOT_READY` |
 //! | 3 | quote absent, from the future, older than the policy's quote tolerance (`STALE`), or not `HEALTHY` — except a replay without a quote, which records `spread_unobserved` and passes | `DATA_NOT_READY` |
 //! | 4 | the chase limit cannot be placed; the limit is not above the stop; the stop is wider than 8 % of the limit (`STOP_TOO_WIDE`); reward/risk below 1.5 (`HARD_GATE`) | `SAFETY_DENY` |
@@ -268,6 +270,7 @@ use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche}
 use stock_strategy::lifecycle::CandidateRegistry;
 use stock_strategy::registry::store::ActiveSet;
 
+use super::disclosure::DisclosureGate;
 use super::scan::{EntryIntentDraft, read_set_refs};
 use crate::execution::{AllocationCommit, CapitalView, ExecutionPlan, KillView};
 
@@ -544,6 +547,8 @@ pub struct InstrumentFacts {
     /// The decided §3-2 grade (`HIDDEN_GEM.GRADE`) at the instant, when one
     /// is; sizes a `TARGET_WEIGHT` tranche.
     pub hidden_gem_grade: Option<Grade>,
+    /// The A11 disclosure gate at the instant (`disclosure::entry_gate`).
+    pub disclosure: DisclosureGate,
 }
 
 /// The tick's market facts, by instrument id.
@@ -1476,6 +1481,22 @@ fn instrument_gate(
             scenario.scenario_id(),
             scenario.revision()
         ));
+    }
+    match &facts.disclosure {
+        DisclosureGate::NotApplicable | DisclosureGate::Clear { .. } => {}
+        DisclosureGate::Blocked { source, hit } => {
+            return safety(format!(
+                "DISCLOSURE_BLOCK: {} in {source} (A11 HARD_GATE)",
+                hit.describe()
+            ));
+        }
+        DisclosureGate::Unknown { reason } => {
+            return Err(Refusal::new(
+                NoTradeReason::DataNotReady,
+                Quality::Missing,
+                format!("DISCLOSURE_UNKNOWN: {reason} (A11 HARD_GATE)"),
+            ));
+        }
     }
     for (quality, condition) in [
         event_age(facts.last_market_event_ns, now),

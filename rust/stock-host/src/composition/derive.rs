@@ -604,32 +604,25 @@ impl Derivation {
         })
     }
 
-    /// Names the directory the `HIDDEN_GEM.GRADE` and `THESIS.INVALIDATION`
-    /// snapshots are read from (`acc_inputs.rs`), nothing read yet
-    /// ([`Derivation::refresh_acc_inputs`]). A derivation that declares either
-    /// needs one; one that declares neither takes `None`. The directory itself
-    /// may not exist yet: no snapshot is no grade, never a refusal.
+    /// Names the directory the `acc_inputs.v1` snapshots are read from
+    /// (`acc_inputs.rs`), nothing read yet ([`Derivation::refresh_acc_inputs`]):
+    /// the `HIDDEN_GEM.GRADE` and `THESIS.INVALIDATION` inputs, and the DART
+    /// disclosure list the runner's A11 entry gate and §7-1 ⑤ exit read
+    /// (`disclosure.rs`) whatever is derived. A derivation that declares
+    /// either capability needs one; without one, KR new risk is refused
+    /// `DISCLOSURE_UNKNOWN`. The directory itself may not exist yet: no
+    /// snapshot is no grade, never a refusal.
     pub fn with_acc_inputs(mut self, dir: Option<PathBuf>) -> Result<Self> {
         let declared = self
             .routes
             .keys()
             .any(|(_, capability)| derive_acc::ACC_INPUT_CAPABILITIES.contains(capability));
-        match (&dir, declared) {
-            (None, true) => {
-                return Err(contract(format!(
-                    "{} or {} is derived and no acc_inputs directory is named",
-                    derive_acc::HIDDEN_GEM_GRADE,
-                    derive_acc::THESIS_INVALIDATION
-                )));
-            }
-            (Some(_), false) => {
-                return Err(contract(format!(
-                    "an acc_inputs directory is named and neither {} nor {} is derived",
-                    derive_acc::HIDDEN_GEM_GRADE,
-                    derive_acc::THESIS_INVALIDATION
-                )));
-            }
-            _ => {}
+        if dir.is_none() && declared {
+            return Err(contract(format!(
+                "{} or {} is derived and no acc_inputs directory is named",
+                derive_acc::HIDDEN_GEM_GRADE,
+                derive_acc::THESIS_INVALIDATION
+            )));
         }
         self.grade = HiddenGemGrade::new(dir);
         Ok(self)

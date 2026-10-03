@@ -54,6 +54,7 @@
 //! | [`ManageRuntime::on_clock`] | the engine clock | `Clock` for a lot whose `PM_PROTECTION` deadline has passed |
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
 //! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
+//! | [`ManageRuntime::on_disclosure`] | a §7-1 ⑤ adverse DART filing usable since the lot's entry (`disclosure.rs`) | `ExitRequested{PROTECTIVE}` — protective, `AUTO`, cause `ADVERSE_DISCLOSURE` |
 //!
 //! Every call takes the runtime's single `engine_delivery_seq` cursor
 //! (`WAVE2_CONTRACT` §1): each reducer event and each tape link takes the next
@@ -76,8 +77,10 @@
 //! # Gates (`WAVE2_CONTRACT` §6 S-7, the adopted researcher table)
 //!
 //! A decision is judged before it reaches the reducer; the first gate that
-//! refuses names the [`HoldReason`]. Protective = ③, the deadline fallback and
-//! a human protective command; discretionary = a `MARKET` `EXIT`; reduce = a
+//! refuses names the [`HoldReason`]. Protective = ③, the deadline fallback, a
+//! human protective command and a §7-1 ⑤ adverse filing — none of which the
+//! A11 entry gate or the kill switch holds back (`AGENTS.md` §2: blocking new
+//! risk never blocks a protective exit); discretionary = a `MARKET` `EXIT`; reduce = a
 //! `LIMIT` take-profit; raise = a stop move, which sends no order.
 //!
 //! | condition | protective | discretionary | reduce | raise |
@@ -493,6 +496,9 @@ pub enum Cause {
     HumanProtect,
     /// A human protective command for part of the lot.
     HumanReduce,
+    /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산: an adverse DART filing
+    /// usable since the lot's entry (`disclosure.rs`).
+    AdverseDisclosure,
     /// The lattice as a whole: a hold decided before any rung was evaluated,
     /// or a bar or a mark the lot's books refused.
     Lattice,
@@ -515,6 +521,7 @@ impl Cause {
             Cause::ProtectionDeadline => "PROTECTION_DEADLINE",
             Cause::HumanProtect => "HUMAN_PROTECT",
             Cause::HumanReduce => "HUMAN_REDUCE",
+            Cause::AdverseDisclosure => "ADVERSE_DISCLOSURE",
             Cause::Lattice => "LATTICE",
             Cause::Reconcile => "RECONCILE",
             Cause::Execution => "EXECUTION",
@@ -528,6 +535,7 @@ impl Cause {
             "PROTECTION_DEADLINE" => Cause::ProtectionDeadline,
             "HUMAN_PROTECT" => Cause::HumanProtect,
             "HUMAN_REDUCE" => Cause::HumanReduce,
+            "ADVERSE_DISCLOSURE" => Cause::AdverseDisclosure,
             "LATTICE" => Cause::Lattice,
             "RECONCILE" => Cause::Reconcile,
             "EXECUTION" => Cause::Execution,
@@ -719,6 +727,20 @@ pub struct ProtectRequest {
     pub quantity: Qty,
     /// The command's expiry.
     pub expires_at_ns: i64,
+}
+
+/// A §7-1 ⑤ adverse filing for one open lot (`disclosure::exit_trigger`,
+/// read by the runner from the admissible `acc_inputs.v1` snapshot).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DisclosureExit {
+    /// `<account>:<lot>`.
+    pub position_id: String,
+    /// The snapshot read (`AccSnapshot::id`).
+    pub source: String,
+    /// The filing id (DART `rcept_no`).
+    pub filing: String,
+    /// What the filing is: category, severity, date, title.
+    pub detail: String,
 }
 
 /// An exit-forecast lean, injected until its producer exists.
@@ -1829,6 +1851,61 @@ impl ManageRuntime {
                 same_market(calendar, lot.market())?;
                 protect_step(work, lot, request, session, gates, at, calendar)
             });
+            work.put(lot);
+            result
+        })
+    }
+
+    /// `STRATEGY.md` §7-1 ⑤ 악재공시 즉시 전량청산 (module doc, "Calls"): a lot
+    /// holding shares and not already leaving takes `ExitRequested{PROTECTIVE}`
+    /// — a whole-lot `MARKET` sell the kill switch does not stop — under the
+    /// protective gates; a closed lot, one that holds nothing (its `DAY` entry
+    /// was placed before the filing could be read) or one already exiting
+    /// changes nothing. Presented on every tick while the filing stands, so a
+    /// sell that ends unfilled is issued again (a refused one after its
+    /// backoff). A decision the lot's books refuse freezes the lot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_disclosure(
+        &mut self,
+        exit: &DisclosureExit,
+        session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        let Some(lot) = self.book.lots.get(&exit.position_id) else {
+            return Err(ManageError::UnknownPosition {
+                position_id: exit.position_id.clone(),
+            });
+        };
+        if lot.state.phase().is_terminal()
+            || lot.state.phase() == PositionPhase::Exiting
+            || lot.state.qty().raw() <= 0
+        {
+            return Ok(ManageBatch::default());
+        }
+        let what = format!(
+            "DISCLOSURE {} in {} at {}",
+            exit.detail,
+            exit.source,
+            at.decision_at_ns()
+        );
+        self.run(seq, |work| {
+            let mut lot = work.take(&exit.position_id)?;
+            let result = contained(
+                work,
+                &mut lot,
+                Cause::AdverseDisclosure,
+                &what,
+                |work, lot| {
+                    same_market(calendar, lot.market())?;
+                    disclosure_step(work, lot, exit, session, gates, at, calendar)
+                },
+            );
             work.put(lot);
             result
         })
@@ -4729,6 +4806,78 @@ fn protect_step(
     Ok(())
 }
 
+/// [`ManageRuntime::on_disclosure`] for one lot: the protective column of the
+/// gates (module doc, "Gates"), then `ExitRequested{PROTECTIVE}` — whose sell
+/// the durable ledger cuts — under an `AUTO` decision that names the filing.
+#[allow(clippy::too_many_arguments)]
+fn disclosure_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    exit: &DisclosureExit,
+    session: Option<SessionState>,
+    gates: &ManageGates,
+    at: Pit4,
+    calendar: &dyn MarketCalendar,
+) -> Result<(), ManageError> {
+    let now = at.decision_at_ns();
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let cause = Cause::AdverseDisclosure;
+    if lot.memory.contradicted {
+        hold(work, lot, cause, HoldReason::LotContradiction);
+        return Ok(());
+    }
+    if !judge.matching_ok {
+        hold(work, lot, cause, HoldReason::SessionClosed);
+        return Ok(());
+    }
+    if lot.state.phase() == PositionPhase::UnknownRecovery {
+        hold(work, lot, cause, HoldReason::UnknownRecovery);
+        return Ok(());
+    }
+    if work.sell_working(lot) {
+        cancel_first(work, lot)?;
+        hold(work, lot, cause, HoldReason::ExitWorking);
+        return Ok(());
+    }
+    let context = judge.context();
+    if let Some(refusal) = backoff_holds(lot, &context, now) {
+        hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
+        return Ok(());
+    }
+    if ledger_check(work, lot, account, cause) <= 0 {
+        return Ok(());
+    }
+    lot.memory.last_hold = None;
+    let fact =
+        EventId::new(format!("disclosure:{}:{}", exit.source, exit.filing)).map_err(tape_error)?;
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Auto,
+        facts: vec![fact],
+        class: PriorityClass::Safety,
+        source_seq: 0,
+        at_ns: now,
+        account,
+        context,
+    };
+    let ordering = work.key(
+        PriorityClass::Safety,
+        0,
+        format!("disclosure:{}:{}", lot.lot_id.as_str(), exit.filing),
+    )?;
+    let transition = reduce(
+        lot,
+        &PositionEvent::ExitRequested {
+            ordering,
+            reason: ExitReason::Protective,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    )?;
+    absorb(work, lot, &decision, &transition)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5011,6 +5160,7 @@ mod tests {
             Cause::ProtectionDeadline,
             Cause::HumanProtect,
             Cause::HumanReduce,
+            Cause::AdverseDisclosure,
             Cause::Lattice,
             Cause::Reconcile,
             Cause::Execution,

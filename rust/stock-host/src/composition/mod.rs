@@ -5,6 +5,7 @@ mod bars;
 mod boot;
 pub mod derive;
 pub mod derive_acc;
+pub mod disclosure;
 pub mod discovery;
 mod dispatch;
 pub mod hot_set;

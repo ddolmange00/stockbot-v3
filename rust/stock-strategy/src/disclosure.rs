@@ -1,0 +1,368 @@
+//! Adverse DART disclosures — `STRATEGY.md` §5-1 A11 공시 하드블록 (new
+//! risk) and §7-1 ⑤ 악재공시 즉시 전량청산 (held lots). Pure: a disclosure
+//! feed and the decision day in, a verdict out. No clock, no I/O.
+//!
+//! # Classification — the legacy title table, verbatim
+//!
+//! [`classify`] is `stockbot/markets/kr/signals/dart_disclosure.py`
+//! `classify_disclosure` with its default `DartSeverityParams`: every one of
+//! the fifteen `_SEVERITY_CATEGORIES` ([`CATEGORIES`]) is matched on the
+//! trimmed title by substring, one keyword per category; the **primary** match
+//! is the most negative severity (the first in table order on a tie). A
+//! negative primary outside [`NON_REVERSIBLE`] whose title names a
+//! [`REVERSAL_TERMS`] term is neutralised (`reversed`), and so is a positive
+//! primary naming a [`POSITIVE_REVERSAL_TERMS`] term. `정정` is not a reversal
+//! (a corrected filing does not undo the event). The table, the reversal
+//! rules and the verdicts are fixed against the Python itself by
+//! `tests/fixtures/disclosure_parity.json` (`gen_disclosure_parity.py`).
+//!
+//! # Entry — A11 HARD_GATE ([`entry_gate`])
+//!
+//! New risk on an instrument is refused while a filing whose primary severity
+//! is at or below [`BLOCK_THRESHOLD`] (−70: 감사의견 거절·부적정·한정, 횡령·배임,
+//! 상장폐지·관리종목, 부도·회생·파산, 거래정지 — the legacy `block_entry`) lies in
+//! the window `[D − 90, D)` ([`BLOCK_WINDOW_DAYS`], the legacy `max_age_days`),
+//! `D` the market-local decision date. The same five categories and window
+//! are the §7-2 thesis block list (`accumulate::thesis`, which reads them
+//! from here).
+//!
+//! **Availability (DAT-11).** A DART list row carries a receipt *date*, no
+//! instant (`AvailabilityPolicy::NEXT_SESSION`): a filing dated `F` is used
+//! only by a decision on a date after `F`. The legacy counts `F = D` too
+//! (`_within_age`: `0 ≤ D − F`) — a look-ahead in replay, and the one
+//! deliberate difference from it.
+//!
+//! **Unknown is not clear.** A feed that is missing, or that does not hold
+//! every filing from the window's start through the last trading day before
+//! `D` (`complete_from ≤ D − 90`, `complete_through ≥ previous_session`),
+//! cannot show that no block filing exists: the gate is [`EntryGate::Unknown`]
+//! and the caller refuses new risk (`STRATEGY.md` §5-1 "NA = 절대 PASS 아님").
+//! A block filing the feed does hold blocks whatever its coverage.
+//!
+//! # Exit — §7-1 ⑤ ([`exit_trigger`])
+//!
+//! A held lot leaves at once, whole, on a filing whose primary category is one
+//! of the seven [`EXIT_CATEGORIES`] of `STRATEGY.md` §7-1 ⑤ (the five block
+//! categories, 감자 `capital_reduction` and 유증 `rights_issue`, whatever their
+//! grade — the legacy `require_block_grade = false`), dated on or after the
+//! lot's entry date and usable at the decision (dated before `D`). A filing
+//! before the entry date was known when the lot was entered: a block one kept
+//! it out, a warn one was accepted then and is not news now. "assessment 없음
+//! = 절대 발동 안 함": a missing feed never fires.
+//!
+//! The legacy exit list (`stockbot/position/news_invalidation.py`
+//! `_DEFAULT_MALAISE_CATEGORIES`) also names `dilutive_bond` (CB/BW 발행) and
+//! `unfaithful_disclosure` (불성실공시); the canon names seven, and this module
+//! follows the canon. The legacy polls only the current day's filings every
+//! 300 s; a date-only feed is usable from the next session, so the exit fires
+//! at the first decision of the next session at the earliest.
+//!
+//! # Choice among several filings
+//!
+//! The most negative severity, then the latest date, then the greatest filing
+//! id — a total order, so the same feed always names the same filing.
+
+use chrono::{Days, NaiveDate};
+
+use crate::accumulate::thesis::Disclosure;
+use crate::accumulate::{DecisionDay, Feed, Input};
+
+/// `DartSeverityParams.block_threshold`: a primary severity at or below it
+/// blocks new risk.
+pub const BLOCK_THRESHOLD: i16 = -70;
+/// `DartSeverityParams.warn_threshold`.
+pub const WARN_THRESHOLD: i16 = -40;
+/// The entry block's look-back in calendar days (`max_age_days`).
+pub const BLOCK_WINDOW_DAYS: u64 = 90;
+
+/// `_SEVERITY_CATEGORIES`: `(category, severity, keywords)`, the legacy's
+/// order.
+pub const CATEGORIES: [(&str, i16, &[&str]); 15] = [
+    (
+        "audit_rejection",
+        -100,
+        &[
+            "감사의견 거절",
+            "감사의견거절",
+            "감사의견 부적정",
+            "감사의견부적정",
+            "감사의견한정",
+            "감사의견 한정",
+        ],
+    ),
+    (
+        "embezzlement",
+        -95,
+        &["횡령", "배임", "횡령·배임", "횡령ㆍ배임"],
+    ),
+    (
+        "delisting",
+        -90,
+        &[
+            "상장폐지",
+            "상장 폐지",
+            "상폐",
+            "관리종목지정",
+            "관리종목 지정",
+        ],
+    ),
+    (
+        "bankruptcy",
+        -90,
+        &["부도", "회생절차", "회생개시", "파산", "기업회생"],
+    ),
+    ("trading_halt", -75, &["거래정지", "매매정지"]),
+    ("capital_reduction", -50, &["감자결정", "주식병합"]),
+    ("unfaithful_disclosure", -50, &["불성실공시"]),
+    ("rights_issue", -40, &["유상증자결정", "유상증자"]),
+    (
+        "dilutive_bond",
+        -40,
+        &["전환사채권발행결정", "신주인수권부사채권발행결정"],
+    ),
+    (
+        "ownership_change",
+        -30,
+        &["주식등의대량보유", "대량보유상황보고", "최대주주변경"],
+    ),
+    ("inquiry", -30, &["조회공시"]),
+    ("litigation", -30, &["소송등의", "가처분"]),
+    (
+        "major_contract",
+        20,
+        &["단일판매ㆍ공급계약", "단일판매·공급계약", "공급계약체결"],
+    ),
+    (
+        "treasury_acquire",
+        30,
+        &["자기주식취득결정", "자기주식취득", "자사주취득"],
+    ),
+    ("free_share", 10, &["무상증자"]),
+];
+
+/// `_REVERSAL_TERMS`: neutralise a reversible negative title.
+pub const REVERSAL_TERMS: [&str; 5] = ["해제", "해소", "철회", "취소", "거래재개"];
+/// `_POSITIVE_REVERSAL_TERMS`: neutralise a positive title.
+pub const POSITIVE_REVERSAL_TERMS: [&str; 5] = ["해지", "해제", "철회", "취소", "처분"];
+/// `_NON_REVERSIBLE_CATEGORIES`: never neutralised by a reversal term.
+pub const NON_REVERSIBLE: [&str; 4] =
+    ["audit_rejection", "embezzlement", "delisting", "bankruptcy"];
+
+/// `STRATEGY.md` §7-1 ⑤ 화이트리스트 7종: block 5 + 감자·유증 (warn).
+pub const EXIT_CATEGORIES: [&str; 7] = [
+    "audit_rejection",
+    "embezzlement",
+    "delisting",
+    "bankruptcy",
+    "trading_halt",
+    "capital_reduction",
+    "rights_issue",
+];
+
+/// `category` of a title no keyword matched.
+pub const NEUTRAL: &str = "neutral";
+/// `category` of a title a reversal term neutralised.
+pub const REVERSED: &str = "reversed";
+
+/// `DisclosureClassification` of one title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Classification {
+    /// A [`CATEGORIES`] name, [`NEUTRAL`] or [`REVERSED`].
+    pub category: &'static str,
+    /// The primary severity; `0` when neutral or reversed.
+    pub severity: i16,
+    /// The primary's matched keyword; empty when neutral.
+    pub matched_keyword: &'static str,
+    /// A reversal term neutralised the primary.
+    pub reversed: bool,
+}
+
+impl Classification {
+    /// The legacy `block_entry`: the primary blocks new risk (A11).
+    pub const fn blocks_entry(&self) -> bool {
+        self.severity <= BLOCK_THRESHOLD
+    }
+
+    /// The legacy `warn`.
+    pub const fn warns(&self) -> bool {
+        self.severity <= WARN_THRESHOLD
+    }
+
+    /// One of the §7-1 ⑤ seven.
+    pub fn exits(&self) -> bool {
+        EXIT_CATEGORIES.contains(&self.category)
+    }
+}
+
+/// `classify_disclosure(title)` (module doc).
+pub fn classify(title: &str) -> Classification {
+    let text = title.trim();
+    let mut primary: Option<(&'static str, i16, &'static str)> = None;
+    if !text.is_empty() {
+        for (category, severity, keywords) in CATEGORIES {
+            let Some(keyword) = keywords.iter().copied().find(|k| text.contains(k)) else {
+                continue;
+            };
+            if primary.is_none_or(|(_, best, _)| severity < best) {
+                primary = Some((category, severity, keyword));
+            }
+        }
+    }
+    let Some((category, severity, matched_keyword)) = primary else {
+        return Classification {
+            category: NEUTRAL,
+            severity: 0,
+            matched_keyword: "",
+            reversed: false,
+        };
+    };
+    let reversed = if severity < 0 {
+        !NON_REVERSIBLE.contains(&category) && REVERSAL_TERMS.iter().any(|t| text.contains(t))
+    } else {
+        severity > 0 && POSITIVE_REVERSAL_TERMS.iter().any(|t| text.contains(t))
+    };
+    if reversed {
+        return Classification {
+            category: REVERSED,
+            severity: 0,
+            matched_keyword,
+            reversed: true,
+        };
+    }
+    Classification {
+        category,
+        severity,
+        matched_keyword,
+        reversed: false,
+    }
+}
+
+/// One classified filing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    /// The receipt date (`rcept_dt`).
+    pub date: NaiveDate,
+    /// The filing id (`rcept_no`).
+    pub filing: String,
+    pub title: String,
+    pub classification: Classification,
+}
+
+impl Hit {
+    /// `<category> <date> <filing> "<title>"` — the evidence a row or a
+    /// decision states.
+    pub fn describe(&self) -> String {
+        format!(
+            "{} (severity {}) {} {} \"{}\"",
+            self.classification.category,
+            self.classification.severity,
+            self.date,
+            self.filing,
+            self.title
+        )
+    }
+}
+
+/// The A11 verdict for a new-risk decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryGate {
+    /// Every filing of the window is held and none blocks.
+    Clear,
+    /// A block filing is in the window.
+    Blocked(Hit),
+    /// The feed cannot show the window clear (why).
+    Unknown(String),
+}
+
+/// The §7-1 ⑤ verdict for a held lot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExitTrigger {
+    /// No adverse filing since the entry among those held.
+    None,
+    /// Leave on this filing.
+    Exit(Hit),
+    /// No feed: never fires (why).
+    Unknown(String),
+}
+
+fn feed_of(input: &Input<Feed<Disclosure>>) -> Result<&Feed<Disclosure>, String> {
+    match input {
+        Input::Present(feed) => Ok(feed),
+        Input::Missing(why) => Err(format!("공시 목록 없음: {why}")),
+        Input::Unsupported(why) => Err(format!("공시 목록 원천 없음: {why}")),
+    }
+}
+
+/// The worst filing among `hits` (module doc, "Choice").
+fn worst(hits: impl Iterator<Item = Hit>) -> Option<Hit> {
+    hits.min_by(|a, b| {
+        a.classification
+            .severity
+            .cmp(&b.classification.severity)
+            .then_with(|| b.date.cmp(&a.date))
+            .then_with(|| b.filing.cmp(&a.filing))
+    })
+}
+
+fn hits<'a>(
+    feed: &'a Feed<Disclosure>,
+    from: NaiveDate,
+    day: DecisionDay,
+    keep: impl Fn(&Classification) -> bool + 'a,
+) -> impl Iterator<Item = Hit> + 'a {
+    feed.records
+        .iter()
+        .filter(move |d| d.date >= from && d.date < day.date)
+        .filter_map(move |d| {
+            let classification = classify(&d.title);
+            keep(&classification).then(|| Hit {
+                date: d.date,
+                filing: d.filing.clone(),
+                title: d.title.clone(),
+                classification,
+            })
+        })
+}
+
+/// A11 on `day` (module doc, "Entry").
+pub fn entry_gate(disclosures: &Input<Feed<Disclosure>>, day: DecisionDay) -> EntryGate {
+    let feed = match feed_of(disclosures) {
+        Ok(feed) => feed,
+        Err(why) => return EntryGate::Unknown(why),
+    };
+    let Some(start) = day.date.checked_sub_days(Days::new(BLOCK_WINDOW_DAYS)) else {
+        return EntryGate::Unknown(format!("{} 의 90일 창을 셀 수 없음", day.date));
+    };
+    if let Some(hit) = worst(hits(feed, start, day, Classification::blocks_entry)) {
+        return EntryGate::Blocked(hit);
+    }
+    if feed.complete_from > start || feed.complete_through < day.previous_session {
+        return EntryGate::Unknown(format!(
+            "공시 목록이 {} ~ {} 만 빠짐없이 가짐 — {start} ~ {} 를 덮지 못함",
+            feed.complete_from, feed.complete_through, day.previous_session
+        ));
+    }
+    EntryGate::Clear
+}
+
+/// §7-1 ⑤ on `day` for a lot entered on `entered` (module doc, "Exit"). A
+/// lot whose entry date is unknown reads the whole [`BLOCK_WINDOW_DAYS`]
+/// window — protection errs toward leaving.
+pub fn exit_trigger(
+    disclosures: &Input<Feed<Disclosure>>,
+    day: DecisionDay,
+    entered: Option<NaiveDate>,
+) -> ExitTrigger {
+    let feed = match feed_of(disclosures) {
+        Ok(feed) => feed,
+        Err(why) => return ExitTrigger::Unknown(why),
+    };
+    let from = match entered.or_else(|| day.date.checked_sub_days(Days::new(BLOCK_WINDOW_DAYS))) {
+        Some(from) => from,
+        None => return ExitTrigger::Unknown(format!("{} 의 창을 셀 수 없음", day.date)),
+    };
+    match worst(hits(feed, from, day, Classification::exits)) {
+        Some(hit) => ExitTrigger::Exit(hit),
+        None => ExitTrigger::None,
+    }
+}

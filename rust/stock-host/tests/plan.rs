@@ -32,6 +32,7 @@ use stock_domain::scenario::{
 };
 use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, PreflightQuote, TimeInForce};
+use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::plan::{
     CandidateDirective, InstrumentFacts, MAX_STOP_WIDTH_BP, PlanAccount, PlanBatch, PlanError,
     PlanInput, PlanMarket, PlanPolicy, SkippedDraft, UNCLASSIFIED_SECTOR, entry_intent_id,
@@ -388,6 +389,9 @@ fn facts(at: i64) -> InstrumentFacts {
         sector: None,
         family: Some(Family::F02BreakoutContinuation),
         hidden_gem_grade: None,
+        disclosure: DisclosureGate::Clear {
+            source: "KR/2026-09-18/1/fixture".into(),
+        },
     }
 }
 
@@ -1004,6 +1008,69 @@ fn a_scenario_without_a_stop_is_refused() {
     );
     let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
     assert!(row.missing_condition().unwrap().contains("no price stop"));
+}
+
+/// A11 공시 하드블록 (`STRATEGY.md` §5-1): a block-grade filing in the window
+/// refuses `SAFETY_DENY` naming it; input that cannot show the window clear
+/// is `DATA_NOT_READY` / `MISSING`; a market without the rule plans on. The
+/// gate holds an ACCUMULATE tranche too ("나머지 HARD_GATE 는 동일 적용").
+#[test]
+fn the_disclosure_hard_gate_refuses_new_risk() {
+    let at = at_default();
+    let run = |gate: DisclosureGate| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").disclosure = gate;
+        (case, id)
+    };
+    let hit = |title: &str| stock_strategy::disclosure::Hit {
+        date: chrono::NaiveDate::from_ymd_opt(2026, 9, 17).expect("date"),
+        filing: "20260917000123".into(),
+        title: title.into(),
+        classification: stock_strategy::disclosure::classify(title),
+    };
+
+    let (case, id) = run(DisclosureGate::Blocked {
+        source: "KR/2026-09-17/1/abcd".into(),
+        hit: hit("주요사항보고서(횡령ㆍ배임 혐의발생)"),
+    });
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    let text = row.missing_condition().unwrap();
+    assert!(
+        text.starts_with("DISCLOSURE_BLOCK: embezzlement (severity -95) 2026-09-17 20260917000123"),
+        "{text}"
+    );
+    assert!(text.contains("KR/2026-09-17/1/abcd"), "{text}");
+
+    let (case, id) = run(DisclosureGate::Unknown {
+        reason: "no KR acc_inputs.v1 snapshot is admissible".into(),
+    });
+    let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
+    assert!(
+        row.missing_condition()
+            .unwrap()
+            .starts_with("DISCLOSURE_UNKNOWN: no KR acc_inputs.v1 snapshot is admissible"),
+    );
+    assert_eq!(row.data_quality(), Quality::Missing);
+
+    let (case, _) = run(DisclosureGate::NotApplicable);
+    assert_eq!(case.ok().plans.len(), 1, "no rule for the market: plans");
+
+    let mut case = Case::new(at);
+    case.activate_acc(None);
+    let id = case.add_id(acc_candidate("KRX:000660"), STOPLESS);
+    case.facts("KRX:000660").hidden_gem_grade = Some(Grade::A);
+    case.facts("KRX:000660").disclosure = DisclosureGate::Blocked {
+        source: "KR/2026-09-17/1/abcd".into(),
+        hit: hit("주권매매거래정지"),
+    };
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    assert!(
+        row.missing_condition()
+            .unwrap()
+            .starts_with("DISCLOSURE_BLOCK: trading_halt"),
+        "ACCUMULATE is held to the same gate"
+    );
 }
 
 /// The market event's age: 15 minutes less one nanosecond passes, 15

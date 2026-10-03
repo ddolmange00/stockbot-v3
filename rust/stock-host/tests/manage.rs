@@ -56,6 +56,7 @@ use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{
     AccountKey, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent, TimeInForce,
 };
+use stock_host::composition::manage::DisclosureExit;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
     Forecast, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates,
@@ -3543,5 +3544,138 @@ fn a_callers_input_refuses_the_decision_call_and_freezes_no_lot() {
     assert_eq!(
         sell(&only_plan(&exit).1),
         (Purpose::ProtectiveExit, 100, None)
+    );
+}
+
+// ── §7-1 ⑤ adverse disclosures ──────────────────────────────────────────────
+
+/// The filing the runner read for `lot` (`disclosure.rs`).
+fn adverse(lot: &Lot) -> DisclosureExit {
+    DisclosureExit {
+        position_id: lot.position_id.clone(),
+        source: "KR/2026-09-21/1/feedcafe".to_owned(),
+        filing: "20260921000777".to_owned(),
+        detail:
+            "rights_issue (severity -40) 2026-09-21 20260921000777 \"주요사항보고서(유상증자결정)\""
+                .to_owned(),
+    }
+}
+
+impl Harness {
+    fn disclose(&mut self, exit: &DisclosureExit, at: i64) -> ManageBatch {
+        self.refresh(at);
+        let session = self.calendar.session_state(at).ok();
+        let batch = self
+            .manage
+            .on_disclosure(
+                exit,
+                session,
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
+            .expect("on_disclosure");
+        self.absorb(&batch);
+        batch
+    }
+}
+
+/// An adverse filing leaves the whole lot at once: a protective `MARKET`
+/// sell, `AUTO`, P0, naming the filing — under an engaged kill switch too
+/// (`AGENTS.md` §2: blocking new risk never blocks protection). Presented
+/// again while the sell works, it changes nothing.
+#[test]
+fn an_adverse_disclosure_exits_the_whole_lot_even_under_kill() {
+    let (mut h, lot) = parity();
+    h.kill(h.at(0, "09:59:00"));
+    assert_eq!(h.state(&lot).kill(), KillState::Engaged);
+    let at = h.at(0, "10:00:00");
+    let exit = adverse(&lot);
+    let batch = h.disclose(&exit, at);
+    let (cause, plan) = only_plan(&batch);
+    assert_eq!(cause, Cause::AdverseDisclosure);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_eq!(
+        plan.intents[0]
+            .provenance()
+            .map(|provenance| provenance.actor),
+        Some(ActionActor::Auto)
+    );
+    assert_eq!(
+        intent_of(&plan),
+        format!("pm:{}:ADVERSE_DISCLOSURE:{at}", lot.lot_id)
+    );
+    let pm = pm_link(&batch).expect("pm link");
+    assert_eq!(pm.item.ordering().priority_class, 0, "P0 safety");
+    assert!(
+        pm.market_fact_ids
+            .iter()
+            .any(|fact| fact.as_str() == "disclosure:KR/2026-09-21/1/feedcafe:20260921000777"),
+        "the decision names the filing: {:?}",
+        pm.market_fact_ids
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+    assert!(
+        h.disclose(&exit, at + NS).outputs.is_empty(),
+        "the working sell answers it"
+    );
+
+    let intent = intent_of(&plan);
+    let t = h.at(0, "10:00:02");
+    h.submit(&intent, t);
+    h.fill(&intent, "fill-disclosure", 100, 1_480, t);
+    assert!(h.state(&lot).phase().is_terminal(), "sold out");
+    assert!(h.disclose(&exit, t + NS).outputs.is_empty(), "a closed lot");
+    h.assert_tape();
+}
+
+/// Outside matching the exit holds `SESSION_CLOSED` (recorded once) and goes
+/// at the next open; a lot holding nothing — its entry still working — is
+/// left to its `DAY` entry.
+#[test]
+fn an_adverse_disclosure_after_the_closing_auction_waits_for_the_next_open() {
+    let (mut h, lot) = parity();
+    let exit = adverse(&lot);
+    let late = h.disclose(&exit, h.at(0, "15:35:00"));
+    assert!(plans(&late).is_empty());
+    assert_eq!(
+        held(&late),
+        vec![(
+            lot.position_id.clone(),
+            Cause::AdverseDisclosure,
+            HoldReason::SessionClosed
+        )]
+    );
+    assert!(
+        h.disclose(&exit, h.at(0, "15:36:00")).outputs.is_empty(),
+        "the hold is recorded once"
+    );
+    let open = h.disclose(&exit, h.at(1, "09:00:05"));
+    assert_eq!(only_plan(&open).0, Cause::AdverseDisclosure);
+
+    let mut h = Harness::new(&CANONICAL);
+    let working = h.open(&CANONICAL, Open::parity("WORKING"));
+    h.submit(&working.entry, h.at(0, "09:00:02"));
+    let batch = h.disclose(&adverse(&working), h.at(0, "10:00:00"));
+    assert!(batch.outputs.is_empty() && batch.links.is_empty());
+}
+
+/// A restored runtime takes the same exit — plan, intent id, links, rows —
+/// as one that never stopped.
+#[test]
+fn a_restored_runtime_takes_the_same_disclosure_exit() {
+    let (mut continuous, lot) = parity();
+    let (mut restarted, _) = parity();
+    restarted.restart();
+    let at = continuous.at(0, "11:00:00");
+    let a = continuous.disclose(&adverse(&lot), at);
+    let b = restarted.disclose(&adverse(&lot), at);
+    assert_eq!(only_plan(&a).0, Cause::AdverseDisclosure);
+    assert_eq!(a, b);
+    assert_eq!(continuous.seq, restarted.seq);
+    assert_eq!(
+        continuous.manage.snapshot().expect("a"),
+        restarted.manage.snapshot().expect("b")
     );
 }

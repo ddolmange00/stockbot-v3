@@ -54,6 +54,7 @@
 pub mod abi;
 pub mod accumulate;
 pub mod capability;
+pub mod disclosure;
 pub mod error;
 pub mod eval;
 pub mod expand;

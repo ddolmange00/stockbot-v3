@@ -8,10 +8,11 @@
 //!   `stockbot/markets/kr/signals/dart_disclosure.py` (`_SEVERITY_CATEGORIES`
 //!   at severity ≤ −70, the `block_threshold`): 감사의견 거절·부적정·한정,
 //!   횡령·배임, 상장폐지·관리종목, 부도·회생·파산, 거래정지·매매정지 —
-//!   matched on the title as the legacy matches it. A trading halt whose title
-//!   also names a reversal (해제·해소·철회·취소·거래재개) is neutralised; the
-//!   other four never are (`_NON_REVERSIBLE_CATEGORIES`). The window is the
-//!   legacy's `max_age_days` 90 (`DartSeverityParams`).
+//!   classified as the legacy classifies the title
+//!   ([`crate::disclosure::classify`]). A trading halt whose title also names
+//!   a reversal (해제·해소·철회·취소·거래재개) is neutralised; the other four
+//!   never are (`_NON_REVERSIBLE_CATEGORIES`). The window is the legacy's
+//!   `max_age_days` 90 (`DartSeverityParams`).
 //! * **Turning not met** — a candidate arms only on grade A (all four met), so
 //!   ① or ③ not met on the latest data is the turn. It is read from the same
 //!   evaluation the grade is.
@@ -29,7 +30,7 @@ use stock_domain::quality::Quality;
 use super::{DecisionDay, Evaluation, Feed, HiddenGemInputs, Input, Verdict, covers, rank};
 
 /// The block list's look-back (`DartSeverityParams.max_age_days`).
-pub const BLOCK_WINDOW_DAYS: u64 = 90;
+pub const BLOCK_WINDOW_DAYS: u64 = crate::disclosure::BLOCK_WINDOW_DAYS;
 
 /// One disclosure title, as filed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,54 +41,15 @@ pub struct Disclosure {
     pub filing: String,
 }
 
-/// `(category, keywords)` of the five block categories, the legacy's order.
-pub const BLOCK_CATEGORIES: [(&str, &[&str]); 5] = [
-    (
-        "audit_rejection",
-        &[
-            "감사의견 거절",
-            "감사의견거절",
-            "감사의견 부적정",
-            "감사의견부적정",
-            "감사의견한정",
-            "감사의견 한정",
-        ],
-    ),
-    ("embezzlement", &["횡령", "배임", "횡령·배임", "횡령ㆍ배임"]),
-    (
-        "delisting",
-        &[
-            "상장폐지",
-            "상장 폐지",
-            "상폐",
-            "관리종목지정",
-            "관리종목 지정",
-        ],
-    ),
-    (
-        "bankruptcy",
-        &["부도", "회생절차", "회생개시", "파산", "기업회생"],
-    ),
-    ("trading_halt", &["거래정지", "매매정지"]),
-];
-/// Terms that neutralise a reversible (trading-halt) title (`_REVERSAL_TERMS`).
-pub const REVERSAL_TERMS: [&str; 5] = ["해제", "해소", "철회", "취소", "거래재개"];
-
-/// The block category of a title, when it is one.
+/// The block category of a title, when it is one: the legacy
+/// `classify_disclosure` primary at or below the block threshold
+/// ([`crate::disclosure::classify`], the one copy of the title table — the
+/// A11 entry gate reads the same).
 pub fn block_category(title: &str) -> Option<&'static str> {
-    let text = title.trim();
-    let matched: Vec<&'static str> = BLOCK_CATEGORIES
-        .iter()
-        .filter(|(_, keywords)| keywords.iter().any(|k| text.contains(k)))
-        .map(|(category, _)| *category)
-        .collect();
-    if let Some(category) = matched.iter().find(|c| **c != "trading_halt") {
-        return Some(category);
-    }
-    if matched.contains(&"trading_halt") && !REVERSAL_TERMS.iter().any(|t| text.contains(t)) {
-        return Some("trading_halt");
-    }
-    None
+    let classification = crate::disclosure::classify(title);
+    classification
+        .blocks_entry()
+        .then_some(classification.category)
 }
 
 /// The verdict and why.

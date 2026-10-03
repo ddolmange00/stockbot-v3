@@ -129,7 +129,10 @@
 //!    events after the cursor → `manage.on_execution`, per account. An
 //!    entry's first fill moves its candidate to `ACTIVE`, an entry that ended
 //!    unfilled back to `WATCH`.
-//! 5. Management of the lots already open: `manage.on_bar` (each instrument's
+//! 5. Management of the lots already open: `manage.on_disclosure` first (each
+//!    open lot with a §7-1 ⑤ adverse DART filing usable since its entry, read
+//!    from the admissible `acc_inputs.v1` snapshot — `disclosure.rs`), then
+//!    `manage.on_bar` (each instrument's
 //!    last view), `on_mark` (every `S1` print of an instrument holding a lot),
 //!    `on_clock` (every market, every tick), `on_kill` (every account, every
 //!    tick, with the switch as the capital view states it) and `on_protect`
@@ -283,12 +286,13 @@ use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::BARS_DATASET;
 
 use super::derive::Derivation;
+use super::disclosure;
 use super::lake_daily::LakeDailySource;
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::manage::{
-    AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, HoldReason, InstrumentGates,
-    LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput, ManageRuntime,
-    ManageSnapshot, Mark, ProtectRequest, QuoteState, entry_atr,
+    AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, HoldReason,
+    InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
+    ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, entry_atr,
 };
 use super::plan::{
     CandidateDirective, InstrumentFacts, PlanAccount, PlanInput, PlanMarket, PlanPolicy,
@@ -520,10 +524,13 @@ pub struct Derivations {
     /// from (`derive_acc.rs`) — one per market that derives it, none
     /// otherwise ([`Derivation::with_benchmarks`]).
     pub benchmarks: Vec<(MarketId, String)>,
-    /// The directory the `acc_inputs.v1` snapshots `HIDDEN_GEM.GRADE` is
-    /// graded from are read below (`acc_inputs.rs`) — named exactly when the
-    /// grade is derived ([`Derivation::with_acc_inputs`]). Read at boot and
-    /// again at every daily probe ([`DAILY_PROBE_NS`]).
+    /// The directory the `acc_inputs.v1` snapshots are read below
+    /// (`acc_inputs.rs`): `HIDDEN_GEM.GRADE`'s inputs, and the DART
+    /// disclosure list of the A11 entry gate and the §7-1 ⑤ exit
+    /// (`disclosure.rs`) — required when the grade is derived, and without it
+    /// KR new risk is refused `DISCLOSURE_UNKNOWN`
+    /// ([`Derivation::with_acc_inputs`]). Read at boot and again at every
+    /// daily probe ([`DAILY_PROBE_NS`]); read only when a fact is derived.
     pub acc_inputs: Option<PathBuf>,
 }
 
@@ -1474,6 +1481,9 @@ pub struct Runner {
     markets: BTreeMap<String, MarketId>,
     /// Instrument → its latest execution-critical market event.
     market_events: BTreeMap<String, i64>,
+    /// The §7-1 ⑤ verdict of each open lot, per admissible snapshot and date
+    /// (`disclosure.rs`).
+    disclosure_exits: disclosure::ExitMemo,
     /// Market code → the capabilities whose age is the market event.
     critical: BTreeMap<&'static str, BTreeSet<CapabilityId>>,
     closes: BTreeMap<String, i64>,
@@ -2207,6 +2217,7 @@ impl Runner {
             families: families_of(&state),
             markets: BTreeMap::new(),
             market_events: BTreeMap::new(),
+            disclosure_exits: disclosure::ExitMemo::default(),
             critical,
             closes: carry.session_closes.clone(),
             // A restated feed delivers its facts again from the first.
@@ -3910,6 +3921,13 @@ impl Runner {
                             .filter(|fact| fact.at.decision_at_ns() <= now_ns)
                             .map(|fact| fact.family),
                         hidden_gem_grade: decided_grade(view),
+                        disclosure: disclosure::entry_gate(
+                            self.derivation.as_ref().map(Derivation::acc_inputs),
+                            self.composition.boot.calendar(view.market),
+                            view.market,
+                            instrument,
+                            now_ns,
+                        ),
                     },
                 );
             }
@@ -4076,6 +4094,58 @@ impl Runner {
             .filter(|lot| !lot.state().phase().is_terminal())
             .map(|lot| lot.state().instrument_id().as_str().to_owned())
             .collect();
+
+        // §7-1 ⑤ first: a lot leaving on an adverse filing does not wait
+        // behind a take-profit the lattice would rest in the same tick.
+        let book = self.derivation.as_ref().map(Derivation::acc_inputs);
+        let mut exits = Vec::new();
+        let mut open = BTreeSet::new();
+        for lot in self.manage.lots() {
+            if lot.state().phase().is_terminal() {
+                continue;
+            }
+            open.insert(lot.position_id().to_owned());
+            let market = lot.account().market();
+            let Some((source, hit)) = self.disclosure_exits.exit_trigger(
+                lot.position_id(),
+                book,
+                self.composition.boot.calendar(market),
+                market,
+                lot.state().instrument_id().as_str(),
+                lot.memory().entry_date(),
+                now_ns,
+            ) else {
+                continue;
+            };
+            exits.push((
+                lot.account().account_id().to_owned(),
+                market,
+                DisclosureExit {
+                    position_id: lot.position_id().to_owned(),
+                    source,
+                    filing: hit.filing.clone(),
+                    detail: hit.describe(),
+                },
+            ));
+        }
+        self.disclosure_exits.retain(&open);
+        for (account, market, exit) in exits {
+            let calendar = self.composition.boot.calendar(market);
+            let session = calendar.session_state(now_ns).ok();
+            let mut seq = self.seq;
+            let result = self
+                .manage
+                .on_disclosure(&exit, session, calendar, &gates, &mut seq, at);
+            self.manage_result(
+                "manage.on_disclosure",
+                result,
+                seq,
+                &account,
+                at,
+                gathered,
+                report,
+            );
+        }
 
         for (instrument, view) in last_views(views) {
             if !holding.contains(instrument) {

@@ -250,8 +250,9 @@ pub struct PathsDecl {
     /// Where the `acc_inputs.v1` snapshots are written
     /// (`python/stockbot_io/jobs/ingest_acc_inputs.py --out-dir`): required
     /// when a package declares `HIDDEN_GEM.GRADE` or `THESIS.INVALIDATION`,
-    /// which the host then derives from them (`composition/acc_inputs.rs`). It
-    /// may not exist yet.
+    /// which the host then derives from them (`composition/acc_inputs.rs`);
+    /// passed through whenever named, since the A11 disclosure gate reads it
+    /// (`composition/disclosure.rs`). It may not exist yet.
     #[serde(default)]
     pub acc_inputs: Option<PathBuf>,
     /// The collector's `--env-file`; passed through, never read.
@@ -1232,14 +1233,9 @@ fn shadow_config(
                 "facts": plan.derived,
                 "tape_from_ns": tape_from_ns,
                 "benchmarks": benchmarks,
-                "acc_inputs": if derive_acc::ACC_INPUT_CAPABILITIES
-                    .iter()
-                    .any(|capability| plan.derived.contains(capability))
-                {
-                    json!(operator.paths.acc_inputs)
-                } else {
-                    Value::Null
-                }
+                // The A11 disclosure gate reads it whatever is derived
+                // (`composition/disclosure.rs`).
+                "acc_inputs": json!(operator.paths.acc_inputs)
             },
             "trial": {
                 "universe_snapshot": universe_snapshot,
