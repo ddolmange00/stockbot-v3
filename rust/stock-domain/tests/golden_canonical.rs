@@ -1190,14 +1190,39 @@ fn rows_must_belong_to_the_partition_they_are_committed_to() {
 
     let sec_value = sec();
     let digest = digest_of(&sec_value);
-    let events = events_batch(&[event_row(&sec_value, &digest)]).expect("valid");
+    // The fixture's source id is not a path word; an events row is filed under
+    // its source family (DAT-24c), so the partition test names a filed source.
+    let mut filed = event_row(&sec_value, &digest);
+    filed.source_id = "sec_edgar";
+    let events = events_batch(&[filed]).expect("valid");
     validate_partition(
         "events",
-        "market=US/period=2026",
+        "market=US/source=sec_edgar/period=2026",
         std::slice::from_ref(&events),
     )
-    .expect("US event, availability year 2026");
-    assert!(validate_partition("events", "market=GLOBAL/period=2026", &[events]).is_err());
+    .expect("US event, source sec_edgar, availability year 2026");
+    for wrong in [
+        "market=GLOBAL/source=sec_edgar/period=2026",
+        "market=US/source=massive_ca/period=2026",
+        "market=US/source=sec_edgar/period=2025",
+        // The retired layout (before DAT-24c) is not a partition any more.
+        "market=US/period=2026",
+    ] {
+        assert!(
+            validate_partition("events", wrong, std::slice::from_ref(&events)).is_err(),
+            "{wrong}"
+        );
+    }
+    // A source id with no path spelling has no partition at all.
+    let unfiled = events_batch(&[event_row(&sec_value, &digest)]).expect("valid row");
+    assert!(
+        validate_partition(
+            "events",
+            "market=US/source=sec_edgar/period=2026",
+            &[unfiled]
+        )
+        .is_err()
+    );
 
     // A marketwide notice has no instrument, so it belongs to GLOBAL — and only
     // there.
@@ -1205,14 +1230,42 @@ fn rows_must_belong_to_the_partition_they_are_committed_to() {
     notice.event_id = "event:fictional-market-notice:r0";
     notice.instrument_id = None;
     notice.source_event_id = "fictional-notice-1";
+    notice.source_id = "sec_edgar";
     let marketwide = events_batch(&[notice]).expect("valid");
     validate_partition(
         "events",
-        "market=GLOBAL/period=2026",
+        "market=GLOBAL/source=sec_edgar/period=2026",
         std::slice::from_ref(&marketwide),
     )
     .expect("marketwide");
-    assert!(validate_partition("events", "market=US/period=2026", &[marketwide]).is_err());
+    assert!(
+        validate_partition(
+            "events",
+            "market=US/source=sec_edgar/period=2026",
+            &[marketwide]
+        )
+        .is_err()
+    );
+
+    // A per-kind source is filed by kind.
+    let mut holding = event_row(&sec_value, &digest);
+    holding.source_id = "luxalgo_mt";
+    holding.event_kind = "INSTITUTIONAL_HOLDING";
+    let holdings = events_batch(&[holding]).expect("valid");
+    validate_partition(
+        "events",
+        "market=US/source=luxalgo_mt_institutional_holding/period=2026",
+        std::slice::from_ref(&holdings),
+    )
+    .expect("per-kind family, availability year 2026");
+    assert!(
+        validate_partition(
+            "events",
+            "market=US/source=luxalgo_mt/period=2026",
+            &[holdings]
+        )
+        .is_err()
+    );
 
     let raw_value = split_raw();
     let actions = corporate_actions_batch(&[action_row(&raw_value)]).expect("valid");

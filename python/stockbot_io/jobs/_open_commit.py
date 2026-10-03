@@ -36,16 +36,24 @@ class PartitionOutcome:
     revisions: list[str] = field(default_factory=list)
 
 
-def split_lineage(rows: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], set[str]]:
-    """행에서 ``_rev`` 를 떼어 (행, 계보) — lake 행 계약에 없는 키는 커밋되지 않는다."""
+def lineage_of(rows: Iterable[Mapping[str, Any]]) -> set[str]:
+    """행들의 ``_rev`` 집합(행은 건드리지 않는다)."""
+    return {str(row[REV_KEY]) for row in rows if row.get(REV_KEY)}
+
+
+def split_lineage(rows: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], set[str]]:
+    """행에서 ``_rev`` 를 **제자리에서** 떼어 (행, 계보) — lake 행 계약에 없는 키는 커밋되지 않는다.
+
+    행 dict 은 수집기가 이번 커밋을 위해 만든 것이라 복사하지 않는다(DAT-24c: TNIC-3 한 해 66만 간선을 복사하면 같은 행이
+    메모리에 세 벌 — 첫 실측 피크 2.85 GB).
+    """
     out: list[dict[str, Any]] = []
     lineage: set[str] = set()
     for row in rows:
-        clean = dict(row)
-        rev = clean.pop(REV_KEY, None)
+        rev = row.pop(REV_KEY, None)
         if rev:
             lineage.add(str(rev))
-        out.append(clean)
+        out.append(row)
     return out, lineage
 
 
@@ -238,6 +246,7 @@ __all__ = [
     "PartitionOutcome",
     "commit_partition",
     "fundamentals_fact_id",
+    "lineage_of",
     "merge_event_rows",
     "merge_feature_rows",
     "merge_fundamental_rows",

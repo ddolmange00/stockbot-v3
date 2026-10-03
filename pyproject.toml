@@ -27,6 +27,9 @@ dependencies = [
     "pandas>=2.0",
     "numpy>=1.26",
     "yfinance>=0.2",
+    # DAT-24c: Hoberg-Phillips VTNIC 릴리스 zip 의 Deflate64(압축 방식 9) 항목 — 표준 zipfile·Windows tar.exe 미지원.
+    # cp312 win_amd64·macOS·manylinux 휠, LGPL-2.1+. 설치 = 리드(.venv · C:\stock\venv-desk).
+    "inflate64>=1.0.4,<2",
     # KR 휴장일·수능 지연개장 캘린더(XKRX) — 런타임 KRX 무접촉(내장 데이터+음력 규칙). 대표님 승인 2026-08-02
     "exchange-calendars>=4.13",
     # 이미 .venv 에 설치·사용되던 미선언 의존성의 명시화(대표님 승인 2026-08-02).

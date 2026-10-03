@@ -116,6 +116,24 @@ def rows(tmp_path: Path, dataset: str, partition: str) -> list[dict[str, Any]]:
     return stockcore.lake_read_rows(str(root), dataset, partition)["rows"]
 
 
+def events_of(tmp_path: Path, market: str | None = None) -> list[dict[str, Any]]:
+    """커밋된 events 파티션 전부(원천 계열 배치 ``market/source/period``)의 행."""
+    from stockbot_io import events_layout
+
+    root = tmp_path / "lake" / "canonical"
+    return [
+        row
+        for partition in events_layout.committed_partitions(root, market=market)
+        for row in stockcore.lake_read_rows(str(root), "events", partition)["rows"]
+    ]
+
+
+def events_partitions(tmp_path: Path) -> list[str]:
+    from stockbot_io import events_layout
+
+    return events_layout.committed_partitions(tmp_path / "lake" / "canonical")
+
+
 def generation(tmp_path: Path, dataset: str, partition: str) -> int | None:
     root = tmp_path / "lake" / ("features" if dataset == "features" else "canonical")
     return stockcore.lake_current_generation(str(root), dataset, partition)

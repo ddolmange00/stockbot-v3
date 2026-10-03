@@ -3,7 +3,8 @@
     python -m stockbot_io.jobs.commit_corporate_actions --market KR|US \\
         --lake-root data/lake/canonical [--dry-run | --commit] [--no-gc]
 
-한 시장의 **커밋된 events 파티션 전부**(``events/market=<M>/period=*``)를 읽어 정규화(`normalize.corporate_actions`)하고,
+한 시장의 **기업행위 원천 계열의 커밋된 events 파티션 전부**(``events/market=<M>/source=<dart_ds005|kis_ksd|kis_us_rights|
+massive_ca>/period=*`` — DAT-24c 원천 계열 배치, 13F 같은 다른 원천은 열지 않는다)를 읽어 정규화(`normalize.corporate_actions`)하고,
 커밋된 ``corporate_actions/market=<M>/period=*`` 와 병합해 바뀐 파티션만 다음 generation 으로 커밋한다 — 증분이다:
 
 * 같은 원천 이벤트 판본 = 같은 원장 행(``action_id`` = ``<source>:<source_event_id>:e<이벤트 revision>``). 이미 같은 내용이
@@ -12,7 +13,8 @@
   **새 원장 행**이다(원 행은 그대로 — 2층이 같은 원천 안 최신을 고른다). 정정 이력 보존.
 * 이 정규화기의 판이 바뀌어 같은 이벤트 판본을 다르게 읽으면 그 원장 행의 다음 revision(``supersedes``), 직전 행과 같은
   파티션에. 커밋된 행을 고치거나 지우지 않는다 — 이번에 다시 만들지 않은 행 수는 manifest 에 남긴다.
-* 파티션 = 효력일(→ 기준일 → 공개일 → 수신일)의 해(`stock_domain::lake::corporate_actions_partition`).
+* 파티션 = 효력일(ex_date → effective_at_ns) 없으면 알게 된 날(available_date · available_at_ns)의 해 — 계약
+  (`stock_domain::canonical::validate_partition`)과 같은 순서(`normalize.corporate_actions.partition_date`). 기준일은 쓰지 않는다.
 
 PIT: 원장 행의 공개 시각은 원천 이벤트의 것 그대로다(DART 접수일·예탁원 첫 수신·Massive 공표/수신). 효력일과 알 수 있게
 된 날은 다른 칸이다.
@@ -38,6 +40,7 @@ from typing import Any
 
 import stockcore
 
+from .. import events_layout
 from ..manifest import (
     JobManifest,
     add_gc_arguments,
@@ -46,6 +49,7 @@ from ..manifest import (
     write_manifest,
 )
 from ..normalize.corporate_actions import (
+    EVENT_SOURCES,
     NORMALIZER_VERSION,
     merge_actions,
     partition_date,
@@ -79,7 +83,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def committed_partitions(lake_root: Path, dataset: str, market: str) -> list[str]:
-    """``<dataset>/market=<M>/period=*`` 중 커밋된 generation 이 있는 파티션(오름차순)."""
+    """``<dataset>/market=<M>/period=*`` 중 커밋된 generation 이 있는 파티션(오름차순) — 원장(corporate_actions).
+
+    events 는 원천 계열 배치라 `events_layout.committed_partitions` 를 쓴다.
+    """
     base = lake_root / dataset / f"market={market}"
     if not base.is_dir():
         return []
@@ -162,8 +169,12 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
 
     # ── 읽기 ────────────────────────────────────────────────────────────────
     try:
+        # 옛 배치(market/period)가 이관 전이면 새 배치에는 그 행이 없다 — 원장이 사건을 놓친 채 증분하지 않는다.
+        events_layout.require_migrated(lake_root)
         events: list[dict[str, Any]] = []
-        for partition in committed_partitions(lake_root, EVENTS, market):
+        for partition in events_layout.committed_partitions(
+            lake_root, market=market, families=EVENT_SOURCES
+        ):
             outcome = read_committed(lake_root, EVENTS, partition)
             events.extend(outcome["rows"])
             lineage.append(f"events:{partition}:gen{outcome['generation']}")

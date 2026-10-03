@@ -36,7 +36,7 @@ from ..kis import KisQuoteClient
 from ..symbols import resolve_canonical
 
 PROVIDER_ID = "kis_ksd"
-PROVIDER_VERSION = "1.0.0"
+PROVIDER_VERSION = "1.1.0"
 EVENT_KIND = "CORPORATE_SCHEDULE"
 PATH = "/uapi/domestic-stock/v1/ksdinfo/"
 #: (TR, 경로 끝, 종류, 종류별 추가 인자).
@@ -118,55 +118,99 @@ class KsdScheduleProvider:
             known = {s[1] for s in SCHEDULES}
             raise ProviderError(f"모르는 예탁원 종류: {sorted(set(only) - known)}")
         self.failures: list[str] = []
+        self.splits: list[str] = []
 
     def fetch(self, request: RawRequest) -> RawBatch:
         if request.market != "KR":
             raise ProviderError("예탁원정보는 KR 만 다룬다")
         day = date.fromisoformat(request.date_iso)
-        start = (day - timedelta(days=self.back_days)).strftime("%Y%m%d")
-        end = (day + timedelta(days=self.ahead_days)).strftime("%Y%m%d")
+        start = day - timedelta(days=self.back_days)
+        end = day + timedelta(days=self.ahead_days)
         payloads: list[RawPayload] = []
+        self.splits: list[str] = []
         for tr_id, tail, _name, extra in self.schedules:
-            params = {"CTS": "", "F_DT": start, "T_DT": end, "SHT_CD": "", **extra}
-            more = False
-            for page in range(MAX_PAGES_PER_TR):
-                if not self.budget.take():
-                    self.failures.append(
-                        f"{tr_id}:{tail}: 호출 예산 {self.budget.limit}회 소진 — {page + 1}쪽부터 미수집"
-                    )
-                    break
-                try:
-                    body, more = self._client.get_page(
-                        PATH + tail, tr_id, params, next_page=page > 0
-                    )
-                except ProviderError as exc:
-                    self.failures.append(f"{tr_id}:{tail}: 호출 실패({page + 1}쪽) — {exc}")
-                    break
-                payloads.append(
-                    RawPayload(
-                        endpoint=f"{tr_id}:{tail}:{page + 1}",
-                        params=params,
-                        body=body,
-                        sha256=payload_sha256(body),
-                        fetched_at_ns=int(self._now_ns()),
-                    )
-                )
-                if not more:
-                    break
-            else:
-                if more:
-                    self.failures.append(
-                        f"{tr_id}:{tail}: {MAX_PAGES_PER_TR}쪽을 넘는다 — 뒤쪽 미수집(기간을 줄여 다시)"
-                    )
+            self._window(tr_id, tail, extra, start, end, payloads)
         if self.schedules and not payloads:
             raise ProviderError(f"예탁원정보 모든 종류 실패 — {' · '.join(self.failures)}")
         return RawBatch(self.provider_id, self.version, request, tuple(payloads))
+
+    def _window(
+        self,
+        tr_id: str,
+        tail: str,
+        extra: Mapping[str, str],
+        start: date,
+        end: date,
+        payloads: list[RawPayload],
+    ) -> None:
+        """한 종류·한 창(``F_DT``~``T_DT`` = 기준일 ``record_date`` 범위 — DONE 단위의 행 기준일이 모두 창 안, 2026-10-03
+        실 lake 대조). 다음 쪽이 같은 쪽을 되돌리거나(쪽 루프) 쪽 상한을 넘으면 창을 이분해 다시 묻는다.
+
+        2026-10-03 실측: 연속조회(``tr_cont: N`` + 같은 파라미터 — KIS 공식 ``examples_llm`` 과 같은 방식)의 2~50쪽 본문이
+        1쪽과 **바이트까지 같았다**(배당·의무예치·주주총회·액면교체, lake 계보의 쪽별 sha256). ``CTS`` 는 공식 예제·문서 모두
+        "공란"이고 응답의 연속 키 칸은 문서에 없다 — 그래서 본문 최상위에 ``cts`` 칸이 오면 다음 요청 ``CTS`` 로 싣되(미확인),
+        같은 쪽이 돌아오면 그 창은 한 쪽에 안 들어가는 것으로 보고 나눈다. 하루 창도 넘치면 사유(뒤쪽 미수집)."""
+        params = {
+            "CTS": "",
+            "F_DT": start.strftime("%Y%m%d"),
+            "T_DT": end.strftime("%Y%m%d"),
+            "SHT_CD": "",
+            **extra,
+        }
+        label = f"{params['F_DT']}~{params['T_DT']}"
+        pages: list[RawPayload] = []
+        seen_pages: set[str] = set()
+        overflow: str | None = None
+        for page in range(MAX_PAGES_PER_TR):
+            if not self.budget.take():
+                self.failures.append(
+                    f"{tr_id}:{tail}: 호출 예산 {self.budget.limit}회 소진 — {label} {page + 1}쪽부터 미수집"
+                )
+                payloads.extend(pages)
+                return
+            try:
+                body, more = self._client.get_page(PATH + tail, tr_id, params, next_page=page > 0)
+            except ProviderError as exc:
+                self.failures.append(f"{tr_id}:{tail}: 호출 실패({label} {page + 1}쪽) — {exc}")
+                payloads.extend(pages)
+                return
+            digest = payload_sha256(body)
+            if digest in seen_pages:
+                overflow = f"{page + 1}쪽이 앞 쪽과 같다(연속조회 루프)"
+                break
+            seen_pages.add(digest)
+            pages.append(
+                RawPayload(
+                    endpoint=f"{tr_id}:{tail}:{label}:{page + 1}",
+                    params=dict(params),
+                    body=body,
+                    sha256=digest,
+                    fetched_at_ns=int(self._now_ns()),
+                )
+            )
+            if not more:
+                payloads.extend(pages)
+                return
+            cts = _continuation_key(body)
+            if cts:
+                params = {**params, "CTS": cts}
+        else:
+            overflow = f"{MAX_PAGES_PER_TR}쪽을 넘는다"
+        if end > start:
+            middle = start + (end - start) // 2
+            self.splits.append(f"{tr_id}:{tail}: {label} {overflow} — 창을 둘로 나눠 다시")
+            self._window(tr_id, tail, extra, start, middle, payloads)
+            self._window(tr_id, tail, extra, middle + timedelta(days=1), end, payloads)
+            return
+        # 하루 창도 한 쪽에 안 든다 — 받은 쪽은 남기고 사유.
+        payloads.extend(pages)
+        self.failures.append(f"{tr_id}:{tail}: 하루 창 {label} 도 {overflow} — 뒤쪽 미수집")
 
     def normalize(self, raw: RawBatch) -> list[dict[str, Any]]:
         return self.normalize_report(raw).rows
 
     def normalize_report(self, raw: RawBatch) -> NormalizedSchedules:
-        report = NormalizedSchedules(skipped=list(self.failures))
+        report = NormalizedSchedules(skipped=[*self.failures, *self.splits])
         by_tr = {tr_id: (tail, name) for tr_id, tail, name, _extra in SCHEDULES}
         seen: set[str] = set()
         no_symbol = 0
@@ -220,6 +264,19 @@ class KsdScheduleProvider:
         if instrument is None:
             report.unresolved_symbols.append(f"{code}:{status}")
         return instrument
+
+
+def _continuation_key(body: Mapping[str, Any]) -> str | None:
+    """본문 최상위의 연속 키 후보(``cts``/``CTS``, 대소문자 무시) — 문서에 없는 칸이라 있을 때만 쓴다."""
+    for key, value in body.items():
+        if (
+            isinstance(key, str)
+            and key.lower() == "cts"
+            and isinstance(value, str)
+            and value.strip()
+        ):
+            return value.strip()
+    return None
 
 
 def _rows(body: Mapping[str, Any]) -> list[Mapping[str, Any]]:

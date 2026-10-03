@@ -1,0 +1,20 @@
+{
+  "dataset": "events",
+  "partition": "market=US/period=2025",
+  "generation": 1,
+  "schema_version": "events.v1",
+  "files": [
+    {
+      "path": "part-0000.parquet",
+      "sha256": "47be4b9414b481792acc3f524187cd949eb3b26e516dd1b9b5ec2b9e10c474d8",
+      "rows": 1,
+      "bytes": 5482
+    }
+  ],
+  "committed_at_ns": 1791030513400909500,
+  "source_revisions": [
+    "fixture:market=US/period=2025"
+  ],
+  "writer_id": "fixture.events_legacy_layout",
+  "manifest_sha256": "0609a14341dc3255a563bfc59872161c291efdb0baf0e181041cd4e5760a70d0"
+}

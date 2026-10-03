@@ -490,6 +490,7 @@ def test_symbol_features_hands_the_collector_only_the_quote_names(in_process, ph
     [
         ("us_trackers", None, [], []),
         ("us_cboe", None, [], []),
+        ("us_shint", None, [], []),  # DAT-24c: FINRA 공개 파일 — 자격 이름 없음
         ("kr_kofia", {"CUSTOMS_API_KEY": "portal", "KIS_APP_KEY": "main", "TOSS_KEY": "t"},
          ["CUSTOMS_API_KEY"], ["--api-key-env", "CUSTOMS_API_KEY"]),
         ("kr_ksd_slb", {"DATA_GO_KR_API_KEY": "portal", "CUSTOMS_API_KEY": "old", "KRX_OPENAPI_KEY": "k"},
@@ -507,7 +508,7 @@ def test_open_data_hands_each_source_only_its_names(in_process, phase, env_value
     if phase == "us_fsds":
         argv += ["--period", "2026q2"]
     calls: list = []
-    assert module.main(argv, collector=_collector(calls)) == 0
+    assert module.main(argv, collector=_collector(calls), process_env={}) == 0
     [(collector_argv, environ)] = calls
     assert collector_argv[:2] == ["--source", module.PHASES[phase][0][0]]
     assert collector_argv[collector_argv.index("--canonical-root") + 1] == "data/lake/canonical"
@@ -516,6 +517,52 @@ def test_open_data_hands_each_source_only_its_names(in_process, phase, env_value
     for flag in expected_flags:
         assert flag in collector_argv
     assert sorted(environ) == expected_names
+
+
+def test_open_data_takes_a_name_the_file_lacks_from_the_process_environment(in_process):
+    """2026-10-03 첫 실행: ``us_fsds``/``us_nport`` 가 ``names loaded []`` 로 SEC_USER_AGENT 없이 돌았다 — 그 이름은
+    ``trade.env`` 줄이 아니라 사용자 환경변수였고(기존 SEC 수집기는 ``os.environ`` + env-file 로 읽는다), 래퍼는 파일만 봤다."""
+    module = _load("open_data")
+    env = _env_file(in_process / "trade.env", {"DART_API_KEY": "d", "KIS_APP_KEY": "main"})
+    calls: list = []
+    agent = "ops-contact x@example.invalid"
+    code = module.main(
+        ["--phase", "us_nport", "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(in_process / "state"), "--period", "2026q2"],
+        collector=_collector(calls),
+        process_env={"SEC_USER_AGENT": agent, "KIS_APP_KEY": "proc", "ALPHA_VANTAGE_API_KEY": "x"},
+    )  # fmt: skip
+    assert code == 0
+    [(_argv, environ)] = calls
+    assert environ == {"SEC_USER_AGENT": agent}  # 단계가 쓰는 이름만 — 거래 이름·다른 원천 키는 넘기지 않는다
+    [log] = (in_process / "state" / "logs" / "open_data").glob("*.log")
+    text = log.read_text(encoding="utf-8")
+    assert "names loaded ['SEC_USER_AGENT'] (env-file [] · process env ['SEC_USER_AGENT'])" in text
+    assert agent not in text
+    # 파일에 값이 있으면 파일이 앞선다.
+    env = _env_file(in_process / "trade2.env", {"SEC_USER_AGENT": "from-file y@example.invalid"})
+    calls.clear()
+    assert module.main(
+        ["--phase", "us_fsds", "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(in_process / "state"), "--period", "2026q2"],
+        collector=_collector(calls), process_env={"SEC_USER_AGENT": agent},
+    ) == 0  # fmt: skip
+    assert calls[0][1] == {"SEC_USER_AGENT": "from-file y@example.invalid"}
+
+
+def test_open_data_stops_before_the_collector_without_a_required_name(in_process):
+    module = _load("open_data")
+    calls: list = []
+    code = module.main(
+        ["--phase", "us_fsds", "--cwd", str(in_process), "--env-file", str(in_process / "missing.env"),
+         "--state-dir", str(in_process / "state"), "--period", "2026q2"],
+        collector=_collector(calls), process_env={},
+    )  # fmt: skip
+    assert code == 1 and calls == []
+    [log] = (in_process / "state" / "logs" / "open_data").glob("*.log")
+    text = log.read_text(encoding="utf-8")
+    assert "credential file not found" in text
+    assert "required name missing — SEC_USER_AGENT" in text
 
 
 def test_open_data_av_phase_orders_holdings_first_and_uses_the_existing_ledger(in_process):

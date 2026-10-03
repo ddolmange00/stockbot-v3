@@ -52,6 +52,7 @@ from typing import Any
 
 import httpx
 
+from .. import events_layout
 from ..backfill_ledger import DONE, FAILED, BackfillLedger, LedgerBudget, LedgerError
 from ..manifest import (
     JobManifest,
@@ -182,6 +183,12 @@ def main(
         return usage("--commit 은 --symbol-master 가 필요하다 — events.v1 은 영구 id 로만 쓴다")
     if source == "kis_ksd" and not args.token_cache_dir:
         return usage("kis_ksd 는 --token-cache-dir 이 필요하다")
+    try:
+        # 원천을 부르기 전에 — 옛 배치(market/period)가 이관되지 않았으면 새 배치 병합이 틀린다(DAT-24c).
+        events_layout.require_migrated(lake_root)
+    except (events_layout.LayoutPending, OSError, ValueError) as exc:
+        print(f"[backfill_corporate_actions] {exc}", file=sys.stderr)
+        return EXIT_LAKE
     key_env = None
     if source in KEY_NAMES:
         default_name, prefixes = KEY_NAMES[source]
@@ -386,7 +393,7 @@ def _commit_unit(
     counts = getattr(report, "counts", None)
     if counts:
         skipped.append("종류별 행 " + json.dumps(counts, ensure_ascii=False, sort_keys=True))
-    groups = group_by_partition(report.rows, market) if report.rows else {}
+    groups = group_by_partition(report.rows) if report.rows else {}
     generations: dict[str, int] = {}
     added_total = 0
     regresses = dart.regresses if source == "dart_ds005" else (lambda _old, _new: False)

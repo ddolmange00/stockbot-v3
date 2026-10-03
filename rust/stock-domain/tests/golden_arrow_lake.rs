@@ -714,8 +714,9 @@ fn canonical_source_partitions_are_market_and_year() {
         "lake/canonical/fundamentals/market=KR/period=2025"
     );
     assert_eq!(
-        lake::events_partition(Some(MarketId::Us), "2026-07-22").expect("iso date"),
-        "lake/canonical/events/market=US/period=2026"
+        lake::events_partition(Some(MarketId::Us), "sec_edgar", "FILING_8K", "2026-07-22")
+            .expect("iso date"),
+        "lake/canonical/events/market=US/source=sec_edgar/period=2026"
     );
     assert_eq!(
         lake::corporate_actions_partition(MarketId::Us, "2026-08-17").expect("iso date"),
@@ -724,18 +725,110 @@ fn canonical_source_partitions_are_market_and_year() {
     // A marketwide notice belongs to no market; filing it under KR or US would
     // make the other market's scan miss it.
     assert_eq!(
-        lake::events_partition(None, "2026-07-22").expect("iso date"),
-        "lake/canonical/events/market=GLOBAL/period=2026"
+        lake::events_partition(None, "sec_edgar", "NOTICE", "2026-07-22").expect("iso date"),
+        "lake/canonical/events/market=GLOBAL/source=sec_edgar/period=2026"
     );
     assert_eq!(lake::MARKETWIDE, "GLOBAL");
 
     for path in [
         lake::fundamentals_partition(MarketId::Kr, "2025-12-31").expect("iso date"),
-        lake::events_partition(None, "2026-07-22").expect("iso date"),
+        lake::events_partition(None, "sec_edgar", "NOTICE", "2026-07-22").expect("iso date"),
         lake::corporate_actions_partition(MarketId::Us, "2026-08-17").expect("iso date"),
     ] {
         assert!(!path.contains("symbol="), "{path}");
         assert!(!path.contains("date="), "{path}");
+    }
+}
+
+/// `events.v1` is filed per source family between market and year
+/// (DAT-24c): one collector's commit rewrites its own rows, not every other
+/// source's year. A multi-feed dump source splits per kind, so a daily insider
+/// delta does not rewrite the year's 13F holdings.
+#[test]
+fn events_partitions_are_market_source_family_and_year() {
+    assert_eq!(lake::EVENTS_PER_KIND_SOURCES, ["luxalgo_mt"]);
+    for (source, kind, family) in [
+        ("dart_ds005", "MAJOR_REPORT", "dart_ds005"),
+        ("massive_ca", "CORPORATE_ACTION", "massive_ca"),
+        ("kis_vi", "VI_TRIGGER", "kis_vi"),
+        (
+            "luxalgo_mt",
+            "INSTITUTIONAL_HOLDING",
+            "luxalgo_mt_institutional_holding",
+        ),
+        (
+            "luxalgo_mt",
+            "INSIDER_TRANSACTION",
+            "luxalgo_mt_insider_transaction",
+        ),
+    ] {
+        assert_eq!(
+            lake::events_source_family(source, kind).expect("path words"),
+            family
+        );
+    }
+    assert_eq!(
+        lake::events_partition(
+            Some(MarketId::Kr),
+            "dart_ds005",
+            "MAJOR_REPORT",
+            "2026-10-02"
+        )
+        .expect("valid"),
+        "lake/canonical/events/market=KR/source=dart_ds005/period=2026"
+    );
+    assert_eq!(
+        lake::events_partition(
+            Some(MarketId::Us),
+            "luxalgo_mt",
+            "INSTITUTIONAL_HOLDING",
+            "2026-08-14"
+        )
+        .expect("valid"),
+        "lake/canonical/events/market=US/source=luxalgo_mt_institutional_holding/period=2026"
+    );
+    assert_eq!(
+        lake::events_partition(None, "luxalgo_mt", "FED_COMMUNICATION", "2026-09-30")
+            .expect("valid"),
+        "lake/canonical/events/market=GLOBAL/source=luxalgo_mt_fed_communication/period=2026"
+    );
+    // The grain is a year for every family: a correction re-delivered in the
+    // next month must still find the revision it corrects.
+    assert_eq!(
+        lake::events_partition(
+            Some(MarketId::Us),
+            "luxalgo_mt",
+            "INSIDER_TRANSACTION",
+            "2026-01-02"
+        )
+        .expect("valid"),
+        lake::events_partition(
+            Some(MarketId::Us),
+            "luxalgo_mt",
+            "INSIDER_TRANSACTION",
+            "2026-12-31"
+        )
+        .expect("valid"),
+    );
+    assert_eq!(
+        lake::events_partition_segment("US", "massive_ca", "2026"),
+        "market=US/source=massive_ca/period=2026"
+    );
+
+    // No escaping into a second spelling: a source id that is not a path word,
+    // or a per-kind kind that is not upper snake case, has no partition.
+    for (source, kind) in [
+        ("sec_edgar:submissions", "FILING"),
+        ("Dart", "MAJOR_REPORT"),
+        ("", "MAJOR_REPORT"),
+        ("luxalgo_mt", "insider"),
+        ("luxalgo_mt", "INSIDER TRANSACTION"),
+        ("luxalgo_mt", "_X"),
+    ] {
+        assert!(
+            lake::events_partition(Some(MarketId::Us), source, kind, "2026-08-14").is_err(),
+            "{source:?}/{kind:?}"
+        );
     }
 }
 
@@ -779,7 +872,10 @@ fn canonical_period_truncates_the_callers_date() {
             lake::fundamentals_partition(MarketId::Kr, bad).is_err(),
             "{bad:?}"
         );
-        assert!(lake::events_partition(None, bad).is_err(), "{bad:?}");
+        assert!(
+            lake::events_partition(None, "sec_edgar", "NOTICE", bad).is_err(),
+            "{bad:?}"
+        );
         assert!(
             lake::corporate_actions_partition(MarketId::Us, bad).is_err(),
             "{bad:?}"

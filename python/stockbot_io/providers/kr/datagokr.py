@@ -20,7 +20,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from ..base import ProviderError
-from ..public_http import Fetched, PublicHttp
+from ..public_http import Fetched, PublicHttp, url_label
 
 OK_CODES = frozenset({"00", "0", "000", "INFO-000"})
 #: 게이트웨이 오류 코드 → 행동할 수 있는 사유.
@@ -104,12 +104,43 @@ def parse(fetched: Fetched, where: str) -> tuple[list[dict[str, Any]], int | Non
     raise ProviderError(f"{where}: JSON·XML 이 아닌 응답")
 
 
+#: 서비스 경로 → 활용신청 데이터셋 번호(오류 문구가 무엇을 신청해야 하는지 말하게).
+DATASETS = {
+    "apis.data.go.kr/1160100/service/GetKofiaStatisticsInfoService": "15094809",
+    "apis.data.go.kr/B552481/SlbSvc": "15157426",
+}
+#: 게이트웨이가 서비스키를 이 서비스에 통과시키지 않을 때의 상태(2026-10-03 첫 실행: 두 서비스 모두 활용신청 전 → 403).
+DENIED = (401, 403)
+
+
+def dataset_of(url: str) -> str | None:
+    label = url_label(url)
+    return next((number for prefix, number in DATASETS.items() if label.startswith(prefix)), None)
+
+
 def call(
     http: PublicHttp, url: str, service_key: str, params: Mapping[str, str], where: str
 ) -> tuple[Fetched, list[dict[str, Any]], int | None]:
-    fetched = http.get(url, params={"serviceKey": service_key, "resultType": "json", **params})
+    fetched = http.get(
+        url, params={"serviceKey": service_key, "resultType": "json", **params}, allow=DENIED
+    )
+    if fetched.status in DENIED:
+        number = dataset_of(url)
+        raise ProviderError(
+            f"{where}: HTTP {fetched.status} — data.go.kr 활용신청 필요(데이터셋 {number or '?'}) — 신청 전·승인 대기·"
+            "일시중지이거나 키가 다른 계정의 것"
+        )
     rows, total = parse(fetched, where)
     return fetched, rows, total
 
 
-__all__ = ["HINTS", "OK_CODES", "call", "normalize_service_key", "parse"]
+__all__ = [
+    "DATASETS",
+    "DENIED",
+    "HINTS",
+    "OK_CODES",
+    "call",
+    "dataset_of",
+    "normalize_service_key",
+    "parse",
+]

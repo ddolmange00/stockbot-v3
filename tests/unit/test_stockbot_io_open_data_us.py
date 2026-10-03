@@ -15,7 +15,16 @@ import httpx
 import pytest
 from stockbot_io.providers.us import market_trackers as mt
 
-from ._open_data_harness import Router, generation, manifests, ns, rows, run
+from ._open_data_harness import (
+    Router,
+    events_of,
+    events_partitions,
+    generation,
+    manifests,
+    ns,
+    rows,
+    run,
+)
 from ._open_data_harness import resolver as resolver
 
 pytestmark = pytest.mark.usefixtures("resolver")
@@ -124,7 +133,13 @@ def test_trackers_events_and_features_with_the_dump_publish_time(tmp_path):
         run(tmp_path, trackers_router(DELTAS), "--source", "luxalgo_mt", "--days", "3", now=RUN)
         == 0
     )
-    events = rows(tmp_path, "events", "market=US/period=2026")
+    # 원천 계열 배치(DAT-24c): 덤프의 피드마다 자기 파티션 — 한 피드의 커밋이 다른 피드의 해를 다시 쓰지 않는다.
+    assert events_partitions(tmp_path) == [
+        "market=GLOBAL/source=luxalgo_mt_fed_communication/period=2026",
+        "market=US/source=luxalgo_mt_fda_application/period=2026",
+        "market=US/source=luxalgo_mt_insider_transaction/period=2026",
+    ]
+    events = events_of(tmp_path, "US")
     by_kind = {(e["source_event_kind"], e["instrument_id"]): e for e in events}
     assert set(by_kind) == {
         ("MT:insider:4:S", "US-000000015"),
@@ -143,7 +158,7 @@ def test_trackers_events_and_features_with_the_dump_publish_time(tmp_path):
     assert {e["source_event_id"] for e in events if e["event_kind"] == "FDA_APPLICATION"} == {
         "NDA021436:SUPPL:12@AAPL", "NDA021436:SUPPL:12@NVDA",
     }  # fmt: skip
-    fed = rows(tmp_path, "events", "market=GLOBAL/period=2026")
+    fed = events_of(tmp_path, "GLOBAL")
     assert [(e["event_kind"], e["instrument_id"]) for e in fed] == [("FED_COMMUNICATION", None)]
 
     shvol = {
@@ -198,7 +213,7 @@ def test_rerun_reobserves_and_a_changed_row_is_the_next_revision(tmp_path):
         )
         == 0
     )
-    assert generation(tmp_path, "events", "market=US/period=2026") == 1
+    assert generation(tmp_path, "events", "market=US/source=luxalgo_mt_fda_application/period=2026") == 1
     assert (
         run(
             tmp_path,
@@ -212,7 +227,7 @@ def test_rerun_reobserves_and_a_changed_row_is_the_next_revision(tmp_path):
         == 0
     )
     assert (
-        generation(tmp_path, "events", "market=US/period=2026") == 1
+        generation(tmp_path, "events", "market=US/source=luxalgo_mt_fda_application/period=2026") == 1
     )  # 재관측 — 새 generation 없음
     changed = {**DELTAS, "fda/approvals/2026/2026-10-05.json": [fda(status="TA")]}
     assert (
@@ -227,7 +242,7 @@ def test_rerun_reobserves_and_a_changed_row_is_the_next_revision(tmp_path):
         )
         == 0
     )
-    events = rows(tmp_path, "events", "market=US/period=2026")
+    events = rows(tmp_path, "events", "market=US/source=luxalgo_mt_fda_application/period=2026")
     revised = [e for e in events if e["revision"] == 1]
     assert {e["source_event_id"] for e in revised} == {
         "NDA021436:SUPPL:12@AAPL",
@@ -240,7 +255,7 @@ def test_rerun_reobserves_and_a_changed_row_is_the_next_revision(tmp_path):
 def test_without_the_commit_time_availability_is_the_receipt(tmp_path):
     router = trackers_router(DELTAS, commit_date=None)
     assert run(tmp_path, router, "--source", "luxalgo_mt", "--datasets", "insider", now=RUN) == 0
-    (event,) = rows(tmp_path, "events", "market=US/period=2026")
+    (event,) = rows(tmp_path, "events", "market=US/source=luxalgo_mt_insider_transaction/period=2026")
     assert event["available_at_ns"] == RUN
     assert any(
         "커밋 시각을 못 얻었다" in line for m in manifests(tmp_path) for line in m["skipped"]
@@ -292,42 +307,81 @@ def test_cftc_cot_uses_the_row_update_time_and_keeps_blanks_missing(tmp_path):
 # ── FINRA 공매도 잔고 ────────────────────────────────────────────────────
 
 
-def test_finra_short_interest_marks_default_zero_and_uses_the_receipt(tmp_path):
-    posted = []
+#: FINRA 공개 파일 머리(``shrt20260915.csv`` 2026-10-03 실측) — 파이프 구분 · 따옴표 · Query API 와 같은 칸.
+FINRA_HEADER = (
+    '"accountingYearMonthNumber"|"symbolCode"|"issueName"|"issuerServicesGroupExchangeCode"|"marketClassCode"|'
+    '"currentShortPositionQuantity"|"previousShortPositionQuantity"|"stockSplitFlag"|"averageDailyVolumeQuantity"|'
+    '"daysToCoverQuantity"|"revisionFlag"|"changePercent"|"changePreviousNumber"|"settlementDate"'
+)
+FINRA_FILE = "\n".join([
+    FINRA_HEADER,
+    '"20260915"|"AAPL"|"Apple Inc."|"A"|"NMS"|"120000000"|"110000000"||"0"|"2.50"|"R"|"9.09"|"10000000"|"2026-09-15"',
+    '"20260915"|"QQQQX"|"Unknown Co"|"A"|"NMS"|"1"|"1"||"5"|"1.00"||"0.00"|"0"|"2026-09-15"',
+    '"20260915"|"NVDA"|"NVIDIA"|"A"|"NMS"|""|"5"|"S"|"7"|"1.00"||"0.00"|"0"|"2026-09-15"',
+]) + "\n"  # fmt: skip
+FINRA_PUBLISHED = "Mon, 28 Sep 2026 10:01:36 GMT"
 
-    def api(request):
-        body = json.loads(request.content)
-        posted.append(body)
-        data = [
-            {"settlementDate": "2026-09-15", "symbolCode": "AAPL", "currentShortPositionQuantity": 120000000,
-             "previousShortPositionQuantity": 110000000, "averageDailyVolumeQuantity": 0,
-             "daysToCoverQuantity": 2.5, "changePercent": 9.09, "changePreviousNumber": 10000000,
-             "stockSplitFlag": None, "revisionFlag": "R"},
-            {"settlementDate": "2026-09-15", "symbolCode": "QQQQX", "currentShortPositionQuantity": 1},
-        ]  # fmt: skip
-        return httpx.Response(200, json=data if body["offset"] == 0 else [])
 
-    router = Router({"api.finra.org/data/group/otcMarket/name/consolidatedShortInterest": api})
+def finra_router(files: dict[str, httpx.Response]) -> Router:
+    partitions = {
+        "datasetGroup": "otcmarket", "datasetName": "consolidatedshortinterest", "partitionFields": ["settlementDate"],
+        "availablePartitions": [{"partitions": [d]} for d in ("2026-09-30", "2026-09-15", "2026-08-14", "2026-07-15")],
+    }  # fmt: skip
+
+    def cdn(request):
+        return files.get(request.url.path.rsplit("/", 1)[1], httpx.Response(404))
+
+    return Router({
+        "api.finra.org/partitions/group/otcMarket/name/consolidatedShortInterest": partitions,
+        "cdn.finra.org/equity/otcmarket/biweekly": cdn,
+    })  # fmt: skip
+
+
+def test_finra_short_interest_reads_the_public_settlement_files(tmp_path):
+    """2026-10-03 첫 실행: Query API POST(``sortFields`` + 날짜 범위)가 HTTP 400 — 문서상 정렬은 파티션 칸 EQUAL 필터가
+    필요하고 데이터 GET/POST 는 Bearer 토큰 필수. 그래서 공개 파일 + 공개 파티션 목록만 쓴다(데이터 API 를 부르지 않는다)."""
+    router = finra_router({
+        "shrt20260915.csv": httpx.Response(
+            200, content=FINRA_FILE.encode(), headers={"Last-Modified": FINRA_PUBLISHED}
+        ),
+    })  # fmt: skip
     assert run(tmp_path, router, "--source", "finra_shint", now=RUN) == 0
-    assert posted[0]["dateRangeFilters"][0]["fieldName"] == "settlementDate"
+    called = [f"{r.method} {r.url.host}{r.url.path}" for r in router.calls]
+    assert not any("/data/group/" in c for c in called)
+    # 창(최근 45일) 안 결제일만: 09-30(목록엔 있으나 파일 미게시 → 사유) · 09-15. 08-14·07-15 는 창 밖(10-06 - 45일 = 08-22).
+    assert sorted(c.rsplit("/", 1)[1] for c in called if "cdn.finra.org" in c) == [
+        "shrt20260915.csv",
+        "shrt20260930.csv",
+    ]
     got = {
-        r["feature_id"]: r
-        for r in rows(
-            tmp_path, "features", "market=US/scope=INSTRUMENT/set=us_shint/period=2026-09"
-        )
+        (r["instrument_id"], r["feature_id"]): r
+        for r in rows(tmp_path, "features", "market=US/scope=INSTRUMENT/set=us_shint/period=2026-09")
     }
-    assert got["us_shint__short_position"]["value_raw"] == 120_000_000
-    assert (
-        got["us_shint__avg_daily_volume"]["quality"] == "DEGRADED"
-    )  # 원천 기본값 0 과 실제 0 을 구분 못 한다
-    assert got["us_shint__days_to_cover"]["value"] == 2.5
-    assert (
-        got["us_shint__prior_revised"]["value"] == 1.0
-        and got["us_shint__stock_split"]["value"] == 0.0
-    )
-    assert got["us_shint__short_position"]["available_at_ns"] == RUN
-    assert got["us_shint__short_position"]["ts_ns"] == ns(datetime(2026, 9, 15, 16, 0, tzinfo=NY))
-    assert any("QQQQX:UNKNOWN" in m["unresolved_symbols"] for m in manifests(tmp_path))
+    aapl = {f: r for (i, f), r in got.items() if i == "US-000000015"}
+    assert aapl["us_shint__short_position"]["value_raw"] == 120_000_000
+    # 원천 기본값 0 과 실제 0 을 구분 못 한다
+    assert aapl["us_shint__avg_daily_volume"]["quality"] == "DEGRADED"
+    assert aapl["us_shint__days_to_cover"]["value"] == 2.5
+    assert aapl["us_shint__prior_revised"]["value"] == 1.0
+    assert aapl["us_shint__stock_split"]["value"] == 0.0
+    # 가용 시각 = 파일 Last-Modified(FINRA 가 올린 순간, 수신 이전) — 결제일 라벨은 그 앞.
+    published = ns(datetime(2026, 9, 28, 10, 1, 36, tzinfo=UTC))
+    assert aapl["us_shint__short_position"]["available_at_ns"] == published
+    assert aapl["us_shint__short_position"]["ts_ns"] == ns(datetime(2026, 9, 15, 16, 0, tzinfo=NY))
+    nvda = {f: r for (i, f), r in got.items() if i == "US-000000016"}
+    assert nvda["us_shint__short_position"]["quality"] == "MISSING"  # 빈 칸 = 결측, 0 아님
+    assert nvda["us_shint__stock_split"]["value"] == 1.0
+    found = manifests(tmp_path)
+    assert any("QQQQX:UNKNOWN" in m["unresolved_symbols"] for m in found)
+    lines = [line for m in found for line in m["skipped"]]
+    assert any("2026-09-30 파일 HTTP 404" in line for line in lines)
+
+
+def test_finra_refuses_a_file_whose_header_is_not_the_metadata(tmp_path):
+    router = finra_router({
+        "shrt20260915.csv": httpx.Response(200, content=b"symbol,short\nAAPL,1\n"),
+    })  # fmt: skip
+    assert run(tmp_path, router, "--source", "finra_shint", now=RUN, commit=False) == 2
 
 
 # ── Cboe ─────────────────────────────────────────────────────────────────
@@ -395,14 +449,25 @@ class Ledger:
         self.log.append(("settle", outcome))
 
 
-def av_router(estimate: str, *, note_for: str | None = None):
+#: 2026-10-03 첫 실호출이 두 번째 호출에서 받은 본문(키 없음).
+AV_BURST = (
+    "Thank you for using Alpha Vantage! Please consider spreading out your free API requests more sparingly "
+    "(1 request per second). You may subscribe to any of the premium plans at https://www.alphavantage.co/premium/ "
+    "to lift the free key rate limit (25 requests per day) and instantly unlock all premium endpoints"
+)
+AV_DAILY = "Our standard API rate limit is 25 requests per day."
+
+
+def av_router(estimate: str, *, refuse: dict[str, list[str]] | None = None):
+    """``refuse`` = 종목 → 차례로 돌려줄 ``Information`` 문구(다 쓰면 정상 응답)."""
+    queue = {symbol: list(texts) for symbol, texts in (refuse or {}).items()}
+
     def query(request):
         params = dict(request.url.params)
         assert params["function"] == "EARNINGS_ESTIMATES" and params["apikey"] == "AVKEY123456"
-        if params["symbol"] == note_for:
-            return httpx.Response(
-                200, json={"Information": "Our standard API rate limit is 25 requests per day."}
-            )
+        texts = queue.get(params["symbol"])
+        if texts:
+            return httpx.Response(200, json={"Information": texts.pop(0)})
         return httpx.Response(200, content=json.dumps({
             "symbol": params["symbol"],
             "estimates": [{"date": "2026-12-31", "horizon": "fiscal quarter", "eps_estimate_average": estimate,
@@ -412,7 +477,12 @@ def av_router(estimate: str, *, note_for: str | None = None):
     return Router({"www.alphavantage.co/query": query})
 
 
+def av_symbols(router: Router) -> list[str]:
+    return [dict(r.url.params)["symbol"] for r in router.calls]
+
+
 AV_ENV = {"ALPHA_VANTAGE_API_KEY": "AVKEY123456"}
+AV_PARTITION = "market=US/source=alpha_vantage/period=2026"
 
 
 def test_av_estimates_snapshots_become_revisions_and_respect_the_ledger(tmp_path, capsys):
@@ -424,7 +494,7 @@ def test_av_estimates_snapshots_become_revisions_and_respect_the_ledger(tmp_path
         ("settle", "OK"),
         ("settle", "OK"),
     ]
-    events = rows(tmp_path, "events", "market=US/period=2026")
+    events = rows(tmp_path, "events", AV_PARTITION)
     assert {e["source_event_id"] for e in events} == {
         "EARNINGS_ESTIMATES:AAPL",
         "EARNINGS_ESTIMATES:NVDA",
@@ -432,11 +502,11 @@ def test_av_estimates_snapshots_become_revisions_and_respect_the_ledger(tmp_path
     assert all(e["available_at_ns"] == RUN for e in events)
     lines = [line for m in manifests(tmp_path) for line in m["skipped"]]
     assert any("예산 거절" in line and "MSFT" in line for line in lines)
-    # 다음 날: AAPL 추정치가 바뀌었다 → revision 1(앞 판본 유지), NVDA 같은 값 → 재관측.
+    # 다음 날(신선 창 0 = 다시 묻는다): AAPL 추정치가 바뀌었다 → revision 1(앞 판본 유지).
     later = RUN + 86_400 * 10**9
-    assert run(tmp_path, av_router("2.20"), "--source", "av_estimates", "--symbols", "AAPL", now=later,
-               environ=AV_ENV, ledger=Ledger(allow=5)) == 0  # fmt: skip
-    events = rows(tmp_path, "events", "market=US/period=2026")
+    assert run(tmp_path, av_router("2.20"), "--source", "av_estimates", "--symbols", "AAPL", "--fresh-days", "0",
+               now=later, environ=AV_ENV, ledger=Ledger(allow=5)) == 0  # fmt: skip
+    events = rows(tmp_path, "events", AV_PARTITION)
     aapl = sorted(
         (e["revision"], e["available_at_ns"])
         for e in events
@@ -446,16 +516,72 @@ def test_av_estimates_snapshots_become_revisions_and_respect_the_ledger(tmp_path
     assert "AVKEY123456" not in capsys.readouterr().out
 
 
-def test_av_estimates_stops_on_the_rate_limit_text_and_refuses_without_a_ledger(tmp_path, capsys):
+def test_av_estimates_resume_where_the_budget_stopped(tmp_path):
+    """한도로 멈춘 다음 실행은 신선 창 안에 받은 종목을 건너뛰고 남은 종목부터 — 매번 보유 종목만 다시 받지 않는다."""
+    first = av_router("2.10")
+    assert run(tmp_path, first, "--source", "av_estimates", "--symbols", "AAPL,NVDA,MSFT",
+               now=RUN, environ=AV_ENV, ledger=Ledger(allow=2)) == 0  # fmt: skip
+    assert av_symbols(first) == ["AAPL", "NVDA"]
+    progress = json.loads(
+        (tmp_path / "state" / "open_data" / "av_estimates" / "progress.json").read_text(encoding="utf-8")
+    )
+    assert progress["schema"] == "av_estimates_progress.v1"
+    assert {s: v["outcome"] for s, v in progress["symbols"].items()} == {"AAPL": "OK", "NVDA": "OK"}
+    second = av_router("2.10")
+    assert run(tmp_path, second, "--source", "av_estimates", "--symbols", "AAPL,NVDA,MSFT",
+               now=RUN + 3_600 * 10**9, environ=AV_ENV, ledger=Ledger(allow=5)) == 0  # fmt: skip
+    assert av_symbols(second) == ["MSFT"]
+    # 신선 창(기본 7일)이 지나면 다시 보유 → … 순서로.
+    third = av_router("2.10")
+    assert run(tmp_path, third, "--source", "av_estimates", "--symbols", "AAPL,NVDA,MSFT",
+               now=RUN + 8 * 86_400 * 10**9, environ=AV_ENV, ledger=Ledger(allow=5)) == 0  # fmt: skip
+    assert av_symbols(third) == ["AAPL", "NVDA", "MSFT"]
+
+
+def test_av_estimates_waits_and_retries_the_per_second_text(tmp_path):
+    router = av_router("2.10", refuse={"AAPL": [AV_BURST]})
     ledger = Ledger(allow=5)
-    assert run(tmp_path, av_router("2.1", note_for="AAPL"), "--source", "av_estimates", "--symbols", "AAPL,NVDA",
+    assert run(tmp_path, router, "--source", "av_estimates", "--symbols", "AAPL,NVDA",
+               now=RUN, environ=AV_ENV, ledger=ledger) == 0  # fmt: skip
+    assert av_symbols(router) == ["AAPL", "AAPL", "NVDA"]  # 같은 종목을 다시 — 남은 종목을 버리지 않는다
+    assert [o for k, o in ledger.log if k == "settle"] == ["UPSTREAM_BURST_LIMIT", "OK", "OK"]
+    assert {e["source_event_id"] for e in rows(tmp_path, "events", AV_PARTITION)} == {
+        "EARNINGS_ESTIMATES:AAPL",
+        "EARNINGS_ESTIMATES:NVDA",
+    }
+
+
+def test_av_estimates_stop_the_utc_day_on_the_daily_text(tmp_path, capsys):
+    router = av_router("2.1", refuse={"AAPL": [AV_DAILY]})
+    ledger = Ledger(allow=5)
+    assert run(tmp_path, router, "--source", "av_estimates", "--symbols", "AAPL,NVDA",
                now=RUN, environ=AV_ENV, ledger=ledger, commit=False) == 2  # fmt: skip
-    assert ("settle", "UPSTREAM_LIMIT_OR_ERROR") in ledger.log
-    assert sum(1 for kind, _ in ledger.log if kind == "reserve") == 1  # NVDA 는 부르지 않았다
+    assert ("settle", "UPSTREAM_DAILY_LIMIT") in ledger.log
+    assert av_symbols(router) == ["AAPL"]  # NVDA 는 부르지 않았다
+    # 같은 UTC 날짜의 다음 실행은 부르지 않는다(원장이 남아 있어도) — 다음 UTC 날짜엔 AAPL 부터.
+    again = av_router("2.1")
+    assert run(tmp_path, again, "--source", "av_estimates", "--symbols", "AAPL,NVDA",
+               now=RUN + 600 * 10**9, environ=AV_ENV, ledger=Ledger(allow=5), commit=False) == 0  # fmt: skip
+    assert av_symbols(again) == []
+    tomorrow = av_router("2.1")
+    assert run(tmp_path, tomorrow, "--source", "av_estimates", "--symbols", "AAPL,NVDA",
+               now=RUN + 86_400 * 10**9, environ=AV_ENV, ledger=Ledger(allow=5), commit=False) == 0  # fmt: skip
+    assert av_symbols(tomorrow) == ["AAPL", "NVDA"]
     capsys.readouterr()
     assert run(tmp_path, av_router("2.1"), "--source", "av_estimates", "--symbols", "AAPL", now=RUN,
                environ=AV_ENV, ledger=None) == 2  # fmt: skip
     assert "예산 원장" in capsys.readouterr().err
+
+
+def test_av_envelope_classification():
+    from stockbot_io.providers.us.av_estimates import classify
+
+    assert classify(f"Information: {AV_BURST}") == "UPSTREAM_BURST_LIMIT"  # "premium plans" 가 들어 있어도
+    assert classify(f"Information: {AV_DAILY}") == "UPSTREAM_DAILY_LIMIT"
+    assert classify("Information: This is a premium endpoint.") == "UPSTREAM_PREMIUM_ONLY"
+    assert classify("Error Message: the parameter apikey is invalid or missing.") == "UPSTREAM_KEY_REJECTED"
+    assert classify("Error Message: Invalid API call. Please retry or visit the documentation") == "UPSTREAM_ERROR"
+    assert classify("Note: something new") == "UPSTREAM_NOTICE"
 
 
 def test_job_refusals(tmp_path, capsys):

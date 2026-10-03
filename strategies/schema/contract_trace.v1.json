@@ -1093,6 +1093,14 @@
         {
           "file": "src/lake.rs",
           "pattern": "pub fn events_partition"
+        },
+        {
+          "file": "src/lake.rs",
+          "pattern": "pub fn events_source_family"
+        },
+        {
+          "file": "src/lake.rs",
+          "pattern": "pub const EVENTS_PER_KIND_SOURCES"
         }
       ],
       "tests": [

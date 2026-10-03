@@ -60,6 +60,21 @@ def exact_decimal(value: Any) -> tuple[int, int] | None:
     return raw, scale
 
 
+#: 같은 attrs 의 (JSON, sha256) 한 벌 — 한 릴리스의 수십만 간선이 같은 attrs 를 가질 때 문자열을 행마다 새로 들지 않는다.
+_ATTRS: dict[str, tuple[str, str]] = {}
+_ATTRS_MAX = 4096
+
+
+def _attrs_pair(encoded: str) -> tuple[str, str]:
+    pair = _ATTRS.get(encoded)
+    if pair is None:
+        if len(_ATTRS) >= _ATTRS_MAX:
+            _ATTRS.clear()
+        pair = (encoded, hashlib.sha256(encoded.encode("utf-8")).hexdigest())
+        _ATTRS[encoded] = pair
+    return pair
+
+
 def edge_id_of(source_id: str, source_edge_id: str, revision: int) -> str:
     digest = hashlib.sha256(source_edge_id.encode("utf-8")).hexdigest()[:24]
     return f"{source_id}:{digest}:{revision}"
@@ -86,7 +101,7 @@ def relation_row(
     """revision 0 행(가용 = 정확한 순간 — 원천·릴리스 공개 시각). 재진술은 :func:`merge_relations` 가 올린다."""
     if relation_kind not in RELATION_KINDS:
         raise ValueError(f"relation_kind {relation_kind!r} 은 여섯 가지 밖이다")
-    encoded = canonical_json(attrs)
+    encoded, digest = _attrs_pair(canonical_json(attrs))
     return {
         "edge_id": edge_id_of(source_id, source_edge_id, 0),
         "source_id": source_id,
@@ -108,7 +123,7 @@ def relation_row(
         "revision": 0,
         "supersedes": None,
         "attrs_json": encoded,
-        "attrs_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+        "attrs_sha256": digest,
         "quality": quality,
     }
 
@@ -147,7 +162,8 @@ def merge_relations(
         key = identity(candidate)
         previous = latest.get(key)
         if previous is None:
-            row = dict(candidate)
+            # 새 간선은 들어온 dict 그대로(이번 커밋을 위해 만든 행 — 수십만 간선을 한 벌 더 복사하지 않는다).
+            row = candidate if isinstance(candidate, dict) else dict(candidate)
         elif all(previous[c] == candidate[c] for c in CONTENT_COLUMNS):
             out.reobserved += 1
             continue

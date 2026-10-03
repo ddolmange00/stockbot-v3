@@ -97,7 +97,7 @@ def test_vi_pages_each_weekday_and_keeps_the_row_verbatim(tmp_path, capsys, reso
     asked = [(p["FID_INPUT_DATE_1"], cont) for tr, cont, p in handler.calls]
     # 10-02(금) · 10-05(월) · 10-06(화, 두 쪽) — 10-03·10-04 주말은 묻지 않는다.
     assert asked == [("20261002", ""), ("20261005", ""), ("20261006", ""), ("20261006", "N")]
-    rows = read(tmp_path, "market=KR/period=2026")["rows"]
+    rows = read(tmp_path, "market=KR/source=kis_vi/period=2026")["rows"]
     assert len(rows) == 3  # 같은 원문 행이라도 날짜가 다르면 다른 사건
     assert {r["event_kind"] for r in rows} == {"VI_TRIGGER"}
     assert {r["instrument_id"] for r in rows} == {"KR-000000335"}
@@ -109,7 +109,7 @@ def test_vi_pages_each_weekday_and_keeps_the_row_verbatim(tmp_path, capsys, reso
     assert any("6자리가 아닌 VI 행 1개" in line for line in manifest["skipped"])
     # 재수집 = 재관측(새 generation 없음, 첫 수신 시각 유지).
     assert run(tmp_path, Kis(), "kis_vi", "--back-days", "4", "--commit", now=RUN + 3_600 * 10**9) == 0
-    again = read(tmp_path, "market=KR/period=2026")
+    again = read(tmp_path, "market=KR/source=kis_vi/period=2026")
     assert again["generation"] == 1 and {r["available_at_ns"] for r in again["rows"]} == {RUN}
     out = capsys.readouterr()
     assert KIS_ENV["KIS_QUOTE_APP_SECRET"] not in out.out + out.err
@@ -131,7 +131,7 @@ def test_us_rights_resolve_by_exchange_into_the_us_partition(tmp_path, resolver)
     assert [p["SYMB"] for p in params] == ["AAPL", "IBM", "XOM"]
     # 뉴욕 날짜 10-06 기준 앞 7일 ~ 뒤 90일.
     assert (params[0]["ST_YMD"], params[0]["ED_YMD"], params[0]["NCOD"]) == ("20260929", "20270104", "US")
-    rows = read(tmp_path, "market=US/period=2026")["rows"]
+    rows = read(tmp_path, "market=US/source=kis_us_rights/period=2026")["rows"]
     assert {(r["instrument_id"], r["event_kind"]) for r in rows} == {
         ("US-000000015", "CORPORATE_RIGHT"), ("US-000000020", "CORPORATE_RIGHT"),
     }  # fmt: skip

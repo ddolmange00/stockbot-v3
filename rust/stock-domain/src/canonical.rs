@@ -2575,6 +2575,8 @@ pub fn event_duplicates(batches: &[RecordBatch]) -> Result<Vec<EventDuplicate>, 
 ///   ex/effective date for an action. These are the axes the readers of each
 ///   dataset filter on, and they are what [`crate::lake::fundamentals_partition`]
 ///   and its siblings build the path from.
+/// * **source** (`events` only, DAT-24c) — the row's source family between the
+///   two ([`crate::lake::events_source_family`]).
 pub fn validate_partition(
     dataset: &str,
     partition: &str,
@@ -2607,7 +2609,7 @@ pub fn validate_partition(
                                 invalid("available_date", "row states no availability"),
                             )
                         })?;
-                    check_partition(index, partition, market, day, axis)?;
+                    check_events_partition(index, partition, market, &row, day, axis)?;
                     index += 1;
                 }
             }
@@ -2730,6 +2732,43 @@ fn check_partition(
                     "row belongs in partition {expected:?} ({axis} = {}, market = {market}) but \
                      the commit addresses {partition:?}",
                     date_label(day)
+                ),
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// An `events.v1` row's partition is `market=<M>/source=<family>/period=<YYYY>`
+/// ([`crate::lake::events_partition_segment`]): the source family follows from
+/// the row's `source_id` and `event_kind`, so the same rule the writer used is
+/// rebuilt here from the row alone.
+fn check_events_partition(
+    index: usize,
+    partition: &str,
+    market: &str,
+    row: &EventRow<'_>,
+    day: i32,
+    axis: &str,
+) -> Result<(), DomainError> {
+    let iso = date32_to_iso(day).map_err(|_| {
+        at_row(
+            index,
+            invalid(axis, format!("day count {day} has no calendar date")),
+        )
+    })?;
+    let family = crate::lake::events_source_family(row.source_id, row.event_kind)
+        .map_err(|err| at_row(index, err))?;
+    let expected = crate::lake::events_partition_segment(market, &family, &iso[..4]);
+    if partition != expected {
+        return Err(at_row(
+            index,
+            invalid(
+                axis,
+                format!(
+                    "row belongs in partition {expected:?} ({axis} = {iso}, market = {market}, \
+                     source = {}, event_kind = {}) but the commit addresses {partition:?}",
+                    row.source_id, row.event_kind
                 ),
             ),
         ));

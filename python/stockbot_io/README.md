@@ -46,7 +46,9 @@ providers/symbols.py         provider 심볼 → symbol master 영구 id 한 건
 providers/kr/listing_dates.py  KR 상장일(KRX 종목기본정보 · KIS CTPF1002R) → symbol_listing_dates.v1 문서(symbol master 상장일 revision 입력)
 jobs/collect_listing_dates.py  상장일 one-shot CLI(문서만 씀 — ledger 반영은 stock-migrate symbols listing-dates --apply)
 normalize/events.py          events.v1 행 부품 + 병합(재관측 · payload 가 바뀌면 다음 revision · 퇴행 유지)
-jobs/ingest_kr_events.py     이벤트 one-shot CLI(dart_ds005 · kis_ksd · kis_vi → market=KR · kis_us_rights → market=US, lake/canonical/events/market=<M>/period=<해>)
+jobs/ingest_kr_events.py     이벤트 one-shot CLI(dart_ds005 · kis_ksd · kis_vi → market=KR · kis_us_rights → market=US, lake/canonical/events/market=<M>/source=<원천 계열>/period=<해>)
+events_layout.py             events 원천 계열 배치(DAT-24c) — 행 → 파티션(Rust 바인딩) · 커밋된 파티션 찾기 · 옛 배치 이관 확인(`require_migrated`)
+jobs/migrate_events_layout.py  옛 배치(market/period) → 원천 계열 배치 이관 one-shot(행 그대로 · 옛 세대 보존 · 멱등)
 providers/kis_events.py      KIS 사건형 관측(DAT-24) — VI 현황 FHPST01390000(KR) · 해외 권리종합 HHDFS78330900(US) → events.v1, 행 원문 그대로
 providers/public_http.py     오픈 원천 공통 전송(간격·재시도·쿼리 키 없는 오류·Last-Modified·스트리밍 다운로드)
 providers/open_data.py       오픈 원천 공통 — 수집 결과(Collected)·판정 대기(Pending)·시각 라벨·수 표기
@@ -259,7 +261,7 @@ POLYGON_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_event
 | 항목 | 규칙 |
 |---|---|
 | 1층 행 | 원천 이벤트 판본 하나 = 원장 행 하나(`action_id = <source>:<source_event_id>:e<이벤트 revision>`). 원천 정정 = 새 행(원 행 유지 — 2층이 같은 원천 안 최신을 고름). 정규화기 판이 바뀌어 다르게 읽으면 그 행의 다음 revision(`supersedes`, 같은 파티션). 지우지 않는다 |
-| 증분 | 시장의 커밋된 events 전부 → 정규화 → 커밋된 원장과 병합 → 바뀐 해 파티션만 다음 generation. 같은 입력 재실행 = 새 generation 없음 |
+| 증분 | 시장의 기업행위 원천 계열(``dart_ds005``·``kis_ksd``·``kis_us_rights``·``massive_ca``) events 파티션 전부 → 정규화 → 커밋된 원장과 병합 → 바뀐 해 파티션만 다음 generation. 같은 입력 재실행 = 새 generation 없음. 13F 등 다른 원천 파티션은 열지 않는다(DAT-24c) |
 | PIT | 공개 시각 = 원천 이벤트의 것(DART 접수일 · 예탁원/Massive 분할 = 받은 순간 · Massive 배당 = 선언일). 과거 백필로 받은 예탁원·Massive 분할 행은 **지금** 알게 된 것으로 남는다(IDEAL_PIT 과거 뷰는 쓰지 않음) |
 | 백필 단위 | DART 90일 창(기업행위 8종 세부 + 거래소공시 `주식분할결정`·`주식병합결정`) · 예탁원 92일 창(5종) · Massive 분할 1단위 + 배당 92일 창. `DONE` 단위는 다시 부르지 않음 · 호출 실패가 있는 단위는 커밋하지 않고 `FAILED`(`--accept-partial` 예외) |
 | 예산 원장 | 호출 **전에** UTC 날짜별 사용량을 예약·기록(`data/state/ca_backfill/<source>.json`). 일 상한(DART 18,000 · KSD 2,000 · Massive 7,000)에 닿으면 멈추고 다음 실행이 이어 감 |
@@ -281,7 +283,7 @@ KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_events 
 | DS005 행 | `source_id=dart_ds005` · `source_event_id`=접수번호 · `event_kind=MAJOR_REPORT` · `source_event_kind=DS005:<endpoint>` · 세부 API 없는 종류 = `DART_B:<정규화 종류명>` · payload = 목록 행 + 세부 원문(`detail`) + `detail_status` + 정정 표지. 세부는 결정의 최신 본문판 접수번호로만 온다 → 못 이은 행 = `SUPERSEDED`(비고 `정`, 이후 정정판에만 세부) · `ATTACHMENT_ONLY`(첨부정정·첨부추가) · `NOT_AVAILABLE`(DS005 세부 API 없음) · `MISSING`(그 밖). 사건은 남기고 DEGRADED, 정정 공시 = DEGRADED(원 보고서와의 연결·다른 판의 세부를 지어내지 않음) | 공시가 났다는 사실을 세부 결손 때문에 버리지 않는다 |
 | DS005 시각 | 접수 **날짜**만 → `available_at_ns`=NULL · `available_date`=접수일 · `NEXT_SESSION`(DAT-11). 판정 시각 = 접수일 끝과 수신 중 이른 쪽 | 자정 위장 금지 |
 | 예탁원 행 | 응답 칸 이름이 실호출 전이라 행 원문을 payload 에 그대로, 쓰는 칸은 종목코드(`sht_cd` 등 후보) 하나. `source_event_id` = `<TR>:<행 정규 JSON sha256 앞 32자>` — 같은 행 = 재관측, 바뀐 행 = 새 사건(무엇을 고쳤는지 원문이 말하지 않아 잇지 않는다). 시각 = 처음 받은 순간(`EXACT`) | 예탁원 게시 시각·행 번호를 원천이 주지 않는다 |
-| 연속조회 | 예탁원은 응답 헤더 `tr_cont`(M·F = 다음 쪽)로 쪽을 넘긴다(`KisQuoteClient.get_page`, 다음 쪽 요청만 헤더 `tr_cont: N`). 50쪽 상한·`--max-calls` 예산 넘으면 사유 | 잘린 목록을 전부로 보이지 않게 |
+| 연속조회 | 예탁원은 응답 헤더 `tr_cont`(M·F = 다음 쪽)로 쪽을 넘긴다(`KisQuoteClient.get_page`, 다음 쪽 요청만 헤더 `tr_cont: N`). 2026-10-03 실측: 다음 쪽이 1쪽과 바이트까지 같았다(쪽 루프 — 공식 예제도 `CTS` 공란, 연속 키 칸은 문서에 없음). 그래서 같은 쪽이 돌아오거나 50쪽을 넘으면 창(`F_DT`~`T_DT` = 기준일 `record_date` 범위)을 둘로 나눠 다시 묻고, 하루 창도 넘치면 사유(백필 단위 FAILED). 본문 최상위에 `cts` 칸이 오면 다음 요청 `CTS` 로(미확인). `--max-calls` 예산 넘으면 사유 | 잘린 목록을 전부로 보이지 않게 |
 | 병합 | 같은 원천 식별의 최신 revision 과 payload 같음 = 재관측, 다름 = 다음 revision(`supersedes`), DS005 세부가 있던 사건에 세부 없는 응답(MISSING·SUPERSEDED 등) = 유지(퇴행) | 커밋된 행은 고치지 않는다(append-only) |
 | 키 | DART = `--api-key-env`(`DART_` 이름만) · KIS = `KIS_QUOTE_*` + 러너 창 거부·0.15초 간격(`kis_obs` 와 같다) | |
 | VI (`kis_vi`) | `FHPST01390000` 영업일마다(앞 `--back-days` 일의 평일, 기본 7 — 재수집 = 재관측) 전 종목, `tr_cont` 연속조회 · `event_kind=VI_TRIGGER` · `source_event_id` = `<TR>:<(날짜 + 행 원문) sha256 앞 32자>`(같은 행이라도 다른 날 = 다른 사건) · 종목 칸 후보 `mksc_shrn_iscd`·`stck_shrn_iscd`·`shrn_iscd`(실호출 전) · 시각 = 첫 수신(EXACT), 발동 시각은 payload 원문 칸 | 원천이 발동 시각 칸 이름·고유 번호를 확인해 주지 않았다 |
@@ -302,10 +304,10 @@ python -m stockbot_io.jobs.ingest_open_data --source <원천> --canonical-root d
 | ``cftc_cot`` | ``MKT:US`` ``cot_<계약>_<칸>`` | Socrata ``:updated_at``(없으면 수신) | 이력(보고일) — 최근 4주 | 없음 |
 | ``sec_fsds`` | fundamentals ``sec_fsds`` | ``sub.accepted``(미 동부 → UTC, EXACT) | 분기 데이터셋 — 정정판 다른 값 = revision | ``SEC_USER_AGENT`` |
 | ``sec_nport`` | relations ``sec_nport``(ETF→구성) · features ``us_nport`` | zip ``Last-Modified``(없으면 수신) | 분기 데이터셋 | ``SEC_USER_AGENT`` |
-| ``finra_shint`` | features ``us_shint`` | 수신 | 결제일(월 2회) — 최근 45일 | 없음(``FINRA_API_CLIENT_*`` 있으면 토큰) |
+| ``finra_shint`` | features ``us_shint`` | 파일 ``Last-Modified``(FINRA 가 올린 순간, 없으면 수신) | 결제일(월 2회) — 최근 45일. 결제일 = 공개 파티션 목록, 자료 = 공개 파일 ``cdn.finra.org/equity/otcmarket/biweekly/shrt<YYYYMMDD>.csv``(Query API 데이터 GET/POST 는 Bearer 토큰 필수 · ``sortFields`` 는 파티션 칸 EQUAL 필터 필요 — 첫 실행 HTTP 400) | 없음 |
 | ``cboe`` | ``MKT:US`` ``cboe_<지수>_*``·``cboe_pc_<파일>_*`` | 수신 | 이력 CSV — 기본 최근 10일만 행, ``--backfill`` 전 구간 | 없음 |
-| ``av_estimates`` | events ``EARNINGS_ESTIMATE_SNAPSHOT`` | 수신 | 스냅샷 — 내용이 바뀌면 다음 revision | ``ALPHA_VANTAGE_API_KEY`` + 기존 예산 원장(래퍼) |
-| ``hp_tnic3``·``hp_vtnic10`` | relations | zip ``Last-Modified``(없으면 수신) | 연 단위 — 기본 마지막 해, ``--min-year`` | 없음(gvkey 판정은 ``--gvkey-map`` 운영자 크로스워크) |
+| ``av_estimates`` | events ``EARNINGS_ESTIMATE_SNAPSHOT`` | 수신 | 스냅샷 — 내용이 바뀌면 다음 revision. 무료 = 하루 25회(문서) + 응답 본문의 초당 1회 문구(첫 실행) → 호출 2초 간격 · 초당 문구 = 5·20초 쉬고 같은 종목 다시 · 일 한도 문구 = 그 UTC 날 멈춤(기록) · 진행 기록(``<state>/open_data/av_estimates/progress.json``)으로 ``--fresh-days``(기본 7) 안에 받은 종목을 건너뛰어 다음 실행이 이어 감 | ``ALPHA_VANTAGE_API_KEY`` + 기존 예산 원장(래퍼) |
+| ``hp_tnic3``·``hp_vtnic10`` | relations | zip ``Last-Modified``(없으면 수신) | 연 단위 — 기본 마지막 해, ``--min-year``(한 번 읽으며 해마다 임시 파일). 자료 항목 = readme 아닌 가장 큰 표 파일 · VTNIC = Deflate64 → ``inflate64`` | 없음(gvkey 판정은 ``--gvkey-map`` 운영자 크로스워크) |
 | ``sampoq_sc`` (CC BY 4.0) | relations | max(``collected_at``, 스냅샷 ``Last-Modified``) | 월 스냅샷 | 없음 |
 | ``kofia`` | ``MKT:KR`` ``kofia_credit_*``·``kofia_funds_*`` | 수신 | 이력(기준일) — 최근 7일 평일, ``--backfill`` | data.go.kr 서비스키 + 15094809 활용신청(자동승인) |
 | ``ksd_slb`` | features ``kr_slb_rank``·``kr_slb`` | 수신 | 순위 스냅샷(기준일) + 종목별 이력 | data.go.kr 서비스키 + 15157426 활용신청(자동승인) · ``--krx-isin`` = ``KRX_OPENAPI_KEY`` |
@@ -322,6 +324,21 @@ python -m stockbot_io.jobs.ingest_open_data --source <원천> --canonical-root d
 ``relations.v1`` = 새 canonical 데이터셋(``rust/stock-domain`` ``relations_schema``·``validate_relation_row``·
 ``relations_partition`` = ``lake/canonical/relations/source=<원천>/period=<YYYY>``, ``arrow.relations`` 계약 항목). 이 바인딩과
 ``lake_generation_lineage`` 는 stock-py 재설치 뒤에야 설치본 ``stockcore`` 에 생긴다.
+
+## events 원천 계열 배치 (DAT-24c)
+
+```bash
+.venv/Scripts/python.exe -m stockbot_io.jobs.migrate_events_layout --lake-root data/lake/canonical [--dry-run | --commit]
+```
+
+| 항목 | 규칙 | 이유 |
+|---|---|---|
+| 배치 | ``lake/canonical/events/market=<KR\|US\|GLOBAL>/source=<원천 계열>/period=<YYYY>`` — 계열 = ``source_id``, 한 덤프가 여러 독립 피드를 싣는 원천(``luxalgo_mt``)만 ``<source_id>_<event_kind 소문자>``(Rust ``events_source_family``·``EVENTS_PER_KIND_SOURCES``). Python 은 ``stockcore.canonical_partition("events", 날짜, market=, source_id=, event_kind=)`` 하나로만 짓는다(``events_layout.partition_of``) | 옛 ``market/period`` 는 한 시장·해 파티션에 모든 원천이 쓰여, 13F 처럼 원천이 커질수록 매 커밋이 그해 전체를 읽고 다시 썼다. 한 수집기의 커밋 = 자기 계열의 해 |
+| 기간 | 가용 날짜의 해 그대로(월로 쪼개지 않는다) | 정정 병합은 자기 파티션의 revision 만 본다 — 기간 경계마다 다시 온 정정이 원 판본을 못 찾는다 |
+| 소비자 | 쓰기 = ``ingest_kr_events``·``ingest_events``(SEC)·``ingest_open_data``·``backfill_corporate_actions`` · 읽기 = ``commit_corporate_actions``(기업행위 4계열만). Rust 러너 공시 게이트는 events 를 읽지 않는다(``acc_inputs.v1`` 스냅샷 — `rust/stock-host/src/composition/disclosure.rs`) · 데스크·surface 도 읽지 않는다 | |
+| 이관 | 옛 파티션의 현재 generation 행을 **그대로**(``event_id``·``revision``·``supersedes``·가용 시각) 새 파티션에 커밋. 옛 파티션은 지우지도 고치지도 않는다(모든 generation·``CURRENT`` — pin·재생 보존). 새 계보 = ``events_layout_migration:v1:<옛 파티션>@gen<g>``. 기록 = ``events/_layout_migration.v1.json``(옛 파티션 → 이관한 generation·행 수·새 파티션) | 세대 보존 · 원천 계보는 옛 manifest 에 있다 |
+| 멱등 | 기록된 generation 그대로면 읽지도 않는다 · 같은 ``event_id`` 같은 내용 = 건너뜀(더할 행 없으면 커밋 없음) · 옛 파티션이 다시 커지면 그 generation 을 다시(늘어난 행만) · 같은 ``event_id`` 다른 내용 = 충돌, 그 옛 파티션 기록 안 함(종료코드 2) | |
+| 멈춤 | 이관 전(옛 파티션에 기록과 다른 generation)이면 events 를 쓰는·읽는 job 이 **원천을 부르기 전에** 종료코드 3 + ``이관 필요`` 사유 | 새 배치에 옛 행이 없는 채로 병합하면 이미 있는 사건이 revision 0 으로 다시 들어간다 |
 
 ## symbol master 상장일 revision (DAT-24 선행)
 

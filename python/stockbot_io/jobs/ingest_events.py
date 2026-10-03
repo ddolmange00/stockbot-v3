@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 import stockcore
 
+from .. import events_layout
 from ..manifest import (
     JobManifest,
     add_gc_arguments,
@@ -133,6 +134,11 @@ def main(
             print(f"[ingest_events] {error}", file=sys.stderr)
         return code
 
+    try:
+        # 원천을 부르기 전에 — 옛 배치(market/period)가 이관되지 않았으면 새 배치 병합이 틀린다(DAT-24c).
+        events_layout.require_migrated(lake_root)
+    except (events_layout.LayoutPending, OSError, ValueError) as exc:
+        return emit(EXIT_LAKE, [], error=str(exc))
     owned = client is None
     http_client = client if client is not None else httpx.Client()
     try:
@@ -162,12 +168,8 @@ def main(
                 raise ProviderError("SEC produced no mapped, resolved events")
             groups: dict[str, list[dict[str, Any]]] = {}
             for row in report.rows:
-                day = datetime.fromtimestamp(row["available_at_ns"] // 1_000_000_000, UTC)
-                market = row["instrument_id"].split("-", 1)[0]
-                partition = stockcore.canonical_partition(
-                    DATASET, day.date().isoformat(), market=market
-                )
-                groups.setdefault(partition, []).append(row)
+                # 시장 · 원천 계열 · 가용 날짜의 해(DAT-24c, `stock_domain::lake::events_partition`).
+                groups.setdefault(events_layout.partition_of(row), []).append(row)
         except (ProviderError, ValueError):
             # Do not expose transport/provider/ledger strings containing contact information.
             return emit(

@@ -11,7 +11,7 @@
 | ``cftc_cot`` | CFTC legacy futures-only COT (public Socrata) | features ``MKT:US`` |
 | ``sec_fsds`` | SEC Financial Statement (and Notes) data sets, as filed | fundamentals |
 | ``sec_nport`` | SEC N-PORT data sets (fund/ETF holdings) | relations · features |
-| ``finra_shint`` | FINRA consolidated short interest (twice a month) | features |
+| ``finra_shint`` | FINRA equity short interest (twice a month, public settlement-date files) | features |
 | ``cboe`` | Cboe index history CSVs (VIX family) + put/call archive | features ``MKT:US`` |
 | ``av_estimates`` | Alpha Vantage EARNINGS_ESTIMATES (needs the budget-ledger adapter → run through data_jobs) | events |
 | ``hp_tnic3`` · ``hp_vtnic10`` | Hoberg-Phillips TNIC-3 / Fresard-Hoberg-Phillips VTNIC 10% | relations |
@@ -41,13 +41,14 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import stockcore
 
+from .. import events_layout
 from ..manifest import JobManifest, add_gc_arguments, write_manifest
 from ..providers.base import ProviderError
 from ..providers.kis_observe import ZONES
@@ -55,7 +56,7 @@ from ..providers.open_data import Collected
 from ..providers.public_http import PublicHttp
 from ..providers.symbols import resolve_many
 from ..universe import US_DEFAULT_UNIVERSE, load_universe
-from ._open_commit import PartitionOutcome, commit_partition, split_lineage
+from ._open_commit import PartitionOutcome, commit_partition, lineage_of
 
 EXIT_OK, EXIT_PROVIDER, EXIT_LAKE = 0, 2, 3
 WRITER = "stockbot_io.ingest_open_data"
@@ -75,6 +76,8 @@ SOURCES = (
     "ksd_slb",
 )
 SEC_SOURCES = ("sec_fsds", "sec_nport")
+#: events 를 쓰는 원천 — 옛 배치 이관 확인 대상.
+EVENT_SOURCES = ("luxalgo_mt", "av_estimates")
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 
 
@@ -138,8 +141,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="av_estimates ALPHA_VANTAGE_API_KEY · kofia/ksd DATA_GO_KR_API_KEY",
     )
     p.add_argument("--sec-user-agent-env", default="SEC_USER_AGENT")
-    p.add_argument("--client-id-env", default="FINRA_API_CLIENT_ID")
-    p.add_argument("--client-secret-env", default="FINRA_API_CLIENT_SECRET")
     p.add_argument("--sets", default=None, help="kofia credit,funds · ksd_slb kr_slb_rank,kr_slb")
     p.add_argument("--isins", default=None, help="ksd_slb 종목별 이력 ISIN(쉼표)")
     p.add_argument(
@@ -148,6 +149,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all-isins", action="store_true")
     p.add_argument("--krx-key-env", default="KRX_OPENAPI_KEY")
     p.add_argument("--max-calls", type=int, default=None)
+    p.add_argument(
+        "--av-progress",
+        default=None,
+        help="av_estimates 진행 기록(기본 <state>/open_data/av_estimates/progress.json)",
+    )
+    p.add_argument(
+        "--fresh-days",
+        type=int,
+        default=None,
+        help="av_estimates: 이 날수 안에 받은 종목은 건너뜀(기본 7, 0 = 전부)",
+    )
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", dest="dry_run", action="store_true")
     mode.add_argument("--commit", dest="dry_run", action="store_false")
@@ -187,6 +199,7 @@ def build_source(
     resolver: Callable[[Iterable[str]], dict[str, str]],
     ledger: Any,
     client: httpx.Client,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> Any:
     cache = Path(args.state_dir) / "open_data" / args.source
     name = args.source
@@ -206,14 +219,7 @@ def build_source(
     if name == "finra_shint":
         from ..providers.us.finra_short_interest import DEFAULT_DAYS, FinraShortInterestSource
 
-        cid = (env.get(args.client_id_env) or "").strip() if args.client_id_env else ""
-        secret = (env.get(args.client_secret_env) or "").strip() if args.client_secret_env else ""
-        return FinraShortInterestSource(
-            http,
-            days=args.days or DEFAULT_DAYS,
-            credentials=(cid, secret) if cid and secret else None,
-            now_ns=now_ns,
-        )
+        return FinraShortInterestSource(http, days=args.days or DEFAULT_DAYS, now_ns=now_ns)
     if name == "cboe":
         from ..providers.us.cboe_history import (
             DEFAULT_INDICES,
@@ -231,7 +237,7 @@ def build_source(
             now_ns=now_ns,
         )
     if name == "av_estimates":
-        from ..providers.us.av_estimates import AvEstimatesSource
+        from ..providers.us.av_estimates import DEFAULT_FRESH_DAYS, AvEstimatesSource
 
         key = _secret(
             env,
@@ -242,7 +248,16 @@ def build_source(
         symbols = _csv(args.symbols) or [
             m.symbol for m in load_universe(args.universe or US_DEFAULT_UNIVERSE).members
         ]
-        return AvEstimatesSource(http, api_key=key, symbols=symbols, ledger=ledger, now_ns=now_ns)
+        return AvEstimatesSource(
+            http,
+            api_key=key,
+            symbols=symbols,
+            ledger=ledger,
+            now_ns=now_ns,
+            progress=Path(args.av_progress) if args.av_progress else cache / "progress.json",
+            fresh_days=DEFAULT_FRESH_DAYS if args.fresh_days is None else args.fresh_days,
+            sleep=sleep,
+        )
     if name in ("hp_tnic3", "hp_vtnic10"):
         from ..providers.us.relations_sources import (
             DEFAULT_TOP_K,
@@ -397,7 +412,12 @@ def _http_for(args, env: Mapping[str, str], client: httpx.Client, sleep, now_ns)
             now_ns=now_ns,
             secrets=secrets,
         )
-    interval = 1.0 if args.source == "av_estimates" else 0.25
+    if args.source == "av_estimates":
+        from ..providers.us.av_estimates import MIN_INTERVAL_S
+
+        interval = MIN_INTERVAL_S
+    else:
+        interval = 0.25
     return PublicHttp(client, min_interval_s=interval, sleep=sleep, now_ns=now_ns, secrets=secrets)
 
 
@@ -422,12 +442,8 @@ def resolve_pending(
 
 def partition_of(dataset: str, row: Mapping[str, Any], market: str, source_id: str) -> str:
     if dataset == "events":
-        day = (
-            row["available_date"]
-            or datetime.fromtimestamp(row["available_at_ns"] / 1e9, UTC).date().isoformat()
-        )
-        scope = None if row["instrument_id"] is None else market
-        return stockcore.canonical_partition("events", day, market=scope)
+        # 시장(종목 없으면 GLOBAL) · 원천 계열 · 가용 날짜의 해 — DAT-24c `events_layout`.
+        return events_layout.partition_of(row)
     if dataset == "fundamentals":
         return stockcore.canonical_partition("fundamentals", row["fiscal_end"], market=market)
     if dataset == "relations":
@@ -466,6 +482,13 @@ def main(
     if not args.dry_run and not args.symbol_master:
         print("[ingest_open_data] --commit 은 --symbol-master 가 필요하다", file=sys.stderr)
         return EXIT_PROVIDER
+    if args.source in EVENT_SOURCES:
+        try:
+            # 원천을 부르기 전에 — 옛 배치(market/period)가 이관되지 않았으면 새 배치 병합이 틀린다(DAT-24c).
+            events_layout.require_migrated(Path(args.canonical_root))
+        except (events_layout.LayoutPending, OSError, ValueError) as exc:
+            print(f"[ingest_open_data] {exc}", file=sys.stderr)
+            return EXIT_LAKE
     started = int(now_ns())
     market = "KR" if args.source in ("kofia", "ksd_slb") else "US"
     date_iso = datetime.fromtimestamp(started / 1e9, ZONES[market]).date().isoformat()
@@ -540,7 +563,9 @@ def main(
     try:
         try:
             http = _http_for(args, env, http_client, sleep, now_ns)
-            source = build_source(args, http, env, now_ns, started, resolver, ledger, http_client)
+            source = build_source(
+                args, http, env, now_ns, started, resolver, ledger, http_client, sleep
+            )
             collected = source.collect()
             state["version"] = getattr(
                 sys.modules[type(source).__module__], "PROVIDER_VERSION", "1.0.0"
@@ -609,12 +634,18 @@ def main(
         if code:
             return code
         if collected.chunks is not None:
+            seen = len(collected.skipped)
             try:
                 for dataset, chunk in collected.chunks:
+                    # 청크를 만들며 원천이 남긴 사유(해마다 간선 수·절단 수)도 그 청크의 manifest 에.
+                    state["skipped"].extend(collected.skipped[seen:])
+                    seen = len(collected.skipped)
                     code = commit_groups({dataset: chunk})
+                    del chunk
                     if code:
                         return code
             except (ProviderError, ValueError, OSError) as exc:
+                state["skipped"].extend(collected.skipped[seen:])
                 return emit(EXIT_PROVIDER, error=f"{type(exc).__name__}: {exc}")
             finally:
                 collected.chunks.close()
@@ -628,7 +659,7 @@ def _known_release(root: Path, dataset: str, partition: str, rows, force: bool) 
     """relations: 이번 행을 만든 응답 계보가 이미 그 파티션 generation 계보에 전부 있으면 재관측(행을 읽지 않는다)."""
     if dataset != "relations" or force or not hasattr(stockcore, "lake_generation_lineage"):
         return None
-    _clean, lineage = split_lineage(rows)
+    lineage = lineage_of(rows)
     if not lineage:
         return None
     current = stockcore.lake_generation_lineage(str(root), dataset, partition)

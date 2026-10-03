@@ -107,6 +107,23 @@ def test_kofia_gateway_errors_and_a_missing_key(tmp_path, capsys):
     assert "15094809" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("source", "path", "dataset"),
+    [
+        ("kofia", "apis.data.go.kr/1160100/service/GetKofiaStatisticsInfoService/getGrantingOfCreditBalanceInfo", "15094809"),
+        ("ksd_slb", "apis.data.go.kr/B552481/SlbSvc/getSlbStockRank", "15157426"),
+    ],
+)  # fmt: skip
+def test_gateway_403_says_which_dataset_to_apply_for(tmp_path, capsys, source, path, dataset):
+    """2026-10-03 첫 실행: 두 서비스 모두 활용신청 전 — 게이트웨이가 본문 없이 HTTP 403 을 줬고 사유가 경로뿐이었다."""
+    router = Router({path: httpx.Response(403, text="Forbidden")})
+    assert run(tmp_path, router, "--source", source, now=RUN, environ=KEY_ENV, commit=False) == 2
+    err = capsys.readouterr().err
+    assert f"HTTP 403 — data.go.kr 활용신청 필요(데이터셋 {dataset})" in err
+    assert "abc" not in err  # 키 없음
+    assert len(router.calls) == 1  # 403 은 재시도하지 않는다
+
+
 def ksd_router() -> Router:
     def rank(request):
         code = request.url.params["rankTpcd"]

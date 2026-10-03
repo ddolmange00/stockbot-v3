@@ -283,27 +283,113 @@ pub fn fundamentals_partition(
     ))
 }
 
-/// Partition directory for one market and year of `events.v1`.
+/// Event sources whose one collector run carries several independent feeds at
+/// volume (DAT-24c): their rows are split per `event_kind` into separate source
+/// families.
+///
+/// `luxalgo_mt` is one dump that holds 13F holdings, Form 3/4/5 transactions,
+/// congressional trades, FDA, trial, contract, grant and lobbying feeds (the
+/// dump's 2026-09-07 manifest: 13F 65,638 rows in 2026 so far, insider 17,459).
+/// Under one family a daily insider delta would rewrite the year's 13F holdings
+/// with it; per kind, a commit rewrites one feed's year.
+///
+/// A closed list on purpose: a new multi-feed source is placed here in the same
+/// commit that writes it, so the path of a row is never a guess.
+pub const EVENTS_PER_KIND_SOURCES: [&str; 1] = ["luxalgo_mt"];
+
+/// The source family an `events.v1` row is filed under: the `source=` segment.
+///
+/// `source_id` for a single-feed source; `<source_id>_<event_kind in lower
+/// case>` for an [`EVENTS_PER_KIND_SOURCES`] source
+/// (`luxalgo_mt_institutional_holding`). Both halves must be path words
+/// (`[a-z0-9]+(_[a-z0-9]+)*` after lowering; an `event_kind` is upper snake case)
+/// — a source id that is not one has no partition, which is refused here rather
+/// than escaped into a second spelling.
+pub fn events_source_family(source_id: &str, event_kind: &str) -> Result<String, DomainError> {
+    if !is_feature_set(source_id) {
+        return Err(DomainError::InvalidField {
+            field: "source_id".to_string(),
+            reason: format!(
+                "{source_id:?} is not a path word [a-z0-9]+(_[a-z0-9]+)* — an events source \
+                 family is the source id"
+            ),
+        });
+    }
+    if !EVENTS_PER_KIND_SOURCES.contains(&source_id) {
+        return Ok(source_id.to_string());
+    }
+    let kind = event_kind.to_ascii_lowercase();
+    if !event_kind
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        || !is_feature_set(&kind)
+    {
+        return Err(DomainError::InvalidField {
+            field: "event_kind".to_string(),
+            reason: format!(
+                "{event_kind:?} is not upper snake case — {source_id} rows are filed per kind"
+            ),
+        });
+    }
+    Ok(format!("{source_id}_{kind}"))
+}
+
+/// `market=<M|GLOBAL>/source=<family>/period=<YYYY>` — the three segments of
+/// an `events.v1` partition below the dataset directory, shared by the writer
+/// ([`events_partition`]) and the row validator
+/// ([`crate::canonical::validate_partition`]).
+pub fn events_partition_segment(market: &str, family: &str, year_label: &str) -> String {
+    format!("market={market}/source={family}/period={year_label}")
+}
+
+/// Partition directory of one `events.v1` row: its market, its source family
+/// ([`events_source_family`]) and the year of its availability date
+/// ([`canonical_period`]).
 ///
 /// ```text
-/// lake/canonical/events/market=US/period=2026
-/// lake/canonical/events/market=GLOBAL/period=2026   marketwide notice
+/// lake/canonical/events/market=KR/source=dart_ds005/period=2026
+/// lake/canonical/events/market=US/source=massive_ca/period=2026
+/// lake/canonical/events/market=US/source=luxalgo_mt_institutional_holding/period=2026
+/// lake/canonical/events/market=GLOBAL/source=luxalgo_mt_fed_communication/period=2026
 /// ```
+///
+/// The grain stays a year for every family. A writer merges an incoming event
+/// against the committed revisions of its own partition only (a correction is
+/// the next revision of the newest one it finds there), so every period
+/// boundary is a place where a correction re-delivered later cannot see the
+/// revision it corrects. A month grain would make that twelve times as common
+/// for exactly the sources that re-deliver most; the volume it would save is
+/// already removed by the source split.
+///
+/// Source before period, as for `relations.v1` (DAT-24c): a generation is a
+/// snapshot of its partition, so one shared `market/year` directory made every
+/// collector rewrite every other collector's rows of the year — and race them on
+/// the CAS — while the readers are per source (the corporate-action commit job
+/// reads the four corporate-action sources, not the 13F feed). The source count
+/// is bounded by the collectors that exist, so this is not the per-symbol
+/// directory the lake forbids; `instrument_id` stays a column.
 ///
 /// `market = None` is the marketwide case, which is also the only case where
 /// `instrument_id` is NULL — a notice that affects no single security has no
 /// market either, and filing it under `KR` or `US` would make one of the two
-/// scans miss it.
-///
-/// `date_iso` is the availability date the row resolves to (its
-/// `available_date`, or the UTC date of its `available_at_ns`): events are read
-/// by *when they became knowable*, which is the same axis a PIT filter uses.
-pub fn events_partition(market: Option<MarketId>, date_iso: &str) -> Result<String, DomainError> {
+/// scans miss it. Events are read by *when they became knowable*, which is the
+/// same axis a PIT filter uses.
+pub fn events_partition(
+    market: Option<MarketId>,
+    source_id: &str,
+    event_kind: &str,
+    date_iso: &str,
+) -> Result<String, DomainError> {
+    let family = events_source_family(source_id, event_kind)?;
     let period = canonical_period(date_iso)?;
     Ok(format!(
         "{LAKE_CANONICAL}/{}/{}",
         crate::canonical::EVENTS_DATASET,
-        canonical_partition_segment(market.map_or(MARKETWIDE, MarketId::code), &period.label)
+        events_partition_segment(
+            market.map_or(MARKETWIDE, MarketId::code),
+            &family,
+            &period.label
+        )
     ))
 }
 

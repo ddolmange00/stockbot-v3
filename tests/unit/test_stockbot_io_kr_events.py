@@ -219,7 +219,8 @@ def run_dart_job(tmp_path: Path, handler: Dart, *extra: str, now: int = RUN) -> 
     )
 
 
-def read_events(tmp_path: Path, partition: str = "market=KR/period=2026") -> dict[str, Any]:
+def read_events(tmp_path: Path, source: str = "dart_ds005") -> dict[str, Any]:
+    partition = f"market=KR/source={source}/period=2026"  # DAT-24c 원천 계열 배치
     return stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events", partition)
 
 
@@ -570,13 +571,13 @@ def run_ksd_job(tmp_path: Path, handler: Kis, now: int, *extra: str) -> int:
 def test_ksd_job_commits_exact_rows_and_refuses_runner_hours(tmp_path, capsys) -> None:
     handler = Kis()
     assert run_ksd_job(tmp_path, handler, RUN, "--only", "dividend", "--commit", "--no-gc") == 0
-    rows = read_events(tmp_path)["rows"]
+    rows = read_events(tmp_path, "kis_ksd")["rows"]
     assert len(rows) == 2 and {r["availability_policy"] for r in rows} == {"EXACT"}
     day = datetime.fromtimestamp(RUN / 1e9, UTC).date()
     assert day.year == 2026
     # 다음 날 같은 행 = 재관측(첫 수신 시각 유지).
     assert run_ksd_job(tmp_path, Kis(), RUN + 86_400 * 10**9, "--only", "dividend", "--commit") == 0
-    again = read_events(tmp_path)
+    again = read_events(tmp_path, "kis_ksd")
     assert again["generation"] == 1 and {r["available_at_ns"] for r in again["rows"]} == {RUN}
     session = ns(datetime(2026, 10, 2, 10, 0, tzinfo=KST))
     busy = Kis()

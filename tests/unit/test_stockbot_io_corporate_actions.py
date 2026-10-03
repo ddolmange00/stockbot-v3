@@ -104,7 +104,8 @@ def test_dart_bonus_issue_uses_the_issuer_counts():
     assert row["action_row_id"] == "dart_ds005:20260914000031:e0:BONUS_ISSUE:r0"
     assert row["source_revision"] == "dart_ds005:20260914000031:MAJOR_REPORT:0"
     assert row["record_kind"] == "RAW_EVENT" and row["factor_price_num"] is None
-    assert partition_date(row) == "2026-10-30"
+    # 효력일이 없으면 계약(Rust validate_partition)대로 알게 된 날(접수일)의 해 — 기준일이 아니다(DAT-24c).
+    assert partition_date(row) == "2026-09-14"
 
 
 def test_dart_reduction_rights_and_spinoff_rules():

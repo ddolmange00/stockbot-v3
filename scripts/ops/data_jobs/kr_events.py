@@ -13,7 +13,8 @@
 | ``kis_us_rights`` | ``--provider kis_us_rights`` (해외 권리종합, 패키지 US 유니버스 135종목 · -7 ~ +90일) | 07:10 KST Tue-Sat (``market=US`` partition, its own lock) |
 | ``massive_ca`` | ``--provider massive_ca`` (Massive 분할·배당 전 종목, 효력일 -7 ~ +90일, 무료 5회/분 — 보통 3~4회) | 07:20 KST Tue-Sat (after ``kis_us_rights``; same ``kr_events-US`` lock) |
 
-The collector writes ``data/lake/canonical/events/market=KR/period=<year>`` and keys every row by the
+The collector writes ``data/lake/canonical/events/market=KR/source=<source>/period=<year>`` (DAT-24c source-family
+layout) and keys every row by the
 symbol-master id, so it commits nothing until the symbol master exists under ``--symbol-master``
 (it then exits 2 with the unresolved count — a visible failure, not a silent empty day). No
 decision reads these rows (observe-only; STR-26 will consume DS005 once wired).

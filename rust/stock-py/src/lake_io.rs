@@ -1590,13 +1590,29 @@ fn downcast<'a, T: 'static>(array: &'a ArrayRef, name: &str) -> PyResult<&'a T> 
 ///
 /// `market=None` 은 시장 전체 공지(`events` 전용, `market=GLOBAL`)다. 절삭은 Rust 가 한다 —
 /// Python 이 `date[:4]` 를 쓰면 같은 규칙이 두 곳에 생긴다.
+///
+/// `events` 는 행의 `source_id`·`event_kind` 가 필수다(DAT-24c: `market=<M>/source=<원천
+/// 계열>/period=<해 또는 달>`, `stock_domain::lake::events_partition`). 없으면 옛 배치
+/// (`market/period`)로 쓰려던 호출자이므로 `ValueError` — 다른 dataset 에 주면 역시 거부한다.
 #[pyfunction]
-#[pyo3(signature = (dataset, date_iso, *, market=None))]
-fn canonical_partition(dataset: &str, date_iso: &str, market: Option<&str>) -> PyResult<String> {
+#[pyo3(signature = (dataset, date_iso, *, market=None, source_id=None, event_kind=None))]
+fn canonical_partition(
+    dataset: &str,
+    date_iso: &str,
+    market: Option<&str>,
+    source_id: Option<&str>,
+    event_kind: Option<&str>,
+) -> PyResult<String> {
     let market_id = match market {
         None => None,
         Some(code) => Some(MarketId::from_code(code).map_err(arg_err)?),
     };
+    if dataset != domain_canonical::EVENTS_DATASET && (source_id.is_some() || event_kind.is_some())
+    {
+        return Err(PyValueError::new_err(format!(
+            "source_id·event_kind 는 events 파티션 전용이다 — {dataset} 파티션에는 없다"
+        )));
+    }
     let domain_path = match dataset {
         domain_canonical::FUNDAMENTALS_DATASET => {
             let market_id = market_id.ok_or_else(|| {
@@ -1605,7 +1621,13 @@ fn canonical_partition(dataset: &str, date_iso: &str, market: Option<&str>) -> P
             domain_lake::fundamentals_partition(market_id, date_iso).map_err(arg_err)?
         }
         domain_canonical::EVENTS_DATASET => {
-            domain_lake::events_partition(market_id, date_iso).map_err(arg_err)?
+            let (Some(source_id), Some(event_kind)) = (source_id, event_kind) else {
+                return Err(PyValueError::new_err(
+                    "events 파티션에는 source_id·event_kind 가 필요하다 — market=<M>/source=<원천 계열>/period=<기간>",
+                ));
+            };
+            domain_lake::events_partition(market_id, source_id, event_kind, date_iso)
+                .map_err(arg_err)?
         }
         domain_canonical::CORPORATE_ACTIONS_DATASET => {
             let market_id = market_id.ok_or_else(|| {

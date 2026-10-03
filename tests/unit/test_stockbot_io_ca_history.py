@@ -20,11 +20,13 @@ try:
 except ImportError as exc:  # pragma: no cover
     pytest.fail(f"stockcore 가 설치되어 있지 않다 ({exc})", pytrace=False)
 
+from stockbot_io import events_layout
 from stockbot_io.backfill_ledger import BackfillLedger, LedgerBudget, LedgerError
 from stockbot_io.jobs import backfill_corporate_actions as backfill
 from stockbot_io.jobs import commit_corporate_actions as commit_job
 from stockbot_io.normalize.corporate_actions import (
     merge_actions,
+    partition_date,
     raw_actions_from_events,
     split_filing_crosscheck,
 )
@@ -231,10 +233,9 @@ def test_split_filings_cross_check_against_ksd_par_value_rows() -> None:
 
 
 def commit_events(root: Path, rows: list[dict], market: str) -> None:
-    groups: dict[str, list[dict]] = {}
-    for row in rows:
-        day = row["available_date"] or datetime.fromtimestamp(row["available_at_ns"] / 1e9, KST).date().isoformat()
-        groups.setdefault(stockcore.canonical_partition("events", day, market=market), []).append(row)
+    # 원천 계열 배치(DAT-24c) — 파티션 규칙은 job 과 같은 `events_layout` 하나.
+    groups = events_layout.group_by_partition(rows)
+    assert all(p.startswith(f"market={market}/") for p in groups)
     for partition, part in groups.items():
         current = stockcore.lake_current_generation(str(root), "events", partition)
         existing = stockcore.lake_read_rows(str(root), "events", partition)["rows"] if current else []
@@ -273,7 +274,7 @@ def test_commit_job_commits_incrementally_and_keeps_corrections(tmp_path, capsys
     kinds = sorted((r["action_kind"], r["instrument_id"]) for r in y2024["rows"] + y2025["rows"])
     assert kinds == [("BONUS_ISSUE", "KR-000000001"), ("CAPITAL_REDUCTION", "KR-000000002"), ("SPLIT", "KR-000000003")]
     assert any(r.startswith("normalizer:") for r in y2024["source_revisions"])
-    assert any(r.startswith("events:market=KR/period=2024:gen") for r in y2024["source_revisions"])
+    assert any(r.startswith("events:market=KR/source=dart_ds005/period=2024:gen") for r in y2024["source_revisions"])
     notes = [line for m in manifests(tmp_path) for line in m["skipped"]]
     assert any("교차" in n and "둘 다 1" in n for n in notes)
 
@@ -297,6 +298,30 @@ def test_commit_job_commits_incrementally_and_keeps_corrections(tmp_path, capsys
         ("dart_ds005:20240228000001:e1", 2, 1),
     ]
     assert "Traceback" not in capsys.readouterr().err
+
+
+def test_rows_without_an_ex_date_go_where_the_contract_puts_them(tmp_path, capsys) -> None:
+    """2026-10-03 실실행 `--market KR` exit 3: job 은 효력일 다음에 **기준일**의 해로 파티션을 골랐고, 계약(Rust
+    ``validate_partition``)은 효력일이 없으면 알게 된 날의 해다 — 기준일 2023 · 오늘 받은 예탁원 행, 기준일 2024 · 2023 년
+    접수 DART 행이 서로 다른 해로 갈렸다. US 는 모든 원장 행에 효력일(Massive 실행일·배당락일, KIS 배당락·상폐일)이 있어 두 규칙이
+    같은 해를 냈다."""
+    root = lake(tmp_path)
+    ksd_bonus = ksd_event("bonus-issue", {"sht_cd": "005930", "record_date": "20230915", "fix_rate": "1"})  # 권리락일 없음
+    dart_bonus = dart_event(
+        "20231220000001", "fricDecsn",
+        [{"bfic_tisstk_ostk": "1,000,000", "nstk_ostk_cnt": "500,000", "nstk_asstd": "2024년 01월 10일"}],
+        instrument="KR-000000002",
+    )  # fmt: skip
+    commit_events(root, [ksd_bonus, dart_bonus], "KR")
+    argv = ["--market", "KR", "--lake-root", str(root), "--commit", "--no-gc"]
+    assert commit_job.main(argv, now_ns=lambda: RUN) == 0, capsys.readouterr().err
+    # 예탁원: 효력일 없음 → 받은 순간(2026). DART: 효력일 없음 → 접수일(2023) — 기준일(2023·2024)이 아니다.
+    y2026 = read_actions(root, "market=KR/period=2026")["rows"]
+    y2023 = read_actions(root, "market=KR/period=2023")["rows"]
+    assert [(r["source_id"], r["record_date"]) for r in y2026] == [("kis_ksd", "2023-09-15")]
+    assert [(r["source_id"], r["record_date"]) for r in y2023] == [("dart_ds005", "2024-01-10")]
+    assert partition_date({"ex_date": None, "effective_at_ns": None, "available_date": None, "available_at_ns": RUN}) == "2026-10-03"
+    assert partition_date({"ex_date": "2025-01-02", "available_at_ns": RUN}) == "2025-01-02"
 
 
 def test_commit_job_dry_run_writes_nothing_and_us_reads_massive(tmp_path, capsys) -> None:
@@ -565,14 +590,14 @@ def test_dart_backfill_walks_windows_resumes_and_stops_at_the_daily_cap(tmp_path
     assert doc["calls_by_utc_day"] == {"2026-10-03": 4}
     out = capsys.readouterr().out
     assert "일 호출 상한에 닿아 멈춤" in out and DART_KEY not in out
-    events = stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events", "market=KR/period=2024")
+    events = stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events", "market=KR/source=dart_ds005/period=2024")
     assert sorted(r["source_event_kind"] for r in events["rows"]) == ["DART_I:주식분할결정", "DART_I:주식분할결정", "DS005:fricDecsn"]
     # 다음 날: DONE 창은 다시 부르지 않고 남은 창만.
     handler2 = Dart(b_rows, I_WINDOW, details)
     assert run_backfill(tmp_path, handler2, *common, "--daily-cap", "4", now=RUN + 86_400 * 10**9) == 0
     assert {p["bgn_de"] for e, p in handler2.calls if e == "list"} == {"20240331"}
     assert ledger_doc(tmp_path, "dart_ds005")["units"]["ds005:2024-03-31~2024-06-28"]["status"] == "DONE"
-    events = stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events", "market=KR/period=2024")
+    events = stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events", "market=KR/source=dart_ds005/period=2024")
     assert "DS005:crDecsn" in {r["source_event_kind"] for r in events["rows"]}
     # 모두 DONE = 호출 0.
     handler3 = Dart(b_rows, I_WINDOW, details)
@@ -590,7 +615,7 @@ def test_dart_backfill_does_not_commit_a_window_with_a_failed_detail(tmp_path, c
     common = ("--source", "dart_ds005", "--from", "2024-01-01", "--to", "2024-03-30", "--ledger", str(tmp_path / "dart_ds005.json"), "--commit", "--no-gc", "--no-split-filings")
     assert run_backfill(tmp_path, Broken(B_WINDOW, {}, DETAILS), *common) == backfill.EXIT_PROVIDER
     assert ledger_doc(tmp_path, "dart_ds005")["units"]["ds005:2024-01-01~2024-03-30"]["status"] == "FAILED"
-    assert stockcore.lake_current_generation(str(tmp_path / "lake" / "canonical"), "events", "market=KR/period=2024") is None
+    assert stockcore.lake_current_generation(str(tmp_path / "lake" / "canonical"), "events", "market=KR/source=dart_ds005/period=2024") is None
     # --accept-partial: 세부 결손 사건(MISSING, DEGRADED)으로 남기고 DONE.
     assert run_backfill(tmp_path, Broken(B_WINDOW, {}, DETAILS), *common, "--accept-partial") == 0
     assert ledger_doc(tmp_path, "dart_ds005")["units"]["ds005:2024-01-01~2024-03-30"]["status"] == "DONE"
@@ -620,7 +645,7 @@ def test_ksd_backfill_asks_only_the_price_basis_schedules_per_window(tmp_path) -
     assert {tail for tail, _p in handler.calls} == set(backfill.KSD_KINDS)
     windows = sorted({(p["F_DT"], p["T_DT"]) for _t, p in handler.calls})
     assert windows == [("20240101", "20240401"), ("20240402", "20240630")]
-    events = stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events", "market=KR/period=2026")
+    events = stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events", "market=KR/source=kis_ksd/period=2026")
     (row,) = events["rows"]
     assert row["instrument_id"] == "KR-000000003" and row["availability_policy"] == "EXACT"
     assert row["available_at_ns"] == RUN, "과거 일정도 알 수 있게 된 순간은 지금 받은 순간"
@@ -628,6 +653,57 @@ def test_ksd_backfill_asks_only_the_price_basis_schedules_per_window(tmp_path) -
     busy = Kis()
     assert run_backfill(tmp_path / "busy", busy, *common, now=session) == backfill.EXIT_PROVIDER
     assert busy.calls == []
+
+
+class LoopingKis:
+    """2026-10-03 실측 재현: 한 쪽(``PAGE`` 행)을 넘는 창이면 ``tr_cont=M`` 이고, 다음 쪽 요청(``tr_cont: N``)에도 **같은 1쪽**을
+    되돌린다(쪽 루프 — 실 lake 계보의 2~50쪽 sha256 이 1쪽과 같았다). ``F_DT``~``T_DT`` = 기준일(``record_date``) 범위."""
+
+    PAGE = 3
+
+    def __init__(self, record_dates: list[str]) -> None:
+        self.rows = [
+            {"sht_cd": "000660", "record_date": d, "inter_bf_face_amt": "5000", "inter_af_face_amt": "500", "list_dt": "", "td_stop_dt": n}
+            for n, d in enumerate(record_dates)
+        ]  # fmt: skip
+        self.calls: list[tuple[str, str, str, str]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 86_400})
+        tail = request.url.path.rsplit("/", 1)[-1]
+        p = request.url.params
+        self.calls.append((tail, p["F_DT"], p["T_DT"], request.headers.get("tr_cont", "")))
+        rows = [r for r in self.rows if p["F_DT"] <= r["record_date"] <= p["T_DT"]] if tail == "rev-split" else []
+        more = len(rows) > self.PAGE
+        return httpx.Response(200, headers={"tr_cont": "M" if more else "D"}, json={"rt_cd": "0", "output1": rows[: self.PAGE]})
+
+
+def test_ksd_backfill_splits_a_window_whose_continuation_loops(tmp_path, capsys) -> None:
+    dates = ["20240105", "20240110", "20240115", "20240120", "20240301", "20240302", "20240303", "20240304", "20240320"]
+    handler = LoopingKis(dates)
+    common = ("--source", "kis_ksd", "--from", "2024-01-01", "--to", "2024-03-31", "--ledger", str(tmp_path / "kis_ksd.json"), "--token-cache-dir", str(tmp_path / "state"), "--commit", "--no-gc")  # fmt: skip
+    assert run_backfill(tmp_path, handler, *common) == 0
+    doc = ledger_doc(tmp_path, "kis_ksd")
+    assert {u["status"] for u in doc["units"].values()} == {"DONE"}  # 50쪽 FAILED 가 아니다
+    rev = [c for c in handler.calls if c[0] == "rev-split"]
+    # 쪽 루프는 두 번째 쪽에서 바로 잡는다(같은 1쪽을 50번 부르지 않는다).
+    assert max(sum(1 for c in rev if c[1:3] == w) for w in {c[1:3] for c in rev}) <= 2
+    events = stockcore.lake_read_rows(str(tmp_path / "lake" / "canonical"), "events", "market=KR/source=kis_ksd/period=2026")
+    got = sorted(json.loads(r["payload_json"])["row"]["record_date"] for r in events["rows"])
+    assert got == sorted(dates)  # 창을 나눠 모든 기준일을 받았다
+    found = [json.loads(p.read_text(encoding="utf-8")) for p in (tmp_path / "lake" / "jobs").glob("ca-backfill-*.json")]
+    assert any("연속조회 루프" in line and "창을 둘로 나눠" in line for m in found for line in m["skipped"])
+
+
+def test_ksd_one_day_that_still_overflows_is_a_failed_unit(tmp_path) -> None:
+    handler = LoopingKis(["20240105"] * 2 + ["20240106"] * 2 + ["20240107"] * 5)  # 07일 하루가 한 쪽(3)을 넘는다
+    handler.rows = [{**r, "sht_cd": "000660", "td_stop_dt": str(i)} for i, r in enumerate(handler.rows)]
+    common = ("--source", "kis_ksd", "--from", "2024-01-01", "--to", "2024-01-31", "--ledger", str(tmp_path / "kis_ksd.json"), "--token-cache-dir", str(tmp_path / "state"), "--commit", "--no-gc")  # fmt: skip
+    assert run_backfill(tmp_path, handler, *common) == backfill.EXIT_PROVIDER
+    (unit,) = ledger_doc(tmp_path, "kis_ksd")["units"].values()
+    assert unit["status"] == "FAILED"
+    assert any("하루 창 20240107~20240107" in note for note in unit["notes"])
 
 
 def test_massive_backfill_is_bounded_by_the_basic_history_and_commits_us_events(tmp_path, capsys) -> None:
@@ -640,7 +716,7 @@ def test_massive_backfill_is_bounded_by_the_basic_history_and_commits_us_events(
     assert sorted(doc["units"]) == ["dividend:2024-10-03~2025-11-06", "dividend:2025-11-07~2025-12-31", "split:2024-10-03~2025-12-31"]
     assert {u["status"] for u in doc["units"].values()} == {"DONE"}
     root = tmp_path / "lake" / "canonical"
-    rows = [r for p in ("market=US/period=2025", "market=US/period=2026") if stockcore.lake_current_generation(str(root), "events", p) for r in stockcore.lake_read_rows(str(root), "events", p)["rows"]]
+    rows = [r for p in ("market=US/source=massive_ca/period=2025", "market=US/source=massive_ca/period=2026") if stockcore.lake_current_generation(str(root), "events", p) for r in stockcore.lake_read_rows(str(root), "events", p)["rows"]]
     assert {r["source_id"] for r in rows} == {"massive_ca"} and len(rows) >= 2
     # events → 원장: US commit job 이 Massive 분할을 SPLIT 행으로.
     assert commit_job.main(["--market", "US", "--lake-root", str(root), "--commit", "--no-gc"], now_ns=lambda: RUN) == 0

@@ -191,7 +191,7 @@ fn events_rows() -> RecordBatch {
     let filing = EventRow {
         event_id: "event:fictional-sec-0000123456-26-000001:r0",
         instrument_id: Some("US-000000456"),
-        source_id: "SEC_EDGAR:fictional-v1",
+        source_id: "sec_edgar",
         source_event_id: "0000123456-26-000001",
         event_kind: "MATERIAL_EVENT",
         source_event_kind: Some("8-K:2.02"),
@@ -225,7 +225,7 @@ fn marketwide_rows() -> RecordBatch {
     let notice = EventRow {
         event_id: "event:fictional-market-notice:r0",
         instrument_id: None,
-        source_id: "EXCHANGE_NOTICE:fictional-v1",
+        source_id: "exchange_notice",
         source_event_id: "fictional-notice-1",
         event_kind: "MARKET_NOTICE",
         source_event_kind: None,
@@ -246,7 +246,7 @@ fn marketwide_rows() -> RecordBatch {
 #[test]
 fn events_commit_and_read_round_trip() {
     let root = TempRoot::new("canonical-events");
-    let partition = "market=US/period=2026";
+    let partition = "market=US/source=sec_edgar/period=2026";
     let batch = events_rows();
 
     let generation = commit(
@@ -268,7 +268,7 @@ fn events_commit_and_read_round_trip() {
 #[test]
 fn event_payload_must_match_its_digest_at_the_lake_boundary() {
     let root = TempRoot::new("canonical-events-reject");
-    let partition = "market=US/period=2026";
+    let partition = "market=US/source=sec_edgar/period=2026";
     let valid = events_rows();
 
     let mut columns = valid.columns().to_vec();
@@ -448,7 +448,7 @@ fn datasets_without_row_rules_are_untouched() {
 #[test]
 fn marketwide_events_round_trip_in_their_own_partition() {
     let root = TempRoot::new("canonical-events-global");
-    let partition = "market=GLOBAL/period=2026";
+    let partition = "market=GLOBAL/source=exchange_notice/period=2026";
     let batch = marketwide_rows();
 
     let generation = commit(
@@ -470,7 +470,7 @@ fn marketwide_events_round_trip_in_their_own_partition() {
         commit(
             root.path(),
             "events",
-            "market=US/period=2026",
+            "market=US/source=exchange_notice/period=2026",
             schema::EVENTS_V1,
             &["event_id"],
             &batch,
@@ -498,7 +498,7 @@ fn rows_must_belong_to_the_partition_they_are_addressed_to() {
             schema::EVENTS_V1,
             "event_id",
             &events_rows(),
-            "market=US/period=2025",
+            "market=US/source=sec_edgar/period=2025",
         ),
         (
             "corporate_actions",
@@ -526,7 +526,7 @@ fn rows_must_belong_to_the_partition_they_are_addressed_to() {
 #[test]
 fn the_event_dedup_key_spans_every_batch_of_one_commit() {
     let root = TempRoot::new("canonical-events-cross-batch");
-    let partition = "market=US/period=2026";
+    let partition = "market=US/source=sec_edgar/period=2026";
 
     let payload = r#"{"form":"8-K","item":"2.02","summary":"fictional earnings release"}"#;
     let digest = Sha256::digest(payload.as_bytes()).to_vec();
@@ -536,7 +536,7 @@ fn the_event_dedup_key_spans_every_batch_of_one_commit() {
     let first = EventRow {
         event_id: "event:fictional-sec-0000123456-26-000001:r0",
         instrument_id: Some("US-000000456"),
-        source_id: "SEC_EDGAR:fictional-v1",
+        source_id: "sec_edgar",
         source_event_id: "0000123456-26-000001",
         event_kind: "MATERIAL_EVENT",
         source_event_kind: Some("8-K:2.02"),
@@ -591,13 +591,13 @@ fn the_event_dedup_key_spans_every_batch_of_one_commit() {
 #[test]
 fn one_event_delivered_twice_is_one_event_and_the_fold_is_reported() {
     let root = TempRoot::new("canonical-events-redelivery");
-    let partition = "market=US/period=2026";
+    let partition = "market=US/source=sec_edgar/period=2026";
     let payload = r#"{"form":"8-K","item":"2.02","summary":"fictional earnings release"}"#;
     let digest = Sha256::digest(payload.as_bytes()).to_vec();
     let first = EventRow {
         event_id: "event:a",
         instrument_id: Some("US-000000456"),
-        source_id: "SEC_EDGAR:fictional-v1",
+        source_id: "sec_edgar",
         source_event_id: "0000123456-26-000001",
         event_kind: "MATERIAL_EVENT",
         source_event_kind: Some("8-K:2.02"),
@@ -855,7 +855,7 @@ fn exactly_identical_rows_collapse_and_differing_ones_do_not() {
 #[test]
 fn event_payloads_must_be_canonical_compact_json() {
     let root = TempRoot::new("canonical-events-json");
-    let partition = "market=US/period=2026";
+    let partition = "market=US/source=sec_edgar/period=2026";
 
     for (label, payload) in [
         ("not json", "8-K item 2.02"),
@@ -867,7 +867,7 @@ fn event_payloads_must_be_canonical_compact_json() {
         let row = EventRow {
             event_id: "event:fictional-json:r0",
             instrument_id: Some("US-000000456"),
-            source_id: "SEC_EDGAR:fictional-v1",
+            source_id: "sec_edgar",
             source_event_id: "0000123456-26-000009",
             event_kind: "MATERIAL_EVENT",
             source_event_kind: None,

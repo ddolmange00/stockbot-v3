@@ -225,13 +225,22 @@ def corporate_action_row(
 
 
 def partition_date(row: Mapping[str, Any]) -> str:
-    """커밋 파티션(연도)을 정하는 날짜: 효력일 → 기준일 → 공개일 → 수신일."""
-    for key in ("ex_date", "record_date", "available_date"):
-        if row.get(key):
-            return str(row[key])
-    return (
-        datetime.fromtimestamp(int(row["ingested_at_ns"]) // 1_000_000_000, UTC).date().isoformat()
-    )
+    """커밋 파티션(연도)을 정하는 날짜 — 계약(`stock_domain::canonical::validate_partition`, ``arrow.corporate_actions``
+    ``period={ex/effective YYYY}``)과 같은 순서: ex_date → ``effective_at_ns`` 의 UTC 날짜 → 알 수 있게 된 날
+    (``available_date``, 없으면 ``available_at_ns`` 의 UTC 날짜).
+
+    2026-10-03 실실행(KR exit 3): 이 함수가 ex_date 다음에 **기준일**을 봐서, 기준일만 있는 예탁원 행(2023 기준일 · 오늘 수신)을
+    2023 파티션에 넣었고 Rust 는 그 행을 공개 시각의 해(2026)에 있어야 한다고 거부했다. 기준일은 효력일이 아니다(가격·수량이
+    바뀌는 날이 아니다) — 효력일을 모르는 행은 알게 된 날로 둔다. 읽는 쪽(`stock-analysis` ``load_actions``)은 시장의 모든 해를
+    읽으므로 행을 놓치지 않는다."""
+    if row.get("ex_date"):
+        return str(row["ex_date"])
+    for key in ("effective_at_ns", "available_at_ns"):
+        if key == "available_at_ns" and row.get("available_date"):
+            return str(row["available_date"])
+        if row.get(key) is not None:
+            return datetime.fromtimestamp(int(row[key]) // 1_000_000_000, UTC).date().isoformat()
+    raise ValueError(f"{row.get('action_row_id')}: 효력일도 알 수 있게 된 날도 없다 — 파티션 없음")
 
 
 def _event_base(event: Mapping[str, Any]) -> dict[str, Any]:
@@ -456,17 +465,16 @@ def _massive(event: Mapping[str, Any], payload: Mapping[str, Any], out: Normaliz
         out.rows.append(row)
 
 
+#: 원장 1층을 만드는 events 원천(= events 원천 계열 — 모두 단일 피드). 커밋 job 은 이 계열의 파티션만 읽는다(DAT-24c).
+EVENT_SOURCES = ("dart_ds005", "kis_ksd", "kis_us_rights", MASSIVE_SOURCE_ID)
+
+
 def raw_actions_from_events(events: Iterable[Mapping[str, Any]]) -> NormalizedActions:
     """커밋된 `events.v1` 행들 → RAW_EVENT 행들(입력 순서대로, 결정론)."""
     out = NormalizedActions()
     handlers: dict[
         str, Callable[[Mapping[str, Any], Mapping[str, Any], NormalizedActions], None]
-    ] = {
-        "dart_ds005": _dart,
-        "kis_ksd": _ksd,
-        "kis_us_rights": _kis_us,
-        MASSIVE_SOURCE_ID: _massive,
-    }
+    ] = dict(zip(EVENT_SOURCES, (_dart, _ksd, _kis_us, _massive), strict=True))
     for event in events:
         handler = handlers.get(str(event.get("source_id")))
         if handler is None:

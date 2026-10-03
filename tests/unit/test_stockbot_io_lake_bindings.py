@@ -533,7 +533,8 @@ def test_every_day_of_a_month_commits_to_the_same_d1_partition(tmp_path) -> None
 # (`rust/stock-domain/tests/golden_canonical.rs`)이 한다.
 
 FUNDAMENTALS_PARTITION = "market=KR/period=2025"
-EVENTS_PARTITION = "market=US/period=2026"
+#: DAT-24c 원천 계열 배치 — events 는 market/source/period.
+EVENTS_PARTITION = "market=US/source=sec_edgar/period=2026"
 CA_PARTITION = "market=US/period=2026"
 
 
@@ -575,7 +576,7 @@ def event_row(**overrides: Any) -> dict[str, Any]:
     row: dict[str, Any] = {
         "event_id": "event:fictional-sec-0000123456-26-000001:r0",
         "instrument_id": "US-000000456",
-        "source_id": "SEC_EDGAR:fictional-v1",
+        "source_id": "sec_edgar",
         "source_event_id": "0000123456-26-000001",
         "event_kind": "MATERIAL_EVENT",
         "source_event_kind": "8-K:2.02",
@@ -650,13 +651,37 @@ def test_canonical_partitions_come_from_rust() -> None:
         stockcore.canonical_partition("fundamentals", "2025-12-31", market="KR")
         == FUNDAMENTALS_PARTITION
     )
-    assert stockcore.canonical_partition("events", "2026-07-22", market="US") == EVENTS_PARTITION
+    assert (
+        stockcore.canonical_partition(
+            "events", "2026-07-22", market="US", source_id="sec_edgar", event_kind="MATERIAL_EVENT"
+        )
+        == EVENTS_PARTITION
+    )
+    # 한 덤프의 여러 피드(luxalgo_mt)는 종류마다 계열이 갈린다.
+    assert (
+        stockcore.canonical_partition(
+            "events", "2026-07-22", market="US", source_id="luxalgo_mt", event_kind="INSTITUTIONAL_HOLDING"
+        )
+        == "market=US/source=luxalgo_mt_institutional_holding/period=2026"
+    )
+    # 원천 없이 부르면 옛 배치(market/period)로 쓰려던 호출자다 — 거부.
+    with pytest.raises(ValueError, match="source_id"):
+        stockcore.canonical_partition("events", "2026-07-22", market="US")
+    with pytest.raises(ValueError, match="events 파티션 전용"):
+        stockcore.canonical_partition("fundamentals", "2025-12-31", market="KR", source_id="x")
+    with pytest.raises(ValueError, match="source_id"):
+        stockcore.canonical_partition(
+            "events", "2026-07-22", market="US", source_id="SEC_EDGAR:v1", event_kind="X"
+        )
     assert (
         stockcore.canonical_partition("corporate_actions", "2026-08-17", market="US")
         == CA_PARTITION
     )
     # 시장 전체 공지는 어느 시장도 아니다 — KR/US 어느 쪽 스캔에도 묻히면 안 된다.
-    assert stockcore.canonical_partition("events", "2026-07-22") == "market=GLOBAL/period=2026"
+    assert (
+        stockcore.canonical_partition("events", "2026-07-22", source_id="exchange_notice", event_kind="MARKET_NOTICE")
+        == "market=GLOBAL/source=exchange_notice/period=2026"
+    )
     with pytest.raises(ValueError, match="market"):
         stockcore.canonical_partition("fundamentals", "2025-12-31")
     with pytest.raises(ValueError, match="canonical source dataset"):
@@ -735,22 +760,26 @@ def test_events_round_trip_and_payload_digest(tmp_path) -> None:
         event_row(
             event_id="event:fictional-market-notice:r0",
             instrument_id=None,
-            source_id="EXCHANGE_NOTICE:fictional-v1",
+            source_id="exchange_notice",
             source_event_id="fictional-notice-1",
             event_kind="MARKET_NOTICE",
             source_event_kind=None,
             payload_json='{"notice":"fictional market holiday"}',
         )
     ]
-    global_partition = stockcore.canonical_partition("events", "2026-07-22")
-    assert global_partition == "market=GLOBAL/period=2026"
+    global_partition = stockcore.canonical_partition(
+        "events", "2026-07-22", source_id="exchange_notice", event_kind="MARKET_NOTICE"
+    )
+    assert global_partition == "market=GLOBAL/source=exchange_notice/period=2026"
     commit_rows(tmp_path / "global", "events", global_partition, notice)
     assert (
         stockcore.lake_read_rows(str(tmp_path / "global"), "events", global_partition)["rows"]
         == notice
     )
     with pytest.raises(ValueError, match=r"rows\[0\]"):
-        commit_rows(tmp_path / "misplaced", "events", EVENTS_PARTITION, notice)
+        commit_rows(
+            tmp_path / "misplaced", "events", "market=US/source=exchange_notice/period=2026", notice
+        )
 
     # payload 를 고치고 옛 다이제스트를 남기면 증거가 증거가 아니게 된다.
     forged = [
@@ -838,7 +867,9 @@ def test_rows_must_belong_to_the_partition_they_are_committed_to(tmp_path) -> No
     for dataset, partition, rows in [
         ("fundamentals", "market=US/period=2025", [fundamentals_row()]),
         ("fundamentals", "market=KR/period=2026", [fundamentals_row()]),
-        ("events", "market=KR/period=2026", [event_row()]),
+        ("events", "market=KR/source=sec_edgar/period=2026", [event_row()]),
+        ("events", "market=US/source=massive_ca/period=2026", [event_row()]),
+        ("events", "market=US/period=2026", [event_row()]),  # 옛 배치
         ("corporate_actions", "market=US/period=2025", [action_row()]),
     ]:
         with pytest.raises(ValueError, match=r"rows\[0\]"):

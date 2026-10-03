@@ -22,6 +22,8 @@ from stockbot_io.providers.us.sec_events import SecEventsProvider, exact_ns
 
 NOW = 1_800_000_000_000_000_000
 AGENT = "Fictional test contact nobody@example.invalid"
+#: SEC 사건의 원천 계열(DAT-24c `market/source/period`) — 단일 피드 원천이라 계열 = source_id, 종류는 경로에 안 든다.
+SEC = {"source_id": "sec_edgar", "event_kind": "MATERIAL_EVENT"}
 COLUMNS = {
     "event_id",
     "instrument_id",
@@ -174,7 +176,7 @@ def test_real_lake_round_trip_and_idempotent_rerun(body, tmp_path):
     _, normalized = normalize(body)
     with client_for(body) as client:
         assert main([*argv(tmp_path), "--commit"], client=client, now_ns=lambda: NOW) == 0
-        partition = stockcore.canonical_partition("events", "2026-04-03", market="US")
+        partition = stockcore.canonical_partition("events", "2026-04-03", market="US", **SEC)
         first = stockcore.lake_read_rows(str(tmp_path / "lake"), "events", partition)
         assert first["generation"] == 1 and not first["quarantined"]
         assert sorted(first["rows"], key=lambda r: r["event_id"]) == sorted(
@@ -191,7 +193,7 @@ def test_real_lake_round_trip_and_idempotent_rerun(body, tmp_path):
 
 def test_linked_amendment_contract_conflict_is_explicit(body, tmp_path, capsys):
     _, report = normalize(body)
-    partition = stockcore.canonical_partition("events", "2026-04-03", market="US")
+    partition = stockcore.canonical_partition("events", "2026-04-03", market="US", **SEC)
     with pytest.raises(ValueError, match="supersedes"):
         stockcore.lake_commit_rows(
             str(tmp_path / "probe"),
@@ -288,7 +290,7 @@ def test_snapshot_append_and_year_partitions(body, tmp_path):
     with client_for(body) as client:
         assert main([*argv(tmp_path), "--commit"], client=client, now_ns=lambda: NOW + 2) == 0
     for year, count, generation in [(2026, 3, 2), (2025, 1, 1)]:
-        partition = stockcore.canonical_partition("events", f"{year}-12-31", market="US")
+        partition = stockcore.canonical_partition("events", f"{year}-12-31", market="US", **SEC)
         result = stockcore.lake_read_rows(str(tmp_path / "lake"), "events", partition)
         assert len(result["rows"]) == count and result["generation"] == generation
         assert not result["quarantined"]
@@ -314,11 +316,11 @@ def test_custom_user_agent_environment(body, tmp_path, monkeypatch):
 # `committed_at_ns` 는 `SystemTime::now`(실시계)로 찍히므로, gc 호출에 `now_ns=lambda: NOW`
 # 계열을 주면 grace(기본 24h)가 항상 이미 지난 것으로 판정된다 — 별도 FutureClock 없이도
 # gc collect 조건이 성립한다. 파티션은 `without_original(body)` 의 두 필링이 전부 2026년이라
-# `events`/`market=US/period=2026` 하나로 모인다.
+# `events`/`market=US/source=sec_edgar/period=2026` 하나로 모인다.
 
 
 def partition_of() -> str:
-    return stockcore.canonical_partition("events", "2026-04-03", market="US")
+    return stockcore.canonical_partition("events", "2026-04-03", market="US", **SEC)
 
 
 def with_filings(body, *new_entries: tuple[str, str, str]):

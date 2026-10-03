@@ -331,6 +331,99 @@ def test_vtnic_is_directional_other_and_cut_to_the_top_k(tmp_path):
     assert any("상위 1 간선만" in line for m in manifests(tmp_path) for line in m["skipped"])
 
 
+#: 실 릴리스 모양(2026-10 ``tnic3_data.zip``): readme 가 첫 항목, 자료는 해 순서 덩어리 두 개(1988~2023 이 두 번).
+README = "*****************************************************\nTOP LEVEL NOTE: …\n"
+TWO_RUNS = (
+    "year\tgvkey1\tgvkey2\tscore\r\n2022\t1690\t12141\t0.0812\r\n2023\t1690\t12141\t0.0900\r\n"
+    "2022\t12141\t1690\t0.0812\r\n2023\t12141\t1690\t0.0900\r\n"
+)
+
+
+def test_hp_skips_the_readme_member_and_reads_years_out_of_order(tmp_path):
+    """2026-10-03 첫 실행: 첫 항목(readme)의 별표 줄을 머리로 읽어 실패 · 파일은 해 순서가 아니다."""
+    release = zip_bytes({"Readme_tnic3.txt": README, "tnic3_data.txt": TWO_RUNS})
+    host = "hobergphillips.tuck.dartmouth.edu/idata/tnic3_data.zip"
+    router = Router({host: httpx.Response(200, content=release, headers={"Last-Modified": LM})})
+    assert run(tmp_path, router, "--source", "hp_tnic3", now=RUN) == 0
+    edges = {e["source_edge_id"] for e in rows(tmp_path, "relations", "source=hp_tnic3/period=2023")}
+    assert edges == {"2023:001690:012141", "2023:012141:001690"}  # 두 덩어리 모두에서
+    assert generation(tmp_path, "relations", "source=hp_tnic3/period=2022") is None
+    # 여러 해 = 한 번 읽고 해마다 임시 파일 → 해 하나씩 커밋, 임시 파일은 지운다.
+    router = Router({host: httpx.Response(200, content=release, headers={"Last-Modified": LM})})
+    assert run(tmp_path, router, "--source", "hp_tnic3", "--min-year", "2022", now=RUN + 60) == 0
+    edges = {e["source_edge_id"] for e in rows(tmp_path, "relations", "source=hp_tnic3/period=2022")}
+    assert edges == {"2022:001690:012141", "2022:012141:001690"}
+    assert not list((tmp_path / "state" / "open_data" / "hp_tnic3").iterdir())
+    lines = [line for m in manifests(tmp_path) for line in m["skipped"]]
+    assert any("자료 항목 tnic3_data.txt" in line for line in lines)
+    assert any("hp_tnic3 2022: 간선 2" in line for line in lines)
+
+
+def deflate64_zip(name: str, text: str, *, crc: int | None = None) -> bytes:
+    """zip 압축 방식 9(Deflate64) 항목 하나 — VTNIC 릴리스와 같은 방식(표준 zipfile 은 쓰지도 읽지도 못한다)."""
+    import struct
+    import zlib
+
+    inflate64 = pytest.importorskip("inflate64")
+    data = text.encode("utf-8")
+    deflater = inflate64.Deflater()
+    packed = deflater.deflate(data) + deflater.flush()
+    checksum = zlib.crc32(data) if crc is None else crc
+    fname = name.encode("ascii")
+    local = struct.pack(
+        "<4sHHHHHLLLHH", b"PK\x03\x04", 20, 0, 9, 0, 0x21, checksum, len(packed), len(data), len(fname), 0
+    )
+    central = struct.pack(
+        "<4sHHHHHHLLLHHHHHLL", b"PK\x01\x02", 20, 20, 0, 9, 0, 0x21, checksum, len(packed), len(data),
+        len(fname), 0, 0, 0, 0, 0, 0,
+    )  # fmt: skip
+    head = local + fname + packed
+    end = struct.pack("<4sHHHHLLH", b"PK\x05\x06", 0, 0, 1, 1, len(central) + len(fname), len(head), 0)
+    return head + central + fname + end
+
+
+VTNIC_HOST = "faculty.marshall.usc.edu/Gerard-Hoberg/FresardHobergPhillipsDataSite/idata/VertNetwork_10gran.zip"
+VTNIC_TEXT = "year\tgvkey1\tgvkey2\tvertscore\r\n" + "".join(
+    f"2023\t1690\t{g2}\t0.{g2:04d}\r\n" for g2 in range(2000, 2400)
+)
+
+
+def test_vtnic_deflate64_member_streams_through_inflate64(tmp_path):
+    """2026-10-03 첫 실행: ``NotImplementedError: That compression method is not supported``(VTNIC 항목 = Deflate64)."""
+    release = deflate64_zip("VertNetwork_10gran.txt", VTNIC_TEXT)
+    router = Router({VTNIC_HOST: httpx.Response(200, content=release, headers={"Last-Modified": LM})})
+    assert run(tmp_path, router, "--source", "hp_vtnic10", "--top-k", "3", now=RUN) == 0
+    edges = {e["source_edge_id"] for e in rows(tmp_path, "relations", "source=hp_vtnic10/period=2023")}
+    assert edges == {"2023:001690:002399", "2023:001690:002398", "2023:001690:002397"}  # 점수 상위 3
+    assert any("뺀 간선 397개" in line for m in manifests(tmp_path) for line in m["skipped"])
+
+
+def test_vtnic_deflate64_member_refuses_a_crc_mismatch(tmp_path):
+    release = deflate64_zip("VertNetwork_10gran.txt", VTNIC_TEXT, crc=0x12345678)
+    router = Router({VTNIC_HOST: httpx.Response(200, content=release, headers={"Last-Modified": LM})})
+    assert run(tmp_path, router, "--source", "hp_vtnic10", now=RUN) == 2
+    found = manifests(tmp_path)
+    assert any("CRC" in (m.get("error") or "") for m in found)
+    assert generation(tmp_path, "relations", "source=hp_vtnic10/period=2023") is None
+
+
+def test_vtnic_without_inflate64_names_the_package(tmp_path, monkeypatch):
+    import builtins
+
+    release = deflate64_zip("VertNetwork_10gran.txt", VTNIC_TEXT)
+    real_import = builtins.__import__
+
+    def no_inflate64(name, *args, **kwargs):
+        if name == "inflate64":
+            raise ImportError("not installed")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_inflate64)
+    router = Router({VTNIC_HOST: httpx.Response(200, content=release, headers={"Last-Modified": LM})})
+    assert run(tmp_path, router, "--source", "hp_vtnic10", now=RUN) == 2
+    assert any("inflate64" in (m.get("error") or "") for m in manifests(tmp_path))
+
+
 # ── Sampoq ───────────────────────────────────────────────────────────────
 
 SAMPOQ_CSV = (

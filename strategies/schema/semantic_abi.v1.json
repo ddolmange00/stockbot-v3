@@ -1225,9 +1225,10 @@
         "revision",
         "event_kind"
       ],
-      "partition": "lake/canonical/events/market={market|GLOBAL}/period={YYYY}",
+      "partition": "lake/canonical/events/market={market|GLOBAL}/source={source family}/period={YYYY}",
+      "source_family": "source_id ([a-z0-9]+(_[a-z0-9]+)*), 여러 독립 피드를 싣는 원천(EVENTS_PER_KIND_SOURCES = luxalgo_mt)만 {source_id}_{event_kind 소문자}",
       "schema_version": "events.v1",
-      "notes": "instrument_id 는 nullable 이고 그 NULL 은 진짜 부재다 — 시장 전체 공지는 종목이 없고, 아무 종목이나 붙이면 주체를 지어내는 것이다(파티션도 market=GLOBAL). IN-0053 dedup 키는 source-scoped 4축이고, 같은 키 + 다른 payload_sha256 은 CONFLICT 이지 last-write-wins 가 아니다. payload_json = 정규화 JSON 투영이고 payload_sha256 은 그 UTF-8 바이트의 sha256 (불일치 = 거부); 불변 원본은 lake/raw(IMP-50 §4). SEC acceptance = EXACT, DART 날짜만 = NEXT_SESSION. 생성자·행 검증·골든은 실재한다(rust/stock-domain/src/arrow_schema.rs · src/canonical.rs · tests/golden_canonical.rs · tests/golden_arrow_lake.rs, dataset 등록 = rust/stock-lake src/schema.rs). contract_items 등록 = 8c 소유 abi.rs 승격 커밋 뒤 IMPLEMENTED."
+      "notes": "DAT-24c(2026-10-03) 배치 변경: market/period → market/source/period. 한 시장·해 파티션 하나에 모든 원천이 쓰여 13F 처럼 원천이 커질수록 매 커밋이 그해 전체를 읽고 다시 썼다 — 원천 계열마다 자기 파티션, 기간 축(가용 날짜의 해)은 그대로(월로 쪼개지 않는 이유 = 정정 병합은 자기 파티션의 revision 만 보므로 기간 경계마다 정정 계보가 끊긴다). 열·dedup·행 규칙은 바뀌지 않았다(schema_version events.v1). 옛 배치 파티션은 이관 도구(python/stockbot_io/jobs/migrate_events_layout.py)가 행을 그대로 옮기고 지우지 않는다(세대 보존 · events/_layout_migration.v1.json 기록) — 이관 전에는 events 를 쓰는·읽는 job 이 멈춘다. instrument_id 는 nullable 이고 그 NULL 은 진짜 부재다 — 시장 전체 공지는 종목이 없고, 아무 종목이나 붙이면 주체를 지어내는 것이다(파티션도 market=GLOBAL). IN-0053 dedup 키는 source-scoped 4축이고, 같은 키 + 다른 payload_sha256 은 CONFLICT 이지 last-write-wins 가 아니다. payload_json = 정규화 JSON 투영이고 payload_sha256 은 그 UTF-8 바이트의 sha256 (불일치 = 거부); 불변 원본은 lake/raw(IMP-50 §4). SEC acceptance = EXACT, DART 날짜만 = NEXT_SESSION. 생성자·행 검증·골든은 실재한다(rust/stock-domain/src/arrow_schema.rs · src/canonical.rs · tests/golden_canonical.rs · tests/golden_arrow_lake.rs, dataset 등록 = rust/stock-lake src/schema.rs). contract_items 등록 = 8c 소유 abi.rs 승격 커밋 뒤 IMPLEMENTED."
     },
     {
       "id": "arrow.corporate_actions",

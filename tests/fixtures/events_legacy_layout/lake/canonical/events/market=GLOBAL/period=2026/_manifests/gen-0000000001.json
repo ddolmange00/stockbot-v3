@@ -1,0 +1,20 @@
+{
+  "dataset": "events",
+  "partition": "market=GLOBAL/period=2026",
+  "generation": 1,
+  "schema_version": "events.v1",
+  "files": [
+    {
+      "path": "part-0000.parquet",
+      "sha256": "84357245757b9a28a755940d2f695c9cb8aed105c33149793a45e03153633cf9",
+      "rows": 1,
+      "bytes": 5406
+    }
+  ],
+  "committed_at_ns": 1791030513484984000,
+  "source_revisions": [
+    "fixture:market=GLOBAL/period=2026"
+  ],
+  "writer_id": "fixture.events_legacy_layout",
+  "manifest_sha256": "f56f2348282b6e97b2390e99795a795bff1d1f33bca25ddc33ddf3201e7f1447"
+}

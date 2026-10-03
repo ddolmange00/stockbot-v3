@@ -52,13 +52,14 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
 import stockcore
 
+from .. import events_layout
 from ..manifest import (
     JobManifest,
     add_gc_arguments,
@@ -145,22 +146,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def partition_of(row: dict[str, Any], market: str = "KR") -> str:
-    """가용 날짜(날짜만 = ``available_date``, 시각 = UTC 날짜)의 해 — `stock_domain::lake::events_partition`."""
-    day = (
-        row["available_date"]
-        or datetime.fromtimestamp(row["available_at_ns"] / 1_000_000_000, UTC).date().isoformat()
-    )
-    return stockcore.canonical_partition(DATASET, day, market=market)
+def partition_of(row: dict[str, Any]) -> str:
+    """시장 · 원천 계열 · 가용 날짜의 해 — `stock_domain::lake::events_partition`(DAT-24c, `events_layout`)."""
+    return events_layout.partition_of(row)
 
 
-def group_by_partition(
-    rows: Sequence[dict[str, Any]], market: str
-) -> dict[str, list[dict[str, Any]]]:
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        groups.setdefault(partition_of(row, market), []).append(row)
-    return groups
+def group_by_partition(rows: Sequence[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    return events_layout.group_by_partition(rows)
 
 
 @dataclass
@@ -242,6 +234,12 @@ def main(
             file=sys.stderr,
         )
         return EXIT_PROVIDER
+    try:
+        # 원천을 부르기 전에(호출 예산을 쓰지 않게) — 옛 배치가 이관되지 않았으면 병합이 틀린다.
+        events_layout.require_migrated(lake_root)
+    except (events_layout.LayoutPending, OSError, ValueError) as exc:
+        print(f"[ingest_kr_events] {exc}", file=sys.stderr)
+        return EXIT_LAKE
     key_env = None
     if args.provider in KEY_NAMES:
         default_name, prefixes = KEY_NAMES[args.provider]
@@ -455,7 +453,7 @@ def main(
                 raise ProviderError(
                     f"사건 {len(unresolved)}건을 영구 id 로 판정하지 못했다 — symbol master 확인"
                 )
-            groups = group_by_partition(rows, market)
+            groups = group_by_partition(rows)
         except (ProviderError, ValueError, OverflowError) as exc:
             # ProviderError 문구 = TR·HTTP·msg_cd·DART status 뿐(키·토큰 없음).
             return emit(EXIT_PROVIDER, [], error=f"{type(exc).__name__}: {exc}")

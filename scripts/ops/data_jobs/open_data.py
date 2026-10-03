@@ -7,18 +7,18 @@
         [--symbol-master data\\lake\\canonical] [--state-dir data\\state] [--us-state-dir data\\us\\state]
         [--period 2026q2] [--dry-run]
 
-| phase | collector | names loaded from --env-file | proposed slot (registration = operator) |
+| phase | collector | names (required ones marked *) | proposed slot (registration = operator) |
 |---|---|---|---|
 | ``us_trackers`` | ``luxalgo_mt`` all bundles, last 3 ingestion days | — | daily 02:10 KST (dump CI ≈ 15:15 UTC) |
 | ``us_cot`` | ``cftc_cot`` last 4 report weeks | — | Sat 08:20 KST (Fri 15:30 ET release + margin) |
-| ``us_shint`` | ``finra_shint`` last 45 settlement days | ``FINRA_API_CLIENT_ID/SECRET`` (optional) | daily 07:45 KST |
+| ``us_shint`` | ``finra_shint`` FINRA public settlement-date files, last 45 days | — | daily 07:45 KST |
 | ``us_cboe`` | ``cboe`` index history + P/C archive, last 10 days | — | Tue-Sat 07:50 KST |
-| ``us_av_est`` | ``av_estimates`` holdings → candidates → watchlist → US universe | ``ALPHA_VANTAGE_API_KEY`` | daily 09:40 KST (after the 00:00 UTC budget reset) |
-| ``us_fsds`` | ``sec_fsds`` previous calendar quarter (or ``--period``) | ``SEC_USER_AGENT`` | 10th of each month 03:30 KST |
-| ``us_nport`` | ``sec_nport`` previous calendar quarter (or ``--period``) | ``SEC_USER_AGENT`` | 12th of Mar/Jun/Sep/Dec 03:30 KST |
+| ``us_av_est`` | ``av_estimates`` holdings → candidates → watchlist → US universe, minus symbols fetched within ``--fresh-days`` | ``ALPHA_VANTAGE_API_KEY`` * | daily 09:40 KST (after the 00:00 UTC budget reset) |
+| ``us_fsds`` | ``sec_fsds`` previous calendar quarter (or ``--period``) | ``SEC_USER_AGENT`` * | 10th of each month 03:30 KST |
+| ``us_nport`` | ``sec_nport`` previous calendar quarter (or ``--period``) | ``SEC_USER_AGENT`` * | 12th of Mar/Jun/Sep/Dec 03:30 KST |
 | ``us_relations`` | ``sampoq_sc`` then ``hp_tnic3`` then ``hp_vtnic10`` | ``SEC_USER_AGENT`` (for a ``--gvkey-map`` with CIKs) | 5th of each month 04:00 KST |
-| ``kr_kofia`` | ``kofia`` credit + market funds, last 7 days | ``DATA_GO_KR_API_KEY`` (else ``CUSTOMS_API_KEY`` — same portal key, separate 15094809 application) | weekdays 08:05 KST |
-| ``kr_ksd_slb`` | ``ksd_slb`` rank (5 days) + per-ISIN history | ``DATA_GO_KR_API_KEY``/``CUSTOMS_API_KEY`` · ``KRX_OPENAPI_KEY`` | weekdays 19:50 KST |
+| ``kr_kofia`` | ``kofia`` credit + market funds, last 7 days | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (same portal key, separate 15094809 application) | weekdays 08:05 KST |
+| ``kr_ksd_slb`` | ``ksd_slb`` rank (5 days) + per-ISIN history | ``DATA_GO_KR_API_KEY`` or ``CUSTOMS_API_KEY`` * (15157426 application) · ``KRX_OPENAPI_KEY`` | weekdays 19:50 KST |
 
 None of these touch the KIS quote key, so no runner-window restriction applies; lake contention is the only
 constraint: phases writing ``events`` ``market=US`` (``us_trackers``, ``us_av_est``) take the same lock as
@@ -27,16 +27,25 @@ constraint: phases writing ``events`` ``market=US`` (``us_trackers``, ``us_av_es
 Alpha Vantage budget: the collector never calls without the existing ledger
 (``stockbot.markets.us.sources.alpha_vantage.reserve_call``/``settle_call``, ``<us-state>/alpha_vantage_budget.json``,
 free tier 25/day, the same file and lock as the legacy news/put-call cycle). This phase reserves with a cap of
-``--av-daily-cap`` (default 20) so up to 5 calls stay for that cycle when it runs first on the same UTC day.
+``--av-daily-cap`` (default 20) so up to 5 calls stay for that cycle when it runs first on the same UTC day. Calls are
+2 s apart; the per-second refusal text waits and retries the same symbol, the daily-limit text stops the day (recorded,
+so a second run that UTC day calls nothing), and the progress file (``<state>/open_data/av_estimates/progress.json``)
+lets the next run continue with the symbols not fetched within ``--fresh-days``.
 
-Credentials: only the names listed are loaded (existing loader, trading names dropped) and handed to the
-collector's ``environ``; nothing enters ``os.environ`` and no value is printed.
+Credentials: only the names the phase lists reach the collector's ``environ``. Each is read from ``--env-file``
+(existing loader) and, when the file does not carry it, from this process's environment — the existing SEC
+collectors run the same way (``SEC_USER_AGENT`` is a user environment variable on the desk PC, not a ``trade.env``
+line: the first run on 2026-10-03 handed ``us_fsds``/``us_nport`` no name at all). The log says which names came from
+where; no value is printed and nothing is written to ``os.environ``. A phase whose required name is in neither stops
+before the collector, naming it.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -58,11 +67,7 @@ JOB = "open_data"
 PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
     "us_trackers": (("luxalgo_mt",), (), "kr_events-US"),
     "us_cot": (("cftc_cot",), (), "open_data-us_cot"),
-    "us_shint": (
-        ("finra_shint",),
-        ("FINRA_API_CLIENT_ID", "FINRA_API_CLIENT_SECRET"),
-        "open_data-us_shint",
-    ),
+    "us_shint": (("finra_shint",), (), "open_data-us_shint"),
     "us_cboe": (("cboe",), (), "open_data-us_cboe"),
     "us_av_est": (("av_estimates",), ("ALPHA_VANTAGE_API_KEY",), "kr_events-US"),
     "us_fsds": (("sec_fsds",), ("SEC_USER_AGENT",), "open_data-us_fsds"),
@@ -79,15 +84,38 @@ PHASES: dict[str, tuple[tuple[str, ...], tuple[str, ...], str]] = {
         "open_data-kr_ksd_slb",
     ),
 }
+#: phase -> name groups the collector cannot run without (one name of each group).
+REQUIRED: dict[str, tuple[tuple[str, ...], ...]] = {
+    "us_av_est": (("ALPHA_VANTAGE_API_KEY",),),
+    "us_fsds": (("SEC_USER_AGENT",),),
+    "us_nport": (("SEC_USER_AGENT",),),
+    "kr_kofia": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
+    "kr_ksd_slb": (("DATA_GO_KR_API_KEY", "CUSTOMS_API_KEY"),),
+}
 LOCK_WAIT_S = 900.0
 DEFAULT_AV_CAP = 20
 
 
-def load_names(env_file: str | Path, names: tuple[str, ...]) -> dict[str, str]:
-    from stockbot.shared.utils.env_loader import load_env
+def load_names(
+    env_file: str | Path | None, names: tuple[str, ...], process_env: Mapping[str, str]
+) -> tuple[dict[str, str], list[str], list[str]]:
+    """Only ``names``: the file's value when it has one, else this process's environment.
 
-    settings = load_env(env_file)
-    return {name: settings.get(name) or "" for name in names if name in settings}
+    Returns (values, names taken from the file, names taken from the process environment).
+    """
+    from_file: dict[str, str] = {}
+    if env_file is not None:
+        from stockbot.shared.utils.env_loader import load_env
+
+        settings = load_env(env_file)
+        from_file = {n: settings.get(n) or "" for n in names if (settings.get(n) or "").strip()}
+    environ = dict(from_file)
+    from_process = []
+    for name in names:
+        if name not in environ and (process_env.get(name) or "").strip():
+            environ[name] = process_env[name]
+            from_process.append(name)
+    return environ, sorted(from_file), sorted(from_process)
 
 
 def previous_quarter(today: date) -> str:
@@ -178,6 +206,8 @@ def collector_argv(
         argv += ["--gvkey-map", args.gvkey_map]
     if extra.get("symbols"):
         argv += ["--symbols", ",".join(extra["symbols"])]
+    if source == "av_estimates" and args.fresh_days is not None:
+        argv += ["--fresh-days", str(args.fresh_days)]
     argv.append("--dry-run" if args.dry_run else "--commit")
     return argv
 
@@ -201,24 +231,54 @@ def build_parser() -> argparse.ArgumentParser:
         "--gvkey-map", default=None, help="us_relations: gvkey crosswalk CSV (operator supplied)"
     )
     parser.add_argument("--av-daily-cap", type=int, default=DEFAULT_AV_CAP)
+    parser.add_argument(
+        "--fresh-days",
+        type=int,
+        default=None,
+        help="us_av_est: skip symbols fetched within this many days (collector default 7)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
     return parser
 
 
-def main(argv: list[str] | None = None, *, collector=None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    collector=None,
+    process_env: Mapping[str, str] | None = None,
+) -> int:
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
     state_dir = Path(args.state_dir)
     sources, names, lock = PHASES[args.phase]
+    process = os.environ if process_env is None else process_env
 
     def body(log: JobLog) -> int:
         environ: dict[str, str] = {}
         if names:
-            if not Path(args.env_file).is_file():
-                log(f"[{JOB}] {args.phase}: credential file not found — {args.env_file}")
-                return EXIT_USAGE
-            environ = load_names(args.env_file, names)
-            log(f"[{JOB}] {args.phase}: names loaded {sorted(k for k, v in environ.items() if v)}")
+            env_file = args.env_file if Path(args.env_file).is_file() else None
+            if env_file is None:
+                log(
+                    f"[{JOB}] {args.phase}: credential file not found — {args.env_file} "
+                    "(process environment only)"
+                )
+            environ, from_file, from_process = load_names(env_file, names, process)
+            log(
+                f"[{JOB}] {args.phase}: names loaded {sorted(environ)} "
+                f"(env-file {from_file} · process env {from_process})"
+            )
+        missing = [
+            group
+            for group in REQUIRED.get(args.phase, ())
+            if not any(environ.get(name) for name in group)
+        ]
+        if missing:
+            wanted = "; ".join(" or ".join(group) for group in missing)
+            log(
+                f"[{JOB}] {args.phase}: required name missing — {wanted} "
+                "(neither --env-file nor the process environment has it)"
+            )
+            return EXIT_USAGE
         run = collector
         if run is None:
             from stockbot_io.jobs.ingest_open_data import main as run
