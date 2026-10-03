@@ -65,7 +65,7 @@ KIS_RANGE_CHUNK_CAL_DAYS = 45
 
 # 최근 미고착 자동복구 창(거래일 단위·SH-8.5). 실패든(재시도 대상 자동 포함) 정당부재든 최근 구간은
 # 항상 재확인 — 비용 상한은 max_fetch_per_call 과 동일 규모(하루 최대 ~N콜·무시 가능). env 로 재정의
-# 가능(``KRX_INDEX_RETRY_WINDOW_TRADING_DAYS``·wiring=live_providers.build_krx_regime_bar_source).
+# 가능(``KRX_INDEX_RETRY_WINDOW_TRADING_DAYS``·wiring=desk_collectors.build_krx_regime_bar_source).
 RECENT_RETRY_TRADING_DAYS_DEFAULT = 10
 
 

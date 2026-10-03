@@ -115,10 +115,18 @@ def test_dashboard_surface_never_import_market_data_libraries() -> None:
 
 
 def test_ticker_name_resolution_uses_the_kis_master_cache() -> None:
-    """종목명 해소의 단일 소스 = KIS 종목 마스터 캐시(네트워크 0)."""
-    live_providers = (_ROOT / "stockbot/app/scan/live_providers.py").read_text(
+    """종목명 해소의 단일 소스 = KIS 종목 마스터 캐시(네트워크 0).
+
+    구 KR 스캔의 뉴스 provider 조립(``live_providers``)은 삭제됐다(STR-25 1-D2). 남은 KR 종목명
+    해소 호출부 = 데스크 시장데이터 수집(관심종목 뉴스)이고, 그 빌더는 KIS 마스터 캐시만 읽는다.
+    """
+    collectors = (_ROOT / "stockbot/markets/kr/sources/desk_collectors.py").read_text(
+        encoding="utf-8"
+    )
+    refresh = (_ROOT / "stockbot/analysis/refresh_desk_market_data.py").read_text(
         encoding="utf-8"
     )
 
-    assert "build_kis_master_name_fn" in live_providers
-    assert "ticker_name_fn=build_kis_master_name_fn(settings)" in live_providers
+    assert "def build_kis_master_name_fn" in collectors
+    assert "kis_sector_master" in collectors
+    assert "resolve_name = build_kis_master_name_fn(settings)" in refresh

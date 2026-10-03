@@ -274,7 +274,7 @@ def test_build_regime_bar_source_auto_heals_stuck_none_within_retry_window(tmp_p
 
 
 def test_build_krx_regime_bar_source_gates_on_key(tmp_path):
-    from stockbot.app.scan.live_providers import build_krx_regime_bar_source
+    from stockbot.markets.kr.sources.desk_collectors import build_krx_regime_bar_source
 
     class _S:
         def __init__(self, v): self._v = v
@@ -306,22 +306,6 @@ def test_index_history_cache_path_market_namespaced(tmp_path):
     assert index_history_cache_path("KOSPI").name == "kospi_index_history.json"
     assert index_history_cache_path("KOSDAQ").name == "kosdaq_index_history.json"
     assert index_history_cache_path("KOSPI", tmp_path).parent == tmp_path   # state_dir 격리
-
-
-def test_build_krx_regime_feeds_gates_on_key():
-    from stockbot.app.scan.live_providers import build_krx_regime_feeds
-
-    class _S:
-        def __init__(self, v): self._v = v
-        def get(self, k, default=""): return self._v if k == "KRX_OPENAPI_KEY" else default
-        def get_int(self, k, default): return default
-
-    # 키 부재 → (None, None) = KIS 폴백(회귀0)
-    assert build_krx_regime_feeds(_S("")) == (None, None)
-    # 키 있으면 KOSPI feed 반환(KOSDAQ 도 KRX 지수라 별 소스)
-    kospi, kosdaq = build_krx_regime_feeds(_S("KEY"))
-    assert kospi is not None and hasattr(kospi, "get_regime")
-    assert kosdaq is not None and hasattr(kosdaq, "get_regime")
 
 
 def test_bar_source_never_caches_today_even_if_partial(tmp_path):

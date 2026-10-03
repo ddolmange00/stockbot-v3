@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from stockbot.app.scan.live_providers import build_quote_client
+from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
 from stockbot.shared.utils.env_loader import TraderEnvGuard, load_env
 
 _SECTOR_TR = "FHPUP02140000"

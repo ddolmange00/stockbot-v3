@@ -5,7 +5,8 @@ Moved 2026-10-03 (STR-25 S2) from ``stockbot.app.scan.live_providers``: the desk
 (``scripts/ops/data_jobs/desk_sections.py`` → ``analysis.refresh_desk_market_data``) reached the
 scan orchestration graph through them. The bodies are unchanged; their imports are taken when a
 builder is called (the desk job imports this module every run, the collectors run at most daily).
-``live_providers`` re-exports every name for the scan path.
+``live_providers`` (the legacy KR scan's provider assembly) was deleted afterwards (STR-25 1-D2);
+this module is the only owner of these builders.
 """
 from __future__ import annotations
 

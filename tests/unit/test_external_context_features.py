@@ -330,13 +330,20 @@ def test_a_broken_supply_cache_is_reported_not_silently_empty(tmp_path):
 
 
 def test_the_supply_cache_contract_is_pinned_to_the_live_producer(tmp_path, monkeypatch):
-    """계약 락: 이 판독기의 경로·접두·버전·TR·축·창이 스캔 생산자와 어긋나면 red."""
-    from stockbot.app.scan.live_providers import build_supply_flow_provider
+    """계약 락: 이 판독기의 경로·접두·버전·TR·축·창이 스캔 생산자와 어긋나면 red.
+
+    생산자 조립(``live_providers.build_supply_flow_provider`` = ``KisSupplyFlowProvider(
+    krx_supply_short_cache_dir(state) / "supply", client)``)은 구 KR 스캔과 함께 삭제됐다(STR-25
+    1-D2). 같은 조립을 여기서 재현해 남은 캐시 파일의 계약(접두·버전·TR·축·창·왕복)을 잠근다.
+    """
     from stockbot.markets.kr.sources import kis_supply_short_providers as producer
     from stockbot.markets.kr.sources import krx_supply_short_providers as base
+    from stockbot.shared.paths import krx_supply_short_cache_dir
 
     state = tmp_path / "state"
-    provider = build_supply_flow_provider({"DATA_STATE_DIR": str(state)}, client=object())
+    provider = producer.KisSupplyFlowProvider(
+        krx_supply_short_cache_dir(state) / "supply", object()
+    )
 
     assert Path(provider.cache_dir) == subject.supply_flow_cache_dir(state)
     assert provider._cache_prefix == subject.SUPPLY_FLOW_CACHE_PREFIX

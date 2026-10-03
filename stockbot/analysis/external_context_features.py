@@ -331,8 +331,9 @@ def build_evidence_index(sections: Mapping[str, Any]) -> ExternalEvidenceIndex:
 # 닫는다(새 수집·새 영속 0 — 이미 있는 원본을 읽는다).
 #
 # 생산자 경로(1차 출처 · 이 층은 판독만 한다):
-#   stockbot/app/scan/live_providers.py:111  build_supply_flow_provider
+#   구 KR 스캔의 build_supply_flow_provider(app/scan/live_providers.py — STR-25 1-D2 삭제)
 #     → KisSupplyFlowProvider(krx_supply_short_cache_dir(state)/"supply", client)
+#   Rust 컷오버(2026-09-28) 이후 이 캐시를 새로 쓰는 생산자는 없다 — 남은 파일만 읽는다.
 #   stockbot/markets/kr/sources/kis_supply_short_providers.py:302  _cache_prefix = "KR_supply_flow_kis"
 #   stockbot/markets/kr/sources/krx_supply_short_providers.py:89·122·140  _date_file/_store_symbol
 #     → "<prefix>_<YYYYMMDD>.json" = {"version": 1, "bars": {심볼: [InvestorFlowDay, ...]}}

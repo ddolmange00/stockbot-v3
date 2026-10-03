@@ -105,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # 라이브 배선은 승인 실행 지점에서만 import 한다(무env 실행이 여기까지 오지 않음).
-    from stockbot.app.scan.live_providers import build_quote_client
+    from stockbot.markets.kr.sources.kis_quote_feed import build_quote_client
     from stockbot.markets.kr.sources.kis_sector_master import load_or_build_taxonomy
     from stockbot.markets.kr.sources.kis_supply_short_providers import fetch_kis_investor_flow
     from stockbot.shared.paths import (

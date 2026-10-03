@@ -38,6 +38,7 @@ _RETIRED_PATHS = (
     "stockbot/app/us_shadow_approval.py",
     "stockbot/app/scan/scan_runner.py",
     "stockbot/app/scan/scan_orchestration.py",
+    "stockbot/app/scan/live_providers.py",
     "stockbot/execution/brokers/kis_order_client.py",
     "stockbot/execution/us_kis_order_client.py",
     "stockbot/execution/order_state_machine.py",

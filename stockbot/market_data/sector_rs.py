@@ -13,9 +13,9 @@ membership carries edge. No magic absolute thresholds: leadership is a relative 
 the day's cross-section (self-normalizing), with every cut in :class:`SectorRsParams`.
 
 Pure: no I/O. Data sourcing lives in ``krx_sector.py`` — 분류축 = KIS 종목 마스터(로그인·pykrx 0),
-수치축(세션 등락률·시총) = per-date 전시장 OHLCV 캐시다(DK-18 S9-a 복원 · 추가 API 콜 0). 라이브
-호출부는 ``live_providers.build_sector_rs_provider``(스캔 enrich·섹터 스냅샷)와
-``build_sector_rs_lookup_for_session``(observe/order boot 의 exit_forecast sector_bias)이며, US 축
+수치축(세션 등락률·시총) = per-date 전시장 OHLCV 캐시다(DK-18 S9-a 복원 · 추가 API 콜 0). 구 KR
+스캔의 라이브 호출부(``live_providers.build_sector_rs_provider``)는 삭제됐고(STR-25 1-D2) 그 조립
+규칙은 Rust ``stock-data/src/relative_strength.rs`` + ``sector_rs.rs`` 가 소유한다. US 축
 (``us_sector_provider`` + ``us_scan``)도 같은 계산기를 재사용한다. 테스트와 백테는 계속 이 함수를
 직접 부른다. 이 모듈은 grouping / cap-weighting / ranking 수학만 소유한다. Honest:
 non-finite inputs are skipped, sectors below ``min_members`` are excluded, and when there are

@@ -18,7 +18,7 @@
 
 ## 3. `scan/`
 
-`scan_orchestrator.py`(`run_scan()` 펀넬 — 측정 리플레이가 사용) · `live_providers.py`·`provider_bundle.py`(provider 조립) · `scan_profile_resolver.py` · `candidate_writer.py`(candidate.v1).
+`scan_orchestrator.py`(`run_scan()` 펀넬 — 측정 리플레이가 사용) · `provider_bundle.py`(provider 조립) · `scan_profile_resolver.py` · `candidate_writer.py`(candidate.v1). 구 KR 라이브 스캔의 provider 조립 `live_providers.py` 는 삭제됐다(STR-25 1-D2) — 데스크 수집 빌더는 `markets/kr/sources/desk_collectors.py`, 시세 클라이언트는 `kis_quote_feed.build_quote_client`.
 
 ## 4. 계약
 
