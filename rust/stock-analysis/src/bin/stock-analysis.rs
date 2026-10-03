@@ -468,8 +468,19 @@ fn edge_market(args: &Args) -> Result<(), (u8, String)> {
     ));
     let exclude: std::collections::HashSet<&str> = [lake_benchmark(market)].into_iter().collect();
     let params = stock_data::edge::events::EdgeParams::default();
+    // DAT-13: the back-adjusted view as of now (stock_analysis::price_basis).
+    let market_id = stock_domain::market::MarketId::from_code(market)
+        .map_err(|e| (1, format!("market: {e}")))?;
+    let basis = edge::MarketBasis::load(&canonical, market_id, &bars, now_ns())
+        .map_err(|e| (2, format!("price basis: {e}")))?;
+    log(&format!(
+        "  price basis: ledger rows={} tickers={} unmapped ids={}",
+        basis.ledger.row_count(),
+        basis.ledger.tickers().len(),
+        basis.ledger.unmapped.len()
+    ));
     let t = Instant::now();
-    let run = edge::run_market(market, &bars, &exclude, args.threads, Some(&params))
+    let run = edge::run_market_with(market, &bars, &exclude, args.threads, Some(&params), &basis)
         .map_err(|e| (2, e.to_string()))?;
     let events: usize = run.instruments.iter().map(|(_, e)| e.events.len()).sum();
     let mut micros = run.instrument_micros.clone();
@@ -532,9 +543,10 @@ fn edge_market(args: &Args) -> Result<(), (u8, String)> {
         stats_batch.num_rows(),
         t.elapsed().as_secs_f64()
     ));
+    let adjusted = stock_analysis::price_basis::lineage_line(&run.price_basis);
     drop(run);
     drop(bars);
-    let lineage = vec![format!(
+    let mut lineage = vec![format!(
         "edge-input:bars:market={market}/tf=D1:months={}",
         if months == usize::MAX {
             "all".to_string()
@@ -542,6 +554,8 @@ fn edge_market(args: &Args) -> Result<(), (u8, String)> {
             months.to_string()
         }
     )];
+    // Only when a factor moved a bar: a run on an empty ledger keeps its lineage.
+    lineage.extend(adjusted);
     let t = Instant::now();
     let reports = edge::commit_market(&args.lake(), market, events_batch, stats_batch, &lineage)
         .map_err(|e| (3, e.to_string()))?;

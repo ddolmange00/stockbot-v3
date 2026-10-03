@@ -65,3 +65,39 @@ def test_export_failure_preserves_existing_file_and_success_is_loader_shaped(tmp
                              "kr_session_hours", "source_revisions"}
     assert document["kr_session_hours"]["2026-01-02"]["regular_open"] == 600
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_lake_labelled_special_sessions_stay_on_the_standard_grid_only_through_the_stated_date() -> None:
+    # XKRX opens 2025-01-02 at 10:00; the lake's rows of that day carry the standard 09:00 label.
+    start, end = date(2025, 1, 2), date(2025, 1, 3)
+    with pytest.raises(SessionError, match="explicit sourced phase table"):
+        build_calendar_document(start, end)
+    with pytest.raises(SessionError, match="explicit sourced phase table"):
+        build_calendar_document(start, end, kr_standard_grid_through=date(2025, 1, 1))
+    result = build_calendar_document(start, end, kr_standard_grid_through=date(2025, 1, 2))
+    assert result["kr"] == ["2025-01-02", "2025-01-03"]
+    assert result["kr_session_hours"] == {}
+    assert result["source_revisions"]["kr_standard_grid_days"] == ["2025-01-02"]
+    assert result["source_revisions"]["kr_standard_grid_through"] == "2025-01-02"
+    # A stated table still wins over the grid for its day.
+    sourced = build_calendar_document(
+        start,
+        end,
+        kr_phase_hours={"2025-01-02": phases()},
+        phase_revision="fixture-phases-v1",
+        kr_standard_grid_through=date(2025, 1, 2),
+    )
+    assert sourced["kr_session_hours"] == {"2025-01-02": phases()}
+    assert sourced["source_revisions"]["kr_standard_grid_days"] == []
+
+
+def test_standard_grid_through_is_a_cli_statement(tmp_path: Path) -> None:
+    out = tmp_path / "calendar.json"
+    argv = ["--start", "2024-12-30", "--end", "2025-01-03", "--output", str(out)]
+    with pytest.raises(SystemExit):
+        main(argv)
+    assert not out.exists()
+    assert main([*argv, "--kr-standard-grid-through", "2025-01-03"]) == 0
+    document = json.loads(out.read_text(encoding="utf-8"))
+    assert document["kr"] == ["2024-12-30", "2025-01-02", "2025-01-03"]
+    assert document["source_revisions"]["kr_standard_grid_days"] == ["2025-01-02"]

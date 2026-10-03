@@ -2,16 +2,22 @@
 //! **display and research only**: no trading path reads these datasets, and a weight in one
 //! goes through the MEA-15 promotion route.
 //!
-//! * [`instrument_edge`] — one instrument: its bars cut into continuous segments
-//!   (`stock_data::edge::segments`), the events of each segment labelled
-//!   (`stock_data::edge::events`), each with its market-local session date. The chart route
-//!   computes an instrument's own statistics with it on request.
+//! * [`instrument_edge_view`] — one instrument: the back-adjusted view of its bars as of the
+//!   run (`crate::price_basis`, DAT-13) cut into continuous segments where the view still cuts
+//!   (an unexplained price break or a calendar gap, `AdjustedSeries::segments` — a split a
+//!   knowable factor explains is one segment), the events of each segment labelled
+//!   (`stock_data::edge::events`) on the adjusted bars, each with its market-local session date.
+//!   [`instrument_edge`] is the same over a series no action touches (no ledger): the stored
+//!   bars and exactly the MEA-16 cuts (`stock_data::edge::segments`) — what the chart route
+//!   computes an instrument's own statistics with on request.
 //! * [`summarize_groups`] — the frequency summary (`stock_data::edge::stats`) of every event
 //!   group (kind · side · condition) over one or many instruments; across instruments the
 //!   session date is the cross-sectional cluster.
-//! * [`run_market`] / [`commit_market`] — every instrument of a market at once (worker threads
-//!   over the instruments, deterministic output order), committed to `edge_events.v1` (one row
-//!   per event) and `edge_stats.v1` (one row per group, `scope = MARKET`).
+//! * [`run_market_with`] / [`commit_market`] — every instrument of a market at once (worker
+//!   threads over the instruments, deterministic output order) on the market's price basis
+//!   ([`MarketBasis`]: the corporate-action ledger, the migration lineage, the sessions and the
+//!   run's instant), committed to `edge_events.v1` (one row per event) and `edge_stats.v1` (one
+//!   row per group, `scope = MARKET`). [`run_market`] = the same with no ledger.
 //! * [`MarketEdgeCache`] — the stats partition decoded once per committed generation for the
 //!   chart route.
 
@@ -24,17 +30,19 @@ use arrow::array::{
     BooleanArray, Date32Array, Float64Array, Int32Array, Int64Array, ListArray, RecordBatch,
     StringArray,
 };
+use stock_data::adjust::{AdjustedSeries, AsOf};
 use stock_data::bar::Bar;
 use stock_data::edge::events::{
     CensorReason, EDGE_EVENT_RULE, EdgeCondition, EdgeEvent, EdgeKind, EdgeParams,
     overlap_clusters, segment_events,
 };
-use stock_data::edge::segments::{DEFAULT_GAP_DAYS, SEGMENT_RULE, series_segments};
+use stock_data::edge::segments::{DEFAULT_GAP_DAYS, SEGMENT_RULE};
 use stock_data::edge::stats::{
     EDGE_STATS_RULE, EdgeSummary, Estimate, Observation, Quartiles, SampleStatus, YearEstimate,
     recent_cutoff, summarize,
 };
 use stock_data::structure::fvg::Bias;
+use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_lake::analysis_schema::{
     EDGE_EVENTS_DATASET, EDGE_EVENTS_V1, EDGE_STATS_DATASET, EDGE_STATS_V1, edge_events_schema_v1,
@@ -46,6 +54,7 @@ use crate::bars::{BarsLoad, RawBar};
 use crate::compute::{CommitReport, commit_one, rescale};
 use crate::error::{Result, invalid};
 use crate::ingest::read_committed;
+use crate::price_basis::{self, BasisLineage, Ledger};
 use crate::table::{
     Cell, Table, column, f64_list, opt_bool, opt_date, opt_f64, opt_i32, opt_str, str_list,
 };
@@ -89,14 +98,39 @@ fn kernel(error: stock_data::error::KernelError) -> crate::error::AnalysisError 
 }
 
 /// The events of one instrument's completed daily bars (oldest first, one scale) with their
-/// session dates `days` (`Date32`, one per bar). `kr` selects the KRX price-limit break rule
-/// (`stock_data::edge::segments`).
+/// session dates `days` (`Date32`, one per bar), no corporate action known: the view of a
+/// series no action touches is the stored series, cut at the MEA-16 price breaks (`kr` = the
+/// KRX limit rule) and calendar gaps (`stock_data::edge::segments`).
 pub fn instrument_edge(
     bars: &[Bar],
     days: &[i32],
     kr: bool,
     params: Option<&EdgeParams>,
 ) -> Result<InstrumentEdge> {
+    let market = if kr { MarketId::Kr } else { MarketId::Us };
+    let view = price_basis::view(
+        "",
+        market,
+        bars,
+        days,
+        None,
+        &Ledger::default(),
+        &[],
+        &AsOf::LEDGER,
+    )
+    .map_err(kernel)?;
+    instrument_edge_view(&view, days, params)
+}
+
+/// The events of one instrument's back-adjusted view (`crate::price_basis::view`) with its
+/// bars' session dates `days`: the view's bars, cut where the view still cuts
+/// (`AdjustedSeries::segments` at [`DEFAULT_GAP_DAYS`]).
+pub fn instrument_edge_view(
+    view: &AdjustedSeries,
+    days: &[i32],
+    params: Option<&EdgeParams>,
+) -> Result<InstrumentEdge> {
+    let bars = view.kernel_bars();
     if bars.len() != days.len() {
         return Err(invalid(format!(
             "edge: {} bars but {} dates",
@@ -104,7 +138,8 @@ pub fn instrument_edge(
             days.len()
         )));
     }
-    let segments = series_segments(bars, kr, DEFAULT_GAP_DAYS);
+    let bars = bars.as_slice();
+    let segments = view.segments(DEFAULT_GAP_DAYS);
     let mut out = InstrumentEdge {
         sessions: days.to_vec(),
         segments: u32::try_from(segments.len()).unwrap_or(u32::MAX),
@@ -245,14 +280,87 @@ pub struct MarketRun {
     pub as_of_day: Option<i32>,
     /// Wall time of each instrument's computation in microseconds, by id (diagnostics).
     pub instrument_micros: Vec<u64>,
+    /// Instrument → the factor revision of its view, for every view that applied a factor
+    /// (`crate::price_basis::lineage_line`); empty on an empty ledger.
+    pub price_basis: BTreeMap<String, String>,
 }
 
+/// The price basis of one market's run (`crate::price_basis`, module doc "Inputs").
+#[derive(Clone, Debug)]
+pub struct MarketBasis {
+    /// The market.
+    pub market: MarketId,
+    /// Layer-1 rows keyed by the lanes' tickers.
+    pub ledger: Ledger,
+    /// The `D1` partitions' migration lineage (read only when the ledger has rows).
+    pub lineage: BasisLineage,
+    /// The market's session dates (only when the ledger has rows).
+    pub sessions: Vec<i32>,
+    /// The run's instant.
+    pub as_of: AsOf,
+}
+
+impl MarketBasis {
+    /// No ledger: every lane is its stored series.
+    pub fn none(market: MarketId) -> MarketBasis {
+        MarketBasis {
+            market,
+            ledger: Ledger::default(),
+            lineage: BasisLineage::default(),
+            sessions: Vec::new(),
+            as_of: AsOf::LEDGER,
+        }
+    }
+
+    /// The basis of `market`'s run over `bars` at `now_ns`, from the canonical lake `root`: the
+    /// ledger ([`price_basis::load_ledger`]); when it has rows, the lineage of the months `bars`
+    /// read and the sessions the board holds ([`price_basis::observed_sessions`]).
+    pub fn load(
+        root: &Path,
+        market: MarketId,
+        bars: &BarsLoad,
+        now_ns: i64,
+    ) -> Result<MarketBasis> {
+        let ledger = price_basis::load_ledger(root, market)?;
+        let mut basis = MarketBasis {
+            market,
+            ledger,
+            lineage: BasisLineage::default(),
+            sessions: Vec::new(),
+            as_of: price_basis::as_of(market, now_ns),
+        };
+        if !basis.ledger.is_empty() {
+            let partitions: Vec<String> = bars
+                .months
+                .iter()
+                .map(|month| format!("market={}/tf=D1/{month}", market.code()))
+                .collect();
+            basis.lineage = BasisLineage::read(root, &partitions)?;
+            let dates: Vec<Vec<i32>> = bars
+                .series
+                .values()
+                .map(|lane| {
+                    lane.iter()
+                        .map(|b| price_basis::bar_date(market, b.ts_ns))
+                        .collect()
+                })
+                .collect();
+            basis.sessions = price_basis::observed_sessions(dates.iter().map(Vec::as_slice));
+        }
+        Ok(basis)
+    }
+}
+
+/// One instrument's edge on the market's basis, and its view's factor revision when the view
+/// applied a factor.
 fn one_instrument(
-    market: &str,
+    id: &str,
     tz: chrono_tz::Tz,
     raw: &[RawBar],
+    sources: &[String],
+    basis: &MarketBasis,
     params: Option<&EdgeParams>,
-) -> std::result::Result<InstrumentEdge, String> {
+) -> std::result::Result<(InstrumentEdge, Option<String>), String> {
     let raw = rescale(raw);
     let mut bars = Vec::with_capacity(raw.len());
     let mut days = Vec::with_capacity(raw.len());
@@ -273,17 +381,66 @@ fn one_instrument(
         bars.push(bar);
         days.push(day);
     }
-    instrument_edge(&bars, &days, market == "KR", params).map_err(|e| e.to_string())
+    // A bar's basis matters only to a lane the ledger has rows for.
+    let with_rows = bars
+        .last()
+        .is_some_and(|last| basis.ledger.for_ticker(id, last.ts_ns()).is_some());
+    let bar_basis = with_rows.then(|| {
+        let names: Vec<&str> = raw
+            .iter()
+            .map(|b| {
+                sources
+                    .get(usize::from(b.source))
+                    .map_or("", String::as_str)
+            })
+            .collect();
+        basis.lineage.basis(&days, &names)
+    });
+    let view = price_basis::view(
+        id,
+        basis.market,
+        &bars,
+        &days,
+        bar_basis.as_deref(),
+        &basis.ledger,
+        &basis.sessions,
+        &basis.as_of,
+    )
+    .map_err(|e| e.to_string())?;
+    let revision = (!view.applied.is_empty()).then(|| view.factor_revision.clone());
+    let edge = instrument_edge_view(&view, &days, params).map_err(|e| e.to_string())?;
+    Ok((edge, revision))
 }
 
-/// Every instrument of `bars` except `exclude` (index series), on `threads` worker threads.
-/// The output order is the instrument id order whatever the scheduling.
+/// [`run_market_with`] with no ledger: every lane is its stored series.
 pub fn run_market(
     market: &str,
     bars: &BarsLoad,
     exclude: &HashSet<&str>,
     threads: usize,
     params: Option<&EdgeParams>,
+) -> Result<MarketRun> {
+    let id = MarketId::from_code(market).map_err(|e| invalid(e.to_string()))?;
+    run_market_with(
+        market,
+        bars,
+        exclude,
+        threads,
+        params,
+        &MarketBasis::none(id),
+    )
+}
+
+/// Every instrument of `bars` except `exclude` (index series) on the market's price basis, on
+/// `threads` worker threads. The output order is the instrument id order whatever the
+/// scheduling.
+pub fn run_market_with(
+    market: &str,
+    bars: &BarsLoad,
+    exclude: &HashSet<&str>,
+    threads: usize,
+    params: Option<&EdgeParams>,
+    basis: &MarketBasis,
 ) -> Result<MarketRun> {
     let tz = crate::time::market_tz(market)?;
     let mut ids: Vec<&String> = bars
@@ -293,7 +450,11 @@ pub fn run_market(
         .collect();
     ids.sort_unstable();
     let next = AtomicUsize::new(0);
-    type Done = (usize, std::result::Result<InstrumentEdge, String>, u64);
+    type Done = (
+        usize,
+        std::result::Result<(InstrumentEdge, Option<String>), String>,
+        u64,
+    );
     let results: Mutex<Vec<Done>> = Mutex::new(Vec::with_capacity(ids.len()));
     std::thread::scope(|scope| {
         for _ in 0..threads.max(1) {
@@ -304,7 +465,7 @@ pub fn run_market(
                     let Some(id) = ids.get(i) else { break };
                     let series = &bars.series[*id];
                     let started = std::time::Instant::now();
-                    let edge = one_instrument(market, tz, series, params);
+                    let edge = one_instrument(id, tz, series, &bars.sources, basis, params);
                     let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
                     local.push((i, edge, micros));
                 }
@@ -322,9 +483,12 @@ pub fn run_market(
         let id = ids[i].clone();
         run.instrument_micros.push(micros);
         match result {
-            Ok(edge) => {
+            Ok((edge, revision)) => {
                 if let Some(&last) = edge.sessions.last() {
                     run.as_of_day = Some(run.as_of_day.map_or(last, |d| d.max(last)));
+                }
+                if let Some(revision) = revision {
+                    run.price_basis.insert(id.clone(), revision);
                 }
                 run.instruments.push((id, edge));
             }

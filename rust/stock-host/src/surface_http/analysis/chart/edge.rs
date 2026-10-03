@@ -5,7 +5,11 @@
 //! * `self` — this instrument's own history: the chart's assembled completed daily bars, cut
 //!   into continuous segments and labelled on request (`stock_analysis::edge::instrument_edge`,
 //!   well under a millisecond per instrument at the median), so it is as of the chart's last
-//!   bar.
+//!   bar. It reads the bars' price-basis view (DAT-13, `stock_analysis::price_basis`) with no
+//!   corporate-action ledger — the stored bars and exactly the MEA-16 cuts: the chart's
+//!   `EdgeInput` (built in `chart.rs`) carries no ledger yet, so a split stays a cut here until
+//!   it does (`instrument_edge_view` takes the ledger's view), while the `market` rows below are
+//!   computed on the ledger by `stock-analysis edge`.
 //! * `market` — the same market's cross-section, read from the committed `edge_stats.v1`
 //!   partition (`stock-analysis edge`); its own `as_of`. A partition written under another
 //!   rule version is not shown.

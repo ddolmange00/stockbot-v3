@@ -21,8 +21,8 @@ path = "src/bin/stock-analysis.rs"
 stock-domain = { path = "../stock-domain" }
 stock-data = { path = "../stock-data" }
 stock-lake = { path = "../stock-lake" }
-# DAT-13 `adjust-breaks`: the D1 lake is keyed by provider symbols, the corporate-action ledger by
-# symbol-master ids — the read-only measurement maps one to the other through the master.
+# The symbol master maps a corporate action's canonical id to the raw tickers the D1 lanes carry:
+# DAT-13 `adjust-breaks` (read-only measurement) and `price_basis` (the consumer switch).
 stock-symbol = { path = "../stock-symbol" }
 arrow = { workspace = true }
 serde = { workspace = true }

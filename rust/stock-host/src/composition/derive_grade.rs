@@ -9,16 +9,22 @@
 //! `SCENARIO` document (`candidate_grade`, read by the desk's 발굴 후보 card).
 //! Both ask the same function at their own instant.
 //!
-//! # The series (price breaks)
+//! # The series (price basis)
 //!
-//! The lake's `D1` is exchange price beside migrated adjusted history, with no
-//! adjustment-factor layer yet (DAT-13): a split is a close ratio no session can
-//! produce. The legacy screened **adjusted** history. Every series here is
-//! therefore the instrument's **last continuous segment**
-//! (`stock_data::edge::segments::series_segments`, the MEA-16 cut: KR outside
-//! the ±30 % limit, US below 0.56 / above 1.79, or a calendar gap over 20 days)
-//! — a split never enters a window; an instrument split inside the window has a
-//! shorter history and is judged on what it has (or not at all).
+//! The lake's `D1` is exchange price beside migrated adjusted history; the
+//! legacy screened **adjusted** history. Every series here is the
+//! instrument's lane on its price basis as of the decision instant
+//! (`derive_basis.rs`, DAT-13): the back-adjusted view of the lane with the
+//! corporate-action factors knowable at that instant, and of it the **last
+//! continuous segment** — cut where the view still cuts: a break no knowable
+//! factor explains (the MEA-16 rule: KR outside the ±30 % limit, US below 0.56 /
+//! above 1.79), an action without a factor, a bar of unknown basis, or a
+//! calendar gap over 20 days. A split whose factor is knowable is one series
+//! across its ex-date; one whose factor is not (or not yet) never enters a
+//! window — an instrument split inside the window has a shorter history and is
+//! judged on what it has (or not at all). While the ledger has no row (no
+//! `corporate_actions` dataset) every view is the stored lane bit for bit and
+//! its cuts are the MEA-16 cuts exactly.
 //!
 //! # Per instrument ([`ScreenFacts`])
 //!
@@ -76,9 +82,9 @@
 //! * **KR** (`build_sector_rs_provider`): every member the KIS sector snapshot
 //!   classifies, its return over the window on the market's calendar — a close
 //!   on the as-of session and on the session 21 before it, one continuous
-//!   segment between (MEA-16 cut: the legacy cache dropped a mixed-basis
-//!   series) — weighted by the KRX daily market cap of the as-of session, else
-//!   the value master's.
+//!   segment of its price basis between (the legacy cache dropped a
+//!   mixed-basis series) — weighted by the KRX daily market cap of the as-of
+//!   session, else the value master's.
 //! * **US** (`us_scan` + `build_us_sector_members`): the members passing the
 //!   liquidity panel above, their own 21-bar return, the NASDAQ screener's
 //!   sector and cap.
@@ -86,15 +92,14 @@
 //! Without a knowable membership snapshot, or without any cap snapshot, the
 //! map is not built (`SectorReading::NoMap`, undecided). Recomputed with the
 //! other maps when the as-of session, the member count, any member lane's
-//! generation or the knowable reference rows change, at most once per instant
-//! and market.
+//! generation, the knowable reference rows or the price basis change, at most
+//! once per instant and market.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use chrono::{DateTime, Duration, NaiveDate};
 use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::MarketCalendar;
-use stock_data::edge::segments::{DEFAULT_GAP_DAYS, series_segments};
 use stock_data::factor::{
     DatedCloses, DynamicMomentumParams, ResidualMomentumParams, SymbolCloses,
     compute_dynamic_momentum_map, compute_residual_momentum_map, date_align,
@@ -117,6 +122,7 @@ use stock_strategy::candidate_grade::{
 };
 
 use super::bars::BarStore;
+use super::derive_basis::{BasisSeries, PriceBasisBook};
 use super::derive_reference::{ReferenceBook, ReferenceSource};
 
 /// `history_lookback_days` of the legacy daily history (`live_providers.py`).
@@ -204,14 +210,6 @@ fn knowable(bars: &BarStore, instrument: &str, now_ns: i64) -> Vec<Bar> {
         .filter(|bar| bar.provenance.available_at_ns <= now_ns)
         .map(|bar| *bar.bar)
         .collect()
-}
-
-/// The last continuous segment of `lane` (module doc).
-fn last_segment(lane: &[Bar], market: MarketId) -> &[Bar] {
-    match series_segments(lane, is_kr(market), DEFAULT_GAP_DAYS).last() {
-        Some(seg) => &lane[seg.start..seg.end],
-        None => lane,
-    }
 }
 
 /// The bars of `series` within `days` calendar days of its last bar.
@@ -367,6 +365,8 @@ struct CrossKey {
     benchmark: u64,
     /// [`ReferenceBook::stamp`] of the market.
     reference: u64,
+    /// [`PriceBasisBook::stamp`] of the market at the instant.
+    basis: u64,
 }
 
 /// The sector cross-section of one market and session.
@@ -401,6 +401,8 @@ struct ScreenKey {
     as_of: i64,
     generation: u64,
     cross: Option<CrossKey>,
+    /// [`PriceBasisBook::stamp`] of the market at the instant.
+    basis: u64,
 }
 
 /// The runner's screens and cross-sections (module doc). A cache: every
@@ -416,6 +418,9 @@ pub struct GradeBook {
     /// Sector membership and market caps (`derive_reference.rs`); empty =
     /// none knowable.
     references: ReferenceBook,
+    /// The corporate-action price basis (`derive_basis.rs`); empty = no
+    /// ledger, every lane its stored series.
+    basis: PriceBasisBook,
 }
 
 /// A member's recent knowable bars, oldest first: every one within
@@ -464,28 +469,28 @@ fn sessions_before(
     None
 }
 
-/// The 21-session return of `recent` (the member's recent bars, the last on
-/// the as-of session), %, or why there is none (module doc, "The sector
-/// cross-section").
+/// The 21-session return of `recent` (the member's recent bars on their price
+/// basis, the last on the as-of session), %, or why there is none (module doc,
+/// "The sector cross-section").
 fn window_return(
-    recent: &[Bar],
+    recent: &BasisSeries,
     market: MarketId,
     base: Option<NaiveDate>,
 ) -> Result<f64, &'static str> {
+    let bars = &recent.bars;
     let start = if is_kr(market) {
         let base = base.ok_or("창 시작 세션을 달력이 모름")?;
-        recent
-            .iter()
+        bars.iter()
             .position(|bar| day_of(bar.ts_ns()) == base)
             .ok_or("창 시작 세션 종가 없음")?
     } else {
-        if recent.len() < SECTOR_RS_HORIZON + 1 {
+        if bars.len() < SECTOR_RS_HORIZON + 1 {
             return Err("완료 일봉 22개 미만");
         }
-        recent.len() - SECTOR_RS_HORIZON - 1
+        bars.len() - SECTOR_RS_HORIZON - 1
     };
-    let window = &recent[start..];
-    if series_segments(window, is_kr(market), DEFAULT_GAP_DAYS).len() != 1 {
+    let window = &bars[start..];
+    if !recent.continuous_from(start) {
         return Err(WHY_CUT);
     }
     let (first, last) = (
@@ -524,6 +529,18 @@ impl GradeBook {
         &mut self.references
     }
 
+    /// A book that reads its lanes on `basis` (`derive_basis.rs`).
+    pub fn with_price_basis(mut self, basis: PriceBasisBook) -> GradeBook {
+        self.basis = basis;
+        self
+    }
+
+    /// The price basis this book reads, to be refreshed by the runner's probe
+    /// ([`PriceBasisBook::refresh`]).
+    pub fn price_basis_mut(&mut self) -> &mut PriceBasisBook {
+        &mut self.basis
+    }
+
     /// The screen of `instrument` at `now_ns`; `None` without a knowable
     /// completed daily bar. `universe` lists the market's instruments for the
     /// cross-section — asked only when the section must be measured;
@@ -547,6 +564,7 @@ impl GradeBook {
             as_of,
             generation: bars.generation(instrument, Timeframe::D1),
             cross,
+            basis: self.basis.stamp(market, now_ns),
         };
         if let Some((held, facts)) = self.screens.get(instrument)
             && *held == key
@@ -608,8 +626,10 @@ impl GradeBook {
                 )
             }
         };
-        let segment = last_segment(&lane, market);
-        let history = within_days(segment, ENGINE_HISTORY_DAYS);
+        let series = self
+            .basis
+            .series(market, instrument, &lane, bars.calendar(market), now_ns);
+        let history = within_days(series.last_segment(), ENGINE_HISTORY_DAYS);
         let scan = scan_bar(history);
         let engines = if history.len() >= ENGINE_MIN_BARS {
             let f = ohlcv_of(history);
@@ -700,6 +720,7 @@ impl GradeBook {
                     .wrapping_add(bars.completed_len(b, Timeframe::D1) as u64)
             }),
             reference: self.references.stamp(market, now_ns),
+            basis: self.basis.stamp(market, now_ns),
         };
         // Only the latest two sessions of a market are kept.
         self.memo.insert(slot, (now_ns, key));
@@ -730,14 +751,23 @@ impl GradeBook {
                 .collect();
             let pool = liquid(&recents, market, &self.references, now_ns);
             let pool_size = pool.as_ref().map_or(0, Vec::len);
-            let lanes: BTreeMap<&str, Vec<Bar>> = pool
+            // Each pool member's lane on its price basis (module doc, "The
+            // series").
+            let calendar = bars.calendar(market);
+            let lanes: BTreeMap<&str, BasisSeries> = pool
                 .iter()
                 .flatten()
-                .map(|member| (member.as_str(), knowable(bars, member, now_ns)))
+                .map(|member| {
+                    let lane = knowable(bars, member, now_ns);
+                    (
+                        member.as_str(),
+                        self.basis.series(market, member, &lane, calendar, now_ns),
+                    )
+                })
                 .collect();
             let segments: BTreeMap<&str, &[Bar]> = lanes
                 .iter()
-                .map(|(member, lane)| (*member, last_segment(lane, market)))
+                .map(|(member, series)| (*member, series.last_segment()))
                 .collect();
             let closes: BTreeMap<String, Vec<f64>> = segments
                 .iter()
@@ -758,7 +788,8 @@ impl GradeBook {
                 segments
                     .iter()
                     .filter(|(member, seg)| {
-                        within_days(seg, days).len() < within_days(&lanes[**member], days).len()
+                        within_days(seg, days).len()
+                            < within_days(&lanes[**member].bars, days).len()
                     })
                     .map(|(member, _)| (*member).to_owned())
                     .collect()
@@ -781,8 +812,15 @@ impl GradeBook {
                     Err(WHY_NO_CAP_SNAPSHOT),
                 )
             };
-            let sectors =
-                sector_section(bars, market, key.as_of, &recents, &self.references, now_ns);
+            let sectors = sector_section(
+                bars,
+                market,
+                key.as_of,
+                &recents,
+                &self.references,
+                &self.basis,
+                now_ns,
+            );
             self.cross.insert(
                 slot,
                 Cross {
@@ -847,6 +885,7 @@ fn sector_section(
     as_of: i64,
     recents: &BTreeMap<&str, Vec<Bar>>,
     refs: &ReferenceBook,
+    basis: &PriceBasisBook,
     now_ns: i64,
 ) -> Result<Sectors, &'static str> {
     let membership = refs
@@ -892,7 +931,8 @@ fn sector_section(
             left_out.insert((*member).to_owned(), "유동성 패널 미통과");
             continue;
         }
-        let ret = match window_return(recent, market, base) {
+        let on_basis = basis.series(market, member, recent, bars.calendar(market), now_ns);
+        let ret = match window_return(&on_basis, market, base) {
             Ok(ret) => ret,
             Err(why) => {
                 left_out.insert((*member).to_owned(), why);

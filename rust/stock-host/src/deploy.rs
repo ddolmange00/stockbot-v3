@@ -48,10 +48,14 @@
 //!    market) and each provider's budget and fault row (`[providers.<id>]`):
 //!    none of these has a value in the spec, so none is defaulted.
 //! 3. **Calendar.** The KR table is the operator's calendar file (the
-//!    `exchange_calendars` export: `{"kr","us","kr_early_closes",
-//!    "us_early_closes"}`) over the stated range, which must reach back to the
-//!    Monday of the earliest KR `daily_history_from` — the daily backfill and
-//!    the weekly lane refuse a day the table does not hold. US runs on the
+//!    `exchange_calendars` export, `stockbot_io.jobs.export_calendar`:
+//!    `{"kr","us","kr_early_closes","us_early_closes"}`, optionally
+//!    `"kr_session_hours"` and the exporter's `"source_revisions"`) over the
+//!    stated range, which must reach back to the Monday of the earliest KR
+//!    `daily_history_from` — the daily backfill and the weekly lane refuse a
+//!    day the table does not hold. A KR special session the export kept on
+//!    the standard grid (`kr_standard_grid_days`, the lake's labels) that is
+//!    still to come is warned about. US runs on the
 //!    NYSE rule: the collector's `--calendar` reader takes a boot calendar
 //!    with no US table, so the file's US days and early closes are checked
 //!    against the rule instead, and any disagreement refuses.
@@ -315,9 +319,16 @@ pub struct MarketDecl {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "source", deny_unknown_fields)]
 pub enum UniverseDecl {
-    /// Every raw ticker with a committed `D1` row in the backfill range.
+    /// Every raw ticker with a committed `D1` row in the backfill range — or,
+    /// with `from`, from that day through the range's end: the universe
+    /// keeps its own window when `daily_history_from` reaches further back
+    /// for the history (the S04 grade's 620 / 700 days), so tickers that
+    /// stopped trading before `from` do not join it.
     #[serde(rename = "LAKE_D1")]
-    LakeD1 {},
+    LakeD1 {
+        #[serde(default)]
+        from: Option<NaiveDate>,
+    },
     /// The members of a `stockbot_universe.v1` file.
     #[serde(rename = "FILE")]
     File { path: PathBuf },
@@ -435,6 +446,11 @@ struct CalendarFile {
     us_early_closes: BTreeSet<NaiveDate>,
     #[serde(default)]
     kr_session_hours: BTreeMap<NaiveDate, stock_data::calendar::SessionHours>,
+    /// The exporter's source metadata (`stockbot_io.jobs.export_calendar`):
+    /// not a table, read for what it says about the KR special sessions it
+    /// kept on the standard grid (`kr_standard_grid_days`).
+    #[serde(default)]
+    source_revisions: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -766,6 +782,30 @@ fn calendars(
         )));
     }
     let today = local_date(MarketId::Kr, now_ns);
+    // A special KR session the exporter kept on the standard grid matches the
+    // lake's labels of the days already ingested; a coming one does not — the
+    // daily ingest labels it at the exchange's open, which this table refuses.
+    let grid_days: Vec<NaiveDate> = file
+        .source_revisions
+        .get("kr_standard_grid_days")
+        .and_then(Value::as_array)
+        .map(|days| {
+            days.iter()
+                .filter_map(Value::as_str)
+                .filter_map(|day| day.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let coming: Vec<&NaiveDate> = grid_days.iter().filter(|day| **day >= today).collect();
+    if !coming.is_empty() {
+        warnings.push(format!(
+            "the calendar file keeps KR special session(s) {} on the standard 09:00 grid: the \
+             daily ingest labels those days at the exchange's own open, which this table \
+             refuses — state their sourced phase hours (export_calendar --kr-phase-hours) \
+             before then",
+            listed(coming)
+        ));
+    }
     if decl.end < today {
         return Err(refuse(format!(
             "calendar ends {} — before today ({today}): every session would be CALENDAR_UNKNOWN",
@@ -799,6 +839,8 @@ fn calendars(
 struct LakeScan {
     /// Rows per instrument id.
     rows: BTreeMap<String, usize>,
+    /// The latest day of a row, per instrument id.
+    last: BTreeMap<String, NaiveDate>,
     /// Days with any row.
     days: BTreeSet<NaiveDate>,
     /// Price scales of the rows.
@@ -855,6 +897,8 @@ fn scan_lake(
                 continue;
             }
             *scan.rows.entry(row.instrument_id.clone()).or_default() += 1;
+            let last = scan.last.entry(row.instrument_id.clone()).or_insert(day);
+            *last = (*last).max(day);
             let committed_at = scan
                 .committed
                 .entry(row.instrument_id.clone())
@@ -920,17 +964,28 @@ fn universe(
 ) -> Result<Universe> {
     let symbol = |id: &str| json!({"market": market.code(), "symbol": id, "valid_from_ns": 0, "valid_to_ns": null});
     match decl {
-        UniverseDecl::LakeD1 {} => {
+        UniverseDecl::LakeD1 { from: window } => {
             if market == MarketId::Us {
                 return Err(refuse(
                     "markets.US.universe: LAKE_D1 carries no listing exchange for the US order; \
                      name a stockbot_universe.v1 file",
                 ));
             }
+            let first = match window {
+                Some(day) if *day < from => {
+                    return Err(refuse(format!(
+                        "markets.{market}.universe.from {day} is before daily_history_from \
+                         {from}: the backfill reads no row before it"
+                    )));
+                }
+                Some(day) => *day,
+                None => from,
+            };
             let instruments: Vec<InstrumentOut> = scan
                 .rows
                 .keys()
                 .filter(|id| Some(id.as_str()) != benchmark)
+                .filter(|id| scan.last.get(*id).is_some_and(|last| *last >= first))
                 .map(|id| InstrumentOut {
                     instrument_id: id.clone(),
                     venue_symbol: symbol(id),
@@ -940,7 +995,7 @@ fn universe(
             Ok(Universe {
                 instruments,
                 venues: BTreeMap::new(),
-                source: format!("LAKE_D1 {from}..={to}"),
+                source: format!("LAKE_D1 {first}..={to}"),
             })
         }
         UniverseDecl::File { path } => {

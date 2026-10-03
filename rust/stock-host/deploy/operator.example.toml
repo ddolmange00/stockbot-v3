@@ -45,7 +45,7 @@ preregistered_change_axis = "NONE"
 account_id = "KR-SHADOW-1"
 opening_cash = { raw = 20_000_000, scale = 0 }         # 20,000,000 KRW
 fee_schedule = "KR-CASH-2026-01"
-universe = { source = "LAKE_D1" }
+universe = { source = "LAKE_D1" }                      # optional from = "YYYY-MM-DD": the universe's own window (a ticker with a D1 row from that day) when daily_history_from reaches further back for the history
 daily_history_from = "2025-06-02"                      # ~325 KR sessions before 2026-09-28; with S04 active the D1 store keeps up to 445 KR / 501 US (the grade's 620 / 700-day factor window) — deploy init warns while the history is shorter
 
 [markets.US]

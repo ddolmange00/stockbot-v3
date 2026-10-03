@@ -1,11 +1,13 @@
-"""one-shot 기준지수 일봉 job — 한 시장 기준지수의 최근 N 거래일(이력 채움·매일 갱신 겸용).
+"""one-shot 기준지수 일봉 job — 한 시장 기준지수의 최근 N 거래일(이력 채움·매일 갱신 겸용) 또는 날짜 범위 백필.
 
     .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_benchmarks --market KR|US --to YYYY-MM-DD \\
         --lake-root data/lake/canonical --token-cache-dir data/state [--history-sessions N] \\
-        [--benchmarks FILE] [--dry-run] [gc 인자]
+        [--from YYYY-MM-DD] [--source benchmark|krx_openapi] [--env-file env/trade.env] \\
+        [--api-key-env KRX_OPENAPI_KEY] [--benchmarks FILE] [--dry-run] [gc 인자]
 
 기준지수 = `universe/benchmarks.v1.json`(KR ``KOSPI`` = KIS 업종 0001, US ``SPY`` = KIS 해외 AMS). 시장 방향
-게이트(`BENCHMARK.MA50_MA200`)가 그 `instrument_id` 의 완료 `D1` 봉 200개 이상을 lake `bars`
+게이트(`BENCHMARK.MA50_MA200`)가 그 `instrument_id` 의 완료 `D1` 봉 200개 이상을, S04 등급의 잔차 모멘텀
+(`derive_grade.rs` ``RESIDUAL_MIN_SESSIONS``)이 종목과 날짜를 맞춘 401 거래일을 lake `bars`
 (`market=<M>/tf=D1`)에서 읽는다. 기준지수는 맥락이지 유니버스가 아니다 — 이 job 은 그 목록의 종목만 받는다.
 
 `--to` = 마감된 거래일(그 시장 현지 날짜). 마감 전이면 호출 없이 종료코드 2. `--history-sessions N`(기본 5,
@@ -15,8 +17,26 @@
 ``coverage:D1:<date>:<source>:LISTED:1:<sha16>`` 표지가 같은 커밋에 들어간다. job manifest 는 커밋한
 파티션마다 하나(`ingest_job.v1`).
 
-종료코드: 0 성공·재관측 · 2 provider(자격·HTTP·응답 형식·0행·마감 전) · 3 lake(충돌·CAS·I/O).
-자격 = `KIS_QUOTE_*`(시세 전용)만, 환경변수 이름으로.
+백필(``--from``) — 거래소 달력의 ``--from``..``--to`` 거래일 전부:
+
+* 원천 = ``--source``. ``benchmark``(기본) = 목록의 원천(KIS, 페이지를 거슬러 받는다 — 상한 1,000 거래일),
+  ``krx_openapi`` = KRX Open API 지수 일별시세(KR ``KOSPI`` 만, 거래일마다 한 호출,
+  `providers/krx_benchmark_daily.py`). KIS 업종 일별이 닿지 않는 오래된 이력을 채우는 길이다.
+* 이미 커밋된 기준지수 봉과 겹치는 날: **같은 원천**의 봉이면 다시 받아 위 규칙(같은 값 = 재관측 · 다른 값 =
+  revision + 1)에 맡기고, **다른 원천**의 봉이면 요청하지 않는다(`skipped` 에 남긴다) — 백필은 이력을 채우는
+  일이지 두 원천 중 하나를 고르는 일이 아니다. 그래서 같은 명령을 다시 돌려도 새 세대가 없다(멱등).
+* 범위의 거래일 하나라도 원천이 주지 않으면 아무것도 커밋하지 않고 종료코드 2 — 기준지수 이력의 구멍은 값으로
+  둘 자리가 없다.
+
+세션 표지(모든 모드) — 한 파티션 안에서 한 거래일의 봉은 한 `ts_ns` 를 갖는다. 러너의 일봉 백필은 그날의
+봉을 배포 달력의 정규장 개장 하나로만 읽는다(`lake_daily.rs` ``daily_fact``: 다른 라벨이면 그 달 전체를
+거부). 거래소 달력의 특수 개장일(KR 신년 첫 거래일 10:00 · 수능일 10:00)에 2026-10-03 이전 수집과 이관
+이력은 표준 09:00 라벨로 커밋돼 있으므로, 커밋된 세대에 그날 다른 종목의 봉이 있으면 이 job 의 봉도 **그
+라벨**을 따른다(`skipped` 에 "세션 표지" 로 남긴다). 그날 봉이 한 라벨로 모이지 않은 파티션은 거부한다.
+
+종료코드: 0 성공·재관측 · 2 provider(자격·HTTP·응답 형식·0행·마감 전·범위의 거래일 결손) ·
+3 lake(충돌·CAS·I/O·세션 표지 불일치). 자격 = `KIS_QUOTE_*`(시세 전용) · KRX 원천이면 ``--api-key-env`` 이름
+하나, 환경변수 또는 ``--env-file`` 에서 그 이름만.
 """
 
 from __future__ import annotations
@@ -26,8 +46,10 @@ import os
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import stockcore
@@ -40,15 +62,16 @@ from ..manifest import (
     write_manifest,
 )
 from ..normalize.bars import BarConflictError, coverage_marker, listed_scope
-from ..normalize.sessions import session_close_on_or_before_ns
+from ..normalize.sessions import SessionError, exchange_sessions, session_close_on_or_before_ns
 from ..providers.base import ProviderError
-from ..providers.kis import KisQuoteClient, QuoteCredentials
+from ..providers.kis import FORBIDDEN_QUOTE_VARS, KisQuoteClient, QuoteCredentials
 from ..providers.kis_benchmark_daily import (
     MAX_HISTORY_SESSIONS,
     PROVIDER_VERSION,
     KisBenchmarkDailyProvider,
 )
 from ..universe import DEFAULT_BENCHMARKS, UniverseError, load_benchmarks
+from ._state_job import read_env_file
 from .ingest_bars import (
     DATASET,
     EXIT_LAKE,
@@ -63,12 +86,24 @@ from .ingest_bars import (
 TIMEFRAME = "D1"
 DEFAULT_HISTORY_SESSIONS = 5
 WRITER_ID = "stockbot_io.benchmark_daily"
+#: ``--source`` 값.
+SOURCE_BENCHMARK = "benchmark"
+SOURCE_KRX = "krx_openapi"
+DEFAULT_API_KEY_ENV = "KRX_OPENAPI_KEY"
+#: KIS 시세 전용 자격 이름(값은 읽기만, 출력 없음).
+KIS_QUOTE_NAMES = (
+    "KIS_QUOTE_APP_KEY",
+    "KIS_QUOTE_APP_SECRET",
+    "KIS_QUOTE_ENV",
+    "KIS_QUOTE_BASE_URL",
+)
+_TZ = {"KR": ZoneInfo("Asia/Seoul"), "US": ZoneInfo("America/New_York")}
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m stockbot_io.jobs.ingest_benchmarks",
-        description="시장 기준지수 일봉(최근 N 거래일) → canonical lake bars",
+        description="시장 기준지수 일봉(최근 N 거래일 또는 날짜 범위 백필) → canonical lake bars",
     )
     parser.add_argument("--market", required=True, choices=("KR", "US"))
     parser.add_argument("--to", required=True, help="마감된 거래일 YYYY-MM-DD(그 시장 현지 날짜)")
@@ -82,10 +117,92 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_HISTORY_SESSIONS,
         help=f"--to 이하 최근 거래일 수(기본 {DEFAULT_HISTORY_SESSIONS}, 상한 {MAX_HISTORY_SESSIONS})",
     )
+    parser.add_argument(
+        "--from",
+        dest="backfill_from",
+        default=None,
+        help="백필: 이 날부터 --to 까지 거래소 달력의 거래일 전부(--history-sessions 대신)",
+    )
+    parser.add_argument(
+        "--source",
+        choices=(SOURCE_BENCHMARK, SOURCE_KRX),
+        default=SOURCE_BENCHMARK,
+        help="원천: benchmark = 목록의 원천(KIS) · krx_openapi = KRX 지수 일별시세(KR KOSPI)",
+    )
+    parser.add_argument(
+        "--api-key-env",
+        default=DEFAULT_API_KEY_ENV,
+        help=f"KRX 원천의 키 환경변수 이름(기본 {DEFAULT_API_KEY_ENV})",
+    )
+    parser.add_argument(
+        "--env-file",
+        default=None,
+        help="이 파일에서 원천에 필요한 이름만 읽는다(py-module.cmd 가 넘김)",
+    )
     parser.add_argument("--benchmarks", default=None, help="기준지수 목록(생략 = 커밋된 기본)")
     parser.add_argument("--dry-run", action="store_true")
     add_gc_arguments(parser)
     return parser
+
+
+def _session_date(market: str, ts_ns: int) -> str:
+    """봉 라벨(UTC ns) → 그 시장 현지 날짜."""
+    return datetime.fromtimestamp(ts_ns / 1e9, UTC).astimezone(_TZ[market]).date().isoformat()
+
+
+class _CommittedView:
+    """커밋된 월 파티션 하나가 이 job 에 말하는 것 — 기준지수 봉의 원천과, 거래일마다 다른 종목 봉의 라벨."""
+
+    def __init__(self, market: str, instrument_id: str, rows: Sequence[Mapping[str, Any]]) -> None:
+        #: 날짜 → 기준지수 봉(최신 revision)의 `source_id`.
+        self.held: dict[str, str] = {}
+        #: 날짜 → 기준지수 아닌 봉들의 `ts_ns` 집합.
+        self.labels: dict[str, set[int]] = {}
+        revision: dict[str, int] = {}
+        for row in rows:
+            day = _session_date(market, int(row["ts_ns"]))
+            if row["instrument_id"] == instrument_id:
+                if int(row["revision"]) >= revision.get(day, -1):
+                    revision[day] = int(row["revision"])
+                    self.held[day] = str(row["source_id"])
+            else:
+                self.labels.setdefault(day, set()).add(int(row["ts_ns"]))
+
+
+def _committed_view(
+    lake_root: Path, market: str, partition: str, date_iso: str, instrument_id: str
+) -> _CommittedView:
+    """`partition` 의 커밋된 세대(없으면 빈 것). 격리된 파일이 있으면 라벨·보유를 말할 수 없어 오류."""
+    if stockcore.lake_current_generation(str(lake_root), DATASET, partition) is None:
+        return _CommittedView(market, instrument_id, [])
+    outcome = stockcore.lake_read_bars(str(lake_root), market, TIMEFRAME, date_iso)
+    if outcome["quarantined"]:
+        raise RuntimeError(
+            f"{partition} generation {outcome['generation']} 에 격리된 파일이 있다 — 보유·세션 표지를 "
+            f"읽을 수 없다: {outcome['quarantined']}"
+        )
+    return _CommittedView(market, instrument_id, outcome["rows"])
+
+
+def _session_label(
+    view: _CommittedView, market: str, date_iso: str, ts_ns: int
+) -> tuple[int, str | None]:
+    """그날 이 파티션의 세션 표지(모듈 문서 "세션 표지") — (쓸 라벨, 바꿨으면 그 사유)."""
+    labels = view.labels.get(date_iso)
+    if not labels:
+        return ts_ns, None
+    if len(labels) > 1:
+        raise RuntimeError(
+            f"{market} {date_iso}: 커밋된 세대의 봉 라벨이 {sorted(labels)} 로 갈린다 — 이 거래일의 "
+            "세션 표지를 정할 수 없다"
+        )
+    (label,) = labels
+    if label == ts_ns:
+        return ts_ns, None
+    return label, (
+        f"세션 표지: {date_iso} 는 거래소 달력 개장 {ts_ns} 이지만 커밋된 세대의 그날 봉이 {label} 로 "
+        "라벨돼 있어 그 라벨을 따른다"
+    )
 
 
 def main(
@@ -97,7 +214,7 @@ def main(
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     args = build_parser().parse_args(argv)
-    env = os.environ if environ is None else environ
+    env: dict[str, str] = dict(os.environ if environ is None else environ)
     started = now_ns()
     lake_root = Path(args.lake_root)
     try:
@@ -112,6 +229,13 @@ def main(
     except ValueError as exc:
         print(f"[ingest_benchmarks] --to {args.to}: {exc}", file=sys.stderr)
         return EXIT_PROVIDER
+    krx = args.source == SOURCE_KRX
+    source_id = "krx_openapi" if krx else benchmark.source
+    provider_version = PROVIDER_VERSION
+    if krx:
+        from ..providers.krx_benchmark_daily import PROVIDER_VERSION as KRX_VERSION
+
+        provider_version = KRX_VERSION
     token: dict[str, Any] | None = None
 
     def finish(
@@ -134,8 +258,8 @@ def main(
         )
         manifest = JobManifest(
             job_id=job_id,
-            provider=f"benchmark:{benchmark.source}",
-            version=PROVIDER_VERSION,
+            provider=f"benchmark:{source_id}",
+            version=provider_version,
             market=args.market,
             timeframe=TIMEFRAME,
             date=date_iso,
@@ -171,7 +295,16 @@ def main(
     def fail(code: int, error: str) -> int:
         return finish(exit_code=code, partition=to_partition, date_iso=args.to, error=error)
 
-    if not 1 <= args.history_sessions <= MAX_HISTORY_SESSIONS:
+    if krx and (args.market != "KR" or benchmark.instrument_id != "KOSPI"):
+        return fail(EXIT_PROVIDER, f"--source {SOURCE_KRX} 는 KR KOSPI 만 받는다")
+    if args.env_file:
+        names = [args.api_key_env] if krx else [*KIS_QUOTE_NAMES, *FORBIDDEN_QUOTE_VARS]
+        try:
+            env.update(read_env_file(Path(args.env_file), names))
+        except OSError as exc:
+            return fail(EXIT_PROVIDER, f"--env-file 을 읽지 못했다({type(exc).__name__})")
+    backfill = args.backfill_from is not None
+    if not backfill and not 1 <= args.history_sessions <= MAX_HISTORY_SESSIONS:
         return fail(EXIT_PROVIDER, f"--history-sessions 는 1..{MAX_HISTORY_SESSIONS} 이다")
     try:
         close_ns = session_close_on_or_before_ns(args.market, args.to)
@@ -183,45 +316,163 @@ def main(
             f"{args.to} {args.market} 정규장이 아직 끝나지 않았다 — 확정되지 않은 일봉은 받지 않는다",
         )
 
+    # 커밋된 월 파티션(보유·세션 표지) — 파티션마다 한 번 읽는다.
+    views: dict[str, _CommittedView] = {}
+
+    def view_of(partition: str, date_iso: str) -> _CommittedView:
+        if partition not in views:
+            views[partition] = _committed_view(
+                lake_root, args.market, partition, date_iso, benchmark.instrument_id
+            )
+        return views[partition]
+
+    skipped: list[str] = []
+    try:
+        if backfill:
+            first = date.fromisoformat(args.backfill_from)
+            last = date.fromisoformat(args.to)
+            if first > last:
+                return fail(
+                    EXIT_PROVIDER, f"--from {args.backfill_from} 이 --to {args.to} 보다 늦다"
+                )
+            sessions = [day for day, _close in exchange_sessions(args.market, first, last)]
+        elif krx:
+            last = date.fromisoformat(args.to)
+            window = [
+                day
+                for day, _close in exchange_sessions(
+                    args.market, date(last.year - 5, last.month, 1), last
+                )
+            ]
+            sessions = window[-args.history_sessions :]
+        else:
+            sessions = []
+    except (SessionError, ValueError) as exc:
+        return fail(EXIT_PROVIDER, f"session calendar: {exc}")
+    if backfill and not sessions:
+        return fail(EXIT_PROVIDER, f"{args.backfill_from}..{args.to} 에 거래일이 없다")
+
+    # 백필: 다른 원천이 이미 커밋한 날은 요청하지 않는다(모듈 문서 "백필").
+    targets: list[date] = list(sessions)
+    if backfill:
+        try:
+            targets = []
+            other: list[str] = []
+            for day in sessions:
+                iso = day.isoformat()
+                held = view_of(bars_partition(args.market, TIMEFRAME, iso), iso).held.get(iso)
+                if held is None or held == source_id:
+                    targets.append(day)
+                else:
+                    other.append(f"{iso}({held})")
+        except (ValueError, RuntimeError) as exc:
+            return fail(EXIT_LAKE, f"lake 읽기 거부: {exc}")
+        if other:
+            skipped.append(
+                f"다른 원천이 커밋한 거래일 {len(other)}개는 요청하지 않음: {other[0]}..{other[-1]}"
+            )
+        if not targets:
+            return finish(
+                exit_code=EXIT_OK,
+                partition=to_partition,
+                date_iso=args.to,
+                skipped=[*skipped, "범위의 모든 거래일을 다른 원천이 이미 커밋했다 — 호출 0"],
+            )
+
     owns_client = client is None
     http_client = client if client is not None else httpx.Client()
     try:
-        try:
-            kis = KisQuoteClient(
-                QuoteCredentials.from_env(env),
-                http_client,
-                token_cache_dir=Path(args.token_cache_dir),
-                sleep=sleep,
-            )
-        except ProviderError as exc:
-            return fail(EXIT_PROVIDER, f"ProviderError: {exc}")
-        provider = KisBenchmarkDailyProvider(kis, benchmark, now_ns=now_ns)
-        try:
-            raw = provider.fetch_history(args.to, args.history_sessions)
-            history = provider.normalize_history(raw, args.history_sessions)
-        except (ProviderError, ValueError) as exc:
+        # (날짜, 행, 계보 한 줄), 날짜 순.
+        entries: list[tuple[str, dict[str, Any], str]] = []
+        skipped_zero: list[str] = []
+        if krx:
+            from ..providers.krx_benchmark_daily import KrxBenchmarkDailyProvider
+
+            try:
+                krx_provider = KrxBenchmarkDailyProvider(
+                    env.get(args.api_key_env, ""), http_client, benchmark, now_ns=now_ns
+                )
+                fetched = krx_provider.normalize(krx_provider.fetch_sessions(targets))
+            except (ProviderError, ValueError) as exc:
+                return fail(EXIT_PROVIDER, f"{type(exc).__name__}: {exc}")
+            for row in fetched.rows:
+                iso = _session_date(args.market, int(row["ts_ns"]))
+                entries.append((iso, row, fetched.lineage[iso]))
+        else:
+            try:
+                kis = KisQuoteClient(
+                    QuoteCredentials.from_env(env),
+                    http_client,
+                    token_cache_dir=Path(args.token_cache_dir),
+                    sleep=sleep,
+                )
+            except ProviderError as exc:
+                return fail(EXIT_PROVIDER, f"ProviderError: {exc}")
+            provider = KisBenchmarkDailyProvider(kis, benchmark, now_ns=now_ns)
+            count = args.history_sessions
+            if backfill:
+                count = sum(1 for day in sessions if day >= targets[0])
+                if count > MAX_HISTORY_SESSIONS:
+                    return fail(
+                        EXIT_PROVIDER,
+                        f"{targets[0]}..{args.to} = {count} 거래일 — KIS 한 실행 상한 "
+                        f"{MAX_HISTORY_SESSIONS} 을 넘는다(--to 를 나눠 돌리거나 KR 은 --source {SOURCE_KRX})",
+                    )
+            try:
+                raw = provider.fetch_history(args.to, count)
+                history = provider.normalize_history(raw, count)
+            except (ProviderError, ValueError) as exc:
+                token = {"issued": kis.issued_token, "cache_error": kis.cache_error}
+                return fail(EXIT_PROVIDER, f"{type(exc).__name__}: {exc}")
             token = {"issued": kis.issued_token, "cache_error": kis.cache_error}
-            return fail(EXIT_PROVIDER, f"{type(exc).__name__}: {exc}")
-        token = {"issued": kis.issued_token, "cache_error": kis.cache_error}
-        if not history.rows:
+            wanted = {day.isoformat() for day in targets} if backfill else None
+            for row, date_iso in zip(history.rows, sorted(history.lineage), strict=True):
+                if wanted is None or date_iso in wanted:
+                    entries.append((date_iso, row, history.lineage[date_iso]))
+            skipped_zero = [
+                f"휴장일 채움(전부 0) 건너뜀: {day}" for day in history.skipped_zero_days
+            ]
+        if not entries:
             return fail(EXIT_PROVIDER, f"{benchmark.instrument_id} {args.to} 이하 행 0개")
+        if backfill:
+            received = {iso for iso, _row, _line in entries}
+            missing = [day.isoformat() for day in targets if day.isoformat() not in received]
+            if missing:
+                return fail(
+                    EXIT_PROVIDER,
+                    f"원천 {source_id} 가 범위의 거래일 {len(missing)}개를 주지 않았다"
+                    f"({missing[0]}..{missing[-1]}) — 기준지수 이력에 구멍을 두지 않는다, 커밋 0"
+                    + (f"(KR 은 --source {SOURCE_KRX})" if not krx and args.market == "KR" else ""),
+                )
 
         scope = listed_scope([benchmark.instrument_id])
         id_marker = f"{ID_SCHEME_MARKER_PREFIX}{ID_SCHEME_RAW}"
         by_partition: dict[str, list[dict[str, Any]]] = {}
         dates: dict[str, list[str]] = {}
-        for row, date_iso in zip(history.rows, sorted(history.lineage), strict=True):
-            partition = bars_partition(args.market, TIMEFRAME, date_iso)
-            by_partition.setdefault(partition, []).append(row)
-            dates.setdefault(partition, []).append(date_iso)
-        skipped_zero = [f"휴장일 채움(전부 0) 건너뜀: {day}" for day in history.skipped_zero_days]
+        lines: dict[str, list[str]] = {}
+        relabelled: dict[str, list[str]] = {}
+        try:
+            for date_iso, row, line in entries:
+                partition = bars_partition(args.market, TIMEFRAME, date_iso)
+                label, why = _session_label(
+                    view_of(partition, date_iso), args.market, date_iso, int(row["ts_ns"])
+                )
+                if why is not None:
+                    row = {**row, "ts_ns": label}
+                    relabelled.setdefault(partition, []).append(why)
+                by_partition.setdefault(partition, []).append(row)
+                dates.setdefault(partition, []).append(date_iso)
+                lines.setdefault(partition, []).append(line)
+        except (ValueError, RuntimeError) as exc:
+            return fail(EXIT_LAKE, f"lake 읽기 거부: {exc}")
 
         worst = EXIT_OK
         for partition in sorted(by_partition):
             rows = by_partition[partition]
             days = dates[partition]
-            lineage = sorted({id_marker, *(history.lineage[day] for day in days)})
-            markers = [coverage_marker(TIMEFRAME, day, benchmark.source, scope) for day in days]
+            notes = [*skipped, *relabelled.get(partition, []), *skipped_zero]
+            lineage = sorted({id_marker, *lines[partition]})
+            markers = [coverage_marker(TIMEFRAME, day, source_id, scope) for day in days]
             common: dict[str, Any] = {
                 "partition": partition,
                 "date_iso": days[-1],
@@ -229,7 +480,7 @@ def main(
                 "source_revisions": lineage,
             }
             if args.dry_run:
-                finish(exit_code=EXIT_OK, skipped=skipped_zero, **common)
+                finish(exit_code=EXIT_OK, skipped=notes, **common)
                 continue
             try:
                 current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
@@ -257,7 +508,7 @@ def main(
                     exit_code=EXIT_OK,
                     generation=current,
                     carried=snapshot.carried_pit_rows,
-                    skipped=["재관측: 새 행·새 표지가 없다 — 커밋하지 않는다", *skipped_zero],
+                    skipped=["재관측: 새 행·새 표지가 없다 — 커밋하지 않는다", *notes],
                     **common,
                 )
                 continue
@@ -298,7 +549,7 @@ def main(
                 committed=True,
                 carried=snapshot.carried_pit_rows,
                 revised=snapshot.revised,
-                skipped=skipped_zero,
+                skipped=notes,
                 gc=gc_report,
                 **common,
             )

@@ -3,19 +3,23 @@
 //! [`BarStore`] and the reference rows (`derive_reference.rs`) at a decision
 //! instant — knowable completed daily bars and knowable snapshots only.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone};
+use stock_analysis::price_basis::{self, BasisLineage, Ledger};
+use stock_data::adjust::{Knowable, Ratio, RawAction};
 use stock_data::calendar::{MarketCalendar, TradingDaySet};
 use stock_data::quant::candidate_grade::Grade;
 use stock_data::screen::rs_rating::RsMapMiss;
 use stock_data::screen::trend_template::TrendTemplateGrade;
 use stock_data::sector_rs::{SectorMemberReturn, SectorRsLookup, SectorRsParams};
+use stock_domain::canonical::CorporateActionKind;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_host::composition::BarStore;
+use stock_host::composition::derive_basis::PriceBasisBook;
 use stock_host::composition::derive_grade::{GradeBook, KR_MIN_MARKET_CAP_KRW};
 use stock_host::composition::derive_reference::{
     REFERENCE_ADMISSION_DELAY_NS, ReferenceBook, ReferenceFact, ReferenceSource,
@@ -441,4 +445,169 @@ fn the_pool_floor_and_the_sector_map_wait_for_a_knowable_snapshot() {
         (signal.rank, 4, signal.rs_pct, signal.is_leading, MEMBERS)
     );
     assert_eq!(*pctile, Some((4 - signal.rank) as f64 / 3.0 * 100.0));
+}
+
+// ── the price basis (DAT-13 consumer switch, `derive_basis.rs`) ─────────────
+
+const SPLIT_MEMBER: usize = 7;
+const SPLIT_SESSION: usize = 200;
+
+/// [`store`]'s members, one of which split 2:1 at session [`SPLIT_SESSION`]:
+/// its prints halve and its volume doubles from there on.
+fn split_store() -> (BarStore, Vec<i64>) {
+    let (_, closes) = store();
+    let mut store = BarStore::from_capabilities(&builtin())
+        .with_calendar(calendar())
+        .expect("calendar");
+    let d1 = CapabilityId("OHLCV.D1".into());
+    for index in 1..=MEMBERS {
+        let id = member(index);
+        for (i, end) in closes.iter().enumerate() {
+            let mut close = close_at(index, i as i64);
+            let mut volume = 2_000_000 + 100 * index as i64 + if i == 269 { 3_000_000 } else { 0 };
+            if index == SPLIT_MEMBER && i >= SPLIT_SESSION {
+                close /= 2;
+                volume *= 2;
+            }
+            store
+                .admit(&d1, &fact(&id, *end, close, volume), end + NS)
+                .expect("admitted");
+        }
+    }
+    (store, closes)
+}
+
+/// The split, ex on the session that completed at `ex_close_ns`, as a
+/// `corporate_actions` row of the member's canonical id, public and received
+/// at `known_ns`; the book maps the member's ticker to that id and states every
+/// one of its bars a raw print.
+fn split_basis(bars: &BarStore, ex_close_ns: i64, known_ns: i64) -> PriceBasisBook {
+    let ticker = member(SPLIT_MEMBER);
+    let dates: Vec<i32> = bars
+        .completed(&ticker, stock_domain::arrow_schema::Timeframe::D1)
+        .map(|b| price_basis::bar_date(MarketId::Kr, b.bar.ts_ns()))
+        .collect();
+    let row = RawAction {
+        action_row_id: "dart:split:7:r0".into(),
+        action_id: "dart:split:7".into(),
+        instrument_id: "KR-000000007".into(),
+        kind: CorporateActionKind::Split,
+        ex_date: Some(price_basis::bar_date(MarketId::Kr, ex_close_ns)),
+        record_date: None,
+        ratio: Some(Ratio::new(2, 1).expect("ratio")),
+        cash: None,
+        knowable: Knowable::At(known_ns),
+        ingested_at_ns: known_ns,
+        source_id: "dart_ds005".into(),
+        source_revision: "dart_ds005:fixture".into(),
+        revision: 0,
+        supersedes: None,
+        quality: Quality::Healthy,
+    };
+    let ledger = Ledger::from_parts(
+        vec![row],
+        vec![(ticker.clone(), "KR-000000007".into(), 0, None)],
+    );
+    let sources = HashMap::from([(
+        ticker,
+        dates
+            .iter()
+            .map(|d| (*d, "krx_openapi".to_string()))
+            .collect::<BTreeMap<_, _>>(),
+    )]);
+    PriceBasisBook::from_parts(MarketId::Kr, ledger, BasisLineage::of([]), sources)
+}
+
+/// A split cuts the member's history while no factor is knowable (its RS is
+/// undecided, its engines see only the stretch after the split); with a
+/// knowable factor its lane is one back-adjusted series — rated, the engines
+/// on the whole history — and a decision before the factor was knowable reads
+/// the cut series again (PIT).
+#[test]
+fn a_split_with_a_knowable_factor_is_one_series() {
+    let (bars, closes) = split_store();
+    let ids: Vec<String> = (1..=MEMBERS).map(member).collect();
+    let universe = || ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let now = closes[269] + 2 * NS + REFERENCE_ADMISSION_DELAY_NS;
+    let refs = || references(kst_day(closes[269]), closes[269]);
+    let split = member(SPLIT_MEMBER);
+
+    // No ledger: the MEA-16 cut.
+    let mut plain = GradeBook::default().with_references(refs());
+    let cut = plain
+        .screen(&bars, &split, MarketId::Kr, &universe, None, now)
+        .expect("screen");
+    assert!(
+        matches!(cut.rs, RsReading::Undecided { .. }),
+        "{:?}",
+        cut.rs
+    );
+    assert!(cut.engines.is_none(), "only the stretch after the split");
+
+    // The factor is knowable: one series.
+    let known = closes[150];
+    let mut based = GradeBook::default()
+        .with_references(refs())
+        .with_price_basis(split_basis(&bars, closes[SPLIT_SESSION], known));
+    let joined = based
+        .screen(&bars, &split, MarketId::Kr, &universe, None, now)
+        .expect("screen");
+    assert!(
+        matches!(joined.rs, RsReading::Rated { .. }),
+        "{:?}",
+        joined.rs
+    );
+    assert!(joined.engines.is_some(), "the whole adjusted lane");
+    // The as-of close is the print itself (the view is on the last bar's basis).
+    assert_eq!(joined.close, cut.close);
+    // An unsplit member reads the same either way.
+    let leader_plain = plain
+        .screen(&bars, LEADER, MarketId::Kr, &universe, None, now)
+        .expect("screen");
+    let leader_based = based
+        .screen(&bars, LEADER, MarketId::Kr, &universe, None, now)
+        .expect("screen");
+    assert_eq!(leader_plain.trend_template, leader_based.trend_template);
+    assert_eq!(leader_plain.engines, leader_based.engines);
+
+    // PIT: a book whose row was received after the decision reads the cut.
+    let mut late = GradeBook::default()
+        .with_references(refs())
+        .with_price_basis(split_basis(&bars, closes[SPLIT_SESSION], now + NS));
+    let early = late
+        .screen(&bars, &split, MarketId::Kr, &universe, None, now)
+        .expect("screen");
+    assert_eq!(early, cut);
+}
+
+/// An empty basis book is no book: every screen is the one without it.
+#[test]
+fn an_empty_price_basis_reads_the_stored_lanes() {
+    let (bars, closes) = split_store();
+    let ids: Vec<String> = (1..=MEMBERS).map(member).collect();
+    let universe = || ids.iter().map(String::as_str).collect::<Vec<_>>();
+    let now = closes[269] + 2 * NS + REFERENCE_ADMISSION_DELAY_NS;
+    let refs = || references(kst_day(closes[269]), closes[269]);
+    let empty = PriceBasisBook::from_parts(
+        MarketId::Kr,
+        Ledger::default(),
+        BasisLineage::default(),
+        HashMap::new(),
+    );
+    for index in 1..=MEMBERS {
+        let id = member(index);
+        let plain = GradeBook::default().with_references(refs()).screen(
+            &bars,
+            &id,
+            MarketId::Kr,
+            &universe,
+            None,
+            now,
+        );
+        let based = GradeBook::default()
+            .with_references(refs())
+            .with_price_basis(empty.clone())
+            .screen(&bars, &id, MarketId::Kr, &universe, None, now);
+        assert_eq!(plain, based, "{id}");
+    }
 }

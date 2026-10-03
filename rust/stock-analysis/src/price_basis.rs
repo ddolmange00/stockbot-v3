@@ -1,0 +1,429 @@
+//! The price basis a daily series is read on by the MEA-16 edge statistics
+//! ([`crate::edge`]) and the S04 grade (`stock-host` `composition/derive_grade.rs`)
+//! — the DAT-13 consumer switch (`stock_data::adjust`).
+//!
+//! Before DAT-13 a consumer cut a series wherever its close ratio was one no
+//! session can produce (`stock_data::edge::segments::series_segments`: a split
+//! is a break) and read the stretches between. Now it reads the series'
+//! **back-adjusted view as of its own instant** ([`view`]) and cuts only where
+//! that view still cuts (`AdjustedSeries::segments`): a break a factor knowable
+//! at the instant explains joins its two sides into one continuous series; one
+//! nothing explains (an action without a factor, a basis nobody can tell, a
+//! close ratio no session can produce after adjustment) is still a cut.
+//!
+//! # Inputs
+//!
+//! | input | from |
+//! |---|---|
+//! | layer-1 rows | `corporate_actions.v1` `RAW_EVENT` rows of the market, every committed year partition ([`read_corporate_actions`]), keyed by the symbol master's canonical id |
+//! | ticker ↔ id | the symbol master (`symbol_master.v1`): the venue tickers each id printed under, with their windows — the lake's `D1` lanes are raw tickers (`id-scheme:raw`), so a lane takes the rows of the id whose window covers its last bar ([`Ledger::for_ticker`]) |
+//! | bar basis | per bar, its row's `source_id` against the migration lineage of the `D1` partitions ([`BasisLineage`], `stock_lake::price_basis`) — needed only for a lane with rows |
+//! | sessions | the market's session dates, from the caller's calendar (or the board's own dates, [`observed_sessions`]) |
+//! | the instant | the consumer's, on the `DELIVERY` clock ([`as_of`]): a factor counts once this system had received it, never from its ex-date |
+//!
+//! A lane the ledger has no row for is read on the raw basis: with no action
+//! there is nothing to apply and nothing to undo, so its basis cannot matter.
+//! A lane **with** rows whose bars' basis the caller cannot state is read on an
+//! unknown basis — every bar a cut, never a factor applied twice.
+//!
+//! # The policy
+//!
+//! [`POLICY`] = back-adjusted, **no extra decimals**: the view stays on the
+//! bars' own tick scale. With no knowable factor every multiplier is one, so
+//! the view *is* the stored series bit for bit and its cuts are exactly the
+//! MEA-16 price breaks — a consumer's output does not move while the ledger is
+//! empty. A factor rounds a back-adjusted price half-even to the tick (as a
+//! provider's adjusted series is). Extra decimals would also leave a bar's
+//! `turnover` integer on the stored scale while its prices move to the finer
+//! one (`stock_data::adjust::view` `rebase` keeps the turnover as reported), so
+//! a consumer reading the traded value off the view would read it 10^extra too
+//! small.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
+use stock_data::adjust::{
+    AdjustedSeries, AsOf, BarBasis, PRICE_POLICY_RULE, PriceBasis, PricePolicy, RawAction,
+    ReplayMode, ResolveConfig, SeriesBar, adjust_series, assign_basis,
+};
+use stock_data::bar::Bar;
+use stock_data::error::KernelError;
+use stock_domain::canonical::{CORPORATE_ACTIONS_DATASET, visit_corporate_action_rows};
+use stock_domain::market::MarketId;
+use stock_lake::price_basis::{committed_periods, migration_lineage};
+use stock_lake::reader::{Verify, read_partition};
+use stock_symbol::{CanonicalId, SymbolMaster};
+
+use crate::error::{Result, invalid};
+
+/// The view every consumer reads (module doc, "The policy").
+pub const POLICY: PricePolicy = PricePolicy {
+    basis: PriceBasis::BackAdjusted,
+    extra_scale: 0,
+};
+
+/// The `bars` dataset whose `D1` partitions carry the migration lineage.
+const BARS_DATASET: &str = "bars";
+
+/// The instant a consumer reads at: `now_ns` on the `DELIVERY` clock, with the
+/// market date of `now_ns` in `market`.
+pub fn as_of(market: MarketId, now_ns: i64) -> AsOf {
+    AsOf {
+        at_ns: now_ns,
+        market_date: bar_date(market, now_ns),
+        mode: ReplayMode::Delivery,
+    }
+}
+
+/// The first instant a view of `market` on the `DELIVERY` clock ([`as_of`])
+/// reads `row`: its receipt, and its public instant — exact, or the market's
+/// local midnight after its availability date (`AsOf::knows`).
+pub fn knowable_from(row: &RawAction, market: MarketId) -> i64 {
+    use chrono::TimeZone;
+    let public = match row.knowable {
+        stock_data::adjust::Knowable::At(ns) => ns,
+        stock_data::adjust::Knowable::NextSessionAfter(day) => {
+            let tz = crate::time::market_tz(market.code()).unwrap_or(chrono_tz::UTC);
+            crate::time::date_of(day.saturating_add(1))
+                .and_then(|next| next.and_hms_opt(0, 0, 0))
+                .and_then(|midnight| tz.from_local_datetime(&midnight).earliest())
+                .and_then(|at| at.timestamp_nanos_opt())
+                .unwrap_or(i64::MAX)
+        }
+    };
+    public.max(row.ingested_at_ns)
+}
+
+/// `Date32` of the market-local calendar date of `ts_ns` (a bar label, or an
+/// instant).
+pub fn bar_date(market: MarketId, ts_ns: i64) -> i32 {
+    let tz = crate::time::market_tz(market.code()).unwrap_or(chrono_tz::UTC);
+    crate::time::session_date(tz, ts_ns).map_or(i32::MIN, crate::time::date32)
+}
+
+/// Every `RAW_EVENT` row of `market` in the canonical lake `root`
+/// (`corporate_actions/market=<M>/period=<YYYY>`, each committed partition,
+/// files verified; none committed = none). A layer-2 row is not read (factors
+/// are resolved per view); a partition with a file that did not verify, or a
+/// row that does not convert, is an error — a short ledger would read as "no
+/// action".
+pub fn read_corporate_actions(root: &Path, market: MarketId) -> Result<Vec<RawAction>> {
+    let mut rows = Vec::new();
+    for partition in committed_periods(root, CORPORATE_ACTIONS_DATASET, market.code())? {
+        let outcome = read_partition(root, CORPORATE_ACTIONS_DATASET, &partition, Verify::Sha256)?;
+        if !outcome.quarantined.is_empty() {
+            return Err(invalid(format!(
+                "{CORPORATE_ACTIONS_DATASET}/{partition} generation {} has files that did not \
+                 verify — the ledger would be short",
+                outcome.generation
+            )));
+        }
+        for batch in &outcome.batches {
+            let mut failed: Option<String> = None;
+            visit_corporate_action_rows(batch, |row| {
+                match RawAction::from_row(row) {
+                    Ok(Some(action)) => rows.push(action),
+                    Ok(None) => {}
+                    Err(error) => {
+                        failed.get_or_insert_with(|| format!("{}: {error}", row.action_row_id));
+                    }
+                }
+                Ok(())
+            })
+            .map_err(|error| {
+                invalid(format!("{CORPORATE_ACTIONS_DATASET}/{partition}: {error}"))
+            })?;
+            if let Some(why) = failed {
+                return Err(invalid(format!(
+                    "{CORPORATE_ACTIONS_DATASET}/{partition}: {why}"
+                )));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// One market's layer-1 rows, reachable from the lake's raw tickers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ledger {
+    /// Ticker → the canonical ids it printed as, `(id, valid_from_ns,
+    /// valid_to_ns)`, by `valid_from_ns`.
+    windows: HashMap<String, Vec<(String, i64, Option<i64>)>>,
+    /// Canonical id → its rows.
+    rows: HashMap<String, Vec<RawAction>>,
+    /// Ids with rows no ticker window names: their rows reach no lane.
+    pub unmapped: Vec<String>,
+}
+
+impl Ledger {
+    /// No row: every lane is read raw.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Rows held.
+    pub fn row_count(&self) -> usize {
+        self.rows.values().map(Vec::len).sum()
+    }
+
+    /// A ledger of `rows` and the ticker windows `(ticker, canonical id,
+    /// valid_from_ns, valid_to_ns)` — what [`load_ledger`] reads, or what a
+    /// test states.
+    pub fn from_parts(
+        rows: Vec<RawAction>,
+        windows: Vec<(String, String, i64, Option<i64>)>,
+    ) -> Ledger {
+        let mut ledger = Ledger::default();
+        for row in rows {
+            ledger
+                .rows
+                .entry(row.instrument_id.clone())
+                .or_default()
+                .push(row);
+        }
+        let named: BTreeSet<&str> = windows.iter().map(|(_, id, _, _)| id.as_str()).collect();
+        let mut unmapped: Vec<String> = ledger
+            .rows
+            .keys()
+            .filter(|id| !named.contains(id.as_str()))
+            .cloned()
+            .collect();
+        unmapped.sort();
+        ledger.unmapped = unmapped;
+        for (ticker, id, from, to) in windows {
+            ledger
+                .windows
+                .entry(ticker)
+                .or_default()
+                .push((id, from, to));
+        }
+        for list in ledger.windows.values_mut() {
+            list.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+            list.dedup();
+        }
+        ledger
+    }
+
+    /// The canonical id `ticker` printed as at `last_ns` (a lane's last bar)
+    /// and that id's rows — `None` when the id has none.
+    pub fn for_ticker(&self, ticker: &str, last_ns: i64) -> Option<(&str, &[RawAction])> {
+        let id = self
+            .windows
+            .get(ticker)?
+            .iter()
+            .rev()
+            .find(|(_, from, to)| *from <= last_ns && to.is_none_or(|to| last_ns < to))
+            .map(|(id, _, _)| id.as_str())?;
+        let rows = self.rows.get(id)?;
+        Some((id, rows.as_slice()))
+    }
+
+    /// Every row held.
+    pub fn rows(&self) -> impl Iterator<Item = &RawAction> {
+        self.rows.values().flatten()
+    }
+
+    /// The tickers some row reaches.
+    pub fn tickers(&self) -> BTreeSet<&str> {
+        self.windows
+            .iter()
+            .filter(|(_, ids)| ids.iter().any(|(id, _, _)| self.rows.contains_key(id)))
+            .map(|(ticker, _)| ticker.as_str())
+            .collect()
+    }
+}
+
+/// The ledger of `market` from the canonical lake `root`: its rows
+/// ([`read_corporate_actions`]) and, when there are any, the symbol master's
+/// venue-ticker windows of the ids they name. No row = no master read.
+pub fn load_ledger(root: &Path, market: MarketId) -> Result<Ledger> {
+    let rows = read_corporate_actions(root, market)?;
+    if rows.is_empty() {
+        return Ok(Ledger::default());
+    }
+    let master = stock_symbol::arrow_io::load_committed(root, market)
+        .map_err(|error| invalid(format!("symbol master {}: {error}", market.code())))?;
+    let ids: BTreeSet<&str> = rows.iter().map(|row| row.instrument_id.as_str()).collect();
+    let windows = ticker_windows(&master, &ids);
+    Ok(Ledger::from_parts(rows, windows))
+}
+
+fn ticker_windows(
+    master: &SymbolMaster,
+    ids: &BTreeSet<&str>,
+) -> Vec<(String, String, i64, Option<i64>)> {
+    let mut out = Vec::new();
+    for id in ids {
+        let Ok(canonical) = CanonicalId::parse(*id) else {
+            continue;
+        };
+        for listing in master.listings_of(&canonical) {
+            if listing.venue().is_none() {
+                continue;
+            }
+            out.push((
+                listing.symbol().to_string(),
+                (*id).to_string(),
+                listing.valid_from_ns(),
+                listing.valid_to_ns(),
+            ));
+        }
+    }
+    out
+}
+
+/// What the `D1` partitions' lineage says about migrated history, for the bar
+/// basis of a lane with rows: the union of the partitions' migrated
+/// `source_id`s (`stock_lake::price_basis::MigrationLineage`) — the migrated
+/// sources are the legacy chart series' own ids, never an ingest's — and
+/// "cannot tell" when a migration generation could not be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BasisLineage {
+    migrated: BTreeSet<String>,
+    unreadable: Vec<String>,
+}
+
+impl BasisLineage {
+    /// The lineage of the `bars` partitions named
+    /// (`market=<M>/tf=D1/period=YYYY-MM`).
+    pub fn read(root: &Path, partitions: &[String]) -> Result<BasisLineage> {
+        let mut out = BasisLineage::default();
+        for partition in partitions {
+            let lineage = migration_lineage(root, BARS_DATASET, partition)?;
+            out.migrated.extend(lineage.migrated_sources);
+            out.unreadable.extend(
+                lineage
+                    .unreadable
+                    .into_iter()
+                    .map(|(generation, why)| format!("{partition} gen {generation}: {why}")),
+            );
+        }
+        Ok(out)
+    }
+
+    /// A lineage stating `migrated` sources (a test, a replay).
+    pub fn of(migrated: impl IntoIterator<Item = String>) -> BasisLineage {
+        BasisLineage {
+            migrated: migrated.into_iter().collect(),
+            unreadable: Vec::new(),
+        }
+    }
+
+    /// `Some(true)` migrated, `Some(false)` a raw print, `None` cannot tell.
+    pub fn is_migrated(&self, source: &str) -> Option<bool> {
+        if self.migrated.contains(source) {
+            Some(true)
+        } else if self.unreadable.is_empty() {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Every bar's basis from its row's `source_id`
+    /// (`stock_data::adjust::assign_basis`); a bar of no known source (`""`)
+    /// is unknown.
+    pub fn basis(&self, dates: &[i32], sources: &[&str]) -> Vec<BarBasis> {
+        assign_basis(dates, sources, &|source| {
+            if source.is_empty() {
+                None
+            } else {
+                self.is_migrated(source)
+            }
+        })
+    }
+}
+
+/// The view of one lane ([`POLICY`], module doc): `ticker`'s completed daily
+/// `bars` (oldest first, one scale) with their session dates `dates`, read as
+/// of `as_of`. `basis` = each bar's basis when the caller knows it (read only
+/// when the ledger has rows for the lane); `sessions` = the market's session
+/// dates from the bars' first through past their last (read only then too).
+#[allow(clippy::too_many_arguments)]
+pub fn view(
+    ticker: &str,
+    market: MarketId,
+    bars: &[Bar],
+    dates: &[i32],
+    basis: Option<&[BarBasis]>,
+    ledger: &Ledger,
+    sessions: &[i32],
+    as_of: &AsOf,
+) -> std::result::Result<AdjustedSeries, KernelError> {
+    if bars.len() != dates.len() || basis.is_some_and(|b| b.len() != bars.len()) {
+        return Err(KernelError::InvalidParameter {
+            name: "bars",
+            reason: format!(
+                "{ticker}: {} bars, {} dates, {:?} bases",
+                bars.len(),
+                dates.len(),
+                basis.map(<[BarBasis]>::len)
+            ),
+        });
+    }
+    let found = bars
+        .last()
+        .and_then(|last| ledger.for_ticker(ticker, last.ts_ns()));
+    let (instrument, rows): (&str, &[RawAction]) = found.unwrap_or((ticker, &[]));
+    let series: Vec<SeriesBar> = bars
+        .iter()
+        .zip(dates)
+        .enumerate()
+        .map(|(i, (bar, date))| SeriesBar {
+            date: *date,
+            bar: *bar,
+            basis: if rows.is_empty() {
+                BarBasis::Raw
+            } else {
+                basis.map_or(BarBasis::Unknown, |b| b[i])
+            },
+        })
+        .collect();
+    adjust_series(
+        instrument,
+        market,
+        &series,
+        rows,
+        as_of,
+        sessions,
+        &POLICY,
+        &ResolveConfig::default(),
+    )
+}
+
+/// The session dates the lanes `days` hold (every lane's bar dates, sorted,
+/// distinct) — the sessions a batch over the whole board knows without a
+/// calendar. A record date after the last of them cannot be placed: the KR
+/// ex-day of such an action has no factor yet and the view cuts there, never a
+/// guessed ex-day.
+pub fn observed_sessions<'a>(days: impl IntoIterator<Item = &'a [i32]>) -> Vec<i32> {
+    let mut all: BTreeSet<i32> = BTreeSet::new();
+    for lane in days {
+        all.extend(lane.iter().copied());
+    }
+    all.into_iter().collect()
+}
+
+/// One line of lineage for a run whose views applied factors: the policy, its
+/// rule and the factor revisions of every view that moved a bar
+/// (instrument → `AdjustedSeries::factor_revision`) — `None` when no view
+/// applied one, so a run on an empty ledger keeps the lineage it always had.
+pub fn lineage_line(revisions: &BTreeMap<String, String>) -> Option<String> {
+    if revisions.is_empty() {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    for (instrument, revision) in revisions {
+        hasher.update(instrument.as_bytes());
+        hasher.update(b"=");
+        hasher.update(revision.as_bytes());
+        hasher.update(b"\n");
+    }
+    Some(format!(
+        "price-basis:{PRICE_POLICY_RULE}:{}:{}:{}",
+        POLICY.basis.code(),
+        revisions.len(),
+        &hex::encode(hasher.finalize())[..16]
+    ))
+}

@@ -181,18 +181,20 @@ pub struct DailyCoverage {
     covered: BTreeMap<NaiveDate, BTreeSet<(String, String)>>,
     /// `(instrument, session)` → `NoTrade` or `Missing`; `NoTrade` wins.
     stated: BTreeMap<(String, NaiveDate), DayStatus>,
-    /// `(instrument, session)` of every row.
-    traded: BTreeSet<(String, NaiveDate)>,
+    /// Instrument → the sessions of its rows (never an empty set). One id per
+    /// instrument, not per row: a backfill's coverage holds every row of its
+    /// range.
+    traded: BTreeMap<String, BTreeSet<NaiveDate>>,
 }
 
 impl DailyCoverage {
     /// The status of `instrument`'s session on `date`, by precedence (module
     /// doc, "Coverage").
     pub fn status(&self, instrument: &str, date: NaiveDate) -> DayStatus {
-        let key = (instrument.to_owned(), date);
-        if self.traded.contains(&key) {
+        if self.has_row(instrument, date) {
             return DayStatus::Traded;
         }
+        let key = (instrument.to_owned(), date);
         if let Some(status) = self.stated.get(&key) {
             return *status;
         }
@@ -221,9 +223,8 @@ impl DailyCoverage {
             (instrument.to_owned(), NaiveDate::MIN)..=(instrument.to_owned(), NaiveDate::MAX);
         let traded = self
             .traded
-            .range(range.clone())
-            .next_back()
-            .map(|(_, date)| *date);
+            .get(instrument)
+            .and_then(|dates| dates.last().copied());
         let stated = self
             .stated
             .range(range)
@@ -233,11 +234,33 @@ impl DailyCoverage {
         traded.max(stated)
     }
 
+    /// Whether `instrument` has a row of `date`.
+    fn has_row(&self, instrument: &str, date: NaiveDate) -> bool {
+        self.traded
+            .get(instrument)
+            .is_some_and(|dates| dates.contains(&date))
+    }
+
+    /// Records a row of `instrument` on `date`.
+    fn traded_on(&mut self, instrument: &str, date: NaiveDate) {
+        match self.traded.get_mut(instrument) {
+            Some(dates) => {
+                dates.insert(date);
+            }
+            None => {
+                self.traded
+                    .insert(instrument.to_owned(), BTreeSet::from([date]));
+            }
+        }
+    }
+
     /// The `(instrument, session)` pairs stated `NO_TRADE` that have no row.
     fn no_trade(&self) -> impl Iterator<Item = (&str, NaiveDate)> {
         self.stated
             .iter()
-            .filter(|(key, status)| **status == DayStatus::NoTrade && !self.traded.contains(*key))
+            .filter(|((instrument, date), status)| {
+                **status == DayStatus::NoTrade && !self.has_row(instrument, *date)
+            })
             .map(|((instrument, date), _)| (instrument.as_str(), *date))
     }
 
@@ -252,7 +275,9 @@ impl DailyCoverage {
                 .and_modify(|held| *held = (*held).min(status))
                 .or_insert(status);
         }
-        self.traded.extend(other.traded);
+        for (instrument, dates) in other.traded {
+            self.traded.entry(instrument).or_default().extend(dates);
+        }
     }
 
     /// Reads a committed daily generation of the calendar's market for
@@ -288,7 +313,7 @@ impl DailyCoverage {
             }
             let date = local_datetime(row.ts_ns, market_tz(market)).date_naive();
             if keep(date) {
-                coverage.traded.insert((row.instrument_id.clone(), date));
+                coverage.traded_on(&row.instrument_id, date);
             }
         }
         for entry in &committed.source_revisions {
@@ -908,10 +933,15 @@ impl LakeDailyBackfill {
     /// weeks the store's `W1` lane takes — when the store keeps one.
     ///
     /// Every row of the range becomes a daily fact first (module doc), so a
-    /// row the calendar cannot place refuses the backfill. A bar the store
-    /// refuses refuses it too (a duplicate or a superseded revision is not a
-    /// refusal), as does a week the lane refuses: the store's warmup is only
-    /// worth what it holds.
+    /// row the calendar cannot place refuses the backfill, and so does a row
+    /// outside its partition's month. A bar the store refuses refuses it too
+    /// (a duplicate or a superseded revision is not a refusal), as does a week
+    /// the lane refuses: the store's warmup is only worth what it holds.
+    ///
+    /// The range is read and admitted a month at a time (`HistoryAdmission`,
+    /// "Memory"): a refusal leaves the months before it in the store — the
+    /// boot that asked for the warmup refuses with it (`runner.rs`), as it
+    /// does when a later market's backfill refuses after an earlier one's.
     pub fn backfill(
         &self,
         bars: &mut BarStore,
@@ -967,9 +997,18 @@ impl LakeDailyBackfill {
             until_ns
         };
         let mut restated = false;
-        // (instrument, occurred) → the highest revision knowable at `read_ns`.
-        let mut days: BTreeMap<(String, i64), NormalizedFact> = BTreeMap::new();
         let mut deferred = 0;
+        let daily_capability = CapabilityId(DAILY.to_string());
+        let weekly_capability = CapabilityId(WEEKLY.to_string());
+        let keeps_weeks = bars.capacity(Timeframe::W1).is_some();
+        let mut admission = HistoryAdmission {
+            daily_capability: &daily_capability,
+            weekly_capability: &weekly_capability,
+            keeps_weeks,
+            lanes: BTreeMap::new(),
+            daily: 0,
+            weekly: 0,
+        };
         let mut month = history.from.with_day(1).ok_or_else(|| {
             SourceError::Contract(format!("{} has no first of the month", history.from))
         })?;
@@ -1007,6 +1046,9 @@ impl LakeDailyBackfill {
             }
             coverage.merge(stated);
             let mut read = 0;
+            // This month's (instrument, occurred) → the highest revision
+            // knowable at `read_ns` ("Memory": a month at a time).
+            let mut days: BTreeMap<(String, i64), NormalizedFact> = BTreeMap::new();
             for row in &committed.rows {
                 if !history.instruments.contains(&row.instrument_id) {
                     // The generation's row, whatever its date: the source
@@ -1015,6 +1057,15 @@ impl LakeDailyBackfill {
                     continue;
                 }
                 let date = local_datetime(row.ts_ns, market_tz(market)).date_naive();
+                if (date.year(), date.month()) != (month.year(), month.month()) {
+                    // The writers place a row by its session's month
+                    // (`bars_partition`); one elsewhere would be admitted out
+                    // of its day order.
+                    return Err(SourceError::Contract(format!(
+                        "{partition:?} generation {} holds {} of {date}, outside its month",
+                        committed.generation, row.instrument_id
+                    )));
+                }
                 if date < history.from || date > history.to {
                     continue;
                 }
@@ -1031,7 +1082,7 @@ impl LakeDailyBackfill {
                     deferred += 1;
                     continue;
                 }
-                coverage.traded.insert((row.instrument_id.clone(), date));
+                coverage.traded_on(&row.instrument_id, date);
                 let key = (fact.instrument.clone(), fact.occurred_at_ns);
                 if days
                     .get(&key)
@@ -1049,43 +1100,94 @@ impl LakeDailyBackfill {
                 read,
                 left.scope(&history.instruments),
             ));
+            // The generation's rows go before its days are admitted.
+            drop(committed);
+            admission.admit(bars, &days, read_ns, history, calendar)?;
+            drop(days);
             month = month.checked_add_months(Months::new(1)).ok_or_else(|| {
                 SourceError::Contract(format!("the month after {month} is not representable"))
             })?;
         }
-
-        let daily_capability = CapabilityId(DAILY.to_string());
-        let weekly_capability = CapabilityId(WEEKLY.to_string());
-        let keeps_weeks = bars.capacity(Timeframe::W1).is_some();
-        // The instant the history is taken at: every fact of `days` is
-        // knowable there (a history not restated holds no row received after
-        // `until_ns` and by `read_ns`).
-        let taken_ns = if restated { read_ns } else { until_ns };
-        let mut report = BackfillReport {
+        Ok(BackfillReport {
             restated,
-            daily: 0,
-            weekly: 0,
+            daily: admission.daily,
+            weekly: admission.weekly,
             deferred,
             partitions,
             coverage,
-        };
-        let mut lanes: BTreeMap<String, WeeklyLane> = BTreeMap::new();
-        // Keyed by instrument then day end: each instrument's days in order.
-        for ((instrument, _), fact) in &days {
+        })
+    }
+}
+
+/// The admission side of one [`LakeDailyBackfill::backfill_as_of`]: each
+/// month's days into the store's `D1` lanes, and the weeks the instruments'
+/// [`WeeklyLane`]s (kept across months) roll up into its `W1` lanes.
+///
+/// # Memory
+///
+/// The backfill reads and admits **a month at a time**: of the range only one
+/// month's committed rows and its facts are ever held beside the store, and
+/// the report's coverage keeps one id per instrument, not per row. The store
+/// ends as the whole-range admission left it: the months are disjoint
+/// (a row outside its partition's month is refused), so each lane takes the
+/// same days in the same order and each week lane sees the same sequence.
+///
+/// Measured 2026-10-03 (release, the real lake read only, KR 2,849 + US 136
+/// instruments, `D1` 501 / `W1` 104, `tests/lake_daily_measure.rs`; the store
+/// digest identical before and after): from 2025-06-02, peak working set
+/// 1,151 → 423 MiB, peak private commit 1,241 → 492 MiB; from 2024-09-02 (the
+/// S04 grade's 620 / 700 days), 1,706 → 455 MiB and 1,753 → 484 MiB. The
+/// whole range's facts in one map had made the peak grow with
+/// `daily_history_from`; it now grows with the store.
+///
+/// # The instant
+///
+/// Every month is admitted at `read_ns`, the instant its rows were read at.
+/// The history is *taken* at `until_ns` unless a generation was restated
+/// ([`BackfillReport::restated`], then `read_ns`) — but the store judges an
+/// admission by the instant only through PIT-4 (`ingested ≤ decision`), and a
+/// history not restated holds no fact received after `until_ns` (under the row
+/// clock `read_ns` is `until_ns`; under the commit clock a fact received in
+/// `(until_ns, read_ns]` is a restating generation's). So admitting at
+/// `read_ns` takes exactly what admitting at the taken instant takes, without
+/// knowing before the last month whether the history is restated.
+struct HistoryAdmission<'a> {
+    daily_capability: &'a CapabilityId,
+    weekly_capability: &'a CapabilityId,
+    keeps_weeks: bool,
+    lanes: BTreeMap<String, WeeklyLane>,
+    daily: usize,
+    weekly: usize,
+}
+
+impl HistoryAdmission<'_> {
+    /// Admits one month's `days` (keyed by instrument then day end: each
+    /// instrument's days in order) and the weeks they complete.
+    fn admit(
+        &mut self,
+        bars: &mut BarStore,
+        days: &BTreeMap<(String, i64), NormalizedFact>,
+        at_ns: i64,
+        history: &DailyHistory,
+        calendar: &dyn MarketCalendar,
+    ) -> Result<(), SourceError> {
+        let market = history.market;
+        for ((instrument, _), fact) in days {
             if taken(
-                bars.admit(&daily_capability, fact, taken_ns),
+                bars.admit(self.daily_capability, fact, at_ns),
                 instrument,
                 DAILY,
             )? {
-                report.daily += 1;
+                self.daily += 1;
             }
-            if !keeps_weeks {
+            if !self.keeps_weeks {
                 continue;
             }
             let day = HeldBar::from_d1(fact, calendar).map_err(|refused| {
                 SourceError::Row(format!("{instrument} {DAILY} for its week: {refused}"))
             })?;
-            let output = lanes
+            let output = self
+                .lanes
                 .entry(instrument.clone())
                 .or_insert_with(WeeklyLane::new)
                 .push(day, calendar);
@@ -1103,15 +1205,15 @@ impl LakeDailyBackfill {
                             SourceError::Row(format!("{instrument} {WEEKLY}: {refused}"))
                         })?;
                 if taken(
-                    bars.admit(&weekly_capability, &fact, taken_ns),
+                    bars.admit(self.weekly_capability, &fact, at_ns),
                     instrument,
                     WEEKLY,
                 )? {
-                    report.weekly += 1;
+                    self.weekly += 1;
                 }
             }
         }
-        Ok(report)
+        Ok(())
     }
 }
 

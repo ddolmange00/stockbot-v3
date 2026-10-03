@@ -1050,3 +1050,130 @@ fn the_analysis_lake_is_passed_through_only_when_named() {
         generated.warnings
     );
 }
+
+/// The S04 history reaches back (2-F): the calendar export's metadata is
+/// read, not refused, and a special KR session it kept on the standard grid
+/// that is still to come is warned about; the KR `LAKE_D1` universe keeps its
+/// own window (`universe.from`) while `daily_history_from` reaches further,
+/// so a ticker that stopped trading before the window does not join it.
+#[test]
+fn the_calendar_export_metadata_and_the_kr_universe_window() {
+    let world = World::new();
+    let mut document = read_json(&world.calendar);
+    let kr_days: Vec<NaiveDate> = document["kr"]
+        .as_array()
+        .expect("kr")
+        .iter()
+        .map(|d| d.as_str().expect("date").parse().expect("date"))
+        .collect();
+    let today = local(MarketId::Kr, wall_ns());
+    let past = *kr_days.iter().find(|d| **d > world.from).expect("past");
+    let coming = *kr_days.iter().find(|d| **d > today).expect("coming");
+    document["source_revisions"] = json!({
+        "exchange_calendars": "4.13.2",
+        "kr_phases": null,
+        "kr_standard_grid_through": coming,
+        "kr_standard_grid_days": [past, coming],
+    });
+    std::fs::write(
+        &world.calendar,
+        serde_json::to_vec(&document).expect("json"),
+    )
+    .expect("calendar written");
+
+    // A ticker that traded only in the history's first weeks.
+    let kr = TradingDaySet::kr(
+        kr_days.iter().copied().collect(),
+        (world.start, world.end),
+        KR_REVISION,
+    )
+    .expect("kr table");
+    let stopped = world.from + Days::new(10);
+    let mut writer = LakeWriter::new(world.lake.clone(), "deploy-golden-delisted");
+    for (partition, rows) in daily_rows(&kr, &["999990"], world.from, stopped, 0) {
+        writer
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("committed");
+    }
+    let kr_instruments = |path: &Path| -> BTreeSet<String> {
+        read_json(path)["instruments"]
+            .as_array()
+            .expect("instruments")
+            .iter()
+            .filter(|i| i["venue_symbol"]["market"] == "KR")
+            .map(|i| i["instrument_id"].as_str().expect("id").to_owned())
+            .collect()
+    };
+
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let grid: Vec<&String> = generated
+        .warnings
+        .iter()
+        .filter(|w| w.contains("standard 09:00 grid"))
+        .collect();
+    assert_eq!(grid.len(), 1, "{:?}", generated.warnings);
+    assert!(grid[0].contains(&coming.to_string()) && !grid[0].contains(&past.to_string()));
+    let shadow = world.out().join(deploy::SHADOW_CONFIG_FILE);
+    assert!(kr_instruments(&shadow).contains("999990"));
+
+    // The window: the history still reaches back, the universe does not.
+    let operator = world.operator(&world.us_universe, world.start);
+    let text = std::fs::read_to_string(&operator).expect("operator");
+    let window = stopped + Days::new(5);
+    let windowed = text.replace(
+        "universe = { source = \"LAKE_D1\" }",
+        &format!("universe = {{ source = \"LAKE_D1\", from = \"{window}\" }}"),
+    );
+    assert_ne!(windowed, text);
+    std::fs::write(&operator, &windowed).expect("operator written");
+    let generated = deploy::init(&operator, wall_ns() + NS)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let kr = kr_instruments(&shadow);
+    assert!(!kr.contains("999990"), "{kr:?}");
+    assert_eq!(
+        kr,
+        ["000660", "005930"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    );
+    let (_, source, ..) = generated
+        .universes
+        .iter()
+        .find(|(market, ..)| *market == MarketId::Kr)
+        .expect("KR universe");
+    assert!(
+        source.starts_with(&format!("LAKE_D1 {window}..=")),
+        "{source}"
+    );
+    let shadow_doc = read_json(&shadow);
+    let kr_history = shadow_doc["runner"]["daily_history"]
+        .as_array()
+        .expect("daily_history")
+        .iter()
+        .find(|h| h["market"] == "KR")
+        .expect("KR history")
+        .clone();
+    assert_eq!(kr_history["from"], json!(world.from));
+
+    // A window before the history's first day reads nothing more: refused.
+    let early = text.replace(
+        "universe = { source = \"LAKE_D1\" }",
+        &format!(
+            "universe = {{ source = \"LAKE_D1\", from = \"{}\" }}",
+            world.from - Days::new(1)
+        ),
+    );
+    std::fs::write(&operator, early).expect("operator written");
+    let error = deploy::init(&operator, wall_ns() + NS).expect_err("before the history");
+    assert!(
+        error.to_string().contains("is before daily_history_from"),
+        "{error}"
+    );
+}

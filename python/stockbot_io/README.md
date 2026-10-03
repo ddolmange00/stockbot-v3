@@ -32,7 +32,8 @@ providers/us/cnn_fear_greed.py      CNN Fear & Greed 지수 · 구성 7지표 fe
 providers/us/kis_daily.py    KIS 해외주식 기간별시세 일봉(HHDFS76240000, US D1 · 원가 · 유니버스가 준 거래소)
 universe/                    커밋된 스캔 유니버스(stockbot_universe.v1) — us_legacy_chart_series.v1.json(US 135) · benchmarks.v1.json(시장 방향 기준지수 KR KOSPI · US SPY)
 providers/kis_benchmark_daily.py  기준지수 일봉 이력(KIS 업종 FHPUP02120000 0001 · 해외 HHDFS76240000 SPY@AMS, 100행 페이지)
-jobs/ingest_benchmarks.py    기준지수 one-shot(`--to` 이하 최근 N 거래일, 월 파티션마다 커밋)
+providers/krx_benchmark_daily.py  KOSPI 일봉 백필 원천(KRX Open API idx/kospi_dd_trd, 거래일마다 한 호출)
+jobs/ingest_benchmarks.py    기준지수 one-shot(`--to` 이하 최근 N 거래일 · `--from` 범위 백필, 월 파티션마다 커밋)
 normalize/bars.py            bars 14 열 계약(정수 틱 + price_scale · ts_ns = 개장 · PIT) + 기간 파티션 병합 · 정정 revision · 체결 없음/결손 계보 표지
 normalize/features.py        features.v1 12열 행 부품(kind 별 값 열 · MISSING 표기) + 수·개수 파서
 jobs/ingest_bars.py          one-shot CLI
@@ -87,6 +88,13 @@ KIS_QUOTE_APP_KEY=… KIS_QUOTE_APP_SECRET=… KIS_QUOTE_ENV=prod KIS_QUOTE_BASE
 # 기준지수(KR KOSPI · US SPY) — 처음 한 번 이력 채움(게이트 창 200 + 여유), 매일은 ingest_daily 가 작은 N 으로
 KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_benchmarks --market KR|US --to <마감된 거래일> \
   --lake-root data/lake/canonical --token-cache-dir data/state --history-sessions 260
+
+# 기준지수 범위 백필(S04 등급의 잔차 모멘텀 401 거래일) — 거래소 달력의 --from..--to 거래일 전부. 다른 원천이
+# 이미 커밋한 날은 요청하지 않는다(같은 원천의 날 = revision 규칙). KR 은 KIS 가 닿지 않는 이력을 KRX 로.
+.venv/Scripts/python.exe -m stockbot_io.jobs.ingest_benchmarks --market KR --to <마감된 거래일> --from 2024-07-01 \
+  --source krx_openapi --env-file env/trade.env --lake-root data/lake/canonical --token-cache-dir data/state --no-gc
+.venv/Scripts/python.exe -m stockbot_io.jobs.ingest_benchmarks --market US --to <마감된 거래일> --from 2024-07-01 \
+  --env-file env/trade.env --lake-root data/lake/canonical --token-cache-dir data/state --no-gc
 
 # 매일(예약 작업이 부른다 — 등록은 운영 승인): 마감된 최근 거래일 중 lake 에 없는 날만 + 기준지수
 .venv/Scripts/python.exe scripts/ops/ingest_daily.py --market KR|US --lake-root data/lake/canonical \
@@ -181,7 +189,7 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 | 이미 커밋된 봉을 다른 값으로 다시 받음 (IMP-50 §9, GPT B-0018 P0-1) | 커밋된 **최신 revision** 과 값(open…close·volume·turnover·quality, scale 무관)을 비교. 같으면 재관측(원천이 달라도) · **같은 원천의 다른 값 = 정정**: 기존 행은 그대로, `revision = 최신 + 1` 행을 이번 수신 시각으로 덧붙임, manifest `revised_bars` · 다른 원천의 다른 값, 또는 최신 revision 보다 늦지 않은 수신 시각의 정정 = `BarConflictError` → 종료코드 3 | 과거 결정이 읽은 행은 다시 쓰지 않는다. reader 는 알려진 시각까지의 최고 revision 을 고른다(`lake_daily.rs` backfill). 두 원천의 불일치는 이긴 쪽을 자동으로 고르지 않는다(§15). 누적 커밋은 새 바이트라 lake 의 재시도 검증에 걸리지 않으므로 이 병합이 조용한 덮어쓰기를 막는 유일한 지점이다 |
 | `expected_prev` | 새 파티션 0 · 새 행이나 새 표지 있음 `CURRENT` · 둘 다 없고 응답 계보도 이미 세대에 있음(재실행) `CURRENT - 1` · 둘 다 없는데 응답 계보만 새로움 = **커밋 안 함**(manifest `committed=false`, `skipped` 사유) | 재실행은 lake 의 멱등 경로로 들어가 같은 generation 을 돌려받고, 누적은 CAS 로 다음 세대를 발행한다. 행을 만들지 않은 응답 계보는 세대에 넣지 않는다(응답의 다른 칸만 바뀌어도 세대가 늘거나 재시도 검증이 깨지지 않게) |
 | 마감 전 거래일 | 실행 시각이 그날 정규장 완료(KR 15:30 KST · US 16:00 ET) 전이면 호출 없이 종료코드 2 | KIS 는 장중에 그날의 부분 일봉을 준다. reader 도 마감 전 수신을 PIT 위반으로 거부한다 |
-| 기준지수 (`ingest_benchmarks`) | `benchmarks.v1.json` 의 시장당 하나 — KR `KOSPI`(KIS 업종 `0001`, `source_id` `kis_index_daily`) · US `SPY`(KIS 해외 `AMS`, `kis_overseas_dailyprice`, `MODP=0`). `--to` 이하 최근 N(≤1,000) 거래일을 100행 페이지로 거슬러, 날짜마다 `coverage:…:LISTED:1:<sha16>` · 월 파티션마다 `snapshot_for_commit`(정정 = revision, 재관측 = 커밋 없음) · 전부 0 행 = 휴장일 채움이라 건너뜀 · 빈 가격 = 실행 실패 · KOSPI `turnover` 없음·HEALTHY, `volume` = `acml_vol` 원문 | 시장 방향 게이트(`BENCHMARK.MA50_MA200`, `derive_acc.rs`)가 lake D1 200봉 이상을 읽는다. 기준지수는 맥락이라 스캔 유니버스·`instruments[]` 에 넣지 않는다. `acml_tr_pbmn` 단위를 원천이 말하지 않아 원으로 추측하지 않는다 |
+| 기준지수 (`ingest_benchmarks`) | `benchmarks.v1.json` 의 시장당 하나 — KR `KOSPI`(KIS 업종 `0001`, `source_id` `kis_index_daily`) · US `SPY`(KIS 해외 `AMS`, `kis_overseas_dailyprice`, `MODP=0`). `--to` 이하 최근 N(≤1,000) 거래일을 100행 페이지로 거슬러(또는 `--from` 범위 백필 — KR 은 `--source krx_openapi` 로 KRX 지수 일별시세, 다른 원천이 커밋한 날은 요청 안 함 · 범위 결손 = 커밋 0 · 세션 표지는 커밋된 그날 봉 라벨을 따름), 날짜마다 `coverage:…:LISTED:1:<sha16>` · 월 파티션마다 `snapshot_for_commit`(정정 = revision, 재관측 = 커밋 없음) · 전부 0 행 = 휴장일 채움이라 건너뜀 · 빈 가격 = 실행 실패 · KOSPI `turnover` 없음·HEALTHY, `volume` = `acml_vol` 원문 | 시장 방향 게이트(`BENCHMARK.MA50_MA200`, `derive_acc.rs`)가 lake D1 200봉 이상을 읽는다. 기준지수는 맥락이라 스캔 유니버스·`instruments[]` 에 넣지 않는다. `acml_tr_pbmn` 단위를 원천이 말하지 않아 원으로 추측하지 않는다 |
 | US 일봉 (`kis_us`) | KIS `HHDFS76240000` · `MODP=0` 원가 · 유니버스 파일의 `EXCD`(NAS·NYS·AMS, 추측 없음) · 요청 날짜(뉴욕 날짜) 행만 · `ts_ns` = 09:30 America/New_York · 거래대금(`tamt`, 소수 가능)은 행의 price_scale 로 · 종목별 호출 실패·그날 행 없음·손상 행 = 그 종목 `MISSING`(사유) · 처음 5개 연속 실패면 중단 | KR 일봉(KRX)이 거래소 원가라 같은 뜻으로 맞춘다 — `bars.v1` 에는 수정가/원가 열이 없다. 시세 전용 키(`KIS_QUOTE_*`)만, 호출 간격·초당 한도 재시도·토큰 캐시는 `providers/kis.py` |
 | 커밋 뒤 gc | 커밋이 durable 해지면 같은 파티션에 `stockcore.lake_gc`(기본 유예 24h · `--gc-grace-hours` · `--no-gc`). dry-run 은 돌지 않는다 | 세대는 스냅샷이라 커밋마다 직전 세대가 도달 불가가 되고, gc 가 없으면 그대로 남는다 — 월 파티션 실측 16.9× 잔류(`docs/research/2026-09-21-lake-partition-bench/` §결론 4) |
 | pin 게이트 | 현재 root-bound 권위 검증과 dataset+partition 매핑이 모두 있어야 gc를 실행한다(위 표) | replay·trial 이 이름한 세대를 모르는 채로 지우면 재생이 깨진다. 모르면 보존이 fail-safe 다 |
@@ -392,6 +400,12 @@ KR 특별 개장/마감이 범위에 있으면 `--kr-phase-hours <json> --phase-
 session_complete`의 현지 자정 이후 정수 분이다. 전체 시각표를 Rust에서 검증하고 정규장
 open/complete를 거래소 달력과 대조한다. 경매·장외 시각을 정규장 시각 두 개로 추정하지 않으며,
 원천 미지정·불일치·미지원 binding은 출력 교체 전에 거부한다. 실제 특별일 원천 확보·배포는 잔여다.
+
+`--kr-standard-grid-through YYYY-MM-DD` = 그 날까지의 KR 특별 개장일(XKRX 신년 첫 거래일 10:00 —
+2025-01-02 · 2026-01-02)은 시각표 없이 표준 09:00 격자로 쓰고 `source_revisions.kr_standard_grid_days` 에
+남긴다. lake 의 그날 D1 행(이관 이력과 2026-10-03 이전 수집)이 09:00 으로 라벨돼 있고 러너 백필은 그날 행을
+달력의 정규장 개장으로만 읽기 때문이다(10:00 달력은 그 달 전체를 거부). 그 뒤의 특별일(2027-01-04)은
+여전히 원천 시각표가 필요하다 — 날짜는 운영자의 진술이지 기본값이 아니다.
 
 ### Provider 검증
 
