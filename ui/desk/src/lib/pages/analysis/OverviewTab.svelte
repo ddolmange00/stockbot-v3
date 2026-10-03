@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * 종합(기본 탭, §5.4 · 2026-09-27 재구성) — 결론 먼저, 근거는 펼쳐 보기.
-   * 왼쪽: 종목 요약 = 종합 전망(§19.2 — 패턴 · 시나리오 · 관점 · 꿀종목 한 줄 결론 + AI 요약 + 근거) 다음에 지표 요약(추세 · 가격 위치 ·
+   * 왼쪽: 종목 요약 = 지금 계획(`ui.symbol_plan.v1` — 기다리는 자리·조건·근거·손절·사다리, 서버 문장 그대로, 차트에 계획 선·자리 상자) 다음에
+   * 종합 전망(§19.2 — 패턴 · 시나리오 · 관점 · 꿀종목 한 줄 결론 + AI 요약 + 근거) 다음에 지표 요약(추세 · 가격 위치 ·
    * 밸류에이션 · 수익성·안정성 · 성장 · 수급 · 레벨 · 일정 — 값마다 생산자 판정) → 차트(겹침 토글)
    * → 최근 공시(같은 제목 묶음 + 요지) → [근거 펼쳐 보기](지평 점수 · 슬리브 신호 · 사업 개요).
    * 오른쪽: 지표 판정(섹터 · 자기 이력 대비) · 핵심 레벨 · 시나리오(러너 카드, 없으면 [시나리오 보기] 요청).
@@ -20,6 +21,9 @@
   import DisclosureList from './DisclosureList.svelte';
   import MetricsPanel from './MetricsPanel.svelte';
   import OutlookPanel from './OutlookPanel.svelte';
+  import PlanBlock from './PlanBlock.svelte';
+  import { PlanTracker } from './plan.svelte';
+  import { mergeLevels, planBoxes, planLevels } from './planView';
   import ScenarioCard from './ScenarioCard.svelte';
   import ScenarioOnDemand from './ScenarioOnDemand.svelte';
   import SummaryPanel from './SummaryPanel.svelte';
@@ -68,7 +72,13 @@
 
   const b = $derived(bot?.data ?? null);
   const cards = $derived(b?.scenario_cards ?? []);
-  const levels = $derived(b ? levelsOf(cards, b.positions) : []);
+  const plan = new PlanTracker();
+  $effect(() => {
+    plan.set(market, symbol);
+  });
+  const planData = $derived(plan.data);
+  const levels = $derived(mergeLevels(b ? levelsOf(cards, b.positions) : [], planLevels(planData?.chart.lines ?? [])));
+  const planZones = $derived(planBoxes(planData, chart?.data.bars ?? []));
   const marks = $derived(body?.disclosure_marks.filter((m) => m.date !== null).map((m) => ({ id: m.id, date: m.date as string, label: m.title ?? m.id })) ?? []);
   let activeSlot = $state<string | null>(null);
 
@@ -88,6 +98,7 @@
 <div class="ov">
   <div class="main">
     <Section id="summary" eyebrow="SUMMARY" title="종목 요약">
+      <PlanBlock plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
       <OutlookPanel {market} {symbol} />
       <h3 class="sub">지표 요약 <span class="dim">— 값과 판정(섹터·자기 이력 대비)</span></h3>
       {#if body}
@@ -109,6 +120,7 @@
         pending={chartPending}
         since={chartSince}
         {levels}
+        {planZones}
         {marks}
         {tf}
         {ontf}

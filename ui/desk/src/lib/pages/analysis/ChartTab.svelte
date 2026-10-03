@@ -11,6 +11,8 @@
   import ChartPanel from './ChartPanel.svelte';
   import SourceNote from './SourceNote.svelte';
   import { field, kstShort, levelsOf, numberText } from './view';
+  import { PlanTracker } from './plan.svelte';
+  import { mergeLevels, planBoxes, planLevels } from './planView';
 
   let {
     market,
@@ -38,7 +40,13 @@
     onchartretry: () => void;
   } = $props();
 
-  const levels = $derived(bot ? levelsOf(bot.data.scenario_cards, bot.data.positions) : []);
+  // 지금 계획의 선·자리 상자(서버 좌표) — 종합 탭과 같은 계획(30초 안이면 받은 값을 다시 쓴다).
+  const plan = new PlanTracker();
+  $effect(() => {
+    plan.set(market, symbol);
+  });
+  const levels = $derived(mergeLevels(bot ? levelsOf(bot.data.scenario_cards, bot.data.positions) : [], planLevels(plan.data?.chart.lines ?? [])));
+  const planZones = $derived(planBoxes(plan.data, chart?.data.bars ?? []));
   const pins = $derived(body?.disclosure_marks.filter((m) => m.date !== null) ?? []);
   const marks = $derived(tf === 'D1' ? pins.map((m) => ({ id: m.id, date: m.date as string, label: m.title ?? m.id })) : []);
   const first = $derived(chart?.data.bars?.[0]?.date ?? null);
@@ -77,7 +85,7 @@
 
 <div class="stack">
   <Section id="ch" eyebrow="CHART" title="차트 작업면">
-    <ChartPanel env={chart} error={chartError} pending={chartPending} since={chartSince} {levels} {marks} {tf} {ontf} height={540} onretry={onchartretry} onmark={openEvent} />
+    <ChartPanel env={chart} error={chartError} pending={chartPending} since={chartSince} {levels} {planZones} {marks} {tf} {ontf} height={540} onretry={onchartretry} onmark={openEvent} />
   </Section>
 
   <div class="cols">

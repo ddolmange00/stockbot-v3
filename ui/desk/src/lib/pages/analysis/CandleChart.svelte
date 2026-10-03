@@ -4,7 +4,18 @@
     key: string;
     price: string;
     label: string;
-    tone: 'entry' | 'stop' | 'target' | 'avg';
+    /** entry = 진입·트리거 · stop = 손절 · target = 목표·익절 · avg = 보유 평단 · leg = 계획 2·3차 · chase = 추격 상한. */
+    tone: 'entry' | 'stop' | 'target' | 'avg' | 'leg' | 'chase';
+  }
+
+  /** 지금 계획의 자리 상자(서버 `ui.symbol_plan.v1` `chart.zones`) — 기다리는 자리·손절 근거 존. `from` = 시작 봉 번호. */
+  export interface PlanBox {
+    key: string;
+    lo: number;
+    hi: number;
+    from: number;
+    label: string;
+    tone: 'wait' | 'stop';
   }
 
   /** 봉 위 핀(공시 등) — 날짜(거래일)로 붙는다. */
@@ -83,6 +94,7 @@
   let {
     bars,
     levels = [],
+    planZones = [],
     marks = [],
     height = 360,
     interactive = true,
@@ -101,6 +113,8 @@
   }: {
     bars: readonly Bar[];
     levels?: readonly Level[];
+    /** 지금 계획의 자리 상자(기다리는 자리·손절 근거) — 서버 좌표 그대로, 점선 테두리. */
+    planZones?: readonly PlanBox[];
     marks?: readonly Mark[];
     height?: number;
     interactive?: boolean;
@@ -137,6 +151,8 @@
   const zoneLayer = new ZoneBoxes();
   /** 시장구조 상자(오더블록·FVG·동일 고저) — 무채색, 존 상자와 같은 부품. */
   const structLayer = new ZoneBoxes();
+  /** 지금 계획의 자리 상자 — 무채색 점선(기다리는 자리 = 강조 글자색, 손절 근거 = 경고색). */
+  const planLayer = new ZoneBoxes();
   const profile = new VolumeProfile();
   let palette: ReturnType<typeof colors> | null = null;
   /** 지금 그린 존 상자(호버 판정용). */
@@ -187,7 +203,7 @@
   }
 
   function toneColor(c: ReturnType<typeof colors>, tone: Level['tone']): string {
-    return tone === 'entry' ? c.accent : tone === 'stop' ? c.warn : tone === 'target' ? c.ok : c.ink2;
+    return tone === 'entry' ? c.accent : tone === 'stop' ? c.warn : tone === 'target' ? c.ok : tone === 'chase' ? c.ink3 : c.ink2;
   }
 
   /** 봉 이름표 — 일봉 "YYYY-MM-DD", 분봉 "MM.DD HH:MM". */
@@ -398,6 +414,26 @@
       `10px ${c.mono}`,
       interactive,
     );
+    // 지금 계획의 자리 — 서버 상자 그대로, 생긴 봉부터 현재까지 점선 테두리.
+    planLayer.set(
+      planZones.map((z) => {
+        const ink = z.tone === 'stop' ? c.warn : c.ink;
+        return {
+          from: Math.max(0, Math.min(z.from, bars.length - 1)),
+          to: bars.length - 1,
+          open: true,
+          lo: z.lo,
+          hi: z.hi,
+          fill: alpha(ink, 0.04),
+          edge: alpha(ink, 0.6),
+          dashed: true,
+          label: z.label,
+          ink: alpha(ink, 0.85),
+        };
+      }),
+      `10px ${c.mono}`,
+      interactive,
+    );
     // 수평선 — 스윙 지지·저항(옛 단일 선), 52주 고저, 서버 레벨.
     for (const l of priceLines) candles.removePriceLine(l);
     priceLines = [];
@@ -588,6 +624,7 @@
     candles.attachPrimitive(bands);
     candles.attachPrimitive(zoneLayer);
     candles.attachPrimitive(structLayer);
+    candles.attachPrimitive(planLayer);
     candles.attachPrimitive(profile);
     volume = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
     chart.priceScale('vol').applyOptions({ scaleMargins: { top: interactive ? 0.84 : 0.86, bottom: 0 }, visible: false });
@@ -621,7 +658,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, marks, show.ma, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg];
+    void [overlays, levels, planZones, marks, show.ma, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg];
     applyOverlays();
     applyMarkers();
   });

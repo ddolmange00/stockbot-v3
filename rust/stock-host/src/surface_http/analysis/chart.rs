@@ -123,7 +123,7 @@ use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_within};
 
 use super::{Instrument, InstrumentReads};
 
-mod edge;
+pub(crate) mod edge;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::envelope::SourceFile;
@@ -1328,7 +1328,7 @@ pub const ZONES_RULE_TEXT: &str = "지지·저항 존(stock_data::structure::zon
     표시용 가중이지 매매 점수가 아님. 일봉은 마지막 봉 기준 전일 고저·이동평균·추세선 레벨을 0.25 ATR 안이면 근거로 붙임. 위·아래 각 3개, 가까운 순";
 
 /// One zone's wire form. `label(i)` names bar `i` (or `null`).
-fn zone_value(
+pub(crate) fn zone_value(
     zone: &Zone,
     rank: usize,
     as_of: Option<usize>,

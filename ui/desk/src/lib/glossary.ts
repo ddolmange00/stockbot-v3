@@ -217,7 +217,15 @@ export type Domain =
   | 'outlookSummary'
   | 'outlookTopic'
   | 'outlookSource'
-  | 'outlookBasis';
+  | 'outlookBasis'
+  // 지금 계획(ui.symbol_plan.v1, 2026-10-03 STR-24) — 서버 계획 상태·좌표 출처·사다리 칸·조건·반대 근거 코드
+  | 'planStatus'
+  | 'planCoordinates'
+  | 'planLeg'
+  | 'planLegSource'
+  | 'planCondition'
+  | 'planAgainst'
+  | 'planStarter';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -2177,6 +2185,63 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   outlookBasis: {
     ANALYSIS: '종목분석 정본 기준',
     DEEP_ANALYSIS: '심층 종목분석 기준',
+  },
+  planStatus: {
+    PLAN: '조건부 계획',
+    NO_PLAN: '시나리오 없음',
+    NOT_READY: '판정 불가',
+  },
+  planCoordinates: {
+    RUNNER_CANDIDATE: '러너 후보 좌표',
+    REQUEST_EVALUATION: '같은 규칙 분석용 계산',
+  },
+  planLeg: {
+    STARTER: '스타터',
+    MAIN: '본진입',
+    LEG2: '2차',
+    LEG3: '3차',
+  },
+  planLegSource: {
+    structure: '아래 지지 레벨',
+    atr: 'ATR 바닥',
+    retrace_band: '되돌림 구간',
+    band: '트리거 아래 밴드',
+    trigger: '트리거 돌파',
+  },
+  planCondition: {
+    ARM: '무장',
+    TRIGGER: '진입 신호',
+    FAMILY: '가격 행동 유형',
+    ORDER: '주문',
+  },
+  planAgainst: {
+    NOT_TRACKED: '러너 유니버스 밖',
+    BARS_STALE: '일봉 늦음',
+    GRADE_UNKNOWN: '등급 없음',
+    GRADE_AXES_MISSING: '등급 결손 축',
+    GRADE_NOT_A: '등급 A 아님',
+    GRADE_UNDECIDED: '등급 미확정',
+    FAMILY_NOT_ELIGIBLE: '가격 행동 유형 불일치',
+    EDGE_NO_ESTIMATE: '표본 부족',
+    EDGE_LOW_SAMPLE: '표본 적음',
+    EDGE_CI_LOW: '구간 하단 낮음',
+    TRIGGER_ZONE_REJECTS: '트리거 존 되밀림',
+    RESISTANCE_IN_CHASE: '추격 구간 저항',
+    RESISTANCE_BEFORE_TP1: '1차 익절 전 저항',
+    STOP_TOO_WIDE: '손절 폭 상한 초과',
+    STRUCTURE_BEAR: '하락 구조',
+  },
+  planStarter: {
+    STARTER_IMMEDIATE: '지금 조건 충족',
+    GRADE_UNKNOWN: '등급 없음',
+    GRADE_INELIGIBLE: '등급 A 아님',
+    SOURCE_UNKNOWN: '출처 미확인',
+    SOURCE_INELIGIBLE: '출처 불충족',
+    EXTENDED: '과열',
+    NON_POSITIVE_LEVELS: '가격 값 이상',
+    ALREADY_CROSSED_ANCHOR: '이미 트리거 이상',
+    THESIS_INVALIDATED_BELOW_ANCHOR: '기준선 아래',
+    OUTSIDE_PROXIMITY_BAND: '밴드 밖',
   },
 };
 

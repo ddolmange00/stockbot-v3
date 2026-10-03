@@ -28,6 +28,7 @@
 //! | `GET /api/v1/discover/candidate?market=KR\|US&symbol=` | `ui.candidate_detail.v1` (plan/UI.md §17.1 — the scan file the published `ui.discover.v1` names, read on request; [`super::candidate_detail`]) |
 //! | `GET /api/v1/scenario?market=KR\|US&instrument=` | `ui.scenario_request.v1` (plan/UI.md §17.1 — the runner's S04 rule over the lake's completed daily bars, computed on request, read only; [`super::scenario`]) |
 //! | `GET /api/v1/instrument/outlook?market=&symbol=` · `POST /api/v1/instrument/outlook/summary` | `ui.instrument_outlook.v1` (plan/UI.md §19.2 — the runner's own rules over the same lake bars as one fact bundle; the POST queues one explanation row; [`super::outlook`]) |
+//! | `GET /api/v1/instrument/plan?market=&symbol=` | `ui.symbol_plan.v1` (plan/STR.md STR-24 — the conditional plan: what the runner's S04 rule waits for, where, on what evidence, stop and ladder, in template sentences; read only; [`super::symbol_plan`]) |
 //! | `GET /api/v1/watchlist` | `ui.watchlist.v1` |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request |
@@ -178,6 +179,7 @@ pub fn router(state: AppState) -> Router {
         .merge(super::analysis_request::routes())
         .merge(super::scenario::routes())
         .merge(super::outlook::routes())
+        .merge(super::symbol_plan::routes())
         .merge(super::candidate_detail::routes())
         .merge(super::command::routes())
         .fallback(fallback)

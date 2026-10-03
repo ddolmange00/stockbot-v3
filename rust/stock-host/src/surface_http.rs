@@ -65,6 +65,7 @@ pub mod semantic;
 pub mod server;
 pub mod session_briefs;
 pub mod stack_health;
+pub mod symbol_plan;
 pub mod system_ext;
 
 use std::net::{Ipv4Addr, SocketAddr};

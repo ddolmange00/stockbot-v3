@@ -206,7 +206,7 @@ pub fn num(value: f64, decimals: usize) -> String {
 /// A decimal price string (the scenario's wire form) with separators.
 /// Trailing zeros past two decimals are dropped (`584.7300` → `584.73`,
 /// `639.0000` → `639.00`) — the same value, never rounded.
-fn px_text(text: &str) -> String {
+pub(super) fn px_text(text: &str) -> String {
     let text = match text.split_once('.') {
         Some((int, frac)) if frac.len() > 2 => {
             let kept = frac.trim_end_matches('0');
@@ -222,7 +222,7 @@ fn px_text(text: &str) -> String {
 
 /// A confluence-zone bound (a computed level, not a traded price) for
 /// reading: at most two decimals. The exact value stays in `levels`.
-fn zone_px(text: &str) -> String {
+pub(super) fn zone_px(text: &str) -> String {
     let decimals = text.split_once('.').map_or(0, |(_, f)| f.len()).min(2);
     text.parse::<f64>()
         .map_or_else(|_| text.to_string(), |v| num(v, decimals))
@@ -244,7 +244,9 @@ fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 type ShadowKey = (PathBuf, Option<SystemTime>, u64);
 static SHADOW: Mutex<Option<(ShadowKey, Arc<ShadowConfig>, String)>> = Mutex::new(None);
 
-fn shadow(config: &super::runtime::RuntimeConfig) -> Result<(Arc<ShadowConfig>, String), String> {
+pub(super) fn shadow(
+    config: &super::runtime::RuntimeConfig,
+) -> Result<(Arc<ShadowConfig>, String), String> {
     let Some(path) = config.shadow_configs.first() else {
         return Err(
             "배포 설정(--shadow-config) 미지정 — 일봉 이력·거래일 달력을 읽을 곳이 없음".into(),
@@ -308,7 +310,7 @@ static BARS: Mutex<Option<HashMap<(MarketId, String), Held>>> = Mutex::new(None)
 /// reads it — from the cache when the deployment, the active set, the date
 /// and every `D1` generation of the market are the ones it was read under.
 /// `(history, cache hit)`.
-fn bars(
+pub(super) fn bars(
     shadow: &ShadowConfig,
     config_path: &str,
     set: &ActiveSet,
@@ -700,7 +702,7 @@ fn breakout_facts(s04: &Value, facts: &mut Facts, as_of: Option<&str>) {
 }
 
 /// A detector reason code in words — the desk glossary's `detectorReason` words, so a code reads the same everywhere.
-fn reason_word(code: &str) -> &str {
+pub(super) fn reason_word(code: &str) -> &str {
     match code {
         "below_52w_proximity" => "52주 고가의 99% 미만",
         "not_bullish_close" => "양봉 아님",

@@ -28,7 +28,7 @@ export function levelsOf(cards: readonly ScenarioCard[], positions: readonly Pos
 
 /** 레벨 키의 카드 칸(`A:entry` → `A`) — 레벨에 올리면 그 카드를 강조한다. */
 export function slotOfLevel(key: string | null): string | null {
-  if (key === null || key.startsWith('pos:')) return null;
+  if (key === null || key.startsWith('pos:') || key.startsWith('plan:')) return null;
   return key.split(':')[0] ?? null;
 }
 

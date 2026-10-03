@@ -21,7 +21,7 @@
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
-  import CandleChart, { MA_COLORS, type Level, type Mark, type OverlayShow } from './CandleChart.svelte';
+  import CandleChart, { MA_COLORS, type Level, type Mark, type OverlayShow, type PlanBox } from './CandleChart.svelte';
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
   import SourceNote from './SourceNote.svelte';
   import { kstShort, priceText } from './view';
@@ -32,6 +32,7 @@
     pending,
     since = null,
     levels = [],
+    planZones = [],
     marks = [],
     height = 380,
     tf = 'D1',
@@ -46,6 +47,8 @@
     /** 지금 요청을 보낸 시각(받는 중일 때) — 진행 줄의 경과 시간. */
     since?: number | null;
     levels?: readonly Level[];
+    /** 지금 계획의 자리 상자(일봉 차트에만 — 서버 좌표가 일봉 기준). */
+    planZones?: readonly PlanBox[];
     marks?: readonly Mark[];
     height?: number;
     tf?: ChartTf;
@@ -275,6 +278,7 @@
         formingVolumeUnknown={view.formingVolumeUnknown}
         {resetKey}
         {levels}
+        {planZones}
         {marks}
         {height}
         overlays={ov}

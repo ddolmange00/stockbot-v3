@@ -1,0 +1,439 @@
+{
+  "data": {
+    "against": [
+      {
+        "code": "NOT_TRACKED",
+        "text": "러너 유니버스 밖 종목 — 러너는 이 계획대로 매매하지 않음(같은 규칙의 분석용 계산)"
+      },
+      {
+        "code": "GRADE_UNKNOWN",
+        "text": "후보 등급 없음 — 등급 A 가 아니면 스타터를 받지 않음"
+      },
+      {
+        "code": "STRUCTURE_BEAR",
+        "text": "마지막 스윙 구조가 하락 돌파(2025-08-19 9,050)"
+      }
+    ],
+    "basis": {
+      "bars": "LAKE_COMPLETED_D1",
+      "coordinates": null,
+      "d1_count": 304,
+      "evaluated_at": "2026-09-25T09:00:00.000000Z",
+      "expected_session": "2026-09-24",
+      "fresh": true,
+      "last_close": "9000",
+      "last_price_basis": "D1_CLOSE",
+      "last_trade_date": "2026-09-25"
+    },
+    "chart": {
+      "lines": [],
+      "zones": []
+    },
+    "evidence": {
+      "edge": {
+        "blank_reason": null,
+        "items": [
+          {
+            "condition": "SWING",
+            "id": "breakout_retest",
+            "kind": "BOS_RETEST",
+            "label": "돌파 뒤 리테스트 반등",
+            "market": null,
+            "market_as_of": null,
+            "market_blank_reason": "시장 단면 통계 미산출 — stock-analysis edge --market KR 실행 전",
+            "meaning": "스윙 고점을 종가로 넘은 뒤 10봉 안 되돌림에서 위로 1 ATR 반등이 먼저 나온 비율",
+            "measured": false,
+            "self": null,
+            "self_blank_reason": null,
+            "self_events": null,
+            "short": "돌파 뒤 리테스트 반등 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음",
+            "side": "BULL",
+            "text": "돌파 뒤 리테스트 반등 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음(시장 단면 통계 미산출 — stock-analysis edge --market KR 실행 전)"
+          }
+        ],
+        "market_as_of": null,
+        "role": "OBSERVE_ONLY",
+        "rule": "조건부 빈도(MEA-16, stock_data::edge, LuxAlgo edge-stats 방법론의 독립 구현) — 표시·연구 전용, 매매 판단·순위·손절 입력 아님. 사건: 존 리테스트(확정 뒤 존에 다시 닿은 봉, 첫 종가 이탈 전까지 · 첫 번째/그 뒤), 오더블록 재방문, BOS 뒤 10봉 안 리테스트, 유동성 스윕, FVG(차트 봉). 결과: 사건 봉부터 10봉 안에 존 밖 1 ATR(사건 전 봉의 ATR) 반응이 먼저면 적중, 반대쪽 종가 이탈이 먼저면 실패, 둘 다 없으면 무반응, 한 봉에 둘 다면 판정 불가, 창이 데이터 끝·가격 단절·20일 넘는 공백·거래량 0 봉에 걸리면 중도 절단(승패로 세지 않음). 사건 봉은 종가만 봄(봉 안 접촉 이전 고저는 안 씀). FVG = 20봉 안 채움. 비율 = 적중 ÷ (적중+실패+무반응). 유효 표본 = 같은 존·겹치는 창(종목 안), 같은 날(시장 단면)을 군집으로 본 분산 보정값. 유효 표본 10 미만 = 추정 안 함, 30 미만 = 표본 적음. 신뢰구간 = Wilson 95%. 전후반 = 시간순 반으로 나눈 두 추정의 일치 검정. 최근 = 마지막 250세션",
+        "rule_version": "edge-stats.2026-10-03.1"
+      },
+      "headline": "근거(관측 통계, 진입 조건 아님): 같은 조건의 과거 빈도 — 비율을 낼 표본 없음 · 마지막 스윙 구조 2025-08-19 하락 BOS",
+      "structure": {
+        "blank_reason": null,
+        "last_swing_break": {
+          "at": "2025-08-19",
+          "direction": "BEAR",
+          "level": "9050",
+          "type": "BOS"
+        },
+        "role": "OBSERVE_ONLY",
+        "rule_version": "market-structure.2026-10-03.1",
+        "stop_zone_sources": null,
+        "trigger_zone_sources": null
+      },
+      "text": "근거(관측 통계, 진입 조건 아님): 마지막 스윙 구조 2025-08-19 하락 BOS · 돌파 뒤 리테스트 반등 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음(시장 단면 통계 미산출 — stock-analysis edge --market KR 실행 전)",
+      "zone_rule": "sr-zones.2026-10-03.1"
+    },
+    "expiry": {
+      "at": null,
+      "blank_reason": "시나리오가 없어 만료도 없음",
+      "expired": null,
+      "text": null
+    },
+    "gaps": [
+      {
+        "field": "last_price",
+        "reason": "마지막 가격 = 마지막 완료 일봉 종가 — 러너는 15분봉 종가·실시간 호가로 판정한다(저장된 분봉 없음)"
+      },
+      {
+        "field": "quantity",
+        "reason": "수량은 러너 계좌 자본·호가·거래대금으로 발주 직전에 정함 — 계획은 비중 규칙만 싣는다"
+      }
+    ],
+    "instrument": "000002",
+    "invalidation": [],
+    "ladder": {
+      "active": false,
+      "blank_reason": "시나리오가 없어 진입 사다리도 없음",
+      "if_active": null,
+      "rows": [],
+      "share_rule": "스타터 = 계획 수량의 1/3(올림) · 2차 ≤ 스타터 · 3차 = 나머지(≤ 2차) — 세 칸 합계가 1R 계획 수량, 본진입은 스타터가 남긴 1R 잔여(2·3차와 같은 잔여의 다른 갈래), 손절은 하나",
+      "text": null,
+      "tranche_policy": "SWING_3_TRANCHE_V1",
+      "version": "1.0.0"
+    },
+    "market": "KR",
+    "name": null,
+    "name_blank_reason": "골든 — 종목 사전 없음",
+    "now": {
+      "grade": {
+        "blank_reason": "후보 등급은 러너 후보에만 매긴다 — 이 종목은 지금 러너 S04 후보가 아님",
+        "grade": null,
+        "starter_grade": null
+      },
+      "runner": {
+        "blank_reason": null,
+        "candidate_blank_reason": "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)",
+        "candidate_id": null,
+        "eligible_families": [
+          "F02_BREAKOUT_CONTINUATION"
+        ],
+        "entry_state": null,
+        "family": null,
+        "family_at": null,
+        "family_blank_reason": "가격 행동 유형(60분봉)은 러너 후보 행에만 찍힘 — 이 종목의 러너 후보 행에 없음",
+        "family_eligible": null,
+        "last_why_not": null,
+        "state": null,
+        "status": "READY",
+        "tracked": false,
+        "tracked_blank_reason": "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)"
+      },
+      "scenario": {
+        "code": "NO_LIVE_DETECTION",
+        "detection": null,
+        "reason": "최근 5거래일 안에 52주 신고가 돌파·박스 돌파 검출이 없음 — S04 는 검출이 있어야 후보가 되고 시나리오를 만든다(두 검출기가 마지막 일봉에서 어느 조건에 미달했는지 함께 싣는다)",
+        "state": null,
+        "status": "NO_SCENARIO"
+      }
+    },
+    "package": {
+      "ladder_policy": "SWING_STARTER_LADDER_V1",
+      "ladder_version": "1.1.0",
+      "plans_starter": false,
+      "strategy_id": "S04_SWING_BREAKOUT",
+      "tranche_policy": "SWING_3_TRANCHE_V1",
+      "version": "1.0.0"
+    },
+    "read_only": {
+      "analysis_only": true,
+      "bot_candidate": false,
+      "note": "분석용 계산 — 봇 후보 등록·주문·예약·러너 상태 변경 없음",
+      "orders": false,
+      "reservations": false,
+      "runner_state_changed": false
+    },
+    "reward": {
+      "blank_reason": "시나리오가 없어 손익 계획 없음",
+      "take_profit": [],
+      "target": null,
+      "text": null
+    },
+    "rule": "symbol_plan.2026-10-03.1",
+    "rules": {
+      "against": [
+        {
+          "code": "NOT_TRACKED",
+          "when": "러너 배포 설정에 이 종목이 없음"
+        },
+        {
+          "code": "BARS_STALE",
+          "when": "마지막 완료 일봉 < 직전 거래일"
+        },
+        {
+          "code": "GRADE_UNKNOWN",
+          "when": "러너가 이 종목 후보 등급을 게시하지 않음"
+        },
+        {
+          "code": "GRADE_AXES_MISSING",
+          "when": "등급 문서의 결손 축이 하나 이상"
+        },
+        {
+          "code": "GRADE_NOT_A",
+          "when": "스타터가 읽는 등급이 A 아님"
+        },
+        {
+          "code": "GRADE_UNDECIDED",
+          "when": "측정 못 한 축이 A 로 올릴 수 있어 스타터 등급 미확정"
+        },
+        {
+          "code": "FAMILY_NOT_ELIGIBLE",
+          "when": "러너가 찍은 Family 가 패키지 허용 목록 밖"
+        },
+        {
+          "code": "EDGE_NO_ESTIMATE",
+          "when": "이 종목 유효 표본 < 10"
+        },
+        {
+          "code": "EDGE_LOW_SAMPLE",
+          "when": "이 종목 유효 표본 10~30"
+        },
+        {
+          "code": "EDGE_CI_LOW",
+          "when": "반등 쪽(BULL) 항목의 95% 구간 하단 < 50%"
+        },
+        {
+          "code": "TRIGGER_ZONE_REJECTS",
+          "when": "트리거 존이 저항(BEAR)이고 되밀림 95% 구간 하단 ≥ 50%"
+        },
+        {
+          "code": "RESISTANCE_IN_CHASE",
+          "when": "트리거 위 첫 저항 존 하단 ≤ 추격 상한"
+        },
+        {
+          "code": "RESISTANCE_BEFORE_TP1",
+          "when": "트리거 위 첫 저항 존 하단 < 1차 익절가"
+        },
+        {
+          "code": "STOP_TOO_WIDE",
+          "when": "(추격 상한 − 손절) / 추격 상한 > 8% — 러너 거부 규칙과 같음"
+        },
+        {
+          "code": "STRUCTURE_BEAR",
+          "when": "마지막 스윙 깊이 구조 돌파가 하락"
+        }
+      ],
+      "id": "symbol_plan.2026-10-03.1",
+      "note": "읽기 규칙일 뿐 진입·사이징·차단 입력이 아님. 통계는 관측 전용"
+    },
+    "runner": {
+      "tracked": false,
+      "tracked_blank_reason": null
+    },
+    "status": "NO_PLAN",
+    "status_reason": {
+      "code": "NO_LIVE_DETECTION",
+      "reason": "최근 5거래일 안에 52주 신고가 돌파·박스 돌파 검출이 없음 — S04 는 검출이 있어야 후보가 되고 시나리오를 만든다(두 검출기가 마지막 일봉에서 어느 조건에 미달했는지 함께 싣는다)"
+    },
+    "stop": {
+      "blank_reason": "시나리오가 없어 손절 좌표도 없음",
+      "price": null
+    },
+    "summary": [
+      {
+        "id": "now",
+        "text": "지금: 스윙 돌파 시나리오 없음 — 최근 5거래일 안 돌파 검출 없음 · 마지막 종가 9,000원(09-25) · 러너 유니버스 밖(분석용 계산)"
+      },
+      {
+        "id": "wait",
+        "text": "기다리는 자리: 돌파 검출 — 52주 신고가 돌파 9,490원(마지막 일봉 미달: 52주 고가의 99% 미만 · 양봉 아님 · 거래량이 20일 평균의 2배 미만) / 박스 상단 돌파 9,490원(마지막 일봉 미달: 종가가 추세 이평 아래 · 상단 확인선(+0.5%) 미돌파) · 검출된 날 트리거·손절·사다리가 정해진다 · 가장 가까운 위 저항 존 9,470원~9,490원(접촉 19회·근거 스윙 고점·위 추세선)"
+      },
+      {
+        "id": "evidence",
+        "text": "근거(관측 통계, 진입 조건 아님): 같은 조건의 과거 빈도 — 비율을 낼 표본 없음 · 마지막 스윙 구조 2025-08-19 하락 BOS"
+      }
+    ],
+    "symbol": "000002",
+    "wait": {
+      "arm_price": null,
+      "chase_cap_bp": null,
+      "chase_limit": null,
+      "conditions": [],
+      "detectors": [
+        {
+          "blank_reason": null,
+          "detector": "MOMENTUM_52W",
+          "evaluated": true,
+          "level": "9490",
+          "unmet": [
+            "52주 고가의 99% 미만",
+            "양봉 아님",
+            "거래량이 20일 평균의 2배 미만"
+          ]
+        },
+        {
+          "blank_reason": null,
+          "detector": "RECTANGLE",
+          "evaluated": true,
+          "level": "9490",
+          "unmet": [
+            "종가가 추세 이평 아래",
+            "상단 확인선(+0.5%) 미돌파"
+          ]
+        }
+      ],
+      "distance_bp": null,
+      "nearest_resistance": {
+        "age_bars": 295,
+        "broken_at": null,
+        "confirm_lag_bars": 6,
+        "confirmed_at": "2025-08-18",
+        "created_at": "2025-08-08",
+        "families": 2,
+        "flips": 0,
+        "hi": "9490",
+        "id": "z1",
+        "last_reaction": {
+          "at": "2026-09-17",
+          "direction": "DOWN"
+        },
+        "lo": "9470",
+        "origin": "SWING_HIGH",
+        "pivots": [
+          {
+            "at": "2025-08-08",
+            "confirmed_at": "2025-08-18",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2025-09-01",
+            "confirmed_at": "2025-09-09",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2025-09-23",
+            "confirmed_at": "2025-10-01",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2025-10-15",
+            "confirmed_at": "2025-10-23",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2025-11-06",
+            "confirmed_at": "2025-11-14",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2025-11-28",
+            "confirmed_at": "2025-12-08",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2025-12-22",
+            "confirmed_at": "2025-12-30",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-01-13",
+            "confirmed_at": "2026-01-21",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-02-04",
+            "confirmed_at": "2026-02-12",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-02-26",
+            "confirmed_at": "2026-03-06",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-03-20",
+            "confirmed_at": "2026-03-30",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-04-13",
+            "confirmed_at": "2026-04-21",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-05-05",
+            "confirmed_at": "2026-05-13",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-05-27",
+            "confirmed_at": "2026-06-04",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-06-18",
+            "confirmed_at": "2026-06-26",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-07-10",
+            "confirmed_at": "2026-07-20",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-08-03",
+            "confirmed_at": "2026-08-11",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-08-25",
+            "confirmed_at": "2026-09-02",
+            "kind": "HIGH",
+            "price": "9490"
+          },
+          {
+            "at": "2026-09-16",
+            "confirmed_at": "2026-09-24",
+            "kind": "HIGH",
+            "price": "9490"
+          }
+        ],
+        "rank": 1,
+        "role": "RESISTANCE",
+        "sources": [
+          "swing_high",
+          "trendline_resistance"
+        ],
+        "state": "ACTIVE",
+        "state_since": "2025-08-18",
+        "strength": 7,
+        "structure_sources": [
+          "equal_highs",
+          "order_block"
+        ],
+        "touches": 19
+      },
+      "text": "기다리는 자리: 돌파 검출 — 52주 신고가 돌파 9,490원(마지막 일봉 미달: 52주 고가의 99% 미만 · 양봉 아님 · 거래량이 20일 평균의 2배 미만) / 박스 상단 돌파 9,490원(마지막 일봉 미달: 종가가 추세 이평 아래 · 상단 확인선(+0.5%) 미돌파) · 검출된 날 트리거·손절·사다리가 정해진다 · 가장 가까운 위 저항 존 9,470원~9,490원(접촉 19회·근거 스윙 고점·위 추세선)",
+      "trigger": null,
+      "zone": null,
+      "zone_blank_reason": null
+    }
+  },
+  "files": []
+}

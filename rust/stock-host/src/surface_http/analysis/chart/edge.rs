@@ -35,7 +35,7 @@ use stock_data::structure::zones::{Zone, ZoneSet};
 
 /// What the daily chart hands the overlay.
 #[derive(Clone, Debug)]
-pub(super) struct EdgeInput {
+pub(crate) struct EdgeInput {
     /// `KR` | `US` (the price-break rule).
     pub market: &'static str,
     /// Session date (`Date32`) of every series row.
@@ -216,7 +216,7 @@ fn market_value(input: &Result<Option<Arc<MarketEdge>>, String>, market: &str) -
 
 /// The `edge_stats` overlay of a daily chart's completed bars (`bars`, one scale, with their
 /// session dates), the zone set the `zones` overlay drew, and the market summaries.
-pub(super) fn edge_overlay(
+pub(crate) fn edge_overlay(
     bars: &[Bar],
     visible_from: usize,
     zone_set: Option<&ZoneSet>,

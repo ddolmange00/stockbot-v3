@@ -570,15 +570,15 @@ pub struct Evaluation<'a> {
     pub now_ns: i64,
 }
 
-fn px(price: Fixed) -> String {
+pub(super) fn px(price: Fixed) -> String {
     decimal(price.raw(), i64::from(price.scale()))
 }
 
-fn at(ns: i64) -> Value {
+pub(super) fn at(ns: i64) -> Value {
     rfc3339_micros(ns.div_euclid(1_000)).map_or(Value::Null, Value::String)
 }
 
-fn local_date_text(market: MarketId, ns: i64) -> String {
+pub(super) fn local_date_text(market: MarketId, ns: i64) -> String {
     local_datetime(ns, market_tz(market))
         .format("%Y-%m-%d")
         .to_string()
@@ -586,7 +586,7 @@ fn local_date_text(market: MarketId, ns: i64) -> String {
 
 /// `(a − b) / base` in basis points, rounded toward zero; `None` for a
 /// non-positive base or mixed scales.
-fn bp(a: Fixed, b: Fixed, base: Fixed) -> Option<i64> {
+pub(super) fn bp(a: Fixed, b: Fixed, base: Fixed) -> Option<i64> {
     if a.scale() != b.scale() || base.scale() != a.scale() || base.raw() <= 0 {
         return None;
     }
@@ -596,6 +596,19 @@ fn bp(a: Fixed, b: Fixed, base: Fixed) -> Option<i64> {
 
 fn gap(field: &str, reason: &str) -> Value {
     json!({"field": field, "reason": reason})
+}
+
+/// `FEATURE.atr_14` of `d1` as the runner publishes it (`wilder_atr` through
+/// `fixed_from_stat` — the fact value) and reads it back as a statistic on
+/// the prices' scale. `None` without enough bars.
+pub(super) fn feature_atr(d1: &[Bar]) -> Option<(Fixed, AtrValue)> {
+    let scale = d1.last()?.close().scale();
+    let value = match wilder_atr(d1, ATR_PERIOD) {
+        Ok(Some(atr)) => fixed_from_stat(atr.stat()).ok()?,
+        _ => return None,
+    };
+    let atr = AtrValue::new(to_f64(value), scale).ok()?;
+    Some((value, atr))
 }
 
 /// The request-time scenario (module doc). Pure: the same inputs give the
@@ -684,12 +697,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         }
     };
     // `FEATURE.atr_14` as the runner publishes and reads it.
-    let atr = match wilder_atr(e.d1, ATR_PERIOD) {
-        Ok(Some(atr)) => fixed_from_stat(atr.stat())
-            .ok()
-            .and_then(|value| AtrValue::new(to_f64(value), latest.close().scale()).ok()),
-        _ => None,
-    };
+    let atr = feature_atr(e.d1).map(|(_, atr)| atr);
     let calendar = e.calendar;
     let weeks = weeks_before(e.w1, latest, calendar, market);
     let level_detections: Vec<Detection> = match &breakout.live {

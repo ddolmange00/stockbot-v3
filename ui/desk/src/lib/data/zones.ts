@@ -62,7 +62,7 @@ export interface ZoneList {
   blank_reason: string | null;
 }
 
-function parseZone(value: unknown, path: string): SrZone {
+export function parseZone(value: unknown, path: string): SrZone {
   const o = obj(value, path);
   const reaction = opt(o, 'last_reaction');
   return {

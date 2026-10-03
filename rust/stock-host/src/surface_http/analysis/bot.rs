@@ -29,14 +29,15 @@ use serde_json::{Value, json};
 use super::Instrument;
 use crate::legacy_import::SourceStatus;
 use crate::surface_http::briefing::NameIndex;
+use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::display::{self, Display};
 use crate::surface_http::runtime::read::{
     Candidate, Defect, DisplayFacts, NoTrade, POSITION_COLUMNS, Position, candidate_rows,
     display_facts, no_trade_rows, position_rows,
 };
 use crate::surface_http::runtime::{
-    Answer, RuntimeConfig, candidate_row, no_trade_row, open_all, position_row, sql_refused,
-    waiting_order,
+    Answer, Refused, RuntimeConfig, candidate_row, no_trade_row, open_all, position_row,
+    sql_refused, waiting_order,
 };
 
 /// Candidates read per deployment (newest first).
@@ -197,6 +198,26 @@ fn timeline(candidates: &[Value], no_trades: &[Value]) -> Vec<Value> {
 
 /// `ui.runtime_instrument.v1`; `now_us` judges the display facts' age.
 pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument, now_us: i64) -> Answer {
+    read_detailed(config, names, inst, now_us).map(|read| (read.data, read.files))
+}
+
+/// [`read`] and, beside it, the §3-3 grade document the runner restated for
+/// each open candidate (`Display::candidate_grade`, keyed by candidate id) —
+/// the conditional plan (`ui.symbol_plan.v1`) reads it; this model itself
+/// does not carry it.
+pub(crate) struct Detailed {
+    pub data: Value,
+    pub files: Vec<SourceFile>,
+    pub grades: BTreeMap<String, Value>,
+}
+
+/// [`read`] with the open candidates' grade documents ([`Detailed`]).
+pub(crate) fn read_detailed(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    inst: &Instrument,
+    now_us: i64,
+) -> Result<Detailed, Refused> {
     let opened = open_all(config);
     let ids = opened.instruments.ids_of(inst.market, &inst.symbol);
     let mut held = Held::default();
@@ -344,9 +365,15 @@ pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument, now_us
     } else {
         Some("러너 후보 기록 없음 — 이 종목에서 발견된 후보가 아직 없음".to_string())
     };
+    let grades: BTreeMap<String, Value> = open
+        .iter()
+        .map(|c| {
+            let id = c.record.id.as_str();
+            (id.to_string(), shown.candidate_grade(id))
+        })
+        .collect();
     let (name, name_reason) = super::overview::dictionary_name(names, inst);
-    Ok((
-        json!({
+    let data = json!({
             "market": inst.market,
             "symbol": inst.symbol,
             "name": name,
@@ -370,7 +397,10 @@ pub fn read(config: &RuntimeConfig, names: &NameIndex, inst: &Instrument, now_us
             "timeline": timeline(&all_rows, &no_trade_rows),
             "gaps": gaps(),
             "row_defects": held.defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
-        }),
-        opened.files,
-    ))
+    });
+    Ok(Detailed {
+        data,
+        files: opened.files,
+        grades,
+    })
 }

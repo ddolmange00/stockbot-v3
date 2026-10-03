@@ -1,0 +1,68 @@
+/**
+ * 지금 계획(`ui.symbol_plan.v1`)을 화면에 옮기는 순수 함수 — 차트 선·상자, 사다리 표의 칸 글자.
+ * 값·문장·판정은 서버 것 그대로다: 여기서는 서버 차트 좌표(`chart.lines`·`chart.zones`)를 차트 부품의 모양으로 바꾸고,
+ * 이미 그린 러너 카드 레벨과 같은 가격은 한 번만 그리며, 코드를 사전 말로 옮길 뿐이다.
+ */
+import type { Bar } from '../../data/instrument';
+import type { PlanChartLine, PlanRow, SymbolPlanData } from '../../data/symbolPlan';
+import type { Level, PlanBox } from './CandleChart.svelte';
+import { priceText } from './view';
+
+const LINE_TONE: Readonly<Record<string, Level['tone']>> = {
+  TRIGGER: 'entry',
+  CHASE: 'chase',
+  STOP: 'stop',
+  LEG2: 'leg',
+  LEG3: 'leg',
+  TP1: 'target',
+  TP2: 'target',
+};
+
+/** 계획 선 → 차트 레벨. 모르는 역할은 흐린 선(이름표는 서버 글자). */
+export function planLevels(lines: readonly PlanChartLine[]): Level[] {
+  return lines.map((l) => ({ key: l.key, price: l.price, label: l.label, tone: LINE_TONE[l.role] ?? 'chase' }));
+}
+
+/** 러너 카드 레벨 뒤에 계획 선을 붙인다 — 같은 가격(10진 문자열이 같은 값)의 선은 한 번만. */
+export function mergeLevels(first: readonly Level[], plan: readonly Level[]): Level[] {
+  const seen = new Set(first.map((l) => Number(l.price)));
+  return [...first, ...plan.filter((l) => !seen.has(Number(l.price)))];
+}
+
+/** 계획 존 → 차트 상자. 시작 = 존이 생긴 거래일(그 날 봉이 없으면 그 뒤 첫 봉, 보이는 구간 앞이면 첫 봉), 끝 = 현재까지. */
+export function planBoxes(plan: SymbolPlanData | null, bars: readonly Bar[]): PlanBox[] {
+  if (!plan || bars.length === 0) return [];
+  const out: PlanBox[] = [];
+  for (const z of plan.chart.zones) {
+    const lo = Number(z.lo);
+    const hi = Number(z.hi);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
+    const at = z.from === null ? 0 : bars.findIndex((b) => b.date >= (z.from as string));
+    out.push({ key: z.key, lo, hi, from: at < 0 ? bars.length - 1 : at, label: z.label, tone: z.role === 'STOP_ZONE' ? 'stop' : 'wait' });
+  }
+  return out;
+}
+
+/** 사다리 칸의 가격 글자 — 구간이면 "lo ~ hi", 하나면 그 값, 없으면 "—". */
+export function rowPrice(r: PlanRow): string {
+  if (r.price !== null && r.price_to !== null) return `${priceText(r.price)} ~ ${priceText(r.price_to)}`;
+  return r.price !== null ? priceText(r.price) : '—';
+}
+
+/** 화면에 그릴 사다리 — 활성 판본의 칸, 그 판본이 사다리를 안 쓰면 "활성 시" 칸도 함께. */
+export function ladderColumns(plan: SymbolPlanData): { title: string; rows: PlanRow[]; note: string | null }[] {
+  const l = plan.ladder;
+  if (!l) return [];
+  const out = [{ title: `지금 판본 ${l.version ?? '—'}`, rows: l.rows, note: l.refusal?.text ?? null }];
+  if (!l.active && l.if_active) out.push({ title: `사다리 판본 ${l.if_active.version ?? '—'} 활성 시`, rows: l.if_active.rows, note: l.if_active.refusal?.text ?? null });
+  return out;
+}
+
+/** 조건부 빈도 한 칸 — 비율(구간) · 표본, 비율이 없으면 사유 대신 표본만. 서버 숫자를 % 로만 바꾼다. */
+export function estimateText(e: { n: number | null; n_eff: number | null; rate: number | null; ci_lo: number | null; ci_hi: number | null } | null): string {
+  if (!e) return '—';
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  const sample = `표본 ${e.n ?? '—'}건 · 유효 ${e.n_eff === null ? '—' : e.n_eff.toFixed(1)}`;
+  if (e.rate === null || e.ci_lo === null || e.ci_hi === null) return `비율 없음 · ${sample}`;
+  return `${pct(e.rate)} (${pct(e.ci_lo)}~${pct(e.ci_hi)}) · ${sample}`;
+}
