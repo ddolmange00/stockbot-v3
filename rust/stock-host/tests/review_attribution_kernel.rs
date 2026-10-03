@@ -755,3 +755,57 @@ fn a_verdict_waits_for_its_sample_and_then_states_the_measurement() {
     assert_eq!(g["performance"]["evidence_label"], "REVIEW");
     assert_eq!(g["performance"]["r"]["max_drawdown_bp"], 300_000);
 }
+
+/// STR-26 (§7-1 ⑤): the runner's adverse-filing exit (`ADVERSE_DISCLOSURE`, protective `AUTO`)
+/// is its own class in the protective family and counts as a strategy exit — never `UNKNOWN`.
+#[test]
+fn an_adverse_disclosure_exit_is_its_own_protective_class() {
+    let k = |raw| f(raw, 0);
+    let mut bars: Bars = BTreeMap::new();
+    bars.insert(
+        ("KR", "I".into()),
+        vec![
+            kr_bar(0, 1_000, 1_010, 990, 1_000),
+            kr_bar(1, 1_000, 1_005, 930, 940),
+        ],
+    );
+    // I · RECTANGLE · buy 10 @1000 (stop 900 → R 100, 1R 1000), sold 10 @940 on the filing:
+    // realized −600 − fees 10 = −610 → −0.61R.
+    let trade_i = swing(
+        "I",
+        MarketId::Kr,
+        "I",
+        "RECTANGLE",
+        vec![leg("i-in", 10, k(1_000), k(5), kr_at(0), None)],
+        vec![leg(
+            "i-out",
+            10,
+            k(940),
+            k(5),
+            kr_at(1),
+            Some("ADVERSE_DISCLOSURE"),
+        )],
+        k(-610),
+        k(10),
+        (k(900), k(900)),
+        k(100),
+        k(1_000),
+    );
+    let built = kernel::build(
+        &[MarketId::Kr],
+        true,
+        &period("ALL", None, day(30)),
+        &[trade_i],
+        &[],
+        &[],
+        &bars,
+    );
+    let i = trade(&built.trades, "I");
+    assert_eq!(i["exit_class"], "ADVERSE_DISCLOSURE");
+    assert_eq!(i["exits"][0]["class"], "ADVERSE_DISCLOSURE");
+    assert_eq!(i["net_r_bp"], -6_100);
+    golden(
+        "review_attribution_adverse_disclosure",
+        &json!({"trade": i, "totals": built.totals}),
+    );
+}

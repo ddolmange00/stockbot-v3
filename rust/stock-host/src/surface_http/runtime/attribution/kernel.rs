@@ -31,7 +31,10 @@
 //! (`RAISED_STOP` — break-even arm or structure trail) or the initial stop
 //! itself (`INITIAL_STOP`). A stop sell whose stops are unknown is
 //! `STOP_UNCLASSIFIED`; a sell whose cause cannot be read is `UNKNOWN`. The
-//! lot's class is its last sell's.
+//! lot's class is its last sell's. The `STRATEGY.md` §7-1 ⑤ adverse-filing
+//! exit (`ADVERSE_DISCLOSURE`, a protective `AUTO` exit of the runner) is its
+//! own class in the protective (`STOP`) family — not a price stop, so it stays
+//! out of the "손절 후 반등" follow-up.
 //!
 //! # Path metrics (completed daily bars — `PATH_BASIS`)
 //!
@@ -277,6 +280,7 @@ pub enum ExitClass {
     TrailStop,
     StopUnclassified,
     ProtectionFallback,
+    AdverseDisclosure,
     Giveback,
     ReverseSignal,
     TakeProfit1,
@@ -289,13 +293,14 @@ pub enum ExitClass {
 
 impl ExitClass {
     /// Every class, in the order the model lists them.
-    pub const ALL: [ExitClass; 14] = [
+    pub const ALL: [ExitClass; 15] = [
         ExitClass::InitialStop,
         ExitClass::RaisedStop,
         ExitClass::BreakevenStop,
         ExitClass::TrailStop,
         ExitClass::StopUnclassified,
         ExitClass::ProtectionFallback,
+        ExitClass::AdverseDisclosure,
         ExitClass::Giveback,
         ExitClass::ReverseSignal,
         ExitClass::TakeProfit1,
@@ -315,6 +320,7 @@ impl ExitClass {
             ExitClass::TrailStop => "TRAIL_STOP",
             ExitClass::StopUnclassified => "STOP_UNCLASSIFIED",
             ExitClass::ProtectionFallback => "PROTECTION_FALLBACK",
+            ExitClass::AdverseDisclosure => "ADVERSE_DISCLOSURE",
             ExitClass::Giveback => "GIVEBACK",
             ExitClass::ReverseSignal => "REVERSE_SIGNAL",
             ExitClass::TakeProfit1 => "TAKE_PROFIT_1",
@@ -334,7 +340,8 @@ impl ExitClass {
             | ExitClass::BreakevenStop
             | ExitClass::TrailStop
             | ExitClass::StopUnclassified
-            | ExitClass::ProtectionFallback => "STOP",
+            | ExitClass::ProtectionFallback
+            | ExitClass::AdverseDisclosure => "STOP",
             ExitClass::Giveback | ExitClass::TakeProfit1 | ExitClass::TakeProfit2 => "PROFIT",
             ExitClass::ReverseSignal => "SIGNAL",
             ExitClass::TimeStop | ExitClass::HoldingLimit => "TIME",
@@ -396,6 +403,7 @@ pub fn classify(
             }
         }
         Some("PROTECTION_DEADLINE") => ExitClass::ProtectionFallback,
+        Some("ADVERSE_DISCLOSURE") => ExitClass::AdverseDisclosure,
         Some("GIVEBACK") => ExitClass::Giveback,
         Some("REVERSE_SIGNAL") => ExitClass::ReverseSignal,
         Some("TAKE_PROFIT_1") => ExitClass::TakeProfit1,
@@ -1641,6 +1649,13 @@ mod tests {
             classify(Some("HUMAN_PROTECT"), &[], first, first),
             ExitClass::Human
         );
+        // §7-1 ⑤: the adverse-filing exit is a protective strategy exit, not a price stop.
+        let adverse = classify(Some("ADVERSE_DISCLOSURE"), &["TAKE_PROFIT_1"], first, raised);
+        assert_eq!(adverse, ExitClass::AdverseDisclosure);
+        assert_eq!(adverse.code(), "ADVERSE_DISCLOSURE");
+        assert_eq!(adverse.family(), "STOP");
+        assert!(adverse.eligible());
+        assert!(!adverse.after_stop());
         assert_eq!(classify(None, &[], first, first), ExitClass::Unknown);
         assert_eq!(
             classify(Some("NEW_RUNG"), &[], first, first),

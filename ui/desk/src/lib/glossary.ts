@@ -1951,6 +1951,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     TRAIL_STOP: '추적 손절',
     STOP_UNCLASSIFIED: '손절(손절값 미상)',
     PROTECTION_FALLBACK: '보호 기한 청산',
+    ADVERSE_DISCLOSURE: '악재 공시 청산',
     GIVEBACK: '수익 반납 청산',
     REVERSE_SIGNAL: '역신호 청산',
     TAKE_PROFIT_1: '1차 익절',
