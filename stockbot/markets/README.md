@@ -21,18 +21,19 @@
 | 기업분석 | `kr/analysis/`: `produce_kr_company_analysis.py` · `dart_analysis_loaders.py` | `us/analysis/`: `produce_us_company_analysis.py` · `finnhub_analysis_loaders.py` |
 | 지수 이력 | `kr/market_context/krx_index_history.py` | `us/us_index_history.py` |
 
-## kr/ — 67 모듈
+## kr/ — 60 모듈
 
 - **루트 (3)**: `scan_profile.py`(`policy_for`·`ensure_runnable` — 슬롯 실행 정책), `cost_model.py`, `kr_tick.py`
-- **feed/ (5)**: `kis_feed.py`(`KisDataFeed`), `kis_indicator_feed.py`, `kis_daily_records.py`, `kis_minute_records.py`, `kis_daily_minute_records.py`
+- **feed/ (6)**: `kis_feed.py`(`KisDataFeed`), `kis_indicator_feed.py`, `kis_daily_records.py`, `kis_minute_records.py`, `kis_daily_minute_records.py`, `lake_minute_sessions.py`
 - **gates/ (2)**: `universe_filter.py`(`filter_universe` — 시총·거래량·가격), `stock_status.py`(정지·관리)
-- **market_context/ (6)**: `market_context_builder.py`(`build_market_context` — 단일 생산자), `kospi_regime.py`, `kospi_regime_feed.py`, `kis_index_records.py`, `krx_index_history.py`, `sector_flow.py`
+- **market_context/ (5)**: `market_context_builder.py`(`build_market_context` — 단일 생산자), `kospi_regime.py`, `kis_index_records.py`, `krx_index_history.py`, `sector_flow.py`
 - **signals/ (3)**: `dart_disclosure.py`, `dart_disclosure_enrich.py`, `limit_up.py`
-- **sources/KIS (15)**: `kis_quote_feed`, `kis_intraday_provider`, `kis_order_book_provider`, `kis_ranking`, `kis_fundamentals`, `kis_broker_provider`, `kis_credit_provider`, `kis_frgnmem_provider`, `kis_market_investor_flow`, `kis_supply_short_providers`, `kis_stock_status_provider`, `kis_sector_master`, `kis_research_axes`, `kis_index_realtime`, `kis_krx_fallback`
-- **sources/KRX (12)**: `krx_universe`, `krx_ohlcv`, `krx_ohlcv_cache`, `krx_bar_provider`, `krx_openapi_client`, `krx_sector`, `krx_board_context`, `krx_breadth_provider`, `krx_factor_provider`, `krx_rs_provider`, `krx_supply_short_providers`, `krx_short_balance_inbox`
-- **sources/DART (8)**: `dart_client`, `dart_company_fundamentals`, `dart_business_report`, `dart_deep_financials`, `dart_document_metrics`, `dart_governance_events`, `dart_structured_risk`, `dart_piotroski_provider`
-- **sources/기타 (9)**: `ecos_macro`(한국은행), `customs_trade`, `fnspace_consensus`, `naver_news`, `naver_report_discovery`, `night_market`, `archive_daily_source`, `kr_earnings_calendar`, `kr_macro_calendar`
+- **sources/KIS (10)**: `kis_quote_feed`, `kis_order_book_provider`, `kis_fundamentals`, `kis_market_investor_flow`, `kis_supply_short_providers`, `kis_stock_status_provider`, `kis_sector_master`, `kis_research_axes`, `kis_index_realtime`, `kis_krx_fallback`
+- **sources/KRX (10)**: `krx_universe`, `krx_ohlcv`, `krx_ohlcv_cache`, `krx_bar_provider`, `krx_openapi_client`, `krx_board_context`, `krx_breadth_provider`, `krx_rs_provider`, `krx_supply_short_providers`, `krx_short_balance_inbox`
+- **sources/DART (7)**: `dart_client`, `dart_company_fundamentals`, `dart_business_report`, `dart_deep_financials`, `dart_document_metrics`, `dart_governance_events`, `dart_structured_risk`
+- **sources/기타 (10)**: `desk_collectors`(데스크 수집 빌더), `ecos_macro`(한국은행), `customs_trade`, `fnspace_consensus`, `naver_news`, `naver_report_discovery`, `night_market`, `archive_daily_source`, `kr_earnings_calendar`, `kr_macro_calendar`
 - **analysis/ (2)**·**calendar/ (2)**: 위 표 참조
+- 삭제(STR-25 1-D2): 구 KR 라이브 스캔 전용 어댑터 `kis_broker_provider`·`kis_credit_provider`·`kis_frgnmem_provider`·`kis_intraday_provider`·`kis_ranking`·`krx_factor_provider`·`krx_sector`·`dart_piotroski_provider`·`market_context/kospi_regime_feed` — 소비자(`app/scan/live_providers`)와 함께. 판단·수학 원본(`strategies/signals/flow_signals/*`·`market_data/factor_momentum`·`market_data/sector_rs`·`kospi_regime`)은 남는다.
 
 ## us/ — 41 모듈
 

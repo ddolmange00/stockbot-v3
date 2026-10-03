@@ -135,17 +135,15 @@ def test_measurement_contract_is_the_frozen_kr_contract():
 
 
 def test_date_align_is_the_single_kernel_function():
-    """US 경로의 ``date_align`` == 커널 함수 **같은 객체**(KR 어댑터가 부르는 그것) + 규약 확인.
+    """US 경로의 ``date_align`` == 커널 함수 **같은 객체** + 규약 확인.
 
     S11-f 이전에는 KR ``KrxFactorMomentumProvider._date_align`` 과 US 사본 두 벌이 있어 같은
-    입력·같은 출력을 대조해야 했다. 이제 사본이 없다 — 정렬 규약은 커널 함수 하나다.
+    입력·같은 출력을 대조해야 했다. 이제 사본이 없다 — 정렬 규약은 커널 함수 하나다(KR 어댑터
+    ``krx_factor_provider`` 는 구 KR 스캔과 함께 삭제됐다 — STR-25 1-D2, Rust = stock-data factor.rs).
     """
     from stockbot.market_data.factor_momentum import date_align as kernel_date_align
-    from stockbot.markets.kr.sources import krx_factor_provider as krx
 
     assert ufp.date_align is kernel_date_align
-    assert krx.date_align is kernel_date_align
-    assert not hasattr(krx.KrxFactorMomentumProvider, "_date_align")  # 사본 삭제 락
 
     index = {"20240102": 10.0, "20240103": 11.0, "20240104": 12.0, "20240105": 13.0}
     symbols = {

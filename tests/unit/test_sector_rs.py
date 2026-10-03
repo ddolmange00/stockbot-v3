@@ -1,14 +1,11 @@
-"""Tests for sector relative-strength (SCAN-9): pure signal + lookup + 분류 어댑터 + enrichment.
+"""Tests for sector relative-strength (SCAN-9): pure signal + lookup + enrichment.
 
 Pure cross-sectional math (cap-weighting, market return, rank, leading/lagging), the symbol→RS
-lookup, KIS 마스터 업종 분류 어댑터, and the soft-tag vote/enrich wiring (family_scores empty,
-data-honest omit).
+lookup, and the soft-tag vote/enrich wiring (family_scores empty, data-honest omit).
 
-DK-18 S8(2026-09-03): 분류 소스가 KRX MDC 프레임(업종명+등락률+시총 한 덩어리)에서 **KIS 종목
-마스터 단일**로 바뀌었다. 마스터는 업종만 주므로 어댑터 테스트도 "프레임 파싱"이 아니라 "분류 귀속 +
-무분류 정직 표기"를 잠근다. S9-a(2026-09-05): 수치축(등락률·시총)은 per-date OHLCV 캐시에서 오고,
-분류와 수치축을 잇는 순수 조립(``build_sector_members``)이 **탈락 사유를 종류별로 센다** — 라이브
-판독·evidence 배선은 ``test_live_providers.py`` 소관이다.
+KIS 마스터 업종 분류 어댑터와 분류×수치축 member 조립(``krx_sector``)은 구 KR 스캔의 provider
+조립(``live_providers``)과 함께 삭제됐다(STR-25 1-D2). 그 조립 규칙(한 창 두 세션 날짜·정직
+집계)은 Rust ``stock-data/src/relative_strength.rs``, RS 수학은 ``sector_rs.rs`` 가 소유한다.
 """
 from __future__ import annotations
 
@@ -21,14 +18,6 @@ from stockbot.market_data.sector_rs import (
     SectorRsLookup,
     SectorRsParams,
     compute_sector_rs_map,
-)
-from stockbot.markets.kr.sources.krx_sector import (
-    CAP_SOURCE_MISSING,
-    CAP_SOURCE_OFFICIAL,
-    CAP_SOURCE_VALUE_MASTER,
-    SectorAssignment,
-    build_sector_members,
-    sector_taxonomy_from_kis_master,
 )
 from stockbot.strategies.signals.enrich import (
     TAG_SECTOR_LAGGING,
@@ -129,121 +118,6 @@ def test_sector_rs_lookup_resolves_symbol_sector():
     assert look.get_sector_rs("A0").is_leading is True
     assert look.get_sector_rs("C0").is_lagging is True
     assert look.get_sector_rs("UNKNOWN") is None  # symbol not in any sector
-
-
-# ── KIS 마스터 분류 어댑터 ────────────────────────────────────────────────────
-
-class _KisRow:
-    def __init__(self, name: str, sector: str, blank_reason: str = "") -> None:
-        self.name = name
-        self.sector = sector
-        self.blank_reason = blank_reason
-
-
-class _Taxonomy:
-    def __init__(self, rows) -> None:
-        self.rows = rows
-
-
-def test_taxonomy_maps_symbols_to_sectors_and_counts_named_rows():
-    rows, stats = sector_taxonomy_from_kis_master(
-        _Taxonomy({
-            "005930": _KisRow("삼성전자", "전기전자"),
-            "005380": _KisRow("현대차", "운송장비·부품"),
-        })
-    )
-
-    assert rows["005930"] == SectorAssignment(sector="전기전자", name="삼성전자")
-    assert (stats.total, stats.from_kis, stats.kis_code_only, stats.unclassified) == (2, 2, 0, 0)
-
-
-def test_unresolved_sector_name_keeps_the_code_value_and_is_counted_separately():
-    """한글명을 못 받았으면 **코드값 그대로** 노출한다 — 그룹핑은 정확하고 이름은 날조하지 않는다."""
-    rows, stats = sector_taxonomy_from_kis_master(
-        _Taxonomy({"000660": _KisRow("SK하이닉스", "0013", blank_reason="sector_name_unresolved")})
-    )
-
-    assert rows["000660"].sector == "0013"
-    assert (stats.from_kis, stats.kis_code_only) == (0, 1)
-
-
-def test_unassigned_sector_stays_empty_without_a_krx_fallback():
-    """KIS 가 업종을 안 준 종목(스팩 등)은 ""로 남는다 — 구 KRX 업종명 폴백은 삭제됐다."""
-    rows, stats = sector_taxonomy_from_kis_master(
-        _Taxonomy({"900000": _KisRow("스팩1호", "")})
-    )
-
-    assert rows["900000"] == SectorAssignment(sector="", name="스팩1호")
-    assert stats.unclassified == 1
-
-
-def test_missing_taxonomy_is_empty_not_fabricated():
-    for taxonomy in (None, object(), _Taxonomy(["not", "a", "dict"])):
-        rows, stats = sector_taxonomy_from_kis_master(taxonomy)
-        assert rows == {}
-        assert stats.total == 0
-
-
-# ── 수치축 member 조립(S9-a: 분류 + 등락률/시총 → cross-section) ─────────────────
-
-def _assignments(**by_symbol) -> dict:
-    return {sym: SectorAssignment(sector=sec, name=sym) for sym, sec in by_symbol.items()}
-
-
-def test_build_sector_members_joins_returns_and_caps_with_source_counts():
-    """분류 + 수익률 + 시총 → cross-section, 그리고 **시총 출처를 센다**(가중치 계보)."""
-    members, stats = build_sector_members(
-        _assignments(A="AA", B="AA", C="BB"),
-        return_pct_fn={"A": 5.0, "B": -1.0, "C": 2.0}.get,
-        market_cap_fn=lambda t: (
-            (1e11, CAP_SOURCE_OFFICIAL) if t != "B" else (2e11, CAP_SOURCE_VALUE_MASTER)
-        ),
-    )
-
-    assert [(m.symbol, m.sector, m.market_cap_krw, m.return_pct) for m in members] == [
-        ("A", "AA", 1e11, 5.0), ("B", "AA", 2e11, -1.0), ("C", "BB", 1e11, 2.0)
-    ]
-    assert (stats.classified, stats.members) == (3, 3)
-    assert (stats.cap_official, stats.cap_value_master) == (2, 1)
-
-
-def test_build_sector_members_drops_unclassified_symbols_without_counting_them():
-    """업종 없는 종목은 후보 자체가 아니다 — 가짜 섹터 버킷도, coverage 분모 오염도 없다."""
-    members, stats = build_sector_members(
-        _assignments(A="AA", SPAC=""),
-        return_pct_fn=lambda t: 1.0,
-        market_cap_fn=lambda t: (1e11, CAP_SOURCE_OFFICIAL),
-    )
-
-    assert [m.symbol for m in members] == ["A"]
-    assert stats.classified == 1  # 무분류 종목은 분모에 안 들어간다
-
-
-def test_build_sector_members_counts_missing_return_and_missing_cap_separately():
-    """빠진 종목은 **사유별로** 센다 — 결손이 조용하면 '약한 섹터'와 '표본 빠진 섹터'가 섞인다."""
-    members, stats = build_sector_members(
-        _assignments(A="AA", B="AA", C="AA"),
-        return_pct_fn={"A": 5.0, "B": 1.0}.get,          # C = series 사용 불가
-        market_cap_fn=lambda t: (
-            (1e11, CAP_SOURCE_OFFICIAL) if t == "A" else (None, CAP_SOURCE_MISSING)
-        ),
-    )
-
-    assert [m.symbol for m in members] == ["A"]
-    assert (stats.classified, stats.members) == (3, 1)
-    assert (stats.no_return, stats.cap_missing) == (1, 1)
-
-
-def test_build_sector_members_rejects_non_positive_caps_instead_of_weighting_zero():
-    """시총 0/음수는 '작은 종목'이 아니라 **모르는 값**이다 — cap-weight 에 넣지 않는다."""
-    members, stats = build_sector_members(
-        _assignments(A="AA"),
-        return_pct_fn=lambda t: 1.0,
-        market_cap_fn=lambda t: (0.0, CAP_SOURCE_OFFICIAL),
-    )
-
-    assert members == []
-    assert stats.cap_missing == 1
 
 
 # ── enrichment vote ──────────────────────────────────────────────────────────

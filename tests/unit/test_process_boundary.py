@@ -56,6 +56,17 @@ _RETIRED_PATHS = (
     "stockbot/surface/discord",
     # KIS WebSocket chart stream: the collector is the Rust stock-stream (stockctl [collector]).
     "stockbot/market_data/bars/kis_live_chart_stream.py",
+    # Legacy KR live-scan enrichment adapters (STR-25 1-D2): their only consumer was the deleted
+    # app/scan/live_providers; the KR scan is stock-host composition/scan.rs + discovery.rs.
+    "stockbot/markets/kr/sources/kis_broker_provider.py",
+    "stockbot/markets/kr/sources/kis_credit_provider.py",
+    "stockbot/markets/kr/sources/kis_frgnmem_provider.py",
+    "stockbot/markets/kr/sources/kis_intraday_provider.py",
+    "stockbot/markets/kr/sources/kis_ranking.py",
+    "stockbot/markets/kr/sources/krx_factor_provider.py",
+    "stockbot/markets/kr/sources/krx_sector.py",
+    "stockbot/markets/kr/sources/dart_piotroski_provider.py",
+    "stockbot/markets/kr/market_context/kospi_regime_feed.py",
 )
 # Of the retired paths, the trading-authority packages must also stay named in RETIRED_MODULES.
 _FENCED_RETIRED_ROOTS = ("stockbot/app/", "stockbot/execution/")

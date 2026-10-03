@@ -465,8 +465,8 @@ def run_scan(
     # SH-8.12 그룹 B: 여기에 **실시간 순위 seed**(KIS 거래량/등락률 상위 30)가 합류한다. 어제 완료봉
     # universe 는 "지금 터지고 있는 종목"을 정의상 못 본다 — 그 축을 additive 로 얹는 유일한 지점이
     # 이 seed seam 이다(universe 를 순위 TR 로 **대체**하는 것은 금지 — 30종목 universe 로 쪼그라들고
-    # breadth 는 영구 STRONG 거짓값이 된다. 근거·회귀가드 = kis_ranking 모듈 docstring 및
-    # tests/unit/test_kis_ranking.py::TestBreadthReplacementIsUnsafe).
+    # breadth 는 영구 STRONG 거짓값이 된다. 근거 = kis_ranking 모듈 docstring·TestBreadthReplacementIsUnsafe
+    # — 둘 다 구 KR 라이브 스캔과 함께 삭제됨(STR-25 1-D2, git 이력)).
     seed_scouts: list[ScoutResult] = []
     seed_symbol_set: frozenset[str] = frozenset()
     seed_watchlist_symbols: frozenset[str] = frozenset()
@@ -1779,8 +1779,8 @@ def _prepare_seed_scouts(
 
     ⚠️ **측정 무결(불변식)**: universe(측정 모집단)는 전혀 건드리지 않는다 — seed 는 별도 리스트로만
     흐른다. 특히 실시간 순위 seed 는 **오늘의 등락률/거래량으로 선택된 표본**이라 universe/breadth
-    모집단에 섞이면 selection bias 로 시장 통계가 조용히 거짓이 된다(``kis_ranking`` 모듈 docstring ·
-    ``TestBreadthReplacementIsUnsafe``). 호출부가 fail-soft 로 감싼다.
+    모집단에 섞이면 selection bias 로 시장 통계가 조용히 거짓이 된다(삭제된 ``kis_ranking`` 모듈
+    docstring · ``TestBreadthReplacementIsUnsafe`` — STR-25 1-D2, git 이력). 호출부가 fail-soft 로 감싼다.
     """
     watchlist_wanted: frozenset[str] = frozenset()
     if store is not None:

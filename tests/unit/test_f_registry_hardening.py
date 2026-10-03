@@ -12,7 +12,6 @@ from stockbot.market_data.market_context.market_breadth import (
     MarketBreadthParams,
     compute_market_breadth,
 )
-from stockbot.markets.kr.sources.kis_credit_provider import _parse_days
 from stockbot.shared.contracts.candidate_schema import CANDIDATE_TYPE_ORDER, CANDIDATE_TYPES
 from stockbot.shared.contracts.scanner_models import (
     BarData,
@@ -122,45 +121,6 @@ def test_breadth_real_session_still_computes():
     ]
     snap = compute_market_breadth(members, p)
     assert snap is not None  # 실제 세션 움직임 = 정상 산출
-
-
-# --------------------------------------------------------------------------- #
-# 10. credit balance date-cap (F 등록부 D)
-# --------------------------------------------------------------------------- #
-
-def _credit_payload(dates_newest_first: list[str]) -> dict:
-    # KIS output = most-recent-first (probe-verified); _parse_days reverses to ascending.
-    # magnitude = 융자 잔고 주식수(whol_loan_rmnd_stcn) — 2026-08-02 재probe 로 gvrt 가 공여율
-    # 임이 확정돼 잔고 필드로 교체됐다(kis_credit_provider 모듈 docstring 검산 참조).
-    return {
-        "output": [
-            {"deal_date": d, "whol_loan_rmnd_stcn": "1000"} for d in dates_newest_first
-        ]
-    }
-
-
-def test_credit_future_dated_rows_dropped_on_replay():
-    # replay: trading_date 과거 → 그보다 미래 날짜 행은 drop(look-ahead 차단), 나머지는 유지
-    payload = _credit_payload(["20260605", "20260602", "20260601"])
-    days = _parse_days(payload, "2026-06-02")
-    assert days is not None
-    dates = [d.date for d in days]
-    assert "20260605" not in dates                       # 미래 행 제거
-    assert dates == ["20260601", "20260602"]             # 나머지 ascending
-
-
-def test_credit_live_today_row_kept():
-    # live: trading_date == today → 오늘 행은 == 통과, 전부 유지
-    payload = _credit_payload(["20260603", "20260602", "20260601"])
-    days = _parse_days(payload, "2026-06-03")
-    assert days is not None
-    assert [d.date for d in days] == ["20260601", "20260602", "20260603"]  # ascending, 무손실
-
-
-def test_credit_malformed_trading_date_disables_cap():
-    payload = _credit_payload(["20260602", "20260601"])
-    days = _parse_days(payload, "")  # cap 미적용(빈 문자열 = 미래 비교 불가)
-    assert days is not None and len(days) == 2
 
 
 if __name__ == "__main__":  # pragma: no cover

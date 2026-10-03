@@ -34,7 +34,6 @@ from stockbot.markets.kr.sources.kis_sector_master import (
     save_value_master_cache,
     unzip_master,
 )
-from stockbot.markets.kr.sources.krx_sector import sector_taxonomy_from_kis_master
 
 _TAIL = {"KOSPI": 227, "KOSDAQ": 221}
 
@@ -345,52 +344,6 @@ def test_load_or_build_taxonomy_rejects_partial_market_refresh(tmp_path):
     assert tax is not None
     assert tax.asof == "20260721"                       # 부분 갱신 미채택
     assert "247540" in tax.rows                         # 코스닥이 유실되지 않았다
-
-
-# ── 분류 소비자 계약(KIS 마스터 단일 · DK-18 S8) ──────────────────────────────── #
-#
-# 구 계약은 "KRX 분류 프레임 위에 KIS 업종명을 **오버레이**한다"였다. owner 결정(2026-09-03)으로
-# KRX MDC 를 폐기하면서 오버레이할 하단이 사라졌다 — 이제 마스터가 **유일 소스**이고, 소비자
-# 계약은 "무엇을 분류하고 무엇을 못 했는지 정직하게 센다"이다(``krx_sector`` 어댑터).
-
-
-def _taxonomy():
-    return build_taxonomy(
-        _markets(), _NAMES, fetched_at_utc="T", asof="20260722"
-    )
-
-
-def test_master_is_the_only_sector_source_and_resolves_korean_names():
-    rows, stats = sector_taxonomy_from_kis_master(_taxonomy())
-    assert rows["005930"].sector == "전기·전자"
-    assert rows["005930"].name == "삼성전자"
-    assert stats.from_kis >= 1
-
-
-def test_symbols_absent_from_the_master_are_absent_from_the_map():
-    """마스터에 없는 종목은 **없다** — 구 KRX 업종명 폴백은 삭제됐다(없으면 없다고 말한다)."""
-    rows, _stats = sector_taxonomy_from_kis_master(_taxonomy())
-    assert "999999" not in rows
-
-
-def test_unassigned_sector_is_reported_not_invented():
-    rows, stats = sector_taxonomy_from_kis_master(_taxonomy())
-    unassigned = [code for code, row in rows.items() if not row.sector]
-    assert unassigned, "업종 미부여(스팩 등) 종목이 표본에 있어야 계약이 검증된다"
-    assert stats.unclassified == len(unassigned)
-
-
-def test_missing_taxonomy_yields_an_empty_map_without_fabrication():
-    rows, stats = sector_taxonomy_from_kis_master(None)
-    assert rows == {}
-    assert (stats.total, stats.from_kis, stats.unclassified) == (0, 0, 0)
-
-
-def test_sector_code_is_exposed_verbatim_when_the_korean_name_is_unresolved():
-    tax = build_taxonomy(_markets(), {}, fetched_at_utc="T", asof="20260722")
-    rows, stats = sector_taxonomy_from_kis_master(tax)
-    assert rows["005930"].sector == "0013"
-    assert stats.kis_code_only >= 1
 
 
 # ── 밸류 벌크(SC-1②) ─────────────────────────────────────────────────────────── #
