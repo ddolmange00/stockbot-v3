@@ -283,6 +283,7 @@ provider·fallback·PIT·**늦게 도착한 이벤트 비율·재처리 시간**
 **의미 단위 지표(지연보다 먼저)**: `decision_age_ms · evidence_age_ms · scenario_revision_age · candidate_churn_rate · family_flip_rate · unknown_rate_by_capability · capital_denial_reason 분포 · strategy_hit→candidate→entry funnel · reconciliation_lag · semantic_fingerprint drift` — 빠른데 틀린 시스템보다 느려도 어디서 틀렸는지 보이는 시스템이 먼저다.
 **Event sourcing = 모든 틱이 아니라 모든 결정 전이 저장**: durable 대상 = `CandidateCreated · ScenarioRevised · CapitalReserved · EntryIntent · OrderSubmitted · FillObserved · PMIntent · PositionClosed · HumanOverride · CapabilityDegraded`. 상태는 이 이벤트 로그에서 재구성 가능해야 하며 대시보드 스냅샷은 캐시이지 authoritative history 가 아니다(§6 보존 계약과 동일). 목표 = "왜 스캔이 느렸나 · 왜 이 종목이 빠졌나 · 왜 이 데이터가 비었나"를
 로그 탐정 없이 화면·기록으로 답한다(`PLAN.md` MEA-14).
+**후보 태그(측정 전용, `plan/MEA.md` MEA-5)**: 러너는 발견한 후보마다 그 종목 스크린이 결정한 태그를 한 번 기록하고(`candidate_tags.v1`), 결정은 그 기록을 읽지 않는다 — 추세 템플릿·추세 상태·RS/역행/섹터 리더십·일봉 엔진 태그·종가 강도·지지 confluence 수·검색식·후보 유형·트리거를 읽지 않는 등급 축 4·Family 를 있는 그대로(legacy `engine_votes` 와 같은 문자열), 판정 불가 태그는 따로 둔다. 저장 = `runtime.sqlite` 세대 15 `candidate_tag`(표시 발행기가 1분마다, 스크린 계산 시각 `screened_at_ns` ≥ 발견 시각, 발견 세션이 이미 지났으면 `SESSION_PASSED` 로 태그 없이). 측정 = `stock-analysis tag-edge`(태그별 forward 적중 두 층, 분석 lake `tag_edge_obs`·`tag_edge_stats`) — 이것이 legacy 스캔 `engine_votes` 기반 `tag_verdict` 를 대체했다(STR-25).
 
 ## 9. 종결 게이트 PLATFORM-100 [목표 — IN-0013 대표님 승인 2026-09-20, `PLAN.md` §0-1 사다리]
 

@@ -3235,6 +3235,85 @@ impl Runner {
         Ok(pass)
     }
 
+    /// One pass of the candidate tags (`candidate_tags.rs`, `runtime.sqlite`
+    /// generation 15): the committed candidates of the last
+    /// [`TAGS_WINDOW_NS`](super::candidate_tags::TAGS_WINDOW_NS) that have no
+    /// row yet, oldest first, each with what its instrument's screen at `now_ns`
+    /// decides — the same screen the §3-3 grade reads ([`GradeBook`], a cache:
+    /// asking it changes no decision). Nothing it returns is read back by a
+    /// decision.
+    ///
+    /// # Errors
+    ///
+    /// The host's read of the rows already written.
+    pub fn candidate_tags(
+        &mut self,
+        host: &HostService,
+        now_ns: i64,
+    ) -> Result<super::candidate_tags::TagPass> {
+        use super::candidate_tags::{Reached, TAGS_BATCH, TAGS_WINDOW_NS, TagPass, row_of};
+        let mut pass = TagPass::default();
+        let since = now_ns.saturating_sub(TAGS_WINDOW_NS);
+        let written = host.candidate_tags_written(since)?;
+        let mut due: Vec<(i64, String, String, String)> = self
+            .committed
+            .values()
+            .filter(|record| {
+                let decided = record.created.decision_at_ns();
+                decided >= since && decided <= now_ns && !written.contains(record.id.as_str())
+            })
+            .map(|record| {
+                (
+                    record.created.decision_at_ns(),
+                    record.id.as_str().to_owned(),
+                    record.id.instrument_id().to_owned(),
+                    record.id.strategy_id().to_owned(),
+                )
+            })
+            .collect();
+        due.sort();
+        pass.candidates = due.len();
+        due.truncate(TAGS_BATCH);
+        for (decided_at_ns, candidate_id, instrument, strategy) in due {
+            let market = self.markets.get(&instrument).copied();
+            let as_of_at_decision = self
+                .bars
+                .completed(&instrument, Timeframe::D1)
+                .filter(|bar| bar.provenance.available_at_ns <= decided_at_ns)
+                .last()
+                .map(|bar| bar.bar.ts_ns());
+            let screen = match market {
+                Some(market) => self.screen_of(&instrument, market, now_ns),
+                None => None,
+            };
+            let family = self
+                .families
+                .get(&instrument)
+                .filter(|fact| fact.at.decision_at_ns() <= now_ns)
+                .map(|fact| fact.family);
+            let reached = Reached {
+                candidate_id: &candidate_id,
+                instrument_id: &instrument,
+                strategy_id: &strategy,
+                market: market.map(MarketId::code),
+                decided_at_ns,
+                now_ns,
+                as_of_at_decision,
+                screen: screen.map(|screen| {
+                    (
+                        screen.as_of_bar_ns,
+                        stock_strategy::candidate_tags::screen_tags(&screen, family),
+                    )
+                }),
+            };
+            match row_of(&reached) {
+                Some(row) => pass.rows.push(row),
+                None => pass.unplaced += 1,
+            }
+        }
+        Ok(pass)
+    }
+
     // ── one tick ─────────────────────────────────────────────────────────────
 
     /// Runs one tick (module doc, "One tick").
@@ -4739,6 +4818,21 @@ impl Runner {
         }
         let instrument = candidate.instrument_id();
         let market = *self.markets.get(instrument)?;
+        let screen = self.screen_of(instrument, market, now_ns)?;
+        let trigger = stock_data::bar::to_f64(scenario.coordinates().entry());
+        Some(grade_candidate(&screen, Some(trigger), hidden_gem))
+    }
+
+    /// The daily screen of `instrument` in `market` at `now_ns`
+    /// (`derive_grade.rs`): the cross-section's universe is the instruments the
+    /// views attributed to the market, benchmarks left out. `None` without a
+    /// knowable completed daily bar.
+    fn screen_of(
+        &mut self,
+        instrument: &str,
+        market: MarketId,
+        now_ns: i64,
+    ) -> Option<stock_strategy::candidate_grade::ScreenFacts> {
         let markets = &self.markets;
         let derivation = self.derivation.as_ref();
         let universe = || -> Vec<&str> {
@@ -4751,11 +4845,8 @@ impl Runner {
                 .collect()
         };
         let benchmark = derivation.and_then(|d| d.benchmark_of(market));
-        let screen = self
-            .grades
-            .screen(&self.bars, instrument, market, &universe, benchmark, now_ns)?;
-        let trigger = stock_data::bar::to_f64(scenario.coordinates().entry());
-        Some(grade_candidate(&screen, Some(trigger), hidden_gem))
+        self.grades
+            .screen(&self.bars, instrument, market, &universe, benchmark, now_ns)
     }
 
     /// The starters of one account (`plan::plan_starters`) over the candidates

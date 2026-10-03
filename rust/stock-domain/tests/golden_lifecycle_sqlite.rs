@@ -873,22 +873,24 @@ fn allocate(
 fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
     // Generation 10 appends the valuation tables after it, generation 11 the
     // IPC retention index, generation 12 the common-truth checkpoint and
-    // generation 13 the receipt retention index and generation 14 the
-    // counterfactual arm ledger; the lifecycle DDL is still applied whole, in
-    // place, right before them.
+    // generation 13 the receipt retention index, generation 14 the
+    // counterfactual arm ledger and generation 15 the candidate tags; the
+    // lifecycle DDL is still applied whole, in place, right before them.
     assert!(
         sqlite::RUNTIME_DDL.ends_with(&format!(
-            "{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}",
             sqlite::LIFECYCLE_DDL,
             sqlite::VALUATION_DDL,
             sqlite::IPC_RETENTION_DDL,
             sqlite::TRUTH_CHECKPOINT_DDL,
             sqlite::RECEIPT_RETENTION_DDL,
-            sqlite::COUNTERFACTUAL_DDL
+            sqlite::COUNTERFACTUAL_DDL,
+            sqlite::CANDIDATE_TAG_DDL
         )),
         "the lifecycle DDL is followed only by the generation-10 valuation, \
          generation-11 IPC retention, generation-12 truth checkpoint, \
-         generation-13 receipt retention and generation-14 counterfactual DDL"
+         generation-13 receipt retention, generation-14 counterfactual and \
+         generation-15 candidate tag DDL"
     );
     let scratch = Scratch::new("schema");
     let objects = |writer: &WriterConnection| -> Vec<(String, String)> {
@@ -3345,4 +3347,138 @@ fn a_capital_allocation_is_committed_once_and_never_amended() {
         assert_immutable(exec(&mut writer, statement, []), "capital_allocation");
     }
     assert_eq!(count(&writer, "capital_allocation"), 1);
+}
+
+// ── candidate tags (generation 15) ──────────────────────────────────────────
+
+/// A `candidate_tags.v1` document of `candidate` (`stock_strategy::candidate_tags`).
+fn tags_json(candidate: &Candidate, status: &str, screened_at_ns: i64, tags: &[&str]) -> String {
+    let entries: Vec<String> = tags
+        .iter()
+        .map(|t| format!("{{\"tag\":\"{t}\",\"family\":\"x\"}}"))
+        .collect();
+    format!(
+        "{{\"schema\":\"candidate_tags.v1\",\"rule\":\"candidate-tags.2026-10-04.1\",\
+         \"candidate_id\":\"{}\",\"instrument_id\":\"{}\",\"market\":\"KR\",\
+         \"strategy_id\":\"{}\",\"decided_at_ns\":{},\"screened_at_ns\":{screened_at_ns},\
+         \"status\":\"{status}\",\"as_of_bar_ns\":null,\"tags\":[{}],\"undecided\":[],\"why\":null}}",
+        candidate.id(),
+        candidate.instrument,
+        candidate.strategy,
+        candidate.created_at_ns,
+        entries.join(",")
+    )
+}
+
+fn insert_tags(
+    writer: &mut WriterConnection,
+    candidate: &Candidate,
+    status: &str,
+    screened_at_ns: i64,
+    json: &str,
+) -> Result<usize, DomainError> {
+    exec(
+        writer,
+        "INSERT INTO candidate_tag (candidate_id, instrument_id, market, strategy_id, status,
+           decided_at_ns, screened_at_ns, rule, tags_json)
+         VALUES (?1, ?2, 'KR', ?3, ?4, ?5, ?6, 'candidate-tags.2026-10-04.1', ?7)",
+        params![
+            candidate.id(),
+            candidate.instrument,
+            candidate.strategy,
+            status,
+            candidate.created_at_ns,
+            screened_at_ns,
+            json,
+        ],
+    )
+}
+
+#[test]
+fn candidate_tags_name_a_recorded_candidate_once_and_never_change() {
+    let scratch = Scratch::new("tags");
+    let mut writer = scratch.open();
+    let candidate = Candidate::discovered(1);
+    let later = T0 + 60_000_000_000;
+    // No candidate recorded yet: a tag row cannot precede it.
+    assert_refused(
+        insert_tags(
+            &mut writer,
+            &candidate,
+            "TAGGED",
+            later,
+            &tags_json(&candidate, "TAGGED", later, &["VCP_DETECTED"]),
+        ),
+        "candidate_tag must name a recorded candidate",
+    );
+    candidate.insert(&mut writer).expect("the candidate");
+    // The screen is never computed before the discovery.
+    assert_check(
+        insert_tags(
+            &mut writer,
+            &candidate,
+            "TAGGED",
+            T0 - 1,
+            &tags_json(&candidate, "TAGGED", T0 - 1, &["VCP_DETECTED"]),
+        ),
+        "screened_at_ns >= decided_at_ns",
+    );
+    // An untagged status carries no tags.
+    assert_check(
+        insert_tags(
+            &mut writer,
+            &candidate,
+            "SESSION_PASSED",
+            later,
+            &tags_json(&candidate, "SESSION_PASSED", later, &["VCP_DETECTED"]),
+        ),
+        "json_array_length",
+    );
+    // The status column is the document's.
+    assert_check(
+        insert_tags(
+            &mut writer,
+            &candidate,
+            "NO_SCREEN",
+            later,
+            &tags_json(&candidate, "TAGGED", later, &[]),
+        ),
+        "status IS json_extract",
+    );
+    assert_check(
+        insert_tags(
+            &mut writer,
+            &candidate,
+            "TAGGED_LATER",
+            later,
+            &tags_json(&candidate, "TAGGED_LATER", later, &[]),
+        ),
+        "status IN",
+    );
+    insert_tags(
+        &mut writer,
+        &candidate,
+        "TAGGED",
+        later,
+        &tags_json(&candidate, "TAGGED", later, &["RS_LEADER", "VCP_DETECTED"]),
+    )
+    .expect("the tag row");
+    // Written once.
+    assert_refused(
+        insert_tags(
+            &mut writer,
+            &candidate,
+            "TAGGED",
+            later + 1,
+            &tags_json(&candidate, "TAGGED", later + 1, &[]),
+        ),
+        "UNIQUE constraint failed: candidate_tag.candidate_id",
+    );
+    for statement in [
+        "UPDATE candidate_tag SET screened_at_ns = screened_at_ns + 1",
+        "DELETE FROM candidate_tag",
+    ] {
+        assert_immutable(exec(&mut writer, statement, []), "candidate_tag");
+    }
+    assert_eq!(count(&writer, "candidate_tag"), 1);
 }

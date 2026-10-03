@@ -825,6 +825,25 @@ impl HostService {
         self.storage_result(result)
     }
 
+    /// The candidates that already have a tag row, among those discovered at
+    /// or after `since_ns`, read-only (`composition::candidate_tags`).
+    pub fn candidate_tags_written(
+        &self,
+        since_ns: i64,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        self.durable.candidate_tags_written(since_ns)
+    }
+
+    /// Writes each candidate's tag row once; returns how many were written. No
+    /// decision reads the table (`composition::candidate_tags`).
+    pub fn record_candidate_tags(
+        &mut self,
+        rows: &[stock_strategy::candidate_tags::CandidateTagsDoc],
+    ) -> Result<usize> {
+        let result = self.durable.record_candidate_tags(rows);
+        self.storage_result(result)
+    }
+
     /// Replace the current host sample; a failed observation WITHDRAWS earlier
     /// evidence. Callers cannot retain a previous PASS through a failed probe.
     pub fn observe_host(

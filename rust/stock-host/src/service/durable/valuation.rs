@@ -1,6 +1,7 @@
 //! The runner's display facts on the runtime's single writer (`runtime.sqlite`
 //! generation 10, `plan/UI.md` §16 · §18 · §19): the valuation snapshot, the
-//! heartbeat row and the No-Trade forward outcomes.
+//! heartbeat row, the No-Trade forward outcomes, the counterfactual arms
+//! (generation 14) and the candidate tags (generation 15).
 //!
 //! Like telemetry (`telemetry.rs`), these ride the writer's own
 //! `write_transaction`, so a row commits under the same lease check and fencing
@@ -21,6 +22,7 @@ use crate::composition::counterfactual::{ARMS_GENERATOR_VERSION, ArmKind, ArmRow
 use crate::composition::valuation::{NoTradeLabel, ValuationSnapshot};
 use crate::execution::ExecutionUpdate;
 use crate::service::{HostError, Result};
+use stock_strategy::candidate_tags::{CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc};
 
 fn invalid(field: &str, reason: impl std::fmt::Display) -> DomainError {
     DomainError::InvalidField {
@@ -330,6 +332,75 @@ impl DurableExecution {
                     row.observed_at_ns,
                     row.labeled_at_ns,
                     ARMS_GENERATOR_VERSION,
+                    text,
+                ])?;
+            }
+            Ok(written)
+        })?)
+    }
+
+    /// The candidates that already have a `candidate_tag` row, among those
+    /// discovered at or after `since_ns` (generation 15). Read-only; never
+    /// fences.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for a non-runtime caller; [`HostError::Domain`]
+    /// for a failed read.
+    pub fn candidate_tags_written(&self, since_ns: i64) -> Result<BTreeSet<String>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            let mut statement =
+                conn.prepare("SELECT candidate_id FROM candidate_tag WHERE decided_at_ns >= ?1")?;
+            let rows = statement
+                .query_map(params![since_ns], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<BTreeSet<String>>>()?;
+            Ok(rows)
+        })?)
+    }
+
+    /// Writes each candidate's tag row once: a candidate that already has one
+    /// is skipped (the table refuses a rewrite). A row screened before its
+    /// discovery, or of another document schema, is refused before the
+    /// transaction. Returns how many were written.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for a non-runtime caller or such a row;
+    /// [`HostError::Domain`] for a lost lease or a row the table's checks
+    /// refuse.
+    pub fn record_candidate_tags(&mut self, rows: &[CandidateTagsDoc]) -> Result<usize> {
+        self.runtime_seam()?;
+        let mut prepared = Vec::with_capacity(rows.len());
+        for row in rows {
+            if row.screened_at_ns < row.decided_at_ns || row.schema != CANDIDATE_TAGS_SCHEMA {
+                return Err(HostError::Contract(
+                    "a candidate tag row is a candidate_tags.v1 document screened at or after its discovery",
+                ));
+            }
+            let text =
+                serde_json::to_string(row).map_err(|e| invalid("candidate_tag.tags_json", e))?;
+            prepared.push((row, text));
+        }
+        Ok(self.writer.write_transaction(|tx| {
+            let mut insert = tx.prepare(
+                "INSERT INTO candidate_tag
+                   (candidate_id, instrument_id, market, strategy_id, status, decided_at_ns,
+                    screened_at_ns, rule, tags_json)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+                  WHERE NOT EXISTS (SELECT 1 FROM candidate_tag WHERE candidate_id = ?1)",
+            )?;
+            let mut written = 0;
+            for (row, text) in &prepared {
+                written += insert.execute(params![
+                    row.candidate_id,
+                    row.instrument_id,
+                    row.market,
+                    row.strategy_id,
+                    row.status.code(),
+                    row.decided_at_ns,
+                    row.screened_at_ns,
+                    row.rule,
                     text,
                 ])?;
             }

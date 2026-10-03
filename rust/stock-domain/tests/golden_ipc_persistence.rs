@@ -1226,13 +1226,14 @@ fn retention_upgrade_preserves_pending_evidence_and_uses_a_bounded_seek() {
     for writer in WRITERS {
         let scratch = Scratch::new();
         // The generation before the retention index: runtime 10 (generation 12's
-        // truth checkpoint, generation 13's receipt index and generation 14's
-        // counterfactual ledger follow the index), execution 5 (generation 7's
-        // receipt index follows it).
+        // truth checkpoint, generation 13's receipt index, generation 14's
+        // counterfactual ledger and generation 15's candidate tags follow the
+        // index), execution 5 (generation 7's receipt index follows it).
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
                 sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::COUNTERFACTUAL_DDL)
+                    .strip_suffix(sqlite::CANDIDATE_TAG_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::COUNTERFACTUAL_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RECEIPT_RETENTION_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::TRUTH_CHECKPOINT_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::IPC_RETENTION_DDL))
@@ -1324,9 +1325,10 @@ fn receipt_retention_upgrade_keeps_every_receipt_and_uses_a_bounded_seek() {
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
                 sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::COUNTERFACTUAL_DDL)
+                    .strip_suffix(sqlite::CANDIDATE_TAG_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::COUNTERFACTUAL_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RECEIPT_RETENTION_DDL))
-                    .expect("additive index and ledger"),
+                    .expect("additive index and ledgers"),
                 12,
             ),
             WriterId::StockExecd => (

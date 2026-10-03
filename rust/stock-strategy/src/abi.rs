@@ -26,7 +26,11 @@ use stock_domain::schema_status::{ContractItem, SchemaStatus};
 /// Ids are byte-identical to the corresponding `id` in
 /// `strategies/schema/semantic_abi.v1.json`.
 pub fn contract_items() -> Vec<ContractItem> {
-    const IDS: [&str; 4] = [
+    const IDS: [&str; 5] = [
+        // `candidate_tags`: the tags a discovered candidate's screen decided
+        // (`candidate_tags.v1`, `runtime.sqlite` generation 15) — measurement
+        // input, read by no decision.
+        "candidate.tags",
         // `capability_check` (stage 4) returns a verified manifest: every
         // declaration bound to the timeframe the registry resolved for it.
         "capability_manifest",

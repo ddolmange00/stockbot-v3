@@ -187,6 +187,11 @@ pub const TRUTH_CHECKPOINT_DDL: &str = include_str!("../migrations/truth_checkpo
 /// generation 14): an immutable observation ledger the Shadow runner writes
 /// and no decision reads (`STRATEGY.md` §15 U5).
 pub const COUNTERFACTUAL_DDL: &str = include_str!("../migrations/counterfactual.sql");
+/// The candidate tags (`migrations/candidate_tags.sql`, generation 15): what
+/// each discovered candidate's screen decided, written once by the Shadow
+/// runner's display pass and read by no decision — the input of the tag-edge
+/// measurement (`plan/MEA.md` MEA-5).
+pub const CANDIDATE_TAG_DDL: &str = include_str!("../migrations/candidate_tags.sql");
 
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
@@ -204,6 +209,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/truth_checkpoint.sql"),
     include_str!("../migrations/receipt_retention.sql"),
     include_str!("../migrations/counterfactual.sql"),
+    include_str!("../migrations/candidate_tags.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -270,7 +276,10 @@ pub const RUNTIME_DDL: &str = concat!(
 /// Generation 14 adds [`COUNTERFACTUAL_DDL`] (`counterfactual_arm`, the U5
 /// entry-arm observation ledger): additive, empty at migration, and read by
 /// no decision — no existing table changes.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 14;
+/// Generation 15 adds [`CANDIDATE_TAG_DDL`] (`candidate_tag`, the tags each
+/// candidate's screen decided): additive, empty at migration, read by no
+/// decision — no existing table changes.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 15;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

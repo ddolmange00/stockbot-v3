@@ -29,7 +29,7 @@
             "markets": [],
             "runtime": {
               "blank_reason": "runtime.sqlite 없음 — 이 상태 폴더에 아직 만들어지지 않음(그 파일의 쓰기 프로세스가 한 번도 열지 않음)",
-              "expected_generation": 14,
+              "expected_generation": 15,
               "generation": null,
               "status": "MISSING"
             },

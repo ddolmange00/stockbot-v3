@@ -1469,12 +1469,13 @@ fn one_session_runs_from_discovery_to_the_sealed_run() {
 /// `counterfactual_arm`) and the writer lease, as sorted text: the decision
 /// side's whole durable state.
 fn decision_state(rig: &Rig, file: &str) -> Vec<String> {
-    const DISPLAY: [&str; 5] = [
+    const DISPLAY: [&str; 6] = [
         "runtime_mark",
         "runtime_valuation",
         "runtime_heartbeat",
         "no_trade_outcome",
         "counterfactual_arm",
+        "candidate_tag",
     ];
     let db = rig.db(file);
     let tables: Vec<String> = {
@@ -1619,6 +1620,77 @@ fn the_counterfactual_arms_change_no_decision() {
         assert_eq!(on, off, "runtime.sqlite differs");
     }
     assert_eq!(with_arms.1, without_arms.1, "execution.sqlite differs");
+}
+
+/// The candidate tag pass (`composition/candidate_tags.rs`, generation 15) is
+/// observation only: the same session with the pass on and off leaves the
+/// decision tables of both state files identical, while on, the discovered
+/// candidate gets its one row — tagged on the session it was discovered on,
+/// screened at or after its discovery — and a later pass writes nothing more.
+#[test]
+fn the_candidate_tags_change_no_decision() {
+    let lake = lake_with_later_sessions();
+    let run = |tags: bool| {
+        let mut rig = Rig::new(&lake.0);
+        rig.display = Some(DisplayPublisher::new(4_242).with_candidate_tags(tags));
+        let reports = session(&mut rig, Restarts::None);
+        for (name, report) in &reports {
+            assert!(report.refused.is_none(), "{name} was refused");
+        }
+        let rows = rig.strings("SELECT tags_json FROM candidate_tag ORDER BY candidate_id");
+        let candidates = rig.count("SELECT count(*) FROM candidate_record");
+        let state = (
+            decision_state(&rig, "runtime.sqlite"),
+            decision_state(&rig, "execution.sqlite"),
+        );
+        let again = {
+            let runtime = rig.runtime.as_ref().expect("runtime");
+            let runner = rig.runner.as_mut().expect("runner");
+            runner
+                .candidate_tags(runtime, day(15, 41, 0))
+                .expect("the tag pass reads")
+        };
+        (state, rows, candidates, again)
+    };
+    let (with_tags, rows_on, candidates, again_on) = run(true);
+    let (without_tags, rows_off, _, again_off) = run(false);
+    assert!(rows_off.is_empty(), "off writes no tag row");
+    assert_eq!(
+        rows_on.len() as i64,
+        candidates,
+        "on, every discovered candidate gets one row"
+    );
+    assert!(
+        again_on.rows.is_empty(),
+        "a recorded candidate is not recorded again: {again_on:?}"
+    );
+    assert_eq!(
+        again_off.rows.len() as i64,
+        candidates,
+        "off, the same pass would record the same candidates"
+    );
+    for text in &rows_on {
+        let doc: stock_strategy::candidate_tags::CandidateTagsDoc =
+            serde_json::from_str(text).expect("a candidate_tags.v1 document");
+        assert_eq!(doc.schema, "candidate_tags.v1");
+        assert!(doc.screened_at_ns >= doc.decided_at_ns, "{doc:?}");
+        assert_eq!(
+            doc.status,
+            stock_strategy::candidate_tags::TagStatus::Tagged,
+            "discovered and screened on one session: {doc:?}"
+        );
+        assert!(doc.as_of_bar_ns.is_some());
+        assert!(
+            doc.tags.iter().all(|t| t.family != "unregistered"),
+            "only producer tags: {doc:?}"
+        );
+        assert!(
+            doc.tags.iter().chain(&doc.undecided).count() > 0,
+            "the screen decided or left undecided something: {doc:?}"
+        );
+    }
+    assert_eq!(with_tags.0, without_tags.0, "runtime.sqlite differs");
+    assert_eq!(with_tags.1, without_tags.1, "execution.sqlite differs");
 }
 
 // ── A11 공시 하드블록 ─────────────────────────────────────────────────────────

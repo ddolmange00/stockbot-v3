@@ -480,7 +480,7 @@ ALTER TABLE runtime_heartbeat
     'STARTING', 'RECOVERING', 'READY', 'DEGRADED', 'DRAINING', 'STOPPED', 'UNKNOWN'));
 ";
 
-/// `runtime.sqlite` generation 1 → 14.
+/// `runtime.sqlite` generation 1 → 15.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
 /// registry tables and lived in a working tree only — `git` has generation 1
@@ -577,6 +577,15 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         from: 13,
         to: 14,
         steps: &[super::COUNTERFACTUAL_DDL],
+    },
+    // Additive: the candidate tag ledger starts empty — no tag is invented
+    // for a candidate discovered before the generation existed; the runner's
+    // pass records those it reaches (SESSION_PASSED when the discovery
+    // session is already behind it).
+    Migration {
+        from: 14,
+        to: 15,
+        steps: &[super::CANDIDATE_TAG_DDL],
     },
 ];
 

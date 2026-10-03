@@ -1080,6 +1080,10 @@ pub struct DisplayPublisher {
     /// pass is never run.
     arms: bool,
     armed_at: Option<i64>,
+    /// The candidate tags (`candidate_tags.rs`) are written; off, the pass is
+    /// never run.
+    tags: bool,
+    tagged_at: Option<i64>,
     faults: BTreeMap<&'static str, String>,
 }
 
@@ -1095,6 +1099,8 @@ impl DisplayPublisher {
             labeled_at: None,
             arms: true,
             armed_at: None,
+            tags: true,
+            tagged_at: None,
             faults: BTreeMap::new(),
         }
     }
@@ -1109,6 +1115,16 @@ impl DisplayPublisher {
         self
     }
 
+    /// The same publisher with the candidate tags on or off. They are on by
+    /// default; off, nothing else the publisher writes changes, and no
+    /// decision changes either way (`tests/runner.rs`
+    /// `the_candidate_tags_change_no_decision`).
+    #[must_use]
+    pub fn with_candidate_tags(mut self, on: bool) -> DisplayPublisher {
+        self.tags = on;
+        self
+    }
+
     /// The heartbeat sequence last written (0 = none).
     pub const fn sequence(&self) -> u64 {
         self.sequence
@@ -1117,7 +1133,9 @@ impl DisplayPublisher {
     /// One step at `now`: the heartbeat once a second and on every phase
     /// change, the valuation every [`PUBLISH_INTERVAL_NS`], the labels every
     /// [`LABEL_INTERVAL_NS`], the counterfactual arms every
-    /// [`ARMS_INTERVAL_NS`](super::counterfactual::ARMS_INTERVAL_NS) when on.
+    /// [`ARMS_INTERVAL_NS`](super::counterfactual::ARMS_INTERVAL_NS) and the
+    /// candidate tags every
+    /// [`TAGS_INTERVAL_NS`](super::candidate_tags::TAGS_INTERVAL_NS) when on.
     /// Returns the log lines this step produced.
     pub fn step(
         &mut self,
@@ -1193,6 +1211,28 @@ impl DisplayPublisher {
                     }))
                 });
             self.settle("arms", outcome, &mut log);
+        }
+        if self.tags && due(self.tagged_at, super::candidate_tags::TAGS_INTERVAL_NS) {
+            self.tagged_at = Some(now.monotonic_ns);
+            let outcome = runner
+                .candidate_tags(host, now.unix_ns)
+                .and_then(|pass| {
+                    let written = host.record_candidate_tags(&pass.rows)?;
+                    Ok((written > 0 || pass.unplaced > 0).then(|| {
+                        json!({
+                            "event": "CANDIDATE_TAGS_RECORDED",
+                            "rule": stock_strategy::candidate_tags::CANDIDATE_TAGS_RULE,
+                            "written": written,
+                            "candidates": pass.candidates,
+                            "tagged": pass.count(stock_strategy::candidate_tags::TagStatus::Tagged),
+                            "session_passed": pass.count(stock_strategy::candidate_tags::TagStatus::SessionPassed),
+                            "no_screen": pass.count(stock_strategy::candidate_tags::TagStatus::NoScreen),
+                            "unplaced": pass.unplaced,
+                        })
+                        .to_string()
+                    }))
+                });
+            self.settle("tags", outcome, &mut log);
         }
         log
     }
