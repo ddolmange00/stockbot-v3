@@ -694,6 +694,18 @@ impl Lot {
             OrderEvent::Unknown { .. } => order.state = OrderState::UnknownRecovery,
             OrderEvent::Submitted { .. } => order.state = OrderState::Submitted,
             OrderEvent::Ack => order.state = OrderState::Ack,
+            OrderEvent::ReconcileResolved {
+                observed,
+                cumulative_filled,
+                observed_cancelled,
+                ..
+            } => {
+                order.filled = cumulative_filled.raw();
+                if let Some(cancelled) = observed_cancelled {
+                    order.cancelled = cancelled.raw();
+                }
+                order.state = *observed;
+            }
             _ => {}
         }
         let (side, filled, cancelled, qty, state) = (
@@ -1216,6 +1228,87 @@ fn partial_cancel_and_unknown_release_nothing_early() {
             }))
     );
     assert_eq!(lot.state().reservation().reserved_qty(), shares(61));
+}
+
+/// A leg's lost answer is resolved by the leg's own broker truth: the lot
+/// leaves `UNKNOWN_RECOVERY` with the starter's shares committed and the leg's
+/// remainder still claimed. Broker truth that bought new leg shares beside
+/// the starter's cannot be priced from the leg's average alone: the lot stays
+/// recovering, its claim untouched, and the answer is escalated.
+#[test]
+fn a_leg_lost_answer_is_resolved_by_its_own_broker_truth() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = buy(&lot.mark(9_900, kst(10, 6, 0))).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    lot.ack(&leg2, kst(10, 6, 1));
+    let lost = lot.fact(
+        &leg2,
+        OrderEvent::Unknown {
+            reason: "no answer".to_owned(),
+        },
+        kst(10, 7, 0),
+    );
+    lot.exec(vec![lost]);
+    assert_eq!(lot.state().phase(), PositionPhase::UnknownRecovery);
+
+    let mut stuck = Lot::starter_filled();
+    let leg = buy(&stuck.mark(9_900, kst(10, 6, 0))).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    stuck.ack(&leg, kst(10, 6, 1));
+    let lost = stuck.fact(
+        &leg,
+        OrderEvent::Unknown {
+            reason: "no answer".to_owned(),
+        },
+        kst(10, 7, 0),
+    );
+    stuck.exec(vec![lost]);
+
+    // Nothing filled on the leg: the truth is stated, the lot recovers.
+    let truth = lot.fact(
+        &leg2,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Ack,
+            order_id: Some(OrderId::new(format!("sim:{leg2}")).expect("order id")),
+            cumulative_filled: shares(0),
+            avg_fill_price: None,
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: Some(Vec::new()),
+        },
+        kst(10, 8, 0),
+    );
+    lot.exec(vec![truth]);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert_eq!(lot.state().qty(), shares(111));
+    assert_eq!(lot.state().reservation().reserved_qty(), shares(111));
+    assert_eq!(lot.state().reservation().committed_qty(), shares(111));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
+
+    // 40 leg shares the lot never saw, beside the starter's 111.
+    let truth = stuck.fact(
+        &leg,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Partial,
+            order_id: Some(OrderId::new(format!("sim:{leg}")).expect("order id")),
+            cumulative_filled: shares(40),
+            avg_fill_price: Some(price(9_850)),
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: None,
+        },
+        kst(10, 8, 0),
+    );
+    let batch = stuck.exec(vec![truth]);
+    assert_eq!(stuck.state().phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(stuck.state().qty(), shares(111));
+    assert_eq!(stuck.state().reservation().reserved_qty(), shares(111));
+    assert_eq!(
+        holds(&batch),
+        vec![(Cause::Reconcile, HoldReason::ReconcileUnrepresentable)]
+    );
 }
 
 /// A restart between any two steps decides what an uninterrupted runtime

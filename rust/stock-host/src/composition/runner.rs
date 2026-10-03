@@ -3698,12 +3698,14 @@ impl Runner {
         Ok((cursor, filled))
     }
 
-    /// The lot an intent belongs to: its entry, or a sell it issued.
+    /// The lot an intent belongs to: its entry, a planned add (a starter
+    /// lot's main entry or leg) or a sell it issued.
     fn lot_of_intent(&self, intent_id: &str) -> Option<String> {
         self.manage
             .lots()
             .find(|lot| {
                 lot.memory().entry_intent() == intent_id
+                    || lot.memory().owns_buy(intent_id)
                     || lot.memory().exit_cause(intent_id).is_some()
             })
             .map(|lot| lot.position_id().to_owned())
