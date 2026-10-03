@@ -21,20 +21,19 @@ shared(기저) → market_data·structure·markets(데이터·구조·시장) �
 | `scenario/` | 시나리오 템플릿·trade_plan·매처·큐·인테이크·무효화·rescue | 14 | `scenario/scenario_queue.py` · `scenario/trade_plan.py` |
 | `entry/` | 활성화 → 감시(watcher) → 확인 → 밴드·사다리 → 진입 결정 | 26 | `entry/entry_decider.py` · `entry/activation/activation_engine.py` |
 | `risk/` | 리스크 단일 초크포인트·kill switch·진입 정지·포트폴리오 배분 | 10 | `risk/risk_engine.py` · `risk/kill_switch.py` |
-| `execution/` | 주문 상태기계·OSM·reconcile·shadow 반사실 체결·KIS 발주 유일 지점 | 17 | `execution/order_state_machine.py` · `execution/brokers/kis_order_client.py` |
+| `execution/` | shadow 체결 시뮬레이터만 남음(주문 경로는 Rust `stock-execd`) | 3 | `execution/brokers/shadow_broker.py` |
 | `position/` | 보유 중 관리 — 스탑·트레일·피라미딩·익절·시간 손절·재시나리오 | 22 | `position/position_manager.py` · `position/stop_manager.py` |
 | `portfolio/` | 자본 회계·자본곡선·core 리밸런스·레짐 플랜·외부 계좌 원장 | 14 | `portfolio/capital_accounting.py` · `portfolio/portfolio_rebalance.py` |
 | `learning/` | 저널·청산 귀속·forward 측정·코호트·리플레이·개선 거버넌스 | 69 | `learning/exit_attribution/closed_trade_builder.py` · `learning/measurement/` |
 | `analysis/` | 종목 분석 정본·데스크 생산자·LLM 어드바이저 | 63 | `analysis/produce_company_analysis.py` · `analysis/desk_trader_advisor.py` |
-| `surface/` | 무키 표시 표면 — 대시보드·디스코드·텔레그램 sink·export·요청 마커 | 55 | `surface/dashboard/app.py` · `surface/surface_export.py` |
-| `integrations/` | 조회 전용 격리 어댑터(토스) — 주문 endpoint 0 | 4 | `integrations/toss/read_only_client.py` |
-| `app/` | 러너·루프·스케줄러·워치독·env 가드·절전 (프로세스 진입점) | 37 | `app/runner.py` · `app/runtime/orchestrator.py` · `app/scan/scan_orchestrator.py` |
+| `surface/` | 무키 표시 표면 — 대시보드·텔레그램 sink·export·요청 마커 | 42 | `surface/dashboard/app.py` · `surface/surface_export.py` |
+| `app/` | 표면 export·측정이 읽는 legacy 판독·US 표시 스캔(러너·루프는 Rust 로 대체·삭제) | 18 | `app/runtime/shadow_lifecycle.py` · `app/scan/scan_orchestrator.py` · `app/us_scan_runner.py` |
 
-합계 655개 `.py`(각 패키지 `__init__.py` 포함). 각 폴더의 `README.md` 가 그 폴더의 모듈·계약·상태 파일을 담는다.
+합계 654개 `.py`(각 패키지 `__init__.py` 포함). 각 폴더의 `README.md` 가 그 폴더의 모듈·계약·상태 파일을 담는다.
 
 ## 의존 방향 (단방향 · `tests/unit/test_process_boundary.py` 가 강제)
 
-`shared` ← 나머지 15개. 코어는 `surface/discord` 를 import 하지 않는다(러너 headless 가동 — `surface/telegram` 알림 sink 는 예외로 코어가 주입받아 쓴다). 무키 표면은 order-path(`execution`·`risk`·`app.runtime`·`app.runner`·`app.scan.scan_runner`·`app.scan.scan_orchestration`)를 import 하지 않고, 대시보드는 거기에 더해 `app.scan` 전체와 `scenario.scenario_queue` 도 금지다(read projection). 표면→코어는 요청 마커 파일(`surface/surface_requests.py`), 코어→표면은 export 스냅샷(`surface/surface_export.py`) 하나씩만 지난다. `integrations/toss` 는 주문 그래프와 상호 import 0.
+`shared` ← 나머지. 코어는 표면을 import 하지 않는다(`surface/telegram` 알림 sink 는 예외). 무키 표면은 order-path(`execution`·`risk`·`app.runtime`)를 import 하지 않고, 대시보드는 거기에 더해 `app.scan` 전체와 `scenario.scenario_queue` 도 금지다(read projection). 표면→코어는 요청 마커 파일(`surface/surface_requests.py`), 코어→표면은 export 스냅샷(`surface/surface_export.py`) 하나씩만 지난다.
 
 ## 시장 축 (KR / US)
 
@@ -45,7 +44,7 @@ shared(기저) → market_data·structure·markets(데이터·구조·시장) �
 | 시장 고유 코드 | `markets/kr/` | `markets/us/` + 각 계층의 `us_*` 모듈 |
 | 세션 | 09:00~15:30 KST · 프리마켓 슬롯 06:30 | 22:30~05:00 KST(정규) |
 | 스캔 시세 | KIS(paper + 시세 전용 2번째 키) | yfinance 일봉 원장 |
-| 주문 계약 | KIS 국내 | KIS 해외(`app/us_order_runner.py`, 현재 미기동) |
+| 주문 계약 | Rust `stock-execd` | Rust `stock-execd` |
 | 데이터 루트 | `data/{state,ledger,learning,observe}` (`shared/paths.py`) | `data/us/…` (`shared/us_paths.py`) |
 
 자본은 원화 환산 통합 NAV 하나로 본다(목표 비중은 `../STRATEGY.md`).

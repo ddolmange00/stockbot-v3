@@ -41,17 +41,15 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 
 | 프로세스 | 진입점 | 역할 | 키 |
 |---|---|---|---|
-| trade 러너(단일) | `python -m stockbot.app.runner` (`scripts/restart_bot.py`) | KR 스캔 슬롯(06:30·08:00·09:06·10:00·11:30·16:10) + **US 주 스캔 슬롯 21:00**(NYSE 개장일만·`stockbot.app.us_scan_runner` 자식 프로세스로 격리 실행·산출 검증 후 done) + 시나리오 큐 + 진입·집행·관리·측정 + US shadow 계획 합성(in-process) + 표면 export | KIS(`env/trade.env`) + 시세 전용 2번째 앱키(계좌 없음) |
-| 대시보드 | `stockbot.surface.dashboard.app` (uvicorn :9101) | export 스냅샷 직독 표시 | 무키 |
-| 분석 워커 | `scripts/ops/stock_analysis_worker.py` | 종목 분석·keyless 요청 드레인(워치리스트·포폴 편입·리포트 인박스) + US 스캔 one-shot 호출(REGULAR/AFTER 슬롯 + PRE 러너-OFF 폴백 21:45 KST~, `stockbot.app.us_scan_runner`, yfinance) + KIS 실시간 차트 WS 스트림(read-only daemon thread) | KIS 시세 앱키(`_start_live_chart_stream`, 계좌·주문 없음) — E-4 one-shot 대체 전까지 |
-| US 주문 러너 | `python -m stockbot.app.us_order_runner` | US live 주문 루프(REGULAR 세션 게이트). 별도 프로세스, 현재 미기동 | KIS 해외 |
-| ~~discord 표면~~ | `stockbot.surface.discord.main` | **폐기 2026-09-16**(대표님 지시) — 운영 표면 = 대시보드 + 텔레그램. 코드·경계 테스트는 남아 있고 `scripts/restart_bot.*` 기동 목록에서 빠져 자동 기동되지 않는다 | 무키(`KIS_*` 전부 금지) |
+| Rust 감독 스택 | `stockctl.exe start` (예약작업 "STOCK Rust runner" → `C:/stock/bin/runner-start.cmd`, `C:/stock/deploy/stockctl.toml`) · 비정상 종료 복구 = `C:/stock/bin/stack-watchdog.ps1`(2분) | 자식 = `stock-runtime`(KR·US Shadow 판단·시나리오·관리) · `stock-execd`(집행·Shadow 장부) · `stock-surface`(read model) · `stock-stream`(KIS WS + REST 분봉 수집기) · `stock-broker-view`(아래 토스). 구 Python 데몬 마커(`stockbot.app.runner`·`stock_analysis_worker` 등)가 떠 있으면 기동 실패 | 수집기 = 시세 전용 `KIS_QUOTE_*`(계좌 필드 거부) · execd = Shadow 무키(`deploy.toml` `execd_has_broker_credentials=false`) |
+| 데스크 | `stock-surface serve` 127.0.0.1:9120 (`C:/stock/bin/desk-serve.cmd`, 감독 밖 별도 사본) | Rust read model·저장소 직독 표시 | 무키 |
+| Python 데이터 잡 | Windows 예약작업 → `C:/stock/bin/data-job.cmd`(`scripts/ops/data_jobs/*.py`) · `ingest-daily.cmd`(`scripts/ops/ingest_daily.py`) · `py-module.cmd`(`stockbot_io.jobs.*`·`scripts.ops.backfill_*`) — 인터프리터 `C:/stock/venv-desk` | one-shot 수집·분석·표시 산출(US 후보 export 포함 — 매수 신호 아님). 잡마다 파일 락·로그, 퇴역 모듈이 로드되면 exit 5 | 거래 이름을 뺀 producer 설정(`_common.producer_settings`) — 시세 전용·provider 키만 |
 | 토스 계좌 조회 | `stock-broker-view.exe` (crate `rust/stock-broker-view`, `stockctl` `[broker_view]` 감독) | 계좌·보유·주문가능현금·주문 **이력** GET 전용 → `data/state/toss_account.sqlite`(스냅샷·영수증·시도·주문·진입 리뷰·일별 P&L·STR-1 자본/입출금). 후속(진입 리뷰+분석 job·표본·자본·매수점수 동결)도 같은 프로세스 — 주문 경로·KIS·표면 writer 없음. 데스크 계좌 화면은 이 저장소를 읽기 전용으로 읽는다 | 토스 전용 read-only env(정확히 `TOSS_CLIENT_ID`·`TOSS_CLIENT_SECRET`) — **유일한 토스 키 보유 프로세스** |
-| ~~토스 폴러(thin) + 후속 소비자~~ | `scripts/ops/toss_position_poller.py` · `toss_snapshot_consumer.py` | 위 Rust 서비스로 이관(2026-09-28, `wk/toss-rust`). 전환 절차 = `rust/stock-host/README.md` "Moving the account over" — 전환 후 기동하지 않는다. 코드 삭제는 별도 승인 | — |
-| EOD 배치 | `scripts/run_*.py` (launchd/스케줄러) | 다이제스트·판정·코호트·보존 | 읽기 위주 |
+| EOD 배치 | `scripts/run_*.py` | 다이제스트·판정·코호트·보존 — 현재 Windows 예약 없음(수동) | 읽기 위주 |
 
-러너 수명은 데스크 화면 ON/OFF 토글이 공식 런처에 위임해 소유한다. 데스크 기동은 러너를 켜지 않는다.
-대시보드는 provider 를 직접 부르지 않는다(export 직독). [목표: 임의 종목 검색은 ON-DEMAND HOT — Orchestrator 경유 refresh → 임시 HOT → TTL 후 하향]
+구 Python 러너·루프·US 주문/섀도 러너·분석 워커·데스크 런처(`stock_desk.py`·`restart_bot`)·discord 표면·토스 폴러/소비자·KIS 차트 스트림은 삭제됐다(STR-25 S1). 이름은 `stockbot/shared/legacy_retirement.py` `RETIRED_MODULES` 에 남아 컷오버 뒤 import 가 거부된다.
+러너 수명은 `stockctl`(운영자·예약작업)이 소유한다. 데스크 기동은 러너를 켜지 않는다.
+데스크는 provider 를 직접 부르지 않는다(read model·저장소 직독). [목표: 임의 종목 검색은 ON-DEMAND HOT — Orchestrator 경유 refresh → 임시 HOT → TTL 후 하향]
 
 **목표 프로세스 모델 [IN-0011 · 대표님 승인 2026-09-20]** — 상시 프로세스는 Rust 3개로 최소화하고 Python 장기 daemon 은 없앤다.
 
@@ -60,13 +58,13 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 | `stock-runtime.exe` (Rust) | Session Engine · DATA/SCANNER/POSITION 루프 · capital/safety · 우선순위 스케줄러 · event bus · replay hook · 관측 | `OrderIntent` 만 생성, 주문 능력 0 |
 | `stock-execd.exe` (Rust) | **broker credential 단독 소유** · submit/cancel/replace · idempotency · reconcile · partial fill · 집행 안전 재검증 | 메모리보다 권한 격리가 목적이라 별도 프로세스 |
 | `stock-surface.exe` (Rust/Axum) | HUMAN read model/API · Svelte 자산 서빙 · Arrow WS 델타 · `HumanCommand` durable intake | 현행 FastAPI 대시보드·`surface_export` JSON 스냅샷 리더는 퇴역(S8 F) |
-| Python job (one-shot) | provider ingestion·ETL·enrichment·연구·semantic 해석 | `spawn → 필요한 provider 만 load → Arrow/Parquet 출력 → manifest → exit`. `stock_analysis_worker` 류 장기 daemon 은 제거 방향 |
-| 토스 thin adapter (Python) | read-only 조회·동기화 | 전체 `stockbot` import 0(httpx·pydantic·pyarrow 수준), RSS 예산 초과가 지속되면 Rust 이식 검토 |
+| Python job (one-shot) | provider ingestion·ETL·enrichment·연구·semantic 해석 | `spawn → 필요한 provider 만 load → Arrow/Parquet 출력 → manifest → exit`. 장기 daemon 없음 |
+| `stock-broker-view.exe` (Rust) | 토스 read-only 조회·동기화 | 토스 키 단독 보유 |
 
 - 프로세스 간 계약: 소형(`OrderIntent · FillEvent · PositionEvent · HumanCommand · Heartbeat · StateTransition`) = **Protobuf + 로컬 Named Pipe** · 대량(피처 배치·봉·시장 맵) = **Arrow RecordBatch / Arrow IPC**. Redis·Kafka·NATS 는 v1 에 넣지 않는다.
-- 구 Python 경로와 신 Rust 경로를 장기간 병렬 상주시키지 않는다 — slice acceptance 통과 즉시 구 daemon·경로를 완전 종료(S8 G→H). Discord/Telegram 은 Python event sink 로 남을 수 있으나 core import 0.
+- 구 Python 경로와 신 Rust 경로를 장기간 병렬 상주시키지 않는다 — slice acceptance 통과 즉시 구 daemon·경로를 완전 종료(S8 G→H). Telegram 은 Python 알림 sink(owner 요청 잡)로 남는다 — core import 0.
 
-### 2-b. 런타임 모델 [목표 — 현행은 `_SCAN_SLOTS` 시각 슬롯 FIFO]
+### 2-b. 런타임 모델 [목표 — 현행 Rust 러너의 스케줄은 `rust/stock-host` composition 소유]
 
 - Session Engine(KRX·NXT·US)이 거래 가능 상태를 소유한다. 고정 시각(KR 07:00 · US 21:00 · 일요일 10:00, `STRATEGY.md` §12)은 세션 프로파일의 체크포인트이지 로직 상수가 아니다.
 - 작업 모드 4종: FULL(스캔 범위 reconciliation) · DELTA(변경 심볼·피처만) · EVENT(사건이 의존 대상을 깨움) · STREAM(포지션·진입 임계 대상 상시 관찰).
@@ -94,7 +92,7 @@ Universe ─ 데이터 품질 ─ 유동성 하한 ─▶ Scan(검색식·스카
 
 기각: Spark·Flink·ClickHouse·Julia·C++·RisingWave(규모 ≈1GB·단일 환경 원칙). 흐름 = `원천 → Parquet① ─┬→ DuckDB③ → DuckDB-WASM⑪ / ├→ Polars⑤ → ML / └→ Arrow② → Rust VM⑥ ← 증분⑦·CEP⑧` · `공시·뉴스 → LanceDB⑨ → 변화 감지 → 영향 종목만 ⑥ 재계산` · `스윕·몬테카를로 → ⑩`.
   도구가 늘수록 **계산 의미의 정본은 하나**: 피처 정의(결손 처리·최소 관측 수·세션 경계·봉 종료 시각·가격 조정 기준·반올림)와 전략 규칙은 `STRATEGY.md`·전략 패키지가 소유하고 canonical 구현은 Rust `stock-core` 하나다 — Polars·DuckDB·DataFusion 은 `stockcore`(PyO3) 출력을 소비하거나 연구 전용 재계산(fixture parity 필수, 매매 authority 0)만 하고 같은 규칙을 다시 구현하지 않는다(IN-0011 §1-8). 엔진 간 일치는 사람이 계산한 작은 사례로 검증하며 "여러 엔진을 연결했다"를 일관성 증거로 쓰지 않는다. Arrow "복사 없이 공유"의 범위 = **같은 프로세스 안**(C Data Interface); 프로세스 간·브라우저는 IPC/Flight 로 전달하고 IPC zero-copy 도 source·alignment·압축·endian 조건에 따라 copy/allocation 이 생긴다 — "Arrow 니까 zero-copy" 단정 금지. 벤치마크는 `in-process C Data Interface / mmap IPC / IPC stream / compressed IPC / Python↔Rust 경계` 로 나눠 copy bytes·allocation 수·지연을 각각 측정(DDOL-X E-M-U1 부속). 실행 엔진은 하나(`STRATEGY.md` §3-5 전략 패키지 계약)이고 백테스트·섀도우·실전은 사건 입구·시간 진행·집행 어댑터·체결 생성자만 바꾼다.
-- **STREAM 모드 = HOT 스트림(1초봉·호가)**(대표님 2026-09-19): 기반은 이미 있는 KIS WebSocket 체결 클라이언트 `market_data/bars/kis_live_chart_stream.py`(KR `H0STCNT0`·NXT `H0NXCNT0`·US `HDFSCNT0`, 재접속 백오프, `LiveChartBook` 1분봉 집계 — 현재 소비자 = scripts·대시보드, 러너 배선 미확인). 추가 = ① `LiveChartBook` 1초 버킷 ② 호가 스트림 `H0STASP0` ③ 구독 대상 = **HOT 심볼만**(후보 대기·보유, 세션당 구독 한도는 KIS 문서로 확인 후 숫자 기재 — 전 유니버스 금지) ④ 소비 4곳 = 트리거 터치 확인(entry watcher) · 호가 기반 지정가 배치·체결 확인(execution) · 선제손절 연속 관측·stale 초 단위·VI(position/risk) · Anomaly Radar ⑤ 데스크 v2 실시간 맥동·차트 델타·호가창도 같은 스트림(수집 1회, 소비 다수) ⑥ 틱 원장은 보관하지 않고 **1초봉 Parquet 압축**만(`data/observe` JSON 13GB 재발 방지, PIT = 프레임 시각) + **초당 최우선 호가**(`quotes.v1`: 그 초의 마지막 bid1/ask1·잔량, 변화 없는 초는 행 없음, 교차·빈 호가는 표시 행 — 러너 `LakeQuotes` 가 진입 호가로 읽음) — 단 **결정 스냅샷 최소 보존 계약**: 주문·보호 판단(지정가 배치·선제손절·VI·stale)이 참조한 호가·체결 프레임(시각·순서 번호·bid/ask/size)과 결정 결과를 그 판단 이벤트에 각인해 원장에 남긴다(Decision Memory, 전량 틱과 별개 — 재현은 이 스냅샷으로). 단 이것만 저장하면 새 전략의 평가 표본이 기존 전략의 HOT 선택에 종속되므로(아스트라 ⑦) ⑦ **전 유니버스 공통 저비용 기준 데이터**(완료 일봉·분봉)는 항상 보존 · 정밀 검증할 후보 전략은 미리 등록해 필요한 데이터를 전향 수집 · 일부 관측 대상은 기존 전략 선택과 독립으로 뽑아 선택 편향을 측정. **판단 주기는 봉·구조 그대로(§7-1 W2-1 사고: 분봉 노이즈로 +87초 스톱 이동) — 스트림은 집행·보호 정밀도에만.** 코인은 거래소 WS 가 무료·무제한이라 같은 계약을 `~/orca/crypto` 에서 먼저 적용할 수 있다(대표님 지정 시).
+- **STREAM 모드 = HOT 스트림(1초봉·호가)**(대표님 2026-09-19): 기반 = Rust 수집기 `stock-stream`(`rust/stock-stream`, stockctl `[collector]` — KIS WebSocket 체결 + REST 분봉, `--quotes` 최우선 호가). 추가 = ① `LiveChartBook` 1초 버킷 ② 호가 스트림 `H0STASP0` ③ 구독 대상 = **HOT 심볼만**(후보 대기·보유, 세션당 구독 한도는 KIS 문서로 확인 후 숫자 기재 — 전 유니버스 금지) ④ 소비 4곳 = 트리거 터치 확인(entry watcher) · 호가 기반 지정가 배치·체결 확인(execution) · 선제손절 연속 관측·stale 초 단위·VI(position/risk) · Anomaly Radar ⑤ 데스크 v2 실시간 맥동·차트 델타·호가창도 같은 스트림(수집 1회, 소비 다수) ⑥ 틱 원장은 보관하지 않고 **1초봉 Parquet 압축**만(`data/observe` JSON 13GB 재발 방지, PIT = 프레임 시각) + **초당 최우선 호가**(`quotes.v1`: 그 초의 마지막 bid1/ask1·잔량, 변화 없는 초는 행 없음, 교차·빈 호가는 표시 행 — 러너 `LakeQuotes` 가 진입 호가로 읽음) — 단 **결정 스냅샷 최소 보존 계약**: 주문·보호 판단(지정가 배치·선제손절·VI·stale)이 참조한 호가·체결 프레임(시각·순서 번호·bid/ask/size)과 결정 결과를 그 판단 이벤트에 각인해 원장에 남긴다(Decision Memory, 전량 틱과 별개 — 재현은 이 스냅샷으로). 단 이것만 저장하면 새 전략의 평가 표본이 기존 전략의 HOT 선택에 종속되므로(아스트라 ⑦) ⑦ **전 유니버스 공통 저비용 기준 데이터**(완료 일봉·분봉)는 항상 보존 · 정밀 검증할 후보 전략은 미리 등록해 필요한 데이터를 전향 수집 · 일부 관측 대상은 기존 전략 선택과 독립으로 뽑아 선택 편향을 측정. **판단 주기는 봉·구조 그대로(§7-1 W2-1 사고: 분봉 노이즈로 +87초 스톱 이동) — 스트림은 집행·보호 정밀도에만.** 코인은 거래소 WS 가 무료·무제한이라 같은 계약을 `~/orca/crypto` 에서 먼저 적용할 수 있다(대표님 지정 시).
 
 ### 2-c. 데스크 v2 — 시장 맵 캔버스 [목표 — 대표님 2026-09-19, PLAN S6]
 
@@ -148,9 +146,8 @@ stockbot/
   entry/ · position/ · risk/     활성화·watcher·사다리 · 관리·스탑·피라미딩 · 엔진·kill·allocator
   execution/ · portfolio/        주문표·OSM·reconcile·shadow 체결 · 원장·core book·자본곡선
   learning/ · analysis/          저널·귀속·측정·리플레이 · 종목분석·데스크 생산자·LLM 어드바이저
-  surface/{dashboard,discord,telegram}   export·요청 마커·알림 sink·무키 표면
-  integrations/toss/             조회 전용 격리 어댑터(주문 그래프와 상호 import 0)
-  app/           러너·루프·스케줄러·워치독·env 가드·절전
+  surface/{dashboard,telegram}   export·요청 마커·알림 sink·무키 표면
+  app/           표면 export·측정이 읽는 legacy 판독(shadow_lifecycle 등)·US 표시 스캔(us_scan_runner)
 rust/{stock-domain,stock-py}   [S8 A 현행] 계약 crate(타입·enum·FSM 전이표·Arrow 스키마·lake 파티션·SQLite DDL+lease·Protobuf IPC·ABI/fingerprint/package hash, 40 항목 + 정본 문장 추적행렬 `strategies/schema/contract_trace.v1.json`) + PyO3 바인딩 `stockcore` — `rust/README.md`
 strategies/schema/             [S8 A 현행] semantic_abi.v1.json(계약 52 = IMPLEMENTED 40 + 목표 12) · strategy_package.v1.json(strategy.toml JSON Schema 2020-12)
   ▲ data/{state,ledger,learning,observe,inbox}  경로 SSOT = stockbot/shared/paths.py
@@ -187,10 +184,10 @@ tests/
 | `learning` | VALIDATION | backtest 실행·full-chain replay·manage resim·fill simulator·공유자본 시뮬·path metrics → Rust · cross-validation·multiple-testing·IC·overfitting·cohort·calibration·승격 리포트 → Python(DuckDB + Polars + stockcore) |
 | `analysis` | HUMAN/SEMANTIC | company·filing·news·macro·public-figure·knowledge·advisor·narrative·brief → Python 유지(출력 = facts/evidence/confidence/counter-case/thesis-impact/explanation, action authority 0) · `quote_poll` → DATA WS 대체 후 삭제 · `nominate_candidate` 류 후보 선정은 제거/설명 전용 |
 | `surface` | HUMAN | `surface_export` + 대량 JSON 스냅샷 리더 퇴역 → `stock-surface`(Axum) → Arrow WS 델타 → Svelte Web Worker → UI 상태 · `HumanCommand` durable-before-action · Discord/Telegram = Python event sink(core import 0) |
-| `integrations/toss` | DATA/HUMAN | 독립 thin adapter(전체 `stockbot` import 금지) |
-| `app` | orchestration | runner·observe·order·orchestrator·scheduler·scan·supervisor → Rust `stock-runtime` 으로 대체 후 삭제 · `us_*` 별도 러너는 `MarketId::KR/US` 공통 엔진으로 흡수 |
+| `integrations/toss` | DATA/HUMAN | 삭제 — Rust `stock-broker-view` 로 이관(STR-25 S1) |
+| `app` | orchestration | runner·observe·order·orchestrator·scheduler·scan runner·supervisor·US 러너 → Rust `stock-runtime` 대체·삭제 완료(STR-25 S1) · 남은 `shadow_lifecycle`·`scan_orchestrator`·`us_scan_runner` 는 S2~S4 |
 
-- trade 코어 ↛ stockbot.surface.discord(러너는 headless 가동). surface ↛ execute·risk·infra.runtime·runner·scan_runner(무주문 능력).
+- surface ↛ execution·risk·app.runtime·(삭제된) runner·scan_runner·scan_orchestration(무주문 능력). 삭제된 진입점·주문 경로가 되살아나면 `test_retired_python_entry_points_stay_deleted` 가 실패한다.
 - 표면→코어 = 요청 마커 파일만(`stockbot.surface.surface_requests`). 코어→표면 = export 스냅샷만(`stockbot.surface.surface_export`).
 - `stockbot.surface.telegram` 은 프로세스가 아니라 코어가 주입받는 알림 sink(durable-before-notify).
 - `data/inbox/` 는 owner 가 넣은 원본(리포트 PDF)이라 봇이 지우지 않는다(처리 후 `processed/` 이동만).
@@ -222,11 +219,11 @@ tests/
    [코드 현행 = 합산 NAV(KRW·FX 환산 · `portfolio/capital_accounting.py`)를 US 등록 게이트만 분모로 소비, 환율 미확보 시 US 보류]
    [목표 = 시장별 계좌 자본을 분모로, 합산·FX 경로 삭제 — `PLAN.md` STR-2]
 4. 리스크 단일 초크포인트 `stockbot/risk/risk_engine.py` 의 `RiskEngine.evaluate`.
-5. 발주 유일 지점 `stockbot/execution`(KIS order client 1곳). 토스는 `stockbot/integrations/toss` 조회 전용 allowlist(주문 endpoint 0).
+5. 발주 유일 지점 = Rust `stock-execd`(브로커 자격증명 단독 소유). Python 주문 클라이언트는 삭제됐다(STR-25 S1). 토스는 `stock-broker-view` 조회 전용(주문 endpoint 0).
 6. env 는 명시 경로 `load_env(path)` 만. 한 프로세스에 거래 가능 키 1종. 비밀 값은 어디에도 출력하지 않는다.
 7. 원장 쓰기는 fsync → replace 락(`stockbot/shared/utils/atomic_json.py`), crash-only 복구.
 8. Pending exposure: kill·일손실 발동 시 ACK 된 미체결 신규위험 주문도 노출이다 — resting BUY 전량 취소, 취소 확인 전 상태 전이 금지
-   (`app/runtime/order_loop._cancel_resting_buys_on_halt`, shadow `ShadowBook.reap_open_entries_on_halt`).
+   (Rust `stock-execution` 집행 FSM 소유, legacy shadow `ShadowBook.reap_open_entries_on_halt`).
 9. Capability degradation [목표]: **Capability Registry**(능력마다 owner · dependencies · failure class · degraded behavior · recovery probe · escalation)가 장애 경계를 한 곳에 소유한다 — 장애 if/else 를 모듈마다 흩뿌리지 않는다. 예: `SECTOR_RS` provider down → 의존 전략만 UNKNOWN/ABSTAIN, 무관 전략 계속 · `BROKER_ACCOUNT_TRUTH` unknown → 신규 위험노출 BLOCK, 보호 exit·reconcile 유지. 고장 난 의존성과 직접 관련된 후보·전략·포지션만 fail-closed. CONFIRMATORY/CONTEXT 장애는
    UNKNOWN/DEGRADED 로 표시하고 경로를 막지 않는다. 가격·브로커·계좌 truth 를 믿을 수 없으면 신규 위험노출 즉시 금지,
    무관한 기존 포지션은 장애를 이유로 자동청산하지 않는다. 복구 = retry/fallback/restart/reconcile 우선.
