@@ -100,6 +100,8 @@ pub struct ReportHead {
     pub sequence: i64,
     /// `data_cutoff`, RFC 3339 UTC.
     pub data_cutoff: String,
+    /// `data_cutoff` as written (`MarketBrief.data_cutoff` — the Python catalog orders by it).
+    pub data_cutoff_raw: String,
 }
 
 /// One brief file of the index.
@@ -382,6 +384,37 @@ fn settle_duplicates(catalog: &mut Catalog, cache: &mut HeadCache, store: &Path)
             keep
         });
     }
+}
+
+/// `MarketBriefStore.catalog()` over the index: the briefs whose body passes
+/// the check (the Python catalog parses every file whole and lists a file that
+/// fails anywhere in `errors`), and the errors — the index's own (head
+/// failures, duplicates) plus the body failures — by path. A body that cannot
+/// be read this tick is listed as a transient error, not counted as a brief.
+/// Each body verdict is cached by the file's length/mtime (the store is
+/// append-only), so a file is read whole once.
+pub(crate) fn verified<'a>(
+    catalog: &'a Catalog,
+    cache: &mut HeadCache,
+) -> (Vec<&'a ReportEntry>, Vec<(String, String)>) {
+    let mut entries = Vec::new();
+    let mut errors = catalog.errors.clone();
+    for entry in &catalog.entries {
+        // `rel` is `<store>/<path in the store>`; errors name the path in the store.
+        let prefix = format!("{}/", super::SourceId::MarketBriefs.rel_path());
+        let relative = entry
+            .rel
+            .strip_prefix(&prefix)
+            .unwrap_or(&entry.rel)
+            .to_string();
+        match body_verdict(cache, entry) {
+            Some(Ok(())) => entries.push(entry),
+            Some(Err(reason)) => errors.push((relative, reason)),
+            None => errors.push((relative, TRANSIENT_REASON.to_string())),
+        }
+    }
+    errors.sort();
+    (entries, errors)
 }
 
 /// The body check's verdict on one indexed file (cached with its head); a
@@ -685,6 +718,7 @@ impl HeadFields {
             sequence,
             data_cutoff: rfc3339_micros(cutoff_us)
                 .ok_or_else(|| corrupt("data_cutoff out of range"))?,
+            data_cutoff_raw: data_cutoff,
         })
     }
 }

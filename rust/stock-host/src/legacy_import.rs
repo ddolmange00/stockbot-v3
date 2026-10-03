@@ -9,8 +9,9 @@
 //!
 //! * **Read-only.** Files are opened for reading only (`std::fs::read`,
 //!   `std::fs::File::open`, `std::fs::metadata`, `std::fs::read_dir`). Nothing
-//!   is created, renamed or written anywhere, `data/` included, and no SQLite
-//!   file is opened.
+//!   is created, renamed or written anywhere, `data/` included. SQLite files
+//!   (the desk section store and the two stores the desk projection reads) are
+//!   opened `SQLITE_OPEN_READ_ONLY` only.
 //! * **No network.** The one read that is not a file is the runner liveness
 //!   check (`DevStatusReader._proc_row`): two read-only OS queries through
 //!   `crate::supervisor::os` ([`rules::runner_process`]) — no process is
@@ -35,14 +36,17 @@
 //! readers) and [`universe`] (search); [`surface`] is the typed digest of the
 //! large `surface_snapshot.json`. Since 2026-10-04 the same digest is built from
 //! the desk section store `data/observe/desk_sections.sqlite` when it exists
-//! ([`desk_sections`] — one row per export section, rewritten only on change);
-//! the legacy export file is read only while the store is absent. Outside the export (plan/UI.md §15) come
+//! ([`desk_sections`]: the retired producers' frozen sections and the Python
+//! collector's observations) and from the sections this crate projects itself
+//! from their sources ([`desk_projection`], STR-25 S2); the legacy export file
+//! is read only while the store is absent. Outside the export (plan/UI.md §15) come
 //! today's trade-event partitions ([`ledger`]), the US shadow book and the
 //! latest US candidate file ([`us_state`]) and the session-report store
 //! ([`reports`]). The ownership filings of each market ([`ownership`]) come
 //! from the Rust-era producer `stockbot_io.jobs.ingest_ownership`, read the
 //! same way.
 
+pub mod desk_projection;
 pub mod desk_sections;
 pub mod ledger;
 pub mod ownership;
@@ -297,7 +301,7 @@ impl<T> Outcome<T> {
 }
 
 /// Length and modification time of an imported file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileMeta {
     /// Bytes.
     pub len: u64,
@@ -763,10 +767,6 @@ impl Importer {
             }
         };
         note(
-            SourceId::SurfaceSnapshot,
-            poll_surface(&mut sources.surface, &root, &mut self.desk),
-        );
-        note(
             SourceId::KillSwitch,
             sources.kill_switch.poll_file(&root, parse_json),
         );
@@ -877,7 +877,32 @@ impl Importer {
             SourceId::UsOwnershipEvents,
             sources.us_ownership.poll_file(&root, ownership::parse_us),
         );
+        // Last: the desk projection reads the control files and the brief index polled above.
+        let state_dir = root.join("data").join("state");
+        note(
+            SourceId::SurfaceSnapshot,
+            poll_surface(
+                &mut sources.surface,
+                &root,
+                &mut self.desk,
+                desk_sections::ProjectionSources {
+                    state_dir: &state_dir,
+                    now_us,
+                    kill_switch: &sources.kill_switch.outcome,
+                    entry_pause: &sources.entry_pause.outcome,
+                    briefs: &sources.market_briefs.outcome,
+                    briefs_generation: sources.market_briefs.generation,
+                    brief_heads: &mut self.report_heads,
+                },
+            ),
+        );
         changed
+    }
+
+    /// The sections the desk projection built on the last poll (empty while the legacy export
+    /// file is read instead of the desk section store).
+    pub fn desk_projection(&self) -> &std::collections::BTreeMap<String, Value> {
+        self.desk.projected()
     }
 
     /// Status, metadata and reason of one source, for envelopes and health.
@@ -909,10 +934,15 @@ impl Importer {
     }
 }
 
-/// The export digest: from the desk section store when it exists, else from the
-/// legacy `surface_snapshot.json` (the store's absence is the only switch — a
-/// store that exists but cannot be read is `UNREADABLE`, never the old file).
-fn poll_surface(slot: &mut Slot<SurfaceDigest>, root: &Path, desk: &mut DeskState) -> bool {
+/// The export digest: from the desk section store and the Rust projection when the store exists,
+/// else from the legacy `surface_snapshot.json` (the store's absence is the only switch — a store
+/// that exists but cannot be read is `UNREADABLE`, never the old file).
+fn poll_surface(
+    slot: &mut Slot<SurfaceDigest>,
+    root: &Path,
+    desk: &mut DeskState,
+    sources: desk_sections::ProjectionSources<'_>,
+) -> bool {
     let store = root.join(desk_sections::REL_PATH);
     let use_store = !matches!(
         std::fs::metadata(&store),
@@ -923,7 +953,7 @@ fn poll_surface(slot: &mut Slot<SurfaceDigest>, root: &Path, desk: &mut DeskStat
             slot.retarget(desk_sections::REL_PATH.to_string());
             *desk = DeskState::default();
         }
-        poll_desk_store(slot, &store, desk)
+        poll_desk_store(slot, &store, desk, sources)
     } else {
         let legacy = SourceId::SurfaceSnapshot.rel_path();
         if slot.rel != legacy {
@@ -934,13 +964,24 @@ fn poll_surface(slot: &mut Slot<SurfaceDigest>, root: &Path, desk: &mut DeskStat
     }
 }
 
-/// Stats the store and imports the rows written since the last import
-/// ([`desk_sections::import`]). A writer holding the lock is contention
-/// ([`Slot::contended`]: the previous import stays).
-fn poll_desk_store(slot: &mut Slot<SurfaceDigest>, path: &Path, desk: &mut DeskState) -> bool {
-    let meta = match slot.stat(path) {
-        Ok(meta) => meta,
-        Err(changed) => return changed,
+/// Imports the store rows written since the last import when the store file changed
+/// ([`desk_sections::import_store`]), then projects the sections from their sources
+/// ([`desk_sections::project`], every poll — the sources change without the store). A writer
+/// holding the lock is contention ([`Slot::contended`]: the previous digest stays).
+fn poll_desk_store(
+    slot: &mut Slot<SurfaceDigest>,
+    path: &Path,
+    desk: &mut DeskState,
+    sources: desk_sections::ProjectionSources<'_>,
+) -> bool {
+    let meta = match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {
+            return slot.fail("desk_sections.sqlite is a directory".to_string());
+        }
+        Ok(metadata) => FileMeta::of(&metadata),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return slot.missing(),
+        Err(error) if is_contention(&error) => return slot.contended(&error),
+        Err(error) => return slot.fail(format!("desk_sections.sqlite: {error}")),
     };
     let started = Instant::now();
     let previous = std::mem::replace(&mut slot.outcome, Outcome::Missing);
@@ -953,30 +994,35 @@ fn poll_desk_store(slot: &mut Slot<SurfaceDigest>, path: &Path, desk: &mut DeskS
             SurfaceDigest::default()
         }
     };
-    match desk_sections::import(path, desk, &mut digest) {
-        Ok(changed) => {
-            slot.seen = Some(meta);
-            slot.transient = 0;
-            if changed || !was_loaded {
-                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-                slot.settle(Outcome::Loaded(digest), Some(meta), Some(elapsed));
-                true
-            } else {
-                slot.outcome = Outcome::Loaded(digest);
-                slot.meta = Some(meta);
-                false
+    let mut store_changed = false;
+    if !was_loaded || slot.seen != Some(meta) {
+        match desk_sections::import_store(path, desk, &mut digest) {
+            Ok(changed) => {
+                slot.seen = Some(meta);
+                slot.transient = 0;
+                store_changed = changed;
+            }
+            Err(desk_sections::ImportError::Busy(reason)) => {
+                if was_loaded {
+                    slot.outcome = Outcome::Loaded(digest);
+                }
+                return slot.contended(&io::Error::other(reason));
+            }
+            Err(desk_sections::ImportError::Unreadable(reason)) => {
+                *desk = DeskState::default();
+                return slot.fail(reason);
             }
         }
-        Err(desk_sections::ImportError::Busy(reason)) => {
-            if was_loaded {
-                slot.outcome = Outcome::Loaded(digest);
-            }
-            slot.contended(&io::Error::other(reason))
-        }
-        Err(desk_sections::ImportError::Unreadable(reason)) => {
-            *desk = DeskState::default();
-            slot.fail(reason)
-        }
+    }
+    let projected = desk_sections::project(desk, &mut digest, sources, store_changed);
+    if store_changed || projected || !was_loaded {
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        slot.settle(Outcome::Loaded(digest), Some(meta), Some(elapsed));
+        true
+    } else {
+        slot.outcome = Outcome::Loaded(digest);
+        slot.meta = Some(meta);
+        false
     }
 }
 

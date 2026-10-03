@@ -1368,6 +1368,14 @@ pub fn parse_section(name: &str, bytes: &[u8]) -> Result<Section, String> {
     Ok(section)
 }
 
+/// Reduces one section already held as a JSON value (a section the Rust desk projected,
+/// `desk_projection`) with the same per-section rules as [`parse_section`].
+pub fn section_from_value(name: &str, value: &Value) -> Result<Section, String> {
+    SectionSeed(spec(name))
+        .deserialize(value)
+        .map_err(|error| error.to_string())
+}
+
 /// Sets a section's `as_of` where the export's envelope would have: the head field, and the
 /// kept field when the section keeps `as_of` (`_section_as_of`'s cutoff fallback — the desk
 /// section store leaves it out and the reader dates the section by the store's

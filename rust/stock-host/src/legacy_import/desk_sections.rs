@@ -1,21 +1,28 @@
-//! Reader of the desk section store `data/observe/desk_sections.sqlite` (`desk_sections.v1`).
+//! Reader of the desk section store `data/observe/desk_sections.sqlite` (`desk_sections.v2`)
+//! and assembly of the export digest from it and the Rust projection.
 //!
-//! The Python job `scripts/ops/data_jobs/desk_sections.py` replaced the legacy 143 MB
-//! `surface_snapshot.json` rewrite with one row per section, rewritten only when its content
-//! changed (`stockbot/surface/desk_sections/store.py`). Each row's `payload` is the section
-//! exactly as the export carried it under the same key, so this reader builds the same
-//! [`SurfaceDigest`] the export parse built — section by section with
-//! [`surface::parse_section`] — and every read model downstream is unchanged.
+//! The Python job `scripts/ops/data_jobs/desk_sections.py` collects; it no longer projects
+//! (`stockbot/surface/desk_sections/store.py`). The store carries:
 //!
-//! * **Read-only.** Opened `SQLITE_OPEN_READ_ONLY` (the store uses a rollback journal, so a
-//!   reader creates no `-shm`/`-wal` file); rows are copied out inside one short read
-//!   transaction and parsed after the connection is closed.
-//! * **Incremental.** `meta.revision` is bumped once per producer run that changed a row and
-//!   each row carries the revision that wrote it: only rows newer than the last import are
-//!   parsed. A new `store_id` or a lower revision (store replaced) reloads everything.
-//! * **Export cutoff.** `meta.generated_at_utc` is the last run's cutoff (the export's
-//!   `generated_at_utc`); a section without a time of its own is dated by it, as the export's
-//!   `_section_as_of` fallback dated it — except the two metadata blocks the export never
+//! * `section` rows — the sections whose producer is retired, seeded once from the last legacy
+//!   export ([`desk_projection::FROZEN`]). Each `payload` is the section exactly as the export
+//!   carried it and is digested with the export's per-section rules ([`surface::parse_section`]).
+//! * `observation` rows — what only the collector can observe: the network axes, the job's own
+//!   facts and the XKRX holiday table. They feed [`desk_projection`].
+//! * `meta` — `schema`, `store_id`, `revision` and `generated_at_utc` (the collector's heartbeat).
+//!
+//! Every other section of the digest ([`desk_projection::PROJECTED`]) is projected here from its
+//! sources on every poll ([`desk_projection::Projector`], incremental), so the same
+//! [`SurfaceDigest`] — and every read model downstream — is built without a Python projection.
+//!
+//! * **Read-only.** Opened `SQLITE_OPEN_READ_ONLY` (the store uses a rollback journal, so a reader
+//!   creates no `-shm`/`-wal` file); rows are copied out inside one short read transaction and
+//!   parsed after the connection is closed.
+//! * **Incremental.** `meta.revision` is bumped once per collector publish that changed a row and
+//!   each row carries the revision that wrote it: only rows newer than the last import are read.
+//!   A new `store_id` or a lower revision (store replaced) reloads everything.
+//! * **Export cutoff.** A section without a time of its own is dated by `meta.generated_at_utc`
+//!   (the export's `_section_as_of` fallback) — except the two metadata blocks the export never
 //!   enveloped (`producer_roots`, `section_health`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,17 +32,18 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
-use super::surface::{self, SurfaceDigest};
+use super::Outcome;
+use super::desk_projection::{self, Inputs, Projector};
+use super::reports::{Catalog, HeadCache};
+use super::surface::{self, Section, SurfaceDigest};
 
-/// `desk_sections.v1`.
-pub const STORE_SCHEMA: &str = "desk_sections.v1";
+/// `desk_sections.v2`.
+pub const STORE_SCHEMA: &str = "desk_sections.v2";
 /// Repository-relative path of the store.
 pub const REL_PATH: &str = "data/observe/desk_sections.sqlite";
-/// Sections the export never enveloped (no `as_of` fallback).
-const UNENVELOPED: [&str; 2] = ["producer_roots", "section_health"];
 
-/// What the last import of the store established.
-#[derive(Debug, Default, Clone)]
+/// What the last import of the store established, and the projection's state.
+#[derive(Debug, Default)]
 pub struct DeskState {
     /// `meta.store_id` of the imported store.
     pub store_id: Option<String>,
@@ -43,15 +51,34 @@ pub struct DeskState {
     pub revision: i64,
     /// `meta.generated_at_utc` imported.
     pub generated_at_utc: Option<String>,
+    /// The frozen sections, digested.
+    frozen: BTreeMap<String, Section>,
+    /// The observations, parsed.
+    observations: BTreeMap<String, Value>,
+    /// Bumped whenever an observation is added, replaced or removed.
+    observations_generation: u64,
+    /// The frozen watchlist's row count and the frozen scan's count (`_layer_population`).
+    populations: BTreeMap<String, u64>,
     /// Sections dated by the export cutoff (no `as_of` of their own).
     cutoff_dated: BTreeSet<String>,
+    /// The Rust projection.
+    projector: Projector,
+}
+
+impl DeskState {
+    /// The projected sections (the values before digesting).
+    pub fn projected(&self) -> &BTreeMap<String, Value> {
+        self.projector.sections()
+    }
 }
 
 /// One read of the store: meta and the rows newer than `after`.
 struct Read {
     meta: BTreeMap<String, String>,
-    rows: Vec<(String, String, i64)>,
-    names: BTreeSet<String>,
+    sections: Vec<(String, String)>,
+    section_names: BTreeSet<String>,
+    observations: Vec<(String, String)>,
+    observation_names: BTreeSet<String>,
     full: bool,
 }
 
@@ -61,6 +88,23 @@ pub fn is_busy(error: &rusqlite::Error) -> bool {
         error.sqlite_error_code(),
         Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
+}
+
+fn names(tx: &rusqlite::Transaction<'_>, table: &str) -> rusqlite::Result<BTreeSet<String>> {
+    let mut stmt = tx.prepare(&format!("SELECT name FROM {table}"))?;
+    stmt.query_map([], |row| row.get(0))?.collect()
+}
+
+fn rows_after(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    after: i64,
+) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT name, payload FROM {table} WHERE revision > ?1"
+    ))?;
+    stmt.query_map([after], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
 }
 
 fn read(path: &Path, state: &DeskState) -> rusqlite::Result<Read> {
@@ -75,6 +119,17 @@ fn read(path: &Path, state: &DeskState) -> rusqlite::Result<Read> {
         stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?
     };
+    if meta.get("schema").map(String::as_str) != Some(STORE_SCHEMA) {
+        tx.finish()?;
+        return Ok(Read {
+            meta,
+            sections: Vec::new(),
+            section_names: BTreeSet::new(),
+            observations: Vec::new(),
+            observation_names: BTreeSet::new(),
+            full: true,
+        });
+    }
     let revision: i64 = meta
         .get("revision")
         .and_then(|value| value.parse().ok())
@@ -82,24 +137,19 @@ fn read(path: &Path, state: &DeskState) -> rusqlite::Result<Read> {
     let full = state.store_id.as_deref() != meta.get("store_id").map(String::as_str)
         || revision < state.revision;
     let after = if full { -1 } else { state.revision };
-    let rows = {
-        let mut stmt =
-            tx.prepare("SELECT name, payload, revision FROM section WHERE revision > ?1")?;
-        stmt.query_map([after], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    // Every current name: a section the producer removed leaves the digest too.
-    let names: BTreeSet<String> = {
-        let mut stmt = tx.prepare("SELECT name FROM section")?;
-        stmt.query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?
-    };
+    let sections = rows_after(&tx, "section", after)?;
+    let observations = rows_after(&tx, "observation", after)?;
+    // Every current name: a row the producer removed leaves the digest too.
+    let section_names = names(&tx, "section")?;
+    let observation_names = names(&tx, "observation")?;
     tx.finish()?;
     drop(conn);
     Ok(Read {
         meta,
-        rows,
-        names,
+        sections,
+        section_names,
+        observations,
+        observation_names,
         full,
     })
 }
@@ -113,8 +163,9 @@ pub enum ImportError {
     Unreadable(String),
 }
 
-/// Imports the store at `path` into `digest` (in place), returning whether anything changed.
-pub fn import(
+/// Imports the store at `path` (the rows newer than the last import) into `state`; returns
+/// whether anything changed. The digest's frozen sections are updated in place.
+pub fn import_store(
     path: &Path,
     state: &mut DeskState,
     digest: &mut SurfaceDigest,
@@ -139,45 +190,160 @@ pub fn import(
         .unwrap_or(0);
     let generated = read.meta.get("generated_at_utc").cloned();
     if read.full {
-        *digest = SurfaceDigest::default();
-        state.cutoff_dated.clear();
+        let mut projector = std::mem::take(&mut state.projector);
+        projector.forget_output();
+        *state = DeskState {
+            projector,
+            ..DeskState::default()
+        };
+        digest.sections.clear();
     }
-    let mut changed = read.full || !read.rows.is_empty() || generated != state.generated_at_utc;
-    let before = digest.sections.len();
-    digest.sections.retain(|name, _| read.names.contains(name));
-    state.cutoff_dated.retain(|name| read.names.contains(name));
-    changed |= digest.sections.len() != before;
-    digest.is_object = true;
-    digest.schema_version = read.meta.get("surface_schema").cloned().map(Value::String);
-    digest.generated_at_utc = generated.clone().map(Value::String);
-    for (name, payload, _) in &read.rows {
+    let mut changed =
+        read.full || generated != state.generated_at_utc || revision != state.revision;
+    // Frozen rows: only the retired-producer sections (a projected name is the projection's).
+    let frozen_names: BTreeSet<&str> = desk_projection::FROZEN.iter().copied().collect();
+    let gone: Vec<String> = state
+        .frozen
+        .keys()
+        .filter(|name| !read.section_names.contains(*name))
+        .cloned()
+        .collect();
+    for name in gone {
+        state.populations.remove(&name);
+        state.frozen.remove(&name);
+        state.cutoff_dated.remove(&name);
+        digest.sections.remove(&name);
+        changed = true;
+    }
+    for (name, payload) in &read.sections {
+        if !frozen_names.contains(name.as_str()) {
+            continue;
+        }
         let section = surface::parse_section(name, payload.as_bytes()).map_err(|error| {
             ImportError::Unreadable(format!("desk_sections.sqlite section {name}: {error}"))
         })?;
-        if section.as_of.is_none() && section.is_object && !UNENVELOPED.contains(&name.as_str()) {
-            state.cutoff_dated.insert(name.clone());
-        } else {
-            state.cutoff_dated.remove(name);
+        mark_dated(state, name, &section);
+        // The layer populations count the stored list itself (a non-object row counts too).
+        let counted = match name.as_str() {
+            "watchlist" => Some("rows"),
+            "candidates" => Some("count"),
+            _ => None,
+        };
+        if let Some(key) = counted {
+            let value: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
+            state
+                .populations
+                .insert(name.clone(), desk_projection::population(&value, key));
         }
-        digest.sections.insert(name.clone(), section);
+        digest.sections.insert(name.clone(), section.clone());
+        state.frozen.insert(name.clone(), section);
         changed = true;
     }
-    if let Some(cutoff) = &generated {
-        for name in &state.cutoff_dated {
-            if let Some(section) = digest.sections.get_mut(name) {
-                surface::fill_as_of(name, section, Value::String(cutoff.clone()));
-            }
-        }
-    } else {
-        for name in &state.cutoff_dated {
-            if let Some(section) = digest.sections.get_mut(name) {
-                section.as_of = None;
-                section.fields.remove("as_of");
-            }
-        }
+    let before = state.observations.len();
+    state
+        .observations
+        .retain(|name, _| read.observation_names.contains(name));
+    if state.observations.len() != before || !read.observations.is_empty() {
+        state.observations_generation += 1;
     }
+    for (name, payload) in &read.observations {
+        let value: Value = serde_json::from_str(payload).map_err(|error| {
+            ImportError::Unreadable(format!("desk_sections.sqlite observation {name}: {error}"))
+        })?;
+        state.observations.insert(name.clone(), value);
+        changed = true;
+    }
+    digest.is_object = true;
+    digest.schema_version = read.meta.get("surface_schema").cloned().map(Value::String);
+    digest.generated_at_utc = generated.clone().map(Value::String);
     state.store_id = read.meta.get("store_id").cloned();
     state.revision = revision;
     state.generated_at_utc = generated;
     Ok(changed)
+}
+
+fn mark_dated(state: &mut DeskState, name: &str, section: &Section) {
+    if section.as_of.is_none() && section.is_object && !desk_projection::UNENVELOPED.contains(&name)
+    {
+        state.cutoff_dated.insert(name.to_string());
+    } else {
+        state.cutoff_dated.remove(name);
+    }
+}
+
+/// What the projection reads from the rest of the importer.
+pub struct ProjectionSources<'a> {
+    /// `<root>/data/state`.
+    pub state_dir: &'a Path,
+    /// The poll instant.
+    pub now_us: i64,
+    /// `kill_switch.json`.
+    pub kill_switch: &'a Outcome<Value>,
+    /// `entry_pause.json`.
+    pub entry_pause: &'a Outcome<Value>,
+    /// The brief store index.
+    pub briefs: &'a Outcome<Catalog>,
+    /// The brief store slot's import generation (bumped when the index changes).
+    pub briefs_generation: u64,
+    /// The brief store verdict cache.
+    pub brief_heads: &'a mut HeadCache,
+}
+
+/// Projects the sections and folds the changed ones into `digest`; returns whether anything
+/// changed. Then dates every cutoff-dated section by the store heartbeat.
+pub fn project(
+    state: &mut DeskState,
+    digest: &mut SurfaceDigest,
+    sources: ProjectionSources<'_>,
+    store_changed: bool,
+) -> bool {
+    let changed = state.projector.project(Inputs {
+        state_dir: sources.state_dir,
+        now_us: sources.now_us,
+        frozen: &state.frozen,
+        observations: &state.observations,
+        observations_generation: state.observations_generation,
+        populations: (
+            state.populations.get("watchlist").copied().unwrap_or(0),
+            state.populations.get("candidates").copied().unwrap_or(0),
+        ),
+        kill_switch: sources.kill_switch,
+        entry_pause: sources.entry_pause,
+        briefs: sources.briefs,
+        briefs_generation: sources.briefs_generation,
+        brief_heads: sources.brief_heads,
+    });
+    for name in &changed {
+        let Some(value) = state.projector.sections().get(name) else {
+            continue;
+        };
+        // A projected value is a JSON object built here; the digest rules cannot refuse it.
+        let section = surface::section_from_value(name, value).unwrap_or_default();
+        mark_dated(state, name, &section);
+        digest.sections.insert(name.clone(), section);
+    }
+    if !changed.is_empty() || store_changed {
+        date_by_cutoff(state, digest);
+    }
+    !changed.is_empty()
+}
+
+fn date_by_cutoff(state: &DeskState, digest: &mut SurfaceDigest) {
+    match &state.generated_at_utc {
+        Some(cutoff) => {
+            for name in &state.cutoff_dated {
+                if let Some(section) = digest.sections.get_mut(name) {
+                    surface::fill_as_of(name, section, Value::String(cutoff.clone()));
+                }
+            }
+        }
+        None => {
+            for name in &state.cutoff_dated {
+                if let Some(section) = digest.sections.get_mut(name) {
+                    section.as_of = None;
+                    section.fields.remove("as_of");
+                }
+            }
+        }
+    }
 }

@@ -1,0 +1,904 @@
+//! The sections projected from one durable JSON cache each (`readers.py` of the Python desk job,
+//! the legacy export's own readers): KR market news, watchlist news, KR earnings, the KR macro
+//! calendar, the open-gap forecast and the daily US market brief (merged with the live US axes),
+//! plus the market-context fallback the briefing anchor and the board flows read.
+//!
+//! Where the Python reader raised out of the whole job on a damaged file (`read_json_or_none`
+//! raises on bad JSON), the section here is `BROKEN` with the reason — one damaged cache never
+//! blanks the other sections.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::{Map, Value, json};
+
+use super::super::py::{normalized_date, py_clip, py_round, py_str, truthy};
+use super::super::{FileMeta, is_contention, read_whole};
+use super::pyv::{
+    finite, float_value, from_timestamp, get, is_int, isoformat_utc, str_only, str_or_empty,
+    text_or_none, zulu_seconds,
+};
+
+/// One read of a small JSON file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JsonRead {
+    /// The file does not exist.
+    Missing,
+    /// Parsed.
+    Loaded(Value),
+    /// Present but not readable or not JSON; the reason.
+    Broken(String),
+}
+
+impl JsonRead {
+    /// The parsed value.
+    pub fn value(&self) -> Option<&Value> {
+        match self {
+            JsonRead::Loaded(value) => Some(value),
+            JsonRead::Missing | JsonRead::Broken(_) => None,
+        }
+    }
+
+    /// The parsed value when it is an object (`isinstance(raw, dict)`).
+    pub fn object(&self) -> Option<&Map<String, Value>> {
+        self.value().and_then(Value::as_object)
+    }
+}
+
+/// Parsed small files by path, re-read only when their length/mtime change.
+#[derive(Debug, Default)]
+pub struct FileCache(HashMap<PathBuf, (Option<FileMeta>, Arc<JsonRead>)>);
+
+impl FileCache {
+    /// The file at `path`, read whole and closed before it is parsed (`read_whole`). A
+    /// Windows sharing violation keeps the previous read.
+    pub fn read(&mut self, path: &Path) -> (Option<FileMeta>, Arc<JsonRead>) {
+        let meta = match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => {
+                let read = Arc::new(JsonRead::Broken(format!("{} is a directory", name(path))));
+                return (None, read);
+            }
+            Ok(metadata) => Some(FileMeta::of(&metadata)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.0.remove(path);
+                return (None, Arc::new(JsonRead::Missing));
+            }
+            Err(error) if is_contention(&error) => {
+                if let Some((meta, read)) = self.0.get(path) {
+                    return (*meta, Arc::clone(read));
+                }
+                return (
+                    None,
+                    Arc::new(JsonRead::Broken(format!("{}: {error}", name(path)))),
+                );
+            }
+            Err(error) => {
+                return (
+                    None,
+                    Arc::new(JsonRead::Broken(format!("{}: {error}", name(path)))),
+                );
+            }
+        };
+        if let Some((cached, read)) = self.0.get(path)
+            && *cached == meta
+        {
+            return (meta, Arc::clone(read));
+        }
+        let read = match read_whole(path) {
+            Ok((meta, bytes)) => {
+                let parsed = match serde_json::from_slice::<Value>(&bytes) {
+                    Ok(value) => JsonRead::Loaded(value),
+                    Err(error) => JsonRead::Broken(format!("{}: {error}", name(path))),
+                };
+                let read = Arc::new(parsed);
+                self.0
+                    .insert(path.to_path_buf(), (Some(meta), Arc::clone(&read)));
+                return (Some(meta), read);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => JsonRead::Missing,
+            Err(error) if is_contention(&error) => {
+                if let Some((meta, read)) = self.0.get(path) {
+                    return (*meta, Arc::clone(read));
+                }
+                JsonRead::Broken(format!("{}: {error}", name(path)))
+            }
+            Err(error) => JsonRead::Broken(format!("{}: {error}", name(path))),
+        };
+        (meta, Arc::new(read))
+    }
+}
+
+fn name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// `(raw.get(key) or [])[:limit]` as the element list (a string slices to its characters,
+/// a non-sequence to nothing — where Python would raise).
+fn head_list(value: Option<&Value>, limit: usize) -> Vec<Value> {
+    match value {
+        Some(Value::Array(items)) => items.iter().take(limit).cloned().collect(),
+        Some(Value::String(text)) => text
+            .chars()
+            .take(limit)
+            .map(|ch| Value::String(ch.to_string()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `raw.get(key) or []` iterated (objects only are used by every caller).
+fn rows_of(value: Option<&Value>) -> &[Value] {
+    match value {
+        Some(Value::Array(items)) => items,
+        _ => &[],
+    }
+}
+
+fn pick(row: &Map<String, Value>, keys: &[&str]) -> Value {
+    Value::Object(
+        keys.iter()
+            .map(|key| ((*key).to_string(), get(row, key)))
+            .collect(),
+    )
+}
+
+/// `readers._read_kr_market_news`.
+pub fn kr_market_news(read: &JsonRead) -> Value {
+    if let JsonRead::Broken(reason) = read {
+        return json!({
+            "schema": "kr_market_news.v1", "status": "BROKEN", "rows": [],
+            "generated_at_utc": null, "source": null, "blank_reason": null,
+            "error": py_clip(&format!("국장 시장 뉴스 캐시 손상: {reason}"), 300),
+        });
+    }
+    let Some(raw) = read
+        .object()
+        .filter(|raw| raw.get("schema").and_then(Value::as_str) == Some("kr_market_news.v1"))
+    else {
+        return json!({
+            "schema": "kr_market_news.v1", "status": "EMPTY", "rows": [],
+            "generated_at_utc": null, "source": null,
+            "blank_reason": "국장 시장 영향 뉴스 캐시 없음 — Naver 자격증명 또는 첫 수집 확인 필요",
+        });
+    };
+    let rows: Vec<Value> = rows_of(raw.get("rows"))
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|row| row.get("title").is_some_and(Value::is_string))
+        .map(|row| {
+            pick(
+                row,
+                &["market", "topic", "title", "url", "published_at", "source"],
+            )
+        })
+        .collect();
+    let status = match raw.get("status") {
+        Some(value) if truthy(value) => py_str(value),
+        _ => if rows.is_empty() { "EMPTY" } else { "OK" }.to_string(),
+    };
+    let blank = if rows.is_empty() {
+        json!("수집된 국장 시장 영향 뉴스가 없습니다.")
+    } else {
+        Value::Null
+    };
+    json!({
+        "schema": "kr_market_news.v1",
+        "status": status,
+        "rows": rows.into_iter().take(80).collect::<Vec<_>>(),
+        "generated_at_utc": get(raw, "generated_at_utc"),
+        "source": str_only(raw.get("source")),
+        "failed_topics": head_list(raw.get("failed_topics"), 10)
+            .iter()
+            .map(|value| Value::String(py_str(value)))
+            .collect::<Vec<_>>(),
+        "blank_reason": blank,
+    })
+}
+
+/// `readers._read_watchlist_news`.
+pub fn watchlist_news(read: &JsonRead) -> Value {
+    let broken = |error: String| {
+        json!({
+            "schema": "watchlist_news.v1", "status": "BROKEN", "rows": [],
+            "generated_at_utc": null, "source": null, "symbol_count": 0,
+            "failed_symbols": [], "blank_reason": null, "error": error,
+        })
+    };
+    let raw = match read {
+        JsonRead::Broken(reason) => {
+            return broken(py_clip(&format!("관심종목 뉴스 캐시 손상: {reason}"), 300));
+        }
+        JsonRead::Missing => {
+            return json!({
+                "schema": "watchlist_news.v1", "status": "EMPTY", "rows": [],
+                "generated_at_utc": null, "source": null, "symbol_count": 0,
+                "failed_symbols": [],
+                "blank_reason": "관심종목 뉴스 캐시 없음 — 자격증명(KR=Naver·US=Finnhub) 또는 첫 수집 확인 필요",
+            });
+        }
+        JsonRead::Loaded(raw) => raw,
+    };
+    let Some(raw) = raw
+        .as_object()
+        .filter(|raw| raw.get("schema").and_then(Value::as_str) == Some("watchlist_news.v1"))
+    else {
+        return json!({
+            "schema": "watchlist_news.v1", "status": "BROKEN", "rows": [],
+            "generated_at_utc": null, "source": null, "symbol_count": 0,
+            "failed_symbols": [], "blank_reason": null,
+            "error": "관심종목 뉴스 캐시 스키마 불일치(구/미지원 버전).",
+        });
+    };
+    let mut rows = Vec::new();
+    for row in rows_of(raw.get("rows")).iter().filter_map(Value::as_object) {
+        if !row.get("symbol").is_some_and(Value::is_string) {
+            continue;
+        }
+        let mut items = Vec::new();
+        for item in rows_of(row.get("items"))
+            .iter()
+            .filter_map(Value::as_object)
+        {
+            if !item.get("title").is_some_and(Value::is_string) {
+                continue;
+            }
+            items.push(pick(item, &["title", "url", "published_at", "source"]));
+            if items.len() >= 5 {
+                break;
+            }
+        }
+        rows.push(json!({
+            "symbol": get(row, "symbol"),
+            "name": get(row, "name"),
+            "market": get(row, "market"),
+            "status": get(row, "status"),
+            "fetched_at_utc": get(row, "fetched_at_utc"),
+            "error": get(row, "error"),
+            "items": items,
+        }));
+    }
+    let status = match raw.get("status") {
+        Some(value) if truthy(value) => py_str(value),
+        _ => if rows.is_empty() { "EMPTY" } else { "OK" }.to_string(),
+    };
+    let count = rows.len();
+    let blank = if rows.is_empty() {
+        json!("관심종목이 없거나 아직 수집된 기사가 없습니다.")
+    } else {
+        Value::Null
+    };
+    json!({
+        "schema": "watchlist_news.v1",
+        "status": status,
+        "rows": rows.into_iter().take(200).collect::<Vec<_>>(),
+        "generated_at_utc": get(raw, "generated_at_utc"),
+        "source": str_only(raw.get("source")),
+        "symbol_count": count,
+        "failed_symbols": head_list(raw.get("failed_symbols"), 20)
+            .iter()
+            .map(|value| Value::String(py_str(value)))
+            .collect::<Vec<_>>(),
+        "blank_reason": blank,
+    })
+}
+
+/// `readers._read_kr_earnings`.
+pub fn kr_earnings(read: &JsonRead) -> Value {
+    if let JsonRead::Broken(reason) = read {
+        return json!({
+            "rows": [], "kst_date": null, "status": "BROKEN", "blank_reason": null,
+            "error": py_clip(&format!("kr_earnings 캐시 손상: {reason}"), 300),
+        });
+    }
+    let Some(raw) = read.object() else {
+        return json!({
+            "rows": [], "kst_date": null,
+            "blank_reason": "kr_earnings 캐시 없음 — DART_API_KEY 미배선 또는 첫 배치 전",
+        });
+    };
+    let rows: Vec<Value> = rows_of(raw.get("rows"))
+        .iter()
+        .filter_map(Value::as_object)
+        .map(|row| {
+            pick(
+                row,
+                &[
+                    "symbol",
+                    "date",
+                    "basis",
+                    "estimated",
+                    "n_samples",
+                    "deadline",
+                ],
+            )
+        })
+        .take(80)
+        .collect();
+    json!({
+        "rows": rows,
+        "kst_date": get(raw, "kst_date"),
+        "source": str_only(raw.get("source")),
+        "blank_reason": null,
+    })
+}
+
+/// `kr_macro_calendar.KR_MACRO_KIND_LABELS`.
+const KR_MACRO_KIND_LABELS: [(&str, &str); 3] = [
+    ("CPI", "소비자물가동향"),
+    ("EMPLOYMENT", "고용동향"),
+    ("INDUSTRIAL_ACTIVITY", "산업활동동향"),
+];
+const KR_MACRO_ATTRIBUTION: &str = "국가데이터처(mods.go.kr) 보도계획";
+const KR_MACRO_DAYS: i64 = 45;
+const KR_MACRO_LIMIT: usize = 12;
+
+/// `readers._read_kr_macro_calendar` → `kr_macro_calendar.load_kr_macro_upcoming(days=45,
+/// limit=12)` at `now_us`.
+pub fn kr_macro_calendar(read: &JsonRead, now_us: i64) -> Value {
+    let raw = match read {
+        JsonRead::Missing => {
+            return json!({
+                "status": "EMPTY", "rows": [], "attribution": KR_MACRO_ATTRIBUTION,
+                "blank_reason": "KR 경제지표 캘린더 캐시 없음 — 수집 기본 OFF(KOGL_TYPE_UNCONFIRMED: KR_MACRO_CALENDAR_ENABLED 로 개방) 또는 첫 배치 전",
+            });
+        }
+        JsonRead::Loaded(raw) => raw.as_object(),
+        JsonRead::Broken(_) => None,
+    };
+    let Some(rows) = raw
+        .and_then(|raw| raw.get("rows"))
+        .and_then(Value::as_array)
+    else {
+        return json!({
+            "status": "BROKEN", "rows": [], "attribution": KR_MACRO_ATTRIBUTION,
+            "blank_reason": "KR 경제지표 캘린더 캐시를 읽을 수 없습니다.",
+        });
+    };
+    let start = zulu_seconds(now_us).unwrap_or_default();
+    let end = zulu_seconds(now_us + KR_MACRO_DAYS * 86_400 * 1_000_000).unwrap_or_default();
+    let mut upcoming: Vec<(String, Value)> = Vec::new();
+    for row in rows.iter().filter_map(Value::as_object) {
+        let kind = str_or_empty(row.get("kind"));
+        let Some((_, label)) = KR_MACRO_KIND_LABELS
+            .iter()
+            .find(|(known, _)| *known == kind)
+        else {
+            continue;
+        };
+        let at = str_or_empty(row.get("scheduled_at_utc"));
+        if !(start.as_str() <= at.as_str() && at.as_str() <= end.as_str()) {
+            continue;
+        }
+        let mut out = Map::new();
+        out.insert("event_id".into(), get(row, "event_id"));
+        out.insert("kind".into(), get(row, "kind"));
+        out.insert("label".into(), json!(label));
+        for key in [
+            "title",
+            "scheduled_at_utc",
+            "scheduled_at_kst",
+            "data_period",
+            "source_url",
+            "quality",
+        ] {
+            out.insert(key.into(), get(row, key));
+        }
+        upcoming.push((at, Value::Object(out)));
+    }
+    upcoming.sort_by(|a, b| a.0.cmp(&b.0));
+    let empty = upcoming.is_empty();
+    json!({
+        "status": if empty { "EMPTY" } else { "OK" },
+        "rows": upcoming.into_iter().take(KR_MACRO_LIMIT).map(|(_, row)| row).collect::<Vec<_>>(),
+        "attribution": KR_MACRO_ATTRIBUTION,
+        "blank_reason": if empty {
+            json!(format!("향후 {KR_MACRO_DAYS}일 내 예정된 KR 주요 지표 발표 없음"))
+        } else {
+            Value::Null
+        },
+    })
+}
+
+/// `readers._read_versioned_section(..., "open_gap_forecast.json", schema="open_gap_forecast.v1")`.
+pub fn open_gap_forecast(read: &JsonRead) -> Value {
+    const SCHEMA: &str = "open_gap_forecast.v1";
+    if let JsonRead::Broken(reason) = read {
+        return json!({
+            "schema": SCHEMA, "status": "BROKEN", "as_of": null, "rows": [],
+            "error": py_clip(&format!("open_gap_forecast 캐시 손상: {reason}"), 300),
+            "blank_reason": null,
+        });
+    }
+    let Some(raw) = read
+        .object()
+        .filter(|raw| raw.get("schema").and_then(Value::as_str) == Some(SCHEMA))
+    else {
+        return json!({
+            "schema": SCHEMA, "status": "UNAVAILABLE", "as_of": null, "rows": [],
+            "error": null, "blank_reason": "검증된 시가 갭 모델 스냅샷 없음",
+        });
+    };
+    let status = match raw.get("status") {
+        Some(value) if truthy(value) => py_str(value),
+        _ => "UNAVAILABLE".to_string(),
+    };
+    let mut inputs = Map::new();
+    if let Some(rows) = raw.get("inputs_used").and_then(Value::as_object) {
+        for (name, source) in rows {
+            let Some(source) = source.as_object() else {
+                continue;
+            };
+            let picked: Map<String, Value> = [
+                "return_pct",
+                "age_s",
+                "quality",
+                "weight",
+                "feature_value",
+                "normalization",
+            ]
+            .iter()
+            .filter_map(|key| {
+                source
+                    .get(*key)
+                    .map(|value| ((*key).to_string(), value.clone()))
+            })
+            .collect();
+            inputs.insert(name.clone(), Value::Object(picked));
+        }
+    }
+    let excluded: Map<String, Value> = raw
+        .get("excluded_inputs")
+        .and_then(Value::as_object)
+        .map(|excluded| {
+            excluded
+                .iter()
+                .filter_map(|(name, reason)| {
+                    reason.as_str().map(|reason| (name.clone(), json!(reason)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let n_train = match raw.get("n_train") {
+        Some(value @ Value::Bool(_)) => value.clone(),
+        value if is_int(value) => value.cloned().unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    json!({
+        "schema": SCHEMA,
+        "status": status,
+        "as_of": str_only(raw.get("as_of")),
+        "error": str_only(raw.get("error")),
+        "blank_reason": str_only(raw.get("blank_reason")),
+        "forecast_pct": float_value(finite(raw.get("forecast_pct"))),
+        "interval_low": float_value(finite(raw.get("interval_low"))),
+        "interval_high": float_value(finite(raw.get("interval_high"))),
+        "prob_gap_up": float_value(finite(raw.get("prob_gap_up"))),
+        "inputs_used": inputs,
+        "excluded_inputs": excluded,
+        "training_end_session": str_only(raw.get("training_end_session")),
+        "n_train": n_train,
+        "walk_forward_mae": float_value(finite(raw.get("walk_forward_mae"))),
+        "direction_hit_rate": float_value(finite(raw.get("direction_hit_rate"))),
+        "model_version": str_only(raw.get("model_version")),
+        "authority": "OBSERVE_ONLY",
+    })
+}
+
+fn http_url(value: Option<&Value>) -> Value {
+    match value {
+        Some(Value::String(url)) if url.starts_with("http://") || url.starts_with("https://") => {
+            Value::String(url.clone())
+        }
+        _ => Value::Null,
+    }
+}
+
+/// `value if isinstance(value, int) and not isinstance(value, bool) else None`.
+fn int_or_none(value: Option<&Value>) -> Value {
+    if is_int(value) {
+        value.cloned().unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    }
+}
+
+/// `readers._read_us_market` — the daily US brief cache (yesterday's closes, news, earnings,
+/// the economic calendar). The live axes are merged by [`merge_us_market`].
+pub fn us_market_daily(read: &JsonRead) -> Value {
+    let blank = |error: Option<String>| {
+        let mut value = json!({
+            "schema_version": null, "quotes": [], "news": [], "kst_date": null,
+            "fetched_at_utc": null, "market_data_at_utc": null,
+            "blank_reason": "us_market_brief 캐시 없음 — FINNHUB_API_KEY 미배선 또는 러너 미가동",
+        });
+        if let Some(error) = error {
+            value["blank_reason"] = Value::Null;
+            value["error"] = json!(py_clip(&format!("us_market_brief 캐시 손상: {error}"), 300));
+        }
+        value
+    };
+    let raw = match read {
+        JsonRead::Broken(reason) => return blank(Some(reason.clone())),
+        other => match other.object() {
+            Some(raw) => raw,
+            None => return blank(None),
+        },
+    };
+    let mut quotes = Vec::new();
+    for q in rows_of(raw.get("quotes"))
+        .iter()
+        .filter_map(Value::as_object)
+    {
+        quotes.push(json!({
+            "symbol": str_or_empty(q.get("symbol")),
+            "label": str_or_empty(q.get("label")),
+            "current": float_value(finite(q.get("current"))),
+            "prev_close": float_value(finite(q.get("prev_close"))),
+            "change_pct": float_value(finite(q.get("change_pct"))),
+            "ts_epoch": float_value(finite(q.get("ts_epoch"))),
+        }));
+    }
+    let mut news = Vec::new();
+    for n in rows_of(raw.get("news")).iter().filter_map(Value::as_object) {
+        if !n.get("headline").is_some_and(truthy) {
+            continue;
+        }
+        news.push(json!({
+            "headline": py_str(&n["headline"]),
+            "source": str_or_empty(n.get("source")),
+            "ts_epoch": float_value(finite(n.get("ts_epoch"))),
+            "url": http_url(n.get("url")),
+            "summary": text_or_none(n.get("summary")),
+        }));
+    }
+    let mut sectors = Vec::new();
+    for s in rows_of(raw.get("sectors"))
+        .iter()
+        .filter_map(Value::as_object)
+    {
+        sectors.push(json!({
+            "symbol": str_or_empty(s.get("symbol")),
+            "label": str_or_empty(s.get("label")),
+            "change_pct": float_value(finite(s.get("change_pct"))),
+        }));
+    }
+    let mut earnings = Vec::new();
+    for e in rows_of(raw.get("earnings"))
+        .iter()
+        .filter_map(Value::as_object)
+    {
+        if !e.get("date").is_some_and(truthy) || !e.get("symbol").is_some_and(truthy) {
+            continue;
+        }
+        earnings.push(json!({
+            "date": py_str(&e["date"]),
+            "symbol": py_str(&e["symbol"]),
+            "hour": str_only(e.get("hour")),
+            "quarter": int_or_none(e.get("quarter")),
+            "year": int_or_none(e.get("year")),
+            "eps_estimate": float_value(finite(e.get("eps_estimate"))),
+            "revenue_estimate": float_value(finite(e.get("revenue_estimate"))),
+            "eps_prior_year_actual": float_value(finite(e.get("eps_prior_year_actual"))),
+            "eps_prior_year_period": if e.get("eps_prior_year_period").is_some_and(truthy) {
+                json!(py_str(&e["eps_prior_year_period"]))
+            } else {
+                Value::Null
+            },
+            "eps_yoy_status": match e.get("eps_yoy_status") {
+                Some(value) if truthy(value) => py_str(value),
+                _ => "UNAVAILABLE".to_string(),
+            },
+            "eps_yoy_delta": float_value(finite(e.get("eps_yoy_delta"))),
+            "eps_yoy_pct": float_value(finite(e.get("eps_yoy_pct"))),
+            "eps_yoy_reason": text_or_none(e.get("eps_yoy_reason")),
+        }));
+    }
+    let mut econ = Vec::new();
+    for e in rows_of(raw.get("econ_calendar"))
+        .iter()
+        .filter_map(Value::as_object)
+    {
+        if !e.get("date").is_some_and(truthy) || !e.get("name").is_some_and(truthy) {
+            continue;
+        }
+        let stamp = |key: &str| {
+            if e.get(key).is_some_and(truthy) {
+                json!(py_str(&e[key]))
+            } else {
+                Value::Null
+            }
+        };
+        let survey = match e.get("survey_consensus") {
+            Some(value) => finite(Some(value)),
+            None => finite(e.get("estimate")),
+        };
+        econ.push(json!({
+            "event_id": text_or_none(e.get("event_id")),
+            "date": py_str(&e["date"]),
+            "name": py_str(&e["name"]),
+            "actual": float_value(finite(e.get("actual"))),
+            "estimate": float_value(finite(e.get("estimate"))),
+            "survey_consensus": float_value(survey),
+            "model_nowcast": float_value(finite(e.get("model_nowcast"))),
+            "previous": float_value(finite(e.get("previous"))),
+            "previous_initial": float_value(finite(e.get("previous_initial"))),
+            "previous_revised": float_value(finite(e.get("previous_revised"))),
+            "unit": text_or_none(e.get("unit")),
+            "importance": text_or_none(e.get("importance")),
+            "scheduled_at_utc": stamp("scheduled_at_utc"),
+            "released_at_utc": stamp("released_at_utc"),
+            "quality": text_or_none(e.get("quality")),
+            "source_status": text_or_none(e.get("source_status")),
+            "source_url": http_url(e.get("source_url")),
+        }));
+    }
+    let latest_quote = quotes
+        .iter()
+        .filter_map(|q| q["ts_epoch"].as_f64())
+        .filter(|ts| *ts > 0.0)
+        .fold(None::<f64>, |max, ts| {
+            Some(max.map_or(ts, |m: f64| m.max(ts)))
+        });
+    let market_data_at = latest_quote
+        .and_then(from_timestamp)
+        .and_then(isoformat_utc)
+        .map_or(Value::Null, Value::String);
+    let blank = if quotes.is_empty() && news.is_empty() {
+        json!("캐시에 데이터 0(fetch 실패 지속)")
+    } else {
+        Value::Null
+    };
+    json!({
+        "schema_version": if raw.get("schema_version").is_some_and(truthy) {
+            json!(py_str(&raw["schema_version"]))
+        } else {
+            Value::Null
+        },
+        "quotes": quotes, "news": news, "sectors": sectors, "earnings": earnings,
+        "econ_calendar": econ,
+        "kst_date": str_only(raw.get("kst_date")),
+        "fetched_at_utc": str_only(raw.get("fetched_at_utc")),
+        "market_data_at_utc": market_data_at,
+        "blank_reason": blank,
+    })
+}
+
+/// `readers._merge_us_market_sections`: the daily brief and the live axes in one section whose
+/// `as_of` is the latest observation of the parts (`daily.fetched_at_utc` is not overwritten).
+pub fn merge_us_market(daily: Value, live: Map<String, Value>) -> Value {
+    let Value::Object(mut merged) = daily else {
+        return Value::Object(live);
+    };
+    let mut values: Vec<Option<Value>> = vec![merged.get("fetched_at_utc").cloned()];
+    for key in ["futures_live", "index_live", "sectors_live"] {
+        if let Some(block) = live.get(key).and_then(Value::as_object) {
+            values.push(block.get("fetched_at_utc").cloned());
+        }
+    }
+    for (key, value) in live {
+        merged.insert(key, value);
+    }
+    let mut best: Option<(i64, String)> = None;
+    for value in values.into_iter().flatten() {
+        let Value::String(text) = value else { continue };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let Some((instant, true)) = super::super::py::fromisoformat_utc(&text) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(at, _)| instant > *at) {
+            best = Some((instant, text));
+        }
+    }
+    if let Some((_, text)) = best {
+        merged.insert("as_of".into(), Value::String(text));
+    }
+    Value::Object(merged)
+}
+
+/// The parts of `readers._read_market_context(None, state_dir)` the board flows and the
+/// briefing anchor read: the stored index-cache fallback (`market_context_fallback.json`),
+/// used only when it has a KOSPI or KOSDAQ board.
+pub fn market_context(read: &JsonRead) -> Value {
+    let fallback = read.object().filter(|raw| {
+        !(raw.get("kospi").is_none_or(Value::is_null)
+            && raw.get("kosdaq").is_none_or(Value::is_null))
+    });
+    let empty = Map::new();
+    let mc = fallback.unwrap_or(&empty);
+    let board = |name: &str| -> Value {
+        let Some(b) = mc.get(name).and_then(Value::as_object) else {
+            return Value::Null;
+        };
+        let fm = b.get("flow_metrics").and_then(Value::as_object);
+        let metric = |key: &str| float_value(finite(fm.and_then(|fm| fm.get(key))));
+        json!({
+            "kr_flow_state": get(b, "kr_flow_state"),
+            "flow_asof_session": str_only(b.get("flow_asof_session")),
+            "flow_source": str_only(b.get("flow_source")),
+            "flow": {
+                "foreign_net_z20": metric("foreign_net_z20"),
+                "inst_net_z20": metric("inst_net_z20"),
+                "foreign_cum5_krw": metric("foreign_cum5_krw"),
+                "foreign_cum20_krw": metric("foreign_cum20_krw"),
+            },
+        })
+    };
+    let investor_flow = mc
+        .get("data_sources")
+        .and_then(Value::as_object)
+        .and_then(|sources| sources.get("investor_flow"))
+        .filter(|value| value.is_string());
+    json!({
+        "asof_session": get(mc, "asof_session"),
+        "computed_at_utc": get(mc, "computed_at_utc"),
+        "data_sources": investor_flow.map_or(json!({}), |flow| json!({"investor_flow": flow})),
+        "kospi": board("kospi"),
+        "kosdaq": board("kosdaq"),
+        "error": match read {
+            JsonRead::Broken(reason) => json!(format!("시장 맥락 폴백 캐시 손상: {reason}")),
+            _ => Value::Null,
+        },
+    })
+}
+
+/// `readers.build_market_flows_section`.
+pub fn market_flows(context: &Value, freshness: &Value) -> Value {
+    let mc = context.as_object();
+    let source_contract = mc
+        .and_then(|mc| mc.get("data_sources"))
+        .and_then(Value::as_object)
+        .and_then(|sources| sources.get("investor_flow"))
+        .filter(|value| value.is_string())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut rows: Vec<Value> = Vec::new();
+    let mut unanchored = false;
+    for (key, label) in [("kospi", "KOSPI"), ("kosdaq", "KOSDAQ")] {
+        let Some(board) = mc.and_then(|mc| mc.get(key)).and_then(Value::as_object) else {
+            continue;
+        };
+        let empty = Map::new();
+        let flow = board
+            .get("flow")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        let state = board.get("kr_flow_state");
+        let has_fact = state.is_some_and(Value::is_string) || flow.values().any(|v| !v.is_null());
+        if !has_fact {
+            continue;
+        }
+        let as_of = board
+            .get("flow_asof_session")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let source = board
+            .get("flow_source")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let (Some(as_of), Some(source)) = (as_of, source) else {
+            unanchored = true;
+            continue;
+        };
+        rows.push(json!({
+            "board": label,
+            "state": str_only(state),
+            "flow_asof_session": as_of,
+            "source": source,
+            "foreign_net_z20": float_value(finite(flow.get("foreign_net_z20"))),
+            "inst_net_z20": float_value(finite(flow.get("inst_net_z20"))),
+            "foreign_cum5_krw": float_value(finite(flow.get("foreign_cum5_krw"))),
+            "foreign_cum20_krw": float_value(finite(flow.get("foreign_cum20_krw"))),
+        }));
+    }
+    let supported = !rows.is_empty() && !unanchored;
+    if !supported {
+        rows.clear();
+    }
+    let source = rows
+        .iter()
+        .map(|row| format!("{}:{}", py_str(&row["board"]), py_str(&row["source"])))
+        .collect::<Vec<_>>()
+        .join(",");
+    let as_of = rows
+        .iter()
+        .filter_map(|row| row["flow_asof_session"].as_str())
+        .max()
+        .map_or(Value::Null, |text| json!(text));
+    json!({
+        "status": if supported { "VALID" } else { "UNSUPPORTED" },
+        "rows": rows,
+        "source": if source.is_empty() { Value::Null } else { json!(source) },
+        "source_contract": source_contract,
+        "as_of": as_of,
+        "computed_at_utc": mc.map_or(Value::Null, |mc| get(mc, "computed_at_utc")),
+        "freshness": freshness,
+        "blank_reason": if supported {
+            Value::Null
+        } else {
+            json!("투자자 수급 provider 또는 board별 실제 as-of 거래일이 없어 현재 수급으로 표시할 수 없음.")
+        },
+        "error": mc.map_or(Value::Null, |mc| get(mc, "error")),
+    })
+}
+
+/// `readers.build_briefing_session_section`.
+pub fn briefing_session(
+    context: &Value,
+    candidates_trading_date: Option<&Value>,
+    market_flows: &Value,
+    sector_flow_date: Option<&Value>,
+    sector_rs_date: Option<&Value>,
+    intake_trading_date: Option<&Value>,
+) -> Value {
+    let anchors: [(&str, Option<String>); 4] = [
+        (
+            "market_context",
+            normalized_date(context.get("asof_session")),
+        ),
+        ("market_flows", normalized_date(market_flows.get("as_of"))),
+        ("sector_flow", normalized_date(sector_flow_date)),
+        ("sector_rs", normalized_date(sector_rs_date)),
+    ];
+    let session_date = anchors.iter().filter_map(|(_, d)| d.clone()).max();
+    // `source_dates` = {candidate_scan, intake_funnel} then `.update(anchors)` (dict order).
+    let mut source_dates: Vec<(&str, Option<String>)> = vec![
+        ("candidate_scan", normalized_date(candidates_trading_date)),
+        ("intake_funnel", normalized_date(intake_trading_date)),
+    ];
+    source_dates.extend(anchors.iter().cloned());
+    let stale: Vec<Value> = match &session_date {
+        Some(session) => source_dates
+            .iter()
+            .filter_map(|(name, value)| {
+                let value = value.as_ref()?;
+                (value < session).then(
+                    || json!({"section": name, "source_date": value, "session_date": session}),
+                )
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let to_map = |pairs: &[(&str, Option<String>)]| -> Map<String, Value> {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), json!(value)))
+            .collect()
+    };
+    json!({
+        "schema": "briefing_session.v1",
+        "status": if session_date.is_some() { "OBSERVED" } else { "UNAVAILABLE" },
+        "session_date": session_date,
+        "basis": if session_date.is_some() { json!("LATEST_COMPLETED_KR_SESSION") } else { Value::Null },
+        "anchor_dates": to_map(&anchors),
+        "source_dates": to_map(&source_dates),
+        "stale_sources": stale,
+        "blank_reason": if session_date.is_some() {
+            Value::Null
+        } else {
+            json!("완료된 국장 세션을 확인할 기준일이 없습니다.")
+        },
+        "error": null,
+    })
+}
+
+/// `common.scan_freshness(_age_minutes(created_at_utc, now))`.
+pub fn scan_freshness(created_at: Option<&Value>, now_us: i64) -> &'static str {
+    let Some(at) = super::super::py::parse_iso_or_none(created_at) else {
+        return "unknown";
+    };
+    let age = py_round((now_us - at) as f64 / 1e6 / 60.0, 1);
+    if age <= 26.0 * 60.0 {
+        "fresh"
+    } else if age <= 90.0 * 60.0 {
+        "recent"
+    } else {
+        "stale"
+    }
+}
