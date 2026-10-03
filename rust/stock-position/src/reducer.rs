@@ -62,8 +62,8 @@ use crate::intent::{PositionIntent, Purpose, ReasonCode, Side, Transition};
 use crate::policy::{PolicyContext, PositionPolicy};
 use crate::safety::{check_invariants, check_policy_scope, check_state_wellformed};
 use crate::state::{
-    ExitOrder, FillId, KillState, OrderId, OrderProgress, PositionPhase, PositionState, RungKind,
-    RungStatus, Sleeve, ceil_div, checked_mul_qty_price,
+    ExitOrder, FillId, KillState, LotOrigin, OrderId, OrderProgress, PositionPhase, PositionState,
+    RungKind, RungStatus, Sleeve, ceil_div, checked_mul_qty_price,
 };
 
 /// Applies one event to one position.
@@ -227,6 +227,7 @@ fn apply_mechanical(
         PositionEvent::CancelRequested { order_id, .. } => {
             on_cancel_requested(state, order_id, ReapTrigger::PlanInvalidated)
         }
+        PositionEvent::RungDiscarded { tranche_idx, .. } => on_rung_discarded(state, *tranche_idx),
         PositionEvent::ExitRequested { reason, .. } => on_exit_requested(state, *reason),
         PositionEvent::SleeveChangeRequested { to, .. } => on_sleeve_change(state, *to, ctx),
         PositionEvent::ExitOrderSubmitted {
@@ -780,7 +781,7 @@ fn on_add_requested(
             }
             rung.planned_qty()
         }
-        RungKind::Ladder => {
+        RungKind::Ladder | RungKind::Main => {
             let stop = state.stop().ok_or_else(|| {
                 PositionError::invalid_field(
                     "add.ladder",
@@ -818,7 +819,15 @@ fn on_add_requested(
     let ladder = state
         .ladder()
         .replace(tranche_idx, rung.with_order(progress, RungStatus::Working))?;
-    let reservation = state.reservation().armed_for_submission()?;
+    // A lot opened at its entry holds a claim for the orders it has sent; the
+    // rung's order joins it now, `HARD_RESERVED` (`Reservation::extended_for_order`).
+    // A lot opened by its fill carries a claim sized for its whole plan up
+    // front, which the order only arms.
+    let reservation = match state.origin() {
+        LotOrigin::EntryOrder => state.reservation().extended_for_order(add_qty)?,
+        LotOrigin::Fill => state.reservation().clone(),
+    }
+    .armed_for_submission()?;
     let intent = PositionIntent::order(
         Side::Buy,
         add_qty,
@@ -830,6 +839,35 @@ fn on_add_requested(
         state.with_ladder(ladder).with_reservation(reservation),
         vec![intent],
         ReasonCode::TrancheAdded,
+    ))
+}
+
+/// Writes one `PLANNED` rung off before any order was sent for it
+/// ([`RungStatus::Discarded`]): the price traded through its level before it
+/// rested, the plan was resolved another way, or its scenario ended.
+///
+/// No order existed, so nothing is cancelled and nothing is released — the
+/// rung held a conditional claim only. A rung with an order is refused: an
+/// order is withdrawn by a cancel the broker answers, never by this.
+fn on_rung_discarded(state: &PositionState, tranche_idx: usize) -> Result<Mechanical, PositionError> {
+    refuse_if_closed(state)?;
+    let rung = state.ladder().rung(tranche_idx).ok_or_else(|| {
+        PositionError::UnplannedAdd(format!("rung index {tranche_idx} is not in the plan"))
+    })?;
+    if rung.status() != RungStatus::Planned {
+        return Err(PositionError::UnplannedAdd(format!(
+            "rung {} is {} and was not merely planned",
+            rung.id(),
+            rung.status()
+        )));
+    }
+    let ladder = state
+        .ladder()
+        .replace(tranche_idx, rung.with_status(RungStatus::Discarded))?;
+    Ok((
+        state.with_ladder(ladder),
+        Vec::new(),
+        ReasonCode::RungDiscarded,
     ))
 }
 

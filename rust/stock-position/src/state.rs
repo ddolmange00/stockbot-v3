@@ -307,6 +307,13 @@ code_enum! {
         Ladder => "LADDER",
         /// Pyramid leg above the entry (ascending price, halving size).
         Pyramid => "PYRAMID",
+        /// The planned main entry of a starter lot (`STRATEGY.md` §5-2 leg 1):
+        /// taken at the scenario trigger, above the starter and every ladder
+        /// leg, sized like a ladder leg against what the frozen 1R has left.
+        /// It is the breakout branch of the same budget the ladder legs are
+        /// the pullback branch of, so it adds no risk the plan did not own and
+        /// needs no profit: the starter already bought below it.
+        Main => "MAIN",
     }
 }
 
@@ -332,6 +339,12 @@ code_enum! {
         Filled => "FILLED",
         /// Cancel acknowledged; the unfilled remainder was released (terminal).
         Reaped => "REAPED",
+        /// Written off before any order was sent (terminal): the price traded
+        /// through the planned level before the leg rested, the plan was
+        /// resolved another way, or its scenario ended (`STRATEGY.md` §5-2
+        /// "갭이 계획가를 관통하면 체결을 발명하지 않고 leg 를 폐기"). It held a
+        /// conditional claim only, so nothing is released.
+        Discarded => "DISCARDED",
     }
 }
 
@@ -343,7 +356,10 @@ impl RungStatus {
 
     /// Whether the rung can never change again.
     pub const fn is_terminal(self) -> bool {
-        matches!(self, RungStatus::Filled | RungStatus::Reaped)
+        matches!(
+            self,
+            RungStatus::Filled | RungStatus::Reaped | RungStatus::Discarded
+        )
     }
 }
 
@@ -800,6 +816,12 @@ impl LadderRung {
         let declared = LadderRung::new(id, kind, trigger_price, planned_qty)?;
         match (order, status) {
             (None, RungStatus::Planned) => Ok(declared),
+            // A discarded rung was written off before any order existed.
+            (None, RungStatus::Discarded) => Ok(declared.with_status(RungStatus::Discarded)),
+            (Some(_), RungStatus::Discarded) => Err(PositionError::invalid_field(
+                "ladder_rung.status",
+                "a DISCARDED rung never sent an order",
+            )),
             (None, _) => Err(PositionError::invalid_field(
                 "ladder_rung.order",
                 "a rung past PLANNED names the order that took it",
@@ -1533,6 +1555,26 @@ impl PlannedLadder {
             }
         }
 
+        // At most one main entry, and it sits above every ladder leg: the
+        // breakout is bought above the pullback legs, never among them.
+        let main: Vec<&LadderRung> = rungs.iter().filter(|r| r.kind == RungKind::Main).collect();
+        if main.len() > 1 {
+            return Err(PositionError::invalid_field(
+                "planned_ladder.main",
+                "at most one main entry",
+            ));
+        }
+        if let Some(main) = main.first()
+            && ladder
+                .iter()
+                .any(|leg| leg.trigger_price.raw() >= main.trigger_price.raw())
+        {
+            return Err(PositionError::invalid_field(
+                "planned_ladder.main",
+                "the main entry is priced above every ladder leg",
+            ));
+        }
+
         let pyramid: Vec<&LadderRung> = rungs
             .iter()
             .filter(|r| r.kind == RungKind::Pyramid)
@@ -1667,9 +1709,11 @@ pub struct PositionOpen {
 /// What a caller supplies to open a lot at the moment its entry order is sent
 /// ([`PositionState::open_entry`]).
 ///
-/// One entry order and nothing else — no add plan: the single-leg entry
-/// `STRATEGY.md` §5-2 falls back to when no structure level and no impulse
-/// exist to place a ladder on ("사다리 None").
+/// One entry order and the lot's frozen add plan. An empty plan is the
+/// single-leg entry `STRATEGY.md` §5-2 falls back to when no structure level
+/// and no impulse exist to place a ladder on ("사다리 None"); a starter lot
+/// (`SWING_STARTER_LADDER_V1`) carries its main entry and its ladder legs,
+/// every rung `PLANNED` (module doc of [`PositionState::open_entry`]).
 #[derive(Clone, Debug)]
 pub struct EntryOpen {
     /// Immutable provenance pin (`stock_domain::package::PositionPin`).
@@ -1688,6 +1732,8 @@ pub struct EntryOpen {
     pub initial_stop: Option<Price>,
     /// The 1R budget, frozen for the life of the lot.
     pub initial_risk_1r: Money,
+    /// The frozen add plan; [`PlannedLadder::empty`] for a single-leg entry.
+    pub ladder: PlannedLadder,
     /// Horizon tag.
     pub sleeve: Sleeve,
     /// The claim backing the entry: `HARD_RESERVED` (an order at the broker
@@ -2001,7 +2047,21 @@ impl PositionState {
     /// * a claim that does not back exactly this order: not `HARD_RESERVED`,
     ///   not for `qty` shares, not measured at the limit on the limit's grid,
     ///   or already past `SUBMITTING`. The claim is walked to `SUBMITTING`
-    ///   here, because sending the order is the submit.
+    ///   here, because sending the order is the submit;
+    /// * a plan that is not fresh or does not fit the entry: every rung
+    ///   `PLANNED`, on the entry's price grid; every ladder leg strictly below
+    ///   the entry limit and no larger than the entry (`STRATEGY.md` §5-2
+    ///   "가격 DESCEND ∧ 수량 NON-INCREASING", the entry being the first
+    ///   tranche); the main entry strictly above the entry limit; and a plan
+    ///   only on a lot with a stop — a leg is sized against it.
+    ///
+    /// # A starter lot's capital
+    ///
+    /// The claim backs the entry order alone. A planned rung holds a
+    /// conditional claim only ([`PositionState::conditional_claim`]) — no
+    /// cash — until its order is sent, when the lot's claim takes that order's
+    /// shares `HARD_RESERVED` (`STRATEGY.md` §6 "2·3차 예약금 =
+    /// CONDITIONAL_CLAIM, 주문 제출 직전 HARD_RESERVED").
     pub fn open_entry(params: EntryOpen) -> Result<PositionState, PositionError> {
         let EntryOpen {
             pin,
@@ -2011,11 +2071,55 @@ impl PositionState {
             limit_price,
             initial_stop,
             initial_risk_1r,
+            ladder,
             sleeve,
             reservation,
             opened_at_seq,
             clock_ns,
         } = params;
+        for rung in ladder.rungs() {
+            if rung.status() != RungStatus::Planned {
+                return Err(PositionError::invalid_field(
+                    "entry.ladder",
+                    "a lot opens with every rung PLANNED",
+                ));
+            }
+            if rung.trigger_price().scale() != limit_price.scale() {
+                return Err(PositionError::ScaleMismatch("entry.ladder"));
+            }
+            let price = rung.trigger_price().raw();
+            match rung.kind() {
+                RungKind::Ladder => {
+                    if price >= limit_price.raw() {
+                        return Err(PositionError::invalid_field(
+                            "entry.ladder",
+                            "a ladder leg is priced below the entry limit",
+                        ));
+                    }
+                    if rung.planned_qty().raw() > qty.raw() {
+                        return Err(PositionError::invalid_field(
+                            "entry.ladder",
+                            "a ladder leg is no larger than the entry (non-increasing)",
+                        ));
+                    }
+                }
+                RungKind::Main => {
+                    if price <= limit_price.raw() {
+                        return Err(PositionError::invalid_field(
+                            "entry.ladder",
+                            "the main entry is priced above the starter",
+                        ));
+                    }
+                }
+                RungKind::Pyramid => {}
+            }
+        }
+        if !ladder.rungs().is_empty() && initial_stop.is_none() {
+            return Err(PositionError::invalid_field(
+                "entry.ladder",
+                "a planned add is sized against the plan stop",
+            ));
+        }
 
         whole_shares("entry.qty", qty)?;
         if qty.raw() <= 0 {
@@ -2092,7 +2196,7 @@ impl PositionState {
             stop: initial_stop,
             initial_stop,
             initial_risk_1r,
-            ladder: PlannedLadder::empty(),
+            ladder,
             origin: LotOrigin::EntryOrder,
             entry: Some(entry),
             phase: PositionPhase::Open,
@@ -2335,7 +2439,9 @@ impl PositionState {
         };
         let mut total: i64 = 0;
         for rung in self.ladder.rungs() {
-            if rung.kind() != RungKind::Ladder {
+            // A main entry is sized against the budget exactly as a ladder leg
+            // is, so its live remainder is committed risk the same way.
+            if !matches!(rung.kind(), RungKind::Ladder | RungKind::Main) {
                 continue;
             }
             let open = rung.open_qty();
@@ -2388,6 +2494,36 @@ impl PositionState {
                 .ok_or(PositionError::Overflow("position.total_committed_risk"))?;
         }
         Ok(Money::new(total, filled.scale())?)
+    }
+
+    /// The conditional claim of the plan's rungs not yet sent: `Σ planned
+    /// qty × planned price` over every `PLANNED` ladder leg and main entry of
+    /// a lot that can still add (open or reducing — an exiting, closed or
+    /// recovering lot adds nothing).
+    ///
+    /// `STRATEGY.md` §1/§6 `CONDITIONAL_CLAIM`: a priority right, **not** a
+    /// cash deduction — available cash stays `cash − hard_reserved`. It is the
+    /// figure the concurrent-stress view sums; a rung leaves it when its order
+    /// is sent (and takes a hard claim), or when it is discarded.
+    pub fn conditional_claim(&self) -> Result<Money, PositionError> {
+        let scale = self.avg_price.scale();
+        if !matches!(self.phase, PositionPhase::Open | PositionPhase::Reducing) {
+            return Ok(Money::new(0, scale)?);
+        }
+        let mut total: i64 = 0;
+        for rung in self.ladder.rungs() {
+            if rung.status() != RungStatus::Planned
+                || !matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
+            {
+                continue;
+            }
+            let notional =
+                checked_mul_qty_price("position.conditional_claim", rung.planned_qty(), rung.trigger_price())?;
+            total = total
+                .checked_add(notional.raw())
+                .ok_or(PositionError::Overflow("position.conditional_claim"))?;
+        }
+        Ok(Money::new(total, scale)?)
     }
 
     /// The stop that puts `qty` shares costing `cost` at exactly the frozen

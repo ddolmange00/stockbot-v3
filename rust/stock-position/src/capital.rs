@@ -388,6 +388,67 @@ impl Reservation {
         Ok(filled)
     }
 
+    /// Takes one more order's shares onto a lot's claim — the moment a planned
+    /// rung of a lot opened at its entry ([`crate::PositionState::open_entry`])
+    /// is sent: its conditional claim becomes `HARD_RESERVED` for exactly the
+    /// shares of the order (`STRATEGY.md` §6 "주문 제출 직전 HARD_RESERVED").
+    ///
+    /// The lot's claim is the sum of its sent buys — what reconciliation
+    /// re-derives from the order books (`Σ remaining`, `Σ filled`) — so a new
+    /// order adds its shares to `reserved` and nothing else:
+    ///
+    /// | saga | after |
+    /// |---|---|
+    /// | `REQUESTED` … `PARTIAL` (an earlier order still working) | unchanged, `reserved += qty` |
+    /// | `COMMITTED` (every earlier order finished, some shares bought) | `PARTIAL`, `reserved = qty` — the claim has a live remainder again |
+    /// | `UNKNOWN`, `RECOVERY_LOCK` | refused: no new order while broker truth is unknown |
+    /// | `REJECT`, `RELEASED` | refused: a claim that bought nothing backs no lot that can add |
+    ///
+    /// The `COMMITTED → PARTIAL` row is this method's alone and is not a saga
+    /// transition: no reservation goes back on its broker's answer — the
+    /// committed shares stay committed — the claim gains a new order. Only a
+    /// `HARD_RESERVED` claim takes one, since a sent order locks its cash.
+    pub fn extended_for_order(&self, qty: Qty) -> Result<Reservation, PositionError> {
+        whole_shares("reservation.extend", qty)?;
+        if qty.raw() <= 0 {
+            return Err(PositionError::invalid_field(
+                "reservation.extend",
+                "must be positive",
+            ));
+        }
+        if self.class != ReservationClass::HardReserved {
+            return Err(PositionError::invalid_field(
+                "reservation.class",
+                "a sent order locks its cash: only a HARD_RESERVED claim takes one",
+            ));
+        }
+        let saga = match self.saga {
+            SagaState::Unknown | SagaState::RecoveryLock => {
+                return Err(PositionError::ReleaseUnderUnknown);
+            }
+            SagaState::Reject | SagaState::Released => {
+                return Err(PositionError::IllegalSagaTransition {
+                    from: self.saga,
+                    to: SagaState::Partial,
+                });
+            }
+            SagaState::Committed => SagaState::Partial,
+            other => other,
+        };
+        let reserved = self
+            .reserved_qty
+            .raw()
+            .checked_add(qty.raw())
+            .ok_or(PositionError::Overflow("reservation.extend"))?;
+        let extended = Reservation {
+            saga,
+            reserved_qty: Qty::new(reserved, self.reserved_qty.scale())?,
+            ..self.clone()
+        };
+        extended.validate()?;
+        Ok(extended)
+    }
+
     /// Walks a fresh claim up to `SUBMITTING`, the step an order being sent
     /// takes; emitting the order is the submit itself.
     ///

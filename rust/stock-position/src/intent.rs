@@ -91,6 +91,8 @@ code_enum! {
         ExitOrderCancelled => "EXIT_ORDER_CANCELLED",
         /// A working rung was cancelled.
         TrancheReaped => "TRANCHE_REAPED",
+        /// A planned rung was written off before any order was sent for it.
+        RungDiscarded => "RUNG_DISCARDED",
         /// The kill switch engaged: new risk is blocked and a cancel was
         /// *requested* for every working buy. Nothing is cancelled until the
         /// broker acknowledges it.

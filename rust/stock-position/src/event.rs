@@ -257,6 +257,15 @@ pub enum PositionEvent {
         /// (`IMP-CODE-RULES` §7: stable across a restart).
         order_id: OrderId,
     },
+    /// A `PLANNED` rung is written off before any order was sent for it
+    /// ([`crate::RungStatus::Discarded`]). Nothing is cancelled or released:
+    /// the rung held a conditional claim only.
+    RungDiscarded {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// Index into [`crate::PlannedLadder::rungs`].
+        tranche_idx: usize,
+    },
     /// Someone asked to cancel a working buy order — a planned rung's, or the
     /// lot's entry order.
     CancelRequested {
@@ -322,6 +331,7 @@ impl PositionEvent {
             | PositionEvent::Reconciled { ordering, .. }
             | PositionEvent::StopUpdateRequested { ordering, .. }
             | PositionEvent::AddRequested { ordering, .. }
+            | PositionEvent::RungDiscarded { ordering, .. }
             | PositionEvent::CancelRequested { ordering, .. }
             | PositionEvent::ExitRequested { ordering, .. }
             | PositionEvent::SleeveChangeRequested { ordering, .. }
@@ -344,6 +354,7 @@ impl PositionEvent {
             PositionEvent::Reconciled { .. } => "RECONCILED",
             PositionEvent::StopUpdateRequested { .. } => "STOP_UPDATE_REQUESTED",
             PositionEvent::AddRequested { .. } => "ADD_REQUESTED",
+            PositionEvent::RungDiscarded { .. } => "RUNG_DISCARDED",
             PositionEvent::CancelRequested { .. } => "CANCEL_REQUESTED",
             PositionEvent::ExitRequested { .. } => "EXIT_REQUESTED",
             PositionEvent::SleeveChangeRequested { .. } => "SLEEVE_CHANGE_REQUESTED",

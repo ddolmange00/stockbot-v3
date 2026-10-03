@@ -676,6 +676,7 @@ fn entry_open(budget: i64) -> EntryOpen {
         limit_price: price(ENTRY),
         initial_stop: Some(price(STOP)),
         initial_risk_1r: money(budget),
+        ladder: PlannedLadder::empty(),
         sleeve: Sleeve::Swing,
         reservation: reservation(OPEN_QTY, ENTRY),
         opened_at_seq: key(1),

@@ -304,7 +304,7 @@ use stock_execution::{
 use stock_position::policies::Fired;
 use stock_position::{
     BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState, LadderStage,
-    ManageFacts, ManageFactsInput, OrderId, PolicyContext, PositionError, PositionEvent,
+    ManageFacts, ManageFactsInput, OrderId, PlannedLadder, PolicyContext, PositionError, PositionEvent,
     PositionIntent, PositionPhase, PositionPolicy, PositionState, PromotionGate, Proposal, Purpose,
     Ratio, ReasonCode, ReconciledOrder, Reservation, ReservationClass, Rule, RungStatus, Side,
     Sleeve, StrategyParams, StrategyPolicy, Tp1Anchor, Transition, reduce_position,
@@ -3205,6 +3205,7 @@ fn open_lot(
         limit_price: limit,
         initial_stop: Some(stop),
         initial_risk_1r: budget,
+        ladder: PlannedLadder::empty(),
         sleeve: Sleeve::Swing,
         reservation: Reservation::new(ReservationClass::HardReserved, qty, limit)?,
         opened_at_seq,
