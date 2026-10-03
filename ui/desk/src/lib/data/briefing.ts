@@ -12,6 +12,7 @@
  *   JSON 그대로 두고, 화면은 원문 키·값(JSON)으로만 그린다.
  */
 import { SCHEMA } from './contracts';
+import { parseMacroEconomicReading } from './macroEconomicReading';
 import { parseSessionBriefs, type SessionBriefs } from './sessionBriefs';
 import {
   ContractError,
@@ -836,6 +837,8 @@ function httpsOrNull(value: unknown, path: string): string | null {
 
 function parseCalendarRow(value: unknown, path: string): CalendarRow {
   const o = obj(value, path);
+  const releaseReading = jsonObjectOrNull(opt(o, 'release_reading'), `${path}.release_reading`);
+  if (releaseReading) parseMacroEconomicReading(releaseReading.economic_reading, `${path}.release_reading.economic_reading`);
   return {
     id: idString(has(o, 'id', path), `${path}.id`),
     market: str(has(o, 'market', path), `${path}.market`),
@@ -848,7 +851,7 @@ function parseCalendarRow(value: unknown, path: string): CalendarRow {
     importance: strOrNull(has(o, 'importance', path), `${path}.importance`),
     importance_rule: jsonObjectOrNull(opt(o, 'importance_rule'), `${path}.importance_rule`),
     expectation_source: jsonObjectOrNull(opt(o, 'expectation_source'), `${path}.expectation_source`),
-    release_reading: jsonObjectOrNull(opt(o, 'release_reading'), `${path}.release_reading`),
+    release_reading: releaseReading,
     expected: nullableObj(opt(o, 'expected'), `${path}.expected`, (e, p) => ({
       survey_consensus: opt(e, 'survey_consensus'),
       consensus_source: opt(e, 'consensus_source'),
@@ -1392,6 +1395,9 @@ export interface EventInterpretation {
   document?: JsonObject | null;
   status: string | null;
   document_status: string | null;
+  /** 원본을 보존한 생산자 재판정·설명 판본 상태. */
+  assessment_revision?: string | null;
+  summary_status?: string | null;
   blank_reason: string | null;
 }
 
@@ -1602,6 +1608,8 @@ export function parseEventRow(value: unknown, path: string, sink: RowDefect[]): 
       document: jsonObjectOrNull(opt(i, 'document'), `${p}.document`),
       status: textOrNull(opt(i, 'status')),
       document_status: textOrNull(opt(i, 'document_status')),
+      assessment_revision: textOrNull(opt(i, 'assessment_revision')),
+      summary_status: textOrNull(opt(i, 'summary_status')),
       blank_reason: blankReasonOptional(i, p),
     })),
     ai_note: nullableObj(opt(o, 'ai_note'), `${path}.ai_note`, (a, p) => ({

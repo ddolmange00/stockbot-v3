@@ -14,7 +14,7 @@ import { componentCell, fearGreedOf, fearGreedPart, parseMarketContext } from '.
 import { parseRuntimeAuto, type RuntimeAutoEnvelope } from '../../data/runtime';
 import { fixtureTopic } from '../../fixtures/index';
 import { boardAreas } from './board';
-import { earningsEntries, interpValue, reactionCell, reactionTable } from './calendar';
+import { earningsEntries, interpValue, reactionCell, reactionTable, releaseReactionTable } from './calendar';
 import { addDecimals, combinedPnl, marketHoldings } from './holdings';
 import { DOT_LABEL, dayDotsLabel, dayItemLine, dayItems, monthDiff, monthDots } from './month';
 
@@ -201,6 +201,24 @@ describe('P-06 매크로 팝업 — 원 코드·JSON 없이', () => {
       ['비트코인', [null, null], '봉 없음'],
     ]);
     expect(t.notes[0].label).toBe('미 2년물 금리 방향');
+  });
+
+  it('검증된 투영의 결측을 raw 반응으로 채우지 않고 측정 제한·단위를 그대로 보인다', () => {
+    const table = releaseReactionTable({
+      reaction_validation: { status_label: '일부 측정 근거만 충족', verification_limit: '원천 응답 독립 검증 미포함', reaction_captured_at_utc: '2026-10-01T13:00:00Z' },
+      reactions: [{ axis: 'US2Y', label: '미국 2년물 방향 대리', basis: '국채선물 가격 변화율 부호반전(bp 아님)',
+        windows: [{ minutes: 5, change_pct: 0, raw_value: 0 },
+          { minutes: 30, change_pct: null, raw_value: -7, reason_label: '측정 단위 불일치' }] }],
+    })!;
+    expect(table.rows[0].cells).toEqual([0, null]);
+    expect(table.rows[0].gap).toBe('측정 단위 불일치');
+    expect(table.notes[0].text).toContain('bp 아님');
+    expect(table.statusLabel).toBe('일부 측정 근거만 충족');
+    expect(table.verificationLimit).toBe('원천 응답 독립 검증 미포함');
+    expect(table.capturedAt).toBe('2026-10-01T13:00:00Z');
+    expect(releaseReactionTable({ reaction_validation: {}, reactions: [] })?.capturedAt).toBeNull();
+    expect(releaseReactionTable({ reaction_validation: { status_label: '측정 근거 확인 불가' }, reactions: [] })?.rows).toEqual([]);
+    expect(releaseReactionTable(null)).toBeNull();
   });
 
   it('실적 원문 = 사전 이름표·값(국장 추정 근거 · 미장 발표 시점)', () => {

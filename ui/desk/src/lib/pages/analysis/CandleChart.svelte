@@ -343,8 +343,8 @@
     }
     const r52 = show.range ? overlays?.range_52w : null;
     if (r52) {
-      line(r52.high, c.ink2, LineStyle.SparseDotted, `52주 고 ${r52.high !== null ? priceText(r52.high) : ''}`);
-      line(r52.low, c.ink2, LineStyle.SparseDotted, `52주 저 ${r52.low !== null ? priceText(r52.low) : ''}`);
+      line(r52.high, c.ink2, LineStyle.SparseDotted, `252세션 고 ${r52.high !== null ? priceText(r52.high) : ''}`);
+      line(r52.low, c.ink2, LineStyle.SparseDotted, `252세션 저 ${r52.low !== null ? priceText(r52.low) : ''}`);
     }
     for (const l of levels) line(l.price, toneColor(c, l.tone), LineStyle.Dashed, l.label);
   }

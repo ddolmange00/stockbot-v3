@@ -1,0 +1,439 @@
+[
+  {
+    "name": "usd",
+    "records": [
+      {
+        "record_id": "segment:0000000001-26-000001:e3f1da7ec2cb4acf5a7c745d",
+        "kind": "XBRL_DIMENSION_FACT",
+        "title": "country:US / test:WidgetMember",
+        "period": "2026-03-31",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+        "metrics": [
+          {
+            "key": "concept",
+            "label": "XBRL 계정",
+            "value": "us-gaap:Revenue"
+          },
+          {
+            "key": "axis",
+            "label": "구분 축",
+            "value": "test:GeographyAxis, test:ProductAxis"
+          },
+          {
+            "key": "period_start",
+            "label": "기간 시작",
+            "value": "2026-01-01"
+          },
+          {
+            "key": "value",
+            "label": "보고 값",
+            "value": 1234560.0,
+            "unit": "USD"
+          },
+          {
+            "key": "form",
+            "label": "양식",
+            "value": "10-Q"
+          }
+        ],
+        "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+        "xbrl_evidence": {
+          "schema": "xbrl_dimension_evidence.v1",
+          "extractor_revision": "sec-dimension.v2.units_and_context",
+          "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+          "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+          "document_sha256": "358284d0cf7bdbdc904166c82db1711a32445459c52d5eb35924d64c9355a666",
+          "accession_number": "0000000001-26-000001",
+          "accepted_at": "2026-05-01T12:00:00+00:00",
+          "context_id": "C1",
+          "period_start": "2026-01-01",
+          "period_end": "2026-03-31",
+          "period_kind": "DURATION",
+          "entity_identifier": "0000000001",
+          "entity_scheme": "http://www.sec.gov/CIK",
+          "fact_id": null,
+          "locator": "line:10|column:24",
+          "concept": "us-gaap:Revenue",
+          "dimensions": [
+            {
+              "axis": "test:GeographyAxis",
+              "member": "country:US"
+            },
+            {
+              "axis": "test:ProductAxis",
+              "member": "test:WidgetMember"
+            }
+          ],
+          "unit_ref": "currency",
+          "unit_measures": [
+            "{http://www.xbrl.org/2003/iso4217}USD"
+          ],
+          "raw_text": "1,234.56",
+          "scale": "3",
+          "sign": "",
+          "format": "ixt:num-dot-decimal",
+          "decimals": null,
+          "value_status": "OBSERVED",
+          "exclusion_reason": null,
+          "decoded_value": 1234560.0
+        }
+      }
+    ]
+  },
+  {
+    "name": "eur",
+    "records": [
+      {
+        "record_id": "segment:0000000001-26-000001:509f6be20bdefb2f180103fd",
+        "kind": "XBRL_DIMENSION_FACT",
+        "title": "country:US / test:WidgetMember",
+        "period": "2026-03-31",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+        "metrics": [
+          {
+            "key": "concept",
+            "label": "XBRL 계정",
+            "value": "us-gaap:Revenue"
+          },
+          {
+            "key": "axis",
+            "label": "구분 축",
+            "value": "test:GeographyAxis, test:ProductAxis"
+          },
+          {
+            "key": "period_start",
+            "label": "기간 시작",
+            "value": "2026-01-01"
+          },
+          {
+            "key": "value",
+            "label": "보고 값",
+            "value": -1234.56,
+            "unit": "EUR"
+          },
+          {
+            "key": "form",
+            "label": "양식",
+            "value": "10-Q"
+          }
+        ],
+        "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+        "xbrl_evidence": {
+          "schema": "xbrl_dimension_evidence.v1",
+          "extractor_revision": "sec-dimension.v2.units_and_context",
+          "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+          "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+          "document_sha256": "90937d635de9d942ba594bb8dcf4b13feceb39e6e86238faeadbbf8b6bd19384",
+          "accession_number": "0000000001-26-000001",
+          "accepted_at": "2026-05-01T12:00:00+00:00",
+          "context_id": "C1",
+          "period_start": "2026-01-01",
+          "period_end": "2026-03-31",
+          "period_kind": "DURATION",
+          "entity_identifier": "0000000001",
+          "entity_scheme": "http://www.sec.gov/CIK",
+          "fact_id": null,
+          "locator": "line:10|column:24",
+          "concept": "us-gaap:Revenue",
+          "dimensions": [
+            {
+              "axis": "test:GeographyAxis",
+              "member": "country:US"
+            },
+            {
+              "axis": "test:ProductAxis",
+              "member": "test:WidgetMember"
+            }
+          ],
+          "unit_ref": "currency",
+          "unit_measures": [
+            "{http://www.xbrl.org/2003/iso4217}EUR"
+          ],
+          "raw_text": "1.234,56",
+          "scale": "0",
+          "sign": "-",
+          "format": "ixt:num-comma-decimal",
+          "decimals": null,
+          "value_status": "OBSERVED",
+          "exclusion_reason": null,
+          "decoded_value": -1234.56
+        }
+      }
+    ]
+  },
+  {
+    "name": "zero",
+    "records": [
+      {
+        "record_id": "segment:0000000001-26-000001:9fdbf1173064e9d140cf4bc3",
+        "kind": "XBRL_DIMENSION_FACT",
+        "title": "country:US / test:WidgetMember",
+        "period": "2026-03-31",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+        "metrics": [
+          {
+            "key": "concept",
+            "label": "XBRL 계정",
+            "value": "us-gaap:Revenue"
+          },
+          {
+            "key": "axis",
+            "label": "구분 축",
+            "value": "test:GeographyAxis, test:ProductAxis"
+          },
+          {
+            "key": "period_start",
+            "label": "기간 시작",
+            "value": "2026-01-01"
+          },
+          {
+            "key": "value",
+            "label": "보고 값",
+            "value": 0.0,
+            "unit": "USD"
+          },
+          {
+            "key": "form",
+            "label": "양식",
+            "value": "10-Q"
+          }
+        ],
+        "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다.",
+        "xbrl_evidence": {
+          "schema": "xbrl_dimension_evidence.v1",
+          "extractor_revision": "sec-dimension.v2.units_and_context",
+          "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+          "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+          "document_sha256": "f77081594bc08cf5ad20414e40917092230150bd2d273b756c710e5d40f519b2",
+          "accession_number": "0000000001-26-000001",
+          "accepted_at": "2026-05-01T12:00:00+00:00",
+          "context_id": "C1",
+          "period_start": "2026-01-01",
+          "period_end": "2026-03-31",
+          "period_kind": "DURATION",
+          "entity_identifier": "0000000001",
+          "entity_scheme": "http://www.sec.gov/CIK",
+          "fact_id": null,
+          "locator": "line:10|column:24",
+          "concept": "us-gaap:Revenue",
+          "dimensions": [
+            {
+              "axis": "test:GeographyAxis",
+              "member": "country:US"
+            },
+            {
+              "axis": "test:ProductAxis",
+              "member": "test:WidgetMember"
+            }
+          ],
+          "unit_ref": "currency",
+          "unit_measures": [
+            "{http://www.xbrl.org/2003/iso4217}USD"
+          ],
+          "raw_text": "0",
+          "scale": "0",
+          "sign": "",
+          "format": null,
+          "decimals": null,
+          "value_status": "OBSERVED",
+          "exclusion_reason": null,
+          "decoded_value": 0.0
+        }
+      }
+    ]
+  },
+  {
+    "name": "nil",
+    "records": [
+      {
+        "record_id": "segment:0000000001-26-000001:bb7034bf4d9c0406455eca29",
+        "kind": "XBRL_DIMENSION_FACT",
+        "title": "country:US / test:WidgetMember",
+        "period": "2026-03-31",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+        "metrics": [
+          {
+            "key": "concept",
+            "label": "XBRL 계정",
+            "value": "us-gaap:Revenue"
+          },
+          {
+            "key": "axis",
+            "label": "구분 축",
+            "value": "test:GeographyAxis, test:ProductAxis"
+          },
+          {
+            "key": "period_start",
+            "label": "기간 시작",
+            "value": "2026-01-01"
+          },
+          {
+            "key": "form",
+            "label": "양식",
+            "value": "10-Q"
+          }
+        ],
+        "note": "숫자 비교 제외: NIL_FACT; 원문 표기와 근거는 보존합니다.",
+        "xbrl_evidence": {
+          "schema": "xbrl_dimension_evidence.v1",
+          "extractor_revision": "sec-dimension.v2.units_and_context",
+          "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+          "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+          "document_sha256": "95c2b885f5a065edf4292c4413a92bfa8d1a080c2919dcd11d80302ff67fb76d",
+          "accession_number": "0000000001-26-000001",
+          "accepted_at": "2026-05-01T12:00:00+00:00",
+          "context_id": "C1",
+          "period_start": "2026-01-01",
+          "period_end": "2026-03-31",
+          "period_kind": "DURATION",
+          "entity_identifier": "0000000001",
+          "entity_scheme": "http://www.sec.gov/CIK",
+          "fact_id": null,
+          "locator": "line:10|column:24",
+          "concept": "us-gaap:Revenue",
+          "dimensions": [
+            {
+              "axis": "test:GeographyAxis",
+              "member": "country:US"
+            },
+            {
+              "axis": "test:ProductAxis",
+              "member": "test:WidgetMember"
+            }
+          ],
+          "unit_ref": "currency",
+          "unit_measures": [
+            "{http://www.xbrl.org/2003/iso4217}USD"
+          ],
+          "raw_text": "0",
+          "scale": "0",
+          "sign": "",
+          "format": null,
+          "decimals": null,
+          "value_status": "NOT_READY",
+          "exclusion_reason": "NIL_FACT",
+          "decoded_value": null
+        }
+      }
+    ]
+  },
+  {
+    "name": "unknown_unit",
+    "records": [
+      {
+        "record_id": "segment:0000000001-26-000001:37978f0fef1011d0de2772ce",
+        "kind": "XBRL_DIMENSION_FACT",
+        "title": "country:US / test:WidgetMember",
+        "period": "2026-03-31",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+        "metrics": [
+          {
+            "key": "concept",
+            "label": "XBRL 계정",
+            "value": "us-gaap:Revenue"
+          },
+          {
+            "key": "axis",
+            "label": "구분 축",
+            "value": "test:GeographyAxis, test:ProductAxis"
+          },
+          {
+            "key": "period_start",
+            "label": "기간 시작",
+            "value": "2026-01-01"
+          },
+          {
+            "key": "decoded_unusable_number",
+            "label": "해독한 숫자 — 비교 부적격",
+            "value": 12.0
+          },
+          {
+            "key": "form",
+            "label": "양식",
+            "value": "10-Q"
+          }
+        ],
+        "note": "숫자 비교 제외: UNRESOLVED_OR_COMPOUND_UNIT; 원문 표기와 근거는 보존합니다.",
+        "xbrl_evidence": {
+          "schema": "xbrl_dimension_evidence.v1",
+          "extractor_revision": "sec-dimension.v2.units_and_context",
+          "publication_clock_basis": "SEC_ACCEPTANCE_METADATA_ONLY",
+          "document_capture_status": "NOT_PROVIDED_BY_BYTES_LOADER",
+          "document_sha256": "89256118523432cf7990db26be65619d1f19e9f197d463ef345b6bef0841f5c6",
+          "accession_number": "0000000001-26-000001",
+          "accepted_at": "2026-05-01T12:00:00+00:00",
+          "context_id": "C1",
+          "period_start": "2026-01-01",
+          "period_end": "2026-03-31",
+          "period_kind": "DURATION",
+          "entity_identifier": "0000000001",
+          "entity_scheme": "http://www.sec.gov/CIK",
+          "fact_id": null,
+          "locator": "line:10|column:24",
+          "concept": "us-gaap:Revenue",
+          "dimensions": [
+            {
+              "axis": "test:GeographyAxis",
+              "member": "country:US"
+            },
+            {
+              "axis": "test:ProductAxis",
+              "member": "test:WidgetMember"
+            }
+          ],
+          "unit_ref": "currency",
+          "unit_measures": [],
+          "raw_text": "12",
+          "scale": "0",
+          "sign": "",
+          "format": null,
+          "decimals": null,
+          "value_status": "NOT_READY",
+          "exclusion_reason": "UNRESOLVED_OR_COMPOUND_UNIT",
+          "decoded_value": 12.0
+        }
+      }
+    ]
+  },
+  {
+    "name": "legacy",
+    "records": [
+      {
+        "record_id": "segment:0000000001-26-000001:e3f1da7ec2cb4acf5a7c745d",
+        "kind": "XBRL_DIMENSION_FACT",
+        "title": "country:US / test:WidgetMember",
+        "period": "2026-03-31",
+        "source_url": "https://www.sec.gov/Archives/edgar/data/1/x.htm",
+        "metrics": [
+          {
+            "key": "concept",
+            "label": "XBRL 계정",
+            "value": "us-gaap:Revenue"
+          },
+          {
+            "key": "axis",
+            "label": "구분 축",
+            "value": "test:GeographyAxis, test:ProductAxis"
+          },
+          {
+            "key": "period_start",
+            "label": "기간 시작",
+            "value": "2026-01-01"
+          },
+          {
+            "key": "value",
+            "label": "보고 값",
+            "value": 1234560.0,
+            "unit": "USD"
+          },
+          {
+            "key": "form",
+            "label": "양식",
+            "value": "10-Q"
+          }
+        ],
+        "note": "공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다."
+      }
+    ]
+  }
+]

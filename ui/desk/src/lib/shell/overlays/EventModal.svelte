@@ -17,9 +17,10 @@
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { EVENT_TYPE_LABEL } from '../../pages/brief/EventLine.svelte';
-  import { CAL_INTERP, calendarTitle, earningsEntries, interpValue, kstHm, reactionCell, reactionTable, withUnit } from '../../pages/brief/calendar';
+  import { CAL_INTERP, calendarTitle, earningsEntries, interpValue, kstHm, reactionCell, reactionTable, releaseReactionTable, withUnit } from '../../pages/brief/calendar';
   import { STEP_LABELS, axisBasisLine, directionLines, factLines, steps } from '../../pages/brief/event';
   import FactList from '../../pages/brief/FactList.svelte';
+  import EconomicReading from '../../pages/brief/EconomicReading.svelte';
   import ValueView from '../../pages/brief/ValueView.svelte';
   import { jsonText } from '../../pages/brief/view';
   import SkKeyValues from '../../widgets/skeleton/SkKeyValues.svelte';
@@ -48,7 +49,9 @@
 
   /** 출처·예측 원천 코드 → 사전 말(모르면 원문), 원 코드는 툴팁. */
   const srcText = (v: unknown) => (typeof v === 'string' ? say('quality', v, v) : jsonText(v));
-  const rxTable = $derived(cal ? reactionTable(cal.reaction) : null);
+  const rxTable = $derived(cal ? releaseReactionTable(cal.release_reading) ?? reactionTable(cal.reaction) : null);
+  const rxCapturedAt = $derived(rxTable && Object.hasOwn(rxTable, 'capturedAt')
+    ? rxTable.capturedAt ?? null : cal?.reaction?.captured_at ?? null);
 
   /**
    * 일정 값 행 — 값이 있는 칸만(2026-09-28 대표님 "— 만 줄지어 있는 행 숨김"). 셋 다 없으면 빈 목록 → 한 줄 요약.
@@ -254,11 +257,14 @@
           </dl>
         </section>
       {/if}
+      <EconomicReading value={cal.release_reading?.economic_reading} blankReason={typeof cal.release_reading?.economic_reading_blank_reason === 'string' ? cal.release_reading.economic_reading_blank_reason : null} />
       <!-- 발표 뒤 반응 — 관측이 없으면 구획째 숨긴다(2026-09-28 대표님). -->
-      {#if cal.reaction}
+      {#if cal.reaction || rxTable}
       <section aria-labelledby="ev-{entry.id}-rx">
         <h3 id="ev-{entry.id}-rx">발표 뒤 반응</h3>
         {#if rxTable}
+          {#if rxTable.statusLabel}<p class="dim">{rxTable.statusLabel}</p>{/if}
+          {#if rxTable.verificationLimit}<p class="dim">{rxTable.verificationLimit}</p>{/if}
           <!-- 축 × 창 표(발표 직전 대비 변화율 %) — 대리 지표 설명은 각주(생산자 근거 문장 원문). -->
           <table class="rxt">
             <caption class="visually-hidden">발표 뒤 반응 — 축별 변화율(%)</caption>
@@ -277,7 +283,7 @@
                     <td class="end tnum" class:up={c !== null && c > 0} class:down={c !== null && c < 0}>{reactionCell(c)}</td>
                   {/each}
                 </tr>
-                {#if r.gap}<tr class="gap-row"><td colspan={rxTable.windows.length + 1}>{r.label} 값 없음 — {r.gap}</td></tr>{/if}
+                {#if r.gap}<tr class="gap-row"><td colspan={rxTable.windows.length + 1}>{r.label} 관측 제한 — {r.gap}</td></tr>{/if}
               {/each}
             </tbody>
           </table>
@@ -286,7 +292,7 @@
               {#each rxTable.notes as n (n.axis)}<li>{n.label} — {n.text}</li>{/each}
             </ol>
           {/if}
-          {#if cal.reaction.captured_at}<p class="dim">관측 {kstStamp(cal.reaction.captured_at, now.ms)}</p>{/if}
+          {#if rxCapturedAt}<p class="dim">관측 {kstStamp(rxCapturedAt, now.ms)}</p>{/if}
         {:else}
           <!-- 모양이 표로 옮길 수 없는 반응 원문 — 구조 렌더러(JSON 문자열로 찍지 않는다). -->
           <div class="rest"><ValueView value={cal.reaction} /></div>

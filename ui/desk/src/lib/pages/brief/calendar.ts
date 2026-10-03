@@ -76,9 +76,43 @@ export interface ReactionTable {
   rows: { axis: string; label: string; cells: (number | null)[]; gap: string | null }[];
   /** 축마다 생산자 근거 문장(대리 지표 설명) — 표 아래 각주. */
   notes: { axis: string; label: string; text: string }[];
+  statusLabel?: string | null;
+  verificationLimit?: string | null;
+  capturedAt?: string | null;
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Prefer the producer's validated projection; raw timeline values never fill rejected cells. */
+export function releaseReactionTable(reading: CalendarRow['release_reading']): ReactionTable | null {
+  if (!reading || !isObj(reading.reaction_validation)) return null;
+  const proof = reading.reaction_validation;
+  const source = Array.isArray(reading.reactions) ? reading.reactions.filter(isObj) : [];
+  const windows = [...new Set(source.flatMap((row) => Array.isArray(row.windows)
+    ? row.windows.filter(isObj).map((point) => point.minutes).filter((v): v is number => typeof v === 'number' && Number.isInteger(v) && v > 0) : []))];
+  const rows = source.filter((row) => typeof row.axis === 'string').map((row) => {
+    const points = Array.isArray(row.windows) ? row.windows.filter(isObj) : [];
+    const gaps = points.map((point) => point.reason_label).filter((v): v is string => typeof v === 'string' && v.length > 0);
+    if (typeof row.gap === 'string') gaps.push(row.gap);
+    return {
+      axis: row.axis as string,
+      label: typeof row.label === 'string' ? row.label : say('reactionAxis', row.axis as string, row.axis as string),
+      cells: windows.map((minutes) => {
+        const value = points.find((point) => point.minutes === minutes)?.change_pct;
+        return typeof value === 'number' && Number.isFinite(value) ? value : null;
+      }),
+      gap: gaps.length ? [...new Set(gaps)].join(' · ') : null,
+    };
+  });
+  const notes = source.filter((row) => typeof row.basis === 'string' && typeof row.axis === 'string')
+    .map((row) => ({ axis: row.axis as string,
+      label: typeof row.label === 'string' ? row.label : say('reactionAxis', row.axis as string, row.axis as string),
+      text: row.basis as string }));
+  return { windows, rows, notes,
+    statusLabel: typeof proof.status_label === 'string' ? proof.status_label : null,
+    verificationLimit: typeof proof.verification_limit === 'string' ? proof.verification_limit : null,
+    capturedAt: typeof proof.reaction_captured_at_utc === 'string' ? proof.reaction_captured_at_utc : null };
+}
 
 /**
  * `reaction{windows_min, timeline{축:{창:변화율%}}, basis{축:문장}, gaps{축:사유}}` → 표. 축 순서 = timeline 키 순서(서버 그대로),

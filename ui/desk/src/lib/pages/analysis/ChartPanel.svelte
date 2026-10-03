@@ -122,7 +122,7 @@
     { key: 'bollinger', label: '볼린저' },
     { key: 'profile', label: '매물대' },
     { key: 'swings', label: '지지·저항' },
-    { key: 'range', label: '52주 고저' },
+    { key: 'range', label: '252세션 고저' },
   ];
 
   function unavailable(key: keyof OverlayShow): string | null {
@@ -137,7 +137,7 @@
       case 'swings':
         return ov.swings?.pivots ? null : (ov.swings?.blank_reason ?? '스윙 값 없음');
       case 'range':
-        return ov.range_52w && ov.range_52w.high !== null ? null : (ov.range_52w?.blank_reason ?? '52주 범위 없음');
+        return ov.range_52w && ov.range_52w.high !== null ? null : (ov.range_52w?.blank_reason ?? '252세션 범위 없음');
     }
   }
 
@@ -166,6 +166,12 @@
           data.months_read.length ? `읽은 파티션 ${data.months_read.length}개` : null,
           data.schema_versions.length ? `스키마 ${data.schema_versions.join(', ')}` : null,
           ov?.rule_version ? `겹침 규칙 ${ov.rule_version}` : null,
+          typeof ov?.input_basis?.completed_count === 'number'
+            ? `지표 계산: 완료봉 ${ov.input_basis.completed_count}개 · 진행/미완료봉 제외 ${Array.isArray(ov.input_basis.excluded) ? ov.input_basis.excluded.length : '—'}개`
+            : null,
+          ov?.input_basis?.analysis_link === 'NOT_LINKED'
+            ? '독립 차트 입력 — 저장 분석·러너 판단 입력과 동일 판본 연결 미확인'
+            : null,
         ]
       : [],
   );

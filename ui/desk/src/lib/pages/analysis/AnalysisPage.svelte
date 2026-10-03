@@ -32,6 +32,7 @@
   import PageFrame from '../PageFrame.svelte';
   import ChartTab from './ChartTab.svelte';
   import ConsensusTab from './ConsensusTab.svelte';
+  import ResearchHistory from './ResearchHistory.svelte';
   import EvidenceTab from './EvidenceTab.svelte';
   import FinancialsTab from './FinancialsTab.svelte';
   import FlowTab from './FlowTab.svelte';
@@ -313,6 +314,7 @@
     {:else}
       {@const s = section.state}
       {@const content = s.env?.data.content ?? null}
+      {#if tab === 'consensus'}{#key `${mkt}:${symbol}`}<ResearchHistory market={mkt} {symbol} />{/key}{/if}
       {#if s.error}<ErrorState error={s.error} pending={s.pending} onretry={() => sectionReq && section.reload(sectionReq)} compact={!!s.env} />{/if}
       {#if s.env && !content}
         <Blank reason={s.env.data.blank_reason} />

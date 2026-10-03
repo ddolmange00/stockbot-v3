@@ -59,7 +59,7 @@
     { label: '볼린저 하단 · 중심 · 상단', keys: ['bb_lower', 'bb_mid', 'bb_upper'], join: ' · ' },
     { label: 'RSI(14)', keys: ['rsi14'] },
     { label: 'ATR(14)', keys: ['atr14'] },
-    { label: '52주 고 · 저', keys: ['high_252', 'low_252'], join: ' · ' },
+    { label: '252봉 고 · 저', keys: ['high_252', 'low_252'], join: ' · ' },
     { label: '전일 고 · 저', keys: ['prior_high', 'prior_low'], join: ' · ' },
     { label: '스윙 지지 · 저항', keys: ['swing_support', 'swing_resistance'], join: ' · ' },
     { label: '거래 집중 가격 · 가치 영역', keys: ['vp_poc', 'vp_val', 'vp_vah'], join: ' · ' },

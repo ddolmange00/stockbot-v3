@@ -9,6 +9,8 @@
   import { tip } from '../../shell/tooltip.svelte';
   import Section from '../auto/Section.svelte';
   import SourceNote from './SourceNote.svelte';
+  import XbrlDimensionFacts from './XbrlDimensionFacts.svelte';
+  import CompanyMacroReview from './CompanyMacroReview.svelte';
   import { field, kstShort, numberText } from './view';
 
   let { body, market }: { body: ConsensusBody; market: 'KR' | 'US' } = $props();
@@ -38,6 +40,7 @@
 </script>
 
 <div class="stack">
+  <CompanyMacroReview value={body.macro_review} />
   {#if c}
     <Section id="cons" eyebrow="CONSENSUS" title="의견 · 목표가">
       {#if recs.length}
@@ -60,12 +63,15 @@
         <p class="legend">{#each KEYS as k (k)}<span class="lg"><i class="seg {k}"></i>{say('recommendation', k)}</span>{/each}</p>
       {/if}
       {#if hasTargets && c}
-        <h3>목표가 <span class="dim">— 증권사 {c.target_firm_count ?? c.firm_count ?? '—'}곳{c.target_latest_date ? ` · 최근 ${c.target_latest_date}` : ''}{c.targets_stale === true ? ' · 오래된 목표가 포함' : ''}</span></h3>
+        <h3>목표가 <span class="dim">— {c.target_price_sample === 1 ? '유효 목표가 1건' : typeof c.target_price_sample === 'number' ? `평균 채택 표본 ${c.target_price_sample}건` : '평균 채택 표본 수 미확인'}{typeof c.adopted_target_firm_count === 'number' ? ` · 채택 증권사 ${c.adopted_target_firm_count}곳` : ' · 채택 증권사 수 미확인'}{c.target_latest_date ? ` · 최근 ${c.target_latest_date}` : ''}</span></h3>
         <dl class="read">
           <div><dt>평균</dt><dd class="tnum">{numberText(c.target_price_avg)}</dd></div>
           <div><dt>중앙</dt><dd class="tnum">{numberText(c.target_price_median)}</dd></div>
           <div><dt>최고 · 최저</dt><dd class="tnum">{numberText(c.target_price_high)} · {numberText(c.target_price_low)}</dd></div>
         </dl>
+        <p class="dim">전체 의견 증권사 {c.firm_count ?? '미확인'}곳 · 목표가 이력 증권사 {c.history_target_firm_count ?? '미확인'}곳{c.target_oldest_date ? ` · 채택 시작 ${c.target_oldest_date}` : ''}{typeof c.recency_window_days === 'number' ? ` · 유효기간 ${c.recency_window_days}일` : ''}{c.targets_stale === null || c.targets_stale === undefined ? ' · 최신성 미판정' : ''}</p>
+      {:else if c.targets_stale === true}
+        <p class="dim">유효기간 내 채택 목표가 없음{c.target_latest_date ? ` · 마지막 이력 ${c.target_latest_date}` : ''}</p>
       {:else if market === 'US' && recs.length}
         <p class="dim">목표가 — 원천이 이 종목 목표가를 주지 않음</p>
       {/if}
@@ -110,6 +116,9 @@
           </li>
         {/each}
       </ul>
+      {#each research.filter((row) => row.key === 'segment_facts') as component, i (i)}
+        {#if Array.isArray(component.records)}<XbrlDimensionFacts value={component.records} />{/if}
+      {/each}
     </Section>
   {/if}
 

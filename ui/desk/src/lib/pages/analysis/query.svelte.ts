@@ -7,6 +7,7 @@ import { requestInstrument } from '../../data/client.svelte';
 import type { BotEnvelope, ChartEnvelope, InstrumentEnvelope, InstrumentRequest, OverviewEnvelope, QuickEnvelope } from '../../data/instrument';
 import { instrumentPath } from '../../data/instrument';
 import type { FetchError } from '../../data/protocol';
+import type { ResearchHistoryEnvelope } from '../../data/researchHistory';
 
 const KEEP = 32;
 const kept = new Map<string, InstrumentEnvelope>();
@@ -42,7 +43,9 @@ type EnvOf<R extends InstrumentRequest> = R['kind'] extends 'overview'
     ? ChartEnvelope
     : R['kind'] extends 'bot'
       ? BotEnvelope
-      : QuickEnvelope;
+      : R['kind'] extends 'researchHistory'
+        ? ResearchHistoryEnvelope
+        : QuickEnvelope;
 
 /** 요청 하나(주소가 바뀌면 새로). `load()` = 다시 받기(ETag 로 대부분 304). */
 export class InstrumentQuery<R extends InstrumentRequest> {

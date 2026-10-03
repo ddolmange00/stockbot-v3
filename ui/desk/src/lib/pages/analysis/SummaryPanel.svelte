@@ -8,7 +8,7 @@
   import { say } from '../../glossary';
   import { tip } from '../../shell/tooltip.svelte';
   import Verdict from './Verdict.svelte';
-  import { field, metricValueText, numberText, priceText, signedPct } from './view';
+  import { field, kstShort, metricValueText, numberText, priceText, signedPct } from './view';
 
   let { market, body, chart }: { market: 'KR' | 'US'; body: OverviewBody | null; chart: ChartData | null } = $props();
 
@@ -68,13 +68,13 @@
     <dd>
       {#if ov?.range_52w && ov.range_52w.position_pct !== null}
         {@const r = ov.range_52w}
-        <span class="fact" use:tip={`52주 고 ${priceText(r.high)}(${r.high_date ?? '—'}) · 저 ${priceText(r.low)}(${r.low_date ?? '—'}) · ${r.sessions ?? '—'}세션`}>
-          <span class="k">52주 범위</span>
+        <span class="fact" use:tip={`252세션 고 ${priceText(r.high)}(${r.high_date ?? '—'}) · 저 ${priceText(r.low)}(${r.low_date ?? '—'}) · ${r.sessions ?? '—'}세션`}>
+          <span class="k">252세션 범위</span>
           <b class="tnum">{priceText(r.low)} ~ {priceText(r.high)}</b>
           <span class="k">중 {Math.round(r.position_pct ?? 0)}% 지점</span>
         </span>
       {:else if ov?.range_52w?.blank_reason}
-        <span class="dim" use:tip={ov.range_52w.blank_reason}>52주 범위 없음</span>
+        <span class="dim" use:tip={ov.range_52w.blank_reason}>252세션 범위 없음</span>
       {/if}
       {#if drawdown && field(drawdown, 'peak_close') !== null}
         <span class="fact" use:tip={`${field(drawdown, 'window_start_date') ?? '—'} ~ ${field(drawdown, 'window_end_date') ?? '—'} 일봉 창 안 최고 종가 기준(사상 최고 아님)`}>
@@ -106,7 +106,7 @@
       <dt>수급</dt>
       <dd>
         {#if iv}
-          <span class="fact" use:tip={`${iv.date ?? '—'} 정산 · 원천 ${iv.source ?? '—'}${iv.decomposed === false ? ' · 3분류 폴백(기관 분해 없음)' : ''}`}>
+          <span class="fact" use:tip={`${iv.date ?? '—'} 정산 · 원천 ${iv.source ?? '—'}${iv.analysis_basis === 'DEEP_ANALYSIS' ? ' · 이 분석의 수급 자료' : ''}${iv.as_of ? ` · 자료 기준 ${kstShort(iv.as_of)}` : ''}${iv.decomposed === false ? ' · 기관 합계 있음 · 세부 분해 없음' : ''}`}>
             <span class="k">{iv.date ?? '—'}</span>
             <span class="k">외국인</span><b class="tnum" class:up={(iv.foreign_net_qty ?? 0) > 0} class:down={(iv.foreign_net_qty ?? 0) < 0}>{qty(iv.foreign_net_qty)}주</b>
             <span class="k">기관</span><b class="tnum" class:up={(iv.institution_net_qty ?? 0) > 0} class:down={(iv.institution_net_qty ?? 0) < 0}>{qty(iv.institution_net_qty)}주</b>

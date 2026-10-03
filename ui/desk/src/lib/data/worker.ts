@@ -31,6 +31,7 @@ import {
 import { parseMarketContext } from './market_context';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
 import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
+import { assertResearchHistoryRequest, RESEARCH_HISTORY_SCHEMA } from './researchHistory';
 import { detailPath, parseDetail, type DetailEnvelope, type DetailRequest } from './candidateDetail';
 import { parseAccount, parseDataHealth, parseLogTail } from './stage6';
 import {
@@ -789,7 +790,11 @@ const instrumentCache = new Map<string, { env: InstrumentEnvelope; etag: string 
 async function instrument(id: number, req: InstrumentRequest): Promise<void> {
   const path = instrumentPath(req);
   const reply = (outcome: InstrumentOutcome) => scope.postMessage({ t: 'instrument', id, outcome });
-  const parse = (raw: unknown) => parseInstrument(req.kind, raw);
+  const parse = (raw: unknown) => {
+    const env = parseInstrument(req.kind, raw);
+    if (req.kind === 'researchHistory' && env.schema === RESEARCH_HISTORY_SCHEMA) assertResearchHistoryRequest(env, req);
+    return env;
+  };
   if (fixture !== null) {
     const variant = fixture;
     const f = await loadFixtures();

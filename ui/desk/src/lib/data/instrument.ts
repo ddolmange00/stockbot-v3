@@ -1,13 +1,16 @@
 /**
- * plan/UI.md §19 종목분석 조회 모델 v1 — 타입과 런타임 가드(요청 때 읽는 네 모델).
+ * plan/UI.md §19 종목분석 조회 모델 v1 — 타입과 런타임 가드(요청 때 읽는 모델).
  *
  * - `ui.instrument_overview.v1`(저장 분석 정본, 탭별 `section`) · `ui.instrument_chart.v1`(lake 완료 일봉) ·
- *   `ui.runtime_instrument.v1`(러너 사실) · `ui.symbol_quick.v1`(P-01 한 번 요청).
+ *   `ui.runtime_instrument.v1`(러너 사실) · `ui.symbol_quick.v1`(P-01 한 번 요청) · `ui.company_research_history.v1`(보존 원 판본).
  * - 생산자 구획 값(`Block.value`)은 형식이 생산자마다 달라 JSON 그대로 받는다 — 화면은 구조 렌더러와 이 파일이 이름 붙인 필드로만
  *   그린다. 값을 모르면 서버가 `null` + 사유(`blank_reason`)를 보낸다. 가드는 null 을 0·빈 목록으로 바꾸지 않는다.
  * - 러너 행(후보·미진입·포지션)은 §16 가드(runtime.ts)를 그대로 쓴다. 공시·뉴스 행은 §15 사건 가드(briefing.ts)를 그대로 쓴다.
  */
 import { NAME_STATUSES, type NameStatus } from './atlas';
+import { parseFinancialComparison } from './financialComparison';
+import { parseCompanyMacroReview, type CompanyMacroReview } from './companyMacroReview';
+import { parseResearchHistory, RESEARCH_HISTORY_SCHEMA, type ResearchHistoryEnvelope } from './researchHistory';
 import { parseEventRow, parseInvestorFlowRow, type EventRow, type InvestorFlowRow } from './briefing';
 import { parseMark, parseWeek52, type MarkBlock, type Week52 } from './valuation';
 import {
@@ -17,6 +20,7 @@ import {
   dateOrNull,
   fail,
   has,
+  jsonObjectOrNull,
   lenientList,
   list,
   looseId,
@@ -55,17 +59,19 @@ export const INSTRUMENT_SCHEMA = {
   chart: 'ui.instrument_chart.v1',
   bot: 'ui.runtime_instrument.v1',
   quick: 'ui.symbol_quick.v1',
+  researchHistory: RESEARCH_HISTORY_SCHEMA,
 } as const;
 
 export const SECTIONS = ['overview', 'financials', 'news', 'flow', 'consensus', 'relations', 'evidence'] as const;
 export type InstrumentSection = (typeof SECTIONS)[number];
 
-/** 요청 때 읽는 네 모델의 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
+/** 요청 때 읽는 모델의 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
 export type InstrumentRequest =
   | { kind: 'overview'; market: RuntimeMarket; symbol: string; section: InstrumentSection }
   | { kind: 'chart'; market: RuntimeMarket; symbol: string; tf?: ChartTf; ext?: boolean }
   | { kind: 'bot'; market: RuntimeMarket; symbol: string }
-  | { kind: 'quick'; market: RuntimeMarket; symbol: string };
+  | { kind: 'quick'; market: RuntimeMarket; symbol: string }
+  | { kind: 'researchHistory'; market: RuntimeMarket; symbol: string; revision?: string; asOfNs?: string; offset?: number };
 
 /** 차트 시간틀 — 일봉 · 주봉 · 월봉(서버가 완료 일봉을 묶음) · 5분봉 · 1분봉(분봉은 lake 적재 뒤에만 봉이 있다). 버튼 순서도 이 순서. */
 export const CHART_TFS = ['D1', 'W1', 'MN1', 'M5', 'M1'] as const;
@@ -79,6 +85,11 @@ export function isIntradayTf(tf: string): boolean {
 export function instrumentPath(req: InstrumentRequest): string {
   const q = new URLSearchParams({ market: req.market, symbol: req.symbol });
   switch (req.kind) {
+    case 'researchHistory':
+      if (req.revision !== undefined) q.set('revision', req.revision);
+      if (req.asOfNs !== undefined) q.set('as_of_ns', req.asOfNs);
+      if (req.offset !== undefined) q.set('offset', String(req.offset));
+      return `/api/v1/instrument/research/history?${q}`;
     case 'overview':
       q.set('section', req.section);
       return `/api/v1/instrument?${q}`;
@@ -184,6 +195,10 @@ export interface HorizonScores {
   generated_at: string | null;
   /** 1단 가격을 얹은 분석이면 서버가 심층 분석 자체의 점수를 읽고 `DEEP_ANALYSIS` 로 적는다(null = 이 분석의 점수). */
   analysis_basis: string | null;
+  filing_risk_status?: string | null;
+  daily_basis?: JsonObject | null;
+  analysis_reprocessing?: JsonObject | null;
+  price_receipt?: { as_of: string | null } | null;
   scores: { horizon: string; score: HorizonScore }[];
 }
 
@@ -205,6 +220,9 @@ export interface InvestorLatest extends InvestorFlowRow {
   through_session: string | null;
   value_unit: string | null;
   qty_unit: string | null;
+  as_of?: string | null;
+  source_revision?: string | null;
+  analysis_basis?: string | null;
 }
 
 /** 장중 추정 가집계(확정치 아님 — `basis` 가 그 문장). */
@@ -222,6 +240,9 @@ export interface InvestorDaily {
   through_session: string | null;
   value_unit: string | null;
   qty_unit: string | null;
+  as_of?: string | null;
+  source_revision?: string | null;
+  analysis_basis?: string | null;
   rows: InvestorFlowRow[];
   rows_total_count: number | null;
 }
@@ -238,6 +259,10 @@ function parseHorizon(value: unknown, path: string): HorizonScores | null {
     pit_cutoff: timeOrNull(has(o, 'pit_cutoff', path), `${path}.pit_cutoff`),
     generated_at: timeOrNull(has(o, 'generated_at', path), `${path}.generated_at`),
     analysis_basis: strOrNull(opt(o, 'analysis_basis'), `${path}.analysis_basis`),
+    ...(Object.hasOwn(o, 'filing_risk_status') ? { filing_risk_status: strOrNull(opt(o, 'filing_risk_status'), `${path}.filing_risk_status`) } : {}),
+    ...(Object.hasOwn(o, 'daily_basis') ? { daily_basis: jsonObjectOrNull(opt(o, 'daily_basis'), `${path}.daily_basis`) } : {}),
+    ...(Object.hasOwn(o, 'analysis_reprocessing') ? { analysis_reprocessing: jsonObjectOrNull(opt(o, 'analysis_reprocessing'), `${path}.analysis_reprocessing`) } : {}),
+    ...(Object.hasOwn(o, 'price_receipt') ? { price_receipt: nullableObj(opt(o, 'price_receipt'), `${path}.price_receipt`, (r, p) => ({ as_of: timeOrNull(opt(r, 'as_of'), `${p}.as_of`) })) } : {}),
     scores: ['INTRADAY', 'SWING', 'LONG_TERM']
       .filter((h) => Object.hasOwn(s, h))
       .map((horizon) => {
@@ -282,6 +307,9 @@ function parseInvestorHead(o: Obj, path: string) {
     through_session: dateOrNull(has(o, 'through_session', path), `${path}.through_session`),
     value_unit: strOrNull(has(o, 'value_unit', path), `${path}.value_unit`),
     qty_unit: strOrNull(has(o, 'qty_unit', path), `${path}.qty_unit`),
+    ...(Object.hasOwn(o, 'as_of') ? { as_of: timeOrNull(opt(o, 'as_of'), `${path}.as_of`) } : {}),
+    ...(Object.hasOwn(o, 'source_revision') ? { source_revision: strOrNull(opt(o, 'source_revision'), `${path}.source_revision`) } : {}),
+    ...(Object.hasOwn(o, 'analysis_basis') ? { analysis_basis: strOrNull(opt(o, 'analysis_basis'), `${path}.analysis_basis`) } : {}),
   };
 }
 
@@ -443,6 +471,7 @@ export interface OverviewBody {
 }
 
 export interface FinancialsBody {
+  comparison: Block;
   periods: Block;
   valuation: Block;
   piotroski: Block;
@@ -462,7 +491,7 @@ export type FlowBody = Record<(typeof FLOW_KEYS)[number], Block> & {
   investor_estimate: InvestorEstimate | null;
   investor_blank_reason: string | null;
 };
-export type ConsensusBody = Record<(typeof CONSENSUS_KEYS)[number], Block>;
+export type ConsensusBody = Record<(typeof CONSENSUS_KEYS)[number], Block> & { macro_review: CompanyMacroReview | null };
 
 export interface RelationsBody {
   sector: {
@@ -568,8 +597,14 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
         },
       };
     }
-    case 'financials':
-      return { section, body: { periods: block('periods'), valuation: block('valuation'), piotroski: block('piotroski'), business_facts: block('business_facts') } };
+    case 'financials': {
+      const comparison: Block = 'comparison' in o ? block('comparison') : {
+        value: null, evidence_section: 'fundamentals', health: null, as_of: null, note: null,
+        blank_reason: '현재 서버 판본이 최근 분기·TTM 계산 근거를 제공하지 않습니다',
+      };
+      parseFinancialComparison(comparison.value, `${path}.comparison.value`);
+      return { section, body: { comparison, periods: block('periods'), valuation: block('valuation'), piotroski: block('piotroski'), business_facts: block('business_facts') } };
+    }
     case 'news':
       return {
         section,
@@ -589,7 +624,7 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
         },
       };
     case 'consensus':
-      return { section, body: Object.fromEntries(CONSENSUS_KEYS.map((k) => [k, block(k)])) as ConsensusBody };
+      return { section, body: { ...Object.fromEntries(CONSENSUS_KEYS.map((k) => [k, block(k)])), macro_review: parseCompanyMacroReview(opt(o, 'macro_review'), `${path}.macro_review`) } as ConsensusBody };
     case 'relations': {
       const s = obj(has(o, 'sector', path), `${path}.sector`);
       const h = obj(has(o, 'major_holders', path), `${path}.major_holders`);
@@ -686,6 +721,7 @@ export interface Bar {
 export interface ChartOverlays {
   rule_version: string | null;
   rules: JsonObject | null;
+  input_basis: JsonObject | null;
   ma: { window: number; values: (number | null)[]; last: number | null; close_vs_pct: number | null }[];
   bollinger: { window: number; num_std: number; lower: (number | null)[]; mid: (number | null)[]; upper: (number | null)[] } | null;
   change_pct: (number | null)[];
@@ -731,6 +767,7 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
   return {
     rule_version: strOrNull(opt(o, 'rule_version'), `${path}.rule_version`),
     rules: json(opt(o, 'rules'), `${path}.rules`),
+    input_basis: json(opt(o, 'input_basis'), `${path}.input_basis`),
     ma:
       opt(o, 'ma') === null
         ? []
@@ -1212,10 +1249,12 @@ export function parseQuick(raw: unknown): QuickEnvelope {
   });
 }
 
-export type InstrumentEnvelope = OverviewEnvelope | ChartEnvelope | BotEnvelope | QuickEnvelope;
+export type InstrumentEnvelope = OverviewEnvelope | ChartEnvelope | BotEnvelope | QuickEnvelope | ResearchHistoryEnvelope;
 
 export function parseInstrument(kind: InstrumentRequest['kind'], raw: unknown): InstrumentEnvelope {
   switch (kind) {
+    case 'researchHistory':
+      return parseResearchHistory(raw);
     case 'overview':
       return parseOverview(raw);
     case 'chart':

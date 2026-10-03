@@ -40,6 +40,9 @@
   {:else if why && event.type !== 'NEWS'}
     <p class="why">{why}</p>
   {/if}
+  {#if said && event.interpretation?.summary_status && event.interpretation.summary_status !== 'CURRENT'}
+    <p class="why">공시 사실 재판정 반영 · 새 설명 재생성 대기</p>
+  {/if}
 </div>
 
 <style>

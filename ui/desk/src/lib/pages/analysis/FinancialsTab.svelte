@@ -11,14 +11,22 @@
   import Segmented from '../../widgets/Segmented.svelte';
   import Section from '../auto/Section.svelte';
   import SourceNote from './SourceNote.svelte';
+  import FinancialComparison from './FinancialComparison.svelte';
+  import ValuationInputs from './ValuationInputs.svelte';
+  import { basisLabel, financialReason, fiscalOrder, periodGroupKey, periodGroupLabel } from './financialView';
+  import { parsePiotroskiEvidence, piotroskiBasisLabel } from '../../data/piotroskiEvidence';
   import { field, kstShort, moneyText, numberText } from './view';
 
   let { body, market }: { body: FinancialsBody; market: 'KR' | 'US' } = $props();
 
   type Period = Record<string, unknown>;
   const periods = $derived((Array.isArray(body.periods.value) ? body.periods.value : []).filter((p): p is Period => typeof p === 'object' && p !== null));
-  const annual = $derived(periods.filter((p) => p.period_type === 'ANNUAL').sort((a, b) => Number(a.fiscal_year) - Number(b.fiscal_year)));
-  const quarterly = $derived(periods.filter((p) => p.period_type !== 'ANNUAL').reverse().slice(-4));
+  const groupOptions = $derived([...new Map(periods.map((p) => [periodGroupKey(p), { id: periodGroupKey(p), label: periodGroupLabel(p) }])).values()]);
+  let selectedGroup = $state<string | null>(null);
+  const activeGroup = $derived(groupOptions.some((g) => g.id === selectedGroup) ? selectedGroup : groupOptions[0]?.id);
+  const groupedPeriods = $derived(periods.filter((p) => periodGroupKey(p) === activeGroup));
+  const annual = $derived(groupedPeriods.filter((p) => p.period_type === 'ANNUAL').sort(fiscalOrder));
+  const quarterly = $derived(groupedPeriods.filter((p) => p.period_type === 'QUARTERLY').sort(fiscalOrder).slice(-4));
   let mode = $state<'ANNUAL' | 'QUARTER'>('ANNUAL');
   const shown = $derived(mode === 'ANNUAL' || !quarterly.length ? annual : quarterly);
 
@@ -46,7 +54,7 @@
     { key: 'net_income_yoy_pct', label: '순이익 증가율', kind: 'pct' },
     { key: 'debt_ratio_pct', label: '부채비율', kind: 'pct' },
     { key: 'current_ratio_pct', label: '유동비율', kind: 'pct' },
-    { key: 'interest_coverage', label: '이자보상배율', kind: 'x' },
+    { key: 'interest_coverage', label: '이자보상 · 현금지급 기준', kind: 'x' },
     { key: 'eps', label: 'EPS', kind: 'plain' },
     { key: 'total_assets', label: '자산총계', kind: 'money' },
     { key: 'total_equity', label: '자본총계', kind: 'money' },
@@ -58,14 +66,22 @@
   function cell(p: Period, r: (typeof ROWS)[number]): string {
     const v = num(p, r.key);
     if (v === null) return '—';
-    const unit = typeof p.unit === 'number' ? p.unit : 1;
-    if (r.kind === 'money') return unit === 1 ? moneyText(v, typeof p.currency === 'string' ? p.currency : null) : `${numberText(v)} ×${unit}`;
+    const unit = typeof p.unit === 'number' && Number.isInteger(p.unit) && p.unit > 0 ? p.unit : null;
+    if (r.kind === 'money') return unit === null ? `${numberText(v)} · 단위 미확인` : unit === 1 ? moneyText(v, typeof p.currency === 'string' ? p.currency : null) : `${numberText(v)} ×${unit}`;
     if (r.kind === 'pct') return `${v.toFixed(1)}%`;
     if (r.kind === 'x') return `${v.toFixed(1)}배`;
     return numberText(v);
   }
 
   const label = (p: Period) => String(p.period ?? p.fiscal_year ?? '—');
+  const accountBasis = (p: Period, key: string): string | null => {
+    const receipt = p.flow_receipt;
+    if (!receipt || typeof receipt !== 'object') return null;
+    const fields = (receipt as Period).fields;
+    if (!fields || typeof fields !== 'object') return null;
+    const flow = (fields as Period)[key];
+    return flow && typeof flow === 'object' ? basisLabel((flow as Period).basis) : null;
+  };
 
   // 밸류에이션(분석 정본 valuation) — 값 있는 칸만.
   const val = $derived(body.valuation.value && typeof body.valuation.value === 'object' ? (body.valuation.value as Period) : null);
@@ -76,21 +92,27 @@
     { key: 'eps', label: 'EPS', fmt: numberText },
     { key: 'bps', label: 'BPS', fmt: numberText },
     { key: 'net_debt', label: '순부채', fmt: numberText },
-    { key: 'interest_coverage', label: '이자보상배율', fmt: (v) => `${v.toFixed(1)}배` },
+    { key: 'interest_coverage', label: '이자보상 · 현금지급 기준', fmt: (v) => `${v.toFixed(1)}배` },
   ];
   const valRows = $derived(val ? VAL_ROWS.filter((r) => typeof val[r.key] === 'number') : []);
 
   // 피오트로스키 9항목.
   const pio = $derived(body.piotroski.value && typeof body.piotroski.value === 'object' ? (body.piotroski.value as Period) : null);
-  const comps = $derived(Array.isArray(pio?.components) ? (pio.components as unknown[]).filter((c): c is [string, boolean | null] => Array.isArray(c) && typeof c[0] === 'string') : []);
-  const missingComps = $derived(new Set(Array.isArray(pio?.missing_components) ? (pio.missing_components as string[]) : []));
+  const pioReading = $derived.by(() => {
+    try { return { value: parsePiotroskiEvidence(pio), error: null }; }
+    catch (error) { return { value: null, error: error instanceof Error ? error.message : '재무 품질 근거 확인 필요' }; }
+  });
+  const comps = $derived(pioReading.value?.components ?? []);
+  const missingComps = $derived(pioReading.value?.missing ?? new Set<string>());
 
   const facts = $derived(Array.isArray(body.business_facts.value) ? (body.business_facts.value as unknown[]) : []);
 </script>
 
 <div class="stack">
+  <FinancialComparison block={body.comparison} />
   <Section id="fin-periods" eyebrow="FINANCIALS" title="실적 추이">
     {#if periods.length}
+      {#if groupOptions.length > 1}<Segmented label="범위·통화·단위" options={groupOptions} value={activeGroup ?? ''} onchange={(v: string) => (selectedGroup = v)} />{/if}
       {#if quarterly.length && annual.length}
         <Segmented label="기간" options={[{ id: 'ANNUAL', label: `연간 ${annual.length}` }, { id: 'QUARTER', label: `분기 ${quarterly.length}` }]} value={mode} onchange={(v: string) => (mode = v as typeof mode)} />
       {/if}
@@ -102,7 +124,7 @@
                 {#each BARS as b (b.key)}
                   {@const v = num(p, b.key)}
                   {@const h = v === null ? 0 : (Math.abs(v) / barMax) * (hasNeg ? 50 : 100)}
-                  <span class="slot" use:tip={`${label(p)} ${b.label} ${v === null ? '값 없음' : moneyText(v, typeof p.currency === 'string' ? p.currency : null)}`}>
+                  <span class="slot" use:tip={`${label(p)} ${b.label} ${cell(p, { key: b.key, label: b.label, kind: 'money' })} · ${accountBasis(p, b.key) ?? basisLabel(p.income_basis)}`}>
                     <span
                       class="bar {b.cls}"
                       class:down={v !== null && v < 0}
@@ -123,13 +145,13 @@
       {/if}
       <table>
         <thead>
-          <tr><th scope="col"></th>{#each shown as p (label(p))}<th scope="col" class="tnum">{label(p)}</th>{/each}</tr>
+          <tr><th scope="col"></th>{#each shown as p (label(p))}<th scope="col" class="tnum">{label(p)}<small>손익 {basisLabel(p.income_basis)} / 현금 {basisLabel(p.cash_flow_basis)}</small></th>{/each}</tr>
         </thead>
         <tbody>
           {#each rows as r (r.key)}
             <tr>
               <th scope="row">{r.label}</th>
-              {#each shown as p (label(p))}<td class="tnum">{cell(p, r)}</td>{/each}
+              {#each shown as p (label(p))}<td class="tnum">{cell(p, r)}{#if accountBasis(p, r.key)}<small>{accountBasis(p, r.key)}</small>{/if}</td>{/each}
             </tr>
           {/each}
         </tbody>
@@ -160,6 +182,7 @@
       {:else}
         <Blank reason={body.valuation.blank_reason} compact />
       {/if}
+      {#if val}<ValuationInputs valuation={val} />{/if}
     </Section>
 
     <Section id="fin-pio" eyebrow="PIOTROSKI" title="피오트로스키 9항목">
@@ -174,13 +197,17 @@
             <li class:ok={!unseen && ok === true} class:no={!unseen && ok === false} class:unseen>
               <span class="mk" aria-hidden="true">{unseen ? '·' : ok ? '✓' : '✗'}</span>
               <span>{say('piotroskiItem', code, code)}</span>
-              {#if unseen}<span class="dim">미관측</span>{/if}
+              {#if unseen}<span class="dim">평가 보류 · {financialReason(pioReading.value?.reasons.get(code) ?? null) || '필수 입력 근거 부족'}</span>{/if}
             </li>
           {/each}
         </ul>
         {#if pio.cfo_proxy_used === true}<p class="dim">영업현금흐름 대리값 사용</p>{/if}
+        {#if pioReading.value}
+          <p class="dim">{piotroskiBasisLabel(pioReading.value.basis)} · 기간 비교 제외 항목은 관측 수에 포함하지 않습니다.</p>
+          <SourceNote lines={[`현재 원 판본 ${pioReading.value.currentPin}`, pioReading.value.priorPin ? `직전 원 판본 ${pioReading.value.priorPin}` : '직전 원 판본 별도 보존 없음']} />
+        {/if}
       {:else}
-        <Blank reason={body.piotroski.blank_reason} compact />
+        <Blank reason={pioReading.error ?? body.piotroski.blank_reason} compact />
       {/if}
     </Section>
   </div>
@@ -202,6 +229,8 @@
     display: grid;
     gap: var(--sp-24);
   }
+
+  th small, td small { display: block; font-size: 10px; font-weight: normal; color: var(--ink3); margin-top: 4px; }
 
   .two {
     display: grid;

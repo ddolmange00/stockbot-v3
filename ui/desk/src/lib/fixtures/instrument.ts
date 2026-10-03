@@ -71,6 +71,8 @@ export function fixtureInstrument(req: InstrumentRequest): unknown {
   const known = SYMBOL[req.market] === req.symbol;
   const m = req.market === 'KR' ? 0 : 1;
   switch (req.kind) {
+    case 'researchHistory':
+      return null; // Historical records require the archive fixture, never latest-cache reconstruction.
     case 'overview':
       return known ? wrap('overview', 0x100 + m * 16 + Object.keys(OVERVIEW).indexOf(req.section), OVERVIEW[req.section][req.market]) : null;
     case 'chart':

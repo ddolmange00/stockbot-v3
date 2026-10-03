@@ -19,6 +19,16 @@ function golden(req: InstrumentRequest): unknown {
 }
 
 describe('§19 골든 — 국장·미장 같은 깊이', () => {
+  it('구 서버의 재무 비교 미제공은 0으로 채우지 않고 원 재무와 분리해 표시한다', () => {
+    const wire = golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'financials' }) as { data: { body: Record<string, unknown> } };
+    delete wire.data.body.comparison;
+    const parsed = parseOverview(wire);
+    if (parsed.data.content?.section !== 'financials') throw new Error('financials');
+    expect(parsed.data.content.body.comparison.value).toBeNull();
+    expect(parsed.data.content.body.comparison.health).toBeNull();
+    expect(parsed.data.content.body.comparison.blank_reason).toContain('서버 판본');
+    expect(parsed.data.content.body.periods.value).toEqual(wire.data.body.periods && (wire.data.body.periods as { value: unknown }).value);
+  });
   it('분석 정본 7탭 · 차트 · 러너 사실 · P-01 이 두 시장 모두 가드를 통과한다', () => {
     for (const [market, symbol] of MARKETS) {
       for (const section of SECTIONS) {
@@ -89,6 +99,19 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
 });
 
 describe('§19 가드 — 어긋나면 멈춘다', () => {
+  it('진행봉 지표 null과 서버 완료 입력 receipt를 그대로 보존한다', () => {
+    const env = golden({ kind: 'chart', market: 'KR', symbol: '005930' }) as { data: { rows: unknown[][]; overlays: Record<string, unknown> } };
+    const size = env.data.rows.length;
+    const basis = { schema_version: 'chart_overlay_basis.v1', role: 'INDEPENDENT_CHART_GEOMETRY', analysis_link: 'NOT_LINKED', completed_count: size - 1, excluded: [{ input_index: size - 1, reason: 'INCOMPLETE_BAR_OR_PERIOD' }] };
+    env.data.overlays = { ...env.data.overlays, input_basis: basis, change_pct: Array(size).fill(null) };
+    const out = parseChart(env);
+    expect(out.data.overlays?.input_basis).toEqual(basis);
+    expect(out.data.overlays?.change_pct.at(-1)).toBeNull();
+    // Removing optional metadata from an older backend must remain absence.
+    delete env.data.overlays.input_basis;
+    expect(parseChart(env).data.overlays?.input_basis).toBeNull();
+  });
+
   it('봉 열 순서가 바뀌면 계약 불일치(화면이 열을 추측하지 않음)', () => {
     const env = golden({ kind: 'chart', market: 'KR', symbol: '005930' }) as { data: { columns: string[] } };
     env.data.columns = ['trade_date', 'close', 'high', 'low', 'open', 'volume', 'turnover', 'quality'];

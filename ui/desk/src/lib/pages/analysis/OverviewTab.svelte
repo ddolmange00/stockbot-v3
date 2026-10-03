@@ -75,6 +75,9 @@
   const daily = $derived(dailyEnv?.data.tf === 'D1' ? dailyEnv.data : null);
   const ov = $derived(daily?.overlays ?? null);
   const tech = $derived(body?.technicals.value ?? null);
+  const candidateSource = $derived(field(body?.snapshot.value, 'candidate_source'));
+  const inputCandidateId = $derived(field(candidateSource, 'candidate_id'));
+  const inputCandidateCutoff = $derived(field(candidateSource, 'candidate_pit_cutoff'));
   const metricGap = $derived(body?.gaps.find((g) => g.field === 'metric_evaluations')?.reason ?? null);
 
   function openEvent(id: string) {
@@ -89,6 +92,9 @@
       <h3 class="sub">지표 요약 <span class="dim">— 값과 판정(섹터·자기 이력 대비)</span></h3>
       {#if body}
         <SummaryPanel {market} {body} chart={daily} />
+        {#if typeof inputCandidateId === 'string'}
+          <p class="line">후보 입력 {inputCandidateId} · 후보 기준 시각 {typeof inputCandidateCutoff === 'string' ? kstStamp(inputCandidateCutoff, now.minute) : '시각 미확인'} · 이후 분석과 당시 선정 판단을 구분</p>
+        {/if}
       {:else if headPending}
         <SkKeyValues labels={SUMMARY_ROWS} label="1단 분석" since={headSince} />
       {:else}
@@ -129,6 +135,16 @@
         {#if body.horizon_scores}
           {@const hs = body.horizon_scores}
           <h3 class="sub">지평 점수 <span class="dim">— 연구용 사전 점수(주문 입력 아님) · 지평끼리 합산하지 않음{#if hs.analysis_basis} · {say('outlookBasis', hs.analysis_basis)}{/if}{#if hs.pit_cutoff} · 분석 기준 {kstStamp(hs.pit_cutoff, now.minute)}{/if}</span></h3>
+          {#if hs.filing_risk_status === 'UNKNOWN'}<p class="line">공시 위험 판단 미확인 — 중요도만으로 위험을 확정하지 않음</p>{/if}
+          {#if hs.daily_basis}
+            {#if hs.analysis_reprocessing}
+              <p class="line">과거 입력 보정 판본 · 당시 판단과 구분 · 부모 분석 {hs.analysis_reprocessing.parent_analysis_id} · 재처리 {hs.analysis_reprocessing.reprocessed_at}</p>
+            {/if}
+            <p class="line">분석 일봉 — {typeof hs.daily_basis.completed_through === 'string' ? `${hs.daily_basis.completed_through} 완료분까지` : '완료 기준 미확인'}{typeof hs.daily_basis.included_count === 'number' ? ` · ${hs.daily_basis.included_count}봉` : ''}{typeof hs.daily_basis.blank_reason === 'string' ? ` · ${hs.daily_basis.blank_reason}` : ''}</p>
+            <p class="line">가격 관측 — {hs.price_receipt?.as_of ? kstStamp(hs.price_receipt.as_of, now.minute) : '관측 시각 없음'} · 가격과 완료 일봉의 기준을 각각 표시</p>
+          {:else if Object.hasOwn(hs, 'daily_basis')}
+            <p class="line">완료 일봉 기준 영수증 없음 — 원래 분석의 봉 기준 미확인</p>
+          {/if}
           <dl class="read">
             {#each hs.scores as h (h.horizon)}
               <div>
@@ -184,8 +200,8 @@
           <div><dt>지지 · 가장 가까운 스윙 저점</dt><dd class="tnum" use:tip={ov.swings.support_blank_reason}>{priceText(ov.swings.support)}</dd></div>
         {/if}
         {#if ov?.range_52w && ov.range_52w.high !== null}
-          <div><dt>52주 고가</dt><dd class="tnum">{priceText(ov.range_52w.high)} <span class="dim">{ov.range_52w.high_date ?? ''}</span></dd></div>
-          <div><dt>52주 저가</dt><dd class="tnum">{priceText(ov.range_52w.low)} <span class="dim">{ov.range_52w.low_date ?? ''}</span></dd></div>
+          <div><dt>252세션 고가</dt><dd class="tnum">{priceText(ov.range_52w.high)} <span class="dim">{ov.range_52w.high_date ?? ''}</span></dd></div>
+          <div><dt>252세션 저가</dt><dd class="tnum">{priceText(ov.range_52w.low)} <span class="dim">{ov.range_52w.low_date ?? ''}</span></dd></div>
         {/if}
         {#if field(tech, 'vp_poc') !== null}
           <div><dt>거래 집중 가격</dt><dd class="tnum">{numberText(field(tech, 'vp_poc'))}</dd></div>
@@ -204,7 +220,7 @@
       {#if !ov?.swings && field(tech, 'vp_poc') === null && !levels.length}<p class="dim">레벨 값 없음</p>{/if}
       {/if}
       <p class="dim">
-        스윙·52주 = lake 일봉{daily?.last_trade_date ? ` ${daily.last_trade_date}까지` : ''}{field(tech, 'vp_poc') !== null ? ' · 거래 집중·매물대 = 분석 정본 기술지표' : ''}
+        스윙·252세션 = lake 일봉{daily?.last_trade_date ? ` ${daily.last_trade_date}까지` : ''}{field(tech, 'vp_poc') !== null ? ' · 거래 집중·매물대 = 분석 정본 기술지표' : ''}
       </p>
     </Section>
 
