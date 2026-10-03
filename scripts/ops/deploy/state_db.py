@@ -5,7 +5,7 @@
 
     backup   --state-dir D --out-dir O --db NAME[=GEN] ... [--quick-check] [--copy-extra]
     verify   --manifest O\\backup_manifest.json
-    restore  --manifest O\\backup_manifest.json --state-dir D
+    restore  --manifest O\\backup_manifest.json --state-dir D --keep-current K
     generation --db PATH ...            (read-only open; prints {path: user_version})
     warm     --db PATH ...              (sequential read of each file; prints MB/s)
 
@@ -17,10 +17,11 @@ read back through ``immutable=1`` (no -wal/-shm is created next to it), optional
 ``PRAGMA quick_check``-ed, and its size and SHA-256 are written to ``backup_manifest.json``.
 An existing backup file is never overwritten.
 
-``restore`` puts each backup file back byte for byte: the state file's ``-wal``/``-shm`` belong to
-the generation being thrown away and are removed first; the copy goes through a sibling temporary
-file and ``os.replace``. A process that still holds the database open makes the replace fail
-(Windows sharing violation): stop it first; nothing is forced.
+``restore`` puts each backup file back byte for byte. The files it replaces (the main file with
+its ``-wal``/``-shm``, i.e. the post-deploy state) are moved into ``--keep-current`` (same volume,
+a rename) and kept as evidence, never deleted; the copy goes through a sibling temporary file and
+``os.replace``. A process that still holds the database open makes the move fail (Windows sharing
+violation): stop it first; nothing is forced.
 
 Exit: 0 ok · 1 usage/precondition refused · 2 a check failed · 3 an I/O step failed.
 Prints one JSON document on stdout. Reads no env file and no credential.
@@ -186,6 +187,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
 def cmd_restore(args: argparse.Namespace) -> int:
     manifest = load_manifest(Path(args.manifest))
     state = Path(args.state_dir)
+    keep = Path(args.keep_current)
+    if keep.exists() and any(keep.iterdir()):
+        return emit({"refused": f"{keep} exists and is not empty; name a new --keep-current"}, 1)
     results = []
     for entry in manifest["databases"]:
         backup = Path(entry["backup"])
@@ -195,19 +199,24 @@ def cmd_restore(args: argparse.Namespace) -> int:
         name = entry["name"]
         target = state / name
         backup = Path(entry["backup"])
-        if target.is_file() and target.stat().st_size == entry["size"] and sha256_of(target) == entry["sha256"]:
-            for suffix in ("-wal", "-shm"):
-                side = state / f"{name}{suffix}"
-                if side.exists() and side.stat().st_size and suffix == "-wal":
-                    return emit({"failed": f"{side} is not empty beside an unchanged {name}; stop its writer"}, 3)
+        wal = state / f"{name}-wal"
+        if (
+            target.is_file()
+            and target.stat().st_size == entry["size"]
+            and not (wal.exists() and wal.stat().st_size)
+            and sha256_of(target) == entry["sha256"]
+        ):
             results.append({"name": name, "restored": False, "reason": "already identical"})
             continue
         temporary = state / f".{name}.restore-tmp"
         try:
-            for suffix in ("-wal", "-shm"):
-                side = state / f"{name}{suffix}"
-                if side.exists():
-                    side.unlink()
+            # The files being replaced are the post-deploy state: moved aside whole (main file and
+            # its -wal/-shm together, on the same volume, so nothing is copied), never deleted.
+            keep.mkdir(parents=True, exist_ok=True)
+            for suffix in ("", "-wal", "-shm"):
+                current = state / f"{name}{suffix}"
+                if current.exists():
+                    os.replace(current, keep / current.name)
             shutil.copyfile(backup, temporary)
             with temporary.open("rb+") as handle:
                 os.fsync(handle.fileno())
@@ -271,6 +280,11 @@ def main(argv: list[str] | None = None) -> int:
     restore = sub.add_parser("restore")
     restore.add_argument("--manifest", required=True)
     restore.add_argument("--state-dir", required=True)
+    restore.add_argument(
+        "--keep-current",
+        required=True,
+        help="new directory (same volume) the replaced files are moved into, kept as evidence",
+    )
     generation = sub.add_parser("generation")
     generation.add_argument("--db", action="append", required=True)
     warm = sub.add_parser("warm")

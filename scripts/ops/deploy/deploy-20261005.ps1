@@ -500,7 +500,7 @@ function Step-F-Install {
     Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is up (step c)'
     $wdTask = Get-TaskOrNull $TaskWatchdog.Path $TaskWatchdog.Name
     Assert ($wdTask -and $wdTask.State -eq 'Disabled') 'the watchdog is not disabled (step b)'
-    $commitFull = [string]$st.commit
+    $commitFull = if ($st.commit) { [string]$st.commit } else { (Invoke-Native 'git' @('-C', $Repo, 'rev-parse', 'HEAD')).Text.Trim() }
 
     # 1. binaries (+ the desk's own copy; the staged stock-analysis.exe.new is replaced by this build)
     foreach ($e in $Exes) {
@@ -832,9 +832,11 @@ function Invoke-Rollback {
     $stopped = Stop-Stack 300
     Assert $stopped 'the stack did not stop within 5 minutes - stop it by hand (lead decision), then run -Rollback again'
     Assert (@(Get-StackProcesses).Count -eq 0 -or $WhatIfPreference) 'stack processes remain'
-    # 3. databases (their -wal/-shm are the new generation's and are removed)
-    Invoke-Change "restore databases from $BackupDir" {
-        $r = Invoke-Native $VenvPy @($StateDbPy, 'restore', '--manifest', $backupManifest, '--state-dir', $State)
+    # 3. databases: the post-deploy files (with their -wal/-shm) are moved aside as evidence, the
+    #    pre-deploy backup is copied back byte for byte
+    $keep = Join-Path $BackupDir ('post-deploy-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    Invoke-Change "restore databases from $BackupDir (current files kept in $keep)" {
+        $r = Invoke-Native $VenvPy @($StateDbPy, 'restore', '--manifest', $backupManifest, '--state-dir', $State, '--keep-current', $keep)
         Log "restore: $($r.Text)"
         Assert ($r.ExitCode -eq 0) 'database restore failed'
     }
@@ -851,6 +853,15 @@ function Invoke-Rollback {
         }
         [void](Copy-Verified ([string]$item.archived) ([string]$item.source))
     }
+    # The previous release opens the restored 2.2 GB execution.sqlite with two whole-file walks
+    # (cold: host_integrity 91 s + host_verify 96 s on 10-01); 300 s left no margin for the boot order.
+    # Only this supervisor key changes; the shadow config digest stockctl.toml pins is untouched.
+    $cfgText = [System.IO.File]::ReadAllText($CtlCfg)
+    $patched = [regex]::Replace($cfgText, '(?m)^start_timeout_ms = \d+', ('start_timeout_ms = {0}' -f $StartTimeoutMs))
+    if ($patched -ne $cfgText) {
+        Invoke-Change "stockctl.toml (previous release) start_timeout_ms -> $StartTimeoutMs" { Write-Utf8 $CtlCfg $patched }
+    }
+    Step-G-Warm
     # 5. tasks as they were: desk_sections removed, surface_refresh back in its archived state
     if (Get-TaskOrNull $TaskDeskSections.Path $TaskDeskSections.Name) {
         Invoke-Change 'delete desk_sections task' { Unregister-ScheduledTask -TaskPath $TaskDeskSections.Path -TaskName $TaskDeskSections.Name -Confirm:$false }
