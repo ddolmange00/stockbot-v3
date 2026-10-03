@@ -563,7 +563,7 @@ pub fn run(
 /// CURRENT - 1, the lake's retry path, which verifies the committed bytes and
 /// returns the *existing* generation instead of publishing an identical one;
 /// new events -> CURRENT, publish the next generation.
-fn commit_period(
+pub(crate) fn commit_period(
     lake_root: &Path,
     market: MarketId,
     period: &str,
@@ -616,7 +616,7 @@ fn commit_period(
 /// Empty when no `--lake-root` was given (a dry run that is not pointed at a
 /// ledger has nothing to carry forward) or when the market has never been
 /// bootstrapped.
-fn load_committed(
+pub(crate) fn load_committed(
     options: &BootstrapOptions,
 ) -> Result<BTreeMap<String, Vec<ListingEvent>>, MigrateError> {
     let Some(root) = &options.lake_root else {
@@ -805,7 +805,7 @@ fn classify_existing(
 
 /// Refuses a run whose new events would sort into the committed ledger of
 /// their period (see the module docs).
-fn sorts_after_committed(
+pub(crate) fn sorts_after_committed(
     committed: &[ListingEvent],
     new_events: &[ListingEvent],
     from: &Path,
@@ -1070,7 +1070,7 @@ fn period_of(as_of: &str) -> Result<String, MigrateError> {
 
 /// RFC 3339 → UTC nanoseconds. The only instant this tool uses, and it comes
 /// from the document rather than from a clock.
-fn rfc3339_ns(raw: &str) -> Result<i64, MigrateError> {
+pub(crate) fn rfc3339_ns(raw: &str) -> Result<i64, MigrateError> {
     DateTime::parse_from_rfc3339(raw)
         .map_err(|err| MigrateError::invalid("fetched_at_utc", format!("{raw:?}: {err}")))?
         .timestamp_nanos_opt()

@@ -167,8 +167,15 @@ class KrxDailyProvider:
         """`ProviderAdapter` 계약. 세부 집계가 필요하면 :meth:`normalize_report`."""
         return self.normalize_report(raw).rows
 
-    def normalize_report(self, raw: RawBatch) -> NormalizedBars:
-        """원문 → `bars` 14 열 dict + 버려진 행 집계."""
+    def normalize_report(
+        self, raw: RawBatch, *, malformed_as_missing: bool = False
+    ) -> NormalizedBars:
+        """원문 → `bars` 14 열 dict + 버려진 행 집계.
+
+        ``malformed_as_missing`` (과거 이력 채움 전용, 기본 끔): 한 종목 행의 가격·거래량 칸이 손상됐으면(수치 아님 ·
+        가격 일부만 0) 거래일 전체를 거부하는 대신 그 종목만 ``report.missing`` 에 사유와 함께 남긴다 — 행을 지어내지
+        않고 결손(MISSING)으로 드러낸다. 응답 자체의 결함(단축코드 없음 · 다른 거래일 · 같은 종목 두 번)은 그대로 오류다.
+        """
         date_iso = raw.request.date_iso
         wanted = set(raw.request.symbols) if raw.request.symbols is not None else None
         ts_ns = session_open_ns(MARKET, date_iso)
@@ -193,60 +200,78 @@ class KrxDailyProvider:
                 if symbol in seen:
                     raise NormalizeError(f"{where}: {symbol} 이 같은 거래일에 두 번 왔다")
                 seen.add(symbol)
-
-                prices = {
-                    name: decimal_of(as_text(source.get(field)), f"{where} ({symbol}) {field}")
-                    for name, field in _PRICE_FIELDS.items()
-                }
-                volume = integer_of(
-                    as_text(source.get(_VOLUME_FIELD)), f"{where} ({symbol}) {_VOLUME_FIELD}"
-                )
-                zero_prices = [name for name, value in prices.items() if value == 0]
-                if zero_prices:
-                    if len(zero_prices) == len(prices) and volume == 0:
-                        report.no_trade_symbols.append(symbol)
-                        continue
-                    # 정규장 체결이 없는 날 KRX 는 시가·고가·저가를 0 으로 두고 종가 칸에 기준가(직전
-                    # 종가)를 싣는다 — 거래정지면 거래량도 0(2024-08-06 003560), 시간외 거래만 있던 날은
-                    # 그 거래량이 실린다(2025-03-21 145210, 1,015주). 어느 쪽이든 정규장 봉이 아니므로
-                    # 봉으로 쓰지 않고 무거래로 센다(시간외 거래량은 D1 정규장 봉의 몫이 아니다).
-                    if set(zero_prices) == {"open", "high", "low"}:
-                        report.no_trade_symbols.append(symbol)
-                        continue
-                    raise NormalizeError(
-                        f"{where} ({symbol}): 가격 {sorted(zero_prices)} 만 0 이고 "
-                        f"volume={volume} 이다 — 부재와 체결을 함께 주장하는 원문"
-                    )
-
-                turnover_text = as_text(source.get(_TURNOVER_FIELD))
-                if turnover_text:
-                    turnover: int | None = integer_of(
-                        turnover_text, f"{where} ({symbol}) {_TURNOVER_FIELD}"
-                    )
-                    quality = QUALITY_HEALTHY
-                else:
-                    # 거래대금 결손 = 계약 미달이지 0 이 아니다.
-                    turnover = None
-                    quality = QUALITY_DEGRADED
-                    report.degraded_rows += 1
-
-                report.rows.append(
-                    bars_row(
-                        instrument_id=symbol,
-                        market=MARKET,
-                        ts_ns=ts_ns,
-                        prices=prices,
-                        volume=volume,
-                        turnover=turnover,
-                        pit_available_at_ns=payload.fetched_at_ns,
-                        quality=quality,
-                        source_id=PROVIDER_ID,
-                    )
-                )
+                try:
+                    self._symbol_row(report, source, symbol, where, ts_ns, payload.fetched_at_ns)
+                except NormalizeError as exc:
+                    if not malformed_as_missing:
+                        raise
+                    report.missing[symbol] = f"손상된 행 — {exc}"
 
         report.no_trade_symbols.sort()
         report.rows.sort(key=_row_order)
         return report
+
+    @staticmethod
+    def _symbol_row(
+        report: NormalizedBars,
+        source: dict[str, Any],
+        symbol: str,
+        where: str,
+        ts_ns: int,
+        fetched_at_ns: int,
+    ) -> None:
+        """한 종목 행 → 봉 한 행 · 무거래 · 손상(`NormalizeError`). 판정은 report 에 쌓는다."""
+        prices = {
+            name: decimal_of(as_text(source.get(field)), f"{where} ({symbol}) {field}")
+            for name, field in _PRICE_FIELDS.items()
+        }
+        volume = integer_of(
+            as_text(source.get(_VOLUME_FIELD)), f"{where} ({symbol}) {_VOLUME_FIELD}"
+        )
+        zero_prices = [name for name, value in prices.items() if value == 0]
+        if zero_prices:
+            if len(zero_prices) == len(prices) and volume == 0:
+                report.no_trade_symbols.append(symbol)
+                return
+            # 정규장 체결이 없는 날 KRX 는 시가·고가·저가를 0 으로 두고 종가 칸에 기준가(직전
+            # 종가)를 싣는다 — 거래정지면 거래량도 0(2024-08-06 003560), 시간외 거래만 있던 날은
+            # 그 거래량이 실린다(2025-03-21 145210, 1,015주). 어느 쪽이든 정규장 봉이 아니므로
+            # 봉으로 쓰지 않고 무거래로 센다(시간외 거래량은 D1 정규장 봉의 몫이 아니다).
+            if set(zero_prices) == {"open", "high", "low"}:
+                report.no_trade_symbols.append(symbol)
+                return
+            raise NormalizeError(
+                f"{where} ({symbol}): 가격 {sorted(zero_prices)} 만 0 이고 "
+                f"volume={volume} 이다 — 부재와 체결을 함께 주장하는 원문"
+            )
+
+        turnover_text = as_text(source.get(_TURNOVER_FIELD))
+        if turnover_text:
+            turnover: int | None = integer_of(
+                turnover_text, f"{where} ({symbol}) {_TURNOVER_FIELD}"
+            )
+            quality = QUALITY_HEALTHY
+        else:
+            # 거래대금 결손 = 계약 미달이지 0 이 아니다.
+            turnover = None
+            quality = QUALITY_DEGRADED
+
+        # 행 계약(봉 기하·scale)은 커널이 판정한다 — 어기면 NormalizeError 로 올라온다.
+        report.rows.append(
+            bars_row(
+                instrument_id=symbol,
+                market=MARKET,
+                ts_ns=ts_ns,
+                prices=prices,
+                volume=volume,
+                turnover=turnover,
+                pit_available_at_ns=fetched_at_ns,
+                quality=quality,
+                source_id=PROVIDER_ID,
+            )
+        )
+        if quality == QUALITY_DEGRADED:
+            report.degraded_rows += 1
 
 
 def _row_order(row: dict[str, Any]) -> tuple[str, int]:

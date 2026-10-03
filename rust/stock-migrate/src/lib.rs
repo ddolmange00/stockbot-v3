@@ -37,6 +37,7 @@
 
 pub mod bars;
 pub mod error;
+pub mod history;
 pub mod inventory;
 pub mod retention;
 pub mod symbols;

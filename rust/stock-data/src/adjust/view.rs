@@ -50,11 +50,15 @@ use crate::adjust::resolve::{
 };
 use crate::bar::Bar;
 use crate::edge::events::CensorReason;
-use crate::edge::segments::{Segment, is_series_break};
+use crate::edge::segments::{Segment, close_units, is_series_break};
 use crate::error::KernelError;
 
 /// Version of the price policy (bump on any change of the rules above).
-pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-03.2";
+///
+/// `2026-10-04.3`: the remaining-break test reads the dated KRX limit table
+/// (`price_limit`) on the later bar's basis, with a re-based pair allowed one
+/// reference-price tick.
+pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-04.3";
 /// Decimals a view adds to the bars' own scale.
 pub const DEFAULT_EXTRA_SCALE: u8 = 4;
 
@@ -517,24 +521,28 @@ pub fn adjust_series(
     // multiplier on both bars must stay 1.3000, where the half-even rounding of
     // the two view prices at the view scale can put it a few 1e-8 over the
     // limit and invent a break (2026-10-03 KR lake: 15 such cuts).
+    //
+    // The limit test is stated in won on the later bar's own basis (the KRX
+    // reference price is the previous close re-based by the factor), so the
+    // previous stored close is carried over by the exact multiplier ratio and
+    // the pair is flagged `rebased` when a factor sits between the two bars.
     let kr = market == MarketId::Kr;
-    let stored_close = |bar: &SeriesBar| -> f64 {
-        bar.bar.close().raw() as f64 * 10f64.powi(i32::from(top - bar.bar.price_scale()))
-    };
     for i in 1..series.bars.len() {
-        let prev = stored_close(&bars[i - 1]);
-        let ratio = if prev > 0.0 {
-            let stored = stored_close(&bars[i]) / prev;
-            let (now, before) = (series.bars[i].multiplier, series.bars[i - 1].multiplier);
-            if now == before {
-                stored
-            } else {
-                stored * now.checked_div(before)?.to_f64()
-            }
+        let prev = close_units(&bars[i - 1].bar);
+        let (now, before) = (series.bars[i].multiplier, series.bars[i - 1].multiplier);
+        let rebased = now != before;
+        let prev_on_basis = if rebased {
+            prev / now.checked_div(before)?.to_f64()
         } else {
-            f64::NAN
+            prev
         };
-        if is_series_break(kr, ratio) {
+        if is_series_break(
+            kr,
+            bars[i].bar.ts_ns(),
+            prev_on_basis,
+            close_units(&bars[i].bar),
+            rebased,
+        ) {
             cuts.entry(i).or_insert(CutReason::UnexplainedBreak);
         }
     }
@@ -616,14 +624,6 @@ pub struct BreakReport {
 /// Compares the stored series with its view.
 pub fn explain_breaks(bars: &[SeriesBar], view: &AdjustedSeries) -> BreakReport {
     let kr = view.market == MarketId::Kr;
-    let top = bars
-        .iter()
-        .map(|bar| bar.bar.price_scale())
-        .max()
-        .unwrap_or(0);
-    let close = |bar: &SeriesBar| -> f64 {
-        bar.bar.close().raw() as f64 * 10f64.powi(i32::from(top - bar.bar.price_scale()))
-    };
     let mut report = BreakReport::default();
     let cut_at: BTreeMap<usize, &CutReason> = view
         .cuts
@@ -631,13 +631,15 @@ pub fn explain_breaks(bars: &[SeriesBar], view: &AdjustedSeries) -> BreakReport 
         .map(|cut| (cut.index, &cut.reason))
         .collect();
     for i in 1..bars.len() {
-        let prev = close(&bars[i - 1]);
-        let ratio = if prev > 0.0 {
-            close(&bars[i]) / prev
-        } else {
-            f64::NAN
-        };
-        let stored_break = is_series_break(kr, ratio);
+        // The stored series has no factor between its bars: the reference
+        // price is the previous stored close.
+        let stored_break = is_series_break(
+            kr,
+            bars[i].bar.ts_ns(),
+            close_units(&bars[i - 1].bar),
+            close_units(&bars[i].bar),
+            false,
+        );
         let kind = |basis: BarBasis| match basis {
             BarBasis::Raw => 0,
             BarBasis::AdjustedThrough(_) => 1,

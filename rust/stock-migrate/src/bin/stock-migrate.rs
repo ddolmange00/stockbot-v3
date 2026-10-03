@@ -10,6 +10,9 @@
 //!                         [--lake-root <dir> --apply --approval-file <file>]
 //! stock-migrate symbols listing-dates --from <listing_dates.json> --market KR --lake-root <dir>
 //!                         --out <dir> [--provider <id>] [--apply --approval-file <file>]
+//! stock-migrate symbols history --market KR --lake-root <dir> --out <dir>
+//!                         (--listing-history <kr_listing_history.json> | --observed-at <RFC3339>)
+//!                         [--provider <id>] [--apply --approval-file <file>]
 //! stock-migrate retention --observe-root <dir> --out <dir>
 //!                         [--archive-root <dir>] [--dart-ttl-days N] [--tmp-age-days N]
 //!                         [--as-of <RFC3339>] [--apply --approval-file <file>]
@@ -29,7 +32,7 @@ use std::process::ExitCode;
 use chrono::{DateTime, NaiveDate};
 use stock_domain::market::MarketId;
 use stock_migrate::error::MigrateError;
-use stock_migrate::{bars, inventory, retention, symbols};
+use stock_migrate::{bars, history, inventory, retention, symbols};
 
 /// Printed by `--help` and by every usage error.
 const USAGE: &str = "\
@@ -45,16 +48,23 @@ stock-migrate — data/observe JSON retirement tools (S8 E-4b)
   stock-migrate symbols listing-dates --from <listing_dates.json> --market KR
                           --lake-root <dir> --out <dir> [--provider <id>]
                           [--apply --approval-file <file>]
+  stock-migrate symbols history --market KR --lake-root <dir> --out <dir>
+                          (--listing-history <kr_listing_history.json> | --observed-at <RFC3339>)
+                          [--provider <id>] [--apply --approval-file <file>]
   stock-migrate retention --observe-root <dir> --out <dir> [--archive-root <dir>]
                           [--dart-ttl-days N] [--tmp-age-days N] [--as-of <RFC3339>]
                           [--apply --approval-file <file>]
   stock-migrate retention --resume <journal> --approval-file <file>
 
 Dry run is the default. --apply writes; `retention --apply` and
-`symbols bootstrap|listing-dates --apply` also need an owner approval file containing exactly
+`symbols bootstrap|listing-dates|history --apply` also need an owner approval file containing exactly
 `APPROVED-BY-OWNER <YYYY-MM-DD>`. Retention additionally runs a read-only
 preflight over the whole plan first and journals every candidate so an
 interrupted run can be finished with --resume.
+
+`symbols history` reads the KR D1 board appearances (and, with
+--listing-history, the ISIN behind each code); --apply requires
+--listing-history, because ids minted without the ISIN could never be joined.
 
 `bars --symbol-master` resolves the legacy ticker through the committed symbol
 master and writes canonical opaque ids; an unresolved or ambiguous ticker is a
@@ -374,16 +384,19 @@ fn run_symbols(args: &Args) -> Result<ExitCode, MigrateError> {
     match args.subcommand.as_deref() {
         Some("bootstrap") => {}
         Some("listing-dates") => return run_listing_dates(args),
+        Some("history") => return run_history(args),
         Some(other) => {
             return Err(MigrateError::invalid(
                 "subcommand",
-                format!("{other:?} is not a `symbols` subcommand (bootstrap, listing-dates)"),
+                format!(
+                    "{other:?} is not a `symbols` subcommand (bootstrap, listing-dates, history)"
+                ),
             ));
         }
         None => {
             return Err(MigrateError::invalid(
                 "subcommand",
-                "`symbols` needs a subcommand: bootstrap, listing-dates",
+                "`symbols` needs a subcommand: bootstrap, listing-dates, history",
             ));
         }
     }
@@ -492,6 +505,76 @@ fn run_listing_dates(args: &Args) -> Result<ExitCode, MigrateError> {
         tracing::warn!(
             skipped = report.skipped.len(),
             "some listing dates were not applied; see the report"
+        );
+        Ok(ExitCode::from(1))
+    }
+}
+
+/// `symbols history` — every security the KR daily board printed gets an id and
+/// its listed windows (`stock_migrate::history`). Dry run by default.
+fn run_history(args: &Args) -> Result<ExitCode, MigrateError> {
+    args.reject_unknown(&[
+        "market",
+        "out",
+        "provider",
+        "lake-root",
+        "listing-history",
+        "observed-at",
+        "apply",
+        "dry-run",
+        "approval-file",
+    ])?;
+    let observed_at_ns = match args.value("observed-at")? {
+        Some(raw) => Some(
+            DateTime::parse_from_rfc3339(raw)
+                .map_err(|err| MigrateError::invalid("observed-at", format!("{raw:?}: {err}")))?
+                .timestamp_nanos_opt()
+                .ok_or_else(|| {
+                    MigrateError::invalid("observed-at", "leaves the nanosecond range")
+                })?,
+        ),
+        None => None,
+    };
+    let options = history::HistoryOptions {
+        market: MarketId::from_code(args.required("market")?)?,
+        provider_id: args
+            .value("provider")?
+            .unwrap_or(symbols::DEFAULT_PROVIDER_ID)
+            .to_string(),
+        lake_root: args.path("lake-root")?,
+        listing_history: args.value("listing-history")?.map(PathBuf::from),
+        observed_at_ns,
+        apply: apply_requested(args)?,
+    };
+    let out = args.path("out")?;
+    let approval = if options.apply {
+        Some(read_approval_arg(args)?)
+    } else {
+        None
+    };
+    let report = history::run(&options, approval.as_ref())?;
+    let written = history::write_report(&report, &out)?;
+    tracing::info!(
+        dry_run = report.dry_run,
+        codes = report.codes,
+        runs = report.runs,
+        delisted_runs = report.delisted_runs,
+        minted = report.minted,
+        minted_delisted = report.minted_delisted,
+        extensions = report.extensions.len(),
+        code_reuse = report.code_reuse.len(),
+        skipped = report.skipped.len(),
+        events = report.events,
+        generation = report.generation,
+        report = %written.display(),
+        "symbol master board history"
+    );
+    if report.skipped.is_empty() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        tracing::warn!(
+            skipped = report.skipped.len(),
+            "some board runs were not written; see the report"
         );
         Ok(ExitCode::from(1))
     }

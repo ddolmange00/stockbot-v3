@@ -34,6 +34,7 @@ pub mod integrity;
 pub mod intraday;
 pub mod kr_derive;
 pub mod order_book;
+pub mod price_limit;
 pub mod quality;
 pub mod quant;
 pub mod regime;

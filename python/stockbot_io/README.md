@@ -46,6 +46,9 @@ providers/kr/kis_ksd_schedule.py    KIS 예탁원정보 일정 12종(HHKDB669100
 providers/symbols.py         provider 심볼 → symbol master 영구 id 한 건 판정(이벤트 수집기 공통)
 providers/kr/listing_dates.py  KR 상장일(KRX 종목기본정보 · KIS CTPF1002R) → symbol_listing_dates.v1 문서(symbol master 상장일 revision 입력)
 jobs/collect_listing_dates.py  상장일 one-shot CLI(문서만 씀 — ledger 반영은 stock-migrate symbols listing-dates --apply)
+providers/kr/listing_history.py  KRX 종목기본정보 월초 표본 → kr_listing_history.v1(ISIN·상장일·증권구분 — symbol master 과거 종목 신원 증거)
+jobs/collect_kr_listing_history.py  위 문서 one-shot CLI(문서만 씀 — ledger 반영은 stock-migrate symbols history --apply)
+providers/us/tiingo_daily.py  Tiingo EOD 원가 일봉(US 과거 깊이 — scripts/ops/backfill_us_history.py, 파리티 게이트)
 normalize/events.py          events.v1 행 부품 + 병합(재관측 · payload 가 바뀌면 다음 revision · 퇴행 유지)
 jobs/ingest_kr_events.py     이벤트 one-shot CLI(dart_ds005 · kis_ksd · kis_vi → market=KR · kis_us_rights → market=US, lake/canonical/events/market=<M>/source=<원천 계열>/period=<해>)
 events_layout.py             events 원천 계열 배치(DAT-24c) — 행 → 파티션(Rust 바인딩) · 커밋된 파티션 찾기 · 옛 배치 이관 확인(`require_migrated`)
@@ -340,6 +343,26 @@ python -m stockbot_io.jobs.ingest_open_data --source <원천> --canonical-root d
 | 이관 | 옛 파티션의 현재 generation 행을 **그대로**(``event_id``·``revision``·``supersedes``·가용 시각) 새 파티션에 커밋. 옛 파티션은 지우지도 고치지도 않는다(모든 generation·``CURRENT`` — pin·재생 보존). 새 계보 = ``events_layout_migration:v1:<옛 파티션>@gen<g>``. 기록 = ``events/_layout_migration.v1.json``(옛 파티션 → 이관한 generation·행 수·새 파티션) | 세대 보존 · 원천 계보는 옛 manifest 에 있다 |
 | 멱등 | 기록된 generation 그대로면 읽지도 않는다 · 같은 ``event_id`` 같은 내용 = 건너뜀(더할 행 없으면 커밋 없음) · 옛 파티션이 다시 커지면 그 generation 을 다시(늘어난 행만) · 같은 ``event_id`` 다른 내용 = 충돌, 그 옛 파티션 기록 안 함(종료코드 2) | |
 | 멈춤 | 이관 전(옛 파티션에 기록과 다른 generation)이면 events 를 쓰는·읽는 job 이 **원천을 부르기 전에** 종료코드 3 + ``이관 필요`` 사유 | 새 배치에 옛 행이 없는 채로 병합하면 이미 있는 사건이 revision 0 으로 다시 들어간다 |
+
+## 과거 깊이: KR 2010~ 일봉 · 상장폐지 종목 편입 · US 2010~ (DAT-6 · DAT-17 IN-0086)
+
+```bash
+# 1) KR 보드 이력(원가, 날마다 보드 둘 = 호출 둘, 이미 표지가 있는 날은 호출 0)
+.venv/Scripts/python.exe scripts/ops/backfill_krx_board.py --lake-root data/lake/canonical --state-dir data/state   --env-file env/trade.env --from 2010-01-04 --to 2024-07-31 --continue-on-error --malformed-as-missing --probe-holidays
+# 2) 신원 증거(월초 종목기본정보, ≈404 호출)
+.venv/Scripts/python.exe -m stockbot_io.jobs.collect_kr_listing_history --env-file env/trade.env   --out data/state/symbol_master/kr_listing_history.json
+# 3) symbol master: 보드에 나온 모든 증권 → id·창(상장·폐지·재상장) — 기본 dry-run
+rust/target/release/stock-migrate symbols history --market KR --lake-root data/lake/canonical   --listing-history data/state/symbol_master/kr_listing_history.json --out <보고 폴더> [--apply --approval-file <owner 승인 파일>]
+# 4) US 러너 유니버스 + SPY 2010~ (Tiingo 무료, 시간 50 → 쉼 75초)
+.venv/Scripts/python.exe scripts/ops/backfill_us_history.py --lake-root data/lake/canonical --state-dir data/state   --env-file env/trade.env
+```
+
+| 항목 | 규칙 | 이유 |
+|---|---|---|
+| 생존편향 | 그날 KRX 보드 = 그날 상장된 모든 종목(정지 종목은 체결 없음 표지). `symbols history` 는 보드 전체 표지가 있는 세션에서 6세션 넘게 연달아 안 보이면 구간을 끊고, 끝에서 그렇게 사라지면 상장폐지(`DELISTED`, 창 끝 = 마지막 세션 다음 날 00:00 KST) | 오늘 유니버스로만 만든 master 는 과거의 폐지 종목을 `UNKNOWN` 으로 답한다(IN-0086) |
+| 신원 | 같은 코드의 두 구간 = 문서의 ISIN 이 같으면 한 id(`RELISTED`), 다르면 두 id(코드 재사용). 문서가 없으면 구간마다 따로(합치지 않는다). 기존 id·사건은 고치지 않고, 창이 구간보다 늦게 열린 기존 id 는 `MAPPING_CORRECTED` 로 앞당긴다 | 영구 id 는 되돌릴 수 없다 — 잘못 합치기보다 따로 둔다 |
+| 클래스 | 증권구분 `주권` = `STOCK`, 그 밖(리츠·인프라펀드·외국주권·DR …) = 미상(클래스 행 없음) | SYM-2: 클래스 없는 id 는 미상, "아마 주식" 아님 |
+| US | Tiingo 원가를 lake 의 그 종목 **첫 봉 앞만**, 지난달 KIS 원가와 종가 일치율 99 % 이상인 종목만 | 이관분·KIS 이력 사이를 다른 원천으로 메우지 않는다 · 백업 원천 파리티(providers-backup §3) |
 
 ## symbol master 상장일 revision (DAT-24 선행)
 

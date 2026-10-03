@@ -552,15 +552,18 @@ fn halves_years_recent_and_quartiles() {
 
 #[test]
 fn segments_cut_at_price_breaks_and_calendar_gaps() {
-    assert!(!is_series_break(true, 1.30));
-    assert!(is_series_break(true, 1.31));
-    assert!(!is_series_break(true, 0.70));
-    assert!(is_series_break(true, 0.5));
-    assert!(!is_series_break(false, 0.56));
-    assert!(is_series_break(false, 0.55));
-    assert!(!is_series_break(false, 1.79));
-    assert!(is_series_break(false, 1.8));
-    assert!(is_series_break(false, f64::NAN));
+    // A KR session on 2020-03-02 (UTC 00:00 = the 09:00 KST open), ±30 %.
+    let kr_2020 = kst_open(2020, 3, 2);
+    assert!(!is_series_break(true, kr_2020, 10_000.0, 13_000.0, false));
+    assert!(is_series_break(true, kr_2020, 10_000.0, 13_100.0, false));
+    assert!(!is_series_break(true, kr_2020, 10_000.0, 7_000.0, false));
+    assert!(is_series_break(true, kr_2020, 10_000.0, 5_000.0, false));
+    assert!(!is_series_break(false, kr_2020, 100.0, 56.0, false));
+    assert!(is_series_break(false, kr_2020, 100.0, 55.0, false));
+    assert!(!is_series_break(false, kr_2020, 100.0, 179.0, false));
+    assert!(is_series_break(false, kr_2020, 100.0, 180.0, false));
+    assert!(is_series_break(false, kr_2020, f64::NAN, 1.0, false));
+    assert!(is_series_break(true, kr_2020, 0.0, 1.0, false));
 
     let mk = |day: i64, c: i64| Bar::new(day * DAY_NS, px(c), px(c), px(c), px(c), 1).unwrap();
     let bars = vec![
@@ -592,4 +595,57 @@ fn segments_cut_at_price_breaks_and_calendar_gaps() {
         ]
     );
     assert!(series_segments(&[], true, 20).is_empty());
+}
+
+/// UTC ns of 00:00 UTC on a date = the 09:00 KST open of that KR session.
+fn kst_open(y: i32, m: u32, d: u32) -> i64 {
+    chrono::NaiveDate::from_ymd_opt(y, m, d)
+        .unwrap()
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_nanos_opt()
+        .unwrap()
+}
+
+#[test]
+fn kr_break_reads_the_limit_in_force_that_session() {
+    // ±15 % until 2015-06-12, ±30 % from 2015-06-15 (KOSPI and KOSDAQ together).
+    let before = kst_open(2015, 6, 12);
+    let after = kst_open(2015, 6, 15);
+    assert!(!is_series_break(true, before, 10_000.0, 11_500.0, false));
+    assert!(is_series_break(true, before, 10_000.0, 12_000.0, false));
+    assert!(is_series_break(true, before, 10_000.0, 8_000.0, false));
+    assert!(!is_series_break(true, after, 10_000.0, 12_000.0, false));
+    assert!(!is_series_break(true, after, 10_000.0, 8_000.0, false));
+    // A 20 % bonus issue (ratio 1 / 1.2) is invisible to a flat ±30 % test but
+    // no 2012 session produces it.
+    assert!(is_series_break(
+        true,
+        kst_open(2012, 3, 5),
+        12_000.0,
+        10_000.0,
+        false
+    ));
+}
+
+#[test]
+fn kr_break_allows_the_rounding_stored_data_carries_and_nothing_more() {
+    let day = kst_open(2025, 3, 18);
+    // Migrated (back-adjusted, whole-won) history: 1,599 → 2,079 is 0.3 won over
+    // +30 % (lake 2026-10-04, 008970) and 1,403 → 1,825 is 1.1 won over.
+    assert!(!is_series_break(true, day, 1_599.0, 2_079.0, false));
+    assert!(!is_series_break(true, day, 1_403.0, 1_825.0, false));
+    // Two won over at 1,500 is beyond the rounding slack.
+    assert!(is_series_break(true, day, 1_500.0, 1_952.0, false));
+    // A 3 → 2 liquidation print stays a break: the slack is capped at 0.1 % of
+    // the previous close, a fraction of a won here.
+    assert!(is_series_break(true, day, 3.0, 2.0, false));
+    assert!(is_series_break(true, day, 202.0, 140.0, false));
+    // A re-based pair (ex-rights day): the reference price sits on the tick
+    // grid, so one tick of the reference is allowed on top. Prev 10,003 (tick
+    // 10): 10,003 × 1.3 = 13,003.9; 13,010 is inside only when re-based.
+    assert!(is_series_break(true, day, 10_003.0, 13_010.0, false));
+    assert!(!is_series_break(true, day, 10_003.0, 13_010.0, true));
+    assert!(is_series_break(true, day, 10_003.0, 13_030.0, true));
 }

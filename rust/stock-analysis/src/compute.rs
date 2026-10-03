@@ -305,8 +305,16 @@ pub(crate) fn rescale(bars: &[RawBar]) -> Vec<RawBar> {
         .collect()
 }
 
-fn is_break(market: &str, ratio: f64) -> bool {
-    stock_data::edge::segments::is_series_break(market == "KR", ratio)
+/// The MEA-16 break rule on one stored pair (no factor between stored bars).
+fn is_break(market: &str, bar: &RawBar, prev: &RawBar) -> bool {
+    let units = |b: &RawBar| b.close as f64 / 10f64.powi(i32::from(b.scale));
+    stock_data::edge::segments::is_series_break(
+        market == "KR",
+        bar.ts_ns,
+        units(prev),
+        units(bar),
+        false,
+    )
 }
 
 fn cut_series(market: &str, tz: chrono_tz::Tz, raw: &[RawBar]) -> Series {
@@ -320,7 +328,7 @@ fn cut_series(market: &str, tz: chrono_tz::Tz, raw: &[RawBar]) -> Series {
         } else {
             f64::NAN
         };
-        if is_break(market, ratio) {
+        if is_break(market, &bars[i], &bars[i - 1]) {
             start = i;
             break_ratio = Some(ratio).filter(|r| r.is_finite());
             break;
