@@ -36,9 +36,10 @@ MINUTE_NS = 60 * NS
 #: collects the last print a few minutes around it).
 CLOSE_TOLERANCE_NS = 10 * MINUTE_NS
 #: The Rust runtime generation this reader understands (``stock_domain::sqlite::RUNTIME_SCHEMA_VERSION``).
-RUNTIME_SCHEMA_VERSION = 11
-# Generation 11 adds only the IPC retention index; the candidate/position read contract is unchanged.
-SUPPORTED_RUNTIME_SCHEMA_VERSIONS = (10, RUNTIME_SCHEMA_VERSION)
+RUNTIME_SCHEMA_VERSION = 13
+# Generations 11-13 add the IPC retention index, the truth checkpoint table and the restatement
+# receipt index; none touches candidate_record or position_state, so the read contract is unchanged.
+SUPPORTED_RUNTIME_SCHEMA_VERSIONS = (10, 11, 12, RUNTIME_SCHEMA_VERSION)
 
 
 @dataclass(frozen=True)
