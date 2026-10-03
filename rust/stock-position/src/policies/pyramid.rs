@@ -39,10 +39,13 @@
 //!
 //! Exact integers throughout: `MFE ≥ 1R` is a cross-product, the new average is
 //! the rational `cost' / qty'` compared by cross-multiplication, and the
-//! projected stop is the reducer's own `ceil((cost' − 1R) / qty')`, so the stop
-//! this proposal promises is the one the fill will apply.
+//! projected stop is the reducer's own `ceil((cost' − 1R) / qty')` rounded up
+//! onto the market's tick grid, so the stop this proposal promises is the one a
+//! whole fill at the limit applies — and gate 7 judges that grid level.
 
-use stock_domain::numeric::{Money, Price, Qty};
+use stock_data::tick::round_to_market_tick;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Money, Price, Qty, RoundMode};
 
 use crate::error::PositionError;
 use crate::policies::breakeven::same_scale;
@@ -79,6 +82,9 @@ impl PyramidParams {
 /// Everything one pyramid decision reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PyramidInputs {
+    /// Whose tick grid the raised stop lands on (rounded up, as the reducer
+    /// raises it).
+    pub market: MarketId,
     /// The decision price — a completed bar's close — and the add's limit.
     pub mark: Price,
     /// The highest mark seen **before** this decision; the lot's average when
@@ -145,7 +151,8 @@ pub enum PyramidVerdict {
 }
 
 /// The projected stop after `add` shares at `limit`: `max(current,
-/// ceil((cost + add·limit − 1R) / (qty + add)))` and the new cost and quantity.
+/// tick_ceil(ceil((cost + add·limit − 1R) / (qty + add))))` — the reducer's
+/// raise, on the market's grid — and the new cost and quantity.
 fn projection(inputs: &PyramidInputs, add: i64) -> Result<(i128, i128, i128), PositionError> {
     let new_qty = i128::from(inputs.qty_open.raw()) + i128::from(add);
     let new_cost =
@@ -154,8 +161,17 @@ fn projection(inputs: &PyramidInputs, add: i64) -> Result<(i128, i128, i128), Po
     let numerator =
         i64::try_from(numerator).map_err(|_| PositionError::Overflow("pyramid.projected_stop"))?;
     let qty = i64::try_from(new_qty).map_err(|_| PositionError::Overflow("pyramid.new_qty"))?;
-    let required = i128::from(ceil_div(numerator, qty));
-    let stop = required.max(i128::from(inputs.current_stop.raw()));
+    let mut required = ceil_div(numerator, qty);
+    if required > 0 {
+        required = round_to_market_tick(
+            inputs.market,
+            Price::new(required, inputs.mark.scale())?,
+            RoundMode::Up,
+        )
+        .map_err(|err| PositionError::invalid_field("pyramid.tick_ceil", &err.to_string()))?
+        .raw();
+    }
+    let stop = i128::from(required).max(i128::from(inputs.current_stop.raw()));
     Ok((stop, new_cost, new_qty))
 }
 

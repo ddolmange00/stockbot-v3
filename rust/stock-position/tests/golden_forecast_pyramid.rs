@@ -330,6 +330,7 @@ fn the_pyramid_decision_matches_the_python_with_its_one_named_difference() {
         let count = int(&input["pyramid_count"]).expect("count");
         let last_add = int(&input["last_add_qty"]).expect("last add");
         let inputs = PyramidInputs {
+            market: stock_domain::market::MarketId::Kr,
             mark: price(whole(&input["price"])),
             prior_high_water: price(whole(&input["high_water"])),
             entry: price(entry),
@@ -878,4 +879,68 @@ fn an_add_waits_for_the_plan_and_needs_an_entry_order_lot() {
     let opened = marked(&opened, 2, 1_650);
     assert!(opened.pyramid_book().is_none());
     assert!(step(&opened, pyramid(3, "pyramid1", 1_650, 50)).is_err());
+}
+
+/// MUST-FIX (2026-10-04 audit): the stop an add's fill raises lands on the
+/// tick grid **above** the exact `new_avg − 1R/new_qty` — a breach is a grid
+/// price, so a stop between ticks would fire a tick below the 1R level — and
+/// the add's "stop below the new average" gate judges that grid level.
+#[test]
+fn the_1r_raise_lands_on_the_tick_grid_above_the_exact_level() {
+    let gridded = ctx().with_tick_market(stock_domain::market::MarketId::Kr);
+    // 100 at 10,000, stop 9,000 (1R 100,000), marked 11,500; add 50 at 11,500.
+    let (state, seq) = bought(100, 10_000, 9_000);
+    let state = marked(&state, seq, 11_500);
+    let state = reduce_position(
+        &state,
+        &pyramid(seq + 1, "pyramid1", 11_500, 50),
+        &gridded,
+        &HoldPolicy,
+    )
+    .expect("add")
+    .next;
+    let fill = PositionEvent::Fill {
+        ordering: key(seq + 2),
+        fill_id: FillId::new("f-grid").expect("fill"),
+        order_id: order("o-pyramid1"),
+        side: Side::Buy,
+        qty: shares(50),
+        price: price(11_500),
+    };
+    // 1,575,000 for 150: exact ceil(1,475,000 / 150) = 9,834; the 10-won grid
+    // of the 5,000–20,000 band puts it at 9,840.
+    let exact = reduce_position(&state, &fill, &ctx(), &HoldPolicy).expect("fill");
+    assert_eq!(exact.next.stop(), Some(price(9_834)));
+    let on_grid = reduce_position(&state, &fill, &gridded, &HoldPolicy).expect("fill");
+    assert_eq!(on_grid.next.stop(), Some(price(9_840)));
+    assert!(on_grid.next.planned_risk().expect("risk").raw() <= 100_000);
+
+    // The policy promises the same grid level.
+    let verdict = propose_pyramid(
+        &PyramidInputs {
+            market: stock_domain::market::MarketId::Kr,
+            mark: price(11_500),
+            prior_high_water: price(11_400),
+            entry: price(10_000),
+            per_share_risk: price(1_000),
+            current_stop: price(9_000),
+            qty_open: shares(100),
+            cost_basis: money(1_000_000),
+            risk_1r: money(100_000),
+            base_qty: shares(100),
+            last_add_qty: None,
+            adds_taken: 0,
+            lean: Some(ForecastLean::Add),
+        },
+        &PyramidParams::canonical().expect("params"),
+    )
+    .expect("decision");
+    assert_eq!(
+        verdict,
+        PyramidVerdict::Add {
+            qty: shares(50),
+            limit: price(11_500),
+            projected_stop: price(9_840),
+        }
+    );
 }

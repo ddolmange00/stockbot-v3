@@ -334,28 +334,47 @@
 //! (score ≥ 1.2), with fewer than three adds bought or live, sized
 //! `floor(previous leg × 0.5)` — the first leg's base being every share the
 //! entry and the plan's rungs bought — and only when the stop it brings
-//! (`max(stop, ceil((cost' − 1R)/qty'))`) stays below the new average. KR
+//! (`max(stop, tick_ceil(ceil((cost' − 1R)/qty')))`, on the market's tick grid
+//! rounded up, as the reducer raises it) stays below the new average. KR
 //! only: the US book runs the grid with ⑥.5 off (§7-1 US 관리). The add then
 //! passes, in order: the manage window and actionable data; no sell working
 //! on the instrument; the new-risk gates of every add ([`add_gate`]: kill,
 //! pause, clock, drain, A11, stale truth, a market ≥ 15 min old, an unusable
-//! quote); a top of book and the entry spread gate (50 bp); no add of the lot
-//! still live (the idempotent marker — the rung and its order in the lot's
-//! books, committed with the order in one tick); 1 % of ADV when known and the
-//! per-instrument notional cap (20 % of the capital base, what the instrument
-//! already commits counted); the account's free cash with the fee budget. Only
+//! quote); the `REGULAR` session with at least [`ADD_CLOSE_LEAD_NS`] of it
+//! left (no add rests into the KR closing call auction); the instrument's VI
+//! state clear past the 60 s resume hold ([`ViState`] — `VI_UNKNOWN` holds it,
+//! and the runner has no real-time VI source today); a top of book and the
+//! entry spread gate (50 bp); no add of the lot still live (the idempotent
+//! marker — the rung and its order in the lot's books, committed with the
+//! order in one tick); 1 % of ADV when known (`adv_absent` on the tape
+//! otherwise, as for an entry) and the per-instrument notional cap (20 % of
+//! the capital base, what the instrument already commits counted); the
+//! account's free cash with the fee budget, **after every buy any call of the
+//! same decision instant reserved** (`TickCash` — one runner tick's calls
+//! share the cash read once per tick, so two adds of one bar cannot together
+//! pass it and have the host refuse the tick, its exits with it). Only
 //! then is the plan withdrawn — planned main entry and ladder legs written
 //! off, resting ones and a still-working entry asked to cancel; while any is
 //! live the add waits (`PLAN_WITHDRAWING`) — and the add goes out as a `LIMIT`
 //! `BUY` `DAY` at the close, through `PositionEvent::PyramidRequested`: the
 //! reducer validates it again and records the `PYRAMID` rung with its order,
 //! the claim takes the order's shares `HARD_RESERVED`, and every fill of it
-//! raises the stop to `new_avg − 1R/new_qty`. Restart attribution is the
-//! rung's order id, as for every rung.
+//! raises the stop to `new_avg − 1R/new_qty` rounded up onto the tick grid. A
+//! refusal there — the gates mirror every check, so a defect — is held
+//! `ADD_REFUSED` with the refusal as evidence, never a `LOT_CONTRADICTION`
+//! freeze that would hold the lot's protection too. Restart attribution is the
+//! rung's order id, as for every rung. The add's PM link carries
+//! `projected_stop_full_fill` — the stop if the whole order fills at its
+//! limit; each fill's `POSITION_MUTATION` link carries the `stop_after` it
+//! actually left.
 //!
 //! A working add whose price falls to or below the lot's average is asked to
-//! cancel on the next mark (`ADD_OUT_OF_PROFIT`); a full exit withdraws it
-//! as every working buy. Once an add's shares arrive, the lot's management R
+//! cancel on the next mark (`ADD_OUT_OF_PROFIT`); on every clock it is
+//! withdrawn [`ADD_CLOSE_LEAD_NS`] before the regular session ends
+//! (`ADD_WINDOW_CLOSED`) and whenever the instrument's VI state is not clear
+//! (`ADD_VI_HALT`) — a single-price call could fill it at one price below the
+//! average with no print in between; a full exit withdraws it as every working
+//! buy. Once an add's shares arrive, the lot's management R
 //! re-anchors at the stop those fills left (`risk_anchor`, the Python
 //! `_grow_pyramid_position`'s `initial_stop = new_stop`); the reducer's
 //! `initial_stop` — the entry's, which the surfaces and attribution read — is
@@ -466,6 +485,19 @@ pub const MAIN_UNFILLED: &str = "MAIN_ENTRY_ENDED_UNFILLED";
 /// 1.0% 안 resting LIMIT"; `plan::ChaseArchetype::Pullback`). Until then the
 /// leg is a conditional claim and locks no cash (§6).
 pub const LEG_ARMING_BAND_BP: i64 = 100;
+
+/// How long before the regular session ends a ⑥.5 add stops going out and a
+/// working one is withdrawn, in ns: the KR closing call auction starts at
+/// 15:20 and a `DAY` limit resting into it could fill at its single price
+/// (2026-10-04 audit MUST-FIX 2). `[U]` prior — one minute, a cancel's round
+/// trip with room; the shadow venue has no `IOC` (`shadow_adapter.rs`
+/// `payload.tif`: the KR order body carries no time-in-force), so the add is
+/// a `DAY` limit withdrawn in time rather than an immediate-or-cancel.
+pub const ADD_CLOSE_LEAD_NS: i64 = 60 * 1_000_000_000;
+
+/// The hold after a VI ends before a ⑥.5 add may go out, in ns — `STRATEGY.md`
+/// §5-1 X-3 "VI 발동/재개 60초 보류" (legacy `entry_confirm.vi_resume_hold_sec`).
+pub const VI_RESUME_HOLD_NS: i64 = 60 * 1_000_000_000;
 
 /// The why_not marker of a trigger released because the frozen 1R had no
 /// share left for the main entry.
@@ -594,11 +626,24 @@ pub enum HoldReason {
     /// the mid, or 1 % of ADV below one share (`plan.rs` gate 5).
     #[serde(rename = "LIQUIDITY")]
     Liquidity,
+    /// ⑥.5: the instrument is in a VI single-price call, or one ended less
+    /// than [`VI_RESUME_HOLD_NS`] ago (`STRATEGY.md` §5-1 X-3 "VI 발동/재개
+    /// 60초 보류").
+    #[serde(rename = "VI_ACTIVE")]
+    ViActive,
+    /// ⑥.5: no real-time VI state is known for the instrument, so an add could
+    /// rest into a VI single-price call unseen — held, not guessed clear.
+    #[serde(rename = "VI_UNKNOWN")]
+    ViUnknown,
+    /// ⑥.5: the lot's books refused an add the gates passed; the refusal is
+    /// the evidence, the books are unchanged and the lot is not frozen.
+    #[serde(rename = "ADD_REFUSED")]
+    AddRefused,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 19] = [
+    pub const ALL: [HoldReason; 22] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -618,6 +663,9 @@ impl HoldReason {
         HoldReason::PlanWithdrawing,
         HoldReason::NotionalCap,
         HoldReason::Liquidity,
+        HoldReason::ViActive,
+        HoldReason::ViUnknown,
+        HoldReason::AddRefused,
     ];
 
     /// Stable contract string.
@@ -642,6 +690,9 @@ impl HoldReason {
             HoldReason::PlanWithdrawing => "PLAN_WITHDRAWING",
             HoldReason::NotionalCap => "NOTIONAL_CAP",
             HoldReason::Liquidity => "LIQUIDITY",
+            HoldReason::ViActive => "VI_ACTIVE",
+            HoldReason::ViUnknown => "VI_UNKNOWN",
+            HoldReason::AddRefused => "ADD_REFUSED",
         }
     }
 }
@@ -763,6 +814,17 @@ pub enum CancelReason {
     /// `STRATEGY.md` §7-1 "손실 중 추가 구조적 불가" holds while it rests.
     #[serde(rename = "ADD_OUT_OF_PROFIT")]
     AddOutOfProfit,
+    /// ⑥.5: a working add is withdrawn [`ADD_CLOSE_LEAD_NS`] before the
+    /// regular session ends — a `DAY` limit left resting would take part in
+    /// the KR closing call auction (15:20–15:30) and could fill at its single
+    /// price below the lot's average with no print in between.
+    #[serde(rename = "ADD_WINDOW_CLOSED")]
+    AddWindowClosed,
+    /// ⑥.5: a working add is withdrawn while the instrument's VI state is not
+    /// clear — a VI single-price call could fill it at one price below the
+    /// average with no print for `ADD_OUT_OF_PROFIT` to see.
+    #[serde(rename = "ADD_VI_HALT")]
+    AddViHalt,
 }
 
 impl CancelReason {
@@ -775,6 +837,8 @@ impl CancelReason {
             CancelReason::MainWithdrawsLegs => "MAIN_WITHDRAWS_LEGS",
             CancelReason::PyramidWithdrawsPlan => "PYRAMID_WITHDRAWS_PLAN",
             CancelReason::AddOutOfProfit => "ADD_OUT_OF_PROFIT",
+            CancelReason::AddWindowClosed => "ADD_WINDOW_CLOSED",
+            CancelReason::AddViHalt => "ADD_VI_HALT",
         }
     }
 }
@@ -834,7 +898,9 @@ pub struct AccountGates {
     /// a planned add only.
     pub add_blocks: BTreeMap<String, String>,
     /// Free cash at the account's money scale (`CapitalView::cash_available`)
-    /// a planned add reserves against; `None` = unknown, no add.
+    /// a planned add reserves against, as read once for the tick; every buy a
+    /// call of the same decision instant reserved is deducted before the next
+    /// (module doc, "Pyramiding"). `None` = unknown, no add.
     pub cash_available: Option<Money>,
     /// The venue's `BUY` commission rate (`FeeSchedule`'s), the fee budget a
     /// planned add reserves; `None` = unknown, no add.
@@ -873,6 +939,29 @@ pub struct InstrumentGates {
     /// participation clip (`plan.rs` "Sizing"); `None` = unknown: not
     /// clipped, as for an entry.
     pub adv_turnover: Option<Money>,
+    /// The instrument's volatility-interruption state (KRX VI) at the instant.
+    pub vi: ViState,
+}
+
+/// What the runtime knows of an instrument's KRX volatility interruption (VI)
+/// at the instant. A ⑥.5 add goes out only when it is [`ViState::Clear`] past
+/// the resume hold, or [`ViState::NotApplicable`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViState {
+    /// The market has no VI (US).
+    NotApplicable,
+    /// No real-time VI source: nothing is known. The runner's state today —
+    /// the KIS VI status is collected once a day after the close
+    /// (`kis_vi` 16:10 KST), hours too late for a 60-second hold.
+    Unknown,
+    /// A VI single-price call is in force.
+    Active,
+    /// No VI in force; the last one seen ended at `last_active_ns` (`None` =
+    /// none seen).
+    Clear {
+        /// When the last VI seen ended.
+        last_active_ns: Option<i64>,
+    },
 }
 
 impl InstrumentGates {
@@ -883,6 +972,7 @@ impl InstrumentGates {
         quote: QuoteState::Absent,
         book: None,
         adv_turnover: None,
+        vi: ViState::Unknown,
     };
 }
 
@@ -1828,6 +1918,22 @@ struct Book {
 pub struct ManageRuntime {
     packages: BTreeMap<String, PmPackage>,
     book: Book,
+    /// The buys the calls of the current decision instant reserved (module
+    /// doc, "Pyramiding"); not part of a snapshot — a restored runtime starts
+    /// a new tick.
+    tick_cash: Option<TickCash>,
+}
+
+/// Cash each account's buys reserved at one decision instant, notional plus
+/// fee budget — what durable admission deducts before the next buy of the
+/// tick. Without it every call of a tick judged its buys against the whole
+/// free cash, and two instruments' adds of one bar could together pass what
+/// the account holds: the host then refuses the tick's commit whole, its
+/// protective exits with it (2026-10-04 audit MUST-FIX 1).
+#[derive(Clone, Debug, Default)]
+struct TickCash {
+    at_ns: i64,
+    spent: BTreeMap<String, i64>,
 }
 
 impl ManageRuntime {
@@ -1844,6 +1950,7 @@ impl ManageRuntime {
         Ok(ManageRuntime {
             packages: loaded,
             book: Book::default(),
+            tick_cash: None,
         })
     }
 
@@ -1975,7 +2082,9 @@ impl ManageRuntime {
         seq: &mut u64,
         at: Pit4,
     ) -> Result<ManageBatch, ManageError> {
-        self.run(seq, |work| open_lot(work, opening, calendar, at))
+        self.run(seq, Some(at.decision_at_ns()), |work| {
+            open_lot(work, opening, calendar, at)
+        })
     }
 
     /// Applies execution facts in order (module doc, "Calls"). A fact at or
@@ -1989,7 +2098,7 @@ impl ManageRuntime {
         facts: &[ExecutionFact],
         seq: &mut u64,
     ) -> Result<ManageBatch, ManageError> {
-        self.run(seq, |work| {
+        self.run(seq, None, |work| {
             for fact in facts {
                 apply_fact(work, fact)?;
             }
@@ -2037,7 +2146,7 @@ impl ManageRuntime {
             at,
         };
         let what = format!("BAR at {now}");
-        self.run(seq, |work| {
+        self.run(seq, Some(at.decision_at_ns()), |work| {
             for id in &ids {
                 let mut lot = work.take(id)?;
                 let result = contained(work, &mut lot, Cause::Lattice, &what, |work, lot| {
@@ -2069,7 +2178,7 @@ impl ManageRuntime {
         let ids = self.lots_of(mark.fact.market, &mark.fact.instrument);
         self.instant_check(&ids, now)?;
         let what = format!("MARK at {now}");
-        self.run(seq, |work| {
+        self.run(seq, Some(at.decision_at_ns()), |work| {
             for id in &ids {
                 let mut lot = work.take(id)?;
                 let result = contained(work, &mut lot, Cause::Lattice, &what, |work, lot| {
@@ -2111,8 +2220,28 @@ impl ManageRuntime {
             .filter(|lot| lot.market() == market && deadline_passed(lot, now))
             .map(|lot| lot.position_id.clone())
             .collect();
+        // ⑥.5's working adds leave before the closing call auction and while
+        // the instrument's VI state is not clear (module doc, "Pyramiding").
+        let window = add_window_open(calendar, now);
+        let adds: Vec<(String, CancelReason)> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| lot.market() == market && has_working_add(lot))
+            .filter_map(|lot| {
+                if !window {
+                    return Some((lot.position_id.clone(), CancelReason::AddWindowClosed));
+                }
+                let vi = gates
+                    .accounts
+                    .get(lot.account.account_id())
+                    .and_then(|account| account.instruments.get(lot.instrument()))
+                    .map_or(ViState::Unknown, |instrument| instrument.vi);
+                vi_hold(vi, now).map(|_| (lot.position_id.clone(), CancelReason::AddViHalt))
+            })
+            .collect();
         let what = format!("CLOCK at {now}");
-        self.run(seq, |work| {
+        self.run(seq, Some(at.decision_at_ns()), |work| {
             for id in &ids {
                 let mut lot = work.take(id)?;
                 let result = contained(
@@ -2122,6 +2251,12 @@ impl ManageRuntime {
                     &what,
                     |work, lot| clock_step(work, lot, gates, session, now, calendar),
                 );
+                work.put(lot);
+                result?;
+            }
+            for (id, reason) in &adds {
+                let mut lot = work.take(id)?;
+                let result = withdraw_working_adds(work, &mut lot, *reason);
                 work.put(lot);
                 result?;
             }
@@ -2159,7 +2294,7 @@ impl ManageRuntime {
             .collect();
         let now = at.decision_at_ns();
         let what = format!("KILL {} at {now}", want.code());
-        self.run(seq, |work| {
+        self.run(seq, Some(at.decision_at_ns()), |work| {
             for id in &ids {
                 let mut lot = work.take(id)?;
                 let result = kill_step(work, &mut lot, engaged, now, &what);
@@ -2195,7 +2330,7 @@ impl ManageRuntime {
             });
         }
         let what = format!("PROTECT {} at {}", request.command_id, at.decision_at_ns());
-        self.run(seq, |work| {
+        self.run(seq, Some(at.decision_at_ns()), |work| {
             let mut lot = work.take(&request.position_id)?;
             let cause = protect_cause(request, &lot);
             let result = contained(work, &mut lot, cause, &what, |work, lot| {
@@ -2245,7 +2380,7 @@ impl ManageRuntime {
             exit.source,
             at.decision_at_ns()
         );
-        self.run(seq, |work| {
+        self.run(seq, Some(at.decision_at_ns()), |work| {
             let mut lot = work.take(&exit.position_id)?;
             let result = contained(
                 work,
@@ -2322,7 +2457,7 @@ impl ManageRuntime {
             return Ok(None);
         };
         let what = format!("MAIN of {} at {}", draft.candidate_id, at.decision_at_ns());
-        self.run(seq, |work| {
+        self.run(seq, Some(at.decision_at_ns()), |work| {
             let mut lot = work.take(&id)?;
             let result = contained(work, &mut lot, Cause::MainEntry, &what, |work, lot| {
                 same_market(calendar, lot.market())?;
@@ -2367,7 +2502,7 @@ impl ManageRuntime {
             .map(|lot| lot.position_id.clone())
             .collect();
         let what = format!("CLOSED {candidate} at {}", at.decision_at_ns());
-        self.run(seq, |work| {
+        self.run(seq, Some(at.decision_at_ns()), |work| {
             for id in &ids {
                 let mut lot = work.take(id)?;
                 let result = contained(work, &mut lot, Cause::LadderDiscard, &what, |work, lot| {
@@ -2426,9 +2561,16 @@ impl ManageRuntime {
     /// Runs one call on a copy of the book and keeps it only when the call
     /// succeeded. The call's cancel requests are decided at its end, from
     /// every order's final state ([`flush_cancels`]).
+    ///
+    /// `at_ns` is the call's decision instant: every call of one instant — one
+    /// runner tick — shares the account's free cash ([`AccountGates::cash_available`],
+    /// read once per tick), so the buys an earlier call of the instant reserved
+    /// are deducted before a later call's (`TickCash`). A call with no instant
+    /// (`on_execution`) sends no buy.
     fn run(
         &mut self,
         seq: &mut u64,
+        at_ns: Option<i64>,
         call: impl FnOnce(&mut Work<'_>) -> Result<(), ManageError>,
     ) -> Result<ManageBatch, ManageError> {
         if *seq < self.book.issued_seq {
@@ -2442,7 +2584,10 @@ impl ManageRuntime {
             book: self.book.clone(),
             cursor: *seq,
             batch: ManageBatch::default(),
-            cash_spent: BTreeMap::new(),
+            cash_spent: match (at_ns, &self.tick_cash) {
+                (Some(at), Some(tick)) if tick.at_ns == at => tick.spent.clone(),
+                _ => BTreeMap::new(),
+            },
         };
         call(&mut work)?;
         flush_cancels(&mut work);
@@ -2450,8 +2595,15 @@ impl ManageRuntime {
             mut book,
             cursor,
             mut batch,
+            cash_spent,
             ..
         } = work;
+        if let Some(at_ns) = at_ns {
+            self.tick_cash = Some(TickCash {
+                at_ns,
+                spent: cash_spent,
+            });
+        }
         batch.changed = book
             .lots
             .iter()
@@ -2562,19 +2714,16 @@ impl<'p> Work<'p> {
     }
 }
 
-/// The reducer's context for one event. Promotion is not decided here, so its
-/// gate is the one that blocks everything.
-fn protection_context(quality: Quality) -> Result<PolicyContext, ManageError> {
+/// The reducer's context for one event of a lot of `market`. Promotion is not
+/// decided here, so its gate is the one that blocks everything; the 1R raise
+/// after a buy lands on `market`'s tick grid, rounded up.
+fn protection_context(quality: Quality, market: MarketId) -> Result<PolicyContext, ManageError> {
     let deadline = Deadline::new(
         PM_PROTECTION_MS,
         DeadlineClass::PmProtection,
         MissPolicy::FallbackProtection,
     )?;
-    Ok(PolicyContext::new(
-        quality,
-        deadline,
-        PromotionGate::blocked(),
-    )?)
+    Ok(PolicyContext::new(quality, deadline, PromotionGate::blocked())?.with_tick_market(market))
 }
 
 /// One reducer event. The facts that armed the protection deadline are kept
@@ -2585,7 +2734,8 @@ fn reduce(
     quality: Quality,
     policy: &dyn PositionPolicy,
 ) -> Result<Transition<PositionState, PositionIntent>, ManageError> {
-    let transition = reduce_position(&lot.state, event, &protection_context(quality)?, policy)?;
+    let context = protection_context(quality, lot.market())?;
+    let transition = reduce_position(&lot.state, event, &context, policy)?;
     lot.state = transition.next.clone();
     if lot.state.protection_due_ns().is_none() {
         lot.memory.breach_facts.clear();
@@ -2894,8 +3044,9 @@ struct Judge {
     /// The session said `HALTED`.
     halted: bool,
     /// The session is `REGULAR` — the only one an entry is planned in
-    /// (`plan.rs` gate 3), so the only one a pyramid add goes out in.
-    regular: bool,
+    /// (`plan.rs` gate 3) — and stays so for [`ADD_CLOSE_LEAD_NS`]: the only
+    /// window a pyramid add goes out in.
+    add_window_open: bool,
     draining: bool,
     instrument: InstrumentGates,
     market: MarketId,
@@ -2915,7 +3066,8 @@ impl Judge {
             session_ok: manage_window(lot.market(), session),
             matching_ok: matching_window(lot.market(), session, now_ns, calendar),
             halted: session == Some(SessionState::Halted),
-            regular: session == Some(SessionState::Regular),
+            add_window_open: session == Some(SessionState::Regular)
+                && add_window_open(calendar, now_ns),
             draining: gates.draining,
             instrument: account
                 .instruments
@@ -4612,12 +4764,24 @@ fn fill_links(
         fact.causal_seq,
         mutation_id.clone(),
     )?;
+    let mut numbers = vec![observation("qty_after", lot.state.qty())?];
+    // A ⑥.5 add's fill raises the stop to hold the frozen 1R: the stop it
+    // left is on the tape beside the add's `projected_stop_full_fill`.
+    let pyramid_fill = OrderId::new(fact.intent_id.clone()).is_ok_and(|order| {
+        lot.state
+            .ladder()
+            .by_order(&order)
+            .is_some_and(|(_, rung)| rung.kind() == RungKind::Pyramid)
+    });
+    if pyramid_fill && let Some(stop) = lot.state.stop() {
+        numbers.push(observation("stop_after", stop)?);
+    }
     let mutation_item = StepItem::new(
         StepKind::PositionMutation,
         mutation_id,
         fingerprint,
         mutation_key,
-        vec![observation("qty_after", lot.state.qty())?],
+        numbers,
     )
     .map_err(tape_error)?;
     let mutation = TapeLink::new(Some(fill.link_id.clone()), Vec::new(), mutation_item);
@@ -5568,10 +5732,17 @@ fn emit_add(
             order_id,
         },
     };
-    let context = protection_context(Quality::Healthy)?;
+    let pyramid = matches!(event, PositionEvent::PyramidRequested { .. });
+    let context = protection_context(Quality::Healthy, lot.market())?;
     let transition = match reduce_position(&lot.state, &event, &context, &HoldPolicy) {
         Ok(transition) => transition,
         Err(PositionError::NoAddQuantity(_)) => return Ok(Added::NoBudget),
+        // An add the gates passed and the lot's books refuse is held, the
+        // refusal its evidence: the books are unchanged (the reducer is pure),
+        // and freezing the lot on it would hold its protection too.
+        Err(error) if pyramid => {
+            return Ok(Added::Held(HoldReason::AddRefused, Some(error.to_string())));
+        }
         Err(error) => return Err(error.into()),
     };
     let Some((qty, limit, rung)) = transition.intents.iter().find_map(|intent| match intent {
@@ -6245,7 +6416,11 @@ fn pyramid_step(
         hold_with(work, lot, cause, reason, detail);
         return Ok(());
     }
-    let (qty, projected_stop) = match pyramid_size(lot, judge, account, add)? {
+    let SizedAdd {
+        qty,
+        projected_stop,
+        adv_cap_qty,
+    } = match pyramid_size(lot, judge, account, add)? {
         Ok(sized) => sized,
         Err((reason, detail)) => {
             hold_with(work, lot, cause, reason, Some(detail));
@@ -6283,14 +6458,28 @@ fn pyramid_step(
             .count()
             + 1
     ))?;
-    let evidence = vec![
+    let mut evidence = vec![
         observation("forecast_score", fixed_statistic(add.forecast.score)?)?,
         observation(
             "forecast_axes",
             Fixed::new(i64::from(add.forecast.axes), 0)?,
         )?,
-        observation("projected_stop", projected_stop)?,
+        // What the stop becomes if the whole add fills at its limit; a part
+        // fill or a cancel leaves it where its fills put it — the `stop_after`
+        // of each fill's `POSITION_MUTATION` link is the stop it did leave.
+        observation("projected_stop_full_fill", projected_stop)?,
+        // The participation clip as an entry states it (`plan.rs`
+        // `CAPITAL_DECISION`): its share cap, or that ADV is unknown and the
+        // add was not clipped (NOT_READY: the runner has no ADV source).
+        match adv_cap_qty {
+            Some(cap) => observation("adv_cap_qty", Fixed::new(cap, 0)?)?,
+            None => observation("adv_absent", Fixed::new(1, 0)?)?,
+        },
     ];
+    if judge.instrument.book.is_none() {
+        // A replay plans without a book: the spread gate passed unobserved.
+        evidence.push(observation("spread_unobserved", Fixed::new(1, 0)?)?);
+    }
     let intent_id = decision.id(lot);
     match emit_add(
         work,
@@ -6335,12 +6524,20 @@ fn pyramid_gate(
     if let Some(held) = add_gate(lot, account, judge) {
         return Ok(Some(held));
     }
-    if !judge.regular {
-        // The closing auction matches orders, but no entry is planned in it.
+    if !judge.add_window_open {
+        // The closing auction matches orders, but no entry is planned in it,
+        // and an add resting into it could fill at its single price.
         return Ok(Some((
             HoldReason::SessionClosed,
-            Some("an add, like an entry, goes out in the REGULAR session only".to_owned()),
+            Some(
+                "an add, like an entry, goes out in the REGULAR session only, and not in its \
+                 last minute"
+                    .to_owned(),
+            ),
         )));
+    }
+    if let Some(held) = vi_hold(judge.instrument.vi, judge.now_ns) {
+        return Ok(Some(held));
     }
     match judge.instrument.book {
         None if !account.unquoted_adds => {
@@ -6376,7 +6573,17 @@ fn pyramid_gate(
 }
 
 /// A pyramid add's shares and the stop they bring, or the hold that keeps it.
-type Sized = Result<(Qty, Price), (HoldReason, String)>;
+type Sized = Result<SizedAdd, (HoldReason, String)>;
+
+/// A pyramid add sized by the entry caps.
+struct SizedAdd {
+    qty: Qty,
+    /// The stop the add brings **if the whole order fills at its limit**.
+    projected_stop: Price,
+    /// The 1 % ADV clip in shares; `None` = ADV unknown, not clipped
+    /// (`adv_absent` on the tape, as for an entry).
+    adv_cap_qty: Option<i64>,
+}
 
 /// The lattice's add, held to the entry sizing caps (`plan.rs` "Sizing"):
 /// 1 % of ADV when known (absent: not clipped, as an entry), and the
@@ -6391,8 +6598,10 @@ fn pyramid_size(
 ) -> Result<Sized, ManageError> {
     let limit = i128::from(add.limit.raw());
     let mut qty = i128::from(add.qty.raw());
+    let mut adv_cap_qty = None;
     if let Some(adv) = judge.instrument.adv_turnover {
         let cap = i128::from(adv.raw()) * i128::from(ADV_PARTICIPATION_BP) / i128::from(BP);
+        adv_cap_qty = Some(i64::try_from(cap / limit).map_err(|_| DomainError::NumericOverflow)?);
         qty = qty.min(cap / limit);
         if qty < 1 {
             return Ok(Err((
@@ -6426,7 +6635,8 @@ fn pyramid_size(
         )));
     }
     // The stop the add brings at the size it goes out at: the reducer's own
-    // `max(stop, ceil((cost' − 1R) / qty'))`, and it must clear the new average.
+    // `max(stop, tick_ceil(ceil((cost' − 1R) / qty')))`, and it must clear the
+    // new average.
     let qty_open = i128::from(lot.state.qty().raw());
     let new_qty = qty_open + qty;
     let new_cost = i128::from(lot.state.cost_basis().raw()) + qty * limit;
@@ -6434,8 +6644,19 @@ fn pyramid_size(
         .state
         .stop()
         .ok_or_else(|| lot.contract("a SWING lot without a stop"))?;
-    let required = (new_cost - i128::from(lot.state.initial_risk_1r().raw()) + new_qty - 1)
+    let mut required = (new_cost - i128::from(lot.state.initial_risk_1r().raw()) + new_qty - 1)
         .div_euclid(new_qty);
+    if required > 0 {
+        let exact = Price::new(
+            i64::try_from(required).map_err(|_| DomainError::NumericOverflow)?,
+            add.limit.scale(),
+        )?;
+        required = i128::from(
+            stock_data::tick::round_to_market_tick(lot.market(), exact, RoundMode::Up)
+                .map_err(|_| ManageError::Internal("a stop the tick grid refuses"))?
+                .raw(),
+        );
+    }
     let projected = required.max(i128::from(stop.raw()));
     if new_cost <= i128::from(stop.raw()) * new_qty || projected * new_qty >= new_cost {
         return Ok(Err((
@@ -6445,10 +6666,11 @@ fn pyramid_size(
     }
     let qty = i64::try_from(qty).map_err(|_| DomainError::NumericOverflow)?;
     let projected = i64::try_from(projected).map_err(|_| DomainError::NumericOverflow)?;
-    Ok(Ok((
-        Qty::new(qty, 0)?,
-        Price::new(projected, add.limit.scale())?,
-    )))
+    Ok(Ok(SizedAdd {
+        qty: Qty::new(qty, 0)?,
+        projected_stop: Price::new(projected, add.limit.scale())?,
+        adv_cap_qty,
+    }))
 }
 
 /// Whether the account's free cash after the call's earlier buys holds `qty`
@@ -6520,16 +6742,46 @@ fn withdraw_plan(
     Ok(lot.state.pyramid_book().is_some_and(|book| book.plan_live))
 }
 
-/// A working add whose price fell to or below the lot's average is asked to
-/// cancel (`STRATEGY.md` §7-1 "손실 중 추가 구조적 불가" holds while it rests).
-fn withdraw_losing_add(
+/// Whether a ⑥.5 add may go out at `now`: the calendar's session is
+/// `REGULAR` now and still [`ADD_CLOSE_LEAD_NS`] later.
+fn add_window_open(calendar: &dyn MarketCalendar, now: i64) -> bool {
+    let regular = |at: i64| calendar.session_state(at).ok() == Some(SessionState::Regular);
+    regular(now) && now.checked_add(ADD_CLOSE_LEAD_NS).is_some_and(regular)
+}
+
+/// The hold the instrument's VI state puts on a ⑥.5 add, if any.
+fn vi_hold(vi: ViState, now: i64) -> Option<(HoldReason, Option<String>)> {
+    match vi {
+        ViState::NotApplicable
+        | ViState::Clear {
+            last_active_ns: None,
+        } => None,
+        ViState::Clear {
+            last_active_ns: Some(ended),
+        } => (now.saturating_sub(ended) < VI_RESUME_HOLD_NS).then(|| {
+            (
+                HoldReason::ViActive,
+                Some(format!("a VI ended at {ended}: the 60 s resume hold runs")),
+            )
+        }),
+        ViState::Active => Some((HoldReason::ViActive, None)),
+        ViState::Unknown => Some((
+            HoldReason::ViUnknown,
+            Some(
+                "no real-time VI state for the instrument (STRATEGY.md §5-1 X-3): an add could \
+                 rest into a VI single-price call unseen"
+                    .to_owned(),
+            ),
+        )),
+    }
+}
+
+/// The working adds of a lot asked to cancel under `reason`.
+fn withdraw_working_adds(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
-    price: Price,
+    reason: CancelReason,
 ) -> Result<(), ManageError> {
-    if lot.state.phase().is_terminal() || price.raw() > lot.state.avg_price().raw() {
-        return Ok(());
-    }
     let working: Vec<String> = lot
         .state
         .ladder()
@@ -6542,9 +6794,31 @@ fn withdraw_losing_add(
         })
         .collect();
     for intent in &working {
-        want_cancel(work, lot, intent, CancelReason::AddOutOfProfit)?;
+        want_cancel(work, lot, intent, reason)?;
     }
     Ok(())
+}
+
+/// A working add whose price fell to or below the lot's average is asked to
+/// cancel (`STRATEGY.md` §7-1 "손실 중 추가 구조적 불가" holds while it rests).
+fn withdraw_losing_add(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    price: Price,
+) -> Result<(), ManageError> {
+    if lot.state.phase().is_terminal() || price.raw() > lot.state.avg_price().raw() {
+        return Ok(());
+    }
+    withdraw_working_adds(work, lot, CancelReason::AddOutOfProfit)
+}
+
+/// Whether a lot has an add working at the venue.
+fn has_working_add(lot: &ManagedLot) -> bool {
+    lot.state
+        .ladder()
+        .rungs()
+        .iter()
+        .any(|rung| rung.kind() == RungKind::Pyramid && rung.status() == RungStatus::Working)
 }
 
 /// A statistic as a tape number: six decimals, rounded half away from zero.
@@ -6978,7 +7252,7 @@ mod tests {
             session_ok: true,
             matching_ok: true,
             halted: false,
-            regular: true,
+            add_window_open: true,
             draining,
             instrument,
             market: MarketId::Kr,
@@ -6992,6 +7266,9 @@ mod tests {
         quote: QuoteState::Usable,
         book: None,
         adv_turnover: None,
+        vi: ViState::Clear {
+            last_active_ns: None,
+        },
     };
 
     /// Every row of the gate table, protective first: nothing but the session

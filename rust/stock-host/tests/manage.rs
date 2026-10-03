@@ -60,7 +60,7 @@ use stock_host::composition::manage::DisclosureExit;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
     HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
-    ManageRuntime, ManageSnapshot, ManagedLot, Mark, ProtectRequest, QuoteState,
+    ManageRuntime, ManageSnapshot, ManagedLot, Mark, ProtectRequest, QuoteState, ViState,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
@@ -334,6 +334,7 @@ struct BarSpec {
     swing_low: Option<i64>,
     activity: Option<Activity>,
     quality: Quality,
+    instrument: &'static str,
 }
 
 impl BarSpec {
@@ -346,6 +347,7 @@ impl BarSpec {
             swing_low: None,
             activity: None,
             quality: Quality::Healthy,
+            instrument: INSTRUMENT,
         }
     }
 }
@@ -594,6 +596,9 @@ impl Harness {
                 quote: QuoteState::Usable,
                 book: None,
                 adv_turnover: None,
+                vi: ViState::Clear {
+                    last_active_ns: None,
+                },
             },
         );
         let batch = self.manage.open_entry(
@@ -869,7 +874,7 @@ impl Harness {
         let bar = fact(
             "KIS_WS",
             "kr-m15",
-            INSTRUMENT,
+            spec.instrument,
             (end, decision),
             ohlcv(spec.ohlc),
             Quality::Healthy,
@@ -889,7 +894,7 @@ impl Harness {
                 fact(
                     "HOST",
                     "kr-activity",
-                    INSTRUMENT,
+                    spec.instrument,
                     (end, decision),
                     BTreeMap::from([
                         (
@@ -924,7 +929,7 @@ impl Harness {
                 fact(
                     "LEVEL_MAP",
                     "kr-swings",
-                    INSTRUMENT,
+                    spec.instrument,
                     (end, decision),
                     BTreeMap::from([("swing_low".to_owned(), price(low))]),
                     Quality::Healthy,
@@ -934,7 +939,7 @@ impl Harness {
         self.delivery += 1;
         let view = TruthView {
             market: MarketId::Kr,
-            instrument: INSTRUMENT.to_owned(),
+            instrument: spec.instrument.to_owned(),
             delivery_seq: self.delivery,
             decision_at_ns: decision,
             session: self.calendar.session_state(decision).ok(),
@@ -3762,6 +3767,28 @@ fn pyramid_lot() -> (Harness, Lot) {
         .expect("M15 capacity")
         .with_calendar(std::sync::Arc::new(history_calendar()))
         .expect("calendar");
+    rising_history(&mut h, INSTRUMENT);
+    open_gates(&mut h, INSTRUMENT);
+    (h, lot)
+}
+
+/// Every add gate of `instrument` open: a 1-won book, 10,000,000 free, the
+/// 20 % notional cap of a 10,000,000 capital base, the lot's 150,000
+/// committed, no VI.
+fn open_gates(h: &mut Harness, instrument: &str) {
+    let account = h.account();
+    account.cash_available = Some(Money::new(10_000_000, 0).expect("cash"));
+    account.buy_commission = Some(Fixed::new(15, 5).expect("rate"));
+    account.capital_base = Some(Money::new(10_000_000, 0).expect("base"));
+    account.per_instrument_cap_ppm = Some(200_000);
+    account
+        .exposure_by_instrument
+        .insert(instrument.to_owned(), Money::new(150_000, 0).expect("held"));
+    h.instrument(instrument).book = Some(book(1_649, 1_650));
+}
+
+/// A strictly rising daily history of `instrument` before day 0.
+fn rising_history(h: &mut Harness, instrument: &str) {
     let d1 = CapabilityId("OHLCV.D1".to_owned());
     let mut day = day0();
     let mut days = Vec::new();
@@ -3778,23 +3805,13 @@ fn pyramid_lot() -> (Harness, Lot) {
         let bar = fact(
             "KRX",
             "kr-d1",
-            INSTRUMENT,
+            instrument,
             (at, at + MINUTE),
             ohlcv([close - 5, close + 5, close - 10, close]),
             Quality::Healthy,
         );
         h.bars.admit(&d1, &bar, at + MINUTE).expect("daily bar");
     }
-    let account = h.account();
-    account.cash_available = Some(Money::new(10_000_000, 0).expect("cash"));
-    account.buy_commission = Some(Fixed::new(15, 5).expect("rate"));
-    account.capital_base = Some(Money::new(10_000_000, 0).expect("base"));
-    account.per_instrument_cap_ppm = Some(200_000);
-    account
-        .exposure_by_instrument
-        .insert(INSTRUMENT.to_owned(), Money::new(150_000, 0).expect("held"));
-    h.instrument(INSTRUMENT).book = Some(book(1_649, 1_650));
-    (h, lot)
 }
 
 /// The daily history's calendar: every weekday of 2026-07 … 2026-12.
@@ -3859,7 +3876,12 @@ fn a_strong_new_high_after_tp1_adds_half_the_base_and_its_fill_reanchors_r() {
     assert_eq!(rung(&add), Some(Rule::Pyramid));
     assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_650), Purpose::Add));
     let pm = pm_link(&add).expect("the decision is on the tape");
-    for label in ["forecast_score", "forecast_axes", "projected_stop"] {
+    for label in [
+        "forecast_score",
+        "forecast_axes",
+        "projected_stop_full_fill",
+        "adv_absent",
+    ] {
         assert!(
             pm.item.numeric().iter().any(|n| n.label() == label),
             "{label}"
@@ -3882,7 +3904,22 @@ fn a_strong_new_high_after_tp1_adds_half_the_base_and_its_fill_reanchors_r() {
 
     let at = h.at(0, "09:45:05");
     h.submit(&intent, at);
-    h.fill(&intent, "fill-add-1", 50, 1_650, at);
+    let filled = h.fill(&intent, "fill-add-1", 50, 1_650, at);
+    // The stop the fill left is on its POSITION_MUTATION link.
+    let mutation = filled
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::PositionMutation)
+        .expect("the fill's mutation link");
+    assert!(
+        mutation
+            .item
+            .numeric()
+            .iter()
+            .any(|n| n.label() == "stop_after" && n.raw() == 1_500),
+        "{:?}",
+        mutation.item.numeric()
+    );
     // 172,500 for 110 shares: ceil(162,500 / 110) = 1,478 is under the 1,500
     // break-even stop, which stays — and becomes the R the lot is managed in.
     assert_eq!(h.state(&lot).qty(), shares(110));
@@ -4043,4 +4080,146 @@ fn no_add_without_conviction_or_without_a_new_high() {
     // Strong, but the close is under the 1,655 high already seen.
     let below = h.bar_with(strong(0, 3, [1_640, 1_652, 1_630, 1_645]));
     assert!(plans(&below).is_empty() && held(&below).is_empty());
+}
+
+/// TP1 of a lot of `instrument` on bar 1 of day 0 and its fill.
+fn take_tp1_of(h: &mut Harness, instrument: &'static str, tag: &str) {
+    let tp1 = h.bar_with(BarSpec {
+        instrument,
+        ..BarSpec::at(0, 1, TP1_BAR)
+    });
+    let intent = intent_of(&only_plan(&tp1).1);
+    let at = h.at(0, "09:30:05");
+    h.submit(&intent, at);
+    h.fill(&intent, &format!("fill-tp1-{tag}"), 40, 1_600, at);
+}
+
+/// MUST-FIX 1 (2026-10-04 audit): the calls of one decision instant share the
+/// account's free cash. Two lots' adds on the same bar close, cash for one:
+/// the first goes out, the second holds `CASH_SHORT` — and the third lot's
+/// protective exit on the same bar goes out whatever the buys did.
+#[test]
+fn two_adds_on_one_bar_share_the_tick_cash_and_the_exit_still_goes() {
+    let mut h = Harness::new(&CANONICAL);
+    h.bars = BarStore::from_capabilities(&capability::builtin())
+        .with_capacity(Timeframe::M15, 512)
+        .expect("M15 capacity")
+        .with_calendar(std::sync::Arc::new(history_calendar()))
+        .expect("calendar");
+    let a = h.open(&CANONICAL, Open::parity("A"));
+    let b = h.open(
+        &CANONICAL,
+        Open {
+            instrument: OTHER,
+            ..Open::parity("B")
+        },
+    );
+    let c = h.open(
+        &CANONICAL,
+        Open {
+            instrument: THIRD,
+            ..Open::parity("C")
+        },
+    );
+    for lot in [&a, &b, &c] {
+        h.fill_entry(lot);
+    }
+    for instrument in [INSTRUMENT, OTHER] {
+        rising_history(&mut h, instrument);
+        open_gates(&mut h, instrument);
+    }
+    take_tp1_of(&mut h, INSTRUMENT, "a");
+    take_tp1_of(&mut h, OTHER, "b");
+    // Cash for one add of 50 at 1,650 (82,500 and its fee), not for two.
+    h.account().cash_available = Some(Money::new(100_000, 0).expect("cash"));
+
+    let add_a = h.bar_with(BarSpec {
+        activity: Some(STRONG),
+        ..BarSpec::at(0, 2, [1_610, 1_655, 1_605, 1_650])
+    });
+    let (cause, plan) = only_plan(&add_a);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_650), Purpose::Add));
+
+    let add_b = h.bar_with(BarSpec {
+        activity: Some(STRONG),
+        instrument: OTHER,
+        ..BarSpec::at(0, 2, [1_610, 1_655, 1_605, 1_650])
+    });
+    assert!(plans(&add_b).is_empty(), "{:?}", add_b.outputs);
+    assert_eq!(
+        held(&add_b),
+        vec![(
+            b.position_id.clone(),
+            Cause::Rule(Rule::Pyramid),
+            HoldReason::CashShort
+        )]
+    );
+
+    let exit_c = h.bar_with(BarSpec {
+        instrument: THIRD,
+        ..BarSpec::at(0, 2, BREACH_BAR)
+    });
+    let (cause, plan) = only_plan(&exit_c);
+    assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    let _ = c;
+}
+
+/// MUST-FIX 2 (2026-10-04 audit): a working add is withdrawn a minute before
+/// the regular session ends — a `DAY` limit resting into the KR closing call
+/// auction could fill at its single price below the average with no print to
+/// see it — and not a minute earlier.
+#[test]
+fn a_working_add_is_withdrawn_before_the_closing_auction() {
+    let (mut h, _lot) = pyramid_lot();
+    take_tp1(&mut h);
+    let add = h.bar_with(strong(0, 2, [1_610, 1_655, 1_605, 1_650]));
+    let intent = intent_of(&only_plan(&add).1);
+    h.submit(&intent, h.at(0, "09:45:05"));
+    let early = h.clock(h.at(0, "15:18:30"));
+    assert!(cancels(&early).is_empty(), "{:?}", early.outputs);
+    let late = h.clock(h.at(0, "15:19:00"));
+    assert_eq!(
+        cancels(&late),
+        vec![(intent, CancelReason::AddWindowClosed)]
+    );
+}
+
+/// The VI gate of an add (`STRATEGY.md` §5-1 X-3): no real-time VI state holds
+/// it (`VI_UNKNOWN` — the runner's KR state today), a VI in force or ended
+/// less than 60 s ago holds it, a clear state lets it out — and a working add
+/// is withdrawn once the state is not clear.
+#[test]
+fn an_unknown_or_active_vi_holds_the_add_and_withdraws_a_working_one() {
+    let (mut h, lot) = pyramid_lot();
+    take_tp1(&mut h);
+    let cause = Cause::Rule(Rule::Pyramid);
+    h.instrument(INSTRUMENT).vi = ViState::Unknown;
+    let unknown = h.bar_with(strong(0, 2, [1_610, 1_655, 1_605, 1_650]));
+    assert!(plans(&unknown).is_empty());
+    assert_eq!(
+        held(&unknown),
+        vec![(lot.position_id.clone(), cause, HoldReason::ViUnknown)]
+    );
+    // A VI that ended 30 s before the next bar's decision: the resume hold.
+    let next_decision = h.at(0, "10:00:01");
+    h.instrument(INSTRUMENT).vi = ViState::Clear {
+        last_active_ns: Some(next_decision - 30 * NS),
+    };
+    let resuming = h.bar_with(strong(0, 3, [1_660, 1_665, 1_655, 1_660]));
+    assert!(plans(&resuming).is_empty());
+    assert_eq!(
+        held(&resuming),
+        vec![(lot.position_id.clone(), cause, HoldReason::ViActive)]
+    );
+    h.instrument(INSTRUMENT).vi = ViState::Clear {
+        last_active_ns: None,
+    };
+    let clear = h.bar_with(strong(0, 4, [1_665, 1_672, 1_660, 1_670]));
+    let intent = intent_of(&only_plan(&clear).1);
+    h.submit(&intent, h.at(0, "10:15:05"));
+    h.instrument(INSTRUMENT).vi = ViState::Active;
+    let halted = h.clock(h.at(0, "10:16:00"));
+    assert_eq!(cancels(&halted), vec![(intent, CancelReason::AddViHalt)]);
 }

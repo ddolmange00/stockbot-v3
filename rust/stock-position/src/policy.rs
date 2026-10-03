@@ -10,6 +10,7 @@
 //! the reducer, and the rules that differ per package live here. A package
 //! cannot buy its way past a kill or widen a stop by supplying its own policy.
 
+use stock_domain::market::MarketId;
 use stock_domain::quality::Quality;
 use stock_domain::time::{Deadline, DeadlineClass, MissPolicy};
 
@@ -72,6 +73,10 @@ pub struct PolicyContext {
     quality: Quality,
     protection_deadline: Deadline,
     promotion_gate: PromotionGate,
+    /// The market whose tick grid a stop the reducer raises to hold the frozen
+    /// 1R (`new_avg − 1R / new_qty`) is rounded **up** onto. `None` = no grid
+    /// known: the exact level, as before.
+    tick_market: Option<MarketId>,
 }
 
 impl PolicyContext {
@@ -103,7 +108,22 @@ impl PolicyContext {
             quality,
             protection_deadline,
             promotion_gate,
+            tick_market: None,
         })
+    }
+
+    /// The same context with `market`'s tick grid for the 1R raise: a stop
+    /// the reducer raises after a buy is rounded up onto the grid, so a breach
+    /// — always a price on the grid — fires at or above the level that keeps
+    /// the loss inside 1R, never a tick below it.
+    pub const fn with_tick_market(mut self, market: MarketId) -> PolicyContext {
+        self.tick_market = Some(market);
+        self
+    }
+
+    /// The market whose tick grid the 1R raise lands on, when known.
+    pub const fn tick_market(&self) -> Option<MarketId> {
+        self.tick_market
     }
 
     /// Data quality behind this decision.

@@ -305,7 +305,7 @@ use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::manage::{
     AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, HoldReason,
     InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates, ManageOutput,
-    ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, entry_atr,
+    ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState, entry_atr,
 };
 use super::plan::{
     CandidateDirective, InstrumentFacts, PlanAccount, PlanInput, PlanMarket, PlanPolicy,
@@ -5353,18 +5353,32 @@ impl Runner {
                         // The planner's own ADV source (`InstrumentFacts::adv_turnover`):
                         // none yet, so an add is not clipped, as an entry is not.
                         adv_turnover: None,
+                        // KRX VI has no real-time source in this runner (the KIS
+                        // VI status is collected once a day after the close), so
+                        // a KR add holds `VI_UNKNOWN`; the US has no VI.
+                        vi: match market {
+                            MarketId::Kr => ViState::Unknown,
+                            MarketId::Us => ViState::NotApplicable,
+                        },
                     },
                 );
             }
-            let new_risk_block = read.view.blocks_new_risk().then(|| {
-                format!(
-                    "kill {:?}, paused {}, clock blocks {}, draining {}",
-                    read.view.kill,
-                    read.view.paused,
-                    read.view.clock_blocks_new_risk,
-                    read.view.draining
-                )
-            });
+            let new_risk_block = if self.exits_first {
+                // The last commit was refused: this tick carries exits and
+                // cancels only, so a buy that may have been the cause cannot
+                // keep a protective exit from going out again.
+                Some("exits first: the last commit was refused".to_owned())
+            } else {
+                read.view.blocks_new_risk().then(|| {
+                    format!(
+                        "kill {:?}, paused {}, clock blocks {}, draining {}",
+                        read.view.kill,
+                        read.view.paused,
+                        read.view.clock_blocks_new_risk,
+                        read.view.draining
+                    )
+                })
+            };
             let exposure = exposure_by_instrument(&read.view);
             let buy_commission = match &read.policy.fees {
                 FeeSchedule::Kr(model) => model.commission_rate(),

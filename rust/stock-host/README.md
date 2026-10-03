@@ -972,6 +972,17 @@ execd walks the 2.2 GB file twice) → warm → runner, desk, watchdog. The rest
 `runtime.sqlite` still points at the previous bundle, so no rollback receipt is
 involved. Rehearsed: restore 7.6 s, the previous release `SERVING` in 58 s.
 
+**No binary-only rollback past `e3f662d4` once a lot has pyramided.** From
+`e3f662d4` (⑥.5 pyramiding) a lot that took an add carries a `risk_anchor`
+in its `position_state` sidecar and `PYRAMID` rungs whose unfilled ends do
+not count toward the three adds. The sidecar and the plan are read with
+`deny_unknown_fields` and the plan's geometry gate (a safety contract, not
+relaxed for compatibility), so a binary from before that commit refuses to
+restore such a lot — and a runtime that cannot restore one lot does not
+boot. Roll back only with `-Rollback`'s database restore (the pre-deploy
+backup holds no such lot; everything after the deploy is discarded with
+it), or fix forward.
+
 **Rehearsal on copies** (what ran on 2026-10-03, nothing operational touched):
 backup of `C:\stock\state` into a scratch root, the bundle from a clean checkout,
 the operator file with `install_dir`/`state_dir`/`authority_root`/`output_dir`

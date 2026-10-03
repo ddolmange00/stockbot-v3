@@ -53,7 +53,7 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, EntryOpening, ExecutionFact, HoldReason,
     InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark, QuoteState,
-    StarterPlan,
+    StarterPlan, ViState,
 };
 use stock_host::composition::plan::{
     InstrumentFacts, PlanAccount, PlanMarket, PlanPolicy, StarterBatch, StarterDraft, StarterInput,
@@ -623,6 +623,9 @@ impl Lot {
                             quote: QuoteState::Usable,
                             book: None,
                             adv_turnover: None,
+                            vi: ViState::Clear {
+                                last_active_ns: None,
+                            },
                         },
                     )]),
                     new_risk_block: None,
@@ -1593,6 +1596,9 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                         quote: QuoteState::Usable,
                         book: None,
                         adv_turnover: None,
+                        vi: ViState::Clear {
+                            last_active_ns: None,
+                        },
                     },
                 )]),
                 new_risk_block: None,

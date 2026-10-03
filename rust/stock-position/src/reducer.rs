@@ -52,7 +52,9 @@
 
 use stock_data::quant::limit_reaper::ReapTrigger;
 use stock_data::quant::risk_sizer::NoEntryReason;
-use stock_domain::numeric::{Money, Price, Qty};
+use stock_data::tick::round_to_market_tick;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Money, Price, Qty, RoundMode};
 
 use crate::capital::SagaState;
 use crate::error::{Invariant, PositionError};
@@ -230,7 +232,7 @@ fn apply_mechanical(
             qty,
             order_id,
             ..
-        } => on_pyramid_requested(state, rung_id, *limit, *qty, order_id),
+        } => on_pyramid_requested(state, rung_id, *limit, *qty, order_id, ctx.tick_market()),
         PositionEvent::CancelRequested { order_id, .. } => {
             on_cancel_requested(state, order_id, ReapTrigger::PlanInvalidated)
         }
@@ -255,7 +257,15 @@ fn apply_mechanical(
             qty,
             price,
             ..
-        } => on_fill(state, fill_id, order_id, *side, *qty, None, *price),
+        } => on_fill(
+            state,
+            fill_id,
+            order_id,
+            *side,
+            (*qty, None),
+            *price,
+            ctx.tick_market(),
+        ),
         PositionEvent::PartialFill {
             fill_id,
             order_id,
@@ -269,9 +279,9 @@ fn apply_mechanical(
             fill_id,
             order_id,
             *side,
-            *filled_qty,
-            Some(*remaining_qty),
+            (*filled_qty, Some(*remaining_qty)),
             *price,
+            ctx.tick_market(),
         ),
         PositionEvent::CancelAck {
             order_id,
@@ -280,7 +290,9 @@ fn apply_mechanical(
         } => on_cancel_ack(state, order_id, *released_qty),
         PositionEvent::CancelRejected { order_id, .. } => on_cancel_rejected(state, order_id),
         PositionEvent::LostAck { .. } => on_lost_ack(state),
-        PositionEvent::Reconciled { broker_truth, .. } => on_reconciled(state, broker_truth),
+        PositionEvent::Reconciled { broker_truth, .. } => {
+            on_reconciled(state, broker_truth, ctx.tick_market())
+        }
     }
 }
 
@@ -878,6 +890,7 @@ fn on_pyramid_requested(
     limit: Price,
     qty: Qty,
     order_id: &OrderId,
+    grid: Option<MarketId>,
 ) -> Result<Mechanical, PositionError> {
     refuse_if_closed(state)?;
     refuse_if_unknown(state)?;
@@ -962,6 +975,12 @@ fn on_pyramid_requested(
             .ok_or(PositionError::Overflow("pyramid.required_stop"))?,
         new_qty,
     );
+    // The stop the fills will raise to, on the grid they will raise it to.
+    let required = if required > 0 {
+        tick_ceil(grid, Price::new(required, limit.scale())?)?.raw()
+    } else {
+        required
+    };
     let projected = i128::from(required.max(stop.raw()));
     if projected * i128::from(new_qty) >= i128::from(new_cost) {
         return Err(PositionError::invalid_field(
@@ -991,6 +1010,17 @@ fn on_pyramid_requested(
         vec![intent],
         ReasonCode::TrancheAdded,
     ))
+}
+
+/// `price` rounded **up** onto `grid`'s tick grid — the 1R raise's direction:
+/// a breach is a price on the grid, so a stop between two ticks would fire one
+/// tick below the level that keeps the loss inside 1R. No grid: unchanged.
+fn tick_ceil(grid: Option<MarketId>, price: Price) -> Result<Price, PositionError> {
+    match grid {
+        None => Ok(price),
+        Some(market) => round_to_market_tick(market, price, RoundMode::Up)
+            .map_err(|err| PositionError::invalid_field("stop.tick_ceil", &err.to_string())),
+    }
 }
 
 /// Refuses a broker order id this lot already knows: a rung's, a reduce
@@ -1366,9 +1396,9 @@ fn on_fill(
     fill_id: &FillId,
     order_id: &OrderId,
     side: Side,
-    filled_qty: Qty,
-    remaining_qty: Option<Qty>,
+    (filled_qty, remaining_qty): (Qty, Option<Qty>),
     price: Price,
+    grid: Option<MarketId>,
 ) -> Result<Mechanical, PositionError> {
     refuse_if_closed(state)?;
     refuse_if_unknown(state)?;
@@ -1579,6 +1609,7 @@ fn on_fill(
             let mut intents = Vec::new();
             if state.stop().is_some()
                 && let Some(required) = next.required_stop_for(new_qty, new_cost, scale)?
+                && let required = tick_ceil(grid, required)?
                 && next.stop().is_some_and(|s| required.raw() > s.raw())
             {
                 intents.push(PositionIntent::StopMoved {
@@ -1958,7 +1989,11 @@ fn reconcile_buy_order(
 /// attributed to the **order**, which is the identity `STRATEGY.md` §14 names,
 /// and the order's own conservation equation is what a later fill on it is
 /// judged against.
-fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanical, PositionError> {
+fn on_reconciled(
+    state: &PositionState,
+    truth: &BrokerTruth,
+    grid: Option<MarketId>,
+) -> Result<Mechanical, PositionError> {
     let scale = state.avg_price().scale();
     if truth.qty.scale() != 0 || truth.qty.raw() < 0 {
         return Err(PositionError::invalid_field(
@@ -2251,6 +2286,7 @@ fn on_reconciled(state: &PositionState, truth: &BrokerTruth) -> Result<Mechanica
     if state.stop().is_some()
         && truth.qty.raw() > 0
         && let Some(required) = next.required_stop_for(truth.qty, cost_basis, scale)?
+        && let required = tick_ceil(grid, required)?
         && next.stop().is_some_and(|s| required.raw() > s.raw())
     {
         next = next.with_stop(required);

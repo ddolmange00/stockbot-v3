@@ -954,6 +954,7 @@ impl StrategyPolicy {
         }
         let verdict = pyramid::propose_pyramid(
             &PyramidInputs {
+                market: self.facts.get().market,
                 mark: inp.mark,
                 prior_high_water: facts.prior_high_water.unwrap_or(inp.entry),
                 entry: inp.entry,
