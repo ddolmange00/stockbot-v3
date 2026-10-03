@@ -96,9 +96,21 @@ fn strategies() -> Vec<PathBuf> {
     sources
 }
 
+/// One member per strategy: its first version in path order. Every version
+/// is registered, but an active set holds one version of a strategy, and
+/// which later version replaces it is a deployment decision, not this
+/// replay's (`S04_SWING_BREAKOUT@1.1.0` beside 1.0.0).
 fn members(sources: &[PathBuf]) -> Vec<Member> {
+    let mut seen = std::collections::BTreeSet::new();
     sources
         .iter()
+        .filter(|source| {
+            let strategy = source
+                .parent()
+                .and_then(Path::parent)
+                .map(|strategy| strategy.to_path_buf());
+            seen.insert(strategy)
+        })
         .map(|source| {
             let version = source.parent().expect("version dir");
             let strategy = version.parent().expect("strategy dir");

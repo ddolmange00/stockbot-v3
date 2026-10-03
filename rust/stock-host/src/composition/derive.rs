@@ -633,6 +633,22 @@ impl Derivation {
         self.grade.refresh(now_ns)
     }
 
+    /// The latest daily key levels of `instrument` and the `ATR(14)` they were
+    /// built with — what `STRUCTURE.ZONES` was derived from, read-only. A
+    /// starter's ladder places its legs on the support levels below its price
+    /// (`plan.rs` "starters"). `None` before the instrument's first daily
+    /// derivation with an ATR.
+    pub fn key_levels(&self, instrument: &str) -> Option<(&AtrValue, &KeyLevels)> {
+        let (atr, levels) = self
+            .instruments
+            .get(instrument)?
+            .daily
+            .as_ref()?
+            .levels
+            .as_ref()?;
+        Some((atr, levels))
+    }
+
     /// The `acc_inputs.v1` snapshots held.
     pub fn acc_inputs(&self) -> &AccInputBook {
         self.grade.book()

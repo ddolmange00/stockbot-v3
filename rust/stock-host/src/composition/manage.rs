@@ -55,6 +55,39 @@
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
 //! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
 //! | [`ManageRuntime::on_disclosure`] | a §7-1 ⑤ adverse DART filing usable since the lot's entry (`disclosure.rs`) | `ExitRequested{PROTECTIVE}` — protective, `AUTO`, cause `ADVERSE_DISCLOSURE` |
+//! | [`ManageRuntime::on_main_trigger`] | the scan's trigger of a candidate with an open starter lot ("Starter lots") | `AddRequested` of the lot's `MAIN` rung, `RungDiscarded` of its planned legs |
+//! | [`ManageRuntime::on_candidate_closed`] | a starter lot's candidate closed by the scan | `RungDiscarded` of every planned rung; `ExitRequested{THESIS_INVALIDATED}` when invalidated |
+//!
+//! # Starter lots (`STRATEGY.md` §5-2, `SWING_STARTER_LADDER_V1`)
+//!
+//! A lot opened from a starter ([`EntryOpening::starter`]) carries the whole
+//! plan's frozen 1R — not the starter's third — and its rungs, every one
+//! `PLANNED`: the `MAIN` entry at the trigger's chase limit and the `LADDER`
+//! legs below on support. A planned rung is a conditional claim
+//! (`PositionState::conditional_claim`): it locks no cash until its order is
+//! sent, and then the lot's claim takes exactly that order's shares
+//! `HARD_RESERVED` (`STRATEGY.md` §6).
+//!
+//! * **Legs** — on each mark ([`ManageRuntime::on_mark`], after ③): a leg the
+//!   price traded through before it rested is discarded, no fill invented; a
+//!   leg the price came within [`LEG_ARMING_BAND_BP`] above rests at its
+//!   planned price, `LIMIT` `DAY`, sized by the reducer against what the 1R
+//!   has left and held to the account's free cash ([`AccountGates::cash_available`]);
+//!   a leg that expires unfilled is reaped by its cancel. Only once the
+//!   starter has filled; never at or below the stop.
+//! * **Main entry** — the candidate's trigger: sized against the 1R left
+//!   after everything committed (every live leg at its worst case), under the
+//!   trigger's own decision prefix; the legs below are withdrawn. Its fill
+//!   moves the candidate to `ACTIVE`, its unfilled end back to `WATCH`
+//!   ([`MAIN_UNFILLED`]); the starter's fill moves no candidate.
+//! * **New risk** — every add stops at [`AccountGates::new_risk_block`] (kill,
+//!   pause, clock, drain), the lot's kill latch, an A11 block
+//!   ([`AccountGates::add_blocks`]), stale truth or market, an unusable quote:
+//!   held as `NEW_RISK_BLOCKED` and friends. Protection is never judged by
+//!   these.
+//! * **Scenario's end** — every planned rung is discarded; an invalidated
+//!   scenario also exits the lot under the discretionary gates, retried on
+//!   each later price while a gate holds it.
 //!
 //! Every call takes the runtime's single `engine_delivery_seq` cursor
 //! (`WAVE2_CONTRACT` §1): each reducer event and each tape link takes the next
@@ -276,8 +309,11 @@
 //! `ACCUMULATE` management and entries (`STRATEGY.md` §7-2); the exit-forecast
 //! lean (③.42, the ⑥ defer) has no producer and arrives only when a caller
 //! injects one; ⑥.5 pyramiding and ⑥.6 re-scenario (not policy rungs);
-//! promotion; a correction of a trigger bar already evaluated; reconciling a
-//! lot with ladder rungs.
+//! promotion; a correction of a trigger bar already evaluated; reconciling an
+//! order of a starter lot that bought new shares while another of its buy
+//! orders had bought — the broker's average is that order's, not the lot's,
+//! so such an answer is escalated `RECONCILE_UNREPRESENTABLE` rather than
+//! priced.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -298,16 +334,17 @@ use stock_domain::numeric::{Fixed, Money, Price, Qty, RoundMode};
 use stock_domain::quality::Quality;
 use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey, Pit4};
 use stock_execution::{
-    AccountKey, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent,
-    TimeInForce,
+    AccountKey, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent, StrategyId,
+    StrategyIntent, TimeInForce,
 };
 use stock_position::policies::Fired;
 use stock_position::{
-    BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState, LadderStage,
-    ManageFacts, ManageFactsInput, OrderId, PlannedLadder, PolicyContext, PositionError, PositionEvent,
-    PositionIntent, PositionPhase, PositionPolicy, PositionState, PromotionGate, Proposal, Purpose,
-    Ratio, ReasonCode, ReconciledOrder, Reservation, ReservationClass, Rule, RungStatus, Side,
-    Sleeve, StrategyParams, StrategyPolicy, Tp1Anchor, Transition, reduce_position,
+    BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState, LadderRung,
+    LadderStage, ManageFacts, ManageFactsInput, OrderId, PlannedLadder, PolicyContext,
+    PositionError, PositionEvent, PositionIntent, PositionPhase, PositionPolicy, PositionState,
+    PromotionGate, Proposal, Purpose, Ratio, ReasonCode, ReconciledOrder, Reservation,
+    ReservationClass, Rule, RungId, RungKind, RungStatus, Side, Sleeve, StrategyParams,
+    StrategyPolicy, Tp1Anchor, Transition, reduce_position,
 };
 use stock_provider::orchestrator::health::worse_of;
 use stock_runtime::config::digest;
@@ -322,6 +359,7 @@ use stock_strategy::policy_params::{
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 
+use super::plan::entry_intent_id;
 use super::scan::{EntryIntentDraft, fact_event_id};
 use super::{BarStore, TruthView, bar_timeframe};
 use crate::execution::ExecutionPlan;
@@ -351,6 +389,21 @@ pub const REISSUE_BACKOFF_CAP_MS: u32 = 60_000;
 /// The candidate's why_not marker when its entry order ended with nothing
 /// filled (`ScanRuntime::release_order`).
 pub const ENTRY_UNFILLED: &str = "ENTRY_ORDER_ENDED_UNFILLED";
+
+/// The candidate's why_not marker when a starter lot's main entry ended with
+/// nothing filled (`ScanRuntime::release_order`).
+pub const MAIN_UNFILLED: &str = "MAIN_ENTRY_ENDED_UNFILLED";
+
+/// How close above a planned ladder leg the price must come before the leg
+/// rests at the venue, in basis points of the leg's price: the pullback
+/// geometry's own band (`STRATEGY.md` §5-1 "눌림 기하 = 지지존 상단 앵커, band
+/// 1.0% 안 resting LIMIT"; `plan::ChaseArchetype::Pullback`). Until then the
+/// leg is a conditional claim and locks no cash (§6).
+pub const LEG_ARMING_BAND_BP: i64 = 100;
+
+/// The why_not marker of a trigger released because the frozen 1R had no
+/// share left for the main entry.
+pub const MAIN_NO_BUDGET: &str = "MAIN_NO_BUDGET";
 
 /// The `STRATEGY.md` §7-1 branch order this module and the `stock-position`
 /// lattice implement, highest priority first: ① a closed or exiting lot is
@@ -445,11 +498,21 @@ pub enum HoldReason {
     /// "Contradictions"). Recorded once per episode.
     #[serde(rename = "LOT_CONTRADICTION")]
     LotContradiction,
+    /// A planned add (`STRATEGY.md` §5-2 main entry or ladder leg) is new risk
+    /// and the account or the instrument refuses new risk now: the kill
+    /// switch, a pause, clock health, a drain, the A11 disclosure gate. A
+    /// protective exit is never held by it.
+    #[serde(rename = "NEW_RISK_BLOCKED")]
+    NewRiskBlocked,
+    /// A planned add would reserve more cash than the account has free after
+    /// the tick's earlier buys (durable admission refuses it).
+    #[serde(rename = "CASH_SHORT")]
+    CashShort,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 13] = [
+    pub const ALL: [HoldReason; 15] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -463,6 +526,8 @@ impl HoldReason {
         HoldReason::ReissueBackoff,
         HoldReason::ReconcileUnrepresentable,
         HoldReason::LotContradiction,
+        HoldReason::NewRiskBlocked,
+        HoldReason::CashShort,
     ];
 
     /// Stable contract string.
@@ -481,6 +546,8 @@ impl HoldReason {
             HoldReason::ReissueBackoff => "REISSUE_BACKOFF",
             HoldReason::ReconcileUnrepresentable => "RECONCILE_UNREPRESENTABLE",
             HoldReason::LotContradiction => "LOT_CONTRADICTION",
+            HoldReason::NewRiskBlocked => "NEW_RISK_BLOCKED",
+            HoldReason::CashShort => "CASH_SHORT",
         }
     }
 }
@@ -511,6 +578,18 @@ pub enum Cause {
     /// The kill switch the lot's books could not take: an escalation, never a
     /// sell.
     Kill,
+    /// A starter lot's planned ladder leg rests at its price (`STRATEGY.md`
+    /// §5-2 leg 2/3, resting `LIMIT`).
+    LadderLeg,
+    /// Planned rungs written off before any order (`STRATEGY.md` §5-2: the
+    /// price traded through the level, the plan resolved, the scenario ended).
+    LadderDiscard,
+    /// A starter lot's main entry at the scenario trigger (`STRATEGY.md` §5-2
+    /// leg 1).
+    MainEntry,
+    /// The scenario of a starter lot was invalidated: the starter leaves
+    /// (`STRATEGY.md` §5-2 "스타터 후 시나리오가 무효화되면 스타터도 … 청산").
+    ThesisInvalidated,
 }
 
 impl Cause {
@@ -526,6 +605,10 @@ impl Cause {
             Cause::Reconcile => "RECONCILE",
             Cause::Execution => "EXECUTION",
             Cause::Kill => "KILL",
+            Cause::LadderLeg => "LADDER_LEG",
+            Cause::LadderDiscard => "LADDER_DISCARD",
+            Cause::MainEntry => "MAIN_ENTRY",
+            Cause::ThesisInvalidated => "THESIS_INVALIDATED",
         }
     }
 
@@ -540,6 +623,10 @@ impl Cause {
             "RECONCILE" => Cause::Reconcile,
             "EXECUTION" => Cause::Execution,
             "KILL" => Cause::Kill,
+            "LADDER_LEG" => Cause::LadderLeg,
+            "LADDER_DISCARD" => Cause::LadderDiscard,
+            "MAIN_ENTRY" => Cause::MainEntry,
+            "THESIS_INVALIDATED" => Cause::ThesisInvalidated,
             other => Cause::Rule(Rule::from_code(other)?),
         })
     }
@@ -570,6 +657,10 @@ pub enum CancelReason {
     /// A protective exit waits for a resting take-profit to be cancelled.
     #[serde(rename = "PROTECT_CANCEL_FIRST")]
     ProtectCancelFirst,
+    /// The main entry was taken: the plan resolved into its breakout branch,
+    /// so the resting ladder legs below are withdrawn.
+    #[serde(rename = "MAIN_WITHDRAWS_LEGS")]
+    MainWithdrawsLegs,
 }
 
 impl CancelReason {
@@ -579,6 +670,7 @@ impl CancelReason {
             CancelReason::KillRestingBuy => "KILL_RESTING_BUY",
             CancelReason::ExitWithdrawsBuy => "EXIT_WITHDRAWS_BUY",
             CancelReason::ProtectCancelFirst => "PROTECT_CANCEL_FIRST",
+            CancelReason::MainWithdrawsLegs => "MAIN_WITHDRAWS_LEGS",
         }
     }
 }
@@ -628,6 +720,21 @@ pub struct AccountGates {
     /// Per instrument id; an instrument not listed is judged as
     /// [`InstrumentGates::UNKNOWN`].
     pub instruments: BTreeMap<String, InstrumentGates>,
+    /// Why the account refuses new risk now — kill engaged or unreadable,
+    /// paused, clock health, draining (the capital view's
+    /// `blocks_new_risk`); `None` = it admits new risk. Only a planned add
+    /// reads it: exits never do.
+    pub new_risk_block: Option<String>,
+    /// Instruments whose new risk is refused now, and why — the A11
+    /// disclosure gate (`disclosure::entry_gate`) blocked or unknown. Read by
+    /// a planned add only.
+    pub add_blocks: BTreeMap<String, String>,
+    /// Free cash at the account's money scale (`CapitalView::cash_available`)
+    /// a planned add reserves against; `None` = unknown, no add.
+    pub cash_available: Option<Money>,
+    /// The venue's `BUY` commission rate (`FeeSchedule`'s), the fee budget a
+    /// planned add reserves; `None` = unknown, no add.
+    pub buy_commission: Option<Fixed>,
 }
 
 /// One instrument's side of the gates.
@@ -664,6 +771,34 @@ pub struct EntryOpening<'a> {
     /// The entry-frozen structural level the reverse-signal rung (③.42) reads.
     /// `None` = that rung cannot see a break.
     pub entry_structure_lo: Option<Price>,
+    /// A starter's plan (`STRATEGY.md` §5-2, `SWING_STARTER_LADDER_V1`): the
+    /// lot's frozen 1R and its planned main entry and ladder legs. `None` =
+    /// a single-leg entry whose 1R is `qty × (limit − stop)`.
+    pub starter: Option<&'a StarterPlan>,
+}
+
+/// A starter lot's plan (`STRATEGY.md` §5-2): the frozen 1R of the whole plan
+/// — not the starter's third of it — and the rungs, every one `PLANNED`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StarterPlan {
+    /// The plan's 1R, at the limit's scale.
+    pub budget_1r: Money,
+    /// The rungs, in plan order: the main entry first, then the ladder legs
+    /// strictly descending.
+    pub rungs: Vec<PlannedRung>,
+}
+
+/// One planned rung of a [`StarterPlan`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedRung {
+    /// Lot-local id: `main`, `leg2`, `leg3`.
+    pub id: String,
+    /// `MAIN` or `LADDER`.
+    pub kind: RungKind,
+    /// The planned price: the main's chase-capped limit, a leg's resting limit.
+    pub price: Price,
+    /// The planned shares — the ceiling the order may not pass.
+    pub qty: Qty,
 }
 
 /// One execution event the runtime applied, with the order record after it
@@ -813,6 +948,24 @@ pub enum CandidateMove {
         /// The candidate.
         candidate: CandidateId,
         /// The why_not marker ([`ENTRY_UNFILLED`]).
+        reason: &'static str,
+    },
+    /// A starter lot's main entry was sent for the candidate's trigger:
+    /// `TRIGGERED → ORDER_PENDING` under `intent_id`
+    /// (`ScanRuntime::mark_ordered`).
+    Ordered {
+        /// The candidate.
+        candidate: CandidateId,
+        /// The main entry's intent.
+        intent_id: String,
+    },
+    /// A starter lot held its main entry back: `TRIGGERED → WATCH`
+    /// (`ScanRuntime::release_trigger`) under `reason`, so a later view
+    /// triggers again.
+    TriggerReleased {
+        /// The candidate.
+        candidate: CandidateId,
+        /// The why_not marker: the hold's code.
         reason: &'static str,
     },
 }
@@ -1302,9 +1455,43 @@ pub struct ManageMemory {
     /// with lifts it.
     contradicted: bool,
     closed: bool,
+    /// A starter lot's ladder bookkeeping (`STRATEGY.md` §5-2); absent for a
+    /// single-leg lot. Absent from the document when absent, so every
+    /// single-leg sidecar reads and writes exactly as before the ladder: a
+    /// document from before it is a single-leg lot, which is what it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ladder: Option<LadderMemory>,
+}
+
+/// What a starter lot remembers about its plan beside the reducer's rungs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LadderMemory {
+    /// The main entry's intent, once it was sent: its first fill moves the
+    /// candidate to `ACTIVE`, its unfilled end back to `WATCH`.
+    main_intent: Option<String>,
+    /// The main entry's first fill was reported to the scan.
+    main_filled: bool,
+    /// The main entry's end was reported to the scan (`ACTIVE` or released).
+    main_settled: bool,
+    /// The scenario ended invalidated and the lot's exit has not been sent:
+    /// every later price tries it again.
+    exit_wanted: bool,
 }
 
 impl ManageMemory {
+    /// Whether the lot is a starter lot (`STRATEGY.md` §5-2): its entry is the
+    /// starter, its plan the main entry and the ladder legs.
+    pub const fn is_starter(&self) -> bool {
+        self.ladder.is_some()
+    }
+
+    /// Whether `intent_id` is one of the lot's buy orders — the entry or a
+    /// rung's.
+    pub fn owns_buy(&self, intent_id: &str) -> bool {
+        self.buys.contains_key(intent_id)
+    }
+
     /// Where the lot sits on the take-profit ladder.
     pub const fn stage(&self) -> LadderStage {
         self.stage
@@ -1728,6 +1915,11 @@ impl ManageRuntime {
                 let mut lot = work.take(id)?;
                 let result = contained(work, &mut lot, Cause::Lattice, &what, |work, lot| {
                     mark_step(work, lot, mark, calendar, gates, at)
+                })
+                .and_then(|()| {
+                    contained(work, &mut lot, Cause::LadderLeg, &what, |work, lot| {
+                        ladder_mark_step(work, lot, mark, calendar, gates, at)
+                    })
                 });
                 work.put(lot);
                 result?;
@@ -1911,6 +2103,134 @@ impl ManageRuntime {
         })
     }
 
+    /// The open starter lot of `candidate` whose main entry is still planned
+    /// (`STRATEGY.md` §5-2): the lot a trigger of the candidate is the main
+    /// entry of.
+    pub fn starter_lot_for(&self, candidate: &CandidateId) -> Option<&ManagedLot> {
+        self.book.lots.values().find(|lot| {
+            lot.memory.ladder.is_some()
+                && &lot.memory.candidate_id == candidate
+                && !lot.state.phase().is_terminal()
+                && lot.state.ladder().rungs().iter().any(|rung| {
+                    rung.kind() == RungKind::Main && rung.status() == RungStatus::Planned
+                })
+        })
+    }
+
+    /// Candidates that have had their starter (`STRATEGY.md` §5-2: one starter
+    /// per scenario): a starter lot still open, or one whose starter bought.
+    /// A starter that ended unfilled and closed its lot does not count.
+    pub fn started_candidates(&self) -> BTreeSet<String> {
+        self.book
+            .lots
+            .values()
+            .filter(|lot| {
+                lot.memory.ladder.is_some()
+                    && (!lot.state.phase().is_terminal() || lot.memory.entry.filled)
+            })
+            .map(|lot| lot.memory.candidate_id.as_str().to_owned())
+            .collect()
+    }
+
+    /// The scan triggered `draft`'s candidate and the candidate has an open
+    /// starter lot whose main entry is planned: the trigger is that lot's main
+    /// entry (`STRATEGY.md` §5-2 leg 1), not a new lot. `None` = no such lot —
+    /// the trigger is the planner's.
+    ///
+    /// The batch carries [`CandidateMove::Ordered`] when the main entry went
+    /// out (with its plan, its `ORDER_INTENT` link under the trigger's
+    /// `ENTRY_PM_INTENT`, the withdrawn legs' cancels and discards), else
+    /// [`CandidateMove::TriggerReleased`] under the gate that held it. A lot
+    /// whose books refuse the decision is frozen alone and the batch carries
+    /// neither: the runner releases the trigger.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_main_trigger(
+        &mut self,
+        draft: &EntryIntentDraft,
+        session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<Option<ManageBatch>, ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        let Some(id) = self
+            .starter_lot_for(&draft.candidate_id)
+            .map(|lot| lot.position_id.clone())
+        else {
+            return Ok(None);
+        };
+        let what = format!("MAIN of {} at {}", draft.candidate_id, at.decision_at_ns());
+        self.run(seq, |work| {
+            let mut lot = work.take(&id)?;
+            let result = contained(work, &mut lot, Cause::MainEntry, &what, |work, lot| {
+                same_market(calendar, lot.market())?;
+                main_step(work, lot, draft, session, gates, at, calendar)
+            });
+            work.put(lot);
+            result
+        })
+        .map(Some)
+    }
+
+    /// `candidate`'s scenario ended — expired, invalidated, superseded: each of
+    /// its open starter lots writes off its planned rungs, and leaves when the
+    /// scenario was invalidated (`invalidated`) (module doc, "Starter lots").
+    /// A lot that is not a starter lot is the
+    /// lattice's alone (`STRATEGY.md` §4: the horizon binds unfilled
+    /// scenarios only).
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_candidate_closed(
+        &mut self,
+        candidate: &CandidateId,
+        invalidated: bool,
+        evidence: &[EventId],
+        session: Option<SessionState>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        let ids: Vec<String> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| {
+                lot.memory.ladder.is_some()
+                    && &lot.memory.candidate_id == candidate
+                    && !lot.state.phase().is_terminal()
+            })
+            .map(|lot| lot.position_id.clone())
+            .collect();
+        let what = format!("CLOSED {candidate} at {}", at.decision_at_ns());
+        self.run(seq, |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let result = contained(work, &mut lot, Cause::LadderDiscard, &what, |work, lot| {
+                    same_market(calendar, lot.market())?;
+                    candidate_closed_step(
+                        work,
+                        lot,
+                        invalidated,
+                        evidence,
+                        session,
+                        gates,
+                        at,
+                        calendar,
+                    )
+                });
+                work.put(lot);
+                result?;
+            }
+            Ok(())
+        })
+    }
+
     /// Open lots of one instrument, by position id.
     fn lots_of(&self, market: MarketId, instrument: &str) -> Vec<String> {
         self.book
@@ -1963,6 +2283,7 @@ impl ManageRuntime {
             book: self.book.clone(),
             cursor: *seq,
             batch: ManageBatch::default(),
+            cash_spent: BTreeMap::new(),
         };
         call(&mut work)?;
         flush_cancels(&mut work);
@@ -2007,6 +2328,9 @@ struct Work<'p> {
     book: Book,
     cursor: u64,
     batch: ManageBatch,
+    /// Cash each account's planned adds of this call reserve, notional plus
+    /// fee budget: what durable admission deducts before the next buy.
+    cash_spent: BTreeMap<String, i64>,
 }
 
 impl<'p> Work<'p> {
@@ -3163,12 +3487,43 @@ fn open_lot(
         .filter(|risk| *risk > 0)
         .ok_or_else(|| refuse("the scenario's stop is not below the limit"))?;
     let qty = intent.qty();
-    let budget = Money::new(
-        qty.raw()
-            .checked_mul(per_share)
-            .ok_or(DomainError::NumericOverflow)?,
-        scale,
-    )?;
+    // A single leg's 1R is its whole order at the limit down to the stop; a
+    // starter's is the plan's, of which the starter takes a third
+    // (`STRATEGY.md` §5-2) — the rest belongs to its main entry or its legs.
+    let (budget, ladder) = match opening.starter {
+        None => (
+            Money::new(
+                qty.raw()
+                    .checked_mul(per_share)
+                    .ok_or(DomainError::NumericOverflow)?,
+                scale,
+            )?,
+            PlannedLadder::empty(),
+        ),
+        Some(starter) => {
+            if starter.budget_1r.scale() != scale {
+                return Err(ManageError::ScaleMismatch(format!(
+                    "entry {intent_id}: the starter's 1R is not on the limit's grid"
+                )));
+            }
+            let mut rungs = Vec::with_capacity(starter.rungs.len());
+            for rung in &starter.rungs {
+                if rung.price.scale() != scale {
+                    return Err(ManageError::ScaleMismatch(format!(
+                        "entry {intent_id}: rung {} is not on the limit's grid",
+                        rung.id
+                    )));
+                }
+                rungs.push(LadderRung::new(
+                    RungId::new(rung.id.clone())?,
+                    rung.kind,
+                    rung.price,
+                    rung.qty,
+                )?);
+            }
+            (starter.budget_1r, PlannedLadder::new(rungs)?)
+        }
+    };
     let scenario_link = draft
         .links
         .iter()
@@ -3205,7 +3560,7 @@ fn open_lot(
         limit_price: limit,
         initial_stop: Some(stop),
         initial_risk_1r: budget,
-        ladder: PlannedLadder::empty(),
+        ladder,
         sleeve: Sleeve::Swing,
         reservation: Reservation::new(ReservationClass::HardReserved, qty, limit)?,
         opened_at_seq,
@@ -3245,6 +3600,7 @@ fn open_lot(
         reconcile_stuck: false,
         contradicted: false,
         closed: false,
+        ladder: opening.starter.map(|_| LadderMemory::default()),
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -3525,6 +3881,15 @@ fn order_record(lot: &ManagedLot, intent_id: &str) -> Result<Option<(Qty, Qty, Q
         && entry.order_id() == &order_id
     {
         let order = entry.order();
+        return Ok(Some((
+            order.cumulative_filled(),
+            order.remaining_qty(),
+            order.cancelled_qty(),
+        )));
+    }
+    if let Some((_, rung)) = lot.state.ladder().by_order(&order_id)
+        && let Some(order) = rung.order()
+    {
         return Ok(Some((
             order.cumulative_filled(),
             order.remaining_qty(),
@@ -4101,17 +4466,25 @@ fn settle(
         .state
         .entry()
         .is_some_and(|entry| entry.order().cumulative_filled().raw() > 0);
+    let starter = lot.memory.ladder.is_some();
     if bought && !lot.memory.entry.filled {
         lot.memory.entry.filled = true;
-        work.output(ManageOutput::Candidate(CandidateMove::Active {
-            candidate: lot.memory.candidate_id.clone(),
-        }));
+        // A starter is bought while its candidate still waits for the
+        // trigger (`WATCH`): the candidate is the main entry's to move.
+        if !starter {
+            work.output(ManageOutput::Candidate(CandidateMove::Active {
+                candidate: lot.memory.candidate_id.clone(),
+            }));
+        }
+    }
+    if starter {
+        settle_main(work, lot);
     }
     if lot.state.phase() != PositionPhase::Closed || lot.memory.closed {
         return Ok(());
     }
     lot.memory.closed = true;
-    if !lot.memory.entry.filled {
+    if !lot.memory.entry.filled && !starter {
         work.output(ManageOutput::Candidate(CandidateMove::Released {
             candidate: lot.memory.candidate_id.clone(),
             reason: ENTRY_UNFILLED,
@@ -4147,6 +4520,46 @@ fn settle(
     Ok(())
 }
 
+/// The candidate moves of a starter lot's main entry: its first fill is the
+/// candidate's `ORDER_PENDING → ACTIVE`, its end with nothing filled the
+/// candidate's `ORDER_PENDING → WATCH` — once each.
+fn settle_main(work: &mut Work<'_>, lot: &mut ManagedLot) {
+    let Some(memory) = lot.memory.ladder.as_ref() else {
+        return;
+    };
+    if memory.main_settled || memory.main_intent.is_none() {
+        return;
+    }
+    let Some(main) = lot
+        .state
+        .ladder()
+        .rungs()
+        .iter()
+        .find(|rung| rung.kind() == RungKind::Main)
+    else {
+        return;
+    };
+    let filled = main
+        .order()
+        .is_some_and(|order| order.cumulative_filled().raw() > 0);
+    let ended = main.status().is_terminal();
+    let candidate = lot.memory.candidate_id.clone();
+    let Some(memory) = lot.memory.ladder.as_mut() else {
+        return;
+    };
+    if filled && !memory.main_filled {
+        memory.main_filled = true;
+        memory.main_settled = true;
+        work.output(ManageOutput::Candidate(CandidateMove::Active { candidate }));
+    } else if ended && !filled {
+        memory.main_settled = true;
+        work.output(ManageOutput::Candidate(CandidateMove::Released {
+            candidate,
+            reason: MAIN_UNFILLED,
+        }));
+    }
+}
+
 /// One order's broker figures, as a reconciliation states them.
 struct Answer<'a> {
     /// The answered order's intent id.
@@ -4162,27 +4575,23 @@ struct Answer<'a> {
 
 /// The lot's broker truth after an order-level reconciliation: the answered
 /// order's figures, every other live order's own, and the net of all of them
-/// by order key. `None` when it cannot be stated — a lot with rung orders, a
-/// net below zero, new bought shares without a broker average.
+/// by order key. Every buy order is one — the entry's and each rung's of a
+/// starter lot. `None` when it cannot be stated — a net below zero, new
+/// bought shares without a broker average, or new bought shares on a lot
+/// whose other buy orders bought too: the broker's average is the answered
+/// order's, not the lot's, and no cost is invented for the difference.
 fn reconciled_truth(
     lot: &ManagedLot,
     answer: &Answer<'_>,
 ) -> Result<Option<BrokerTruth>, ManageError> {
     let state = &lot.state;
-    if state
-        .ladder()
-        .rungs()
-        .iter()
-        .any(|rung| rung.order().is_some())
-    {
-        return Ok(None);
-    }
     let key = answer.order;
     let average = answer.average;
     let counted = &answer.counted;
     let answered = (answer.cumulative, answer.remaining, answer.cancelled);
     let mut orders = Vec::new();
     let mut bought: i64 = 0;
+    let mut other_bought: i64 = 0;
     let mut sold: i64 = 0;
     let mut bought_changed = false;
     if let Some(entry) = state.entry() {
@@ -4199,6 +4608,9 @@ fn reconciled_truth(
         };
         bought_changed = named && cum != progress.cumulative_filled();
         bought = cum.raw();
+        if !named {
+            other_bought = cum.raw();
+        }
         if named || entry.status().is_open() {
             orders.push(ReconciledOrder {
                 order_id: entry.order_id().clone(),
@@ -4208,6 +4620,43 @@ fn reconciled_truth(
                 counted_fill_ids: if named { counted.clone() } else { None },
             });
         }
+    }
+    for rung in state.ladder().rungs() {
+        let Some(progress) = rung.order() else {
+            continue;
+        };
+        let named = progress.order_id().as_str() == key;
+        let (cum, rem, can) = if named {
+            answered
+        } else {
+            (
+                progress.cumulative_filled(),
+                progress.remaining_qty(),
+                progress.cancelled_qty(),
+            )
+        };
+        if named {
+            bought_changed = cum != progress.cumulative_filled();
+        } else {
+            other_bought = other_bought
+                .checked_add(cum.raw())
+                .ok_or(DomainError::NumericOverflow)?;
+        }
+        bought = bought
+            .checked_add(cum.raw())
+            .ok_or(DomainError::NumericOverflow)?;
+        if named || rung.status().is_open() {
+            orders.push(ReconciledOrder {
+                order_id: progress.order_id().clone(),
+                cumulative_filled: cum,
+                remaining: rem,
+                cancelled: can,
+                counted_fill_ids: if named { counted.clone() } else { None },
+            });
+        }
+    }
+    if bought_changed && other_bought > 0 {
+        return Ok(None);
     }
     for (order_id, exit) in state.exit_orders() {
         let named = order_id.as_str() == key;
@@ -4627,6 +5076,720 @@ fn mark_step(
         context: judge.context(),
     };
     absorb(work, lot, &decision, &transition)
+}
+
+// ── starter lots: legs, the main entry, the scenario's end ───────────────────
+
+/// Basis points in one.
+const BP: i64 = 10_000;
+
+/// Where a planned add's decision prefix comes from.
+#[derive(Clone, Copy)]
+enum AddPrefix<'d> {
+    /// The lot's own: a PM link under the entry's scenario link, the entry's
+    /// candidate and scenario items, the PM item — a ladder leg.
+    Lot,
+    /// The scan's trigger: its `market facts → candidate → scenario → entry`
+    /// prefix, its `ENTRY_PM_INTENT` link the order's parent — the main entry.
+    Draft(&'d EntryIntentDraft),
+}
+
+/// What became of one planned add.
+enum Added {
+    /// Sent: its intent id.
+    Sent(String),
+    /// Held at a gate, nothing changed.
+    Held(HoldReason, Option<String>),
+    /// The frozen 1R has no share left for it.
+    NoBudget,
+}
+
+/// The first gate a planned add — new risk — stops at: no matching, a drain,
+/// the account's or the instrument's new-risk refusal (kill, pause, clock,
+/// A11), the lot's kill latch, stale truth or a stale market (15 min,
+/// `STRATEGY.md` §8), an unusable quote. A protective exit is never judged
+/// here.
+fn add_gate(
+    lot: &ManagedLot,
+    account: &AccountGates,
+    judge: &Judge,
+) -> Option<(HoldReason, Option<String>)> {
+    if !judge.session_ok || !judge.matching_ok {
+        return Some((HoldReason::SessionClosed, None));
+    }
+    if judge.draining {
+        return Some((HoldReason::Draining, None));
+    }
+    if let Some(why) = &account.new_risk_block {
+        return Some((HoldReason::NewRiskBlocked, Some(why.clone())));
+    }
+    if lot.state.kill() == KillState::Engaged {
+        return Some((
+            HoldReason::NewRiskBlocked,
+            Some("the lot's kill latch is engaged".to_owned()),
+        ));
+    }
+    if let Some(why) = account.add_blocks.get(lot.instrument()) {
+        return Some((HoldReason::NewRiskBlocked, Some(why.clone())));
+    }
+    if !judge.instrument.truth_fresh {
+        return Some((HoldReason::TruthNotFresh, None));
+    }
+    let stale = match judge.instrument.market_event_ns {
+        Some(event) if event <= judge.now_ns => judge.now_ns - event >= ENTRY_BLOCK_TIER_NS,
+        _ => true,
+    };
+    if stale {
+        return Some((HoldReason::StaleEscalation, None));
+    }
+    if judge.instrument.quote == QuoteState::Unusable {
+        return Some((HoldReason::QuoteUnusable, None));
+    }
+    None
+}
+
+/// `ceil(notional × rate) + (qty − 1)`: the venue's `BUY` fee of the whole
+/// order at its limit plus the rounding each fill may add — the planner's own
+/// fee budget (`plan.rs` "Sizing").
+fn buy_fee_budget(notional: i128, qty: i128, rate: Fixed) -> i128 {
+    let unit = 10_i128.pow(u32::from(rate.scale()));
+    let product = notional * i128::from(rate.raw());
+    (product + unit - 1).div_euclid(unit) + (qty - 1)
+}
+
+/// One planned add (`STRATEGY.md` §5-2): the reducer sizes it against what
+/// the frozen 1R has left (`AddRequested`), the account's free cash after the
+/// call's earlier buys must hold it, and it goes out as a `LIMIT` `BUY` at the
+/// rung's price, `DAY`, with its `ORDER_INTENT` link — the lot's books naming
+/// the order from the moment the plan exists, its claim `HARD_RESERVED`.
+fn emit_add(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    index: usize,
+    prefix: AddPrefix<'_>,
+    intent_id: String,
+) -> Result<Added, ManageError> {
+    if work.book.intents.contains_key(&intent_id) {
+        return Err(ManageError::Internal("an add's intent id repeats"));
+    }
+    let account = decision.account;
+    let (Some(cash), Some(rate)) = (account.cash_available, account.buy_commission) else {
+        return Ok(Added::Held(
+            HoldReason::CashShort,
+            Some("free cash or the fee schedule is unknown".to_owned()),
+        ));
+    };
+    let ordering = work.key(
+        PriorityClass::Execution,
+        decision.source_seq,
+        format!("add:{intent_id}"),
+    )?;
+    let event = PositionEvent::AddRequested {
+        ordering,
+        tranche_idx: index,
+        order_id: OrderId::new(intent_id.clone())?,
+    };
+    let context = protection_context(Quality::Healthy)?;
+    let transition = match reduce_position(&lot.state, &event, &context, &HoldPolicy) {
+        Ok(transition) => transition,
+        Err(PositionError::NoAddQuantity(_)) => return Ok(Added::NoBudget),
+        Err(error) => return Err(error.into()),
+    };
+    let Some((qty, limit, rung)) = transition.intents.iter().find_map(|intent| match intent {
+        PositionIntent::OrderIntent {
+            side: Side::Buy,
+            qty,
+            limit: Some(limit),
+            purpose: Purpose::Add,
+            rung: Some(rung),
+        } => Some((*qty, *limit, rung.clone())),
+        _ => None,
+    }) else {
+        return Err(ManageError::Internal("an add emitted no LIMIT BUY"));
+    };
+    if limit.scale() != account.money_scale || cash.scale() != account.money_scale {
+        return Err(ManageError::ScaleMismatch(format!(
+            "{}: an add's limit or the free cash is off the account's money scale {}",
+            lot.position_id, account.money_scale
+        )));
+    }
+    let notional = i128::from(qty.raw()) * i128::from(limit.raw());
+    let fee = buy_fee_budget(notional, i128::from(qty.raw()), rate);
+    let amount = notional + fee;
+    let spent = work
+        .cash_spent
+        .get(lot.account.account_id())
+        .copied()
+        .unwrap_or(0);
+    let free = i128::from(cash.raw()) - i128::from(spent);
+    if amount > free {
+        return Ok(Added::Held(
+            HoldReason::CashShort,
+            Some(format!(
+                "rung {rung} needs {amount} with {free} free after this call's buys"
+            )),
+        ));
+    }
+    let fee_budget = Money::new(
+        i64::try_from(fee).map_err(|_| DomainError::NumericOverflow)?,
+        account.money_scale,
+    )?;
+    let amount = i64::try_from(amount).map_err(|_| DomainError::NumericOverflow)?;
+    lot.state = transition.next;
+
+    let numeric = vec![
+        observation("qty", qty)?,
+        observation("limit", limit)?,
+        observation("fee_budget", fee_budget)?,
+    ];
+    let package = work.package(lot)?;
+    let (parent, step, fingerprint, pm) = match prefix {
+        AddPrefix::Lot => {
+            let (pm, pm_item) = pm_link(work, lot, decision, numeric.clone())?;
+            let mut facts = lot.memory.entry.root_facts.clone();
+            for fact in &decision.facts {
+                if !facts.contains(fact) {
+                    facts.push(fact.clone());
+                }
+            }
+            let step = DecisionStep::new(
+                facts,
+                vec![
+                    lot.memory.entry.candidate_item.clone(),
+                    lot.memory.entry.scenario_item.clone(),
+                    pm_item,
+                ],
+            )
+            .map_err(tape_error)?;
+            (
+                pm.link_id.clone(),
+                step,
+                decision.fingerprint(package, lot),
+                Some(pm),
+            )
+        }
+        AddPrefix::Draft(draft) => {
+            let entry = draft
+                .decision
+                .item(StepKind::EntryPmIntent)
+                .ok_or(ManageError::Internal("a trigger without its entry item"))?;
+            (
+                TapeLink::link_id_for(StepKind::EntryPmIntent, entry.id()),
+                draft.decision.clone(),
+                entry.semantic_fingerprint().to_owned(),
+                None,
+            )
+        }
+    };
+    let order_key = work.key(
+        PriorityClass::Execution,
+        decision.source_seq,
+        intent_id.clone(),
+    )?;
+    let order_item = StepItem::new(
+        StepKind::OrderIntent,
+        intent_id.clone(),
+        fingerprint,
+        order_key.clone(),
+        numeric,
+    )
+    .map_err(tape_error)?;
+    let order = TapeLink::new(Some(parent), Vec::new(), order_item);
+    let pin = lot.state.pin().clone();
+    let intent = StrategyIntent::new(
+        IntentId::new(intent_id.clone()).map_err(plan_error)?,
+        StrategyId::new(pin.management_owner_strategy()).map_err(plan_error)?,
+        pin,
+        Some(lot.lot_id.clone()),
+        lot.account.clone(),
+        lot.state.instrument_id().clone(),
+        Side::Buy,
+        qty,
+        Some(limit),
+        order_key,
+    )
+    .map_err(plan_error)?
+    .with_provenance(ActionProvenance {
+        book: lot.memory.book,
+        actor: decision.actor,
+    });
+    let plan = ExecutionPlan {
+        intents: vec![intent],
+        intent_revision: 1,
+        expected_account_revision: account.account_revision,
+        expected_position_revision: account
+            .position_revisions
+            .get(lot.lot_id.as_str())
+            .copied()
+            .unwrap_or(0),
+        purpose: Purpose::Add,
+        tif: TimeInForce::Day,
+        reservation_price: limit,
+        fee_budget,
+        decision: step,
+    };
+    if plan.order().map_err(plan_error)?.intent_id() != intent_id {
+        return Err(ManageError::Internal(
+            "a plan's order is not its ORDER_INTENT link's intent",
+        ));
+    }
+    lot.memory
+        .buys
+        .insert(intent_id.clone(), OrderTrack::issued());
+    work.book
+        .intents
+        .insert(intent_id.clone(), lot.position_id.clone());
+    *work
+        .cash_spent
+        .entry(lot.account.account_id().to_owned())
+        .or_insert(0) += amount;
+    if let Some(pm) = pm {
+        work.link(pm);
+    }
+    work.link(order);
+    work.output(ManageOutput::Plan {
+        position_id: lot.position_id.clone(),
+        cause: decision.cause,
+        plan: Box::new(plan),
+    });
+    Ok(Added::Sent(intent_id))
+}
+
+/// Writes planned rungs off (`RungDiscarded`), with one PM link naming them:
+/// the decision is on the tape although no order exists.
+fn discard_rungs(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    indexes: &[usize],
+) -> Result<(), ManageError> {
+    if indexes.is_empty() {
+        return Ok(());
+    }
+    let mut numeric = Vec::with_capacity(indexes.len());
+    for &index in indexes {
+        let rung = lot
+            .state
+            .ladder()
+            .rung(index)
+            .ok_or(ManageError::Internal("a discarded rung is not in the plan"))?
+            .clone();
+        numeric.push(observation(
+            &format!("discard_{}", rung.id()),
+            rung.trigger_price(),
+        )?);
+        let ordering = work.key(
+            PriorityClass::Position,
+            decision.source_seq,
+            format!(
+                "discard:{}:{}:{}",
+                lot.lot_id.as_str(),
+                rung.id(),
+                decision.at_ns
+            ),
+        )?;
+        reduce(
+            lot,
+            &PositionEvent::RungDiscarded {
+                ordering,
+                tranche_idx: index,
+            },
+            Quality::Healthy,
+            &HoldPolicy,
+        )?;
+    }
+    let (link, _) = pm_link(work, lot, decision, numeric)?;
+    work.link(link);
+    Ok(())
+}
+
+/// Indexes of the plan's `PLANNED` rungs of `kinds`.
+fn planned(lot: &ManagedLot, kinds: &[RungKind]) -> Vec<usize> {
+    lot.state
+        .ladder()
+        .rungs()
+        .iter()
+        .enumerate()
+        .filter(|(_, rung)| rung.status() == RungStatus::Planned && kinds.contains(&rung.kind()))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The same decision under another cause.
+fn recaused<'a>(decision: &Decision<'a>, cause: Cause) -> Decision<'a> {
+    Decision {
+        cause,
+        actor: decision.actor,
+        facts: decision.facts.clone(),
+        class: decision.class,
+        source_seq: decision.source_seq,
+        at_ns: decision.at_ns,
+        account: decision.account,
+        context: decision.context,
+    }
+}
+
+/// A starter lot's ladder on one price (`STRATEGY.md` §5-2), after the
+/// lattice had its say — an invalidation exit still wanted first
+/// ([`retry_invalidation_exit`]), then:
+///
+/// * the next `PLANNED` leg whose price the market already traded through is
+///   written off — no fill is invented at a price the order never rested at
+///   ("갭이 계획가를 관통하면 체결을 발명하지 않고 leg 를 폐기"); the leg after
+///   it is judged on the same price;
+/// * the next leg the price has come within [`LEG_ARMING_BAND_BP`] above
+///   rests at its planned price, under [`add_gate`] and the account's cash —
+///   until then it locks no cash.
+///
+/// Nothing happens for a lot that is not a starter lot, holds nothing yet or
+/// still has its starter working, is leaving, closed, frozen or recovering,
+/// on a price no decision may read, or at or below its stop — protection is
+/// the lattice's.
+#[allow(clippy::too_many_arguments)]
+fn ladder_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    price: Price,
+    quality: Quality,
+    facts: &[EventId],
+    source_seq: u64,
+    judge: &Judge,
+    account: &AccountGates,
+) -> Result<(), ManageError> {
+    if lot.memory.ladder.is_none() {
+        return Ok(());
+    }
+    retry_invalidation_exit(work, lot, judge, account, facts)?;
+    if lot.memory.contradicted
+        || !matches!(
+            lot.state.phase(),
+            PositionPhase::Open | PositionPhase::Reducing
+        )
+        || lot.state.qty().raw() <= 0
+        || lot.state.entry_is_live()
+        || !actionable(quality)
+    {
+        return Ok(());
+    }
+    let Some(stop) = lot.state.stop() else {
+        return Err(lot.contract("a SWING lot without a stop"));
+    };
+    if price.scale() != lot.state.avg_price().scale() {
+        return Err(ManageError::ScaleMismatch(format!(
+            "a price of {} is not on its grid",
+            lot.position_id
+        )));
+    }
+    if price.raw() <= stop.raw() {
+        return Ok(());
+    }
+    let mut discard = Vec::new();
+    let mut arm = None;
+    for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
+        if rung.kind() != RungKind::Ladder || rung.status() != RungStatus::Planned {
+            continue;
+        }
+        let level = rung.trigger_price().raw();
+        if price.raw() <= level {
+            discard.push(index);
+            continue;
+        }
+        if (price.raw() - level).saturating_mul(BP) <= LEG_ARMING_BAND_BP.saturating_mul(level) {
+            arm = Some(index);
+        }
+        break;
+    }
+    let leg = Decision {
+        cause: Cause::LadderLeg,
+        actor: ActionActor::Auto,
+        facts: facts.to_vec(),
+        class: PriorityClass::Position,
+        source_seq,
+        at_ns: judge.now_ns,
+        account,
+        context: judge.context(),
+    };
+    discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &discard)?;
+    let Some(index) = arm else {
+        return Ok(());
+    };
+    if let Some((reason, detail)) = add_gate(lot, account, judge) {
+        hold_with(work, lot, Cause::LadderLeg, reason, detail);
+        return Ok(());
+    }
+    let intent_id = leg.id(lot);
+    match emit_add(work, lot, &leg, index, AddPrefix::Lot, intent_id)? {
+        Added::Sent(_) => lot.memory.last_hold = None,
+        Added::Held(reason, detail) => hold_with(work, lot, Cause::LadderLeg, reason, detail),
+        Added::NoBudget => {
+            discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &[index])?;
+        }
+    }
+    Ok(())
+}
+
+/// [`ManageRuntime::on_main_trigger`] for one lot: the trigger is the plan's
+/// breakout branch. The main entry goes out sized against what the 1R has
+/// left — every leg still live counted at its worst case — and the legs below
+/// are withdrawn: a resting one asked to cancel, a planned one discarded. A
+/// gate that holds the main releases the trigger instead, so a later view
+/// triggers again.
+fn main_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    draft: &EntryIntentDraft,
+    session: Option<SessionState>,
+    gates: &ManageGates,
+    at: Pit4,
+    calendar: &dyn MarketCalendar,
+) -> Result<(), ManageError> {
+    let now = at.decision_at_ns();
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    let candidate = draft.candidate_id.clone();
+    let held = if lot.memory.contradicted {
+        Some((HoldReason::LotContradiction, None))
+    } else if lot.state.phase() == PositionPhase::UnknownRecovery {
+        Some((HoldReason::UnknownRecovery, None))
+    } else if !matches!(
+        lot.state.phase(),
+        PositionPhase::Open | PositionPhase::Reducing
+    ) {
+        Some((HoldReason::ExitWorking, None))
+    } else {
+        add_gate(lot, account, &judge)
+    };
+    if let Some((reason, detail)) = held {
+        hold_with(work, lot, Cause::MainEntry, reason, detail);
+        work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
+            candidate,
+            reason: reason.code(),
+        }));
+        return Ok(());
+    }
+    let Some(index) = planned(lot, &[RungKind::Main]).first().copied() else {
+        return Err(ManageError::Internal(
+            "a main trigger for a lot with no planned main entry",
+        ));
+    };
+    let source_seq = draft
+        .decision
+        .item(StepKind::EntryPmIntent)
+        .map_or(0, |item| item.ordering().source_seq);
+    let decision = Decision {
+        cause: Cause::MainEntry,
+        actor: ActionActor::Auto,
+        facts: draft.decision.market_fact_ids().to_vec(),
+        class: PriorityClass::Position,
+        source_seq,
+        at_ns: now,
+        account,
+        context: judge.context(),
+    };
+    let intent_id = entry_intent_id(&candidate, now);
+    match emit_add(
+        work,
+        lot,
+        &decision,
+        index,
+        AddPrefix::Draft(draft),
+        intent_id,
+    )? {
+        Added::Sent(intent_id) => {
+            lot.memory.last_hold = None;
+            if let Some(memory) = lot.memory.ladder.as_mut() {
+                memory.main_intent = Some(intent_id.clone());
+            }
+            work.output(ManageOutput::Candidate(CandidateMove::Ordered {
+                candidate,
+                intent_id,
+            }));
+        }
+        Added::Held(reason, detail) => {
+            hold_with(work, lot, Cause::MainEntry, reason, detail);
+            work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
+                candidate,
+                reason: reason.code(),
+            }));
+            return Ok(());
+        }
+        Added::NoBudget => {
+            discard_rungs(
+                work,
+                lot,
+                &recaused(&decision, Cause::LadderDiscard),
+                &[index],
+            )?;
+            work.output(ManageOutput::Candidate(CandidateMove::TriggerReleased {
+                candidate,
+                reason: MAIN_NO_BUDGET,
+            }));
+            return Ok(());
+        }
+    }
+    let resting: Vec<String> = lot
+        .state
+        .ladder()
+        .rungs()
+        .iter()
+        .filter(|rung| rung.kind() == RungKind::Ladder && rung.status() == RungStatus::Working)
+        .filter_map(|rung| {
+            rung.order()
+                .map(|order| order.order_id().as_str().to_owned())
+        })
+        .collect();
+    for intent in resting {
+        want_cancel(work, lot, &intent, CancelReason::MainWithdrawsLegs)?;
+    }
+    let legs = planned(lot, &[RungKind::Ladder]);
+    discard_rungs(work, lot, &recaused(&decision, Cause::LadderDiscard), &legs)
+}
+
+/// [`ManageRuntime::on_candidate_closed`] for one starter lot: every planned
+/// rung is written off — the plan's scenario is over — and, when the
+/// scenario was invalidated, the lot leaves at the market under the
+/// discretionary gates; a gate that holds the exit keeps it wanted, and the
+/// lot's next price tries again ([`retry_invalidation_exit`]).
+#[allow(clippy::too_many_arguments)]
+fn candidate_closed_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    invalidated: bool,
+    evidence: &[EventId],
+    session: Option<SessionState>,
+    gates: &ManageGates,
+    at: Pit4,
+    calendar: &dyn MarketCalendar,
+) -> Result<(), ManageError> {
+    let now = at.decision_at_ns();
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(gates, account, lot, session, now, calendar);
+    if !lot.memory.contradicted && lot.state.phase() != PositionPhase::UnknownRecovery {
+        let decision = Decision {
+            cause: Cause::LadderDiscard,
+            actor: ActionActor::Auto,
+            facts: evidence.to_vec(),
+            class: PriorityClass::Position,
+            source_seq: 0,
+            at_ns: now,
+            account,
+            context: judge.context(),
+        };
+        let rungs = planned(lot, &[RungKind::Main, RungKind::Ladder]);
+        discard_rungs(work, lot, &decision, &rungs)?;
+    }
+    if invalidated {
+        if let Some(memory) = lot.memory.ladder.as_mut() {
+            memory.exit_wanted = true;
+        }
+        retry_invalidation_exit(work, lot, &judge, account, evidence)?;
+    }
+    Ok(())
+}
+
+/// The invalidation exit of a starter lot whose scenario ended invalidated
+/// (`STRATEGY.md` §5-2 "스타터 후 시나리오가 무효화되면 스타터도 … 청산"),
+/// under the discretionary gates; held, it stays wanted. A lot that holds no
+/// share yet only withdraws its working buys.
+fn retry_invalidation_exit(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    judge: &Judge,
+    account: &AccountGates,
+    facts: &[EventId],
+) -> Result<(), ManageError> {
+    if !lot
+        .memory
+        .ladder
+        .as_ref()
+        .is_some_and(|memory| memory.exit_wanted)
+    {
+        return Ok(());
+    }
+    if lot.state.phase().is_terminal() || lot.state.phase() == PositionPhase::Exiting {
+        if let Some(memory) = lot.memory.ladder.as_mut() {
+            memory.exit_wanted = false;
+        }
+        return Ok(());
+    }
+    let cause = Cause::ThesisInvalidated;
+    if lot.memory.contradicted {
+        hold(work, lot, cause, HoldReason::LotContradiction);
+        return Ok(());
+    }
+    if lot.state.phase() == PositionPhase::UnknownRecovery {
+        hold(work, lot, cause, HoldReason::UnknownRecovery);
+        return Ok(());
+    }
+    let held = judge
+        .hold(Action::Discretionary, true)
+        .or_else(|| work.sell_working(lot).then_some(HoldReason::ExitWorking));
+    if let Some(reason) = held {
+        hold(work, lot, cause, reason);
+        return Ok(());
+    }
+    if lot.state.qty().raw() > 0 && ledger_check(work, lot, account, cause) < lot.state.qty().raw()
+    {
+        return Ok(());
+    }
+    lot.memory.last_hold = None;
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Auto,
+        facts: facts.to_vec(),
+        class: PriorityClass::Position,
+        source_seq: 0,
+        at_ns: judge.now_ns,
+        account,
+        context: judge.context(),
+    };
+    let ordering = work.key(
+        PriorityClass::Position,
+        0,
+        format!("invalidated:{}:{}", lot.lot_id.as_str(), judge.now_ns),
+    )?;
+    let transition = reduce(
+        lot,
+        &PositionEvent::ExitRequested {
+            ordering,
+            reason: ExitReason::ThesisInvalidated,
+        },
+        Quality::Healthy,
+        &HoldPolicy,
+    )?;
+    if let Some(memory) = lot.memory.ladder.as_mut() {
+        memory.exit_wanted = false;
+    }
+    absorb(work, lot, &decision, &transition)
+}
+
+/// [`ladder_step`] on one mark, under the mark's session.
+fn ladder_mark_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    mark: &Mark<'_>,
+    calendar: &dyn MarketCalendar,
+    gates: &ManageGates,
+    at: Pit4,
+) -> Result<(), ManageError> {
+    if lot.memory.ladder.is_none() || lot.state.phase().is_terminal() {
+        return Ok(());
+    }
+    let now = at.decision_at_ns();
+    let account = gates_of(gates, lot)?;
+    let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
+    let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
+    ladder_step(
+        work,
+        lot,
+        mark.price,
+        mark.fact.quality,
+        &facts,
+        mark.delivery_seq,
+        &judge,
+        account,
+    )
 }
 
 // ── kill and human commands ──────────────────────────────────────────────────

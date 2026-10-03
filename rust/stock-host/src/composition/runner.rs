@@ -148,7 +148,13 @@
 //!    `frame_budget` the outbox room less the frames steps 4 and 5 produced;
 //!    the directives are applied to the scan, and each granted plan opens its
 //!    lot (`manage.open_entry`) in the same tick (`WAVE2_CONTRACT` §6: the lot
-//!    exists from the entry commit, quantity 0).
+//!    exists from the entry commit, quantity 0). Before it, a starter lot's
+//!    scenario that closed takes its plan with it (`manage.on_candidate_closed`)
+//!    and a trigger of a candidate with an open starter lot is that lot's main
+//!    entry (`manage.on_main_trigger`), not a draft; after the triggers, each
+//!    account's waiting candidates of a starter package are offered their
+//!    starter (`plan::plan_starters`, `STRATEGY.md` §5-2), on the account's
+//!    cash less every buy the tick already planned.
 //! 8. One [`TickCommit`]: the journal, candidate rows compared-and-swapped on
 //!    the row version last read or committed, Families, no-trade rows, the
 //!    allocations, the runs opened, the tape links, the position rows, the
@@ -253,6 +259,7 @@ use chrono::{Datelike, Days, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use stock_data::calendar::{MarketCalendar, SessionState, local_datetime, market_tz};
 use stock_data::resample::{SessionPolicy, session_interval};
+use stock_data::structure::build_structures_below;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::{CandidateId, CandidateTerminalReason};
 use stock_domain::entry::EntryState;
@@ -260,15 +267,16 @@ use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::lake::{LAKE_CANONICAL, bars_partition};
 use stock_domain::market::MarketId;
-use stock_domain::numeric::{Fixed, Price, Qty};
+use stock_domain::numeric::{Fixed, Money, Price, Qty, RoundMode};
 use stock_domain::quality::Quality;
-use stock_domain::scenario::Horizon;
+use stock_domain::scenario::{Horizon, ScenarioEnvelope};
 use stock_domain::sqlite::research::Recorded;
 use stock_domain::time::Pit4;
 use stock_execution::{AccountKey, FeeSchedule, OrderEvent, PreflightQuote};
 use stock_position::Purpose;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::config::digest;
+use stock_runtime::event::EventId;
 use stock_runtime::lake_pins::LakeGenerationRef;
 use stock_runtime::lifecycle::{ConditionStatement, ServiceKind};
 use stock_runtime::no_trade::NoTradeRecord;
@@ -282,11 +290,12 @@ use stock_strategy::VerifiedPackage;
 use stock_strategy::lifecycle::{CandidateRecordWire, DiscoverySignal, ScenarioFacts};
 use stock_strategy::registry::capability::{self, CapabilityId, CapabilityRegistry};
 use stock_strategy::registry::store::ActiveSet;
+use stock_strategy::swing_ladder::{ApproachSide, StarterFacts, decide_starter};
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::BARS_DATASET;
 
 use super::derive::Derivation;
-use super::disclosure;
+use super::disclosure::{self, DisclosureGate};
 use super::lake_daily::LakeDailySource;
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::manage::{
@@ -296,9 +305,12 @@ use super::manage::{
 };
 use super::plan::{
     CandidateDirective, InstrumentFacts, PlanAccount, PlanInput, PlanMarket, PlanPolicy,
-    SkippedDraft, entry_intent_id, plan,
+    SkippedDraft, StarterDraft, StarterInput, chase_archetype, entry_intent_id, plan,
+    plan_starters, plans_starter, starter_draft,
 };
-use super::scan::{EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot};
+use super::scan::{
+    EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
+};
 use super::valuation::{
     ForwardBar, ForwardLabel, MarkBook, OUTCOME_BATCH, OUTCOME_GENERATOR_VERSION,
     OUTCOME_WINDOW_NS, Observation, ValuationSnapshot, account_row, choose_mark, instrument_row,
@@ -1716,6 +1728,52 @@ fn execution_fact(record: &ExecutionEventRecord) -> ExecutionFact {
     }
 }
 
+/// The why_not marker of a trigger management neither ordered nor released
+/// as its starter lot's main entry (the lot's books refused the decision).
+const MAIN_REFUSED: &str = "MAIN_ENTRY_REFUSED";
+
+/// `ATR(14)`'s capability (`derive.rs` `ATR_14`).
+const ATR_FEATURE: &str = "FEATURE.atr_14";
+
+/// The view with the BUY plans of `plans` reserved: what durable admission
+/// deducts before the next plan of the tick (`notional + fee_budget` each,
+/// moved from free cash to hard reservations).
+fn spent(view: &CapitalView, plans: &[ExecutionPlan]) -> Result<CapitalView> {
+    let mut amount: i64 = 0;
+    for plan in plans {
+        if plan.purpose != Purpose::Add {
+            continue;
+        }
+        for intent in &plan.intents {
+            if intent.side() != stock_position::Side::Buy {
+                continue;
+            }
+            let notional = intent
+                .qty()
+                .raw()
+                .checked_mul(plan.reservation_price.raw())
+                .and_then(|notional| notional.checked_add(plan.fee_budget.raw()))
+                .ok_or(HostError::Contract("a planned buy's reservation overflows"))?;
+            amount = amount
+                .checked_add(notional)
+                .ok_or(HostError::Contract("a tick's buys overflow"))?;
+        }
+    }
+    if amount == 0 {
+        return Ok(view.clone());
+    }
+    let mut view = view.clone();
+    view.cash_available = Money::new(view.cash_available.raw() - amount, view.scale)?;
+    view.hard_reserved = Money::new(
+        view.hard_reserved
+            .raw()
+            .checked_add(amount)
+            .ok_or(HostError::Contract("the hard reservations overflow"))?,
+        view.scale,
+    )?;
+    Ok(view)
+}
+
 /// Protective exits first, then every other exit, each group in the order it
 /// was decided.
 fn protective_first(mut exits: Vec<ExecutionPlan>) -> Vec<ExecutionPlan> {
@@ -2890,8 +2948,16 @@ impl Runner {
             }
         }
 
-        // ⑦ one planner batch per account, in the room the exits left.
-        if !drafts.is_empty() {
+        // ⑥½ starter lots (`STRATEGY.md` §5-2): a scenario that ended takes its
+        // plan with it, and a trigger of a candidate with an open starter lot
+        // is that lot's main entry, not a new lot.
+        if decides {
+            self.starter_lots(host, &reads, &mut drafts, at, &mut gathered, &mut report)?;
+        }
+
+        // ⑦ one planner batch per account, in the room the exits left — the
+        // triggers, then the starters of the candidates still waiting.
+        if decides || !drafts.is_empty() {
             let frames = u64::try_from(gathered.exits.len() + gathered.cancels.len())
                 .map_err(|_| HostError::Contract("a tick's frames overflow"))?;
             let room = usize::try_from(host.outbox_room()?.saturating_sub(frames))
@@ -3694,6 +3760,19 @@ impl Runner {
                         report.refuse("scan.release_order", error.code(), &error);
                     }
                 }
+                ManageOutput::Candidate(CandidateMove::Ordered {
+                    candidate,
+                    intent_id,
+                }) => {
+                    if let Err(error) = self.scan.mark_ordered(&candidate, &intent_id, at) {
+                        report.refuse("scan.mark_ordered", error.code(), &error);
+                    }
+                }
+                ManageOutput::Candidate(CandidateMove::TriggerReleased { candidate, reason }) => {
+                    if let Err(error) = self.scan.release_trigger(&candidate, reason, at) {
+                        report.refuse("scan.release_trigger", error.code(), &error);
+                    }
+                }
                 ManageOutput::Closed { position_id } => report.closed.push(position_id),
             }
         }
@@ -3896,7 +3975,21 @@ impl Runner {
                 })
                 .cloned()
                 .collect();
+            // Management's planned adds of this tick reserve before any
+            // entry: durable admission deducts them first (`commit_tick`
+            // applies the exits' plans before the entries').
+            let mut view = spent(&read.view, &gathered.exits)?;
             if mine.is_empty() {
+                self.plan_account_starters(
+                    &read.key,
+                    &view,
+                    &read.policy,
+                    &last,
+                    &mut room,
+                    at,
+                    gathered,
+                    report,
+                )?;
                 continue;
             }
             let mut facts = PlanMarket::default();
@@ -3931,7 +4024,7 @@ impl Runner {
                     },
                 );
             }
-            let planned = PlanAccount::from_view(&read.view, &facts).and_then(|planned| {
+            let planned = PlanAccount::from_view(&view, &facts).and_then(|planned| {
                 let mut seq = self.seq;
                 plan(
                     &PlanInput {
@@ -4034,6 +4127,7 @@ impl Runner {
                         draft,
                         atr,
                         entry_structure_lo: None,
+                        starter: None,
                     },
                     self.composition.boot.calendar(market),
                     &mut seq,
@@ -4071,7 +4165,411 @@ impl Runner {
                     })
                     .map(|link| (account.clone(), link)),
             );
+            view = spent(&view, &gathered.entries)?;
+            self.plan_account_starters(
+                &read.key,
+                &view,
+                &read.policy,
+                &last,
+                &mut room,
+                at,
+                gathered,
+                report,
+            )?;
         }
+        Ok(())
+    }
+
+    /// Step ⑥½ (`STRATEGY.md` §5-2): each candidate the scan closed this tick
+    /// writes off its open starter lot's plan — and leaves the lot when its
+    /// scenario was invalidated — and each trigger of a candidate with an open
+    /// starter lot whose main entry is planned becomes that main entry
+    /// (`ManageRuntime::on_main_trigger`) instead of a new lot. A trigger
+    /// management neither ordered nor released is released here.
+    fn starter_lots(
+        &mut self,
+        host: &HostService,
+        reads: &[AccountRead],
+        drafts: &mut Vec<EntryIntentDraft>,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        let now_ns = at.decision_at_ns();
+        let closes: Vec<ClosedCandidate> = report
+            .candidates_closed
+            .iter()
+            .filter(|closed| {
+                self.manage.lots().any(|lot| {
+                    lot.memory().is_starter()
+                        && lot.memory().candidate_id() == &closed.candidate_id
+                        && !lot.state().phase().is_terminal()
+                })
+            })
+            .cloned()
+            .collect();
+        let mains: Vec<EntryIntentDraft> = drafts
+            .iter()
+            .filter(|draft| self.manage.starter_lot_for(&draft.candidate_id).is_some())
+            .cloned()
+            .collect();
+        if closes.is_empty() && mains.is_empty() {
+            return Ok(());
+        }
+        let gates = self.gates(host, reads, now_ns)?;
+        for closed in closes {
+            let Some(account) = self.account_of_candidate(&closed.candidate_id) else {
+                continue;
+            };
+            let Some(market) = self
+                .markets
+                .get(closed.candidate_id.instrument_id())
+                .copied()
+            else {
+                continue;
+            };
+            let calendar = self.composition.boot.calendar(market);
+            let session = calendar.session_state(now_ns).ok();
+            let evidence: Vec<EventId> = closed
+                .evidence_refs
+                .iter()
+                .filter_map(|reference| EventId::new(reference.clone()).ok())
+                .collect();
+            let mut seq = self.seq;
+            let result = self.manage.on_candidate_closed(
+                &closed.candidate_id,
+                closed.why == CandidateTerminalReason::ThesisInvalidated,
+                &evidence,
+                session,
+                calendar,
+                &gates,
+                &mut seq,
+                at,
+            );
+            self.manage_result(
+                "manage.on_candidate_closed",
+                result,
+                seq,
+                &account,
+                at,
+                gathered,
+                report,
+            );
+        }
+        for draft in &mains {
+            let Some(account) = self.account_of_candidate(&draft.candidate_id) else {
+                continue;
+            };
+            let Some(market) = self
+                .markets
+                .get(draft.candidate_id.instrument_id())
+                .copied()
+            else {
+                continue;
+            };
+            let calendar = self.composition.boot.calendar(market);
+            let session = calendar.session_state(now_ns).ok();
+            let mut seq = self.seq;
+            let answered = match self
+                .manage
+                .on_main_trigger(draft, session, calendar, &gates, &mut seq, at)
+            {
+                Ok(Some(batch)) => {
+                    let answered = batch.outputs.iter().any(|output| {
+                        matches!(
+                            output,
+                            ManageOutput::Candidate(
+                                CandidateMove::Ordered { candidate, .. }
+                                    | CandidateMove::TriggerReleased { candidate, .. }
+                            ) if candidate == &draft.candidate_id
+                        )
+                    });
+                    self.seq = seq;
+                    self.absorb(batch, &account, at, gathered, report);
+                    answered
+                }
+                Ok(None) => false,
+                Err(error) => {
+                    report.refuse("manage.on_main_trigger", error.code(), &error);
+                    false
+                }
+            };
+            if !answered
+                && let Err(error) = self
+                    .scan
+                    .release_trigger(&draft.candidate_id, MAIN_REFUSED, at)
+            {
+                report.refuse("scan.release_trigger", error.code(), &error);
+            }
+        }
+        drafts.retain(|draft| {
+            !mains
+                .iter()
+                .any(|main| main.candidate_id == draft.candidate_id)
+        });
+        Ok(())
+    }
+
+    /// The starters of one account (`plan::plan_starters`) over the candidates
+    /// that wait for their trigger in a package that plans a starter, each on
+    /// its instrument's last view of the tick; every granted starter opens its
+    /// lot with its plan.
+    ///
+    /// Only an eligible candidate becomes a draft ([`decide_starter`]
+    /// pre-judged here so a waiting candidate writes nothing): its grade, its
+    /// source, its price below the trigger within the chase band. **No §3-3
+    /// candidate grade has a producer in this runner** (`STRATEGY.md` §3-3's
+    /// `candidate_grade` kernel has none of its inputs wired), so the grade is
+    /// unknown and no starter is taken until one exists — the trigger keeps its
+    /// single-leg entry. The source axis reads the decided `HIDDEN_GEM.GRADE`:
+    /// A is the HIDDEN_GEM source (§3-1, the four-condition intersection).
+    #[allow(clippy::too_many_arguments)]
+    fn plan_account_starters(
+        &mut self,
+        key: &AccountKey,
+        view: &CapitalView,
+        policy: &PlanPolicy,
+        last: &BTreeMap<&str, &TruthView>,
+        room: &mut usize,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        let account = key.account_id().to_owned();
+        let market = key.market();
+        let now_ns = at.decision_at_ns();
+        let started = self.manage.started_candidates();
+        let prints = CapabilityId(PRINTS.to_owned());
+        let mut starters = Vec::new();
+        let mut facts = PlanMarket::default();
+        let records: Vec<(CandidateId, ScenarioEnvelope)> = self
+            .scan
+            .candidates()
+            .iter()
+            .filter(|record| {
+                record.is_open()
+                    && matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed))
+                    && !started.contains(record.id().as_str())
+                    && self.markets.get(record.id().instrument_id()) == Some(&market)
+                    && self
+                        .active
+                        .members
+                        .get(record.id().strategy_id())
+                        .is_some_and(|member| {
+                            plans_starter(&member.verified.compiled.frozen.ir.capital_policy)
+                        })
+            })
+            .filter_map(|record| Some((record.id().clone(), record.scenario()?.clone())))
+            .collect();
+        for (candidate, scenario) in records {
+            let instrument = candidate.instrument_id();
+            let Some(view) = last.get(instrument) else {
+                continue;
+            };
+            let Some(print) = view.facts.get(&prints) else {
+                continue;
+            };
+            let Some(close) = print.values.get("close") else {
+                continue;
+            };
+            let Ok(price) = Price::new(close.raw(), close.scale()) else {
+                continue;
+            };
+            // No §3-3 candidate grade producer (doc above): unknown.
+            let grade = None;
+            let source_eligible =
+                decided_grade(view).map(|grade| grade == stock_strategy::accumulate::Grade::A);
+            let family = self
+                .families
+                .get(instrument)
+                .filter(|fact| fact.at.decision_at_ns() <= now_ns)
+                .map(|fact| fact.family);
+            let eligible = decide_starter(&StarterFacts {
+                grade,
+                source_eligible,
+                extended: None,
+                price: i128::from(price.raw()),
+                anchor: i128::from(scenario.coordinates().entry().raw()),
+                approach: ApproachSide::Below,
+                band_bp: chase_archetype(family).cap_bp(),
+            });
+            if !eligible.eligible {
+                continue;
+            }
+            let Ok(print_id) = fact_event_id(print) else {
+                continue;
+            };
+            let mut read = vec![print_id];
+            let atr = entry_atr(view).and_then(|atr| {
+                if atr.scale() <= price.scale() {
+                    atr.normalize_to(price.scale()).ok()
+                } else {
+                    let factor = 10_i64.checked_pow(u32::from(atr.scale() - price.scale()))?;
+                    atr.round_to_tick(factor, RoundMode::Up)
+                        .ok()?
+                        .normalize_to(price.scale())
+                        .ok()
+                }
+            });
+            if let Some(atr_fact) = view.facts.get(&CapabilityId(ATR_FEATURE.to_owned()))
+                && let Ok(id) = fact_event_id(atr_fact)
+            {
+                read.push(id);
+            }
+            let supports = self
+                .derivation
+                .as_ref()
+                .and_then(|derivation| derivation.key_levels(instrument))
+                .and_then(|(_, levels)| build_structures_below(levels, Some(price), None).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|level| i128::from(level.raw()))
+                .collect();
+            let mut seq = self.seq;
+            let draft = match starter_draft(
+                &candidate,
+                &scenario,
+                &self.active,
+                read,
+                view.delivery_seq,
+                at,
+                &mut seq,
+            ) {
+                Ok(draft) => draft,
+                Err(error) => {
+                    report.refuse("plan.starter_draft", error.code(), &error);
+                    continue;
+                }
+            };
+            self.seq = seq;
+            let quote = self.quotes.quote(market, instrument, now_ns)?;
+            facts.instruments.insert(
+                instrument.to_owned(),
+                InstrumentFacts {
+                    market: view.market,
+                    session: view.session,
+                    last_market_event_ns: self.market_events.get(instrument).copied(),
+                    quote,
+                    adv_turnover: None,
+                    sector: None,
+                    family,
+                    hidden_gem_grade: decided_grade(view),
+                    disclosure: disclosure::entry_gate(
+                        self.derivation.as_ref().map(Derivation::acc_inputs),
+                        self.composition.boot.calendar(view.market),
+                        view.market,
+                        instrument,
+                        now_ns,
+                    ),
+                },
+            );
+            starters.push(StarterDraft {
+                draft,
+                price,
+                supports_below: supports,
+                atr: atr.map(|atr| i128::from(atr.raw())),
+                grade,
+                source_eligible,
+            });
+        }
+        if starters.is_empty() {
+            return Ok(());
+        }
+        let planned = PlanAccount::from_view(view, &facts).and_then(|planned| {
+            let mut seq = self.seq;
+            plan_starters(
+                &StarterInput {
+                    starters: &starters,
+                    candidates: self.scan.candidates(),
+                    active: &self.active,
+                    account: &planned,
+                    market: &facts,
+                    policy,
+                    mode: self.mode,
+                    at,
+                    frame_budget: *room,
+                    started: &started,
+                },
+                &mut seq,
+            )
+            .map(|batch| (batch, seq))
+        });
+        let batch = match planned {
+            Ok((batch, seq)) => {
+                self.seq = seq;
+                batch
+            }
+            Err(error) => {
+                report.refuse("plan.starters", error.code(), &error);
+                return Ok(());
+            }
+        };
+        *room = room.saturating_sub(batch.grants.len());
+        report.skipped.extend(batch.skipped);
+        gathered.allocations.extend(batch.allocation);
+        let mut dropped = BTreeSet::new();
+        for grant in batch.grants {
+            let Some(intent_id) = grant
+                .plan
+                .intents
+                .first()
+                .map(|intent| intent.intent_id().as_str().to_owned())
+            else {
+                continue;
+            };
+            let atr = last
+                .get(grant.draft.candidate_id.instrument_id())
+                .and_then(|view| entry_atr(view));
+            let mut seq = self.seq;
+            let opened = self.manage.open_entry(
+                &EntryOpening {
+                    plan: &grant.plan,
+                    draft: &grant.draft,
+                    atr,
+                    entry_structure_lo: None,
+                    starter: Some(&grant.starter),
+                },
+                self.composition.boot.calendar(market),
+                &mut seq,
+                at,
+            );
+            match opened {
+                Ok(opened) => {
+                    self.seq = seq;
+                    self.absorb(opened, &account, at, gathered, report);
+                    gathered.accounts.insert(account.clone());
+                    gathered.entries.push(grant.plan);
+                }
+                Err(error) => {
+                    report.refuse("manage.open_entry", error.code(), &error);
+                    dropped.insert(intent_id);
+                }
+            }
+        }
+        // A starter whose lot did not open leaves nothing on the tape: its
+        // draft, capital and order links name an order that does not exist.
+        let dropped_candidates: BTreeSet<String> = dropped
+            .iter()
+            .filter_map(|intent| intent.strip_prefix("starter:"))
+            .filter_map(|rest| {
+                rest.rsplit_once('@')
+                    .map(|(candidate, _)| candidate.to_owned())
+            })
+            .collect();
+        let links: Vec<(String, TapeLink)> = batch
+            .links
+            .into_iter()
+            .filter(|link| {
+                !dropped_candidates
+                    .iter()
+                    .any(|candidate| link.item.id().contains(candidate.as_str()))
+            })
+            .map(|link| (account.clone(), link))
+            .collect();
+        if !links.is_empty() {
+            gathered.accounts.insert(account.clone());
+        }
+        gathered.links.extend(links);
         Ok(())
     }
 
@@ -4343,8 +4841,33 @@ impl Runner {
                 )
                 .collect();
             let mut instruments = BTreeMap::new();
+            let mut add_blocks = BTreeMap::new();
+            let acc_inputs = self.derivation.as_ref().map(Derivation::acc_inputs);
             for instrument in held {
                 let quote = self.quotes.quote(market, &instrument, now_ns)?;
+                // A planned add is new risk: the A11 gate the planner holds a
+                // new entry to holds it too (`plan.rs` gate 3).
+                match disclosure::entry_gate(
+                    acc_inputs,
+                    self.composition.boot.calendar(market),
+                    market,
+                    &instrument,
+                    now_ns,
+                ) {
+                    DisclosureGate::NotApplicable | DisclosureGate::Clear { .. } => {}
+                    DisclosureGate::Blocked { source, hit } => {
+                        add_blocks.insert(
+                            instrument.clone(),
+                            format!("DISCLOSURE_BLOCK: {} in {source} (A11)", hit.describe()),
+                        );
+                    }
+                    DisclosureGate::Unknown { reason } => {
+                        add_blocks.insert(
+                            instrument.clone(),
+                            format!("DISCLOSURE_UNKNOWN: {reason} (A11)"),
+                        );
+                    }
+                }
                 instruments.insert(
                     instrument.clone(),
                     InstrumentGates {
@@ -4354,6 +4877,19 @@ impl Runner {
                     },
                 );
             }
+            let new_risk_block = read.view.blocks_new_risk().then(|| {
+                format!(
+                    "kill {:?}, paused {}, clock blocks {}, draining {}",
+                    read.view.kill,
+                    read.view.paused,
+                    read.view.clock_blocks_new_risk,
+                    read.view.draining
+                )
+            });
+            let buy_commission = match &read.policy.fees {
+                FeeSchedule::Kr(model) => model.commission_rate(),
+                FeeSchedule::Us(model) => model.commission_rate(),
+            };
             accounts.insert(
                 account.to_owned(),
                 AccountGates {
@@ -4370,6 +4906,10 @@ impl Runner {
                         .map(|lot| (lot.lot_id.as_str().to_owned(), lot.qty))
                         .collect(),
                     instruments,
+                    new_risk_block,
+                    add_blocks,
+                    cash_available: Some(read.view.cash_available),
+                    buy_commission: Some(buy_commission),
                 },
             );
         }
