@@ -39,9 +39,9 @@ from stockbot.shared.contracts.candidate_schema import GradeMeasurementContract
 from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.quant._numeric import _finite
 
-# 시장 내부지표(DAY_LEVEL) 판정 계약 — 결과를 보기 전에 고정. KR(`krx_breadth_provider`)·US
-# (`us_breadth_provider`) 가 **같은 객체**를 import 한다(사본 금지 — 계층 경계상 두 provider 는 서로를
-# import 할 수 없어 공용 커널이 소유). W6-e/P0c 정산기는 이 객체를 읽는다. UNMEASURED_PRIOR:
+# 시장 내부지표(DAY_LEVEL) 판정 계약 — 결과를 보기 전에 고정. KR(`krx_breadth_provider`)이 import 하고,
+# US 는 같은 산식의 Rust 포트(`stock_data::breadth`, `breadth_measurement_contract` — 2026-10-04 부터 lake
+# 일봉 → `stockbot_io.derive.us_breadth`)가 같은 값을 소유한다(사본 금지 — 공용 커널이 소유). W6-e/P0c 정산기는 이 객체를 읽는다. UNMEASURED_PRIOR:
 # 250관측·|t|≥2 는 관측 표본이 없는 상태에서 정한 사전 기준이다.
 BREADTH_MEASUREMENT_CONTRACT = GradeMeasurementContract(
     metric="spearman_ic_vs_forward_market_return",

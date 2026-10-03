@@ -4,7 +4,7 @@
 """
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -314,84 +314,3 @@ def test_ca_categories_are_the_basis_moving_disclosure_kinds() -> None:
     ):
         assert classify_disclosure(report_nm).category == category
         assert category in CA_DISCLOSURE_CATEGORIES
-
-
-# ── us_intraday 사유 코드 = 커널 SSOT(원장 값 호환) ───────────────────────────────────────────
-
-
-# ── T6: US 원장 envelope v1/v2 판독 호환 ──────────────────────────────────────────────────────
-def _write_store(tmp_path, *, dates, price_basis, symbol="AAPL"):
-    from stockbot.markets.us.sources.us_ohlcv_history_store import (
-        STORE_SOURCE,
-        STORE_VERSION,
-    )
-    from stockbot.shared.utils.atomic_json import write_json
-
-    root = tmp_path / "us_market_ohlcv_history"
-    for index, (date_str, basis) in enumerate(zip(dates, price_basis, strict=True)):
-        payload = {
-            "version": STORE_VERSION if basis else 1,
-            "market": "US",
-            "date": date_str,
-            "source": STORE_SOURCE,
-            "fetched_at": (datetime(2026, 8, 24, tzinfo=UTC) + timedelta(days=index)).isoformat(),
-            "symbol_count": 1,
-            "requested_symbol_count": 1,
-            "bars": {symbol: [10.0, 11.0, 9.0, 10.5, 1000.0]},
-        }
-        if basis:
-            payload["price_basis"] = basis
-        write_json(root / f"US_{date_str}.json", payload, indent=None)
-    return root
-
-
-def test_v1_envelope_reads_as_unknown_basis_and_v2_reads_the_stamp(tmp_path) -> None:
-    from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
-
-    root = _write_store(
-        tmp_path, dates=["20260601", "20260602"], price_basis=[None, None]
-    )
-    store = UsMarketOhlcvStore(root)
-    assert store.price_basis("20260601") == PRICE_BASIS_UNKNOWN
-    bars, integrity = store.history_fetch_with_integrity("20260601", "20260602", "AAPL")
-    assert len(bars) == 2
-    assert integrity.price_basis == PRICE_BASIS_UNKNOWN
-    assert integrity.verdict is BarIntegrityVerdict.UNKNOWN
-
-    assert store.migrate_envelope_price_basis(dry_run=True)["migrated"] == 2
-    assert store.migrate_envelope_price_basis(dry_run=False)["migrated"] == 2
-    assert store.migrate_envelope_price_basis(dry_run=True)["migrated"] == 0
-    assert store.price_basis("20260601") == PRICE_BASIS_ADJUSTED
-    migrated_bars, migrated = store.history_fetch_with_integrity(
-        "20260601", "20260602", "AAPL"
-    )
-    # 값은 그대로다 — 마이그레이션은 envelope 만 건드린다.
-    assert migrated_bars == bars
-    assert migrated.price_basis == PRICE_BASIS_ADJUSTED
-    assert migrated.verdict is BarIntegrityVerdict.COMPLETE
-
-
-def test_mixed_envelope_basis_across_the_window_is_misaligned(tmp_path) -> None:
-    from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
-
-    root = _write_store(
-        tmp_path, dates=["20260601", "20260602"], price_basis=[PRICE_BASIS_ADJUSTED, None]
-    )
-    store = UsMarketOhlcvStore(root)
-    _bars, integrity = store.history_fetch_with_integrity("20260601", "20260602", "AAPL")
-    assert integrity.verdict is BarIntegrityVerdict.MISALIGNED
-    assert CODE_PRICE_BASIS_BOUNDARY_CROSSED in integrity.codes
-
-
-def test_us_history_gap_is_counted_against_the_nyse_calendar(tmp_path) -> None:
-    from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
-
-    # 20260601(월)·20260603(수) 만 보유 — 20260602(화)는 거래일인데 결번.
-    root = _write_store(
-        tmp_path, dates=["20260601", "20260603"],
-        price_basis=[PRICE_BASIS_ADJUSTED, PRICE_BASIS_ADJUSTED],
-    )
-    store = UsMarketOhlcvStore(root)
-    _bars, integrity = store.history_fetch_with_integrity("20260601", "20260603", "AAPL")
-    assert integrity.verdict is BarIntegrityVerdict.GAPPED
-    assert integrity.gap_count == 1 and integrity.expected_bars == 3

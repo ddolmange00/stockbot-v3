@@ -40,9 +40,9 @@
 
 - **루트 (2)**: `us_market_clock.py`, `us_index_history.py` (`us_cost_model`·`us_tick` 은 STR-25 삭제 — Rust `stock-data` 가 정본)
 - **sources/SEC·EDGAR (11)**: `sec_edgar_client`, `sec_submissions`, `sec_company_filing`, `sec_facts_store`, `sec_8k_items`, `sec_form4`, `sec_13f`, `sec_schedule13`, `sec_nport`, `sec_ftd`, `sec_research` (8-K 전문검색 색인 `us_edgar_fts` 는 소비자였던 미장 스캔과 함께 STR-25 S4 삭제)
-- **sources/시세·유니버스 (7)**: `nasdaq_universe`, `yf_bar_provider`(`fetch_yf_daily_bars_bulk`), `us_ohlcv_backfill`, `us_ohlcv_history_store`, `kis_us_quote_feed`, `kis_us_realtime`, `kis_us_symbol_master`
+- **sources/시세·유니버스 (5)**: `nasdaq_universe`, `us_lake_daily`(lake US D1 판독 — 2026-10-04 에 yfinance 일자별 JSON 원장 `us_ohlcv_history_store`·`yf_bar_provider`·`us_ohlcv_backfill` 을 대체), `kis_us_quote_feed`, `kis_us_realtime`, `kis_us_symbol_master`
 - **sources/매크로·심리 (7)**: `fred_client`, `official_macro_releases`, `macro_reaction_collector`, `polymarket_macro`, `aaii_sentiment`, `vix_term_structure`, `alpha_vantage`
-- **sources/섹터·breadth·팩터 (5)**: `us_sector_provider`, `official_sector_data`, `spdr_sector_holdings`, `us_breadth_provider`, `us_market_daily`(미장 일 수집 — 상장·스크리너 캐시·OHLCV 원장·시장 폭 원장, STR-25 S4; 잔차 모멘텀 `us_factor_provider` 는 Rust `derive_grade` 포트로 대체돼 삭제)
+- **sources/섹터·breadth·팩터 (4)**: `us_sector_provider`, `official_sector_data`, `spdr_sector_holdings`, `us_market_daily`(미장 일 수집 — 스크리너 캐시 + lake US D1 → `features` `MKT:US` 시장 폭(`stockbot_io.derive.us_breadth`, Rust `stock_data::breadth`); 2026-10-04 에 OHLCV·시장 폭 JSON 원장과 `us_breadth_provider` 를 대체. 잔차 모멘텀 `us_factor_provider` 는 Rust `derive_grade` 포트로 대체돼 삭제)
 - **sources/기타 (2)**: `finnhub_client`, `finra_short`
 - **analysis/ (2)**·**calendar/ (2)**: 위 표 참조
 
@@ -58,7 +58,7 @@
 ## 상태 파일 (`../shared/paths.py` · `../shared/us_paths.py`)
 
 KR: `market_ohlcv_cache_dir()`, `krx_supply_short_cache_dir()`, `krx_short_balance_ledger_dir()`, `kis_sector_master_cache_path()`, `kr_liquidity_floor_path()`, `index_history_cache_path()`
-US: `us_market_ohlcv_cache_dir()`, `us_universe_master_cache_path()`, `us_cik_map_cache_path()`, `us_sec_facts_dir()`, `us_breadth_daily_path()`, `us_8k_event_index_path()`
+US: `us_universe_master_cache_path()`, `us_cik_map_cache_path()`, `us_sec_facts_dir()`, `us_8k_event_index_path()` (일봉·시장 폭은 lake — `us_lake_daily`, `features` `MKT:US`)
 
 ## 테스트
 

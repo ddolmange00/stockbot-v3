@@ -53,7 +53,7 @@
 
 원장·리포트 = `entry_deny_log_path()` · `verdict_reports_dir()` · `improvement_dir()` · `weekly_review_dir()`(STR-8 주 1파일).
 forward 정산 = `candidate_grade_forward_path()` · `core_screen_forward_path()` · `us_core_screen_forward_path()` · `stock_direction_grade_ledger_path()`/`_report_path()` · `us_stock_direction_grade_ledger_path()`/`_report_path()`.
-입력 캐시 = `candidates_dir()` · `market_ohlcv_cache_dir()` · `us_market_ohlcv_cache_dir()` · `index_history_cache_path()` · `market_internals_history_path()`. 계층 = `../../ARCHITECTURE.md` §6.
+입력 캐시 = `candidates_dir()` · `market_ohlcv_cache_dir()` · lake US D1(`stockbot.markets.us.sources.us_lake_daily`) · `index_history_cache_path()` · `market_internals_history_path()`. 계층 = `../../ARCHITECTURE.md` §6.
 
 ## 6. 테스트
 

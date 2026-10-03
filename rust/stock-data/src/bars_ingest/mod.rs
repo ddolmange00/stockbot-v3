@@ -12,6 +12,8 @@
 //! * [`snapshot`] — the commit plan of one partition (status reconciliation, lineage union, the CAS
 //!   slot);
 //! * [`minute`] — the KIS 1-minute bar checks and the KR cumulative-turnover chain;
+//! * [`panel`] — the daily panel the per-date ledgers' readers moved to (PIT revision choice, session
+//!   row counts, collected sessions);
 //! * [`scan`] — the partition scans the backfill jobs plan with (turnover ranking, other sources'
 //!   last bar, held bars).
 //!
@@ -25,6 +27,7 @@ pub mod decimal;
 pub mod markers;
 pub mod merge;
 pub mod minute;
+pub mod panel;
 pub mod pyrepr;
 pub mod rows;
 pub mod scan;

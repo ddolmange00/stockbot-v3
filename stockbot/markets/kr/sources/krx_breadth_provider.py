@@ -286,8 +286,8 @@ class KrxMarketBreadthProvider:
 # **계산은 이 모듈이 소유하지 않는다**: 이력 축(이평 상회 비율·52주 신고/신저·평활 A/D)의 산식 SSOT 는
 # KR/US 공용 커널 :mod:`stockbot.market_data.breadth_internals` 이고, 하루 스냅샷 축(4값 health 라벨·
 # 상위 N 집중도)의 SSOT 는 계속 :func:`compute_market_breadth` 다. 이 함수는 **두 SSOT 에 로컬 재료를
-# 먹이는 어댑터**이며, 미장 자매(``stockbot.markets.us.sources.us_breadth_provider.UsBreadthProvider``)와
-# 같은 규약이다(스캔당 1회 · 실패는 사유를 든 None · 출처는 라벨에 안 섞음).
+# 먹이는 어댑터다(스캔당 1회 · 실패는 사유를 든 None · 출처는 라벨에 안 섞음). 미장은 2026-10-04 부터 같은
+# 산식의 Rust 포트가 lake 일봉에서 직접 계산한다(``stockbot_io.derive.us_breadth``).
 #
 # 재료는 둘 다 이미 디스크에 있다(신규 콜 0):
 #   * 봉 = per-date 전시장 OHLCV 캐시(``MarketOhlcvCache.history_fetch`` — 판독 전용 진입점)
@@ -303,7 +303,7 @@ BREADTH_CACHE_MEMBERSHIP_UNAVAILABLE = "MEMBERSHIP_UNAVAILABLE"
 BREADTH_CACHE_NO_ANCHOR_BARS = "NO_ANCHOR_BARS"
 BREADTH_CACHE_SOURCE = "LOCAL_CACHE"
 
-# 결과를 보기 전에 고정한 DAY_LEVEL 판정 계약 — 미장 자매(``us_breadth_provider``)와 **같은 객체**를
+# 결과를 보기 전에 고정한 DAY_LEVEL 판정 계약 — 미장(Rust ``stock_data::breadth``)과 **같은 값**을
 # 공용 커널(``stockbot.market_data.breadth_internals``)에서 import 한다. 계층 경계(``stockbot.app.scan`` ↛
 # ``us_trade``)상 서로를 import 할 수 없어 사본 2벌이 있었고, 그것을 커널 소유 1벌로 접었다.
 KR_BREADTH_MEASUREMENT_CONTRACT = BREADTH_MEASUREMENT_CONTRACT

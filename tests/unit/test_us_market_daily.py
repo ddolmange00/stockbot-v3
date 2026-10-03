@@ -1,126 +1,97 @@
-"""us_market_daily — the market data the retired US display scan wrote as side effects (STR-25 S4).
+"""us_market_daily — the US market internals derived from the lake (no yfinance, no per-date JSON).
 
-Injected providers, offline. The rules pinned here are the scan's own (its write-through and
-breadth tests moved with the code): an outage pass persists nothing, a degraded pass writes only
-the latest session, the breadth row is the session's first and never rewritten, and a screener
-failure does not stop the ledgers.
+Offline: a ``tmp_path`` lake seeded like the daily ingest. Pinned:
+
+* a recent completed session the lake holds as a cross-section gets one ``us_breadth_*`` set in
+  ``features`` ``MKT:US`` (method 2.0.0), committed once — a re-run adds nothing;
+* a session the atlas has not collected yet (only a few symbols that day) is not computed; the next
+  run computes it once it is collected;
+* a screener failure does not stop the breadth; a dry run commits nothing.
 """
+
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from pathlib import Path
+
+import pytest
 
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
-from stockbot.markets.us.sources.nasdaq_universe import NasdaqUniverse, UsSymbol
-from stockbot.markets.us.sources.us_breadth_provider import UsBreadthDailyLedger
 from stockbot.markets.us.sources.us_market_daily import collect_us_market_daily
-from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
 from stockbot.markets.us.sources.us_sector_provider import UsSectorScreenerError
-from stockbot.markets.us.sources.yf_bar_provider import BulkBarsResult
-from stockbot.shared.contracts.daily_bar import DailyBar
-from stockbot.shared.paths import us_market_ohlcv_cache_dir
+from tests.unit._us_lake import seed_us_d1
 
-# Friday 2026-07-10 18:00 ET — the latest completed session is the same day.
-_NOW = datetime(2026, 7, 10, 22, 0, tzinfo=UTC)
-_CAL = UsTradingCalendar()
-_LATEST = date(2026, 7, 10)
-_SESSIONS = 300
+stockcore = pytest.importorskip("stockcore")
+if not hasattr(stockcore, "bars_breadth_internals"):
+    pytest.skip("installed stockcore predates bars_breadth_internals", allow_module_level=True)
 
-
-def _dates(n: int, end: date = _LATEST) -> list[str]:
-    days = _CAL.trading_days_between(date(2025, 1, 2), end)
-    return [d.strftime("%Y%m%d") for d in days[-n:]]
+CAL = UsTradingCalendar()
+LATEST = date(2026, 7, 10)
+DAYS = CAL.trading_days_between(date(2025, 4, 1), LATEST)[-260:]
+NOW = datetime(2026, 7, 10, 22, 0, tzinfo=UTC)  # Friday 18:00 ET
+PIT = int(datetime(2026, 7, 10, 21, 0, tzinfo=UTC).timestamp()) * 10**9
 
 
-def _bars(closes: dict[str, float]) -> tuple[DailyBar, ...]:
-    return tuple(
-        DailyBar(date=d, open=c * 0.99, high=c * 1.01, low=c * 0.98, close=c, volume=1_500_000.0)
-        for d, c in sorted(closes.items())
-    )
-
-
-def _trend(start: float, step: float, end: date = _LATEST) -> dict[str, float]:
-    return {d: start * (step ** i) for i, d in enumerate(_dates(_SESSIONS, end))}
-
-
-def _universe(symbols: list[str]) -> NasdaqUniverse:
-    rows = tuple(
-        UsSymbol(symbol=s, yf_symbol=s, exchange="NASDAQ", is_etf=False, security_name=s)
-        for s in symbols
-    )
-    return NasdaqUniverse(symbols=rows, counts={"raw": len(rows), "kept": len(rows)})
-
-
-def _bulk(closes_by_symbol: dict[str, dict[str, float]], *, failed_batches: int = 0) -> BulkBarsResult:
-    bars = {s: _bars(c) for s, c in closes_by_symbol.items()}
-    return BulkBarsResult(
-        bars=bars, requested=len(bars), returned=len(bars), empty_symbols=(),
-        failed_batches=failed_batches,
-    )
-
-
-def _panel() -> dict[str, dict[str, float]]:
-    """13 symbols up and 12 down on the last session."""
-    up = {f"U{i}": _trend(10.0 + i, 1.01) for i in range(13)}
-    down = {f"D{i}": _trend(500.0 + i, 0.995) for i in range(12)}
+def _closes(days) -> dict[str, dict[date, float]]:
+    up = {f"U{i:02d}": {d: (10.0 + i) * 1.01 ** k for k, d in enumerate(days)} for i in range(13)}
+    down = {f"D{i:02d}": {d: (500.0 + i) * 0.995 ** k for k, d in enumerate(days)} for i in range(12)}
     return {**up, **down}
 
 
-def _run(tmp_path, closes_by_symbol, *, failed_batches=0, load_sectors=None):
-    store = UsMarketOhlcvStore(us_market_ohlcv_cache_dir(tmp_path / "state"), calendar=_CAL)
-    ledger = UsBreadthDailyLedger(tmp_path / "state" / "us_breadth_daily.json")
-    summary = collect_us_market_daily(
-        now=_NOW,
-        load_universe=lambda: _universe(sorted(closes_by_symbol)),
-        fetch_bars=lambda _symbols: _bulk(closes_by_symbol, failed_batches=failed_batches),
-        history_store=store,
-        breadth_ledger=ledger,
-        load_sectors=load_sectors,
-        calendar=_CAL,
+def _rows(features: Path, feature: str) -> list[dict]:
+    partition = stockcore.market_features_partition("US", int(NOW.timestamp()) * 10**9)
+    if stockcore.lake_current_generation(str(features), "features", partition) is None:
+        return []
+    return [r for r in stockcore.lake_read_features(str(features), partition)["rows"] if r["feature_id"] == feature]
+
+
+def _run(tmp_path: Path, *, now=NOW, catch_up=1, load_sectors=None, dry_run=False):
+    return collect_us_market_daily(
+        now=now, bars_root=tmp_path / "canonical", features_root=tmp_path / "features",
+        load_sectors=load_sectors, calendar=CAL, catch_up=catch_up, dry_run=dry_run,
     )
-    return summary, store, ledger
 
 
-def test_a_clean_pass_backfills_the_ledger_and_records_the_breadth_once(tmp_path):
-    summary, store, ledger = _run(tmp_path, _panel())
-    assert summary.session == _LATEST and summary.quality_passed == 25
-    assert summary.history_counts["dates_written"] == _SESSIONS
-    assert store.load_cached_trading_days(limit=1) == ["20260710"]
-    rows = ledger.load()
-    assert list(rows) == ["20260710"]
-    assert (rows["20260710"]["advances"], rows["20260710"]["declines"]) == (13, 12)
-    assert summary.breadth_recorded is True
-    first = ledger.path.read_text("utf-8")
+def test_a_collected_session_gets_its_breadth_once(tmp_path) -> None:
+    seed_us_d1(tmp_path / "canonical", _closes(DAYS), pit_ns=PIT)
+    summary = _run(tmp_path)
+    assert summary.session == LATEST and summary.available == ["20260710"]
+    assert summary.computed["20260710"]["axis"] == 253
+    advances = _rows(tmp_path / "features", "us_breadth_advances")
+    assert [(r["value_raw"], r["feature_version"], r["available_at_ns"]) for r in advances] == [
+        (13, "2.0.0", int(NOW.timestamp() * 1e9))]
+    pct = _rows(tmp_path / "features", "us_breadth_above_ma50_pct")
+    assert pct[0]["value_kind"] == "RATIO" and pct[0]["sample_n"] == 25
 
-    again, _store, _ledger = _run(tmp_path, _panel())
-    assert again.breadth_recorded is False            # the session's first row stays
-    assert ledger.path.read_text("utf-8") == first
-    assert again.history_counts["dates_written"] == 0
+    again = _run(tmp_path)
+    assert again.already == ["20260710"] and again.computed == {} and again.rows_added == 0
 
 
-def test_an_outage_pass_persists_nothing(tmp_path):
-    """2026-08-18: zero failed batches, yet the bars were stale — coverage below half is an
-    outage, and the immutable ledger must not freeze it."""
-    stale = dict.fromkeys(_dates(_SESSIONS, end=date(2026, 6, 1)), 15.0)
-    closes = {"U0": _trend(10.0, 1.01), "S1": stale, "S2": stale, "S3": stale, "S4": stale}
-    summary, store, ledger = _run(tmp_path, closes)
-    assert summary.quality_passed == 1
-    assert summary.drop_reasons["low_quality_coverage_abort"] == 1
-    assert store.load_cached_trading_days() == []
-    assert ledger.load() == {}
+def test_a_session_the_atlas_has_not_collected_waits(tmp_path) -> None:
+    lake = tmp_path / "canonical"
+    seed_us_d1(lake, _closes(DAYS[:-1]), pit_ns=PIT)
+    # the runner's daily ingest wrote three symbols for the last session — not a cross-section
+    seed_us_d1(lake, {s: {LATEST: 20.0} for s in ("U00", "U01", "U02")}, pit_ns=PIT)
+    summary = _run(tmp_path)
+    assert summary.computed == {} and not _rows(tmp_path / "features", "us_breadth_advances")
+    assert any("아틀라스 미수집" in note for note in summary.notes)
+
+    early = {"U00", "U01", "U02"}
+    seed_us_d1(lake, {s: {LATEST: v[LATEST]} for s, v in _closes(DAYS).items() if s not in early},
+               pit_ns=PIT)
+    later = _run(tmp_path)
+    assert list(later.computed) == ["20260710"]
 
 
-def test_a_degraded_pass_writes_only_the_latest_session(tmp_path):
-    summary, store, _ledger = _run(tmp_path, _panel(), failed_batches=1)
-    assert summary.degraded is True
-    assert store.load_cached_trading_days() == ["20260710"]
+def test_a_screener_failure_does_not_stop_the_breadth_and_a_dry_run_writes_nothing(tmp_path) -> None:
+    seed_us_d1(tmp_path / "canonical", _closes(DAYS), pit_ns=PIT)
 
-
-def test_a_screener_failure_does_not_stop_the_ledgers(tmp_path):
     def broken():
         raise UsSectorScreenerError("HTTP 503")
 
-    summary, store, ledger = _run(tmp_path, _panel(), load_sectors=broken)
-    assert summary.drop_reasons["sector_screener_unavailable"] == 1
-    assert summary.sectors is None
-    assert store.load_cached_trading_days(limit=1) == ["20260710"]
-    assert list(ledger.load()) == ["20260710"]
+    dry = _run(tmp_path, load_sectors=broken, dry_run=True)
+    assert dry.drop_reasons["sector_screener_unavailable"] == 1
+    assert list(dry.computed) == ["20260710"] and dry.rows_added > 0
+    assert not (tmp_path / "features").exists() or not _rows(tmp_path / "features", "us_breadth_advances")
+    real = _run(tmp_path, load_sectors=broken)
+    assert real.rows_added == dry.rows_added and real.generations

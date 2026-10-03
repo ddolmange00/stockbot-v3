@@ -108,8 +108,6 @@ __all__ = [
     "TOSS_ORDERS_DIRNAME",
     "TOSS_PNL_SAMPLES_DIRNAME",
     "TOSS_REFRESH_REQUESTS_DIRNAME",
-    "US_BREADTH_DAILY_FILENAME",
-    "US_MARKET_OHLCV_CACHE_DIRNAME",
     "US_UNIVERSE_MASTER_FILENAME",
     "VERDICT_REPORTS_DIRNAME",
     "WATCHLIST_DISCLOSURES_FILENAME",
@@ -247,7 +245,6 @@ __all__ = [
     "toss_orders_dir",
     "toss_pnl_samples_dir",
     "toss_refresh_requests_dir",
-    "us_breadth_daily_path",
     "us_cik_map_cache_path",
     "us_core_book_path",
     "us_core_fills_path",
@@ -255,7 +252,6 @@ __all__ = [
     "us_core_status_path",
     "us_index_history_cache_path",
     "us_intraday_evidence_log_path",
-    "us_market_ohlcv_cache_dir",
     "us_sec_facts_dir",
     "us_sec_facts_path",
     "us_sector_etf_holdings_path",
@@ -462,8 +458,6 @@ MARKET_OHLCV_CACHE_DIRNAME = "market_ohlcv_history"  # per-date 전시장 OHLCV 
 # L1 유동성 하한 재교정 원장(SH-2.7 델타). per-date OHLCV 캐시(위)의 거래대금 분포에서 산출한
 # **적용 하한 1건**과 그 계보(표본일·분위·원값·클램프·사유)를 담는다 — 스캔이 쓰고 데스크가 읽는다.
 KR_LIQUIDITY_FLOOR_FILENAME = "kr_liquidity_floor.json"
-US_MARKET_OHLCV_CACHE_DIRNAME = "us_market_ohlcv_history"  # per-date 전유니버스 US OHLCV 원장(미장)
-US_BREADTH_DAILY_FILENAME = "us_breadth_daily.json"  # 미장 시장 내부지표 일 원장(원장 파생·콜 0)
 KRX_SUPPLY_SHORT_CACHE_DIRNAME = "krx_supply_short"  # per-date·per-symbol KRX 일별 수급 캐시
 # 공매도 **순보유잔고** 원장(W11-C). 같은 루트의 형제 `short/`(구 KRX MDC 자동수집 일 캐시)·
 # `short_sale/`(KIS 공매도 거래량)와 **다른 축**이라 디렉토리를 분리한다 — 특히 `short/` 와
@@ -1252,7 +1246,7 @@ def stock_direction_grade_report_path(learning_dir: str | Path | None = None) ->
 def us_sec_facts_dir(observe_dir: str | Path) -> Path:
     """US-1 SEC 정규화 재무 compact 캐시 디렉토리(``<us observe>/sec_facts``).
 
-    :func:`us_market_ohlcv_cache_dir` 과 같은 이유로 **observe_dir 이 필수**다 — US 데이터 루트
+    **observe_dir 이 필수**다 — US 데이터 루트
     SSOT 는 ``us_trade/paths.py``(``data/us/observe``)이고, KR 기본값으로 폴백하면 미장 재무가
     국장 트리에 조용히 섞인다. 파일 = 심볼당 1개(``<SYMBOL>.json``, 심볼은 대문자 시작)이고
     수집 영수증만 ``_receipt.json`` 으로 같은 자리에 놓인다(밑줄 접두 = 심볼과 충돌 불가).
@@ -1589,30 +1583,6 @@ def kr_liquidity_floor_path(state_dir: str | Path | None = None) -> Path:
     return root / KR_LIQUIDITY_FLOOR_FILENAME
 
 
-def us_market_ohlcv_cache_dir(state_dir: str | Path) -> Path:
-    """per-date 전유니버스 **US** OHLCV 원장 디렉터리(``US_YYYYMMDD.json``·미장 스캔 write-through).
-
-    :func:`market_ohlcv_cache_dir` 의 미장 자매다. 차이는 **state_dir 이 필수**라는 점 하나 —
-    US 데이터 루트 SSOT 는 ``us_trade/paths.py``(``data/us/state``)이고, 여기서 KR 기본값
-    (``data/state``)으로 폴백하면 미장 봉이 국장 트리에 조용히 섞인다. 그래서 기본값을 두지 않고
-    호출자(US 러너)가 자기 계층 루트를 넘기게 강제한다. 생산자·판독 계약은
-    ``us_trade/observe/providers/us_ohlcv_history_store.py`` 가 소유한다.
-    """
-    return Path(state_dir) / US_MARKET_OHLCV_CACHE_DIRNAME
-
-
-def us_breadth_daily_path(state_dir: str | Path) -> Path:
-    """미장 **시장 내부지표 일 원장** 경로(A/D·이평 상회 비율·52주 신고가저가 — 세션당 1행).
-
-    :func:`us_market_ohlcv_cache_dir` 와 같은 규약이다(``state_dir`` 필수 — US 루트 SSOT 는
-    ``us_trade/paths.py``, KR 기본값으로 폴백하면 미장 관측이 국장 트리에 섞인다). 내용은 그
-    OHLCV 원장에서 **계산된 파생 관측물**이라 신규 네트워크 콜이 없고, 세션 키는 한 번 쓰이면
-    덮이지 않는다(불변 — 측정의 전제). 생산·판독 계약은
-    ``us_trade/observe/providers/us_breadth_provider.py`` 가 소유한다.
-    """
-    return Path(state_dir) / US_BREADTH_DAILY_FILENAME
-
-
 def krx_supply_short_cache_dir(state_dir: str | Path | None = None) -> Path:
     """KRX 수급·공매도 일 캐시 공통 루트(하위 provider별 per-date 파일)."""
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
@@ -1735,7 +1705,7 @@ def alpha_vantage_state_path(state_dir: str | Path, artifact: str) -> Path:
 def us_sector_etf_holdings_path(state_dir: str | Path) -> Path:
     """미장 **섹터 ETF 보유종목** 관측 경로(``us_sector_etf_holdings.v1`` — SPDR 일간 공시 파생).
 
-    :func:`us_breadth_daily_path` 와 같은 규약(``state_dir`` 필수)이다. 관측 전용 축이라 섹터
+    ``state_dir`` 가 필수다(US 루트 SSOT 는 ``data/us`` — KR 기본값 폴백 금지). 관측 전용 축이라 섹터
     소속 판정의 현행 SSOT(``us_sector_provider`` NASDAQ 스크리너)를 대체하지 않는다 — 두 소스의
     불일치 계량이 용도이며 생산·판독 계약은
     ``us_trade/observe/providers/spdr_sector_holdings.py`` 가 소유한다.

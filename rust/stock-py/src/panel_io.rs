@@ -1,0 +1,317 @@
+//! `stockcore` daily-panel bindings — the lake readers that replaced the per-date JSON ledgers
+//! (`data/us/state/us_market_ohlcv_history/US_<date>.json`, `us_breadth_daily.json`).
+//!
+//! * [`bars_daily_panel`] — the `D1` bars of a session range for the wanted instruments, one value
+//!   per bar (`stock_data::bars_ingest::panel`: the highest revision known at an instant), with the
+//!   per-session instrument counts and the sessions the lineage says were collected.
+//! * [`bars_breadth_internals`] — the same panel folded into the market-breadth kernel
+//!   (`stock_data::breadth`, the port of `stockbot/market_data/breadth_internals.py`), the US
+//!   corporate-action guard injected with the caller's limit.
+//!
+//! The month partitions are read here, in Rust, so a market's ~6,000 instruments × hundreds of
+//! sessions never cross into Python as row dicts — only the columns a reader asked for do. No
+//! rule lives here; the crate owns the choice of revision and the breadth arithmetic.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use arrow::array::{Array, Int64Array, StringArray, UInt8Array, UInt32Array};
+use chrono::NaiveDate;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PyString};
+
+use stock_data::bar::Bar;
+use stock_data::bars_ingest::panel::{
+    DailyPanel, DailyPanelBuilder, PanelRow, rescale, ticks_to_f64,
+};
+use stock_data::breadth::{
+    BreadthField, BreadthInternalsAccumulator, BreadthInternalsParams, log_return_jump,
+};
+use stock_data::calendar::market_tz;
+use stock_domain::arrow_schema::Timeframe;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
+use stock_lake::layout;
+
+use crate::bars_io::{DATASET, bars_partition_of, kernel_err, lake_err, read_partition, typed};
+
+fn date_of(text: &str, what: &str) -> PyResult<NaiveDate> {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d")
+        .or_else(|_| NaiveDate::parse_from_str(text, "%Y%m%d"))
+        .map_err(|_| PyValueError::new_err(format!("{what} 는 YYYY-MM-DD 또는 YYYYMMDD 다: {text:?}")))
+}
+
+fn key_of(day: NaiveDate) -> String {
+    day.format("%Y%m%d").to_string()
+}
+
+/// Reads the `D1` month partitions `start..=end` touches into a panel. A partition with
+/// quarantined files is refused (a short history read as whole would be a false fact).
+fn read_panel(
+    py: Python<'_>,
+    root: &str,
+    market: &str,
+    start: NaiveDate,
+    end: NaiveDate,
+    wanted: Option<HashSet<String>>,
+    known_at_ns: Option<i64>,
+) -> PyResult<(DailyPanel, Vec<(String, u64)>)> {
+    if end < start {
+        return Err(PyValueError::new_err(format!(
+            "끝 {end} 가 시작 {start} 보다 앞이다"
+        )));
+    }
+    let market_id = MarketId::from_code(market).map_err(|err| PyValueError::new_err(err.to_string()))?;
+    let mut builder = DailyPanelBuilder::new(market_tz(market_id), start, end, wanted, known_at_ns);
+    let root_path = Path::new(root);
+    let mut generations = Vec::new();
+    for month in DailyPanelBuilder::month_starts(start, end) {
+        let partition = bars_partition_of(market_id, Timeframe::D1, &month.to_string())?;
+        let dir = layout::partition_dir(root_path, DATASET, &partition).map_err(lake_err)?;
+        if py
+            .detach(|| layout::read_current(&dir))
+            .map_err(lake_err)?
+            .is_none()
+        {
+            continue;
+        }
+        let read = read_partition(py, root_path, &partition)?;
+        if !read.quarantined.is_empty() {
+            return Err(PyRuntimeError::new_err(format!(
+                "bars {partition} generation {} 에 격리된 파일이 있다 — 짧아진 이력을 온전한 것으로 읽지 않는다",
+                read.generation
+            )));
+        }
+        builder.add_lineage(&read.source_revisions).map_err(kernel_err)?;
+        for batch in &read.batches {
+            let instrument = typed::<StringArray>(batch, "instrument_id")?;
+            let ts = typed::<Int64Array>(batch, "ts_ns")?;
+            let open = typed::<Int64Array>(batch, "open")?;
+            let high = typed::<Int64Array>(batch, "high")?;
+            let low = typed::<Int64Array>(batch, "low")?;
+            let close = typed::<Int64Array>(batch, "close")?;
+            let scale = typed::<UInt8Array>(batch, "price_scale")?;
+            let volume = typed::<Int64Array>(batch, "volume")?;
+            let turnover = typed::<Int64Array>(batch, "turnover")?;
+            let pit = typed::<Int64Array>(batch, "pit_available_at_ns")?;
+            let source = typed::<StringArray>(batch, "source_id")?;
+            let revision = typed::<UInt32Array>(batch, "revision")?;
+            for i in 0..batch.num_rows() {
+                builder.add_row(PanelRow {
+                    instrument_id: instrument.value(i),
+                    ts_ns: ts.value(i),
+                    open: open.value(i),
+                    high: high.value(i),
+                    low: low.value(i),
+                    close: close.value(i),
+                    price_scale: scale.value(i),
+                    volume: volume.value(i),
+                    turnover: (!turnover.is_null(i)).then(|| turnover.value(i)),
+                    pit_available_at_ns: pit.value(i),
+                    source_id: source.value(i),
+                    revision: i64::from(revision.value(i)),
+                });
+            }
+        }
+        generations.push((partition, read.generation));
+    }
+    Ok((builder.finish(), generations))
+}
+
+fn common_dict<'py>(
+    py: Python<'py>,
+    panel: &DailyPanel,
+    generations: Vec<(String, u64)>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    let rows = PyDict::new(py);
+    for (day, count) in &panel.session_rows {
+        rows.set_item(key_of(*day), count)?;
+    }
+    out.set_item("session_rows", rows)?;
+    out.set_item(
+        "covered",
+        panel.covered.iter().map(|d| key_of(*d)).collect::<Vec<_>>(),
+    )?;
+    out.set_item("generations", generations)?;
+    out.set_item("unknown_yet", panel.unknown_yet)?;
+    Ok(out)
+}
+
+/// The `D1` bars of sessions `start..=end` (market-local dates) from the lake.
+///
+/// `symbols` = the instruments to return (all when `None`); `known_at_ns` = the reading instant —
+/// a row received later is not read, and of the rows known then a bar is its highest revision.
+///
+/// Returns `{"bars": {instrument: {"days": [YYYYMMDD], "open"/"high"/"low"/"close": [float],
+/// "volume": [int], "turnover": [float | None], "source": [source_id]}}, "session_rows":
+/// {YYYYMMDD: instruments with a bar}, "covered": [YYYYMMDD with a D1 coverage marker],
+/// "generations": [(partition, generation)], "unknown_yet": rows not known at the instant}`.
+/// Prices are `ticks / 10**price_scale` as Python's true division gives them. A wanted instrument
+/// with no bar is absent from `bars`.
+#[pyfunction]
+#[pyo3(signature = (root, market, start, end, *, symbols=None, known_at_ns=None))]
+fn bars_daily_panel<'py>(
+    py: Python<'py>,
+    root: &str,
+    market: &str,
+    start: &str,
+    end: &str,
+    symbols: Option<Vec<String>>,
+    known_at_ns: Option<i64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let start = date_of(start, "start")?;
+    let end = date_of(end, "end")?;
+    let wanted = symbols.map(|list| list.into_iter().collect::<HashSet<String>>());
+    let (panel, generations) = read_panel(py, root, market, start, end, wanted, known_at_ns)?;
+    let sources: Vec<Bound<'py, PyString>> =
+        panel.sources.iter().map(|s| PyString::new(py, s)).collect();
+    let bars = PyDict::new(py);
+    for (instrument, list) in &panel.bars {
+        let entry = PyDict::new(py);
+        let days = PyList::empty(py);
+        let open = PyList::empty(py);
+        let high = PyList::empty(py);
+        let low = PyList::empty(py);
+        let close = PyList::empty(py);
+        let volume = PyList::empty(py);
+        let turnover = PyList::empty(py);
+        let source = PyList::empty(py);
+        for bar in list {
+            let scale = i64::from(bar.price_scale);
+            days.append(key_of(bar.day))?;
+            open.append(ticks_to_f64(bar.open, scale))?;
+            high.append(ticks_to_f64(bar.high, scale))?;
+            low.append(ticks_to_f64(bar.low, scale))?;
+            close.append(ticks_to_f64(bar.close, scale))?;
+            volume.append(bar.volume)?;
+            turnover.append(bar.turnover.map(|t| ticks_to_f64(t, scale)))?;
+            source.append(&sources[bar.source])?;
+        }
+        entry.set_item("days", days)?;
+        entry.set_item("open", open)?;
+        entry.set_item("high", high)?;
+        entry.set_item("low", low)?;
+        entry.set_item("close", close)?;
+        entry.set_item("volume", volume)?;
+        entry.set_item("turnover", turnover)?;
+        entry.set_item("source", source)?;
+        bars.set_item(instrument, entry)?;
+    }
+    let out = common_dict(py, &panel, generations)?;
+    out.set_item("bars", bars)?;
+    Ok(out)
+}
+
+/// Market-breadth internals of the last session of `sessions` (the caller's trading-day axis,
+/// ascending, the judged session last) from the lake's `D1` bars.
+///
+/// `ca_log_return_limit` = the corporate-action guard (`|ln(close/previous)| >= limit` inside a
+/// window drops the symbol from that axis — the US screen's `has_corporate_action_jump`); `None` =
+/// no guard (the kernel then says `CA_GUARD_NOT_INJECTED`). The other knobs are
+/// `BreadthInternalsParams`'.
+///
+/// Returns `{"snapshot": <the kernel's flat record> | None, "symbols_seen", "invalid_bars",
+/// "session_rows", "covered", "generations", "unknown_yet"}` — `snapshot` is `None` when fewer than
+/// `min_members` symbols traded on the judged session. A bar the kernel's `Bar` refuses (inverted,
+/// negative volume) is counted in `invalid_bars` and not fed.
+#[pyfunction]
+#[pyo3(signature = (
+    root, market, sessions, *, symbols=None, known_at_ns=None, ca_log_return_limit=None,
+    ma_windows=vec![20, 50, 200], high_low_window=252, ad_smoothing_sessions=10, min_members=20,
+    min_window_coverage=0.9
+))]
+#[allow(clippy::too_many_arguments)]
+fn bars_breadth_internals<'py>(
+    py: Python<'py>,
+    root: &str,
+    market: &str,
+    sessions: Vec<String>,
+    symbols: Option<Vec<String>>,
+    known_at_ns: Option<i64>,
+    ca_log_return_limit: Option<f64>,
+    ma_windows: Vec<usize>,
+    high_low_window: usize,
+    ad_smoothing_sessions: usize,
+    min_members: usize,
+    min_window_coverage: f64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let axis: Vec<NaiveDate> = sessions
+        .iter()
+        .map(|s| date_of(s, "sessions"))
+        .collect::<PyResult<_>>()?;
+    let params = BreadthInternalsParams::new(
+        &ma_windows,
+        high_low_window,
+        ad_smoothing_sessions,
+        min_members,
+        min_window_coverage,
+    )
+    .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    let (Some(first), Some(last)) = (axis.first().copied(), axis.last().copied()) else {
+        return Err(PyValueError::new_err("sessions 가 비었다"));
+    };
+    let wanted = symbols.map(|list| list.into_iter().collect::<HashSet<String>>());
+    let (panel, generations) = read_panel(py, root, market, first, last, wanted, known_at_ns)?;
+    let guard = ca_log_return_limit.map(|limit| move |series: &[(NaiveDate, f64)]| log_return_jump(series, limit));
+    let guard_ref: Option<&dyn Fn(&[(NaiveDate, f64)]) -> bool> =
+        guard.as_ref().map(|g| g as &dyn Fn(&[(NaiveDate, f64)]) -> bool);
+    let mut accumulator = BreadthInternalsAccumulator::new(&axis, params, guard_ref)
+        .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    let mut invalid = 0usize;
+    for (instrument, list) in &panel.bars {
+        let scale = list.iter().map(|b| b.price_scale).max().unwrap_or(0);
+        let mut bars: Vec<(NaiveDate, Bar)> = Vec::with_capacity(list.len());
+        for bar in list {
+            let at = |ticks: i64| -> Option<Fixed> {
+                Fixed::new(rescale(ticks, bar.price_scale, scale)?, scale).ok()
+            };
+            let built = match (at(bar.open), at(bar.high), at(bar.low), at(bar.close)) {
+                (Some(o), Some(h), Some(l), Some(c)) => Bar::with_turnover(
+                    bar.ts_ns,
+                    o,
+                    h,
+                    l,
+                    c,
+                    bar.volume,
+                    bar.turnover.and_then(|t| rescale(t, bar.price_scale, scale)),
+                )
+                .ok(),
+                _ => None,
+            };
+            match built {
+                Some(b) => bars.push((bar.day, b)),
+                None => invalid += 1,
+            }
+        }
+        accumulator
+            .add(instrument, &bars)
+            .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    }
+    let out = common_dict(py, &panel, generations)?;
+    out.set_item("symbols_seen", accumulator.symbols_seen())?;
+    out.set_item("invalid_bars", invalid)?;
+    match accumulator.snapshot() {
+        None => out.set_item("snapshot", py.None())?,
+        Some(snapshot) => {
+            let record = PyDict::new(py);
+            for (key, field) in snapshot.to_flat_dict() {
+                match field {
+                    BreadthField::Session(s) => record.set_item(key, s)?,
+                    BreadthField::Count(n) => record.set_item(key, n)?,
+                    BreadthField::Stat(v) => record.set_item(key, v)?,
+                    BreadthField::Reasons(lines) => record.set_item(key, lines)?,
+                }
+            }
+            out.set_item("snapshot", record)?;
+        }
+    }
+    Ok(out)
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(bars_daily_panel, m)?)?;
+    m.add_function(wrap_pyfunction!(bars_breadth_internals, m)?)?;
+    Ok(())
+}

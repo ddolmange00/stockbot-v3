@@ -15,6 +15,8 @@ mod lake_io;
 mod analysis_io;
 // 봉 적재 계산(`stock_data::bars_ingest`)·KR 시장 파생(`stock_data::kr_derive`) 바인딩(STR-25 S6).
 mod bars_io;
+// 일봉 패널(lake D1 → 열)·시장 폭 바인딩 — 일자별 JSON 원장을 대체한 판독기.
+mod panel_io;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -504,5 +506,6 @@ fn stockcore(m: &Bound<'_, PyModule>) -> PyResult<()> {
     lake_io::register(m)?;
     analysis_io::register(m)?;
     bars_io::register(m)?;
+    panel_io::register(m)?;
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Scans over one committed `bars` partition that the backfill jobs plan with
 //! (`scripts/ops/backfill_minute_bars.py` `top_turnover`·`held_symbols`,
-//! `scripts/ops/backfill_us_daily.py` `other_source_last` and the commit's held-bar map).
+//! `scripts/ops/backfill_us_daily.py` `other_source_last` and the commit's held-bar map,
+//! `scripts/ops/migrate_us_ledgers.py` `first_ts_of_other_sources`).
 //!
 //! A US daily month partition holds ~6,000 symbols × ~21 sessions; reading it as Python dicts to
 //! keep one column per row is what these replace. Rows are visited in the lake's read order
@@ -92,6 +93,27 @@ pub fn last_ts_of_other_sources(
     }
 }
 
+/// Per instrument, the earliest `ts_ns` of a row from any source other than `source_id` (the
+/// one-shot ledger migration writes its history only in front of it).
+pub fn first_ts_of_other_sources(
+    rows: &[ScanRow<'_>],
+    source_id: &str,
+    into: &mut HashMap<String, i64>,
+) {
+    for row in rows {
+        if row.source_id == source_id {
+            continue;
+        }
+        match into.get_mut(row.instrument_id) {
+            Some(held) if *held <= row.ts_ns => {}
+            Some(held) => *held = row.ts_ns,
+            None => {
+                into.insert(row.instrument_id.to_string(), row.ts_ns);
+            }
+        }
+    }
+}
+
 /// `(instrument_id, ts_ns)` → the source of its last-read row.
 pub fn bar_sources(rows: &[ScanRow<'_>]) -> HashMap<(String, i64), String> {
     let mut out = HashMap::with_capacity(rows.len());
@@ -107,4 +129,10 @@ pub fn bar_sources(rows: &[ScanRow<'_>]) -> HashMap<(String, i64), String> {
 /// The instruments with any row.
 pub fn instruments(rows: &[ScanRow<'_>]) -> HashSet<String> {
     rows.iter().map(|r| r.instrument_id.to_string()).collect()
+}
+
+/// The distinct `source_id`s with any row, sorted.
+pub fn sources(rows: &[ScanRow<'_>]) -> Vec<String> {
+    let set: std::collections::BTreeSet<&str> = rows.iter().map(|r| r.source_id).collect();
+    set.into_iter().map(str::to_string).collect()
 }

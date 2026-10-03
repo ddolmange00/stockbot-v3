@@ -4,7 +4,8 @@
 두 가지를 한 번에 한다.
 
 1. **스크린 생성**: SEC compact 재무 캐시(``data/us/observe/sec_facts/``) + NASDAQ screener 캐시
-   (섹터·시총 USD) + per-date 미장 OHLCV 원장(``data/us/state/us_market_ohlcv_history/``)을 조립해
+   (섹터·시총 USD) + lake 미장 일봉(``data/lake/canonical`` ``bars/market=US/tf=D1`` — KIS 원가, 아틀라스
+   적재. 2026-10-04 전에는 per-date JSON 원장 ``us_market_ohlcv_history``)을 조립해
    그날의 ``market="US"`` :class:`CoreScreenSnapshot` 을 ``data/us/observe/core_screen/`` 에 쓴다.
 2. **forward 등록·정산**: 그 등재일의 예측을 판정 계약과 함께
    ``data/us/learning/us_core_screen_forward.json`` 에 등록하고, 이미 +5/+21/+63 거래일이 도래한
@@ -12,10 +13,13 @@
 
 ## 네트워크 0 · 자격증명 0
 
-세 소스가 **전부 디스크 캐시**다. SEC 수집은 워커 슬롯(``desk-us-facts-bulk`` =
-``python -m us_trade.observe.providers.sec_facts_store``)이, screener 캐시와 일봉 원장은 미장 일 수집
-잡(``scripts/ops/data_jobs/us_market_daily.py`` — STR-25 S4 전에는 미장 스캔)이 채운다. 캐시가 낡았으면 그 as-of 를 스냅샷에 각인해 화면이 낡음을
-보게 한다(신선도를 오늘 날짜로 갈아끼우지 않는다).
+세 소스가 **전부 디스크**다. SEC 수집은 ``core_screen`` 잡의 앞 단계가, screener 캐시는 미장 일 수집 잡
+(``scripts/ops/data_jobs/us_market_daily.py``)이, 일봉은 lake 적재(``STOCK Ingest D1 US atlas``)가 채운다.
+캐시가 낡았으면 그 as-of 를 스냅샷에 각인해 화면이 낡음을 보게 한다(신선도를 오늘 날짜로 갈아끼우지 않는다).
+
+**가격 기준**: lake 일봉은 거래소 원가(KIS ``MODP=0``)다 — yfinance 조정가였던 옛 원장과 달리 분할은 가격
+점프로 남고(모멘텀은 ``has_corporate_action_jump`` 가 창을 버리고, 정산은 큰 수익률을 격리한다) 배당은
+시계열에 접히지 않는다. 판독기 = ``stockbot.markets.us.sources.us_lake_daily``.
 
 ## 등재일 = 최신 **완료** 세션 (look-ahead 차단)
 
@@ -56,9 +60,7 @@ from stockbot.markets.us.sources.sec_facts_store import (  # noqa: E402
     load_us_sec_facts,
     receipt_path,
 )
-from stockbot.markets.us.sources.us_ohlcv_history_store import (  # noqa: E402
-    UsMarketOhlcvStore,
-)
+from stockbot.markets.us.sources.us_lake_daily import UsLakeDailyBars  # noqa: E402
 from stockbot.markets.us.sources.us_sector_provider import (  # noqa: E402
     UsSectorRow,
     parse_screener_rows,
@@ -78,13 +80,11 @@ from stockbot.shared.contracts.core_screen import (  # noqa: E402
 )
 from stockbot.shared.paths import (  # noqa: E402
     DATA_STATE_DIR,
-    us_market_ohlcv_cache_dir,
     us_universe_master_cache_path,
 )
 from stockbot.shared.us_paths import (  # noqa: E402
     US_DATA_LEARNING_DIR,
     US_DATA_OBSERVE_DIR,
-    US_DATA_STATE_DIR,
 )
 from stockbot.strategies.us_core_screen import (  # noqa: E402
     UsCoreScreenParams,
@@ -171,7 +171,10 @@ def main(argv: list[str] | None = None) -> int:
         description="US-1 미장 횡단면 펀더멘털 스크린 + forward 등록·정산"
     )
     p.add_argument("--state-dir", default=DATA_STATE_DIR, help="SU-1 유니버스 마스터가 있는 자리")
-    p.add_argument("--us-state-dir", default=US_DATA_STATE_DIR, help="미장 일봉 원장 루트")
+    p.add_argument(
+        "--lake-root", default=str(_REPO / "data" / "lake" / "canonical"),
+        help="lake canonical 루트(미장 일봉 bars/market=US/tf=D1)",
+    )
     p.add_argument("--observe-dir", default=US_DATA_OBSERVE_DIR)
     p.add_argument("--learning-dir", default=US_DATA_LEARNING_DIR)
     p.add_argument("--universe-path", default=None)
@@ -243,10 +246,11 @@ def main(argv: list[str] | None = None) -> int:
     price_asof = latest.strftime(fmt)
     trading_date = latest.isoformat()
 
-    store = UsMarketOhlcvStore(
-        us_market_ohlcv_cache_dir(args.us_state_dir), calendar=calendar
+    # 단면 기준 = 유니버스 크기(그날 그만큼의 절반도 봉이 없으면 시장 단면이 아니다 — 옛 원장의 floor).
+    store = UsLakeDailyBars(
+        args.lake_root, calendar=calendar, reference_symbols=len(universe), today=latest
     )
-    ledger_days = store.load_cached_trading_days()
+    ledger_days = store.load_cached_trading_days(since=mom_start, end_date=price_asof)
     symbols = [row[0] for row in universe]
     # 모멘텀·최근가·유동성을 한 번의 날짜 파일 순회로 읽는다. 전 유니버스 × 날짜 파일을
     # 지표마다 다시 열면 같은 원장을 세 번 읽게 되고, 세 판독 사이에 파일 집합이 달라질 여지도 있다.
@@ -419,11 +423,14 @@ def main(argv: list[str] | None = None) -> int:
             datetime.strptime(min(registered_asofs), fmt).date(), latest
         )
     ]
+    settlement_days = store.load_cached_trading_days(
+        since=min(registered_asofs), end_date=price_asof
+    )
     settled = settle_us_core_screen_forward(
         learning_dir=args.learning_dir,
         observe_dir=args.observe_dir,
         calendar=settlement_calendar,
-        available_dates=ledger_days,
+        available_dates=settlement_days,
         price_lookup=store.bar_series,
         generated_at_utc=now.isoformat(),
     )

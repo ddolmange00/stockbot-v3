@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
-"""US market daily data — listing/screener caches, the OHLCV ledger and the breadth ledger.
+"""US market daily data — the NASDAQ screener cache and the US market internals in the lake.
 
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\us_market_daily.py
-        [--env-file env\\trade.env] [--force]
+        [--env-file env\\trade.env] [--catch-up 5] [--dry-run]
 
-Replaces the side effects of the retired US display scan (``us_scan`` job, STR-25 S4,
-2026-10-03): the candidate file is gone (the desk shows the Rust runner's discovery), the data
-other producers read is collected here — ``stockbot.markets.us.sources.us_market_daily``:
+Replaces the side effects of the retired US display scan (STR-25 S4) —
+``stockbot.markets.us.sources.us_market_daily``:
 
-* ``<US observe>/universe/`` NASDAQ listing files + ``nasdaq_screener.json`` (US core screen:
-  sector, market cap);
-* ``<US state>/us_market_ohlcv_history/US_<date>.json`` (US core screen prices and its forward
-  settlement);
-* ``<US state>/us_breadth_daily.json`` (session briefs' US market internals).
+* ``<US observe>/universe/nasdaq_screener.json`` (US core screen · atlas · analysis universe: sector,
+  market cap) — same-day cached;
+* lake ``features`` ``MKT:US`` ``us_breadth_<field>`` (session briefs' US market internals), derived
+  from the lake's US ``D1`` for every recent completed session the atlas already collected
+  (``STOCK Ingest D1 US atlas``, 07:15 KST) and the features do not hold yet.
 
-Public sources only (NASDAQ symbol directory, NASDAQ screener, yfinance) — no credential, no
-account. A pass is due when the latest completed US session is missing from either ledger;
-otherwise it exits at once, so the task may fire as often as the old 15-minute trigger.
-``--force`` runs the pass regardless (the ledgers stay append-only either way).
+Since 2026-10-04 it writes no per-date JSON (``us_market_ohlcv_history/US_<date>.json`` and
+``us_breadth_daily.json`` are frozen; their history went to the lake through
+``scripts/ops/migrate_us_ledgers.py``) and calls no yfinance — the US daily bars are the lake's.
+Public source only (NASDAQ screener), no credential, no account. Nothing due = exit at once, so the
+task may fire repeatedly; it must run after the atlas ingest to find the session collected.
 
-Exit: 0 = collected or nothing due · 2 = the bulk/coverage failed (nothing persisted) · 5 = fenced.
+Exit: 0 = done or nothing due · 3 = the lake refused (read/commit) · 5 = fenced.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _common import (
     EXIT_OK,
-    EXIT_PROVIDER,
+    EXIT_WRITE,
     JobLog,
     add_common_arguments,
     enter_cwd,
@@ -40,112 +40,71 @@ from _common import (
 )
 
 JOB = "us_market_daily"
-#: yfinance history per symbol: the ledger's first run backfills this deep (the scan's period).
-YF_PERIOD = "2y"
-YF_BATCH = 200
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"data_jobs/{JOB}.py", description=__doc__.split("\n")[0])
     add_common_arguments(parser)
-    parser.add_argument("--force", action="store_true", help="collect even if the session is recorded")
+    parser.add_argument("--bars-root", default="data/lake/canonical", help="lake canonical root (US D1)")
+    parser.add_argument("--features-root", default="data/lake/features", help="lake features root")
+    parser.add_argument("--catch-up", type=int, default=None, help="recent completed sessions re-checked")
+    parser.add_argument("--dry-run", action="store_true", help="derive and merge, commit nothing")
     return parser
 
 
-def main(argv: list[str] | None = None, *, collect=None, now=None) -> int:
+def main(argv: list[str] | None = None, *, now=None, load_sectors=None) -> int:
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
 
     from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
-    from stockbot.markets.us.sources.us_breadth_provider import UsBreadthDailyLedger
-    from stockbot.markets.us.sources.us_market_daily import OHLCV_WRITER_LOCK
-    from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
-    from stockbot.markets.us.us_market_clock import latest_completed_session
-    from stockbot.shared.paths import (
-        resolve_state_dir,
-        us_breadth_daily_path,
-        us_market_ohlcv_cache_dir,
+    from stockbot.markets.us.sources.us_market_daily import (
+        CATCH_UP_SESSIONS,
+        collect_us_market_daily,
     )
-    from stockbot.shared.us_paths import US_DATA_OBSERVE_DIR, US_DATA_STATE_DIR
-    from stockbot.shared.utils.file_lock import try_lock_exclusive
+    from stockbot.shared.paths import resolve_state_dir
+    from stockbot.shared.us_paths import US_DATA_OBSERVE_DIR
     from stockbot.shared.utils.time_utils import market_trading_date, utc_now
 
     settings, _missing = producer_settings(args.env_file)
 
     def body(log: JobLog) -> int:
         moment = now or utc_now()
-        calendar = UsTradingCalendar()
         observe_root = Path(settings.get("US_DATA_OBSERVE_DIR") or US_DATA_OBSERVE_DIR)
-        state_root = Path(settings.get("US_DATA_STATE_DIR") or US_DATA_STATE_DIR)
-        store = UsMarketOhlcvStore(us_market_ohlcv_cache_dir(state_root), calendar=calendar)
-        ledger = UsBreadthDailyLedger(us_breadth_daily_path(state_root))
-        session = latest_completed_session(moment, calendar)
-        if session is None:
-            log(f"[{JOB}] no completed US session in the lookback window")
-            return EXIT_OK
-        if not args.force:
-            key = session.strftime("%Y%m%d")
-            have_bars = key in set(store.load_cached_trading_days(since=key))
-            have_breadth = key in ledger.load()
-            if have_bars and have_breadth:
-                log(f"[{JOB}] {session} already collected")
-                return EXIT_OK
-        run = collect
-        if run is None:
-            from stockbot.markets.us.sources.us_market_daily import (
-                collect_us_market_daily as run,
-            )
         universe_dir = observe_root / "universe"
-        # The listing/screener caches are keyed by the US trading date (the scan's rule).
+        # The screener cache is keyed by the US trading date (the retired scan's rule).
         stamp = market_trading_date("US", moment).replace("-", "")
+        sectors = load_sectors
+        if sectors is None:
 
-        def load_universe():
-            from stockbot.markets.us.sources.nasdaq_universe import (
-                UsUniverseParams,
-                load_nasdaq_universe,
-            )
+            def sectors():
+                from stockbot.markets.us.sources.us_sector_provider import load_us_sectors
 
-            return load_nasdaq_universe(
-                UsUniverseParams(), cache_dir=universe_dir, today_yyyymmdd=stamp
-            )
+                return load_us_sectors(cache_dir=universe_dir, today_yyyymmdd=stamp)
 
-        def fetch_bars(yf_symbols):
-            from stockbot.markets.us.sources.yf_bar_provider import fetch_yf_daily_bars_bulk
-
-            return fetch_yf_daily_bars_bulk(yf_symbols, period=YF_PERIOD, batch_size=YF_BATCH)
-
-        def load_sectors():
-            from stockbot.markets.us.sources.us_sector_provider import load_us_sectors
-
-            return load_us_sectors(cache_dir=universe_dir, today_yyyymmdd=stamp)
-
-        state_root.mkdir(parents=True, exist_ok=True)
-        with (state_root / OHLCV_WRITER_LOCK).open("a+") as handle:
-            if not try_lock_exclusive(handle, nonblocking=True):
-                log(f"[{JOB}] the OHLCV ledger writer lock is held (a backfill?) — skip")
-                return EXIT_OK
-            log(f"[{JOB}] collect {session}")
-            summary = run(
+        try:
+            summary = collect_us_market_daily(
                 now=moment,
-                load_universe=load_universe,
-                fetch_bars=fetch_bars,
-                history_store=store,
-                breadth_ledger=ledger,
-                load_sectors=load_sectors,
-                calendar=calendar,
+                bars_root=Path(args.bars_root),
+                features_root=Path(args.features_root),
+                load_sectors=sectors,
+                calendar=UsTradingCalendar(),
+                catch_up=args.catch_up if args.catch_up is not None else CATCH_UP_SESSIONS,
+                dry_run=args.dry_run,
             )
+        except (RuntimeError, ValueError, OSError) as exc:
+            log(f"[{JOB}] lake 실패 {type(exc).__name__}: {str(exc)[:300]}")
+            return EXIT_WRITE
         log(
-            f"[{JOB}] session={summary.session} universe={summary.universe_size} "
-            f"bars={summary.bars_returned} empty={summary.bars_empty} "
-            f"failed_batches={summary.failed_batches} quality={summary.quality_passed} "
-            f"degraded={summary.degraded} history={summary.history_counts} "
-            f"breadth_recorded={summary.breadth_recorded} sectors={summary.sectors} "
+            f"[{JOB}] session={summary.session} sectors={summary.sectors} "
+            f"available={summary.available} already={summary.already} "
+            f"computed={summary.computed} rows_added={summary.rows_added} "
+            f"generations={summary.generations} dry_run={args.dry_run} "
             f"drops={dict(summary.drop_reasons)}"
         )
-        if summary.drop_reasons.get("low_quality_coverage_abort") or summary.drop_reasons.get(
-            "empty_universe"
-        ):
-            return EXIT_PROVIDER
+        for note in summary.notes[:20]:
+            log(f"[{JOB}]   {note}")
+        if len(summary.notes) > 20:
+            log(f"[{JOB}]   … {len(summary.notes) - 20} more")
         return EXIT_OK
 
     return run_job(JOB, resolve_state_dir(settings), body)

@@ -36,9 +36,9 @@ use stock_lake::error::LakeError;
 use stock_lake::layout;
 use stock_lake::reader::Verify;
 
-const DATASET: &str = "bars";
+pub(crate) const DATASET: &str = "bars";
 
-fn kernel_err(err: IngestError) -> PyErr {
+pub(crate) fn kernel_err(err: IngestError) -> PyErr {
     let (kind, message) = match err {
         IngestError::Normalize(m) => ("NormalizeError", m),
         IngestError::Conflict(m) => ("BarConflictError", m),
@@ -48,7 +48,7 @@ fn kernel_err(err: IngestError) -> PyErr {
     PyValueError::new_err((kind, message))
 }
 
-fn lake_err(err: LakeError) -> PyErr {
+pub(crate) fn lake_err(err: LakeError) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
 }
 
@@ -343,7 +343,7 @@ fn column<'a>(batch: &'a RecordBatch, name: &str) -> PyResult<&'a dyn Array> {
         .ok_or_else(|| PyRuntimeError::new_err(format!("bars 배치에 {name} 열이 없다")))
 }
 
-fn typed<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> PyResult<&'a T> {
+pub(crate) fn typed<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> PyResult<&'a T> {
     column(batch, name)?
         .as_any()
         .downcast_ref::<T>()
@@ -433,21 +433,21 @@ fn slots_of_batches(batches: &[RecordBatch]) -> PyResult<Vec<RowSlot>> {
     Ok(out)
 }
 
-fn bars_partition_of(market: MarketId, timeframe: Timeframe, date_iso: &str) -> PyResult<String> {
+pub(crate) fn bars_partition_of(market: MarketId, timeframe: Timeframe, date_iso: &str) -> PyResult<String> {
     let domain = domain_lake::bars_partition(market, timeframe, date_iso)
         .map_err(|err| PyValueError::new_err(err.to_string()))?;
     layout::from_domain_partition(DATASET, &domain).map_err(lake_err)
 }
 
-struct ReadBack {
-    generation: u64,
-    batches: Vec<RecordBatch>,
-    quarantined: Vec<(String, String)>,
-    source_revisions: Vec<String>,
+pub(crate) struct ReadBack {
+    pub(crate) generation: u64,
+    pub(crate) batches: Vec<RecordBatch>,
+    pub(crate) quarantined: Vec<(String, String)>,
+    pub(crate) source_revisions: Vec<String>,
 }
 
 /// `lake_read_bars` without the dicts: the committed generation's batches and lineage.
-fn read_partition(py: Python<'_>, root: &Path, partition: &str) -> PyResult<ReadBack> {
+pub(crate) fn read_partition(py: Python<'_>, root: &Path, partition: &str) -> PyResult<ReadBack> {
     py.detach(|| {
         let outcome = stock_lake::read_partition(root, DATASET, partition, Verify::Sha256)?;
         let manifest =
@@ -467,7 +467,7 @@ fn read_partition(py: Python<'_>, root: &Path, partition: &str) -> PyResult<Read
 }
 
 /// The committed generation of one `bars` partition, or `None` when nothing is committed.
-fn read_optional(
+pub(crate) fn read_optional(
     py: Python<'_>,
     root: &str,
     market: &str,
@@ -599,6 +599,45 @@ fn bars_last_ts_of_other_sources(
         };
         refuse_quarantine(&partition, &read)?;
         scan::last_ts_of_other_sources(&scan_rows(&read.batches)?, source_id, &mut out);
+    }
+    Ok(out)
+}
+
+/// The distinct `source_id`s of one partition's committed rows, sorted (empty when nothing is
+/// committed; a quarantined file is an error).
+#[pyfunction]
+fn bars_sources(
+    py: Python<'_>,
+    root: &str,
+    market: &str,
+    timeframe: &str,
+    date_iso: &str,
+) -> PyResult<Vec<String>> {
+    let Some((partition, read)) = read_optional(py, root, market, timeframe, date_iso)? else {
+        return Ok(Vec::new());
+    };
+    refuse_quarantine(&partition, &read)?;
+    Ok(scan::sources(&scan_rows(&read.batches)?))
+}
+
+/// Per instrument, the earliest `ts_ns` of a row not from `source_id`, over the partitions of
+/// `date_isos` (one day per partition; uncommitted ones are skipped, a quarantined file is an error).
+#[pyfunction]
+fn bars_first_ts_of_other_sources(
+    py: Python<'_>,
+    root: &str,
+    market: &str,
+    timeframe: &str,
+    date_isos: Vec<String>,
+    source_id: &str,
+) -> PyResult<std::collections::HashMap<String, i64>> {
+    let mut out = std::collections::HashMap::new();
+    for date_iso in &date_isos {
+        let Some((partition, read)) = read_optional(py, root, market, timeframe, date_iso)? else {
+            continue;
+        };
+        refuse_quarantine(&partition, &read)?;
+        scan::first_ts_of_other_sources(&scan_rows(&read.batches)?, source_id, &mut out);
     }
     Ok(out)
 }
@@ -1027,6 +1066,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bars_turnover_ranking, m)?)?;
     m.add_function(wrap_pyfunction!(bars_instruments, m)?)?;
     m.add_function(wrap_pyfunction!(bars_last_ts_of_other_sources, m)?)?;
+    m.add_function(wrap_pyfunction!(bars_first_ts_of_other_sources, m)?)?;
+    m.add_function(wrap_pyfunction!(bars_sources, m)?)?;
     m.add_function(wrap_pyfunction!(bars_bar_sources, m)?)?;
     m.add_function(wrap_pyfunction!(kis_minute_day, m)?)?;
     m.add_function(wrap_pyfunction!(kr_highs_lows, m)?)?;

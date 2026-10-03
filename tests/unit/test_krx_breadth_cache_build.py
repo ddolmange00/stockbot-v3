@@ -15,7 +15,6 @@ from stockbot.markets.kr.sources import krx_breadth_provider as mod
 from stockbot.markets.kr.sources.krx_breadth_provider import (
     BREADTH_CACHE_EMPTY_WINDOW,
     BREADTH_CACHE_MEMBERSHIP_UNAVAILABLE,
-    KR_BREADTH_MEASUREMENT_CONTRACT,
     above_ma_pct,
     build_breadth_from_cache,
     kr_corporate_action_jump,
@@ -205,15 +204,6 @@ def test_corporate_action_jump_uses_cache_module_thresholds():
     # 합법 하한가(-30%)는 corporate action 이 아니다(패자 소멸 편향 방지 — 2026-08-04 수리 규율).
     assert not kr_corporate_action_jump([("20260601", 100.0), ("20260602", 70.0)])
     assert not kr_corporate_action_jump([("20260601", 100.0), ("20260602", 130.0)])
-
-
-def test_measurement_contract_matches_us_twin():
-    """KR/US 두 시장의 DAY_LEVEL 판정 계약은 값이 같아야 한다(계약 드리프트 락)."""
-    from stockbot.markets.us.sources.us_breadth_provider import (
-        US_BREADTH_MEASUREMENT_CONTRACT,
-    )
-
-    assert KR_BREADTH_MEASUREMENT_CONTRACT.to_dict() == US_BREADTH_MEASUREMENT_CONTRACT.to_dict()
 
 
 def test_latest_cached_breadth_session_reads_one_file(monkeypatch):

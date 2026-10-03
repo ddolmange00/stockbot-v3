@@ -803,38 +803,49 @@ def test_company_analysis_completed_daily_mode_appends_correction_without_runnin
 # ------------------------------------------------------------ US market daily
 
 
-def test_us_market_daily_collects_a_missing_session_once(in_process):
-    """The job runs the collection only while the latest completed session is missing from a
-    ledger; once both ledgers hold it the trigger is a no-op (the task may fire every 15 min)."""
+def test_us_market_daily_derives_a_collected_session_once(in_process):
+    """The job derives the US market internals from the lake's US D1 into features MKT:US for a
+    recent completed session the lake holds as a cross-section; once committed the trigger is a
+    no-op (the task may fire repeatedly). No yfinance, no per-date JSON."""
+    pytest.importorskip("stockcore")
+    import stockcore
+
+    if not hasattr(stockcore, "bars_breadth_internals"):
+        pytest.skip("installed stockcore predates bars_breadth_internals")
+    from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+    from tests.unit._us_lake import seed_us_d1
+
     module = _load("us_market_daily")
-    observe, state = in_process / "us_observe", in_process / "us_state"
+    observe = in_process / "us_observe"
     env = _env_file(in_process / "trade.env", {
-        "US_DATA_OBSERVE_DIR": str(observe), "US_DATA_STATE_DIR": str(state),
-        "DATA_STATE_DIR": str(in_process / "state"),
+        "US_DATA_OBSERVE_DIR": str(observe), "DATA_STATE_DIR": str(in_process / "state"),
     })
+    days = UsTradingCalendar().trading_days_between(date(2025, 8, 1), date(2026, 9, 29))[-260:]
+    closes = {f"S{i:02d}": {d: (10.0 + i) * (1.01 if i % 2 else 0.995) ** k for k, d in enumerate(days)}
+              for i in range(24)}
+    seed_us_d1(in_process / "data" / "lake" / "canonical", closes, pit_ns=int(
+        datetime(2026, 9, 29, 22, 0, tzinfo=UTC).timestamp()) * 10**9)
     now = datetime(2026, 9, 29, 22, 30, tzinfo=UTC)   # Tue 18:30 ET: 09-29 is completed
-    runs: list = []
+    sectors: list = []
 
-    def collect(*, now, history_store, breadth_ledger, **_):
-        runs.append(now)
-        day = date(2026, 9, 29)
-        history_store.cache_dir.mkdir(parents=True, exist_ok=True)
-        (history_store.cache_dir / "US_20260929.json").write_text("{}", encoding="utf-8")
-        breadth_ledger.path.parent.mkdir(parents=True, exist_ok=True)
-        breadth_ledger.path.write_text(
-            json.dumps({"sessions": {"20260929": {"session": "20260929"}}}), encoding="utf-8"
-        )
-        from stockbot.markets.us.sources.us_market_daily import UsMarketDailySummary
+    def load_sectors():
+        sectors.append(1)
+        from stockbot.markets.us.sources.us_sector_provider import UsSectorMap
 
-        return UsMarketDailySummary(session=day)
+        return UsSectorMap(rows={}, counts={})
 
-    argv = ["--cwd", str(in_process), "--env-file", str(env)]
-    assert module.main(argv, collect=collect, now=now) == 0
-    assert len(runs) == 1
-    assert module.main(argv, collect=collect, now=now + timedelta(minutes=15)) == 0
-    assert len(runs) == 1                           # collected: not repeated
-    assert module.main([*argv, "--force"], collect=collect, now=now) == 0
-    assert len(runs) == 2                           # --force runs regardless
+    argv = ["--cwd", str(in_process), "--env-file", str(env), "--catch-up", "1"]
+    assert module.main(argv, now=now, load_sectors=load_sectors) == 0
+    partition = stockcore.market_features_partition("US", int(now.timestamp()) * 10**9)
+    features = in_process / "data" / "lake" / "features"
+    rows = stockcore.lake_read_features(str(features), partition)["rows"]
+    advances = [r for r in rows if r["feature_id"] == "us_breadth_advances"]
+    assert [(r["value_raw"], r["feature_version"]) for r in advances] == [(12, "2.0.0")]
+    generation = stockcore.lake_current_generation(str(features), "features", partition)
+    assert module.main(argv, now=now + timedelta(minutes=15), load_sectors=load_sectors) == 0
+    assert stockcore.lake_current_generation(str(features), "features", partition) == generation
+    assert len(sectors) == 2                          # the screener cache is refreshed every run
+    assert not (in_process / "us_state").exists()     # no per-date JSON ledger anywhere
 
 
 # ------------------------------------------------------------ desk analysis requests

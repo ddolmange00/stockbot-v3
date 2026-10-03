@@ -80,6 +80,31 @@ pub fn breadth_measurement_contract() -> GradeMeasurementContract {
 /// why it is not a constant in this file.
 pub type CaJump<'a> = &'a dyn Fn(&[(NaiveDate, f64)]) -> bool;
 
+/// The adjacent-close log-return verdict — the port of the US screen's
+/// `has_corporate_action_jump` (`stockbot/strategies/us_core_screen.py`), with
+/// the limit passed in by the caller (the US screen owns
+/// `CORPORATE_ACTION_LOG_RETURN_LIMIT`; no copy of it lives here).
+///
+/// `true` when two adjacent positive closes are `|ln(close / previous)| >=
+/// max_abs_log_return` apart; a non-positive close breaks the chain (the next
+/// close has no previous), exactly as the Python loop resets `previous`.
+pub fn log_return_jump(series: &[(NaiveDate, f64)], max_abs_log_return: f64) -> bool {
+    let mut previous: Option<f64> = None;
+    for (_, close) in series {
+        if *close <= 0.0 {
+            previous = None;
+            continue;
+        }
+        if let Some(prev) = previous
+            && (close / prev).ln().abs() >= max_abs_log_return
+        {
+            return true;
+        }
+        previous = Some(*close);
+    }
+    false
+}
+
 // ───────────────────────────────── blank reasons ─────────────────────────────
 
 /// Why an axis is blank, or which guard did not run.
@@ -1155,4 +1180,29 @@ fn round_py(value: f64, ndigits: usize) -> f64 {
     // the input unrounded rather than a fabricated constant: if the invariant
     // above ever broke, the value would lose precision, never become `0`.
     text.parse::<f64>().unwrap_or(value)
+}
+
+#[cfg(test)]
+mod log_return_jump_tests {
+    use super::*;
+
+    fn s(closes: &[f64]) -> Vec<(NaiveDate, f64)> {
+        let start = NaiveDate::from_ymd_opt(2026, 1, 5).unwrap();
+        closes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (start + chrono::Duration::days(i as i64), *c))
+            .collect()
+    }
+
+    /// The US screen's rule: `|ln(c/p)| >= 0.4` between adjacent positive closes; a non-positive
+    /// close breaks the chain.
+    #[test]
+    fn matches_has_corporate_action_jump() {
+        assert!(log_return_jump(&s(&[100.0, 50.0]), 0.4)); // 2:1 split, ln 2 = 0.693
+        assert!(!log_return_jump(&s(&[100.0, 70.0]), 0.4)); // ln(0.7) = -0.357
+        assert!(!log_return_jump(&s(&[100.0, 0.0, 50.0]), 0.4)); // chain broken by the zero
+        assert!(log_return_jump(&s(&[100.0, 0.0, 50.0, 100.0]), 0.4));
+        assert!(!log_return_jump(&s(&[]), 0.4));
+    }
 }

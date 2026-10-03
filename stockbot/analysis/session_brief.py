@@ -288,7 +288,7 @@ def _us_side(ctx: Context, need: Need | None, *, role: str, sectors: bool) -> li
     if need is None:
         return [InputRead("us_index", "미장 지수(ETF)·시장 폭", role, "MISSING", "XNYS 달력",
                           reason="직전 미장 세션을 달력에서 찾지 못함")]
-    reads = [inputs.read_us_index(need, r, now, role=role),
+    reads = [inputs.read_us_index(need, r, now, f, role=role),
              inputs.read_us_sentiment(need, r, now, f, role=role)]
     if sectors:
         reads.append(inputs.read_us_sectors(need, r, now, role=role))

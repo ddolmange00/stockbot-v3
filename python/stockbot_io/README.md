@@ -14,7 +14,7 @@ provider 수집 **one-shot job** 패키지(S8 E-4c). `ARCHITECTURE.md`:56 의 "P
 | pyarrow 의존 0 | 정규화된 행 dict 를 `stockcore.lake_commit_bars` 에 넘기고 **RecordBatch·Parquet 은 Rust 가 만든다**(`rust/stock-py/src/lake_io.rs`) |
 | 판단 권한 0 | 스캔·진입·주문 로직 없음. provider 는 원문을 계약 형태로 옮기기만 한다 |
 | 장기 daemon 0 | 프로세스는 커밋·manifest 뒤 종료한다. 재시도는 스케줄러 소관 |
-| 계산은 Rust | 파이썬은 원천 호출·원문 파싱·거래소 달력만 한다(STR-25 S6). 봉 scale·틱·스냅샷 병합·정정 revision·계보 표지와 해석·커밋 계획(`normalize/bars.py`·`jobs/ingest_bars.snapshot_for_commit`), KIS 분봉 조립(`providers/kis_minute.py`), 백필 파티션 스캔, 52주 신고가·신저가와 공포·탐욕 산출(`derive/`)은 `stock_data::bars_ingest`·`stock_data::kr_derive`(`stockcore.bars_*`·`kr_*`)이고 파이썬 모듈은 같은 API 의 얇은 층이다. 파이썬 원본과의 동일성 = `rust/stock-data/tests/golden_bars_ingest.rs`·`golden_kr_derive.rs` |
+| 계산은 Rust | 파이썬은 원천 호출·원문 파싱·거래소 달력만 한다(STR-25 S6). 봉 scale·틱·스냅샷 병합·정정 revision·계보 표지와 해석·커밋 계획(`normalize/bars.py`·`jobs/ingest_bars.snapshot_for_commit`), KIS 분봉 조립(`providers/kis_minute.py`), 백필 파티션 스캔, 52주 신고가·신저가와 공포·탐욕 산출(`derive/`)은 `stock_data::bars_ingest`·`stock_data::kr_derive`(`stockcore.bars_*`·`kr_*`)이고 파이썬 모듈은 같은 API 의 얇은 층이다. 파이썬 원본과의 동일성 = `rust/stock-data/tests/golden_bars_ingest.rs`·`golden_kr_derive.rs`. 일봉 패널(`stockcore.bars_daily_panel` — 구간·종목의 D1 을 알려진 시각의 최고 revision 으로 열 단위 반환, 세션별 종목 수·수집 표지 포함)과 시장 폭(`bars_breadth_internals`)은 `stock_data::bars_ingest::panel`·`stock_data::breadth` 다 |
 | 키는 env **이름**으로만 | `--api-key-env` 가 지목한 환경변수만 읽는다. env 파일 로드 없음, 값 로그 없음 |
 
 ## 구조
@@ -39,6 +39,7 @@ normalize/bars.py            bars 14 열 계약(정수 틱 + price_scale · ts_n
 normalize/features.py        features.v1 12열 행 부품(kind 별 값 열 · MISSING 표기) + 수·개수 파서
 jobs/ingest_bars.py          one-shot CLI
 derive/kr_fear_greed.py      KOSPI 공포·탐욕 산출(lake 일봉 이력 + 이번 실행의 장중 값 → 실시간 · 일별 지수와 지표 점수)
+derive/us_breadth.py         미장 시장 폭(A/D · 20/50/200일선 위 비율 · 52주 신고가·신저가) — lake US D1 → `features` `MKT:US` `us_breadth_*`(Rust `stock_data::breadth` 를 `stockcore.bars_breadth_internals` 로, 월 파티션도 Rust 가 읽는다). 2026-10-04 에 `us_breadth_daily.json` 을 대체
 jobs/ingest_market_context.py  시장 맥락 one-shot CLI(KIS·CNN → lake features, `--derive` 산출 포함, 병합 = 첫 수신 유지)
 manifest.py                  ingest_job.v1 job manifest (atomic write) + 커밋 뒤 gc(job 공통)
 providers/kr/dart_major_reports.py  OpenDART DS005 주요사항보고서 36종 → events.v1(DAT-24, 관측 전용 · STR-26 입력)

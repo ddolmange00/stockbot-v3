@@ -15,7 +15,7 @@
   가격 캐시가 밸류 기준일보다 뒤처지면 스크립트 자신이 거부한다(F2 신선도 게이트 — 섞지 않는다).
 * 미장 = 분석 워커의 두 슬롯 순서 그대로: SEC companyfacts 수집(`python -m stockbot.markets.us.sources.
   sec_facts_store` — 완주해야 exit 0) → 완주한 날에만 `scripts/run_us_core_screen.py`
-  (→ `us/observe/core_screen/US_<날짜>.json`). 수집이 예산에 걸려 끝나지 않으면 스크린을 건너뛴다(절반의
+  (→ `us/observe/core_screen/US_<날짜>.json`, 일봉 = lake `bars/market=US/tf=D1`). 수집이 예산에 걸려 끝나지 않으면 스크린을 건너뛴다(절반의
   재무로 순위를 세우지 않는 기존 규칙). ``--skip-facts`` = 오늘 수집이 이미 끝났을 때.
 
 네트워크: 국장 스크린 0(가격 백필만 KRX Open API) · 미장 SEC 공개 XBRL(무키). 주문·계좌 0.
@@ -92,7 +92,7 @@ def run_us(args: argparse.Namespace, data_root: Path, now: datetime, log: Callab
             return rd.EXIT_PARTIAL
     rc = _script_main("run_us_core_screen")([
         "--state-dir", str(data_root / "state"),
-        "--us-state-dir", str(us_state),
+        "--lake-root", str(data_root / "lake" / "canonical"),
         "--observe-dir", str(us_observe),
         "--learning-dir", str(data_root / "us" / "learning"),
         "--print-top", "0",

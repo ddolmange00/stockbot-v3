@@ -396,8 +396,8 @@ def breadth_internals_payload(build: CachedBreadthBuild) -> dict:
     ``index_up_breadth_down`` 세 필드만 갖는다. 20/50일선 비율·52주 신고/신저·평활 A/D 는 담을
     자리가 없어 **형제 키**로 나간다(``source_fingerprint``·``kospi_bar_count`` 와 같은 위치).
     계약 dataclass 를 넓히는 것은 소비자(surface_export 화이트리스트·desk)까지 한 슬라이스로
-    묶어야 하는 변경이라 이 작업 경계 밖이다. 형태는 미장 자매
-    (``UsBreadthProvider.market_context()`` 의 ``breadth`` 블록)와 같은 커널 ``to_dict()`` 다.
+    묶어야 하는 변경이라 이 작업 경계 밖이다. 형태는 커널 ``to_dict()`` 다(미장의 같은 레코드 =
+    lake ``features`` ``MKT:US`` ``us_breadth_*``, ``stockbot_io.derive.us_breadth``).
     """
     from stockbot.markets.kr.sources.krx_breadth_provider import (
         KR_BREADTH_MEASUREMENT_CONTRACT,
@@ -471,7 +471,7 @@ def record_market_internals_history(state_dir, build: CachedBreadthBuild) -> dic
     ``market_context_fallback`` 은 당일 1건만 들고 덮어쓰므로 그 파일로는 방향 측정의 시계열이
     만들어지지 않는다. 이 원장이 forward 정산기의 유일한 일 단위 입력이다(생산자→소비자 완결).
 
-    **불변**: 이미 기록된 세션 키는 덮지 않는다(미장 자매 ``UsBreadthDailyLedger.record`` 와 같은
+    **불변**: 이미 기록된 세션 키는 덮지 않는다(미장 ``us_breadth_*`` features 의 첫 수신 유지와 같은
     규율) — 나중 패스가 값을 바꾸면 "그때 무엇을 봤나"가 사후에 흔들려 측정의 전제가 깨진다.
     """
     from stockbot.shared.paths import market_internals_history_path

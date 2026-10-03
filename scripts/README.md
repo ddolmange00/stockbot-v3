@@ -40,7 +40,6 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 
 | 파일 | 용도 | 실행 시점 |
 |---|---|---|
-| `backfill_us_ohlcv_history.py` | US 전 유니버스 다년 일봉 백필(계획→수집→병합) | 수동 |
 | `ingest_sec_13f.py` | SEC 13F 벌크 → 불변 CUSIP SQLite 인덱스 | 수동 |
 | `ingest_sec_ftd.py` | SEC FTD 아카이브 → SQLite 인덱스 | 수동 |
 | `ingest_sec_nport.py` | SEC N-PORT 벌크 → SQLite 스트리밍 인덱스 | 수동 |

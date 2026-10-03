@@ -56,6 +56,15 @@ def _print(market: str, feature: str, at: str, value: float) -> dict[str, Any]:
             "quality": "HEALTHY"}
 
 
+def _breadth(feature: str, day: str, value: float, *, version: str = "2.0.0") -> dict[str, Any]:
+    """A US breadth row as ``stockbot_io.derive.us_breadth`` writes it: ``ts_ns`` = the session open,
+    available after the atlas ingest of the next KST morning (22:45Z)."""
+    ts = _at(f"{day}T13:30:00Z")
+    return {"instrument_id": "MKT:US", "feature_id": feature, "ts_ns": ts, "feature_version": version,
+            "value": value, "value_raw": None, "value_scale": None,
+            "available_at_ns": _at(f"{day}T22:45:00Z"), "quality": "HEALTHY"}
+
+
 FEATURES: dict[str, list[dict[str, Any]]] = {
     "KR": [
         _daily("KR", "kr_mkt_kospi", "2026-09-21", 3401.2), _daily("KR", "kr_mkt_kospi", "2026-09-22", 3432.8),
@@ -67,7 +76,13 @@ FEATURES: dict[str, list[dict[str, Any]]] = {
         _print("KR", "kr_mkt_kospi_last", "2026-09-23T06:31:00Z", 3460.5),
     ],
     "US": [_daily("US", "us_mkt_fear_greed_cnn", "2026-09-21", 44.9),
-           _daily("US", "us_mkt_fear_greed_cnn", "2026-09-22", 51.3)],
+           _daily("US", "us_mkt_fear_greed_cnn", "2026-09-22", 51.3),
+           _breadth("us_breadth_advances", "2026-09-21", 1800), _breadth("us_breadth_declines", "2026-09-21", 1200),
+           _breadth("us_breadth_above_ma50_pct", "2026-09-21", 55.0),
+           _breadth("us_breadth_advances", "2026-09-22", 2100), _breadth("us_breadth_declines", "2026-09-22", 900),
+           _breadth("us_breadth_above_ma50_pct", "2026-09-22", 58.5),
+           # the migrated ledger row of the same session: the higher method version is the value
+           _breadth("us_breadth_advances", "2026-09-22", 2000, version="1.0.0")],
 }
 
 
@@ -168,11 +183,6 @@ def build_world(repo: Path, now_ns: int) -> None:
     _write(state / "kr_earnings_calendar.json", {
         "generated_at_utc": "2026-09-22T15:00:00+00:00",
         "rows": [{"symbol": "000660", "date": "2026-09-28", "basis": "past_pattern", "estimated": True}],
-    })
-    _write(repo / "data" / "us" / "state" / "us_breadth_daily.json", {
-        "updated_at_utc": "2026-09-22T21:00:00+00:00",
-        "sessions": {"20260921": {"advances": 1800, "declines": 1200, "above_ma50_pct": 55.0},
-                     "20260922": {"advances": 2100, "declines": 900, "above_ma50_pct": 58.5}},
     })
 
 
@@ -338,6 +348,19 @@ def test_nothing_known_after_the_brief_instant_is_read(tmp_path: Path) -> None:
                        feature_rows=fixture_feature_rows, chat=fixture_chat, model="fixture-llm", dry_run=True)
     assert _inputs(later)["kr_news"]["status"] == "STALE"
     assert not any(f.startswith("kr_news.") for f in _facts(later))
+
+
+def test_us_breadth_comes_from_the_lake_features_as_known_at_the_brief(tmp_path: Path) -> None:
+    # 장전 KR at 23:40Z: the 22nd's breadth was derived at 22:45Z — read, the lake method's row (2.0.0)
+    # over the migrated ledger's (1.0.0) at the same session.
+    pre = _facts(run(tmp_path / "pre", "KR", "PRE", "2026-09-22T23:40:00Z"))
+    assert pre["us_index.breadth_advances"]["value"] == 2100
+    assert pre["us_index.breadth_advances"]["as_of"] == "2026-09-22"
+    assert pre["us_index.breadth_above_ma50_pct"]["source"] == "lake features MKT:US"
+    # 미장 장마감 at 21:10Z: the 22nd's breadth does not exist yet — no close breadth, no older value
+    # passed off as the close.
+    close = _facts(run(tmp_path / "close", "US", "CLOSE", "2026-09-22T21:10:00Z"))
+    assert not any(f.startswith("us_index.breadth_") for f in close)
 
 
 def test_no_facts_at_all_is_an_explicit_gap_brief(tmp_path: Path) -> None:

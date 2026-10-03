@@ -1,97 +1,126 @@
-"""US market daily collection — the market data the retired US display scan kept as side effects.
+"""US market daily collection — what the retired US display scan kept as side effects, on the lake.
 
-STR-25 S4 (2026-10-03) retired the legacy US display scan (``app/us_scan_runner`` →
-``strategies/us_scan``): its candidate file had no deciding reader and the desk now shows the
-Rust runner's own discovery. Three things that pass wrote were never about candidates, and
-other producers read them, so they are collected here on their own, once per completed session:
+STR-25 S4 (2026-10-03) retired the legacy US display scan; this job kept what other producers read.
+Since 2026-10-04 (``plan/DAT.md``, per-date JSON ledgers → lake) it no longer downloads a yfinance
+bulk or writes per-date JSON:
 
-* the NASDAQ listing files and screener caches (``<US observe>/universe/`` —
-  ``nasdaq_universe``, ``us_sector_provider``): the US core screen reads the screener cache for
+* the NASDAQ screener cache (``<US observe>/universe/nasdaq_screener.json`` — ``us_sector_provider``,
+  one document, same-day cached): the US core screen, the atlas and the analysis universe read it for
   sector and market cap;
-* the per-date completed-session OHLCV ledger (:class:`UsMarketOhlcvStore`): the US core screen
-  and its forward settlement read prices from it;
-* the market-internals daily ledger (:class:`UsBreadthDailyLedger`): the session briefs read it.
+* the daily OHLCV the core screen and its settlement read is the lake's US ``D1``
+  (``STOCK Ingest D1 US atlas``: ~6,100 symbols of KIS exchange prints) — read through
+  :class:`~stockbot.markets.us.sources.us_lake_daily.UsLakeDailyBars`, nothing to collect here;
+* the market internals the session briefs read are derived from that lake into ``features``
+  ``MKT:US`` (``stockbot_io.derive.us_breadth``, ``us_breadth_<field>``) for every recent completed
+  session the lake already holds as a cross-section and the features do not hold yet.
 
-The rules are the scan's, unchanged: one yfinance bulk of the listing universe; a pass whose
-quality coverage (bars whose tail reaches the latest completed session) is below
-:data:`HISTORY_MIN_PASS_RATE` is a source outage and persists nothing; a degraded pass (a failed
-batch, or coverage below the floor) writes only the latest session, never a deep backfill into
-the immutable ledger; the breadth row is the session's first and is never rewritten. Every step
-past the bulk is fail-soft against the others: a screener failure does not stop the ledgers.
+A session the atlas has not collected yet is **not** computed (the lake's ``D1`` would hold only the
+runner's 135 symbols that day — a "market breadth" of 135 names is not the fact); the next run picks
+it up. Every computed row is append-only (first receipt wins in the features merge).
 
-This module collects; it does not rank, grade or select anything.
+This module collects and derives; it does not rank, grade or select anything.
 """
 from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from zoneinfo import ZoneInfo
 
-from stockbot.market_data.us_gates import check_us_bars_quality
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
-from stockbot.markets.us.sources.nasdaq_universe import NasdaqUniverse
-from stockbot.markets.us.sources.us_breadth_provider import (
-    UsBreadthDailyLedger,
-    UsBreadthProvider,
-)
-from stockbot.markets.us.sources.us_ohlcv_history_store import UsMarketOhlcvStore
+from stockbot.markets.us.sources.us_lake_daily import UsLakeDailyBars
 from stockbot.markets.us.sources.us_sector_provider import (
     UsSectorMap,
     UsSectorParseError,
     UsSectorScreenerError,
 )
-from stockbot.markets.us.sources.yf_bar_provider import BulkBarsResult
 from stockbot.markets.us.us_market_clock import latest_completed_session
+from stockbot.strategies.us_core_screen import CORPORATE_ACTION_LOG_RETURN_LIMIT
 
 logger = logging.getLogger(__name__)
 
-#: Single-writer lock of the OHLCV ledger, under the US state root: this job and the manual deep
-#: backfill (``scripts/backfill_us_ohlcv_history.py``) take it non-blocking. (The retired scan held
-#: ``.us_scan.lock`` for the same purpose.)
-OHLCV_WRITER_LOCK = ".us_market_ohlcv.lock"
-#: Minimum completed bars for a symbol to count toward quality coverage (the scan's gate).
-QUALITY_MIN_BARS = 21
-#: Below this share of the universe with a fresh tail, the pass is a source outage: nothing is
-#: persisted (2026-08-18: zero failed batches, yet 6,143/6,174 stale — yfinance returning old
-#: bars successfully).
-HISTORY_MIN_PASS_RATE = 0.5
+#: Recent completed sessions re-checked each run (a session the atlas collected late is computed by
+#: the next run; older gaps are a backfill, ``scripts/ops/migrate_us_ledgers.py --breadth-since``).
+CATCH_UP_SESSIONS = 5
+#: Trading-day axis of one breadth reading: the longest window (52 weeks = 252) + the prior session.
+BREADTH_AXIS_SESSIONS = 253
+WRITER_ID = "stockbot.us_market_daily"
+FEATURES_DATASET = "features"
+#: The feature whose presence says "this session's breadth is already in the lake".
+MARKER_FIELD = "member_count"
+_NY = ZoneInfo("America/New_York")
 
 
 @dataclass
 class UsMarketDailySummary:
-    """What one pass did. ``session`` is the latest completed US session it collected."""
+    """What one pass did."""
 
     session: date | None = None
-    universe_size: int = 0
-    bars_returned: int = 0
-    bars_empty: int = 0
-    failed_batches: int = 0
-    quality_passed: int = 0
-    degraded: bool = False
-    history_counts: dict = field(default_factory=dict)
-    breadth_recorded: bool | None = None
-    breadth_counts: dict = field(default_factory=dict)
     sectors: int | None = None
+    available: list[str] = field(default_factory=list)
+    already: list[str] = field(default_factory=list)
+    computed: dict[str, dict[str, Any]] = field(default_factory=dict)
+    rows_added: int = 0
+    generations: dict[str, int] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
     drop_reasons: Counter = field(default_factory=Counter)
+
+
+def _features_partitions(sessions: Sequence[date]) -> list[str]:
+    import stockcore
+
+    months = sorted({datetime(d.year, d.month, 1, tzinfo=UTC) for d in sessions})
+    return [
+        stockcore.market_features_partition("US", int(month.timestamp()) * 1_000_000_000)
+        for month in months
+    ]
+
+
+def recorded_sessions(features_root: Path, sessions: Sequence[date], version: str) -> set[str]:
+    """Sessions (``YYYYMMDD``) whose ``us_breadth_member_count`` row of ``version`` is committed."""
+    import stockcore
+    from stockbot_io.derive.us_breadth import feature_id
+
+    wanted = feature_id(MARKER_FIELD)
+    out: set[str] = set()
+    for partition in _features_partitions(sessions):
+        current = stockcore.lake_current_generation(str(features_root), FEATURES_DATASET, partition)
+        if current is None:
+            continue
+        read = stockcore.lake_read_features(str(features_root), partition)
+        if read["quarantined"] or read["generation"] != current:
+            raise RuntimeError(f"{partition}: 격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다")
+        for row in read["rows"]:
+            if row["feature_id"] == wanted and row["feature_version"] == version:
+                at = datetime.fromtimestamp(row["ts_ns"] / 1e9, UTC)
+                out.add(at.astimezone(_NY).strftime("%Y%m%d"))
+    return out
 
 
 def collect_us_market_daily(
     *,
     now: datetime,
-    load_universe: Callable[[], NasdaqUniverse],
-    fetch_bars: Callable[[list[str]], BulkBarsResult],
-    history_store: UsMarketOhlcvStore,
-    breadth_ledger: UsBreadthDailyLedger,
+    bars_root: Path,
+    features_root: Path,
     load_sectors: Callable[[], UsSectorMap] | None = None,
     calendar: UsTradingCalendar | None = None,
+    catch_up: int = CATCH_UP_SESSIONS,
+    dry_run: bool = False,
 ) -> UsMarketDailySummary:
-    """One collection pass for the latest completed US session (``now`` must be tz-aware)."""
+    """One pass at ``now`` (tz-aware): screener cache, then breadth for the due sessions."""
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
+    from stockbot_io.derive.us_breadth import FEATURE_VERSION, derive_rows
+    from stockbot_io.jobs._open_commit import commit_partition
+
     calendar = calendar or UsTradingCalendar()
     summary = UsMarketDailySummary()
+    now_ns = int(now.timestamp() * 1_000_000_000)
 
     if load_sectors is not None:
         try:
@@ -100,82 +129,69 @@ def collect_us_market_daily(
             summary.drop_reasons["sector_screener_unavailable"] += 1
             logger.warning("us_market_daily: screener cache not refreshed: %s", exc)
 
-    latest_completed = latest_completed_session(now, calendar)
-    if latest_completed is None:
+    latest = latest_completed_session(now, calendar)
+    if latest is None:
         summary.drop_reasons["no_completed_session_in_window"] += 1
         return summary
-    summary.session = latest_completed
-
-    universe = load_universe()
-    summary.universe_size = len(universe.symbols)
-    if not universe.symbols:
-        summary.drop_reasons["empty_universe"] += 1
-        return summary
-
-    bulk = fetch_bars([s.yf_symbol for s in universe.symbols])
-    summary.bars_returned = bulk.returned
-    summary.bars_empty = len(bulk.empty_symbols)
-    summary.failed_batches = bulk.failed_batches
-
-    market_panel = {
-        sym.symbol: bars
-        for sym in universe.symbols
-        if (bars := bulk.bars.get(sym.yf_symbol))
-    }
-    for bars in market_panel.values():
-        quality = check_us_bars_quality(
-            list(bars), latest_completed=latest_completed, min_bars=QUALITY_MIN_BARS
+    summary.session = latest
+    history = calendar.trading_days_between(latest - timedelta(days=420), latest)
+    recent = history[-max(catch_up, 1):]
+    reader = UsLakeDailyBars(bars_root, calendar=calendar, known_at_ns=now_ns, today=latest)
+    available = set(
+        reader.load_cached_trading_days(
+            since=recent[0].strftime("%Y%m%d"), end_date=latest.strftime("%Y%m%d")
         )
-        if quality.ok:
-            summary.quality_passed += 1
-    pass_rate = summary.quality_passed / summary.universe_size
-    if pass_rate < HISTORY_MIN_PASS_RATE:
-        summary.drop_reasons["low_quality_coverage_abort"] += 1
-        logger.warning(
-            "us_market_daily: quality coverage %.1f%% (%d/%d) below %.1f%% — nothing persisted",
-            pass_rate * 100.0, summary.quality_passed, summary.universe_size,
-            HISTORY_MIN_PASS_RATE * 100.0,
-        )
-        return summary
+    )
+    summary.available = sorted(available)
+    done = recorded_sessions(features_root, recent, FEATURE_VERSION)
+    summary.already = sorted(done & {d.strftime("%Y%m%d") for d in recent})
+    groups: dict[str, list[dict[str, Any]]] = {}
+    import stockcore
 
-    summary.degraded = bool(bulk.failed_batches)
-    try:
-        summary.history_counts = history_store.write_through(
-            market_panel,
-            latest_completed=latest_completed,
-            fetched_at=now,
-            requested_symbols=summary.universe_size,
-            max_backfill_dates=(1 if summary.degraded else None),
-        ).as_counts()
-    except (OSError, ValueError) as exc:
-        summary.drop_reasons["history_store_unavailable"] += 1
-        logger.warning("us_market_daily: OHLCV ledger write failed: %s", exc)
-
-    try:
-        breadth = UsBreadthProvider(
-            latest_completed.strftime("%Y%m%d"),
-            bars_by_symbol=market_panel,
-            store=history_store,
-            computed_at_utc=now.astimezone(UTC).isoformat(),
+    for day in recent:
+        key = day.strftime("%Y%m%d")
+        if key in done:
+            continue
+        if key not in available:
+            summary.notes.append(f"{day}: lake US D1 이 아직 시장 단면이 아니다(아틀라스 미수집) — 다음 실행")
+            continue
+        index = history.index(day)
+        axis = [d.isoformat() for d in history[max(0, index + 1 - BREADTH_AXIS_SESSIONS) : index + 1]]
+        report, counts = derive_rows(
+            bars_root, axis, now_ns, ca_log_return_limit=CORPORATE_ACTION_LOG_RETURN_LIMIT
         )
-        snapshot = breadth.get_breadth_internals()
-        summary.breadth_counts = breadth.counts()
-        if snapshot is None:
-            summary.drop_reasons["breadth_unavailable"] += 1
-        else:
-            summary.breadth_recorded = breadth_ledger.record(
-                snapshot, panel_source=breadth.panel_source or ""
-            )
-    except (AttributeError, OSError, TypeError, ValueError) as exc:
-        summary.drop_reasons["breadth_unavailable"] += 1
-        logger.warning("us_market_daily: market breadth unavailable: %s", exc)
+        summary.computed[key] = {**counts, "rows": len(report.rows), "axis": len(axis)}
+        summary.notes.extend(report.skipped)
+        for row in report.rows:
+            partition = stockcore.market_features_partition("US", row["ts_ns"])
+            groups.setdefault(partition, []).append(row)
+    gc_args = SimpleNamespace(
+        no_gc=False, gc_grace_hours=None, pin_registry=None, pin_evidence=None,
+        pin_binding_sha256=None, pin_authority_db=None,
+    )
+    for partition, rows in sorted(groups.items()):
+        outcome = commit_partition(
+            features_root,
+            FEATURES_DATASET,
+            partition,
+            rows,
+            writer_id=WRITER_ID,
+            dry_run=dry_run,
+            gc_args=gc_args,
+            now_ns=lambda: int(datetime.now(UTC).timestamp() * 1_000_000_000),
+            label="us_market_daily",
+        )
+        summary.rows_added += len(outcome.added)
+        summary.notes.extend(outcome.notes)
+        if outcome.generation is not None:
+            summary.generations[partition] = outcome.generation
     return summary
 
 
 __all__ = [
-    "HISTORY_MIN_PASS_RATE",
-    "OHLCV_WRITER_LOCK",
-    "QUALITY_MIN_BARS",
+    "BREADTH_AXIS_SESSIONS",
+    "CATCH_UP_SESSIONS",
     "UsMarketDailySummary",
     "collect_us_market_daily",
+    "recorded_sessions",
 ]

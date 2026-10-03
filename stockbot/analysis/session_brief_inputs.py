@@ -393,8 +393,9 @@ def _us_market(roots: Roots) -> tuple[Any, str | None, str]:
     return doc, error, "data/state/us_market_brief.json"
 
 
-def read_us_index(need: Need, roots: Roots, now_ns: int, *, role: str = "PRIMARY") -> InputRead:
-    """S&P 500 · Nasdaq 100 · Dow through their ETFs (SPY · QQQ · DIA) + US breadth."""
+def read_us_index(need: Need, roots: Roots, now_ns: int, feature_rows: FeatureRows | None = None,
+                  *, role: str = "PRIMARY") -> InputRead:
+    """S&P 500 · Nasdaq 100 · Dow through their ETFs (SPY · QQQ · DIA) + US breadth (lake features)."""
     name, label = "us_index", "미장 지수(ETF)·시장 폭"
     doc, error, source = _us_market(roots)
     if error:
@@ -421,7 +422,7 @@ def read_us_index(need: Need, roots: Roots, now_ns: int, *, role: str = "PRIMARY
                 facts.append(Fact(f"{name}.{symbol.lower()}_{key}", name, f"{text} {suffix}",
                                   _round(value), unit, iso_ns(at), basis, source))
         newest = max(newest or 0, at or 0)
-    breadth = _us_breadth(need, roots, now_ns)
+    breadth = _us_breadth(need, roots, now_ns, feature_rows) if feature_rows is not None else []
     missing = "러셀2000(IWM) 원천 없음 — us_market_brief 수집 목록에 없음"
     if not facts:
         stamps = [parse_instant(r.get("ts_epoch")) for r in quotes if isinstance(r, dict)]
@@ -432,32 +433,39 @@ def read_us_index(need: Need, roots: Roots, now_ns: int, *, role: str = "PRIMARY
     return InputRead(name, label, role, "OK", source, as_of=iso_ns(newest), facts=facts, reason=missing)
 
 
-def _us_breadth(need: Need, roots: Roots, now_ns: int) -> list[Fact]:
-    """The US close breadth: the needed session's (close), or the last one before it (intraday)."""
-    doc, error = _read_json(roots.us_state / "us_breadth_daily.json")
-    if error or not isinstance(doc, dict) or not isinstance(doc.get("sessions"), dict):
+#: The US market internals the brief cites (lake ``features`` ``MKT:US``, ``stockbot_io.derive.us_breadth``
+#: — derived from the lake's US ``D1`` since 2026-10-04; ``us_breadth_daily.json`` before).
+_US_BREADTH = (
+    ("advances", "us_breadth_advances", "상승 종목 수", "종목"),
+    ("declines", "us_breadth_declines", "하락 종목 수", "종목"),
+    ("above_ma50_pct", "us_breadth_above_ma50_pct", "50일선 위 비율", "%"),
+    ("net_new_high_pct", "us_breadth_net_new_high_pct", "순 신고가 비율", "%"),
+)
+
+
+def _us_breadth(need: Need, roots: Roots, now_ns: int, feature_rows: FeatureRows) -> list[Fact]:
+    """The US close breadth: the needed session's (close), or the last one before it (intraday).
+
+    Rows known by ``now`` only (``latest_features``: ``available_at_ns`` ≤ now, the higher method version
+    at one session). A lake read failure leaves the breadth out — the index quotes still serve.
+    """
+    try:
+        rows = feature_rows(roots.lake_features, "US", now_ns)
+    except Exception:
         return []
-    updated = parse_instant(doc.get("updated_at_utc"))
-    if updated is None or updated > now_ns:
-        return []  # written after the brief's instant (or undated): not knowable then
-    dated = sorted(
-        ((_parse_day(key), row) for key, row in doc["sessions"].items() if isinstance(row, dict)),
-        key=lambda item: item[0] or date.min,
-    )
-    if need.kind == "CLOSE_OF":
-        picked = [(d, r) for d, r in dated if d is not None and d >= need.session.day][:1]
-        basis = "SESSION_CLOSE"
-    else:
-        picked = [(d, r) for d, r in dated if d is not None and d < need.session.day][-1:]
-        basis = "PREV_CLOSE"
-    source = "data/us/state/us_breadth_daily.json"
+    series = latest_features(rows, now_ns)
+    source = "lake features MKT:US"
     out: list[Fact] = []
-    for day, row in picked:
-        for field_, text, unit in (
-            ("advances", "상승 종목 수", "종목"), ("declines", "하락 종목 수", "종목"),
-            ("above_ma50_pct", "50일선 위 비율", "%"), ("net_new_high_pct", "순 신고가 비율", "%"),
-        ):
-            value = _finite(row.get(field_))
+    for field_, feature, text, unit in _US_BREADTH:
+        dated = sorted(((_daily_day(row), row) for row in series.get(feature, [])), key=lambda item: item[0])
+        if need.kind == "CLOSE_OF":
+            picked = [(d, r) for d, r in dated if d >= need.session.day][:1]
+            basis = "SESSION_CLOSE"
+        else:
+            picked = [(d, r) for d, r in dated if d < need.session.day][-1:]
+            basis = "PREV_CLOSE"
+        for day, row in picked:
+            value = _feature_value(row)
             if value is not None:
                 out.append(Fact(f"us_index.breadth_{field_}", "us_index",
                                 f"미장 {text}({day.isoformat()})", _round(value), unit,

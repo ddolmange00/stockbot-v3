@@ -140,6 +140,9 @@ STR-25 S6: 수집 job 의 계산부. 파이썬은 원천 호출·원문 파싱(`
 | `bars_coverage_marker` · `bars_listed_scope` · `bars_status_marker` · `bars_coverage_of` · `bars_id_scheme_of` | 계보 표지·해석 |
 | `bars_snapshot(root, market, tf, date_iso, rows, revisions, current, *, day_ts, id_scheme, coverage, statuses, extra_markers)` | `ingest_bars.snapshot_for_commit` — 커밋된 세대를 Rust 가 직접 읽는다 |
 | `bars_turnover_ranking` · `bars_instruments` · `bars_last_ts_of_other_sources` · `bars_bar_sources` | 백필 파티션 스캔(`backfill_minute_bars`·`backfill_us_daily`) |
+| `bars_first_ts_of_other_sources` · `bars_sources` | 일자별 JSON 원장 이관(`scripts/ops/migrate_us_ledgers.py` — 원장 이력은 다른 원천의 첫 봉 앞에만, 원가 행이 있는 달은 건너뜀) |
+| `bars_daily_panel(root, market, start, end, *, symbols, known_at_ns)` (`src/panel_io.rs`) | `stockbot/markets/us/sources/us_lake_daily.py` — D1 구간을 알려진 시각의 최고 revision 으로 열 단위 반환(+ 세션별 종목 수·수집 표지), 월 파티션은 Rust 가 읽는다 |
+| `bars_breadth_internals(root, market, sessions, *, symbols, known_at_ns, ca_log_return_limit, …)` (`src/panel_io.rs`) | `derive/us_breadth.py` — 같은 패널을 `stock_data::breadth` 누산기에 접는다(파이썬 커널과의 동일성 = `tests/unit/test_us_lake_daily.py`) |
 | `kis_minute_day(records, cumulative)` | `providers/kis_minute.py` 봉 조립(KR 누적 거래대금 사슬 · US DEGRADED) |
 | `kr_highs_lows(lake_root, quotes_by_day)` · `kr_highs_lows_constants()` | `derive/kr_highs_lows.py` |
 | `kr_fear_greed(committed, incoming, session_open)` · `kr_fear_greed_scores` · `kr_fear_greed_index` · `kr_fear_greed_constants()` | `derive/kr_fear_greed.py` |
