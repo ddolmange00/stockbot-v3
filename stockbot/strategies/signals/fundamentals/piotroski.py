@@ -21,7 +21,24 @@ soft 태그(decile 가중)는 어댑터가 prior-first로 배선. 이 모듈은 
 from __future__ import annotations
 
 import math
+from calendar import monthrange
 from dataclasses import dataclass, field
+from datetime import date
+
+# 규칙 어휘(판본·항목 이름)는 기반 계층이 소유한다 — 리포트 계약이 코어를 import 하지 않고 같은 값을
+# 검증한다. 기존 import 경로(``piotroski.RULE_VERSION``·``CRITERIA``)는 명시 재수출로 유지한다.
+from stockbot.shared.quant.piotroski_rule import CRITERIA as CRITERIA
+from stockbot.shared.quant.piotroski_rule import RULE_VERSION as RULE_VERSION
+
+
+@dataclass(frozen=True)
+class ReportedFlow:
+    """Original account duration; missing metadata never acquires a guessed period."""
+    name: str
+    basis: str | None
+    start: str | None
+    end: str | None
+    value: float | None
 
 
 @dataclass(frozen=True)
@@ -42,6 +59,7 @@ class FundamentalsSnapshot:
     gross_margin_rate: float | None = None     # 매출총이익률 (sale_totl_rate)
     sales: float | None = None                 # 매출액 (sale_account)
     total_assets: float | None = None          # 자산총계 (total_aset)
+    reported_flows: tuple[ReportedFlow, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +69,8 @@ class PiotroskiResult:
     components_available: int           # 평가 가능했던(데이터 있던) criterion 수 — coverage
     missing_criteria: list[str] = field(default_factory=list)  # 데이터 결측으로 미평가된 항목(Codex)
     proxies_used: list[str] = field(default_factory=list)
+    component_reasons: dict[str, str] = field(default_factory=dict)
+    period_basis: str = "LEGACY_UNVERIFIED_ACCOUNT_PERIODS"
     #  ⚠️ 소비자 주의(Codex): low-coverage f_score는 components_available와 함께 봐야 한다.
     #  3/9(coverage 3)를 normalized 품질로 쓰면 오염 — f_score는 lower-bound로만 해석.
 
@@ -65,9 +85,52 @@ def _f(x: float | None) -> float | None:
 def _cfo_value(s: FundamentalsSnapshot) -> tuple[float | None, bool]:
     """영업현금흐름 값 + proxy 사용 여부. cfo 있으면 직접, 없으면 operating_profit proxy."""
     cfo = _f(s.cfo)
-    if cfo is not None:
+    if s.cfo is not None:
         return cfo, False
     return _f(s.operating_profit), True
+
+
+def _annual(s: FundamentalsSnapshot, *names: str) -> bool:
+    if s.reported_flows is None:
+        return True  # Preserve legacy semantics, separately labelled as unverified.
+    rows = {row.name: row for row in s.reported_flows}
+    if len(rows) != len(s.reported_flows):
+        return False
+    def valid(row: ReportedFlow) -> bool:
+        try:
+            return (row.basis == "ANNUAL" and _f(row.value) is not None
+                    and date.fromisoformat(row.start) <= date.fromisoformat(row.end)
+                    and date.fromisoformat(row.start).isoformat() == row.start
+                    and date.fromisoformat(row.end).isoformat() == row.end)
+        except (TypeError, ValueError):
+            return False
+    return all(name in rows and valid(rows[name]) for name in names)
+
+
+def _same(s: FundamentalsSnapshot, *names: str) -> bool:
+    if s.reported_flows is None:
+        return True
+    if not _annual(s, *names):
+        return False
+    rows = {row.name: row for row in s.reported_flows}
+    return len({(rows[name].start, rows[name].end) for name in names}) == 1
+
+
+def _year_comparable(current: FundamentalsSnapshot, prior: FundamentalsSnapshot, *names: str) -> bool:
+    if current.reported_flows is None and prior.reported_flows is None:
+        return True
+    if current.reported_flows is None or prior.reported_flows is None or not _same(current, *names) or not _same(prior, *names):
+        return False
+    cur = {row.name: row for row in current.reported_flows}[names[0]]
+    old = {row.name: row for row in prior.reported_flows}[names[0]]
+    def previous(text: str) -> str:
+        value = date.fromisoformat(text)
+        year = value.year - 1
+        return value.replace(year=year, day=min(value.day, monthrange(year, value.month)[1])).isoformat()
+    try:
+        return old.start == previous(cur.start) and old.end == previous(cur.end)
+    except (TypeError, ValueError):
+        return False
 
 
 def compute_piotroski_f_score(
@@ -81,31 +144,36 @@ def compute_piotroski_f_score(
     missing: list[str] = []
     available = 0
     proxies: list[str] = []
+    reasons: dict[str, str] = {}
 
     cfo_cur, cfo_proxy_cur = _cfo_value(current)
     # proxy는 값이 실제로 산출됐을 때만 마킹(operating_profit도 없으면 proxy가 쓰인 게 아님).
-    if cfo_proxy_cur and cfo_cur is not None:
-        proxies.append("cfo_via_operating_profit")
+    cfo_field = "operating_profit" if cfo_proxy_cur else "operating_cash_flow"
 
-    def _set(name: str, ok: bool | None) -> None:
+    def _set(name: str, ok: bool | None, *, ready: bool = True, reason: str = "INPUT_MISSING_OR_INVALID") -> None:
         nonlocal available
-        if ok is None:  # 데이터 부족 → 미평가(False로 두되 coverage 미포함 + missing 표면화)
+        if ok is None or not ready:  # 미평가(False로 두되 coverage 미포함 + 사유 보존)
             crit[name] = False
             missing.append(name)
+            reasons[name] = reason if not ready else "INPUT_MISSING_OR_INVALID"
             return
         crit[name] = ok
         available += 1
 
     ni = _f(current.net_income)
     # ① NI > 0
-    _set("ni_positive", (ni > 0.0) if ni is not None else None)
+    _set("ni_positive", (ni > 0.0) if ni is not None else None,
+         ready=_annual(current, "net_income"), reason="CURRENT_NET_INCOME_NOT_ANNUAL")
     # ② CFO > 0 (proxy=영업이익)
-    _set("cfo_positive", (cfo_cur > 0.0) if cfo_cur is not None else None)
+    _set("cfo_positive", (cfo_cur > 0.0) if cfo_cur is not None else None,
+         ready=_annual(current, cfo_field), reason="CURRENT_CFO_OR_PROXY_NOT_ANNUAL")
     # ③ ΔROA > 0
     roa, roa_p = _f(current.roa_pct), _f(prior.roa_pct)
-    _set("roa_increase", (roa > roa_p) if (roa is not None and roa_p is not None) else None)
+    _set("roa_increase", (roa > roa_p) if (roa is not None and roa_p is not None) else None,
+         ready=_year_comparable(current, prior, "net_income"), reason="ROA_NET_INCOME_ANNUAL_PERIOD_MISMATCH")
     # ④ CFO > NI (이익 품질; proxy=영업이익>NI)
-    _set("cfo_gt_ni", (cfo_cur > ni) if (cfo_cur is not None and ni is not None) else None)
+    _set("cfo_gt_ni", (cfo_cur > ni) if (cfo_cur is not None and ni is not None) else None,
+         ready=_same(current, cfo_field, "net_income"), reason="CFO_NET_INCOME_ANNUAL_PERIOD_MISMATCH")
     # ⑤ 부채비율 감소
     lev, lev_p = _f(current.debt_ratio), _f(prior.debt_ratio)
     _set("leverage_decrease", (lev < lev_p) if (lev is not None and lev_p is not None) else None)
@@ -117,13 +185,18 @@ def compute_piotroski_f_score(
     _set("no_new_issuance", (cap <= cap_p) if (cap is not None and cap_p is not None) else None)
     # ⑧ 매출총이익률 증가
     gm, gm_p = _f(current.gross_margin_rate), _f(prior.gross_margin_rate)
-    _set("gross_margin_increase", (gm > gm_p) if (gm is not None and gm_p is not None) else None)
+    _set("gross_margin_increase", (gm > gm_p) if (gm is not None and gm_p is not None) else None,
+         ready=_year_comparable(current, prior, "gross_profit", "revenue"), reason="GROSS_MARGIN_ANNUAL_PERIOD_MISMATCH")
     # ⑨ 자산회전율 증가 (매출/자산총계)
     s_c, a_c = _f(current.sales), _f(current.total_assets)
     s_p, a_p = _f(prior.sales), _f(prior.total_assets)
-    turn = (s_c / a_c) if (s_c is not None and a_c is not None and a_c > 0) else None
-    turn_p = (s_p / a_p) if (s_p is not None and a_p is not None and a_p > 0) else None
-    _set("asset_turnover_increase", (turn > turn_p) if (turn is not None and turn_p is not None) else None)
+    turn = _f(s_c / a_c) if (s_c is not None and a_c is not None and a_c > 0) else None
+    turn_p = _f(s_p / a_p) if (s_p is not None and a_p is not None and a_p > 0) else None
+    _set("asset_turnover_increase", (turn > turn_p) if (turn is not None and turn_p is not None) else None,
+         ready=_year_comparable(current, prior, "revenue"), reason="REVENUE_ANNUAL_PERIOD_MISMATCH")
+
+    if cfo_proxy_cur and cfo_cur is not None and any(name not in missing for name in ("cfo_positive", "cfo_gt_ni")):
+        proxies.append("cfo_via_operating_profit")
 
     if available == 0:
         return None  # 데이터 전무 → 판정 불가(honest, 0점 날조 금지)
@@ -135,4 +208,8 @@ def compute_piotroski_f_score(
         components_available=available,
         missing_criteria=missing,
         proxies_used=sorted(set(proxies)),
+        component_reasons=reasons,
+        period_basis=("REPORTED_ACCOUNT_DURATIONS" if current.reported_flows is not None and prior.reported_flows is not None
+                      else "PARTIAL_ACCOUNT_DURATIONS" if current.reported_flows is not None or prior.reported_flows is not None
+                      else "LEGACY_UNVERIFIED_ACCOUNT_PERIODS"),
     )

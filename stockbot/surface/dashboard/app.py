@@ -44,6 +44,7 @@ import os
 import re
 import secrets
 import time
+from copy import deepcopy
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -52,6 +53,11 @@ from fastapi import FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
+from stockbot.analysis.analysis_artifact_history import (
+    AnalysisArtifactHistoryUnavailable,
+    AnalysisArtifactPublicationConflict,
+    captured_artifact_history,
+)
 from stockbot.analysis.analyze_symbol import (
     build_full_analysis_view,
     build_quick_analysis_view,
@@ -73,8 +79,10 @@ from stockbot.analysis.company_decision_packet import (
     build_company_decision_packet,
     persist_company_decision_packet,
 )
+from stockbot.analysis.company_macro_context import MacroInputPublicationUnavailable
 from stockbot.analysis.company_research_advisor import (
     CompanyResearchAdviceUnavailable,
+    cached_company_macro_review,
     generate_company_research_advice,
 )
 from stockbot.analysis.desk_methodology import (
@@ -91,6 +99,11 @@ from stockbot.analysis.evaluate_scenarios_jobs import (
 )
 from stockbot.analysis.knowledge_base import (
     knowledge_summary,  # KN-2 지식 현황(read-only · 축적 시계열은 KN-3 이 소비)
+)
+from stockbot.analysis.knowledge_publication import (
+    KnowledgePublicationPin,
+    KnowledgeSourceUnavailable,
+    valid_knowledge_requirement,
 )
 from stockbot.analysis.position_advisor import (
     PositionAdviceUnavailable,  # 조언 생성 실패는 사유와 함께 502(빈 조언 위장 금지)
@@ -144,6 +157,7 @@ from stockbot.portfolio.us_portfolio import (
     submit_us_portfolio_job,
     us_portfolio_state,
 )
+from stockbot.shared.analysis_lake import AnalysisLakeUnavailable, AnalysisSourceChanged
 from stockbot.shared.contracts.chart_series import ChartSeriesContractError
 from stockbot.shared.contracts.company_analysis import CompanyAnalysisContractError
 from stockbot.shared.contracts.operator_control import kill_active_from_state
@@ -599,6 +613,8 @@ def _company_research_context(
     price_receipt: dict | None = None,
     identity_override: dict | None = None,
     fallback_price_receipt: dict | None = None,
+    macro_state_dir: Path | None = None,
+    macro_analysis_cutoff: str | None = None,
 ) -> dict:
     """One-company cross-section/market facts shared with the independent research advisor.
 
@@ -639,12 +655,20 @@ def _company_research_context(
             "시장 횡단면의 다른 업종·종목으로 바꾸어 해석하지 않는다."
         ),
     }
-    candidate = None
+    candidate_rows = []
     if market.upper() == "KR":
         for item in _snapshot_items(snapshot, "candidates"):
             if str(item.get("symbol") or "").upper() == symbol.upper():
-                candidate = item
-                break
+                candidate_rows.append(item)
+    candidate_section = snapshot.get("candidates")
+    candidate_section = candidate_section if isinstance(candidate_section, dict) else {}
+    candidate_inputs = {"schema": "company_candidate_inputs.v1", "market": normalized_market,
+        "symbol": symbol, "status": "READABLE" if normalized_market == "KR" and isinstance(candidate_section.get("items"), list) else "NOT_CAPTURED",
+        "reason": None if normalized_market == "KR" and isinstance(candidate_section.get("items"), list) else "CANDIDATE_SOURCE_NOT_CAPTURED_FOR_MARKET",
+        "source_kind": "LEGACY_SCAN_SURFACE_OBSERVATIONS_NOT_RUNTIME_ELIGIBILITY",
+        "created_at_utc": candidate_section.get("created_at_utc"),
+        "latest_file": candidate_section.get("latest_file"),
+        "expires_at": candidate_section.get("expires_at"), "rows": deepcopy(candidate_rows)}
     # Broad news/earnings feeds are not company evidence.  Live INHD verification showed a 14b
     # model writing its entire company brief about Ukraine/Iran and Cardinal Health because the
     # old ``us_market`` blob contained those unrelated headlines.  Keep only quantitative regime
@@ -708,12 +732,23 @@ def _company_research_context(
                     value["sectors"] = [row for row in rows if is_subject_sector(row)]
             market_context[key] = value
     subject_contract["forbidden_sector_labels"] = sorted(forbidden_sector_labels)[:40]
+    macro_inputs = None
+    if macro_state_dir is not None and macro_analysis_cutoff is not None:
+        from stockbot.analysis.company_macro_context import read_company_macro_inputs
+        from stockbot.market_data.macro_release_store import MACRO_RELEASE_STORE_FILENAME
+
+        macro_inputs = read_company_macro_inputs(macro_state_dir / MACRO_RELEASE_STORE_FILENAME,
+                                                as_of=macro_analysis_cutoff)
     return {
         "subject_contract": subject_contract,
         "price_receipt": receipt,
         "company_context": company_context,
-        "candidate_context": candidate,
+        # The company producer validates exact retained IDs/bars/cutoff before
+        # exposing conditions. A same-symbol scalar row cannot bypass that join.
+        "candidate_context": None,
+        "candidate_inputs": candidate_inputs,
         "market_context": market_context,
+        **({"macro_inputs": macro_inputs} if macro_inputs is not None else {}),
     }
 
 
@@ -2999,10 +3034,12 @@ def create_app(
         try:
             durable_analysis = company_analyses.load(holding.market, holding.symbol)
             if durable_analysis is not None and durable_analysis.analysis_id == current_analysis_id:
+                publication_source = company_analyses.publication_pin(durable_analysis)
                 decision_packet = build_company_decision_packet(
                     durable_analysis, context=advice_context,
                 )
-                persist_company_decision_packet(decision_packet, state_dir=state_dir)
+                persist_company_decision_packet(decision_packet, state_dir=state_dir,
+                    publication_source=publication_source)
             elif position_advice_fn is None:
                 return JSONResponse({
                     "ok": False,
@@ -3014,13 +3051,20 @@ def create_app(
                         durable_analysis.analysis_id if durable_analysis is not None else None
                     ),
                 }, status_code=409)
-        except (CompanyAnalysisContractError, OSError, ValueError) as exc:
+        except (CompanyAnalysisContractError, OSError, ValueError, AnalysisArtifactHistoryUnavailable,
+                AnalysisLakeUnavailable, AnalysisSourceChanged) as exc:
+            if isinstance(exc, (AnalysisArtifactPublicationConflict, AnalysisSourceChanged)):
+                error_code, status_code = "DECISION_PACKET_PUBLICATION_CONFLICT", 409
+            elif isinstance(exc, (AnalysisArtifactHistoryUnavailable, AnalysisLakeUnavailable)):
+                error_code, status_code = "ANALYSIS_HISTORY_NOT_READY", 503
+            else:
+                error_code, status_code = "DECISION_PACKET_UNAVAILABLE", 500
             return JSONResponse({
                 "ok": False,
                 "symbol": holding.symbol,
-                "error_code": "DECISION_PACKET_UNAVAILABLE",
+                "error_code": error_code,
                 "error": f"공통 기업 판단 패킷 생성 실패: {exc}"[:400],
-            }, status_code=500)
+            }, status_code=status_code)
         try:
             advice, cached = advise(
                 holding,
@@ -3372,6 +3416,47 @@ def create_app(
             "evaluation": "PENDING_WORKER" if job.status.value == "PENDING" else "COMPLETED",
         })
 
+    @app.get("/api/stock/research/history")
+    def stock_research_history(symbol: str = "", market: str = "KR", revision: str = "",
+                               as_of_ns: str = "", limit: int = 100) -> JSONResponse:
+        """Captured research only; independent of today's analysis and no latest fallback."""
+        symbol, market = str(symbol).strip().upper(), str(market).strip().upper()
+        if (not re.fullmatch(r"[A-Z0-9._-]{1,32}", symbol) or symbol.startswith(".")
+                or market not in {"KR", "US"} or not 1 <= limit <= 100
+                or (revision and not re.fullmatch(r"[0-9a-f]{64}", revision))):
+            return JSONResponse({"ok": False, "error": "invalid history query"}, status_code=400)
+        cutoff = None
+        if as_of_ns:
+            if not re.fullmatch(r"[0-9]{1,19}", as_of_ns) or int(as_of_ns) > 2**63 - 1:
+                return JSONResponse({"ok": False, "error": "invalid archiver capture-clock cutoff"}, status_code=400)
+            cutoff = int(as_of_ns)
+        try:
+            rows = captured_artifact_history(state_dir, market, symbol, kind="COMPANY_RESEARCH", as_of_ns=cutoff)
+        except AnalysisArtifactHistoryUnavailable as exc:
+            return JSONResponse({"ok": False, "error_code": "ANALYSIS_HISTORY_NOT_READY", "error": str(exc)[:400]}, status_code=503)
+        if revision:
+            selected = next((row for row in rows if row["document_sha256"] == revision), None)
+            if selected is None:
+                return JSONResponse({"ok": False, "error_code": "RESEARCH_REVISION_NOT_CAPTURED"}, status_code=404)
+            original = json.loads(selected["document"])
+            review, status = cached_company_macro_review(original)
+            public = {key: value for key, value in original.items() if key not in {"fact_sheet", "macro_review", "macro_input_receipt", "knowledge_input_receipt"}}
+            if review is not None:
+                public["macro_review"] = review
+            public["macro_review_status"] = status
+            return JSONResponse({"ok": True, "market": market, "symbol": symbol, "revision": revision,
+                "capture_mode": selected["capture_mode"], "archived_at_ns": str(selected["archived_at_ns"]),
+                "as_of_scope": "ARCHIVER_CAPTURE_CLOCK_NOT_COMMIT_OR_PUBLICATION_AVAILABILITY",
+                "publication_status": "NOT_ESTABLISHED_BY_ARCHIVE_CAPTURE", "execution_authority": "RESEARCH_ONLY",
+                "macro_review": review, "macro_review_status": status, "advice": public})
+        records = [{key: row[key] for key in ("document_sha256", "source_analysis_id", "source_revision", "source_pit_cutoff", "capture_mode")}
+                   | {"archived_at_ns": str(row["archived_at_ns"])} for row in reversed(rows[-limit:])]
+        return JSONResponse({"ok": True, "market": market, "symbol": symbol, "records": records,
+            "total": len(rows), "shown": len(records), "omitted": len(rows) - len(records),
+            "historical_coverage": "CAPTURED_RECORDS_ONLY_NOT_RECONSTRUCTED",
+            "as_of_scope": "ARCHIVER_CAPTURE_CLOCK_NOT_COMMIT_OR_PUBLICATION_AVAILABILITY",
+            "publication_status": "NOT_ESTABLISHED_BY_ARCHIVE_CAPTURE", "execution_authority": "RESEARCH_ONLY"})
+
     @app.get("/api/stock/research/cached")
     def stock_research_cached(symbol: str = "", market: str = "KR") -> JSONResponse:
         """Return last-good research immediately, marking an analysis mismatch as stale."""
@@ -3397,8 +3482,18 @@ def create_app(
                 "symbol": normalized_symbol,
                 "market": normalized_market,
             }, status_code=404)
-        stale = cached.get("source_analysis_id") != analysis.analysis_id
-        public_advice = {key: value for key, value in cached.items() if key != "fact_sheet"}
+        stale = (
+            cached.get("source_analysis_id") != analysis.analysis_id
+            or (cached.get("source_analysis_revision") is not None
+                and cached["source_analysis_revision"] != analysis.revision)
+            or (cached.get("source_pit_cutoff") is not None and cached["source_pit_cutoff"] != analysis.pit_cutoff)
+        )
+        macro_review, macro_status = cached_company_macro_review(cached)
+        public_advice = {key: value for key, value in cached.items()
+                         if key not in {"fact_sheet", "macro_review", "macro_input_receipt", "knowledge_input_receipt"}}
+        if macro_review is not None:
+            public_advice["macro_review"] = macro_review
+        public_advice["macro_review_status"] = macro_status
         return JSONResponse({
             "ok": True,
             "symbol": normalized_symbol,
@@ -3407,6 +3502,9 @@ def create_app(
             "stale": stale,
             "current_analysis_id": analysis.analysis_id,
             "execution_authority": "RESEARCH_ONLY",
+            "decision_packet_id": cached.get("decision_packet_id"),
+            "macro_review": macro_review,
+            "macro_review_status": macro_status,
             "advice": public_advice,
         })
 
@@ -3467,6 +3565,7 @@ def create_app(
         )
         research_context = _company_research_context(
             snapshot, symbol, market, quote_snapshot=quote_state,
+            macro_state_dir=state_dir, macro_analysis_cutoff=analysis.pit_cutoff,
             identity_override={
                 "symbol": analysis.identity.symbol,
                 "name": analysis.identity.name,
@@ -3477,10 +3576,17 @@ def create_app(
             fallback_price_receipt=analysis_price_receipt,
         )
         try:
+            from stockbot.market_data.macro_release_store import MACRO_RELEASE_STORE_FILENAME
+
+            publication_source = company_analyses.publication_pin(analysis,
+                macro_inputs=research_context.get("macro_inputs"), macro_path=state_dir / MACRO_RELEASE_STORE_FILENAME)
+            if publication_source.macro_source is not None:
+                research_context = {**research_context, "macro_publication_source_requirement": publication_source.macro_requirement()}
             decision_packet = build_company_decision_packet(
                 analysis, context=research_context,
             )
-            persist_company_decision_packet(decision_packet, state_dir=state_dir)
+            persist_company_decision_packet(decision_packet, state_dir=state_dir,
+                publication_source=publication_source)
             advice, cached = company_research(
                 analysis,
                 context=research_context,
@@ -3488,32 +3594,71 @@ def create_app(
                 state_dir=state_dir,
                 knowledge_root=knowledge_root,
                 force=body.get("force") is True,
+                publication_source=publication_source,
             )
-        except (CompanyResearchAdviceUnavailable, OSError, ValueError) as exc:
+            if (not isinstance(advice, dict) or advice.get("source_analysis_id") != analysis.analysis_id
+                    or advice.get("execution_authority") != "RESEARCH_ONLY"):
+                raise CompanyResearchAdviceUnavailable("리서치 결과의 분석 원 입력/권한 불일치")
+            # Final response rechecks retained reference input, without rewriting it.
+            reference = advice.get("knowledge_input_receipt")
+            if reference is None and advice.get("knowledge_publication_source_requirement") is not None:
+                raise KnowledgeSourceUnavailable("retained reference input is missing")
+            if reference is not None:
+                if not valid_knowledge_requirement(advice.get("knowledge_publication_source_requirement"), reference):
+                    raise KnowledgeSourceUnavailable("research reference requirement differs")
+                reference_pin = KnowledgePublicationPin.from_receipt(knowledge_root, reference, advice.get("research_basis_receipt", {}),
+                    generated_at_utc=advice.get("generated_at_utc"))
+                with reference_pin.hold_current():
+                    publication_source.run(lambda: None)
+            else:
+                publication_source.run(lambda: None)
+        except (CompanyResearchAdviceUnavailable, OSError, ValueError, AnalysisArtifactHistoryUnavailable,
+                AnalysisLakeUnavailable, AnalysisSourceChanged, CompanyAnalysisContractError,
+                MacroInputPublicationUnavailable, KnowledgeSourceUnavailable) as exc:
+            if isinstance(exc, (AnalysisArtifactPublicationConflict, AnalysisSourceChanged)):
+                error_code, status_code = "RESEARCH_PUBLICATION_CONFLICT", 409
+            elif isinstance(exc, (AnalysisArtifactHistoryUnavailable, AnalysisLakeUnavailable, MacroInputPublicationUnavailable, KnowledgeSourceUnavailable)):
+                error_code, status_code = "ANALYSIS_HISTORY_NOT_READY", 503
+            else:
+                error_code, status_code = "RESEARCH_ADVISOR_UNAVAILABLE", 502
             return JSONResponse({
                 "ok": False,
-                "error_code": "RESEARCH_ADVISOR_UNAVAILABLE",
+                "error_code": error_code,
                 "error": str(exc)[:500],
                 "symbol": symbol,
                 "market": market,
-            }, status_code=502)
+            }, status_code=status_code)
         # Full fact sheet remains in the durable audit cache; the browser only needs the briefing.
-        public_advice = {key: value for key, value in advice.items() if key != "fact_sheet"}
-        public_advice.setdefault(
-            "horizon_decision_scores",
-            decision_packet["company_facts"].get("horizon_decision_scores"),
-        )
-        public_advice.setdefault("decision_packet_id", decision_packet["packet_id"])
+        public_advice = {key: value for key, value in advice.items()
+                         if key not in {"fact_sheet", "macro_review", "macro_input_receipt", "knowledge_input_receipt"}}
+        if cached or "research_basis_receipt" in advice or "macro_review" in advice:
+            macro_review, macro_status = cached_company_macro_review(advice)
+        else:
+            # A fresh custom adviser used this exact backend packet; its explanations cannot
+            # manufacture the macro view. Cached advisers never take this current-packet path.
+            macro_review = decision_packet.get("macro_review")
+            macro_status = "CURRENT_PACKET_BACKEND_INPUT" if macro_review is not None else "NOT_CAPTURED"
+        if not cached:
+            public_advice.setdefault("horizon_decision_scores",
+                                     decision_packet["company_facts"].get("horizon_decision_scores"))
+            if public_advice.get("decision_packet_id") is None:
+                public_advice["decision_packet_id"] = decision_packet["packet_id"]
+        if macro_review is not None:
+            public_advice["macro_review"] = macro_review
+        public_advice["macro_review_status"] = macro_status
+        source_packet_id = public_advice.get("decision_packet_id")
         return JSONResponse({
             "ok": True,
             "symbol": symbol,
             "market": market,
             "cached": cached,
             "execution_authority": "RESEARCH_ONLY",
-            "decision_packet_id": decision_packet["packet_id"],
-            "horizon_decision_scores": decision_packet["company_facts"].get(
-                "horizon_decision_scores"
-            ),
+            "decision_packet_id": source_packet_id,
+            "current_decision_packet_id": decision_packet["packet_id"],
+            "decision_packet_is_current": source_packet_id == decision_packet["packet_id"],
+            "macro_review": macro_review,
+            "macro_review_status": macro_status,
+            "horizon_decision_scores": public_advice.get("horizon_decision_scores"),
             "advice": public_advice,
         })
 

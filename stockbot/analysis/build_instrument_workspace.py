@@ -13,7 +13,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from stockbot.shared.contracts.company_analysis import TECHNICALS_REFILL_MARK
+from stockbot.analysis.analyze_symbol_jobs import CandidateAnalysisPin
+from stockbot.analysis.daily_analysis_basis import verify_completed_daily_derivation
+from stockbot.shared.contracts.chart_series import ChartSeries
+from stockbot.shared.contracts.company_analysis import TECHNICALS_REFILL_MARK, MarketSnapshot
+
+
+class _CandidateInputNotPreserved(ValueError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -42,6 +49,7 @@ class InstrumentWorkspace:
     watchlist_ref: dict[str, object] | None
     scenario_refs: tuple[dict[str, object], ...]
     position_refs: tuple[dict[str, object], ...]
+    candidate_input_ref: dict[str, object] | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -55,6 +63,7 @@ class InstrumentWorkspace:
             "watchlist_ref": self.watchlist_ref,
             "scenario_refs": list(self.scenario_refs),
             "position_refs": list(self.position_refs),
+            **({"candidate_input_ref": self.candidate_input_ref} if self.candidate_input_ref is not None else {}),
         }
 
 
@@ -63,7 +72,7 @@ def _text(row: dict[str, Any], key: str) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def _analysis_market(analysis: dict[str, Any]) -> tuple[str | None, str | None]:
+def _analysis_market(analysis: dict[str, Any]) -> tuple[str | None, str | None, dict[str, Any] | None]:
     pit_cutoff = None
     for view_name in ("quick", "full"):
         view = analysis.get(view_name)
@@ -74,8 +83,70 @@ def _analysis_market(analysis: dict[str, Any]) -> tuple[str | None, str | None]:
         if isinstance(market, dict):
             bar = _text(market, "bar_revision")
             if bar is not None:
-                return bar, pit_cutoff
-    return None, pit_cutoff
+                return bar, pit_cutoff, market
+    return None, pit_cutoff, None
+
+
+def _candidate_input_reference(
+    snapshot: dict[str, Any], *, symbol: str, market: str, pit_cutoff: str,
+    archive: dict[str, ChartSeries], candidates: tuple[dict[str, Any], ...],
+) -> dict[str, object]:
+    """Original research inputs, separately from exact trading-candidate refs.
+
+    An archive body proves the raw→completed membership and values. A display
+    index or same-symbol candidate alone cannot make this relationship ready.
+    """
+    parsed = MarketSnapshot.from_dict(snapshot)
+    source = parsed.candidate_source
+    basis = parsed.daily_basis
+    if source is None or source.input_document is None or basis is None:
+        raise _CandidateInputNotPreserved("candidate input document was not preserved")
+    pin = CandidateAnalysisPin.from_dict(json.loads(source.input_document))
+    if pin.to_dict() != json.loads(source.input_document):
+        raise ValueError("candidate input document has unknown or altered pin fields")
+    cutoff = _parsed_utc(pit_cutoff)
+    price_clock = _parsed_utc(pin.current_price_asof)
+    if market != "KR" or cutoff is None or price_clock is None or price_clock > cutoff:
+        raise ValueError("candidate original input market/analysis cutoff mismatch")
+    if basis.status == "NOT_READY":
+        raise LookupError(f"completed daily input not ready: {basis.blank_reason}")
+    raw = archive.get(pin.bar_revision)
+    child = archive.get(parsed.bar_revision)
+    if raw is None or child is None:
+        raise LookupError("candidate input raw/completed archive body missing")
+    if raw.symbol != symbol or raw.market != market:
+        raise ValueError("candidate original archive identity mismatch")
+    verify_completed_daily_derivation(raw, child, basis)
+    rows = [row for row in candidates
+            if _text(row, "candidate_id") == pin.candidate_id
+            and _text(row, "symbol") == symbol]
+    lookup = "NOT_PRESENT"
+    if len(rows) > 1:
+        lookup = "AMBIGUOUS"
+    elif rows:
+        row = rows[0]
+        lookup = "MATCHED_ORIGIN_IDENTITY" if (
+            _text(row, "scan_run_id") == pin.scan_run_id
+            and _text(row, "bar_revision") == pin.bar_revision
+            and _parsed_utc(_text(row, "scan_price_as_of") or _text(row, "pit_cutoff"))
+            == _parsed_utc(pin.candidate_pit_cutoff)
+            and (_text(row, "market") in {None, market})
+        ) else "DIFFERENT_ORIGIN_INPUTS"
+    return {
+        "schema_version": "candidate_input_reference.v1",
+        "candidate_id": pin.candidate_id, "scan_run_id": pin.scan_run_id,
+        "candidate_pit_cutoff": pin.candidate_pit_cutoff,
+        "input_revision": source.input_revision,
+        "source_bar_revision": pin.bar_revision,
+        "analysis_bar_revision": parsed.bar_revision,
+        "daily_basis_revision": basis.revision,
+        "price_as_of": pin.current_price_asof,
+        "interpretation": source.interpretation,
+        "relation": "ORIGINAL_INPUT_TO_COMPLETED_RESEARCH",
+        "archive_membership": "VERIFIED",
+        "calendar_evidence": "RECORDED_PRODUCER_RECEIPT_NOT_REOBSERVED",
+        "display_candidate_status": lookup,
+    }
 
 
 def _error(errors: list[dict[str, str]], symbol: str, code: str, detail: str) -> None:
@@ -131,6 +202,7 @@ def build_instrument_workspace_section(
     watchlist_rows: Iterable[dict[str, Any]],
     scenario_rows: Iterable[dict[str, Any]],
     position_rows: Iterable[dict[str, Any]],
+    chart_series: Iterable[ChartSeries] = (),
 ) -> dict[str, object]:
     """Build one reference workspace per valid CompanyAnalysis anchor."""
     charts = tuple(row for row in chart_items if isinstance(row, dict))
@@ -138,6 +210,17 @@ def build_instrument_workspace_section(
     watchlist = tuple(row for row in watchlist_rows if isinstance(row, dict))
     scenarios = tuple(row for row in scenario_rows if isinstance(row, dict))
     positions = tuple(row for row in position_rows if isinstance(row, dict))
+    archive: dict[str, ChartSeries] = {}
+    ambiguous_archive: set[str] = set()
+    for series in chart_series:
+        if not isinstance(series, ChartSeries):
+            continue
+        if series.bar_set_id in archive:
+            ambiguous_archive.add(series.bar_set_id)
+        else:
+            archive[series.bar_set_id] = series
+    for key in ambiguous_archive:
+        archive.pop(key)
     errors: list[dict[str, str]] = []
     warnings: list[dict[str, str]] = []
     workspaces: list[InstrumentWorkspace] = []
@@ -150,7 +233,7 @@ def build_instrument_workspace_section(
         analysis_id = _text(analysis, "analysis_id")
         analysis_revision = _text(analysis, "revision")
         evidence_set_id = _text(analysis, "evidence_set_id")
-        bar_revision, pit_cutoff = _analysis_market(analysis)
+        bar_revision, pit_cutoff, snapshot = _analysis_market(analysis)
         if None in (symbol, market, analysis_id, analysis_revision, evidence_set_id, pit_cutoff):
             _error(errors, symbol or "UNKNOWN", "ANALYSIS_IDENTITY_MISSING", "analysis anchor incomplete")
             continue
@@ -175,10 +258,36 @@ def build_instrument_workspace_section(
                     else f"exact chart {bar_revision} is ambiguous",
                 )
 
-        same_symbol_candidates = [row for row in candidates if _text(row, "symbol") == symbol]
+        same_symbol_candidates = [row for row in candidates if _text(row, "symbol") == symbol
+                                  and _text(row, "market") in {None, market}]
+        candidate_source = snapshot.get("candidate_source") if snapshot is not None else None
+        candidate_input_ref = None
+        if isinstance(candidate_source, dict):
+            try:
+                candidate_input_ref = _candidate_input_reference(
+                    snapshot, symbol=symbol, market=market, pit_cutoff=pit_cutoff,
+                    archive=archive, candidates=candidates,
+                )
+            except _CandidateInputNotPreserved as exc:
+                _warning(warnings, symbol, "CANDIDATE_INPUT_NOT_PRESERVED", str(exc))
+            except LookupError as exc:
+                _warning(warnings, symbol, "CANDIDATE_INPUT_NOT_READY", str(exc))
+            except (TypeError, ValueError, KeyError) as exc:
+                _error(errors, symbol, "CANDIDATE_INPUT_LINEAGE_INVALID", str(exc))
+        elif candidate_source is not None:
+            _error(errors, symbol, "CANDIDATE_INPUT_LINEAGE_INVALID", "candidate source is not an object")
         exact_candidates = [
             row for row in same_symbol_candidates
             if bar_revision is not None and _text(row, "bar_revision") == bar_revision
+            and (candidate_source is None or (
+                isinstance(candidate_source, dict)
+                and _text(row, "candidate_id") == _text(candidate_source, "candidate_id")
+                and _text(row, "scan_run_id") == _text(candidate_source, "scan_run_id")
+                and _parsed_utc(_text(row, "scan_price_as_of") or _text(row, "pit_cutoff"))
+                == _parsed_utc(_text(candidate_source, "candidate_pit_cutoff"))
+                and (candidate_source.get("schema_version") != "candidate_analysis_source.v2"
+                     or candidate_input_ref is not None)
+            ))
         ]
         candidate_ref = None
         if len(exact_candidates) == 1:
@@ -376,6 +485,7 @@ def build_instrument_workspace_section(
             "candidate_ref": candidate_ref,
             "scenario_refs": scenario_refs,
             "position_refs": position_refs,
+            **({"candidate_input_ref": candidate_input_ref} if candidate_input_ref is not None else {}),
         }
         workspaces.append(InstrumentWorkspace(
             workspace_id=_workspace_id(identity_payload),
@@ -388,6 +498,7 @@ def build_instrument_workspace_section(
             watchlist_ref=watchlist_ref,
             scenario_refs=tuple(scenario_refs),
             position_refs=tuple(position_refs),
+            candidate_input_ref=candidate_input_ref,
         ))
 
     status = "PARTIAL" if workspaces and errors else "BROKEN" if errors else "VALID" if workspaces else "EMPTY"

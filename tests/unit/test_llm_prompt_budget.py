@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import json
+import random
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,7 @@ from stockbot.analysis.llm_prompt_budget import (
     LlmAnswerUnusable,
     PromptBudgetExceeded,
     PromptEvaluationMismatch,
+    compact_llm_json,
     compact_tabular_json,
     decode_ollama_json_answer,
     expand_tabular_json,
@@ -107,6 +110,126 @@ def test_tabular_transport_is_lossless_and_preserves_missing_vs_null() -> None:
 def test_tabular_transport_rejects_reserved_key_collision() -> None:
     with pytest.raises(ValueError, match="예약 키"):
         compact_tabular_json({"$columns": ["source supplied"]})
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_shared_columns_keep_full_receipts_and_json_scalar_types(indexed) -> None:
+    rows = [
+        {"source_url": "https://www.sec.gov/Archives/edgar/data/1/pinned-filing.htm",
+         "source_receipt": {"sha256": "a" * 64, "captured_at": "2026-09-30T12:00:00Z"},
+         "unknown": None, "actual_zero": 0, "confirmed": False,
+         "different_type": value, "row_id": f"r-{index}"}
+        for index, value in enumerate([False, 0, 0.0, True, 1, 1.0])
+    ]
+    original = {row["row_id"]: row for row in rows} if indexed else rows
+    packed = compact_tabular_json(original, share_constants=True)
+    assert packed["$constants"]["unknown"] is None
+    assert "different_type" in packed["$columns"]
+    expanded = expand_tabular_json(json.loads(json.dumps(packed)))
+    expanded_rows = list(expanded.values()) if indexed else expanded
+    assert expanded == original
+    assert [type(row["different_type"]) for row in expanded_rows] == [bool, int, float, bool, int, float]
+    assert all(row["actual_zero"] == 0 and row["confirmed"] is False for row in expanded_rows)
+    assert len(json.dumps(packed)) < len(json.dumps(original))
+    assert "$constants" not in compact_tabular_json(original)
+
+
+def test_shared_transport_preserves_identical_row_count_and_missing_fields() -> None:
+    original = {"same_rows": [{"source": "pinned-" * 40, "value": None} for _ in range(5)],
+                "missing": [{"value": None}, {}]}
+    packed = compact_tabular_json(original, share_constants=True)
+    assert packed["same_rows"]["$columns"] == []
+    assert packed["same_rows"]["$rows"] == [[], [], [], [], []]
+    assert isinstance(packed["missing"], list)
+    assert expand_tabular_json(packed) == original
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_nested_tables_restore_actual_records_instead_of_transport_wrappers(shared) -> None:
+    original = {
+        f"period-{group}": [
+            {"long_period_label": f"2026-Q{group}", "long_value_label": row,
+             "long_source_receipt_label": {"source": "filing-" * 20, "value": None}}
+            for row in range(12)
+        ]
+        for group in range(4)
+    }
+    assert expand_tabular_json(compact_tabular_json(original, share_constants=shared)) == original
+
+
+@pytest.mark.parametrize("payload", [
+    {"$columns": ["value", "value"], "$rows": [[0, None]]},
+    {"$columns": ["value"], "$rows": [[]]},
+    {"$columns": ["value"], "$rows": [[0]], "$constants": {"value": None}},
+    {"$columns": ["value"], "$rows": [[0]], "$constants": []},
+    {"$columns": [True], "$rows": [[0]]},
+    {"$columns": [], "$rows": [None], "$constants": {"value": None}},
+    {"$index": ["a", "a"], "$columns": [], "$rows": [[], []]},
+    {"$index": [1], "$columns": [], "$rows": [[]]},
+    {"$columns": [], "$rows": [], "unexpected": "field"},
+])
+def test_corrupt_transport_cannot_silently_overwrite_or_lose_facts(payload) -> None:
+    with pytest.raises(ValueError, match="손상된"):
+        expand_tabular_json(payload)
+
+
+def test_shared_transport_rejects_nested_constant_key_collision() -> None:
+    with pytest.raises(ValueError, match="예약 키"):
+        compact_tabular_json({"receipt": [{"$constants": {"value": 0}}]}, share_constants=True)
+
+
+def test_string_dictionary_preserves_exact_source_text_and_nested_tables() -> None:
+    url = 'https://www.sec.gov/Archives/edgar/data/1/pinned-source.htm?literal="quote"'
+    receipt = "원문\n그대로 보존 " * 10
+    original = {"rows": [{"source_url": url, "note": receipt, "value": value}
+                         for value in (None, 0, False, 1.0)],
+                "lineage": {"source": url, "proof_note": receipt},
+                "literal": '{"$string":0}'}
+    transport = compact_llm_json(original, share_constants=True, share_strings=True)
+    payload = json.loads(transport)
+    assert "$strings" in payload and url in payload["$strings"]
+    restored = expand_tabular_json(payload)
+    assert json.dumps(restored, sort_keys=True) == json.dumps(original, sort_keys=True)
+    assert restored["literal"] == '{"$string":0}'
+    assert "$strings" not in json.loads(compact_llm_json(original))
+
+
+@pytest.mark.parametrize("payload", [
+    {"$strings": [None], "$value": {"$string": 0}},
+    {"$strings": "text", "$value": {"$string": 0}},
+    {"$strings": ["text"], "$value": {"$string": True}},
+    {"$strings": ["text"], "$value": {"$string": -1}},
+    {"$strings": ["text"], "$value": {"$string": 1}},
+    {"$strings": ["text"], "$value": {"$string": 0, "extra": 1}},
+    {"$string": 0},
+    {"$strings": ["text"], "$value": {}, "extra": 1},
+])
+def test_corrupt_string_references_fail_without_fallback(payload) -> None:
+    with pytest.raises(ValueError, match="손상된"):
+        expand_tabular_json(payload)
+
+
+@pytest.mark.parametrize("key", ["$strings", "$string", "$value"])
+def test_string_dictionary_rejects_source_key_collision(key) -> None:
+    with pytest.raises(ValueError, match="예약 키"):
+        compact_llm_json({"records": [{key: "source"}]}, share_strings=True)
+
+
+def test_mixed_json_transport_roundtrip_keeps_types_absence_and_nested_receipts() -> None:
+    rng = random.Random(20261002)
+    values = [None, False, True, 0, 0.0, 1, 1.0, -2, "", 'quote"\nline', "원문" * 30]
+    for _ in range(120):
+        source = {
+            f"axis-{axis}": [
+                {key: rng.choice(values) for key in ("source", "value", "gate")
+                 if rng.randrange(4) != 0}
+                for _row in range(rng.randrange(1, 9))
+            ]
+            for axis in range(rng.randrange(1, 6))
+        }
+        encoded = compact_llm_json(source, share_constants=True, share_strings=True)
+        restored = expand_tabular_json(json.loads(encoded))
+        assert json.dumps(restored, sort_keys=True) == json.dumps(source, sort_keys=True)
 
 
 def test_planner_uses_measured_calibration_and_can_select_large_window() -> None:

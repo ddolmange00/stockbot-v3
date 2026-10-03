@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import re
 import sys
 import time
@@ -73,7 +74,11 @@ from stockbot.markets.us.sources.sec_edgar_client import (
     normalize_sec_financials,
     sec_financial_period_end,
 )
-from stockbot.shared.contracts.company_analysis import FinancialPeriod
+from stockbot.shared.contracts.company_analysis import (
+    PERIOD_BASIS_ANNUAL,
+    PERIOD_BASIS_QUARTER_3M,
+    FinancialPeriod,
+)
 from stockbot.shared.paths import (
     us_cik_map_cache_path,
     us_sec_facts_dir,
@@ -242,7 +247,11 @@ _METRIC_GETTERS = {
 def _sum_or_none(values: Sequence[float | None]) -> float | None:
     if not values or any(v is None for v in values):
         return None
-    return float(sum(v for v in values if v is not None))
+    try:
+        value = math.fsum(v for v in values if v is not None)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _first_filed(facts: SecCompanyFacts, period_end: date | None) -> str:
@@ -347,14 +356,28 @@ def build_us_sec_facts(
             reasons.append("ttm_ytd_quarters_missing")
 
     values: dict[str, float | None] = {}
+    field_names = {"ttm_revenue": "revenue", "ttm_gross_profit": "gross_profit",
+                   "ttm_net_income": "net_income", "ttm_operating_cash_flow": "operating_cash_flow"}
+    # The compact consumer must not sum an unresolved 6/9-month source as a 3-month
+    # quarter. This changes no S04 weight or eligibility rule; it preserves unknown data.
+    def checked_value(period: FinancialPeriod, name: str, getter) -> float | None:
+        if period.flow_receipt is None:
+            return getter(period)  # Unmodified legacy shape; no source receipt is invented.
+        field = period.flow_receipt.field(field_names[name])
+        expected = PERIOD_BASIS_ANNUAL if period.period_type == "ANNUAL" else PERIOD_BASIS_QUARTER_3M
+        if field["basis"] != expected:
+            reasons.append(f"{name}_flow_basis_unverified:{period.period}")
+            return None
+        return field["value"]
+
     for name, getter in _METRIC_GETTERS.items():
         if method == TTM_METHOD_ANNUAL:
-            values[name] = getter(annual_period)
+            values[name] = checked_value(annual_period, name, getter)
         else:
             values[name] = _ttm_delta(
-                getter(annual_period),
-                _sum_or_none([getter(quarters[k]) for k in ytd_keys]),
-                _sum_or_none([getter(quarters[k]) for k in prior_keys]),
+                checked_value(annual_period, name, getter),
+                _sum_or_none([checked_value(quarters[k], name, getter) for k in ytd_keys]),
+                _sum_or_none([checked_value(quarters[k], name, getter) for k in prior_keys]),
             )
         if values[name] is None:
             reasons.append(f"{name}_unavailable")
@@ -405,7 +428,11 @@ def _ttm_delta(
 ) -> float | None:
     if annual is None or current_ytd is None or prior_ytd is None:
         return None
-    return annual + current_ytd - prior_ytd
+    try:
+        value = math.fsum((annual, current_ytd, -prior_ytd))
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _empty_facts(

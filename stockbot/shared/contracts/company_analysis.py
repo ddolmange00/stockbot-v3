@@ -5,10 +5,13 @@ coordinates, order state, and position management remain in their own contracts.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from typing import Any, cast
 
@@ -19,6 +22,7 @@ from stockbot.market_data.indicators import (
     wilder_rsi,
 )
 from stockbot.shared.contracts.chart_series import ChartSeries
+from stockbot.shared.contracts.daily_analysis_basis import DailyAnalysisBasis
 from stockbot.shared.contracts.instrument_evidence import (
     EvidenceContractError,
     InstrumentEvidence,
@@ -295,6 +299,289 @@ class AnalysisFact:
 
 
 @dataclass(frozen=True)
+class CashFlowInput:
+    """Original amounts used in a quarterly difference; no publication clock is inferred."""
+
+    source_revision: str
+    original_period_sha256: str
+    period: str
+    fiscal_year: int
+    fiscal_quarter: int
+    statement_scope: StatementScope
+    currency: str
+    unit: int
+    income_basis: str
+    cash_flow_basis: str
+    operating_profit: float | None
+    operating_cash_flow: float | None
+    free_cash_flow: float | None
+    interest_paid: float | None
+
+    def __post_init__(self) -> None:
+        _text(self.source_revision, "cash flow input revision")
+        if (not isinstance(self.original_period_sha256, str) or len(self.original_period_sha256) != 64
+                or any(char not in "0123456789abcdef" for char in self.original_period_sha256)):
+            raise CompanyAnalysisContractError("cash flow input requires the original period SHA256")
+        _text(self.period, "cash flow input period")
+        _text(self.currency, "cash flow input currency")
+        if type(self.fiscal_year) is not int or self.fiscal_year < 1900:
+            raise CompanyAnalysisContractError("cash flow input fiscal year is invalid")
+        if type(self.fiscal_quarter) is not int or self.fiscal_quarter not in {1, 2, 3, 4}:
+            raise CompanyAnalysisContractError("cash flow input fiscal quarter is invalid")
+        if type(self.unit) is not int or self.unit <= 0 or not isinstance(self.statement_scope, StatementScope):
+            raise CompanyAnalysisContractError("cash flow input scope/unit is invalid")
+        if self.cash_flow_basis != PERIOD_BASIS_YTD or self.income_basis not in {*PERIOD_BASES, ""}:
+            raise CompanyAnalysisContractError("cash flow derivation input must declare cumulative basis")
+        for name in ("operating_profit", "operating_cash_flow", "free_cash_flow", "interest_paid"):
+            _finite(getattr(self, name), f"cash flow input {name}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {name: (value.value if isinstance(value, StatementScope) else value)
+                for name, value in vars(self).items()}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> CashFlowInput:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError("cash flow input must be an object")
+        try:
+            return cls(**{name: StatementScope(raw.get(name)) if name == "statement_scope" else raw.get(name)
+                          for name in cls.__dataclass_fields__})
+        except (TypeError, ValueError) as exc:
+            raise CompanyAnalysisContractError("invalid cash flow input") from exc
+
+
+@dataclass(frozen=True)
+class CashFlowDerivation:
+    inputs: tuple[CashFlowInput, ...]
+    rule_version: str = "quarterly-cash-flow.v2.scope_basis"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.inputs, tuple) or any(not isinstance(row, CashFlowInput) for row in self.inputs):
+            raise CompanyAnalysisContractError("cash flow derivation inputs must be immutable")
+        if self.rule_version != "quarterly-cash-flow.v2.scope_basis" or len(self.inputs) not in {1, 2}:
+            raise CompanyAnalysisContractError("unsupported cash flow derivation")
+        current = self.inputs[0]
+        if len(self.inputs) == 1:
+            if current.fiscal_quarter != 1:
+                raise CompanyAnalysisContractError("only Q1 cumulative has quarterly identity")
+        else:
+            prior = self.inputs[1]
+            if (current.fiscal_year != prior.fiscal_year or current.fiscal_quarter != prior.fiscal_quarter + 1
+                    or current.statement_scope is StatementScope.UNKNOWN
+                    or (current.statement_scope, current.currency, current.unit) !=
+                       (prior.statement_scope, prior.currency, prior.unit)):
+                raise CompanyAnalysisContractError("cash flow difference must use compatible consecutive inputs")
+
+    def value(self, name: str) -> float | None:
+        current = getattr(self.inputs[0], name)
+        prior = getattr(self.inputs[1], name) if len(self.inputs) == 2 else 0.0
+        if current is None or prior is None:
+            return None
+        result = current - prior
+        return result if math.isfinite(result) else None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"schema": "financial_cash_flow_derivation.v1", "rule_version": self.rule_version,
+                "method": "Q1_IDENTITY" if len(self.inputs) == 1 else "YTD_DIFFERENCE",
+                "inputs": [row.to_dict() for row in self.inputs],
+                "input_publication_clocks": "NOT_RECONSTRUCTED_FROM_ANALYSIS_CUTOFF"}
+
+    @property
+    def revision(self) -> str:
+        content = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return "cashflow_v2_" + hashlib.sha256(content.encode()).hexdigest()[:24]
+
+    @classmethod
+    def from_dict(cls, raw: object) -> CashFlowDerivation:
+        if not isinstance(raw, dict) or raw.get("schema") != "financial_cash_flow_derivation.v1":
+            raise CompanyAnalysisContractError("invalid cash flow derivation receipt")
+        rows = raw.get("inputs")
+        if not isinstance(rows, list):
+            raise CompanyAnalysisContractError("cash flow derivation inputs must be an array")
+        result = cls(tuple(CashFlowInput.from_dict(row) for row in rows), raw.get("rule_version"))
+        if raw != result.to_dict():
+            raise CompanyAnalysisContractError("cash flow derivation receipt is inconsistent")
+        return result
+
+
+@dataclass(frozen=True)
+class FinancialFlowReceipt:
+    """Immutable selected SEC duration inputs, before derived ratios are calculated.
+
+    Canonical JSON keeps nested inputs immutable. Filing dates describe the source, not
+    the instant at which this system could read it. This receipt is not an execution input.
+    """
+
+    canonical_json: str
+
+    FIELDS = ("revenue", "operating_profit", "net_income", "gross_profit",
+              "operating_cash_flow", "capital_expenditure", "eps", "interest_paid")
+    RULE = "sec-financial-flow.v2.exact_duration"
+
+    def __post_init__(self) -> None:
+        try:
+            raw = json.loads(self.canonical_json)
+            if (not isinstance(raw, dict) or raw.get("schema") != "financial_flow_receipt.v1"
+                    or set(raw) != {"schema", "rule_version", "publication_clock", "cik", "fiscal_year", "fiscal_quarter", "currency", "unit", "fields", "prior_year_fields", "derived_fields"}
+                    or raw.get("rule_version") != self.RULE
+                    or raw.get("publication_clock") != "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY"
+                    or type(raw.get("cik")) is not int or raw["cik"] <= 0
+                    or type(raw.get("fiscal_year")) is not int or raw["fiscal_year"] < 1900
+                    or raw.get("fiscal_quarter") not in (None, 1, 2, 3, 4)
+                    or (raw.get("fiscal_quarter") is not None and type(raw["fiscal_quarter"]) is not int)
+                    or raw.get("currency") != "USD" or type(raw.get("unit")) is not int or raw["unit"] != 1
+                    or not isinstance(raw.get("fields"), dict) or set(raw["fields"]) != set(self.FIELDS)
+                    or not isinstance(raw.get("prior_year_fields"), dict)
+                    or set(raw["prior_year_fields"]) != {"revenue", "operating_profit", "net_income"}):
+                raise ValueError("invalid identity")
+            for name, row in (*raw["fields"].items(), *raw["prior_year_fields"].items()):
+                if not isinstance(row, dict) or set(row) != {"value", "basis", "start", "end", "method", "reason", "inputs", "excluded_predecessor"}:
+                    raise ValueError("invalid flow shape")
+                value = _finite(row["value"], f"flow receipt {name}")
+                inputs = row["inputs"]
+                if not isinstance(inputs, list) or len(inputs) > 2:
+                    raise ValueError("invalid selected sources")
+                excluded = row["excluded_predecessor"]
+                for source in [*inputs, *([excluded] if excluded is not None else [])]:
+                    if not isinstance(source, dict) or set(source) != {"start", "end", "val", "fy", "fp", "form", "filed", "frame", "accn", "first_filed", "amended", "taxonomy", "concept", "unit"}:
+                        raise ValueError("invalid SEC source fact")
+                    if source["taxonomy"] != "us-gaap" or not isinstance(source["concept"], str) or not source["concept"].strip() or source["unit"] != ("USD/shares" if name == "eps" else "USD"):
+                        raise ValueError("unverified SEC source concept/unit")
+                    if _finite(source["val"], "SEC source value") is None:
+                        raise ValueError("missing SEC source value")
+                    if date.fromisoformat(source["start"]) >= date.fromisoformat(source["end"]):
+                        raise ValueError("invalid SEC source duration")
+                    for clock in ("filed", "first_filed"):
+                        if source[clock] not in (None, ""):
+                            date.fromisoformat(source[clock])
+                    if type(source["amended"]) is not bool:
+                        raise ValueError("invalid SEC amendment")
+                method = row["method"]
+                if excluded is not None and (method != "YTD_UNRESOLVED" or name == "eps"):
+                    raise ValueError("invalid excluded predecessor")
+                if method == "YTD_UNRESOLVED":
+                    if not inputs:
+                        raise ValueError("unresolved YTD requires its retained source")
+                    current = inputs[0]
+                    rejection = ("COMPATIBLE_PREDECESSOR_YTD_MISSING" if excluded is None
+                                 else "YTD_START_MISMATCH" if excluded["start"] != current["start"]
+                                 else "YTD_DURATION_MISMATCH" if not 80 <= (date.fromisoformat(current["end"]) - date.fromisoformat(excluded["end"])).days <= 100
+                                 else "NONFINITE_ARITHMETIC" if not math.isfinite(current["val"] - excluded["val"]) else None)
+                    if rejection is None or row["reason"] != rejection:
+                        raise ValueError("invalid YTD exclusion reason")
+                if method == "INPUT_MISSING":
+                    if inputs or value is not None or any(row[key] is not None for key in ("basis", "start", "end")) or row["reason"] != "INPUT_MISSING":
+                        raise ValueError("missing input was normalised")
+                    continue
+                if not inputs or row["basis"] not in PERIOD_BASES:
+                    raise ValueError("flow basis is missing")
+                current = inputs[0]
+                expected_start, expected_end = current["start"], current["end"]
+                expected_value = current["val"]
+                if method == "YTD_DIFFERENCE":
+                    if (name == "eps" or len(inputs) != 2 or current["start"] != inputs[1]["start"]
+                            or inputs[1]["end"] >= current["end"] or row["basis"] != PERIOD_BASIS_QUARTER_3M):
+                        raise ValueError("incompatible YTD difference")
+                    expected_start = (date.fromisoformat(inputs[1]["end"]) + timedelta(days=1)).isoformat()
+                    expected_value -= inputs[1]["val"]
+                elif method not in {"DIRECT_ANNUAL", "DIRECT_QUARTER", "YTD_UNRESOLVED", "NON_ADDITIVE_EPS"} or len(inputs) != 1:
+                    raise ValueError("unsupported flow method")
+                expected_basis = {"DIRECT_ANNUAL": PERIOD_BASIS_ANNUAL, "DIRECT_QUARTER": PERIOD_BASIS_QUARTER_3M,
+                                  "YTD_UNRESOLVED": PERIOD_BASIS_YTD, "NON_ADDITIVE_EPS": PERIOD_BASIS_YTD}.get(method, PERIOD_BASIS_QUARTER_3M)
+                if row["basis"] != expected_basis or (row["start"], row["end"]) != (expected_start, expected_end):
+                    raise ValueError("flow duration differs from sources")
+                duration = (date.fromisoformat(expected_end) - date.fromisoformat(expected_start)).days
+                if ((method == "DIRECT_ANNUAL" and (raw["fiscal_quarter"] is not None or not 350 <= duration <= 385))
+                        or (method in {"DIRECT_QUARTER", "YTD_DIFFERENCE"} and (raw["fiscal_quarter"] is None or not 79 <= duration <= 100))
+                        or (method in {"YTD_UNRESOLVED", "NON_ADDITIVE_EPS"} and (raw["fiscal_quarter"] not in (2, 3) or not (165 <= duration <= 200 or 255 <= duration <= 295)))):
+                    raise ValueError("flow basis contradicts duration")
+                if method == "NON_ADDITIVE_EPS":
+                    if name != "eps" or value is not None or row["reason"] != "EPS_DENOMINATOR_NOT_ADDITIVE":
+                        raise ValueError("invalid EPS exclusion")
+                elif value != expected_value or not math.isfinite(expected_value):
+                    raise ValueError("flow value differs from selected sources")
+                elif (method == "YTD_UNRESOLVED" and not isinstance(row["reason"], str)) or (method not in {"YTD_UNRESOLVED"} and row["reason"] is not None):
+                    raise ValueError("flow explanation is inconsistent")
+            fields, derived = raw["fields"], raw["derived_fields"]
+            names = {"free_cash_flow", "interest_coverage", "gross_margin_pct", "revenue_yoy_pct", "operating_profit_yoy_pct", "net_income_yoy_pct"}
+            if not isinstance(derived, dict) or set(derived) != names:
+                raise ValueError("invalid derived flow fields")
+            for name, row in derived.items():
+                if not isinstance(row, dict) or set(row) != {"value", "reason", "method", "input_fields"}:
+                    raise ValueError("invalid derived field shape")
+                value = _finite(row["value"], f"derived flow {name}")
+                if value is None:
+                    if row["reason"] not in {"INPUT_MISSING", "FLOW_DURATION_MISMATCH", "FLOW_BASIS_MISMATCH", "ZERO_DENOMINATOR", "NON_POSITIVE_DENOMINATOR", "PRIOR_YEAR_DURATION_MISMATCH", "NONFINITE_ARITHMETIC"}:
+                        raise ValueError("derived flow needs exclusion reason")
+                elif row["reason"] is not None:
+                    raise ValueError("derived value contradicts exclusion")
+                if name.endswith("_yoy_pct"):
+                    field_name = name.removesuffix("_yoy_pct")
+                    top, bottom = fields[field_name], raw["prior_year_fields"][field_name]
+                    method, input_fields = "SAME_FLOW_DURATION_PRIOR_YEAR", [field_name, "prior_year_fields/" + field_name]
+                    compatible = top["basis"] == bottom["basis"]
+                    for boundary in ("start", "end"):
+                        if top[boundary] is None or bottom[boundary] is None:
+                            compatible = False
+                            continue
+                        current = date.fromisoformat(top[boundary])
+                        try:
+                            prior = current.replace(year=current.year - 1)
+                        except ValueError:
+                            prior = current.replace(year=current.year - 1, day=28)
+                        compatible &= prior.isoformat() == bottom[boundary]
+                    valid_denominator = bottom["value"] is not None and bottom["value"] > 0
+                else:
+                    numerator, denominator, method = {
+                        "free_cash_flow": ("operating_cash_flow", "capital_expenditure", "OCF_MINUS_ABSOLUTE_CAPEX"),
+                        "interest_coverage": ("operating_profit", "interest_paid", "OPERATING_PROFIT_OVER_CASH_INTEREST_PAID_PROXY"),
+                        "gross_margin_pct": ("gross_profit", "revenue", "SAME_FLOW_DURATION_GROSS_MARGIN"),
+                    }[name]
+                    top, bottom = fields[numerator], fields[denominator]
+                    input_fields = [numerator, denominator]
+                    compatible = top["basis"] is not None and all(top[key] == bottom[key] for key in ("basis", "start", "end"))
+                    valid_denominator = name == "free_cash_flow" or bottom["value"] not in (None, 0)
+                expected = None
+                if compatible and top["value"] is not None and bottom["value"] is not None and valid_denominator:
+                    a, b = top["value"], bottom["value"]
+                    expected = ((a - b) / b * 100 if name.endswith("_yoy_pct") else a - abs(b)
+                                if name == "free_cash_flow" else a / abs(b) if name == "interest_coverage" else a / b * 100)
+                    if not math.isfinite(expected):
+                        expected = None
+                if value != expected or row["method"] != method or row["input_fields"] != input_fields:
+                    raise ValueError("derived flow differs from original inputs")
+            if self.canonical_json != json.dumps(raw, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False):
+                raise ValueError("noncanonical receipt")
+        except (TypeError, KeyError, ValueError, OverflowError) as exc:
+            raise CompanyAnalysisContractError(f"invalid financial flow receipt: {exc}") from exc
+
+    def to_dict(self) -> dict[str, Any]:
+        return json.loads(self.canonical_json)
+
+    @classmethod
+    def from_dict(cls, raw: object) -> FinancialFlowReceipt:
+        try:
+            return cls(json.dumps(raw, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
+        except CompanyAnalysisContractError:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise CompanyAnalysisContractError("invalid financial flow receipt") from exc
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.canonical_json.encode()).hexdigest()
+
+    def field(self, name: str) -> dict[str, Any]:
+        return self.to_dict()["fields"][name]
+
+    def basis(self, name: str) -> str:
+        if name == "free_cash_flow":
+            ocf, capex = self.field("operating_cash_flow"), self.field("capital_expenditure")
+            return (ocf["basis"] or "") if all(ocf[key] == capex[key] for key in ("basis", "start", "end")) else ""
+        return self.field(name)["basis"] or ""
+
+
+@dataclass(frozen=True)
 class FinancialPeriod:
     """한 보고 기간의 정규화 재무. **기간 basis 는 계정군마다 다르므로 따로 각인한다**(SC-4).
 
@@ -304,8 +591,9 @@ class FinancialPeriod:
     나란히 두면 분기 실적을 오독한다. 재무상태표 계정(자산·부채·자본·차입/현금)은 언제나
     기간 말 **잔액**이라 basis 축이 없다.
 
-    빈 문자열은 **basis 미표기 구 저장본**이다(SC-4 이전 revision). 소비자는 그것을 특정
-    basis 로 가정하지 말고 "미표기"로 표시한다.
+    새 ``flow_receipt``가 있으면 계정별 실제 기간이 정본이며 두 묶음 라벨보다 우선한다.
+    빈 문자열은 basis 미표기 구 저장본 또는 새 계정군의 혼합/미확인이다. 소비자는 그것을
+    특정 basis 로 가정하지 말고 "기간 미확인"으로 표시한다.
     """
 
     period: str
@@ -349,6 +637,8 @@ class FinancialPeriod:
     # 기간 basis(SC-4 · additive). ""=구 저장본 미표기. 값 목록 = :data:`PERIOD_BASES`.
     income_basis: str = ""
     cash_flow_basis: str = ""
+    cash_flow_derivation: CashFlowDerivation | None = None
+    flow_receipt: FinancialFlowReceipt | None = None
 
     def __post_init__(self) -> None:
         _text(self.period, "period")
@@ -358,7 +648,9 @@ class FinancialPeriod:
             raise CompanyAnalysisContractError("fiscal_year must be a valid year")
         if self.period_type == "ANNUAL" and self.fiscal_quarter is not None:
             raise CompanyAnalysisContractError("annual period cannot have fiscal_quarter")
-        if self.period_type == "QUARTERLY" and self.fiscal_quarter not in {1, 2, 3, 4}:
+        if self.period_type == "QUARTERLY" and (
+            type(self.fiscal_quarter) is not int or self.fiscal_quarter not in {1, 2, 3, 4}
+        ):
             raise CompanyAnalysisContractError("quarterly period requires fiscal_quarter 1..4")
         if not isinstance(self.statement_scope, StatementScope):
             raise CompanyAnalysisContractError("statement_scope must be StatementScope")
@@ -383,6 +675,22 @@ class FinancialPeriod:
             )
         for name in (*FINANCIAL_METRIC_FIELDS, *FINANCIAL_BALANCE_FIELDS):
             _finite(getattr(self, name), name)
+        if self.flow_receipt is not None:
+            if not isinstance(self.flow_receipt, FinancialFlowReceipt):
+                raise CompanyAnalysisContractError("flow receipt must be immutable and typed")
+            receipt = self.flow_receipt.to_dict()
+            if ((receipt["fiscal_year"], receipt["fiscal_quarter"], receipt["currency"], receipt["unit"]) !=
+                    (self.fiscal_year, self.fiscal_quarter, self.currency, self.unit)
+                    or self.statement_scope is not StatementScope.CONSOLIDATED
+                    or not self.source_revision.startswith(f"sec:{receipt['cik']}:{self.fiscal_year}:{'FY' if self.fiscal_quarter is None else 'Q' + str(self.fiscal_quarter)}:")
+                    or not self.source_revision.endswith(":flow_v2=" + self.flow_receipt.sha256)):
+                raise CompanyAnalysisContractError("flow receipt identity differs from financial period")
+            for name in set(FinancialFlowReceipt.FIELDS) & {*FINANCIAL_METRIC_FIELDS, *FINANCIAL_BALANCE_FIELDS}:
+                if getattr(self, name) != receipt["fields"][name]["value"]:
+                    raise CompanyAnalysisContractError("financial flow value differs from original receipt")
+            for name, row in receipt["derived_fields"].items():
+                if getattr(self, name) != row["value"]:
+                    raise CompanyAnalysisContractError("derived financial value differs from flow receipt")
         for name in ("income_basis", "cash_flow_basis"):
             value = getattr(self, name)
             if not isinstance(value, str) or (value and value not in PERIOD_BASES):
@@ -393,6 +701,21 @@ class FinancialPeriod:
             self.income_basis, self.cash_flow_basis
         }:
             raise CompanyAnalysisContractError("annual period cannot carry a quarterly basis")
+        if self.cash_flow_derivation is not None:
+            receipt = self.cash_flow_derivation
+            if not isinstance(receipt, CashFlowDerivation):
+                raise CompanyAnalysisContractError("cash flow derivation must be typed")
+            current = receipt.inputs[0]
+            if (self.period_type != "QUARTERLY" or self.cash_flow_basis != PERIOD_BASIS_QUARTER_3M
+                    or (self.period, self.income_basis, self.operating_profit) !=
+                       (current.period, current.income_basis, current.operating_profit)
+                    or (self.fiscal_year, self.fiscal_quarter, self.statement_scope, self.currency, self.unit) !=
+                       (current.fiscal_year, current.fiscal_quarter, current.statement_scope, current.currency, current.unit)
+                    or self.source_revision != receipt.revision):
+                raise CompanyAnalysisContractError("cash flow derivation does not match the period")
+            if any(getattr(self, name) != receipt.value(name)
+                   for name in ("operating_cash_flow", "free_cash_flow", "interest_paid")):
+                raise CompanyAnalysisContractError("cash flow amounts do not match original inputs")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -408,6 +731,8 @@ class FinancialPeriod:
             "proxy_fields": list(self.proxy_fields),
             "income_basis": self.income_basis,
             "cash_flow_basis": self.cash_flow_basis,
+            **({"cash_flow_derivation": self.cash_flow_derivation.to_dict()} if self.cash_flow_derivation is not None else {}),
+            **({"flow_receipt": self.flow_receipt.to_dict()} if self.flow_receipt is not None else {}),
             **{
                 name: getattr(self, name)
                 for name in (*FINANCIAL_METRIC_FIELDS, *FINANCIAL_BALANCE_FIELDS)
@@ -429,6 +754,10 @@ class FinancialPeriod:
             statement_scope=scope, currency=cast(str, raw.get("currency")),
             unit=cast(int, raw.get("unit")),
             source_revision=cast(str, raw.get("source_revision")),
+            cash_flow_derivation=(CashFlowDerivation.from_dict(raw["cash_flow_derivation"])
+                                  if raw.get("cash_flow_derivation") is not None else None),
+            flow_receipt=(FinancialFlowReceipt.from_dict(raw["flow_receipt"])
+                          if raw.get("flow_receipt") is not None else None),
             coverage=cast(float, raw.get("coverage")),
             proxy_fields=(
                 tuple(raw.get("proxy_fields", ()))
@@ -457,6 +786,13 @@ class FilingFinding:
     # not a byte offset: HTML/XHTML normalization changes offsets, while the section+block locator
     # remains readable in cached audit artifacts.  Legacy records omit it.
     source_locator: str | None = None
+    # Importance describes the fact's relevance, never its adverse direction. Legacy rows
+    # omit this assessment and must be re-assessed from evidence before risk consumption.
+    risk_level: str | None = None
+    confirmation_status: str | None = None
+    impact_direction: str | None = None
+    extraction_revision: str | None = None
+    source_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
         _text(self.finding_id, "filing finding_id")
@@ -468,6 +804,22 @@ class FilingFinding:
         _text(self.text, "filing finding text")
         _optional_text(self.filing_item, "filing finding item")
         _optional_text(self.source_locator, "filing finding source_locator")
+        if self.risk_level is not None and self.risk_level not in _RISK_LEVELS:
+            raise CompanyAnalysisContractError("unknown filing finding risk_level")
+        if self.confirmation_status is not None and self.confirmation_status not in {
+            "CONFIRMED", "REFERENCE", "RESOLVED", "NEGATED", "UNKNOWN",
+        }:
+            raise CompanyAnalysisContractError("unknown filing finding confirmation_status")
+        if self.impact_direction is not None and self.impact_direction not in {
+            "ADVERSE", "FAVORABLE", "MIXED", "UNKNOWN",
+        }:
+            raise CompanyAnalysisContractError("unknown filing finding impact_direction")
+        if self.risk_level in {"CRITICAL", "RISK", "CAUTION"} and (
+            self.confirmation_status != "CONFIRMED" or self.impact_direction not in {"ADVERSE", "MIXED"}
+        ):
+            raise CompanyAnalysisContractError("adverse filing risk requires confirmed adverse evidence")
+        for name in ("extraction_revision", "source_fingerprint"):
+            _optional_text(getattr(self, name), f"filing finding {name}")
         if self.evidence_basis is not None and self.evidence_basis not in {
             "BODY", "METADATA", "STRUCTURED",
         }:
@@ -486,6 +838,13 @@ class FilingFinding:
             doc["evidence_basis"] = self.evidence_basis
         if self.source_locator is not None:
             doc["source_locator"] = self.source_locator
+        for name in (
+            "risk_level", "confirmation_status", "impact_direction",
+            "extraction_revision", "source_fingerprint",
+        ):
+            value = getattr(self, name)
+            if value is not None:
+                doc[name] = value
         return doc
 
     @classmethod
@@ -498,6 +857,11 @@ class FilingFinding:
             filing_item=raw.get("filing_item"),
             evidence_basis=raw.get("evidence_basis"),
             source_locator=raw.get("source_locator"),
+            risk_level=raw.get("risk_level"),
+            confirmation_status=raw.get("confirmation_status"),
+            impact_direction=raw.get("impact_direction"),
+            extraction_revision=raw.get("extraction_revision"),
+            source_fingerprint=raw.get("source_fingerprint"),
         )
 
 
@@ -726,6 +1090,71 @@ class DisclosureFact:
 
 
 @dataclass(frozen=True)
+class CandidateAnalysisSource:
+    """Candidate input identity, distinct from the later research observation clock."""
+
+    candidate_id: str
+    scan_run_id: str
+    candidate_pit_cutoff: str
+    input_revision: str
+    interpretation: str = "LATER_RESEARCH_FROM_CANDIDATE_INPUTS"
+    schema_version: str = "candidate_analysis_source.v1"
+    input_document: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("candidate_id", "scan_run_id", "input_revision"):
+            _text(getattr(self, name), name)
+        _iso(self.candidate_pit_cutoff, "candidate_pit_cutoff")
+        if (self.schema_version not in {"candidate_analysis_source.v1", "candidate_analysis_source.v2"}
+                or self.interpretation != "LATER_RESEARCH_FROM_CANDIDATE_INPUTS"):
+            raise CompanyAnalysisContractError("unsupported candidate analysis source")
+        if self.schema_version == "candidate_analysis_source.v1":
+            if self.input_document is not None:
+                raise CompanyAnalysisContractError("v1 candidate source cannot claim a preserved input document")
+            return
+        _text(self.input_document, "candidate input_document")
+        try:
+            document = json.loads(self.input_document)
+            canonical = json.dumps(document, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise CompanyAnalysisContractError("invalid candidate input document") from exc
+        if not isinstance(document, dict) or canonical != self.input_document:
+            raise CompanyAnalysisContractError("candidate input document must be a canonical object")
+        expected = "candidate_pin_" + hashlib.sha256(canonical.encode()).hexdigest()[:24]
+        if self.input_revision != expected:
+            raise CompanyAnalysisContractError("candidate input document fingerprint mismatch")
+        if any(document.get(name) != getattr(self, name)
+               for name in ("candidate_id", "scan_run_id", "candidate_pit_cutoff")):
+            raise CompanyAnalysisContractError("candidate input document identity mismatch")
+        if set(document) != {
+            "candidate_id", "scan_run_id", "candidate_pit_cutoff", "bar_revision",
+            "current_price", "current_price_asof", "market_cap_krw", "supply_snapshot",
+        }:
+            raise CompanyAnalysisContractError("candidate input document pin fields are incomplete or unknown")
+        _text(document["bar_revision"], "candidate original bar_revision")
+        _iso(document["current_price_asof"], "candidate original price clock")
+        _finite(document["current_price"], "candidate original price", positive=True)
+        if document["current_price"] is None:
+            raise CompanyAnalysisContractError("candidate original price is required")
+        if document["market_cap_krw"] is not None:
+            _finite(document["market_cap_krw"], "candidate original market cap", positive=True)
+        if document["supply_snapshot"] is not None:
+            SupplySnapshot.from_dict(document["supply_snapshot"])
+
+    def to_dict(self) -> dict[str, str]:
+        return {name: getattr(self, name) for name in self.__dataclass_fields__
+                if name != "input_document" or self.input_document is not None}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> CandidateAnalysisSource:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError("candidate source must be an object")
+        if not all(name in raw for name in cls.__dataclass_fields__ if name != "input_document"):
+            raise CompanyAnalysisContractError("candidate source receipt is incomplete")
+        return cls(**{name: raw[name] for name in cls.__dataclass_fields__ if name in raw})
+
+
+@dataclass(frozen=True)
 class MarketSnapshot:
     """현재가 + 이 분석이 pin 한 봉 시계열 식별자.
 
@@ -776,11 +1205,42 @@ class MarketSnapshot:
     price_source: str | None = None
     provider_asof: str | None = None
     regular_close: float | None = None
+    daily_basis: DailyAnalysisBasis | None = None
+
+    candidate_source: CandidateAnalysisSource | None = None
 
     def __post_init__(self) -> None:
         _finite(self.price, "price", positive=True)
         _iso(self.price_as_of, "price_as_of")
         _text(self.bar_revision, "bar_revision")
+        if self.candidate_source is not None:
+            if not isinstance(self.candidate_source, CandidateAnalysisSource):
+                raise CompanyAnalysisContractError("candidate source must be CandidateAnalysisSource")
+            if self.daily_basis is None:
+                raise CompanyAnalysisContractError("candidate source requires a completed daily basis receipt")
+            if (datetime.fromisoformat(self.candidate_source.candidate_pit_cutoff.replace("Z", "+00:00"))
+                    > datetime.fromisoformat(self.price_as_of.replace("Z", "+00:00"))):
+                raise CompanyAnalysisContractError("candidate cutoff cannot follow its price observation")
+            if self.candidate_source.input_document is not None:
+                if self.daily_basis.market != "KR":
+                    raise CompanyAnalysisContractError("candidate original input pin is KR-only")
+                original = json.loads(self.candidate_source.input_document)
+                if (original.get("bar_revision") != self.daily_basis.source_bar_revision
+                        or original.get("current_price_asof") != self.price_as_of
+                        or original.get("current_price") != self.price):
+                    raise CompanyAnalysisContractError("candidate original input differs from market/basis pin")
+                if (datetime.fromisoformat(self.daily_basis.cutoff.replace("Z", "+00:00"))
+                        > datetime.fromisoformat(self.candidate_source.candidate_pit_cutoff.replace("Z", "+00:00"))):
+                    raise CompanyAnalysisContractError("candidate chart input follows original candidate cutoff")
+        if self.daily_basis is not None:
+            basis = self.daily_basis
+            if not isinstance(basis, DailyAnalysisBasis):
+                raise CompanyAnalysisContractError("market daily_basis must be a DailyAnalysisBasis")
+            expected = basis.completed_bar_revision or basis.source_bar_revision
+            if self.bar_revision != expected:
+                raise CompanyAnalysisContractError("market bar revision differs from daily analysis basis")
+            if datetime.fromisoformat(basis.cutoff) > datetime.fromisoformat(self.price_as_of):
+                raise CompanyAnalysisContractError("market daily basis is after price snapshot cutoff")
         _finite(self.foreign_net_buy_krw, "foreign_net_buy_krw")
         _finite(self.institution_net_buy_krw, "institution_net_buy_krw")
         intraday = (self.intraday_bar_revision, self.intraday_interval)
@@ -880,6 +1340,8 @@ class MarketSnapshot:
             "price_source": self.price_source,
             "provider_asof": self.provider_asof,
             "regular_close": self.regular_close,
+            **({"candidate_source": self.candidate_source.to_dict()} if self.candidate_source is not None else {}),
+            **({"daily_basis": self.daily_basis.to_dict()} if self.daily_basis is not None else {}),
         }
 
     @classmethod
@@ -917,6 +1379,9 @@ class MarketSnapshot:
             price_source=raw.get("price_source"),
             provider_asof=raw.get("provider_asof"),
             regular_close=raw.get("regular_close"),
+            candidate_source=(CandidateAnalysisSource.from_dict(raw["candidate_source"])
+                              if raw.get("candidate_source") is not None else None),
+            daily_basis=DailyAnalysisBasis.from_dict(raw["daily_basis"]) if raw.get("daily_basis") is not None else None,
         )
 
 
@@ -1197,6 +1662,8 @@ class ConsensusTargetSummary:
     stale: bool
     recency_window_days: int
     changed_count: int
+    adopted_target_firm_count: int
+    history_target_firm_count: int
 
 
 def summarize_consensus_targets(
@@ -1221,8 +1688,10 @@ def summarize_consensus_targets(
     """
     if recency_window_days <= 0:
         raise CompanyAnalysisContractError("consensus recency_window_days must be positive")
+    _calendar_date(window_end, "consensus window_end")
+    visible = [item for item in opinions if item.date <= window_end]
     latest_by_firm: dict[str, ConsensusOpinion] = {}
-    for item in sorted(opinions, key=lambda row: row.date, reverse=True):
+    for item in sorted(visible, key=lambda row: row.date, reverse=True):
         latest_by_firm.setdefault(item.firm, item)
     dated_targets = sorted(
         (item for item in latest_by_firm.values() if item.target_price is not None),
@@ -1258,6 +1727,8 @@ def summarize_consensus_targets(
         stale=not fresh,
         recency_window_days=recency_window_days,
         changed_count=sum(1 for item in latest_by_firm.values() if item.change == "CHANGED"),
+        adopted_target_firm_count=len(fresh),
+        history_target_firm_count=len({item.firm for item in visible if item.target_price is not None}),
     )
 
 
@@ -1348,8 +1819,8 @@ class ConsensusSnapshot:
     opinions: tuple[ConsensusOpinion, ...] = field(default_factory=tuple)
     sources: tuple[str, ...] = field(default_factory=tuple)
     latest_date: str | None = None
-    firm_count: int = 0
-    target_price_sample: int = 0
+    firm_count: int | None = None
+    target_price_sample: int | None = None
     target_price_avg: float | None = None
     target_price_median: float | None = None
     target_price_high: float | None = None
@@ -1370,6 +1841,9 @@ class ConsensusSnapshot:
     # FnSpace 같은 유료 공급자가 주는 **집계값**. 증권사별 행이 없으므로 opinions 를 꾸며내지
     # 않고 원점수를 이 축에 그대로 둔다. 구 저장본에는 키가 없어 None 이다.
     aggregate_opinion_score: float | None = None
+    adopted_target_firm_count: int | None = None
+    history_target_firm_count: int | None = None
+    target_summary_revision: str | None = None
 
     def __post_init__(self) -> None:
         _iso(self.as_of, "consensus as_of")
@@ -1412,16 +1886,26 @@ class ConsensusSnapshot:
             value = getattr(self, name)
             if value is not None:
                 _calendar_date(value, f"consensus {name}")
-        for name in ("firm_count", "target_price_sample", "changed_count"):
+        for name in ("changed_count",):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise CompanyAnalysisContractError(f"consensus {name} must be a non-negative integer")
-        for name in ("target_firm_count", "recency_window_days"):
+        for name in (
+            "target_firm_count", "recency_window_days",
+            "adopted_target_firm_count", "history_target_firm_count",
+            "firm_count", "target_price_sample",
+        ):
             value = getattr(self, name)
             if value is not None and (
                 isinstance(value, bool) or not isinstance(value, int) or value < 0
             ):
                 raise CompanyAnalysisContractError(f"consensus {name} must be a non-negative integer")
+        _optional_text(self.target_summary_revision, "consensus target_summary_revision")
+        if (
+            self.adopted_target_firm_count is not None
+            and (self.target_price_sample is None or self.adopted_target_firm_count > self.target_price_sample)
+        ):
+            raise CompanyAnalysisContractError("adopted target firms must not exceed adopted samples")
         for name in (
             "target_price_avg", "target_price_median", "target_price_high", "target_price_low",
         ):
@@ -1467,6 +1951,9 @@ class ConsensusSnapshot:
             "recency_window_days": self.recency_window_days,
             "recommendations": [item.to_dict() for item in self.recommendations],
             "aggregate_opinion_score": self.aggregate_opinion_score,
+            **{name: value for name in (
+                "adopted_target_firm_count", "history_target_firm_count", "target_summary_revision"
+            ) if (value := getattr(self, name)) is not None},
         }
 
     @classmethod
@@ -1486,8 +1973,8 @@ class ConsensusSnapshot:
             opinions=tuple(ConsensusOpinion.from_dict(item) for item in opinions),
             sources=tuple(raw.get("sources", ())),
             latest_date=raw.get("latest_date"),
-            firm_count=raw.get("firm_count", 0),
-            target_price_sample=raw.get("target_price_sample", 0),
+            firm_count=raw.get("firm_count"),
+            target_price_sample=raw.get("target_price_sample"),
             target_price_avg=raw.get("target_price_avg"),
             target_price_median=raw.get("target_price_median"),
             target_price_high=raw.get("target_price_high"),
@@ -1504,6 +1991,9 @@ class ConsensusSnapshot:
                 RecommendationTrend.from_dict(item) for item in recommendations
             ),
             aggregate_opinion_score=raw.get("aggregate_opinion_score"),
+            adopted_target_firm_count=raw.get("adopted_target_firm_count"),
+            history_target_firm_count=raw.get("history_target_firm_count"),
+            target_summary_revision=raw.get("target_summary_revision"),
         )
 
 
@@ -1526,7 +2016,11 @@ def build_consensus_snapshot(
     """
     if not opinions:
         raise CompanyAnalysisContractError("consensus snapshot requires at least one opinion")
-    ordered = tuple(sorted(opinions, key=lambda item: item.date, reverse=True))
+    ordered = tuple(sorted(
+        (item for item in opinions if item.date <= window_end), key=lambda item: item.date, reverse=True,
+    ))
+    if not ordered:
+        raise CompanyAnalysisContractError("consensus has no opinions available by window_end")
     summary = summarize_consensus_targets(
         ordered, window_end=window_end, recency_window_days=recency_window_days
     )
@@ -1551,6 +2045,9 @@ def build_consensus_snapshot(
         target_oldest_date=summary.oldest_date,
         targets_stale=summary.stale,
         recency_window_days=summary.recency_window_days,
+        adopted_target_firm_count=summary.adopted_target_firm_count,
+        history_target_firm_count=summary.history_target_firm_count,
+        target_summary_revision="consensus_targets.v2",
     )
 
 
@@ -1931,6 +2428,57 @@ PBR_REFERENCE_TOLERANCE_PCT = 10.0
 
 
 @dataclass(frozen=True)
+class ValuationInputReceipt:
+    """Exact native calculation inputs; source clocks are not historical availability proof."""
+
+    source_utf8: str
+    sha256: str
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.source_utf8, str) or not isinstance(self.sha256, str)
+                or hashlib.sha256(self.source_utf8.encode("utf-8")).hexdigest() != self.sha256):
+            raise CompanyAnalysisContractError("valuation input receipt hash mismatch")
+        try:
+            raw = json.loads(self.source_utf8)
+        except (TypeError, ValueError) as exc:
+            raise CompanyAnalysisContractError("invalid valuation input receipt JSON") from exc
+        if (not isinstance(raw, dict) or raw.get("schema") != "valuation_input_receipt.v1"
+                or raw.get("rule_version") != "valuation-inputs.v1.native_periods"
+                or raw.get("market") not in {"KR", "US"}
+                or not isinstance(raw.get("instrument_id"), str) or not raw["instrument_id"]
+                or not isinstance(raw.get("quote"), dict)
+                or not isinstance(raw.get("metrics"), dict)
+                or set(raw["metrics"]) != {"per", "pbr", "bps", "eps"}):
+            raise CompanyAnalysisContractError("unsupported valuation input receipt")
+        for name, row in raw["metrics"].items():
+            if not isinstance(row, dict) or "value" not in row:
+                raise CompanyAnalysisContractError("valuation metric receipt missing")
+            _finite(row["value"], f"valuation receipt {name}")
+            if (row.get("state") != ("OBSERVED" if row["value"] is not None else "NOT_READY")
+                    or not isinstance(row.get("method"), str) or not row["method"]
+                    or not isinstance(row.get("inputs"), list)
+                    or (row.get("reason") is not None and not isinstance(row["reason"], str))):
+                raise CompanyAnalysisContractError("valuation metric receipt inconsistent")
+
+    def value(self) -> dict[str, Any]:
+        return json.loads(self.source_utf8)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"source_utf8": self.source_utf8, "sha256": self.sha256, "receipt": self.value()}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> ValuationInputReceipt:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError("valuation receipt must be an object")
+        result = cls(raw.get("source_utf8"), raw.get("sha256"))
+        if (set(raw) != {"source_utf8", "sha256", "receipt"}
+                or json.dumps(raw["receipt"], sort_keys=True, ensure_ascii=False, allow_nan=False)
+                != json.dumps(result.value(), sort_keys=True, ensure_ascii=False, allow_nan=False)):
+            raise CompanyAnalysisContractError("valuation receipt view differs from original input")
+        return result
+
+
+@dataclass(frozen=True)
 class ValuationSnapshot:
     """가격과 재무에서 파생한 밸류에이션(자동매매·리포트 공용 저장 — UI 재계산 아님).
 
@@ -1953,6 +2501,11 @@ class ValuationSnapshot:
     ``net_debt``/``interest_coverage`` 는 같은 최신 연간 재무에서 온 레버리지 축이다(가격 무관).
     ``interest_coverage`` = 영업이익 / 현금이자지급액 — 이자비용(손익)이 아니라 현금흐름표의
     이자지급액이라 조달구조가 같은 회사끼리 비교할 때만 의미가 있다.
+
+    Native 1단 계산은 지표별 원 입력을 ``input_receipt``에 보존한다. 그 경로의 연간
+    PER와 최신 보고 자본 PBR는 각각 다른 기간/판본을 쓸 수 있고 receipt SHA가 묶음을
+    가리킨다. Reference v1의 미보존 주식 종류를 이 계약의 검증된 shares_basis로
+    추정해 채우지 않는다. 원 입력 보존은 provider 진위/당시 가용성 증명이 아니다.
     """
 
     as_of: str
@@ -1975,6 +2528,7 @@ class ValuationSnapshot:
     # 구 저장본은 키가 없어 None(미표기) — 값이 있으면 :data:`_VALUATION_SOURCES` 중 하나다.
     pbr_source: str | None = None
     bps_source: str | None = None
+    input_receipt: ValuationInputReceipt | None = None
 
     def __post_init__(self) -> None:
         _iso(self.as_of, "valuation as_of")
@@ -2027,6 +2581,26 @@ class ValuationSnapshot:
                 raise CompanyAnalysisContractError(
                     f"valuation {name} must be one of {sorted(_VALUATION_SOURCES)}"
                 )
+        if self.input_receipt is not None:
+            if not isinstance(self.input_receipt, ValuationInputReceipt):
+                raise CompanyAnalysisContractError("valuation input receipt must be immutable and typed")
+            raw = self.input_receipt.value()
+            if (raw["quote"].get("price") != self.price
+                    or raw["quote"].get("bar_revision") != self.price_revision
+                    or self.fundamentals_revision != "valuation_inputs:" + self.input_receipt.sha256
+                    or any(raw["metrics"][name]["value"] != getattr(self, name)
+                           for name in ("per", "pbr", "bps", "eps"))):
+                raise CompanyAnalysisContractError("valuation outcome differs from original receipt")
+            if self.bps is not None:
+                nodes = raw["metrics"]["bps"]["inputs"]
+                if (len(nodes) != 2 or not isinstance(nodes[1], dict)
+                        or nodes[1].get("field") != "listed_shares"
+                        or nodes[1].get("value") != self.shares_outstanding
+                        or nodes[1].get("shares_basis") != self.shares_basis):
+                    raise CompanyAnalysisContractError("valuation used shares differ from original receipt")
+                _finite(nodes[1].get("value"), "valuation receipt shares")
+            elif self.shares_outstanding is not None or self.shares_basis is not None:
+                raise CompanyAnalysisContractError("valuation receipt has no BPS share denominator")
         # 소스 라벨은 그 지표가 있을 때만 의미를 가진다 — 값 없이 라벨만 남기면 거짓 provenance 다.
         if self.bps_source is not None and self.bps is None:
             raise CompanyAnalysisContractError("valuation bps_source requires a bps value")
@@ -2052,6 +2626,7 @@ class ValuationSnapshot:
             "interest_coverage": self.interest_coverage,
             "pbr_source": self.pbr_source,
             "bps_source": self.bps_source,
+            **({"input_receipt": self.input_receipt.to_dict()} if self.input_receipt is not None else {}),
         }
 
     @classmethod
@@ -2074,6 +2649,8 @@ class ValuationSnapshot:
             # 구 저장본은 키가 없다 — None(미표기).
             pbr_source=raw.get("pbr_source"),
             bps_source=raw.get("bps_source"),
+            input_receipt=(ValuationInputReceipt.from_dict(raw["input_receipt"])
+                           if raw.get("input_receipt") is not None else None),
         )
 
 
@@ -2147,6 +2724,9 @@ def compute_valuation(
         and interest_paid != 0
     ):
         interest_coverage = latest.operating_profit / abs(interest_paid)
+    if latest.flow_receipt is not None:
+        # Preserve the producer's exact duration guard; do not re-create a rejected ratio.
+        interest_coverage = latest.interest_coverage
 
     # 주식수 메타: 자체 BPS 분모로 썼거나, KIS 경로에서도 스냅샷에 있으면 노출(시총 등 소비자).
     expose_shares = shares is not None and shares > 0 and (
@@ -2248,11 +2828,19 @@ class TechnicalSnapshot:
     beta_benchmark: str | None = None
     realized_vol_annual_pct: float | None = None
     residual_vol_annual_pct: float | None = None
+    daily_basis: DailyAnalysisBasis | None = None
 
     def __post_init__(self) -> None:
         _iso(self.as_of, "technical as_of")
         _finite(self.price, "technical price", positive=True)
         _text(self.bar_revision, "technical bar_revision")
+        if self.daily_basis is not None:
+            basis = self.daily_basis
+            if (not isinstance(basis, DailyAnalysisBasis) or basis.status == "NOT_READY"
+                    or basis.completed_bar_revision != self.bar_revision or basis.included_count != self.bar_count):
+                raise CompanyAnalysisContractError("technicals differ from completed daily basis")
+            if datetime.fromisoformat(basis.cutoff) > datetime.fromisoformat(self.as_of):
+                raise CompanyAnalysisContractError("technical daily basis is after technical cutoff")
         if isinstance(self.bar_count, bool) or not isinstance(self.bar_count, int) or self.bar_count < 1:
             raise CompanyAnalysisContractError("technical bar_count must be a positive integer")
         _finite(self.atr14, "technical atr14", positive=True)
@@ -2406,6 +2994,7 @@ class TechnicalSnapshot:
             "beta_benchmark": self.beta_benchmark,
             "realized_vol_annual_pct": self.realized_vol_annual_pct,
             "residual_vol_annual_pct": self.residual_vol_annual_pct,
+            **({"daily_basis": self.daily_basis.to_dict()} if self.daily_basis is not None else {}),
         }
 
     @classmethod
@@ -2434,6 +3023,7 @@ class TechnicalSnapshot:
             beta_benchmark=raw.get("beta_benchmark"),
             realized_vol_annual_pct=raw.get("realized_vol_annual_pct"),
             residual_vol_annual_pct=raw.get("residual_vol_annual_pct"),
+            daily_basis=DailyAnalysisBasis.from_dict(raw["daily_basis"]) if raw.get("daily_basis") is not None else None,
         )
 
 
@@ -2458,6 +3048,10 @@ def compute_technicals(
     bars = chart_series.bars
     if not bars:
         return None
+    basis = market_snapshot.daily_basis
+    if basis is not None and (basis.status == "NOT_READY" or basis.completed_bar_revision != chart_series.bar_set_id
+                              or basis.included_count != len(bars) or basis.completed_through != bars[-1].date):
+        raise CompanyAnalysisContractError("technical input bars differ from completed daily basis")
     closes = [bar.close for bar in bars]
     sma = {window: simple_moving_average(closes, window) for window in _MA_WINDOWS}
     band = bollinger_bands(closes, _BOLLINGER_WINDOW, _BOLLINGER_NUM_STD)
@@ -2472,6 +3066,7 @@ def compute_technicals(
         price=market_snapshot.price,
         bar_revision=chart_series.bar_set_id,
         bar_count=len(bars),
+        daily_basis=basis,
         # ChartBar (frozen dataclass, read-only fields) structurally satisfies wilder_atr's
         # _BarLike Protocol (high/low/close/volume) but mypy requires settable Protocol
         # members to match frozen attributes exactly — same limitation as gate_funnel._EvalLike.
@@ -2830,6 +3425,10 @@ class PiotroskiSnapshot:
     cfo_proxy_used: bool = False
     components: tuple[tuple[str, bool], ...] = field(default_factory=tuple)
     missing_components: tuple[str, ...] = field(default_factory=tuple)
+    prior_fundamentals_revision: str | None = None
+    rule_version: str | None = None
+    period_basis: str | None = None
+    component_reasons: tuple[tuple[str, str], ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         for name in ("f_score", "coverage"):
@@ -2874,9 +3473,28 @@ class PiotroskiSnapshot:
             raise CompanyAnalysisContractError(
                 "piotroski components do not add up to f_score"
             )
+        if self.prior_fundamentals_revision is not None:
+            _text(self.prior_fundamentals_revision, "piotroski prior_fundamentals_revision")
+        if self.rule_version is not None:
+            from stockbot.shared.quant.piotroski_rule import CRITERIA, RULE_VERSION
+            if self.rule_version != RULE_VERSION or self.prior_fundamentals_revision is None or self.period_basis not in {
+                "REPORTED_ACCOUNT_DURATIONS", "PARTIAL_ACCOUNT_DURATIONS", "LEGACY_UNVERIFIED_ACCOUNT_PERIODS"}:
+                raise CompanyAnalysisContractError("unsupported piotroski period validation")
+            if (set(names) != set(CRITERIA) or not set(self.missing_components) <= set(names)
+                    or self.coverage != len(names) - len(self.missing_components)
+                    or any(ok for name, ok in self.components if name in self.missing_components)):
+                raise CompanyAnalysisContractError("piotroski availability differs from component coverage")
+        elif self.period_basis is not None or self.component_reasons or self.prior_fundamentals_revision is not None:
+            raise CompanyAnalysisContractError("piotroski period metadata requires a rule version")
+        if (not isinstance(self.component_reasons, tuple) or any(not isinstance(item, tuple) or len(item) != 2
+                or not isinstance(item[0], str) or not isinstance(item[1], str) or not item[1].strip()
+                for item in self.component_reasons)
+                or len({name for name, _ in self.component_reasons}) != len(self.component_reasons)
+                or (self.rule_version is not None and {name for name, _ in self.component_reasons} != set(self.missing_components))):
+            raise CompanyAnalysisContractError("piotroski component reasons differ from exclusions")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "f_score": self.f_score,
             "coverage": self.coverage,
             "source": self.source,
@@ -2887,26 +3505,37 @@ class PiotroskiSnapshot:
             "components": [list(item) for item in self.components],
             "missing_components": list(self.missing_components),
         }
+        if self.rule_version is not None:
+            result.update(rule_version=self.rule_version, period_basis=self.period_basis,
+                component_reasons=[list(item) for item in self.component_reasons],
+                prior_fundamentals_revision=self.prior_fundamentals_revision)
+        return result
 
     @classmethod
     def from_dict(cls, raw: object) -> PiotroskiSnapshot:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("piotroski must be an object")
-        components = raw.get("components") or []
+        components = raw.get("components", [])
         if not isinstance(components, list):
             raise CompanyAnalysisContractError("piotroski components must be an array")
+        for name in ("missing_components", "component_reasons"):
+            if name in raw and not isinstance(raw[name], (list, tuple)):
+                raise CompanyAnalysisContractError(f"piotroski {name} must be an array")
         return cls(
             f_score=cast('int', raw.get("f_score")), coverage=cast('int', raw.get("coverage")),
             source=cast('str', raw.get("source")),
             fundamentals_revision=cast('str', raw.get("fundamentals_revision")),
             current_period=cast('str', raw.get("current_period")), prior_period=cast('str', raw.get("prior_period")),
-            cfo_proxy_used=bool(raw.get("cfo_proxy_used", False)),
+            cfo_proxy_used=raw.get("cfo_proxy_used", False),
             components=tuple(
-                (item[0], bool(item[1])) if isinstance(item, (list, tuple)) and len(item) == 2
+                (item[0], item[1]) if isinstance(item, (list, tuple)) and len(item) == 2
                 else item
                 for item in components
             ),
             missing_components=tuple(raw.get("missing_components", ())),
+            prior_fundamentals_revision=raw.get("prior_fundamentals_revision"),
+            rule_version=raw.get("rule_version"), period_basis=raw.get("period_basis"),
+            component_reasons=tuple(tuple(item) if isinstance(item, list) else item for item in raw.get("component_reasons", ())),
         )
 
 
@@ -3965,6 +4594,53 @@ class UpcomingEarningsEvent:
 
 
 @dataclass(frozen=True)
+class AnalysisReprocessingReceipt:
+    """A retrospective research correction; never the decision observed at the old cutoff."""
+
+    parent_analysis_id: str
+    reprocessed_at: str
+    policy_revision: str
+    basis_revision: str
+    benchmark_status: str = "NOT_REPROCESSED_NO_PIT_RECEIPT"
+    interpretation: str = "RETROSPECTIVE_CORRECTION"
+    schema_version: str = "analysis_reprocessing.v1"
+    parent_document_sha256: str | None = None
+    corrected_section: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("parent_analysis_id", "policy_revision", "basis_revision"):
+            _text(getattr(self, name), name)
+        _iso(self.reprocessed_at, "reprocessed_at")
+        if (self.schema_version not in {"analysis_reprocessing.v1", "analysis_reprocessing.v2"}
+                or self.interpretation != "RETROSPECTIVE_CORRECTION"
+                or self.benchmark_status != "NOT_REPROCESSED_NO_PIT_RECEIPT"):
+            raise CompanyAnalysisContractError("unsupported analysis reprocessing receipt")
+        if self.schema_version == "analysis_reprocessing.v1":
+            if self.parent_document_sha256 is not None or self.corrected_section is not None:
+                raise CompanyAnalysisContractError("v1 reprocessing cannot claim source restoration metadata")
+        elif (self.policy_revision != "sec_dimension_context_restoration.v1"
+                or self.corrected_section != "us_research"
+                or not isinstance(self.parent_document_sha256, str)
+                or re.fullmatch(r"[0-9a-f]{64}", self.parent_document_sha256) is None):
+            raise CompanyAnalysisContractError("source restoration requires exact policy/section/parent SHA256")
+
+    def to_dict(self) -> dict[str, str]:
+        return {name: getattr(self, name) for name in self.__dataclass_fields__ if getattr(self, name) is not None}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> AnalysisReprocessingReceipt:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError("reprocessing must be an object")
+        try:
+            fields = {name: raw[name] for name in cls.__dataclass_fields__
+                      if name not in {"parent_document_sha256", "corrected_section"}}
+            fields.update({name: raw.get(name) for name in ("parent_document_sha256", "corrected_section")})
+            return cls(**fields)
+        except KeyError as exc:
+            raise CompanyAnalysisContractError(f"reprocessing requires {exc.args[0]}") from exc
+
+
+@dataclass(frozen=True)
 class CompanyAnalysis:
     analysis_id: str
     revision: str
@@ -3995,6 +4671,7 @@ class CompanyAnalysis:
     upcoming_earnings: UpcomingEarningsEvent | None = None
     us_research: UsResearchSnapshot | None = None
     missing_capabilities: tuple[str, ...] = field(default_factory=tuple)
+    reprocessing: AnalysisReprocessingReceipt | None = None
     schema_version: str = COMPANY_ANALYSIS_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -4011,6 +4688,20 @@ class CompanyAnalysis:
             raise CompanyAnalysisContractError("pit_cutoff must match instrument evidence")
         if self.schema_version != COMPANY_ANALYSIS_SCHEMA_VERSION:
             raise CompanyAnalysisContractError("unsupported company analysis schema")
+        if self.reprocessing is not None:
+            receipt = self.reprocessing
+            if not isinstance(receipt, AnalysisReprocessingReceipt):
+                raise CompanyAnalysisContractError("reprocessing must be AnalysisReprocessingReceipt")
+            if (receipt.parent_analysis_id == self.analysis_id
+                    or datetime.fromisoformat(receipt.reprocessed_at.replace("Z", "+00:00"))
+                    < datetime.fromisoformat(self.pit_cutoff.replace("Z", "+00:00"))):
+                raise CompanyAnalysisContractError("reprocessing must preserve a distinct prior analysis and clock")
+            if receipt.schema_version == "analysis_reprocessing.v2":
+                if self.us_research is None or receipt.basis_revision != self.us_research.source_revision:
+                    raise CompanyAnalysisContractError("source restoration basis differs from US research")
+            elif (self.market_snapshot is None or self.market_snapshot.daily_basis is None
+                    or receipt.basis_revision != self.market_snapshot.daily_basis.revision):
+                raise CompanyAnalysisContractError("reprocessing basis differs from market basis")
         periods = [item.period for item in self.financial_periods]
         if len(periods) != len(set(periods)):
             raise CompanyAnalysisContractError("financial periods must be unique")
@@ -4071,6 +4762,11 @@ class CompanyAnalysis:
                 "short interest",
             )
         if self.valuation is not None:
+            if self.valuation.input_receipt is not None:
+                valuation_input = self.valuation.input_receipt.value()
+                if (valuation_input["market"] != self.identity.market
+                        or valuation_input["instrument_id"] != self.identity.symbol):
+                    raise CompanyAnalysisContractError("valuation input receipt belongs to another instrument")
             # 파생값도 입력 provenance 로 잠근다 — pin 안 된 가격/재무에서 나온 PER 은 거부.
             _require_revision(
                 self.valuation.price_revision, ("price_supply", "price_bars"), "valuation price"
@@ -4083,6 +4779,22 @@ class CompanyAnalysis:
             _require_revision(
                 self.technicals.bar_revision, ("price_supply", "price_bars"), "technicals price"
             )
+            if self.technicals.daily_basis is not None and (
+                self.market_snapshot is None or self.market_snapshot.daily_basis != self.technicals.daily_basis
+            ):
+                raise CompanyAnalysisContractError("technical completed basis requires matching market receipt")
+        if self.market_snapshot is not None and self.market_snapshot.daily_basis is not None:
+            basis = self.market_snapshot.daily_basis
+            if basis.market != self.identity.market or datetime.fromisoformat(basis.cutoff) > datetime.fromisoformat(self.pit_cutoff):
+                raise CompanyAnalysisContractError("daily analysis basis market/cutoff mismatch")
+            for pin in (basis.source_bar_revision, basis.calendar_revision, basis.revision):
+                _require_revision(pin, ("price_supply", "price_bars"), "daily analysis basis")
+            if self.technicals is not None and self.technicals.daily_basis != basis:
+                raise CompanyAnalysisContractError("market and technical daily analysis bases differ")
+        if self.market_snapshot is not None and self.market_snapshot.candidate_source is not None:
+            source = self.market_snapshot.candidate_source
+            for pin in (source.input_revision, source.candidate_id, source.scan_run_id):
+                _require_revision(pin, ("price_supply", "price_bars"), "candidate analysis source")
         if self.consensus is not None:
             _require_revision(self.consensus.source_revision, ("consensus",), "consensus")
         if self.investor_flow is not None:
@@ -4096,6 +4808,19 @@ class CompanyAnalysis:
             _require_revision(
                 self.piotroski.fundamentals_revision, ("fundamentals",), "piotroski"
             )
+            if self.piotroski.prior_fundamentals_revision is not None:
+                _require_revision(self.piotroski.prior_fundamentals_revision, ("fundamentals",), "piotroski prior")
+                pair = []
+                for label, pin in ((self.piotroski.current_period, self.piotroski.fundamentals_revision),
+                                   (self.piotroski.prior_period, self.piotroski.prior_fundamentals_revision)):
+                    matches = [p for p in self.financial_periods if p.period == label and p.source_revision == pin and p.period_type == "ANNUAL"]
+                    if len(matches) != 1:
+                        raise CompanyAnalysisContractError("piotroski original annual pair is not preserved")
+                    pair.append(matches[0])
+                count = sum(p.flow_receipt is not None for p in pair)
+                expected_basis = ("REPORTED_ACCOUNT_DURATIONS" if count == 2 else "PARTIAL_ACCOUNT_DURATIONS" if count == 1 else "LEGACY_UNVERIFIED_ACCOUNT_PERIODS")
+                if self.piotroski.period_basis != expected_basis:
+                    raise CompanyAnalysisContractError("piotroski basis differs from original annual pair")
         if self.governance is not None:
             _require_revision(self.governance.source_revision, ("governance",), "governance")
         if self.credit_balance is not None:
@@ -4129,6 +4854,16 @@ class CompanyAnalysis:
                         f"US research component {component.key}",
                     )
         if self.derived_metrics is not None:
+            basis = self.market_snapshot.daily_basis if self.market_snapshot is not None else None
+            if basis is not None:
+                expected = basis.completed_bar_revision or basis.source_bar_revision
+                drawdown = self.derived_metrics.drawdown
+                if (self.derived_metrics.bar_revision != expected
+                        or (drawdown is not None and (
+                            basis.status == "NOT_READY" or drawdown.lookback_bars != basis.included_count
+                            or drawdown.window_end_date != basis.completed_through
+                        ))):
+                    raise CompanyAnalysisContractError("derived metrics differ from completed daily basis")
             _require_revision(
                 self.derived_metrics.source_revision, ("derived_metrics",), "derived metrics"
             )
@@ -4177,6 +4912,7 @@ class CompanyAnalysis:
             ),
             "us_research": self.us_research.to_dict() if self.us_research else None,
             "missing_capabilities": list(self.missing_capabilities),
+            **({"reprocessing": self.reprocessing.to_dict()} if self.reprocessing is not None else {}),
         }
 
 
@@ -4203,12 +4939,18 @@ def parse_company_analysis(raw: object) -> CompanyAnalysis:
     institutional_ownership_raw = raw.get("institutional_ownership")
     upcoming_earnings_raw = raw.get("upcoming_earnings")
     us_research_raw = raw.get("us_research")
+    try:
+        us_research = UsResearchSnapshot.from_dict(us_research_raw) if us_research_raw is not None else None
+    except ValueError as exc:
+        raise CompanyAnalysisContractError(f"US research source evidence is invalid: {exc}") from exc
     return CompanyAnalysis(
         schema_version=cast('str', raw.get("schema_version")),
         analysis_id=cast('str', raw.get("analysis_id")),
         revision=cast('str', raw.get("revision")),
         pit_cutoff=cast('str', raw.get("pit_cutoff")),
         evidence=evidence,
+        reprocessing=(AnalysisReprocessingReceipt.from_dict(raw["reprocessing"])
+                      if raw.get("reprocessing") is not None else None),
         identity=CompanyIdentity.from_dict(raw.get("identity")),
         business_facts=tuple(AnalysisFact.from_dict(item) for item in _array(raw, "business_facts")),
         financial_periods=tuple(
@@ -4254,9 +4996,6 @@ def parse_company_analysis(raw: object) -> CompanyAnalysis:
             UpcomingEarningsEvent.from_dict(upcoming_earnings_raw)
             if upcoming_earnings_raw is not None else None
         ),
-        us_research=(
-            UsResearchSnapshot.from_dict(us_research_raw)
-            if us_research_raw is not None else None
-        ),
+        us_research=us_research,
         missing_capabilities=tuple(_array(raw, "missing_capabilities")),
     )

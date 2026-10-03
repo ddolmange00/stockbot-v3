@@ -1,4 +1,4 @@
-"""지식 베이스(KN-2) — 축적 + 검색 + advisor 프롬프트 주입 블록. 네트워크 0 · 주문 경로 0.
+"""지식 베이스(KN-2) — 축적 + 검색 + advisor 프롬프트 주입 블록. 로컬 검색 · 주문 경로 0.
 
 owner 목적: *"자료들을 계속 학습하면서 로컬 AI의 금융 지식도 늘게 — 매매할 때 성숙해지게."*
 
@@ -21,15 +21,22 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from stockbot.analysis.knowledge_index import (
+    DEFAULT_RRF_K,
     EmbeddingProvider,
     OllamaEmbeddingProvider,
+    _rrf,
     hybrid_rank_knowledge,
     knowledge_index_status,
     sync_knowledge_index,
+)
+from stockbot.analysis.knowledge_publication import (
+    KnowledgeSourceUnavailable,
+    knowledge_source_guard,
 )
 from stockbot.shared.contracts.broker_report import DOC_KIND_COMPANY_REPORT, BrokerReport
 from stockbot.shared.contracts.knowledge_item import (
@@ -103,12 +110,15 @@ def register_knowledge(
         if reason is not None:
             return None, f"{field_name}: {reason}"
     try:
-        path = knowledge_item_path(knowledge_root, item.kind, item.item_id)
+        knowledge_item_path(knowledge_root, item.kind, item.item_id)
     except ValueError as exc:
         return None, str(exc)
     try:
-        write_json(path, item.to_dict())
-    except OSError as exc:
+        with knowledge_source_guard(knowledge_root):
+            from stockbot.analysis.knowledge_history import publish_knowledge_revision
+
+            publish_knowledge_revision(knowledge_root, item, write=write_json)
+    except (OSError, KnowledgeSourceUnavailable) as exc:
         return None, f"지식 저장 실패: {exc}"[:200]
     try:
         # Indexing is derived and cannot veto a successfully written canonical item.  Keeping it
@@ -260,7 +270,72 @@ def load_all(
     return rows, broken
 
 
-def search_knowledge(
+def reference_clock(value: str) -> datetime:
+    """A declared clock, never an archive/commit availability proof."""
+    if not isinstance(value, str):
+        raise ValueError("reference clock must be an aware ISO timestamp")
+    clock = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if clock.tzinfo is None:
+        raise ValueError("reference clock must be aware")
+    return clock.astimezone(UTC)
+
+
+def reference_time_exclusion(item: KnowledgeItem, as_of: str | None, *, _legacy_utc_date=False) -> str | None:
+    if as_of is None:
+        return None
+    cutoff = reference_clock(as_of)
+    try:
+        registered = reference_clock(item.registered_at)
+    except (TypeError, ValueError):
+        return "REGISTRATION_CLOCK_UNKNOWN"
+    if registered > cutoff:
+        return "REGISTERED_AFTER_REFERENCE_CLOCK"
+    if item.published_date is not None:
+        try:
+            published = date.fromisoformat(item.published_date)
+        except ValueError:
+            return "PUBLICATION_DATE_UNKNOWN"
+        if _legacy_utc_date and published > cutoff.date():
+            return "PUBLICATION_DATE_AFTER_REFERENCE_DAY"
+        # A bare source date carries no source timezone. Keep the ambiguous
+        # adjacent day; only a date beyond a conservative 24-hour UTC-offset
+        # bound is certainly future. This is still no publication-clock proof.
+        if not _legacy_utc_date and (published - cutoff.date()).days > 1:
+            return "PUBLICATION_DATE_DEFINITELY_AFTER_REFERENCE_CLOCK"
+    return None
+
+
+class _ReplayRankError(ValueError):
+    def __init__(self, original_type):
+        self.original_type = original_type
+
+
+def _rank_proof(proof, group):
+    ids = [item.item_id for item in group]
+    if (not isinstance(proof, dict) or set(proof) != {"mode", "lexical_count", "dense_count", "embedding_model",
+            "candidate_item_ids", "lexical_item_ids", "dense_item_ids", "ranked_item_ids", "rrf_k",
+            "lexical_scope", "dense_scope", "embedding_error_type"}
+            or any(type(proof[key]) is not int for key in ("lexical_count", "dense_count", "rrf_k"))
+            or (proof["embedding_model"] is not None and not isinstance(proof["embedding_model"], str))
+            or (proof["embedding_error_type"] is not None and (not isinstance(proof["embedding_error_type"], str) or not proof["embedding_error_type"].isidentifier()))
+            or proof.get("candidate_item_ids") != ids or proof.get("rrf_k") != DEFAULT_RRF_K
+            or proof.get("lexical_scope") != "FILTERED_CAPTURED_GROUP_BM25_STATS_AND_LIMIT"
+            or proof.get("dense_scope") != "CAPTURED_DOCUMENT_HASH_MATCHED_VECTORS_NO_CACHE_REREAD"):
+        raise ValueError("retrieval candidate group or rule differs")
+    ranks = [proof["lexical_item_ids"], proof["dense_item_ids"]]
+    if any(not isinstance(rank, list) or any(not isinstance(key, str) for key in rank)
+           or len(set(rank)) != len(rank) or not set(rank).issubset(ids) for rank in ranks):
+        raise ValueError("retrieval ranks differ from permitted candidates")
+    lexical, dense = ranks
+    mode = "HYBRID_RRF" if lexical and dense else "DENSE" if dense else "FTS5_BM25" if lexical else "RECENCY_FALLBACK"
+    ranked = _rrf([rank for rank in ranks if rank], ids, limit=len(ids))
+    if (proof.get("mode") != mode or proof.get("ranked_item_ids") != ranked
+            or proof.get("lexical_count") != len(lexical) or proof.get("dense_count") != len(dense)):
+        raise ValueError("retrieval fused order differs from retained ranks")
+    return ranked
+
+
+def _search_knowledge(
     knowledge_root: str | Path | None = None,
     *,
     symbol: str | None = None,
@@ -270,7 +345,10 @@ def search_knowledge(
     char_budget: int = DEFAULT_CHAR_BUDGET,
     semantic_query: str | None = None,
     embedding_provider: EmbeddingProvider | None = None,
-) -> list[KnowledgeItem]:
+    corpus_items: Sequence[KnowledgeItem] | None = None,
+    as_of: str | None = None,
+    _replay: Mapping[str, Any] | None = None,
+) -> tuple[list[KnowledgeItem], dict[str, Any]]:
     """관련 지식 상위 N건(메타 필터→하이브리드 검색→길이 상한).
 
     ``symbol``/``sector`` 를 주면 그 축의 지식만 남긴다(종목 지식은 그 종목, 섹터 지식은 그 섹터,
@@ -278,15 +356,24 @@ def search_knowledge(
     프롬프트용). 후보가 prompt limit보다 많고 ``semantic_query``가 있으면 SQLite FTS5 BM25와
     로컬 Qwen dense embedding을 RRF로 합친다. 구조화 축 필터와 오염 검사는 검색보다 먼저다.
     """
-    rows, _broken = load_all(knowledge_root, kinds=kinds)
+    rows = list(corpus_items) if corpus_items is not None else load_all(knowledge_root, kinds=kinds)[0]
+    if len({item.item_id for item in rows}) != len(rows):
+        raise ValueError("reference corpus has duplicate item identities")
+    if as_of is not None:
+        as_of = reference_clock(as_of).isoformat().replace("+00:00", "Z")
+    index_error = _replay.get("index_error_type") if _replay is not None else None
     try:
         # The JSON documents remain canonical.  Keeping the derived FTS index synchronized even
         # for a three-item corpus makes its health visible before semantic ranking becomes useful.
-        sync_knowledge_index(rows, knowledge_root=knowledge_root)
+        if _replay is None:
+            sync_knowledge_index(rows, knowledge_root=knowledge_root)
     except (OSError, ValueError, sqlite3.Error) as exc:
+        index_error = type(exc).__name__
         logger.warning("knowledge search index synchronization failed: %s", exc)
     code = (symbol or "").strip().upper() or None
     sector_name = (sector or "").strip() or None
+    date_policy = "UNZONED_DATE_24H_OFFSET_BOUND.v1"
+    legacy_date = _replay is not None and "publication_date_policy" not in _replay["request"]
 
     def relevant(item: KnowledgeItem) -> bool:
         if item.kind == KNOWLEDGE_KIND_SYMBOL_THESIS:
@@ -295,7 +382,19 @@ def search_knowledge(
             return sector_name is None or item.sector == sector_name
         return True
 
-    candidates = [item for item in rows if relevant(item)]
+    decisions = {item.item_id: {"path": f"{item.kind}/{item.item_id}.json", "item_id": item.item_id,
+        "status": None, "rank": None, "char_cost": len(item.content) + len(item.title)} for item in rows}
+    candidates = []
+    for item in rows:
+        reason = ("KIND_FILTER" if item.kind not in kinds else "METADATA_FILTER" if not relevant(item)
+                  else reference_time_exclusion(item, as_of, _legacy_utc_date=legacy_date))
+        if reason is None and (injection_reason(item.content) or injection_reason(item.title)
+                               or injection_reason(item.sector)):
+            reason = "INJECTION_REJECTED"
+        if reason is not None:
+            decisions[item.item_id]["status"] = reason
+        else:
+            candidates.append(item)
     # 정렬 2단(파이썬 sort 는 안정적이라 순서대로 겹쳐 쓴다):
     #   ①발행일·등록시각 최신 우선 ②종목/섹터를 지정한 호출이면 그 축의 지식을 전략 노트보다 앞에.
     candidates.sort(key=lambda item: (item.freshness_key, item.registered_at), reverse=True)
@@ -309,13 +408,16 @@ def search_knowledge(
         for item in candidates:
             if item.kind == KNOWLEDGE_KIND_STRATEGY_NOTE:
                 if notes_used >= _SYMBOL_QUERY_STRATEGY_NOTE_CAP:
+                    decisions[item.item_id]["status"] = "STRATEGY_NOTE_CAP"
                     continue
                 notes_used += 1
             limited.append(item)
         candidates = limited
 
     query = (semantic_query or "").strip()
-    if query and len(candidates) > max(0, limit):
+    rankings = []
+    ranking_status = "RECENCY"
+    if query and limit > 0 and len(candidates) > limit:
         # A symbol/sector-specific thesis remains stronger authority than a global strategy note.
         # Hybrid relevance ranks only within that authority tier; it may not promote a generic note
         # above company evidence merely because the wording is similar.
@@ -330,37 +432,104 @@ def search_knowledge(
             for group in groups:
                 if not group:
                     continue
-                ranked_ids, receipt = hybrid_rank_knowledge(
-                    group, query, knowledge_root=knowledge_root, corpus_items=rows,
-                    limit=len(group), embedding_provider=provider,
-                )
-                if receipt.get("embedding_error"):
-                    logger.warning(
-                        "knowledge dense retrieval degraded to %s: %s",
-                        receipt.get("mode"), receipt["embedding_error"],
-                    )
+                try:
+                    if _replay is None:
+                        ranked_ids, receipt = hybrid_rank_knowledge(
+                            group, query, knowledge_root=knowledge_root, corpus_items=rows,
+                            limit=len(group), embedding_provider=provider,
+                        )
+                        # Retain rank inputs, without provider error messages or credentials.
+                        error = receipt.get("embedding_error")
+                        proof = {key: receipt[key] for key in ("mode", "lexical_count", "dense_count",
+                            "embedding_model", "candidate_item_ids", "lexical_item_ids", "dense_item_ids",
+                            "ranked_item_ids", "rrf_k", "lexical_scope", "dense_scope")}
+                        error_type = str(error).split(":", 1)[0] if error else None
+                        proof["embedding_error_type"] = error_type if error_type and error_type.isidentifier() else "UNKNOWN" if error else None
+                    else:
+                        proof = _replay["rankings"][len(rankings)]
+                        if proof.get("status") == "ERROR":
+                            if (set(proof) != {"status", "candidate_item_ids", "error_type"}
+                                    or not isinstance(proof["error_type"], str) or not proof["error_type"].isidentifier()
+                                    or proof.get("candidate_item_ids") != [item.item_id for item in group]):
+                                raise ValueError("retrieval failed group differs")
+                            raise _ReplayRankError(proof["error_type"])
+                        ranked_ids = _rank_proof(proof, group)
+                    if ranked_ids != _rank_proof(proof, group):
+                        raise ValueError("retrieval order differs from rank proof")
+                    rankings.append(proof)
+                except (OSError, ValueError, sqlite3.Error) as exc:
+                    rankings.append({"status": "ERROR", "candidate_item_ids": [item.item_id for item in group],
+                        "error_type": getattr(exc, "original_type", type(exc).__name__)})
+                    raise
                 reranked.extend(by_id[item_id] for item_id in ranked_ids)
             candidates = reranked
+            ranking_status = "RANKED"
         except (OSError, ValueError, sqlite3.Error) as exc:
+            ranking_status = "RECENCY_AFTER_ERROR"
             logger.warning(
                 "knowledge hybrid index unavailable; keeping deterministic recency order: %s", exc,
             )
 
     chosen: list[KnowledgeItem] = []
     used = 0
-    for item in candidates:
+    for rank, item in enumerate(candidates, 1):
+        row = decisions[item.item_id]
+        row["rank"] = rank
         if len(chosen) >= max(0, limit):
-            break
-        reason = injection_reason(item.content) or injection_reason(item.title)
-        if reason is not None:  # 2차 확인 — 등록 후 손으로 고쳐진 파일도 프롬프트에 못 들어간다
-            logger.warning("knowledge %s skipped at injection time: %s", item.item_id, reason)
+            row["status"] = "TOP_N_LIMIT"
             continue
         cost = len(item.content) + len(item.title)
         if used + cost > char_budget:
+            row["status"] = "CHAR_BUDGET"
             continue
         chosen.append(item)
+        row["status"] = "SELECTED"
         used += cost
-    return chosen
+    receipt = {"schema": "knowledge_retrieval.v1.current_reference_selection",
+        "temporal_evidence": "DECLARED_REGISTRATION_AND_PUBLICATION_DATE_NOT_HISTORICAL_AVAILABILITY",
+        "request": {"symbol": code, "sector": sector_name, "kinds": list(kinds), "limit": limit,
+                    "char_budget": char_budget, "semantic_query": query, "as_of_utc": as_of},
+        "index_error_type": index_error, "ranking_status": ranking_status, "rankings": rankings,
+        "decisions": list(decisions.values()), "selected_item_ids": [item.item_id for item in chosen],
+        "used_chars": used}
+    if not legacy_date:
+        receipt["request"]["publication_date_policy"] = date_policy
+    return chosen, receipt
+
+
+def search_knowledge(knowledge_root=None, **kwargs) -> list[KnowledgeItem]:
+    """Existing reference selection contract; optional aware `as_of` bounds declared clocks."""
+    return search_knowledge_with_receipt(knowledge_root, **kwargs)[0]
+
+
+def search_knowledge_with_receipt(knowledge_root=None, **kwargs):
+    """The same selector with complete per-corpus disposition and retained rank inputs."""
+    if "_replay" in kwargs:
+        raise ValueError("retained replay is an internal validator, not a retrieval option")
+    if kwargs.get("as_of") is None:
+        kwargs["as_of"] = utc_now_iso()
+    return _search_knowledge(knowledge_root, **kwargs)
+
+
+def valid_retrieval_receipt(receipt, corpus, selected) -> bool:
+    """Replay metadata/time/hygiene/cap/RRF/budget from retained input; no index/model/IO."""
+    try:
+        request = receipt["request"]
+        if (not isinstance(request, dict) or type(request["limit"]) is not int or type(request["char_budget"]) is not int
+                or ("publication_date_policy" in request and request["publication_date_policy"] != "UNZONED_DATE_24H_OFFSET_BOUND.v1")
+                or not isinstance(request["kinds"], list) or len(set(request["kinds"])) != len(request["kinds"])
+                or any(kind not in KNOWLEDGE_KINDS for kind in request["kinds"])
+                or not isinstance(request["semantic_query"], str)
+                or any(request[key] is not None and not isinstance(request[key], str) for key in ("symbol", "sector", "as_of_utc"))
+                or not isinstance(receipt["rankings"], list)
+                or (receipt["index_error_type"] is not None and not isinstance(receipt["index_error_type"], str))):
+            return False
+        chosen, expected = _search_knowledge(corpus_items=corpus, _replay=receipt,
+            symbol=request["symbol"], sector=request["sector"], kinds=request["kinds"], limit=request["limit"],
+            char_budget=request["char_budget"], semantic_query=request["semantic_query"], as_of=request["as_of_utc"])
+        return receipt == expected and [item.to_dict() for item in chosen] == selected
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+        return False
 
 
 # ── 주입 블록 ────────────────────────────────────────────────────────────────

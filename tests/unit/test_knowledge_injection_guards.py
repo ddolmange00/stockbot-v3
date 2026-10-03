@@ -40,6 +40,7 @@ _ORDER_PATH_PREFIXES = (
 )
 _KNOWLEDGE_MODULES = {
     "stockbot.analysis.knowledge_base",
+    "stockbot.analysis.knowledge_history",
     "stockbot.shared.contracts.knowledge_item",
 }
 
@@ -212,6 +213,8 @@ def test_knowledge_consumers_are_a_declared_set():
         "stockbot/analysis/broker_report_intake.py",     # 축적(생산)
         "stockbot/analysis/knowledge_base.py",           # 저장소 자신
         "stockbot/analysis/knowledge_index.py",          # 재생성 가능한 FTS5/vector 검색 캐시
+        "stockbot/analysis/knowledge_publication.py",    # 참고 원문 캡처/게시 대조, 선정·주문 권한 없음
+        "stockbot/analysis/knowledge_history.py",        # 등록 원문/게시 관측 보존, 선정·주문 권한 없음
         "stockbot/analysis/position_advisor.py",         # 주입 지점 1
         "stockbot/analysis/interpretation_brief.py",  # 주입 지점 2
         # QP(2026-08-05) 편입 계획 초안 — 지식을 **자료**로만 쓰고(같은 격리 블록·오염 방어),

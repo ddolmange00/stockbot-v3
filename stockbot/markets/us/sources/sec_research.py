@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from html.parser import HTMLParser
 from typing import Any
 
+from stockbot.markets.us.sources.inline_xbrl_numbers import decode_inline_number
 from stockbot.markets.us.sources.sec_edgar_client import (
     SecCompanyFacts,
     SecFact,
@@ -21,6 +23,7 @@ from stockbot.shared.contracts.us_research import (
     UsResearchMetric,
     UsResearchRecord,
 )
+from stockbot.shared.contracts.xbrl_dimension import XbrlDimensionEvidence, expanded_name
 from stockbot.shared.utils.concurrent_fetch import prefetch_in_order
 
 FetchBytes = Callable[[str], bytes]
@@ -36,6 +39,15 @@ _DILUTED_SHARES_TAGS = (
     "WeightedAverageNumberOfShareOutstandingBasicAndDiluted",
 )
 _SUPPLY_FORMS = frozenset({"S-1", "S-1/A", "S-3", "S-3/A", "424B3", "424B5", "144", "144/A"})
+_INLINE_NAMESPACES = frozenset({"http://www.xbrl.org/2008/inlineXBRL", "http://www.xbrl.org/2013/inlineXBRL"})
+_XBRL_TAG_NAMESPACES = {
+    "nonfraction": _INLINE_NAMESPACES, "exclude": _INLINE_NAMESPACES,
+    "explicitmember": frozenset({"http://xbrl.org/2006/xbrldi"}),
+    "typedmember": frozenset({"http://xbrl.org/2006/xbrldi"}),
+    **{key: frozenset({"http://www.xbrl.org/2003/instance"}) for key in (
+        "context", "unit", "measure", "divide", "identifier", "startdate", "enddate", "instant",
+    )},
+}
 
 
 def _revision(prefix: str, *parts: object) -> str:
@@ -236,72 +248,125 @@ class _InlineXbrl(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.contexts: dict[str, dict[str, Any]] = {}
-        self.facts: list[dict[str, str]] = []
+        self.facts: list[dict[str, Any]] = []
+        self.units: dict[str, dict[str, Any]] = {}
+        self.namespaces: dict[str, str] = {}
+        self.ambiguous_namespaces: set[str] = set()
+        self.invalid_structural_namespace = False
+        self._namespace_stack: list[tuple[str, dict[str, str]]] = []
+        self._unit: dict[str, Any] | None = None
         self._context: dict[str, Any] | None = None
         self._capture: tuple[str, list[str]] | None = None
-        self._fact: tuple[dict[str, str], list[str]] | None = None
+        self._facts: list[tuple[dict[str, Any], list[str]]] = []
+        self._excluded = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         name = tag.casefold()
         attributes = {key.casefold(): str(value or "") for key, value in attrs}
+        scope = dict(self._namespace_stack[-1][1]) if self._namespace_stack else {}
+        for key, value in attrs:
+            if key.startswith("xmlns:"):
+                scope[key.split(":", 1)[1]] = str(value or "")
+        # HTML void elements have no closing tag and cannot own following XBRL scopes.
+        if name not in {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}:
+            self._namespace_stack.append((name, scope))
+        for key, value in attributes.items():
+            if key.startswith("xmlns:"):
+                prefix = key.split(":", 1)[1]
+                if prefix in self.namespaces and self.namespaces[prefix] != value:
+                    self.ambiguous_namespaces.add(prefix)
+                self.namespaces[prefix] = value
+        prefix, separator, local = name.partition(":")
+        expected = _XBRL_TAG_NAMESPACES.get(local)
+        if separator and expected and self.namespaces.get(prefix) not in expected:
+            self.invalid_structural_namespace = True
         if name.endswith(":context"):
-            self._context = {"id": attributes.get("id", ""), "members": [], "axes": []}
+            self._context = {"id": attributes.get("id", ""), "members": [], "axes": [], "pairs": []}
         elif self._context is not None and name.endswith(":explicitmember"):
             self._capture = ("member", [])
             axis = attributes.get("dimension", "")
-            if axis:
-                self._context["axes"].append(axis)
+            self._context["axes"].append(axis)
+            self._context.setdefault("qname_bindings", []).append(dict(scope))
+        elif self._context is not None and name.endswith(":typedmember"):
+            self._context["unsupported_typed_dimension"] = True
         elif self._context is not None and name.endswith((":startdate", ":enddate", ":instant")):
             self._capture = (name.rsplit(":", 1)[-1], [])
+        elif self._context is not None and name.endswith(":identifier"):
+            self._context["entity_scheme"] = attributes.get("scheme")
+            self._capture = ("identifier", [])
         elif name.endswith(":nonfraction"):
-            self._fact = (attributes, [])
+            line, column = self.getpos()
+            attributes["locator"] = f"line:{line}|column:{column}"
+            attributes["qname_scope"] = dict(scope)
+            self._facts.append((attributes, []))
+        elif name.endswith(":unit"):
+            self._unit = {"id": attributes.get("id", ""), "measures": [], "divided": False}
+        elif self._unit is not None and name.endswith(":measure"):
+            self._capture = ("measure", [])
+        elif self._unit is not None and name.endswith(":divide"):
+            self._unit["divided"] = True
+        elif name.endswith(":exclude"):
+            self._excluded += 1
 
     def handle_data(self, data: str) -> None:
         if self._capture is not None:
             self._capture[1].append(data)
-        if self._fact is not None:
-            self._fact[1].append(data)
+        if not self._excluded:
+            for _attrs, parts in self._facts:
+                parts.append(data)
 
     def handle_endtag(self, tag: str) -> None:
+        for index in range(len(self._namespace_stack) - 1, -1, -1):
+            if self._namespace_stack[index][0] == tag.casefold():
+                del self._namespace_stack[index:]
+                break
         name = tag.casefold()
         if self._capture is not None:
             capture_name, parts = self._capture
             if name.endswith(f":{capture_name}") or (capture_name == "member" and name.endswith(":explicitmember")):
                 value = "".join(parts).strip()
-                if self._context is not None:
+                if capture_name == "measure" and self._unit is not None:
+                    prefix, separator, local = value.partition(":")
+                    namespace = self.namespaces.get(prefix.casefold()) if separator else None
+                    self._unit["measures"].append(f"{{{namespace}}}{local}" if namespace else value)
+                elif self._context is not None:
                     if capture_name == "member":
                         self._context["members"].append(value)
+                        self._context["pairs"].append((self._context["axes"][-1], value))
                     else:
+                        if capture_name in self._context:
+                            self._context["duplicate_fields"] = True
                         self._context[capture_name] = value
                 self._capture = None
-        if self._fact is not None and name.endswith(":nonfraction"):
-            attrs, parts = self._fact
+        if self._facts and name.endswith(":nonfraction"):
+            attrs, parts = self._facts.pop()
             attrs["text"] = "".join(parts).strip()
             self.facts.append(attrs)
-            self._fact = None
+        if name.endswith(":exclude"):
+            self._excluded = max(0, self._excluded - 1)
         if self._context is not None and name.endswith(":context"):
             if self._context.get("id"):
-                self.contexts[self._context["id"]] = self._context
+                context_id = self._context["id"]
+                if context_id in self.contexts:
+                    self._context["duplicate"] = True
+                self.contexts[context_id] = self._context
             self._context = None
-
-
-def _ix_number(raw: str, scale: str, sign: str) -> float | None:
-    text = raw.replace(",", "").replace("$", "").strip()
-    negative = text.startswith("(") and text.endswith(")")
-    text = text.strip("()")
-    try:
-        value = float(text) * (10 ** int(scale or "0"))
-    except ValueError:
-        return None
-    return -value if negative or sign == "-" else value
+        if self._unit is not None and name.endswith(":unit"):
+            unit_id = self._unit["id"]
+            if unit_id in self.units:
+                self._unit["duplicate"] = True
+            if unit_id:
+                self.units[unit_id] = self._unit
+            self._unit = None
 
 
 def extract_segment_records(document: bytes, filing: SecFiling, *, limit: int = 30) -> tuple[UsResearchRecord, ...]:
     parser = _InlineXbrl()
     parser.feed(document.decode("utf-8", "replace"))
+    parser.close()
+    document_sha = hashlib.sha256(document).hexdigest()
     rows: list[UsResearchRecord] = []
-    seen: set[tuple[str, str, str, str, float]] = set()
-    for fact in parser.facts:
+    for fact in sorted(parser.facts, key=lambda item: tuple(int(part.split(":")[1]) for part in item["locator"].split("|"))):
         concept = fact.get("name", "")
         lowered = concept.casefold()
         if not any(word in lowered for word in (
@@ -316,24 +381,69 @@ def extract_segment_records(document: bytes, filing: SecFiling, *, limit: int = 
         )):
             continue
         axis = ", ".join(axes)
-        members = tuple(member for member in context.get("members", ()) if member)
-        if not members:
+        dimensions = tuple(context.get("pairs", ()))
+        if not dimensions or any(not axis or not member for axis, member in dimensions):
             continue
         end = context.get("enddate") or context.get("instant")
-        if not isinstance(end, str) or len(end) < 10:
-            continue
         start = str(context.get("startdate") or "")
-        value = _ix_number(fact.get("text", ""), fact.get("scale", "0"), fact.get("sign", ""))
-        if value is None or not math.isfinite(value):
+        try:
+            end_date = date.fromisoformat(end)
+            if end_date > date.fromisoformat(filing.filed_date) or (start and date.fromisoformat(start) > end_date):
+                raise ValueError("invalid reporting period")
+        except (TypeError, ValueError):
             continue
-        member = " / ".join(members)
-        key = (concept, member, start, end, value)
-        if key in seen:
-            continue
-        seen.add(key)
-        index = len(rows)
+        value, reason = decode_inline_number(fact.get("text", ""), scale=fact.get("scale", "0"),
+            sign=fact.get("sign", ""), format_name=fact.get("format", ""), namespaces=parser.namespaces,
+            nil=any(key.endswith(":nil") and item.casefold() in {"true", "1"} for key, item in fact.items()))
+        reason = reason or ("INVALID_EMPTY_TRANSFORMATION_ATTRIBUTE" if "format" in fact and not fact["format"] else None)
+        unit_ref = fact.get("unitref")
+        unit = parser.units.get(unit_ref, {})
+        measures = tuple(unit.get("measures", ()))
+        resolved_unit = None
+        if len(measures) == 1 and not unit.get("divided") and not unit.get("duplicate"):
+            measure = measures[0]
+            if (re.fullmatch(r"\{http://www.xbrl.org/2003/iso4217\}[A-Z]{3}", measure)
+                    or measure in {"{http://www.xbrl.org/2003/instance}shares", "{http://www.xbrl.org/2003/instance}pure"}):
+                resolved_unit = measure.rsplit("}", 1)[1]
+        reason = reason or ("DUPLICATE_CONTEXT" if context.get("duplicate") else None)
+        reason = reason or ("UNSUPPORTED_TYPED_DIMENSION" if context.get("unsupported_typed_dimension") else None)
+        reason = reason or ("DUPLICATE_CONTEXT_FIELDS" if context.get("duplicate_fields") else None)
+        reason = reason or ("MIXED_PERIOD_CONTEXT" if context.get("instant") and (context.get("startdate") or context.get("enddate")) else None)
+        reason = reason or ("UNVERIFIED_XBRL_TAG_NAMESPACE" if parser.invalid_structural_namespace else None)
+        reason = reason or ("AMBIGUOUS_NAMESPACE_BINDING" if parser.ambiguous_namespaces else None)
+        reason = reason or ("UNRESOLVED_OR_COMPOUND_UNIT" if resolved_unit is None else None)
+        cik = re.search(r"/Archives/edgar/data/([0-9]+)/", filing.archive_url)
+        entity = str(context.get("identifier") or "")
+        if (not cik or not entity.isdigit() or context.get("entity_scheme") != "http://www.sec.gov/CIK"
+                or int(entity) != int(cik[1])):
+            reason = reason or "CONTEXT_ENTITY_NOT_VERIFIED"
+        qname_bindings = {}
+        qname_ok = not parser.ambiguous_namespaces
+        names_and_scopes = [(concept, fact.get("qname_scope", {}))]
+        for pair, scope in zip(dimensions, context.get("qname_bindings", ()), strict=True):
+            names_and_scopes.extend((name, scope) for name in pair)
+        for name, scope in names_and_scopes:
+            if expanded_name(name, scope) is None:
+                qname_ok = False
+                continue
+            prefix = name.split(":", 1)[0]
+            if prefix in qname_bindings and qname_bindings[prefix] != scope[prefix]:
+                qname_ok = False
+            qname_bindings[prefix] = scope[prefix]
+        evidence = XbrlDimensionEvidence(document_sha256=document_sha, accession_number=filing.accession_number,
+            accepted_at=filing.accepted_at, context_id=fact.get("contextref", ""),
+            period_start=start or None, period_end=end, period_kind="DURATION" if start else "INSTANT",
+            entity_identifier=context.get("identifier"), entity_scheme=context.get("entity_scheme"), fact_id=fact.get("id") or None,
+            locator=fact["locator"], concept=concept, dimensions=dimensions,
+            unit_ref=unit_ref, unit_measures=measures, raw_text=fact.get("text", ""),
+            scale=fact.get("scale", "0"), sign=fact.get("sign", ""),
+            format=fact.get("format"), decimals=fact.get("decimals"),
+            value_status="NOT_READY" if reason else "OBSERVED", exclusion_reason=reason, decoded_value=value,
+            qname_bindings=tuple(sorted(qname_bindings.items())) if qname_ok else None)
+        record_key = hashlib.sha256(f"{document_sha}|{fact['locator']}|{fact.get('contextref')}|{concept}".encode()).hexdigest()[:24]
+        member = " / ".join(member for _, member in dimensions)
         rows.append(UsResearchRecord(
-            record_id=f"segment:{filing.accession_number}:{index}", kind="XBRL_DIMENSION_FACT",
+            record_id=f"segment:{filing.accession_number}:{record_key}", kind="XBRL_DIMENSION_FACT",
             title=member, period=end, source_url=filing.archive_url,
             metrics=(
                 UsResearchMetric("concept", "XBRL 계정", concept),
@@ -342,10 +452,14 @@ def extract_segment_records(document: bytes, filing: SecFiling, *, limit: int = 
                     (UsResearchMetric("period_start", "기간 시작", start[:10]),)
                     if len(start) >= 10 else ()
                 ),
-                UsResearchMetric("value", "보고 값", value, fact.get("unitref") or "reported-unit"),
+                *((UsResearchMetric("value" if not reason else "decoded_unusable_number",
+                    "보고 값" if not reason else "해독한 숫자 — 비교 부적격", value, resolved_unit),)
+                  if value is not None else ()),
                 UsResearchMetric("form", "양식", filing.form),
             ),
-            note="회사 공시의 XBRL explicitMember 차원값이며 회사별 custom taxonomy 명칭을 그대로 보존합니다.",
+            xbrl_evidence=evidence,
+            note=("공시 지문·축/구성원·기간·단위 정의를 보존합니다. 지역 매출은 회사 정의이며 환노출·최종 수요·순효과를 단독 확정하지 않습니다."
+                  if not reason else f"숫자 비교 제외: {reason}; 원문 표기와 근거는 보존합니다."),
         ))
         if len(rows) >= limit:
             break
@@ -361,21 +475,40 @@ def build_segment_component(
         limit=filing_limit,
     )
     records: list[UsResearchRecord] = []
+    document_hashes: list[str] = []
+    fetched_count = 0
+    failures = 0
     documents = prefetch_in_order(fetch_bytes, [filing.archive_url for filing in filings])
     for filing, fetched in zip(filings, documents, strict=True):
         try:
-            records.extend(extract_segment_records(fetched(), filing))
+            body = fetched()
+            document_hashes.append(hashlib.sha256(body).hexdigest())
+            records.extend(extract_segment_records(body, filing))
+            fetched_count += 1
         except Exception:
+            failures += 1
             continue
     records = records[:40]
-    revision = _revision("sec_segment_", cik, *(row.record_id for row in records),
-                         *(metric.value for row in records for metric in row.metrics))
+    revision = _revision("sec_segment_v2_", cik, failures, *document_hashes,
+        *(f"{filing.accession_number}|{filing.accepted_at}|{filing.archive_url}" for filing in filings),
+        *(json.dumps(row.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":")) for row in records))
+    unavailable = sum(row.xbrl_evidence is not None and row.xbrl_evidence.value_status == "NOT_READY" for row in records)
+    issues = []
+    if failures:
+        issues.append(f"원문 수집/해석 실패 {failures}/{len(filings)}건")
+    if unavailable:
+        issues.append(f"단위/숫자/문맥 비교 부적격 {unavailable}/{len(records)}건 — 원문·이유 보존")
+    if not records:
+        issues.append("최근 공시에서 지원 가능한 dimension 매출/영업이익 자료가 없습니다")
+    issues.append("coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다")
+    health = "BROKEN" if filings and failures == len(filings) else "LIVE"
     return UsResearchComponent(
         key="segment_facts", label="사업부·지역·제품 공시", source="SEC inline XBRL",
-        cadence="10-Q / 10-K", health="LIVE", as_of=pit_cutoff, revision=revision,
+        cadence="10-Q / 10-K", health=health, as_of=pit_cutoff if health == "LIVE" else None,
+        revision=revision,
         records=tuple(records),
-        blank_reason=(None if records else "최근 공시에서 dimension이 있는 매출/영업이익 fact를 찾지 못했습니다."),
-        coverage=min(1.0, len(filings) / filing_limit),
+        blank_reason=" · ".join(issues) or None,
+        coverage=min(1.0, fetched_count / filing_limit) if filing_limit > 0 else None,
     )
 
 

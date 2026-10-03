@@ -1,13 +1,26 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from stockbot.analysis import prepare_shadow_evaluations as preparer
 from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
 from stockbot.analysis.build_chart_series import build_chart_series
+from stockbot.analysis.build_company_analysis import content_analysis_id
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.daily_analysis_basis import completed_daily_series
+from stockbot.analysis.evaluate_scenarios_jobs import (
+    ScenarioEvaluationJobStatus,
+    ScenarioEvaluationJobStore,
+    build_analysis_evaluation_document,
+    evaluate_scenario_job,
+    submit_scenario_evaluation,
+)
 from stockbot.analysis.nominate_candidate import EvaluationRequestState, ScenarioEvaluationStore
 from stockbot.analysis.prepare_shadow_evaluations import prepare_shadow_evaluations
 from stockbot.app.runtime.shadow_approval import (
@@ -18,13 +31,18 @@ from stockbot.app.runtime.shadow_approval import (
 from stockbot.scenario.scenario_intake import scenarios_from_candidates
 from stockbot.scenario.scenario_matcher import build_scenario_match_set
 from stockbot.scenario.scenario_queue import ScenarioQueueStore
+from stockbot.shared.analysis_lake import AnalysisLakeUnavailable
 from stockbot.shared.contracts.candidate_schema import (
     SCHEMA_VERSION,
     CandidateFile,
     DataQuality,
     KeyLevels,
 )
-from stockbot.shared.contracts.company_analysis import SupplySnapshot
+from stockbot.shared.contracts.company_analysis import (
+    CandidateAnalysisSource,
+    MarketSnapshot,
+    SupplySnapshot,
+)
 from stockbot.shared.contracts.daily_bar import DailyBar
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth
 from stockbot.shared.paths import candidates_dir, scenario_queue_path
@@ -64,12 +82,12 @@ def _analysis(
         snapshot = replace(snapshot, price_as_of=price_as_of)
     if bar_revision is not None:
         snapshot = replace(snapshot, bar_revision=bar_revision)
-    return replace(
+    return _content_addressed(replace(
         base,
         evidence=replace(base.evidence, sections=sections),
         market_snapshot=snapshot,
         revision=revision or base.revision,
-    )
+    ))
 
 
 NOW = datetime(2026, 7, 30, 1, 0, tzinfo=UTC)
@@ -453,9 +471,7 @@ def test_a_new_analysis_revision_leaves_exactly_one_row_per_scenario(tmp_path) -
     first = prepare_shadow_evaluations(state_dir, observe_dir, completed_at=NOW.isoformat())
 
     # Another revision is another content, so another content address (the store keys on it).
-    CompanyAnalysisStore(observe_dir).save(replace(
-        _analysis(revision="company_analysis.v1:git:next"), analysis_id="analysis-005930-2",
-    ))
+    CompanyAnalysisStore(observe_dir).save(_analysis(revision="company_analysis.v1:git:next"))
     second = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:05:00+00:00"
     )
@@ -473,7 +489,54 @@ def test_a_new_analysis_revision_leaves_exactly_one_row_per_scenario(tmp_path) -
     rows, _expiries, excluded = _comparison_universe(
         queue.records_watching(), active, now_utc=NOW,
     )
+    assert rows == [] and excluded == {"EVALUATION_NOT_AVAILABLE": 1}
+    rows, _expiries, excluded = _comparison_universe(
+        queue.records_watching(), active, now_utc=NOW + timedelta(minutes=5),
+    )
     assert len(rows) == 1 and excluded == {}
+
+
+@pytest.mark.parametrize("changed", ["content", "evidence"])
+def test_same_generator_revision_with_new_content_gets_an_independent_pinned_evaluation(tmp_path, changed):
+    state, observe = tmp_path / "state", tmp_path / "observe"
+    store = CompanyAnalysisStore(observe)
+    parent = _content_addressed(_analysis())
+    store.save(parent)
+    _enqueue(state, _one_playbook_candidate())
+    first = prepare_shadow_evaluations(state, observe, completed_at=NOW.isoformat())
+    old_row = ScenarioEvaluationStore(state).load_all().requests[0]
+    old_job = ScenarioEvaluationJobStore(state).load_all().jobs[0]
+    old_text = store.load_text("KR", "005930", analysis_id=parent.analysis_id)
+    child = _content_addressed(replace(parent, **({
+        "identity": replace(parent.identity, name="same-input revised description"),
+    } if changed == "content" else {
+        "evidence": replace(parent.evidence, evidence_set_id="revised-evidence-manifest"),
+    })))
+    assert child.revision == parent.revision and child.analysis_id != parent.analysis_id
+    store.save(child)
+    assert store.load("KR", "005930") == child
+    at = NOW + timedelta(minutes=2)
+    second = prepare_shadow_evaluations(state, observe, completed_at=at.isoformat())
+    assert "scenario_evaluation_failed" not in second.reason_counts
+    assert first.nominations_created == second.nominations_created == 1
+    assert second.evaluation_jobs_submitted == second.evaluation_jobs_succeeded == 1
+    rows = ScenarioEvaluationStore(state).load_all().requests
+    active = [row for row in rows if row.state is EvaluationRequestState.WATCHING]
+    assert len(rows) == 2 and len(active) == 1
+    assert active[0].analysis_id == child.analysis_id
+    assert active[0].evidence_set_id == child.evidence.evidence_set_id
+    assert active[0].request_id != old_row.request_id
+    retired = next(row for row in rows if row.request_id == old_row.request_id)
+    assert retired.state is EvaluationRequestState.INVALIDATED
+    assert retired.pinned_analysis == old_row.pinned_analysis
+    assert retired.timeline[:-1] == old_row.timeline
+    assert ScenarioEvaluationJobStore(state).load(old_job.request_id) == old_job
+    assert store.load_text("KR", "005930", analysis_id=parent.analysis_id) == old_text
+    manifest = publish_approved_shadow_manifest(state_dir=state, now=at)
+    assert manifest["active"] and manifest["scenarios"][0]["analysis_id"] == child.analysis_id
+    again = prepare_shadow_evaluations(state, observe, completed_at=(at + timedelta(minutes=1)).isoformat())
+    assert again.evaluation_jobs_submitted == again.nominations_created == 0
+    assert again.nominations_reused == 1
 
 
 def test_every_submit_failure_stays_retryable_and_keeps_the_exception_detail(
@@ -508,6 +571,111 @@ def test_every_submit_failure_stays_retryable_and_keeps_the_exception_detail(
     assert report.to_dict()["reason_samples"]["analysis_job_submit_failed"]
 
 
+def _content_addressed(analysis):
+    body = {key: value for key, value in analysis.to_dict().items()
+            if key not in {"analysis_id", "schema_version"}}
+    return replace(analysis, analysis_id=content_analysis_id(body))
+
+
+def test_current_body_changed_under_the_same_content_address_is_not_evaluated(tmp_path, monkeypatch):
+    state, observe = tmp_path / "state", tmp_path / "observe"
+    parent = _analysis()
+    store = CompanyAnalysisStore(observe)
+    store.save(parent)
+    retained = store.load_text("KR", "005930")
+    _enqueue(state, _one_playbook_candidate())
+    original_load = CompanyAnalysisStore.load
+
+    def poisoned_load(self, market, symbol, *, analysis_id=None):
+        result = original_load(self, market, symbol, analysis_id=analysis_id)
+        return replace(result, identity=replace(result.identity, name="unhashed replacement"))
+
+    monkeypatch.setattr(CompanyAnalysisStore, "load", poisoned_load)
+    report = prepare_shadow_evaluations(state, observe, completed_at=NOW.isoformat())
+    assert report.reason_counts["analysis_inexact_analysis_content_id_mismatch"] == 1
+    assert report.evaluation_jobs_submitted == report.nominations_created == 0
+    assert ScenarioEvaluationStore(state).load_all().requests == ()
+    assert store.load_text("KR", "005930") == retained
+
+
+@pytest.mark.parametrize("terminal", [EvaluationRequestState.REJECTED,
+    EvaluationRequestState.ENTERED, EvaluationRequestState.EXPIRED, EvaluationRequestState.INVALIDATED])
+@pytest.mark.parametrize("changed", ["content", "generator"])
+def test_content_or_generator_change_does_not_reopen_a_concluded_origin(tmp_path, terminal, changed):
+    state, observe = tmp_path / "state", tmp_path / "observe"
+    parent = _analysis()
+    store = CompanyAnalysisStore(observe)
+    store.save(parent)
+    _enqueue(state, _one_playbook_candidate())
+    prepare_shadow_evaluations(state, observe, completed_at=NOW.isoformat())
+    nominations = ScenarioEvaluationStore(state)
+    row = nominations.load_all().requests[0]
+    at = NOW + timedelta(seconds=30)
+    if terminal is EvaluationRequestState.ENTERED:
+        nominations.transition(row.request_id, EvaluationRequestState.READY,
+            at=at.isoformat(), reason="entry confirmed", evidence_revision=row.scenario_revision)
+    # The supersession text cannot make another terminal state reopen either.
+    reason = "user cancelled" if terminal is EvaluationRequestState.INVALIDATED else preparer._SUPERSESSION_REASON
+    ended = nominations.transition(row.request_id, terminal, at=at.isoformat(),
+        reason=reason, evidence_revision=row.scenario_revision)
+    jobs = ScenarioEvaluationJobStore(state).load_all().jobs
+    child = _content_addressed(replace(parent, **({
+        "identity": replace(parent.identity, name="revised description"),
+    } if changed == "content" else {"revision": "company_analysis.v1:git:next"})))
+    store.save(child)
+    report = prepare_shadow_evaluations(state, observe,
+        completed_at=(NOW + timedelta(minutes=1)).isoformat())
+    assert report.reason_counts["nomination_row_is_terminal"] == 1
+    assert report.nominations_created == report.evaluation_jobs_submitted == 0
+    assert nominations.load_all().requests == (ended,)
+    assert ScenarioEvaluationJobStore(state).load_all().jobs == jobs
+    manifest = publish_approved_shadow_manifest(state_dir=state, now=NOW + timedelta(minutes=1))
+    assert not manifest["active"]
+
+
+def test_failed_replacement_create_preserves_old_active_judgment_then_retries(tmp_path, monkeypatch):
+    state, observe = tmp_path / "state", tmp_path / "observe"
+    parent = _analysis()
+    store = CompanyAnalysisStore(observe)
+    store.save(parent)
+    _enqueue(state, _one_playbook_candidate())
+    prepare_shadow_evaluations(state, observe, completed_at=NOW.isoformat())
+    nominations = ScenarioEvaluationStore(state)
+    old = nominations.load_all().requests[0]
+    child = _content_addressed(replace(parent, identity=replace(parent.identity, name="new evidence")))
+    store.save(child)
+    with monkeypatch.context() as patch:
+        def fail_create(*_args, **_kwargs):
+            raise OSError("replacement write unavailable")
+        patch.setattr(preparer, "nominate_candidate", fail_create)
+        failed = prepare_shadow_evaluations(state, observe,
+            completed_at=(NOW + timedelta(minutes=1)).isoformat())
+    assert failed.reason_counts["nomination_failed"] == 1
+    assert failed.previous_nominations_invalidated == failed.nominations_created == 0
+    assert nominations.load_all().requests == (old,)
+    recovered = prepare_shadow_evaluations(state, observe,
+        completed_at=(NOW + timedelta(minutes=2)).isoformat())
+    assert recovered.nominations_created == recovered.previous_nominations_invalidated == 1
+    rows = nominations.load_all().requests
+    assert len(rows) == 2 and sum(row.state is EvaluationRequestState.WATCHING for row in rows) == 1
+    assert publish_approved_shadow_manifest(state_dir=state, now=NOW + timedelta(minutes=2))["active"]
+
+
+def test_corrupt_decision_history_cannot_be_treated_as_no_previous_decision(tmp_path):
+    from stockbot.shared.paths import scenario_evaluations_dir
+
+    state, observe = tmp_path / "state", tmp_path / "observe"
+    CompanyAnalysisStore(observe).save(_analysis())
+    _enqueue(state, _one_playbook_candidate())
+    path = scenario_evaluations_dir(state) / "corrupt-request.json"
+    write_json(path, {"schema_version": "invalid", "request_id": "corrupt-request"})
+    original = path.read_bytes()
+    report = prepare_shadow_evaluations(state, observe, completed_at=NOW.isoformat())
+    assert report.reason_counts["nomination_history_unreadable"] == 1
+    assert report.evaluation_jobs_submitted == report.nominations_created == 0
+    assert path.read_bytes() == original
+
+
 def test_resubmitting_an_already_succeeded_pinned_job_is_not_an_error(tmp_path) -> None:
     """The deterministic analysis job id is a *request* id; re-resolving it must not raise.
 
@@ -522,17 +690,22 @@ def test_resubmitting_an_already_succeeded_pinned_job_is_not_an_error(tmp_path) 
     )
     store = AnalyzeSymbolJobStore(state_dir)
     request_id = store.pending()[0].request_id
+    produced = _content_addressed(_analysis(price_as_of="2026-07-29T00:00:00+00:00"))
+    analysis_store = CompanyAnalysisStore(observe_dir)
+    analysis_store.save(produced)
     store.start(request_id, started_at="2026-07-30T01:00:30+00:00")
     store.succeed(
         request_id,
         completed_at="2026-07-30T01:02:00+00:00",
-        analysis_id="analysis-005930-1",
-        analysis_revision="company_analysis.v1:git:other",
-        evidence_set_id="ev-other",
+        analysis_id=produced.analysis_id,
+        analysis_revision=produced.revision,
+        evidence_set_id=produced.evidence.evidence_set_id,
         surface_snapshot="surface-1",
     )
     # The stored analysis is for a different revision than the finished job produced.
-    CompanyAnalysisStore(observe_dir).save(_analysis(price_as_of="2026-07-29T00:00:00+00:00"))
+    analysis_store.save(_content_addressed(_analysis(
+        price_as_of="2026-07-29T00:00:00+00:00", revision="company_analysis.v1:git:other",
+    )))
 
     report = prepare_shadow_evaluations(
         state_dir, observe_dir, completed_at="2026-07-30T01:03:00+00:00"
@@ -542,6 +715,220 @@ def test_resubmitting_an_already_succeeded_pinned_job_is_not_an_error(tmp_path) 
     assert report.reason_counts["exact_analysis_job_succeeded_but_superseded"] == 1
     assert report.retryable_candidates == 0
     assert store.load(request_id).status.value == "SUCCEEDED"
+
+
+def _completed_candidate_job(tmp_path, *, calendar_unknown=False):
+    from tests.unit.test_daily_analysis_basis import source
+
+    state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
+    raw = source("KR", "2026-07-30T00:00:00+00:00", ["2026-07-28", "2026-07-29", "2026-07-30"])
+    candidate = _repinned_candidate(raw.bar_set_id)
+    _enqueue(state_dir, candidate)
+    prepare_shadow_evaluations(state_dir, observe_dir, completed_at=NOW.isoformat())
+    jobs = AnalyzeSymbolJobStore(state_dir)
+    job = jobs.pending()[0]
+    pin = job.candidate_pin
+    document = json.dumps(pin.to_dict(), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    receipt = CandidateAnalysisSource(
+        candidate_id=pin.candidate_id, scan_run_id=pin.scan_run_id,
+        candidate_pit_cutoff=pin.candidate_pit_cutoff,
+        input_revision="candidate_pin_" + hashlib.sha256(document.encode()).hexdigest()[:24],
+        schema_version="candidate_analysis_source.v2", input_document=document,
+    )
+    def missing_calendar(*_args):
+        raise LookupError("session source unavailable")
+
+    child, basis = completed_daily_series(raw, **({
+        "resolve_session": missing_calendar, "calendar_revision": "fixture:unavailable",
+    } if calendar_unknown else {}))
+    chart_store = ChartSeriesStore(observe_dir)
+    chart_store.archive_many([raw, *([child] if child is not None else [])])
+    revision = child.bar_set_id if child is not None else raw.bar_set_id
+    base = _analysis(bar_revision=revision)
+    snapshot = MarketSnapshot(
+        price=pin.current_price, price_as_of=pin.current_price_asof,
+        bar_revision=revision, daily_basis=basis, candidate_source=receipt,
+    )
+    sections = tuple(replace(section, member_revisions=(
+        raw.bar_set_id, basis.calendar_revision, basis.revision,
+        receipt.input_revision, pin.candidate_id, pin.scan_run_id,
+    )) if section.section == "price_bars" else section for section in base.evidence.sections)
+    result = _content_addressed(replace(
+        base, market_snapshot=snapshot, evidence=replace(base.evidence, sections=sections),
+    ))
+    CompanyAnalysisStore(observe_dir).save(result)
+    jobs.start(job.request_id, started_at="2026-07-30T01:00:30+00:00")
+    jobs.succeed(job.request_id, completed_at="2026-07-30T01:02:00+00:00",
+        analysis_id=result.analysis_id, analysis_revision=result.revision,
+        evidence_set_id=result.evidence.evidence_set_id, surface_snapshot="surface-1")
+    return state_dir, observe_dir, raw, child, result, jobs.load(job.request_id)
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("completed", "exact_analysis_job_completed_daily_input_differs"),
+    ("missing_result", "exact_analysis_job_result_missing"),
+    ("unreadable_result", "exact_analysis_job_result_unreadable"),
+    ("identity_mismatch", "exact_analysis_job_result_identity_mismatch"),
+    ("content_tampered", "exact_analysis_job_result_identity_mismatch"),
+    ("current_missing", "exact_analysis_job_result_not_current"),
+    ("current_tampered", "exact_analysis_current_identity_mismatch"),
+    ("missing_archive", "exact_analysis_job_input_archive_unavailable"),
+    ("unavailable_archive", "exact_analysis_job_input_archive_unavailable"),
+    ("poisoned_archive", "exact_analysis_job_input_lineage_unverified"),
+    ("different_pin", "exact_analysis_job_candidate_input_mismatch"),
+    ("unknown_calendar", "exact_analysis_job_completed_daily_not_ready"),
+])
+def test_completed_research_reasons_preserve_original_gate_and_terminal_job(
+    tmp_path, monkeypatch, case, reason,
+) -> None:
+    state, observe, raw, child, result, job = _completed_candidate_job(
+        tmp_path, calendar_unknown=case == "unknown_calendar",
+    )
+    result_before = CompanyAnalysisStore(observe).load_text("KR", "005930")
+    original_load = CompanyAnalysisStore.load
+    def load_result(store, market, symbol, *, analysis_id=None):
+        if analysis_id is not None:
+            if case == "missing_result":
+                return None
+            if case == "unreadable_result":
+                raise AnalysisLakeUnavailable("result archive binding unavailable")
+            if case == "identity_mismatch":
+                return replace(result, revision="company_analysis.v1:git:tampered")
+            if case == "content_tampered":
+                return replace(result, identity=replace(result.identity, name="tampered name"))
+        elif case == "current_missing":
+            return None
+        elif case == "current_tampered":
+            return replace(result, identity=replace(result.identity, name="tampered current name"))
+        return original_load(store, market, symbol, analysis_id=analysis_id)
+
+    monkeypatch.setattr(CompanyAnalysisStore, "load", load_result)
+    original_chart = ChartSeriesStore.load_by_id
+    def load_chart(store, revision):
+        if case == "missing_archive" and revision == raw.bar_set_id:
+            return None
+        if case == "unavailable_archive":
+            raise AnalysisLakeUnavailable("chart archive binding unavailable")
+        if case == "poisoned_archive" and revision == child.bar_set_id:
+            return replace(child, bars=child.bars[:-1])
+        return original_chart(store, revision)
+
+    monkeypatch.setattr(ChartSeriesStore, "load_by_id", load_chart)
+    if case == "different_pin":
+        # A valid result from the same origin identity can still have a different price pin.
+        different = replace(job, candidate_pin=replace(job.candidate_pin,
+            current_price=job.candidate_pin.current_price + 1))
+        monkeypatch.setattr(preparer, "submit_analyze_symbol", lambda *_args, **_kwargs: different)
+
+    report = prepare_shadow_evaluations(state, observe, completed_at="2026-07-30T01:03:00+00:00")
+    assert report.reason_counts[reason] == 1
+    assert "exact_analysis_job_succeeded_but_superseded" not in report.reason_counts
+    assert report.analysis_jobs_submitted == report.retryable_candidates == 0
+    assert report.evaluation_jobs_submitted == report.nominations_created == 0
+    assert AnalyzeSymbolJobStore(state).load(job.request_id) == job
+    assert CompanyAnalysisStore(observe).load_text("KR", "005930") == result_before
+    assert ScenarioEvaluationStore(state).load_all().requests == ()
+
+
+def test_explicit_evaluation_rejects_not_ready_even_when_raw_bar_id_is_exact(tmp_path):
+    state, _observe, raw, _child, result, _job = _completed_candidate_job(
+        tmp_path, calendar_unknown=True,
+    )
+    candidate = _repinned_candidate(raw.bar_set_id)
+    evidence = candidate.candidate_evidence
+    job = submit_scenario_evaluation(
+        state, symbol=candidate.symbol, market="KR", actor="stock_desk",
+        analysis_id=result.analysis_id, analysis_revision=result.revision,
+        evidence_set_id=result.evidence.evidence_set_id, bar_revision=raw.bar_set_id,
+        candidate_id=evidence.candidate_id, scan_run_id=evidence.scan_run_id,
+        requested_at=evidence.pit_cutoff, request_id="explicit-not-ready",
+    )
+    evaluated = evaluate_scenario_job(
+        state, request_id=job.request_id, analysis=build_analysis_evaluation_document(result),
+        candidate=candidate, expires_at=FILE_EXPIRES_AT, strategy_revision="git:test",
+        completed_at="2026-07-30T01:03:00+00:00",
+    )
+    assert evaluated.status is ScenarioEvaluationJobStatus.REJECTED
+    assert evaluated.match_set is None
+    assert "DAILY_BASIS_NOT_READY" in evaluated.detail
+    assert ScenarioEvaluationJobStore(state).load(job.request_id) == evaluated
+
+
+def test_unavailable_current_analysis_is_reported_without_submitting_or_nominating(
+    tmp_path, monkeypatch,
+):
+    state, observe, _raw, _child, _result, job = _completed_candidate_job(tmp_path)
+    def unavailable(*_args, **_kwargs):
+        raise AnalysisLakeUnavailable("current analysis binding unavailable")
+
+    monkeypatch.setattr(CompanyAnalysisStore, "load", unavailable)
+    report = prepare_shadow_evaluations(state, observe, completed_at="2026-07-30T01:03:00+00:00")
+    assert report.reason_counts["company_analysis_unreadable"] == 1
+    assert report.analysis_jobs_submitted == report.nominations_created == 0
+    assert AnalyzeSymbolJobStore(state).load(job.request_id) == job
+
+
+@pytest.mark.parametrize("state", [
+    EvaluationRequestState.WATCHING, EvaluationRequestState.REJECTED,
+    EvaluationRequestState.ENTERED, EvaluationRequestState.INVALIDATED,
+])
+@pytest.mark.parametrize("id_scheme", ["legacy", "revision_only"])
+def test_policy_upgrade_preserves_old_input_and_does_not_resurrect_terminal_nomination(tmp_path, state, id_scheme):
+    from stockbot.analysis.nominate_candidate import EvaluationEvent, nominate_candidate
+
+    state_dir, observe_dir = tmp_path / "state", tmp_path / "observe"
+    candidate = _one_playbook_candidate()
+    queue = _enqueue(state_dir, candidate)
+    scenario = queue.records_watching()[0]
+    analysis = _analysis()
+    CompanyAnalysisStore(observe_dir).save(analysis)
+    evidence = candidate.candidate_evidence
+    old_id = preparer._stable_id("auto-evaluation", {
+        "candidate_id": evidence.candidate_id, "analysis_revision": analysis.revision,
+        "scenario_id": scenario.scenario_id,
+        **({"analysis_consistency_contract": preparer.ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT}
+           if id_scheme == "revision_only" else {}),
+    })
+    payload = candidate.to_dict()
+    payload.update(candidate_id=evidence.candidate_id, scan_run_id=evidence.scan_run_id,
+        evidence_status="VALID", bar_revision=evidence.bar_revision,
+        current_price=candidate.capture_price, current_price_asof=evidence.pit_cutoff,
+        current_price_stale=False)
+    row = nominate_candidate(tmp_path / "legacy-fixture-factory", candidate=payload,
+        analysis=build_analysis_evaluation_document(analysis), scenario_id=scenario.scenario_id,
+        expected_analysis_revision=analysis.revision, actor=preparer.SHADOW_PREMARKET_ACTOR,
+        now=NOW, request_id=old_id, initial_state=EvaluationRequestState.WATCHING)
+    old_pin = {key: row.pinned_analysis[key] for key in (
+        "symbol", "analysis_id", "revision", "evidence_set_id",
+    )}
+    old_pin["quick"] = {"section_health": [["price_bars", "LIVE"]]}
+    if id_scheme == "revision_only":
+        old_pin = row.pinned_analysis
+    timeline = row.timeline
+    if state is not EvaluationRequestState.WATCHING:
+        timeline = (*timeline, EvaluationEvent(EvaluationRequestState.WATCHING, state,
+            NOW.isoformat(), "old decision concluded", scenario.scenario_revision))
+    old = replace(row, pinned_analysis=old_pin, state=state, timeline=timeline)
+    ScenarioEvaluationStore(state_dir).create(old)
+    report = prepare_shadow_evaluations(state_dir, observe_dir,
+        completed_at=(NOW + timedelta(minutes=1)).isoformat())
+    rows = ScenarioEvaluationStore(state_dir).load_all().requests
+    if state is EvaluationRequestState.WATCHING:
+        assert report.nominations_created == report.previous_nominations_invalidated == 1
+        saved_old = next(item for item in rows if item.request_id == old_id)
+        assert saved_old.pinned_analysis == old_pin and saved_old.timeline[:-1] == old.timeline
+        assert saved_old.state is EvaluationRequestState.INVALIDATED
+        active = [item for item in rows if item.state is EvaluationRequestState.WATCHING]
+        assert len(active) == 1 and active[0].request_id != old_id
+        manifest = publish_approved_shadow_manifest(state_dir=state_dir, now=NOW + timedelta(minutes=1))
+        assert manifest["active"] and len(manifest["scenarios"]) == 1
+        again = prepare_shadow_evaluations(state_dir, observe_dir,
+            completed_at=(NOW + timedelta(minutes=2)).isoformat())
+        assert again.nominations_created == 0 and again.nominations_reused == 1
+    else:
+        assert report.reason_counts["nomination_row_is_terminal"] == 1
+        assert report.evaluation_jobs_submitted == report.nominations_created == 0
+        assert rows == (old,)
 
 
 def test_expired_queue_records_are_reported_and_never_nominated(tmp_path) -> None:

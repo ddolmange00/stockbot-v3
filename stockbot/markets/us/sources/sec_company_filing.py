@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from stockbot.analysis.filing_intelligence import (
     build_filing_findings,
     filing_analysis_lenses,
+    filing_finding_risk_rank,
     findings_summary,
 )
 from stockbot.markets.us.sources.sec_8k_items import item_spec, normalize_8k_item
@@ -169,6 +170,9 @@ def _metadata_findings(filing: SecFiling) -> tuple[FilingFinding, ...]:
             ),
             filing_item=code,
             evidence_basis="METADATA",
+            confirmation_status="REFERENCE",
+            impact_direction="UNKNOWN",
+            extraction_revision="sec_item_metadata.v1",
         ))
     return tuple(findings)
 
@@ -270,10 +274,10 @@ def build_sec_disclosures(
             reverse=True,
         )
         risk = _risk_level(filing.items)
-        if any(item.importance == "CRITICAL" for item in findings):
-            risk = "CRITICAL"
-        elif any(item.evidence_basis == "BODY" for item in findings) and risk == "INFO":
-            risk = "CAUTION"
+        rank = {"INFO": 1, "CAUTION": 2, "RISK": 3, "CRITICAL": 4}
+        body_rank = max((filing_finding_risk_rank(item) for item in findings), default=0)
+        if body_rank > rank[risk]:
+            risk = next(level for level, value in rank.items() if value == body_rank)
         item_lenses = tuple(
             lens
             for code in filing.items

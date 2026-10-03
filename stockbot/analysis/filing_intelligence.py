@@ -78,7 +78,8 @@ _SECTOR_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("going_concern", "CRITICAL", ("going concern", "substantial doubt", "계속기업", "존속능력")),
     ("listing", "CRITICAL", ("delist", "listing compliance", "nasdaq minimum bid", "minimum bid price", "거래정지", "상장폐지", "관리종목")),
-    ("financial_restatement", "CRITICAL", ("should no longer be relied", "restatement", "material weakness", "재작성", "신뢰하지")),
+    ("financial_restatement", "CRITICAL", ("should no longer be relied", "restatement", "재작성", "신뢰하지")),
+    ("internal_control", "CRITICAL", ("material weakness", "material weaknesses", "내부통제 취약", "내부통제의 중요한 취약점")),
     ("liquidity", "HIGH", ("cash runway", "liquidity", "cash and cash equivalents", "working capital deficit", "현금성자산", "유동성")),
     ("dilution", "HIGH", ("at-the-market", "shelf registration", "warrant", "convertible", "reverse stock split", "유상증자", "전환사채", "신주인수권", "주식병합")),
     ("contract", "HIGH", ("agreement", "contract value", "milestone payment", "termination right", "공급계약", "계약금액", "마일스톤", "해지권")),
@@ -140,6 +141,9 @@ _SECTOR_RULES: dict[str, tuple[tuple[str, str, tuple[str, ...]], ...]] = {
 }
 
 _IMPORTANCE_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "INFO": 1}
+FILING_EXTRACTION_REVISION = "filing_semantics.v2"
+FILING_DIGEST_PROMPT_REVISION = f"filing_digest.v2:{FILING_EXTRACTION_REVISION}"
+_RISK_ORDER = {"INFO": 1, "CAUTION": 2, "RISK": 3, "CRITICAL": 4}
 
 
 def filing_sector_key(sector: str | None, industry: str | None) -> str:
@@ -308,8 +312,134 @@ def _negated_or_resolved(category: str, text: str) -> bool:
             r"\bno\s+restatement\s+(?:is|was)\s+required\b",
             r"재작성.{0,15}(?:필요하지|불필요)",
         ),
+        "internal_control": (
+            r"\bno\s+material\s+weakness(?:es)?\b",
+            r"material\s+weakness(?:es)?.{0,40}\b(?:remediated|resolved)\b",
+            r"내부통제.{0,30}취약점.{0,15}(?:없|해소)",
+        ),
     }
     return any(re.search(pattern, lower, re.I) for pattern in patterns.get(category, ()))
+
+
+def _assess_evidence(
+    category: str, text: str, *, evidence_basis: str | None, locator: str | None = None,
+) -> tuple[str, str, str, str | None]:
+    """Category, confirmation, direction, adverse risk. Absence of proof stays UNKNOWN.
+
+    This deliberately does not infer direction from relevance or a filing's title. Table
+    labels and corporate-document restatements are retained as addressable references.
+    """
+    text = re.sub(r"\s+", " ", text).strip()
+    lower = text.lower()
+    # Legacy extraction merged control weaknesses with statement restatements. Re-assess
+    # that object's evidence without changing the original finding or its address.
+    if category == "financial_restatement" and "material weakness" in lower and not re.search(
+        r"restat|should no longer be relied|재작성|신뢰하지", lower,
+    ):
+        category = "internal_control"
+    if category.endswith("_resolved") or _negated_or_resolved(category, text):
+        resolved = category if category.endswith("_resolved") else f"{category}_resolved"
+        recovered = bool(re.search(r"alleviated|regained|restored|remediated|resolved|회복|해소", lower))
+        return resolved, "RESOLVED" if recovered else "NEGATED", "FAVORABLE" if recovered else "UNKNOWN", "INFO"
+    if evidence_basis == "METADATA":
+        return category, "REFERENCE", "UNKNOWN", None
+    cells = [re.sub(r"\s+", "", cell) for cell in text.split("|")]
+    audit_labels = {
+        "사업연도", "구분", "감사인", "감사의견", "의견변형사유",
+        "계속기업관련중요한불확실성", "강조사항", "핵심감사사항",
+    }
+    audit_header = len(cells) >= 3 and all(cell in audit_labels for cell in cells)
+    contents = bool(re.search(r"\.{3,}\s*\d+\s*$", text))
+    # A contents heading is not enough to dismiss narrative beneath that heading.
+    if audit_header or contents:
+        return category, "REFERENCE", "UNKNOWN", None
+    hypothetical = bool(re.search(
+        r"\b(?:if|could|may|might|would)\b.{0,100}(?:going concern|substantial doubt|"
+        r"restatement|material weakness)|(?:발생할\s*경우|발생할\s*수|가능성)", lower,
+    ))
+    if category == "financial_restatement":
+        financial = bool(re.search(
+            r"financial statements?|financial results?|accounting|internal control|"
+            r"재무제표|회계|재무보고", lower,
+        ))
+        corporate = bool(re.search(
+            r"(?:amendment and )?restatement of (?:our |the |its |an? )?"
+            r"(?:charter|articles|bylaws|by-laws|certificate|agreement)|"
+            r"(?:amended and restated).{0,30}(?:charter|articles|bylaws|by-laws|certificate|agreement)|정관.{0,20}재작성",
+            lower,
+        ))
+        if corporate and not financial:
+            return "corporate_document_restatement", "CONFIRMED", "UNKNOWN", None
+        if financial and not hypothetical and re.search(r"should no longer be relied|\b(?:has|have|identified|exists?)\b"
+                         r".{0,80}material weakness|material weakness.{0,80}"
+                         r"\b(?:identified|exists?)\b|"
+                         r"\b(?:will|must|has|have|requires?|required|announced)\b"
+                         r".{0,100}restat|재무제표.{0,50}(?:재작성하기로|재작성하였|신뢰하지)", lower):
+            return category, "CONFIRMED", "ADVERSE", "CRITICAL"
+    elif category == "internal_control" and not hypothetical:
+        if re.search(r"\b(?:has|have|identified|exists?)\b.{0,80}material weakness|"
+                     r"material weakness.{0,80}\b(?:identified|exists?)\b|"
+                     r"내부통제.{0,30}취약점.{0,15}(?:발견|존재|있음)", lower):
+            return category, "CONFIRMED", "ADVERSE", "CRITICAL"
+    elif category == "going_concern" and not hypothetical:
+        if re.search(r"\b(?:identified|raises?|raised|concluded|there is|there was|exists?)\b"
+                     r".{0,80}(?:substantial doubt|material uncertaint)|"
+                     r"(?:substantial doubt|material uncertaint).{0,100}"
+                     r"\b(?:exists?|was identified|has been raised)\b|"
+                     r"(?:계속기업|존속능력).{0,80}(?:불확실성|의문).{0,30}"
+                     r"(?:존재|제기|있습니다|있음|있다)", lower):
+            return category, "CONFIRMED", "ADVERSE", "CRITICAL"
+    elif category in {"listing", "trading_status"}:
+        if not hypothetical and re.search(
+            r"received.{0,80}(?:notice|notification)|\bwas delisted\b|"
+            r"(?:nasdaq|exchange).{0,30}notified.{0,80}(?:no longer|non.compliance)|"
+            r"trading (?:was |is |has been )?halted|거래정지.{0,20}(?:결정|발생)|상장폐지.{0,20}결정",
+            lower,
+        ):
+            return category, "CONFIRMED", "ADVERSE", "CRITICAL"
+    elif category == "dilution":
+        if re.search(r"\b(?:issued|issuance|offering|will issue|may issue|registered)\b|"
+                     r"(?:유상증자|전환사채|신주인수권).{0,30}(?:발행|결정)", lower):
+            return category, "CONFIRMED", "ADVERSE", "RISK"
+    elif category in {"liquidity", "debt"}:
+        if not hypothetical and re.search(r"working capital deficit|defaulted|"
+                                         r"breached.{0,30}covenant|유동성.{0,20}부족|채무불이행", lower):
+            return category, "CONFIRMED", "ADVERSE", "RISK"
+    elif category in {"regulatory", "clinical"}:
+        if not hypothetical and re.search(r"(?:placed|imposed).{0,40}clinical hold|"
+                                         r"(?:failed|did not meet).{0,40}endpoint|임상.{0,20}중단", lower):
+            return category, "CONFIRMED", "ADVERSE", "RISK"
+    # Contracts, inventories, cash balances and approvals may be material, without
+    # establishing an adverse event. Do not manufacture a healthy risk assessment either.
+    return category, "UNKNOWN", "UNKNOWN", None
+
+
+def filing_finding_assessment(finding: FilingFinding) -> dict[str, Any]:
+    """Read explicit semantics, or re-assess legacy evidence without rewriting its row."""
+    if finding.confirmation_status is not None:
+        category, status, direction, risk = (
+            finding.category, finding.confirmation_status,
+            finding.impact_direction or "UNKNOWN", finding.risk_level,
+        )
+    else:
+        category, status, direction, risk = _assess_evidence(
+            finding.category, finding.text, evidence_basis=finding.evidence_basis,
+            locator=finding.source_locator,
+        )
+    return {
+        "category": category, "confirmation_status": status,
+        "impact_direction": direction, "risk_level": risk,
+        "assessment_revision": finding.extraction_revision or FILING_EXTRACTION_REVISION,
+    }
+
+
+def filing_finding_risk_rank(finding: FilingFinding) -> int:
+    assessment = filing_finding_assessment(finding)
+    if assessment["confirmation_status"] != "CONFIRMED" or assessment["impact_direction"] not in {
+        "ADVERSE", "MIXED",
+    }:
+        return 0
+    return _RISK_ORDER.get(assessment["risk_level"], 0)
 
 
 def _contract_direction(sentence: str) -> str | None:
@@ -399,7 +529,8 @@ def build_filing_findings(
             ("equity line", "at-the-market", "shelf registration", "reverse split", "minimum bid"),
         ))
     importance_rank = _IMPORTANCE_ORDER
-    ranked: list[tuple[int, int, str, str, str]] = []
+    source_fingerprint = hashlib.sha256(text.encode()).hexdigest()
+    ranked: list[tuple[int, int, str, str, str, str, str, str | None]] = []
     for index, unit in enumerate(_evidence_units(text)):
         sentence = unit.text
         lower = sentence.lower()
@@ -412,30 +543,35 @@ def build_filing_findings(
             if previous is None or importance_rank[rule[1]] > importance_rank[previous[1]]:
                 by_category[rule[0]] = rule
         for category, importance, markers in by_category.values():
+            category, confirmation, impact, risk = _assess_evidence(
+                category, sentence, evidence_basis=evidence_basis, locator=unit.locator,
+            )
             bounded = _evidence_excerpt(sentence, markers)
             direction = _contract_direction(sentence)
             if direction:
                 bounded = f"{direction}. 근거: {bounded}"
                 if len(bounded) > 520:
                     bounded = bounded[:519].rstrip() + "…"
-            if _negated_or_resolved(category, bounded):
-                category = f"{category}_resolved"
+            if confirmation in {"RESOLVED", "NEGATED", "REFERENCE"}:
                 importance = "INFO"
+            elif category == "corporate_document_restatement":
+                importance = "HIGH"
             ranked.append((
                 importance_rank[importance], -index, category, importance,
-                f"{unit.locator}\u241e{bounded}",
+                f"{unit.locator}\u241e{bounded}", confirmation, impact, risk,
             ))
     ranked.sort(reverse=True)
     candidates: list[FilingFinding] = []
     seen: set[tuple[str, str]] = set()
-    for _score, _position, category, importance, located_sentence in ranked:
+    for _score, _position, category, importance, located_sentence, confirmation, impact, risk in ranked:
         locator, sentence = located_sentence.split("\u241e", 1)
         fingerprint = (category, re.sub(r"\W+", "", sentence.lower())[:160])
         if fingerprint in seen:
             continue
         seen.add(fingerprint)
         digest = hashlib.sha256(
-            f"{receipt_no}|{filing_item or ''}|{evidence_basis}|{category}|{sentence}".encode()
+            f"{FILING_EXTRACTION_REVISION}|{source_fingerprint}|{receipt_no}|"
+            f"{filing_item or ''}|{evidence_basis}|{category}|{sentence}".encode()
         ).hexdigest()[:10]
         candidates.append(FilingFinding(
             finding_id=f"F-{receipt_no[-6:]}-{digest}",
@@ -445,6 +581,11 @@ def build_filing_findings(
             filing_item=filing_item,
             evidence_basis=evidence_basis,
             source_locator=locator,
+            risk_level=risk,
+            confirmation_status=confirmation,
+            impact_direction=impact,
+            extraction_revision=FILING_EXTRACTION_REVISION,
+            source_fingerprint=source_fingerprint,
         ))
     # Preserve at least one finding per category before filling the remaining slots by rank.
     findings: list[FilingFinding] = []
@@ -484,6 +625,13 @@ def _digest_projection(raw: Any) -> dict[str, Any] | None:
     if not summary and not keywords:
         return None
     return {"summary": summary, "keywords": keywords}
+
+
+FILING_CAPSULE_CITATION_RULE = (
+    "공시 근거는 [finding_id]를 명시. METADATA는 Item 존재만, BODY/STRUCTURED는 "
+    "해당 text 내용만 증명"
+)
+FILING_CAPSULE_SELECTION_RULE = "risk_then_recency; per_filing_category_diversity_then_severity"
 
 
 def build_filing_capsule(
@@ -565,6 +713,8 @@ def build_filing_capsule(
                 "filing_item": finding.get("filing_item"),
                 "evidence_basis": finding.get("evidence_basis"),
                 "source_locator": finding.get("source_locator"),
+                **filing_finding_assessment(FilingFinding.from_dict(dict(finding))),
+                "source_fingerprint": finding.get("source_fingerprint"),
             }
             for finding in (row.get("findings") or ())
             if isinstance(finding, Mapping) and finding.get("finding_id")
@@ -620,7 +770,17 @@ def build_filing_capsule(
         }
         # DK-3 원문 다이제스트(서술 전용). 판정은 계속 finding·deterministic gate 가 소유하고,
         # 여기서는 사람이 원문을 훑는 요약·키워드만 bounded 로 싣는다.
-        projected_digest = _digest_projection(row.get("llm_digest"))
+        raw_digest = row.get("llm_digest")
+        current_ids = {str(finding.get("finding_id")) for finding in all_findings}
+        digest_current = (
+            isinstance(raw_digest, Mapping)
+            and raw_digest.get("prompt_revision") == FILING_DIGEST_PROMPT_REVISION
+            and set(raw_digest.get("cited_finding_ids") or ()) <= current_ids
+        )
+        item["llm_digest_status"] = (
+            "CURRENT" if digest_current else "STALE_FACTS_OR_POLICY" if raw_digest else "NOT_GENERATED"
+        )
+        projected_digest = _digest_projection(raw_digest) if digest_current else None
         if projected_digest is not None:
             item["llm_digest"] = projected_digest
             digested_filings += 1
@@ -640,15 +800,12 @@ def build_filing_capsule(
             "included_importance_counts": importance_counts,
             "included_evidence_basis_counts": evidence_basis_counts,
             "digested_filings": digested_filings,
-            "selection": "risk_then_recency; per_filing_category_diversity_then_severity",
+            "selection": FILING_CAPSULE_SELECTION_RULE,
         },
         "analysis_lenses": lenses,
         "filings": items,
         "deterministic_gate": gate,
-        "citation_rule": (
-            "공시 근거는 [finding_id]를 명시. METADATA는 Item 존재만, BODY/STRUCTURED는 "
-            "해당 text 내용만 증명"
-        ),
+        "citation_rule": FILING_CAPSULE_CITATION_RULE,
     }
 
 
@@ -719,10 +876,15 @@ def deterministic_filing_gate(
 
 
 __all__ = [
+    "FILING_CAPSULE_CITATION_RULE",
+    "FILING_CAPSULE_SELECTION_RULE",
+    "FILING_EXTRACTION_REVISION",
     "build_filing_capsule",
     "build_filing_findings",
     "deterministic_filing_gate",
     "filing_analysis_lenses",
+    "filing_finding_assessment",
+    "filing_finding_risk_rank",
     "filing_sector_key",
     "findings_summary",
 ]

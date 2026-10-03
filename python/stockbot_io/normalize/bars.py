@@ -2,15 +2,14 @@
 
 이 모듈은 bars **계약**만 안다. provider 별 필드 이름은 호출자가 넘긴다.
 
-세 가지 규칙이 이 파일의 전부다.
+정규화 규칙은 다음과 같다.
 
 1. **가격은 정수 틱 + `price_scale`** 이다. 원문이 문자열이므로 `Decimal` 로 필요한 소수 자릿수를
    정확히 세고 정수로 옮긴다 — `float` 를 거치면 반올림이 어디서 생겼는지 증명할 수 없다.
-2. **`ts_ns` 는 거래일 정규장 개장 시각**이다(KR 09:00 KST · US 09:30 ET). 봉 라벨은 구간 시작
+2. **`ts_ns` 는 실제 거래소 달력의 정규장 개장 시각**이다. 봉 라벨은 구간 시작
    (`stock_data::resample::BarLabel::Start`)이고, 날짜만 아는 값을 00:00 으로 찍는 것은 금지다
-   (`plan/impl/IMP-50-DATA.md` §13). 규칙·상수는 `rust/stock-data/src/calendar/session.rs`
-   (`KR_CONTINUOUS_OPEN` = 09:00 · `US_REGULAR_OPEN` = 09:30)와 `rust/stock-migrate/src/bars.rs`
-   `session_open_ns` 와 같다.
+   (`plan/impl/IMP-50-DATA.md` §13). `sessions.py`가 KR/XKRX·US/XNYS 달력으로 휴장일,
+   특별 개장, DST와 조기 마감을 판정한다. 달력이 지원하지 않는 날짜는 거부한다.
 3. **`pit_available_at_ns` 는 응답 수신 완료 시각**이다. 일봉은 장 마감 후 발행되므로 거래일
    00:00 도, 개장 시각도 "알려진 순간"이 아니다.
 4. **lake 세대는 델타가 아니라 스냅샷**이다. `D1` 파티션은 한 달(`stock_domain::lake::bars_period`)
@@ -33,10 +32,10 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from zoneinfo import ZoneInfo
+
+from .sessions import SessionError, session_bounds_ns
 
 #: `bars_schema` 14 열, 선언 순서.
 BARS_COLUMNS: tuple[str, ...] = (
@@ -63,23 +62,6 @@ BARS_KEY_COLUMNS: tuple[str, ...] = ("instrument_id", "ts_ns", "revision")
 #: 계약 품질 어휘 중 이 정규화기가 쓰는 둘(`stock_domain::quality::Quality`).
 QUALITY_HEALTHY = "HEALTHY"
 QUALITY_DEGRADED = "DEGRADED"
-
-#: 시장별 정규장 개장 (시, 분) + IANA 존. `calendar/session.rs` 상수의 사본이 아니라 같은 사실을
-#: Python 에서 말한 것이고, 값이 갈라지면 `test_krx_daily_normalize.py` 의 손계산 epoch 가 깨진다.
-_SESSION_OPEN: dict[str, tuple[int, int, str]] = {
-    "KR": (9, 0, "Asia/Seoul"),
-    "US": (9, 30, "America/New_York"),
-}
-
-#: 시장별 정규장 완료 (시, 분) + IANA 존 — 일봉이 확정되는 시각. `calendar/session.rs`
-#: `KR_SESSION_COMPLETE`(15:30, 종가 단일가 포함) · `US_REGULAR_CLOSE`(16:00). 조기폐장일(13:00 ET)은
-#: 이 값보다 이르므로 이 시각을 쓰는 검사는 더 엄격한 쪽이다.
-_SESSION_CLOSE: dict[str, tuple[int, int, str]] = {
-    "KR": (15, 30, "Asia/Seoul"),
-    "US": (16, 0, "America/New_York"),
-}
-
-_NS_PER_SECOND = 1_000_000_000
 
 #: 봉 상태 어휘 — `rust/stock-provider/src/aggregate.rs` `BarStatus` 코드와 같다. 행이 있는 봉이
 #: `TRADED` 이고, 나머지 둘은 행이 될 수 없어 계보 표지로만 존재한다.
@@ -324,36 +306,19 @@ def bar_coverage_of(source_revisions: Sequence[str]) -> BarCoverage:
 
 
 def session_open_ns(market: str, date_iso: str) -> int:
-    """거래일 정규장 개장 시각(UTC ns).
-
-    개장 시각이 그 날짜에 존재하지 않거나 모호하면(DST 경계) 값을 고르지 않고 오류다 — 한쪽을
-    고르는 순간 그것은 데이터가 아니라 가정이다.
-    """
+    """달력의 실제 거래일 정규장 개장(UTC ns), 특수 개장일 포함."""
     try:
-        hour, minute, tz_name = _SESSION_OPEN[market]
-    except KeyError:
-        raise NormalizeError(f"개장 시각을 모르는 market: {market}") from None
-    day = datetime.strptime(date_iso, "%Y-%m-%d").date()
-    zone = ZoneInfo(tz_name)
-    local = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
-    # fold=1 과 UTC 오프셋이 다르면 그 지역 시각이 두 번 존재한다(DST 종료).
-    if local.utcoffset() != local.replace(fold=1).utcoffset():
-        raise NormalizeError(f"{date_iso} {hour:02d}:{minute:02d} {tz_name} 은 모호한 시각이다")
-    return int(local.timestamp()) * _NS_PER_SECOND
+        return session_bounds_ns(market, date_iso)[0]
+    except SessionError as exc:
+        raise NormalizeError(str(exc)) from exc
 
 
 def session_close_ns(market: str, date_iso: str) -> int:
-    """거래일 정규장 완료 시각(UTC ns) — 그날 일봉이 확정되는 가장 이른 순간(조기폐장 제외).
-
-    이보다 앞선 수신은 확정 봉일 수 없다. KIS 는 장중에 그날의 **부분** 일봉을 준다.
-    """
+    """달력의 실제 거래일 정규장 완료(UTC ns), 조기폐장 포함."""
     try:
-        hour, minute, tz_name = _SESSION_CLOSE[market]
-    except KeyError:
-        raise NormalizeError(f"마감 시각을 모르는 market: {market}") from None
-    day = datetime.strptime(date_iso, "%Y-%m-%d").date()
-    local = datetime(day.year, day.month, day.day, hour, minute, tzinfo=ZoneInfo(tz_name))
-    return int(local.timestamp()) * _NS_PER_SECOND
+        return session_bounds_ns(market, date_iso)[1]
+    except SessionError as exc:
+        raise NormalizeError(str(exc)) from exc
 
 
 def decimal_of(text: str, what: str) -> Decimal:

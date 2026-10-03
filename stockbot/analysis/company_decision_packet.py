@@ -10,13 +10,29 @@ import hashlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from stockbot.analysis.analysis_artifact_history import (
+    publish_analysis_artifact,
+    read_artifact_cache,
+)
+from stockbot.analysis.company_macro_context import (
+    build_company_macro_context,
+    macro_input_receipt,
+    project_company_macro_context,
+    valid_macro_publication_requirement,
+)
 from stockbot.analysis.company_research_advisor import build_company_research_facts
+from stockbot.analysis.financial_comparison import (
+    build_financial_comparison,
+    flow_receipt_projection,
+)
 from stockbot.analysis.horizon_scoring import summarize_horizon_decision_scores
 from stockbot.shared.contracts.company_analysis import CompanyAnalysis
 from stockbot.shared.paths import company_decision_packet_path
-from stockbot.shared.utils.atomic_json import write_json
+
+if TYPE_CHECKING:
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisPublicationPin
 
 SCHEMA_VERSION = "company_decision_packet.v1"
 AUTHORITY = "RESEARCH_AND_ADVISORY_ONLY_NOT_EXECUTION"
@@ -24,7 +40,7 @@ AUTHORITY = "RESEARCH_AND_ADVISORY_ONLY_NOT_EXECUTION"
 
 def _canonical(value: object) -> bytes:
     return json.dumps(
-        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
     ).encode("utf-8")
 
 
@@ -139,18 +155,28 @@ def _position_company_view(facts: Mapping[str, Any]) -> dict[str, Any]:
     quality = quality if isinstance(quality, Mapping) else {}
     raw_periods = facts.get("financial_periods")
     periods = raw_periods if isinstance(raw_periods, list) else []
+    flow_receipts = facts.get("financial_comparison")
+    flow_receipts = flow_receipts.get("input_receipts", []) if isinstance(flow_receipts, Mapping) else []
+    periods = [{**row, **flow_receipts[row["comparison_input_index"]]["values"],
+                **{key: flow_receipts[row["comparison_input_index"]][key] for key in
+                   ("flow_receipt_source", "flow_periods", "flow_derivations") if key in flow_receipts[row["comparison_input_index"]]}}
+               if isinstance(row, Mapping) and "comparison_input_index" in row else row for row in periods]
+    selected_periods = [next((row for row in periods if isinstance(row, Mapping) and row.get("period_type") == kind), None)
+                        for kind in ("ANNUAL", "QUARTERLY")]
     compact_periods = [
         {
             key: row.get(key)
             for key in (
-                "period", "period_type", "currency", "unit", "coverage", "revenue",
+                "period", "period_type", "fiscal_year", "fiscal_quarter", "statement_scope",
+                "currency", "unit", "coverage", "income_basis", "cash_flow_basis", "revenue",
                 "operating_profit", "net_income", "operating_cash_flow", "free_cash_flow",
                 "eps", "roa_pct", "debt_ratio_pct",
                 "revenue_yoy_pct", "operating_profit_yoy_pct", "net_income_yoy_pct",
+                "flow_receipt_source", "flow_periods", "flow_derivations",
             )
             if row.get(key) is not None
         }
-        for row in periods[:2] if isinstance(row, Mapping)
+        for row in selected_periods if isinstance(row, Mapping)
     ]
     snapshot = facts.get("market_snapshot")
     snapshot = snapshot if isinstance(snapshot, Mapping) else {}
@@ -195,7 +221,17 @@ def _position_company_view(facts: Mapping[str, Any]) -> dict[str, Any]:
         "filings": compact_filings,
         "deterministic_gate": filing.get("deterministic_gate"),
     }
+    comparison = facts.get("financial_comparison")
+    comparison = comparison if isinstance(comparison, Mapping) else {}
+    compact_comparison = {key: comparison.get(key) for key in
+        ("schema", "rule_version", "authority", "analysis_id", "pit_cutoff", "status", "status_basis", "limits")}
+    compact_comparison["groups"] = [{
+        key: group.get(key) for key in ("statement_scope", "currency", "output_unit", "anchor", "ratios", "ttm_input_basis")
+    } | {"ttm": {metric: {key: row.get(key) for key in ("value", "status", "reason", "method")}
+                 for metric, row in group.get("ttm", {}).items() if isinstance(row, Mapping)}}
+        for group in comparison.get("groups", []) if isinstance(group, Mapping)]
     return {
+        "financial_comparison": compact_comparison,
         "analysis_lineage": facts.get("analysis_lineage"),
         "identity": {
             key: value
@@ -207,7 +243,7 @@ def _position_company_view(facts: Mapping[str, Any]) -> dict[str, Any]:
             key: snapshot.get(key)
             for key in (
                 "price", "price_as_of", "price_currency", "price_session", "expected_session",
-                "price_status", "price_source", "regular_close", "bar_revision",
+                "price_status", "price_source", "regular_close", "bar_revision", "daily_basis", "candidate_source",
             )
             if snapshot.get(key) is not None
         },
@@ -220,6 +256,8 @@ def _position_company_view(facts: Mapping[str, Any]) -> dict[str, Any]:
                 "as_of", "window_start", "window_end", "firm_count", "target_price_sample",
                 "target_price_avg", "target_price_low", "target_price_high", "latest_date",
                 "recommendations", "targets_stale", "target_latest_date",
+                "adopted_target_firm_count", "history_target_firm_count",
+                "target_oldest_date", "recency_window_days", "target_summary_revision",
             )
         } if consensus else None),
         "ownership_and_capital": facts.get("ownership_and_capital"),
@@ -245,6 +283,88 @@ def build_company_decision_packet(
     lineage = facts.get("analysis_lineage")
     if not isinstance(lineage, Mapping) or lineage.get("analysis_id") != analysis.analysis_id:
         raise ValueError("company decision packet facts must match the exact analysis_id")
+    comparison = facts.get("financial_comparison")
+    if comparison is not None and _canonical(comparison) != _canonical(build_financial_comparison(analysis)):
+        raise ValueError("financial comparison must match the complete immutable analysis inputs")
+    for row in facts.get("financial_periods", []):
+        if isinstance(row, Mapping) and any(key in row for key in ("flow_receipt_source", "flow_periods", "flow_derivations")):
+            matching = [(i, period) for i, period in enumerate(analysis.financial_periods)
+                        if all(row.get(key) == getattr(period, key) for key in
+                               ("period", "fiscal_year", "fiscal_quarter", "statement_scope", "currency", "unit"))]
+            if len(matching) != 1:
+                raise ValueError("financial duration reference requires its exact original period")
+            i, period = matching[0]
+            expected = flow_receipt_projection(period, i)
+            if any(row.get(key) != expected.get(key) for key in ("flow_receipt_source", "flow_periods", "flow_derivations")):
+                raise ValueError("financial duration metadata differs from immutable source receipt")
+        if not isinstance(row, Mapping) or "comparison_input_index" not in row:
+            continue
+        index = row["comparison_input_index"]
+        if (comparison is None or isinstance(index, bool) or not isinstance(index, int)
+                or not 0 <= index < len(analysis.financial_periods)):
+            raise ValueError("financial flow reference requires its complete immutable input")
+        if any(key in row for key in ("revenue", "operating_profit", "net_income", "operating_cash_flow", "free_cash_flow", "interest_paid", "cash_flow_derivation")):
+            raise ValueError("financial flow reference cannot also supply replacement flow values")
+        source = analysis.financial_periods[index].to_dict()
+        if any(row.get(key) != source.get(key) for key in (
+            "period", "period_type", "fiscal_year", "fiscal_quarter", "statement_scope", "currency", "unit", "income_basis", "cash_flow_basis",
+        )):
+            raise ValueError("financial flow reference differs from immutable fiscal input")
+    macro = facts.get("company_macro_context")
+    original_macro = None
+    if isinstance(macro, Mapping):
+        inputs = context.get("macro_inputs") if isinstance(context, Mapping) else None
+        if not isinstance(inputs, Mapping):
+            raise ValueError("company macro review must match the immutable company and PIT macro inputs")
+        original_macro = build_company_macro_context(analysis, inputs, candidate_inputs=context.get("candidate_inputs"))
+        if macro.get("status") == "OMITTED_PROMPT_BUDGET":
+            if (macro.get("source_block_sha256") != hashlib.sha256(_canonical(original_macro)).hexdigest()
+                    or any(macro.get(key) != original_macro.get(key) for key in (
+                        "analysis_id", "evidence_set_id", "pit_cutoff", "rule_version", "input_sha256", "coverage",
+                    ))):
+                raise ValueError("omitted macro receipt must match the immutable company and PIT macro inputs")
+        elif _canonical(macro) not in (_canonical(original_macro), _canonical(project_company_macro_context(original_macro))):
+            raise ValueError("company macro review must match the immutable company and PIT macro inputs")
+    official = facts.get("official_us_research")
+    if isinstance(official, Mapping):
+        snapshot = analysis.us_research
+        if snapshot is None or official.get("source_revision") != snapshot.source_revision or official.get("observed_at") != snapshot.observed_at:
+            raise ValueError("official research snapshot must match the immutable analysis inputs")
+        if ((official.get("status") == "OMITTED_PROMPT_BUDGET" or official.get("source_snapshot_sha256") is not None)
+                and official.get("source_snapshot_sha256") != hashlib.sha256(_canonical(snapshot.to_dict())).hexdigest()):
+            raise ValueError("official research source hash must match the immutable analysis inputs")
+        source_components = {component.key: component for component in snapshot.components}
+        for component in official.get("components", []):
+            if not isinstance(component, Mapping):
+                raise ValueError("official research component requires source metadata")
+            source = source_components.get(component.get("key"))
+            if source is None or any(component.get(field) != getattr(source, field) for field in (
+                "label", "source", "cadence", "health", "as_of", "revision", "blank_reason", "coverage",
+            )):
+                raise ValueError("official research component must match the immutable analysis inputs")
+            source_rows = {row.record_id: row for row in source.records} if source else {}
+            for record in component.get("records", []):
+                if not isinstance(record, Mapping):
+                    raise ValueError("official research record requires source metadata")
+                original = source_rows.get(record.get("record_id"))
+                if original is None:
+                    raise ValueError("official research record must match the immutable analysis inputs")
+                proof = original.xbrl_evidence if original else None
+                if record.get("xbrl_evidence") is not None or proof is not None:
+                    if (original is None or proof is None or component.get("revision") != source.revision
+                            or record.get("source_url") != original.source_url or record.get("period") != original.period
+                            or record.get("title") != original.title or record.get("kind") != original.kind
+                            or _canonical(record.get("xbrl_evidence")) != _canonical(proof.to_dict())):
+                        raise ValueError("XBRL source evidence must match the immutable analysis inputs")
+                    source_metrics = {metric.key: metric.to_dict() for metric in original.metrics}
+                    metrics = record.get("metrics")
+                    if (not isinstance(metrics, list) or len(metrics) != len(source_metrics)
+                            or {metric.get("key") for metric in metrics if isinstance(metric, Mapping)} != set(source_metrics)
+                            or any(not isinstance(metric, Mapping) or any(
+                                metric.get(field) != source_metrics[metric["key"]].get(field)
+                                for field in ("value", "unit")
+                            ) for metric in metrics)):
+                        raise ValueError("XBRL projected values must match the immutable analysis inputs")
     identity = facts.get("identity")
     if not isinstance(identity, Mapping):
         raise ValueError("company decision packet requires identity facts")
@@ -259,6 +379,12 @@ def build_company_decision_packet(
     )
     selected_financials = _count(facts.get("financial_periods"))
     source_findings = sum(len(row.findings) for row in analysis.disclosures)
+    macro_inputs = context.get("macro_inputs") if isinstance(context, Mapping) else None
+    macro_source = context.get("macro_publication_source_requirement") if isinstance(context, Mapping) else None
+    if macro_source is not None and (not isinstance(macro_inputs, Mapping)
+            or not valid_macro_publication_requirement(macro_source, macro_input_receipt(macro_inputs))):
+        raise ValueError("packet macro source requirement differs from captured inputs")
+    macro_events = macro_inputs.get("events") if isinstance(macro_inputs, Mapping) else None
     section_receipts = [
         _section_receipt(
             "business_facts", facts.get("business_facts"),
@@ -270,6 +396,14 @@ def build_company_decision_packet(
             source_count=len(analysis.financial_periods), included_count=selected_financials,
             selection=str(financial_coverage.get("selection") or "latest_annual_and_quarterly"),
         ),
+        _section_receipt("financial_comparison", facts.get("financial_comparison"),
+                         source_count=len(analysis.financial_periods),
+                         included_count=len(analysis.financial_periods) if comparison is not None else 0,
+                         selection="complete_immutable_financial_bundle_before_prompt_projection"),
+        _section_receipt("company_macro_context", macro,
+                         source_count=_count(macro_events),
+                         included_count=_count(macro.get("factors")) if isinstance(macro, Mapping) else 0,
+                         selection="PIT_latest_release_per_kind_conditional_only_whole_block_budget_omission"),
         _section_receipt(
             "filing_intelligence", filing,
             source_count=source_findings,
@@ -302,6 +436,9 @@ def build_company_decision_packet(
             )
         },
         "company_facts": facts,
+        **({"macro_review": original_macro} if original_macro is not None else {}),
+        **({"macro_input_receipt": macro_input_receipt(macro_inputs)} if isinstance(macro_inputs, Mapping) else {}),
+        **({"macro_publication_source_requirement": json.loads(_canonical(macro_source))} if macro_source is not None else {}),
         "position_llm_view": {
             "schema_version": "company_decision_packet.position_view.v1",
             "facts": _position_company_view(facts),
@@ -312,9 +449,11 @@ def build_company_decision_packet(
             "omitted_sections": [
                 "investment_sleeves_use_company_research_only",
                 "business_and_news_narrative_use_company_research_only",
+                "company_macro_context_uses_research_only",
                 "full_consensus_opinion_rows_use_consensus_summary",
                 "full_flow_rows_use_latest_and_5d_20d_windows",
                 "full_financial_fields_use_decision_metrics_only",
+                "quarterly_derivation_inputs_use_company_facts_financial_comparison",
                 "cross_section_context_use_company_research_only",
                 "horizon_axis_details_use_score_gate_cap_summary",
             ],
@@ -345,8 +484,19 @@ def build_company_decision_packet(
     return {**core, "packet_id": packet_id}
 
 
+def validate_company_decision_packet(
+    packet: Mapping[str, Any], analysis: CompanyAnalysis, *, context: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Rebuild the producer's exact packet before a consumer uses its facts or macro review."""
+    expected = build_company_decision_packet(analysis, context=context)
+    if _canonical(packet) != _canonical(expected):
+        raise ValueError("company decision packet differs from its exact analysis/context producer inputs")
+    return expected
+
+
 def persist_company_decision_packet(
     packet: Mapping[str, Any], *, state_dir: str | Path | None = None,
+    publication_source: CompanyAnalysisPublicationPin | None = None,
 ) -> Path:
     subject = packet.get("subject")
     if not isinstance(subject, Mapping):
@@ -354,8 +504,11 @@ def persist_company_decision_packet(
     path = company_decision_packet_path(
         state_dir, str(subject.get("market") or ""), str(subject.get("symbol") or ""),
     )
-    write_json(path, dict(packet))
-    return path
+    _, prior_sha256 = read_artifact_cache(path)
+    return publish_analysis_artifact(path, packet, state_dir=state_dir,
+        market=str(subject.get("market") or ""), symbol=str(subject.get("symbol") or ""),
+        kind="COMPANY_DECISION_PACKET", expected_prior_sha256=prior_sha256,
+        publication_source=publication_source)
 
 
 __all__ = [
@@ -363,4 +516,5 @@ __all__ = [
     "SCHEMA_VERSION",
     "build_company_decision_packet",
     "persist_company_decision_packet",
+    "validate_company_decision_packet",
 ]

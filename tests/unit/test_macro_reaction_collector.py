@@ -60,6 +60,13 @@ def test_no_pre_release_bar_returns_none() -> None:
     assert compute_reaction_points(_bars((_RELEASE_EPOCH, 103.0)), _RELEASE_EPOCH) is None
 
 
+def test_nonfinite_computed_return_stays_missing() -> None:
+    out = compute_reaction_points(_bars((_RELEASE_EPOCH - 300, 1e-300),
+        (_RELEASE_EPOCH, 1e300)), _RELEASE_EPOCH)
+    assert out is not None
+    assert out["points"]["5"] is None and out["point_closes"]["5"] == 1e300
+
+
 def _yahoo_payload(bars: list[tuple[int, float]]) -> dict:
     return {"chart": {"result": [{
         "timestamp": [ts for ts, _ in bars],
@@ -101,6 +108,18 @@ def _happy_fetch():
     })
 
 
+def test_invalid_computed_returns_preserve_prices_and_do_not_claim_window_bars_are_missing():
+    bars = _bars((_RELEASE_EPOCH - 300, 1e-300), (_RELEASE_EPOCH, 1e300),
+        (_RELEASE_EPOCH + 1500, 1e300))
+    fetch = _fetch_for({"query1.finance.yahoo.com": _yahoo_payload(bars),
+        "fapi.binance.com": _binance_payload(bars)})
+    rows, _receipts = collect_macro_reactions([_event()], _NOW, MacroReactionConfig(fetch_json=fetch))
+    row = rows[0]
+    assert row["reaction_quality"] == "T30M_MEASUREMENT_INVALID" and row["reactions"] == {}
+    assert row["reaction_baselines"]["NQ"]["point_closes"]["30"] == 1e300
+    assert "유효성" in row["reaction_gaps"]["NQ"] and "봉 없음" not in row["reaction_gaps"]["NQ"]
+
+
 def test_collect_observes_all_axes_and_inverts_the_us2y_proxy_sign() -> None:
     rows, receipts = collect_macro_reactions(
         [_event()], _NOW, MacroReactionConfig(fetch_json=_happy_fetch())
@@ -121,6 +140,12 @@ def test_collect_observes_all_axes_and_inverts_the_us2y_proxy_sign() -> None:
     assert row["reaction_baselines"]["NQ"]["point_bar_end_epochs"]["30"] == _RELEASE_EPOCH + 1800
     assert all(receipt["source_type"] == "DERIVED" for receipt in receipts)
     assert all(len(receipt["raw_sha256"]) == 64 for receipt in receipts)
+    rate = row["reaction_baselines"]["US2Y"]
+    assert rate["point_closes"]["30"] == 99.
+    assert rate["measurement"]["unit"] == "PERCENT"
+    assert rate["measurement"]["measurement_kind"] == "SIGNED_PRICE_RETURN_PROXY"
+    assert rate["measurement"]["sign_multiplier"] == -1
+    assert len(rate["raw_sha256"]) == 64
 
 
 def test_all_axes_empty_payload_is_a_transient_skip_not_a_terminal_capture() -> None:

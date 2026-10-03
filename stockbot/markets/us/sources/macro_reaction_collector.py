@@ -33,7 +33,9 @@ from urllib.parse import quote, urlencode, urlparse
 
 import httpx
 
-REACTION_POLICY_VERSION = "macro-reaction.v1"
+from stockbot.shared.contracts.macro_reaction import MACRO_REACTION_AXES
+
+REACTION_POLICY_VERSION = "macro-reaction.v2.measurement_receipt"
 REACTION_WINDOWS_MIN: tuple[int, ...] = (5, 30)
 _BAR_INTERVAL_SEC = 300
 _BASELINE_LOOKBACK_SEC = 45 * 60
@@ -54,11 +56,8 @@ _MAX_RESPONSE_BYTES = 2_000_000
 # (``stockbot.analysis.macro_interpretation._reaction_confirmation``): negative US2Y/DXY and
 # positive NQ/BTC read as risk-on after an easing surprise.
 REACTION_AXES: tuple[tuple[str, str, str, bool, str], ...] = (
-    ("US2Y", "YAHOO", "ZT=F", True,
-     "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)"),
-    ("DXY", "YAHOO", "DX-Y.NYB", False, "달러지수 %변화"),
-    ("NQ", "YAHOO", "NQ=F", False, "나스닥100 선물 %변화"),
-    ("BTC", "BINANCE", "BTCUSDT", False, "Binance USD-M 선물 %변화"),
+    tuple((spec.axis, spec.venue, spec.instrument, spec.sign_multiplier == -1, spec.basis)
+          for spec in MACRO_REACTION_AXES)
 )
 
 FetchJson = Callable[[str], object]
@@ -105,9 +104,11 @@ def _instant(value: object) -> datetime | None:
 
 
 def _finite(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if number == number and number not in (float("inf"), float("-inf")) else None
 
@@ -136,7 +137,7 @@ def parse_yahoo_chart_closes(payload: object) -> list[tuple[int, float]]:
     for ts, close in zip(timestamps, closes, strict=False):
         ts_number = _finite(ts)
         close_number = _finite(close)
-        if ts_number is None or close_number is None:
+        if ts_number is None or close_number is None or close_number <= 0:
             continue
         out.append((int(ts_number), close_number))
     out.sort(key=lambda pair: pair[0])
@@ -153,7 +154,7 @@ def parse_binance_klines(payload: object) -> list[tuple[int, float]]:
             continue
         open_ms = _finite(row[0])
         close_number = _finite(row[4])
-        if open_ms is None or close_number is None:
+        if open_ms is None or close_number is None or close_number <= 0:
             continue
         out.append((int(open_ms // 1000), close_number))
     out.sort(key=lambda pair: pair[0])
@@ -178,10 +179,11 @@ def compute_reaction_points(
             baseline is None or start > baseline[0]
         ):
             baseline = (start, close)
-    if baseline is None or baseline[1] == 0:
+    if baseline is None or _finite(baseline[1]) is None or baseline[1] <= 0:
         return None
     points: dict[str, float | None] = {}
     point_bar_ends: dict[str, int | None] = {}
+    point_closes: dict[str, float | None] = {}
     for minutes in windows_min:
         horizon = release_epoch + minutes * 60
         chosen: tuple[int, float] | None = None
@@ -194,14 +196,19 @@ def compute_reaction_points(
             ):
                 chosen = (start, close)
         points[str(minutes)] = (
-            round((chosen[1] / baseline[1] - 1.0) * 100.0, 4) if chosen else None
+            _finite(round((chosen[1] / baseline[1] - 1.0) * 100.0, 4))
+            if chosen and _finite(chosen[1]) is not None and chosen[1] > 0 else None
         )
         point_bar_ends[str(minutes)] = (chosen[0] + bar_interval_sec) if chosen else None
+        point_closes[str(minutes)] = (
+            chosen[1] if chosen and _finite(chosen[1]) is not None and chosen[1] > 0 else None
+        )
     return {
         "baseline_close": baseline[1],
         "baseline_bar_end_epoch": baseline[0] + bar_interval_sec,
         "points": points,
         "point_bar_end_epochs": point_bar_ends,
+        "point_closes": point_closes,
     }
 
 
@@ -324,12 +331,19 @@ def collect_macro_reactions(
                     "baseline_close": computed["baseline_close"],
                     "baseline_bar_end_epoch": computed["baseline_bar_end_epoch"],
                     "point_bar_end_epochs": computed["point_bar_end_epochs"],
+                    "point_closes": computed["point_closes"],
+                    "measurement": next(spec.to_dict() for spec in MACRO_REACTION_AXES if spec.axis == axis),
+                    "raw_sha256": raw_hash,
                 }
                 headline = points.get(str(max(REACTION_WINDOWS_MIN)))
                 if headline is not None:
                     reactions[axis] = headline
                 else:
-                    gaps[axis] = "확인 창(+30분)을 커버하는 봉 없음"
+                    gaps[axis] = (
+                        "확인 창(+30분) 가격 또는 변화율 유효성 미충족"
+                        if computed["point_bar_end_epochs"].get("30") is not None
+                        else "확인 창(+30분)을 커버하는 봉 없음"
+                    )
         except _TransientFetchError as exc:
             receipts.append({
                 "captured_at_utc": captured_at,
@@ -353,6 +367,9 @@ def collect_macro_reactions(
         quality = (
             "T30M_OBSERVED" if reactions and not gaps
             else "T30M_PARTIAL" if reactions
+            else "T30M_MEASUREMENT_INVALID" if any(
+                receipt["point_bar_end_epochs"].get("30") is not None for receipt in provenance.values()
+            )
             else "T30M_WINDOW_MISSING"   # +5분만 관측 — 확인 창 봉이 어느 축에도 없음
         )
         rows.append({

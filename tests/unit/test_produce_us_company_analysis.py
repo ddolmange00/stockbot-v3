@@ -32,6 +32,7 @@ from stockbot.markets.us.sources.finra_short import (
     FinraShortInterestRow,
 )
 from stockbot.markets.us.sources.sec_edgar_client import SecEdgarClient
+from stockbot.shared.calendar_sessions import is_trading_session
 from stockbot.shared.contracts.company_analysis import (
     AnalysisFact,
     DisclosureFact,
@@ -84,7 +85,7 @@ class _FakeUsQuoteClient:
         rows: list[dict[str, str]] = []
         day = end
         while len(rows) < self.DAILY_PAGE_ROWS and day >= self.LISTED_FROM:
-            if day.weekday() < 5:
+            if is_trading_session("US", day.date().isoformat()):
                 close = 210.0 - (datetime(2026, 7, 30) - day).days * 0.05
                 rows.append({
                     "xymd": day.strftime("%Y%m%d"),
@@ -239,11 +240,26 @@ def test_us_producer_pages_daily_history_into_one_us_chart_identity(tmp_path) ->
     assert dates == sorted(dates) and len(set(dates)) == len(dates), (
         "경계 중복행(커서 일자 재반환)이 시계열에 남으면 안 된다"
     )
-    assert analysis.market_snapshot.bar_revision == series.bar_set_id
+    assert analysis.market_snapshot.daily_basis.source_bar_revision == series.bar_set_id
+    completed = ChartSeriesStore(tmp_path).load_by_id(analysis.market_snapshot.bar_revision)
+    assert completed.bars == series.bars
+    assert analysis.technicals.daily_basis == analysis.market_snapshot.daily_basis
     assert analysis.market_snapshot.price == pytest.approx(213.55)
     assert analysis.market_snapshot.price_status == "REFERENCE"
     assert analysis.market_snapshot.price_session == "CLOSED_REFERENCE"
     assert analysis.market_snapshot.expected_session == "AFTER"
+
+
+def test_us_in_session_analysis_separates_current_quote_from_the_last_completed_daily_set(tmp_path, monkeypatch):
+    monkeypatch.setitem(globals(), "_NOW", datetime(2026, 7, 30, 15, 0, tzinfo=UTC))
+    analysis = _produce(tmp_path, _FakeUsQuoteClient())
+    basis = analysis.market_snapshot.daily_basis
+    assert basis.completed_through == "2026-07-29"
+    assert basis.exclusions == (("2026-07-30", "FORMING"),)
+    assert analysis.technicals.daily_basis == basis and analysis.technicals.bar_count == 999
+    assert analysis.derived_metrics.drawdown.window_end_date == "2026-07-29"
+    raw = ChartSeriesStore(tmp_path).load_by_id(basis.source_bar_revision)
+    assert len(raw.bars) == 1000 and raw.bars[-1].date == "2026-07-30"
 
 
 def test_second_us_analysis_pages_only_the_newest_daily_page_when_history_agrees(tmp_path) -> None:

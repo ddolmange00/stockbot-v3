@@ -590,19 +590,8 @@ def us_collect(
         counts["sec_seconds"] = int(time.monotonic() - started)
         counts["sec_backlog"] = max(len(order) - args.sec_limit, 0)
     counts["sec_calls"] = calls
-    for symbol, equity, equity_asof, shares, fetched_ns in conn.execute(
-        "SELECT symbol, equity, equity_as_of, shares, fetched_at_ns FROM sec_status "
-        "WHERE status = 'OK' AND equity IS NOT NULL"
-    ):
-        # 기준일 = 그 사실을 관측한 날(ET) — 재무상태표 기말은 fiscal_period_end 에 둔다(기말로 두면 과거 달
-        # 파티션에 흩어져 오늘 계산이 읽지 않는다).
-        observed = datetime.fromtimestamp(fetched_ns / 1e9, UTC).astimezone(_ET).strftime("%Y%m%d")
-        references.append(ui.reference_row(
-            symbol=symbol, market="US", as_of_date=observed, source_id=ui.SRC_SEC_BOOK,
-            values={"book_equity": equity, "listed_shares": shares, "currency": "USD",
-                    "fiscal_period_end": (equity_asof or "").replace("-", "") or None},
-            ingested_at_ns=ingested, available_at_ns=int(fetched_ns),
-        ))
+    # Observation date partitions remain separate from original equity/share reporting dates.
+    references.extend(ui.sec_book_reference_rows(conn, ingested_at_ns=ingested))
     counts["reference_rows"] = len(references)
     counts["period_rows"] = conn.execute("SELECT COUNT(*) FROM period_rows WHERE market = 'US'").fetchone()[0]
     ui.replace_reference_rows(conn, "US", references)

@@ -425,6 +425,87 @@ def test_resolve_quarterly_cash_flow_basis_keeps_cumulative_without_sibling() ->
     assert kept.cash_flow_basis == "YTD_CUMULATIVE"
 
 
+@pytest.mark.parametrize("mismatch", ["scope", "currency", "unit", "unknown_scope"])
+def test_quarterly_cash_flow_never_subtracts_incompatible_statement_inputs(mismatch):
+    from dataclasses import replace
+
+    from stockbot.shared.contracts.company_analysis import StatementScope
+
+    half = normalize_dart_quarterly_report(_quarterly_report("11012", cumulative_cfo=3600), unit=1)
+    first = normalize_dart_quarterly_report(_quarterly_report("11013", cumulative_cfo=1500), unit=1)
+    changes = {"scope": {"statement_scope": StatementScope.SEPARATE},
+        "currency": {"currency": "USD"}, "unit": {"unit": 1000},
+        "unknown_scope": {"statement_scope": StatementScope.UNKNOWN}}
+    first = replace(first, **changes[mismatch])
+    if mismatch == "unknown_scope":
+        half = replace(half, statement_scope=StatementScope.UNKNOWN)
+    result, _ = resolve_quarterly_cash_flow_basis((half, first))
+    assert result.operating_cash_flow == 3600
+    assert result.cash_flow_basis == "YTD_CUMULATIVE" and result.cash_flow_derivation is None
+
+
+def test_quarterly_cash_flow_preserves_original_inputs_and_rejects_receipt_tampering():
+    from stockbot.shared.contracts.company_analysis import (
+        CompanyAnalysisContractError,
+        FinancialPeriod,
+    )
+
+    half = normalize_dart_quarterly_report(_quarterly_report("11012", cumulative_cfo=3600), unit=1)
+    first = normalize_dart_quarterly_report(_quarterly_report("11013", cumulative_cfo=1500), unit=1)
+    before = half.to_dict()
+    result, _ = resolve_quarterly_cash_flow_basis((half, first))
+    assert half.to_dict() == before and result.source_revision != half.source_revision
+    assert result.cash_flow_derivation.inputs[0].operating_cash_flow == 3600
+    assert result.cash_flow_derivation.inputs[1].operating_cash_flow == 1500
+    assert FinancialPeriod.from_dict(result.to_dict()) == result
+    changed = result.to_dict()
+    changed["cash_flow_derivation"]["inputs"][1]["operating_cash_flow"] = 1400
+    with pytest.raises(CompanyAnalysisContractError, match=r"does not match|amounts do not match"):
+        FinancialPeriod.from_dict(changed)
+
+
+def test_duplicate_predecessor_does_not_pick_a_statement_by_input_order():
+    half = normalize_dart_quarterly_report(_quarterly_report("11012", cumulative_cfo=3600), unit=1)
+    first = normalize_dart_quarterly_report(_quarterly_report("11013", cumulative_cfo=1500), unit=1)
+    result, *_ = resolve_quarterly_cash_flow_basis((half, first, first))
+    assert result.operating_cash_flow == 3600 and result.cash_flow_basis == "YTD_CUMULATIVE"
+
+
+def test_cash_derivation_revision_also_pins_the_original_non_cash_financial_facts():
+    from dataclasses import replace
+
+    half = normalize_dart_quarterly_report(_quarterly_report("11012", cumulative_cfo=3600), unit=1)
+    first = normalize_dart_quarterly_report(_quarterly_report("11013", cumulative_cfo=1500), unit=1)
+    old, _ = resolve_quarterly_cash_flow_basis((half, first))
+    new, _ = resolve_quarterly_cash_flow_basis((replace(half, revenue=9100), first))
+    assert old.operating_cash_flow == new.operating_cash_flow == 2100
+    assert old.source_revision != new.source_revision
+    assert old.cash_flow_derivation.inputs[0].original_period_sha256 != new.cash_flow_derivation.inputs[0].original_period_sha256
+
+
+def test_interest_coverage_does_not_mix_cumulative_income_and_quarterly_interest():
+    from dataclasses import replace
+
+    first = normalize_dart_quarterly_report(_quarterly_report("11013", cumulative_cfo=1500), unit=1)
+    first = replace(first, income_basis="YTD_CUMULATIVE")
+    result, = resolve_quarterly_cash_flow_basis((first,))
+    assert result.cash_flow_basis == "QUARTER_3M" and result.interest_coverage is None
+
+
+def test_missing_predecessor_cash_amount_reduces_coverage_instead_of_becoming_zero():
+    from dataclasses import replace
+
+    from stockbot.shared.contracts.company_analysis import FINANCIAL_METRIC_FIELDS
+
+    half = normalize_dart_quarterly_report(_quarterly_report("11012", cumulative_cfo=3600), unit=1)
+    first = normalize_dart_quarterly_report(_quarterly_report("11013", cumulative_cfo=1500), unit=1)
+    first = replace(first, operating_cash_flow=None)
+    result, _ = resolve_quarterly_cash_flow_basis((half, first))
+    assert result.operating_cash_flow is None and result.coverage < half.coverage
+    assert result.coverage == sum(getattr(result, name) is not None
+                                  for name in FINANCIAL_METRIC_FIELDS) / len(FINANCIAL_METRIC_FIELDS)
+
+
 def test_normalize_dart_quarterly_report_rejects_annual_code() -> None:
     annual = _quarterly_report("11011")  # 연간 코드로 파싱은 되지만 분기 정규화는 거부
     assert annual is not None

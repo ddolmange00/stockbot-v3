@@ -39,7 +39,8 @@ from ..manifest import (
     run_partition_gc,
     write_manifest,
 )
-from ..normalize.bars import BarConflictError, coverage_marker, listed_scope, session_close_ns
+from ..normalize.bars import BarConflictError, coverage_marker, listed_scope
+from ..normalize.sessions import session_close_on_or_before_ns
 from ..providers.base import ProviderError
 from ..providers.kis import KisQuoteClient, QuoteCredentials
 from ..providers.kis_benchmark_daily import (
@@ -172,7 +173,11 @@ def main(
 
     if not 1 <= args.history_sessions <= MAX_HISTORY_SESSIONS:
         return fail(EXIT_PROVIDER, f"--history-sessions 는 1..{MAX_HISTORY_SESSIONS} 이다")
-    if started < session_close_ns(args.market, args.to):
+    try:
+        close_ns = session_close_on_or_before_ns(args.market, args.to)
+    except ValueError as exc:
+        return fail(EXIT_PROVIDER, f"session calendar: {exc}")
+    if started < close_ns:
         return fail(
             EXIT_PROVIDER,
             f"{args.to} {args.market} 정규장이 아직 끝나지 않았다 — 확정되지 않은 일봉은 받지 않는다",

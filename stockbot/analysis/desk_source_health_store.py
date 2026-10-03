@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -82,12 +84,23 @@ class DeskSourceHealthStore:
                     "ALTER TABLE desk_source_health ADD COLUMN lease_token INTEGER NOT NULL DEFAULT 0"
                 )
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        """연결 하나 = 호출 하나. 블록이 끝나면 커밋/롤백 뒤 **연결을 닫는다**.
+
+        ``sqlite3.Connection`` 의 ``with`` 는 트랜잭션만 끝내고 연결은 닫지 않으며, 연결의 문장
+        캐시가 연결 자신을 참조하는 순환이라 참조 카운트로도 풀리지 않는다 — 순환 GC 전까지 파일
+        핸들이 남아 refresh 축 수만큼 쌓인다(맥 기본 fd 한도 256 에서 ``unable to open database file``).
+        """
         connection = sqlite3.connect(self.path, timeout=10.0, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA busy_timeout=10000")
-        return connection
+        try:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA busy_timeout=10000")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def claim(
         self,

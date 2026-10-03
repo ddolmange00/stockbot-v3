@@ -26,6 +26,7 @@ from decimal import Decimal  # noqa: E402
 
 import stockcore  # noqa: E402
 from stockbot_io.normalize.bars import bar_coverage_of, bars_row, session_open_ns  # noqa: E402
+from stockbot_io.normalize.sessions import is_trading_session  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location(
     "backfill_us_daily_under_test", _REPO / "scripts" / "ops" / "backfill_us_daily.py"
@@ -55,17 +56,18 @@ class Clock:
         return self.now
 
 
-def weekdays_until(end: date, count: int) -> list[date]:
+def sessions_until(end: date, count: int) -> list[date]:
+    """실제 XNYS 거래일 — 정규화가 휴장일(예: 2026-09-07 노동절) 봉을 거부하므로 평일로 대신하지 않는다."""
     out: list[date] = []
     day = end
     while len(out) < count:
-        if day.weekday() < 5:
+        if day.weekday() < 5 and is_trading_session("US", day.isoformat()):
             out.append(day)
         day -= timedelta(days=1)
     return sorted(out)
 
 
-DAYS = weekdays_until(date(2026, 9, 25), 60)
+DAYS = sessions_until(date(2026, 9, 25), 60)
 
 
 def calendar(market: str, start: date, end: date) -> list[tuple[date, int]]:

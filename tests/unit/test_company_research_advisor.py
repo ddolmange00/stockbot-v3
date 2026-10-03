@@ -19,6 +19,14 @@ from stockbot.analysis.company_research_advisor import (
     generate_company_research_advice,
     validate_company_research_advice,
 )
+from stockbot.analysis.llm_prompt_budget import (
+    SHARED_TABULAR_JSON_READER_INSTRUCTION,
+    TABULAR_JSON_READER_INSTRUCTION,
+    compact_llm_json,
+    expand_tabular_json,
+    prompt_budget_receipt,
+    prompt_required_tokens,
+)
 from stockbot.shared.contracts.company_analysis import FilingFinding
 from stockbot.shared.paths import company_research_advice_path
 from stockbot.surface.dashboard.app import _company_research_context, create_app
@@ -287,6 +295,11 @@ def test_large_filing_set_is_bounded_without_duplicate_inventory() -> None:
     assert capsule["coverage"]["omitted_by_prompt_budget"] == 15
     assert capsule["coverage"]["unusable_filings"] == 0
     assert all(len(row["findings"]) <= 2 for row in capsule["filings"])
+    horizon = facts["horizon_decision_scores"]
+    assert "filing_surface" not in horizon and "filing_assessments" not in horizon
+    assert horizon["filing_projection"]["full_filing_count"] == 20
+    assert horizon["filing_projection"]["full_assessment_count"] == 80
+    assert all("axes" in row and "hard_gates" in row for row in horizon["scores"].values())
 
 
 def test_wide_kr_flow_history_keeps_latest_rows_window_sums_and_coverage() -> None:
@@ -395,6 +408,10 @@ def test_token_budget_projection_fits_korean_heavy_optional_data_without_losing_
     # UTF-8 bytes are not model tokens: this stays under the legacy 48 KB contract but Korean-heavy
     # text cannot fit the 22,528-token request once schema and output reserve are included.
     facts["news"] = [{"headline": "공시위험성장가치" * 1_400, "source": "test"}]
+    # Fill the declared byte budget with optional Korean text despite additive receipt fields.
+    # Keep the actual 48 KB and token limits unchanged.
+    while company_research_advisor._json_bytes(facts) > _MAX_FACT_BYTES:
+        facts["news"][0]["headline"] = facts["news"][0]["headline"][:-8]
     before_bytes = company_research_advisor._json_bytes(facts)
     protected = {
         key: facts[key]
@@ -417,6 +434,32 @@ def test_token_budget_projection_fits_korean_heavy_optional_data_without_losing_
         row["phase"] == "test_llm_token_budget" and row["section"] == "news"
         for row in projected["prompt_budget"]["compactions"]
     )
+
+
+def test_repeated_source_receipts_fit_without_omitting_protected_facts() -> None:
+    facts = build_company_research_facts(_analysis())
+    facts["source_receipts"] = [
+        {"receipt_id": f"source-{index}", "source_url": "https://www.sec.gov/pinned.htm",
+         "source_sha256": "c" * 64, "captured_at": "2026-08-13T00:00:00Z",
+         "basis_note": "원공시 수신시각과 수정 판본은 변경하지 않는다." * 7,
+         "unknown": None, "observed_zero": 0, "entry_authority": False}
+        for index in range(32)
+    ]
+    assert company_research_advisor._json_bytes(facts) <= _MAX_FACT_BYTES
+    projected, messages, schema, receipt = company_research_advisor._fit_company_prompt_budget(
+        facts, phase="test_shared_receipts",
+    )
+    assert projected == facts
+    transport = messages[1]["content"].split(SHARED_TABULAR_JSON_READER_INSTRUCTION, 1)[0]
+    prompt_facts = {key: value for key, value in facts.items() if key not in {"authority", "prompt_budget"}}
+    assert expand_tabular_json(json.loads(transport)) == prompt_facts
+    old_messages = [messages[0], {**messages[1], "content":
+        compact_llm_json(prompt_facts) + TABULAR_JSON_READER_INSTRUCTION}]
+    assert prompt_required_tokens(old_messages, reserved_output_tokens=2_000, output_schema=schema) > 22_528
+    assert prompt_required_tokens(messages, reserved_output_tokens=2_000, output_schema=schema) <= 22_528
+    assert receipt["reserved_output_tokens"] == 2_000
+    assert receipt["safety_margin_tokens"] == 512
+    assert PROMPT_REVISION.startswith("company_research_advisor.v20.")
 
 
 def test_output_contract_keeps_qualitative_profile_separate_from_horizon_scores() -> None:
@@ -557,6 +600,68 @@ def test_same_analysis_reuses_long_form_cache_when_only_live_quote_changes(tmp_p
     assert len(calls) == 1
 
 
+def test_same_registration_metadata_with_corrected_knowledge_text_regenerates(tmp_path, monkeypatch):
+    from tests.unit.test_knowledge_base import _item
+
+    knowledge = _item(tmp_path, content="현금흐름 원 공시 확인이 필요하다.")
+    chosen = [knowledge]
+    monkeypatch.setattr(company_research_advisor, "search_knowledge", lambda *_args, **_kwargs: list(chosen))
+    calls = []
+
+    def generate(_model, facts):
+        calls.append(facts)
+        return _valid_output()
+
+    common = {"state_dir": tmp_path / "state", "generate_fn": generate}
+    first, used = generate_company_research_advice(_analysis(), **common)
+    chosen[0] = replace(knowledge, content="정정된 현금흐름 입력과 원 공시를 대조해야 한다.")
+    second, reused = generate_company_research_advice(_analysis(), **common)
+    assert (used, reused) == (False, False)
+    assert len(calls) == 2
+    assert first["knowledge_fingerprint"] == second["knowledge_fingerprint"]
+    assert first["research_basis_fingerprint"] != second["research_basis_fingerprint"]
+
+
+def test_invalid_packet_fails_before_knowledge_and_llm_calls(tmp_path, monkeypatch):
+    from stockbot.analysis.company_decision_packet import build_company_decision_packet
+
+    analysis = _analysis()
+    packet = build_company_decision_packet(analysis)
+    packet["company_facts"]["identity"]["name"] = "different-company"
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("invalid source packet must not reach knowledge or LLM")
+
+    monkeypatch.setattr(company_research_advisor, "search_knowledge", forbidden)
+    with pytest.raises(company_research_advisor.CompanyResearchAdviceUnavailable, match="원 입력 검증 실패"):
+        generate_company_research_advice(analysis, decision_packet=packet, state_dir=tmp_path,
+                                        generate_fn=forbidden)
+
+
+@pytest.mark.parametrize("filings", [None, "corrupt", {"finding": "untyped"}])
+def test_corrupt_filing_list_is_not_treated_as_no_evidence(filings):
+    with pytest.raises(company_research_advisor.CompanyResearchAdviceUnavailable, match="목록이 손상"):
+        company_research_advisor._known_findings({"filing_intelligence": {"filings": filings}})
+
+
+def test_corrupt_stored_fact_sheet_is_regenerated_even_with_matching_basis(tmp_path):
+    calls = []
+
+    def generate(_model, facts):
+        calls.append(facts)
+        return _valid_output()
+
+    common = {"state_dir": tmp_path, "knowledge_root": tmp_path / "knowledge", "generate_fn": generate}
+    first, _cached = generate_company_research_advice(_analysis(), **common)
+    path = company_research_advice_path(tmp_path, "KR", "005930")
+    damaged = json.loads(path.read_text(encoding="utf-8"))
+    damaged["fact_sheet"]["identity"]["name"] = "corrupt-name"
+    path.write_text(json.dumps(damaged, ensure_ascii=False), encoding="utf-8")
+    second, cached = generate_company_research_advice(_analysis(), **common)
+    assert cached is False and len(calls) == 2
+    assert second["fact_sheet"]["identity"]["name"] == first["fact_sheet"]["identity"]["name"]
+
+
 def test_malformed_first_output_gets_exact_validation_feedback_on_retry(tmp_path) -> None:
     calls: list[dict] = []
 
@@ -595,7 +700,10 @@ def test_ollama_call_uses_json_schema_not_syntax_only_json(monkeypatch) -> None:
         def json(self):
             return {
                 "message": {"content": json.dumps(_valid_output(), ensure_ascii=False)},
-                "prompt_eval_count": 5000,
+                "prompt_eval_count": prompt_budget_receipt(
+                    seen["messages"], output_schema=seen["format"],
+                    num_ctx=seen["options"]["num_ctx"], reserved_output_tokens=seen["options"]["num_predict"],
+                )["raw_estimated_prompt_tokens"],
             }
 
     def fake_post(url, json=None, timeout=None):
@@ -629,7 +737,10 @@ def test_qwen35_disables_hidden_thinking_for_structured_output(monkeypatch) -> N
         def json(self):
             return {
                 "message": {"content": json.dumps(_valid_output(), ensure_ascii=False)},
-                "prompt_eval_count": 5000,
+                "prompt_eval_count": prompt_budget_receipt(
+                    seen["messages"], output_schema=seen["format"],
+                    num_ctx=seen["options"]["num_ctx"], reserved_output_tokens=seen["options"]["num_predict"],
+                )["raw_estimated_prompt_tokens"],
             }
 
     def fake_post(url, json=None, timeout=None):

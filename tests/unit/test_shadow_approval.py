@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from stockbot.analysis.nominate_candidate import (
+    ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT,
     EvaluationEvent,
     EvaluationRequestState,
     ScenarioEvaluationStore,
@@ -71,6 +72,7 @@ def _record(identity: ShadowScenarioIdentity | None = None, *, rank: int = 1):
         candidate_id=item.candidate_id,
         scan_run_id=item.scan_run_id,
         bar_revision=item.bar_revision,
+        pit_cutoff=NOW.isoformat(),
     )
     return SimpleNamespace(
         scenario_id=item.scenario_id,
@@ -96,6 +98,19 @@ def _evaluation(identity: ShadowScenarioIdentity | None = None, *, state: str = 
         bar_revision=item.bar_revision,
         valid_until=item.valid_until,
         evidence_set_id="evidence-1",
+        analysis_id="analysis-1",
+        analysis_revision="analysis.rev1",
+        price_asof=NOW.isoformat(),
+        created_at=NOW.isoformat(),
+        timeline=(SimpleNamespace(at=NOW.isoformat()),),
+        pinned_analysis={
+            "analysis_consistency_contract": ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT,
+            "symbol": item.symbol, "market": "KR", "analysis_id": "analysis-1",
+            "revision": "analysis.rev1", "evidence_set_id": "evidence-1",
+            "quick": {"section_health": [["price_bars", "LIVE"]], "pit_cutoff": NOW.isoformat(), "market_snapshot": {
+                "bar_revision": item.bar_revision, "price_as_of": NOW.isoformat(),
+            }},
+        },
         state=SimpleNamespace(value=state),
     )
 
@@ -125,6 +140,100 @@ def test_manifest_pins_exact_queue_and_evaluation_identity() -> None:
     assert manifest["comparison"]["arm_identity_collapsed"] is True
     assert manifest["comparison"]["arms"]["DETERMINISTIC_BASELINE"]["active"] is False
     assert manifest["comparison"]["arms"]["ELIGIBLE_NOT_SELECTED"]["scenarios"] == []
+
+
+@pytest.mark.parametrize("mutation,code", [
+    ("missing", "EVALUATION_ANALYSIS_PROOF_MISSING"),
+    ("legacy_health", "EVALUATION_ANALYSIS_PROOF_MISSING"),
+    ("identity", "EVALUATION_ANALYSIS_PROOF_IDENTITY_MISMATCH"),
+    ("old_policy", "EVALUATION_ANALYSIS_PROOF_POLICY_MISMATCH"),
+    ("future_created", "EVALUATION_NOT_AVAILABLE"),
+    ("future_state", "EVALUATION_NOT_AVAILABLE"),
+    ("backdated_state", "EVALUATION_STATE_CLOCK_INVALID"),
+    ("different_cutoff", "EVALUATION_CANDIDATE_CLOCK_MISMATCH"),
+    ("future_pit", "EVALUATION_ANALYSIS_PIT_AFTER_CANDIDATE"),
+    ("not_ready", "EVALUATION_DAILY_BASIS_NOT_READY"),
+    ("future_correction", "EVALUATION_ANALYSIS_REPROCESSED_AFTER_CANDIDATE"),
+])
+def test_publication_rechecks_frozen_evidence_without_changing_old_evaluation(mutation, code):
+    from copy import deepcopy
+
+    from stockbot.analysis.daily_analysis_basis import completed_daily_series
+    from stockbot.shared.contracts.company_analysis import AnalysisReprocessingReceipt
+    from tests.unit.test_daily_analysis_basis import source
+
+    raw = source("KR", NOW.isoformat(), ["2026-06-25", "2026-06-26"])
+    child, basis = completed_daily_series(raw)
+    identity = _identity(bar_revision=child.bar_set_id)
+    record, evaluation = _record(identity), _evaluation(identity)
+    quick = evaluation.pinned_analysis["quick"]
+    quick["market_snapshot"]["daily_basis"] = basis.to_dict()
+    if mutation == "missing":
+        evaluation.pinned_analysis = None
+    elif mutation == "legacy_health":
+        evaluation.pinned_analysis = {"quick": {"section_health": [["price_bars", "LIVE"]]}}
+    elif mutation == "identity":
+        evaluation.pinned_analysis["analysis_id"] = "another_analysis"
+    elif mutation == "old_policy":
+        evaluation.pinned_analysis["analysis_consistency_contract"] = "analysis_candidate_consistency.v1"
+    elif mutation == "future_created":
+        evaluation.created_at = (NOW + timedelta(minutes=1)).isoformat()
+    elif mutation == "future_state":
+        evaluation.timeline = (SimpleNamespace(at=(NOW + timedelta(minutes=1)).isoformat()),)
+    elif mutation == "backdated_state":
+        evaluation.timeline = (SimpleNamespace(at=(NOW - timedelta(minutes=1)).isoformat()),)
+    elif mutation == "different_cutoff":
+        evaluation.price_asof = (NOW + timedelta(minutes=1)).isoformat()
+    elif mutation == "future_pit":
+        quick["pit_cutoff"] = (NOW + timedelta(minutes=1)).isoformat()
+    elif mutation == "not_ready":
+        quick["market_snapshot"]["daily_basis"].update(status="NOT_READY", included_count=0,
+            completed_bar_revision=None, completed_through=None, completed_at=None,
+            blank_reason="session boundaries unavailable")
+    elif mutation == "future_correction":
+        quick["reprocessing"] = AnalysisReprocessingReceipt(parent_analysis_id="parent",
+            reprocessed_at=(NOW + timedelta(minutes=1)).isoformat(),
+            policy_revision="completed_daily_reprocessing.v1", basis_revision=basis.revision).to_dict()
+    before = deepcopy(vars(evaluation))
+    manifest = build_approved_shadow_manifest(records=[record], evaluations=[evaluation], now=NOW)
+    assert not manifest["active"] and manifest["scenarios"] == []
+    assert manifest["comparison"]["excluded_reasons"] == {code: 1}
+    assert vars(evaluation) == before
+
+
+@pytest.mark.parametrize("mutation", ["missing_proof", "missing_identity", "missing_contract", "future_generation", "future_state", "changed_bar"])
+@pytest.mark.parametrize("arm", [None, "DETERMINISTIC_BASELINE"])
+def test_entry_gates_require_current_frozen_proof_even_after_manifest_digest_is_recomputed(
+    tmp_path, mutation, arm,
+):
+    from stockbot.app.runtime.shadow_approval import _comparison_manifest, _manifest_id
+
+    other = _identity(scenario_id="scenario-2", scenario_revision="scenario.rev2",
+        candidate_id="scan-1:000660", symbol="000660", match_set_id="match-2")
+    manifest = build_approved_shadow_manifest(records=[_record(), _record(other)],
+        evaluations=[_evaluation(), _evaluation(other)], now=NOW)
+    manifest["comparison"] = _comparison_manifest(manifest["scenarios"],
+        selected_scenario_ids={"scenario-2"}, excluded_reasons={})
+    rows = (manifest["scenarios"] if arm is None else manifest["comparison"]["arms"][arm]["scenarios"])
+    row = next(row for row in rows if row["scenario_id"] == "scenario-1")
+    if mutation == "missing_proof":
+        del row["analysis_proof"]
+    elif mutation == "missing_identity":
+        del row["analysis_id"]
+        del row["analysis_proof"]["analysis_id"]
+    elif mutation == "missing_contract":
+        del manifest["analysis_consistency_contract"]
+    elif mutation == "future_generation":
+        manifest["generated_at_utc"] = (NOW + timedelta(minutes=1)).isoformat()
+    elif mutation == "future_state":
+        row["evaluation_state_observed_at"] = (NOW + timedelta(minutes=1)).isoformat()
+    elif mutation == "changed_bar":
+        row["analysis_proof"]["quick"]["market_snapshot"]["bar_revision"] = "other_input"
+    manifest["manifest_id"] = _manifest_id(manifest)
+    write_json(shadow_approval_manifest_path(tmp_path), manifest)
+    gate = (ShadowApprovalGate(tmp_path) if arm is None else
+        ShadowComparisonGate(tmp_path, arm=arm, claims_dir=tmp_path / "comparison"))
+    assert gate.reserve(_identity(), now=NOW) is None
 
 
 @pytest.mark.parametrize(
@@ -311,7 +420,7 @@ def _seed_real_stores(tmp_path) -> None:
     watching = EvaluationEvent(
         EvaluationRequestState.REQUESTED,
         EvaluationRequestState.WATCHING,
-        "2026-06-26T01:01:00+00:00",
+        NOW.isoformat(),
         "queue attached",
         "scenario.rev1",
     )
@@ -327,9 +436,15 @@ def _seed_real_stores(tmp_path) -> None:
         bar_revision="bars_aaaaaaaaaaaaaaaaaaaaaaaa",
         valid_until=VALID_UNTIL,
         created_at=NOW.isoformat(),
-        price_asof=NOW.isoformat(),
+        price_asof=candidate.candidate_evidence.pit_cutoff,
         state=EvaluationRequestState.WATCHING,
         timeline=(initial, watching),
+        pinned_analysis={**_evaluation().pinned_analysis,
+            "quick": {"section_health": [["price_bars", "LIVE"]],
+                "pit_cutoff": candidate.candidate_evidence.pit_cutoff, "market_snapshot": {
+                "bar_revision": candidate.candidate_evidence.bar_revision,
+                "price_as_of": candidate.candidate_evidence.pit_cutoff,
+            }}},
     )
     ScenarioEvaluationStore(tmp_path).create(evaluation)
 

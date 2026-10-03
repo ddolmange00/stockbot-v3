@@ -70,6 +70,7 @@ from stockbot_io.normalize.bars import (  # noqa: E402
     listed_scope,
     session_open_ns,
 )
+from stockbot_io.normalize.sessions import exchange_sessions  # noqa: E402
 from stockbot_io.providers.kis import FORBIDDEN_QUOTE_VARS  # noqa: E402
 from stockbot_io.universe import (  # noqa: E402
     DEFAULT_BENCHMARKS,
@@ -104,18 +105,6 @@ _LOCK_STALE_S = 3 * 3_600
 
 #: (market, 달력 시작일, 끝일) → [(거래일, 마감 UTC ns)] 오름차순.
 Sessions = Callable[[str, date, date], list[tuple[date, int]]]
-
-
-def exchange_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
-    """`exchange_calendars` 의 거래일과 그날 마감(조기폐장 포함). 달력 범위 밖이면 오류."""
-    import exchange_calendars as xc
-
-    calendar = xc.get_calendar(_MARKETS[market]["calendar"])
-    out: list[tuple[date, int]] = []
-    for session in calendar.sessions_in_range(start.isoformat(), end.isoformat()):
-        close = calendar.session_close(session)
-        out.append((session.date(), int(close.value)))
-    return out
 
 
 def build_parser() -> argparse.ArgumentParser:

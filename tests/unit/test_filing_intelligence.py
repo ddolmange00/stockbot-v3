@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-from stockbot.analysis.filing_intelligence import build_filing_capsule, build_filing_findings
+from stockbot.analysis.filing_intelligence import (
+    FILING_DIGEST_PROMPT_REVISION,
+    build_filing_capsule,
+    build_filing_findings,
+    filing_finding_risk_rank,
+)
 
 
 def test_resolved_going_concern_language_is_not_a_critical_risk() -> None:
@@ -69,7 +74,7 @@ def test_capsule_projects_a_bounded_llm_digest_and_counts_digested_filings() -> 
                     "summary": "요약" * 400,
                     "keywords": [f"키워드{index}" for index in range(12)],
                     "model": "qwen2.5:14b",
-                    "prompt_revision": "filing_digest.v1",
+                    "prompt_revision": FILING_DIGEST_PROMPT_REVISION,
                     "source_doc_fingerprint": "0123456789abcdef",
                     "created_at": "2026-08-16T02:00:00+00:00",
                 },
@@ -136,3 +141,75 @@ def test_inline_xbrl_hidden_facts_are_not_treated_as_visible_narrative() -> None
     )
 
     assert findings == ()
+
+
+def test_audit_header_is_reference_but_the_actual_uncertainty_row_is_risk() -> None:
+    header = (
+        "사업연도 | 구분 | 감사인 | 감사의견 | 의견변형사유 | "
+        "계속기업 관련중요한 불확실성 | 강조사항 | 핵심감사사항"
+    )
+    rows = build_filing_findings(header, receipt_no="20260814003665")
+    concern = next(row for row in rows if row.category == "going_concern")
+    assert concern.confirmation_status == "REFERENCE"
+    assert concern.risk_level is None and filing_finding_risk_rank(concern) == 0
+    actual = build_filing_findings(
+        "<table><tr><td>계속기업 관련 중요한 불확실성</td>"
+        "<td>존재합니다. 차입금 상환 재원 확보가 불확실합니다.</td></tr></table>",
+        receipt_no="actual-audit-row",
+    )
+    risk = next(row for row in actual if row.category == "going_concern")
+    assert risk.confirmation_status == "CONFIRMED" and risk.risk_level == "CRITICAL"
+    assert filing_finding_risk_rank(risk) == 4 and risk.source_locator
+
+
+def test_charter_restatement_and_financial_nonreliance_have_different_semantics() -> None:
+    charter = build_filing_findings(
+        "The amendment and restatement of our Charter requires a supermajority vote.",
+        receipt_no="000104581026000036",
+    )
+    row = next(item for item in charter if item.category == "corporate_document_restatement")
+    assert row.importance == "HIGH" and filing_finding_risk_rank(row) == 0
+    assert row.risk_level is None and row.extraction_revision == "filing_semantics.v2"
+    financial = build_filing_findings(
+        "The previously issued financial statements should no longer be relied upon. "
+        "The Company will restate those financial statements.", receipt_no="actual-4.02",
+    )
+    assert any(filing_finding_risk_rank(item) == 4 for item in financial)
+    assert row.source_fingerprint != financial[0].source_fingerprint
+
+
+def test_hypothetical_concern_and_contents_do_not_assert_an_active_event() -> None:
+    hypothetical = build_filing_findings(
+        "If demand deteriorates, substantial doubt about our ability to continue as a "
+        "going concern may arise.", receipt_no="hypothetical",
+    )
+    assert hypothetical and all(row.risk_level is None for row in hypothetical)
+    contents = build_filing_findings(
+        "Going concern and substantial doubt .......... 42", receipt_no="contents",
+    )
+    assert contents[0].confirmation_status == "REFERENCE"
+    actual = build_filing_findings(
+        "Management identified substantial doubt about our ability to continue as a "
+        "going concern.", receipt_no="actual",
+    )
+    assert filing_finding_risk_rank(actual[0]) == 4
+
+
+def test_old_explanation_is_retained_in_input_but_not_published_under_new_policy() -> None:
+    source = {
+        "receipt_no": "20260814003665", "document_status": "PARSED", "findings": [],
+        "llm_digest": {"summary": "과거 설명", "keywords": ["감사"], "prompt_revision": "filing_digest.v1"},
+    }
+    capsule = build_filing_capsule([source])
+    assert source["llm_digest"]["summary"] == "과거 설명"
+    assert capsule["filings"][0]["llm_digest_status"] == "STALE_FACTS_OR_POLICY"
+    assert "llm_digest" not in capsule["filings"][0]
+
+
+def test_control_absence_and_actual_weakness_or_issuance_are_not_mixed() -> None:
+    absent = build_filing_findings("The Company has no material weaknesses in internal control over financial reporting.", receipt_no="absence")
+    assert absent[0].confirmation_status == "NEGATED" and filing_finding_risk_rank(absent[0]) == 0
+    active = build_filing_findings("The Company has identified a material weakness in internal control over financial reporting.", receipt_no="active")
+    assert active[0].category == "internal_control" and filing_finding_risk_rank(active[0]) == 4
+    issued = build_filing_findings("The Company issued convertible bonds in a financing offering this quarter.", receipt_no="issued")
+    assert any(row.category == "dilution" and filing_finding_risk_rank(row) == 3 for row in issued)

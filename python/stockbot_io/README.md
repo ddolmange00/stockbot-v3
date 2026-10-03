@@ -225,6 +225,21 @@ US 06:30 ET(개장 전). 러너는 스냅샷의 `produced_at_ns` + 120초 뒤부
 
 ## 검증
 
+### 날짜별 세션 달력 export
+
+`python -m stockbot_io.jobs.export_calendar --start YYYY-MM-DD --end YYYY-MM-DD
+--output <calendar.json>`은 deploy 달력 입력을 원자적으로 생산한다. 실행 환경은 저장소 venv와
+dated-calendar 바인딩이 있는 `stockcore` artifact다. Rust 규칙 달력과 설치된 거래소 달력의
+US 정규장 시각을 대조하고 기존 KR 실측 휴장을 보존한다. 자동 활성화·operator 수정은 하지 않는다.
+
+KR 특별 개장/마감이 범위에 있으면 `--kr-phase-hours <json> --phase-revision <source-version>`이
+필요하다. JSON은 날짜별 `pre_open/open_auction/regular_open/close_auction/after_hours/closed/
+session_complete`의 현지 자정 이후 정수 분이다. 전체 시각표를 Rust에서 검증하고 정규장
+open/complete를 거래소 달력과 대조한다. 경매·장외 시각을 정규장 시각 두 개로 추정하지 않으며,
+원천 미지정·불일치·미지원 binding은 출력 교체 전에 거부한다. 실제 특별일 원천 확보·배포는 잔여다.
+
+### Provider 검증
+
 ```bash
 .venv/Scripts/python.exe -m pytest tests/unit/test_stockbot_io_*.py -q
 .venv/Scripts/ruff.exe check python/

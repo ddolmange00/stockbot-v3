@@ -28,6 +28,7 @@ if str(_REPO / "python") not in sys.path:
 import stockcore  # noqa: E402
 from stockbot_io.jobs.ingest_benchmarks import main  # noqa: E402
 from stockbot_io.normalize.bars import bar_coverage_of, session_open_ns  # noqa: E402
+from stockbot_io.normalize.sessions import is_trading_session  # noqa: E402
 from stockbot_io.universe import load_benchmarks, load_universe  # noqa: E402
 
 QUOTE_ENV = {
@@ -53,12 +54,12 @@ class Clock:
         return self.now
 
 
-def weekdays_until(end: date, count: int) -> list[date]:
-    """`end` 이하 평일 `count` 개, 오름차순 — 테스트 거래일 표."""
+def weekdays_until(end: date, count: int, *, market: str = "KR") -> list[date]:
+    """실제 거래일의 가상 응답 표 — 휴장일에 정상 봉을 발명하지 않는다."""
     out: list[date] = []
     day = end
     while len(out) < count:
-        if day.weekday() < 5:
+        if is_trading_session(market, day.isoformat()):
             out.append(day)
         day -= timedelta(days=1)
     return sorted(out)
@@ -236,7 +237,7 @@ def test_kospi_history_fills_the_requested_sessions_across_months(tmp_path: Path
 
 
 def test_spy_history_uses_ams_and_raw_prices(tmp_path: Path) -> None:
-    days = weekdays_until(date(2026, 9, 25), 30)
+    days = weekdays_until(date(2026, 9, 25), 30, market="US")
     seen: list[httpx.Request] = []
     with kis_handler([], spy_days=days, seen=seen) as client:
         code = main(
@@ -385,19 +386,19 @@ def test_daily_run_keeps_kospi_fresh_without_it_counting_as_a_stock_day(tmp_path
     assert {r["instrument_id"] for r in rows if r["ts_ns"] == day} == {"005930", "KOSPI"}
 
     # 새 거래일이 오면 기준지수도 그날만큼 받는다.
-    KR_DAYS.append(date(2026, 9, 24))
+    KR_DAYS.append(date(2026, 9, 28))
     try:
-        later = [*index_days, date(2026, 9, 24)]
+        later = [*index_days, date(2026, 9, 28)]
         seen.clear()
-        run["now_ns"] = Clock(KR_NOW + 86_400 * 10**9)
+        run["now_ns"] = Clock(KR_NOW + 5 * 86_400 * 10**9)
         with kis_handler(later, seen=seen, krx=krx_boards) as client:
             assert ingest_daily.main(argv, client=client, **run) == 0
         (index_call,) = [r for r in seen if r.url.path == INDEX_PATH]
-        assert index_call.url.params["FID_INPUT_DATE_1"] == "20260924"
-        rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", "2026-09-24")[
+        assert index_call.url.params["FID_INPUT_DATE_1"] == "20260928"
+        rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", "2026-09-28")[
             "rows"
         ]
-        assert session_open_ns("KR", "2026-09-24") in {
+        assert session_open_ns("KR", "2026-09-28") in {
             r["ts_ns"] for r in rows if r["instrument_id"] == "KOSPI"
         }
     finally:

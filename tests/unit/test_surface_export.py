@@ -6435,6 +6435,53 @@ def test_watchlist_disclosure_projection_keeps_row_level_retention_facts(tmp_pat
     assert row["data_issue"] == "보존 기준 시각 판독 불가"
 
 
+def test_macro_projection_replay_excludes_later_reactions_and_revisions(tmp_path):
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
+
+    state = tmp_path / "state"
+    path = state / "macro_releases.sqlite3"
+    store = MacroReleaseStore(path)
+    event_id = "US:BLS:CPI:2026-09-24"
+    from tests.unit.test_macro_interpretation import _measured_release
+    for row, captured, sha in [
+        ({"event_id": event_id, "kind": "CPI", "actual": 2.7,
+          "scheduled_at_utc": "2026-09-24T12:30:00Z", "released_at_utc": "2026-09-24T12:30:00Z",
+          "survey_consensus": 2.8, "consensus_captured_at_utc": "2026-09-24T12:00:00Z"},
+         "2026-09-24T12:30:01Z", "a"),
+        ({"event_id": event_id, "actual": 2.6, "reactions": {"NQ": 1.0, "US2Y": -0.1},
+          "reaction_quality": "T30M_OBSERVED"}, "2026-09-24T13:10:00Z", "b"),
+    ]:
+        if row.get("reactions"):
+            row = _measured_release({**row, "kind": "CPI", "released_at_utc": "2026-09-24T12:30:00Z"})
+        store.capture([row], [{"event_id": event_id, "captured_at_utc": captured,
+                               "raw_sha256": sha * 64}])
+    before = path.read_bytes()
+    early = surface_export._read_macro_release_analysis(state, datetime(2026, 9, 24, 12, 35, tzinfo=UTC))
+    assert early["rows"][0]["actual"] == 2.7
+    assert early["rows"][0]["surprise"] == pytest.approx(-0.1)
+    assert early["rows"][0]["confirmation"] == "UNOBSERVED"
+    assert early["reaction_history"] == {}
+    late = surface_export._read_macro_release_analysis(state, datetime(2026, 9, 24, 13, 10, tzinfo=UTC))
+    assert late["rows"][0]["actual"] == 2.6
+    assert late["rows"][0]["confirmation"] == "CONFIRMED_RISK_ON"
+    assert late["reaction_history"]["CPI"]["n"] == 1
+    assert path.read_bytes() == before
+
+
+def test_macro_projection_preserves_post_release_consensus_as_raw_without_adopting_it(tmp_path):
+    from stockbot.market_data.macro_release_store import MacroReleaseStore
+
+    state = tmp_path / "state"
+    row = {"event_id": "US:CPI:2026-09-24", "kind": "CPI", "actual": 2.7,
+        "released_at_utc": "2026-09-24T12:30:00Z", "survey_consensus": 2.8,
+        "consensus_captured_at_utc": "2026-09-24T13:30:00+01:00"}
+    MacroReleaseStore(state / "macro_releases.sqlite3").capture([row], [{
+        "event_id": row["event_id"], "captured_at_utc": "2026-09-24T12:31:00Z", "raw_sha256": "c" * 64}])
+    projected = surface_export._read_macro_release_analysis(state, datetime(2026, 9, 24, 12, 35, tzinfo=UTC))["rows"][0]
+    assert projected["survey_consensus"] is None and projected["survey_consensus_raw"] == 2.8
+    assert projected["surprise"] is None and projected["consensus_unavailable_reason"]
+
+
 def test_macro_release_projection_carries_the_collection_time(tmp_path):
     """해석 산출에는 없는 **수집 시각**을 함께 싣는다 — 결정 피처의 PIT 게이트가 그것만 쓴다."""
     from stockbot.market_data.macro_release_store import MacroReleaseStore
@@ -6461,7 +6508,10 @@ def test_macro_release_projection_carries_the_collection_time(tmp_path):
 
     assert section["status"] == "OBSERVED"
     assert section["rows"][0]["received_at_utc"] == "2026-06-15T02:30:00+00:00"
-    assert section["rows"][0]["what_changed"] == "BELOW_CONSENSUS"
+    assert section["rows"][0]["what_changed"] == "ACTUAL_WITHOUT_CONSENSUS"
+    assert section["rows"][0]["survey_consensus"] is None
+    assert section["rows"][0]["survey_consensus_raw"] == 2.9
+    assert section["rows"][0]["consensus_unavailable_reason"]
 
 
 def test_macro_projection_splits_foreign_schedule_from_the_us_axis(tmp_path):
@@ -6599,9 +6649,10 @@ def test_macro_release_projection_carries_reaction_and_consensus_provenance(tmp_
 
     row = section["rows"][0]
     assert row["what_changed"] == "BELOW_CONSENSUS"          # 컨센서스가 수치로 살아 왔다
-    assert row["confirmation"] == "CONFIRMED_RISK_ON"        # 4축 반응이 해석기까지 관통
+    assert row["confirmation"] == "REACTION_UNVERIFIED"  # observed numbers and unverified receipt differ
     assert row["reaction_quality"] == "T30M_OBSERVED"
-    assert row["transmission"]["NQ"] == 0.5
+    assert row["transmission"] == {} and row["raw_transmission"]["NQ"] == 0.5
+    assert row["reaction_validation"]["status"] == "UNVERIFIED"
     assert row["reaction_timeline"]["NQ"]["30"] == 0.5
     assert row["reaction_basis"]["NQ"] == "나스닥100 선물 %변화"
     assert row["reaction_windows_min"] == [5, 30]
@@ -6634,12 +6685,12 @@ def test_macro_projection_upcoming_history_and_first_arrival(tmp_path):
         "event_id": "US:BLS:CPI:2026-08-12", "captured_at_utc": "2026-08-20T00:00:00Z",
         "source_type": "FACT", "raw_sha256": "b" * 64,
     }])
-    store.capture([{
-        "event_id": "US:BLS:CPI:2026-08-12",
-        "reactions": {"NQ": 0.5, "US2Y": -0.05},
-        "reaction_quality": "T30M_OBSERVED",
-        "reaction_captured_at_utc": "2026-08-13T01:00:00Z",
-    }], [{
+    from tests.unit.test_macro_interpretation import _measured_release
+    measured = _measured_release({"event_id": "US:BLS:CPI:2026-08-12", "actual": .1,
+        "released_at_utc": "2026-08-12T12:30:00Z"}, closes={
+        "NQ=F": (100.5, 100.5), "ZT=F": (100.05, 100.05),
+        "DX-Y.NYB": (100., 100.), "BTCUSDT": (100., 100.)})
+    store.capture([measured], [{
         "event_id": "US:BLS:CPI:2026-08-12", "captured_at_utc": "2026-08-13T01:00:00Z",
         "source_type": "DERIVED", "raw_sha256": "c" * 64,
     }])
@@ -6649,6 +6700,7 @@ def test_macro_projection_upcoming_history_and_first_arrival(tmp_path):
         "scheduled_at_utc": "2026-09-10T12:30:00Z", "actual": None,
         "survey_consensus": 0.3, "consensus_captured_at_utc": "2026-08-25T00:00:00Z",
         "model_nowcast": 0.347, "model_nowcast_as_of": "2026-08-25 00:00",
+        "model_nowcast_captured_at_utc": "2026-08-25T00:00:00Z",
         "model_nowcast_source": "CLEVELAND_FED_NOWCAST",
         "received_at_utc": "2026-08-25T00:00:00Z",
     }], [{
@@ -6761,7 +6813,7 @@ def test_macro_release_projection_excludes_future_schedules_and_sorts_recent_fir
     MacroReleaseStore(state / "macro_releases.sqlite3").capture(rows, receipts)
 
     section = surface_export._read_macro_release_analysis(
-        state, datetime(2026, 8, 26, tzinfo=UTC)
+        state, datetime(2026, 8, 26, 1, tzinfo=UTC)
     )
 
     assert [row["kind"] for row in section["rows"]] == ["CPI", "NFP"]

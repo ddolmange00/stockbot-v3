@@ -368,6 +368,11 @@ def build_dart_disclosures_load(
                 text=structured_fact.summary,
                 filing_item=structured_fact.endpoint,
                 evidence_basis="STRUCTURED",
+                risk_level=structured_fact.risk_level,
+                confirmation_status="CONFIRMED",
+                impact_direction="ADVERSE" if structured_fact.risk_level != "INFO" else "UNKNOWN",
+                extraction_revision="dart_structured_risk.v1",
+                source_fingerprint=digest,
             )
             revision = (
                 f"dart:structured:{structured_fact.endpoint}:"

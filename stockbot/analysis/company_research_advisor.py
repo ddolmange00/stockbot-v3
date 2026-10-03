@@ -14,13 +14,26 @@ import os
 import re
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from stockbot.analysis.analysis_artifact_history import (
+    AnalysisArtifactHistoryUnavailable,
+    AnalysisArtifactPublicationConflict,
+    publish_analysis_artifact,
+    read_artifact_cache,
+    require_artifact_writer,
+)
 from stockbot.analysis.analyze_symbol import build_full_analysis_view
+from stockbot.analysis.company_macro_context import (
+    build_company_macro_context,
+    project_company_macro_context,
+)
 from stockbot.analysis.filing_intelligence import build_filing_capsule
+from stockbot.analysis.financial_comparison import FLOW_FIELDS
 from stockbot.analysis.horizon_scoring import build_horizon_decision_scores
 from stockbot.analysis.knowledge_base import (
     DEFAULT_CHAR_BUDGET,
@@ -29,20 +42,30 @@ from stockbot.analysis.knowledge_base import (
     investment_knowledge_query,
     knowledge_fingerprint,
     search_knowledge,
+    search_knowledge_with_receipt,
+)
+from stockbot.analysis.knowledge_publication import (
+    KnowledgePublicationPin,
+    KnowledgeSourceUnavailable,
+    valid_knowledge_receipt,
+    valid_knowledge_requirement,
 )
 from stockbot.analysis.llm_prompt_budget import (
-    TABULAR_JSON_READER_INSTRUCTION,
+    SHARED_TABULAR_JSON_READER_INSTRUCTION,
     PromptBudgetExceeded,
     compact_llm_json,
     plan_prompt_budget,
     require_complete_prompt_evaluation,
 )
+from stockbot.shared.analysis_lake import AnalysisLakeUnavailable, AnalysisSourceChanged
 from stockbot.shared.contracts.company_analysis import CompanyAnalysis
 from stockbot.shared.local_llm import OLLAMA_CHAT_URL
 from stockbot.shared.paths import company_research_advice_path
-from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 from stockbot.shared.utils.text_hygiene import injection_reason
 from stockbot.shared.utils.time_utils import utc_now_iso
+
+if TYPE_CHECKING:
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisPublicationPin
 
 SCHEMA_VERSION = "company_research_advice.v1"
 DEFAULT_COMPANY_RESEARCH_MODEL = "qwen3.5:9b"
@@ -61,7 +84,7 @@ _MAX_PROMPT_FIT_STEPS = 24
 
 _FINANCIAL_FIELDS = (
     "period", "period_type", "fiscal_year", "fiscal_quarter", "statement_scope",
-    "currency", "unit", "coverage", "income_basis", "cash_flow_basis", "revenue",
+    "currency", "unit", "coverage", "income_basis", "cash_flow_basis", "cash_flow_derivation", "revenue",
     "operating_profit", "net_income", "total_assets", "total_liabilities", "total_equity",
     "capital_stock", "operating_cash_flow", "free_cash_flow", "eps", "roa_pct",
     "debt_ratio_pct", "current_ratio_pct", "gross_margin_pct", "revenue_yoy_pct",
@@ -252,14 +275,15 @@ def _project_financial_periods(value: Any) -> tuple[list[dict[str, Any]], dict[s
         row for row in value
         if isinstance(row, Mapping)
     ] if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)) else []
-    annual = [row for row in rows if row.get("period_type") == "ANNUAL"][:3]
-    quarterly = [row for row in rows if row.get("period_type") == "QUARTERLY"][:4]
+    ordered = sorted(rows, key=lambda row: (row.get("fiscal_year", 0), row.get("fiscal_quarter") or 4), reverse=True)
+    annual = [row for row in ordered if row.get("period_type") == "ANNUAL"][:3]
+    quarterly = [row for row in ordered if row.get("period_type") == "QUARTERLY"][:4]
     selected = annual + quarterly
     return [_pick(row, _FINANCIAL_FIELDS) for row in selected], {
         "total_rows": len(rows),
         "included_rows": len(selected),
         "omitted_rows": max(0, len(rows) - len(selected)),
-        "selection": "latest_3_annual_and_latest_4_quarterly_in_source_order",
+        "selection": "latest_3_annual_and_latest_4_quarterly_by_declared_fiscal_period",
         "included_annual": len(annual),
         "included_quarterly": len(quarterly),
     }
@@ -367,6 +391,10 @@ def _project_us_research(value: Any) -> dict[str, Any] | None:
                     _pick(metric, ("key", "label", "value", "unit"))
                     for metric in metrics[:8] if isinstance(metric, Mapping)
                 ],
+                **({"xbrl_evidence": copy.deepcopy(record["xbrl_evidence"]),
+                    "source_url": record["source_url"], "record_id": record["record_id"], "period": record["period"],
+                    "title": record["title"], "kind": record["kind"]}
+                   if record.get("xbrl_evidence") is not None else {}),
             })
         projected.append({
             key: component.get(key)
@@ -380,12 +408,15 @@ def _project_us_research(value: Any) -> dict[str, Any] | None:
             "records_coverage": {
                 "total_rows": len(records), "included_rows": len(selected),
                 "omitted_rows": max(0, len(records) - len(selected)),
-                "selection": "newest_3_in_canonical_component_order",
+                "selection": "first_3_in_canonical_component_order",
             },
         })
     return {
         "observed_at": value.get("observed_at"),
         "source_revision": value.get("source_revision"),
+        "source_snapshot_sha256": hashlib.sha256(json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode()).hexdigest(),
         "components": projected,
     }
 
@@ -668,6 +699,9 @@ def _tighten_research_context(value: Any) -> Any:
 
 
 def _tighten_optional_section(section: str, value: Any) -> Any:
+    if section == "company_macro_context":
+        # Source clocks/units/conditions form one receipt. Only the whole block may be omitted.
+        return value
     if section == "cross_section_and_market_context":
         return _tighten_research_context(value)
     if section == "official_us_research":
@@ -680,6 +714,9 @@ def _tighten_optional_section(section: str, value: Any) -> Any:
                 continue
             raw_records = component.get("records")
             records = raw_records if isinstance(raw_records, list) else []
+            total_rows = _mapping(component.get("records_coverage")).get("total_rows", len(records))
+            if isinstance(total_rows, bool) or not isinstance(total_rows, int) or total_rows < len(records):
+                raise ValueError("official research record coverage must retain the original denominator")
             selected_records: list[dict[str, Any]] = []
             for record in records[:1]:
                 if not isinstance(record, Mapping):
@@ -687,7 +724,7 @@ def _tighten_optional_section(section: str, value: Any) -> Any:
                 raw_metrics = record.get("metrics")
                 metrics = raw_metrics if isinstance(raw_metrics, list) else []
                 selected_records.append(
-                    _pick(record, ("record_id", "kind", "title", "period", "source_url"))
+                    _pick(record, ("record_id", "kind", "title", "period", "source_url", "xbrl_evidence"))
                     | {
                         "metrics": [
                             _pick(metric, ("key", "value", "unit"))
@@ -703,16 +740,17 @@ def _tighten_optional_section(section: str, value: Any) -> Any:
                 | {
                     "records": selected_records,
                     "records_coverage": {
-                        "total_rows": len(records),
+                        "total_rows": total_rows,
                         "included_rows": len(selected_records),
-                        "omitted_rows": max(0, len(records) - len(selected_records)),
-                        "selection": "newest_1_per_component_due_prompt_budget",
+                        "omitted_rows": total_rows - len(selected_records),
+                        "selection": "first_1_per_component_due_prompt_budget",
                     },
                 }
             )
         return {
             "observed_at": research.get("observed_at"),
             "source_revision": research.get("source_revision"),
+            "source_snapshot_sha256": research.get("source_snapshot_sha256"),
             "components": tightened_components,
         }
     # 120자 절단은 한국어 사업설명 한 문장도 담지 못해 실물에서 문장이 중간에 끊겼다("…기업입니").
@@ -768,6 +806,31 @@ def _minimal_subject_context(value: Any, *, original_bytes: int) -> dict[str, An
     }
 
 
+def _deduplicate_financial_flows(facts: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    """Replace only exact duplicate flow values with indices into retained complete receipts."""
+    rows = facts.get("financial_periods")
+    receipts = _mapping(facts.get("financial_comparison")).get("input_receipts")
+    if not isinstance(rows, list) or not isinstance(receipts, list):
+        return None
+    output = []
+    for row in rows:
+        if not isinstance(row, Mapping) or "comparison_input_index" in row:
+            return None
+        matches = [(index, receipt) for index, receipt in enumerate(receipts) if isinstance(receipt, Mapping)
+            and all(row.get(key) == receipt.get(key) for key in (
+                "period", "fiscal_year", "fiscal_quarter", "statement_scope", "currency", "unit", "income_basis", "cash_flow_basis",
+            )) and all(row.get(key) == _mapping(receipt.get("values")).get(key) for key in FLOW_FIELDS)
+            and row.get("cash_flow_derivation") == receipt.get("cash_flow_derivation")]
+        if len(matches) != 1:
+            return None
+        index, receipt = matches[0]
+        if receipt.get("period_index") != index:
+            return None
+        output.append({key: value for key, value in row.items() if key not in (*FLOW_FIELDS, "cash_flow_derivation", "flow_receipt_source", "flow_periods", "flow_derivations")}
+                      | {"comparison_input_index": index})
+    return output
+
+
 def _fit_fact_budget(
     facts: Mapping[str, Any], *, target_bytes: int, phase: str,
 ) -> dict[str, Any]:
@@ -807,13 +870,17 @@ def _fit_fact_budget(
     #   after : data_quality, cross_section, official_us_research, market_flows,
     #           ownership_and_capital, consensus, news, business_facts, investment_sleeves
     optional_order = (
-        "data_quality", "cross_section_and_market_context", "official_us_research",
+        "data_quality", "cross_section_and_market_context", "official_us_research", "company_macro_context",
         "market_flows", "ownership_and_capital", "consensus", "news", "business_facts",
         "investment_sleeves",
     )
     for section in optional_order:
-        if _json_bytes(result) <= target_bytes or section not in result:
+        if _json_bytes(result) <= target_bytes:
             break
+        if section not in result:
+            continue
+        if isinstance(result[section], Mapping) and result[section].get("status") == "OMITTED_PROMPT_BUDGET":
+            continue
         before = _json_bytes(result[section])
         tightened = _tighten_optional_section(section, result[section])
         after = _json_bytes(tightened)
@@ -825,24 +892,52 @@ def _fit_fact_budget(
             })
 
     for section in optional_order:
-        if _json_bytes(result) <= target_bytes or section not in result:
+        if _json_bytes(result) <= target_bytes:
             break
+        if section not in result:
+            continue
+        if isinstance(result[section], Mapping) and result[section].get("status") == "OMITTED_PROMPT_BUDGET":
+            continue
         before = _json_bytes(result[section])
         if section == "cross_section_and_market_context":
-            result[section] = _minimal_subject_context(result[section], original_bytes=before)
+            replacement = _minimal_subject_context(result[section], original_bytes=before)
             mode = "reduced_to_subject_context"
         else:
-            result[section] = {
+            preserved = ({key: result[section].get(key) for key in (
+                "analysis_id", "evidence_set_id", "pit_cutoff", "rule_version", "input_sha256", "coverage",
+            )} | {"source_block_sha256": hashlib.sha256(json.dumps(
+                result[section], ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            ).encode()).hexdigest()} if section == "company_macro_context" and isinstance(result[section], Mapping) else {})
+            if section == "company_macro_context" and isinstance(result[section], Mapping) and "prompt_projection" in result[section]:
+                preserved["source_block_sha256"] = result[section]["prompt_projection"]["source_block_sha256"]
+            if section == "official_us_research" and isinstance(result[section], Mapping):
+                preserved = {key: result[section].get(key) for key in (
+                    "source_revision", "observed_at", "source_snapshot_sha256",
+                )}
+            replacement = {
                 "status": "OMITTED_PROMPT_BUDGET",
                 "original_bytes": before,
                 "reason": "optional block exceeded the declared fact-sheet byte contract",
+                **preserved,
             }
             mode = "omitted_with_receipt"
+        if _json_bytes(replacement) >= before:
+            continue
+        result[section] = replacement
         audit["compactions"].append({
             "phase": phase, "section": section, "mode": mode,
             "before_bytes": before, "after_bytes": _json_bytes(result[section]),
         })
 
+    if _json_bytes(result) > target_bytes:
+        financials = _deduplicate_financial_flows(result)
+        if financials is not None and _json_bytes(financials) < _json_bytes(result.get("financial_periods")):
+            before = _json_bytes(result["financial_periods"])
+            result["financial_periods"] = financials
+            audit["compactions"].append({
+                "phase": phase, "section": "financial_periods", "mode": "exact_flows_reference_complete_financial_comparison",
+                "before_bytes": before, "after_bytes": _json_bytes(financials),
+            })
     for _ in range(4):
         audit["final_bytes"] = _json_bytes(result)
     if _json_bytes(result) > target_bytes:
@@ -888,6 +983,26 @@ def _enforce_fact_budget(
         )
 
 
+def _project_horizon_for_research(value: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep every scoring axis/gate; do not repeat the full filing bodies beside the capsule."""
+    result = {key: item for key, item in value.items() if key not in {"filing_surface", "filing_assessments"}}
+    assessments = value.get("filing_assessments")
+    surface = _mapping(value.get("filing_surface"))
+    items = surface.get("items")
+    result["filing_projection"] = {
+        "contract": "company_research_filing_dedup.v1",
+        "full_receipt_sha256": hashlib.sha256(json.dumps(
+            value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        ).encode()).hexdigest(),
+        "full_receipt_location": "full_analysis_view.horizon_decision_scores",
+        "omitted_duplicate_fields": ["filing_surface", "filing_assessments"],
+        "full_filing_count": len(items) if isinstance(items, list) else None,
+        "full_assessment_count": len(assessments) if isinstance(assessments, list) else None,
+        "explanation_evidence": "filing_intelligence_selected_findings_and_complete_deterministic_gate",
+    }
+    return result
+
+
 def build_company_research_facts(
     analysis: CompanyAnalysis,
     *,
@@ -910,17 +1025,29 @@ def build_company_research_facts(
     financial_periods, financial_coverage = _project_financial_periods(
         full.get("financial_periods"),
     )
+    # Raw SEC duration facts live in the immutable full packet. Each selected row
+    # carries the same exact field metadata and source reference as the comparison.
+    for row in financial_periods:
+        matches = [receipt for receipt in full["financial_comparison"]["input_receipts"]
+                   if all(receipt.get(key) == row.get(key) for key in
+                          ("period", "fiscal_year", "fiscal_quarter", "statement_scope", "currency", "unit"))]
+        if len(matches) == 1:
+            row.update({key: matches[0][key] for key in ("flow_receipt_source", "flow_periods", "flow_derivations") if key in matches[0]})
     facts = {
         "analysis_lineage": {
             "analysis_id": analysis.analysis_id,
             "revision": analysis.revision,
             "pit_cutoff": analysis.pit_cutoff,
             "evidence_set_id": analysis.evidence.evidence_set_id,
+            **({"candidate_source": analysis.market_snapshot.candidate_source.to_dict()}
+               if analysis.market_snapshot is not None and analysis.market_snapshot.candidate_source is not None else {}),
+            **({"reprocessing": analysis.reprocessing.to_dict()} if analysis.reprocessing is not None else {}),
         },
         "identity": full["identity"],
         "business_facts": _compact(full.get("business_facts"), max_rows=8),
         "financial_periods": financial_periods,
         "financial_period_coverage": financial_coverage,
+        "financial_comparison": full["financial_comparison"],
         "market_snapshot": _compact(full.get("market_snapshot"), max_rows=4),
         "valuation": _compact(full.get("valuation"), max_rows=4),
         "technicals": _compact(full.get("technicals"), max_rows=4),
@@ -935,6 +1062,8 @@ def build_company_research_facts(
         },
         "market_flows": _project_market_flows(full),
         "official_us_research": _project_us_research(full.get("us_research")),
+        **({"company_macro_context": project_company_macro_context(build_company_macro_context(analysis, context["macro_inputs"], candidate_inputs=context.get("candidate_inputs")))}
+           if isinstance(context, Mapping) and isinstance(context.get("macro_inputs"), Mapping) else {}),
         "filing_intelligence": filing_capsule,
         # filing_intelligence already carries coverage/status counts, selected metadata, exact
         # findings and the deterministic gate.  A second 20-row metadata inventory duplicated the
@@ -943,9 +1072,9 @@ def build_company_research_facts(
         "investment_sleeves": _compact(full.get("investment_sleeves"), max_rows=3),
         # Deterministic and horizon-specific.  It is never replaced by the LLM's qualitative
         # profile score and is deliberately ineligible for prompt-budget omission.
-        "horizon_decision_scores": build_horizon_decision_scores(
+        "horizon_decision_scores": _project_horizon_for_research(build_horizon_decision_scores(
             analysis, context=context,
-        ),
+        )),
         "cross_section_and_market_context": _project_research_context(context),
         "data_quality": {
             "sections": _section_health(analysis),
@@ -996,11 +1125,39 @@ SYSTEM_PROMPT = """당신은 롱/숏 헤지펀드의 시니어 기업 리서치 
    symbol·name 원문을 쓴 ``[심볼 · 회사명]``으로 시작한다(이름 없으면 ``[심볼]``). style_views 세 관점은
    독립 평가한다. filing_read는 실제 finding_id와 그 원문에 한정한 analysis의 쌍이다.
    variant_perception은 시장 기대 데이터가 없으면 그 결손을 쓴다.
-7. data_gaps는 실제로 빠진 ``필드·원천·기간``을 구체적으로 쓴다. market_snapshot·technicals·
+7. financial_comparison은 원본 전체 재무 묶음의 연구 계산이다. TTM·분기·누적·연간·연결/별도·통화를
+   섞거나 부족한 새 분기를 과거 연간값으로 대신하지 마라. cash_conversion은 같은 TTM의 영업현금/
+   순이익이고 분모가 0/음수면 비율 판단을 보류한다. 계산 영수증과 input_receipts의 원천·원값을
+   읽고 NOT_READY/PROXY_INPUT을 확정 실적으로 바꾸지 마라. financial_periods의 comparison_input_index가
+   있으면 중복된 현금/손익 금액과 현금 차분 근거는 financial_comparison.input_receipts의 해당 인덱스에
+   그대로 있다. 누락이나 0으로 해석하지 마라. PER/PBR·매매 자격을 새로 계산하지 마라.
+   flow_periods가 있으면 손익/현금 묶음 라벨보다 각 계정의 시작·종료·basis를 우선 읽어라.
+   flow_receipt_source는 원 packet의 SEC 입력 지문이다. flow_derivations의 부족/기간 불일치 사유를
+   읽고, 현금 이자지급액으로 계산한 interest_coverage를 발생주의 이자비용 배율로 설명하지 마라.
+   EPS_DENOMINATOR_NOT_ADDITIVE는 원 EPS 누락이 아니라 누적 EPS의 분기 차분을 제외한 것이다.
+8. data_gaps는 실제로 빠진 ``필드·원천·기간``을 구체적으로 쓴다. market_snapshot·technicals·
    cross_section_and_market_context.peers처럼 입력에 이미 있는 축을 두고 "주가 흐름 상세 분석 필요",
-   "경쟁사 비교 분석 필요" 같은 포괄적 과제를 결손으로 쓰지 마라."""
-PROMPT_REVISION = "company_research_advisor.v10." + hashlib.sha1(
-    SYSTEM_PROMPT.encode("utf-8")
+   "경쟁사 비교 분석 필요" 같은 포괄적 과제를 결손으로 쓰지 마라.
+9. official_us_research의 XBRL 차원 값은 xbrl_evidence의 OBSERVED·단위 정의·기간·축/구성원에
+   한정한다. NOT_READY와 근거 없는 구 판본은 숫자 비교에 쓰지 말고 원문·제외 이유를 읽는다.
+   SEC 접수 시각은 문서 실제 수신 시각의 증거가 아니다. 지역 매출을 통화 노출·최종 수요·
+   금리/환율의 기업 순효과로 단정하거나 새 매매 후보를 만들지 마라.
+10. company_macro_context는 회사 원 분석 기준시점까지 수집된 공식 지표와 기록된 시장 반응의
+    조건부 대조다. candidate_review는 정확한 후보/스캔/원 봉 판본의 기존 관찰 가설과 원 분석
+    가격거리만 읽는다. CONDITIONAL_SETUP_OBSERVED나 SUPPORTED를 새 후보 선정·현재 진입 자격·
+    기업 매크로 수혜로 바꾸지 마라. 원 confirmation/invalidation/timeout은 실행 소비자 소유이며
+    이 설명에서 평가하지 않는다. HELD/만료/근거 부족과 실제 반증을 구분한다.
+    event_id·수집 지문·단위·기간·반대 근거를 읽고 PARTIAL_SUPPORT를 국면이나
+    기업 수혜 확정으로 바꾸지 마라. 회사 재무/사업 자료 존재는 통화·헤지·고객 수요·변동금리
+    노출 충족이 아니다. business_comparison은 해독된 계정·차원/기업·단위와 전년 같은 보고 경계의
+    원 값 비교다. retained 자료 범위·수정 보고 충돌·비양수 분모/미확인 이유를 유지하고 전체 최신
+    실적·사업모델 비교군·기업 수혜로 바꾸지 마라. columns/rows는 열과 위치를 대응하고
+    constants는 모든 행의 동일 값이다(null·0·false 구분). domain_index/domain_bases·
+    source_record_index/source_document_index는 같은 블록의 표 참조다.
+    원문 reference는 원 패킷의 경로·지문이며 생략한 원문 내용을 추측하지 마라.
+    미평가 전략 자격·가격거리·무효화/만료를 만들지 마라."""
+PROMPT_REVISION = "company_research_advisor.v20." + hashlib.sha1(
+    (SYSTEM_PROMPT + SHARED_TABULAR_JSON_READER_INSTRUCTION).encode("utf-8")
 ).hexdigest()[:8]
 
 # ``format: "json"`` only guarantees syntactically valid JSON.  In live INHD probing qwen2.5
@@ -1086,7 +1243,9 @@ def _score(value: Any) -> float | None:
 
 def _known_findings(facts: Mapping[str, Any]) -> dict[str, str]:
     capsule = facts.get("filing_intelligence")
-    filings = capsule.get("filings") if isinstance(capsule, Mapping) else []
+    filings = capsule.get("filings", []) if isinstance(capsule, Mapping) else []
+    if not isinstance(filings, list):
+        raise CompanyResearchAdviceUnavailable("공시 finding 목록이 손상됐습니다")
     return {
         str(finding["finding_id"]): str(finding["text"])
         for filing in filings if isinstance(filing, Mapping)
@@ -1439,7 +1598,7 @@ def _company_prompt_request(
     )
     anchor = _subject_anchor(facts)
     final_instruction = (
-        TABULAR_JSON_READER_INSTRUCTION
+        SHARED_TABULAR_JSON_READER_INSTRUCTION
         + f"\n\n최종 출력 명령: SYSTEM의 company research JSON 스키마만 출력하고, headline은 "
         f"반드시 정확히 {anchor}로 시작한 한국어 문장으로 써라.{finding_instruction}{repair_text}"
     )
@@ -1476,7 +1635,9 @@ def _company_prompt_request(
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {
-            "role": "user", "content": compact_llm_json(prompt_facts) + final_instruction,
+            "role": "user", "content": compact_llm_json(
+                prompt_facts, share_constants=True, share_strings=True,
+            ) + final_instruction,
         },
     ]
     return messages, output_schema
@@ -1544,6 +1705,116 @@ def _fingerprint(facts: Mapping[str, Any], *, model: str, knowledge_key: str) ->
     return f"{PROMPT_REVISION}|{model}|{knowledge_key}|{digest}"
 
 
+def _content_sha256(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def _cached_facts_match_receipt(advice: Mapping[str, Any], receipt: Mapping[str, Any]) -> bool:
+    facts = advice.get("fact_sheet")
+    model = advice.get("model")
+    if not isinstance(facts, Mapping) or not isinstance(model, str) or not model.strip():
+        return False
+    lineage = facts.get("analysis_lineage")
+    if not isinstance(lineage, Mapping) or any(lineage.get(key) != receipt.get(source_key)
+            for key, source_key in (("analysis_id", "source_analysis_id"), ("revision", "source_analysis_revision"),
+                                    ("pit_cutoff", "source_pit_cutoff"), ("evidence_set_id", "evidence_set_id"))):
+        return False
+    try:
+        digest = _content_sha256(facts)
+    except (TypeError, ValueError):
+        return False
+    expected = f"{receipt.get('prompt_revision')}|{model}|{receipt.get('knowledge_fingerprint')}|{digest}"
+    return advice.get("source_fingerprint") == expected
+
+
+def cached_company_macro_review(advice: Mapping[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Return only the exact backend review captured with this stored research, never a new join."""
+    reference = advice.get("knowledge_input_receipt")
+    requirement = advice.get("knowledge_publication_source_requirement")
+    if reference is not None or requirement is not None:
+        basis = advice.get("research_basis_receipt")
+        if (not isinstance(basis, Mapping) or not isinstance(advice.get("generated_at_utc"), str)
+                or not valid_knowledge_receipt(reference, basis, generated_at_utc=advice["generated_at_utc"])
+                or not valid_knowledge_requirement(requirement, reference)):
+            return None, "NOT_READY_REFERENCE_RECEIPT"
+    review = advice.get("macro_review")
+    if review is None:
+        return None, "NOT_CAPTURED"
+    receipt = advice.get("research_basis_receipt")
+    if not isinstance(review, dict) or not isinstance(receipt, Mapping):
+        return None, "NOT_READY_RECEIPT_REQUIRED"
+    if (any(not isinstance(receipt.get(key), str) or not receipt[key].strip() for key in (
+            "source_analysis_id", "source_analysis_revision", "source_pit_cutoff", "evidence_set_id",
+            "knowledge_fingerprint", "macro_rule_version", "prompt_revision"))
+            or any(not isinstance(receipt.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", receipt[key])
+                   for key in ("analysis_document_sha256", "macro_review_sha256", "macro_input_sha256",
+                               "knowledge_input_sha256"))):
+        return None, "NOT_READY_SOURCE_RECEIPT_INCOMPLETE"
+    try:
+        if (receipt.get("schema") != "company_research_basis.v1"
+                or advice.get("research_basis_fingerprint") != _content_sha256(receipt)
+                or receipt.get("macro_review_sha256") != _content_sha256(review)):
+            return None, "NOT_READY_RECEIPT_MISMATCH"
+    except (TypeError, ValueError):
+        return None, "NOT_READY_CORRUPT_REVIEW"
+    if not _cached_facts_match_receipt(advice, receipt):
+        return None, "NOT_READY_FACTS_RECEIPT_MISMATCH"
+    snapshot = advice.get("macro_input_receipt")
+    if snapshot is not None:
+        from stockbot.analysis.company_macro_context import _instant, macro_input_receipt
+
+        try:
+            inputs = snapshot.get("input_document") if isinstance(snapshot, Mapping) else None
+            if (not isinstance(inputs, Mapping) or macro_input_receipt(inputs) != snapshot
+                    or snapshot.get("input_sha256") != receipt.get("macro_input_sha256")
+                    or inputs.get("schema") != "company_macro_inputs.v1"
+                    or _instant(inputs.get("pit_cutoff")) is None
+                    or _instant(inputs.get("pit_cutoff")) != _instant(receipt.get("source_pit_cutoff"))):
+                return None, "NOT_READY_MACRO_INPUT_RECEIPT_MISMATCH"
+        except (TypeError, ValueError):
+            return None, "NOT_READY_MACRO_INPUT_RECEIPT_MISMATCH"
+    requirement = advice.get("macro_publication_source_requirement")
+    if requirement is not None:
+        from stockbot.analysis.company_macro_context import valid_macro_publication_requirement
+
+        if not isinstance(snapshot, Mapping) or not valid_macro_publication_requirement(requirement, snapshot):
+            return None, "NOT_READY_MACRO_INPUT_RECEIPT_MISMATCH"
+    if (any(receipt.get(key) != advice.get(key) for key in (
+            "source_analysis_id", "source_analysis_revision", "source_pit_cutoff", "knowledge_fingerprint"))
+            or review.get("analysis_id") != receipt.get("source_analysis_id")
+            or review.get("pit_cutoff") != receipt.get("source_pit_cutoff")
+            or review.get("evidence_set_id") != receipt.get("evidence_set_id")
+            or review.get("company_document_sha256") != receipt.get("analysis_document_sha256")
+            or review.get("rule_version") != receipt.get("macro_rule_version")
+            or review.get("input_sha256") != receipt.get("macro_input_sha256")
+            or review.get("authority") != "EXPLANATION_ONLY"
+            or type(review.get("trade_weight")) is not int or review["trade_weight"] != 0):
+        return None, "NOT_READY_SOURCE_MISMATCH"
+    company_inputs = review.get("company_inputs")
+    if isinstance(company_inputs, Mapping) and "business_comparison" in company_inputs:
+        from stockbot.analysis.business_comparison import valid_business_comparison
+
+        comparison = company_inputs["business_comparison"]
+        source = comparison.get("source_inputs") if isinstance(comparison, Mapping) else None
+        if (not valid_business_comparison(comparison) or not isinstance(source, Mapping)
+                or any(source.get(left) != receipt.get(right) for left, right in (
+                    ("analysis_id", "source_analysis_id"), ("analysis_revision", "source_analysis_revision"),
+                    ("analysis_document_sha256", "analysis_document_sha256"),
+                    ("evidence_set_id", "evidence_set_id"), ("pit_cutoff", "source_pit_cutoff")))
+                or source.get("subject", {}).get("symbol") != advice.get("symbol")
+                or source.get("subject", {}).get("market") != advice.get("market")):
+            return None, "NOT_READY_BUSINESS_COMPARISON_MISMATCH"
+    if "candidate_review" in review:
+        from stockbot.analysis.company_candidate_review import valid_company_candidate_review
+
+        if not valid_company_candidate_review(review["candidate_review"],
+                analysis_sha256=receipt["analysis_document_sha256"], market=advice.get("market"),
+                symbol=advice.get("symbol")):
+            return None, "NOT_READY_CANDIDATE_REVIEW_MISMATCH"
+    return copy.deepcopy(review), "CAPTURED_RESEARCH_INPUT"
+
+
 def generate_company_research_advice(
     analysis: CompanyAnalysis,
     *,
@@ -1554,15 +1825,53 @@ def generate_company_research_advice(
     model: str | None = None,
     force: bool = False,
     generate_fn=None,
+    publication_source: CompanyAnalysisPublicationPin | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Generate or reuse one revision-pinned, position-free company research brief."""
+    # Runtime import avoids the packet producer -> fact projection import cycle.
+    from stockbot.analysis.company_decision_packet import (
+        build_company_decision_packet,
+        validate_company_decision_packet,
+    )
+
+    if publication_source is not None:
+        try:
+            publication_source.validate_analysis(analysis)
+            publication_source.validate_context(context)
+            if publication_source.macro_source is not None:
+                context = {**dict(context or {}), "macro_publication_source_requirement": publication_source.macro_requirement()}
+        except AnalysisSourceChanged as exc:
+            raise AnalysisArtifactPublicationConflict(str(exc)) from exc
     resolved_model = resolve_model(model)
-    knowledge = search_knowledge(
+    if decision_packet is not None and not isinstance(decision_packet, Mapping):
+        raise CompanyResearchAdviceUnavailable("공통 판단 패킷이 객체가 아닙니다")
+    try:
+        decision_packet = (
+            validate_company_decision_packet(decision_packet, analysis, context=context)
+            if isinstance(decision_packet, Mapping)
+            else build_company_decision_packet(analysis, context=context)
+        )
+    except (TypeError, ValueError) as exc:
+        raise CompanyResearchAdviceUnavailable(f"공통 판단 패킷 원 입력 검증 실패: {exc}") from exc
+    base_facts = dict(decision_packet["company_facts"])
+    macro_review = decision_packet.get("macro_review")
+    macro_input_snapshot = copy.deepcopy(decision_packet.get("macro_input_receipt"))
+    path = company_research_advice_path(state_dir, analysis.identity.market, analysis.identity.symbol)
+    cached, prior_sha256 = read_artifact_cache(path)
+    knowledge_source = None
+    if publication_source is not None:
+        try:
+            knowledge_source = KnowledgePublicationPin.capture(knowledge_root)
+        except (KnowledgeSourceUnavailable, OSError) as exc:
+            raise AnalysisArtifactHistoryUnavailable(f"연구 참고자료 원천 캡처 실패: {exc}") from exc
+    search = search_knowledge_with_receipt if knowledge_source is not None else search_knowledge
+    knowledge_result = search(
         knowledge_root,
         symbol=analysis.identity.symbol,
         sector=analysis.identity.sector,
         limit=DEFAULT_TOP_N,
         char_budget=DEFAULT_CHAR_BUDGET,
+        **({"corpus_items": knowledge_source.items, "as_of": knowledge_source.reference_as_of(cached)} if knowledge_source is not None else {}),
         semantic_query=investment_knowledge_query(
             analysis.identity.symbol,
             name=analysis.identity.name,
@@ -1570,25 +1879,45 @@ def generate_company_research_advice(
             focus="기업 자체 리서치와 기간별 투자 적합성",
         ),
     )
-    packet_facts = (
-        decision_packet.get("company_facts")
-        if isinstance(decision_packet, Mapping) else None
-    )
-    if packet_facts is not None:
-        if not isinstance(packet_facts, Mapping):
-            raise CompanyResearchAdviceUnavailable(
-                "공통 판단 패킷의 company_facts가 손상됐습니다"
-            )
-        lineage = packet_facts.get("analysis_lineage")
-        if not isinstance(lineage, Mapping) or lineage.get("analysis_id") != analysis.analysis_id:
-            raise CompanyResearchAdviceUnavailable(
-                "공통 판단 패킷과 종목분석 analysis_id가 일치하지 않습니다"
-            )
-        base_facts = dict(packet_facts)
+    if knowledge_source is not None:
+        knowledge, retrieval = knowledge_result
+        knowledge_source = knowledge_source.with_selection(knowledge, retrieval=retrieval)
+        if (isinstance(cached, dict) and isinstance(cached.get("generated_at_utc"), str)
+                and valid_knowledge_receipt(cached.get("knowledge_input_receipt"), cached.get("research_basis_receipt"),
+                                            generated_at_utc=cached["generated_at_utc"])):
+            knowledge_source = knowledge_source.reuse_original_capture(cached["knowledge_input_receipt"])
+        publication_source = replace(publication_source, knowledge_source=knowledge_source)
     else:
-        base_facts = build_company_research_facts(analysis, context=context)
+        knowledge = knowledge_result
+    basis_receipt = {
+        "schema": "company_research_basis.v1",
+        "source_analysis_id": analysis.analysis_id,
+        "source_analysis_revision": analysis.revision,
+        "source_pit_cutoff": analysis.pit_cutoff,
+        "evidence_set_id": analysis.evidence.evidence_set_id,
+        "analysis_document_sha256": _content_sha256(analysis.to_dict()),
+        "knowledge_fingerprint": knowledge_fingerprint(knowledge),
+        "knowledge_input_sha256": _content_sha256([item.to_dict() for item in knowledge]),
+        "prompt_revision": PROMPT_REVISION,
+        "macro_review_sha256": _content_sha256(macro_review) if macro_review is not None else None,
+        "macro_input_sha256": macro_review.get("input_sha256") if isinstance(macro_review, Mapping) else None,
+        "macro_rule_version": macro_review.get("rule_version") if isinstance(macro_review, Mapping) else None,
+    }
+    if knowledge_source is not None and knowledge_source.receipt()["schema"] == "company_knowledge_input_receipt.v3":
+        basis_receipt["knowledge_registration_sha256"] = knowledge_source.receipt()["registration_input_sha256"]
+    basis_fingerprint = _content_sha256(basis_receipt)
+    enriched = attach_knowledge(base_facts, knowledge)
+    if knowledge_source is not None and "참고_자료" in enriched:
+        enriched["참고_자료"] = {**enriched["참고_자료"],
+            "시각범위": "현재 조회한 참고자료이며 회사 분석 기준시점의 가용성을 입증하지 않습니다. 이후 자료를 당시 판단 근거로 쓰지 마십시오. 로컬 게시 관측의 원문 일치도 원자료 공개나 과거 가용성의 증명이 아니며 미확인을 정상으로 해석하지 마십시오."}
+        if knowledge_source.receipt()["schema"] == "company_knowledge_input_receipt.v3":
+            selected_ids = {item.item_id for item in knowledge}
+            enriched["참고_자료"]["로컬_등록_연결"] = [
+                {"item_id": row["path"].split("/")[1].removesuffix(".json"), "status": row["status"], "reason": row["reason"]}
+                for row in knowledge_source.receipt()["input_document"]["registration_capture"]["items"]
+                if row["path"].split("/")[1].removesuffix(".json") in selected_ids]
     facts = _fit_fact_budget(
-        attach_knowledge(base_facts, knowledge),
+        enriched,
         target_bytes=_MAX_FACT_BYTES,
         phase="knowledge_attached",
     )
@@ -1601,25 +1930,44 @@ def generate_company_research_advice(
     fingerprint = _fingerprint(
         facts, model=resolved_model, knowledge_key=knowledge_fingerprint(knowledge),
     )
-    path = company_research_advice_path(
-        state_dir, analysis.identity.market, analysis.identity.symbol,
-    )
-    if not force:
-        try:
-            cached = read_json_or_none(path)
-        except (OSError, ValueError):
-            cached = None
-        if (
-            isinstance(cached, dict)
+    if (
+            not force
+            and isinstance(cached, dict)
             and cached.get("schema_version") == SCHEMA_VERSION
             and cached.get("source_analysis_id") == analysis.analysis_id
+            and cached.get("source_analysis_revision") == analysis.revision
+            and cached.get("source_pit_cutoff") == analysis.pit_cutoff
             and cached.get("model") == resolved_model
+            and cached.get("knowledge_fingerprint") == basis_receipt["knowledge_fingerprint"]
+            and cached.get("execution_authority") == "RESEARCH_ONLY"
+            and cached.get("research_basis_receipt") == basis_receipt
+            and cached.get("research_basis_fingerprint") == basis_fingerprint
+            and (publication_source is None or cached.get("publication_source_requirement") == publication_source.requirement())
+            and cached.get("macro_input_receipt") == macro_input_snapshot
+            and (publication_source is None or cached.get("macro_publication_source_requirement") == publication_source.macro_requirement())
+            and (knowledge_source is None or (cached.get("knowledge_input_receipt") == knowledge_source.receipt()
+                 and cached.get("knowledge_publication_source_requirement") == knowledge_source.requirement()
+                 and isinstance(cached.get("generated_at_utc"), str)
+                 and valid_knowledge_receipt(cached["knowledge_input_receipt"], basis_receipt, generated_at_utc=cached["generated_at_utc"])))
+            and _cached_facts_match_receipt(cached, basis_receipt)
             and str(cached.get("source_fingerprint") or "").startswith(
                 f"{PROMPT_REVISION}|{resolved_model}|"
             )
-        ):
+    ):
+        cached_review, review_status = cached_company_macro_review(cached)
+        if ((macro_review is None and review_status == "NOT_CAPTURED")
+                or (macro_review is not None and review_status == "CAPTURED_RESEARCH_INPUT"
+                    and cached_review == macro_review)):
+            if publication_source is not None:
+                try:
+                    publication_source.run(lambda: None)
+                except AnalysisSourceChanged as exc:
+                    raise AnalysisArtifactPublicationConflict("원천 분석이 바뀌어 기존 연구를 재사용하지 않았습니다") from exc
+                except (AnalysisLakeUnavailable, RuntimeError, ValueError, OSError) as exc:
+                    raise AnalysisArtifactHistoryUnavailable(f"연구 원천 대조 실패: {exc}") from exc
             return cached, True
 
+    require_artifact_writer()  # No costly LLM call when the required preservation capability is absent.
     generate = generate_fn or _default_generate
     errors: list[str] = []
     advice: dict[str, Any] | None = None
@@ -1702,12 +2050,21 @@ def generate_company_research_advice(
         "eligible_for_live": False,
         "order_calls": 0,
         "fact_sheet": facts,
-        "decision_packet_id": (
-            decision_packet.get("packet_id")
-            if isinstance(decision_packet, Mapping) else None
-        ),
+        "decision_packet_id": decision_packet["packet_id"],
+        "research_basis_receipt": basis_receipt,
+        "research_basis_fingerprint": basis_fingerprint,
+        **({"publication_source_requirement": publication_source.requirement()} if publication_source is not None else {}),
+        **({"macro_publication_source_requirement": publication_source.macro_requirement()}
+           if publication_source is not None and publication_source.macro_source is not None else {}),
+        **({"macro_input_receipt": macro_input_snapshot} if macro_input_snapshot is not None else {}),
+        **({"knowledge_input_receipt": knowledge_source.receipt(),
+            "knowledge_publication_source_requirement": knowledge_source.requirement()} if knowledge_source is not None else {}),
+        **({"macro_review": copy.deepcopy(macro_review)} if macro_review is not None else {}),
     })
-    write_json(path, advice)
+    publish_analysis_artifact(path, advice, state_dir=state_dir,
+        market=analysis.identity.market, symbol=analysis.identity.symbol,
+        kind="COMPANY_RESEARCH", expected_prior_sha256=prior_sha256,
+        publication_source=publication_source)
     return advice, False
 
 
@@ -1718,6 +2075,7 @@ __all__ = [
     "SYSTEM_PROMPT",
     "CompanyResearchAdviceUnavailable",
     "build_company_research_facts",
+    "cached_company_macro_review",
     "generate_company_research_advice",
     "resolve_model",
     "validate_company_research_advice",

@@ -34,13 +34,13 @@ import stockcore  # noqa: E402
 from stockbot_io.jobs.ingest_bars import EXIT_LAKE, EXIT_OK, EXIT_PROVIDER, main  # noqa: E402
 from stockbot_io.manifest import PIN_REGISTRY_SCHEMA, SCHEMA  # noqa: E402
 
-DATE = "2026-09-19"
-BAS_DD = "20260919"
+DATE = "2026-09-21"
+BAS_DD = "20260921"
 API_KEY_ENV = "KRX_OPENAPI_KEY_TEST"
 API_KEY = "not-a-real-key"
-#: `D1` 파티션은 거래일이 아니라 한 달이다 — 2026-09-19 는 `period=2026-09` 에 들어간다.
+#: `D1` 파티션은 거래일이 아니라 한 달이다 — 2026-09-21 는 `period=2026-09` 에 들어간다.
 PARTITION = "market=KR/tf=D1/period=2026-09"
-EXPECTED_TS_NS = 20_715 * 86_400 * 1_000_000_000
+EXPECTED_TS_NS = 20_717 * 86_400 * 1_000_000_000
 #: 같은 달의 앞선 거래일 — 같은 파티션에 누적된다.
 DATE_18 = "2026-09-18"
 BAS_DD_18 = "20260918"
@@ -978,7 +978,7 @@ def test_id_scheme_of_reads_the_lineage_and_reports_a_mixture(lake_root) -> None
     from stockbot_io.jobs.ingest_bars import id_scheme_of
 
     assert id_scheme_of([]) is None
-    assert id_scheme_of(["krx_openapi:2026-09-19:sto/stk_bydd_trd:abc"]) is None
+    assert id_scheme_of(["krx_openapi:2026-09-21:sto/stk_bydd_trd:abc"]) is None
     assert id_scheme_of(["id-scheme:raw", "krx_openapi:x"]) == "raw"
     assert id_scheme_of(["id-scheme:canonical"]) == "canonical"
     assert id_scheme_of(["id-scheme:canonical", "id-scheme:raw"]) == "canonical + raw"

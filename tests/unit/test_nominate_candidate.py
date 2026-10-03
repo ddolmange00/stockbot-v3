@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from stockbot.analysis.nominate_candidate import (
+    ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT,
     EvaluationRequestError,
     EvaluationRequestState,
     ScenarioEvaluationRequest,
@@ -95,6 +96,7 @@ def _analysis(
         "revision": revision,
         "evidence_set_id": "evidence-1",
         "quick": {
+            "pit_cutoff": NOW.isoformat(),
             "market_snapshot": {"bar_revision": bar_revision, "price_as_of": price_as_of},
             "section_health": [["price_bars", price_bars_health]],
         },
@@ -218,6 +220,61 @@ def test_nomination_accepts_stale_labelled_analysis_and_records_the_label(tmp_pa
     assert ScenarioEvaluationStore(tmp_path).load(
         "evaluation-stale-label"
     ).analysis_price_bars_health == "STALE"
+
+
+@pytest.mark.parametrize("mutation,error", [
+    ("ready", None),
+    ("not_ready", "DAILY_BASIS_NOT_READY"),
+    ("bad_count", "DAILY_BASIS_INVALID"),
+    ("wrong_revision", "DAILY_BASIS_INVALID"),
+    ("wrong_market", "DAILY_BASIS_INVALID"),
+    ("unknown_session", "DAILY_BASIS_INVALID"),
+    ("missing_field", "DAILY_BASIS_INVALID"),
+    ("after_price", "DAILY_BASIS_AFTER_PRICE"),
+])
+def test_nomination_does_not_accept_equal_bar_ids_with_unusable_completed_receipt(
+    tmp_path, mutation, error,
+):
+    from stockbot.analysis.daily_analysis_basis import completed_daily_series
+    from stockbot.analysis.nominate_candidate import check_analysis_candidate_consistency
+    from tests.unit.test_daily_analysis_basis import source
+
+    raw = source("KR", NOW.isoformat(), ["2026-07-28", "2026-07-29", "2026-07-30"])
+    child, basis = completed_daily_series(raw)
+    receipt = basis.to_dict()
+    analysis = _analysis(bar_revision=child.bar_set_id)
+    candidate = _candidate()
+    candidate["bar_revision"] = child.bar_set_id
+    candidate["scenario_match_set"]["outcomes"][0]["evidence_keys"] = [child.bar_set_id]
+    if mutation == "not_ready":
+        receipt.update(status="NOT_READY", included_count=0, completed_bar_revision=None,
+            completed_through=None, completed_at=None, blank_reason="session boundaries unknown")
+    elif mutation == "bad_count":
+        receipt["included_count"] = 0
+    elif mutation == "wrong_revision":
+        receipt["completed_bar_revision"] = raw.bar_set_id
+    elif mutation == "wrong_market":
+        receipt["market"] = "US"
+    elif mutation == "unknown_session":
+        receipt["exclusions"] = [{"date": "2026-07-30", "reason": "CALENDAR_UNKNOWN"}]
+    elif mutation == "missing_field":
+        del receipt["cutoff"]
+    elif mutation == "after_price":
+        receipt["cutoff"] = (NOW + timedelta(minutes=1)).isoformat()
+    analysis["quick"]["market_snapshot"]["daily_basis"] = receipt
+    verdict = check_analysis_candidate_consistency(analysis,
+        candidate_bar_revision=child.bar_set_id, candidate_asof=NOW.isoformat())
+    if error is None:
+        assert verdict.ok and verdict.code == "EXACT"
+        request = nominate_candidate(tmp_path, candidate=candidate, analysis=analysis,
+            scenario_id="scenario-1", expected_analysis_revision="analysis.rev1", actor="desk", now=NOW)
+        assert ScenarioEvaluationStore(tmp_path).load(request.request_id) == request
+        return
+    assert not verdict.ok and verdict.code == error
+    with pytest.raises(EvaluationRequestError):
+        nominate_candidate(tmp_path, candidate=candidate, analysis=analysis,
+            scenario_id="scenario-1", expected_analysis_revision="analysis.rev1", actor="desk", now=NOW)
+    assert ScenarioEvaluationStore(tmp_path).load_all().requests == ()
 
 
 def test_nomination_rejects_analysis_market_older_than_candidate_cutoff(tmp_path):
@@ -440,15 +497,19 @@ def test_nomination_freezes_the_consumer_contract_of_the_analysis_not_the_whole_
 
     assert request.schema_version == "scenario_evaluation.v2"
     assert request.pinned_analysis == {
+        "analysis_consistency_contract": ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT,
         "symbol": "005930",
         "analysis_id": "analysis-1",
         "revision": "analysis.rev1",
         "evidence_set_id": "evidence-1",
-        "quick": {"section_health": [["price_bars", "LIVE"]]},
+        "market": "KR",
+        "quick": {"section_health": [["price_bars", "LIVE"]],
+                  "pit_cutoff": NOW.isoformat(),
+                  "market_snapshot": {"bar_revision": "bars.rev1", "price_as_of": NOW.isoformat()}},
     }
     # 전문 사본 금지 — 소비자가 읽지 않는 축은 싣지 않는다(두 번째 사본 = 계보 분기).
-    assert "market_snapshot" not in request.pinned_analysis["quick"]
-    assert "market" not in request.pinned_analysis
+    assert "price" not in request.pinned_analysis["quick"]["market_snapshot"]
+    assert "financial_periods" not in request.pinned_analysis
     reloaded = ScenarioEvaluationStore(tmp_path).load("evaluation-1")
     assert reloaded.pinned_analysis == request.pinned_analysis
 
@@ -509,3 +570,79 @@ def test_pinned_projection_rejects_a_malformed_persisted_value(tmp_path):
 
     with pytest.raises(EvaluationRequestError, match="pinned_analysis must be an object"):
         ScenarioEvaluationRequest.from_dict(raw)
+
+
+@pytest.mark.parametrize("missing", [
+    "parent_analysis_id", "reprocessed_at", "policy_revision", "basis_revision",
+    "benchmark_status", "interpretation", "schema_version",
+])
+def test_reprocessing_receipt_does_not_default_missing_provenance(missing):
+    from stockbot.shared.contracts.company_analysis import AnalysisReprocessingReceipt
+
+    receipt = AnalysisReprocessingReceipt(parent_analysis_id="parent", reprocessed_at=NOW.isoformat(),
+        policy_revision="completed_daily_reprocessing.v1", basis_revision="daily_basis_fixture").to_dict()
+    del receipt[missing]
+    with pytest.raises(ValueError, match=f"reprocessing requires {missing}"):
+        AnalysisReprocessingReceipt.from_dict(receipt)
+
+
+@pytest.mark.parametrize("mutation,code", [
+    ("basis", "ANALYSIS_REPROCESSING_INVALID"),
+    ("parent", "ANALYSIS_REPROCESSING_INVALID"),
+    ("naive", "ANALYSIS_REPROCESSING_INVALID"),
+    ("role", "ANALYSIS_REPROCESSING_INVALID"),
+    ("before_pit", "ANALYSIS_REPROCESSING_INVALID"),
+    ("future_pit", "ANALYSIS_PIT_AFTER_CANDIDATE"),
+])
+def test_retrospective_receipt_must_match_selected_view_basis_and_clocks(mutation, code):
+    from stockbot.analysis.daily_analysis_basis import completed_daily_series
+    from stockbot.analysis.nominate_candidate import check_analysis_candidate_consistency
+    from stockbot.shared.contracts.company_analysis import AnalysisReprocessingReceipt
+    from tests.unit.test_daily_analysis_basis import source
+
+    raw = source("KR", NOW.isoformat(), ["2026-07-28", "2026-07-29", "2026-07-30"])
+    child, basis = completed_daily_series(raw)
+    analysis = _analysis(bar_revision=child.bar_set_id)
+    view = analysis["quick"]
+    view["market_snapshot"]["daily_basis"] = basis.to_dict()
+    receipt = AnalysisReprocessingReceipt(parent_analysis_id="parent", reprocessed_at=NOW.isoformat(),
+        policy_revision="completed_daily_reprocessing.v1", basis_revision=basis.revision).to_dict()
+    if mutation == "basis":
+        receipt["basis_revision"] = "unrelated_basis"
+    elif mutation == "parent":
+        receipt["parent_analysis_id"] = analysis["analysis_id"]
+    elif mutation == "naive":
+        receipt["reprocessed_at"] = "2026-07-30T01:00:00"
+    elif mutation == "role":
+        receipt["interpretation"] = "ORIGINAL_DECISION"
+    elif mutation == "before_pit":
+        receipt["reprocessed_at"] = (NOW - timedelta(minutes=1)).isoformat()
+    elif mutation == "future_pit":
+        view["pit_cutoff"] = (NOW + timedelta(minutes=1)).isoformat()
+    view["reprocessing"] = receipt
+    verdict = check_analysis_candidate_consistency(analysis,
+        candidate_bar_revision=child.bar_set_id, candidate_asof=NOW.isoformat())
+    assert not verdict.ok and verdict.code == code
+
+
+def test_frozen_projection_uses_health_and_clock_from_the_same_view_as_the_bars():
+    from stockbot.analysis.nominate_candidate import project_pinned_analysis
+
+    analysis = _analysis()
+    selected = analysis.pop("quick")
+    analysis["quick"] = {"section_health": [["price_bars", "UNSUPPORTED"]]}
+    analysis["full"] = selected
+    frozen = project_pinned_analysis(analysis)
+    assert frozen["quick"]["section_health"] == [["price_bars", "LIVE"]]
+    assert frozen["quick"]["pit_cutoff"] == selected["pit_cutoff"]
+    assert frozen["quick"]["market_snapshot"] == selected["market_snapshot"]
+
+
+def test_an_omitted_correction_in_quick_is_not_repaired_using_another_view():
+    from stockbot.analysis.nominate_candidate import check_analysis_candidate_consistency
+
+    analysis = _analysis()
+    analysis["full"] = {"reprocessing": {"interpretation": "RETROSPECTIVE_CORRECTION"}}
+    verdict = check_analysis_candidate_consistency(analysis,
+        candidate_bar_revision="bars.rev1", candidate_asof=NOW.isoformat())
+    assert not verdict.ok and verdict.code == "ANALYSIS_REPROCESSING_VIEW_MISMATCH"

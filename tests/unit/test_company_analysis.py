@@ -1120,6 +1120,7 @@ def test_consensus_target_summary_uses_only_in_window_firms() -> None:
 
     assert summary.stale is False
     assert summary.sample == 1 and summary.target_firm_count == 2
+    assert summary.adopted_target_firm_count == 1 and summary.history_target_firm_count == 2
     assert summary.avg == 90_000.0  # 1년 전 목표가 10,000 은 평균을 끌어내리지 못한다
     assert summary.latest_date == "2026-07-01" and summary.oldest_date == "2026-07-01"
 
@@ -1152,6 +1153,43 @@ def test_legacy_consensus_document_parses_with_unjudged_recency_fields() -> None
     assert restored.targets_stale is None and restored.target_firm_count is None
     assert restored.recency_window_days is None
     assert restored.target_price_avg == 100_000.0  # 기존 필드 의미는 그대로
+
+
+def test_consensus_adoption_excludes_future_and_old_firms_without_erasing_history() -> None:
+    opinions = (
+        ConsensusOpinion(date="2026-08-01", firm="미래", opinion="매수", change="NEW", target_price=500_000.0),
+        ConsensusOpinion(date="2026-07-29", firm="최근", opinion="매수", change="NEW", target_price=380_000.0),
+        ConsensusOpinion(date="2026-07-01", firm="최근", opinion="매수", change="NEW", target_price=350_000.0),
+        ConsensusOpinion(date="2025-12-01", firm="과거1", opinion="매수", change="NEW", target_price=200_000.0),
+        ConsensusOpinion(date="2025-11-01", firm="과거2", opinion="매수", change="NEW", target_price=100_000.0),
+    )
+    summary = summarize_consensus_targets(opinions, window_end="2026-07-30")
+    assert summary.avg == 380_000.0 and summary.sample == 1
+    assert summary.adopted_target_firm_count == 1
+    assert summary.history_target_firm_count == 3 and summary.firm_count == 3
+    assert summary.latest_date == summary.oldest_date == "2026-07-29"
+    snapshot = build_consensus_snapshot(
+        opinions, as_of="2026-07-30T00:00:00+00:00", source_revision="consensus:test-pit",
+        window_start="2025-07-30", window_end="2026-07-30",
+    )
+    assert len(snapshot.opinions) == 4 and snapshot.target_summary_revision == "consensus_targets.v2"
+    assert snapshot.adopted_target_firm_count == 1
+    assert snapshot.history_target_firm_count == 3
+    assert ConsensusSnapshot.from_dict(snapshot.to_dict()) == snapshot
+
+
+def test_aggregate_consensus_missing_sample_count_stays_unknown_not_zero() -> None:
+    snapshot = ConsensusSnapshot(
+        as_of="2026-07-30T00:00:00+00:00", source_revision="aggregate:unknown-count",
+        window_start="2026-07-01", window_end="2026-07-30", target_price_avg=380_000.0,
+        aggregate_opinion_score=4.0,
+    )
+    restored = ConsensusSnapshot.from_dict(snapshot.to_dict())
+    assert restored.target_price_sample is None and restored.firm_count is None
+    assert restored.adopted_target_firm_count is None
+    assert restored.history_target_firm_count is None and restored.targets_stale is None
+    assert not ({"adopted_target_firm_count", "history_target_firm_count", "target_summary_revision"}
+                & snapshot.to_dict().keys())  # preserve legacy absence/content address
 
 
 def test_consensus_opinion_change_must_match_the_prior_opinion() -> None:

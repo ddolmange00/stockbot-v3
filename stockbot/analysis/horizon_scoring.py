@@ -11,11 +11,19 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from itertools import pairwise
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from stockbot.analysis.filing_intelligence import deterministic_filing_gate, filing_sector_key
+from stockbot.analysis.filing_intelligence import (
+    FILING_DIGEST_PROMPT_REVISION,
+    FILING_EXTRACTION_REVISION,
+    deterministic_filing_gate,
+    filing_finding_assessment,
+    filing_finding_risk_rank,
+    filing_sector_key,
+)
 from stockbot.shared.contracts.company_analysis import CompanyAnalysis, FinancialPeriod
 
-SCHEMA_VERSION = "horizon_decision_scores.v1"
+SCHEMA_VERSION = "horizon_decision_scores.v2"
 AUTHORITY = "RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION"
 
 STATUS_SCORED = "SCORED"
@@ -25,7 +33,6 @@ STATUS_FUTURE_DATA_BLOCKED = "FUTURE_DATA_BLOCKED"
 
 _GRADE_A = 80.0
 _GRADE_B = 60.0
-_IMPORTANCE = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "INFO": 1}
 
 
 def _mapping(value: object) -> Mapping[str, Any]:
@@ -211,19 +218,56 @@ def _session_gap(
     return round((current / reference - 1.0) * 100.0, 2)
 
 
-def _filing_risk(analysis: CompanyAnalysis) -> tuple[dict[str, Any], int, list[str]]:
+def _filing_risk(analysis: CompanyAnalysis) -> tuple[dict[str, Any], int | None, list[str]]:
     rows = [row.to_dict() for row in analysis.disclosures]
     gate = deterministic_filing_gate(rows, as_of=analysis.pit_cutoff)
-    strongest = 0
+    strongest: int | None = None
     evidence: list[str] = []
     for disclosure in analysis.disclosures:
         for finding in disclosure.findings:
-            rank = _IMPORTANCE.get(finding.importance, 0)
-            if rank > strongest:
+            assessment = filing_finding_assessment(finding)
+            rank = filing_finding_risk_rank(finding)
+            if rank and (strongest is None or rank > strongest):
                 strongest = rank
+            elif strongest is None and assessment["confirmation_status"] == "RESOLVED":
+                strongest = 1
             if rank >= 3:
-                evidence.append(f"{finding.importance}:{finding.category}:{finding.finding_id}")
+                evidence.append(f"risk_rank={rank}:{finding.category}:{finding.finding_id}")
     return gate, strongest, evidence[:8]
+
+
+def _filing_surface(analysis: CompanyAnalysis) -> dict[str, Any]:
+    """Persist the producer's assessment, never rewrite the original filing or AI memo."""
+    items: list[dict[str, Any]] = []
+    for disclosure in analysis.disclosures:
+        findings = [
+            {**finding.to_dict(), "original_category": finding.category,
+             **filing_finding_assessment(finding)}
+            for finding in disclosure.findings
+        ]
+        ranked = [(filing_finding_risk_rank(finding), row["risk_level"])
+                  for finding, row in zip(disclosure.findings, findings, strict=True)]
+        adverse = max(ranked, default=(0, None), key=lambda pair: pair[0])
+        digest = disclosure.llm_digest
+        current = bool(
+            digest is not None and digest.prompt_revision == FILING_DIGEST_PROMPT_REVISION
+            and set(digest.cited_finding_ids) <= {finding.finding_id for finding in disclosure.findings}
+        )
+        items.append({
+            "receipt_no": disclosure.receipt_no,
+            "source_revision": disclosure.source_revision,
+            "findings": findings,
+            "risk_level": adverse[1] if adverse[0] else (
+                disclosure.risk_level if disclosure.deterministic_block_reasons else None
+            ),
+            "original_risk_level": disclosure.risk_level,
+            "deterministic_block_reasons": list(disclosure.deterministic_block_reasons),
+            "summary_status": "CURRENT" if current else "STALE_FACTS_OR_POLICY" if digest else "NOT_GENERATED",
+            "summary": digest.to_dict() if current and digest is not None else None,
+        })
+    return {"schema_version": "filing_surface.v1", "assessment_revision": FILING_EXTRACTION_REVISION,
+            "digest_prompt_revision": FILING_DIGEST_PROMPT_REVISION,
+            "analysis_id": analysis.analysis_id, "items": items}
 
 
 def _trend_axis(
@@ -263,7 +307,7 @@ def _intraday_axes(
     analysis: CompanyAnalysis,
     context: Mapping[str, Any] | None,
     receipt: Mapping[str, Any],
-    filing_rank: int,
+    filing_rank: int | None,
 ) -> tuple[dict[str, dict[str, Any]], list[str], list[dict[str, Any]], list[str]]:
     candidate = _mapping(_mapping(context).get("candidate_context"))
     price = _positive_number(receipt.get("value"))
@@ -356,9 +400,13 @@ def _intraday_axes(
         candidate_score = _number(candidate.get("context_score"))
     if candidate_score is None:
         candidate_score = _number(candidate.get("score"))
-    risk_score = 75.0 if filing_rank <= 1 else 55.0 if filing_rank == 2 else 30.0
+    risk_score = None if filing_rank is None else (
+        75.0 if filing_rank <= 1 else 55.0 if filing_rank == 2 else 30.0
+    )
     if candidate_score is not None:
-        event_score = (max(0.0, min(100.0, candidate_score)) + risk_score) / 2.0
+        event_score = max(0.0, min(100.0, candidate_score))
+        if risk_score is not None:
+            event_score = (event_score + risk_score) / 2.0
         event_evidence = (f"candidate_context_score={candidate_score:g}", f"filing_risk_rank={filing_rank}")
     elif analysis.news or analysis.disclosures:
         event_score = risk_score
@@ -368,7 +416,10 @@ def _intraday_axes(
         event_evidence = ()
     event_risk = _axis(
         event_score, 0.20, evidence=event_evidence,
-        missing=(() if event_score is not None else ("candidate_catalyst_or_filing_evidence",)),
+        missing=(
+            (() if event_score is not None else ("candidate_catalyst_or_filing_evidence",))
+            + (() if filing_rank is not None else ("filing_risk_assessment",))
+        ),
     )
 
     gates: list[str] = []
@@ -405,7 +456,7 @@ def _swing_axes(
     analysis: CompanyAnalysis,
     context: Mapping[str, Any] | None,
     decision_price: float | None,
-    filing_rank: int,
+    filing_rank: int | None,
 ) -> dict[str, dict[str, Any]]:
     trend = _trend_axis(analysis, decision_price)
     tech = analysis.technicals
@@ -444,20 +495,47 @@ def _swing_axes(
     context_flow = _mapping(_mapping(_mapping(context).get("company_context")).get("flow"))
     flow_parts: list[float] = []
     flow_evidence: list[str] = []
+    flow_missing: list[str] = []
     if flow is not None and flow.rows:
-        recent = sorted(flow.rows, key=lambda row: row.date, reverse=True)[:5]
-        foreign = sum(row.foreign_net_qty or 0.0 for row in recent)
-        institution = sum(row.institution_net_qty or 0.0 for row in recent)
-        flow_parts.append(80.0 if foreign + institution > 0 else 35.0 if foreign + institution < 0 else 50.0)
-        flow_evidence.append(f"recent5_foreign_plus_institution_net_qty={foreign + institution:g}")
+        flow_as_of = _utc(flow.as_of)
+        analysis_cutoff = _utc(analysis.pit_cutoff)
+        local_day = flow_as_of.astimezone(ZoneInfo("Asia/Seoul")).date().isoformat() if flow_as_of else None
+        visible = [
+            row for row in flow.rows
+            if analysis.identity.market == "KR" and local_day is not None and row.date < local_day
+            and analysis_cutoff is not None and flow_as_of is not None and flow_as_of <= analysis_cutoff
+        ]
+        recent = sorted(visible, key=lambda row: row.date, reverse=True)[:5]
+        # Partial actors/dates are missing evidence, never a fabricated zero net purchase.
+        quantities = [
+            foreign + institution for row in recent
+            if (foreign := row.foreign_net_qty) is not None
+            and (institution := row.institution_net_qty) is not None
+        ]
+        if len(recent) == 5 and len(quantities) == 5:
+            total = sum(quantities)
+            flow_parts.append(80.0 if total > 0 else 35.0 if total < 0 else 50.0)
+            flow_evidence.extend((
+                f"recent5_observations_foreign_plus_institution_net_qty={total:g}",
+                f"flow_source_revision={flow.source_revision}", f"flow_as_of={flow.as_of}",
+                f"flow_window={recent[-1].date}/{recent[0].date}", "flow_qty_unit=SHARES",
+                "flow_projection_revision=analysis_settled_flow.v1",
+            ))
+            flow_missing.append("trading_session_coverage_not_verified")
+        else:
+            flow_missing.append("five_complete_foreign_and_institution_observations")
+    else:
+        flow_missing.append("investor_flow")
     rs = _number(context_flow.get("rs"))
     if rs is not None:
         flow_parts.append(max(0.0, min(100.0, rs)))
         flow_evidence.append(f"sector_rs={rs:g}")
+    else:
+        flow_missing.append("sector_relative_strength")
     participation = _axis(
         sum(flow_parts) / len(flow_parts) if flow_parts else None,
         0.20, evidence=flow_evidence,
-        missing=(() if flow_parts else ("investor_flow_or_sector_relative_strength",)),
+        missing=flow_missing,
     )
 
     annual = _latest_periods(analysis, "ANNUAL")
@@ -476,8 +554,11 @@ def _swing_axes(
         missing=(() if fundamental_parts else ("annual_growth_rates",)),
     )
     risk = _axis(
-        90.0 if filing_rank <= 1 else 65.0 if filing_rank == 2 else 25.0,
+        None if filing_rank is None else (
+            90.0 if filing_rank <= 1 else 65.0 if filing_rank == 2 else 25.0
+        ),
         0.15, evidence=(f"filing_risk_rank={filing_rank}",),
+        missing=(() if filing_rank is not None else ("filing_risk_assessment",)),
     )
     return {
         "trend_structure": trend,
@@ -489,7 +570,7 @@ def _swing_axes(
 
 
 def _long_term_axes(
-    analysis: CompanyAnalysis, filing_rank: int,
+    analysis: CompanyAnalysis, filing_rank: int | None,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     annual = _latest_periods(analysis, "ANNUAL")
     latest = annual[0] if annual else None
@@ -667,8 +748,8 @@ def _long_term_axes(
 
     business_score = None
     business_evidence: list[str] = []
-    if analysis.business_facts or analysis.disclosures:
-        business_score = 65.0 if filing_rank <= 1 else 45.0 if filing_rank == 2 else 20.0
+    if analysis.business_facts or filing_rank is not None:
+        business_score = 65.0 if filing_rank is None or filing_rank <= 1 else 45.0 if filing_rank == 2 else 20.0
         business_evidence.extend((
             f"business_facts={len(analysis.business_facts)}",
             f"disclosures={len(analysis.disclosures)}",
@@ -683,7 +764,7 @@ def _long_term_axes(
         caps.append({"max_score": 59.9, "reason": "RECENT_MATERIAL_DILUTION_OR_REFIX"})
     elif dilution_present:
         caps.append({"max_score": 79.9, "reason": "RECENT_DILUTION_REQUIRES_CAPITAL_RAISE_REVIEW"})
-    if filing_rank >= 4:
+    if filing_rank is not None and filing_rank >= 4:
         caps.append({"max_score": 59.9, "reason": "CRITICAL_EXTRACTIVE_FILING_FINDING"})
     return ({
         "financial_quality": quality,
@@ -763,7 +844,7 @@ def build_horizon_decision_scores(
             swing_caps = []
     else:
         swing_caps = []
-    if filing_rank >= 4 and not common_gates:
+    if filing_rank is not None and filing_rank >= 4 and not common_gates:
         intra_caps.append({"max_score": 39.9, "reason": "CRITICAL_EXTRACTIVE_FILING_FINDING"})
         swing_caps.append({"max_score": 59.9, "reason": "CRITICAL_EXTRACTIVE_FILING_FINDING"})
 
@@ -791,6 +872,21 @@ def build_horizon_decision_scores(
         "pit_cutoff": analysis.pit_cutoff,
         "decision_cutoff": decision_cutoff,
         "price_receipt": dict(receipt),
+        "daily_basis": analysis.market_snapshot.daily_basis.to_dict()
+        if analysis.market_snapshot is not None and analysis.market_snapshot.daily_basis is not None else None,
+        "analysis_reprocessing": analysis.reprocessing.to_dict() if analysis.reprocessing is not None else None,
+        "filing_assessments": [
+            {
+                "receipt_no": disclosure.receipt_no,
+                "source_revision": disclosure.source_revision,
+                "finding_id": finding.finding_id,
+                "source_locator": finding.source_locator,
+                **filing_finding_assessment(finding),
+            }
+            for disclosure in analysis.disclosures for finding in disclosure.findings
+        ],
+        "filing_risk_status": "UNKNOWN" if filing_rank is None else "ASSESSED",
+        "filing_surface": _filing_surface(analysis),
         "scores": scores,
         "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
         "cutoffs": {"A": ">=80", "B": "60-79.9", "C": "<60"},
@@ -811,6 +907,9 @@ def summarize_horizon_decision_scores(value: object) -> dict[str, Any]:
     scores = raw_scores if isinstance(raw_scores, Mapping) else {}
     return {
         "schema_version": horizon.get("schema_version"),
+        "filing_risk_status": horizon.get("filing_risk_status"),
+        "daily_basis": horizon.get("daily_basis"),
+        "analysis_reprocessing": horizon.get("analysis_reprocessing"),
         "scores": {
             key: {
                 field: row.get(field)

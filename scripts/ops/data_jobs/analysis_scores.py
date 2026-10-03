@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""지평 점수 · 슬리브 신호(반대 근거 포함) 저장 생산자 — 종목분석 정본마다 한 파일.
+"""지평 점수 · 슬리브 · 지표 평가 · 재무 비교의 Parquet 저장 생산자.
 
     python scripts/ops/data_jobs/analysis_scores.py [--markets KR,US] [--data-root data] [--force]
 
@@ -16,13 +16,16 @@
   ROA·마진·부채 …)의 같은 섹터 동료 대비 백분위·위치·판정과 자기 연간 이력 대비(`metric_evaluations.v1`, 규칙
   판본 ``rule_version``). 동료 = 같은 시장의 모든 저장 정본이라 한 번에 모두 읽어 요약한 뒤 종목마다 판정한다.
   데스크 종목분석 요약의 "좋은가 나쁜가"는 이 블록만 옮긴다(화면이 판정을 만들지 않는다).
+* ``financial_comparison`` = 전체 재무 입력의 네 회계분기·TTM·동일 기간 현금전환 연구 계산.
+  원입력과 별도 정책 지문을 보존하며 점수 공식·가중치·매매 자격은 바꾸지 않는다.
 
 Rust 표면은 계산하지 않는다(§19) — 그래서 **같은 함수, 같은 인자**(`context` 없음, 기준 시각 = 분석
-``pit_cutoff``)로 계산한 결과를 저장한다. 새 공식은 없다. 두 함수 모두 순수(시계·네트워크·쓰기 0)이고
+``pit_cutoff``)로 계산한 결과를 저장한다. 계산 함수는 순수(시계·네트워크·쓰기 0)이고
 퇴역·울타리 모듈에 기대지 않는다.
 
 출력 = 분석 lake ``<data-root>/lake/analysis/analysis_scores``(`analysis_scores.v1`, 종목당 1행 — 문서
-``company_analysis_scores.v1`` 원문, 다시 쓰면 교체, 버킷마다 커밋 1회) — 입력 판본(``analysis_id`` · ``revision`` · ``pit_cutoff`` · 정본 파일 sha256)과 공식 판본(두 모듈
+``company_analysis_scores.v1`` 원문, 현재 조회는 교체하되 이전/신규 문서를 같은 열 구조의
+``analysis_scores_history`` Parquet에 먼저 불변 보존) — 입력 판본(``analysis_id`` · ``revision`` · ``pit_cutoff`` · 정본 파일 sha256)과 공식 판본(두 모듈
 소스 sha256)을 같이 싣는다. 입력 정본은 분석 lake(``<data-root>/lake/analysis/analysis_deep``, 종목마다 현재
 분석 — ``CompanyAnalysisStore``)에서 읽고, ``file_sha256`` 은 저장된 문서 바이트의 sha256 이다(옛 파일에서 옮긴
 문서는 파일 바이트 그대로라 같은 값). 판본이 둘 다 같고 판정 블록 요약(``metric_evaluations.digest`` — 동료 값이 바뀌면
@@ -61,6 +64,12 @@ FORMULA = {
 }
 
 
+def financial_comparison_revision() -> str:
+    """The research calculation has its own policy fingerprint; score weights stay unchanged."""
+    path = rd.REPO / "stockbot" / "analysis" / "financial_comparison.py"
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def formula_revision() -> str:
     digest = hashlib.sha256()
     for path in FORMULA_FILES:
@@ -84,6 +93,7 @@ def score_document(
     """정본 바이트 → 저장 문서. 계약 위반은 `CompanyAnalysisContractError`(호출자가 사유로).
 
     ``evaluations`` = 이미 계산한 판정 블록(없으면 이 정본 하나로 계산)."""
+    from stockbot.analysis.financial_comparison import build_financial_comparison
     from stockbot.analysis.horizon_scoring import build_horizon_decision_scores
     from stockbot.shared.contracts.company_analysis import parse_company_analysis
     from stockbot.strategies.ranking.investment_sleeves import classify_investment_sleeves
@@ -105,6 +115,8 @@ def score_document(
         "decision_cutoff": cutoff,
         "formula": FORMULA,
         "formula_revision": revision,
+        "financial_comparison_revision": financial_comparison_revision(),
+        "financial_comparison": build_financial_comparison(analysis),
         "horizon_decision_scores": build_horizon_decision_scores(analysis, decision_cutoff=cutoff),
         "investment_sleeves": [
             item.to_dict() for item in classify_investment_sleeves(analysis, decision_cutoff=cutoff)
@@ -241,6 +253,8 @@ def score_one(
         not force
         and isinstance(old, dict)
         and old.get("formula_revision") == revision
+        and old.get("financial_comparison_revision") == financial_comparison_revision()
+        and isinstance(old.get("financial_comparison"), dict)
         and (old.get("analysis") or {}).get("file_sha256") == sha
         and (old.get("metric_evaluations") or {}).get("digest") == evaluations["digest"]
     ):

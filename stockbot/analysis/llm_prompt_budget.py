@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -20,11 +21,24 @@ TABULAR_JSON_READER_INSTRUCTION = (
     "\n\n압축 JSON: $columns와 $rows를 위치별로 대응하고 $index는 행 키다. "
     "행·값은 생략되지 않았다."
 )
+SHARED_TABULAR_JSON_READER_INSTRUCTION = (
+    TABULAR_JSON_READER_INSTRUCTION
+    + " $constants는 모든 행에 같은 이름과 값으로 적용한다. "
+    "$rows 안의 []도 공통 값을 가진 한 행이며, null·0·false는 서로 다르다. "
+    '$strings[n]은 {"$string":n}의 원 문자열이다. $value를 복원해 읽어라.'
+)
 
 _TABLE_COLUMNS = "$columns"
 _TABLE_ROWS = "$rows"
 _TABLE_INDEX = "$index"
-_RESERVED_TABLE_KEYS = frozenset({_TABLE_COLUMNS, _TABLE_ROWS, _TABLE_INDEX})
+_TABLE_CONSTANTS = "$constants"
+_RESERVED_TABLE_KEYS = frozenset({
+    _TABLE_COLUMNS, _TABLE_ROWS, _TABLE_INDEX, _TABLE_CONSTANTS,
+})
+_STRING_POOL = "$strings"
+_STRING_REFERENCE = "$string"
+_STRING_VALUE = "$value"
+_RESERVED_TRANSPORT_KEYS = _RESERVED_TABLE_KEYS | {_STRING_POOL, _STRING_REFERENCE, _STRING_VALUE}
 
 
 class PromptBudgetExceeded(RuntimeError):
@@ -57,7 +71,7 @@ def _json_size(value: Any) -> int:
 
 def _reject_reserved_table_keys(value: Any) -> None:
     if isinstance(value, Mapping):
-        collision = _RESERVED_TABLE_KEYS.intersection(value)
+        collision = _RESERVED_TRANSPORT_KEYS.intersection(value)
         if collision:
             raise ValueError(
                 "LLM 표 압축 예약 키가 원본 사실 시트에 있습니다: "
@@ -70,45 +84,63 @@ def _reject_reserved_table_keys(value: Any) -> None:
             _reject_reserved_table_keys(child)
 
 
-def compact_tabular_json(value: Any) -> Any:
+def compact_tabular_json(value: Any, *, share_constants: bool = False) -> Any:
     """Losslessly column-pack repetitive JSON records before sending them to the LLM.
 
     Only records with identical key sets are packed, so a missing field remains distinct from an
     explicit JSON null.  A candidate representation is used only when it is smaller.  The durable
     fact sheet and fingerprints continue to use the original object; this is a transport encoding.
+    Opt-in shared columns retain every value in ``$constants``. JSON serialization, rather than
+    Python equality, distinguishes booleans, integers and floats when identifying common values.
     """
     _reject_reserved_table_keys(value)
+
+    def _table(records: list[dict[str, Any]], original: Any, index: list[str] | None = None) -> Any:
+        columns = list(records[0])
+        if not all(set(record) == set(columns) for record in records):
+            return original
+        rows = [[record[column] for column in columns] for record in records]
+        candidate = {_TABLE_COLUMNS: columns, _TABLE_ROWS: rows}
+        if index is not None:
+            candidate = {_TABLE_INDEX: index, **candidate}
+        selected = candidate if _json_size(candidate) < _json_size(original) else original
+        if not share_constants or len(rows) < 2:
+            return selected
+
+        def _exact(cell: Any) -> str:
+            return json.dumps(cell, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+        constants = {
+            column: rows[0][position]
+            for position, column in enumerate(columns)
+            if all(_exact(row[position]) == _exact(rows[0][position]) for row in rows[1:])
+        }
+        if not constants:
+            return selected
+        positions = [position for position, column in enumerate(columns) if column not in constants]
+        shared = {
+            **candidate,
+            _TABLE_COLUMNS: [columns[position] for position in positions],
+            _TABLE_ROWS: [[row[position] for position in positions] for row in rows],
+            _TABLE_CONSTANTS: constants,
+        }
+        selected_json = json.dumps(selected, ensure_ascii=False, separators=(",", ":"))
+        shared_json = json.dumps(shared, ensure_ascii=False, separators=(",", ":"))
+        if len(shared_json) < len(selected_json) and estimate_tokens(shared_json) < estimate_tokens(selected_json):
+            return shared
+        return selected
 
     def _pack(current: Any) -> Any:
         if isinstance(current, list):
             items = [_pack(child) for child in current]
             if items and all(isinstance(child, dict) for child in items):
-                columns = list(items[0])
-                if all(set(child) == set(columns) for child in items):
-                    candidate = {
-                        _TABLE_COLUMNS: columns,
-                        _TABLE_ROWS: [
-                            [child[column] for column in columns] for child in items
-                        ],
-                    }
-                    if _json_size(candidate) < _json_size(items):
-                        return candidate
+                return _table(items, items)
             return items
         if isinstance(current, Mapping):
             packed = {key: _pack(child) for key, child in current.items()}
             records = list(packed.values())
             if records and all(isinstance(child, dict) for child in records):
-                columns = list(records[0])
-                if all(set(child) == set(columns) for child in records):
-                    candidate = {
-                        _TABLE_INDEX: list(packed),
-                        _TABLE_COLUMNS: columns,
-                        _TABLE_ROWS: [
-                            [child[column] for column in columns] for child in records
-                        ],
-                    }
-                    if _json_size(candidate) < _json_size(packed):
-                        return candidate
+                return _table(records, packed, list(packed))
             return packed
         return current
 
@@ -122,41 +154,109 @@ def expand_tabular_json(value: Any) -> Any:
     if not isinstance(value, Mapping):
         return value
     keys = set(value)
-    if keys == {_TABLE_COLUMNS, _TABLE_ROWS}:
+    if keys == {_STRING_POOL, _STRING_VALUE}:
+        pool = value[_STRING_POOL]
+        if not isinstance(pool, list) or any(not isinstance(text, str) for text in pool):
+            raise ValueError("손상된 LLM 문자열 사전")
+
+        def _expand_strings(current: Any) -> Any:
+            if isinstance(current, list):
+                return [_expand_strings(child) for child in current]
+            if not isinstance(current, Mapping):
+                return current
+            if _STRING_REFERENCE in current:
+                index = current[_STRING_REFERENCE]
+                if (set(current) != {_STRING_REFERENCE} or isinstance(index, bool)
+                        or not isinstance(index, int) or not 0 <= index < len(pool)):
+                    raise ValueError("손상된 LLM 문자열 참조")
+                return pool[index]
+            return {key: _expand_strings(child) for key, child in current.items()}
+
+        return expand_tabular_json(_expand_strings(value[_STRING_VALUE]))
+    table_keys = {_TABLE_COLUMNS, _TABLE_ROWS}
+    if keys in (table_keys, table_keys | {_TABLE_CONSTANTS},
+                table_keys | {_TABLE_INDEX}, table_keys | {_TABLE_INDEX, _TABLE_CONSTANTS}):
         columns = value[_TABLE_COLUMNS]
         rows = value[_TABLE_ROWS]
-        if not isinstance(columns, list) or not isinstance(rows, list):
+        constants = value.get(_TABLE_CONSTANTS, {})
+        if (not isinstance(columns, list) or not isinstance(rows, list)
+                or not isinstance(constants, Mapping)
+                or any(not isinstance(column, str) for column in columns)
+                or len(set(columns)) != len(columns)
+                or any(not isinstance(key, str) for key in constants)
+                or set(columns).intersection(constants)
+                or any(not isinstance(row, list) or len(row) != len(columns) for row in rows)):
             raise ValueError("손상된 LLM 표 압축 payload")
-        return [
-            {
-                str(column): expand_tabular_json(cell)
-                for column, cell in zip(columns, row, strict=True)
+        def _expand_row(row: list[Any]) -> Any:
+            record = {
+                **{key: expand_tabular_json(cell) for key, cell in constants.items()},
+                **{column: expand_tabular_json(cell)
+                   for column, cell in zip(columns, row, strict=True)
+                },
             }
-            for row in rows
-        ]
-    if keys == {_TABLE_INDEX, _TABLE_COLUMNS, _TABLE_ROWS}:
+            # A table of already-packed tables can reconstruct another transport wrapper.
+            # Source objects cannot contain these reserved keys, so decode that wrapper too.
+            return expand_tabular_json(record) if set(record).intersection(_RESERVED_TABLE_KEYS) else record
+
+        expanded = [_expand_row(row) for row in rows]
+        if _TABLE_INDEX not in value:
+            return expanded
         index = value[_TABLE_INDEX]
-        columns = value[_TABLE_COLUMNS]
-        rows = value[_TABLE_ROWS]
-        if not all(isinstance(part, list) for part in (index, columns, rows)):
+        if (not isinstance(index, list) or len(index) != len(rows)
+                or any(not isinstance(key, str) for key in index) or len(set(index)) != len(index)):
             raise ValueError("손상된 LLM 인덱스 표 압축 payload")
-        if len(index) != len(rows):
-            raise ValueError("LLM 인덱스 표의 index/row 길이가 다릅니다")
-        return {
-            str(key): {
-                str(column): expand_tabular_json(cell)
-                for column, cell in zip(columns, row, strict=True)
-            }
-            for key, row in zip(index, rows, strict=True)
-        }
+        return dict(zip(index, expanded, strict=True))
+    if keys.intersection(_RESERVED_TRANSPORT_KEYS):
+        raise ValueError("손상된 LLM 표 압축 payload")
     return {key: expand_tabular_json(child) for key, child in value.items()}
 
 
-def compact_llm_json(value: Any) -> str:
+def compact_llm_json(
+    value: Any, *, share_constants: bool = False, share_strings: bool = False,
+) -> str:
     """Return the compact, lossless JSON transport form used by local LLM callers."""
-    return json.dumps(
-        compact_tabular_json(value), ensure_ascii=False, separators=(",", ":"),
-    )
+    packed = compact_tabular_json(value, share_constants=share_constants)
+
+    def _dump(current: Any) -> str:
+        return json.dumps(current, ensure_ascii=False, separators=(",", ":"))
+
+    original = _dump(packed)
+    if not share_strings:
+        return original
+
+    def _strings(current: Any):
+        if isinstance(current, str):
+            yield current
+        elif isinstance(current, list):
+            for child in current:
+                yield from _strings(child)
+        elif isinstance(current, Mapping):
+            for child in current.values():
+                yield from _strings(child)
+
+    counts = Counter(_strings(packed))
+    pool = [
+        text for text, count in counts.items()
+        if len(text) >= 48 and count >= 2
+        and (len(_dump(text)) + 1) * (count - 1) > len('{"$string":999}') * count
+    ]
+    if not pool:
+        return original
+    lookup = {text: index for index, text in enumerate(pool)}
+
+    def _reference(current: Any) -> Any:
+        if isinstance(current, str) and current in lookup:
+            return {_STRING_REFERENCE: lookup[current]}
+        if isinstance(current, list):
+            return [_reference(child) for child in current]
+        if isinstance(current, Mapping):
+            return {key: _reference(child) for key, child in current.items()}
+        return current
+
+    shared = _dump({_STRING_POOL: pool, _STRING_VALUE: _reference(packed)})
+    if len(shared) < len(original) and estimate_tokens(shared) < estimate_tokens(original):
+        return shared
+    return original
 
 
 def _estimate_request(
@@ -390,6 +490,7 @@ def plan_prompt_budget(
 
 
 __all__ = [
+    "SHARED_TABULAR_JSON_READER_INSTRUCTION",
     "TABULAR_JSON_READER_INSTRUCTION",
     "LlmAnswerUnusable",
     "PromptBudgetExceeded",

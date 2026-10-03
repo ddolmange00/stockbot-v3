@@ -23,13 +23,12 @@ runner, and the worker that drained the queue stops at cutover. One run of this 
    on Finnhub ratios) that were produced before DATE, oldest first, under the same per-day
    request ids.
 
-``--technicals-refill`` is a separate, network-free mode (nothing else runs): every stored analysis
-of the market whose ``technicals`` is null gets them derived from the bar revision it already pins
-(``stockbot.analysis.refill_company_technicals`` — the producer's own derivation, the benchmark from
-the same disk caches the producer reads) and is saved as a new revision (``+technicals_refill.v1``,
-same evidence and ``pit_cutoff``). No KIS/DART credential is needed and ``--limit`` does not apply;
-``--dry-run`` only counts. It fills the analyses the candidate-pinned path wrote without technicals
-until 2026-09-27; a document it cannot fill stays as it is, counted under a reason in the log.
+``--completed-daily-reprocess`` is a separate network-free mode: append retrospective corrections
+of legacy research from immutable pinned bars, retain parents, archive completed children without
+moving chart pointers, and label unavailable historical benchmarks. Matching scores need a later
+regeneration. ``--technicals-refill`` only fills null technicals of completed-basis analyses;
+legacy raw-basis documents are refused. Neither mode invokes an analysis runner or needs KIS/DART
+credentials; ``--limit`` does not apply and ``--dry-run`` previews without publishing research.
 
 At most ``--limit`` analyses run per call. Each one is ``scripts/analyze_stock.py``'s own
 ``run_job_once`` (DART + the account-less ``KIS_QUOTE_*`` client, US: the KIS overseas quote TRs
@@ -103,9 +102,19 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--completed-daily-reprocess", action="store_true",
+        help="only append retrospective completed-daily research corrections (no network, originals retained)",
+    )
+    parser.add_argument(
+        "--sec-context-restore", action="store_true",
+        help="US only: restore missing dimension periods from pinned local SEC bytes into research-only children with exact-parent CAS",
+    )
+    parser.add_argument("--sec-context-symbol", action="append", default=None,
+                        help="with --sec-context-restore: only this US symbol (repeatable)")
+    parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="with --technicals-refill: count what would be refilled, write nothing",
+        help="with refill/reprocess/SEC context restoration: preview without writing",
     )
     return parser
 
@@ -265,6 +274,30 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
     state_dir = resolve_state_dir(settings)
     observe_dir = resolve_observe_dir(settings)
 
+    if sum((args.technicals_refill, args.completed_daily_reprocess, args.sec_context_restore)) > 1:
+        return EXIT_USAGE
+    if args.sec_context_restore:
+        if market != "US":
+            return EXIT_USAGE
+        from stockbot.analysis.restore_sec_dimension_contexts import (
+            restore_stored_sec_dimension_contexts,
+        )
+
+        def restore_contexts(log):
+            result = restore_stored_sec_dimension_contexts(observe_dir,
+                reprocessed_at=(now or datetime.now(UTC)).isoformat(), limit=args.limit, dry_run=args.dry_run,
+                symbols=args.sec_context_symbol)
+            log(f"[{JOB}] US sec_context_restore {result}")
+            return EXIT_PROVIDER if result["errors"] else EXIT_OK
+
+        return run_job(f"{JOB}", state_dir, restore_contexts, lock_name=f"{JOB}-{market}")
+    if args.completed_daily_reprocess:
+        return run_job(
+            f"{JOB}", state_dir,
+            lambda log: completed_daily_reprocess(
+                market, observe_dir, log, now=now or datetime.now(UTC), dry_run=args.dry_run
+            ), lock_name=f"{JOB}-{market}",
+        )
     if args.technicals_refill:
         return run_job(
             f"{JOB}",
@@ -371,25 +404,33 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
     return run_job(f"{JOB}", state_dir, body, lock_name=f"{JOB}-{market}")
 
 
+def completed_daily_reprocess(
+    market: str, observe_dir: Path, log: JobLog, *, now: datetime, dry_run: bool = False,
+) -> int:
+    from stockbot.analysis.refill_company_technicals import reprocess_completed_daily_analyses
+
+    result = reprocess_completed_daily_analyses(
+        observe_dir, market, reprocessed_at=now.isoformat(), dry_run=dry_run
+    )
+    log(f"[{JOB}] {market} completed_daily_reprocess{' (dry run)' if dry_run else ''} {result.summary()}")
+    for reason, symbols in sorted(result.skipped.items()):
+        log(f"[{JOB}] {market} completed_daily_reprocess skipped {reason}: {' '.join(symbols[:20])}")
+    log(f"[{JOB}] retrospective research only; matching analysis scores need regeneration")
+    return EXIT_OK
+
+
 def technicals_refill(
     settings: Any, market: str, observe_dir: Path, log: JobLog, *, dry_run: bool = False
 ) -> int:
     """``--technicals-refill``: fill null ``technicals`` from each analysis' pinned bars (no network).
 
-    The benchmark is the producer's own choice (``analyze_stock._benchmark_for_symbol`` over the
-    cached sector taxonomy — KR board index / US SPY history on disk), joined on the pinned bars'
-    dates only.
+    Only completed-basis analyses qualify. Current benchmark caches lack historical availability
+    receipts, so this offline job leaves beta unavailable instead of backfilling a past decision.
     """
     from stockbot.analysis.refill_company_technicals import refill_company_technicals
 
-    analyze = load_analyze_stock()
-    taxonomy = analyze._load_cached_sector_taxonomy(settings) if market == "KR" else None
-
-    def benchmark_for(symbol: str):
-        return analyze._benchmark_for_symbol(settings, taxonomy, symbol, market=market)
-
     result = refill_company_technicals(
-        observe_dir, market, benchmark_for=benchmark_for, dry_run=dry_run
+        observe_dir, market, benchmark_for=lambda _symbol: (None, None), dry_run=dry_run
     )
     log(f"[{JOB}] {market} technicals_refill{' (dry run)' if dry_run else ''} {result.summary()}")
     for reason, symbols in sorted(result.skipped.items()):

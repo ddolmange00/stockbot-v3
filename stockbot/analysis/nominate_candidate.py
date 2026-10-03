@@ -4,12 +4,15 @@ from __future__ import annotations
 import math
 import uuid
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from stockbot.shared.contracts.company_analysis import AnalysisReprocessingReceipt
+from stockbot.shared.contracts.daily_analysis_basis import DailyAnalysisBasis
 from stockbot.shared.contracts.scenario_match import (
     ScenarioLeg,
     ScenarioMatchContractError,
@@ -25,7 +28,7 @@ SCHEMA_VERSION = "scenario_evaluation.v2"
 #: 기록은 그대로 읽힌다(``pinned_analysis=None`` → 소비자는 지난 기록으로 분류).  구 기록을 거부하면
 #: 이미 영속된 평가 요청이 통째로 판독 불가가 되므로 버전 상수는 **쓰기**만 올린다.
 SUPPORTED_SCHEMA_VERSIONS = frozenset({"scenario_evaluation.v1", SCHEMA_VERSION})
-ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT = "analysis_candidate_consistency.v1"
+ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT = "analysis_candidate_consistency.v3.reprocessing_availability"
 
 #: ``pinned_analysis`` 의 신원 키(요청 필드와 1:1 대조 대상).
 PINNED_ANALYSIS_IDENTITY_KEYS = ("symbol", "analysis_id", "revision", "evidence_set_id")
@@ -77,23 +80,21 @@ def _text(value: object, name: str) -> str:
 
 
 def project_pinned_analysis(analysis: Mapping[str, Any]) -> dict[str, Any]:
-    """요청 시점 분석 문서 → 평가 요청에 **동결**할 최소 투영(신원 4키 + 구획 건강).
+    """요청 시점 분석 문서 → 표시와 시각 검증에 필요한 최소 동결 투영.
 
-    ``CompanyAnalysisStore`` 는 종목당 1파일을 덮어쓰므로 재분석이 돌면 요청이 pin 한
-    ``analysis_id``/``revision``/``evidence_set_id`` 조합은 저장소에서 사라진다.  그 순간 화면의
-    시나리오 행은 근거를 잃고 사라졌다(``ANALYSIS_IDENTITY_MISSING``/지난 기록) — 화면이 비는
-    이유가 "분석이 교체됐다"인데도 **그때 본 사실 자체는 이미 있었다**.  요청 파일에 그 순간의
-    투영을 함께 얼려 두면 저장소 조회가 빗나가도 같은 행을 같은 근거로 렌더할 수 있다.
+    ``CompanyAnalysisStore`` 는 내용 주소별 과거 판본을 보존하지만 표면의 current 조회는 최신
+    분석만 나열한다. 요청 시점 신원/구획 건강과 market/PIT/완료 basis/보정 영수증을 얼려 두면
+    current가 바뀐 뒤에도 그 당시 행을 표시하고 새 승인에서 같은 시각 검사를 반복할 수 있다.
 
-    전문(수십 KB)이 아니라 소비자 계약만 싣는다 — :func:`build_trading_scenario_view` 가 읽는 것은
-    신원 4키와 ``quick.section_health`` 뿐이다(행당 ~0.5KB).  전문을 복사하면 요청 파일이 분석
-    저장소의 두 번째 사본이 되어 재분석 때 두 사본이 갈라진다.
+    재무/수급/가격 값/전체 후보 원문은 복사하지 않는다. 정본 전문과 content ID의 독립 대조는
+    원래 archive가 소유하며 이 투영은 전체 원문 검증을 대신하지 않는다.
     """
     rows: list[list[str]] = []
     truncated = False
-    for view_name in ("quick", "full"):
-        view = analysis.get(view_name)
-        if not isinstance(view, dict) or not isinstance(view.get("section_health"), list):
+    pair = _analysis_market_view(analysis)
+    views = (pair[2],) if pair is not None else tuple(analysis.get(name) for name in ("quick", "full"))
+    for view in views:
+        if not isinstance(view, Mapping) or not isinstance(view.get("section_health"), list):
             continue
         for item in view["section_health"]:
             if not isinstance(item, (list, tuple)) or len(item) != 2:
@@ -107,7 +108,19 @@ def project_pinned_analysis(analysis: Mapping[str, Any]) -> dict[str, Any]:
         key: _text(analysis.get(key), f"pinned analysis {key}")
         for key in PINNED_ANALYSIS_IDENTITY_KEYS
     }
+    projection["analysis_consistency_contract"] = ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT
     projection["quick"] = {"section_health": rows}
+    # Freeze the facts needed to re-check decision-time consistency after a new analysis is
+    # published. Do not copy prices/flows, financials, or the full candidate input document.
+    if pair is not None:
+        snapshot, _health, view = pair
+        projection["market"] = analysis.get("market")
+        projection["quick"]["market_snapshot"] = deepcopy({key: snapshot[key] for key in (
+            "bar_revision", "analysis_bar_revision", "bar_revision_match", "price_as_of", "daily_basis",
+        ) if key in snapshot})
+        for key in ("pit_cutoff", "reprocessing"):
+            if key in view:
+                projection["quick"][key] = deepcopy(view[key])
     if truncated:
         projection["section_health_truncated"] = True
     return projection
@@ -153,7 +166,7 @@ class AnalysisCandidateConsistency:
 
 def _analysis_market_view(
     analysis: Mapping[str, Any],
-) -> tuple[Mapping[str, Any], dict[str, str]] | None:
+) -> tuple[Mapping[str, Any], dict[str, str], Mapping[str, Any]] | None:
     """Return the first (market_snapshot, section_health) pair from the same analysis view.
 
     Reading the snapshot from ``quick`` and the health from ``full`` would pair a revision with
@@ -174,7 +187,7 @@ def _analysis_market_view(
             for row in raw_health or ()
             if isinstance(row, (list, tuple)) and len(row) == 2
         } if isinstance(raw_health, (list, tuple)) else {}
-        return snapshot, health
+        return snapshot, health, view
     return None
 
 
@@ -214,9 +227,54 @@ def check_analysis_candidate_consistency(
             code="ANALYSIS_MARKET_SNAPSHOT_MISSING",
             reason="analysis market bar revision is required",
         )
-    snapshot, health = pair
+    snapshot, health, view = pair
     bar_revision = str(snapshot["bar_revision"])
     price_bars_health = health.get("price_bars")
+    for name in ("quick", "full"):
+        other = analysis.get(name)
+        if isinstance(other, Mapping) and "reprocessing" in other and other["reprocessing"] != view.get("reprocessing"):
+            return AnalysisCandidateConsistency(
+                ok=False, code="ANALYSIS_REPROCESSING_VIEW_MISMATCH",
+                reason="selected analysis view omits or differs from the correction receipt",
+                bar_revision=bar_revision, price_bars_health=price_bars_health,
+            )
+    if "reprocessing" in view:
+        try:
+            correction = AnalysisReprocessingReceipt.from_dict(view["reprocessing"])
+        except (TypeError, ValueError) as exc:
+            return AnalysisCandidateConsistency(
+                ok=False, code="ANALYSIS_REPROCESSING_INVALID", reason=str(exc),
+                bar_revision=bar_revision, price_bars_health=price_bars_health,
+            )
+        if correction.schema_version == "analysis_reprocessing.v2":
+            return AnalysisCandidateConsistency(
+                ok=False, code="ANALYSIS_SOURCE_RESTORATION_RESEARCH_ONLY",
+                reason="retrospective source restoration requires a fresh strategy analysis; it cannot qualify a candidate",
+                bar_revision=bar_revision, price_bars_health=price_bars_health,
+            )
+    # New producers retain the raw revision when completion is unavailable. Equality of that
+    # raw ID must never turn their explicit NOT_READY receipt into usable completed evidence.
+    # Historical producers without a receipt keep their existing identity checks.
+    if "daily_basis" in snapshot:
+        try:
+            basis = DailyAnalysisBasis.from_dict(snapshot["daily_basis"])
+            if basis.market != analysis.get("market"):
+                raise ValueError("completed daily basis market differs from analysis")
+            if basis.status == "NOT_READY":
+                return AnalysisCandidateConsistency(
+                    ok=False, code="DAILY_BASIS_NOT_READY",
+                    reason=basis.blank_reason or "completed daily evidence is not ready",
+                    bar_revision=bar_revision, price_bars_health=price_bars_health,
+                )
+            if any(reason == "CALENDAR_UNKNOWN" for _, reason in basis.exclusions):
+                raise ValueError("completed daily basis contains unknown session boundaries")
+            if basis.completed_bar_revision != snapshot.get("analysis_bar_revision", bar_revision):
+                raise ValueError("completed daily basis differs from analysis bar revision")
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            return AnalysisCandidateConsistency(
+                ok=False, code="DAILY_BASIS_INVALID", reason=str(exc),
+                bar_revision=bar_revision, price_bars_health=price_bars_health,
+            )
     if bar_revision != candidate_bar_revision:
         return AnalysisCandidateConsistency(
             ok=False,
@@ -260,6 +318,43 @@ def check_analysis_candidate_consistency(
         "price_as_of": str(price_as_of),
         "price_bars_health": price_bars_health,
     }
+    if "pit_cutoff" in view:
+        try:
+            information_cutoff = datetime.fromisoformat(_iso(view["pit_cutoff"], "analysis PIT cutoff"))
+        except EvaluationRequestError as exc:
+            return AnalysisCandidateConsistency(
+                ok=False, code="ANALYSIS_PIT_INVALID", reason=str(exc), **common,
+            )
+        if information_cutoff > candidate_at:
+            return AnalysisCandidateConsistency(
+                ok=False, code="ANALYSIS_PIT_AFTER_CANDIDATE",
+                reason="analysis information cutoff follows the candidate decision cutoff", **common,
+            )
+    if "reprocessing" in view:
+        try:
+            receipt = AnalysisReprocessingReceipt.from_dict(view["reprocessing"])
+            original_cutoff = datetime.fromisoformat(_iso(view.get("pit_cutoff"), "analysis PIT cutoff"))
+            corrected_at = datetime.fromisoformat(receipt.reprocessed_at.replace("Z", "+00:00"))
+            if ("daily_basis" not in snapshot or receipt.basis_revision != basis.revision
+                    or receipt.parent_analysis_id == analysis.get("analysis_id")
+                    or corrected_at < original_cutoff):
+                raise ValueError("reprocessing receipt differs from the analysis basis/parent/clock")
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            return AnalysisCandidateConsistency(
+                ok=False, code="ANALYSIS_REPROCESSING_INVALID", reason=str(exc), **common,
+            )
+        if corrected_at > candidate_at:
+            return AnalysisCandidateConsistency(
+                ok=False, code="ANALYSIS_REPROCESSED_AFTER_CANDIDATE",
+                reason="retrospective correction was unavailable at the candidate decision cutoff",
+                **common,
+            )
+    if "daily_basis" in snapshot and datetime.fromisoformat(basis.cutoff.replace("Z", "+00:00")) > analysis_at:
+        return AnalysisCandidateConsistency(
+            ok=False, code="DAILY_BASIS_AFTER_PRICE",
+            reason="completed daily evidence was unavailable at the analysis price clock",
+            **common,
+        )
     # DK-18 S10-b: "컷오프보다 앞선다"가 "스캔이 이미 지나친 상태"를 뜻하는 것은 두 기록이 *다른 봉*에
     # 있을 때뿐이다. 투영이 봉 집합 byte 동일(SAME_BAR_SET — evaluate_scenarios_jobs 가 양쪽 revision 을
     # 실제로 로드해 증명)임을 각인했으면 벽시계가 이른 것은 stale 이 아니라 look-ahead 가 더 적은 것이다.

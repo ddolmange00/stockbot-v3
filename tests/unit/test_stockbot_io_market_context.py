@@ -32,6 +32,7 @@ from stockbot_io.derive import kr_fear_greed as fg
 from stockbot_io.jobs import ingest_market_context as job
 from stockbot_io.normalize.bars import NormalizeError, session_open_ns
 from stockbot_io.normalize.features import feature_row
+from stockbot_io.normalize.sessions import is_trading_session
 from stockbot_io.providers.base import ProviderError, RawRequest
 from stockbot_io.providers.kis import KisQuoteClient, QuoteCredentials, token_cache_path
 from stockbot_io.providers.kr.ecos_rates import EcosRatesProvider
@@ -527,7 +528,7 @@ def sessions_back(end: date, count: int) -> list[str]:
     """평일만 거슬러 센 날짜(YYYYMMDD, 최근 것부터) — 페이지 시험용 가짜 거래일."""
     days, day = [], end
     while len(days) < count:
-        if day.weekday() < 5:
+        if is_trading_session("KR", day.isoformat()):
             days.append(day.strftime("%Y%m%d"))
         day -= timedelta(days=1)
     return days

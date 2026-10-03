@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -87,13 +88,17 @@ class FakeRunner:
     default: tuple[int, str, str] = (0, "", "")
     calls: list[str] = field(default_factory=list)
     requests: list[tuple[list[str], Path, float]] = field(default_factory=list)
+    environments: list[dict[str, str]] = field(default_factory=list)
 
     def run(
-        self, argv: Sequence[str], cwd: Path, timeout: float
+        self, argv: Sequence[str], cwd: Path, timeout: float,
+        *, env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         rendered = " ".join(argv)
         self.calls.append(rendered)
         self.requests.append((list(argv), cwd, timeout))
+        if env is not None:
+            self.environments.append(dict(env))
         for key, exc in self.raises.items():
             if key in rendered:
                 raise exc
@@ -349,6 +354,43 @@ def test_python_stage_runs_full_test_tree(tmp_path, monkeypatch):
     assert cwd == repo
     assert timeout == vr.TIMEOUT_PYTEST
     assert "-m pytest tests/ -q" in step(report, 3)["command"][0]
+
+
+@pytest.mark.parametrize("stage", ["3", "4"])
+@pytest.mark.parametrize("fails", [False, True])
+def test_pytest_data_is_isolated_before_collection_and_removed(tmp_path, monkeypatch, stage, fails):
+    repo = make_repo(tmp_path)
+    monkeypatch.setattr(vr, "_basetemp", lambda: tmp_path / "pytest-tmp")
+    production = tmp_path / "production"
+    monkeypatch.setenv("DATA_STATE_DIR", str(production))
+    runner = FakeRunner(raises={"-m pytest": OSError("fixture failure")} if fails else {})
+    _, report = run_main(repo, ["--only", stage], runner)
+    assert step(report, int(stage))["status"] == (vr.FAIL if fails else vr.PASS)
+    env, = runner.environments
+    roots = [Path(env[key]) for key in (
+        "DATA_ROOT", "US_DATA_ROOT", "DATA_STATE_DIR", "DATA_LEDGER_DIR",
+        "DATA_OBSERVE_DIR", "DATA_LEARNING_DIR", "US_DATA_STATE_DIR",
+        "US_DATA_LEDGER_DIR", "US_DATA_OBSERVE_DIR", "US_DATA_LEARNING_DIR",
+    )]
+    assert all(path.is_relative_to(tmp_path) and not path.exists() for path in roots)
+    assert Path(env["DATA_STATE_DIR"]) != production
+    assert os.environ["DATA_STATE_DIR"] == str(production)
+    assert not production.exists()
+    assert not list(tmp_path.glob("vr-*"))
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"
+
+
+def test_subprocess_runner_passes_the_isolated_environment(tmp_path):
+    python = vr.ToolPaths.detect(vr.ROOT).python
+    assert python is not None, "repository venv required"
+    env = os.environ.copy()
+    env["DATA_STATE_DIR"] = str(tmp_path / "isolated")
+    completed = vr.SubprocessRunner().run(
+        [python, "-c", "import os; print(os.environ['DATA_STATE_DIR'])"],
+        tmp_path, 30, env=env,
+    )
+    assert completed.returncode == 0
+    assert completed.stdout.decode().strip() == env["DATA_STATE_DIR"]
 
 
 def test_audit_runs_pnpm_in_ui_directory_and_preserves_evidence(tmp_path):

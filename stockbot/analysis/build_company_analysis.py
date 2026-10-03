@@ -45,6 +45,9 @@ from stockbot.strategies.signals.enrich.fundamentals import (
     dart_piotroski_gate,
     piotroski_snapshot_from_period,
 )
+from stockbot.strategies.signals.fundamentals.piotroski import (
+    RULE_VERSION as PIOTROSKI_RULE_VERSION,
+)
 from stockbot.strategies.signals.fundamentals.piotroski import compute_piotroski_f_score
 from stockbot.structure.producers._swings import SwingParams, detect_swings
 from stockbot.structure.producers.overhead_supply import (
@@ -197,13 +200,16 @@ def compute_piotroski_snapshot(
     return PiotroskiSnapshot(
         f_score=result.f_score,
         coverage=result.components_available,
-        source="dart_annual_pair",
+        source="financial_annual_pair",
         fundamentals_revision=current.source_revision,
         current_period=current.period,
         prior_period=prior.period,
         cfo_proxy_used="cfo_via_operating_profit" in result.proxies_used,
         components=tuple(result.criteria.items()),
         missing_components=tuple(result.missing_criteria),
+        prior_fundamentals_revision=prior.source_revision,
+        rule_version=PIOTROSKI_RULE_VERSION, period_basis=result.period_basis,
+        component_reasons=tuple(result.component_reasons.items()),
     ), None
 
 

@@ -519,10 +519,13 @@ def test_as_of_keeps_the_value_known_then_and_a_correction_is_a_new_revision() -
     then = {(p.period_type, p.fiscal_year, p.fiscal_quarter): p for p in normalize_sec_financials(before)}
     assert then[("QUARTERLY", 2025, 1)].revenue == 999e9
     assert ("ANNUAL", 2025, None) not in then  # 2026-02 접수 = 그때 몰랐다
-    assert then[("QUARTERLY", 2025, 1)].source_revision.endswith(":filed=2025-04-01")
+    then_q1 = then[("QUARTERLY", 2025, 1)]
+    assert then_q1.source_revision == f"sec:{_CIK}:2025:Q1:filed=2025-04-01:flow_v2={then_q1.flow_receipt.sha256}"
+    assert then_q1.flow_receipt.field("revenue")["inputs"][0]["filed"] == "2025-04-01"
 
     now = _periods()
     q1 = now[("QUARTERLY", 2025, 1)]
     assert q1.revenue == 130e9
-    assert q1.source_revision == f"sec:{_CIK}:2025:Q1:filed=2025-04-30:amended=2025-04-30"
-    assert now[("ANNUAL", 2025, None)].source_revision == f"sec:{_CIK}:2025:FY:filed=2026-02-15"
+    assert q1.source_revision == f"sec:{_CIK}:2025:Q1:filed=2025-04-30:amended=2025-04-30:flow_v2={q1.flow_receipt.sha256}"
+    annual = now[("ANNUAL", 2025, None)]
+    assert annual.source_revision == f"sec:{_CIK}:2025:FY:filed=2026-02-15:flow_v2={annual.flow_receipt.sha256}"

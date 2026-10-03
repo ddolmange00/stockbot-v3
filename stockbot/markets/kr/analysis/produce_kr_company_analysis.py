@@ -21,6 +21,7 @@ from stockbot.analysis.build_chart_series import (
 from stockbot.analysis.build_company_analysis import compute_drawdown_from_high
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.daily_analysis_basis import completed_daily_series
 from stockbot.analysis.daily_history_reuse import extend_with_stored_daily
 from stockbot.analysis.daily_history_reuse import stored_series_or_none as _stored_series
 from stockbot.analysis.news_analysis_loaders import build_naver_news_load
@@ -1157,13 +1158,20 @@ def produce_kr_company_analysis(
                 gap_count=daily_integrity.gap_count,
                 bars=bars,
             )
-            chart_store.save(series)
+            raw_series = series
+            series, daily_basis = completed_daily_series(raw_series)
+            # Keep the display/source pointer on the untouched provider set, including forming
+            # observations. Analysis inputs have their own exact immutable revision.
+            chart_store.save(raw_series, input_series=(series,) if series is not None else ())
             intraday, intraday_blank, lake_revisions = load_intraday_series(inner, bars)
             quote_revision = "quote_" + hashlib.sha256(
                 f"{inner.symbol}|{inner.pit_cutoff}|{price}".encode()
             ).hexdigest()[:24]
             members = (
-                series.bar_set_id,
+                raw_series.bar_set_id,
+                *((series.bar_set_id,) if series is not None else ()),
+                daily_basis.calendar_revision,
+                daily_basis.revision,
                 quote_revision,
                 *(
                     intraday[interval].bar_set_id
@@ -1192,12 +1200,13 @@ def produce_kr_company_analysis(
                     coverage=daily_integrity.coverage,
                     # 일봉은 살아 있는데 분봉만 실패한 경우를 조용히 넘기지 않는다(빈 15분 차트가
                     # "거래 없음"으로 오독되는 것을 막는 사유 문자열).
-                    blank_reason=intraday_blank,
+                    blank_reason=" · ".join(filter(None, (intraday_blank, daily_basis.blank_reason))) or None,
                 ),
                 payload=MarketSnapshot(
                     price=price,
                     price_as_of=inner.pit_cutoff,
-                    bar_revision=series.bar_set_id,
+                    bar_revision=series.bar_set_id if series is not None else raw_series.bar_set_id,
+                    daily_basis=daily_basis,
                     intraday_bar_revision=(
                         intraday[_INTRADAY_INTERVAL].bar_set_id
                         if _INTRADAY_INTERVAL in intraday else None
@@ -1235,7 +1244,7 @@ def produce_kr_company_analysis(
             )
             market_cap_revision = (
                 "kis_market_cap_" + hashlib.sha256(
-                    f"{inner.symbol}|{series.bar_set_id}|{hts_avls}".encode()
+                    f"{inner.symbol}|{raw_series.bar_set_id}|{hts_avls}".encode()
                 ).hexdigest()[:24]
                 if market_cap_krw is not None
                 else None
@@ -1251,23 +1260,20 @@ def produce_kr_company_analysis(
         return load_kis_market(inner)[0]
 
     def last_trading_date(inner: CompanyAnalysisRequest) -> str:
-        """마지막 **완료 거래일**(YYYYMMDD). 이미 받아 둔 일봉의 최신 봉을 재사용한다(추가 콜 0).
+        """Same actual completion policy as indicators, using the memoized daily fetch only.
 
-        투자자 분해 TR 은 휴장일 날짜로 부르면 실패한다(실측 ``rt_cd=2 OPSQ2001``). 달력 오늘을
-        그냥 넘기면 주말·공휴일 분석에서 수급 축이 통째로 사라지므로, 같은 revision 이 쓰는 봉의
-        마지막 날짜를 쓴다. 일봉을 못 받은 경우에만 PIT 커토프 날짜로 물러선다.
-
-        일봉 단계(``_daily_stage``)만 기다린다 — 시세 구획의 분봉·차트 저장이 끝나기 전에 수급·신용
-        조회가 시작된다(같은 봉 = 같은 날짜). 후보 pin 경로(``market_loader`` 주입)는 이 구획들을 켜지
-        않는다.
+        Missing bars/calendar cannot turn the request date or a forming last row into a
+        completed settlement date. No additional provider/network request is made.
         """
-        try:
-            bars = _daily_stage(inner)[2]
-        except Exception:
-            bars = ()
-        if bars:
-            return bars[-1].date
-        return cutoff_kst.strftime("%Y%m%d")
+        bars = _daily_stage(inner)[2]
+        raw = build_chart_series(
+            symbol=inner.symbol, market="KR", interval="1d", adjusted=True, timezone="Asia/Seoul",
+            session="KRX_AS_OF", source=_DAILY_SOURCE, as_of=inner.pit_cutoff, gap_count=None, bars=bars,
+        )
+        completed, basis = completed_daily_series(raw)
+        if completed is None:
+            raise SectionUnavailable(basis.blank_reason or "완료 거래일 확인 불가")
+        return completed.bars[-1].date.replace("-", "")
 
     def consensus_loader(inner: CompanyAnalysisRequest):
         start = (cutoff_kst - timedelta(days=_CONSENSUS_LOOKBACK_DAYS)).strftime("%Y%m%d")
@@ -1315,15 +1321,19 @@ def produce_kr_company_analysis(
                     window_end=f"{end[:4]}-{end[4:6]}-{end[6:8]}",
                     sources=("FnGuide FnSpace Consensus1Api",),
                     latest_date=latest.date,
-                    firm_count=latest.opinion_firm_count or 0,
-                    target_price_sample=(target_point.target_firm_count or 0) if target_point else 0,
+                    firm_count=latest.opinion_firm_count,
+                    target_price_sample=target_point.target_firm_count if target_point and not stale else 0,
                     target_price_avg=target,
-                    target_firm_count=target_point.target_firm_count if target_point else 0,
+                    target_firm_count=target_point.target_firm_count if target_point else None,
                     target_latest_date=target_point.date if target_point else None,
                     target_oldest_date=target_point.date if target_point else None,
                     targets_stale=stale,
                     recency_window_days=180,
                     aggregate_opinion_score=latest.opinion_score,
+                    # The provider publishes aggregate counts, without adopted original rows.
+                    # Preserve that distinction; never fabricate a history/adoption roster.
+                    adopted_target_firm_count=(target_point.target_firm_count if target_point and not stale else 0),
+                    target_summary_revision="fnspace_aggregate_targets.v2",
                 )
                 return SectionLoad(
                     evidence=SourceEvidence(
@@ -1685,16 +1695,23 @@ def produce_kr_company_analysis(
             )
         else:
             market_load = market_loader(inner)
-            series = market_load.chart_series or chart_store.load_by_id(
-                market_load.payload.bar_revision
-            )
+            basis = market_load.payload.daily_basis
+            # NOT_READY means no proven completed set. Loading its raw pin here would fabricate
+            # a drawdown from the very forming/unknown bars the market loader excluded.
+            series = market_load.chart_series
+            if series is None and (basis is None or basis.status != "NOT_READY"):
+                series = chart_store.load_by_id(market_load.payload.bar_revision)
             market_cap = pinned_market_cap
         price = market_load.payload.price
-        if series is None or not series.bars:
+        basis = market_load.payload.daily_basis
+        if (series is None or not series.bars) and (basis is None or basis.status != "NOT_READY"):
             raise SectionNoData("파생 지표 계산에 필요한 일봉 시계열 데이터 없음")
 
         blank_reasons: list[tuple[str, str]] = []
-        drawdown = compute_drawdown_from_high(series, price)
+        drawdown = compute_drawdown_from_high(series, price) if series is not None else None
+        if drawdown is None:
+            blank_reasons.append(("drawdown", basis.blank_reason or "완료 일봉 시계열 없음"))
+        bar_revision = series.bar_set_id if series is not None else market_load.payload.bar_revision
         preferred, preferred_blank = _preferred_block(inner.symbol, price)
         if preferred_blank is not None:
             blank_reasons.append(("preferred_spread", preferred_blank))
@@ -1703,7 +1720,7 @@ def produce_kr_company_analysis(
             blank_reasons.append(("market_cap", market_cap_blank))
         revision = "derived_" + hashlib.sha256(
             (
-                f"{inner.symbol}|{series.bar_set_id}|{price}|"
+                f"{inner.symbol}|{bar_revision}|{basis.revision if basis else ''}|{price}|"
                 f"{preferred.preferred_symbol if preferred else ''}|"
                 f"{preferred.preferred_price if preferred else ''}|"
                 f"{market_cap_block.market_cap_krw if market_cap_block else ''}"
@@ -1714,7 +1731,7 @@ def produce_kr_company_analysis(
                 source="derived_from_pinned_bars",
                 section="derived_metrics",
                 revision=revision,
-                member_revisions=(revision, series.bar_set_id),
+                member_revisions=(revision, bar_revision),
                 as_of=inner.pit_cutoff,
                 health=EvidenceHealth.LIVE,
                 coverage=1.0,
@@ -1726,7 +1743,7 @@ def produce_kr_company_analysis(
             payload=DerivedMetrics(
                 as_of=inner.pit_cutoff,
                 source_revision=revision,
-                bar_revision=series.bar_set_id,
+                bar_revision=bar_revision,
                 drawdown=drawdown,
                 preferred_spread=preferred,
                 market_cap=market_cap_block,

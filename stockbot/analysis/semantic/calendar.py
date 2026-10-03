@@ -32,7 +32,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from stockbot.analysis.macro_interpretation import interpret_macro_release
+from stockbot.analysis.macro_interpretation import (
+    interpret_macro_release,
+    usable_consensus,
+    usable_nowcast,
+)
 from stockbot.analysis.semantic.digest import (
     ClassifyFn,
     cached_digest,
@@ -68,16 +72,6 @@ AXIS_LABELS = {"US2Y": "미국 2년물(수익률 방향 대리)", "DXY": "달러
                "BTC": "비트코인 선물", "USDKRW": "원/달러"}
 
 
-class _ReadOnlyMacroStore(MacroReleaseStore):
-    """The ledger's fold over a read-only connection — no DDL, no WAL switch, no write."""
-
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
-
-    def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True, timeout=10.0)
-
-
 def _date(value: object) -> str | None:
     text = str(value or "").strip()
     if len(text) == 8 and text.isdigit():
@@ -88,27 +82,21 @@ def _date(value: object) -> str | None:
 
 
 def _number(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if number == number and abs(number) != float("inf") else None
 
 
-def usable_consensus(event: Mapping[str, Any]) -> tuple[float | None, str | None]:
-    """(survey consensus, why it is not usable) — captured before the release, not rejected."""
-    # A later capture the collector rejected (``consensus_rejected_reason``) carries no value; the
-    # folded value is an earlier capture's, judged here by its own capture stamp.
-    consensus = _number(event.get("survey_consensus"))
-    if consensus is None:
-        return None, "설문 예상치 없음"
-    captured = str(event.get("consensus_captured_at_utc") or "")
-    released = str(event.get("released_at_utc") or event.get("scheduled_at_utc") or "")
-    if not captured:
-        return None, "설문 예상치 수집 시각 없음 — 발표 전 값인지 확인 불가"
-    if released and captured >= released:
-        return None, "설문 예상치가 발표 뒤에 수집됨 — 예상으로 쓰지 않음"
-    return consensus, None
+def _instant(value: object) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
 
 
 def release_facts(event: Mapping[str, Any], interpretation: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -129,7 +117,7 @@ def release_facts(event: Mapping[str, Any], interpretation: Mapping[str, Any]) -
     if consensus is not None:
         add("R-CONSENSUS", "CONSENSUS", f"설문 예상({event.get('consensus_source')})",
             consensus, f"{consensus:g}{unit or ''}")
-    nowcast = _number(event.get("model_nowcast"))
+    nowcast = _number(interpretation.get("model_nowcast"))
     if nowcast is not None:
         add("R-NOWCAST", "NOWCAST", f"모델 예측({event.get('model_nowcast_source')})",
             nowcast, f"{nowcast:g}{unit or ''}")
@@ -142,26 +130,61 @@ def release_facts(event: Mapping[str, Any], interpretation: Mapping[str, Any]) -
     surprise = _number(interpretation.get("surprise"))
     if surprise is not None and consensus is not None:
         add("R-SURPRISE", "SURPRISE", "실제-예상", surprise, f"{surprise:+g}{unit or ''}")
-    timeline = event.get("reaction_timeline")
-    if isinstance(timeline, Mapping):
-        for axis in sorted(timeline):
-            points = timeline.get(axis)
-            if not isinstance(points, Mapping):
-                continue
-            for window in sorted(points, key=lambda w: int(w) if str(w).isdigit() else 0):
-                value = _number(points.get(window))
-                if value is None:
-                    continue
-                add(f"R-RX-{axis}-{window}", "REACTION",
-                    f"{AXIS_LABELS.get(axis, axis)} 발표 뒤 +{window}분", value,
-                    f"{value:+.4g}%", "PERCENT")
+    validation = interpretation.get("reaction_validation")
+    if isinstance(validation, Mapping):
+        for axis in validation.get("axes") or []:
+            code = axis["axis"]
+            measurement = axis.get("measurement")
+            if isinstance(measurement, Mapping):
+                add(f"R-RX-{code}-BASIS", "REACTION_BASIS", f"{AXIS_LABELS.get(code, code)} 측정 근거",
+                    dict(measurement), str(measurement["basis"]), None)
+            for point in axis["windows"]:
+                value = _number(point["value"])
+                if value is not None:
+                    add(f"R-RX-{code}-{point['minutes']}", "REACTION",
+                        f"{AXIS_LABELS.get(code, code)} 발표 뒤 +{point['minutes']}분", value,
+                        f"{value:+.4g}%", "PERCENT")
     confirmation = interpretation.get("confirmation")
     if confirmation:
         add("R-CONFIRMATION", "CODE", "반응 정렬(결정론 규칙)", confirmation, str(confirmation), None)
+    economic = interpretation.get("economic_reading")
+    if isinstance(economic, Mapping):
+        observation = economic.get("observation")
+        if isinstance(observation, Mapping):
+            add("R-ECONOMIC-OBSERVATION", "ECONOMIC_OBSERVATION", "공식 지표의 관측 의미",
+                dict(observation), str(observation.get("text")), None)
+            add("R-ECONOMIC-SOURCE", "SOURCE_RECEIPT", "같은 실제값 수집 근거",
+                economic.get("source_receipt"), "현재 공식 시계열의 실제값·단위·기간·수집 판본", None)
+            for i, hypothesis in enumerate(economic.get("hypotheses") or []):
+                add(f"R-ECONOMIC-HYPOTHESIS-{i + 1}", "UNCONFIRMED_HYPOTHESIS", "조건부 경로 — 확인된 국면 아님",
+                    dict(hypothesis), f"{hypothesis['title']}: {hypothesis['condition']} · 반증 {hypothesis['opposite_case']}", None)
+        add("R-ECONOMIC-LIMITS", "LIMITATION", "경제 해석의 범위", list(economic.get("limits") or []),
+            " · ".join(economic.get("limits") or []), None)
+        labor = economic.get("labor_context")
+        if isinstance(labor, Mapping):
+            for component in labor.get("components") or []:
+                definition = component["definition"]
+                observation = component.get("observation")
+                if isinstance(observation, Mapping):
+                    text = f"{observation['data_period']} {observation['value']}{observation['unit']}"
+                    if observation.get("change") is not None:
+                        text += f" · 직전 월 대비 {observation['change']:+g}{observation['change_unit']}"
+                    else:
+                        text += f" · 직전 월 비교 미확인: {observation['change_unavailable_reason']}"
+                    add(f"R-LABOR-{component['metric']}", "LABOR_OBSERVATION", definition["label"],
+                        dict(component), text, observation["unit"])
+                else:
+                    add(f"R-LABOR-{component['metric']}", "UNAVAILABLE", definition["label"],
+                        dict(component), str(component.get("reason")), None)
+            for note in labor.get("observation_notes") or []:
+                add(f"R-LABOR-NOTE-{note['code']}", "OBSERVATION_CONSTRAINT", "같이 읽을 때의 제한",
+                    dict(note), str(note["text"]), None)
+            add("R-LABOR-LIMITS", "LIMITATION", "고용 구성 해석의 범위", list(labor.get("limits") or []),
+                " · ".join(labor.get("limits") or []), None)
     return facts
 
 
-def reaction_rows(event: Mapping[str, Any]) -> list[dict[str, Any]]:
+def reaction_rows(event: Mapping[str, Any], interpretation: Mapping[str, Any]) -> list[dict[str, Any]]:
     """One row per observed axis: ``{axis, label, basis, windows[{minutes, change_pct}], gap}`` —
     the reaction-observation layer's timeline as structured values (percent change vs the last
     completed 5-minute bar before the release)."""
@@ -169,20 +192,26 @@ def reaction_rows(event: Mapping[str, Any]) -> list[dict[str, Any]]:
     basis = event.get("reaction_basis") if isinstance(event.get("reaction_basis"), Mapping) else {}
     gaps = event.get("reaction_gaps") if isinstance(event.get("reaction_gaps"), Mapping) else {}
     rows: list[dict[str, Any]] = []
-    for axis in sorted(set(timeline) | set(gaps)):
-        points = timeline.get(axis) if isinstance(timeline.get(axis), Mapping) else {}
-        windows = [
-            {"minutes": int(window), "change_pct": _number(points.get(window))}
-            for window in sorted(points, key=lambda w: int(w) if str(w).isdigit() else 0)
-            if str(window).isdigit()
-        ]
+    validation = interpretation.get("reaction_validation") or {}
+    verified_axes = {axis["axis"]: axis for axis in validation.get("axes") or []}
+    for axis in sorted(set(timeline) | set(gaps) | set(verified_axes)):
+        proof = verified_axes.get(axis, {})
+        windows = [{**point, "change_pct": point["value"]} for point in proof.get("windows") or []]
         gap = gaps.get(axis)
+        measurement = proof.get("measurement")
+        if axis in validation.get("unsupported_axes", []):
+            gap = "지원하는 측정 축이 아님 — 원 반응은 판단에서 제외"
         rows.append({
             "axis": axis,
             "label": AXIS_LABELS.get(axis, axis),
-            "basis": basis.get(axis),
+            "basis": measurement.get("basis") if isinstance(measurement, Mapping) else None,
+            "raw_basis": basis.get(axis),
             "windows": windows,
             "gap": gap if isinstance(gap, str) else (None if gap is None else str(gap)),
+            "measurement": measurement,
+            "baseline_close": proof.get("baseline_close"),
+            "baseline_bar_end_epoch": proof.get("baseline_bar_end_epoch"),
+            "raw_sha256": proof.get("raw_sha256"),
         })
     return rows
 
@@ -270,9 +299,10 @@ def run(
     events: list[dict[str, Any]] = []
     if store_path.exists():
         try:
-            events = _ReadOnlyMacroStore(store_path).latest(
+            events = MacroReleaseStore(store_path, read_only=True).latest(
                 (now_utc - timedelta(days=LOOKBACK_DAYS)).isoformat(),
                 (now_utc + timedelta(days=LOOKAHEAD_DAYS)).isoformat(),
+                as_of_utc=now_iso,
             )
             inputs["macro_releases"] = {"status": "READ", "events": len(events)}
         except (sqlite3.Error, ValueError, TypeError) as exc:
@@ -283,7 +313,7 @@ def run(
     llm_left = max(0, max_llm)
     counts = {"rows": 0, "direction_decided": 0, "direction_undecided": 0, "direction_unavailable": 0, "readings_produced": 0, "readings_cached": 0,
               "readings_unavailable": 0, "readings_rejected": 0}
-    release_floor = (now_utc - timedelta(days=release_days)).isoformat()
+    release_floor = now_utc - timedelta(days=release_days)
     for event in events:
         country = str(event.get("country") or "US").upper()
         row_id = str(event.get("event_id") or "")
@@ -294,20 +324,24 @@ def run(
                 put(row_id, "US", "MACRO", str(event.get("kind") or "") or None)
             item = items[row_id]
             consensus, why = usable_consensus(event)
+            nowcast, nowcast_why = usable_nowcast(event, as_of=now_iso)
             source = str(event.get("consensus_source") or "") or None
             item["expectation"] = {
-                "status": "SURVEY" if consensus is not None else "NONE",
+                "status": "SURVEY" if consensus is not None else "MODEL" if nowcast is not None else "NONE",
                 "survey_source": source,
                 "survey_source_label": US_CONSENSUS_SOURCES.get(source or ""),
                 "model_source": event.get("model_nowcast_source"),
+                "model_unavailable_reason": nowcast_why,
                 "reason": why,
             }
             released = str(event.get("released_at_utc") or "")
-            if _number(event.get("actual")) is None or not released or released > now_iso:
+            released_clock = _instant(released)
+            if (_number(event.get("actual")) is None or released_clock is None
+                    or released_clock > now_utc):
                 item["release_reading"] = {"status": "BEFORE_RELEASE",
                                            "reason": "발표 전 — 발표 뒤 실제치·반응으로 읽음"}
                 continue
-            if released < release_floor:
+            if released_clock < release_floor:
                 item["release_reading"] = {"status": "OUT_OF_WINDOW",
                                            "reason": f"발표 {release_days}일 지남 — 해석 대상 밖"}
                 continue
@@ -317,7 +351,7 @@ def run(
             interp_event = dict(event)
             if consensus is None:
                 interp_event["survey_consensus"] = None
-            interpretation = interpret_macro_release(interp_event, reactions)
+            interpretation = interpret_macro_release(interp_event, reactions, as_of=now_iso)
             facts = release_facts(event, interpretation)
             text = "\n".join(f"[{f['fact_id']}] {f['label']}: {f['text']}" for f in facts)
             reading: dict[str, Any] = {
@@ -330,18 +364,30 @@ def run(
                 "codes": {
                     "what_changed": interpretation.get("what_changed"),
                     "confirmation": interpretation.get("confirmation"),
-                    "reaction_quality": event.get("reaction_quality"),
+                    "reaction_quality": interpretation.get("reaction_quality"),
                     "policy_version": interpretation.get("policy_version"),
                 },
                 "numbers": {
                     "actual": _number(event.get("actual")),
                     "consensus": consensus,
+                    "consensus_source": event.get("consensus_source"),
+                    "consensus_captured_at_utc": event.get("consensus_captured_at_utc"),
                     "surprise": _number(interpretation.get("surprise")) if consensus is not None else None,
+                    "revision": _number(interpretation.get("revision")),
+                    "previous": _number(event.get("previous")),
                     "previous_initial": _number(event.get("previous_initial")),
                     "previous_revised": _number(event.get("previous_revised")),
                     "unit": event.get("unit"),
+                    "model_nowcast": nowcast,
+                    "model_nowcast_raw": interpretation.get("model_nowcast_raw"),
+                    "model_nowcast_as_of": event.get("model_nowcast_as_of"),
+                    "model_nowcast_captured_at_utc": event.get("model_nowcast_captured_at_utc"),
+                    "model_nowcast_source": event.get("model_nowcast_source"),
+                    "model_nowcast_unavailable_reason": nowcast_why,
                 },
-                "reactions": reaction_rows(event),
+                "reactions": reaction_rows(event, interpretation),
+                "reaction_validation": interpretation["reaction_validation"],
+                "economic_reading": interpretation["economic_reading"],
                 "facts": facts,
                 "digest": digest_view(None),
             }

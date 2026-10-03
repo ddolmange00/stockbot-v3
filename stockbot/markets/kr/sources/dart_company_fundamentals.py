@@ -9,6 +9,8 @@ is an API failure and remains distinct from an empty company or financial statem
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -21,6 +23,8 @@ from stockbot.shared.contracts.company_analysis import (
     PERIOD_BASIS_ANNUAL,
     PERIOD_BASIS_QUARTER_3M,
     PERIOD_BASIS_YTD,
+    CashFlowDerivation,
+    CashFlowInput,
     FinancialPeriod,
     StatementScope,
 )
@@ -746,24 +750,44 @@ def resolve_quarterly_cash_flow_basis(
     ``cash_flow_basis`` 가 ``YTD_CUMULATIVE`` 로 남아 화면이 "누적"이라고 말한다(3개월인 척
     라벨만 바꾸는 것이 가장 나쁘다). 연간 period 와 이미 3개월인 period 는 그대로 통과한다.
     """
-    cumulative: dict[tuple[int, int], FinancialPeriod] = {
-        (period.fiscal_year, period.fiscal_quarter): period
-        for period in periods
-        if period.period_type == "QUARTERLY"
-        and period.fiscal_quarter is not None
-        and period.cash_flow_basis == PERIOD_BASIS_YTD
-    }
+    cumulative: dict[tuple[object, ...], list[FinancialPeriod]] = {}
+    def key(period: FinancialPeriod, quarter: int) -> tuple[object, ...]:
+        return period.fiscal_year, quarter, period.statement_scope, period.currency, period.unit
+
+    for period in periods:
+        if period.period_type == "QUARTERLY" and period.fiscal_quarter is not None and period.cash_flow_basis == PERIOD_BASIS_YTD:
+            cumulative.setdefault(key(period, period.fiscal_quarter), []).append(period)
+
+    def original(period: FinancialPeriod) -> CashFlowInput:
+        encoded = json.dumps(period.to_dict(), sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        return CashFlowInput(original_period_sha256=hashlib.sha256(encoded).hexdigest(),
+            **{name: getattr(period, name) for name in CashFlowInput.__dataclass_fields__
+               if name != "original_period_sha256"})
+
+    def converted(period: FinancialPeriod, previous: FinancialPeriod | None = None) -> FinancialPeriod:
+        receipt = CashFlowDerivation((original(period),) if previous is None else (original(period), original(previous)))
+        values = {name: receipt.value(name) for name in _CUMULATIVE_CASH_FLOW_FIELDS}
+        proxies = set(period.proxy_fields)
+        if previous is not None:
+            proxies.update(name for name in previous.proxy_fields if name in _CUMULATIVE_CASH_FLOW_FIELDS)
+        return _with_interest_coverage(replace(period, cash_flow_basis=PERIOD_BASIS_QUARTER_3M,
+            source_revision=receipt.revision, cash_flow_derivation=receipt,
+            proxy_fields=tuple(sorted(proxies)), **values))
     def _with_interest_coverage(period: FinancialPeriod) -> FinancialPeriod:
         """두 축 basis 가 같아진 뒤에만 이자보상배율을 낸다(정규화 시점엔 어긋나 있어 불가였다)."""
         interest = period.interest_paid
-        return replace(
+        updated = replace(
             period,
             interest_coverage=(
                 period.operating_profit / abs(interest)
-                if period.operating_profit is not None and interest not in (None, 0)
+                if period.income_basis == period.cash_flow_basis
+                and period.operating_profit is not None and interest not in (None, 0)
+                and math.isfinite(period.operating_profit / abs(interest))
                 else None
             ),
         )
+        return replace(updated, coverage=sum(getattr(updated, name) is not None
+            for name in FINANCIAL_METRIC_FIELDS) / len(FINANCIAL_METRIC_FIELDS))
 
     out: list[FinancialPeriod] = []
     for period in periods:
@@ -776,20 +800,12 @@ def resolve_quarterly_cash_flow_basis(
             continue
         if period.fiscal_quarter == 1:
             # 1분기 누적 = 그 분기 3개월(항등) — 값 변경 없이 라벨만 정확해진다.
-            out.append(_with_interest_coverage(
-                replace(period, cash_flow_basis=PERIOD_BASIS_QUARTER_3M)
-            ))
+            out.append(converted(period))
             continue
-        previous = cumulative.get((period.fiscal_year, period.fiscal_quarter - 1))
-        if previous is None:
+        previous_rows = cumulative.get(key(period, period.fiscal_quarter - 1), [])
+        if (len(previous_rows) != 1 or period.statement_scope is StatementScope.UNKNOWN
+                or len(cumulative.get(key(period, period.fiscal_quarter), [])) != 1):
             out.append(period)
             continue
-        deltas: dict[str, float | None] = {}
-        for name in _CUMULATIVE_CASH_FLOW_FIELDS:
-            current = getattr(period, name)
-            prior = getattr(previous, name)
-            deltas[name] = None if current is None or prior is None else current - prior
-        out.append(_with_interest_coverage(
-            replace(period, cash_flow_basis=PERIOD_BASIS_QUARTER_3M, **deltas)
-        ))
+        out.append(converted(period, previous_rows[0]))
     return tuple(out)

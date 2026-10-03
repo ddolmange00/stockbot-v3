@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from stockbot.market_data.macro_release_store import MacroReleaseStore
+from stockbot.market_data.macro_release_store import MACRO_FOLD_POLICY_VERSION, MacroReleaseStore
 from stockbot.markets.us.sources.official_macro_releases import (
     MacroSourceConfig,
     attach_bls_actuals,
@@ -15,6 +15,7 @@ from stockbot.markets.us.sources.official_macro_releases import (
     parse_bls_calendar_detail,
     parse_bls_series,
 )
+from stockbot.shared.contracts.macro_actual import ACTUAL_RECEIPT_FIELDS
 
 
 def _calendar(*events: str) -> str:
@@ -116,8 +117,15 @@ def test_macro_store_is_append_only_and_restart_safe(tmp_path) -> None:
     # fold 는 원 스냅샷 필드에 더해 **도착시각 파생 필드**(first/actual_first — 감사 A5)를 낸다.
     assert MacroReleaseStore(path).latest(None, None) == [{
         **row,
+        "fold_policy_version": MACRO_FOLD_POLICY_VERSION,
         "first_captured_at_utc": row["received_at_utc"],
         "actual_first_captured_at_utc": row["received_at_utc"],
+        "actual_receipt": {
+            "schema": "macro_actual_receipt.v1", "captured_at_utc": row["received_at_utc"],
+            "source_type": "FACT", "raw_sha256": "a" * 64,
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "values": {key: row.get(key) for key in ACTUAL_RECEIPT_FIELDS},
+        },
     }]
     with pytest.raises(ValueError, match="immutable snapshot conflict"):
         store.capture([{**row, "actual": 2.8}], [{
@@ -171,6 +179,98 @@ def test_schedule_only_capture_cannot_erase_a_published_actual(tmp_path) -> None
     assert known_at_release[0]["received_at_utc"] == "2026-08-12T12:30:21Z"
 
 
+def test_missing_forecast_from_real_collector_cannot_restamp_previous_observation(tmp_path):
+    from stockbot.analysis.macro_interpretation import usable_consensus
+
+    ics = _calendar("BEGIN:VEVENT", "DTSTART:20260812T123000Z",
+        "SUMMARY:Consumer Price Index", "END:VEVENT")
+    store = MacroReleaseStore(tmp_path / "macro.sqlite3")
+    captures = []
+    for minute, forecast in [(0, "0.2%"), (5, "not-reported")]:
+        raw = json.dumps([{"title": "CPI m/m", "country": "USD",
+            "date": "2026-08-12T12:30:00+00:00", "forecast": forecast, "previous": "0.1%"}])
+        rows, receipts = collect_macro_releases(datetime(2026, 8, 12, 12, minute, tzinfo=UTC),
+            MacroSourceConfig(include_supplemental_consensus=True,
+                fetch_text=lambda url, raw=raw: ics if url.endswith("bls.ics") else raw))
+        store.capture(rows, receipts)
+        captures.append(rows[0])
+    event = store.latest(None, None)[0]
+    assert usable_consensus(event) == (.2, None)
+    assert event["consensus_captured_at_utc"] == "2026-08-12T12:00:00Z"
+    assert event["survey_consensus_raw"] == "0.2%"
+    assert captures[1]["consensus_rejected_reason"] == "FORECAST_UNAVAILABLE"
+    assert captures[1]["consensus_rejected_input"]["survey_consensus_raw"] == "not-reported"
+    assert captures[1]["consensus_rejected_input"]["consensus_captured_at_utc"] == "2026-08-12T12:05:00Z"
+
+
+@pytest.mark.parametrize("anchor,capture_field,source_type", [
+    ("survey_consensus", "consensus_captured_at_utc", "SURVEY_CONSENSUS"),
+    ("model_nowcast", "model_nowcast_captured_at_utc", "MODEL_NOWCAST"),
+])
+def test_new_expectation_cannot_borrow_old_capture_clock(tmp_path, anchor, capture_field, source_type):
+    from stockbot.analysis.macro_interpretation import usable_consensus, usable_nowcast
+
+    store = MacroReleaseStore(tmp_path / "macro.sqlite3")
+    event_id = "US:BLS:CPI:2026-08-12"
+    original = {"event_id": event_id, "kind": "CPI", "country": "US",
+        "scheduled_at_utc": "2026-08-12T12:30:00Z", anchor: .2,
+        capture_field: "2026-08-12T12:00:00Z"}
+    store.capture([original], [_macro_receipt(event_id, "2026-08-12T12:00:00Z", source_type, "a" * 64)])
+    before = store.latest(None, None, as_of_utc="2026-08-12T12:00:00Z")[0]
+    store.capture([{"event_id": event_id, anchor: .3}],
+        [_macro_receipt(event_id, "2026-08-12T12:05:00Z", source_type, "b" * 64)])
+    current = store.latest(None, None)[0]
+    assert current[anchor] == .3 and current.get(capture_field) is None
+    usable = usable_consensus(current) if anchor == "survey_consensus" else usable_nowcast(current)
+    assert usable[0] is None and usable[1]
+    assert store.latest(None, None, as_of_utc="2026-08-12T12:00:00Z")[0] == before
+
+
+@pytest.mark.parametrize("anchor,capture_field,raw_field,source_type", [
+    ("survey_consensus", "consensus_captured_at_utc", "survey_consensus_raw", "SURVEY_CONSENSUS"),
+    ("model_nowcast", "model_nowcast_captured_at_utc", "model_nowcast_as_of", "MODEL_NOWCAST"),
+])
+def test_null_expectation_keeps_value_and_clock_but_preserves_unapplied_input(tmp_path, anchor, capture_field, raw_field, source_type):
+    store = MacroReleaseStore(tmp_path / "macro.sqlite3")
+    event_id = "US:BLS:CPI:2026-08-12"
+    first = {"event_id": event_id, "scheduled_at_utc": "2026-08-12T12:30:00Z",
+        anchor: .2, capture_field: "2026-08-12T12:00:00Z", raw_field: "first"}
+    store.capture([first], [_macro_receipt(event_id, "2026-08-12T12:00:00Z", source_type, "a" * 64)])
+    absent = {"event_id": event_id, anchor: None,
+        capture_field: "2026-08-12T12:05:00Z", raw_field: "missing"}
+    store.capture([absent], [_macro_receipt(event_id, "2026-08-12T12:05:00Z", source_type, "b" * 64)])
+    current = store.latest(None, None)[0]
+    assert (current[anchor], current[capture_field], current[raw_field]) == (.2, "2026-08-12T12:00:00Z", "first")
+    retained = current["unapplied_capture_inputs"][anchor]
+    assert retained["fields"] == {key: value for key, value in absent.items() if key != "event_id"}
+    assert retained["captured_at_utc"] == "2026-08-12T12:05:00Z" and retained["raw_sha256"] == "b" * 64
+    assert retained["reason"] == "NO_NEW_OBSERVATION"
+    # The new read projection is versioned; immutable raw SQL snapshots keep original keys/bytes.
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(f"{store.path.resolve().as_uri()}?mode=ro", uri=True)) as connection:
+        stored = connection.execute("SELECT payload_json FROM macro_release_snapshots ORDER BY captured_at_utc").fetchall()
+    assert [json.loads(row[0]) for row in stored] == [first, absent]
+    assert all("fold_policy_version" not in json.loads(row[0]) for row in stored)
+    assert current["fold_policy_version"] == "macro-fold.v2.same_capture_measurements"
+
+
+def test_foreign_calendar_without_numeric_expectation_keeps_latest_raw_capture(tmp_path):
+    store = MacroReleaseStore(tmp_path / "macro.sqlite3")
+    for minute, forecast in [(0, "0.3%"), (5, "0.5%")]:
+        raw = json.dumps([{"title": "German CPI m/m", "country": "EUR",
+            "date": "2026-08-12T12:30:00+00:00", "forecast": forecast}])
+        rows, receipts = collect_macro_releases(datetime(2026, 8, 12, 12, minute, tzinfo=UTC),
+            MacroSourceConfig(include_supplemental_consensus=True, supplemental_countries=frozenset({"EUR"}),
+                fetch_text=lambda url, raw=raw: _calendar() if url.endswith("bls.ics") else raw))
+        store.capture(rows, receipts)
+    [current] = store.latest(None, None)
+    assert current["survey_consensus"] is None
+    assert current["survey_consensus_raw"] == "0.5%"
+    assert current["consensus_captured_at_utc"] == "2026-08-12T12:05:00Z"
+    assert current["unapplied_capture_inputs"]["survey_consensus"]["fields"]["survey_consensus_raw"] == "0.5%"
+
+
 def test_row_without_any_event_time_is_excluded_from_a_windowed_read(tmp_path) -> None:
     path = tmp_path / "macro.sqlite3"
     event_id = "US:BLS:UNDATED"
@@ -182,6 +282,48 @@ def test_row_without_any_event_time_is_excluded_from_a_windowed_read(tmp_path) -
     store = MacroReleaseStore(path)
     assert len(store.latest(None, None)) == 1
     assert store.latest("2026-08-01T00:00:00Z", "2026-08-31T00:00:00Z") == []
+
+
+def test_macro_fold_and_cutoff_compare_real_instants_without_rewriting_receipts(tmp_path):
+    path = tmp_path / "macro.sqlite3"
+    event_id = "US:BLS:CPI:2026-07"
+    store = MacroReleaseStore(path)
+    for actual, captured, sha in [(2.7, "2026-08-12T13:30:00+01:00", "a"),
+                                  (2.8, "2026-08-12T12:31:00Z", "b")]:
+        store.capture([{"event_id": event_id, "actual": actual,
+                        "scheduled_at_utc": "2026-08-12T13:30:00+01:00"}],
+            [_macro_receipt(event_id, captured, "FACT", sha * 64)])
+    before = path.read_bytes()
+    assert store.latest(None, None)[0]["actual"] == 2.8
+    early = store.latest("2026-08-12T12:30:00+00:00", "2026-08-12T12:30:00Z",
+                         as_of_utc="2026-08-12T12:30:00Z")
+    assert len(early) == 1 and early[0]["actual"] == 2.7
+    assert early[0]["actual_first_captured_at_utc"] == "2026-08-12T13:30:00+01:00"
+    assert store.latest(None, None, as_of_utc="2026-08-12T12:31:00+00:00")[0]["actual"] == 2.8
+    assert path.read_bytes() == before
+
+
+def test_read_only_macro_store_does_not_initialize_or_modify_a_ledger(tmp_path):
+    import sqlite3
+
+    absent = tmp_path / "missing-parent" / "macro.sqlite3"
+    reader = MacroReleaseStore(absent, read_only=True)
+    assert not absent.parent.exists()
+    with pytest.raises(sqlite3.Error):
+        reader.latest(None, None)
+    assert not absent.parent.exists()
+    path = tmp_path / "actual.sqlite3"
+    event_id = "US:BLS:CPI:2026-07"
+    writer = MacroReleaseStore(path)
+    writer.capture([{"event_id": event_id, "actual": 2.7}],
+        [_macro_receipt(event_id, "2026-08-12T12:30:21Z", "FACT", "a" * 64)])
+    original = path.read_bytes()
+    reader = MacroReleaseStore(path, read_only=True)
+    assert reader.latest(None, None)[0]["actual"] == 2.7
+    with pytest.raises(sqlite3.Error):
+        reader.capture([{"event_id": event_id, "actual": 2.8}],
+            [_macro_receipt(event_id, "2026-08-12T12:30:22Z", "FACT", "b" * 64)])
+    assert path.read_bytes() == original
 
 
 def test_supplemental_failure_does_not_erase_official_bls_rows() -> None:
@@ -389,12 +531,42 @@ def test_cleveland_nowcast_parses_latest_value_and_attaches_by_reported_period()
             {"event_id": "US:BLS:NFP:2026-09-04", "kind": "NFP",
              "scheduled_at_utc": "2026-09-04T12:30:00Z"},
         ],
-        nowcasts,
+        nowcasts, captured_at_utc="2026-08-26T01:00:00Z", raw_sha256="a" * 64,
     )
     assert rows[0]["model_nowcast"] == 0.347
     assert rows[0]["model_nowcast_source"] == "CLEVELAND_FED_NOWCAST"
+    assert rows[0]["model_nowcast_captured_at_utc"] == "2026-08-26T01:00:00Z"
+    assert rows[0]["model_nowcast_raw_sha256"] == "a" * 64
     assert rows[0].get("survey_consensus") is None       # 설문 칸을 절대 채우지 않는다
     assert "model_nowcast" not in rows[1]                # 나우캐스트 없는 kind 는 그대로
+
+
+@pytest.mark.parametrize("after_release", [False, True])
+def test_collected_model_capture_survives_the_ledger_and_controls_pre_release_eligibility(tmp_path, after_release):
+    from stockbot.analysis.macro_interpretation import usable_nowcast
+
+    clock = datetime(2026, 9, 10, 12, 35 if after_release else 25, tzinfo=UTC)
+    ics = _calendar("BEGIN:VEVENT", "DTSTART:20260910T123000Z",
+        "SUMMARY:Consumer Price Index", "END:VEVENT")
+
+    def collect(value):
+        raw_model = json.dumps([{"chart": {"subcaption": "2026-8", "_comment": "2026-08-25 00:00"},
+            "dataset": [{"seriesname": "CPI Inflation", "data": [{"value": str(value)}]}]}])
+        return collect_macro_releases(clock, MacroSourceConfig(include_model_nowcast=True,
+            fetch_text=lambda url: ics if url.endswith("bls.ics") else raw_model))
+
+    rows, receipts = collect(.347)
+    store = MacroReleaseStore(tmp_path / "macro.sqlite3")
+    store.capture(rows, receipts)
+    row = store.latest(None, None, as_of_utc=clock.isoformat())[0]
+    value, reason = usable_nowcast(row, as_of=clock.isoformat())
+    assert value == (None if after_release else .347)
+    assert bool(reason) is after_release
+    assert row["model_nowcast_captured_at_utc"] == clock.isoformat().replace("+00:00", "Z")
+    _, changed_receipts = collect(.348)
+    before_hash = next(r["raw_sha256"] for r in receipts if r.get("event_id") == row["event_id"])
+    after_hash = next(r["raw_sha256"] for r in changed_receipts if r.get("event_id") == row["event_id"])
+    assert before_hash != after_hash
 
 
 def test_supplemental_only_tracked_kind_receives_the_official_actual_after_merge() -> None:
@@ -528,6 +700,8 @@ def test_collection_fetches_official_actual_series_and_keeps_source_receipt() ->
     assert rows[0]["actual"] == 0.1
     assert rows[0]["quality"] == "OFFICIAL_CURRENT_SERIES"
     assert calls and calls[0][0].startswith("https://api.bls.gov/")
+    assert set(calls[0][1]["seriesid"]) == {"CUSR0000SA0", "CUSR0000SA0L1E", "WPSFD4", "CES0000000001",
+        "LNS14000000", "LNS11300000", "CES0500000003", "CES0500000002"}
     actual_receipt = next(r for r in receipts if r.get("source") == "BLS_PUBLIC_DATA_API")
     assert actual_receipt["status"] == "OK" and actual_receipt["row_count"] == 1
 

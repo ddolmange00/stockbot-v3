@@ -14,11 +14,14 @@ the lake by ``stock-analysis convert-deep``). A missing ``stockcore`` binding is
 """
 from __future__ import annotations
 
+import hashlib
 import json
+from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from stockbot.shared import analysis_lake
 from stockbot.shared.analysis_lake import ANALYSIS_MARKETS, AnalysisLakeUnavailable
@@ -33,6 +36,10 @@ from stockbot.shared.utils.atomic_json import json_document_text
 #: Writer label of documents saved through this store (``source_path`` = ``producer:<writer>``).
 WRITER = "company_analysis_store"
 
+if TYPE_CHECKING:
+    from stockbot.analysis.company_macro_context import MacroInputPublicationPin
+    from stockbot.analysis.knowledge_publication import KnowledgePublicationPin
+
 
 def document_text(analysis: CompanyAnalysis) -> str:
     """The stored text of an analysis (the JSON the old file held, with LF line ends)."""
@@ -43,6 +50,109 @@ def document_text(analysis: CompanyAnalysis) -> str:
 class CompanyAnalysisCatalog:
     analyses: tuple[CompanyAnalysis, ...]
     errors: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class CompanyAnalysisPublicationPin:
+    """Exact retained bytes plus the typed source used by a derived producer.
+
+    Pins CompanyAnalysis and, when supplied, macro PIT inputs and source state.
+    A research producer may also bind canonical reference input. Quote and capital
+    remain separate dependencies.
+    The native lock is acquired only by run(), after generation/archive IO, and protects
+    the cache write against every cooperating analysis_deep writer.
+    """
+    lake: Path
+    market: str
+    symbol: str
+    analysis_id: str
+    revision: str
+    cutoff: str
+    evidence_set_id: str
+    document_sha256: str
+    typed_document_sha256: str
+    macro_source: MacroInputPublicationPin | None = None
+    knowledge_source: KnowledgePublicationPin | None = None
+
+    def requirement(self) -> dict[str, str]:
+        """Immutable expected source, explicitly not a successful-publication receipt."""
+        return {"schema": "company_analysis_publication_source.v1",
+            "scope": "COMPANY_ANALYSIS_ONLY_NOT_WHOLE_INPUT_GRAPH",
+            "status": "REQUIRED_AT_CACHE_WRITE_NOT_A_SUCCESS_OR_AVAILABILITY_RECEIPT",
+            "market": self.market, "symbol": self.symbol, "analysis_id": self.analysis_id,
+            "revision": self.revision, "pit_cutoff": self.cutoff, "evidence_set_id": self.evidence_set_id,
+            "retained_document_sha256": self.document_sha256, "typed_document_sha256": self.typed_document_sha256}
+
+    def validate_analysis(self, analysis: CompanyAnalysis) -> None:
+        if ((analysis.identity.market, analysis.identity.symbol) != (self.market, self.symbol)
+                or self.typed_document_sha256 != _typed_hash(analysis)):
+            raise analysis_lake.AnalysisSourceChanged("publication source differs from producer analysis")
+
+    def validate_context(self, context: Mapping[str, Any] | None) -> None:
+        if self.macro_source is not None:
+            inputs = context.get("macro_inputs") if isinstance(context, Mapping) else None
+            if not isinstance(inputs, Mapping):
+                raise analysis_lake.AnalysisSourceChanged("macro publication source is absent from producer context")
+            self.macro_source.validate_inputs(inputs)
+
+    def macro_requirement(self) -> dict[str, Any] | None:
+        return self.macro_source.requirement() if self.macro_source is not None else None
+
+    def knowledge_requirement(self):
+        return self.knowledge_source.requirement() if self.knowledge_source is not None else None
+
+    def validate_artifact(self, artifact: Mapping[str, Any], kind: str) -> None:
+        if kind == "COMPANY_RESEARCH":
+            pins = (artifact.get("market"), artifact.get("symbol"), artifact.get("source_analysis_id"),
+                artifact.get("source_analysis_revision"), artifact.get("source_pit_cutoff"))
+            receipt = artifact.get("research_basis_receipt")
+            if not isinstance(receipt, Mapping) or receipt.get("analysis_document_sha256") != self.typed_document_sha256:
+                raise analysis_lake.AnalysisSourceChanged("research publication full source hash differs")
+            if artifact.get("publication_source_requirement") != self.requirement():
+                raise analysis_lake.AnalysisSourceChanged("research publication expected-source receipt differs")
+            if self.knowledge_source is not None:
+                expected = self.knowledge_source.receipt()
+                if (artifact.get("knowledge_input_receipt") != expected
+                        or receipt.get("knowledge_input_sha256") != expected["input_sha256"]
+                        or artifact.get("knowledge_publication_source_requirement") != self.knowledge_requirement()):
+                    raise analysis_lake.AnalysisSourceChanged("research reference input differs from publication source")
+        elif kind == "COMPANY_DECISION_PACKET":
+            subject, lineage = artifact.get("subject"), artifact.get("analysis_lineage")
+            if not isinstance(subject, Mapping) or not isinstance(lineage, Mapping):
+                raise analysis_lake.AnalysisSourceChanged("packet has no publication source lineage")
+            pins = (subject.get("market"), subject.get("symbol"), lineage.get("analysis_id"),
+                lineage.get("revision"), lineage.get("pit_cutoff"))
+            if lineage.get("evidence_set_id") != self.evidence_set_id:
+                raise analysis_lake.AnalysisSourceChanged("packet publication evidence differs")
+        else:
+            raise ValueError("unsupported source-guarded artifact kind")
+        if pins != (self.market, self.symbol, self.analysis_id, self.revision, self.cutoff):
+            raise analysis_lake.AnalysisSourceChanged("artifact publication source differs")
+        if self.macro_source is not None:
+            expected = self.macro_source.receipt()
+            review = artifact.get("macro_review")
+            if (artifact.get("macro_input_receipt") != expected or not isinstance(review, Mapping)
+                    or review.get("input_sha256") != expected["input_sha256"]):
+                raise analysis_lake.AnalysisSourceChanged("artifact macro input differs from publication source")
+            if artifact.get("macro_publication_source_requirement") != self.macro_requirement():
+                raise analysis_lake.AnalysisSourceChanged("artifact macro publication requirement differs")
+
+    def run(self, operation):
+        def publish():
+            return analysis_lake.deep_with_current(self.lake, self.market, self.symbol,
+                analysis_id=self.analysis_id, document_sha256=self.document_sha256, operation=operation)
+        # Fixed order: cache (caller), reference corpus, macro, company source.
+        with ExitStack() as stack:
+            if self.knowledge_source is not None:
+                stack.enter_context(self.knowledge_source.hold_current())
+            if self.macro_source is not None:
+                stack.enter_context(self.macro_source.hold_current())
+            return publish()
+
+
+def _typed_hash(analysis: CompanyAnalysis) -> str:
+    return hashlib.sha256(json.dumps(analysis.to_dict(), ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
 
 
 class CompanyAnalysisStore:
@@ -80,6 +190,38 @@ class CompanyAnalysisStore:
             added += report["added"]
             unchanged += report["unchanged"]
         return {"added": added, "unchanged": unchanged}
+
+    def save_restoration_if_current(self, analysis: CompanyAnalysis) -> dict[str, int]:
+        """Publish a source restoration with an atomic exact-parent check in Rust."""
+        receipt = analysis.reprocessing
+        if receipt is None or receipt.schema_version != "analysis_reprocessing.v2":
+            raise CompanyAnalysisContractError("conditional source restoration requires its v2 receipt")
+        return analysis_lake.deep_put_if_current(self._lake, analysis.identity.market, document_text(analysis),
+            writer=WRITER, parent_analysis_id=receipt.parent_analysis_id,
+            parent_document_sha256=receipt.parent_document_sha256)
+
+    def publication_pin(self, analysis: CompanyAnalysis, *, macro_inputs: Mapping[str, Any] | None = None,
+                        macro_path: Path | None = None) -> CompanyAnalysisPublicationPin:
+        """Capture the actual current source before generation; missing capability is explicit."""
+        analysis_lake.core("analysis_deep_with_current")
+        text = self.load_text(analysis.identity.market, analysis.identity.symbol)
+        if text is None:
+            raise analysis_lake.AnalysisSourceChanged("publication source is absent")
+        stored = parse_company_analysis(json.loads(text))
+        if _typed_hash(stored) != _typed_hash(analysis):
+            raise analysis_lake.AnalysisSourceChanged("publication source differs from requested analysis")
+        macro_source = None
+        if isinstance(macro_inputs, Mapping):
+            from stockbot.analysis.company_macro_context import MacroInputPublicationPin, _instant
+
+            if macro_path is None:
+                raise ValueError("macro publication inputs require their retained source path")
+            if _instant(macro_inputs.get("pit_cutoff")) != _instant(analysis.pit_cutoff):
+                raise analysis_lake.AnalysisSourceChanged("macro publication cutoff differs from company analysis")
+            macro_source = MacroInputPublicationPin.capture(macro_path, macro_inputs)
+        return CompanyAnalysisPublicationPin(self._lake, analysis.identity.market, analysis.identity.symbol,
+            analysis.analysis_id, analysis.revision, analysis.pit_cutoff, analysis.evidence.evidence_set_id,
+            hashlib.sha256(text.encode("utf-8")).hexdigest(), _typed_hash(analysis), macro_source)
 
     def load_text(self, market: str, symbol: str, *, analysis_id: str | None = None) -> str | None:
         """The stored text of the current analysis (or of revision ``analysis_id``); ``None``
@@ -157,6 +299,7 @@ __all__ = [
     "WRITER",
     "AnalysisLakeUnavailable",
     "CompanyAnalysisCatalog",
+    "CompanyAnalysisPublicationPin",
     "CompanyAnalysisStore",
     "document_text",
 ]

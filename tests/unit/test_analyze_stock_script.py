@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import zipfile
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from stockbot.analysis.analyze_symbol_jobs import (
 from stockbot.analysis.build_chart_series import build_chart_series
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.daily_analysis_basis import completed_daily_series
 from stockbot.analysis.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR
 from stockbot.analysis.produce_company_analysis import (
     CompanyAnalysisRequest,
@@ -48,6 +50,21 @@ from tests.unit.test_produce_kr_company_analysis import (
     _dart_get_json,
     _FakeQuoteClient,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_unconfigured_analysis_paths(tmp_path, monkeypatch):
+    # Surface export owns additional learning/knowledge roots beyond each provider fixture.
+    # Relative defaults belong to this test, never the shared repository's data tree.
+    monkeypatch.chdir(tmp_path)
+    yield
+    from stockbot.markets.us.sources.sec_edgar_client import (
+        configure_document_cache,
+        document_cache,
+    )
+    cache = document_cache()
+    if cache is not None and cache.path.resolve().is_relative_to(tmp_path.resolve()):
+        configure_document_cache(None)  # release only this test's SQLite handle before temp cleanup
 
 
 def _long_series(*, symbol: str = "005930", sessions: int = 40, as_of: str = "2026-07-29T06:30:00+00:00"):
@@ -776,7 +793,7 @@ def test_candidate_pinned_job_reuses_archived_bar_without_kis_client(tmp_path) -
         },
         "test",
     )
-    series = _long_series()
+    series = _long_series(as_of="2026-07-29T06:28:00+00:00")
     ChartSeriesStore(observe).save(series)
     pin = CandidateAnalysisPin(
         candidate_id="scan-1:005930",
@@ -817,7 +834,9 @@ def test_candidate_pinned_job_reuses_archived_bar_without_kis_client(tmp_path) -
     analysis = CompanyAnalysisStore(observe).load("KR", "005930")
     assert result.status is AnalyzeSymbolJobStatus.SUCCEEDED
     assert analysis is not None and analysis.market_snapshot is not None
-    assert analysis.market_snapshot.bar_revision == series.bar_set_id
+    completed, basis = completed_daily_series(series)
+    assert analysis.market_snapshot.bar_revision == completed.bar_set_id
+    assert analysis.market_snapshot.daily_basis == basis
     assert analysis.market_snapshot.price == 71800.0
     assert analysis.identity.market_cap_krw == 400_000_000_000_000.0
     assert "market_cap_krw" not in analysis.missing_capabilities
@@ -828,13 +847,159 @@ def test_candidate_pinned_job_reuses_archived_bar_without_kis_client(tmp_path) -
         if item.section == "price_bars"
     ) == "LIVE"
     # The pinned series is the technicals' input — the same derivation as the KIS path.
-    expected = compute_technicals(series, analysis.market_snapshot)
+    expected = compute_technicals(completed, analysis.market_snapshot)
     assert expected is not None and expected.rsi14 is not None and expected.bb_mid is not None
     assert analysis.technicals is not None
-    assert analysis.technicals.bar_revision == series.bar_set_id
+    assert analysis.technicals.bar_revision == completed.bar_set_id
     assert analysis.technicals.rsi14 == expected.rsi14
     assert analysis.technicals.bb_mid == expected.bb_mid
-    assert analysis.technicals.bar_count == len(series.bars)
+    assert analysis.technicals.bar_count == len(completed.bars)
+    assert analysis.derived_metrics.drawdown.window_end_date == basis.completed_through
+    assert analysis.derived_metrics.bar_revision == completed.bar_set_id
+    assert ChartSeriesStore(observe).load("KR", "005930", "1d") == series
+    assert ChartSeriesStore(observe).load_by_id(completed.bar_set_id) == completed
+    assert AnalyzeSymbolJobStore(state).load(job.request_id).candidate_pin == pin
+    source = analysis.market_snapshot.candidate_source
+    from stockbot.analysis.analyze_symbol import build_quick_analysis_view
+    from stockbot.analysis.company_research_advisor import build_company_research_facts
+    facts = build_company_research_facts(analysis)
+    assert facts["analysis_lineage"]["candidate_source"] == source.to_dict()
+    assert build_quick_analysis_view(analysis).to_dict()["market_snapshot"]["candidate_source"] == source.to_dict()
+    assert source.candidate_id == pin.candidate_id and source.scan_run_id == pin.scan_run_id
+    assert source.candidate_pit_cutoff == pin.candidate_pit_cutoff
+    assert source.interpretation == "LATER_RESEARCH_FROM_CANDIDATE_INPUTS"
+    assert source.schema_version == "candidate_analysis_source.v2"
+    assert json.loads(source.input_document) == pin.to_dict()
+    from stockbot.analysis.build_instrument_workspace import build_instrument_workspace_section
+    from stockbot.surface.surface_export import _workspace_candidate_input_charts
+    item = {"symbol": analysis.identity.symbol, "market": analysis.identity.market,
+            "analysis_id": analysis.analysis_id, "revision": analysis.revision,
+            "evidence_set_id": analysis.evidence.evidence_set_id,
+            "quick": build_quick_analysis_view(analysis).to_dict()}
+    archived, archive_errors = _workspace_candidate_input_charts(observe, [item])
+    assert archive_errors == [] and {bar.bar_set_id for bar in archived} == {series.bar_set_id, completed.bar_set_id}
+    workspace = build_instrument_workspace_section(
+        analysis_items=[item], chart_items=[{"symbol": bar.symbol, "market": bar.market, "bar_set_id": bar.bar_set_id} for bar in archived],
+        chart_series=archived, candidate_rows=[{"symbol": analysis.identity.symbol, "candidate_id": pin.candidate_id,
+            "scan_run_id": pin.scan_run_id, "bar_revision": pin.bar_revision, "scan_price_as_of": pin.candidate_pit_cutoff}],
+        watchlist_rows=[], scenario_rows=[], position_rows=[],
+    )["items"][0]
+    assert workspace["candidate_ref"] is None  # original bar is not the completed research bar
+    assert workspace["candidate_input_ref"]["archive_membership"] == "VERIFIED"
+    assert workspace["candidate_input_ref"]["display_candidate_status"] == "MATCHED_ORIGIN_IDENTITY"
+    assert workspace["candidate_input_ref"]["source_bar_revision"] == pin.bar_revision
+    assert workspace["candidate_input_ref"]["analysis_bar_revision"] == completed.bar_set_id
+    incomplete = analysis.market_snapshot.to_dict()
+    incomplete["candidate_source"].pop("interpretation")
+    with pytest.raises(ValueError, match="receipt is incomplete"):
+        type(analysis.market_snapshot).from_dict(incomplete)
+    with pytest.raises(ValueError, match="requires a completed daily basis"):
+        replace(analysis.market_snapshot, daily_basis=None)
+    receipt = next(item for item in analysis.evidence.sections if item.section == "price_bars")
+    assert {source.input_revision, source.candidate_id, source.scan_run_id, basis.revision,
+            series.bar_set_id, completed.bar_set_id} <= set(receipt.member_revisions)
+    with pytest.raises(ValueError, match="candidate analysis source"):
+        replace(analysis, evidence=replace(analysis.evidence, sections=tuple(
+            replace(item, member_revisions=tuple(rev for rev in item.member_revisions if rev != source.input_revision))
+            if item.section == "price_bars" else item for item in analysis.evidence.sections
+        )))
+
+
+def test_candidate_forming_bar_cannot_change_indicators_or_completed_drawdown(tmp_path):
+    from stockbot.analysis.build_chart_series import _assemble
+    from stockbot.analysis.build_company_analysis import (
+        compute_drawdown_from_high,
+        derive_technicals,
+    )
+    raw = _long_series(as_of="2026-07-29T01:00:00Z")
+    poison = _assemble(
+        symbol=raw.symbol, market=raw.market, interval=raw.interval, adjusted=raw.adjusted,
+        timezone=raw.timezone, session=raw.session, source=raw.source, as_of=raw.as_of,
+        gap_count=raw.gap_count, chart_bars=(*raw.bars[:-1], replace(raw.bars[-1], high=100_000_000, close=90_000_000)),
+    )
+    results = []
+    for label, series in (("baseline", raw), ("poison", poison)):
+        store = ChartSeriesStore(tmp_path / label)
+        store.save(series)
+        pin = CandidateAnalysisPin(candidate_id="scan-1:005930", scan_run_id="scan-1",
+            candidate_pit_cutoff="2026-07-29T01:00:00Z", bar_revision=series.bar_set_id,
+            current_price=71800, current_price_asof="2026-07-29T01:01:00Z")
+        loader = analyze_stock._candidate_market_loader(
+            pin, chart_store=store, symbol="005930", now=datetime(2026, 7, 29, 1, 5, tzinfo=UTC))
+        section = loader(CompanyAnalysisRequest(symbol="005930", market="KR", fallback_name="삼성전자",
+            pit_cutoff="2026-07-29T01:05:00Z", generator_revision="fixture"))
+        basis = section.payload.daily_basis
+        assert basis.completed_through == "2026-07-28" and ("2026-07-29", "FORMING") in basis.exclusions
+        assert section.payload.price == 71800 and store.load("KR", "005930", "1d") == series
+        tech = derive_technicals(section.chart_series, section.payload, benchmark_label=None, benchmark_closes=None)
+        drawdown = compute_drawdown_from_high(section.chart_series, section.payload.price)
+        results.append((section, tech, drawdown))
+    a, b = results
+    assert a[0].payload.candidate_source.input_revision != b[0].payload.candidate_source.input_revision
+    assert a[0].chart_series == b[0].chart_series
+    assert a[1].atr14 == b[1].atr14 and a[1].rsi14 == b[1].rsi14 and a[1].vp_poc == b[1].vp_poc
+    assert a[2] == b[2]
+
+
+def test_candidate_unknown_calendar_keeps_pin_price_and_cap_without_raw_drawdown_fallback(tmp_path, monkeypatch):
+    import stockbot.analysis.daily_analysis_basis as daily
+    def unavailable(*args):
+        raise ValueError("unavailable calendar")
+    monkeypatch.setattr(daily, "_session", unavailable)
+    observe = tmp_path / "observe"
+    raw = _long_series(as_of="2026-07-29T01:00:00Z")
+    ChartSeriesStore(observe).save(raw)
+    pin = CandidateAnalysisPin(candidate_id="scan-1:005930", scan_run_id="scan-1",
+        candidate_pit_cutoff=raw.as_of, bar_revision=raw.bar_set_id, current_price=71800,
+        current_price_asof="2026-07-29T01:01:00Z", market_cap_krw=400_000_000_000_000)
+    settings = Settings({"DART_API_KEY":"test-only", "DATA_OBSERVE_DIR":str(observe),
+        "DATA_STATE_DIR":str(tmp_path / "state")}, "fixture")
+    analyze_once(settings, symbol="005930", fallback_name="삼성전자", quote_client=None,
+        dart_get_bytes=lambda *args: _corp_zip(), dart_get_json=_dart_get_json,
+        now=datetime(2026, 7, 29, 1, 5, tzinfo=UTC), candidate_pin=pin, project_surface=False)
+    analysis = CompanyAnalysisStore(observe).load("KR", "005930")
+    assert analysis.market_snapshot.price == 71800 and analysis.identity.market_cap_krw == pin.market_cap_krw
+    assert analysis.market_snapshot.daily_basis.status == "NOT_READY" and analysis.technicals is None
+    assert analysis.derived_metrics.drawdown is None
+    assert "미확인" in dict(analysis.derived_metrics.blank_reasons)["drawdown"]
+    assert ChartSeriesStore(observe).load("KR", "005930", "1d") == raw
+
+
+@pytest.mark.parametrize("chart_at,price_at,now,reason", [
+    ("2026-07-29T01:00:00Z", "2026-07-29T01:01:02Z", "2026-07-29T01:01:00Z", "price timestamp is in the future"),
+    ("2026-07-29T01:02:00Z", "2026-07-29T01:01:00Z", "2026-07-29T01:03:00Z", "chart availability follows"),
+])
+def test_candidate_future_inputs_are_rejected_before_dart(tmp_path, chart_at, price_at, now, reason):
+    raw = _long_series(as_of=chart_at)
+    observe = tmp_path / "observe"
+    ChartSeriesStore(observe).save(raw)
+    pin = CandidateAnalysisPin(candidate_id="scan-1:005930", scan_run_id="scan-1",
+        candidate_pit_cutoff="2026-07-29T01:00:00Z", bar_revision=raw.bar_set_id,
+        current_price=71800, current_price_asof=price_at)
+    settings = Settings({"DART_API_KEY":"test-only", "DATA_OBSERVE_DIR":str(observe),
+        "DATA_STATE_DIR":str(tmp_path / "state")}, "fixture")
+    def forbidden(*args):
+        pytest.fail("future candidate input reached DART")
+    with pytest.raises(RuntimeError, match=reason):
+        analyze_once(settings, symbol="005930", fallback_name="삼성전자", quote_client=None,
+            dart_get_bytes=forbidden, dart_get_json=forbidden,
+            now=datetime.fromisoformat(now.replace("Z", "+00:00")), candidate_pin=pin)
+
+
+def test_candidate_chart_after_original_scan_is_rejected_even_before_later_price(tmp_path):
+    observe = tmp_path / "observe"
+    raw = _long_series(as_of="2026-07-29T01:01:00Z")
+    ChartSeriesStore(observe).save(raw)
+    pin = CandidateAnalysisPin(candidate_id="scan-1:005930", scan_run_id="scan-1",
+        candidate_pit_cutoff="2026-07-29T01:00:00Z", bar_revision=raw.bar_set_id,
+        current_price=71800, current_price_asof="2026-07-29T01:02:00Z")
+    def no_dart(*_args):
+        pytest.fail("late original candidate input must be refused before DART")
+    with pytest.raises(RuntimeError, match="original candidate cutoff"):
+        analyze_once(Settings({"DART_API_KEY": "fixture", "DATA_OBSERVE_DIR": str(observe),
+            "DATA_STATE_DIR": str(tmp_path / "state")}, "test"), symbol="005930",
+            fallback_name="삼성전자", quote_client=None, dart_get_bytes=no_dart, dart_get_json=no_dart,
+            now=datetime(2026, 7, 29, 1, 3, tzinfo=UTC), candidate_pin=pin, project_surface=False)
 
 
 def test_candidate_pin_missing_chart_fails_before_dart_network(tmp_path) -> None:

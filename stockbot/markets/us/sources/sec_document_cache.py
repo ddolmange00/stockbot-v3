@@ -26,6 +26,7 @@ import re
 import sqlite3
 import threading
 import zlib
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,6 +59,33 @@ INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', 'sec_document_cache.v1
 def is_immutable_document(url: str) -> bool:
     """A file inside one filing's accession folder (the only URLs this cache keeps)."""
     return bool(_IMMUTABLE.match(url))
+
+
+def read_pinned_document(path: str | Path, url: str, expected_sha256: str) -> bytes:
+    """Read retained bytes without DDL, cache eviction or network fallback.
+
+    This is deliberately separate from the operational cache's refetch-on-error policy:
+    retrospective restoration must refuse a missing/corrupt/different document.
+    """
+    target = Path(path)
+    if not is_immutable_document(url) or re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None:
+        raise ValueError("pinned SEC document requires an immutable URL and SHA256")
+    if not target.is_file():
+        raise FileNotFoundError("retained SEC document database is absent")
+    with closing(sqlite3.connect(f"{target.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)) as connection:
+        row = connection.execute("SELECT codec, body, raw_bytes, sha256 FROM documents WHERE url = ?", (url,)).fetchone()
+    if row is None:
+        raise ValueError("pinned SEC document is not retained")
+    codec, body, raw_bytes, digest = row
+    if codec != _CODEC or digest != expected_sha256:
+        raise ValueError("pinned SEC document codec/digest differs")
+    try:
+        decoded = zlib.decompress(body)
+    except zlib.error as exc:
+        raise ValueError("pinned SEC document compression is corrupt") from exc
+    if len(decoded) != raw_bytes or hashlib.sha256(decoded).hexdigest() != expected_sha256:
+        raise ValueError("pinned SEC document bytes/length/hash differ")
+    return decoded
 
 
 @dataclass
@@ -162,4 +190,4 @@ class SecDocumentCache:
             self._conn.close()
 
 
-__all__ = ["CACHE_FILENAME", "SCHEMA", "CacheStats", "SecDocumentCache", "is_immutable_document"]
+__all__ = ["CACHE_FILENAME", "SCHEMA", "CacheStats", "SecDocumentCache", "is_immutable_document", "read_pinned_document"]

@@ -56,9 +56,9 @@ def test_implementation_guides_do_not_reintroduce_placeholder_tokens() -> None:
 def test_root_plan_and_s8_reference_implementation_guides() -> None:
     plan = (ROOT / "PLAN.md").read_text(encoding="utf-8")
     s8 = (ROOT / "plan" / "S8.md").read_text(encoding="utf-8")
-    development = (ROOT / "DEVELOPMENT.md").read_text(encoding="utf-8")
+    guide = (IMPL / "README.md").read_text(encoding="utf-8")
 
     assert "plan/impl/README.md" in plan
     assert "IMP-10-CONTRACT" in s8
     assert "IMP-95-100-RELEASE" in s8
-    assert "SPEC_CONFLICT" in development
+    assert "SPEC_CONFLICT" in guide

@@ -32,6 +32,25 @@ class AnalysisLakeUnavailable(RuntimeError):
     """The ``stockcore`` binding that owns the analysis lake is missing or too old."""
 
 
+class AnalysisSourceChanged(RuntimeError):
+    """A derived publication's exact durable company source is no longer current."""
+
+
+def deep_with_current(lake: Path, market: str, symbol: str, *, analysis_id: str,
+                      document_sha256: str, operation):
+    """Runs only the short publication operation under the native source writer lock."""
+    market, symbol = analysis_symbol(market, symbol)
+    driver = core("analysis_deep_with_current")
+    sys.audit(WRITE_AUDIT_EVENT, str(lake), "analysis_deep", market)
+    try:
+        return driver.analysis_deep_with_current(str(lake), market, symbol,
+            analysis_id=analysis_id, document_sha256=document_sha256, operation=operation)
+    except ValueError as exc:
+        if str(exc).startswith("ANALYSIS_SOURCE_CHANGED:"):
+            raise AnalysisSourceChanged(str(exc)) from exc
+        raise
+
+
 def core(required: str = "analysis_deep_put") -> Any:
     """The ``stockcore`` module, checked to carry ``required``."""
     try:
@@ -65,6 +84,15 @@ def deep_put(lake: Path, market: str, texts: list[str], *, writer: str) -> dict[
     market = _market(market)
     sys.audit(WRITE_AUDIT_EVENT, str(lake), "analysis_deep", market)
     return core().analysis_deep_put(str(lake), market, texts, writer=writer)
+
+
+def deep_put_if_current(lake: Path, market: str, text: str, *, writer: str,
+                        parent_analysis_id: str, parent_document_sha256: str) -> dict[str, Any]:
+    market = _market(market)
+    sys.audit(WRITE_AUDIT_EVENT, str(lake), "analysis_deep", market)
+    return core("analysis_deep_put_if_current").analysis_deep_put_if_current(
+        str(lake), market, text, writer=writer, parent_analysis_id=parent_analysis_id,
+        parent_document_sha256=parent_document_sha256)
 
 
 def deep_text(
@@ -229,10 +257,34 @@ def score_documents(lake: Path, market: str) -> dict[str, str]:
 def store_score_documents(
     lake: Path, market: str, texts: list[str], *, writer: str
 ) -> dict[str, Any]:
-    """Writes score documents (an instrument written again is replaced; one commit per bucket)."""
+    """Archive old/new receipts before updating current scores; one commit per touched bucket.
+
+    Refuse an old binding whose writer would discard the prior decision receipt.
+    """
     market = _market(market)
+    binding = core("analysis_scores_history")
     sys.audit(WRITE_AUDIT_EVENT, str(lake), "analysis_scores", market)
-    return core("analysis_scores_put").analysis_scores_put(str(lake), market, texts, writer=writer)
+    return binding.analysis_scores_put(str(lake), market, texts, writer=writer)
+
+
+def score_history(lake: Path, market: str, symbol: str) -> list[str]:
+    """Original immutable score documents; missing history stays absent, never reconstructed."""
+    return list(core("analysis_scores_history").analysis_scores_history(str(lake), _market(market), symbol))
+
+
+def artifact_documents_put(lake: Path, market: str, symbol: str,
+                           documents: list[tuple[str, str, str]], *, writer: str) -> dict[str, Any]:
+    binding = core("analysis_artifacts_put")
+    market, symbol = analysis_symbol(market, symbol)
+    sys.audit(WRITE_AUDIT_EVENT, str(lake), "analysis_artifacts", market)
+    return dict(binding.analysis_artifacts_put(str(lake), market, symbol, documents, writer=writer))
+
+
+def artifact_history(lake: Path, market: str, symbol: str, *, kind: str | None = None,
+                     as_of_ns: int | None = None) -> list[dict[str, Any]]:
+    market, symbol = analysis_symbol(market, symbol)
+    return list(core("analysis_artifacts_history").analysis_artifacts_history(
+        str(lake), market, symbol, kind=kind, as_of_ns=as_of_ns))
 
 
 def chart_sets(lake: Path, bar_set_ids: Iterable[str]) -> dict[str, str]:
@@ -364,6 +416,9 @@ __all__ = [
     "DART_CACHE_DIRNAME",
     "WRITE_AUDIT_EVENT",
     "AnalysisLakeUnavailable",
+    "AnalysisSourceChanged",
+    "artifact_documents_put",
+    "artifact_history",
     "cached_filing_html",
     "cached_json",
     "cached_json_many",
@@ -373,6 +428,7 @@ __all__ = [
     "deep_put",
     "deep_text",
     "deep_texts",
+    "deep_with_current",
     "filing_digest_records",
     "filing_documents",
     "store_cached_json",

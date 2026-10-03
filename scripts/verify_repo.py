@@ -48,7 +48,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -154,7 +154,8 @@ class SubprocessRunner:
     """기본 러너. 테스트는 같은 `run` 시그니처를 가진 대역을 주입한다."""
 
     def run(
-        self, argv: Sequence[str], cwd: Path, timeout: float
+        self, argv: Sequence[str], cwd: Path, timeout: float,
+        *, env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             list(argv),
@@ -162,6 +163,7 @@ class SubprocessRunner:
             capture_output=True,
             timeout=timeout,
             check=False,
+            env=env,
         )
 
 
@@ -250,6 +252,7 @@ class Context:
     def execute(
         self, argv: Sequence[str], *, timeout: float, cwd: Path | None = None,
         full_stdout: bool = False,
+        env: Mapping[str, str] | None = None,
     ) -> CommandOutcome:
         """서브프로세스 1회. 예외를 삼키지 않고 FAIL + reason 으로 적는다."""
         rendered = _render(argv)
@@ -257,7 +260,10 @@ class Context:
             return CommandOutcome(rendered, NOT_RUN, "--dry-run: 계획만 출력")
         work_dir = cwd or self.root
         try:
-            completed = self.runner.run(argv, work_dir, timeout)
+            if env is None:
+                completed = self.runner.run(argv, work_dir, timeout)
+            else:
+                completed = self.runner.run(argv, work_dir, timeout, env=env)
         except subprocess.TimeoutExpired as exc:
             return CommandOutcome(
                 rendered,
@@ -533,7 +539,7 @@ def step_rust(ctx: Context) -> list[CommandOutcome]:
 
 
 def _basetemp() -> Path:
-    """Windows MAX_PATH·%TEMP% 함정을 피하는 짧은 pytest basetemp."""
+    """Dry-run 표시용 경로. 실제 실행은 매번 고유한 하위 경로를 소유한다."""
     return Path(tempfile.gettempdir()) / "verify_repo_pt"
 
 
@@ -554,18 +560,14 @@ def step_python(ctx: Context) -> list[CommandOutcome]:
     python = ctx.tools.python
     basetemp = _basetemp()
     pytest_argv = _pytest_argv(python or "python", ["tests/"], basetemp)
-    ruff_argv = [ctx.tools.ruff or "ruff", "check", "stockbot/", "tests/", "scripts/"]
+    ruff_argv = [ctx.tools.ruff or "ruff", "check", "stockbot/", "python/", "tests/", "scripts/"]
     mypy_argv = [ctx.tools.mypy or "mypy", "stockbot"]
 
     outcomes: list[CommandOutcome] = []
     if python is None:
         outcomes.append(ctx.skipped(pytest_argv, ".venv python 미발견 — pytest 미실행"))
     else:
-        temp_reason = _ensure_dir(ctx, basetemp)
-        if temp_reason is not None:
-            outcomes.append(ctx.skipped(pytest_argv, temp_reason))
-        else:
-            outcomes.append(ctx.execute(pytest_argv, timeout=TIMEOUT_PYTEST))
+        outcomes.append(_execute_pytest(ctx, ["tests/"], TIMEOUT_PYTEST))
 
     if ctx.tools.ruff is None:
         outcomes.append(ctx.skipped(ruff_argv, "ruff 미설치 — lint 미실행"))
@@ -579,15 +581,36 @@ def step_python(ctx: Context) -> list[CommandOutcome]:
     return outcomes
 
 
-def _ensure_dir(ctx: Context, path: Path) -> str | None:
-    """디렉터리 확보. 실패 사유가 있으면 그 문자열(= NOT_RUN reason)을 돌려준다."""
+def _execute_pytest(ctx: Context, targets: Sequence[str], timeout: float) -> CommandOutcome:
+    """Import/collection 전에 데이터 경로를 격리하고 소유한 임시물만 정리한다.
+
+    테스트의 운영 데이터 보호 훅은 그대로 적용한다. 부모 환경은 바꾸지 않으며
+    검증 실패·러너 예외 때도 이 호출의 데이터와 pytest 산출물을 정리한다.
+    """
+    python = ctx.tools.python or "python"
+    planned = _pytest_argv(python, targets, _basetemp())
     if ctx.dry_run:
-        return None
+        return ctx.execute(planned, timeout=timeout)
     try:
-        path.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="vr-", dir=_basetemp().parent) as owned:
+            root = Path(owned)
+            env = os.environ.copy()
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            for prefix, base in (("", root / "data"), ("US_", root / "us")):
+                base.mkdir()
+                env[f"{prefix}DATA_ROOT"] = str(base)
+                for layer in ("STATE", "LEDGER", "OBSERVE", "LEARNING"):
+                    directory = base / layer.lower()
+                    directory.mkdir()
+                    env[f"{prefix}DATA_{layer}_DIR"] = str(directory)
+            return ctx.execute(
+                _pytest_argv(python, targets, root / "pt"), timeout=timeout, env=env,
+            )
     except OSError as exc:
-        return f"basetemp 생성 실패: {type(exc).__name__}: {exc}"
-    return None
+        return CommandOutcome(
+            _render(planned), FAIL,
+            f"pytest 격리 경로 생성/정리 실패: {type(exc).__name__}: {exc}",
+        )
 
 
 def step_conformance(ctx: Context) -> list[CommandOutcome]:
@@ -599,10 +622,7 @@ def step_conformance(ctx: Context) -> list[CommandOutcome]:
     missing = [t for t in CONFORMANCE_TESTS if not (ctx.root / t).is_file()]
     if missing:
         return [ctx.skipped(argv, f"테스트 파일 없음: {', '.join(missing)}")]
-    reason = _ensure_dir(ctx, basetemp)
-    if reason is not None:
-        return [ctx.skipped(argv, reason)]
-    return [ctx.execute(argv, timeout=TIMEOUT_CONFORMANCE)]
+    return [_execute_pytest(ctx, CONFORMANCE_TESTS, TIMEOUT_CONFORMANCE)]
 
 
 def step_ui(ctx: Context) -> list[CommandOutcome]:

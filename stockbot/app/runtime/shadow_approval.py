@@ -9,8 +9,9 @@ premarket LLM selection is gone.  The operational selection is **every eligible 
 exact universe in scanner candidate-rank order (``selection_source=DETERMINISTIC_RULE``,
 ``selection_rule=OPERATIONAL_SELECTION_RULE``).  Two scenarios of one symbol both stay in the
 manifest; simultaneous exposure is prevented by the symbol-level claim ledger, not by selection.
-Legacy ``LLM_SELECTED`` / ``DETERMINISTIC_FALLBACK`` manifests remain readable by the gates so a
-document published before the upgrade keeps its exact lineage until it is replaced.
+Legacy ``LLM_SELECTED`` / ``DETERMINISTIC_FALLBACK`` source labels keep their lineage.
+New exposure additionally requires the current consistency
+contract and frozen analysis proof; old documents without that proof remain historical records.
 """
 
 from __future__ import annotations
@@ -20,15 +21,19 @@ import hashlib
 import json
 import uuid
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
 from stockbot.analysis.nominate_candidate import (
+    ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT,
+    TERMINAL_EVALUATION_STATES,
     EvaluationRequestState,
     ScenarioEvaluationRequest,
     ScenarioEvaluationStore,
+    check_analysis_candidate_consistency,
 )
 from stockbot.scenario.scenario_queue import ScenarioQueueStore, ScenarioRecord
 from stockbot.shared.contracts.candidate_schema import CandidateItem
@@ -53,6 +58,7 @@ from stockbot.strategies.strategy_spec import resolve_strategy
 MANIFEST_SCHEMA = "approved_shadow_scenario_manifest.v1"
 CLAIMS_SCHEMA = "shadow_scenario_claims.v1"
 COMPARISON_SCHEMA = "shadow_selection_comparison.v1"
+_TERMINAL_EVAL_STATE_VALUES = frozenset(state.value for state in TERMINAL_EVALUATION_STATES)
 
 # 선택 출처 어휘(SELECTION_SOURCE_*·LLM_STATUS_*)는 KR/US 공통 SSOT =
 # ``stockbot.shared.contracts.shadow_comparison``.
@@ -263,6 +269,12 @@ class _JoinedScenario:
             "queue_expires_at": self.record_expiry.isoformat(),
             "evidence_set_id": self.evidence_set_id,
             "candidate_rank": self.candidate_rank,
+            "analysis_id": self.evaluation.analysis_id,
+            "analysis_revision": self.evaluation.analysis_revision,
+            "analysis_proof": deepcopy(self.evaluation.pinned_analysis),
+            "candidate_asof": self.evaluation.price_asof,
+            "evaluation_created_at": self.evaluation.created_at,
+            "evaluation_state_observed_at": self.evaluation.timeline[-1].at,
         }
 
 
@@ -294,6 +306,12 @@ def _join_scenario_lineage(
         return None, "QUEUE_EXPIRED", 1
 
     matching_evaluations = list(evaluation_map.get(scenario_id, ()))
+    # Retired rows are retained history, not a second current approval. Keep every nonterminal
+    # row in the ambiguity check: two active/pending rows must still refuse the whole scenario.
+    current_evaluations = [item for item in matching_evaluations
+        if _state_value(item.state) not in _TERMINAL_EVAL_STATE_VALUES]
+    if current_evaluations:
+        matching_evaluations = current_evaluations
     if len(matching_evaluations) != 1:
         return None, "EVALUATION_IDENTITY_COUNT_MISMATCH", 1
     evaluation = matching_evaluations[0]
@@ -312,6 +330,36 @@ def _join_scenario_lineage(
         return None, "EVALUATION_IDENTITY_INVALID", 1
     if now_utc >= evaluation_expiry:
         return None, "EVALUATION_EXPIRED", 1
+    proof = getattr(evaluation, "pinned_analysis", None)
+    if not isinstance(proof, dict):
+        return None, "EVALUATION_ANALYSIS_PROOF_MISSING", 1
+    if not isinstance(proof.get("quick"), dict) or "pit_cutoff" not in proof["quick"]:
+        return None, "EVALUATION_ANALYSIS_PROOF_MISSING", 1
+    if proof.get("analysis_consistency_contract") != ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT:
+        return None, "EVALUATION_ANALYSIS_PROOF_POLICY_MISMATCH", 1
+    try:
+        if any(proof.get(key) != value for key, value in {
+            "symbol": evaluation.symbol, "analysis_id": evaluation.analysis_id,
+            "revision": evaluation.analysis_revision, "evidence_set_id": evidence_set_id,
+        }.items()):
+            return None, "EVALUATION_ANALYSIS_PROOF_IDENTITY_MISMATCH", 1
+        candidate_at = _aware(record.candidate_view.candidate_evidence.pit_cutoff, "candidate cutoff")
+        if _aware(evaluation.price_asof, "evaluation candidate as-of") != candidate_at:
+            return None, "EVALUATION_CANDIDATE_CLOCK_MISMATCH", 1
+        created = _aware(evaluation.created_at, "evaluation created_at")
+        transition = _aware(evaluation.timeline[-1].at, "evaluation state observed_at")
+        if created > now_utc or transition > now_utc or candidate_at > created:
+            return None, "EVALUATION_NOT_AVAILABLE", 1
+        if transition < created:
+            return None, "EVALUATION_STATE_CLOCK_INVALID", 1
+        consistency = check_analysis_candidate_consistency(
+            proof, candidate_bar_revision=evaluation.bar_revision,
+            candidate_asof=evaluation.price_asof,
+        )
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return None, "EVALUATION_ANALYSIS_PROOF_INVALID", 1
+    if not consistency.ok:
+        return None, f"EVALUATION_{consistency.code}", 1
     rank = getattr(record.candidate_view, "rank", None)
     if not isinstance(rank, int) or isinstance(rank, bool) or rank < 1:
         return None, "CANDIDATE_RANK_INVALID", 1
@@ -492,6 +540,7 @@ def _manifest_body(
     generated_iso = generated.isoformat()
     body: dict[str, Any] = {
         "schema": MANIFEST_SCHEMA,
+        "analysis_consistency_contract": ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT,
         "generated_at_utc": generated_iso,
         # 결정론 정식 경로의 근거 = 적격 모수 지문 + 선정 규칙 revision. 모델·프롬프트·데스크 stance 는
         # 이 경로에 존재하지 않으므로 필드 자체를 만들지 않는다(가짜 값으로 채우지 않는다).
@@ -665,6 +714,7 @@ def _read_valid_manifest(
         return None
     if (
         raw.get("schema") != MANIFEST_SCHEMA
+        or raw.get("analysis_consistency_contract") != ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT
         or (require_selected_active and raw.get("active") is not True)
         # 알 수 없는 선택 출처는 측정 분리를 깨뜨리므로 fail-closed(구 manifest = LLM_SELECTED).
         or raw.get("selection_source", SELECTION_SOURCE_LLM) not in SELECTION_SOURCES
@@ -679,11 +729,40 @@ def _read_valid_manifest(
     if _manifest_id(raw) != manifest_id:
         return None
     try:
+        if now.astimezone(UTC) < _aware(raw.get("generated_at_utc"), "generated_at_utc"):
+            return None
         if enforce_top_expiry and now.astimezone(UTC) >= _aware(raw.get("expires_at"), "expires_at"):
             return None
     except ShadowApprovalError:
         return None
     return raw
+
+
+def _entry_analysis_proven(row: Mapping[str, Any], now: datetime) -> bool:
+    proof = row.get("analysis_proof")
+    if not isinstance(proof, dict):
+        return False
+    if not isinstance(proof.get("quick"), dict) or "pit_cutoff" not in proof["quick"]:
+        return False
+    if proof.get("analysis_consistency_contract") != ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT:
+        return False
+    try:
+        if any(proof.get(key) != _text(row.get(field), field) for key, field in (
+            ("symbol", "symbol"), ("analysis_id", "analysis_id"),
+            ("revision", "analysis_revision"), ("evidence_set_id", "evidence_set_id"),
+        )):
+            return False
+        candidate_at = _aware(row.get("candidate_asof"), "candidate_asof")
+        created = _aware(row.get("evaluation_created_at"), "evaluation_created_at")
+        observed = _aware(row.get("evaluation_state_observed_at"), "evaluation_state_observed_at")
+        if not candidate_at <= created <= observed <= now.astimezone(UTC):
+            return False
+        return check_analysis_candidate_consistency(
+            proof, candidate_bar_revision=_text(row.get("bar_revision"), "bar_revision"),
+            candidate_asof=_text(row.get("candidate_asof"), "candidate_asof"),
+        ).ok
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
 
 
 class ShadowApprovalGate:
@@ -714,6 +793,8 @@ class ShadowApprovalGate:
             and all(row.get(key) == value for key, value in identity.to_dict().items())
         ]
         if len(matches) != 1:
+            return None
+        if not _entry_analysis_proven(matches[0], now):
             return None
         # 문서 수명은 마지막 픽까지지만 **각 픽은 자기 valid_until 로 만료**한다(#13). row 단위 만료를
         # 여기서 강제하지 않으면 늘어난 문서 수명이 만료된 픽의 승인으로 새어 나간다.
@@ -979,6 +1060,8 @@ class ShadowComparisonGate(ShadowApprovalGate):
         if len(matches) != 1:
             return None
         try:
+            if not _entry_analysis_proven(matches[0], now):
+                return None
             if any(
                 now.astimezone(UTC) >= _aware(matches[0].get(field), field)
                 for field in ("valid_until", "queue_expires_at")

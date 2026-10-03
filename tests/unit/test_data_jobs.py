@@ -397,14 +397,15 @@ def test_company_analysis_sec_refill_reruns_only_non_sec_financials(in_process):
 def test_company_analysis_technicals_refill_fills_stored_analyses_without_any_run(in_process):
     from stockbot.analysis.chart_series_store import ChartSeriesStore
     from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.analysis.daily_analysis_basis import completed_daily_series
     from tests.unit.test_analyze_stock_script import _long_series
     from tests.unit.test_refill_company_technicals import _produce
 
     module = _load("company_analysis")
     state, observe = in_process / "state", in_process / "observe"
-    series = _long_series()
+    series, basis = completed_daily_series(_long_series())
     ChartSeriesStore(observe).save(series)
-    stored = _produce(observe, series, with_chart=False)
+    stored = _produce(observe, series, with_chart=False, basis=basis)
     assert stored.technicals is None
     # No KIS/DART credential in the file: the refill mode needs none.
     env = _env_file(in_process / "trade.env", {
@@ -424,6 +425,36 @@ def test_company_analysis_technicals_refill_fills_stored_analyses_without_any_ru
     log = next((state / "logs" / "company_analysis").glob("*.log")).read_text(encoding="utf-8")
     assert "KR technicals_refill (dry run) examined=1 already_present=0 refilled=1" in log
     assert "KR technicals_refill examined=1 already_present=0 refilled=1 skipped=0" in log
+
+
+def test_company_analysis_completed_daily_mode_appends_correction_without_running_producer(in_process):
+    from stockbot.analysis.chart_series_store import ChartSeriesStore
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from tests.unit.test_analyze_stock_script import _long_series
+    from tests.unit.test_refill_company_technicals import _produce
+
+    module = _load("company_analysis")
+    state, observe = in_process / "state", in_process / "observe"
+    raw = _long_series(as_of="2026-07-29T01:00:00Z")
+    ChartSeriesStore(observe).save(raw)
+    parent = _produce(observe, raw, with_chart=True)
+    store = CompanyAnalysisStore(observe)
+    original = store.load_text("KR", "005930")
+    env = _env_file(in_process / "trade.env", {
+        "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe),
+    })
+    def never(*args):
+        raise AssertionError("offline reprocessing ran a provider")
+    argv = ["--market", "KR", "--cwd", str(in_process), "--env-file", str(env), "--completed-daily-reprocess"]
+    now = datetime(2026, 10, 1, 2, tzinfo=UTC)
+    assert module.main([*argv, "--dry-run"], now=now, runner=never) == 0
+    assert store.load_text("KR", "005930") == original
+    assert module.main(argv, now=now, runner=never) == 0
+    child = store.load("KR", "005930")
+    assert child.reprocessing.parent_analysis_id == parent.analysis_id
+    assert child.market_snapshot.daily_basis.completed_through == "2026-07-28"
+    assert store.load_text("KR", "005930", analysis_id=parent.analysis_id) == original
+    assert ChartSeriesStore(observe).load("KR", "005930", "1d").bar_set_id == raw.bar_set_id
 
 
 # ------------------------------------------------------------ US scan
@@ -631,7 +662,7 @@ def test_analysis_requests_watch_mode_imports_the_producer_while_it_waits(in_pro
 
 def test_analysis_requests_watch_mode_takes_a_request_that_arrives_while_polling(in_process):
     module = _load("analysis_requests")
-    state, observe, argv = _requests_env(in_process)
+    state, _observe, argv = _requests_env(in_process)
     clock = {"t": 0.0}
     arrived: list[str] = []
 

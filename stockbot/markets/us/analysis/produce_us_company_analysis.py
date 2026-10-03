@@ -50,6 +50,7 @@ from stockbot.analysis.build_chart_series import (
 from stockbot.analysis.build_company_analysis import compute_drawdown_from_high
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.daily_analysis_basis import completed_daily_series
 from stockbot.analysis.daily_history_reuse import extend_with_stored_daily, stored_series_or_none
 from stockbot.analysis.produce_company_analysis import (
     CompanyAnalysisRequest,
@@ -617,15 +618,12 @@ def produce_us_company_analysis(
                 gap_count=daily_integrity.gap_count,
                 bars=bars,
             )
-            chart_store.save(series)
+            raw_series = series
+            series, daily_basis = completed_daily_series(raw_series)
+            chart_store.save(raw_series, input_series=(series,) if series is not None else ())
             intraday, intraday_blank, raw_minutes = _load_intraday(inner)
             regular_close = _regular_close(raw_minutes)
-            completed = latest_completed_session(cutoff, _US_CALENDAR)
-            completed_key = completed.strftime("%Y%m%d") if completed is not None else None
-            completed_bars = [
-                bar for bar in bars if completed_key is not None and bar.date <= completed_key
-            ]
-            daily_reference = completed_bars[-1].close if completed_bars else None
+            daily_reference = series.bars[-1].close if series is not None else None
             price = (
                 quote.last if quote is not None
                 else (regular_close if regular_close is not None else daily_reference)
@@ -660,7 +658,10 @@ def produce_us_company_analysis(
                 f"{inner.symbol}|{venue}|{inner.pit_cutoff}|{price}|{price_session}".encode()
             ).hexdigest()[:24]
             members = (
-                series.bar_set_id,
+                raw_series.bar_set_id,
+                *((series.bar_set_id,) if series is not None else ()),
+                daily_basis.calendar_revision,
+                daily_basis.revision,
                 quote_revision,
                 *(
                     intraday[interval].bar_set_id
@@ -682,12 +683,13 @@ def produce_us_company_analysis(
                     # W3-T3(KR price_bars 동형): 구 하드코딩 1.0 은 주장이었다 — 실값 = 창 내부
                     # NYSE 거래일 대비 실제 봉 비율(캘린더 미상이면 None = 미상).
                     coverage=daily_integrity.coverage,
-                    blank_reason=intraday_blank,
+                    blank_reason=" · ".join(filter(None, (intraday_blank, daily_basis.blank_reason))) or None,
                 ),
                 payload=MarketSnapshot(
                     price=price,
                     price_as_of=inner.pit_cutoff,
-                    bar_revision=series.bar_set_id,
+                    bar_revision=series.bar_set_id if series is not None else raw_series.bar_set_id,
+                    daily_basis=daily_basis,
                     intraday_bar_revision=(
                         intraday[_INTRADAY_INTERVAL].bar_set_id
                         if _INTRADAY_INTERVAL in intraday else None

@@ -10,7 +10,7 @@
   (이름·업종·보드) · KIS 밸류 마스터(시총·연환산 E/P·B/P 등 — 근사, 원 모듈 주석) · KRX Open API 일별(상장주식수·
   시가총액) · DART 고유번호 · NASDAQ 심볼 디렉터리(US 이름·거래소) · NASDAQ 스크리너(US 업종·시총) · SEC CIK 맵 ·
   SEC compact 재무(TTM·자본·주식수) · SEC companyfacts 최신 장부(자본·주식수).
-* ``fundamental_periods.v1`` — 종목 하나 · 기간 하나 · 원천 판본 하나의 정규화 재무(:class:`FinancialPeriod` 그대로).
+* ``fundamental_periods.v1/v2`` — 종목 하나 · 기간 하나 · 원천 판본 하나의 정규화 재무(:class:`FinancialPeriod` 그대로).
   KR = 구 데스크가 받아 둔 OpenDART 전체 재무제표 캐시(``dart_analysis_cache/financial_*``)가 있으면 그것(심층 분석과
   같은 정규화), 없는 보고서만 OpenDART **다중회사 주요계정**(``fnlttMultiAcnt``, 호출 1번 = 100사)으로 채운다. 주요계정의
   계정명을 표준 계정 ID 로 옮긴 뒤 **같은 정규화 함수**(``normalize_dart_annual_report``·``..._quarterly_report``)를
@@ -30,8 +30,10 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from stockbot.markets.kr.sources.dart_client import DartApiError
 from stockbot.markets.kr.sources.dart_company_fundamentals import (
@@ -46,6 +48,8 @@ from stockbot.shared.analysis_lake import cached_json, cached_json_many
 from stockbot.shared.contracts.company_analysis import (
     FINANCIAL_BALANCE_FIELDS,
     FINANCIAL_METRIC_FIELDS,
+    CashFlowDerivation,
+    FinancialFlowReceipt,
     FinancialPeriod,
     StatementScope,
 )
@@ -76,6 +80,7 @@ REFERENCE_NUMBER_FIELDS = (
     "listed_shares", "market_cap", "earnings_yield", "sales_yield", "operating_yield",
     "book_to_price", "roe_pct", "book_equity", "ttm_net_income", "ttm_revenue",
 )
+REFERENCE_VALUATION_FIELDS = ("shares_basis", "shares_as_of", "equity_as_of")
 PERIOD_NUMBER_FIELDS = (*FINANCIAL_METRIC_FIELDS, *FINANCIAL_BALANCE_FIELDS)
 
 # OpenDART 다중회사 주요계정(`fnlttMultiAcnt`)의 계정명 → 표준 계정 ID. 2026-09-27 실측 응답(100사 · 2025 사업보고서,
@@ -150,7 +155,7 @@ def reference_row(
     date = _iso_date(as_of_date)
     if date is None:
         raise UniverseInputError(f"{source_id} {symbol}: as_of_date {as_of_date!r} 해석 불가")
-    unknown = set(values) - set(REFERENCE_TEXT_FIELDS) - set(REFERENCE_NUMBER_FIELDS)
+    unknown = set(values) - set(REFERENCE_TEXT_FIELDS) - set(REFERENCE_NUMBER_FIELDS) - set(REFERENCE_VALUATION_FIELDS)
     if unknown:
         raise UniverseInputError(f"{source_id}: 모르는 참조 열 {sorted(unknown)}")
     row: dict[str, Any] = {
@@ -164,13 +169,47 @@ def reference_row(
         row[name] = str(value).strip() or None if value is not None else None
     for name in REFERENCE_NUMBER_FIELDS:
         row[name] = _finite(values.get(name))
-    row["source_revision"] = f"{source_id}:{date}:" + _digest(
-        {k: row[k] for k in (*REFERENCE_TEXT_FIELDS, *REFERENCE_NUMBER_FIELDS)}
-    )
+    basis = values.get("shares_basis")
+    if basis is not None and (not isinstance(basis, str) or basis not in {"COMMON_LISTED", "SEC_DILUTED_WAVG", "SEC_COMMON_OUTSTANDING"}):
+        raise UniverseInputError(f"{source_id} {symbol}: unknown shares_basis")
+    row["shares_basis"] = basis
+    for name in ("shares_as_of", "equity_as_of"):
+        raw = values.get(name)
+        row[name] = _iso_date(raw)
+        if raw is not None and row[name] is None:
+            raise UniverseInputError(f"{source_id} {symbol}: invalid {name}")
+        if row[name] is not None:
+            try:
+                datetime.strptime(row[name], "%Y-%m-%d")
+            except ValueError as exc:
+                raise UniverseInputError(f"{source_id} {symbol}: invalid {name}") from exc
+    digest_values = {k: row[k] for k in (*REFERENCE_TEXT_FIELDS, *REFERENCE_NUMBER_FIELDS)}
+    # Legacy rows retain their exact revision; missing metadata is not a new observation.
+    if any(row[name] is not None for name in REFERENCE_VALUATION_FIELDS):
+        digest_values.update({name: row[name] for name in REFERENCE_VALUATION_FIELDS})
+    row["source_revision"] = f"{source_id}:{date}:" + _digest(digest_values)
     row["available_at_ns"] = available_at_ns
     row["ingested_at_ns"] = int(ingested_at_ns)
     row["quality"] = quality
     return row
+
+
+def sec_book_reference_rows(conn: sqlite3.Connection, *, ingested_at_ns: int) -> list[dict[str, Any]]:
+    """Export already recorded SEC book values with their original share kind and dates."""
+    rows = []
+    for symbol, equity, equity_asof, shares, basis, shares_asof, fetched_ns in conn.execute(
+        "SELECT symbol, equity, equity_as_of, shares, shares_basis, shares_as_of, fetched_at_ns "
+        "FROM sec_status WHERE status = 'OK' AND equity IS NOT NULL"
+    ):
+        observed = datetime.fromtimestamp(fetched_ns / 1e9, UTC).astimezone(ZoneInfo("America/New_York")).strftime("%Y%m%d")
+        rows.append(reference_row(
+            symbol=symbol, market="US", as_of_date=observed, source_id=SRC_SEC_BOOK,
+            values={"book_equity": equity, "listed_shares": shares, "currency": "USD",
+                    "shares_basis": basis, "shares_as_of": shares_asof, "equity_as_of": equity_asof,
+                    "fiscal_period_end": (equity_asof or "").replace("-", "") or None},
+            ingested_at_ns=ingested_at_ns, available_at_ns=int(fetched_ns),
+        ))
+    return rows
 
 
 def period_row(
@@ -182,7 +221,10 @@ def period_row(
     available_date: str | None,
     ingested_at_ns: int,
 ) -> dict[str, Any]:
-    """``fundamental_periods.v1`` 한 행 — :class:`FinancialPeriod` 의 모든 필드를 열로(문서 문자열 없음)."""
+    """재무 수치는 열로, 선택 입력 근거는 원 canonical bytes와 SHA로 보존한다.
+
+    Rust는 근거가 있으면 v2 Parquet을 쓴다. 원 응답 전체나 종목별 JSON 파일을 복제하지 않는다.
+    """
     row: dict[str, Any] = {
         "instrument_id": symbol,
         "market": market,
@@ -200,6 +242,13 @@ def period_row(
     }
     for name in PERIOD_NUMBER_FIELDS:
         row[name] = _finite(getattr(period, name))
+    for name in ("flow_receipt", "cash_flow_derivation"):
+        receipt = getattr(period, name)
+        payload = (json.dumps(receipt.to_dict(), ensure_ascii=False, sort_keys=True,
+                              separators=(",", ":"), allow_nan=False)
+                   if receipt is not None else None)
+        row[name] = payload
+        row[name + "_sha256"] = hashlib.sha256(payload.encode("utf-8")).hexdigest() if payload is not None else None
     row.update(
         {
             "source_id": source_id,
@@ -216,6 +265,16 @@ def period_row(
 def period_from_row(row: Mapping[str, Any]) -> FinancialPeriod:
     """:func:`period_row` 의 역 — 캐시된 행을 계약 객체로(계약 위반은 예외)."""
     values = {name: row.get(name) for name in PERIOD_NUMBER_FIELDS}
+    receipts = {}
+    for name, contract in (("flow_receipt", FinancialFlowReceipt), ("cash_flow_derivation", CashFlowDerivation)):
+        payload, digest = row.get(name), row.get(name + "_sha256")
+        if payload is None and digest is None:
+            receipts[name] = None
+        elif (not isinstance(payload, str) or not isinstance(digest, str)
+              or hashlib.sha256(payload.encode("utf-8")).hexdigest() != digest):
+            raise UniverseInputError(f"{name}: original receipt hash mismatch")
+        else:
+            receipts[name] = contract.from_dict(json.loads(payload))
     return FinancialPeriod(
         period=str(row["period"]),
         period_type=str(row["period_type"]),
@@ -229,6 +288,7 @@ def period_from_row(row: Mapping[str, Any]) -> FinancialPeriod:
         proxy_fields=tuple(x for x in str(row.get("proxy_fields") or "").split(",") if x),
         income_basis=str(row.get("income_basis") or ""),
         cash_flow_basis=str(row.get("cash_flow_basis") or ""),
+        **receipts,
         **values,
     )
 
@@ -504,12 +564,14 @@ def sec_period_rows(
 _REFERENCE_COLUMNS = (
     "instrument_id", "market", "as_of_date", "source_id", "source_revision",
     *REFERENCE_TEXT_FIELDS, *REFERENCE_NUMBER_FIELDS, "available_at_ns", "ingested_at_ns", "quality",
+    *REFERENCE_VALUATION_FIELDS,
 )
 _PERIOD_COLUMNS = (
     "instrument_id", "market", "period", "period_type", "fiscal_year", "fiscal_quarter",
     "statement_scope", "currency", "unit", "income_basis", "cash_flow_basis", "coverage",
     "proxy_fields", *PERIOD_NUMBER_FIELDS, "source_id", "source_revision", "available_date",
-    "ingested_at_ns", "quality",
+    "ingested_at_ns", "quality", "flow_receipt", "flow_receipt_sha256",
+    "cash_flow_derivation", "cash_flow_derivation_sha256",
 )
 _MULTI_COLUMNS = (
     "bsns_year", "reprt_code", "stock_code", "corp_code", "fs_div", "sj_div", "sj_nm", "ord",
@@ -528,6 +590,7 @@ def _ddl() -> str:
         instrument_id TEXT NOT NULL, market TEXT NOT NULL, as_of_date TEXT NOT NULL,
         source_id TEXT NOT NULL, source_revision TEXT NOT NULL, {text}, {num},
         available_at_ns INTEGER, ingested_at_ns INTEGER NOT NULL, quality TEXT NOT NULL,
+        shares_basis TEXT, shares_as_of TEXT, equity_as_of TEXT,
         PRIMARY KEY (market, instrument_id, as_of_date, source_id));
     CREATE TABLE IF NOT EXISTS period_rows (
         instrument_id TEXT NOT NULL, market TEXT NOT NULL, period TEXT NOT NULL,
@@ -536,6 +599,8 @@ def _ddl() -> str:
         income_basis TEXT, cash_flow_basis TEXT, coverage REAL NOT NULL, proxy_fields TEXT, {pnum},
         source_id TEXT NOT NULL, source_revision TEXT NOT NULL, available_date TEXT,
         ingested_at_ns INTEGER NOT NULL, quality TEXT NOT NULL,
+        flow_receipt TEXT, flow_receipt_sha256 TEXT,
+        cash_flow_derivation TEXT, cash_flow_derivation_sha256 TEXT,
         PRIMARY KEY (market, instrument_id, period, source_revision));
     CREATE TABLE IF NOT EXISTS dart_multi_rows ({multi});
     CREATE INDEX IF NOT EXISTS dart_multi_slot ON dart_multi_rows (bsns_year, reprt_code);
@@ -563,6 +628,16 @@ def open_staging(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path))
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(_ddl())
+    # Additive migration: existing numbers, identities and historical rows are untouched.
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(period_rows)")}
+    with conn:
+        for name in ("flow_receipt", "flow_receipt_sha256", "cash_flow_derivation", "cash_flow_derivation_sha256"):
+            if name not in existing:
+                conn.execute(f"ALTER TABLE period_rows ADD COLUMN {name} TEXT")
+        reference_columns = {row[1] for row in conn.execute("PRAGMA table_info(reference_rows)")}
+        for name in REFERENCE_VALUATION_FIELDS:
+            if name not in reference_columns:
+                conn.execute(f"ALTER TABLE reference_rows ADD COLUMN {name} TEXT")
     return conn
 
 

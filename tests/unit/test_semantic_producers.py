@@ -35,6 +35,7 @@ from stockbot.analysis.semantic.source_fetch import (
 )
 from stockbot.market_data.macro_release_store import MacroReleaseStore
 from tests.unit._analysis_lake import store_raw_filing_document
+from tests.unit.test_macro_interpretation import _measured_release
 
 REPO = Path(__file__).resolve().parents[2]
 FIX = Path(__file__).resolve().parent / "fixtures" / "semantic"
@@ -447,6 +448,8 @@ def _macro_store(state: Path) -> None:
         {"event_id": "EUR:ECB:RATE:2026-09-24", "kind": "RATE", "country": "EUR",
          "scheduled_at_utc": "2026-09-24T12:15:00Z", "importance_raw": "High"},
     ]
+    rows[0] = _measured_release(rows[0], closes={"NQ=F": (99.8, 100.3), "ZT=F": (99.9, 100.05),
+        "DX-Y.NYB": (100., 100.), "BTCUSDT": (100., 100.)})
     receipts = [{"event_id": r["event_id"], "captured_at_utc": "2026-09-20T00:00:00Z",
                  "raw_sha256": hashlib.sha256(r["event_id"].encode()).hexdigest()} for r in rows]
     MacroReleaseStore(state / "macro_releases.sqlite3").capture(rows, receipts)
@@ -468,7 +471,10 @@ def test_calendar_importance_expectation_and_release_reading(tmp_path):
     assert reading["codes"]["what_changed"] == "ABOVE_CONSENSUS"
     assert reading["numbers"]["surprise"] == pytest.approx(0.1)
     nq = next(r for r in reading["reactions"] if r["axis"] == "NQ")
-    assert nq["windows"] == [{"minutes": 5, "change_pct": -0.2}, {"minutes": 30, "change_pct": 0.3}]
+    assert [(point["minutes"], point["change_pct"]) for point in nq["windows"]] == [(5, -.2), (30, .3)]
+    assert reading["reaction_validation"]["status"] == "VERIFIED_RECEIPT"
+    assert nq["baseline_close"] == 100 and nq["measurement"]["unit"] == "PERCENT"
+    assert any(fact["kind"] == "REACTION_BASIS" and "bp 아님" in fact["text"] for fact in reading["facts"])
     assert reading["digest"]["status"] == "PRODUCED"
     # A consensus captured after the release is no expectation — no look-ahead surprise.
     ppi = items["US:BLS:PPI:2026-09-12"]
@@ -490,6 +496,88 @@ def test_calendar_reads_the_ledger_read_only(tmp_path):
     before = ledger.read_bytes()
     calendar.run(classify_fn=CLASSIFY, state_dir=state, observe_dir=tmp_path / "observe", now=NOW, llm=DOWN)
     assert ledger.read_bytes() == before
+
+
+def test_calendar_reaction_basis_cannot_relabel_price_proxy_as_yield_bp():
+    event = _measured_release({"event_id": "basis", "kind": "CPI", "actual": .2,
+        "released_at_utc": "2026-09-24T12:30:00Z"})
+    event["reaction_basis"]["US2Y"] = "국채 수익률 -10bp"
+    from stockbot.analysis.macro_interpretation import interpret_macro_release
+
+    interpretation = interpret_macro_release(event, event["reactions"])
+    rows = calendar.reaction_rows(event, interpretation)
+    rate = next(row for row in rows if row["axis"] == "US2Y")
+    assert "bp 아님" in rate["basis"]
+    assert rate["raw_basis"] == "국채 수익률 -10bp"
+    assert not any("-10bp" in fact["text"] for fact in calendar.release_facts(event, interpretation))
+
+
+def test_calendar_excludes_a_post_release_model_forecast_from_explanation_facts(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    event = {"event_id": "US:BLS:CPI:2026-09-11", "kind": "CPI", "country": "US", "actual": .3,
+        "released_at_utc": "2026-09-11T12:30:00Z", "unit": "%",
+        "model_nowcast": .347, "model_nowcast_source": "CLEVELAND_FED_NOWCAST",
+        "model_nowcast_captured_at_utc": "2026-09-11T12:35:00Z"}
+    MacroReleaseStore(state / "macro_releases.sqlite3").capture([event], [{"event_id": event["event_id"],
+        "captured_at_utc": "2026-09-11T12:35:00Z", "raw_sha256": "a" * 64}])
+    item = calendar.run(classify_fn=CLASSIFY, state_dir=state, observe_dir=tmp_path / "observe", now=NOW,
+        llm=DOWN).record["items"][event["event_id"]]
+    reading = item["release_reading"]
+    assert reading["numbers"]["model_nowcast"] is None
+    assert reading["numbers"]["model_nowcast_raw"] == .347
+    assert "발표 뒤" in reading["numbers"]["model_nowcast_unavailable_reason"]
+    assert not any(fact["kind"] == "NOWCAST" for fact in reading["facts"])
+
+
+def test_calendar_replay_excludes_later_actual_revision_and_reaction_capture(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    ledger = state / "macro_releases.sqlite3"
+    store = MacroReleaseStore(ledger)
+    event_id = "US:BLS:CPI:2026-09-24"
+    original = {"event_id": event_id, "kind": "CPI", "country": "US", "unit": "%",
+        "scheduled_at_utc": "2026-09-24T12:30:00Z", "released_at_utc": "2026-09-24T12:30:00Z",
+        "actual": 2.7, "survey_consensus": 2.8,
+        "consensus_captured_at_utc": "2026-09-24T12:00:00Z"}
+    store.capture([original], [{"event_id": event_id,
+        "captured_at_utc": "2026-09-24T12:30:01Z", "raw_sha256": "a" * 64}])
+    future = {"event_id": event_id, "actual": 2.6,
+        "reactions": {"NQ": 1.0, "US2Y": -0.1},
+        "reaction_timeline": {"NQ": {"30": 1.0}, "US2Y": {"30": -0.1}},
+        "reaction_quality": "T30M_OBSERVED", "reaction_captured_at_utc": "2026-09-24T13:10:00Z"}
+    future = _measured_release({**original, **future})
+    store.capture([future], [{"event_id": event_id,
+        "captured_at_utc": "2026-09-24T13:10:00Z", "raw_sha256": "b" * 64}])
+    before = ledger.read_bytes()
+    early = calendar.run(classify_fn=CLASSIFY, state_dir=state, observe_dir=tmp_path / "early",
+        now=datetime(2026, 9, 24, 12, 35, tzinfo=UTC), llm=DOWN).record["items"][event_id]["release_reading"]
+    assert early["numbers"]["actual"] == 2.7
+    assert early["numbers"]["surprise"] == pytest.approx(-0.1)
+    assert early["codes"]["confirmation"] == "UNOBSERVED"
+    assert early["reactions"] == []
+    assert not any(f["kind"] == "REACTION" for f in early["facts"])
+    late = calendar.run(classify_fn=CLASSIFY, state_dir=state, observe_dir=tmp_path / "late",
+        now=datetime(2026, 9, 24, 13, 10, tzinfo=UTC), llm=DOWN).record["items"][event_id]["release_reading"]
+    assert late["numbers"]["actual"] == 2.6
+    assert late["codes"]["reaction_quality"] == "T30M_OBSERVED"
+    assert late["codes"]["confirmation"] == "CONFIRMED_RISK_ON"
+    assert len(late["reactions"]) == 4 and late["reaction_validation"]["status"] == "VERIFIED_RECEIPT"
+    assert ledger.read_bytes() == before
+
+
+@pytest.mark.parametrize("captured,expected", [
+    ("2026-09-24T13:30:00+01:00", None),
+    ("2026-09-24T12:30:00Z", None),
+    ("2026-09-24T21:29:59+09:00", 2.8),
+    ("2026-09-24T12:00:00", None),
+    ("invalid", None),
+])
+def test_consensus_is_strictly_before_release_by_real_instant(captured, expected):
+    value, reason = calendar.usable_consensus({"survey_consensus": 2.8,
+        "consensus_captured_at_utc": captured, "released_at_utc": "2026-09-24T12:30:00+00:00"})
+    assert value == expected
+    assert (reason is None) == (expected is not None)
 
 
 # ── figures ───────────────────────────────────────────────────────────────────

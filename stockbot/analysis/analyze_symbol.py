@@ -4,9 +4,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.financial_comparison import build_financial_comparison
 from stockbot.analysis.horizon_scoring import build_horizon_decision_scores
 from stockbot.shared.contracts.company_analysis import (
     AnalysisFact,
+    AnalysisReprocessingReceipt,
     CompanyAnalysis,
     CompanyIdentity,
     ConsensusSnapshot,
@@ -47,6 +49,7 @@ class QuickAnalysisView:
     valuation: ValuationSnapshot | None
     section_health: tuple[tuple[str, str], ...]
     missing_capabilities: tuple[str, ...]
+    reprocessing: AnalysisReprocessingReceipt | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -65,6 +68,7 @@ class QuickAnalysisView:
             "valuation": self.valuation.to_dict() if self.valuation else None,
             "section_health": [list(item) for item in self.section_health],
             "missing_capabilities": list(self.missing_capabilities),
+            **({"reprocessing": self.reprocessing.to_dict()} if self.reprocessing is not None else {}),
         }
 
 
@@ -86,6 +90,7 @@ class FullAnalysisView:
     technicals: TechnicalSnapshot | None
     section_health: tuple[tuple[str, str], ...]
     missing_capabilities: tuple[str, ...]
+    financial_comparison: dict[str, object] = field(default_factory=dict)
     # 리포트 심화 3축. 구 저장본에는 없으므로 기본값 None 으로 두어 옛 revision 도 그대로 투영된다.
     consensus: ConsensusSnapshot | None = None
     investor_flow: InvestorFlowSeries | None = None
@@ -108,6 +113,7 @@ class FullAnalysisView:
     # (구획, 사유) — 값이 없는 구획이 **왜** 비었는지. section_health 는 등급만 주므로 화면이
     # "표가 왜 사라졌나"를 말하려면 이 축이 필요하다(additive: 옛 저장본은 빈 튜플로 그대로 투영).
     section_blank_reasons: tuple[tuple[str, str], ...] = field(default_factory=tuple)
+    reprocessing: AnalysisReprocessingReceipt | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -118,6 +124,7 @@ class FullAnalysisView:
             "identity": self.identity.to_dict(),
             "business_facts": [item.to_dict() for item in self.business_facts],
             "financial_periods": [item.to_dict() for item in self.financial_periods],
+            "financial_comparison": self.financial_comparison,
             "disclosures": [item.to_dict() for item in self.disclosures],
             "market_snapshot": (
                 self.market_snapshot.to_dict() if self.market_snapshot else None
@@ -157,6 +164,7 @@ class FullAnalysisView:
             "section_health": [list(item) for item in self.section_health],
             "section_blank_reasons": [list(item) for item in self.section_blank_reasons],
             "missing_capabilities": list(self.missing_capabilities),
+            **({"reprocessing": self.reprocessing.to_dict()} if self.reprocessing is not None else {}),
         }
 
 
@@ -221,6 +229,7 @@ def build_quick_analysis_view(analysis: CompanyAnalysis) -> QuickAnalysisView:
         valuation=analysis.valuation,
         section_health=_section_health(analysis),
         missing_capabilities=analysis.missing_capabilities,
+        reprocessing=analysis.reprocessing,
     )
 
 
@@ -234,6 +243,7 @@ def build_full_analysis_view(analysis: CompanyAnalysis) -> FullAnalysisView:
         identity=analysis.identity,
         business_facts=analysis.business_facts,
         financial_periods=analysis.financial_periods,
+        financial_comparison=build_financial_comparison(analysis),
         disclosures=analysis.disclosures,
         market_snapshot=analysis.market_snapshot,
         supply_snapshot=analysis.supply_snapshot,
@@ -260,4 +270,5 @@ def build_full_analysis_view(analysis: CompanyAnalysis) -> FullAnalysisView:
             analysis, decision_cutoff=analysis.pit_cutoff,
         ),
         section_blank_reasons=_section_blank_reasons(analysis),
+        reprocessing=analysis.reprocessing,
     )

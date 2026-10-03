@@ -42,8 +42,8 @@ import time
 import urllib.error
 from collections import Counter, OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from dataclasses import asdict, dataclass, field, replace
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -55,6 +55,7 @@ from stockbot.shared.contracts.company_analysis import (
     PERIOD_BASIS_QUARTER_3M,
     PERIOD_BASIS_YTD,
     DilutionProxy,
+    FinancialFlowReceipt,
     FinancialPeriod,
     RepurchasePeriod,
     StatementScope,
@@ -172,6 +173,9 @@ class SecFact:
     # 접수 값과 다른가(= 뒤 제출·``/A`` 가 값을 고쳤다 — 정정). 비교표 재수록은 값이 같으면 정정이 아니다.
     first_filed: str | None = None
     amended: bool = False
+    taxonomy: str | None = None
+    concept: str | None = None
+    unit: str | None = None
 
     @property
     def duration_days(self) -> int | None:
@@ -416,7 +420,8 @@ def _to_date(value: object) -> date | None:
         return None
 
 
-def _parse_unit_rows(rows: object, filed_before: date | None = None) -> tuple[SecFact, ...]:
+def _parse_unit_rows(rows: object, filed_before: date | None = None, *, taxonomy: str | None = None,
+                     concept: str | None = None, unit: str | None = None) -> tuple[SecFact, ...]:
     """한 (태그,단위)의 행들을 (start,end) 기준 dedup(**filed 최신 우선**)해 종료일 오름차순 반환.
 
     ``filed_before`` 를 주면 그날 **전에** 접수된 행만 쓴다(접수일 없는 행은 알 수 없으니 뺀다). 거르기는
@@ -455,6 +460,7 @@ def _parse_unit_rows(rows: object, filed_before: date | None = None) -> tuple[Se
             filed=filed,
             frame=row.get("frame") if isinstance(row.get("frame"), str) else None,
             accn=row.get("accn") if isinstance(row.get("accn"), str) else None,
+            taxonomy=taxonomy, concept=concept, unit=unit,
         )
         key = (start, end)
         prev = best.get(key)
@@ -477,7 +483,7 @@ def _parse_unit_rows(rows: object, filed_before: date | None = None) -> tuple[Se
 
 
 def _parse_taxonomy(
-    node: object, filed_before: date | None = None
+    node: object, filed_before: date | None = None, *, taxonomy: str | None = None
 ) -> dict[str, dict[str, tuple[SecFact, ...]]]:
     out: dict[str, dict[str, tuple[SecFact, ...]]] = {}
     if not isinstance(node, dict):
@@ -490,7 +496,7 @@ def _parse_taxonomy(
             continue
         parsed: dict[str, tuple[SecFact, ...]] = {}
         for unit, rows in units.items():
-            facts = _parse_unit_rows(rows, filed_before)
+            facts = _parse_unit_rows(rows, filed_before, taxonomy=taxonomy, concept=str(tag), unit=str(unit))
             if facts:
                 parsed[str(unit)] = facts
         if parsed:
@@ -529,8 +535,8 @@ def parse_company_facts(
     return SecCompanyFacts(
         cik=cik,
         entity_name=str(entity).strip() if isinstance(entity, str) else "",
-        us_gaap=_parse_taxonomy(facts.get("us-gaap"), filed_before),
-        dei=_parse_taxonomy(facts.get("dei"), filed_before),
+        us_gaap=_parse_taxonomy(facts.get("us-gaap"), filed_before, taxonomy="us-gaap"),
+        dei=_parse_taxonomy(facts.get("dei"), filed_before, taxonomy="dei"),
     )
 
 
@@ -587,9 +593,10 @@ class _FlowResolved:
     # 값을 만든 사실들(차분이면 두 누적) — 기간의 공개일·정정 계보(:func:`_period_provenance`).
     quarter_facts: dict[tuple[int, int], tuple[SecFact, ...]] = field(default_factory=dict)
     annual_facts: dict[int, tuple[SecFact, ...]] = field(default_factory=dict)
+    quarter_rejections: dict[tuple[int, int], tuple[str, SecFact]] = field(default_factory=dict)
 
 
-def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int) -> _FlowResolved:
+def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int, *, additive: bool = True) -> _FlowResolved:
     """flow 계정(손익·현금흐름)을 분기 **3개월** 값으로 정규화한다.
 
     손익은 3개월을 직접 발행하므로 그 값을 쓰고, 현금흐름처럼 **누적(YTD)만** 있으면 형제 분기와
@@ -626,6 +633,7 @@ def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int) -> _FlowResolved:
     quarter: dict[tuple[int, int], float] = {}
     basis: dict[tuple[int, int], str] = {}
     sources: dict[tuple[int, int], tuple[SecFact, ...]] = {}
+    rejections: dict[tuple[int, int], tuple[str, SecFact]] = {}
     for key in set(three_month) | set(ytd):
         fy, q = key
         if key in three_month:
@@ -636,7 +644,11 @@ def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int) -> _FlowResolved:
             quarter[key] = ytd[key].val
             basis[key] = PERIOD_BASIS_QUARTER_3M
             sources[key] = (ytd[key],)
-        elif q > 1 and key in ytd and (fy, q - 1) in ytd:
+        elif (additive and q > 1 and key in ytd and (fy, q - 1) in ytd
+              and ytd[key].start == ytd[(fy, q - 1)].start
+              and ytd[(fy, q - 1)].end < ytd[key].end
+              and _QUARTER_MIN <= (ytd[key].end - ytd[(fy, q - 1)].end).days <= _QUARTER_MAX
+              and math.isfinite(ytd[key].val - ytd[(fy, q - 1)].val)):
             quarter[key] = ytd[key].val - ytd[(fy, q - 1)].val
             basis[key] = PERIOD_BASIS_QUARTER_3M
             sources[key] = (ytd[key], ytd[(fy, q - 1)])
@@ -644,12 +656,18 @@ def _resolve_flow(facts: tuple[SecFact, ...], fye_month: int) -> _FlowResolved:
             quarter[key] = ytd[key].val
             basis[key] = PERIOD_BASIS_YTD
             sources[key] = (ytd[key],)
+            if additive and (prior := ytd.get((fy, q - 1))) is not None:
+                reason = ("YTD_START_MISMATCH" if prior.start != ytd[key].start else
+                          "YTD_DURATION_MISMATCH" if not _QUARTER_MIN <= (ytd[key].end - prior.end).days <= _QUARTER_MAX
+                          else "NONFINITE_ARITHMETIC")
+                rejections[key] = (reason, prior)
     return _FlowResolved(
         quarter=quarter,
         quarter_basis=basis,
         annual={fy: fact.val for fy, fact in annual.items()},
         quarter_facts=sources,
         annual_facts={fy: (fact,) for fy, fact in annual.items()},
+        quarter_rejections=rejections,
     )
 
 
@@ -667,9 +685,11 @@ def _resolve_instant(
 
 
 def _ratio(numerator: float | None, denominator: float | None) -> float | None:
-    if numerator is None or denominator is None or denominator == 0:
+    if (numerator is None or denominator is None or denominator == 0
+            or not math.isfinite(numerator) or not math.isfinite(denominator)):
         return None
-    return numerator / denominator * 100.0
+    value = numerator / denominator * 100.0
+    return value if math.isfinite(value) else None
 
 
 def _yoy(current: float | None, prior: float | None) -> float | None:
@@ -714,7 +734,8 @@ def _build_metric_set(facts: SecCompanyFacts, fye_month: int) -> _MetricSet:
         gross_profit=flow(_GROSS_PROFIT_TAGS),
         ocf=flow(_OCF_TAGS),
         capex=flow(_CAPEX_TAGS),
-        eps=_resolve_flow(_merged_facts(ug, _EPS_TAGS, _UNIT_EPS), fye_month),
+        # Weighted share denominators change between cumulative periods; EPS is not additive.
+        eps=_resolve_flow(_merged_facts(ug, _EPS_TAGS, _UNIT_EPS), fye_month, additive=False),
         interest_paid=flow(_INTEREST_PAID_TAGS),
         assets=inst(_ASSETS_TAGS),
         liabilities=inst(_LIABILITIES_TAGS),
@@ -753,12 +774,6 @@ def _financial_period(
     """(fy, quarter[None=연간]) 한 기간을 :class:`FinancialPeriod` 로 조립. 핵심 결측이면 None."""
     period_type = "ANNUAL" if quarter is None else "QUARTERLY"
 
-    def flow_value(resolved: _FlowResolved) -> tuple[float | None, str | None]:
-        if quarter is None:
-            return resolved.annual.get(fy), PERIOD_BASIS_ANNUAL if fy in resolved.annual else None
-        key = (fy, quarter)
-        return resolved.quarter.get(key), resolved.quarter_basis.get(key)
-
     def instant(book: dict[tuple[int, int], float]) -> float | None:
         # 분기 = 그 분기말 잔액 · 연간 = 회계연말(분기 4) 잔액.
         return book.get((fy, quarter if quarter is not None else 4))
@@ -767,14 +782,90 @@ def _financial_period(
         # 전기말 잔액(평균자산 분모) = 직전 회계연말(분기 4). DART 규약과 동형.
         return book.get((fy - 1, 4))
 
-    revenue, _rev_basis = flow_value(metrics.revenue)
-    operating_profit, _op_basis = flow_value(metrics.operating_profit)
-    net_income, income_basis_val = flow_value(metrics.net_income)
-    gross_profit, _gp_basis = flow_value(metrics.gross_profit)
-    ocf, cash_flow_basis_val = flow_value(metrics.ocf)
-    capex, _capex_basis = flow_value(metrics.capex)
-    eps, _eps_basis = flow_value(metrics.eps)
-    interest_paid, _int_basis = flow_value(metrics.interest_paid)
+    flows = {"revenue": metrics.revenue, "operating_profit": metrics.operating_profit,
+             "net_income": metrics.net_income, "gross_profit": metrics.gross_profit,
+             "operating_cash_flow": metrics.ocf, "capital_expenditure": metrics.capex,
+             "eps": metrics.eps, "interest_paid": metrics.interest_paid}
+
+    def selected_flow(name: str, resolved: _FlowResolved, year: int) -> dict:
+        key = (year, quarter)
+        sources = (resolved.annual_facts.get(year, ()) if quarter is None
+                   else resolved.quarter_facts.get(key, ()))
+        declared = (PERIOD_BASIS_ANNUAL if sources else None) if quarter is None else resolved.quarter_basis.get(key)
+        value = resolved.annual.get(year) if quarter is None else resolved.quarter.get(key)
+        method = ("INPUT_MISSING" if not sources else "DIRECT_ANNUAL" if quarter is None
+                  else "YTD_DIFFERENCE" if len(sources) == 2 else "DIRECT_QUARTER"
+                  if declared == PERIOD_BASIS_QUARTER_3M else "YTD_UNRESOLVED")
+        reason = "INPUT_MISSING" if not sources else "COMPATIBLE_PREDECESSOR_YTD_MISSING" if method == "YTD_UNRESOLVED" else None
+        rejected = resolved.quarter_rejections.get(key) if method == "YTD_UNRESOLVED" else None
+        if rejected is not None:
+            reason = rejected[0]
+        if name == "eps" and declared == PERIOD_BASIS_YTD:
+            value, method, reason = None, "NON_ADDITIVE_EPS", "EPS_DENOMINATOR_NOT_ADDITIVE"
+        inputs = [{key: value.isoformat() if isinstance(value, date) else value
+                   for key, value in asdict(source).items()} for source in sources]
+        return {"value": value, "basis": declared,
+                "start": ((sources[1].end + timedelta(days=1)).isoformat() if len(sources) == 2
+                          else sources[0].start.isoformat() if sources else None),
+                "end": sources[0].end.isoformat() if sources else None,
+                "method": method, "reason": reason, "inputs": inputs,
+                "excluded_predecessor": ({key: value.isoformat() if isinstance(value, date) else value
+                                          for key, value in asdict(rejected[1]).items()} if rejected else None)}
+
+    # Capture each source independently before FCF, margins or comparative ratios change it.
+    source_fields = {name: selected_flow(name, flow, fy) for name, flow in flows.items()}
+    prior_fields = {name: selected_flow(name, flows[name], fy - 1)
+                    for name in ("revenue", "operating_profit", "net_income")}
+    revenue, operating_profit, net_income, gross_profit, ocf, _capex, eps, interest_paid = (
+        source_fields[name]["value"] for name in FinancialFlowReceipt.FIELDS)
+
+    def common_basis(names: tuple[str, ...]) -> str:
+        bases = {source_fields[name]["basis"] for name in names if source_fields[name]["value"] is not None}
+        return next(iter(bases)) if len(bases) == 1 else ""
+
+    def comparable(left: dict, right: dict) -> bool:
+        return (left["value"] is not None and right["value"] is not None and left["basis"] is not None
+                and all(left[key] == right[key] for key in ("basis", "start", "end")))
+
+    def finite(value: float | None) -> float | None:
+        return value if value is not None and math.isfinite(value) else None
+
+    derived = {}
+
+    def derived_pair(name: str, numerator: str, denominator: str, *, ratio: bool) -> float | None:
+        top, bottom = source_fields[numerator], source_fields[denominator]
+        reason = ("INPUT_MISSING" if top["value"] is None or bottom["value"] is None
+                  else "FLOW_DURATION_MISMATCH" if not comparable(top, bottom)
+                  else "ZERO_DENOMINATOR" if ratio and bottom["value"] == 0 else None)
+        value = None if reason else finite(top["value"] / abs(bottom["value"]) if ratio else top["value"] - abs(bottom["value"]))
+        if reason is None and value is None:
+            reason = "NONFINITE_ARITHMETIC"
+        derived[name] = {"value": value, "reason": reason,
+                         "method": "OPERATING_PROFIT_OVER_CASH_INTEREST_PAID_PROXY" if ratio else "OCF_MINUS_ABSOLUTE_CAPEX",
+                         "input_fields": [numerator, denominator]}
+        return value
+
+    def compatible_yoy(name: str) -> float | None:
+        current, prior = source_fields[name], prior_fields[name]
+        reason = ("INPUT_MISSING" if current["value"] is None or prior["value"] is None
+                  else "FLOW_BASIS_MISMATCH" if current["basis"] != prior["basis"]
+                  else "NON_POSITIVE_DENOMINATOR" if prior["value"] <= 0 else None)
+        if reason is None:
+            # A like-for-like year shift also requires exact retained reporting boundaries.
+            for boundary in ("start", "end"):
+                current_day, prior_day = date.fromisoformat(current[boundary]), date.fromisoformat(prior[boundary])
+                try:
+                    expected = current_day.replace(year=current_day.year - 1)
+                except ValueError:
+                    expected = current_day.replace(year=current_day.year - 1, day=28)
+                if expected != prior_day:
+                    reason = "PRIOR_YEAR_DURATION_MISMATCH"
+        value = None if reason else finite(_yoy(current["value"], prior["value"]))
+        if reason is None and value is None:
+            reason = "NONFINITE_ARITHMETIC"
+        derived[name + "_yoy_pct"] = {"value": value, "reason": reason, "method": "SAME_FLOW_DURATION_PRIOR_YEAR",
+                                      "input_fields": [name, "prior_year_fields/" + name]}
+        return value
 
     assets = instant(metrics.assets)
     liabilities = instant(metrics.liabilities)
@@ -787,33 +878,25 @@ def _financial_period(
     short_term_debt = instant(metrics.short_term_debt)
     long_term_debt = instant(metrics.long_term_debt)
 
-    # basis: 손익 = net_income 기간 · 현금흐름 = ocf 기간. 없으면 기본(분기 3개월/연간).
-    default_basis = PERIOD_BASIS_ANNUAL if quarter is None else PERIOD_BASIS_QUARTER_3M
-    income_basis = income_basis_val or default_basis
-    cash_flow_basis = cash_flow_basis_val or default_basis
-    if quarter is None:
-        income_basis = PERIOD_BASIS_ANNUAL
-        cash_flow_basis = PERIOD_BASIS_ANNUAL
-
-    free_cash_flow = (
-        ocf - abs(capex)
-        if ocf is not None and capex is not None
-        else None
-    )
+    # A shared label is honest only when all present source members agree. Per-field
+    # duration receipts remain authoritative when the aggregate label is unverified.
+    income_basis = common_basis(("revenue", "operating_profit", "net_income", "gross_profit", "eps"))
+    cash_flow_basis = common_basis(("operating_cash_flow", "capital_expenditure", "interest_paid"))
+    free_cash_flow = derived_pair("free_cash_flow", "operating_cash_flow", "capital_expenditure", ratio=False)
     average_assets = (
-        (assets + preceding_instant(metrics.assets)) / 2.0
+        assets / 2.0 + preceding_instant(metrics.assets) / 2.0
         if assets is not None and preceding_instant(metrics.assets) is not None
         else None
     )
     net_debt = _net_debt(short_term_debt, long_term_debt, cash, short_term_invest)
     # 이자보상배율은 두 축 basis 가 같을 때만(3개월 영업이익 ÷ 9개월 이자 금지 · §D).
-    interest_coverage = (
-        operating_profit / abs(interest_paid)
-        if operating_profit is not None
-        and interest_paid not in (None, 0)
-        and income_basis == cash_flow_basis
-        else None
-    )
+    interest_coverage = derived_pair("interest_coverage", "operating_profit", "interest_paid", ratio=True)
+    gross_margin = finite(_ratio(gross_profit, revenue)) if comparable(source_fields["gross_profit"], source_fields["revenue"]) else None
+    derived["gross_margin_pct"] = {"value": gross_margin,
+        "reason": None if gross_margin is not None else "INPUT_MISSING" if gross_profit is None or revenue is None
+                  else "FLOW_DURATION_MISMATCH" if not comparable(source_fields["gross_profit"], source_fields["revenue"])
+                  else "ZERO_DENOMINATOR" if revenue == 0 else "NONFINITE_ARITHMETIC",
+        "method": "SAME_FLOW_DURATION_GROSS_MARGIN", "input_fields": ["gross_profit", "revenue"]}
 
     values: dict[str, float | None] = {
         "revenue": revenue,
@@ -829,16 +912,10 @@ def _financial_period(
         "roa_pct": _ratio(net_income, average_assets),
         "debt_ratio_pct": _ratio(liabilities, equity),
         "current_ratio_pct": _ratio(current_assets, current_liabilities),
-        "gross_margin_pct": _ratio(gross_profit, revenue),
-        "revenue_yoy_pct": _yoy(
-            revenue, _prior_flow(metrics.revenue, fy, quarter)
-        ),
-        "operating_profit_yoy_pct": _yoy(
-            operating_profit, _prior_flow(metrics.operating_profit, fy, quarter)
-        ),
-        "net_income_yoy_pct": _yoy(
-            net_income, _prior_flow(metrics.net_income, fy, quarter)
-        ),
+        "gross_margin_pct": gross_margin,
+        "revenue_yoy_pct": compatible_yoy("revenue"),
+        "operating_profit_yoy_pct": compatible_yoy("operating_profit"),
+        "net_income_yoy_pct": compatible_yoy("net_income"),
     }
     if all(values[name] is None for name in FINANCIAL_METRIC_FIELDS):
         return None
@@ -847,6 +924,10 @@ def _financial_period(
     ) / len(FINANCIAL_METRIC_FIELDS)
     span = "FY" if quarter is None else f"{quarter}Q"
     fp_label = "FY" if quarter is None else f"Q{quarter}"
+    flow_receipt = FinancialFlowReceipt.from_dict({"schema": "financial_flow_receipt.v1",
+        "rule_version": FinancialFlowReceipt.RULE, "publication_clock": "SEC_FILED_DATE_NOT_SYSTEM_AVAILABILITY",
+        "cik": cik, "fiscal_year": fy, "fiscal_quarter": quarter, "currency": _UNIT_USD, "unit": 1,
+        "fields": source_fields, "prior_year_fields": prior_fields, "derived_fields": derived})
     return FinancialPeriod(
         period=f"{fy} {span}",
         period_type=period_type,
@@ -866,11 +947,12 @@ def _financial_period(
             ),
             fy,
             quarter,
-        ),
+        ) + ":flow_v2=" + flow_receipt.sha256,
         coverage=coverage,
         proxy_fields=(),
         income_basis=income_basis,
         cash_flow_basis=cash_flow_basis,
+        flow_receipt=flow_receipt,
         cash_and_equivalents=cash,
         short_term_financial_assets=short_term_invest,
         short_term_borrowings=short_term_debt,
@@ -1225,7 +1307,7 @@ class SecEdgarClient:
         if not isinstance(units, dict):
             return None
         return {
-            str(unit): _parse_unit_rows(rows) for unit, rows in units.items()
+            str(unit): _parse_unit_rows(rows, taxonomy=taxonomy, concept=tag, unit=str(unit)) for unit, rows in units.items()
         }
 
 

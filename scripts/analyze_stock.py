@@ -41,6 +41,7 @@ from stockbot.analysis.analyze_symbol_jobs import (  # noqa: E402
 )
 from stockbot.analysis.chart_series_store import ChartSeriesStore  # noqa: E402
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore  # noqa: E402
+from stockbot.analysis.daily_analysis_basis import completed_daily_series  # noqa: E402
 from stockbot.analysis.discover_broker_reports import (  # noqa: E402
     discover_and_intake_naver_reports,
 )
@@ -102,7 +103,10 @@ from stockbot.markets.us.us_index_history import (  # noqa: E402
     load_us_benchmark,
     refresh_us_index_history,
 )
-from stockbot.shared.contracts.company_analysis import MarketSnapshot  # noqa: E402
+from stockbot.shared.contracts.company_analysis import (  # noqa: E402
+    CandidateAnalysisSource,
+    MarketSnapshot,
+)
 from stockbot.shared.contracts.instrument_evidence import (  # noqa: E402
     EvidenceHealth,
     SourceEvidence,
@@ -129,7 +133,7 @@ from stockbot.shared.utils.time_utils import market_trading_date  # noqa: E402
 from stockbot.surface.surface_export import export_surface_snapshot  # noqa: E402
 
 _KST = ZoneInfo("Asia/Seoul")
-_GENERATOR_REVISION = "stock_analyze_once.v1"
+_GENERATOR_REVISION = "stock_analyze_once.v3.candidate_input_receipt"
 _AUTO_SHORT_PROVIDER = object()
 
 
@@ -375,41 +379,60 @@ def _candidate_market_loader(
         raise RuntimeError("candidate pinned chart identity does not match analysis symbol")
     price_at = datetime.fromisoformat(pin.current_price_asof.replace("Z", "+00:00"))
     age_seconds = (now - price_at.astimezone(UTC)).total_seconds()
-    if age_seconds < -5:
+    if age_seconds < 0:
         raise RuntimeError("candidate current price timestamp is in the future")
+    series_at = datetime.fromisoformat(series.as_of.replace("Z", "+00:00"))
+    if series_at > price_at:
+        raise RuntimeError("candidate chart availability follows its pinned price observation")
+    if series_at > datetime.fromisoformat(pin.candidate_pit_cutoff.replace("Z", "+00:00")):
+        raise RuntimeError("candidate chart availability follows its original candidate cutoff")
+    completed, basis = completed_daily_series(series)
+    input_document = json.dumps(
+        pin.to_dict(), sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    )
+    input_revision = "candidate_pin_" + hashlib.sha256(input_document.encode()).hexdigest()[:24]
+    source = CandidateAnalysisSource(
+        candidate_id=pin.candidate_id, scan_run_id=pin.scan_run_id,
+        candidate_pit_cutoff=pin.candidate_pit_cutoff, input_revision=input_revision,
+        schema_version="candidate_analysis_source.v2", input_document=input_document,
+    )
+    snapshot = MarketSnapshot(
+        price=float(pin.current_price), price_as_of=pin.current_price_asof,
+        bar_revision=completed.bar_set_id if completed is not None else series.bar_set_id,
+        daily_basis=basis, candidate_source=source,
+    )
+    if completed is not None:
+        chart_store.archive_many((completed,))
     health = (
         EvidenceHealth.LIVE
         if age_seconds <= MARK_STALE_AFTER_SECONDS
         else EvidenceHealth.STALE
     )
     revision = "candidate_market_" + hashlib.sha256(
-        f"{pin.candidate_id}|{pin.bar_revision}|{pin.current_price}|"
-        f"{pin.current_price_asof}".encode()
+        f"{input_revision}|{basis.revision}".encode()
     ).hexdigest()[:24]
 
     def load(inner: CompanyAnalysisRequest) -> SectionLoad[MarketSnapshot]:
-        if inner.symbol != symbol:
+        if inner.symbol != symbol or inner.market != "KR":
             raise RuntimeError("candidate market loader symbol mismatch")
+        if datetime.fromisoformat(inner.pit_cutoff.replace("Z", "+00:00")) < price_at:
+            raise RuntimeError("candidate price observation follows analysis cutoff")
         return SectionLoad(
             evidence=SourceEvidence(
                 source="candidate_pinned_chart_and_mark",
                 section="price_bars",
                 revision=revision,
-                member_revisions=(pin.bar_revision,),
+                member_revisions=tuple(dict.fromkeys((
+                    pin.bar_revision, snapshot.bar_revision, basis.calendar_revision, basis.revision,
+                    input_revision, pin.candidate_id, pin.scan_run_id,
+                ))),
                 as_of=pin.current_price_asof,
                 health=health,
                 coverage=1.0,
+                blank_reason=basis.blank_reason,
             ),
-            payload=MarketSnapshot(
-                price=float(pin.current_price),
-                price_as_of=pin.current_price_asof,
-                bar_revision=pin.bar_revision,
-            ),
-            # The pinned series read and checked above is the technicals' input
-            # (produce_company_analysis derives them only from a SectionLoad's chart_series).
-            # Without it every candidate-pinned analysis stored technicals=null (662 of 682 KR
-            # analyses on 2026-09-27). Its bar_set_id is pin.bar_revision = a member revision.
-            chart_series=series,
+            payload=snapshot,
+            chart_series=completed,
         )
 
     return load

@@ -38,6 +38,7 @@ import math
 import mmap
 import os
 import re
+import sqlite3
 import sys
 import time as _time
 from collections.abc import Iterator, Sequence
@@ -81,7 +82,11 @@ from stockbot.analysis.external_context_features import (
     us_context_roots,
 )
 from stockbot.analysis.filing_digest import filing_digest_status, load_filing_digest
-from stockbot.analysis.macro_interpretation import interpret_macro_release
+from stockbot.analysis.macro_interpretation import (
+    interpret_macro_release,
+    usable_consensus,
+    usable_nowcast,
+)
 from stockbot.analysis.market_brief_store import MarketBriefStore
 from stockbot.analysis.nominate_candidate import ScenarioEvaluationStore
 from stockbot.analysis.public_figure_digest import (
@@ -5448,14 +5453,15 @@ def _read_macro_release_analysis(
         # 이 카드는 US 축(2년물·달러·지수선물 서술)이다 — 공용 원장의 KR 행(W4-P0b)은
         # `kr_macro_calendar` 카드가 받는다. country 없는 구 행은 US(폴백 = 현행 동작 보존).
         events = [
-            event for event in MacroReleaseStore(path).latest(
-                (cutoff - timedelta(days=90)).isoformat(), cutoff.isoformat()
+            event for event in MacroReleaseStore(path, read_only=True).latest(
+                (cutoff - timedelta(days=90)).isoformat(), cutoff.isoformat(),
+                as_of_utc=cutoff.isoformat(),
             )
             if str(event.get("country") or "US").upper() == "US"
         ]
         rows = [
             {
-                **interpret_macro_release(event, event.get("reactions") or {}),
+                **interpret_macro_release(event, event.get("reactions") or {}, as_of=cutoff.isoformat()),
                 # 해석 산출에는 **도착시각**이 없다. 결정 피처의 PIT 게이트는 사건 시각이 아니라
                 # 수집 시각만 쓰므로(사건 시각 폴백 = lookahead), **actual 이 처음 관측된 시각**
                 # (store fold 파생 — 감사 A5)을 우선 싣는다.  구 수집분은 received_at_utc 가 매
@@ -5476,11 +5482,13 @@ def _read_macro_release_analysis(
                 # confirmation 에 더해 화면 타임라인·근거 라벨·결손 사유를 그대로 투영한다.
                 "reaction_timeline": event.get("reaction_timeline"),
                 "reaction_basis": event.get("reaction_basis"),
+                "reaction_baselines": event.get("reaction_baselines"),
                 "reaction_gaps": event.get("reaction_gaps"),
                 "reaction_windows_min": event.get("reaction_windows_min"),
                 "reaction_captured_at_utc": event.get("reaction_captured_at_utc"),
                 # 컨센서스 출처·수집시각(PIT 증빙) — 예상 열의 근거를 화면이 말할 수 있게 한다.
-                "survey_consensus": event.get("survey_consensus"),
+                "survey_consensus": usable_consensus(event)[0],
+                "survey_consensus_raw": event.get("survey_consensus"),
                 "consensus_source": event.get("consensus_source"),
                 "consensus_captured_at_utc": event.get("consensus_captured_at_utc"),
             }
@@ -5493,7 +5501,7 @@ def _read_macro_release_analysis(
             ),
             reverse=True,
         )
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
         return {
             "schema": "macro_release_analysis.v1",
             "status": "BROKEN",
@@ -5508,10 +5516,11 @@ def _read_macro_release_analysis(
     upcoming: list[dict[str, Any]] = []
     foreign_upcoming: list[dict[str, Any]] = []
     try:
-        all_future = list(MacroReleaseStore(path).latest(
-            cutoff.isoformat(), (cutoff + timedelta(days=45)).isoformat()
+        all_future = list(MacroReleaseStore(path, read_only=True).latest(
+            cutoff.isoformat(), (cutoff + timedelta(days=45)).isoformat(),
+            as_of_utc=cutoff.isoformat(),
         ))
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, sqlite3.Error):
         all_future = []
     # country 없는 구 행은 US(폴백 = 현행 동작 보존).  W11-A 로 원장에 비-US 보조 행(EUR/JPY/CNY)
     # 이 들어오므로 **버리지 않고 국가별로 갈라서** 낸다 — 미장 카드에 국가 표기 없이 섞이면
@@ -5534,8 +5543,11 @@ def _read_macro_release_analysis(
             "survey_consensus_raw": event.get("survey_consensus_raw"),
             "consensus_source": event.get("consensus_source"),
             "consensus_captured_at_utc": event.get("consensus_captured_at_utc"),
-            "model_nowcast": event.get("model_nowcast"),
+            "model_nowcast": usable_nowcast(event, as_of=cutoff.isoformat())[0],
+            "model_nowcast_raw": event.get("model_nowcast"),
+            "model_nowcast_unavailable_reason": usable_nowcast(event, as_of=cutoff.isoformat())[1],
             "model_nowcast_as_of": event.get("model_nowcast_as_of"),
+            "model_nowcast_captured_at_utc": event.get("model_nowcast_captured_at_utc"),
             "model_nowcast_source": event.get("model_nowcast_source"),
             # 특정 결과조건의 시장확률. 설문/모델 예상 수치와 단위가 달라 별도 배열로만 낸다.
             "prediction_markets": _project_prediction_markets(
@@ -6614,6 +6626,9 @@ def build_surface_snapshot(
         if isinstance(item, dict) and item.get("request_id") and item.get("view_id")
     }
     candidate_rows = candidates_section.get("items") or candidates_section.get("top") or []
+    workspace_chart_series, workspace_chart_errors = _workspace_candidate_input_charts(
+        resolve_observe_dir(settings), company_analysis_section.get("items") or [],
+    )
     instrument_workspaces = build_instrument_workspace_section(
         analysis_items=company_analysis_section.get("items") or [],
         chart_items=chart_series_section.get("items") or [],
@@ -6624,7 +6639,11 @@ def build_surface_snapshot(
             "trading_scenario_view_id": scenario_view_ids.get(request.request_id),
         } for request in evaluation_requests],
         position_rows=[*positions_for_auto, *external_position_rows],
+        chart_series=workspace_chart_series,
     )
+    if workspace_chart_errors:
+        instrument_workspaces["errors"].extend(workspace_chart_errors)
+        instrument_workspaces["status"] = "PARTIAL" if instrument_workspaces["items"] else "BROKEN"
     if allow_network_enrichment:
         us_network = {
             "futures_live": _us_futures_live(),
@@ -7087,6 +7106,9 @@ def _referenced_chart_ids(
         snapshot = full.get("market_snapshot") if isinstance(full, dict) else None
         if isinstance(snapshot, dict):
             add(snapshot.get("bar_revision"))
+            basis = snapshot.get("daily_basis")
+            if isinstance(basis, dict):
+                add(basis.get("source_bar_revision"))
             # 표면 최초 렌더용 15분봉 legacy pin 하나만 함께 투영한다. 1·5분봉의 exact immutable
             # revision 은 회사분석 pin-map을 거쳐 ChartSeriesStore에서 API가 읽는다. 세 dense
             # 시계열을 매 snapshot에 중복 내장하면 surface 파일이 불필요하게 비대해진다.
@@ -7130,6 +7152,47 @@ def _chart_index_identity(observe_dir: str | Path, bar_set_id: str) -> tuple[str
     if not isinstance(bar_set_id, str) or re.fullmatch(r"bars_[A-Fa-f0-9]{24}", bar_set_id) is None:
         return None
     return (str(analysis_lake_dir(observe_dir)), bar_set_id)
+
+
+def _workspace_candidate_input_charts(
+    observe_dir: str | Path, analysis_items: list[dict[str, Any]],
+) -> tuple[tuple[Any, ...], list[dict[str, str]]]:
+    """Batch-read exact archive bodies only for v2 candidate-input proofs.
+
+    Do not retain whole bar sets in a process cache or copy operating data.
+    The owning store groups reads by lake bucket, and the workspace checks
+    membership before it emits a reference. Existing light index remains light.
+    """
+    refs: list[str] = []
+    owners: dict[str, str] = {}
+    for item in analysis_items:
+        if not isinstance(item, dict):
+            continue
+        for view_name in ("quick", "full"):
+            view = item.get(view_name)
+            snapshot = view.get("market_snapshot") if isinstance(view, dict) else None
+            if not isinstance(snapshot, dict):
+                continue
+            source = snapshot.get("candidate_source")
+            basis = snapshot.get("daily_basis")
+            if (not isinstance(source, dict) or source.get("schema_version") != "candidate_analysis_source.v2"
+                    or not isinstance(basis, dict) or basis.get("status") not in {"READY", "PARTIAL"}):
+                continue
+            for pin in (basis.get("source_bar_revision"), basis.get("completed_bar_revision")):
+                if isinstance(pin, str) and pin:
+                    refs.append(pin)
+                    owners[pin] = str(item.get("symbol") or "UNKNOWN")
+            break
+    if not refs:
+        return (), []
+    try:
+        catalog = ChartSeriesStore(observe_dir).load_ids(tuple(dict.fromkeys(refs)))
+    except (OSError, RuntimeError, ValueError) as exc:
+        return (), [{"symbol": "UNKNOWN", "code": "CANDIDATE_INPUT_ARCHIVE_UNREADABLE",
+                     "detail": f"archive batch read failed: {type(exc).__name__}"}]
+    errors = [{"symbol": owners.get(pin, "UNKNOWN"), "code": "CANDIDATE_INPUT_ARCHIVE_UNREADABLE",
+               "detail": detail[:300]} for pin, detail in catalog.errors if detail != "missing revision"]
+    return catalog.series, errors
 
 
 def build_chart_series_section(

@@ -21,7 +21,11 @@ from typing import Any
 
 import httpx
 
-from stockbot.analysis.filing_intelligence import build_filing_capsule
+from stockbot.analysis.filing_intelligence import (
+    FILING_CAPSULE_CITATION_RULE,
+    FILING_CAPSULE_SELECTION_RULE,
+    build_filing_capsule,
+)
 from stockbot.analysis.horizon_scoring import summarize_horizon_decision_scores
 from stockbot.analysis.interpretation_brief import _DEFAULT_MODEL, _OLLAMA_URL
 from stockbot.analysis.llm_prompt_budget import (
@@ -393,13 +397,13 @@ def _snapshot_observe_dir(snapshot: Mapping[str, Any]) -> str | None:
 
 
 class _AnalysisBodyIndex:
-    """표면 요약행 → **CompanyAnalysis 정본 본문** 복원(심볼당 1회 판독·메모).
+    """표면 요약행 → **CompanyAnalysis 고정 판본 본문** 복원(판본당 1회 판독·메모).
 
     S13-3(2026-09-05): 표면 스냅샷의 ``company_analysis`` 항목은 요약행이 됐다(목록·가격·레벨·
     뉴스). 이 사실 시트가 쓰는 축(``derived_metrics``·``piotroski``·``horizon_decision_scores``·
     ``disclosures``)은 거기 없으므로 정본 store 에서 직접 읽는다. 대상은 **지원 시나리오 심볼**
     뿐이고(보통 한 자릿수) 실측 최대 종목 9.4ms 라, 배치 크기 이분 탐색이 같은 심볼을 여러 번
-    투영해도 판독은 심볼당 1회다.
+    투영해도 판독은 같은 고정 판본당 1회다. 최신 판본으로 대체하지 않는다.
 
     루트는 스냅샷이 스스로 각인한 ``producer_roots.observe_dir_resolved`` 를 쓴다 — 이 모듈은
     설정을 모르고, 기본 경로로 물러서면 격리 실행(테스트·대체 루트)이 저장소 기본 ``data/observe``
@@ -412,12 +416,12 @@ class _AnalysisBodyIndex:
 
     def __init__(self, snapshot: Mapping[str, Any]) -> None:
         self._observe_dir = _snapshot_observe_dir(snapshot)
-        self._bodies: dict[tuple[str, str], dict[str, Any] | None] = {}
-        self._reasons: dict[tuple[str, str], str] = {}
+        self._bodies: dict[tuple[str, str, str], dict[str, Any] | None] = {}
+        self._reasons: dict[tuple[str, str, str], str] = {}
         self._store: Any = None
 
-    def _load(self, market: str, symbol: str) -> dict[str, Any] | None:
-        key = (market, symbol)
+    def _load(self, market: str, symbol: str, analysis_id: str) -> dict[str, Any] | None:
+        key = (market, symbol, analysis_id)
         if key in self._bodies:
             return self._bodies[key]
         body: dict[str, Any] | None = None
@@ -436,13 +440,13 @@ class _AnalysisBodyIndex:
             if self._store is None:
                 self._store = CompanyAnalysisStore(self._observe_dir)
             try:
-                analysis = self._store.load(market, symbol)
+                analysis = self._store.load(market, symbol, analysis_id=analysis_id)
             except (OSError, ValueError) as exc:
                 analysis = None
                 self._reasons[key] = f"분석 정본 판독 실패: {type(exc).__name__}: {exc}"[:200]
             else:
                 if analysis is None:
-                    self._reasons[key] = "분석 정본 파일 없음(요약행만 사용)."
+                    self._reasons[key] = "요약행이 고정한 분석 정본 판본 없음(요약행만 사용)."
                 else:
                     body = {
                         "analysis_id": analysis.analysis_id,
@@ -458,11 +462,33 @@ class _AnalysisBodyIndex:
         """요약행 1건 → 본문이 복원된 항목(``context`` 는 요약행 소유 그대로)."""
         row = dict(item)
         symbol = str(row.get("symbol") or "").strip()
-        market = str(row.get("market") or "").strip().upper() or "KR"
-        body = self._load(market, symbol) if symbol else None
+        market = str(row.get("market") or "").strip().upper()
+        if market not in {"KR", "US"}:
+            row["body_source"] = _ANALYSIS_BODY_FROM_SUMMARY
+            row["body_unavailable_reason"] = "분석 정본 시장 핀 미제공/유효하지 않음"
+            return row
+        analysis_id = row.get("analysis_id")
+        pins = ("analysis_id", "revision", "evidence_set_id")
+        missing = [key for key in pins if not isinstance(row.get(key), str) or not row[key].strip()]
+        if missing:
+            row["body_source"] = _ANALYSIS_BODY_FROM_SUMMARY
+            row["body_unavailable_reason"] = "분석 정본 판본 핀 미제공: " + ", ".join(missing)
+            return row
+        body = self._load(market, symbol, analysis_id) if symbol else None
+        if body is not None and any(body.get(key) != row.get(key) for key in pins):
+            row["body_source"] = _ANALYSIS_BODY_FROM_SUMMARY
+            row["body_unavailable_reason"] = "요약행과 고정 분석 정본의 ID/판본/근거 핀 불일치"
+            return row
+        quick = row.get("quick")
+        if (body is not None and isinstance(quick, Mapping)
+                and any(quick.get(key) is not None and quick[key] != body["quick"].get(key)
+                        for key in (*pins, "pit_cutoff"))):
+            row["body_source"] = _ANALYSIS_BODY_FROM_SUMMARY
+            row["body_unavailable_reason"] = "요약행 quick과 고정 분석 정본의 판본/기준시점 불일치"
+            return row
         if body is None:
             row["body_source"] = _ANALYSIS_BODY_FROM_SUMMARY
-            reason = self._reasons.get((market, symbol))
+            reason = self._reasons.get((market, symbol, analysis_id))
             if reason:
                 row["body_unavailable_reason"] = reason
             return row
@@ -476,6 +502,28 @@ def _project_one_analysis(item: Mapping[str, Any], rung: _AnalysisRung) -> dict[
     quick = item.get("quick") if isinstance(item.get("quick"), Mapping) else {}
     full = item.get("full") if isinstance(item.get("full"), Mapping) else {}
     context = item.get("context") if isinstance(item.get("context"), Mapping) else {}
+    if item.get("body_source") == _ANALYSIS_BODY_FROM_SUMMARY:
+        filing = {
+            "status": "NOT_READY",
+            "reason": item.get("body_unavailable_reason"),
+            "coverage": {"status": "UNKNOWN", "total_filings": None, "total_findings": None},
+            "deterministic_gate": {"status": "NOT_READY", "hard_block": None,
+                                   "reasons": None, "receipts": None},
+        }
+    else:
+        filing = build_filing_capsule(
+            full.get("disclosures") if isinstance(full.get("disclosures"), list) else (),
+            max_filings=rung.max_filings,
+            max_findings_per_filing=rung.max_findings,
+            as_of=quick.get("pit_cutoff"),
+        )
+        # SYSTEM states these exact policies once. Preserve every capsule coverage/gate
+        # receipt and evidence locator; generic field/list/string clipping would alter them.
+        if filing.get("citation_rule") == FILING_CAPSULE_CITATION_RULE:
+            filing.pop("citation_rule")
+        coverage = filing.get("coverage")
+        if isinstance(coverage, dict) and coverage.get("selection") == FILING_CAPSULE_SELECTION_RULE:
+            coverage.pop("selection")
     projected: dict[str, Any] = {
         "symbol": str(item.get("symbol") or "").strip(),
         "market": item.get("market"),
@@ -502,16 +550,7 @@ def _project_one_analysis(item: Mapping[str, Any], rung: _AnalysisRung) -> dict[
             )
             for key in rung.research_keys
         },
-        "filing_intelligence": _compact(
-            build_filing_capsule(
-                full.get("disclosures") if isinstance(full.get("disclosures"), list) else (),
-                max_filings=rung.max_filings,
-                max_findings_per_filing=rung.max_findings,
-                as_of=quick.get("pit_cutoff"),
-            ),
-            max_depth=rung.max_depth + 2, max_rows=max(1, rung.max_filings),
-            max_fields=rung.max_fields + 4, string_limit=rung.string_limit,
-        ),
+        "filing_intelligence": filing,
         "omitted_axes": _analysis_omitted_axes(rung),
         "projection_rung": _ANALYSIS_RUNGS.index(rung),
     }
@@ -583,6 +622,8 @@ def _project_company_analysis(
         "blank_reason": source.get("blank_reason"),
         # 투영 계약을 사실로 싣는다: 각 항목은 아래 상한 안에서 조여졌고, 넘긴 심볼은 숨기지 않는다.
         "projection": {
+            "shared_filing_citation_policy": "SYSTEM",
+            "shared_filing_selection_policy": FILING_CAPSULE_SELECTION_RULE,
             "per_symbol_target_bytes": max_bytes,
             "rung_count": len(_ANALYSIS_RUNGS),
             "symbols_over_target": sorted(over_target),
@@ -1642,6 +1683,9 @@ status가 UNAVAILABLE인 그룹은 중립이 아니라 결손이니 값을 추�
 filing_intelligence의 공시를 근거로 쓰면 rationale에
 [finding_id]를 명시하라. METADATA 근거는 Item/공시의 존재만 증명하고, BODY/STRUCTURED 근거만
 그 finding text의 내용을 증명한다. FETCH_FAILED/NOT_REQUESTED는 본문을 읽은 것으로 간주하지 마라.
+importance는 중요도이며 위험 등급이 아니다. 위험 설명은 confirmation_status·impact_direction·risk_level의
+근거를 함께 읽고 UNKNOWN을 정상으로 바꾸지 마라. deterministic_gate의 차단/사유·출처를 보존하라.
+공시 표본 선택은 위험·최신순, 문서 안에서는 범주 다양성을 먼저 확보하고 중요도 순으로 채운다.
 출력은 한국어 JSON 객체 하나다:
 {"desk_stance":"WAIT|SELECTIVE|RISK_OFF|MANAGE_ONLY","headline":"한 문장",
 "market_context":["1~5개"],"opportunities":[{"scenario_id":"...","symbol":"...",
@@ -1662,7 +1706,9 @@ filing_intelligence의 공시를 근거로 쓰면 rationale에
 # tightened down a ladder, company analyses are entry-essential and byte-capped with per-item
 # ``omitted_axes``, batches are byte-sized, and a ``projection`` receipt is part of the facts.  The
 # input contract changed materially, so the approval lineage must move with it.
-PROMPT_REVISION = "desk_trader_advisor.v6." + hashlib.sha1(
+# v6 -> v7 (SB-6): share the SYSTEM citation instruction, preserve all capsule gate/coverage
+# receipts and evidence locators through the projection ladder, and separate importance/risk.
+PROMPT_REVISION = "desk_trader_advisor.v7." + hashlib.sha1(
     SYSTEM_PROMPT.encode("utf-8")
 ).hexdigest()[:8]
 

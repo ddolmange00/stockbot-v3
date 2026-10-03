@@ -561,7 +561,10 @@ def main(
 
     # 확정되지 않은 봉을 받지 않는다. 장중 응답은 그날의 부분 봉이고(KIS), lake reader 도 마감 전
     # 수신을 PIT 위반으로 거부한다(`lake_daily.rs` occurred <= available).
-    close_ns = session_close_ns(market, args.date)
+    try:
+        close_ns = session_close_ns(market, args.date)
+    except ValueError as exc:
+        return finish(exit_code=EXIT_PROVIDER, error=f"session calendar: {exc}")
     if started_at_ns < close_ns:
         return finish(
             exit_code=EXIT_PROVIDER,

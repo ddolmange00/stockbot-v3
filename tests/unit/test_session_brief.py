@@ -388,10 +388,11 @@ def _shadow_config(path: Path) -> None:
     ]})
 
 
-def test_runner_state_is_read_per_market_and_never_written(tmp_path: Path) -> None:
+@pytest.mark.parametrize("version", [10, 11])
+def test_runner_state_is_read_per_market_and_never_written(tmp_path: Path, version: int) -> None:
     db = tmp_path / "rt" / "runtime.sqlite"
     config = tmp_path / "rt" / "shadow_config.json"
-    _runtime(db)
+    _runtime(db, version=version)
     _shadow_config(config)
     before = (db.stat().st_mtime_ns, db.read_bytes())
     deployments = ((db.parent, (config,)),)

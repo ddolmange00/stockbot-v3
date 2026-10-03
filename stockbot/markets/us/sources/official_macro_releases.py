@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
+from stockbot.shared.contracts.macro_actual import BLS_ACTUAL_DEFINITIONS, BLS_LABOR_DEFINITIONS
+
 SOURCE_TYPES = frozenset({
     "FACT", "SURVEY_CONSENSUS", "MODEL_NOWCAST", "PREDICTION_MARKET", "DERIVED",
     "INTERPRETATION",
@@ -151,10 +153,8 @@ FetchJson = Callable[[str, Mapping[str, Any]], object]
 # (thousands).  BLS revises these series, so the resulting value is explicitly labelled as the
 # current official series value rather than the first print seen at release time.
 _BLS_ACTUAL_SERIES: dict[str, tuple[str, str, str]] = {
-    "CPI": ("CUSR0000SA0", "MOM_PERCENT", "%"),
-    "CORE_CPI": ("CUSR0000SA0L1E", "MOM_PERCENT", "%"),
-    "PPI": ("WPSFD4", "MOM_PERCENT", "%"),
-    "NFP": ("CES0000000001", "MOM_CHANGE", "천명"),
+    kind: (spec.series_id, spec.calculation, spec.unit)
+    for kind, spec in BLS_ACTUAL_DEFINITIONS.items()
 }
 
 
@@ -575,6 +575,7 @@ def parse_cleveland_nowcast_month(payload: object) -> dict[tuple[str, str], dict
 def attach_model_nowcasts(
     rows: Iterable[Mapping[str, Any]],
     nowcasts: Mapping[tuple[str, str], Mapping[str, Any]],
+    *, captured_at_utc: str | None = None, raw_sha256: str | None = None,
 ) -> list[dict[str, Any]]:
     """일정 행의 (kind, 보고 대상월)에 맞는 모델 나우캐스트를 별도 필드로 부착한다.
 
@@ -591,6 +592,8 @@ def attach_model_nowcasts(
                 row["model_nowcast"] = hit.get("value")
                 row["model_nowcast_as_of"] = hit.get("model_as_of")
                 row["model_nowcast_source"] = "CLEVELAND_FED_NOWCAST"
+                row["model_nowcast_captured_at_utc"] = captured_at_utc
+                row["model_nowcast_raw_sha256"] = raw_sha256
         out.append(row)
     return out
 
@@ -636,7 +639,9 @@ def merge_release_rows(
         release = shared_release or _instant(
             target.get("released_at_utc") or target.get("scheduled_at_utc")
         )
-        valid_forecast = captured is not None and (release is None or captured < release)
+        value = row.get("survey_consensus")
+        valid_value = isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and value not in (float("inf"), float("-inf"))
+        valid_forecast = valid_value and captured is not None and (release is None or captured < release)
         if valid_forecast:
             target["survey_consensus"] = row.get("survey_consensus")
             target["survey_consensus_raw"] = row.get("survey_consensus_raw")
@@ -649,7 +654,17 @@ def merge_release_rows(
             # fold 가 이전 유효 캡처를 그대로 보존한다.
             target["consensus_rejected_reason"] = (
                 "CAPTURE_TIME_MISSING" if captured is None else "CAPTURED_AFTER_RELEASE"
+                if release is not None and captured >= release else "FORECAST_UNAVAILABLE"
             )
+            target["consensus_rejected_input"] = {
+                "reason": target["consensus_rejected_reason"],
+                **{key: row.get(key) for key in ("survey_consensus", "survey_consensus_raw",
+                                               "consensus_captured_at_utc", "consensus_source")},
+            }
+            if str(target.get("country") or "US").upper() not in _US_COUNTRY_CODES:
+                # Foreign calendars retain text, never a US numeric forecast.
+                target.update(survey_consensus=None, survey_consensus_raw=row.get("survey_consensus_raw"),
+                              consensus_captured_at_utc=captured_text or None, consensus_source=row.get("consensus_source"))
         if target.get("previous_initial") is None and row.get("previous_initial") is not None:
             target["previous_initial"] = row.get("previous_initial")
     for row in by_id.values():
@@ -804,6 +819,8 @@ def attach_bls_actuals(
                 "actual_series_id": series_id,
                 "actual_calculation": calculation,
                 "actual_basis": "CURRENT_OFFICIAL_SERIES",
+                "actual_previous_current_series": _derived_actual(kind, _previous_month(period), series),
+                "actual_previous_period": _previous_month(period),
                 # merge 뒤에 불릴 수 있으므로(감사 A8) 컨센서스 표식을 지우지 않고 결합한다.
                 "quality": (
                     "OFFICIAL_CURRENT_SERIES_SUPPLEMENTAL_CONSENSUS"
@@ -811,6 +828,19 @@ def attach_bls_actuals(
                     else "OFFICIAL_CURRENT_SERIES"
                 ),
             })
+            if kind == "NFP":
+                row["actual_labor_components"] = {
+                    "schema": "macro_labor_inputs.v1", "data_period": period,
+                    "source": "BLS_PUBLIC_DATA_API", "basis": "CURRENT_OFFICIAL_SERIES",
+                    "seasonal_adjustment": "SA",
+                    "components": [{
+                        "metric": metric, "series_id": definition.series_id,
+                        "unit": definition.unit, "survey": definition.survey,
+                        "current": {"period": period, "value": series.get(definition.series_id, {}).get(period)},
+                        "previous": {"period": _previous_month(period),
+                                     "value": series.get(definition.series_id, {}).get(_previous_month(period))},
+                    } for metric, definition in BLS_LABOR_DEFINITIONS.items()],
+                }
         out.append(row)
     return out
 
@@ -946,7 +976,8 @@ def collect_macro_releases(
     if official and fetch_json is not None:
         try:
             payload = {
-                "seriesid": sorted({spec[0] for spec in _BLS_ACTUAL_SERIES.values()}),
+                "seriesid": sorted({spec[0] for spec in _BLS_ACTUAL_SERIES.values()}
+                                   | {spec.series_id for spec in BLS_LABOR_DEFINITIONS.values()}),
                 "startyear": str(now.year - 2),
                 "endyear": str(now.year),
             }
@@ -1011,7 +1042,7 @@ def collect_macro_releases(
             **({"reason": "NO_RELEASED_TRACKED_ACTUALS"} if not actual_count else {}),
         })
     if nowcasts:
-        rows = attach_model_nowcasts(rows, nowcasts)
+        rows = attach_model_nowcasts(rows, nowcasts, captured_at_utc=captured_at, raw_sha256=nowcast_hash)
     for row in rows:
         row.setdefault("received_at_utc", captured_at)
         schedule_source = str(row.get("schedule_source") or "")
@@ -1021,12 +1052,12 @@ def collect_macro_releases(
             else f"SOURCE_{status}" if status
             else "SOURCE_UNKNOWN"
         )
-        # BEA 축이 꺼져 있으면 문자열이 종전과 동일하다(증빙 해시 무회귀). 켜졌을 때만 한 칸이
-        # 늘어 그 수집분이 어느 원문에서 나왔는지 구분된다.
+        # 활성 추가 원천도 행의 증빙에 포함한다. 두 축이 꺼져 있으면 구 문자열은 동일하다.
         evidence_hash = hashlib.sha256(
             (
                 f"{raw_hash or ''}:{supplemental_hash or ''}:{actual_hash or ''}"
                 + (f":{bea_hash}" if bea_hash else "")
+                + (f":model:{nowcast_hash}" if nowcast_hash else "")
             ).encode()
         ).hexdigest()
         raw_receipts.append({

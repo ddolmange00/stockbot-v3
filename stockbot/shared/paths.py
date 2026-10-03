@@ -122,6 +122,7 @@ __all__ = [
     "WEEKLY_REVIEW_DIRNAME",
     "aaii_sentiment_path",
     "alpha_vantage_state_path",
+    "analysis_artifact_lake_dir",
     "analysis_job_path",
     "analysis_jobs_dir",
     "analysis_lake_dir",
@@ -184,6 +185,7 @@ __all__ = [
     "kis_sector_names_cache_path",
     "kis_value_master_cache_path",
     "knowledge_dir",
+    "knowledge_history_lake_dir",
     "knowledge_item_path",
     "knowledge_kind_dir",
     "kr_liquidity_floor_path",
@@ -823,6 +825,12 @@ def knowledge_index_path(knowledge_root: str | Path | None = None) -> Path:
     return knowledge_dir(knowledge_root) / "knowledge_index.sqlite3"
 
 
+def knowledge_history_lake_dir(knowledge_root: str | Path | None = None) -> Path:
+    """Knowledge revision Parquet: standard data lake, or an explicitly private root's lake."""
+    root = knowledge_dir(knowledge_root)
+    return (root.parent if root.name == "knowledge" else root) / "lake" / "analysis"
+
+
 def knowledge_kind_dir(knowledge_root: str | Path | None, kind: str) -> Path:
     """Return traversal-safe ``knowledge/<KIND>``(대문자 라틴+밑줄만)."""
     normalized = str(kind).strip().upper()
@@ -1021,6 +1029,17 @@ def analysis_lake_dir(observe_dir: str | Path | None = None) -> Path:
     """
     base = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
     if base.name == Path(DATA_OBSERVE_DIR).name:
+        return base.parent / "lake" / "analysis"
+    return base / "lake" / "analysis"
+
+
+def analysis_artifact_lake_dir(state_dir: str | Path | None = None) -> Path:
+    """Same project analysis lake, resolved from a research producer's state root.
+
+    Custom non-state roots remain isolated within themselves, as observe roots do.
+    """
+    base = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
+    if base.name == "state":
         return base.parent / "lake" / "analysis"
     return base / "lake" / "analysis"
 

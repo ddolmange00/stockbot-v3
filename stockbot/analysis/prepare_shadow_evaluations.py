@@ -43,13 +43,16 @@ from pathlib import Path
 from typing import Any
 
 from stockbot.analysis.analyze_symbol_jobs import (
+    AnalyzeSymbolJob,
     AnalyzeSymbolJobStatus,
     AnalyzeSymbolJobStore,
     CandidateAnalysisPin,
     submit_analyze_symbol,
 )
+from stockbot.analysis.build_company_analysis import content_analysis_id
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+from stockbot.analysis.daily_analysis_basis import verify_completed_daily_derivation
 from stockbot.analysis.evaluate_scenarios_jobs import (
     ScenarioEvaluationJobStatus,
     ScenarioEvaluationJobStore,
@@ -58,6 +61,7 @@ from stockbot.analysis.evaluate_scenarios_jobs import (
     submit_scenario_evaluation,
 )
 from stockbot.analysis.nominate_candidate import (
+    ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT,
     AnalysisCandidateConsistency,
     EvaluationRequestState,
     ScenarioEvaluationStore,
@@ -65,9 +69,10 @@ from stockbot.analysis.nominate_candidate import (
     nominate_candidate,
 )
 from stockbot.scenario.scenario_queue import ScenarioQueueStore, ScenarioRecord, ScenarioState
+from stockbot.shared.analysis_lake import AnalysisLakeUnavailable
 from stockbot.shared.contracts.candidate_schema import CandidateItem
 from stockbot.shared.contracts.chart_series import ChartSeries
-from stockbot.shared.contracts.company_analysis import SupplySnapshot
+from stockbot.shared.contracts.company_analysis import CompanyAnalysis, SupplySnapshot
 from stockbot.shared.contracts.scenario_match import ScenarioMatchStatus
 from stockbot.shared.paths import scenario_queue_path
 
@@ -87,6 +92,7 @@ _TERMINAL_EVALUATION_STATES = frozenset({
     EvaluationRequestState.EXPIRED,
     EvaluationRequestState.INVALIDATED,
 })
+_SUPERSESSION_REASON = "superseded by newer exact candidate, analysis revision or consistency contract"
 _QUEUE_STATE_TO_EVALUATION = {
     ScenarioState.WATCH: EvaluationRequestState.WATCHING,
     ScenarioState.APPROACH: EvaluationRequestState.WATCHING,
@@ -299,7 +305,7 @@ def _memoized_bar_set_loader(
         if bar_set_id not in cache:
             try:
                 cache[bar_set_id] = store.load_by_id(bar_set_id)
-            except (OSError, TypeError, ValueError):
+            except (OSError, TypeError, ValueError, AnalysisLakeUnavailable):
                 # Unreadable/contract-violating revision is *unknown*, never "equal": the caller
                 # maps a failed load to UNRESOLVED and the candidate stays rejected.
                 cache[bar_set_id] = None
@@ -341,6 +347,11 @@ def _analysis_consistency(
             code="ANALYSIS_IDENTITY_MISMATCH",
             reason="stored analysis identity does not match the candidate",
         ), None
+    if not _analysis_content_verified(analysis):
+        return AnalysisCandidateConsistency(
+            ok=False, code="ANALYSIS_CONTENT_ID_MISMATCH",
+            reason="stored analysis body does not match its content address",
+        ), None
     document = build_analysis_evaluation_document(
         analysis,
         candidate_bar_revision=evidence.bar_revision,
@@ -354,11 +365,115 @@ def _analysis_consistency(
     ), (alias.get("match") if isinstance(alias, dict) else None)
 
 
+def _analysis_identity(analysis: CompanyAnalysis) -> tuple[str, str, str]:
+    return analysis.analysis_id, analysis.revision, analysis.evidence.evidence_set_id
+
+
+def _analysis_content_verified(analysis: CompanyAnalysis) -> bool:
+    body = {key: value for key, value in analysis.to_dict().items()
+            if key not in {"analysis_id", "schema_version"}}
+    return content_analysis_id(body) == analysis.analysis_id
+
+
+def _evaluation_identity(bundle: _CandidateBundle, analysis: CompanyAnalysis) -> dict[str, str]:
+    """Pin content and queue ownership; a generator revision is not a content revision."""
+    evidence = bundle.candidate.candidate_evidence
+    assert evidence is not None
+    return {
+        "analysis_consistency_contract": ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT,
+        "market": bundle.market, "symbol": bundle.candidate.symbol,
+        "candidate_id": evidence.candidate_id, "scan_run_id": evidence.scan_run_id,
+        "bar_revision": evidence.bar_revision,
+        "analysis_id": analysis.analysis_id, "analysis_revision": analysis.revision,
+        "evidence_set_id": analysis.evidence.evidence_set_id,
+        "scenario_id": bundle.scenario_id, "scenario_revision": bundle.scenario_revision,
+        "match_set_id": bundle.match_set_id,
+    }
+
+
+def _completed_job_reason(
+    job: AnalyzeSymbolJob, *, bundle: _CandidateBundle,
+    current: CompanyAnalysis | None, analysis_store: CompanyAnalysisStore,
+    load_bar_set: Callable[[str], ChartSeries | None], reasons: _ReasonLog,
+) -> None:
+    """Explain a terminal research job from its actual retained result.
+
+    This only records why the exact candidate gate is still closed; it never
+    republishes a result, retries a terminal job, or makes research approvable.
+    """
+    expected = (job.analysis_id, job.analysis_revision, job.evidence_set_id)
+    detail = f"{job.symbol}: result={job.analysis_id} current={current.analysis_id if current else 'MISSING'}"
+    try:
+        result = analysis_store.load(job.market, job.symbol, analysis_id=job.analysis_id)
+    except (OSError, TypeError, ValueError, AnalysisLakeUnavailable) as exc:
+        reasons.add_exception("exact_analysis_job_result_unreadable", exc)
+        return
+    if result is None:
+        reasons.add("exact_analysis_job_result_missing", detail=detail)
+        return
+    if (_analysis_identity(result) != expected
+            or result.identity.symbol != job.symbol or result.identity.market != job.market
+            or not _analysis_content_verified(result)):
+        reasons.add("exact_analysis_job_result_identity_mismatch", detail=detail)
+        return
+    if current is None:
+        reasons.add("exact_analysis_job_result_not_current", detail=detail)
+        return
+    if (current.identity.symbol != job.symbol or current.identity.market != job.market
+            or not _analysis_content_verified(current)):
+        reasons.add("exact_analysis_current_identity_mismatch", detail=detail)
+        return
+    if _analysis_identity(current) != expected:
+        reasons.add("exact_analysis_job_succeeded_but_superseded", detail=detail)
+        return
+    snapshot = result.market_snapshot
+    pin = job.candidate_pin
+    source = snapshot.candidate_source if snapshot is not None else None
+    basis = snapshot.daily_basis if snapshot is not None else None
+    evidence = bundle.candidate.candidate_evidence
+    if pin is not None and source is not None and basis is not None and evidence is not None:
+        document = json.dumps(pin.to_dict(), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        fingerprint = "candidate_pin_" + hashlib.sha256(document.encode()).hexdigest()[:24]
+        if (source.input_revision != fingerprint
+                or (source.input_document is not None and source.input_document != document)
+                or source.candidate_id != evidence.candidate_id
+                or source.scan_run_id != evidence.scan_run_id
+                or source.candidate_pit_cutoff != evidence.pit_cutoff
+                or basis.source_bar_revision != evidence.bar_revision
+                or basis.market != bundle.market):
+            reasons.add("exact_analysis_job_candidate_input_mismatch", detail=detail)
+            return
+        if basis.status == "NOT_READY":
+            reasons.add("exact_analysis_job_completed_daily_not_ready", detail=basis.blank_reason)
+            return
+        if snapshot.bar_revision != evidence.bar_revision:
+            try:
+                raw = load_bar_set(evidence.bar_revision)
+                child = load_bar_set(snapshot.bar_revision)
+                if raw is None or child is None:
+                    reasons.add("exact_analysis_job_input_archive_unavailable", detail=detail)
+                    return
+                if raw.symbol != job.symbol or raw.market != job.market:
+                    raise ValueError("original input archive has another instrument identity")
+                verify_completed_daily_derivation(raw, child, basis)
+            except (OSError, TypeError, ValueError, AnalysisLakeUnavailable) as exc:
+                reasons.add_exception("exact_analysis_job_input_lineage_unverified", exc)
+                return
+            reasons.add("exact_analysis_job_completed_daily_input_differs", detail=(
+                f"{job.symbol}: original={evidence.bar_revision} completed={snapshot.bar_revision}"
+            ))
+            return
+    reasons.add("exact_analysis_job_succeeded_but_inexact", detail=detail)
+
+
 def _submit_analysis_job(
     state_dir: str | Path,
     *,
     bundle: _CandidateBundle,
     reasons: _ReasonLog,
+    current: CompanyAnalysis | None,
+    analysis_store: CompanyAnalysisStore,
+    load_bar_set: Callable[[str], ChartSeries | None],
 ) -> tuple[bool, bool]:
     """Submit (or re-resolve) the candidate-pinned analysis job.
 
@@ -416,12 +531,9 @@ def _submit_analysis_job(
         candidate_pin=pin,
     )
     if job.status is AnalyzeSymbolJobStatus.SUCCEEDED:
-        # The worker already produced this exact request, yet the stored analysis is not exact for
-        # the candidate - the per-symbol analysis record was overwritten by a later analysis.  No
-        # amount of retrying this deterministic request id changes that.
-        reasons.add(
-            "exact_analysis_job_succeeded_but_superseded",
-            detail=f"{candidate.symbol}: analysis_revision={job.analysis_revision}",
+        _completed_job_reason(
+            job, bundle=bundle, current=current, analysis_store=analysis_store,
+            load_bar_set=load_bar_set, reasons=reasons,
         )
         return False, False
     if job.status is AnalyzeSymbolJobStatus.FAILED:
@@ -439,7 +551,10 @@ def _invalidate_previous_nominations(
     symbol: str,
     scenario_id: str,
     candidate_id: str,
+    analysis_id: str,
     analysis_revision: str,
+    evidence_set_id: str,
+    nomination_id: str,
     live_scenario_ids: frozenset[str],
     at: str,
 ) -> int:
@@ -468,8 +583,13 @@ def _invalidate_previous_nominations(
             continue
         superseded = request.scenario_id not in live_scenario_ids
         duplicate = request.scenario_id == scenario_id and (
-            request.candidate_id != candidate_id
+            request.request_id != nomination_id
+            or request.candidate_id != candidate_id
+            or request.analysis_id != analysis_id
             or request.analysis_revision != analysis_revision
+            or request.evidence_set_id != evidence_set_id
+            or request.pinned_analysis is None
+            or request.pinned_analysis.get("analysis_consistency_contract") != ANALYSIS_CANDIDATE_CONSISTENCY_CONTRACT
         )
         if not (superseded or duplicate):
             continue
@@ -480,7 +600,7 @@ def _invalidate_previous_nominations(
             reason=(
                 "scenario is no longer tracked by the queue"
                 if superseded
-                else "superseded by newer exact candidate or analysis revision"
+                else _SUPERSESSION_REASON
             ),
             evidence_revision=candidate_id,
         )
@@ -506,6 +626,17 @@ def prepare_shadow_evaluations(
     analysis_store = CompanyAnalysisStore(observe_dir)
     evaluation_job_store = ScenarioEvaluationJobStore(state_dir)
     nomination_store = ScenarioEvaluationStore(state_dir)
+    # Read historical decisions independently of the request-id algorithm. Changing content or
+    # policy must not reopen an entered/rejected/expired/user-cancelled original scenario.
+    catalog = nomination_store.load_all()
+    terminal_origins = set()
+    for row in catalog.requests:
+        if (row.actor == SHADOW_PREMARKET_ACTOR
+                and row.state in _TERMINAL_EVALUATION_STATES
+                and not (row.state is EvaluationRequestState.INVALIDATED
+                         and row.timeline[-1].reason == _SUPERSESSION_REASON)):
+            terminal_origins.add((row.symbol, row.candidate_id, row.scan_run_id,
+                                  row.scenario_id, row.scenario_revision, row.bar_revision))
     # One memoized reader for the whole pass: each candidate compares two revisions and projects
     # the analysis document up to three times, and a KR daily revision is a ~700-bar file.
     load_bar_set = _memoized_bar_set_loader(ChartSeriesStore(observe_dir))
@@ -516,9 +647,17 @@ def prepare_shadow_evaluations(
         if evidence is None:  # guarded by the loader; retained as a local fail-closed boundary
             reasons.add("queue_candidate_evidence_missing")
             continue
+        if catalog.errors:
+            reasons.add("nomination_history_unreadable", detail=catalog.errors[0][1])
+            continue
+        origin = (candidate.symbol, evidence.candidate_id, evidence.scan_run_id,
+                  bundle.scenario_id, bundle.scenario_revision, evidence.bar_revision)
+        if origin in terminal_origins:
+            reasons.add("nomination_row_is_terminal", detail=candidate.symbol)
+            continue
         try:
             analysis = analysis_store.load(bundle.market, candidate.symbol)
-        except (OSError, TypeError, ValueError) as exc:
+        except (OSError, TypeError, ValueError, AnalysisLakeUnavailable) as exc:
             reasons.add_exception("company_analysis_unreadable", exc)
             continue
         consistency, bar_match = _analysis_consistency(
@@ -538,6 +677,7 @@ def prepare_shadow_evaluations(
             try:
                 submitted, retryable = _submit_analysis_job(
                     state_dir, bundle=bundle, reasons=reasons,
+                    current=analysis, analysis_store=analysis_store, load_bar_set=load_bar_set,
                 )
                 analysis_submitted += int(submitted)
                 retryable_candidates += int(retryable)
@@ -548,12 +688,8 @@ def prepare_shadow_evaluations(
                 retryable_candidates += 1
             continue
         assert analysis is not None
-        request_id = _stable_id("auto-evaluate", {
-            "candidate_id": evidence.candidate_id,
-            "analysis_revision": analysis.revision,
-            "bar_revision": evidence.bar_revision,
-            "scenario_id": bundle.scenario_id,
-        })
+        identity = _evaluation_identity(bundle, analysis)
+        request_id = _stable_id("auto-evaluate", identity)
         existing_job = evaluation_job_store.load(request_id)
         try:
             if existing_job is None:
@@ -640,15 +776,6 @@ def prepare_shadow_evaluations(
                 detail=f"{candidate.symbol}: {bundle.scenario_id}",
             )
             continue
-        invalidated += _invalidate_previous_nominations(
-            state_dir,
-            symbol=candidate.symbol,
-            scenario_id=bundle.scenario_id,
-            candidate_id=evidence.candidate_id,
-            analysis_revision=analysis.revision,
-            live_scenario_ids=live_scenario_ids,
-            at=completed_at,
-        )
         candidate_payload = candidate.to_dict()
         candidate_payload.update({
             "candidate_id": evidence.candidate_id,
@@ -665,17 +792,20 @@ def prepare_shadow_evaluations(
             candidate_bar_revision=evidence.bar_revision,
             load_bar_set=load_bar_set,
         )
-        nomination_id = _stable_id("auto-evaluation", {
-            "candidate_id": evidence.candidate_id,
-            "analysis_revision": analysis.revision,
-            "scenario_id": bundle.scenario_id,
-        })
+        nomination_id = _stable_id("auto-evaluation", identity)
         existing = nomination_store.load(nomination_id)
         if existing is not None:
             if (
                 existing.candidate_id != evidence.candidate_id
+                or existing.scan_run_id != evidence.scan_run_id
+                or existing.symbol != candidate.symbol
+                or existing.analysis_id != analysis.analysis_id
                 or existing.analysis_revision != analysis.revision
+                or existing.evidence_set_id != analysis.evidence.evidence_set_id
+                or existing.bar_revision != evidence.bar_revision
                 or existing.scenario_id != bundle.scenario_id
+                or existing.scenario_revision != bundle.scenario_revision
+                or existing.match_set_id != job.match_set.match_set_id
             ):
                 raise ValueError("deterministic nomination id collision")
             if existing.state in _TERMINAL_EVALUATION_STATES:
@@ -688,23 +818,31 @@ def prepare_shadow_evaluations(
                 )
                 continue
             nominations_reused += 1
-            continue
-        try:
-            nominate_candidate(
-                state_dir,
-                candidate=candidate_payload,
-                analysis=analysis_document,
-                scenario_id=bundle.scenario_id,
-                expected_analysis_revision=analysis.revision,
-                actor=SHADOW_PREMARKET_ACTOR,
-                now=completed,
-                request_id=nomination_id,
-                initial_state=bundle.evaluation_state,
-            )
-        except (OSError, TypeError, ValueError) as exc:
-            reasons.add_exception("nomination_failed", exc)
-            continue
-        nominations_created += 1
+        else:
+            try:
+                nominate_candidate(
+                    state_dir,
+                    candidate=candidate_payload,
+                    analysis=analysis_document,
+                    scenario_id=bundle.scenario_id,
+                    expected_analysis_revision=analysis.revision,
+                    actor=SHADOW_PREMARKET_ACTOR,
+                    now=completed,
+                    request_id=nomination_id,
+                    initial_state=bundle.evaluation_state,
+                )
+            except (OSError, TypeError, ValueError) as exc:
+                reasons.add_exception("nomination_failed", exc)
+                continue
+            nominations_created += 1
+        # Persist the replacement first. A failed create must leave the old pinned judgment
+        # intact; if retirement is interrupted, two active rows fail the approval join closed.
+        invalidated += _invalidate_previous_nominations(
+            state_dir, symbol=candidate.symbol, scenario_id=bundle.scenario_id,
+            candidate_id=evidence.candidate_id, analysis_id=analysis.analysis_id,
+            analysis_revision=analysis.revision, evidence_set_id=analysis.evidence.evidence_set_id,
+            nomination_id=nomination_id, live_scenario_ids=live_scenario_ids, at=completed_at,
+        )
 
     return PreparationReport(
         queue_records_read=records_read,

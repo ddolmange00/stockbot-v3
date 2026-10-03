@@ -55,6 +55,7 @@ import httpx
 
 from ..acc_inputs import document, feed, file_name, missing, present, unsupported
 from ..fsio import atomic_write_json, read_json
+from ..normalize.sessions import exchange_sessions
 from ..providers.base import ProviderError
 from ..providers.kis import FORBIDDEN_QUOTE_VARS, KisQuoteClient, QuoteCredentials
 from ..providers.kr.dart_buyback import buyback_records
@@ -87,7 +88,6 @@ from .ingest_ownership import complete_through
 
 JOB = "ingest_acc_inputs"
 _TZ = {"KR": ZoneInfo("Asia/Seoul"), "US": ZoneInfo("America/New_York")}
-_CALENDAR = {"KR": "XKRX", "US": "XNYS"}
 #: ③ 60일 창 + 자사주 취득 기간 3개월.
 WINDOW_DAYS = 100
 #: ② 6개월 창 + 여유.
@@ -100,16 +100,6 @@ _KIS_NAMES = ("KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_ENV", "KIS
 
 #: (시장, 첫 날, 끝 날) → [(거래일, 마감 UTC ns)] 오름차순.
 Sessions = Callable[[str, date, date], list[tuple[date, int]]]
-
-
-def exchange_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
-    import exchange_calendars as xc
-
-    calendar = xc.get_calendar(_CALENDAR[market])
-    return [
-        (session.date(), int(calendar.session_close(session).value))
-        for session in calendar.sessions_in_range(start.isoformat(), end.isoformat())
-    ]
 
 
 def latest_session(market: str, now_ns: int, sessions: Sessions) -> tuple[date, int]:

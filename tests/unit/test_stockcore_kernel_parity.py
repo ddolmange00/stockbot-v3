@@ -597,6 +597,46 @@ def test_nearest_swing_levels_and_depths_parity() -> None:
 US_CALENDAR = {"market": "US", "revision": "nyse-rule-7.2"}
 
 
+def dated_hours_fixture() -> dict:
+    """Explicit fixture phase policy; only the regular Jan 2 bounds are exchange facts."""
+    return {"pre_open": 480, "open_auction": 590, "regular_open": 600,
+            "close_auction": 920, "after_hours": 940, "closed": 1200, "session_complete": 930}
+
+
+def test_dated_calendar_binding_preserves_actual_open_and_rejects_ignored_overrides() -> None:
+    hours = dated_hours_fixture()
+    calendar = {"market": "KR", "revision": "fixture", "open_days": ["2026-01-02"],
+                "range": ["2026-01-01", "2026-01-03"], "session_hours": {"2026-01-02": hours}}
+    assert stockcore.calendar_session_hours(calendar, "2026-01-02") == hours
+    with pytest.raises(ValueError):
+        stockcore.calendar_session_hours({**US_CALENDAR, "session_hours": {"2026-01-02": hours}}, "2026-01-02")
+    with pytest.raises(ValueError):
+        stockcore.calendar_session_hours({**calendar, "session_hours": {"2026-01-03": hours}}, "2026-01-02")
+
+
+@pytest.mark.parametrize("field,value", [("regular_open", True), ("closed", 1440),
+                                            ("close_auction", 590), ("unknown", 1)])
+def test_dated_calendar_binding_refuses_malformed_phase_fields(field: str, value: int) -> None:
+    hours = {**dated_hours_fixture(), field: value}
+    with pytest.raises((ValueError, TypeError, OverflowError)):
+        stockcore.calendar_session_hours({"market": "KR", "revision": "fixture",
+            "open_days": ["2026-01-02"], "range": ["2026-01-02", "2026-01-02"],
+            "session_hours": {"2026-01-02": hours}}, "2026-01-02")
+
+
+def test_resample_binding_accepts_the_dated_anchor_and_excludes_standard_open() -> None:
+    def stamp(h: int, m: int) -> int:
+        return int(datetime(2026, 1, 2, h, m, tzinfo=KST).timestamp()) * 10**9
+    rows = [{"ts_ns": stamp(h, m), "open": 100, "high": 100, "low": 100,
+             "close": 100, "volume": v} for h, m, v in [(9, 59, 999), (10, 0, 10), (10, 15, 20)]]
+    result = stockcore.resample(rows, 0, "M1", "M15", "REGULAR_ONLY", "KR", True, False,
+        10 * NS_PER_HOUR, 9 * NS_PER_HOUR, "LEFT", "START", 0, session_hours=dated_hours_fixture())
+    assert result["excluded_by_policy"] == 1
+    assert len(result["bars"]) == 1
+    assert result["bars"][0]["ts_ns"] == stamp(10, 0)
+    assert result["bars"][0]["volume"] == 10
+
+
 def test_us_holiday_tables_hand_fixture() -> None:
     """손계산 경계 2026: 1/1 목(관측), Good Friday = Easter(4/5) - 2 = 4/3, 추수감사절 = 11월 4째 목 = 11/26."""
     holidays = stockcore.us_market_holidays(2026)

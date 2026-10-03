@@ -69,7 +69,19 @@ class ChartSeriesStore:
     def lake_dir(self) -> Path:
         return self._lake
 
-    def save(self, series: ChartSeries) -> str:
+    def archive_many(self, series: tuple[ChartSeries, ...]) -> None:
+        """Archive historical derivation inputs without touching any display/latest pointer."""
+        if not series:
+            return
+        if any(not isinstance(item, ChartSeries) for item in series):
+            raise TypeError("archived sets must be ChartSeries")
+        report = analysis_lake.store_chart_sets(
+            self._lake, [json_document_text(item.to_dict()) for item in series], writer=WRITER
+        )
+        if report["refused"]:
+            raise ChartSeriesContractError(f"chart lake refused the set: {report['refused'][0][1]}")
+
+    def save(self, series: ChartSeries, *, input_series: tuple[ChartSeries, ...] = ()) -> str:
         """Store the immutable revision, then move the latest pointer — unless downgrade.
 
         latest 교체 가드(``_LATEST_DOWNGRADE_RATIO``): 새 시리즈 봉 수가 기존 latest 의
@@ -78,9 +90,12 @@ class ChartSeriesStore:
         """
         if not isinstance(series, ChartSeries):
             raise TypeError("series must be ChartSeries")
+        if any(not isinstance(item, ChartSeries) or (item.market, item.symbol, item.interval)
+               != (series.market, series.symbol, series.interval) for item in input_series):
+            raise ChartSeriesContractError("archived inputs must belong to the same chart slot")
         # Revision first: a latest pointer must never name content that was not durably archived.
         report = analysis_lake.store_chart_sets(
-            self._lake, [json_document_text(series.to_dict())], writer=WRITER
+            self._lake, [json_document_text(item.to_dict()) for item in (*input_series, series)], writer=WRITER
         )
         if report["refused"]:
             raise ChartSeriesContractError(f"chart lake refused the set: {report['refused'][0][1]}")

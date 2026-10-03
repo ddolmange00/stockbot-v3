@@ -33,6 +33,7 @@ except ImportError as exc:  # pragma: no cover - 미설치는 통과가 아니�
 from stockbot_io.derive import kr_highs_lows as hl
 from stockbot_io.jobs import ingest_market_context as job
 from stockbot_io.normalize.bars import bar_coverage_of, coverage_marker, session_open_ns
+from stockbot_io.normalize.sessions import is_trading_session
 from stockbot_io.providers.kr.krx_market_context import BoardQuote
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -68,7 +69,7 @@ def ns(moment: datetime) -> int:
 def weekdays(start: date, end: date) -> list[date]:
     out, day = [], start
     while day <= end:
-        if day.weekday() < 5:
+        if is_trading_session("KR", day.isoformat()):
             out.append(day)
         day += timedelta(days=1)
     return out
@@ -80,9 +81,9 @@ def kr_close(day: date) -> int:
 
 # ── 이력 채움 ──────────────────────────────────────────────────────────────────
 
-BF_DAYS = [date(2026, 9, 22), date(2026, 9, 23), date(2026, 9, 24)]
-#: 2026-09-24 19:00 KST.
-BF_NOW = ns(datetime(2026, 9, 24, 19, 0, tzinfo=KST))
+BF_DAYS = [date(2026, 9, 22), date(2026, 9, 23), date(2026, 9, 28)]
+#: 2026-09-28 19:00 KST.
+BF_NOW = ns(datetime(2026, 9, 28, 19, 0, tzinfo=KST))
 
 
 def bf_calendar(market: str, start: date, end: date) -> list[tuple[date, int]]:
@@ -189,7 +190,7 @@ def test_backfill_adds_the_board_around_held_rows_and_resumes(tmp_path: Path) ->
     assert by_key[("035720", d22)]["close"] == 40_000  # KOSDAQ 보드도
     coverage = bar_coverage_of(outcome["source_revisions"])
     assert coverage.coverage[("D1", "2026-09-22")] == [("krx_openapi", "ALL")]
-    assert ("D1", "2026-09-24") not in coverage.coverage
+    assert ("D1", "2026-09-28") not in coverage.coverage
     assert ("D1", "2026-09-22", "000660") not in coverage.statuses
     assert coverage.statuses[("D1", "2026-09-23", "005930")] == "NO_TRADE"
     assert ("005930", d23) not in by_key
@@ -210,7 +211,7 @@ def test_backfill_adds_the_board_around_held_rows_and_resumes(tmp_path: Path) ->
     # 다시 돌리면 남은 날(09-24)만 부른다.
     seen.clear()
     assert bf_run(tmp_path, seen, sleeps) == backfill.EXIT_OK
-    assert seen == ["20260924", "20260924"]
+    assert seen == ["20260928", "20260928"]
     # 또 돌리면 호출 0 · 세대 그대로가 아니라 한 번 늘었다(09-24 커밋) — 그 뒤로는 그대로.
     moved = stockcore.lake_current_generation(
         str(lake_root), "bars", "market=KR/tf=D1/period=2026-09"
@@ -223,7 +224,7 @@ def test_backfill_adds_the_board_around_held_rows_and_resumes(tmp_path: Path) ->
         stockcore.lake_current_generation(str(lake_root), "bars", "market=KR/tf=D1/period=2026-09")
         == moved
     )
-    log = (tmp_path / "state" / "logs" / "krx_board_backfill" / "KR-2026-09-24.log").read_text(
+    log = (tmp_path / "state" / "logs" / "krx_board_backfill" / "KR-2026-09-28.log").read_text(
         encoding="utf-8"
     )
     assert "fictional-krx-key" not in log and "보드 표지 있음" in log
@@ -235,7 +236,7 @@ def test_backfill_stops_on_a_failed_day_and_keeps_what_it_took(tmp_path: Path) -
     code = bf_run(tmp_path, seen, sleeps, fail={"20260923"})
     assert code == backfill.EXIT_PROVIDER
     # 실패한 날은 재시도(2번 더, 쉼을 늘리며) 뒤 멈추고, 그 뒤 날은 부르지 않는다. 앞선 날은 커밋됐다.
-    assert "20260924" not in seen
+    assert "20260928" not in seen
     assert [s for s in sleeps if s != 1.0] == [backfill.RETRY_S, backfill.RETRY_S * 2]
     lake_root = tmp_path / "lake" / "canonical"
     coverage = bar_coverage_of(
@@ -245,7 +246,7 @@ def test_backfill_stops_on_a_failed_day_and_keeps_what_it_took(tmp_path: Path) -
     # 다음 실행이 이어서 채운다.
     seen.clear()
     assert bf_run(tmp_path, seen, sleeps) == backfill.EXIT_OK
-    assert sorted(set(seen)) == ["20260923", "20260924"]
+    assert sorted(set(seen)) == ["20260923", "20260928"]
 
 
 def test_backfill_refuses_a_non_krx_key_name_and_an_empty_key(tmp_path: Path) -> None:

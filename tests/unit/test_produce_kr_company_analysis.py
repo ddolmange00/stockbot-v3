@@ -32,7 +32,11 @@ from stockbot.markets.kr.sources.kis_sector_master import (
     KisValueSnapshot,
     ValueMetrics,
 )
-from stockbot.shared.contracts.company_analysis import MarketSnapshot, SupplySnapshot
+from stockbot.shared.contracts.company_analysis import (
+    CompanyAnalysisContractError,
+    MarketSnapshot,
+    SupplySnapshot,
+)
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, SourceEvidence
 from stockbot.shared.paths import display_extended_chart_path
 from stockbot.shared.utils.atomic_json import read_json_or_none
@@ -779,10 +783,12 @@ def test_kr_producer_persists_multi_year_daily_history_by_paging(tmp_path) -> No
 
     series = ChartSeriesStore(tmp_path).load_by_id(analysis.market_snapshot.bar_revision)
     assert series is not None
-    assert len(series.bars) == 750  # 구 동작 = 100봉 단일 콜
+    raw = ChartSeriesStore(tmp_path).load_by_id(analysis.market_snapshot.daily_basis.source_bar_revision)
+    assert len(raw.bars) == 750  # 원본 목표 깊이는 유지하고 장중 진행봉만 분석에서 분리
+    assert len(series.bars) == 749
     dates = [bar.date for bar in series.bars]
     assert dates == sorted(dates) and len(set(dates)) == len(dates)
-    assert dates[-1] == "2026-07-30"
+    assert dates[-1] == "2026-07-29"
     span_days = (
         datetime.strptime(dates[-1], "%Y-%m-%d") - datetime.strptime(dates[0], "%Y-%m-%d")
     ).days
@@ -825,8 +831,10 @@ def test_kr_producer_keeps_recent_bars_when_an_older_page_fails(tmp_path) -> Non
     assert analysis.evidence.section("price_bars").health.value == "LIVE"
     series = ChartSeriesStore(tmp_path).load_by_id(analysis.market_snapshot.bar_revision)
     assert series is not None
-    assert len(series.bars) == 200
-    assert series.bars[-1].date == "2026-07-30"
+    raw = ChartSeriesStore(tmp_path).load_by_id(analysis.market_snapshot.daily_basis.source_bar_revision)
+    assert len(raw.bars) == 200 and raw.bars[-1].date == "2026-07-30"
+    assert len(series.bars) == 199
+    assert series.bars[-1].date == "2026-07-29"
 
 
 def test_kr_producer_fails_price_bars_when_first_daily_page_fails(tmp_path) -> None:
@@ -1172,6 +1180,55 @@ def _produce(tmp_path, quote, **kwargs):
     )
 
 
+def test_kr_forming_daily_observation_cannot_change_completed_indicators_or_drawdown(tmp_path):
+    baseline = _produce(tmp_path / "before", _FakeQuoteClient())
+    quote = _FakeQuoteClient()
+    original_query = quote.query
+    def query(*, tr_id, path, params):
+        payload = original_query(tr_id=tr_id, path=path, params=params)
+        if path.endswith("inquire-daily-itemchartprice"):
+            for row in payload.get("output2", []):
+                if row.get("stck_bsop_date") == "20260730":
+                    row["stck_clpr"] = "100000"
+                    row["stck_hgpr"] = "100100"
+        return payload
+    quote.query = query
+    changed = _produce(tmp_path / "after", quote)
+    assert changed.technicals.bar_revision == baseline.technicals.bar_revision
+    assert changed.technicals.atr14 == baseline.technicals.atr14
+    assert changed.technicals.sma20 == baseline.technicals.sma20
+    assert changed.technicals.vp_poc == baseline.technicals.vp_poc
+    assert changed.technicals.swing_support == baseline.technicals.swing_support
+    assert changed.derived_metrics.drawdown == baseline.derived_metrics.drawdown
+    assert changed.market_snapshot.daily_basis.source_bar_revision != baseline.market_snapshot.daily_basis.source_bar_revision
+    assert changed.market_snapshot.daily_basis.completed_through == "2026-07-29"
+    assert CompanyAnalysisStore(tmp_path / "after").load("KR", "005930") == changed
+
+
+def test_unknown_completion_calendar_preserves_quote_but_never_manufactures_indicators_or_settled_date(tmp_path, monkeypatch):
+    import stockbot.analysis.daily_analysis_basis as daily
+    def unknown(*args):
+        raise ValueError("calendar coverage unavailable")
+    monkeypatch.setattr(daily, "_session", unknown)
+    analysis = _produce(tmp_path, _FakeQuoteClient())
+    assert analysis.market_snapshot.price == 70100
+    assert analysis.market_snapshot.daily_basis.status == "NOT_READY"
+    assert analysis.technicals is None and analysis.investor_flow is None
+    assert analysis.derived_metrics.drawdown is None
+    assert "미확인" in dict(analysis.derived_metrics.blank_reasons)["drawdown"]
+    assert "미확인" in analysis.market_snapshot.daily_basis.blank_reason
+
+
+def test_completed_daily_basis_cannot_lose_source_calendar_or_receipt_pins(tmp_path):
+    analysis = _produce(tmp_path, _FakeQuoteClient())
+    basis = analysis.market_snapshot.daily_basis
+    for required in (basis.source_bar_revision, basis.calendar_revision, basis.revision):
+        sections = tuple(replace(row, member_revisions=tuple(pin for pin in row.member_revisions if pin != required))
+                         for row in analysis.evidence.sections)
+        with pytest.raises(CompanyAnalysisContractError, match="daily analysis basis"):
+            replace(analysis, evidence=replace(analysis.evidence, sections=sections))
+
+
 def test_kr_producer_persists_consensus_investor_flow_and_short_flow(tmp_path) -> None:
     quote = _FakeQuoteClient()
 
@@ -1216,7 +1273,7 @@ def test_kr_producer_asks_the_decomposed_tr_for_the_last_completed_trading_day(t
     quote.query = query
     analysis = _produce(tmp_path, quote)
 
-    assert seen == ["20260730"]  # 달력 오늘이 아니라 마지막 완료 거래일
+    assert seen == ["20260729"]  # 7/30 10시 KST의 당일 진행봉을 정산 완료일로 쓰지 않음
     assert analysis.investor_flow.decomposed is True
 
 
@@ -1800,7 +1857,9 @@ def test_second_analysis_pages_only_the_newest_daily_page_when_history_agrees(tm
     assert len(second.daily_ranges) == 1         # 최신 1페이지 + 저장본의 더 오래된 봉
     again = ChartSeriesStore(tmp_path).load("KR", "005930", "1d")
     assert again.bars == stored.bars and len(again.bars) == 750
-    assert analysis.market_snapshot.bar_revision == again.bar_set_id
+    assert analysis.market_snapshot.daily_basis.source_bar_revision == again.bar_set_id
+    completed = ChartSeriesStore(tmp_path).load_by_id(analysis.market_snapshot.bar_revision)
+    assert completed.bars == again.bars[:-1] and completed.bars[-1].date == "2026-07-29"
 
 
 def test_re_based_daily_history_is_paged_in_full_again(tmp_path) -> None:
@@ -1970,17 +2029,17 @@ def test_derived_metrics_report_drawdown_against_the_stated_lookback_window(tmp_
     derived = analysis.derived_metrics
     assert derived is not None
     drawdown = derived.drawdown
-    assert drawdown.lookback_bars == 750
+    assert drawdown.lookback_bars == 749
     assert drawdown.peak_scope == "LOOKBACK_WINDOW"   # '사상 최고' 아님을 값으로 명시
-    assert drawdown.window_end_date == "2026-07-30"
+    assert drawdown.window_end_date == "2026-07-29"
     assert drawdown.price == 70_100.0
-    # fake 는 최근일이 최고가다(close=70100-offset) → 종가 고점 = 현재가, 낙폭 0.
-    assert drawdown.peak_close == 70_100.0
-    assert drawdown.peak_close_date == "2026-07-30"
-    assert drawdown.drawdown_from_close_pct == pytest.approx(0.0)
+    # 현재가는 7/30 관측, 고점은 7/29 완료봉이다. 새 고점이면 음수도 그대로 보존한다.
+    assert drawdown.peak_close == 70_099.0
+    assert drawdown.peak_close_date == "2026-07-29"
+    assert drawdown.drawdown_from_close_pct == pytest.approx(-1 / 70_099 * 100)
     # 장중 고가 기준 고점은 +400 이므로 낙폭이 양수로 남는다(기준별로 다른 값을 둘 다 보관).
-    assert drawdown.peak_high == 70_500.0
-    assert drawdown.drawdown_from_high_pct == pytest.approx(400 / 70_500 * 100)
+    assert drawdown.peak_high == 70_499.0
+    assert drawdown.drawdown_from_high_pct == pytest.approx(399 / 70_499 * 100)
     assert derived.bar_revision == analysis.market_snapshot.bar_revision
     assert analysis.evidence.section("derived_metrics").health.value == "LIVE"
     assert CompanyAnalysisStore(tmp_path).load("KR", "005930") == analysis
@@ -2196,7 +2255,8 @@ def test_piotroski_is_projected_from_the_same_scanner_gate(tmp_path) -> None:
 
     piotroski = analysis.piotroski
     assert piotroski is not None
-    assert piotroski.source == "dart_annual_pair"
+    # 시장 중립 이름 — 같은 게이트·계산이 SEC 연간 쌍에도 쓰인다(test_piotroski_account_periods).
+    assert piotroski.source == "financial_annual_pair"
     assert piotroski.current_period == "2025FY" and piotroski.prior_period == "2024FY"
     assert piotroski.coverage == 9                    # 9항목 전부 평가 가능한 fixture
     assert 0 <= piotroski.f_score <= 9

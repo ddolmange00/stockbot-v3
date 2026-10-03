@@ -471,6 +471,8 @@ def build_analysis_evaluation_document(
         "revision": analysis.revision,
         "evidence_set_id": analysis.evidence.evidence_set_id,
         "quick": {
+            "pit_cutoff": analysis.pit_cutoff,
+            **({"reprocessing": analysis.reprocessing.to_dict()} if analysis.reprocessing is not None else {}),
             "market_snapshot": market,
             "section_health": [
                 [item.section or item.source, item.health.value]

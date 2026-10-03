@@ -62,6 +62,8 @@ def test_stored_scores_equal_the_legacy_on_request_projection(tmp_path: Path) ->
     legacy = build_full_analysis_view(parse_company_analysis(fixture)).to_dict()
     assert json.loads(json.dumps(legacy["horizon_decision_scores"])) == stored["horizon_decision_scores"]
     assert json.loads(json.dumps(legacy["investment_sleeves"])) == stored["investment_sleeves"]
+    assert legacy["financial_comparison"] == stored["financial_comparison"]
+    assert stored["financial_comparison_revision"] == analysis_scores.financial_comparison_revision()
     assert stored["analysis"]["analysis_id"] == legacy["analysis_id"]
     # 같은 정본·같은 공식 판본이면 다시 쓰지 않는다(멱등 — lake 세대가 늘지 않는다).
     partitions = lake / "analysis_scores" / "market=KR"
@@ -73,6 +75,50 @@ def test_stored_scores_equal_the_legacy_on_request_projection(tmp_path: Path) ->
 
 
 # ── 투자자 수급 ─────────────────────────────────────────────────────────────
+
+def test_score_regeneration_preserves_both_receipts_and_the_original_analysis(tmp_path: Path) -> None:
+    from stockbot.shared.analysis_lake import score_documents, score_history, store_score_documents
+    from stockbot.shared.paths import analysis_lake_dir
+    raw = (_FIXTURE_ANALYSES / "KR_005930.json").read_bytes()
+    before = bytes(raw)
+    old = analysis_scores.score_document(raw, datetime(2026, 9, 30, tzinfo=UTC), "old-formula")
+    new = analysis_scores.score_document(raw, datetime(2026, 10, 1, tzinfo=UTC), "new-formula")
+    lake = analysis_lake_dir(tmp_path / "observe")
+    old_text, new_text = json.dumps(old, ensure_ascii=False), json.dumps(new, ensure_ascii=False)
+    store_score_documents(lake, "KR", [old_text], writer="test-score-history")
+    store_score_documents(lake, "KR", [new_text], writer="test-score-history")
+    assert score_documents(lake, "KR")["005930"] == new_text
+    assert score_history(lake, "KR", "005930") == [old_text, new_text]
+    assert old["analysis"]["file_sha256"] == new["analysis"]["file_sha256"]
+    assert raw == before
+    assert not (tmp_path / "observe" / "company_analysis_scores").exists()
+
+
+def test_financial_policy_refresh_keeps_score_formula_and_old_receipt(tmp_path, monkeypatch):
+    from stockbot.shared.analysis_lake import score_documents, score_history, store_score_documents
+    from stockbot.shared.paths import analysis_lake_dir
+    from tests.unit._analysis_lake import store_raw_analysis
+
+    raw = (_FIXTURE_ANALYSES / "KR_005930.json").read_bytes()
+    store_raw_analysis(tmp_path / "observe", "KR", "005930", json.loads(raw))
+    original = analysis_scores.stored_analyses(tmp_path, "KR")[0][1]
+    moment = datetime(2026, 10, 1, tzinfo=UTC)
+    old = analysis_scores.score_document(original, moment, analysis_scores.formula_revision())
+    old.pop("financial_comparison")
+    old.pop("financial_comparison_revision")
+    lake = analysis_lake_dir(tmp_path / "observe")
+    old_text = json.dumps(old, ensure_ascii=False)
+    old_wire = json.loads(old_text)
+    store_score_documents(lake, "KR", [old_text], writer="fixture-old-financial-policy")
+    assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lambda _: None) == {"005930": "written"}
+    new = json.loads(score_documents(lake, "KR")["005930"])
+    assert new["formula_revision"] == old["formula_revision"]
+    assert new["horizon_decision_scores"] == old["horizon_decision_scores"]
+    assert new["investment_sleeves"] == old_wire["investment_sleeves"]
+    assert old_text in score_history(lake, "KR", "005930")
+    assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lambda _: None) == {"005930": "skipped"}
+    monkeypatch.setattr(analysis_scores, "financial_comparison_revision", lambda: "b" * 64)
+    assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lambda _: None) == {"005930": "written"}
 
 
 def _day(date: str, foreign: int, inst: int) -> dict:

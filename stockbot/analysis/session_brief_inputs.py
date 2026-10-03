@@ -36,7 +36,9 @@ MINUTE_NS = 60 * NS
 #: collects the last print a few minutes around it).
 CLOSE_TOLERANCE_NS = 10 * MINUTE_NS
 #: The Rust runtime generation this reader understands (``stock_domain::sqlite::RUNTIME_SCHEMA_VERSION``).
-RUNTIME_SCHEMA_VERSION = 10
+RUNTIME_SCHEMA_VERSION = 11
+# Generation 11 adds only the IPC retention index; the candidate/position read contract is unchanged.
+SUPPORTED_RUNTIME_SCHEMA_VERSIONS = (10, RUNTIME_SCHEMA_VERSION)
 
 
 @dataclass(frozen=True)
@@ -877,9 +879,10 @@ def _runner_rows(db: Path) -> dict[str, list[dict[str, Any]]]:
     try:
         conn.execute("PRAGMA query_only = 1")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version != RUNTIME_SCHEMA_VERSION:
+        if version not in SUPPORTED_RUNTIME_SCHEMA_VERSIONS:
             raise RuntimeError(
-                f"러너 기록 판본 {version}(이 브리핑 작업은 판본 {RUNTIME_SCHEMA_VERSION}만 읽음 — 작업 갱신 필요)"
+                f"러너 기록 판본 {version}(이 브리핑 작업의 지원 판본 "
+                f"{SUPPORTED_RUNTIME_SCHEMA_VERSIONS} — 작업 갱신 필요)"
             )
         conn.execute("BEGIN")
         candidates = [

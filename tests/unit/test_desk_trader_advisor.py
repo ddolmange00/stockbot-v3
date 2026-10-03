@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -245,6 +247,124 @@ def test_unreadable_durable_body_is_a_stated_reason_not_a_silent_gap(tmp_path):
     assert item["body_source"] == "SURFACE_SUMMARY_ROW"
     assert "producer_roots" in item["body_unavailable_reason"]
     assert projected["projection"]["symbols_without_durable_body"] == ["005930"]
+    assert item["filing_intelligence"]["status"] == "NOT_READY"
+    assert item["filing_intelligence"]["coverage"]["total_filings"] is None
+    assert item["filing_intelligence"]["deterministic_gate"]["hard_block"] is None
+
+
+def _pinned_body_snapshot(tmp_path):
+    from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
+    from stockbot.surface import surface_export
+    from tests.unit.test_company_analysis import _analysis
+
+    analysis = _analysis()
+    observe = tmp_path / "observe"
+    store = CompanyAnalysisStore(observe)
+    store.save(analysis)
+    snapshot = _snapshot(_scenario())
+    snapshot["company_analysis"] = surface_export.slim_company_analysis_section(
+        surface_export.build_company_analysis_section(observe))
+    snapshot["producer_roots"] = {"observe_dir_resolved": str(observe.resolve())}
+    return analysis, store, snapshot
+
+
+def test_body_hydration_keeps_snapshot_revision_after_new_analysis_is_published(tmp_path):
+    analysis, store, snapshot = _pinned_body_snapshot(tmp_path)
+    newer = replace(analysis, analysis_id="analysis-newer", revision="analysis.rev-newer",
+                    evidence=replace(analysis.evidence, evidence_set_id="evidence-newer"))
+    store.save(newer)
+    assert store.load("KR", "005930").analysis_id == newer.analysis_id
+    item = build_trader_fact_sheet(snapshot).facts["company_analysis"]["items"][0]
+    assert item["analysis_id"] == analysis.analysis_id
+    assert item["revision"] == analysis.revision
+    assert item["evidence_set_id"] == analysis.evidence.evidence_set_id
+    assert item["body_source"] == "COMPANY_ANALYSIS_STORE"
+    assert "body_unavailable_reason" not in item
+
+
+@pytest.mark.parametrize("pin", ["analysis_id", "revision", "evidence_set_id", "pit_cutoff", "market"])
+def test_body_pin_mismatch_never_fills_from_current_analysis(tmp_path, pin):
+    _analysis, _store, snapshot = _pinned_body_snapshot(tmp_path)
+    source = snapshot["company_analysis"]["items"][0]
+    if pin == "pit_cutoff":
+        source["quick"][pin] = "2026-08-09T00:00:00Z"
+    else:
+        source[pin] = "wrong-pin"
+    item = build_trader_fact_sheet(snapshot).facts["company_analysis"]["items"][0]
+    assert item["body_source"] == "SURFACE_SUMMARY_ROW"
+    assert item["body_unavailable_reason"]
+    assert item["filing_intelligence"]["status"] == "NOT_READY"
+    assert item["filing_intelligence"]["deterministic_gate"]["hard_block"] is None
+
+
+def test_body_cache_distinguishes_two_pinned_revisions_and_missing_pins(tmp_path):
+    from stockbot.analysis.analyze_symbol import build_quick_analysis_view
+
+    analysis, store, snapshot = _pinned_body_snapshot(tmp_path)
+    original = snapshot["company_analysis"]["items"][0]
+    newer = replace(analysis, analysis_id="analysis-newer", revision="analysis.rev-newer",
+                    evidence=replace(analysis.evidence, evidence_set_id="evidence-newer"))
+    store.save(newer)
+    next_row = {**original, "analysis_id": newer.analysis_id, "revision": newer.revision,
+                "evidence_set_id": newer.evidence.evidence_set_id,
+                "quick": build_quick_analysis_view(newer).to_dict()}
+    bodies = desk_trader_advisor._AnalysisBodyIndex(snapshot)
+    assert bodies.hydrate(original)["analysis_id"] == analysis.analysis_id
+    assert bodies.hydrate(next_row)["analysis_id"] == newer.analysis_id
+    assert bodies.hydrate(next_row)["body_source"] == "COMPANY_ANALYSIS_STORE"
+    missing = dict(original)
+    del missing["analysis_id"]
+    assert bodies.hydrate(missing)["body_source"] == "SURFACE_SUMMARY_ROW"
+    assert "핀 미제공" in bodies.hydrate(missing)["body_unavailable_reason"]
+
+
+@pytest.mark.parametrize("key", ["analysis_id", "revision", "evidence_set_id"])
+def test_quick_lineage_conflict_is_reported_instead_of_silently_replaced(tmp_path, key):
+    _analysis, _store, snapshot = _pinned_body_snapshot(tmp_path)
+    snapshot["company_analysis"]["items"][0]["quick"][key] = "contradictory-pin"
+    projected = build_trader_fact_sheet(snapshot).facts["company_analysis"]["items"][0]
+    assert projected["body_source"] == "SURFACE_SUMMARY_ROW"
+    assert "quick" in projected["body_unavailable_reason"]
+    assert projected["filing_intelligence"]["deterministic_gate"]["hard_block"] is None
+
+
+def test_filing_projection_preserves_gate_coverage_and_source_locators_at_all_rungs():
+    from stockbot.analysis.filing_intelligence import (
+        FILING_CAPSULE_CITATION_RULE,
+        FILING_CAPSULE_SELECTION_RULE,
+        build_filing_capsule,
+    )
+
+    locator = "section:Liquidity/block:7/" + "original-source-address/" * 16
+    disclosures = [{
+        "receipt_no": f"r-{index}", "filed_at": "2026-08-08T00:00:00Z",
+        "document_status": "PARSED", "risk_level": "CRITICAL",
+        "deterministic_block_reasons": [f"registry-risk-{index}"],
+        "findings": [{"finding_id": f"F-source-{index}", "category": "going_concern",
+                      "importance": "HIGH", "text": "Substantial doubt about ability to continue as a going concern.",
+                      "evidence_basis": "BODY", "source_locator": locator,
+                      "source_fingerprint": "f" * 64}],
+    } for index in range(6)]
+    disclosures.append({"receipt_no": "stale", "filed_at": "2025-01-01T00:00:00Z",
+                        "deterministic_block_reasons": ["expired-registry-risk"]})
+    item = {"symbol": "005930", "market": "KR", "analysis_id": "pinned",
+            "quick": {"pit_cutoff": "2026-08-09T00:00:00Z"}, "full": {"disclosures": disclosures}}
+    before = deepcopy(item)
+    for rung in desk_trader_advisor._ANALYSIS_RUNGS:
+        source = build_filing_capsule(disclosures, max_filings=rung.max_filings,
+            max_findings_per_filing=rung.max_findings, as_of=item["quick"]["pit_cutoff"])
+        projected = desk_trader_advisor._project_one_analysis(item, rung)["filing_intelligence"]
+        assert source.pop("citation_rule") == FILING_CAPSULE_CITATION_RULE
+        assert source["coverage"].pop("selection") == FILING_CAPSULE_SELECTION_RULE
+        assert projected == source
+        assert projected["deterministic_gate"]["hard_block"] is True
+        assert len(projected["deterministic_gate"]["receipts"]) == 6
+        assert projected["deterministic_gate"]["stale_reasons"] == ["expired-registry-risk"]
+        assert projected["coverage"]["total_findings"] == 6
+        for filing in projected["filings"]:
+            assert filing["findings"][0]["source_locator"] == locator
+            assert filing["findings"][0]["source_fingerprint"] == "f" * 64
+    assert item == before
 
 
 def test_full_section_snapshots_are_projected_without_any_store_read(tmp_path):
@@ -904,11 +1024,12 @@ def test_budgeted_projection_keeps_fingerprint_and_citation_contracts(tmp_path) 
 
 
 def test_prompt_revision_declares_the_schema_bound_request_contract() -> None:
+    # v7 = 공시 인용 지시 중복을 줄이고 gate/coverage/출처와 중요도·위험 구분을 보존한다.
     # v6 = 사실 시트가 명시적으로 예산화된 투영이 됐다(S10-d: 고정부 사다리 · 심볼당 바이트 상한 ·
     # 바이트 기준 배치 · facts["projection"] 영수증). v5 는 DK-8 external_context 신설.
     # 승인 manifest 가 이 revision 을 동결하므로 입력이 바뀌면 계보가 움직여야 한다
     # (같은 해시 뒤에 숨지 않는다).
-    assert desk_trader_advisor.PROMPT_REVISION.startswith("desk_trader_advisor.v6.")
+    assert desk_trader_advisor.PROMPT_REVISION.startswith("desk_trader_advisor.v7.")
 
 
 # ── DK-5: 집중도·섹터 사실 공급(프롬프트 지시-입력 불일치 수리) ─────────────────────────

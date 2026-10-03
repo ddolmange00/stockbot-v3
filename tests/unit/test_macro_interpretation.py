@@ -1,26 +1,65 @@
 from __future__ import annotations
 
+import json
+from copy import deepcopy
+from datetime import datetime, timedelta
+from urllib.parse import unquote
+
+import pytest
+
 from stockbot.analysis.macro_interpretation import interpret_macro_release
+from stockbot.markets.us.sources.macro_reaction_collector import (
+    MacroReactionConfig,
+    collect_macro_reactions,
+)
+
+
+def _measured_release(event, *, closes=None):
+    """Real collector over retained fixture prices; no network or fabricated receipt fields."""
+    released = datetime.fromisoformat(event["released_at_utc"].replace("Z", "+00:00"))
+    epoch = int(released.timestamp())
+    closes = closes or {"ZT=F": (101., 101.), "DX-Y.NYB": (99., 99.),
+                       "NQ=F": (101., 101.), "BTCUSDT": (101., 101.)}
+
+    def fetch(url):
+        symbol = next(symbol for symbol in closes if symbol in unquote(url))
+        p5, p30 = closes[symbol]
+        timestamps, prices = [epoch - 300, epoch, epoch + 1500], [100., p5, p30]
+        if symbol == "BTCUSDT":
+            return [[ts * 1000, "0", "0", "0", str(price)] for ts, price in zip(timestamps, prices, strict=True)]
+        return {"chart": {"result": [{"timestamp": timestamps,
+            "indicators": {"quote": [{"close": prices}]}}]}}
+
+    collector_input = {key: event[key] for key in ("event_id", "released_at_utc", "actual")}
+    rows, _receipts = collect_macro_reactions([collector_input], released + timedelta(minutes=40),
+                                             MacroReactionConfig(fetch_json=fetch))
+    assert len(rows) == 1
+    return {**event, **rows[0]}
 
 
 def test_cpi_cooler_than_consensus_requires_cross_asset_confirmation() -> None:
-    out = interpret_macro_release(
-        {
+    event = _measured_release({
             "event_id": "US:BLS:CORE_CPI_MOM:2026-07",
             "kind": "CORE_CPI_MOM",
             "actual": 0.2,
             "survey_consensus": 0.3,
+            "released_at_utc": "2026-08-12T12:30:00Z",
+            "consensus_captured_at_utc": "2026-08-12T12:00:00Z",
             "previous_initial": 0.3,
             "previous_revised": 0.3,
             "unit": "% MoM",
-        },
-        {"US2Y": -7.0, "DXY": -0.35, "NQ": 0.8, "BTC": 1.1},
-    )
+        })
+    out = interpret_macro_release(event, event["reactions"])
 
     assert out["surprise"] == -0.1
     assert out["confirmation"] == "CONFIRMED_RISK_ON"
     assert "근원" in out["summary"]
-    assert out["policy_version"] == "macro-interpretation.v1"
+    assert out["policy_version"] == "macro-interpretation.v3.reaction_receipt"
+    assert out["reaction_validation"]["status"] == "VERIFIED_RECEIPT"
+    rate = next(axis for axis in out["reaction_validation"]["axes"] if axis["axis"] == "US2Y")
+    assert rate["measurement"]["unit"] == "PERCENT"
+    assert rate["measurement"]["measurement_kind"] == "SIGNED_PRICE_RETURN_PROXY"
+    assert rate["measurement"]["instrument"] == "ZT=F"
 
 
 def test_missing_consensus_yields_no_surprise_claim() -> None:
@@ -31,12 +70,162 @@ def test_missing_consensus_yields_no_surprise_claim() -> None:
     assert "예상" not in out["summary"]
 
 
+def test_unsupported_timeline_is_recorded_but_not_called_unobserved() -> None:
+    event = {"kind": "CPI", "actual": 2.7, "reaction_timeline": {"US10Y": {"30": -0.1}}}
+    out = interpret_macro_release(event, {})
+    assert out["confirmation"] == "REACTION_UNVERIFIED"
+    assert out["reaction_validation"]["unsupported_axes"] == ["US10Y"]
+    assert out["transmission"] == {}
+
+
+@pytest.mark.parametrize(("capture", "expected"), [
+    (None, None), ("2026-09-10T12:30:00Z", None), ("2026-09-10T12:35:00Z", None),
+    ("2026-09-10T12:29:59Z", .347),
+])
+def test_model_nowcast_has_its_own_pre_release_capture_and_never_supplies_survey_surprise(capture, expected):
+    event = {"kind": "CPI", "actual": .3, "released_at_utc": "2026-09-10T12:30:00Z",
+        "model_nowcast": .347, "model_nowcast_as_of": "2026-08-25 00:00",
+        "model_nowcast_captured_at_utc": capture, "first_captured_at_utc": "2026-08-01T00:00:00Z"}
+    out = interpret_macro_release(event, {})
+    assert out["model_nowcast"] == expected
+    assert out["model_nowcast_raw"] == .347
+    assert out["surprise"] is None
+    assert bool(out["model_nowcast_unavailable_reason"]) is (expected is None)
+
+
+def test_a_future_model_capture_is_not_an_upcoming_expectation_at_the_requested_cutoff():
+    event = {"kind": "CPI", "model_nowcast": .347, "scheduled_at_utc": "2026-09-10T12:30:00Z",
+        "model_nowcast_captured_at_utc": "2026-09-10T12:29:00Z"}
+    early = interpret_macro_release(event, {}, as_of="2026-09-10T12:28:00Z")
+    assert early["model_nowcast"] is None and early["model_nowcast_raw"] == .347
+    late = interpret_macro_release(event, {}, as_of="2026-09-10T12:29:00Z")
+    assert late["model_nowcast"] == .347
+
+
 def test_conflicting_reaction_is_not_called_confirmed() -> None:
-    out = interpret_macro_release(
-        {"event_id": "e1", "kind": "CORE_CPI_MOM", "actual": 0.2,
-         "survey_consensus": 0.3},
-        {"US2Y": 6.0, "DXY": -0.4, "NQ": 0.8},
-    )
+    event = _measured_release({"event_id": "e1", "kind": "CORE_CPI_MOM", "actual": 0.2,
+         "survey_consensus": 0.3, "released_at_utc": "2026-08-12T12:30:00Z",
+         "consensus_captured_at_utc": "2026-08-12T12:00:00Z"},
+         closes={"ZT=F": (99., 99.), "DX-Y.NYB": (99., 99.),
+                 "NQ=F": (101., 101.), "BTCUSDT": (101., 101.)})
+    out = interpret_macro_release(event, event["reactions"])
 
     assert out["confirmation"] == "MIXED_REACTION"
     assert out["counter_case"]
+
+
+@pytest.mark.parametrize("captured", [None, "invalid", "2026-08-12T12:00:00",
+                                     "2026-08-12T13:30:00+01:00", "2026-08-12T12:31:00Z"])
+def test_unproven_or_post_release_consensus_does_not_create_a_surprise(captured):
+    out = interpret_macro_release({"event_id": "cpi", "kind": "CPI", "actual": 2.7,
+        "survey_consensus": 2.8, "released_at_utc": "2026-08-12T12:30:00Z",
+        "consensus_captured_at_utc": captured}, {})
+    assert out["surprise"] is None and out["what_changed"] == "ACTUAL_WITHOUT_CONSENSUS"
+    assert out["consensus_unavailable_reason"]
+
+
+@pytest.mark.parametrize("case,reason", [
+    ("baseline", "BASELINE_OUTSIDE_PRE_RELEASE_WINDOW"),
+    ("window", "ENDPOINT_OUTSIDE_DECLARED_WINDOW"),
+    ("unit", "MEASUREMENT_UNIT_OR_SOURCE_MISMATCH"),
+    ("source", "SOURCE_RECEIPT_MISSING"),
+    ("price", "MEASUREMENT_ARITHMETIC_MISMATCH"),
+    ("headline", "HEADLINE_TIMELINE_MISMATCH"),
+    ("boolean", "WINDOW_VALUE_UNAVAILABLE"),
+    ("nan", "WINDOW_VALUE_UNAVAILABLE"),
+])
+def test_unverified_axis_is_excluded_with_its_original_value_and_reason(case, reason):
+    event = deepcopy(_measured_release({"event_id": "cpi", "kind": "CPI", "actual": .2,
+        "released_at_utc": "2026-08-12T12:30:00Z"}))
+    receipt = event["reaction_baselines"]["US2Y"]
+    if case == "baseline":
+        receipt["baseline_bar_end_epoch"] += 300
+    elif case == "window":
+        receipt["point_bar_end_epochs"]["30"] -= 1800
+    elif case == "unit":
+        receipt["measurement"]["unit"] = "BASIS_POINTS"
+    elif case == "source":
+        receipt.pop("raw_sha256")
+    elif case == "price":
+        receipt["point_closes"]["30"] = 102
+    elif case == "headline":
+        event["reactions"]["US2Y"] = -7
+    else:
+        event["reaction_timeline"]["US2Y"]["30"] = True if case == "boolean" else float("nan")
+    out = interpret_macro_release(event, event["reactions"])
+    assert "US2Y" not in out["transmission"]
+    assert out["raw_transmission"] == event["reactions"]
+    assert out["reaction_validation"]["status"] == "PARTIAL"
+    axis = next(axis for axis in out["reaction_validation"]["axes"] if axis["axis"] == "US2Y")
+    assert axis["windows"][-1]["value"] is None
+    assert axis["windows"][-1]["reason"] == reason
+    json.dumps(out, allow_nan=False)
+
+
+def test_bare_numbers_without_receipt_cannot_confirm_a_market_reaction():
+    event = {"event_id": "cpi", "kind": "CPI", "actual": .2}
+    reactions = {"US2Y": -7., "NQ": 1.}
+    out = interpret_macro_release(event, reactions)
+    assert out["confirmation"] == "REACTION_UNVERIFIED" and out["transmission"] == {}
+    assert out["raw_transmission"] == reactions
+    assert out["reaction_validation"]["status"] == "UNVERIFIED"
+
+
+def test_future_capture_is_unavailable_and_v1_is_recorded_not_independent_arithmetic():
+    event = _measured_release({"event_id": "cpi", "kind": "CPI", "actual": .2,
+                              "released_at_utc": "2026-08-12T12:30:00Z"})
+    future = interpret_macro_release(event, event["reactions"], as_of="2026-08-12T12:40:00Z")
+    assert future["transmission"] == {} and future["confirmation"] == "REACTION_UNVERIFIED"
+    legacy = deepcopy(event)
+    legacy["reaction_policy_version"] = "macro-reaction.v1"
+    for receipt in legacy["reaction_baselines"].values():
+        for key in ("point_closes", "measurement", "raw_sha256"):
+            receipt.pop(key)
+    before = deepcopy(legacy)
+    out = interpret_macro_release(legacy, legacy["reactions"])
+    assert legacy == before
+    assert out["reaction_validation"]["status"] == "RECORDED_LEGACY"
+    assert out["reaction_validation"]["scope"] == "RECORDED_RECEIPT"
+    assert out["confirmation"] == "CONFIRMED_RISK_ON"
+
+
+@pytest.mark.parametrize("closes,expected", [
+    ({"ZT=F": (100., 100.), "DX-Y.NYB": (100., 100.), "NQ=F": (100., 100.), "BTCUSDT": (100., 100.)}, "FLAT_REACTION"),
+    ({"ZT=F": (101., 101.), "DX-Y.NYB": (99., 99.), "NQ=F": (100., 100.), "BTCUSDT": (100., 100.)}, "PARTIAL_REACTION"),
+    ({"ZT=F": (100., 100.), "DX-Y.NYB": (100., 100.), "NQ=F": (101., 101.), "BTCUSDT": (101., 101.)}, "PARTIAL_REACTION"),
+])
+def test_zero_changes_and_one_group_are_not_conflicting_or_full_cross_asset_confirmation(closes, expected):
+    event = _measured_release({"event_id": "cpi", "kind": "CPI", "actual": .2,
+                              "released_at_utc": "2026-08-12T12:30:00Z"}, closes=closes)
+    out = interpret_macro_release(event, event["reactions"])
+    assert out["confirmation"] == expected
+    assert out["reaction_validation"]["status"] == "VERIFIED_RECEIPT"
+    assert len(out["transmission"]) == 4
+
+
+def test_only_five_minute_window_stays_observed_partial_without_borrowing_its_value():
+    event = deepcopy(_measured_release({"event_id": "cpi", "kind": "CPI", "actual": .2,
+                                       "released_at_utc": "2026-08-12T12:30:00Z"}))
+    event.pop("reaction_quality")
+    event["reactions"] = {}
+    for axis in event["reaction_timeline"]:
+        event["reaction_timeline"][axis]["30"] = None
+        event["reaction_baselines"][axis]["point_bar_end_epochs"]["30"] = None
+        event["reaction_baselines"][axis]["point_closes"]["30"] = None
+    out = interpret_macro_release(event, {})
+    assert out["confirmation"] == "PARTIAL_REACTION" and out["reaction_quality"] == "PARTIAL"
+    assert out["transmission"] == {}
+    assert out["reaction_validation"]["status"] == "PARTIAL"
+    assert all(axis["windows"][0]["value"] is not None and axis["windows"][1]["value"] is None
+               for axis in out["reaction_validation"]["axes"])
+
+
+@pytest.mark.parametrize("multiplier", [True, 1.0])
+def test_numeric_equality_does_not_admit_boolean_or_float_measurement_metadata(multiplier):
+    event = _measured_release({"event_id": "cpi", "kind": "CPI", "actual": .2,
+                              "released_at_utc": "2026-08-12T12:30:00Z"})
+    event["reaction_baselines"]["NQ"]["measurement"]["sign_multiplier"] = multiplier
+    out = interpret_macro_release(event, event["reactions"])
+    assert "NQ" not in out["transmission"]
+    nq = next(axis for axis in out["reaction_validation"]["axes"] if axis["axis"] == "NQ")
+    assert nq["windows"][-1]["reason"] == "MEASUREMENT_UNIT_OR_SOURCE_MISMATCH"

@@ -228,6 +228,24 @@ def test_us_daily_commits_traded_and_marks_no_trade_and_missing(tmp_path: Path) 
     )
 
 
+@pytest.mark.parametrize("after_close", [False, True])
+def test_us_early_close_is_used_by_the_actual_ingest_job(tmp_path: Path, after_close: bool) -> None:
+    lake_root = tmp_path / "canonical"
+    universe = universe_file(tmp_path, [("AAPL", "NAS")])
+    early = "2026-11-27"
+    args = [early if item == US_DATE else item for item in us_argv(lake_root, tmp_path, universe)]
+    at = datetime(2026, 11, 27, 18 if after_close else 17, 30 if after_close else 59, tzinfo=UTC)
+    seen: list[httpx.Request] = []
+    with kis_client({"AAPL": [us_row("20261127")]}, seen) as client:
+        code = main(args, client=client, now_ns=Clock(int(at.timestamp()) * 10**9),
+                    environ=QUOTE_ENV, sleep=lambda _s: None)
+    if after_close:
+        assert code == 0
+        assert stockcore.lake_read_bars(str(lake_root), "US", "D1", early)["rows"]
+    else:
+        assert code == EXIT_PROVIDER and not seen and not lake_root.exists()
+
+
 def test_us_daily_before_the_new_york_close_is_refused(tmp_path: Path) -> None:
     """KIS 는 장중에 그날의 부분 일봉을 준다 — 마감 전 요청은 호출 전에 거부한다."""
     lake_root = tmp_path / "canonical"

@@ -151,6 +151,8 @@ def _connect(path: Path) -> sqlite3.Connection:
         "INSERT OR REPLACE INTO index_meta(key, value) VALUES ('schema_version', ?)",
         (INDEX_SCHEMA_VERSION,),
     )
+    # Initialization must not leave a writer transaction through provider IO.
+    connection.commit()
     return connection
 
 
@@ -223,20 +225,24 @@ def _fts_query(text: str) -> str | None:
 
 
 def _lexical_ranking(
-    connection: sqlite3.Connection, query: str, allowed_ids: set[str], *, limit: int,
+    connection: sqlite3.Connection, query: str, items: Sequence[KnowledgeItem], *, limit: int,
 ) -> list[str]:
     expression = _fts_query(query)
     if expression is None:
         return []
-    rows = connection.execute(
-        """SELECT item_id, bm25(knowledge_fts, 4.0, 1.0, 2.0) AS score
-           FROM knowledge_fts
-           JOIN knowledge_items ON knowledge_items.rowid = knowledge_fts.rowid
-           WHERE knowledge_fts MATCH ?
-           ORDER BY score ASC LIMIT ?""",
-        (expression, max(limit * 4, DEFAULT_CANDIDATE_POOL)),
-    )
-    return [str(row["item_id"]) for row in rows if str(row["item_id"]) in allowed_ids][:limit]
+    # BM25 statistics and LIMIT must see the already filtered captured group.
+    # The shared FTS cache can contain other/future/replaced items; it is not
+    # this query's source. TEMP rows are connection-local, never another corpus.
+    connection.execute("DROP TABLE IF EXISTS temp.knowledge_candidate_fts")
+    connection.execute("""CREATE VIRTUAL TABLE temp.knowledge_candidate_fts USING fts5(
+        item_id UNINDEXED, title, content, tags, tokenize='unicode61', prefix='2 3')""")
+    connection.executemany("INSERT INTO knowledge_candidate_fts(item_id,title,content,tags) VALUES (?,?,?,?)",
+        ((item.item_id, item.title, item.content, " ".join(item.tags)) for item in items))
+    connection.commit()
+    return [str(row["item_id"]) for row in connection.execute(
+        """SELECT item_id, bm25(knowledge_candidate_fts, 0.0, 4.0, 1.0, 2.0) AS score
+           FROM knowledge_candidate_fts WHERE knowledge_candidate_fts MATCH ?
+           ORDER BY score ASC, item_id ASC LIMIT ?""", (expression, limit))]
 
 
 def _normalized_blob(values: Sequence[float]) -> tuple[int, bytes]:
@@ -249,9 +255,11 @@ def _normalized_blob(values: Sequence[float]) -> tuple[int, bytes]:
 
 
 def _blob_values(blob: bytes, dimensions: int) -> array:
+    if not isinstance(blob, bytes):
+        raise ValueError("stored embedding vector is not a byte blob")
     values = array("f")
     values.frombytes(blob)
-    if len(values) != dimensions:
+    if len(values) != dimensions or any(not math.isfinite(value) for value in values):
         raise ValueError("stored embedding dimensions do not match its blob")
     return values
 
@@ -260,29 +268,28 @@ def _ensure_embeddings(
     connection: sqlite3.Connection,
     items: Sequence[KnowledgeItem],
     provider: EmbeddingProvider,
-) -> None:
-    existing = {
-        (str(row["item_id"]), str(row["content_hash"]))
-        for row in connection.execute(
-            "SELECT item_id, content_hash FROM knowledge_embeddings WHERE model = ?",
-            (provider.model,),
-        )
-    }
-    missing = [item for item in items if (item.item_id, _content_hash(item)) not in existing]
+) -> dict[str, tuple[int, bytes]]:
+    expected = {item.item_id: _content_hash(item) for item in items}
+    captured = {str(row["item_id"]): (int(row["dimensions"]), row["vector"])
+        for row in connection.execute("SELECT item_id, content_hash, dimensions, vector FROM knowledge_embeddings WHERE model = ?", (provider.model,))
+        if expected.get(str(row["item_id"])) == str(row["content_hash"])}
+    missing = [item for item in items if item.item_id not in captured]
     if not missing:
-        return
+        return captured
     vectors = provider.embed_documents([_document_text(item) for item in missing])
     if len(vectors) != len(missing):
         raise ValueError("embedding provider returned the wrong document count")
+    prepared = [(item, *_normalized_blob(vector)) for item, vector in zip(missing, vectors, strict=True)]
     with connection:
-        for item, vector in zip(missing, vectors, strict=True):
-            dimensions, blob = _normalized_blob(vector)
+        for item, dimensions, blob in prepared:
             connection.execute(
                 """INSERT OR REPLACE INTO knowledge_embeddings(
                     item_id,model,dimensions,vector,content_hash
                 ) VALUES (?,?,?,?,?)""",
                 (item.item_id, provider.model, dimensions, blob, _content_hash(item)),
             )
+            captured[item.item_id] = (dimensions, blob)
+    return captured
 
 
 def _dense_ranking(
@@ -293,22 +300,17 @@ def _dense_ranking(
     *,
     limit: int,
 ) -> list[str]:
-    _ensure_embeddings(connection, items, provider)
+    captured = _ensure_embeddings(connection, items, provider)
     query_dimensions, query_blob = _normalized_blob(provider.embed_query(query))
     query_values = _blob_values(query_blob, query_dimensions)
-    allowed = {item.item_id for item in items}
     scored: list[tuple[float, str]] = []
-    for row in connection.execute(
-        """SELECT item_id, dimensions, vector FROM knowledge_embeddings
-           WHERE model = ?""",
-        (provider.model,),
-    ):
-        item_id = str(row["item_id"])
-        if item_id not in allowed or int(row["dimensions"]) != query_dimensions:
-            continue
-        values = _blob_values(row["vector"], query_dimensions)
+    for item in items:
+        dimensions, blob = captured[item.item_id]
+        if dimensions != query_dimensions:
+            raise ValueError("captured document/query embedding dimensions differ")
+        values = _blob_values(blob, dimensions)
         score = math.fsum(left * right for left, right in zip(query_values, values, strict=True))
-        scored.append((score, item_id))
+        scored.append((score, item.item_id))
     scored.sort(key=lambda row: (-row[0], row[1]))
     return [item_id for _score, item_id in scored[:limit]]
 
@@ -343,7 +345,7 @@ def hybrid_rank_knowledge(
     error: str | None = None
     try:
         lexical = _lexical_ranking(
-            connection, query, {item.item_id for item in items}, limit=limit,
+            connection, query, items, limit=limit,
         )
         if embedding_provider is not None:
             try:
@@ -375,6 +377,13 @@ def hybrid_rank_knowledge(
             "dense_count": len(dense),
             "embedding_model": embedding_provider.model if embedding_provider else None,
             "embedding_error": error,
+            "candidate_item_ids": [item.item_id for item in items],
+            "lexical_item_ids": lexical,
+            "dense_item_ids": dense,
+            "ranked_item_ids": ranked,
+            "rrf_k": DEFAULT_RRF_K,
+            "lexical_scope": "FILTERED_CAPTURED_GROUP_BM25_STATS_AND_LIMIT",
+            "dense_scope": "CAPTURED_DOCUMENT_HASH_MATCHED_VECTORS_NO_CACHE_REREAD",
         }
     finally:
         connection.close()

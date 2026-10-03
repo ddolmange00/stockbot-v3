@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
+from stockbot.shared.contracts.xbrl_dimension import XbrlDimensionEvidence
+
 US_RESEARCH_COMPONENT_KEYS = (
     "capital_quality",
     "equity_supply",
@@ -115,6 +117,7 @@ class UsResearchRecord:
     source_url: str
     metrics: tuple[UsResearchMetric, ...] = field(default_factory=tuple)
     note: str | None = None
+    xbrl_evidence: XbrlDimensionEvidence | None = None
 
     def __post_init__(self) -> None:
         _text(self.record_id, "record_id")
@@ -132,6 +135,21 @@ class UsResearchRecord:
         if len(keys) != len(set(keys)):
             raise UsResearchContractError("record metric keys must be unique")
         _optional_text(self.note, "record.note")
+        if self.xbrl_evidence is not None and not isinstance(self.xbrl_evidence, XbrlDimensionEvidence):
+            raise UsResearchContractError("record.xbrl_evidence requires typed source evidence")
+        if self.xbrl_evidence is not None:
+            values = [item for item in self.metrics if item.key == "value"]
+            proof = self.xbrl_evidence
+            starts = [item.value for item in self.metrics if item.key == "period_start"]
+            if self.period != proof.period_end or starts != ([proof.period_start] if proof.period_start is not None else []):
+                raise UsResearchContractError("XBRL reporting period must match its source context")
+            if proof.value_status == "OBSERVED":
+                expected_unit = proof.unit_measures[0].rsplit("}", 1)[-1] if len(proof.unit_measures) == 1 else None
+                if (len(values) != 1 or values[0].value != proof.decoded_value
+                        or values[0].unit != expected_unit):
+                    raise UsResearchContractError("XBRL value must match its source evidence and unit")
+            elif values:
+                raise UsResearchContractError("NOT_READY XBRL cannot expose a usable value metric")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -142,6 +160,7 @@ class UsResearchRecord:
             "source_url": self.source_url,
             "metrics": [item.to_dict() for item in self.metrics],
             **({"note": self.note} if self.note is not None else {}),
+            **({"xbrl_evidence": self.xbrl_evidence.to_dict()} if self.xbrl_evidence is not None else {}),
         }
 
     @classmethod
@@ -155,6 +174,8 @@ class UsResearchRecord:
             period=row.get("period"), source_url=row.get("source_url"),
             metrics=tuple(UsResearchMetric.from_dict(item) for item in metrics),
             note=row.get("note"),
+            xbrl_evidence=(XbrlDimensionEvidence.from_dict(row["xbrl_evidence"])
+                           if row.get("xbrl_evidence") is not None else None),
         )
 
 

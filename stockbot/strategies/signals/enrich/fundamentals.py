@@ -21,6 +21,7 @@ from stockbot.shared.contracts.company_analysis import FinancialPeriod
 from stockbot.shared.contracts.scanner_models import SpecialistVote
 from stockbot.strategies.signals.fundamentals.piotroski import (
     FundamentalsSnapshot,
+    ReportedFlow,
     compute_piotroski_f_score,
 )
 from stockbot.strategies.signals.fundamentals.sue_pead import compute_sue
@@ -181,8 +182,12 @@ def dart_piotroski_gate(
         return None, PIOTROSKI_BLANK_NEEDS_CONSECUTIVE
     if (
         current.statement_scope is not prior.statement_scope
+        or current.statement_scope.value not in {"CONSOLIDATED", "SEPARATE"}
         or current.currency != prior.currency
+        or len(current.currency) != 3 or not current.currency.isascii() or not current.currency.isupper() or not current.currency.isalpha()
+        or current.currency == "XXX"
         or current.unit != prior.unit
+        or current.unit <= 0
     ):
         return None, PIOTROSKI_BLANK_NEEDS_SAME_BASIS
     return (current, prior), None
@@ -205,6 +210,8 @@ def piotroski_snapshot_from_period(period: FinancialPeriod) -> FundamentalsSnaps
         gross_margin_rate=period.gross_margin_pct,
         sales=period.revenue,
         total_assets=period.total_assets,
+        reported_flows=tuple(ReportedFlow(name, row["basis"], row["start"], row["end"], row["value"])
+            for name, row in period.flow_receipt.to_dict()["fields"].items()) if period.flow_receipt is not None else None,
     )
 
 
