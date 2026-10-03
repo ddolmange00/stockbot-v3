@@ -66,3 +66,6 @@ desktop/*.spec
 .probe-scenario-*/
 .codex-test-tmp/
 .serena/
+
+# per-worker cargo build dirs (CARGO_TARGET_DIR=rust/target-wk-*), removed when the worker ends
+rust/target-*/

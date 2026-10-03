@@ -152,6 +152,9 @@ function Invoke-Native([string]$FilePath, [string[]]$ArgumentList = @(), [string
 }
 
 function Get-Sha([string]$Path) {
+    # Read-only. Windows PowerShell 5.1's Get-FileHash resolves paths through `ForEach-Object ProviderPath`,
+    # which -WhatIf skips (the hash came back null and step a aborted under -WhatIf).
+    $WhatIfPreference = $false
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
