@@ -130,11 +130,30 @@ from stockbot.shared.utils.env_loader import (  # noqa: E402
     load_env,
 )
 from stockbot.shared.utils.time_utils import market_trading_date  # noqa: E402
-from stockbot.surface.surface_export import export_surface_snapshot  # noqa: E402
 
 _KST = ZoneInfo("Asia/Seoul")
 _GENERATOR_REVISION = "stock_analyze_once.v3.candidate_input_receipt"
 _AUTO_SHORT_PROVIDER = object()
+
+
+def export_surface_snapshot(
+    settings: Any,
+    *,
+    now: datetime | None = None,
+    allow_network_enrichment: bool = False,
+) -> Path:
+    """Retired projection step (2026-10-04): returns the legacy export path, writes nothing.
+
+    An analysis used to rebuild the whole legacy ``surface_snapshot.json`` (``surface_export``,
+    the legacy trading graph) so the FastAPI desk could see the job and its summary row. The
+    Rust desk reads the durable stores this script writes (``company_analysis/<M>_<S>.json`` and
+    the analysis job store) directly, and the export itself is retired
+    (``scripts/ops/data_jobs/surface_refresh.py``), so nothing is projected here any more. The
+    function stays as the one seam ``analyze_once``/``run_job_once`` call after the durable
+    receipt.
+    """
+    del now, allow_network_enrichment
+    return surface_snapshot_path(resolve_observe_dir(settings))
 
 
 class _SettingsOverlay:

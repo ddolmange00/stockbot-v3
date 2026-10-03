@@ -284,18 +284,16 @@ def test_analyze_once_persists_analysis_and_refreshes_surface_without_extra_netw
         "https://opendart.fss.or.kr/api/document.xml",
         "https://opendart.fss.or.kr/api/document.xml",
     ]
-    surface = json.loads(Path(receipt["surface_snapshot"]).read_text(encoding="utf-8"))
-    assert surface["company_analysis"]["items"][0]["symbol"] == "005930"
-    assert surface["company_analysis"]["items"][0]["full"]["identity"]["sector"] == "전기·전자"
-    # S13-3: 표면 스냅샷 항목은 요약행이고 본문(수급·사업·공시)은 정본 store 소유다
-    # (``/api/stock/analysis`` 가 읽는 바로 그 파일). producer 가 실제로 무엇을 영속했는지는
-    # 그 정본에서 확인한다 — 스냅샷은 여기서 "요약행이 신원을 맞게 실었나"만 증명한다.
+    # 2026-10-04: the legacy surface projection is retired (the Rust desk reads the durable
+    # store directly) — the analysis is checked where it is persisted, and nothing is projected.
+    assert not Path(receipt["surface_snapshot"]).exists()
     from stockbot.analysis.analyze_symbol import build_full_analysis_view
 
-    durable = build_full_analysis_view(
-        CompanyAnalysisStore(tmp_path / "observe").load("KR", "005930")
-    ).to_dict()
-    assert surface["company_analysis"]["body_delivery"] == "STOCK_ANALYSIS_API"
+    stored = CompanyAnalysisStore(tmp_path / "observe").load("KR", "005930")
+    assert stored.analysis_id == receipt["analysis_id"]
+    assert stored.evidence.evidence_set_id == receipt["evidence_set_id"]
+    durable = build_full_analysis_view(stored).to_dict()
+    assert durable["identity"]["sector"] == "전기·전자"
     supply = durable["supply_snapshot"]
     assert supply["source_unit"] == "KIS_TR_PBMN"
     assert supply["foreign_net_buy"] == 500751.0
@@ -306,15 +304,6 @@ def test_analyze_once_persists_analysis_and_refreshes_surface_without_extra_netw
     disclosures = durable["disclosures"]
     assert disclosures[0]["receipt_no"] == "20260729000123"
     assert disclosures[0]["document_status"] == "PARSED"
-    (workspace,) = surface["instrument_workspaces"]["items"]
-    assert workspace["analysis_ref"]["analysis_id"] == receipt["analysis_id"]
-    assert workspace["analysis_ref"]["evidence_set_id"] == receipt["evidence_set_id"]
-    assert workspace["chart_ref"]["bar_set_id"] == (
-        surface["company_analysis"]["items"][0]["quick"]["market_snapshot"]["bar_revision"]
-    )
-    assert workspace["candidate_ref"] is None
-    assert surface["kr_index_live"]["status"] == "NOT_REQUESTED"
-    assert surface["us_market"]["index_live"]["status"] == "NOT_REQUESTED"
     assert "secret" not in json.dumps(receipt).lower()
 
 
@@ -578,8 +567,8 @@ def test_run_job_once_uses_same_producer_and_closes_receipt(tmp_path) -> None:
     assert result.analysis_id
     assert result.evidence_set_id
     assert AnalyzeSymbolJobStore(tmp_path / "state").load(job.request_id) == result
-    surface = json.loads(Path(result.surface_snapshot or "").read_text(encoding="utf-8"))
-    assert surface["analysis_jobs"]["items"][0]["status"] == "SUCCEEDED"
+    # The legacy surface projection is retired (2026-10-04): the job store is the fact.
+    assert not Path(result.surface_snapshot or "").exists()
 
 
 def test_run_job_once_persists_redacted_failure_before_reraising(tmp_path) -> None:
@@ -619,8 +608,7 @@ def test_run_job_once_persists_redacted_failure_before_reraising(tmp_path) -> No
     assert "super-secret" not in (failed.detail or "")
     assert "analysis provider failed" not in (failed.detail or "")
     assert (failed.detail or "").startswith("ANALYSIS_FAILED: RuntimeError")
-    surface = json.loads((tmp_path / "observe" / "surface_snapshot.json").read_text(encoding="utf-8"))
-    assert surface["analysis_jobs"]["items"][0]["status"] == "FAILED"
+    assert not (tmp_path / "observe" / "surface_snapshot.json").exists()
 
 
 def test_run_job_once_closes_receipt_before_fail_soft_surface_projection(

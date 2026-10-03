@@ -27,11 +27,13 @@ import _common  # noqa: E402
 
 #: job -> the modules its run imports lazily (the surface export, the collector, the worker slots…)
 _JOB_IMPORTS = {
-    "surface_refresh": (
-        "stockbot.surface.surface_export",
+    "desk_sections": (
+        "stockbot.surface.desk_sections.build",
         "stockbot.analysis.refresh_desk_market_data",
         "stockbot.markets.kr.sources.kr_earnings_calendar",
     ),
+    "desk_sections_seed": ("stockbot.surface.desk_sections.seed",),
+    "surface_refresh": (),
     "company_analysis": ("stockbot.analysis.analyze_symbol_jobs", "stockbot.shared.watchlist"),
     "us_scan": ("stockbot.app.us_scan_runner",),
     "market_context": ("stockbot_io.jobs.ingest_market_context",),
@@ -120,26 +122,56 @@ def test_every_job_loads_under_rust_authority_without_a_retired_module(job, tmp_
     assert result.returncode == 0, result.stderr[-2000:]
 
 
-def test_surface_refresh_exports_under_rust_authority_and_leaves_the_briefs_alone(tmp_path):
+def test_desk_sections_publishes_under_rust_authority_without_the_legacy_export(tmp_path):
+    """The desk job writes the section store, never the 143 MB legacy export, and its process
+    never imports ``surface_export`` (the graph the 2-minute job used to drag in)."""
+    result = subprocess.run(
+        [
+            sys.executable, "-c",
+            "\n".join([
+                "import runpy, sys",
+                f"sys.argv = ['desk_sections.py', '--cwd', {str(tmp_path)!r}, '--env-file', "
+                f"{str(tmp_path / 'absent.env')!r}, '--no-market-data', '--no-network']",
+                "try:",
+                f"    runpy.run_path({str(_JOBS / 'desk_sections.py')!r}, run_name='__main__')",
+                "except SystemExit as exc:",
+                "    code = exc.code",
+                "assert 'stockbot.surface.surface_export' not in sys.modules",
+                "sys.exit(code)",
+            ]),
+        ],
+        cwd=tmp_path, env=_rust_env(tmp_path), capture_output=True, text=True, timeout=300,
+    )
+    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
+    assert not (tmp_path / "data" / "observe" / "surface_snapshot.json").exists()
+    import sqlite3
+
+    store = tmp_path / "data" / "observe" / "desk_sections.sqlite"
+    with sqlite3.connect(store) as conn:
+        meta = dict(conn.execute("SELECT key, value FROM meta"))
+        system = json.loads(
+            conn.execute("SELECT payload FROM section WHERE name = 'system'").fetchone()[0]
+        )
+    assert meta["schema"] == "desk_sections.v1"
+    assert meta["surface_schema"] == "surface_snapshot.v1"
+    assert system["order_capability"] == {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"}
+    # The session-report archive belongs to the brief producer; this job does not write it.
+    assert not (tmp_path / "data" / "state" / "market_briefs").exists()
+    log = next((tmp_path / "data" / "state" / "logs" / "desk_sections").glob("*.log"))
+    assert "done exit=0" in log.read_text(encoding="utf-8")
+
+
+def test_surface_refresh_is_retired_and_writes_nothing(tmp_path):
     result = subprocess.run(
         [
             sys.executable, str(_JOBS / "surface_refresh.py"), "--cwd", str(tmp_path),
             "--env-file", str(tmp_path / "absent.env"), "--no-market-data", "--no-network",
         ],
-        cwd=tmp_path, env=_rust_env(tmp_path), capture_output=True, text=True, timeout=300,
+        cwd=tmp_path, env=_rust_env(tmp_path), capture_output=True, text=True, timeout=120,
     )
-    assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-2000:]
-    snapshot = json.loads(
-        (tmp_path / "data" / "observe" / "surface_snapshot.json").read_text(encoding="utf-8")
-    )
-    runtime = snapshot["system"]["runtime"]
-    # After cutover the legacy control ledger is not read and says why — never "0 pending".
-    assert runtime["pending_control_requests"] == []
-    assert "retired" in runtime["control_error"]
-    # The session-report archive belongs to the brief producer; this job does not write it.
-    assert not (tmp_path / "data" / "state" / "market_briefs").exists()
-    log = next((tmp_path / "data" / "state" / "logs" / "surface_refresh").glob("*.log"))
-    assert "done exit=0" in log.read_text(encoding="utf-8")
+    assert result.returncode == _common.EXIT_USAGE
+    assert "desk_sections.py" in result.stdout
+    assert not (tmp_path / "data" / "observe").exists()
 
 
 def test_a_retired_import_during_a_run_is_a_fenced_exit(in_process):

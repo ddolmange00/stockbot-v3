@@ -38,10 +38,8 @@ import math
 import mmap
 import os
 import re
-import sqlite3
-import sys
 import time as _time
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, fields
 from datetime import UTC, date, datetime, timedelta
@@ -77,61 +75,20 @@ from stockbot.analysis.external_context_features import (
 )
 from stockbot.analysis.external_context_features import (
     build_signal_scorecard_section,
-    read_us_watchlist_symbols,
     refresh_external_context_features,
     us_context_roots,
 )
 from stockbot.analysis.filing_digest import filing_digest_status, load_filing_digest
-from stockbot.analysis.macro_interpretation import (
-    interpret_macro_release,
-    usable_consensus,
-    usable_nowcast,
-)
 from stockbot.analysis.market_brief_store import MarketBriefStore
 from stockbot.analysis.nominate_candidate import ScenarioEvaluationStore
-from stockbot.analysis.public_figure_digest import (
-    DOC_SCHEMA_VERSION as FIGURE_DOC_SCHEMA_VERSION,
-)
-from stockbot.analysis.public_figure_digest import (
-    PUBLIC_FIGURE_DIGEST_PROMPT_REVISION,
-    PUBLIC_FIGURE_DIGEST_SCHEMA_VERSION,
-    REACTION_ELIGIBLE_DAYS,
-    digest_cache_dir,
-    doc_cache_path,
-    interpret_post_reactions,
-    llm_digest_path,
-    reaction_cache_path,
-    watch_axis_plan,
-)
-from stockbot.analysis.public_figure_digest import (
-    REACTION_SCHEMA_VERSION as FIGURE_REACTION_SCHEMA_VERSION,
-)
-from stockbot.analysis.public_figure_feed import interpret_public_figure_post
-from stockbot.analysis.public_figure_store import (
-    PUBLIC_FIGURE_STORE_FILENAME,
-    PublicFigureStore,
-)
 from stockbot.analysis.quote_poll import quote_marks_snapshot
 from stockbot.analysis.review_external_position import review_external_position
 from stockbot.analysis.stock_ownership_radar import build_stock_ownership_radar
 from stockbot.app.runtime.heartbeat import heartbeat_age_seconds, read_heartbeat
-from stockbot.app.runtime.idle_policy import (
-    kr_session_open,
-    us_session_open,
-    xkrx_calendar_or_none,
-)
 from stockbot.app.runtime.run_mode import RunMode, resolve_partition
 from stockbot.app.runtime.runtime_manifest import read_runtime_manifest
 from stockbot.learning.exit_attribution import build_closed_trades, read_trade_events_span
 from stockbot.learning.run_experiment import ExperimentStore
-from stockbot.market_data.macro_release_store import MacroReleaseStore
-from stockbot.market_data.market_regime import effective_demote_axes, effective_manage_regime
-from stockbot.markets.kr.calendar.market_session import (
-    KR_CONTINUOUS_OPEN,
-    KR_MANAGE_SESSION_END,
-    is_in_kr_window,
-)
-from stockbot.markets.kr.sources.night_market import fetch_yahoo_quotes, yahoo_chart_payload
 from stockbot.markets.us.sources.aaii_sentiment import AAII_SENTIMENT_SCHEMA, FACTS_STALE_AFTER_DAYS
 from stockbot.portfolio.external_position_annotations import ExternalPositionAnnotationStore
 from stockbot.portfolio.toss_account_ledger import (
@@ -190,7 +147,6 @@ from stockbot.shared.paths import (
     desk_surface_snapshot_path,
     external_broker_snapshot_path,
     external_position_annotations_path,
-    index_history_cache_path,
     intake_summary_path,
     marks_path,
     resolve_learning_dir,
@@ -203,7 +159,6 @@ from stockbot.shared.paths import (
     surface_snapshot_path,
     watch_marks_path,
     watchlist_disclosures_path,
-    watchlist_news_path,
     watchlist_path,
 )
 from stockbot.shared.quant.risk_metrics import unrealized_r_multiple
@@ -219,7 +174,6 @@ from stockbot.shared.utils.time_utils import (
     is_expired,
     market_trading_date,
     utc_now,
-    utc_now_iso,
 )
 from stockbot.shared.utils.time_utils import (
     parse_iso_or_none as _parse_iso,
@@ -235,6 +189,107 @@ from stockbot.strategies.strategy_spec import (
     resolve_strategy_id,
     select_primary_playbook,
 )
+from stockbot.surface.desk_sections import live_axes as _desk_live_axes
+from stockbot.surface.desk_sections.common import (  # noqa: F401 — moved
+    _SCAN_FRESH_MAX_MIN,
+    _SCAN_RECENT_MAX_MIN,
+    SURFACE_PRODUCER,
+    SURFACE_SNAPSHOT_SCHEMA,
+    _age_minutes,
+    _finite,
+    _pause_reason,
+    _project_order_capability,
+    _resolve_trade_mode,
+    _section_as_of,
+    _section_health,
+    scan_freshness,
+)
+from stockbot.surface.desk_sections.live_axes import (  # noqa: F401 — moved
+    _KR_INDEX_SECTOR_ROWS,
+    _KR_INDEX_TTL_SEC,
+    _KR_NIGHT_TTL_SEC,
+    _OFF_SESSION_TTL_SEC,
+    _STOCK_WHALE_TTL_SEC,
+    _TOKENIZED_MARKETS_TTL_SEC,
+    _US_FUTURES_SYMBOLS,
+    _US_FUTURES_TTL_SEC,
+    _US_INDEX_TTL_SEC,
+    _US_SECTOR_TTL_SEC,
+    _YAHOO_DAILY_TIMEOUT_SEC,
+    _all_change_fields_zero,
+    _completed_daily_index_block,
+    _fear_greed_section,
+    _fetch_us_futures_once,
+    _fetch_yahoo_daily_charts_once,
+    _fetch_yahoo_quotes_once,
+    _kr_index_blank,
+    _kr_index_cache,
+    _kr_index_live,
+    _kr_index_provider,
+    _kr_index_quotes,
+    _kr_night_blank,
+    _kr_night_cache,
+    _kr_night_live,
+    _kr_night_provider,
+    _kr_night_section,
+    _live_ttl_sec,
+    _meaningful_prior_block,
+    _night_futures_row,
+    _night_quote_row,
+    _repair_off_session_zero_reset,
+    _same_index_level,
+    _stock_whale_blank,
+    _stock_whale_cache,
+    _stock_whale_live,
+    _stock_whale_provider,
+    _tokenized_markets_blank,
+    _tokenized_markets_cache,
+    _tokenized_markets_live,
+    _tokenized_markets_provider,
+    _us_futures_cache,
+    _us_futures_change_marks,
+    _us_futures_live,
+    _us_quotes_section,
+    _us_realtime_blank,
+    _us_realtime_cache,
+    _us_realtime_live,
+    _us_realtime_provider,
+    _yahoo_chart_payload,
+)
+from stockbot.surface.desk_sections.readers import (  # noqa: F401 — moved
+    _BREADTH_INTERNALS_COUNT_KEYS,
+    _BREADTH_INTERNALS_FLOAT_KEYS,
+    _MACRO_FOREIGN_UPCOMING_LIMIT,
+    MARKET_BRIEF_HISTORY_DELIVERY,
+    _absolute_or_none,
+    _build_producer_roots,
+    _figure_digest_projection,
+    _figure_reaction_projection,
+    _kr_confirmed_non_trading_session,
+    _kr_holiday_calendar,
+    _kr_holiday_calendar_built,
+    _kr_holiday_calendar_or_none,
+    _layer_population,
+    _load_market_context_cache_fallback,
+    _market_context_is_empty,
+    _merge_us_market_sections,
+    _ownership_registration_rows,
+    _parse_utc_instant,
+    _project_prediction_markets,
+    _read_kr_earnings,
+    _read_kr_macro_calendar,
+    _read_kr_market_news,
+    _read_macro_release_analysis,
+    _read_market_context,
+    _read_public_figure_posts,
+    _read_us_market,
+    _read_versioned_section,
+    _read_watchlist_news,
+    _section_population,
+    build_briefing_session_section,
+    build_market_briefs_section,
+    build_market_flows_section,
+)
 from stockbot.surface.surface_command_receipts import (
     CommandReceiptStatus,
     SurfaceCommandReceiptStore,
@@ -242,8 +297,6 @@ from stockbot.surface.surface_command_receipts import (
 
 log = get_logger(__name__)
 
-SURFACE_SNAPSHOT_SCHEMA = "surface_snapshot.v1"
-SURFACE_PRODUCER = "stockbot.surface.surface_export"
 EXTERNAL_BROKER_STALE_AFTER_SECONDS = 300.0
 
 # ── S13 스냅샷 본문 예산(2026-09-05) ───────────────────────────────────────────────────────
@@ -252,7 +305,6 @@ EXTERNAL_BROKER_STALE_AFTER_SECONDS = 300.0
 # company_analysis 45.4MB · market_briefs 38.9MB) 나머지 53섹션 합은 12.0MB 였다. 세 섹션의
 # 원본 store 는 전부 별도로 실재하고 전용 판독 경로가 있으므로, 스냅샷은 **신원(index)** 만 싣고
 # 본문은 store 가 소유한다. 아래 세 문자열이 그 계약을 소비자에게 말한다(빈 값으로 침묵 금지).
-MARKET_BRIEF_HISTORY_DELIVERY = "DURABLE_STORE_ONLY"   # data/state/market_briefs/<date>/<KIND>/
 CHART_SERIES_BARS_DELIVERY = "STOCK_CHART_API"         # /api/stock/chart · /api/stock/chart/latest
 COMPANY_ANALYSIS_BODY_DELIVERY = "STOCK_ANALYSIS_API"  # /api/stock/analysis?symbol=&market=
 
@@ -284,66 +336,6 @@ _SURFACE_SECTION_KEYS = (
     "interpretation",
 )
 
-
-def _section_health(section: dict[str, Any]) -> tuple[str, str | None]:
-    """Map heterogeneous producer status to the small operator health vocabulary."""
-    status = str(section.get("status") or "").strip().upper()
-    freshness = str(section.get("freshness") or "").strip().upper()
-    error = section.get("error")
-    errors = section.get("errors")
-    has_errors = bool(error) or (isinstance(errors, list) and bool(errors))
-    has_rows = any(
-        isinstance(section.get(key), list) and bool(section.get(key))
-        for key in ("rows", "items", "top", "watching", "entered")
-    )
-    if has_errors:
-        return "BROKEN", "SECTION_PARTIAL_ERROR" if has_rows else "SECTION_ERROR"
-    if status in {"BROKEN", "ERROR", "FAILED", "PERMISSION_DENIED"}:
-        code = "PERMISSION_DENIED" if status == "PERMISSION_DENIED" else "SECTION_ERROR"
-        return "BROKEN", code
-    if status in {"PARTIAL", "DEGRADED"}:
-        # DEGRADED = 축 일부만 관측된 상태(market_sentiment: 두 소스 중 하나 부재). 데이터가
-        # 반쪽이라는 사실이므로 PARTIAL 계열이며, 여기 없으면 LIVE 로 떨어져 화면이 "정상 관측
-        # 중"이라 거짓말한다.
-        return "PARTIAL", None
-    # SOURCE_DATE_MISMATCH = 가격일 ≠ 수급일이라 producer 가 결합을 거부한 상태
-    # (market_flow_analysis).  데이터는 있는데 같은 세션으로 읽으면 안 되는 것이므로 PARTIAL 계열이며,
-    # 이 목록에 없으면 LIVE 로 떨어져 화면이 "정상 관측 중"이라 거짓말한다.
-    if status == "SOURCE_DATE_MISMATCH":
-        return "PARTIAL", "SECTION_SOURCE_DATE_MISMATCH"
-    if status in {"PENDING", "EMPTY"}:
-        return status, None
-    # MISSING = 생산자 산출물이 아직/전혀 없다(수집 슬롯 미가동·키 부재·약관 OFF). 오류가 아니라
-    # "아직 켤 수 없는 축"이라 UNSUPPORTED 로 읽고 사유는 섹션 blank_reason 이 소유한다.
-    if status == "MISSING":
-        return "UNSUPPORTED", "SECTION_UNSUPPORTED"
-    if status == "INSUFFICIENT_SAMPLE":
-        return "PENDING", "SECTION_INSUFFICIENT_SAMPLE"
-    if freshness == "STALE" or status == "STALE":
-        return "STALE", None
-    # NOT_CONFIGURED = 자격증명 미배선(예: macro_kr 의 BOK_API_KEY 미설정). 데이터 오류가 아니라
-    # "아직 켤 수 없는 축"이므로 UNSUPPORTED 로 읽는다 — 이 목록에 없으면 LIVE 로 떨어져 화면이
-    # "정상 관측 중"이라 거짓말한다.
-    # `UNAVAILABLE` 은 사유 접미사가 계속 늘어나는 계열이라(NO_APPROVED_MODEL·NO_CREDENTIALS·
-    # INSUFFICIENT_INPUTS …) 열거가 아니라 접두 판정으로 잠근다 — 열거를 놓친 새 사유가 LIVE 로
-    # 떨어지는 것이 이 함수의 반복 결함이다.
-    if status.startswith("UNAVAILABLE") or status in {
-        "UNSUPPORTED", "NOT_SUPPORTED", "NOT_WIRED", "NOT_REQUESTED", "NOT_CONFIGURED",
-    }:
-        return "UNSUPPORTED", "SECTION_UNSUPPORTED"
-    return "LIVE", None
-
-
-def _section_as_of(section: dict[str, Any], snapshot_cutoff: str) -> str:
-    for key in (
-        "as_of", "asof", "fetched_at_utc", "created_at_utc", "updated_at_utc",
-        "data_cutoff", "pit_cutoff",
-    ):
-        value = section.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    # This is the durable-read cutoff, not a claim that every upstream fact was refreshed then.
-    return snapshot_cutoff
 
 
 def _finalize_surface_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -400,8 +392,6 @@ _KEY_LEVEL_FIELDS: tuple[str, ...] = tuple(f.name for f in fields(KeyLevels))
 # 26h 내 = 파이프라인 정상)이지 "데이터가 신선하다"가 아니다 — 8h 전 스캔도 fresh 로 표기된다
 # (감사 2026-07-17 지적). 데이터 신선도는 age_minutes/created_at 이 권위이며 대시보드는 그걸
 # 1급으로 표기한다(W0 — freshness 색만으로 "방금" 오독 금지).
-_SCAN_FRESH_MAX_MIN = 26 * 60   # pipeline-fresh = 당일~익일 세션 범위
-_SCAN_RECENT_MAX_MIN = 90 * 60  # recent = 주말 갭(금→월 ~72h) 허용, 그 이상 = stale
 
 # TP1 이 이미 실행된 것으로 볼 수 있는 durable 포지션 상태(RUNNER 는 TP2 후). display-only 파생.
 _TP1_DONE_STATES = frozenset({PositionState.TP1_LOCKED, PositionState.RUNNER})
@@ -430,28 +420,6 @@ def _situation_target(spec: Any, template_id: Any) -> tuple[str | None, str | No
     return situation, target_policy
 
 
-def _resolve_trade_mode(settings: Any) -> str:
-    return (settings.get("TRADE_MODE", "shadow") or "shadow").strip().lower()
-
-
-def _project_order_capability(
-    settings: Any, *, mode: str, env: str
-) -> dict[str, str]:
-    """Project only the redacted order-gate verdict; never expose credentials or account data."""
-    if mode != "live":
-        return {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"}
-    if env != "prod":
-        return {"status": "DENIED", "reason": "KIS_ENV_NOT_PROD"}
-    try:
-        enabled = settings.get_bool("ENABLE_TRADING")
-    except (TypeError, ValueError):
-        return {"status": "DENIED", "reason": "ENABLE_TRADING_INVALID"}
-    if not enabled:
-        return {"status": "DISABLED", "reason": "ENABLE_TRADING_FALSE"}
-    if settings.get("CONFIRM_LIVE_TRADING", "") != "YES_I_UNDERSTAND":
-        return {"status": "DENIED", "reason": "LIVE_CONFIRMATION_MISSING"}
-    return {"status": "ENABLED", "reason": "LIVE_GATES_ENABLED"}
-
 
 def _resolve_run_mode(settings: Any, trade_mode: str) -> RunMode:
     """durable state 파티션을 고르는 RunMode. 러너/루프의 매핑을 미러한다(shadow=observe→COUNTERFACTUAL,
@@ -465,35 +433,6 @@ def _resolve_run_mode(settings: Any, trade_mode: str) -> RunMode:
 
 # ── 공통 sanitizer / 스캐너 신선도 헬퍼(scan_reader 에서 승계 — candidate glob 리더 은퇴) ────────
 
-
-def _finite(v: Any) -> float | None:
-    """유한 float 이면 그 값, 아니면 None(NaN/inf/비수치 → 스냅샷에 새어 JSON 을 깨지 않게)."""
-    try:
-        f = float(v)
-    except (TypeError, ValueError):
-        return None
-    return f if f == f and f not in (float("inf"), float("-inf")) else None
-
-
-def _age_minutes(created_iso: Any, now: datetime) -> float | None:
-    dt = _parse_iso(created_iso)
-    if dt is None:
-        return None
-    return round((now - dt).total_seconds() / 60.0, 1)
-
-
-def scan_freshness(age_minutes: float | None) -> str:
-    """스캐너 age(분) → fresh/recent/stale/unknown 색 힌트(하드 '정지' 단언 회피)."""
-    if age_minutes is None:
-        return "unknown"
-    if age_minutes <= _SCAN_FRESH_MAX_MIN:
-        return "fresh"
-    if age_minutes <= _SCAN_RECENT_MAX_MIN:
-        return "recent"
-    return "stale"
-
-
-# ── 순수 섹션 빌더(로드된 데이터 → contract 조각·단위테스트 가능) ─────────────────────────
 
 
 def _position_view_dict(p: Position) -> dict[str, Any]:
@@ -1630,22 +1569,6 @@ def attach_position_details(
     )
 
 
-def _pause_reason(pause_path: Path) -> str | None:
-    """entry_pause.json 의 reason(표시용·best-effort — 손상은 active 판정이 이미 보수 처리)."""
-    try:
-        raw = read_json_or_none(pause_path)
-    except (OSError, ValueError):
-        return None
-    # OFF 전환 후 과거 reason을 남겨두는 파일 계약이므로, active=False인 상태에서
-    # 사유를 표면에 노출하면 "진입 허용 + 일시정지 사유 표시"라는 모순이 된다.
-    if (
-        isinstance(raw, dict)
-        and raw.get("active") is True
-        and raw.get("reason") is not None
-    ):
-        return str(raw.get("reason"))
-    return None
-
 
 def _change_pct(current: float | None, observed: float | None) -> float | None:
     """등락율(%) = (현재-관측)/관측·100. 둘 중 하나라도 부재/비유한/관측≤0 → None(정직한 blank)."""
@@ -2123,386 +2046,6 @@ def _read_news_digest(doc: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return out
-
-
-def _load_market_context_cache_fallback(state_dir: Path | None) -> dict[str, Any] | None:
-    """SH-8.9: 스캔-비의존 폴백(저장된 지수 캐시로 재계산된 market_context) 직독. fail-soft {None}."""
-    if state_dir is None:
-        return None
-    try:
-        from stockbot.shared.paths import market_context_fallback_path
-
-        raw = read_json_or_none(market_context_fallback_path(state_dir))
-    except OSError:
-        return None
-    if not isinstance(raw, dict) or (raw.get("kospi") is None and raw.get("kosdaq") is None):
-        return None
-    return raw
-
-
-def _market_context_is_empty(mc: dict[str, Any] | None) -> bool:
-    """market_context 가 **실질적으로 비었는가**(키 부재뿐 아니라 빈 껍데기도 포함).
-
-    ⚠️ 실사고(2026-07-22): SH-8.9 폴백이 ``mc is None`` 일 때만 발동해, 후보 파일이 **키는 있는데
-    값이 전부 None 인 껍데기**(``{market_regime:None, kospi:{}, kosdaq:{}, ...}`` 7키)를 실었을 때
-    폴백을 건너뛰고 그 껍데기를 그대로 화면에 투영했다. 폴백 파일은 바로 옆에서 정상 로드되는데도
-    쓰이지 않아, owner 화면의 "오늘의 판"이 재기동 후에도 계속 빈칸이었다.
-
-    판정 기준 = **board 레짐이 하나라도 실값을 갖는가**. `composite_regime` 이 두 board 모두 없으면
-    표시할 판이 없는 것이므로 폴백을 태운다(있으면 스캔 산출이 항상 우선 — SH-8.9 설계 유지).
-    """
-    if not isinstance(mc, dict) or not mc:
-        return True
-    for board in ("kospi", "kosdaq"):
-        node = mc.get(board)
-        if isinstance(node, dict) and node.get("composite_regime"):
-            return False
-    return True
-
-
-#: W6-e ``breadth_internals.boards[*]`` 투영 화이트리스트 — 비율·평활 축(전부 _finite 경유).
-#: SSOT = ``stockbot.market_data.breadth_internals.BreadthInternalsSnapshot.to_dict`` +
-#: ``market_context_builder.breadth_internals_payload`` 의 ``concentration_hhi``.
-_BREADTH_INTERNALS_FLOAT_KEYS: tuple[str, ...] = (
-    "advance_decline_ratio", "net_advance_pct", "net_advance_pct_ma",
-    "above_ma20_pct", "above_ma50_pct", "above_ma200_pct",
-    "new_high_pct", "new_low_pct", "net_new_high_pct", "nh_nl_ratio",
-    "concentration_hhi",
-)
-#: 같은 블록의 **분모·카운터**(정수). 비율만 내보내면 화면이 모집단을 말할 수 없다.
-_BREADTH_INTERNALS_COUNT_KEYS: tuple[str, ...] = (
-    "member_count", "advances", "declines", "unchanged",
-    "smoothing_sessions", "smoothing_sessions_used",
-    "above_ma20_counted", "above_ma50_counted", "above_ma200_counted",
-    "high_low_window", "new_high_count", "new_low_count", "new_high_low_counted",
-    "symbols_seen", "absent_at_session", "ad_missing_prior",
-    "ad_corporate_action_suspect", "corporate_action_suspect",
-)
-
-
-def _read_market_context(
-    doc: dict[str, Any] | None, state_dir: Path | None = None
-) -> dict[str, Any]:
-    """W0(대시보드): 후보 파일 provenance 의 market_regime/market_context 를 표면 섹션으로 투영.
-
-    감사(2026-07-17)의 최대 발견 — 봇은 board 별 레짐(composite_regime·trend/vol/flow metrics)과
-    breadth 를 매일 완전하게 산출해 후보 파일에 싣는데, 표면 provenance 화이트리스트(3키)가 전부
-    드롭해 대시보드가 "오늘의 판"을 그릴 수 없었다. 화이트리스트 **명시 투영**(원문 dict 통짜
-    전달 금지 — 스키마 오염·비밀 누수 방지 규율 유지). 부재/비-dict → honest blank.
-    cum 단위는 외부 교차 검증 완료(2026-07-18: 언론 "11거래일 연속 ~22조" = 일평균 ~2조 ↔
-    cum20 -40.6조/20일 = -2.03조/일 부합 — 파서 버그 아닌 실제 시장).
-
-    SH-8.9(owner 2026-07-22): 후보 파일에 market_context 가 아예 없을 때(스캔 미가동 — ``doc`` 가
-    None 이거나 provenance 에 키 자체가 없을 때)만, 저장된 지수 캐시로 재계산된 폴백을 대신
-    투영한다 — **후보 파일 산출이 있으면 그쪽이 항상 우선**(이 함수는 스캔 값이 이미 있으면 폴백을
-    아예 조회하지 않는다). 폴백 사용 시 ``source.kind="index_cache_fallback"`` + 계산 시각·봉수를
-    스탬프해 "실시간 스캔값인지 캐시 재계산인지" 화면에서 구분 가능하게 한다.
-    """
-    prov = (
-        _prov_raw
-        if isinstance(doc, dict) and isinstance(_prov_raw := doc.get("provenance"), dict)
-        else {}
-    )
-    mc = _mc_raw if isinstance(_mc_raw := prov.get("market_context"), dict) else None
-    source = (
-        _source_raw
-        if isinstance(_source_raw := prov.get("market_context_source"), dict) else None
-    )
-    fb = _load_market_context_cache_fallback(state_dir)
-    candidate_asof = mc.get("asof_session") if isinstance(mc, dict) else None
-    fallback_asof = fb.get("asof_session") if isinstance(fb, dict) else None
-    fallback_is_newer = (
-        isinstance(fallback_asof, str)
-        and isinstance(candidate_asof, str)
-        and fallback_asof > candidate_asof
-    )
-    if fb is not None and (_market_context_is_empty(mc) or fallback_is_newer):
-        mc = fb
-        source = {
-            "kind": "index_cache_fallback",
-            "computed_at_utc": fb.get("computed_at_utc"),
-            "kospi_bar_count": fb.get("kospi_bar_count"),
-            "kosdaq_bar_count": fb.get("kosdaq_bar_count"),
-        }
-    mc = mc if isinstance(mc, dict) else {}
-
-    def _board(name: str) -> dict[str, Any] | None:
-        b = mc.get(name)
-        if not isinstance(b, dict):
-            return None
-        tm = _tm_raw if isinstance(_tm_raw := b.get("trend_metrics"), dict) else {}
-        vm = _vm_raw if isinstance(_vm_raw := b.get("vol_metrics"), dict) else {}
-        fm = _fm_raw if isinstance(_fm_raw := b.get("flow_metrics"), dict) else {}
-        pm = _pm_raw if isinstance(_pm_raw := b.get("posture_metrics"), dict) else {}
-        # 모든 수치는 _finite 경유 — 손상 파일의 리터럴 NaN 토큰은 read_json_or_none 을 통과하고
-        # (JSONDecodeError 아님) _broken 게이트를 우회하는데, Starlette JSONResponse(allow_nan=False)가
-        # 그 NaN 에서 500 → /api/surface 전 패널 동시 blank. 모듈 never-crash-JSON 불변식(다른 섹션
-        # builder 와 동일 규율)을 여기서도 지킨다(검수 2026-07-18).
-        _ts = _ts_raw if isinstance(_ts_raw := b.get("trend_state"), str) else None
-        _vs = _vs_raw if isinstance(_vs_raw := b.get("volatility_state"), str) else None
-        _fs = _fs_raw if isinstance(_fs_raw := b.get("kr_flow_state"), str) else None
-        return {
-            "trend_state": b.get("trend_state"),
-            "volatility_state": b.get("volatility_state"),
-            "composite_regime": b.get("composite_regime"),
-            # O-3(거울 red line 2026-07-19): 봇이 manage 에 **실소비**하는 유효 레짐 — 같은 3라벨
-            # (trend/vol/kr_flow)에 봇의 그 순수 함수를 적용한 결정론 투영(강등 조건 SSOT =
-            # market_regime.effective_demote_axes 공유·표면 자체 규칙 0). 화면이 composite
-            # ("bull_panic")만 보여주고 봇은 sideways 로 사고하던 표시-실사고 불일치 봉합.
-            # demoted_axes = 어느 축이 bull 을 강등했나(빈 리스트 = 무강등·구 스냅샷 = None 정직).
-            "effective_manage_regime": effective_manage_regime(_ts, _vs, _fs),
-            "effective_demoted_axes": list(effective_demote_axes(_ts, _vs, _fs)),
-            # 다층 국면(owner 2026-07-19): 장기 trend x 단기 방향 → 행동 자세(급락장 "강세" 오독 차단).
-            "posture": b.get("posture") if isinstance(b.get("posture"), str) else None,
-            "kr_flow_state": b.get("kr_flow_state"),
-            "flow_asof_session": (
-                b.get("flow_asof_session")
-                if isinstance(b.get("flow_asof_session"), str) else None
-            ),
-            "flow_source": (
-                b.get("flow_source") if isinstance(b.get("flow_source"), str) else None
-            ),
-            "breadth_state": b.get("breadth_state"),
-            "advance_decline_ratio": _finite(b.get("advance_decline_ratio")),
-            # W6-e(2026-09-05): 생산자가 채우기 시작한 breadth 수치 3축. 화이트리스트가 명시라
-            # 여기 없으면 파일에 값이 있어도 화면까지 못 간다(§3-O 소비자 배선).
-            # ``index_up_breadth_down`` 은 bool 이라 _finite 를 태우지 않는다(True→1.0 왜곡 금지).
-            "above_ma200_pct": _finite(b.get("above_ma200_pct")),
-            "concentration_hhi": _finite(b.get("concentration_hhi")),
-            "index_up_breadth_down": (
-                b.get("index_up_breadth_down")
-                if isinstance(b.get("index_up_breadth_down"), bool) else None
-            ),
-            "confidence": _finite(b.get("confidence")),
-            "trend": {
-                "ma200_dist_pct": _finite(tm.get("ma200_dist_pct")),
-                "ret_63d_pct": _finite(tm.get("ret_63d_pct")),
-                "adx_14": _finite(tm.get("adx_14")),
-                "vote": _finite(tm.get("vote")),
-            },
-            "short": {
-                "ret_20d_pct": _finite(pm.get("ret_20d_pct")),
-                "dd_from_high_60d_pct": _finite(pm.get("dd_from_high_60d_pct")),
-                "ma20_dist_pct": _finite(pm.get("ma20_dist_pct")),
-                "ma50_dist_pct": _finite(pm.get("ma50_dist_pct")),
-            },
-            "vol": {
-                "rv20_annual_pct": _finite(vm.get("rv20_annual_pct")),
-                "rv20_percentile": _finite(vm.get("rv20_percentile")),
-                "atr_pct": _finite(vm.get("atr_pct")),
-                "atr_percentile": _finite(vm.get("atr_percentile")),
-            },
-            "flow": {
-                "foreign_net_z20": _finite(fm.get("foreign_net_z20")),
-                "inst_net_z20": _finite(fm.get("inst_net_z20")),
-                "foreign_cum5_krw": _finite(fm.get("foreign_cum5_krw")),
-                "foreign_cum20_krw": _finite(fm.get("foreign_cum20_krw")),
-            },
-        }
-
-    def _internals() -> dict[str, Any] | None:
-        """W6-e 시장 내부지표(``breadth_internals``) 화이트리스트 투영.
-
-        ``BoardContext`` 3필드로는 담기지 않는 20/50일선 비율·52주 신고저·평활 A/D 와 **각 축의
-        분모**가 여기 산다(생산자 = ``market_context_builder.breadth_internals_payload``). 분모를
-        빼고 비율만 내보내면 화면이 "43%"가 5,000종목 중인지 40종목 중인지 말할 수 없다.
-        """
-        raw = mc.get("breadth_internals")
-        if not isinstance(raw, dict):
-            return None
-        contract = raw.get("measurement_contract")
-        boards: dict[str, Any] = {}
-        for name, node in (raw.get("boards") or {}).items():
-            if not isinstance(node, dict) or not isinstance(name, str):
-                continue
-            board: dict[str, Any] = {
-                key: _finite(node.get(key)) for key in _BREADTH_INTERNALS_FLOAT_KEYS
-            }
-            board.update({key: node.get(key) for key in _BREADTH_INTERNALS_COUNT_KEYS})
-            board["session"] = node.get("session") if isinstance(node.get("session"), str) else None
-            board["blank_reasons"] = [
-                str(reason) for reason in (node.get("blank_reasons") or [])
-            ]
-            boards[name] = board
-        return {
-            "requested_anchor": raw.get("requested_anchor"),
-            "effective_anchor": raw.get("effective_anchor"),
-            "window_sessions": raw.get("window_sessions"),
-            "symbols_scanned": raw.get("symbols_scanned"),
-            "symbols_with_anchor_bar": raw.get("symbols_with_anchor_bar"),
-            "source": raw.get("source") if isinstance(raw.get("source"), str) else None,
-            "stale": raw.get("stale") if isinstance(raw.get("stale"), bool) else None,
-            "blank_reason": (
-                raw.get("blank_reason") if isinstance(raw.get("blank_reason"), str) else None
-            ),
-            "measurement_contract": {
-                "metric": contract.get("metric"),
-                "horizon_days": contract.get("horizon_days"),
-                "basis": contract.get("basis"),
-                "observation_unit": contract.get("observation_unit"),
-                "min_observations": contract.get("min_observations"),
-                "min_abs_t": _finite(contract.get("min_abs_t")),
-            } if isinstance(contract, dict) else None,
-            "boards": boards,
-        }
-
-    def _unsupported() -> dict[str, str] | None:
-        """산출할 수 없다고 **생산자가 각인한** 축(예: vkospi). 빈칸을 사유 없이 두지 않는다."""
-        raw = mc.get("unsupported_axes")
-        if not isinstance(raw, dict):
-            return None
-        return {
-            str(axis): str(reason) for axis, reason in raw.items() if isinstance(reason, str)
-        }
-
-    if mc:
-        # The fallback producer can have a real payload (bar counts/provenance) while still lacking
-        # the 264 completed bars required for a regime label.  Preserve that explicit reason instead
-        # of turning a partially populated object into a silent collection of null regime fields.
-        raw_reason = mc.get("blank_reason")
-        blank_reason = raw_reason if isinstance(raw_reason, str) and raw_reason.strip() else None
-    elif doc is None:
-        blank_reason = (
-            "최신 스캔 후보 파일 없음 — 지수 캐시 폴백도 미가용(재기동 직후 264봉 미만이거나 계산 대기)."
-        )
-    else:
-        blank_reason = (
-            "오늘 daily 스캔(PREMARKET/CLOSE) 산출분 없음 — market_context 는 INTRADAY 에선 계산하지 않음."
-            " 지수 캐시 폴백도 미가용."
-        )
-    return {
-        "market_regime": prov.get("market_regime")
-        if isinstance(prov.get("market_regime"), str) else None,
-        "asof_session": mc.get("asof_session"),
-        "computed_at_utc": mc.get("computed_at_utc"),
-        "data_sources": {
-            "investor_flow": mc["data_sources"]["investor_flow"]
-        } if (
-            isinstance(mc.get("data_sources"), dict)
-            and isinstance(mc["data_sources"].get("investor_flow"), str)
-        ) else {},
-        "kospi": _board("kospi"),
-        "kosdaq": _board("kosdaq"),
-        # W6-e: 보드 3필드 밖의 내부지표(분모 포함)와 UNSUPPORTED 각인. 부재 = None(구 스냅샷과
-        # "산출됐는데 비었다"를 화면이 구분할 수 있게 키 자체는 항상 낸다).
-        "breadth_internals": _internals(),
-        "unsupported_axes": _unsupported(),
-        # 같은 거래일 daily 스캔(PREMARKET/CLOSE)에서 이식된 경우 또는 SH-8.9 지수 캐시 폴백의
-        # 출처(파일/kind·scan_mode·시각) — "스캔 시점 산출인지 캐시 재계산인지" 정직 표기용.
-        # 직접 산출(daily 파일이 최신)이면 None.
-        "source": source,
-        "blank_reason": blank_reason,
-    }
-
-
-def build_market_flows_section(candidates: dict[str, Any]) -> dict[str, Any]:
-    """Project attributed board flow facts with their real completed-session anchor.
-
-    The scan trading date is not a valid substitute for the provider's latest flow date: KIS/KRX
-    investor flow can be delayed.  If either provider attribution or a board as-of date is absent,
-    expose the capability as unsupported instead of presenting a stale value as current.
-    """
-    context = candidates.get("market_context")
-    market_context = context if isinstance(context, dict) else {}
-    data_sources = market_context.get("data_sources")
-    source_contract = (
-        data_sources.get("investor_flow")
-        if isinstance(data_sources, dict) and isinstance(data_sources.get("investor_flow"), str)
-        else None
-    )
-    rows: list[dict[str, Any]] = []
-    unanchored = False
-    for key, label in (("kospi", "KOSPI"), ("kosdaq", "KOSDAQ")):
-        board = market_context.get(key)
-        if not isinstance(board, dict):
-            continue
-        flow = _flow_raw if isinstance(_flow_raw := board.get("flow"), dict) else {}
-        state = board.get("kr_flow_state")
-        has_fact = isinstance(state, str) or any(value is not None for value in flow.values())
-        if not has_fact:
-            continue
-        as_of = board.get("flow_asof_session")
-        source = board.get("flow_source")
-        if not isinstance(as_of, str) or not as_of or not isinstance(source, str) or not source:
-            unanchored = True
-            continue
-        rows.append({
-            "board": label,
-            "state": state if isinstance(state, str) else None,
-            "flow_asof_session": as_of,
-            "source": source,
-            "foreign_net_z20": _finite(flow.get("foreign_net_z20")),
-            "inst_net_z20": _finite(flow.get("inst_net_z20")),
-            "foreign_cum5_krw": _finite(flow.get("foreign_cum5_krw")),
-            "foreign_cum20_krw": _finite(flow.get("foreign_cum20_krw")),
-        })
-    supported = bool(rows) and not unanchored
-    if not supported:
-        rows = []
-    return {
-        "status": "VALID" if supported else "UNSUPPORTED",
-        "rows": rows,
-        "source": ",".join(f"{row['board']}:{row['source']}" for row in rows) or None,
-        "source_contract": source_contract,
-        "as_of": max((row["flow_asof_session"] for row in rows), default=None),
-        "computed_at_utc": market_context.get("computed_at_utc"),
-        "freshness": candidates.get("freshness"),
-        "blank_reason": None if supported else (
-            "투자자 수급 provider 또는 board별 실제 as-of 거래일이 없어 현재 수급으로 표시할 수 없음."
-        ),
-        "error": None,
-    }
-
-
-def build_briefing_session_section(
-    *,
-    candidates: dict[str, Any],
-    market_flows: dict[str, Any],
-    sector_flow: dict[str, Any],
-    sector_rs: dict[str, Any],
-    intake_funnel: dict[str, Any],
-) -> dict[str, Any]:
-    """Publish one completed-session anchor without rewriting each source's observation date."""
-
-    def normalized(value: object) -> str | None:
-        raw = str(value or "").strip()
-        if re.fullmatch(r"\d{8}", raw):
-            return f"{raw[:4]}-{raw[4:6]}-{raw[6:]}"
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
-            return raw
-        return None
-
-    context = candidates.get("market_context")
-    context = context if isinstance(context, dict) else {}
-    anchors = {
-        "market_context": normalized(context.get("asof_session")),
-        "market_flows": normalized(market_flows.get("as_of")),
-        "sector_flow": normalized(sector_flow.get("data_date")),
-        "sector_rs": normalized(sector_rs.get("ref_date") or sector_rs.get("asof")),
-    }
-    completed = [value for value in anchors.values() if value is not None]
-    session_date = max(completed, default=None)
-    source_dates = {
-        "candidate_scan": normalized(candidates.get("trading_date")),
-        "intake_funnel": normalized(intake_funnel.get("trading_date")),
-    }
-    source_dates.update(anchors)
-    stale_sources = [
-        {"section": name, "source_date": value, "session_date": session_date}
-        for name, value in source_dates.items()
-        if session_date is not None and value is not None and value < session_date
-    ]
-    return {
-        "schema": "briefing_session.v1",
-        "status": "OBSERVED" if session_date else "UNAVAILABLE",
-        "session_date": session_date,
-        "basis": "LATEST_COMPLETED_KR_SESSION" if session_date else None,
-        "anchor_dates": anchors,
-        "source_dates": source_dates,
-        "stale_sources": stale_sources,
-        "blank_reason": None if session_date else "완료된 국장 세션을 확인할 기준일이 없습니다.",
-        "error": None,
-    }
 
 
 def _count_map(raw: Any) -> dict[str, int]:
@@ -3166,55 +2709,6 @@ def _read_watchlist(
     )
 
 
-def _ownership_registration_rows(
-    kr_rows: Sequence[dict[str, Any]],
-    state_dir: Path,
-    *,
-    kr_error: object = None,
-) -> tuple[list[dict[str, Any]], str | None]:
-    """KR 표면 + US 활성 관심종목을 ownership 관측 등록집합으로 합친다.
-
-    US 원장은 공용 ``WatchlistCurationStore`` 판독 경로를 재사용한다. 파일 부재는 아직 US 관심종목이
-    없는 정상 상태지만, 손상은 빈 등록집합으로 숨기지 않고 호출자가 ``PARTIAL`` 로 각인할 오류다.
-    """
-    rows: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for source in kr_rows:
-        if not isinstance(source, dict):
-            continue
-        symbol = str(source.get("symbol") or "").strip().upper()
-        if not symbol:
-            continue
-        market = str(source.get("market") or "KR").strip().upper()
-        identity = (market, symbol)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        rows.append({**source, "symbol": symbol, "market": market})
-
-    roots = us_context_roots(state_dir)
-    if roots is None:  # ``state_dir`` 가 필수인 현재 호출에서는 방어 분기다.
-        return rows, None
-    symbols, note = read_us_watchlist_symbols(roots)
-    for symbol in sorted(symbols):
-        normalized = str(symbol or "").strip().upper()
-        identity = ("US", normalized)
-        if not normalized or identity in seen:
-            continue
-        seen.add(identity)
-        rows.append({
-            "symbol": normalized,
-            "name": normalized,
-            "market": "US",
-            "registration_source": "US_WATCHLIST",
-        })
-    errors = [str(kr_error)[:300]] if kr_error else []
-    if note and note.startswith("UNREADABLE:"):
-        errors.append(f"US 워치리스트 손상: {note}"[:300])
-    error = " | ".join(errors)[:300] or None
-    return rows, error
-
-
 def _read_latest_candidate(
     candidates_dir: Path,
     market: str,
@@ -3726,998 +3220,6 @@ def _read_market_sentiment(
 # ── 오케스트레이터(durable 소스 → 스냅샷 1개 atomic export) ──────────────────────────
 
 
-def _read_kr_macro_calendar(state_dir: Path) -> dict[str, Any]:
-    """W4-P0b KR 경제지표 발표 캘린더(mods.go.kr 일 캐시) 소축 투영 — 표시 전용·출처표시 동봉.
-    캐시 부재 = 수집 OFF(KOGL 유형 미확인) 사유가 그대로 나간다(발표 없음으로 위장 금지)."""
-    from stockbot.markets.kr.sources.kr_macro_calendar import load_kr_macro_upcoming
-
-    return load_kr_macro_upcoming(state_dir, days=45, limit=12)
-
-
-def _read_kr_earnings(state_dir: Path) -> dict[str, Any]:
-    """KR-EC 국장 실적 캘린더(kr_earnings_calendar.json 일 캐시) 화이트리스트 투영 — 표시 전용·
-    추정 라벨(estimated/basis) 관통(날조 금지 — 확정일 아님을 화면이 그대로 안다). 부재 = honest blank."""
-    raw = read_json_or_none(state_dir / "kr_earnings_calendar.json")
-    if not isinstance(raw, dict):
-        return {"rows": [], "kst_date": None,
-                "blank_reason": "kr_earnings 캐시 없음 — DART_API_KEY 미배선 또는 첫 배치 전"}
-    rows = []
-    for r in raw.get("rows") or []:
-        if not isinstance(r, dict):
-            continue
-        rows.append({k: r.get(k) for k in ("symbol", "date", "basis", "estimated", "n_samples", "deadline")})
-    return {"rows": rows[:80], "kst_date": raw.get("kst_date"),
-            "source": raw.get("source") if isinstance(raw.get("source"), str) else None,
-            "blank_reason": None}
-
-
-def _read_kr_market_news(state_dir: Path) -> dict[str, Any]:
-    """Project the durable broad KR market-news cache without fetching in the browser."""
-    raw = read_json_or_none(state_dir / "kr_market_news.json")
-    if not isinstance(raw, dict) or raw.get("schema") != "kr_market_news.v1":
-        return {
-            "schema": "kr_market_news.v1", "status": "EMPTY", "rows": [],
-            "generated_at_utc": None, "source": None,
-            "blank_reason": "국장 시장 영향 뉴스 캐시 없음 — Naver 자격증명 또는 첫 수집 확인 필요",
-        }
-    rows = []
-    for row in raw.get("rows") or []:
-        if not isinstance(row, dict) or not isinstance(row.get("title"), str):
-            continue
-        rows.append({
-            key: row.get(key)
-            for key in ("market", "topic", "title", "url", "published_at", "source")
-        })
-    return {
-        "schema": "kr_market_news.v1",
-        "status": str(raw.get("status") or ("OK" if rows else "EMPTY")),
-        "rows": rows[:80],
-        "generated_at_utc": raw.get("generated_at_utc"),
-        "source": raw.get("source") if isinstance(raw.get("source"), str) else None,
-        "failed_topics": [str(value) for value in (raw.get("failed_topics") or [])[:10]],
-        "blank_reason": None if rows else "수집된 국장 시장 영향 뉴스가 없습니다.",
-    }
-
-
-def _read_watchlist_news(state_dir: Path) -> dict[str, Any]:
-    """Project the per-watchlist-symbol news cache (no fetching in the export or the browser).
-
-    A missing file and a schema mismatch are different events: the first is "the collector has not
-    run yet", the second is "an unknown producer wrote here".  Both stay honest blanks instead of
-    an empty list that would look like "this symbol simply has no news".
-    """
-    try:
-        raw = read_json_or_none(watchlist_news_path(state_dir))
-    except (OSError, ValueError) as exc:
-        return {
-            "schema": "watchlist_news.v1", "status": "BROKEN", "rows": [],
-            "generated_at_utc": None, "source": None, "symbol_count": 0,
-            "failed_symbols": [], "blank_reason": None,
-            "error": f"관심종목 뉴스 캐시 손상: {exc}"[:300],
-        }
-    if raw is None:
-        return {
-            "schema": "watchlist_news.v1", "status": "EMPTY", "rows": [],
-            "generated_at_utc": None, "source": None, "symbol_count": 0,
-            "failed_symbols": [],
-            "blank_reason": "관심종목 뉴스 캐시 없음 — 자격증명(KR=Naver·US=Finnhub) 또는 첫 수집 확인 필요",
-        }
-    if not isinstance(raw, dict) or raw.get("schema") != "watchlist_news.v1":
-        return {
-            "schema": "watchlist_news.v1", "status": "BROKEN", "rows": [],
-            "generated_at_utc": None, "source": None, "symbol_count": 0,
-            "failed_symbols": [],
-            "blank_reason": None,
-            "error": "관심종목 뉴스 캐시 스키마 불일치(구/미지원 버전).",
-        }
-    rows: list[dict[str, Any]] = []
-    for row in raw.get("rows") or []:
-        if not isinstance(row, dict) or not isinstance(row.get("symbol"), str):
-            continue
-        items = []
-        for item in row.get("items") or []:
-            if not isinstance(item, dict) or not isinstance(item.get("title"), str):
-                continue
-            items.append({
-                key: item.get(key) for key in ("title", "url", "published_at", "source")
-            })
-            if len(items) >= 5:
-                break
-        rows.append({
-            "symbol": row.get("symbol"),
-            "name": row.get("name"),
-            "market": row.get("market"),
-            "status": row.get("status"),
-            "fetched_at_utc": row.get("fetched_at_utc"),
-            "error": row.get("error"),
-            "items": items,
-        })
-    return {
-        "schema": "watchlist_news.v1",
-        "status": str(raw.get("status") or ("OK" if rows else "EMPTY")),
-        "rows": rows[:200],
-        "generated_at_utc": raw.get("generated_at_utc"),
-        "source": raw.get("source") if isinstance(raw.get("source"), str) else None,
-        "symbol_count": len(rows),
-        "failed_symbols": [str(value) for value in (raw.get("failed_symbols") or [])[:20]],
-        "blank_reason": None if rows else "관심종목이 없거나 아직 수집된 기사가 없습니다.",
-    }
-
-
-# ── 실시간 미국 지수선물 (owner 2026-07-20 "미국 지수 선물지수로 실시간") ───────────────────────
-# 국장 장중엔 미국 현물이 닫혀 있어 유의미한 실시간 신호 = 지수 **선물**(ES/NQ — 글로벌 24h 근접).
-# 소스 = Yahoo Finance chart API(무키 공개 JSON). **봇 소비**: `interpretation_brief.
-# _facts_from_snapshot` 의 `실시간_미국선물` 로 들어가 해석 입력에 실제 반영된다(2026-07-22 배선 —
-# 그 전까지는 표시 전용이었다).
-# ⚠️ KIS 로 대체 불가(2026-07-22 판정 — 재조사 금지): 해외선물 TR `HHDFC55010000` 은 공식 마스터의
-# 실존 심볼(ESU26)·공식 예제 심볼(BONU25)에도 `rt_cd=0` + **빈 응답**이고 앱키 2종 동일 →
-# 계정 측 해외선물 **실시간시세 미개통**. 근거 전문 = `scripts/probe_kis_realtime_global.py` docstring.
-# 억지로 KIS 로 바꾸면 화면이 빈칸이 되므로 Yahoo 를 유지한다.
-# fail-soft: 실패 = 마지막 성공값 유지(나이 표기) 또는 honest blank — 외부 장애가 표면 export 를
-# 절대 죽이지 않는다. TTL 캐시로 export 데몬(10s)의 과호출 차단.
-_US_FUTURES_SYMBOLS: tuple[tuple[str, str], ...] = (
-    ("ES=F", "S&P500 선물"),
-    ("NQ=F", "나스닥100 선물"),
-)
-# ── KR 지수선물: **해결됨**(2026-08-02 실응답 — 옛 "코드 체계 미확정" 서술은 폐기) ─────────────
-# owner 요구: *"장마감해도 코스피 선물이나 코스닥 선물로 실시간 확인할 수 있잖아"*.
-#
-# 2026-07-22 판정은 종목코드를 `101W09`/`101W3000` 형으로 시도해 output1 이 전부 공백이었고
-# "코드 체계 미확정"으로 남았다. **그 코드가 틀렸던 것이다.** KIS 선물 마스터 실측 형식은 6자리
-# `A01`+연도끝자리+결제월(예 2026-09월물 `A01609`)이고, 이 코드로 부르면 output1 31필드가 전부
-# 채워진다(`scripts/probe_kis_night_futures.py` 2026-08-02 실행):
-#   · `FID_COND_MRKT_DIV_CODE=CM`(야간세션) → futs_prpr 978.40 · futs_sdpr(기준가) 1030.65
-#   · `FID_COND_MRKT_DIV_CODE=F`(정규장)   → futs_prpr 1030.65
-#   · 신원 필드 `hts_kor_isnm="F 202609"` · `futs_last_tr_date=20260910`(만기 규칙과 일치)
-# → 배선 위치는 여기가 아니라 `stockbot/markets/kr/sources/night_market.py` 이고, 소비 지점은
-#   아래 `_kr_night_live` → 스냅샷 `kr_night_live.night_futures` 다. Yahoo 는 여전히 KR 선물을
-#   싣지 않으므로(2026-07-22 실측: `quoteType=FUTURE` KR 물 부재) `_fetch_yahoo_quotes_once` 로
-#   KR 선물을 태우려던 옛 계획과 그 빈 상수(`_KR_FUTURES_SYMBOLS`)는 **삭제**했다.
-# ⚠️ 코스닥 실시간 지수는 별개 축이다 — `FHPUP02140000` + `FID_INPUT_ISCD=1001`(실측 753.34 ·
-#   `FID_MRKT_CLS_CODE` 생략 시 OPSQ2001). `FHMIF10000000` 의 output2/output3 은 코스피 종합과
-#   KOSPI200 **지수**뿐이고 코스닥은 없다. 소비 지점 = `_kr_index_live` → `kr_index_live` 섹션.
-# ── 세션 인지 절전(owner 2026-08-01 · stockbot/app/runtime/idle_policy.py) ────────────────────
-# *"주말에는 계속 실시간 데이터 안가져와도되는거 아니야? 장마감 데이터만 들고있어도"* — 맞다.
-# 해당 시장이 닫혀 있으면 그 축의 실시간 재조회를 **보류**하고 마지막 포착값을 그대로 낸다
-# (값 + 그때의 ``fetched_at_utc`` = 나이 그대로 노출). 화면을 비우거나 값을 지우는 게 아니라
-# 재조회만 멈추는 것이다(숨김 아님 — 대시보드는 계속 같은 값을 읽는다).
-# 콜드 캐시(부팅 직후)는 TTL 판정 **이전에** fetch 하므로 절전 중 기동해도 빈칸이 되지 않는다.
-# 휴장일: 이 프로세스에는 KR 거래일 캘린더(KIS)가 없어 요일+시각 폴백이다(휴장일에 1분 TTL 로
-# 재조회 = 종가 반복 조회일 뿐 무해). 미국 휴장은 규칙 캘린더라 정확히 반영된다.
-_OFF_SESSION_TTL_SEC = 1800.0
-
-
-def _live_ttl_sec(base_ttl: float, *, market_open: bool) -> float:
-    """세션이 열려 있으면 원래 TTL, 닫혀 있으면 절전 TTL(재조회 보류)."""
-    return base_ttl if market_open else max(base_ttl, _OFF_SESSION_TTL_SEC)
-
-
-_US_FUTURES_TTL_SEC = 90.0
-_us_futures_cache: dict[str, Any] = {"at_mono": None, "rows": None, "fetched_at_utc": None}
-
-# Yahoo v8 chart 판독 SSOT = ``stockbot.markets.kr.sources.night_market``(환율 심볼 SSOT 와 같은
-# 집). 여기 있던 구현을 그리로 옮겼다 — 소비자가 표면만이 아니고(야간 축·US 리스크 게이트의 USD/KRW
-# 환산) ``us_*`` 코드는 ``stockbot.surface`` 를 import 할 수 없어 표면에 두면 사본이 생긴다.
-# 이름은 기존 호출부·테스트 계약 보존을 위해 그대로 둔다(동작 byte-identical).
-_yahoo_chart_payload = yahoo_chart_payload
-_fetch_yahoo_quotes_once = fetch_yahoo_quotes
-
-
-def _fetch_us_futures_once() -> list[dict[str, Any]]:
-    """US 선물 전용 얇은 래퍼(기존 호출부·테스트 계약 보존 — 동작 byte-identical)."""
-    return _fetch_yahoo_quotes_once(_US_FUTURES_SYMBOLS)
-
-
-# 일봉 원문은 meta 1건보다 payload 가 크고(1년 ≈ 30KB/심볼) 호출 빈도가 낮은 축(6시간 TTL)이라
-# 별도 타임아웃을 둔다 — 실시간 축의 2.5s 를 그대로 쓰면 느린 응답 하나가 곡선을 통째로 날린다.
-# 실측 응답 130~150ms(2026-08-02 · 4심볼)라 5s 는 그 30배 여유다. 상한을 굳이 더 키우지 않는 이유 =
-# **export 루프 지연 예산**: 심볼 5개(미장 4 + KRW=X 환산용, 2026-08-03~) × 5s = 최악 25s 이고
-# 이 축은 6시간에 한 번만 그 비용을 낸다.
-_YAHOO_DAILY_TIMEOUT_SEC = 5.0
-
-
-def _fetch_yahoo_daily_charts_once(symbols: tuple[str, ...]) -> dict[str, Any]:
-    """Yahoo v8 chart 일봉(1y) **원문**을 심볼별로 1회 fetch → ``{심볼: payload}``.
-
-    파싱하지 않는다(운반만) — 수정종가 선택·거래일 환산·신원 검증은 소비자
-    (``trade.observe.providers.benchmark_race.parse_yahoo_daily_levels``)의 도메인 규칙이다.
-    **한 심볼 실패가 나머지를 죽이지 않는다**(키 누락으로 표현 → 소비자가 그 축만 blank 처리).
-    """
-    import httpx
-
-    out: dict[str, Any] = {}
-    if not symbols:
-        return out
-    with httpx.Client(
-        timeout=_YAHOO_DAILY_TIMEOUT_SEC, headers={"User-Agent": "Mozilla/5.0"}
-    ) as http:
-        for symbol in symbols:
-            try:
-                out[symbol] = _yahoo_chart_payload(http, symbol, interval="1d", range_="1y")
-            except Exception as exc:
-                log.debug(
-                    "yahoo_daily_chart_failed",
-                    extra={"symbol": symbol, "error": repr(exc)[:120]},
-                )
-    return out
-
-
-def _us_futures_live(fetch_fn: Any = None) -> dict[str, Any]:
-    """TTL 캐시된 라이브 선물 섹션. 실패 = 마지막 성공값(있으면) + stale 나이, 없으면 honest blank."""
-    now_mono = _time.monotonic()
-    at = _us_futures_cache["at_mono"]
-    # 지수선물은 KR 장중(미국 야간)에도 움직이므로 **둘 다 닫힌** 국면에서만 재조회를 보류한다
-    # (CME 는 주말 휴장 — 그때가 정확히 이 조건이다).
-    now = utc_now()
-    ttl = _live_ttl_sec(
-        _US_FUTURES_TTL_SEC, market_open=(kr_session_open(now) or us_session_open(now))
-    )
-    if at is not None and (now_mono - at) < ttl and _us_futures_cache["rows"]:
-        return {"rows": _us_futures_cache["rows"], "fetched_at_utc": _us_futures_cache["fetched_at_utc"],
-                "source": "yahoo", "blank_reason": None}
-    try:
-        rows = (fetch_fn or _fetch_us_futures_once)()
-    except Exception as exc:
-        log.debug("us_futures_fetch_failed", extra={"error": repr(exc)[:120]})
-        rows = []
-    if rows:
-        _us_futures_cache.update(
-            at_mono=now_mono, rows=rows, fetched_at_utc=utc_now_iso(),
-        )
-        return {"rows": rows, "fetched_at_utc": _us_futures_cache["fetched_at_utc"],
-                "source": "yahoo", "blank_reason": None}
-    if _us_futures_cache["rows"]:  # 이번 실패 — 마지막 성공값 유지(정직: fetched_at 그대로 = 나이 노출)
-        return {"rows": _us_futures_cache["rows"], "fetched_at_utc": _us_futures_cache["fetched_at_utc"],
-                "source": "yahoo", "blank_reason": None}
-    return {"rows": [], "fetched_at_utc": None, "source": "yahoo",
-            "blank_reason": "선물 시세 조회 실패(Yahoo 무응답) — 실시간 미국 신호 결손."}
-
-
-# ── KR 실시간 지수·업종 (owner 2026-07-22 "krx가 하고있는거 kis로 대체 · 실시간으로 파악가능하게") ──
-# 소스 = KIS(`stockbot/markets/kr/sources/kis_index_realtime.py` · SH-8.12 그룹 C). KRX 지수 일봉은
-# 완료봉이라 장중 갱신이 없고 스크래핑이 죽으면 통째로 결손된다(SH-8.5 코스닥 5거래일 연속). 이 경로는
-# 장중 실시간이고 마감 후엔 **마지막 포착값 + 그때의 관측시각**을 그대로 낸다(나이 노출 — 옛 값을
-# 방금 값으로 위장하지 않는다. owner 가 지적한 바로 그 결함).
-# ⚠️ rate-limit: KIS 앱키 단위 프로세스 전역이고 **가동 중 러너와 공유**한다. export 데몬은 10s 주기라
-# 무캐시면 분당 3콜 x 6회가 된다 → TTL 로 3콜/분으로 묶는다. 클라이언트는 새로 만들지 않고
-# `_shared_quote_client_or_none`(P2-5 limiter 공유)로 얻는다.
-# 소비자: ①대시보드(surface_snapshot → stockbot/surface/dashboard/surface_reader) ②해석 브리핑 입력
-# (`interpretation_brief._facts_from_snapshot` 의 `실시간_국장지수` = 봇 실소비).
-# ⚠️ 이 TTL 은 **국장 세션 중**의 값이다 — 마감 후에는 `_live_ttl_sec` 이 `_OFF_SESSION_TTL_SEC` 로
-# 늘려 재조회를 보류하고 마지막 포착값을 그대로 낸다(owner 2026-08-01 세션 인지 절전).
-_KR_INDEX_TTL_SEC = 60.0
-_KR_INDEX_SECTOR_ROWS = 40  # 실측 38행 — 상한은 폭주 가드일 뿐 절단 목적이 아니다
-_kr_index_cache: dict[str, Any] = {"at_mono": None, "section": None}
-_kr_index_provider: Any = None
-
-
-def _kr_index_quotes(snap: Any) -> dict[str, Any]:
-    """``IndexSnapshot`` → 스냅샷 투영. 값과 ``fetched_at_utc`` 는 **항상 같이** 나간다.
-
-    ``suspect``/``suspect_reason``/``plausibility_note`` = 등락률 타당성 판정(KP-4.4c ·
-    ``kis_index_realtime.check_change_plausibility``). suspect 행도 **rows 에 그대로 남는다** —
-    빼버리면 화면이 "원래 없는 데이터"로 읽고 원값(디버깅 증거)도 사라진다. desk 는 suspect 면
-    수치 대신 사유를, ``plausibility_note`` 면 수치 + 작은 주석을 낸다(둘은 배타적).
-    """
-    return {
-        "rows": [
-            {"code": q.code, "name": q.name, "current": q.current,
-             "change": q.change, "change_pct": q.change_pct,
-             "suspect": q.suspect, "suspect_reason": q.suspect_reason,
-             "plausibility_note": q.plausibility_note}
-            for q in snap.quotes[:_KR_INDEX_SECTOR_ROWS]
-        ],
-        "fetched_at_utc": snap.fetched_at_utc,
-        "source": snap.source,
-        "blank_reason": snap.blank_reason,
-    }
-
-
-def _kr_index_blank(reason: str) -> dict[str, Any]:
-    """조회 자체가 불가능할 때의 정직한 빈 섹션(조용한 ``x or {}`` 폴백 금지)."""
-    blank: dict[str, Any] = {"rows": [], "fetched_at_utc": None, "source": "kis", "blank_reason": reason}
-    return {"index": dict(blank), "kosdaq": dict(blank), "sectors": dict(blank)}
-
-
-def _all_change_fields_zero(block: Any) -> bool:
-    """Whether a populated KIS block has reset every change field to zero."""
-    rows = block.get("rows") if isinstance(block, dict) else None
-    if not isinstance(rows, list) or not rows:
-        return False
-    return all(
-        isinstance(row, dict)
-        and _finite(row.get("change")) == 0.0
-        and _finite(row.get("change_pct")) == 0.0
-        for row in rows
-    )
-
-
-def _same_index_level(left: Any, right: Any) -> bool:
-    """Compare the composite level in two projected KIS blocks without trusting change fields."""
-    left_rows = left.get("rows") if isinstance(left, dict) else None
-    right_rows = right.get("rows") if isinstance(right, dict) else None
-    if not isinstance(left_rows, list) or not isinstance(right_rows, list):
-        return False
-    left_by_code = {
-        str(row.get("code") or row.get("name") or ""): _finite(row.get("current"))
-        for row in left_rows if isinstance(row, dict)
-    }
-    right_by_code = {
-        str(row.get("code") or row.get("name") or ""): _finite(row.get("current"))
-        for row in right_rows if isinstance(row, dict)
-    }
-    for key in set(left_by_code) & set(right_by_code):
-        a, b = left_by_code[key], right_by_code[key]
-        if a is not None and b is not None:
-            return math.isclose(a, b, rel_tol=1e-7, abs_tol=0.02)
-    return False
-
-
-def _meaningful_prior_block(prior: Any, fresh: Any) -> dict[str, Any] | None:
-    """Return a same-close prior capture only when it contains a real non-zero move."""
-    if not isinstance(prior, dict) or not _same_index_level(prior, fresh):
-        return None
-    rows = prior.get("rows")
-    if not isinstance(rows, list) or not any(
-        isinstance(row, dict)
-        and (
-            abs(_finite(row.get("change")) or 0.0) > 1e-12
-            or abs(_finite(row.get("change_pct")) or 0.0) > 1e-12
-        )
-        for row in rows
-    ):
-        return None
-    return {
-        **prior,
-        "basis": "LAST_MEANINGFUL_CAPTURE",
-        "reset_reason": "KIS 장마감 후 전일대비 0 초기화 응답을 제외했습니다.",
-    }
-
-
-def _completed_daily_index_block(
-    market: str, *, state_dir: str | Path, reset_block: Any,
-    require_matching_quote: bool = True,
-) -> dict[str, Any] | None:
-    """Rebuild one composite move from the two latest completed KIS daily bars.
-
-    The fallback is accepted only when the reset quote's level equals the newest completed close;
-    this prevents an older cache from being presented as the latest session.
-    """
-    from stockbot.markets.kr.market_context.krx_index_history import cache_to_bars, load_cache
-
-    path = index_history_cache_path(market, state_dir)
-    bars = cache_to_bars(load_cache(path))
-    if len(bars) < 2:
-        return None
-    previous, latest = bars[-2], bars[-1]
-    rows = reset_block.get("rows") if isinstance(reset_block, dict) else None
-    current = (
-        _finite(rows[0].get("current"))
-        if isinstance(rows, list) and rows and isinstance(rows[0], dict)
-        else None
-    )
-    if require_matching_quote and (
-        current is None
-        or not math.isclose(current, latest.close, rel_tol=1e-7, abs_tol=0.02)
-    ):
-        return None
-    if previous.close <= 0:
-        return None
-    change = latest.close - previous.close
-    change_pct = change / previous.close * 100.0
-    try:
-        fetched_at = datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat()
-    except OSError:
-        fetched_at = None
-    return {
-        "rows": [{
-            "code": "0001" if market == "KOSPI" else "",
-            "name": "종합" if market == "KOSPI" else "코스닥 종합",
-            "current": round(latest.close, 2),
-            "change": round(change, 2),
-            "change_pct": round(change_pct, 2),
-            "suspect": False,
-            "suspect_reason": None,
-            "plausibility_note": "장마감 후 KIS 완료 일봉 2개로 전일대비를 재계산했습니다.",
-        }],
-        "fetched_at_utc": fetched_at,
-        "source": "kis_daily_close",
-        "data_date": datetime.strptime(latest.date, "%Y%m%d").date().isoformat(),
-        "basis": "COMPLETED_DAILY_BAR",
-        "reset_reason": "KIS 장마감 후 전일대비 0 초기화 응답을 제외했습니다.",
-        "blank_reason": None,
-    }
-
-
-def _repair_off_session_zero_reset(
-    section: dict[str, Any], *, settings: Any, prior: Any = None,
-) -> dict[str, Any]:
-    """Reject KIS' pre-open all-zero reset and recover only evidenced completed-session facts."""
-    now = utc_now()
-    # ``kr_session_open`` intentionally includes NXT pre-market from 08:00, but the KIS *index*
-    # endpoint is still on its pre-open reset then: previous close remains while every change field
-    # becomes 0.  The index can only be trusted as a live KRX change inside the regular/manage
-    # window.  Reuse the market-session SSOT instead of duplicating 09:00/15:40 literals.
-    krx_index_change_window = (
-        kr_session_open(now, calendar=xkrx_calendar_or_none())
-        and is_in_kr_window(now, KR_CONTINUOUS_OPEN, KR_MANAGE_SESSION_END)
-    )
-    if krx_index_change_window:
-        return section
-    if prior is None:
-        prior = _prior_network_axes(settings).get("kr_index_live")
-    prior = prior if isinstance(prior, dict) else {}
-    state_dir = resolve_state_dir(settings)
-    repaired: dict[str, Any] = {}
-    for key, market in (("index", "KOSPI"), ("kosdaq", "KOSDAQ")):
-        observed = section.get(key)
-        repaired[key] = (
-            _completed_daily_index_block(
-                market, state_dir=state_dir, reset_block=observed,
-                require_matching_quote=False,
-            )
-            or _meaningful_prior_block(prior.get(key), observed)
-            or (observed if not _all_change_fields_zero(observed) else None)
-            or {
-                "rows": [],
-                "fetched_at_utc": None,
-                "source": "kis_daily_close",
-                "blank_reason": "장마감 후 0 초기화 감지 · 동일 완료 일봉 미확보",
-                "reset_reason": "KIS 장마감 후 전일대비 0 초기화 응답을 제외했습니다.",
-            }
-        )
-    observed_sectors = section.get("sectors")
-    repaired["sectors"] = (
-        _meaningful_prior_block(prior.get("sectors"), observed_sectors)
-        or (observed_sectors if not _all_change_fields_zero(observed_sectors) else None)
-        or {
-            "rows": [],
-            "fetched_at_utc": None,
-            "source": "kis",
-            "blank_reason": "장마감 후 0 초기화 감지 · 같은 종가의 마지막 업종 포착값 미확보",
-            "reset_reason": "KIS 장마감 후 전일대비 0 초기화 응답을 제외했습니다.",
-        }
-    )
-    # Preserve additive section-level provenance/status when repairing a carried snapshot.
-    # Only the three quote blocks are replaced.
-    return {
-        **{
-            key: value for key, value in section.items()
-            if key not in {"index", "kosdaq", "sectors"}
-        },
-        **repaired,
-    }
-
-
-def _kr_index_live(settings: Any, provider: Any = None, *, prior: Any = None) -> dict[str, Any]:
-    """KR 실시간 지수(코스피·KOSPI200)·코스닥 종합·코스피 업종 섹션. TTL 캐시·fail-soft.
-
-    ``provider`` 는 테스트 주입 seam(네트워크 0). 미주입 시 KIS quote client 로 모듈 싱글턴을 1회
-    조립한다 — 매 export 마다 클라이언트를 새로 만들면 앱키 전역 rate-limit 이 프로세스 안에서
-    단편화되고(P2-5), provider 가 들고 있는 **마지막 포착값도 함께 버려진다**.
-    자격증명 부재 → honest blank(사유 문자열). export 를 절대 죽이지 않는다.
-    """
-    global _kr_index_provider
-
-    now_mono = _time.monotonic()
-    at = _kr_index_cache["at_mono"]
-    # 국장이 닫혀 있으면 지수는 한 틱도 움직이지 않는다 → 재조회 보류(마지막 포착값 유지).
-    market_open = kr_session_open(utc_now())
-    ttl = _live_ttl_sec(_KR_INDEX_TTL_SEC, market_open=market_open)
-    if provider is None and at is not None and (now_mono - at) < ttl:
-        cached: dict[str, Any] | None = _kr_index_cache["section"]
-        if cached is not None:
-            # The completed daily-history refresh and this live quote cache have different
-            # cadences.  On restart the quote cache can be built from Thursday just before the
-            # history coordinator appends Friday; returning it for the 30-minute off-session TTL
-            # then makes the surface disagree with /api/indices.  Reconcile from the local cache
-            # on every closed-session hit (network-free) and retain sectors/observation times.
-            if not market_open:
-                cached = _repair_off_session_zero_reset(
-                    cached, settings=settings, prior=prior,
-                )
-                _kr_index_cache["section"] = cached
-            return cached
-
-    if provider is None:
-        if _kr_index_provider is None:
-            try:
-                from stockbot.app.scan.live_providers import (
-                    _shared_quote_client_or_none,
-                )
-                from stockbot.markets.kr.sources.kis_index_realtime import (
-                    KisIndexRealtimeProvider,
-                )
-
-                client = _shared_quote_client_or_none(settings)
-                if client is None:
-                    return _kr_index_blank(
-                        "KIS quote 자격증명 부재 — 실시간 지수 조회 불가(KRX 지수 일봉은 완료봉)"
-                    )
-                # state_dir = 등락률 타당성 가드의 교차검증 기준(지수 일봉 캐시)이 사는 계층 루트.
-                # env 로 state 루트를 옮긴 구성에서 기본값을 쓰면 **다른 파일**을 기준으로 판정한다.
-                _kr_index_provider = KisIndexRealtimeProvider(
-                    client,
-                    state_dir=resolve_state_dir(settings),
-                )
-            except Exception as exc:
-                log.debug("kr_index_provider_build_failed", extra={"error": repr(exc)[:120]})
-                return _kr_index_blank(f"실시간 지수 provider 조립 실패({type(exc).__name__}).")
-        provider = _kr_index_provider
-
-    try:
-        section = {
-            "index": _kr_index_quotes(provider.get_index()),
-            "kosdaq": _kr_index_quotes(provider.get_kosdaq_index()),
-            "sectors": _kr_index_quotes(provider.get_sectors()),
-        }
-    except Exception as exc:  # provider 는 자체 fail-soft — 여기 도달은 계약 파손이므로 사유를 남긴다
-        log.debug("kr_index_live_failed", extra={"error": repr(exc)[:120]})
-        return _kr_index_blank(f"실시간 지수 조회 실패({type(exc).__name__}).")
-
-    section = _repair_off_session_zero_reset(section, settings=settings, prior=prior)
-    _kr_index_cache.update(at_mono=now_mono, section=section)
-    return section
-
-
-# ── 실시간 미국 지수·우량 섹터 (owner 2026-07-22 "미국지수 변동성, 미국 우량 섹터 이거도 실시간") ──
-# 소스 = KIS 해외주식 시세(`stockbot/markets/us/sources/kis_us_realtime.py` · SH-8.14-A). 그동안 이 두 축은
-# `us_market_brief.json` **일 캐시(전일 종가)** 였고 화면 라벨도 "표시 전용"이었다 — owner 가 지적한
-# 지점이다. 이제 실시간이고 **해석 브리핑 입력으로 봇이 실제로 읽는다**(아래 §소비자).
-# ⚠️ rate-limit: KIS 앱키 단위 프로세스 전역이고 **가동 중 러너와 공유**한다. export 데몬은 10s 주기라
-# 무캐시면 분당 (3+11)x6 = 84콜이 된다. → **축별 TTL 분리**:
-#   · 지수 3콜 = 60s TTL → 분당 3콜. 방향·변동성 판단축이라 해상도를 유지한다.
-#   · 섹터 11콜 = 300s TTL → 분당 2.2콜. 섹터 로테이션은 분 단위로 뒤집히는 축이 아니라 5분이면
-#     충분하고, 콜 수가 지수의 3.7배라 같은 TTL 을 주면 예산을 섹터가 독식한다.
-#   합계 ≈ 5.2콜/분(무캐시 84콜 대비 1/16).
-# 클라이언트는 새로 만들지 않고 `_shared_quote_client_or_none`(P2-5 limiter 공유)로 얻는다.
-# 소비자: ①대시보드(surface_snapshot.us_market.index_live/sectors_live) ②해석 브리핑 입력
-# (`interpretation_brief._facts_from_snapshot` 의 `실시간_미국지수`·`실시간_미국섹터` = 봇 실소비).
-# ⚠️ 두 TTL 다 **미장 세션 중**의 값이다 — 미장 마감 후에는 `_live_ttl_sec` 이 재조회를 보류한다
-# (마지막 포착값 + 그때의 관측시각 유지 · owner 2026-08-01 세션 인지 절전).
-_US_INDEX_TTL_SEC = 60.0
-_US_SECTOR_TTL_SEC = 300.0
-_us_realtime_cache: dict[str, Any] = {
-    "index_at_mono": None, "index": None, "sectors_at_mono": None, "sectors": None,
-}
-_us_realtime_provider: Any = None
-
-
-def _us_quotes_section(snap: Any) -> dict[str, Any]:
-    """``UsQuoteSnapshot`` → 스냅샷 투영. 값과 ``fetched_at_utc`` 는 **항상 같이** 나간다.
-
-    행마다 ``market`` 을 싣는다 — 미장은 서양식 색(초록↑/빨강↓)이라 국장(빨강↑/파랑↓)과 규약이
-    다르고, 표면이 심볼명으로 시장을 추측하면 안 된다.
-    """
-    return {
-        "rows": [
-            # ``change``/``change_pct`` 는 파생값이라 부동소수 잡음(5.839999999999918)이 그대로
-            # 스냅샷·LLM 입력에 새면 안 된다 → 반올림. ``current``/``prev_close`` 는 KIS 원본
-            # 정밀도(4자리)라 손대지 않는다(원본 훼손 금지).
-            {"symbol": q.symbol, "label": q.label, "current": q.current,
-             "prev_close": q.prev_close, "change": round(q.change, 4),
-             "change_pct": round(q.change_pct, 2), "market": q.market}
-            for q in snap.quotes
-        ],
-        "fetched_at_utc": snap.fetched_at_utc,
-        "source": snap.source,
-        "market": snap.market,
-        "blank_reason": snap.blank_reason,
-    }
-
-
-def _us_realtime_blank(reason: str) -> dict[str, Any]:
-    """조회 자체가 불가능할 때의 정직한 빈 섹션(조용한 ``x or {}`` 폴백 금지)."""
-    from stockbot.markets.us.sources.kis_us_realtime import US_MARKET_TAG
-
-    blank: dict[str, Any] = {"rows": [], "fetched_at_utc": None, "source": "kis",
-             "market": US_MARKET_TAG, "blank_reason": reason}
-    return {"index_live": dict(blank), "sectors_live": dict(blank)}
-
-
-def _us_realtime_live(settings: Any, provider: Any = None) -> dict[str, Any]:
-    """실시간 미국 지수·섹터 섹션. **축별 TTL**(지수 60s · 섹터 300s)·fail-soft.
-
-    ``provider`` 는 테스트 주입 seam(네트워크 0). 미주입 시 KIS quote client 로 모듈 싱글턴을 1회
-    조립한다 — 매 export 마다 새로 만들면 앱키 전역 rate-limit 이 프로세스 안에서 단편화되고(P2-5),
-    provider 가 들고 있는 **마지막 포착값도 함께 버려진다**.
-    자격증명 부재 → honest blank(사유 문자열). export 를 절대 죽이지 않는다.
-    """
-    global _us_realtime_provider
-
-    # 주입 provider 는 테스트 seam 이므로 TTL 캐시를 타지 않는다(모듈 전역 캐시가 호출 간에 새지
-    # 않게 — `_kr_index_live` 와 같은 규약).
-    use_cache = provider is None
-    if provider is None:
-        if _us_realtime_provider is None:
-            try:
-                from stockbot.app.scan.live_providers import (
-                    _shared_quote_client_or_none,
-                )
-                from stockbot.markets.us.sources.kis_us_realtime import KisUsRealtimeProvider
-
-                client = _shared_quote_client_or_none(settings)
-                if client is None:
-                    return _us_realtime_blank(
-                        "KIS quote 자격증명 부재 — 실시간 미국 지수·섹터 조회 불가"
-                        "(us_market_brief 는 전일 종가 일 캐시)"
-                    )
-                _us_realtime_provider = KisUsRealtimeProvider(client)
-            except Exception as exc:
-                log.debug("us_realtime_provider_build_failed", extra={"error": repr(exc)[:120]})
-                return _us_realtime_blank(f"실시간 미국 시세 provider 조립 실패({type(exc).__name__}).")
-        provider = _us_realtime_provider
-
-    now_mono = _time.monotonic()
-    section: dict[str, Any] = {}
-    # 두 축을 **독립 TTL** 로 판정한다 — 한 축이 만료돼도 다른 축을 덩달아 재조회하지 않는다
-    # (섹터 11콜이 지수 60s 주기에 끌려가면 rate-limit 예산을 독식한다).
-    axes = (
-        ("index_live", "index", _US_INDEX_TTL_SEC, provider.get_index),
-        ("sectors_live", "sectors", _US_SECTOR_TTL_SEC, provider.get_sectors),
-    )
-    # 미장이 닫혀 있으면 지수·섹터 값이 고정이라 재조회를 보류한다(마지막 포착값 + 나이 유지).
-    us_open = us_session_open(utc_now())
-    for out_key, cache_key, base_ttl, getter in axes:
-        ttl = _live_ttl_sec(base_ttl, market_open=us_open)
-        at = _us_realtime_cache[f"{cache_key}_at_mono"]
-        cached = _us_realtime_cache[cache_key]
-        if use_cache and at is not None and (now_mono - at) < ttl and cached is not None:
-            section[out_key] = cached
-            continue
-        try:
-            fresh = _us_quotes_section(getter())
-        except Exception as exc:  # provider 는 자체 fail-soft — 도달 = 계약 파손이므로 사유를 남긴다
-            log.debug("us_realtime_failed", extra={"axis": out_key, "error": repr(exc)[:120]})
-            section[out_key] = _us_realtime_blank(
-                f"실시간 미국 시세 조회 실패({type(exc).__name__})."
-            )[out_key]
-            continue
-        if use_cache:
-            _us_realtime_cache[cache_key] = fresh
-            _us_realtime_cache[f"{cache_key}_at_mono"] = now_mono
-        section[out_key] = fresh
-    return section
-
-
-# ── KR 야간 시장 축 (owner 2026-08-02 · 타 서비스 실물 대조) ─────────────────────────────────
-# 요구: *"정규장 닫힌 시간에 삼성·하닉·현대차가 밖에서 얼마인지"* + *"지금 시장이 공포인지 탐욕인지"*.
-# 소스 = 토큰화 perp(Binance·Hyperliquid 무키) · 런던 GDR(Yahoo) · KRX 야간선물(KIS quote-split
-# prod 앱키) · 환율/VIX(Yahoo). 조립은 `stockbot/markets/kr/sources/night_market.py` 소관이고 여기는
-# TTL·주입·투영만 한다.
-#
-# ⚠️ **TTL 위상이 다른 축과 정반대다.** 다른 실시간 축(`_kr_index_live`·`_us_realtime_live`)은
-# "그 시장이 열려 있을 때 자주, 닫히면 보류"인데, 야간 축은 **국장이 닫혀 있을 때가 존재 이유**다:
-#   · KR 정규장 열림  → 정규장 시세가 정본이므로 야간 축 재조회 **보류**(마지막 값 유지)
-#   · KR 정규장 닫힘  → 90s TTL 로 갱신(이때가 이 카드가 일하는 시간)
-# 그래서 기존 `_live_ttl_sec` 을 **`market_open=not kr_session_open(...)`** 로 부른다. 여기서
-# 절전 게이트를 그대로 베끼면(=kr_session_open 을 그대로 넘기면) 야간 카드가 밤새 얼어붙는다.
-_KR_NIGHT_TTL_SEC = 90.0
-_kr_night_cache: dict[str, Any] = {"at_mono": None, "section": None}
-_kr_night_provider: Any = None
-_TOKENIZED_MARKETS_TTL_SEC = 300.0
-_tokenized_markets_cache: dict[str, Any] = {"at_mono": None, "section": None}
-_tokenized_markets_provider: Any = None
-_STOCK_WHALE_TTL_SEC = 900.0
-_stock_whale_cache: dict[str, Any] = {"at_mono": None, "symbols": None, "section": None}
-_stock_whale_provider: Any = None
-
-
-def _night_quote_row(quote: Any, *, price_key: str) -> dict[str, Any]:
-    """``NightQuote`` → 스냅샷 행. 값과 ``fetched_at``·``status``·``blank_reason`` 은 항상 같이 간다.
-
-    ``price_key`` = 상품 종류에 맞는 필드명(토큰화 perp = ``perp`` · GDR = ``gdr``) — 소비자가
-    "무엇의 가격인지"를 키 이름으로 읽는다.
-    """
-    return {
-        "symbol": quote.symbol,
-        "name": quote.name,
-        "venue": quote.venue,
-        f"{price_key}_usd": quote.price_usd,
-        f"{price_key}_krw": quote.price_krw,
-        "close_krw": quote.close_krw,
-        "close_date": quote.close_date,
-        "change_pct": quote.change_pct,
-        "cross_venue_diff_pct": quote.cross_venue_diff_pct,
-        "fetched_at": quote.fetched_at_utc,
-        "status": quote.status,
-        "blank_reason": quote.blank_reason,
-        "source_type": "EQUITY_PERPETUAL_PROXY" if price_key == "perp" else "DEPOSITARY_RECEIPT",
-        "shareholder_rights": False if price_key == "perp" else None,
-        "disclaimer": (
-            "현금결제 무기한 파생상품의 마크가격; 원주 소유권·배당·의결권 없음."
-            if price_key == "perp" else None
-        ),
-    }
-
-
-def _night_futures_row(quote: Any) -> dict[str, Any]:
-    """``NightFuturesQuote`` → 스냅샷 투영. ``change_basis``·``base_price`` 를 반드시 동봉한다
-    (야간세션 등락의 분모는 전일 종가가 아니라 기준가다 — 라벨 없이 숫자만 내면 거짓이 된다)."""
-    return {
-        "contract_code": quote.contract_code,
-        "contract_name": quote.contract_name,
-        "market_div": quote.market_div,
-        "price": quote.price,
-        "base_price": quote.base_price,
-        "change": quote.change,
-        "change_pct": quote.change_pct,
-        "change_basis": quote.change_basis,
-        "last_trade_date": quote.last_trade_date,
-        "session_state": quote.session_state,
-        "observed_at_utc": quote.observed_at_utc,
-    }
-
-
-def _fear_greed_section(gauge: Any) -> dict[str, Any]:
-    """``FearGreedGauge`` → 스냅샷 투영. **재료 전량**(가용·미가용 모두)을 싣는다 — 합성 점수만
-    내보내면 화면이 블랙박스가 되고 소비자가 "왜 공포인지"를 검증할 수 없다."""
-    return {
-        "score": gauge.score,
-        "label": gauge.label,
-        "available_count": gauge.available_count,
-        "component_count": gauge.component_count,
-        "components": [
-            {"key": c.key, "label": c.label, "value": c.value, "unit": c.unit,
-             "score": c.score, "available": c.available, "detail": c.detail,
-             # 재료별 관측 시각 — 화면이 "각 재료를 언제 불러왔는가"를 정확히 말할 수 있어야
-             # 한다(owner 2026-08-26: 낡은 재료가 시각 없이 합성돼 '탐욕'으로 위장된 실사고).
-             "observed_at_utc": c.observed_at_utc}
-            for c in gauge.components
-        ],
-        "blank_reason": gauge.blank_reason,
-    }
-
-
-def _kr_night_section(snapshot: Any) -> dict[str, Any]:
-    """``NightMarketSnapshot`` → ``kr_night_live`` 섹션."""
-    from stockbot.markets.kr.sources.night_market import NIGHT_MARKET_SCHEMA
-
-    tokenized = [_night_quote_row(q, price_key="perp") for q in snapshot.tokenized]
-    gdr = [_night_quote_row(q, price_key="gdr") for q in snapshot.gdr]
-    priced = [r for r in (*tokenized, *gdr) if r.get("change_pct") is not None]
-    has_any = bool(priced) or snapshot.night_futures is not None
-    return {
-        "schema": NIGHT_MARKET_SCHEMA,
-        "status": "OBSERVED" if has_any else "EMPTY",
-        "tokenized": tokenized,
-        "gdr": gdr,
-        "night_futures": (
-            _night_futures_row(snapshot.night_futures)
-            if snapshot.night_futures is not None
-            else {"blank_reason": snapshot.night_futures_blank_reason}
-        ),
-        # 역외 KOSPI200 perp — **야간선물이 아니다**. 별도 키 + 자체 기준 라벨로 분리한다.
-        "index_perp": (
-            _night_futures_row(snapshot.index_perp) if snapshot.index_perp is not None else None
-        ),
-        "fear_greed": _fear_greed_section(snapshot.fear_greed),
-        "usdkrw": snapshot.usdkrw,
-        "usdkrw_blank_reason": snapshot.usdkrw_blank_reason,
-        "source": "binance+hyperliquid+yahoo+kis",
-        "fetched_at_utc": snapshot.as_of,
-        "as_of": snapshot.as_of,
-        "blank_reason": None if has_any else "야간 축 전 소스 결손 — 개별 행의 사유를 확인한다.",
-    }
-
-
-def _kr_night_blank(reason: str, *, status: str = "EMPTY") -> dict[str, Any]:
-    """조회 자체가 불가능할 때의 정직한 빈 섹션(조용한 ``x or {}`` 폴백 금지)."""
-    return {
-        "schema": "kr_night_live.v1",
-        "status": status,
-        "tokenized": [],
-        "gdr": [],
-        "night_futures": {"blank_reason": reason},
-        "index_perp": None,
-        "fear_greed": {
-            "score": None, "label": "판정불가", "available_count": 0, "component_count": 0,
-            "components": [], "blank_reason": reason,
-        },
-        "usdkrw": None,
-        "usdkrw_blank_reason": reason,
-        "source": "binance+hyperliquid+yahoo+kis",
-        "fetched_at_utc": None,
-        "as_of": None,
-        "blank_reason": reason,
-    }
-
-
-def _us_futures_change_marks(futures_section: Any) -> tuple[list[float], str | None]:
-    """``_us_futures_live`` 섹션에서 ES/NQ 등락% + **대표 관측 시각**(가장 오래된 기여 시각)을
-    뽑는다(재조회 0 — 같은 관측을 재사용). 시각은 행의 ``market_time_utc``(거래소 체결시각)
-    우선, 없으면 섹션 ``fetched_at_utc``. 하나도 못 정하면 None — 공포탐욕 신선도 게이트가
-    그 재료를 제외한다(시각 없는 재료를 신선으로 강등하지 않는다).
-    """
-    if not isinstance(futures_section, dict):
-        return [], None
-    section_at = futures_section.get("fetched_at_utc")
-    pcts: list[float] = []
-    times: list[str | None] = []
-    for row in futures_section.get("rows") or []:
-        if not isinstance(row, dict):
-            continue
-        pct = _finite(row.get("change_pct"))
-        if pct is not None:
-            pcts.append(pct)
-            times.append(row.get("market_time_utc") or section_at)
-    from stockbot.markets.kr.sources.night_market import oldest_observed_iso
-
-    return pcts, oldest_observed_iso(times)
-
-
-def _kr_night_live(
-    settings: Any,
-    provider: Any = None,
-    *,
-    us_futures_pcts: Sequence[float] = (),
-    us_futures_observed_at: str | None = None,
-) -> dict[str, Any]:
-    """KR 야간 시장 축 섹션(토큰화 perp · GDR · 야간선물 · 공포탐욕). TTL 캐시·fail-soft.
-
-    ``provider`` 는 테스트 주입 seam(네트워크 0). 미주입 시 모듈 싱글턴을 1회 조립한다 — 매 export
-    마다 새로 만들면 KIS 앱키 rate-limit 이 프로세스 안에서 단편화된다(P2-5).
-    KIS 자격증명이 없어도 **무키 축(perp·GDR·환율·VIX)은 그대로 산다** — 야간선물 축만 blank 다.
-    """
-    global _kr_night_provider
-
-    use_cache = provider is None
-    now_mono = _time.monotonic()
-    at = _kr_night_cache["at_mono"]
-    # 위상 반전: 국장이 **닫혀 있을 때** 자주 갱신한다(§위 주석). `market_open` 인자에 부정을 넘긴다.
-    ttl = _live_ttl_sec(_KR_NIGHT_TTL_SEC, market_open=not kr_session_open(utc_now()))
-    if use_cache and at is not None and (now_mono - at) < ttl:
-        cached: dict[str, Any] | None = _kr_night_cache["section"]
-        if cached is not None:
-            return cached
-
-    if provider is None:
-        if _kr_night_provider is None:
-            try:
-                from stockbot.app.scan.live_providers import (
-                    _shared_quote_client_or_none,
-                )
-                from stockbot.markets.kr.sources.night_market import NightMarketProvider
-
-                _kr_night_provider = NightMarketProvider(
-                    yahoo_fetch=_fetch_yahoo_quotes_once,
-                    kis_client=_shared_quote_client_or_none(settings),
-                    observe_dir=resolve_observe_dir(settings),
-                )
-            except Exception as exc:
-                log.debug("kr_night_provider_build_failed", extra={"error": repr(exc)[:120]})
-                return _kr_night_blank(f"야간 축 provider 조립 실패({type(exc).__name__}).")
-        provider = _kr_night_provider
-
-    try:
-        section = _kr_night_section(provider.snapshot(
-            us_futures_pcts=us_futures_pcts,
-            us_futures_observed_at=us_futures_observed_at,
-        ))
-    except Exception as exc:  # provider 는 축별 자체 fail-soft — 도달 = 계약 파손이므로 사유를 남긴다
-        log.debug("kr_night_live_failed", extra={"error": repr(exc)[:120]})
-        return _kr_night_blank(f"야간 축 조립 실패({type(exc).__name__}).")
-
-    if use_cache:
-        _kr_night_cache.update(at_mono=now_mono, section=section)
-    return section
-
-
-def _tokenized_markets_blank(reason: str, *, status: str = "UNAVAILABLE") -> dict[str, Any]:
-    return {
-        "schema": "tokenized_markets.v1",
-        "status": status,
-        "as_of": None,
-        "source": "Bybit public market API",
-        "rows": [],
-        "counts": {"BYBIT_XSTOCK_SPOT": 0, "BYBIT_TRADFI_PERP": 0},
-        "errors": [],
-        "blank_reason": reason,
-    }
-
-
-def _tokenized_markets_live(provider: Any = None) -> dict[str, Any]:
-    """Backed spot tokens and equity perps as separate, all-session product types."""
-    global _tokenized_markets_provider
-
-    use_cache = provider is None
-    now_mono = _time.monotonic()
-    at = _tokenized_markets_cache["at_mono"]
-    if use_cache and at is not None and now_mono - at < _TOKENIZED_MARKETS_TTL_SEC:
-        cached: dict[str, Any] | None = _tokenized_markets_cache["section"]
-        if cached is not None:
-            return cached
-    if provider is None:
-        if _tokenized_markets_provider is None:
-            try:
-                from stockbot.analysis.tokenized_markets import TokenizedMarketsProvider
-
-                _tokenized_markets_provider = TokenizedMarketsProvider()
-            except Exception as exc:
-                return _tokenized_markets_blank(
-                    f"토큰화 시장 provider 조립 실패({type(exc).__name__})."
-                )
-        provider = _tokenized_markets_provider
-    try:
-        _snapshot = provider.snapshot()
-        if not isinstance(_snapshot, dict):
-            raise TypeError("snapshot must be a dict")
-        section: dict[str, Any] = _snapshot
-    except Exception as exc:
-        section = _tokenized_markets_blank(
-            f"토큰화 시장 조회 실패({type(exc).__name__})."
-        )
-    if use_cache:
-        _tokenized_markets_cache.update(at_mono=now_mono, section=section)
-    return section
-
-
-def _stock_whale_blank(reason: str, *, status: str = "UNAVAILABLE") -> dict[str, Any]:
-    return {
-        "schema": "external_position_consensus.v1",
-        "status": status,
-        "as_of": None,
-        "source": "Hyperliquid public leaderboard + xyz clearinghouseState",
-        "source_type": "HL_HIP3_PERP",
-        "rows": [],
-        "registered_symbols": [],
-        "unmapped_symbols": [],
-        "attempted_wallets": 0,
-        "successful_wallets": 0,
-        "errors": [],
-        "blank_reason": reason,
-        "disclaimer": "주식 연동 perp 포지션 프록시이며 원주 주주 거래가 아닙니다.",
-    }
-
-
-def _stock_whale_live(
-    registered_rows: Sequence[dict[str, Any]], provider: Any = None
-) -> dict[str, Any]:
-    """Large-account HIP-3 positions restricted to active registered stocks."""
-    global _stock_whale_provider
-
-    symbols = tuple(sorted({
-        str(row.get("symbol") or "").strip().upper()
-        for row in registered_rows if isinstance(row, dict) and row.get("symbol")
-    }))
-    if not symbols:
-        return _stock_whale_blank("등록된 주식 심볼이 없어 고래 추적 대상을 만들 수 없습니다.", status="EMPTY")
-    use_cache = provider is None
-    now_mono = _time.monotonic()
-    at = _stock_whale_cache["at_mono"]
-    if (
-        use_cache and at is not None
-        and _stock_whale_cache["symbols"] == symbols
-        and now_mono - at < _STOCK_WHALE_TTL_SEC
-    ):
-        cached: dict[str, Any] | None = _stock_whale_cache["section"]
-        if cached is not None:
-            return cached
-    if provider is None:
-        if _stock_whale_provider is None:
-            try:
-                from stockbot.analysis.stock_whale_positions import (
-                    StockWhalePositionProvider,
-                )
-
-                _stock_whale_provider = StockWhalePositionProvider()
-            except Exception as exc:
-                return _stock_whale_blank(
-                    f"주식 고래 provider 조립 실패({type(exc).__name__})."
-                )
-        provider = _stock_whale_provider
-    try:
-        _snapshot = provider.snapshot(registered_rows)
-        if not isinstance(_snapshot, dict):
-            raise TypeError("snapshot must be a dict")
-        section: dict[str, Any] = _snapshot
-    except Exception as exc:
-        section = _stock_whale_blank(f"주식 고래 조회 실패({type(exc).__name__}).")
-    if use_cache:
-        _stock_whale_cache.update(at_mono=now_mono, symbols=symbols, section=section)
-    return section
-
-
 # ── 벤치마크 레이스 보드 (owner 2026-08-02 · 포트폴리오 운용 봇 전환 1단계) ────────────────────
 # 요구: *"우리 봇 vs 워런 버핏(버크셔) vs 캐시 우드(ARK) vs 지수 — 수익률 레이스"*.
 # 소스 = Yahoo 일봉 4심볼(BRK-B·ARKK·^GSPC·^IXIC) + **로컬 지수 캐시**(코스피/코스닥 · 네트워크 0)
@@ -4883,9 +3385,6 @@ def _benchmark_race_live(
 # ⚠️ 키가 없을 때의 NOT_CONFIGURED 섹션은 **TTL 캐시에 넣지 않는다**: env 에 키가 영속된 뒤
 # 6시간 동안 "미설정"이 굳어버리면 대표님이 키를 넣고도 빈 화면을 보게 된다(네트워크 0이라 재판정
 # 비용도 없다).
-#: 비-US 발표 일정 투영 상한(45일 창).  실측 주간 export 는 9통화 114행이라 창 전체로도
-#: 수백 행 규모다 — 스냅샷 크기(S13 다이어트)와 화면 가독을 위해 시간순 앞에서 자른다.
-_MACRO_FOREIGN_UPCOMING_LIMIT = 40
 _MACRO_KR_TTL_SEC = 21600.0     # 6h
 _macro_kr_cache: dict[str, Any] = {"at_mono": None, "section": None}
 _macro_kr_provider: Any = None
@@ -5203,454 +3702,6 @@ def _customs_trade_live(settings: Any, provider: Any = None) -> dict[str, Any]:
     return section
 
 
-def _read_us_market(state_dir: Path) -> dict[str, Any]:
-    """전일 미국장 브리핑(us_market_brief.json — us_trade.observe.us_market_brief 일 캐시) 화이트리스트
-    투영(owner 2026-07-19 "미장 소식"). 부재/파손 = honest blank(키 미배선·러너 미가동). 재계산·추가
-    fetch 0(캐시 직독).
-
-    ⚠️ 여기 실리는 ``quotes``/``sectors`` 는 **전일 확정 종가**다(일 캐시). 같은 축의 **실시간**은
-    ``_us_realtime_live``(KIS · SH-8.14-A)가 ``index_live``/``sectors_live`` 로 따로 낸다 —
-    나이가 다른 두 사실을 한 키에 합치지 않는다(합치면 소비자가 어느 쪽이 지금인지 구분 못 한다)."""
-    path = state_dir / "us_market_brief.json"
-    blank: dict[str, Any] = {"schema_version": None, "quotes": [], "news": [], "kst_date": None, "fetched_at_utc": None,
-             "market_data_at_utc": None,
-             "blank_reason": "us_market_brief 캐시 없음 — FINNHUB_API_KEY 미배선 또는 러너 미가동"}
-    raw = read_json_or_none(path)
-    if not isinstance(raw, dict):
-        return blank
-    quotes = []
-    for q in raw.get("quotes") or []:
-        if not isinstance(q, dict):
-            continue
-        quotes.append({
-            "symbol": str(q.get("symbol") or ""),
-            "label": str(q.get("label") or ""),
-            "current": _finite(q.get("current")),
-            "prev_close": _finite(q.get("prev_close")),
-            "change_pct": _finite(q.get("change_pct")),
-            # Cache write time is not the same as the market observation time.  Keep the
-            # provider timestamp so the surface can label an intraday cache honestly.
-            "ts_epoch": _finite(q.get("ts_epoch")),
-        })
-    news = []
-    for n in raw.get("news") or []:
-        if not isinstance(n, dict) or not n.get("headline"):
-            continue
-        _url = n.get("url")
-        news.append({
-            "headline": str(n.get("headline")),
-            "source": str(n.get("source") or ""),
-            "ts_epoch": _finite(n.get("ts_epoch")),
-            # 클릭 이동(owner) — http(s) 만 통과(표시층 주입 방어).
-            "url": _url if isinstance(_url, str) and _url.startswith(("http://", "https://")) else None,
-            "summary": str(n.get("summary") or "") or None,
-        })
-    sectors = []
-    for s in raw.get("sectors") or []:
-        if not isinstance(s, dict):
-            continue
-        sectors.append({
-            "symbol": str(s.get("symbol") or ""),
-            "label": str(s.get("label") or ""),
-            "change_pct": _finite(s.get("change_pct")),
-        })
-    earnings = []
-    for e in raw.get("earnings") or []:
-        if not isinstance(e, dict) or not e.get("date") or not e.get("symbol"):
-            continue
-        earnings.append({
-            "date": str(e.get("date")), "symbol": str(e.get("symbol")),
-            "hour": e.get("hour") if isinstance(e.get("hour"), str) else None,
-            "quarter": (
-                e.get("quarter") if isinstance(e.get("quarter"), int)
-                and not isinstance(e.get("quarter"), bool) else None
-            ),
-            "year": (
-                e.get("year") if isinstance(e.get("year"), int)
-                and not isinstance(e.get("year"), bool) else None
-            ),
-            "eps_estimate": _finite(e.get("eps_estimate")),
-            "revenue_estimate": _finite(e.get("revenue_estimate")),
-            "eps_prior_year_actual": _finite(e.get("eps_prior_year_actual")),
-            "eps_prior_year_period": (
-                str(e.get("eps_prior_year_period"))
-                if e.get("eps_prior_year_period") else None
-            ),
-            "eps_yoy_status": str(e.get("eps_yoy_status") or "UNAVAILABLE"),
-            "eps_yoy_delta": _finite(e.get("eps_yoy_delta")),
-            "eps_yoy_pct": _finite(e.get("eps_yoy_pct")),
-            "eps_yoy_reason": str(e.get("eps_yoy_reason") or "") or None,
-        })
-    econ = []
-    for e in raw.get("econ_calendar") or []:
-        if not isinstance(e, dict) or not e.get("date") or not e.get("name"):
-            continue
-        # 일정 소스는 현재 FRED(date/name)만 채우지만, 향후 공식 발표값 소스가
-        # actual/estimate/previous를 보강할 때 surface 경계에서 잘리지 않게 계약을
-        # 먼저 고정한다. 값이 없으면 None — 화면은 이를 발표 전/미수집으로 표시한다.
-        econ.append({
-            "event_id": str(e.get("event_id") or "") or None,
-            "date": str(e.get("date")),
-            "name": str(e.get("name")),
-            "actual": _finite(e.get("actual")),
-            "estimate": _finite(e.get("estimate")),
-            "survey_consensus": _finite(e.get("survey_consensus", e.get("estimate"))),
-            "model_nowcast": _finite(e.get("model_nowcast")),
-            "previous": _finite(e.get("previous")),
-            "previous_initial": _finite(e.get("previous_initial")),
-            "previous_revised": _finite(e.get("previous_revised")),
-            "unit": str(e.get("unit") or "") or None,
-            "importance": str(e.get("importance") or "") or None,
-            "scheduled_at_utc": (
-                str(e.get("scheduled_at_utc")) if e.get("scheduled_at_utc") else None
-            ),
-            "released_at_utc": (
-                str(e.get("released_at_utc")) if e.get("released_at_utc") else None
-            ),
-            "quality": str(e.get("quality") or "") or None,
-            "source_status": str(e.get("source_status") or "") or None,
-            "source_url": (
-                e.get("source_url") if isinstance(e.get("source_url"), str)
-                and e.get("source_url", "").startswith(("http://", "https://")) else None
-            ),
-        })
-    quote_epochs = [
-        ts for q in quotes
-        if isinstance(ts := q.get("ts_epoch"), (int, float))
-        and not isinstance(ts, bool) and ts > 0
-    ]
-    market_data_at_utc = None
-    if quote_epochs:
-        try:
-            market_data_at_utc = datetime.fromtimestamp(
-                max(quote_epochs), UTC
-            ).isoformat()
-        except (OSError, OverflowError, ValueError):
-            market_data_at_utc = None
-    return {
-        "schema_version": (
-            str(raw.get("schema_version")) if raw.get("schema_version") else None
-        ),
-        "quotes": quotes, "news": news, "sectors": sectors, "earnings": earnings,
-        "econ_calendar": econ,
-        "kst_date": raw.get("kst_date") if isinstance(raw.get("kst_date"), str) else None,
-        "fetched_at_utc": (
-            raw.get("fetched_at_utc") if isinstance(raw.get("fetched_at_utc"), str) else None
-        ),
-        "market_data_at_utc": market_data_at_utc,
-        "blank_reason": None if (quotes or news) else "캐시에 데이터 0(fetch 실패 지속)",
-    }
-
-
-def _project_prediction_markets(value: object) -> list[dict[str, Any]]:
-    """Whitelist finalized on-chain CONTEXT_ONLY fills; malformed rows are not promoted."""
-    if not isinstance(value, list):
-        return []
-    projected: list[dict[str, Any]] = []
-    for raw in value[:12]:
-        if not isinstance(raw, dict):
-            continue
-        probability = _finite(raw.get("probability"))
-        if (
-            probability is None
-            or not 0.0 <= probability <= 1.0
-            or raw.get("provider") != "POLYMARKET"
-            or raw.get("provider_route") != "POLYGON_ONCHAIN"
-            or raw.get("probability_basis") != "LAST_CONFIRMED_ONCHAIN_FILL"
-            or raw.get("mapping_basis") != "EXACT_ONCHAIN_TOKEN_REGISTRY"
-            or raw.get("confirmation_basis") != "POLYGON_FINALIZED_BLOCK_TAG"
-            or raw.get("chain_id") != 137
-            or raw.get("decision_use") != "CONTEXT_ONLY"
-        ):
-            continue
-        source_url = str(raw.get("source_url") or "")[:500]
-        if not source_url.startswith("https://polymarket.com/event/"):
-            source_url = ""
-        evidence_url = str(raw.get("evidence_url") or "")[:500]
-        if not re.fullmatch(
-            r"https://polygonscan\.com/tx/0x[0-9a-fA-F]{64}#eventlog",
-            evidence_url,
-        ):
-            evidence_url = ""
-        token_id = str(raw.get("outcome_token_id") or "")[:78]
-        block_number = raw.get("block_number")
-        log_index = raw.get("log_index")
-        if (
-            not token_id.isdigit()
-            or int(token_id) <= 0
-            or isinstance(block_number, bool)
-            or not isinstance(block_number, int)
-            or block_number < 0
-            or isinstance(log_index, bool)
-            or not isinstance(log_index, int)
-            or log_index < 0
-        ):
-            continue
-        volume = _finite(raw.get("volume_usd"))
-        liquidity = _finite(raw.get("liquidity_usd"))
-        projected.append({
-            "provider": "POLYMARKET",
-            "provider_route": "POLYGON_ONCHAIN",
-            "mapping_id": str(raw.get("mapping_id") or "")[:160] or None,
-            "market_id": None,
-            "condition_id": str(raw.get("condition_id") or "")[:160] or None,
-            "outcome_token_id": token_id,
-            "market_slug": str(raw.get("market_slug") or "")[:240] or None,
-            "question": str(raw.get("question") or "")[:500] or None,
-            "outcome_label": str(raw.get("outcome_label") or "")[:120] or None,
-            "probability": probability,
-            "probability_basis": "LAST_CONFIRMED_ONCHAIN_FILL",
-            "observed_at_utc": str(raw.get("observed_at_utc") or "")[:80] or None,
-            "provider_updated_at_utc": (
-                str(raw.get("provider_updated_at_utc") or "")[:80] or None
-            ),
-            "market_closes_at_utc": (
-                str(raw.get("market_closes_at_utc") or "")[:80] or None
-            ),
-            "volume_usd": volume if volume is None or volume >= 0 else None,
-            "liquidity_usd": liquidity if liquidity is None or liquidity >= 0 else None,
-            "source_url": source_url or None,
-            "evidence_url": evidence_url or None,
-            "mapping_basis": "EXACT_ONCHAIN_TOKEN_REGISTRY",
-            "identity_verification": (
-                "FINALIZED_TRANSACTION_CONDITION_AND_TOKEN_ID"
-            ),
-            "chain_id": 137,
-            "confirmation_basis": "POLYGON_FINALIZED_BLOCK_TAG",
-            "exchange": str(raw.get("exchange") or "")[:32] or None,
-            "exchange_address": str(raw.get("exchange_address") or "")[:42] or None,
-            "side": str(raw.get("side") or "")[:8] or None,
-            "block_number": block_number,
-            "block_hash": str(raw.get("block_hash") or "")[:66] or None,
-            "transaction_hash": str(raw.get("transaction_hash") or "")[:66] or None,
-            "log_index": log_index,
-            "decision_use": "CONTEXT_ONLY",
-        })
-    return projected
-
-
-def _read_macro_release_analysis(
-    state_dir: Path, now: datetime | None = None
-) -> dict[str, Any]:
-    path = state_dir / "macro_releases.sqlite3"
-    if not path.exists():
-        return {
-            "schema": "macro_release_analysis.v1",
-            "status": "UNAVAILABLE",
-            "as_of": None,
-            "rows": [],
-            "error": None,
-            "blank_reason": "공식 macro PIT 스냅샷 없음",
-        }
-    try:
-        cutoff = now or utc_now()
-        if cutoff.tzinfo is None:
-            cutoff = cutoff.replace(tzinfo=UTC)
-        cutoff = cutoff.astimezone(UTC)
-        # Upcoming schedules belong to the calendar card, not to "발표 해석".  The old unbounded
-        # read fed the oldest schedule-only rows to a UI ``slice(0, 12)`` and made current releases
-        # look permanently UNOBSERVED.
-        # 이 카드는 US 축(2년물·달러·지수선물 서술)이다 — 공용 원장의 KR 행(W4-P0b)은
-        # `kr_macro_calendar` 카드가 받는다. country 없는 구 행은 US(폴백 = 현행 동작 보존).
-        events = [
-            event for event in MacroReleaseStore(path, read_only=True).latest(
-                (cutoff - timedelta(days=90)).isoformat(), cutoff.isoformat(),
-                as_of_utc=cutoff.isoformat(),
-            )
-            if str(event.get("country") or "US").upper() == "US"
-        ]
-        rows = [
-            {
-                **interpret_macro_release(event, event.get("reactions") or {}, as_of=cutoff.isoformat()),
-                # 해석 산출에는 **도착시각**이 없다. 결정 피처의 PIT 게이트는 사건 시각이 아니라
-                # 수집 시각만 쓰므로(사건 시각 폴백 = lookahead), **actual 이 처음 관측된 시각**
-                # (store fold 파생 — 감사 A5)을 우선 싣는다.  구 수집분은 received_at_utc 가 매
-                # 사이클 갱신돼 "언제 알게 됐나"가 전진하던 결함이 있었다.
-                "received_at_utc": (
-                    event.get("actual_first_captured_at_utc") or event.get("received_at_utc")
-                ),
-                "scheduled_at_utc": event.get("scheduled_at_utc"),
-                "released_at_utc": event.get("released_at_utc"),
-                "actual": event.get("actual"),
-                "unit": event.get("unit"),
-                "data_period": event.get("data_period"),
-                "actual_source": event.get("actual_source"),
-                "actual_series_id": event.get("actual_series_id"),
-                "actual_basis": event.get("actual_basis"),
-                "quality": event.get("quality"),
-                # 반응 관측 상세(macro_reaction_collector 산출) — interpret 가 쓰는 reactions/
-                # confirmation 에 더해 화면 타임라인·근거 라벨·결손 사유를 그대로 투영한다.
-                "reaction_timeline": event.get("reaction_timeline"),
-                "reaction_basis": event.get("reaction_basis"),
-                "reaction_baselines": event.get("reaction_baselines"),
-                "reaction_gaps": event.get("reaction_gaps"),
-                "reaction_windows_min": event.get("reaction_windows_min"),
-                "reaction_captured_at_utc": event.get("reaction_captured_at_utc"),
-                # 컨센서스 출처·수집시각(PIT 증빙) — 예상 열의 근거를 화면이 말할 수 있게 한다.
-                "survey_consensus": usable_consensus(event)[0],
-                "survey_consensus_raw": event.get("survey_consensus"),
-                "consensus_source": event.get("consensus_source"),
-                "consensus_captured_at_utc": event.get("consensus_captured_at_utc"),
-            }
-            for event in events
-            if isinstance(event, dict)
-        ]
-        rows.sort(
-            key=lambda row: str(
-                row.get("released_at_utc") or row.get("scheduled_at_utc") or ""
-            ),
-            reverse=True,
-        )
-    except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
-        return {
-            "schema": "macro_release_analysis.v1",
-            "status": "BROKEN",
-            "as_of": None,
-            "rows": [],
-            "error": f"macro release store unreadable: {type(exc).__name__}",
-            "blank_reason": None,
-        }
-    observed_count = sum(row.get("what_changed") != "ACTUAL_UNAVAILABLE" for row in rows)
-    # ── 다음 발표(upcoming) — 같은 원장의 미래 일정 행을 예상(설문/모델)과 함께 투영한다.
-    # 과거 해석과 분리된 별도 목록이다(발표 해석 rows 에 미래 일정을 섞으면 UNOBSERVED 로 오염).
-    upcoming: list[dict[str, Any]] = []
-    foreign_upcoming: list[dict[str, Any]] = []
-    try:
-        all_future = list(MacroReleaseStore(path, read_only=True).latest(
-            cutoff.isoformat(), (cutoff + timedelta(days=45)).isoformat(),
-            as_of_utc=cutoff.isoformat(),
-        ))
-    except (OSError, ValueError, TypeError, sqlite3.Error):
-        all_future = []
-    # country 없는 구 행은 US(폴백 = 현행 동작 보존).  W11-A 로 원장에 비-US 보조 행(EUR/JPY/CNY)
-    # 이 들어오므로 **버리지 않고 국가별로 갈라서** 낸다 — 미장 카드에 국가 표기 없이 섞이면
-    # 화면이 거짓말을 하고, 조용히 버리면 owner 가 수집한 사실이 사라진다(§3-O⑤).
-    future_events = [
-        event for event in all_future
-        if str(event.get("country") or "US").upper() == "US"
-    ]
-    for event in future_events:
-        if not isinstance(event, dict) or event.get("actual") is not None:
-            continue
-        scheduled = str(event.get("scheduled_at_utc") or "")
-        if not scheduled:
-            continue
-        upcoming.append({
-            "event_id": event.get("event_id"),
-            "kind": event.get("kind"),
-            "scheduled_at_utc": scheduled,
-            "survey_consensus": event.get("survey_consensus"),
-            "survey_consensus_raw": event.get("survey_consensus_raw"),
-            "consensus_source": event.get("consensus_source"),
-            "consensus_captured_at_utc": event.get("consensus_captured_at_utc"),
-            "model_nowcast": usable_nowcast(event, as_of=cutoff.isoformat())[0],
-            "model_nowcast_raw": event.get("model_nowcast"),
-            "model_nowcast_unavailable_reason": usable_nowcast(event, as_of=cutoff.isoformat())[1],
-            "model_nowcast_as_of": event.get("model_nowcast_as_of"),
-            "model_nowcast_captured_at_utc": event.get("model_nowcast_captured_at_utc"),
-            "model_nowcast_source": event.get("model_nowcast_source"),
-            # 특정 결과조건의 시장확률. 설문/모델 예상 수치와 단위가 달라 별도 배열로만 낸다.
-            "prediction_markets": _project_prediction_markets(
-                event.get("prediction_markets")
-            ),
-            "prediction_market_captured_at_utc": event.get(
-                "prediction_market_captured_at_utc"
-            ),
-            "quality": event.get("quality"),
-            "source_url": event.get("source_url"),
-        })
-    upcoming.sort(key=lambda row: str(row.get("scheduled_at_utc") or ""))
-    for event in all_future:
-        if not isinstance(event, dict):
-            continue
-        country = str(event.get("country") or "US").upper()
-        # 제외 2종: US/USD 는 위 upcoming 축이, ``KR``(W4-P0b mods.go.kr 발표 캘린더)은 전용 카드
-        # (kr_macro_calendar)가 이미 소유한다 — 실으면 같은 일정이 두 카드에 두 번 뜬다.
-        # ``KRW``(보조 캘린더의 원화 행 · 실측 0건)는 그 전용 카드의 소스가 아니므로 **여기 남긴다**
-        # (버리면 수집한 사실이 화면에서 사라진다 — country 칸이 KRW 라고 말한다).
-        if country in {"US", "USD", "KR"} or event.get("actual") is not None:
-            continue
-        scheduled = str(event.get("scheduled_at_utc") or "")
-        if not scheduled:
-            continue
-        # 비-US 행은 숫자 컨센서스를 갖지 않는다(생산자가 승격을 막는다) — 원문 문자열만 낸다.
-        foreign_upcoming.append({
-            "event_id": event.get("event_id"),
-            "country": country,
-            "kind": event.get("kind"),
-            "title_raw": event.get("title_raw"),
-            "scheduled_at_utc": scheduled,
-            "importance_raw": event.get("importance_raw"),
-            "previous_raw": event.get("previous_raw"),
-            "schedule_source": event.get("schedule_source"),
-        })
-    foreign_upcoming.sort(key=lambda row: str(row.get("scheduled_at_utc") or ""))
-    foreign_upcoming = foreign_upcoming[:_MACRO_FOREIGN_UPCOMING_LIMIT]
-    foreign_countries: dict[str, int] = {}
-    for row in foreign_upcoming:
-        code = str(row.get("country") or "")
-        foreign_countries[code] = foreign_countries.get(code, 0) + 1
-    # ── 반응 이력 요약(시장변동예측 재료) — **자기 PIT 관측**(+30분 확인창)의 kind별 축 분포.
-    # 예측 수치를 만들지 않는다: 관측된 표본의 중앙값·범위·n 만 낸다(소표본은 n 이 말한다).
-    reaction_history: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        kind = str(row.get("kind") or "")
-        reactions = row.get("transmission") or {}
-        if not kind or not isinstance(reactions, dict) or not reactions:
-            continue
-        bucket = reaction_history.setdefault(kind, {"n": 0, "axes": {}})
-        bucket["n"] += 1
-        for axis, value in reactions.items():
-            if not isinstance(value, (int, float)):
-                continue
-            bucket["axes"].setdefault(str(axis), []).append(float(value))
-    for bucket in reaction_history.values():
-        summarized: dict[str, Any] = {}
-        for axis, values in bucket["axes"].items():
-            ordered = sorted(values)
-            mid = len(ordered) // 2
-            median = (
-                ordered[mid] if len(ordered) % 2
-                else (ordered[mid - 1] + ordered[mid]) / 2.0
-            )
-            summarized[axis] = {
-                "median_pct": round(median, 4),
-                "min_pct": round(ordered[0], 4),
-                "max_pct": round(ordered[-1], 4),
-                "n": len(ordered),
-            }
-        bucket["axes"] = summarized
-    return {
-        "schema": "macro_release_analysis.v1",
-        "status": "OBSERVED" if observed_count else "PENDING_ACTUAL" if rows else "EMPTY",
-        "as_of": max(
-            (str(event.get("received_at_utc") or "") for event in events), default=""
-        ) or None,
-        "rows": rows,
-        "upcoming": upcoming,
-        # 비-US 일정(보조 캘린더 다통화 보존분) — **별 축**이다.  해석 rows·US upcoming 과 절대
-        # 섞지 않는다: kind 는 제목 슬러그이고 예상 숫자가 없어 서프라이즈 축으로 읽으면 안 된다.
-        "foreign_upcoming": foreign_upcoming,
-        "foreign_countries": foreign_countries,
-        "foreign_note": (
-            "비-US 일정은 제목 원문·중요도만 보존합니다(추적 kind·예상 숫자 없음). 미국 "
-            "서프라이즈·이벤트 게이트 계산에는 들어가지 않습니다."
-        ),
-        "reaction_history": reaction_history,
-        "reaction_history_basis": "관측된 발표의 +30분 확인창 % 변화 — 예측이 아니라 표본 분포",
-        "observed_count": observed_count,
-        "unobserved_count": len(rows) - observed_count,
-        "error": None,
-        "blank_reason": (
-            None
-            if observed_count
-            else "최근 90일 공식 일정은 있으나 실제값이 확인된 발표가 없습니다."
-            if rows
-            else "최근 90일 공식 발표 행 없음"
-        ),
-    }
-
-
 def _read_source_health(state_dir: Path) -> dict[str, Any]:
     raw = read_json_or_none(state_dir / "desk_source_health.json")
     if not isinstance(raw, dict) or raw.get("schema") != "desk_source_health.v1":
@@ -5705,204 +3756,6 @@ def _read_source_health(state_dir: Path) -> dict[str, Any]:
         "problem_count": len(problem_rows),
         "problem_sources": sorted(problem_rows),
         "partial_reason": partial_reason,
-    }
-
-
-def _parse_utc_instant(value: object) -> datetime | None:
-    text = str(value or "").strip()
-    if not text:
-        return None
-    try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).astimezone(UTC)
-
-
-def _figure_digest_projection(cache_dir: Path, post_id: str) -> dict[str, Any]:
-    """post 별 원문 실독 다이제스트 투영 — 없음/실패를 '정상'으로 위장하지 않는다.
-
-    검수 반영: ①원문 fetch 의 결정적 REJECTED 는 "대기"가 아니라 수집 불가로 말한다(S2-3)
-    ②(원문 지문·프롬프트 계약) 신원이 현재와 다르면 구 산출을 현재 것처럼 내보내지 않는다
-    (S2-5) ③절단·실독 URL 을 함께 실어 화면에서 대조 가능하게 한다(S2-4·S3-2).
-    """
-    try:
-        doc = read_json_or_none(doc_cache_path(cache_dir, post_id)) if post_id else None
-        raw = read_json_or_none(llm_digest_path(cache_dir, post_id)) if post_id else None
-    except ValueError:  # 비정형 post_id — 섹션 전체를 BROKEN 으로 끌고 가지 않는다
-        doc = raw = None
-    doc_record = (
-        doc if isinstance(doc, dict)
-        and doc.get("schema_version") == FIGURE_DOC_SCHEMA_VERSION
-        and doc.get("post_id") == post_id
-        else None
-    )
-    if doc_record is not None and doc_record.get("status") == "REJECTED":
-        return {
-            "status": "DOC_REJECTED",
-            "reason": (
-                f"원문 수집 불가 — {doc_record.get('reject_reason') or '사유 미기록'}"
-            ),
-        }
-    if not (
-        isinstance(raw, dict)
-        and raw.get("schema_version") == PUBLIC_FIGURE_DIGEST_SCHEMA_VERSION
-        and raw.get("post_id") == post_id
-    ):
-        return {
-            "status": "PENDING",
-            "reason": "원문 AI 해석 대기 — 분석 워커의 로컬 LLM 슬롯이 아직 생산하지 않았습니다",
-        }
-    if raw.get("prompt_revision") != PUBLIC_FIGURE_DIGEST_PROMPT_REVISION:
-        return {
-            "status": "STALE_IDENTITY",
-            "reason": "해석 계약(프롬프트)이 갱신돼 재생산 대기 중입니다",
-            "model": raw.get("model"),
-            "created_at_utc": raw.get("created_at_utc"),
-        }
-    if doc_record is not None and doc_record.get("status") == "FETCHED":
-        expected = str(doc_record.get("text_sha256") or "")[:16]
-        if expected and raw.get("source_doc_fingerprint") != expected:
-            return {
-                "status": "STALE_IDENTITY",
-                "reason": "원문이 갱신돼 재생산 대기 중입니다",
-                "model": raw.get("model"),
-                "created_at_utc": raw.get("created_at_utc"),
-            }
-    if raw.get("status") != "PRODUCED" or not isinstance(raw.get("digest"), dict):
-        return {
-            "status": "REJECTED",
-            "reason": str(raw.get("reject_reason") or "다이제스트 폐기(사유 미기록)"),
-            "model": raw.get("model"),
-            "created_at_utc": raw.get("created_at_utc"),
-        }
-    digest = raw["digest"]
-    return {
-        "status": "PRODUCED",
-        "summary": digest.get("summary"),
-        "key_points": digest.get("key_points") or [],
-        "stance": digest.get("stance"),
-        "stance_evidence": digest.get("stance_evidence"),
-        "model": raw.get("model"),
-        "prompt_revision": raw.get("prompt_revision"),
-        "created_at_utc": raw.get("created_at_utc"),
-        "source_truncated": bool(doc_record.get("text_truncated"))
-        if doc_record is not None else None,
-        "source_read_url": (
-            doc_record.get("followed_url") or doc_record.get("source_url")
-        ) if doc_record is not None else None,
-        "authority": "CONTEXT_ONLY",
-    }
-
-
-def _figure_reaction_projection(
-    cache_dir: Path, post_id: str, category: object, published_at_utc: object,
-) -> dict[str, Any] | None:
-    """확인 자산 반응 관측 + 결정적 우호/부담 판정(read-time — 정책 갱신이 즉시 반영)."""
-    axes, _want_kr = watch_axis_plan(category)
-    if not axes:
-        return None
-    try:
-        raw = read_json_or_none(reaction_cache_path(cache_dir, post_id)) if post_id else None
-    except ValueError:
-        raw = None
-    record = (
-        raw if isinstance(raw, dict)
-        and raw.get("schema_version") == FIGURE_REACTION_SCHEMA_VERSION
-        else None
-    )
-    if record is None:
-        # 검수 S3-1: 수집 자격 창(60일) 밖 post 를 "관측 대기"로 표기하면 영원한 거짓 대기다.
-        published = _parse_utc_instant(published_at_utc)
-        if published is not None and (
-            datetime.now(UTC) - published
-        ) > timedelta(days=REACTION_ELIGIBLE_DAYS):
-            return {
-                "confirmation": "NOT_COLLECTED",
-                "confirmation_ko": (
-                    f"관측 창({REACTION_ELIGIBLE_DAYS}일) 밖 발표라 반응을 수집하지 않습니다"
-                ),
-                "axis_rows": [],
-                "kr_next_session": {"status": "NOT_APPLICABLE", "rows": []},
-            }
-    return interpret_post_reactions(category, record)
-
-
-def _read_public_figure_posts(state_dir: Path) -> dict[str, Any]:
-    path = state_dir / PUBLIC_FIGURE_STORE_FILENAME
-    if not path.exists():
-        return {
-            "schema": "public_figure_posts.v1",
-            "status": "UNAVAILABLE",
-            "as_of": None,
-            "rows": [],
-            "error": None,
-            "blank_reason": "검증된 인물·기관 원문 스냅샷 없음",
-        }
-    try:
-        raw_rows = PublicFigureStore(path).latest(limit=100)
-        rows = []
-        for source in raw_rows:
-            url = str(source.get("source_url") or "")
-            # 원문은 append-only 증거지만 분류·전달경로 정책은 read-time projection이다. 초기 버전이
-            # 저장한 interpretation_json을 그대로 우선하면 새 오분류 규칙과 설명 필드가 영구히
-            # 적용되지 않는다. 저장된 확장 필드는 보존하되 현재 정책 필드가 항상 권위를 갖는다.
-            stored_interpretation = source.get("interpretation")
-            interpretation = {
-                **(
-                    stored_interpretation
-                    if isinstance(stored_interpretation, dict) else {}
-                ),
-                **interpret_public_figure_post(source),
-            }
-            # owner 2026-08-26: 템플릿 위에 실물을 얹는다 — ①원문 실독 LLM 다이제스트
-            # ②확인 자산 실관측 + 결정적 우호/부담 판정. LOW(행정 공지)는 화면에서 제외되는
-            # 행이라 투영을 붙이지 않는다(파일 읽기 낭비 + 소비자 없음).
-            post_id = str(source.get("post_id") or "")
-            original_digest: dict[str, Any] | None = None
-            reaction_reading: dict[str, Any] | None = None
-            if str(interpretation.get("relevance") or "").upper() != "LOW":
-                cache_dir = digest_cache_dir(state_dir)
-                original_digest = _figure_digest_projection(cache_dir, post_id)
-                reaction_reading = _figure_reaction_projection(
-                    cache_dir, post_id, interpretation.get("category"),
-                    source.get("published_at_utc"),
-                )
-            rows.append({
-                "post_id": post_id,
-                "person_id": str(source.get("person_id") or ""),
-                "display_name": str(source.get("display_name") or ""),
-                "platform": str(source.get("platform") or ""),
-                "verification": str(source.get("verification") or ""),
-                "published_at_utc": source.get("published_at_utc"),
-                "collected_at_utc": source.get("collected_at_utc"),
-                "source_url": url if url.startswith("https://") else None,
-                "title": str(source.get("raw_title") or ""),
-                "excerpt": str(source.get("raw_excerpt") or ""),
-                "mapped_symbols": [
-                    str(symbol) for symbol in source.get("mapped_symbols") or []
-                    if isinstance(symbol, str)
-                ],
-                "interpretation": interpretation,
-                "original_digest": original_digest,
-                "reaction_reading": reaction_reading,
-            })
-    except (OSError, ValueError, TypeError) as exc:
-        return {
-            "schema": "public_figure_posts.v1",
-            "status": "BROKEN",
-            "as_of": None,
-            "rows": [],
-            "error": f"public figure store unreadable: {type(exc).__name__}",
-            "blank_reason": None,
-        }
-    return {
-        "schema": "public_figure_posts.v1",
-        "status": "OBSERVED" if rows else "EMPTY",
-        "as_of": max((str(row.get("collected_at_utc") or "") for row in rows), default="") or None,
-        "rows": rows,
-        "error": None,
-        "blank_reason": None if rows else "최근 7일 검증 원문 없음",
     }
 
 
@@ -6019,106 +3872,6 @@ def _build_external_context_features(
         }
 
 
-def _read_versioned_section(
-    state_dir: Path,
-    filename: str,
-    *,
-    schema: str,
-    blank_reason: str,
-) -> dict[str, Any]:
-    raw = read_json_or_none(state_dir / filename)
-    if not isinstance(raw, dict) or raw.get("schema") != schema:
-        return {
-            "schema": schema,
-            "status": "UNAVAILABLE",
-            "as_of": None,
-            "rows": [],
-            "error": None,
-            "blank_reason": blank_reason,
-        }
-    common = {
-        "schema": schema,
-        "status": str(raw.get("status") or "UNAVAILABLE"),
-        "as_of": raw.get("as_of") if isinstance(raw.get("as_of"), str) else None,
-        "error": raw.get("error") if isinstance(raw.get("error"), str) else None,
-        "blank_reason": (
-            raw.get("blank_reason")
-            if isinstance(raw.get("blank_reason"), str)
-            else None
-        ),
-    }
-    if schema == "open_gap_forecast.v1":
-        input_rows = raw.get("inputs_used")
-        inputs_used: dict[str, dict[str, Any]] = {}
-        if isinstance(input_rows, dict):
-            for name, source in input_rows.items():
-                if not isinstance(name, str) or not isinstance(source, dict):
-                    continue
-                inputs_used[name] = {
-                    key: source.get(key)
-                    for key in (
-                        "return_pct", "age_s", "quality", "weight",
-                        "feature_value", "normalization",
-                    )
-                    if key in source
-                }
-        excluded = raw.get("excluded_inputs")
-        return {
-            **common,
-            "forecast_pct": _finite(raw.get("forecast_pct")),
-            "interval_low": _finite(raw.get("interval_low")),
-            "interval_high": _finite(raw.get("interval_high")),
-            "prob_gap_up": _finite(raw.get("prob_gap_up")),
-            "inputs_used": inputs_used,
-            "excluded_inputs": {
-                str(name): str(reason)
-                for name, reason in excluded.items()
-                if isinstance(name, str) and isinstance(reason, str)
-            } if isinstance(excluded, dict) else {},
-            "training_end_session": (
-                raw.get("training_end_session")
-                if isinstance(raw.get("training_end_session"), str)
-                else None
-            ),
-            "n_train": raw.get("n_train") if isinstance(raw.get("n_train"), int) else None,
-            "walk_forward_mae": _finite(raw.get("walk_forward_mae")),
-            "direction_hit_rate": _finite(raw.get("direction_hit_rate")),
-            "model_version": (
-                raw.get("model_version")
-                if isinstance(raw.get("model_version"), str)
-                else None
-            ),
-            "authority": (
-                raw.get("authority")
-                if raw.get("authority") == "OBSERVE_ONLY"
-                else "OBSERVE_ONLY"
-            ),
-        }
-    if schema == "linked_ideas.v1":
-        rows: list[dict[str, Any]] = []
-        for source in raw.get("rows") or []:
-            if not isinstance(source, dict):
-                continue
-            evidence_url = source.get("evidence_url")
-            rows.append({
-                key: source.get(key)
-                for key in (
-                    "relation_id", "kr_symbol", "linked_symbol", "relation_type", "label",
-                    "relationship",
-                    "status", "verified_at", "common_sessions", "spread_returns", "zscore",
-                )
-                if key in source
-            } | {
-                "evidence_url": (
-                    evidence_url
-                    if isinstance(evidence_url, str) and evidence_url.startswith("https://")
-                    else None
-                ),
-            })
-        return {**common, "rows": rows}
-    return {**common, "rows": []}
-
-
 def _ownership_events_from_analysis(
     analysis_section: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -6151,39 +3904,6 @@ def _ownership_events_from_analysis(
                         **source,
                     })
     return dart, sec
-
-
-def _merge_us_market_sections(
-    daily: dict[str, Any],
-    live: dict[str, Any],
-) -> dict[str, Any]:
-    """전일 브리핑과 실시간 축을 합치되 카드 대표 시각은 실제 최신 관측으로 정한다.
-
-    ``daily.fetched_at_utc``를 덮지 않는다. 그 값은 quotes/news 일 캐시의 provenance이고,
-    실시간 축은 각 하위 블록의 ``fetched_at_utc``를 계속 소유한다. 최상위 ``as_of``만 이 복합
-    섹션에서 가장 최근에 성공한 관측을 가리켜, 새 시세가 있는데도 오래된 뉴스 날짜가 시장 카드
-    헤더에 대표 시각으로 노출되는 오류를 막는다.
-    """
-    merged = {**daily, **live}
-    candidates: list[tuple[datetime, str]] = []
-    values: list[object] = [daily.get("fetched_at_utc")]
-    for key in ("futures_live", "index_live", "sectors_live"):
-        block = live.get(key)
-        if isinstance(block, dict):
-            values.append(block.get("fetched_at_utc"))
-    for value in values:
-        if not isinstance(value, str) or not value.strip():
-            continue
-        try:
-            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            if parsed.tzinfo is None or parsed.utcoffset() is None:
-                continue
-            candidates.append((parsed.astimezone(UTC), value))
-        except ValueError:
-            continue
-    if candidates:
-        merged["as_of"] = max(candidates, key=lambda item: item[0])[1]
-    return merged
 
 
 def _read_interpretation(state_dir: Path) -> dict[str, Any]:
@@ -6231,94 +3951,6 @@ def _read_interpretation(state_dir: Path) -> dict[str, Any]:
         "generated_at_utc": _s("generated_at_utc"),
         "kst_date": _s("kst_date"),
         "blank_reason": None if (thesis or us_imp) else "해석 생성 실패 지속(구 캐시도 무효)",
-    }
-
-
-def _section_population(section: object, key: str) -> int:
-    """섹션의 관측 건수(리스트 길이 또는 count 류 정수). 판독 불가 = 0(날조하지 않는다)."""
-    if not isinstance(section, dict):
-        return 0
-    value = section.get(key)
-    if isinstance(value, list | tuple):
-        return len(value)
-    if isinstance(value, int) and not isinstance(value, bool):
-        return max(value, 0)
-    return 0
-
-
-def _layer_population(snapshot: dict[str, Any]) -> tuple[int, int]:
-    """(state 계층 관측 건수 합, observe 계층 관측 건수 합).
-
-    두 계층은 **서로 다른 env 키**(``DATA_STATE_DIR``/``DATA_OBSERVE_DIR``)로 해소되므로, 한쪽만
-    어긋난 producer 는 "state 전부 0 + observe 실데이터"라는 지문을 남긴다(2026-08-04 SC-0 실사고).
-    """
-    scenarios = snapshot.get("scenarios")
-    state_total = (
-        _section_population(snapshot.get("watchlist"), "rows")
-        + _section_population(scenarios, "watching")
-        + _section_population(scenarios, "entered")
-        + _section_population(snapshot.get("analysis_jobs"), "count")
-        + _section_population(snapshot.get("scenario_evaluation_jobs"), "count")
-        + _section_population(snapshot.get("command_receipts"), "count")
-    )
-    observe_total = (
-        _section_population(snapshot.get("candidates"), "count")
-        + _section_population(snapshot.get("company_analysis"), "count")
-        + _section_population(snapshot.get("chart_series"), "count")
-    )
-    return state_total, observe_total
-
-
-def _absolute_or_none(path: str | Path) -> str | None:
-    """상대경로를 절대경로 문자열로. 해석 불가(cwd 삭제 등)면 ``None`` — 각인 실패가 export 를 죽이지 않는다."""
-    try:
-        return str(Path(path).resolve())
-    except OSError:
-        return None
-
-
-def _build_producer_roots(
-    snapshot: dict[str, Any],
-    *,
-    state_dir: Path,
-    observe_dir: Path,
-    ledger_root: str | Path,
-) -> dict[str, Any]:
-    """producer 가 **실제로 해석한** 계층 루트를 절대경로로 각인 + state 계층 결손 이상신호.
-
-    2026-08-04 SC-0: 어떤 out-of-band producer 가 state 루트만 다른 곳으로 해석한 채 운영 스냅샷을
-    덮어써(워치리스트 19·분석잡 47 → 화면 0) 모든 state 섹션이 "0건(정상)"이라는 **거짓 정상**을
-    출력했다. 스냅샷에 producer 신원과 실해석 루트가 없어 사후 추적이 불가능했던 것이 결함의 절반이다
-    — 이 블록이 그 절반을 닫는다(값과 출처는 항상 함께).
-    """
-    state_total, observe_total = _layer_population(snapshot)
-    state_path = Path(state_dir)
-    anomaly = None
-    if state_total == 0 and observe_total > 0:
-        anomaly = (
-            f"state 계층 전 섹션 0건인데 observe 계층은 {observe_total}건 — "
-            "state 루트 오해석 의심(워치리스트·시나리오·분석잡 원장을 확인하라)"
-        )
-        log.warning(
-            "surface_state_layer_empty_while_observe_populated",
-            extra={
-                "state_dir": str(state_path),
-                "observe_dir": str(observe_dir),
-                "observe_population": observe_total,
-                "state_dir_exists": state_path.exists(),
-            },
-        )
-    return {
-        "state_dir_resolved": _absolute_or_none(state_path),
-        "observe_dir_resolved": _absolute_or_none(observe_dir),
-        "ledger_dir_resolved": _absolute_or_none(ledger_root),
-        "cwd": _absolute_or_none("."),
-        "state_dir_exists": state_path.exists(),
-        "state_population": state_total,
-        "observe_population": observe_total,
-        "entrypoint": Path(sys.argv[0]).name if sys.argv and sys.argv[0] else None,
-        "pid": os.getpid(),
-        "state_layer_anomaly": anomaly,
     }
 
 
@@ -6420,6 +4052,13 @@ def _prior_network_axes(settings: Any) -> dict[str, Any]:
         if _carryable_axis(axis):
             out[key] = axis
     return out
+
+
+# The moved KR index axis repairs a pre-open reset from the last captured block; when the caller
+# passes none, this export's own snapshot is that record.
+_desk_live_axes.prior_kr_index_reader = (
+    lambda settings: _prior_network_axes(settings).get("kr_index_live")
+)
 
 
 def build_surface_snapshot(
@@ -7332,82 +4971,6 @@ def build_surface_command_receipts_section(
     }
 
 
-def build_market_briefs_section(
-    state_dir: str | Path,
-    *,
-    session_date: str,
-) -> dict[str, Any]:
-    """Project only requested-date briefs while exposing last-success metadata separately.
-
-    S13-1(2026-09-05): 지난 날짜 브리핑 **본문**(``history``)은 더 이상 스냅샷에 싣지 않는다.
-    실측 38.9MB(파일의 23.1%)였고 저장소 전 grep 소비자 0건이었다 — 데스크 투영은 그 자리를 비워
-    보냈고(``build_desk_surface_projection``), 정본 API 도 ``kinds`` 만 읽었다. 이력은 원장
-    (:class:`~trade.application.market_brief_store.MarketBriefStore`)이 소유하고 스냅샷은
-    ``available_dates`` + :data:`MARKET_BRIEF_HISTORY_DELIVERY` 로 "어디에 있는지"만 말한다.
-    ``run_retention`` 의 차트 revision 참조 수집은 ``data/state`` 원장을 직접 훑으므로(이 사본이
-    아니라) pin 참조 무결성에는 영향이 없다.
-
-    ``non_trading_session`` / ``non_trading_dates`` (2026-08-17 추가·additive): 그 날짜가 **확정
-    휴장일**인지 표시한다. 발행 게이트(:func:`_export_surface_snapshot_unlocked`)는 앞으로의 오발행을
-    막지만, 게이트 이전에 이미 영속된 브리핑(광복절 대체공휴일 실물 4건 — PREMARKET 1·POSTMARKET 3)은
-    원장에 그대로 남는다(삭제 금지). 그것이 이력에서 정상 세션처럼 보이지 않도록 **소비자가 구분할
-    수 있는 사실**을 같이 싣는다. 기존 키는 하나도 바꾸지 않는다(형태 변경 0 · 추가만).
-    판정은 발행 게이트와 **같은 술어**(:func:`_kr_confirmed_non_trading_session`)를 쓴다 —
-    확정 휴장만 True 이고 모름·캘린더 미가용·조회실패는 False(날조 0).
-    """
-    try:
-        catalog = MarketBriefStore(state_dir).catalog()
-    except OSError as exc:
-        return {
-            "status": "BROKEN", "session_date": session_date, "kinds": {},
-            "non_trading_session": _kr_confirmed_non_trading_session(session_date),
-            "non_trading_dates": [],
-            "errors": [{"file": "<catalog>", "error": str(exc)[:300]}],
-        }
-    kinds: dict[str, Any] = {}
-    current_count = 0
-    for kind in BriefKind:
-        history = [brief for brief in catalog.briefs if brief.kind is kind]
-        current = [brief for brief in history if brief.session_date == session_date]
-        last = history[-1] if history else None
-        items = [brief.to_dict() for brief in current]
-        current_count += len(items)
-        kinds[kind.value] = {
-            "status": "PRODUCED" if items else "NOT_PRODUCED",
-            "items": items,
-            "last_successful_at": last.data_cutoff if last else None,
-            "last_successful_session_date": last.session_date if last else None,
-        }
-    errors = [{"file": name, "error": detail} for name, detail in catalog.errors]
-    available_dates = sorted({brief.session_date for brief in catalog.briefs})[-30:]
-    if current_count and errors:
-        status = "PARTIAL"
-    elif errors:
-        status = "BROKEN"
-    elif current_count:
-        status = "VALID"
-    else:
-        status = "EMPTY"
-    return {
-        "status": status,
-        "session_date": session_date,
-        "kinds": kinds,
-        "available_dates": available_dates,
-        # 이력에 남은 오발행을 소비자가 표시할 수 있게 하는 사실 축(additive). 선택 날짜 1건 +
-        # 이력 날짜 전수 — 화면은 이 목록으로 해당 날짜 묶음에 "비거래일" 표식을 붙일 수 있다.
-        "non_trading_session": _kr_confirmed_non_trading_session(session_date),
-        "non_trading_dates": [
-            day for day in available_dates if _kr_confirmed_non_trading_session(day)
-        ],
-        # 지난 날짜 브리핑 **본문**은 여기 싣지 않는다(S13-1). 날짜 목록만 주고 본문은 정본
-        # 원장(``data/state/market_briefs/<date>/<KIND>/``)이 소유한다 — 소비자는 아래 문자열로
-        # "왜 본문이 없는지"를 읽는다(빈 dict 로 침묵하지 않는다).
-        "history_delivery": MARKET_BRIEF_HISTORY_DELIVERY,
-        "errors": errors,
-        "blank_reason": "선택 거래일 브리핑 미생성." if status == "EMPTY" else None,
-    }
-
-
 def build_analysis_jobs_section(state_dir: str | Path) -> dict[str, Any]:
     """Project durable ANALYZE_SYMBOL requests and terminal worker receipts."""
     catalog = AnalyzeSymbolJobStore(state_dir).load_all()
@@ -7685,40 +5248,6 @@ def _surface_writer_is_live(settings: Any, *, now: datetime) -> bool:
 # 브리핑 발행 게이트가 쓰는 KR 확정 휴장 캘린더 — **프로세스당 1회만** 구성하고 재사용한다(첫
 # 구성은 XKRX 세션 테이블 계산이라 수 초, 이후는 메모리 lookup). ``_built`` 플래그가 "아직 안 만듦"과
 # "만들었는데 미가용(None)"을 구분해, 패키지가 없는 환경에서 매 export 마다 재시도하지 않는다.
-_kr_holiday_calendar: Any = None
-_kr_holiday_calendar_built = False
-
-
-def _kr_holiday_calendar_or_none() -> Any:
-    """XKRX 휴장 캘린더(지연 구성·재사용). 미가용이면 ``None`` = 모름(게이트 없이 기존 동작)."""
-    global _kr_holiday_calendar, _kr_holiday_calendar_built
-    if not _kr_holiday_calendar_built:
-        _kr_holiday_calendar = xkrx_calendar_or_none()
-        _kr_holiday_calendar_built = True
-    return _kr_holiday_calendar
-
-
-def _kr_confirmed_non_trading_session(session_date: str) -> bool:
-    """``session_date``(YYYY-MM-DD)가 **확정 휴장일**이면 True. 모름·미가용·조회실패는 False.
-
-    ``is_open_day`` 가 ``False`` 를 준 경우만 차단한다 — ``None``(모름)이나 캘린더 미가용은 기존
-    동작을 그대로 둔다(원칙 A: 모름을 휴장으로 날조하지 않는다). 조회 예외도 흡수한다: XKRX 세션
-    범위는 구성 시점 기준 ±1년이라 장수 프로세스가 경계를 넘으면 ``DateOutOfBounds`` 가 나는데,
-    전파시키면 표면 export 전체가 죽는다(브리핑 한 건 때문에 스냅샷을 잃지 않는다).
-    """
-    calendar = _kr_holiday_calendar_or_none()
-    if calendar is None:
-        return False
-    try:
-        return calendar.is_open_day(session_date.replace("-", "")) is False
-    except Exception as exc:
-        log.warning(
-            "market_brief_calendar_check_failed",
-            extra={"session_date": session_date, "error": repr(exc)[:200]},
-        )
-        return False
-
-
 def _export_surface_snapshot_unlocked(
     settings: Any,
     *,
