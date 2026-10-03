@@ -244,6 +244,13 @@ pub enum Wire {
     ExecutionTruth {
         observation: Box<ReconcileObservation>,
     },
+    /// Execd → runtime: answers that each repeat the answer the runtime holds
+    /// for their pair, renewed under new names and instants
+    /// (`crate::execution::TruthRenewal`). A restatement like
+    /// `ExecutionTruth`, carried many to a frame.
+    ExecutionTruthRenewal {
+        renewal: Box<crate::execution::TruthRenewal>,
+    },
     HumanHandoff {
         handoff: stock_runtime::human::HumanHandoff,
     },
@@ -271,6 +278,7 @@ impl Wire {
                 | Self::Intent { .. }
                 | Self::ExecutionUpdate { .. }
                 | Self::ExecutionTruth { .. }
+                | Self::ExecutionTruthRenewal { .. }
                 | Self::HumanHandoff { .. }
                 | Self::Cancel { .. }
         ) {
@@ -1145,6 +1153,7 @@ impl HostService {
             | Wire::Intent { .. }
             | Wire::ExecutionUpdate { .. }
             | Wire::ExecutionTruth { .. }
+            | Wire::ExecutionTruthRenewal { .. }
             | Wire::HumanHandoff { .. }
             | Wire::Cancel { .. } => {
                 // Execd consumes reconcile, intents, cancels and human handoffs;

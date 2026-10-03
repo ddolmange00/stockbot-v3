@@ -696,6 +696,60 @@ pub(crate) fn revalue_migrated_accounts(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Most renewed answers one renewal frame carries.
+pub(crate) const MAX_RENEWED_TRUTHS: usize = 256;
+
+/// The runtime's receipt of a renewal (`TruthRenewal`): each entry's full
+/// observation is rebuilt from the answer this file holds for its pair and
+/// judged by [`runtime_truth`], exactly as the full frame would have been — the
+/// same position check against the local book, the same handoff resolution,
+/// the same stored truth. An entry whose pair holds no answer, or another
+/// answer than the one it renews, is refused with the whole frame: a renewal
+/// is never applied to evidence it was not made from.
+pub(crate) fn runtime_renewal(
+    tx: &Transaction<'_>,
+    renewal: &TruthRenewal,
+    now: i64,
+) -> Result<()> {
+    validate_renewal(renewal)?;
+    for entry in &renewal.entries {
+        let held: Option<String> = tx
+            .query_row(
+                "SELECT evidence_json FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
+                params![entry.account_id, entry.instrument_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(held) = held else {
+            return Err(invalid("truth renewal without a held answer"));
+        };
+        let held: ReconcileObservation = serde_json::from_str(&held).map_err(invalid)?;
+        let Some(observation) = entry.renew(&held).map_err(invalid)? else {
+            return Err(invalid(
+                "truth renewal of an answer the runtime does not hold",
+            ));
+        };
+        runtime_truth(tx, &observation, now)?;
+    }
+    Ok(())
+}
+
+/// A renewal names at least one and at most [`MAX_RENEWED_TRUTHS`] answers,
+/// each pair once.
+pub(crate) fn validate_renewal(renewal: &TruthRenewal) -> Result<()> {
+    let mut pairs = BTreeSet::new();
+    if renewal.entries.is_empty()
+        || renewal.entries.len() > MAX_RENEWED_TRUTHS
+        || !renewal.entries.iter().all(|entry| {
+            !entry.observation_id.trim().is_empty()
+                && pairs.insert((entry.account_id.as_str(), entry.instrument_id.as_str()))
+        })
+    {
+        return Err(invalid("invalid truth renewal"));
+    }
+    Ok(())
+}
+
 pub(crate) fn runtime_truth(
     tx: &Transaction<'_>,
     observation: &ReconcileObservation,

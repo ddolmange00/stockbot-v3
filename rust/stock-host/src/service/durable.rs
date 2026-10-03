@@ -86,8 +86,8 @@ pub(super) struct DurableExecution {
     /// Execd: the `(account, instrument)` pairs whose current `MATCHED`
     /// episode this process has already written its reconcile rows for. A
     /// restatement that only repeats that answer is then a confirmation: it
-    /// moves the truth's freshness and leaves its receipt and frame, and
-    /// writes no copy of rows already on file (`reconcile_with`). A process's
+    /// moves the truth's freshness, writes no copy of rows already on file and
+    /// reaches the runtime as a renewal (`reconcile_with`, `renew`). A process's
     /// own memory, so the first reconcile after a restart writes its rows
     /// again.
     recorded: BTreeSet<(String, String)>,
@@ -100,6 +100,19 @@ pub(super) struct DurableExecution {
     /// When (unix ns) retained restatement receipts were last pruned; `0` = not
     /// yet this process.
     last_receipt_prune_ns: i64,
+    /// Execd: the renewals not yet sent, the newest per pair
+    /// (`chain::DurableExecution::renew`), and when (monotonic ns) the oldest
+    /// of them was made. A process's own memory: a renewal lost with the
+    /// process only leaves the runtime's answer to age, and a restarted execd
+    /// sends every pair's first answer in full (`recorded` starts empty).
+    renewals: BTreeMap<(String, String), crate::execution::RenewedTruth>,
+    renewals_since_mono: Option<i64>,
+    /// Execd: the pairs whose current answer went to the runtime in a full
+    /// frame since the last handshake (`connect`). Only these are renewed: the
+    /// first answer after a (re)connect — a restarted runtime holds its truth
+    /// as `RECOVERING` until one arrives — goes in full, at once, as it always
+    /// did.
+    held: BTreeSet<(String, String)>,
 }
 
 impl DurableExecution {
@@ -193,6 +206,9 @@ impl DurableExecution {
             path,
             boot_integrity,
             last_receipt_prune_ns: 0,
+            renewals: BTreeMap::new(),
+            renewals_since_mono: None,
+            held: BTreeSet::new(),
         };
         host.recover_chain(now)?;
         if host.counts()?.1 > MAX_UNACKED {
@@ -412,6 +428,11 @@ impl DurableExecution {
             )
         })?;
         self.session = staged;
+        // A new peer process may be on the other end: every pair's next
+        // answer goes in full, and nothing renewed for the old one is sent.
+        self.held.clear();
+        self.renewals.clear();
+        self.renewals_since_mono = None;
         Ok(())
     }
 
@@ -593,7 +614,7 @@ impl DurableExecution {
     }
 
     /// Unacknowledged execution frames that carry more than a broker-truth
-    /// restatement (`Wire::ExecutionTruth`): the execution events, requests
+    /// restatement (`Wire::ExecutionTruth`, `Wire::ExecutionTruthRenewal`): the execution events, requests
     /// and handoffs a peer still has to act on. A frame that cannot be read
     /// back as a wire is counted — an unknown frame is never taken for a
     /// restatement.
@@ -612,7 +633,7 @@ impl DurableExecution {
                 && frame.get(HEADER_BYTES..).is_some_and(|payload| {
                     matches!(
                         serde_json::from_slice::<Wire>(payload),
-                        Ok(Wire::ExecutionTruth { .. })
+                        Ok(Wire::ExecutionTruth { .. } | Wire::ExecutionTruthRenewal { .. })
                     )
                 })
         };
@@ -789,7 +810,9 @@ fn record(
             // tables (`consume_wire`); the idempotency row only names the class.
             Wire::Intent { .. } => "EXECUTION_INTENT",
             Wire::ExecutionUpdate { .. } => "EXECUTION_EVENT",
-            Wire::ExecutionTruth { .. } => "EXECUTION_TRUTH",
+            // A renewal is a restatement too: the same receipt class, and so
+            // the same bounded retention.
+            Wire::ExecutionTruth { .. } | Wire::ExecutionTruthRenewal { .. } => "EXECUTION_TRUTH",
             // Open until execd settles it with what answered it
             // (`chain::settle_cancel`); the runtime's copy only proves it was sent.
             Wire::Cancel { .. } => "CANCEL_REQUESTED",

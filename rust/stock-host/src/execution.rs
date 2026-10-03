@@ -216,6 +216,99 @@ pub struct ReconcileObservation {
     pub scope: ObservationScope,
 }
 
+/// Execd → runtime: broker answers that each repeat, field for field, the
+/// answer the runtime already holds for its pair — the same account,
+/// instrument, scope, position and orders — under a new name and new instants
+/// (`Wire::ExecutionTruthRenewal`).
+///
+/// 2026-09-27..10-01 every one of execd's 2,764,671 truth frames was such a
+/// repeat (flat candidate pairs restated every 5 s, one frame, one outbox row
+/// and two receipts each). A renewal carries many of them in one frame. The
+/// runtime rebuilds each entry's full observation from the answer it holds and
+/// judges it exactly as it would the full frame (`runtime_renewal`), so its
+/// truth is the one the full frames would have left; an entry whose answer the
+/// runtime does not hold is refused, never guessed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TruthRenewal {
+    pub entries: Vec<RenewedTruth>,
+}
+
+/// One renewed answer: the new name and instants of an observation whose
+/// answer is the one [`answer_digest`] names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenewedTruth {
+    pub account_id: String,
+    pub instrument_id: stock_domain::instrument::InstrumentId,
+    pub observation_id: String,
+    pub observed_at_ns: i64,
+    pub valid_until_ns: i64,
+    /// [`answer_digest`] of the answer repeated.
+    pub answer: String,
+}
+
+/// SHA-256 (hex) of an observation without its name and instants: the
+/// answer itself — account, instrument, position, orders and scope.
+///
+/// # Errors
+///
+/// A serialization failure.
+pub fn answer_digest(observation: &ReconcileObservation) -> serde_json::Result<String> {
+    use sha2::Digest as _;
+    let answer = ReconcileObservation {
+        observation_id: String::new(),
+        observed_at_ns: 0,
+        valid_until_ns: 0,
+        ..observation.clone()
+    };
+    Ok(hex::encode(sha2::Sha256::digest(serde_json::to_vec(
+        &answer,
+    )?)))
+}
+
+impl RenewedTruth {
+    /// The renewal of `observation`.
+    ///
+    /// # Errors
+    ///
+    /// A serialization failure.
+    pub fn of(observation: &ReconcileObservation) -> serde_json::Result<RenewedTruth> {
+        Ok(RenewedTruth {
+            account_id: observation.account_id.clone(),
+            instrument_id: observation.instrument_id.clone(),
+            observation_id: observation.observation_id.clone(),
+            observed_at_ns: observation.observed_at_ns,
+            valid_until_ns: observation.valid_until_ns,
+            answer: answer_digest(observation)?,
+        })
+    }
+
+    /// The full observation this entry renews `held` into, when `held` is the
+    /// answer it names; `None` when it is not.
+    ///
+    /// # Errors
+    ///
+    /// A serialization failure.
+    pub fn renew(
+        &self,
+        held: &ReconcileObservation,
+    ) -> serde_json::Result<Option<ReconcileObservation>> {
+        if held.account_id != self.account_id
+            || held.instrument_id != self.instrument_id
+            || answer_digest(held)? != self.answer
+        {
+            return Ok(None);
+        }
+        Ok(Some(ReconcileObservation {
+            observation_id: self.observation_id.clone(),
+            observed_at_ns: self.observed_at_ns,
+            valid_until_ns: self.valid_until_ns,
+            ..held.clone()
+        }))
+    }
+}
+
 /// What a broker answer enumerated. A missing local order means something
 /// different under each scope, so the adapter states the scope and the chain
 /// judges absence against it instead of treating every listing the same.

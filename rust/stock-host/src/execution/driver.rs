@@ -12,7 +12,10 @@
 //!    answer, or left unanswered by an earlier tick — is answered from the
 //!    venue's own book (`ShadowExecutionAdapter::observe`) through
 //!    `HostService::reconcile_venue` — the `reconcile_execution` path that
-//!    writes execd's truth and sends `Wire::ExecutionTruth` to the runtime,
+//!    writes execd's truth and sends `Wire::ExecutionTruth` to the runtime
+//!    (an answer that only repeats the one the runtime holds goes as a
+//!    renewal, many to a frame: `Wire::ExecutionTruthRenewal`, flushed at the
+//!    end of the tick once due),
 //!    with the venue's three-arm results at hand for an order the answer
 //!    seals. First, the pair of every new intent this tick is about to drive
 //!    whose truth at execd is not fresh is answered on the intent's request.
@@ -1009,6 +1012,9 @@ impl ExecdDriver {
                 }
             }
         }
+        // Confirmations this tick or an earlier one queued as renewals go out
+        // once the oldest has waited its interval (`RENEWAL_FLUSH_NS`).
+        host.flush_truth_renewals(now)?;
         Ok(report)
     }
 

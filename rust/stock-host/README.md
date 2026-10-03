@@ -1105,7 +1105,14 @@ verdict of the last pass, the last check and any failure). Without a monitor
 (the deterministic drivers) the read stays inline per sample. Restatement
 receipts (`idempotency_keys`, `EXECUTION_TRUTH`) are kept as long as acknowledged
 outbox frames (seven days) and pruned by both peers in 2,000-row chunks
-(runtime generation 13, execution generation 7). Empty domain
+(runtime generation 13, execution generation 7). A broker answer that only
+repeats the one the runtime already holds for its pair (execd's confirmation)
+goes as a renewal, `EXECUTION_TRUTH_RENEWAL`: the new name and instants of each
+answer plus the SHA-256 of the answer repeated, up to 256 pairs a frame, sent
+once the oldest has waited 1 s or before any other frame; each pair's first
+answer after a handshake still goes in full, at once. The runtime rebuilds
+each full observation from the answer it holds and judges it as the full frame;
+an entry whose answer it does not hold refuses the frame. Empty domain
 state can be recovered locally; nonempty state requires a recovery producer:
 the Shadow runner (`--shadow-config`) states `STATE_RECOVERED` once it rebuilt
 its state from the file, and its common truth answers `CALENDAR_LOADED` and

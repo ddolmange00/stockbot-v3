@@ -35,6 +35,15 @@ pub(super) const CANCEL_REDRIVE_INTERVAL_NS: i64 = 1_000_000_000;
 /// every poll with nothing.
 pub(super) const PROGRESS_INTERVAL_NS: i64 = 1_000_000_000;
 
+/// How long execd holds a renewal before it sends it with the others pending
+/// (`DurableExecution::flush_renewals`). `[U]` prior: one second. It is what a
+/// renewal costs the runtime's freshness: on the 2026-10-01 copy a pair was
+/// answered every 5.05 s (median; p90 9.6 s) under a 15 s validity
+/// (`RECONCILE_VALIDITY_NS`), so the runtime's answer is at most ~1 s older at
+/// its arrival than a full frame's would have been, and ~13 answers a second
+/// (≈100 pairs) go out as one frame instead of thirteen.
+pub(super) const RENEWAL_FLUSH_NS: i64 = 1_000_000_000;
+
 /// A cancel names a valid intent and says why, briefly.
 pub(super) fn validate_cancel(intent_id: &str, reason: &str) -> Result<()> {
     stock_execution::IntentId::new(intent_id)
@@ -246,6 +255,12 @@ impl DurableExecution {
             Wire::Intent { handoff } => format!("intent:{}", handoff.order.intent_id()),
             Wire::ExecutionUpdate { update } => format!("event:{}", update.event_id),
             Wire::ExecutionTruth { observation } => format!("truth:{}", observation.observation_id),
+            // Every observation is renewed at most once, so the first entry's
+            // name names the frame.
+            Wire::ExecutionTruthRenewal { renewal } => {
+                chain::validate_renewal(renewal)?;
+                format!("renewal:{}", renewal.entries[0].observation_id)
+            }
             Wire::HumanHandoff { handoff } => format!("human:{}", handoff.command_id()),
             // One identity per attempt: a replayed frame is the same attempt, and
             // the runtime numbers a new attempt only after the venue refused
@@ -298,13 +313,101 @@ impl DurableExecution {
             (ServiceKind::Runtime, Wire::ExecutionTruth { observation }) => {
                 chain::runtime_truth(tx, observation, now.unix_ns)
             }
+            (ServiceKind::Runtime, Wire::ExecutionTruthRenewal { renewal }) => {
+                chain::runtime_renewal(tx, renewal, now.unix_ns)
+            }
             _ => Err(chain::invalid(
                 "execution producer/consumer ownership violation",
             )),
         }
     }
 
+    /// Commits `effect`, `wire`'s receipt and its frame together. Renewals
+    /// still pending go out first, in their own frame: an answer renewed
+    /// before this frame was made reaches the runtime before it, as a full
+    /// restatement would have.
     fn enqueue_chain(
+        &mut self,
+        wire: &Wire,
+        now: Time,
+        fault: CrashPoint,
+        effect: impl FnOnce(&Transaction<'_>) -> std::result::Result<(), DomainError>,
+    ) -> Result<()> {
+        self.flush_renewals(now, true)?;
+        self.enqueue_frame(wire, now, fault, effect)
+    }
+
+    /// Queues the renewal of `observation`, an answer the runtime already
+    /// holds for its pair (`reconcile_with`, a confirmation), replacing an
+    /// older renewal of the same pair still pending, and sends what is due.
+    fn renew(&mut self, observation: &ReconcileObservation, now: Time) -> Result<()> {
+        let entry = chain::RenewedTruth::of(observation)?;
+        self.renewals.insert(
+            (
+                observation.account_id.clone(),
+                observation.instrument_id.as_str().to_owned(),
+            ),
+            entry,
+        );
+        self.renewals_since_mono.get_or_insert(now.monotonic_ns);
+        self.flush_renewals(now, false)
+    }
+
+    /// Sends pending renewals, at most [`chain::MAX_RENEWED_TRUTHS`] to a
+    /// frame, once the oldest has waited [`RENEWAL_FLUSH_NS`] or that many are
+    /// pending (one frame a call; the rest stay pending), or all of them at
+    /// once when `force`d by another frame about to be enqueued — nothing
+    /// renewed before that frame may reach the runtime after it.
+    ///
+    /// A renewal never takes either of the outbox's last two slots, which stay
+    /// with frames a peer has to act on. A forced flush that would need one
+    /// drops what is still pending instead: renewals are restatements, the
+    /// runtime's answer only ages until the next, and nothing older than the
+    /// forcing frame is left to arrive after it.
+    pub fn flush_renewals(&mut self, now: Time, force: bool) -> Result<()> {
+        while !self.renewals.is_empty() {
+            let due = force
+                || self.renewals.len() >= chain::MAX_RENEWED_TRUTHS
+                || self.renewals_since_mono.is_some_and(|since| {
+                    now.monotonic_ns.saturating_sub(since) >= RENEWAL_FLUSH_NS
+                });
+            if !due {
+                return Ok(());
+            }
+            if self.counts()?.1.saturating_add(2) >= MAX_UNACKED {
+                if force {
+                    self.renewals.clear();
+                    self.renewals_since_mono = None;
+                }
+                return Ok(());
+            }
+            let keys: Vec<(String, String)> = self
+                .renewals
+                .keys()
+                .take(chain::MAX_RENEWED_TRUTHS)
+                .cloned()
+                .collect();
+            let entries = keys
+                .iter()
+                .filter_map(|key| self.renewals.get(key).cloned())
+                .collect();
+            let wire = Wire::ExecutionTruthRenewal {
+                renewal: Box::new(chain::TruthRenewal { entries }),
+            };
+            self.enqueue_frame(&wire, now, CrashPoint::None, |_| Ok(()))?;
+            for key in keys {
+                self.renewals.remove(&key);
+            }
+            self.renewals_since_mono = (!self.renewals.is_empty()).then_some(now.monotonic_ns);
+            if !force {
+                return Ok(());
+            }
+        }
+        self.renewals_since_mono = None;
+        Ok(())
+    }
+
+    fn enqueue_frame(
         &mut self,
         wire: &Wire,
         now: Time,
@@ -1138,8 +1241,8 @@ impl DurableExecution {
         // it did then — only the answer's name and instants moved — with no
         // working order the chain would replay. Every judgement below still
         // runs; a confirmation only leaves out the copies of MATCHED rows
-        // already on file. The restatement itself keeps its receipt
-        // (`idempotency_keys`) and its frame, the observation in full.
+        // already on file, and goes to the runtime as a renewal of the answer
+        // it holds (`renew`) instead of a full frame of its own.
         let pair = (
             observation.account_id.clone(),
             observation.instrument_id.as_str().to_owned(),
@@ -1399,6 +1502,23 @@ impl DurableExecution {
                 .position_qty
                 .is_some_and(|q| q.scale() == 0 && q.raw() == expected_qty);
         let repeat = confirming && matched;
+        if repeat && self.held.contains(&pair) {
+            // A confirmation the runtime can take as a renewal: execd's truth
+            // for the pair is this very answer, and so is the runtime's — the
+            // last frame for the pair since the handshake carried it, in full
+            // or renewed, on the one ordered stream. Execd's own truth moves
+            // now, exactly as the full restatement would move it; the
+            // runtime's moves with the renewal frame (`renew`), rebuilt from
+            // the answer it holds.
+            self.writer.write_transaction(|tx| {
+                chain::store_truth(tx, &observation, true)?;
+                tx.execute("UPDATE execution_reconcile SET resolved_at_ns=?3 WHERE account_id=?1 AND instrument_id=?2 AND order_id IS NULL AND resolved_at_ns IS NULL",params![observation.account_id,observation.instrument_id.as_str(),now.unix_ns])?;
+                Ok(())
+            })?;
+            self.renew(&observation, now)?;
+            self.recorded.insert(pair);
+            return Ok(());
+        }
         self.enqueue_chain(&wire,now,CrashPoint::None,|tx|{
             chain::store_truth(tx,&observation,matched)?;
             if !repeat {tx.execute("INSERT INTO execution_reconcile VALUES (?1,?2,?3,NULL,?4,?5,?6,?7,?8,?9)",params![observation.observation_id,observation.account_id,observation.instrument_id.as_str(),if matched {"MATCHED"} else {"DIVERGED_UNKNOWN"},chain::json(&expected_qty)?,chain::json(&observation)?,"account/instrument reconcile",now.unix_ns,if matched {Some(now.unix_ns)} else {None}])?;}
@@ -1407,6 +1527,7 @@ impl DurableExecution {
         })?;
         // `enqueue_chain` also returns early, writing nothing, for an answer
         // it already holds: the episode is then whatever it was.
+        self.held.insert(pair.clone());
         if matched {
             self.recorded.insert(pair);
         } else {
@@ -1462,6 +1583,17 @@ impl crate::service::HostService {
     ) -> Result<()> {
         self.guard(now)?;
         let result = self.durable.reconcile_with(observation, Some(venue), now);
+        self.storage_result(result)?;
+        self.refresh_counts_or_fence()
+    }
+
+    /// Execd: sends the truth renewals that are due
+    /// (`DurableExecution::flush_renewals`) — the driver's last step of every
+    /// tick, so a renewal waits its flush interval and no longer when no other
+    /// frame or renewal comes after it. Nothing pending, nothing done.
+    pub fn flush_truth_renewals(&mut self, now: Time) -> Result<()> {
+        self.guard(now)?;
+        let result = self.durable.flush_renewals(now, false);
         self.storage_result(result)?;
         self.refresh_counts_or_fence()
     }
