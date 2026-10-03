@@ -21,8 +21,9 @@ from stockbot.shared.contracts.company_analysis import FinancialPeriod
 from stockbot.shared.contracts.scanner_models import SpecialistVote
 from stockbot.strategies.signals.fundamentals.piotroski import (
     FundamentalsSnapshot,
-    ReportedFlow,
     compute_piotroski_f_score,
+    dart_piotroski_gate,
+    piotroski_snapshot_from_period,
 )
 from stockbot.strategies.signals.fundamentals.sue_pead import compute_sue
 
@@ -152,66 +153,6 @@ def fundamentals_vote(
         risk_flags=[],
         allowed_playbooks=[],
         raw_factors=raw_factors,
-    )
-
-
-# dart_piotroski_gate 가 거절할 때 남기는 사유 코드(기계 코드 — 표면이 문장으로 번역한다).
-PIOTROSKI_BLANK_NEEDS_TWO_ANNUAL = "piotroski_requires_two_annual_reports"
-PIOTROSKI_BLANK_NEEDS_CONSECUTIVE = "piotroski_requires_consecutive_fiscal_years"
-PIOTROSKI_BLANK_NEEDS_SAME_BASIS = "piotroski_requires_same_scope_currency_unit"
-
-
-def dart_piotroski_gate(
-    periods: Sequence[FinancialPeriod],
-) -> tuple[tuple[FinancialPeriod, FinancialPeriod] | None, str | None]:
-    """연속 2개년·동일 basis 게이트 **한 벌**. 통과하면 (현재, 직전) period 쌍, 아니면 사유 코드.
-
-    스캐너(:func:`dart_piotroski_inputs`)와 리포트 투영이 **같은 이 함수**를 부른다 — 두 곳이
-    각자 게이트를 구현하면 한쪽만 느슨해져 서로 다른 F-Score 를 말하게 된다. 사유를 함께 돌려주는
-    이유는 표면이 "왜 없는지"를 말할 수 있어야 하기 때문이다(빈칸을 이유 없이 두지 않는다).
-    """
-    annual = sorted(
-        (period for period in periods if period.period_type == "ANNUAL"),
-        key=lambda period: period.fiscal_year,
-        reverse=True,
-    )
-    if len(annual) < 2:
-        return None, PIOTROSKI_BLANK_NEEDS_TWO_ANNUAL
-    current, prior = annual[0], annual[1]
-    if current.fiscal_year - prior.fiscal_year != 1:
-        return None, PIOTROSKI_BLANK_NEEDS_CONSECUTIVE
-    if (
-        current.statement_scope is not prior.statement_scope
-        or current.statement_scope.value not in {"CONSOLIDATED", "SEPARATE"}
-        or current.currency != prior.currency
-        or len(current.currency) != 3 or not current.currency.isascii() or not current.currency.isupper() or not current.currency.isalpha()
-        or current.currency == "XXX"
-        or current.unit != prior.unit
-        or current.unit <= 0
-    ):
-        return None, PIOTROSKI_BLANK_NEEDS_SAME_BASIS
-    return (current, prior), None
-
-
-def piotroski_snapshot_from_period(period: FinancialPeriod) -> FundamentalsSnapshot:
-    """DART period → Piotroski 입력 snapshot(필드 매핑 SSOT).
-
-    스캐너 vote 경로와 리포트 투영이 **이 한 매핑**을 공유한다 — 사본을 만들면 한쪽만 필드를
-    추가했을 때 두 F-Score 가 조용히 갈라진다.
-    """
-    return FundamentalsSnapshot(
-        net_income=period.net_income,
-        operating_profit=period.operating_profit,
-        cfo=period.operating_cash_flow,
-        roa_pct=period.roa_pct,
-        debt_ratio=period.debt_ratio_pct,
-        current_ratio=period.current_ratio_pct,
-        capital_stock=period.capital_stock,
-        gross_margin_rate=period.gross_margin_pct,
-        sales=period.revenue,
-        total_assets=period.total_assets,
-        reported_flows=tuple(ReportedFlow(name, row["basis"], row["start"], row["end"], row["value"])
-            for name, row in period.flow_receipt.to_dict()["fields"].items()) if period.flow_receipt is not None else None,
     )
 
 

@@ -83,6 +83,10 @@ RETIRED_MODULES = frozenset({
     "stockbot.risk.kill_switch",
     "stockbot.risk.trading_arm",
     "stockbot.portfolio.us_cash_ledger",
+    # STR-25 S3 (analysis decoupling): the legacy manage decider lost its last importer (the
+    # position package root re-export) and is deleted; the manage policies are Rust
+    # stock-position.
+    "stockbot.position.position_manager",
 })
 
 # Modules that carry both read-only accessors (measurement, research) and write/decision
@@ -91,7 +95,6 @@ RETIRED_MODULES = frozenset({
 # ``tests/unit/test_legacy_retirement.py`` proves by AST scan. Listed so the two halves of
 # the boundary are one inventory, not a convention.
 FENCED_MODULES = frozenset({
-    "stockbot.position.position_manager",
     "stockbot.scenario.scenario_queue",
     "stockbot.scenario.scenario_intake",
     "stockbot.scenario.thesis_store",

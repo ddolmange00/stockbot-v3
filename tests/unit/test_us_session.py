@@ -11,6 +11,7 @@ from stockbot.markets.us.calendar.us_session import (
     US_EARLY_CLOSE,
     US_REGULAR_CLOSE,
     UsSessionPhase,
+    expected_us_display_session,
     latest_completed_us_session,
     us_session_phase,
 )
@@ -126,3 +127,34 @@ class TestLatestCompleted:
     def test_naive_rejected(self):
         with pytest.raises(ValueError):
             latest_completed_us_session(datetime(2026, 7, 10, 12, 0), self._days)
+
+
+class _Calendar:
+    """Injected verdicts: 2026-07-03 is a full holiday, 2026-11-27 an early close."""
+
+    def is_trading_day(self, day: date) -> bool:
+        return day.weekday() < 5 and day != date(2026, 7, 3)
+
+    def is_early_close_day(self, day: date) -> bool:
+        return day == date(2026, 11, 27)
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        # KIS 주간거래 = 10:00-16:00 KST on a trading day (KST date), before the ET phases.
+        (datetime(2026, 7, 8, 10, 0, tzinfo=_KST), "DAY"),
+        (datetime(2026, 7, 8, 15, 59, tzinfo=_KST), "DAY"),
+        (datetime(2026, 7, 8, 16, 0, tzinfo=_KST), "CLOSED"),  # 03:00 ET, before pre-market
+        (datetime(2026, 7, 3, 11, 0, tzinfo=_KST), "CLOSED"),  # holiday: no daytime venue
+        (_et(2026, 7, 8, 9, 30), "REGULAR"),
+        (_et(2026, 11, 27, 13, 0), "AFTER"),  # early close moves the after-market start
+    ],
+)
+def test_expected_us_display_session(now, expected):
+    assert expected_us_display_session(now, _Calendar()) == expected
+
+
+def test_expected_us_display_session_rejects_naive():
+    with pytest.raises(ValueError):
+        expected_us_display_session(datetime(2026, 7, 8, 10, 0), _Calendar())

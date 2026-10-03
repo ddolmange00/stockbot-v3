@@ -41,14 +41,14 @@ from stockbot.shared.contracts.company_analysis import (
 )
 from stockbot.shared.contracts.instrument_evidence import EvidenceHealth, InstrumentEvidence
 from stockbot.shared.contracts.us_research import UsResearchSnapshot
-from stockbot.strategies.signals.enrich.fundamentals import (
-    dart_piotroski_gate,
-    piotroski_snapshot_from_period,
-)
 from stockbot.strategies.signals.fundamentals.piotroski import (
     RULE_VERSION as PIOTROSKI_RULE_VERSION,
 )
-from stockbot.strategies.signals.fundamentals.piotroski import compute_piotroski_f_score
+from stockbot.strategies.signals.fundamentals.piotroski import (
+    compute_piotroski_f_score,
+    dart_piotroski_gate,
+    piotroski_snapshot_from_period,
+)
 from stockbot.structure.producers._swings import SwingParams, detect_swings
 from stockbot.structure.producers.overhead_supply import (
     OVERHEAD_SUPPLY_CLEAR,

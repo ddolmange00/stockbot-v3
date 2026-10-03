@@ -18,6 +18,7 @@ from scripts.analyze_stock import (
 )
 
 from stockbot.analysis.analyze_symbol_jobs import (
+    SHADOW_PREMARKET_ACTOR,
     AnalyzeSymbolJobStatus,
     AnalyzeSymbolJobStore,
     CandidateAnalysisPin,
@@ -26,7 +27,6 @@ from stockbot.analysis.analyze_symbol_jobs import (
 from stockbot.analysis.build_chart_series import build_chart_series
 from stockbot.analysis.chart_series_store import ChartSeriesStore
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
-from stockbot.analysis.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR
 from stockbot.analysis.produce_company_analysis import (
     CompanyAnalysisRequest,
     SectionUnavailable,

@@ -35,10 +35,8 @@ def test_no_promotion_producer_exists_in_us_layer():
     # KR ManageParams 에 노브가 존재하지 않는다(구 ``promote_to_swing_enabled=False`` 위임축 삭제).
     # 이게 promoted_n "축 부재" 주장의 현 코드 근거다(US·KR 공통).
     from stockbot.position.models import ManageParams
-    from stockbot.position.position_manager import PositionManager
 
     assert not hasattr(ManageParams(), "promote_to_swing_enabled")
-    assert not hasattr(PositionManager, "_maybe_promote")
     from stockbot.position import dynamic_manage
 
     assert not hasattr(dynamic_manage, "should_promote_to_swing")

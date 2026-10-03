@@ -19,8 +19,8 @@ from dataclasses import dataclass, fields, replace
 from itertools import pairwise
 
 # 런타임 import(S04 manage 오버라이드가 레지스트리에서 ManageParams 를 구성·2026-07-05).
-# 순환 절단은 position_manager 쪽이 모듈-객체 참조(from stockbot.strategies import strategy_spec)로 담당 —
-# stockbot.position.__init__ 이 models 를 position_manager 보다 먼저 import 하므로 이 라인은 양방향 안전.
+# position.models 는 이 모듈을 import 하지 않으므로 순환이 없다(역방향 참조를 하던 position_manager 는
+# STR-25 S3 에서 삭제).
 from stockbot.position.models import ManageParams
 from stockbot.shared.contracts.candidate_schema import (
     INVALIDATION_CONDITIONS,

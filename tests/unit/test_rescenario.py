@@ -9,12 +9,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from stockbot.position.pattern_reeval import (
-    PatternHit,
     PatternHitStatus,
-    PatternReevalSnapshot,
     reeval_patterns,
 )
-from stockbot.position.rescenario import ReScenarioAction, decide_rescenario
 from stockbot.strategies.signals.specialists.adapters._helpers import _measured_move_target
 
 
@@ -28,152 +25,29 @@ class _Bar:
     volume: float
 
 
-def _snap(
-    *,
-    target: float | None = None,
-    support: float | None = None,
-    resistance: float | None = None,
-    bearish: bool = False,
-    n_eval: int = 1,
-    n_alive: int = 1,
-    tag: str = "RECTANGLE",
-) -> PatternReevalSnapshot:
-    primary = None
-    if target is not None or support is not None or resistance is not None:
-        primary = PatternHit(
-            engine="test",
-            tag=tag,
-            status=PatternHitStatus.DETECTED,
-            support=support,
-            resistance=resistance,
-            pattern_target=target,
-            bullish=True,
-        )
-    hits = (primary,) if primary is not None else ()
-    if bearish:
-        hits = (
-            *hits,
-            PatternHit(
-                engine="dt", tag="DOUBLE_TOP", status=PatternHitStatus.DETECTED,
-                bullish=False,
-            ),
-        )
-    return PatternReevalSnapshot(
-        hits=hits,
-        primary=primary,
-        bearish_risk=bearish,
-        primary_support=support,
-        primary_resistance=resistance,
-        primary_target=target,
-        n_bullish_evaluated=n_eval,
-        n_bullish_alive=n_alive,
-    )
 
 
 # ── decide_rescenario ────────────────────────────────────────────────────────
 
 
-def test_inert_when_snapshot_none():
-    d = decide_rescenario(
-        entry=100.0, last_price=105.0, target_at_entry=110.0,
-        structure_lo=95.0, mfe_r=1.0, snapshot=None,
-    )
-    assert d.action is ReScenarioAction.HOLD
-    assert d.reason == "rescenario_inert"
 
 
-def test_inert_when_disabled():
-    d = decide_rescenario(
-        entry=100.0, last_price=105.0, target_at_entry=110.0,
-        structure_lo=95.0, mfe_r=1.0, snapshot=_snap(target=130.0),
-        enabled=False,
-    )
-    assert d.action is ReScenarioAction.HOLD
 
 
-def test_raise_target_when_higher_and_winner():
-    d = decide_rescenario(
-        entry=100.0, last_price=105.0, target_at_entry=110.0,
-        structure_lo=95.0, mfe_r=0.8, snapshot=_snap(target=130.0, tag="BULL_FLAG"),
-    )
-    assert d.action is ReScenarioAction.RAISE_TARGET
-    assert d.new_target == 130.0
-    assert d.pattern_tag == "BULL_FLAG"
-    assert d.reason == "pattern_target_raise"
 
 
-def test_no_target_raise_when_loser():
-    d = decide_rescenario(
-        entry=100.0, last_price=101.0, target_at_entry=110.0,
-        structure_lo=95.0, mfe_r=0.1, snapshot=_snap(target=130.0),
-        min_mfe_for_target_raise=0.5,
-    )
-    # mfe too low → no RAISE_TARGET; may HOLD or structure
-    assert d.action is not ReScenarioAction.RAISE_TARGET
 
 
-def test_no_target_lower():
-    d = decide_rescenario(
-        entry=100.0, last_price=105.0, target_at_entry=140.0,
-        structure_lo=95.0, mfe_r=1.0, snapshot=_snap(target=130.0),
-    )
-    assert d.action is not ReScenarioAction.RAISE_TARGET
 
 
-def test_raise_structure_when_support_higher():
-    d = decide_rescenario(
-        entry=100.0, last_price=105.0, target_at_entry=None,
-        structure_lo=90.0, mfe_r=0.0, snapshot=_snap(support=95.0, resistance=108.0),
-    )
-    assert d.action is ReScenarioAction.RAISE_STRUCTURE
-    assert d.new_structure_lo == 95.0
 
 
-def test_no_structure_raise_if_support_above_entry():
-    d = decide_rescenario(
-        entry=100.0, last_price=105.0, target_at_entry=None,
-        structure_lo=90.0, mfe_r=0.0, snapshot=_snap(support=101.0),
-    )
-    assert d.action is not ReScenarioAction.RAISE_STRUCTURE
 
 
-def test_pattern_failed_bearish():
-    d = decide_rescenario(
-        entry=100.0, last_price=98.0, target_at_entry=110.0,
-        structure_lo=95.0, mfe_r=0.2,
-        snapshot=_snap(bearish=True, n_eval=0, n_alive=0, target=None),
-    )
-    assert d.action is ReScenarioAction.PATTERN_FAILED
-    assert "bearish" in d.reason
 
 
-def test_pattern_failed_all_bullish_false():
-    snap = PatternReevalSnapshot(
-        hits=(
-            PatternHit("e", "RECTANGLE", PatternHitStatus.FALSE, bullish=True),
-        ),
-        primary=None,
-        bearish_risk=False,
-        primary_support=None,
-        primary_resistance=None,
-        primary_target=None,
-        n_bullish_evaluated=1,
-        n_bullish_alive=0,
-    )
-    d = decide_rescenario(
-        entry=100.0, last_price=100.0, target_at_entry=None,
-        structure_lo=None, mfe_r=0.0, snapshot=snap,
-    )
-    assert d.action is ReScenarioAction.PATTERN_FAILED
 
 
-def test_target_priority_over_structure():
-    d = decide_rescenario(
-        entry=100.0, last_price=105.0, target_at_entry=110.0,
-        structure_lo=90.0, mfe_r=1.0,
-        snapshot=_snap(target=130.0, support=95.0),
-    )
-    assert d.action is ReScenarioAction.RAISE_TARGET
 
 
 # ── reeval_patterns ──────────────────────────────────────────────────────────

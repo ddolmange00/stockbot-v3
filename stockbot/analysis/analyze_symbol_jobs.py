@@ -16,6 +16,11 @@ from stockbot.shared.utils.time_utils import utc_now_iso
 
 SCHEMA_VERSION = "analyze_symbol_job.v1"
 
+#: Actor of the legacy runner's premarket auto-analysis batch (hundreds of jobs a morning). The
+#: analysis producer skips its per-job projection step for this actor. Owned here, with the job
+#: contract, so the producer does not import the legacy scenario-evaluation graph for a string.
+SHADOW_PREMARKET_ACTOR = "shadow_premarket"
+
 # 분석 job 이 지원하는 시장(SU-1). 계약·저장소(분석 lake, analysis_symbol)·차트 계약은 이미 시장
 # 중립이고, 시장별로 갈리는 것은 **심볼 문법과 producer 라우팅** 둘뿐이다.
 ANALYSIS_MARKETS = ("KR", "US")

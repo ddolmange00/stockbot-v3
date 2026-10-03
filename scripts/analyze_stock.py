@@ -33,6 +33,7 @@ if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
 from stockbot.analysis.analyze_symbol_jobs import (  # noqa: E402
+    SHADOW_PREMARKET_ACTOR,
     AnalyzeSymbolJob,
     AnalyzeSymbolJobStatus,
     AnalyzeSymbolJobStore,
@@ -45,7 +46,6 @@ from stockbot.analysis.daily_analysis_basis import completed_daily_series  # noq
 from stockbot.analysis.discover_broker_reports import (  # noqa: E402
     discover_and_intake_naver_reports,
 )
-from stockbot.analysis.prepare_shadow_evaluations import SHADOW_PREMARKET_ACTOR  # noqa: E402
 from stockbot.analysis.produce_company_analysis import (  # noqa: E402
     CompanyAnalysisRequest,
     SectionLoad,

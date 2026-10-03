@@ -47,6 +47,7 @@ _RETIRED_PATHS = (
     "stockbot/app/scan/live_providers.py",
     "stockbot/execution",
     "stockbot/position/position_store.py",
+    "stockbot/position/position_manager.py",
     "stockbot/risk/risk_engine.py",
     "stockbot/risk/kill_switch.py",
     "stockbot/risk/trading_arm.py",

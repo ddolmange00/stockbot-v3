@@ -19,14 +19,11 @@ import math
 import pytest
 
 from stockbot.position.models import (
-    ManageContext,
     ManageParams,
     Position,
-    PositionAction,
     PositionError,
     PositionState,
 )
-from stockbot.position.position_manager import PositionManager
 from stockbot.position.take_profit_manager import tp1_target_price, tp_target
 from stockbot.shared.utils.env_loader import Settings
 
@@ -134,73 +131,16 @@ def test_manage_params_tp1_anchor_invalid_fails_loud(bad):
 
 # ------------------------------------------------------------------ manage() 결정핵 (분기 3.5/4)
 
-def test_manage_structure_mode_fires_tp1_at_structure_target():
-    """structure_target: price 가 구조 목표(105)>=이고 R 목표(110)<이면 TP1 발동·exit_price=105."""
-    pos = _pos(target_at_entry=105.0)
-    res = PositionManager(ManageParams(tp1_anchor="structure_target", tp1_fraction=0.4)).manage(
-        pos, ManageContext(last_price=106.0, data_ok=True)
-    )
-    assert res.action == PositionAction.PARTIAL_EXIT
-    assert res.exit_price == 105.0
-    assert res.exit_qty == 40  # floor(100 * 0.4)
-    assert res.new_state == PositionState.TP1_LOCKED
 
 
-def test_manage_r_multiple_mode_holds_below_r_target():
-    """r_multiple(기본): 같은 price 106 은 R 목표 110 미달 → TP1 미발동(HOLD/TRAIL)."""
-    pos = _pos(target_at_entry=105.0)
-    res = PositionManager(ManageParams(tp1_anchor="r_multiple", tp1_fraction=0.4)).manage(
-        pos, ManageContext(last_price=106.0, data_ok=True)
-    )
-    assert res.action in (PositionAction.HOLD, PositionAction.TRAIL)
 
 
-def test_manage_structure_mode_none_target_falls_back():
-    """structure_target 이어도 target None → r_multiple 폴백 → price 106 은 미발동."""
-    pos = _pos(target_at_entry=None)
-    res = PositionManager(ManageParams(tp1_anchor="structure_target", tp1_fraction=0.4)).manage(
-        pos, ManageContext(last_price=106.0, data_ok=True)
-    )
-    assert res.action in (PositionAction.HOLD, PositionAction.TRAIL)
 
 
-def test_manage_structure_mode_farther_target_matches_r_ladder():
-    """구조 목표(130)>R 목표(110): price 111(>=110·<130) 에서 R 목표로 발동·exit_price=110."""
-    pos = _pos(target_at_entry=130.0)
-    res = PositionManager(ManageParams(tp1_anchor="structure_target", tp1_fraction=0.4)).manage(
-        pos, ManageContext(last_price=111.0, data_ok=True)
-    )
-    assert res.action == PositionAction.PARTIAL_EXIT
-    assert res.exit_price == 110.0
 
 
-def test_manage_default_byte_identical_to_pre_t2():
-    """핀: 기본 ManageParams(anchor 미지정)로 TP1 이 정확히 R 목표(110)에서 발동 — 기존 거동 불변.
-    target_at_entry 가 세팅돼 있어도 기본 모드는 무시한다(회귀 방지)."""
-    pos = _pos(target_at_entry=105.0)
-    # R 목표 미달(109) → 미발동
-    res_hold = PositionManager(ManageParams()).manage(
-        pos, ManageContext(last_price=109.0, data_ok=True)
-    )
-    assert res_hold.action in (PositionAction.HOLD, PositionAction.TRAIL)
-    # R 목표 도달(110) → 발동·exit_price=110(구조 105 무시)
-    res_fire = PositionManager(ManageParams()).manage(
-        pos, ManageContext(last_price=110.0, data_ok=True)
-    )
-    assert res_fire.action == PositionAction.PARTIAL_EXIT
-    assert res_fire.exit_price == 110.0
 
 
-def test_manage_arm_breakeven_respects_effective_tp1():
-    """분기 3.5: arm 은 price < 유효 TP1 에서만 arming. structure 모드로 TP1=105 이 되면
-    price 106(>=105) 은 arm 을 건너뛰고 branch 4(TP1 발동)로 통과 — 상태머신 불변식."""
-    pos = _pos(target_at_entry=105.0, high_water_price=106.0)
-    res = PositionManager(
-        ManageParams(tp1_anchor="structure_target", tp1_fraction=0.4, arm_r=0.75)
-    ).manage(pos, ManageContext(last_price=106.0, data_ok=True))
-    # arm(TRAIL breakeven_armed)이 아니라 TP1 partial 이어야 한다
-    assert res.action == PositionAction.PARTIAL_EXIT
-    assert res.exit_price == 105.0
 
 
 # ------------------------------------------------------------------ env TP1_ANCHOR 라운드트립

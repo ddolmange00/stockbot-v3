@@ -150,41 +150,6 @@ def test_select_primary_playbook_branch_table():
 
 
 # ----------------------------------------------------------------- P4 전략별 관리 차등 훅
-def test_manage_params_resolve_per_strategy(monkeypatch):
-    from stockbot.position.models import ManageContext, Position, PositionState
-    from stockbot.position.position_manager import PositionManager
-    from stockbot.strategies import strategy_spec as ss
-
-    swing = {"tp1_r": 1.5, "tp1_fraction": 0.4, "tp2_r": 3.5, "tp2_fraction": 0.5, "trail_r": 1.0}
-    monkeypatch.setitem(
-        ss._BY_ID, "S99_test",
-        StrategySpec("S99_test", ("SWING_BREAKOUT",), "BREAKOUT", "breakout_momentum_long",
-                     situation="breakout_retest", manage=swing),
-    )
-
-    def _pos(strategy_id):
-        return Position(
-            run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
-            per_share_risk=1_000.0, qty_initial=10, qty_open=10, current_stop=9_000.0,
-            high_water_price=10_000.0, state=PositionState.INITIAL_RISK,
-            strategy_id=strategy_id,
-        )
-
-    ctx = ManageContext(last_price=11_200.0, data_ok=True)  # +1.2R
-    pm = PositionManager()
-    # 글로벌 기본(tp1_r=1.0): +1.2R(>=1.0R) 이면 TP1 파셜 발화
-    base = pm.manage(_pos(None), ctx)
-    assert base.action.value == "partial_exit"
-    assert base.exit_qty > 0
-    # S99 오버라이드(tp1_r=1.5): +1.2R 은 TP1 미발화(파셜 0) — 전략별 TP 사다리가 실제로 갈라짐.
-    # (arm breakeven 은 +1.2R>=arm_r 0.75 라 스톱만 breakeven 상향 → TRAIL·TP1 파셜은 여전히 미발화)
-    over = pm.manage(_pos("S99_test"), ctx)
-    assert over.exit_qty == 0
-    assert over.action.value != base.action.value
-    # 미등록 id = 글로벌 기본(fail-open 아님·글로벌로 관리 지속) → base 와 동일 TP1 파셜
-    unknown = pm.manage(_pos("S00_unknown"), ctx)
-    assert unknown.action.value == base.action.value
-    assert unknown.exit_qty == base.exit_qty
 
 
 # ----------------------------------------------------------------- S0D-D0: 구조 스톱 훅
@@ -333,38 +298,6 @@ def test_s04_manage_override_registered():
     assert _rid("S08_event_continuation").manage is None
 
 
-def test_s04_manage_drives_ladder_split():
-    from stockbot.position.models import ManageContext, Position, PositionState
-    from stockbot.position.position_manager import PositionManager
-
-    # high_water = 현 tick 가격(=이번 틱이 신고가 아님·gb_frac=0)으로 둬 M-4 피라미딩(신고가 갱신 트리거)·
-    # M-3 giveback 을 배제하고 TP1 분량 / TP2 게이팅만 격리한다(피라미딩은 별도 test_s04_manage_pyramiding).
-    def _pos(strategy_id, *, state=PositionState.INITIAL_RISK, qty_open=100, stop=9_000.0,
-             high_water=10_000.0):
-        return Position(
-            run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
-            per_share_risk=1_000.0, qty_initial=100, qty_open=qty_open, current_stop=stop,
-            high_water_price=high_water, state=state, strategy_id=strategy_id,
-        )
-
-    pm = PositionManager()
-    tp1_ctx = ManageContext(last_price=11_200.0, data_ok=True)  # +1.2R
-    # TP1 발화는 양쪽 동일(tp1_r=1.0)이나 분량이 갈라짐: 글로벌 40주 vs S04 25주(runner 보존)
-    assert pm.manage(_pos(None, high_water=11_200.0), tp1_ctx).exit_qty == 40
-    assert pm.manage(_pos("S04_swing_breakout", high_water=11_200.0), tp1_ctx).exit_qty == 25
-    # TP2: +2.5R 에서 글로벌(tp2_r=2.0)은 발화·S04(3.0)는 HOLD — 스윙 우측꼬리 보존
-    tp2_ctx = ManageContext(last_price=12_500.0, data_ok=True)
-    g = pm.manage(
-        _pos(None, state=PositionState.TP1_LOCKED, qty_open=60, stop=10_000.0, high_water=12_500.0),
-        tp2_ctx,
-    )
-    s = pm.manage(
-        _pos("S04_swing_breakout", state=PositionState.TP1_LOCKED, qty_open=75, stop=10_000.0,
-             high_water=12_500.0),
-        tp2_ctx,
-    )
-    assert g.exit_qty > 0
-    assert s.action.value == "hold"
 
 
 def test_spec_grade_risk_mult_validation_fail_loud():
@@ -413,33 +346,6 @@ def test_spec_manage_tp_ladder_cross_validation():
 # STR-3(2026-09-15): S02_vwap_reclaim·S05_momentum_chase prior 테스트는 그 전략 행과 함께 삭제됐다.
 
 
-def test_s04_override_arms_breakeven_with_default_arm_r():
-    # R2-c: S04 오버라이드(tp1_r=1.0·arm 필드 미지정 → default arm_r=0.35 M-U9)도 arm 이 자동 파급.
-    # +0.9R(>=0.35R·<tp1 1.0R) 에서 스톱 breakeven 상향(전략별 관리에도 arm 이 걸린다).
-    from stockbot.position.models import ManageContext, Position, PositionState
-    from stockbot.position.position_manager import PositionManager
-
-    spec = resolve_strategy("SWING_BREAKOUT")
-    assert spec.strategy_id == "S04_swing_breakout"
-    assert "arm_r" not in spec.manage       # 미선언 → 주입/기본 arm_r(0.35)이 그대로 산다
-    assert PositionManager()._params_for(
-        Position(
-            run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
-            per_share_risk=1_000.0, qty_initial=100, qty_open=100, current_stop=9_000.0,
-            high_water_price=10_000.0, state=PositionState.INITIAL_RISK,
-            strategy_id="S04_swing_breakout",
-        )
-    ).arm_r == 0.35
-    pos = Position(
-        run_id="r", symbol="005930", entry_price=10_000.0, initial_stop=9_000.0,
-        per_share_risk=1_000.0, qty_initial=100, qty_open=100, current_stop=9_000.0,
-        high_water_price=10_000.0, state=PositionState.INITIAL_RISK,
-        strategy_id="S04_swing_breakout",
-    )
-    r = PositionManager().manage(pos, ManageContext(last_price=10_900.0, data_ok=True))  # +0.9R
-    assert r.action.value == "trail"
-    assert r.reason == "breakeven_armed"
-    assert r.new_stop_loss == 10_000.0  # breakeven
 
 
 # ----------------------------------------------------------------- S06 manage/stop_source prior

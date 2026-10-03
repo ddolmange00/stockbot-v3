@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from stockbot.analysis.strategy_catalog_match import CONCEPTS, catalog_digest, match_catalog
 from stockbot.shared.contracts.strategy_proposal import (
     CATALOG_VERDICT_EXISTS,
     CATALOG_VERDICT_NOVEL,
@@ -17,12 +18,20 @@ from stockbot.shared.contracts.strategy_proposal import (
     StrategyProposalContractError,
     more_novel,
 )
-from stockbot.strategies.catalog_match import CONCEPTS, catalog_digest, catalog_keys, match_catalog
+
+
+def _catalog_keys() -> frozenset[str]:
+    """현재 카탈로그의 전 키(엔진명 + 검색식 태그 + playbook) — 정의를 직접 읽는다(사본 금지)."""
+    from stockbot.strategies.engine_registry import all_engine_names
+    from stockbot.strategies.ranking.screeners import SCREENER_TAGS
+    from stockbot.strategies.strategy_spec import PLAYBOOKS
+
+    return frozenset({*all_engine_names(), *SCREENER_TAGS, *PLAYBOOKS})
 
 
 def test_every_concept_ref_exists_in_the_live_catalog():
     """사전이 가리키는 엔진·검색식·playbook 이 실제로 존재하는지(사본·유령 지목 차단)."""
-    keys = catalog_keys()
+    keys = _catalog_keys()
     dangling = {
         concept.key: [ref for ref in concept.refs if ref not in keys]
         for concept in CONCEPTS

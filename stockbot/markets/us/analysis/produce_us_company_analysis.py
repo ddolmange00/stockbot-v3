@@ -58,7 +58,6 @@ from stockbot.analysis.produce_company_analysis import (
     SectionUnavailable,
     produce_company_analysis,
 )
-from stockbot.analysis.quote_poll import expected_us_display_session
 from stockbot.analysis.us_research_bundle import (
     build_earnings_history_component,
     build_us_research_snapshot,
@@ -78,6 +77,7 @@ from stockbot.markets.us.analysis.finnhub_analysis_loaders import (
     build_finnhub_news_load,
 )
 from stockbot.markets.us.calendar.us_calendar import UsTradingCalendar
+from stockbot.markets.us.calendar.us_session import expected_us_display_session
 from stockbot.markets.us.sources.finnhub_client import FinnhubClient, UsBasicFinancials
 from stockbot.markets.us.sources.finra_short import FinraShortClient
 from stockbot.markets.us.sources.kis_us_quote_feed import (

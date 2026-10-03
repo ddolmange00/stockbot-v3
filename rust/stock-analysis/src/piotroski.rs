@@ -1,7 +1,7 @@
 //! Piotroski F-Score over two annual periods — a rule-for-rule port of
-//! `stockbot/strategies/signals/fundamentals/piotroski.py` (`compute_piotroski_f_score`) with
-//! the gate and field mapping of `stockbot/strategies/signals/enrich/fundamentals.py`
-//! (`dart_piotroski_gate`, `piotroski_snapshot_from_period`) and the empty-result reason of
+//! `stockbot/strategies/signals/fundamentals/piotroski.py` (`compute_piotroski_f_score`, and
+//! the gate and field mapping `dart_piotroski_gate`, `piotroski_snapshot_from_period` that
+//! lived in `signals/enrich/fundamentals.py` until 2026-10-03) and the empty-result reason of
 //! `stockbot/analysis/build_company_analysis.py` (`compute_piotroski_snapshot`).
 //!
 //! A criterion whose inputs are absent is `false` and **not** counted in `coverage`; its name

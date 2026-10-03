@@ -23,6 +23,7 @@ from collections.abc import Iterable
 from datetime import date, datetime
 from datetime import time as dtime
 from enum import StrEnum
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
 _ET = ZoneInfo("America/New_York")
@@ -102,3 +103,42 @@ def latest_completed_us_session(
     today_complete = e.time() >= _regular_close(today in early_close_days)
     eligible = [d for d in trading_days if d < today or (d == today and today_complete)]
     return max(eligible) if eligible else None
+
+
+# ── Display session (KIS 주간거래 included) ──────────────────────────────────────────────
+# KIS daytime trading of US stocks is a distinct venue on the KST wall clock (10:00-16:00 KST on
+# a US trading day). Moved here from the retired quote poll loop (``analysis/quote_poll.py``,
+# STR-25 S3 2026-10-03) — the company analysis is its only consumer.
+_KST = ZoneInfo("Asia/Seoul")
+US_DAY_OPEN_KST = dtime(10, 0)
+US_DAY_CLOSE_KST = dtime(16, 0)
+
+
+class UsDisplayCalendar(Protocol):
+    """The two calendar verdicts :func:`expected_us_display_session` needs (``UsTradingCalendar``)."""
+
+    def is_trading_day(self, day: date) -> bool: ...
+
+    def is_early_close_day(self, day: date) -> bool: ...
+
+
+def expected_us_display_session(now: datetime, calendar: UsDisplayCalendar) -> str:
+    """Return the only US session that may be labelled current at ``now``.
+
+    KIS daytime trading is a distinct 10:00-16:00 KST venue. PRE/REGULAR/AFTER/CLOSED
+    come from the shared ET calendar, including holidays and early closes.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must include timezone")
+    kst = now.astimezone(_KST)
+    if (
+        US_DAY_OPEN_KST <= kst.time().replace(tzinfo=None) < US_DAY_CLOSE_KST
+        and calendar.is_trading_day(kst.date())
+    ):
+        return "DAY"
+    et_now = now.astimezone(ET)
+    return us_session_phase(
+        now,
+        is_trading_day=calendar.is_trading_day(et_now.date()),
+        early_close=calendar.is_early_close_day(et_now.date()),
+    ).name

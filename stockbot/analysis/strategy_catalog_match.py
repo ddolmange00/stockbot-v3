@@ -1,9 +1,10 @@
 """추출된 전략 후보 ↔ 기존 카탈로그 자동 대조(KN-1) — 순수 함수·부수효과 0.
 
-카탈로그 SSOT 3개를 **런타임에서 직접** 읽는다(사본 금지): 엔진
-:data:`~stockbot.strategies.engine_registry.ENGINE_REGISTRY` · 검색식
-:data:`~stockbot.strategies.ranking.screeners.SCREENER_TAGS` · 전략/playbook
-:data:`~stockbot.strategies.strategy_spec.STRATEGY_REGISTRY`.
+대조 대상은 카탈로그 키(엔진 이름 · 검색식 태그 · playbook)이고, 이 모듈은 키 목록의 사본을 두지
+않는다. 판정은 아래 개념 사전만으로 결정적으로 나고, 사전이 지목한 키가 카탈로그에 실존하는지는
+드리프트 가드(``tests/unit/test_catalog_match.py``)가 카탈로그 정의를 직접 읽어 확인한다 — 그래서
+분석 경로(``strategy_extraction``)가 이 모듈을 쓰려고 엔진·playbook 그래프를 import 하지 않는다
+(2026-10-03 STR-25 S3, ``stockbot/strategies/catalog_match.py`` 에서 이동).
 
 **왜 개념 사전인가**: 문서는 "전고점을 뚫을 때 거래량이 실리면 산다"라고 쓰고 카탈로그는
 ``momentum_breakout_engine`` / ``SWING_BREAKOUT`` 이라고 쓴다. 둘을 잇는 어휘 다리가 없으면 모든
@@ -29,9 +30,6 @@ from stockbot.shared.contracts.strategy_proposal import (
     CATALOG_VERDICT_VARIANT,
     CatalogMatch,
 )
-from stockbot.strategies.engine_registry import all_engine_names
-from stockbot.strategies.ranking.screeners import SCREENER_TAGS
-from stockbot.strategies.strategy_spec import PLAYBOOKS
 
 
 @dataclass(frozen=True)
@@ -211,11 +209,6 @@ CONCEPTS: tuple[Concept, ...] = (
 )
 
 
-def catalog_keys() -> frozenset[str]:
-    """현재 카탈로그의 전 키(엔진명 + 검색식 태그 + playbook). 드리프트 가드의 기준 집합."""
-    return frozenset({*all_engine_names(), *SCREENER_TAGS, *PLAYBOOKS})
-
-
 def _normalize(text: str) -> str:
     """비교용 정규화 — 소문자 + 연속 공백 1칸(줄바꿈·다중 공백이 어휘 매칭을 깨지 않게)."""
     return re.sub(r"\s+", " ", str(text or "")).lower()
@@ -292,4 +285,4 @@ def catalog_digest(limit: int = 60) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["CONCEPTS", "Concept", "catalog_digest", "catalog_keys", "match_catalog"]
+__all__ = ["CONCEPTS", "Concept", "catalog_digest", "match_catalog"]

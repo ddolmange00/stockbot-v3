@@ -762,10 +762,13 @@ _MANAGE_SPECS: tuple[tuple[str, str | None, str, str, Evidence, str], ...] = (
      FRESH_EVENT, SOURCE_DERIVED, Evidence(EV_NONE), "동상(각인 자리 부재)."),
 )
 
+# 관리 단계 축 = ``ManageContext`` 필드(관리 결정이 읽는 입력 계약). 이 계약을 읽던 Python
+# ``PositionManager.manage`` 는 STR-25 S3(2026-10-03)에서 삭제됐고, 관리 정책은 Rust
+# ``stock-position`` (policies) 포트가 소유한다.
 _MANAGE: tuple[DataAxis, ...] = tuple(
     DataAxis(
         f"{STAGE_MANAGE}.{name}", STAGE_MANAGE, producer,
-        ("stockbot.position.position_manager:PositionManager.manage",),
+        ("stockbot.position.models:ManageContext",),
         freshness, source, "both", evidence, note,
     )
     for name, producer, freshness, source, evidence, note in _MANAGE_SPECS

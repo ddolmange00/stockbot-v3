@@ -16,14 +16,11 @@ import math
 import pytest
 
 from stockbot.position.models import (
-    ManageContext,
     ManageParams,
     Position,
-    PositionAction,
     PositionError,
     PositionState,
 )
-from stockbot.position.position_manager import PositionManager
 from stockbot.position.stop_manager import trail_stop
 from stockbot.shared.utils.env_loader import Settings
 
@@ -124,49 +121,12 @@ def test_manage_params_chandelier_invalid_fails_loud(bad):
 
 # ------------------------------------------------------------------ manage() RUNNER 배선
 
-def test_runner_trail_uses_chandelier_when_atr_present():
-    """RUNNER 틱: atr_at_entry 존재 시 chandelier 항이 fixed-R 보다 타이트하면 그 stop 으로 TRAIL."""
-    # entry 100 / stop0 90 / R 10. RUNNER, high_water 130, atr 2.0, mult 3.0.
-    # fixed-R = 130 - 10 = 120. chandelier = 130 - 6 = 124 (타이트) → 124.
-    pos = _pos(state=PositionState.RUNNER, high_water_price=130.0, atr_at_entry=2.0)
-    r = PositionManager(ManageParams(chandelier_mult=3.0)).manage(
-        pos, ManageContext(last_price=130.0)
-    )
-    assert r.action is PositionAction.TRAIL
-    assert r.new_stop_loss == 124.0
 
 
-def test_runner_trail_byte_identical_when_atr_none():
-    """atr_at_entry None → chandelier 미평가 → 순수 fixed-R 트레일(기본 거동 불변)."""
-    pos = _pos(state=PositionState.RUNNER, high_water_price=130.0, atr_at_entry=None)
-    r = PositionManager(ManageParams(chandelier_mult=3.0)).manage(
-        pos, ManageContext(last_price=130.0)
-    )
-    assert r.action is PositionAction.TRAIL
-    assert r.new_stop_loss == 120.0  # 130 - 1R(10), chandelier 미개입
 
 
-def test_runner_trail_byte_identical_when_mult_none():
-    """chandelier_mult None(off) → atr 있어도 미평가 → 순수 fixed-R(기본 거동 불변)."""
-    pos = _pos(state=PositionState.RUNNER, high_water_price=130.0, atr_at_entry=2.0)
-    r = PositionManager(ManageParams(chandelier_mult=None)).manage(
-        pos, ManageContext(last_price=130.0)
-    )
-    assert r.new_stop_loss == 120.0
 
 
-def test_manage_result_preserves_atr_at_entry_via_replace():
-    """manage 결과 적용(replace)이 atr_at_entry 를 보존 — 다음 틱 chandelier 재평가 가능(동결값 유지)."""
-    from dataclasses import replace
-
-    pos = _pos(state=PositionState.RUNNER, high_water_price=130.0, atr_at_entry=2.0)
-    r = PositionManager(ManageParams(chandelier_mult=3.0)).manage(
-        pos, ManageContext(last_price=130.0)
-    )
-    nxt = replace(
-        pos, current_stop=r.new_stop_loss, high_water_price=r.new_high_water, state=r.new_state
-    )
-    assert nxt.atr_at_entry == 2.0  # 진입 시점 동결값 유지(재계산 없음)
 
 
 # ------------------------------------------------------------------ M-1 env 라운드트립
@@ -290,46 +250,12 @@ def test_structure_and_chandelier_max_combined():
 
 # ------------------------------------------------------------------ manage() RUNNER 구조 배선
 
-def _runner_params(**over):
-    base = {
-        "chandelier_mult": None, "winner_conviction_modulated": False,
-        "trail_defer_enabled": False, "pyramid_max_adds": 0, "rescenario_enabled": False,
-    }
-    base.update(over)
-    return ManageParams(**base)
 
 
-def test_runner_trail_uses_structure_when_swing_low_present():
-    """RUNNER 틱: live_swing_low 존재·구조 후보가 fixed-R 보다 타이트하면 그 stop 으로 TRAIL."""
-    pos = _pos(state=PositionState.RUNNER, current_stop=118.0,
-               high_water_price=130.0, atr_at_entry=2.0)
-    r = PositionManager(_runner_params()).manage(
-        pos, ManageContext(last_price=130.0, live_swing_low=126.0)
-    )
-    assert r.action is PositionAction.TRAIL
-    assert r.new_stop_loss == 125.4  # 126 - 0.3*2, fixed-R(120) 보다 타이트
 
 
-def test_runner_trail_byte_identical_when_swing_low_none():
-    """live_swing_low None → 구조 항 미평가 → 순수 fixed-R 트레일(기존 거동 불변)."""
-    pos = _pos(state=PositionState.RUNNER, current_stop=118.0,
-               high_water_price=130.0, atr_at_entry=2.0)
-    r = PositionManager(_runner_params()).manage(
-        pos, ManageContext(last_price=130.0, live_swing_low=None)
-    )
-    assert r.action is PositionAction.TRAIL
-    assert r.new_stop_loss == 120.0  # 130 - 1R, 구조 미개입
 
 
-def test_runner_trail_byte_identical_when_structure_trail_disabled():
-    """runner_structure_trail_enabled=False → live_swing_low 있어도 구조 항 미배선(fixed-R)."""
-    pos = _pos(state=PositionState.RUNNER, current_stop=118.0,
-               high_water_price=130.0, atr_at_entry=2.0)
-    r = PositionManager(_runner_params(runner_structure_trail_enabled=False)).manage(
-        pos, ManageContext(last_price=130.0, live_swing_low=126.0)
-    )
-    assert r.action is PositionAction.TRAIL
-    assert r.new_stop_loss == 120.0
 
 
 # ------------------------------------------------------------------ ManageParams M-L3 계약

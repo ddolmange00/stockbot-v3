@@ -9,14 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from stockbot.position.models import (
-    ManageContext,
-    ManageParams,
-    Position,
-    PositionAction,
-    PositionState,
-)
-from stockbot.position.position_manager import PositionManager
 from stockbot.shared.quant.risk_sizer import (
     SizeMultInputs,
     SizeMultParams,
@@ -24,7 +16,6 @@ from stockbot.shared.quant.risk_sizer import (
     load_size_mult_params,
     plan_rr_ratio,
 )
-from stockbot.strategies.strategy_spec import resolve_strategy_id
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RUNTIME = _REPO_ROOT / "stockbot"
@@ -253,67 +244,14 @@ def test_soft_multiplier_bounds_are_boot_fail_loud():
 # ======================================================================================
 # STR-16 — SWING 60거래일 보유 상한 hard exit
 # ======================================================================================
-def _pos(**kw) -> Position:
-    base = {
-        "run_id": "r", "symbol": "005930", "entry_price": 100.0, "initial_stop": 90.0,
-        "per_share_risk": 10.0, "qty_initial": 10, "qty_open": 10, "current_stop": 90.0,
-        "high_water_price": 100.0, "state": PositionState.INITIAL_RISK,
-        "strategy_id": "S04_swing_breakout", "style_at_entry": "SWING",
-        "entry_trading_date": "2026-06-01",
-    }
-    base.update(kw)
-    return Position(**base)
 
 
-@pytest.mark.parametrize(
-    ("held", "action", "reason"),
-    [
-        (59, PositionAction.HOLD, "hold"),                       # 상한 前 = 보유 유지
-        (60, PositionAction.FULL_EXIT, "holding_limit"),          # 상한 도달 = 전량 청산
-        (None, PositionAction.HOLD, "hold"),                      # 미상 = 미발화(honest-absent)
-    ],
-)
-def test_swing_holding_limit_fires_only_at_the_trading_day_cap(held, action, reason):
-    result = PositionManager(ManageParams()).manage(
-        _pos(), ManageContext(last_price=101.0, trading_days_held=held)
-    )
-    assert (result.action, result.reason) == (action, reason)
 
 
-def test_accumulate_horizon_is_not_cut_by_the_swing_holding_limit():
-    """ACCUMULATE(모아가기)의 상한은 §7-2 의 12개월 강제 재심사다 — 60거래일로 잘라선 안 된다."""
-    result = PositionManager(ManageParams()).manage(
-        _pos(style_at_entry="ACCUMULATE"), ManageContext(last_price=101.0, trading_days_held=400)
-    )
-    assert result.action is PositionAction.HOLD
 
 
-def test_holding_limit_zero_disables_the_branch():
-    """0 = 기능 off."""
-    result = PositionManager(ManageParams(holding_limit_trading_days=0)).manage(
-        _pos(strategy_id=None), ManageContext(last_price=101.0, trading_days_held=999)
-    )
-    assert result.action is PositionAction.HOLD
 
 
-def test_strategy_spec_overrides_only_the_fields_it_declares():
-    """선언 축: spec 이 **선언한** 필드만 주입값을 이긴다. 미선언 필드는 주입값(env 조립)이 산다.
-
-    구 형상은 ``spec.manage`` 가 ManageParams 인스턴스여서 소비부가 기본값 대조로 선언 여부를
-    추론했다 — ①기본값과 같은 값을 명시 선언한 전략은 env 가 조용히 이겼고(S04 ``tp1_r=1.0``)
-    ②그 전에는 spec 을 통째로 반환해 미선언 env 노브가 전부 침묵 무효였다.
-    """
-    pm = PositionManager(ManageParams(tp1_r=1.5, holding_limit_trading_days=0))
-    resolved = pm._params_for(_pos())          # strategy_id = S04_swing_breakout
-    # S04 가 선언한 tp1_r=1.0 은 기본값과 같지만 **선언**이므로 env 주입(1.5)을 이긴다.
-    assert "tp1_r" in resolve_strategy_id("S04_swing_breakout").manage
-    assert resolved.tp1_r == 1.0
-    # S04 는 holding_limit_trading_days 를 선언하지 않는다 → env 주입(0)이 그대로 산다.
-    assert "holding_limit_trading_days" not in resolve_strategy_id("S04_swing_breakout").manage
-    assert resolved.holding_limit_trading_days == 0
-    assert pm.manage(
-        _pos(), ManageContext(last_price=101.0, trading_days_held=999)
-    ).action is PositionAction.HOLD
 
 
 def test_holding_limit_has_its_own_exit_reason_not_time_stop():
@@ -330,51 +268,10 @@ def test_holding_limit_has_its_own_exit_reason_not_time_stop():
     assert map_exit_reason("time_stop", 90.0, 90.0).exit_reason is ExitReason.TIME_STOP
 
 
-def test_protective_stop_still_preempts_the_holding_limit():
-    """보유 상한은 P0 청산안전(스톱) 아래다 — 같은 틱에 둘 다 성립하면 스톱 사유로 귀속한다."""
-    result = PositionManager(ManageParams()).manage(
-        _pos(), ManageContext(last_price=89.0, trading_days_held=120)
-    )
-    assert (result.action, result.reason) == (PositionAction.FULL_EXIT, "stop_hit")
 
 
-def test_holding_limit_rejection_is_recorded_when_not_reached():
-    """미선택 분기도 원장에 남는다(무성 보류 금지)."""
-    result = PositionManager(ManageParams()).manage(
-        _pos(), ManageContext(last_price=101.0, trading_days_held=10)
-    )
-    keys = {a.decision_key: a for a in result.reviewed_alternatives}
-    assert keys["holding_limit"].rejection_reason == "holding_limit_not_reached"
-    assert keys["holding_limit"].facts["trading_days_held"] == 10
 
 
-def test_holding_limit_calendar_unknown_is_recorded_and_warned_once(caplog):
-    """캘린더 미상 = 미발화지만 **무성 skip 은 아니다** — 원장 reject + 상태 변화 시 1회 warning.
-
-    구 거동은 ``trading_days_held is None`` 이면 분기 조건에서 조용히 빠져, 이 상한이 영원히 안
-    도는 상태(진입 거래일 미스탬프·XKRX 부재)를 원장에서 읽을 방법이 없었다.
-    """
-    import logging
-
-    pm = PositionManager(ManageParams())
-    with caplog.at_level(logging.WARNING):
-        result = pm.manage(_pos(), ManageContext(last_price=101.0, trading_days_held=None))
-    keys = {a.decision_key: a for a in result.reviewed_alternatives}
-    assert keys["holding_limit"].rejection_reason == "holding_limit_calendar_unknown"
-    assert keys["holding_limit"].facts["trading_days_held"] is None
-    assert keys["holding_limit"].facts["entry_trading_date"] == "2026-06-01"
-    warns = [r.getMessage() for r in caplog.records]
-    assert warns.count("holding_limit_calendar_unknown") == 1
-    # 같은 포지션 반복 틱은 도배하지 않는다.
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
-        pm.manage(_pos(), ManageContext(last_price=101.0, trading_days_held=None))
-    assert "holding_limit_calendar_unknown" not in [r.getMessage() for r in caplog.records]
-    # 미상이 풀리면 상태도 풀린다(다음 미상에서 다시 1회 경고).
-    pm.manage(_pos(), ManageContext(last_price=101.0, trading_days_held=10))
-    with caplog.at_level(logging.WARNING):
-        pm.manage(_pos(), ManageContext(last_price=101.0, trading_days_held=None))
-    assert "holding_limit_calendar_unknown" in [r.getMessage() for r in caplog.records]
 
 
 def test_trading_days_held_resolver_is_honest_about_unknowns():

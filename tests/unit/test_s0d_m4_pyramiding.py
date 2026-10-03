@@ -16,19 +16,15 @@ pyramid_count < pyramid_max_adds. add_qty = max(1, floor(직전 leg x ratio)).
 """
 from __future__ import annotations
 
-import math
-
 import pytest
 
 from stockbot.position.models import (
     ManageContext,
     ManageParams,
     Position,
-    PositionAction,
     PositionError,
     PositionState,
 )
-from stockbot.position.position_manager import PositionManager
 from stockbot.position.stop_manager import pyramid_new_stop
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
@@ -66,9 +62,7 @@ def _tick(price: float, *, data_ok: bool = True, **axes) -> ManageContext:
 
 # 100-scale conviction 축(실측: 아래=lean ADD·score 1.7 / weak=HOLD).
 _ADD_AXES = {"vwap": 105.0, "day_high": 112.0, "day_low": 100.0, "rsi": 75.0, "rvol": 2.5}
-_WEAK_AXES = {"vwap": 112.0, "day_high": 112.0, "day_low": 100.0, "rsi": 45.0, "rvol": 0.3}
 # A2 borderline(실측: 3축 present·plain score 1.08=HOLD < add_thr 1.2·catalyst +0.4 → 1.48=ADD).
-_BORDERLINE_AXES = {"vwap": 105.0, "day_high": 112.0, "day_low": 100.0, "rsi": 60.0, "rvol": 1.0}
 
 
 # --------------------------------------------------------------------------- #
@@ -226,176 +220,28 @@ def _tp1_locked_pos(**over) -> Position:
     return _pos(**base)
 
 
-class TestPyramidConvictionGate:
-    """M-4 conviction 게이트(prior-first): 신고가·MFE 충족해도 다축 conviction(ADD lean) 없으면 불타기 차단."""
-
-    def test_gate_on_blocks_add_without_conviction(self):
-        # 신고가·MFE 충족(price 110>high 105·mfe 1R)이나 conviction 축 부재 → forecast HOLD → ADD 차단.
-        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
-            _tp1_locked_pos(), _tick(110.0))
-        assert res.action is not PositionAction.ADD
-
-    def test_gate_on_allows_add_with_strong_conviction(self):
-        # 신고가·MFE 충족 + 강 conviction(rvol surge·vwap 위·rsi 강 = ADD lean) → 불타기 발화.
-        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
-            _tp1_locked_pos(), _tick(110.0, **_ADD_AXES))
-        assert res.action is PositionAction.ADD and res.reason == "pyramid_add"
-
-    def test_gate_on_blocks_add_with_weak_conviction(self):
-        # 축은 있으나 약함(HOLD lean) → 차단(신고가만으로 불타기 금지).
-        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
-            _tp1_locked_pos(), _tick(110.0, **_WEAK_AXES))
-        assert res.action is not PositionAction.ADD
-
-    def test_gate_off_is_old_mechanical_behavior(self):
-        # 게이트 OFF = conviction 무관 신고가·MFE 만으로 발화(byte-identical 구거동).
-        res = PositionManager(_params(pyramid_conviction_gated=False)).manage(
-            _tp1_locked_pos(), _tick(110.0))
-        assert res.action is PositionAction.ADD
-
-    # ── A2 DART 호재 catalyst → conviction ────────────────────────────────────
-    def test_catalyst_flips_borderline_conviction_to_add(self):
-        # 3축 present·borderline(plain HOLD·score<add_thr)에 호재 severity → catalyst_bias 가 ADD 문턱을 넘김.
-        gated = _params(pyramid_conviction_gated=True)
-        plain = PositionManager(gated).manage(_tp1_locked_pos(), _tick(110.0, **_BORDERLINE_AXES))
-        assert plain.action is not PositionAction.ADD  # 호재 없으면 HOLD(불타기 안 함)
-        with_cat = PositionManager(gated).manage(
-            _tp1_locked_pos(), _tick(110.0, positive_catalyst_severity=30.0, **_BORDERLINE_AXES))
-        assert with_cat.action is PositionAction.ADD and with_cat.reason == "pyramid_add"
-
-    def test_catalyst_prior_knobs_pass_through_to_decider(self):
-        # A2 env 노출: w_catalyst=0(ManageParams 경유)이면 기본 0.4 가 만들던 borderline HOLD→ADD 플립이
-        # 사라진다 = 3노브가 position_manager 의 ExitForecastParams 구성을 실제로 관통(파라미터 passthrough 핀).
-        muted = _params(pyramid_conviction_gated=True, w_catalyst=0.0)
-        res = PositionManager(muted).manage(
-            _tp1_locked_pos(), _tick(110.0, positive_catalyst_severity=30.0, **_BORDERLINE_AXES))
-        assert res.action is not PositionAction.ADD  # 기본(0.4)이면 ADD(위 flip 테스트) — 0 이면 불발
-
-    def test_catalyst_cannot_add_without_two_axes(self):
-        # 호재만 강해도 축<2 이면 ADD 불가(min_axes red line — 호재 단독 불타기 금지).
-        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
-            _tp1_locked_pos(), _tick(110.0, vwap=105.0, positive_catalyst_severity=30.0))  # 구조 축만(n=1)
-        assert res.action is not PositionAction.ADD
-
-    def test_catalyst_never_forces_exit(self):
-        # 호재는 EXIT 를 만들지 않는다(≥0 클램프). 강 conviction+호재 = ADD, 절대 EXIT 아님.
-        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
-            _tp1_locked_pos(), _tick(110.0, positive_catalyst_severity=30.0, **_ADD_AXES))
-        assert res.action in (PositionAction.ADD, PositionAction.HOLD, PositionAction.TRAIL,
-                              PositionAction.TIGHTEN_SL)
-        assert res.action is not PositionAction.FULL_EXIT
-
-    def test_add_thr_tunable_stricter_blocks_strong(self):
-        # add_thr 상향(2.0) = 엄격화 → 강 conviction(score 1.7)도 임계 미달로 차단(shadow-tune 노브).
-        res = PositionManager(_params(pyramid_conviction_gated=True,
-                                      pyramid_conviction_add_thr=2.0)).manage(
-            _tp1_locked_pos(), _tick(110.0, **_ADD_AXES))
-        assert res.action is not PositionAction.ADD
-        # 기본 임계(1.2)선 같은 축이 발화(대조).
-        res2 = PositionManager(_params(pyramid_conviction_gated=True)).manage(
-            _tp1_locked_pos(), _tick(110.0, **_ADD_AXES))
-        assert res2.action is PositionAction.ADD
-
-    def test_forecast_computed_once_per_manage_tick(self, monkeypatch):
-        # M-F1: conviction 게이트 ON + pyramid 도달 시에도 compute_exit_forecast 는 manage() 당 1회만
-        # (구 이중 호출 제거·pyramid 가 재계산하지 않고 manage 가 넘긴 lean 재사용).
-        import stockbot.position.position_manager as pm
-
-        real = pm.compute_exit_forecast
-        calls = {"n": 0}
-
-        def _counting(*a, **k):
-            calls["n"] += 1
-            return real(*a, **k)
-
-        monkeypatch.setattr(pm, "compute_exit_forecast", _counting)
-        res = PositionManager(_params(pyramid_conviction_gated=True)).manage(
-            _tp1_locked_pos(), _tick(110.0, **_ADD_AXES))
-        assert res.action is PositionAction.ADD  # pyramid 경로에 실제 도달
-        assert calls["n"] == 1  # 재호출 0 (구 코드였다면 2)
 
 
-def test_add_fires_when_all_conditions_met():
-    # price 110 > high_water 105(신고가) ∧ MFE=(110-100)/10=1.0R >= arm 1.0 ∧ count 0 < 3.
-    res = PositionManager(_params()).manage(_tp1_locked_pos(), _tick(110.0))
-    assert res.action is PositionAction.ADD
-    assert res.reason == "pyramid_add"
-    assert res.add_qty == 50  # floor(qty_initial 100 x 0.5)
-    assert res.exit_qty == 0
-    assert res.new_qty_open == 60  # deferred: qty 는 집행층이 leg 체결로 증가(이 틱 미변경)
-    assert res.new_high_water == 110.0
 
 
-def test_no_add_when_not_new_high():
-    # price 105 == high_water(신고가 아님) -> 조건 ① 실패 -> HOLD.
-    res = PositionManager(_params()).manage(_tp1_locked_pos(high_water_price=105.0), _tick(105.0))
-    assert res.action is PositionAction.HOLD
 
 
-def test_no_add_when_mfe_below_arm():
-    # price 108 신고가지만 MFE=0.8R < arm 1.0 -> 조건 ② 실패 -> HOLD.
-    res = PositionManager(_params()).manage(_tp1_locked_pos(high_water_price=105.0), _tick(108.0))
-    assert res.action is PositionAction.HOLD
 
 
-def test_no_add_when_max_adds_reached():
-    # pyramid_count 3 == max 3 -> 조건 ③ 실패 -> HOLD(신고가·MFE 충족이어도). price 115 = 신고가·+1.5R
-    # 이지만 TP2(120) 미도달이라 TP2 도 미발화 -> pyramid 만 후보이나 max 소진 -> HOLD.
-    pos = _tp1_locked_pos(qty_open=210, qty_added_total=150, pyramid_count=3, last_add_qty=25)
-    res = PositionManager(_params(pyramid_max_adds=3)).manage(pos, _tick(115.0))
-    assert res.action is PositionAction.HOLD
 
 
-def test_max_adds_zero_disables_pyramiding():
-    res = PositionManager(_params(pyramid_max_adds=0)).manage(_tp1_locked_pos(), _tick(110.0))
-    assert res.action is PositionAction.HOLD
 
 
-def test_add_qty_uses_last_add_qty_after_first():
-    # count 1, last_add 50 -> 다음 add = floor(50 x 0.5) = 25.
-    pos = _tp1_locked_pos(qty_open=110, qty_added_total=50, pyramid_count=1, last_add_qty=50)
-    res = PositionManager(_params()).manage(pos, _tick(112.0))
-    assert res.action is PositionAction.ADD
-    assert res.add_qty == 25
 
 
-def test_add_qty_floors_to_at_least_one():
-    # 직전 leg 1주 x 0.5 -> floor 0 -> max(1, 0) = 1(sub-1 order 방지).
-    pos = _tp1_locked_pos(qty_open=1, qty_initial=1, high_water_price=105.0)
-    res = PositionManager(_params()).manage(pos, _tick(110.0))
-    assert res.action is PositionAction.ADD
-    assert res.add_qty == 1
 
 
 # --------------------------------------------------------------------------- #
 # 1R 고정 수학 검증식 (E3 §2-2)
 # --------------------------------------------------------------------------- #
 
-def test_1r_fixed_math_worked_example():
-    # 100@100 stop90 (total_1R=1000). RUNNER-free 구간에서 add 50@110 -> avg 103.33, 총리스크 <= 1000.
-    # current_stop=90(신규 stop 이 이보다 높으므로 raise 적용). 검증식: new_qty x (new_avg - new_stop) <= 1R.
-    pos = _tp1_locked_pos(qty_open=100, current_stop=90.0, high_water_price=105.0)
-    res = PositionManager(_params()).manage(pos, _tick(110.0))
-    add_qty = res.add_qty
-    new_qty = 100 + add_qty
-    new_avg = (100.0 * 100 + 110.0 * add_qty) / new_qty
-    # E3 §2-2: new_stop = new_avg - total_1R/new_qty (raise-only clamped; current_stop 90 < 이므로 적용).
-    expected_stop = new_avg - 1000.0 / new_qty
-    assert math.isclose(res.new_stop_loss, expected_stop, rel_tol=1e-9)
-    # 검증식: 총주식수 x (신규평단 - New Stop) <= 최초 1R (원화). 여기선 == 1R(정확 도달).
-    assert new_qty * (new_avg - res.new_stop_loss) <= 1000.0 + 1e-6
-    assert math.isclose(new_qty * (new_avg - res.new_stop_loss), 1000.0, rel_tol=1e-9)
 
 
-def test_raise_only_preserved_when_current_stop_higher():
-    # current_stop 100 이 총-1R 스탑(95.45)보다 높음 -> raise-only 로 100 유지 -> 총리스크 < 1R(더 타이트).
-    pos = _tp1_locked_pos(qty_open=60, current_stop=100.0, high_water_price=105.0)
-    res = PositionManager(_params()).manage(pos, _tick(110.0))
-    assert res.action is PositionAction.ADD
-    assert res.new_stop_loss == 100.0  # 절대 안 내려감
-    new_qty = 60 + res.add_qty
-    new_avg = (100.0 * 60 + 110.0 * res.add_qty) / new_qty
-    assert new_qty * (new_avg - res.new_stop_loss) < 1000.0  # raise-only -> 더 안전
 
 
 def test_pyramid_new_stop_helper_is_raise_only():
@@ -405,49 +251,22 @@ def test_pyramid_new_stop_helper_is_raise_only():
     assert pyramid_new_stop(103.0, 1000.0, 150, current_stop=99.0) == 99.0  # 현 스탑이 더 높음 -> 유지
 
 
-def test_no_add_when_stop_at_or_above_new_avg():
-    # current_stop 이 신규 평단 이상 -> per_share_risk<=0 -> Position 계약 위반 -> no-ADD(honest HOLD).
-    # RUNNER-free 격리 위해 TP1_LOCKED, current_stop 을 신규 평단 위로.
-    pos = _tp1_locked_pos(qty_open=60, current_stop=109.9, high_water_price=105.0)
-    res = PositionManager(_params()).manage(pos, _tick(110.0))
-    # add 50@110 -> new_avg ~= 104.5 < current_stop 109.9 -> psr<=0 -> no-ADD.
-    assert res.action is PositionAction.HOLD
 
 
 # --------------------------------------------------------------------------- #
 # precedence — stop/giveback/TP/trail 이 pyramid 선점
 # --------------------------------------------------------------------------- #
 
-def test_protective_stop_preempts_pyramid():
-    res = PositionManager(_params()).manage(_pos(current_stop=99.0), _tick(99.0))
-    assert res.action is PositionAction.FULL_EXIT and res.reason == "stop_hit"
 
 
-def test_trail_preempts_pyramid_in_runner():
-    # RUNNER 신고가 틱: trail(6)이 pyramid(6.5) 선점.
-    # ⚠️ 전략 미상(strategy_id=None)으로 둔다 — 등록 셋업이면 그 spec 의 manage 오버라이드
-    # (예 S04 trail_r=2.0)가 주입 파라미터를 덮어 이 **우선순위 격자** 검증이 사라진다.
-    pos = _pos(qty_open=30, current_stop=95.0, high_water_price=105.0, state=PositionState.RUNNER,
-               strategy_id=None)
-    res = PositionManager(_params()).manage(pos, _tick(110.0))
-    assert res.action is PositionAction.TRAIL
 
 
-def test_tp1_preempts_pyramid():
-    # INITIAL_RISK, price == tp1(110) = 신고가 -> TP1(4) 이 pyramid 선점.
-    res = PositionManager(_params()).manage(_pos(high_water_price=105.0), _tick(110.0))
-    assert res.action is PositionAction.PARTIAL_EXIT and res.reason == "tp1_partial_breakeven_stop"
 
 
 # --------------------------------------------------------------------------- #
 # giveback 상호작용 (ADD 후 high_water 유지·분모 축소 = 보수)
 # --------------------------------------------------------------------------- #
 
-def test_giveback_preempts_pyramid_at_same_tick():
-    # 신고가 아니고 반납 -> giveback(3.4)이 먼저. (pyramid 는 신고가 필요라 애초 배타.)
-    pos = _tp1_locked_pos(qty_open=60, current_stop=90.0, high_water_price=120.0)
-    res = PositionManager(_params()).manage(pos, _tick(105.0))
-    assert res.action is PositionAction.FULL_EXIT and res.reason == "giveback"
 
 
 # --------------------------------------------------------------------------- #
@@ -459,31 +278,8 @@ class TestInterpretationAddVeto:
         # 기존 통과 픽스처 재사용(_tp1_locked_pos + 110 신고가 + 강 conviction 축) = ADD 나와야 정상.
         return _tp1_locked_pos(), _tick(110.0, **_ADD_AXES)
 
-    def test_caution_vetoes_add_only(self):
-        pos, ctx = self._add_ready()
-        import dataclasses
-        ctx_veto = dataclasses.replace(ctx, interpretation_add_caution=True)
-        pm = PositionManager(_params())
-        base = pm.manage(pos, ctx)
-        assert base.action is PositionAction.ADD  # 전제: veto 없으면 ADD
-        vetoed = pm.manage(pos, ctx_veto)
-        assert vetoed.action is not PositionAction.ADD  # veto = ADD 만 보류
-        # 청산/스탑 경로 무접촉: 스탑 히트는 veto 무관 FULL_EXIT.
-        stop_hit = pm.manage(pos, dataclasses.replace(
-            _tick(89.0), interpretation_add_caution=True))
-        assert stop_hit.action is PositionAction.FULL_EXIT
 
-    def test_veto_disabled_restores_add(self):
-        pos, ctx = self._add_ready()
-        import dataclasses
-        ctx_veto = dataclasses.replace(ctx, interpretation_add_caution=True)
-        pm = PositionManager(_params(interpretation_add_veto_enabled=False))
-        assert pm.manage(pos, ctx_veto).action is PositionAction.ADD
 
-    def test_default_false_byte_identical(self):
-        pos, ctx = self._add_ready()
-        assert ctx.interpretation_add_caution is False  # 기본 = veto 없음
-        assert PositionManager(_params()).manage(pos, ctx).action is PositionAction.ADD
 
     def test_params_bool_fail_loud(self):
         with pytest.raises(ValueError, match="interpretation_add_veto_enabled"):

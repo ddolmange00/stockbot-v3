@@ -18,14 +18,11 @@ import pytest
 
 from stockbot.learning.exit_attribution.exit_reason_map import map_exit_reason
 from stockbot.position.models import (
-    ManageContext,
     ManageParams,
     Position,
-    PositionAction,
     PositionError,
     PositionState,
 )
-from stockbot.position.position_manager import PositionManager
 from stockbot.shared.contracts.trade_journal import ExitReason, ExitTier
 
 # 로컬 _pos(**over) 는 Position 팩토리 → 이름 충돌 회피로 shadow 헬퍼는 _shadow_pos 로 별칭 import.
@@ -47,100 +44,35 @@ def _pos(**over) -> Position:
     return Position(**base)
 
 
-def _tick(price: float, *, data_ok: bool = True) -> ManageContext:
-    return ManageContext(last_price=price, data_ok=data_ok)
 
 
-_ON = ManageParams(risk_cut_enabled=True)  # trigger_frac 0.6·frac 0.5 기본
 
 
 # --------------------------------------------------------------------------- 기본 OFF
-def test_off_by_default_never_fires():
-    # 기본(risk_cut_enabled=False): 침투가 아무리 깊어도 무발화(byte-불변). 93 = 침투 70% > 60%.
-    pm = PositionManager(ManageParams())  # default
-    res = pm.manage(_pos(), _tick(93.0))
-    assert res.action is PositionAction.HOLD
-    assert res.reason == "hold"
-    assert res.new_qty_open == 100  # 축소 0
 
 
-def test_off_default_manager_no_param():
-    # PositionManager() (param 미주입) = default OFF.
-    res = PositionManager().manage(_pos(), _tick(92.0))
-    assert res.action is PositionAction.HOLD
 
 
 # --------------------------------------------------------------------------- ON 발동
-def test_on_fires_at_penetration():
-    # price 93 (침투 = (100-93)/10 = 0.7R >= 0.6) → 절반 축소·stop 불변.
-    pm = PositionManager(_ON)
-    res = pm.manage(_pos(), _tick(93.0))
-    assert res.action is PositionAction.PARTIAL_EXIT
-    assert res.reason == "partial_risk_cut"
-    assert res.exit_qty == 50               # 100 * 0.5
-    assert res.new_qty_open == 50
-    assert res.new_stop_loss == _STOP0      # stop 불변(raise-only 무접촉)
-    assert res.exit_price == 93.0           # 관측가 청산
-    assert res.new_state is PositionState.INITIAL_RISK  # 잔량 계속 관리
 
 
-def test_on_boundary_exact_60pct():
-    # 정확 60% 침투: price = entry - 0.6*R = 94 → (100-94)=6 >= 0.6*10=6 (>=) → 발동.
-    res = PositionManager(_ON).manage(_pos(), _tick(94.0))
-    assert res.action is PositionAction.PARTIAL_EXIT
-    assert res.reason == "partial_risk_cut"
 
 
-def test_on_shallow_no_fire():
-    # 침투 미달: price 95 → (100-95)=5 < 6 → 미발동(HOLD).
-    res = PositionManager(_ON).manage(_pos(), _tick(95.0))
-    assert res.action is PositionAction.HOLD
 
 
-def test_on_no_fire_at_or_above_entry():
-    # price >= entry(미실현 손실 아님) → 미발동.
-    assert PositionManager(_ON).manage(_pos(), _tick(100.0)).action is PositionAction.HOLD
-    assert PositionManager(_ON).manage(_pos(), _tick(102.0)).action is PositionAction.HOLD
 
 
 # --------------------------------------------------------------------------- 1회 한정
-def test_one_shot_skips_when_done():
-    # risk_cut_done=True → 재발동 안 함(HOLD).
-    res = PositionManager(_ON).manage(_pos(risk_cut_done=True), _tick(93.0))
-    assert res.action is PositionAction.HOLD
 
 
 # --------------------------------------------------------------------------- 상태 게이트
-def test_only_initial_risk():
-    # TP1_LOCKED(이미 부분익절·BE) → risk-cut 미발동(INITIAL_RISK 한정).
-    pos = _pos(state=PositionState.TP1_LOCKED, current_stop=100.0)  # BE 로 올려진 스톱
-    res = PositionManager(_ON).manage(pos, _tick(93.0))
-    # 93 <= current_stop(100) → stop_hit 이 선점(protective) — risk-cut 은 어차피 TP1_LOCKED 라 미평가.
-    assert res.reason == "stop_hit"
 
 
 # --------------------------------------------------------------------------- precedence
-def test_protective_stop_preempts_risk_cut():
-    # price <= current_stop(90) → 보호스톱(3)이 risk-cut(3.45) 선점.
-    res = PositionManager(_ON).manage(_pos(), _tick(90.0))
-    assert res.action is PositionAction.FULL_EXIT
-    assert res.reason == "stop_hit"
 
 
-def test_giveback_preempts_risk_cut():
-    # giveback(3.4)이 risk-cut(3.45) 선점: high_water 115(MFE 1.5R>=arm 1.0), price 93 → 반납
-    # (115-93)/(115-100)=1.47>=0.4 → giveback. (price 93 은 risk-cut 침투이기도 하나 giveback 우선.)
-    res = PositionManager(_ON).manage(_pos(high_water_price=115.0), _tick(93.0))
-    assert res.action is PositionAction.FULL_EXIT
-    assert res.reason == "giveback"
 
 
-def test_risk_cut_preempts_arm_breakeven():
-    # risk-cut(3.45)이 arm-breakeven(3.5) 선점: price 93 은 손실 구간이라 arm(MFE>=0.75R) 미충족이지만,
-    # 순서상 risk-cut 이 먼저. high_water=entry(MFE 0) → arm 도 어차피 미발동. risk-cut 만 발동 확인.
-    res = PositionManager(_ON).manage(_pos(), _tick(93.0))
-    assert res.action is PositionAction.PARTIAL_EXIT
-    assert res.reason == "partial_risk_cut"
 
 
 # --------------------------------------------------------------------------- env fail-loud
@@ -174,11 +106,3 @@ def test_map_exit_reason_partial_risk_cut():
 
 
 # --------------------------------------------------------------------------- 무회귀(기존 분기)
-def test_existing_branches_intact_with_new_fields():
-    # 기본 OFF 에서 TP1/stop/hold 무회귀 pin.
-    pm = PositionManager(ManageParams())
-    assert pm.manage(_pos(), _tick(110.0)).reason == "tp1_partial_breakeven_stop"  # TP1
-    assert pm.manage(_pos(), _tick(90.0)).reason == "stop_hit"                     # 보호스톱
-    # 이익 중 hold: arm_r=0.35(M-U9) 로 BE arming 임계 = entry+0.35*R = 103.5. 원 의도(BE 미도달
-    # 소폭이익 → 순수 hold)를 보존하려 임계 미만 103.0(+0.3R)로 조정(105 는 이제 breakeven_armed).
-    assert pm.manage(_pos(), _tick(103.0)).reason == "hold"                        # 이익 중 hold(BE 미도달)

@@ -1,30 +1,6 @@
-"""v3_trader position sizing + management layer."""
-from __future__ import annotations
+"""Legacy position management layer (models, manager, stop/take-profit rules).
 
-from stockbot.position.models import (
-    ManageAlternative,
-    ManageContext,
-    ManageParams,
-    ManageResult,
-    Position,
-    PositionAction,
-    PositionError,
-    PositionState,
-)
-from stockbot.position.position_manager import PositionManager
-from stockbot.shared.quant.risk_sizer import RiskSizer, SizingParams, SizingResult
-
-__all__ = [
-    "ManageAlternative",
-    "ManageContext",
-    "ManageParams",
-    "ManageResult",
-    "Position",
-    "PositionAction",
-    "PositionError",
-    "PositionManager",
-    "PositionState",
-    "RiskSizer",
-    "SizingParams",
-    "SizingResult",
-]
+Import submodules directly (``stockbot.position.models`` …). The package root re-exports nothing
+since 2026-10-03 (STR-25 S3): an eager ``PositionManager`` import here made every reader of the
+pure ``models`` enums (exit attribution, retention) load the whole manage graph.
+"""

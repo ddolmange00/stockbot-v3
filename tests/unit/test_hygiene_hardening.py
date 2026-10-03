@@ -19,13 +19,6 @@ from stockbot.analysis.knowledge_base import (
     register_knowledge,
     search_knowledge,
 )
-from stockbot.analysis.quote_poll import (
-    MAX_ACTIVE_WATCHES,
-    _validity,
-    load_active_watches,
-    quotes_snapshot,
-    write_watch_marker,
-)
 from stockbot.shared.contracts.knowledge_item import (
     KNOWLEDGE_KIND_STRATEGY_NOTE,
     KNOWLEDGE_KIND_SYMBOL_THESIS,
@@ -150,40 +143,15 @@ def test_reference_block_labels_strategy_notes_as_cross_symbol(tmp_path):
 # ── S2-5 활성 마커 상한·실존 검사 ────────────────────────────────────────────
 
 
-def test_active_watches_are_capped(tmp_path):
-    for index in range(MAX_ACTIVE_WATCHES + 3):
-        write_watch_marker(tmp_path, f"00593{index}"[:6], "KR")
-    assert len(load_active_watches(tmp_path)) == MAX_ACTIVE_WATCHES
 
 
-def test_unknown_symbols_are_not_polled(tmp_path):
-    write_watch_marker(tmp_path, "005930", "KR")
-    write_watch_marker(tmp_path, "999999", "KR")
-    found = load_active_watches(tmp_path, known_symbols={"005930"})
-    assert [item.symbol for item in found] == ["005930"]
 
 
 # ── S2-6 이상치 가드 ─────────────────────────────────────────────────────────
 
 
-def test_out_of_band_change_is_labelled_invalid():
-    assert _validity({"price": 1000.0, "change_pct": 95.0})["valid"] is False
-    assert _validity({"price": 1000.0, "change_pct": -55.0})["valid"] is False
-    assert _validity({"price": 0.0, "change_pct": 1.0})["valid"] is False
-    assert _validity({"price": 1000.0, "change_pct": 12.5})["valid"] is True
 
 
-def test_snapshot_marks_outliers_for_the_screen(tmp_path):
-    from stockbot.shared.paths import quote_poll_path
-    from stockbot.shared.utils.atomic_json import write_json
-
-    write_json(quote_poll_path(tmp_path), {
-        "schema_version": "quote_poll.v1", "generated_at_utc": _NOW,
-        "quotes": {"KR_005930": {"symbol": "005930", "market": "KR", "price": 1000.0,
-                                 "change_pct": 88.0, "asof_utc": _NOW, "poll_source": "WATCHLIST"}},
-    })
-    row = quotes_snapshot(tmp_path)["quotes"]["KR_005930"]
-    assert row["valid"] is False and "한도" in row["invalid_reason"]
 
 
 # ── S2-7 영문 낱말 경계 ──────────────────────────────────────────────────────

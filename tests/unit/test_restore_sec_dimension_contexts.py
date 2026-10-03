@@ -8,7 +8,6 @@ from dataclasses import replace
 import pytest
 
 from stockbot.analysis.company_analysis_store import CompanyAnalysisStore, document_text
-from stockbot.analysis.nominate_candidate import check_analysis_candidate_consistency
 from stockbot.analysis.restore_sec_dimension_contexts import (
     restore_sec_dimension_contexts,
     restore_stored_sec_dimension_contexts,
@@ -18,7 +17,6 @@ from stockbot.shared.contracts.company_analysis import (
     CompanyAnalysisContractError,
 )
 from tests.unit.test_data_jobs import in_process as in_process
-from tests.unit.test_nominate_candidate import NOW, _analysis
 from tests.unit.test_sec_research import _dimension_analysis, _document, _fact, _filing
 
 RESTORED_AT = "2026-05-03T00:00:00Z"
@@ -67,14 +65,6 @@ def test_restore_refuses_to_reinterpret_a_changed_or_unproven_fact(damage):
         raw["evidence"]["sections"][0]["member_revisions"] = ["unrelated"]
     with pytest.raises(ValueError):
         restore_sec_dimension_contexts(json.dumps(raw), fetch_bytes=lambda url: body, reprocessed_at=at)
-
-
-def test_source_restoration_never_qualifies_a_candidate_even_after_it_is_available():
-    child = restore_sec_dimension_contexts(json.dumps(_parent()), fetch_bytes=lambda url: _document(_fact()), reprocessed_at=RESTORED_AT)
-    document = _analysis()
-    document["quick"]["reprocessing"] = child.reprocessing.to_dict()
-    verdict = check_analysis_candidate_consistency(document, candidate_bar_revision="bars.rev1", candidate_asof=NOW.isoformat())
-    assert not verdict.ok and verdict.code == "ANALYSIS_SOURCE_RESTORATION_RESEARCH_ONLY"
 
 
 def test_restoration_clock_section_and_source_basis_are_not_optional():

@@ -33,6 +33,7 @@ from stockbot.analysis.interpretation_brief import (
     _OLLAMA_URL,  # /api/chat 엔드포인트 SSOT
 )
 from stockbot.analysis.llm_prompt_budget import decode_ollama_json_answer
+from stockbot.analysis.strategy_catalog_match import catalog_digest, match_catalog
 from stockbot.shared.contracts.broker_report import (
     DOC_KIND_COMPANY_REPORT,
     DOC_KIND_STRATEGY_MATERIAL,
@@ -47,7 +48,6 @@ from stockbot.shared.contracts.strategy_proposal import (
 from stockbot.shared.local_llm import DEFAULT_LOCAL_LLM_CONTEXT_TOKENS
 from stockbot.shared.utils.text_hygiene import injection_reason
 from stockbot.shared.utils.time_utils import utc_now_iso
-from stockbot.strategies.catalog_match import catalog_digest, match_catalog
 
 logger = logging.getLogger(__name__)
 

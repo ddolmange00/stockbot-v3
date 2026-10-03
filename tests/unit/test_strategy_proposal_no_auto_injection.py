@@ -23,7 +23,7 @@ _SCAN_ROOTS = ("stockbot", "scripts")
 _ALLOWED_CONSUMERS = {
     "stockbot/analysis/strategy_extraction.py",
     "stockbot/analysis/broker_report_intake.py",
-    "stockbot/strategies/catalog_match.py",
+    "stockbot/analysis/strategy_catalog_match.py",
     # KN-2(2026-08-05): 제안을 **참고 지식**(STRATEGY_NOTE)으로 재사용한다. 읽기 전용이며 카탈로그·
     # 엔진에는 손대지 않는다 — 지식은 advisor 프롬프트의 자료일 뿐 실행 경로가 아니다
     # (그 경계는 tests/unit/test_knowledge_injection_guards.py 가 따로 강제한다).
@@ -144,7 +144,7 @@ def test_catalog_source_files_are_never_written_by_the_proposal_path():
     """엔진·검색식·playbook 정의 파일 이름이 제안 경로의 write 문자열에 등장하지 않는다."""
     catalog_files = ("engine_registry", "screeners.py", "strategy_spec")
     for rel in ("stockbot/analysis/strategy_extraction.py",
-                "stockbot/strategies/catalog_match.py"):
+                "stockbot/analysis/strategy_catalog_match.py"):
         source = (_REPO / rel).read_text(encoding="utf-8")
         for marker in catalog_files:
             for line in source.splitlines():
