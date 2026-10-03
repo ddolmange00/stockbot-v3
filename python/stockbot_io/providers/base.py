@@ -89,6 +89,22 @@ class ProviderAdapter(Protocol):
         ...
 
 
+class CallBudget:
+    """한 실행의 호출 상한(관측 수집기 공통). 다 쓰면 :meth:`take` 가 False — 부르지 않는다."""
+
+    def __init__(self, limit: int) -> None:
+        if limit < 1:
+            raise ProviderError(f"호출 상한은 1 이상이어야 한다: {limit}")
+        self.limit = limit
+        self.used = 0
+
+    def take(self) -> bool:
+        if self.used >= self.limit:
+            return False
+        self.used += 1
+        return True
+
+
 def payload_sha256(body: Mapping[str, Any]) -> str:
     """응답 본문의 정규 JSON sha256.
 
@@ -130,6 +146,7 @@ def require_rows(block: Any, endpoint: str) -> Sequence[Mapping[str, Any]]:
 
 
 __all__ = [
+    "CallBudget",
     "ProviderAdapter",
     "ProviderError",
     "RawBatch",

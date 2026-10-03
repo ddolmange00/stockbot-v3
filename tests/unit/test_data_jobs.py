@@ -35,6 +35,7 @@ _JOB_IMPORTS = {
     "company_analysis": ("stockbot.analysis.analyze_symbol_jobs", "stockbot.shared.watchlist"),
     "us_scan": ("stockbot.app.us_scan_runner",),
     "market_context": ("stockbot_io.jobs.ingest_market_context",),
+    "kr_events": ("stockbot_io.jobs.ingest_kr_events",),
     "owner_requests": (),
     "data_completeness": (),
     "analysis_requests": ("stockbot.shared.paths",),
@@ -297,6 +298,44 @@ def test_a_five_minute_kr_phase_skips_while_another_kr_phase_commits(in_process)
             collector=_collector(calls),
         )
     assert code == 0 and len(calls) == 1         # the KR run skipped, it did not race
+
+
+# ------------------------------------------------------------ KR events (DAT-24)
+
+
+@pytest.mark.parametrize(
+    ("phase", "expected_names", "token_cache"),
+    [
+        ("dart_ds005", ["DART_API_KEY"], False),
+        (
+            "kis_ksd",
+            ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL", "KIS_QUOTE_ENV"],
+            True,
+        ),
+    ],
+)
+def test_kr_events_hands_the_collector_only_its_phase_names(
+    in_process, phase, expected_names, token_cache,
+):
+    module = _load("kr_events")
+    env = _env_file(in_process / "trade.env", {
+        "KIS_APP_KEY": "main", "KIS_ACCOUNT_NO": "1", "KIS_QUOTE_APP_KEY": "q",
+        "KIS_QUOTE_APP_SECRET": "qs", "KIS_QUOTE_ENV": "prod",
+        "KIS_QUOTE_BASE_URL": "https://openapi.koreainvestment.com:9443",
+        "DART_API_KEY": "d", "KRX_OPENAPI_KEY": "k",
+    })  # fmt: skip
+    calls: list = []
+    code = module.main(
+        ["--phase", phase, "--cwd", str(in_process), "--env-file", str(env),
+         "--state-dir", str(in_process / "state")],
+        collector=_collector(calls),
+    )  # fmt: skip
+    assert code == 0
+    [(argv, environ)] = calls
+    assert argv[:2] == ["--provider", phase] and argv[-1] == "--commit"
+    assert argv[argv.index("--symbol-master") + 1] == "data/lake/canonical"
+    assert ("--token-cache-dir" in argv) == token_cache
+    assert sorted(environ) == expected_names
 
 
 # ------------------------------------------------------------ company analysis

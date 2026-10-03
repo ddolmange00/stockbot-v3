@@ -37,6 +37,11 @@ jobs/ingest_bars.py          one-shot CLI
 derive/kr_fear_greed.py      KOSPI 공포·탐욕 산출(lake 일봉 이력 + 이번 실행의 장중 값 → 실시간 · 일별 지수와 지표 점수)
 jobs/ingest_market_context.py  시장 맥락 one-shot CLI(KIS·CNN → lake features, `--derive` 산출 포함, 병합 = 첫 수신 유지)
 manifest.py                  ingest_job.v1 job manifest (atomic write) + 커밋 뒤 gc(job 공통)
+providers/kr/dart_major_reports.py  OpenDART DS005 주요사항보고서 36종 → events.v1(DAT-24, 관측 전용 · STR-26 입력)
+providers/kr/kis_ksd_schedule.py    KIS 예탁원정보 일정 12종(HHKDB669100C0~669111C0) → events.v1(DAT-24, 관측 전용)
+providers/symbols.py         provider 심볼 → symbol master 영구 id 한 건 판정(이벤트 수집기 공통)
+normalize/events.py          events.v1 행 부품 + 병합(재관측 · payload 가 바뀌면 다음 revision · 퇴행 유지)
+jobs/ingest_kr_events.py     KR 이벤트 one-shot CLI(dart_ds005 · kis_ksd → lake/canonical/events/market=KR/period=<해>)
 ```
 
 ## 실행
@@ -184,6 +189,25 @@ KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_con
 | 여러 묶음 | `--set` 여러 개 = 한 프로세스 · 파티션당 한 커밋 — 한 묶음이 실패하면 그 실행 전체가 실패한다 | 묶음끼리 CAS 경쟁하지 않는다. KR 파티션에 쓰는 실행(kis 묶음들 · krx · ecos)끼리는 시각을 겹치지 않게 둔다(겹치면 한쪽 커밋이 generation 경합으로 실패하고, 그 실행 행은 다음 실행이 다시 받는다) |
 | 관측 전용 KIS(`kis_obs`, DAT-24) | 매매 가중 0 — 판단 경로가 읽지 않는다. 묶음 = `program_daily`(FHPPG04600001 코스피·코스닥) · `market_funds`(FHKST649100C0, 금투협 자료·억원) · `futures_daily`(FHKIF03020100, `--futures-code` 필수 — 코드를 추측하지 않는다) · `fx_daily`(FHKST03030100 `X`) = KR · `overseas_index`(FHKST03030100 `N`) = US. 응답 필드 이름이 실호출 전이라 **수치 칸 전부를 원문 필드 이름 그대로**(`<접두>_<필드>`, STAT, 원문 단위) — 날짜·시각·이름·코드·Y/N 칸과 글자 칸은 싣지 않고, 늘 빈 칸은 수인지 몰라 사유만, 빈 칸은 MISSING 행. `ts_ns` = 그 날짜 개장, `available_at_ns` = 수신, 그 날짜 정규장 완료 + 여유(KR 3h · US 2h) 전에 받은 행은 쓰지 않는다. KR·US 정규장 창(평일 KR 08:30~15:45 KST · US 09:25~16:05 ET) 안이면 호출 없이 종료코드 2(`--allow-market-hours` = 휴장일 수동). 호출 간격 0.15초(≈6.7건/초)·`--max-calls` 상한·계열 하나의 실패는 사유만(전부 실패 = 종료코드 2) | 러너와 같은 시세 키의 초당 예산(8건 기록)을 넘지 않게. 이력형 TR 이라 매일 최근 5거래일 재수집이면 늦은 확정·누락이 다음 실행에 채워진다(첫 수신이 서므로 잠정치를 받지 않는 쪽으로 기운다) |
 | 루트 | `--lake-root` 가 `…/lake/features` 가 아니면 종료코드 3 | canonical 루트 아래나 lake 밖에 `features` 가 생기는 것을 막는다 |
+
+## KR 이벤트 — DS005 주요사항보고서 · 예탁원 일정 (DAT-24, 관측 전용)
+
+```bash
+DART_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_events --provider dart_ds005 [--days 3]   --lake-root data/lake/canonical --symbol-master data/lake/canonical [--dry-run | --commit]
+KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_events --provider kis_ksd [--back-days 7 --ahead-days 90]   [--only dividend,sharehld-meet] --lake-root data/lake/canonical --symbol-master data/lake/canonical   --token-cache-dir data/state [--dry-run | --commit]
+```
+
+| 항목 | 규칙 | 이유 |
+|---|---|---|
+| 판단 권한 | 0 — 분류·호재/악재·점수 없음. 공시 게이트(STR-26)가 `source_event_kind` 로 소비할 입력 | 관측 먼저, 판단은 검증 뒤 |
+| 식별 | `events.v1` 은 영구 id(`^KR-[0-9]{9}$`)만 받는다 → `--commit` 은 `--symbol-master` 필수. 판정 못 한 종목은 행 없음 + manifest `unresolved_symbols`, 사건이 있는데 하나도 판정하지 못하면 종료코드 2 | id 를 지어내면 한 종목이 두 id 를 갖는다. symbol master 컷오버 전에는 커밋되지 않는다(조용한 빈 날이 아니라 보이는 실패) |
+| DS005 흐름 | `list.json` `pblntf_ty=B`(90일씩) → 보고서명 괄호 안을 공백·구두점 제거 후 36종과 **정확히** 대응(부분 문자열 금지 — `유무상증자결정` ⊃ `무상증자결정`) → (회사, 종류)마다 세부 API 한 번 → `rcept_no` 로 잇기. 모르는 보고서명 = 이름별 건수 · 비상장 = 건수 | 세부 API 는 회사 단위라 전 종목 × 36 을 부르면 하루 한도를 넘는다 |
+| DS005 행 | `source_id=dart_ds005` · `source_event_id`=접수번호 · `event_kind=MAJOR_REPORT` · `source_event_kind=DS005:<endpoint>` · payload = 목록 행 + 세부 원문(`detail`) + `detail_status` + 정정 표지. 세부 없음 = 사건은 남기고 DEGRADED(`detail_status=MISSING`), 정정 공시 = DEGRADED(원 보고서와의 연결을 지어내지 않음) | 공시가 났다는 사실을 세부 결손 때문에 버리지 않는다 |
+| DS005 시각 | 접수 **날짜**만 → `available_at_ns`=NULL · `available_date`=접수일 · `NEXT_SESSION`(DAT-11). 판정 시각 = 접수일 끝과 수신 중 이른 쪽 | 자정 위장 금지 |
+| 예탁원 행 | 응답 칸 이름이 실호출 전이라 행 원문을 payload 에 그대로, 쓰는 칸은 종목코드(`sht_cd` 등 후보) 하나. `source_event_id` = `<TR>:<행 정규 JSON sha256 앞 32자>` — 같은 행 = 재관측, 바뀐 행 = 새 사건(무엇을 고쳤는지 원문이 말하지 않아 잇지 않는다). 시각 = 처음 받은 순간(`EXACT`) | 예탁원 게시 시각·행 번호를 원천이 주지 않는다 |
+| 연속조회 | 예탁원은 응답 헤더 `tr_cont`(M·F = 다음 쪽)로 쪽을 넘긴다(`KisQuoteClient.get_page`, 다음 쪽 요청만 헤더 `tr_cont: N`). 50쪽 상한·`--max-calls` 예산 넘으면 사유 | 잘린 목록을 전부로 보이지 않게 |
+| 병합 | 같은 원천 식별의 최신 revision 과 payload 같음 = 재관측, 다름 = 다음 revision(`supersedes`), DS005 세부가 있던 사건에 세부 없는 응답 = 유지(퇴행) | 커밋된 행은 고치지 않는다(append-only) |
+| 키 | DART = `--api-key-env`(`DART_` 이름만) · KIS = `KIS_QUOTE_*` + 러너 창 거부·0.15초 간격(`kis_obs` 와 같다) | |
 
 ## 상태 파일 생산자 — 지분 공시 · 꿀종목 입력 (2026-09-27)
 

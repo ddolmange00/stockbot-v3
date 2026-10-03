@@ -3,7 +3,8 @@
 경계(`python/stockbot_io/README.md`):
 
 * 키는 환경변수 **이름**으로만 읽는다(env 파일 로드 없음). 값은 로그·예외·manifest 어디에도 없다.
-* 주문 능력이 구조적으로 없다 — GET 만, 경로는 ``/uapi/…/quotations/`` · ``/uapi/…/ranking/`` 만,
+* 주문 능력이 구조적으로 없다 — GET 만, 경로는 ``/uapi/…/quotations/`` · ``/uapi/…/ranking/`` ·
+  ``/uapi/…/ksdinfo/``(예탁원 일정 조회) 만,
   TR id 는 시세 접두(``FH`` 국내 · ``HH`` 해외)와 휴장일 조회 ``CTCA0903R`` 하나만 받는다. 계좌 변수
   (`KIS_QUOTE_ACCOUNT_NO` 등)가 보이면 시작하지 않는다(`stock-stream` 부트 가드와 같은 목록).
 * `stockbot` import 0 — 레거시 러너의 `stockbot/shared/kis/auth.py` 를 부르지 않고, 대신 **같은
@@ -54,7 +55,9 @@ FORBIDDEN_QUOTE_VARS = (
 QUOTE_TR_PREFIXES = ("FH", "HH")
 #: 접두가 시세 꼴이 아닌 조회 TR — 국내 휴장일 조회(개장일 ``opnd_yn``) 하나.
 QUOTE_TR_IDS = frozenset({"CTCA0903R"})
-QUOTE_PATH_MARKERS = ("/quotations/", "/ranking/")
+QUOTE_PATH_MARKERS = ("/quotations/", "/ranking/", "/ksdinfo/")
+#: 응답 헤더 ``tr_cont`` 가 이 값이면 다음 쪽이 있다(다음 요청은 헤더 ``tr_cont: N``) — KIS 공식 예제의 연속조회.
+MORE_PAGES = frozenset({"M", "F"})
 
 TOKEN_PATH = "/oauth2/tokenP"
 TOKEN_EXPIRED_CODES = frozenset({"EGW00121", "EGW00123"})
@@ -161,6 +164,13 @@ class KisQuoteClient:
     # ── public ─────────────────────────────────────────────────────────────
     def get(self, path: str, tr_id: str, params: Mapping[str, str]) -> dict[str, Any]:
         """시세 TR 한 번. 성공(`rt_cd == "0"`) 본문을 돌려준다."""
+        return self.get_page(path, tr_id, params)[0]
+
+    def get_page(
+        self, path: str, tr_id: str, params: Mapping[str, str], *, next_page: bool = False
+    ) -> tuple[dict[str, Any], bool]:
+        """연속조회 한 쪽 — ``(본문, 다음 쪽 있음)``. ``next_page`` = 직전 응답의 다음 쪽을 묻는다(헤더
+        ``tr_cont: N``, 파라미터는 같게). 다음 쪽 판정 = 응답 헤더 ``tr_cont`` ∈ :data:`MORE_PAGES`."""
         if not path.startswith("/uapi/") or not any(m in path for m in QUOTE_PATH_MARKERS):
             raise ProviderError(f"시세 경로가 아니다: {path}")
         if not (tr_id.startswith(QUOTE_TR_PREFIXES) or tr_id in QUOTE_TR_IDS):
@@ -182,6 +192,8 @@ class KisQuoteClient:
                         "tr_id": tr_id,
                         "custtype": "P",
                         "content-type": "application/json; charset=utf-8",
+                        # 첫 쪽은 예전 그대로(헤더 없음) — 다음 쪽만 연속조회 표지를 싣는다.
+                        **({"tr_cont": "N"} if next_page else {}),
                     },
                     timeout=self._timeout_s,
                 )
@@ -193,7 +205,8 @@ class KisQuoteClient:
             body = _json_object(response)
             msg_cd = str(body.get("msg_cd") or "") if body is not None else ""
             if response.status_code == 200 and body is not None and body.get("rt_cd") == "0":
-                return body
+                more = response.headers.get("tr_cont", "").strip() in MORE_PAGES
+                return body, more
             last = f"{tr_id}: HTTP {response.status_code} rt_cd={body.get('rt_cd') if body else None} msg_cd={msg_cd or '-'}"
             if attempt == MAX_RETRIES:
                 break
@@ -419,6 +432,7 @@ def _unlock(handle: IO[bytes]) -> None:
 
 __all__ = [
     "FORBIDDEN_QUOTE_VARS",
+    "MORE_PAGES",
     "PAPER_URLS",
     "PROD_URLS",
     "QUOTE_TR_IDS",

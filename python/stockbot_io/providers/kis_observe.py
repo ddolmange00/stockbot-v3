@@ -46,7 +46,15 @@ from zoneinfo import ZoneInfo
 
 from ..normalize.bars import NormalizeError, session_close_ns, session_open_ns
 from ..normalize.features import NormalizedFeatures, feature_row
-from .base import ProviderError, RawBatch, RawPayload, RawRequest, as_text, payload_sha256
+from .base import (
+    CallBudget,
+    ProviderError,
+    RawBatch,
+    RawPayload,
+    RawRequest,
+    as_text,
+    payload_sha256,
+)
 from .kis import KisQuoteClient
 
 PROVIDER_ID = "kis_observe"
@@ -229,22 +237,6 @@ def series_of(
     if feature_set == "overseas_index":
         return [_overseas("N", code, "us_idx_") for code in codes or DEFAULT_OVERSEAS_INDICES]
     raise ProviderError(f"모르는 묶음: {feature_set!r} (가능: {', '.join(SETS)})")
-
-
-class CallBudget:
-    """한 실행의 호출 상한. 다 쓰면 :meth:`take` 가 False — 부르지 않는다."""
-
-    def __init__(self, limit: int) -> None:
-        if limit < 1:
-            raise ProviderError(f"호출 상한은 1 이상이어야 한다: {limit}")
-        self.limit = limit
-        self.used = 0
-
-    def take(self) -> bool:
-        if self.used >= self.limit:
-            return False
-        self.used += 1
-        return True
 
 
 class KisObserveProvider:
