@@ -327,7 +327,7 @@ impl Zone {
 }
 
 /// Every zone of one series as of its last bar, and the rankings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ZoneSet {
     /// All zones in creation order (including broken ones).
     pub zones: Vec<Zone>,
