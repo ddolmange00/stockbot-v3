@@ -3,13 +3,21 @@
 //! score, ranking or order input.
 //!
 //! * `self` — this instrument's own history: the chart's assembled completed daily bars, cut
-//!   into continuous segments and labelled on request (`stock_analysis::edge::instrument_edge`,
-//!   well under a millisecond per instrument at the median), so it is as of the chart's last
-//!   bar. It reads the bars' price-basis view (DAT-13, `stock_analysis::price_basis`) with no
-//!   corporate-action ledger — the stored bars and exactly the MEA-16 cuts: the chart's
-//!   `EdgeInput` (built in `chart.rs`) carries no ledger yet, so a split stays a cut here until
-//!   it does (`instrument_edge_view` takes the ledger's view), while the `market` rows below are
-//!   computed on the ledger by `stock-analysis edge`.
+//!   into continuous segments and labelled on request (`stock_analysis::edge`, well under a
+//!   millisecond per instrument at the median), so it is as of the chart's last bar — on the
+//!   **same price basis as the `market` rows** (DAT-13, `stock_analysis::price_basis`): the
+//!   back-adjusted view of the bars as of the request, with the market's corporate-action
+//!   ledger (`corporate_actions` + the symbol master, read once per committed generation —
+//!   `price_basis::BasisCache`), each bar's basis from its row's `source_id` against the
+//!   months' migration lineage, and the sessions those months hold ([`EdgeBasis`], built in
+//!   `chart.rs`). A split whose factor is knowable is one segment across its ex-date; one
+//!   without a factor, or a bar of unknown basis, is still a cut. No row of the ledger reaching
+//!   the lane (today: no `corporate_actions` dataset) is the stored bars and exactly the MEA-16
+//!   cuts — the overlay is the one it always was, bit for bit; when rows do reach it, `self`
+//!   says so (`price_basis`: the policy, the factor revision, the factors applied and the cuts
+//!   left). The candles the chart draws stay the stored prints (the UI contract has no
+//!   raw / adjusted switch), so a zone's hover still reads its condition on the drawn bars and
+//!   a zone born before a cut **of the drawn series** stays outside the rule.
 //! * `market` — the same market's cross-section, read from the committed `edge_stats.v1`
 //!   partition (`stock-analysis edge`); its own `as_of`. A partition written under another
 //!   rule version is not shown.
@@ -22,20 +30,24 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use stock_analysis::edge::{
-    DatedEvent, GroupSummary, MarketEdge, instrument_edge, summarize_groups,
+    DatedEvent, GroupSummary, InstrumentEdge, MarketEdge, instrument_edge, instrument_edge_view,
+    summarize_groups,
 };
+use stock_analysis::price_basis::{self, BasisLineage, Ledger};
 use stock_analysis::time::{date_label, iso_utc};
+use stock_data::adjust::{AsOf, BarBasis, PRICE_POLICY_RULE};
 use stock_data::bar::Bar;
 use stock_data::edge::events::{
     CensorReason, DEFAULT_FVG_HORIZON, DEFAULT_HORIZON, DEFAULT_RETEST_WINDOW, DEFAULT_TARGET_ATR,
     EDGE_EVENT_RULE, EdgeKind, zone_retests,
 };
-use stock_data::edge::segments::{DEFAULT_GAP_DAYS, SEGMENT_RULE};
+use stock_data::edge::segments::{DEFAULT_GAP_DAYS, SEGMENT_RULE, series_segments};
 use stock_data::edge::stats::{
     EDGE_STATS_RULE, Estimate, MIN_ESTIMATE, MIN_RELIABLE, Quartiles, RECENT_SESSIONS,
 };
 use stock_data::structure::swings::SwingKind;
 use stock_data::structure::zones::{Zone, ZoneSet};
+use stock_domain::market::MarketId;
 
 /// What the daily chart hands the overlay.
 #[derive(Clone, Debug)]
@@ -46,6 +58,80 @@ pub(crate) struct EdgeInput {
     pub days: Vec<i32>,
     /// The committed market summaries, `None` when never computed, `Err` when unreadable.
     pub market_stats: Result<Option<Arc<MarketEdge>>, String>,
+}
+
+/// The price basis of a daily chart's bars for the instrument's own statistics (module doc).
+#[derive(Clone, Debug)]
+pub(crate) enum EdgeBasis {
+    /// No row of the market's ledger reaches the lane: the stored bars are its view.
+    Unreached,
+    /// The ledger could not be read: the stored bars, and `self` says why.
+    Unreadable(String),
+    /// Rows of the ledger reach the lane.
+    Reached {
+        /// The lane's ticker (the ledger's key through the symbol master).
+        ticker: String,
+        /// Its market.
+        market: MarketId,
+        /// The market's ledger.
+        ledger: Arc<Ledger>,
+        /// Each series bar's `source_id` (`""` = unknown), aligned with [`EdgeInput::days`].
+        sources: Vec<String>,
+        /// Each series bar's receipt day (the market date its row was received on), aligned
+        /// with [`EdgeInput::days`]: a migrated source is adjusted through the later of its last
+        /// bar and this day (`stock_data::adjust::assign_basis_received`).
+        received: Vec<i32>,
+        /// The months' migration lineage, or why it could not be read (every bar's basis is
+        /// then unknown — a cut, never a factor applied twice).
+        lineage: Result<BasisLineage, String>,
+        /// The sessions the months hold.
+        sessions: Vec<i32>,
+        /// The request's instant on the `DELIVERY` clock.
+        as_of: AsOf,
+    },
+}
+
+impl EdgeBasis {
+    /// The basis of the bars `complete` keeps (`chart.rs` `completed_overlays_on`).
+    pub(crate) fn kept(&self, complete: &[bool]) -> EdgeBasis {
+        match self {
+            EdgeBasis::Reached {
+                ticker,
+                market,
+                ledger,
+                sources,
+                received,
+                lineage,
+                sessions,
+                as_of,
+            } if sources.len() == complete.len() && received.len() == complete.len() => {
+                EdgeBasis::Reached {
+                    ticker: ticker.clone(),
+                    market: *market,
+                    ledger: Arc::clone(ledger),
+                    sources: sources
+                        .iter()
+                        .zip(complete)
+                        .filter(|(_, done)| **done)
+                        .map(|(source, _)| source.clone())
+                        .collect(),
+                    received: received
+                        .iter()
+                        .zip(complete)
+                        .filter(|(_, done)| **done)
+                        .map(|(day, _)| *day)
+                        .collect(),
+                    lineage: lineage.clone(),
+                    sessions: sessions.clone(),
+                    as_of: *as_of,
+                }
+            }
+            EdgeBasis::Reached { .. } => {
+                EdgeBasis::Unreadable("봉과 원천 목록의 길이가 다름".to_string())
+            }
+            other => other.clone(),
+        }
+    }
 }
 
 /// The overlay's rule in words (the desk shows it as the source note).
@@ -219,12 +305,114 @@ fn market_value(input: &Result<Option<Arc<MarketEdge>>, String>, market: &str) -
 }
 
 /// The `edge_stats` overlay of a daily chart's completed bars (`bars`, one scale, with their
-/// session dates), the zone set the `zones` overlay drew, and the market summaries.
+/// session dates), the zone set the `zones` overlay drew, and the market summaries — the
+/// instrument's own statistics on the stored bars (no ledger).
 pub(crate) fn edge_overlay(
     bars: &[Bar],
     visible_from: usize,
     zone_set: Option<&ZoneSet>,
     input: &EdgeInput,
+) -> Value {
+    edge_overlay_on(bars, visible_from, zone_set, input, None)
+}
+
+/// The instrument's own events on `basis` (module doc): with rows reaching the lane, the
+/// back-adjusted view's, the `price_basis` note `self` carries, and the last cut of the drawn
+/// series (the zones' rule reads the drawn bars); otherwise the stored bars' (`None`: the
+/// events' own last cut is the drawn series').
+fn own_events(
+    bars: &[Bar],
+    input: &EdgeInput,
+    basis: Option<&EdgeBasis>,
+) -> (
+    Result<InstrumentEdge, String>,
+    Option<Value>,
+    Option<Option<i32>>,
+) {
+    let kr = input.market == "KR";
+    match basis {
+        Some(EdgeBasis::Reached {
+            ticker,
+            market,
+            ledger,
+            sources,
+            received,
+            lineage,
+            sessions,
+            as_of,
+        }) => {
+            let bar_basis: Vec<BarBasis> = match lineage {
+                Ok(lineage) => {
+                    let names: Vec<&str> = sources.iter().map(String::as_str).collect();
+                    lineage.basis_received(&input.days, &names, received)
+                }
+                Err(_) => vec![BarBasis::Unknown; bars.len()],
+            };
+            let segments = series_segments(bars, kr, DEFAULT_GAP_DAYS);
+            let drawn_cut = (segments.len() > 1)
+                .then(|| {
+                    segments
+                        .last()
+                        .and_then(|s| input.days.get(s.start).copied())
+                })
+                .flatten();
+            match price_basis::view(
+                ticker,
+                *market,
+                bars,
+                &input.days,
+                Some(&bar_basis),
+                ledger,
+                sessions,
+                as_of,
+            ) {
+                Ok(view) => {
+                    let note = json!({
+                        "policy": price_basis::POLICY.basis.code(),
+                        "rule": PRICE_POLICY_RULE,
+                        "as_of": iso_utc(as_of.at_ns),
+                        "factor_revision": view.factor_revision,
+                        "factors_applied": view.applied.len(),
+                        "cuts": view.cuts.len(),
+                        "lookahead_risk": view.lookahead_risk,
+                        "blank_reason": lineage.as_ref().err().map(|why| format!(
+                            "이관 계보를 읽을 수 없어 봉마다 가격 기준 미상(단절로 봄) — {why}"
+                        )),
+                    });
+                    (
+                        instrument_edge_view(&view, &input.days, None).map_err(|e| e.to_string()),
+                        Some(note),
+                        Some(drawn_cut),
+                    )
+                }
+                Err(why) => (Err(format!("가격 기준 뷰 — {why}")), None, Some(drawn_cut)),
+            }
+        }
+        Some(EdgeBasis::Unreadable(why)) => (
+            instrument_edge(bars, &input.days, kr, None).map_err(|e| e.to_string()),
+            Some(json!({
+                "policy": null,
+                "blank_reason": format!(
+                    "기업행위 원장을 읽을 수 없어 저장 봉(무조정)으로 계산 — {why}"
+                ),
+            })),
+            None,
+        ),
+        Some(EdgeBasis::Unreached) | None => (
+            instrument_edge(bars, &input.days, kr, None).map_err(|e| e.to_string()),
+            None,
+            None,
+        ),
+    }
+}
+
+/// [`edge_overlay`] with the instrument's own statistics on `basis` (module doc).
+pub(crate) fn edge_overlay_on(
+    bars: &[Bar],
+    visible_from: usize,
+    zone_set: Option<&ZoneSet>,
+    input: &EdgeInput,
+    basis: Option<&EdgeBasis>,
 ) -> Value {
     let mut out = json!({
         "rule_version": EDGE_STATS_RULE,
@@ -245,7 +433,8 @@ pub(crate) fn edge_overlay(
         },
         "market": market_value(&input.market_stats, input.market),
     });
-    let own = match instrument_edge(bars, &input.days, input.market == "KR", None) {
+    let (own, basis_note, drawn_cut) = own_events(bars, input, basis);
+    let own = match own {
         Ok(own) => own,
         Err(why) => {
             out["self"] = json!({"scope": "INSTRUMENT", "groups": [], "blank_reason": format!("사건 계산 불가 — {why}")});
@@ -286,14 +475,14 @@ pub(crate) fn edge_overlay(
         "groups": self_groups,
         "blank_reason": if groups.is_empty() { json!("이 종목 이력에 사건 없음") } else { Value::Null },
     });
+    if let Some(note) = basis_note {
+        out["self"]["price_basis"] = note;
+    }
+    // The zones are the drawn bars' (module doc): a zone born before a cut of the drawn series
+    // is outside the rule whatever the view joined.
+    let last_cut = drawn_cut.unwrap_or_else(|| own.cuts.last().map(|c| c.0));
     out["zones"] = match zone_set {
-        Some(set) => json!(zone_entries(
-            set,
-            visible_from,
-            bars,
-            &input.days,
-            own.cuts.last().map(|c| c.0)
-        )),
+        Some(set) => json!(zone_entries(set, visible_from, bars, &input.days, last_cut)),
         None => json!([]),
     };
     out["blank_reason"] = Value::Null;

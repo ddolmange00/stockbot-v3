@@ -9,13 +9,23 @@
 //! # Rules this module owns ([`crate::COMPUTE_RULE_VERSION`])
 //!
 //! * **Series break.** The lake's D1 is exchange price (KRX board, KIS `MODP=0`) beside
-//!   migrated adjusted history, and there is no adjustment-factor layer yet (DAT-13). A
-//!   close-to-close ratio a session cannot produce marks a corporate action, and only the
-//!   bars **after** the last such break are used: KR outside the ±30 % daily limit (the same
-//!   test as `stockbot_io/derive/kr_highs_lows.py`); US below 0.56 or above 1.79 (a 2:1 split
-//!   or 1:2 reverse split on a ±10 % day — a genuine move that large also shortens the window,
-//!   which is harmless; a 3:2 split is **not** caught and is a known limit). The cut date and
-//!   ratio are columns, so a short window is never presented as a whole one.
+//!   migrated adjusted history. Each instrument is read on its **price basis** (DAT-13,
+//!   [`crate::price_basis`], the same view the MEA-16 edge and the S04 grade read): the
+//!   back-adjusted view of its bars as of the run with the market's corporate-action ledger
+//!   ([`crate::edge::MarketBasis`] — `corporate_actions`, the symbol master, the months'
+//!   migration lineage, the board's sessions), and only the bars **after** the view's last
+//!   cut are used — a close-to-close ratio no session can produce that no knowable factor
+//!   explains (KR outside the ±30 % daily limit, the test of
+//!   `stockbot_io/derive/kr_highs_lows.py`; US below 0.56 or above 1.79 — a 2:1 split or 1:2
+//!   reverse split on a ±10 % day; a genuine move that large also shortens the window, which
+//!   is harmless; a 3:2 split without a factor is **not** caught and is a known limit), an
+//!   action without a factor, or a bar of unknown basis. A split whose factor is knowable is
+//!   no cut: the window reaches across it on the last bar's basis (prices back-adjusted to
+//!   the tick, volume by the same factor), and `bar_revision` then names the factor revision.
+//!   An instrument no ledger row reaches (today every one: no `corporate_actions` dataset) is
+//!   read exactly as before the switch — the stored bars after the last stored break, bit for
+//!   bit. The cut date and ratio are columns, so a short window is never presented as a whole
+//!   one.
 //! * **Valuation.** KR: PER = market cap ÷ latest annual net income (`ProfitLoss`, incl.
 //!   non-controlling), PBR = market cap ÷ latest balance-sheet total equity; market cap =
 //!   close × KRX listed shares when both are known. Without statements the KIS master's
@@ -46,6 +56,7 @@ use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::layout;
 
 use crate::bars::{BarsLoad, RawBar};
+use crate::edge::MarketBasis;
 use crate::error::{Result, invalid};
 use crate::evaluate::{self, Evaluation, METRICS, Observation, Peer, SectorIndex};
 use crate::ingest::{periods_partition, read_committed};
@@ -281,6 +292,9 @@ struct Series {
     break_date: Option<i32>,
     break_ratio: Option<f64>,
     sources: Vec<u16>,
+    /// The view's factor revision when a knowable factor moved a bar
+    /// (`AdjustedSeries::factor_revision`).
+    factor_revision: Option<String>,
 }
 
 /// Bars at the series' largest scale (the lake may hold one series at two scales).
@@ -317,6 +331,113 @@ fn is_break(market: &str, bar: &RawBar, prev: &RawBar) -> bool {
     )
 }
 
+/// `symbol`'s bars on `basis` (module doc, "Series break"): with no ledger row reaching the
+/// lane, the stored series cut after its last break ([`cut_series`]); otherwise the view's
+/// bars after the view's last cut. A lane whose bars cannot be put on a view (a stored bar the
+/// kernel refuses, a day the market cannot date) keeps the stored series' cut — no factor is
+/// applied to what cannot be viewed.
+fn cut_series_on(
+    market: &str,
+    tz: chrono_tz::Tz,
+    symbol: &str,
+    raw: &[RawBar],
+    sources: &[String],
+    basis: &MarketBasis,
+) -> Series {
+    let reached = raw
+        .last()
+        .is_some_and(|last| basis.ledger.for_ticker(symbol, last.ts_ns).is_some());
+    if !reached {
+        return cut_series(market, tz, raw);
+    }
+    let bars = rescale(raw);
+    let kernel: Option<Vec<Bar>> = bars
+        .iter()
+        .map(|b| {
+            let p = |v: i64| Price::new(v, b.scale).ok();
+            Bar::new(
+                b.ts_ns,
+                p(b.open)?,
+                p(b.high)?,
+                p(b.low)?,
+                p(b.close)?,
+                b.volume,
+            )
+            .ok()
+        })
+        .collect();
+    let days: Option<Vec<i32>> = bars
+        .iter()
+        .map(|b| session_date(tz, b.ts_ns).map(date32))
+        .collect();
+    let (Some(kernel), Some(days)) = (kernel, days) else {
+        return cut_series(market, tz, raw);
+    };
+    let names: Vec<&str> = bars
+        .iter()
+        .map(|b| {
+            sources
+                .get(usize::from(b.source))
+                .map_or("", String::as_str)
+        })
+        .collect();
+    // DAT-13c: a migrated history is adjusted through the day its rows were received (the
+    // same receipt-day horizon as `edge`'s lane basis).
+    let received: Vec<i32> = bars
+        .iter()
+        .zip(&days)
+        .map(|(b, day)| session_date(tz, b.available_ns).map_or(*day, date32))
+        .collect();
+    let bar_basis = basis.lineage.basis_received(&days, &names, &received);
+    let Ok(view) = crate::price_basis::view(
+        symbol,
+        basis.market,
+        &kernel,
+        &days,
+        Some(&bar_basis),
+        &basis.ledger,
+        &basis.sessions,
+        &basis.as_of,
+    ) else {
+        return cut_series(market, tz, raw);
+    };
+    let start = view.cuts.last().map_or(0, |cut| cut.index);
+    let kept: Vec<RawBar> = view.bars[start..]
+        .iter()
+        .zip(&bars[start..])
+        .map(|(adjusted, stored)| RawBar {
+            ts_ns: stored.ts_ns,
+            open: adjusted.bar.open().raw(),
+            high: adjusted.bar.high().raw(),
+            low: adjusted.bar.low().raw(),
+            close: adjusted.bar.close().raw(),
+            volume: adjusted.bar.volume(),
+            scale: view.scale,
+            ..*stored
+        })
+        .collect();
+    let break_ratio = (start > 0)
+        .then(|| {
+            let prev = view.bars[start - 1].bar.close().raw();
+            (prev > 0).then(|| view.bars[start].bar.close().raw() as f64 / prev as f64)
+        })
+        .flatten()
+        .filter(|r| r.is_finite());
+    let mut kept_sources: Vec<u16> = kept.iter().map(|b| b.source).collect();
+    kept_sources.sort_unstable();
+    kept_sources.dedup();
+    Series {
+        break_date: (start > 0).then(|| days[start]),
+        break_ratio,
+        dates: days[start..].to_vec(),
+        bars: kept,
+        sources: kept_sources,
+        factor_revision: (!view.applied.is_empty()).then(|| view.factor_revision.clone()),
+    }
+}
+
+/// The stored series after its last price break (module doc, "Series break") — what every
+/// lane no ledger row reaches is read as.
 fn cut_series(market: &str, tz: chrono_tz::Tz, raw: &[RawBar]) -> Series {
     let bars = rescale(raw);
     let mut start = 0;
@@ -348,6 +469,7 @@ fn cut_series(market: &str, tz: chrono_tz::Tz, raw: &[RawBar]) -> Series {
         bars: kept,
         dates,
         sources,
+        factor_revision: None,
     }
 }
 
@@ -394,6 +516,11 @@ fn bar_revision(market: &str, symbol: &str, series: &Series) -> String {
         .dates
         .last()
         .map_or_else(String::new, |d| date_label(*d));
+    // A view a factor moved names it (an unadjusted series' revision is what it always was).
+    if let Some(revision) = &series.factor_revision {
+        hasher.update(b"price-basis\0");
+        hasher.update(revision.as_bytes());
+    }
     format!(
         "lake_d1:{market}:{symbol}:{first}:{last}:{}",
         &hex::encode(hasher.finalize())[..16]
@@ -1026,9 +1153,18 @@ pub struct Output {
     pub stats: BTreeMap<String, usize>,
 }
 
-/// Computes every instrument of `inputs.market`.
-#[allow(clippy::too_many_lines)]
+/// Computes every instrument of `inputs.market`, every lane on its stored series (no
+/// corporate-action ledger — [`compute_with`] on [`MarketBasis::none`]).
 pub fn compute(inputs: &Inputs<'_>) -> Result<Output> {
+    let market = stock_domain::market::MarketId::from_code(inputs.market)
+        .map_err(|e| invalid(e.to_string()))?;
+    compute_with(inputs, &MarketBasis::none(market))
+}
+
+/// Computes every instrument of `inputs.market` on the market's price basis `basis` (module
+/// doc, "Series break").
+#[allow(clippy::too_many_lines)]
+pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> {
     let market = inputs.market;
     let tz = market_tz(market)?;
     let benchmark_id = lake_benchmark(market);
@@ -1122,7 +1258,7 @@ pub fn compute(inputs: &Inputs<'_>) -> Result<Output> {
                     .collect()
             })
             .unwrap_or_default();
-        let series = cut_series(market, tz, &raw_until);
+        let series = cut_series_on(market, tz, symbol, &raw_until, &inputs.bars.sources, basis);
         let bars = kernel_bars(&series).unwrap_or_default();
         let last = series.bars.last().copied();
         let close = last.map(|b| b.value(b.close));

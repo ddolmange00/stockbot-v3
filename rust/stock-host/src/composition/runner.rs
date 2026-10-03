@@ -296,6 +296,7 @@ use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::BARS_DATASET;
 
 use super::derive::Derivation;
+use super::derive_basis::PriceBasisBook;
 use super::derive_grade::GradeBook;
 use super::derive_reference::ReferenceBook;
 use super::disclosure::{self, DisclosureGate};
@@ -2276,11 +2277,23 @@ impl Runner {
         // tick's probe reads it again and reports why
         // (`REFERENCE_NOT_READ`).
         let mut grades = GradeBook::default();
+        let markets: Vec<MarketId> = accounts.iter().map(|a| a.key.market()).collect();
         if let Some(root) = &config.derivations.analysis_lake {
             let mut book = ReferenceBook::from_lake(root.clone());
-            let markets: Vec<MarketId> = accounts.iter().map(|a| a.key.market()).collect();
             let _reported_by_the_first_probe = book.refresh(&markets, now.unix_ns);
             grades = grades.with_references(book);
+        }
+        // The corporate-action price basis the grade reads its lanes on
+        // (`derive_basis.rs`): the ledger and the bar sources of the lake
+        // root, read before the journal replay re-grades — each recorded
+        // instant reads the rows knowable then (`PriceBasisBook::stamp`). No
+        // ledger is every lane its stored series, bit for bit; a lake that
+        // cannot be read is the same, and the probe reports why
+        // (`PRICE_BASIS_NOT_READ`).
+        if let Some(root) = &config.lake_root {
+            let mut basis = PriceBasisBook::from_lake(root.clone());
+            let _reported_by_the_first_probe = basis.refresh(&markets, now.unix_ns);
+            grades = grades.with_price_basis(basis);
         }
         let mut runner = Runner {
             accounts,
@@ -2612,6 +2625,12 @@ impl Runner {
     /// The bar store.
     pub fn bars(&self) -> &BarStore {
         &self.bars
+    }
+
+    /// The corporate-action price basis the grade reads its lanes on
+    /// (`derive_basis.rs`), as last read.
+    pub fn price_basis(&self) -> &PriceBasisBook {
+        self.grades.price_basis()
     }
 
     /// Common truth, as it stands — derived facts included
@@ -3430,6 +3449,12 @@ impl Runner {
         let markets: Vec<MarketId> = self.accounts.iter().map(|a| a.key.market()).collect();
         if let Err(error) = self.grades.references_mut().refresh(&markets, now.unix_ns) {
             report.refuse("instrument_reference", "REFERENCE_NOT_READ", error);
+        }
+        // Reads only what moved since the last probe (`PriceBasisBook::
+        // refresh`): the ledger when a `corporate_actions` generation moved,
+        // and the `D1` partitions whose generation the daily ingest moved.
+        if let Err(error) = self.grades.price_basis_mut().refresh(&markets, now.unix_ns) {
+            report.refuse("price_basis", "PRICE_BASIS_NOT_READ", error);
         }
         let Some(root) = self.lake_root.clone() else {
             return;

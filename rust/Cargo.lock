@@ -2467,6 +2467,7 @@ dependencies = [
  "stock-strategy",
  "stock-stream",
  "stock-surface",
+ "stock-symbol",
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.30.0",

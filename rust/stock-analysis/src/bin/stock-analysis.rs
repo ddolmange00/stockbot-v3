@@ -277,6 +277,19 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
         benchmark_kosdaq.len(),
         started.elapsed().as_secs_f64()
     ));
+    // DAT-13: every lane on its price basis as of the run (module doc of `compute`, "Series
+    // break"); no ledger row reaching a lane leaves it as it always was.
+    let market_id = stock_domain::market::MarketId::from_code(market)
+        .map_err(|e| (1, format!("market: {e}")))?;
+    let basis =
+        stock_analysis::edge::MarketBasis::load(&canonical, market_id, &bars, computed_at_ns)
+            .map_err(|e| (2, format!("price basis: {e}")))?;
+    log(&format!(
+        "  price basis: ledger rows={} tickers={} unmapped ids={}",
+        basis.ledger.row_count(),
+        basis.ledger.tickers().len(),
+        basis.ledger.unmapped.len()
+    ));
     let inputs = Inputs {
         market,
         bars: &bars,
@@ -287,7 +300,7 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
         computed_at_ns,
     };
     let t = Instant::now();
-    let output = compute::compute(&inputs).map_err(|e| (2, e.to_string()))?;
+    let output = compute::compute_with(&inputs, &basis).map_err(|e| (2, e.to_string()))?;
     log(&format!(
         "  computed as_of={} {:?} ({:.2}s compute, {:.2}s total)",
         date_label(output.as_of_date),

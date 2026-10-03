@@ -227,6 +227,91 @@ fn split_back_adjusts_prices_volume_and_derived_inputs() {
     assert_eq!(segments[0].tail, CensorReason::SeriesEnd);
 }
 
+/// The traded value (`turnover`) is a money amount at the bar's price scale:
+/// the view moves it to its own scale with the prices and never multiplies it
+/// by the factor — a `back_adjusted()` reader (4 extra decimals) reads the same
+/// won / dollars a stored-bar reader does, and close × volume still equals it.
+#[test]
+fn split_view_keeps_the_traded_value_on_the_price_scale() {
+    // The split fixture's sessions with their traded value (scale 0, whole
+    // dollars): 200 × 1,000 = 200,000 … 103 × 2,000 = 206,000, and one session
+    // whose provider gave none.
+    let turnovers = [
+        Some(200_000),
+        Some(202_000),
+        Some(204_000),
+        Some(206_000),
+        None,
+    ];
+    let bars: Vec<SeriesBar> = split_bars()
+        .into_iter()
+        .zip(turnovers)
+        .map(|(stored, turnover)| SeriesBar {
+            bar: Bar::with_turnover(
+                stored.bar.ts_ns(),
+                stored.bar.open(),
+                stored.bar.high(),
+                stored.bar.low(),
+                stored.bar.close(),
+                stored.bar.volume(),
+                turnover,
+            )
+            .expect("bar"),
+            ..stored
+        })
+        .collect();
+    let rows = [split_row(Knowable::At(at("2026-08-04")))];
+    let v = view(US_ID, MarketId::Us, &bars, &rows, &as_of("2026-08-18"));
+    assert_eq!(v.scale, 4);
+
+    // 200,000 dollars at scale 4 = 2,000,000,000 ticks (× 10^4, no factor);
+    // the session without a value stays without one (never 0).
+    let traded: Vec<Option<i64>> = v.bars.iter().map(|b| b.bar.turnover()).collect();
+    assert_eq!(
+        traded,
+        vec![
+            Some(2_000_000_000),
+            Some(2_020_000_000),
+            Some(2_040_000_000),
+            Some(2_060_000_000),
+            None,
+        ]
+    );
+    // Read back as dollars it is what was reported, not 10^4 smaller.
+    let dollars = |raw: i64| raw as f64 / 10f64.powi(i32::from(v.scale));
+    assert_eq!(dollars(traded[0].expect("value")), 200_000.0);
+    // And it is the adjusted close × the adjusted volume on the view's scale:
+    // pre-split 100.0000 × 2,000 = 200,000; ex-date 103.0000 × 2,000 = 206,000.
+    for (b, value) in v.bars.iter().zip(&traded).take(4) {
+        assert_eq!(
+            b.bar.close().raw() * b.bar.volume(),
+            value.expect("value"),
+            "{}",
+            b.date
+        );
+    }
+
+    // With no factor and no extra decimals the view is the stored bar, turnover
+    // and all.
+    let sessions: Vec<i32> = bars.iter().map(|b| b.date).collect();
+    let plain = adjust_series(
+        US_ID,
+        MarketId::Us,
+        &bars,
+        &[],
+        &as_of("2026-08-18"),
+        &sessions,
+        &PricePolicy {
+            basis: stock_data::adjust::PriceBasis::BackAdjusted,
+            extra_scale: 0,
+        },
+        &ResolveConfig::default(),
+    )
+    .expect("view");
+    let stored: Vec<Bar> = bars.iter().map(|b| b.bar).collect();
+    assert_eq!(plain.kernel_bars(), stored);
+}
+
 #[test]
 fn raw_policy_leaves_prints_alone() {
     let bars = split_bars();

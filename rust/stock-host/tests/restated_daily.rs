@@ -815,6 +815,17 @@ fn a_restart_after_the_lake_restated_the_history_holds_it() {
     // generations before a full session opens, when two D1 observations are
     // fresh. The late-commit case below separately tests retained journal
     // evidence against a cold boot that has only one fresh observation.
+    //
+    // The history ends on a Monday, a Tuesday or a Friday: then the two
+    // latest weeks are both within `us-w1`'s 175,500 s of session time at the
+    // next open (the older one is 5 sessions + at most 2 old), so `LAKE_D1`
+    // (hysteresis 2) serves `OHLCV.W1` HEALTHY on a first boot and the weekly
+    // parity below compares a served week. Ending on a Wednesday or a
+    // Thursday, the older week is 8 or 9 sessions old, `W1` stays MISSING on
+    // both sides and the parity held whatever the restart did to the weekly
+    // route — which is how a restart that faulted it (2026-10-03, a
+    // re-delivered month older than the weekly lane's correction window)
+    // passed on those days and failed on the others.
     let days = sessions_from(wall(), 20);
     let (_, next) = days
         .windows(2)
@@ -823,6 +834,10 @@ fn a_restart_after_the_lake_restated_the_history_holds_it() {
             day.2 - day.1 == 23_400 * NS
                 && next.2 - next.1 == 23_400 * NS
                 && day.2 > wall() + 10 * MINUTE
+                && matches!(
+                    day.0.weekday(),
+                    chrono::Weekday::Mon | chrono::Weekday::Tue | chrono::Weekday::Fri
+                )
         })
         .expect("two full sessions ahead");
     let history = History::new(next.1);
@@ -953,6 +968,13 @@ fn a_restart_after_the_lake_restated_the_history_holds_it() {
     fresh.ahead_ns = next.1 - 8 * MINUTE - wall();
     fresh.boot_and_tick(&lake.0, &history);
     let cold = fresh.held();
+    // The weekly parity compares a served week, never two MISSING routes.
+    assert_eq!(
+        cold.truth["OHLCV.W1"].0.as_deref(),
+        Some("Healthy"),
+        "a first boot serves the week: {:?}",
+        cold.truth["OHLCV.W1"]
+    );
     assert_eq!(
         digest(&serde_json::to_vec(&restarted.daily).unwrap()),
         digest(&serde_json::to_vec(&cold.daily).unwrap()),

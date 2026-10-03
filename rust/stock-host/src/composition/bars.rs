@@ -151,6 +151,20 @@
 //! the weekly bar's clocks are its members' latest and a replay of the same
 //! daily bars yields the same weekly bars. A week is never emitted before its
 //! last trading day's bar — or a later week's — has arrived.
+//!
+//! A daily bar the lane already took, delivered again — the same session, the
+//! same revision, the same values and quality (a restated daily feed taken
+//! again from its first fact after a restart re-delivers its two pinned
+//! months) — is a duplicate and changes nothing, as it would inside the
+//! correction window ([`Interval::upsert`]); so is an older revision of one it
+//! took. The lane remembers the identity of every bar it took for
+//! [`WEEKLY_SEEN_DAYS`] behind its newest, so a duplicate older than the
+//! correction window is still recognised and is not a refusal (2026-10-03: the
+//! re-delivered September of a restarted runner's restated feed faulted the
+//! `W1` route `PARTIAL_BATCH` once per day older than two weeks, and `W1` read
+//! `DEGRADED` until the next week's bar while a first boot read `HEALTHY`). A
+//! bar the lane never took, or one that differs, older than the window is
+//! still [`BarRejected::RevisionWindowClosed`].
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -188,6 +202,16 @@ pub(super) mod checkpoint;
 /// that never formed (no bar of its own arrived before a later one did) is
 /// finalized on arrival and takes the newest slot.
 const REVISABLE_INTERVALS: usize = 2;
+
+/// Calendar days behind its newest daily bar a weekly lane remembers the
+/// identity of the bars it took (module doc, "Weekly lane"): a restated daily
+/// feed restarts from the first fact of the month before the current one
+/// (`runner.rs` `months_of`) — at most 62 days behind its newest bar — and a
+/// week more covers a feed opened on the next month's first day.
+const WEEKLY_SEEN_DAYS: i64 = 70;
+
+/// Nanoseconds in a calendar day.
+const SEEN_DAY_NS: i64 = 86_400_000_000_000;
 
 /// Fields a bar fact must carry, in the spelling `NormalizedFact::from_bar`
 /// writes (`stock-stream/src/facts.rs`). `turnover` is deliberately absent:
@@ -1556,12 +1580,89 @@ impl BarLanes {
 #[derive(Debug)]
 pub(super) struct WeeklyLane {
     lane: DerivedLane,
+    /// `(start, revision, identity)` of every daily bar the lane took within
+    /// [`WEEKLY_SEEN_DAYS`] of the newest, the latest revision per start, by
+    /// start ([`bar_identity`]).
+    seen: VecDeque<(i64, u32, u64)>,
+}
+
+/// The identity of a daily bar's datum: its values and quality — what
+/// [`Interval::upsert`] compares two bars of one revision on. A 64-bit digest
+/// (the lane keeps ~48 per instrument, the whole board's weekly lanes a few
+/// MB); in memory only, never written.
+fn bar_identity(day: &HeldBar) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    day.bar.hash(&mut hasher);
+    day.provenance.quality.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl WeeklyLane {
     pub(super) fn new() -> WeeklyLane {
         WeeklyLane {
             lane: DerivedLane::new(Timeframe::D1, Timeframe::W1),
+            seen: VecDeque::new(),
+        }
+    }
+
+    /// A weekly lane over `lane` (a restored checkpoint's), remembering the
+    /// members it holds as taken.
+    fn of_lane(lane: DerivedLane) -> WeeklyLane {
+        let mut weekly = WeeklyLane {
+            lane,
+            seen: VecDeque::new(),
+        };
+        let held: Vec<HeldBar> = weekly
+            .lane
+            .finalized
+            .iter()
+            .chain(weekly.lane.forming.iter())
+            .flat_map(|interval| interval.members.values().copied())
+            .collect();
+        for day in &held {
+            weekly.remember(day);
+        }
+        weekly
+    }
+
+    /// Whether `day` is a bar the lane took already, or an older revision of
+    /// one (module doc, "Weekly lane").
+    fn took(&self, day: &HeldBar) -> bool {
+        let start = day.bar.ts_ns();
+        let Ok(at) = self.seen.binary_search_by_key(&start, |(seen, _, _)| *seen) else {
+            return false;
+        };
+        let (_, revision, identity) = self.seen[at];
+        day.provenance.revision < revision
+            || (day.provenance.revision == revision && bar_identity(day) == identity)
+    }
+
+    /// Remembers `day` as taken, and forgets what lies more than
+    /// [`WEEKLY_SEEN_DAYS`] behind the newest.
+    fn remember(&mut self, day: &HeldBar) {
+        let entry = (day.bar.ts_ns(), day.provenance.revision, bar_identity(day));
+        match self
+            .seen
+            .binary_search_by_key(&entry.0, |(seen, _, _)| *seen)
+        {
+            Ok(at) => {
+                if self.seen[at].1 <= entry.1 {
+                    self.seen[at] = entry;
+                }
+            }
+            Err(at) => self.seen.insert(at, entry),
+        }
+        let Some(&(newest, _, _)) = self.seen.back() else {
+            return;
+        };
+        let floor = newest.saturating_sub(WEEKLY_SEEN_DAYS.saturating_mul(SEEN_DAY_NS));
+        while self
+            .seen
+            .front()
+            .is_some_and(|(start, _, _)| *start < floor)
+        {
+            self.seen.pop_front();
         }
     }
 
@@ -1571,10 +1672,21 @@ impl WeeklyLane {
     /// then as the witness of its own completion, which closes the week it
     /// ends. Emits `W1` bars only (first versions and revisions); a refusal is
     /// the `W1` lane's.
+    ///
+    /// A bar the lane took already (or an older revision of one) is a
+    /// duplicate: nothing is emitted and nothing refused, wherever its week
+    /// lies (module doc). Its witness proves nothing the first delivery did
+    /// not — every week after it began later.
     pub(super) fn push(&mut self, day: HeldBar, calendar: &dyn MarketCalendar) -> LaneOutput {
         let policy = SessionPolicy::RegularOnly;
         let mut out = LaneOutput::default();
+        if self.took(&day) {
+            return out;
+        }
         let joined = self.lane.push(day, policy, calendar);
+        if joined.is_ok() {
+            self.remember(&day);
+        }
         out.take(Timeframe::W1, joined);
         let witness = Witness {
             at_ns: day.provenance.occurred_at_ns,

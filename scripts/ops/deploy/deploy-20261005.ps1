@@ -1,6 +1,8 @@
 <#
 .SYNOPSIS
-  2026-10-05 redeploy of the Rust Shadow stack: runtime generation 10 -> 13, execution 5 -> 7.
+  2026-10-05 redeploy of the Rust Shadow stack, migrating runtime.sqlite / execution.sqlite to the release's
+  generations: RUNTIME_SCHEMA_VERSION / EXECUTION_SCHEMA_VERSION of rust/stock-domain/src/sqlite.rs at the
+  release commit, read from git (no generation number is written in this script).
 
 .DESCRIPTION
   One function per step, each checked before and after; the first failed check stops the run
@@ -10,7 +12,9 @@
                   staging dir; C:\stock\src checked out at the release commit
     b  watchdog   disable "\STOCK\STOCK Stack watchdog"
     c  processes  no runner/desk process (stops only the desk serve, and only with -StopDesk)
-    d  backup     SQLite backup API -> C:\stock\backup\pre-gen13-<stamp>\ (size, sha256, quick_check)
+    d  backup     SQLite backup API -> C:\stock\backup\pre-deploy-<stamp>\ (size, sha256, quick_check); the
+                  source generation must be at most the release's (a newer one cannot be opened by it) and is
+                  recorded in backup_manifest.json - the rollback restores exactly that
     e  archive    current binaries, deploy files, deploy.toml, watchdog, desk dist, surface_refresh task XML
                   -> C:\stock\bin\archive-<stamp>\
     f  install    binaries (desk copy included), watchdog, desk dist, ReleaseBundle, deploy.toml
@@ -21,7 +25,7 @@
                   09-28/09-29); its three S04 history warnings are reported
     g  warm       sequential read of runtime.sqlite and execution.sqlite
     h  start      schtasks /run "STOCK Rust runner"; stockctl health until SERVING; HOST_OPEN_STAGE
-                  host_migrate for both services; user_version 13 / 7
+                  host_migrate for both services; user_version = the release's generations
     i  desk-data  desk_sections_seed, one desk_sections run, task "STOCK Data desk_sections",
                   delete "STOCK Data surface_refresh"
     j  desk       desk-serve.cmd headless; 127.0.0.1:9120/api/v1/health = 200
@@ -89,7 +93,7 @@ $DeployDir  = Join-Path $StockRoot 'deploy'
 $Etc        = Join-Path $StockRoot 'etc'
 $State      = Join-Path $StockRoot 'state'
 $Logs       = Join-Path $StockRoot 'logs'
-$BackupDir  = Join-Path $StockRoot "backup\pre-gen13-$Stamp"
+$BackupDir  = Join-Path $StockRoot "backup\pre-deploy-$Stamp"
 $ArchiveDir = Join-Path $Bin "archive-$Stamp"
 $Work       = Join-Path $StockRoot "tmp\deploy-$Stamp"
 $StateFile  = Join-Path $Work 'deploy-state.json'
@@ -115,9 +119,14 @@ $DeployFiles = @('boot.json', 'shadow_config.json', 'host_deployment.json', 'sto
                  'stockctl.first-boot.toml', 'us_venues.json')
 $ServiceImages = @('stockctl.exe', 'stock-runtime.exe', 'stock-execd.exe', 'stock-stream.exe',
                    'stock-broker-view.exe', 'stock-surface.exe', 'stock-human.exe')
-# The generation change this deploy carries (7efcb31a, 4872bbdb). The backup must be taken before it.
-$PreGen  = @{ 'runtime.sqlite' = 10; 'execution.sqlite' = 5 }
-$PostGen = @{ 'runtime.sqlite' = 13; 'execution.sqlite' = 7 }
+# The state databases this deploy migrates, and the release constant each one's generation is
+# (rust/stock-domain/src/sqlite.rs). The generations themselves are read from the release commit
+# (Get-ReleaseGenerations) and from the files (Get-Generations); the backup must be taken before the
+# migration and records what it saved (Step-D-Backup).
+$StateDbs = [ordered]@{ 'runtime.sqlite' = 'RUNTIME_SCHEMA_VERSION'; 'execution.sqlite' = 'EXECUTION_SCHEMA_VERSION' }
+$GenerationSource = 'rust/stock-domain/src/sqlite.rs'
+# The first commit of the generation change this redeploy began with (runtime 13 / execution 7); a
+# release must contain it - later generations (U5: runtime 14) are read, not listed.
 $BaselineCommit = '4872bbdb'
 # C:\stock\bin\stack-watchdog.ps1 as installed 2026-09-29 10:21 (restart-budget rule).
 $OldWatchdogSha = '1823368953bf5e30117b880deb40edb4e62789079c19e94b194bc995cc1cff53'
@@ -260,12 +269,29 @@ function Get-HealthRows {
 
 function Get-Generations {
     $dbArgs = @($StateDbPy, 'generation')
-    foreach ($name in $PreGen.Keys) { $dbArgs += @('--db', (Join-Path $State $name)) }
+    foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', (Join-Path $State $name)) }
     $result = Invoke-Native $VenvPy $dbArgs
     Assert ($result.ExitCode -eq 0) "generation read failed: $($result.Text)"
     $doc = $result.Text | ConvertFrom-Json
     $out = @{}
-    foreach ($name in $PreGen.Keys) { $out[$name] = $doc.generations.(Join-Path $State $name) }
+    foreach ($name in $StateDbs.Keys) { $out[$name] = $doc.generations.(Join-Path $State $name) }
+    return $out
+}
+
+# The generations the release opens the databases at: its own constants, read from the release commit
+# (deploy-state.json's, recorded by step a; else -Commit; else HEAD of -Repo). Read-only.
+function Get-ReleaseGenerations {
+    $st = Get-DeployState
+    $rev = if ($st.commit) { [string]$st.commit } elseif ($Commit) { $Commit } else { 'HEAD' }
+    $src = Invoke-Native 'git' @('-C', $Repo, 'show', "${rev}:$GenerationSource")
+    if ($src.ExitCode -ne 0) { Fail "cannot read $GenerationSource at ${rev}: $($src.Text)" }
+    $out = @{}
+    foreach ($name in $StateDbs.Keys) {
+        $const = $StateDbs[$name]
+        $hit = [regex]::Match($src.Text, "pub const $const\s*:\s*i64\s*=\s*(\d+)\s*;")
+        if (-not $hit.Success) { Fail "$const not found in $GenerationSource at $rev" }
+        $out[$name] = [int]$hit.Groups[1].Value
+    }
     return $out
 }
 
@@ -438,7 +464,7 @@ function Step-A-Build {
     Assert ($target -match '^[0-9a-f]{40}$') "cannot resolve release commit '$Commit'"
     Assert ($head -eq $target) "$Repo HEAD is $head, release commit is ${target} - check it out first (the build reads this tree)"
     $base = Invoke-Native $git @('-C', $Repo, 'merge-base', '--is-ancestor', $BaselineCommit, $target)
-    Assert ($base.ExitCode -eq 0) "release commit $target does not contain $BaselineCommit (runtime 13 / execution 7)"
+    Assert ($base.ExitCode -eq 0) "release commit $target does not contain $BaselineCommit (the generation change of this redeploy)"
     $dirty = (Invoke-Native $git @('-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', 'rust', 'ui/desk', 'scripts/ops')).Text.Trim()
     Assert ($dirty -eq '') "rust/, ui/desk/ or scripts/ops/ differ from $target in ${Repo}:`n$dirty"
     Log "release commit $target"
@@ -546,13 +572,24 @@ function Step-D-Backup {
         Set-DeployState 'backup_manifest' $manifest
         return
     }
+    $release = Get-ReleaseGenerations
+    $now = Get-Generations
+    foreach ($name in $StateDbs.Keys) {
+        $found = $now[$name]
+        Assert ($null -ne $found) "$name is missing in $State"
+        # Older or equal: the release migrates it forward (or opens it as it is). Newer: the release cannot
+        # open it, and a backup taken now would not be a pre-migration one.
+        Assert ([int]$found -ge 1 -and [int]$found -le $release[$name]) ("{0} is at generation {1}; the release opens generation {2} - at most that is backed up" -f $name, $found, $release[$name])
+        Log ("  {0}: generation {1} -> release {2}" -f $name, $found, $release[$name])
+    }
     $need = 0
-    foreach ($name in $PreGen.Keys) { $need += (Get-Item (Join-Path $State $name)).Length }
+    foreach ($name in $StateDbs.Keys) { $need += (Get-Item (Join-Path $State $name)).Length }
     $free = (Get-PSDrive -Name ($StockRoot.Substring(0, 1))).Free
     Assert ($free -gt (2 * $need + 5GB)) ("free {0:n1} GB < 2 x {1:n1} GB + 5 GB" -f ($free / 1GB), ($need / 1GB))
     $started = Get-Date
     $dbArgs = @($StateDbPy, 'backup', '--state-dir', $State, '--out-dir', $BackupDir, '--quick-check', '--copy-extra')
-    foreach ($name in $PreGen.Keys) { $dbArgs += @('--db', "$name=$($PreGen[$name])") }
+    # The generation each file has now: state_db.py refuses the copy if it moved before the copy began.
+    foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', "$name=$($now[$name])") }
     $dbArgs += @('--db', 'human.sqlite', '--db', 'live_view.v1.sqlite')
     Invoke-Change "SQLite backup $State -> $BackupDir" {
         $r = Invoke-Native $VenvPy $dbArgs (Join-Path $Work 'backup.json')
@@ -742,7 +779,7 @@ function Step-F-Install {
 function Step-G-Warm {
     $started = Get-Date
     $dbArgs = @($StateDbPy, 'warm')
-    foreach ($name in $PreGen.Keys) { $dbArgs += @('--db', (Join-Path $State $name)) }
+    foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', (Join-Path $State $name)) }
     $r = Invoke-Native $VenvPy $dbArgs
     Assert ($r.ExitCode -eq 0) "warm failed: $($r.Text)"
     foreach ($w in ($r.Text | ConvertFrom-Json).warmed) { Log ("  warmed {0} {1:n0} MB in {2} s" -f $w.path, ($w.bytes / 1MB), $w.seconds) }
@@ -804,7 +841,8 @@ function Step-H-Start {
     Assert (@($stages | Where-Object { $_ -match 'SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED' }).Count -eq 0) 'a boot refusal was logged'
     $gen = Get-Generations
     Log ("generations after start: runtime {0}, execution {1}" -f $gen['runtime.sqlite'], $gen['execution.sqlite'])
-    foreach ($name in $PostGen.Keys) { Assert ($gen[$name] -eq $PostGen[$name]) "$name is at generation $($gen[$name]), expected $($PostGen[$name])" }
+    $release = Get-ReleaseGenerations
+    foreach ($name in $StateDbs.Keys) { Assert ($gen[$name] -eq $release[$name]) "$name is at generation $($gen[$name]), expected the release's $($release[$name])" }
     Log (Get-HealthRows)
 }
 
@@ -969,8 +1007,14 @@ function Invoke-Rollback {
         Assert ($r.ExitCode -eq 0) 'database restore failed'
     }
     if (-not $WhatIfPreference) {
+        # Exactly the generation the backup saved (backup_manifest.json), whatever it was.
         $gen = Get-Generations
-        foreach ($name in $PreGen.Keys) { Assert ($gen[$name] -eq $PreGen[$name]) "$name restored at generation $($gen[$name])" }
+        $saved = @{}
+        foreach ($db in (Read-Json $backupManifest).databases) { $saved[[string]$db.name] = [int]$db.user_version }
+        foreach ($name in $StateDbs.Keys) {
+            Assert ($saved.ContainsKey($name)) "$name is not in $backupManifest"
+            Assert ($gen[$name] -eq $saved[$name]) "$name restored at generation $($gen[$name]), the backup saved $($saved[$name])"
+        }
     }
     # 4. binaries, deploy files, operator file, watchdog, desk dist
     $doc = Read-Json $archiveManifest

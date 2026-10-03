@@ -88,7 +88,8 @@
 //! [`edge`]: this instrument's own history computed on request, the market
 //! cross-section from the committed `edge_stats.v1`, and which event group each
 //! listed zone's next retest falls in; observe-only, a rate never without its
-//! sample size and interval),
+//! sample size and interval — the instrument's own statistics on its
+//! corporate-action price basis, the cross-section's: [`edge`] module doc),
 //! and the 52-week range with the last close's position
 //! (daily only). A value a window cannot yet give is `null`; an overlay that
 //! cannot be computed says why. They are chart geometry for the desk, not a
@@ -129,7 +130,7 @@ use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::read::decimal;
 use crate::surface_http::runtime::{Answer, Refused, local_date};
-use edge::EdgeInput;
+use edge::{EdgeBasis, EdgeInput};
 
 /// Bars a request gets by default (about three years of KR sessions — the
 /// legacy chart's 731).
@@ -253,10 +254,22 @@ struct Row {
     scale: u8,
     /// Index into [`Month::qualities`].
     quality: u16,
+    /// Index into [`Month::sources`] (the row's `source_id` — what the price
+    /// basis tells migrated history from a raw print by); [`NO_SOURCE`] when
+    /// the month names more sources than a byte counts, or the row is not a
+    /// lake row. The byte sits in the padding: a row stays 72 bytes.
+    source: u8,
 }
 
 /// [`Row::turnover_raw`] of a row without turnover (a turnover is never negative).
 const NO_TURNOVER: i64 = i64::MIN;
+
+/// [`Row::source`] of a row whose source the month cannot name: its price
+/// basis is unknown (`stock_analysis::price_basis` reads it as a cut).
+const NO_SOURCE: u8 = u8::MAX;
+
+// The month index holds every daily bar of both markets.
+const _: () = assert!(std::mem::size_of::<Row>() == 72);
 
 impl Row {
     fn turnover(&self) -> Option<i64> {
@@ -274,6 +287,12 @@ struct Month {
     id_schemes: Vec<String>,
     quarantined: Vec<String>,
     qualities: Vec<String>,
+    /// The `source_id`s the rows name ([`Row::source`]).
+    sources: Vec<String>,
+    /// The session dates (`Date32`) any instrument's bar of the month is on,
+    /// ascending — the sessions the board knows without a calendar
+    /// (`stock_analysis::price_basis::observed_sessions`).
+    sessions: Box<[i32]>,
     /// `instrument → (start, len)` in `rows`.
     index: HashMap<Box<str>, (u32, u32)>,
     rows: Box<[Row]>,
@@ -308,6 +327,10 @@ fn decode_partition(lake: &Path, partition: &str, max_rows: u64) -> Result<Optio
         return Ok(None);
     };
     let mut qualities: Vec<String> = Vec::new();
+    let mut sources: Vec<String> = Vec::new();
+    // The session dates a daily month holds (an intraday partition needs none).
+    let daily = partition.contains("/tf=D1/");
+    let mut labels: HashSet<i64> = HashSet::new();
     let mut ids: HashMap<String, u32> = HashMap::new();
     let mut names: Vec<Box<str>> = Vec::new();
     let mut keyed: Vec<(u32, Row)> = Vec::with_capacity(committed.rows.len());
@@ -319,6 +342,16 @@ fn decode_partition(lake: &Path, partition: &str, max_rows: u64) -> Result<Optio
                 qualities.len() - 1
             }
         };
+        let source = match sources.iter().position(|q| *q == bar.source_id) {
+            Some(i) => i,
+            None => {
+                sources.push(bar.source_id.clone());
+                sources.len() - 1
+            }
+        };
+        if daily {
+            labels.insert(bar.ts_ns);
+        }
         let id = match ids.get(&bar.instrument_id) {
             Some(id) => *id,
             None => {
@@ -342,10 +375,22 @@ fn decode_partition(lake: &Path, partition: &str, max_rows: u64) -> Result<Optio
                 revision: bar.revision,
                 scale: bar.price_scale,
                 quality: u16::try_from(quality).unwrap_or(u16::MAX),
+                source: u8::try_from(source)
+                    .ok()
+                    .filter(|index| *index != NO_SOURCE)
+                    .unwrap_or(NO_SOURCE),
             },
         ));
     }
     drop(ids);
+    let market = market_id(partition_market(partition));
+    let mut sessions: Vec<i32> = labels
+        .into_iter()
+        .map(|label| stock_analysis::price_basis::bar_date(market, label))
+        .filter(|day| *day != i32::MIN)
+        .collect();
+    sessions.sort_unstable();
+    sessions.dedup();
     // Instrument, then time, the highest revision first — then one row per label.
     keyed.sort_unstable_by(|(a, ra), (b, rb)| {
         a.cmp(b)
@@ -385,9 +430,19 @@ fn decode_partition(lake: &Path, partition: &str, max_rows: u64) -> Result<Optio
         id_schemes,
         quarantined: committed.quarantined,
         qualities,
+        sources,
+        sessions: sessions.into_boxed_slice(),
         index,
         rows: rows.into_boxed_slice(),
     }))
+}
+
+/// The market code of a `market=<M>/…` partition (`KR` when it names none).
+fn partition_market(partition: &str) -> &str {
+    partition
+        .strip_prefix("market=")
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or("KR")
 }
 
 type Key = (&'static str, String);
@@ -691,6 +746,8 @@ impl Month {
             id_schemes: self.id_schemes.clone(),
             quarantined: self.quarantined.clone(),
             qualities: self.qualities.clone(),
+            sources: self.sources.clone(),
+            sessions: self.sessions.clone(),
             index,
             rows: rows.into_boxed_slice(),
         }
@@ -915,6 +972,35 @@ fn completed_overlays(
     week_keys: Option<&[i64]>,
     edge: Option<&EdgeInput>,
 ) -> Value {
+    completed_overlays_on(
+        series,
+        complete,
+        from,
+        labels,
+        tf,
+        completion_source,
+        week_keys,
+        edge,
+        None,
+    )
+}
+
+/// [`completed_overlays`] with the daily bars' price basis (`basis`, aligned
+/// with `series`), which the `edge_stats` overlay reads the instrument's own
+/// statistics on ([`edge::edge_overlay_on`]); its sources are filtered with
+/// the rows.
+#[allow(clippy::too_many_arguments)]
+fn completed_overlays_on(
+    series: &[Row],
+    complete: &[bool],
+    from: usize,
+    labels: &[String],
+    tf: Tf,
+    completion_source: &str,
+    week_keys: Option<&[i64]>,
+    edge: Option<&EdgeInput>,
+    basis: Option<&EdgeBasis>,
+) -> Value {
     assert_eq!(series.len(), complete.len());
     assert_eq!(series.len() - from, labels.len());
     let kept: Vec<Row> = series
@@ -939,6 +1025,7 @@ fn completed_overlays(
                     .collect(),
                 ..e.clone()
             });
+    let kept_basis: Option<EdgeBasis> = basis.map(|basis| basis.kept(complete));
     let kept_from = complete[..from].iter().filter(|done| **done).count();
     let kept_labels: Vec<String> = labels
         .iter()
@@ -952,6 +1039,7 @@ fn completed_overlays(
         tf,
         kept_weeks.as_deref(),
         kept_edge.as_ref(),
+        kept_basis.as_ref(),
     );
     let align = |values: &mut Value| {
         if let Some(points) = values.as_array() {
@@ -1067,6 +1155,7 @@ fn overlays(
     tf: Tf,
     week_keys: Option<&[i64]>,
     edge: Option<&EdgeInput>,
+    basis: Option<&EdgeBasis>,
 ) -> Value {
     let rule = json!({
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
@@ -1152,7 +1241,7 @@ fn overlays(
     };
     let edge_stats = match (tf, edge) {
         (Tf::D1, Some(input)) => match kernel_bars(series, scale) {
-            Ok(bars) => edge::edge_overlay(&bars, from, zone_set.as_ref(), input),
+            Ok(bars) => edge::edge_overlay_on(&bars, from, zone_set.as_ref(), input, basis),
             Err(why) => edge_blank(format!("봉을 커널 입력으로 옮길 수 없음 — {why}")),
         },
         (Tf::D1, None) => {
@@ -1982,6 +2071,7 @@ fn read_intraday(
                     revision: 0,
                     scale: b.price_scale,
                     quality: 0,
+                    source: NO_SOURCE,
                 },
                 trade_date: b.trade_date.clone(),
                 // US minute volume is not the consolidated tape (the lake's
@@ -2336,21 +2426,35 @@ fn read_daily(
     }
     let days_seen = by_ts.len();
     let mut unread = found.unread;
-    // Every assembled bar (the overlays' warm-up), then the served tail.
+    // Every assembled bar (the overlays' warm-up), then the served tail; for
+    // a daily chart each bar's `source_id` too (the price basis, below).
     let mut all: Vec<DayBar> = Vec::with_capacity(days_seen);
+    let mut bar_sources: Vec<String> = Vec::new();
     for (row, month) in by_ts.into_values() {
         match local_date(market, row.ts_ns) {
-            Some(day) => all.push(DayBar {
-                last_day: day.clone(),
-                day,
-                row,
-                quality: month
-                    .qualities
-                    .get(usize::from(row.quality))
-                    .cloned()
-                    .unwrap_or_default(),
-                sessions: 1,
-            }),
+            Some(day) => {
+                if !rolled {
+                    bar_sources.push(
+                        month
+                            .sources
+                            .get(usize::from(row.source))
+                            .filter(|_| row.source != NO_SOURCE)
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
+                }
+                all.push(DayBar {
+                    last_day: day.clone(),
+                    day,
+                    row,
+                    quality: month
+                        .qualities
+                        .get(usize::from(row.quality))
+                        .cloned()
+                        .unwrap_or_default(),
+                    sessions: 1,
+                });
+            }
             None => unread.push(format!("거래일을 정할 수 없는 봉 {}", row.ts_ns)),
         }
     }
@@ -2508,7 +2612,20 @@ fn read_daily(
             } else {
                 None
             };
-            completed_overlays(
+            // DAT-13: the instrument's own statistics on its price basis — the
+            // market's corporate-action ledger, read once per generation.
+            let edge_basis: Option<EdgeBasis> = edge_input.as_ref().map(|input| {
+                edge_basis(
+                    &lake,
+                    market,
+                    &inst.symbol,
+                    &all,
+                    &bar_sources,
+                    &input.days,
+                    &found.months,
+                )
+            });
+            completed_overlays_on(
                 &plain,
                 &complete,
                 from,
@@ -2521,6 +2638,7 @@ fn read_daily(
                 },
                 weeks.as_deref(),
                 edge_input.as_ref(),
+                edge_basis.as_ref(),
             )
         };
     }
@@ -2534,6 +2652,73 @@ fn read_daily(
             blank_reason: reason,
         }],
     ))
+}
+
+/// The price basis of `symbol`'s daily bars `all` (with their `source_id`s
+/// `sources` and session dates `days`, from the months `months`) as of now
+/// (`edge` module doc): no row of the market's ledger reaches the lane — the
+/// stored bars are the view — or the rows that do, the bars' basis from the
+/// months' migration lineage and the sessions the months hold.
+#[allow(clippy::too_many_arguments)]
+fn edge_basis(
+    lake: &Path,
+    market: &'static str,
+    symbol: &str,
+    all: &[DayBar],
+    sources: &[String],
+    days: &[i32],
+    months: &[(String, Arc<Month>)],
+) -> EdgeBasis {
+    use stock_analysis::price_basis::{BasisCache, as_of};
+    let id = market_id(market);
+    let ledger = match BasisCache::global().ledger(lake, id) {
+        Ok(ledger) => ledger,
+        Err(why) => return EdgeBasis::Unreadable(why.to_string()),
+    };
+    let reached = all
+        .last()
+        .is_some_and(|last| ledger.for_ticker(symbol, last.row.ts_ns).is_some());
+    if !reached || sources.len() != days.len() {
+        return EdgeBasis::Unreached;
+    }
+    let partitions: Vec<(String, u64)> = months
+        .iter()
+        .map(|(month, held)| (format!("market={market}/tf=D1/{month}"), held.generation))
+        .collect();
+    let lineage = BasisCache::global()
+        .lineage(lake, &partitions)
+        .map_err(|why| why.to_string());
+    let sessions = stock_analysis::price_basis::observed_sessions(
+        months.iter().map(|(_, held)| &held.sessions[..]),
+    );
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
+        .unwrap_or(i64::MAX);
+    // DAT-13c: each bar's receipt day (a migrated history is adjusted through
+    // the day it was received, as the market cross-section reads it).
+    // A receipt instant the market cannot date falls back to the bar's own day.
+    let received: Vec<i32> = all
+        .iter()
+        .zip(days)
+        .map(
+            |(bar, day)| match stock_analysis::price_basis::bar_date(id, bar.row.available_ns) {
+                i32::MIN => *day,
+                on => on,
+            },
+        )
+        .collect();
+    EdgeBasis::Reached {
+        ticker: symbol.to_owned(),
+        market: id,
+        ledger,
+        sources: sources.to_vec(),
+        received,
+        lineage,
+        sessions,
+        as_of: as_of(id, now_ns),
+    }
 }
 
 #[cfg(test)]
@@ -2554,6 +2739,7 @@ mod completion_tests {
             revision: 1,
             scale: 0,
             quality: 0,
+            source: NO_SOURCE,
         }
     }
 

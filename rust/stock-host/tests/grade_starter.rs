@@ -28,6 +28,27 @@
 //! `stock_analysis::ingest::ingest_reference` and read by the runner
 //! (`runner.derivations.analysis_lake`): four sectors of six members, every
 //! cap above the KR pool's 1,000억 floor.
+//!
+//! The price basis (DAT-13, `derive_basis.rs`), wired in the runner: the
+//! lanes the grade reads are the back-adjusted views of the runner's lake root
+//! (`lake_root`: `corporate_actions` + the symbol master + the `D1`
+//! partitions' sources), read at boot and at every daily probe.
+//!
+//! * a lake root with no `corporate_actions` dataset grades the day exactly as
+//!   no lake root does — the whole `SCENARIO` document, bit for bit;
+//! * member 7 split 2:1 ten sessions before the breakout day (its prints halve,
+//!   its volume doubles): with the split's row in the lake the leader's grade
+//!   is, field for field, the grade of the same day without a split (member 7
+//!   at twice the prices throughout — the back-adjusted view's series exactly);
+//!   without it member 7's 21-session sector window holds the break and the
+//!   sector cross-section leaves it out;
+//! * the probe reads again only the `D1` partition whose generation moved;
+//! * member 7's months before the split a provider's history fetched on the
+//!   ex-date (DAT-13c, the receipt-day horizon): already on the new basis, the
+//!   lane is one series and the leader's grade the unsplit day's — taken as
+//!   received each session it is raw, the factor cuts member 7 out — and a
+//!   probe that reads only the split's month again keeps the imported months'
+//!   receipt days.
 
 #[path = "support/world.rs"]
 mod world;
@@ -88,6 +109,11 @@ const NEXT_DAY: &str = "2026-09-24";
 const FED: usize = 3;
 /// Instruments of a market: the leader and 23 others (the RS map's floor is 20).
 const MEMBERS: usize = 24;
+/// The member the price-basis variants split (sector `Auto`).
+const SPLIT_MEMBER: usize = 7;
+/// The session (of 260) the split is ex on: ten before the breakout day,
+/// inside the 21-session sector window, in the boot's backfill.
+const SPLIT_SESSION: usize = 250;
 
 /// One market's fixture.
 #[derive(Clone, Copy)]
@@ -419,16 +445,77 @@ fn daily_fact(m: Mkt, instrument: &str, end_ns: i64, row: Row) -> NormalizedFact
     }
 }
 
-/// Every instrument's daily facts, oldest first.
-fn histories(m: Mkt) -> Vec<Vec<NormalizedFact>> {
-    let days = days(m);
+/// What [`SPLIT_MEMBER`]'s history is in a variant of the day.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MemberHistory {
+    /// [`member_rows`].
+    #[default]
+    Plain,
+    /// [`member_rows`] at twice the prices: the series a 2:1 split's
+    /// back-adjusted view is.
+    Doubled,
+    /// Twice the prices until [`SPLIT_SESSION`], then [`member_rows`] with
+    /// twice the volume: a 2:1 split, as printed.
+    Split,
+    /// [`MemberHistory::Split`] whose months before the split's month are a
+    /// provider's adjusted history (`stock-migrate`; [`imported_sessions`]):
+    /// those sessions already on the post-split basis — [`member_rows`] with
+    /// twice the volume — the split's month the exchange's prints.
+    Imported,
+}
+
+/// The sessions (of 260, oldest first) before the month [`SPLIT_SESSION`]
+/// lies in: the months [`MemberHistory::Imported`] took from the provider.
+fn imported_sessions() -> usize {
+    use chrono::Datelike;
+    let days = days(KR);
+    let (ex_day, _, _) = days[SPLIT_SESSION];
+    days.iter()
+        .take_while(|(day, _, _)| (day.year(), day.month()) < (ex_day.year(), ex_day.month()))
+        .count()
+}
+
+/// [`SPLIT_MEMBER`]'s rows in `member`'s variant.
+fn split_member_rows(member: MemberHistory) -> Vec<Row> {
+    let imported = match member {
+        MemberHistory::Imported => imported_sessions(),
+        _ => 0,
+    };
+    member_rows(SPLIT_MEMBER)
+        .into_iter()
+        .enumerate()
+        .map(|(i, [open, high, low, close, volume])| match member {
+            MemberHistory::Plain => [open, high, low, close, volume],
+            MemberHistory::Split | MemberHistory::Imported
+                if i >= SPLIT_SESSION || i < imported =>
+            {
+                [open, high, low, close, volume * 2]
+            }
+            MemberHistory::Doubled | MemberHistory::Split | MemberHistory::Imported => {
+                [open * 2, high * 2, low * 2, close * 2, volume]
+            }
+        })
+        .collect()
+}
+
+/// Every instrument's daily rows, oldest first.
+fn rows_of(member: MemberHistory) -> Vec<Vec<Row>> {
     (0..MEMBERS)
-        .map(|index| {
-            let rows = if index == 0 {
-                leader_rows()
-            } else {
-                member_rows(index)
-            };
+        .map(|index| match index {
+            0 => leader_rows(),
+            SPLIT_MEMBER => split_member_rows(member),
+            _ => member_rows(index),
+        })
+        .collect()
+}
+
+/// Every instrument's daily facts, oldest first.
+fn histories(m: Mkt, member: MemberHistory) -> Vec<Vec<NormalizedFact>> {
+    let days = days(m);
+    rows_of(member)
+        .into_iter()
+        .enumerate()
+        .map(|(index, rows)| {
             days.iter()
                 .zip(rows)
                 .map(|((_, _, end), row)| daily_fact(m, &m.instrument(index), *end, row))
@@ -687,8 +774,16 @@ fn acc_inputs(m: Mkt, dir: &Path) -> Option<PathBuf> {
     Some(dir.to_path_buf())
 }
 
-fn config(m: Mkt, dir: &Path) -> RunnerConfig {
-    let all = histories(m);
+/// A variant of the day: the lake root the runner reads its price basis
+/// from, and [`SPLIT_MEMBER`]'s history.
+#[derive(Clone, Debug, Default)]
+struct Variant {
+    lake: Option<PathBuf>,
+    member: MemberHistory,
+}
+
+fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
+    let all = histories(m, variant.member);
     let mut backfill = Vec::new();
     let mut evening = Vec::new();
     for lane in all {
@@ -704,7 +799,7 @@ fn config(m: Mkt, dir: &Path) -> RunnerConfig {
             fees: m.fees(),
         }],
         quote_max_age_ns: 30 * NS,
-        lake_root: None,
+        lake_root: variant.lake.clone(),
         feeds: Vec::new(),
         tails: Vec::new(),
         daily_feeds: Vec::new(),
@@ -777,11 +872,16 @@ struct Rig {
     execd: Option<HostService>,
     clock: Script,
     m: Mkt,
+    variant: Variant,
     dir: Temp,
 }
 
 impl Rig {
     fn new(m: Mkt) -> Rig {
+        Rig::with(m, Variant::default())
+    }
+
+    fn with(m: Mkt, variant: Variant) -> Rig {
         let dir = Temp::new();
         let start = local(m, date(BREAKOUT_DAY), 19, 0);
         sqlite::open_with_wal_at(
@@ -847,6 +947,7 @@ impl Rig {
             execd: Some(execd),
             clock: Script(opened),
             m,
+            variant,
             dir,
         }
     }
@@ -899,7 +1000,7 @@ impl Rig {
     }
 
     fn boot(&mut self, at: i64) {
-        let config = config(self.m, &self.dir.0);
+        let config = config(self.m, &self.dir.0, &self.variant);
         let runtime = self.runtime.as_mut().expect("runtime");
         self.runner = Some(Runner::boot(runtime, config, time(at)).expect("the runner boots"));
     }
@@ -1094,4 +1195,472 @@ fn a_kr_leader_graded_a_takes_its_starter() {
 #[test]
 fn a_us_leader_graded_a_takes_its_starter() {
     the_starter_fires(US);
+}
+
+// ── the price basis (DAT-13, `derive_basis.rs`) ─────────────────────────────
+
+/// The day of `variant` in KR up to the starter's tick: the leader's
+/// candidate, its `SCENARIO` document a second later and the intents
+/// admitted on the way, and the rig.
+fn the_day(variant: Variant) -> (String, Value, Vec<String>, Rig) {
+    let m = KR;
+    let mut rig = Rig::with(m, variant);
+    rig.boot(local(m, date(BREAKOUT_DAY), 19, 30));
+    rig.tick(local(m, date(BREAKOUT_DAY), 20, 0));
+    let (candidate, _, _) = rig.leader_candidate().expect("the leader is discovered");
+    let (open, _) = session(m, date(NEXT_DAY));
+    rig.reconcile(open + HOUR + 10 * NS);
+    let mut admitted = Vec::new();
+    for at in [
+        open + HOUR + 30 * NS,
+        open + HOUR + 31 * NS,
+        open + HOUR + 32 * NS,
+    ] {
+        if let Some(receipt) = &rig.tick(at).receipt {
+            admitted.extend(receipt.admitted.iter().cloned());
+        }
+    }
+    let doc = rig.scenario_doc(&candidate, open + HOUR + 33 * NS);
+    (candidate, doc, admitted, rig)
+}
+
+/// `market=KR/tf=D1/period=YYYY-MM` of `day`.
+fn d1_partition(day: NaiveDate) -> String {
+    use chrono::Datelike;
+    format!(
+        "market=KR/tf=D1/period={:04}-{:02}",
+        day.year(),
+        day.month()
+    )
+}
+
+/// [`SPLIT_MEMBER`]'s `D1` rows of `member`'s variant as the KRX ingest
+/// commits them (`source_id` `krx_openapi`: raw prints), by month partition.
+fn member_partitions(
+    m: Mkt,
+    member: MemberHistory,
+) -> BTreeMap<String, Vec<stock_stream::pipeline::BarRow>> {
+    let mut months: BTreeMap<String, Vec<stock_stream::pipeline::BarRow>> = BTreeMap::new();
+    for ((day, open_ns, end_ns), [open, high, low, close, volume]) in
+        days(m).into_iter().zip(split_member_rows(member))
+    {
+        months
+            .entry(d1_partition(day))
+            .or_default()
+            .push(stock_stream::pipeline::BarRow {
+                instrument_id: m.instrument(SPLIT_MEMBER),
+                market: "KR".into(),
+                ts_ns: open_ns,
+                open,
+                high,
+                low,
+                close,
+                price_scale: m.scale,
+                volume,
+                turnover: None,
+                pit_available_at_ns: end_ns + 35 * MINUTE,
+                quality: "HEALTHY".into(),
+                source_id: "krx_openapi".into(),
+                revision: 0,
+                ingested_at_ns: None,
+            });
+    }
+    months
+}
+
+/// A canonical lake below `dir` with [`SPLIT_MEMBER`]'s `D1` rows of the
+/// split variant — and, with `ledger`, the symbol master listing its ticker
+/// and the split's `corporate_actions` row (2:1, ex on [`SPLIT_SESSION`],
+/// public and received a week before it).
+fn canonical_lake(m: Mkt, dir: &Path, ledger: bool) -> PathBuf {
+    use stock_stream::pipeline::{CommitUnit, LakeWriter};
+
+    let root = dir.join("canonical");
+    std::fs::create_dir_all(&root).expect("lake root");
+    let mut writer = LakeWriter::without_row_ingest_clock(root.clone(), "grade-starter");
+    for (partition, rows) in member_partitions(m, MemberHistory::Split) {
+        writer
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("a D1 month");
+    }
+    if ledger {
+        commit_split_ledger(m, &root);
+    }
+    root
+}
+
+/// The symbol master listing [`SPLIT_MEMBER`]'s ticker and the split's
+/// `corporate_actions` row (2:1, ex on [`SPLIT_SESSION`], public and received
+/// a week before it) in the canonical lake `root`.
+fn commit_split_ledger(m: Mkt, root: &Path) {
+    use stock_domain::canonical::{CorporateActionRow, corporate_actions_batch};
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    use stock_symbol::arrow_io::{self, CommitLedger};
+    use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
+
+    let days = days(m);
+    let listed_ns = days[0].1 - DAY;
+    let mut master = SymbolMaster::new();
+    let id = master
+        .mint(MarketId::Kr, "grade-starter", "grade-starter-rev")
+        .expect("mint");
+    let listing = ListingEvent::new(NewListingEvent {
+        event_id: "krx-listing-7".into(),
+        revision: 0,
+        kind: EventKind::Listed,
+        instrument: id.clone(),
+        provider_id: "kis".into(),
+        alias: Alias::Venue {
+            venue: Venue::Krx,
+            provider_symbol: m.instrument(SPLIT_MEMBER),
+        },
+        valid_from_ns: listed_ns,
+        valid_to_ns: None,
+        source_id: "symbol-master-fixture".into(),
+        source_revision: "universe-1".into(),
+        occurred_at_ns: listed_ns,
+        available_at_ns: listed_ns,
+        ingested_at_ns: listed_ns,
+        supersedes: None,
+    })
+    .expect("listing");
+    arrow_io::commit(&CommitLedger {
+        root,
+        market: MarketId::Kr,
+        period: "2024",
+        events: &[listing],
+        writer_id: "grade-starter",
+        source_revisions: &[stock_symbol::id_scheme_marker("canonical")],
+        expected_prev: 0,
+    })
+    .expect("the symbol master");
+    let (ex_day, _, _) = days[SPLIT_SESSION];
+    let known_ns = days[SPLIT_SESSION - 5].2;
+    let row = CorporateActionRow {
+        action_row_id: "dart_ds005:grade-starter:SPLIT:r0",
+        action_id: "dart_ds005:grade-starter",
+        record_kind: "RAW_EVENT",
+        instrument_id: id.as_str(),
+        action_kind: "SPLIT",
+        ex_date: Some(stock_analysis::time::date32(ex_day)),
+        record_date: None,
+        pay_date: None,
+        ratio_num: Some(2),
+        ratio_den: Some(1),
+        cash_amount_raw: None,
+        cash_amount_scale: None,
+        currency: None,
+        announced_at_ns: None,
+        effective_at_ns: None,
+        available_at_ns: Some(known_ns),
+        available_date: None,
+        availability_policy: "EXACT",
+        ingested_at_ns: known_ns,
+        factor_price_num: None,
+        factor_price_den: None,
+        factor_qty_num: None,
+        factor_qty_den: None,
+        factor_policy_version: None,
+        derived_from_action_id: None,
+        source_id: "dart_ds005",
+        source_revision: "dart_ds005:grade-starter:0",
+        revision: 0,
+        supersedes: None,
+        quality: "HEALTHY",
+    };
+    commit_partition(&CommitRequest {
+        root,
+        dataset: "corporate_actions",
+        partition: &format!("market=KR/period={}", &BREAKOUT_DAY[..4]),
+        batches: &[corporate_actions_batch(&[row]).expect("batch")],
+        schema_version: stock_lake::schema::CORPORATE_ACTIONS_V1,
+        key_columns: &["action_row_id"],
+        expected_prev: 0,
+        writer_id: "grade-starter",
+        source_revisions: &["fixture".to_string()],
+        heartbeat_rows: None,
+    })
+    .expect("the corporate action");
+}
+
+/// The source the provider's adjusted history of [`MemberHistory::Imported`]
+/// carries (its migration generations' lineage names it).
+const IMPORTED_SOURCE: &str = "legacy_kis_adjusted";
+
+/// A canonical lake below `dir` with [`SPLIT_MEMBER`]'s `D1` rows of the
+/// [`MemberHistory::Imported`] variant and the split's ledger row: each month
+/// before the split's a `stock-migrate` generation (`legacy-chart-series:`
+/// lineage, `source_id` [`IMPORTED_SOURCE`]) received — with
+/// `fetched_on_ex_day` — on the split's ex-date at 11:00 (the provider's
+/// history then already carries the split, DAT-13c's receipt-day horizon) or
+/// else 35 minutes after each session (each bar on its own day's basis); the
+/// split's month the exchange's prints (`krx_openapi`).
+fn imported_lake(m: Mkt, dir: &Path, fetched_on_ex_day: bool) -> PathBuf {
+    use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
+
+    let root = dir.join("canonical");
+    std::fs::create_dir_all(&root).expect("lake root");
+    let days = days(m);
+    let imported = imported_sessions();
+    let (ex_day, _, _) = days[SPLIT_SESSION];
+    let fetched_ns = local(m, ex_day, 11, 0);
+    let mut months: BTreeMap<String, (bool, Vec<BarRow>)> = BTreeMap::new();
+    for (i, ((day, open_ns, end_ns), [open, high, low, close, volume])) in days
+        .iter()
+        .copied()
+        .zip(split_member_rows(MemberHistory::Imported))
+        .enumerate()
+    {
+        let migrated = i < imported;
+        let (source, received) = match (migrated, fetched_on_ex_day) {
+            (true, true) => (IMPORTED_SOURCE, fetched_ns),
+            (true, false) => (IMPORTED_SOURCE, end_ns + 35 * MINUTE),
+            (false, _) => ("krx_openapi", end_ns + 35 * MINUTE),
+        };
+        let month = months
+            .entry(d1_partition(day))
+            .or_insert_with(|| (migrated, Vec::new()));
+        assert_eq!(month.0, migrated, "a month is imported or printed whole");
+        month.1.push(BarRow {
+            instrument_id: m.instrument(SPLIT_MEMBER),
+            market: "KR".into(),
+            ts_ns: open_ns,
+            open,
+            high,
+            low,
+            close,
+            price_scale: m.scale,
+            volume,
+            turnover: None,
+            pit_available_at_ns: received,
+            quality: "HEALTHY".into(),
+            source_id: source.into(),
+            revision: 0,
+            ingested_at_ns: None,
+        });
+    }
+    let mut writer = LakeWriter::without_row_ingest_clock(root.clone(), "grade-starter");
+    for (partition, (migrated, rows)) in months {
+        writer
+            .commit(&CommitUnit {
+                partition,
+                rows,
+                source_revisions: if migrated {
+                    vec![format!(
+                        "{}{}",
+                        stock_lake::price_basis::LEGACY_LINEAGE_PREFIX,
+                        m.instrument(SPLIT_MEMBER)
+                    )]
+                } else {
+                    Vec::new()
+                },
+            })
+            .expect("a D1 month");
+    }
+    commit_split_ledger(m, &root);
+    root
+}
+
+/// A lake root without a `corporate_actions` dataset is no ledger: the day
+/// grades, plans and admits exactly as with no lake root — the leader's
+/// whole `SCENARIO` document bit for bit.
+#[test]
+fn an_empty_ledger_grades_the_day_bit_for_bit() {
+    let lake = Temp::new();
+    let (_, without, admitted_without, _) = the_day(Variant::default());
+    let (_, with, admitted_with, rig) = the_day(Variant {
+        lake: Some(canonical_lake(KR, &lake.0, false)),
+        member: MemberHistory::Plain,
+    });
+    assert_eq!(rig.runner().price_basis().rows(MarketId::Kr), 0);
+    assert!(
+        rig.runner()
+            .price_basis()
+            .bars_read(MarketId::Kr)
+            .is_empty()
+    );
+    assert_eq!(
+        serde_json::to_vec(&with).expect("bytes"),
+        serde_json::to_vec(&without).expect("bytes")
+    );
+    assert_eq!(admitted_with, admitted_without);
+    assert!(
+        admitted_with
+            .iter()
+            .any(|intent| intent.starts_with("starter:"))
+    );
+}
+
+/// Member 7 split 2:1 ten sessions before the breakout day (module doc).
+/// With the split's row in the runner's lake its lane is one back-adjusted
+/// series — the leader's grade is the grade of the day without a split, field
+/// for field; without the row the break cuts member 7 out of the sector
+/// window. A probe reads again only the `D1` month a new generation moved.
+#[test]
+fn a_split_member_with_its_factor_in_the_lake_reads_as_one_series() {
+    let lake = Temp::new();
+    let (_, unsplit, _, _) = the_day(Variant {
+        lake: None,
+        member: MemberHistory::Doubled,
+    });
+    let (_, cut, _, _) = the_day(Variant {
+        lake: None,
+        member: MemberHistory::Split,
+    });
+    let root = canonical_lake(KR, &lake.0, true);
+    let (_, joined, _, mut rig) = the_day(Variant {
+        lake: Some(root.clone()),
+        member: MemberHistory::Split,
+    });
+
+    let grade = |doc: &Value| doc["candidate_grade"].clone();
+    // The basis the runner read: the row, and the member's months.
+    let basis = rig.runner().price_basis();
+    assert_eq!(basis.rows(MarketId::Kr), 1);
+    let months = basis.bars_read(MarketId::Kr);
+    assert!(
+        months
+            .iter()
+            .any(|(partition, _)| *partition == d1_partition(date(BREAKOUT_DAY))),
+        "{months:?}"
+    );
+    // One series: the leader's grade is the unsplit day's.
+    assert_eq!(
+        grade(&joined),
+        grade(&unsplit),
+        "joined {:#}\nunsplit {:#}",
+        grade(&joined),
+        grade(&unsplit)
+    );
+    assert_eq!(grade(&unsplit)["screen"]["sector"]["members"], MEMBERS);
+    // No factor: member 7's window holds the break and leaves the sector map.
+    assert_ne!(grade(&cut), grade(&unsplit));
+    assert_eq!(grade(&cut)["screen"]["sector"]["members"], MEMBERS - 1);
+
+    // The probe reads again only what moved: nothing, then the one month a
+    // new generation was committed to.
+    let (open, _) = session(KR, date(NEXT_DAY));
+    let reads = rig.runner().price_basis().partition_reads();
+    rig.tick(open + HOUR + 3 * MINUTE);
+    assert_eq!(rig.runner().price_basis().partition_reads(), reads);
+    let month = d1_partition(date(BREAKOUT_DAY));
+    let rows = member_partitions(KR, MemberHistory::Split)
+        .remove(&month)
+        .expect("the month");
+    let mut writer =
+        stock_stream::pipeline::LakeWriter::without_row_ingest_clock(root, "grade-starter");
+    writer
+        .commit(&stock_stream::pipeline::CommitUnit {
+            partition: month.clone(),
+            rows,
+            source_revisions: Vec::new(),
+        })
+        .expect("a second generation");
+    rig.tick(open + HOUR + 5 * MINUTE);
+    assert_eq!(rig.runner().price_basis().partition_reads(), reads + 1);
+    let generation = rig
+        .runner()
+        .price_basis()
+        .bars_read(MarketId::Kr)
+        .into_iter()
+        .find(|(partition, _)| *partition == month)
+        .map(|(_, generation)| generation);
+    assert_eq!(generation, Some(2));
+}
+
+/// DAT-13c's receipt-day horizon in the runner's basis (module doc): member 7's
+/// months before the split are a provider's history fetched on the ex-date —
+/// already on the new basis — so its lane is one series and the leader's
+/// grade is the unsplit day's; the same history taken as received each
+/// session (adjusted only through its last bar) is raw before the split, the
+/// factor applies to it and member 7 leaves the sector map. A probe that reads
+/// again only the split's month keeps the imported months' receipt days: the
+/// lane stays one series.
+#[test]
+fn an_imported_history_fetched_on_the_ex_day_is_on_the_new_basis() {
+    let grade = |doc: &Value| doc["candidate_grade"].clone();
+    let (_, unsplit, _, _) = the_day(Variant {
+        lake: None,
+        member: MemberHistory::Doubled,
+    });
+    let daily = Temp::new();
+    let (_, as_of_each_day, _, _) = the_day(Variant {
+        lake: Some(imported_lake(KR, &daily.0, false)),
+        member: MemberHistory::Imported,
+    });
+    assert_eq!(
+        grade(&as_of_each_day)["screen"]["sector"]["members"],
+        MEMBERS - 1
+    );
+    let lake = Temp::new();
+    let root = imported_lake(KR, &lake.0, true);
+    let (_, joined, _, mut rig) = the_day(Variant {
+        lake: Some(root.clone()),
+        member: MemberHistory::Imported,
+    });
+    assert_eq!(
+        grade(&joined),
+        grade(&unsplit),
+        "joined {:#}\nunsplit {:#}",
+        grade(&joined),
+        grade(&unsplit)
+    );
+    assert_eq!(grade(&joined)["screen"]["sector"]["members"], MEMBERS);
+
+    // Member 7's lane on the basis the runner holds.
+    let calendar = calendar(KR);
+    let lane: Vec<stock_data::bar::Bar> = days(KR)
+        .into_iter()
+        .zip(split_member_rows(MemberHistory::Imported))
+        .map(|((_, open_ns, _), [open, high, low, close, volume])| {
+            let p = |raw: i64| Price::new(raw * KR.mult, KR.scale).expect("price");
+            stock_data::bar::Bar::new(open_ns, p(open), p(high), p(low), p(close), volume)
+                .expect("bar")
+        })
+        .collect();
+    let (open, _) = session(KR, date(NEXT_DAY));
+    let series = |rig: &Rig, at: i64| {
+        rig.runner().price_basis().series(
+            MarketId::Kr,
+            &KR.instrument(SPLIT_MEMBER),
+            &lane,
+            Some(calendar.as_ref() as &dyn MarketCalendar),
+            at,
+        )
+    };
+    let before = series(&rig, open + HOUR + 4 * MINUTE);
+    assert_eq!(before.segments.len(), 1, "{:?}", before.segments);
+    assert_eq!(before.last_segment().len(), lane.len());
+
+    // A new generation of the split's month (the prints only): the probe
+    // reads that month again and keeps the imported ones as read.
+    let reads = rig.runner().price_basis().partition_reads();
+    let month = d1_partition(days(KR)[SPLIT_SESSION].0);
+    let rows = member_partitions(KR, MemberHistory::Imported)
+        .remove(&month)
+        .expect("the month");
+    let mut writer =
+        stock_stream::pipeline::LakeWriter::without_row_ingest_clock(root, "grade-starter");
+    writer
+        .commit(&stock_stream::pipeline::CommitUnit {
+            partition: month.clone(),
+            rows,
+            source_revisions: Vec::new(),
+        })
+        .expect("a second generation");
+    rig.tick(open + HOUR + 5 * MINUTE);
+    assert_eq!(rig.runner().price_basis().partition_reads(), reads + 1);
+    assert!(
+        rig.runner()
+            .price_basis()
+            .bars_read(MarketId::Kr)
+            .contains(&(month, 2))
+    );
+    let after = series(&rig, open + HOUR + 6 * MINUTE);
+    assert_eq!(after.segments.len(), 1, "{:?}", after.segments);
+    assert_eq!(after.bars, before.bars);
 }

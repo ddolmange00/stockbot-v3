@@ -77,6 +77,10 @@ flate2 = { workspace = true }
 # WebSocket client for the `/ws/v1` tests; both are already workspace dependencies.
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
+# The symbol master a runner test commits beside a `corporate_actions` row
+# (`tests/grade_starter.rs`, the price basis); already in the graph through
+# stock-analysis.
+stock-symbol = { path = "../stock-symbol" }
 
 [target.'cfg(windows)'.dependencies]
 # ProcessStatus = working set / private commit, Diagnostics_ToolHelp = the

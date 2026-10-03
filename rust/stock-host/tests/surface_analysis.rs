@@ -2519,3 +2519,259 @@ fn stage1_layer_serves_instruments_without_a_deep_analysis() {
             .any(|f| f.name == "analysis_universe" && f.status.code() == "UNREADABLE")
     );
 }
+
+// ── the chart's own statistics on the price basis (DAT-13) ──────────────────
+
+/// 130 KR sessions of `symbol` from 2026-03-02, close 100 000 + 100·i, split 2:1 at session
+/// [`SPLIT_AT`]: from there every print halves (exactly — the closes are even) and the volume
+/// doubles. A close ratio of ½ is a price break under the KRX ±30 % limit.
+const SPLIT_AT: usize = 70;
+
+fn split_series(symbol: &str) -> Vec<(String, BarRow)> {
+    kr_series(symbol, 130, usize::MAX)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (day, mut row))| {
+            if i >= SPLIT_AT {
+                row.open /= 2;
+                row.high /= 2;
+                row.low /= 2;
+                row.close /= 2;
+                row.volume *= 2;
+            }
+            (day, row)
+        })
+        .collect()
+}
+
+/// The ledger of the split below `lake`: the symbol master listing `symbol` under a minted KR
+/// id, and the `corporate_actions` row of that id (2:1, ex on `ex_day`, public and received a
+/// week before) — or, `elsewhere`, the same row of an id no ticker of the lake prints as.
+fn commit_split_ledger(lake: &Path, symbol: &str, ex_day: &str, elsewhere: bool) {
+    use stock_domain::canonical::{CorporateActionRow, corporate_actions_batch};
+    use stock_domain::market::MarketId;
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    use stock_symbol::arrow_io::{self, CommitLedger};
+    use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
+
+    let listed_ns = local("2025-01-02", 9, 0, 9);
+    let mut master = SymbolMaster::new();
+    let listed = master
+        .mint(MarketId::Kr, "chart-basis", "chart-basis-rev")
+        .expect("mint");
+    let other = master
+        .mint(MarketId::Kr, "chart-basis", "chart-basis-rev")
+        .expect("mint");
+    let listing = ListingEvent::new(NewListingEvent {
+        event_id: format!("krx-{symbol}"),
+        revision: 0,
+        kind: EventKind::Listed,
+        instrument: listed.clone(),
+        provider_id: "kis".into(),
+        alias: Alias::Venue {
+            venue: Venue::Krx,
+            provider_symbol: symbol.into(),
+        },
+        valid_from_ns: listed_ns,
+        valid_to_ns: None,
+        source_id: "symbol-master-fixture".into(),
+        source_revision: "universe-1".into(),
+        occurred_at_ns: listed_ns,
+        available_at_ns: listed_ns,
+        ingested_at_ns: listed_ns,
+        supersedes: None,
+    })
+    .expect("listing");
+    arrow_io::commit(&CommitLedger {
+        root: lake,
+        market: MarketId::Kr,
+        period: "2025",
+        events: &[listing],
+        writer_id: "chart-basis",
+        source_revisions: &[stock_symbol::id_scheme_marker("canonical")],
+        expected_prev: 0,
+    })
+    .expect("the symbol master");
+    let ex = stock_analysis::time::parse_date(ex_day).expect("ex day");
+    let known_ns = local(ex_day, 9, 0, 9) - 7 * DAY;
+    let id = if elsewhere { &other } else { &listed };
+    let row = CorporateActionRow {
+        action_row_id: "dart_ds005:chart-basis:SPLIT:r0",
+        action_id: "dart_ds005:chart-basis",
+        record_kind: "RAW_EVENT",
+        instrument_id: id.as_str(),
+        action_kind: "SPLIT",
+        ex_date: Some(ex),
+        record_date: None,
+        pay_date: None,
+        ratio_num: Some(2),
+        ratio_den: Some(1),
+        cash_amount_raw: None,
+        cash_amount_scale: None,
+        currency: None,
+        announced_at_ns: None,
+        effective_at_ns: None,
+        available_at_ns: Some(known_ns),
+        available_date: None,
+        availability_policy: "EXACT",
+        ingested_at_ns: known_ns,
+        factor_price_num: None,
+        factor_price_den: None,
+        factor_qty_num: None,
+        factor_qty_den: None,
+        factor_policy_version: None,
+        derived_from_action_id: None,
+        source_id: "dart_ds005",
+        source_revision: "dart_ds005:chart-basis:0",
+        revision: 0,
+        supersedes: None,
+        quality: "HEALTHY",
+    };
+    commit_partition(&CommitRequest {
+        root: lake,
+        dataset: "corporate_actions",
+        partition: "market=KR/period=2026",
+        batches: &[corporate_actions_batch(&[row]).expect("batch")],
+        schema_version: stock_lake::schema::CORPORATE_ACTIONS_V1,
+        key_columns: &["action_row_id"],
+        expected_prev: 0,
+        writer_id: "chart-basis",
+        source_revisions: &["fixture".to_string()],
+        heartbeat_rows: None,
+    })
+    .expect("the corporate action");
+}
+
+/// The daily chart's `edge_stats` overlay of the split series in a fresh repository whose
+/// lake holds `ledger` (`None`: no `corporate_actions` dataset; `Some(elsewhere)`).
+fn split_edge(tag: &str, ledger: Option<bool>) -> Value {
+    let repo = legacy_repo::LegacyRepo::empty(tag);
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    install_series(&lake, rows);
+    if let Some(elsewhere) = ledger {
+        commit_split_ledger(&lake, "005930", &ex_day, elsewhere);
+    }
+    daily_edge(root, &lake)
+}
+
+/// The daily chart's `edge_stats` overlay of `005930` once the month index is warm.
+fn daily_edge(root: &Path, lake: &Path) -> Value {
+    let reads = analysis::InstrumentReads::new(root);
+    for _ in 0..200 {
+        reads.index().warm(lake, "KR");
+        let (data, _) = chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 731, false).unwrap();
+        if data["completeness"] == "COMPLETE" {
+            return data["overlays"]["edge_stats"].clone();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("month index did not warm");
+}
+
+/// The chart's own MEA-16 statistics read the instrument's price basis, the market
+/// cross-section's: with the split's row in the lake the series is one segment across the
+/// ex-date and `self.price_basis` names the factor; without a ledger — or with rows that reach
+/// another instrument — the overlay is the stored bars' (two segments, a `PRICE_BREAK` cut),
+/// byte for byte the same. The zones stay the drawn bars': identical either way.
+#[test]
+fn chart_edge_reads_the_instruments_price_basis() {
+    let without = split_edge("edge-basis-none", None);
+    let elsewhere = split_edge("edge-basis-elsewhere", Some(true));
+    let with = split_edge("edge-basis-split", Some(false));
+
+    assert_eq!(without["self"]["segments"], 2, "{:#}", without["self"]);
+    assert_eq!(without["self"]["cuts"][0]["reason"], "PRICE_BREAK");
+    assert!(without["self"].get("price_basis").is_none());
+    assert_eq!(
+        serde_json::to_vec(&elsewhere).unwrap(),
+        serde_json::to_vec(&without).unwrap(),
+        "rows that reach no lane change nothing"
+    );
+
+    assert_eq!(with["self"]["segments"], 1, "{:#}", with["self"]);
+    assert_eq!(with["self"]["cuts"], json!([]));
+    let basis = &with["self"]["price_basis"];
+    assert_eq!(basis["policy"], "BACK_ADJUSTED", "{basis:#}");
+    assert_eq!(basis["factors_applied"], 1);
+    assert_eq!(basis["cuts"], 0);
+    assert!(
+        basis["factor_revision"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("adj1:"))
+    );
+    assert_eq!(basis["blank_reason"], Value::Null);
+    assert_eq!(with["zones"], without["zones"]);
+    assert_eq!(with["market"], without["market"]);
+}
+
+/// The split series of [`split_edge`] whose months before the ex-date's are a provider's
+/// adjusted history (a `stock-migrate` generation: `legacy-chart-series:` lineage, `source_id`
+/// `legacy_kis_adjusted`, prices already halved and volume doubled) received — with
+/// `fetched_on_ex_day` — on the ex-date at 11:00, or else each session at 16:05; the ex-date's
+/// month and after the exchange's prints; the split's row in the ledger.
+fn imported_edge(tag: &str, fetched_on_ex_day: bool) -> Value {
+    let repo = legacy_repo::LegacyRepo::empty(tag);
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    let ex_month = ex_day[..7].to_string();
+    let fetched = local(&ex_day, 11, 0, 9);
+    let mut months: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
+    for (day, mut row) in rows {
+        if day[..7] < *ex_month {
+            row.open /= 2;
+            row.high /= 2;
+            row.low /= 2;
+            row.close /= 2;
+            row.volume *= 2;
+            row.source_id = "legacy_kis_adjusted".into();
+            if fetched_on_ex_day {
+                row.pit_available_at_ns = fetched;
+                row.ingested_at_ns = Some(fetched + NS);
+            }
+        }
+        months.entry(day[..7].to_string()).or_default().push(row);
+    }
+    for (month, mut rows) in months {
+        rows.sort_by_key(BarRow::key);
+        let mut lineage = vec!["id-scheme:raw".to_string()];
+        if month < ex_month {
+            lineage.push("legacy-chart-series:005930".into());
+        }
+        LakeWriter::new(&lake, "fixture-analysis")
+            .commit(&CommitUnit {
+                partition: format!("market=KR/tf=D1/period={month}"),
+                rows,
+                source_revisions: lineage,
+            })
+            .unwrap();
+    }
+    commit_split_ledger(&lake, "005930", &ex_day, false);
+    daily_edge(root, &lake)
+}
+
+/// DAT-13c's receipt-day horizon on the chart's own statistics: a provider's history fetched on
+/// the ex-date already carries the split, so it is on the new basis — one segment, no cut, the
+/// series the split's prints with the factor read (`self` as in
+/// [`chart_edge_reads_the_instruments_price_basis`]). Taken as received each session it is
+/// adjusted only through its last bar, the factor applies to it again and the series breaks
+/// where the exchange's prints begin.
+#[test]
+fn chart_edge_reads_an_imported_history_through_the_day_it_was_received() {
+    let split = split_edge("edge-basis-split-ref", Some(false));
+    let fetched = imported_edge("edge-basis-imported", true);
+    let each_day = imported_edge("edge-basis-imported-daily", false);
+
+    assert_eq!(fetched["self"]["segments"], 1, "{:#}", fetched["self"]);
+    assert_eq!(fetched["self"]["cuts"], json!([]));
+    assert_eq!(fetched["self"]["groups"], split["self"]["groups"]);
+    assert_eq!(fetched["self"]["bars"], split["self"]["bars"]);
+
+    assert_eq!(each_day["self"]["segments"], 2, "{:#}", each_day["self"]);
+}

@@ -541,6 +541,11 @@ impl GradeBook {
         &mut self.basis
     }
 
+    /// The price basis this book reads.
+    pub fn price_basis(&self) -> &PriceBasisBook {
+        &self.basis
+    }
+
     /// The screen of `instrument` at `now_ns`; `None` without a knowable
     /// completed daily bar. `universe` lists the market's instruments for the
     /// cross-section — asked only when the section must be measured;

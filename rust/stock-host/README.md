@@ -927,7 +927,7 @@ Retired with the worker, on purpose:
 The other worker slots belong to the producers of the briefing, the semantic
 digests, flows/reference data and marks; each lists its own task.
 
-### 2026-10-05 redeploy (runtime 13 / execution 7)
+### 2026-10-05 redeploy (the release's runtime / execution generations)
 
 `scripts/ops/deploy/deploy-20261005.ps1` (Windows PowerShell 5.1; `-WhatIf`,
 `-Step a..l`, `-Rollback`; log `C:\stock\logs\deploy-20261005.log`, step state
@@ -936,21 +936,25 @@ order — binaries into `C:\stock\bin`, a `ReleaseBundle` from the clean
 `C:\stock\src` checkout, `deploy.toml`'s `release_bundle` (and now
 `[supervisor] start_timeout_ms = 900000`) edited, `stockctl deploy init`
 regenerating every deployment file — and adds what the generation change needs:
-the opening migrates `runtime.sqlite` 10 → 13 and `execution.sqlite` 5 → 7, after
-which the previous binaries cannot open them, so a pre-migration backup is the
-rollback. Times are the 2026-10-03 rehearsal on copies (warm cache); cold adds
-the 10-01 figures in brackets.
+the opening migrates `runtime.sqlite` and `execution.sqlite` from the installed
+generations (10 / 5 on 2026-10-03) to the release's — `RUNTIME_SCHEMA_VERSION` /
+`EXECUTION_SCHEMA_VERSION` of `rust/stock-domain/src/sqlite.rs` at the release
+commit, which the script reads from git rather than states (14 / 7 since U5
+`43ed241b`'s `counterfactual_arm` ledger; 13 / 7 at `4872bbdb`) — after which the
+previous binaries cannot open them, so a pre-migration backup is the rollback.
+Times are the 2026-10-03 rehearsal on copies (warm cache, release at 13 / 7);
+cold adds the 10-01 figures in brackets.
 
 | step | what | checked | time |
 |---|---|---|---|
 | a | `cargo build --release --locked -p stock-host -p stock-stream -p stock-broker-view -p stock-analysis -p stock-migrate --bins` (`CARGO_BUILD_JOBS=2`); desk `vite build` into a staging dir; `C:\stock\src` at the release commit | HEAD = release commit ⊇ `4872bbdb`, `rust/ ui/desk/ scripts/ops/` clean; `stock-analysis --help` names `edge`, `stock-migrate --help` `listing-dates` | 12.5 min from scratch (incremental less); desk 7 s |
 | b | disable `\STOCK\STOCK Stack watchdog` | state `Disabled` | s |
 | c | no `stockctl`/`stock-*` process, no desk serve (`-StopDesk` stops only that), no `desk_sections`/`session_brief` job | `stockctl.json` not up | s |
-| d | `state_db.py backup` (SQLite backup API) → `C:\stock\backup\pre-gen13-20261005\` | source `user_version` 10 / 5 or refused; `quick_check` ok; size + sha256 in `backup_manifest.json` | 20 s (3.8 GB) |
+| d | `state_db.py backup` (SQLite backup API) → `C:\stock\backup\pre-deploy-20261005\` | source `user_version` at most the release's (newer refused — the release could not open it), unchanged while copied, recorded per file in `backup_manifest.json`; `quick_check` ok; size + sha256 | 20 s (3.8 GB) |
 | e | archive binaries, desk copy, `stock-analysis.exe.new`, watchdog, `C:\stock\deploy\*`, `deploy.toml`, desk dist, `surface_refresh` task XML → `C:\stock\bin\archive-20261005\` | sha256 per file | s |
 | f | install (desk copy = same build), watchdog, desk dist, `release-bundle-<commit8>.json`, `deploy.toml`, `deploy init` | bundle digests = installed binaries, wheel = venv-desk `stockcore.pyd`; `rehearsal: Runner::boot passed`; `host_deployment.json` names the bundle; `stockctl.toml` pins `shadow_config.json` | deploy init 19 s |
 | g | sequential read of both databases | | s–1 min |
-| h | `schtasks /run /tn "STOCK Rust runner"`, poll `stockctl health --json` | `SERVING`, runtime + execd `host_safety_verified`, linked, no fault; `HOST_OPEN_STAGE host_migrate` for `STOCK_RUNTIME` and `STOCK_EXECD`; `SHADOW_RUNNER_BOOTED`; `user_version` 13 / 7 | 68 s (runtime migrate 2.8 s + integrity 8 s; execd migrate 27.4 s + integrity 11.6 s + recover 5.3 s) [cold: integrity up to 91 s] |
+| h | `schtasks /run /tn "STOCK Rust runner"`, poll `stockctl health --json` | `SERVING`, runtime + execd `host_safety_verified`, linked, no fault; `HOST_OPEN_STAGE host_migrate` for `STOCK_RUNTIME` and `STOCK_EXECD`; `SHADOW_RUNNER_BOOTED`; `user_version` = the release's generations | 68 s (runtime migrate 2.8 s + integrity 8 s; execd migrate 27.4 s + integrity 11.6 s + recover 5.3 s) [cold: integrity up to 91 s] |
 | i | `data-job.cmd desk_sections_seed`, one `desk_sections` run, task `\STOCK\STOCK Data desk_sections` (`conhost --headless cmd /c data-job.cmd desk_sections --runtime-state C:\stock\state --shadow-config C:\stock\deploy\shadow_config.json`, every 2 min, IgnoreNew, 10 min limit), `surface_refresh` deleted | exit 0; `Actions[0].Arguments` read back | seed 0.9 s; offline run 0.8 s (network run unmeasured) |
 | j | `desk-serve.cmd` headless | `127.0.0.1:9120/api/v1/health` 200, process = `bin\desk\stock-surface.exe` | 9–12 s |
 | k | enable the watchdog (now also restarts a Shadow `FAILED` "execution handshake was not re-established", 5 min old, twice in 6 h) and run it once | no restart logged | s |
@@ -959,8 +963,9 @@ the 10-01 figures in brackets.
 `stockctl stop … --namespace stockbot-shadow --runtime-sid <sid> --account KR-SHADOW-1`
 (the audited human pipe; a stack that does not stop is left to the operator) →
 `state_db.py restore` (the post-deploy files with their `-wal`/`-shm` are moved
-into `pre-gen13-20261005\post-deploy-<time>\`, the backup copied back and
-checked by sha256 and `user_version`) → archived binaries, deployment files,
+into `pre-deploy-20261005\post-deploy-<time>\`, the backup copied back and
+checked by sha256 and by `user_version` against the generation the backup
+manifest recorded) → archived binaries, deployment files,
 `deploy.toml`, watchdog and desk dist → `surface_refresh` re-registered as it was
 (disabled) → `start_timeout_ms` 900000 in the restored `stockctl.toml` (the old
 execd walks the 2.2 GB file twice) → warm → runner, desk, watchdog. The restored

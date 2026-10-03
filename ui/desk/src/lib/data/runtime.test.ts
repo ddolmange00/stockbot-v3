@@ -37,8 +37,16 @@ function contractPath(fn: () => unknown): string {
   throw new Error('ContractError 가 나지 않음');
 }
 
+// 세대 숫자는 여기 적지 않는다: 골든의 `expected_generation` 은 생산자(Rust `RUNTIME_SCHEMA_VERSION` ·
+// `EXECUTION_SCHEMA_VERSION`)가 실어 보낸 값이고, 세대가 오르면 골든만 다시 만든다(13 → 14 때 하드코딩이 깨진 일의 재발 방지).
+function expectedGeneration(db: string): number {
+  const row = parseRuntimeHealth(raw('runtimeSystem')).data.generations.find((g) => g.db === db);
+  if (!row) throw new Error(`runtime_system 골든에 ${db} 세대 행 없음`);
+  return row.expected_generation;
+}
+
 describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊이)', () => {
-  it('자동매매 국장·미장 — 원천 RUNTIME · 세대 14/7 · 레인은 커널 어휘 순서 · 자본은 그 시장 계좌만', () => {
+  it('자동매매 국장·미장 — 원천 RUNTIME · 세대 = 생산자 상수 · 레인은 커널 어휘 순서 · 자본은 그 시장 계좌만', () => {
     for (const [id, market, currency] of [
       ['runtimeAutoKr', 'KR', 'KRW'],
       ['runtimeAutoUs', 'US', 'USD'],
@@ -47,8 +55,11 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.market).toBe(market);
       expect(d.runtime_source.kind).toBe('RUNTIME');
       expect(d.runtime_source.status).toBe('READY');
-      expect(d.runtime_source.deployments[0].runtime.generation).toBe(14);
-      expect(d.runtime_source.deployments[0].execution.generation).toBe(7);
+      const { runtime, execution } = d.runtime_source.deployments[0];
+      expect(runtime.expected_generation).toBe(expectedGeneration('runtime.sqlite'));
+      expect(execution.expected_generation).toBe(expectedGeneration('execution.sqlite'));
+      expect(runtime.generation).toBe(runtime.expected_generation);
+      expect(execution.generation).toBe(execution.expected_generation);
       expect(d.account?.currency).toBe(currency);
       expect(d.lanes?.open.map((l) => l.state)).toEqual(['DISCOVERED', 'OBSERVING', ...ENTRY_STATES.map(() => 'SCENARIO_READY')]);
       expect(d.lanes?.closed.map((l) => l.terminal_reason)).toEqual([...TERMINAL_REASONS]);

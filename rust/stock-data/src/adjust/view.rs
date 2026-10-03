@@ -25,8 +25,14 @@
 //!
 //! Prices are rescaled by [`PricePolicy::extra_scale`] decimals and rounded
 //! half to even; volume is divided by the same multiplier (turnover-preserving
-//! — the traded value of a session does not change when its price basis does);
-//! `turnover` is left as reported.
+//! — the traded value of a session does not change when its price basis does).
+//! `turnover` is a money amount stated at the bar's price scale
+//! (`stock_domain::arrow_schema::bars_schema`): the basis never multiplies it
+//! (the session's traded value is what it was), but it moves to the view's
+//! scale with the prices — exactly, `× 10^(scale − stored scale)`, no rounding —
+//! so a consumer reading the view's bars reads one scale for every amount, as
+//! it does for the stored bars (before `price-policy.2026-10-04.4` it stayed at the stored
+//! scale and a `back_adjusted()` view read it 10^4 too small).
 //!
 //! Every place the basis still changes without a factor is a [`SeriesCut`]:
 //! an action whose factor is conflicted, missing or unsupported, an unknown
@@ -55,10 +61,12 @@ use crate::error::KernelError;
 
 /// Version of the price policy (bump on any change of the rules above).
 ///
-/// `2026-10-04.3`: the remaining-break test reads the dated KRX limit table
-/// (`price_limit`) on the later bar's basis, with a re-based pair allowed one
-/// reference-price tick.
-pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-04.3";
+/// `2026-10-04.4` = both 2026-10-03/04 changes under one name (two branches
+/// each bumped to `.3` for a different rule): the turnover rebase onto the
+/// view's scale (2-G, module note above) and the remaining-break test reading
+/// the dated KRX limit table (`price_limit`) on the later bar's basis, with a
+/// re-based pair allowed one reference-price tick (HIST).
+pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-04.4";
 /// Decimals a view adds to the bars' own scale.
 pub const DEFAULT_EXTRA_SCALE: u8 = 4;
 
@@ -555,13 +563,19 @@ pub fn adjust_series(
     Ok(series)
 }
 
-/// `bar` × `multiplier` at `scale`; volume ÷ `multiplier`.
+/// `bar` × `multiplier` at `scale`; volume ÷ `multiplier`; the turnover (a
+/// money amount at the bar's price scale, never multiplied — module doc) at
+/// `scale`, exactly.
 fn rebase(bar: &Bar, multiplier: Ratio, scale: u8) -> Result<Bar, KernelError> {
     let from = bar.price_scale();
     let price = |p: Price| -> Result<Price, KernelError> {
         Ok(Price::new(multiplier.apply(p.raw(), from, scale)?, scale)?)
     };
     let volume = multiplier.recip().apply(bar.volume(), 0, 0)?;
+    let turnover = bar
+        .turnover()
+        .map(|amount| Ratio::ONE.apply(amount, from, scale))
+        .transpose()?;
     Bar::with_turnover(
         bar.ts_ns(),
         price(bar.open())?,
@@ -569,7 +583,7 @@ fn rebase(bar: &Bar, multiplier: Ratio, scale: u8) -> Result<Bar, KernelError> {
         price(bar.low())?,
         price(bar.close())?,
         volume,
-        bar.turnover(),
+        turnover,
     )
 }
 

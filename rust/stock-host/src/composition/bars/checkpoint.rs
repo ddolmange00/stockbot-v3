@@ -352,13 +352,14 @@ impl WeeklyLane {
         calendar: &dyn MarketCalendar,
         capture: i64,
     ) -> Result<Self, BarRejected> {
-        Ok(Self {
-            lane: saved.lane.restore(
-                &Self::new().lane,
-                SessionPolicy::RegularOnly,
-                calendar,
-                capture,
-            )?,
-        })
+        // The duplicate memory is not part of the checkpoint (its format is
+        // unchanged): it is rebuilt from the members the restored lane holds,
+        // the bars the lane took within its correction window.
+        Ok(Self::of_lane(saved.lane.restore(
+            &Self::new().lane,
+            SessionPolicy::RegularOnly,
+            calendar,
+            capture,
+        )?))
     }
 }

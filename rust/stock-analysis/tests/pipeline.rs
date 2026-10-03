@@ -1485,3 +1485,284 @@ fn stage1_pipeline_end_to_end() {
         "nothing taken: the deep id stands"
     );
 }
+
+// ── the price basis (DAT-13) ────────────────────────────────────────────────
+
+/// `instrument`'s `analysis_universe` row: `(bar_count, series_break_date, bar_revision)`.
+fn universe_row(batch: &RecordBatch, instrument: &str) -> (i32, Option<i32>, Option<String>) {
+    use arrow::array::{Array, Date32Array, Int32Array};
+    let column = |name: &str| batch.column_by_name(name).expect(name).clone();
+    let ids = column("instrument_id");
+    let ids = ids.as_any().downcast_ref::<StringArray>().expect("ids");
+    let at = (0..ids.len())
+        .find(|i| ids.value(*i) == instrument)
+        .expect("instrument row");
+    let count = column("bar_count");
+    let count = count.as_any().downcast_ref::<Int32Array>().expect("count");
+    let cut = column("series_break_date");
+    let cut = cut.as_any().downcast_ref::<Date32Array>().expect("cut");
+    let revision = column("bar_revision");
+    let revision = revision
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .expect("rev");
+    (
+        count.value(at),
+        cut.is_valid(at).then(|| cut.value(at)),
+        revision
+            .is_valid(at)
+            .then(|| revision.value(at).to_string()),
+    )
+}
+
+/// The KR session date of a bar labelled at 00:00 UTC (09:00 KST).
+fn date32_of(ts_ns: i64) -> i32 {
+    i32::try_from(ts_ns.div_euclid(DAY_NS)).expect("date")
+}
+
+/// Stage 1 reads each lane on its price basis (`compute` module doc, "Series break"): a
+/// ledger whose rows reach no lane leaves both output batches bit for bit as before; a
+/// knowable 2:1 split of `BBB` joins its history — no cut, every session counted, the factor
+/// revision in `bar_revision` — while `AAA`'s row does not move; before the split's row was
+/// received (PIT) `BBB` is cut at the split exactly as without a ledger.
+#[test]
+fn stage1_reads_each_lane_on_its_price_basis() {
+    use stock_analysis::edge::MarketBasis;
+    use stock_analysis::price_basis::{self, BasisLineage, Ledger};
+    use stock_data::adjust::{Knowable, Ratio, RawAction};
+    use stock_domain::canonical::CorporateActionKind;
+    use stock_domain::market::MarketId;
+    use stock_domain::quality::Quality;
+
+    let tmp = TempDir::new("pipeline-basis");
+    let canonical = tmp.0.join("lake/canonical");
+    let days = sessions(300);
+    let flat: Vec<i64> = (0..300).map(|i| 10_000 + (i % 7) * 10).collect();
+    // A 2:1 split at session 200, exactly halving: 20 000 + 2i before, 10 000 + i after.
+    let split: Vec<i64> = (0..300)
+        .map(|i| if i < 200 { 20_000 + i * 2 } else { 10_000 + i })
+        .collect();
+    let bench: Vec<i64> = (0..300).map(|i| 2_500 + (i % 11) * 3).collect();
+    write_bars(
+        &canonical,
+        &[("AAA", flat), ("BBB", split), ("KOSPI", bench)],
+        &days,
+    );
+    let last = *days.last().expect("sessions");
+    let tz = market_tz("KR").expect("tz");
+    let bars = load_d1(&canonical, "KR", 26).expect("bars");
+    let computed_at = (i64::from(date32(last)) + 1) * DAY_NS;
+    let inputs = Inputs {
+        market: "KR",
+        bars: &bars,
+        references: Vec::new(),
+        periods: Vec::new(),
+        benchmark: lake_closes(&bars, tz, "KOSPI"),
+        benchmark_kosdaq: BTreeMap::new(),
+        computed_at_ns: computed_at,
+    };
+    let plain = compute::compute(&inputs).expect("compute");
+
+    let split_row = |instrument: &str, known_ns: i64| RawAction {
+        action_row_id: format!("dart:split:{instrument}:r0"),
+        action_id: format!("dart:split:{instrument}"),
+        instrument_id: instrument.into(),
+        kind: CorporateActionKind::Split,
+        ex_date: Some(date32(days[200])),
+        record_date: None,
+        ratio: Some(Ratio::new(2, 1).expect("ratio")),
+        cash: None,
+        knowable: Knowable::At(known_ns),
+        ingested_at_ns: known_ns,
+        source_id: "dart_ds005".into(),
+        source_revision: "dart_ds005:fixture".into(),
+        revision: 0,
+        supersedes: None,
+        quality: Quality::Healthy,
+    };
+    let dates: Vec<Vec<i32>> = bars
+        .series
+        .values()
+        .map(|lane| lane.iter().map(|b| date32_of(b.ts_ns)).collect())
+        .collect();
+    let basis = |ledger: Ledger| MarketBasis {
+        market: MarketId::Kr,
+        ledger,
+        lineage: BasisLineage::of([]),
+        sessions: price_basis::observed_sessions(dates.iter().map(Vec::as_slice)),
+        as_of: price_basis::as_of(MarketId::Kr, computed_at),
+    };
+    let known = i64::from(date32(days[150])) * DAY_NS;
+
+    // Rows that reach no lane: the run as it was, bit for bit.
+    let elsewhere = Ledger::from_parts(
+        vec![split_row("KR-000000999", known)],
+        vec![("ZZZ".into(), "KR-000000999".into(), 0, None)],
+    );
+    let unreached = compute::compute_with(&inputs, &basis(elsewhere)).expect("compute");
+    assert_eq!(unreached.universe, plain.universe);
+    assert_eq!(unreached.evaluations, plain.evaluations);
+
+    // The split's factor knowable: one series.
+    let ledger = |known_ns: i64| {
+        Ledger::from_parts(
+            vec![split_row("KR-000000002", known_ns)],
+            vec![("BBB".into(), "KR-000000002".into(), 0, None)],
+        )
+    };
+    let joined = compute::compute_with(&inputs, &basis(ledger(known))).expect("compute");
+    let (count, cut, revision) = universe_row(&joined.universe, "BBB");
+    assert_eq!((count, cut), (300, None));
+    let (plain_count, plain_cut, plain_revision) = universe_row(&plain.universe, "BBB");
+    assert_eq!(
+        (plain_count, plain_cut),
+        (100, Some(date32(days[200]))),
+        "without a ledger the split cuts"
+    );
+    assert_ne!(revision, plain_revision, "the factor revision is named");
+    assert_eq!(
+        universe_row(&joined.universe, "AAA"),
+        universe_row(&plain.universe, "AAA")
+    );
+
+    // PIT: the row received after the run reads the cut.
+    let late = compute::compute_with(&inputs, &basis(ledger(computed_at + 1))).expect("compute");
+    assert_eq!(late.universe, plain.universe);
+    assert_eq!(late.evaluations, plain.evaluations);
+}
+
+/// DAT-13c's receipt-day horizon in stage 1: `BBB`'s sessions before a 2:1 split are a
+/// provider's adjusted history (a migrated source) fetched on the ex-date — already on the new
+/// basis, at the post-split prices — and its sessions from the ex-date the exchange's prints.
+/// Read through the day it was received, no factor applies: the run is the run of the same
+/// bars with no ledger. Taken as adjusted only through its last bar (received each session),
+/// the factor halves it a second time and the run differs.
+#[test]
+fn stage1_reads_a_provider_history_through_the_day_it_was_received() {
+    use stock_analysis::bars::BarsLoad;
+    use stock_analysis::edge::MarketBasis;
+    use stock_analysis::price_basis::{self, BasisLineage, Ledger};
+    use stock_data::adjust::{Knowable, Ratio, RawAction};
+    use stock_domain::canonical::CorporateActionKind;
+    use stock_domain::market::MarketId;
+    use stock_domain::quality::Quality;
+
+    const MIGRATED: &str = "legacy_kis_adjusted";
+    let tmp = TempDir::new("pipeline-receipt");
+    let canonical = tmp.0.join("lake/canonical");
+    let days = sessions(300);
+    let flat: Vec<i64> = (0..300).map(|i| 10_000 + (i % 7) * 10).collect();
+    // The post-split basis throughout: 10 000 + i.
+    let adjusted: Vec<i64> = (0..300).map(|i| 10_000 + i).collect();
+    let bench: Vec<i64> = (0..300).map(|i| 2_500 + (i % 11) * 3).collect();
+    write_bars(
+        &canonical,
+        &[("AAA", flat), ("BBB", adjusted), ("KOSPI", bench)],
+        &days,
+    );
+    let last = *days.last().expect("sessions");
+    let tz = market_tz("KR").expect("tz");
+    let ex = date32(days[200]);
+    // `BBB` before the ex-date: the migrated source, received at 11:00 KST on `received(i)`.
+    let load = |received: &dyn Fn(usize) -> i32| -> BarsLoad {
+        let mut bars = load_d1(&canonical, "KR", 26).expect("bars");
+        let source = u16::try_from(bars.sources.len()).expect("source index");
+        bars.sources.push(MIGRATED.to_string());
+        let lane = bars.series.get_mut("BBB").expect("BBB");
+        for (i, bar) in lane.iter_mut().enumerate().take(200) {
+            bar.source = source;
+            bar.available_ns = i64::from(received(i)) * DAY_NS + 2 * 3_600_000_000_000;
+        }
+        bars
+    };
+    let computed_at = (i64::from(date32(last)) + 1) * DAY_NS;
+    fn inputs_of(bars: &BarsLoad, tz: chrono_tz::Tz, computed_at_ns: i64) -> Inputs<'_> {
+        Inputs {
+            market: "KR",
+            bars,
+            references: Vec::new(),
+            periods: Vec::new(),
+            benchmark: lake_closes(bars, tz, "KOSPI"),
+            benchmark_kosdaq: BTreeMap::new(),
+            computed_at_ns,
+        }
+    }
+
+    let known = i64::from(date32(days[150])) * DAY_NS;
+    let ledger = Ledger::from_parts(
+        vec![RawAction {
+            action_row_id: "dart:split:BBB:r0".into(),
+            action_id: "dart:split:BBB".into(),
+            instrument_id: "KR-000000002".into(),
+            kind: CorporateActionKind::Split,
+            ex_date: Some(ex),
+            record_date: None,
+            ratio: Some(Ratio::new(2, 1).expect("ratio")),
+            cash: None,
+            knowable: Knowable::At(known),
+            ingested_at_ns: known,
+            source_id: "dart_ds005".into(),
+            source_revision: "dart_ds005:fixture".into(),
+            revision: 0,
+            supersedes: None,
+            quality: Quality::Healthy,
+        }],
+        vec![("BBB".into(), "KR-000000002".into(), 0, None)],
+    );
+    let basis = |bars: &BarsLoad| {
+        let dates: Vec<Vec<i32>> = bars
+            .series
+            .values()
+            .map(|lane| lane.iter().map(|b| date32_of(b.ts_ns)).collect())
+            .collect();
+        MarketBasis {
+            market: MarketId::Kr,
+            ledger: ledger.clone(),
+            lineage: BasisLineage::of([MIGRATED.to_string()]),
+            sessions: price_basis::observed_sessions(dates.iter().map(Vec::as_slice)),
+            as_of: price_basis::as_of(MarketId::Kr, computed_at),
+        }
+    };
+
+    let on_ex_day = load(&|_| ex);
+    let unledgered = compute::compute(&inputs_of(&on_ex_day, tz, computed_at)).expect("compute");
+    let read = compute::compute_with(&inputs_of(&on_ex_day, tz, computed_at), &basis(&on_ex_day))
+        .expect("compute");
+    // `BBB`'s price figures: (bar count, break date, close, sma240, 52-week high and low).
+    let figures = |batch: &RecordBatch| {
+        use arrow::array::{Array, Float64Array};
+        let ids = batch.column_by_name("instrument_id").expect("ids");
+        let ids = ids.as_any().downcast_ref::<StringArray>().expect("ids");
+        let at = (0..ids.len())
+            .find(|i| ids.value(*i) == "BBB")
+            .expect("BBB");
+        let float = |name: &str| {
+            let column = batch.column_by_name(name).expect(name);
+            let column = column.as_any().downcast_ref::<Float64Array>().expect(name);
+            column.is_valid(at).then(|| column.value(at))
+        };
+        let (count, cut, _) = universe_row(batch, "BBB");
+        (
+            count,
+            cut,
+            [
+                float("close"),
+                float("sma240"),
+                float("high_252"),
+                float("low_252"),
+            ],
+        )
+    };
+    assert_eq!(figures(&read.universe).0, 300);
+    assert_eq!(figures(&read.universe), figures(&unledgered.universe));
+
+    let each_day = load(&|i| date32(days[i]));
+    let unledgered = compute::compute(&inputs_of(&each_day, tz, computed_at)).expect("compute");
+    let twice = compute::compute_with(&inputs_of(&each_day, tz, computed_at), &basis(&each_day))
+        .expect("compute");
+    assert_ne!(
+        figures(&twice.universe).2,
+        figures(&unledgered.universe).2,
+        "adjusted only through its last bar, the factor applies again"
+    );
+}

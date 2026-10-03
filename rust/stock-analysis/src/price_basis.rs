@@ -33,14 +33,13 @@
 //! the view *is* the stored series bit for bit and its cuts are exactly the
 //! MEA-16 price breaks — a consumer's output does not move while the ledger is
 //! empty. A factor rounds a back-adjusted price half-even to the tick (as a
-//! provider's adjusted series is). Extra decimals would also leave a bar's
-//! `turnover` integer on the stored scale while its prices move to the finer
-//! one (`stock_data::adjust::view` `rebase` keeps the turnover as reported), so
-//! a consumer reading the traded value off the view would read it 10^extra too
-//! small.
+//! provider's adjusted series is). (Extra decimals would no longer misread a
+//! bar's traded value: the view moves `turnover` to its own scale with the
+//! prices — `stock_data::adjust::view`, rule `.3`.)
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use sha2::{Digest, Sha256};
 use stock_data::adjust::{
@@ -302,6 +301,17 @@ impl BasisLineage {
         Ok(out)
     }
 
+    /// The lineage of several partitions read apart (each its own
+    /// [`BasisLineage::read`]): what one read of them all says.
+    pub fn union<'a>(parts: impl IntoIterator<Item = &'a BasisLineage>) -> BasisLineage {
+        let mut out = BasisLineage::default();
+        for part in parts {
+            out.migrated.extend(part.migrated.iter().cloned());
+            out.unreadable.extend(part.unreadable.iter().cloned());
+        }
+        out
+    }
+
     /// A lineage stating `migrated` sources (a test, a replay).
     pub fn of(migrated: impl IntoIterator<Item = String>) -> BasisLineage {
         BasisLineage {
@@ -444,4 +454,121 @@ pub fn lineage_line(revisions: &BTreeMap<String, String>) -> Option<String> {
         revisions.len(),
         &hex::encode(hasher.finalize())[..16]
     ))
+}
+
+// ── a reader's cache ────────────────────────────────────────────────────────
+
+/// `(partition, generation)` of every committed `period=…` partition of
+/// `dataset` for `market`.
+fn committed_generations(
+    root: &Path,
+    dataset: &str,
+    market: MarketId,
+) -> Result<Vec<(String, u64)>> {
+    let mut out = Vec::new();
+    for partition in committed_periods(root, dataset, market.code())? {
+        let dir = stock_lake::layout::partition_dir(root, dataset, &partition)?;
+        if let Some(generation) = stock_lake::layout::read_current(&dir)? {
+            out.push((partition, generation));
+        }
+    }
+    Ok(out)
+}
+
+/// What a market's ledger is read at: the committed `corporate_actions`
+/// generations and — while there are any (no row is no master read) — the
+/// `symbol_master` generations its ticker windows come from.
+pub type LedgerKey = (Vec<(String, u64)>, Vec<(String, u64)>);
+
+/// The [`LedgerKey`] of `market` in the canonical lake `root` now: a ledger
+/// read at another key is to be read again ([`load_ledger`]).
+pub fn ledger_key(root: &Path, market: MarketId) -> Result<LedgerKey> {
+    let actions = committed_generations(root, CORPORATE_ACTIONS_DATASET, market)?;
+    let master = if actions.is_empty() {
+        Vec::new()
+    } else {
+        committed_generations(root, stock_symbol::arrow_io::DATASET, market)?
+    };
+    Ok((actions, master))
+}
+
+/// A ledger, by lake root and market.
+type Ledgers = HashMap<(PathBuf, &'static str), (LedgerKey, Arc<Ledger>)>;
+
+/// A partition's migration lineage, by lake root and partition.
+type Lineages = HashMap<(PathBuf, String), (u64, Arc<BasisLineage>)>;
+
+/// The ledgers and `D1` migration lineages of canonical lakes, each read once
+/// per committed generation — for a reader that asks per request (the chart
+/// route, `stock-host` `surface_http/analysis/chart`). A request reads only
+/// the `CURRENT` of the partitions involved; a generation that moved is read
+/// again, never served from the older one.
+#[derive(Debug, Default)]
+pub struct BasisCache {
+    ledgers: Mutex<Ledgers>,
+    lineages: Mutex<Lineages>,
+}
+
+impl BasisCache {
+    /// The process-wide cache.
+    pub fn global() -> &'static BasisCache {
+        static CACHE: OnceLock<BasisCache> = OnceLock::new();
+        CACHE.get_or_init(BasisCache::default)
+    }
+
+    /// The ledger of `market` in the canonical lake `root` ([`load_ledger`])
+    /// as committed now.
+    pub fn ledger(&self, root: &Path, market: MarketId) -> Result<Arc<Ledger>> {
+        let key = ledger_key(root, market)?;
+        let slot = (root.to_path_buf(), market.code());
+        if let Some((held, ledger)) = self
+            .ledgers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&slot)
+            && *held == key
+        {
+            return Ok(Arc::clone(ledger));
+        }
+        let ledger = Arc::new(if key.0.is_empty() {
+            Ledger::default()
+        } else {
+            load_ledger(root, market)?
+        });
+        self.ledgers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(slot, (key, Arc::clone(&ledger)));
+        Ok(ledger)
+    }
+
+    /// The migration lineage of the `bars` partitions `partitions`
+    /// (`market=<M>/tf=D1/period=YYYY-MM`, each at the generation the caller
+    /// read): [`BasisLineage::read`] of each, once per generation.
+    pub fn lineage(&self, root: &Path, partitions: &[(String, u64)]) -> Result<BasisLineage> {
+        let mut parts = Vec::with_capacity(partitions.len());
+        for (partition, generation) in partitions {
+            let slot = (root.to_path_buf(), partition.clone());
+            let held = self
+                .lineages
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&slot)
+                .filter(|(at, _)| at == generation)
+                .map(|(_, lineage)| Arc::clone(lineage));
+            let lineage = match held {
+                Some(lineage) => lineage,
+                None => {
+                    let read = Arc::new(BasisLineage::read(root, std::slice::from_ref(partition))?);
+                    self.lineages
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(slot, (*generation, Arc::clone(&read)));
+                    read
+                }
+            };
+            parts.push(lineage);
+        }
+        Ok(BasisLineage::union(parts.iter().map(Arc::as_ref)))
+    }
 }

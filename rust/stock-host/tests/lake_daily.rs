@@ -1001,6 +1001,96 @@ fn a_week_is_rolled_up_from_the_provider_daily_bars_once_witnessed() {
     );
 }
 
+/// A daily bar the weekly lane already took, delivered again older than its
+/// correction window — a restated daily feed taken again from its first fact
+/// after a restart re-delivers its two pinned months — is a duplicate: no
+/// week, no fault, the weekly route stays served (2026-10-03: each such day
+/// faulted `PARTIAL_BATCH` and `W1` read `DEGRADED` until the next week). A
+/// bar of that age that is not one the lane took — the same revision with
+/// other values — is still refused and faults the route.
+#[test]
+fn a_redelivered_day_older_than_the_correction_window_is_a_duplicate() {
+    let mut world = Weekly::new();
+    let days = [
+        ("2025-05-19", 49_000),
+        ("2025-05-20", 49_100),
+        ("2025-05-21", 49_200),
+        ("2025-05-22", 49_300),
+        ("2025-05-23", 49_400),
+        ("2025-05-26", 50_000),
+        ("2025-05-27", 50_500),
+        ("2025-05-28", 51_000),
+        ("2025-05-29", 50_800),
+        ("2025-05-30", 51_200),
+        ("2025-06-02", 51_500),
+        ("2025-06-04", 52_000),
+        ("2025-06-05", 52_300),
+        ("2025-06-09", 52_100),
+        ("2025-06-10", 52_600),
+        ("2025-06-16", 53_000),
+    ];
+    let rows: Vec<BarRow> = days
+        .iter()
+        .enumerate()
+        .map(|(k, (day, close))| kr_row(SAMSUNG, day, *close, 1_000 + k as i64))
+        .collect();
+    for row in &rows {
+        world.day(row);
+    }
+    let w1 = CapabilityId("OHLCV.W1".into());
+    let quality_at = |world: &Weekly, at: i64| {
+        world
+            .truth
+            .view(MarketId::Kr, SAMSUNG, 0, at)
+            .expect("view")
+            .capabilities[&w1]
+            .quality
+    };
+    let served = quality_at(&world, kst("2025-06-16", 17, 0));
+    assert_eq!(served, Quality::Healthy);
+    let weeks = world.weeks().len();
+
+    // 2025-05-27 (two weeks behind the forming one, outside the correction
+    // window) delivered again: the same datum, received again later.
+    let mut again = rows[6].clone();
+    again.ingested_at_ns = Some(kst("2025-06-16", 17, 0));
+    world.day(&again);
+    assert_eq!(world.weeks().len(), weeks, "no week");
+    assert_eq!(
+        quality_at(&world, kst("2025-06-16", 17, 1)),
+        Quality::Healthy,
+        "a duplicate faults nothing"
+    );
+    // An older revision of a day the lane took is no correction either.
+    let mut corrected_day = rows[14].clone();
+    corrected_day.revision = 1;
+    corrected_day.close += 100;
+    corrected_day.high += 100;
+    corrected_day.ingested_at_ns = Some(kst("2025-06-16", 17, 2));
+    world.day(&corrected_day);
+    let mut stale = rows[14].clone();
+    stale.ingested_at_ns = Some(kst("2025-06-16", 17, 3));
+    let revised = world.weeks().len();
+    world.day(&stale);
+    assert_eq!(world.weeks().len(), revised);
+    assert_eq!(
+        quality_at(&world, kst("2025-06-16", 17, 4)),
+        Quality::Healthy
+    );
+
+    // Same session, same revision, other values, that old: not a duplicate.
+    let mut other = rows[6].clone();
+    other.close += 1_000;
+    other.high += 1_000;
+    other.ingested_at_ns = Some(kst("2025-06-16", 17, 5));
+    world.day(&other);
+    assert_eq!(world.weeks().len(), revised, "no week");
+    assert_ne!(
+        quality_at(&world, kst("2025-06-16", 17, 6)),
+        Quality::Healthy
+    );
+}
+
 /// The week has one source: the weekly lane never sits next to a bar lane
 /// deriving `D1` or `W1` from `S1`, its route admits the daily provider, and
 /// the route takes nothing from outside while the daily route keeps taking
